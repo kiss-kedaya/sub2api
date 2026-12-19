@@ -1,12 +1,16 @@
 package cryptopay
 
 import (
+	"context"
 	"encoding/json"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/stretchr/testify/require"
 )
 
@@ -74,7 +78,7 @@ func TestListDepositsExportPageUsesPrimaryKeyCursorWithoutSummaryScan(t *testing
 	require.NoError(t, err)
 	defer func() { _ = db.Close() }()
 	created := time.Date(2026, 10, 21, 8, 0, 0, 0, time.FixedZone("CST", 8*60*60))
-	mock.ExpectQuery(`(?s)SELECT id, chain, tx_hash, log_index.*WHERE id < \$1 AND chain = \$2 AND status = \$3 ORDER BY id DESC LIMIT \$4`).
+	mock.ExpectQuery(`(?s)SELECT id, chain, tx_hash, log_index.*WHERE id < \$1 AND NOT \(status = 'ignored' AND COALESCE\(reason, ''\) = 'below_min'\) AND chain = \$2 AND status = \$3 ORDER BY id DESC LIMIT \$4`).
 		WithArgs(int64(150), "bsc", "credited", 100).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "chain", "tx_hash", "log_index", "from_address", "to_address", "token", "amount", "status", "reason", "created_at", "native_price_usd", "native_price_at", "native_price_source", "provisional", "provisional_amount", "credited_at", "revoked_at", "revoke_reason"}).
 			AddRow(149, "bsc", "0xhash", 3, "from", "to", "token", "2.500000000000000000", "credited", "", created, "", nil, "", false, 0, nil, nil, ""))
@@ -95,9 +99,9 @@ func TestListDepositsExportPageStartsWithNewestRecord(t *testing.T) {
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer func() { _ = db.Close() }()
-			query := `(?s)SELECT id, chain, tx_hash, log_index.*WHERE TRUE ORDER BY id DESC LIMIT \$1`
+			query := `(?s)SELECT id, chain, tx_hash, log_index.*WHERE NOT \(status = 'ignored' AND COALESCE\(reason, ''\) = 'below_min'\) ORDER BY id DESC LIMIT \$1`
 			if filtered {
-				query = `(?s)SELECT id, chain, tx_hash, log_index.*WHERE TRUE AND chain = \$1 AND status = \$2 ORDER BY id DESC LIMIT \$3`
+				query = `(?s)SELECT id, chain, tx_hash, log_index.*WHERE NOT \(status = 'ignored' AND COALESCE\(reason, ''\) = 'below_min'\) AND chain = \$1 AND status = \$2 ORDER BY id DESC LIMIT \$3`
 			}
 			expected := mock.ExpectQuery(query)
 			chain, status := "", ""
@@ -155,4 +159,97 @@ func TestUserDepositHistoryDerivesProvisionalAndRevokedStatus(t *testing.T) {
 	require.Equal(t, revokedAt.Format(time.RFC3339), rows[1].RevokedAt)
 	require.Zero(t, rows[1].Credited, "a revoked credit must not show as credited")
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type recordingPushNotifier struct {
+	titles []string
+	bodies []string
+}
+
+func (p *recordingPushNotifier) PushToAdmins(_ context.Context, title, body, _ string) error {
+	p.titles = append(p.titles, title)
+	p.bodies = append(p.bodies, body)
+	return nil
+}
+
+func TestListDepositsPagedExcludesBelowMinDust(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		chain     string
+		status    string
+		wantWhere string
+	}{
+		{
+			name:      "all",
+			wantWhere: `WHERE NOT \(status = 'ignored' AND COALESCE\(reason, ''\) = 'below_min'\)`,
+		},
+		{
+			name:      "ignored filter",
+			status:    "ignored",
+			wantWhere: `WHERE NOT \(status = 'ignored' AND COALESCE\(reason, ''\) = 'below_min'\) AND status = \$1`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+
+			sumExp := mock.ExpectQuery(`(?s)SELECT COUNT\(\*\),.*FROM deposit_transactions ` + tc.wantWhere)
+			listExp := mock.ExpectQuery(`(?s)SELECT id, chain, tx_hash, log_index.*FROM deposit_transactions ` + tc.wantWhere)
+			if tc.status != "" {
+				sumExp.WithArgs(tc.status)
+				listExp.WithArgs(tc.status, 50, 0)
+			} else {
+				listExp.WithArgs(50, 0)
+			}
+			sumExp.WillReturnRows(sqlmock.NewRows([]string{"total", "credited", "pending", "ignored", "amount", "provisional", "revoked"}).
+				AddRow(2, 1, 0, 1, 10.0, 0, 0))
+			created := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+			listExp.WillReturnRows(sqlmock.NewRows([]string{"id", "chain", "tx_hash", "log_index", "from_address", "to_address", "token", "amount", "status", "reason", "created_at", "native_price_usd", "native_price_at", "native_price_source", "provisional", "provisional_amount", "credited_at", "revoked_at", "revoke_reason"}).
+				AddRow(101, "bsc", "0xabove", 0, "0xfrom", "0xto", "native", "25", "ignored", ledger.ReasonAboveMax, created, "442.7", created, "stub", false, 0, nil, nil, "").
+				AddRow(100, "bsc", "0xcred", 0, "0xfrom", "0xto", "0x55d398326f99059ff775485246999027b3197955", "10", "credited", "", created, "", nil, "", false, 0, created, nil, ""))
+
+			s := &Service{db: db}
+			rows, summary, err := s.ListDepositsPaged(t.Context(), tc.chain, tc.status, 50, 0)
+			require.NoError(t, err)
+			require.Equal(t, int64(2), summary.Total)
+			require.Equal(t, int64(1), summary.Ignored)
+			require.Len(t, rows, 2)
+			require.Equal(t, ledger.ReasonAboveMax, rows[0].Reason)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestUserDepositHistoryExcludesBelowMinDust(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	mock.ExpectQuery(`(?s)SELECT d.chain, d.tx_hash,.*WHERE a.user_id = \$1 AND NOT \(d.status = 'ignored' AND COALESCE\(d.reason, ''\) = 'below_min'\).*ORDER BY d.id DESC LIMIT \$2`).
+		WithArgs(int64(42), 50).
+		WillReturnRows(sqlmock.NewRows([]string{"chain", "tx_hash", "token", "amount", "status", "reason", "created_at", "credited", "log_index", "order_id", "block_number", "confirmations", "provisional", "credited_at", "revoked_at", "revoke_reason"}).
+			AddRow("bsc", "0xabove", "0xtoken", "20000", "ignored", ledger.ReasonAboveMax, time.Now(), 0, 0, nil, 101, 0, false, nil, nil, ""))
+	s := &Service{db: db}
+	rows, err := s.UserDepositHistory(t.Context(), 42, 50)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, ledger.ReasonAboveMax, rows[0].Reason)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestNotifyUnmatchedDepositSilencesBelowMinOnly(t *testing.T) {
+	push := &recordingPushNotifier{}
+	s := &Service{}
+	s.SetPushNotifier(push)
+	tr := scanner.Transfer{Chain: ChainBSC, TxHash: "0xabc", To: "0x4ee166ce000000000000000000000000000010bd", Token: scanner.NativeToken, Amount: big.NewInt(16_000_000_000)}
+
+	s.notifyUnmatchedDeposit(t.Context(), tr, ledger.ReasonBelowMin)
+	s.notifyUnmatchedDeposit(t.Context(), tr, "below the minimum credit amount (0.001)")
+	s.notifyUnmatchedDeposit(t.Context(), tr, "below the minimum credit amount (0.001 USD)")
+	require.Empty(t, push.titles)
+
+	s.notifyUnmatchedDeposit(t.Context(), tr, "above the per-deposit maximum (10000 USD)")
+	s.notifyUnmatchedDeposit(t.Context(), tr, SharedDepositReasonUnmatched)
+	require.Equal(t, []string{"未匹配到账", "未匹配到账"}, push.titles)
+	require.Len(t, push.bodies, 2)
 }

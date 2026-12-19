@@ -142,6 +142,14 @@ const (
 	ReasonUnknownAddress = "address_unknown"
 )
 
+// IsBelowMinReason reports whether a stored reason code or unmatched alert
+// message represents a sub-minimum dust transfer that should stay silent and
+// hidden from user/admin listings.
+func IsBelowMinReason(reason string) bool {
+	r := strings.TrimSpace(reason)
+	return r == ReasonBelowMin || strings.HasPrefix(r, "below the minimum credit amount")
+}
+
 // ReasonText renders a stored reason code for the user-facing history.
 func ReasonText(code string, minAmount, maxAmount float64) string {
 	switch code {
@@ -822,6 +830,9 @@ func (l *Ledger) record(ctx context.Context, t scanner.Transfer, status string, 
 func (l *Ledger) ignore(ctx context.Context, t scanner.Transfer, decimals int, code, message string) error {
 	if err := l.record(ctx, t, "ignored", decimals, code); err != nil {
 		return err
+	}
+	if IsBelowMinReason(code) {
+		return nil
 	}
 	l.notifyUnmatched(ctx, t, message)
 	return nil
