@@ -231,7 +231,9 @@ func TestUpstreamPlatformForModel_UpstreamRestrictModelsPreservesAliasRouting(t 
 		channelService: channelSvc,
 	}
 
-	require.Nil(t, svc.GetAvailableModels(context.Background(), &groupID, PlatformOpenAI))
+	// upstream billing is checked per account after mapping, so the listing
+	// keeps the public alias instead of hiding it by its unpriced public name.
+	require.Equal(t, []string{"public-alias"}, svc.GetAvailableModels(context.Background(), &groupID, PlatformOpenAI))
 	require.Equal(t, groupCatalogModelPresent, svc.groupCatalogHasRequestedModel(context.Background(), groupID, "public-alias"))
 
 	key := &APIKey{GroupID: &groupID, Group: &Group{ID: groupID, Platform: PlatformOpenAI, Status: StatusActive}}
@@ -401,4 +403,63 @@ func TestCodexGroupModelsETagCacheKey_TracksChannelCacheVersion(t *testing.T) {
 
 	channelSvc.clearCache()
 	require.Empty(t, svc.CachedGroupCodexModelsETag(group))
+}
+
+// Ported scenarios from upstream Wei-Shaw/sub2api#9561.
+func TestFilterModelsAllowedByRestriction_UpstreamSourceKeepsAliasesAndAnthropicLongContext(t *testing.T) {
+	t.Parallel()
+
+	upstreamCh := Channel{
+		ID:                 1,
+		Status:             StatusActive,
+		GroupIDs:           []int64{10},
+		RestrictModels:     true,
+		BillingModelSource: BillingModelSourceUpstream,
+		ModelPricing:       []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"priced"}}},
+	}
+	svc := newTestChannelService(makeStandardRepo(upstreamCh, map[int64]string{10: PlatformOpenAI}))
+	models := []string{"alias", "priced", "provider/unpriced"}
+	require.Equal(t, models, svc.FilterModelsAllowedByRestriction(context.Background(), 10, PlatformOpenAI, models),
+		"upstream billing is decided per account after mapping; listings must not drop aliases by public name")
+
+	anthropicCh := Channel{
+		ID:                 2,
+		Status:             StatusActive,
+		GroupIDs:           []int64{20},
+		RestrictModels:     true,
+		BillingModelSource: BillingModelSourceRequested,
+		ModelPricing:       []ChannelModelPricing{{Platform: PlatformAnthropic, Models: []string{"claude-sonnet-4-6"}}},
+	}
+	anthropicSvc := newTestChannelService(makeStandardRepo(anthropicCh, map[int64]string{20: PlatformAnthropic}))
+	require.Equal(t, []string{"claude-sonnet-4-6[1m]", "claude-sonnet-4-6"},
+		anthropicSvc.FilterModelsAllowedByRestriction(context.Background(), 20, PlatformAnthropic,
+			[]string{"claude-sonnet-4-6[1m]", "claude-sonnet-4-6", "claude-opus-4-6[1m]"}),
+		"anthropic dispatch strips the [1m] selector before the restriction check")
+}
+
+func TestGetAvailableModelsForListing_ReportsChannelEmptiedCatalog(t *testing.T) {
+	groupID := int64(10)
+	ch := Channel{
+		ID:             1,
+		Status:         StatusActive,
+		GroupIDs:       []int64{groupID},
+		RestrictModels: true,
+		ModelPricing:   []ChannelModelPricing{{Platform: PlatformOpenAI, Models: []string{"gpt-5.5"}}},
+	}
+	svc := &GatewayService{
+		accountRepo: &modelsListAccountRepoStub{byGroup: map[int64][]Account{groupID: {{
+			ID:          101,
+			Platform:    PlatformOpenAI,
+			Credentials: map[string]any{"model_mapping": map[string]any{"unpriced-only": "unpriced-only"}},
+		}}}},
+		channelService: newTestChannelService(makeStandardRepo(ch, map[int64]string{groupID: PlatformOpenAI})),
+	}
+	models, emptied := svc.GetAvailableModelsForListing(context.Background(), &groupID, PlatformOpenAI)
+	require.Empty(t, models)
+	require.True(t, emptied)
+
+	otherGroup := int64(11)
+	models, emptied = svc.GetAvailableModelsForListing(context.Background(), &otherGroup, PlatformOpenAI)
+	require.Empty(t, models)
+	require.False(t, emptied, "an empty raw catalog is not a channel-emptied catalog")
 }

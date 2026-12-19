@@ -1782,18 +1782,22 @@ func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, g
 	}
 
 	var models []string
+	// channelEmptied: restrict_models removed every account-listed model. Keep
+	// that intersection empty instead of advertising static defaults the
+	// group's accounts may not serve (upstream Wei-Shaw/sub2api#9561).
+	channelEmptied := false
 	if strings.TrimSpace(forcedPlatform) == "" || platform == service.PlatformComposite {
 		// List by the accounts actually in the group, not the group label.
 		// A Gemini-labeled group with OpenAI-type accounts must still expose
 		// those accounts' mapped models (e.g. gemini-3.8-flash).
-		models = h.compositeAvailableModels(ctx, groupID, platform == service.PlatformComposite, true)
+		models, channelEmptied = h.compositeAvailableModelsForListing(ctx, groupID, platform == service.PlatformComposite, true)
 	} else if h != nil && h.gatewayService != nil {
-		models = h.gatewayService.GetAvailableModels(ctx, groupID, platform)
+		models, channelEmptied = h.gatewayService.GetAvailableModelsForListing(ctx, groupID, platform)
 	}
 
 	if group != nil && group.ModelAllowlistEnabled() {
-		fallbackModels := defaultModelIDsForPlatform(platform)
-		fallbackModels = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, fallbackModels)
+		fallbackModels := listingFallbackModels(platform, channelEmptied,
+			h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultModelIDsForPlatform(platform)))
 		source := models
 		if platform == service.PlatformComposite {
 			if len(source) == 0 {
@@ -1807,6 +1811,8 @@ func (h *GatewayHandler) modelsForGroupID(ctx context.Context, groupID *int64, g
 	switch {
 	case len(models) > 0:
 		out = models
+	case channelEmptied:
+		out = []string{}
 	case platform == service.PlatformComposite:
 		out = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultModelIDsForPlatform(platform))
 	case platform == "" && groupID != nil:
@@ -1885,8 +1891,9 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 		platform = group.Platform
 	}
 	if platform == service.PlatformComposite {
-		availableModels := h.compositeAvailableModels(ctx, groupID, true, false)
-		fallbackModels := h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(service.PlatformComposite))
+		availableModels, channelEmptied := h.compositeAvailableModelsForListing(ctx, groupID, true, false)
+		fallbackModels := listingFallbackModels(platform, channelEmptied,
+			h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(service.PlatformComposite)))
 		if group.ModelAllowlistEnabled() {
 			source := availableModels
 			if len(source) == 0 {
@@ -1900,13 +1907,17 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 		return group.FilterSubsiteDisabledModels(fallbackModels)
 	}
 
-	availableModels := h.gatewayService.GetAvailableModels(ctx, groupID, platform)
-	fallbackModels := h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(platform))
+	availableModels, channelEmptied := h.gatewayService.GetAvailableModelsForListing(ctx, groupID, platform)
+	fallbackModels := listingFallbackModels(platform, channelEmptied,
+		h.filterListedModelsByChannelRestriction(ctx, groupID, platform, defaultCodexModelIDsForPlatform(platform)))
 	if group.ModelAllowlistEnabled() {
 		return group.FilterModelsForListing(modelListingSource(platform, availableModels, fallbackModels))
 	}
 	if len(availableModels) > 0 {
 		return group.FilterSubsiteDisabledModels(availableModels)
+	}
+	if channelEmptied {
+		return []string{}
 	}
 	return group.FilterSubsiteDisabledModels(fallbackModels)
 }
@@ -1915,23 +1926,39 @@ func (h *GatewayHandler) codexModelIDsForGroup(ctx context.Context, group *servi
 // includeSystemOne adds TypeSafe models, which only work through /v1/systemone;
 // LLM client catalogs (Codex) must exclude them.
 func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *int64, injectUnmappedDefaults bool, includeSystemOne bool) []string {
+	models, _ := h.compositeAvailableModelsForListing(ctx, groupID, injectUnmappedDefaults, includeSystemOne)
+	return models
+}
+
+// compositeAvailableModelsForListing is compositeAvailableModels plus whether
+// restrict_models removed every candidate (account models and injected
+// per-platform defaults), so callers skip the composite static fallback.
+func (h *GatewayHandler) compositeAvailableModelsForListing(ctx context.Context, groupID *int64, injectUnmappedDefaults bool, includeSystemOne bool) ([]string, bool) {
 	if h == nil || h.gatewayService == nil {
-		return nil
+		return nil, false
 	}
 	seen := make(map[string]struct{})
 	models := make([]string, 0)
+	hadCandidates := false
 	schedulablePlatforms := h.gatewayService.GetSchedulablePlatforms(ctx, groupID)
 	for _, platform := range service.GroupCatalogPlatforms() {
 		if platform == service.PlatformTypeSafe && !includeSystemOne {
 			continue
 		}
-		platformModels := h.gatewayService.GetAvailableModels(ctx, groupID, platform)
+		platformModels, channelEmptied := h.gatewayService.GetAvailableModelsForListing(ctx, groupID, platform)
+		if channelEmptied {
+			hadCandidates = true
+			continue
+		}
 		if len(platformModels) == 0 && injectUnmappedDefaults {
 			// CN 供应商没有静态默认模型列表（defaultModelIDsForPlatform 的
 			// default 分支是 Claude 列表），composite 下只暴露账号映射键。
 			if _, ok := schedulablePlatforms[platform]; ok && !service.IsCNProvider(platform) {
 				platformModels = defaultModelIDsForPlatform(platform)
 			}
+		}
+		if len(platformModels) > 0 {
+			hadCandidates = true
 		}
 		platformModels = h.filterListedModelsByChannelRestriction(ctx, groupID, platform, platformModels)
 		for _, model := range platformModels {
@@ -1946,7 +1973,17 @@ func (h *GatewayHandler) compositeAvailableModels(ctx context.Context, groupID *
 			models = append(models, model)
 		}
 	}
-	return models
+	return models, hadCandidates && len(models) == 0
+}
+
+// listingFallbackModels drops the static fallback once restrict_models has
+// emptied the account catalog. Anthropic keeps it because modelListingSource
+// unions account models with Claude defaults for that platform.
+func listingFallbackModels(platform string, channelEmptied bool, fallbackModels []string) []string {
+	if channelEmptied && platform != service.PlatformAnthropic {
+		return nil
+	}
+	return fallbackModels
 }
 
 func (h *GatewayHandler) writeModelsList(c *gin.Context, platform string, modelIDs []string) {

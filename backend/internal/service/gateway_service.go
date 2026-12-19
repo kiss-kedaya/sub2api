@@ -2239,11 +2239,23 @@ func (s *GatewayService) DoGrokNativeResponsesJSON(ctx context.Context, account 
 }
 
 func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	models, _ := s.GetAvailableModelsForListing(ctx, groupID, platform)
+	return models
+}
+
+// GetAvailableModelsForListing returns the channel-filtered client catalog and
+// whether restrict_models removed every schedulable-account model. Client
+// catalogs use the flag to keep a filtered-empty catalog empty instead of
+// falling back to static platform defaults the group's accounts may not serve
+// (upstream Wei-Shaw/sub2api#9561). Routing keeps using getRawAvailableModels.
+func (s *GatewayService) GetAvailableModelsForListing(ctx context.Context, groupID *int64, platform string) ([]string, bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	platform = strings.TrimSpace(platform)
-	return s.filterListedModelsByChannelRestriction(ctx, groupID, platform, s.getRawAvailableModels(ctx, groupID, platform))
+	raw := s.getRawAvailableModels(ctx, groupID, platform)
+	models := s.filterListedModelsByChannelRestriction(ctx, groupID, platform, raw)
+	return models, len(raw) > 0 && len(models) == 0
 }
 
 // getRawAvailableModels returns the unfiltered schedulable-account model list
