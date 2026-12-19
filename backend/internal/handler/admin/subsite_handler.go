@@ -83,18 +83,20 @@ type adminSubsiteItemDTO struct {
 }
 
 type adminSubsiteConfigDTO struct {
-	CnameTarget           string   `json:"cname_target"`
-	DBCnameTarget         string   `json:"db_cname_target"`
-	EnvCnameTarget        string   `json:"env_cname_target"`
-	EdgeSecretConfigured  bool     `json:"edge_secret_configured"`
-	AwaitingDomainsCount  int64    `json:"awaiting_domains_count"`
-	SelfApplyEnabled      bool     `json:"self_apply_enabled"`
-	AutoApprove           bool     `json:"auto_approve"`
-	MinTotalRecharged     float64  `json:"min_total_recharged"`
-	BalanceFee            float64  `json:"balance_fee"`
-	MinWithdrawalAmount   float64  `json:"min_withdrawal_amount"`
-	WildcardBaseDomains   []string `json:"wildcard_base_domains"`
-	WildcardMaxPerSubsite int      `json:"wildcard_max_per_subsite"`
+	CnameTarget                 string   `json:"cname_target"`
+	DBCnameTarget               string   `json:"db_cname_target"`
+	EnvCnameTarget              string   `json:"env_cname_target"`
+	EdgeSecretConfigured        bool     `json:"edge_secret_configured"`
+	AwaitingDomainsCount        int64    `json:"awaiting_domains_count"`
+	SelfApplyEnabled            bool     `json:"self_apply_enabled"`
+	AutoApprove                 bool     `json:"auto_approve"`
+	MinTotalRecharged           float64  `json:"min_total_recharged"`
+	BalanceFee                  float64  `json:"balance_fee"`
+	MinWithdrawalAmount         float64  `json:"min_withdrawal_amount"`
+	DefaultRebateMode           string   `json:"default_rebate_mode"`
+	DefaultCommissionFreezeDays int      `json:"default_commission_freeze_days"`
+	WildcardBaseDomains         []string `json:"wildcard_base_domains"`
+	WildcardMaxPerSubsite       int      `json:"wildcard_max_per_subsite"`
 }
 
 type adminDistributableGroupDTO struct {
@@ -314,18 +316,20 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 	}
 	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:           effective,
-		DBCnameTarget:         dbVal,
-		EnvCnameTarget:        envVal,
-		EdgeSecretConfigured:  subSvc.EdgeSecretConfigured(),
-		AwaitingDomainsCount:  awaitingCount,
-		SelfApplyEnabled:      selfApplyCfg.SelfApplyEnabled,
-		AutoApprove:           selfApplyCfg.AutoApprove,
-		MinTotalRecharged:     selfApplyCfg.MinTotalRecharged,
-		BalanceFee:            selfApplyCfg.BalanceFee,
-		MinWithdrawalAmount:   selfApplyCfg.MinWithdrawalAmount,
-		WildcardBaseDomains:   wildcardCfg.BaseDomains,
-		WildcardMaxPerSubsite: wildcardCfg.MaxPerSubsite,
+		CnameTarget:                 effective,
+		DBCnameTarget:               dbVal,
+		EnvCnameTarget:              envVal,
+		EdgeSecretConfigured:        subSvc.EdgeSecretConfigured(),
+		AwaitingDomainsCount:        awaitingCount,
+		SelfApplyEnabled:            selfApplyCfg.SelfApplyEnabled,
+		AutoApprove:                 selfApplyCfg.AutoApprove,
+		MinTotalRecharged:           selfApplyCfg.MinTotalRecharged,
+		BalanceFee:                  selfApplyCfg.BalanceFee,
+		MinWithdrawalAmount:         selfApplyCfg.MinWithdrawalAmount,
+		DefaultRebateMode:           selfApplyCfg.DefaultRebateMode,
+		DefaultCommissionFreezeDays: selfApplyCfg.DefaultCommissionFreezeDays,
+		WildcardBaseDomains:         wildcardCfg.BaseDomains,
+		WildcardMaxPerSubsite:       wildcardCfg.MaxPerSubsite,
 	})
 }
 
@@ -336,14 +340,16 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 	var req struct {
-		CnameTarget           *string   `json:"cname_target"`
-		SelfApplyEnabled      *bool     `json:"self_apply_enabled"`
-		AutoApprove           *bool     `json:"auto_approve"`
-		MinTotalRecharged     *float64  `json:"min_total_recharged"`
-		BalanceFee            *float64  `json:"balance_fee"`
-		MinWithdrawalAmount   *float64  `json:"min_withdrawal_amount"`
-		WildcardBaseDomains   *[]string `json:"wildcard_base_domains"`
-		WildcardMaxPerSubsite *int      `json:"wildcard_max_per_subsite"`
+		CnameTarget                 *string   `json:"cname_target"`
+		SelfApplyEnabled            *bool     `json:"self_apply_enabled"`
+		AutoApprove                 *bool     `json:"auto_approve"`
+		MinTotalRecharged           *float64  `json:"min_total_recharged"`
+		BalanceFee                  *float64  `json:"balance_fee"`
+		MinWithdrawalAmount         *float64  `json:"min_withdrawal_amount"`
+		DefaultRebateMode           *string   `json:"default_rebate_mode"`
+		DefaultCommissionFreezeDays *int      `json:"default_commission_freeze_days"`
+		WildcardBaseDomains         *[]string `json:"wildcard_base_domains"`
+		WildcardMaxPerSubsite       *int      `json:"wildcard_max_per_subsite"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
@@ -351,19 +357,23 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 	}
 	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.AutoApprove == nil &&
 		req.MinTotalRecharged == nil && req.BalanceFee == nil && req.MinWithdrawalAmount == nil &&
+		req.DefaultRebateMode == nil && req.DefaultCommissionFreezeDays == nil &&
 		req.WildcardBaseDomains == nil && req.WildcardMaxPerSubsite == nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "At least one config field is required", "INVALID_REQUEST", nil)
 		return
 	}
 	selfApplyUpdate := service.SubsiteSelfApplyConfigUpdate{
-		SelfApplyEnabled:    req.SelfApplyEnabled,
-		AutoApprove:         req.AutoApprove,
-		MinTotalRecharged:   req.MinTotalRecharged,
-		BalanceFee:          req.BalanceFee,
-		MinWithdrawalAmount: req.MinWithdrawalAmount,
+		SelfApplyEnabled:            req.SelfApplyEnabled,
+		AutoApprove:                 req.AutoApprove,
+		MinTotalRecharged:           req.MinTotalRecharged,
+		BalanceFee:                  req.BalanceFee,
+		MinWithdrawalAmount:         req.MinWithdrawalAmount,
+		DefaultRebateMode:           req.DefaultRebateMode,
+		DefaultCommissionFreezeDays: req.DefaultCommissionFreezeDays,
 	}
 	hasSelfApplyUpdate := req.SelfApplyEnabled != nil || req.AutoApprove != nil ||
-		req.MinTotalRecharged != nil || req.BalanceFee != nil || req.MinWithdrawalAmount != nil
+		req.MinTotalRecharged != nil || req.BalanceFee != nil || req.MinWithdrawalAmount != nil ||
+		req.DefaultRebateMode != nil || req.DefaultCommissionFreezeDays != nil
 	if hasSelfApplyUpdate {
 		if err := service.ValidateSelfApplyConfigUpdate(selfApplyUpdate); err != nil {
 			response.ErrorFrom(c, err)
@@ -384,18 +394,20 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 
 	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
-		CnameTarget:           updated.EffectiveCnameTarget,
-		DBCnameTarget:         updated.DBCnameTarget,
-		EnvCnameTarget:        updated.EnvCnameTarget,
-		EdgeSecretConfigured:  subSvc.EdgeSecretConfigured(),
-		AwaitingDomainsCount:  awaitingCount,
-		SelfApplyEnabled:      updated.SelfApplyConfig.SelfApplyEnabled,
-		AutoApprove:           updated.SelfApplyConfig.AutoApprove,
-		MinTotalRecharged:     updated.SelfApplyConfig.MinTotalRecharged,
-		BalanceFee:            updated.SelfApplyConfig.BalanceFee,
-		MinWithdrawalAmount:   updated.SelfApplyConfig.MinWithdrawalAmount,
-		WildcardBaseDomains:   updated.WildcardBaseDomains,
-		WildcardMaxPerSubsite: updated.WildcardMaxPerSubsite,
+		CnameTarget:                 updated.EffectiveCnameTarget,
+		DBCnameTarget:               updated.DBCnameTarget,
+		EnvCnameTarget:              updated.EnvCnameTarget,
+		EdgeSecretConfigured:        subSvc.EdgeSecretConfigured(),
+		AwaitingDomainsCount:        awaitingCount,
+		SelfApplyEnabled:            updated.SelfApplyConfig.SelfApplyEnabled,
+		AutoApprove:                 updated.SelfApplyConfig.AutoApprove,
+		MinTotalRecharged:           updated.SelfApplyConfig.MinTotalRecharged,
+		BalanceFee:                  updated.SelfApplyConfig.BalanceFee,
+		MinWithdrawalAmount:         updated.SelfApplyConfig.MinWithdrawalAmount,
+		DefaultRebateMode:           updated.SelfApplyConfig.DefaultRebateMode,
+		DefaultCommissionFreezeDays: updated.SelfApplyConfig.DefaultCommissionFreezeDays,
+		WildcardBaseDomains:         updated.WildcardBaseDomains,
+		WildcardMaxPerSubsite:       updated.WildcardMaxPerSubsite,
 	})
 }
 

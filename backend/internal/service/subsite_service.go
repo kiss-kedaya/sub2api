@@ -688,19 +688,23 @@ type SubsiteDomainHTTPSCheckResult struct {
 }
 
 type SubsiteSelfApplyConfig struct {
-	SelfApplyEnabled    bool    `json:"self_apply_enabled"`
-	AutoApprove         bool    `json:"auto_approve"`
-	MinTotalRecharged   float64 `json:"min_total_recharged"`
-	BalanceFee          float64 `json:"balance_fee"`
-	MinWithdrawalAmount float64 `json:"min_withdrawal_amount"`
+	SelfApplyEnabled            bool    `json:"self_apply_enabled"`
+	AutoApprove                 bool    `json:"auto_approve"`
+	MinTotalRecharged           float64 `json:"min_total_recharged"`
+	BalanceFee                  float64 `json:"balance_fee"`
+	MinWithdrawalAmount         float64 `json:"min_withdrawal_amount"`
+	DefaultRebateMode           string  `json:"default_rebate_mode"`
+	DefaultCommissionFreezeDays int     `json:"default_commission_freeze_days"`
 }
 
 type SubsiteSelfApplyConfigUpdate struct {
-	SelfApplyEnabled    *bool
-	AutoApprove         *bool
-	MinTotalRecharged   *float64
-	BalanceFee          *float64
-	MinWithdrawalAmount *float64
+	SelfApplyEnabled            *bool
+	AutoApprove                 *bool
+	MinTotalRecharged           *float64
+	BalanceFee                  *float64
+	MinWithdrawalAmount         *float64
+	DefaultRebateMode           *string
+	DefaultCommissionFreezeDays *int
 }
 
 type SubsiteApplication struct {
@@ -1290,15 +1294,65 @@ func (s *SubsiteService) ResolveMinWithdrawalAmountStrict(ctx context.Context) (
 	return parseSubsiteMinWithdrawalSetting(raw), nil
 }
 
+func parseSubsiteDefaultRebateModeSetting(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return SubsiteDefaultRebateMode
+	}
+	if trimmed != SubsiteRebateModeSpreadOnly && trimmed != SubsiteRebateModeHybrid {
+		slog.Warn("subsite default rebate mode setting invalid; falling back to default",
+			"key", SettingKeySubsiteDefaultRebateMode, "raw", trimmed, "default", SubsiteDefaultRebateMode)
+		return SubsiteDefaultRebateMode
+	}
+	return trimmed
+}
+
+func parseSubsiteDefaultFreezeDaysSetting(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return SubsiteDefaultCommissionFreezeDay
+	}
+	parsed, err := strconv.Atoi(trimmed)
+	if err != nil || parsed < SubsiteCommissionFreezeDaysMin || parsed > SubsiteCommissionFreezeDaysMax {
+		slog.Warn("subsite default commission freeze days setting invalid; falling back to default",
+			"key", SettingKeySubsiteDefaultCommissionFreezeDays, "raw", trimmed, "default", SubsiteDefaultCommissionFreezeDay)
+		return SubsiteDefaultCommissionFreezeDay
+	}
+	return parsed
+}
+
+// ResolveNewSubsiteDefaultsStrict reads the platform-wide default rebate mode
+// and commission freeze days applied when creating or approving a new subsite.
+func (s *SubsiteService) ResolveNewSubsiteDefaultsStrict(ctx context.Context) (string, int, error) {
+	rebateMode := SubsiteDefaultRebateMode
+	freezeDays := SubsiteDefaultCommissionFreezeDay
+	if s == nil || s.settingService == nil {
+		return rebateMode, freezeDays, nil
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteDefaultRebateMode); err != nil {
+		return rebateMode, freezeDays, err
+	} else if found {
+		rebateMode = parseSubsiteDefaultRebateModeSetting(raw)
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteDefaultCommissionFreezeDays); err != nil {
+		return rebateMode, freezeDays, err
+	} else if found {
+		freezeDays = parseSubsiteDefaultFreezeDaysSetting(raw)
+	}
+	return rebateMode, freezeDays, nil
+}
+
 // ResolveSelfApplyConfigStrict reads the platform-wide self-application settings
 // directly from the settings store, returning defaults when keys are absent.
 func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (SubsiteSelfApplyConfig, error) {
 	out := SubsiteSelfApplyConfig{
-		SelfApplyEnabled:    SubsiteDefaultSelfApplyEnabled,
-		AutoApprove:         SubsiteDefaultApplyAutoApprove,
-		MinTotalRecharged:   SubsiteDefaultApplyMinTotalRecharged,
-		BalanceFee:          SubsiteDefaultApplyBalanceFee,
-		MinWithdrawalAmount: SubsiteDefaultMinWithdrawalAmount,
+		SelfApplyEnabled:            SubsiteDefaultSelfApplyEnabled,
+		AutoApprove:                 SubsiteDefaultApplyAutoApprove,
+		MinTotalRecharged:           SubsiteDefaultApplyMinTotalRecharged,
+		BalanceFee:                  SubsiteDefaultApplyBalanceFee,
+		MinWithdrawalAmount:         SubsiteDefaultMinWithdrawalAmount,
+		DefaultRebateMode:           SubsiteDefaultRebateMode,
+		DefaultCommissionFreezeDays: SubsiteDefaultCommissionFreezeDay,
 	}
 	if s == nil || s.settingService == nil {
 		return out, nil
@@ -1328,6 +1382,12 @@ func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (Subs
 	} else if found {
 		out.MinWithdrawalAmount = parseSubsiteMinWithdrawalSetting(raw)
 	}
+	defaultRebateMode, defaultFreezeDays, err := s.ResolveNewSubsiteDefaultsStrict(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.DefaultRebateMode = defaultRebateMode
+	out.DefaultCommissionFreezeDays = defaultFreezeDays
 	return out, nil
 }
 
@@ -1353,6 +1413,18 @@ func ValidateSelfApplyConfigUpdate(input SubsiteSelfApplyConfigUpdate) error {
 		dec := decimal.NewFromFloat(v)
 		if !dec.Equal(dec.Truncate(2)) {
 			return infraerrors.BadRequest("INVALID_MIN_WITHDRAWAL_AMOUNT", "min_withdrawal_amount supports at most 2 decimal places")
+		}
+	}
+	if input.DefaultRebateMode != nil {
+		m := strings.TrimSpace(*input.DefaultRebateMode)
+		if m != SubsiteRebateModeSpreadOnly && m != SubsiteRebateModeHybrid {
+			return infraerrors.BadRequest("INVALID_DEFAULT_REBATE_MODE", "default_rebate_mode must be spread_only or hybrid")
+		}
+	}
+	if input.DefaultCommissionFreezeDays != nil {
+		v := *input.DefaultCommissionFreezeDays
+		if v < SubsiteCommissionFreezeDaysMin || v > SubsiteCommissionFreezeDaysMax {
+			return infraerrors.BadRequest("INVALID_DEFAULT_FREEZE_DAYS", "default_commission_freeze_days must be between 0 and 365")
 		}
 	}
 	return nil
@@ -1392,7 +1464,7 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 		return AdminSubsiteConfigResult{}, err
 	}
 
-	updates := make(map[string]string, 8)
+	updates := make(map[string]string, 10)
 	envVal := s.envCnameTarget()
 	var effective, dbVal string
 
@@ -1433,7 +1505,8 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 	var selfApplyCfg SubsiteSelfApplyConfig
 	if selfApply.SelfApplyEnabled == nil || selfApply.AutoApprove == nil ||
 		selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil ||
-		selfApply.MinWithdrawalAmount == nil {
+		selfApply.MinWithdrawalAmount == nil || selfApply.DefaultRebateMode == nil ||
+		selfApply.DefaultCommissionFreezeDays == nil {
 		var err error
 		selfApplyCfg, err = s.ResolveSelfApplyConfigStrict(ctx)
 		if err != nil {
@@ -1472,6 +1545,15 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 		dec := decimal.NewFromFloat(*selfApply.MinWithdrawalAmount).Truncate(2)
 		selfApplyCfg.MinWithdrawalAmount, _ = dec.Float64()
 		updates[SettingKeySubsiteMinWithdrawalAmount] = dec.String()
+	}
+	if selfApply.DefaultRebateMode != nil {
+		m := strings.TrimSpace(*selfApply.DefaultRebateMode)
+		selfApplyCfg.DefaultRebateMode = m
+		updates[SettingKeySubsiteDefaultRebateMode] = m
+	}
+	if selfApply.DefaultCommissionFreezeDays != nil {
+		selfApplyCfg.DefaultCommissionFreezeDays = *selfApply.DefaultCommissionFreezeDays
+		updates[SettingKeySubsiteDefaultCommissionFreezeDays] = strconv.Itoa(*selfApply.DefaultCommissionFreezeDays)
 	}
 	if wildcard.BaseDomains != nil {
 		wildcardCfg.BaseDomains = validatedWildcardDomains

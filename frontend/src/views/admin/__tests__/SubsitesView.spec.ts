@@ -1036,6 +1036,71 @@ describe('Admin SubsitesView', () => {
     wrapper.unmount()
   })
 
+  it('saves default rebate mode and freeze days (0-365), validates invalid days, and pre-fills create dialog', async () => {
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      auto_approve: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+    apiMock.updateConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      auto_approve: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      default_rebate_mode: 'spread_only',
+      default_commission_freeze_days: 120,
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="admin-self-apply-defaults-hint"]').exists()).toBe(true)
+
+    const freezeInput = wrapper.get('[data-testid="admin-self-apply-default-freeze-days-input"]')
+    for (const invalid of ['', '-1', '366', '1.5']) {
+      showErrorMock.mockReset()
+      await freezeInput.setValue(invalid)
+      await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+      expect(apiMock.updateConfig).not.toHaveBeenCalled()
+      expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.defaultFreezeDaysValidationError')
+    }
+
+    const defaultModeSelect = wrapper.findComponent('[data-testid="admin-self-apply-default-rebate-mode-select"]')
+    expect(defaultModeSelect.exists()).toBe(true)
+    defaultModeSelect.vm.$emit('update:modelValue', 'spread_only')
+    await freezeInput.setValue('120')
+    await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateConfig).toHaveBeenCalledWith({
+      self_apply_enabled: true,
+      auto_approve: true,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      default_rebate_mode: 'spread_only',
+      default_commission_freeze_days: 120,
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.saveSuccess')
+
+    await wrapper.get('[data-testid="admin-subsites-create-btn"]').trigger('click')
+    await flushPromises()
+    const createFreezeInput = wrapper.get('[data-testid="create-subsite-freeze-days-input"]').element as HTMLInputElement
+    expect(createFreezeInput.value).toBe('120')
+    wrapper.unmount()
+  })
+
   it('lists applications, inspects reason, approves, and rejects/closes with refund notice', async () => {
     apiMock.approveApplication.mockResolvedValue({
       application: { id: 3004, status: 'approved' },

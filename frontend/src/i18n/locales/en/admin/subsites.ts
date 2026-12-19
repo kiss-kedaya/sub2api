@@ -12,8 +12,8 @@ export default {
       audit: 'Audit Logs'
     },
     selfApplyConfig: {
-      title: 'Self-Service Application Rules',
-      description: 'Configure main-site subsite self-application toggle, instant auto-approval, onboarding thresholds, and minimum subsite commission withdrawal amount.',
+      title: 'Self-Service & New Subsite Defaults',
+      description: 'Configure main-site self-application toggle, instant auto-approval, onboarding thresholds, minimum withdrawal amount, and default rebate mode and freeze days for newly created subsites.',
       enabledLabel: 'Allow Self-Application',
       autoApproveLabel: 'Auto-Approve on Submit',
       autoApproveOnBadge: 'Auto-Approve · Instant',
@@ -21,10 +21,15 @@ export default {
       minTotalRechargedLabel: 'Free Threshold (Cumulative Recharge $)',
       balanceFeeLabel: 'Fallback Balance Fee ($)',
       minWithdrawalAmountLabel: 'Min Withdrawal Amount ($)',
+      defaultRebateModeLabel: 'Default Rebate Mode',
+      defaultFreezeDaysLabel: 'Default Freeze Days',
+      newSubsiteDefaultsHint: 'Default rebate mode and freeze days only apply to subsites created after saving (manual creation, manual approval, and auto-approval). Existing subsites are unaffected and can still be adjusted individually.',
       save: 'Save Rules',
-      saveSuccess: 'Self-application rules updated',
+      saveSuccess: 'Subsite defaults and application rules updated',
       validationError: 'Threshold and balance fee must be numbers between 0 and 1,000,000,000',
-      minWithdrawalValidationError: 'Minimum withdrawal amount must be a number between 1 and 100,000'
+      minWithdrawalValidationError: 'Minimum withdrawal amount must be a number between 1 and 100,000',
+      defaultRebateModeValidationError: 'Select a valid default rebate mode',
+      defaultFreezeDaysValidationError: 'Default freeze days must be an integer between 0 and 365'
     },
     cnameConfig: {
       title: 'CNAME Target',
@@ -141,7 +146,7 @@ export default {
       freezeDaysLabel: 'Freeze Days',
       save: 'Save',
       success: 'Subsite updated',
-      validationError: 'Site name is required, ratio must be 1–20, and freeze days 0–90'
+      validationError: 'Site name is required, ratio must be 1–20, and freeze days 0–365'
     },
     domainsDialog: {
       wildcardBadge: 'Wildcard Subdomain',

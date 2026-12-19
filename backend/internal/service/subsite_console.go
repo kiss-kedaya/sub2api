@@ -3637,8 +3637,19 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 	}
 
 	rebateMode := strings.TrimSpace(input.RebateMode)
-	if rebateMode == "" {
-		rebateMode = SubsiteDefaultRebateMode
+	needDefaultRebate := rebateMode == ""
+	needDefaultFreeze := input.CommissionFreezeDays == nil
+	defaultRebateMode := SubsiteDefaultRebateMode
+	defaultFreezeDays := SubsiteDefaultCommissionFreezeDay
+	if needDefaultRebate || needDefaultFreeze {
+		var resolveErr error
+		defaultRebateMode, defaultFreezeDays, resolveErr = s.subsiteService.ResolveNewSubsiteDefaultsStrict(ctx)
+		if resolveErr != nil {
+			return nil, resolveErr
+		}
+	}
+	if needDefaultRebate {
+		rebateMode = defaultRebateMode
 	}
 	if rebateMode != SubsiteRebateModeSpreadOnly && rebateMode != SubsiteRebateModeHybrid {
 		return nil, infraerrors.BadRequest("INVALID_REBATE_MODE", "rebate_mode must be spread_only or hybrid")
@@ -3659,11 +3670,11 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be between 1.0 and 20.0")
 	}
 
-	freezeDays := SubsiteDefaultCommissionFreezeDay
+	freezeDays := defaultFreezeDays
 	if input.CommissionFreezeDays != nil {
 		freezeDays = *input.CommissionFreezeDays
 	}
-	if freezeDays < 0 || freezeDays > 365 {
+	if freezeDays < SubsiteCommissionFreezeDaysMin || freezeDays > SubsiteCommissionFreezeDaysMax {
 		return nil, infraerrors.BadRequest("INVALID_FREEZE_DAYS", "commission_freeze_days must be between 0 and 365")
 	}
 
@@ -4206,7 +4217,12 @@ func (s *SubsiteConsoleService) SubmitSubsiteApplication(ctx context.Context, us
 
 	var autoApprovedSub *Subsite
 	if cfg.AutoApprove && app != nil && app.ID > 0 {
-		approvedApp, createdSub, approveErr := repo.ApproveApplicationAtomic(ctx, app.ID, 0, "auto-approved", nil)
+		defaultFreezeDays := cfg.DefaultCommissionFreezeDays
+		defaultOpts := &AdminCreateSubsiteInput{
+			RebateMode:           cfg.DefaultRebateMode,
+			CommissionFreezeDays: &defaultFreezeDays,
+		}
+		approvedApp, createdSub, approveErr := repo.ApproveApplicationAtomic(ctx, app.ID, 0, "auto-approved", defaultOpts)
 		if approveErr != nil {
 			slog.Warn("subsite self-apply auto-approve failed; keeping application pending for admin review",
 				"application_id", app.ID,
@@ -4277,7 +4293,15 @@ func (s *SubsiteConsoleService) AdminApproveSubsiteApplication(ctx context.Conte
 		return nil, nil, ErrSubsiteApplicationNotFound
 	}
 	cleanNote := SanitizeSubsitePlainText(note, 500)
-	app, sub, err := repo.ApproveApplicationAtomic(ctx, appID, adminUserID, cleanNote, nil)
+	defaultRebateMode, defaultFreezeDays, err := s.subsiteService.ResolveNewSubsiteDefaultsStrict(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defaultOpts := &AdminCreateSubsiteInput{
+		RebateMode:           defaultRebateMode,
+		CommissionFreezeDays: &defaultFreezeDays,
+	}
+	app, sub, err := repo.ApproveApplicationAtomic(ctx, appID, adminUserID, cleanNote, defaultOpts)
 	if err != nil {
 		return nil, nil, err
 	}

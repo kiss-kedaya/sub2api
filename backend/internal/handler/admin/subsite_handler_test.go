@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -362,7 +363,7 @@ func (r *fakeAdminSubsiteRepo) ListApplications(_ context.Context, filter servic
 	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: filter.Page, PageSize: filter.PageSize, Pages: 1}, nil
 }
 
-func (r *fakeAdminSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, adminUserID int64, note string, _ *service.AdminCreateSubsiteInput) (*service.SubsiteApplication, *service.Subsite, error) {
+func (r *fakeAdminSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID, adminUserID int64, note string, opts *service.AdminCreateSubsiteInput) (*service.SubsiteApplication, *service.Subsite, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	a, ok := r.applications[appID]
@@ -381,18 +382,29 @@ func (r *fakeAdminSubsiteRepo) ApproveApplicationAtomic(_ context.Context, appID
 	if a.Status != service.SubsiteApplicationStatusPending {
 		return nil, nil, service.ErrSubsiteApplicationNotPending
 	}
+	rebateMode := service.SubsiteRebateModeSpreadOnly
+	freezeDays := 0
+	if opts != nil {
+		if strings.TrimSpace(opts.RebateMode) != "" {
+			rebateMode = strings.TrimSpace(opts.RebateMode)
+		}
+		if opts.CommissionFreezeDays != nil && *opts.CommissionFreezeDays >= 0 {
+			freezeDays = *opts.CommissionFreezeDays
+		}
+	}
 	now := time.Now().UTC()
 	r.nextSubsiteID++
 	sub := &service.Subsite{
-		ID:          r.nextSubsiteID,
-		OwnerUserID: a.UserID,
-		Status:      service.SubsiteStatusActive,
-		SiteName:    a.SiteName,
-		RebateMode:  service.SubsiteRebateModeSpreadOnly,
-		ApprovedAt:  &now,
-		ApprovedBy:  &adminUserID,
-		CreatedAt:   now,
-		UpdatedAt:   now,
+		ID:                   r.nextSubsiteID,
+		OwnerUserID:          a.UserID,
+		Status:               service.SubsiteStatusActive,
+		SiteName:             a.SiteName,
+		RebateMode:           rebateMode,
+		CommissionFreezeDays: freezeDays,
+		ApprovedAt:           &now,
+		ApprovedBy:           &adminUserID,
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}
 	r.subsites[sub.ID] = sub
 	r.wallets[sub.ID] = service.SubsiteWallet{SubsiteID: sub.ID}
@@ -1012,4 +1024,104 @@ func TestSubsiteHandler_UpdatePolicy_TogglesAllowOnlineBalanceClawback(t *testin
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"allow_online_balance_clawback":false`)
 	require.False(t, repo.subsites[10].AllowOnlineBalanceClawback)
+}
+
+func TestSubsiteHandler_Config_DefaultRebateModeAndFreezeDays(t *testing.T) {
+	settingRepo := &fakeAdminSettingRepo{values: map[string]string{}}
+	cfg := &config.Config{}
+	settingSvc := service.NewSettingService(settingRepo, cfg)
+	userRepo := &fakeAdminUserRepo{
+		users: map[int64]*service.User{
+			201: {ID: 201, Email: "u201@example.test", Status: service.StatusActive},
+			202: {ID: 202, Email: "u202@example.test", Status: service.StatusActive},
+			203: {ID: 203, Email: "u203@example.test", Status: service.StatusActive},
+		},
+	}
+	repo := &fakeAdminSubsiteRepo{
+		subsites: map[int64]*service.Subsite{},
+		domains:  map[int64]*service.SubsiteDomain{},
+		wallets:  map[int64]service.SubsiteWallet{},
+		userRepo: userRepo,
+		applications: map[int64]*service.SubsiteApplication{
+			11: {ID: 11, UserID: 203, SiteName: "PendingPartner", Status: service.SubsiteApplicationStatusPending},
+		},
+	}
+	subsiteSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	h := NewSubsiteHandler(consoleSvc)
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	g := r.Group("/api/v1/admin/subsites", func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+		c.Next()
+	})
+	g.GET("/config", h.GetConfig)
+	g.PUT("/config", h.UpdateConfig)
+	g.POST("", h.Create)
+	g.POST("/applications/:id/approve", h.ApproveApplication)
+
+	// 1. Default GET /config returns hybrid and 7 days.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"default_rebate_mode":"hybrid"`)
+	require.Contains(t, w.Body.String(), `"default_commission_freeze_days":7`)
+
+	// 2. Reject invalid enum, negative/over-limit freeze days, and non-integer freeze days.
+	for _, tc := range []struct {
+		body string
+		code string
+	}{
+		{`{"default_rebate_mode":"bogus"}`, "INVALID_DEFAULT_REBATE_MODE"},
+		{`{"default_rebate_mode":""}`, "INVALID_DEFAULT_REBATE_MODE"},
+		{`{"default_commission_freeze_days":-1}`, "INVALID_DEFAULT_FREEZE_DAYS"},
+		{`{"default_commission_freeze_days":366}`, "INVALID_DEFAULT_FREEZE_DAYS"},
+		{`{"default_commission_freeze_days":1.5}`, "INVALID_REQUEST"},
+	} {
+		w = httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusBadRequest, w.Code, tc.body)
+		require.Contains(t, w.Body.String(), tc.code, tc.body)
+	}
+
+	// 3. Persist valid defaults (spread_only, 14) and confirm GET returns them.
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"default_rebate_mode":"spread_only","default_commission_freeze_days":14}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"default_rebate_mode":"spread_only"`)
+	require.Contains(t, w.Body.String(), `"default_commission_freeze_days":14`)
+	require.Equal(t, "spread_only", settingRepo.values[service.SettingKeySubsiteDefaultRebateMode])
+	require.Equal(t, "14", settingRepo.values[service.SettingKeySubsiteDefaultCommissionFreezeDays])
+
+	// 4. POST /admin/subsites omitting policy fields applies global defaults.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites", bytes.NewBufferString(`{"owner_user_id":201,"site_name":"DefaultSub"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"rebate_mode":"spread_only"`)
+	require.Contains(t, w.Body.String(), `"commission_freeze_days":14`)
+
+	// 5. Explicit values override defaults (including 0 days).
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites", bytes.NewBufferString(`{"owner_user_id":202,"site_name":"OverrideSub","rebate_mode":"hybrid","commission_freeze_days":0}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"rebate_mode":"hybrid"`)
+	require.Contains(t, w.Body.String(), `"commission_freeze_days":0`)
+
+	// 6. Manual approval applies saved defaults.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/subsites/applications/11/approve", bytes.NewBufferString(`{"note":"ok"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"rebate_mode":"spread_only"`)
+	require.Contains(t, w.Body.String(), `"commission_freeze_days":14`)
 }
