@@ -735,8 +735,16 @@ func openAIWSRawItemsHasPrefix(items []json.RawMessage, prefix []json.RawMessage
 	}
 	for idx := range prefix {
 		// 快路径：客户端逐字节重发历史时直接比较，避免整轮历史的解码/再编码。
-		if bytes.Equal(bytes.TrimSpace(prefix[idx]), bytes.TrimSpace(items[idx])) {
+		prev, cur := bytes.TrimSpace(prefix[idx]), bytes.TrimSpace(items[idx])
+		if bytes.Equal(prev, cur) {
 			continue
+		}
+		// No valid JSON object/array can normalize to a scalar, or vice
+		// versa. The same holds for our invalid-JSON fallback (trim only).
+		// Avoid decoding a large replayed message just to compare it with
+		// a new string input on the next turn.
+		if len(prev) > 0 && len(cur) > 0 && prev[0] != cur[0] && (prev[0] == '{' || prev[0] == '[' || cur[0] == '{' || cur[0] == '[') {
+			return false
 		}
 		previousNormalized := normalizeOpenAIWSJSONForCompareOrRaw(prefix[idx])
 		currentNormalized := normalizeOpenAIWSJSONForCompareOrRaw(items[idx])

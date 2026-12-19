@@ -266,21 +266,24 @@ const (
 )
 
 type channelMonitorV2RecomputeOpts struct {
-	errorLookback time.Duration
-	prune         bool
+	errorLookback          time.Duration
+	prune                  bool
+	rebuildBoundaryAligned bool
 }
 
 func (r *channelMonitorV2Repository) RecomputeRange(ctx context.Context, start, end time.Time) error {
 	return r.recomputeRange(ctx, start, end, channelMonitorV2RecomputeOpts{
-		errorLookback: channelMonitorV2ErrorLookbackBackfill,
-		prune:         true,
+		errorLookback:          channelMonitorV2ErrorLookbackBackfill,
+		prune:                  true,
+		rebuildBoundaryAligned: true,
 	})
 }
 
 func (r *channelMonitorV2Repository) RecomputeLiveRange(ctx context.Context, start, end time.Time) error {
 	return r.recomputeRange(ctx, start, end, channelMonitorV2RecomputeOpts{
-		errorLookback: channelMonitorV2ErrorLookbackLive,
-		prune:         false,
+		errorLookback:          channelMonitorV2ErrorLookbackLive,
+		prune:                  false,
+		rebuildBoundaryAligned: false,
 	})
 }
 
@@ -337,7 +340,7 @@ func (r *channelMonitorV2Repository) recomputeRange(ctx context.Context, start, 
 	if _, err = tx.ExecContext(ctx, channelMonitorV2HistogramSyncSQL, start, end); err != nil {
 		return fmt.Errorf("sync channel monitor v2 histograms: %w", err)
 	}
-	if err = r.recomputeFixedRollups(ctx, tx, start, end); err != nil {
+	if err = r.recomputeFixedRollups(ctx, tx, start, end, now, opts.rebuildBoundaryAligned); err != nil {
 		return err
 	}
 	// Drop rows past per-tier TTL (1m short, coarse rollups long). Safe after rollup
@@ -530,8 +533,8 @@ ON CONFLICT (id) DO UPDATE SET
 //     nest cleanly (60 | 300 | 3600 | 43200 and 3600 | 86400), so every target
 //     bucket is an exact disjoint union of parent buckets.
 //   - 86400s MUST cascade from 3600s (never 43200s): dropCoarseRollupsStartingIn
-//     drops in-progress 43200s buckets when a window starts at 00:00/12:00 inside
-//     one 12h bucket, whereas 3600s is always maintained on every tick.
+//     drops in-progress 43200s buckets on live ticks (and unclosed
+//     boundary-aligned windows), whereas 3600s is always maintained on every tick.
 //   - For each tier, user_metrics_rollup is synced BEFORE metrics_rollup. When
 //     cascading metrics_rollup, raw_m reads parent metrics_rollup (12 additive
 //     columns only — never parent cache_filtered_*) and u_model reads parent
@@ -561,16 +564,17 @@ var channelMonitorV2FixedRollupTiers = []channelMonitorV2FixedRollupTier{
 	{seconds: 86400, parentSeconds: 3600},
 }
 
-func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, tx *sql.Tx, start, end time.Time) error {
+func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, tx *sql.Tx, start, end, now time.Time, rebuildBoundaryAligned bool) error {
 	if !start.Before(end) {
 		return nil
 	}
 	for _, tier := range channelMonitorV2FixedRollupTiers {
 		// Coarse buckets are immutable between boundaries during the normal
-		// trailing refresh. Historical backfills and boundary-crossing windows
-		// still rebuild them; this avoids repeatedly regrouping the full current
-		// day/user table every few minutes.
-		if tier.seconds >= 43200 && sameFixedRollupBucket(start, end, tier.seconds) {
+		// trailing refresh. Completed boundary-aligned historical backfills and
+		// boundary-crossing windows rebuild them; live ticks and in-progress
+		// coarse buckets skip and drop rows starting in the window so a partial
+		// slice is never frozen as a full 12h/1d bucket.
+		if tier.seconds >= 43200 && shouldSkipFixedRollup(start, end, now, tier.seconds, rebuildBoundaryAligned) {
 			if err := dropCoarseRollupsStartingIn(ctx, tx, tier.seconds, start, end); err != nil {
 				return err
 			}
@@ -600,7 +604,8 @@ func (r *channelMonitorV2Repository) recomputeFixedRollups(ctx context.Context, 
 // tier was wiped without being rebuilt: the in-progress 12h/1d bucket disappears
 // from the second minute it exists until the window crosses the next boundary,
 // when it is rebuilt complete. That is what the 7d/30d views have always shown,
-// so it is kept exactly (changing it is a product decision, not a tuning one).
+// so it is kept for live ticks and in-progress boundary-aligned windows
+// (changing it is a product decision, not a tuning one).
 func dropCoarseRollupsStartingIn(ctx context.Context, tx *sql.Tx, seconds int, start, end time.Time) error {
 	size := time.Duration(seconds) * time.Second
 	first := start.Truncate(size)
@@ -619,6 +624,36 @@ func dropCoarseRollupsStartingIn(ctx context.Context, tx *sql.Tx, seconds int, s
 		}
 	}
 	return nil
+}
+
+// shouldSkipFixedRollup decides whether a coarse rollup tier stays unbuilt for
+// [start, end). Live ticks keep the existing same-bucket skip so in-progress
+// boundary-starting windows drop rather than freeze a partial 12h/1d bucket;
+// RecomputeRange rebuilds boundary-aligned windows once the coarse bucket has
+// closed (bucketEnd <= now), avoiding partial freezes during cold-start
+// bootstrap or same-day backfill chunks.
+func shouldSkipFixedRollup(start, end, now time.Time, seconds int, rebuildBoundaryAligned bool) bool {
+	if !sameFixedRollupBucket(start, end, seconds) {
+		return false
+	}
+	if !rebuildBoundaryAligned {
+		return true
+	}
+	if canSkipFixedRollup(start, end, seconds) {
+		return true
+	}
+	interval := time.Duration(seconds) * time.Second
+	bucketEnd := start.Truncate(interval).Add(interval)
+	return !now.IsZero() && bucketEnd.After(now)
+}
+
+// canSkipFixedRollup reports whether a coarse rollup can be left as is. The
+// window must stay inside one bucket and must not start on its boundary: a
+// window starting on a 12h/1d boundary (for example a day-aligned historical
+// backfill chunk) must rebuild that bucket instead of skipping or dropping it.
+func canSkipFixedRollup(start, end time.Time, seconds int) bool {
+	interval := time.Duration(seconds) * time.Second
+	return sameFixedRollupBucket(start, end, seconds) && !start.Equal(start.Truncate(interval))
 }
 
 func sameFixedRollupBucket(start, end time.Time, seconds int) bool {

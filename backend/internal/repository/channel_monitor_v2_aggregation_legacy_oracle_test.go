@@ -107,7 +107,7 @@ func (r *channelMonitorV2Repository) recomputeRangeLegacy(ctx context.Context, s
 	if _, err = tx.ExecContext(ctx, legacyCMV2ErrorAggregationSQL, start, end, int64(lookback/time.Second)); err != nil {
 		return fmt.Errorf("aggregate channel monitor v2 errors: %w", err)
 	}
-	if err = r.recomputeFixedRollupsLegacy(ctx, tx, start, end); err != nil {
+	if err = r.recomputeFixedRollupsLegacy(ctx, tx, start, end, now, opts.rebuildBoundaryAligned); err != nil {
 		return err
 	}
 	// Drop rows past per-tier TTL (1m short, coarse rollups long). Safe after rollup
@@ -315,13 +315,13 @@ ON CONFLICT (id) DO UPDATE SET
 
 var legacyCMV2FixedRollupSeconds = []int{300, 3600, 43200, 86400}
 
-func (r *channelMonitorV2Repository) recomputeFixedRollupsLegacy(ctx context.Context, tx *sql.Tx, start, end time.Time) error {
+func (r *channelMonitorV2Repository) recomputeFixedRollupsLegacy(ctx context.Context, tx *sql.Tx, start, end, now time.Time, rebuildBoundaryAligned bool) error {
 	for _, seconds := range legacyCMV2FixedRollupSeconds {
 		// Coarse buckets are immutable between boundaries during the normal
-		// trailing refresh. Historical backfills and boundary-crossing windows
-		// still rebuild them; this avoids repeatedly regrouping the full current
-		// day/user table every few minutes.
-		if seconds >= 43200 && legacySameFixedRollupBucket(start, end, seconds) {
+		// trailing refresh. Completed boundary-aligned historical backfills and
+		// boundary-crossing windows still rebuild them; live ticks and
+		// in-progress coarse buckets leave the deleted bucket absent.
+		if seconds >= 43200 && legacyShouldSkipFixedRollup(start, end, now, seconds, rebuildBoundaryAligned) {
 			continue
 		}
 		interval := fmt.Sprintf("%d seconds", seconds)
@@ -349,6 +349,26 @@ func (r *channelMonitorV2Repository) recomputeFixedRollupsLegacy(ctx context.Con
 		}
 	}
 	return nil
+}
+
+func legacyShouldSkipFixedRollup(start, end, now time.Time, seconds int, rebuildBoundaryAligned bool) bool {
+	if !legacySameFixedRollupBucket(start, end, seconds) {
+		return false
+	}
+	if !rebuildBoundaryAligned {
+		return true
+	}
+	if legacyCanSkipFixedRollup(start, end, seconds) {
+		return true
+	}
+	interval := time.Duration(seconds) * time.Second
+	bucketEnd := start.Truncate(interval).Add(interval)
+	return !now.IsZero() && bucketEnd.After(now)
+}
+
+func legacyCanSkipFixedRollup(start, end time.Time, seconds int) bool {
+	interval := time.Duration(seconds) * time.Second
+	return legacySameFixedRollupBucket(start, end, seconds) && !start.Equal(start.Truncate(interval))
 }
 
 func legacySameFixedRollupBucket(start, end time.Time, seconds int) bool {

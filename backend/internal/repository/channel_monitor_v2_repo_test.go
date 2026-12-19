@@ -535,6 +535,54 @@ func TestSameFixedRollupBucket(t *testing.T) {
 	require.False(t, sameFixedRollupBucket(start, start.Add(24*time.Hour), 86400))
 }
 
+func TestCanSkipFixedRollup(t *testing.T) {
+	// Trailing refresh inside the current day: the day rollup is untouched.
+	start := time.Date(2026, 8, 7, 10, 0, 0, 0, time.UTC)
+	require.True(t, canSkipFixedRollup(start, start.Add(10*time.Minute), 86400))
+	require.False(t, canSkipFixedRollup(start, start.Add(15*time.Hour), 43200))
+
+	// Day-aligned historical backfill: must rebuild coarse rollups starting in the window.
+	day := time.Date(2026, 1, 9, 0, 0, 0, 0, time.UTC)
+	require.False(t, canSkipFixedRollup(day, day.Add(24*time.Hour), 86400))
+	require.False(t, canSkipFixedRollup(day, day.Add(6*time.Hour), 86400))
+	require.False(t, canSkipFixedRollup(day, day.Add(6*time.Hour), 43200))
+	noon := day.Add(12 * time.Hour)
+	require.False(t, canSkipFixedRollup(noon, noon.Add(5*time.Minute), 43200))
+	require.True(t, canSkipFixedRollup(noon, noon.Add(5*time.Minute), 86400))
+}
+
+func TestShouldSkipFixedRollup(t *testing.T) {
+	day := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
+	noon := day.Add(12 * time.Hour)
+	pastNow := day.Add(48 * time.Hour)
+
+	// Live ticks (rebuildBoundaryAligned=false) always skip inside one bucket,
+	// including windows starting on 00:00 / 12:00 so dropCoarseRollupsStartingIn
+	// removes the in-progress bucket instead of freezing a 2m slice.
+	require.True(t, shouldSkipFixedRollup(day, day.Add(2*time.Minute), day.Add(2*time.Minute), 43200, false))
+	require.True(t, shouldSkipFixedRollup(day, day.Add(2*time.Minute), day.Add(2*time.Minute), 86400, false))
+	require.True(t, shouldSkipFixedRollup(noon, noon.Add(2*time.Minute), noon.Add(2*time.Minute), 43200, false))
+	require.True(t, shouldSkipFixedRollup(day, day.Add(6*time.Hour), day.Add(6*time.Hour), 86400, false))
+	require.False(t, shouldSkipFixedRollup(noon.Add(-time.Minute), noon.Add(time.Minute), noon.Add(time.Minute), 43200, false))
+	require.False(t, shouldSkipFixedRollup(day.Add(23*time.Hour+59*time.Minute), day.Add(24*time.Hour+time.Minute), day.Add(24*time.Hour+time.Minute), 86400, false))
+
+	// Completed backfill windows (rebuildBoundaryAligned=true, bucketEnd <= now) rebuild.
+	require.False(t, shouldSkipFixedRollup(day, day.Add(24*time.Hour), pastNow, 86400, true))
+	require.False(t, shouldSkipFixedRollup(day, day.Add(24*time.Hour), day.Add(24*time.Hour), 86400, true))
+	require.False(t, shouldSkipFixedRollup(day, day.Add(6*time.Hour), pastNow, 43200, true))
+	require.False(t, shouldSkipFixedRollup(day, day.Add(6*time.Hour), pastNow, 86400, true))
+	require.False(t, shouldSkipFixedRollup(noon, noon.Add(5*time.Minute), pastNow, 43200, true))
+	require.True(t, shouldSkipFixedRollup(noon, noon.Add(5*time.Minute), pastNow, 86400, true))
+
+	// Cold-start bootstrap / same-day backfill chunks whose coarse bucket has not
+	// closed yet (bucketEnd > now) skip and drop so a partial slice never freezes.
+	require.True(t, shouldSkipFixedRollup(day, day.Add(2*time.Hour), day.Add(2*time.Hour), 43200, true))
+	require.True(t, shouldSkipFixedRollup(day, day.Add(2*time.Hour), day.Add(2*time.Hour), 86400, true))
+	require.True(t, shouldSkipFixedRollup(noon, noon.Add(2*time.Hour), noon.Add(2*time.Hour), 43200, true))
+	require.False(t, shouldSkipFixedRollup(day, day.Add(time.Hour), noon.Add(5*time.Minute), 43200, true))
+	require.True(t, shouldSkipFixedRollup(day, day.Add(time.Hour), noon.Add(5*time.Minute), 86400, true))
+}
+
 // Needles present in service.ClassifyChannelMonitorV2Error must appear in the
 // aggregation SQL CASE so rollup categories match drilldown classification.
 func TestChannelMonitorV2SQLTaxonomyContainsGoNeedles(t *testing.T) {
