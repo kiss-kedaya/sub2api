@@ -234,3 +234,54 @@ func TestPendingUnassignedAddressRemainsDurableForLaterReconciliation(t *testing
 		})
 	}
 }
+
+func TestStablecoinOwnershipCheckedBeforeThresholds(t *testing.T) {
+	cases := []struct {
+		name              string
+		raw               int64
+		ours              bool
+		userID            int64
+		wantInsertReason  string
+		wantNotifications int
+	}{
+		{"foreign below min skipped without DB write", 100_000, false, 0, "", 0},
+		{"foreign above max skipped without DB write or alert", 11_000_000, false, 0, "", 0},
+		{"owned unassigned below min persists silently", 100_000, true, 0, ReasonBelowMin, 0},
+		{"owned unassigned normal amount persists and notifies", 1_000_000, true, 0, ReasonUnassigned, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				mock.ExpectClose()
+				if err := db.Close(); err != nil {
+					t.Errorf("close ownership db: %v", err)
+				}
+			}()
+			creditor := &countingCreditor{}
+			l := New(db, creditor, fixedResolver{userID: tc.userID, ours: tc.ours}, 1, 10, 1)
+			tr := depositTransfer(tc.raw)
+			expectDepositState(mock, tr, stateRows())
+			if tc.wantInsertReason != "" {
+				mock.ExpectExec(`INSERT INTO deposit_transactions`).WithArgs(
+					tr.Chain, tr.TxHash, tr.LogIndex, tr.From, tr.To, tr.Token, sqlmock.AnyArg(), tr.BlockNumber, tr.BlockHash, "ignored", tc.wantInsertReason,
+				).WillReturnResult(sqlmock.NewResult(1, 1))
+			}
+			notifications := 0
+			l.SetUnmatchedNotifier(func(context.Context, scanner.Transfer, string) { notifications++ })
+			credited, err := l.Process(t.Context(), tr, 6)
+			if credited || err != nil {
+				t.Fatalf("credited=%v err=%v, want false, nil", credited, err)
+			}
+			if creditor.calls != 0 || notifications != tc.wantNotifications {
+				t.Fatalf("credits=%d notifications=%d, want 0, %d", creditor.calls, notifications, tc.wantNotifications)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

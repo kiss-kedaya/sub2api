@@ -329,6 +329,19 @@ func (l *Ledger) process(ctx context.Context, t scanner.Transfer, decimals int, 
 		return l.processNative(ctx, t, decimals, state, provisional)
 	}
 
+	// Verify ownership before threshold checks so non-scanner callers cannot
+	// persist orphan ignored/below_min rows (or alert on above_max) for foreign
+	// addresses. Unassigned/disabled owned addresses still flow through the
+	// min/max checks below so dust stays silenced while >= minAmount alerts.
+	userID, isOurs, err := l.resolver.ResolveDeposit(ctx, t.Chain, t.To)
+	if err != nil {
+		return false, fmt.Errorf("resolve deposit: %w", err)
+	}
+	if !isOurs {
+		// Not our address at all: nothing to record.
+		return false, nil
+	}
+
 	// Stablecoin path: a token amount is already a USD/USDT amount.
 	amountDecimal := decimal.NewFromBigInt(t.Amount, -int32(decimals))
 	if amountDecimal.LessThan(decimal.NewFromFloat(l.minAmount)) {
@@ -340,14 +353,6 @@ func (l *Ledger) process(ctx context.Context, t scanner.Transfer, decimals int, 
 		return false, l.ignore(ctx, t, decimals, ReasonAboveMax, reason)
 	}
 
-	userID, isOurs, err := l.resolver.ResolveDeposit(ctx, t.Chain, t.To)
-	if err != nil {
-		return false, fmt.Errorf("resolve deposit: %w", err)
-	}
-	if !isOurs {
-		// Not our address at all: nothing to record.
-		return false, nil
-	}
 	if userID == 0 {
 		// Ours but unassigned (pool) or disabled: record for reconciliation.
 		return false, l.ignore(ctx, t, decimals, ReasonUnassigned, "address is not assigned to a user")

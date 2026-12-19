@@ -1,12 +1,17 @@
 package sweeper
 
 import (
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
+	sqlite "modernc.org/sqlite"
 )
 
 func signSweep(t *testing.T, gasLimit uint64) string {
@@ -132,4 +137,119 @@ func TestRevertedManualReviewCircuitBreaker(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+var registerSweeperSQLiteNowOnce sync.Once
+
+func TestHandleRevertedManualReviewExcludesEstimateGasFailures(t *testing.T) {
+	registerSweeperSQLiteNowOnce.Do(func() {
+		_ = sqlite.RegisterScalarFunction("NOW", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+			return time.Now().UTC().Format(time.RFC3339Nano), nil
+		})
+	})
+
+	newSweepDB := func(t *testing.T) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		if _, err := db.Exec(`CREATE TABLE sweep_records (
+			id INTEGER PRIMARY KEY,
+			chain TEXT NOT NULL,
+			from_address TEXT NOT NULL,
+			token TEXT NOT NULL,
+			status TEXT NOT NULL,
+			error TEXT,
+			updated_at TEXT
+		)`); err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+
+	const (
+		confirmedReverted = "confirmed transaction reverted; automatic replacement/funding refused"
+		releasedReverted  = "stale pending released: reverted transfer released for replan"
+		estimateGasErr    = "sweep refused: native gas estimation reverted"
+		pausedErr         = "sweep refused: paused after 2 consecutive reverted transfers; manual review required before retry"
+		gasTopUpReverted  = "confirmed gas top-up reverted; automatic replacement/funding refused"
+	)
+
+	cases := []struct {
+		name  string
+		prior []struct {
+			id     int64
+			status string
+			err    string
+		}
+		wantStatus string
+	}{
+		{
+			name: "estimateGas failure paused text and gas top-up revert do not consume revert streak",
+			prior: []struct {
+				id     int64
+				status string
+				err    string
+			}{
+				{1, "failed", estimateGasErr},
+				{2, "manual_review", pausedErr},
+				{3, "manual_review", gasTopUpReverted},
+			},
+			wantStatus: "failed",
+		},
+		{
+			name: "prior released revert plus current confirmed revert pauses in manual_review",
+			prior: []struct {
+				id     int64
+				status string
+				err    string
+			}{
+				{1, "failed", releasedReverted},
+			},
+			wantStatus: "manual_review",
+		},
+		{
+			name: "swept record resets prior revert streak",
+			prior: []struct {
+				id     int64
+				status string
+				err    string
+			}{
+				{1, "failed", releasedReverted},
+				{2, "swept", ""},
+				{3, "failed", estimateGasErr},
+			},
+			wantStatus: "failed",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newSweepDB(t)
+			entry := PlanEntry{Chain: "bsc", Address: "0xAbCd", Token: NativeToken}
+			for _, p := range tc.prior {
+				if _, err := db.Exec(`INSERT INTO sweep_records(id, chain, from_address, token, status, error) VALUES (?, 'bsc', '0xabcd', 'native', ?, ?)`,
+					p.id, p.status, p.err); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const currentID int64 = 10
+			if _, err := db.Exec(`INSERT INTO sweep_records(id, chain, from_address, token, status, error) VALUES (?, 'bsc', '0xAbCd', 'native', 'manual_review', ?)`,
+				currentID, confirmedReverted); err != nil {
+				t.Fatal(err)
+			}
+
+			e := &Executor{db: db}
+			job := &sweepJob{ID: currentID, PlanEntry: entry, Version: 1, Revision: 1, Status: "manual_review", Error: confirmedReverted}
+			out, err := e.resume(t.Context(), job)
+			if err != nil {
+				t.Fatalf("resume returned unexpected error: %v", err)
+			}
+			if out.Status != tc.wantStatus {
+				t.Fatalf("status = %q (err=%q), want %q", out.Status, out.Error, tc.wantStatus)
+			}
+		})
+	}
 }

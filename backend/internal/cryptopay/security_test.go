@@ -2,15 +2,18 @@ package cryptopay
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 const testSecurityInvalidatedAt = "2026-11-20T19:51:46Z"
@@ -226,4 +229,45 @@ func TestIdleGuardKeepsSharedChainsGuardedWhenHDDisabled(t *testing.T) {
 	nativeActive := svc.activeNativeGuardChains()
 	require.True(t, nativeActive[ChainBSC], "HD chain native poll is owned by the active poller")
 	require.False(t, nativeActive[ChainPolygon], "shared-only chain has Native=false and must stay in idle native polling")
+}
+
+func TestHasResidualChainExposureIgnoresBelowMinDust(t *testing.T) {
+	setupDB := func(t *testing.T) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		for _, stmt := range []string{
+			`CREATE TABLE deposit_transactions (chain TEXT, status TEXT, reason TEXT, to_address TEXT, token TEXT, amount NUMERIC)`,
+			`CREATE TABLE sweep_records (chain TEXT, status TEXT, from_address TEXT, token TEXT, amount NUMERIC)`,
+		} {
+			_, err := db.Exec(stmt)
+			require.NoError(t, err)
+		}
+		return db
+	}
+
+	cases := []struct {
+		name   string
+		status string
+		reason any
+		want   bool
+	}{
+		{"ignored below_min dust excluded", "ignored", ledger.ReasonBelowMin, false},
+		{"ignored above_max kept", "ignored", ledger.ReasonAboveMax, true},
+		{"ignored address_unassigned kept", "ignored", ledger.ReasonUnassigned, true},
+		{"ignored null reason kept", "ignored", nil, true},
+		{"dead_letter kept even with below_min reason", "dead_letter", ledger.ReasonBelowMin, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupDB(t)
+			_, err := db.Exec(`INSERT INTO deposit_transactions(chain, status, reason, to_address, token, amount) VALUES ('base', ?, ?, '0xabc', 'usdt', 1)`,
+				tc.status, tc.reason)
+			require.NoError(t, err)
+			svc := &Service{db: db}
+			got := svc.hasResidualChainExposure(t.Context(), ChainBase, time.Now())
+			require.Equal(t, tc.want, got)
+		})
+	}
 }

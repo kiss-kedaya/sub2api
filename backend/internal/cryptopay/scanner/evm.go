@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"math/rand"
 	"runtime/debug"
@@ -392,26 +393,75 @@ func (s *EVMScanner) scanRange(ctx context.Context, chain string, fromBlock, toB
 	return s.scanRangeSharded(ctx, chain, fromBlock, toBlock, tokens, recipients, outgoing)
 }
 
+// maxDeterministicSpanSplitsPerBatch bounds the per-batch sub-requests allowed
+// when a node returns an explicit block SpanLimit (e.g. span_limit: 100). It is
+// isolated per batch so N address batches never exhaust the shared adaptive
+// split budget, while still refusing runaway amplification (e.g. span_limit: 1
+// on a wide range).
+const maxDeterministicSpanSplitsPerBatch = 64
+
+func (s *EVMScanner) effectiveBlockSpan(span uint64) uint64 {
+	if span == 0 || s.pool == nil {
+		return span
+	}
+	if limits, ok := s.pool.TightestLimits(); ok && limits.MaxBlocks > 0 && limits.MaxBlocks < span {
+		span = limits.MaxBlocks
+	}
+	return effectiveSpanForPool(s.pool, span)
+}
+
 func (s *EVMScanner) scanRangeSharded(ctx context.Context, chain string, fromBlock, toBlock uint64, tokens []string, recipients []string, outgoing bool) ([]Transfer, error) {
 	if len(recipients) == 0 || len(tokens) == 0 || toBlock < fromBlock {
 		return nil, nil
 	}
 	recipientSet := addressSet(recipients)
 
-	// One budget per scanRange, shared by every concurrent batch: a dense or slow
-	// range may be subdivided, but a node failing every request can never turn
-	// one pass into a request storm. Each scanRange creates its own syncWitness
-	// so near-tip empty logs cannot be validated by a stale pass-start head while
-	// deep ranges still reuse pool.CachedEndpointHead with a regression margin.
+	// One non-deterministic split budget per scanRange, shared by every
+	// concurrent batch and chunk: a dense or slow range may be subdivided, but
+	// a node failing every request can never turn one pass into a request storm.
+	// Each scanRange creates its own syncWitness so near-tip empty logs cannot
+	// be validated by a stale pass-start head while deep ranges still reuse
+	// pool.CachedEndpointHead with a regression margin.
 	budget := newGetLogsBudget(maxGetLogsSplitRequests)
 	witness := newSyncWitness(s.pool)
 	size := s.effectiveBatchSize()
+
+	var out []Transfer
+	var scanErrs []error
+	for chunkFrom := fromBlock; ; {
+		if ctx.Err() != nil {
+			scanErrs = append(scanErrs, unscannedBatchErrorSized(ctx, chain, chunkFrom, toBlock, 0, len(recipients), size))
+			break
+		}
+		remaining := toBlock - chunkFrom
+		chunkSpan := remaining
+		if remaining < math.MaxUint64 {
+			chunkSpan = remaining + 1
+		}
+		chunkSpan = s.effectiveBlockSpan(chunkSpan)
+		chunkTo := toBlock
+		if chunkSpan > 0 && chunkSpan <= remaining {
+			chunkTo = chunkFrom + chunkSpan - 1
+		}
+		transfers, chunkErrs := s.scanRangeShardedChunk(ctx, chain, chunkFrom, chunkTo, tokens, recipients, recipientSet, outgoing, size, budget, witness)
+		out = append(out, transfers...)
+		scanErrs = append(scanErrs, chunkErrs...)
+		if chunkTo == toBlock {
+			break
+		}
+		chunkFrom = chunkTo + 1
+	}
+	return out, errors.Join(scanErrs...)
+}
+
+func (s *EVMScanner) scanRangeShardedChunk(ctx context.Context, chain string, fromBlock, toBlock uint64, tokens []string, recipients []string, recipientSet map[string]struct{}, outgoing bool, size int, budget *getLogsBudget, witness *syncWitness) ([]Transfer, []error) {
 	results := make([]batchResult, (len(recipients)+size-1)/size)
 	scanBatch := func(index int) {
 		start := index * size
 		end := min(start+size, len(recipients))
+		spanBudget := newGetLogsBudget(maxDeterministicSpanSplitsPerBatch)
 		result := batchResult{done: true}
-		if logs, err := s.getLogsAdaptive(ctx, chain, fromBlock, toBlock, tokens, recipients[start:end], outgoing, index, budget, witness); err != nil {
+		if logs, err := s.getLogsAdaptiveWithSpanBudget(ctx, chain, fromBlock, toBlock, tokens, recipients[start:end], outgoing, index, budget, spanBudget, witness); err != nil {
 			result.err = err
 		} else {
 			result.transfers = logsToTransfers(chain, logs, recipientSet, outgoing)
@@ -465,7 +515,7 @@ func (s *EVMScanner) scanRangeSharded(ctx context.Context, chain string, fromBlo
 	if unscanned >= 0 {
 		scanErrs = append(scanErrs, unscannedBatchErrorSized(ctx, chain, fromBlock, toBlock, unscanned, len(recipients), size))
 	}
-	return out, errors.Join(scanErrs...)
+	return out, scanErrs
 }
 
 // batchResult is the outcome of one address batch. Each slot is written only by
@@ -869,6 +919,10 @@ func (w *syncWitness) require(ctx context.Context, endpoint string, height uint6
 // Splits are disjoint, so no log repeats. The halves of one batch run one after
 // the other; only the budget is shared with the batches running beside it.
 func (s *EVMScanner) getLogsAdaptive(ctx context.Context, chain string, from, to uint64, tokens, addresses []string, outgoing bool, batch int, budget *getLogsBudget, witness *syncWitness) ([]evmLog, error) {
+	return s.getLogsAdaptiveWithSpanBudget(ctx, chain, from, to, tokens, addresses, outgoing, batch, budget, newGetLogsBudget(maxDeterministicSpanSplitsPerBatch), witness)
+}
+
+func (s *EVMScanner) getLogsAdaptiveWithSpanBudget(ctx context.Context, chain string, from, to uint64, tokens, addresses []string, outgoing bool, batch int, budget, spanBudget *getLogsBudget, witness *syncWitness) ([]evmLog, error) {
 	logs, err := s.getLogs(ctx, from, to, tokens, addresses, outgoing, witness)
 	if err == nil {
 		return logs, nil
@@ -877,6 +931,35 @@ func (s *EVMScanner) getLogsAdaptive(ctx context.Context, chain string, from, to
 	canSplitFailure := errors.As(err, &failure) &&
 		(failure.Kind == "response" || (failure.Kind == "remote" && failure.RPCCode != 429 && failure.Reason != "rate limited"))
 	isTopicLimit := failure != nil && (failure.TopicLimit > 0 || failure.Reason == rpc.ReasonTopicLimit)
+	isSpanLimit := !isTopicLimit && failure != nil && to > from && failure.SpanLimit > 0 && to-from >= failure.SpanLimit
+	if isSpanLimit {
+		if ctx.Err() == nil && canSplitFailure && spanBudget != nil {
+			chunkSize := failure.SpanLimit
+			chunks := (to-from)/chunkSize + 1
+			if chunks <= uint64(maxDeterministicSpanSplitsPerBatch) && spanBudget.reserve(int64(chunks)) {
+				var out []evmLog
+				for cur := from; ; {
+					if ctx.Err() != nil {
+						return nil, &LogsError{Chain: chain, FromBlock: cur, ToBlock: to, Batch: batch, Addresses: len(addresses), Err: rpc.NewTransportFailure(ctx.Err())}
+					}
+					end := to
+					if to-cur >= chunkSize {
+						end = cur + chunkSize - 1
+					}
+					sub, subErr := s.getLogsAdaptiveWithSpanBudget(ctx, chain, cur, end, tokens, addresses, outgoing, batch, budget, spanBudget, witness)
+					if subErr != nil {
+						return nil, subErr
+					}
+					out = append(out, sub...)
+					if end == to {
+						return out, nil
+					}
+					cur = end + 1
+				}
+			}
+		}
+		return nil, &LogsError{Chain: chain, FromBlock: from, ToBlock: to, Batch: batch, Addresses: len(addresses), Err: err}
+	}
 	canSplitSize := (to > from || len(addresses) > minSplitAddresses)
 	if isTopicLimit {
 		// Topic-count limits depend only on the address list; shrinking blocks
@@ -895,11 +978,11 @@ func (s *EVMScanner) getLogsAdaptive(ctx context.Context, chain string, from, to
 		if failure.TopicLimit > 0 && failure.TopicLimit < len(addresses) {
 			cut = failure.TopicLimit
 		}
-		left, leftErr := s.getLogsAdaptive(ctx, chain, from, to, tokens, addresses[:cut], outgoing, batch, budget, witness)
+		left, leftErr := s.getLogsAdaptiveWithSpanBudget(ctx, chain, from, to, tokens, addresses[:cut], outgoing, batch, budget, spanBudget, witness)
 		if leftErr != nil {
 			return nil, leftErr
 		}
-		right, rightErr := s.getLogsAdaptive(ctx, chain, from, to, tokens, addresses[cut:], outgoing, batch, budget, witness)
+		right, rightErr := s.getLogsAdaptiveWithSpanBudget(ctx, chain, from, to, tokens, addresses[cut:], outgoing, batch, budget, spanBudget, witness)
 		if rightErr != nil {
 			return nil, rightErr
 		}
@@ -907,25 +990,22 @@ func (s *EVMScanner) getLogsAdaptive(ctx context.Context, chain string, from, to
 	}
 	if to > from {
 		mid := from + (to-from)/2
-		if failure.SpanLimit > 0 && failure.SpanLimit < to-from+1 {
-			mid = from + failure.SpanLimit - 1
-		}
-		left, leftErr := s.getLogsAdaptive(ctx, chain, from, mid, tokens, addresses, outgoing, batch, budget, witness)
+		left, leftErr := s.getLogsAdaptiveWithSpanBudget(ctx, chain, from, mid, tokens, addresses, outgoing, batch, budget, spanBudget, witness)
 		if leftErr != nil {
 			return nil, leftErr
 		}
-		right, rightErr := s.getLogsAdaptive(ctx, chain, mid+1, to, tokens, addresses, outgoing, batch, budget, witness)
+		right, rightErr := s.getLogsAdaptiveWithSpanBudget(ctx, chain, mid+1, to, tokens, addresses, outgoing, batch, budget, spanBudget, witness)
 		if rightErr != nil {
 			return nil, rightErr
 		}
 		return append(left, right...), nil
 	}
 	half := len(addresses) / 2
-	left, leftErr := s.getLogsAdaptive(ctx, chain, from, to, tokens, addresses[:half], outgoing, batch, budget, witness)
+	left, leftErr := s.getLogsAdaptiveWithSpanBudget(ctx, chain, from, to, tokens, addresses[:half], outgoing, batch, budget, spanBudget, witness)
 	if leftErr != nil {
 		return nil, leftErr
 	}
-	right, rightErr := s.getLogsAdaptive(ctx, chain, from, to, tokens, addresses[half:], outgoing, batch, budget, witness)
+	right, rightErr := s.getLogsAdaptiveWithSpanBudget(ctx, chain, from, to, tokens, addresses[half:], outgoing, batch, budget, spanBudget, witness)
 	if rightErr != nil {
 		return nil, rightErr
 	}
