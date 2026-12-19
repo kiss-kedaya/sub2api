@@ -216,6 +216,10 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
       createObjectURL: createObjectUrlMock,
       revokeObjectURL: revokeObjectUrlMock,
     })
+    Object.defineProperty(window, 'isSecureContext', {
+      configurable: true,
+      value: true,
+    })
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText: clipboardWriteTextMock },
@@ -471,5 +475,115 @@ describe('AdminSubsiteWithdrawalsPanel', () => {
     expect(wrapper.get('[data-testid="admin-withdrawal-audit-reference"]').text()).toContain('demo-tx-hash-9a8b7c6d')
 
     wrapper.unmount()
+  })
+
+  it('uses synchronous iOS copy inside modal and shares Alipay QR via Web Share API on iOS', async () => {
+    const origUA = navigator.userAgent
+    const origShare = (navigator as any).share
+    const origCanShare = (navigator as any).canShare
+    const origExecCommand = (document as any).execCommand
+    const shareMock = vi.fn().mockResolvedValue(undefined)
+    const canShareMock = vi.fn().mockReturnValue(true)
+    const execCommandMock = vi.fn().mockReturnValue(true)
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    try {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      })
+      Object.defineProperty(navigator, 'share', { configurable: true, value: shareMock })
+      Object.defineProperty(navigator, 'canShare', { configurable: true, value: canShareMock })
+      ;(document as any).execCommand = execCommandMock
+      clipboardWriteTextMock.mockRejectedValue(new Error('iOS WebKit denied'))
+
+      const wrapper = mountPanel()
+      await flushPromises()
+
+      // 1. Copy USDT address synchronously on iOS without failing on rejected Clipboard API
+      await wrapper.get('[data-testid="admin-withdrawal-review-btn-7102"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-testid="admin-withdrawal-copy-address-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(execCommandMock).toHaveBeenCalledWith('copy')
+      expect(clipboardWriteTextMock).not.toHaveBeenCalled()
+      expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.withdrawals.actions.copied')
+      expect(showErrorMock).not.toHaveBeenCalled()
+
+      // 2. Open Alipay QR on iOS -> shows iOS save hint and uses navigator.share({ files })
+      await wrapper.get('[data-testid="admin-withdrawal-review-btn-7101"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="admin-withdrawal-ios-qr-hint"]').exists()).toBe(true)
+      expect(wrapper.get('[data-testid="admin-withdrawal-qr-download"]').text()).toContain(
+        'admin.subsites.withdrawals.actions.saveQr',
+      )
+
+      await wrapper.get('[data-testid="admin-withdrawal-qr-download"]').trigger('click')
+      await flushPromises()
+      expect(canShareMock).toHaveBeenCalledTimes(1)
+      expect(shareMock).toHaveBeenCalledTimes(1)
+      const sharedArg = shareMock.mock.calls[0]?.[0] as { files?: File[] }
+      expect(sharedArg.files).toHaveLength(1)
+      expect(sharedArg.files?.[0]?.name).toBe('WD202612080001.png')
+      expect(anchorClickSpy).not.toHaveBeenCalled()
+
+      // 3. Cancel share sheet (AbortError) stays silent
+      const abortErr = Object.assign(new Error('cancelled'), { name: 'AbortError' })
+      shareMock.mockRejectedValueOnce(abortErr)
+      await wrapper.get('[data-testid="admin-withdrawal-qr-download"]').trigger('click')
+      await flushPromises()
+      expect(showErrorMock).not.toHaveBeenCalled()
+
+      // 4. Unsupported canShare on iOS shows long-press hint instead of silent <a download>
+      canShareMock.mockReturnValueOnce(false)
+      await wrapper.get('[data-testid="admin-withdrawal-qr-download"]').trigger('click')
+      await flushPromises()
+      expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.withdrawals.modal.alipaySaveIosFallbackHint')
+      expect(anchorClickSpy).not.toHaveBeenCalled()
+
+      wrapper.unmount()
+    } finally {
+      anchorClickSpy.mockRestore()
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: origUA })
+      Object.defineProperty(navigator, 'share', { configurable: true, value: origShare })
+      Object.defineProperty(navigator, 'canShare', { configurable: true, value: origCanShare })
+      if (origExecCommand === undefined) {
+        delete (document as any).execCommand
+      } else {
+        ;(document as any).execCommand = origExecCommand
+      }
+    }
+  })
+
+  it('keeps anchor download with sanitized filename on desktop for Alipay QR', async () => {
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    let capturedDownload = ''
+    anchorClickSpy.mockImplementation(function (this: HTMLAnchorElement) {
+      capturedDownload = this.download
+    })
+
+    try {
+      const weirdItem: AdminSubsiteWithdrawalItem = {
+        ...SAMPLE_ITEMS[0],
+        id: 7188,
+        request_no: 'WD/2026:12*08',
+      }
+      apiMock.listWithdrawals.mockResolvedValueOnce(makeListResponse([weirdItem]))
+
+      const wrapper = mountPanel()
+      await flushPromises()
+      await wrapper.get('[data-testid="admin-withdrawal-review-btn-7188"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="admin-withdrawal-ios-qr-hint"]').exists()).toBe(false)
+
+      await wrapper.get('[data-testid="admin-withdrawal-qr-download"]').trigger('click')
+      await flushPromises()
+      expect(anchorClickSpy).toHaveBeenCalledTimes(1)
+      expect(capturedDownload).toBe('WD_2026_12_08.png')
+      wrapper.unmount()
+    } finally {
+      anchorClickSpy.mockRestore()
+    }
   })
 })

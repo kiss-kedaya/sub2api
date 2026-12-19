@@ -484,6 +484,7 @@ export default {
         copySha256: '复制指纹',
         copied: '已复制',
         downloadQr: '下载原图',
+        saveQr: '保存原图',
         retryQr: '重试加载'
       },
       modal: {
@@ -501,6 +502,8 @@ export default {
         alipayRecipientFallback: '未填写收款人备注',
         alipayShaLabel: '原图 SHA-256 指纹',
         alipayScanHint: '请使用支付宝扫描上方高清收款码完成人工转账，核对金额无误后回填转账单号并标记已打款。',
+        alipaySaveIosHint: 'iOS 端点击「保存原图」后在系统菜单选择「存储图像」，或直接长按上方收款码保存到相册。',
+        alipaySaveIosFallbackHint: '当前浏览器不支持直接写入相册，请长按上方收款码并选择「存储到照片」。',
         alipayQrAlt: '支付宝收款码快照',
         alipayQrMissing: '该提现记录未包含收款码图片快照',
         alipayQrLoadError: '收款码加载失败，请检查网络或重试',

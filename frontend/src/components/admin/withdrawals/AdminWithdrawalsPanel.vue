@@ -613,7 +613,8 @@
                     v-else-if="qrObjectUrl"
                     :src="qrObjectUrl"
                     :alt="t('admin.subsites.withdrawals.modal.alipayQrAlt')"
-                    class="size-44 rounded-lg object-contain"
+                    class="size-44 select-auto rounded-lg object-contain"
+                    :style="{ WebkitTouchCallout: 'default' }"
                     data-testid="admin-withdrawal-qr-img"
                   />
                   <div
@@ -657,9 +658,11 @@
                       size="xs"
                       color="neutral"
                       variant="outline"
-                      icon="i-lucide-download"
+                      :icon="isIosDevice ? 'i-lucide-share' : 'i-lucide-download'"
                       class="shrink-0"
-                      :label="t('admin.subsites.withdrawals.actions.downloadQr')"
+                      :label="isIosDevice
+                        ? t('admin.subsites.withdrawals.actions.saveQr')
+                        : t('admin.subsites.withdrawals.actions.downloadQr')"
                       data-testid="admin-withdrawal-qr-download"
                       @click="downloadActiveQr"
                     />
@@ -688,6 +691,13 @@
 
                   <p class="text-[11px] leading-relaxed text-muted">
                     {{ t('admin.subsites.withdrawals.modal.alipayScanHint') }}
+                  </p>
+                  <p
+                    v-if="isIosDevice"
+                    class="text-[11px] leading-relaxed text-primary"
+                    data-testid="admin-withdrawal-ios-qr-hint"
+                  >
+                    {{ t('admin.subsites.withdrawals.modal.alipaySaveIosHint') }}
                   </p>
                 </div>
               </div>
@@ -982,6 +992,7 @@ import PayoutMethodCell from '@/components/payout/PayoutMethodCell.vue'
 import type { Column } from '@/components/common/types'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
+import { isIOSLike, writeClipboardText } from '@/composables/useClipboard'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
   extractPayoutErrorMessage,
@@ -1083,8 +1094,10 @@ const actionForm = reactive({
 
 // Authenticated QR blob state
 const qrObjectUrl = ref('')
+const qrBlob = ref<Blob | null>(null)
 const qrLoading = ref(false)
 const qrError = ref('')
+const isIosDevice = computed(() => isIOSLike())
 let qrLoadToken = 0
 
 function isAffiliateItem(row: Pick<AdminWithdrawalItem, 'source_type' | 'subsite_id'> | null | undefined): boolean {
@@ -1293,50 +1306,21 @@ function parsePositiveId(rawValue: string): number | undefined {
   return Number.isSafeInteger(num) && num > 0 ? num : undefined
 }
 
-function fallbackCopyText(text: string): boolean {
-  if (typeof document === 'undefined' || !document.body) return false
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  let copied = false
-  try {
-    copied = typeof document.execCommand === 'function' ? document.execCommand('copy') : false
-  } catch {
-    copied = false
-  } finally {
-    document.body.removeChild(textarea)
-  }
-  return copied
-}
-
 async function copyText(text: string | undefined, key: string) {
   const value = (text || '').trim()
   if (!value) return
-  try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(value)
-    } else if (!fallbackCopyText(value)) {
-      throw new Error('clipboard unavailable')
-    }
-    copiedKey.value = key
-    appStore.showSuccess(t('admin.subsites.withdrawals.actions.copied'))
-    if (copyResetTimer) clearTimeout(copyResetTimer)
-    copyResetTimer = setTimeout(() => {
-      copiedKey.value = ''
-      copyResetTimer = null
-    }, 1800)
-  } catch {
-    if (fallbackCopyText(value)) {
-      copiedKey.value = key
-      appStore.showSuccess(t('admin.subsites.withdrawals.actions.copied'))
-      return
-    }
+  const ok = await writeClipboardText(value)
+  if (!ok) {
     appStore.showError(t('common.copyFailed'))
+    return
   }
+  copiedKey.value = key
+  appStore.showSuccess(t('admin.subsites.withdrawals.actions.copied'))
+  if (copyResetTimer) clearTimeout(copyResetTimer)
+  copyResetTimer = setTimeout(() => {
+    copiedKey.value = ''
+    copyResetTimer = null
+  }, 1800)
 }
 
 function revokeQrObjectUrl() {
@@ -1344,6 +1328,7 @@ function revokeQrObjectUrl() {
     URL.revokeObjectURL(qrObjectUrl.value)
   }
   qrObjectUrl.value = ''
+  qrBlob.value = null
 }
 
 async function loadWithdrawalQr(item: AdminWithdrawalItem) {
@@ -1362,9 +1347,11 @@ async function loadWithdrawalQr(item: AdminWithdrawalItem) {
   try {
     const blob = await adminWithdrawalsAPI.fetchWithdrawalAlipayQRBlob(item.id)
     if (token !== qrLoadToken) return
+    qrBlob.value = blob
     if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
       qrObjectUrl.value = URL.createObjectURL(blob)
     } else {
+      qrBlob.value = null
       qrError.value = t('admin.subsites.withdrawals.modal.alipayQrLoadError')
     }
   } catch {
@@ -1377,12 +1364,43 @@ async function loadWithdrawalQr(item: AdminWithdrawalItem) {
   }
 }
 
-function downloadActiveQr() {
+async function downloadActiveQr() {
   if (!qrObjectUrl.value || !activeWithdrawal.value || typeof document === 'undefined') return
-  const ext = extensionForMime(activeWithdrawal.value.snapshot_alipay_qr_mime)
+  const ext = extensionForMime(activeWithdrawal.value.snapshot_alipay_qr_mime || qrBlob.value?.type)
+  const safeBase = (activeWithdrawal.value.request_no || 'alipay-qr').replace(/[^A-Za-z0-9._-]/g, '_')
+  const fileName = `${safeBase}.${ext}`
+  const mime = qrBlob.value?.type || activeWithdrawal.value.snapshot_alipay_qr_mime || 'image/png'
+
+  if (isIOSLike()) {
+    const file =
+      qrBlob.value && typeof File === 'function'
+        ? new File([qrBlob.value], fileName, { type: mime })
+        : null
+    if (
+      file &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [file] })
+    ) {
+      try {
+        await navigator.share({ files: [file], title: fileName })
+        return
+      } catch (error) {
+        if ((error as { name?: string } | null)?.name === 'AbortError') {
+          return
+        }
+        appStore.showError(t('admin.subsites.withdrawals.modal.alipaySaveIosFallbackHint'))
+        return
+      }
+    }
+    appStore.showError(t('admin.subsites.withdrawals.modal.alipaySaveIosFallbackHint'))
+    return
+  }
+
   const link = document.createElement('a')
   link.href = qrObjectUrl.value
-  link.download = `${activeWithdrawal.value.request_no || 'alipay-qr'}.${ext}`
+  link.download = fileName
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
