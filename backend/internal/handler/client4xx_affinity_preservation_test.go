@@ -268,11 +268,6 @@ func newClient4xxOpenAIFixture(t *testing.T, upstream service.HTTPUpstream, acco
 	return newClient4xxOpenAIFixtureWithRepo(t, upstream, nil, accountExtra...)
 }
 
-func newClient4xxManagedOpenAIFixture(t *testing.T, upstream service.HTTPUpstream, accountExtra ...map[string]any) (*OpenAIGatewayHandler, *client4xxAffinitySpyCache, *client4xxSlotTrackingConcurrencyCache, *service.APIKey, int64) {
-	t.Helper()
-	return newClient4xxOpenAIFixtureWithRepo(t, upstream, &client4xxAccountRepoStub{}, accountExtra...)
-}
-
 func newClient4xxOpenAIFixtureWithRepo(t *testing.T, upstream service.HTTPUpstream, accountRepo service.AccountRepository, accountExtra ...map[string]any) (*OpenAIGatewayHandler, *client4xxAffinitySpyCache, *client4xxSlotTrackingConcurrencyCache, *service.APIKey, int64) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)

@@ -43,6 +43,14 @@ func (s *failedAffinityCacheStub) InvalidateFailedSession(ctx context.Context, g
 	return nil
 }
 
+type upstreamAffinityAccountRepoStub struct {
+	AccountRepository
+}
+
+func (r *upstreamAffinityAccountRepoStub) GetByID(context.Context, int64) (*Account, error) {
+	return nil, ErrAccountNotFound
+}
+
 func TestUpstreamWaitLimitKeepsSessionAffinity(t *testing.T) {
 	cache := &failedAffinityCacheStub{}
 	account := &Account{ID: 1, Platform: PlatformDeepseek}
@@ -378,7 +386,7 @@ func TestForwardAlphaSearchViaResponsesWebSearch_RouteNotFoundStaysAccountScoped
 			}
 			cfg := &config.Config{}
 			cfg.Security.URLAllowlist.Enabled = false
-			svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream, accountRepo: &mockAccountRepoForPlatform{}}
+			svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream, accountRepo: &upstreamAffinityAccountRepoStub{}}
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/alpha/search", nil)
