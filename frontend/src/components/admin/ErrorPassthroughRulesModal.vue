@@ -478,7 +478,8 @@ const handleSubmit = async () => {
       passthrough_body: form.passthrough_body,
       custom_message: form.passthrough_body ? null : form.custom_message,
       skip_monitoring: form.skip_monitoring,
-      description: form.description?.trim() || null
+      // On edit, '' clears the description; null keeps the existing value.
+      description: form.description?.trim() || (showEditModal.value && editingRule.value ? '' : null)
     }
 
     if (showEditModal.value && editingRule.value) {

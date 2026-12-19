@@ -1485,4 +1485,64 @@ describe('ChannelFormDialog regressions', () => {
     expect(overriddenPayload.model_pricing?.[0].cny_exchange_rate).toBe(6.8)
     wrapper.unmount()
   })
+
+  it.each(['', '   '])('sends empty string when clearing description on edit (%j)', async (value) => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel({ description: '' }))
+    const adapter = createAdapter({ updateChannel })
+    const { wrapper } = mountDialog({
+      channel: makeChannel({ description: 'Old description' }),
+      adapter,
+    })
+    await flushPromises()
+
+    const textarea = wrapper.get('textarea[placeholder="Optional description"]')
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('Old description')
+    await textarea.setValue(value)
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(showError).not.toHaveBeenCalled()
+    expect(updateChannel).toHaveBeenCalledOnce()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload).toHaveProperty('description', '')
+    wrapper.unmount()
+  })
+
+  it('sends trimmed description when updating on edit', async () => {
+    const updateChannel = vi.fn().mockResolvedValue(makeChannel({ description: 'New description' }))
+    const adapter = createAdapter({ updateChannel })
+    const { wrapper } = mountDialog({
+      channel: makeChannel({ description: 'Old description' }),
+      adapter,
+    })
+    await flushPromises()
+
+    await wrapper.get('textarea[placeholder="Optional description"]').setValue('  New description  ')
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(showError).not.toHaveBeenCalled()
+    expect(updateChannel).toHaveBeenCalledOnce()
+    const payload = updateChannel.mock.calls[0][1] as UpdateChannelRequest
+    expect(payload.description).toBe('New description')
+    wrapper.unmount()
+  })
+
+  it.each(['', '   '])('keeps description undefined when blank on create (%j)', async (value) => {
+    const createChannel = vi.fn().mockResolvedValue(makeChannel({ id: 99 }))
+    const adapter = createAdapter({ createChannel })
+    const { wrapper } = mountDialog({ channel: null, adapter })
+    await flushPromises()
+
+    await wrapper.get('input[placeholder="Enter channel name"]').setValue('New Channel')
+    await wrapper.get('textarea[placeholder="Optional description"]').setValue(value)
+    await wrapper.get('#channel-form').trigger('submit')
+    await flushPromises()
+
+    expect(showError).not.toHaveBeenCalled()
+    expect(createChannel).toHaveBeenCalledOnce()
+    const payload = createChannel.mock.calls[0][0] as CreateChannelRequest
+    expect(payload.description).toBeUndefined()
+    wrapper.unmount()
+  })
 })
