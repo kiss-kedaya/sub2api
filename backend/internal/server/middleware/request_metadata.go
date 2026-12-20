@@ -24,7 +24,19 @@ func normalizePersistentText(value string, maxBytes int) string {
 	return value
 }
 
+func hasASCIIControlChar(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func normalizeCorrelationID(value string) (string, bool) {
+	if hasASCIIControlChar(value) {
+		return "", false
+	}
 	value = strings.TrimSpace(strings.ToValidUTF8(value, ""))
 	return value, value != "" && len(value) <= maxPersistentRequestIDBytes
 }

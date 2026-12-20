@@ -18,7 +18,7 @@ func TestUsageServiceListConnectionTracesUsesSharedDefaultRetention(t *testing.T
 	list, err := svc.ListConnectionTraces(context.Background(), ConnectionTraceFilter{Page: 1, PageSize: 20})
 	require.NoError(t, err)
 	require.Equal(t, DefaultConnectionTraceRetentionDays, list.RetentionDays)
-	require.Equal(t, 3, list.RetentionDays)
+	require.Equal(t, 1, list.RetentionDays)
 }
 
 func TestAccountCircuitBreakerObserveUpstreamStreamErrorPromotesWithoutDoubleCounting(t *testing.T) {

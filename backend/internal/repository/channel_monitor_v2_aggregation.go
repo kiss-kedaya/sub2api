@@ -313,6 +313,11 @@ func (r *channelMonitorV2Repository) recomputeRange(ctx context.Context, start, 
 	if _, err = tx.ExecContext(ctx, `SET LOCAL statement_timeout = '180s'`); err != nil {
 		return err
 	}
+	// Hash-joined rollup sync benefits from higher transaction-local work_mem
+	// (reverted on COMMIT/ROLLBACK) to avoid spilling to temp files.
+	if _, err = tx.ExecContext(ctx, dashboardRollupWorkMemSQL); err != nil {
+		return err
+	}
 	// The sync joins the rows of the window with their recomputed values on the whole
 	// key. The newest minutes are always newer than the last ANALYZE, so the planner
 	// expects 1-2 rows from them and picks a nested loop, or a merge join on bucket_start

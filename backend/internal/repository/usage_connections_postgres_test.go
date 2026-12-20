@@ -82,15 +82,15 @@ func runConnectionTracePostgresChecks(t *testing.T, db *sql.DB) {
 			stream                                                   bool
 			source, host, scheme, method, httpVersion, tlsVersion    string
 			upstreamStatus, networkError                             string
-			detailTraceID, firstByte                                 string
+			detailTraceID, detailStartedAt, firstByte                string
 		)
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT started_at,request_id,client_request_id,user_id,api_key_id,account_id,group_id,model,path,client_ip,user_agent,stream,
- source,host,scheme,method,http_version,tls_version,upstream_status,network_error,detail->>'trace_id',detail->'events'->>'first_byte'
+ source,host,scheme,method,http_version,tls_version,upstream_status,network_error,COALESCE(detail->>'trace_id',''),COALESCE(detail->>'started_at',''),detail->'events'->>'first_byte'
  FROM request_connection_traces WHERE trace_id=$1::uuid`, rec.TraceID).Scan(&startedAt, &requestID, &clientRequestID, &userID, &apiKeyID, &accountID, &groupID,
-			&model, &path, &clientIP, &agent, &stream, &source, &host, &scheme, &method, &httpVersion, &tlsVersion, &upstreamStatus, &networkError, &detailTraceID, &firstByte))
+			&model, &path, &clientIP, &agent, &stream, &source, &host, &scheme, &method, &httpVersion, &tlsVersion, &upstreamStatus, &networkError, &detailTraceID, &detailStartedAt, &firstByte))
 		require.True(t, rec.StartedAt.Equal(startedAt))
-		require.Equal(t, []any{rec.RequestID, rec.ClientRequestID, rec.UserID, rec.APIKeyID, rec.AccountID, rec.GroupID, rec.Model, rec.Path, rec.ClientIP, rec.UserAgent, rec.Stream, rec.Source, rec.Host, rec.Method, rec.UpstreamStatus, rec.NetworkError, rec.TraceID, "12.5"},
-			[]any{requestID, clientRequestID, userID, apiKeyID, accountID, groupID, model, path, clientIP, agent, stream, source, host, method, upstreamStatus, networkError, detailTraceID, firstByte})
+		require.Equal(t, []any{rec.RequestID, rec.ClientRequestID, rec.UserID, rec.APIKeyID, rec.AccountID, rec.GroupID, rec.Model, rec.Path, rec.ClientIP, rec.UserAgent, rec.Stream, rec.Source, rec.Host, rec.Method, rec.UpstreamStatus, rec.NetworkError, "", "", "12.5"},
+			[]any{requestID, clientRequestID, userID, apiKeyID, accountID, groupID, model, path, clientIP, agent, stream, source, host, method, upstreamStatus, networkError, detailTraceID, detailStartedAt, firstByte})
 		// scheme and http_version remain unstored; tls_version is now persisted.
 		require.Equal(t, []string{"", "", rec.TLSVersion}, []string{scheme, httpVersion, tlsVersion})
 

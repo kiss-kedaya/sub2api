@@ -95,7 +95,7 @@ function summary(r: ConnectionTrace) {
     { label: t('connections.upstreamStatus'), value: r.upstream_status || missing }, { label: t('connections.networkError'), value: r.network_error || missing },
     { label: t('connections.logicalError'), value: r.error_type ? `${r.error_type} (${r.error_status})` : missing },
     { label: field('terminal'), value: r.detail.terminal ? field(r.detail.terminal) : missing },
-    ...['body_complete', 'client_disconnect', 'downstream_error', 'canceled'].map(key => ({ label: field(key), value: application && typeof r.detail[key as 'body_complete'] === 'boolean' ? yes(r.detail[key as 'body_complete']) : missing }))
+    ...['body_complete', 'client_disconnect', 'downstream_error', 'canceled'].map(key => ({ label: field(key), value: application ? yes(Boolean(r.detail[key as 'body_complete'])) : missing }))
   ]
 }
 async function load() {

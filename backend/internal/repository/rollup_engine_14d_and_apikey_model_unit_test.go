@@ -126,6 +126,7 @@ func TestAggregateRangeRoutineSkipsAlreadyCoveredClosedHours(t *testing.T) {
 	closedEnd := time.Date(2026, 12, 10, 11, 0, 0, 0, time.UTC)
 
 	mock.ExpectBegin()
+	mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem = '256MB'
 	mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // hourly_users
 	mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // daily_users
 	mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 2)) // hourly
@@ -165,11 +166,11 @@ func TestHealDirtyRollupBucketsGuardsDeleteByRecomputeStartedAt(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT clock_timestamp\(\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"clock_timestamp"}).AddRow(recomputeStartedAt))
+	mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_daily_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly\b`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(`).WithArgs(instant(dirtyHour), instant(dirtyHourEnd)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 10))
@@ -242,11 +243,11 @@ func TestHealDirtyRollupBucketsRespectsRawRetentionAndContinuesAfterFailure(t *t
 	mock.ExpectBegin()
 	mock.ExpectQuery(`SELECT clock_timestamp\(\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"clock_timestamp"}).AddRow(recomputeStartedAt))
+	mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_daily_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly\b`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(`).WithArgs(instant(healthyHour), instant(healthyHourEnd)).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 	mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 10))
@@ -302,7 +303,7 @@ func TestBackfillMissingClosedHourRollupsOnlyComputesMissingColumns(t *testing.T
 			"dim", "ak", "akm", "acc", "acc_daily", "acc_dim", "acc_dim_ext", "grp_dim", "subsite",
 		}).AddRow(true, true, true, true, false, true, true, true, true))
 	mock.ExpectExec(`usage_api_key_daily:`).WithArgs(`{"2026-12-08"}`).WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`(?s)FROM usage_account_hourly.*INSERT INTO usage_account_daily AS target`).
 		WithArgs("UTC", sqlmock.AnyArg(), sqlmock.AnyArg(), `{"2026-12-08"}`).
 		WillReturnResult(sqlmock.NewResult(0, 10))

@@ -255,6 +255,12 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	c.Request = c.Request.WithContext(hookCtx)
 	defer releaseHook.Clear(c)
 
+	var deferredCyberChat deferredCyberPolicyAttempt
+	defer func() {
+		retainedUsage.settle(nil)
+		deferredCyberChat.flush(c, retainedUsage.billed())
+	}()
+
 	for {
 		if failoverClientGone(c) {
 			retainedUsage.settle(nil)
@@ -436,16 +442,26 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardAsChatCompletions(forwardCtx, c, account, currentForwardBody, promptCacheKey, "")
 		}()
+		hasCyberMarkChat := service.GetOpsCyberPolicy(c) != nil
 		var cyberBlockBodyChat []byte
 		payloadHash := precomputedRequestPayloadHash
-		if service.GetOpsCyberPolicy(c) != nil {
+		if hasCyberMarkChat {
 			cyberBlockBodyChat = body
 			if payloadHash == "" && len(body) > 0 {
 				payloadHash = service.HashUsageRequestPayload(body)
 				precomputedRequestPayloadHash = payloadHash
 			}
+			attemptAPIKey := apiKey
+			attemptAccount := account
+			attemptSub := subscription
+			attemptErr := err
+			attemptBlockBody := cyberBlockBodyChat
+			attemptPayloadHash := payloadHash
+			attemptChannelFields := clientRequestedUsageFields(c, channelMapping, reqModel, "").Detached()
+			deferredCyberChat.capture(c, func(hasSettledUsage bool) {
+				h.recordCyberPolicyIfMarkedWithPrecomputed(c, attemptAPIKey, attemptAccount, attemptSub, reqModel, shouldRecordStandaloneCyberUsage(attemptErr, hasSettledUsage), attemptBlockBody, precomputedCyberPlan, hasPrecomputedCyber, body, precomputedCyberLastUserTurn, attemptChannelFields, attemptPayloadHash)
+			})
 		}
-		h.recordCyberPolicyIfMarkedWithPrecomputed(c, apiKey, account, subscription, reqModel, shouldRecordStandaloneCyberUsage(err, result != nil), cyberBlockBodyChat, precomputedCyberPlan, hasPrecomputedCyber, body, precomputedCyberLastUserTurn, clientRequestedUsageFields(c, channelMapping, reqModel, ""), payloadHash)
 
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
@@ -581,6 +597,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 							}, failoverErr)
 							reqLog.Warn("openai_chat_completions.pool_mode_same_account_retry", retryFields...)
 							retainedUsage.retain(openAISettleUsage(result, submitChatUsage))
+							clearCyberPolicyAttemptState(c, false)
 							select {
 							case <-c.Request.Context().Done():
 								retainedUsage.settle(nil)
@@ -630,6 +647,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					}, failoverErr)
 					reqLog.Warn("openai_chat_completions.upstream_failover_switching", switchFields...)
 					retainedUsage.retain(openAISettleUsage(result, submitChatUsage))
+					clearCyberPolicyAttemptState(c, false)
 					continue
 				}
 				if service.IsClientStreamDisconnectError(err) || (result != nil && result.ClientDisconnect) {
@@ -669,6 +687,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 				retainedUsage.settle(openAISettleUsage(result, submitChatUsage))
 				return
 			}
+		}
+		if !hasCyberMarkChat {
+			deferredCyberChat.clear()
 		}
 		if result != nil {
 			h.gatewayService.SettleRouteGroupForwardResult(c.Request.Context(), c, apiKey, reqModel, result, service.GetOpsCyberPolicy(c) != nil)

@@ -118,6 +118,7 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		repo.clock = func() time.Time { return now }
 
 		mock.ExpectBegin()
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem = '256MB'
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // hourly_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // daily_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1)) // hourly (from hourly_users)
@@ -133,14 +134,17 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		require.NotContains(t, joined, "usage_api_key_daily")
 		require.NotContains(t, joined, "usage_account_hourly")
 		require.NotContains(t, joined, "usage_subsite_hourly")
+		// Transaction-local work_mem must apply before insertHourlyActiveUsers even when closed-hour rollups are skipped.
+		require.Equal(t, "SET LOCAL work_mem = '256MB'", captured.queries[0])
+		require.Equal(t, 1, strings.Count(joined, "SET LOCAL work_mem"))
 		// insertHourlyActiveUsers must prune deleted users in [start, end) in a single CTE.
-		require.Contains(t, captured.queries[0], "WITH agg AS MATERIALIZED (")
-		require.Contains(t, captured.queries[0], "DELETE FROM usage_dashboard_hourly_users u")
-		require.Contains(t, captured.queries[0], "WHERE a.bucket_start = u.bucket_start AND a.user_id = u.user_id")
+		require.Contains(t, captured.queries[1], "WITH agg AS MATERIALIZED (")
+		require.Contains(t, captured.queries[1], "DELETE FROM usage_dashboard_hourly_users u")
+		require.Contains(t, captured.queries[1], "WHERE a.bucket_start = u.bucket_start AND a.user_id = u.user_id")
 		// upsertHourlyAggregates must read from usage_dashboard_hourly_users (zero second scan of usage_logs) and prune vanished hours.
-		require.Contains(t, captured.queries[2], "FROM usage_dashboard_hourly_users")
-		require.NotContains(t, captured.queries[2], "FROM usage_logs")
-		require.Contains(t, captured.queries[2], "DELETE FROM usage_dashboard_hourly h")
+		require.Contains(t, captured.queries[3], "FROM usage_dashboard_hourly_users")
+		require.NotContains(t, captured.queries[3], "FROM usage_logs")
+		require.Contains(t, captured.queries[3], "DELETE FROM usage_dashboard_hourly h")
 	})
 
 	t.Run("hour close XX:00 runs fresh insert without LEFT JOIN cur and skips new open hour", func(t *testing.T) {
@@ -154,11 +158,11 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		closedEnd := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem = '256MB'
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // hourly_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // daily_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 2)) // hourly
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1)) // lockSubsiteHourlyMembership
-		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 		mock.ExpectExec("x").WithArgs("UTC", instant(closedStart), instant(closedEnd)).WillReturnResult(sqlmock.NewResult(0, 15))
@@ -220,11 +224,11 @@ func TestAggregateRange_ClosedHourGateSkipsOpenHourAndRunsFreshVsRecomputeDimens
 		closedEnd := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
 
 		mock.ExpectBegin()
+		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem = '256MB'
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // hourly_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 5)) // daily_users
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 2)) // hourly
 		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 1)) // lockSubsiteHourlyMembership
-		mock.ExpectExec("x").WillReturnResult(sqlmock.NewResult(0, 0)) // SET LOCAL work_mem
 		mock.ExpectQuery("x").WithArgs(instant(closedStart), instant(closedEnd)).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
 		for range 18 {
@@ -1356,10 +1360,10 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 		mock.ExpectExec(`DELETE FROM usage_subsite_hourly WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_dashboard_daily WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`DELETE FROM usage_dashboard_daily_users WHERE`).WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_daily_users`).WillReturnResult(sqlmock.NewResult(0, 1))
 		mock.ExpectExec(`INSERT INTO usage_dashboard_hourly\b`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		for range 2 {
 			mock.ExpectQuery(`SELECT EXISTS \(`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
 			mock.ExpectExec(`INSERT INTO usage_dashboard_hourly_dimensions AS target`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1401,6 +1405,7 @@ func TestHighROIRollups_EdgeRegressionGuards(t *testing.T) {
 		mock.ExpectExec(`INSERT INTO usage_dashboard_daily\b`).WillReturnResult(sqlmock.NewResult(0, 2))
 		// syncGroupUsageRollupsInTx
 		mock.ExpectExec(`SET LOCAL statement_timeout = '5min'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`SELECT closed_before::text, retained_from.*FOR UPDATE`).
 			WillReturnRows(sqlmock.NewRows([]string{"closed_before", "retained_from", "timezone_name"}).AddRow("2026-12-03", time.Unix(0, 0).UTC(), "UTC"))
 		mock.ExpectQuery(`SELECT MIN\(created_at\) FROM usage_logs`).

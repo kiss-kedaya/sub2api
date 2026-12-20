@@ -16,11 +16,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 诊断类表的保留窗口：request_connection_traces 收紧为 3 天，user_traffic_events 保持 7 天。
-// 写死断言是刻意的：这两张表按 GB/天 增长，谁把窗口改大都会立刻体现在磁盘上，测试先拦住。
+// 诊断类表的保留窗口：request_connection_traces 默认收紧为 1 天（可由 TRACE_RETENTION_DAYS 在 1..30 覆盖），user_traffic_events 保持 7 天。
+// 写死断言是刻意的：这两张表按 GB/天 增长，谁把默认值改大都会立刻体现在磁盘上，测试先拦住。
 func TestDiagnosticRetentionWindows(t *testing.T) {
-	if connectionTraceRetentionDays != 3 {
-		t.Fatalf("request_connection_traces retention = %d days, want 3", connectionTraceRetentionDays)
+	if service.DefaultConnectionTraceRetentionDays != 1 {
+		t.Fatalf("request_connection_traces default retention = %d days, want 1", service.DefaultConnectionTraceRetentionDays)
+	}
+	if got := service.ConnectionTraceRetentionDays(); got != 1 {
+		t.Fatalf("request_connection_traces retention = %d days, want 1", got)
 	}
 	if userTrafficEventRetentionDays != 7 {
 		t.Fatalf("user_traffic_events retention = %d days, want 7", userTrafficEventRetentionDays)
@@ -36,7 +39,7 @@ func TestDiagnosticRetentionWindows(t *testing.T) {
 	}
 
 	traceSQL := connectionTracePruneSQL()
-	require.Contains(t, traceSQL, "WHERE ctid IN (SELECT ctid FROM request_connection_traces WHERE started_at < NOW() - INTERVAL '3 days' LIMIT 10000)")
+	require.Contains(t, traceSQL, "WHERE ctid IN (SELECT ctid FROM request_connection_traces WHERE started_at < NOW() - INTERVAL '1 days' LIMIT 10000)")
 	require.NotContains(t, traceSQL, "WHERE trace_id IN")
 
 	trafficSQL := userTrafficEventPruneSQL()
@@ -169,7 +172,44 @@ func TestListConnectionTracesReportsUnifiedRetentionDays(t *testing.T) {
 		Start: now.Add(-time.Hour), End: now, Page: 1, PageSize: 20,
 	})
 	require.NoError(t, err)
-	require.Equal(t, connectionTraceRetentionDays, list.RetentionDays)
+	require.Equal(t, service.ConnectionTraceRetentionDays(), list.RetentionDays)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestListConnectionTracesBackfillsTrimmedDetailIdentity(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	started := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	traceID := "11111111-1111-1111-1111-111111111111"
+	mock.ExpectQuery(`WITH source AS`).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"trace_id", "started_at", "request_id", "client_request_id", "user_id", "api_key_id",
+			"account_id", "group_id", "model", "path", "client_ip", "user_agent", "stream", "detail",
+			"legacy", "state", "source", "host", "scheme", "method", "http_version", "tls_version",
+			"upstream_status", "network_error", "email", "key_name", "account_name", "group_name", "username",
+		}).AddRow(
+			traceID, started, "req-slim-1", "", int64(1), int64(2),
+			int64(3), int64(4), "gpt-5", "/v1/responses", "1.2.3.4", "ua", true,
+			[]byte(`{"version":1,"status":200,"total_ms":123.4,"downstream_bytes":512}`),
+			false, "completed", "application", "api.example.com", "", "POST", "", "TLSv1.3",
+			"200", "", "u@example.com", "k1", "a1", "g1", "user1",
+		))
+	mock.ExpectQuery(`SELECT DISTINCT ON \(request_id\) request_id,id,error_type,status_code FROM ops_error_logs`).
+		WillReturnRows(sqlmock.NewRows([]string{"request_id", "id", "error_type", "status_code"}))
+
+	repo := newUsageLogRepositoryWithSQL(nil, db)
+	list, err := repo.ListConnectionTraces(context.Background(), service.ConnectionTraceFilter{
+		Start: started.Add(-time.Hour), End: started.Add(time.Hour), Page: 1, PageSize: 20,
+	})
+	require.NoError(t, err)
+	require.Len(t, list.Items, 1)
+	require.Equal(t, traceID, list.Items[0].Detail.TraceID)
+	require.True(t, started.Equal(list.Items[0].Detail.StartedAt))
+	require.True(t, started.Equal(list.Items[0].StartedAt))
+	require.Equal(t, 200, list.Items[0].Detail.Status)
+	require.Equal(t, int64(512), list.Items[0].Detail.DownstreamBytes)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

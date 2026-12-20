@@ -388,7 +388,10 @@ func TestDashboardAggregationService_CleanupRetentionBacklogDoesNotSleepSixHours
 	require.Equal(t, 1, repo.aggCalls)
 	require.Equal(t, 1, repo.usageBoundedCalls)
 	require.Equal(t, 1, repo.dedupBoundedCalls)
-	require.Equal(t, []int{defaultDashboardRetentionMaxBatches}, repo.dedupMaxBatchesSeen)
+	require.Equal(t, []int{defaultDashboardDedupRetentionMaxBatches}, repo.dedupMaxBatchesSeen)
+	require.Equal(t, 6, defaultDashboardDedupRetentionMaxBatches)
+	require.Equal(t, 2, defaultDashboardRetentionMaxBatches)
+	require.Equal(t, []int{defaultDashboardRetentionMaxBatches}, repo.usageMaxBatchesSeen)
 	require.Nil(t, svc.lastRetentionCleanup.Load(), "must not mark whole retention cooled while dedup still has backlog")
 
 	// Tick 2 (t=+1m): dedup continues draining on next 1m tick; aggregates & usage_logs are NOT re-triggered.

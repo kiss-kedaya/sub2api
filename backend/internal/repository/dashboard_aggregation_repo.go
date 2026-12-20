@@ -183,6 +183,11 @@ func (r *dashboardAggregationRepository) closedHourEnd(hourEnd time.Time) time.T
 }
 
 func (r *dashboardAggregationRepository) aggregateRangeInTx(ctx context.Context, hourStart, hourEnd, dayStart, dayEnd time.Time, skipCoveredClosedHours bool) error {
+	// Raise work_mem for this background rollup transaction only (reverted on COMMIT/ROLLBACK)
+	// so hourly user/dimension/account/group GROUP BY CTEs avoid spilling temp files.
+	if _, err := r.sql.ExecContext(ctx, dashboardRollupWorkMemSQL); err != nil {
+		return err
+	}
 	// 以桶边界聚合，允许覆盖 end 所在桶的剩余区间。
 	if err := r.insertHourlyActiveUsers(ctx, hourStart, hourEnd); err != nil {
 		return err
@@ -213,7 +218,7 @@ func (r *dashboardAggregationRepository) aggregateRangeInTx(ctx context.Context,
 				if err := r.lockSubsiteHourlyMembership(ctx); err != nil {
 					return err
 				}
-				if err := r.upsertDimensionAggregatesChunks(ctx, chunks, coveredRanges); err != nil {
+				if err := r.upsertDimensionAggregatesChunksBody(ctx, chunks, coveredRanges); err != nil {
 					return err
 				}
 				if err := r.lockAPIKeyDailyDatesForRanges(ctx, coveredRanges); err != nil {
@@ -342,6 +347,9 @@ func (r *dashboardAggregationRepository) recomputeRangeInTx(ctx context.Context,
 		return err
 	}
 
+	if _, err := r.sql.ExecContext(ctx, dashboardRollupWorkMemSQL); err != nil {
+		return err
+	}
 	if err := r.insertHourlyActiveUsers(ctx, hourStart, hourEnd); err != nil {
 		return err
 	}
@@ -353,8 +361,9 @@ func (r *dashboardAggregationRepository) recomputeRangeInTx(ctx context.Context,
 	}
 	if r.dimensionRollupsEnabled.Load() {
 		closedEnd := r.closedHourEnd(hourEnd)
-		if closedEnd.After(hourStart) && len(filterCompleteDimensionRollupChunks(hourStart, closedEnd)) > 0 {
-			if err := r.upsertDimensionAggregates(ctx, hourStart, closedEnd); err != nil {
+		chunks := filterCompleteDimensionRollupChunks(hourStart, closedEnd)
+		if closedEnd.After(hourStart) && len(chunks) > 0 {
+			if err := r.upsertDimensionAggregatesChunksBody(ctx, chunks, coalesceTimeRanges(chunks)); err != nil {
 				return err
 			}
 			if err := r.upsertHighROIClosedHourRollupsLocked(ctx, hourStart, closedEnd); err != nil {
@@ -1413,13 +1422,13 @@ func coalesceTimeRanges(ranges []timeRange) []timeRange {
 	return out
 }
 
-const dashboardRollupWorkMemSQL = `SET LOCAL work_mem = '128MB'`
+const dashboardRollupWorkMemSQL = `SET LOCAL work_mem = '256MB'`
 
 // upsertDimensionAggregates materializes the dimensions used by dashboard and
 // user usage reports in bounded per-hour scans. Pre-grouping usage_logs by the 7
 // finest dimension keys inside a MATERIALIZED CTE, hierarchically rolling up
 // the 15 dimension projections (3 base scans instead of 15), raising tx-local
-// work_mem to 128MB, and skipping the 6-column LEFT JOIN on freshly closed hours
+// work_mem to 256MB, and skipping the 6-column LEFT JOIN on freshly closed hours
 // eliminates temp-file spills and no-op row rewrites / WAL bloat.
 func (r *dashboardAggregationRepository) upsertDimensionAggregates(ctx context.Context, start, end time.Time) error {
 	chunks := filterCompleteDimensionRollupChunks(start, end)
@@ -1436,6 +1445,10 @@ func (r *dashboardAggregationRepository) upsertDimensionAggregatesChunks(ctx con
 	if _, err := r.sql.ExecContext(ctx, dashboardRollupWorkMemSQL); err != nil {
 		return err
 	}
+	return r.upsertDimensionAggregatesChunksBody(ctx, chunks, coveredRanges)
+}
+
+func (r *dashboardAggregationRepository) upsertDimensionAggregatesChunksBody(ctx context.Context, chunks, coveredRanges []timeRange) error {
 	tzName := timezone.Name()
 	for _, chunk := range chunks {
 		var covered bool
