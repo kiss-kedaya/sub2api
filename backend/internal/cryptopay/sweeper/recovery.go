@@ -128,6 +128,25 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 				"job_id", job.ID, "chain", job.Chain, "state", receiptStateName(state))
 			continue
 		}
+		if !isSolanaChain(job.Chain) {
+			meta, isForwarder, metaErr := e.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
+			if metaErr != nil {
+				errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, metaErr))
+				continue
+			}
+			if isForwarder {
+				okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+				if logErr != nil {
+					errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, logErr))
+					continue
+				}
+				if !okLogs {
+					slog.Warn("[cryptopay] mined sweep recovery refused: forwarder receipt missing verified transfer to treasury",
+						"job_id", job.ID, "chain", job.Chain, "reason", reason)
+					continue
+				}
+			}
+		}
 		changed, markErr := e.markMinedSweepRecovered(ctx, job)
 		if markErr != nil {
 			errs = append(errs, markErr)

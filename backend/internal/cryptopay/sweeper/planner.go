@@ -83,6 +83,8 @@ type PlanEntry struct {
 	// nativeBelowReserve is set during gas estimation when the balance cannot
 	// cover the dynamically resolved native sweep gas reserve.
 	nativeBelowReserve bool
+	// AddressKind is "hd_eoa" (default/empty) or "create2_forwarder".
+	AddressKind string
 }
 
 // Plan is the full sweep plan for one run.
@@ -144,7 +146,8 @@ type Planner struct {
 	// chains is an optional allowlist. Empty means every configured chain, so
 	// existing callers keep the global behaviour. An operator sweeping one chain
 	// sets it: a bug there must not be able to move funds on another chain.
-	chains []string
+	chains    []string
+	forwarder *ForwarderRuntime
 }
 
 // WithChains restricts this planner to the given chains. Unknown or empty
@@ -333,10 +336,13 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 		if usdValue < minAmount {
 			continue
 		}
-		if isNativeToken(balance.Token) && !isSolanaChain(chain) {
+		isFwd := p.isForwarderBalance(ctx, chain, balance.DerivationIndex, balance.Address)
+		if isNativeToken(balance.Token) && !isSolanaChain(chain) && !isFwd {
 			// A native EVM sweep must leave the fee behind, so anything at or
 			// below that reserve cannot be swept at all. Solana uses Vault Hot
 			// Wallet as feePayer so native SOL sweeps cleanly to 0 lamports.
+			// CREATE2 forwarder sweeps pay gas from the operator EOA so native
+			// balances sweep cleanly to 0 without leaving a child gas reserve.
 			// Match the executor's minimum buffered gas limit (21k * 1.25 = 26,250)
 			// so borderline dust is skipped at plan time instead of churning rows.
 			minBufferedGas := uint64(nativeSweepGasLimit + nativeSweepGasLimit/4)
@@ -344,7 +350,7 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 				continue
 			}
 		}
-		entries = append(entries, PlanEntry{
+		entry := PlanEntry{
 			Chain:           chain,
 			Address:         balance.Address,
 			DerivationIndex: balance.DerivationIndex,
@@ -352,7 +358,11 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 			RawAmount:       new(big.Int).Set(balance.Raw),
 			AmountDecimal:   amountDecimal,
 			Decimals:        balance.Decimals,
-		})
+		}
+		if isFwd {
+			entry.AddressKind = "create2_forwarder"
+		}
+		entries = append(entries, entry)
 		totalUSD += usdValue
 	}
 	if len(entries) > 0 && p.pools[chain] != nil && gasPrice != nil {
@@ -414,6 +424,10 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 // read leaves the fields at their zero values; the executor re-checks at
 // execution time (the live balance may have changed).
 func (p *Planner) estimateGas(ctx context.Context, chain string, entry *PlanEntry, gasPrice *big.Int) {
+	if entry != nil && entry.AddressKind == "create2_forwarder" {
+		// Operator EOA pays hub sweep gas; child forwarder addresses never need gas top-ups.
+		return
+	}
 	pool := p.pools[chain]
 	if pool == nil || gasPrice == nil {
 		return

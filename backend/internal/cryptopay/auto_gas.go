@@ -262,6 +262,14 @@ func (d *autoGasDispatcher) processItem(ctx context.Context, item autoGasItem) (
 	if err != nil || assignment == nil || assignment.UserID <= 0 || assignment.Status != "active" {
 		return false
 	}
+	// Always skip per-address gas top-ups for create2_forwarder contracts even
+	// if evm_forwarder was later disabled (fail closed on lookup error).
+	if assignment.AddressKind == addresses.AddressKindCreate2Forwarder {
+		return false
+	}
+	if kind, kErr := addrSvc.LookupAddressKind(ctx, family, item.Address); kErr != nil || kind == addresses.AddressKindCreate2Forwarder {
+		return false
+	}
 
 	var reader autoGasBalanceReader = newBalanceReader(db, sweepDecimalsByAsset())
 	bal, err := reader.CurrentBalance(ctx, item.Chain, item.Address, item.Token)
