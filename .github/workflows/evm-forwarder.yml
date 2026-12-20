@@ -1,0 +1,42 @@
+name: EVM Forwarder Contracts
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'contracts/evm-forwarder/**'
+      - '.github/workflows/evm-forwarder.yml'
+  pull_request:
+    paths:
+      - 'contracts/evm-forwarder/**'
+      - '.github/workflows/evm-forwarder.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  foundry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: contracts/evm-forwarder
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Show toolchain versions
+        run: |
+          forge --version
+          solc --version || true
+      - name: Build contracts (evm_version=paris, optimizer=200)
+        run: forge build --sizes
+      - name: Run Foundry unit tests
+        run: forge test -vvv
+      - name: Print receiver creation bytecode hash metadata
+        run: |
+          BYTECODE="$(forge inspect src/KedayaDepositHub.sol:KedayaDepositReceiver bytecode)"
+          echo "KedayaDepositReceiver creation bytecode bytes: $(( (${#BYTECODE} - 2) / 2 ))"
+          echo "KedayaDepositReceiver creationCode hash (without constructor treasury arg): $(cast keccak "$BYTECODE")"

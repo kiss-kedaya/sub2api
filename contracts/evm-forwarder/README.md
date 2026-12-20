@@ -1,6 +1,6 @@
 # Kedaya EVM CREATE2 Deposit Forwarder (`contracts/evm-forwarder`)
 
-Minimal, non-upgradeable CREATE2 counterfactual deposit forwarder hub for multi-chain EVM crypto deposits (BSC, Ethereum, Polygon, Plasma, Arbitrum, Base, XLayer).
+Minimal, non-upgradeable CREATE2 counterfactual deposit forwarder hub (**Mode 3**, opt-in, default OFF — does NOT replace Mode 1 HD EOA or Mode 2 Shared Address). Live chain alignment: **BSC, Ethereum, Polygon, Plasma** deploy the Hub contract; **Solana** stays on its existing Vault/multisig path (Arbitrum, Base, XLayer remain optionally supported in contract/backend compatibility).
 
 ## Why This Architecture
 
@@ -9,8 +9,8 @@ Minimal, non-upgradeable CREATE2 counterfactual deposit forwarder hub for multi-
 - **Zero `delegatecall` / zero storage collision / 2,300-gas safe**:
   - Compared with EIP-1167 minimal clones (`DELEGATECALL` to an implementation), a direct stateless `KedayaDepositReceiver` contract has **zero `delegatecall`** and **zero storage slots** (only `immutable HUB` and `immutable TREASURY` in bytecode).
   - Crucially, after EIP-2929, a cold `DELEGATECALL` inside an EIP-1167 clone costs 2,600 gas, causing repeat native coin deposits from contracts using Solidity `.transfer()` / `.send()` (2,300 gas stipend) to **revert** once deployed. A direct `KedayaDepositReceiver` has a ~60-gas `receive() external payable {}` that succeeds reliably under the 2,300 gas stipend.
-- **Universal EVM compatibility**: Compiled with `solc 0.8.24`, `evm_version = "paris"`, optimizer enabled (`runs = 200`, `via_ir = false`) — avoids Shanghai `PUSH0` (`0x5f`) so the exact same bytecode deploys cleanly across BSC, Ethereum, Polygon, Plasma, Arbitrum, Base, and XLayer.
-- **Backward compatibility**: Existing HD EOA deposit addresses and Solana remain untouched; only newly allocated EVM deposit addresses use this forwarder mode.
+- **Universal EVM compatibility**: Compiled with `solc 0.8.24`, `evm_version = "paris"`, optimizer enabled (`runs = 200`, `via_ir = false`) — avoids Shanghai `PUSH0` (`0x5f`) so the exact same bytecode deploys cleanly across the live EVM chains (`bsc`, `ethereum`, `polygon`, `plasma`) as well as optional L2s (`arbitrum`, `base`, `xlayer`).
+- **Mode 3 coexistence & backward compatibility**: Mode 1 (`HD EOA` per-user addresses), Mode 2 (`shared_address` order checkout), and Solana remain untouched; enabling Mode 3 only routes newly allocated EVM deposit addresses through this forwarder contract.
 
 ## Security Invariants
 
