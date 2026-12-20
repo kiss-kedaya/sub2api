@@ -204,6 +204,30 @@ func (h *TicketHandler) AdminDeletePendingAttachment(c *gin.Context) {
 	h.deletePendingAttachment(c, true)
 }
 
+func (h *TicketHandler) AdminDeleteMessage(c *gin.Context) {
+	actor, ok := ticketActor(c, true)
+	if !ok {
+		return
+	}
+	id, ok := ticketID(c)
+	if !ok {
+		return
+	}
+	messageID, err := strconv.ParseInt(c.Param("messageId"), 10, 64)
+	if err != nil || messageID <= 0 {
+		response.BadRequest(c, "invalid message id")
+		return
+	}
+	res, err := h.tickets.DeleteAdminMessage(c.Request.Context(), actor, id, messageID)
+	if response.ErrorFrom(c, err) {
+		return
+	}
+	if res != nil && res.Detail != nil {
+		h.enrichAdminTicketDetail(c.Request.Context(), res.Detail)
+	}
+	response.Success(c, res)
+}
+
 func (h *TicketHandler) list(c *gin.Context, admin bool) {
 	actor, ok := ticketActor(c, admin)
 	if !ok {

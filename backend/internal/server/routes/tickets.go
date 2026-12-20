@@ -30,5 +30,6 @@ func registerAdminTicketRoutes(admin *gin.RouterGroup, h *handler.TicketHandler)
 	tickets.GET("/:id/attachments/:attachmentId", h.AdminGetAttachment)
 	tickets.POST("/:id/read", h.AdminMarkRead)
 	tickets.POST("/:id/replies", h.AdminReply)
+	tickets.DELETE("/:id/messages/:messageId", h.AdminDeleteMessage)
 	tickets.PATCH("/:id", h.AdminUpdate)
 }

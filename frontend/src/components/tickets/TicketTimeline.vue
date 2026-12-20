@@ -18,6 +18,16 @@
               <span class="timeline-author-badge" aria-hidden="true"><Icon :name="message.author_role === 'admin' ? 'shield' : 'user'" size="xs" /></span>
               <strong>{{ author(message) }}</strong>
               <span>{{ t(message.author_role === 'admin' ? 'tickets.admin' : 'tickets.user') }}</span>
+              <button
+                v-if="canRecall && admin && message.kind === 'reply' && message.author_role === 'admin'"
+                type="button"
+                class="timeline-recall-btn"
+                :data-testid="`ticket-recall-btn-${message.id}`"
+                @click="emit('recall', message)"
+              >
+                <Icon name="trash" size="xs" />
+                <span>{{ t('tickets.recall') }}</span>
+              </button>
             </div>
             <!-- eslint-disable-next-line vue/no-v-html -- sanitized via renderTicketMarkdown (escaped HTML + DOMPurify) -->
             <div v-if="showMessageText(message)" class="ticket-markdown" v-html="formatMessageContent(message.content)" />
@@ -50,8 +60,10 @@ import TicketMessageImage from '@/components/tickets/TicketMessageImage.vue'
 import { renderTicketMarkdown } from '@/utils/ticketMarkdown'
 import type { TicketAttachment, TicketMessage } from '@/api/tickets'
 
-const props = defineProps<{ messages: TicketMessage[]; admin: boolean; hasMore: boolean; loadingOlder: boolean }>()
-const emit = defineEmits<{ older: []; bottom: [value: boolean] }>()
+const props = withDefaults(defineProps<{ messages: TicketMessage[]; admin: boolean; hasMore: boolean; loadingOlder: boolean; canRecall?: boolean }>(), {
+  canRecall: false
+})
+const emit = defineEmits<{ older: []; bottom: [value: boolean]; recall: [message: TicketMessage] }>()
 const { t, locale } = useI18n()
 const scroller = ref<HTMLElement | null>(null)
 const pinnedToBottom = ref(true)
@@ -149,6 +161,8 @@ defineExpose({ scrollToBottom, capturePosition, restorePosition })
 .timeline-self .timeline-author-badge { color: var(--signal-accent); border-color: color-mix(in srgb, var(--signal-accent) 40%, var(--signal-line)); }
 .timeline-author strong { font-size: 12px; font-weight: 600; color: var(--signal-text); }
 .timeline-author span:not(.timeline-author-badge) { font-size: 11px; color: var(--signal-muted); }
+.timeline-recall-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; color: var(--signal-muted); font-size: 11px; line-height: 1.4; cursor: pointer; transition: color 140ms ease, background-color 140ms ease; }
+.timeline-recall-btn:hover, .timeline-recall-btn:focus-visible { color: var(--color-error, #dc2626); background: color-mix(in srgb, var(--color-error, #dc2626) 10%, transparent); outline: none; }
 .timeline-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 8px; }
 .timeline-entry time { display: block; margin-top: 8px; color: var(--signal-muted); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .timeline-self .timeline-message time { text-align: right; }
