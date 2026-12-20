@@ -167,13 +167,23 @@ func lookupAssignment(ctx context.Context, db interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, userID int64, family string) (*Assignment, error) {
 	row := db.QueryRowContext(ctx,
-		`SELECT id, user_id, chain, address, derivation_index, status
-		   FROM deposit_addresses WHERE user_id = $1 AND chain = $2
-		  ORDER BY (status = 'active') DESC, id DESC
+		`SELECT d.id, d.user_id, d.chain, d.address, d.derivation_index, d.status,
+		        COALESCE(p.address_kind, 'hd_eoa'),
+		        COALESCE(p.forwarder_salt, ''),
+		        COALESCE(p.forwarder_hub, ''),
+		        COALESCE(p.forwarder_init_code_hash, '')
+		   FROM deposit_addresses d
+		   LEFT JOIN crypto_address_pool p
+		     ON p.chain_family = d.chain AND p.derivation_index = d.derivation_index
+		  WHERE d.user_id = $1 AND d.chain = $2
+		  ORDER BY (d.status = 'active') DESC, d.id DESC
 		  LIMIT 1`,
 		userID, family)
 	var a Assignment
-	err := row.Scan(&a.ID, &a.UserID, &a.Family, &a.Address, &a.DerivationIndex, &a.Status)
+	err := row.Scan(
+		&a.ID, &a.UserID, &a.Family, &a.Address, &a.DerivationIndex, &a.Status,
+		&a.AddressKind, &a.ForwarderSalt, &a.ForwarderHub, &a.ForwarderInitCodeHash,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
