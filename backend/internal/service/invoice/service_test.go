@@ -2314,3 +2314,148 @@ func TestInvoiceService_SubsiteTenantCohesionZeroTraceAndSuperAdminApproval(t *t
 	require.Empty(t, syncedUser.SubsiteName)
 	require.Empty(t, syncedUser.SubsiteDomain)
 }
+
+func TestNormalizeInvoiceTaxID(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "empty personal invoice", in: "", want: ""},
+		{name: "ascii spaces only", in: "   \t\r\n  ", want: ""},
+		{name: "grouped spaces like issue 80", in: "9131 0000 ma00 0000 01", want: "91310000MA00000001"},
+		{name: "unicode fullwidth and nbsp spaces", in: "9131\u30000000\u00a0ma00\t0000\r\n01", want: "91310000MA00000001"},
+		{name: "control chars stripped", in: "9131\x000000\x7fMA00000001", want: "91310000MA00000001"},
+		{name: "bounded after stripping whitespace", in: "  " + strings.Repeat("a b ", 25), want: strings.Repeat("AB", 25)},
+		{name: "max 64 runes", in: strings.Repeat("a", 80), want: strings.Repeat("A", 64)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, normalizeInvoiceTaxID(tc.in))
+		})
+	}
+}
+
+func TestSubmitAndApproveInvoiceNormalizeBuyerTaxID(t *testing.T) {
+	var mu sync.Mutex
+	var capturedTaxID string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/options":
+			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":"3.0","1%":"4.0"},"tax_rates":{"default_normal":["EXEMPT"],"default_special":["1%"]},"processing_days":"1-3"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
+			var body upstreaminvoice.CreateInvoiceRequest
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			capturedTaxID = body.Buyer.TaxID
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(upstreaminvoice.InvoiceSnapshot{
+				ID:             "inv_tax_1",
+				Request:        body,
+				Charge:         "4.00",
+				Status:         upstreaminvoice.StatusQueued,
+				RedFlushStatus: upstreaminvoice.RedFlushStatusNone,
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	settingRepo := newMemInvoiceSettingRepo()
+	repo := newMemInvoiceRepo()
+	repo.userBalance = decimal.NewFromInt(100)
+	repo.orders[1] = InvoiceEligibleOrder{ID: 1, UserID: 7, OutTradeNo: "o1", OrderType: payment.OrderTypeBalance, Status: OrderStatusCompleted, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100), Currency: "CNY"}
+	repo.orders[2] = InvoiceEligibleOrder{ID: 2, UserID: 7, OutTradeNo: "o2", OrderType: payment.OrderTypeBalance, Status: OrderStatusCompleted, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100), Currency: "CNY"}
+	repo.orders[3] = InvoiceEligibleOrder{ID: 3, UserID: 7, OutTradeNo: "o3", OrderType: payment.OrderTypeBalance, Status: OrderStatusCompleted, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100), Currency: "CNY"}
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := newTestInvoiceService(repo, settingRepo, nil, &fakeAuthInvalidator{}, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
+
+	ctx := context.Background()
+	tr := true
+	baseURL := srv.URL
+	apiKey := "test-upstream-key"
+	minAmt := 10.0
+	_, err := svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		Enabled:      &tr,
+		APIBaseURL:   &baseURL,
+		APIKey:       &apiKey,
+		MinAmountCNY: &minAmt,
+	})
+	require.NoError(t, err)
+
+	// Personal normal invoice with empty tax ID stays allowed.
+	personal, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{1},
+		BuyerName:       "个人",
+		BuyerTaxID:      "   ",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Empty(t, personal.BuyerTaxID)
+
+	// Special invoice whose tax ID is only 5 chars once whitespace is stripped is rejected.
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		BuyerName:       "企业",
+		BuyerTaxID:      "12 34 5",
+		Category:        "special",
+		Seller:          "default",
+		TaxRate:         "1%",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "BUYER_TAX_ID_REQUIRED")
+
+	// Submit with internal ASCII + Unicode spaces normalizes stored BuyerTaxID and idempotency replays cleanly.
+	company, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		IdempotencyKey:  "tax-idem-1",
+		BuyerName:       "测试有限公司",
+		BuyerTaxID:      "9131 0000\u3000ma00\u00a00000 01",
+		Category:        "special",
+		Seller:          "default",
+		TaxRate:         "1%",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "91310000MA00000001", company.BuyerTaxID)
+
+	replay, isReplay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		IdempotencyKey:  "tax-idem-1",
+		BuyerName:       "测试有限公司",
+		BuyerTaxID:      "91310000MA00000001",
+		Category:        "special",
+		Seller:          "default",
+		TaxRate:         "1%",
+	})
+	require.NoError(t, err)
+	require.True(t, isReplay)
+	require.Equal(t, company.ID, replay.ID)
+
+	// Legacy row with spaces stored before this fix is also sanitized when sent upstream.
+	legacy, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{3},
+		BuyerName:       "历史企业",
+		BuyerTaxID:      "91310000MA00000002",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	repo.mu.Lock()
+	repo.requests[legacy.ID].BuyerTaxID = "9131 0000 ma00 0000 02"
+	repo.mu.Unlock()
+
+	_, err = svc.ApproveInvoiceRequest(ctx, 1, legacy.ID)
+	require.NoError(t, err)
+	mu.Lock()
+	gotUpstream := capturedTaxID
+	mu.Unlock()
+	require.Equal(t, "91310000MA00000002", gotUpstream)
+}

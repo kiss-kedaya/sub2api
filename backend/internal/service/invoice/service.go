@@ -289,6 +289,25 @@ func normalizeAndValidateTaxSelection(opts *upstreaminvoice.OptionsResponse, cat
 	return category, seller, taxRate, upstreamRate, nil
 }
 
+// normalizeInvoiceTaxID strips control characters and all Unicode/ASCII whitespace
+// (e.g. spaces inserted while copying a tax ID), uppercases, and bounds to 64 runes.
+func normalizeInvoiceTaxID(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	count := 0
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			continue
+		}
+		if count >= 64 {
+			break
+		}
+		_, _ = b.WriteRune(r)
+		count++
+	}
+	return strings.ToUpper(b.String())
+}
+
 func sanitizeInvoicePlainText(raw string, maxRunes int) string {
 	var b strings.Builder
 	trimmed := strings.TrimSpace(raw)
@@ -589,7 +608,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 	if buyerName == "" {
 		return nil, false, infraerrors.BadRequest("BUYER_NAME_REQUIRED", "buyer name is required")
 	}
-	buyerTaxID := strings.ToUpper(sanitizeInvoicePlainText(input.BuyerTaxID, 64))
+	buyerTaxID := normalizeInvoiceTaxID(input.BuyerTaxID)
 	itemName := sanitizeInvoicePlainText(input.ItemName, 200)
 	itemNameOmitted := itemName == ""
 	if itemNameOmitted {
@@ -888,7 +907,7 @@ func (s *InvoiceService) ApproveInvoiceRequest(ctx context.Context, adminID, id 
 		OrderID: claimed.InvoiceNo,
 		Buyer: upstreaminvoice.Buyer{
 			Name:  claimed.BuyerName,
-			TaxID: claimed.BuyerTaxID,
+			TaxID: normalizeInvoiceTaxID(claimed.BuyerTaxID),
 		},
 		Amount:        decimal.NewFromFloat(claimed.InvoiceAmountCNY).Round(2).StringFixed(2),
 		Item:          claimed.ItemName,

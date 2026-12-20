@@ -83,3 +83,137 @@ func TestOpenAISettleUsageWrapsOnlyNonNilResults(t *testing.T) {
 	bill := openAISettleUsage(result, submit)
 	require.NotNil(t, bill)
 }
+
+func TestRetainedOpenAIUsageBilledFlag(t *testing.T) {
+	var nilRetained *retainedOpenAIUsage
+	require.False(t, nilRetained.billed())
+
+	r1 := &retainedOpenAIUsage{}
+	require.False(t, r1.billed())
+	r1.settle(nil)
+	require.False(t, r1.billed(), "settling nothing must still allow standalone terminal cyber billing")
+
+	r2 := &retainedOpenAIUsage{}
+	r2.settle(func() {})
+	require.True(t, r2.billed())
+
+	r3 := &retainedOpenAIUsage{}
+	r3.retain(func() {})
+	r3.settle(nil)
+	require.True(t, r3.billed())
+
+	r4 := &retainedOpenAIUsage{}
+	r4.discard()
+	require.True(t, r4.billed())
+}
+
+// Simulates attempt 1 hitting cyber_policy + UpstreamFailoverError (no result),
+// clearing the attempt mark on continue, and attempt 2 succeeding:
+// only 1 real usage charge is submitted and zero standalone cyber usage rows.
+func TestDeferredCyberPolicyAttempt_FailoverThenSuccessBillsOnlyRealUsage(t *testing.T) {
+	c := newTestGinContext()
+	var retained retainedOpenAIUsage
+	var deferred deferredCyberPolicyAttempt
+	var realCharges, standaloneCyberCharges int
+
+	// Attempt 1: cyber mark + failover error + nil result -> deferred & cleared before continue.
+	service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{Code: "cyber_policy", Message: "blocked", UpstreamStatus: 403})
+	attempt1Err := &service.UpstreamFailoverError{StatusCode: 403}
+	deferred.capture(c, func(hasSettledUsage bool) {
+		if shouldRecordStandaloneCyberUsage(attempt1Err, hasSettledUsage) {
+			standaloneCyberCharges++
+		}
+	})
+	clearCyberPolicyAttemptState(c, false)
+	require.Nil(t, service.GetOpsCyberPolicy(c))
+
+	// Attempt 2: clean success -> clears deferred cyber and settles real usage.
+	hasCyberMark2 := service.GetOpsCyberPolicy(c) != nil
+	require.False(t, hasCyberMark2)
+	if !hasCyberMark2 {
+		deferred.clear()
+	}
+	retained.settle(func() { realCharges++ })
+	deferred.flush(c, retained.billed())
+
+	require.Equal(t, 1, realCharges)
+	require.Zero(t, standaloneCyberCharges)
+	require.Nil(t, service.GetOpsCyberPolicy(c))
+}
+
+// Terminal cyber_policy failure (result == nil) still records exactly 1
+// standalone RequestTypeCyberBlocked row.
+func TestDeferredCyberPolicyAttempt_TerminalCyberRecordsStandaloneOnce(t *testing.T) {
+	c := newTestGinContext()
+	var retained retainedOpenAIUsage
+	var deferred deferredCyberPolicyAttempt
+	var standaloneCyberCharges int
+
+	service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{Code: "cyber_policy", Message: "blocked", UpstreamStatus: 403})
+	attemptErr := &service.UpstreamFailoverError{StatusCode: 403}
+	deferred.capture(c, func(hasSettledUsage bool) {
+		if shouldRecordStandaloneCyberUsage(attemptErr, hasSettledUsage) {
+			standaloneCyberCharges++
+		}
+	})
+	retained.settle(nil)
+	deferred.flush(c, retained.billed())
+	deferred.flush(c, retained.billed()) // idempotent
+
+	require.Equal(t, 1, standaloneCyberCharges)
+	require.NotNil(t, service.GetOpsCyberPolicy(c))
+}
+
+// When attempt 1 fails over with cyber_policy and attempt 2 exits before calling
+// Forward (e.g. SelectAccount exhaustion), the mark is restored and recorded once.
+func TestDeferredCyberPolicyAttempt_FailoverThenSelectExhaustionRecordsCyberOnce(t *testing.T) {
+	c := newTestGinContext()
+	var retained retainedOpenAIUsage
+	var deferred deferredCyberPolicyAttempt
+	var restoredCode string
+	var standaloneCyberCharges int
+
+	service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{Code: "cyber_policy", Message: "blocked", UpstreamStatus: 403})
+	attempt1Err := &service.UpstreamFailoverError{StatusCode: 403}
+	deferred.capture(c, func(hasSettledUsage bool) {
+		if mark := service.GetOpsCyberPolicy(c); mark != nil {
+			restoredCode = mark.Code
+		}
+		if shouldRecordStandaloneCyberUsage(attempt1Err, hasSettledUsage) {
+			standaloneCyberCharges++
+		}
+	})
+	clearCyberPolicyAttemptState(c, false)
+	retained.settle(nil)
+	deferred.flush(c, retained.billed())
+
+	require.Equal(t, "cyber_policy", restoredCode)
+	require.Equal(t, 1, standaloneCyberCharges)
+}
+
+// When an earlier attempt retained billable usage and a later attempt hits
+// terminal cyber_policy with nil result, settling the retained usage suppresses
+// standalone cyber usage so local:<request_id> cannot self-collide.
+func TestDeferredCyberPolicyAttempt_RetainedUsageSuppressesStandaloneCyber(t *testing.T) {
+	c := newTestGinContext()
+	var retained retainedOpenAIUsage
+	var deferred deferredCyberPolicyAttempt
+	var retainedCharges, standaloneCyberCharges, riskEvents int
+
+	retained.retain(func() { retainedCharges++ })
+
+	service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{Code: "cyber_policy", Message: "blocked", UpstreamStatus: 403})
+	attempt2Err := &service.UpstreamFailoverError{StatusCode: 403}
+	deferred.capture(c, func(hasSettledUsage bool) {
+		riskEvents++
+		if shouldRecordStandaloneCyberUsage(attempt2Err, hasSettledUsage) {
+			standaloneCyberCharges++
+		}
+	})
+	retained.settle(nil)
+	deferred.flush(c, retained.billed())
+
+	require.Equal(t, 1, retainedCharges)
+	require.Equal(t, 1, riskEvents)
+	require.Zero(t, standaloneCyberCharges)
+}
