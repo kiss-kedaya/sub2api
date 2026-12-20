@@ -539,3 +539,152 @@ func TestDecodeSecurityReadOnlyCachesByHashAndRejectsTampering(t *testing.T) {
 		t.Fatalf("expected ErrSecurityLocked for tampered payload, got %v", err)
 	}
 }
+
+func TestCheckSecurityUsesSnapshotCountsInsteadOfConcurrentMetadata(t *testing.T) {
+	t.Run("verified branch caches snapshot counts and rechecks on next probe", func(t *testing.T) {
+		m, mock, raw := guardedManager(t)
+		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+		m.clock = func() time.Time { return now }
+
+		existing := securityAddress(t, m, 100, 1)
+		added := securityAddress(t, m, 101, 2)
+		poolRow := securityAddress(t, m, 0, 3)
+		addedPool := securityAddress(t, m, 0, 4)
+
+		state := emptySecurityState()
+		state.Assignments[snapshotKey(existing.UserID, existing.Family)] = existing
+		state.Pool[poolSnapshotKey(poolRow.Index, poolRow.Family)] = poolRow
+		encodedClean, err := m.encodeSecurity(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Simulate concurrent deposit allocation committing after loadAddressSnapshots
+		// so the separate metadata query returns inflated pool/assignment counts.
+		inflatedMeta := securityMetadata{
+			vaultVersion:     "2026-12-04 12:00:00+00:101",
+			securityVersion:  "2026-12-04 12:00:00+00:102",
+			poolCount:        2,
+			poolMaxID:        addedPool.ID,
+			assignmentsCount: 2,
+			assignmentsMaxID: added.ID,
+		}
+		wantCachedMeta := securityMetadata{
+			vaultVersion:     inflatedMeta.vaultVersion,
+			securityVersion:  inflatedMeta.securityVersion,
+			poolCount:        1,
+			poolMaxID:        poolRow.ID,
+			assignmentsCount: 1,
+			assignmentsMaxID: existing.ID,
+		}
+
+		mock.ExpectBegin()
+		securityVaultRead(mock, raw)
+		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+		snapshotRead(mock, addressRows(existing, poolRow))
+		expectMetadataRead(mock, inflatedMeta)
+		mock.ExpectCommit()
+
+		status, err := m.CheckSecurity(t.Context())
+		if err != nil || status.Locked || !status.Initialized {
+			t.Fatalf("cold CheckSecurity failed: status=%+v err=%v", status, err)
+		}
+		cached := m.securityFastCache.Load()
+		if cached == nil || cached.metadata != wantCachedMeta {
+			t.Fatalf("expected cached metadata %+v, got %+v", wantCachedMeta, cached)
+		}
+
+		// Next probe within 60s sees inflatedMeta != wantCachedMeta, runs digest,
+		// detects the new rows, and falls through to FOR UPDATE reconciliation
+		// instead of returning a stale cache hit that would trip LockSecurity.
+		now = now.Add(10 * time.Second)
+		reconciledState := emptySecurityState()
+		reconciledState.Assignments[snapshotKey(existing.UserID, existing.Family)] = existing
+		reconciledState.Assignments[snapshotKey(added.UserID, added.Family)] = added
+		reconciledState.Pool[poolSnapshotKey(poolRow.Index, poolRow.Family)] = poolRow
+		reconciledState.Pool[poolSnapshotKey(addedPool.Index, addedPool.Family)] = addedPool
+
+		expectMetadataRead(mock, inflatedMeta)
+		expectDigestRead(mock, securityFullDigest{
+			vaultSHA256:    sha256Hex(raw),
+			securitySHA256: sha256Hex(encodedClean),
+			addresses:      computeAddressDigest(reconciledState.Assignments, reconciledState.Pool),
+		})
+		mock.ExpectBegin()
+		securityVaultRead(mock, raw)
+		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+		snapshotRead(mock, addressRows(existing, added, poolRow, addedPool))
+		var persisted string
+		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sealedArg{capture: &persisted}).WillReturnResult(sqlmock.NewResult(1, 1))
+		expectMetadataRead(mock, inflatedMeta)
+		mock.ExpectCommit()
+
+		status2, err := m.CheckSecurity(t.Context())
+		if err != nil || status2.Locked || !status2.Initialized {
+			t.Fatalf("reconciling CheckSecurity failed: status=%+v err=%v", status2, err)
+		}
+		gotState, err := m.decodeSecurity(persisted)
+		if err != nil || len(gotState.Assignments) != 2 || len(gotState.Pool) != 2 {
+			t.Fatalf("expected reconciled snapshot with 2 assignments and 2 pool rows, got state=%+v err=%v", gotState, err)
+		}
+		cached2 := m.securityFastCache.Load()
+		if cached2 == nil || cached2.metadata != inflatedMeta {
+			t.Fatalf("expected updated cached metadata %+v, got %+v", inflatedMeta, cached2)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("registration branch caches snapshot counts instead of concurrent metadata", func(t *testing.T) {
+		m, mock, raw := guardedManager(t)
+		m.securityRegistered = false
+		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+		m.clock = func() time.Time { return now }
+
+		existing := securityAddress(t, m, 100, 1)
+		poolRow := securityAddress(t, m, 0, 3)
+
+		inflatedMeta := securityMetadata{
+			vaultVersion:     "2026-12-04 12:00:00+00:201",
+			securityVersion:  "2026-12-04 12:00:00+00:202",
+			poolCount:        5,
+			poolMaxID:        999,
+			assignmentsCount: 7,
+			assignmentsMaxID: 888,
+		}
+		wantCachedMeta := securityMetadata{
+			vaultVersion:     inflatedMeta.vaultVersion,
+			securityVersion:  inflatedMeta.securityVersion,
+			poolCount:        1,
+			poolMaxID:        poolRow.ID,
+			assignmentsCount: 1,
+			assignmentsMaxID: existing.ID,
+		}
+
+		mock.ExpectBegin()
+		securityVaultRead(mock, raw)
+		securityRead(t, m, mock, nil, "FOR UPDATE")
+		snapshotRead(mock, addressRows(existing, poolRow))
+		mock.ExpectQuery("SELECT chain,from_address,to_address,token,raw_amount,derivation_index,sweep_tx_hash,sweep_raw_tx").
+			WillReturnRows(sqlmock.NewRows([]string{"chain", "from", "to", "token", "amount", "index", "hash", "raw"}))
+		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec("UPDATE settings SET value").WithArgs(settingVault, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+		expectMetadataRead(mock, inflatedMeta)
+		mock.ExpectCommit()
+
+		status, err := m.CheckSecurity(t.Context())
+		if err != nil || status.Locked || !status.Initialized || !m.securityRegistered {
+			t.Fatalf("registration CheckSecurity failed: status=%+v registered=%v err=%v", status, m.securityRegistered, err)
+		}
+		cached := m.securityFastCache.Load()
+		if cached == nil || cached.metadata != wantCachedMeta {
+			t.Fatalf("expected registration cached metadata %+v, got %+v", wantCachedMeta, cached)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+}

@@ -171,6 +171,22 @@ func computeAddressDigest(assignments, pool map[string]addressSnapshot) security
 	}
 }
 
+func addressSnapshotMetadata(assignments, pool map[string]addressSnapshot) (poolCount, poolMaxID, assignmentsCount, assignmentsMaxID int64) {
+	poolCount = int64(len(pool))
+	for _, row := range pool {
+		if row.ID > poolMaxID {
+			poolMaxID = row.ID
+		}
+	}
+	assignmentsCount = int64(len(assignments))
+	for _, row := range assignments {
+		if row.ID > assignmentsMaxID {
+			assignmentsMaxID = row.ID
+		}
+	}
+	return poolCount, poolMaxID, assignmentsCount, assignmentsMaxID
+}
+
 func querySecurityMetadata(ctx context.Context, q rowQueryer) (securityMetadata, error) {
 	var meta securityMetadata
 	err := q.QueryRowContext(ctx, securityMetadataQuery, settingVault, settingSecurity).Scan(
@@ -182,6 +198,18 @@ func querySecurityMetadata(ctx context.Context, q rowQueryer) (securityMetadata,
 		&meta.assignmentsMaxID,
 	)
 	return meta, err
+}
+
+func querySnapshotMetadata(ctx context.Context, q rowQueryer, assignments, pool map[string]addressSnapshot) (securityMetadata, error) {
+	meta, err := querySecurityMetadata(ctx, q)
+	if err != nil {
+		return securityMetadata{}, err
+	}
+	// Derive address counts/maxima from the verified snapshot rows rather than
+	// the separate READ COMMITTED query so concurrent address allocations cannot
+	// land in cached metadata without being covered by the cached digest.
+	meta.poolCount, meta.poolMaxID, meta.assignmentsCount, meta.assignmentsMaxID = addressSnapshotMetadata(assignments, pool)
+	return meta, nil
 }
 
 func querySecurityDigest(ctx context.Context, db *sql.DB) (securityFullDigest, error) {
@@ -745,7 +773,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		}
 		if finalSecurityRaw != "" {
 			var metaErr error
-			meta, metaErr = querySecurityMetadata(ctx, tx)
+			meta, metaErr = querySnapshotMetadata(ctx, tx, assignments, pool)
 			if metaErr != nil {
 				return SecurityStatus{}, ErrVaultUnavailable
 			}
@@ -761,7 +789,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	} else {
 		if finalSecurityRaw != "" {
 			var metaErr error
-			meta, metaErr = querySecurityMetadata(ctx, tx)
+			meta, metaErr = querySnapshotMetadata(ctx, tx, assignments, pool)
 			if metaErr != nil {
 				return SecurityStatus{}, ErrVaultUnavailable
 			}
