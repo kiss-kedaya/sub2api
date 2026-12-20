@@ -49,7 +49,7 @@ func expectMinedRecoveryCandidates(m sqlmock.Sqlmock, job *sweepJob) {
 func expectMinedRecoveryRun(m sqlmock.Sqlmock, job *sweepJob, affected int64) {
 	expectMinedRecoveryCandidates(m, job)
 	m.ExpectExec("UPDATE sweep_records").
-		WithArgs(job.ID, job.SweepHash).
+		WithArgs(job.ID, job.SweepHash, amountString(job.RawAmount, job.Decimals), job.RawAmount.String()).
 		WillReturnResult(sqlmock.NewResult(0, affected))
 }
 
