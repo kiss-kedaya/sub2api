@@ -89,28 +89,39 @@ func (s *Service) initForwarderSignerLocked(cfg CryptoConfig) {
 	s.forwarderSigner = signer
 }
 
-// buildForwarderRuntimeLocked builds a sweeper.ForwarderRuntime when forwarder
-// mode is enabled and the gas-only OperatorSigner is configured. Caller holds s.mu.
+// buildForwarderRuntimeLocked always returns a non-nil ForwarderRuntime so
+// Planner, Executor, Reconcile, Recovery, and SweptAudit ALWAYS inspect
+// crypto_address_pool.address_kind and fail closed on create2_forwarder rows
+// even when evm_forwarder is disabled or CRYPTO_FORWARDER_OPERATOR_KEY is unset.
+// Caller holds s.mu.
 func (s *Service) buildForwarderRuntimeLocked(cfg CryptoConfig) *sweeper.ForwarderRuntime {
-	if !cfg.EVMForwarderEnabled() || s.forwarderSigner == nil {
-		return nil
+	rt := &sweeper.ForwarderRuntime{
+		Enabled: cfg.EVMForwarderEnabled(),
+		Signer:  s.forwarderSigner,
 	}
 	fc := cfg.EVMForwarder
-	if !validEVMAddress(fc.Treasury) || !validBytes32Hex(fc.InitCodeHash) {
-		return nil
+	if fc == nil {
+		return rt
 	}
-	hubs := make(map[string]common.Address, len(fc.HubAddresses))
-	for chain, rawHub := range fc.HubAddresses {
-		if IsEVMChain(chain) && validEVMAddress(rawHub) {
-			hubs[chain] = common.HexToAddress(rawHub)
+	if validEVMAddress(fc.Treasury) {
+		rt.Treasury = common.HexToAddress(fc.Treasury)
+	}
+	if validBytes32Hex(fc.InitCodeHash) {
+		rt.InitCodeHash = common.HexToHash(fc.InitCodeHash)
+	}
+	if len(fc.HubAddresses) > 0 {
+		hubs := make(map[string]common.Address, len(fc.HubAddresses))
+		for chain, rawHub := range fc.HubAddresses {
+			if IsEVMChain(chain) && validEVMAddress(rawHub) {
+				hubs[chain] = common.HexToAddress(rawHub)
+			}
+		}
+		if len(hubs) > 0 {
+			rt.Hubs = hubs
 		}
 	}
-	if len(hubs) == 0 {
-		return nil
-	}
-	var allowedTokens map[string][]common.Address
 	if len(fc.AllowedTokens) > 0 {
-		allowedTokens = make(map[string][]common.Address, len(fc.AllowedTokens))
+		allowedTokens := make(map[string][]common.Address, len(fc.AllowedTokens))
 		for chain, list := range fc.AllowedTokens {
 			if !IsEVMChain(chain) {
 				continue
@@ -125,14 +136,11 @@ func (s *Service) buildForwarderRuntimeLocked(cfg CryptoConfig) *sweeper.Forward
 				allowedTokens[chain] = addrs
 			}
 		}
+		if len(allowedTokens) > 0 {
+			rt.AllowedTokens = allowedTokens
+		}
 	}
-	return &sweeper.ForwarderRuntime{
-		Signer:        s.forwarderSigner,
-		Treasury:      common.HexToAddress(fc.Treasury),
-		Hubs:          hubs,
-		InitCodeHash:  common.HexToHash(fc.InitCodeHash),
-		AllowedTokens: allowedTokens,
-	}
+	return rt
 }
 
 func (s *Service) forwarderSweepAvailable() bool {

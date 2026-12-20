@@ -366,16 +366,20 @@ func (cfg CryptoConfig) ForwarderHubForChain(chain string) (string, bool) {
 
 // ForwarderAllocationHub resolves the deterministic Hub address used for newly
 // allocated shared EVM deposit addresses. Because all enabled EVM chains share
-// one user deposit address, configured hubs across enabled EVM chains must agree
-// on a single deterministic CREATE2 Hub address; conflicting hubs fail closed.
+// one user deposit address, every enabled EVM chain in cfg.Chains must have a
+// configured Hub and all configured EVM hubs must agree on a single
+// deterministic CREATE2 Hub address; partial or conflicting hubs fail closed.
 func (cfg CryptoConfig) ForwarderAllocationHub() (string, error) {
 	if !cfg.EVMForwarderEnabled() {
 		return "", nil
 	}
 	var resolved string
-	checkHub := func(chain, raw string) error {
+	checkHub := func(chain, raw string, required bool) error {
 		addr := strings.ToLower(strings.TrimSpace(raw))
 		if addr == "" {
+			if required {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses[%q] is required while %s is enabled", chain, chain)
+			}
 			return nil
 		}
 		if !validEVMAddress(addr) {
@@ -394,15 +398,13 @@ func (cfg CryptoConfig) ForwarderAllocationHub() (string, error) {
 		if !IsEVMChain(chain) {
 			continue
 		}
-		if err := checkHub(chain, cfg.EVMForwarder.HubAddresses[chain]); err != nil {
+		if err := checkHub(chain, cfg.EVMForwarder.HubAddresses[chain], true); err != nil {
 			return "", err
 		}
 	}
-	if resolved == "" {
-		for _, chain := range evmChains {
-			if err := checkHub(chain, cfg.EVMForwarder.HubAddresses[chain]); err != nil {
-				return "", err
-			}
+	for _, chain := range evmChains {
+		if err := checkHub(chain, cfg.EVMForwarder.HubAddresses[chain], false); err != nil {
+			return "", err
 		}
 	}
 	if resolved == "" {
@@ -1303,6 +1305,26 @@ func normalizeEVMForwarderConfig(cfg *CryptoConfig) error {
 		}
 		if len(fc.HubAddresses) == 0 {
 			return fmt.Errorf("crypto config: evm_forwarder.hub_addresses requires at least one EVM chain when enabled")
+		}
+		var canonicalHub string
+		for _, chain := range evmChains {
+			addr := fc.HubAddresses[chain]
+			if addr == "" {
+				continue
+			}
+			if canonicalHub == "" {
+				canonicalHub = addr
+			} else if !strings.EqualFold(canonicalHub, addr) {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses must use one deterministic hub address across EVM chains when enabled")
+			}
+		}
+		for _, chain := range cfg.Chains {
+			if !IsEVMChain(chain) {
+				continue
+			}
+			if fc.HubAddresses[chain] == "" {
+				return fmt.Errorf("crypto config: evm_forwarder.hub_addresses[%q] is required when %s is enabled in chains", chain, chain)
+			}
 		}
 	}
 

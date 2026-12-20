@@ -53,6 +53,8 @@ type forwarderMockRPC struct {
 	emitValidLog     bool
 	isNative         bool
 	receiptLogAmount *big.Int
+	nonceHandler     func(addr, tag string) string
+	txByHashMissing  bool
 }
 
 func (m *forwarderMockRPC) server(t *testing.T) *httptest.Server {
@@ -117,7 +119,20 @@ func (m *forwarderMockRPC) handle(method string, params []json.RawMessage) (any,
 		}
 		return "0x0", nil
 	case "eth_getTransactionCount":
+		var addr, tag string
+		_ = json.Unmarshal(params[0], &addr)
+		if len(params) > 1 {
+			_ = json.Unmarshal(params[1], &tag)
+		}
+		if m.nonceHandler != nil {
+			return m.nonceHandler(addr, tag), nil
+		}
 		return "0x5", nil
+	case "eth_getTransactionByHash":
+		if m.txByHashMissing {
+			return nil, nil
+		}
+		return map[string]any{"hash": "0x1234"}, nil
 	case "eth_call":
 		var callObj struct {
 			To   string `json:"to"`
@@ -262,6 +277,7 @@ func TestForwarderERC20SweepSkipsShareBAndGasTopUpAndVerifiesLogs(t *testing.T) 
 	}
 
 	rt := &ForwarderRuntime{
+		Enabled:      true,
 		Signer:       opSigner,
 		Treasury:     treasury,
 		Hubs:         map[string]common.Address{"bsc": hub},
@@ -293,12 +309,14 @@ func TestForwarderERC20SweepSkipsShareBAndGasTopUpAndVerifiesLogs(t *testing.T) 
 	exec.SetForwarder(rt)
 	exec.store = db
 
-	// Expect job insert (destination = treasury!), addressBusy check, saveJob(sweep_pending), saveJob(swept).
+	// Expect job insert (destination = treasury!), addressBusy check, in-flight nonce query, saveJob(sweep_pending), saveJob(swept).
 	mock.ExpectQuery(`INSERT INTO sweep_records`).
 		WithArgs("bsc", child.Hex(), treasury.Hex(), strings.ToLower(token.Hex()), "25", amount.String(), 18, int64(idx), "3").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(77)))
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).
@@ -348,6 +366,7 @@ func TestForwarderRefusesMarkSweptWhenTransferLogMissing(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	rt := &ForwarderRuntime{
+		Enabled:      true,
 		Signer:       opSigner,
 		Treasury:     treasury,
 		Hubs:         map[string]common.Address{"bsc": hub},
@@ -367,6 +386,7 @@ func TestForwarderRefusesMarkSweptWhenTransferLogMissing(t *testing.T) {
 
 	mock.ExpectQuery(`INSERT INTO sweep_records`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(88)))
 	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -413,6 +433,7 @@ func TestForwarderNativeSweepVerifiesDepositSweptNativeEvent(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	rt := &ForwarderRuntime{
+		Enabled:      true,
 		Signer:       opSigner,
 		Treasury:     treasury,
 		Hubs:         map[string]common.Address{"bsc": hub},
@@ -432,6 +453,7 @@ func TestForwarderNativeSweepVerifiesDepositSweptNativeEvent(t *testing.T) {
 
 	mock.ExpectQuery(`INSERT INTO sweep_records`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
 	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -480,6 +502,7 @@ func TestForwarderPausedHubFailsClosedBeforeSigning(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	rt := &ForwarderRuntime{
+		Enabled:      true,
 		Signer:       opSigner,
 		Treasury:     treasury,
 		Hubs:         map[string]common.Address{"bsc": hub},
@@ -507,5 +530,209 @@ func TestForwarderPausedHubFailsClosedBeforeSigning(t *testing.T) {
 	require.ErrorIs(t, sweepErr, forwarder.ErrHubPaused)
 	require.Equal(t, "pending", out.Status)
 	require.Empty(t, rpcMock.sentRawTxs, "must NEVER sign or broadcast when hub is paused")
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// Regression for audit Blocker #1a: when evm_forwarder is later disabled or operator key
+// is missing on restart, create2_forwarder rows MUST fail closed and NEVER fall through
+// into legacy HD EOA gas funding or signing.
+func TestForwarderDisabledOrKeyMissingFailsClosedWithoutHDEOAFallback(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	token := common.HexToAddress("0x55d398326f99059ff775485246999027b3197955")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-receiver-test-v1"))
+	const idx uint32 = 17
+	salt := forwarder.SaltFromIndex(uint64(idx))
+	child := forwarder.PredictDepositAddress(hub, salt, initHash)
+
+	rpcMock := &forwarderMockRPC{hub: hub, treasury: treasury, initCodeHash: initHash}
+	srv := rpcMock.server(t)
+	pools := map[string]*rpc.Pool{"bsc": rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())}
+	tokens := map[string]TokenSpec{
+		tokenSpecKey("bsc", strings.ToLower(token.Hex())): {Contract: strings.ToLower(token.Hex()), Decimals: 6},
+	}
+
+	disabledRT := &ForwarderRuntime{
+		Enabled: false, // disabled AND Signer == nil
+		Signer:  nil,
+		Lookup: func(_ context.Context, _ uint32, _ string) (string, *ForwarderMeta, error) {
+			return forwarder.AddressKindCreate2Forwarder, &ForwarderMeta{Salt: salt, Hub: hub, InitCodeHash: initHash}, nil
+		},
+	}
+	exec := NewExecutor(nil, pools, lockedWalletPanicStub{}, Config{
+		HotWalletEVM:  treasury.Hex(),
+		Confirmations: map[string]uint64{"bsc": 3},
+	}, tokens, nil, 0)
+	exec.SetForwarder(disabledRT)
+
+	out, err := exec.sweepOne(context.Background(), PlanEntry{
+		Chain: "bsc", Address: child.Hex(), DerivationIndex: idx,
+		Token: strings.ToLower(token.Hex()), RawAmount: big.NewInt(1_000_000), AmountDecimal: 1, Decimals: 6,
+	}, false)
+	require.Error(t, err)
+	require.Equal(t, "failed", out.Status)
+	require.Empty(t, rpcMock.sentRawTxs)
+}
+
+// Regression for audit Blocker #1b + Major #4: SweptAudit & observeReleased still
+// verify forwarder receipt logs when evm_forwarder is disabled/keyless, and fail closed
+// if job.Destination diverges from configured Treasury.
+func TestForwarderVerifyWhenDisabledAndRejectsTreasuryMismatch(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	attacker := common.HexToAddress("0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-receiver-test-v1"))
+	const idx uint32 = 21
+	salt := forwarder.SaltFromIndex(uint64(idx))
+	child := forwarder.PredictDepositAddress(hub, salt, initHash)
+	amount := big.NewInt(500_000)
+
+	rpcMock := &forwarderMockRPC{
+		hub:              hub,
+		treasury:         treasury,
+		initCodeHash:     initHash,
+		child:            child,
+		salt:             salt,
+		sentRawTxs:       []string{"0x01"},
+		emitValidLog:     true,
+		isNative:         true,
+		receiptLogAmount: amount,
+	}
+	srv := rpcMock.server(t)
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	tokens := map[string]TokenSpec{
+		tokenSpecKey("bsc", NativeToken): {Contract: NativeToken, Decimals: 18, Native: true},
+	}
+
+	// Disabled & keyless runtime: checkSwept MUST still verify DepositSweptNative instead of falling back to checkNativeSwept!
+	disabledRT := &ForwarderRuntime{
+		Enabled:  false,
+		Signer:   nil,
+		Treasury: treasury,
+		Lookup: func(_ context.Context, _ uint32, _ string) (string, *ForwarderMeta, error) {
+			return forwarder.AddressKindCreate2Forwarder, &ForwarderMeta{Salt: salt, Hub: hub, InitCodeHash: initHash}, nil
+		},
+	}
+	exec := NewExecutor(nil, map[string]*rpc.Pool{"bsc": pool}, nil, Config{Confirmations: map[string]uint64{"bsc": 3}}, tokens, nil, 0)
+	exec.SetForwarder(disabledRT)
+
+	job := &sweepJob{
+		PlanEntry:   PlanEntry{Chain: "bsc", Address: child.Hex(), DerivationIndex: idx, Token: NativeToken, RawAmount: amount, Decimals: 18},
+		ID:          55,
+		Version:     1,
+		Destination: treasury.Hex(),
+		SweepHash:   "0x" + strings.Repeat("11", 32),
+	}
+	obs, reason, err := exec.checkSwept(context.Background(), pool, job)
+	require.NoError(t, err)
+	require.Equal(t, sweptStillConfirmed, obs, "valid swept native forwarder tx must stay confirmed even when disabled; reason=%s", reason)
+
+	// Major #4: tampered job.Destination != configured Treasury MUST fail closed!
+	tampered := *job
+	tampered.Destination = attacker.Hex()
+	obs, _, err = exec.checkSwept(context.Background(), pool, &tampered)
+	require.NoError(t, err)
+	require.Equal(t, sweptRolledBack, obs, "destination mismatch against configured treasury must fail closed")
+
+	// Blocker #1b (observeReleased): status=0x1 with missing DepositSweptNative log MUST NOT mark swept!
+	rpcMock.emitValidLog = false
+	outRes := &ReconcileResult{JobID: job.ID, Chain: "bsc", Status: "failed"}
+	res, err := exec.observeReleased(context.Background(), pool, job, outRes, 3)
+	require.NoError(t, err)
+	require.Equal(t, ReconcileObserved, res.Action)
+	require.NotEqual(t, "swept", res.Status)
+}
+
+// Regression for audit Major #5: monotonic operator nonce tracking (max of RPC, DB in-flight,
+// and in-memory watermark) + stale-tx release checking GasPayer (operator) instead of deposit child.
+func TestForwarderOperatorNonceMonotonicAndStaleReleaseUsesGasPayer(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-receiver-test-v1"))
+	const idx uint32 = 33
+	salt := forwarder.SaltFromIndex(uint64(idx))
+	child := forwarder.PredictDepositAddress(hub, salt, initHash)
+
+	opSigner, err := forwarder.NewOperatorSignerFromHex(fwdTestOperatorKey, map[int64]common.Address{56: hub})
+	require.NoError(t, err)
+	defer opSigner.Close()
+
+	var checkedNonceAddrs []string
+	rpcMock := &forwarderMockRPC{
+		hub:             hub,
+		treasury:        treasury,
+		operator:        opSigner.Address(),
+		initCodeHash:    initHash,
+		child:           child,
+		salt:            salt,
+		txByHashMissing: true,
+		nonceHandler: func(addr, tag string) string {
+			checkedNonceAddrs = append(checkedNonceAddrs, strings.ToLower(addr)+":"+tag)
+			if strings.EqualFold(addr, opSigner.Address().Hex()) {
+				if tag == "latest" {
+					return "0x9" // operator confirmed nonce 9 > job nonce 6 => consumed!
+				}
+				return "0x5" // lagging pending RPC returns 5
+			}
+			return "0x0" // deposit child contract nonce is 0
+		},
+	}
+	srv := rpcMock.server(t)
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rt := &ForwarderRuntime{
+		Enabled:      true,
+		Signer:       opSigner,
+		Treasury:     treasury,
+		Hubs:         map[string]common.Address{"bsc": hub},
+		InitCodeHash: initHash,
+		Lookup: func(_ context.Context, _ uint32, _ string) (string, *ForwarderMeta, error) {
+			return forwarder.AddressKindCreate2Forwarder, &ForwarderMeta{Salt: salt, Hub: hub, InitCodeHash: initHash}, nil
+		},
+	}
+	exec := NewExecutor(db, map[string]*rpc.Pool{"bsc": pool}, nil, Config{Confirmations: map[string]uint64{"bsc": 3}}, nil, nil, 0)
+	exec.SetForwarder(rt)
+	exec.store = db
+
+	// 1. DB reports in-flight sweep_pending nonce 10 while lagging RPC returns 5 -> must pick 11!
+	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).
+		WithArgs("bsc", opSigner.Address().Hex()).
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(int64(10)))
+	n1, err := exec.nextForwarderOperatorNonceLocked(context.Background(), pool, "bsc", opSigner.Address())
+	require.NoError(t, err)
+	require.Equal(t, uint64(11), n1)
+	rt.recordNonceLocked("bsc", n1)
+
+	// 2. Next call when DB returns NULL & RPC still returns 5 -> in-memory watermark forces 12!
+	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).
+		WithArgs("bsc", opSigner.Address().Hex()).
+		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
+	n2, err := exec.nextForwarderOperatorNonceLocked(context.Background(), pool, "bsc", opSigner.Address())
+	require.NoError(t, err)
+	require.Equal(t, uint64(12), n2)
+
+	// 3. Stale-tx release checks ConfirmedNonce on operator (GasPayer), NOT child deposit contract!
+	checkedNonceAddrs = nil
+	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
+	staleJob := &sweepJob{
+		PlanEntry:  PlanEntry{Chain: "bsc", Address: child.Hex(), DerivationIndex: idx, AddressKind: forwarder.AddressKindCreate2Forwarder},
+		ID:         77,
+		Version:    1,
+		Status:     "sweep_pending",
+		GasPayer:   opSigner.Address().Hex(),
+		SweepNonce: "6",
+		SweepRaw:   "0xdead",
+		SweepHash:  "0x" + strings.Repeat("22", 32),
+	}
+	released, err := exec.releaseStaleTransaction(context.Background(), pool, staleJob, false, false)
+	require.NoError(t, err)
+	require.True(t, released, "consumed operator nonce must release stale forwarder sweep")
+	require.Equal(t, "failed", staleJob.Status)
+	require.Contains(t, checkedNonceAddrs, strings.ToLower(opSigner.Address().Hex())+":latest")
+	require.NotContains(t, checkedNonceAddrs, strings.ToLower(child.Hex())+":latest")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

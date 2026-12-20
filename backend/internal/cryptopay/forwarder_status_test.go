@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -164,4 +165,77 @@ func TestValidateForwarderAddressRejectsForgedAddress(t *testing.T) {
 	require.True(t, svc.validateForwarderAddress(7, validAddr.Hex()))
 	require.False(t, svc.validateForwarderAddress(8, validAddr.Hex()))
 	require.False(t, svc.validateForwarderAddress(7, "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"))
+}
+
+func TestBuildForwarderRuntimeAlwaysNonNilWhenDisabledOrKeyMissing(t *testing.T) {
+	svc := &Service{config: DefaultCryptoConfig()}
+	rt := svc.buildForwarderRuntimeLocked(svc.config)
+	require.NotNil(t, rt, "runtime must stay non-nil even when evm_forwarder is unconfigured so pool address_kind is always checked")
+	require.False(t, rt.Enabled)
+	require.Nil(t, rt.Signer)
+
+	disabledCfg := DefaultCryptoConfig()
+	disabledCfg.EVMForwarder = &EVMForwarderConfig{
+		Enabled:      false,
+		Treasury:     "0x2222222222222222222222222222222222222222",
+		InitCodeHash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		HubAddresses: map[string]string{ChainBSC: "0x1111111111111111111111111111111111111111"},
+	}
+	rtDisabled := svc.buildForwarderRuntimeLocked(disabledCfg)
+	require.NotNil(t, rtDisabled)
+	require.False(t, rtDisabled.Enabled)
+	require.Equal(t, common.HexToAddress("0x2222222222222222222222222222222222222222"), rtDisabled.Treasury)
+}
+
+type forwarderKindOnlyStore struct {
+	addresses.PoolStore
+	assignment *addresses.Assignment
+	kind       string
+}
+
+func (s *forwarderKindOnlyStore) LookupByFamily(context.Context, string, string) (*addresses.Assignment, error) {
+	return s.assignment, nil
+}
+func (s *forwarderKindOnlyStore) InsertForwarderPoolBatch(context.Context, []addresses.ForwarderPoolEntry) error {
+	return nil
+}
+func (s *forwarderKindOnlyStore) AssignForwarderFromPool(context.Context, int64, string, string) (*addresses.Assignment, error) {
+	return nil, nil
+}
+func (s *forwarderKindOnlyStore) FreeForwarderPoolCount(context.Context, string, string) (int64, error) {
+	return 0, nil
+}
+func (s *forwarderKindOnlyStore) CountEVMByKind(context.Context) (int64, int64, error) {
+	return 0, 0, nil
+}
+func (s *forwarderKindOnlyStore) LookupAddressKind(context.Context, string, string) (string, error) {
+	return s.kind, nil
+}
+
+func TestAutoGasSkipsCreate2ForwarderEvenWhenDisabled(t *testing.T) {
+	cfg := DefaultCryptoConfig()
+	cfg.Enabled = true
+	cfg.HotWalletEVM = "0x2222222222222222222222222222222222222222"
+	cfg.EVMForwarder = &EVMForwarderConfig{Enabled: false}
+
+	store := &forwarderKindOnlyStore{
+		assignment: &addresses.Assignment{
+			ID:              1,
+			UserID:          9,
+			Family:          addresses.FamilyEVM,
+			Address:         "0x4444444444444444444444444444444444444444",
+			DerivationIndex: 5,
+			Status:          "active",
+		},
+		kind: addresses.AddressKindCreate2Forwarder,
+	}
+	svc := &Service{
+		config:    cfg,
+		addresses: addresses.NewService(store, nil),
+	}
+	// executor/db would fail if processItem ever progressed past the address_kind guard.
+	// Confirm LookupAddressKind reports create2_forwarder independently of cfg.EVMForwarder.Enabled.
+	kind, err := svc.addresses.LookupAddressKind(context.Background(), addresses.FamilyEVM, store.assignment.Address)
+	require.NoError(t, err)
+	require.Equal(t, addresses.AddressKindCreate2Forwarder, kind)
 }

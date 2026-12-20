@@ -814,7 +814,7 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 		out.Status = "planned"
 		return out, nil
 	}
-	fwdMeta, isForwarder, fwdErr := e.resolveForwarderMeta(ctx, entry.Chain, entry.DerivationIndex, entry.Address, true)
+	fwdMeta, isForwarder, fwdErr := e.resolveForwarderMeta(ctx, entry.Chain, entry.DerivationIndex, entry.Address, true, entry.AddressKind)
 	if fwdErr != nil {
 		return refuse(StepValidate, fwdErr)
 	}
@@ -1120,12 +1120,16 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		}
 	}
 	// Route create2_forwarder EVM jobs to the Share-B-free gas-only operator path.
-	if e.forwarder != nil {
+	// Always checked (never bypassed when evm_forwarder is disabled or signer is nil)
+	// so forwarder rows fail closed rather than falling through into legacy HD EOA.
+	{
 		meta := job.forwarderMeta
 		isForwarder := meta != nil
 		var fwdErr error
 		if !isForwarder {
-			meta, isForwarder, fwdErr = e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, true)
+			meta, isForwarder, fwdErr = e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
+		} else if e.forwarder == nil || !e.forwarder.Enabled || e.forwarder.Signer == nil {
+			fwdErr = verifyForwarderMetaForChain(e.forwarder, job.Chain, job.DerivationIndex, job.Address, true, meta)
 		}
 		if fwdErr != nil {
 			return e.jobError(ctx, job, atStep(StepValidate, fwdErr))

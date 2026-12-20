@@ -945,10 +945,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	s.executor.SetOnSolanaSwept(func(address string) {
 		s.invalidateSolanaAddressSnapshot(address)
 	})
-	if fwdRT := s.buildForwarderRuntimeLocked(cfg); fwdRT != nil {
-		s.planner.SetForwarder(fwdRT)
-		s.executor.SetForwarder(fwdRT)
-	}
+	fwdRT := s.buildForwarderRuntimeLocked(cfg)
+	s.planner.SetForwarder(fwdRT)
+	s.executor.SetForwarder(fwdRT)
 	if cryptoWorkersAllowed() && cfg.AutoGasOnDepositOn() {
 		disp := newAutoGasDispatcher(s, autoGasWorkerCount)
 		disp.Start(context.Background())

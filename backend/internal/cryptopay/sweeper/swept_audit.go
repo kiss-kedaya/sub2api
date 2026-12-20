@@ -226,16 +226,14 @@ func (e *Executor) checkSwept(ctx context.Context, pool *rpc.Pool, job *sweepJob
 	if nativeSpec != nativeToken {
 		return sweptStillConfirmed, "", fmt.Errorf("native token configuration mismatch for sweep job %d", job.ID)
 	}
-	if e.forwarder != nil {
-		if meta, isForwarder, metaErr := e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, false); metaErr != nil {
-			return sweptStillConfirmed, "", metaErr
-		} else if isForwarder {
-			ok, reason, _ := verifyForwarderParsedLogs(nativeSpec, toForwarderReceiptLogs(receipt.Logs), job, meta)
-			if !ok {
-				return sweptRolledBack, reason, nil
-			}
-			return sweptStillConfirmed, "", nil
+	if meta, isForwarder, metaErr := e.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, false, job.AddressKind); metaErr != nil {
+		return sweptStillConfirmed, "", metaErr
+	} else if isForwarder {
+		ok, reason, _ := e.verifyForwarderParsedLogs(nativeSpec, toForwarderReceiptLogs(receipt.Logs), job, meta)
+		if !ok {
+			return sweptRolledBack, reason, nil
 		}
+		return sweptStillConfirmed, "", nil
 	}
 	if nativeSpec && nativeToken {
 		return checkNativeSwept(ctx, pool, job, receiptBlock, receipt.BlockHash)

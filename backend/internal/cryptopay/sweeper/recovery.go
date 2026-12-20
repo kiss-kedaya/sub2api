@@ -128,8 +128,8 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 				"job_id", job.ID, "chain", job.Chain, "state", receiptStateName(state))
 			continue
 		}
-		if !isSolanaChain(job.Chain) && e.forwarder != nil {
-			meta, isForwarder, metaErr := e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, true)
+		if !isSolanaChain(job.Chain) {
+			meta, isForwarder, metaErr := e.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
 			if metaErr != nil {
 				errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, metaErr))
 				continue

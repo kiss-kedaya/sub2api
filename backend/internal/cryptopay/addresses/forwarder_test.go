@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -96,6 +97,20 @@ func (f *fakeForwarderStore) CountEVMByKind(_ context.Context) (int64, int64, er
 	return hd, int64(len(f.forwarderRows)), nil
 }
 
+func (f *fakeForwarderStore) LookupAddressKind(_ context.Context, family, address string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if family == FamilySolana {
+		return AddressKindHDEOA, nil
+	}
+	for _, row := range f.forwarderRows {
+		if strings.EqualFold(row.Address, address) {
+			return AddressKindCreate2Forwarder, nil
+		}
+	}
+	return AddressKindHDEOA, nil
+}
+
 func TestForwarderAllocationWithoutShamirDeriverAndPreservesLegacyHDEOA(t *testing.T) {
 	store := newFakeForwarderStore()
 	deriver := &fakeDeriver{}
@@ -144,4 +159,24 @@ func TestForwarderAllocationWithoutShamirDeriverAndPreservesLegacyHDEOA(t *testi
 	require.NoError(t, err)
 	require.Equal(t, int64(50), hdCount)
 	require.Equal(t, int64(50), fwdCount)
+
+	kind, err := svc.LookupAddressKind(context.Background(), FamilyEVM, newAddrs[FamilyEVM])
+	require.NoError(t, err)
+	require.Equal(t, AddressKindCreate2Forwarder, kind)
+}
+
+func TestRepoFreePoolCountFiltersHDEOAOnly(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	mock.ExpectQuery(`(?s)SELECT COUNT\(\*\) FROM crypto_address_pool.*COALESCE\(address_kind, 'hd_eoa'\) = 'hd_eoa'`).
+		WithArgs(FamilyEVM).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(7)))
+
+	repo := NewRepo(db)
+	got, err := repo.FreePoolCount(context.Background(), FamilyEVM)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), got)
+	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -40,6 +40,7 @@ type ForwarderPoolStore interface {
 	AssignForwarderFromPool(ctx context.Context, userID int64, hub, initCodeHash string) (*Assignment, error)
 	FreeForwarderPoolCount(ctx context.Context, hub, initCodeHash string) (int64, error)
 	CountEVMByKind(ctx context.Context) (hdEOA int64, forwarderCount int64, err error)
+	LookupAddressKind(ctx context.Context, family, address string) (string, error)
 }
 
 // Service coordinates pool top-up and lazy assignment.
@@ -74,6 +75,20 @@ func (s *Service) activeForwarderSpec() (*ForwarderPoolSpec, error) {
 		return nil, nil
 	}
 	return fn()
+}
+
+// LookupAddressKind resolves crypto_address_pool.address_kind independently of
+// whether evm_forwarder is currently enabled, returning "" if the store does
+// not support forwarder metadata.
+func (s *Service) LookupAddressKind(ctx context.Context, family, address string) (string, error) {
+	if s == nil || s.repo == nil {
+		return "", nil
+	}
+	fs, ok := s.repo.(ForwarderPoolStore)
+	if !ok {
+		return "", nil
+	}
+	return fs.LookupAddressKind(ctx, family, address)
 }
 
 // CountEVMByKind returns EVM pool row counts split by hd_eoa and create2_forwarder.

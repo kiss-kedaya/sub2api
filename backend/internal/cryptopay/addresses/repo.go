@@ -140,11 +140,15 @@ func (r *Repo) InsertPoolBatch(ctx context.Context, family string, start int64, 
 	return nil
 }
 
-// FreePoolCount counts unassigned addresses for a family.
+// FreePoolCount counts unassigned legacy HD EOA addresses for a family so
+// pre-generated create2_forwarder rows never starve HD EOA pool top-ups.
 func (r *Repo) FreePoolCount(ctx context.Context, family string) (int64, error) {
 	var count int64
 	err := r.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM crypto_address_pool WHERE chain_family = $1 AND status = 'free'`,
+		`SELECT COUNT(*) FROM crypto_address_pool
+		  WHERE chain_family = $1
+		    AND status = 'free'
+		    AND COALESCE(address_kind, 'hd_eoa') = 'hd_eoa'`,
 		family).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("free pool count: %w", err)
@@ -314,6 +318,27 @@ func (r *Repo) FreeForwarderPoolCount(ctx context.Context, hub, initCodeHash str
 		return 0, fmt.Errorf("free forwarder pool count: %w", err)
 	}
 	return count, nil
+}
+
+// LookupAddressKind returns the stored crypto_address_pool.address_kind for
+// (family, address), or "" if absent. Solana always returns hd_eoa.
+func (r *Repo) LookupAddressKind(ctx context.Context, family, address string) (string, error) {
+	if family == FamilySolana {
+		return AddressKindHDEOA, nil
+	}
+	var kind string
+	err := r.db.QueryRowContext(ctx,
+		`SELECT COALESCE(address_kind, 'hd_eoa')
+		   FROM crypto_address_pool
+		  WHERE chain_family = $1 AND lower(address) = lower($2)
+		  LIMIT 1`, family, address).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("lookup address kind: %w", err)
+	}
+	return kind, nil
 }
 
 // CountEVMByKind returns the total EVM pool counts partitioned by hd_eoa vs create2_forwarder.

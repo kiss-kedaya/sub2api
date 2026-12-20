@@ -82,6 +82,15 @@ func TestNormalizeConfigEVMForwarderValidation(t *testing.T) {
 		{"enabled missing initCodeHash", &EVMForwarderConfig{Enabled: true, Treasury: validTreasury, HubAddresses: map[string]string{ChainBSC: validHub}}},
 		{"enabled missing hubs", &EVMForwarderConfig{Enabled: true, Treasury: validTreasury, InitCodeHash: validInitHash}},
 		{"bad allowed token", &EVMForwarderConfig{AllowedTokens: map[string][]string{ChainBSC: {"0xnotvalid"}}}},
+		{"conflicting hubs when enabled", &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     validTreasury,
+			InitCodeHash: validInitHash,
+			HubAddresses: map[string]string{
+				ChainBSC:      validHub,
+				ChainEthereum: "0x3333333333333333333333333333333333333333",
+			},
+		}},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -90,8 +99,32 @@ func TestNormalizeConfigEVMForwarderValidation(t *testing.T) {
 		})
 	}
 
-	// Conflicting hubs across active EVM chains fail closed at allocation time.
-	conflictCfg, err := NormalizeConfig(CryptoConfig{
+	// Partially configured enabled EVM chains (missing hub for ethereum) MUST fail closed.
+	_, err = NormalizeConfig(CryptoConfig{
+		Chains: []string{ChainBSC, ChainEthereum},
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     validTreasury,
+			InitCodeHash: validInitHash,
+			HubAddresses: map[string]string{ChainBSC: validHub},
+		},
+	})
+	require.Error(t, err, "enabled forwarder must reject missing hub on any enabled EVM chain")
+
+	// ForwarderAllocationHub also fails closed on partial or conflicting hubs.
+	partialUnnormalized := CryptoConfig{
+		Chains: []string{ChainBSC, ChainEthereum},
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     validTreasury,
+			InitCodeHash: validInitHash,
+			HubAddresses: map[string]string{ChainBSC: validHub},
+		},
+	}
+	_, err = partialUnnormalized.ForwarderAllocationHub()
+	require.Error(t, err)
+
+	conflictUnnormalized := CryptoConfig{
 		Chains: []string{ChainBSC, ChainEthereum},
 		EVMForwarder: &EVMForwarderConfig{
 			Enabled:      true,
@@ -102,9 +135,8 @@ func TestNormalizeConfigEVMForwarderValidation(t *testing.T) {
 				ChainEthereum: "0x3333333333333333333333333333333333333333",
 			},
 		},
-	})
-	require.NoError(t, err)
-	_, err = conflictCfg.ForwarderAllocationHub()
+	}
+	_, err = conflictUnnormalized.ForwarderAllocationHub()
 	require.Error(t, err)
 
 	// Patch deep clone isolation

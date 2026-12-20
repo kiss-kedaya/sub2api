@@ -38,9 +38,12 @@ type ForwarderMeta struct {
 type ForwarderMetaLookup func(ctx context.Context, index uint32, address string) (addressKind string, meta *ForwarderMeta, err error)
 
 // ForwarderRuntime wires the gas-only OperatorSigner and verified CREATE2 Hub
-// configuration into Planner and Executor. When nil, the sweeper runs 100%
-// legacy HD EOA + Solana behavior without touching any forwarder code path.
+// configuration into Planner and Executor. In production, Service always
+// attaches a non-nil ForwarderRuntime (even when Enabled=false or Signer=nil)
+// so crypto_address_pool.address_kind is always inspected and create2_forwarder
+// rows fail closed rather than falling through to HD EOA.
 type ForwarderRuntime struct {
+	Enabled       bool
 	Signer        *forwarder.OperatorSigner
 	Treasury      common.Address
 	Hubs          map[string]common.Address   // chain -> hub address
@@ -48,8 +51,10 @@ type ForwarderRuntime struct {
 	AllowedTokens map[string][]common.Address // optional per-chain ERC-20 allowlist
 	Lookup        ForwarderMetaLookup         // optional test seam; nil queries crypto_address_pool
 
-	nonceMu sync.Mutex
-	chainMu map[string]*sync.Mutex
+	nonceMu      sync.Mutex
+	chainMu      map[string]*sync.Mutex
+	lastNonce    map[string]uint64
+	hasLastNonce map[string]bool
 }
 
 func (r *ForwarderRuntime) lockChain(chain string) func() {
@@ -65,6 +70,33 @@ func (r *ForwarderRuntime) lockChain(chain string) func() {
 	r.nonceMu.Unlock()
 	mu.Lock()
 	return mu.Unlock
+}
+
+// nextMinNonceLocked returns the minimum next nonce tracked in memory for chain.
+// Caller must hold lockChain(chain).
+func (r *ForwarderRuntime) nextMinNonceLocked(chain string) (uint64, bool) {
+	if r == nil || !r.hasLastNonce[chain] {
+		return 0, false
+	}
+	return r.lastNonce[chain] + 1, true
+}
+
+// recordNonceLocked advances the monotonic per-chain operator nonce watermark.
+// Caller must hold lockChain(chain).
+func (r *ForwarderRuntime) recordNonceLocked(chain string, nonce uint64) {
+	if r == nil {
+		return
+	}
+	if r.lastNonce == nil {
+		r.lastNonce = make(map[string]uint64)
+	}
+	if r.hasLastNonce == nil {
+		r.hasLastNonce = make(map[string]bool)
+	}
+	if !r.hasLastNonce[chain] || nonce > r.lastNonce[chain] {
+		r.lastNonce[chain] = nonce
+		r.hasLastNonce[chain] = true
+	}
 }
 
 func (r *ForwarderRuntime) tokenAllowed(chain string, token common.Address) bool {
@@ -192,7 +224,10 @@ func decodeStrict32Hex(raw string) ([]byte, error) {
 }
 
 func verifyForwarderMetaForChain(rt *ForwarderRuntime, chain string, index uint32, address string, checkIndex bool, meta *ForwarderMeta) error {
-	if rt == nil || rt.Signer == nil {
+	if rt == nil || !rt.Enabled {
+		return fmt.Errorf("forwarder sweep refused: evm_forwarder mode is disabled")
+	}
+	if rt.Signer == nil {
 		return fmt.Errorf("forwarder sweep refused: operator signer is not configured")
 	}
 	if rt.Treasury == (common.Address{}) {
@@ -211,40 +246,51 @@ func verifyForwarderMetaForChain(rt *ForwarderRuntime, chain string, index uint3
 	if rt.InitCodeHash != (common.Hash{}) && meta.InitCodeHash != rt.InitCodeHash {
 		return fmt.Errorf("forwarder sweep refused: pool init_code_hash does not match configured hash")
 	}
+	return verifyForwarderMetaIdentity(index, address, checkIndex, meta)
+}
+
+func verifyForwarderMetaIdentity(index uint32, address string, checkIndex bool, meta *ForwarderMeta) error {
+	if meta == nil {
+		return fmt.Errorf("forwarder verification refused: missing forwarder metadata")
+	}
 	if checkIndex {
 		expectedSalt := forwarder.SaltFromIndex(uint64(index))
 		if meta.Salt != expectedSalt {
-			return fmt.Errorf("forwarder sweep refused: pool salt does not match derivation index %d", index)
+			return fmt.Errorf("forwarder verification refused: pool salt does not match derivation index %d", index)
 		}
 	}
 	if !common.IsHexAddress(address) || isZeroAddress(address) {
-		return fmt.Errorf("forwarder sweep refused: invalid deposit address")
+		return fmt.Errorf("forwarder verification refused: invalid deposit address")
 	}
 	predicted := forwarder.PredictDepositAddress(meta.Hub, meta.Salt, meta.InitCodeHash)
 	if predicted != common.HexToAddress(address) {
-		return fmt.Errorf("forwarder sweep refused: CREATE2 prediction does not match deposit address")
+		return fmt.Errorf("forwarder verification refused: CREATE2 prediction does not match deposit address")
 	}
 	return nil
 }
 
-// resolveForwarderMeta determines whether (chain, index, address) is a
-// create2_forwarder address. Returns (meta, true, nil) on verified match,
-// (nil, false, nil) for legacy hd_eoa/Solana, or (nil, true, err) fail-closed
-// when the address is marked create2_forwarder but fails cryptographic checks.
-func (e *Executor) resolveForwarderMeta(ctx context.Context, chain string, index uint32, address string, matchIndex bool) (*ForwarderMeta, bool, error) {
-	if isSolanaChain(chain) || e.forwarder == nil {
-		return nil, false, nil
+func (e *Executor) resolveForwarderRow(ctx context.Context, chain string, index uint32, address string, matchIndex bool, hintKind string) (string, *ForwarderMeta, error) {
+	if isSolanaChain(chain) {
+		return forwarder.AddressKindHDEOA, nil, nil
 	}
-	var (
-		kind string
-		meta *ForwarderMeta
-		err  error
-	)
+	if e.forwarder == nil {
+		if hintKind == forwarder.AddressKindCreate2Forwarder {
+			return forwarder.AddressKindCreate2Forwarder, nil, fmt.Errorf("forwarder runtime is not configured")
+		}
+		return forwarder.AddressKindHDEOA, nil, nil
+	}
 	if e.forwarder.Lookup != nil {
-		kind, meta, err = e.forwarder.Lookup(ctx, index, address)
-	} else {
-		kind, meta, err = lookupForwarderPoolRow(ctx, e.queries(), index, address, matchIndex)
+		return e.forwarder.Lookup(ctx, index, address)
 	}
+	return lookupForwarderPoolRow(ctx, e.queries(), index, address, matchIndex)
+}
+
+// resolveForwarderMeta determines whether (chain, index, address) is a
+// create2_forwarder address for sweep execution. Fails closed whenever a row is
+// create2_forwarder (even if evm_forwarder is disabled or Signer is nil) so a
+// forwarder contract can NEVER fall through into legacy HD EOA gas/signing.
+func (e *Executor) resolveForwarderMeta(ctx context.Context, chain string, index uint32, address string, matchIndex bool, hintKind string) (*ForwarderMeta, bool, error) {
+	kind, meta, err := e.resolveForwarderRow(ctx, chain, index, address, matchIndex, hintKind)
 	if err != nil {
 		return nil, true, err
 	}
@@ -255,6 +301,27 @@ func (e *Executor) resolveForwarderMeta(ctx context.Context, chain string, index
 		return nil, true, fmt.Errorf("unsupported pool address_kind %q", kind)
 	}
 	if err := verifyForwarderMetaForChain(e.forwarder, chain, index, address, matchIndex, meta); err != nil {
+		return nil, true, err
+	}
+	return meta, true, nil
+}
+
+// resolveForwarderMetaForVerify resolves and cryptographically validates a
+// create2_forwarder row for read-only receipt auditing, reconciliation, mined
+// recovery, and stale-tx release — working even when evm_forwarder is disabled
+// or the operator signer key is absent.
+func (e *Executor) resolveForwarderMetaForVerify(ctx context.Context, chain string, index uint32, address string, matchIndex bool, hintKind string) (*ForwarderMeta, bool, error) {
+	kind, meta, err := e.resolveForwarderRow(ctx, chain, index, address, matchIndex, hintKind)
+	if err != nil {
+		return nil, true, err
+	}
+	if kind == "" || kind == forwarder.AddressKindHDEOA {
+		return nil, false, nil
+	}
+	if kind != forwarder.AddressKindCreate2Forwarder {
+		return nil, true, fmt.Errorf("unsupported pool address_kind %q", kind)
+	}
+	if err := verifyForwarderMetaIdentity(index, address, matchIndex, meta); err != nil {
 		return nil, true, err
 	}
 	return meta, true, nil
@@ -334,8 +401,17 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 		}
 	}
 
-	// Already-signed forwarder sweep tx: observe, broadcast if absent, and verify logs.
+	// Already-signed forwarder sweep tx: release if provably dead/consumed, else observe & verify logs.
 	if job.SweepRaw != "" {
+		if job.Status == "sweep_pending" {
+			released, err := e.releaseStaleTransaction(ctx, pool, job, false, true)
+			if err != nil {
+				return pendingError(job, atStep(StepReceipt, err))
+			}
+			if released {
+				return job.outcome(), nil
+			}
+		}
 		return e.settleForwarder(ctx, pool, job, meta, required, false)
 	}
 
@@ -470,7 +546,7 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 		return false, errGasPayerUnderfunded
 	}
 
-	nonce, err := pool.Nonce(ctx, opAddr.Hex())
+	nonce, err := e.nextForwarderOperatorNonceLocked(ctx, pool, job.Chain, opAddr)
 	if err != nil {
 		return false, atStep(StepNonce, err)
 	}
@@ -506,6 +582,7 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 	if err := e.saveJob(ctx, job); err != nil {
 		return false, atStep(StepPersist, err)
 	}
+	e.forwarder.recordNonceLocked(job.Chain, nonce)
 
 	// Broadcast under chain operator mutex so concurrent workers observe the next pending nonce.
 	returned, sendErr := pool.SendRawTransaction(ctx, raw)
@@ -707,10 +784,50 @@ func (e *Executor) verifyForwarderReceiptLogs(
 	if !strings.EqualFold(header.Hash, receipt.BlockHash) {
 		return false, "", errNotCanonical
 	}
-	return verifyForwarderParsedLogs(e.isNativeSweep(job.Chain, job.Token), receipt.Logs, job, meta)
+	return e.verifyForwarderParsedLogs(e.isNativeSweep(job.Chain, job.Token), receipt.Logs, job, meta)
 }
 
-func verifyForwarderParsedLogs(isNative bool, logs []forwarder.ReceiptLog, job *sweepJob, meta *ForwarderMeta) (bool, string, error) {
+// nextForwarderOperatorNonceLocked computes the collision-free operator nonce as
+// max(pool.Nonce, maxInFlightSweepPendingNonce+1, inMemoryLastNonce+1).
+// Caller must hold e.forwarder.lockChain(chain).
+func (e *Executor) nextForwarderOperatorNonceLocked(ctx context.Context, pool *rpc.Pool, chain string, opAddr common.Address) (uint64, error) {
+	nonce, err := pool.Nonce(ctx, opAddr.Hex())
+	if err != nil {
+		return 0, err
+	}
+	if q := e.queries(); q != nil {
+		var maxInFlight sql.NullInt64
+		if err := q.QueryRowContext(ctx,
+			`SELECT MAX(sweep_nonce::bigint)
+			   FROM sweep_records
+			  WHERE chain = $1
+			    AND job_version = 1
+			    AND status = 'sweep_pending'
+			    AND lower(gas_payer) = lower($2)
+			    AND sweep_nonce ~ '^[0-9]+$'`,
+			chain, opAddr.Hex()).Scan(&maxInFlight); err != nil {
+			return 0, &persistenceError{err}
+		}
+		if maxInFlight.Valid && maxInFlight.Int64 >= 0 {
+			if candidate := uint64(maxInFlight.Int64) + 1; candidate > nonce {
+				nonce = candidate
+			}
+		}
+	}
+	if minMem, ok := e.forwarder.nextMinNonceLocked(chain); ok && minMem > nonce {
+		nonce = minMem
+	}
+	return nonce, nil
+}
+
+func (e *Executor) verifyForwarderParsedLogs(isNative bool, logs []forwarder.ReceiptLog, job *sweepJob, meta *ForwarderMeta) (bool, string, error) {
+	if !common.IsHexAddress(job.Destination) || isZeroAddress(job.Destination) {
+		return false, "forwarder sweep destination address is invalid", nil
+	}
+	if e != nil && e.forwarder != nil && e.forwarder.Treasury != (common.Address{}) &&
+		!strings.EqualFold(job.Destination, e.forwarder.Treasury.Hex()) {
+		return false, "forwarder sweep destination does not match configured treasury", nil
+	}
 	child := common.HexToAddress(job.Address)
 	treasury := common.HexToAddress(job.Destination)
 	if isNative {
