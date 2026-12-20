@@ -390,6 +390,7 @@ func TestChannelMonitorV2RecomputeLiveRangeStatementOrder(t *testing.T) {
 	start := end.Add(-2 * time.Minute)
 	mock.ExpectBegin()
 	mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("SET LOCAL work_mem = '256MB'").WillReturnResult(sqlmock.NewResult(0, 0))
 	// Hash joins only: with stale estimates the planner otherwise picks a nested loop or a
 	// merge join on bucket_start alone, which is rows x rows within one bucket.
 	mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
@@ -419,6 +420,7 @@ func TestChannelMonitorV2RecomputeRangeAndLiveRangeBoundaryBehavior(t *testing.T
 		start, end := pastDay, pastDay.Add(2*time.Minute)
 		mock.ExpectBegin()
 		mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("SET LOCAL work_mem = '256MB'").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("SET LOCAL enable_mergejoin = off").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("usage_m AS MATERIALIZED").
@@ -452,6 +454,7 @@ func TestChannelMonitorV2RecomputeRangeAndLiveRangeBoundaryBehavior(t *testing.T
 			start, end := pastDay, tc.end
 			mock.ExpectBegin()
 			mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("SET LOCAL work_mem = '256MB'").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectExec("SET LOCAL enable_mergejoin = off").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectExec("usage_m AS MATERIALIZED").
@@ -482,6 +485,7 @@ func TestChannelMonitorV2RecomputeRangeAndLiveRangeBoundaryBehavior(t *testing.T
 		end := start.Add(2 * time.Hour)
 		mock.ExpectBegin()
 		mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("SET LOCAL work_mem = '256MB'").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("SET LOCAL enable_mergejoin = off").WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectExec("usage_m AS MATERIALIZED").

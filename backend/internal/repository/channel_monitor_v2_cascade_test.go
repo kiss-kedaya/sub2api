@@ -310,6 +310,7 @@ func TestChannelMonitorV2CascadeBoundaryWindows(t *testing.T) {
 
 			mock.ExpectBegin()
 			mock.ExpectExec("SET LOCAL statement_timeout = '180s'").WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec("SET LOCAL work_mem = '256MB'").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectExec("SET LOCAL enable_nestloop = off").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectExec("SET LOCAL enable_mergejoin = off").WillReturnResult(sqlmock.NewResult(0, 0))
 			mock.ExpectExec("usage_m AS MATERIALIZED").

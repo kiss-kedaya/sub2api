@@ -21,9 +21,28 @@ import (
 
 const settingSecurity = "crypto.wallet.security.v1"
 
+// securityDigestVerifyInterval bounds how long CheckSecurity may rely on the
+// lightweight metadata probe before forcing a full canonical SHA-256 digest
+// query (catching rare in-place row tampering that keeps COUNT/MAX(id) and
+// settings metadata unchanged).
+var securityDigestVerifyInterval = 60 * time.Second
+
 // securityFullVerifyInterval bounds how long CheckSecurity may rely on the
 // read-first digest fast path before forcing a full FOR UPDATE snapshot scan.
 var securityFullVerifyInterval = 5 * time.Minute
+
+type rowQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+type securityMetadata struct {
+	vaultVersion     string
+	securityVersion  string
+	poolCount        int64
+	poolMaxID        int64
+	assignmentsCount int64
+	assignmentsMaxID int64
+}
 
 type securityAddressDigest struct {
 	poolSHA256        string
@@ -37,11 +56,27 @@ type securityFullDigest struct {
 }
 
 type securityFastCacheEntry struct {
-	digest         securityFullDigest
-	status         SecurityStatus
-	seedless       bool
-	fullVerifiedAt time.Time
+	metadata         securityMetadata
+	digest           securityFullDigest
+	status           SecurityStatus
+	seedless         bool
+	digestVerifiedAt time.Time
+	fullVerifiedAt   time.Time
 }
+
+// securityMetadataQuery probes lightweight version/cardinality signals without
+// reading settings.value (avoiding ~2.66MB TOAST decompression) and without
+// scanning/sorting/hashing address rows. settings.xmin catches even raw SQL
+// updates that leave updated_at untouched; COUNT/MAX(id) catch inserts and
+// deletes immediately. In-place address edits or swaps are still caught by
+// securityDigestQuery every securityDigestVerifyInterval.
+const securityMetadataQuery = `SELECT
+	COALESCE((SELECT updated_at::text || ':' || xmin::text FROM settings WHERE key = $1), ''),
+	COALESCE((SELECT updated_at::text || ':' || xmin::text FROM settings WHERE key = $2), ''),
+	COALESCE((SELECT COUNT(*)::bigint FROM crypto_address_pool), 0),
+	COALESCE((SELECT MAX(id)::bigint FROM crypto_address_pool), 0),
+	COALESCE((SELECT COUNT(*)::bigint FROM deposit_addresses), 0),
+	COALESCE((SELECT MAX(id)::bigint FROM deposit_addresses), 0)`
 
 // securityDigestQuery computes canonical SHA-256 digests inside PostgreSQL for:
 //   - the vault ciphertext setting,
@@ -134,6 +169,47 @@ func computeAddressDigest(assignments, pool map[string]addressSnapshot) security
 		poolSHA256:        hex.EncodeToString(poolHash.Sum(nil)),
 		assignmentsSHA256: hex.EncodeToString(assignHash.Sum(nil)),
 	}
+}
+
+func addressSnapshotMetadata(assignments, pool map[string]addressSnapshot) (poolCount, poolMaxID, assignmentsCount, assignmentsMaxID int64) {
+	poolCount = int64(len(pool))
+	for _, row := range pool {
+		if row.ID > poolMaxID {
+			poolMaxID = row.ID
+		}
+	}
+	assignmentsCount = int64(len(assignments))
+	for _, row := range assignments {
+		if row.ID > assignmentsMaxID {
+			assignmentsMaxID = row.ID
+		}
+	}
+	return poolCount, poolMaxID, assignmentsCount, assignmentsMaxID
+}
+
+func querySecurityMetadata(ctx context.Context, q rowQueryer) (securityMetadata, error) {
+	var meta securityMetadata
+	err := q.QueryRowContext(ctx, securityMetadataQuery, settingVault, settingSecurity).Scan(
+		&meta.vaultVersion,
+		&meta.securityVersion,
+		&meta.poolCount,
+		&meta.poolMaxID,
+		&meta.assignmentsCount,
+		&meta.assignmentsMaxID,
+	)
+	return meta, err
+}
+
+func querySnapshotMetadata(ctx context.Context, q rowQueryer, assignments, pool map[string]addressSnapshot) (securityMetadata, error) {
+	meta, err := querySecurityMetadata(ctx, q)
+	if err != nil {
+		return securityMetadata{}, err
+	}
+	// Derive address counts/maxima from the verified snapshot rows rather than
+	// the separate READ COMMITTED query so concurrent address allocations cannot
+	// land in cached metadata without being covered by the cached digest.
+	meta.poolCount, meta.poolMaxID, meta.assignmentsCount, meta.assignmentsMaxID = addressSnapshotMetadata(assignments, pool)
+	return meta, nil
 }
 
 func querySecurityDigest(ctx context.Context, db *sql.DB) (securityFullDigest, error) {
@@ -533,13 +609,13 @@ func (m *Manager) localIncident(reason, chain, txHash string) {
 // only after deterministic derivation; changing/deleting an old row locks.
 //
 // Steady-state fast path: after a full FOR UPDATE verification succeeds, we
-// cache the verified SHA-256 digests of the vault/security settings and the
-// address table summaries in-process. Subsequent calls within
-// securityFullVerifyInterval run a single lock-free read-only digest query;
-// when everything matches, they return immediately without FOR UPDATE, without
-// transferring or decoding the full JSON snapshot, and without scanning all
-// rows. Any mismatch, error, local incident, or periodic expiry falls through
-// to the authoritative full FOR UPDATE check (fail-closed).
+// cache the verified metadata (settings updated_at:xmin + address table
+// count/max id) and SHA-256 digests in-process. Within
+// securityDigestVerifyInterval, calls run only the lightweight metadata probe
+// (no TOAST read, no string_agg/sha256). Metadata changes or periodic
+// digest expiry run securityDigestQuery; any digest mismatch, error, local
+// incident, or full-interval expiry falls through to the authoritative full
+// FOR UPDATE check (fail-closed).
 func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return SecurityStatus{}, err
@@ -555,6 +631,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	}
 	db := m.db
 	cached := m.securityFastCache.Load()
+	now := m.now()
 	currentSeedless := m.vaultVersion == 3 && !m.dataKeyUsable()
 	canFastPath := m.securityIncident == nil &&
 		!m.securityStatus.Locked &&
@@ -562,16 +639,35 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		cached != nil &&
 		!cached.status.Locked &&
 		cached.seedless == currentSeedless &&
-		m.now().Sub(cached.fullVerifiedAt) < securityFullVerifyInterval
+		now.Sub(cached.fullVerifiedAt) < securityFullVerifyInterval
 	m.mu.Unlock()
 
 	if canFastPath {
-		digest, err := querySecurityDigest(ctx, db)
-		if err == nil && digest == cached.digest && m.securityFastCache.Load() == cached {
+		meta, metaErr := querySecurityMetadata(ctx, db)
+		if metaErr != nil {
+			m.securityFastCache.CompareAndSwap(cached, nil)
+			if ctx.Err() != nil {
+				return SecurityStatus{}, ErrVaultUnavailable
+			}
+		} else if now.Sub(cached.digestVerifiedAt) < securityDigestVerifyInterval &&
+			meta == cached.metadata &&
+			m.securityFastCache.Load() == cached {
 			return cached.status, nil
-		}
-		if ctx.Err() != nil {
-			return SecurityStatus{}, ErrVaultUnavailable
+		} else {
+			digest, digestErr := querySecurityDigest(ctx, db)
+			if digestErr == nil && digest == cached.digest && m.securityFastCache.Load() == cached {
+				next := *cached
+				next.metadata = meta
+				next.digestVerifiedAt = now
+				if m.securityFastCache.CompareAndSwap(cached, &next) {
+					return next.status, nil
+				}
+			} else if digestErr != nil {
+				m.securityFastCache.CompareAndSwap(cached, nil)
+			}
+			if ctx.Err() != nil {
+				return SecurityStatus{}, ErrVaultUnavailable
+			}
 		}
 	}
 
@@ -660,6 +756,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		}
 	}
 	finalVaultRaw := raw
+	var meta securityMetadata
 	if !m.securityRegistered && !seedless {
 		contents, err := m.openContents(raw)
 		if err != nil {
@@ -674,6 +771,13 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		if _, err = tx.ExecContext(ctx, `UPDATE settings SET value=$2,updated_at=NOW() WHERE key=$1`, settingVault, sealed); err != nil {
 			return SecurityStatus{}, ErrVaultUnavailable
 		}
+		if finalSecurityRaw != "" {
+			var metaErr error
+			meta, metaErr = querySnapshotMetadata(ctx, tx, assignments, pool)
+			if metaErr != nil {
+				return SecurityStatus{}, ErrVaultUnavailable
+			}
+		}
 		if err = tx.Commit(); err != nil {
 			return SecurityStatus{}, ErrVaultUnavailable
 		}
@@ -682,22 +786,34 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		if err = m.refreshContents(sealed); err != nil {
 			return SecurityStatus{}, err
 		}
-	} else if err = tx.Commit(); err != nil {
-		return SecurityStatus{}, ErrVaultUnavailable
+	} else {
+		if finalSecurityRaw != "" {
+			var metaErr error
+			meta, metaErr = querySnapshotMetadata(ctx, tx, assignments, pool)
+			if metaErr != nil {
+				return SecurityStatus{}, ErrVaultUnavailable
+			}
+		}
+		if err = tx.Commit(); err != nil {
+			return SecurityStatus{}, ErrVaultUnavailable
+		}
 	}
 	m.securityStatus = securityView(state)
 	if finalSecurityRaw != "" {
+		verifiedAt := m.now()
 		m.decodedSecurityHash = sha256.Sum256([]byte(finalSecurityRaw))
 		m.decodedSecurityState = state
 		m.securityFastCache.Store(&securityFastCacheEntry{
+			metadata: meta,
 			digest: securityFullDigest{
 				vaultSHA256:    sha256Hex(finalVaultRaw),
 				securitySHA256: sha256Hex(finalSecurityRaw),
 				addresses:      computeAddressDigest(assignments, pool),
 			},
-			status:         m.securityStatus,
-			seedless:       seedless,
-			fullVerifiedAt: m.now(),
+			status:           m.securityStatus,
+			seedless:         seedless,
+			digestVerifiedAt: verifiedAt,
+			fullVerifiedAt:   verifiedAt,
 		})
 	}
 	return m.securityStatus, nil

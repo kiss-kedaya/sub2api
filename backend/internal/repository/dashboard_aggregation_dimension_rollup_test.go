@@ -50,7 +50,7 @@ func TestUpsertDimensionAggregatesPreGroupsBaseMaterializedCTE(t *testing.T) {
 	start := time.Date(2026, 12, 5, 3, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)
 
-	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).
+	mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(`SELECT EXISTS \(`).
 		WithArgs(start, end).
@@ -128,7 +128,7 @@ func TestUpsertDimensionAggregatesChunksMultiHourRanges(t *testing.T) {
 	start := time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
 	end := start.Add(3 * time.Hour)
 
-	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).
+	mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	for i := 0; i < 3; i++ {
 		chunkStart := start.Add(time.Duration(i) * time.Hour)
@@ -254,6 +254,8 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 	wantHourEnd := time.Date(2026, 12, 5, 2, 30, 0, 0, time.UTC).In(loc)
 
 	mock.ExpectBegin()
+	mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`(?s)INSERT INTO usage_dashboard_hourly_users`).
 		WithArgs(wantHourStart, wantHourEnd, "Asia/Kolkata").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -266,8 +268,6 @@ func TestAggregateRange_FractionalOffsetAlignsWindowAndChunksToLocalHours(t *tes
 
 	mock.ExpectExec(`SELECT pg_advisory_xact_lock\(hashtext\('usage_subsite_hourly_membership'\)\)`).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).
-		WillReturnResult(sqlmock.NewResult(0, 0))
 	for i := 0; i < 3; i++ {
 		chunkStart := wantHourStart.Add(time.Duration(i) * time.Hour)
 		chunkEnd := chunkStart.Add(time.Hour)
@@ -405,7 +405,7 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		repo := newDashboardAggregationRepositoryWithSQL(db)
 		ctx := context.Background()
 
-		mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`SELECT EXISTS \(`).
 			WithArgs(h04, h05).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
@@ -482,7 +482,7 @@ func TestDSTFallBackPartialRepeatedLocalHourSkippedAndFullSpanCovered(t *testing
 		repo := newDashboardAggregationRepositoryWithSQL(db)
 		ctx := context.Background()
 
-		mock.ExpectExec(`SET LOCAL work_mem = '128MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`SET LOCAL work_mem = '256MB'`).WillReturnResult(sqlmock.NewResult(0, 0))
 		mock.ExpectQuery(`SELECT EXISTS \(`).
 			WithArgs(h05, h07).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))

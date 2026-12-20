@@ -133,6 +133,7 @@ func TestSecurityInitializationRegistersVaultAndCapturesAuditedLegacyRawTransact
 	var persisted, newVault string
 	mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sealedArg{capture: &persisted}).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec("UPDATE settings SET value").WithArgs(settingVault, sealedArg{capture: &newVault}).WillReturnResult(sqlmock.NewResult(1, 1))
+	expectMetadataRead(mock, securityMetadata{vaultVersion: "v1", securityVersion: "s1"})
 	mock.ExpectCommit()
 	status, err := m.CheckSecurity(t.Context())
 	if err != nil || !status.Initialized || status.Locked {

@@ -297,6 +297,9 @@ func (r *dashboardAggregationRepository) syncGroupUsageRollupsInTx(ctx context.C
 	if _, err := r.sql.ExecContext(ctx, `SET LOCAL statement_timeout = '5min'`); err != nil {
 		return fmt.Errorf("设置分组用量汇总语句超时: %w", err)
 	}
+	if _, err := r.sql.ExecContext(ctx, dashboardRollupWorkMemSQL); err != nil {
+		return fmt.Errorf("设置分组用量汇总 work_mem: %w", err)
+	}
 	var closedBefore string
 	var previousRetainedFrom time.Time
 	var stateTimezoneName string
