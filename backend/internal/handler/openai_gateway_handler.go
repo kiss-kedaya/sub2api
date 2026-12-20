@@ -874,6 +874,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	var deferredCyber deferredCyberPolicyAttempt
 	defer func() {
+		retainedUsage.settle(nil)
 		deferredCyber.flush(c, retainedUsage.billed())
 	}()
 
@@ -1828,6 +1829,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 
 	var deferredCyberMsg deferredCyberPolicyAttempt
 	defer func() {
+		retainedUsage.settle(nil)
 		deferredCyberMsg.flush(c, retainedUsage.billed())
 	}()
 

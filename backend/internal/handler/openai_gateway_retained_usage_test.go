@@ -217,3 +217,51 @@ func TestDeferredCyberPolicyAttempt_RetainedUsageSuppressesStandaloneCyber(t *te
 	require.Equal(t, 1, riskEvents)
 	require.Zero(t, standaloneCyberCharges)
 }
+
+// Regression for LIFO defer ordering: if an attempt retained billable usage, a
+// later attempt hit cyber_policy and failed over, and a subsequent loop check
+// returns directly without explicitly calling retainedUsage.settle(nil), the
+// defer must settle retainedUsage before flushing deferredCyber so the cyber
+// mark neither taints the retained bill nor writes a colliding standalone row.
+func TestDeferredCyberPolicyAttempt_EarlyReturnSettlesRetainedBeforeFlush(t *testing.T) {
+	c := newTestGinContext()
+	var order []string
+	var retainedCyberMarkPresent bool
+	var standaloneCyberCharges int
+
+	run := func() {
+		var retained retainedOpenAIUsage
+		defer retained.settle(nil)
+
+		var deferred deferredCyberPolicyAttempt
+		defer func() {
+			retained.settle(nil)
+			deferred.flush(c, retained.billed())
+		}()
+
+		// Attempt 1: partial billable result retained without cyber mark.
+		retained.retain(func() {
+			retainedCyberMarkPresent = service.GetOpsCyberPolicy(c) != nil
+			order = append(order, "retained_bill")
+		})
+
+		// Attempt 2: cyber_policy failover clears mark and continues.
+		service.MarkOpsCyberPolicy(c, service.CyberPolicyMark{Code: "cyber_policy", Message: "blocked", UpstreamStatus: 403})
+		attempt2Err := &service.UpstreamFailoverError{StatusCode: 403}
+		deferred.capture(c, func(hasSettledUsage bool) {
+			order = append(order, "cyber_flush")
+			if shouldRecordStandaloneCyberUsage(attempt2Err, hasSettledUsage) {
+				standaloneCyberCharges++
+			}
+		})
+		clearCyberPolicyAttemptState(c, false)
+
+		// Attempt 3: exits directly (e.g. failoverClientGone) with no explicit settle.
+	}
+	run()
+
+	require.Equal(t, []string{"retained_bill", "cyber_flush"}, order)
+	require.False(t, retainedCyberMarkPresent, "retained usage must be billed before deferred cyber mark is restored")
+	require.Zero(t, standaloneCyberCharges)
+	require.NotNil(t, service.GetOpsCyberPolicy(c))
+}

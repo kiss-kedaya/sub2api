@@ -257,6 +257,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 
 	var deferredCyberChat deferredCyberPolicyAttempt
 	defer func() {
+		retainedUsage.settle(nil)
 		deferredCyberChat.flush(c, retainedUsage.billed())
 	}()
 
