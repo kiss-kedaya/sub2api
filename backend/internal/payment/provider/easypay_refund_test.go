@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -257,6 +258,134 @@ func TestSummarizeEasyPayResponsePreservesUTF8(t *testing.T) {
 	}
 	if !strings.HasSuffix(summary, "...") {
 		t.Fatalf("summarizeEasyPayResponse() = %q, want truncated suffix", summary)
+	}
+}
+
+func TestEasyPayRefundConfirmedRejectionClassification(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		status        int
+		body          string
+		wantConfirmed bool
+	}{
+		{
+			name:          "code 0 APPLY_FAIL confirms rejection",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"退款失败：退款失败：退款申请失败：APPLY_FAIL"}`,
+			wantConfirmed: true,
+		},
+		{
+			name:          "code -1 order not found confirms rejection",
+			status:        http.StatusOK,
+			body:          `{"code":-1,"msg":"订单编号不存在！"}`,
+			wantConfirmed: true,
+		},
+		{
+			name:          "code 0 insufficient merchant balance confirms rejection",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"商户余额不足"}`,
+			wantConfirmed: true,
+		},
+		{
+			name:          "code 0 already refunded stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"该订单已全额退款！"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 timeout stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"退款申请失败：上游超时"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 pending stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"处理中"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 negated success stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"退款未成功"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 system error stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"系统异常"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 in-flight wrapped in apply fail prefix stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"退款申请失败：订单退款中，请稍候"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 refundable balance insufficient stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"订单可退余额不足"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 curl timeout stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"退款申请失败：cURL error 28: Operation timed out"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 refund order not found stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"退款订单不存在"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 0 unknown APPLY_FAIL extra detail stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":0,"msg":"APPLY_FAIL: order refunded"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "code 1 failure msg stays ambiguous",
+			status:        http.StatusOK,
+			body:          `{"code":1,"msg":"退款申请失败：APPLY_FAIL"}`,
+			wantConfirmed: false,
+		},
+		{
+			name:          "HTTP 500 stays ambiguous",
+			status:        http.StatusInternalServerError,
+			body:          `{"code":0,"msg":"退款申请失败：APPLY_FAIL"}`,
+			wantConfirmed: false,
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			provider := newTestEasyPay(t, server.URL)
+			resp, err := provider.Refund(context.Background(), payment.RefundRequest{
+				OrderID: "ord_20261220rej",
+				Amount:  "5.08",
+			})
+			if resp != nil || err == nil {
+				t.Fatalf("Refund() = (%+v, %v), want (nil, error)", resp, err)
+			}
+			got := errors.Is(err, payment.ErrRefundConfirmedFailed)
+			if got != tt.wantConfirmed {
+				t.Fatalf("errors.Is(err, ErrRefundConfirmedFailed) = %v, want %v (err=%v)", got, tt.wantConfirmed, err)
+			}
+		})
 	}
 }
 
