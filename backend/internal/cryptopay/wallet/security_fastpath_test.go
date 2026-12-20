@@ -8,6 +8,19 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
+func expectMetadataRead(mock sqlmock.Sqlmock, meta securityMetadata) {
+	rows := sqlmock.NewRows([]string{
+		"vault_ver", "sec_ver", "pool_cnt", "pool_max_id", "assign_cnt", "assign_max_id",
+	}).AddRow(
+		meta.vaultVersion, meta.securityVersion,
+		meta.poolCount, meta.poolMaxID,
+		meta.assignmentsCount, meta.assignmentsMaxID,
+	)
+	mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT updated_at::text \|\| ':' \|\| xmin::text FROM settings WHERE key = \$1\)`).
+		WithArgs(settingVault, settingSecurity).
+		WillReturnRows(rows)
+}
+
 func expectDigestRead(mock sqlmock.Sqlmock, d securityFullDigest) {
 	rows := sqlmock.NewRows([]string{
 		"vault_sha", "sec_sha", "pool_sha", "assign_sha",
@@ -31,12 +44,22 @@ func TestCheckSecurityFastPathSkipsForUpdateAndFullScanWhenUnchanged(t *testing.
 		t.Fatal(err)
 	}
 
+	cleanMeta := securityMetadata{
+		vaultVersion:     "2026-12-04 12:00:00+00:101",
+		securityVersion:  "2026-12-04 12:00:00+00:102",
+		poolCount:        0,
+		poolMaxID:        0,
+		assignmentsCount: 1,
+		assignmentsMaxID: existing.ID,
+	}
+
 	// 1. Cold call runs full FOR UPDATE verification and populates fast cache.
 	mock.ExpectBegin()
 	securityVaultRead(mock, raw)
 	mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedState))
 	snapshotRead(mock, addressRows(existing))
+	expectMetadataRead(mock, cleanMeta)
 	mock.ExpectCommit()
 
 	status, err := m.CheckSecurity(t.Context())
@@ -44,18 +67,14 @@ func TestCheckSecurityFastPathSkipsForUpdateAndFullScanWhenUnchanged(t *testing.
 		t.Fatalf("cold CheckSecurity failed: status=%+v err=%v", status, err)
 	}
 
-	// 2. Warm call within 5m runs ONLY the single read-only canonical digest query (no BeginTx, no FOR UPDATE, no snapshot scan).
+	// 2. Warm call within 60s with unchanged metadata runs ONLY the lightweight metadata probe
+	//    (no BeginTx, no FOR UPDATE, no securityDigestQuery, no snapshot scan).
 	now = now.Add(30 * time.Second)
-	wantDigest := securityFullDigest{
-		vaultSHA256:    sha256Hex(raw),
-		securitySHA256: sha256Hex(encodedState),
-		addresses:      computeAddressDigest(state.Assignments, state.Pool),
-	}
-	expectDigestRead(mock, wantDigest)
+	expectMetadataRead(mock, cleanMeta)
 
 	status2, err := m.CheckSecurity(t.Context())
 	if err != nil || status2.Locked || !status2.Initialized {
-		t.Fatalf("warm CheckSecurity fast path failed: status=%+v err=%v", status2, err)
+		t.Fatalf("warm CheckSecurity metadata fast path failed: status=%+v err=%v", status2, err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
@@ -63,7 +82,7 @@ func TestCheckSecurityFastPathSkipsForUpdateAndFullScanWhenUnchanged(t *testing.
 }
 
 func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
-	t.Run("changed security ciphertext triggers full check and observes remote lock", func(t *testing.T) {
+	t.Run("changed security metadata triggers digest and full check to observe remote lock", func(t *testing.T) {
 		m, mock, raw := guardedManager(t)
 		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 		m.clock = func() time.Time { return now }
@@ -75,6 +94,12 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cleanMeta := securityMetadata{
+			vaultVersion:     "2026-12-04 12:00:00+00:101",
+			securityVersion:  "2026-12-04 12:00:00+00:102",
+			assignmentsCount: 1,
+			assignmentsMaxID: existing.ID,
+		}
 
 		// Warm cache with clean state.
 		mock.ExpectBegin()
@@ -82,12 +107,13 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
 		snapshotRead(mock, addressRows(existing))
+		expectMetadataRead(mock, cleanMeta)
 		mock.ExpectCommit()
 		if _, err := m.CheckSecurity(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 
-		// Sibling node locks security -> securitySHA256 changes -> fast path must fall through to full FOR UPDATE check.
+		// Sibling node locks security -> settings updated_at:xmin changes -> digest runs -> mismatch -> full FOR UPDATE check.
 		lockedState := emptySecurityState()
 		lockedState.Assignments[snapshotKey(existing.UserID, existing.Family)] = existing
 		lockedState.Locked = true
@@ -97,6 +123,9 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		lockedMeta := cleanMeta
+		lockedMeta.securityVersion = "2026-12-04 12:00:05+00:205"
+		expectMetadataRead(mock, lockedMeta)
 		changedDigest := securityFullDigest{
 			vaultSHA256:    sha256Hex(raw),
 			securitySHA256: sha256Hex(encodedLocked),
@@ -121,7 +150,7 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		}
 	})
 
-	t.Run("in-place single-row address tampering invalidates fast path and triggers lock", func(t *testing.T) {
+	t.Run("in-place single-row address tampering is caught on periodic digest expiry and triggers lock", func(t *testing.T) {
 		m, mock, raw := guardedManager(t)
 		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 		m.clock = func() time.Time { return now }
@@ -133,6 +162,12 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cleanMeta := securityMetadata{
+			vaultVersion:     "2026-12-04 12:00:00+00:101",
+			securityVersion:  "2026-12-04 12:00:00+00:102",
+			assignmentsCount: 1,
+			assignmentsMaxID: existing.ID,
+		}
 
 		// Warm cache.
 		mock.ExpectBegin()
@@ -140,12 +175,13 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
 		snapshotRead(mock, addressRows(existing))
+		expectMetadataRead(mock, cleanMeta)
 		mock.ExpectCommit()
 		if _, err := m.CheckSecurity(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 
-		// Tamper address IN PLACE on the exact same row (same id, user_id, derivation_index, count).
+		// Tamper address IN PLACE on the exact same row (same id, user_id, derivation_index, count, metadata).
 		tamperedRow := existing
 		tamperedRow.Address = "0x000000000000000000000000000000000000dead"
 		tamperedMap := map[string]addressSnapshot{
@@ -157,6 +193,8 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 			t.Fatal("in-place address tampering must produce a different canonical digest")
 		}
 
+		now = now.Add(securityDigestVerifyInterval + time.Second)
+		expectMetadataRead(mock, cleanMeta)
 		expectDigestRead(mock, securityFullDigest{
 			vaultSHA256:    sha256Hex(raw),
 			securitySHA256: sha256Hex(encodedClean),
@@ -181,7 +219,7 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		}
 	})
 
-	t.Run("swapping two user assignments invalidates fast path and triggers lock", func(t *testing.T) {
+	t.Run("swapping two user assignments is caught on periodic digest expiry and triggers lock", func(t *testing.T) {
 		m, mock, raw := guardedManager(t)
 		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 		m.clock = func() time.Time { return now }
@@ -195,6 +233,12 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		cleanMeta := securityMetadata{
+			vaultVersion:     "2026-12-04 12:00:00+00:101",
+			securityVersion:  "2026-12-04 12:00:00+00:102",
+			assignmentsCount: 2,
+			assignmentsMaxID: rowB.ID,
+		}
 
 		// Warm cache.
 		mock.ExpectBegin()
@@ -202,12 +246,13 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
 		snapshotRead(mock, addressRows(rowA, rowB))
+		expectMetadataRead(mock, cleanMeta)
 		mock.ExpectCommit()
 		if _, err := m.CheckSecurity(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 
-		// Swap user_id between rowA and rowB (identical row count, MAX(id), SUM(id), SUM(user_id), SUM(index)!).
+		// Swap user_id between rowA and rowB (identical row count, MAX(id), metadata).
 		swappedA := rowA
 		swappedB := rowB
 		swappedA.UserID, swappedB.UserID = rowB.UserID, rowA.UserID
@@ -221,6 +266,8 @@ func TestCheckSecurityFastPathFallsBackToFullCheckOnDigestChange(t *testing.T) {
 			t.Fatal("swapping two assignments must produce a different canonical digest")
 		}
 
+		now = now.Add(securityDigestVerifyInterval + time.Second)
+		expectMetadataRead(mock, cleanMeta)
 		expectDigestRead(mock, securityFullDigest{
 			vaultSHA256:    sha256Hex(raw),
 			securitySHA256: sha256Hex(encodedClean),
@@ -258,6 +305,12 @@ func TestCheckSecurityFastPathForcesFullRecheckAfterPeriodicInterval(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	cleanMeta := securityMetadata{
+		vaultVersion:     "2026-12-04 12:00:00+00:101",
+		securityVersion:  "2026-12-04 12:00:00+00:102",
+		assignmentsCount: 1,
+		assignmentsMaxID: existing.ID,
+	}
 
 	// 1. Initial full verification.
 	mock.ExpectBegin()
@@ -265,6 +318,7 @@ func TestCheckSecurityFastPathForcesFullRecheckAfterPeriodicInterval(t *testing.
 	mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
 	snapshotRead(mock, addressRows(existing))
+	expectMetadataRead(mock, cleanMeta)
 	mock.ExpectCommit()
 	if _, err := m.CheckSecurity(t.Context()); err != nil {
 		t.Fatal(err)
@@ -277,6 +331,7 @@ func TestCheckSecurityFastPathForcesFullRecheckAfterPeriodicInterval(t *testing.
 	mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
 	snapshotRead(mock, addressRows(existing))
+	expectMetadataRead(mock, cleanMeta)
 	mock.ExpectCommit()
 
 	status, err := m.CheckSecurity(t.Context())
@@ -286,6 +341,177 @@ func TestCheckSecurityFastPathForcesFullRecheckAfterPeriodicInterval(t *testing.
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unmet expectations: %v", err)
 	}
+}
+
+func TestCheckSecurityMetadataChangeWithMatchingDigestRefreshesWithoutForUpdate(t *testing.T) {
+	m, mock, raw := guardedManager(t)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	m.clock = func() time.Time { return now }
+
+	state := emptySecurityState()
+	existing := securityAddress(t, m, 100, 1)
+	state.Assignments[snapshotKey(existing.UserID, existing.Family)] = existing
+	encodedClean, err := m.encodeSecurity(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanMeta := securityMetadata{
+		vaultVersion:     "2026-12-04 12:00:00+00:101",
+		securityVersion:  "2026-12-04 12:00:00+00:102",
+		assignmentsCount: 1,
+		assignmentsMaxID: existing.ID,
+	}
+	cleanDigest := securityFullDigest{
+		vaultSHA256:    sha256Hex(raw),
+		securitySHA256: sha256Hex(encodedClean),
+		addresses:      computeAddressDigest(state.Assignments, state.Pool),
+	}
+
+	mock.ExpectBegin()
+	securityVaultRead(mock, raw)
+	mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+	snapshotRead(mock, addressRows(existing))
+	expectMetadataRead(mock, cleanMeta)
+	mock.ExpectCommit()
+	if _, err := m.CheckSecurity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	// Benign settings xmin/updated_at change triggers digest; matching digest refreshes cached metadata without FOR UPDATE.
+	now = now.Add(10 * time.Second)
+	bumpedMeta := cleanMeta
+	bumpedMeta.securityVersion = "2026-12-04 12:00:10+00:333"
+	expectMetadataRead(mock, bumpedMeta)
+	expectDigestRead(mock, cleanDigest)
+
+	status, err := m.CheckSecurity(t.Context())
+	if err != nil || status.Locked || !status.Initialized {
+		t.Fatalf("unexpected error on benign metadata bump: status=%+v err=%v", status, err)
+	}
+
+	// Subsequent call within 60s sees bumpedMeta and skips securityDigestQuery again.
+	now = now.Add(10 * time.Second)
+	expectMetadataRead(mock, bumpedMeta)
+	status2, err := m.CheckSecurity(t.Context())
+	if err != nil || status2.Locked || !status2.Initialized {
+		t.Fatalf("expected refreshed metadata fast path to succeed: status=%+v err=%v", status2, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
+}
+
+func TestCheckSecurityMetadataAndDigestErrorsFailClosed(t *testing.T) {
+	warm := func(t *testing.T) (*Manager, sqlmock.Sqlmock, string, string, securityMetadata, securityFullDigest) {
+		t.Helper()
+		m, mock, raw := guardedManager(t)
+		now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+		m.clock = func() time.Time { return now }
+
+		state := emptySecurityState()
+		existing := securityAddress(t, m, 100, 1)
+		state.Assignments[snapshotKey(existing.UserID, existing.Family)] = existing
+		encodedClean, err := m.encodeSecurity(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		meta := securityMetadata{
+			vaultVersion:     "2026-12-04 12:00:00+00:101",
+			securityVersion:  "2026-12-04 12:00:00+00:102",
+			assignmentsCount: 1,
+			assignmentsMaxID: existing.ID,
+		}
+		digest := securityFullDigest{
+			vaultSHA256:    sha256Hex(raw),
+			securitySHA256: sha256Hex(encodedClean),
+			addresses:      computeAddressDigest(state.Assignments, state.Pool),
+		}
+
+		mock.ExpectBegin()
+		securityVaultRead(mock, raw)
+		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+		snapshotRead(mock, addressRows(existing))
+		expectMetadataRead(mock, meta)
+		mock.ExpectCommit()
+		if _, err := m.CheckSecurity(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return m, mock, raw, encodedClean, meta, digest
+	}
+
+	t.Run("metadata query error clears cache and never returns stale ok", func(t *testing.T) {
+		m, mock, _, _, _, _ := warm(t)
+		mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT updated_at::text \|\| ':' \|\| xmin::text FROM settings WHERE key = \$1\)`).
+			WithArgs(settingVault, settingSecurity).
+			WillReturnError(errors.New("db hiccup"))
+		mock.ExpectBegin().WillReturnError(errors.New("db down"))
+
+		status, err := m.CheckSecurity(t.Context())
+		if !errors.Is(err, ErrVaultUnavailable) || status.Initialized {
+			t.Fatalf("expected fail-closed ErrVaultUnavailable, got status=%+v err=%v", status, err)
+		}
+		if m.securityFastCache.Load() != nil {
+			t.Fatal("fast cache must be cleared after metadata query error")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("digest query error clears cache and never returns stale ok", func(t *testing.T) {
+		m, mock, _, _, meta, _ := warm(t)
+		bumped := meta
+		bumped.assignmentsCount++
+		expectMetadataRead(mock, bumped)
+		mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT encode\(sha256`).
+			WithArgs(settingVault, settingSecurity).
+			WillReturnError(errors.New("digest failed"))
+		mock.ExpectBegin().WillReturnError(errors.New("db down"))
+
+		status, err := m.CheckSecurity(t.Context())
+		if !errors.Is(err, ErrVaultUnavailable) || status.Initialized {
+			t.Fatalf("expected fail-closed ErrVaultUnavailable, got status=%+v err=%v", status, err)
+		}
+		if m.securityFastCache.Load() != nil {
+			t.Fatal("fast cache must be cleared after digest query error")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("cold metadata query error rolls back and fails closed", func(t *testing.T) {
+		m, mock, raw := guardedManager(t)
+		state := emptySecurityState()
+		existing := securityAddress(t, m, 100, 1)
+		state.Assignments[snapshotKey(existing.UserID, existing.Family)] = existing
+		encodedClean, err := m.encodeSecurity(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mock.ExpectBegin()
+		securityVaultRead(mock, raw)
+		mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+		snapshotRead(mock, addressRows(existing))
+		mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT updated_at::text \|\| ':' \|\| xmin::text FROM settings WHERE key = \$1\)`).
+			WithArgs(settingVault, settingSecurity).
+			WillReturnError(errors.New("metadata boom"))
+		mock.ExpectRollback()
+
+		status, err := m.CheckSecurity(t.Context())
+		if !errors.Is(err, ErrVaultUnavailable) || status.Initialized {
+			t.Fatalf("expected fail-closed ErrVaultUnavailable on cold metadata error, got status=%+v err=%v", status, err)
+		}
+		if m.securityFastCache.Load() != nil {
+			t.Fatal("fast cache must remain empty when metadata query fails")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
 }
 
 func TestDecodeSecurityReadOnlyCachesByHashAndRejectsTampering(t *testing.T) {
