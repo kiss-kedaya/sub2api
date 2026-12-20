@@ -159,8 +159,7 @@ contract MockContractTreasury {
     uint256 public receivedCount;
     uint256 public totalReceived;
     bool public rejectNext;
-    uint256 public rejectOnCallIndex;
-    uint256 public callIndex;
+    address public rejectSender;
 
     KedayaDepositHub public reenterHub;
     bytes32 public reenterSalt;
@@ -168,9 +167,9 @@ contract MockContractTreasury {
     bool public reenterSucceeded;
     bytes public reenterReturnData;
 
-    function setRejectOnCall(uint256 indexOneBased) external {
-        rejectOnCallIndex = indexOneBased;
-        callIndex = 0;
+    /// @dev Stateless across reverted subcalls: rejects native sweeps originating from `sender`.
+    function setRejectSender(address sender) external {
+        rejectSender = sender;
     }
 
     function setRejectAll(bool reject_) external {
@@ -184,8 +183,7 @@ contract MockContractTreasury {
     }
 
     receive() external payable {
-        callIndex += 1;
-        if (rejectNext || (rejectOnCallIndex != 0 && callIndex == rejectOnCallIndex)) {
+        if (rejectNext || (rejectSender != address(0) && msg.sender == rejectSender)) {
             revert("treasury rejected");
         }
         receivedCount += 1;
@@ -805,19 +803,21 @@ contract KedayaDepositHubTest {
         vm.prank(OWNER);
         bHub.setOperator(OPERATOR, true);
 
-        // Reject the 2nd non-zero native transfer while accepting the 1st and 3rd.
-        toggleTreasury.setRejectOnCall(2);
-
         bytes32[] memory salts = new bytes32[](4);
-        salts[0] = bHub.computeSalt(200); // 1 ether -> succeeds (call #1)
+        salts[0] = bHub.computeSalt(200); // 1 ether -> succeeds
         salts[1] = bHub.computeSalt(201); // 0 ether -> skipped without deploying
-        salts[2] = bHub.computeSalt(202); // 2 ether -> treasury rejects (call #2), isolated
-        salts[3] = bHub.computeSalt(203); // 3 ether -> succeeds (call #3)
+        salts[2] = bHub.computeSalt(202); // 2 ether -> treasury rejects dep2, isolated
+        salts[3] = bHub.computeSalt(203); // 3 ether -> succeeds
 
         address dep0 = bHub.predictDepositAddress(salts[0]);
+        address dep2 = bHub.predictDepositAddress(salts[2]);
         address dep3 = bHub.predictDepositAddress(salts[3]);
+
+        // Stateless predicate: rejects only transfers from dep2 even after EVM rollback.
+        toggleTreasury.setRejectSender(dep2);
+
         vm.deal(dep0, 1 ether);
-        vm.deal(bHub.predictDepositAddress(salts[2]), 2 ether);
+        vm.deal(dep2, 2 ether);
         vm.deal(dep3, 3 ether);
 
         vm.expectEmit(true, true, true, true, address(bHub));
@@ -836,9 +836,11 @@ contract KedayaDepositHubTest {
         assertEq(amounts[2], 0);
         assertEq(amounts[3], 3 ether);
 
+        assertTrue(dep0.code.length > 0);
         assertEq(bHub.predictDepositAddress(salts[1]).code.length, 0);
-        assertEq(bHub.predictDepositAddress(salts[2]).code.length, 0);
-        assertEq(bHub.predictDepositAddress(salts[2]).balance, 2 ether);
+        assertEq(dep2.code.length, 0);
+        assertEq(dep2.balance, 2 ether);
+        assertTrue(dep3.code.length > 0);
         assertEq(address(toggleTreasury).balance, 4 ether);
     }
 }

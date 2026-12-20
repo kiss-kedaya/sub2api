@@ -124,7 +124,7 @@ Because users share a single EVM deposit address across BSC, Ethereum, Polygon, 
 
 1. Use the **exact same `TREASURY_ADDRESS`** (cold hardware wallet or deterministic Safe multisig deployed at the same address across chains) and **exact same `INITIAL_OWNER`** in constructor arguments on every chain.
 2. Use the **exact same `DEPLOY_SALT`** (default `keccak256("kedaya:deposit-hub:v1")`) and the **exact same compiled bytecode** (`solc 0.8.24`, `paris`, `optimizer_runs = 200`, `via_ir = false`).
-3. Confirm the Arachnid Deterministic Deployment Proxy (`0x4e59b44847b379578588920cA78FbF26c0B4956C`) has bytecode on each target chain before broadcasting (`cast code 0x4e59b44847b379578588920cA78FbF26c0B4956C --rpc-url <RPC_URL>`).
+3. Confirm the Arachnid Deterministic Deployment Proxy (`0x4e59b44847b379578588920cA78FbF26c0B4956C`) has bytecode on each target chain before broadcasting (`cast code 0x4e59b44847b379578588920cA78FbF26c0B4956C --rpc-url <RPC_URL>`). If a chain requires a custom CREATE2 factory via `CREATE2_DEPLOYER=<ADDR>`, you **must** also pass `--create2-deployer <ADDR>` to `forge script` (otherwise `Deploy.s.sol` fails closed with `hub address mismatch`).
 4. Post-deploy configuration (`setOperator`, `setTokenAllowed`) happens via state-mutating calls after deployment and therefore does **not** affect the hub or deposit addresses.
 
 ## Sourcify Verification

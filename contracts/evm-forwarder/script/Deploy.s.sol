@@ -21,6 +21,11 @@ interface IVmScript {
 ///        the hub CREATE2 address identical across chains).
 ///      Optional env vars:
 ///      - `DEPLOY_SALT`: 32-byte hex salt (defaults to `keccak256("kedaya:deposit-hub:v1")`).
+///      - `CREATE2_DEPLOYER`: CREATE2 factory used to compute `expectedHub` (defaults to
+///        Foundry's Arachnid proxy `0x4e59b44847b379578588920cA78FbF26c0B4956C`). If you
+///        override `CREATE2_DEPLOYER`, you MUST also pass `--create2-deployer <ADDR>` to
+///        `forge script` so `new KedayaDepositHub{salt: ...}` deploys via the same factory;
+///        otherwise post-deploy verification fails closed with `hub address mismatch`.
 ///      - `INITIAL_OPERATOR`: Gas-only relayer address to authorize immediately if the broadcast
 ///        signer equals `INITIAL_OWNER` (default: `address(0)`, skipped).
 ///      - `INITIAL_ALLOWED_TOKEN`: Chain-specific ERC-20 (e.g. USDT) to allowlist immediately if
