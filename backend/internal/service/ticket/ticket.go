@@ -33,12 +33,13 @@ const (
 )
 
 var (
-	ErrTicketNotFound       = infraerrors.NotFound("TICKET_NOT_FOUND", "ticket not found")
-	ErrTicketClosed         = infraerrors.Conflict("TICKET_CLOSED", "reopen the ticket before replying")
-	ErrTicketClientConflict = infraerrors.Conflict("TICKET_CLIENT_ID_CONFLICT", "client_id was already used for a different request")
-	ErrTicketDailyLimit     = infraerrors.Conflict("TICKET_DAILY_LIMIT", "今天已提交过工单，请在北京时间明天零点后再新建；已有工单可继续回复")
-	ErrTicketRateLimit      = infraerrors.New(http.StatusTooManyRequests, "TICKET_RATE_LIMIT", "too many ticket changes; retry in one minute")
-	ErrTicketReadCursor     = infraerrors.BadRequest("TICKET_READ_CURSOR_INVALID", "last_message_id must belong to a detail already fetched")
+	ErrTicketNotFound        = infraerrors.NotFound("TICKET_NOT_FOUND", "ticket not found")
+	ErrTicketClosed          = infraerrors.Conflict("TICKET_CLOSED", "reopen the ticket before replying")
+	ErrTicketClientConflict  = infraerrors.Conflict("TICKET_CLIENT_ID_CONFLICT", "client_id was already used for a different request")
+	ErrTicketDailyLimit      = infraerrors.Conflict("TICKET_DAILY_LIMIT", "今天已提交过工单，请在北京时间明天零点后再新建；已有工单可继续回复")
+	ErrTicketRateLimit       = infraerrors.New(http.StatusTooManyRequests, "TICKET_RATE_LIMIT", "too many ticket changes; retry in one minute")
+	ErrTicketReadCursor      = infraerrors.BadRequest("TICKET_READ_CURSOR_INVALID", "last_message_id must belong to a detail already fetched")
+	ErrTicketMessageNotFound = infraerrors.NotFound("TICKET_MESSAGE_NOT_FOUND", "message not found")
 )
 
 type Ticket struct {
@@ -193,6 +194,12 @@ type TicketChange struct {
 	Messages []TicketMessage
 }
 
+type TicketRecallResult struct {
+	Detail           *TicketDetail `json:"detail"`
+	DeletedMessageID int64         `json:"deleted_message_id"`
+	EmailCancelled   bool          `json:"email_cancelled"`
+}
+
 type TicketRepository interface {
 	List(context.Context, TicketActor, TicketFilter) ([]Ticket, int64, error)
 	Stats(context.Context, TicketActor) (*TicketStats, error)
@@ -202,6 +209,7 @@ type TicketRepository interface {
 	Create(context.Context, TicketActor, CreateTicketInput, string) (int64, error)
 	CreateForUser(context.Context, TicketActor, AdminCreateTicketInput) (int64, error)
 	Mutate(context.Context, TicketActor, int64, string, string, func(*Ticket) (*TicketChange, error)) error
+	DeleteAdminMessage(context.Context, TicketActor, int64, int64) (bool, error)
 	MarkRead(context.Context, TicketActor, int64, int64) error
 	UploadAttachment(context.Context, TicketActor, TicketAttachmentRecord) (*TicketAttachment, error)
 	GetAttachment(context.Context, TicketActor, int64, int64) (*TicketAttachmentContent, error)
@@ -759,6 +767,31 @@ func (s *TicketService) Update(ctx context.Context, actor TicketActor, id int64,
 		return nil, err
 	}
 	return s.repo.Detail(ctx, actor, id, 0)
+}
+
+func (s *TicketService) DeleteAdminMessage(ctx context.Context, actor TicketActor, ticketID, messageID int64) (*TicketRecallResult, error) {
+	if _, err := s.authorize(ctx, actor); err != nil {
+		return nil, err
+	}
+	if !actor.Admin {
+		return nil, ErrTicketNotFound
+	}
+	if ticketID <= 0 || messageID <= 0 {
+		return nil, ticketInvalid("invalid ticket or message id")
+	}
+	emailCancelled, err := s.repo.DeleteAdminMessage(ctx, actor, ticketID, messageID)
+	if err != nil {
+		return nil, err
+	}
+	detail, err := s.repo.Detail(ctx, actor, ticketID, 0)
+	if err != nil {
+		return nil, err
+	}
+	return &TicketRecallResult{
+		Detail:           detail,
+		DeletedMessageID: messageID,
+		EmailCancelled:   emailCancelled,
+	}, nil
 }
 
 func (s *TicketService) MarkRead(ctx context.Context, actor TicketActor, id, lastID int64) error {

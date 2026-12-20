@@ -154,6 +154,11 @@ export interface ProactiveTicketInput {
   content: string
   attachment_ids?: number[]
 }
+export interface TicketRecallResult {
+  detail: TicketDetail
+  deleted_message_id: number
+  email_cancelled: boolean
+}
 
 export function ticketsAPI(admin: boolean) {
   const base = admin ? '/admin/tickets' : '/tickets'
@@ -175,6 +180,9 @@ export function ticketsAPI(admin: boolean) {
     },
     async reply(id: number, input: TicketReply) {
       return (await apiClient.post<TicketDetail>(`${base}/${id}/replies`, input)).data
+    },
+    async recallMessage(ticketID: number, messageID: number) {
+      return (await apiClient.delete<TicketRecallResult>(`/admin/tickets/${ticketID}/messages/${messageID}`)).data
     },
     async update(id: number, input: TicketUpdate) {
       return (await apiClient.patch<TicketDetail>(`${base}/${id}`, input)).data

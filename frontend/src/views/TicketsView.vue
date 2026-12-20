@@ -148,7 +148,7 @@
 
             <slot name="detail-banner" :ticket="detail.ticket" />
             <div v-if="detailError" class="ticket-inline-error" role="alert">{{ detailError }}<button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button></div>
-            <TicketTimeline ref="timeline" :messages="detail.messages" :admin="admin" :has-more="detail.has_more" :loading-older="loadingOlder" @older="loadOlder" @bottom="onBottom" />
+            <TicketTimeline ref="timeline" :messages="detail.messages" :admin="admin" :has-more="detail.has_more" :loading-older="loadingOlder" :can-recall="admin && !mutationsLocked && detail.ticket.subsite_id == null" @older="loadOlder" @bottom="onBottom" @recall="openRecallDialog" />
             <div v-if="!atBottom && hasNewMessages" class="ticket-new-message-bar"><button type="button" class="ticket-button" @click="jumpToLatest"><Icon name="arrowDown" size="sm" />{{ t('tickets.newMessages') }}</button></div>
 
             <slot v-if="mutationsLocked" name="locked-footer" :ticket="detail.ticket" :closed="detail.ticket.status === 'closed'" />
@@ -293,6 +293,7 @@
     </BaseDialog>
     <slot name="dialogs" />
     <ConfirmDialog :show="closeDialogOpen" :title="t('tickets.closeTitle')" :message="t('tickets.closeMessage')" :confirm-text="t('tickets.close')" @cancel="closeDialogOpen = false" @confirm="closeTicket" />
+    <ConfirmDialog :show="Boolean(recallTarget)" :title="t('tickets.recallTitle')" :message="t('tickets.recallMessage')" :confirm-text="t('tickets.recallConfirm')" @cancel="recallTarget = null" @confirm="confirmRecall" />
     <VendorStatusDrawer v-if="!admin && vendorStatusDrawerMounted" :open="vendorStatusDrawerOpen" @close="vendorStatusDrawerOpen = false" />
   </AppLayout>
 </template>
@@ -322,7 +323,7 @@ import {
   isViewCacheGenerationCurrent,
   setViewCache,
 } from '@/utils/viewCache'
-import { newClientID, ticketsAPI, ticketCategories, type CreateTicket, type Ticket, type TicketDetail, type TicketStats } from '@/api/tickets'
+import { newClientID, ticketsAPI, ticketCategories, type CreateTicket, type Ticket, type TicketDetail, type TicketMessage, type TicketStats } from '@/api/tickets'
 import {
   TICKET_MIN_BALANCE_REQUIRED,
   extractApiErrorCode,
@@ -560,6 +561,8 @@ const vendorIncidentNamesText = computed(() => {
 })
 const ticketAPI = computed(() => ticketsAPI(props.admin))
 const closeDialogOpen = ref(false)
+const recallTarget = ref<TicketMessage | null>(null)
+const recalling = ref(false)
 const requesterExpanded = ref(false)
 const formatMessagePreview = (preview: string) => stripTicketMarkdownPreview(preview)
 const replyInput = ref<HTMLTextAreaElement | null>(null)
@@ -643,6 +646,7 @@ watch(revision, async () => {
 })
 watch(selectedID, (id) => {
   closeDialogOpen.value = false
+  recallTarget.value = null
   requesterExpanded.value = false
   atBottom.value = true
   hasNewMessages.value = false
@@ -655,6 +659,7 @@ watch(detail, (next) => {
 watch(() => props.mutationsLocked, (locked) => {
   if (locked) {
     closeDialogOpen.value = false
+    recallTarget.value = null
     composerDrop.resetDrag()
   }
 })
@@ -709,6 +714,35 @@ async function closeTicket() {
   if (await update({ status: 'closed' })) {
     if (!props.admin) invalidateViewCache('user:tickets')
     emit('ticket-mutated')
+  }
+}
+function openRecallDialog(message: TicketMessage) {
+  if (!props.admin || props.mutationsLocked || detail.value?.ticket.subsite_id != null) return
+  if (message.kind !== 'reply' || message.author_role !== 'admin') return
+  recallTarget.value = message
+}
+async function confirmRecall() {
+  const target = recallTarget.value
+  const ticketID = detail.value?.ticket.id
+  if (!target || !ticketID || recalling.value || !props.admin || props.mutationsLocked || detail.value?.ticket.subsite_id != null) {
+    recallTarget.value = null
+    return
+  }
+  recallTarget.value = null
+  recalling.value = true
+  try {
+    const res = await ticketAPI.value.recallMessage(ticketID, target.id)
+    if (selectedID.value === ticketID && res?.detail) {
+      detail.value = res.detail
+      lastMessageID = res.detail.messages.at(-1)?.id || 0
+    }
+    app.showSuccess(res?.email_cancelled ? t('tickets.recalledWithEmail') : t('tickets.recalledEmailAlreadySent'))
+    emit('ticket-mutated')
+    void reloadList()
+  } catch (error) {
+    app.showError(extractI18nErrorMessage(error, t, 'tickets.errors', t('tickets.recallFailed')))
+  } finally {
+    recalling.value = false
   }
 }
 async function reopenTicket() {

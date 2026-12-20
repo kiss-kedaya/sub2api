@@ -124,6 +124,12 @@ func (r *ticketRouteRepo) DeletePendingAttachment(_ context.Context, _ ticket.Ti
 	r.deletedID = attachmentID
 	return nil
 }
+func (r *ticketRouteRepo) DeleteAdminMessage(_ context.Context, actor ticket.TicketActor, ticketID, messageID int64) (bool, error) {
+	if !actor.Admin || ticketID != 10 || messageID <= 0 {
+		return false, ticket.ErrTicketMessageNotFound
+	}
+	return true, nil
+}
 
 func ticketRouteEnvironment(t *testing.T) (*gin.Engine, map[int64]string, *ticketRouteRepo) {
 	t.Helper()
@@ -572,4 +578,16 @@ func TestTicketRoutesAdminScopeIsolationAndSubsiteMeta(t *testing.T) {
 		require.NotContains(t, w.Body.String(), "subsite_domain")
 		require.NotContains(t, w.Body.String(), "Alpha Station")
 	}
+
+	// 6. Admin message recall endpoint rejects non-admin and invalid messageId, succeeds for admin.
+	w = ticketRouteRequest(r, "DELETE", "/api/v1/admin/tickets/10/messages/22", userToken, "")
+	require.Equal(t, 403, w.Code, w.Body.String())
+
+	w = ticketRouteRequest(r, "DELETE", "/api/v1/admin/tickets/10/messages/abc", adminToken, "")
+	require.Equal(t, 400, w.Code, w.Body.String())
+
+	w = ticketRouteRequest(r, "DELETE", "/api/v1/admin/tickets/10/messages/22", adminToken, "")
+	require.Equal(t, 200, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"deleted_message_id":22`)
+	require.Contains(t, w.Body.String(), `"email_cancelled":true`)
 }

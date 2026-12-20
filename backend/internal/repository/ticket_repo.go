@@ -951,6 +951,82 @@ func ticketSave(ctx context.Context, tx *sql.Tx, t *service.Ticket) error {
 	return err
 }
 
+func (r *ticketRepository) DeleteAdminMessage(ctx context.Context, actor service.TicketActor, ticketID, messageID int64) (bool, error) {
+	if !actor.Admin {
+		return false, service.ErrTicketNotFound
+	}
+	emailCancelled := false
+	err := r.transaction(ctx, func(tx *sql.Tx) error {
+		var createdAt time.Time
+		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM support_tickets WHERE id = $1 AND subsite_id IS NULL FOR UPDATE`, ticketID).Scan(&createdAt); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return service.ErrTicketNotFound
+			}
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM support_ticket_messages
+			WHERE id = $1 AND ticket_id = $2 AND author_role = 'admin' AND kind = 'reply'`, messageID, ticketID)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return service.ErrTicketMessageNotFound
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM support_ticket_attachments WHERE ticket_id = $1 AND message_id = $2`, ticketID, messageID); err != nil {
+			return err
+		}
+		outboxRes, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = $1`, ticketEmailOutboxPrefix+strconv.FormatInt(messageID, 10))
+		if err != nil {
+			return err
+		}
+		if n, _ := outboxRes.RowsAffected(); n > 0 {
+			emailCancelled = true
+		}
+
+		var lastID int64
+		var lastContent string
+		var lastAt time.Time
+		err = tx.QueryRowContext(ctx, `SELECT id, content, created_at FROM support_ticket_messages
+			WHERE ticket_id = $1 ORDER BY id DESC LIMIT 1`, ticketID).Scan(&lastID, &lastContent, &lastAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			lastID = 0
+			lastContent = ""
+			lastAt = createdAt
+		} else if err != nil {
+			return err
+		} else {
+			var latestReply string
+			if replyErr := tx.QueryRowContext(ctx, `SELECT content FROM support_ticket_messages
+				WHERE ticket_id = $1 AND kind = 'reply' ORDER BY id DESC LIMIT 1`, ticketID).Scan(&latestReply); replyErr == nil {
+				lastContent = latestReply
+			} else if !errors.Is(replyErr, sql.ErrNoRows) {
+				return replyErr
+			}
+		}
+		runes := []rune(lastContent)
+		if len(runes) > 120 {
+			lastContent = string(runes[:120])
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE support_tickets
+			SET last_message_id = $2,
+				last_message_preview = $3,
+				last_message_at = $4,
+				admin_read_id = LEAST(admin_read_id, $2),
+				user_read_id = LEAST(user_read_id, $2),
+				updated_at = clock_timestamp()
+			WHERE id = $1 AND subsite_id IS NULL`, ticketID, lastID, lastContent, lastAt)
+		return err
+	})
+	if err != nil {
+		return false, err
+	}
+	return emailCancelled, nil
+}
+
 func (r *ticketRepository) MarkRead(ctx context.Context, actor service.TicketActor, id, lastID int64) error {
 	return r.transaction(ctx, func(tx *sql.Tx) error {
 		args := []any{id}

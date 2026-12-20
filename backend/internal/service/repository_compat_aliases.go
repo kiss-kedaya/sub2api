@@ -65,6 +65,7 @@ var (
 	ErrTicketDailyLimit         = ticket.ErrTicketDailyLimit
 	ErrTicketRateLimit          = ticket.ErrTicketRateLimit
 	ErrTicketReadCursor         = ticket.ErrTicketReadCursor
+	ErrTicketMessageNotFound    = ticket.ErrTicketMessageNotFound
 	ErrTicketAttachmentNotFound = ticket.ErrTicketAttachmentNotFound
 	ErrTicketAttachmentInvalid  = ticket.ErrTicketAttachmentInvalid
 )

@@ -695,3 +695,44 @@ func TestTicketRepositoryAdminScopeFilteringAndStats(t *testing.T) {
 		require.Equal(t, int64(2), st.Total)
 	})
 }
+
+func TestTicketRepositoryDeleteAdminMessage(t *testing.T) {
+	adminActor := service.TicketActor{UserID: 9, Admin: true}
+
+	t.Run("non_admin_denied", func(t *testing.T) {
+		r, _ := ticketSQLMock(t)
+		_, err := r.DeleteAdminMessage(context.Background(), ticketSQLActor, 10, 22)
+		require.ErrorIs(t, err, service.ErrTicketNotFound)
+	})
+
+	t.Run("deletes_admin_reply_cancels_email_and_recomputes_cursor", func(t *testing.T) {
+		r, mock := ticketSQLMock(t)
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT created_at FROM support_tickets WHERE id = \$1 AND subsite_id IS NULL FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(ticketSQLTime))
+		mock.ExpectExec(`DELETE FROM support_ticket_messages WHERE id = \$1 AND ticket_id = \$2 AND author_role = 'admin' AND kind = 'reply'`).
+			WithArgs(int64(22), int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`DELETE FROM support_ticket_attachments WHERE ticket_id = \$1 AND message_id = \$2`).
+			WithArgs(int64(10), int64(22)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`DELETE FROM settings WHERE key = \$1`).
+			WithArgs("ticket_reply_email:22").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT id, content, created_at FROM support_ticket_messages WHERE ticket_id = \$1 ORDER BY id DESC LIMIT 1`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "content", "created_at"}).AddRow(18, "status", ticketSQLTime))
+		mock.ExpectQuery(`SELECT content FROM support_ticket_messages WHERE ticket_id = \$1 AND kind = 'reply' ORDER BY id DESC LIMIT 1`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"content"}).AddRow("original user question"))
+		mock.ExpectExec(`UPDATE support_tickets SET last_message_id = \$2`).
+			WithArgs(int64(10), int64(18), "original user question", ticketSQLTime).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectCommit()
+
+		cancelled, err := r.DeleteAdminMessage(context.Background(), adminActor, 10, 22)
+		require.NoError(t, err)
+		require.True(t, cancelled)
+	})
+}

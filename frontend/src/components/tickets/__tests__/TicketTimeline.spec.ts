@@ -250,4 +250,26 @@ describe('TicketTimeline', () => {
       Object.defineProperty(URL, 'revokeObjectURL', { value: originalRevoke, configurable: true, writable: true })
     }
   })
+
+  it('shows recall button only for admin replies when canRecall is enabled and emits recall event', async () => {
+    const messages: TicketMessage[] = [
+      { id: 1, ticket_id: 10, author_id: 7, author_role: 'user', author_name: 'Alice', content: 'hi', kind: 'reply', created_at: '2026-12-20T01:00:00Z' },
+      { id: 2, ticket_id: 10, author_id: 1, author_role: 'admin', author_name: 'Admin', content: 'wrong reply', kind: 'reply', created_at: '2026-12-20T01:05:00Z' },
+      { id: 3, ticket_id: 10, author_id: 1, author_role: 'admin', author_name: 'Admin', content: 'status', kind: 'event', event_type: 'status_changed', event_data: { from: 'open', to: 'closed' }, created_at: '2026-12-20T01:06:00Z' },
+    ]
+    const wAdmin = mount(TicketTimeline, {
+      props: { messages, admin: true, canRecall: true, hasMore: false, loadingOlder: false },
+    })
+    expect(wAdmin.find('[data-testid="ticket-recall-btn-1"]').exists()).toBe(false)
+    expect(wAdmin.find('[data-testid="ticket-recall-btn-3"]').exists()).toBe(false)
+    await wAdmin.get('[data-testid="ticket-recall-btn-2"]').trigger('click')
+    expect(wAdmin.emitted('recall')?.[0]).toEqual([messages[1]])
+    wAdmin.unmount()
+
+    const wUser = mount(TicketTimeline, {
+      props: { messages, admin: false, canRecall: true, hasMore: false, loadingOlder: false },
+    })
+    expect(wUser.find('[data-testid="ticket-recall-btn-2"]').exists()).toBe(false)
+    wUser.unmount()
+  })
 })

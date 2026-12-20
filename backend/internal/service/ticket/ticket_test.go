@@ -105,6 +105,12 @@ func (r *ticketRepoStub) DeletePendingAttachment(_ context.Context, _ TicketActo
 	r.deletedAttachmentID = attachmentID
 	return nil
 }
+func (r *ticketRepoStub) DeleteAdminMessage(_ context.Context, actor TicketActor, _, _ int64) (bool, error) {
+	if !actor.Admin {
+		return false, ErrTicketNotFound
+	}
+	return true, nil
+}
 func (r *ticketRepoStub) Stats(_ context.Context, _ TicketActor) (*TicketStats, error) {
 	if r.statsErr != nil {
 		return nil, r.statsErr
@@ -1092,4 +1098,21 @@ func TestNormalizeTicketScope_RejectsScopeAllWithSubsiteID(t *testing.T) {
 	require.Equal(t, TicketScopeSubsite, scope)
 	require.NotNil(t, gotSub)
 	require.Equal(t, subID, *gotSub)
+}
+
+func TestDeleteAdminMessage_GuardsAndResult(t *testing.T) {
+	s, _, _ := supportTicketTestService(true)
+	_, err := s.DeleteAdminMessage(context.Background(), TicketActor{UserID: 7, Admin: false}, 10, 22)
+	require.ErrorIs(t, err, ErrTicketNotFound)
+
+	_, err = s.DeleteAdminMessage(context.Background(), TicketActor{UserID: 1, Admin: true}, 0, 22)
+	require.Error(t, err)
+
+	_, err = s.DeleteAdminMessage(context.Background(), TicketActor{UserID: 1, Admin: true}, 10, 0)
+	require.Error(t, err)
+
+	res, err := s.DeleteAdminMessage(context.Background(), TicketActor{UserID: 1, Admin: true}, 10, 22)
+	require.NoError(t, err)
+	require.Equal(t, int64(22), res.DeletedMessageID)
+	require.True(t, res.EmailCancelled)
 }
