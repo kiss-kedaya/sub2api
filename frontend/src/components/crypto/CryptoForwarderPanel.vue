@@ -855,6 +855,7 @@ async function requestSaveConfig() {
   if (saving.value || !isFormValid.value) return
   saveError.value = ''
   saving.value = true
+  let shouldRefresh = false
   try {
     const payload = buildConfigPayload()
     let applied = true
@@ -872,7 +873,7 @@ async function requestSaveConfig() {
         t(applied ? 'admin.crypto.forwarder.configSaved' : 'admin.crypto.forwarder.configSavedPending')
       )
       emit('updated')
-      await refresh()
+      shouldRefresh = true
     }
   } catch (err) {
     if (!disposed) {
@@ -880,6 +881,9 @@ async function requestSaveConfig() {
     }
   } finally {
     saving.value = false
+  }
+  if (shouldRefresh && !disposed) {
+    await refresh()
   }
 }
 

@@ -344,11 +344,32 @@ describe('CryptoForwarderPanel', () => {
   it('saves valid evm_forwarder config via 2FA verification, preserving allowed_tokens and refreshing status', async () => {
     const wrapper = renderPanel()
     await flushPromises()
+    const statusCallsBefore = mocks.get.mock.calls.filter(([path]) =>
+      String(path).endsWith('/forwarder/status')
+    ).length
+    expect(statusCallsBefore).toBe(1)
+
     await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
     await flushPromises()
 
     await wrapper.get('[data-testid="forwarder-config-hub-base"]').setValue(HUB_ARB)
     await flushPromises()
+
+    // Update mocked backend status so post-save refresh observes the new Base hub
+    currentStatus = {
+      ...currentStatus,
+      chains: currentStatus.chains.map((item) =>
+        item.chain === 'base'
+          ? {
+              ...item,
+              hub_address: HUB_ARB,
+              status: 'verified',
+              verified: true,
+              operator_authorized: true
+            }
+          : item
+      )
+    }
 
     await wrapper.get('[data-testid="forwarder-config-form"]').trigger('submit')
     await flushPromises()
@@ -381,6 +402,15 @@ describe('CryptoForwarderPanel', () => {
     )
     expect(mocks.showSuccess).toHaveBeenCalledWith('admin.crypto.forwarder.configSaved')
     expect(wrapper.emitted('updated')).toHaveLength(1)
+
+    const statusCallsAfter = mocks.get.mock.calls.filter(([path]) =>
+      String(path).endsWith('/forwarder/status')
+    ).length
+    expect(statusCallsAfter).toBe(2)
+    expect(wrapper.get('[data-testid="forwarder-chain-hub-base"]').text()).toBe(HUB_ARB)
+    expect(wrapper.get('[data-testid="forwarder-chain-status-base"]').text()).toContain(
+      'admin.crypto.forwarder.statusVerified'
+    )
   })
 
   it('preserves dirty unsaved edits during background refresh and degrades cleanly on 404 vs 500', async () => {
