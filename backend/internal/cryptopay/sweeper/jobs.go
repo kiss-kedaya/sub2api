@@ -123,6 +123,9 @@ type sweepJob struct {
 	// (persisted via preFundGasPrefix on Error while SweepRaw is empty) so
 	// scheduled sweeps reconcile gas receipts without bypassing GlobalThreshold.
 	preFundGas bool
+	// forwarderMeta caches verified CREATE2 forwarder metadata when this job
+	// targets a create2_forwarder deposit address.
+	forwarderMeta *ForwarderMeta
 }
 
 func (j *sweepJob) isPreFundGas() bool {
@@ -222,7 +225,11 @@ func (e *Executor) loadUnfinished(ctx context.Context) ([]*sweepJob, error) {
 }
 
 func (e *Executor) createJob(ctx context.Context, entry PlanEntry) (*sweepJob, error) {
-	j := &sweepJob{PlanEntry: entry, Version: 1, Destination: e.destinationForChain(entry.Chain),
+	return e.createJobWithDestination(ctx, entry, e.destinationForChain(entry.Chain))
+}
+
+func (e *Executor) createJobWithDestination(ctx context.Context, entry PlanEntry, destination string) (*sweepJob, error) {
+	j := &sweepJob{PlanEntry: entry, Version: 1, Destination: destination,
 		Status: "planned", Confirmations: e.config.Confirmations[entry.Chain]}
 	// The lock covers planning and this reservation. The unique index is a
 	// second guard; legacy blockers are checked explicitly (no dedup of old rows).

@@ -223,11 +223,22 @@ func (e *Executor) checkSwept(ctx context.Context, pool *rpc.Pool, job *sweepJob
 	}
 	nativeSpec := e.isNativeSweep(job.Chain, job.Token)
 	nativeToken := isNativeToken(job.Token)
+	if nativeSpec != nativeToken {
+		return sweptStillConfirmed, "", fmt.Errorf("native token configuration mismatch for sweep job %d", job.ID)
+	}
+	if e.forwarder != nil {
+		if meta, isForwarder, metaErr := e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, false); metaErr != nil {
+			return sweptStillConfirmed, "", metaErr
+		} else if isForwarder {
+			ok, reason, _ := verifyForwarderParsedLogs(nativeSpec, toForwarderReceiptLogs(receipt.Logs), job, meta)
+			if !ok {
+				return sweptRolledBack, reason, nil
+			}
+			return sweptStillConfirmed, "", nil
+		}
+	}
 	if nativeSpec && nativeToken {
 		return checkNativeSwept(ctx, pool, job, receiptBlock, receipt.BlockHash)
-	}
-	if nativeSpec || nativeToken {
-		return sweptStillConfirmed, "", fmt.Errorf("native token configuration mismatch for sweep job %d", job.ID)
 	}
 	if !receiptCarriesSweep(receipt.Logs, job) {
 		return sweptRolledBack, "recorded transfer is missing from the canonical receipt", nil

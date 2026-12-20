@@ -262,6 +262,11 @@ func (d *autoGasDispatcher) processItem(ctx context.Context, item autoGasItem) (
 	if err != nil || assignment == nil || assignment.UserID <= 0 || assignment.Status != "active" {
 		return false
 	}
+	if cfg.EVMForwarderEnabled() && d.svc.isForwarderPoolAddress(ctx, item.Address) {
+		// CREATE2 forwarder addresses are swept by the gas-only operator EOA
+		// and never need per-address gas top-ups.
+		return false
+	}
 
 	var reader autoGasBalanceReader = newBalanceReader(db, sweepDecimalsByAsset())
 	bal, err := reader.CurrentBalance(ctx, item.Chain, item.Address, item.Token)

@@ -148,6 +148,20 @@ func (e *Executor) Reconcile(ctx context.Context, jobID int64) (*ReconcileResult
 		}
 		switch state {
 		case receiptConfirmed:
+			if run.forwarder != nil {
+				if meta, isForwarder, metaErr := run.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, true); metaErr != nil {
+					return nil, metaErr
+				} else if isForwarder {
+					okLogs, reason, logErr := run.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+					if logErr != nil {
+						return nil, logErr
+					}
+					if !okLogs {
+						return run.finishReconcile(ctx, job, out, "manual_review", reason,
+							ReconcileObserved, "confirmed forwarder sweep missing verified transfer to treasury; manual review required")
+					}
+				}
+			}
 			return run.finishReconcile(ctx, job, out, "swept", "",
 				ReconcileConfirmed, "token transfer confirmed on chain")
 		case receiptReverted:

@@ -1004,7 +1004,12 @@ func (s *Service) Close() {
 	s.solanaWorker = nil
 	autoGas := s.autoGas
 	s.autoGas = nil
+	fwdSigner := s.forwarderSigner
+	s.forwarderSigner = nil
 	s.mu.Unlock()
+	if fwdSigner != nil {
+		fwdSigner.Close()
+	}
 	if autoGas != nil {
 		autoGas.Stop()
 	}
