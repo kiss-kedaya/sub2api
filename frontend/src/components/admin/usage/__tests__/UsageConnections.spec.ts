@@ -12,7 +12,10 @@ vi.mock('vue-i18n', async (importOriginal) => {
   const actual = await importOriginal<typeof import('vue-i18n')>()
   return {
     ...actual,
-    useI18n: () => ({ t: (key: string) => key })
+    useI18n: () => ({
+      t: (key: string) => key,
+      te: (key: string) => key.startsWith('requestTiming.fields.')
+    })
   }
 })
 
@@ -134,5 +137,67 @@ describe('UsageConnections', () => {
       }),
       expect.any(AbortSignal)
     )
+  })
+
+  it('treats omitted boolean and empty array detail fields as false/empty in summary', async () => {
+    listConnectionsMock.mockResolvedValue({
+      items: [
+        {
+          error_log_id: 0,
+          error_type: '',
+          error_status: 0,
+          trace_id: '11111111-1111-1111-1111-111111111111',
+          request_id: 'req-slim',
+          client_request_id: '',
+          source: 'application',
+          host: 'api.example.com',
+          scheme: '',
+          method: 'POST',
+          path: '/v1/responses',
+          http_version: '',
+          tls_version: 'TLSv1.3',
+          upstream_status: '200',
+          network_error: '',
+          user_id: 1,
+          api_key_id: 2,
+          account_id: 3,
+          group_id: 4,
+          user_email: 'u@example.com',
+          api_key_name: 'k1',
+          account_name: 'a1',
+          group_name: 'g1',
+          model: 'gpt-5',
+          client_ip: '1.2.3.4',
+          user_agent: 'ua',
+          stream: true,
+          started_at: '2026-12-20T10:00:00Z',
+          state: 'completed',
+          legacy: false,
+          detail: {
+            version: 1,
+            status: 200,
+            total_ms: 120,
+            downstream_bytes: 0
+          }
+        }
+      ],
+      has_more: false,
+      page: 1,
+      page_size: 20,
+      retention_days: 1
+    })
+
+    const wrapper = mountComponent()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      rows: Array<Record<string, unknown>>
+      summary: (r: Record<string, unknown>) => Array<{ label: string; value: string }>
+    }
+    expect(vm.rows).toHaveLength(1)
+    const items = vm.summary(vm.rows[0])
+    const byLabel = Object.fromEntries(items.map(item => [item.label, item.value]))
+    for (const key of ['body_complete', 'client_disconnect', 'downstream_error', 'canceled']) {
+      expect(byLabel[`requestTiming.fields.${key}`]).toBe('requestTiming.no')
+    }
   })
 })
