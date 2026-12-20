@@ -229,7 +229,7 @@ func (e *Executor) checkSwept(ctx context.Context, pool *rpc.Pool, job *sweepJob
 	if meta, isForwarder, metaErr := e.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, false, job.AddressKind); metaErr != nil {
 		return sweptStillConfirmed, "", metaErr
 	} else if isForwarder {
-		ok, reason, _ := e.verifyForwarderParsedLogs(nativeSpec, toForwarderReceiptLogs(receipt.Logs), job, meta)
+		_, ok, reason, _ := e.verifyForwarderParsedLogs(nativeSpec, toForwarderReceiptLogs(receipt.Logs), job, meta)
 		if !ok {
 			return sweptRolledBack, reason, nil
 		}

@@ -151,7 +151,7 @@ func (e *Executor) Reconcile(ctx context.Context, jobID int64) (*ReconcileResult
 			if meta, isForwarder, metaErr := run.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind); metaErr != nil {
 				return nil, metaErr
 			} else if isForwarder {
-				okLogs, reason, logErr := run.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+				sweptAmt, okLogs, reason, logErr := run.verifyForwarderReceiptLogs(ctx, pool, job, meta)
 				if logErr != nil {
 					return nil, logErr
 				}
@@ -159,6 +159,7 @@ func (e *Executor) Reconcile(ctx context.Context, jobID int64) (*ReconcileResult
 					return run.finishReconcile(ctx, job, out, "manual_review", reason,
 						ReconcileObserved, "confirmed forwarder sweep missing verified transfer to treasury; manual review required")
 				}
+				applyForwarderSweptAmount(job, sweptAmt)
 			}
 			return run.finishReconcile(ctx, job, out, "swept", "",
 				ReconcileConfirmed, "token transfer confirmed on chain")
@@ -264,7 +265,7 @@ func (e *Executor) observeReleased(ctx context.Context, pool *rpc.Pool, job *swe
 					return nil, metaErr
 				}
 				if isForwarder {
-					okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+					sweptAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
 					if logErr != nil {
 						return nil, logErr
 					}
@@ -274,6 +275,7 @@ func (e *Executor) observeReleased(ctx context.Context, pool *rpc.Pool, job *swe
 						out.Message = reason
 						return out, nil
 					}
+					applyForwarderSweptAmount(job, sweptAmt)
 				}
 			}
 			res, finErr := e.finishReconcile(ctx, job, out, "swept", "",

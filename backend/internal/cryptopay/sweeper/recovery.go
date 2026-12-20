@@ -135,7 +135,7 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 				continue
 			}
 			if isForwarder {
-				okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+				sweptAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
 				if logErr != nil {
 					errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, logErr))
 					continue
@@ -145,6 +145,7 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 						"job_id", job.ID, "chain", job.Chain, "reason", reason)
 					continue
 				}
+				applyForwarderSweptAmount(job, sweptAmt)
 			}
 		}
 		changed, markErr := e.markMinedSweepRecovered(ctx, job)
@@ -189,9 +190,10 @@ func (e *Executor) minedSweepCandidates(ctx context.Context) ([]int64, error) {
 // newer state, and this pass can never overwrite a reconcile or a release.
 func (e *Executor) markMinedSweepRecovered(ctx context.Context, job *sweepJob) (bool, error) {
 	result, err := e.queries().ExecContext(ctx, `UPDATE sweep_records
-		SET status = 'swept', error = '', revision = revision + 1, updated_at = NOW()
+		SET status = 'swept', error = '', amount = $3, raw_amount = $4,
+		    revision = revision + 1, updated_at = NOW()
 		WHERE id = $1 AND job_version = 1 AND status = 'sweep_pending' AND sweep_tx_hash = $2`,
-		job.ID, job.SweepHash)
+		job.ID, job.SweepHash, amountString(job.RawAmount, job.Decimals), job.RawAmount.String())
 	if err != nil {
 		return false, err
 	}

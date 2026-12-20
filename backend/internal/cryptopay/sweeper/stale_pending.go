@@ -90,9 +90,11 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	} else if !isSolanaChain(j.Chain) {
 		isFwd := j.AddressKind == "create2_forwarder"
 		if !isFwd {
-			if _, detected, err := e.resolveForwarderMetaForVerify(ctx, j.Chain, j.DerivationIndex, j.Address, true, j.AddressKind); err == nil && detected {
-				isFwd = true
+			_, detected, detErr := e.resolveForwarderMetaForVerify(ctx, j.Chain, j.DerivationIndex, j.Address, true, j.AddressKind)
+			if detErr != nil {
+				return false, detErr
 			}
+			isFwd = detected
 		}
 		if isFwd {
 			// Forwarder sweeps are signed by the gas-only operator EOA (stored in GasPayer),

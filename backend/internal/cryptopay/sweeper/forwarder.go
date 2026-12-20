@@ -73,20 +73,27 @@ func (r *ForwarderRuntime) lockChain(chain string) func() {
 }
 
 // nextMinNonceLocked returns the minimum next nonce tracked in memory for chain.
-// Caller must hold lockChain(chain).
+// Synchronized with nonceMu so concurrent chains never race on the shared maps.
 func (r *ForwarderRuntime) nextMinNonceLocked(chain string) (uint64, bool) {
-	if r == nil || !r.hasLastNonce[chain] {
+	if r == nil {
+		return 0, false
+	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if !r.hasLastNonce[chain] {
 		return 0, false
 	}
 	return r.lastNonce[chain] + 1, true
 }
 
 // recordNonceLocked advances the monotonic per-chain operator nonce watermark.
-// Caller must hold lockChain(chain).
+// Synchronized with nonceMu so concurrent chains never race on the shared maps.
 func (r *ForwarderRuntime) recordNonceLocked(chain string, nonce uint64) {
 	if r == nil {
 		return
 	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
 	if r.lastNonce == nil {
 		r.lastNonce = make(map[string]uint64)
 	}
@@ -401,9 +408,15 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 		}
 	}
 
-	// Already-signed forwarder sweep tx: release if provably dead/consumed, else observe & verify logs.
+	// Already-signed forwarder sweep tx: reprice if underpriced, release if provably dead/consumed, else observe & verify logs.
 	if job.SweepRaw != "" {
 		if job.Status == "sweep_pending" {
+			if repriceErr := e.refreshUnderpricedForwarderSweep(ctx, pool, job, meta, e.forwarder.Signer.Address()); repriceErr != nil {
+				if errors.Is(repriceErr, errGasPayerUnderfunded) || errors.Is(repriceErr, errGasQuoteExceedsBudget) {
+					return e.deferJob(ctx, job, atStep(StepGasFund, repriceErr))
+				}
+				return pendingError(job, atStep(StepGasPrice, repriceErr))
+			}
 			released, err := e.releaseStaleTransaction(ctx, pool, job, false, true)
 			if err != nil {
 				return pendingError(job, atStep(StepReceipt, err))
@@ -532,6 +545,11 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 	feeNeeded := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
 	if l1 := opStackL1FeeReserve(job.Chain); l1.Sign() > 0 {
 		feeNeeded.Add(feeNeeded, l1)
+	}
+	if budget := configuredGasBudget(e.config, job.Chain); budget.Sign() <= 0 || feeNeeded.Cmp(budget) > 0 {
+		slog.Warn("[cryptopay] forwarder sweep refused: gas quote exceeds configured gas budget",
+			"job_id", job.ID, "chain", job.Chain)
+		return false, errGasQuoteExceedsBudget
 	}
 	// Check operator EOA native gas balance before signing so an underfunded
 	// operator defers cleanly instead of leaving unmineable transactions.
@@ -718,7 +736,7 @@ func (e *Executor) settleForwarder(
 	// MANDATORY RECEIPT LOG VERIFICATION BEFORE MARKING SWEPT:
 	// KedayaDepositHub returns 0 without reverting when child balance is 0, so
 	// status=0x1 alone is NOT sufficient proof that funds reached treasury.
-	okLogs, logReason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, j, meta)
+	sweptAmt, okLogs, logReason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, j, meta)
 	if logErr != nil {
 		err = atStep(StepReceipt, logErr)
 		j.Error = rpc.SafeError(err)
@@ -733,6 +751,7 @@ func (e *Executor) settleForwarder(
 		return j.outcome(), nil
 	}
 
+	applyForwarderSweptAmount(j, sweptAmt)
 	j.Status = "swept"
 	j.Error = ""
 	j.preFundGas = false
@@ -740,6 +759,129 @@ func (e *Executor) settleForwarder(
 		return pendingError(j, err)
 	}
 	return j.outcome(), nil
+}
+
+// refreshUnderpricedForwarderSweep replaces an unmined, underpriced operator
+// sweep transaction at the same nonce, bounded by configuredGasBudget and the
+// operator's gas balance. Persists replacement bytes before rebroadcast.
+func (e *Executor) refreshUnderpricedForwarderSweep(
+	ctx context.Context,
+	pool *rpc.Pool,
+	j *sweepJob,
+	meta *ForwarderMeta,
+	opAddr common.Address,
+) error {
+	if j.SweepRaw == "" || j.SweepHash == "" || j.SweepNonce == "" || e.forwarder == nil || e.forwarder.Signer == nil {
+		return nil
+	}
+	nonce, err := strconv.ParseUint(j.SweepNonce, 10, 64)
+	if err != nil {
+		return nil
+	}
+	if state, err := checkReceipt(ctx, pool, j.Chain, j.SweepHash, 1); err != nil || state != receiptAbsent {
+		return nil
+	}
+	unlock := e.forwarder.lockChain(j.Chain)
+	defer unlock()
+	confirmed, err := pool.ConfirmedNonce(ctx, opAddr.Hex())
+	if err != nil || confirmed > nonce {
+		return nil
+	}
+	quote, err := pool.GasPrice(ctx)
+	if err != nil {
+		return nil
+	}
+	oldCap, ok := feeCapOf(j.SweepRaw)
+	if !ok {
+		return nil
+	}
+	forceBump := isFeeRejectionError(j.Error)
+	if !forceBump && oldCap.Cmp(quote) >= 0 {
+		return nil
+	}
+	price := replacementPrice(oldCap, quote)
+	if floor := rpc.GasPriceFloor(uint64(ChainIDs[j.Chain])); price.Cmp(floor) < 0 {
+		price = floor
+	}
+	feeCap := gasFeeCapWithHeadroom(price)
+	if feeCap.Cmp(price) < 0 {
+		feeCap = new(big.Int).Set(price)
+	}
+	gasLimit := signedGasLimit(j.SweepRaw)
+	if gasLimit == 0 {
+		gasLimit = forwarderDefaultGasLimit
+	}
+	feeNeeded := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
+	if l1 := opStackL1FeeReserve(j.Chain); l1.Sign() > 0 {
+		feeNeeded.Add(feeNeeded, l1)
+	}
+	if budget := configuredGasBudget(e.config, j.Chain); budget.Sign() <= 0 || feeNeeded.Cmp(budget) > 0 {
+		slog.Warn("[cryptopay] underpriced forwarder sweep not replaced: replacement fee exceeds configured gas budget",
+			"job_id", j.ID, "chain", j.Chain)
+		if forceBump {
+			return errGasQuoteExceedsBudget
+		}
+		return nil
+	}
+	opBal, err := pool.Balance(ctx, opAddr.Hex())
+	if err != nil {
+		return nil
+	}
+	if opBal.Cmp(feeNeeded) < 0 {
+		if forceBump {
+			return errGasPayerUnderfunded
+		}
+		return nil
+	}
+	calldata, err := e.forwarderCalldataForJob(j, meta)
+	if err != nil {
+		return err
+	}
+	raw, txHash, err := e.forwarder.Signer.SignHubCall(forwarder.HubCallRequest{
+		ChainID:   ChainIDs[j.Chain],
+		To:        meta.Hub,
+		Value:     nil,
+		Data:      calldata,
+		Nonce:     nonce,
+		GasLimit:  gasLimit,
+		GasTipCap: price,
+		GasFeeCap: feeCap,
+	})
+	if err != nil {
+		return err
+	}
+	verifiedHash, err := validateForwarderSigned(raw, j.Chain, opAddr, meta.Hub, calldata, nonce, gasLimit, price)
+	if err != nil || !strings.EqualFold(verifiedHash, txHash.Hex()) {
+		if err == nil {
+			err = fmt.Errorf("forwarder replacement tx hash mismatch")
+		}
+		return err
+	}
+	oldRaw, oldHash, oldErr := j.SweepRaw, j.SweepHash, j.Error
+	j.GasPayer = opAddr.Hex()
+	j.SweepRaw, j.SweepHash, j.Error = raw, verifiedHash, ""
+	if err := e.saveJob(ctx, j); err != nil {
+		j.SweepRaw, j.SweepHash, j.Error = oldRaw, oldHash, oldErr
+		return err
+	}
+	e.forwarder.recordNonceLocked(j.Chain, nonce)
+	if _, sendErr := pool.SendRawTransaction(ctx, raw); sendErr != nil && !rpc.IsAlreadyKnown(sendErr) {
+		slog.Warn("[cryptopay] forwarder replacement rebroadcast deferred",
+			"job_id", j.ID, "chain", j.Chain, "error", rpc.SafeError(sendErr))
+	}
+	return nil
+}
+
+// applyForwarderSweptAmount records the actual full amount swept by
+// KedayaDepositHub when additional deposits arrived between signing and mining.
+func applyForwarderSweptAmount(j *sweepJob, sweptAmt *big.Int) {
+	if j == nil || sweptAmt == nil || sweptAmt.Sign() <= 0 {
+		return
+	}
+	if j.RawAmount == nil || sweptAmt.Cmp(j.RawAmount) > 0 {
+		j.RawAmount = new(big.Int).Set(sweptAmt)
+		j.AmountDecimal = toDecimal(j.RawAmount, j.Decimals)
+	}
 }
 
 // verifyForwarderReceiptLogs reads the canonical receipt with full logs and
@@ -750,13 +892,13 @@ func (e *Executor) verifyForwarderReceiptLogs(
 	pool *rpc.Pool,
 	job *sweepJob,
 	meta *ForwarderMeta,
-) (bool, string, error) {
+) (*big.Int, bool, string, error) {
 	result, err := pool.Call(ctx, "eth_getTransactionReceipt", []any{job.SweepHash})
 	if err != nil {
-		return false, "", err
+		return nil, false, "", err
 	}
 	if len(result) == 0 || string(result) == "null" {
-		return false, "", fmt.Errorf("confirmed forwarder sweep receipt disappeared")
+		return nil, false, "", fmt.Errorf("confirmed forwarder sweep receipt disappeared")
 	}
 	var receipt struct {
 		Hash        string                 `json:"transactionHash"`
@@ -766,23 +908,23 @@ func (e *Executor) verifyForwarderReceiptLogs(
 		Logs        []forwarder.ReceiptLog `json:"logs"`
 	}
 	if err := json.Unmarshal(result, &receipt); err != nil {
-		return false, "", err
+		return nil, false, "", err
 	}
 	if !strings.EqualFold(receipt.Hash, job.SweepHash) || len(receipt.BlockHash) != 66 || receipt.Status != "0x1" {
-		return false, "confirmed forwarder sweep receipt failed status/hash check", nil
+		return nil, false, "confirmed forwarder sweep receipt failed status/hash check", nil
 	}
 	canonical, err := pool.Call(ctx, "eth_getBlockByNumber", []any{receipt.BlockNumber, false})
 	if err != nil {
-		return false, "", err
+		return nil, false, "", err
 	}
 	var header struct {
 		Hash string `json:"hash"`
 	}
 	if err := json.Unmarshal(canonical, &header); err != nil {
-		return false, "", err
+		return nil, false, "", err
 	}
 	if !strings.EqualFold(header.Hash, receipt.BlockHash) {
-		return false, "", errNotCanonical
+		return nil, false, "", errNotCanonical
 	}
 	return e.verifyForwarderParsedLogs(e.isNativeSweep(job.Chain, job.Token), receipt.Logs, job, meta)
 }
@@ -820,27 +962,29 @@ func (e *Executor) nextForwarderOperatorNonceLocked(ctx context.Context, pool *r
 	return nonce, nil
 }
 
-func (e *Executor) verifyForwarderParsedLogs(isNative bool, logs []forwarder.ReceiptLog, job *sweepJob, meta *ForwarderMeta) (bool, string, error) {
+func (e *Executor) verifyForwarderParsedLogs(isNative bool, logs []forwarder.ReceiptLog, job *sweepJob, meta *ForwarderMeta) (*big.Int, bool, string, error) {
 	if !common.IsHexAddress(job.Destination) || isZeroAddress(job.Destination) {
-		return false, "forwarder sweep destination address is invalid", nil
+		return nil, false, "forwarder sweep destination address is invalid", nil
 	}
-	if e != nil && e.forwarder != nil && e.forwarder.Treasury != (common.Address{}) &&
-		!strings.EqualFold(job.Destination, e.forwarder.Treasury.Hex()) {
-		return false, "forwarder sweep destination does not match configured treasury", nil
-	}
+	// Historical receipts verify against the destination recorded on the job
+	// itself so rotating treasury config (A -> B) or disabling Mode 3 never
+	// falsely marks prior canonical sweeps to A as rolled back. The current
+	// treasury check is enforced on the unsigned execution path before signing.
 	child := common.HexToAddress(job.Address)
 	treasury := common.HexToAddress(job.Destination)
 	if isNative {
-		if _, ok := forwarder.VerifyNativeSweepLogs(logs, meta.Hub, child, treasury, meta.Salt, job.RawAmount); !ok {
-			return false, "confirmed forwarder sweep receipt missing verified native transfer to treasury", nil
+		amt, ok := forwarder.VerifyNativeSweepLogs(logs, meta.Hub, child, treasury, meta.Salt, job.RawAmount)
+		if !ok {
+			return nil, false, "confirmed forwarder sweep receipt missing verified native transfer to treasury", nil
 		}
-		return true, "", nil
+		return amt, true, "", nil
 	}
 	token := common.HexToAddress(job.Token)
-	if _, ok := forwarder.VerifyERC20SweepLogs(logs, token, child, treasury, job.RawAmount); !ok {
-		return false, "confirmed forwarder sweep receipt missing verified ERC-20 transfer to treasury", nil
+	amt, ok := forwarder.VerifyERC20SweepLogs(logs, token, child, treasury, job.RawAmount)
+	if !ok {
+		return nil, false, "confirmed forwarder sweep receipt missing verified ERC-20 transfer to treasury", nil
 	}
-	return true, "", nil
+	return amt, true, "", nil
 }
 
 func toForwarderReceiptLogs(logs []sweptLog) []forwarder.ReceiptLog {

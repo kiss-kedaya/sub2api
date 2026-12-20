@@ -401,6 +401,16 @@
                 </div>
 
                 <UAlert
+                  v-if="configLoadError"
+                  role="alert"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-alert"
+                  :title="configLoadError"
+                  data-testid="forwarder-config-load-error"
+                />
+
+                <UAlert
                   v-if="saveError"
                   role="alert"
                   color="error"
@@ -411,6 +421,18 @@
                 />
 
                 <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <UButton
+                    v-if="configLoadError && !configLoaded"
+                    color="neutral"
+                    variant="outline"
+                    size="sm"
+                    :loading="configLoading"
+                    :disabled="configLoading"
+                    data-testid="forwarder-config-retry-load"
+                    @click="loadPersistedConfig"
+                  >
+                    {{ t('admin.crypto.forwarder.refreshAction') }}
+                  </UButton>
                   <UButton
                     color="neutral"
                     variant="subtle"
@@ -425,8 +447,8 @@
                     type="submit"
                     color="primary"
                     size="sm"
-                    :loading="saving"
-                    :disabled="saving || !isFormValid"
+                    :loading="saving || configLoading"
+                    :disabled="saving || configLoading || !configLoaded || !isFormValid"
                     data-testid="forwarder-config-save"
                   >
                     {{ saving ? t('common.saving') : t('admin.crypto.forwarder.configSaveAction') }}
@@ -536,6 +558,9 @@ const status = ref<EVMForwarderStatus | null>(null)
 const loading = ref(false)
 const loadError = ref('')
 const configOpen = ref(false)
+const configLoading = ref(false)
+const configLoaded = ref(false)
+const configLoadError = ref('')
 const saving = ref(false)
 const saveError = ref('')
 const dirty = ref(false)
@@ -785,9 +810,6 @@ async function refresh() {
     }
     status.value = next
     loadError.value = ''
-    if (!dirty.value) {
-      syncDraftFromStatus(next)
-    }
     emit('change', next)
   } catch (err) {
     if (disposed || controller.signal.aborted) return
@@ -805,29 +827,44 @@ async function refresh() {
   }
 }
 
-async function toggleConfigEditor() {
-  configOpen.value = !configOpen.value
-  if (!configOpen.value) return
-  if (status.value && !dirty.value) {
-    syncDraftFromStatus(status.value)
-  }
+async function loadPersistedConfig() {
+  if (configLoading.value) return
+  configLoading.value = true
+  configLoadError.value = ''
   try {
     const cfg = await getCryptoConfig()
-    if (disposed || !cfg?.evm_forwarder) return
-    if (!dirty.value) {
-      syncDraftFromConfig(cfg.evm_forwarder)
-    } else {
-      preservedAllowedTokens.value = cfg.evm_forwarder.allowed_tokens
+    if (disposed) return
+    if (cfg?.evm_forwarder) {
+      if (!dirty.value) {
+        syncDraftFromConfig(cfg.evm_forwarder)
+      } else {
+        preservedAllowedTokens.value = cfg.evm_forwarder.allowed_tokens
+      }
+    } else if (!dirty.value && status.value) {
+      preservedAllowedTokens.value = undefined
+      syncDraftFromStatus(status.value)
     }
-  } catch {
-    // Non-blocking: draft already reflects read-only status fields.
+    configLoaded.value = true
+  } catch (err) {
+    if (disposed) return
+    configLoaded.value = false
+    configLoadError.value = extractApiErrorMessage(err, t('admin.crypto.forwarder.loadFailed'))
+  } finally {
+    configLoading.value = false
   }
 }
 
+async function toggleConfigEditor() {
+  configOpen.value = !configOpen.value
+  if (!configOpen.value) return
+  await loadPersistedConfig()
+}
+
 function resetDraft() {
-  if (status.value) {
-    syncDraftFromStatus(status.value)
-  }
+  dirty.value = false
+  saveError.value = ''
+  configLoadError.value = ''
+  configLoaded.value = false
   configOpen.value = false
 }
 
@@ -852,7 +889,7 @@ function buildConfigPayload(): EVMForwarderConfig {
 }
 
 async function requestSaveConfig() {
-  if (saving.value || !isFormValid.value) return
+  if (saving.value || configLoading.value || !configLoaded.value || !isFormValid.value) return
   saveError.value = ''
   saving.value = true
   let shouldRefresh = false
@@ -868,6 +905,7 @@ async function requestSaveConfig() {
     )
     if (completed && !disposed) {
       dirty.value = false
+      configLoaded.value = false
       configOpen.value = false
       appStore.showSuccess(
         t(applied ? 'admin.crypto.forwarder.configSaved' : 'admin.crypto.forwarder.configSavedPending')

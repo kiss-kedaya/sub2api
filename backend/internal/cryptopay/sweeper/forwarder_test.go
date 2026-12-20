@@ -380,7 +380,10 @@ func TestForwarderRefusesMarkSweptWhenTransferLogMissing(t *testing.T) {
 	tokens := map[string]TokenSpec{
 		tokenSpecKey("bsc", strings.ToLower(token.Hex())): {Contract: strings.ToLower(token.Hex()), Decimals: 6},
 	}
-	exec := NewExecutor(db, pools, lockedWalletPanicStub{}, Config{Confirmations: map[string]uint64{"bsc": 3}}, tokens, nil, 0)
+	exec := NewExecutor(db, pools, lockedWalletPanicStub{}, Config{
+		Confirmations: map[string]uint64{"bsc": 3},
+		GasTopUp:      map[string]float64{"bsc": 0.01, "ethereum": 0.01},
+	}, tokens, nil, 0)
 	exec.SetForwarder(rt)
 	exec.store = db
 
@@ -447,7 +450,10 @@ func TestForwarderNativeSweepVerifiesDepositSweptNativeEvent(t *testing.T) {
 	tokens := map[string]TokenSpec{
 		tokenSpecKey("bsc", NativeToken): {Contract: NativeToken, Decimals: 18, Native: true},
 	}
-	exec := NewExecutor(db, pools, lockedWalletPanicStub{}, Config{Confirmations: map[string]uint64{"bsc": 3}}, tokens, nil, 0)
+	exec := NewExecutor(db, pools, lockedWalletPanicStub{}, Config{
+		Confirmations: map[string]uint64{"bsc": 3},
+		GasTopUp:      map[string]float64{"bsc": 0.01, "ethereum": 0.01},
+	}, tokens, nil, 0)
 	exec.SetForwarder(rt)
 	exec.store = db
 
@@ -516,7 +522,10 @@ func TestForwarderPausedHubFailsClosedBeforeSigning(t *testing.T) {
 	tokens := map[string]TokenSpec{
 		tokenSpecKey("bsc", strings.ToLower(token.Hex())): {Contract: strings.ToLower(token.Hex()), Decimals: 6},
 	}
-	exec := NewExecutor(db, pools, lockedWalletPanicStub{}, Config{Confirmations: map[string]uint64{"bsc": 3}}, tokens, nil, 0)
+	exec := NewExecutor(db, pools, lockedWalletPanicStub{}, Config{
+		Confirmations: map[string]uint64{"bsc": 3},
+		GasTopUp:      map[string]float64{"bsc": 0.01, "ethereum": 0.01},
+	}, tokens, nil, 0)
 	exec.SetForwarder(rt)
 	exec.store = db
 

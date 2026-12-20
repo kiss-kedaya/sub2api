@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
@@ -94,7 +95,37 @@ func (s *Service) initForwarderSignerLocked(cfg CryptoConfig) {
 // crypto_address_pool.address_kind and fail closed on create2_forwarder rows
 // even when evm_forwarder is disabled or CRYPTO_FORWARDER_OPERATOR_KEY is unset.
 // Caller holds s.mu.
+// forwarderValidatorSnapshot is an immutable, lock-free view of the configured
+// CREATE2 hub addresses and initCodeHash used by wallet.Manager callbacks
+// while holding wallet.Manager.mu (calling Service.Config() there would
+// re-enter wallet.SecurityLocked() and deadlock on m.mu).
+type forwarderValidatorSnapshot struct {
+	initHash common.Hash
+	hubs     []common.Address
+}
+
+func snapshotForwarderValidator(cfg CryptoConfig) *forwarderValidatorSnapshot {
+	if cfg.EVMForwarder == nil || !validBytes32Hex(cfg.EVMForwarder.InitCodeHash) {
+		return nil
+	}
+	hubs := make([]common.Address, 0, len(cfg.EVMForwarder.HubAddresses))
+	for chain, rawHub := range cfg.EVMForwarder.HubAddresses {
+		if !IsEVMChain(chain) || !validEVMAddress(rawHub) {
+			continue
+		}
+		hubs = append(hubs, common.HexToAddress(rawHub))
+	}
+	if len(hubs) == 0 {
+		return nil
+	}
+	return &forwarderValidatorSnapshot{
+		initHash: common.HexToHash(cfg.EVMForwarder.InitCodeHash),
+		hubs:     hubs,
+	}
+}
+
 func (s *Service) buildForwarderRuntimeLocked(cfg CryptoConfig) *sweeper.ForwarderRuntime {
+	s.forwarderValidator.Store(snapshotForwarderValidator(cfg))
 	rt := &sweeper.ForwarderRuntime{
 		Enabled: cfg.EVMForwarderEnabled(),
 		Signer:  s.forwarderSigner,
@@ -185,18 +216,14 @@ func (s *Service) validateForwarderAddress(index int64, address string) bool {
 	if s == nil || index < 0 || !common.IsHexAddress(address) {
 		return false
 	}
-	cfg := s.Config()
-	if cfg.EVMForwarder == nil || !validBytes32Hex(cfg.EVMForwarder.InitCodeHash) {
+	snap := s.forwarderValidator.Load()
+	if snap == nil {
 		return false
 	}
-	initHash := common.HexToHash(cfg.EVMForwarder.InitCodeHash)
 	salt := forwarder.SaltFromIndex(uint64(index))
 	want := common.HexToAddress(address)
-	for chain, rawHub := range cfg.EVMForwarder.HubAddresses {
-		if !IsEVMChain(chain) || !validEVMAddress(rawHub) {
-			continue
-		}
-		if forwarder.PredictDepositAddress(common.HexToAddress(rawHub), salt, initHash) == want {
+	for _, hub := range snap.hubs {
+		if forwarder.PredictDepositAddress(hub, salt, snap.initHash) == want {
 			return true
 		}
 	}

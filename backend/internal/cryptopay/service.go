@@ -347,9 +347,10 @@ type Service struct {
 	// hot-wallet poll does not audit a derivation row per tick.
 	hotResolver *hotAddressResolver
 	// nativeGuardAt throttles the disabled-channel native outflow guard.
-	nativeGuardMu  sync.Mutex
-	nativeGuardAt  time.Time
-	securityPaused atomic.Bool
+	nativeGuardMu      sync.Mutex
+	nativeGuardAt      time.Time
+	securityPaused     atomic.Bool
+	forwarderValidator atomic.Pointer[forwarderValidatorSnapshot]
 	// push delivers operator alerts (unmatched deposits). Optional.
 	// Keep notification delivery independent of configuration publication.
 	pushMu sync.RWMutex
@@ -1127,6 +1128,7 @@ func (s *Service) runScheduledSweep(ctx context.Context) (summary *sweeper.Summa
 	// operator explicitly stored the sealed automatic-sweep share. When CREATE2
 	// forwarder mode is active with a configured operator key, forwarder sweeps
 	// still run 24/7 even while Shamir Share B remains locked.
+	forwarderOnly := false
 	if s.wallet != nil {
 		if locked, lockErr := s.wallet.SignerLocked(ctx); lockErr == nil && locked {
 			if unsealErr := s.wallet.UnlockAutoSigner(ctx); unsealErr != nil {
@@ -1134,6 +1136,7 @@ func (s *Service) runScheduledSweep(ctx context.Context) (summary *sweeper.Summa
 					slog.Warn("[cryptopay] scheduled sweep paused: signer locked and no automatic share", "error", unsealErr)
 					return nil, nil, true
 				}
+				forwarderOnly = true
 				slog.Info("[cryptopay] scheduled sweep running in forwarder-only mode (Shamir signer locked)")
 			} else {
 				defer s.wallet.LockSigner()
@@ -1142,7 +1145,7 @@ func (s *Service) runScheduledSweep(ctx context.Context) (summary *sweeper.Summa
 			defer s.wallet.LockSigner()
 		}
 	}
-	summary, err = s.runSweepLocked(ctx, false, false, nil, "")
+	summary, err = s.runSweepLockedWithMode(ctx, false, false, nil, "", forwarderOnly, nil)
 	if err == nil {
 		s.topUpAddressPoolIfUnlocked(ctx)
 	}
@@ -1460,6 +1463,10 @@ func (s *Service) runSweepLocked(ctx context.Context, dryRun, manual bool, chain
 }
 
 func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual bool, chains []string, share string, onProgress func(SweepRunProgress)) (summary *sweeper.Summary, err error) {
+	return s.runSweepLockedWithMode(ctx, dryRun, manual, chains, share, false, onProgress)
+}
+
+func (s *Service) runSweepLockedWithMode(ctx context.Context, dryRun, manual bool, chains []string, share string, forceForwarderOnly bool, onProgress func(SweepRunProgress)) (summary *sweeper.Summary, err error) {
 	if !dryRun {
 		// Notify on the common result path: manual runs, scheduled sweeps and
 		// resumption of already-signed jobs must report the same failures.
@@ -1491,8 +1498,8 @@ func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual
 	// cleanup clears the reconstructed key and cached seeds when the run ends.
 	// When CREATE2 forwarder mode is active and no recovery share is supplied,
 	// forwarder sweeps proceed in forwarder-only mode without touching Share B.
-	forwarderOnly := false
-	if !dryRun && s.wallet != nil {
+	forwarderOnly := forceForwarderOnly
+	if !dryRun && s.wallet != nil && !forwarderOnly {
 		cleanup, unsealErr := s.unsealForRun(ctx, manual, share)
 		if unsealErr != nil {
 			if errors.Is(unsealErr, wallet.ErrSignerShareRequired) && strings.TrimSpace(share) == "" && s.forwarderSweepAvailable() {
