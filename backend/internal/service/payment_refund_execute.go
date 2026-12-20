@@ -158,6 +158,7 @@ func (s *PaymentService) ensureRefundInstallmentID(ctx context.Context, p *Refun
 	}
 	if existingID != "" {
 		p.InstallmentID = existingID
+		p.ReusedUnresolvedAttempt = true
 		return nil
 	}
 	orderIDStr := strconv.FormatInt(p.OrderID, 10)
@@ -481,6 +482,7 @@ func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.
 	if err != nil {
 		return nil, fmt.Errorf("get refund provider: %w", err)
 	}
+	p.ResolvedProviderKey = strings.TrimSpace(prov.ProviderKey())
 	if err := validateProviderSnapshotMetadata(p.Order, prov.ProviderKey(), providerMerchantIdentityMetadata(prov)); err != nil {
 		s.writeAuditLog(ctx, p.Order.ID, "REFUND_PROVIDER_METADATA_MISMATCH", "admin", map[string]any{
 			"detail": err.Error(),
@@ -512,7 +514,7 @@ func formatGatewayRefundAmount(amount float64, order *PaymentOrder) string {
 	return payment.FormatAmountForCurrency(amount, PaymentOrderCurrency(order))
 }
 
-var errGatewayRefundConfirmedFailed = errors.New("payment refund failed")
+var errGatewayRefundConfirmedFailed = payment.ErrRefundConfirmedFailed
 
 func validateRefundProviderResponse(resp *payment.RefundResponse) error {
 	if resp == nil {
@@ -546,9 +548,64 @@ func (s *PaymentService) finishRefund(ctx context.Context, p *RefundPlan, resp *
 	}
 }
 
+// hasPriorAmbiguousRefundFailure prevents a later confirmed-rejection retry
+// on the same attemptID (e.g. non-idempotent EasyPay returning APPLY_FAIL or
+// insufficient merchant balance) from laundering an earlier ambiguous timeout
+// or transport failure. Lookup errors fail closed by returning true.
+func hasPriorAmbiguousRefundFailure(ctx context.Context, client *dbent.Client, orderID int64, attemptID string) bool {
+	aid := strings.TrimSpace(attemptID)
+	if client == nil || orderID <= 0 || aid == "" {
+		return false
+	}
+	actionWhere, actionArgs := paymentAuditActionFamiliesWhere(2, "REFUND_FAILED", "REFUND_GATEWAY_FAILED")
+	args := make([]any, 0, 1+len(actionArgs))
+	args = append(args, strconv.FormatInt(orderID, 10))
+	args = append(args, actionArgs...)
+	entries, err := queryPaymentAuditLogRows(
+		ctx, client,
+		`SELECT `+paymentAuditLogColumns+` FROM payment_audit_logs WHERE order_id = $1 AND `+actionWhere+` ORDER BY id DESC`,
+		args...,
+	)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		var meta struct {
+			AttemptID      string `json:"attemptID"`
+			ProviderFailed bool   `json:"providerFailed"`
+		}
+		if err := json.Unmarshal([]byte(entry.Detail), &meta); err != nil {
+			return true
+		}
+		if strings.TrimSpace(meta.AttemptID) == aid && !meta.ProviderFailed {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonIdempotentRefundProvider(p *RefundPlan) bool {
+	if p == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(p.ResolvedProviderKey), payment.TypeEasyPay) {
+		return true
+	}
+	if p.Order == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(psStringValue(p.Order.ProviderKey)), payment.TypeEasyPay) ||
+		strings.EqualFold(strings.TrimSpace(p.Order.PaymentType), payment.TypeEasyPay)
+}
+
 func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr error) (*RefundResult, error) {
 	balReturned, subDaysReturned := effectiveRefundDeductions(p)
 	confirmedProviderFailed := errors.Is(gErr, errGatewayRefundConfirmedFailed)
+	if confirmedProviderFailed && p != nil && isNonIdempotentRefundProvider(p) {
+		if p.ReusedUnresolvedAttempt || hasPriorAmbiguousRefundFailure(ctx, s.entClient, p.OrderID, p.InstallmentID) {
+			confirmedProviderFailed = false
+		}
+	}
 	targetStatus := refundCleanRollbackTargetStatusForOutcome(p, confirmedProviderFailed)
 	releaseHeld := targetStatus != OrderStatusRefundRequested
 	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundRequested && !confirmedProviderFailed {

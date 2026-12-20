@@ -734,6 +734,11 @@ func isEasyPayRefundOrderNotFound(err error) bool {
 	}
 	msg := err.Error()
 	lower := strings.ToLower(msg)
+	for _, excluded := range []string{"退款订单", "退单", "子订单", "refund order", "sub-order", "suborder"} {
+		if strings.Contains(lower, excluded) {
+			return false
+		}
+	}
 	return strings.Contains(msg, "订单编号不存在") ||
 		strings.Contains(msg, "订单不存在") ||
 		strings.Contains(lower, "order not found") ||
@@ -768,6 +773,9 @@ func parseEasyPayRefundResponse(status int, body []byte) error {
 		msg := strings.TrimSpace(resp.Msg)
 		if msg == "" {
 			msg = summary
+		}
+		if status == http.StatusOK && easyPayRefundIsConfirmedRejection(resp.Code, resp.Msg) {
+			return fmt.Errorf("%w: easypay refund failed (HTTP %d): %s", payment.ErrRefundConfirmedFailed, status, msg)
 		}
 		return fmt.Errorf("easypay refund failed (HTTP %d): %s", status, msg)
 	}
@@ -867,6 +875,59 @@ func easyPayRefundMsgIndicatesFailure(msg string) bool {
 		}
 	}
 	return false
+}
+
+// easyPayRefundIsConfirmedRejection reports whether an EasyPay HTTP 200 JSON
+// payload unambiguously confirms the refund was rejected without moving funds.
+// Ambiguous, transient, in-flight, or already-refunded messages fail closed.
+func easyPayRefundIsConfirmedRejection(code any, msg string) bool {
+	n, ok := parseEasyPayResponseCode(code)
+	if !ok || (n != easypayRefundCodeZeroOK && n != -1) {
+		return false
+	}
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, blocked := range []string{
+		"已", "重复", "成功", "退款中", "正在", "进行中", "受理中", "处理中",
+		"稍后", "稍候", "重试", "超时", "网络", "连接", "通信", "通讯",
+		"系统", "内部", "繁忙", "异常", "未知", "错误", "部分", "全额",
+		"超限", "超出", "可退", "核实", "冻结", "锁定", "并发", "冲突",
+		"退款订单", "退单", "子订单",
+		"already", "refunded", "refunding", "pending", "processing", "in progress",
+		"timeout", "timed out", "time out", "time_out", "network", "connection", "connect",
+		"system", "internal", "busy", "unknown", "error", "exception", "unavailable",
+		"gateway", "bankerror", "servererror", "later", "try again", "retry",
+		"duplicate", "repeat", "exists", "partial", "refundable",
+		"refund order", "sub-order", "suborder", "err:",
+	} {
+		if strings.Contains(lower, blocked) {
+			return false
+		}
+	}
+	leaf := strings.TrimRight(lower, " \t\r\n!！.。")
+	for {
+		stripped := false
+		for _, prefix := range []string{"退款失败：", "退款失败:", "退款申请失败：", "退款申请失败:"} {
+			if strings.HasPrefix(leaf, prefix) {
+				leaf = strings.TrimSpace(strings.TrimPrefix(leaf, prefix))
+				stripped = true
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+	switch leaf {
+	case "apply_fail",
+		"订单编号不存在", "订单不存在", "order not found", "order does not exist", "order not exist",
+		"商户余额不足", "未开启退款", "不支持退款", "refund not supported", "未支付", "unpaid":
+		return true
+	default:
+		return false
+	}
 }
 
 func summarizeEasyPayResponse(body []byte) string {

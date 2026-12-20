@@ -2,7 +2,10 @@
 // registry, load balancing, and shared utilities for the payment subsystem.
 package payment
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // PaymentType represents a supported payment method.
 type PaymentType = string
@@ -74,6 +77,11 @@ const (
 	ProviderStatusFailed   = "failed"
 	ProviderStatusRefunded = "refunded"
 )
+
+// ErrRefundConfirmedFailed marks a refund error where the payment provider
+// explicitly confirmed the refund was rejected and no funds moved, distinct
+// from ambiguous transport/timeout/unknown errors that must fail closed.
+var ErrRefundConfirmedFailed = errors.New("payment refund failed")
 
 // DefaultLoadBalanceStrategy is the default load-balancing strategy
 // used when no strategy is configured.
