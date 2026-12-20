@@ -3,6 +3,7 @@
     ref="workspaceRef"
     :admin="true"
     :workspace-options="workspaceOptions"
+    :allow-recall="!isSubsiteTicket"
     :mutations-locked="isSubsiteActionLocked"
     :composer-guarded="isSubsiteTicket && !isSubsiteActionLocked"
     :has-extra-filters="activeScope === 'subsite' && Boolean(selectedSubsiteID)"

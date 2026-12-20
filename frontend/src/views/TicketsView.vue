@@ -148,7 +148,7 @@
 
             <slot name="detail-banner" :ticket="detail.ticket" />
             <div v-if="detailError" class="ticket-inline-error" role="alert">{{ detailError }}<button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button></div>
-            <TicketTimeline ref="timeline" :messages="detail.messages" :admin="admin" :has-more="detail.has_more" :loading-older="loadingOlder" :can-recall="admin && !mutationsLocked && detail.ticket.subsite_id == null" @older="loadOlder" @bottom="onBottom" @recall="openRecallDialog" />
+            <TicketTimeline ref="timeline" :messages="detail.messages" :admin="admin" :has-more="detail.has_more" :loading-older="loadingOlder" :can-recall="admin && allowRecall && !mutationsLocked" @older="loadOlder" @bottom="onBottom" @recall="openRecallDialog" />
             <div v-if="!atBottom && hasNewMessages" class="ticket-new-message-bar"><button type="button" class="ticket-button" @click="jumpToLatest"><Icon name="arrowDown" size="sm" />{{ t('tickets.newMessages') }}</button></div>
 
             <slot v-if="mutationsLocked" name="locked-footer" :ticket="detail.ticket" :closed="detail.ticket.status === 'closed'" />
@@ -340,12 +340,14 @@ const props = withDefaults(
   defineProps<{
     admin: boolean
     workspaceOptions?: TicketWorkspaceOptions
+    allowRecall?: boolean
     mutationsLocked?: boolean
     composerGuarded?: boolean
     hasExtraFilters?: boolean
     emptyMessageKeyOverride?: string
   }>(),
   {
+    allowRecall: false,
     mutationsLocked: false,
     composerGuarded: false,
     hasExtraFilters: false,
@@ -717,14 +719,14 @@ async function closeTicket() {
   }
 }
 function openRecallDialog(message: TicketMessage) {
-  if (!props.admin || props.mutationsLocked || detail.value?.ticket.subsite_id != null) return
+  if (!props.admin || !props.allowRecall || props.mutationsLocked) return
   if (message.kind !== 'reply' || message.author_role !== 'admin') return
   recallTarget.value = message
 }
 async function confirmRecall() {
   const target = recallTarget.value
   const ticketID = detail.value?.ticket.id
-  if (!target || !ticketID || recalling.value || !props.admin || props.mutationsLocked || detail.value?.ticket.subsite_id != null) {
+  if (!target || !ticketID || recalling.value || !props.admin || !props.allowRecall || props.mutationsLocked) {
     recallTarget.value = null
     return
   }
