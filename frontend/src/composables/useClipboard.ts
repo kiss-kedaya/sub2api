@@ -16,7 +16,12 @@ export function isIOSLike(): boolean {
  * 检测是否支持 Clipboard API（需要安全上下文：HTTPS/localhost）
  */
 function isClipboardSupported(): boolean {
-  return typeof navigator !== 'undefined' && typeof window !== 'undefined' && !!(navigator.clipboard?.writeText && window.isSecureContext)
+  return (
+    typeof navigator !== 'undefined' &&
+    typeof window !== 'undefined' &&
+    typeof navigator.clipboard?.writeText === 'function' &&
+    Boolean(window.isSecureContext)
+  )
 }
 
 /**
