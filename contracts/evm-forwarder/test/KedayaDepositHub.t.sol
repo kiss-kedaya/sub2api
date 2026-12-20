@@ -268,8 +268,8 @@ contract KedayaDepositHubTest {
         require(a == b, "assertEq(bytes32) failed");
     }
 
-    function assertEq(bytes4 a, bytes4 b) internal pure {
-        require(a == b, "assertEq(bytes4) failed");
+    function assertEqBytes4(bytes4 a, bytes4 b) internal pure {
+        require(a == b, "assertEqBytes4 failed");
     }
 
     function assertTrue(bool cond) internal pure {
@@ -708,7 +708,7 @@ contract KedayaDepositHubTest {
         assertTrue(evil.attempted());
         assertFalse(evil.reenterSucceeded());
         assertTrue(evil.reenterReturnData().length >= 4);
-        assertEq(bytes4(evil.reenterReturnData()), KedayaDepositHub.Reentrancy.selector);
+        assertEqBytes4(bytes4(evil.reenterReturnData()), KedayaDepositHub.Reentrancy.selector);
         assertEq(evil.balanceOf(TREASURY), 500);
     }
 
@@ -733,7 +733,7 @@ contract KedayaDepositHubTest {
         assertEq(swept, 1 ether);
         assertFalse(evilTreasury.reenterSucceeded());
         assertTrue(evilTreasury.reenterReturnData().length >= 4);
-        assertEq(bytes4(evilTreasury.reenterReturnData()), KedayaDepositHub.Reentrancy.selector);
+        assertEqBytes4(bytes4(evilTreasury.reenterReturnData()), KedayaDepositHub.Reentrancy.selector);
         assertEq(address(evilTreasury).balance, 1 ether);
     }
 

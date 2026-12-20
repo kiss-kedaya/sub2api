@@ -16,8 +16,8 @@ func TestPostgresDepositAddressAllocationWithBothIndexShapes(t *testing.T) {
 		name       string
 		migrations []string
 	}{
-		{"original index", []string{"261_crypto_deposit.sql"}},
-		{"partial active index", []string{"261_crypto_deposit.sql", "323_crypto_deposit_address_rotate.sql"}},
+		{"original index", []string{"261_crypto_deposit.sql", "508_crypto_address_pool_forwarder_mode.sql"}},
+		{"partial active index", []string{"261_crypto_deposit.sql", "323_crypto_deposit_address_rotate.sql", "508_crypto_address_pool_forwarder_mode.sql"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := isolatedSweepAlertPostgres(t)
