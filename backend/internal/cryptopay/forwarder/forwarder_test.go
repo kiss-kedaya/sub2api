@@ -205,8 +205,14 @@ func (f *fakeHubCaller) Call(_ context.Context, method string, params any) (json
 		b, _ := json.Marshal(f.code)
 		return b, nil
 	case "eth_call":
-		list := params.([]any)
-		obj := list[0].(map[string]string)
+		list, ok := params.([]any)
+		if !ok || len(list) == 0 {
+			return nil, errors.New("bad params")
+		}
+		obj, ok := list[0].(map[string]string)
+		if !ok {
+			return nil, errors.New("bad call object")
+		}
 		data, err := decodeHexBytes(obj["data"])
 		if err != nil || len(data) < 4 {
 			return nil, errors.New("bad calldata")

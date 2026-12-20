@@ -229,21 +229,6 @@ func (s *Service) validateForwarderAddress(index int64, address string) bool {
 	return false
 }
 
-// isForwarderPoolAddress reports whether an EVM address in crypto_address_pool
-// has address_kind = 'create2_forwarder' (used by auto_gas to skip per-address gas top-ups).
-func (s *Service) isForwarderPoolAddress(ctx context.Context, address string) bool {
-	if s == nil || s.db == nil || !common.IsHexAddress(address) {
-		return false
-	}
-	var kind string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(address_kind, 'hd_eoa')
-		   FROM crypto_address_pool
-		  WHERE chain_family = 'evm' AND lower(address) = lower($1)
-		  LIMIT 1`, address).Scan(&kind)
-	return err == nil && kind == forwarder.AddressKindCreate2Forwarder
-}
-
 // ForwarderStatus returns the read-only CREATE2 forwarder status across all 7
 // EVM chains. Probes configured hubs in parallel with bounded timeouts and
 // exposes ONLY public addresses and verification booleans (zero private keys).

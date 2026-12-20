@@ -36,8 +36,14 @@ func (s *stubChainCaller) Call(_ context.Context, method string, params any) (js
 		b, _ := json.Marshal(s.code)
 		return b, nil
 	}
-	list := params.([]any)
-	obj := list[0].(map[string]string)
+	list, ok := params.([]any)
+	if !ok || len(list) == 0 {
+		return nil, errors.New("bad params")
+	}
+	obj, ok := list[0].(map[string]string)
+	if !ok {
+		return nil, errors.New("bad call object")
+	}
 	raw, _ := hex.DecodeString(strings.TrimPrefix(obj["data"], "0x"))
 	var sel [4]byte
 	copy(sel[:], raw[:4])
@@ -161,6 +167,7 @@ func TestValidateForwarderAddressRejectsForgedAddress(t *testing.T) {
 			},
 		},
 	}
+	svc.forwarderValidator.Store(snapshotForwarderValidator(svc.config))
 	validAddr := forwarder.PredictDepositAddress(hub, forwarder.SaltFromIndex(7), initHash)
 	require.True(t, svc.validateForwarderAddress(7, validAddr.Hex()))
 	require.False(t, svc.validateForwarderAddress(8, validAddr.Hex()))
