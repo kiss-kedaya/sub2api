@@ -3,16 +3,181 @@ package service
 import (
 	"context"
 	"fmt"
+	"math"
+	"math/rand/v2"
+	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 )
 
-// DefaultConnectionTraceRetentionDays is the single source of truth for how
-// long request_connection_traces rows are retained and advertised in API responses.
-const DefaultConnectionTraceRetentionDays = 3
+const (
+	// DefaultConnectionTraceRetentionDays is the single source of truth for how
+	// long request_connection_traces rows are retained and advertised in API responses.
+	// ip_whitelist_assist already falls back to audit_logs over a 30d window when
+	// traces are absent, so 1 day keeps hot-table disk bounded safely.
+	DefaultConnectionTraceRetentionDays = 1
+	MinConnectionTraceRetentionDays     = 1
+	MaxConnectionTraceRetentionDays     = 30
+
+	// DefaultConnectionTraceOKSampleRate retains 5% of clean HTTP 200 traces while
+	// keeping 100% of errors, auth rejections, slow requests, disconnects, and retries.
+	DefaultConnectionTraceOKSampleRate = 0.05
+	ConnectionTraceSlowRequestMS       = 3000.0
+
+	connectionTraceRetentionDaysEnv = "TRACE_RETENTION_DAYS"
+	connectionTraceOKSampleRateEnv  = "TRACE_OK_SAMPLE_RATE"
+)
+
+var (
+	connectionTraceConfigOnce sync.Once
+	cachedTraceRetentionDays  int
+	cachedTraceOKSampleRate   float64
+)
+
+func loadConnectionTraceConfig() {
+	connectionTraceConfigOnce.Do(func() {
+		cachedTraceRetentionDays = ParseConnectionTraceRetentionDays(os.Getenv(connectionTraceRetentionDaysEnv))
+		cachedTraceOKSampleRate = ParseConnectionTraceOKSampleRate(os.Getenv(connectionTraceOKSampleRateEnv))
+	})
+}
+
+// ParseConnectionTraceRetentionDays parses TRACE_RETENTION_DAYS, falling back to
+// DefaultConnectionTraceRetentionDays on empty/invalid values and clamping valid
+// integers to [1, 30].
+func ParseConnectionTraceRetentionDays(raw string) int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultConnectionTraceRetentionDays
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil {
+		return DefaultConnectionTraceRetentionDays
+	}
+	if v < MinConnectionTraceRetentionDays {
+		return MinConnectionTraceRetentionDays
+	}
+	if v > MaxConnectionTraceRetentionDays {
+		return MaxConnectionTraceRetentionDays
+	}
+	return v
+}
+
+// ParseConnectionTraceOKSampleRate parses TRACE_OK_SAMPLE_RATE, falling back to
+// DefaultConnectionTraceOKSampleRate on empty/non-finite/invalid values and
+// clamping valid numbers to [0.0, 1.0].
+func ParseConnectionTraceOKSampleRate(raw string) float64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultConnectionTraceOKSampleRate
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return DefaultConnectionTraceOKSampleRate
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// ConnectionTraceRetentionDays returns the process-cached retention window in days.
+func ConnectionTraceRetentionDays() int {
+	loadConnectionTraceConfig()
+	return cachedTraceRetentionDays
+}
+
+// ConnectionTraceOKSampleRate returns the process-cached clean-200 sample rate.
+func ConnectionTraceOKSampleRate() float64 {
+	loadConnectionTraceConfig()
+	return cachedTraceOKSampleRate
+}
+
+// MustRetainConnectionTrace reports whether a trace carries an error, slow
+// latency, disconnect, rejection, retry, or failover signal and must bypass
+// healthy-200 sampling.
+func MustRetainConnectionTrace(record ConnectionTrace) bool {
+	d := record.Detail
+	if d.Status != http.StatusOK {
+		return true
+	}
+	if d.TotalMS >= ConnectionTraceSlowRequestMS {
+		return true
+	}
+	if d.ClientDisconnect || d.DownstreamError || d.Canceled || d.Truncated {
+		return true
+	}
+	if d.AuthRejection != "" || record.NetworkError != "" || record.ErrorLogID > 0 || record.ErrorType != "" || record.ErrorStatus > 0 {
+		return true
+	}
+	if d.Outcome != "" && d.Outcome != "completed" {
+		return true
+	}
+	if d.Terminal != "" && d.Terminal != "completed" {
+		return true
+	}
+	if d.TerminalFlushed != "" && d.TerminalFlushed != "completed" {
+		return true
+	}
+	if len(d.Routes) > 1 {
+		return true
+	}
+	for _, r := range d.Routes {
+		if r.Error != "" || r.Status >= http.StatusBadRequest {
+			return true
+		}
+	}
+	rootAttempts := 0
+	for i, a := range d.Attempts {
+		if a.Status >= http.StatusBadRequest {
+			return true
+		}
+		if a.Error != "" && !a.CleanupCanceled {
+			return true
+		}
+		if a.Terminal != "" && a.Terminal != "completed" {
+			return true
+		}
+		if a.Parent == 0 {
+			rootAttempts++
+			if rootAttempts > 1 {
+				return true
+			}
+		} else {
+			for j := i + 1; j < len(d.Attempts); j++ {
+				if d.Attempts[j].Parent == a.Parent {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// ShouldRecordConnectionTrace keeps every abnormal/slow/retried trace and
+// samples clean HTTP 200 traces at sampleRate in [0.0, 1.0].
+func ShouldRecordConnectionTrace(record ConnectionTrace, sampleRate float64, roll func() float64) bool {
+	if MustRetainConnectionTrace(record) {
+		return true
+	}
+	if sampleRate <= 0 {
+		return false
+	}
+	if sampleRate >= 1 {
+		return true
+	}
+	if roll == nil {
+		roll = rand.Float64
+	}
+	return roll() < sampleRate
+}
 
 // ConnectionTrace is independent of billing: zero-usage HTTP requests must
 // remain diagnosable. It contains no bodies, credentials or raw transport errors.
@@ -133,6 +298,9 @@ func PopulateConnectionTraceFromDetail(record *ConnectionTrace) {
 
 func (s *UsageService) RecordConnectionTrace(record ConnectionTrace) {
 	PopulateConnectionTraceFromDetail(&record)
+	if !ShouldRecordConnectionTrace(record, ConnectionTraceOKSampleRate(), nil) {
+		return
+	}
 	if repo, ok := s.usageRepo.(interface{ RecordConnectionTrace(ConnectionTrace) }); ok {
 		repo.RecordConnectionTrace(record)
 	}
@@ -144,7 +312,7 @@ func (s *UsageService) ListConnectionTraces(ctx context.Context, filter Connecti
 	}); ok {
 		return repo.ListConnectionTraces(ctx, filter)
 	}
-	return &ConnectionTraceList{Items: []ConnectionTrace{}, Page: filter.Page, PageSize: filter.PageSize, RetentionDays: DefaultConnectionTraceRetentionDays}, nil
+	return &ConnectionTraceList{Items: []ConnectionTrace{}, Page: filter.Page, PageSize: filter.PageSize, RetentionDays: ConnectionTraceRetentionDays()}, nil
 }
 
 // Keep a useful URL path without query/fragment or known capability tokens.

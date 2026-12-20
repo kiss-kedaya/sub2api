@@ -23,6 +23,10 @@ const (
 	// 每轮 1m 调度最多执行 2 批 × 10,000 行 = 20,000 行有界清理（日产能 2,880 万行 ≥ 3× 日增 960 万行），
 	// 单轮耗时可控且平滑分散 IOPS；未排空时不进入 6h 冷却，下个 1m tick 继续平滑推进。
 	defaultDashboardRetentionMaxBatches = 2
+	// usage_billing_dedup 现网日增约 1,430 万行，此前 2 批上限（约 1,237 万行/天）持续净积压。
+	// 单独提升至每轮 6 批 × 10,000 行，仍受批间 300ms 休眠与 statement_timeout 保护，
+	// 不影响 usage_logs 的 2 批上限，也不修改 USAGE_BILLING_DEDUP_DAYS 或 archive 幂等写入。
+	defaultDashboardDedupRetentionMaxBatches = 6
 
 	// 迟到行自愈：每小时把最近 3 小时重新聚合一遍。
 	//
@@ -981,7 +985,7 @@ func (s *DashboardAggregationService) maybeCleanupRetention(ctx context.Context,
 			dedupErr  error
 		)
 		if hasBounded {
-			dedupMore, dedupErr = boundedRepo.CleanupUsageBillingDedupBounded(ctx, dedupCutoff, defaultDashboardRetentionMaxBatches)
+			dedupMore, dedupErr = boundedRepo.CleanupUsageBillingDedupBounded(ctx, dedupCutoff, defaultDashboardDedupRetentionMaxBatches)
 		} else {
 			dedupErr = s.repo.CleanupUsageBillingDedup(ctx, dedupCutoff)
 		}

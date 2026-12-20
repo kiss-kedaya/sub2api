@@ -26,44 +26,44 @@ type Attempt struct {
 	Parent          int                 `json:"parent,omitempty"`
 	Number          int                 `json:"number"`
 	AccountID       int64               `json:"account_id"`
-	ProxyID         int64               `json:"proxy_id"`
+	ProxyID         int64               `json:"proxy_id,omitempty"`
 	StartMS         float64             `json:"start_ms"`
 	EndMS           *float64            `json:"end_ms"`
 	Status          int                 `json:"status"`
 	Error           string              `json:"error,omitempty"`
 	TLSVersion      string              `json:"tls_version,omitempty"`
-	Reused          *bool               `json:"reused"`
+	Reused          *bool               `json:"reused,omitempty"`
 	RequestBytes    int64               `json:"request_bytes"`
 	ResponseBytes   int64               `json:"response_bytes"`
-	BodyEOF         bool                `json:"body_eof"`
-	Events          map[string]float64  `json:"events"`
+	BodyEOF         bool                `json:"body_eof,omitempty"`
+	Events          map[string]float64  `json:"events,omitempty"`
 }
 type Snapshot struct {
 	IdentitySource    string             `json:"identity_source,omitempty"`
 	AuthRejection     string             `json:"auth_rejection,omitempty"`
 	Routes            []RouteObservation `json:"routes,omitempty"`
 	Outcome           string             `json:"outcome,omitempty"`
-	ClientDisconnect  bool               `json:"client_disconnect"`
+	ClientDisconnect  bool               `json:"client_disconnect,omitempty"`
 	Version           int                `json:"version"`
-	TraceID           string             `json:"trace_id"`
-	StartedAt         time.Time          `json:"started_at"`
+	TraceID           string             `json:"trace_id,omitempty"`
+	StartedAt         time.Time          `json:"started_at,omitzero"`
 	TotalMS           float64            `json:"total_ms"`
 	Status            int                `json:"status"`
-	Canceled          bool               `json:"canceled"`
-	Truncated         bool               `json:"truncated"`
-	BodyBytes         int64              `json:"body_bytes"`
-	BodyExpected      int64              `json:"body_expected"`
-	BodyComplete      bool               `json:"body_complete"`
-	BodyReadMS        float64            `json:"body_read_ms"`
+	Canceled          bool               `json:"canceled,omitempty"`
+	Truncated         bool               `json:"truncated,omitempty"`
+	BodyBytes         int64              `json:"body_bytes,omitempty"`
+	BodyExpected      int64              `json:"body_expected,omitempty"`
+	BodyComplete      bool               `json:"body_complete,omitempty"`
+	BodyReadMS        float64            `json:"body_read_ms,omitempty"`
 	DownstreamBytes   int64              `json:"downstream_bytes"`
-	DownstreamWriteMS float64            `json:"downstream_write_ms"`
-	DownstreamError   bool               `json:"downstream_error"`
+	DownstreamWriteMS float64            `json:"downstream_write_ms,omitempty"`
+	DownstreamError   bool               `json:"downstream_error,omitempty"`
 	TTFTMode          string             `json:"ttft_mode,omitempty"`
 	Terminal          string             `json:"terminal,omitempty"`
 	TerminalFlushed   string             `json:"terminal_flushed,omitempty"`
-	Events            map[string]float64 `json:"events"`
-	Spans             []Span             `json:"spans"`
-	Attempts          []Attempt          `json:"attempts"`
+	Events            map[string]float64 `json:"events,omitempty"`
+	Spans             []Span             `json:"spans,omitempty"`
+	Attempts          []Attempt          `json:"attempts,omitempty"`
 }
 type Collector struct {
 	mu        sync.Mutex

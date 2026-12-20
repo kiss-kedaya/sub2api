@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -225,7 +226,7 @@ func (r *usageLogRepository) pruneDiagnosticTable(parent context.Context, conn *
 
 func connectionTracePruneSQL() string {
 	return `DELETE FROM request_connection_traces WHERE ctid IN (SELECT ctid FROM request_connection_traces WHERE started_at < NOW() - INTERVAL '` +
-		strconv.Itoa(connectionTraceRetentionDays) + ` days' LIMIT ` + strconv.Itoa(connectionTracePruneBatch) + `)`
+		strconv.Itoa(service.ConnectionTraceRetentionDays()) + ` days' LIMIT ` + strconv.Itoa(connectionTracePruneBatch) + `)`
 }
 
 func userTrafficEventPruneSQL() string {
@@ -282,12 +283,20 @@ func (r *usageLogRepository) drainConnectionQueue(batch []service.ConnectionTrac
 	}
 }
 
+// marshalConnectionTraceDetail strips columns already persisted on
+// request_connection_traces (trace_id, started_at) so JSONB payloads stay slim.
+func marshalConnectionTraceDetail(detail requesttiming.Snapshot) ([]byte, error) {
+	detail.TraceID = ""
+	detail.StartedAt = time.Time{}
+	return json.Marshal(detail)
+}
+
 // flushConnectionBatch persists one batch. Every failure ends in a counted,
 // rate-limited drop; nothing here can block or panic the writer.
 func (r *usageLogRepository) flushConnectionBatch(ctx context.Context, batch []service.ConnectionTrace) {
 	args := make([]any, 0, len(batch)*connectionTraceColumnCount)
 	for i := range batch {
-		raw, err := json.Marshal(batch[i].Detail)
+		raw, err := marshalConnectionTraceDetail(batch[i].Detail)
 		if err == nil && len(raw) > connectionTraceMaxDetailBytes {
 			err = errConnectionTraceTooLarge
 		}
@@ -526,7 +535,7 @@ func (r *usageLogRepository) ListConnectionTraces(ctx context.Context, f service
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
-	out := &service.ConnectionTraceList{Items: []service.ConnectionTrace{}, Page: f.Page, PageSize: f.PageSize, RetentionDays: connectionTraceRetentionDays}
+	out := &service.ConnectionTraceList{Items: []service.ConnectionTrace{}, Page: f.Page, PageSize: f.PageSize, RetentionDays: service.ConnectionTraceRetentionDays()}
 	for rows.Next() {
 		var v service.ConnectionTrace
 		var raw []byte
@@ -539,8 +548,13 @@ func (r *usageLogRepository) ListConnectionTraces(ctx context.Context, f service
 		if v.Path != "" {
 			v.Path = service.ConnectionPath(v.Path)
 		}
+		if v.Detail.TraceID == "" {
+			v.Detail.TraceID = v.TraceID
+		}
 		if !v.Detail.StartedAt.IsZero() {
 			v.StartedAt = v.Detail.StartedAt
+		} else {
+			v.Detail.StartedAt = v.StartedAt
 		}
 		out.Items = append(out.Items, v)
 	}
@@ -608,7 +622,7 @@ func (r *usageLogRepository) ImportEdgeConnections(ctx context.Context, records 
 	defer func() { _ = tx.Rollback() }()
 	for _, v := range records {
 		service.PopulateConnectionTraceFromDetail(&v)
-		raw, e := json.Marshal(v.Detail)
+		raw, e := marshalConnectionTraceDetail(v.Detail)
 		if e != nil {
 			return e
 		}
@@ -635,19 +649,18 @@ func (r *usageLogRepository) StopConnectionDiagnostics() {
 }
 
 // Retention windows and pruning budgets for the two high-volume diagnostic
-// tables. Traces run ~20-25 GB/day at 9k+ RPM so they keep a 3-day window,
-// while traffic events run ~3 GB/day and stay at 7 days; small ctid batches
-// keep lock and WAL spikes bounded while enough passes per hour still outpace
-// ingestion (~612k rows/hour at 170/s).
+// tables. Traces default to a 1-day window (overridable via TRACE_RETENTION_DAYS
+// within 1..30) and clean 200 OKs are sampled via TRACE_OK_SAMPLE_RATE, while
+// traffic events run ~3 GB/day and stay at 7 days; small ctid batches keep lock
+// and WAL spikes bounded while enough passes per hour still outpace ingestion.
 // Delivered live_balance_adjustment_outbox cleanup lives exclusively in
 // LiveBalanceAdjustmentOutboxWorker (every 5 minutes) to avoid duplicate locks.
 const (
 	diagnosticRetentionLockKey     int64 = 0x5355423244524554 // "SUB2DRET"
 	connectionRetentionLockTimeout       = 5 * time.Second
 
-	connectionTraceRetentionDays = service.DefaultConnectionTraceRetentionDays
-	connectionTracePruneBatch    = 10000
-	connectionTracePrunePasses   = 400
+	connectionTracePruneBatch  = 10000
+	connectionTracePrunePasses = 400
 
 	userTrafficEventRetentionDays = 7
 	userTrafficEventPruneBatch    = 10000

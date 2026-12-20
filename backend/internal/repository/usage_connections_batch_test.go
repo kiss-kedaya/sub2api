@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -419,9 +418,15 @@ func TestConnectionTraceBatch_SingleRecordIsOneAsyncCommitTransaction(t *testing
 	require.Equal(t, stmts[0].Tx, stmts[1].Tx, "SET LOCAL must run inside the batch transaction")
 	require.Equal(t, stmts[0].Tx, stmts[2].Tx)
 
-	// Every argument is exactly what the one-row-per-transaction writer passed.
-	detail, err := json.Marshal(rec.Detail)
+	// Every argument matches the slimmed single-row write (detail drops duplicate trace_id/started_at and zero noise).
+	detail, err := marshalConnectionTraceDetail(rec.Detail)
 	require.NoError(t, err)
+	require.NotContains(t, string(detail), `"trace_id"`)
+	require.NotContains(t, string(detail), `"started_at"`)
+	require.NotContains(t, string(detail), `"spans"`)
+	require.NotContains(t, string(detail), `"canceled"`)
+	require.NotContains(t, string(detail), `"client_disconnect"`)
+	require.NotContains(t, string(detail), `"downstream_error"`)
 	require.Equal(t, []driver.Value{
 		rec.TraceID, rec.StartedAt, rec.RequestID, rec.ClientRequestID, rec.UserID, rec.APIKeyID, rec.AccountID, rec.GroupID,
 		rec.Model, rec.Path, rec.ClientIP, rec.UserAgent, rec.Stream, string(detail), rec.Source, rec.Host,
