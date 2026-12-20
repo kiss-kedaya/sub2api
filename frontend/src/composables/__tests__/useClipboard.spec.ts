@@ -21,7 +21,7 @@ vi.mock('@/stores/app', () => ({
   }),
 }))
 
-import { useClipboard } from '@/composables/useClipboard'
+import { isIOSLike, useClipboard, writeClipboardText } from '@/composables/useClipboard'
 
 describe('useClipboard', () => {
   beforeEach(() => {
@@ -184,5 +184,57 @@ describe('useClipboard', () => {
     expect(dialog.querySelector('textarea')).toBeNull()
     expect(document.activeElement).toBe(btn)
     dialog.remove()
+  })
+
+  it('prefers synchronous execCommand inside dialog on iOS and detects iPadOS desktop UA', async () => {
+    const origUA = navigator.userAgent
+    const origPlatform = navigator.platform
+    const origTouchPoints = navigator.maxTouchPoints
+
+    try {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      })
+      expect(isIOSLike()).toBe(true)
+
+      const writeTextMock = vi.mocked(navigator.clipboard.writeText)
+      writeTextMock.mockRejectedValue(new Error('NotAllowedError'))
+
+      let observedEditable: string | null = null
+      let observedReadOnly: boolean | null = null
+      ;(document as any).execCommand = vi.fn(() => {
+        const ta = document.querySelector('textarea')
+        observedEditable = ta?.contentEditable ?? null
+        observedReadOnly = ta?.readOnly ?? null
+        return true
+      })
+
+      await expect(writeClipboardText('0x11223344556677889900aabbccddeeff00112233')).resolves.toBe(true)
+      expect(document.execCommand).toHaveBeenCalledWith('copy')
+      expect(writeTextMock).not.toHaveBeenCalled()
+      expect(observedReadOnly).toBe(false)
+      expect(observedEditable).toBe('true')
+      expect(document.querySelector('textarea')).toBeNull()
+
+      // Fallback to navigator.clipboard.writeText if execCommand fails on iOS
+      ;(document as any).execCommand = vi.fn().mockReturnValue(false)
+      writeTextMock.mockResolvedValueOnce(undefined)
+      await expect(writeClipboardText('ios-fallback-async')).resolves.toBe(true)
+      expect(writeTextMock).toHaveBeenCalledWith('ios-fallback-async')
+
+      // iPadOS desktop UA spoof detection
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
+      })
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 })
+      expect(isIOSLike()).toBe(true)
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: origUA })
+      Object.defineProperty(navigator, 'platform', { configurable: true, value: origPlatform })
+      Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: origTouchPoints })
+    }
   })
 })

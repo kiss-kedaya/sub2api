@@ -484,6 +484,7 @@ export default {
         copySha256: 'Copy SHA-256',
         copied: 'Copied',
         downloadQr: 'Download Original',
+        saveQr: 'Save Image',
         retryQr: 'Retry'
       },
       modal: {
@@ -501,6 +502,8 @@ export default {
         alipayRecipientFallback: 'No recipient name provided',
         alipayShaLabel: 'Original SHA-256 Fingerprint',
         alipayScanHint: 'Scan the QR code above with Alipay to complete the manual transfer, then record the reference number and mark as paid.',
+        alipaySaveIosHint: 'On iOS, tap "Save Image" and choose "Save Image" in the share sheet, or long-press the QR code to save it to Photos.',
+        alipaySaveIosFallbackHint: 'Direct save to Photos is unavailable in this browser. Long-press the QR image above and choose "Save to Photos".',
         alipayQrAlt: 'Alipay payout QR snapshot',
         alipayQrMissing: 'No Alipay QR image snapshot attached to this request',
         alipayQrLoadError: 'Failed to load QR image. Please retry.',
