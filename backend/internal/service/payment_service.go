@@ -130,6 +130,8 @@ type RefundPlan struct {
 	PriorRefundedAmount      float64
 	RefundEventID            string
 	InstallmentID            string
+	ReusedUnresolvedAttempt  bool
+	ResolvedProviderKey      string
 	PendingAuditID           int64
 	RequirePendingAuditMatch bool
 	ActiveRequestAuditID     int64

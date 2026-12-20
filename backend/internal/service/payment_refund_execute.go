@@ -158,6 +158,7 @@ func (s *PaymentService) ensureRefundInstallmentID(ctx context.Context, p *Refun
 	}
 	if existingID != "" {
 		p.InstallmentID = existingID
+		p.ReusedUnresolvedAttempt = true
 		return nil
 	}
 	orderIDStr := strconv.FormatInt(p.OrderID, 10)
@@ -481,6 +482,7 @@ func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.
 	if err != nil {
 		return nil, fmt.Errorf("get refund provider: %w", err)
 	}
+	p.ResolvedProviderKey = strings.TrimSpace(prov.ProviderKey())
 	if err := validateProviderSnapshotMetadata(p.Order, prov.ProviderKey(), providerMerchantIdentityMetadata(prov)); err != nil {
 		s.writeAuditLog(ctx, p.Order.ID, "REFUND_PROVIDER_METADATA_MISMATCH", "admin", map[string]any{
 			"detail": err.Error(),
@@ -582,11 +584,27 @@ func hasPriorAmbiguousRefundFailure(ctx context.Context, client *dbent.Client, o
 	return false
 }
 
+func isNonIdempotentRefundProvider(p *RefundPlan) bool {
+	if p == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(p.ResolvedProviderKey), payment.TypeEasyPay) {
+		return true
+	}
+	if p.Order == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(psStringValue(p.Order.ProviderKey)), payment.TypeEasyPay) ||
+		strings.EqualFold(strings.TrimSpace(p.Order.PaymentType), payment.TypeEasyPay)
+}
+
 func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr error) (*RefundResult, error) {
 	balReturned, subDaysReturned := effectiveRefundDeductions(p)
 	confirmedProviderFailed := errors.Is(gErr, errGatewayRefundConfirmedFailed)
-	if confirmedProviderFailed && p != nil && hasPriorAmbiguousRefundFailure(ctx, s.entClient, p.OrderID, p.InstallmentID) {
-		confirmedProviderFailed = false
+	if confirmedProviderFailed && p != nil && isNonIdempotentRefundProvider(p) {
+		if p.ReusedUnresolvedAttempt || hasPriorAmbiguousRefundFailure(ctx, s.entClient, p.OrderID, p.InstallmentID) {
+			confirmedProviderFailed = false
+		}
 	}
 	targetStatus := refundCleanRollbackTargetStatusForOutcome(p, confirmedProviderFailed)
 	releaseHeld := targetStatus != OrderStatusRefundRequested
