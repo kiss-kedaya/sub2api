@@ -9,6 +9,59 @@ export type CreditRateMode = 'custom' | 'okx_c2c'
 
 export type CryptoSharedAmountStep = '0.01' | '0.001' | '0.0001'
 
+export const EVM_FORWARDER_CHAINS = [
+  'bsc',
+  'ethereum',
+  'polygon',
+  'plasma',
+  'arbitrum',
+  'base',
+  'xlayer'
+] as const
+
+export type EVMForwarderChain = (typeof EVM_FORWARDER_CHAINS)[number]
+
+export type EVMForwarderMode = 'hd_eoa' | 'create2_forwarder'
+
+export type EVMForwarderChainStatusState =
+  | 'verified'
+  | 'mismatch'
+  | 'paused'
+  | 'unconfigured'
+  | 'rpc_error'
+
+export interface EVMForwarderConfig {
+  enabled: boolean
+  treasury: string
+  init_code_hash: string
+  hub_addresses: Record<string, string>
+  allowed_tokens?: Record<string, string[]>
+}
+
+export interface EVMForwarderChainStatus {
+  chain: string
+  hub_address: string
+  status: EVMForwarderChainStatusState
+  verified: boolean
+  paused: boolean
+  operator_authorized: boolean
+  on_chain_treasury?: string
+  on_chain_init_code_hash?: string
+  error?: string
+}
+
+export interface EVMForwarderStatus {
+  enabled: boolean
+  mode: EVMForwarderMode
+  treasury: string
+  init_code_hash: string
+  operator_configured: boolean
+  operator_address: string
+  legacy_hd_eoa_count: number
+  forwarder_count: number
+  chains: EVMForwarderChainStatus[]
+}
+
 export interface CryptoSharedChainConfig {
   enabled: boolean
   receive_address: string
@@ -91,6 +144,8 @@ export interface CryptoConfig {
   native_price_url: string
   // Embedded shared-address (unique decimal amount) USDT/USDC payment mode.
   shared_address?: CryptoSharedAddressConfig
+  // Optional CREATE2 forwarder auto-sweep mode for EVM deposit addresses.
+  evm_forwarder?: EVMForwarderConfig
 }
 
 export type CryptoConfigPatch = Partial<Omit<CryptoConfig, 'hot_index' | 'rpc_configured'>>
@@ -703,6 +758,80 @@ export async function getWalletSecurity(): Promise<WalletSecurityStatus> {
     headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' }
   })
   return data
+}
+
+const FORWARDER_CHAIN_STATUSES = new Set<EVMForwarderChainStatusState>([
+  'verified',
+  'mismatch',
+  'paused',
+  'unconfigured',
+  'rpc_error'
+])
+
+function normalizeForwarderChainStatus(raw: unknown): EVMForwarderChainStatus | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const chain = typeof item.chain === 'string' ? item.chain.trim().toLowerCase() : ''
+  if (!chain || chain === 'solana') return null
+  const rawStatus = typeof item.status === 'string' ? item.status.trim() : 'unconfigured'
+  const status: EVMForwarderChainStatusState = FORWARDER_CHAIN_STATUSES.has(
+    rawStatus as EVMForwarderChainStatusState
+  )
+    ? (rawStatus as EVMForwarderChainStatusState)
+    : 'unconfigured'
+  return {
+    chain,
+    hub_address: typeof item.hub_address === 'string' ? item.hub_address.trim() : '',
+    status,
+    verified: item.verified === true,
+    paused: item.paused === true,
+    operator_authorized: item.operator_authorized === true,
+    ...(typeof item.on_chain_treasury === 'string' && item.on_chain_treasury.trim()
+      ? { on_chain_treasury: item.on_chain_treasury.trim() }
+      : {}),
+    ...(typeof item.on_chain_init_code_hash === 'string' && item.on_chain_init_code_hash.trim()
+      ? { on_chain_init_code_hash: item.on_chain_init_code_hash.trim() }
+      : {}),
+    ...(typeof item.error === 'string' && item.error.trim()
+      ? { error: item.error.trim() }
+      : {})
+  }
+}
+
+// Read-only CREATE2 forwarder status (no TOTP required, zero private keys).
+// Returns null if the backend returns a legacy/incompatible payload.
+export async function getEVMForwarderStatus(signal?: AbortSignal): Promise<EVMForwarderStatus | null> {
+  const { data } = await apiClient.get('/admin/crypto/forwarder/status', {
+    headers: { 'Cache-Control': 'no-store', Pragma: 'no-cache' },
+    signal
+  })
+  const raw =
+    data && typeof data === 'object' && 'data' in data && data.data && typeof data.data === 'object'
+      ? (data.data as Record<string, unknown>)
+      : (data as Record<string, unknown> | null)
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    typeof raw.enabled !== 'boolean' ||
+    (raw.mode !== 'hd_eoa' && raw.mode !== 'create2_forwarder') ||
+    !Array.isArray(raw.chains)
+  ) {
+    return null
+  }
+  const chains = raw.chains
+    .map(normalizeForwarderChainStatus)
+    .filter((entry): entry is EVMForwarderChainStatus => entry !== null)
+  return {
+    enabled: raw.enabled,
+    mode: raw.mode,
+    treasury: typeof raw.treasury === 'string' ? raw.treasury.trim() : '',
+    init_code_hash: typeof raw.init_code_hash === 'string' ? raw.init_code_hash.trim() : '',
+    operator_configured: raw.operator_configured === true,
+    operator_address: typeof raw.operator_address === 'string' ? raw.operator_address.trim() : '',
+    legacy_hd_eoa_count: Number.isFinite(Number(raw.legacy_hd_eoa_count)) ? Math.max(0, Math.trunc(Number(raw.legacy_hd_eoa_count))) : 0,
+    forwarder_count: Number.isFinite(Number(raw.forwarder_count)) ? Math.max(0, Math.trunc(Number(raw.forwarder_count))) : 0,
+    chains
+  }
 }
 
 // Recovery validates the full trusted snapshot server-side. It never changes

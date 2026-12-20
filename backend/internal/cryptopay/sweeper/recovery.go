@@ -128,6 +128,26 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 				"job_id", job.ID, "chain", job.Chain, "state", receiptStateName(state))
 			continue
 		}
+		if !isSolanaChain(job.Chain) {
+			meta, isForwarder, metaErr := e.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
+			if metaErr != nil {
+				errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, metaErr))
+				continue
+			}
+			if isForwarder {
+				sweptAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+				if logErr != nil {
+					errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, logErr))
+					continue
+				}
+				if !okLogs {
+					slog.Warn("[cryptopay] mined sweep recovery refused: forwarder receipt missing verified transfer to treasury",
+						"job_id", job.ID, "chain", job.Chain, "reason", reason)
+					continue
+				}
+				applyForwarderSweptAmount(job, sweptAmt)
+			}
+		}
 		changed, markErr := e.markMinedSweepRecovered(ctx, job)
 		if markErr != nil {
 			errs = append(errs, markErr)
@@ -170,9 +190,10 @@ func (e *Executor) minedSweepCandidates(ctx context.Context) ([]int64, error) {
 // newer state, and this pass can never overwrite a reconcile or a release.
 func (e *Executor) markMinedSweepRecovered(ctx context.Context, job *sweepJob) (bool, error) {
 	result, err := e.queries().ExecContext(ctx, `UPDATE sweep_records
-		SET status = 'swept', error = '', revision = revision + 1, updated_at = NOW()
+		SET status = 'swept', error = '', amount = $3, raw_amount = $4,
+		    revision = revision + 1, updated_at = NOW()
 		WHERE id = $1 AND job_version = 1 AND status = 'sweep_pending' AND sweep_tx_hash = $2`,
-		job.ID, job.SweepHash)
+		job.ID, job.SweepHash, amountString(job.RawAmount, job.Decimals), job.RawAmount.String())
 	if err != nil {
 		return false, err
 	}

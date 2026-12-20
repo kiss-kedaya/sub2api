@@ -43,9 +43,10 @@ type CryptoHandler struct {
 	depositConfirmer   cryptoDepositConfirmer
 	// signer, sweepGate and poolTopUpper are optional test seams for handler
 	// contract tests. In production they are backed by cryptopay.Service.
-	signer       cryptoSignerService
-	sweepGate    cryptoSweepGateReader
-	poolTopUpper cryptoPoolTopUpper
+	signer          cryptoSignerService
+	sweepGate       cryptoSweepGateReader
+	forwarderStatus cryptoForwarderStatusReader
+	poolTopUpper    cryptoPoolTopUpper
 	// reloader is an optional test seam; production applies config through service.
 	reloader                    cryptoConfigReloader
 	staleCursorResetter         cryptoStaleCursorResetter

@@ -124,6 +124,9 @@ func EvaluateSweepGate(in SweepGateInput) SweepGate {
 func (s *Service) SweepGate(ctx context.Context) (*SweepGate, error) {
 	cfg := s.Config()
 	destConfigured := strings.TrimSpace(cfg.HotWalletEVM) != ""
+	if !destConfigured && cfg.EVMForwarderEnabled() && validEVMAddress(cfg.EVMForwarder.Treasury) {
+		destConfigured = true
+	}
 	if !destConfigured {
 		hasEVM, hasSolana := false, false
 		for _, ch := range cfg.Chains {

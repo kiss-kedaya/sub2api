@@ -136,9 +136,14 @@ type Executor struct {
 	// equal-value redeposit is never skipped.
 	onSolanaSwept func(address string)
 	// Run-scoped caches (initialized in Run, nil outside Run).
-	boundMu    *sync.Mutex
-	boundPools map[string]*rpc.Pool
-	blockCache *runBlockCache
+	boundMu       *sync.Mutex
+	boundPools    map[string]*rpc.Pool
+	blockCache    *runBlockCache
+	verifiedHubMu *sync.Mutex
+	verifiedHubs  map[string]bool
+	// Optional CREATE2 forwarder runtime (nil = 100% legacy HD EOA + Solana).
+	forwarder     *ForwarderRuntime
+	forwarderOnly bool
 }
 
 // SetGasSequencer attaches a shared per-chain gas payer nonce sequencer.
@@ -315,6 +320,8 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		}()
 		run.boundMu = &sync.Mutex{}
 		run.boundPools = make(map[string]*rpc.Pool)
+		run.verifiedHubMu = &sync.Mutex{}
+		run.verifiedHubs = make(map[string]bool)
 		if run.confirmationInterval >= time.Second {
 			ttl := run.confirmationInterval
 			if ttl > 3*time.Second {
@@ -327,6 +334,8 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 		run := *e
 		run.boundMu = &sync.Mutex{}
 		run.boundPools = make(map[string]*rpc.Pool)
+		run.verifiedHubMu = &sync.Mutex{}
+		run.verifiedHubs = make(map[string]bool)
 		e = &run
 	}
 	// A stale balance reader must not re-plan the same address/token just
@@ -414,7 +423,9 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 			storageFailures = 0
 		}
 	}
-	plan, planErr := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains).BuildPlan(ctx)
+	planner := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains)
+	planner.SetForwarder(e.forwarder)
+	plan, planErr := planner.BuildPlan(ctx)
 	plannedPairs := make(map[string]bool)
 	if planErr == nil && plan != nil {
 		for _, entry := range plan.Entries {
@@ -525,7 +536,9 @@ type sweepWorkItem struct {
 }
 
 func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*sweepJob, runErrors error) (*Summary, error) {
-	plan, err := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains).BuildPlan(ctx)
+	planner := NewPlanner(e.db, e.reader, e.config, e.pools).WithChains(e.chains)
+	planner.SetForwarder(e.forwarder)
+	plan, err := planner.BuildPlan(ctx)
 	if err != nil {
 		// Still resume all unfinished jobs even if planning failed, then return
 		// the planning error alongside the resume results.
@@ -801,8 +814,26 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 		out.Status = "planned"
 		return out, nil
 	}
-	if isSolanaChain(entry.Chain) {
-		dest := strings.TrimSpace(e.config.HotWalletSolana)
+	fwdMeta, isForwarder, fwdErr := e.resolveForwarderMeta(ctx, entry.Chain, entry.DerivationIndex, entry.Address, true, entry.AddressKind)
+	if fwdErr != nil {
+		return refuse(StepValidate, fwdErr)
+	}
+	if !isForwarder && e.forwarderOnly {
+		// Vault is locked in forwarder-only mode: leave legacy HD EOA / Solana untouched.
+		out.Status = "pending"
+		out.Error = "signer locked; legacy sweep deferred"
+		return out, nil
+	}
+	dest := e.destinationForChain(entry.Chain)
+	if isForwarder {
+		if e.forwarder == nil || e.forwarder.Treasury == (common.Address{}) ||
+			strings.EqualFold(e.forwarder.Treasury.Hex(), entry.Address) {
+			return refuse(StepValidate, fmt.Errorf("sweep refused: invalid forwarder treasury address"))
+		}
+		dest = e.forwarder.Treasury.Hex()
+		entry.AddressKind = "create2_forwarder"
+	} else if isSolanaChain(entry.Chain) {
+		dest = strings.TrimSpace(e.config.HotWalletSolana)
 		if !validSolanaPubkey(dest) || dest == strings.TrimSpace(entry.Address) {
 			return refuse(StepValidate, fmt.Errorf("sweep refused: invalid Solana receiving address"))
 		}
@@ -813,7 +844,7 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 	if e.config.Confirmations[entry.Chain] == 0 {
 		return refuse(StepValidate, fmt.Errorf("sweep refused: confirmation depth is not configured for %s", entry.Chain))
 	}
-	job, err := e.createJob(ctx, entry)
+	job, err := e.createJobWithDestination(ctx, entry, dest)
 	if err != nil {
 		if errors.Is(err, errAddressReserved) {
 			// A reserved address is back-pressure, not a failed payment and not
@@ -828,6 +859,9 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 			return out, nil
 		}
 		return refuse(StepPersist, err)
+	}
+	if isForwarder {
+		job.forwarderMeta = fwdMeta
 	}
 	return e.resume(ctx, job)
 }
@@ -1062,6 +1096,9 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		return e.jobError(ctx, job, atStep(StepValidate, err))
 	}
 	if isSolanaChain(job.Chain) {
+		if e.forwarderOnly {
+			return job.outcome(), nil
+		}
 		return e.resumeSolana(ctx, pool, job)
 	}
 	required := e.config.Confirmations[job.Chain]
@@ -1081,6 +1118,31 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		if err := e.saveJob(ctx, job); err != nil {
 			return pendingError(job, err)
 		}
+	}
+	// Route create2_forwarder EVM jobs to the Share-B-free gas-only operator path.
+	// Always checked (never bypassed when evm_forwarder is disabled or signer is nil)
+	// so forwarder rows fail closed rather than falling through into legacy HD EOA.
+	{
+		meta := job.forwarderMeta
+		isForwarder := meta != nil
+		var fwdErr error
+		if !isForwarder {
+			meta, isForwarder, fwdErr = e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
+		} else if e.forwarder == nil || !e.forwarder.Enabled || e.forwarder.Signer == nil {
+			fwdErr = verifyForwarderMetaForChain(e.forwarder, job.Chain, job.DerivationIndex, job.Address, true, meta)
+		}
+		if fwdErr != nil {
+			return e.jobError(ctx, job, atStep(StepValidate, fwdErr))
+		}
+		if isForwarder {
+			job.AddressKind = "create2_forwarder"
+			job.forwarderMeta = meta
+			return e.resumeForwarder(ctx, pool, job, meta, required)
+		}
+	}
+	if e.forwarderOnly {
+		// Vault is locked in forwarder-only mode: leave legacy HD EOA jobs untouched.
+		return job.outcome(), nil
 	}
 	if job.Revision > 0 && job.SweepRaw == "" && job.SweepHash == "" && job.Status != "swept" && job.Status != "failed" {
 		// A newer job for the same chain/address/token already swept. Keeping

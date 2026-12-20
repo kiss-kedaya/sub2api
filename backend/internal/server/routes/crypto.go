@@ -90,6 +90,7 @@ func RegisterCryptoAdminRoutes(admin *gin.RouterGroup, cryptoHandler *handler.Cr
 		crypto.POST("/scan/runs/:id/cancel", cryptoHandler.AdminCancelScanRun)
 		crypto.GET("/wallet/status", cryptoHandler.AdminWalletStatus)
 		crypto.GET("/wallet/security", cryptoHandler.AdminWalletSecurity)
+		crypto.GET("/forwarder/status", cryptoHandler.AdminForwarderStatus)
 		crypto.POST("/wallet/security/recover", cryptoHandler.AdminRecoverWalletSecurity)
 		crypto.POST("/wallet/initialize", cryptoHandler.AdminInitializeWallet)
 		crypto.POST("/wallet/export-mnemonics", cryptoHandler.AdminExportMnemonics)

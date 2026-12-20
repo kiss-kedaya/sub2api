@@ -69,6 +69,22 @@ type Manager struct {
 
 	// clock is an optional test seam; nil falls back to time.Now.
 	clock func() time.Time
+
+	// forwarderAddressValidator optionally validates deterministic CREATE2
+	// forwarder EVM addresses during security snapshot & assignment checks so
+	// forwarder rows are cryptographically verified without false-locking HD checks.
+	forwarderAddressValidator func(index int64, address string) bool
+}
+
+// SetForwarderAddressValidator registers a callback that verifies whether an
+// EVM (index, address) pair matches the configured CREATE2 forwarder formula.
+func (m *Manager) SetForwarderAddressValidator(fn func(index int64, address string) bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forwarderAddressValidator = fn
 }
 
 // New uses only the supplied persistent installation key. A missing or invalid

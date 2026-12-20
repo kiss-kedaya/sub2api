@@ -1,0 +1,946 @@
+<template>
+  <section
+    v-if="status || loadError || (loading && autoLoad)"
+    class="crypto-forwarder min-w-0 max-w-full"
+    aria-labelledby="crypto-forwarder-title"
+    data-testid="crypto-forwarder-panel"
+  >
+    <UPageCard variant="subtle" :ui="{ container: 'gap-y-4' }" class="rounded-xl">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 id="crypto-forwarder-title" class="text-base font-semibold text-highlighted">
+              {{ t('admin.crypto.forwarder.title') }}
+            </h2>
+            <UBadge
+              v-if="status"
+              :color="status.mode === 'create2_forwarder' ? 'primary' : 'neutral'"
+              variant="subtle"
+              :icon="status.mode === 'create2_forwarder' ? 'i-lucide-zap' : 'i-lucide-key-round'"
+              data-testid="forwarder-mode-badge"
+            >
+              {{ t(status.mode === 'create2_forwarder' ? 'admin.crypto.forwarder.modeCreate2' : 'admin.crypto.forwarder.modeHdEoa') }}
+            </UBadge>
+          </div>
+          <p class="mt-1 text-sm leading-relaxed text-muted">
+            {{ t('admin.crypto.forwarder.description') }}
+          </p>
+        </div>
+
+        <UButton
+          color="neutral"
+          variant="outline"
+          size="xs"
+          icon="i-lucide-refresh-cw"
+          class="shrink-0"
+          :loading="loading"
+          :disabled="loading"
+          data-testid="forwarder-refresh"
+          @click="refresh"
+        >
+          {{ t('admin.crypto.forwarder.refreshAction') }}
+        </UButton>
+      </div>
+
+      <p v-if="!status && loading" role="status" class="text-sm text-muted">
+        {{ t('common.loading') }}
+      </p>
+
+      <UAlert
+        v-if="loadError"
+        role="alert"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-circle-alert"
+        :title="loadError"
+        data-testid="forwarder-load-error"
+      />
+
+      <template v-if="status">
+        <div class="grid min-w-0 gap-3 md:grid-cols-2">
+          <!-- Immutable Treasury (cold/multisig wallet) -->
+          <div
+            class="min-w-0 rounded-xl border border-default bg-default/90 p-3.5 shadow-xs"
+            data-testid="forwarder-treasury-card"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
+                <UIcon name="i-lucide-vault" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                {{ t('admin.crypto.forwarder.treasuryLabel') }}
+              </span>
+              <UBadge
+                :color="treasuryBadge.color"
+                variant="subtle"
+                size="xs"
+                :icon="treasuryBadge.icon"
+                data-testid="forwarder-treasury-badge"
+              >
+                {{ t(treasuryBadge.labelKey) }}
+              </UBadge>
+            </div>
+
+            <div class="mt-2 flex min-w-0 items-start justify-between gap-2">
+              <code
+                v-if="status.treasury"
+                class="min-w-0 flex-1 select-all break-all font-mono text-xs leading-relaxed text-highlighted"
+                data-testid="forwarder-treasury-address"
+              >{{ status.treasury }}</code>
+              <span v-else class="text-xs text-muted" data-testid="forwarder-treasury-address">
+                {{ t('admin.crypto.forwarder.treasuryNotConfigured') }}
+              </span>
+
+              <UButton
+                v-if="status.treasury"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                class="shrink-0"
+                :icon="copiedKey === 'treasury' ? 'i-lucide-check' : 'i-lucide-copy'"
+                data-testid="forwarder-copy-treasury"
+                @click="copy('treasury', status.treasury)"
+              >
+                {{ t(copiedKey === 'treasury' ? 'admin.crypto.forwarder.copied' : 'admin.crypto.forwarder.copyAddress') }}
+              </UButton>
+            </div>
+
+            <div v-if="status.init_code_hash" class="mt-2.5 border-t border-default/70 pt-2">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <span class="text-[11px] font-medium text-muted">
+                  {{ t('admin.crypto.forwarder.initCodeHashLabel') }}
+                </span>
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  :icon="copiedKey === 'init_code_hash' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  data-testid="forwarder-copy-init-code-hash"
+                  @click="copy('init_code_hash', status.init_code_hash)"
+                >
+                  {{ t(copiedKey === 'init_code_hash' ? 'admin.crypto.forwarder.copied' : 'admin.crypto.forwarder.copyAddress') }}
+                </UButton>
+              </div>
+              <code
+                class="mt-1 block select-all break-all font-mono text-[11px] leading-relaxed text-default"
+                data-testid="forwarder-init-code-hash"
+              >{{ status.init_code_hash }}</code>
+            </div>
+          </div>
+
+          <!-- Dedicated Operator (gas-only hot relayer, public address only) -->
+          <div
+            class="min-w-0 rounded-xl border border-default bg-default/90 p-3.5 shadow-xs"
+            data-testid="forwarder-operator-card"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
+                <UIcon name="i-lucide-fuel" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                {{ t('admin.crypto.forwarder.operatorLabel') }}
+              </span>
+              <UBadge
+                :color="status.operator_configured ? 'success' : 'warning'"
+                variant="subtle"
+                size="xs"
+                :icon="status.operator_configured ? 'i-lucide-check-circle-2' : 'i-lucide-alert-circle'"
+                data-testid="forwarder-operator-badge"
+              >
+                {{ t(status.operator_configured ? 'admin.crypto.forwarder.operatorConfigured' : 'admin.crypto.forwarder.operatorNotConfigured') }}
+              </UBadge>
+            </div>
+
+            <div class="mt-2 flex min-w-0 items-start justify-between gap-2">
+              <code
+                v-if="status.operator_address"
+                class="min-w-0 flex-1 select-all break-all font-mono text-xs leading-relaxed text-highlighted"
+                data-testid="forwarder-operator-address"
+              >{{ status.operator_address }}</code>
+              <span v-else class="text-xs text-muted" data-testid="forwarder-operator-address">
+                {{ t('admin.crypto.forwarder.operatorNotConfiguredValue') }}
+              </span>
+
+              <UButton
+                v-if="status.operator_address"
+                color="neutral"
+                variant="outline"
+                size="xs"
+                class="shrink-0"
+                :icon="copiedKey === 'operator' ? 'i-lucide-check' : 'i-lucide-copy'"
+                data-testid="forwarder-copy-operator"
+                @click="copy('operator', status.operator_address)"
+              >
+                {{ t(copiedKey === 'operator' ? 'admin.crypto.forwarder.copied' : 'admin.crypto.forwarder.copyAddress') }}
+              </UButton>
+            </div>
+
+            <p class="mt-2.5 text-xs leading-relaxed text-muted" data-testid="forwarder-operator-hint">
+              {{ t('admin.crypto.forwarder.operatorHint') }}
+            </p>
+          </div>
+        </div>
+
+        <!-- Per-Chain Hub Status List (7 EVM chains only) -->
+        <div class="min-w-0 space-y-2.5" data-testid="forwarder-chains-list">
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <div class="min-w-0">
+              <h3 class="text-sm font-semibold text-highlighted">
+                {{ t('admin.crypto.forwarder.chainsTitle') }}
+              </h3>
+              <p class="text-xs text-muted">
+                {{ t('admin.crypto.forwarder.chainsSubtitle') }}
+              </p>
+            </div>
+            <span
+              class="text-xs tabular-nums text-muted"
+              data-testid="forwarder-address-counts"
+            >
+              {{ t('admin.crypto.forwarder.addressCounts', { legacy: status.legacy_hd_eoa_count, forwarder: status.forwarder_count }) }}
+            </span>
+          </div>
+
+          <div class="grid min-w-0 gap-2">
+            <div
+              v-for="item in chainRows"
+              :key="item.chain"
+              class="min-w-0 rounded-xl border border-default bg-default/80 px-3.5 py-2.5 transition-colors"
+              :data-testid="`forwarder-chain-${item.chain}`"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <span class="text-sm font-medium text-highlighted">{{ sharedChainLabel(item.chain) }}</span>
+                  <UBadge
+                    :color="chainStatusMeta(item.status).color"
+                    variant="subtle"
+                    size="xs"
+                    :icon="chainStatusMeta(item.status).icon"
+                    :data-testid="`forwarder-chain-status-${item.chain}`"
+                  >
+                    {{ t(chainStatusMeta(item.status).labelKey) }}
+                  </UBadge>
+                  <UBadge
+                    v-if="item.status !== 'unconfigured'"
+                    :color="item.operator_authorized ? 'success' : 'warning'"
+                    variant="subtle"
+                    size="xs"
+                    :icon="item.operator_authorized ? 'i-lucide-user-check' : 'i-lucide-user-x'"
+                    :data-testid="`forwarder-chain-operator-${item.chain}`"
+                  >
+                    {{ t(item.operator_authorized ? 'admin.crypto.forwarder.operatorAuthorized' : 'admin.crypto.forwarder.operatorUnauthorized') }}
+                  </UBadge>
+                </div>
+
+                <UButton
+                  v-if="item.hub_address"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  class="shrink-0"
+                  :icon="copiedKey === `hub-${item.chain}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :data-testid="`forwarder-copy-hub-${item.chain}`"
+                  @click="copy(`hub-${item.chain}`, item.hub_address)"
+                >
+                  {{ t(copiedKey === `hub-${item.chain}` ? 'admin.crypto.forwarder.copied' : 'admin.crypto.forwarder.copyAddress') }}
+                </UButton>
+              </div>
+
+              <code
+                v-if="item.hub_address"
+                class="mt-1.5 block select-all break-all font-mono text-xs leading-relaxed text-default"
+                :data-testid="`forwarder-chain-hub-${item.chain}`"
+              >{{ item.hub_address }}</code>
+              <p v-else class="mt-1 text-xs text-muted">
+                {{ t('admin.crypto.forwarder.hubNotConfigured') }}
+              </p>
+
+              <div
+                v-if="item.error || (item.status === 'mismatch' && (item.on_chain_treasury || item.on_chain_init_code_hash))"
+                class="mt-1.5 space-y-0.5 text-xs break-all"
+                :class="item.status === 'mismatch' ? 'text-error' : 'text-warning'"
+                :data-testid="`forwarder-chain-detail-${item.chain}`"
+              >
+                <p v-if="item.error">{{ item.error }}</p>
+                <p v-if="item.status === 'mismatch' && item.on_chain_treasury" class="font-mono">
+                  {{ t('admin.crypto.forwarder.onChainTreasuryMismatch', { address: item.on_chain_treasury }) }}
+                </p>
+                <p v-if="item.status === 'mismatch' && item.on_chain_init_code_hash" class="font-mono">
+                  {{ t('admin.crypto.forwarder.onChainInitCodeHashMismatch', { hash: item.on_chain_init_code_hash }) }}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Legacy HD EOA Compatibility Notice -->
+        <UAlert
+          color="info"
+          variant="subtle"
+          icon="i-lucide-info"
+          :title="t('admin.crypto.forwarder.legacyNoticeTitle')"
+          :description="t('admin.crypto.forwarder.legacyNoticeDesc')"
+          data-testid="forwarder-legacy-notice"
+        />
+
+        <!-- Optional Configuration Editor (public addresses/hash ONLY, ZERO private keys) -->
+        <USeparator />
+
+        <div class="min-w-0">
+          <UButton
+            color="neutral"
+            variant="outline"
+            size="sm"
+            :icon="configOpen ? 'i-lucide-chevron-up' : 'i-lucide-sliders-horizontal'"
+            :aria-expanded="configOpen"
+            data-testid="forwarder-config-toggle"
+            @click="toggleConfigEditor"
+          >
+            {{ t(configOpen ? 'admin.crypto.forwarder.configToggleClose' : 'admin.crypto.forwarder.configToggleOpen') }}
+          </UButton>
+
+          <UCollapsible v-model:open="configOpen" :unmount-on-hide="false">
+            <template #content>
+              <form
+                class="mt-3 min-w-0 space-y-4 rounded-xl border border-default bg-default/90 p-4 shadow-xs"
+                autocomplete="off"
+                data-testid="forwarder-config-form"
+                @submit.prevent="requestSaveConfig"
+              >
+                <div>
+                  <h3 class="text-sm font-semibold text-highlighted">
+                    {{ t('admin.crypto.forwarder.configSectionTitle') }}
+                  </h3>
+                  <p class="mt-0.5 text-xs leading-relaxed text-muted">
+                    {{ t('admin.crypto.forwarder.configSectionHint') }}
+                  </p>
+                </div>
+
+                <UFormField
+                  :label="t('admin.crypto.forwarder.configEnabledLabel')"
+                  :description="t('admin.crypto.forwarder.configEnabledHint')"
+                  class="flex items-center justify-between gap-4"
+                >
+                  <USwitch
+                    :model-value="draft.enabled"
+                    :disabled="saving"
+                    data-testid="forwarder-config-enabled"
+                    :aria-label="t('admin.crypto.forwarder.configEnabledLabel')"
+                    :ui="{ base: 'cursor-pointer' }"
+                    @update:model-value="onToggleEnabled"
+                  />
+                </UFormField>
+
+                <div class="grid min-w-0 gap-4">
+                  <UFormField
+                    :label="t('admin.crypto.forwarder.configTreasuryLabel')"
+                    :description="t('admin.crypto.forwarder.configTreasuryHint')"
+                    :error="treasuryError || false"
+                  >
+                    <UInput
+                      :model-value="draft.treasury"
+                      :disabled="saving"
+                      placeholder="0x..."
+                      autocomplete="off"
+                      spellcheck="false"
+                      class="mt-1 w-full"
+                      :ui="{ base: 'font-mono text-xs' }"
+                      data-testid="forwarder-config-treasury"
+                      @update:model-value="(val: string | number) => setTreasury(String(val))"
+                    />
+                  </UFormField>
+
+                  <UFormField
+                    :label="t('admin.crypto.forwarder.configInitCodeHashLabel')"
+                    :description="t('admin.crypto.forwarder.configInitCodeHashHint')"
+                    :error="initCodeHashError || false"
+                  >
+                    <UInput
+                      :model-value="draft.init_code_hash"
+                      :disabled="saving"
+                      placeholder="0x..."
+                      autocomplete="off"
+                      spellcheck="false"
+                      class="mt-1 w-full"
+                      :ui="{ base: 'font-mono text-xs' }"
+                      data-testid="forwarder-config-init-code-hash"
+                      @update:model-value="(val: string | number) => setInitCodeHash(String(val))"
+                    />
+                  </UFormField>
+                </div>
+
+                <div class="space-y-2.5">
+                  <div>
+                    <p class="text-sm font-medium text-highlighted">
+                      {{ t('admin.crypto.forwarder.configHubsLabel') }}
+                    </p>
+                    <p class="text-xs text-muted">
+                      {{ t('admin.crypto.forwarder.configHubsHint') }}
+                    </p>
+                  </div>
+
+                  <p v-if="hubsGroupError" class="text-xs text-error" data-testid="forwarder-config-hubs-error">
+                    {{ hubsGroupError }}
+                  </p>
+
+                  <div class="grid min-w-0 gap-3 sm:grid-cols-2">
+                    <UFormField
+                      v-for="chain in EVM_FORWARDER_CHAINS"
+                      :key="chain"
+                      :label="sharedChainLabel(chain)"
+                      :error="hubAddressError(chain) || false"
+                    >
+                      <UInput
+                        :model-value="draft.hub_addresses[chain]"
+                        :disabled="saving"
+                        placeholder="0x..."
+                        autocomplete="off"
+                        spellcheck="false"
+                        class="mt-1 w-full"
+                        :ui="{ base: 'font-mono text-xs' }"
+                        :data-testid="`forwarder-config-hub-${chain}`"
+                        @update:model-value="(val: string | number) => setHubAddress(chain, String(val))"
+                      />
+                    </UFormField>
+                  </div>
+                </div>
+
+                <UAlert
+                  v-if="configLoadError"
+                  role="alert"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-alert"
+                  :title="configLoadError"
+                  data-testid="forwarder-config-load-error"
+                />
+
+                <UAlert
+                  v-if="saveError"
+                  role="alert"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-alert"
+                  :title="saveError"
+                  data-testid="forwarder-config-save-error"
+                />
+
+                <div class="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <UButton
+                    v-if="configLoadError && !configLoaded"
+                    color="neutral"
+                    variant="outline"
+                    size="sm"
+                    :loading="configLoading"
+                    :disabled="configLoading"
+                    data-testid="forwarder-config-retry-load"
+                    @click="loadPersistedConfig"
+                  >
+                    {{ t('admin.crypto.forwarder.refreshAction') }}
+                  </UButton>
+                  <UButton
+                    color="neutral"
+                    variant="subtle"
+                    size="sm"
+                    :disabled="saving"
+                    data-testid="forwarder-config-cancel"
+                    @click="resetDraft"
+                  >
+                    {{ t('common.cancel') }}
+                  </UButton>
+                  <UButton
+                    type="submit"
+                    color="primary"
+                    size="sm"
+                    :loading="saving || configLoading"
+                    :disabled="saving || configLoading || !configLoaded || !isFormValid"
+                    data-testid="forwarder-config-save"
+                  >
+                    {{ saving ? t('common.saving') : t('admin.crypto.forwarder.configSaveAction') }}
+                  </UButton>
+                </div>
+              </form>
+            </template>
+          </UCollapsible>
+        </div>
+      </template>
+    </UPageCard>
+
+    <CryptoSecurityDialog ref="securityDialog" />
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import CryptoSecurityDialog from '@/components/crypto/CryptoSecurityDialog.vue'
+import {
+  EVM_FORWARDER_CHAINS,
+  getCryptoConfig,
+  getEVMForwarderStatus,
+  updateCryptoConfig,
+  type EVMForwarderChain,
+  type EVMForwarderChainStatus,
+  type EVMForwarderChainStatusState,
+  type EVMForwarderConfig,
+  type EVMForwarderStatus
+} from '@/api/admin/crypto'
+import { useAppStore } from '@/stores/app'
+import { extractApiErrorMessage } from '@/utils/apiError'
+import { isValidEvmAddress, isValidEvmTxHash } from '@/utils/cryptoValidation'
+
+const props = withDefaults(
+  defineProps<{
+    autoLoad?: boolean
+  }>(),
+  { autoLoad: true }
+)
+
+const emit = defineEmits<{
+  (event: 'change', value: EVMForwarderStatus): void
+  (event: 'updated'): void
+}>()
+
+const EVM_CHAIN_LABELS: Record<EVMForwarderChain, string> = {
+  bsc: 'BSC (BEP20)',
+  ethereum: 'Ethereum (ERC20)',
+  polygon: 'Polygon (PoS)',
+  plasma: 'Plasma',
+  arbitrum: 'Arbitrum One',
+  base: 'Base',
+  xlayer: 'X Layer'
+}
+
+function sharedChainLabel(chain: string): string {
+  return EVM_CHAIN_LABELS[chain as EVMForwarderChain] ?? chain
+}
+
+const { t } = useI18n()
+const appStore = useAppStore()
+const copiedKey = ref('')
+let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copy(key: string, value: string): Promise<boolean> {
+  if (!value) return false
+  let ok = false
+  if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(value)
+      ok = true
+    } catch {
+      ok = false
+    }
+  }
+  if (!ok && typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+    const textarea = document.createElement('textarea')
+    textarea.value = value
+    textarea.setAttribute('aria-hidden', 'true')
+    textarea.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    try {
+      ok = document.execCommand('copy')
+    } catch {
+      ok = false
+    } finally {
+      document.body.removeChild(textarea)
+    }
+  }
+  if (ok) {
+    copiedKey.value = key
+    appStore.showSuccess(t('common.copiedToClipboard'))
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      if (copiedKey.value === key) copiedKey.value = ''
+    }, 1600)
+  } else {
+    appStore.showError?.(t('common.copyFailed'))
+  }
+  return ok
+}
+
+const status = ref<EVMForwarderStatus | null>(null)
+const loading = ref(false)
+const loadError = ref('')
+const configOpen = ref(false)
+const configLoading = ref(false)
+const configLoaded = ref(false)
+const configLoadError = ref('')
+const saving = ref(false)
+const saveError = ref('')
+const dirty = ref(false)
+const preservedAllowedTokens = ref<Record<string, string[]> | undefined>(undefined)
+const securityDialog = ref<InstanceType<typeof CryptoSecurityDialog> | null>(null)
+
+function createEmptyHubMap(): Record<EVMForwarderChain, string> {
+  return {
+    bsc: '',
+    ethereum: '',
+    polygon: '',
+    plasma: '',
+    arbitrum: '',
+    base: '',
+    xlayer: ''
+  }
+}
+
+const draft = reactive<{
+  enabled: boolean
+  treasury: string
+  init_code_hash: string
+  hub_addresses: Record<EVMForwarderChain, string>
+}>({
+  enabled: false,
+  treasury: '',
+  init_code_hash: '',
+  hub_addresses: createEmptyHubMap()
+})
+
+let disposed = false
+let abortController: AbortController | null = null
+
+const chainRows = computed<EVMForwarderChainStatus[]>(() => {
+  const byChain = new Map<string, EVMForwarderChainStatus>()
+  for (const item of status.value?.chains ?? []) {
+    byChain.set(item.chain.toLowerCase(), item)
+  }
+  return EVM_FORWARDER_CHAINS.map((chain) => {
+    const existing = byChain.get(chain)
+    if (existing) return existing
+    return {
+      chain,
+      hub_address: '',
+      status: 'unconfigured',
+      verified: false,
+      paused: false,
+      operator_authorized: false
+    }
+  })
+})
+
+const treasuryBadge = computed<{
+  color: 'success' | 'error' | 'warning' | 'neutral'
+  icon: string
+  labelKey: string
+}>(() => {
+  const current = status.value
+  if (!current || !current.treasury) {
+    return {
+      color: 'neutral',
+      icon: 'i-lucide-shield',
+      labelKey: 'admin.crypto.forwarder.treasuryNotConfigured'
+    }
+  }
+  if (chainRows.value.some((item) => item.status === 'mismatch')) {
+    return {
+      color: 'error',
+      icon: 'i-lucide-shield-alert',
+      labelKey: 'admin.crypto.forwarder.treasuryMismatch'
+    }
+  }
+  if (chainRows.value.some((item) => item.status === 'verified' && item.verified)) {
+    return {
+      color: 'success',
+      icon: 'i-lucide-shield-check',
+      labelKey: 'admin.crypto.forwarder.treasuryVerified'
+    }
+  }
+  return {
+    color: 'warning',
+    icon: 'i-lucide-shield',
+    labelKey: 'admin.crypto.forwarder.treasuryUnverified'
+  }
+})
+
+function chainStatusMeta(state: EVMForwarderChainStatusState): {
+  color: 'success' | 'error' | 'warning' | 'neutral'
+  icon: string
+  labelKey: string
+} {
+  switch (state) {
+    case 'verified':
+      return {
+        color: 'success',
+        icon: 'i-lucide-check-circle-2',
+        labelKey: 'admin.crypto.forwarder.statusVerified'
+      }
+    case 'mismatch':
+      return {
+        color: 'error',
+        icon: 'i-lucide-shield-alert',
+        labelKey: 'admin.crypto.forwarder.statusMismatch'
+      }
+    case 'paused':
+      return {
+        color: 'warning',
+        icon: 'i-lucide-pause-circle',
+        labelKey: 'admin.crypto.forwarder.statusPaused'
+      }
+    case 'rpc_error':
+      return {
+        color: 'warning',
+        icon: 'i-lucide-wifi-off',
+        labelKey: 'admin.crypto.forwarder.statusRpcError'
+      }
+    case 'unconfigured':
+    default:
+      return {
+        color: 'neutral',
+        icon: 'i-lucide-circle-dashed',
+        labelKey: 'admin.crypto.forwarder.statusUnconfigured'
+      }
+  }
+}
+
+function syncDraftFromStatus(source: EVMForwarderStatus) {
+  draft.enabled = source.enabled
+  draft.treasury = source.treasury
+  draft.init_code_hash = source.init_code_hash
+  const nextHubs = createEmptyHubMap()
+  for (const item of source.chains) {
+    const key = item.chain.toLowerCase() as EVMForwarderChain
+    if (key in nextHubs) {
+      nextHubs[key] = item.hub_address
+    }
+  }
+  for (const chain of EVM_FORWARDER_CHAINS) {
+    draft.hub_addresses[chain] = nextHubs[chain]
+  }
+  dirty.value = false
+  saveError.value = ''
+}
+
+function syncDraftFromConfig(cfg: EVMForwarderConfig) {
+  draft.enabled = cfg.enabled === true
+  draft.treasury = typeof cfg.treasury === 'string' ? cfg.treasury.trim() : ''
+  draft.init_code_hash = typeof cfg.init_code_hash === 'string' ? cfg.init_code_hash.trim() : ''
+  const nextHubs = createEmptyHubMap()
+  const rawHubs = cfg.hub_addresses ?? {}
+  for (const chain of EVM_FORWARDER_CHAINS) {
+    const val = rawHubs[chain]
+    nextHubs[chain] = typeof val === 'string' ? val.trim() : ''
+    draft.hub_addresses[chain] = nextHubs[chain]
+  }
+  preservedAllowedTokens.value = cfg.allowed_tokens
+  dirty.value = false
+  saveError.value = ''
+}
+
+function onToggleEnabled(val: boolean) {
+  draft.enabled = val === true
+  dirty.value = true
+  saveError.value = ''
+}
+
+function setTreasury(val: string) {
+  draft.treasury = val
+  dirty.value = true
+  saveError.value = ''
+}
+
+function setInitCodeHash(val: string) {
+  draft.init_code_hash = val
+  dirty.value = true
+  saveError.value = ''
+}
+
+function setHubAddress(chain: EVMForwarderChain, val: string) {
+  draft.hub_addresses[chain] = val
+  dirty.value = true
+  saveError.value = ''
+}
+
+const treasuryError = computed(() => {
+  const trimmed = draft.treasury.trim()
+  if (!trimmed) {
+    return draft.enabled ? t('admin.crypto.forwarder.validationTreasuryRequired') : ''
+  }
+  return isValidEvmAddress(trimmed) ? '' : t('admin.crypto.forwarder.validationAddressInvalid')
+})
+
+const initCodeHashError = computed(() => {
+  const trimmed = draft.init_code_hash.trim()
+  if (!trimmed) {
+    return draft.enabled ? t('admin.crypto.forwarder.validationInitCodeHashRequired') : ''
+  }
+  return isValidEvmTxHash(trimmed) ? '' : t('admin.crypto.forwarder.validationInitCodeHashInvalid')
+})
+
+function hubAddressError(chain: EVMForwarderChain): string {
+  const trimmed = draft.hub_addresses[chain].trim()
+  if (!trimmed) return ''
+  return isValidEvmAddress(trimmed) ? '' : t('admin.crypto.forwarder.validationAddressInvalid')
+}
+
+const configuredHubCount = computed(() =>
+  EVM_FORWARDER_CHAINS.filter((chain) => {
+    const trimmed = draft.hub_addresses[chain].trim()
+    return trimmed.length > 0 && isValidEvmAddress(trimmed)
+  }).length
+)
+
+const hubsGroupError = computed(() =>
+  draft.enabled && configuredHubCount.value === 0
+    ? t('admin.crypto.forwarder.validationAtLeastOneHub')
+    : ''
+)
+
+const isFormValid = computed(
+  () =>
+    !treasuryError.value &&
+    !initCodeHashError.value &&
+    !hubsGroupError.value &&
+    EVM_FORWARDER_CHAINS.every((chain) => !hubAddressError(chain))
+)
+
+function isNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const candidate = err as { status?: unknown; response?: { status?: unknown } }
+  return candidate.status === 404 || candidate.response?.status === 404
+}
+
+async function refresh() {
+  if (loading.value || saving.value) return
+  loading.value = true
+  abortController?.abort()
+  const controller = new AbortController()
+  abortController = controller
+  try {
+    const next = await getEVMForwarderStatus(controller.signal)
+    if (disposed || controller.signal.aborted) return
+    if (!next) {
+      status.value = null
+      loadError.value = ''
+      return
+    }
+    status.value = next
+    loadError.value = ''
+    emit('change', next)
+  } catch (err) {
+    if (disposed || controller.signal.aborted) return
+    if (isNotFoundError(err)) {
+      status.value = null
+      loadError.value = ''
+      return
+    }
+    loadError.value = extractApiErrorMessage(err, t('admin.crypto.forwarder.loadFailed'))
+  } finally {
+    if (abortController === controller) {
+      abortController = null
+    }
+    loading.value = false
+  }
+}
+
+async function loadPersistedConfig() {
+  if (configLoading.value) return
+  configLoading.value = true
+  configLoadError.value = ''
+  try {
+    const cfg = await getCryptoConfig()
+    if (disposed) return
+    if (cfg?.evm_forwarder) {
+      if (!dirty.value) {
+        syncDraftFromConfig(cfg.evm_forwarder)
+      } else {
+        preservedAllowedTokens.value = cfg.evm_forwarder.allowed_tokens
+      }
+    } else if (!dirty.value && status.value) {
+      preservedAllowedTokens.value = undefined
+      syncDraftFromStatus(status.value)
+    }
+    configLoaded.value = true
+  } catch (err) {
+    if (disposed) return
+    configLoaded.value = false
+    configLoadError.value = extractApiErrorMessage(err, t('admin.crypto.forwarder.loadFailed'))
+  } finally {
+    configLoading.value = false
+  }
+}
+
+async function toggleConfigEditor() {
+  configOpen.value = !configOpen.value
+  if (!configOpen.value) return
+  await loadPersistedConfig()
+}
+
+function resetDraft() {
+  dirty.value = false
+  saveError.value = ''
+  configLoadError.value = ''
+  configLoaded.value = false
+  configOpen.value = false
+}
+
+function buildConfigPayload(): EVMForwarderConfig {
+  const hubAddresses: Record<string, string> = {}
+  for (const chain of EVM_FORWARDER_CHAINS) {
+    const trimmed = draft.hub_addresses[chain].trim()
+    if (trimmed) {
+      hubAddresses[chain] = trimmed
+    }
+  }
+  const payload: EVMForwarderConfig = {
+    enabled: draft.enabled,
+    treasury: draft.treasury.trim(),
+    init_code_hash: draft.init_code_hash.trim(),
+    hub_addresses: hubAddresses
+  }
+  if (preservedAllowedTokens.value) {
+    payload.allowed_tokens = preservedAllowedTokens.value
+  }
+  return payload
+}
+
+async function requestSaveConfig() {
+  if (saving.value || configLoading.value || !configLoaded.value || !isFormValid.value) return
+  saveError.value = ''
+  saving.value = true
+  let shouldRefresh = false
+  try {
+    const payload = buildConfigPayload()
+    let applied = true
+    const completed = await securityDialog.value?.verify(
+      t('admin.crypto.forwarder.configVerifyPrompt'),
+      async (verification) => {
+        const result = await updateCryptoConfig({ evm_forwarder: payload }, verification)
+        applied = result.applied
+      }
+    )
+    if (completed && !disposed) {
+      dirty.value = false
+      configLoaded.value = false
+      configOpen.value = false
+      appStore.showSuccess(
+        t(applied ? 'admin.crypto.forwarder.configSaved' : 'admin.crypto.forwarder.configSavedPending')
+      )
+      emit('updated')
+      shouldRefresh = true
+    }
+  } catch (err) {
+    if (!disposed) {
+      saveError.value = extractApiErrorMessage(err, t('admin.crypto.forwarder.configSaveFailed'))
+    }
+  } finally {
+    saving.value = false
+  }
+  if (shouldRefresh && !disposed) {
+    await refresh()
+  }
+}
+
+onMounted(() => {
+  if (props.autoLoad) {
+    void refresh()
+  }
+})
+
+onUnmounted(() => {
+  disposed = true
+  if (copyTimer) {
+    clearTimeout(copyTimer)
+    copyTimer = null
+  }
+  abortController?.abort()
+  abortController = null
+  securityDialog.value?.forceClose()
+})
+
+defineExpose({ refresh })
+</script>

@@ -445,10 +445,16 @@ func (m *Manager) validateSnapshotAddress(row addressSnapshot) error {
 	}
 	switch row.Family {
 	case addresses.FamilyEVM:
-		_, address, err := m.deposit.EVMKey(uint32(row.Index))
-		if err != nil || !strings.EqualFold(address.Hex(), row.Address) {
-			return ErrDepositSeedMismatch
+		if m.deposit != nil {
+			_, address, err := m.deposit.EVMKey(uint32(row.Index))
+			if err == nil && strings.EqualFold(address.Hex(), row.Address) {
+				return nil
+			}
 		}
+		if m.forwarderAddressValidator != nil && m.forwarderAddressValidator(row.Index, row.Address) {
+			return nil
+		}
+		return ErrDepositSeedMismatch
 	case addresses.FamilySolana:
 		key, address, err := m.deposit.SolanaKey(uint32(row.Index))
 		clear(key)

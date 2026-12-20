@@ -87,6 +87,20 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	hash, raw, nonceStr, address := j.SweepHash, j.SweepRaw, j.SweepNonce, j.Address
 	if gas {
 		hash, raw, nonceStr, address = j.GasHash, j.GasRaw, j.GasNonce, j.GasPayer
+	} else if !isSolanaChain(j.Chain) {
+		isFwd := j.AddressKind == "create2_forwarder"
+		if !isFwd {
+			_, detected, detErr := e.resolveForwarderMetaForVerify(ctx, j.Chain, j.DerivationIndex, j.Address, true, j.AddressKind)
+			if detErr != nil {
+				return false, detErr
+			}
+			isFwd = detected
+		}
+		if isFwd {
+			// Forwarder sweeps are signed by the gas-only operator EOA (stored in GasPayer),
+			// never by the child CREATE2 deposit contract address.
+			address = j.GasPayer
+		}
 	}
 	if hash == "" || raw == "" || address == "" {
 		return false, nil

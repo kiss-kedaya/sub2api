@@ -3,9 +3,12 @@ package addresses
 import (
 	"context"
 	"fmt"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"strings"
 	"sync"
+
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 // Deriver supplies public deposit addresses from the unlocked local wallet.
@@ -29,12 +32,24 @@ type PoolStore interface {
 	AdminSummary(ctx context.Context, userID int64, family string) (*AdminSummary, error)
 }
 
+// ForwarderPoolStore is an optional extension of PoolStore implemented by *Repo
+// for deterministic CREATE2 forwarder EVM addresses. Existing PoolStore test
+// fakes remain 100% compatible without implementing it.
+type ForwarderPoolStore interface {
+	InsertForwarderPoolBatch(ctx context.Context, entries []ForwarderPoolEntry) error
+	AssignForwarderFromPool(ctx context.Context, userID int64, hub, initCodeHash string) (*Assignment, error)
+	FreeForwarderPoolCount(ctx context.Context, hub, initCodeHash string) (int64, error)
+	CountEVMByKind(ctx context.Context) (hdEOA int64, forwarderCount int64, err error)
+	LookupAddressKind(ctx context.Context, family, address string) (string, error)
+}
+
 // Service coordinates pool top-up and lazy assignment.
 type Service struct {
 	poolMu             sync.Mutex // serialize top-up and deriver replacement
 	guardMu            sync.RWMutex
 	beforeAssign       func(context.Context) error
 	validateAssignment func(context.Context, Assignment) error
+	forwarderProvider  func() (*ForwarderPoolSpec, error)
 	repo               PoolStore
 	deriver            Deriver
 	topUpBatch         int
@@ -42,6 +57,50 @@ type Service struct {
 	// families limits which address families are assigned/returned. Defaults to
 	// both; the HTTP handler narrows it to chains the scanner actually watches.
 	families []string
+}
+
+// SetForwarderProvider configures a callback returning the active CREATE2
+// forwarder spec for new EVM allocations. Returning (nil, nil) keeps legacy HD EOA mode.
+func (s *Service) SetForwarderProvider(fn func() (*ForwarderPoolSpec, error)) {
+	s.guardMu.Lock()
+	defer s.guardMu.Unlock()
+	s.forwarderProvider = fn
+}
+
+func (s *Service) activeForwarderSpec() (*ForwarderPoolSpec, error) {
+	s.guardMu.RLock()
+	fn := s.forwarderProvider
+	s.guardMu.RUnlock()
+	if fn == nil {
+		return nil, nil
+	}
+	return fn()
+}
+
+// LookupAddressKind resolves crypto_address_pool.address_kind independently of
+// whether evm_forwarder is currently enabled, returning "" if the store does
+// not support forwarder metadata.
+func (s *Service) LookupAddressKind(ctx context.Context, family, address string) (string, error) {
+	if s == nil || s.repo == nil {
+		return "", nil
+	}
+	fs, ok := s.repo.(ForwarderPoolStore)
+	if !ok {
+		return "", nil
+	}
+	return fs.LookupAddressKind(ctx, family, address)
+}
+
+// CountEVMByKind returns EVM pool row counts split by hd_eoa and create2_forwarder.
+func (s *Service) CountEVMByKind(ctx context.Context) (hdEOA int64, forwarderCount int64, err error) {
+	if s == nil || s.repo == nil {
+		return 0, 0, nil
+	}
+	fs, ok := s.repo.(ForwarderPoolStore)
+	if !ok {
+		return 0, 0, nil
+	}
+	return fs.CountEVMByKind(ctx)
 }
 
 // Guards are attached by the wallet facade, including for the direct address
@@ -132,6 +191,36 @@ func (s *Service) GetOrAssign(ctx context.Context, userID int64, families ...str
 			return nil, err
 		}
 		if assignment == nil {
+			if family == FamilyEVM {
+				spec, specErr := s.activeForwarderSpec()
+				if specErr != nil {
+					return nil, specErr
+				}
+				if spec != nil {
+					fs, ok := s.repo.(ForwarderPoolStore)
+					if !ok {
+						return nil, fmt.Errorf("forwarder pool storage unavailable")
+					}
+					assignment, err = fs.AssignForwarderFromPool(ctx, userID, spec.Hub, spec.InitCodeHash)
+					if err != nil {
+						return nil, err
+					}
+					if assignment == nil {
+						if err := s.topUpForwarderEVM(ctx, fs, spec, s.topUpBatch); err != nil {
+							return nil, fmt.Errorf("top up forwarder pool: %w", err)
+						}
+						assignment, err = fs.AssignForwarderFromPool(ctx, userID, spec.Hub, spec.InitCodeHash)
+						if err != nil {
+							return nil, err
+						}
+						if assignment == nil {
+							return nil, fmt.Errorf("forwarder address pool exhausted for %s", family)
+						}
+					}
+				}
+			}
+		}
+		if assignment == nil {
 			assignment, err = s.repo.AssignFromPool(ctx, userID, family)
 			if err != nil {
 				return nil, err
@@ -220,6 +309,50 @@ func (s *Service) topUpCount(ctx context.Context, count int) error {
 	return s.repo.InsertPoolBatch(ctx, FamilySolana, int64(start), solana)
 }
 
+// topUpForwarderEVM deterministically computes count new CREATE2 forwarder EVM
+// deposit addresses without touching the Shamir-locked HD wallet seed.
+func (s *Service) topUpForwarderEVM(ctx context.Context, fs ForwarderPoolStore, spec *ForwarderPoolSpec, count int) error {
+	if err := mode.CheckWritable(); err != nil {
+		return err
+	}
+	if spec == nil || !common.IsHexAddress(spec.Hub) || common.HexToAddress(spec.Hub) == (common.Address{}) {
+		return fmt.Errorf("invalid forwarder hub address")
+	}
+	hub := common.HexToAddress(spec.Hub)
+	initHash := common.HexToHash(spec.InitCodeHash)
+	if initHash == (common.Hash{}) {
+		return fmt.Errorf("invalid forwarder init_code_hash")
+	}
+	if count <= 0 || count > maxTopUpBatch {
+		return fmt.Errorf("invalid pool top-up count %d", count)
+	}
+	s.poolMu.Lock()
+	defer s.poolMu.Unlock()
+
+	maxIndex, err := s.repo.MaxDerivationIndex(ctx)
+	if err != nil {
+		return err
+	}
+	start := maxIndex + 1
+	if maxIndex < 0 {
+		start = hotWalletIndex + 1
+	}
+	entries := make([]ForwarderPoolEntry, 0, count)
+	for i := 0; i < count; i++ {
+		idx := start + int64(i)
+		salt := forwarder.SaltFromIndex(uint64(idx))
+		predicted := forwarder.PredictDepositAddress(hub, salt, initHash)
+		entries = append(entries, ForwarderPoolEntry{
+			Index:        idx,
+			Address:      predicted.Hex(),
+			Salt:         strings.ToLower(salt.Hex()),
+			Hub:          strings.ToLower(hub.Hex()),
+			InitCodeHash: strings.ToLower(initHash.Hex()),
+		})
+	}
+	return fs.InsertForwarderPoolBatch(ctx, entries)
+}
+
 // SetDeriver replaces the derivation client only after the caller has checked
 // that the replacement derives the existing pool's seed. No old top-up can
 // publish a batch after this switch.
@@ -238,6 +371,30 @@ const hotWalletIndex = 0
 func (s *Service) EnsurePool(ctx context.Context) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
+	}
+	if spec, err := s.activeForwarderSpec(); err == nil && spec != nil {
+		if fs, ok := s.repo.(ForwarderPoolStore); ok {
+			count, countErr := fs.FreeForwarderPoolCount(ctx, spec.Hub, spec.InitCodeHash)
+			if countErr != nil {
+				return countErr
+			}
+			if count < s.lowWatermark {
+				if err := s.topUpForwarderEVM(ctx, fs, spec, s.topUpBatch); err != nil {
+					return err
+				}
+			}
+		}
+		// Only check Solana HD pool below; EVM is served by forwarder pool.
+		solCount, err := s.repo.FreePoolCount(ctx, FamilySolana)
+		if err != nil {
+			return err
+		}
+		if solCount < s.lowWatermark && s.deriver != nil {
+			if err := s.topUp(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	for _, family := range []string{FamilyEVM, FamilySolana} {
 		count, err := s.repo.FreePoolCount(ctx, family)

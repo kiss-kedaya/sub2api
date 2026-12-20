@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/notify"
@@ -346,9 +347,10 @@ type Service struct {
 	// hot-wallet poll does not audit a derivation row per tick.
 	hotResolver *hotAddressResolver
 	// nativeGuardAt throttles the disabled-channel native outflow guard.
-	nativeGuardMu  sync.Mutex
-	nativeGuardAt  time.Time
-	securityPaused atomic.Bool
+	nativeGuardMu      sync.Mutex
+	nativeGuardAt      time.Time
+	securityPaused     atomic.Bool
+	forwarderValidator atomic.Pointer[forwarderValidatorSnapshot]
 	// push delivers operator alerts (unmatched deposits). Optional.
 	// Keep notification delivery independent of configuration publication.
 	pushMu sync.RWMutex
@@ -379,6 +381,9 @@ type Service struct {
 	// instant a deposit credits so balance reads never wait for a TTL expiry.
 	onUserCreditedMu sync.RWMutex
 	onUserCredited   func(userID int64)
+	// forwarderSigner holds the optional gas-only CREATE2 operator ECDSA signer
+	// loaded strictly from CRYPTO_FORWARDER_OPERATOR_KEY (independent of Shamir vault).
+	forwarderSigner *forwarder.OperatorSigner
 }
 
 // SetOnUserCredited registers an optional non-blocking hook fired whenever a
@@ -450,9 +455,11 @@ func NewService(
 		s.depositNetworkStatus = newDepositNetworkMonitor(redisNetworkStatusStore{rdb: opt.StatusRedis.WithTimeout(depositNetworkIOTimeout)}, time.Now)
 	}
 	s.wallet.EnableSecurityMonitoring()
+	s.wallet.SetForwarderAddressValidator(s.validateForwarderAddress)
 	s.hotResolver = &hotAddressResolver{svc: s}
 	if addressSvc != nil {
 		addressSvc.SetSecurityGuards(s.checkWalletActivity, s.validateWalletAssignment)
+		addressSvc.SetForwarderProvider(s.forwarderPoolSpec)
 	}
 	s.reload(context.Background())
 	s.startConfigPoller(context.Background(), 15*time.Second)
@@ -625,6 +632,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	s.config = cfg
 	s.configFingerprint = fingerprint
 	s.configCheckedAt = time.Now()
+	s.initForwarderSignerLocked(cfg)
 	s.sharedDrainChains = drainChains
 	s.invalidateSharedAddrCache("")
 	// Only a proven security lock suppresses retries; an unavailable or
@@ -938,6 +946,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	s.executor.SetOnSolanaSwept(func(address string) {
 		s.invalidateSolanaAddressSnapshot(address)
 	})
+	fwdRT := s.buildForwarderRuntimeLocked(cfg)
+	s.planner.SetForwarder(fwdRT)
+	s.executor.SetForwarder(fwdRT)
 	if cryptoWorkersAllowed() && cfg.AutoGasOnDepositOn() {
 		disp := newAutoGasDispatcher(s, autoGasWorkerCount)
 		disp.Start(context.Background())
@@ -1113,18 +1124,28 @@ func (s *Service) maintenance(ctx context.Context) {
 func (s *Service) runScheduledSweep(ctx context.Context) (summary *sweeper.Summary, err error, paused bool) {
 	s.sweepMu.Lock()
 	defer s.sweepMu.Unlock()
-	// A data-key vault only sweeps automatically when the operator
-	// explicitly stored the sealed automatic-sweep share.
+	// A data-key vault only sweeps legacy HD EOA / Solana automatically when the
+	// operator explicitly stored the sealed automatic-sweep share. When CREATE2
+	// forwarder mode is active with a configured operator key, forwarder sweeps
+	// still run 24/7 even while Shamir Share B remains locked.
+	forwarderOnly := false
 	if s.wallet != nil {
 		if locked, lockErr := s.wallet.SignerLocked(ctx); lockErr == nil && locked {
 			if unsealErr := s.wallet.UnlockAutoSigner(ctx); unsealErr != nil {
-				slog.Warn("[cryptopay] scheduled sweep paused: signer locked and no automatic share", "error", unsealErr)
-				return nil, nil, true
+				if !s.forwarderSweepAvailable() {
+					slog.Warn("[cryptopay] scheduled sweep paused: signer locked and no automatic share", "error", unsealErr)
+					return nil, nil, true
+				}
+				forwarderOnly = true
+				slog.Info("[cryptopay] scheduled sweep running in forwarder-only mode (Shamir signer locked)")
+			} else {
+				defer s.wallet.LockSigner()
 			}
+		} else {
+			defer s.wallet.LockSigner()
 		}
-		defer s.wallet.LockSigner()
 	}
-	summary, err = s.runSweepLocked(ctx, false, false, nil, "")
+	summary, err = s.runSweepLockedWithMode(ctx, false, false, nil, "", forwarderOnly, nil)
 	if err == nil {
 		s.topUpAddressPoolIfUnlocked(ctx)
 	}
@@ -1195,6 +1216,7 @@ func (s *Service) Config() CryptoConfig {
 	cfg.SweepMinPerAddress = maps.Clone(cfg.SweepMinPerAddress)
 	cfg.GasTopUp = maps.Clone(cfg.GasTopUp)
 	cfg.SharedAddress = cloneSharedAddressConfig(cfg.SharedAddress)
+	cfg.EVMForwarder = cloneEVMForwarderConfig(cfg.EVMForwarder)
 	return cfg
 }
 
@@ -1441,6 +1463,10 @@ func (s *Service) runSweepLocked(ctx context.Context, dryRun, manual bool, chain
 }
 
 func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual bool, chains []string, share string, onProgress func(SweepRunProgress)) (summary *sweeper.Summary, err error) {
+	return s.runSweepLockedWithMode(ctx, dryRun, manual, chains, share, false, onProgress)
+}
+
+func (s *Service) runSweepLockedWithMode(ctx context.Context, dryRun, manual bool, chains []string, share string, forceForwarderOnly bool, onProgress func(SweepRunProgress)) (summary *sweeper.Summary, err error) {
 	if !dryRun {
 		// Notify on the common result path: manual runs, scheduled sweeps and
 		// resumption of already-signed jobs must report the same failures.
@@ -1470,10 +1496,17 @@ func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual
 	}
 	// A data-key vault stays sealed until a recovery share is presented. The
 	// cleanup clears the reconstructed key and cached seeds when the run ends.
-	if !dryRun && s.wallet != nil {
+	// When CREATE2 forwarder mode is active and no recovery share is supplied,
+	// forwarder sweeps proceed in forwarder-only mode without touching Share B.
+	forwarderOnly := forceForwarderOnly
+	if !dryRun && s.wallet != nil && !forwarderOnly {
 		cleanup, unsealErr := s.unsealForRun(ctx, manual, share)
 		if unsealErr != nil {
-			return nil, unsealErr
+			if errors.Is(unsealErr, wallet.ErrSignerShareRequired) && strings.TrimSpace(share) == "" && s.forwarderSweepAvailable() {
+				forwarderOnly = true
+			} else {
+				return nil, unsealErr
+			}
 		}
 		if cleanup != nil {
 			defer cleanup()
@@ -1485,9 +1518,12 @@ func (s *Service) runSweepLockedWithProgress(ctx context.Context, dryRun, manual
 	if exec == nil {
 		return nil, fmt.Errorf("cryptopay is disabled")
 	}
+	if forwarderOnly {
+		exec = exec.WithForwarderOnly()
+	}
 	// One run at a time: the manual trigger and the scheduler would
 	// otherwise both read the same balances and double-send.
-	if !dryRun && s.wallet != nil {
+	if !dryRun && s.wallet != nil && !forwarderOnly {
 		authorized, revoke, err := s.wallet.AuthorizeSweep(ctx)
 		if err != nil {
 			return nil, err
@@ -1584,6 +1620,9 @@ func (s *Service) startSweepAsync(dryRun bool, chains []string, share string) (*
 			if s.wallet != nil {
 				unsealCleanup, unsealErr := s.unsealForRun(preflightCtx, true, share)
 				if unsealErr != nil {
+					if errors.Is(unsealErr, wallet.ErrSignerShareRequired) && strings.TrimSpace(share) == "" && s.forwarderSweepAvailable() {
+						return nil
+					}
 					return unsealErr
 				}
 				cleanup = unsealCleanup

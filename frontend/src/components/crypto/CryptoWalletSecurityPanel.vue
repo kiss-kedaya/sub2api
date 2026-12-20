@@ -1,5 +1,5 @@
 <template>
-  <section class="wallet-security" aria-labelledby="wallet-security-title">
+  <section class="wallet-security space-y-4" aria-labelledby="wallet-security-title">
     <UPageCard variant="subtle" :ui="{ container: 'gap-y-3' }">
       <div class="min-w-0">
         <h2 id="wallet-security-title" class="text-base font-semibold text-highlighted">{{ t('admin.crypto.walletSecurityTitle') }}</h2>
@@ -32,6 +32,7 @@
         </UAlert>
       </template>
     </UPageCard>
+    <CryptoForwarderPanel ref="forwarderPanel" :auto-load="false" />
     <BaseDialog :show="confirmOpen" :title="t('admin.crypto.walletSecurityRecoveryTitle')" @close="closeConfirmation">
       <form id="wallet-security-recover-form" class="space-y-4 text-sm" @submit.prevent="confirmRecovery">
         <UAlert color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.crypto.walletSecurityRecoveryWarning')" />
@@ -55,6 +56,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import CryptoForwarderPanel from '@/components/crypto/CryptoForwarderPanel.vue'
 import CryptoSecurityDialog from '@/components/crypto/CryptoSecurityDialog.vue'
 import { getWalletSecurity, recoverWalletSecurity, type WalletSecurityStatus } from '@/api/admin/crypto'
 import { useAppStore } from '@/stores/app'
@@ -73,6 +75,7 @@ const recovering = ref(false)
 const confirmOpen = ref(false)
 const confirmation = ref('')
 const securityDialog = ref<InstanceType<typeof CryptoSecurityDialog> | null>(null)
+const forwarderPanel = ref<InstanceType<typeof CryptoForwarderPanel> | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | undefined
 let disposed = false
 
@@ -100,6 +103,9 @@ async function refresh() {
     if (!disposed) error.value = extractApiErrorMessage(err, t('admin.crypto.walletSecurityLoadFailed'))
   } finally {
     loading.value = false
+  }
+  if (!disposed) {
+    await forwarderPanel.value?.refresh()
   }
 }
 

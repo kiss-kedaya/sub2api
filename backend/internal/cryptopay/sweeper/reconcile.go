@@ -148,6 +148,19 @@ func (e *Executor) Reconcile(ctx context.Context, jobID int64) (*ReconcileResult
 		}
 		switch state {
 		case receiptConfirmed:
+			if meta, isForwarder, metaErr := run.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind); metaErr != nil {
+				return nil, metaErr
+			} else if isForwarder {
+				sweptAmt, okLogs, reason, logErr := run.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+				if logErr != nil {
+					return nil, logErr
+				}
+				if !okLogs {
+					return run.finishReconcile(ctx, job, out, "manual_review", reason,
+						ReconcileObserved, "confirmed forwarder sweep missing verified transfer to treasury; manual review required")
+				}
+				applyForwarderSweptAmount(job, sweptAmt)
+			}
 			return run.finishReconcile(ctx, job, out, "swept", "",
 				ReconcileConfirmed, "token transfer confirmed on chain")
 		case receiptReverted:
@@ -246,6 +259,25 @@ func (e *Executor) observeReleased(ctx context.Context, pool *rpc.Pool, job *swe
 			return nil, err
 		}
 		if state == receiptConfirmed && job.SweepHash != "" {
+			if !isSolanaChain(job.Chain) {
+				meta, isForwarder, metaErr := e.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
+				if metaErr != nil {
+					return nil, metaErr
+				}
+				if isForwarder {
+					sweptAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+					if logErr != nil {
+						return nil, logErr
+					}
+					if !okLogs {
+						out.Action = ReconcileObserved
+						out.Status = job.Status
+						out.Message = reason
+						return out, nil
+					}
+					applyForwarderSweptAmount(job, sweptAmt)
+				}
+			}
 			res, finErr := e.finishReconcile(ctx, job, out, "swept", "",
 				ReconcileConfirmed, "released token transfer confirmed on chain")
 			if finErr == nil && isSolanaChain(job.Chain) && e.onSolanaSwept != nil && strings.TrimSpace(job.Address) != "" {
