@@ -127,12 +127,6 @@ func (c *authCurrentUserCache) put(userID int64, value *currentUserResponse) {
 	c.putForHostWithVersion(userID, 0, value, globalAuthCurrentUserVersions.version(userID))
 }
 
-// putWithVersion stores a payload only if no invalidation occurred since ver
-// was snapshotted before loading the user from the database.
-func (c *authCurrentUserCache) putWithVersion(userID int64, value *currentUserResponse, ver uint64) {
-	c.putForHostWithVersion(userID, 0, value, ver)
-}
-
 // putForHostWithVersion stores a host-tenant-scoped payload so auth_bindings
 // computed under a subsite host never bleed into the main host (or vice versa).
 func (c *authCurrentUserCache) putForHostWithVersion(userID, hostSubsiteID int64, value *currentUserResponse, ver uint64) {
