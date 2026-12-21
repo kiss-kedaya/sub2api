@@ -482,11 +482,12 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 	allItems = append(allItems, orders...)
 	allItems = append(allItems, redeemOrders...)
 
-	calc, err := ComputeInvoiceFee(
+	calc, err := ComputeInvoiceFeeWithOptions(
 		allItems,
 		upstreamRate,
 		decimal.NewFromFloat(cfg.FeeSurchargePercent),
 		decimal.NewFromFloat(cfg.CNYToBalanceRate),
+		req.IncludeFee,
 	)
 	if err != nil {
 		return nil, err
@@ -510,6 +511,7 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 	remaining := avail.Sub(calc.FeeBalanceAmount).Truncate(8)
 	sufficient := !avail.LessThan(calc.FeeBalanceAmount) && !userBal.LessThan(calc.FeeBalanceAmount)
 
+	baseAmtF, _ := calc.BaseAmountCNY.Float64()
 	invAmtF, _ := calc.InvoiceAmountCNY.Float64()
 	credTotF, _ := calc.CreditedAmountTotal.Float64()
 	upRateF, _ := calc.UpstreamFeeRate.Float64()
@@ -525,8 +527,10 @@ func (s *InvoiceService) PreviewInvoice(ctx context.Context, userID int64, req I
 
 	return &InvoicePreviewResponse{
 		OrderCount:          calc.OrderCount,
+		BaseAmountCNY:       baseAmtF,
 		InvoiceAmountCNY:    invAmtF,
 		CreditedAmountTotal: credTotF,
+		IncludeFee:          calc.IncludeFee,
 		UpstreamFeeRate:     upRateF,
 		SurchargeFeeRate:    surRateF,
 		UserFeeRate:         usrRateF,
@@ -648,9 +652,10 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 			if normTaxRate == "" && normCat == upstreaminvoice.CategoryNormal {
 				normTaxRate = "EXEMPT"
 			}
-			if !SameInvoiceIdempotencyPayloadItems(existing, orderIDs, redeemIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark) {
+			if !SameInvoiceIdempotencyPayloadItemsWithOptions(existing, orderIDs, redeemIDs, buyerName, buyerTaxID, normCat, normSeller, normTaxRate, itemName, itemNameOmitted, spec, unit, remark, input.IncludeFee) {
 				return nil, false, ErrInvoiceIdempConflict
 			}
+			existing.PopulateDerivedFeeInclusion()
 			stripInvoiceSubsiteAttribution(existing)
 			return existing, true, nil
 		}
@@ -699,6 +704,7 @@ func (s *InvoiceService) SubmitInvoiceRequest(ctx context.Context, userID int64,
 		Specification:       spec,
 		Unit:                unit,
 		Remark:              remark,
+		IncludeFee:          input.IncludeFee,
 	})
 	if err != nil {
 		return nil, false, err

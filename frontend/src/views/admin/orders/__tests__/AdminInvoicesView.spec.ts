@@ -148,6 +148,7 @@ function mountView() {
               <slot name="cell-invoice_no" :row="row" />
               <slot name="cell-user_email" :row="row" />
               <slot name="cell-buyer_name" :row="row" />
+              <slot name="cell-invoice_amount_cny" :row="row" />
               <slot name="cell-actions" :row="row" />
             </div>
           </div>`,
@@ -223,6 +224,54 @@ describe('AdminInvoicesView subsite source attribution & filtering', () => {
     expect(detailDialog.exists()).toBe(true)
     expect(detailDialog.text()).toContain('admin.settings.invoice.sourceSite')
     expect(detailDialog.text()).toContain('star-demo.example.test')
+    wrapper.unmount()
+  })
+
+  it('shows include-fee badge only on include-fee invoices and avoids false positives on CNY->USD credited ratios', async () => {
+    const includeFeeInvoice = {
+      ...sampleInvoices[1],
+      id: 7105,
+      invoice_no: 'INV-INC-FEE-7105',
+      base_amount_cny: 6000,
+      invoice_amount_cny: 6240,
+      credited_amount_total: 839.16,
+      include_fee: true,
+      fee_amount_cny: 240,
+      fee_balance_amount: 33.5664,
+    }
+    const normalFxInvoice = {
+      ...sampleInvoices[1],
+      id: 7106,
+      invoice_no: 'INV-FX-NORMAL-7106',
+      base_amount_cny: 71.5,
+      invoice_amount_cny: 71.5,
+      credited_amount_total: 10, // USD balance < CNY face value, NOT include_fee!
+      include_fee: false,
+      fee_amount_cny: 2.86,
+      fee_balance_amount: 0.4,
+    }
+    apiMock.list.mockResolvedValueOnce({
+      data: { items: [includeFeeInvoice, normalFxInvoice], total: 2, page: 1, page_size: 20 },
+    })
+    apiMock.getDetail.mockResolvedValueOnce({ data: includeFeeInvoice })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const rows = wrapper.findAll('.invoice-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].find('[data-testid="invoice-include-fee-badge"]').exists()).toBe(true)
+    expect(rows[0].text()).toContain('¥6240.00')
+    expect(rows[1].find('[data-testid="invoice-include-fee-badge"]').exists()).toBe(false)
+    expect(rows[1].text()).toContain('¥71.50')
+
+    const detailBtn = rows[0].findAll('button').find((b) => b.text().includes('invoice.actions.details'))
+    await detailBtn!.trigger('click')
+    await flushPromises()
+    const detailDialog = wrapper.find('.dialog-stub[data-title="invoice.detail.title"]')
+    expect(detailDialog.find('[data-testid="detail-include-fee-badge"]').exists()).toBe(true)
+    expect(detailDialog.text()).toContain('invoice.admin.amountBreakdown')
+    expect(detailDialog.text()).toContain('invoice.admin.rateDetail')
     wrapper.unmount()
   })
 })

@@ -156,12 +156,13 @@ func (s *stubInvoiceSettingRepo) Delete(_ context.Context, key string) error {
 }
 
 type handlerInvoiceRepoStub struct {
-	userSubsiteID int64
-	orders        map[int64]subinvoice.InvoiceEligibleOrder
-	redeemCodes   map[int64]subinvoice.InvoiceEligibleRedeemCode
-	byIdempKey    map[string]*subinvoice.InvoiceRequest
-	byUserAndID   map[int64]*subinvoice.InvoiceRequest
-	listItems     []subinvoice.InvoiceRequest
+	userSubsiteID   int64
+	orders          map[int64]subinvoice.InvoiceEligibleOrder
+	redeemCodes     map[int64]subinvoice.InvoiceEligibleRedeemCode
+	byIdempKey      map[string]*subinvoice.InvoiceRequest
+	byUserAndID     map[int64]*subinvoice.InvoiceRequest
+	listItems       []subinvoice.InvoiceRequest
+	lastCreateInput *subinvoice.CreateInvoiceRequestAtomicInput
 }
 
 func (r *handlerInvoiceRepoStub) WithConfigLock(ctx context.Context, fn func(context.Context) error) error {
@@ -198,17 +199,28 @@ func (r *handlerInvoiceRepoStub) GetByUserAndIdempotencyKey(_ context.Context, u
 	return nil, nil
 }
 func (r *handlerInvoiceRepoStub) CreateInvoiceRequestAtomic(_ context.Context, input subinvoice.CreateInvoiceRequestAtomicInput) (*subinvoice.InvoiceRequest, float64, bool, error) {
+	cpInput := input
+	r.lastCreateInput = &cpInput
+	baseAmt := 100.0
+	feeAmt := 4.0
+	invAmt := baseAmt
+	if input.IncludeFee {
+		invAmt = baseAmt + feeAmt
+	}
 	return &subinvoice.InvoiceRequest{
 		ID:               88,
 		InvoiceNo:        input.InvoiceNo,
 		UserID:           input.UserID,
 		Status:           subinvoice.InvoiceStatusPendingReview,
 		OrderCount:       len(input.PaymentOrderIDs) + len(input.RedeemCodeIDs),
-		InvoiceAmountCNY: 100,
-		FeeAmountCNY:     4,
-		FeeBalanceAmount: 4,
+		BaseAmountCNY:    baseAmt,
+		InvoiceAmountCNY: invAmt,
+		IncludeFee:       input.IncludeFee,
+		UserFeeRate:      4.0,
+		FeeAmountCNY:     feeAmt,
+		FeeBalanceAmount: feeAmt,
 		BuyerName:        input.BuyerName,
-	}, -4, false, nil
+	}, -feeAmt, false, nil
 }
 func (r *handlerInvoiceRepoStub) ClaimForApproveSubmit(context.Context, int64, int64, bool) (*subinvoice.InvoiceRequest, bool, error) {
 	return nil, false, nil
@@ -595,4 +607,118 @@ func TestUserInvoiceEndpointsStripInternalFeeAndUpstreamFields(t *testing.T) {
 	ph.ListMyInvoices(cEmptyList)
 	require.Equal(t, http.StatusOK, wEmptyList.Code, wEmptyList.Body.String())
 	require.Contains(t, wEmptyList.Body.String(), `"items":[]`)
+}
+
+func TestInvoiceIncludeFeeHandlerOpacityAndPayload(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// 1. Preview DTO projection exposes base_amount_cny, invoice_amount_cny (B+F), and include_fee
+	// while strictly omitting upstream_fee_rate and surcharge_fee_rate.
+	previewJSON, err := json.Marshal(toUserInvoicePreviewDTO(&subinvoice.InvoicePreviewResponse{
+		OrderCount:          1,
+		BaseAmountCNY:       6000,
+		InvoiceAmountCNY:    6240,
+		CreditedAmountTotal: 839.16,
+		IncludeFee:          true,
+		UpstreamFeeRate:     3.0,
+		SurchargeFeeRate:    1.0,
+		UserFeeRate:         4.0,
+		CNYToBalanceRate:    0.13986,
+		UsedOverrideRate:    false,
+		FeeAmountCNY:        240.0,
+		FeeBalanceAmount:    33.5664,
+		UserBalance:         200,
+		UnsettledBalance:    0,
+		AvailableBalance:    200,
+		RemainingBalance:    166.4336,
+		SufficientBalance:   true,
+	}))
+	require.NoError(t, err)
+	for _, forbidden := range []string{"upstream_fee_rate", "surcharge_fee_rate", "upstream_charge_cny"} {
+		require.NotContains(t, string(previewJSON), forbidden)
+	}
+	require.Contains(t, string(previewJSON), `"base_amount_cny":6000`)
+	require.Contains(t, string(previewJSON), `"invoice_amount_cny":6240`)
+	require.Contains(t, string(previewJSON), `"include_fee":true`)
+	require.Contains(t, string(previewJSON), `"fee_amount_cny":240`)
+	require.Contains(t, string(previewJSON), `"user_fee_rate":4`)
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	encAPIKey, err := payment.EncryptProviderConfig("test-upstream-key", encKey)
+	require.NoError(t, err)
+	settingRepo := &stubInvoiceSettingRepo{
+		vals: map[string]string{
+			subinvoice.SettingKeyInvoiceEnabled:             "true",
+			subinvoice.SettingKeyInvoiceAPIBaseURL:          "https://invoice.example.com",
+			subinvoice.SettingKeyInvoiceAPIKey:              encAPIKey,
+			subinvoice.SettingKeyInvoiceFeeSurchargePercent: "1",
+		},
+	}
+	repo := &handlerInvoiceRepoStub{
+		byIdempKey: map[string]*subinvoice.InvoiceRequest{
+			"idem-inc-fee-1": {
+				ID:                91,
+				InvoiceNo:         "INV-INC-91",
+				UserID:            7,
+				IdempotencyKey:    "idem-inc-fee-1",
+				Status:            subinvoice.InvoiceStatusPendingReview,
+				OrderCount:        1,
+				InvoiceAmountCNY:  104,
+				UpstreamFeeRate:   3,
+				SurchargeFeeRate:  1,
+				UserFeeRate:       4,
+				FeeAmountCNY:      4,
+				FeeBalanceAmount:  4,
+				UpstreamChargeCNY: 3.12,
+				BuyerName:         "含税企业",
+				Category:          "normal",
+				Seller:            "default",
+				TaxRate:           "EXEMPT",
+				ItemName:          subinvoice.DefaultInvoiceItem,
+				Orders: []subinvoice.InvoiceRequestOrder{
+					{ID: 1, InvoiceRequestID: 91, PaymentOrderID: 10, UserID: 7, OrderPayAmountCNY: 100, OrderCreditedAmount: 100, Active: true},
+				},
+			},
+		},
+	}
+
+	invSvc := service.NewInvoiceService(repo, settingRepo, nil, nil, nil, encKey)
+	ph := NewPaymentHandler(nil, nil)
+	ph.SetInvoiceService(invSvc)
+
+	// 2. Preview endpoint binds include_fee boolean and rejects invalid non-boolean values.
+	wBadPrev := httptest.NewRecorder()
+	cBadPrev, _ := gin.CreateTestContext(wBadPrev)
+	cBadPrev.Request = httptest.NewRequest(http.MethodPost, "/api/v1/payment/invoices/preview", bytes.NewBufferString(`{"payment_order_ids":[10],"category":"normal","seller":"default","tax_rate":"EXEMPT","include_fee":"yes"}`))
+	cBadPrev.Request.Header.Set("Content-Type", "application/json")
+	cBadPrev.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	ph.PreviewInvoice(cBadPrev)
+	require.Equal(t, http.StatusBadRequest, wBadPrev.Code, wBadPrev.Body.String())
+
+	// 3. Submit idempotent replay with matching include_fee=true returns derived base_amount_cny & include_fee=true
+	// without leaking upstream_charge_cny, upstream_fee_rate, or surcharge_fee_rate.
+	wReplay := httptest.NewRecorder()
+	cReplay, _ := gin.CreateTestContext(wReplay)
+	cReplay.Request = httptest.NewRequest(http.MethodPost, "/api/v1/payment/invoices", bytes.NewBufferString(`{"payment_order_ids":[10],"idempotency_key":"idem-inc-fee-1","buyer_name":"含税企业","category":"normal","seller":"default","tax_rate":"EXEMPT","include_fee":true}`))
+	cReplay.Request.Header.Set("Content-Type", "application/json")
+	cReplay.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	ph.SubmitInvoice(cReplay)
+	require.Equal(t, http.StatusOK, wReplay.Code, wReplay.Body.String())
+	require.Contains(t, wReplay.Body.String(), `"idempotent_replay":true`)
+	require.Contains(t, wReplay.Body.String(), `"base_amount_cny":100`)
+	require.Contains(t, wReplay.Body.String(), `"invoice_amount_cny":104`)
+	require.Contains(t, wReplay.Body.String(), `"include_fee":true`)
+	for _, forbidden := range []string{"upstream_fee_rate", "surcharge_fee_rate", "upstream_charge_cny"} {
+		require.NotContains(t, wReplay.Body.String(), forbidden)
+	}
+
+	// 4. Toggling include_fee=false on same idempotency key returns 409 INVOICE_IDEMPOTENCY_CONFLICT.
+	wConflict := httptest.NewRecorder()
+	cConflict, _ := gin.CreateTestContext(wConflict)
+	cConflict.Request = httptest.NewRequest(http.MethodPost, "/api/v1/payment/invoices", bytes.NewBufferString(`{"payment_order_ids":[10],"idempotency_key":"idem-inc-fee-1","buyer_name":"含税企业","category":"normal","seller":"default","tax_rate":"EXEMPT","include_fee":false}`))
+	cConflict.Request.Header.Set("Content-Type", "application/json")
+	cConflict.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 7})
+	ph.SubmitInvoice(cConflict)
+	require.Equal(t, http.StatusConflict, wConflict.Code, wConflict.Body.String())
+	require.Contains(t, wConflict.Body.String(), "INVOICE_IDEMPOTENCY_CONFLICT")
 }

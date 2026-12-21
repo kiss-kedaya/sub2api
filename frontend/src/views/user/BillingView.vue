@@ -872,7 +872,18 @@
           </div>
           <div>
             <span class="text-xs text-muted">{{ t('invoice.applyModal.mergedAmount') }}</span>
-            <div class="mt-0.5 font-semibold tabular-nums text-highlighted">¥{{ Number(detailInvoice.invoice_amount_cny || 0).toFixed(2) }}</div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold tabular-nums text-highlighted">
+              <span>¥{{ Number(detailInvoice.invoice_amount_cny || 0).toFixed(2) }}</span>
+              <UBadge
+                v-if="detailInvoice.include_fee"
+                color="primary"
+                variant="subtle"
+                size="xs"
+                class="rounded-full dark:bg-blue-500/15 dark:text-blue-300"
+              >
+                {{ t('invoice.includesFeeTag') }}
+              </UBadge>
+            </div>
           </div>
           <div>
             <span class="text-xs text-muted">{{ t('invoice.applyModal.balanceDeduction') }}</span>

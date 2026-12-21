@@ -8,6 +8,7 @@ export default {
   colInvoiceStatus: 'Invoice',
   orderEligible: 'Eligible',
   feeRefunded: 'Fee Refunded',
+  includesFeeTag: 'Incl. Fee',
   mergeBar: {
     selectedCount: '{count} item(s) selected',
     totalAmount: 'Combined invoice amount',
@@ -76,7 +77,10 @@ export default {
     feeCardTitle: 'Service Fee & Balance Deduction Preview',
     processingDays: 'Estimated: {days}',
     feeRateFormula: 'Total Fee Rate',
-    feeCNY: 'Fee in CNY',
+    feeCNY: 'Fee (Deducted from Balance)',
+    includeFeeLabel: 'Include service fee in invoice amount',
+    includeFeeDesc: 'Adds ¥{fee} to the invoice amount (¥{base} → ¥{total}); balance deduction remains ${balance}',
+    invoiceAmountPreview: 'Invoice Amount',
     conversionMode: 'Balance Conversion',
     conversionOrderRatio: 'Actual credited ratio of selected orders',
     conversionFixed: 'Platform fixed rate',
@@ -137,6 +141,8 @@ export default {
     cancelSuccess: 'Invoice cancelled and balance fee refunded',
     feeBreakdown: 'Fee & Rate Snapshot',
     rateDetail: 'Upstream {up}% + Surcharge {sur}% = {total}%',
+    includesFeeTag: 'Incl. Fee',
+    amountBreakdown: 'Orders ¥{base} + Fee ¥{fee}',
     lastError: 'Last Error',
   },
   errors: {

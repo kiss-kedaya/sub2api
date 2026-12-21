@@ -108,7 +108,19 @@
           </template>
           <template #cell-invoice_amount_cny="{ row }">
             <div class="whitespace-nowrap text-sm tabular-nums">
-              <div class="font-semibold text-highlighted">¥{{ Number(row.invoice_amount_cny || 0).toFixed(2) }}</div>
+              <div class="flex items-center gap-1.5">
+                <span class="font-semibold text-highlighted">¥{{ Number(row.invoice_amount_cny || 0).toFixed(2) }}</span>
+                <UBadge
+                  v-if="isIncludeFeeInvoice(row)"
+                  color="primary"
+                  variant="subtle"
+                  size="xs"
+                  data-testid="invoice-include-fee-badge"
+                  class="rounded-full dark:bg-blue-500/15 dark:text-blue-300"
+                >
+                  {{ t('invoice.admin.includesFeeTag') }}
+                </UBadge>
+              </div>
               <div class="max-w-[110px] truncate text-xs text-muted" :title="row.item_name">{{ row.item_name }}</div>
             </div>
           </template>
@@ -232,7 +244,18 @@
           </div>
           <div class="flex justify-between gap-2">
             <span class="text-muted">{{ t('invoice.applyModal.mergedAmount') }}</span>
-            <span class="font-semibold tabular-nums text-highlighted">¥{{ Number(approveTarget.invoice_amount_cny || 0).toFixed(2) }}</span>
+            <span class="inline-flex items-center gap-1.5 font-semibold tabular-nums text-highlighted">
+              ¥{{ Number(approveTarget.invoice_amount_cny || 0).toFixed(2) }}
+              <UBadge
+                v-if="isIncludeFeeInvoice(approveTarget)"
+                color="primary"
+                variant="subtle"
+                size="xs"
+                class="rounded-full dark:bg-blue-500/15 dark:text-blue-300"
+              >
+                {{ t('invoice.admin.includesFeeTag') }}
+              </UBadge>
+            </span>
           </div>
           <div class="flex justify-between gap-2">
             <span class="text-muted">{{ t('invoice.detail.categoryAndRate') }}</span>
@@ -363,7 +386,22 @@
           </div>
           <div class="min-w-0">
             <span class="text-xs text-muted">{{ t('invoice.applyModal.mergedAmount') }}</span>
-            <div class="mt-0.5 font-semibold tabular-nums text-highlighted">¥{{ Number(detailTarget.invoice_amount_cny || 0).toFixed(2) }}</div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-1.5 font-semibold tabular-nums text-highlighted">
+              <span>¥{{ Number(detailTarget.invoice_amount_cny || 0).toFixed(2) }}</span>
+              <UBadge
+                v-if="isIncludeFeeInvoice(detailTarget)"
+                color="primary"
+                variant="subtle"
+                size="xs"
+                data-testid="detail-include-fee-badge"
+                class="rounded-full dark:bg-blue-500/15 dark:text-blue-300"
+              >
+                {{ t('invoice.admin.includesFeeTag') }}
+              </UBadge>
+            </div>
+            <div v-if="isIncludeFeeInvoice(detailTarget)" class="mt-0.5 text-xs tabular-nums text-muted">
+              {{ t('invoice.admin.amountBreakdown', { base: getInvoiceBaseAmountCNY(detailTarget).toFixed(2), fee: Number(detailTarget.fee_amount_cny || 0).toFixed(2) }) }}
+            </div>
           </div>
           <div class="min-w-0 sm:col-span-2">
             <span class="text-xs text-muted">{{ t('invoice.admin.feeBreakdown') }}</span>
@@ -532,6 +570,37 @@ const sourceFilterOptions = computed(() => [
 
 function isSubsiteInvoice(row: InvoiceRequest): boolean {
   return Boolean(row.subsite_id && row.subsite_id > 0)
+}
+
+function getInvoiceBaseAmountCNY(row: InvoiceRequest): number {
+  if (typeof row.base_amount_cny === 'number' && row.base_amount_cny > 0) {
+    return row.base_amount_cny
+  }
+  const orderSum = (row.orders || []).reduce((sum, ord) => sum + Number(ord.order_pay_amount_cny || 0), 0)
+  const redeemSum = (row.redeem_items || []).reduce((sum, rdm) => sum + Number(rdm.item_pay_amount_cny || 0), 0)
+  const itemSum = orderSum + redeemSum
+  if (itemSum > 0) return itemSum
+  const inv = Number(row.invoice_amount_cny || 0)
+  const fee = Number(row.fee_amount_cny || 0)
+  if (row.include_fee && fee > 0 && inv > fee) {
+    return Math.round((inv - fee) * 100) / 100
+  }
+  return inv
+}
+
+function isIncludeFeeInvoice(row: InvoiceRequest): boolean {
+  if (row.include_fee === true) return true
+  if (row.include_fee === false) return false
+  const fee = Number(row.fee_amount_cny || 0)
+  if (fee <= 0) return false
+  const inv = Number(row.invoice_amount_cny || 0)
+  if (typeof row.base_amount_cny === 'number' && row.base_amount_cny > 0) {
+    return inv > row.base_amount_cny + 0.005
+  }
+  const orderSum = (row.orders || []).reduce((sum, ord) => sum + Number(ord.order_pay_amount_cny || 0), 0)
+  const redeemSum = (row.redeem_items || []).reduce((sum, rdm) => sum + Number(rdm.item_pay_amount_cny || 0), 0)
+  const itemSum = orderSum + redeemSum
+  return itemSum > 0 && inv > itemSum + 0.005
 }
 
 function formatInvoiceSourceLabel(row: InvoiceRequest): string {
