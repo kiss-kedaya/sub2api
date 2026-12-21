@@ -215,7 +215,13 @@ func (r *accountOpsRepository) ReserveRobotDelivery(ctx context.Context, e *serv
 		return false, err
 	}
 	if !withinBudget {
-		// Leave the slot and attempt budget untouched when the queue wait exceeds the send budget.
+		// Requeue cleanly without burning an attempt or holding a 2-minute sending lease.
+		if e.Phase != "" {
+			_, _ = tx.ExecContext(ctx, `UPDATE account_ops_threshold_events SET state='pending',attempts=GREATEST(0,attempts-1),lease='',lease_until=NULL,next_send_at=clock_timestamp()+INTERVAL '10 seconds' WHERE id=$1 AND lease=$2 AND state='sending'`, e.ID, e.Lease)
+		} else {
+			_, _ = tx.ExecContext(ctx, `UPDATE account_ops_alerts SET state='pending',attempts=GREATEST(0,attempts-1),lease='',lease_until=NULL,next_send_at=clock_timestamp()+INTERVAL '10 seconds' WHERE group_id=$1 AND kind=$2 AND lease=$3 AND state='sending'`, accountOpsEventGroupID(e), e.Kind, e.Lease)
+		}
+		_ = tx.Commit()
 		return false, nil
 	}
 	var result sql.Result

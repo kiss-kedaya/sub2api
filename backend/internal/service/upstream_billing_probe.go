@@ -1157,12 +1157,22 @@ func (s *UpstreamBillingProbeService) ProbeAccountWithOptions(ctx context.Contex
 }
 
 type upstreamProbeAutomatedContextKey struct{}
+type upstreamProbeForceBalanceContextKey struct{}
 
 // withUpstreamProbeAutomated marks automated background probes (periodic runner
 // and AccountOps balance refresh) so auth failure exponential backoff keeps
 // progressing instead of resetting to 30m like an explicit admin manual refresh.
 func withUpstreamProbeAutomated(ctx context.Context) context.Context {
 	return context.WithValue(ctx, upstreamProbeAutomatedContextKey{}, true)
+}
+
+func withUpstreamProbeForceBalance(ctx context.Context) context.Context {
+	return context.WithValue(ctx, upstreamProbeForceBalanceContextKey{}, true)
+}
+
+func upstreamProbeForcesBalance(ctx context.Context) bool {
+	forced, _ := ctx.Value(upstreamProbeForceBalanceContextKey{}).(bool)
+	return forced
 }
 
 func upstreamProbeIsAutomated(ctx context.Context) bool {
@@ -1174,6 +1184,12 @@ func upstreamProbeIsAutomated(ctx context.Context) bool {
 // rate-probe opt-in gate or 1s/3s/9s retry sleeps (used by AccountOps scanner).
 func (s *UpstreamBillingProbeService) probeAutomatedAccount(ctx context.Context, accountID int64) (*UpstreamBillingProbeSnapshot, error) {
 	return s.ProbeAccount(withUpstreamProbeAutomated(ctx), accountID)
+}
+
+// probeAutomatedAccountForceBalance refreshes balance immediately for urgent ETA
+// accounts, bypassing the normal balance freshness skip while still honoring error backoffs.
+func (s *UpstreamBillingProbeService) probeAutomatedAccountForceBalance(ctx context.Context, accountID int64) (*UpstreamBillingProbeSnapshot, error) {
+	return s.ProbeAccount(withUpstreamProbeForceBalance(withUpstreamProbeAutomated(ctx)), accountID)
 }
 
 func (s *UpstreamBillingProbeService) probeScheduledAccount(ctx context.Context, accountID int64, intervalMinutes int) (*UpstreamBillingProbeSnapshot, error) {
@@ -1826,6 +1842,7 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		balanceAllowed = !priorRateBlockedBoth && !upstreamBillingProbeTargetIsOfficialAPI(normalizedBaseURL)
 	}
 	skipBalanceFresh := automated &&
+		!upstreamProbeForcesBalance(ctx) &&
 		previous != nil &&
 		previous.Balance != nil &&
 		previous.Balance.Status == UpstreamBillingProbeStatusOK &&

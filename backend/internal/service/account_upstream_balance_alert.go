@@ -493,7 +493,7 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 	cooldownMinutes := upstreamBalanceAlertDefaultCooldownMinutes
 	if value, present := config["cooldown_minutes"]; present && value != nil {
 		parsed, valid := balanceAlertInt(value)
-		if !valid || parsed < 0 {
+		if !valid || parsed < 0 || (parsed != 0 && (parsed < upstreamBalanceAlertMinCooldownMinutes || parsed > upstreamBalanceAlertMaxCooldownMinutes)) {
 			return errUpstreamBalanceAlertInvalid
 		}
 		cooldownMinutes = clampUpstreamBalanceAlertCooldown(parsed)

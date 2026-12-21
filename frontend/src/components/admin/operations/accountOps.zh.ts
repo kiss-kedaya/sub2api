@@ -223,7 +223,7 @@ export default {
   "dualAlertBadge": "双重告警",
   "nextAlertIn": "{minutes}m 后可再提醒",
   "nextAlertReady": "已到可提醒窗口",
-  "webhookTemplateVarsEta": "{{message}} · {{title}} · {{account}} · {{balance}} · {{threshold}} · {{time}} · {{burn_rate}} · {{eta_minutes}} · {{tier}} · {{remaining}} · {{unit}}",
+  "webhookTemplateVarsEta": "{'{{message}}'} · {'{{title}}'} · {'{{account}}'} · {'{{balance}}'} · {'{{threshold}}'} · {'{{time}}'} · {'{{burn_rate}}'} · {'{{eta_minutes}}'} · {'{{tier}}'} · {'{{remaining}}'} · {'{{unit}}'}",
   "editEmail": "编辑邮件通道",
   "notificationSettings": "通知设置",
   "saveNotificationSettings": "保存通知设置",

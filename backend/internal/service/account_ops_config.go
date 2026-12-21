@@ -448,6 +448,19 @@ func (s *AccountOpsService) saveConfigWithRuleScope(ctx context.Context, c Accou
 	if c.UseAdminBark == nil {
 		c.UseAdminBark = opsBool(old.usesAdminBark())
 	}
+	// Validate raw eta_tiers before normalization drops out-of-range values on save.
+	for _, tier := range c.EtaTiers {
+		if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+			return accountOpsConfigValidation("eta_tiers entries must be between 1 and 1440")
+		}
+	}
+	for _, r := range c.BalanceThresholds {
+		for _, tier := range r.EtaTiers {
+			if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+				return accountOpsConfigValidation("eta_tiers entries must be between 1 and 1440")
+			}
+		}
+	}
 	normalizeOpsFlags(&c, old)
 	byID := map[string]AccountOpsWebhook{}
 	for _, w := range old.Webhooks {

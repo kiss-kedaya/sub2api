@@ -208,6 +208,9 @@ func (r *accountOpsRepository) ObserveBalanceEta(ctx context.Context, e service.
 		if _, err = tx.ExecContext(ctx, `UPDATE account_ops_threshold_monitors SET eta_state=$2::jsonb,repeat_count=0,last_alert_sent_at=NULL WHERE group_id=$1 AND kind='balance_threshold'`, groupID, string(etaStateJSON)); err != nil {
 			return err
 		}
+		if _, err = tx.ExecContext(ctx, `UPDATE account_ops_threshold_events SET state='suppressed',lease='',lease_until=NULL WHERE group_id=$1 AND kind='balance_eta' AND state IN ('pending','failed','sending')`, groupID); err != nil {
+			return err
+		}
 	} else {
 		if _, err = tx.ExecContext(ctx, `UPDATE account_ops_threshold_monitors SET eta_state=$2::jsonb WHERE group_id=$1 AND kind='balance_threshold'`, groupID, string(etaStateJSON)); err != nil {
 			return err
@@ -231,10 +234,8 @@ func (r *accountOpsRepository) ObserveBalanceEta(ctx context.Context, e service.
 }
 func (r *accountOpsRepository) ThresholdEventEligible(ctx context.Context, e *service.AccountOpsEvent) (bool, error) {
 	var valid bool
-	monitorKind := e.Kind
 	if e.Kind == "balance_eta" {
-		monitorKind = "balance_threshold"
-		err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_ops_threshold_monitors WHERE group_id=$1 AND kind=$2 AND criteria<>'' AND criteria<>'invalid' AND criteria=$3)`, accountOpsEventGroupID(e), monitorKind, e.Criteria).Scan(&valid)
+		err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_ops_threshold_monitors WHERE group_id=$1 AND kind='balance_threshold' AND criteria<>'' AND criteria<>'invalid' AND criteria=$2 AND COALESCE(eta_state->>'tier_ep','')<>'' AND split_part($3,':g',1)=eta_state->>'tier_ep')`, accountOpsEventGroupID(e), e.Criteria, e.EpisodeID).Scan(&valid)
 		return valid, err
 	}
 	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_ops_threshold_monitors WHERE group_id=$1 AND kind=$2 AND criteria<>'' AND criteria=$3 AND identity=$4 AND ($5='recovery' OR (adverse AND ($6=episode_id OR ($5='remind' AND split_part($6,':r:',1)=episode_id)))))`, accountOpsEventGroupID(e), e.Kind, e.Criteria, e.Identity, e.Phase, e.EpisodeID).Scan(&valid)

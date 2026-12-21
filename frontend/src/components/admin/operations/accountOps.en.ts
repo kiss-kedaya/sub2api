@@ -223,7 +223,7 @@ export default {
   "dualAlertBadge": "Dual alert",
   "nextAlertIn": "Next alert in {minutes}m",
   "nextAlertReady": "Eligible to remind",
-  "webhookTemplateVarsEta": "{{message}} · {{title}} · {{account}} · {{balance}} · {{threshold}} · {{time}} · {{burn_rate}} · {{eta_minutes}} · {{tier}} · {{remaining}} · {{unit}}",
+  "webhookTemplateVarsEta": "{'{{message}}'} · {'{{title}}'} · {'{{account}}'} · {'{{balance}}'} · {'{{threshold}}'} · {'{{time}}'} · {'{{burn_rate}}'} · {'{{eta_minutes}}'} · {'{{tier}}'} · {'{{remaining}}'} · {'{{unit}}'}",
   "editEmail": "Edit email channel",
   "notificationSettings": "Notification settings",
   "saveNotificationSettings": "Save notification settings",

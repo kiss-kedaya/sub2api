@@ -95,12 +95,14 @@ type AccountOpsEtaState struct {
 	KCalibSamples      int      `json:"k_calib_samples,omitempty"`
 	LowestTierNotified int      `json:"lowest_tier_notified,omitempty"`
 	TierEpisodeID      string   `json:"tier_ep,omitempty"`
+	RearmGen           int      `json:"rearm_gen,omitempty"`
 	RearmCandidateMin  int      `json:"rearm_candidate_min,omitempty"`
 	RearmConfirmCount  int      `json:"rearm_confirm_count,omitempty"`
 	BreachConfirmCount int      `json:"breach_confirm_count,omitempty"`
 	LastETAMin         *float64 `json:"last_eta_min,omitempty"`
 	LastBurnRate       *float64 `json:"last_burn_rate,omitempty"`
 	LastProbeRate      *float64 `json:"last_probe_rate,omitempty"`
+	LastProbeRateAt    string   `json:"last_probe_rate_at,omitempty"`
 	RateSource         string   `json:"rate_source,omitempty"`
 	RateUpdatedAt      string   `json:"rate_updated_at,omitempty"`
 }
@@ -317,6 +319,19 @@ func ComputeAccountOpsEta(
 		next.PrevWalletID = walletID
 	}
 
+	if rProbe > 0 {
+		next.LastProbeRate = ptrEtaFloat(rProbe)
+		next.LastProbeRateAt = obsTime.UTC().Format(time.RFC3339Nano)
+	} else if !topUpNow && next.LastProbeRate != nil && *next.LastProbeRate > 0 && next.LastProbeRateAt != "" {
+		// Retain the latest valid probe rate briefly (<=30m) so probe-only and
+		// external-spend accounts can complete 2-round breach confirmation between probes.
+		if lastProbeAt, parseErr := time.Parse(time.RFC3339Nano, next.LastProbeRateAt); parseErr == nil && now.Sub(lastProbeAt) <= 30*time.Minute && now.Sub(lastProbeAt) >= -time.Minute {
+			rProbe = *next.LastProbeRate
+			snap.ProbeRate = rProbe
+			snap.BurnRateProbe = ptrEtaFloat(rProbe)
+		}
+	}
+
 	var k float64
 	if next.KCalibrated && next.EwmaK > 0 {
 		k = next.EwmaK
@@ -416,9 +431,6 @@ func ComputeAccountOpsEta(
 		snap.BurnRatePerMin = ptrEtaFloat(rEff)
 		next.LastBurnRate = snap.BurnRatePerMin
 	}
-	if rProbe > 0 {
-		next.LastProbeRate = ptrEtaFloat(rProbe)
-	}
 	snap.RateSource = next.RateSource
 	rateUpdated := now.UTC()
 	snap.RateUpdatedAt = &rateUpdated
@@ -427,6 +439,7 @@ func ComputeAccountOpsEta(
 	tierState := RunwayTierState{
 		LowestTierNotified: next.LowestTierNotified,
 		TierEpisodeID:      next.TierEpisodeID,
+		RearmGen:           next.RearmGen,
 		LastBalance:        prevBalance,
 		HasLastBalance:     hasPrevBalance,
 		RearmCandidateMin:  next.RearmCandidateMin,
@@ -455,9 +468,12 @@ func ComputeAccountOpsEta(
 	if snap.TopUpReset {
 		next.LowestTierNotified = 0
 		next.TierEpisodeID = ""
+		next.RearmGen = 0
 		next.RearmCandidateMin = 0
 		next.RearmConfirmCount = 0
 		next.BreachConfirmCount = 0
+		next.LastProbeRate = nil
+		next.LastProbeRateAt = ""
 		eval.ShouldNotify = false
 		eval.TriggeredTier = 0
 		eval.SkippedTiers = nil
@@ -472,6 +488,7 @@ func ComputeAccountOpsEta(
 			next.BreachConfirmCount = 0
 			next.LowestTierNotified = eval.NextState.LowestTierNotified
 			next.TierEpisodeID = eval.NextState.TierEpisodeID
+			next.RearmGen = eval.NextState.RearmGen
 			next.RearmCandidateMin = eval.NextState.RearmCandidateMin
 			next.RearmConfirmCount = eval.NextState.RearmConfirmCount
 		}
@@ -479,6 +496,7 @@ func ComputeAccountOpsEta(
 		next.BreachConfirmCount = 0
 		next.LowestTierNotified = eval.NextState.LowestTierNotified
 		next.TierEpisodeID = eval.NextState.TierEpisodeID
+		next.RearmGen = eval.NextState.RearmGen
 		next.RearmCandidateMin = eval.NextState.RearmCandidateMin
 		next.RearmConfirmCount = eval.NextState.RearmConfirmCount
 	}
@@ -637,6 +655,16 @@ func (s *AccountOpsService) observeGroupEta(
 		f := snap.UnitFactor
 		details.UnitFactor = &f
 	}
+	// Single-account mode must use opsAccountIdentity(a) to match recheckThreshold.
+	eventIdentity := group.ID
+	if group.Mode == "account" {
+		for _, m := range members {
+			if m.id == memberID && m.account != nil {
+				eventIdentity = opsAccountIdentity(m.account)
+				break
+			}
+		}
+	}
 	event := AccountOpsEvent{
 		AccountID:   memberID,
 		AccountName: accountName,
@@ -644,7 +672,7 @@ func (s *AccountOpsService) observeGroupEta(
 		GroupName:   group.Name,
 		Kind:        "balance_eta",
 		Signal:      "balance_eta",
-		Identity:    group.ID,
+		Identity:    eventIdentity,
 		Criteria:    criteria,
 		Details:     details,
 	}
@@ -656,7 +684,7 @@ func (s *AccountOpsService) observeGroupEta(
 			details.SkippedTiers = append([]int(nil), snap.TierEval.SkippedTiers...)
 		}
 		event.Phase = "alert"
-		event.EpisodeID = fmt.Sprintf("%s:tier:%d", snap.TierEval.EpisodeID, tier)
+		event.EpisodeID = fmt.Sprintf("%s:g%d:tier:%d", snap.TierEval.EpisodeID, snap.NextState.RearmGen, tier)
 		queueEvent = true
 	}
 	return observer.ObserveBalanceEta(ctx, event, rawState, queueEvent, notifyAlert && c.Enabled, snap.TopUpReset)

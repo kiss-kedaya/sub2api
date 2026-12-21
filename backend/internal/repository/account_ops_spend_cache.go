@@ -38,30 +38,38 @@ type spendBucketDelta struct {
 	count  int64
 }
 
+type cachedSpendEntry struct {
+	summary   service.AccountOpsSpendSummary
+	expiresAt time.Time
+}
+
 // accountOpsSpendCache aggregates per-account 1-minute USD spend buckets in Redis
 // (acct_ops:spend:{account_id}, TTL 90m, lazy prune <=95 fields, zero SCAN).
 type accountOpsSpendCache struct {
 	rdb *redis.Client
 
-	mu         sync.Mutex
-	pending    map[spendBucketKey]spendBucketDelta
-	lastPruned map[int64]int64
-	stopCh     chan struct{}
-	exitedCh   chan struct{}
-	started    atomic.Bool
-	start      sync.Once
-	stopOnce   sync.Once
+	mu             sync.Mutex
+	pending        map[spendBucketKey]spendBucketDelta
+	lastPruned     map[int64]int64
+	fallbackCache  map[int64]cachedSpendEntry
+	fallbackCursor int
+	stopCh         chan struct{}
+	exitedCh       chan struct{}
+	started        atomic.Bool
+	start          sync.Once
+	stopOnce       sync.Once
 
 	lastFallbackUnix atomic.Int64
 }
 
 func newAccountOpsSpendCache(rdb *redis.Client) *accountOpsSpendCache {
 	return &accountOpsSpendCache{
-		rdb:        rdb,
-		pending:    make(map[spendBucketKey]spendBucketDelta),
-		lastPruned: make(map[int64]int64),
-		stopCh:     make(chan struct{}),
-		exitedCh:   make(chan struct{}),
+		rdb:           rdb,
+		pending:       make(map[spendBucketKey]spendBucketDelta),
+		lastPruned:    make(map[int64]int64),
+		fallbackCache: make(map[int64]cachedSpendEntry),
+		stopCh:        make(chan struct{}),
+		exitedCh:      make(chan struct{}),
 	}
 }
 
@@ -404,11 +412,42 @@ func (r *usageLogRepository) ReadAccountOpsSpend(ctx context.Context, accountIDs
 	}
 
 	out, missing := r.accountOpsSpend.readFromRedis(ctx, unique, now)
-	if len(missing) == 0 || r.sql == nil || !r.accountOpsSpend.allowDBFallback(now) {
+	if len(missing) == 0 {
 		return out, nil
 	}
-	if len(missing) > accountOpsSpendFallbackMaxIDs {
-		missing = missing[:accountOpsSpendFallbackMaxIDs]
+	// Populate any missing entries from the short-TTL fallback cache first to prevent ETA flicker during cooldown.
+	var stillMissing []int64
+	if r.accountOpsSpend != nil {
+		r.accountOpsSpend.mu.Lock()
+		for _, id := range missing {
+			if entry, ok := r.accountOpsSpend.fallbackCache[id]; ok && now.Before(entry.expiresAt) {
+				out[id] = entry.summary
+			} else {
+				stillMissing = append(stillMissing, id)
+			}
+		}
+		r.accountOpsSpend.mu.Unlock()
+	} else {
+		stillMissing = missing
+	}
+	if len(stillMissing) == 0 || r.sql == nil || !r.accountOpsSpend.allowDBFallback(now) {
+		return out, nil
+	}
+	// Rotate cursor when missing exceeds batch limit so accounts 201+ are never starved.
+	sort.Slice(stillMissing, func(i, j int) bool { return stillMissing[i] < stillMissing[j] })
+	batch := stillMissing
+	if len(stillMissing) > accountOpsSpendFallbackMaxIDs {
+		batch = make([]int64, 0, accountOpsSpendFallbackMaxIDs)
+		startIdx := 0
+		if r.accountOpsSpend != nil {
+			r.accountOpsSpend.mu.Lock()
+			startIdx = r.accountOpsSpend.fallbackCursor % len(stillMissing)
+			r.accountOpsSpend.fallbackCursor = (startIdx + accountOpsSpendFallbackMaxIDs) % len(stillMissing)
+			r.accountOpsSpend.mu.Unlock()
+		}
+		for i := 0; i < accountOpsSpendFallbackMaxIDs; i++ {
+			batch = append(batch, stillMissing[(startIdx+i)%len(stillMissing)])
+		}
 	}
 
 	since := now.UTC().Add(-accountOpsSpendWindowMinutes * time.Minute)
@@ -421,14 +460,14 @@ func (r *usageLogRepository) ReadAccountOpsSpend(ctx context.Context, accountIDs
 		WHERE account_id = ANY($1) AND created_at >= $2
 		GROUP BY account_id, epoch_min
 	`
-	rows, err := r.sql.QueryContext(ctx, query, pq.Array(missing), since)
+	rows, err := r.sql.QueryContext(ctx, query, pq.Array(batch), since)
 	if err != nil {
 		return out, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	spendByAcct := make(map[int64]map[string]string, len(missing))
-	cntByAcct := make(map[int64]map[string]string, len(missing))
+	spendByAcct := make(map[int64]map[string]string, len(batch))
+	cntByAcct := make(map[int64]map[string]string, len(batch))
 	for rows.Next() {
 		var acctID, epochMin, reqs int64
 		var cost float64
@@ -456,8 +495,31 @@ func (r *usageLogRepository) ReadAccountOpsSpend(ctx context.Context, accountIDs
 	}
 
 	nowMin := now.Unix() / 60
-	for acctID, sMap := range spendByAcct {
-		out[acctID] = aggregateMinuteBuckets(sMap, cntByAcct[acctID], nowMin, "usage_logs")
+	expiresAt := now.Add(accountOpsSpendFallbackMinGap)
+	if r.accountOpsSpend != nil {
+		r.accountOpsSpend.mu.Lock()
+	}
+	for _, acctID := range batch {
+		var sum service.AccountOpsSpendSummary
+		if sMap, ok := spendByAcct[acctID]; ok {
+			sum = aggregateMinuteBuckets(sMap, cntByAcct[acctID], nowMin, "usage_logs")
+			out[acctID] = sum
+		} else {
+			sum = service.AccountOpsSpendSummary{Source: "usage_logs"}
+		}
+		if r.accountOpsSpend != nil {
+			r.accountOpsSpend.fallbackCache[acctID] = cachedSpendEntry{summary: sum, expiresAt: expiresAt}
+		}
+	}
+	if r.accountOpsSpend != nil {
+		if len(r.accountOpsSpend.fallbackCache) > 2000 {
+			for id, entry := range r.accountOpsSpend.fallbackCache {
+				if !now.Before(entry.expiresAt) {
+					delete(r.accountOpsSpend.fallbackCache, id)
+				}
+			}
+		}
+		r.accountOpsSpend.mu.Unlock()
 	}
 	return out, nil
 }

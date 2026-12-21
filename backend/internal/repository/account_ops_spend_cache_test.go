@@ -59,6 +59,12 @@ func TestAccountOpsSpendCache_RedisFlushPruneAndDBFallback(t *testing.T) {
 	require.Equal(t, "usage_logs", out[99].Source)
 	require.InDelta(t, 3.25, out[99].Spend5m, 0.001)
 	require.Equal(t, int64(4), out[99].Requests5m)
+
+	// Cooldown hit reuses cached fallback summary for 99 without re-querying DB.
+	outCached, err := repo.ReadAccountOpsSpend(context.Background(), []int64{42, 99}, now.Add(15*time.Second))
+	require.NoError(t, err)
+	require.Equal(t, "usage_logs", outCached[99].Source)
+	require.InDelta(t, 3.25, outCached[99].Spend5m, 0.001)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -131,7 +137,7 @@ func TestReserveRobotTest_CommitsBeforeSleeping(t *testing.T) {
 	require.NoError(t, repo.ReserveRobotTest(context.Background(), "bot-hash"))
 	require.GreaterOrEqual(t, time.Since(start), 30*time.Millisecond)
 
-	// When queue wait exceeds 10s budget, do NOT advance slot or update attempts.
+	// When queue wait exceeds 10s budget, requeue back to pending without burning an attempt.
 	futureLast := now.Add(15 * time.Second)
 	mock.ExpectBegin()
 	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
@@ -140,7 +146,9 @@ func TestReserveRobotTest_CommitsBeforeSleeping(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(futureLast))
 	mock.ExpectQuery(`SELECT clock_timestamp\(\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"clock_timestamp"}).AddRow(now))
-	mock.ExpectRollback()
+	mock.ExpectExec(`UPDATE account_ops_threshold_events SET state='pending',attempts=GREATEST`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 
 	owned, err := repo.ReserveRobotDelivery(context.Background(), &service.AccountOpsEvent{ID: "ev-1", Phase: "alert", Lease: "l1"}, "robot:1", "wecom", "bot-hash")
 	require.NoError(t, err)

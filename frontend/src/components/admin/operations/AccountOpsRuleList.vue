@@ -185,19 +185,20 @@
         v-if="activeBreakdownRow"
         class="fixed inset-0 z-50"
         data-testid="eta-breakdown-backdrop"
-        @click="popoverRowId = null"
+        @click="closeBreakdown"
       >
         <div
           class="fixed z-50 w-72 max-w-[calc(100vw_-_1.5rem)] rounded-xl border border-default bg-default p-4 shadow-xl"
           :style="popoverStyle"
           role="dialog"
+          aria-modal="true"
           :aria-label="t('accountOps.etaBreakdownTitle')"
           data-testid="eta-breakdown-popover"
           @click.stop
         >
           <div class="flex items-center justify-between gap-2 border-b border-default pb-2">
             <p class="truncate text-xs font-semibold text-highlighted">{{ activeBreakdownRow.group.name }} · {{ t('accountOps.etaBreakdownTitle') }}</p>
-            <button type="button" class="rounded p-0.5 text-muted hover:text-highlighted" :aria-label="t('common.cancel')" @click="popoverRowId = null">
+            <button ref="popoverCloseBtn" type="button" class="rounded p-0.5 text-muted hover:text-highlighted" :aria-label="t('common.cancel')" @click="closeBreakdown">
               <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
             </button>
           </div>
@@ -234,7 +235,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accountOpsMessages } from './accountOpsMessages'
 import { accountOpsRuleLookup } from './accountOpsRuleLookup'
@@ -292,6 +293,14 @@ const quickFilter = ref<QuickFilterKey>(props.initialFilter ?? 'all')
 const selectedIds = ref(new Set<string>())
 const popoverRowId = ref<string | null>(null)
 const popoverPos = ref({ top: 120, left: 24 })
+const popoverCloseBtn = ref<HTMLButtonElement | null>(null)
+let popoverTriggerEl: HTMLElement | null = null
+function closeBreakdown() {
+  popoverRowId.value = null
+  const trigger = popoverTriggerEl
+  popoverTriggerEl = null
+  if (trigger && typeof trigger.focus === 'function') trigger.focus()
+}
 
 // Single reactive 30s tick for live age/countdown strings.
 const nowTick = ref(Date.now())
@@ -307,7 +316,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onEscape)
 })
 function onEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape') popoverRowId.value = null
+  if (event.key === 'Escape' && popoverRowId.value) closeBreakdown()
 }
 watch(() => props.initialFilter, next => {
   if (next) quickFilter.value = next
@@ -475,9 +484,13 @@ const rows = computed<GroupRow[]>(() => {
   return list.sort((a, b) => {
     const pa = rowPriority(a), pb = rowPriority(b)
     if (pa !== pb) return pa - pb
-    if (a.etaMinutes !== null && b.etaMinutes !== null && a.etaMinutes !== b.etaMinutes) return a.etaMinutes - b.etaMinutes
-    if (a.etaMinutes !== null) return -1
-    if (b.etaMinutes !== null) return 1
+    if (a.etaMinutes !== null && b.etaMinutes !== null) {
+      if (a.etaMinutes !== b.etaMinutes) return a.etaMinutes - b.etaMinutes
+    } else if (a.etaMinutes !== null) {
+      return -1
+    } else if (b.etaMinutes !== null) {
+      return 1
+    }
     return a.group.name.localeCompare(b.group.name)
   })
 })
@@ -508,10 +521,12 @@ const activeBreakdownRow = computed(() => popoverRowId.value ? rows.value.find(r
 const popoverStyle = computed(() => ({ top: `${popoverPos.value.top}px`, left: `${popoverPos.value.left}px` }))
 function toggleBreakdown(row: GroupRow, event: MouseEvent) {
   if (popoverRowId.value === row.group.id) {
-    popoverRowId.value = null
+    closeBreakdown()
     return
   }
-  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+  const el = event.currentTarget as HTMLElement | null
+  popoverTriggerEl = el
+  const rect = el?.getBoundingClientRect()
   if (rect) {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1024
     const vh = typeof window !== 'undefined' ? window.innerHeight : 768
@@ -522,6 +537,7 @@ function toggleBreakdown(row: GroupRow, event: MouseEvent) {
     }
   }
   popoverRowId.value = row.group.id
+  void nextTick(() => popoverCloseBtn.value?.focus())
 }
 
 const selectionUnavailable = computed(() => props.busy || props.loading || !props.ready || !!props.error)

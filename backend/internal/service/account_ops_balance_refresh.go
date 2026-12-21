@@ -134,7 +134,13 @@ func (s *AccountOpsService) opsRefreshNativeBalancesWithEta(ctx context.Context,
 		seen[group.ID] = true
 		attempts++
 		query, cancel := context.WithTimeout(ctx, accountOpsCustomUsageTimeout)
-		snapshot, err := s.balanceProbe.probeAutomatedAccount(query, id)
+		var snapshot *UpstreamBillingProbeSnapshot
+		var err error
+		if acceleratedInterval > 0 {
+			snapshot, err = s.balanceProbe.probeAutomatedAccountForceBalance(query, id)
+		} else {
+			snapshot, err = s.balanceProbe.probeAutomatedAccount(query, id)
+		}
 		cancel()
 		if err != nil || snapshot == nil {
 			continue

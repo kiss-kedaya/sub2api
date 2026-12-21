@@ -817,33 +817,23 @@ func (s *AccountOpsService) assessThresholdGroup(ctx context.Context, group Acco
 			}
 		}
 	}
-	// Pick a wallet-proof anchor from any member with a fresh proof (preferring
-	// the rule owner if proven) instead of blindly pinning members[0].
+	// Keep the rule owner as anchor (falling back to members[0] if absent);
+	// never substitute a different wallet's balance when the rule owner lacks proof.
 	var anchor *Account
 	var anchorWallet string
 	if kind == "balance_threshold" {
 		if groupBalanceRule != nil {
 			for _, m := range members {
 				if m.id == groupBalanceRule.AccountID && m.account != nil && m.lookupErr == nil {
-					if wid := opsBalanceWalletIdentity(m.account); wid != "" {
-						anchor, anchorWallet = m.account, wid
-						break
-					}
-				}
-			}
-		}
-		if anchor == nil {
-			for _, m := range members {
-				if m.account != nil && m.lookupErr == nil {
-					if wid := opsBalanceWalletIdentity(m.account); wid != "" {
-						anchor, anchorWallet = m.account, wid
-						break
-					}
+					anchor = m.account
+					anchorWallet = opsBalanceWalletIdentity(m.account)
+					break
 				}
 			}
 		}
 		if anchor == nil && len(members) > 0 {
 			anchor = members[0].account
+			anchorWallet = opsBalanceWalletIdentity(anchor)
 		}
 	} else if len(members) > 0 {
 		anchor = members[0].account

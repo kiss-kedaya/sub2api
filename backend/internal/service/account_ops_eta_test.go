@@ -224,7 +224,9 @@ func TestAccountOpsGroupBalanceAnchorSkipsUnprovenFirstMember(t *testing.T) {
 	// Mark a2 with its own valid wallet_route_identity proof.
 	target := upstreamBillingProbeTarget{apiKey: "k2"}
 	authID := upstreamNewAPIResponseIdentity(a2, target, "https://example.invalid", false)
-	a2.Extra[UpstreamBillingProbeExtraKey].(*UpstreamBillingProbeSnapshot).Balance.Data["wallet_route_identity"] = "v2:" + hexString(authID)
+	probeSnap, ok := a2.Extra[UpstreamBillingProbeExtraKey].(*UpstreamBillingProbeSnapshot)
+	require.True(t, ok)
+	probeSnap.Balance.Data["wallet_route_identity"] = "v2:" + hexString(authID)
 
 	cfg := AccountOpsConfig{
 		Enabled:           true,
@@ -235,12 +237,109 @@ func TestAccountOpsGroupBalanceAnchorSkipsUnprovenFirstMember(t *testing.T) {
 	svc := NewAccountOpsService(&accountOpsSettingsStub{}, &accountOpsRepoStub{}, nil)
 	members := []accountOpsThresholdMember{{id: 1, account: a1}, {id: 2, account: a2}}
 	group := AccountOpsGroupAssignment{ID: "manual-wallet", Name: "Wallet", Mode: "manual"}
+	// When rule owner (a1) lacks wallet proof, do NOT substitute a2's unrelated wallet balance.
+	_, stateUnproven := svc.assessThresholdGroup(context.Background(), group, members, "balance_threshold", cfg, now)
+	require.Equal(t, "unknown", stateUnproven)
+
+	// When rule owner (a2) holds proof, assessThresholdGroup reads a2 cleanly.
+	cfg.BalanceThresholds[0].AccountID = 2
 	ev, state := svc.assessThresholdGroup(context.Background(), group, members, "balance_threshold", cfg, now)
 	require.Equal(t, "active", state)
 	require.NotNil(t, ev)
 	require.Equal(t, int64(2), ev.AccountID)
 	require.Equal(t, 3.0, *ev.Details.Balance)
 	require.Equal(t, 30, ev.RepeatMinutes)
+}
+
+func TestAccountOpsEta_ProbeOnlyTwoRoundConfirmRearmGenAndSingleAccountIdentity(t *testing.T) {
+	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	obs1 := now.Add(-10 * time.Minute)
+	obs2 := now
+	// 1st scan records probe rate = (60-40)/10 = 2.0/m (ETA=20m <= 30m), holds for 2nd confirm.
+	prev := AccountOpsEtaState{
+		PrevBalance: ptrEtaFloat(60), PrevAt: obs1.Format(time.RFC3339Nano),
+		PrevUnit: "USD", PrevWalletID: "w-probe",
+	}
+	s1 := ComputeAccountOpsEta(now, 40, "USD", &obs2, "w-probe", 5, nil, AccountOpsSpendSummary{}, prev, "ep-p1")
+	require.Equal(t, AccountOpsConfidenceProbeOnly, s1.Confidence)
+	require.False(t, s1.TierEval.ShouldNotify)
+	require.NotNil(t, s1.NextState.LastProbeRate)
+	require.NotEmpty(t, s1.NextState.LastProbeRateAt)
+
+	// 2nd scan 1 minute later with unchanged obs2 still confirms via persisted LastProbeRate!
+	s2 := ComputeAccountOpsEta(now.Add(time.Minute), 40, "USD", &obs2, "w-probe", 5, nil, AccountOpsSpendSummary{}, s1.NextState, "ep-p2")
+	require.Equal(t, AccountOpsConfidenceProbeOnly, s2.Confidence)
+	require.True(t, s2.TierEval.ShouldNotify)
+	require.Equal(t, 20, s2.TierEval.TriggeredTier)
+	require.Equal(t, 0, s2.NextState.RearmGen)
+
+	// Partial rearm after probe rate ages past 30m window (ETA 40/1.1=36.4m > 20*1.25+5=30m, keeps 30m/60m armed) increments RearmGen.
+	sRearm1 := ComputeAccountOpsEta(now.Add(35*time.Minute), 40, "USD", &obs2, "w-probe", 5, nil, AccountOpsSpendSummary{
+		Spend5m: 5.5, Spend15m: 16.5, Spend60m: 66, Requests60m: 20, ObservedMinutes: 60, Source: "redis",
+	}, s2.NextState, "ep-p3")
+	sRearm2 := ComputeAccountOpsEta(now.Add(36*time.Minute), 40, "USD", &obs2, "w-probe", 5, nil, AccountOpsSpendSummary{
+		Spend5m: 5.5, Spend15m: 16.5, Spend60m: 66, Requests60m: 20, ObservedMinutes: 60, Source: "redis",
+	}, sRearm1.NextState, "ep-p3")
+	require.Greater(t, sRearm2.NextState.RearmGen, s2.NextState.RearmGen)
+
+	// Single-account balance_eta uses opsAccountIdentity(a) matching recheckThreshold.
+	acct := &Account{ID: 77, Name: "Solo", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Credentials: map[string]any{"api_key": "solo-k"}}
+	freshObs := now
+	repo := &etaCaptureRepoStub{eligible: true}
+	cfg := AccountOpsConfig{
+		Enabled:           true,
+		Recipient:         "ops@example.invalid",
+		BalanceThresholds: []AccountOpsBalanceRule{{AccountID: 77, Enabled: true, Threshold: 10, Unit: "USD"}},
+	}
+	accRepo := &opsSingleAccountRepoStub{acct: acct}
+	svc := NewAccountOpsService(&accountOpsSettingsStub{}, repo, nil)
+	svc.accounts = accRepo
+	bal := 10.0
+	crit, _, _, _ := opsCriteria(cfg, 77, "balance_threshold")
+	err := svc.observeGroupEta(
+		context.Background(),
+		AccountOpsGroupAssignment{ID: "account:77", Name: "Solo", Mode: "account"},
+		[]accountOpsThresholdMember{{id: 77, account: acct}},
+		cfg.BalanceThresholds[0], crit, true, cfg,
+		AccountOpsBalanceAccount{AccountID: 77, AccountName: "Solo", Balance: &bal, BalanceStatus: "ok", Unit: "USD", ReceivedAt: &freshObs},
+		77,
+		map[int64]AccountOpsSpendSummary{77: {Spend5m: 5, Spend15m: 15, Spend60m: 60, Requests60m: 20, ObservedMinutes: 60, Source: "redis"}},
+		map[string]AccountOpsMonitorState{"account:77": {EtaState: AccountOpsEtaState{BreachConfirmCount: 1}}},
+		now,
+	)
+	require.NoError(t, err)
+	require.Equal(t, opsAccountIdentity(acct), repo.lastEvent.Identity)
+	require.Contains(t, repo.lastEvent.EpisodeID, ":g0:tier:")
+	recheckState, err := svc.recheckThreshold(context.Background(), &repo.lastEvent, cfg)
+	require.NoError(t, err)
+	require.Equal(t, "active", recheckState)
+}
+
+type etaCaptureRepoStub struct {
+	accountOpsRepoStub
+	lastEvent serviceAccountOpsEventAlias
+	eligible  bool
+}
+type serviceAccountOpsEventAlias = AccountOpsEvent
+
+func (r *etaCaptureRepoStub) ObserveBalanceEta(_ context.Context, e AccountOpsEvent, _ []byte, _ bool, _ bool, _ bool) error {
+	r.lastEvent = e
+	return nil
+}
+func (r *etaCaptureRepoStub) ThresholdEventEligible(context.Context, *AccountOpsEvent) (bool, error) {
+	return r.eligible, nil
+}
+func (r *etaCaptureRepoStub) ObserveThreshold(context.Context, AccountOpsEvent, string, time.Time, bool, bool) error {
+	return nil
+}
+
+type opsSingleAccountRepoStub struct {
+	AccountRepository
+	acct *Account
+}
+
+func (r *opsSingleAccountRepoStub) GetByID(context.Context, int64) (*Account, error) {
+	return r.acct, nil
 }
 
 func hexString(b [32]byte) string {

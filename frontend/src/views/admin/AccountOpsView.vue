@@ -303,7 +303,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import type { NavigationMenuItem, TableColumn } from '@nuxt/ui'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -333,7 +333,6 @@ type AccountOpsSection = 'overview' | 'channels' | 'rules' | 'records'
 // The router passes the sub-page (/admin/account-ops, /channels, /rules, /records); all four share this instance and its data.
 const props = withDefaults(defineProps<{ section?: AccountOpsSection }>(), { section: 'overview' })
 const route = useRoute()
-const router = useRouter()
 const { t } = useI18n({ useScope: 'local', messages: accountOpsMessages }), auth = useAuthStore(), app = useAppStore()
 // Channel credential writes (recipient / webhook / test / delete) are step-up guarded by the backend.
 const stepUp = useStepUp()
@@ -390,10 +389,8 @@ function openRadarRule(item: AccountOpsThresholdAccount) {
   const peers = item.group_id
     ? thresholdAccounts.value.filter(a => a.group_id === item.group_id)
     : [item]
+  // Open the rule dialog in place on Overview so selection is preserved without route-change reset.
   batchAccounts.value = peers.length ? peers : [item]
-  if (activeTab.value !== 'rules' && router?.push) {
-    void router.push(sectionRoutes.rules)
-  }
 }
 // Overview list: the first few alerts still waiting or failed; the records sub-page has the rest.
 const attentionEvents = computed(() => events.value.filter(e => ['pending', 'sending', 'failed'].includes(e.state)).slice(0, 5))
