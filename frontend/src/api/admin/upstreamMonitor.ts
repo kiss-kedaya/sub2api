@@ -65,6 +65,8 @@ export interface UpstreamCurrencyTotal {
   unit: string
   total: number
   accounts: number
+  unique_wallets?: number
+  dedup_mode?: 'exact' | 'partial' | 'account' | string
 }
 
 export interface UpstreamSpendTotal {
@@ -83,6 +85,7 @@ export interface UpstreamMonitorOverview {
   stale: number
   failed: number
   unsupported: number
+  unknown?: number
   rate_known: number
   rate_changes_24h: number
   currencies: UpstreamCurrencyTotal[]
@@ -90,6 +93,12 @@ export interface UpstreamMonitorOverview {
   last_sample_at?: string | null
   spend: UpstreamSpendTotal[]
   open_alerts: number
+  unique_wallets?: number
+  dedup_mode?: 'exact' | 'partial' | 'account' | string
+  alert_window_days?: number
+  open_alerts_by_kind?: Record<string, number>
+  alert_counts?: Record<string, number>
+  retryable_ids?: number[]
 }
 
 export interface UpstreamMonitorPoint {
@@ -165,6 +174,8 @@ export interface AccountQuery {
   balanceStatus?: string
   platform?: string
   sort?: string
+  accountId?: number
+  hasBalance?: boolean
 }
 
 export interface RateQuery {
@@ -189,9 +200,13 @@ export async function getOverview(): Promise<UpstreamMonitorOverview> {
   return data
 }
 
-export async function listAccounts(query: AccountQuery): Promise<PageResult<UpstreamMonitorAccount>> {
+export async function listAccounts(
+  query: AccountQuery,
+  options?: { signal?: AbortSignal }
+): Promise<PageResult<UpstreamMonitorAccount>> {
   const { data } = await apiClient.get<PageResult<UpstreamMonitorAccount>>('/admin/upstream-monitor/accounts', {
     ...SILENT_STEP_UP,
+    signal: options?.signal,
     params: {
       page: query.page,
       page_size: query.pageSize,
@@ -199,6 +214,8 @@ export async function listAccounts(query: AccountQuery): Promise<PageResult<Upst
       balance_status: query.balanceStatus || undefined,
       platform: query.platform || undefined,
       sort: query.sort || undefined,
+      account_id: query.accountId || undefined,
+      has_balance: query.hasBalance ? 'true' : undefined,
     },
   })
   return data
@@ -234,15 +251,19 @@ export async function listRateChanges(query: RateQuery): Promise<PageResult<Upst
   return data
 }
 
-export async function listAlerts(query: AlertQuery): Promise<PageResult<UpstreamAlert>> {
+export async function listAlerts(
+  query: AlertQuery,
+  options?: { signal?: AbortSignal }
+): Promise<PageResult<UpstreamAlert>> {
   const { data } = await apiClient.get<PageResult<UpstreamAlert>>('/admin/upstream-monitor/alerts', {
     ...SILENT_STEP_UP,
+    signal: options?.signal,
     params: {
       page: query.page,
       page_size: query.pageSize,
-      days: query.days ?? 7,
+      days: query.days ?? 90,
       status: query.status && query.status !== 'all' ? query.status : undefined,
-      kind: query.kind || undefined,
+      kind: query.kind && query.kind !== 'all' ? query.kind : undefined,
       account_id: query.accountId || undefined,
     },
   })
@@ -251,6 +272,42 @@ export async function listAlerts(query: AlertQuery): Promise<PageResult<Upstream
 
 export async function ackAlert(id: number): Promise<{ id: number; acked: boolean }> {
   const { data } = await apiClient.post<{ id: number; acked: boolean }>(`/admin/upstream-monitor/alerts/${id}/ack`)
+  return data
+}
+
+export interface AckAlertsBatchPayload {
+  ids?: number[]
+  kind?: string
+  all_open?: boolean
+  before_days?: number
+  account_id?: number
+}
+
+export async function ackAlertsBatch(payload: AckAlertsBatchPayload): Promise<{ acked_count: number }> {
+  const { data } = await apiClient.post<{ acked_count: number }>('/admin/upstream-monitor/alerts/ack-batch', payload)
+  return data
+}
+
+export interface ProbeUnhealthyPayload {
+  statuses?: string[]
+  limit?: number
+  account_ids?: number[]
+}
+
+export interface ProbeUnhealthyResult {
+  requested?: number
+  probed?: number
+  succeeded?: number
+  failed?: number
+  sampled?: number
+  account_ids?: number[]
+  results?: Array<{ account_id: number; ok?: boolean; error?: string }>
+}
+
+export async function probeUnhealthyAccounts(
+  payload: ProbeUnhealthyPayload = { statuses: ['failed', 'stale'], limit: 20 }
+): Promise<ProbeUnhealthyResult> {
+  const { data } = await apiClient.post<ProbeUnhealthyResult>('/admin/upstream-monitor/probe-unhealthy', payload)
   return data
 }
 

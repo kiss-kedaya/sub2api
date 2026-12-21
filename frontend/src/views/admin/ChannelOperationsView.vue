@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="mx-auto min-w-0 max-w-7xl space-y-5">
+    <div class="mx-auto w-full max-w-[1440px] min-w-0 space-y-5">
       <AdminPageHeader :title="t('channelOps.title')" :description="t('channelOps.description')">
         <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="loading || busy" :label="t('channelOps.refresh')" @click="refresh()" /></template>
       </AdminPageHeader>

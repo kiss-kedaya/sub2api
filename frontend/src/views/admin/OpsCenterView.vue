@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="ops-center min-w-0 space-y-6">
+    <div class="ops-center mx-auto w-full max-w-[1440px] min-w-0 space-y-6">
       <AdminPageHeader :title="t('opsCenter.title')" :description="t('opsCenter.description')">
         <template #actions>
           <UButton v-if="navigation.length" to="/admin/account-ops" color="neutral" variant="outline" :label="t('accountOps.title')" />

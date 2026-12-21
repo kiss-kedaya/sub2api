@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="account-ops mx-auto max-w-6xl space-y-6">
+    <div class="account-ops mx-auto w-full max-w-[1440px] min-w-0 space-y-6">
       <AdminPageHeader :title="t('accountOps.title')" :description="t('accountOps.description')">
         <template v-if="remote" #actions>
           <UBadge :color="enabledDraft ? 'success' : 'neutral'" variant="subtle">{{ enabledDraft ? t('accountOps.observing') : t('accountOps.disabled') }}</UBadge>

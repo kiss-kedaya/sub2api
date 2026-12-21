@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="flex flex-col gap-4">
+    <div class="mx-auto w-full max-w-[1440px] min-w-0 space-y-5">
       <AdminPageHeader :title="t('opsCenter.pages.credentials')" :description="text('按账号开启巡检，失效凭证按需恢复；风控验证交由人工处理。', 'Opt in per account to inspect credentials and recover expired sessions. Security verification always requires an operator.')">
         <template #actions>
           <UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :label="text('刷新', 'Refresh')" :disabled="busy" @click="refresh" />

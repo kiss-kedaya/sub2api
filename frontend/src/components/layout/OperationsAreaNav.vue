@@ -1,5 +1,6 @@
 <template>
-  <nav v-if="area && area.id !== 'overview'" class="operations-area-nav min-w-0" :aria-label="t(area.labelKey)">
+  <nav v-if="area && area.id !== 'overview'" class="operations-area-nav w-full px-4 pt-4 sm:px-6" :aria-label="t(area.labelKey)">
+    <div class="mx-auto w-full max-w-[1440px] min-w-0">
     <div class="mb-2 flex min-w-0 items-center gap-1.5 text-xs text-muted">
       <RouterLink
         to="/admin/ops-center"
@@ -27,6 +28,7 @@
       >
         {{ t(item.labelKey) }}
       </RouterLink>
+    </div>
     </div>
   </nav>
 </template>

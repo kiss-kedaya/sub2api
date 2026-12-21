@@ -1,61 +1,67 @@
 <template>
-  <div class="flex flex-col gap-4">
-    <PageToolbar>
-      <template #left>
-        <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
-          <Select
-            v-model="channelId"
-            :options="channelOptions"
-            :searchable="false"
-            size="sm"
-            class="min-w-48"
-            :aria-label="t('upstreamChannels.common.upstream')"
-          />
-          <UBadge
-            v-if="selectedChannel"
-            :color="isNewAPI ? 'primary' : 'neutral'"
-            :variant="isNewAPI ? 'soft' : 'subtle'"
-            size="sm"
-          >
-            {{ isNewAPI ? t('upstreamChannels.siteKind.newapi') : t('upstreamChannels.siteKind.sub2api') }}
-          </UBadge>
-          <UInput
-            v-model="search"
-            icon="i-lucide-search"
-            class="w-full sm:w-56"
-            :placeholder="t('upstreamChannels.apiKeys.searchPlaceholder')"
-          />
-        </div>
+  <div class="space-y-4">
+    <UpstreamChannelContextBar
+      :model-value="channelId"
+      :options="channelOptions"
+      :channel="selectedChannel"
+      :balance="selectedChannel ? workspace.balanceByChannel.value[selectedChannel.id] : null"
+      :balancing="selectedChannel ? workspace.balancingChannelId.value === selectedChannel.id : false"
+      :show-balance="Boolean(selectedChannel)"
+      @update:model-value="id => workspace.selectChannel(id)"
+      @refresh-balance="() => selectedChannel && refreshSelectedBalance()"
+    >
+      <template #actions>
+        <UButton
+          icon="i-lucide-refresh-cw"
+          color="neutral"
+          variant="outline"
+          size="sm"
+          :label="t('upstreamChannels.common.refresh')"
+          :loading="loading"
+          :disabled="!channelId"
+          class="max-sm:min-h-11 pointer-coarse:min-h-11"
+          @click="() => load(1)"
+        />
+        <UButton
+          icon="i-lucide-plus"
+          size="sm"
+          :disabled="!channelId"
+          :label="t('upstreamChannels.apiKeys.newKey')"
+          class="max-sm:min-h-11 pointer-coarse:min-h-11"
+          @click="openCreate"
+        />
       </template>
-      <template #right>
-        <div class="flex w-full flex-wrap items-center justify-start gap-2 sm:w-auto sm:justify-end">
-          <Select
-            v-model="statusFilter"
-            :options="statusFilterOptions"
-            :searchable="false"
-            size="sm"
-            class="min-w-28"
-            :aria-label="t('upstreamChannels.common.status')"
-          />
-          <UButton
-            icon="i-lucide-refresh-cw"
-            color="neutral"
-            variant="outline"
-            :label="t('upstreamChannels.common.refresh')"
-            :loading="loading"
-            :disabled="!channelId"
-            @click="load(1)"
-          />
-          <UButton
-            icon="i-lucide-plus"
-            class="rounded-xl"
-            :disabled="!channelId"
-            :label="t('upstreamChannels.apiKeys.newKey')"
-            @click="openCreate"
-          />
-        </div>
-      </template>
-    </PageToolbar>
+    </UpstreamChannelContextBar>
+
+    <div class="flex flex-wrap items-center gap-2 rounded-xl border border-default bg-default px-3.5 py-2.5">
+      <UInput
+        v-model="search"
+        icon="i-lucide-search"
+        size="sm"
+        class="w-full sm:w-64"
+        :placeholder="t('upstreamChannels.apiKeys.searchPlaceholder')"
+        :aria-label="t('upstreamChannels.apiKeys.searchPlaceholder')"
+      />
+      <div class="grid w-full grid-cols-2 gap-2 sm:contents">
+        <Select
+          v-model="statusFilter"
+          :options="statusFilterOptions"
+          :searchable="false"
+          size="sm"
+          class="w-full min-w-0 sm:w-auto sm:min-w-28"
+          :aria-label="t('upstreamChannels.common.status')"
+        />
+        <Select
+          v-if="groupFilterOptions.length > 1"
+          v-model="groupFilter"
+          :options="groupFilterOptions"
+          :searchable="false"
+          size="sm"
+          class="w-full min-w-0 sm:w-auto sm:min-w-36"
+          :aria-label="t('upstreamChannels.apiKeys.colGroup')"
+        />
+      </div>
+    </div>
 
     <UAlert
       v-if="!channelId"
@@ -64,116 +70,145 @@
       icon="i-lucide-info"
       :title="t('upstreamChannels.apiKeys.noChannelHint')"
     />
-    <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
-    <UAlert v-if="notice" color="success" variant="subtle" icon="i-lucide-check-circle-2" :title="notice" />
     <UAlert
-      v-if="revealed"
-      color="warning"
+      v-if="error"
+      role="alert"
+      color="error"
       variant="subtle"
-      icon="i-lucide-key-round"
-      :title="t('upstreamChannels.apiKeys.revealedTitle')"
+      icon="i-lucide-circle-alert"
+      :title="error"
+      close
+      @update:open="error = $event ? error : ''"
+    />
+    <div
+      v-if="notice"
+      role="status"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-success/30 bg-success/10 px-4 py-2.5 text-sm text-success"
     >
-      <div class="mt-1 flex flex-wrap items-center gap-2">
-        <code class="wrap-anywhere rounded bg-elevated px-2 py-1 text-xs">{{ revealed }}</code>
+      <div class="flex min-w-0 items-center gap-2">
+        <UIcon name="i-lucide-check-circle-2" class="size-4 shrink-0" aria-hidden="true" />
+        <span class="break-words font-medium">{{ notice }}</span>
+      </div>
+      <div class="flex shrink-0 items-center gap-2">
+        <RouterLink
+          v-if="lastImportedAccountId"
+          to="/admin/accounts"
+          class="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-success/35 bg-default px-2.5 py-1 text-xs font-medium text-success hover:bg-success/10"
+        >
+          {{ t('upstreamChannels.apiKeys.importSuccessLink') }}
+          <UIcon name="i-lucide-arrow-up-right" class="size-3.5" aria-hidden="true" />
+        </RouterLink>
+        <UButton
+          icon="i-lucide-x"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          :aria-label="t('upstreamChannels.common.close')"
+          @click="notice = ''"
+        />
+      </div>
+    </div>
+
+    <!-- Single-line truncated reveal strip with copy + auto-hide countdown (mobile-ux §7) -->
+    <div
+      v-if="revealed"
+      role="status"
+      data-test="revealed-key-bar"
+      class="rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 text-sm"
+    >
+      <div class="flex items-center gap-2 font-medium text-warning">
+        <UIcon name="i-lucide-key-round" class="size-4 shrink-0" aria-hidden="true" />
+        <span>{{ t('upstreamChannels.apiKeys.revealedTitle', { seconds: revealSecondsLeft }) }}</span>
+      </div>
+      <div class="mt-2 flex min-w-0 items-center gap-2">
+        <code class="min-w-0 flex-1 truncate rounded-md border border-default bg-default px-2.5 py-1.5 font-mono text-xs text-highlighted" :title="revealed">
+          {{ revealed }}
+        </code>
+        <UButton
+          size="xs"
+          color="primary"
+          variant="soft"
+          icon="i-lucide-copy"
+          class="shrink-0 max-sm:min-h-11 pointer-coarse:min-h-11"
+          :label="t('upstreamChannels.common.copy')"
+          data-test="copy-revealed-key-btn"
+          @click="() => copyText(revealed)"
+        />
         <UButton
           size="xs"
           color="neutral"
           variant="outline"
-          class="max-sm:min-h-11 pointer-coarse:min-h-11"
+          class="shrink-0 max-sm:min-h-11 pointer-coarse:min-h-11"
           :label="t('upstreamChannels.common.hide')"
-          @click="revealed = ''"
+          @click="clearRevealed"
         />
       </div>
-    </UAlert>
+    </div>
 
-    <div class="card overflow-hidden rounded-xl">
-      <div class="divide-y divide-default md:hidden">
-        <article v-for="key in rows" :key="`mobile-${key.id}`" class="space-y-2.5 p-3.5 text-sm">
+    <UPageCard variant="outline" :ui="{ container: 'p-0 sm:p-0 gap-y-0', body: 'p-0' }">
+      <!-- Mobile cards (<md) -->
+      <div class="divide-y divide-default md:hidden" :aria-busy="loading">
+        <template v-if="showSkeleton">
+          <div v-for="i in 3" :key="`ks-${i}`" class="space-y-2 p-4">
+            <USkeleton class="h-4 w-40 rounded" />
+            <USkeleton class="h-3 w-56 rounded" />
+            <USkeleton class="h-8 w-full rounded" />
+          </div>
+        </template>
+        <article v-for="key in rows" :key="`mobile-${key.id}`" class="space-y-2.5 p-4 text-sm">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
-              <p class="font-medium tabular-nums text-highlighted">{{ key.name || `#${key.id}` }}</p>
-              <p v-if="key.key_masked" class="mt-0.5 break-all font-mono text-xs text-muted">{{ key.key_masked }}</p>
+              <div class="flex flex-wrap items-center gap-1.5">
+                <p class="font-medium tabular-nums text-highlighted">{{ key.name || `#${key.id}` }}</p>
+                <UBadge v-if="isLowQuota(key)" color="warning" variant="subtle" size="xs">{{ t('upstreamChannels.apiKeys.lowQuotaBadge') }}</UBadge>
+                <UBadge v-if="isExpiringSoon(key)" color="error" variant="subtle" size="xs">{{ t('upstreamChannels.apiKeys.expiringSoonBadge') }}</UBadge>
+              </div>
+              <p v-if="key.key_masked" class="mt-0.5 truncate font-mono text-xs text-muted">{{ key.key_masked }}</p>
             </div>
-            <UBadge :color="statusBadgeColor(key.status)" size="sm" variant="subtle" class="shrink-0">
+            <UBadge :color="statusBadgeColor(key.status)" size="xs" variant="subtle" class="shrink-0">
               {{ statusBadgeLabel(key.status) }}
             </UBadge>
           </div>
           <div class="space-y-1 text-xs tabular-nums">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="whitespace-nowrap text-muted">
+              <span class="text-muted">
                 {{ t('upstreamChannels.apiKeys.colGroup') }}:
                 <span class="text-highlighted">{{ key.group_name || (key.group_id ? `#${key.group_id}` : '—') }}</span>
                 <span v-if="key.group_ratio"> × {{ key.group_ratio }}</span>
               </span>
               <span class="text-muted">
                 {{ t('upstreamChannels.apiKeys.expires') }}:
-                {{ key.expires_at ? formatTime(key.expires_at) : t('upstreamChannels.common.never') }}
+                {{ key.expires_at ? formatUpstreamTime(key.expires_at) : t('upstreamChannels.common.never') }}
               </span>
             </div>
-            <div class="text-highlighted">
-              <template v-if="isNewAPI">
-                <p v-if="key.unlimited_quota">
-                  {{ t('upstreamChannels.common.unlimited') }}
-                  <span class="text-muted"> · {{ t('upstreamChannels.apiKeys.used') }} ${{ formatMoney(key.quota_used) }}</span>
-                </p>
-                <p v-else>
-                  ${{ formatMoney(key.quota_used) }} / ${{ formatMoney(key.quota) }}
-                  <span class="text-muted"> · {{ t('upstreamChannels.apiKeys.remain') }} ${{ formatMoney(key.remain_quota ?? Math.max(0, key.quota - key.quota_used)) }}</span>
-                </p>
-              </template>
-              <p v-else>
-                {{ formatMoney(key.quota_used) }} / {{ key.quota > 0 ? formatMoney(key.quota) : t('upstreamChannels.common.unlimited') }}
-              </p>
+            <div class="space-y-1 text-highlighted">
+              <p>{{ quotaSummaryText(key) }}</p>
+              <div v-if="quotaPercent(key) !== null" class="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+                <div class="h-full rounded-full" :class="quotaBarClass(quotaPercent(key)!)" :style="{ width: `${quotaPercent(key)!}%` }" />
+              </div>
             </div>
-            <p v-if="!isNewAPI" class="text-muted">
-              5h {{ formatMoney(key.rate_limit_5h) }} · 1d {{ formatMoney(key.rate_limit_1d) }} · 7d {{ formatMoney(key.rate_limit_7d) }}
+            <p v-if="hasNonZeroLimits(key)" class="text-muted">
+              5h ${{ formatMoney(key.rate_limit_5h) }} · 1d ${{ formatMoney(key.rate_limit_1d) }} · 7d ${{ formatMoney(key.rate_limit_7d) }}
             </p>
             <p v-if="key.ip_whitelist?.length" class="text-muted">{{ t('upstreamChannels.apiKeys.allowIps') }}: {{ key.ip_whitelist.join(', ') }}</p>
             <p v-if="key.ip_blacklist?.length" class="text-muted">{{ t('upstreamChannels.apiKeys.denyIps') }}: {{ key.ip_blacklist.join(', ') }}</p>
           </div>
-          <div class="flex flex-wrap gap-1.5 border-t border-default/60 pt-2">
+          <div class="flex flex-wrap gap-1.5 border-t border-default/60 pt-2.5">
+            <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-copy" class="min-h-11" :label="t('upstreamChannels.apiKeys.copyKey')" @click="() => revealAndCopy(key)" />
             <UButton
               v-if="key.status === 'active' || key.status === 'disabled'"
               size="xs"
               color="neutral"
               variant="outline"
-              class="min-h-9"
+              class="min-h-11"
               :loading="togglingId === key.id"
               :label="key.status === 'active' ? t('upstreamChannels.apiKeys.disable') : t('upstreamChannels.apiKeys.enable')"
-              @click="toggleStatus(key)"
+              @click="() => toggleStatus(key)"
             />
-            <UButton
-              size="xs"
-              color="primary"
-              variant="soft"
-              class="min-h-9"
-              :label="t('upstreamChannels.apiKeys.importPool')"
-              @click="openImport(key)"
-            />
-            <UButton
-              size="xs"
-              color="neutral"
-              variant="outline"
-              class="min-h-9"
-              :label="t('upstreamChannels.apiKeys.reveal')"
-              @click="reveal(key)"
-            />
-            <UButton
-              size="xs"
-              color="neutral"
-              variant="outline"
-              class="min-h-9"
-              :label="t('upstreamChannels.common.edit')"
-              @click="openEdit(key)"
-            />
-            <UButton
-              size="xs"
-              color="error"
-              variant="outline"
-              class="min-h-9"
-              :label="t('upstreamChannels.common.delete')"
-              @click="askDelete(key)"
-            />
+            <UButton size="xs" color="primary" variant="soft" class="min-h-11" :label="t('upstreamChannels.apiKeys.importPool')" @click="() => openImport(key)" />
+            <UButton size="xs" color="neutral" variant="outline" class="min-h-11" :label="t('upstreamChannels.apiKeys.reveal')" @click="() => reveal(key)" />
+            <UButton size="xs" color="neutral" variant="outline" class="min-h-11" :label="t('upstreamChannels.common.edit')" @click="() => openEdit(key)" />
+            <UButton size="xs" color="error" variant="outline" class="min-h-11" :label="t('upstreamChannels.common.delete')" @click="() => askDelete(key)" />
           </div>
         </article>
         <p v-if="!rows.length && !loading" class="p-8 text-center text-sm text-muted">
@@ -181,146 +216,135 @@
         </p>
       </div>
 
-      <div class="hidden overflow-x-auto md:block">
-      <table class="w-full min-w-[920px] text-sm">
-        <thead>
-          <tr class="border-b border-default text-left text-xs text-muted">
-            <th class="p-3 font-medium">{{ t('upstreamChannels.apiKeys.colName') }}</th>
-            <th class="p-3 font-medium">{{ t('upstreamChannels.apiKeys.colGroup') }}</th>
-            <th class="p-3 font-medium">{{ t('upstreamChannels.apiKeys.colQuota') }}</th>
-            <th class="p-3 font-medium">{{ t('upstreamChannels.apiKeys.colLimits') }}</th>
-            <th class="p-3 font-medium">{{ t('upstreamChannels.apiKeys.colStatus') }}</th>
-            <th class="p-3 text-right font-medium">{{ t('upstreamChannels.apiKeys.colActions') }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="key in rows" :key="key.id" class="border-b border-default last:border-b-0 align-top">
-            <td class="p-3">
-              <p class="font-medium tabular-nums text-highlighted">{{ key.name || `#${key.id}` }}</p>
-              <p v-if="key.key_masked" class="mt-0.5 font-mono text-xs text-muted">{{ key.key_masked }}</p>
-              <p class="mt-0.5 text-xs tabular-nums text-muted">
-                {{ t('upstreamChannels.apiKeys.expires') }}:
-                {{ key.expires_at ? formatTime(key.expires_at) : t('upstreamChannels.common.never') }}
-                <span v-if="key.last_used_at">
-                  · {{ t('upstreamChannels.apiKeys.lastUsed') }} {{ formatTime(key.last_used_at) }}
-                </span>
-              </p>
-            </td>
-            <td class="whitespace-nowrap p-3 text-xs">
-              {{ key.group_name || (key.group_id ? `#${key.group_id}` : '—') }}
-              <span v-if="key.group_ratio" class="text-muted"> × {{ key.group_ratio }}</span>
-            </td>
-            <td class="p-3 text-xs tabular-nums">
-              <template v-if="isNewAPI">
-                <p v-if="key.unlimited_quota">
-                  {{ t('upstreamChannels.common.unlimited') }}
-                  <span class="text-muted"> · {{ t('upstreamChannels.apiKeys.used') }} ${{ formatMoney(key.quota_used) }}</span>
+      <!-- Desktop table -->
+      <div class="hidden overflow-x-auto md:block" :aria-busy="loading">
+        <table class="w-full min-w-[900px] text-sm">
+          <thead>
+            <tr class="border-b border-default bg-elevated/50 text-left text-xs text-muted">
+              <th class="px-4 py-2.5 font-medium">{{ t('upstreamChannels.apiKeys.colName') }}</th>
+              <th class="px-3 py-2.5 font-medium">{{ t('upstreamChannels.apiKeys.colGroup') }}</th>
+              <th class="px-3 py-2.5 font-medium">{{ t('upstreamChannels.apiKeys.colQuota') }}</th>
+              <th class="px-3 py-2.5 font-medium">{{ t('upstreamChannels.apiKeys.colLimits') }}</th>
+              <th class="px-3 py-2.5 font-medium">{{ t('upstreamChannels.apiKeys.colStatus') }}</th>
+              <th class="px-4 py-2.5 text-right font-medium">{{ t('upstreamChannels.apiKeys.colActions') }}</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-default">
+            <tr v-for="key in rows" :key="key.id" class="align-top transition-colors hover:bg-muted/30">
+              <td class="px-4 py-3">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <p class="font-medium tabular-nums text-highlighted">{{ key.name || `#${key.id}` }}</p>
+                  <UBadge v-if="isLowQuota(key)" color="warning" variant="subtle" size="xs">{{ t('upstreamChannels.apiKeys.lowQuotaBadge') }}</UBadge>
+                  <UBadge v-if="isExpiringSoon(key)" color="error" variant="subtle" size="xs">{{ t('upstreamChannels.apiKeys.expiringSoonBadge') }}</UBadge>
+                </div>
+                <p v-if="key.key_masked" class="mt-0.5 font-mono text-xs text-muted">{{ key.key_masked }}</p>
+                <p class="mt-0.5 text-xs tabular-nums text-muted">
+                  {{ t('upstreamChannels.apiKeys.expires') }}:
+                  {{ key.expires_at ? formatUpstreamTime(key.expires_at) : t('upstreamChannels.common.never') }}
+                  <span v-if="key.last_used_at"> · {{ t('upstreamChannels.apiKeys.lastUsed') }} {{ formatUpstreamTime(key.last_used_at) }}</span>
                 </p>
-                <p v-else>
-                  ${{ formatMoney(key.quota_used) }} / ${{ formatMoney(key.quota) }}
-                  <span class="text-muted"> · {{ t('upstreamChannels.apiKeys.remain') }} ${{ formatMoney(key.remain_quota ?? Math.max(0, key.quota - key.quota_used)) }}</span>
-                </p>
-              </template>
-              <p v-else>
-                {{ formatMoney(key.quota_used) }} / {{ key.quota > 0 ? formatMoney(key.quota) : t('upstreamChannels.common.unlimited') }}
-              </p>
-            </td>
-            <td class="p-3 text-xs tabular-nums text-muted">
-              <template v-if="!isNewAPI">
-                <p>5h {{ formatMoney(key.rate_limit_5h) }} · 1d {{ formatMoney(key.rate_limit_1d) }} · 7d {{ formatMoney(key.rate_limit_7d) }}</p>
-                <p>{{ t('upstreamChannels.apiKeys.used') }} {{ formatMoney(key.usage_5h) }} / {{ formatMoney(key.usage_1d) }} / {{ formatMoney(key.usage_7d) }}</p>
-              </template>
-              <p v-if="key.ip_whitelist?.length">{{ t('upstreamChannels.apiKeys.allowIps') }}: {{ key.ip_whitelist.join(', ') }}</p>
-              <p v-if="key.ip_blacklist?.length">{{ t('upstreamChannels.apiKeys.denyIps') }}: {{ key.ip_blacklist.join(', ') }}</p>
-              <span v-if="isNewAPI && !key.ip_whitelist?.length && !key.ip_blacklist?.length">—</span>
-            </td>
-            <td class="p-3">
-              <UBadge :color="statusBadgeColor(key.status)" size="sm" variant="subtle">
-                {{ statusBadgeLabel(key.status) }}
-              </UBadge>
-            </td>
-            <td class="p-3">
-              <div class="flex flex-wrap justify-end gap-1">
-                <UButton
-                  v-if="key.status === 'active' || key.status === 'disabled'"
-                  size="xs"
-                  color="neutral"
-                  variant="ghost"
-                  class="max-sm:min-h-11 pointer-coarse:min-h-11"
-                  :loading="togglingId === key.id"
-                  :label="key.status === 'active' ? t('upstreamChannels.apiKeys.disable') : t('upstreamChannels.apiKeys.enable')"
-                  data-test="toggle-key-status"
-                  @click="toggleStatus(key)"
-                />
-                <UButton
-                  size="xs"
-                  color="primary"
-                  variant="ghost"
-                  class="max-sm:min-h-11 pointer-coarse:min-h-11"
-                  :label="t('upstreamChannels.apiKeys.importPool')"
-                  data-test="import-key-btn"
-                  @click="openImport(key)"
-                />
-                <UButton
-                  size="xs"
-                  color="neutral"
-                  variant="ghost"
-                  class="max-sm:min-h-11 pointer-coarse:min-h-11"
-                  :label="t('upstreamChannels.apiKeys.reveal')"
-                  @click="reveal(key)"
-                />
-                <UButton
-                  size="xs"
-                  color="neutral"
-                  variant="ghost"
-                  class="max-sm:min-h-11 pointer-coarse:min-h-11"
-                  :label="t('upstreamChannels.common.edit')"
-                  @click="openEdit(key)"
-                />
-                <UButton
-                  size="xs"
-                  color="error"
-                  variant="ghost"
-                  class="max-sm:min-h-11 pointer-coarse:min-h-11"
-                  :label="t('upstreamChannels.common.delete')"
-                  @click="askDelete(key)"
-                />
-              </div>
-            </td>
-          </tr>
-          <tr v-if="!rows.length && !loading">
-            <td colspan="6" class="p-8 text-center text-muted">
-              {{ channelId ? t('upstreamChannels.apiKeys.empty') : t('upstreamChannels.apiKeys.pickChannelFirst') }}
-            </td>
-          </tr>
-        </tbody>
-      </table>
+              </td>
+              <td class="whitespace-nowrap px-3 py-3 text-xs">
+                <span class="text-highlighted">{{ key.group_name || (key.group_id ? `#${key.group_id}` : '—') }}</span>
+                <span v-if="key.group_ratio" class="text-muted"> × {{ key.group_ratio }}</span>
+              </td>
+              <td class="px-3 py-3 text-xs tabular-nums">
+                <p class="text-highlighted">{{ quotaSummaryText(key) }}</p>
+                <div v-if="quotaPercent(key) !== null" class="mt-1.5 h-1.5 w-28 overflow-hidden rounded-full bg-elevated">
+                  <div class="h-full rounded-full" :class="quotaBarClass(quotaPercent(key)!)" :style="{ width: `${quotaPercent(key)!}%` }" />
+                </div>
+              </td>
+              <td class="px-3 py-3 text-xs tabular-nums text-muted">
+                <template v-if="hasNonZeroLimits(key)">
+                  <p>5h ${{ formatMoney(key.rate_limit_5h) }} · 1d ${{ formatMoney(key.rate_limit_1d) }} · 7d ${{ formatMoney(key.rate_limit_7d) }}</p>
+                  <p>{{ t('upstreamChannels.apiKeys.used') }} ${{ formatMoney(key.usage_5h) }} / ${{ formatMoney(key.usage_1d) }} / ${{ formatMoney(key.usage_7d) }}</p>
+                </template>
+                <p v-if="key.ip_whitelist?.length">{{ t('upstreamChannels.apiKeys.allowIps') }}: {{ key.ip_whitelist.join(', ') }}</p>
+                <p v-if="key.ip_blacklist?.length">{{ t('upstreamChannels.apiKeys.denyIps') }}: {{ key.ip_blacklist.join(', ') }}</p>
+                <span v-if="!hasNonZeroLimits(key) && !key.ip_whitelist?.length && !key.ip_blacklist?.length">{{ t('upstreamChannels.apiKeys.noRateLimit') }}</span>
+              </td>
+              <td class="whitespace-nowrap px-3 py-3">
+                <UBadge :color="statusBadgeColor(key.status)" size="xs" variant="subtle" class="whitespace-nowrap">
+                  {{ statusBadgeLabel(key.status) }}
+                </UBadge>
+              </td>
+              <td class="px-4 py-3">
+                <div class="flex flex-col items-end gap-1">
+                  <div class="flex flex-nowrap items-center gap-1">
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      icon="i-lucide-copy"
+                      :aria-label="t('upstreamChannels.apiKeys.copyKey')"
+                      :title="t('upstreamChannels.apiKeys.copyKey')"
+                      @click="() => revealAndCopy(key)"
+                    />
+                    <UButton
+                      v-if="key.status === 'active' || key.status === 'disabled'"
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      class="whitespace-nowrap"
+                      :loading="togglingId === key.id"
+                      :label="key.status === 'active' ? t('upstreamChannels.apiKeys.disable') : t('upstreamChannels.apiKeys.enable')"
+                      data-test="toggle-key-status"
+                      @click="() => toggleStatus(key)"
+                    />
+                    <UButton
+                      size="xs"
+                      color="primary"
+                      variant="ghost"
+                      class="whitespace-nowrap"
+                      :label="t('upstreamChannels.apiKeys.importPool')"
+                      data-test="import-key-btn"
+                      @click="() => openImport(key)"
+                    />
+                  </div>
+                  <div class="flex flex-nowrap items-center gap-1">
+                    <UButton size="xs" color="neutral" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.apiKeys.reveal')" @click="() => reveal(key)" />
+                    <UButton size="xs" color="neutral" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.common.edit')" @click="() => openEdit(key)" />
+                    <UButton size="xs" color="error" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.common.delete')" @click="() => askDelete(key)" />
+                  </div>
+                </div>
+              </td>
+            </tr>
+            <tr v-if="!rows.length && !loading">
+              <td colspan="6" class="p-8 text-center text-muted">
+                {{ channelId ? t('upstreamChannels.apiKeys.empty') : t('upstreamChannels.apiKeys.pickChannelFirst') }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default p-3 text-sm text-muted">
+
+      <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default px-4 py-3 text-xs text-muted">
         <span class="tabular-nums">{{ t('upstreamChannels.apiKeys.countSummary', { total }) }}</span>
         <div class="flex items-center gap-2">
           <UButton
             icon="i-lucide-chevron-left"
             color="neutral"
             variant="ghost"
+            size="xs"
             class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             :disabled="loading || page <= 1"
             :aria-label="t('upstreamChannels.common.prevPage')"
-            @click="load(page - 1)"
+            @click="() => load(page - 1)"
           />
           <span class="tabular-nums">{{ page }} / {{ pages || 1 }}</span>
           <UButton
             icon="i-lucide-chevron-right"
             color="neutral"
             variant="ghost"
+            size="xs"
             class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
             :disabled="loading || page >= pages"
             :aria-label="t('upstreamChannels.common.nextPage')"
-            @click="load(page + 1)"
+            @click="() => load(page + 1)"
           />
         </div>
       </div>
-    </div>
+    </UPageCard>
 
     <!-- Create / Edit Key Dialog -->
     <BaseDialog
@@ -329,13 +353,12 @@
       @close="dialogOpen = false"
     >
       <div class="space-y-4">
+        <UAlert v-if="dialogError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="dialogError" />
         <div class="grid gap-3 sm:grid-cols-2">
-          <label class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.fieldName') }}
-            <UInput v-model="form.name" class="mt-1 w-full" />
-          </label>
-          <div class="space-y-1">
-            <span class="block text-xs text-muted">{{ t('upstreamChannels.apiKeys.fieldGroup') }}</span>
+          <UFormField :label="t('upstreamChannels.apiKeys.fieldName')">
+            <UInput v-model="form.name" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('upstreamChannels.apiKeys.fieldGroup')">
             <Select
               v-if="isNewAPI"
               v-model="form.group_name"
@@ -350,78 +373,61 @@
               :searchable="false"
               :aria-label="t('upstreamChannels.apiKeys.fieldGroup')"
             />
-          </div>
+          </UFormField>
 
-          <label v-if="!editingKey && !isNewAPI" class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.fieldCustomKey') }}
-            <UInput v-model="form.custom_key" class="mt-1 w-full" autocomplete="off" />
-          </label>
+          <UFormField v-if="!editingKey && !isNewAPI" :label="t('upstreamChannels.apiKeys.fieldCustomKey')">
+            <UInput v-model="form.custom_key" class="w-full" autocomplete="off" />
+          </UFormField>
 
-          <div v-if="editingKey" class="space-y-1">
-            <span class="block text-xs text-muted">{{ t('upstreamChannels.common.status') }}</span>
+          <UFormField v-if="editingKey" :label="t('upstreamChannels.common.status')">
             <Select
               v-model="form.status"
               :options="keyStatusOptions"
               :searchable="false"
               :aria-label="t('upstreamChannels.common.status')"
             />
+          </UFormField>
+
+          <div v-if="isNewAPI" class="flex items-end pb-2">
+            <USwitch v-model="form.unlimited_quota" :label="t('upstreamChannels.apiKeys.fieldUnlimitedQuota')" />
           </div>
 
-          <label v-if="isNewAPI" class="inline-flex items-center gap-2 self-end pb-2 text-sm">
-            <USwitch v-model="form.unlimited_quota" />
-            <span>{{ t('upstreamChannels.apiKeys.fieldUnlimitedQuota') }}</span>
-          </label>
+          <UFormField v-if="!isNewAPI || !form.unlimited_quota" :label="isNewAPI ? t('upstreamChannels.apiKeys.fieldNewAPIQuota') : t('upstreamChannels.apiKeys.fieldQuota')">
+            <UInput v-model.number="form.quota" type="number" min="0" step="0.01" class="w-full" />
+          </UFormField>
 
-          <label v-if="!isNewAPI || !form.unlimited_quota" class="text-xs text-muted">
-            {{ isNewAPI ? t('upstreamChannels.apiKeys.fieldNewAPIQuota') : t('upstreamChannels.apiKeys.fieldQuota') }}
-            <UInput v-model.number="form.quota" type="number" min="0" step="0.01" class="mt-1 w-full" />
-          </label>
-
-          <label v-if="!editingKey" class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.fieldExpiresDays') }}
-            <UInput v-model.number="form.expires_in_days" type="number" min="0" step="1" class="mt-1 w-full" />
-          </label>
-          <label v-else class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.fieldExpiresAt') }}
-            <UInput v-model="form.expires_at" type="datetime-local" class="mt-1 w-full" />
-          </label>
+          <UFormField v-if="!editingKey" :label="t('upstreamChannels.apiKeys.fieldExpiresDays')">
+            <UInput v-model.number="form.expires_in_days" type="number" min="0" step="1" class="w-full" />
+          </UFormField>
+          <UFormField v-else :label="t('upstreamChannels.apiKeys.fieldExpiresAt')">
+            <UInput v-model="form.expires_at" type="datetime-local" class="w-full" data-test="api-key-expires-input" />
+          </UFormField>
         </div>
 
         <div v-if="!isNewAPI" class="grid gap-3 sm:grid-cols-3">
-          <label class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.limit5h') }}
-            <UInput v-model.number="form.rate_limit_5h" type="number" min="0" step="0.01" class="mt-1 w-full" />
-          </label>
-          <label class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.limit1d') }}
-            <UInput v-model.number="form.rate_limit_1d" type="number" min="0" step="0.01" class="mt-1 w-full" />
-          </label>
-          <label class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.limit7d') }}
-            <UInput v-model.number="form.rate_limit_7d" type="number" min="0" step="0.01" class="mt-1 w-full" />
-          </label>
+          <UFormField :label="t('upstreamChannels.apiKeys.limit5h')">
+            <UInput v-model.number="form.rate_limit_5h" type="number" min="0" step="0.01" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('upstreamChannels.apiKeys.limit1d')">
+            <UInput v-model.number="form.rate_limit_1d" type="number" min="0" step="0.01" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('upstreamChannels.apiKeys.limit7d')">
+            <UInput v-model.number="form.rate_limit_7d" type="number" min="0" step="0.01" class="w-full" />
+          </UFormField>
         </div>
 
         <div class="grid gap-3 sm:grid-cols-2">
-          <label class="text-xs text-muted" :class="isNewAPI ? 'sm:col-span-2' : ''">
-            {{ t('upstreamChannels.apiKeys.ipWhitelist') }}
-            <UInput v-model="form.ip_whitelist" class="mt-1 w-full" />
-          </label>
-          <label v-if="!isNewAPI" class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.ipBlacklist') }}
-            <UInput v-model="form.ip_blacklist" class="mt-1 w-full" />
-          </label>
+          <UFormField :label="t('upstreamChannels.apiKeys.ipWhitelist')" :class="isNewAPI ? 'sm:col-span-2' : ''">
+            <UInput v-model="form.ip_whitelist" class="w-full" />
+          </UFormField>
+          <UFormField v-if="!isNewAPI" :label="t('upstreamChannels.apiKeys.ipBlacklist')">
+            <UInput v-model="form.ip_blacklist" class="w-full" />
+          </UFormField>
         </div>
 
         <div v-if="editingKey && !isNewAPI" class="flex flex-wrap gap-4 text-sm">
-          <label class="inline-flex items-center gap-2">
-            <USwitch v-model="form.reset_quota" />
-            <span>{{ t('upstreamChannels.apiKeys.resetQuota') }}</span>
-          </label>
-          <label class="inline-flex items-center gap-2">
-            <USwitch v-model="form.reset_rate_limit_usage" />
-            <span>{{ t('upstreamChannels.apiKeys.resetRateLimit') }}</span>
-          </label>
+          <USwitch v-model="form.reset_quota" :label="t('upstreamChannels.apiKeys.resetQuota')" />
+          <USwitch v-model="form.reset_rate_limit_usage" :label="t('upstreamChannels.apiKeys.resetRateLimit')" />
         </div>
       </div>
       <template #footer>
@@ -439,41 +445,39 @@
       @close="closeImport"
     >
       <div class="space-y-4">
+        <UAlert v-if="importError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="importError" />
+        <div v-if="importTarget" class="rounded-lg border border-default bg-muted/40 px-3 py-2 text-xs text-muted">
+          <span class="font-medium text-highlighted">{{ t('upstreamChannels.apiKeys.importSourceSummary') }}:</span>
+          {{ selectedChannel?.name }} · {{ importTarget.name || `#${importTarget.id}` }}
+          <span v-if="importTarget.group_name"> · {{ importTarget.group_name }}</span>
+        </div>
         <p class="text-xs leading-5 text-muted">{{ t('upstreamChannels.apiKeys.importDescription') }}</p>
         <div class="grid gap-3 sm:grid-cols-2">
-          <label class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.importAccountName') }}
-            <UInput v-model="importForm.name" class="mt-1 w-full" />
-          </label>
-          <div class="space-y-1">
-            <span class="block text-xs text-muted">{{ t('upstreamChannels.apiKeys.importPlatform') }}</span>
+          <UFormField :label="t('upstreamChannels.apiKeys.importAccountName')">
+            <UInput v-model="importForm.name" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('upstreamChannels.apiKeys.importPlatform')">
             <Select
               v-model="importForm.platform"
               :options="importPlatformOptions"
               :searchable="false"
               :aria-label="t('upstreamChannels.apiKeys.importPlatform')"
             />
-          </div>
-          <label class="text-xs text-muted sm:col-span-2">
-            {{ t('upstreamChannels.apiKeys.importBaseUrl') }}
-            <UInput v-model="importForm.base_url" class="mt-1 w-full" placeholder="https://api.example.com" />
-          </label>
-          <label class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.importConcurrency') }}
-            <UInput v-model.number="importForm.concurrency" type="number" min="1" step="1" class="mt-1 w-full" />
-          </label>
-          <label class="text-xs text-muted">
-            {{ t('upstreamChannels.apiKeys.importPriority') }}
-            <UInput v-model.number="importForm.priority" type="number" min="0" step="1" class="mt-1 w-full" />
-          </label>
+          </UFormField>
+          <UFormField :label="t('upstreamChannels.apiKeys.importBaseUrl')" class="sm:col-span-2">
+            <UInput v-model="importForm.base_url" class="w-full" placeholder="https://api.example.com" />
+          </UFormField>
+          <UFormField :label="t('upstreamChannels.apiKeys.importConcurrency')">
+            <UInput v-model.number="importForm.concurrency" type="number" min="1" step="1" class="w-full" />
+          </UFormField>
+          <UFormField :label="t('upstreamChannels.apiKeys.importPriority')">
+            <UInput v-model.number="importForm.priority" type="number" min="0" step="1" class="w-full" />
+          </UFormField>
         </div>
-        <div class="space-y-2.5 rounded-xl border border-default bg-default/40 p-3">
+        <div class="space-y-2.5 rounded-xl border border-default bg-muted/30 p-3">
           <label class="flex items-center justify-between gap-3 text-sm">
             <span>{{ t('upstreamChannels.apiKeys.importPoolModeToggle') }}</span>
-            <USwitch
-              v-model="importForm.pool_mode"
-              data-test="import-pool-mode-switch"
-            />
+            <USwitch v-model="importForm.pool_mode" data-test="import-pool-mode-switch" />
           </label>
           <label class="flex items-center justify-between gap-3 text-sm">
             <span>{{ t('upstreamChannels.apiKeys.importProbeToggle') }}</span>
@@ -500,18 +504,17 @@
                 @update:model-value="handleImportBalanceAlertChange(Boolean($event))"
               />
             </label>
-            <label v-if="importForm.balance_alert_enabled" class="block text-xs text-muted">
-              {{ t('upstreamChannels.apiKeys.importBalanceAlertThreshold') }}
+            <UFormField v-if="importForm.balance_alert_enabled" :label="t('upstreamChannels.apiKeys.importBalanceAlertThreshold')">
               <UInput
                 v-model="importForm.balance_alert_threshold"
                 type="number"
                 min="0"
                 max="10000000"
                 step="any"
-                class="mt-1 w-full"
+                class="w-full"
                 data-test="import-balance-alert-threshold"
               />
-            </label>
+            </UFormField>
           </div>
         </div>
       </div>
@@ -545,20 +548,30 @@
       </template>
     </BaseDialog>
 
-    <!-- 上游子密钥的创建/修改/删除/明文回读/导入走 step-up 2FA 弹窗 -->
     <TotpStepUpDialog :controller="stepUp" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
-import PageToolbar from '@/components/layout/PageToolbar.vue'
-import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from '@/composables/useStepUp'
+import UpstreamChannelContextBar from '@/components/admin/upstream/UpstreamChannelContextBar.vue'
+import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { writeClipboardText } from '@/composables/useClipboard'
+import {
+  extractUpstreamError,
+  formatUpstreamTime,
+  fromLocalDateTimeInput,
+  toLocalDateTimeInput,
+  useChannelStepUp,
+  useUpstreamChannelsWorkspace,
+} from '@/composables/useUpstreamChannelsWorkspace'
 import accountsAPI from '@/api/admin/accounts'
+import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import {
   DEFAULT_POOL_MODE_RETRY_COUNT,
   DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD,
@@ -569,21 +582,20 @@ import type { AccountPlatform } from '@/types'
 import {
   createUpstreamAPIKey,
   deleteUpstreamAPIKey,
-  listChannels,
   listUpstreamAPIKeyGroups,
   listUpstreamAPIKeys,
   revealUpstreamAPIKey,
   updateUpstreamAPIKey,
   type UpstreamAPIKey,
   type UpstreamAPIKeyGroup,
-  type UpstreamChannel,
 } from '@/api/admin/upstreamChannel'
 
 const { t } = useI18n()
-const stepUp = useStepUp()
+const workspace = useUpstreamChannelsWorkspace()
+const channels = workspace.channels
+const channelId = workspace.selectedChannelId
+const selectedChannel = workspace.selectedChannel
 
-const channels = ref<UpstreamChannel[]>([])
-const channelId = ref<number | null>(null)
 const rows = ref<UpstreamAPIKey[]>([])
 const groups = ref<UpstreamAPIKeyGroup[]>([])
 const groupsLoadFailed = ref(false)
@@ -593,10 +605,18 @@ const pages = ref(1)
 const pageSize = 20
 const search = ref('')
 const statusFilter = ref('all')
+const groupFilter = ref('all')
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
+const dialogError = ref('')
+const importError = ref('')
+const lastImportedAccountId = ref<number | null>(null)
+const showSkeleton = useDelayedLoading(loading, { delayMs: 180, hasData: () => rows.value.length > 0 })
+
 const revealed = ref('')
+const revealSecondsLeft = ref(30)
+let revealTimer: ReturnType<typeof setInterval> | null = null
 
 const dialogOpen = ref(false)
 const editingKey = ref<UpstreamAPIKey | null>(null)
@@ -620,18 +640,49 @@ const importForm = reactive({
   balance_alert_threshold: String(DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD),
 })
 
+const { stepUp, runWithStepUp } = useChannelStepUp({
+  onError: msg => {
+    if (importTarget.value) importError.value = msg
+    else if (dialogOpen.value) dialogError.value = msg
+    else error.value = msg
+  },
+  onCancel: msg => {
+    notice.value = msg
+  },
+})
+
+function setRevealed(value: string) {
+  clearRevealed()
+  revealed.value = value
+  revealSecondsLeft.value = 30
+  revealTimer = setInterval(() => {
+    revealSecondsLeft.value -= 1
+    if (revealSecondsLeft.value <= 0) clearRevealed()
+  }, 1000)
+}
+
+function clearRevealed() {
+  revealed.value = ''
+  if (revealTimer) {
+    clearInterval(revealTimer)
+    revealTimer = null
+  }
+}
+
+async function copyText(text: string) {
+  const ok = await writeClipboardText(text)
+  if (ok) notice.value = t('upstreamChannels.apiKeys.keyCopied')
+  else error.value = t('upstreamChannels.common.copyFailed')
+}
+
 function handleImportProbeChange(enabled: boolean) {
   importForm.upstream_billing_probe_enabled = enabled
-  if (!enabled) {
-    importForm.upstream_billing_rate_sync_enabled = false
-  }
+  if (!enabled) importForm.upstream_billing_rate_sync_enabled = false
 }
 
 function handleImportRateSyncChange(enabled: boolean) {
   importForm.upstream_billing_rate_sync_enabled = enabled
-  if (enabled) {
-    importForm.upstream_billing_probe_enabled = true
-  }
+  if (enabled) importForm.upstream_billing_probe_enabled = true
 }
 
 function handleImportBalanceAlertChange(enabled: boolean) {
@@ -644,7 +695,6 @@ function handleImportBalanceAlertChange(enabled: boolean) {
   }
 }
 
-const selectedChannel = computed(() => channels.value.find(c => c.id === channelId.value) ?? null)
 const isNewAPI = computed(() => selectedChannel.value?.site_kind === 'newapi')
 
 const channelOptions = computed(() =>
@@ -660,6 +710,11 @@ const statusFilterOptions = computed(() => [
   { label: t('upstreamChannels.common.disabled'), value: 'disabled' },
 ])
 const keyStatusOptions = computed(() => statusFilterOptions.value.slice(1))
+
+const groupFilterOptions = computed(() => [
+  { label: t('upstreamChannels.apiKeys.allGroups'), value: 'all' },
+  ...groups.value.map(g => ({ label: g.name, value: String(g.id) })),
+])
 
 const sub2APIGroupOptions = computed(() => [
   {
@@ -689,16 +744,9 @@ const newAPIGroupOptions = computed(() => {
   return base
 })
 
-const importPlatformOptions: { label: string; value: AccountPlatform }[] = [
-  { label: 'OpenAI', value: 'openai' },
-  { label: 'Anthropic', value: 'anthropic' },
-  { label: 'Gemini', value: 'gemini' },
-  { label: 'DeepSeek', value: 'deepseek' },
-  { label: 'Kimi', value: 'kimi' },
-  { label: 'Zhipu', value: 'zhipu' },
-  { label: 'MiniMax', value: 'minimax' },
-  { label: 'Grok', value: 'grok' },
-]
+const importPlatformOptions = computed(() =>
+  CONCRETE_PLATFORM_OPTIONS.map(opt => ({ label: opt.label, value: opt.value as AccountPlatform }))
+)
 
 const form = reactive({
   name: '',
@@ -719,118 +767,127 @@ const form = reactive({
   reset_rate_limit_usage: false,
 })
 
-async function withStepUp<T>(action: () => Promise<T>): Promise<T | undefined> {
-  try {
-    return await stepUp.run(action)
-  } catch (err) {
-    if (isStepUpCancelled(err)) {
-      notice.value = t('upstreamChannels.stepUp.cancelled')
-      return undefined
-    }
-    if (isStepUpBlocked(err)) {
-      error.value =
-        stepUpBlockReason(err) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
-          ? t('upstreamChannels.stepUp.adminApiKeyForbidden')
-          : t('upstreamChannels.stepUp.totpRequired')
-      return undefined
-    }
-    throw err
-  }
-}
-
 function statusBadgeColor(status?: string): 'success' | 'neutral' | 'warning' | 'error' {
   switch (status) {
-    case 'active':
-      return 'success'
-    case 'expired':
-      return 'warning'
-    case 'quota_exhausted':
-      return 'error'
-    default:
-      return 'neutral'
+    case 'active': return 'success'
+    case 'expired': return 'warning'
+    case 'quota_exhausted': return 'error'
+    default: return 'neutral'
   }
 }
 
 function statusBadgeLabel(status?: string): string {
   switch (status) {
-    case 'active':
-      return t('upstreamChannels.common.active')
-    case 'disabled':
-      return t('upstreamChannels.common.disabled')
-    case 'expired':
-      return t('upstreamChannels.common.expired')
-    case 'quota_exhausted':
-      return t('upstreamChannels.common.quotaExhausted')
-    default:
-      return status || '—'
+    case 'active': return t('upstreamChannels.common.active')
+    case 'disabled': return t('upstreamChannels.common.disabled')
+    case 'expired': return t('upstreamChannels.common.expired')
+    case 'quota_exhausted': return t('upstreamChannels.common.quotaExhausted')
+    default: return status || '—'
   }
 }
 
-function formatTime(value?: string | null): string {
-  return value ? new Date(value).toLocaleString() : '—'
-}
 function formatMoney(value?: number | null): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—'
   return value.toFixed(2)
 }
-function reason(err: unknown, fallback: string): string {
-  const candidate = err as { message?: string }
-  return candidate?.message || fallback
-}
-function splitList(value: string): string[] {
-  return value
-    .split(/[,\n]/)
-    .map(item => item.trim())
-    .filter(Boolean)
+
+function quotaSummaryText(key: UpstreamAPIKey): string {
+  if (isNewAPI.value) {
+    if (key.unlimited_quota) {
+      return `${t('upstreamChannels.common.unlimited')} · ${t('upstreamChannels.apiKeys.used')} $${formatMoney(key.quota_used)}`
+    }
+    const remain = key.remain_quota ?? Math.max(0, key.quota - key.quota_used)
+    return `$${formatMoney(key.quota_used)} / $${formatMoney(key.quota)} · ${t('upstreamChannels.apiKeys.remain')} $${formatMoney(remain)}`
+  }
+  if (key.quota > 0) {
+    return `$${formatMoney(key.quota_used)} / $${formatMoney(key.quota)}`
+  }
+  return `$${formatMoney(key.quota_used)} / ${t('upstreamChannels.common.unlimited')}`
 }
 
-async function loadChannels() {
+function quotaPercent(key: UpstreamAPIKey): number | null {
+  if (key.unlimited_quota || key.quota <= 0) return null
+  const pct = (key.quota_used / key.quota) * 100
+  return Math.max(0, Math.min(100, pct))
+}
+
+function quotaBarClass(usedPct: number): string {
+  if (usedPct >= 90) return 'bg-error'
+  if (usedPct >= 75) return 'bg-warning'
+  return 'bg-primary'
+}
+
+function isLowQuota(key: UpstreamAPIKey): boolean {
+  const pct = quotaPercent(key)
+  return pct !== null && pct >= 85
+}
+
+function isExpiringSoon(key: UpstreamAPIKey): boolean {
+  if (!key.expires_at) return false
+  const ms = new Date(key.expires_at).getTime() - Date.now()
+  return Number.isFinite(ms) && ms > 0 && ms <= 7 * 86_400_000
+}
+
+function hasNonZeroLimits(key: UpstreamAPIKey): boolean {
+  if (isNewAPI.value) return false
+  return Boolean(key.rate_limit_5h || key.rate_limit_1d || key.rate_limit_7d || key.usage_5h || key.usage_1d || key.usage_7d)
+}
+
+function splitList(value: string): string[] {
+  return value.split(/[,\n]/).map(item => item.trim()).filter(Boolean)
+}
+
+async function refreshSelectedBalance() {
+  if (!selectedChannel.value) return
   try {
-    const result = await withStepUp(() => listChannels({ page: 1, pageSize: 100 }))
-    if (!result) return
-    channels.value = result.items ?? []
-    if (!channelId.value && channels.value.length) channelId.value = channels.value[0].id
+    await workspace.refreshChannelBalance(selectedChannel.value)
   } catch (err) {
-    error.value = reason(err, t('upstreamChannels.channels.loadFailed'))
+    error.value = extractUpstreamError(err, t('upstreamChannels.channels.balanceFailed'))
   }
 }
 
+let groupsSeq = 0
 async function loadGroups() {
-  const currentChannelId = channelId.value
-  if (!currentChannelId) return
+  const cid = channelId.value
+  if (!cid) return
+  const seq = ++groupsSeq
   groupsLoadFailed.value = false
   try {
-    const result = await withStepUp(() => listUpstreamAPIKeyGroups(currentChannelId))
-    if (!result) return
+    const result = await listUpstreamAPIKeyGroups(cid)
+    if (seq !== groupsSeq) return
     groups.value = result.items ?? []
   } catch {
-    groups.value = []
-    groupsLoadFailed.value = true
+    if (seq === groupsSeq) {
+      groups.value = []
+      groupsLoadFailed.value = true
+    }
   }
 }
 
+let loadSeq = 0
 async function load(pageValue = page.value) {
-  if (!channelId.value) return
+  const cid = channelId.value
+  if (!cid) return
+  const seq = ++loadSeq
   loading.value = true
   error.value = ''
   try {
-    const result = await withStepUp(() =>
-      listUpstreamAPIKeys(channelId.value!, {
-        page: pageValue,
-        pageSize,
-        search: search.value,
-        status: statusFilter.value === 'all' ? '' : statusFilter.value,
-      })
-    )
-    if (!result) return
+    const result = await listUpstreamAPIKeys(cid, {
+      page: pageValue,
+      pageSize,
+      search: search.value,
+      status: statusFilter.value === 'all' ? '' : statusFilter.value,
+      groupId: groupFilter.value === 'all' ? '' : groupFilter.value,
+    })
+    if (seq !== loadSeq) return
     rows.value = result.items ?? []
     total.value = result.total ?? 0
     pages.value = result.pages ?? 1
     page.value = result.page ?? pageValue
   } catch (err) {
-    error.value = reason(err, t('upstreamChannels.apiKeys.loadFailed'))
+    if (seq === loadSeq) error.value = extractUpstreamError(err, t('upstreamChannels.apiKeys.loadFailed'))
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -854,7 +911,7 @@ function openCreate() {
     reset_quota: false,
     reset_rate_limit_usage: false,
   })
-  error.value = ''
+  dialogError.value = ''
   dialogOpen.value = true
 }
 
@@ -877,7 +934,7 @@ function openEdit(key: UpstreamAPIKey) {
     quota: initialQuota,
     unlimited_quota: initialUnlimited,
     expires_in_days: null,
-    expires_at: key.expires_at ? new Date(key.expires_at).toISOString().slice(0, 16) : '',
+    expires_at: toLocalDateTimeInput(key.expires_at),
     rate_limit_5h: key.rate_limit_5h,
     rate_limit_1d: key.rate_limit_1d,
     rate_limit_7d: key.rate_limit_7d,
@@ -886,14 +943,14 @@ function openEdit(key: UpstreamAPIKey) {
     reset_quota: false,
     reset_rate_limit_usage: false,
   })
-  error.value = ''
+  dialogError.value = ''
   dialogOpen.value = true
 }
 
 async function save() {
   if (!channelId.value) return
   saving.value = true
-  error.value = ''
+  dialogError.value = ''
   try {
     if (editingKey.value) {
       let updatePayload: Record<string, unknown>
@@ -902,7 +959,7 @@ async function save() {
         const quotaChanged =
           form.unlimited_quota !== initialEditUnlimited.value ||
           (!form.unlimited_quota && Number(form.quota) !== Number(initialEditQuota.value))
-        const initialExpires = key.expires_at ? new Date(key.expires_at).toISOString().slice(0, 16) : ''
+        const initialExpires = toLocalDateTimeInput(key.expires_at)
         const initialAllowIPs = (key.ip_whitelist ?? []).join(', ')
         const metaChanged =
           form.name !== key.name ||
@@ -917,17 +974,13 @@ async function save() {
           updatePayload = {
             name: form.name,
             group_name: form.group_name,
-            expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : '',
+            expires_at: fromLocalDateTimeInput(form.expires_at),
             ip_whitelist: splitList(form.ip_whitelist),
           }
-          if (statusChanged) {
-            updatePayload.status = form.status
-          }
+          if (statusChanged) updatePayload.status = form.status
           if (quotaChanged) {
             updatePayload.unlimited_quota = form.unlimited_quota
-            if (!form.unlimited_quota) {
-              updatePayload.remain_quota = form.quota
-            }
+            if (!form.unlimited_quota) updatePayload.remain_quota = form.quota
           }
         }
       } else {
@@ -936,7 +989,7 @@ async function save() {
           group_id: form.group_id,
           status: form.status,
           quota: form.quota,
-          expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
+          expires_at: form.expires_at ? fromLocalDateTimeInput(form.expires_at) : null,
           ip_whitelist: splitList(form.ip_whitelist),
           ip_blacklist: splitList(form.ip_blacklist),
           reset_quota: form.reset_quota,
@@ -946,7 +999,7 @@ async function save() {
           rate_limit_7d: form.rate_limit_7d,
         }
       }
-      const updated = await withStepUp(() => updateUpstreamAPIKey(channelId.value!, editingKey.value!.id, updatePayload))
+      const updated = await runWithStepUp(() => updateUpstreamAPIKey(channelId.value!, editingKey.value!.id, updatePayload))
       if (!updated) return
       notice.value = t('upstreamChannels.apiKeys.updated')
     } else {
@@ -971,14 +1024,15 @@ async function save() {
             ip_whitelist: splitList(form.ip_whitelist),
             ip_blacklist: splitList(form.ip_blacklist),
           }
-      const created = await withStepUp(() => createUpstreamAPIKey(channelId.value!, createPayload))
+      const created = await runWithStepUp(() => createUpstreamAPIKey(channelId.value!, createPayload))
       if (!created) return
       notice.value = t('upstreamChannels.apiKeys.created')
     }
     dialogOpen.value = false
+    lastImportedAccountId.value = null
     await load()
   } catch (err) {
-    error.value = reason(err, t('upstreamChannels.apiKeys.saveFailed'))
+    dialogError.value = extractUpstreamError(err, t('upstreamChannels.apiKeys.saveFailed'))
   } finally {
     saving.value = false
   }
@@ -989,15 +1043,15 @@ async function toggleStatus(key: UpstreamAPIKey) {
   const nextStatus = key.status === 'active' ? 'disabled' : 'active'
   togglingId.value = key.id
   error.value = ''
+  notice.value = ''
+  lastImportedAccountId.value = null
   try {
-    const updated = await withStepUp(() => updateUpstreamAPIKey(channelId.value!, key.id, { status: nextStatus }))
+    const updated = await runWithStepUp(() => updateUpstreamAPIKey(channelId.value!, key.id, { status: nextStatus }))
     if (!updated) return
-    notice.value = t('upstreamChannels.apiKeys.statusToggled', {
-      status: statusBadgeLabel(nextStatus),
-    })
+    notice.value = t('upstreamChannels.apiKeys.statusToggled', { status: statusBadgeLabel(nextStatus) })
     await load()
   } catch (err) {
-    error.value = reason(err, t('upstreamChannels.apiKeys.saveFailed'))
+    error.value = extractUpstreamError(err, t('upstreamChannels.apiKeys.saveFailed'))
   } finally {
     togglingId.value = null
   }
@@ -1005,12 +1059,25 @@ async function toggleStatus(key: UpstreamAPIKey) {
 
 async function reveal(key: UpstreamAPIKey) {
   if (!channelId.value) return
+  error.value = ''
   try {
-    const result = await withStepUp(() => revealUpstreamAPIKey(channelId.value!, key.id))
+    const result = await runWithStepUp(() => revealUpstreamAPIKey(channelId.value!, key.id))
     if (!result) return
-    revealed.value = result.key
+    setRevealed(result.key)
   } catch (err) {
-    error.value = reason(err, t('upstreamChannels.apiKeys.revealFailed'))
+    error.value = extractUpstreamError(err, t('upstreamChannels.apiKeys.revealFailed'))
+  }
+}
+
+async function revealAndCopy(key: UpstreamAPIKey) {
+  if (!channelId.value) return
+  error.value = ''
+  try {
+    const result = await runWithStepUp(() => revealUpstreamAPIKey(channelId.value!, key.id))
+    if (!result) return
+    await copyText(result.key)
+  } catch (err) {
+    error.value = extractUpstreamError(err, t('upstreamChannels.apiKeys.revealFailed'))
   }
 }
 
@@ -1029,13 +1096,14 @@ function openImport(key: UpstreamAPIKey) {
   importForm.upstream_billing_rate_sync_enabled = true
   importForm.balance_alert_enabled = true
   importForm.balance_alert_threshold = String(DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD)
-  error.value = ''
+  importError.value = ''
 }
 
 function closeImport() {
   importOpSeq++
   importing.value = false
   importTarget.value = null
+  importError.value = ''
 }
 
 async function confirmImport() {
@@ -1055,9 +1123,7 @@ async function confirmImport() {
       auto_pause_threshold: null,
       auto_resume_enabled: false,
     },
-    (msg) => {
-      error.value = msg
-    },
+    (msg) => { importError.value = msg },
     t
   )
   if (!alertValidation.ok) return
@@ -1075,12 +1141,12 @@ async function confirmImport() {
     upstream_balance_alert: alertValidation.payload,
   }
   importing.value = true
-  error.value = ''
+  importError.value = ''
   try {
-    const revealedKey = await withStepUp(() => revealUpstreamAPIKey(cid, target.id))
-    if (opId !== importOpSeq || !revealedKey?.key) return
-    const created = await withStepUp(() =>
-      accountsAPI.create({
+    const created = await runWithStepUp(async () => {
+      const revealedKey = await revealUpstreamAPIKey(cid, target.id)
+      if (opId !== importOpSeq || !revealedKey?.key) return null
+      return accountsAPI.create({
         name: snapshot.name,
         platform: snapshot.platform,
         type: 'apikey',
@@ -1098,17 +1164,16 @@ async function confirmImport() {
         upstream_billing_probe_enabled: snapshot.upstream_billing_probe_enabled,
         upstream_billing_rate_sync_enabled: snapshot.upstream_billing_rate_sync_enabled,
       })
-    )
+    })
     if (opId !== importOpSeq || !created) return
+    lastImportedAccountId.value = created.id
     notice.value = t('upstreamChannels.apiKeys.importSuccess', { name: created.name, id: created.id })
     importTarget.value = null
   } catch (err) {
     if (opId !== importOpSeq) return
-    error.value = reason(err, t('upstreamChannels.apiKeys.importFailed'))
+    importError.value = extractUpstreamError(err, t('upstreamChannels.apiKeys.importFailed'))
   } finally {
-    if (opId === importOpSeq) {
-      importing.value = false
-    }
+    if (opId === importOpSeq) importing.value = false
   }
 }
 
@@ -1121,27 +1186,37 @@ async function confirmDelete() {
   const target = deleteTarget.value
   deleting.value = true
   error.value = ''
+  notice.value = ''
+  lastImportedAccountId.value = null
   try {
-    const deleted = await withStepUp(() => deleteUpstreamAPIKey(channelId.value!, target.id))
+    const deleted = await runWithStepUp(() => deleteUpstreamAPIKey(channelId.value!, target.id))
     if (!deleted) return
     notice.value = t('upstreamChannels.apiKeys.deleted')
     deleteTarget.value = null
     await load()
   } catch (err) {
-    error.value = reason(err, t('upstreamChannels.apiKeys.deleteFailed'))
+    error.value = extractUpstreamError(err, t('upstreamChannels.apiKeys.deleteFailed'))
   } finally {
     deleting.value = false
   }
 }
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
-watch(channelId, () => {
+let resettingGroupForChannel = false
+watch(channelId, (nextId, prevId) => {
+  if (nextId === prevId) return
   page.value = 1
-  revealed.value = ''
+  if (groupFilter.value !== 'all') {
+    resettingGroupForChannel = true
+    groupFilter.value = 'all'
+    queueMicrotask(() => { resettingGroupForChannel = false })
+  }
+  clearRevealed()
   void loadGroups()
   void load(1)
 })
-watch(statusFilter, () => {
+watch([statusFilter, groupFilter], () => {
+  if (resettingGroupForChannel) return
   page.value = 1
   void load(1)
 })
@@ -1154,8 +1229,16 @@ watch(search, () => {
 })
 
 onMounted(async () => {
-  await loadChannels()
-  await loadGroups()
-  await load(1)
+  const list = await workspace.ensureChannels()
+  if (!channelId.value && list.length) {
+    workspace.selectChannel(list[0].id)
+  } else if (channelId.value) {
+    void loadGroups()
+    void load(1)
+  }
+})
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+  clearRevealed()
 })
 </script>
