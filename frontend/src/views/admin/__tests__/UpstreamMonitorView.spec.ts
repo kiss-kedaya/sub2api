@@ -245,7 +245,7 @@ describe('UpstreamMonitorView overhaul', () => {
 
     await wrapper.find('[data-test="probe-unhealthy-btn"]').trigger('click')
     await flushPromises()
-    expect(api.probeUnhealthyAccounts).toHaveBeenCalledWith({ statuses: ['failed', 'stale'], limit: 20 })
+    expect(api.probeUnhealthyAccounts).toHaveBeenCalledWith({ statuses: ['failed', 'stale', 'unknown'], limit: 20 })
 
     await wrapper.find('[data-test="clear-rate-jumps-btn"]').trigger('click')
     await flushPromises()

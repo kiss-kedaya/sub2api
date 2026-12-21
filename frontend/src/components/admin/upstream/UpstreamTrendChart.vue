@@ -267,6 +267,8 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
       y: {
         type: 'linear',
         position: 'left',
+        beginAtZero: false,
+        grace: '12%',
         border: { display: false, dash: [4, 4] },
         grid: {
           color: c.grid,

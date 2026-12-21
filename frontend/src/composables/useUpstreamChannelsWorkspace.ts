@@ -40,7 +40,7 @@ export function formatUpstreamMoney(value: number | null | undefined, unit?: str
   const raw = String(unit || '').trim().toUpperCase()
   const normalized = raw === 'RMB' ? 'CNY' : raw
   const amount = Math.abs(value) >= 1000
-    ? value.toLocaleString(undefined, { maximumFractionDigits: 2 })
+    ? value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     : value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 })
   return MONEY_SYMBOLS[normalized] ? `${MONEY_SYMBOLS[normalized]}${amount}` : `${amount} ${normalized}`.trim()
 }

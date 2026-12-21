@@ -15,7 +15,7 @@
           v-model="search"
           icon="i-lucide-search"
           size="sm"
-          class="w-full sm:w-52"
+          class="w-full sm:w-44"
           :placeholder="t('upstreamChannels.apiKeys.searchPlaceholder')"
           :aria-label="t('upstreamChannels.apiKeys.searchPlaceholder')"
         />
@@ -260,43 +260,49 @@
                 <p v-if="key.ip_blacklist?.length">{{ t('upstreamChannels.apiKeys.denyIps') }}: {{ key.ip_blacklist.join(', ') }}</p>
                 <span v-if="!hasNonZeroLimits(key) && !key.ip_whitelist?.length && !key.ip_blacklist?.length">{{ t('upstreamChannels.apiKeys.noRateLimit') }}</span>
               </td>
-              <td class="px-3 py-3">
-                <UBadge :color="statusBadgeColor(key.status)" size="xs" variant="subtle">
+              <td class="whitespace-nowrap px-3 py-3">
+                <UBadge :color="statusBadgeColor(key.status)" size="xs" variant="subtle" class="whitespace-nowrap">
                   {{ statusBadgeLabel(key.status) }}
                 </UBadge>
               </td>
               <td class="px-4 py-3">
-                <div class="flex flex-wrap justify-end gap-1">
-                  <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    icon="i-lucide-copy"
-                    :aria-label="t('upstreamChannels.apiKeys.copyKey')"
-                    :title="t('upstreamChannels.apiKeys.copyKey')"
-                    @click="() => revealAndCopy(key)"
-                  />
-                  <UButton
-                    v-if="key.status === 'active' || key.status === 'disabled'"
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    :loading="togglingId === key.id"
-                    :label="key.status === 'active' ? t('upstreamChannels.apiKeys.disable') : t('upstreamChannels.apiKeys.enable')"
-                    data-test="toggle-key-status"
-                    @click="() => toggleStatus(key)"
-                  />
-                  <UButton
-                    size="xs"
-                    color="primary"
-                    variant="ghost"
-                    :label="t('upstreamChannels.apiKeys.importPool')"
-                    data-test="import-key-btn"
-                    @click="() => openImport(key)"
-                  />
-                  <UButton size="xs" color="neutral" variant="ghost" :label="t('upstreamChannels.apiKeys.reveal')" @click="() => reveal(key)" />
-                  <UButton size="xs" color="neutral" variant="ghost" :label="t('upstreamChannels.common.edit')" @click="() => openEdit(key)" />
-                  <UButton size="xs" color="error" variant="ghost" :label="t('upstreamChannels.common.delete')" @click="() => askDelete(key)" />
+                <div class="flex flex-col items-end gap-1">
+                  <div class="flex flex-nowrap items-center gap-1">
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      icon="i-lucide-copy"
+                      :aria-label="t('upstreamChannels.apiKeys.copyKey')"
+                      :title="t('upstreamChannels.apiKeys.copyKey')"
+                      @click="() => revealAndCopy(key)"
+                    />
+                    <UButton
+                      v-if="key.status === 'active' || key.status === 'disabled'"
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      class="whitespace-nowrap"
+                      :loading="togglingId === key.id"
+                      :label="key.status === 'active' ? t('upstreamChannels.apiKeys.disable') : t('upstreamChannels.apiKeys.enable')"
+                      data-test="toggle-key-status"
+                      @click="() => toggleStatus(key)"
+                    />
+                    <UButton
+                      size="xs"
+                      color="primary"
+                      variant="ghost"
+                      class="whitespace-nowrap"
+                      :label="t('upstreamChannels.apiKeys.importPool')"
+                      data-test="import-key-btn"
+                      @click="() => openImport(key)"
+                    />
+                  </div>
+                  <div class="flex flex-nowrap items-center gap-1">
+                    <UButton size="xs" color="neutral" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.apiKeys.reveal')" @click="() => reveal(key)" />
+                    <UButton size="xs" color="neutral" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.common.edit')" @click="() => openEdit(key)" />
+                    <UButton size="xs" color="error" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.common.delete')" @click="() => askDelete(key)" />
+                  </div>
                 </div>
               </td>
             </tr>

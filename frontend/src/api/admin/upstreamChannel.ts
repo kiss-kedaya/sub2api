@@ -52,12 +52,15 @@ export interface UpstreamChannelInput {
   turnstile_enabled?: boolean
   captcha_provider?: string
   captcha_api_key?: string
+  clear_captcha_api_key?: boolean
   captcha_endpoint?: string
   proxy_url?: string
+  clear_proxy_url?: boolean
   sync_announcements?: boolean
   status?: string
   tags?: string[]
   notes?: string
+  clear_notes?: boolean
 }
 
 export interface UpstreamChannelBalanceDetail {

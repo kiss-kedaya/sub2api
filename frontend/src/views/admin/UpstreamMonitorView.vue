@@ -11,7 +11,7 @@
         <template #actions>
           <span
             v-if="overview?.last_sample_at"
-            class="hidden items-center gap-1.5 whitespace-nowrap text-xs tabular-nums text-muted sm:inline-flex"
+            class="mr-auto inline-flex items-center gap-1.5 whitespace-nowrap text-xs tabular-nums text-muted sm:mr-0"
             :title="formatUpstreamTime(overview.last_sample_at)"
           >
             <UIcon name="i-lucide-clock" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
@@ -145,9 +145,8 @@
               </template>
               <p v-else class="text-2xl font-semibold tabular-nums text-muted">—</p>
             </div>
-            <p class="text-xs tabular-nums text-muted">
-              {{ tr('admin.upstreamMonitor.kpi.accountsWithBalance', '{count} / {total} 个账号有余额', '{count} / {total} accounts with balance', { count: overview?.with_balance ?? 0, total: overview?.total_accounts ?? 0 }) }}
-              <span v-if="walletDedupLabel" class="text-dimmed"> · {{ walletDedupLabel }}</span>
+            <p class="truncate text-xs tabular-nums text-muted">
+              {{ walletShortSummary }}
             </p>
           </div>
 
@@ -605,7 +604,7 @@
       <div v-show="activeTab === 'accounts'" class="space-y-4">
         <div class="flex flex-col gap-3 rounded-xl border border-default bg-default p-3.5">
           <div class="flex flex-wrap items-center justify-between gap-2.5">
-            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <div class="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-1 sm:flex-row sm:flex-wrap sm:items-center">
               <UInput
                 v-model="search"
                 icon="i-lucide-search"
@@ -613,24 +612,26 @@
                 :placeholder="text('搜索账号名称、备注或 ID', 'Search name, note, or ID')"
                 :aria-label="text('搜索账号', 'Search accounts')"
               />
-              <Select
-                v-model="platformFilter"
-                :options="platformOptions"
-                :searchable="false"
-                size="sm"
-                class="min-w-32"
-                :aria-label="text('平台', 'Platform')"
-              />
-              <Select
-                v-model="sort"
-                :options="sortOptions"
-                :searchable="false"
-                size="sm"
-                class="min-w-36"
-                :aria-label="text('排序', 'Sort')"
-              />
+              <div class="grid w-full grid-cols-2 gap-2 sm:contents">
+                <Select
+                  v-model="platformFilter"
+                  :options="platformOptions"
+                  :searchable="false"
+                  size="sm"
+                  class="w-full min-w-0 sm:w-auto sm:min-w-32"
+                  :aria-label="text('平台', 'Platform')"
+                />
+                <Select
+                  v-model="sort"
+                  :options="sortOptions"
+                  :searchable="false"
+                  size="sm"
+                  class="w-full min-w-0 sm:w-auto sm:min-w-36"
+                  :aria-label="text('排序', 'Sort')"
+                />
+              </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2">
+            <div class="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
               <UButton
                 icon="i-lucide-history"
                 color="neutral"
@@ -1467,6 +1468,19 @@ const balanceTooltipText = computed(() => {
   return walletDedupLabel.value ? `${base} ${walletDedupLabel.value}` : base
 })
 
+const walletShortSummary = computed(() => {
+  const ov = overview.value
+  if (!ov) return ''
+  const wallets = ov.unique_wallets ?? ov.currencies?.[0]?.unique_wallets
+  if (wallets != null && wallets > 0) {
+    return text(
+      `${wallets} 个独立钱包 · ${ov.with_balance} / ${ov.total_accounts} 账号`,
+      `${wallets} wallets · ${ov.with_balance} / ${ov.total_accounts} accounts`
+    )
+  }
+  return tr('admin.upstreamMonitor.kpi.accountsWithBalance', '{count} / {total} 个账号有余额', '{count} / {total} accounts with balance', { count: ov.with_balance, total: ov.total_accounts })
+})
+
 const walletDedupLabel = computed(() => {
   const ov = overview.value
   if (!ov) return ''
@@ -2092,7 +2106,7 @@ async function probeAllUnhealthy() {
     let succeeded = 0
     let failed = 0
     try {
-      const res = await probeUnhealthyAccounts({ statuses: ['failed', 'stale'], limit: 20 })
+      const res = await probeUnhealthyAccounts({ statuses: ['failed', 'stale', 'unknown'], limit: 20 })
       succeeded = res.succeeded ?? (res.results ? res.results.filter(r => r.ok !== false).length : ids.length)
       failed = res.failed ?? (res.results ? res.results.filter(r => r.ok === false).length : 0)
     } catch (cause) {

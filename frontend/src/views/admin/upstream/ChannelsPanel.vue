@@ -213,36 +213,42 @@
                 </p>
               </td>
               <td class="px-3 py-3 text-xs tabular-nums text-muted">
-                <p>{{ t('upstreamChannels.channels.lastLogin') }}: {{ channel.last_login_at ? formatUpstreamRelativeTime(channel.last_login_at, isZh) : '—' }}</p>
-                <p class="mt-0.5">
+                <p class="whitespace-nowrap">{{ t('upstreamChannels.channels.lastLogin') }}: {{ channel.last_login_at ? formatUpstreamRelativeTime(channel.last_login_at, isZh) : '—' }}</p>
+                <p class="mt-0.5 whitespace-nowrap">
                   {{ t('upstreamChannels.channels.announcementSync') }}:
                   {{ channel.sync_announcements ? t('upstreamChannels.common.on') : t('upstreamChannels.common.off') }}
                   <span v-if="channel.last_sync_at"> · {{ formatUpstreamRelativeTime(channel.last_sync_at, isZh) }}</span>
                 </p>
               </td>
               <td class="px-4 py-3">
-                <div class="flex flex-wrap items-center justify-end gap-1">
-                  <UButton size="xs" color="neutral" variant="soft" :label="t('upstreamChannels.channels.quickAnnouncements')" @click="() => workspace.navigateToChannelTab(channel.id, 'announcements')" />
-                  <UButton size="xs" color="neutral" variant="soft" :label="t('upstreamChannels.channels.quickKeys')" @click="() => workspace.navigateToChannelTab(channel.id, 'keys')" />
-                  <UButton size="xs" color="neutral" variant="soft" :label="t('upstreamChannels.channels.quickBilling')" @click="() => workspace.navigateToChannelTab(channel.id, 'billing')" />
-                  <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    :loading="busyId === channel.id && busyAction === 'login'"
-                    :label="channel.site_kind === 'newapi' ? t('upstreamChannels.channels.testConnection') : t('upstreamChannels.channels.signIn')"
-                    @click="() => signIn(channel)"
-                  />
-                  <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    :loading="busyId === channel.id && busyAction === 'balance'"
-                    :label="t('upstreamChannels.channels.syncBalance')"
-                    @click="() => readBalance(channel)"
-                  />
-                  <UButton size="xs" color="neutral" variant="ghost" :label="t('upstreamChannels.common.edit')" @click="() => openEdit(channel)" />
-                  <UButton size="xs" color="error" variant="ghost" :label="t('upstreamChannels.common.delete')" @click="() => askDelete(channel)" />
+                <div class="flex flex-col items-end gap-1">
+                  <div class="flex flex-nowrap items-center gap-1">
+                    <UButton size="xs" color="neutral" variant="soft" class="whitespace-nowrap" :label="t('upstreamChannels.channels.quickAnnouncements')" @click="() => workspace.navigateToChannelTab(channel.id, 'announcements')" />
+                    <UButton size="xs" color="neutral" variant="soft" class="whitespace-nowrap" :label="t('upstreamChannels.channels.quickKeys')" @click="() => workspace.navigateToChannelTab(channel.id, 'keys')" />
+                    <UButton size="xs" color="neutral" variant="soft" class="whitespace-nowrap" :label="t('upstreamChannels.channels.quickBilling')" @click="() => workspace.navigateToChannelTab(channel.id, 'billing')" />
+                  </div>
+                  <div class="flex flex-nowrap items-center gap-1">
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      class="whitespace-nowrap"
+                      :loading="busyId === channel.id && busyAction === 'login'"
+                      :label="channel.site_kind === 'newapi' ? t('upstreamChannels.channels.testConnection') : t('upstreamChannels.channels.signIn')"
+                      @click="() => signIn(channel)"
+                    />
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      class="whitespace-nowrap"
+                      :loading="busyId === channel.id && busyAction === 'balance'"
+                      :label="t('upstreamChannels.channels.syncBalance')"
+                      @click="() => readBalance(channel)"
+                    />
+                    <UButton size="xs" color="neutral" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.common.edit')" @click="() => openEdit(channel)" />
+                    <UButton size="xs" color="error" variant="ghost" class="whitespace-nowrap" :label="t('upstreamChannels.common.delete')" @click="() => askDelete(channel)" />
+                  </div>
                 </div>
               </td>
             </tr>
@@ -465,11 +471,17 @@
           </div>
         </div>
 
-        <!-- Explicit credential clearing options when editing -->
-        <div v-if="editing && (editing.has_password || editing.has_access_token || editing.auth_user_id)" class="flex flex-wrap gap-4 rounded-lg border border-default/70 px-3 py-2 text-xs">
+        <!-- Explicit credential & optional metadata clearing options when editing -->
+        <div
+          v-if="editing && (editing.has_password || editing.has_access_token || editing.auth_user_id || editing.proxy_url || editing.notes || editing.has_captcha_key)"
+          class="flex flex-wrap gap-x-4 gap-y-2 rounded-lg border border-default/70 px-3 py-2 text-xs"
+        >
           <UCheckbox v-if="editing.has_password" v-model="form.clear_password" :label="t('upstreamChannels.channels.clearPassword')" />
           <UCheckbox v-if="editing.has_access_token" v-model="form.clear_access_token" :label="t('upstreamChannels.channels.clearAccessToken')" />
           <UCheckbox v-if="editing.auth_user_id" v-model="form.clear_auth_user_id" :label="t('upstreamChannels.channels.clearAuthUserId')" />
+          <UCheckbox v-if="editing.proxy_url" v-model="form.clear_proxy_url" :label="t('upstreamChannels.channels.clearProxyUrl')" />
+          <UCheckbox v-if="editing.notes" v-model="form.clear_notes" :label="t('upstreamChannels.channels.clearNotes')" />
+          <UCheckbox v-if="editing.has_captcha_key" v-model="form.clear_captcha_api_key" :label="t('upstreamChannels.channels.clearCaptchaApiKey')" />
         </div>
 
         <!-- Collapsible Advanced Section (proxy / captcha / tags / notes) -->
@@ -650,6 +662,9 @@ const form = reactive({
   clear_password: false,
   clear_access_token: false,
   clear_auth_user_id: false,
+  clear_proxy_url: false,
+  clear_notes: false,
+  clear_captcha_api_key: false,
   status: 'active',
   proxy_url: '',
   turnstile_enabled: false,
@@ -779,6 +794,9 @@ function resetForm() {
     clear_password: false,
     clear_access_token: false,
     clear_auth_user_id: false,
+    clear_proxy_url: false,
+    clear_notes: false,
+    clear_captcha_api_key: false,
     status: 'active',
     proxy_url: '',
     turnstile_enabled: false,
@@ -822,6 +840,9 @@ function openEdit(channel: UpstreamChannel) {
     clear_password: false,
     clear_access_token: false,
     clear_auth_user_id: false,
+    clear_proxy_url: false,
+    clear_notes: false,
+    clear_captcha_api_key: false,
     status: channel.status === 'disabled' ? 'disabled' : 'active',
     proxy_url: channel.proxy_url ?? '',
     turnstile_enabled: channel.turnstile_enabled,
@@ -898,16 +919,19 @@ async function save() {
       form.turnstile_enabled && (!isNewAPIForm.value || form.newapi_auth_mode === 'password')
         ? form.captcha_provider
         : '',
-    captcha_api_key: form.captcha_api_key || undefined,
+    captcha_api_key: form.clear_captcha_api_key ? undefined : (form.captcha_api_key || undefined),
+    ...(form.clear_captcha_api_key ? { clear_captcha_api_key: true } : {}),
     captcha_endpoint: form.captcha_endpoint.trim(),
-    proxy_url: form.proxy_url.trim(),
+    proxy_url: form.clear_proxy_url ? '' : form.proxy_url.trim(),
+    ...(form.clear_proxy_url ? { clear_proxy_url: true } : {}),
     sync_announcements: form.sync_announcements,
     status: form.status,
     tags: form.tags
       .split(',')
       .map(tag => tag.trim())
       .filter(Boolean),
-    notes: form.notes.trim(),
+    notes: form.clear_notes ? '' : form.notes.trim(),
+    ...(form.clear_notes ? { clear_notes: true } : {}),
   }
 
   if (isNewAPIForm.value) {
