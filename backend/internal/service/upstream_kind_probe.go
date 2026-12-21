@@ -66,6 +66,7 @@ type upstreamNewAPIUsageResponse struct {
 	Data *struct {
 		Object         *string  `json:"object"`
 		Name           *string  `json:"name"`
+		UserID         *int64   `json:"user_id"`
 		TotalGranted   *float64 `json:"total_granted"`
 		TotalUsed      *float64 `json:"total_used"`
 		TotalAvailable *float64 `json:"total_available"`
@@ -75,6 +76,7 @@ type upstreamNewAPIUsageResponse struct {
 		// the token has allow_user_quota_query turned on; when it is off the field
 		// is absent rather than zero.
 		UserQuota *struct {
+			UserID         *int64   `json:"user_id"`
 			TotalAvailable *float64 `json:"total_available"`
 			TotalUsed      *float64 `json:"total_used"`
 		} `json:"user_quota"`
@@ -135,6 +137,9 @@ func parseUpstreamNewAPIUsageResponse(body []byte, quotaPerUnit ...float64) (map
 		}
 	}
 	if usage.UserQuota != nil {
+		if usage.UserQuota.UserID != nil && *usage.UserQuota.UserID > 0 {
+			data[UpstreamBillingUserIDExtraKey] = *usage.UserQuota.UserID
+		}
 		if balance, ok := amount(usage.UserQuota.TotalAvailable); ok {
 			data["wallet_balance"] = balance
 			data["wallet_status"] = "available"
@@ -143,6 +148,9 @@ func parseUpstreamNewAPIUsageResponse(body []byte, quotaPerUnit ...float64) (map
 		if used, ok := amount(usage.UserQuota.TotalUsed); ok {
 			data["wallet_used"] = used
 		}
+	}
+	if _, hasUID := data[UpstreamBillingUserIDExtraKey]; !hasUID && usage.UserID != nil && *usage.UserID > 0 {
+		data[UpstreamBillingUserIDExtraKey] = *usage.UserID
 	}
 	// expires_at is a Unix timestamp in seconds; 0 means the token never expires.
 	if expiresAt, ok := finiteUpstreamBalanceNumber(usage.ExpiresAt); ok && expiresAt > 0 {

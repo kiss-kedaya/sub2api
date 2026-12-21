@@ -99,12 +99,14 @@ func RegisterAdminRoutes(
 			upstreamMonitor.GET("/rate-changes", h.Admin.UpstreamMonitor.RateChanges)
 			upstreamMonitor.GET("/trend", h.Admin.UpstreamMonitor.Trend)
 			upstreamMonitor.GET("/alerts", h.Admin.UpstreamMonitor.Alerts)
+			upstreamMonitor.POST("/alerts/ack-batch", h.Admin.UpstreamMonitor.AckAlertsBatch)
 			upstreamMonitor.POST("/alerts/:id/ack", h.Admin.UpstreamMonitor.AckAlert)
 			upstreamMonitor.GET("/alert-rules", h.Admin.UpstreamMonitor.ListAlertRules)
 			upstreamMonitor.PUT("/alert-rules", h.Admin.UpstreamMonitor.SaveAlertRule)
 			upstreamMonitor.DELETE("/alert-rules/:id", h.Admin.UpstreamMonitor.DeleteAlertRule)
 			upstreamMonitor.GET("/export", h.Admin.UpstreamMonitor.Export)
 			upstreamMonitor.POST("/sample", h.Admin.UpstreamMonitor.Sample)
+			upstreamMonitor.POST("/probe-unhealthy", h.Admin.UpstreamMonitor.ProbeUnhealthy)
 		}
 
 		if h.Admin.UpstreamChannel != nil {

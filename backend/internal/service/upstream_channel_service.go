@@ -41,7 +41,7 @@ const (
 
 // Channel store errors.
 var (
-	ErrUpstreamChannelNotFound               = errors.New("upstream channel not found")
+	ErrUpstreamChannelNotFound               = infraerrors.NotFound("UPSTREAM_CHANNEL_NOT_FOUND", "upstream channel not found")
 	ErrUpstreamChannelInvalid                = errors.New("upstream channel is invalid")
 	ErrUpstreamChannelUnsupportedForSiteKind = infraerrors.New(
 		http.StatusNotImplemented,
@@ -174,25 +174,28 @@ type UpstreamBalanceDetail struct {
 
 // UpstreamChannelInput is the create/update payload.
 type UpstreamChannelInput struct {
-	Name              string
-	SiteKind          string
-	SiteURL           string
-	Username          string
-	AuthUserID        *int64
-	ClearAuthUserID   bool
-	Password          string
-	ClearPassword     bool
-	AccessToken       string
-	ClearAccessToken  bool
-	TurnstileEnabled  *bool
-	CaptchaProvider   string
-	CaptchaAPIKey     string
-	CaptchaEndpoint   string
-	ProxyURL          string
-	SyncAnnouncements *bool
-	Status            string
-	Tags              []string
-	Notes             string
+	Name               string
+	SiteKind           string
+	SiteURL            string
+	Username           string
+	AuthUserID         *int64
+	ClearAuthUserID    bool
+	Password           string
+	ClearPassword      bool
+	AccessToken        string
+	ClearAccessToken   bool
+	TurnstileEnabled   *bool
+	CaptchaProvider    string
+	CaptchaAPIKey      string
+	ClearCaptchaAPIKey bool
+	CaptchaEndpoint    string
+	ProxyURL           string
+	ClearProxyURL      bool
+	SyncAnnouncements  *bool
+	Status             string
+	Tags               []string
+	Notes              string
+	ClearNotes         bool
 }
 
 // UpstreamChannelFilter is the list query.
@@ -278,7 +281,7 @@ type UpstreamChannelRepository interface {
 	DeleteUpstreamChannel(ctx context.Context, id int64) error
 	ListUpstreamChannelsForSync(ctx context.Context) ([]UpstreamChannel, error)
 
-	UpsertUpstreamAnnouncements(ctx context.Context, channelID int64, items []UpstreamAnnouncement) (added, updated int, err error)
+	UpsertUpstreamAnnouncements(ctx context.Context, channelID int64, items []UpstreamAnnouncement) (added, updated int, addedKeys []string, err error)
 	CountUpstreamAnnouncements(ctx context.Context, channelID int64) (int64, error)
 	ListUpstreamAnnouncements(ctx context.Context, channelID int64, page, pageSize int) ([]UpstreamAnnouncementRecord, int64, error)
 	MarkUpstreamAnnouncementsPushed(ctx context.Context, channelID int64) error
@@ -747,6 +750,9 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 		}
 		channel.CaptchaEndpoint = checked
 	}
+	if input.ClearCaptchaAPIKey {
+		channel.CaptchaAPIKey = ""
+	}
 	if existing != nil && strings.TrimSpace(input.CaptchaAPIKey) == "" && strings.TrimSpace(channel.CaptchaAPIKey) != "" {
 		oldOrigin := effectiveCaptchaSolverEndpoint(existing.CaptchaProvider, existing.CaptchaEndpoint)
 		newOrigin := effectiveCaptchaSolverEndpoint(channel.CaptchaProvider, channel.CaptchaEndpoint)
@@ -760,6 +766,9 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 			return nil, errors.New("captcha key encryption failed")
 		}
 		channel.CaptchaAPIKey = encrypted
+	}
+	if input.ClearProxyURL {
+		channel.ProxyURL = ""
 	}
 	if proxy := strings.Trim(input.ProxyURL, " "); proxy != "" {
 		checked, err := s.checkProxyURL(ctx, proxy)
@@ -779,6 +788,9 @@ func (s *UpstreamChannelService) applyInputWithContext(ctx context.Context, exis
 	}
 	if input.Tags != nil {
 		channel.Tags = safeUpstreamStrings(input.Tags)
+	}
+	if input.ClearNotes {
+		channel.Notes = ""
 	}
 	if input.Notes != "" || creating {
 		channel.Notes = strings.TrimSpace(input.Notes)
@@ -1339,7 +1351,11 @@ func (s *UpstreamChannelService) SyncAnnouncements(ctx context.Context, id int64
 	}
 	var items []UpstreamAnnouncement
 	if channel.SiteKind == UpstreamChannelSiteKindNewAPI {
-		session, _ := s.session(ctx, channel)
+		var session *UpstreamChannelSession
+		session, err = s.session(ctx, channel)
+		if err != nil {
+			return result, err
+		}
 		items, err = s.client.NewAPIAnnouncements(ctx, channel.SiteURL, proxyURL, session)
 		if fresh, retry := s.retryNewAPIOnUnauthorized(ctx, channel, session, err); retry {
 			items, err = s.client.NewAPIAnnouncements(ctx, channel.SiteURL, proxyURL, fresh)
@@ -1365,7 +1381,7 @@ func (s *UpstreamChannelService) SyncAnnouncements(ctx context.Context, id int64
 	if err != nil {
 		return result, err
 	}
-	added, updated, err := s.repo.UpsertUpstreamAnnouncements(ctx, id, items)
+	added, updated, addedKeys, err := s.repo.UpsertUpstreamAnnouncements(ctx, id, items)
 	if err != nil {
 		return result, err
 	}
@@ -1377,13 +1393,37 @@ func (s *UpstreamChannelService) SyncAnnouncements(ctx context.Context, id int64
 			slog.Warn("upstream_channel_announcement_seed_failed", "channel", id, "error", err)
 		}
 	} else if added > 0 {
-		result.Pushed = s.publishAnnouncements(ctx, channel, items, false)
+		newItems := filterAnnouncementsBySourceKeys(items, addedKeys)
+		result.Pushed = s.publishAnnouncements(ctx, channel, newItems, false)
+		if result.Pushed > 0 {
+			if err := s.repo.MarkUpstreamAnnouncementsPushed(ctx, id); err != nil {
+				slog.Warn("upstream_channel_announcement_mark_pushed_failed", "channel", id, "error", err)
+			}
+		}
 	}
 	syncedAt := time.Now().UTC()
 	if err := s.repo.UpdateUpstreamChannelSyncState(ctx, id, channel.SiteKind, channel.SiteURL, &syncedAt, ""); err != nil {
 		slog.Warn("upstream_channel_sync_state_failed", "channel", id, "error", err)
 	}
 	return result, nil
+}
+
+func filterAnnouncementsBySourceKeys(items []UpstreamAnnouncement, keys []string) []UpstreamAnnouncement {
+	if len(items) == 0 || len(keys) == 0 {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		allowed[key] = struct{}{}
+	}
+	out := make([]UpstreamAnnouncement, 0, len(allowed))
+	for _, item := range items {
+		if _, ok := allowed[item.SourceKey]; ok {
+			delete(allowed, item.SourceKey)
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func (s *UpstreamChannelService) publishAnnouncements(ctx context.Context, channel *UpstreamChannel, items []UpstreamAnnouncement, all bool) int {

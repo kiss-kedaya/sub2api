@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
 )
 
@@ -40,6 +41,15 @@ const (
 	upstreamMonitorRateAlertMinPct = 10.0
 	upstreamMonitorBeijingOffset   = 8 * time.Hour
 
+	// Guardrails against bogus spend spikes caused by switching balance scopes
+	// or upstream glitches reporting 0/sentinel values for high-balance wallets.
+	upstreamSpendAnomalyMinPrevBalance = 100.0
+	upstreamSpendAnomalyDropRatio      = 0.90
+	upstreamSpendAnomalyMaxCurrRatio   = 0.10
+	upstreamSpendAnomalyFloorBalance   = 1.0
+
+	upstreamMonitorAckBatchMaxIDs = 500
+
 	// Third batch: plan, quota and subscription state stays read-only here. The
 	// probe already parses /v1/usage; these limits only bound what the page
 	// shows and when the sampler raises a quota or expiry alert.
@@ -65,6 +75,7 @@ const (
 
 // UpstreamMonitorFilter is the account list query. Empty strings mean "all".
 type UpstreamMonitorFilter struct {
+	AccountID     int64
 	Platform      string
 	AccountType   string
 	AccountStatus string
@@ -112,30 +123,35 @@ type UpstreamMonitorAccount struct {
 
 // UpstreamCurrencyTotal is the balance sum of one currency unit.
 type UpstreamCurrencyTotal struct {
-	Unit     string  `json:"unit"`
-	Total    float64 `json:"total"`
-	Accounts int64   `json:"accounts"`
+	Unit          string  `json:"unit"`
+	Total         float64 `json:"total"`
+	Accounts      int64   `json:"accounts"`
+	UniqueWallets int64   `json:"unique_wallets"`
+	DedupMode     string  `json:"dedup_mode"`
 }
 
 // UpstreamMonitorOverview is the header payload of the page. It is intentionally
 // small and derives every number from the accounts table plus the two bounded
 // history tables; no usage_logs scan is involved.
 type UpstreamMonitorOverview struct {
-	GeneratedAt    time.Time                `json:"generated_at"`
-	TotalAccounts  int64                    `json:"total_accounts"`
-	WithBalance    int64                    `json:"with_balance"`
-	Healthy        int64                    `json:"healthy"`
-	Pending        int64                    `json:"pending,omitempty"`
-	Stale          int64                    `json:"stale"`
-	Failed         int64                    `json:"failed"`
-	Unsupported    int64                    `json:"unsupported"`
-	RateKnown      int64                    `json:"rate_known"`
-	RateChanges24h int64                    `json:"rate_changes_24h"`
-	Currencies     []UpstreamCurrencyTotal  `json:"currencies"`
-	Attention      []UpstreamMonitorAccount `json:"attention"`
-	LastSampleAt   *time.Time               `json:"last_sample_at,omitempty"`
-	Spend          []UpstreamSpendTotal     `json:"spend"`
-	OpenAlerts     int64                    `json:"open_alerts"`
+	GeneratedAt      time.Time                `json:"generated_at"`
+	TotalAccounts    int64                    `json:"total_accounts"`
+	WithBalance      int64                    `json:"with_balance"`
+	UniqueWallets    int64                    `json:"unique_wallets"`
+	Healthy          int64                    `json:"healthy"`
+	Pending          int64                    `json:"pending"`
+	Stale            int64                    `json:"stale"`
+	Failed           int64                    `json:"failed"`
+	Unsupported      int64                    `json:"unsupported"`
+	Unknown          int64                    `json:"unknown"`
+	RateKnown        int64                    `json:"rate_known"`
+	RateChanges24h   int64                    `json:"rate_changes_24h"`
+	Currencies       []UpstreamCurrencyTotal  `json:"currencies"`
+	Attention        []UpstreamMonitorAccount `json:"attention"`
+	LastSampleAt     *time.Time               `json:"last_sample_at,omitempty"`
+	Spend            []UpstreamSpendTotal     `json:"spend"`
+	OpenAlerts       int64                    `json:"open_alerts"`
+	OpenAlertsByKind map[string]int           `json:"open_alerts_by_kind"`
 }
 
 // UpstreamSpendTotal is balance-derived spend for one currency. "Spend" means
@@ -200,6 +216,36 @@ type UpstreamAlertFilter struct {
 	From      time.Time
 	Page      int
 	PageSize  int
+}
+
+// UpstreamAlertAckBatchRequest acknowledges matching open alerts idempotently.
+type UpstreamAlertAckBatchRequest struct {
+	IDs        []int64 `json:"ids"`
+	Kind       string  `json:"kind"`
+	AllOpen    bool    `json:"all_open"`
+	BeforeDays int     `json:"before_days"`
+	AccountID  int64   `json:"account_id"`
+}
+
+// UpstreamProbeUnhealthyRequest re-probes failed/stale (or explicit) accounts.
+type UpstreamProbeUnhealthyRequest struct {
+	Statuses   []string `json:"statuses"`
+	AccountIDs []int64  `json:"account_ids"`
+	Limit      int      `json:"limit"`
+}
+
+// UpstreamProbeUnhealthyResult summarizes one bounded unhealthy re-probe batch.
+type UpstreamProbeUnhealthyResult struct {
+	Requested  int     `json:"requested"`
+	Probed     int     `json:"probed"`
+	Succeeded  int     `json:"succeeded"`
+	Failed     int     `json:"failed"`
+	AccountIDs []int64 `json:"account_ids"`
+}
+
+// UpstreamMonitorProber runs bounded live probes via UpstreamBillingProbeService.
+type UpstreamMonitorProber interface {
+	ProbeAccounts(ctx context.Context, accountIDs []int64) []UpstreamBillingProbeResult
 }
 
 // Alert kinds raised by the sampler. Balance and rate kinds came with the
@@ -278,9 +324,14 @@ type UpstreamProbeSnapshot struct {
 	// BalanceScope identifies which balance field BalanceText came from:
 	// "" / "remaining" for the key/account remaining quota, "wallet" when
 	// falling back to wallet_balance (for example an unlimited New API key).
-	BalanceScope string
-	Unit         string
-	RateText     string
+	BalanceScope   string
+	Unit           string
+	Unlimited      bool
+	WalletStatus   string
+	WalletGroupKey string
+	WalletUserID   int64
+	UpstreamSite   string
+	RateText       string
 	// BalanceJSON is the raw upstream_billing_probe.balance object. The probe
 	// already parsed /v1/usage into it, so plan and quota state cost no extra
 	// request; ParseUpstreamUsageSummary only reshapes it for readers.
@@ -335,6 +386,7 @@ type UpstreamMonitorRepository interface {
 	// Second batch: spend rollups and alerts.
 	SpendTotals(ctx context.Context, today time.Time) ([]UpstreamSpendTotal, error)
 	OpenAlertCount(ctx context.Context, since time.Time) (int64, error)
+	OpenAlertCountsByKind(ctx context.Context, since time.Time) (map[string]int, error)
 	Trend(ctx context.Context, from time.Time) ([]UpstreamTrendPoint, error)
 	LoadAlertRules(ctx context.Context) (map[int64]UpstreamAlertRule, error)
 	UpsertAlertRule(ctx context.Context, rule UpstreamAlertRule) (UpstreamAlertRule, error)
@@ -342,12 +394,15 @@ type UpstreamMonitorRepository interface {
 	RecordAlerts(ctx context.Context, alerts []UpstreamAlert, cooldownSince time.Time) (int, error)
 	Alerts(ctx context.Context, filter UpstreamAlertFilter) ([]UpstreamAlert, int64, error)
 	AckAlert(ctx context.Context, id int64) error
+	AckAlertsBatch(ctx context.Context, req UpstreamAlertAckBatchRequest, before *time.Time) (int64, error)
+	ListUnhealthyAccountIDs(ctx context.Context, statuses []string, limit int) ([]int64, error)
 	ListAccountsForExport(ctx context.Context, filter UpstreamMonitorFilter, limit int) ([]UpstreamMonitorAccount, error)
 }
 
 // UpstreamMonitorService serves the operations center page and runs the sampler.
 type UpstreamMonitorService struct {
 	repo       UpstreamMonitorRepository
+	prober     UpstreamMonitorProber
 	lockCache  LeaderLockCache
 	db         *sql.DB
 	instanceID string
@@ -405,6 +460,15 @@ func (s *UpstreamMonitorService) publishAlerts(ctx context.Context, alerts []Ups
 	}
 }
 
+// SetProbeService attaches the existing billing probe service so operators
+// can re-probe failed/stale accounts directly from the monitor page.
+func (s *UpstreamMonitorService) SetProbeService(prober UpstreamMonitorProber) {
+	if s == nil {
+		return
+	}
+	s.prober = prober
+}
+
 // SetLeaderLock injects cross-instance coordination. Without it the sampler
 // still runs, which keeps local development and single-instance setups working.
 func (s *UpstreamMonitorService) SetLeaderLock(lockCache LeaderLockCache, db *sql.DB) {
@@ -451,12 +515,32 @@ func (s *UpstreamMonitorService) Overview(ctx context.Context) (UpstreamMonitorO
 		spend = []UpstreamSpendTotal{}
 	}
 	overview.Spend = spend
-	openAlerts, err := s.repo.OpenAlertCount(ctx, now.Add(-upstreamMonitorAlertRetention))
+	byKind, err := s.repo.OpenAlertCountsByKind(ctx, now.Add(-upstreamMonitorAlertRetention))
 	if err != nil {
 		return UpstreamMonitorOverview{}, err
 	}
-	overview.OpenAlerts = openAlerts
+	normalizedKinds := defaultUpstreamOpenAlertsByKind()
+	var totalOpen int64
+	for kind, count := range byKind {
+		if count < 0 {
+			continue
+		}
+		normalizedKinds[kind] = count
+		totalOpen += int64(count)
+	}
+	overview.OpenAlertsByKind = normalizedKinds
+	overview.OpenAlerts = totalOpen
 	return overview, nil
+}
+
+func defaultUpstreamOpenAlertsByKind() map[string]int {
+	return map[string]int{
+		UpstreamAlertKindBalanceLow:      0,
+		UpstreamAlertKindBalanceDepleted: 0,
+		UpstreamAlertKindQuotaLow:        0,
+		UpstreamAlertKindExpiring:        0,
+		UpstreamAlertKindRateJump:        0,
+	}
 }
 
 func (s *UpstreamMonitorService) History(ctx context.Context, accountID int64, from time.Time) ([]UpstreamMonitorPoint, error) {
@@ -482,7 +566,10 @@ func (s *UpstreamMonitorService) RateChanges(ctx context.Context, filter Upstrea
 	if filter.From.IsZero() || filter.From.Before(now.Add(-upstreamMonitorRateRetention)) {
 		filter.From = now.Add(-7 * 24 * time.Hour)
 	}
-	if filter.Page < 1 {
+	if filter.AccountID < 0 {
+		filter.AccountID = 0
+	}
+	if filter.Page < 1 || filter.AccountID > 0 {
 		filter.Page = 1
 	}
 	if filter.PageSize < 1 {
@@ -707,6 +794,132 @@ func (s *UpstreamMonitorService) AckAlert(ctx context.Context, id int64) error {
 	return s.repo.AckAlert(ctx, id)
 }
 
+func isValidUpstreamAlertKind(kind string) bool {
+	switch kind {
+	case UpstreamAlertKindBalanceLow,
+		UpstreamAlertKindBalanceDepleted,
+		UpstreamAlertKindRateJump,
+		UpstreamAlertKindQuotaLow,
+		UpstreamAlertKindExpiring:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *UpstreamMonitorService) AckAlertsBatch(ctx context.Context, req UpstreamAlertAckBatchRequest) (int64, error) {
+	req.Kind = strings.TrimSpace(req.Kind)
+	if req.Kind != "" && !isValidUpstreamAlertKind(req.Kind) {
+		return 0, infraerrors.BadRequest("INVALID_ACK_BATCH", "invalid alert kind")
+	}
+	if req.AccountID < 0 {
+		return 0, infraerrors.BadRequest("INVALID_ACK_BATCH", "invalid account id")
+	}
+	if req.BeforeDays < 0 || req.BeforeDays > 365 {
+		return 0, infraerrors.BadRequest("INVALID_ACK_BATCH", "before_days must be between 0 and 365")
+	}
+	if len(req.IDs) > upstreamMonitorAckBatchMaxIDs {
+		return 0, infraerrors.BadRequest("INVALID_ACK_BATCH", "ids limit exceeded (max 500)")
+	}
+	if len(req.IDs) > 0 {
+		dedup := make([]int64, 0, len(req.IDs))
+		seen := make(map[int64]struct{}, len(req.IDs))
+		for _, id := range req.IDs {
+			if id <= 0 {
+				return 0, infraerrors.BadRequest("INVALID_ACK_BATCH", "ids must contain only positive integers")
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			dedup = append(dedup, id)
+		}
+		req.IDs = dedup
+	}
+	if len(req.IDs) == 0 && req.Kind == "" && !req.AllOpen && req.BeforeDays == 0 && req.AccountID == 0 {
+		return 0, infraerrors.BadRequest("INVALID_ACK_BATCH", "at least one filter scope is required")
+	}
+	var before *time.Time
+	if req.BeforeDays > 0 {
+		cutoff := time.Now().UTC().AddDate(0, 0, -req.BeforeDays)
+		before = &cutoff
+	}
+	return s.repo.AckAlertsBatch(ctx, req, before)
+}
+
+func (s *UpstreamMonitorService) ProbeUnhealthy(ctx context.Context, req UpstreamProbeUnhealthyRequest) (UpstreamProbeUnhealthyResult, error) {
+	result := UpstreamProbeUnhealthyResult{AccountIDs: []int64{}}
+	if s == nil || s.prober == nil {
+		return result, ErrUpstreamBillingProbeUnavailable
+	}
+	limit := req.Limit
+	if limit <= 0 || limit > UpstreamBillingProbeMaxBatchSize {
+		limit = UpstreamBillingProbeMaxBatchSize
+	}
+	var targetIDs []int64
+	if len(req.AccountIDs) > 0 {
+		targetIDs = make([]int64, 0, min(len(req.AccountIDs), limit))
+		seen := make(map[int64]struct{}, len(req.AccountIDs))
+		for _, id := range req.AccountIDs {
+			if id <= 0 {
+				return result, infraerrors.BadRequest("INVALID_PROBE_UNHEALTHY", "account_ids must contain only positive integers")
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			targetIDs = append(targetIDs, id)
+			if len(targetIDs) >= limit {
+				break
+			}
+		}
+	} else {
+		statuses := req.Statuses
+		if len(statuses) == 0 {
+			statuses = []string{UpstreamBalanceStatusFailed, UpstreamBalanceStatusStale}
+		}
+		normalizedStatuses := make([]string, 0, len(statuses))
+		seenStatus := make(map[string]struct{}, len(statuses))
+		for _, raw := range statuses {
+			status := strings.ToLower(strings.TrimSpace(raw))
+			switch status {
+			case UpstreamBalanceStatusFailed, UpstreamBalanceStatusStale, UpstreamBalanceStatusUnknown, UpstreamBalanceStatusPending:
+				if _, ok := seenStatus[status]; !ok {
+					seenStatus[status] = struct{}{}
+					normalizedStatuses = append(normalizedStatuses, status)
+				}
+			default:
+				return result, infraerrors.BadRequest("INVALID_PROBE_UNHEALTHY", "invalid status filter")
+			}
+		}
+		var err error
+		targetIDs, err = s.repo.ListUnhealthyAccountIDs(ctx, normalizedStatuses, limit)
+		if err != nil {
+			return result, err
+		}
+	}
+	result.Requested = len(targetIDs)
+	result.AccountIDs = append([]int64{}, targetIDs...)
+	if len(targetIDs) == 0 {
+		return result, nil
+	}
+	probeResults := s.prober.ProbeAccounts(ctx, targetIDs)
+	result.Probed = len(probeResults)
+	for _, item := range probeResults {
+		if item.Error == "" && item.Snapshot != nil &&
+			((item.Snapshot.Balance != nil && item.Snapshot.Balance.Status == UpstreamBillingProbeStatusOK) ||
+				(item.Snapshot.Balance == nil && item.Snapshot.Status == UpstreamBillingProbeStatusOK)) {
+			result.Succeeded++
+		} else {
+			result.Failed++
+		}
+	}
+	if _, err := s.SampleNow(ctx); err != nil {
+		slog.Warn("upstream_monitor_post_probe_sample_failed", "requested", result.Requested, "error", err)
+	}
+	return result, nil
+}
+
 // ExportAccounts returns the filtered rows for CSV export. The limit keeps one
 // click from turning into an unbounded query.
 func (s *UpstreamMonitorService) ExportAccounts(ctx context.Context, filter UpstreamMonitorFilter, limit int) ([]UpstreamMonitorAccount, error) {
@@ -747,7 +960,10 @@ func normalizeUpstreamMonitorFilter(filter UpstreamMonitorFilter) UpstreamMonito
 	default:
 		filter.Sort = "name"
 	}
-	if filter.Page < 1 {
+	if filter.AccountID < 0 {
+		filter.AccountID = 0
+	}
+	if filter.Page < 1 || filter.AccountID > 0 {
 		filter.Page = 1
 	}
 	if filter.PageSize < 1 {
@@ -770,12 +986,57 @@ func (a *UpstreamMonitorAccount) finalize(now time.Time) {
 	}
 }
 
+// NormalizeUpstreamUnit canonicalizes currency units across probes, samples,
+// daily rollups and overview aggregation.
+func NormalizeUpstreamUnit(raw string) string {
+	unit := strings.ToUpper(strings.TrimSpace(raw))
+	switch unit {
+	case "":
+		return "USD"
+	case "RMB":
+		return "CNY"
+	default:
+		return unit
+	}
+}
+
+func splitUpstreamMonitorStateUnit(stateUnit string) (unit, scope string) {
+	trimmed := strings.TrimSpace(stateUnit)
+	if strings.HasSuffix(trimmed, "|w") {
+		return NormalizeUpstreamUnit(strings.TrimSuffix(trimmed, "|w")), "wallet"
+	}
+	return NormalizeUpstreamUnit(trimmed), ""
+}
+
+func isUpstreamSpendAnomaly(prev, curr float64) bool {
+	if prev < upstreamSpendAnomalyMinPrevBalance {
+		return false
+	}
+	drop := prev - curr
+	return drop/prev > upstreamSpendAnomalyDropRatio &&
+		(curr <= upstreamSpendAnomalyFloorBalance || curr/prev < upstreamSpendAnomalyMaxCurrRatio)
+}
+
+func upstreamSnapshotWalletSpendKey(snapshot UpstreamProbeSnapshot) string {
+	if snapshot.BalanceScope != "wallet" {
+		return ""
+	}
+	if snapshot.WalletUserID > 0 && strings.TrimSpace(snapshot.UpstreamSite) != "" {
+		return "site:" + strings.TrimSpace(snapshot.UpstreamSite) + "|uid:" + strconv.FormatInt(snapshot.WalletUserID, 10)
+	}
+	if groupKey := strings.TrimSpace(snapshot.WalletGroupKey); groupKey != "" {
+		return "wgrp:" + groupKey
+	}
+	return ""
+}
+
 // buildUpstreamSampleWrites is pure so the change detection can be unit tested
 // without a database. A sample is written when the balance changed, when the
 // currency changed, or when the previous sample is older than the refresh
 // window; a rate row is written only for a real value change.
 func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int64]UpstreamMonitorState, now time.Time) []UpstreamSampleWrite {
 	writes := make([]UpstreamSampleWrite, 0, len(snapshots))
+	seenWalletSpend := make(map[string]bool)
 	for _, snapshot := range snapshots {
 		balance, balanceOK := ParseUpstreamMonitorNumber(snapshot.BalanceText)
 		if snapshot.BalanceStatus == UpstreamBalanceStatusFailed ||
@@ -783,31 +1044,54 @@ func buildUpstreamSampleWrites(snapshots []UpstreamProbeSnapshot, states map[int
 			snapshot.BalanceStatus == UpstreamBalanceStatusPending {
 			balanceOK = false
 		}
+		if balance < 0 {
+			balanceOK = false
+		}
+		if snapshot.Unlimited && (snapshot.BalanceScope != "wallet" || snapshot.WalletStatus == "unlimited") {
+			balanceOK = false
+		}
 		rate, rateOK := ParseUpstreamMonitorNumber(snapshot.RateText)
 		if !balanceOK && !rateOK {
 			continue
 		}
 		state, hasState := states[snapshot.AccountID]
-		unit := strings.TrimSpace(snapshot.Unit)
+		unit := NormalizeUpstreamUnit(snapshot.Unit)
 		write := UpstreamSampleWrite{AccountID: snapshot.AccountID}
 
 		if balanceOK {
 			stateUnit := upstreamMonitorStateUnit(unit, snapshot.BalanceScope)
+			prevUnit, prevScope := splitUpstreamMonitorStateUnit(state.LastUnit)
 			write.HasBalance = true
 			write.Balance = balance
 			write.Unit = unit
 			write.BalanceStateUnit = stateUnit
 			needsSample := !hasState ||
 				state.LastBalance == nil ||
-				state.LastUnit != stateUnit ||
+				upstreamMonitorStateUnit(prevUnit, prevScope) != stateUnit ||
 				!upstreamMonitorSameNumber(*state.LastBalance, balance) ||
 				state.LastSampleAt == nil ||
 				now.Sub(*state.LastSampleAt) >= upstreamMonitorSampleMaxAge
 			if needsSample {
 				sampledAt := now
 				write.SampledAt = &sampledAt
-				if hasState && state.LastBalance != nil && state.LastUnit == stateUnit && *state.LastBalance > balance {
-					write.Spend = *state.LastBalance - balance
+				if hasState && state.LastBalance != nil && *state.LastBalance >= 0 &&
+					prevUnit == unit && prevScope == snapshot.BalanceScope && *state.LastBalance > balance {
+					if isUpstreamSpendAnomaly(*state.LastBalance, balance) {
+						slog.Warn("upstream_monitor_spend_anomaly_skipped",
+							"account_id", snapshot.AccountID,
+							"unit", unit,
+							"prev_balance", *state.LastBalance,
+							"curr_balance", balance,
+						)
+					} else if walletKey := upstreamSnapshotWalletSpendKey(snapshot); walletKey != "" {
+						spendKey := unit + "|" + walletKey
+						if !seenWalletSpend[spendKey] {
+							write.Spend = *state.LastBalance - balance
+							seenWalletSpend[spendKey] = true
+						}
+					} else {
+						write.Spend = *state.LastBalance - balance
+					}
 				}
 			}
 		}
@@ -899,16 +1183,24 @@ func normalizeUpstreamAlertFilter(filter UpstreamAlertFilter) UpstreamAlertFilte
 	default:
 		filter.Acked = ""
 	}
-	switch strings.TrimSpace(filter.Kind) {
-	case "balance_low", "balance_depleted", "rate_jump":
-		filter.Kind = strings.TrimSpace(filter.Kind)
-	default:
+	kind := strings.TrimSpace(filter.Kind)
+	if isValidUpstreamAlertKind(kind) {
+		filter.Kind = kind
+	} else {
 		filter.Kind = ""
 	}
-	if filter.From.IsZero() || filter.From.Before(time.Now().UTC().Add(-upstreamMonitorAlertRetention)) {
-		filter.From = time.Now().UTC().Add(-7 * 24 * time.Hour)
+	now := time.Now().UTC()
+	if filter.From.IsZero() || filter.From.Before(now.Add(-upstreamMonitorAlertRetention)) {
+		if filter.Acked == "open" {
+			filter.From = now.Add(-upstreamMonitorAlertRetention)
+		} else {
+			filter.From = now.Add(-7 * 24 * time.Hour)
+		}
 	}
-	if filter.Page < 1 {
+	if filter.AccountID < 0 {
+		filter.AccountID = 0
+	}
+	if filter.Page < 1 || filter.AccountID > 0 {
 		filter.Page = 1
 	}
 	if filter.PageSize < 1 {

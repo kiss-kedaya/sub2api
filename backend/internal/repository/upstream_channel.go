@@ -169,7 +169,7 @@ func (r *upstreamChannelRepository) UpdateUpstreamChannel(ctx context.Context, c
 	if siteKind == "" {
 		siteKind = service.UpstreamChannelSiteKindSub2API
 	}
-	_, err := r.db.ExecContext(ctx, `
+	res, err := r.db.ExecContext(ctx, `
 		UPDATE upstream_channels SET
 			name = $2, site_kind = $3, site_url = $4, username = $5, auth_user_id = $6,
 			password_cipher = $7, access_token_cipher = $8, refresh_token_cipher = $9,
@@ -186,7 +186,17 @@ func (r *upstreamChannelRepository) UpdateUpstreamChannel(ctx context.Context, c
 		channel.SyncAnnouncements, channel.Status, channel.LastLoginAt, channel.LastLoginError,
 		channel.LastSyncAt, channel.LastSyncError, strings.Join(channel.Tags, ","), channel.Notes,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return service.ErrUpstreamChannelNotFound
+	}
+	return nil
 }
 
 func (r *upstreamChannelRepository) UpdateUpstreamChannelSession(ctx context.Context, update service.UpstreamChannelSessionUpdate) (bool, error) {
@@ -279,8 +289,18 @@ func (r *upstreamChannelRepository) UpdateUpstreamChannelSyncState(ctx context.C
 }
 
 func (r *upstreamChannelRepository) DeleteUpstreamChannel(ctx context.Context, id int64) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM upstream_channels WHERE id = $1`, id)
-	return err
+	res, err := r.db.ExecContext(ctx, `DELETE FROM upstream_channels WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return service.ErrUpstreamChannelNotFound
+	}
+	return nil
 }
 
 func (r *upstreamChannelRepository) ListUpstreamChannelsForSync(ctx context.Context) ([]service.UpstreamChannel, error) {
@@ -304,11 +324,20 @@ func (r *upstreamChannelRepository) ListUpstreamChannelsForSync(ctx context.Cont
 	return out, rows.Err()
 }
 
-func (r *upstreamChannelRepository) UpsertUpstreamAnnouncements(ctx context.Context, channelID int64, items []service.UpstreamAnnouncement) (int, int, error) {
+func (r *upstreamChannelRepository) UpsertUpstreamAnnouncements(ctx context.Context, channelID int64, items []service.UpstreamAnnouncement) (int, int, []string, error) {
+	if len(items) == 0 {
+		return 0, 0, nil, nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	added, updated := 0, 0
+	var addedKeys []string
 	for _, item := range items {
 		var inserted bool
-		err := r.db.QueryRowContext(ctx, `
+		err := tx.QueryRowContext(ctx, `
 			INSERT INTO upstream_channel_announcements (
 				channel_id, source_key, title, content, notify_mode, published_at, source_updated_at
 			) VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -324,15 +353,19 @@ func (r *upstreamChannelRepository) UpsertUpstreamAnnouncements(ctx context.Cont
 			item.PublishedAt, item.SourceUpdatedAt,
 		).Scan(&inserted)
 		if err != nil {
-			return added, updated, err
+			return 0, 0, nil, err
 		}
 		if inserted {
 			added++
+			addedKeys = append(addedKeys, item.SourceKey)
 		} else {
 			updated++
 		}
 	}
-	return added, updated, nil
+	if err := tx.Commit(); err != nil {
+		return 0, 0, nil, err
+	}
+	return added, updated, addedKeys, nil
 }
 
 func (r *upstreamChannelRepository) CountUpstreamAnnouncements(ctx context.Context, channelID int64) (int64, error) {

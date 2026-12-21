@@ -137,8 +137,8 @@ func (r *stubUpstreamChannelRepo) ListUpstreamChannelsForSync(_ context.Context)
 	return nil, nil
 }
 
-func (r *stubUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Context, _ int64, _ []service.UpstreamAnnouncement) (int, int, error) {
-	return 0, 0, nil
+func (r *stubUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Context, _ int64, _ []service.UpstreamAnnouncement) (int, int, []string, error) {
+	return 0, 0, nil, nil
 }
 
 func (r *stubUpstreamChannelRepo) CountUpstreamAnnouncements(_ context.Context, _ int64) (int64, error) {
@@ -285,4 +285,34 @@ func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Zero(t, selfHits.Load(), "authenticated /api/user/self must never be called over plaintext HTTP")
 	require.Contains(t, rec.Body.String(), "HTTPS")
+}
+
+func TestUpstreamChannelHandlerLoginSanitizesErrorsAndNotFound(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newStubUpstreamChannelRepo()
+	repo.channels[9] = &service.UpstreamChannel{
+		ID: 9, Name: "broken", SiteKind: service.UpstreamChannelSiteKindSub2API,
+		SiteURL: "https://relay.example.com", Username: "u", Password: "corrupted-ciphertext-secret-leak",
+		Status: service.UpstreamChannelStatusActive,
+	}
+	svc := service.NewUpstreamChannelService(repo, upstreamChannelHandlerTestEncryptor{})
+	h := NewUpstreamChannelHandler(svc)
+
+	router := gin.New()
+	router.POST("/api/v1/admin/upstream-monitor/channels/:id/login", h.Login)
+
+	// Missing channel returns 404.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/upstream-monitor/channels/999/login", nil)
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// Raw internal failure returns sanitized 502 without leaking raw error text.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/upstream-monitor/channels/9/login", nil)
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.NotContains(t, rec.Body.String(), "corrupted-ciphertext-secret-leak")
+	require.Contains(t, rec.Body.String(), "UPSTREAM_LOGIN_FAILED")
+	require.Contains(t, rec.Body.String(), "upstream login failed")
 }

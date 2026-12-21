@@ -1,13 +1,17 @@
 package admin
 
 import (
+	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/gin-gonic/gin"
 )
 
@@ -50,25 +54,28 @@ func upstreamKeyID(c *gin.Context) (int64, bool) {
 }
 
 type upstreamChannelRequest struct {
-	Name              string   `json:"name"`
-	SiteKind          string   `json:"site_kind"`
-	SiteURL           string   `json:"site_url"`
-	Username          string   `json:"username"`
-	AuthUserID        *int64   `json:"auth_user_id"`
-	ClearAuthUserID   bool     `json:"clear_auth_user_id"`
-	Password          string   `json:"password"`
-	ClearPassword     bool     `json:"clear_password"`
-	AccessToken       string   `json:"access_token"`
-	ClearAccessToken  bool     `json:"clear_access_token"`
-	TurnstileEnabled  *bool    `json:"turnstile_enabled"`
-	CaptchaProvider   string   `json:"captcha_provider"`
-	CaptchaAPIKey     string   `json:"captcha_api_key"`
-	CaptchaEndpoint   string   `json:"captcha_endpoint"`
-	ProxyURL          string   `json:"proxy_url"`
-	SyncAnnouncements *bool    `json:"sync_announcements"`
-	Status            string   `json:"status"`
-	Tags              []string `json:"tags"`
-	Notes             string   `json:"notes"`
+	Name               string   `json:"name"`
+	SiteKind           string   `json:"site_kind"`
+	SiteURL            string   `json:"site_url"`
+	Username           string   `json:"username"`
+	AuthUserID         *int64   `json:"auth_user_id"`
+	ClearAuthUserID    bool     `json:"clear_auth_user_id"`
+	Password           string   `json:"password"`
+	ClearPassword      bool     `json:"clear_password"`
+	AccessToken        string   `json:"access_token"`
+	ClearAccessToken   bool     `json:"clear_access_token"`
+	TurnstileEnabled   *bool    `json:"turnstile_enabled"`
+	CaptchaProvider    string   `json:"captcha_provider"`
+	CaptchaAPIKey      string   `json:"captcha_api_key"`
+	ClearCaptchaAPIKey bool     `json:"clear_captcha_api_key"`
+	CaptchaEndpoint    string   `json:"captcha_endpoint"`
+	ProxyURL           string   `json:"proxy_url"`
+	ClearProxyURL      bool     `json:"clear_proxy_url"`
+	SyncAnnouncements  *bool    `json:"sync_announcements"`
+	Status             string   `json:"status"`
+	Tags               []string `json:"tags"`
+	Notes              string   `json:"notes"`
+	ClearNotes         bool     `json:"clear_notes"`
 }
 
 func (r upstreamChannelRequest) toInput() service.UpstreamChannelInput {
@@ -78,9 +85,11 @@ func (r upstreamChannelRequest) toInput() service.UpstreamChannelInput {
 		Password: r.Password, ClearPassword: r.ClearPassword,
 		AccessToken: r.AccessToken, ClearAccessToken: r.ClearAccessToken,
 		TurnstileEnabled: r.TurnstileEnabled, CaptchaProvider: r.CaptchaProvider,
-		CaptchaAPIKey: r.CaptchaAPIKey, CaptchaEndpoint: r.CaptchaEndpoint,
-		ProxyURL: r.ProxyURL, SyncAnnouncements: r.SyncAnnouncements,
-		Status: r.Status, Tags: r.Tags, Notes: r.Notes,
+		CaptchaAPIKey: r.CaptchaAPIKey, ClearCaptchaAPIKey: r.ClearCaptchaAPIKey,
+		CaptchaEndpoint: r.CaptchaEndpoint,
+		ProxyURL:        r.ProxyURL, ClearProxyURL: r.ClearProxyURL,
+		SyncAnnouncements: r.SyncAnnouncements,
+		Status:            r.Status, Tags: r.Tags, Notes: r.Notes, ClearNotes: r.ClearNotes,
 	}
 }
 
@@ -188,7 +197,15 @@ func (h *UpstreamChannelHandler) Login(c *gin.Context) {
 	}
 	channel, err := h.svc.Login(c.Request.Context(), id)
 	if err != nil {
-		response.Error(c, http.StatusBadGateway, err.Error())
+		var appErr *infraerrors.ApplicationError
+		if errors.Is(err, service.ErrUpstreamChannelNotFound) || errors.As(err, &appErr) {
+			response.ErrorFrom(c, err)
+			return
+		}
+		if c.Request != nil {
+			log.Printf("[ERROR] %s %s channel=%d\n  Error: %s", c.Request.Method, c.Request.URL.Path, id, logredact.RedactText(err.Error()))
+		}
+		response.ErrorWithDetails(c, http.StatusBadGateway, "upstream login failed", "UPSTREAM_LOGIN_FAILED", nil)
 		return
 	}
 	response.Success(c, channel)
