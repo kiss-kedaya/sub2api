@@ -419,12 +419,13 @@ const (
 
 // UpdateProfileRequest 更新用户资料请求
 type UpdateProfileRequest struct {
-	Email                  *string  `json:"email"`
-	Username               *string  `json:"username"`
-	AvatarURL              *string  `json:"avatar_url"`
-	Concurrency            *int     `json:"concurrency"`
-	BalanceNotifyEnabled   *bool    `json:"balance_notify_enabled"`
-	BalanceNotifyThreshold *float64 `json:"balance_notify_threshold"`
+	Email                      *string  `json:"email"`
+	Username                   *string  `json:"username"`
+	AvatarURL                  *string  `json:"avatar_url"`
+	Concurrency                *int     `json:"concurrency"`
+	BalanceNotifyEnabled       *bool    `json:"balance_notify_enabled"`
+	BalanceNotifyThreshold     *float64 `json:"balance_notify_threshold"`
+	BalanceNotifyThresholdType *string  `json:"balance_notify_threshold_type"`
 }
 
 type UserAvatar struct {
@@ -947,13 +948,32 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 		user.BalanceNotifyEnabled = *req.BalanceNotifyEnabled
 		fields.BalanceNotifySettings = true
 	}
+	if req.BalanceNotifyThresholdType != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*req.BalanceNotifyThresholdType))
+		if normalized == "" {
+			normalized = thresholdTypeFixed
+		}
+		if normalized != thresholdTypeFixed && normalized != thresholdTypePercentage {
+			return nil, false, infraerrors.BadRequest("INVALID_BALANCE_THRESHOLD_TYPE", "Balance notify threshold type must be 'fixed' or 'percentage'")
+		}
+		user.BalanceNotifyThresholdType = normalized
+		fields.BalanceNotifySettings = true
+	}
 	if req.BalanceNotifyThreshold != nil {
-		if *req.BalanceNotifyThreshold <= 0 {
+		if err := ValidateBalanceLowNotifyThreshold(*req.BalanceNotifyThreshold); err != nil {
+			return nil, false, err
+		}
+		if *req.BalanceNotifyThreshold == 0 {
 			user.BalanceNotifyThreshold = nil // clear to system default
 		} else {
-			user.BalanceNotifyThreshold = req.BalanceNotifyThreshold
+			v := *req.BalanceNotifyThreshold
+			user.BalanceNotifyThreshold = &v
 		}
 		fields.BalanceNotifySettings = true
+	}
+	if fields.BalanceNotifySettings && normalizeUserThresholdType(user.BalanceNotifyThresholdType) == thresholdTypePercentage &&
+		user.BalanceNotifyThreshold != nil && *user.BalanceNotifyThreshold > 100 {
+		return nil, false, infraerrors.BadRequest("INVALID_BALANCE_THRESHOLD", "Percentage balance notify threshold must be between 0 and 100")
 	}
 
 	if err := s.userRepo.Update(ctx, user, fields); err != nil {

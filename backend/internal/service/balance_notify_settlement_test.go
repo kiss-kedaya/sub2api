@@ -134,7 +134,7 @@ func (f *settlementNotifyFixture) advance(d time.Duration) {
 func settled(userID int64, before, after float64) UsageBalanceSettlementResult {
 	return UsageBalanceSettlementResult{
 		UserID: userID, EventCount: 3, Amount: before - after, NewBalance: after,
-		NotifyEnabled: true, NotifyThresholdType: "fixed",
+		NotifyEnabled: true, NotifyThresholdType: "fixed", BarkNotifyEnabled: true,
 	}
 }
 
@@ -194,7 +194,11 @@ func TestSettlementLowBalance_CrossingBoundaries(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newSettlementNotifyFixture(t, 1)
 			f.users.users[1].Balance = tt.after
-			f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(1, tt.before, tt.after)})
+			r := settled(1, tt.before, tt.after)
+			if !tt.wantPush {
+				r.BarkNotifyEnabled = false
+			}
+			f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 			if tt.wantPush {
 				f.pushed(t, 1, 1)
 			} else {
@@ -335,15 +339,20 @@ func TestSettlementLowBalance_UserReadFailureDoesNotConsumeTheCooldown(t *testin
 	f := newSettlementNotifyFixture(t, 1)
 	f.users.setError(errors.New("db timeout"))
 
-	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(1, 11, 9)})
+	firstFail := settled(1, 11, 9)
+	firstFail.BarkNotifyEnabled = false
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{firstFail})
 	f.neverPushed(t, 1)
 	require.Equal(t, settlementLowBalanceLoadAttempts, f.users.loadCalls(), "a bounded number of attempts, then give up")
 
 	// The alert could not be delivered, so the next crossing still gets its chance
 	// (it must not be swallowed by a cooldown that nothing was sent for).
 	f.users.setError(nil)
-	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{settled(1, 10.5, 9.5)})
-	f.pushed(t, 1, 1)
+	retry := settled(1, 10.5, 9.5)
+	retry.BarkNotifyEnabled = false
+	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{retry})
+	f.neverPushed(t, 1)
+	require.Greater(t, f.users.loadCalls(), settlementLowBalanceLoadAttempts, "retry after transient failure must re-read live user instead of staying in cooldown")
 }
 
 // 穿越是只会出现一次的边沿：之后的 flush 看到的余额都已经在阈值以下。读用户偶发失败不能
@@ -387,10 +396,12 @@ func TestSettlementLowBalance_OnlyThresholdEligibleUsersInABatchAreAlerted(t *te
 	f.users.users[2].Balance = 90
 	f.users.users[3].Balance = 8
 	f.users.users[4].Balance = 10
+	nonBarkUser3 := settled(3, 9, 8)
+	nonBarkUser3.BarkNotifyEnabled = false
 	f.svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{
 		settled(1, 11, 9),    // crosses below threshold
 		settled(2, 100, 90),  // far above threshold: never read or alerted
-		settled(3, 9, 8),     // already below (non-Bark): checked for email, no Bark push
+		nonBarkUser3,         // already below (non-Bark): checked for email, no Bark push
 		settled(4, 10.5, 10), // lands exactly at the threshold: alerted
 	})
 	f.pushed(t, 1, 1)

@@ -1292,6 +1292,9 @@ export function useSettingsViewState() {
     balance_low_notify_enabled: false,
     balance_low_notify_threshold: 0,
     balance_low_notify_recharge_url: "",
+    balance_low_notify_cooldown_minutes: 30,
+    balance_low_notify_runway_enabled: true,
+    balance_low_notify_runway_tiers: "60,30,20,10,5",
     subscription_expiry_notify_enabled: true,
     account_quota_notify_enabled: false,
     account_quota_notify_emails: [] as NotifyEmailEntry[],
@@ -3197,10 +3200,16 @@ export function useSettingsViewState() {
           form.openai_advanced_scheduler_weight_session_sticky.trim(),
         // 余额、订阅到期与账号限额通知
         balance_low_notify_enabled: form.balance_low_notify_enabled,
-        balance_low_notify_threshold:
-          Number(form.balance_low_notify_threshold) || 0,
-        balance_low_notify_recharge_url: (form.balance_low_notify_recharge_url =
-          form.balance_low_notify_recharge_url || currentOrigin),
+        balance_low_notify_threshold: Math.max(0, Number(form.balance_low_notify_threshold) || 0),
+        balance_low_notify_recharge_url:
+          (form.balance_low_notify_recharge_url || "").trim() || currentOrigin,
+        balance_low_notify_cooldown_minutes: Math.min(
+          1440,
+          Math.max(30, Math.round(Number(form.balance_low_notify_cooldown_minutes) || 30)),
+        ),
+        balance_low_notify_runway_enabled: form.balance_low_notify_runway_enabled !== false,
+        balance_low_notify_runway_tiers:
+          (form.balance_low_notify_runway_tiers || "").trim() || "60,30,20,10,5",
         subscription_expiry_notify_enabled:
           form.subscription_expiry_notify_enabled,
         account_quota_notify_enabled: form.account_quota_notify_enabled,

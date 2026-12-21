@@ -744,9 +744,12 @@ const (
 	SettingKeyOpenAIAllowClaudeCodeCodexPlugin = "openai_allow_claude_code_codex_plugin"
 
 	// 余额不足提醒
-	SettingKeyBalanceLowNotifyEnabled     = "balance_low_notify_enabled"      // 全局开关
-	SettingKeyBalanceLowNotifyThreshold   = "balance_low_notify_threshold"    // 默认阈值（USD）
-	SettingKeyBalanceLowNotifyRechargeURL = "balance_low_notify_recharge_url" // 充值页面 URL
+	SettingKeyBalanceLowNotifyEnabled         = "balance_low_notify_enabled"          // 全局开关
+	SettingKeyBalanceLowNotifyThreshold       = "balance_low_notify_threshold"        // 默认阈值（USD）
+	SettingKeyBalanceLowNotifyRechargeURL     = "balance_low_notify_recharge_url"     // 充值页面 URL
+	SettingKeyBalanceLowNotifyCooldownMinutes = "balance_low_notify_cooldown_minutes" // 重复提醒冷却分钟（最低 30，默认 30）
+	SettingKeyBalanceLowNotifyRunwayEnabled   = "balance_low_notify_runway_enabled"   // 预计耗尽阶梯提醒总开关（默认开启）
+	SettingKeyBalanceLowNotifyRunwayTiers     = "balance_low_notify_runway_tiers"     // 预计耗尽提醒档位 CSV（默认 60,30,20,10,5）
 
 	// 订阅到期提醒
 	SettingKeySubscriptionExpiryNotifyEnabled = "subscription_expiry_notify_enabled" // 订阅到期提醒全局开关，默认开启

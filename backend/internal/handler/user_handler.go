@@ -27,8 +27,9 @@ type UserHandler struct {
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository
 	// totpService 用于「校验当前密码」类入口的 5 分钟 2FA 凭证门控。
 	// 由 wire 装配（ProvideUserHandler）；为 nil 时保持门控引入前的行为。
-	totpService       *service.TotpService
-	subsiteConsoleSvc *service.SubsiteConsoleService
+	totpService          *service.TotpService
+	subsiteConsoleSvc    *service.SubsiteConsoleService
+	balanceNotifyService *service.BalanceNotifyService
 }
 
 // NewUserHandler creates a new UserHandler
@@ -65,6 +66,35 @@ func (h *UserHandler) SetSubsiteConsoleService(consoleSvc *service.SubsiteConsol
 		return
 	}
 	h.subsiteConsoleSvc = consoleSvc
+}
+
+// SetBalanceNotifyService attaches BalanceNotifyService for GET /api/v1/user/balance-notify/status.
+func (h *UserHandler) SetBalanceNotifyService(svc *service.BalanceNotifyService) {
+	if h == nil {
+		return
+	}
+	h.balanceNotifyService = svc
+}
+
+// GetBalanceNotifyStatus returns real-time balance alert & exhaustion countdown status.
+// GET /api/v1/user/balance-notify/status
+func (h *UserHandler) GetBalanceNotifyStatus(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h.balanceNotifyService == nil {
+		response.ErrorFrom(c, service.ErrServiceUnavailable)
+		return
+	}
+	status, err := h.balanceNotifyService.GetUserBalanceNotifyStatus(c.Request.Context(), subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, status)
 }
 
 // SubsiteService exposes the attached SubsiteService for route middleware guards.
@@ -124,10 +154,11 @@ type ChangePasswordRequest struct {
 
 // UpdateProfileRequest represents the update profile request payload
 type UpdateProfileRequest struct {
-	Username               *string  `json:"username"`
-	AvatarURL              *string  `json:"avatar_url"`
-	BalanceNotifyEnabled   *bool    `json:"balance_notify_enabled"`
-	BalanceNotifyThreshold *float64 `json:"balance_notify_threshold"`
+	Username                   *string  `json:"username"`
+	AvatarURL                  *string  `json:"avatar_url"`
+	BalanceNotifyEnabled       *bool    `json:"balance_notify_enabled"`
+	BalanceNotifyThreshold     *float64 `json:"balance_notify_threshold"`
+	BalanceNotifyThresholdType *string  `json:"balance_notify_threshold_type"`
 }
 
 type userProfileResponse struct {
@@ -252,11 +283,29 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 		return
 	}
 
+	if req.BalanceNotifyThreshold != nil {
+		if err := service.ValidateBalanceLowNotifyThreshold(*req.BalanceNotifyThreshold); err != nil {
+			response.ErrorFrom(c, err)
+			return
+		}
+	}
+	if req.BalanceNotifyThresholdType != nil {
+		normalized := strings.ToLower(strings.TrimSpace(*req.BalanceNotifyThresholdType))
+		if normalized != "" && normalized != "fixed" && normalized != "percentage" {
+			response.BadRequest(c, "balance_notify_threshold_type must be 'fixed' or 'percentage'")
+			return
+		}
+		if normalized == "percentage" && req.BalanceNotifyThreshold != nil && *req.BalanceNotifyThreshold > 100 {
+			response.BadRequest(c, "Percentage balance notify threshold must be between 0 and 100")
+			return
+		}
+	}
 	svcReq := service.UpdateProfileRequest{
-		Username:               req.Username,
-		AvatarURL:              req.AvatarURL,
-		BalanceNotifyEnabled:   req.BalanceNotifyEnabled,
-		BalanceNotifyThreshold: req.BalanceNotifyThreshold,
+		Username:                   req.Username,
+		AvatarURL:                  req.AvatarURL,
+		BalanceNotifyEnabled:       req.BalanceNotifyEnabled,
+		BalanceNotifyThreshold:     req.BalanceNotifyThreshold,
+		BalanceNotifyThresholdType: req.BalanceNotifyThresholdType,
 	}
 	updatedUser, err := h.userService.UpdateProfile(c.Request.Context(), subject.UserID, svcReq)
 	if err != nil {

@@ -313,9 +313,12 @@ type SystemSettings struct {
 	OpenAIAdvancedSchedulerEffectiveWeightSessionSticky    string
 
 	// 余额不足提醒
-	BalanceLowNotifyEnabled     bool
-	BalanceLowNotifyThreshold   float64
-	BalanceLowNotifyRechargeURL string
+	BalanceLowNotifyEnabled         bool
+	BalanceLowNotifyThreshold       float64
+	BalanceLowNotifyRechargeURL     string
+	BalanceLowNotifyCooldownMinutes int
+	BalanceLowNotifyRunwayEnabled   bool
+	BalanceLowNotifyRunwayTiers     string
 
 	// 订阅到期提醒
 	SubscriptionExpiryNotifyEnabled bool
@@ -441,10 +444,13 @@ type PublicSettings struct {
 	GoogleOAuthEnabled    bool
 	Version               string
 
-	BalanceLowNotifyEnabled     bool
-	AccountQuotaNotifyEnabled   bool
-	BalanceLowNotifyThreshold   float64
-	BalanceLowNotifyRechargeURL string
+	BalanceLowNotifyEnabled         bool
+	AccountQuotaNotifyEnabled       bool
+	BalanceLowNotifyThreshold       float64
+	BalanceLowNotifyRechargeURL     string
+	BalanceLowNotifyCooldownMinutes int
+	BalanceLowNotifyRunwayEnabled   bool
+	BalanceLowNotifyRunwayTiers     string
 
 	// Channel Monitor feature
 	ChannelMonitorEnabled         bool `json:"channel_monitor_enabled"`

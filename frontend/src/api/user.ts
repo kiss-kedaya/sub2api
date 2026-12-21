@@ -11,6 +11,7 @@ import {
 } from './auth'
 import type {
   User,
+  BalanceNotifyStatus,
   ChangePasswordRequest,
   UserAuthProvider,
   UserAffiliateDetail,
@@ -46,8 +47,17 @@ export async function updateProfile(profile: {
   avatar_url?: string | null
   balance_notify_enabled?: boolean
   balance_notify_threshold?: number | null
+  balance_notify_threshold_type?: 'fixed' | 'percentage'
 }): Promise<User> {
   const { data } = await apiClient.put<User>('/user', profile)
+  return data
+}
+
+/**
+ * Get real-time balance alert & exhaustion countdown status (Redis-backed, zero usage_logs scan).
+ */
+export async function getBalanceNotifyStatus(): Promise<BalanceNotifyStatus> {
+  const { data } = await apiClient.get<BalanceNotifyStatus>('/user/balance-notify/status')
   return data
 }
 
@@ -424,6 +434,7 @@ export async function getSubsiteBonusSummary(params?: {
 export const userAPI = {
   getProfile,
   updateProfile,
+  getBalanceNotifyStatus,
   changePassword,
   sendNotifyEmailCode,
   verifyNotifyEmail,

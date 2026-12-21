@@ -119,16 +119,26 @@
           v-if="user && balanceLowNotifyEnabled"
           :enabled="user.balance_notify_enabled ?? true"
           :threshold="user.balance_notify_threshold"
+          :threshold-type="user.balance_notify_threshold_type ?? 'fixed'"
+          :total-recharged="user.total_recharged ?? 0"
+          :balance="user.balance ?? 0"
           :extra-emails="user.balance_notify_extra_emails ?? []"
           :system-default-threshold="systemDefaultThreshold"
+          :cooldown-minutes="balanceLowNotifyCooldownMinutes"
+          :runway-enabled="balanceLowNotifyRunwayEnabled"
+          :runway-tiers="balanceLowNotifyRunwayTiers"
           :user-email="user.email"
         />
-        <ProfileBarkCard v-if="barkNotifyEnabled" />
-        <ProfileWebhookChannelsSection
-          v-if="feishuNotifyEnabled || wecomNotifyEnabled"
-          :feishu-enabled="feishuNotifyEnabled"
-          :wecom-enabled="wecomNotifyEnabled"
-        />
+        <div id="profile-bark">
+          <ProfileBarkCard v-if="barkNotifyEnabled" />
+        </div>
+        <div id="profile-webhooks">
+          <ProfileWebhookChannelsSection
+            v-if="feishuNotifyEnabled || wecomNotifyEnabled"
+            :feishu-enabled="feishuNotifyEnabled"
+            :wecom-enabled="wecomNotifyEnabled"
+          />
+        </div>
       </div>
     </div>
   </AppLayout>
@@ -196,6 +206,9 @@ const contactInfo = computed(() => {
 })
 const balanceLowNotifyEnabled = ref(false)
 const systemDefaultThreshold = ref(0)
+const balanceLowNotifyCooldownMinutes = ref(30)
+const balanceLowNotifyRunwayEnabled = ref(true)
+const balanceLowNotifyRunwayTiers = ref('60,30,20,10,5')
 const rawGithubOAuthEnabled = ref(false)
 const rawGoogleOAuthEnabled = ref(false)
 const rawLinuxdoOAuthEnabled = ref(false)
@@ -241,6 +254,9 @@ function applyPublicSettings(settings: typeof appStore.cachedPublicSettings): vo
   rawContactInfo.value = settings.contact_info || ''
   balanceLowNotifyEnabled.value = settings.balance_low_notify_enabled ?? false
   systemDefaultThreshold.value = settings.balance_low_notify_threshold ?? 0
+  balanceLowNotifyCooldownMinutes.value = Math.max(30, settings.balance_low_notify_cooldown_minutes ?? 30)
+  balanceLowNotifyRunwayEnabled.value = settings.balance_low_notify_runway_enabled !== false
+  balanceLowNotifyRunwayTiers.value = settings.balance_low_notify_runway_tiers || '60,30,20,10,5'
   rawGithubOAuthEnabled.value = settings.github_oauth_enabled ?? false
   rawGoogleOAuthEnabled.value = settings.google_oauth_enabled ?? false
   rawLinuxdoOAuthEnabled.value = settings.linuxdo_oauth_enabled ?? false

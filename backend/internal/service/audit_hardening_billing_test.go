@@ -737,17 +737,17 @@ func TestBalanceNotify_AuditHardening_905(t *testing.T) {
 		users.users[32].BalanceDisabled = true
 		users.mu.Unlock()
 		mu.Lock()
-		*now = now.Add(70 * time.Second)
+		*now = now.Add(balanceLowRepeatPushInterval + time.Second)
 		mu.Unlock()
 		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 		require.Never(t, func() bool { return push.countFor(32) > 1 }, 120*time.Millisecond, 10*time.Millisecond)
 
-		// Once unfrozen and still low, Bark reminder fires normally.
+		// Once unfrozen and still low, Bark reminder fires normally after cooldown.
 		users.mu.Lock()
 		users.users[32].BalanceDisabled = false
 		users.mu.Unlock()
 		mu.Lock()
-		*now = now.Add(70 * time.Second)
+		*now = now.Add(balanceLowRepeatPushInterval + time.Second)
 		mu.Unlock()
 		svc.ObserveBalanceSettlements(context.Background(), []UsageBalanceSettlementResult{r})
 		require.Eventually(t, func() bool { return push.countFor(32) == 2 }, time.Second, 5*time.Millisecond)
@@ -774,7 +774,7 @@ func TestBalanceNotify_AuditHardening_905(t *testing.T) {
 		batch := make([]UsageBalanceSettlementResult, 0, 6)
 		for id := int64(1); id <= 6; id++ {
 			batch = append(batch, UsageBalanceSettlementResult{
-				UserID: id, EventCount: 1, Amount: 2, NewBalance: 9, NotifyEnabled: true, NotifyThresholdType: thresholdTypeFixed,
+				UserID: id, EventCount: 1, Amount: 2, NewBalance: 9, NotifyEnabled: true, NotifyThresholdType: thresholdTypeFixed, BarkNotifyEnabled: true,
 			})
 		}
 		start := time.Now()

@@ -30,6 +30,7 @@ const (
 	NotificationEmailEventSubscriptionPurchaseSuccess = "subscription.purchase_success"
 	NotificationEmailEventSubscriptionExpiryReminder  = "subscription.expiry_reminder"
 	NotificationEmailEventBalanceLow                  = "balance.low"
+	NotificationEmailEventBalanceRunway               = "balance.runway"
 	NotificationEmailEventBalanceRechargeSuccess      = "balance.recharge_success"
 	NotificationEmailEventAccountQuotaAlert           = "account.quota_alert"
 	NotificationEmailEventUpstreamBalanceAlert        = "account.upstream_balance_alert"
@@ -636,16 +637,26 @@ func (s *NotificationEmailService) IsUnsubscribed(ctx context.Context, email, ev
 	if !info.Optional {
 		return false, nil
 	}
-	for _, key := range []string{notificationEmailPreferenceKey(normalizedEvent, email), legacyNotificationEmailPreferenceKey(normalizedEvent, email)} {
-		if strings.TrimSpace(key) == "" {
-			continue
-		}
-		value, err := s.settingRepo.GetValue(ctx, key)
-		if err == nil {
-			return strings.EqualFold(strings.TrimSpace(value), "unsubscribed"), nil
-		}
-		if !errors.Is(err, ErrSettingNotFound) {
-			return false, err
+	checkEvents := []string{normalizedEvent}
+	if normalizedEvent == NotificationEmailEventBalanceRunway {
+		// Runway countdown emails share the user's balance.low unsubscribe preference.
+		checkEvents = append(checkEvents, NotificationEmailEventBalanceLow)
+	}
+	for _, ev := range checkEvents {
+		for _, key := range []string{notificationEmailPreferenceKey(ev, email), legacyNotificationEmailPreferenceKey(ev, email)} {
+			if strings.TrimSpace(key) == "" {
+				continue
+			}
+			value, err := s.settingRepo.GetValue(ctx, key)
+			if err == nil {
+				if strings.EqualFold(strings.TrimSpace(value), "unsubscribed") {
+					return true, nil
+				}
+				continue
+			}
+			if !errors.Is(err, ErrSettingNotFound) {
+				return false, err
+			}
 		}
 	}
 	return false, nil
@@ -1449,6 +1460,7 @@ var notificationEmailEventOrder = []string{
 	NotificationEmailEventSubscriptionPurchaseSuccess,
 	NotificationEmailEventSubscriptionExpiryReminder,
 	NotificationEmailEventBalanceLow,
+	NotificationEmailEventBalanceRunway,
 	NotificationEmailEventBalanceRechargeSuccess,
 	NotificationEmailEventGroupWatchPriceChanged,
 	NotificationEmailEventGroupWatchStatusBlack,
@@ -1530,10 +1542,18 @@ var notificationEmailEventDefinitions = map[string]NotificationEmailEventInfo{
 	NotificationEmailEventBalanceLow: {
 		Event:        NotificationEmailEventBalanceLow,
 		Label:        "Low balance alert",
-		Description:  "Optional alert sent when balance crosses the configured low-balance threshold.",
+		Description:  "Optional alert sent when balance reaches or drops below the configured threshold (at most once per 30+ minutes).",
 		Category:     "billing",
 		Optional:     true,
 		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...), "current_balance", "threshold", "recharge_url", "unsubscribe_url"),
+	},
+	NotificationEmailEventBalanceRunway: {
+		Event:        NotificationEmailEventBalanceRunway,
+		Label:        "Balance exhaustion countdown",
+		Description:  "Optional tiered countdown alert sent when estimated remaining runtime crosses 60/30/20/10/5 minutes.",
+		Category:     "billing",
+		Optional:     true,
+		Placeholders: append(append([]string{}, notificationEmailCommonPlaceholders...), "current_balance", "eta_minutes", "tier_minutes", "burn_rate_per_hour", "recharge_url", "unsubscribe_url"),
 	},
 	NotificationEmailEventBalanceRechargeSuccess: {
 		Event:        NotificationEmailEventBalanceRechargeSuccess,
@@ -1790,6 +1810,26 @@ var notificationEmailOfficialTemplates = map[string]map[string]notificationEmail
 <p>{{recipient_name}}，您好：</p>
 <p>您当前余额为 <strong>${{current_balance}}</strong>，已低于提醒阈值 <strong>${{threshold}}</strong>。</p>
 <p>请及时充值以免服务中断。</p>
+<p><a class="button" href="{{recharge_url}}">立即充值</a></p>
+<p class="muted"><a href="{{unsubscribe_url}}">退订此类余额提醒</a></p>`),
+		},
+	},
+	NotificationEmailEventBalanceRunway: {
+		notificationEmailDefaultLocale: {
+			Subject: "[{{site_name}}] Balance may run out in about {{eta_minutes}} min",
+			HTML: notificationEmailCard("#2563eb", "Balance exhaustion countdown", `
+<p>Hello {{recipient_name}},</p>
+<p>Based on your recent spending rate of <strong>${{burn_rate_per_hour}}/h</strong>, your remaining balance of <strong>${{current_balance}}</strong> is estimated to last about <strong>{{eta_minutes}} minutes</strong> (crossed the {{tier_minutes}}-minute tier).</p>
+<p>Please top up ahead of time to avoid service interruption.</p>
+<p><a class="button" href="{{recharge_url}}">Recharge now</a></p>
+<p class="muted"><a href="{{unsubscribe_url}}">Unsubscribe from optional balance alerts</a></p>`),
+		},
+		notificationEmailLocaleChinese: {
+			Subject: "[{{site_name}}] 预计余额约 {{eta_minutes}} 分钟后耗尽",
+			HTML: notificationEmailCard("#2563eb", "余额耗尽倒计时提醒", `
+<p>{{recipient_name}}，您好：</p>
+<p>按近期消耗速率 <strong>${{burn_rate_per_hour}}/小时</strong> 估算，您当前余额 <strong>${{current_balance}}</strong> 预计还可使用约 <strong>{{eta_minutes}} 分钟</strong>（已触发 {{tier_minutes}} 分钟预警档位）。</p>
+<p>请提前充值以免服务中断。</p>
 <p><a class="button" href="{{recharge_url}}">立即充值</a></p>
 <p class="muted"><a href="{{unsubscribe_url}}">退订此类余额提醒</a></p>`),
 		},

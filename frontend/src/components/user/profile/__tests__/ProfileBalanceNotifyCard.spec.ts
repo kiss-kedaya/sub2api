@@ -3,12 +3,13 @@ import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/t
 import ProfileBalanceNotifyCard from '../ProfileBalanceNotifyCard.vue'
 import type { User } from '@/types'
 
-const { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggleNotifyEmail, authStoreState, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+const { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggleNotifyEmail, getBalanceNotifyStatus, authStoreState, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   sendNotifyEmailCode: vi.fn(),
   verifyNotifyEmail: vi.fn(),
   getProfile: vi.fn(),
   updateProfile: vi.fn(),
   toggleNotifyEmail: vi.fn(),
+  getBalanceNotifyStatus: vi.fn(),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
   authStoreState: {
@@ -31,7 +32,7 @@ const { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggl
 }))
 
 vi.mock('@/api', () => ({
-  userAPI: { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggleNotifyEmail }
+  userAPI: { sendNotifyEmailCode, verifyNotifyEmail, getProfile, updateProfile, toggleNotifyEmail, getBalanceNotifyStatus }
 }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authStoreState }))
 vi.mock('@/stores/app', () => ({
@@ -83,6 +84,34 @@ describe('ProfileBalanceNotifyCard', () => {
     sendNotifyEmailCode.mockResolvedValue({})
     getProfile.mockResolvedValue({ id: 42, balance_notify_extra_emails: [] })
     updateProfile.mockResolvedValue({ id: 42, balance_notify_enabled: false })
+    getBalanceNotifyStatus.mockResolvedValue({
+      enabled: true,
+      global_enabled: true,
+      balance: 20,
+      total_recharged: 200,
+      threshold_type: 'fixed',
+      custom_threshold: null,
+      system_default_threshold: 5,
+      effective_threshold: 5,
+      cooldown_minutes: 30,
+      cooldown_remaining_seconds: 0,
+      runway_enabled: true,
+      runway_tiers: [60, 30, 20, 10, 5],
+      burn_rate_per_hour: 12.5,
+      spend_10m: 2.1,
+      spend_60m: 12.0,
+      active_buckets_60m: 25,
+      eta_minutes: 96,
+      status: 'tracking',
+      active_tiers: [60, 30, 20, 10, 5].map(tier => ({ tier_minutes: tier, status: 'pending' })),
+      channels: {
+        email: { global_enabled: true, configured: true, enabled: true, ready: true },
+        bark: { global_enabled: true, configured: false, enabled: false, ready: false },
+        feishu: { global_enabled: true, configured: false, enabled: false, ready: false },
+        wecom: { global_enabled: true, configured: false, enabled: false, ready: false },
+      },
+      updated_at: '2026-12-21T12:00:00Z',
+    })
   })
 
   afterEach(() => {
@@ -183,5 +212,87 @@ describe('ProfileBalanceNotifyCard', () => {
     await flushPromises()
     expect(authStoreState.user?.id).toBe(99)
     expect(authStoreState.user?.balance_notify_enabled).toBe(false)
+  })
+
+  it('renders live runway telemetry, supports percentage mode preview, protects drafts, and rejects invalid emails', async () => {
+    getBalanceNotifyStatus.mockResolvedValueOnce({
+      enabled: true,
+      global_enabled: true,
+      balance: 3.5,
+      total_recharged: 250,
+      threshold_type: 'fixed',
+      custom_threshold: null,
+      system_default_threshold: 5,
+      effective_threshold: 5,
+      cooldown_minutes: 30,
+      cooldown_remaining_seconds: 125,
+      runway_enabled: true,
+      runway_tiers: [60, 30, 20, 10, 5],
+      burn_rate_per_hour: 24.0,
+      spend_10m: 4.0,
+      spend_60m: 22.0,
+      active_buckets_60m: 32,
+      eta_minutes: 8.8,
+      status: 'critical',
+      active_tiers: [
+        { tier_minutes: 60, status: 'superseded' },
+        { tier_minutes: 30, status: 'superseded' },
+        { tier_minutes: 20, status: 'superseded' },
+        { tier_minutes: 10, status: 'sent' },
+        { tier_minutes: 5, status: 'pending' },
+      ],
+      channels: {
+        email: { global_enabled: true, configured: true, enabled: true, ready: true },
+        bark: { global_enabled: true, configured: true, enabled: true, ready: true },
+        feishu: { global_enabled: true, configured: false, enabled: false, ready: false },
+        wecom: { global_enabled: true, configured: false, enabled: false, ready: false },
+      },
+      updated_at: '2026-12-21T12:00:00Z',
+    })
+
+    const wrapper = mount(ProfileBalanceNotifyCard, {
+      props: {
+        enabled: true,
+        threshold: 10,
+        thresholdType: 'fixed',
+        totalRecharged: 250,
+        balance: 3.5,
+        extraEmails: [],
+        systemDefaultThreshold: 5,
+        userEmail: '',
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="balance-notify-urgent-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="balance-notify-tiers"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="balance-notify-antispam-badge"]').exists()).toBe(true)
+
+    // Switch to percentage mode and edit threshold draft.
+    await wrapper.get('[data-test="balance-notify-mode-percentage"]').trigger('click')
+    const input = wrapper.get('[data-test="balance-notify-threshold-input"]')
+    await input.setValue('12')
+
+    // Prop refresh must NOT overwrite the active unsaved draft.
+    await wrapper.setProps({ threshold: 99, thresholdType: 'fixed' })
+    expect((input.element as HTMLInputElement).value).toBe('12')
+
+    updateProfile.mockResolvedValueOnce({
+      id: 42,
+      balance_notify_threshold: 12,
+      balance_notify_threshold_type: 'percentage',
+    })
+    await wrapper.get('[data-test="balance-notify-save-threshold"]').trigger('click')
+    await flushPromises()
+    expect(updateProfile).toHaveBeenCalledWith({
+      balance_notify_threshold: 12,
+      balance_notify_threshold_type: 'percentage',
+    })
+
+    // Invalid email format rejected before adding to pending list.
+    await wrapper.get('input[type="email"]').setValue('not-an-email')
+    await button(wrapper, 'common.add').trigger('click')
+    expect(pendingRows(wrapper)).toHaveLength(0)
+    expect(showErrorMock).toHaveBeenCalledWith('profile.balanceNotify.invalidEmail')
   })
 })
