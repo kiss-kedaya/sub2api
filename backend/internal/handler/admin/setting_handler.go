@@ -422,6 +422,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PaymentCancelRateLimitMode:                             paymentCfg.CancelRateLimitMode,
 		PaymentAlipayForceQRCode:                               paymentCfg.AlipayForceQRCode,
 		PaymentAlipayMobilePrecreateDeepLink:                   paymentCfg.AlipayMobilePrecreateDeepLink,
+		PaymentAutoRefundEnabled:                               paymentCfg.AutoRefundEnabled,
+		PaymentAutoRefundMaxAmount:                             paymentCfg.AutoRefundMaxAmount,
 		InvoiceEnabled:                                         invoiceCfg.Enabled,
 		InvoiceAPIBaseURL:                                      invoiceCfg.APIBaseURL,
 		InvoiceAPIKeyConfigured:                                invoiceCfg.APIKeyConfigured,

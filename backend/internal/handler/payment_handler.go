@@ -47,12 +47,12 @@ func (h *PaymentHandler) GetPaymentConfig(c *gin.Context) {
 		response.ErrorFrom(c, err)
 		return
 	}
+	copied := *cfg
+	service.StripUserPaymentConfigAdminFields(&copied)
 	if h.isSubsitePaymentScope(c) {
-		copied := *cfg
 		service.StripSubsitePaymentConfigBranding(&copied)
-		cfg = &copied
 	}
-	response.Success(c, cfg)
+	response.Success(c, &copied)
 }
 
 // GetPlans returns subscription plans available for sale.
@@ -530,12 +530,16 @@ func (h *PaymentHandler) RequestRefund(c *gin.Context) {
 		return
 	}
 
-	if err := h.paymentService.RequestRefund(c.Request.Context(), orderID, subject.UserID, req.Reason); err != nil {
+	outcome, err := h.paymentService.RequestRefundWithOutcome(c.Request.Context(), orderID, subject.UserID, req.Reason)
+	if err != nil {
+		if infraerrors.Reason(err) == "AUTO_REFUND_FAILED" {
+			InvalidateCurrentUserCacheForUser(subject.UserID)
+		}
 		response.ErrorFrom(c, err)
 		return
 	}
 	InvalidateCurrentUserCacheForUser(subject.UserID)
-	response.Success(c, gin.H{"message": "refund requested"})
+	response.Success(c, outcome)
 }
 
 // GetRefundEligibleProviders returns provider instance IDs that allow user refund.
