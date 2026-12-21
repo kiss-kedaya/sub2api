@@ -273,13 +273,17 @@ func TestAccountOpsEta_ProbeOnlyTwoRoundConfirmRearmGenAndSingleAccountIdentity(
 	require.Equal(t, 20, s2.TierEval.TriggeredTier)
 	require.Equal(t, 0, s2.NextState.RearmGen)
 
-	// Partial rearm after probe rate ages past 30m window (ETA 40/1.1=36.4m > 20*1.25+5=30m, keeps 30m/60m armed) increments RearmGen.
+	// Partial rearm after probe rate ages past 30m window (ETA 40/1.1=36.4m > 20*1.35=27m, <= 30*1.35=40.5m)
+	// sustained for 5m hysteresis keeps 30m/60m armed and increments RearmGen.
 	sRearm1 := ComputeAccountOpsEta(now.Add(35*time.Minute), 40, "USD", &obs2, "w-probe", 5, nil, AccountOpsSpendSummary{
 		Spend5m: 5.5, Spend15m: 16.5, Spend60m: 66, Requests60m: 20, ObservedMinutes: 60, Source: "redis",
 	}, s2.NextState, "ep-p3")
-	sRearm2 := ComputeAccountOpsEta(now.Add(36*time.Minute), 40, "USD", &obs2, "w-probe", 5, nil, AccountOpsSpendSummary{
+	sRearm2 := ComputeAccountOpsEta(now.Add(40*time.Minute), 40, "USD", &obs2, "w-probe", 5, nil, AccountOpsSpendSummary{
 		Spend5m: 5.5, Spend15m: 16.5, Spend60m: 66, Requests60m: 20, ObservedMinutes: 60, Source: "redis",
 	}, sRearm1.NextState, "ep-p3")
+	require.True(t, sRearm2.TierEval.Rearmed)
+	require.Equal(t, 30, sRearm2.NextState.LowestTierNotified)
+	require.NotEmpty(t, sRearm2.NextState.TierEpisodeID)
 	require.Greater(t, sRearm2.NextState.RearmGen, s2.NextState.RearmGen)
 
 	// Single-account balance_eta uses opsAccountIdentity(a) matching recheckThreshold.

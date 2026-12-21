@@ -41,7 +41,7 @@ func defaultAccountOpsConfig() AccountOpsConfig {
 		WeeklyQuota:     true,
 		CooldownMinutes: DefaultBalanceLowCooldownMinutes,
 		EtaEnabled:      opsBool(true),
-		EtaTiers:        copyDefaultRunwayTiers(),
+		EtaTiers:        NormalizeRunwayTiers(nil),
 	}
 }
 func ValidateAccountOpsConfig(c AccountOpsConfig) (err error) {

@@ -157,7 +157,7 @@ func effectiveRuleEtaTiers(r AccountOpsBalanceRule, c AccountOpsConfig) []int {
 	if len(c.EtaTiers) > 0 {
 		return NormalizeRunwayTiers(c.EtaTiers)
 	}
-	return copyDefaultRunwayTiers()
+	return NormalizeRunwayTiers(nil)
 }
 
 func clampLegacyAccountOpsConfig(c *AccountOpsConfig) {
@@ -196,7 +196,7 @@ func (c AccountOpsConfig) public() AccountOpsConfig {
 	if len(c.EtaTiers) > 0 {
 		c.EtaTiers = NormalizeRunwayTiers(c.EtaTiers)
 	} else {
-		c.EtaTiers = copyDefaultRunwayTiers()
+		c.EtaTiers = NormalizeRunwayTiers(nil)
 	}
 	c.Webhooks = append([]AccountOpsWebhook{}, c.Webhooks...)
 	c.Groups = append([]AccountOpsGroup{}, c.Groups...)

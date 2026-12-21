@@ -96,8 +96,7 @@ type AccountOpsEtaState struct {
 	LowestTierNotified int      `json:"lowest_tier_notified,omitempty"`
 	TierEpisodeID      string   `json:"tier_ep,omitempty"`
 	RearmGen           int      `json:"rearm_gen,omitempty"`
-	RearmCandidateMin  int      `json:"rearm_candidate_min,omitempty"`
-	RearmConfirmCount  int      `json:"rearm_confirm_count,omitempty"`
+	RecoverSince       string   `json:"recover_since,omitempty"`
 	BreachConfirmCount int      `json:"breach_confirm_count,omitempty"`
 	LastETAMin         *float64 `json:"last_eta_min,omitempty"`
 	LastBurnRate       *float64 `json:"last_burn_rate,omitempty"`
@@ -130,6 +129,17 @@ type AccountOpsEtaObserver interface {
 	ObserveBalanceEta(ctx context.Context, event AccountOpsEvent, etaStateJSON []byte, queueEvent bool, notify bool, topUpReset bool) error
 }
 
+// AccountOpsTierEval adapts the shared EvaluateRunwayTier result with ops-specific
+// episode tracking, 2-round breach confirmation, and partial-rearm generation.
+type AccountOpsTierEval struct {
+	ShouldNotify  bool
+	TriggeredTier int
+	SkippedTiers  []int
+	TopUpReset    bool
+	Rearmed       bool
+	EpisodeID     string
+}
+
 // AccountOpsEtaSnapshot holds the computed live burn rate and ETA projection for one account/group.
 type AccountOpsEtaSnapshot struct {
 	BurnRatePerMin   *float64
@@ -147,7 +157,7 @@ type AccountOpsEtaSnapshot struct {
 	TopUpReset       bool
 	ProbeRate        float64
 	NextState        AccountOpsEtaState
-	TierEval         RunwayEvalResult
+	TierEval         AccountOpsTierEval
 }
 
 func isUSDUnit(unit string) bool {
@@ -436,72 +446,104 @@ func ComputeAccountOpsEta(
 	snap.RateUpdatedAt = &rateUpdated
 	next.RateUpdatedAt = rateUpdated.Format(time.RFC3339)
 
-	tierState := RunwayTierState{
-		LowestTierNotified: next.LowestTierNotified,
-		TierEpisodeID:      next.TierEpisodeID,
-		RearmGen:           next.RearmGen,
-		LastBalance:        prevBalance,
-		HasLastBalance:     hasPrevBalance,
-		RearmCandidateMin:  next.RearmCandidateMin,
-		RearmConfirmCount:  next.RearmConfirmCount,
+	var recoverSince time.Time
+	if next.RecoverSince != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339Nano, next.RecoverSince); parseErr == nil {
+			recoverSince = parsed
+		}
 	}
+	hasETA := snap.ReliableRate && !math.IsNaN(rEff) && !math.IsInf(rEff, 0) && rEff > 1e-9
+	var etaVal float64
+	if hasETA {
+		etaVal = estBalance / rEff
+		if math.IsNaN(etaVal) || math.IsInf(etaVal, 0) || etaVal < 0 {
+			hasETA = false
+		}
+	}
+	// Reuse shared EvaluateRunwayTier while keeping ops recharge sensitivity max(0.01, 0.05*max(prev, threshold)).
+	rechargeAbs := math.Max(0.01, 0.05*math.Max(math.Max(0, prevBalance), math.Max(0, threshold)))
 	eval := EvaluateRunwayTier(RunwayEvalInput{
-		Now:              now,
-		Balance:          estBalance,
-		Threshold:        threshold,
-		BurnRatePerMin:   rEff,
-		HasReliableRate:  snap.ReliableRate,
-		Tiers:            tiers,
-		NewEpisodeID:     newEpisodeID,
-		RearmConfirmNeed: 2,
-	}, tierState)
+		Now:                  now,
+		Balance:              estBalance,
+		ETAMinutes:           etaVal,
+		HasETA:               hasETA,
+		Tiers:                tiers,
+		RechargeAbsThreshold: rechargeAbs,
+		RechargeRelThreshold: 0.05,
+	}, RunwayTierState{
+		LastTier:       next.LowestTierNotified,
+		LastBalance:    prevBalance,
+		HasLastBalance: hasPrevBalance,
+		RecoverSince:   recoverSince,
+	})
+
+	tierEval := AccountOpsTierEval{
+		ShouldNotify:  eval.ShouldNotify,
+		TriggeredTier: eval.TriggerTier,
+		SkippedTiers:  eval.SkippedTiers,
+		TopUpReset:    eval.RechargeReset || topUpNow,
+		Rearmed:       eval.Rearmed,
+	}
 
 	// Re-synchronize state from tier evaluation (apply 2-round breach confirmation before committing notification).
-	snap.TopUpReset = eval.TopUpReset || topUpNow
-	if eval.HasETA {
-		snap.ETAMinutes = ptrEtaFloat(eval.ETAMinutes)
+	snap.TopUpReset = tierEval.TopUpReset
+	if hasETA && estBalance > 0 {
+		snap.ETAMinutes = ptrEtaFloat(etaVal)
 		next.LastETAMin = snap.ETAMinutes
 	} else {
 		next.LastETAMin = nil
+	}
+
+	formatRecoverSince := func(ts time.Time) string {
+		if ts.IsZero() {
+			return ""
+		}
+		return ts.UTC().Format(time.RFC3339Nano)
 	}
 
 	if snap.TopUpReset {
 		next.LowestTierNotified = 0
 		next.TierEpisodeID = ""
 		next.RearmGen = 0
-		next.RearmCandidateMin = 0
-		next.RearmConfirmCount = 0
+		next.RecoverSince = ""
 		next.BreachConfirmCount = 0
 		next.LastProbeRate = nil
 		next.LastProbeRateAt = ""
-		eval.ShouldNotify = false
-		eval.TriggeredTier = 0
-		eval.SkippedTiers = nil
+		tierEval.ShouldNotify = false
+		tierEval.TriggeredTier = 0
+		tierEval.SkippedTiers = nil
 	} else if eval.ShouldNotify {
 		next.BreachConfirmCount++
 		if next.BreachConfirmCount < accountOpsEtaBreachConfirmNeed {
 			// Hold notification and keep previous tier state until 2nd consecutive scan confirms.
-			eval.ShouldNotify = false
-			next.RearmCandidateMin = eval.NextState.RearmCandidateMin
-			next.RearmConfirmCount = eval.NextState.RearmConfirmCount
+			tierEval.ShouldNotify = false
+			next.RecoverSince = formatRecoverSince(eval.NextState.RecoverSince)
 		} else {
+			if next.TierEpisodeID == "" {
+				if trimmed := strings.TrimSpace(newEpisodeID); trimmed != "" {
+					next.TierEpisodeID = trimmed
+				} else {
+					next.TierEpisodeID = fmt.Sprintf("runway-%d", now.Unix())
+				}
+			}
+			tierEval.EpisodeID = next.TierEpisodeID
 			next.BreachConfirmCount = 0
-			next.LowestTierNotified = eval.NextState.LowestTierNotified
-			next.TierEpisodeID = eval.NextState.TierEpisodeID
-			next.RearmGen = eval.NextState.RearmGen
-			next.RearmCandidateMin = eval.NextState.RearmCandidateMin
-			next.RearmConfirmCount = eval.NextState.RearmConfirmCount
+			next.LowestTierNotified = eval.NextState.LastTier
+			next.RecoverSince = formatRecoverSince(eval.NextState.RecoverSince)
 		}
 	} else {
 		next.BreachConfirmCount = 0
-		next.LowestTierNotified = eval.NextState.LowestTierNotified
-		next.TierEpisodeID = eval.NextState.TierEpisodeID
-		next.RearmGen = eval.NextState.RearmGen
-		next.RearmCandidateMin = eval.NextState.RearmCandidateMin
-		next.RearmConfirmCount = eval.NextState.RearmConfirmCount
+		if eval.Rearmed {
+			next.RearmGen++
+		}
+		next.LowestTierNotified = eval.NextState.LastTier
+		if next.LowestTierNotified == 0 {
+			next.TierEpisodeID = ""
+		}
+		next.RecoverSince = formatRecoverSince(eval.NextState.RecoverSince)
 	}
 
-	snap.TierEval = eval
+	snap.TierEval = tierEval
 	snap.NextState = next
 	return snap
 }

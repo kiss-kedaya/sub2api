@@ -24,7 +24,7 @@ func normalizeOpsFlags(c *AccountOpsConfig, old AccountOpsConfig) {
 		if len(old.EtaTiers) > 0 {
 			c.EtaTiers = NormalizeRunwayTiers(old.EtaTiers)
 		} else {
-			c.EtaTiers = copyDefaultRunwayTiers()
+			c.EtaTiers = NormalizeRunwayTiers(nil)
 		}
 	} else {
 		c.EtaTiers = NormalizeRunwayTiers(c.EtaTiers)
