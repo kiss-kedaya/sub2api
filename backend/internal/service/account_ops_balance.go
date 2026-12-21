@@ -24,25 +24,38 @@ type AccountOpsUsageWindow struct {
 	ResetsAt    *time.Time `json:"resets_at,omitempty"`
 }
 type AccountOpsBalanceAccount struct {
-	AccountID      int64                   `json:"account_id"`
-	AccountName    string                  `json:"account_name"`
-	GroupID        string                  `json:"group_id"`
-	GroupName      string                  `json:"group_name"`
-	GroupMode      string                  `json:"group_mode"`
-	Platform       string                  `json:"platform"`
-	Type           string                  `json:"type"`
-	Balance        *float64                `json:"balance"`
-	KeyBalance     *float64                `json:"key_balance,omitempty"`
-	KeyUnlimited   bool                    `json:"key_unlimited,omitempty"`
-	WalletBalance  *float64                `json:"wallet_balance,omitempty"`
-	WalletStatus   string                  `json:"wallet_status,omitempty"`
-	WalletIdentity string                  `json:"wallet_identity,omitempty"`
-	UpstreamKind   string                  `json:"upstream_kind,omitempty"`
-	BalanceReason  string                  `json:"balance_reason,omitempty"`
-	Unit           string                  `json:"unit"`
-	BalanceStatus  string                  `json:"balance_status"`
-	ReceivedAt     *time.Time              `json:"received_at"`
-	UsageWindows   []AccountOpsUsageWindow `json:"usage_windows"`
+	AccountID            int64                   `json:"account_id"`
+	AccountName          string                  `json:"account_name"`
+	GroupID              string                  `json:"group_id"`
+	GroupName            string                  `json:"group_name"`
+	GroupMode            string                  `json:"group_mode"`
+	Platform             string                  `json:"platform"`
+	Type                 string                  `json:"type"`
+	Balance              *float64                `json:"balance"`
+	KeyBalance           *float64                `json:"key_balance,omitempty"`
+	KeyUnlimited         bool                    `json:"key_unlimited,omitempty"`
+	WalletBalance        *float64                `json:"wallet_balance,omitempty"`
+	WalletStatus         string                  `json:"wallet_status,omitempty"`
+	WalletIdentity       string                  `json:"wallet_identity,omitempty"`
+	UpstreamKind         string                  `json:"upstream_kind,omitempty"`
+	BalanceReason        string                  `json:"balance_reason,omitempty"`
+	Unit                 string                  `json:"unit"`
+	BalanceStatus        string                  `json:"balance_status"`
+	ReceivedAt           *time.Time              `json:"received_at"`
+	UsageWindows         []AccountOpsUsageWindow `json:"usage_windows"`
+	BurnRatePerMin       *float64                `json:"burn_rate_per_min,omitempty"`
+	BurnRate5m           *float64                `json:"burn_rate_5m,omitempty"`
+	BurnRate15m          *float64                `json:"burn_rate_15m,omitempty"`
+	BurnRateProbe        *float64                `json:"burn_rate_probe,omitempty"`
+	EstimatedBalance     *float64                `json:"estimated_balance,omitempty"`
+	ETAMinutes           *float64                `json:"eta_minutes,omitempty"`
+	ETAConfidence        string                  `json:"eta_confidence,omitempty"`
+	ETAUnitFactor        *float64                `json:"eta_unit_factor,omitempty"`
+	LowestTierNotified   int                     `json:"lowest_tier_notified,omitempty"`
+	RateUpdatedAt        *time.Time              `json:"rate_updated_at,omitempty"`
+	NextAlertAt          *time.Time              `json:"next_alert_at,omitempty"`
+	RepeatCount          int                     `json:"repeat_count,omitempty"`
+	UpstreamAlertEnabled bool                    `json:"upstream_alert_enabled,omitempty"`
 }
 
 func opsNumber(v any) (float64, bool) {
@@ -477,14 +490,37 @@ func (s *AccountOpsService) thresholdAccounts(ctx context.Context, apiOnly bool)
 	}
 	now := time.Now()
 	enabledBalanceRules := make(map[int64]struct{}, len(c.BalanceThresholds))
+	balanceRuleByID := make(map[int64]AccountOpsBalanceRule, len(c.BalanceThresholds))
+	apiKeyIDs := make([]int64, 0, len(accounts))
 	for _, rule := range c.BalanceThresholds {
 		if rule.Enabled {
 			enabledBalanceRules[rule.AccountID] = struct{}{}
+			balanceRuleByID[rule.AccountID] = rule
+		}
+	}
+	for i := range accounts {
+		if accounts[i].Type == AccountTypeAPIKey {
+			apiKeyIDs = append(apiKeyIDs, accounts[i].ID)
 		}
 	}
 	// Warm the custom usage cache concurrently before the serial render loop so a
 	// cold rules page does not block one upstream request per account.
 	prefetched := s.opsPrefetchCustomUsage(ctx, accounts, enabledBalanceRules)
+	spendByAccount := s.loadSpendSummaries(ctx, apiKeyIDs, now)
+	monitorStates := s.loadMonitorStates(ctx, "balance_threshold")
+	// Precompute wallet identity per account once so sibling proven wallets share merged burn rates.
+	walletIDs := make(map[int64]string, len(accounts))
+	walletMembers := make(map[string][]accountOpsThresholdMember)
+	for i := range accounts {
+		a := &accounts[i]
+		if a.Type == AccountTypeAPIKey {
+			wid := opsBalanceWalletIdentity(a)
+			walletIDs[a.ID] = wid
+			if wid != "" {
+				walletMembers[wid] = append(walletMembers[wid], accountOpsThresholdMember{id: a.ID, account: a})
+			}
+		}
+	}
 	for i := range accounts {
 		a := &accounts[i]
 		if a.Type != AccountTypeAPIKey && (apiOnly || a.Type != AccountTypeOAuth) {
@@ -499,14 +535,100 @@ func (s *AccountOpsService) thresholdAccounts(ctx context.Context, apiOnly bool)
 			}
 		}
 		group := accountOpsGroupAssignment(a, c)
-		item.WalletIdentity = opsBalanceWalletIdentity(a)
+		item.WalletIdentity = walletIDs[a.ID]
 		item.GroupID, item.GroupName, item.GroupMode = group.ID, group.Name, group.Mode
+		if a.Type == AccountTypeAPIKey {
+			if alertCfg, hasCfg := UpstreamBalanceAlertConfigFromExtra(a.Extra); hasCfg && alertCfg.Enabled {
+				item.UpstreamAlertEnabled = true
+			}
+			mergedSpend := mergeWalletSpendSummaries(a.ID, item.WalletIdentity, walletMembers[item.WalletIdentity], spendByAccount)
+			s.enrichBalanceAccountEta(&item, group.ID, a.ID, balanceRuleByID, c, mergedSpend, monitorStates[group.ID], now)
+		}
 		if a.Type == AccountTypeOAuth {
 			item.UsageWindows = s.usageWindows(ctx, a, now)
 		}
 		items = append(items, item)
 	}
 	return items, nil
+}
+
+func (s *AccountOpsService) enrichBalanceAccountEta(
+	item *AccountOpsBalanceAccount,
+	groupID string,
+	accountID int64,
+	balanceRuleByID map[int64]AccountOpsBalanceRule,
+	c AccountOpsConfig,
+	spend AccountOpsSpendSummary,
+	mon AccountOpsMonitorState,
+	now time.Time,
+) {
+	if item == nil {
+		return
+	}
+	if mon.RepeatCount > 0 {
+		item.RepeatCount = mon.RepeatCount
+	}
+	var rule *AccountOpsBalanceRule
+	if r, ok := balanceRuleByID[accountID]; ok {
+		rr := r
+		rule = &rr
+	} else {
+		for _, candidate := range c.BalanceThresholds {
+			if candidate.Enabled && thresholdAccountGroup(nil, candidate.AccountID, c).ID == groupID {
+				rr := candidate
+				rule = &rr
+				break
+			}
+		}
+	}
+	if mon.Adverse && mon.LastAlertSentAt != nil && rule != nil {
+		rep := effectiveRuleRepeatMinutes(*rule)
+		if rep >= MinBalanceLowCooldownMinutes {
+			nextAt := mon.LastAlertSentAt.Add(time.Duration(rep) * time.Minute)
+			item.NextAlertAt = &nextAt
+		}
+	}
+	if mon.EtaState.LowestTierNotified > 0 {
+		item.LowestTierNotified = mon.EtaState.LowestTierNotified
+	}
+	if item.Balance == nil || item.BalanceStatus != "ok" {
+		if mon.EtaState.RateUpdatedAt != "" {
+			if ts, err := time.Parse(time.RFC3339, mon.EtaState.RateUpdatedAt); err == nil {
+				item.RateUpdatedAt = &ts
+			}
+		}
+		return
+	}
+	threshold := 0.0
+	tiers := c.EtaTiers
+	if rule != nil && rule.Unit == item.Unit {
+		threshold = rule.Threshold
+		tiers = effectiveRuleEtaTiers(*rule, c)
+	}
+	eta := ComputeAccountOpsEta(
+		now,
+		*item.Balance,
+		item.Unit,
+		item.ReceivedAt,
+		item.WalletIdentity,
+		threshold,
+		tiers,
+		spend,
+		mon.EtaState,
+		"",
+	)
+	item.BurnRatePerMin = eta.BurnRatePerMin
+	item.BurnRate5m = eta.BurnRate5m
+	item.BurnRate15m = eta.BurnRate15m
+	item.BurnRateProbe = eta.BurnRateProbe
+	item.EstimatedBalance = eta.EstimatedBalance
+	item.ETAMinutes = eta.ETAMinutes
+	item.ETAConfidence = eta.Confidence
+	if eta.HasUnitFactor {
+		f := eta.UnitFactor
+		item.ETAUnitFactor = &f
+	}
+	item.RateUpdatedAt = eta.RateUpdatedAt
 }
 func (s *AccountOpsService) validateBalanceRules(ctx context.Context, rules []AccountOpsBalanceRule) error {
 	for _, r := range rules {
@@ -585,6 +707,7 @@ func (s *AccountOpsService) assessThreshold(ctx context.Context, a *Account, kin
 				}
 
 				threshold := r.Threshold
+				e.RepeatMinutes = effectiveRuleRepeatMinutes(r)
 				e.Details = &AccountOpsDetails{Balance: item.Balance, Threshold: &threshold, Unit: item.Unit, ObservedAt: item.ReceivedAt}
 				if *item.Balance > r.Threshold {
 					return e, "resolved"
@@ -683,30 +806,54 @@ func (s *AccountOpsService) assessThresholdGroup(ctx context.Context, group Acco
 	if kind != "balance_threshold" && len(members) > 1 {
 		members = members[:1]
 	}
+	var groupBalanceRule *AccountOpsBalanceRule
+	if kind == "balance_threshold" {
+		for i := range c.BalanceThresholds {
+			rule := c.BalanceThresholds[i]
+			if rule.Enabled && thresholdAccountGroup(nil, rule.AccountID, c).ID == group.ID {
+				copyRule := rule
+				groupBalanceRule = &copyRule
+				break
+			}
+		}
+	}
+	// Keep the rule owner as anchor (falling back to members[0] if absent);
+	// never substitute a different wallet's balance when the rule owner lacks proof.
 	var anchor *Account
-	if len(members) > 0 {
+	var anchorWallet string
+	if kind == "balance_threshold" {
+		if groupBalanceRule != nil {
+			for _, m := range members {
+				if m.id == groupBalanceRule.AccountID && m.account != nil && m.lookupErr == nil {
+					anchor = m.account
+					anchorWallet = opsBalanceWalletIdentity(m.account)
+					break
+				}
+			}
+		}
+		if anchor == nil && len(members) > 0 {
+			anchor = members[0].account
+			anchorWallet = opsBalanceWalletIdentity(anchor)
+		}
+	} else if len(members) > 0 {
 		anchor = members[0].account
 	}
 	for _, member := range members {
 		// Manual groups are site-scoped, not proof that their users share money.
 		if kind == "balance_threshold" && member.account != anchor &&
-			(opsBalanceWalletIdentity(anchor) == "" || opsBalanceWalletIdentity(anchor) != opsBalanceWalletIdentity(member.account)) {
+			(anchorWallet == "" || anchorWallet != opsBalanceWalletIdentity(member.account)) {
 			continue
 		}
 		if member.account == nil || member.lookupErr != nil {
 			continue
 		}
 		effective := c
-		if kind == "balance_threshold" {
+		if kind == "balance_threshold" && groupBalanceRule != nil {
 			// Group rules apply to the shared wallet even when only another member
 			// owns the saved rule. Preserve its threshold and notification policy.
-			for _, rule := range c.BalanceThresholds {
-				if rule.Enabled && thresholdAccountGroup(nil, rule.AccountID, c).ID == group.ID {
-					rule.AccountID = member.id
-					effective.BalanceThresholds = []AccountOpsBalanceRule{rule}
-					break
-				}
-			}
+			rule := *groupBalanceRule
+			rule.AccountID = member.id
+			effective.BalanceThresholds = []AccountOpsBalanceRule{rule}
 		}
 		e, state := s.assessThreshold(ctx, member.account, kind, effective, now)
 		if e != nil {
@@ -840,9 +987,14 @@ func (s *AccountOpsService) scanBalances(ctx context.Context) {
 	if !c.Enabled || s.accounts == nil {
 		return
 	}
-	ids := append(thresholdBalanceMemberIDs(c), thresholdRuleIDs(c, "quota_threshold")...)
+	now := time.Now()
+	balanceIDs := thresholdBalanceMemberIDs(c)
+	ids := append(append([]int64(nil), balanceIDs...), thresholdRuleIDs(c, "quota_threshold")...)
 	accounts := s.loadThresholdAccounts(ctx, ids)
-	s.opsRefreshNativeBalances(ctx, accounts, c)
+	spendByAccount := s.loadSpendSummaries(ctx, balanceIDs, now)
+	monitorStates := s.loadMonitorStates(ctx, "balance_threshold")
+	etaByGroup := s.buildGroupEtaHints(accounts, c, spendByAccount, monitorStates, now)
+	s.opsRefreshNativeBalancesWithEta(ctx, accounts, c, etaByGroup)
 
 	// Warm the balance-rule custom usage cache concurrently before the serial
 	// group assessments, so one slow or dead upstream cannot delay every later
@@ -859,7 +1011,7 @@ func (s *AccountOpsService) scanBalances(ctx context.Context) {
 			prefetchAccounts = append(prefetchAccounts, *member.account)
 		}
 	}
-	s.opsPrefetchCustomUsage(ctx, prefetchAccounts, enabledBalanceRules)
+	prefetched := s.opsPrefetchCustomUsage(ctx, prefetchAccounts, enabledBalanceRules)
 
 	for _, kind := range []string{"balance_threshold", "quota_threshold"} {
 		groups := map[string]struct {
@@ -868,7 +1020,7 @@ func (s *AccountOpsService) scanBalances(ctx context.Context) {
 		}{}
 		groupIDs := thresholdRuleIDs(c, kind)
 		if kind == "balance_threshold" {
-			groupIDs = thresholdBalanceMemberIDs(c)
+			groupIDs = balanceIDs
 		}
 		for _, id := range groupIDs {
 			a, err := accounts[id].account, accounts[id].lookupErr
@@ -888,8 +1040,128 @@ func (s *AccountOpsService) scanBalances(ctx context.Context) {
 			cancel()
 			if observeErr != nil {
 				s.failures.Add(1)
+			} else if kind == "balance_threshold" && c.usesEtaAlerts() {
+				s.scanGroupBalanceEta(ctx, group.assignment, group.members, c, prefetched, spendByAccount, monitorStates, time.Now())
 			}
 		}
+	}
+}
+
+func (s *AccountOpsService) buildGroupEtaHints(
+	accounts map[int64]accountOpsThresholdMember,
+	c AccountOpsConfig,
+	spendByAccount map[int64]AccountOpsSpendSummary,
+	monitorStates map[string]AccountOpsMonitorState,
+	now time.Time,
+) map[string]float64 {
+	if len(accounts) == 0 {
+		return nil
+	}
+	hints := make(map[string]float64)
+	memberSlice := make([]accountOpsThresholdMember, 0, len(accounts))
+	for _, m := range accounts {
+		memberSlice = append(memberSlice, m)
+	}
+	for _, rule := range c.BalanceThresholds {
+		if !rule.Enabled {
+			continue
+		}
+		member := accounts[rule.AccountID]
+		if member.account == nil || member.lookupErr != nil {
+			continue
+		}
+		group := accountOpsGroupAssignment(member.account, c)
+		item := opsBalanceAccount(member.account, now)
+		if item.Balance == nil || item.BalanceStatus != "ok" || item.Unit != rule.Unit {
+			if mon, ok := monitorStates[group.ID]; ok && mon.EtaState.LastETAMin != nil && *mon.EtaState.LastETAMin >= 0 {
+				hints[group.ID] = *mon.EtaState.LastETAMin
+			}
+			continue
+		}
+		walletID := opsBalanceWalletIdentity(member.account)
+		mergedSpend := mergeWalletSpendSummaries(member.id, walletID, memberSlice, spendByAccount)
+		eta := ComputeAccountOpsEta(
+			now,
+			*item.Balance,
+			item.Unit,
+			item.ReceivedAt,
+			walletID,
+			rule.Threshold,
+			effectiveRuleEtaTiers(rule, c),
+			mergedSpend,
+			monitorStates[group.ID].EtaState,
+			"",
+		)
+		if eta.ETAMinutes != nil {
+			hints[group.ID] = *eta.ETAMinutes
+		}
+	}
+	return hints
+}
+
+func (s *AccountOpsService) scanGroupBalanceEta(
+	ctx context.Context,
+	group AccountOpsGroupAssignment,
+	members []accountOpsThresholdMember,
+	c AccountOpsConfig,
+	prefetched map[int64]CustomUsageResult,
+	spendByAccount map[int64]AccountOpsSpendSummary,
+	monitorStates map[string]AccountOpsMonitorState,
+	now time.Time,
+) {
+	criteria, enabled, notifyAlert, _ := accountOpsGroupCriteria(c, "balance_threshold", members)
+	if !enabled {
+		return
+	}
+	var rule *AccountOpsBalanceRule
+	for i := range c.BalanceThresholds {
+		candidate := c.BalanceThresholds[i]
+		if candidate.Enabled && thresholdAccountGroup(nil, candidate.AccountID, c).ID == group.ID {
+			copyRule := candidate
+			rule = &copyRule
+			break
+		}
+	}
+	if rule == nil || !opsFlag(rule.EtaEnabled) {
+		return
+	}
+	// Pick a fresh valid sample matching the rule's unit (using proven wallet peers only).
+	var anchorWallet string
+	for _, m := range members {
+		if m.account != nil && m.lookupErr == nil {
+			if wid := opsBalanceWalletIdentity(m.account); wid != "" {
+				if m.id == rule.AccountID || anchorWallet == "" {
+					anchorWallet = wid
+				}
+			}
+		}
+	}
+	var chosenItem AccountOpsBalanceAccount
+	var chosenID int64
+	found := false
+	for _, m := range members {
+		if m.account == nil || m.lookupErr != nil || m.account.Type != AccountTypeAPIKey {
+			continue
+		}
+		if m.id != rule.AccountID && (anchorWallet == "" || opsBalanceWalletIdentity(m.account) != anchorWallet) {
+			continue
+		}
+		item := opsRuleBalanceAccount(m.account, now, prefetched)
+		if item.Balance != nil && item.BalanceStatus == "ok" && item.Unit == rule.Unit {
+			item.WalletIdentity = opsBalanceWalletIdentity(m.account)
+			chosenItem = item
+			chosenID = m.id
+			found = true
+			break
+		}
+	}
+	if !found {
+		return
+	}
+	query, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := s.observeGroupEta(query, group, members, *rule, criteria, notifyAlert, c, chosenItem, chosenID, spendByAccount, monitorStates, now); err != nil {
+		s.failures.Add(1)
 	}
 }
 func (s *AccountOpsService) recheckThreshold(ctx context.Context, e *AccountOpsEvent, c AccountOpsConfig) (string, error) {
@@ -908,6 +1180,13 @@ func (s *AccountOpsService) recheckThreshold(ctx context.Context, e *AccountOpsE
 	if a == nil {
 		return "suppressed", nil
 	}
+	ruleKind := e.Kind
+	if e.Kind == "balance_eta" {
+		if !c.usesEtaAlerts() {
+			return "suppressed", nil
+		}
+		ruleKind = "balance_threshold"
+	}
 	group := accountOpsGroupAssignment(a, c)
 	if e.GroupID != "" {
 		if strings.HasPrefix(e.GroupID, "account:") {
@@ -918,14 +1197,14 @@ func (s *AccountOpsService) recheckThreshold(ctx context.Context, e *AccountOpsE
 				return "suppressed", nil
 			}
 		} else {
-			group, members, err := s.loadThresholdGroupMembers(query, e.GroupID, e.Kind, c)
+			group, members, err := s.loadThresholdGroupMembers(query, e.GroupID, ruleKind, c)
 			if err != nil {
 				return "failed", err
 			}
 			if group.ID == "" || len(members) == 0 {
 				return "suppressed", nil
 			}
-			criteria, enabled, alert, recovery := accountOpsGroupCriteria(c, e.Kind, members)
+			criteria, enabled, alert, recovery := accountOpsGroupCriteria(c, ruleKind, members)
 			if !enabled || (e.Criteria != "" && criteria != e.Criteria) || (e.Phase == "recovery" && !recovery) || (e.Phase != "recovery" && !alert) {
 				return "suppressed", nil
 			}
@@ -940,16 +1219,24 @@ func (s *AccountOpsService) recheckThreshold(ctx context.Context, e *AccountOpsE
 					}
 				}
 			}
+			if e.Kind == "balance_eta" {
+				for _, r := range c.BalanceThresholds {
+					if r.Enabled && thresholdAccountGroup(nil, r.AccountID, c).ID == group.ID && !opsFlag(r.EtaEnabled) {
+						return "suppressed", nil
+					}
+				}
+				return "active", nil
+			}
 			if e.Phase == "recovery" {
 				return "active", nil
 			}
-			fresh, state := s.assessThresholdGroup(query, group, members, e.Kind, c, time.Now())
+			fresh, state := s.assessThresholdGroup(query, group, members, ruleKind, c, time.Now())
 			if state == "active" && fresh != nil {
 				e.Details = fresh.Details
 				e.AccountName = fresh.AccountName
 				e.GroupName = fresh.GroupName
 			}
-			if e.Phase == "alert" && state != "active" {
+			if (e.Phase == "alert" || e.Phase == "remind") && state != "active" {
 				return "deferred", nil
 			}
 			return state, nil
@@ -957,7 +1244,7 @@ func (s *AccountOpsService) recheckThreshold(ctx context.Context, e *AccountOpsE
 	} else if e.Identity != "" && opsAccountIdentity(a) != e.Identity {
 		return "suppressed", nil
 	}
-	criteria, enabled, alert, recovery := opsCriteria(c, e.AccountID, e.Kind)
+	criteria, enabled, alert, recovery := opsCriteria(c, e.AccountID, ruleKind)
 	if !enabled || (e.Criteria != "" && criteria != e.Criteria) || (e.Phase == "recovery" && !recovery) || (e.Phase != "recovery" && !alert) {
 		return "suppressed", nil
 	}
@@ -972,17 +1259,25 @@ func (s *AccountOpsService) recheckThreshold(ctx context.Context, e *AccountOpsE
 			}
 		}
 	}
+	if e.Kind == "balance_eta" {
+		for _, r := range c.BalanceThresholds {
+			if r.AccountID == e.AccountID && r.Enabled && !opsFlag(r.EtaEnabled) {
+				return "suppressed", nil
+			}
+		}
+		return "active", nil
+	}
 	// A recovery is an immutable past transition. A newer adverse episode does
 	// not rewrite its snapshot or claim the account is currently healthy.
 	if e.Phase == "recovery" {
 		return "active", nil
 	}
-	fresh, state := s.assessThreshold(query, a, e.Kind, c, time.Now())
+	fresh, state := s.assessThreshold(query, a, ruleKind, c, time.Now())
 	if state == "active" && e.Phase == "" {
 		e.Details = fresh.Details
 		e.AccountName = fresh.AccountName
 	}
-	if e.Phase == "alert" && state != "active" {
+	if (e.Phase == "alert" || e.Phase == "remind") && state != "active" {
 		return "deferred", nil
 	}
 	return state, nil

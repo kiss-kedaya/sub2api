@@ -81,7 +81,7 @@ func TestAccountOpsR5LegacyUpgradeDestinations(t *testing.T) {
 				require.Equal(t, "sent", receipt.Status)
 				require.Equal(t, 1, receipt.Attempts)
 			}
-			require.Equal(t, time.Hour, repo.delay)
+			require.Equal(t, DefaultBalanceLowCooldownMinutes*time.Minute, repo.delay)
 			require.Equal(t, string(raw), settings.raw, "reading defaults must not migrate stored settings")
 		})
 	}

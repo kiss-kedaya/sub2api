@@ -187,6 +187,8 @@ type usageLogRepository struct {
 	// aggregates. Nil (no Redis, disabled, or a transaction-scoped repo) keeps
 	// the plain database path.
 	statsCache *usageStatsCache
+	// accountOpsSpend aggregates 1m USD spend buckets for AccountOps ETA forecasting.
+	accountOpsSpend *accountOpsSpendCache
 	// clock tells keyWindowSplit what day it is. Nil means time.Now; only tests set it.
 	clock func() time.Time
 	// lateInvalidationTimeout overrides lateUsageRollupInvalidationTimeout in tests.
@@ -199,6 +201,7 @@ type usageLogRepository struct {
 func NewUsageLogRepository(client *dbent.Client, sqlDB *sql.DB, rdb *redis.Client, cfg *config.Config) service.UsageLogRepository {
 	repo := newUsageLogRepositoryWithSQL(client, sqlDB)
 	repo.statsCache = newUsageStatsCache(rdb, cfg)
+	repo.accountOpsSpend = newAccountOpsSpendCache(rdb)
 	if client != nil && sqlDB != nil {
 		// Start diagnostic retention loop on production startup so 3-day pruning
 		// runs reliably even in low-write or read-heavy instances.

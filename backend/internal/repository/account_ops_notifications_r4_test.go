@@ -27,7 +27,7 @@ func TestR4BalanceBecomingReadableAlertsOncePerEpisode(t *testing.T) {
 	} {
 		mock.ExpectBegin()
 		mock.ExpectExec(`INSERT INTO account_ops_threshold_monitors`).WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectQuery(`SELECT criteria,identity,episode_id,adverse,eligible,healthy_since,checked_at`).WillReturnRows(sqlmock.NewRows([]string{"criteria", "identity", "episode_id", "adverse", "eligible", "healthy_since", "checked_at"}).AddRow("synthetic-criteria", "manual-r4-wallet", "synthetic-episode", tc.adverse, false, nil, nil))
+		mock.ExpectQuery(`SELECT criteria,identity,episode_id,adverse,eligible,healthy_since,checked_at,last_alert_sent_at,repeat_count`).WillReturnRows(sqlmock.NewRows([]string{"criteria", "identity", "episode_id", "adverse", "eligible", "healthy_since", "checked_at", "last_alert_sent_at", "repeat_count"}).AddRow("synthetic-criteria", "manual-r4-wallet", "synthetic-episode", tc.adverse, false, nil, nil, nil, 0))
 		mock.ExpectExec(`UPDATE account_ops_threshold_monitors SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 		if tc.insert {
 			mock.ExpectExec(`INSERT INTO account_ops_threshold_events`).WillReturnResult(sqlmock.NewResult(0, 1))

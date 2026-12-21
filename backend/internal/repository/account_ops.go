@@ -135,15 +135,13 @@ func (r *accountOpsRepository) SuppressDisabled(ctx context.Context, c service.A
 	return tx.Commit()
 }
 func (r *accountOpsRepository) suppressDisabled(ctx context.Context, exec opsConfigExecutor, c service.AccountOpsConfig) error {
-	if err := r.suppressTransitions(ctx, exec, c); err != nil {
+	rulesJSON, err := r.suppressTransitions(ctx, exec, c)
+	if err != nil {
 		return err
 	}
-	balance, _ := json.Marshal(c.BalanceThresholds)
-	quota, _ := json.Marshal(c.QuotaThresholds)
-	_, err := exec.ExecContext(ctx, `UPDATE account_ops_alerts SET state='suppressed',lease='',lease_until=NULL,next_send_at=CASE WHEN kind IN ('balance_threshold','quota_threshold') THEN CASE WHEN GREATEST(last_sent_at,(SELECT MAX((x->>'last_sent_at')::timestamptz) FROM jsonb_each(deliveries) j(k,x))) IS NULL OR (state IN ('pending','failed','sending') AND GREATEST(last_sent_at,(SELECT MAX((x->>'last_sent_at')::timestamptz) FROM jsonb_each(deliveries) j(k,x)))+($6*INTERVAL '1 second')<=NOW()) THEN NOW() ELSE GREATEST(next_send_at,GREATEST(last_sent_at,(SELECT MAX((x->>'last_sent_at')::timestamptz) FROM jsonb_each(deliveries) j(k,x)))+($6*INTERVAL '1 second')) END ELSE next_send_at END
+	_, err = exec.ExecContext(ctx, `UPDATE account_ops_alerts SET state='suppressed',lease='',lease_until=NULL,next_send_at=CASE WHEN kind IN ('balance_threshold','quota_threshold') THEN CASE WHEN GREATEST(last_sent_at,(SELECT MAX((x->>'last_sent_at')::timestamptz) FROM jsonb_each(deliveries) j(k,x))) IS NULL OR (state IN ('pending','failed','sending') AND GREATEST(last_sent_at,(SELECT MAX((x->>'last_sent_at')::timestamptz) FROM jsonb_each(deliveries) j(k,x)))+($5*INTERVAL '1 second')<=NOW()) THEN NOW() ELSE GREATEST(next_send_at,GREATEST(last_sent_at,(SELECT MAX((x->>'last_sent_at')::timestamptz) FROM jsonb_each(deliveries) j(k,x)))+($5*INTERVAL '1 second')) END ELSE next_send_at END
  WHERE state IN ('pending','failed','sending') AND (NOT $1 OR (kind='balance_low' AND NOT $2) OR (kind='weekly_quota' AND NOT $3)
- OR (kind='balance_threshold' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF($4::jsonb,'null'::jsonb),'[]'::jsonb)) x WHERE (x->>'account_id')::bigint=account_ops_alerts.account_id AND (x->>'enabled')::boolean))
- OR (kind='quota_threshold' AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF($5::jsonb,'null'::jsonb),'[]'::jsonb)) x WHERE (x->>'account_id')::bigint=account_ops_alerts.account_id AND (x->>'enabled')::boolean)))`, c.Enabled, c.BalanceLow, c.WeeklyQuota, string(balance), string(quota), int64(c.CooldownMinutes)*60)
+ OR (kind IN ('balance_threshold','quota_threshold') AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(NULLIF($4::jsonb,'null'::jsonb),'[]'::jsonb)) x WHERE x->>'group_id'=account_ops_alerts.group_id AND x->>'kind'=account_ops_alerts.kind)))`, c.Enabled, c.BalanceLow, c.WeeklyQuota, rulesJSON, int64(max(c.CooldownMinutes, service.MinBalanceLowCooldownMinutes))*60)
 	return err
 }
 
@@ -212,8 +210,19 @@ func (r *accountOpsRepository) ReserveRobotDelivery(ctx context.Context, e *serv
 	if err != nil || !owned {
 		return false, err
 	}
-	if err = reserveOpsRobotSlot(ctx, tx, identity); err != nil {
+	wait, withinBudget, err := reserveOpsRobotSlotBounded(ctx, tx, identity, accountOpsRobotMaxWait)
+	if err != nil {
 		return false, err
+	}
+	if !withinBudget {
+		// Requeue cleanly without burning an attempt or holding a 2-minute sending lease.
+		if e.Phase != "" {
+			_, _ = tx.ExecContext(ctx, `UPDATE account_ops_threshold_events SET state='pending',attempts=GREATEST(0,attempts-1),lease='',lease_until=NULL,next_send_at=clock_timestamp()+INTERVAL '10 seconds' WHERE id=$1 AND lease=$2 AND state='sending'`, e.ID, e.Lease)
+		} else {
+			_, _ = tx.ExecContext(ctx, `UPDATE account_ops_alerts SET state='pending',attempts=GREATEST(0,attempts-1),lease='',lease_until=NULL,next_send_at=clock_timestamp()+INTERVAL '10 seconds' WHERE group_id=$1 AND kind=$2 AND lease=$3 AND state='sending'`, accountOpsEventGroupID(e), e.Kind, e.Lease)
+		}
+		_ = tx.Commit()
+		return false, nil
 	}
 	var result sql.Result
 	if e.Phase != "" {
@@ -231,6 +240,9 @@ func (r *accountOpsRepository) ReserveRobotDelivery(ctx context.Context, e *serv
 	if err = tx.Commit(); err != nil {
 		return false, err
 	}
+	if err = waitOutsideRobotLock(ctx, wait); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -245,30 +257,61 @@ func (r *accountOpsRepository) ReserveRobotTest(ctx context.Context, identity st
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, identity); err != nil {
 		return err
 	}
-	if err = reserveOpsRobotSlot(ctx, tx, identity); err != nil {
+	wait, withinBudget, err := reserveOpsRobotSlotBounded(ctx, tx, identity, accountOpsRobotMaxWait)
+	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if !withinBudget {
+		return errors.New("robot rate limit queue busy")
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return waitOutsideRobotLock(ctx, wait)
 }
-func reserveOpsRobotSlot(ctx context.Context, tx *sql.Tx, identity string) error {
+
+const accountOpsRobotMaxWait = 10 * time.Second
+
+func waitOutsideRobotLock(ctx context.Context, wait time.Duration) error {
+	if wait <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// reserveOpsRobotSlotBounded reserves the next allowed send timestamp atomically under
+// pg_advisory_xact_lock and returns any sleep duration to be waited AFTER commit.
+// When wait exceeds maxWait it leaves the stored slot untouched and reports withinBudget=false.
+func reserveOpsRobotSlotBounded(ctx context.Context, tx *sql.Tx, identity string, maxWait time.Duration) (time.Duration, bool, error) {
 	key := "account_ops_robot_slot:" + identity
 	var last time.Time
 	err := tx.QueryRowContext(ctx, `SELECT value::timestamptz FROM settings WHERE key=$1`, key).Scan(&last)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return 0, false, err
 	}
+	var dbNow time.Time
+	if nowErr := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&dbNow); nowErr != nil {
+		dbNow = time.Now()
+	}
+	slot := dbNow
+	var wait time.Duration
 	if err == nil {
-		wait := time.Until(last.Add(3100 * time.Millisecond))
-		if wait > 0 {
-			timer := time.NewTimer(wait)
-			defer timer.Stop()
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-timer.C:
-			}
+		nextAllowed := last.Add(3100 * time.Millisecond)
+		if nextAllowed.After(dbNow) {
+			slot = nextAllowed
+			wait = nextAllowed.Sub(dbNow)
 		}
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES($1,clock_timestamp()::text,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at`, key)
-	return err
+	if maxWait > 0 && wait > maxWait {
+		return wait, false, nil
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2::text,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at`, key, slot.UTC().Format(time.RFC3339Nano))
+	return wait, true, err
 }

@@ -22,6 +22,9 @@ type AccountOpsConfig struct {
 	BalanceLow          bool                    `json:"balance_low"`
 	WeeklyQuota         bool                    `json:"weekly_quota"`
 	CooldownMinutes     int                     `json:"cooldown_minutes"`
+	CooldownClamped     bool                    `json:"cooldown_clamped,omitempty"`
+	EtaEnabled          *bool                   `json:"eta_enabled,omitempty"`
+	EtaTiers            []int                   `json:"eta_tiers,omitempty"`
 	Webhooks            []AccountOpsWebhook     `json:"webhooks"`
 	Groups              []AccountOpsGroup       `json:"groups"`
 	GroupsInitialized   bool                    `json:"groups_initialized,omitempty"`
@@ -33,7 +36,13 @@ type AccountOpsConfig struct {
 }
 
 func defaultAccountOpsConfig() AccountOpsConfig {
-	return AccountOpsConfig{BalanceLow: true, WeeklyQuota: true, CooldownMinutes: 60}
+	return AccountOpsConfig{
+		BalanceLow:      true,
+		WeeklyQuota:     true,
+		CooldownMinutes: DefaultBalanceLowCooldownMinutes,
+		EtaEnabled:      opsBool(true),
+		EtaTiers:        NormalizeRunwayTiers(nil),
+	}
 }
 func ValidateAccountOpsConfig(c AccountOpsConfig) (err error) {
 	defer func() {
@@ -41,8 +50,8 @@ func ValidateAccountOpsConfig(c AccountOpsConfig) (err error) {
 			err = accountOpsConfigValidation(err.Error())
 		}
 	}()
-	if c.CooldownMinutes < 5 || c.CooldownMinutes > 1440 {
-		return errors.New("cooldown_minutes must be between 5 and 1440")
+	if c.CooldownMinutes < MinBalanceLowCooldownMinutes || c.CooldownMinutes > MaxBalanceLowCooldownMinutes {
+		return errors.New("cooldown_minutes must be between 30 and 1440")
 	}
 	if err := validateAccountOpsRecipient(c.Recipient); err != nil {
 		return err
@@ -66,7 +75,7 @@ func validateAccountOpsRecipient(recipient string) error {
 }
 
 func (c AccountOpsConfig) Allows(kind string) bool {
-	return c.Enabled && c.hasDestination() && ((kind == "balance_low" && c.BalanceLow) || (kind == "weekly_quota" && c.WeeklyQuota) || (kind == "balance_threshold" && c.hasThreshold()) || (kind == "quota_threshold" && c.hasQuotaThreshold()))
+	return c.Enabled && c.hasDestination() && ((kind == "balance_low" && c.BalanceLow) || (kind == "weekly_quota" && c.WeeklyQuota) || (kind == "balance_threshold" && c.hasThreshold()) || (kind == "balance_eta" && c.hasThreshold() && c.usesEtaAlerts()) || (kind == "quota_threshold" && c.hasQuotaThreshold()))
 }
 
 type AccountOpsEvent struct {
@@ -75,6 +84,7 @@ type AccountOpsEvent struct {
 	Phase               string                        `json:"phase,omitempty"`
 	NotificationEnabled *bool                         `json:"notification_enabled,omitempty"`
 	Criteria            string                        `json:"-"`
+	RepeatMinutes       int                           `json:"-"`
 	AccountID           int64                         `json:"account_id"`
 	AccountName         string                        `json:"account_name"`
 	GroupID             string                        `json:"group_id,omitempty"`
@@ -108,6 +118,7 @@ type accountOpsEmailSender interface {
 type AccountOpsService struct {
 	thresholdLookupTimeout time.Duration
 	usageLogs              UsageLogRepository
+	spendStore             AccountOpsSpendStore
 	geminiQuota            *GeminiQuotaService
 	accounts               AccountRepository
 	balanceProbe           *UpstreamBillingProbeService
@@ -147,6 +158,13 @@ func NewAccountOpsService(settings SettingRepository, repo AccountOpsRepository,
 func (s *AccountOpsService) SetCustomUsageService(usage *CustomUsageService) {
 	if s != nil {
 		s.customUsage = usage
+	}
+}
+
+// SetSpendStore attaches an optional Redis/DB spend summary reader for tests and custom wiring.
+func (s *AccountOpsService) SetSpendStore(store AccountOpsSpendStore) {
+	if s != nil {
+		s.spendStore = store
 	}
 }
 

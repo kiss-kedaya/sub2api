@@ -16,6 +16,8 @@ type AccountOpsNotificationSettings struct {
 	BalanceLow      *bool   `json:"balance_low"`
 	WeeklyQuota     *bool   `json:"weekly_quota"`
 	CooldownMinutes *int    `json:"cooldown_minutes"`
+	EtaEnabled      *bool   `json:"eta_enabled,omitempty"`
+	EtaTiers        []int   `json:"eta_tiers,omitempty"`
 }
 type AccountOpsRuleUpdate struct {
 	Metric           string   `json:"metric"`
@@ -27,6 +29,9 @@ type AccountOpsRuleUpdate struct {
 	Window           string   `json:"window"`
 	NotifyAlert      *bool    `json:"notify_alert"`
 	NotifyRecovery   *bool    `json:"notify_recovery"`
+	RepeatMinutes    *int     `json:"repeat_minutes,omitempty"`
+	EtaEnabled       *bool    `json:"eta_enabled,omitempty"`
+	EtaTiers         []int    `json:"eta_tiers,omitempty"`
 }
 type AccountOpsRuleGroup struct {
 	AccountIDs []int64              `json:"account_ids"`
@@ -155,6 +160,18 @@ func (s *AccountOpsService) SaveNotificationSettings(ctx context.Context, v Acco
 		if v.CooldownMinutes != nil {
 			c.CooldownMinutes = *v.CooldownMinutes
 		}
+		if v.EtaEnabled != nil {
+			eta := *v.EtaEnabled
+			c.EtaEnabled = &eta
+		}
+		if v.EtaTiers != nil {
+			for _, tier := range v.EtaTiers {
+				if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+					return accountOpsConfigValidation("eta_tiers entries must be between 1 and 1440")
+				}
+			}
+			c.EtaTiers = NormalizeRunwayTiers(v.EtaTiers)
+		}
 		return nil
 	})
 }
@@ -225,7 +242,7 @@ func (s *AccountOpsService) SaveRuleGroupsBatch(ctx context.Context, groups []Ac
 		}
 		v := group.Rule
 		if v.EnabledOnly {
-			if v.Threshold != nil || v.Unit != "" || v.ThresholdPercent != nil || v.Window != "" || v.NotifyAlert != nil || v.NotifyRecovery != nil {
+			if v.Threshold != nil || v.Unit != "" || v.ThresholdPercent != nil || v.Window != "" || v.NotifyAlert != nil || v.NotifyRecovery != nil || v.RepeatMinutes != nil || v.EtaEnabled != nil || v.EtaTiers != nil {
 				return AccountOpsConfig{}, accountOpsConfigValidation("enabled-only batch rules cannot include threshold fields")
 			}
 			switch v.Metric {
@@ -318,6 +335,25 @@ func (s *AccountOpsService) applyRule(ctx context.Context, c *AccountOpsConfig, 
 		}
 		if v.NotifyRecovery != nil {
 			r.NotifyRecovery = v.NotifyRecovery
+		}
+		if v.RepeatMinutes != nil {
+			rep := *v.RepeatMinutes
+			if rep != 0 && (rep < MinBalanceLowCooldownMinutes || rep > MaxBalanceLowCooldownMinutes) {
+				return accountOpsConfigValidation("repeat_minutes must be 0 or between 30 and 1440")
+			}
+			r.RepeatMinutes = &rep
+		}
+		if v.EtaEnabled != nil {
+			eta := *v.EtaEnabled
+			r.EtaEnabled = &eta
+		}
+		if v.EtaTiers != nil {
+			for _, tier := range v.EtaTiers {
+				if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+					return accountOpsConfigValidation("eta_tiers entries must be between 1 and 1440")
+				}
+			}
+			r.EtaTiers = NormalizeRunwayTiers(v.EtaTiers)
 		}
 		account, err := s.balanceRuleAccount(ctx, id)
 		if err != nil {

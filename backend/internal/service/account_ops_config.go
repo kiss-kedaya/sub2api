@@ -44,6 +44,9 @@ type AccountOpsBalanceRule struct {
 	Enabled        bool    `json:"enabled"`
 	Threshold      float64 `json:"threshold"`
 	Unit           string  `json:"unit"`
+	RepeatMinutes  *int    `json:"repeat_minutes,omitempty"`
+	EtaEnabled     *bool   `json:"eta_enabled,omitempty"`
+	EtaTiers       []int   `json:"eta_tiers,omitempty"`
 }
 type AccountOpsQuotaRule struct {
 	NotifyAlert      *bool   `json:"notify_alert"`
@@ -62,6 +65,12 @@ type AccountOpsDetails struct {
 	Threshold        *float64   `json:"threshold,omitempty"`
 	Unit             string     `json:"unit,omitempty"`
 	ObservedAt       *time.Time `json:"observed_at,omitempty"`
+	BurnRatePerMin   *float64   `json:"burn_rate_per_min,omitempty"`
+	ETAMinutes       *float64   `json:"eta_minutes,omitempty"`
+	Tier             *int       `json:"tier,omitempty"`
+	SkippedTiers     []int      `json:"skipped_tiers,omitempty"`
+	ETAConfidence    string     `json:"eta_confidence,omitempty"`
+	UnitFactor       *float64   `json:"unit_factor,omitempty"`
 }
 type AccountOpsDelivery struct {
 	Provider string `json:"provider"`
@@ -117,9 +126,78 @@ func (c AccountOpsConfig) hasQuotaThreshold() bool {
 	}
 	return false
 }
+func (c AccountOpsConfig) usesEtaAlerts() bool {
+	return c.EtaEnabled == nil || *c.EtaEnabled
+}
+
+func effectiveBalanceCooldownMinutes(minutes int) int {
+	if minutes < MinBalanceLowCooldownMinutes {
+		return DefaultBalanceLowCooldownMinutes
+	}
+	if minutes > MaxBalanceLowCooldownMinutes {
+		return MaxBalanceLowCooldownMinutes
+	}
+	return minutes
+}
+
+func effectiveRuleRepeatMinutes(r AccountOpsBalanceRule) int {
+	if r.RepeatMinutes == nil {
+		return DefaultBalanceLowCooldownMinutes
+	}
+	if *r.RepeatMinutes == 0 {
+		return 0
+	}
+	return effectiveBalanceCooldownMinutes(*r.RepeatMinutes)
+}
+
+func effectiveRuleEtaTiers(r AccountOpsBalanceRule, c AccountOpsConfig) []int {
+	if len(r.EtaTiers) > 0 {
+		return NormalizeRunwayTiers(r.EtaTiers)
+	}
+	if len(c.EtaTiers) > 0 {
+		return NormalizeRunwayTiers(c.EtaTiers)
+	}
+	return NormalizeRunwayTiers(nil)
+}
+
+func clampLegacyAccountOpsConfig(c *AccountOpsConfig) {
+	if c == nil {
+		return
+	}
+	c.CooldownClamped = false
+	if c.CooldownMinutes < MinBalanceLowCooldownMinutes {
+		if c.CooldownMinutes > 0 {
+			c.CooldownClamped = true
+		}
+		c.CooldownMinutes = DefaultBalanceLowCooldownMinutes
+	} else if c.CooldownMinutes > MaxBalanceLowCooldownMinutes {
+		c.CooldownMinutes = MaxBalanceLowCooldownMinutes
+	}
+	if len(c.EtaTiers) > 0 {
+		c.EtaTiers = NormalizeRunwayTiers(c.EtaTiers)
+	}
+	for i := range c.BalanceThresholds {
+		r := &c.BalanceThresholds[i]
+		if r.RepeatMinutes != nil && *r.RepeatMinutes != 0 {
+			clamped := effectiveBalanceCooldownMinutes(*r.RepeatMinutes)
+			r.RepeatMinutes = &clamped
+		}
+		if len(r.EtaTiers) > 0 {
+			r.EtaTiers = NormalizeRunwayTiers(r.EtaTiers)
+		}
+	}
+}
+
 func (c AccountOpsConfig) public() AccountOpsConfig {
 	email, bark := c.usesAdminEmail(), c.usesAdminBark()
 	c.UseAdminEmail, c.UseAdminBark = &email, &bark
+	eta := c.usesEtaAlerts()
+	c.EtaEnabled = &eta
+	if len(c.EtaTiers) > 0 {
+		c.EtaTiers = NormalizeRunwayTiers(c.EtaTiers)
+	} else {
+		c.EtaTiers = NormalizeRunwayTiers(nil)
+	}
 	c.Webhooks = append([]AccountOpsWebhook{}, c.Webhooks...)
 	c.Groups = append([]AccountOpsGroup{}, c.Groups...)
 	for i := range c.Groups {
@@ -127,6 +205,11 @@ func (c AccountOpsConfig) public() AccountOpsConfig {
 	}
 	c.UngroupedAccountIDs = append([]int64{}, c.UngroupedAccountIDs...)
 	c.BalanceThresholds = append([]AccountOpsBalanceRule{}, c.BalanceThresholds...)
+	for i := range c.BalanceThresholds {
+		if len(c.BalanceThresholds[i].EtaTiers) > 0 {
+			c.BalanceThresholds[i].EtaTiers = append([]int(nil), c.BalanceThresholds[i].EtaTiers...)
+		}
+	}
 	c.QuotaThresholds = append([]AccountOpsQuotaRule{}, c.QuotaThresholds...)
 	normalizeOpsFlags(&c, AccountOpsConfig{})
 	for i := range c.Webhooks {
@@ -221,10 +304,23 @@ func validateAccountOpsExtras(c AccountOpsConfig) error {
 			return errors.New("message templates require a custom webhook")
 		}
 	}
+	for _, tier := range c.EtaTiers {
+		if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+			return errors.New("eta_tiers entries must be between 1 and 1440")
+		}
+	}
 	accounts := map[int64]bool{}
 	for _, r := range c.BalanceThresholds {
 		if r.AccountID <= 0 || accounts[r.AccountID] || math.IsNaN(r.Threshold) || math.IsInf(r.Threshold, 0) || r.Threshold < 0 || r.Threshold > 1e12 || len(r.Unit) < 1 || len(r.Unit) > 32 || strings.ContainsAny(r.Unit, "\r\n") {
 			return errors.New("invalid balance threshold rule")
+		}
+		if r.RepeatMinutes != nil && *r.RepeatMinutes != 0 && (*r.RepeatMinutes < MinBalanceLowCooldownMinutes || *r.RepeatMinutes > MaxBalanceLowCooldownMinutes) {
+			return errors.New("repeat_minutes must be 0 or between 30 and 1440")
+		}
+		for _, tier := range r.EtaTiers {
+			if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+				return errors.New("eta_tiers entries must be between 1 and 1440")
+			}
 		}
 		accounts[r.AccountID] = true
 	}
@@ -304,6 +400,8 @@ func (s *AccountOpsService) loadConfig(ctx context.Context) (AccountOpsConfig, e
 		}
 	}
 	c = st.AccountOpsConfig
+	// Softly raise legacy sub-30m cooldowns without failing validation and wiping rules.
+	clampLegacyAccountOpsConfig(&c)
 	normalizeOpsFlags(&c, AccountOpsConfig{})
 	// Plaintext credential fields are never accepted from persisted settings.
 	for _, w := range c.Webhooks {
@@ -350,6 +448,19 @@ func (s *AccountOpsService) saveConfigWithRuleScope(ctx context.Context, c Accou
 	if c.UseAdminBark == nil {
 		c.UseAdminBark = opsBool(old.usesAdminBark())
 	}
+	// Validate raw eta_tiers before normalization drops out-of-range values on save.
+	for _, tier := range c.EtaTiers {
+		if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+			return accountOpsConfigValidation("eta_tiers entries must be between 1 and 1440")
+		}
+	}
+	for _, r := range c.BalanceThresholds {
+		for _, tier := range r.EtaTiers {
+			if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+				return accountOpsConfigValidation("eta_tiers entries must be between 1 and 1440")
+			}
+		}
+	}
 	normalizeOpsFlags(&c, old)
 	byID := map[string]AccountOpsWebhook{}
 	for _, w := range old.Webhooks {
@@ -377,6 +488,14 @@ func (s *AccountOpsService) saveConfigWithRuleScope(ctx context.Context, c Accou
 		if w.MessageTemplate == nil && prev.Provider == w.Provider {
 			w.MessageTemplate = prev.MessageTemplate
 		}
+	}
+	if len(c.EtaTiers) > 0 {
+		for _, tier := range c.EtaTiers {
+			if tier < 1 || tier > MaxBalanceLowCooldownMinutes {
+				return accountOpsConfigValidation("eta_tiers entries must be between 1 and 1440")
+			}
+		}
+		c.EtaTiers = NormalizeRunwayTiers(c.EtaTiers)
 	}
 	if inputErr := validateAccountOpsExtras(c); inputErr != nil {
 		return accountOpsConfigValidation(inputErr.Error())
@@ -486,6 +605,7 @@ func (s *AccountOpsService) saveConfigWithRuleScope(ctx context.Context, c Accou
 		}
 	}
 	st := storedOpsConfig{AccountOpsConfig: c}
+	st.CooldownClamped = false
 	st.Webhooks = []AccountOpsWebhook{}
 	for _, w := range c.Webhooks {
 		st.StoredWebhooks = append(st.StoredWebhooks, storedOpsWebhook{ID: w.ID, Name: w.Name, Provider: w.Provider, Enabled: w.Enabled, URLCipher: w.urlCipher, SecretCipher: w.secretCipher, Revision: w.revision, MessageTemplate: w.MessageTemplate})

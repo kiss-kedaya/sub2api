@@ -36,9 +36,9 @@ const (
 	// UpstreamBalancePauseReasonLowBalance identifies a low-balance auto-pause marker.
 	UpstreamBalancePauseReasonLowBalance = "low_balance"
 
-	upstreamBalanceAlertDefaultCooldownMinutes            = 60
-	upstreamBalanceAlertMinCooldownMinutes                = 5
-	upstreamBalanceAlertMaxCooldownMinutes                = 10080
+	upstreamBalanceAlertDefaultCooldownMinutes            = DefaultBalanceLowCooldownMinutes
+	upstreamBalanceAlertMinCooldownMinutes                = MinBalanceLowCooldownMinutes
+	upstreamBalanceAlertMaxCooldownMinutes                = MaxBalanceLowCooldownMinutes
 	upstreamBalanceAlertDefaultAutoPauseConfirmCount      = 2
 	upstreamBalanceAlertMinAutoPauseConfirmCount          = 1
 	upstreamBalanceAlertMaxAutoPauseConfirmCount          = 10
@@ -62,7 +62,7 @@ const (
 var (
 	errUpstreamBalanceAlertInvalid = infraerrors.BadRequest(
 		"UPSTREAM_BALANCE_ALERT_INVALID",
-		"upstream_balance_alert must be an object {enabled: bool, threshold?: 0-10000000, cooldown_minutes?: 5-10080, notify_email?: bool, notify_bark?: bool, custom_emails?: string[]}",
+		"upstream_balance_alert must be an object {enabled: bool, threshold?: 0-10000000, cooldown_minutes?: 30-1440, notify_email?: bool, notify_bark?: bool, custom_emails?: string[]}",
 	)
 	errUpstreamBalanceAlertThresholdRequired = infraerrors.BadRequest(
 		"UPSTREAM_BALANCE_ALERT_THRESHOLD_REQUIRED",
@@ -493,7 +493,7 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 	cooldownMinutes := upstreamBalanceAlertDefaultCooldownMinutes
 	if value, present := config["cooldown_minutes"]; present && value != nil {
 		parsed, valid := balanceAlertInt(value)
-		if !valid || parsed < 0 {
+		if !valid || parsed < 0 || (parsed != 0 && (parsed < upstreamBalanceAlertMinCooldownMinutes || parsed > upstreamBalanceAlertMaxCooldownMinutes)) {
 			return errUpstreamBalanceAlertInvalid
 		}
 		cooldownMinutes = clampUpstreamBalanceAlertCooldown(parsed)
@@ -812,7 +812,7 @@ func shouldTriggerUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, balance f
 	if !cfg.Enabled || cfg.Threshold == nil || math.IsNaN(balance) || math.IsInf(balance, 0) {
 		return false
 	}
-	return balance <= 0 || (*cfg.Threshold > 0 && balance < *cfg.Threshold)
+	return balance <= 0 || (*cfg.Threshold > 0 && balance <= *cfg.Threshold)
 }
 
 func shouldRecoverUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, state *UpstreamBalanceAlertState, balance float64) bool {
@@ -822,7 +822,7 @@ func shouldRecoverUpstreamBalanceAlert(cfg UpstreamBalanceAlertConfig, state *Up
 	if balance <= 0 {
 		return false
 	}
-	return cfg.Threshold == nil || balance >= *cfg.Threshold
+	return cfg.Threshold == nil || balance > *cfg.Threshold
 }
 
 type upstreamBalanceAlertAudience struct {

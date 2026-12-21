@@ -10,7 +10,25 @@ import (
 
 func opsFlag(v *bool) bool { return v == nil || *v }
 func opsBool(v bool) *bool { return &v }
+func opsInt(v int) *int    { return &v }
 func normalizeOpsFlags(c *AccountOpsConfig, old AccountOpsConfig) {
+	if c.EtaEnabled == nil {
+		if old.EtaEnabled != nil {
+			v := *old.EtaEnabled
+			c.EtaEnabled = &v
+		} else {
+			c.EtaEnabled = opsBool(true)
+		}
+	}
+	if len(c.EtaTiers) == 0 {
+		if len(old.EtaTiers) > 0 {
+			c.EtaTiers = NormalizeRunwayTiers(old.EtaTiers)
+		} else {
+			c.EtaTiers = NormalizeRunwayTiers(nil)
+		}
+	} else {
+		c.EtaTiers = NormalizeRunwayTiers(c.EtaTiers)
+	}
 	for i := range c.BalanceThresholds {
 		r := &c.BalanceThresholds[i]
 		for _, prev := range old.BalanceThresholds {
@@ -21,6 +39,15 @@ func normalizeOpsFlags(c *AccountOpsConfig, old AccountOpsConfig) {
 				if r.NotifyRecovery == nil {
 					r.NotifyRecovery = prev.NotifyRecovery
 				}
+				if r.RepeatMinutes == nil {
+					r.RepeatMinutes = prev.RepeatMinutes
+				}
+				if r.EtaEnabled == nil {
+					r.EtaEnabled = prev.EtaEnabled
+				}
+				if len(r.EtaTiers) == 0 && len(prev.EtaTiers) > 0 {
+					r.EtaTiers = append([]int(nil), prev.EtaTiers...)
+				}
 			}
 		}
 		if r.NotifyAlert == nil {
@@ -28,6 +55,17 @@ func normalizeOpsFlags(c *AccountOpsConfig, old AccountOpsConfig) {
 		}
 		if r.NotifyRecovery == nil {
 			r.NotifyRecovery = opsBool(true)
+		}
+		if r.RepeatMinutes == nil {
+			r.RepeatMinutes = opsInt(DefaultBalanceLowCooldownMinutes)
+		}
+		if r.EtaEnabled == nil {
+			r.EtaEnabled = opsBool(true)
+		}
+		if len(r.EtaTiers) == 0 {
+			r.EtaTiers = append([]int(nil), c.EtaTiers...)
+		} else {
+			r.EtaTiers = NormalizeRunwayTiers(r.EtaTiers)
 		}
 	}
 	for i := range c.QuotaThresholds {

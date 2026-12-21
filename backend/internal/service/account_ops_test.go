@@ -127,7 +127,7 @@ func TestAccountOpsMailFailureDoesNotBecomeSent(t *testing.T) {
 	require.Equal(t, 5*time.Minute, repo.delay)
 	e.Attempts = 3
 	svc.deliverNotification(context.Background(), e)
-	require.Equal(t, time.Hour, repo.delay)
+	require.Equal(t, DefaultBalanceLowCooldownMinutes*time.Minute, repo.delay)
 }
 func TestAccountOpsRejectsMultipleRecipients(t *testing.T) {
 	c := defaultAccountOpsConfig()
