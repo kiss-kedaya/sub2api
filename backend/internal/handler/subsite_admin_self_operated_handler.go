@@ -41,6 +41,7 @@ type subsiteSelfOperatedGroupDTO struct {
 	MaxConcurrency            *int                                  `json:"max_concurrency,omitempty"`
 	QualityCheckEnabled       *bool                                 `json:"quality_check_enabled,omitempty"`
 	AutoPriorityByRateEnabled bool                                  `json:"auto_priority_by_rate_enabled"`
+	SortOrder                 int                                   `json:"sort_order"`
 	BoundAccounts             *[]subsiteSelfOperatedBoundAccountDTO `json:"bound_accounts,omitempty"`
 }
 
@@ -55,6 +56,7 @@ func toSubsiteSelfOperatedGroupDTO(
 		AccountCount:              g.AccountCount,
 		ActiveAccountCount:        g.ActiveAccountCount,
 		AutoPriorityByRateEnabled: g.AutoPriorityByRateEnabled,
+		SortOrder:                 g.SortOrder,
 	}
 	if len(concurrencyMap) > 0 && concurrencyMap[0] != nil && g != nil {
 		if stat, ok := concurrencyMap[0][g.ID]; ok {

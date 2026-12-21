@@ -29,6 +29,9 @@ func TestSubsiteRepository_CreateWildcardDomainAtomic_QuotaAndPrimarySwitch(t *t
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
 		WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`["sites.neutral.net"]`))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+		WithArgs(service.SettingKeySubsiteWildcardReservedPrefixes).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{}`))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE id = $1 FOR UPDATE`)).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
@@ -57,6 +60,9 @@ func TestSubsiteRepository_CreateWildcardDomainAtomic_QuotaAndPrimarySwitch(t *t
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
 		WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`["sites.neutral.net"]`))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+		WithArgs(service.SettingKeySubsiteWildcardReservedPrefixes).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"sites.neutral.net":["shop"]}`))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE id = $1 FOR UPDATE`)).
 		WithArgs(int64(10)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)))
@@ -110,5 +116,30 @@ func TestSubsiteRepository_CreateWildcardDomainAtomic_QuotaAndPrimarySwitch(t *t
 		Status:             service.SubsiteDomainStatusActive,
 	}, 2, true)
 	require.ErrorIs(t, revokedErr, service.ErrSubsiteWildcardBaseDomainNotAllowed)
+
+	// 4. Platform-reserved prefix -> rejected under advisory lock (case-insensitive exact match).
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(subsiteWildcardBaseDomainAdvisoryLockSQL)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+		WithArgs(service.SettingKeySubsiteWildcardBaseDomains).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`["sites.neutral.net"]`))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT value FROM settings WHERE key = $1`)).
+		WithArgs(service.SettingKeySubsiteWildcardReservedPrefixes).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(`{"sites.neutral.net":["shop"]}`))
+	mock.ExpectRollback()
+
+	reservedErr := repo.CreateWildcardDomainAtomic(ctx, &service.SubsiteDomain{
+		SubsiteID:          10,
+		Domain:             "shop.sites.neutral.net",
+		DomainType:         service.SubsiteDomainTypeWildcard,
+		WildcardBaseDomain: "sites.neutral.net",
+		WildcardPrefix:     "SHOP",
+		VerifyToken:        "wc-3",
+		DNSVerifiedAt:      &now,
+		CertStatus:         service.SubsiteCertStatusPendingCert,
+		Status:             service.SubsiteDomainStatusActive,
+	}, 2, true)
+	require.ErrorIs(t, reservedErr, service.ErrSubsiteWildcardPrefixPlatformReserved)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

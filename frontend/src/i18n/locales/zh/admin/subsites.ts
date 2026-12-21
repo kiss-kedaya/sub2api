@@ -67,7 +67,16 @@ export default {
       save: '保存泛解析配置',
       saveSuccess: '泛解析基础域名配置已更新',
       invalidDomain: '存在不合法的基础域名「{domain}」（禁止 IP、协议、通配符 *. 或路径）',
-      invalidMaxPerSubsite: '单分站认领配额须为 1 至 10 之间的整数'
+      invalidMaxPerSubsite: '单分站认领配额须为 1 至 10 之间的整数',
+      reservedPrefixesTitle: '各基础域名保留前缀（仅限制分站认领）',
+      reservedPrefixesHint: '每行一个前缀，精确匹配且不区分大小写（例如保留 shop 后禁止认领 shop.基础域名，但仍允许 shop01.基础域名）。不影响管理员自行使用这些域名，也不会自动停用已被认领的现有域名。',
+      reservedPrefixesPlaceholder: '每行一个前缀，例如：\nshop\npay\nstatus',
+      invalidReservedPrefix: '基础域名「{domain}」存在不合法的保留前缀「{prefix}」（须为 1-63 位字母、数字或短横线，且首尾不能为短横线）',
+      conflictsTitle: '以下保留前缀已被现有分站认领（未自动停用）',
+      conflictsDesc: '请管理员自行确认并处理以下冲突域名，系统不会自动停用或修改现有分站域名。',
+      conflictSubsiteLabel: '分站 #{id}',
+      conflictPrimaryBadge: '主域名',
+      conflictManageDomains: '处理域名'
     },
     kpi: {
       totalSubsites: '分站总数',

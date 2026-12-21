@@ -995,6 +995,13 @@ func (r *subsiteRepository) CreateWildcardDomainAtomic(
 	if !isWildcardSubsiteDomainAllowed(d.Domain, service.SubsiteDomainTypeWildcard, d.WildcardBaseDomain, allowedSet) {
 		return service.ErrSubsiteWildcardBaseDomainNotAllowed
 	}
+	reservedPrefixes, err := loadWildcardReservedPrefixesTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if service.IsPlatformReservedWildcardPrefix(reservedPrefixes, d.WildcardBaseDomain, d.WildcardPrefix) {
+		return service.ErrSubsiteWildcardPrefixPlatformReserved
+	}
 
 	var lockedSubsiteID int64
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM subsites WHERE id = $1 FOR UPDATE`, d.SubsiteID).Scan(&lockedSubsiteID); err != nil {
@@ -1116,6 +1123,84 @@ func loadAllowedWildcardBaseDomainsTx(ctx context.Context, q subsiteSQLQuerier) 
 		normalized = append(normalized, base)
 	}
 	return normalized, allowedSet, nil
+}
+
+func loadWildcardReservedPrefixesTx(ctx context.Context, q subsiteSQLQuerier) (map[string][]string, error) {
+	var raw string
+	err := q.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = $1`, service.SettingKeySubsiteWildcardReservedPrefixes).Scan(&raw)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return map[string][]string{}, nil
+		}
+		return nil, fmt.Errorf("load wildcard reserved prefixes: %w", err)
+	}
+	return service.ParseSubsiteWildcardReservedPrefixes(raw), nil
+}
+
+// ListWildcardDomainsByBaseAndPrefixes returns existing wildcard domains whose
+// (base_domain, prefix) matches any admin-configured reserved entry (case-insensitive exact match).
+func (r *subsiteRepository) ListWildcardDomainsByBaseAndPrefixes(
+	ctx context.Context,
+	reserved map[string][]string,
+) ([]service.SubsiteWildcardReservedConflict, error) {
+	if r == nil || r.db == nil || len(reserved) == 0 {
+		return []service.SubsiteWildcardReservedConflict{}, nil
+	}
+	bases := make([]string, 0, len(reserved))
+	prefixes := make([]string, 0)
+	for rawBase, rawList := range reserved {
+		base := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(rawBase), "."))
+		if base == "" {
+			continue
+		}
+		for _, rawPrefix := range rawList {
+			prefix := strings.ToLower(strings.TrimSpace(rawPrefix))
+			if prefix == "" {
+				continue
+			}
+			bases = append(bases, base)
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	if len(bases) == 0 {
+		return []service.SubsiteWildcardReservedConflict{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT d.id, d.subsite_id, COALESCE(s.site_name, ''), COALESCE(s.status, ''),
+		       d.domain, COALESCE(d.wildcard_base_domain, ''), COALESCE(d.wildcard_prefix, ''),
+		       d.status, d.is_primary
+		FROM subsite_domains d
+		JOIN subsites s ON s.id = d.subsite_id
+		JOIN UNNEST($1::text[], $2::text[]) AS r(base_domain, prefix)
+		  ON LOWER(BTRIM(COALESCE(d.wildcard_base_domain, ''))) = r.base_domain
+		 AND LOWER(BTRIM(COALESCE(d.wildcard_prefix, ''))) = r.prefix
+		WHERE d.domain_type = $3
+		ORDER BY d.wildcard_base_domain ASC, d.wildcard_prefix ASC, d.id ASC
+	`, pq.Array(bases), pq.Array(prefixes), service.SubsiteDomainTypeWildcard)
+	if err != nil {
+		return nil, fmt.Errorf("list wildcard reserved conflicts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]service.SubsiteWildcardReservedConflict, 0)
+	for rows.Next() {
+		var item service.SubsiteWildcardReservedConflict
+		if scanErr := rows.Scan(
+			&item.DomainID,
+			&item.SubsiteID,
+			&item.SiteName,
+			&item.SubsiteStatus,
+			&item.Domain,
+			&item.BaseDomain,
+			&item.Prefix,
+			&item.Status,
+			&item.IsPrimary,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 func (r *subsiteRepository) loadAllowedWildcardBaseDomains(ctx context.Context) (map[string]struct{}, error) {

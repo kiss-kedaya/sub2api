@@ -136,4 +136,21 @@ describe('SubsiteWildcardDomainCard (#1034)', () => {
     expect(wrapper.find('[data-testid="wildcard-quota-reached-alert"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="wildcard-prefix-input"]').exists()).toBe(false)
   })
+
+  it('shows serverError inline and emits clear-error when input changes', async () => {
+    const wrapper = mount(SubsiteWildcardDomainCard, {
+      props: {
+        baseDomains: ['sites.neutral-hub.net'],
+        maxPerSubsite: 2,
+        usedCount: 0,
+        serverError: '此前缀由平台保留，请更换',
+      },
+      global: { stubs: globalStubs },
+    })
+
+    const input = wrapper.find('[data-testid="wildcard-prefix-input"]')
+    await input.setValue('shop')
+    expect(wrapper.find('[data-testid="wildcard-prefix-error"]').text()).toBe('此前缀由平台保留，请更换')
+    expect(wrapper.emitted('clear-error')).toBeTruthy()
+  })
 })

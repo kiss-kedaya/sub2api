@@ -322,7 +322,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	groupQualityCheckHandler := admin.NewGroupQualityCheckHandler(groupQualityCheckService)
 	subsiteSecurityRepository := repository.NewSubsiteSecurityRepository(db, secretEncryptor)
 	subsiteSecurityVersionStore := repository.NewSubsiteSecurityVersionStore(redisClient)
-	subsiteSecurityService := service.ProvideSubsiteSecurityService(subsiteSecurityRepository, subsiteService, settingService, emailService, turnstileService, aliyunCaptchaService, subsiteSecurityVersionStore)
+	subsiteSecurityService := service.ProvideSubsiteSecurityService(subsiteSecurityRepository, subsiteService, settingService, userService, emailService, turnstileService, aliyunCaptchaService, subsiteSecurityVersionStore)
 	upstreamBillingProbeService := service.ProvideUpstreamBillingProbeService(accountRepository, groupRepository, accountTestService, settingService, leaderLockCache, db, accountOpsService, emailService, subsiteService, userRepository)
 	subsiteConsoleService := service.ProvideSubsiteConsoleService(subsiteService, userRepository, apiKeyRepository, announcementService, authService, emailService, totpService, billingCacheService, apiKeyAuthCacheInvalidator, settingService, subsiteSecurityService, groupWatchService, accountRepository, groupRepository, schedulerSnapshotService, accountTestService, upstreamBillingProbeService, rateLimitService, paymentService, concurrencyService, proxyRepository, proxyExitInfoProber)
 	userHandler := handler.ProvideUserHandler(userService, authService, emailService, emailCache, affiliateService, serviceUserPlatformQuotaRepository, totpService, subsiteConsoleService)

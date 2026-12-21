@@ -17,6 +17,18 @@ import type {
 } from '../subsiteAdmin'
 import type { SubsiteApplication } from '../subsiteApplication'
 
+export interface AdminSubsiteWildcardConflict {
+  domain_id: number
+  subsite_id: number
+  site_name: string
+  subsite_status: string
+  domain: string
+  base_domain: string
+  prefix: string
+  status: string
+  is_primary: boolean
+}
+
 export interface AdminSubsiteConfig {
   cname_target: string
   db_cname_target: string
@@ -32,6 +44,8 @@ export interface AdminSubsiteConfig {
   default_commission_freeze_days?: number
   wildcard_base_domains?: string[]
   wildcard_max_per_subsite?: number
+  wildcard_reserved_prefixes?: Record<string, string[]>
+  wildcard_reserved_conflicts?: AdminSubsiteWildcardConflict[]
 }
 
 export interface UpdateAdminSubsiteConfigRequest {
@@ -45,6 +59,7 @@ export interface UpdateAdminSubsiteConfigRequest {
   default_commission_freeze_days?: number
   wildcard_base_domains?: string[]
   wildcard_max_per_subsite?: number
+  wildcard_reserved_prefixes?: Record<string, string[]>
 }
 
 export interface AdminSubsiteApplicationsParams {

@@ -1498,6 +1498,7 @@ func ProvideSubsiteSecurityService(
 	repo SubsiteSecurityRepository,
 	subsiteService *SubsiteService,
 	settingService *SettingService,
+	userService *UserService,
 	emailService *subemail.EmailService,
 	turnstileService *captcha.TurnstileService,
 	aliyunCaptchaService *captcha.AliyunCaptchaService,
@@ -1507,6 +1508,9 @@ func ProvideSubsiteSecurityService(
 	svc.SetVersionStore(versionStore)
 	if settingService != nil {
 		settingService.SetSubsiteSecurityReader(svc)
+	}
+	if userService != nil {
+		userService.SetSubsiteSecurityReader(svc)
 	}
 	if emailService != nil {
 		emailService.SetSubsiteSecurityReader(svc)

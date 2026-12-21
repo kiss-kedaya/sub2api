@@ -1818,6 +1818,7 @@ export default {
     SUBSITE_WILDCARD_BASE_DOMAIN_NOT_ALLOWED: '所选后缀域名未启用，请刷新后重试',
     SUBSITE_WILDCARD_PREFIX_INVALID: '前缀须为 3-32 位小写字母、数字或短横线，且首尾不可为短横线',
     SUBSITE_WILDCARD_PREFIX_RESERVED: '该前缀为系统保留字，请更换其他前缀',
+    SUBSITE_WILDCARD_PREFIX_PLATFORM_RESERVED: '此前缀由平台保留，请更换',
     SUBSITE_WILDCARD_QUOTA_EXCEEDED: '已达到本分站的平台子域名认领上限',
     SUBSITE_GROUP_NOT_DISTRIBUTABLE: '该分组未开放分销',
     SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE: '订阅制分组不支持开放给分站分销',

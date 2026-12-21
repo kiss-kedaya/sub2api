@@ -693,6 +693,77 @@ func TestGetProfileIdentitySummaries_DisablesGitHubAndGoogleWhenOAuthDisabled(t 
 	require.Empty(t, summaries.Google.BindStartPath)
 }
 
+type stubUserSubsiteSecurityReader struct {
+	SubsiteSecurityReader
+	sec *SubsitePublicSecurity
+	err error
+}
+
+func (s *stubUserSubsiteSecurityReader) GetPublicSecurity(context.Context, int64) (*SubsitePublicSecurity, error) {
+	return s.sec, s.err
+}
+
+func TestGetProfileIdentitySummaries_SubsiteCustomOIDCOverridesPlatformDisabled(t *testing.T) {
+	subID := int64(77)
+	user := &User{
+		ID:        181,
+		Email:     "owner@sub.example.test",
+		SubsiteID: &subID,
+	}
+	repo := &mockUserRepo{
+		getByIDUser: user,
+		identities: []UserAuthIdentityRecord{
+			{ProviderType: "email", ProviderKey: "email", ProviderSubject: user.Email},
+		},
+	}
+	settingRepo := &mockUserSettingRepo{
+		values: map[string]string{
+			SettingKeyOIDCConnectEnabled:     "false",
+			SettingKeyGitHubOAuthEnabled:     "true",
+			SettingKeyGoogleOAuthEnabled:     "false",
+			SettingKeyWeChatConnectEnabled:   "false",
+			SettingKeyLinuxDoConnectEnabled:  "true",
+			SettingKeyDingTalkConnectEnabled: "false",
+		},
+	}
+	svc := NewUserService(repo, settingRepo, nil, nil)
+	svc.SetSubsiteSecurityReader(&stubUserSubsiteSecurityReader{
+		sec: &SubsitePublicSecurity{
+			OAuthProviders: map[string]SubsitePublicOAuthProvider{
+				SubsiteOAuthProviderOIDC:     {Mode: SubsiteOAuthModeCustom, Ready: true, ProviderName: "CorpSSO"},
+				SubsiteOAuthProviderGitHub:   {Mode: SubsiteOAuthModeDisabled},
+				SubsiteOAuthProviderGoogle:   {Mode: SubsiteOAuthModeInheritPlatform},
+				SubsiteOAuthProviderLinuxDo:  {Mode: SubsiteOAuthModeInheritPlatform},
+				SubsiteOAuthProviderWeChat:   {Mode: SubsiteOAuthModeCustom, Ready: true, OpenEnabled: false, MPEnabled: false},
+				SubsiteOAuthProviderDingTalk: {Mode: SubsiteOAuthModeCustom, Ready: false},
+			},
+		},
+	})
+	subCtx := WithSubsiteTenant(context.Background(), &SubsiteTenant{
+		ID:           subID,
+		Status:       SubsiteStatusActive,
+		DomainStatus: SubsiteDomainStatusActive,
+		Domain:       "sub.example.test",
+	})
+
+	summaries, err := svc.GetProfileIdentitySummaries(subCtx, user.ID, user)
+	require.NoError(t, err)
+	require.True(t, summaries.OIDC.CanBind, "custom ready OIDC must allow binding even when platform OIDC is disabled")
+	require.NotEmpty(t, summaries.OIDC.BindStartPath)
+	require.False(t, summaries.GitHub.CanBind, "subsite-disabled provider must not allow binding even when platform enables it")
+	require.False(t, summaries.Google.CanBind, "inherit_platform with platform disabled must not allow binding")
+	require.True(t, summaries.LinuxDo.CanBind, "inherit_platform with platform enabled must allow binding")
+	require.False(t, summaries.WeChat.CanBind, "custom WeChat without open/mp ready must not allow binding")
+	require.False(t, summaries.DingTalk.CanBind, "custom unready DingTalk must not allow binding")
+
+	// Missing reader or AdminDisabledOAuth must fail closed on all third-party providers.
+	svcNoReader := NewUserService(repo, settingRepo, nil, nil)
+	closedSummaries, err := svcNoReader.GetProfileIdentitySummaries(subCtx, user.ID, user)
+	require.NoError(t, err)
+	require.False(t, closedSummaries.OIDC.CanBind)
+	require.False(t, closedSummaries.LinuxDo.CanBind)
+}
+
 func TestUnbindUserAuthProvider_GitHub(t *testing.T) {
 	repo := &mockUserRepo{
 		getByIDUser: &User{

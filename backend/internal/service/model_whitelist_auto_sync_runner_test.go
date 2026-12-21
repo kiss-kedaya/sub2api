@@ -108,3 +108,26 @@ func TestModelWhitelistAutoSyncStateRoundTrip(t *testing.T) {
 
 	require.Nil(t, decodeModelWhitelistAutoSyncState(map[string]any{}))
 }
+
+func TestModelWhitelistAutoSyncSkipsSubsiteOwnedAccounts(t *testing.T) {
+	subID := int64(42)
+	account := &Account{
+		ID:        9001,
+		Type:      AccountTypeAPIKey,
+		Status:    StatusActive,
+		SubsiteID: &subID,
+		Credentials: map[string]any{
+			"api_key":       "placeholder-credential",
+			"model_mapping": map[string]any{"claude-sonnet-4-6": "claude-sonnet-4-6"},
+		},
+	}
+	svc := NewModelWhitelistAutoSyncService(nil, nil)
+	res, err := svc.syncAccountWithDefault(t.Context(), account, time.Hour, 1)
+	require.NoError(t, err)
+	require.False(t, res.Applied)
+	require.Equal(t, ModelWhitelistAutoSyncSkipSubsiteAccount, res.SkippedReason)
+	require.False(t, isSubsiteOwnedAccountForModelSync(&Account{ID: 1, SubsiteID: nil}))
+	zero := int64(0)
+	require.False(t, isSubsiteOwnedAccountForModelSync(&Account{ID: 2, SubsiteID: &zero}))
+	require.True(t, isSubsiteOwnedAccountForModelSync(account))
+}

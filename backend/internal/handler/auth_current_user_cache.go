@@ -19,9 +19,10 @@ const authCurrentUserCacheTTL = 5 * time.Second
 const authCurrentUserCacheOffEnv = "AUTH_ME_CACHE_DISABLED"
 
 type authCurrentUserCacheEntry struct {
-	value   *currentUserResponse
-	expires time.Time
-	version uint64
+	value         *currentUserResponse
+	expires       time.Time
+	version       uint64
+	hostSubsiteID int64
 }
 
 const authCurrentUserVersionMaxEntries = 8192
@@ -94,6 +95,12 @@ func (c *authCurrentUserCache) clock() time.Time {
 
 // get returns a cached payload that has not expired or been invalidated yet.
 func (c *authCurrentUserCache) get(userID int64) (*currentUserResponse, bool) {
+	return c.getForHost(userID, 0)
+}
+
+// getForHost returns a cached payload only if it was computed for the same host
+// tenant context (0 for main host, >0 for an active subsite host).
+func (c *authCurrentUserCache) getForHost(userID, hostSubsiteID int64) (*currentUserResponse, bool) {
 	if !c.enabled() {
 		return nil, false
 	}
@@ -101,6 +108,9 @@ func (c *authCurrentUserCache) get(userID int64) (*currentUserResponse, bool) {
 	entry, ok := c.entries[userID]
 	c.mu.Unlock()
 	if !ok {
+		return nil, false
+	}
+	if entry.hostSubsiteID != hostSubsiteID {
 		return nil, false
 	}
 	if !c.clock().Before(entry.expires) {
@@ -114,12 +124,12 @@ func (c *authCurrentUserCache) get(userID int64) (*currentUserResponse, bool) {
 
 // put stores a payload for the TTL window using the current invalidation version.
 func (c *authCurrentUserCache) put(userID int64, value *currentUserResponse) {
-	c.putWithVersion(userID, value, globalAuthCurrentUserVersions.version(userID))
+	c.putForHostWithVersion(userID, 0, value, globalAuthCurrentUserVersions.version(userID))
 }
 
-// putWithVersion stores a payload only if no invalidation occurred since ver
-// was snapshotted before loading the user from the database.
-func (c *authCurrentUserCache) putWithVersion(userID int64, value *currentUserResponse, ver uint64) {
+// putForHostWithVersion stores a host-tenant-scoped payload so auth_bindings
+// computed under a subsite host never bleed into the main host (or vice versa).
+func (c *authCurrentUserCache) putForHostWithVersion(userID, hostSubsiteID int64, value *currentUserResponse, ver uint64) {
 	if !c.enabled() || value == nil {
 		return
 	}
@@ -143,9 +153,10 @@ func (c *authCurrentUserCache) putWithVersion(userID int64, value *currentUserRe
 		}
 	}
 	c.entries[userID] = authCurrentUserCacheEntry{
-		value:   value,
-		expires: now.Add(authCurrentUserCacheTTL),
-		version: ver,
+		value:         value,
+		expires:       now.Add(authCurrentUserCacheTTL),
+		version:       ver,
+		hostSubsiteID: hostSubsiteID,
 	}
 }
 
