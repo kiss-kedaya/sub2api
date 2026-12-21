@@ -195,8 +195,8 @@ func TestPaymentHandler_AutoRefundContractAndUserConfigSanitization(t *testing.T
 		require.Equal(t, http.StatusOK, rec.Code)
 
 		var env struct {
-			Code int                    `json:"code"`
-			Data map[string]interface{} `json:"data"`
+			Code int            `json:"code"`
+			Data map[string]any `json:"data"`
 		}
 		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &env))
 		require.Equal(t, 0, env.Code)
