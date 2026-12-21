@@ -210,9 +210,13 @@ func (r *accountOpsRepository) ReserveRobotDelivery(ctx context.Context, e *serv
 	if err != nil || !owned {
 		return false, err
 	}
-	wait, err := reserveOpsRobotSlot(ctx, tx, identity)
+	wait, withinBudget, err := reserveOpsRobotSlotBounded(ctx, tx, identity, accountOpsRobotMaxWait)
 	if err != nil {
 		return false, err
+	}
+	if !withinBudget {
+		// Leave the slot and attempt budget untouched when the queue wait exceeds the send budget.
+		return false, nil
 	}
 	var result sql.Result
 	if e.Phase != "" {
@@ -247,15 +251,20 @@ func (r *accountOpsRepository) ReserveRobotTest(ctx context.Context, identity st
 	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, identity); err != nil {
 		return err
 	}
-	wait, err := reserveOpsRobotSlot(ctx, tx, identity)
+	wait, withinBudget, err := reserveOpsRobotSlotBounded(ctx, tx, identity, accountOpsRobotMaxWait)
 	if err != nil {
 		return err
+	}
+	if !withinBudget {
+		return errors.New("robot rate limit queue busy")
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
 	return waitOutsideRobotLock(ctx, wait)
 }
+
+const accountOpsRobotMaxWait = 10 * time.Second
 
 func waitOutsideRobotLock(ctx context.Context, wait time.Duration) error {
 	if wait <= 0 {
@@ -271,14 +280,15 @@ func waitOutsideRobotLock(ctx context.Context, wait time.Duration) error {
 	}
 }
 
-// reserveOpsRobotSlot reserves the next allowed send timestamp atomically under
+// reserveOpsRobotSlotBounded reserves the next allowed send timestamp atomically under
 // pg_advisory_xact_lock and returns any sleep duration to be waited AFTER commit.
-func reserveOpsRobotSlot(ctx context.Context, tx *sql.Tx, identity string) (time.Duration, error) {
+// When wait exceeds maxWait it leaves the stored slot untouched and reports withinBudget=false.
+func reserveOpsRobotSlotBounded(ctx context.Context, tx *sql.Tx, identity string, maxWait time.Duration) (time.Duration, bool, error) {
 	key := "account_ops_robot_slot:" + identity
 	var last time.Time
 	err := tx.QueryRowContext(ctx, `SELECT value::timestamptz FROM settings WHERE key=$1`, key).Scan(&last)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
+		return 0, false, err
 	}
 	var dbNow time.Time
 	if nowErr := tx.QueryRowContext(ctx, `SELECT clock_timestamp()`).Scan(&dbNow); nowErr != nil {
@@ -293,6 +303,9 @@ func reserveOpsRobotSlot(ctx context.Context, tx *sql.Tx, identity string) (time
 			wait = nextAllowed.Sub(dbNow)
 		}
 	}
+	if maxWait > 0 && wait > maxWait {
+		return wait, false, nil
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value,updated_at) VALUES($1,$2::text,clock_timestamp()) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=EXCLUDED.updated_at`, key, slot.UTC().Format(time.RFC3339Nano))
-	return wait, err
+	return wait, true, err
 }

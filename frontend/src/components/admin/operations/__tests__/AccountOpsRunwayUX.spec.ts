@@ -99,7 +99,7 @@ describe('AccountOps Runway UX', () => {
   })
 
   it('shows clamped hint for legacy sub-30m cooldown and saves eta_enabled toggle', async () => {
-    const legacyConfig: AccountOpsConfig = { ...baseConfig, cooldown_minutes: 15, eta_enabled: true }
+    const legacyConfig: AccountOpsConfig = { ...baseConfig, cooldown_minutes: 30, cooldown_clamped: true, eta_enabled: true }
     const wrapper = mount(AccountOpsGlobalSettings, {
       props: { config: legacyConfig },
     })
@@ -114,6 +114,21 @@ describe('AccountOps Runway UX', () => {
     expect(saveAccountOpsNotificationSettings).toHaveBeenCalledWith({
       balance_low: true, weekly_quota: true, cooldown_minutes: 30, eta_enabled: false,
     })
+    wrapper.unmount()
+  })
+
+  it('rejects empty repeat interval instead of coercing to 0', async () => {
+    const wrapper = mount(AccountOpsBatchRuleDialog, {
+      props: { show: true, accounts: accounts.slice(0, 2), config: baseConfig },
+      global: { stubs: { BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' } } },
+    })
+
+    await wrapper.get('[data-testid="batch-rule-repeat-input"]').setValue('')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(saveAccountOpsRulesBatch).not.toHaveBeenCalled()
+    expect(wrapper.emitted('error')).toEqual([['accountOps.repeatIntervalInvalid']])
     wrapper.unmount()
   })
 })

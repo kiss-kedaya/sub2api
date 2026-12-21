@@ -22,6 +22,7 @@ type AccountOpsConfig struct {
 	BalanceLow          bool                    `json:"balance_low"`
 	WeeklyQuota         bool                    `json:"weekly_quota"`
 	CooldownMinutes     int                     `json:"cooldown_minutes"`
+	CooldownClamped     bool                    `json:"cooldown_clamped,omitempty"`
 	EtaEnabled          *bool                   `json:"eta_enabled,omitempty"`
 	EtaTiers            []int                   `json:"eta_tiers,omitempty"`
 	Webhooks            []AccountOpsWebhook     `json:"webhooks"`

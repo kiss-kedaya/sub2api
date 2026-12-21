@@ -92,7 +92,7 @@
                   {{ opt.label }}
                 </button>
                 <UInput
-                  :model-value="String(section.form.repeatMinutes)"
+                  :model-value="section.form.repeatRaw"
                   type="number"
                   min="0"
                   max="1440"
@@ -137,7 +137,7 @@
                 <p class="text-[11px] font-medium text-muted">{{ t('accountOps.etaTiersLabel') }}</p>
                 <!-- Interactive continuous timeline selector -->
                 <div class="relative flex items-center justify-between gap-1.5 pt-1">
-                  <div class="pointer-events-none absolute inset-x-3 top-5 h-0.5 bg-default" aria-hidden="true" />
+                  <div class="pointer-events-none absolute inset-x-3 top-5 h-0.5 bg-accented" aria-hidden="true" />
                   <button
                     v-for="tier in allEtaTiers"
                     :key="tier"
@@ -218,6 +218,7 @@ interface RuleForm {
   notifyAlert: boolean
   notifyRecovery: boolean
   repeatMinutes: number
+  repeatRaw: string
   repeatDirty: boolean
   etaEnabled: boolean
   etaTiers: number[]
@@ -252,7 +253,7 @@ const etaPresets = computed(() => [
 ])
 const newForm = (): RuleForm => ({
   enabled: true, threshold: '', window: 'any', notifyAlert: true, notifyRecovery: true,
-  repeatMinutes: 30, repeatDirty: false, etaEnabled: true, etaTiers: [...allEtaTiers], etaDirty: false,
+  repeatMinutes: 30, repeatRaw: '30', repeatDirty: false, etaEnabled: true, etaTiers: [...allEtaTiers], etaDirty: false,
 })
 const balanceForm = reactive(newForm())
 const quotaForm = reactive(newForm())
@@ -302,12 +303,19 @@ let sequence = 0
 
 function selectRepeat(form: RuleForm, value: number) {
   form.repeatMinutes = value
+  form.repeatRaw = String(value)
   form.repeatDirty = true
 }
 function setRepeatInput(form: RuleForm, raw: unknown) {
-  const parsed = Number(raw)
-  form.repeatMinutes = Number.isFinite(parsed) ? Math.trunc(parsed) : 0
+  const str = String(raw ?? '').trim()
+  form.repeatRaw = str
   form.repeatDirty = true
+  if (str === '') {
+    form.repeatMinutes = Number.NaN
+    return
+  }
+  const parsed = Number(str)
+  form.repeatMinutes = Number.isInteger(parsed) ? parsed : Number.NaN
 }
 function toggleEtaTier(form: RuleForm, tier: number) {
   const set = new Set(form.etaTiers)
@@ -343,6 +351,7 @@ watch([() => props.show, scopeKey], () => {
       notifyAlert: balance.notify_alert ?? true,
       notifyRecovery: balance.notify_recovery ?? true,
       repeatMinutes: balance.repeat_minutes ?? 30,
+      repeatRaw: String(balance.repeat_minutes ?? 30),
       repeatDirty: balance.repeat_minutes !== undefined,
       etaEnabled: balance.eta_enabled ?? true,
       etaTiers: balance.eta_tiers?.length ? [...balance.eta_tiers].sort((a, b) => b - a) : [...allEtaTiers],
@@ -378,6 +387,8 @@ function validThreshold(section: RuleSection): boolean {
 
 function validRepeat(section: RuleSection): boolean {
   if (section.metric !== 'balance') return true
+  if (!section.form.repeatDirty) return true
+  if (section.form.repeatRaw.trim() === '') return false
   const rep = section.form.repeatMinutes
   return Number.isInteger(rep) && (rep === 0 || (rep >= 30 && rep <= 1440))
 }

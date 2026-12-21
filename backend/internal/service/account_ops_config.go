@@ -164,7 +164,11 @@ func clampLegacyAccountOpsConfig(c *AccountOpsConfig) {
 	if c == nil {
 		return
 	}
+	c.CooldownClamped = false
 	if c.CooldownMinutes < MinBalanceLowCooldownMinutes {
+		if c.CooldownMinutes > 0 {
+			c.CooldownClamped = true
+		}
 		c.CooldownMinutes = DefaultBalanceLowCooldownMinutes
 	} else if c.CooldownMinutes > MaxBalanceLowCooldownMinutes {
 		c.CooldownMinutes = MaxBalanceLowCooldownMinutes
@@ -588,6 +592,7 @@ func (s *AccountOpsService) saveConfigWithRuleScope(ctx context.Context, c Accou
 		}
 	}
 	st := storedOpsConfig{AccountOpsConfig: c}
+	st.CooldownClamped = false
 	st.Webhooks = []AccountOpsWebhook{}
 	for _, w := range c.Webhooks {
 		st.StoredWebhooks = append(st.StoredWebhooks, storedOpsWebhook{ID: w.ID, Name: w.Name, Provider: w.Provider, Enabled: w.Enabled, URLCipher: w.urlCipher, SecretCipher: w.secretCipher, Revision: w.revision, MessageTemplate: w.MessageTemplate})

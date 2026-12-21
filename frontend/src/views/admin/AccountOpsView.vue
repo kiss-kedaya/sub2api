@@ -361,10 +361,20 @@ const enabledChannelCount = computed(() => (remote.value?.config.use_admin_email
 const enabledRuleCount = computed(() => [...(remote.value?.config.balance_thresholds ?? []), ...(remote.value?.config.quota_thresholds ?? [])].filter(r => r.enabled).length)
 const pendingEventCount = computed(() => events.value.filter(e => ['pending', 'sending', 'failed'].includes(e.state)).length)
 const exhausting1hCount = computed(() => thresholdAccounts.value.filter(a => a.type === 'apikey' && a.eta_minutes != null && Number.isFinite(a.eta_minutes) && a.eta_minutes <= 60).length)
+const isBelowThreshold = (item: AccountOpsThresholdAccount): boolean => {
+  if (item.type !== 'apikey' || item.balance_status !== 'ok' || item.balance == null) return false
+  const rule = (remote.value?.config.balance_thresholds ?? []).find(r => r.enabled && r.account_id === item.account_id && r.unit === item.unit)
+  return !!rule && item.balance <= rule.threshold
+}
 const radarAccounts = computed(() => {
   return [...thresholdAccounts.value]
-    .filter(a => a.type === 'apikey' && ((a.eta_minutes != null && a.eta_minutes <= 90) || (a.lowest_tier_notified ?? 0) > 0))
-    .sort((a, b) => (a.eta_minutes ?? 999999) - (b.eta_minutes ?? 999999))
+    .filter(a => a.type === 'apikey' && ((a.eta_minutes != null && a.eta_minutes <= 60) || isBelowThreshold(a) || (a.lowest_tier_notified ?? 0) > 0))
+    .sort((a, b) => {
+      const aLow = isBelowThreshold(a) ? 0 : 1
+      const bLow = isBelowThreshold(b) ? 0 : 1
+      if (aLow !== bLow) return aLow - bLow
+      return (a.eta_minutes ?? 999999) - (b.eta_minutes ?? 999999)
+    })
     .slice(0, 5)
 })
 const formatRadarBalance = (item: AccountOpsThresholdAccount) => {
@@ -446,7 +456,7 @@ function signatureOfRemote(r: NonNullable<typeof remote.value>): string {
   const c = r.config
   return [
     c.enabled ? 1 : 0, c.recipient, c.email_name ?? '', c.use_admin_email ? 1 : 0, c.use_admin_bark ? 1 : 0,
-    c.balance_low ? 1 : 0, c.weekly_quota ? 1 : 0, c.cooldown_minutes, c.eta_enabled === false ? 0 : 1, (c.eta_tiers ?? []).join(','),
+    c.balance_low ? 1 : 0, c.weekly_quota ? 1 : 0, c.cooldown_minutes, c.cooldown_clamped ? 1 : 0, c.eta_enabled === false ? 0 : 1, (c.eta_tiers ?? []).join(','),
     (c.webhooks ?? []).map(h => `${h.id}:${h.provider}:${h.enabled ? 1 : 0}:${h.url_configured ? 1 : 0}:${h.secret_configured ? 1 : 0}:${h.name ?? ''}:${h.message_template ?? ''}`).join(';'),
     (c.balance_thresholds ?? []).map(b => `${b.account_id}:${b.enabled ? 1 : 0}:${b.threshold}:${b.unit}:${b.notify_alert === false ? 0 : 1}:${b.notify_recovery === false ? 0 : 1}:${b.repeat_minutes ?? 30}:${b.eta_enabled === false ? 0 : 1}:${(b.eta_tiers ?? []).join('/')}`).join(';'),
     (c.quota_thresholds ?? []).map(q => `${q.account_id}:${q.enabled ? 1 : 0}:${q.threshold_percent}:${q.window}:${q.notify_alert === false ? 0 : 1}:${q.notify_recovery === false ? 0 : 1}`).join(';'),
@@ -465,6 +475,7 @@ const normalize = (c: AccountOpsConfig): AccountOpsConfig => ({
   balance_low: c.balance_low,
   weekly_quota: c.weekly_quota,
   cooldown_minutes: c.cooldown_minutes,
+  ...(c.cooldown_clamped ? { cooldown_clamped: true } : {}),
   eta_enabled: c.eta_enabled ?? true,
   eta_tiers: c.eta_tiers ? [...c.eta_tiers] : undefined,
   webhooks: (c.webhooks ?? []).map(h => ({ id: h.id, name: h.name, provider: h.provider, enabled: h.enabled, url_configured: h.url_configured === true, secret_configured: h.secret_configured === true, message_template: h.message_template })),

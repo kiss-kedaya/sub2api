@@ -99,6 +99,7 @@ export interface AccountOpsConfig {
   balance_low: boolean
   weekly_quota: boolean
   cooldown_minutes: number
+  cooldown_clamped?: boolean
   eta_enabled?: boolean
   eta_tiers?: number[]
   webhooks?: AccountOpsWebhook[]

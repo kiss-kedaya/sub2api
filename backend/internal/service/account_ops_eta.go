@@ -42,7 +42,8 @@ type AccountOpsSpendSummary struct {
 	Source          string
 }
 
-// SumSince returns USD spend strictly at or after the minute bucket containing since.
+// SumSince returns USD spend strictly after the minute bucket containing since,
+// avoiding double-counting pre-probe spend within the probe's partial minute.
 func (s AccountOpsSpendSummary) SumSince(since time.Time) float64 {
 	if since.IsZero() || len(s.MinuteMicros) == 0 {
 		return 0
@@ -50,7 +51,7 @@ func (s AccountOpsSpendSummary) SumSince(since time.Time) float64 {
 	sinceMin := since.Unix() / 60
 	var total int64
 	for bucketMin, micros := range s.MinuteMicros {
-		if bucketMin >= sinceMin && micros > 0 {
+		if bucketMin > sinceMin && micros > 0 {
 			total += micros
 		}
 	}
@@ -91,6 +92,7 @@ type AccountOpsEtaState struct {
 	PrevWalletID       string   `json:"prev_wallet_id,omitempty"`
 	EwmaK              float64  `json:"ewma_k,omitempty"`
 	KCalibrated        bool     `json:"k_calibrated,omitempty"`
+	KCalibSamples      int      `json:"k_calib_samples,omitempty"`
 	LowestTierNotified int      `json:"lowest_tier_notified,omitempty"`
 	TierEpisodeID      string   `json:"tier_ep,omitempty"`
 	RearmCandidateMin  int      `json:"rearm_candidate_min,omitempty"`
@@ -277,12 +279,29 @@ func ComputeAccountOpsEta(
 				spendBetweenUSD := spend.SumBetween(prevAt, obsTime)
 				rGWBetweenUSD := spendBetweenUSD / dtMin
 				if rGWBetweenUSD >= 1e-5 {
-					rawK := clampEtaFloat(rProbe/rGWBetweenUSD, accountOpsEtaMinUnitFactor, accountOpsEtaMaxUnitFactor)
-					if next.KCalibrated && next.EwmaK > 0 {
-						next.EwmaK = (1-accountOpsEtaAlpha)*next.EwmaK + accountOpsEtaAlpha*rawK
-					} else {
-						next.EwmaK = rawK
-						next.KCalibrated = true
+					ratio := rProbe / rGWBetweenUSD
+					clampedExtreme := ratio <= accountOpsEtaMinUnitFactor || ratio >= accountOpsEtaMaxUnitFactor
+					rawK := clampEtaFloat(ratio, accountOpsEtaMinUnitFactor, accountOpsEtaMaxUnitFactor)
+					if isUSD {
+						if next.KCalibrated && next.EwmaK > 0 {
+							next.EwmaK = (1-accountOpsEtaAlpha)*next.EwmaK + accountOpsEtaAlpha*rawK
+						} else {
+							next.EwmaK = rawK
+							next.KCalibrated = true
+						}
+						next.KCalibSamples++
+					} else if !clampedExtreme {
+						// Non-USD accounts ignore extreme clamped ratios and require >=2 samples before marking calibrated.
+						if next.KCalibSamples == 0 || next.EwmaK <= 0 {
+							next.EwmaK = rawK
+							next.KCalibSamples = 1
+						} else {
+							next.EwmaK = (1-accountOpsEtaAlpha)*next.EwmaK + accountOpsEtaAlpha*rawK
+							next.KCalibSamples++
+						}
+						if next.KCalibSamples >= 2 {
+							next.KCalibrated = true
+						}
 					}
 				}
 			}
@@ -522,6 +541,38 @@ func (s *AccountOpsService) loadSpendSummaries(ctx context.Context, ids []int64,
 	return out
 }
 
+func mergeWalletSpendSummaries(
+	anchorID int64,
+	anchorWallet string,
+	members []accountOpsThresholdMember,
+	spendByAccount map[int64]AccountOpsSpendSummary,
+) AccountOpsSpendSummary {
+	if len(spendByAccount) == 0 {
+		return AccountOpsSpendSummary{}
+	}
+	if anchorWallet == "" {
+		return spendByAccount[anchorID]
+	}
+	var summaries []AccountOpsSpendSummary
+	seen := map[int64]bool{}
+	for _, m := range members {
+		if m.account == nil || m.lookupErr != nil || seen[m.id] {
+			continue
+		}
+		if m.id != anchorID && opsBalanceWalletIdentity(m.account) != anchorWallet {
+			continue
+		}
+		seen[m.id] = true
+		if sum, exists := spendByAccount[m.id]; exists {
+			summaries = append(summaries, sum)
+		}
+	}
+	if len(summaries) == 0 {
+		return spendByAccount[anchorID]
+	}
+	return mergeSpendSummaries(summaries)
+}
+
 func (s *AccountOpsService) observeGroupEta(
 	ctx context.Context,
 	group AccountOpsGroupAssignment,
@@ -546,13 +597,7 @@ func (s *AccountOpsService) observeGroupEta(
 	if balanceItem.Balance == nil || balanceItem.BalanceStatus != "ok" || balanceItem.Unit != rule.Unit {
 		return nil
 	}
-	var summaries []AccountOpsSpendSummary
-	for _, member := range members {
-		if sum, exists := spendByAccount[member.id]; exists {
-			summaries = append(summaries, sum)
-		}
-	}
-	mergedSpend := mergeSpendSummaries(summaries)
+	mergedSpend := mergeWalletSpendSummaries(memberID, balanceItem.WalletIdentity, members, spendByAccount)
 	prevState := monitorStates[group.ID].EtaState
 	tiers := effectiveRuleEtaTiers(rule, c)
 	newEp := fmt.Sprintf("eta-%s-%d", group.ID, now.Unix())

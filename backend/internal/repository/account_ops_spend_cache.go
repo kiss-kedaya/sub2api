@@ -22,8 +22,10 @@ const (
 	accountOpsSpendMaxFields        = 95
 	accountOpsSpendRetentionMinutes = 90
 	accountOpsSpendFlushInterval    = 500 * time.Millisecond
+	accountOpsSpendPruneIntervalSec = 60
 	accountOpsSpendFallbackMinGap   = time.Minute
 	accountOpsSpendFallbackMaxIDs   = 200
+	accountOpsSpendShutdownBudget   = 2 * time.Second
 )
 
 type spendBucketKey struct {
@@ -41,20 +43,25 @@ type spendBucketDelta struct {
 type accountOpsSpendCache struct {
 	rdb *redis.Client
 
-	mu       sync.Mutex
-	pending  map[spendBucketKey]spendBucketDelta
-	stopCh   chan struct{}
-	start    sync.Once
-	stopOnce sync.Once
+	mu         sync.Mutex
+	pending    map[spendBucketKey]spendBucketDelta
+	lastPruned map[int64]int64
+	stopCh     chan struct{}
+	exitedCh   chan struct{}
+	started    atomic.Bool
+	start      sync.Once
+	stopOnce   sync.Once
 
 	lastFallbackUnix atomic.Int64
 }
 
 func newAccountOpsSpendCache(rdb *redis.Client) *accountOpsSpendCache {
 	return &accountOpsSpendCache{
-		rdb:     rdb,
-		pending: make(map[spendBucketKey]spendBucketDelta),
-		stopCh:  make(chan struct{}),
+		rdb:        rdb,
+		pending:    make(map[spendBucketKey]spendBucketDelta),
+		lastPruned: make(map[int64]int64),
+		stopCh:     make(chan struct{}),
+		exitedCh:   make(chan struct{}),
 	}
 }
 
@@ -63,7 +70,9 @@ func (c *accountOpsSpendCache) startFlusher() {
 		return
 	}
 	c.start.Do(func() {
+		c.started.Store(true)
 		go func() {
+			defer close(c.exitedCh)
 			ticker := time.NewTicker(accountOpsSpendFlushInterval)
 			defer ticker.Stop()
 			for {
@@ -77,6 +86,23 @@ func (c *accountOpsSpendCache) startFlusher() {
 			}
 		}()
 	})
+}
+
+// Stop flushes any buffered spend deltas and stops the background flusher within a bounded timeout.
+func (c *accountOpsSpendCache) Stop() {
+	if c == nil {
+		return
+	}
+	c.stopOnce.Do(func() { close(c.stopCh) })
+	if !c.started.Load() {
+		return
+	}
+	timer := time.NewTimer(accountOpsSpendShutdownBudget)
+	defer timer.Stop()
+	select {
+	case <-c.exitedCh:
+	case <-timer.C:
+	}
 }
 
 func usageLogAccountSpendUSD(log *service.UsageLog) float64 {
@@ -164,11 +190,35 @@ func (c *accountOpsSpendCache) flushOnce(ctx context.Context, now time.Time) {
 	}
 	_, _ = pipe.Exec(flushCtx)
 
-	cutoff := now.Unix()/60 - accountOpsSpendRetentionMinutes
+	// Throttle HLen checks to at most once per minute per account and pipeline them.
+	nowUnix := now.Unix()
+	var due []int64
+	c.mu.Lock()
 	for id := range touched {
+		if nowUnix-c.lastPruned[id] >= accountOpsSpendPruneIntervalSec {
+			c.lastPruned[id] = nowUnix
+			due = append(due, id)
+		}
+	}
+	c.mu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+	hlenPipe := c.rdb.Pipeline()
+	lenCmds := make(map[string]*redis.IntCmd, len(due)*2)
+	for _, id := range due {
 		idStr := strconv.FormatInt(id, 10)
-		c.pruneIfOversized(flushCtx, accountOpsSpendKeyPrefix+idStr, cutoff)
-		c.pruneIfOversized(flushCtx, accountOpsSpendCountKeyPrefix+idStr, cutoff)
+		sk := accountOpsSpendKeyPrefix + idStr
+		ck := accountOpsSpendCountKeyPrefix + idStr
+		lenCmds[sk] = hlenPipe.HLen(flushCtx, sk)
+		lenCmds[ck] = hlenPipe.HLen(flushCtx, ck)
+	}
+	_, _ = hlenPipe.Exec(flushCtx)
+	cutoff := nowUnix/60 - accountOpsSpendRetentionMinutes
+	for key, cmd := range lenCmds {
+		if length, err := cmd.Result(); err == nil && length > accountOpsSpendMaxFields {
+			c.pruneOversizedKey(flushCtx, key, cutoff)
+		}
 	}
 }
 
@@ -177,6 +227,10 @@ func (c *accountOpsSpendCache) pruneIfOversized(ctx context.Context, key string,
 	if err != nil || length <= accountOpsSpendMaxFields {
 		return
 	}
+	c.pruneOversizedKey(ctx, key, cutoffMin)
+}
+
+func (c *accountOpsSpendCache) pruneOversizedKey(ctx context.Context, key string, cutoffMin int64) {
 	fields, err := c.rdb.HKeys(ctx, key).Result()
 	if err != nil {
 		return

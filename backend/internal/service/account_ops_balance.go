@@ -508,6 +508,19 @@ func (s *AccountOpsService) thresholdAccounts(ctx context.Context, apiOnly bool)
 	prefetched := s.opsPrefetchCustomUsage(ctx, accounts, enabledBalanceRules)
 	spendByAccount := s.loadSpendSummaries(ctx, apiKeyIDs, now)
 	monitorStates := s.loadMonitorStates(ctx, "balance_threshold")
+	// Precompute wallet identity per account once so sibling proven wallets share merged burn rates.
+	walletIDs := make(map[int64]string, len(accounts))
+	walletMembers := make(map[string][]accountOpsThresholdMember)
+	for i := range accounts {
+		a := &accounts[i]
+		if a.Type == AccountTypeAPIKey {
+			wid := opsBalanceWalletIdentity(a)
+			walletIDs[a.ID] = wid
+			if wid != "" {
+				walletMembers[wid] = append(walletMembers[wid], accountOpsThresholdMember{id: a.ID, account: a})
+			}
+		}
+	}
 	for i := range accounts {
 		a := &accounts[i]
 		if a.Type != AccountTypeAPIKey && (apiOnly || a.Type != AccountTypeOAuth) {
@@ -522,13 +535,14 @@ func (s *AccountOpsService) thresholdAccounts(ctx context.Context, apiOnly bool)
 			}
 		}
 		group := accountOpsGroupAssignment(a, c)
-		item.WalletIdentity = opsBalanceWalletIdentity(a)
+		item.WalletIdentity = walletIDs[a.ID]
 		item.GroupID, item.GroupName, item.GroupMode = group.ID, group.Name, group.Mode
 		if a.Type == AccountTypeAPIKey {
 			if alertCfg, hasCfg := UpstreamBalanceAlertConfigFromExtra(a.Extra); hasCfg && alertCfg.Enabled {
 				item.UpstreamAlertEnabled = true
 			}
-			s.enrichBalanceAccountEta(&item, group.ID, a.ID, balanceRuleByID, c, spendByAccount[a.ID], monitorStates[group.ID], now)
+			mergedSpend := mergeWalletSpendSummaries(a.ID, item.WalletIdentity, walletMembers[item.WalletIdentity], spendByAccount)
+			s.enrichBalanceAccountEta(&item, group.ID, a.ID, balanceRuleByID, c, mergedSpend, monitorStates[group.ID], now)
 		}
 		if a.Type == AccountTypeOAuth {
 			item.UsageWindows = s.usageWindows(ctx, a, now)
@@ -1036,8 +1050,7 @@ func (s *AccountOpsService) scanBalances(ctx context.Context) {
 			cancel()
 			if observeErr != nil {
 				s.failures.Add(1)
-			}
-			if kind == "balance_threshold" && c.usesEtaAlerts() {
+			} else if kind == "balance_threshold" && c.usesEtaAlerts() {
 				s.scanGroupBalanceEta(ctx, group.assignment, group.members, c, prefetched, spendByAccount, monitorStates, time.Now())
 			}
 		}
@@ -1055,6 +1068,10 @@ func (s *AccountOpsService) buildGroupEtaHints(
 		return nil
 	}
 	hints := make(map[string]float64)
+	memberSlice := make([]accountOpsThresholdMember, 0, len(accounts))
+	for _, m := range accounts {
+		memberSlice = append(memberSlice, m)
+	}
 	for _, rule := range c.BalanceThresholds {
 		if !rule.Enabled {
 			continue
@@ -1071,15 +1088,17 @@ func (s *AccountOpsService) buildGroupEtaHints(
 			}
 			continue
 		}
+		walletID := opsBalanceWalletIdentity(member.account)
+		mergedSpend := mergeWalletSpendSummaries(member.id, walletID, memberSlice, spendByAccount)
 		eta := ComputeAccountOpsEta(
 			now,
 			*item.Balance,
 			item.Unit,
 			item.ReceivedAt,
-			opsBalanceWalletIdentity(member.account),
+			walletID,
 			rule.Threshold,
 			effectiveRuleEtaTiers(rule, c),
-			spendByAccount[member.id],
+			mergedSpend,
 			monitorStates[group.ID].EtaState,
 			"",
 		)

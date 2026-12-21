@@ -1,7 +1,7 @@
 <template>
   <form id="account-ops-global-form" class="rounded-xl border border-default bg-elevated/40 p-4" @submit.prevent="save">
     <fieldset :disabled="busy || disabled" class="space-y-4">
-      <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div class="min-w-0 flex-1 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <h4 class="text-xs font-semibold tracking-wide text-highlighted">{{ t('accountOps.globalSettings') }}</h4>
@@ -86,7 +86,7 @@ const { t } = useI18n({ useScope: 'local', messages: accountOpsMessages })
 const cooldownPresets = [30, 60, 120]
 const draft = reactive({ balance_low: true, weekly_quota: true, cooldown_minutes: 30, eta_enabled: true })
 const dirty = ref(false), etaDirty = ref(false), busy = ref(false)
-const wasClamped = computed(() => props.config.cooldown_minutes < 30)
+const wasClamped = computed(() => props.config.cooldown_clamped === true)
 let alive = true
 watch([() => props.config.balance_low, () => props.config.weekly_quota, () => props.config.cooldown_minutes, () => props.config.eta_enabled], () => {
   if (!dirty.value && !busy.value) reset(props.config)

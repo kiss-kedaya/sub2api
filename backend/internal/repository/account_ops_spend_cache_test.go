@@ -130,5 +130,20 @@ func TestReserveRobotTest_CommitsBeforeSleeping(t *testing.T) {
 	start := time.Now()
 	require.NoError(t, repo.ReserveRobotTest(context.Background(), "bot-hash"))
 	require.GreaterOrEqual(t, time.Since(start), 30*time.Millisecond)
+
+	// When queue wait exceeds 10s budget, do NOT advance slot or update attempts.
+	futureLast := now.Add(15 * time.Second)
+	mock.ExpectBegin()
+	mock.ExpectExec(`SELECT pg_advisory_xact_lock`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+	mock.ExpectQuery(`SELECT value::timestamptz FROM settings`).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(futureLast))
+	mock.ExpectQuery(`SELECT clock_timestamp\(\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"clock_timestamp"}).AddRow(now))
+	mock.ExpectRollback()
+
+	owned, err := repo.ReserveRobotDelivery(context.Background(), &service.AccountOpsEvent{ID: "ev-1", Phase: "alert", Lease: "l1"}, "robot:1", "wecom", "bot-hash")
+	require.NoError(t, err)
+	require.False(t, owned)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

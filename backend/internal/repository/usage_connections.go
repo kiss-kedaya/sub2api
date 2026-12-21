@@ -638,6 +638,7 @@ func (r *usageLogRepository) ImportEdgeConnections(ctx context.Context, records 
 // persist what is already queued; the process closes the database right after.
 func (r *usageLogRepository) StopConnectionDiagnostics() {
 	r.stopZeroOutputDiagWriter()
+	r.accountOpsSpend.Stop()
 	r.startConnectionWriter()
 	r.connectionStop.Do(func() { close(r.connectionDone) })
 	timer := time.NewTimer(connectionTraceShutdownBudget + time.Second)

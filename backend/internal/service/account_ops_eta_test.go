@@ -104,11 +104,55 @@ func TestAccountOpsLegacyCooldownSoftClampAndRepeatValidation(t *testing.T) {
 	require.ErrorIs(t, err, ErrAccountOpsConfigValidation)
 
 	// Changing repeat_minutes does NOT change opsCriteria fingerprint.
+	require.True(t, cfg.CooldownClamped)
 	c1 := AccountOpsConfig{BalanceThresholds: []AccountOpsBalanceRule{{AccountID: 7, Enabled: true, Threshold: 20, Unit: "USD", RepeatMinutes: opsInt(30), EtaEnabled: opsBool(true)}}}
 	c2 := AccountOpsConfig{BalanceThresholds: []AccountOpsBalanceRule{{AccountID: 7, Enabled: true, Threshold: 20, Unit: "USD", RepeatMinutes: opsInt(120), EtaEnabled: opsBool(false)}}}
 	k1, _, _, _ := opsCriteria(c1, 7, "balance_threshold")
 	k2, _, _, _ := opsCriteria(c2, 7, "balance_threshold")
 	require.Equal(t, k1, k2)
+}
+
+func TestAccountOpsEta_SumSinceStrictAndNonUSDCalibrationGuard(t *testing.T) {
+	obs := time.Date(2026, 12, 21, 10, 0, 55, 0, time.UTC)
+	sameMin := obs.Unix() / 60
+	spend := AccountOpsSpendSummary{
+		MinuteMicros: map[int64]int64{
+			sameMin:     5_000_000, // must NOT be double-counted for probe at 10:00:55
+			sameMin + 1: 2_000_000,
+		},
+	}
+	require.InDelta(t, 2.0, spend.SumSince(obs), 0.0001)
+
+	// Non-USD first extreme ratio (clamped at 20.0) does NOT mark calibrated.
+	base := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	prev := AccountOpsEtaState{
+		PrevBalance: ptrEtaFloat(200), PrevAt: base.Format(time.RFC3339Nano), PrevUnit: "CNY", PrevWalletID: "w-cny",
+	}
+	sExtreme := ComputeAccountOpsEta(base.Add(10*time.Minute), 10, "CNY", ptrTime(base.Add(10*time.Minute)), "w-cny", 20, nil,
+		AccountOpsSpendSummary{MinuteMicros: map[int64]int64{base.Unix() / 60: 100_000}}, prev, "ep-cny")
+	require.False(t, sExtreme.NextState.KCalibrated)
+	require.Equal(t, 0, sExtreme.NextState.KCalibSamples)
+
+	// Non-USD reasonable ratios require >=2 samples before marking calibrated.
+	sSample1 := ComputeAccountOpsEta(base.Add(10*time.Minute), 150, "CNY", ptrTime(base.Add(10*time.Minute)), "w-cny", 20, nil,
+		AccountOpsSpendSummary{MinuteMicros: map[int64]int64{base.Unix() / 60: 10_000_000}}, prev, "ep-cny-1")
+	require.False(t, sSample1.NextState.KCalibrated)
+	require.Equal(t, 1, sSample1.NextState.KCalibSamples)
+
+	sSample2 := ComputeAccountOpsEta(base.Add(20*time.Minute), 100, "CNY", ptrTime(base.Add(20*time.Minute)), "w-cny", 20, nil,
+		AccountOpsSpendSummary{MinuteMicros: map[int64]int64{base.Add(10*time.Minute).Unix() / 60: 10_000_000}}, sSample1.NextState, "ep-cny-2")
+	require.True(t, sSample2.NextState.KCalibrated)
+	require.Equal(t, 2, sSample2.NextState.KCalibSamples)
+
+	// mergeWalletSpendSummaries isolates different-wallet peers.
+	merged := mergeWalletSpendSummaries(1, "", []accountOpsThresholdMember{
+		{id: 1, account: &Account{ID: 1}},
+		{id: 2, account: &Account{ID: 2}},
+	}, map[int64]AccountOpsSpendSummary{
+		1: {Spend5m: 3.0},
+		2: {Spend5m: 99.0},
+	})
+	require.InDelta(t, 3.0, merged.Spend5m, 0.0001)
 }
 
 func TestAccountOpsWebhookNewEtaTemplateVariables(t *testing.T) {
