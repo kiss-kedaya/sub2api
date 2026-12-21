@@ -128,9 +128,25 @@
             <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
               {{ formatCurrency(detail.aff_history_quota) }}
             </p>
-            <p class="mt-auto pt-1.5 text-xs tabular-nums text-muted">
-              {{ t('affiliate.stats.totalWithdrawnHint', { amount: formatCurrency(detail.aff_total_withdrawn ?? 0) }) }}
-            </p>
+            <div class="mt-auto space-y-1.5 pt-1.5">
+              <p class="text-xs tabular-nums text-muted">
+                {{ t('affiliate.stats.totalWithdrawnHint', { amount: formatCurrency(effectiveAffiliatePaidWithdrawn) }) }}
+              </p>
+              <p
+                v-if="effectiveAffiliateClawbackDeducted > 0"
+                class="inline-flex max-w-full items-start gap-1 rounded-md bg-elevated px-2 py-1 text-[11px] leading-snug text-muted ring-1 ring-inset ring-default/80 tabular-nums whitespace-normal break-words"
+                data-testid="affiliate-kpi-clawback-deducted-note"
+              >
+                <UIcon name="i-lucide-info" class="mt-0.5 size-3 shrink-0 text-muted" aria-hidden="true" />
+                <span class="min-w-0 break-words">
+                  {{
+                    t('affiliate.stats.clawbackDeductedHint', {
+                      amount: formatCurrency(effectiveAffiliateClawbackDeducted),
+                    })
+                  }}
+                </span>
+              </p>
+            </div>
           </div>
         </div>
 
@@ -1184,6 +1200,20 @@ const debtBalance = computed(() => Math.max(0, Number(detail.value?.debt_balance
 const legacyPendingCount = computed(() =>
   Math.max(0, Math.trunc(Number(detail.value?.legacy_pending_withdrawal_count ?? 0))),
 )
+const effectiveAffiliatePaidWithdrawn = computed(() => {
+  const paid = detail.value?.paid_withdrawn
+  if (paid != null && Number.isFinite(Number(paid))) {
+    return Math.max(0, Number(paid))
+  }
+  return Math.max(0, Number(detail.value?.aff_total_withdrawn ?? 0))
+})
+const effectiveAffiliateClawbackDeducted = computed(() => {
+  const clawback = detail.value?.clawback_deducted
+  if (clawback != null && Number.isFinite(Number(clawback))) {
+    return Math.max(0, Number(clawback))
+  }
+  return 0
+})
 const affiliateInitialWithdrawalSummary = computed<Partial<WithdrawalSummary> | null>(() => {
   if (!detail.value) return null
   return {
@@ -1191,6 +1221,10 @@ const affiliateInitialWithdrawalSummary = computed<Partial<WithdrawalSummary> | 
     frozen_commission: Number(detail.value.aff_frozen_quota ?? 0),
     pending_withdrawal: Number(detail.value.aff_pending_withdrawal ?? 0),
     total_withdrawn: Number(detail.value.aff_total_withdrawn ?? 0),
+    ...(detail.value.paid_withdrawn != null ? { paid_withdrawn: Number(detail.value.paid_withdrawn) } : {}),
+    ...(detail.value.clawback_deducted != null
+      ? { clawback_deducted: Number(detail.value.clawback_deducted) }
+      : {}),
     debt_balance: debtBalance.value,
     min_withdrawal_amount: Number(detail.value.min_withdrawal_amount ?? 10),
     pending_count: 0,

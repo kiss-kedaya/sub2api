@@ -77,6 +77,8 @@ type adminSubsiteItemDTO struct {
 	PendingWithdrawal          float64                 `json:"pending_withdrawal"`
 	TotalEarned                float64                 `json:"total_earned"`
 	TotalWithdrawn             float64                 `json:"total_withdrawn"`
+	PaidWithdrawn              float64                 `json:"paid_withdrawn"`
+	ClawbackDeducted           float64                 `json:"clawback_deducted"`
 	DebtBalance                float64                 `json:"debt_balance"`
 	CreatedAt                  time.Time               `json:"created_at"`
 	UpdatedAt                  time.Time               `json:"updated_at"`
@@ -233,6 +235,8 @@ func (h *SubsiteHandler) toAdminSubsiteItemDTO(v service.AdminSubsiteDetailView,
 		PendingWithdrawal:          v.Wallet.PendingWithdrawal,
 		TotalEarned:                v.Wallet.TotalEarned,
 		TotalWithdrawn:             v.Wallet.TotalWithdrawn,
+		PaidWithdrawn:              v.Wallet.PaidWithdrawn,
+		ClawbackDeducted:           v.Wallet.ClawbackDeducted,
 		DebtBalance:                v.Wallet.DebtBalance,
 		CreatedAt:                  v.Subsite.CreatedAt,
 		UpdatedAt:                  v.Subsite.UpdatedAt,

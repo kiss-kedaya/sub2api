@@ -643,11 +643,16 @@ func TestAffiliateDetailAndPublicSettings_StrictWhiteLabelOmission(t *testing.T)
 	pRepo.snapshot = &AffiliateWithdrawalUserSnapshot{
 		HasWithdrawalHistory:         true,
 		DebtBalance:                  4.5,
+		PaidWithdrawn:                10.0,
+		ClawbackDeducted:             0,
 		LegacyPendingWithdrawalCount: 1,
 		UnifiedWalletSummary: &AffiliateUnifiedWalletSummary{
 			AvailableCommission: 50,
 			FrozenCommission:    10,
 			PendingWithdrawal:   20,
+			TotalWithdrawn:      0.84,
+			PaidWithdrawn:       0,
+			ClawbackDeducted:    0.84,
 			DebtBalance:         0,
 		},
 	}
@@ -676,6 +681,8 @@ func TestAffiliateDetailAndPublicSettings_StrictWhiteLabelOmission(t *testing.T)
 	require.InDelta(t, 15.0, mainMap["min_withdrawal_amount"], 1e-9)
 	require.Equal(t, true, mainMap["has_withdrawal_history"])
 	require.InDelta(t, 4.5, mainMap["debt_balance"], 1e-9)
+	require.InDelta(t, 10.0, mainMap["paid_withdrawn"], 1e-9)
+	require.InDelta(t, 0.0, mainMap["clawback_deducted"], 1e-9)
 	require.Equal(t, float64(1), mainMap["legacy_pending_withdrawal_count"])
 
 	// Subsite end-user (via subsite host context) must have ZERO trace of these keys
@@ -696,6 +703,8 @@ func TestAffiliateDetailAndPublicSettings_StrictWhiteLabelOmission(t *testing.T)
 		"unified_wallet_summary",
 		"aff_pending_withdrawal",
 		"aff_total_withdrawn",
+		"paid_withdrawn",
+		"clawback_deducted",
 	} {
 		_, exists := subMap[forbiddenKey]
 		require.False(t, exists, "subsite end-user AffiliateDetail JSON must omit %q", forbiddenKey)

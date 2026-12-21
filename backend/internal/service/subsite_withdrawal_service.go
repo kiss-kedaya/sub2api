@@ -177,6 +177,8 @@ type SubsiteOwnerWithdrawalSummary struct {
 	FrozenCommission    float64 `json:"frozen_commission"`
 	PendingWithdrawal   float64 `json:"pending_withdrawal"`
 	TotalWithdrawn      float64 `json:"total_withdrawn"`
+	PaidWithdrawn       float64 `json:"paid_withdrawn"`
+	ClawbackDeducted    float64 `json:"clawback_deducted"`
 	DebtBalance         float64 `json:"debt_balance"`
 	MinWithdrawalAmount float64 `json:"min_withdrawal_amount"`
 	PendingCount        int64   `json:"pending_count"`
@@ -767,6 +769,8 @@ func (s *SubsiteConsoleService) ListOwnerWithdrawals(
 			FrozenCommission:    wallet.FrozenCommission,
 			PendingWithdrawal:   wallet.PendingWithdrawal,
 			TotalWithdrawn:      wallet.TotalWithdrawn,
+			PaidWithdrawn:       wallet.PaidWithdrawn,
+			ClawbackDeducted:    wallet.ClawbackDeducted,
 			DebtBalance:         wallet.DebtBalance,
 			MinWithdrawalAmount: minAmount,
 			PendingCount:        pendingCount,
@@ -856,6 +860,12 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	if err != nil {
 		return nil, err
 	}
+	if res != nil && res.Wallet != nil {
+		if refreshed, wErr := s.repo().GetWalletBySubsiteID(ctx, subsite.ID); wErr == nil && refreshed != nil {
+			res.Wallet.PaidWithdrawn = refreshed.PaidWithdrawn
+			res.Wallet.ClawbackDeducted = refreshed.ClawbackDeducted
+		}
+	}
 	if s.userRepo != nil {
 		if owner, ownerErr := s.userRepo.GetByID(ctx, subsite.OwnerUserID); ownerErr == nil && owner != nil {
 			res.OwnerBalance = owner.Balance
@@ -887,6 +897,12 @@ func (s *SubsiteConsoleService) CancelOwnerWithdrawal(
 	}
 	if res != nil && res.BalanceOffset > 0 {
 		s.syncAffiliateDebtOffsetPostCommit(ctx, subsite.OwnerUserID, "subsite-withdrawal-cancel-debt-offset", res.BalanceOffset)
+	}
+	if res != nil && res.Wallet != nil {
+		if refreshed, wErr := s.repo().GetWalletBySubsiteID(ctx, subsite.ID); wErr == nil && refreshed != nil {
+			res.Wallet.PaidWithdrawn = refreshed.PaidWithdrawn
+			res.Wallet.ClawbackDeducted = refreshed.ClawbackDeducted
+		}
 	}
 	if s.userRepo != nil {
 		if owner, ownerErr := s.userRepo.GetByID(ctx, subsite.OwnerUserID); ownerErr == nil && owner != nil {

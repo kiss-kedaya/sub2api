@@ -130,6 +130,8 @@ type subsiteWalletDTO struct {
 	PendingWithdrawal   float64 `json:"pending_withdrawal"`
 	TotalEarned         float64 `json:"total_earned"`
 	TotalWithdrawn      float64 `json:"total_withdrawn"`
+	PaidWithdrawn       float64 `json:"paid_withdrawn"`
+	ClawbackDeducted    float64 `json:"clawback_deducted"`
 	DebtBalance         float64 `json:"debt_balance"`
 	OwnerBalance        float64 `json:"owner_balance"`
 }
@@ -766,6 +768,8 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 			PendingWithdrawal:   res.Wallet.PendingWithdrawal,
 			TotalEarned:         res.Wallet.TotalEarned,
 			TotalWithdrawn:      res.Wallet.TotalWithdrawn,
+			PaidWithdrawn:       res.Wallet.PaidWithdrawn,
+			ClawbackDeducted:    res.Wallet.ClawbackDeducted,
 			DebtBalance:         res.Wallet.DebtBalance,
 			OwnerBalance:        res.OwnerBalance,
 		},

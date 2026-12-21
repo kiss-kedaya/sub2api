@@ -614,4 +614,70 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
 
     wrapper.unmount()
   })
+
+  it('displays real paid_withdrawn instead of total_withdrawn and shows calm clawback note when clawback_deducted > 0', async () => {
+    const adapter = createMockAdapter({
+      listWithdrawals: vi.fn().mockResolvedValue(
+        makeListResponse({
+          summary: {
+            available_commission: 120.5,
+            frozen_commission: 0,
+            pending_withdrawal: 0,
+            total_withdrawn: 0.84,
+            paid_withdrawn: 0,
+            clawback_deducted: 0.84,
+            debt_balance: 0,
+            min_withdrawal_amount: 10,
+            pending_count: 0,
+          },
+        }),
+      ),
+    })
+
+    const wrapper = mountPanel({
+      adapter,
+      storageScope: 'subsite',
+      showHeaderSummary: true,
+      formIdPrefix: 'subsite',
+    })
+    await flushPromises()
+
+    const kpiCard = wrapper.get('[data-testid="kpi-total-withdrawn"]')
+    expect(kpiCard.text()).toContain('$0.00')
+    const clawbackNote = wrapper.get('[data-testid="kpi-clawback-deducted-note"]')
+    expect(clawbackNote.text()).toContain('$0.84')
+
+    wrapper.unmount()
+  })
+
+  it('falls back safely to total_withdrawn and hides clawback note on legacy backend responses', async () => {
+    const adapter = createMockAdapter({
+      listWithdrawals: vi.fn().mockResolvedValue(
+        makeListResponse({
+          summary: {
+            available_commission: 120.5,
+            frozen_commission: 15,
+            pending_withdrawal: 25,
+            total_withdrawn: 80,
+            debt_balance: 0,
+            min_withdrawal_amount: 10,
+            pending_count: 1,
+          },
+        }),
+      ),
+    })
+
+    const wrapper = mountPanel({
+      adapter,
+      storageScope: 'subsite',
+      showHeaderSummary: true,
+      formIdPrefix: 'subsite',
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="kpi-total-withdrawn"]').text()).toContain('$80.00')
+    expect(wrapper.find('[data-testid="kpi-clawback-deducted-note"]').exists()).toBe(false)
+
+    wrapper.unmount()
+  })
 })

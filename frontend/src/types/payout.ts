@@ -91,6 +91,8 @@ export interface WithdrawalSummary {
   frozen_commission: number
   pending_withdrawal: number
   total_withdrawn: number
+  paid_withdrawn?: number
+  clawback_deducted?: number
   debt_balance: number
   min_withdrawal_amount: number
   pending_count: number

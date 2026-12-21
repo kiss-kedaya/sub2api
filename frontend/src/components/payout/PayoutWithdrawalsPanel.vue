@@ -125,11 +125,23 @@
             <span class="min-w-0 break-words">{{ t('payoutWithdrawals.kpi.totalWithdrawn') }}</span>
           </p>
           <p class="mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums text-primary sm:text-2xl">
-            {{ formatUsd(effectiveSummary.total_withdrawn, 2) }}
+            {{ formatUsd(effectivePaidWithdrawn, 2) }}
           </p>
-          <p class="mt-auto pt-1.5 text-[11px] text-muted sm:text-xs">
-            {{ t('payoutWithdrawals.kpi.totalWithdrawnHint') }}
-          </p>
+          <div class="mt-auto space-y-1.5 pt-1.5">
+            <p class="text-[11px] text-muted sm:text-xs">
+              {{ t('payoutWithdrawals.kpi.totalWithdrawnHint') }}
+            </p>
+            <p
+              v-if="effectiveClawbackDeducted > 0"
+              class="inline-flex max-w-full items-start gap-1 rounded-md bg-default/75 px-2 py-1 text-[11px] leading-snug text-muted ring-1 ring-inset ring-default/80 tabular-nums whitespace-normal break-words"
+              data-testid="kpi-clawback-deducted-note"
+            >
+              <UIcon name="i-lucide-info" class="mt-0.5 size-3 shrink-0 text-muted" aria-hidden="true" />
+              <span class="min-w-0 break-words">
+                {{ t('payoutWithdrawals.kpi.clawbackDeductedNote', { amount: formatUsd(effectiveClawbackDeducted, 2) }) }}
+              </span>
+            </p>
+          </div>
         </div>
       </div>
     </div>
@@ -1768,10 +1780,32 @@ const effectiveSummary = computed<WithdrawalSummary>(() => {
     frozen_commission: Number(props.initialSummary?.frozen_commission ?? 0),
     pending_withdrawal: Number(props.initialSummary?.pending_withdrawal ?? 0),
     total_withdrawn: Number(props.initialSummary?.total_withdrawn ?? 0),
+    ...(props.initialSummary?.paid_withdrawn != null
+      ? { paid_withdrawn: Number(props.initialSummary.paid_withdrawn) }
+      : {}),
+    ...(props.initialSummary?.clawback_deducted != null
+      ? { clawback_deducted: Number(props.initialSummary.clawback_deducted) }
+      : {}),
     debt_balance: Number(props.initialSummary?.debt_balance ?? props.debtBalance ?? 0),
     min_withdrawal_amount: Number(props.initialSummary?.min_withdrawal_amount ?? 0),
     pending_count: Number(props.initialSummary?.pending_count ?? 0),
   }
+})
+
+const effectivePaidWithdrawn = computed(() => {
+  const paid = effectiveSummary.value.paid_withdrawn
+  if (paid != null && Number.isFinite(Number(paid))) {
+    return Math.max(0, Number(paid))
+  }
+  return Math.max(0, Number(effectiveSummary.value.total_withdrawn ?? 0))
+})
+
+const effectiveClawbackDeducted = computed(() => {
+  const clawback = effectiveSummary.value.clawback_deducted
+  if (clawback != null && Number.isFinite(Number(clawback))) {
+    return Math.max(0, Number(clawback))
+  }
+  return 0
 })
 
 const effectiveMinWithdrawalAmount = computed<number | null>(() => {

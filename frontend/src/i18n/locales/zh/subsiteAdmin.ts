@@ -1140,7 +1140,8 @@ export default {
         frozenCommission: '待解冻佣金',
         frozenHint: '冻结期满自动转入可提现',
         totalWithdrawn: '累计已提现',
-        totalWithdrawnHint: '已完成打款累计总额'
+        totalWithdrawnHint: '已完成打款累计总额',
+        clawbackDeductedNote: '另含下级返利超额扣差 {amount}（非提现打款）'
       },
       debtAlertTitle: '存在待抵扣退款欠款 {amount}，暂不可申请提现',
       debtAlertDescription: '请等待后续分润自动抵扣清零退款欠款后再发起新的佣金提现申请。',

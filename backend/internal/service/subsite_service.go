@@ -235,6 +235,8 @@ type SubsiteWallet struct {
 	PendingWithdrawal   float64   `json:"pending_withdrawal"`
 	TotalEarned         float64   `json:"total_earned"`
 	TotalWithdrawn      float64   `json:"total_withdrawn"`
+	PaidWithdrawn       float64   `json:"paid_withdrawn"`
+	ClawbackDeducted    float64   `json:"clawback_deducted"`
 	DebtBalance         float64   `json:"debt_balance"`
 	UpdatedAt           time.Time `json:"updated_at"`
 }
@@ -323,6 +325,8 @@ type SubsiteDashboardSummary struct {
 	PendingWithdrawal   float64 `json:"pending_withdrawal"`
 	TotalEarned         float64 `json:"total_earned"`
 	TotalWithdrawn      float64 `json:"total_withdrawn"`
+	PaidWithdrawn       float64 `json:"paid_withdrawn"`
+	ClawbackDeducted    float64 `json:"clawback_deducted"`
 	DebtBalance         float64 `json:"debt_balance"`
 }
 

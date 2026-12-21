@@ -2098,18 +2098,49 @@ func (r *subsiteRepository) EnsureWallet(ctx context.Context, subsiteID int64) (
 func (r *subsiteRepository) GetWalletBySubsiteID(ctx context.Context, subsiteID int64) (*service.SubsiteWallet, error) {
 	var w service.SubsiteWallet
 	err := r.db.QueryRowContext(ctx,
-		`SELECT subsite_id,
-		        frozen_commission::double precision,
-		        available_commission::double precision,
-		        pending_withdrawal::double precision,
-		        total_earned::double precision,
-		        total_withdrawn::double precision,
-		        debt_balance::double precision,
-		        updated_at
-		   FROM subsite_wallets
-		  WHERE subsite_id = $1`,
+		`SELECT w.subsite_id,
+		        w.frozen_commission::double precision,
+		        w.available_commission::double precision,
+		        w.pending_withdrawal::double precision,
+		        w.total_earned::double precision,
+		        w.total_withdrawn::double precision,
+		        COALESCE((
+		            SELECT SUM(r.amount)
+		              FROM subsite_withdrawal_requests r
+		             WHERE r.subsite_id = $1
+		               AND r.source_type = 'subsite'
+		               AND r.status = 'paid'
+		        ), 0)::double precision,
+		        GREATEST(COALESCE((
+		            SELECT SUM(
+		                CASE
+		                    WHEN l.source_type = 'invite_rebate_excess' THEN ABS(l.spread_amount)
+		                    WHEN l.source_type = 'invite_rebate_reversal' THEN -ABS(l.spread_amount)
+		                    ELSE 0
+		                END
+		            )
+		              FROM subsite_commission_ledger l
+		             WHERE l.subsite_id = $1
+		               AND l.status = 'settled'
+		               AND l.source_type IN ('invite_rebate_excess', 'invite_rebate_reversal')
+		        ), 0), 0)::double precision,
+		        w.debt_balance::double precision,
+		        w.updated_at
+		   FROM subsite_wallets w
+		  WHERE w.subsite_id = $1`,
 		subsiteID,
-	).Scan(&w.SubsiteID, &w.FrozenCommission, &w.AvailableCommission, &w.PendingWithdrawal, &w.TotalEarned, &w.TotalWithdrawn, &w.DebtBalance, &w.UpdatedAt)
+	).Scan(
+		&w.SubsiteID,
+		&w.FrozenCommission,
+		&w.AvailableCommission,
+		&w.PendingWithdrawal,
+		&w.TotalEarned,
+		&w.TotalWithdrawn,
+		&w.PaidWithdrawn,
+		&w.ClawbackDeducted,
+		&w.DebtBalance,
+		&w.UpdatedAt,
+	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return &service.SubsiteWallet{SubsiteID: subsiteID}, nil
@@ -4440,6 +4471,8 @@ func (r *subsiteRepository) GetDashboardSummary(ctx context.Context, subsiteID i
 	summary.PendingWithdrawal = wallet.PendingWithdrawal
 	summary.TotalEarned = wallet.TotalEarned
 	summary.TotalWithdrawn = wallet.TotalWithdrawn
+	summary.PaidWithdrawn = wallet.PaidWithdrawn
+	summary.ClawbackDeducted = wallet.ClawbackDeducted
 	summary.DebtBalance = wallet.DebtBalance
 	return summary, nil
 }
@@ -7485,10 +7518,41 @@ func (r *subsiteRepository) GetWalletsBySubsiteIDs(ctx context.Context, subsiteI
 		return out, nil
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT subsite_id, frozen_commission::double precision, available_commission::double precision,
-		        pending_withdrawal::double precision, total_earned::double precision,
-		        total_withdrawn::double precision, debt_balance::double precision, updated_at
-		   FROM subsite_wallets WHERE subsite_id = ANY($1)`,
+		`SELECT w.subsite_id,
+		        w.frozen_commission::double precision,
+		        w.available_commission::double precision,
+		        w.pending_withdrawal::double precision,
+		        w.total_earned::double precision,
+		        w.total_withdrawn::double precision,
+		        COALESCE(p.paid_withdrawn, 0)::double precision,
+		        GREATEST(COALESCE(c.clawback_deducted, 0), 0)::double precision,
+		        w.debt_balance::double precision,
+		        w.updated_at
+		   FROM subsite_wallets w
+		   LEFT JOIN (
+		       SELECT subsite_id, SUM(amount) AS paid_withdrawn
+		         FROM subsite_withdrawal_requests
+		        WHERE subsite_id = ANY($1)
+		          AND source_type = 'subsite'
+		          AND status = 'paid'
+		        GROUP BY subsite_id
+		   ) p ON p.subsite_id = w.subsite_id
+		   LEFT JOIN (
+		       SELECT subsite_id,
+		              SUM(
+		                  CASE
+		                      WHEN source_type = 'invite_rebate_excess' THEN ABS(spread_amount)
+		                      WHEN source_type = 'invite_rebate_reversal' THEN -ABS(spread_amount)
+		                      ELSE 0
+		                  END
+		              ) AS clawback_deducted
+		         FROM subsite_commission_ledger
+		        WHERE subsite_id = ANY($1)
+		          AND status = 'settled'
+		          AND source_type IN ('invite_rebate_excess', 'invite_rebate_reversal')
+		        GROUP BY subsite_id
+		   ) c ON c.subsite_id = w.subsite_id
+		  WHERE w.subsite_id = ANY($1)`,
 		pq.Array(subsiteIDs),
 	)
 	if err != nil {
@@ -7497,7 +7561,18 @@ func (r *subsiteRepository) GetWalletsBySubsiteIDs(ctx context.Context, subsiteI
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var w service.SubsiteWallet
-		if err := rows.Scan(&w.SubsiteID, &w.FrozenCommission, &w.AvailableCommission, &w.PendingWithdrawal, &w.TotalEarned, &w.TotalWithdrawn, &w.DebtBalance, &w.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&w.SubsiteID,
+			&w.FrozenCommission,
+			&w.AvailableCommission,
+			&w.PendingWithdrawal,
+			&w.TotalEarned,
+			&w.TotalWithdrawn,
+			&w.PaidWithdrawn,
+			&w.ClawbackDeducted,
+			&w.DebtBalance,
+			&w.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		out[w.SubsiteID] = w
