@@ -392,6 +392,7 @@ func ProvideUserHandler(
 	userPlatformQuotaRepo service.UserPlatformQuotaRepository,
 	totpService *service.TotpService,
 	subsiteConsoleSvc *service.SubsiteConsoleService,
+	balanceNotifyService *service.BalanceNotifyService,
 ) *UserHandler {
 	h := NewUserHandler(userService, authService, emailService, emailCache, affiliateService, userPlatformQuotaRepo)
 	if affiliateService != nil {
@@ -399,6 +400,7 @@ func ProvideUserHandler(
 	}
 	h.SetTotpService(totpService)
 	h.SetSubsiteConsoleService(subsiteConsoleSvc)
+	h.SetBalanceNotifyService(balanceNotifyService)
 	return h
 }
 

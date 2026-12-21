@@ -71,3 +71,31 @@ func (c *redisBalanceNotifyCooldownCache) ReleaseCooldown(ctx context.Context, k
 	}
 	return c.rdb.Del(ctx, key).Err()
 }
+
+// CooldownRemaining returns the remaining TTL for key (0 when absent or expired).
+func (c *redisBalanceNotifyCooldownCache) CooldownRemaining(ctx context.Context, key string) (time.Duration, error) {
+	if c == nil || c.rdb == nil || key == "" {
+		return 0, nil
+	}
+	pttl, err := c.rdb.PTTL(ctx, key).Result()
+	if err != nil {
+		return 0, err
+	}
+	if pttl <= 0 {
+		return 0, nil
+	}
+	return pttl, nil
+}
+
+// SetShortCooldown overwrites key with a short retry backoff TTL (e.g. 60s after
+// total transient SMTP failure) so replicas neither swallow the whole 30m window
+// nor hammer SMTP immediately.
+func (c *redisBalanceNotifyCooldownCache) SetShortCooldown(ctx context.Context, key string, ttl time.Duration) error {
+	if c == nil || c.rdb == nil || key == "" {
+		return nil
+	}
+	if ttl <= 0 {
+		return c.rdb.Del(ctx, key).Err()
+	}
+	return c.rdb.Set(ctx, key, "1", ttl).Err()
+}

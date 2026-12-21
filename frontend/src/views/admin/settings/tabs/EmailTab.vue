@@ -274,6 +274,71 @@
                   </template>
                 </SettingRow>
                 <SettingRow
+                  v-if="form.balance_low_notify_enabled"
+                  :label="t('admin.settings.balanceNotify.cooldownMinutes')"
+                  :hint="t('admin.settings.balanceNotify.cooldownMinutesHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <div class="flex items-center gap-2">
+                      <UInput
+                        v-model.number="form.balance_low_notify_cooldown_minutes"
+                        type="number"
+                        min="30"
+                        max="1440"
+                        step="5"
+                        class="w-28 tabular-nums"
+                      />
+                      <span class="text-xs text-muted">{{ t('admin.settings.balanceNotify.cooldownMinutesUnit') }}</span>
+                    </div>
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.balance_low_notify_enabled"
+                  :label="t('admin.settings.balanceNotify.runwayEnabled')"
+                  :hint="t('admin.settings.balanceNotify.runwayEnabledHint')"
+                  :on="form.balance_low_notify_runway_enabled !== false">
+                  <template #control>
+                    <Toggle
+                      :model-value="form.balance_low_notify_runway_enabled !== false"
+                      @update:model-value="form.balance_low_notify_runway_enabled = $event"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="form.balance_low_notify_enabled && form.balance_low_notify_runway_enabled !== false"
+                  wide-control
+                  :label="t('admin.settings.balanceNotify.runwayTiers')"
+                  :hint="t('admin.settings.balanceNotify.runwayTiersHint')"
+                  :on="true"
+                  :in-summary="false">
+                  <template #control>
+                    <div class="w-full space-y-2">
+                      <UInput
+                        v-model="form.balance_low_notify_runway_tiers"
+                        type="text"
+                        placeholder="60,30,20,10,5"
+                        class="w-full font-mono text-sm tabular-nums"
+                      />
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-xs text-muted">{{ t('admin.settings.balanceNotify.runwayTiersPreview') }}:</span>
+                        <span
+                          v-for="tier in parsedBalanceRunwayTiers"
+                          :key="tier"
+                          class="inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ring-1 ring-inset"
+                          :class="tier <= 10
+                            ? 'bg-red-500/10 text-red-700 ring-red-500/25 dark:text-red-300 dark:ring-red-400/30'
+                            : tier <= 20
+                              ? 'bg-amber-500/10 text-amber-700 ring-amber-500/25 dark:text-amber-300 dark:ring-amber-400/30'
+                              : 'bg-primary-500/10 text-primary-700 ring-primary-500/25 dark:text-primary-300 dark:ring-primary-400/30'"
+                        >
+                          {{ tier }}m
+                        </span>
+                      </div>
+                    </div>
+                  </template>
+                </SettingRow>
+                <SettingRow
                   wide-control
                   :label="t('admin.settings.balanceNotify.rechargeUrl')"
                   :hint="t('admin.settings.balanceNotify.rechargeUrlHint')"
@@ -352,6 +417,7 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import EmailTemplateEditor from "@/views/admin/settings/EmailTemplateEditor.vue";
 import Select from "@/components/common/Select.vue";
@@ -380,4 +446,14 @@ const {
   testSmtpConnection,
   testingSmtp,
 } = useSettingsContext();
+
+const parsedBalanceRunwayTiers = computed<number[]>(() => {
+  const raw = (form.balance_low_notify_runway_tiers || "60,30,20,10,5").trim();
+  const parsed = raw
+    .split(",")
+    .map((part) => Number.parseInt(part.trim(), 10))
+    .filter((n) => Number.isInteger(n) && n >= 1 && n <= 1440);
+  const unique = Array.from(new Set(parsed)).sort((a, b) => b - a);
+  return unique.length > 0 ? unique : [60, 30, 20, 10, 5];
+});
 </script>

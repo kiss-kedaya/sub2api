@@ -596,9 +596,14 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyOpenAIAdvancedSchedulerWeightSessionSticky] = settings.OpenAIAdvancedSchedulerWeightSessionSticky
 
 	// 余额、订阅到期与账号限额通知
+	cooldownMinutes := ClampBalanceLowCooldownMinutes(settings.BalanceLowNotifyCooldownMinutes)
+	runwayTiersCSV := FormatRunwayTiersCSV(ParseRunwayTiersCSV(settings.BalanceLowNotifyRunwayTiers))
 	updates[SettingKeyBalanceLowNotifyEnabled] = strconv.FormatBool(settings.BalanceLowNotifyEnabled)
 	updates[SettingKeyBalanceLowNotifyThreshold] = strconv.FormatFloat(settings.BalanceLowNotifyThreshold, 'f', 8, 64)
-	updates[SettingKeyBalanceLowNotifyRechargeURL] = settings.BalanceLowNotifyRechargeURL
+	updates[SettingKeyBalanceLowNotifyRechargeURL] = strings.TrimSpace(settings.BalanceLowNotifyRechargeURL)
+	updates[SettingKeyBalanceLowNotifyCooldownMinutes] = strconv.Itoa(cooldownMinutes)
+	updates[SettingKeyBalanceLowNotifyRunwayEnabled] = strconv.FormatBool(settings.BalanceLowNotifyRunwayEnabled)
+	updates[SettingKeyBalanceLowNotifyRunwayTiers] = runwayTiersCSV
 	updates[SettingKeySubscriptionExpiryNotifyEnabled] = strconv.FormatBool(settings.SubscriptionExpiryNotifyEnabled)
 	updates[SettingKeyAccountQuotaNotifyEnabled] = strconv.FormatBool(settings.AccountQuotaNotifyEnabled)
 	updates[SettingKeyAccountQuotaNotifyEmails] = MarshalNotifyEmails(settings.AccountQuotaNotifyEmails)

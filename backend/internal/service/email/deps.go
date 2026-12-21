@@ -35,6 +35,7 @@ const (
 	NotificationEmailEventNotificationEmailVerifyCode = "notification_email.verify_code"
 	NotificationEmailEventSubscriptionPurchaseSuccess = "subscription.purchase_success"
 	NotificationEmailEventBalanceLow                  = "balance.low"
+	NotificationEmailEventBalanceRunway               = "balance.runway"
 	NotificationEmailEventBalanceRechargeSuccess      = "balance.recharge_success"
 	NotificationEmailEventUpstreamBalanceAlert        = "account.upstream_balance_alert"
 	NotificationEmailEventContentModerationViolation  = "content_moderation.violation_notice"

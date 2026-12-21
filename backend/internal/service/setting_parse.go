@@ -756,10 +756,19 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 
 	// 余额、订阅到期与账号限额通知
 	result.BalanceLowNotifyEnabled = settings[SettingKeyBalanceLowNotifyEnabled] == "true"
-	if v, err := strconv.ParseFloat(settings[SettingKeyBalanceLowNotifyThreshold], 64); err == nil && v >= 0 {
+	if v, err := strconv.ParseFloat(settings[SettingKeyBalanceLowNotifyThreshold], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
 		result.BalanceLowNotifyThreshold = v
 	}
 	result.BalanceLowNotifyRechargeURL = settings[SettingKeyBalanceLowNotifyRechargeURL]
+	cooldownMin := DefaultBalanceLowCooldownMinutes
+	if rawCooldown := strings.TrimSpace(settings[SettingKeyBalanceLowNotifyCooldownMinutes]); rawCooldown != "" {
+		if parsed, err := strconv.Atoi(rawCooldown); err == nil {
+			cooldownMin = ClampBalanceLowCooldownMinutes(parsed)
+		}
+	}
+	result.BalanceLowNotifyCooldownMinutes = cooldownMin
+	result.BalanceLowNotifyRunwayEnabled = !isFalseSettingValue(settings[SettingKeyBalanceLowNotifyRunwayEnabled])
+	result.BalanceLowNotifyRunwayTiers = FormatRunwayTiersCSV(ParseRunwayTiersCSV(settings[SettingKeyBalanceLowNotifyRunwayTiers]))
 	result.SubscriptionExpiryNotifyEnabled = !isFalseSettingValue(settings[SettingKeySubscriptionExpiryNotifyEnabled])
 
 	// 账号限额通知

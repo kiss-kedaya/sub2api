@@ -28,6 +28,61 @@ export interface FetchOptions {
 // ==================== Notification Types ====================
 
 /** Notification email entry with enable/disable and verification state. */
+export type BalanceNotifyRunwayTierStatus = 'pending' | 'sent' | 'superseded'
+
+export type BalanceNotifyStatusState =
+  | 'idle'
+  | 'warming_up'
+  | 'tracking'
+  | 'critical'
+  | 'below_threshold'
+  | 'exhausted'
+
+export interface BalanceNotifyChannelReady {
+  global_enabled: boolean
+  configured: boolean
+  enabled: boolean
+  ready: boolean
+}
+
+export interface BalanceNotifyChannelsSummary {
+  email: BalanceNotifyChannelReady
+  bark: BalanceNotifyChannelReady
+  feishu: BalanceNotifyChannelReady
+  wecom: BalanceNotifyChannelReady
+}
+
+export interface BalanceNotifyTierView {
+  tier_minutes: number
+  status: BalanceNotifyRunwayTierStatus
+  sent_at?: string | null
+}
+
+export interface BalanceNotifyStatus {
+  enabled: boolean
+  global_enabled: boolean
+  balance: number
+  total_recharged: number
+  threshold_type: 'fixed' | 'percentage'
+  custom_threshold: number | null
+  system_default_threshold: number
+  effective_threshold: number
+  cooldown_minutes: number
+  cooldown_until?: string | null
+  cooldown_remaining_seconds: number
+  runway_enabled: boolean
+  runway_tiers: number[]
+  burn_rate_per_hour: number
+  spend_10m: number
+  spend_60m: number
+  active_buckets_60m: number
+  eta_minutes?: number | null
+  status: BalanceNotifyStatusState
+  active_tiers: BalanceNotifyTierView[]
+  channels: BalanceNotifyChannelsSummary
+  updated_at: string
+}
+
 export interface NotifyEmailEntry {
   email: string
   disabled: boolean
@@ -113,6 +168,7 @@ export interface User {
   allowed_groups: number[] | null // Allowed group IDs (null = all non-exclusive groups)
   balance_notify_enabled: boolean
   balance_notify_threshold: number | null
+  balance_notify_threshold_type?: 'fixed' | 'percentage'
   balance_notify_extra_emails: NotifyEmailEntry[]
   subscriptions?: UserSubscription[] // User's active subscriptions
   tenant_isolated?: boolean
@@ -411,6 +467,9 @@ export interface PublicSettings {
   account_quota_notify_enabled: boolean
   balance_low_notify_threshold: number
   balance_low_notify_recharge_url?: string
+  balance_low_notify_cooldown_minutes?: number
+  balance_low_notify_runway_enabled?: boolean
+  balance_low_notify_runway_tiers?: string
   channel_monitor_enabled: boolean
   /** When true, user monitor hides RPM/TPM so scale cannot be reverse-estimated. */
   channel_monitor_hide_throughput?: boolean

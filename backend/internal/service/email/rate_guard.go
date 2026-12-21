@@ -146,11 +146,20 @@ func emailRatePolicyForEvent(event string) emailRatePolicy {
 			ApplyGlobalCap: true,
 		}
 	case NotificationEmailEventBalanceLow:
-		// 15-minute repeat low-balance reminders are coordinated per user by
-		// BalanceNotifyService's local + Redis cluster cooldown; keep them out
-		// of the 10/day global non-transactional cap while preserving synthetic
+		// 30-minute (configurable >=30m) repeat low-balance reminders are coordinated
+		// per user by BalanceNotifyService's local + Redis cluster cooldown; keep them
+		// out of the 10/day global non-transactional cap while preserving synthetic
 		// domain fast-skip and user unsubscribe preferences.
 		return emailRatePolicy{
+			ApplyGlobalCap: false,
+		}
+	case NotificationEmailEventBalanceRunway:
+		// Countdown runway warnings (60/30/20/10/5m) are strictly once-per-tier via
+		// Redis Lua CAS; exempt them from the 10/day global cap while keeping a
+		// generous 12/hr per-recipient safety cap.
+		return emailRatePolicy{
+			EventCap:       12,
+			EventCapWindow: time.Hour,
 			ApplyGlobalCap: false,
 		}
 	case NotificationEmailEventOpsAlert:

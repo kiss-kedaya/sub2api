@@ -36,7 +36,16 @@ func (a *PushAdapter) SetWebhookService(webhooks *UserWebhookService) {
 }
 
 func (a *PushAdapter) PushToUser(ctx context.Context, userID int64, title, body, group string) error {
-	return a.publish(ctx, service.NotificationUserTarget(userID), title, body, group)
+	return a.publishWithLevel(ctx, service.NotificationUserTarget(userID), title, body, group, service.NotificationLevelWarning)
+}
+
+// PushToUserWithLevel delivers a user-targeted notification through the shared hub
+// using an explicit urgency level (info/warning/critical).
+func (a *PushAdapter) PushToUserWithLevel(ctx context.Context, userID int64, title, body, group, level string) error {
+	if level == "" {
+		level = service.NotificationLevelInfo
+	}
+	return a.publishWithLevel(ctx, service.NotificationUserTarget(userID), title, body, group, level)
 }
 
 // PushBarkToUser delivers a Bark-only push to one user without fanning out to
@@ -55,7 +64,7 @@ func (a *PushAdapter) PushBarkToUser(ctx context.Context, userID int64, title, b
 }
 
 func (a *PushAdapter) PushToAdmins(ctx context.Context, title, body, group string) error {
-	return a.publish(ctx, service.NotificationTargetAdmins, title, body, group)
+	return a.publishWithLevel(ctx, service.NotificationTargetAdmins, title, body, group, service.NotificationLevelWarning)
 }
 
 // BarkReadyForUser reports whether the target user has an active, configured Bark device key
@@ -82,10 +91,10 @@ func (a *PushAdapter) BarkReadyForAdmins(ctx context.Context) bool {
 	return err == nil && configured && enabled
 }
 
-// publish keeps the historical contract: no dedupe key, so every call is
+// publishWithLevel keeps the historical contract: no dedupe key, so every call is
 // delivered exactly like before. Errors from any channel are folded into one
 // error so callers still log a failed delivery.
-func (a *PushAdapter) publish(ctx context.Context, target, title, body, group string) error {
+func (a *PushAdapter) publishWithLevel(ctx context.Context, target, title, body, group, level string) error {
 	if a == nil || (a.svc == nil && a.webhooks == nil) {
 		return nil
 	}
@@ -94,7 +103,7 @@ func (a *PushAdapter) publish(ctx context.Context, target, title, body, group st
 		Title:     title,
 		Body:      body,
 		Group:     group,
-		Level:     service.NotificationLevelWarning,
+		Level:     level,
 		Target:    target,
 	})
 	if !result.HasFailure() {

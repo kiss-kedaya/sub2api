@@ -609,6 +609,9 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 		AccountQuotaNotifyEnabled:           settings.AccountQuotaNotifyEnabled,
 		BalanceLowNotifyThreshold:           settings.BalanceLowNotifyThreshold,
 		BalanceLowNotifyRechargeURL:         settings.BalanceLowNotifyRechargeURL,
+		BalanceLowNotifyCooldownMinutes:     settings.BalanceLowNotifyCooldownMinutes,
+		BalanceLowNotifyRunwayEnabled:       settings.BalanceLowNotifyRunwayEnabled,
+		BalanceLowNotifyRunwayTiers:         settings.BalanceLowNotifyRunwayTiers,
 
 		ChannelMonitorEnabled:         settings.ChannelMonitorEnabled,
 		ChannelMonitorHideThroughput:  settings.ChannelMonitorHideThroughput,

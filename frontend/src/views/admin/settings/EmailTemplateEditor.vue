@@ -274,7 +274,12 @@ const eventDisplayMeta: Record<string, EventDisplayMeta> = {
   },
   "balance.low": {
     label: "余额不足提醒",
-    timing: "用户余额低于全局或个人配置的提醒阈值时发送。",
+    timing: "用户余额低于全局或个人配置的提醒阈值时发送（邮件与推送统一按冷却间隔限频，默认且最低每 30 分钟 1 次）。",
+    categoryLabel: "计费",
+  },
+  "balance.runway": {
+    label: "余额耗尽倒计时提醒",
+    timing: "按近 1h/10m 混合消耗速率预测剩余可用时间跨越 60/30/20/10/5 分钟档位时发送；跨档跳跃仅发最紧急 1 档，充值后自动重置。",
     categoryLabel: "计费",
   },
   "balance.recharge_success": {
@@ -347,7 +352,12 @@ const eventDisplayMetaEn: Record<string, EventDisplayMeta> = {
   },
   "balance.low": {
     label: "Low Balance Alert",
-    timing: "Sent when a user's balance drops below the global or personal reminder threshold.",
+    timing: "Sent when a user's balance drops at or below the global or personal threshold (throttled across Email and Push; default and minimum 30 minutes).",
+    categoryLabel: "Billing",
+  },
+  "balance.runway": {
+    label: "Balance Exhaustion Countdown",
+    timing: "Sent when estimated remaining runtime crosses 60/30/20/10/5-minute tiers based on blended 1h/10m spend; jumps send only the most urgent tier and reset after recharge.",
     categoryLabel: "Billing",
   },
   "balance.recharge_success": {

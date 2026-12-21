@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/Wei-Shaw/sub2api/ent"
@@ -37,8 +38,15 @@ func provideNotificationRuntime(db *sql.DB, encryptor service.SecretEncryptor, r
 	push := notify.NewPushAdapter(bark)
 	push.SetWebhookService(webhooks)
 	cooldownCache := repository.NewBalanceNotifyCooldownCache(rdb)
+	burnRateCache := repository.NewBalanceBurnRateCache(rdb)
 	balance.SetPushNotifier(push)
 	balance.SetCooldownCache(cooldownCache)
+	balance.SetBurnRateCache(burnRateCache)
+	balance.SetChannelStatusReader(&userNotifyChannelStatusAdapter{
+		bark:     bark,
+		webhooks: webhooks,
+		settings: settings,
+	})
 	if userService != nil {
 		userService.SetBalanceNotifyNoEmailCacheInvalidator(balance)
 	}
@@ -84,6 +92,51 @@ func provideLocalCryptoRuntime(cfg *config.Config, db *sql.DB, client *ent.Clien
 		CryptoHandler:        handler.NewCryptoHandler(rt.Addresses, settings, rt.Service, totp, cfg),
 		CryptoDepositHandler: handler.NewCryptoDepositHandler(rt.Service),
 	}
+}
+
+type userNotifyChannelStatusAdapter struct {
+	bark     *notify.UserBarkService
+	webhooks *notify.UserWebhookService
+	settings *service.SettingService
+}
+
+func (a *userNotifyChannelStatusAdapter) GetUserChannelStatuses(ctx context.Context, userID int64) (bark, feishu, wecom service.BalanceNotifyChannelReady) {
+	if a == nil || userID <= 0 {
+		return
+	}
+	if a.bark != nil {
+		globalEnabled, err := a.bark.IsUserPushEnabled(ctx)
+		if err != nil {
+			globalEnabled = false
+		}
+		bark.GlobalEnabled = globalEnabled
+		if cfg, en, sErr := a.bark.Status(ctx, userID); sErr == nil {
+			bark.Configured = cfg
+			bark.Enabled = en
+			bark.Ready = globalEnabled && cfg && en
+		}
+	}
+	if a.webhooks != nil {
+		feishuGlobal, _ := a.webhooks.IsChannelGloballyEnabled(ctx, webhook.ProviderFeishu)
+		wecomGlobal, _ := a.webhooks.IsChannelGloballyEnabled(ctx, webhook.ProviderWeCom)
+		feishu.GlobalEnabled = feishuGlobal
+		wecom.GlobalEnabled = wecomGlobal
+		if statuses, err := a.webhooks.ListStatuses(ctx, userID); err == nil {
+			for _, st := range statuses {
+				switch st.ChannelType {
+				case webhook.ProviderFeishu:
+					feishu.Configured = st.Configured
+					feishu.Enabled = st.Enabled
+					feishu.Ready = feishuGlobal && st.Configured && st.Enabled
+				case webhook.ProviderWeCom:
+					wecom.Configured = st.Configured
+					wecom.Enabled = st.Enabled
+					wecom.Ready = wecomGlobal && st.Configured && st.Enabled
+				}
+			}
+		}
+	}
+	return
 }
 
 func provideLocalPaymentOrderExpiry(cfg *config.Config, payments *service.PaymentService, lockCache service.LeaderLockCache, db *sql.DB) *service.PaymentOrderExpiryService {
