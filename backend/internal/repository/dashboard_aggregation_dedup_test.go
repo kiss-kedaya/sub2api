@@ -300,3 +300,111 @@ func TestDashboardAggregationRepositoryCleanupUsageLogsBounded_QuotaAndSleepResp
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+const usageBillingDedupArchiveCleanupQueryPattern = `(?s)WITH victims AS \(\s*SELECT ctid\s+FROM usage_billing_dedup_archive\s+WHERE created_at < \$1\s+LIMIT \$2\s*\)\s*DELETE FROM usage_billing_dedup_archive\s+WHERE ctid IN \(SELECT ctid FROM victims\)`
+
+func TestDashboardAggregationRepositoryCleanupUsageBillingDedupArchiveBounded(t *testing.T) {
+	cutoff := time.Date(2026, 9, 20, 8, 0, 0, 0, time.FixedZone("UTC+8", 8*60*60))
+
+	t.Run("sql_guards_brin_ctid_timeout_and_quota_pause", func(t *testing.T) {
+		require.NotContains(t, usageBillingDedupArchiveCleanupSQL, "ORDER BY")
+		require.NotContains(t, usageBillingDedupArchiveCleanupSQL, "local:")
+		require.Contains(t, usageBillingDedupArchiveCleanupSQL, "WHERE created_at < $1")
+		require.NotContains(t, usageBillingDedupArchiveCleanupSQL, "<=")
+
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		var pauses []time.Duration
+		repo.cleanupSleepFn = func(_ context.Context, d time.Duration) error {
+			pauses = append(pauses, d)
+			return nil
+		}
+
+		for range 2 {
+			mock.ExpectBegin()
+			mock.ExpectExec(`SET LOCAL statement_timeout = '15s'`).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectExec(usageBillingDedupArchiveCleanupQueryPattern).
+				WithArgs(cutoff.UTC(), usageBillingDedupArchiveCleanupBatchSize).
+				WillReturnResult(sqlmock.NewResult(0, usageBillingDedupArchiveCleanupBatchSize))
+			mock.ExpectCommit()
+		}
+
+		more, err := repo.CleanupUsageBillingDedupArchiveBounded(context.Background(), cutoff, 0)
+		require.NoError(t, err)
+		require.True(t, more)
+		require.Equal(t, []time.Duration{defaultRetentionCleanupBatchPause}, pauses)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("partial_batch_reports_drained_and_skips_sleep", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		sleepCalls := 0
+		repo.cleanupSleepFn = func(_ context.Context, _ time.Duration) error {
+			sleepCalls++
+			return nil
+		}
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`SET LOCAL statement_timeout = '15s'`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(usageBillingDedupArchiveCleanupQueryPattern).
+			WithArgs(cutoff.UTC(), usageBillingDedupArchiveCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, 42))
+		mock.ExpectCommit()
+
+		more, err := repo.CleanupUsageBillingDedupArchiveBounded(context.Background(), cutoff, 4)
+		require.NoError(t, err)
+		require.False(t, more)
+		require.Zero(t, sleepCalls)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("delete_error_rolls_back_and_reports_backlog", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`SET LOCAL statement_timeout = '15s'`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(usageBillingDedupArchiveCleanupQueryPattern).
+			WithArgs(cutoff.UTC(), usageBillingDedupArchiveCleanupBatchSize).
+			WillReturnError(sql.ErrConnDone)
+		mock.ExpectRollback()
+
+		more, err := repo.CleanupUsageBillingDedupArchiveBounded(context.Background(), cutoff, 4)
+		require.ErrorIs(t, err, sql.ErrConnDone)
+		require.True(t, more)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("sleep_aborts_on_context_cancel", func(t *testing.T) {
+		db, mock := newSQLMock(t)
+		repo := newDashboardAggregationRepositoryWithSQL(db)
+		repo.cleanupBatchPause = 5 * time.Second
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`SET LOCAL statement_timeout = '15s'`).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(usageBillingDedupArchiveCleanupQueryPattern).
+			WithArgs(cutoff.UTC(), usageBillingDedupArchiveCleanupBatchSize).
+			WillReturnResult(sqlmock.NewResult(0, usageBillingDedupArchiveCleanupBatchSize))
+		mock.ExpectCommit()
+
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			cancel()
+		}()
+
+		started := time.Now()
+		more, err := repo.CleanupUsageBillingDedupArchiveBounded(ctx, cutoff, 2)
+		require.ErrorIs(t, err, context.Canceled)
+		require.True(t, more)
+		require.Less(t, time.Since(started), time.Second)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}

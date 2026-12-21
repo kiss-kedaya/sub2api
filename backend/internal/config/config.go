@@ -2453,12 +2453,36 @@ type DashboardAggregationConfig struct {
 	RollupStorageBudgetGB int `mapstructure:"rollup_storage_budget_gb"`
 }
 
+const (
+	// DefaultUsageBillingDedupArchiveDays 冷归档表 usage_billing_dedup_archive 默认保留天数。
+	DefaultUsageBillingDedupArchiveDays = 90
+	// MinUsageBillingDedupArchiveDays 冷归档表允许配置的最小保留天数（显式配置时生效）。
+	MinUsageBillingDedupArchiveDays = 60
+)
+
 // DashboardAggregationRetentionConfig 预聚合保留窗口
 type DashboardAggregationRetentionConfig struct {
-	UsageLogsDays         int `mapstructure:"usage_logs_days"`
-	UsageBillingDedupDays int `mapstructure:"usage_billing_dedup_days"`
-	HourlyDays            int `mapstructure:"hourly_days"`
-	DailyDays             int `mapstructure:"daily_days"`
+	UsageLogsDays                int `mapstructure:"usage_logs_days"`
+	UsageBillingDedupDays        int `mapstructure:"usage_billing_dedup_days"`
+	UsageBillingDedupArchiveDays int `mapstructure:"usage_billing_dedup_archive_days"`
+	HourlyDays                   int `mapstructure:"hourly_days"`
+	DailyDays                    int `mapstructure:"daily_days"`
+}
+
+// EffectiveUsageBillingDedupArchiveDays 返回冷归档表实际生效的保留天数：
+// 未配置或为 0 时回落到 DefaultUsageBillingDedupArchiveDays(90)，且不低于 60 天及热表保留天数。
+func (r DashboardAggregationRetentionConfig) EffectiveUsageBillingDedupArchiveDays() int {
+	days := r.UsageBillingDedupArchiveDays
+	if days <= 0 {
+		days = DefaultUsageBillingDedupArchiveDays
+	}
+	if days < MinUsageBillingDedupArchiveDays {
+		days = MinUsageBillingDedupArchiveDays
+	}
+	if r.UsageBillingDedupDays > days {
+		days = r.UsageBillingDedupDays
+	}
+	return days
 }
 
 // UsageCleanupConfig 使用记录清理任务配置
@@ -3161,6 +3185,9 @@ func setDefaults() {
 	viper.SetDefault("dashboard_aggregation.backfill_max_days", 31)
 	viper.SetDefault("dashboard_aggregation.retention.usage_logs_days", 90)
 	viper.SetDefault("dashboard_aggregation.retention.usage_billing_dedup_days", 365)
+	// 注册为 0（未配置）：默认由 EffectiveUsageBillingDedupArchiveDays() 回落 90 天（且不低于 usage_billing_dedup_days），
+	// 避免默认 usage_billing_dedup_days=365 时直接触发校验冲突，同时允许纯环境变量注入。
+	viper.SetDefault("dashboard_aggregation.retention.usage_billing_dedup_archive_days", 0)
 	viper.SetDefault("dashboard_aggregation.retention.hourly_days", 180)
 	viper.SetDefault("dashboard_aggregation.retention.daily_days", 730)
 	viper.SetDefault("dashboard_aggregation.recompute_days", 2)
@@ -3504,6 +3531,11 @@ func setEnvReachableDefaults() {
 	// os.LookupEnv, and the bind exists so AllKeys() (and the env-reachability
 	// guard) can see the key.
 	_ = viper.BindEnv("security.honeypot_exempt_nets", "SECURITY_HONEYPOT_EXEMPT_NETS")
+	_ = viper.BindEnv(
+		"dashboard_aggregation.retention.usage_billing_dedup_archive_days",
+		"DASHBOARD_AGGREGATION_RETENTION_USAGE_BILLING_DEDUP_ARCHIVE_DAYS",
+		"USAGE_BILLING_DEDUP_ARCHIVE_DAYS",
+	)
 
 	// Third-party login providers. These carry client secrets and are exactly
 	// the settings an operator expects to inject via the environment, but every
@@ -4199,6 +4231,17 @@ func (c *Config) Validate() error {
 		if c.DashboardAgg.Retention.UsageBillingDedupDays < c.DashboardAgg.Retention.UsageLogsDays {
 			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_days must be greater than or equal to usage_logs_days")
 		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < 0 {
+			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be non-negative")
+		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays > 0 {
+			if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < MinUsageBillingDedupArchiveDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be at least %d", MinUsageBillingDedupArchiveDays)
+			}
+			if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < c.DashboardAgg.Retention.UsageBillingDedupDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be greater than or equal to usage_billing_dedup_days")
+			}
+		}
 		if c.DashboardAgg.Retention.HourlyDays <= 0 {
 			return fmt.Errorf("dashboard_aggregation.retention.hourly_days must be positive")
 		}
@@ -4237,6 +4280,18 @@ func (c *Config) Validate() error {
 			c.DashboardAgg.Retention.UsageLogsDays > 0 &&
 			c.DashboardAgg.Retention.UsageBillingDedupDays < c.DashboardAgg.Retention.UsageLogsDays {
 			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_days must be greater than or equal to usage_logs_days")
+		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < 0 {
+			return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be non-negative")
+		}
+		if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays > 0 {
+			if c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < MinUsageBillingDedupArchiveDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be at least %d", MinUsageBillingDedupArchiveDays)
+			}
+			if c.DashboardAgg.Retention.UsageBillingDedupDays > 0 &&
+				c.DashboardAgg.Retention.UsageBillingDedupArchiveDays < c.DashboardAgg.Retention.UsageBillingDedupDays {
+				return fmt.Errorf("dashboard_aggregation.retention.usage_billing_dedup_archive_days must be greater than or equal to usage_billing_dedup_days")
+			}
 		}
 		if c.DashboardAgg.Retention.HourlyDays < 0 {
 			return fmt.Errorf("dashboard_aggregation.retention.hourly_days must be non-negative")
