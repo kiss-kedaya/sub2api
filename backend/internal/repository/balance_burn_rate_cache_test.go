@@ -100,7 +100,8 @@ func TestBalanceNotifyCooldownCache_RemainingAndShortBackoff(t *testing.T) {
 	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 
-	c := NewBalanceNotifyCooldownCache(rdb).(*redisBalanceNotifyCooldownCache)
+	c, ok := NewBalanceNotifyCooldownCache(rdb).(*redisBalanceNotifyCooldownCache)
+	require.True(t, ok)
 	ctx := context.Background()
 
 	rem, err := c.CooldownRemaining(ctx, "balance_notify:low_email_cd:9")

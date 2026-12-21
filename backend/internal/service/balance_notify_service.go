@@ -166,19 +166,11 @@ func (s *BalanceNotifyService) getCooldownCache() BalanceNotifyCooldownCache {
 	return cache
 }
 
-func (s *BalanceNotifyService) claimLocalPushCooldown(userID int64, now time.Time) bool {
-	return s.claimLocalPushCooldownWith(userID, now, balanceLowRepeatPushInterval)
-}
-
 func (s *BalanceNotifyService) claimLocalPushCooldownWith(userID int64, now time.Time, cooldown time.Duration) bool {
 	if s == nil || s.getPushNotifier() == nil {
 		return false
 	}
 	return s.pushAlerts.claim(userID, now, cooldown)
-}
-
-func (s *BalanceNotifyService) claimLocalEmailCooldown(userID int64, now time.Time) bool {
-	return s.claimLocalEmailCooldownWith(userID, now, balanceLowRepeatEmailInterval)
 }
 
 func (s *BalanceNotifyService) claimLocalEmailCooldownWith(userID int64, now time.Time, cooldown time.Duration) bool {
@@ -289,10 +281,6 @@ func (s *BalanceNotifyService) ClearNoEmailCache() {
 	s.noEmailCache.clear()
 }
 
-func (s *BalanceNotifyService) acquireClusterPushCooldown(ctx context.Context, userID int64, claimedAt time.Time) bool {
-	return s.acquireClusterPushCooldownWith(ctx, userID, claimedAt, balanceLowRepeatPushInterval)
-}
-
 func (s *BalanceNotifyService) acquireClusterPushCooldownWith(ctx context.Context, userID int64, claimedAt time.Time, cooldown time.Duration) bool {
 	cache := s.getCooldownCache()
 	if cache == nil {
@@ -310,10 +298,6 @@ func (s *BalanceNotifyService) acquireClusterPushCooldownWith(ctx context.Contex
 		return false
 	}
 	return true
-}
-
-func (s *BalanceNotifyService) acquireClusterEmailCooldown(ctx context.Context, userID int64, claimedAt time.Time) bool {
-	return s.acquireClusterEmailCooldownWith(ctx, userID, claimedAt, balanceLowRepeatEmailInterval)
 }
 
 func (s *BalanceNotifyService) acquireClusterEmailCooldownWith(ctx context.Context, userID int64, claimedAt time.Time, cooldown time.Duration) bool {
@@ -697,21 +681,6 @@ func (s *BalanceNotifyService) canNotifyBalance(user *User) bool {
 	return s.emailService != nil || s.getPushNotifier() != nil
 }
 
-// resolveUserEffectiveThreshold reads global + user config, returns the effective threshold
-// along with the raw global threshold and recharge URL.
-// Returns ok=false when notifications should be skipped.
-func (s *BalanceNotifyService) resolveUserEffectiveThreshold(ctx context.Context, user *User) (effectiveThreshold, globalThreshold float64, rechargeURL string, ok bool) {
-	globalEnabled, globalThreshold, rechargeURL := s.getBalanceNotifyConfig(ctx)
-	if !globalEnabled {
-		return 0, 0, "", false
-	}
-	effectiveThreshold, ok = resolveUserEffectiveThresholdFromGlobal(user, globalThreshold)
-	if !ok {
-		return 0, 0, "", false
-	}
-	return effectiveThreshold, globalThreshold, rechargeURL, true
-}
-
 func resolveUserEffectiveThresholdFromGlobal(user *User, globalThreshold float64) (float64, bool) {
 	threshold := globalThreshold
 	if user.BalanceNotifyThreshold != nil {
@@ -847,10 +816,6 @@ func (s *BalanceNotifyService) dispatchBalanceLowWithContext(ctx context.Context
 			}
 		}
 	}()
-}
-
-func (s *BalanceNotifyService) dispatchLowBalancePushAsync(userID int64, newBalance, threshold float64, claimedAt time.Time) {
-	s.dispatchLowBalancePushAsyncWith(userID, newBalance, threshold, claimedAt, balanceLowRepeatPushInterval)
 }
 
 func (s *BalanceNotifyService) dispatchLowBalancePushAsyncWith(userID int64, newBalance, threshold float64, claimedAt time.Time, cooldown time.Duration) {
