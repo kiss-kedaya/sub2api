@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -287,15 +288,28 @@ func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T)
 	require.Contains(t, rec.Body.String(), "HTTPS")
 }
 
+type failingDecryptUpstreamEncryptor struct {
+	err error
+}
+
+func (e failingDecryptUpstreamEncryptor) Encrypt(plaintext string) (string, error) {
+	return "ENC:" + plaintext, nil
+}
+func (e failingDecryptUpstreamEncryptor) Decrypt(string) (string, error) {
+	return "", e.err
+}
+
 func TestUpstreamChannelHandlerLoginSanitizesErrorsAndNotFound(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := newStubUpstreamChannelRepo()
 	repo.channels[9] = &service.UpstreamChannel{
 		ID: 9, Name: "broken", SiteKind: service.UpstreamChannelSiteKindSub2API,
-		SiteURL: "https://relay.example.com", Username: "u", Password: "corrupted-ciphertext-secret-leak",
+		SiteURL: "https://relay.example.com", Username: "u", Password: "enc:upstream:v1:ENC:stored-ciphertext",
 		Status: service.UpstreamChannelStatusActive,
 	}
-	svc := service.NewUpstreamChannelService(repo, upstreamChannelHandlerTestEncryptor{})
+	svc := service.NewUpstreamChannelService(repo, failingDecryptUpstreamEncryptor{
+		err: errors.New("decrypt failed: db-key=internal-secret-leak"),
+	})
 	h := NewUpstreamChannelHandler(svc)
 
 	router := gin.New()
@@ -307,12 +321,13 @@ func TestUpstreamChannelHandlerLoginSanitizesErrorsAndNotFound(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
-	// Raw internal failure returns sanitized 502 without leaking raw error text.
+	// Raw internal decrypt failure returns sanitized 502 without leaking secret text.
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/upstream-monitor/channels/9/login", nil)
 	router.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusBadGateway, rec.Code)
-	require.NotContains(t, rec.Body.String(), "corrupted-ciphertext-secret-leak")
+	require.NotContains(t, rec.Body.String(), "internal-secret-leak")
+	require.NotContains(t, rec.Body.String(), "decrypt failed")
 	require.Contains(t, rec.Body.String(), "UPSTREAM_LOGIN_FAILED")
 	require.Contains(t, rec.Body.String(), "upstream login failed")
 }

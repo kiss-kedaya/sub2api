@@ -63,7 +63,36 @@ WITH src AS (
   FROM shaped
 )`
 
-const upstreamMonitorOverviewCTE = `
+func upstreamMonitorCanonicalSiteSQL(rawExpr string) string {
+	return `CASE
+  WHEN ` + rawExpr + ` ~* '^https?://' THEN
+    LOWER(substring(` + rawExpr + ` FROM '^(https?)://')) || '://' ||
+    CASE
+      WHEN ` + rawExpr + ` ~* '^https://' THEN
+        regexp_replace(
+          regexp_replace(LOWER(regexp_replace(regexp_replace(` + rawExpr + `, '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', '')), '\.(:[0-9]+)?$', '\1'),
+          ':443$', ''
+        )
+      ELSE
+        regexp_replace(
+          regexp_replace(LOWER(regexp_replace(regexp_replace(` + rawExpr + `, '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', '')), '\.(:[0-9]+)?$', '\1'),
+          ':80$', ''
+        )
+    END ||
+    regexp_replace(
+      regexp_replace(
+        COALESCE(substring(regexp_replace(` + rawExpr + `, '[?#].*$', '') FROM '^https?://[^/]+(/.*)$'), ''),
+        '/+$', ''
+      ),
+      '/(v1|v1beta)$', '', 'i'
+    )
+  WHEN ` + rawExpr + ` IS NOT NULL AND ` + rawExpr + ` <> '' AND ` + rawExpr + ` !~ '[/?#\\@[:space:]]' THEN
+    LOWER(regexp_replace(` + rawExpr + `, '\.(:[0-9]+)?$', '\1'))
+  ELSE ''
+END`
+}
+
+var upstreamMonitorOverviewCTE = `
 WITH raw_src AS (
   SELECT id, name, COALESCE(notes, '') AS notes, platform, type, status, extra,
     COALESCE(
@@ -77,12 +106,7 @@ WITH raw_src AS (
     AND subsite_id IS NULL
     AND status <> 'disabled'
 ), src AS (
-  SELECT id, name, notes, platform, type, status, extra, raw_site_url,
-    regexp_replace(
-      LOWER(regexp_replace(regexp_replace(raw_site_url, '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', '')),
-      '\.(:[0-9]+)?$',
-      '\1'
-    ) AS trimmed_authority
+  SELECT id, name, notes, platform, type, status, extra, raw_site_url
   FROM raw_src
 ), shaped AS (
   SELECT id, name, notes, platform, type, status,
@@ -111,12 +135,7 @@ WITH raw_src AS (
       THEN BTRIM(COALESCE(NULLIF(BTRIM(extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), ''))
       ELSE ''
     END AS upstream_user_id,
-    CASE
-      WHEN raw_site_url ~* '^https://' THEN regexp_replace(trimmed_authority, ':443$', '')
-      WHEN raw_site_url ~* '^http://' THEN regexp_replace(trimmed_authority, ':80$', '')
-      WHEN raw_site_url IS NOT NULL AND raw_site_url <> '' AND raw_site_url !~ '[/?#\\@[:space:]]' THEN LOWER(regexp_replace(raw_site_url, '\.(:[0-9]+)?$', '\1'))
-      ELSE ''
-    END AS upstream_site
+    ` + upstreamMonitorCanonicalSiteSQL("raw_site_url") + ` AS upstream_site
   FROM src
 ), valued AS (
   SELECT *,
@@ -549,6 +568,17 @@ LIMIT $4 OFFSET $5`,
 
 func (r *upstreamMonitorRepository) ListProbeSnapshots(ctx context.Context) ([]service.UpstreamProbeSnapshot, error) {
 	rows, err := r.db.QueryContext(ctx, `
+WITH probe_src AS (
+  SELECT a.id, a.extra,
+    COALESCE(
+      NULLIF(BTRIM(a.credentials ->> 'base_url'), ''),
+      NULLIF(BTRIM(a.credentials -> 'api_base_urls' ->> 'chat_completions'), ''),
+      NULLIF(BTRIM(a.credentials -> 'api_base_urls' ->> 'responses'), ''),
+      NULLIF(BTRIM(a.extra ->> 'upstream_billing_site'), '')
+    ) AS raw_site_url
+  FROM accounts a
+  WHERE a.deleted_at IS NULL AND a.subsite_id IS NULL AND a.status <> 'disabled' AND a.extra ? 'upstream_billing_probe'
+)
 SELECT a.id,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'balance'->>'status',''),''),
   CASE
@@ -590,17 +620,10 @@ SELECT a.id,
     THEN BTRIM(COALESCE(NULLIF(BTRIM(a.extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(a.extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), ''))::bigint
     ELSE 0
   END,
-  CASE
-    WHEN COALESCE(NULLIF(BTRIM(a.credentials ->> 'base_url'), ''), NULLIF(BTRIM(a.extra ->> 'upstream_billing_site'), '')) ~* '^https://' THEN
-      regexp_replace(regexp_replace(LOWER(regexp_replace(regexp_replace(COALESCE(NULLIF(BTRIM(a.credentials ->> 'base_url'), ''), NULLIF(BTRIM(a.extra ->> 'upstream_billing_site'), '')), '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', '')), '\.(:[0-9]+)?$', '\1'), ':443$', '')
-    WHEN COALESCE(NULLIF(BTRIM(a.credentials ->> 'base_url'), ''), NULLIF(BTRIM(a.extra ->> 'upstream_billing_site'), '')) ~* '^http://' THEN
-      regexp_replace(regexp_replace(LOWER(regexp_replace(regexp_replace(COALESCE(NULLIF(BTRIM(a.credentials ->> 'base_url'), ''), NULLIF(BTRIM(a.extra ->> 'upstream_billing_site'), '')), '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', '')), '\.(:[0-9]+)?$', '\1'), ':80$', '')
-    ELSE COALESCE(NULLIF(LOWER(regexp_replace(regexp_replace(COALESCE(NULLIF(BTRIM(a.credentials ->> 'base_url'), ''), NULLIF(BTRIM(a.extra ->> 'upstream_billing_site'), '')), '^https?://([^/@]*@)?', '', 'i'), '[/?#].*$', '')), ''), '')
-  END,
+  `+upstreamMonitorCanonicalSiteSQL("a.raw_site_url")+`,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'data'->>'effective_rate_multiplier',''),''),
   COALESCE((a.extra->'upstream_billing_probe'->'balance')::text,'')
-FROM accounts a
-WHERE a.deleted_at IS NULL AND a.subsite_id IS NULL AND a.status <> 'disabled' AND a.extra ? 'upstream_billing_probe'
+FROM probe_src a
 ORDER BY a.id ASC`)
 	if err != nil {
 		return nil, err
@@ -826,13 +849,7 @@ func (r *upstreamMonitorRepository) Trend(ctx context.Context, from time.Time) (
     `+upstreamMonitorNormUnitSQL("d.unit")+` AS norm_unit,
     d.spend,
     CASE
-      WHEN d.balance_close IS NOT NULL
-        AND d.balance_close >= 0
-        AND NOT (
-          COALESCE(v.unlimited_text, 'false') = 'true'
-          AND (v.balance_num IS NOT NULL OR v.wallet_balance_num IS NULL OR COALESCE(v.wallet_status, '') = 'unlimited')
-        )
-      THEN d.balance_close
+      WHEN d.balance_close IS NOT NULL AND d.balance_close >= 0 THEN d.balance_close
     END AS valid_close,
     `+upstreamMonitorWalletDedupKeySQL+` AS wallet_dedup_key,
     d.updated_at,

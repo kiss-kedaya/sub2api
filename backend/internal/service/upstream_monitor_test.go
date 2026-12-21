@@ -803,6 +803,64 @@ func TestUpstreamMonitorOverviewAlertsByKindAndAckBatchAndProbeUnhealthy(t *test
 	require.Equal(t, []int64{11}, res.AccountIDs)
 }
 
+func TestUpstreamMonitorAccountScopedPaginationAndRuleUnitNormalization(t *testing.T) {
+	// RateChanges and Alerts must preserve explicit page > 1 even when account_id > 0.
+	rateFilter := struct {
+		gotPage int
+	}{}
+	repo := &upstreamMonitorOpsRepoStubWithQueries{
+		onRateChanges: func(f UpstreamRateFilter) { rateFilter.gotPage = f.Page },
+	}
+	svc := NewUpstreamMonitorService(repo)
+	_, _, err := svc.RateChanges(context.Background(), UpstreamRateFilter{AccountID: 7, Page: 2, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 2, rateFilter.gotPage)
+
+	alertFilter := normalizeUpstreamAlertFilter(UpstreamAlertFilter{AccountID: 7, Page: 2, PageSize: 20})
+	require.Equal(t, 2, alertFilter.Page)
+
+	// SaveAlertRule normalizes RMB/usd while keeping empty unit as wildcard.
+	saved, err := svc.SaveAlertRule(context.Background(), UpstreamAlertRule{AccountID: 7, Unit: " rmb ", Threshold: 10, Enabled: true})
+	require.NoError(t, err)
+	require.Equal(t, "CNY", saved.Unit)
+	savedWildcard, err := svc.SaveAlertRule(context.Background(), UpstreamAlertRule{AccountID: 7, Unit: " ", Threshold: 10, Enabled: true})
+	require.NoError(t, err)
+	require.Empty(t, savedWildcard.Unit)
+
+	// buildUpstreamAlerts normalizes rule.Unit ("RMB"/"usd") against write.Unit ("CNY"/"USD").
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	alerts := buildUpstreamAlerts(
+		[]UpstreamSampleWrite{
+			{AccountID: 1, HasBalance: true, Balance: 5, Unit: "CNY", SampledAt: &now},
+			{AccountID: 2, HasBalance: true, Balance: 0, Unit: "USD", SampledAt: &now},
+		},
+		map[int64]UpstreamAlertRule{
+			1: {AccountID: 1, Threshold: 10, Unit: "RMB", Enabled: true},
+			2: {AccountID: 2, Threshold: 10, Unit: "usd", Enabled: true},
+		},
+	)
+	require.Len(t, alerts, 2)
+	require.Equal(t, "balance_low", alerts[0].Kind)
+	require.Equal(t, "CNY", alerts[0].Unit)
+	require.Equal(t, "balance_depleted", alerts[1].Kind)
+	require.Equal(t, "USD", alerts[1].Unit)
+}
+
+type upstreamMonitorOpsRepoStubWithQueries struct {
+	upstreamMonitorOpsRepoStub
+	onRateChanges func(UpstreamRateFilter)
+}
+
+func (s *upstreamMonitorOpsRepoStubWithQueries) RateChanges(_ context.Context, filter UpstreamRateFilter) ([]UpstreamRateChange, int64, error) {
+	if s.onRateChanges != nil {
+		s.onRateChanges(filter)
+	}
+	return []UpstreamRateChange{}, 0, nil
+}
+func (s *upstreamMonitorOpsRepoStubWithQueries) UpsertAlertRule(_ context.Context, rule UpstreamAlertRule) (UpstreamAlertRule, error) {
+	return rule, nil
+}
+
 func TestUpstreamWalletGroupKeyExcludesAPIKeyAndSupportsUserID(t *testing.T) {
 	accA := &Account{ID: 1, Credentials: map[string]any{"base_url": "https://relay.example.com/v1", "api_key": "key-alpha"}}
 	accB := &Account{ID: 2, Credentials: map[string]any{"base_url": "https://relay.example.com/v1", "api_key": "key-beta"}}
@@ -816,7 +874,9 @@ func TestUpstreamWalletGroupKeyExcludesAPIKeyAndSupportsUserID(t *testing.T) {
 
 	require.EqualValues(t, 88, dataA[UpstreamBillingUserIDExtraKey])
 	require.Equal(t, dataA["wallet_group_key"], dataB["wallet_group_key"])
-	require.True(t, len(dataA["wallet_group_key"].(string)) > 3 && dataA["wallet_group_key"].(string)[:3] == "u1:")
+	groupKeyA, ok := dataA["wallet_group_key"].(string)
+	require.True(t, ok)
+	require.True(t, len(groupKeyA) > 3 && groupKeyA[:3] == "u1:")
 	require.NotEqual(t, dataA["wallet_route_identity"], dataB["wallet_route_identity"])
 
 	dataNoUIDA := map[string]any{}
@@ -824,7 +884,9 @@ func TestUpstreamWalletGroupKeyExcludesAPIKeyAndSupportsUserID(t *testing.T) {
 	stampUpstreamWalletMetadata(accA, upstreamBillingProbeTarget{apiKey: "key-alpha"}, "https://relay.example.com/v1", dataNoUIDA)
 	stampUpstreamWalletMetadata(accB, upstreamBillingProbeTarget{apiKey: "key-beta"}, "https://relay.example.com/v1", dataNoUIDB)
 	require.Equal(t, dataNoUIDA["wallet_group_key"], dataNoUIDB["wallet_group_key"])
-	require.True(t, len(dataNoUIDA["wallet_group_key"].(string)) > 3 && dataNoUIDA["wallet_group_key"].(string)[:3] == "r1:")
+	groupKeyNoUIDA, ok := dataNoUIDA["wallet_group_key"].(string)
+	require.True(t, ok)
+	require.True(t, len(groupKeyNoUIDA) > 3 && groupKeyNoUIDA[:3] == "r1:")
 
 	dataOtherProxy := map[string]any{}
 	stampUpstreamWalletMetadata(accB, upstreamBillingProbeTarget{apiKey: "key-beta", proxyURL: "http://proxy.example.com:8080"}, "https://relay.example.com/v1", dataOtherProxy)

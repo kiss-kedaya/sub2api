@@ -1353,12 +1353,11 @@ func (s *UpstreamChannelService) SyncAnnouncements(ctx context.Context, id int64
 	if channel.SiteKind == UpstreamChannelSiteKindNewAPI {
 		var session *UpstreamChannelSession
 		session, err = s.session(ctx, channel)
-		if err != nil {
-			return result, err
-		}
-		items, err = s.client.NewAPIAnnouncements(ctx, channel.SiteURL, proxyURL, session)
-		if fresh, retry := s.retryNewAPIOnUnauthorized(ctx, channel, session, err); retry {
-			items, err = s.client.NewAPIAnnouncements(ctx, channel.SiteURL, proxyURL, fresh)
+		if err == nil {
+			items, err = s.client.NewAPIAnnouncements(ctx, channel.SiteURL, proxyURL, session)
+			if fresh, retry := s.retryNewAPIOnUnauthorized(ctx, channel, session, err); retry {
+				items, err = s.client.NewAPIAnnouncements(ctx, channel.SiteURL, proxyURL, fresh)
+			}
 		}
 	} else {
 		var session *UpstreamChannelSession

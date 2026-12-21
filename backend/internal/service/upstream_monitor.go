@@ -570,7 +570,7 @@ func (s *UpstreamMonitorService) RateChanges(ctx context.Context, filter Upstrea
 	if filter.AccountID < 0 {
 		filter.AccountID = 0
 	}
-	if filter.Page < 1 || filter.AccountID > 0 {
+	if filter.Page < 1 {
 		filter.Page = 1
 	}
 	if filter.PageSize < 1 {
@@ -770,6 +770,9 @@ func (s *UpstreamMonitorService) SaveAlertRule(ctx context.Context, rule Upstrea
 		rule.ExpireDays = 365
 	}
 	rule.Unit = strings.TrimSpace(rule.Unit)
+	if rule.Unit != "" {
+		rule.Unit = NormalizeUpstreamUnit(rule.Unit)
+	}
 	if len(rule.Unit) > 16 {
 		rule.Unit = rule.Unit[:16]
 	}
@@ -1213,7 +1216,7 @@ func normalizeUpstreamAlertFilter(filter UpstreamAlertFilter) UpstreamAlertFilte
 	if filter.AccountID < 0 {
 		filter.AccountID = 0
 	}
-	if filter.Page < 1 || filter.AccountID > 0 {
+	if filter.Page < 1 {
 		filter.Page = 1
 	}
 	if filter.PageSize < 1 {
@@ -1234,7 +1237,12 @@ func buildUpstreamAlerts(writes []UpstreamSampleWrite, rules map[int64]UpstreamA
 	for _, write := range writes {
 		rule, hasRule := rules[write.AccountID]
 		if write.SampledAt != nil && write.HasBalance && hasRule && rule.Enabled {
-			if rule.Unit == "" || rule.Unit == write.Unit {
+			writeUnit := NormalizeUpstreamUnit(write.Unit)
+			ruleUnit := ""
+			if strings.TrimSpace(rule.Unit) != "" {
+				ruleUnit = NormalizeUpstreamUnit(rule.Unit)
+			}
+			if ruleUnit == "" || ruleUnit == writeUnit {
 				balance := write.Balance
 				threshold := rule.Threshold
 				switch {
@@ -1245,8 +1253,8 @@ func buildUpstreamAlerts(writes []UpstreamSampleWrite, rules map[int64]UpstreamA
 						Level:     "critical",
 						Balance:   &balance,
 						Threshold: &threshold,
-						Unit:      write.Unit,
-						Message:   fmt.Sprintf("余额已归零（%s）", formatUpstreamAlertMoney(balance, write.Unit)),
+						Unit:      writeUnit,
+						Message:   fmt.Sprintf("余额已归零（%s）", formatUpstreamAlertMoney(balance, writeUnit)),
 						CreatedAt: now,
 					})
 				case balance < threshold:
@@ -1256,10 +1264,10 @@ func buildUpstreamAlerts(writes []UpstreamSampleWrite, rules map[int64]UpstreamA
 						Level:     "warning",
 						Balance:   &balance,
 						Threshold: &threshold,
-						Unit:      write.Unit,
+						Unit:      writeUnit,
 						Message: fmt.Sprintf("余额 %s 低于阈值 %s",
-							formatUpstreamAlertMoney(balance, write.Unit),
-							formatUpstreamAlertMoney(threshold, rule.Unit)),
+							formatUpstreamAlertMoney(balance, writeUnit),
+							formatUpstreamAlertMoney(threshold, ruleUnit)),
 						CreatedAt: now,
 					})
 				}

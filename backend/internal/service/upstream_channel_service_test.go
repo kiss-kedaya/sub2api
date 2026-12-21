@@ -640,10 +640,12 @@ func TestUpstreamChannelServiceClearFlagsAndAnnouncementSyncFixes(t *testing.T) 
 			Password: "pw",
 		})
 		require.NoError(t, err)
-		// Corrupt encrypted password so session() fails deterministically.
-		repo.channels[ch.ID].Password = "corrupted-ciphertext"
+		// Corrupt encrypted password so session() fails deterministically and records LastSyncError.
+		repo.channels[ch.ID].Password = upstreamChannelCipherPrefix + "corrupted-ciphertext"
 		_, err = svc.SyncAnnouncements(context.Background(), ch.ID)
 		require.Error(t, err)
+		require.NotEmpty(t, repo.channels[ch.ID].LastSyncError)
+		require.Nil(t, repo.channels[ch.ID].LastSyncAt)
 	})
 
 	t.Run("non-first SyncAnnouncements pushes only added items and marks pushed_at", func(t *testing.T) {
