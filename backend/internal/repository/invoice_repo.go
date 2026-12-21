@@ -552,7 +552,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 	allFeeItems = append(allFeeItems, orders...)
 	allFeeItems = append(allFeeItems, redeemFeeItems...)
 
-	calc, err := service.ComputeInvoiceFee(allFeeItems, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate)
+	calc, err := service.ComputeInvoiceFeeWithOptions(allFeeItems, input.UpstreamFeeRate, input.SurchargeFeeRate, input.OverrideCNYRate, input.IncludeFee)
 	if err != nil {
 		return nil, 0, false, err
 	}
@@ -750,6 +750,10 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			return nil, 0, false, err
 		}
 		negFee := calc.FeeBalanceAmount.Neg()
+		ledgerNote := fmt.Sprintf("发票服务费扣除 (%s，面额 ¥%s，费率 %s%%)", input.InvoiceNo, calc.InvoiceAmountCNY.StringFixed(2), calc.UserFeeRate.StringFixed(2))
+		if calc.IncludeFee {
+			ledgerNote = fmt.Sprintf("发票服务费扣除 (%s，面额 ¥%s 含税费，费率 %s%%)", input.InvoiceNo, calc.InvoiceAmountCNY.StringFixed(2), calc.UserFeeRate.StringFixed(2))
+		}
 		if err := insertInvoiceBalanceLedgerRowTx(
 			ctx,
 			tx,
@@ -757,7 +761,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			service.RedeemTypeInvoiceFee,
 			negFee,
 			"invoice_fee:"+input.InvoiceNo,
-			fmt.Sprintf("发票服务费扣除 (%s，面额 ¥%s，费率 %s%%)", input.InvoiceNo, calc.InvoiceAmountCNY.StringFixed(2), calc.UserFeeRate.StringFixed(2)),
+			ledgerNote,
 		); err != nil {
 			return nil, 0, false, err
 		}
@@ -768,6 +772,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		return nil, 0, false, err
 	}
 
+	baseAmtF, _ := calc.BaseAmountCNY.Float64()
 	invAmtF, _ := calc.InvoiceAmountCNY.Float64()
 	credTotF, _ := calc.CreditedAmountTotal.Float64()
 	upRateF, _ := calc.UpstreamFeeRate.Float64()
@@ -786,8 +791,10 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		Status:              service.InvoiceStatusPendingReview,
 		RedFlushStatus:      service.InvoiceRedFlushNone,
 		OrderCount:          calc.OrderCount,
+		BaseAmountCNY:       baseAmtF,
 		InvoiceAmountCNY:    invAmtF,
 		CreditedAmountTotal: credTotF,
+		IncludeFee:          calc.IncludeFee,
 		UpstreamFeeRate:     upRateF,
 		SurchargeFeeRate:    surRateF,
 		UserFeeRate:         usrRateF,
@@ -861,7 +868,7 @@ func insertInvoiceBalanceLedgerRowTx(
 }
 
 func sameInvoiceIdempotencyPayload(existing *service.InvoiceRequest, sortedOrderIDs, sortedRedeemIDs []int64, input service.CreateInvoiceRequestAtomicInput) bool {
-	return service.SameInvoiceIdempotencyPayloadItems(
+	return service.SameInvoiceIdempotencyPayloadItemsWithOptions(
 		existing,
 		sortedOrderIDs,
 		sortedRedeemIDs,
@@ -875,6 +882,7 @@ func sameInvoiceIdempotencyPayload(existing *service.InvoiceRequest, sortedOrder
 		input.Specification,
 		input.Unit,
 		input.Remark,
+		input.IncludeFee,
 	)
 }
 
@@ -1118,6 +1126,7 @@ func populateInvoiceRequestItems(ctx context.Context, q subsiteSQLQuerier, items
 			continue
 		}
 		it.RedeemItems = redeemMap[it.ID]
+		it.PopulateDerivedFeeInclusion()
 	}
 	return nil
 }
@@ -2128,6 +2137,7 @@ func (r *invoiceRepository) List(ctx context.Context, params service.InvoiceList
 	for i := range items {
 		items[i].Orders = ordersMap[items[i].ID]
 		items[i].RedeemItems = redeemMap[items[i].ID]
+		items[i].PopulateDerivedFeeInclusion()
 	}
 
 	return &service.InvoiceListResult{

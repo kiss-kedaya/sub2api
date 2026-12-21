@@ -55,8 +55,10 @@ func toUserInvoiceOptionsDTO(src *subinvoice.UserInvoiceOptionsResponse) *userIn
 // (fixed vs proportional CNY-to-balance conversion label used by InvoiceApplyModal).
 type userInvoicePreviewDTO struct {
 	OrderCount          int     `json:"order_count"`
+	BaseAmountCNY       float64 `json:"base_amount_cny"`
 	InvoiceAmountCNY    float64 `json:"invoice_amount_cny"`
 	CreditedAmountTotal float64 `json:"credited_amount_total"`
+	IncludeFee          bool    `json:"include_fee"`
 	UserFeeRate         float64 `json:"user_fee_rate"`
 	CNYToBalanceRate    float64 `json:"cny_to_balance_rate"`
 	UsedOverrideRate    bool    `json:"used_override_rate"`
@@ -75,8 +77,10 @@ func toUserInvoicePreviewDTO(src *subinvoice.InvoicePreviewResponse) *userInvoic
 	}
 	return &userInvoicePreviewDTO{
 		OrderCount:          src.OrderCount,
+		BaseAmountCNY:       src.BaseAmountCNY,
 		InvoiceAmountCNY:    src.InvoiceAmountCNY,
 		CreditedAmountTotal: src.CreditedAmountTotal,
+		IncludeFee:          src.IncludeFee,
 		UserFeeRate:         src.UserFeeRate,
 		CNYToBalanceRate:    src.CNYToBalanceRate,
 		UsedOverrideRate:    src.UsedOverrideRate,
@@ -103,8 +107,10 @@ type UserInvoiceRequest struct {
 	RedFlushStatus      string                                `json:"red_flush_status"`
 	Downloadable        bool                                  `json:"downloadable"`
 	OrderCount          int                                   `json:"order_count"`
+	BaseAmountCNY       float64                               `json:"base_amount_cny,omitempty"`
 	InvoiceAmountCNY    float64                               `json:"invoice_amount_cny"`
 	CreditedAmountTotal float64                               `json:"credited_amount_total"`
+	IncludeFee          bool                                  `json:"include_fee"`
 	UserFeeRate         float64                               `json:"user_fee_rate"`
 	CNYToBalanceRate    float64                               `json:"cny_to_balance_rate"`
 	FeeAmountCNY        float64                               `json:"fee_amount_cny"`
@@ -137,6 +143,16 @@ func toUserInvoiceRequest(src *subinvoice.InvoiceRequest) *UserInvoiceRequest {
 	if src == nil {
 		return nil
 	}
+	baseAmt := src.BaseAmountCNY
+	includeFee := src.IncludeFee
+	if baseAmt <= 0 {
+		if derivedBase, ok := src.BaseAmountCNYDecimal(); ok {
+			baseAmt, _ = derivedBase.Float64()
+		}
+	}
+	if !includeFee {
+		includeFee = src.HasIncludedFee()
+	}
 	return &UserInvoiceRequest{
 		ID:                  src.ID,
 		InvoiceNo:           src.InvoiceNo,
@@ -147,8 +163,10 @@ func toUserInvoiceRequest(src *subinvoice.InvoiceRequest) *UserInvoiceRequest {
 		RedFlushStatus:      src.RedFlushStatus,
 		Downloadable:        src.Downloadable,
 		OrderCount:          src.OrderCount,
+		BaseAmountCNY:       baseAmt,
 		InvoiceAmountCNY:    src.InvoiceAmountCNY,
 		CreditedAmountTotal: src.CreditedAmountTotal,
+		IncludeFee:          includeFee,
 		UserFeeRate:         src.UserFeeRate,
 		CNYToBalanceRate:    src.CNYToBalanceRate,
 		FeeAmountCNY:        src.FeeAmountCNY,

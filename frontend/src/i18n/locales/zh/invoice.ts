@@ -8,6 +8,7 @@ export default {
   colInvoiceStatus: '开票状态',
   orderEligible: '可开票',
   feeRefunded: '服务费已退',
+  includesFeeTag: '含税费',
   mergeBar: {
     selectedCount: '已选择 {count} 笔开票记录',
     totalAmount: '合并开票金额',
@@ -76,7 +77,10 @@ export default {
     feeCardTitle: '开票税费与余额扣除预览',
     processingDays: '预计周期：{days}',
     feeRateFormula: '综合税费率',
-    feeCNY: '折合人民币税费',
+    feeCNY: '税费（扣除余额）',
+    includeFeeLabel: '将税费计入开票金额',
+    includeFeeDesc: '勾选后开票金额将增加 ¥{fee}（¥{base} → ¥{total}），余额扣除仍为 ${balance}',
+    invoiceAmountPreview: '开票金额',
     conversionMode: '余额换算口径',
     conversionOrderRatio: '按所选订单实得余额比例',
     conversionFixed: '按平台配置汇率',
@@ -137,6 +141,8 @@ export default {
     cancelSuccess: '发票已取消并退回用户余额',
     feeBreakdown: '费率与扣费快照',
     rateDetail: '上游 {up}% + 附加 {sur}% = {total}%',
+    includesFeeTag: '含税费',
+    amountBreakdown: '订单 ¥{base} + 税费 ¥{fee}',
     lastError: '最近异常信息',
   },
   errors: {

@@ -65,8 +65,10 @@ export interface InvoiceRequest {
   downloadable: boolean
   upstream_refunded: boolean
   order_count: number
+  base_amount_cny?: number
   invoice_amount_cny: number
   credited_amount_total: number
+  include_fee?: boolean
   upstream_fee_rate: number
   surcharge_fee_rate: number
   user_fee_rate: number
@@ -121,12 +123,15 @@ export interface InvoicePreviewRequest {
   category: InvoiceCategory
   seller: InvoiceSeller
   tax_rate: string
+  include_fee?: boolean
 }
 
 export interface InvoicePreviewResponse {
   order_count: number
+  base_amount_cny?: number
   invoice_amount_cny: number
   credited_amount_total: number
+  include_fee?: boolean
   upstream_fee_rate: number
   surcharge_fee_rate: number
   user_fee_rate: number
@@ -154,6 +159,7 @@ export interface SubmitInvoiceRequestPayload {
   specification?: string
   unit?: string
   remark?: string
+  include_fee?: boolean
 }
 
 export interface SubmitInvoiceResponse {

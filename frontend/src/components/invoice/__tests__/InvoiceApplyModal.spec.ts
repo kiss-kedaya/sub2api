@@ -409,4 +409,114 @@ describe('InvoiceApplyModal', () => {
     )
     wrapper.unmount()
   })
+
+  it('toggles include_fee checkbox to re-preview B+F face value and submits include_fee: true without leaking internal fee splits', async () => {
+    previewMock.mockImplementation(async (payload: { include_fee?: boolean }) => ({
+      data: {
+        order_count: 2,
+        base_amount_cny: 300,
+        invoice_amount_cny: payload.include_fee ? 312 : 300,
+        credited_amount_total: 300,
+        include_fee: Boolean(payload.include_fee),
+        upstream_fee_rate: 3,
+        surcharge_fee_rate: 1,
+        user_fee_rate: 4,
+        cny_to_balance_rate: 1,
+        used_override_rate: false,
+        fee_amount_cny: 12,
+        fee_balance_amount: 12,
+        user_balance: 100,
+        unsettled_balance: 0,
+        available_balance: 100,
+        remaining_balance: 88,
+        sufficient_balance: true,
+      },
+    }))
+    submitMock.mockResolvedValue({
+      data: {
+        invoice: { id: 903, invoice_no: 'INV-903', status: 'PENDING_REVIEW', invoice_amount_cny: 312, base_amount_cny: 300, include_fee: true },
+        idempotent_replay: false,
+      },
+    })
+
+    const { wrapper } = await mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    // Defaults to unchecked (false): face amount stays ¥300.00.
+    expect(wrapper.get('[data-testid="invoice-merged-amount"]').text()).toContain('¥300.00')
+    expect(wrapper.find('[data-testid="invoice-modal-include-fee-badge"]').exists()).toBe(false)
+
+    const checkboxControl = wrapper.get('[data-testid="invoice-include-fee-checkbox"]')
+    const checkboxButton = checkboxControl.find('button[role="checkbox"]')
+    await (checkboxButton.exists() ? checkboxButton : checkboxControl).trigger('click')
+    await flushPromises()
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    expect(previewMock).toHaveBeenLastCalledWith({
+      payment_order_ids: [101, 102],
+      category: 'normal',
+      seller: 'default',
+      tax_rate: 'EXEMPT',
+      include_fee: true,
+    })
+
+    expect(wrapper.get('[data-testid="invoice-merged-amount"]').text()).toContain('¥312.00')
+    expect(wrapper.find('[data-testid="invoice-modal-include-fee-badge"]').exists()).toBe(true)
+    const previewRowText = wrapper.get('[data-testid="invoice-amount-preview-row"]').text()
+    expect(previewRowText).toContain('¥300.00')
+    expect(previewRowText).toContain('¥312.00')
+    expect(wrapper.text()).not.toContain('3% + 1%')
+    expect(wrapper.text()).not.toContain('upstream')
+
+    await wrapper.findAll('input')[0].setValue('含税开票有限公司')
+    const submitBtn = wrapper.findAll('button').find((b) => b.text().includes('invoice.applyModal.submitBtn'))!
+    await submitBtn.trigger('click')
+    await flushPromises()
+
+    expect(submitMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payment_order_ids: [101, 102],
+        buyer_name: '含税开票有限公司',
+        include_fee: true,
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  it('hides include_fee checkbox when fee_amount_cny is zero', async () => {
+    previewMock.mockResolvedValue({
+      data: {
+        order_count: 2,
+        base_amount_cny: 300,
+        invoice_amount_cny: 300,
+        credited_amount_total: 300,
+        include_fee: false,
+        upstream_fee_rate: 0,
+        surcharge_fee_rate: 0,
+        user_fee_rate: 0,
+        cny_to_balance_rate: 1,
+        used_override_rate: false,
+        fee_amount_cny: 0,
+        fee_balance_amount: 0,
+        user_balance: 100,
+        unsettled_balance: 0,
+        available_balance: 100,
+        remaining_balance: 100,
+        sufficient_balance: true,
+      },
+    })
+
+    const { wrapper } = await mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="invoice-include-fee-checkbox"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

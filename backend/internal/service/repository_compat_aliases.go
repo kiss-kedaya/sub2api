@@ -126,15 +126,17 @@ const (
 )
 
 var (
-	ErrInvoiceDisabled                 = subinvoice.ErrInvoiceDisabled
-	ErrInvoiceOrderAlreadyUsed         = subinvoice.ErrInvoiceOrderAlreadyUsed
-	ErrInvoiceIdempConflict            = subinvoice.ErrInvoiceIdempConflict
-	ErrRedeemTypeUnsupported           = subinvoice.ErrRedeemTypeUnsupported
-	ComputeInvoiceFee                  = subinvoice.ComputeInvoiceFee
-	InvoiceCurrencyFromSnapshotJSON    = subinvoice.InvoiceCurrencyFromSnapshotJSON
-	IsInvoiceEligiblePaymentChannel    = subinvoice.IsInvoiceEligiblePaymentChannel
-	SameInvoiceIdempotencyPayloadItems = subinvoice.SameInvoiceIdempotencyPayloadItems
-	ValidateRedeemCodeForInvoice       = subinvoice.ValidateRedeemCodeForInvoice
+	ErrInvoiceDisabled                            = subinvoice.ErrInvoiceDisabled
+	ErrInvoiceOrderAlreadyUsed                    = subinvoice.ErrInvoiceOrderAlreadyUsed
+	ErrInvoiceIdempConflict                       = subinvoice.ErrInvoiceIdempConflict
+	ErrRedeemTypeUnsupported                      = subinvoice.ErrRedeemTypeUnsupported
+	ComputeInvoiceFee                             = subinvoice.ComputeInvoiceFee
+	ComputeInvoiceFeeWithOptions                  = subinvoice.ComputeInvoiceFeeWithOptions
+	InvoiceCurrencyFromSnapshotJSON               = subinvoice.InvoiceCurrencyFromSnapshotJSON
+	IsInvoiceEligiblePaymentChannel               = subinvoice.IsInvoiceEligiblePaymentChannel
+	SameInvoiceIdempotencyPayloadItems            = subinvoice.SameInvoiceIdempotencyPayloadItems
+	SameInvoiceIdempotencyPayloadItemsWithOptions = subinvoice.SameInvoiceIdempotencyPayloadItemsWithOptions
+	ValidateRedeemCodeForInvoice                  = subinvoice.ValidateRedeemCodeForInvoice
 )
 
 type (
