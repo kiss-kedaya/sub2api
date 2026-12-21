@@ -37,4 +37,22 @@ describe('payment api', () => {
       resume_token: 'resume-token-123',
     })
   })
+
+  it('posts user refund request and returns typed auto-refund outcome', async () => {
+    const payload = {
+      message: '已自动发起原路退款',
+      auto_refund_status: 'refunded' as const,
+      order_status: 'REFUNDED' as const,
+      refund_amount: 50,
+      balance_deducted: 50,
+    }
+    post.mockResolvedValueOnce({ data: payload })
+
+    const res = await paymentAPI.requestRefund(72001, { reason: 'duplicate order' })
+
+    expect(post).toHaveBeenCalledWith('/payment/orders/72001/refund-request', {
+      reason: 'duplicate order',
+    })
+    expect(res.data).toEqual(payload)
+  })
 })

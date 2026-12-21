@@ -248,6 +248,61 @@
                       />
                     </template>
                   </SettingRow>
+                  <!-- Auto-refund review switch -->
+                  <SettingRow
+                    :label="t('admin.settings.payment.autoRefundEnabled')"
+                    :hint="t('admin.settings.payment.autoRefundEnabledHint')"
+                    :on="Boolean(form.payment_auto_refund_enabled)"
+                    :summary="form.payment_auto_refund_enabled
+                      ? (Number(form.payment_auto_refund_max_amount) > 0
+                        ? t('admin.settings.payment.autoRefundMaxAmountSummary', { amount: Number(form.payment_auto_refund_max_amount).toFixed(2) })
+                        : t('admin.settings.payment.autoRefundUnlimitedSummary'))
+                      : undefined"
+                    test-id="payment-auto-refund-row">
+                    <template #control>
+                      <Toggle
+                        :model-value="Boolean(form.payment_auto_refund_enabled)"
+                        :aria-label="t('admin.settings.payment.autoRefundEnabled')"
+                        data-testid="payment-auto-refund-toggle"
+                        @update:model-value="form.payment_auto_refund_enabled = $event"
+                      />
+                    </template>
+                    <template #status>
+                      <div class="pb-2.5">
+                        <UAlert
+                          color="warning"
+                          variant="subtle"
+                          icon="i-lucide-triangle-alert"
+                          :title="t('admin.settings.payment.autoRefundWarningTitle')"
+                          :description="t('admin.settings.payment.autoRefundWarningDesc')"
+                          class="rounded-xl"
+                          data-testid="payment-auto-refund-warning"
+                        />
+                      </div>
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    v-if="form.payment_auto_refund_enabled"
+                    :label="t('admin.settings.payment.autoRefundMaxAmount')"
+                    :hint="t('admin.settings.payment.autoRefundMaxAmountHint')"
+                    :on="true"
+                    :in-summary="false"
+                    test-id="payment-auto-refund-max-amount-row">
+                    <template #control>
+                      <UInput
+                        :model-value="form.payment_auto_refund_max_amount === 0 ? '' : form.payment_auto_refund_max_amount"
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        :placeholder="t('admin.settings.payment.autoRefundMaxAmountPlaceholder')"
+                        :aria-label="t('admin.settings.payment.autoRefundMaxAmount')"
+                        class="w-40"
+                        :ui="{ base: 'rounded-xl tabular-nums' }"
+                        data-testid="payment-auto-refund-max-amount-input"
+                        @update:model-value="form.payment_auto_refund_max_amount = $event === '' || $event === null || $event === undefined ? 0 : Number($event)"
+                      />
+                    </template>
+                  </SettingRow>
                   <!-- Row 4: Enabled payment types (provider badges like sub2apipay) -->
                   <SettingRow
                     :label="t('admin.settings.payment.enabledPaymentTypes')"
