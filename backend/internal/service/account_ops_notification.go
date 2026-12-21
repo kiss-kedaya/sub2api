@@ -15,6 +15,7 @@ import (
 type accountOpsMessage struct {
 	title, robotTitle, plain, markdown, html, color string
 	account, balance, threshold, observedTime       string
+	burnRate, etaMinutes, tier, remaining, unit     string
 }
 
 func (s *AccountOpsService) notificationMessage(e *AccountOpsEvent) accountOpsMessage {
@@ -25,7 +26,23 @@ func (s *AccountOpsService) notificationMessage(e *AccountOpsEvent) accountOpsMe
 		action = "请检查上游周额度及恢复时间。"
 	}
 	if e.Kind == "balance_threshold" {
-		reason = "余额达到提醒阈值"
+		if e.Phase == "remind" {
+			reason = "余额持续低于提醒阈值（重复提醒）"
+		} else {
+			reason = "余额达到提醒阈值"
+		}
+	}
+	if e.Kind == "balance_eta" {
+		if e.Details != nil && e.Details.Tier != nil {
+			reason = fmt.Sprintf("上游余额预计 %d 分钟内耗尽", *e.Details.Tier)
+		} else {
+			reason = "上游余额预计即将耗尽"
+		}
+		if e.Details != nil && len(e.Details.SkippedTiers) > 0 {
+			action = fmt.Sprintf("已穿过 %s 分钟档，请尽快充值避免断流。", formatEtaSkippedTiers(e.Details.SkippedTiers))
+		} else {
+			action = "请结合当前消耗速率尽快充值避免断流。"
+		}
 	}
 	if e.Kind == "quota_threshold" {
 		reason = "OAuth 用量达到提醒阈值"
@@ -63,11 +80,26 @@ func (s *AccountOpsService) notificationMessage(e *AccountOpsEvent) accountOpsMe
 			label := "检测时余额"
 			if e.Phase == "recovery" {
 				label = "恢复时余额"
+			} else if e.Kind == "balance_eta" {
+				label = "估算剩余余额"
 			}
 			fields = append(fields, [2]string{label, fmt.Sprintf("%g %s", *d.Balance, d.Unit)})
 		}
 		if d.Threshold != nil {
 			fields = append(fields, [2]string{"提醒阈值", fmt.Sprintf("%g %s", *d.Threshold, d.Unit)})
+		}
+		if d.BurnRatePerMin != nil {
+			fields = append(fields, [2]string{"消耗速率", fmt.Sprintf("%g %s/分钟", *d.BurnRatePerMin, d.Unit)})
+		}
+		if d.ETAMinutes != nil {
+			fields = append(fields, [2]string{"预计耗尽", fmt.Sprintf("%.1f 分钟", *d.ETAMinutes)})
+		}
+		if d.Tier != nil {
+			tierText := fmt.Sprintf("%d 分钟档", *d.Tier)
+			if len(d.SkippedTiers) > 0 {
+				tierText += fmt.Sprintf("（已穿过 %s 分钟档）", formatEtaSkippedTiers(d.SkippedTiers))
+			}
+			fields = append(fields, [2]string{"触发档位", tierText})
 		}
 		if d.ObservedAt != nil {
 			fields = append(fields, [2]string{"数据更新时间", d.ObservedAt.In(s.timezone).Format("2006-01-02 15:04:05 MST")})
@@ -83,7 +115,7 @@ func (s *AccountOpsService) notificationMessage(e *AccountOpsEvent) accountOpsMe
 		body += "<tr><th style=\"text-align:left;padding:8px\">" + html.EscapeString(f[0]) + "</th><td style=\"padding:8px\">" + html.EscapeString(f[1]) + "</td></tr>"
 	}
 	body += "</table>"
-	if e.Kind != "balance_threshold" && e.Kind != "quota_threshold" {
+	if e.Kind != "balance_threshold" && e.Kind != "quota_threshold" && e.Kind != "balance_eta" {
 		body += "<p>此提醒基于上游失败响应，不代表已查询到准确余额。</p>"
 	}
 	robotReason := "上游账户余额不足"
@@ -92,12 +124,20 @@ func (s *AccountOpsService) notificationMessage(e *AccountOpsEvent) accountOpsMe
 		robotReason = "上游账户周额度已用尽"
 	case "quota_threshold":
 		robotReason = "上游账户额度不足"
+	case "balance_eta":
+		if e.Details != nil && e.Details.Tier != nil {
+			robotReason = fmt.Sprintf("上游账户余额预计 %d 分钟内耗尽", *e.Details.Tier)
+		} else {
+			robotReason = "上游账户余额即将耗尽"
+		}
 	}
 	if e.Phase == "recovery" {
 		robotReason = "上游账户余额已恢复"
 		if e.Kind == "quota_threshold" {
 			robotReason = "上游账户额度已恢复"
 		}
+	} else if e.Phase == "remind" && e.Kind == "balance_threshold" {
+		robotReason = "上游账户余额持续低于阈值"
 	}
 	message := s.compactRobotMessage(e, robotReason)
 	message.title, message.html = title, body
@@ -116,10 +156,12 @@ func (s *AccountOpsService) compactRobotMessage(e *AccountOpsEvent, title string
 		account = fmt.Sprintf("%s (#%d)", account, e.AccountID)
 	}
 	balance, threshold := "未获取", "未获取"
+	burnRate, etaMinutes, tierStr, remaining, unit := "", "", "", "", ""
 	if e.Kind == "balance_low" || e.Kind == "weekly_quota" {
 		threshold = "不适用"
 	}
 	if d := e.Details; d != nil {
+		unit = strings.Join(strings.Fields(d.Unit), " ")
 		if d.UsedPercent != nil {
 			balance = fmt.Sprintf("%g%%", math.Max(0, 100-*d.UsedPercent))
 			if d.Window != "" {
@@ -127,19 +169,41 @@ func (s *AccountOpsService) compactRobotMessage(e *AccountOpsEvent, title string
 			}
 		} else if d.Balance != nil {
 			balance = opsRobotAmount(*d.Balance, d.Unit)
+			remaining = fmt.Sprintf("%g", *d.Balance)
 		}
 		if d.ThresholdPercent != nil {
 			threshold = fmt.Sprintf("%g%%（已用 %g%%）", math.Max(0, 100-*d.ThresholdPercent), *d.ThresholdPercent)
 		} else if d.Threshold != nil {
 			threshold = opsRobotAmount(*d.Threshold, d.Unit)
 		}
+		if d.BurnRatePerMin != nil {
+			burnRate = fmt.Sprintf("%g", *d.BurnRatePerMin)
+		}
+		if d.ETAMinutes != nil {
+			etaMinutes = fmt.Sprintf("%.1f", *d.ETAMinutes)
+		}
+		if d.Tier != nil {
+			tierStr = fmt.Sprintf("%d", *d.Tier)
+		}
 	}
 	fields := [][2]string{
 		{"账户", account},
 		{"余额", balance},
 		{"阈值", threshold},
-		{"时间", e.LastSeen.In(s.timezone).Format("2006-01-02 15:04:05")},
 	}
+	if e.Kind == "balance_eta" && e.Details != nil {
+		if e.Details.BurnRatePerMin != nil {
+			fields = append(fields, [2]string{"消耗速率", opsRobotAmount(*e.Details.BurnRatePerMin, e.Details.Unit) + "/m"})
+		}
+		if e.Details.ETAMinutes != nil {
+			fields = append(fields, [2]string{"预计耗尽", fmt.Sprintf("%.1f 分钟", *e.Details.ETAMinutes)})
+		}
+		if len(e.Details.SkippedTiers) > 0 {
+			fields = append(fields, [2]string{"跳档说明", fmt.Sprintf("已穿过 %s 分钟档", formatEtaSkippedTiers(e.Details.SkippedTiers))})
+		}
+	}
+	observedTime := e.LastSeen.In(s.timezone).Format("2006-01-02 15:04:05")
+	fields = append(fields, [2]string{"时间", observedTime})
 	plain := make([]string, 0, len(fields))
 	markdown := "### " + title
 	for _, field := range fields {
@@ -149,8 +213,14 @@ func (s *AccountOpsService) compactRobotMessage(e *AccountOpsEvent, title string
 	color := "orange"
 	if e.Phase == "recovery" {
 		color = "green"
+	} else if e.Kind == "balance_eta" && e.Details != nil && e.Details.Tier != nil && *e.Details.Tier <= 10 {
+		color = "red"
 	}
-	return accountOpsMessage{title: title, robotTitle: title, plain: strings.Join(plain, "\n"), markdown: markdown, color: color, account: account, balance: balance, threshold: threshold, observedTime: fields[3][1]}
+	return accountOpsMessage{
+		title: title, robotTitle: title, plain: strings.Join(plain, "\n"), markdown: markdown, color: color,
+		account: account, balance: balance, threshold: threshold, observedTime: observedTime,
+		burnRate: burnRate, etaMinutes: etaMinutes, tier: tierStr, remaining: remaining, unit: unit,
+	}
 }
 
 func opsRobotAmount(value float64, unit string) string {
@@ -182,14 +252,14 @@ func (s *AccountOpsService) deliverNotification(ctx context.Context, e *AccountO
 	s.settingsMu.Unlock()
 	cancel()
 	state := "suppressed"
-	delay := time.Hour
+	delay := time.Duration(DefaultBalanceLowCooldownMinutes) * time.Minute
 	if err == nil {
-		delay = time.Duration(c.CooldownMinutes) * time.Minute
+		delay = time.Duration(effectiveBalanceCooldownMinutes(c.CooldownMinutes)) * time.Minute
 	}
 	if err != nil {
 		state = "failed"
 	} else if c.Allows(e.Kind) {
-		if e.Kind == "balance_threshold" || e.Kind == "quota_threshold" {
+		if e.Kind == "balance_threshold" || e.Kind == "quota_threshold" || e.Kind == "balance_eta" {
 			thresholdState, checkErr := s.recheckThreshold(ctx, e, c)
 			if checkErr != nil {
 				state = "failed"
@@ -234,7 +304,7 @@ func (s *AccountOpsService) deliverNotification(ctx context.Context, e *AccountO
 				return
 			}
 			c = freshConfig
-			delay = time.Duration(c.CooldownMinutes) * time.Minute
+			delay = time.Duration(effectiveBalanceCooldownMinutes(c.CooldownMinutes)) * time.Minute
 			if !c.Allows(e.Kind) {
 				s.finishNotification(ctx, e, "suppressed", delay)
 				return
@@ -289,7 +359,7 @@ func (s *AccountOpsService) deliverNotification(ctx context.Context, e *AccountO
 					return
 				}
 			}
-			if e.Kind == "balance_threshold" || e.Kind == "quota_threshold" {
+			if e.Kind == "balance_threshold" || e.Kind == "quota_threshold" || e.Kind == "balance_eta" {
 				thresholdState, checkErr := s.recheckThreshold(deliveryCtx, e, c)
 				if checkErr != nil {
 					s.finishNotification(ctx, e, "failed", delay)
@@ -358,8 +428,8 @@ func (s *AccountOpsService) deliverNotification(ctx context.Context, e *AccountO
 				continue
 			}
 			c = latest
-			delay = time.Duration(c.CooldownMinutes) * time.Minute
-			if e.Kind == "balance_threshold" || e.Kind == "quota_threshold" {
+			delay = time.Duration(effectiveBalanceCooldownMinutes(c.CooldownMinutes)) * time.Minute
+			if e.Kind == "balance_threshold" || e.Kind == "quota_threshold" || e.Kind == "balance_eta" {
 				thresholdState, checkErr := s.recheckThreshold(send, e, c)
 				if checkErr != nil {
 					cancel()

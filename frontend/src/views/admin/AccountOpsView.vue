@@ -19,14 +19,14 @@
               :disabled="!remote || loading || mutating || globalSaving" class="disabled:cursor-wait disabled:opacity-50"
               data-testid="notifications-enabled" @update:model-value="toggleNotifications" />
           </div>
-          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" :disabled="loading || thresholdLoading || mutating || globalSaving" :label="t('qualityOps.refresh')" @click="refresh" />
+          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" :disabled="loading || thresholdLoading || mutating || globalSaving" :label="t('qualityOps.refresh')" @click="() => refresh()" />
         </template>
       </PageToolbar>
       <UAlert v-if="loadError" role="alert" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="`${t('accountOps.previousData')} ${loadError}`" />
 
-      <!-- Overview: a few numbers that open their sub-page and a short list of alerts that still need attention. -->
+      <!-- Overview: 4 KPI cards + Burn-Rate Radar Top 5 + pending attention alerts. -->
       <section v-if="activeTab === 'overview' && remote" class="space-y-6" data-testid="account-ops-overview">
-        <UPageGrid class="gap-4 sm:grid-cols-3 lg:grid-cols-3 lg:gap-px" data-testid="account-ops-summary">
+        <UPageGrid class="gap-4 sm:grid-cols-2 lg:grid-cols-4 lg:gap-px" data-testid="account-ops-summary">
           <UPageCard variant="subtle" :to="sectionRoutes.channels" :ui="{ container: 'gap-y-1.5', title: 'text-xs font-normal text-muted' }" :title="t('accountOps.enabledChannels')">
             <span class="text-2xl font-semibold tabular-nums text-highlighted">{{ enabledChannelCount }}</span>
           </UPageCard>
@@ -36,7 +36,76 @@
           <UPageCard variant="subtle" :to="sectionRoutes.records" :ui="{ container: 'gap-y-1.5', title: 'text-xs font-normal text-muted' }" :title="t('accountOps.loadedPending')">
             <span class="text-2xl font-semibold tabular-nums" :class="pendingEventCount ? 'text-warning' : 'text-highlighted'">{{ pendingEventCount }}</span>
           </UPageCard>
+          <UPageCard
+            variant="subtle"
+            :to="{ path: sectionRoutes.rules, query: { filter: 'eta_1h' } }"
+            :ui="{ container: 'gap-y-1.5', title: 'text-xs font-normal text-muted' }"
+            :title="t('accountOps.etaExhaustingCard')"
+            data-testid="account-ops-eta-kpi"
+          >
+            <div class="flex items-center gap-2">
+              <span class="text-2xl font-semibold tabular-nums" :class="exhausting1hCount ? 'text-error' : 'text-highlighted'">{{ exhausting1hCount }}</span>
+              <span v-if="exhausting1hCount" class="relative flex size-2.5">
+                <span class="absolute inline-flex size-full animate-ping rounded-full bg-error opacity-60" />
+                <span class="relative inline-flex size-2.5 rounded-full bg-error" />
+              </span>
+            </div>
+          </UPageCard>
         </UPageGrid>
+
+        <!-- Burn-Rate Radar Top 5 -->
+        <div class="space-y-3" data-testid="account-ops-radar">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.etaRadarTitle') }}</h2>
+            <UButton color="neutral" variant="link" size="sm" trailing-icon="i-lucide-arrow-right" :to="{ path: sectionRoutes.rules, query: { filter: 'eta_1h' } }" :label="t('accountOps.viewAll')" />
+          </div>
+          <UPageCard variant="subtle" :ui="{ container: 'p-0 sm:p-0 gap-y-0' }">
+            <ul class="divide-y divide-default">
+              <li
+                v-for="item in radarAccounts"
+                :key="item.account_id"
+                class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-elevated/40"
+                data-testid="account-ops-radar-item"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="truncate text-sm font-medium text-highlighted">{{ item.group_name || item.account_name }}</p>
+                    <UBadge v-if="item.lowest_tier_notified" color="error" variant="soft" size="xs" class="tabular-nums">
+                      {{ t('accountOps.etaTierBadge', { tier: item.lowest_tier_notified }) }}
+                    </UBadge>
+                  </div>
+                  <p class="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs tabular-nums text-muted">
+                    <span>{{ formatRadarBalance(item) }}</span>
+                    <span v-if="item.burn_rate_per_min && item.burn_rate_per_min > 0">· {{ formatRadarRate(item) }}</span>
+                    <span v-if="item.eta_confidence">· {{ t(`accountOps.etaConfidenceLabels.${item.eta_confidence}`) }}</span>
+                  </p>
+                </div>
+                <div class="flex items-center gap-2.5">
+                  <UBadge
+                    v-if="item.eta_minutes != null"
+                    :color="item.eta_minutes <= 10 ? 'error' : item.eta_minutes <= 30 ? 'warning' : 'neutral'"
+                    variant="subtle"
+                    size="sm"
+                    class="tabular-nums"
+                  >
+                    {{ item.eta_minutes < 1 ? t('accountOps.etaCriticalNow') : t('accountOps.etaMinutesLeft', { minutes: Math.round(item.eta_minutes) }) }}
+                  </UBadge>
+                  <UButton
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                    :label="t('accountOps.etaRadarEdit')"
+                    @click="() => openRadarRule(item)"
+                  />
+                </div>
+              </li>
+              <li v-if="!radarAccounts.length" class="px-4 py-6 text-center text-sm text-muted">
+                {{ t('accountOps.etaRadarEmpty') }}
+              </li>
+            </ul>
+          </UPageCard>
+        </div>
+
         <div class="space-y-3" data-testid="account-ops-attention">
           <div class="flex items-center justify-between gap-3">
             <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.attention') }}</h2>
@@ -76,13 +145,29 @@
               </div>
             </template>
             <template #phase-cell="{ row }">
-              <UBadge :color="row.original.phase === 'recovery' ? 'success' : 'warning'" variant="subtle" size="sm">
-                {{ t(row.original.phase ? `accountOps.phases.${row.original.phase}` : 'accountOps.failureSignal') }}
+              <UBadge
+                :color="row.original.phase === 'recovery' ? 'success' : row.original.kind === 'balance_eta' ? ((row.original.details?.tier ?? 60) <= 10 ? 'error' : 'warning') : row.original.phase === 'remind' ? 'info' : 'warning'"
+                variant="subtle"
+                size="sm"
+              >
+                {{ row.original.kind === 'balance_eta' && row.original.details?.tier
+                  ? t('accountOps.etaTierBadge', { tier: row.original.details.tier })
+                  : t(row.original.phase ? `accountOps.phases.${row.original.phase}` : 'accountOps.failureSignal') }}
               </UBadge>
             </template>
             <template #value-cell="{ row }">
-              <div class="text-xs text-default">
-                <template v-if="row.original.kind === 'balance_threshold'">{{ row.original.details?.balance }} {{ row.original.details?.unit }}<span class="mt-1 block text-muted">{{ t('accountOps.thresholdValue') }} {{ row.original.details?.threshold }} {{ row.original.details?.unit }}</span></template>
+              <div class="text-xs tabular-nums text-default">
+                <template v-if="row.original.kind === 'balance_eta'">
+                  {{ row.original.details?.balance }} {{ row.original.details?.unit }}
+                  <span v-if="row.original.details?.eta_minutes != null" class="mt-1 block text-muted">
+                    {{ t('accountOps.etaMinutesLeft', { minutes: Math.round(row.original.details.eta_minutes) }) }}
+                    <template v-if="row.original.details?.burn_rate_per_min"> · {{ row.original.details.burn_rate_per_min }} {{ row.original.details.unit }}/m</template>
+                  </span>
+                  <span v-if="row.original.details?.skipped_tiers?.length" class="mt-0.5 block text-warning">
+                    {{ t('accountOps.etaSkippedTiers', { tiers: row.original.details.skipped_tiers.join('/') }) }}
+                  </span>
+                </template>
+                <template v-else-if="row.original.kind === 'balance_threshold'">{{ row.original.details?.balance }} {{ row.original.details?.unit }}<span class="mt-1 block text-muted">{{ t('accountOps.thresholdValue') }} {{ row.original.details?.threshold }} {{ row.original.details?.unit }}</span></template>
                 <template v-else-if="row.original.kind === 'quota_threshold'">{{ row.original.details?.used_percent }}% · {{ row.original.details?.window }}<span class="mt-1 block text-muted">{{ t('accountOps.thresholdValue') }} {{ row.original.details?.threshold_percent }}%</span></template>
                 <template v-else>HTTP {{ row.original.http_status }}<span class="mt-1 block text-muted">{{ t(`accountOps.signals.${row.original.signal}`) }}</span></template>
               </div>
@@ -114,7 +199,7 @@
         </div>
         <div class="flex items-center justify-between gap-3 border-t border-default pt-3 text-xs text-muted">
           <span>{{ t('accountOps.noRawErrors') }}</span>
-          <UButton v-if="hasMore" variant="link" size="xs" :disabled="loadingMore" :label="t(loadingMore ? 'common.loading' : 'qualityOps.loadMore')" @click="more" />
+          <UButton v-if="hasMore" variant="link" size="xs" :disabled="loadingMore" :label="t(loadingMore ? 'common.loading' : 'qualityOps.loadMore')" @click="() => more()" />
         </div>
       </section>
 
@@ -140,7 +225,7 @@
                 <div class="flex items-center gap-2">
                   <UBadge color="neutral" variant="subtle" size="sm">{{ t(remote.config.recipient ? 'accountOps.channelConfigured' : 'accountOps.channelUnconfigured') }}</UBadge>
                   <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" data-testid="edit-email-channel" :label="t('common.edit')" @click="showEmail = true" />
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" :disabled="mutating" data-testid="delete-email-channel" :aria-label="t('common.delete')" :title="t('common.delete')" @click="removeEmail" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" :disabled="mutating" data-testid="delete-email-channel" :aria-label="t('common.delete')" :title="t('common.delete')" @click="() => removeEmail()" />
                 </div>
               </li>
               <li v-for="(hook, index) in remote.config.webhooks" :key="hook.id" class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -150,9 +235,9 @@
                 </div>
                 <div class="flex items-center gap-2">
                   <UBadge :color="hook.enabled ? 'success' : 'neutral'" variant="subtle" size="sm">{{ t(hook.enabled ? 'accountOps.channelEnabled' : 'accountOps.channelDisabled') }}</UBadge>
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-send" :disabled="!hook.url_configured || !!testingId" :data-testid="`account-ops-webhook-test-${hook.id}`" :label="t(testingId === hook.id ? 'common.loading' : 'accountOps.testRobot')" @click="testWebhook(hook.id)" />
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" :data-testid="`edit-webhook-${hook.id}`" :label="t('common.edit')" @click="editWebhook(hook)" />
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" :aria-label="t('common.delete')" :title="t('common.delete')" @click="removeWebhook(hook.id)" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-send" :disabled="!hook.url_configured || !!testingId" :data-testid="`account-ops-webhook-test-${hook.id}`" :label="t(testingId === hook.id ? 'common.loading' : 'accountOps.testRobot')" @click="() => testWebhook(hook.id)" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" :data-testid="`edit-webhook-${hook.id}`" :label="t('common.edit')" @click="() => editWebhook(hook)" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" :aria-label="t('common.delete')" :title="t('common.delete')" @click="() => removeWebhook(hook.id)" />
                 </div>
               </li>
               <li v-if="!remote.config.recipient && !(remote.config.webhooks?.length)" class="px-4 py-6 text-center text-sm text-muted">
@@ -163,7 +248,7 @@
         </div>
       </section>
 
-      <!-- Rules sub-page: account groups, per-group rules and the global rule settings -->
+      <!-- Rules sub-page: global repeat/ETA controls visible above the fold (no longer hidden in collapse) -->
       <section v-if="activeTab === 'rules' && remote" id="ops-panel-rules" class="space-y-5 sm:space-y-8">
         <div class="flex flex-wrap items-center justify-between gap-3 max-sm:flex-nowrap max-sm:items-start" data-testid="account-ops-groups">
           <div class="min-w-0">
@@ -173,17 +258,28 @@
           <UButton color="neutral" variant="outline" icon="i-lucide-pencil" class="shrink-0 max-sm:min-h-10" :disabled="thresholdLoading || mutating" data-testid="edit-account-groups" :label="t('common.edit')" @click="showGroupDialog = true" />
         </div>
 
-        <AccountOpsRuleList ref="ruleList" :accounts="thresholdAccounts" :groups="accountGroups" :config="remote.config" :loading="thresholdLoading"
-          :ready="thresholdReady" :error="thresholdError" :busy="mutating"
-          @batch-edit="batchAccounts = $event" @edit-group="showGroupDialog = true" @toggle="toggleGroup">
+        <AccountOpsRuleList
+          ref="ruleList"
+          :accounts="thresholdAccounts"
+          :groups="accountGroups"
+          :config="remote.config"
+          :loading="thresholdLoading"
+          :ready="thresholdReady"
+          :error="thresholdError"
+          :busy="mutating"
+          :initial-filter="initialRuleFilter"
+          @batch-edit="batchAccounts = $event"
+          @edit-group="showGroupDialog = true"
+          @toggle="toggleGroup"
+        >
           <template #global-settings>
-            <UCollapsible :unmount-on-hide="false" class="border-y border-default">
-              <UButton color="neutral" variant="link" class="px-0 py-3 font-medium max-sm:w-full max-sm:justify-between max-sm:whitespace-normal max-sm:text-left" trailing-icon="i-lucide-chevron-down" :label="t('accountOps.advancedSettings')" />
-              <template #content>
-                <AccountOpsGlobalSettings :config="remote.config" :disabled="mutating" @saving="globalSaving = $event" @saved="acceptConfig"
-                  @error="app.showError" />
-              </template>
-            </UCollapsible>
+            <AccountOpsGlobalSettings
+              :config="remote.config"
+              :disabled="mutating"
+              @saving="globalSaving = $event"
+              @saved="acceptConfig"
+              @error="app.showError"
+            />
           </template>
         </AccountOpsRuleList>
       </section>
@@ -207,6 +303,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import type { NavigationMenuItem, TableColumn } from '@nuxt/ui'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
@@ -235,12 +332,18 @@ import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 type AccountOpsSection = 'overview' | 'channels' | 'rules' | 'records'
 // The router passes the sub-page (/admin/account-ops, /channels, /rules, /records); all four share this instance and its data.
 const props = withDefaults(defineProps<{ section?: AccountOpsSection }>(), { section: 'overview' })
+const route = useRoute()
+const router = useRouter()
 const { t } = useI18n({ useScope: 'local', messages: accountOpsMessages }), auth = useAuthStore(), app = useAppStore()
 // Channel credential writes (recipient / webhook / test / delete) are step-up guarded by the backend.
 const stepUp = useStepUp()
 const { remote, events, hasMore } = storeToRefs(useAccountOpsStore())
 const activeTab = computed<AccountOpsSection>(() => props.section)
 const sectionRoutes: Record<AccountOpsSection, string> = { overview: '/admin/account-ops', channels: '/admin/account-ops/channels', rules: '/admin/account-ops/rules', records: '/admin/account-ops/records' }
+const initialRuleFilter = computed<'all' | 'eta_1h' | 'warning' | 'unknown' | 'unconfigured'>(() => {
+  const f = typeof route?.query?.filter === 'string' ? route.query.filter : 'all'
+  return (['all', 'eta_1h', 'warning', 'unknown', 'unconfigured'].includes(f) ? f : 'all') as 'all' | 'eta_1h' | 'warning' | 'unknown' | 'unconfigured'
+})
 const navItems = computed<NavigationMenuItem[]>(() => [
   { label: t('accountOps.overviewTab'), icon: 'i-lucide-layout-dashboard', to: sectionRoutes.overview, exact: true, active: activeTab.value === 'overview' },
   { label: t('accountOps.notificationChannels'), icon: 'i-lucide-send', to: sectionRoutes.channels, active: activeTab.value === 'channels' },
@@ -257,6 +360,31 @@ const loadError = ref('')
 const enabledChannelCount = computed(() => (remote.value?.config.use_admin_email || remote.value?.config.recipient ? 1 : 0) + (remote.value?.config.use_admin_bark ? 1 : 0) + (remote.value?.config.webhooks ?? []).filter(h => h.enabled).length)
 const enabledRuleCount = computed(() => [...(remote.value?.config.balance_thresholds ?? []), ...(remote.value?.config.quota_thresholds ?? [])].filter(r => r.enabled).length)
 const pendingEventCount = computed(() => events.value.filter(e => ['pending', 'sending', 'failed'].includes(e.state)).length)
+const exhausting1hCount = computed(() => thresholdAccounts.value.filter(a => a.type === 'apikey' && a.eta_minutes != null && Number.isFinite(a.eta_minutes) && a.eta_minutes <= 60).length)
+const radarAccounts = computed(() => {
+  return [...thresholdAccounts.value]
+    .filter(a => a.type === 'apikey' && ((a.eta_minutes != null && a.eta_minutes <= 90) || (a.lowest_tier_notified ?? 0) > 0))
+    .sort((a, b) => (a.eta_minutes ?? 999999) - (b.eta_minutes ?? 999999))
+    .slice(0, 5)
+})
+const formatRadarBalance = (item: AccountOpsThresholdAccount) => {
+  const val = item.estimated_balance ?? item.balance
+  if (val == null || !Number.isFinite(val)) return '—'
+  return item.unit.toUpperCase() === 'USD' ? `$${val.toFixed(2)}` : `${val.toFixed(2)} ${item.unit}`
+}
+const formatRadarRate = (item: AccountOpsThresholdAccount) => {
+  const r = item.burn_rate_per_min ?? 0
+  return item.unit.toUpperCase() === 'USD' ? `$${r.toFixed(2)}/m` : `${r.toFixed(2)} ${item.unit}/m`
+}
+function openRadarRule(item: AccountOpsThresholdAccount) {
+  const peers = item.group_id
+    ? thresholdAccounts.value.filter(a => a.group_id === item.group_id)
+    : [item]
+  batchAccounts.value = peers.length ? peers : [item]
+  if (activeTab.value !== 'rules' && router?.push) {
+    void router.push(sectionRoutes.rules)
+  }
+}
 // Overview list: the first few alerts still waiting or failed; the records sub-page has the rest.
 const attentionEvents = computed(() => events.value.filter(e => ['pending', 'sending', 'failed'].includes(e.state)).slice(0, 5))
 watch(() => remote.value?.config.enabled, enabled => { enabledDraft.value = enabled ?? false }, { immediate: true })
@@ -267,9 +395,14 @@ watch(thresholdAccounts, accounts => {
   const selected = new Set(batchAccounts.value.map(account => account.account_id))
   batchAccounts.value = accounts.filter(account => selected.has(account.account_id))
 })
-const query = ref(''), kind = ref('all'), phase = ref('all'), alertKinds = ['balance_threshold','quota_threshold','balance_low','weekly_quota']
+const query = ref(''), kind = ref('all'), phase = ref('all'), alertKinds = ['balance_eta', 'balance_threshold', 'quota_threshold', 'balance_low', 'weekly_quota']
 const kindItems = computed(() => [{ value: 'all', label: t('accountOps.allTypes') }, ...alertKinds.map(value => ({ value, label: t(`accountOps.${value}`) }))])
-const phaseItems = computed(() => [{ value: 'all', label: t('accountOps.allPhases') }, { value: 'alert', label: t('accountOps.phases.alert') }, { value: 'recovery', label: t('accountOps.phases.recovery') }])
+const phaseItems = computed(() => [
+  { value: 'all', label: t('accountOps.allPhases') },
+  { value: 'alert', label: t('accountOps.phases.alert') },
+  { value: 'remind', label: t('accountOps.phases.remind') },
+  { value: 'recovery', label: t('accountOps.phases.recovery') }
+])
 // Records list in the template table style: elevated header row, hairline row borders.
 const eventColumns = computed<TableColumn<AccountOpsEvent>[]>(() => [
   { id: 'account', header: t('qualityOps.accounts') },
@@ -289,12 +422,58 @@ const tableUi = {
 }
 const editingHook = ref<AccountOpsWebhook|null>(null), editingProvider = ref<AccountOpsWebhookProvider>('custom'), showWebhook = ref(false), showEmail = ref(false), testingId = ref<string|null>(null)
 let version = 0, accountsVersion = 0, testSequence = 0, mutationSequence = 0, paginationSequence = 0, eventsPaginated = false, alive = true, pollingOverview = false, pollingAccounts = false, timer: ReturnType<typeof setInterval>|null = null
-function assignIfChanged<T>(target: { value: T }, next: T) {
-  if (JSON.stringify(target.value) !== JSON.stringify(next)) target.value = next
+let remoteSig = '', eventsSig = '', accountsSig = '', groupsSig = ''
+
+function signatureOfAccounts(items: AccountOpsThresholdAccount[]): string {
+  return items.map(a => [
+    a.account_id, a.account_name, a.group_id ?? '', a.group_name ?? '', a.group_mode ?? '',
+    a.platform, a.type, a.unit, a.balance_status, a.balance ?? '', a.key_balance ?? '',
+    a.key_unlimited ? 1 : 0, a.wallet_balance ?? '', a.wallet_status ?? '', a.wallet_identity ?? '',
+    a.upstream_kind ?? '', a.balance_reason ?? '', a.estimated_balance ?? '', a.burn_rate_per_min ?? '',
+    a.burn_rate_5m ?? '', a.burn_rate_15m ?? '', a.burn_rate_probe ?? '', a.eta_minutes ?? '',
+    a.eta_confidence ?? '', a.eta_unit_factor ?? '', a.lowest_tier_notified ?? '', a.received_at ?? '',
+    a.rate_updated_at ?? '', a.next_alert_at ?? '', a.repeat_count ?? '', a.upstream_alert_enabled ? 1 : 0,
+    a.usage_windows.map(w => `${w.window}:${w.status}:${w.used_percent ?? ''}:${w.observed_at ?? ''}:${w.resets_at ?? ''}`).join(',')
+  ].join(':')).join('|')
 }
-const normalize = (c: AccountOpsConfig): AccountOpsConfig => ({ enabled:c.enabled, recipient:c.recipient,email_name:c.email_name ?? '', use_admin_email:c.use_admin_email ?? false, use_admin_bark:c.use_admin_bark ?? false, balance_low:c.balance_low, weekly_quota:c.weekly_quota, cooldown_minutes:c.cooldown_minutes, webhooks:(c.webhooks??[]).map(h=>({id:h.id,name:h.name,provider:h.provider,enabled:h.enabled,url_configured:h.url_configured===true,secret_configured:h.secret_configured===true,message_template:h.message_template})), groups:(c.groups??[]).map(g=>({id:g.id,name:g.name,provider:g.provider,site:g.site,account_ids:g.account_ids ? [...g.account_ids] : []})), balance_thresholds:(c.balance_thresholds??[]).map(r=>({...r,notify_alert:r.notify_alert??true,notify_recovery:r.notify_recovery??true})), quota_thresholds:(c.quota_thresholds??[]).map(r=>({...r,notify_alert:r.notify_alert??true,notify_recovery:r.notify_recovery??true})) })
+function signatureOfGroups(items: AccountOpsGroup[]): string {
+  return items.map(g => `${g.id}:${g.name}:${g.provider}:${g.site}:${(g.account_ids ?? []).join(',')}`).join('|')
+}
+function signatureOfEvents(items: AccountOpsEvent[]): string {
+  return items.map(e => `${eventKey(e)}:${e.state}:${e.attempts}:${e.occurrences}:${e.last_seen}:${e.last_sent_at ?? ''}:${Object.keys(e.deliveries ?? {}).map(k => `${k}=${e.deliveries?.[k]?.status}:${e.deliveries?.[k]?.attempts}`).join(',')}`).join('|')
+}
+function signatureOfRemote(r: NonNullable<typeof remote.value>): string {
+  const c = r.config
+  return [
+    c.enabled ? 1 : 0, c.recipient, c.email_name ?? '', c.use_admin_email ? 1 : 0, c.use_admin_bark ? 1 : 0,
+    c.balance_low ? 1 : 0, c.weekly_quota ? 1 : 0, c.cooldown_minutes, c.eta_enabled === false ? 0 : 1, (c.eta_tiers ?? []).join(','),
+    (c.webhooks ?? []).map(h => `${h.id}:${h.provider}:${h.enabled ? 1 : 0}:${h.url_configured ? 1 : 0}:${h.secret_configured ? 1 : 0}:${h.name ?? ''}:${h.message_template ?? ''}`).join(';'),
+    (c.balance_thresholds ?? []).map(b => `${b.account_id}:${b.enabled ? 1 : 0}:${b.threshold}:${b.unit}:${b.notify_alert === false ? 0 : 1}:${b.notify_recovery === false ? 0 : 1}:${b.repeat_minutes ?? 30}:${b.eta_enabled === false ? 0 : 1}:${(b.eta_tiers ?? []).join('/')}`).join(';'),
+    (c.quota_thresholds ?? []).map(q => `${q.account_id}:${q.enabled ? 1 : 0}:${q.threshold_percent}:${q.window}:${q.notify_alert === false ? 0 : 1}:${q.notify_recovery === false ? 0 : 1}`).join(';'),
+    r.smtp_configured ? 1 : 0, r.dropped_signals, r.storage_failures, r.encryption_key_configured ? 1 : 0,
+    r.admin_defaults?.email_available ? 1 : 0, r.admin_defaults?.email_masked ?? '', r.admin_defaults?.email_unavailable_reason ?? '',
+    r.admin_defaults?.bark_available ? 1 : 0, r.admin_defaults?.bark_configured ? 1 : 0, r.admin_defaults?.bark_enabled ? 1 : 0, r.admin_defaults?.bark_unavailable_reason ?? '',
+  ].join('#')
+}
+
+const normalize = (c: AccountOpsConfig): AccountOpsConfig => ({
+  enabled: c.enabled,
+  recipient: c.recipient,
+  email_name: c.email_name ?? '',
+  use_admin_email: c.use_admin_email ?? false,
+  use_admin_bark: c.use_admin_bark ?? false,
+  balance_low: c.balance_low,
+  weekly_quota: c.weekly_quota,
+  cooldown_minutes: c.cooldown_minutes,
+  eta_enabled: c.eta_enabled ?? true,
+  eta_tiers: c.eta_tiers ? [...c.eta_tiers] : undefined,
+  webhooks: (c.webhooks ?? []).map(h => ({ id: h.id, name: h.name, provider: h.provider, enabled: h.enabled, url_configured: h.url_configured === true, secret_configured: h.secret_configured === true, message_template: h.message_template })),
+  groups: (c.groups ?? []).map(g => ({ id: g.id, name: g.name, provider: g.provider, site: g.site, account_ids: g.account_ids ? [...g.account_ids] : [] })),
+  balance_thresholds: (c.balance_thresholds ?? []).map(r => ({ ...r, notify_alert: r.notify_alert ?? true, notify_recovery: r.notify_recovery ?? true })),
+  quota_thresholds: (c.quota_thresholds ?? []).map(r => ({ ...r, notify_alert: r.notify_alert ?? true, notify_recovery: r.notify_recovery ?? true })),
+})
 const eventKey = (e: AccountOpsEvent) => e.id ?? `${e.account_id}:${e.kind}:${e.phase??'legacy'}:${e.first_seen}`
-const filteredEvents = computed(()=>events.value.filter(e=>(kind.value==='all'||kind.value===e.kind)&&(phase.value==='all'||phase.value===(e.phase??'alert'))&&`${e.account_name} ${e.account_id}`.toLowerCase().includes(query.value.toLowerCase().trim())))
+const filteredEvents = computed(()=>events.value.filter(e=>(kind.value==='all'||kind.value===e.kind)&&(phase.value==='all'||phase.value===(e.phase??'alert'))&&`${e.account_name} ${e.group_name ?? ''} ${e.account_id}`.toLowerCase().includes(query.value.toLowerCase().trim())))
 const date = (value: string) => { const d=new Date(value);return Number.isFinite(d.getTime())?d.toLocaleString():'-' }
 const message = (e: unknown) => extractApiErrorMessage(e,t('accountOps.saveFailed'))
 // Blocked step-up (TOTP disabled / admin API key) cannot be resolved by retrying the request.
@@ -311,12 +490,20 @@ async function load(silent = false) {
     const failures: string[] = []
     if (settings.status === 'fulfilled') {
       const nextRemote = { ...settings.value, config: normalize(settings.value.config) }
-      assignIfChanged(remote, nextRemote)
+      const nextSig = signatureOfRemote(nextRemote)
+      if (!remote.value || nextSig !== remoteSig) {
+        remoteSig = nextSig
+        remote.value = nextRemote
+      }
     } else failures.push(message(settings.reason))
     if (page.status === 'fulfilled') {
       if (!silent || (!eventsPaginated && paginationSequence === startPaginationSequence)) {
         if (!silent) eventsPaginated = false
-        assignIfChanged(events, page.value.items)
+        const nextEvSig = signatureOfEvents(page.value.items)
+        if (nextEvSig !== eventsSig) {
+          eventsSig = nextEvSig
+          events.value = page.value.items
+        }
         if (hasMore.value !== page.value.has_more) hasMore.value = page.value.has_more
       }
     } else failures.push(message(page.reason))
@@ -330,7 +517,7 @@ async function load(silent = false) {
 }
 async function refresh() {
   if (mutating.value || globalSaving.value) return
-  await Promise.all([load(false), ...(activeTab.value === 'rules' ? [loadAccounts(false)] : [])])
+  await Promise.all([load(false), ...(activeTab.value === 'rules' || activeTab.value === 'overview' ? [loadAccounts(false)] : [])])
 }
 async function loadAccounts(silent = false) {
   if (!auth.user || (silent && (thresholdLoading.value || pollingAccounts))) return
@@ -339,8 +526,16 @@ async function loadAccounts(silent = false) {
   try {
     const [a, g] = await Promise.all([getAccountOpsThresholdAccounts(), getAccountOpsThresholdGroups()])
     if (alive && current === accountsVersion) {
-      assignIfChanged(thresholdAccounts, a)
-      assignIfChanged(accountGroups, g)
+      const nextASig = signatureOfAccounts(a)
+      if (nextASig !== accountsSig) {
+        accountsSig = nextASig
+        thresholdAccounts.value = a
+      }
+      const nextGSig = signatureOfGroups(g)
+      if (nextGSig !== groupsSig) {
+        groupsSig = nextGSig
+        accountGroups.value = g
+      }
       if (!thresholdReady.value) thresholdReady.value = true
       if (thresholdError.value !== '') thresholdError.value = ''
     }
@@ -357,9 +552,16 @@ async function loadAccounts(silent = false) {
 }
 // Entering the rules sub-page loads the accounts once if the first load has not finished or was reset.
 watch(activeTab, tab => { if (tab === 'rules' && !thresholdReady.value && !thresholdLoading.value) void loadAccounts() })
-function acceptConfig(config: AccountOpsConfig){if(!alive||!auth.user||!remote.value)return;version++;loading.value=false;remote.value={...remote.value,config:normalize(config)};app.showSuccess(t('accountOps.settingsSaved'))}
+function acceptConfig(config: AccountOpsConfig){
+  if(!alive||!auth.user||!remote.value)return
+  version++;loading.value=false
+  const nextRemote={...remote.value,config:normalize(config)}
+  remoteSig=signatureOfRemote(nextRemote)
+  remote.value=nextRemote
+  app.showSuccess(t('accountOps.settingsSaved'))
+}
 function acceptGroupConfig(config: AccountOpsConfig){showGroupDialog.value=false;acceptConfig(config);void loadGroups()}
-async function loadGroups(){try{const groups=await getAccountOpsThresholdGroups();if(alive)accountGroups.value=groups}catch(e){if(alive)app.showError(message(e))}}
+async function loadGroups(){try{const groups=await getAccountOpsThresholdGroups();if(alive){groupsSig=signatureOfGroups(groups);accountGroups.value=groups}}catch(e){if(alive)app.showError(message(e))}}
 function acceptBatchConfig(config: AccountOpsConfig){acceptConfig(config);ruleList.value?.clearSelection()}
 function editWebhook(hook:AccountOpsWebhook|null, provider: AccountOpsWebhookProvider = 'custom'){editingHook.value=hook;editingProvider.value=provider;showWebhook.value=true}
 function addChannel(provider: 'email'|'webhook'|'bark') {
@@ -428,9 +630,9 @@ async function testChannel(id: string, action: () => Promise<unknown>){
     if(alive&&current===testSequence)testingId.value=null
   }
 }
-async function more(){if(loadingMore.value||loading.value)return;const current=version, sequence=++paginationSequence;loadingMore.value=true;try{const p=await getAccountOpsEvents(events.value.length);if(alive&&current===version){const merged=new Map([...events.value,...p.items].map(e=>[eventKey(e),e]));events.value=[...merged.values()];hasMore.value=p.has_more;eventsPaginated=true}}catch(e){if(alive&&current===version)app.showError(message(e))}finally{if(alive&&sequence===paginationSequence)loadingMore.value=false}}
-watch(()=>auth.user?`${auth.user.id}:${auth.user.role}`:'',()=>{version++;accountsVersion++;testSequence++;mutationSequence++;paginationSequence++;eventsPaginated=false;loading.value=loadingMore.value=mutating.value=thresholdLoading.value=false;pollingOverview=pollingAccounts=false;thresholdAccounts.value=[];accountGroups.value=[];thresholdReady.value=false;showWebhook.value=showEmail.value=showAddChannel.value=showGroupDialog.value=false;testingId.value=null;enabledDraft.value=globalSaving.value=false;batchAccounts.value=[];loadError.value=''},{flush:'sync'})
-onMounted(()=>{void load(false);void loadAccounts(false);timer=setInterval(()=>{if(document.visibilityState==='visible'&&!loadingMore.value&&!mutating.value&&!globalSaving.value){void load(true);if(activeTab.value==='rules')void loadAccounts(true)}},30000)})
+async function more(){if(loadingMore.value||loading.value)return;const current=version, sequence=++paginationSequence;loadingMore.value=true;try{const p=await getAccountOpsEvents(events.value.length);if(alive&&current===version){const merged=new Map([...events.value,...p.items].map(e=>[eventKey(e),e]));events.value=[...merged.values()];eventsSig=signatureOfEvents(events.value);hasMore.value=p.has_more;eventsPaginated=true}}catch(e){if(alive&&current===version)app.showError(message(e))}finally{if(alive&&sequence===paginationSequence)loadingMore.value=false}}
+watch(()=>auth.user?`${auth.user.id}:${auth.user.role}`:'',()=>{version++;accountsVersion++;testSequence++;mutationSequence++;paginationSequence++;eventsPaginated=false;remoteSig=eventsSig=accountsSig=groupsSig='';loading.value=loadingMore.value=mutating.value=thresholdLoading.value=false;pollingOverview=pollingAccounts=false;thresholdAccounts.value=[];accountGroups.value=[];thresholdReady.value=false;showWebhook.value=showEmail.value=showAddChannel.value=showGroupDialog.value=false;testingId.value=null;enabledDraft.value=globalSaving.value=false;batchAccounts.value=[];loadError.value=''},{flush:'sync'})
+onMounted(()=>{void load(false);void loadAccounts(false);timer=setInterval(()=>{if(document.visibilityState==='visible'&&!loadingMore.value&&!mutating.value&&!globalSaving.value){void load(true);if(activeTab.value==='rules'||activeTab.value==='overview')void loadAccounts(true)}},30000)})
 onBeforeUnmount(()=>{alive=false;pollingOverview=pollingAccounts=false;version++;accountsVersion++;testSequence++;mutationSequence++;paginationSequence++;stepUp.onCancel();if(timer)clearInterval(timer)})
 </script>
 

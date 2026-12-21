@@ -275,7 +275,7 @@ func TestValidateUpstreamBalanceAlertExtra(t *testing.T) {
 		cfg, ok := UpstreamBalanceAlertConfigFromExtra(extra)
 		require.True(t, ok)
 		require.False(t, cfg.Enabled)
-		require.Equal(t, 60, cfg.CooldownMinutes)
+		require.Equal(t, DefaultBalanceLowCooldownMinutes, cfg.CooldownMinutes)
 		require.True(t, cfg.NotifyEmail)
 		require.True(t, cfg.NotifyBark)
 
@@ -318,7 +318,7 @@ func TestValidateUpstreamBalanceAlertExtra(t *testing.T) {
 		require.True(t, cfg.Enabled)
 		require.NotNil(t, cfg.Threshold)
 		require.Equal(t, 12.3457, *cfg.Threshold)
-		require.Equal(t, 5, cfg.CooldownMinutes)
+		require.Equal(t, MinBalanceLowCooldownMinutes, cfg.CooldownMinutes)
 		require.True(t, cfg.NotifyEmail)
 		require.False(t, cfg.NotifyBark)
 		require.Equal(t, []string{"ops@example.com", "alerts@sub.example.org"}, cfg.CustomEmails)
@@ -333,7 +333,7 @@ func TestValidateUpstreamBalanceAlertExtra(t *testing.T) {
 		require.NoError(t, ValidateUpstreamBalanceAlertExtra(extraHighCD))
 		cfgHigh, ok := UpstreamBalanceAlertConfigFromExtra(extraHighCD)
 		require.True(t, ok)
-		require.Equal(t, 10080, cfgHigh.CooldownMinutes)
+		require.Equal(t, MaxBalanceLowCooldownMinutes, cfgHigh.CooldownMinutes)
 		require.NotNil(t, cfgHigh.Threshold)
 		require.Equal(t, 0.0, *cfgHigh.Threshold)
 	})
@@ -812,7 +812,7 @@ func TestUpstreamBalanceAlertLifecycleOnSubsiteAndAdminEdits(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, cfg.Enabled)
 	require.Equal(t, 15.5, *cfg.Threshold)
-	require.Equal(t, 5, cfg.CooldownMinutes)
+	require.Equal(t, MinBalanceLowCooldownMinutes, cfg.CooldownMinutes)
 	require.Equal(t, []string{"ops@example.com"}, cfg.CustomEmails)
 
 	// Simulate persisted alerting state from probe.

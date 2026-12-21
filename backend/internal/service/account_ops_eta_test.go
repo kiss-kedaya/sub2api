@@ -1,0 +1,210 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestComputeAccountOpsEta_DualSourceCalibrationAndExternalSpend(t *testing.T) {
+	base := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	obs1 := base
+	spend0 := AccountOpsSpendSummary{
+		Spend5m: 5, Spend15m: 15, Spend60m: 60,
+		Requests5m: 5, Requests15m: 15, Requests60m: 60,
+		ObservedMinutes: 60, Source: "redis",
+	}
+
+	// USD gateway-only before second probe.
+	s1 := ComputeAccountOpsEta(base, 100, "USD", &obs1, "w1", 20, nil, spend0, AccountOpsEtaState{}, "ep-1")
+	require.Equal(t, AccountOpsConfidenceGatewayOnly, s1.Confidence)
+	require.True(t, s1.ReliableRate)
+	require.NotNil(t, s1.BurnRatePerMin)
+	require.InDelta(t, 1.0, *s1.BurnRatePerMin, 0.001)
+
+	// Non-USD uncalibrated stays uncalibrated and does NOT trigger alerts.
+	sUncal := ComputeAccountOpsEta(base, 100, "CNY", &obs1, "w-cny", 20, nil, spend0, AccountOpsEtaState{}, "ep-cny")
+	require.Equal(t, AccountOpsConfidenceUncalibrated, sUncal.Confidence)
+	require.False(t, sUncal.ReliableRate)
+	require.False(t, sUncal.TierEval.ShouldNotify)
+
+	// 10m later: balance dropped by 25 USD while gateway saw steady $1/m (calibrates k=2.5, rBlend=2.5 == rProbe=2.5 -> blended).
+	obs2 := base.Add(10 * time.Minute)
+	minuteMicros := map[int64]int64{}
+	for i := 0; i < 10; i++ {
+		minuteMicros[base.Add(time.Duration(i)*time.Minute).Unix()/60] = 1_000_000 // $1/m
+	}
+	spend2 := AccountOpsSpendSummary{
+		Spend5m: 5, Spend15m: 15, Spend60m: 60,
+		Requests5m: 5, Requests15m: 15, Requests60m: 60,
+		ObservedMinutes: 60, MinuteMicros: minuteMicros, Source: "redis",
+	}
+	s2 := ComputeAccountOpsEta(obs2, 75, "USD", &obs2, "w1", 20, nil, spend2, s1.NextState, "ep-2")
+	require.Equal(t, AccountOpsConfidenceCalibrated, s2.Confidence)
+	require.True(t, s2.NextState.KCalibrated)
+	require.InDelta(t, 2.5, s2.NextState.EwmaK, 0.01)
+	require.Equal(t, "blended", s2.RateSource)
+	require.NotNil(t, s2.BurnRateProbe)
+	require.InDelta(t, 2.5, *s2.BurnRateProbe, 0.001)
+
+	// External spend scenario: already calibrated k=1.0, gateway 1/m, probe drops 2.0/m (> 1.25x).
+	calState := AccountOpsEtaState{
+		PrevBalance: ptrEtaFloat(80), PrevAt: base.Format(time.RFC3339Nano),
+		PrevUnit: "USD", PrevWalletID: "w2", EwmaK: 1.0, KCalibrated: true,
+	}
+	obs3 := base.Add(10 * time.Minute)
+	sExt := ComputeAccountOpsEta(obs3, 60, "USD", &obs3, "w2", 10, nil, spend2, calState, "ep-ext")
+	require.Equal(t, "external_probe", sExt.RateSource)
+	require.InDelta(t, 2.0, *sExt.BurnRatePerMin, 0.01)
+}
+
+func TestComputeAccountOpsEta_TwoRoundConfirmAndAntiSpike(t *testing.T) {
+	now := time.Date(2026, 12, 21, 11, 0, 0, 0, time.UTC)
+	obs := now
+	// 5m spike (10 USD/m) vs 15m baseline (1 USD/m): R_5m capped at 3*R_15m = 3.
+	spend := AccountOpsSpendSummary{
+		Spend5m: 50, Spend15m: 15, Spend60m: 60,
+		Requests5m: 20, Requests15m: 40, Requests60m: 100,
+		ObservedMinutes: 60, Source: "redis",
+	}
+	// R_blend = 0.5*1 + 0.3*3 + 0.2*1 = 1.6 USD/m; balance=40 -> ETA=25m (crosses 60/30 -> triggers 30).
+	s1 := ComputeAccountOpsEta(now, 40, "USD", &obs, "w1", 10, nil, spend, AccountOpsEtaState{}, "ep-1")
+	require.InDelta(t, 1.6, *s1.BurnRatePerMin, 0.001)
+	require.False(t, s1.TierEval.ShouldNotify, "1st scan holds until 2nd confirmation")
+	require.Equal(t, 1, s1.NextState.BreachConfirmCount)
+
+	s2 := ComputeAccountOpsEta(now.Add(time.Minute), 40, "USD", &obs, "w1", 10, nil, spend, s1.NextState, "ep-2")
+	require.True(t, s2.TierEval.ShouldNotify)
+	require.Equal(t, 30, s2.TierEval.TriggeredTier)
+	require.Equal(t, []int{60}, s2.TierEval.SkippedTiers)
+	require.Equal(t, 30, s2.NextState.LowestTierNotified)
+}
+
+func TestAccountOpsLegacyCooldownSoftClampAndRepeatValidation(t *testing.T) {
+	// Legacy config with cooldown_minutes=10 and repeat_minutes=15 loads cleanly (NOT wiped!).
+	legacy := `{"enabled":true,"recipient":"ops@example.invalid","cooldown_minutes":10,"balance_thresholds":[{"account_id":7,"enabled":true,"threshold":20,"unit":"USD","repeat_minutes":15}]}`
+	settings := &accountOpsSettingsStub{raw: legacy}
+	svc := NewAccountOpsService(settings, &accountOpsRepoStub{}, nil)
+	cfg, err := svc.GetConfig(context.Background())
+	require.NoError(t, err)
+	require.True(t, cfg.Enabled)
+	require.Len(t, cfg.BalanceThresholds, 1)
+	require.Equal(t, 30, cfg.CooldownMinutes)
+	require.NotNil(t, cfg.BalanceThresholds[0].RepeatMinutes)
+	require.Equal(t, 30, *cfg.BalanceThresholds[0].RepeatMinutes)
+	require.True(t, cfg.usesEtaAlerts())
+	require.Equal(t, []int{60, 30, 20, 10, 5}, cfg.EtaTiers)
+
+	// Saving cooldown_minutes < 30 is rejected.
+	low := 15
+	_, err = svc.SaveNotificationSettings(context.Background(), AccountOpsNotificationSettings{CooldownMinutes: &low})
+	require.ErrorIs(t, err, ErrAccountOpsConfigValidation)
+
+	// Changing repeat_minutes does NOT change opsCriteria fingerprint.
+	c1 := AccountOpsConfig{BalanceThresholds: []AccountOpsBalanceRule{{AccountID: 7, Enabled: true, Threshold: 20, Unit: "USD", RepeatMinutes: opsInt(30), EtaEnabled: opsBool(true)}}}
+	c2 := AccountOpsConfig{BalanceThresholds: []AccountOpsBalanceRule{{AccountID: 7, Enabled: true, Threshold: 20, Unit: "USD", RepeatMinutes: opsInt(120), EtaEnabled: opsBool(false)}}}
+	k1, _, _, _ := opsCriteria(c1, 7, "balance_threshold")
+	k2, _, _, _ := opsCriteria(c2, 7, "balance_threshold")
+	require.Equal(t, k1, k2)
+}
+
+func TestAccountOpsWebhookNewEtaTemplateVariables(t *testing.T) {
+	tmpl := `{"rate":"{{burn_rate}}","eta":"{{eta_minutes}}","tier":"{{tier}}","rem":"{{remaining}}","unit":"{{unit}}","title":"{{title}}"}`
+	_, err := parseAccountOpsTemplate(tmpl)
+	require.NoError(t, err)
+
+	svc := NewAccountOpsService(&accountOpsSettingsStub{}, &accountOpsRepoStub{}, nil)
+	bal, thr, rate, eta := 12.5, 20.0, 0.5, 25.0
+	tier := 30
+	msg := svc.notificationMessage(&AccountOpsEvent{
+		AccountID: 9, AccountName: "demo", Kind: "balance_eta", Phase: "alert",
+		LastSeen: time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC),
+		Details: &AccountOpsDetails{
+			Balance: &bal, Threshold: &thr, Unit: "USD",
+			BurnRatePerMin: &rate, ETAMinutes: &eta, Tier: &tier, SkippedTiers: []int{60},
+		},
+	})
+	payload, err := accountOpsCustomPayload(tmpl, msg)
+	require.NoError(t, err)
+	raw, _ := json.Marshal(payload)
+	require.Contains(t, string(raw), `"rate":"0.5"`)
+	require.Contains(t, string(raw), `"eta":"25.0"`)
+	require.Contains(t, string(raw), `"tier":"30"`)
+	require.Contains(t, string(raw), `"rem":"12.5"`)
+	require.Contains(t, string(raw), `"unit":"USD"`)
+	require.Contains(t, msg.plain, "已穿过 60 分钟档")
+}
+
+func TestUpstreamBalanceAlertCooldownAndBoundaryUnified(t *testing.T) {
+	require.Equal(t, 30, clampUpstreamBalanceAlertCooldown(0))
+	require.Equal(t, 30, clampUpstreamBalanceAlertCooldown(5))
+	require.Equal(t, 30, clampUpstreamBalanceAlertCooldown(15))
+	require.Equal(t, 60, clampUpstreamBalanceAlertCooldown(60))
+	require.Equal(t, 1440, clampUpstreamBalanceAlertCooldown(10080))
+
+	thr := 10.0
+	cfg := UpstreamBalanceAlertConfig{Enabled: true, Threshold: &thr}
+	require.True(t, shouldTriggerUpstreamBalanceAlert(cfg, 10.0))
+	require.False(t, shouldRecoverUpstreamBalanceAlert(cfg, &UpstreamBalanceAlertState{Alerting: true}, 10.0))
+	require.True(t, shouldRecoverUpstreamBalanceAlert(cfg, &UpstreamBalanceAlertState{Alerting: true}, 10.01))
+}
+
+func TestAccountOpsGroupBalanceAnchorSkipsUnprovenFirstMember(t *testing.T) {
+	now := time.Now().UTC()
+	fresh := now.Add(-time.Minute)
+	until := now.Add(10 * time.Minute)
+	a1 := &Account{
+		ID: 1, Name: "unproven-first", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{"api_key": "k1", "base_url": "https://example.invalid"},
+		Extra:       map[string]any{"upstream_billing_provider": "newapi", "upstream_billing_user_id": 42},
+	}
+	a2 := &Account{
+		ID: 2, Name: "proven-second", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
+		Credentials: map[string]any{"api_key": "k2", "base_url": "https://example.invalid"},
+		Extra: map[string]any{
+			"upstream_billing_provider": "newapi",
+			"upstream_billing_user_id":  42,
+			UpstreamBillingProbeExtraKey: &UpstreamBillingProbeSnapshot{
+				Status:       UpstreamBillingProbeStatusOK,
+				UpstreamKind: UpstreamKindNewAPI,
+				Balance: &UpstreamBalanceSnapshot{
+					Status: "ok", ReceivedAt: &fresh, FreshUntil: &until,
+					Data: map[string]any{"wallet_balance": 3.0, "unit": "USD"},
+				},
+			},
+		},
+	}
+	// Mark a2 with its own valid wallet_route_identity proof.
+	target := upstreamBillingProbeTarget{apiKey: "k2"}
+	authID := upstreamNewAPIResponseIdentity(a2, target, "https://example.invalid", false)
+	a2.Extra[UpstreamBillingProbeExtraKey].(*UpstreamBillingProbeSnapshot).Balance.Data["wallet_route_identity"] = "v2:" + hexString(authID)
+
+	cfg := AccountOpsConfig{
+		Enabled:           true,
+		GroupsInitialized: true,
+		Groups:            []AccountOpsGroup{{ID: "manual-wallet", Name: "Wallet", AccountIDs: []int64{1, 2}}},
+		BalanceThresholds: []AccountOpsBalanceRule{{AccountID: 1, Enabled: true, Threshold: 5.0, Unit: "USD", RepeatMinutes: opsInt(30)}},
+	}
+	svc := NewAccountOpsService(&accountOpsSettingsStub{}, &accountOpsRepoStub{}, nil)
+	members := []accountOpsThresholdMember{{id: 1, account: a1}, {id: 2, account: a2}}
+	group := AccountOpsGroupAssignment{ID: "manual-wallet", Name: "Wallet", Mode: "manual"}
+	ev, state := svc.assessThresholdGroup(context.Background(), group, members, "balance_threshold", cfg, now)
+	require.Equal(t, "active", state)
+	require.NotNil(t, ev)
+	require.Equal(t, int64(2), ev.AccountID)
+	require.Equal(t, 3.0, *ev.Details.Balance)
+	require.Equal(t, 30, ev.RepeatMinutes)
+}
+
+func hexString(b [32]byte) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, 64)
+	for i, v := range b {
+		out[i*2] = digits[v>>4]
+		out[i*2+1] = digits[v&0x0f]
+	}
+	return string(out)
+}

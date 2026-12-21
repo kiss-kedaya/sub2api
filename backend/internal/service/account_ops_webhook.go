@@ -79,6 +79,8 @@ func opsTemplateValue(template *string) string {
 var opsTemplateFields = map[string]bool{
 	"title": true, "message": true, "account": true,
 	"balance": true, "threshold": true, "time": true,
+	"burn_rate": true, "eta_minutes": true, "tier": true,
+	"remaining": true, "unit": true,
 }
 
 func parseAccountOpsTemplate(template string) (map[string]any, error) {
@@ -161,6 +163,9 @@ func accountOpsCustomPayload(template string, message accountOpsMessage) (map[st
 		"{{title}}", title, "{{message}}", title+"\n"+message.plain,
 		"{{account}}", message.account, "{{balance}}", message.balance,
 		"{{threshold}}", message.threshold, "{{time}}", message.observedTime,
+		"{{burn_rate}}", message.burnRate, "{{eta_minutes}}", message.etaMinutes,
+		"{{tier}}", message.tier, "{{remaining}}", message.remaining,
+		"{{unit}}", message.unit,
 	)
 	var render func(any) any
 	render = func(value any) any {

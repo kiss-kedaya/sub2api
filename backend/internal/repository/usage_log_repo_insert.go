@@ -190,6 +190,7 @@ func (r *usageLogRepository) Create(ctx context.Context, log *service.UsageLog) 
 	if requestID == "" {
 		inserted, err := r.createSingle(ctx, r.sql, log)
 		if err == nil && inserted {
+			r.recordAccountOpsSpend(log)
 			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
 		}
 		return inserted, err
@@ -219,6 +220,7 @@ func (r *usageLogRepository) CreateBestEffort(ctx context.Context, log *service.
 	if r.bestEffortBatchCh == nil {
 		inserted, err := r.createSingle(ctx, r.sql, log)
 		if err == nil && inserted {
+			r.recordAccountOpsSpend(log)
 			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
 		}
 		return err
@@ -384,6 +386,7 @@ func (r *usageLogRepository) createBatched(ctx context.Context, log *service.Usa
 	if r.createBatchCh == nil {
 		inserted, err := r.createSingle(ctx, r.sql, log)
 		if err == nil && inserted {
+			r.recordAccountOpsSpend(log)
 			r.invalidateLateUsageRollups(ctx, log.CreatedAt)
 		}
 		return inserted, err
@@ -585,6 +588,7 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 						}
 						switch {
 						case inserted && idx == 0:
+							r.recordAccountOpsSpend(req.log)
 							completeUsageLogCreateRequest(req, usageLogCreateResult{inserted: true, err: nil})
 						case inserted:
 							completeUsageLogCreateRequest(req, usageLogCreateResult{inserted: false, err: nil})
@@ -627,6 +631,9 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 					req.log.ID = state.ID
 					req.log.CreatedAt = state.CreatedAt
 					req.log.RateMultiplier = preparedByKey[key].rateMultiplier
+					if idx == 0 && insertedMap[key] {
+						r.recordAccountOpsSpend(req.log)
+					}
 					completeUsageLogCreateRequest(req, usageLogCreateResult{
 						inserted: idx == 0 && insertedMap[key],
 						err:      nil,
@@ -645,6 +652,7 @@ func (r *usageLogRepository) flushCreateBatch(db *sql.DB, batch []usageLogCreate
 		inserted, err := r.createSingle(fallbackCtx, db, req.log)
 		cancel()
 		if err == nil && inserted {
+			r.recordAccountOpsSpend(req.log)
 			r.invalidateLateUsageRollupsBatch(context.Background(), db, []time.Time{req.log.CreatedAt})
 		}
 		completeUsageLogCreateRequest(req, usageLogCreateResult{inserted: inserted, err: err})
@@ -750,6 +758,9 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 				if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
 					r.bestEffortRecent.SetDefault(group.key, insertedID)
 				}
+				if insertedID > 0 && len(group.reqs) > 0 {
+					r.recordAccountOpsSpend(group.reqs[0].log)
+				}
 				r.invalidateLateUsageRollupsBatch(ctx, db, []time.Time{group.prepared.createdAt})
 			}
 			for _, req := range group.reqs {
@@ -778,6 +789,9 @@ func (r *usageLogRepository) flushBestEffortBatch(db *sql.DB, batch []usageLogBe
 		}
 		if group.prepared.requestID != "" && r != nil && r.bestEffortRecent != nil {
 			r.bestEffortRecent.SetDefault(group.key, insertedID)
+		}
+		if insertedID > 0 && len(group.reqs) > 0 {
+			r.recordAccountOpsSpend(group.reqs[0].log)
 		}
 		for _, req := range group.reqs {
 			completeUsageLogBestEffortRequest(req, insertedID, nil)

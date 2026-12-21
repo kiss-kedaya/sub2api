@@ -91,7 +91,7 @@ const props = defineProps<{ modelValue: AccountOpsWebhook[]; encryptionConfigure
 const emit = defineEmits<{ (event: 'update:modelValue', value: AccountOpsWebhook[]): void; (event: 'test', id: string): void }>()
 const { t } = useI18n({ useScope: 'local', messages: accountOpsMessages })
 const defaultTemplate = '{"text":"{{message}}"}'
-const templateVariables = '{{message}} · {{title}} · {{account}} · {{balance}} · {{threshold}} · {{time}}'
+const templateVariables = '{{message}} · {{title}} · {{account}} · {{balance}} · {{threshold}} · {{time}} · {{burn_rate}} · {{eta_minutes}} · {{tier}} · {{remaining}} · {{unit}}'
 const inputs = reactive<Record<string, { url: string; secret: string; clearSecret: boolean; template: string }>>({})
 watch(() => props.modelValue.map(h => h.id), ids => {
   for (const hook of props.modelValue) inputs[hook.id] ??= { url: '', secret: '', clearSecret: false, template: hook.message_template ?? '' }
