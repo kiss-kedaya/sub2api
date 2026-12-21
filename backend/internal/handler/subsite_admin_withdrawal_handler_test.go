@@ -103,7 +103,14 @@ func (r *withdrawalHandlerTestRepo) GetWalletBySubsiteID(_ context.Context, subs
 		cp := *r.wallet
 		return &cp, nil
 	}
-	return &service.SubsiteWallet{SubsiteID: subsiteID, AvailableCommission: 120, PendingWithdrawal: 20, TotalWithdrawn: 80}, nil
+	return &service.SubsiteWallet{
+		SubsiteID:           subsiteID,
+		AvailableCommission: 120,
+		PendingWithdrawal:   20,
+		TotalWithdrawn:      80.84,
+		PaidWithdrawn:       80,
+		ClawbackDeducted:    0.84,
+	}, nil
 }
 func (r *withdrawalHandlerTestRepo) GetPayoutAccount(_ context.Context, subsiteID int64) (*service.SubsitePayoutAccount, error) {
 	if r.account != nil {
@@ -358,6 +365,8 @@ func TestSubsiteAdminWithdrawalHandler_QRHeadersAndIdempotencyHeader(t *testing.
 	require.Equal(t, 0, env.Code)
 	require.Equal(t, float64(20), env.Data.Wallet["pending_withdrawal"])
 	require.Equal(t, float64(80), env.Data.Wallet["total_withdrawn"])
+	require.InDelta(t, 80.0, env.Data.Wallet["paid_withdrawn"], 1e-9)
+	require.InDelta(t, 0.84, env.Data.Wallet["clawback_deducted"], 1e-9)
 
 	// CWE-200: internal admin_note and platform super-admin actor fields MUST NOT be exposed in owner responses
 	forbiddenKeys := []string{"admin_note", "reviewed_by", "reviewed_by_email", "paid_by", "paid_by_email"}
@@ -391,11 +400,15 @@ func TestSubsiteAdminWithdrawalHandler_QRHeadersAndIdempotencyHeader(t *testing.
 		Data struct {
 			Items    []map[string]any `json:"items"`
 			PageSize int              `json:"page_size"`
+			Summary  map[string]any   `json:"summary"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(lw.Body.Bytes(), &listEnv))
 	require.Equal(t, 100, listEnv.Data.PageSize)
 	require.Len(t, listEnv.Data.Items, 1)
+	require.InDelta(t, 80.84, listEnv.Data.Summary["total_withdrawn"], 1e-9)
+	require.InDelta(t, 80.0, listEnv.Data.Summary["paid_withdrawn"], 1e-9)
+	require.InDelta(t, 0.84, listEnv.Data.Summary["clawback_deducted"], 1e-9)
 	for _, key := range forbiddenKeys {
 		_, exists := listEnv.Data.Items[0][key]
 		require.False(t, exists, "owner withdrawal list must omit %q", key)

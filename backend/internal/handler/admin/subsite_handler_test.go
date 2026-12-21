@@ -1125,3 +1125,27 @@ func TestSubsiteHandler_Config_DefaultRebateModeAndFreezeDays(t *testing.T) {
 	require.Contains(t, w.Body.String(), `"rebate_mode":"spread_only"`)
 	require.Contains(t, w.Body.String(), `"commission_freeze_days":14`)
 }
+
+func TestToAdminSubsiteItemDTO_ExposesPaidWithdrawnAndClawbackDeducted(t *testing.T) {
+	h := &SubsiteHandler{}
+	dto := h.toAdminSubsiteItemDTO(service.AdminSubsiteDetailView{
+		Subsite: service.Subsite{
+			ID:          37,
+			OwnerUserID: 288,
+			Status:      service.SubsiteStatusActive,
+			SiteName:    "Subsite 37",
+			RebateMode:  service.SubsiteRebateModeHybrid,
+		},
+		Wallet: service.SubsiteWallet{
+			SubsiteID:           37,
+			AvailableCommission: 10.0,
+			TotalEarned:         10.84,
+			TotalWithdrawn:      0.84,
+			PaidWithdrawn:       0.0,
+			ClawbackDeducted:    0.84,
+		},
+	}, "cname.example.test")
+	require.InDelta(t, 0.84, dto.TotalWithdrawn, 1e-9)
+	require.InDelta(t, 0.0, dto.PaidWithdrawn, 1e-9)
+	require.InDelta(t, 0.84, dto.ClawbackDeducted, 1e-9)
+}

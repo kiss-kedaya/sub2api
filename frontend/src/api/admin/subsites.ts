@@ -86,6 +86,8 @@ export interface AdminSubsiteItem {
   frozen_commission: number
   pending_withdrawal?: number
   total_withdrawn?: number
+  paid_withdrawn?: number
+  clawback_deducted?: number
   total_earned: number
   debt_balance: number
   created_at: string

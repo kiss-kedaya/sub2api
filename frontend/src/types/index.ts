@@ -188,6 +188,9 @@ export interface UserAffiliateUnifiedWalletSummary {
   available_commission: number
   frozen_commission: number
   pending_withdrawal: number
+  total_withdrawn?: number
+  paid_withdrawn?: number
+  clawback_deducted?: number
   debt_balance: number
 }
 
@@ -201,6 +204,8 @@ export interface UserAffiliateDetail {
   aff_history_quota: number
   aff_pending_withdrawal?: number
   aff_total_withdrawn?: number
+  paid_withdrawn?: number
+  clawback_deducted?: number
   wallet_mode?: 'affiliate' | 'subsite'
   unified_subsite_id?: number
   withdrawal_enabled?: boolean

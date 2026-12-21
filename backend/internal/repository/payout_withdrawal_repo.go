@@ -381,7 +381,10 @@ func sumSubsiteWalletsDebtShareTx(ctx context.Context, tx *sql.Tx, subsiteIDs []
 }
 
 func buildAffiliateWalletSnapshot(frozen, avail, pending, history, withdrawn, debt decimal.Decimal, updatedAt time.Time) *service.SubsiteWallet {
-	return buildWalletSnapshot(0, frozen, avail, pending, history, withdrawn, debt, updatedAt)
+	w := buildWalletSnapshot(0, frozen, avail, pending, history, withdrawn, debt, updatedAt)
+	w.PaidWithdrawn = w.TotalWithdrawn
+	w.ClawbackDeducted = 0
+	return w
 }
 
 func (r *subsiteRepository) FindAffiliateWithdrawalByIdempotencyKey(ctx context.Context, ownerUserID int64, idempotencyKey string) (*service.SubsiteWithdrawalRequest, error) {
@@ -1599,6 +1602,13 @@ func (r *subsiteRepository) GetAffiliateWithdrawalSummary(
 		        COALESCE(ua.aff_frozen_quota, 0)::double precision,
 		        COALESCE(ua.aff_pending_withdrawal, 0)::double precision,
 		        COALESCE(ua.aff_total_withdrawn, 0)::double precision,
+		        COALESCE((
+		            SELECT SUM(amount)
+		              FROM subsite_withdrawal_requests
+		             WHERE owner_user_id = $1
+		               AND source_type = 'affiliate'
+		               AND status = 'paid'
+		        ), 0)::double precision,
 		        (
 		            GREATEST(-COALESCE(u.balance, 0), 0)
 		            + COALESCE((
@@ -1626,11 +1636,13 @@ func (r *subsiteRepository) GetAffiliateWithdrawalSummary(
 		&out.FrozenCommission,
 		&out.PendingWithdrawal,
 		&out.TotalWithdrawn,
+		&out.PaidWithdrawn,
 		&out.DebtBalance,
 		&out.PendingCount,
 	); err != nil {
 		return nil, err
 	}
+	out.ClawbackDeducted = 0
 	return out, nil
 }
 
@@ -1656,6 +1668,13 @@ func (r *subsiteRepository) GetAffiliateWithdrawalSnapshot(
 		               AND source_type = 'affiliate'
 		               AND status IN ('pending', 'approved')
 		        ), 0),
+		        COALESCE((
+		            SELECT SUM(amount)
+		              FROM subsite_withdrawal_requests
+		             WHERE owner_user_id = $1
+		               AND source_type = 'affiliate'
+		               AND status = 'paid'
+		        ), 0)::double precision,
 		        (
 		            GREATEST(-COALESCE((SELECT balance FROM users WHERE id = $1), 0), 0)
 		            + COALESCE((
@@ -1671,10 +1690,12 @@ func (r *subsiteRepository) GetAffiliateWithdrawalSnapshot(
 	).Scan(
 		&snap.HasWithdrawalHistory,
 		&snap.LegacyPendingWithdrawalCount,
+		&snap.PaidWithdrawn,
 		&snap.DebtBalance,
 	); err != nil {
 		return nil, err
 	}
+	snap.ClawbackDeducted = 0
 
 	if unifiedSubsiteID > 0 {
 		w, err := r.GetWalletBySubsiteID(ctx, unifiedSubsiteID)
@@ -1688,6 +1709,9 @@ func (r *subsiteRepository) GetAffiliateWithdrawalSnapshot(
 			AvailableCommission: w.AvailableCommission,
 			FrozenCommission:    w.FrozenCommission,
 			PendingWithdrawal:   w.PendingWithdrawal,
+			TotalWithdrawn:      w.TotalWithdrawn,
+			PaidWithdrawn:       w.PaidWithdrawn,
+			ClawbackDeducted:    w.ClawbackDeducted,
 			DebtBalance:         w.DebtBalance,
 		}
 	}

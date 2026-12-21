@@ -1140,7 +1140,8 @@ export default {
         frozenCommission: 'Frozen Commission',
         frozenHint: 'Auto-unlocks after freeze window',
         totalWithdrawn: 'Total Withdrawn',
-        totalWithdrawnHint: 'Settled payouts to date'
+        totalWithdrawnHint: 'Settled payouts to date',
+        clawbackDeductedNote: 'Also includes {amount} in referral rebate excess deductions (not payout withdrawals)'
       },
       debtAlertTitle: 'Outstanding refund debt ({amount}) must be cleared before withdrawing',
       debtAlertDescription: 'New withdrawal requests are paused until future commissions offset your refund balance.',

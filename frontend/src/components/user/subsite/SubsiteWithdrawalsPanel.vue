@@ -46,6 +46,10 @@ const initialSummary = computed<Partial<WithdrawalSummary> | null>(() => {
     frozen_commission: Number(props.wallet.frozen_commission ?? 0),
     pending_withdrawal: Number(props.wallet.pending_withdrawal ?? 0),
     total_withdrawn: Number(props.wallet.total_withdrawn ?? 0),
+    ...(props.wallet.paid_withdrawn != null ? { paid_withdrawn: Number(props.wallet.paid_withdrawn) } : {}),
+    ...(props.wallet.clawback_deducted != null
+      ? { clawback_deducted: Number(props.wallet.clawback_deducted) }
+      : {}),
     debt_balance: Number(props.wallet.debt_balance ?? 0),
     pending_count: 0,
   }

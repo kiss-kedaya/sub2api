@@ -729,4 +729,68 @@ describe('SubsiteWithdrawalsPanel', () => {
 
     wrapper.unmount()
   })
+
+  it('forwards wallet paid_withdrawn and clawback_deducted and renders split KPI without conflating clawbacks with payouts', async () => {
+    let resolveList!: (value: SubsiteWithdrawalListResponse) => void
+    apiMock.listSubsiteWithdrawals.mockImplementation(
+      () =>
+        new Promise<SubsiteWithdrawalListResponse>((resolve) => {
+          resolveList = resolve
+        }),
+    )
+
+    const wrapper = mount(SubsiteWithdrawalsPanel, {
+      props: {
+        readOnly: false,
+        wallet: {
+          frozen_commission: 0,
+          available_commission: 12.5,
+          total_earned: 13.34,
+          debt_balance: 0,
+          owner_balance: 100,
+          pending_withdrawal: 0,
+          total_withdrawn: 0.84,
+          paid_withdrawn: 0,
+          clawback_deducted: 0.84,
+        },
+      },
+      global: {
+        stubs: {
+          BaseDialog: true,
+          ConfirmDialog: true,
+          Select: true,
+          SearchInput: true,
+          DataTable: true,
+          Pagination: true,
+          EmptyState: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    // Initial summary from wallet prop immediately reflects $0.00 paid + $0.84 clawback note.
+    expect(wrapper.get('[data-testid="kpi-total-withdrawn"]').text()).toContain('$0.00')
+    expect(wrapper.get('[data-testid="kpi-clawback-deducted-note"]').text()).toContain('$0.84')
+
+    resolveList(
+      makeListResponse({
+        summary: {
+          available_commission: 12.5,
+          frozen_commission: 0,
+          pending_withdrawal: 0,
+          total_withdrawn: 0.84,
+          paid_withdrawn: 0,
+          clawback_deducted: 0.84,
+          debt_balance: 0,
+          min_withdrawal_amount: 10,
+          pending_count: 0,
+        },
+      }),
+    )
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="kpi-total-withdrawn"]').text()).toContain('$0.00')
+    expect(wrapper.get('[data-testid="kpi-clawback-deducted-note"]').text()).toContain('$0.84')
+    wrapper.unmount()
+  })
 })

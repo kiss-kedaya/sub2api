@@ -29,6 +29,8 @@ func toSubsiteWalletDTOFromResult(w *service.SubsiteWallet, ownerBalance float64
 		PendingWithdrawal:   w.PendingWithdrawal,
 		TotalEarned:         w.TotalEarned,
 		TotalWithdrawn:      w.TotalWithdrawn,
+		PaidWithdrawn:       w.PaidWithdrawn,
+		ClawbackDeducted:    w.ClawbackDeducted,
 		DebtBalance:         w.DebtBalance,
 		OwnerBalance:        ownerBalance,
 	}

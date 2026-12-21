@@ -125,15 +125,17 @@ type AffiliateInvitee struct {
 }
 
 type AffiliateDetail struct {
-	UserID               int64   `json:"user_id"`
-	AffCode              string  `json:"aff_code"`
-	InviterID            *int64  `json:"inviter_id,omitempty"`
-	AffCount             int     `json:"aff_count"`
-	AffQuota             float64 `json:"aff_quota"`
-	AffFrozenQuota       float64 `json:"aff_frozen_quota"`
-	AffHistoryQuota      float64 `json:"aff_history_quota"`
-	AffPendingWithdrawal float64 `json:"aff_pending_withdrawal,omitempty"`
-	AffTotalWithdrawn    float64 `json:"aff_total_withdrawn,omitempty"`
+	UserID               int64    `json:"user_id"`
+	AffCode              string   `json:"aff_code"`
+	InviterID            *int64   `json:"inviter_id,omitempty"`
+	AffCount             int      `json:"aff_count"`
+	AffQuota             float64  `json:"aff_quota"`
+	AffFrozenQuota       float64  `json:"aff_frozen_quota"`
+	AffHistoryQuota      float64  `json:"aff_history_quota"`
+	AffPendingWithdrawal float64  `json:"aff_pending_withdrawal,omitempty"`
+	AffTotalWithdrawn    float64  `json:"aff_total_withdrawn,omitempty"`
+	PaidWithdrawn        *float64 `json:"paid_withdrawn,omitempty"`
+	ClawbackDeducted     *float64 `json:"clawback_deducted,omitempty"`
 	// WalletMode indicates whether invite rebates settle into the standalone
 	// main-site affiliate wallet ("affiliate") or are unified into the user's
 	// active/suspended subsite commission wallet ("subsite").
@@ -539,6 +541,8 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		minWithdrawalAmountPtr          *float64
 		hasWithdrawalHistoryPtr         *bool
 		debtBalancePtr                  *float64
+		paidWithdrawnPtr                *float64
+		clawbackDeductedPtr             *float64
 		legacyPendingWithdrawalCountPtr *int64
 		unifiedWalletSummary            *AffiliateUnifiedWalletSummary
 	)
@@ -562,12 +566,16 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 
 		hasHistory := false
 		var debtBal float64
+		paidWithdrawn := totalWithdrawn
+		var clawbackDeducted float64
 		var legacyPending int64
 		if s != nil && s.subsiteService != nil && s.subsiteService.Repository() != nil {
 			if pRepo, ok := s.subsiteService.Repository().(PayoutWithdrawalRepository); ok && pRepo != nil {
 				if snap, sErr := pRepo.GetAffiliateWithdrawalSnapshot(ctx, userID, unifiedSubsiteID); sErr == nil && snap != nil {
 					hasHistory = snap.HasWithdrawalHistory
 					debtBal = snap.DebtBalance
+					paidWithdrawn = snap.PaidWithdrawn
+					clawbackDeducted = snap.ClawbackDeducted
 					legacyPending = snap.LegacyPendingWithdrawalCount
 					if walletMode == AffiliateWalletModeSubsite {
 						unifiedWalletSummary = snap.UnifiedWalletSummary
@@ -577,6 +585,8 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		}
 		hasWithdrawalHistoryPtr = &hasHistory
 		debtBalancePtr = &debtBal
+		paidWithdrawnPtr = &paidWithdrawn
+		clawbackDeductedPtr = &clawbackDeducted
 		legacyPendingWithdrawalCountPtr = &legacyPending
 	}
 	return &AffiliateDetail{
@@ -588,6 +598,8 @@ func (s *AffiliateService) GetAffiliateDetail(ctx context.Context, userID int64)
 		AffFrozenQuota:               summary.AffFrozenQuota,
 		AffPendingWithdrawal:         pendingWithdrawal,
 		AffTotalWithdrawn:            totalWithdrawn,
+		PaidWithdrawn:                paidWithdrawnPtr,
+		ClawbackDeducted:             clawbackDeductedPtr,
 		AffHistoryQuota:              summary.AffHistoryQuota,
 		WalletMode:                   walletMode,
 		UnifiedSubsiteID:             unifiedSubsiteIDPtr,

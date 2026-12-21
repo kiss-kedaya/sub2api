@@ -29,6 +29,9 @@ type AffiliateUnifiedWalletSummary struct {
 	AvailableCommission float64 `json:"available_commission"`
 	FrozenCommission    float64 `json:"frozen_commission"`
 	PendingWithdrawal   float64 `json:"pending_withdrawal"`
+	TotalWithdrawn      float64 `json:"total_withdrawn"`
+	PaidWithdrawn       float64 `json:"paid_withdrawn"`
+	ClawbackDeducted    float64 `json:"clawback_deducted"`
 	DebtBalance         float64 `json:"debt_balance"`
 }
 
@@ -37,6 +40,8 @@ type AffiliateUnifiedWalletSummary struct {
 type AffiliateWithdrawalUserSnapshot struct {
 	HasWithdrawalHistory         bool
 	DebtBalance                  float64
+	PaidWithdrawn                float64
+	ClawbackDeducted             float64
 	LegacyPendingWithdrawalCount int64
 	UnifiedWalletSummary         *AffiliateUnifiedWalletSummary
 }
@@ -669,6 +674,8 @@ func (s *SubsiteConsoleService) buildAffiliateReplayResult(
 			FrozenCommission:    summary.FrozenCommission,
 			PendingWithdrawal:   summary.PendingWithdrawal,
 			TotalWithdrawn:      summary.TotalWithdrawn,
+			PaidWithdrawn:       summary.PaidWithdrawn,
+			ClawbackDeducted:    summary.ClawbackDeducted,
 			DebtBalance:         summary.DebtBalance,
 		}
 	}

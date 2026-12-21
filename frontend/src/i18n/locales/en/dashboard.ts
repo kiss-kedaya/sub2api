@@ -1187,6 +1187,7 @@ export default {
       pendingWithdrawal: 'Pending Payout',
       minWithdrawalHint: 'Min withdrawal {amount}',
       totalWithdrawnHint: 'Total withdrawn {amount}',
+      clawbackDeductedHint: 'Also includes {amount} in referral rebate excess deductions (not payout withdrawals)',
       ratePill: 'Rebate Rate {rate}%',
       invitedPill: '{count} Invited'
     },

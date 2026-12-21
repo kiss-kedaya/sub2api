@@ -6,11 +6,12 @@ import { invalidateViewCache } from '@/utils/viewCache'
 
 import AffiliateView from '../AffiliateView.vue'
 
-const { copyToClipboard, getAffiliateDetail, getAffiliateRecords, transferAffiliateQuota, appStoreState, authStoreState } = vi.hoisted(() => ({
+const { copyToClipboard, getAffiliateDetail, getAffiliateRecords, transferAffiliateQuota, appStoreState, authStoreState, tMock } = vi.hoisted(() => ({
   copyToClipboard: vi.fn(),
   getAffiliateDetail: vi.fn(),
   getAffiliateRecords: vi.fn(),
   transferAffiliateQuota: vi.fn(),
+  tMock: vi.fn((key: string, _params?: Record<string, unknown>) => key),
   appStoreState: {
     cachedPublicSettings: { affiliate_enabled: true } as { affiliate_enabled?: boolean } | null,
     isTenantIsolated: false,
@@ -48,7 +49,7 @@ vi.mock('vue-i18n', async (importOriginal) => {
   return {
     ...actual,
     useI18n: () => ({
-      t: (key: string) => key,
+      t: tMock,
     }),
   }
 })
@@ -827,7 +828,84 @@ describe('AffiliateView', () => {
     expect(wrapper.find('[data-testid="affiliate-open-withdraw-btn"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="affiliate-tab-withdrawals"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="affiliate-unified-owner-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="affiliate-kpi-clawback-deducted-note"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="affiliate-transfer-btn"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('Role 1: uses paid_withdrawn with safe fallback and renders calm clawback note only when clawback_deducted > 0', async () => {
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 3,
+      aff_quota: 45.2,
+      aff_frozen_quota: 8.5,
+      aff_pending_withdrawal: 0,
+      aff_total_withdrawn: 10.84,
+      paid_withdrawn: 10.0,
+      clawback_deducted: 0.84,
+      aff_history_quota: 64.54,
+      effective_rebate_rate_percent: 20,
+      wallet_mode: 'affiliate',
+      withdrawal_enabled: true,
+      min_withdrawal_amount: 10,
+      has_withdrawal_history: true,
+      debt_balance: 0,
+      invitees: [],
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+          AffiliateWithdrawalsTab: { template: '<div data-testid="stub-withdrawals-tab">withdrawals</div>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="affiliate-kpi-clawback-deducted-note"]').exists()).toBe(true)
+    expect(tMock).toHaveBeenCalledWith('affiliate.stats.totalWithdrawnHint', { amount: '$10.00' })
+    expect(tMock).not.toHaveBeenCalledWith('affiliate.stats.totalWithdrawnHint', { amount: '$10.84' })
+    expect(tMock).toHaveBeenCalledWith('affiliate.stats.clawbackDeductedHint', { amount: '$0.84' })
+    wrapper.unmount()
+  })
+
+  it('Role 1: falls back safely to aff_total_withdrawn and hides clawback note when fields are omitted', async () => {
+    getAffiliateDetail.mockResolvedValue({
+      user_id: 1,
+      aff_code: affiliateCode,
+      inviter_id: null,
+      aff_count: 3,
+      aff_quota: 45.2,
+      aff_frozen_quota: 8.5,
+      aff_pending_withdrawal: 0,
+      aff_total_withdrawn: 60.0,
+      aff_history_quota: 113.7,
+      effective_rebate_rate_percent: 20,
+      wallet_mode: 'affiliate',
+      withdrawal_enabled: true,
+      min_withdrawal_amount: 10,
+      has_withdrawal_history: true,
+      debt_balance: 0,
+      invitees: [],
+    })
+
+    const wrapper = mount(AffiliateView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<main><slot /></main>' },
+          Icon: true,
+          AffiliateWithdrawalsTab: { template: '<div data-testid="stub-withdrawals-tab">withdrawals</div>' },
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(tMock).toHaveBeenCalledWith('affiliate.stats.totalWithdrawnHint', { amount: '$60.00' })
+    expect(wrapper.find('[data-testid="affiliate-kpi-clawback-deducted-note"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

@@ -1190,6 +1190,7 @@ export default {
       pendingWithdrawal: '提现审核中',
       minWithdrawalHint: '最低提现 {amount}',
       totalWithdrawnHint: '累计已提现 {amount}',
+      clawbackDeductedHint: '另含下级返利超额扣差 {amount}（非提现打款）',
       ratePill: '返利比例 {rate}%',
       invitedPill: '已邀请 {count} 人'
     },

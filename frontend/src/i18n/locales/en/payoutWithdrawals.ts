@@ -16,6 +16,7 @@ export default {
       frozenHint: 'Auto-unlocks after freeze window',
       totalWithdrawn: 'Total Withdrawn',
       totalWithdrawnHint: 'Settled payouts to date',
+      clawbackDeductedNote: 'Also includes {amount} in referral rebate excess deductions (not payout withdrawals)',
     },
     debtAlertTitle: 'Outstanding debt ({amount}) must be cleared before withdrawing',
     debtAlertDescription: 'New withdrawal requests are paused until future credits offset your outstanding debt balance.',
