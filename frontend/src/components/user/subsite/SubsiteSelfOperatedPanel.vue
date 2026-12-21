@@ -1176,6 +1176,8 @@ function serializeGroupVideoModelPrices(
 const groupDialogOpen = ref(false)
 const sortModalOpen = ref(false)
 const editingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
+const editingGroupHasSortOrder = ref(false)
+const initialGroupSortOrderInput = ref('0')
 const groupForm = reactive({
   name: '',
   description: '',
@@ -1603,11 +1605,13 @@ function openCreateGroupDialog() {
 
 function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   editingGroup.value = group
+  editingGroupHasSortOrder.value = typeof group.sort_order === 'number' && Number.isFinite(group.sort_order)
+  initialGroupSortOrderInput.value = String(group.sort_order ?? 0)
   groupForm.name = group.name
   groupForm.description = group.description || ''
   groupForm.platform = group.platform
   groupForm.rate_multiplier_input = String(group.rate_multiplier)
-  groupForm.sort_order_input = String(group.sort_order ?? 0)
+  groupForm.sort_order_input = initialGroupSortOrderInput.value
   groupForm.is_exclusive = false
   groupForm.self_operated_funding_mode = group.self_operated_funding_mode || 'bonus_only'
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
@@ -1669,8 +1673,12 @@ async function handleSaveGroup() {
   }
 
   const rawSortStr = String(groupForm.sort_order_input ?? '').trim()
+  const shouldSendSortOrder =
+    !editingGroup.value ||
+    editingGroupHasSortOrder.value ||
+    rawSortStr !== initialGroupSortOrderInput.value
   const parsedSortOrder = rawSortStr === '' ? 0 : Number(rawSortStr)
-  if (!Number.isInteger(parsedSortOrder) || parsedSortOrder < 0 || parsedSortOrder > 1000000) {
+  if (shouldSendSortOrder && (!Number.isInteger(parsedSortOrder) || parsedSortOrder < 0 || parsedSortOrder > 1000000)) {
     appStore.showError(t('subsiteAdmin.pricing.sortOrder.invalidInput'))
     return
   }
@@ -1682,7 +1690,7 @@ async function handleSaveGroup() {
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
         rate_multiplier: rateMultiplier,
-        sort_order: parsedSortOrder,
+        ...(shouldSendSortOrder ? { sort_order: parsedSortOrder } : {}),
         is_exclusive: groupForm.is_exclusive,
         self_operated_funding_mode: groupForm.self_operated_funding_mode,
         daily_limit_usd: parseOptionalLimit(groupForm.daily_limit_usd),

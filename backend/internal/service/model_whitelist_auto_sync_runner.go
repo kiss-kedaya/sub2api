@@ -53,13 +53,14 @@ var ErrModelWhitelistAutoSyncUnavailable = infraerrors.ServiceUnavailable(
 
 // Reasons a run can finish without writing the account.
 const (
-	ModelWhitelistAutoSyncSkipDisabled     = "disabled"
-	ModelWhitelistAutoSyncSkipCustomMap    = "custom_mapping"
-	ModelWhitelistAutoSyncSkipEmptyCatalog = "empty_catalog"
-	ModelWhitelistAutoSyncSkipConcurrent   = "concurrent_edit"
-	ModelWhitelistAutoSyncSkipNotDue       = "not_due"
-	ModelWhitelistAutoSyncSkipNotAPIKey    = "not_apikey_account"
-	ModelWhitelistAutoSyncSkipLocked       = "locked"
+	ModelWhitelistAutoSyncSkipDisabled       = "disabled"
+	ModelWhitelistAutoSyncSkipCustomMap      = "custom_mapping"
+	ModelWhitelistAutoSyncSkipEmptyCatalog   = "empty_catalog"
+	ModelWhitelistAutoSyncSkipConcurrent     = "concurrent_edit"
+	ModelWhitelistAutoSyncSkipNotDue         = "not_due"
+	ModelWhitelistAutoSyncSkipNotAPIKey      = "not_apikey_account"
+	ModelWhitelistAutoSyncSkipSubsiteAccount = "subsite_account"
+	ModelWhitelistAutoSyncSkipLocked         = "locked"
 )
 
 // ModelWhitelistAutoSyncState is persisted in accounts.extra. Timestamps are
@@ -396,6 +397,9 @@ func (s *ModelWhitelistAutoSyncService) RunDue(ctx context.Context) error {
 			continue
 		}
 		account = freshAccount
+		if isSubsiteOwnedAccountForModelSync(account) {
+			continue
+		}
 		enabled, interval, ok := modelWhitelistAutoSyncConfigWithDefault(account.Extra, settings.DefaultIntervalHours)
 		if !ok || !enabled || !account.IsActive() {
 			continue
@@ -451,6 +455,9 @@ func (s *ModelWhitelistAutoSyncService) runNowUnderGlobalLease(ctx context.Conte
 	}
 	if account.Type != AccountTypeAPIKey {
 		return ModelWhitelistAutoSyncResult{AccountID: accountID, SkippedReason: ModelWhitelistAutoSyncSkipNotAPIKey, State: decodeModelWhitelistAutoSyncState(account.Extra)}, nil
+	}
+	if isSubsiteOwnedAccountForModelSync(account) {
+		return ModelWhitelistAutoSyncResult{AccountID: accountID, SkippedReason: ModelWhitelistAutoSyncSkipSubsiteAccount, State: decodeModelWhitelistAutoSyncState(account.Extra)}, nil
 	}
 	if !account.IsActive() {
 		return ModelWhitelistAutoSyncResult{AccountID: accountID, SkippedReason: ModelWhitelistAutoSyncSkipDisabled, State: decodeModelWhitelistAutoSyncState(account.Extra)}, nil
@@ -533,8 +540,16 @@ func (s *ModelWhitelistAutoSyncService) syncAccount(ctx context.Context, account
 	return s.syncAccountWithDefault(ctx, account, interval, modelWhitelistAutoSyncDefaultIntervalHours)
 }
 
+func isSubsiteOwnedAccountForModelSync(account *Account) bool {
+	return account != nil && account.SubsiteID != nil && *account.SubsiteID > 0
+}
+
 func (s *ModelWhitelistAutoSyncService) syncAccountWithDefault(ctx context.Context, account *Account, interval time.Duration, defaultHours int) (ModelWhitelistAutoSyncResult, error) {
 	result := ModelWhitelistAutoSyncResult{AccountID: account.ID}
+	if isSubsiteOwnedAccountForModelSync(account) {
+		result.SkippedReason = ModelWhitelistAutoSyncSkipSubsiteAccount
+		return result, nil
+	}
 	now := s.currentTime()
 
 	_, custom, err := modelWhitelistBaselineMapping(account)

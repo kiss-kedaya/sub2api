@@ -764,12 +764,14 @@ type SubmitSubsiteApplicationAtomicInput struct {
 }
 
 type AdminSubsiteConfigResult struct {
-	EffectiveCnameTarget  string
-	DBCnameTarget         string
-	EnvCnameTarget        string
-	SelfApplyConfig       SubsiteSelfApplyConfig
-	WildcardBaseDomains   []string
-	WildcardMaxPerSubsite int
+	EffectiveCnameTarget      string
+	DBCnameTarget             string
+	EnvCnameTarget            string
+	SelfApplyConfig           SubsiteSelfApplyConfig
+	WildcardBaseDomains       []string
+	WildcardMaxPerSubsite     int
+	WildcardReservedPrefixes  map[string][]string
+	WildcardReservedConflicts []SubsiteWildcardReservedConflict
 }
 
 // subsiteOwnerMembershipCleaner is an optional SubsiteRepository extension
@@ -1515,11 +1517,24 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 	}
 
 	var wildcardCfg SubsiteWildcardConfig
-	if wildcard.BaseDomains == nil || wildcard.MaxPerSubsite == nil {
+	if wildcard.BaseDomains == nil || wildcard.MaxPerSubsite == nil || wildcard.ReservedPrefixes == nil {
 		var err error
 		wildcardCfg, err = s.ResolveWildcardConfigStrict(ctx)
 		if err != nil {
 			return AdminSubsiteConfigResult{}, err
+		}
+	}
+
+	effectiveBases := wildcardCfg.BaseDomains
+	if wildcard.BaseDomains != nil {
+		effectiveBases = validatedWildcardDomains
+	}
+	var validatedReservedPrefixes map[string][]string
+	if wildcard.ReservedPrefixes != nil {
+		var rErr error
+		validatedReservedPrefixes, rErr = ValidateWildcardReservedPrefixesUpdate(*wildcard.ReservedPrefixes, effectiveBases, wildcard.BaseDomains != nil)
+		if rErr != nil {
+			return AdminSubsiteConfigResult{}, rErr
 		}
 	}
 
@@ -1563,6 +1578,12 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 		wildcardCfg.MaxPerSubsite = *validatedWildcardMax
 		updates[SettingKeySubsiteWildcardMaxPerSubsite] = strconv.Itoa(*validatedWildcardMax)
 	}
+	if wildcard.ReservedPrefixes != nil {
+		wildcardCfg.ReservedPrefixes = validatedReservedPrefixes
+		updates[SettingKeySubsiteWildcardReservedPrefixes] = marshalWildcardReservedPrefixes(validatedReservedPrefixes)
+	} else {
+		wildcardCfg.ReservedPrefixes = filterWildcardReservedPrefixesByBases(wildcardCfg.ReservedPrefixes, effectiveBases)
+	}
 
 	if len(updates) > 0 {
 		if err := s.settingService.SetRawSettings(ctx, updates); err != nil {
@@ -1583,13 +1604,24 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 	if wildcardCfg.BaseDomains == nil {
 		wildcardCfg.BaseDomains = []string{}
 	}
+	if wildcardCfg.ReservedPrefixes == nil {
+		wildcardCfg.ReservedPrefixes = map[string][]string{}
+	}
+	// Report already-claimed wildcard domains matching reserved prefixes read-only;
+	// never auto-deactivate existing domains.
+	conflicts, _ := s.ListWildcardReservedConflicts(ctx, wildcardCfg.ReservedPrefixes)
+	if conflicts == nil {
+		conflicts = []SubsiteWildcardReservedConflict{}
+	}
 	return AdminSubsiteConfigResult{
-		EffectiveCnameTarget:  effective,
-		DBCnameTarget:         dbVal,
-		EnvCnameTarget:        envVal,
-		SelfApplyConfig:       selfApplyCfg,
-		WildcardBaseDomains:   wildcardCfg.BaseDomains,
-		WildcardMaxPerSubsite: wildcardCfg.MaxPerSubsite,
+		EffectiveCnameTarget:      effective,
+		DBCnameTarget:             dbVal,
+		EnvCnameTarget:            envVal,
+		SelfApplyConfig:           selfApplyCfg,
+		WildcardBaseDomains:       wildcardCfg.BaseDomains,
+		WildcardMaxPerSubsite:     wildcardCfg.MaxPerSubsite,
+		WildcardReservedPrefixes:  wildcardCfg.ReservedPrefixes,
+		WildcardReservedConflicts: conflicts,
 	}, nil
 }
 

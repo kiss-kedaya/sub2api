@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -476,6 +477,7 @@ func (s *SubsiteService) allowWildcardBaseNewCertTLSAsk(ctx context.Context, dom
 }
 
 var subsiteWildcardPrefixRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$`)
+var subsiteWildcardReservedLabelRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // subsiteWildcardReservedPrefixes blocks infrastructure, platform, auth, payment,
 // regional edge, and well-known labels from being claimed as subsite wildcard prefixes.
@@ -504,16 +506,39 @@ var subsiteWildcardReservedPrefixes = map[string]struct{}{
 	"verify": {}, "acme": {}, "letsencrypt": {}, "caddy": {}, "nginx": {}, "cloudflare": {}, "safeline": {},
 }
 
+// SubsiteWildcardReservedConflict identifies an existing claimed wildcard domain
+// that matches an admin-configured reserved prefix (reported read-only so admins
+// decide how to handle it; never auto-deactivated).
+type SubsiteWildcardReservedConflict struct {
+	DomainID      int64  `json:"domain_id"`
+	SubsiteID     int64  `json:"subsite_id"`
+	SiteName      string `json:"site_name"`
+	SubsiteStatus string `json:"subsite_status"`
+	Domain        string `json:"domain"`
+	BaseDomain    string `json:"base_domain"`
+	Prefix        string `json:"prefix"`
+	Status        string `json:"status"`
+	IsPrimary     bool   `json:"is_primary"`
+}
+
 // SubsiteWildcardConfig describes the platform-wide neutral wildcard base-domain settings.
 type SubsiteWildcardConfig struct {
-	BaseDomains   []string
-	MaxPerSubsite int
+	BaseDomains      []string
+	MaxPerSubsite    int
+	ReservedPrefixes map[string][]string
 }
 
 // SubsiteWildcardConfigUpdate carries optional updates for admin wildcard config saves.
 type SubsiteWildcardConfigUpdate struct {
-	BaseDomains   *[]string
-	MaxPerSubsite *int
+	BaseDomains      *[]string
+	MaxPerSubsite    *int
+	ReservedPrefixes *map[string][]string
+}
+
+// subsiteWildcardConflictLister is an optional SubsiteRepository extension that
+// finds existing wildcard domains matching admin-configured reserved prefixes.
+type subsiteWildcardConflictLister interface {
+	ListWildcardDomainsByBaseAndPrefixes(ctx context.Context, reserved map[string][]string) ([]SubsiteWildcardReservedConflict, error)
 }
 
 // subsiteWildcardDomainCreator is an optional SubsiteRepository extension that
@@ -671,13 +696,192 @@ func parseSubsiteWildcardMaxPerSubsite(raw string) int {
 	return v
 }
 
+// ParseSubsiteWildcardReservedPrefixes parses the persisted JSON map of
+// base_domain -> []prefix, normalizing domain keys and exact-match prefixes to lowercase.
+func ParseSubsiteWildcardReservedPrefixes(raw string) map[string][]string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return map[string][]string{}
+	}
+	var parsed map[string][]string
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return map[string][]string{}
+	}
+	out := make(map[string][]string, len(parsed))
+	for rawBase, rawPrefixes := range parsed {
+		base, err := NormalizeSubsiteDomain(rawBase)
+		if err != nil {
+			continue
+		}
+		seen := make(map[string]struct{}, len(rawPrefixes))
+		clean := make([]string, 0, len(rawPrefixes))
+		for _, item := range rawPrefixes {
+			prefix := strings.ToLower(strings.TrimSpace(item))
+			if prefix == "" || hasUnsafeSubsiteChars(item) || !subsiteWildcardReservedLabelRe.MatchString(prefix) {
+				continue
+			}
+			if _, dup := seen[prefix]; dup {
+				continue
+			}
+			seen[prefix] = struct{}{}
+			clean = append(clean, prefix)
+			if len(clean) >= SubsiteMaxWildcardReservedPrefixesPerBase {
+				break
+			}
+		}
+		if len(clean) > 0 {
+			sort.Strings(clean)
+			out[base] = clean
+		}
+	}
+	return out
+}
+
+// IsPlatformReservedWildcardPrefix checks exact case-insensitive match between
+// a claimed prefix and the admin-configured reserved list for the target base domain.
+func IsPlatformReservedWildcardPrefix(reserved map[string][]string, baseDomain, prefix string) bool {
+	if len(reserved) == 0 {
+		return false
+	}
+	normBase := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(baseDomain), "."))
+	normPrefix := strings.ToLower(strings.TrimSpace(prefix))
+	if normBase == "" || normPrefix == "" {
+		return false
+	}
+	list, ok := reserved[normBase]
+	if !ok {
+		return false
+	}
+	for _, entry := range list {
+		if strings.ToLower(strings.TrimSpace(entry)) == normPrefix {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateWildcardReservedPrefixesUpdate validates admin-supplied per-base reserved prefixes.
+// Keys must be valid domains belonging to allowedBases (when allowedBases is non-nil);
+// prefixes are exact-match, case-insensitive DNS labels (1..63 chars).
+func ValidateWildcardReservedPrefixesUpdate(raw map[string][]string, allowedBases []string, pruneUnknownBases bool) (map[string][]string, error) {
+	allowedSet := make(map[string]struct{}, len(allowedBases))
+	for _, base := range allowedBases {
+		if norm, err := NormalizeSubsiteDomain(base); err == nil {
+			allowedSet[norm] = struct{}{}
+		}
+	}
+	out := make(map[string][]string, len(raw))
+	for rawBase, rawPrefixes := range raw {
+		normBase, err := NormalizeSubsiteDomain(rawBase)
+		if err != nil {
+			return nil, infraerrors.BadRequest(
+				"INVALID_WILDCARD_RESERVED_PREFIXES",
+				fmt.Sprintf("invalid wildcard base domain %q for reserved prefixes", strings.TrimSpace(rawBase)),
+			)
+		}
+		if _, ok := allowedSet[normBase]; !ok {
+			if pruneUnknownBases {
+				continue
+			}
+			return nil, infraerrors.BadRequest(
+				"INVALID_WILDCARD_RESERVED_PREFIXES",
+				fmt.Sprintf("wildcard base domain %q is not configured", normBase),
+			)
+		}
+		seen := make(map[string]struct{}, len(rawPrefixes))
+		clean := make([]string, 0, len(rawPrefixes))
+		for _, item := range rawPrefixes {
+			trimmed := strings.TrimSpace(item)
+			if trimmed == "" {
+				continue
+			}
+			if hasUnsafeSubsiteChars(item) {
+				return nil, infraerrors.BadRequest(
+					"INVALID_WILDCARD_RESERVED_PREFIXES",
+					fmt.Sprintf("invalid reserved prefix %q", trimmed),
+				)
+			}
+			normPrefix := strings.ToLower(trimmed)
+			if !subsiteWildcardReservedLabelRe.MatchString(normPrefix) {
+				return nil, infraerrors.BadRequest(
+					"INVALID_WILDCARD_RESERVED_PREFIXES",
+					fmt.Sprintf("invalid reserved prefix %q: use 1-63 letters, digits, or hyphens without leading/trailing hyphens", trimmed),
+				)
+			}
+			if _, dup := seen[normPrefix]; dup {
+				continue
+			}
+			seen[normPrefix] = struct{}{}
+			clean = append(clean, normPrefix)
+			if len(clean) > SubsiteMaxWildcardReservedPrefixesPerBase {
+				return nil, infraerrors.BadRequest(
+					"INVALID_WILDCARD_RESERVED_PREFIXES",
+					fmt.Sprintf("reserved prefixes for %s cannot exceed %d entries", normBase, SubsiteMaxWildcardReservedPrefixesPerBase),
+				)
+			}
+		}
+		if len(clean) > 0 {
+			sort.Strings(clean)
+			out[normBase] = clean
+		}
+	}
+	return out, nil
+}
+
+func filterWildcardReservedPrefixesByBases(reserved map[string][]string, bases []string) map[string][]string {
+	out := make(map[string][]string)
+	if len(reserved) == 0 || len(bases) == 0 {
+		return out
+	}
+	for _, base := range bases {
+		norm := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(base), "."))
+		if list, ok := reserved[norm]; ok && len(list) > 0 {
+			cp := make([]string, len(list))
+			copy(cp, list)
+			out[norm] = cp
+		}
+	}
+	return out
+}
+
+func marshalWildcardReservedPrefixes(reserved map[string][]string) string {
+	if len(reserved) == 0 {
+		return "{}"
+	}
+	blob, err := json.Marshal(reserved)
+	if err != nil {
+		return "{}"
+	}
+	return string(blob)
+}
+
+// ListWildcardReservedConflicts returns existing claimed wildcard domains that match
+// any admin-configured reserved prefix (read-only; never mutates existing domains).
+func (s *SubsiteService) ListWildcardReservedConflicts(ctx context.Context, reserved map[string][]string) ([]SubsiteWildcardReservedConflict, error) {
+	if s == nil || s.repo == nil || len(reserved) == 0 {
+		return []SubsiteWildcardReservedConflict{}, nil
+	}
+	if lister, ok := s.repo.(subsiteWildcardConflictLister); ok && lister != nil {
+		conflicts, err := lister.ListWildcardDomainsByBaseAndPrefixes(ctx, reserved)
+		if err != nil {
+			return nil, err
+		}
+		if conflicts == nil {
+			return []SubsiteWildcardReservedConflict{}, nil
+		}
+		return conflicts, nil
+	}
+	return []SubsiteWildcardReservedConflict{}, nil
+}
+
 // ResolveWildcardConfigStrict reads the platform-wide wildcard base-domain settings
 // directly from the settings store and strips any domain that now conflicts with
 // main-site or reserved domains (fail-closed defense-in-depth).
 func (s *SubsiteService) ResolveWildcardConfigStrict(ctx context.Context) (SubsiteWildcardConfig, error) {
 	out := SubsiteWildcardConfig{
-		BaseDomains:   []string{},
-		MaxPerSubsite: SubsiteDefaultWildcardMaxPerSubsite,
+		BaseDomains:      []string{},
+		MaxPerSubsite:    SubsiteDefaultWildcardMaxPerSubsite,
+		ReservedPrefixes: map[string][]string{},
 	}
 	if s == nil || s.settingService == nil {
 		return out, nil
@@ -699,6 +903,11 @@ func (s *SubsiteService) ResolveWildcardConfigStrict(ctx context.Context) (Subsi
 		return out, err
 	} else if found {
 		out.MaxPerSubsite = parseSubsiteWildcardMaxPerSubsite(raw)
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteWildcardReservedPrefixes); err != nil {
+		return out, err
+	} else if found {
+		out.ReservedPrefixes = filterWildcardReservedPrefixesByBases(ParseSubsiteWildcardReservedPrefixes(raw), out.BaseDomains)
 	}
 	return out, nil
 }
@@ -971,6 +1180,9 @@ func (s *SubsiteService) ClaimWildcardDomain(
 	}
 	if s.isConflictingWildcardBaseDomain(ctx, baseDomain) {
 		return nil, ErrSubsiteWildcardBaseDomainMainSite
+	}
+	if IsPlatformReservedWildcardPrefix(cfg.ReservedPrefixes, baseDomain, prefix) {
+		return nil, ErrSubsiteWildcardPrefixPlatformReserved
 	}
 
 	fqdn, err := NormalizeSubsiteDomain(prefix + "." + baseDomain)

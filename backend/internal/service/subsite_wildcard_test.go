@@ -723,3 +723,84 @@ func (l *stubWildcardRedisLimiter) MarkDomainCertIssued(_ context.Context, _ str
 func (l *stubWildcardRedisLimiter) IsDomainCertIssued(_ context.Context, _ string) (bool, error) {
 	return false, nil
 }
+
+type stubWildcardConflictRepo struct {
+	*stubSubsiteRepo
+	domains []*SubsiteDomain
+}
+
+func (r *stubWildcardConflictRepo) ListWildcardDomainsByBaseAndPrefixes(_ context.Context, reserved map[string][]string) ([]SubsiteWildcardReservedConflict, error) {
+	out := make([]SubsiteWildcardReservedConflict, 0)
+	for _, d := range r.domains {
+		if d.IsWildcard() && IsPlatformReservedWildcardPrefix(reserved, d.WildcardBaseDomain, d.WildcardPrefix) {
+			out = append(out, SubsiteWildcardReservedConflict{
+				DomainID:      d.ID,
+				SubsiteID:     d.SubsiteID,
+				SiteName:      "Existing Subsite",
+				SubsiteStatus: SubsiteStatusActive,
+				Domain:        d.Domain,
+				BaseDomain:    d.WildcardBaseDomain,
+				Prefix:        d.WildcardPrefix,
+				Status:        d.Status,
+				IsPrimary:     d.IsPrimary,
+			})
+		}
+	}
+	return out, nil
+}
+
+func TestSubsiteWildcardReservedPrefixes_ValidateClaimAndReportConflictsWithoutDisabling(t *testing.T) {
+	ctx := context.Background()
+	mem := newStubSubsiteRepo()
+	mem.subsitesByID[50] = &Subsite{ID: 50, OwnerUserID: 500, Status: SubsiteStatusActive, SiteName: "Existing Subsite"}
+	settingRepo := &wildcardTestSettingRepo{
+		values: map[string]string{
+			SettingKeySubsiteWildcardBaseDomains:   `["sites.neutral-hub.net"]`,
+			SettingKeySubsiteWildcardMaxPerSubsite: "5",
+		},
+	}
+	cfg := &config.Config{Server: config.ServerConfig{FrontendURL: "https://brand.example.com"}}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	svc := NewSubsiteService(mem, cfg, settingSvc, nil, nil, nil)
+
+	// 1. Existing claimed domain "shop.sites.neutral-hub.net" before admin reserves "shop".
+	existing, err := svc.ClaimWildcardDomain(ctx, 50, "shop", "sites.neutral-hub.net", true)
+	require.NoError(t, err)
+	require.Equal(t, SubsiteDomainStatusActive, existing.Status)
+
+	// 2. Attach conflict lister & save reserved prefixes -> reports conflict, does NOT deactivate existing domain.
+	conflictRepo := &stubWildcardConflictRepo{
+		stubSubsiteRepo: mem,
+		domains:         []*SubsiteDomain{existing},
+	}
+	svc.repo = conflictRepo
+
+	reservedIn := map[string][]string{
+		"sites.neutral-hub.net": {"Shop", "shop", "VIP"},
+	}
+	res, err := svc.UpdateAdminSubsiteConfigWithWildcard(ctx, nil, SubsiteSelfApplyConfigUpdate{}, SubsiteWildcardConfigUpdate{
+		ReservedPrefixes: &reservedIn,
+	})
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{"sites.neutral-hub.net": {"shop", "vip"}}, res.WildcardReservedPrefixes)
+	require.Len(t, res.WildcardReservedConflicts, 1)
+	require.Equal(t, "shop.sites.neutral-hub.net", res.WildcardReservedConflicts[0].Domain)
+	require.Equal(t, SubsiteDomainStatusActive, existing.Status, "existing domain must NOT be auto-disabled")
+
+	// 3. New claim matching exact reserved prefix (case-insensitive) is rejected.
+	_, err = svc.ClaimWildcardDomain(ctx, 50, "VIP", "sites.neutral-hub.net", false)
+	require.ErrorIs(t, err, ErrSubsiteWildcardPrefixPlatformReserved)
+
+	// 4. Similar prefix with suffix ("shop01") is still allowed.
+	okDom, err := svc.ClaimWildcardDomain(ctx, 50, "shop01", "sites.neutral-hub.net", false)
+	require.NoError(t, err)
+	require.Equal(t, "shop01.sites.neutral-hub.net", okDom.Domain)
+
+	// 5. Invalid prefix syntax & unconfigured base domain rejected.
+	badLabel := map[string][]string{"sites.neutral-hub.net": {"-bad"}}
+	_, err = ValidateWildcardReservedPrefixesUpdate(badLabel, []string{"sites.neutral-hub.net"}, false)
+	require.Error(t, err)
+	badBase := map[string][]string{"other.example.net": {"shop"}}
+	_, err = ValidateWildcardReservedPrefixesUpdate(badBase, []string{"sites.neutral-hub.net"}, false)
+	require.Error(t, err)
+}

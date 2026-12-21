@@ -34,6 +34,7 @@ func (r *accountRepository) ListDueModelWhitelistAutoSyncAccounts(ctx context.Co
 		WHERE deleted_at IS NULL
 			AND status = 'active'
 			AND type = 'apikey'
+			AND subsite_id IS NULL
 			AND COALESCE(extra #>> '{model_whitelist_auto_sync,enabled}', 'true') <> 'false' 
 			AND (
 				extra #>> '{model_whitelist_auto_sync_state,next_run_at}' IS NULL
@@ -149,7 +150,8 @@ func (r *accountRepository) UpdateAccountModelMappingCAS(ctx context.Context, ac
 		WHERE id = $2
 			AND deleted_at IS NULL
 			AND status = 'active'
-			AND type = 'apikey'`+sealedGuardClause+`
+			AND type = 'apikey'
+			AND subsite_id IS NULL`+sealedGuardClause+`
 			AND COALESCE(credentials -> 'model_mapping', '{}'::jsonb) = $3::jsonb
 			AND (
 				(extra -> 'model_whitelist_auto_sync' IS NULL AND $4::jsonb IN ('null'::jsonb, '{}'::jsonb))

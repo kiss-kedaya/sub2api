@@ -597,7 +597,9 @@
             :max-per-subsite="wildcardMaxPerSubsite"
             :used-count="wildcardUsedCount"
             :claiming="claimingWildcardDomain"
+            :server-error="wildcardClaimError"
             @claim="handleClaimWildcardDomain"
+            @clear-error="wildcardClaimError = ''"
           />
 
           <!-- Inline Step-by-Step Domain Binding & Troubleshooting Wizard -->
@@ -5306,6 +5308,7 @@ const wildcardBaseDomains = ref<string[]>([])
 const wildcardMaxPerSubsite = ref(1)
 const wildcardUsedCount = ref(0)
 const claimingWildcardDomain = ref(false)
+const wildcardClaimError = ref('')
 const settingPrimaryDomainId = ref<number | null>(null)
 const wildcardCardRef = ref<{ resetPrefix: () => void } | null>(null)
 const newDomainInput = ref('')
@@ -5866,6 +5869,7 @@ async function handleAddDomain() {
 
 async function handleClaimWildcardDomain(payload: { prefix: string; base_domain: string; is_primary: boolean }) {
   claimingWildcardDomain.value = true
+  wildcardClaimError.value = ''
   try {
     const created = await subsiteAdminAPI.claimWildcardDomain(payload)
     wildcardCardRef.value?.resetPrefix()
@@ -5874,7 +5878,9 @@ async function handleClaimWildcardDomain(payload: { prefix: string; base_domain:
     await loadOverview()
   } catch (error) {
     if (isStepUpCancelled(error)) return
-    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    const message = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
+    wildcardClaimError.value = message
+    appStore.showError(message)
   } finally {
     claimingWildcardDomain.value = false
   }

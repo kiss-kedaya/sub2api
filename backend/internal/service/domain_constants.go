@@ -796,13 +796,15 @@ const SettingKeySubsiteCnameTarget = "subsite_cname_target"
 
 // Isolated neutral wildcard base-domain provisioning settings for subsites (Issue #1034).
 const (
-	SettingKeySubsiteWildcardBaseDomains   = "subsite_wildcard_base_domains"
-	SettingKeySubsiteWildcardMaxPerSubsite = "subsite_wildcard_max_per_subsite"
+	SettingKeySubsiteWildcardBaseDomains      = "subsite_wildcard_base_domains"
+	SettingKeySubsiteWildcardMaxPerSubsite    = "subsite_wildcard_max_per_subsite"
+	SettingKeySubsiteWildcardReservedPrefixes = "subsite_wildcard_reserved_prefixes"
 
-	SubsiteDefaultWildcardMaxPerSubsite = 1
-	SubsiteMinWildcardMaxPerSubsite     = 1
-	SubsiteMaxWildcardMaxPerSubsite     = 10
-	SubsiteMaxWildcardBaseDomains       = 10
+	SubsiteDefaultWildcardMaxPerSubsite       = 1
+	SubsiteMinWildcardMaxPerSubsite           = 1
+	SubsiteMaxWildcardMaxPerSubsite           = 10
+	SubsiteMaxWildcardBaseDomains             = 10
+	SubsiteMaxWildcardReservedPrefixesPerBase = 200
 )
 
 // Subsite self-application configuration keys and defaults.

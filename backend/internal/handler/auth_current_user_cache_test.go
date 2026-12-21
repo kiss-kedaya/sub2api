@@ -115,6 +115,25 @@ func TestCurrentUserCacheDropsExpiredEntriesWhenFull(t *testing.T) {
 	}
 }
 
+func TestCurrentUserCacheIsolatesHostSubsiteContext(t *testing.T) {
+	cache := &authCurrentUserCache{}
+	cache.putForHostWithVersion(42, 0, &currentUserResponse{RunMode: "main"}, 0)
+
+	gotMain, okMain := cache.getForHost(42, 0)
+	require.True(t, okMain)
+	require.Equal(t, "main", gotMain.RunMode)
+
+	_, okSub := cache.getForHost(42, 77)
+	require.False(t, okSub, "main-host entry must not be served to active subsite host")
+
+	cache.putForHostWithVersion(42, 77, &currentUserResponse{RunMode: "subsite"}, 0)
+	gotSub, okSub := cache.getForHost(42, 77)
+	require.True(t, okSub)
+	require.Equal(t, "subsite", gotSub.RunMode)
+	_, okMainAfter := cache.getForHost(42, 0)
+	require.False(t, okMainAfter, "subsite-host entry must not be served to main host")
+}
+
 // entriesSet inserts an entry with an explicit expiry, keeping the production
 // map shape so the sweep path is exercised.
 func (c *authCurrentUserCache) entriesSet(t *testing.T, userID int64, expires time.Time) {

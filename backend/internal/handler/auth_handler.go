@@ -1318,10 +1318,14 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 
 	reqCtx := c.Request.Context()
 	isolatedHost := isActiveSubsiteHost(reqCtx)
+	var hostSubsiteID int64
+	if tenant, hasTenant := service.SubsiteTenantFromContext(reqCtx); hasTenant && tenant != nil && tenant.IsActive() {
+		hostSubsiteID = tenant.ID
+	}
 
 	bypassCache := shouldBypassCurrentUserCache(c)
 	if !bypassCache {
-		if cached, ok := h.currentUserCache.get(subject.UserID); ok {
+		if cached, ok := h.currentUserCache.getForHost(subject.UserID, hostSubsiteID); ok {
 			var freshBonus *float64
 			if cached.cachedSubsiteID > 0 && h.subsiteService != nil {
 				if h.subsiteService.BonusRepository() != nil {
@@ -1447,7 +1451,7 @@ func (h *AuthHandler) GetCurrentUser(c *gin.Context) {
 			payload.OwnedSubsiteID = &idCopy
 		}
 	}
-	h.currentUserCache.putWithVersion(subject.UserID, payload, cacheVer)
+	h.currentUserCache.putForHostWithVersion(subject.UserID, hostSubsiteID, payload, cacheVer)
 	response.Success(c, projectCurrentUserResponse(payload, isolatedHost, bonusBalance, tenantProfile))
 }
 

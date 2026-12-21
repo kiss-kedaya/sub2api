@@ -203,6 +203,80 @@
           </form>
 
           <div
+            v-if="parsedWildcardBaseDomains.length > 0"
+            class="space-y-2.5 rounded-xl border border-default bg-elevated/30 p-3"
+            data-testid="admin-wildcard-reserved-prefixes-section"
+          >
+            <div>
+              <p class="text-xs font-semibold text-highlighted">
+                {{ t('admin.subsites.wildcardConfig.reservedPrefixesTitle') }}
+              </p>
+              <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
+                {{ t('admin.subsites.wildcardConfig.reservedPrefixesHint') }}
+              </p>
+            </div>
+            <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <UFormField
+                v-for="domain in parsedWildcardBaseDomains"
+                :key="domain"
+                :label="`*.${domain}`"
+              >
+                <UTextarea
+                  v-model="wildcardReservedPrefixInputs[domain]"
+                  :rows="3"
+                  class="w-full font-mono text-xs"
+                  :placeholder="t('admin.subsites.wildcardConfig.reservedPrefixesPlaceholder')"
+                  :data-testid="`admin-wildcard-reserved-input-${domain}`"
+                />
+              </UFormField>
+            </div>
+          </div>
+
+          <UAlert
+            v-if="cnameConfig.wildcard_reserved_conflicts?.length"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-triangle-alert"
+            :title="t('admin.subsites.wildcardConfig.conflictsTitle')"
+            :description="t('admin.subsites.wildcardConfig.conflictsDesc')"
+            data-testid="admin-wildcard-reserved-conflicts"
+          >
+            <template #description>
+              <div class="mt-2 space-y-2">
+                <p class="text-xs">{{ t('admin.subsites.wildcardConfig.conflictsDesc') }}</p>
+                <div class="divide-y divide-warning/20 overflow-hidden rounded-lg border border-warning/25 bg-default/70">
+                  <div
+                    v-for="conflict in cnameConfig.wildcard_reserved_conflicts"
+                    :key="conflict.domain_id"
+                    class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    :data-testid="`admin-wildcard-conflict-row-${conflict.domain_id}`"
+                  >
+                    <div class="flex min-w-0 flex-wrap items-center gap-2">
+                      <code class="font-mono font-semibold text-highlighted">{{ conflict.domain }}</code>
+                      <span class="text-muted">
+                        {{ t('admin.subsites.wildcardConfig.conflictSubsiteLabel', { id: conflict.subsite_id }) }}
+                        <template v-if="conflict.site_name">· {{ conflict.site_name }}</template>
+                      </span>
+                      <UBadge color="neutral" variant="subtle" size="xs">{{ conflict.status }}</UBadge>
+                      <UBadge v-if="conflict.is_primary" color="primary" variant="subtle" size="xs">
+                        {{ t('admin.subsites.wildcardConfig.conflictPrimaryBadge') }}
+                      </UBadge>
+                    </div>
+                    <UButton
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      :label="t('admin.subsites.wildcardConfig.conflictManageDomains')"
+                      :data-testid="`admin-wildcard-conflict-manage-${conflict.domain_id}`"
+                      @click="handleOpenConflictSubsiteDomains(conflict.subsite_id)"
+                    />
+                  </div>
+                </div>
+              </div>
+            </template>
+          </UAlert>
+
+          <div
             v-if="cnameConfig.wildcard_base_domains?.length"
             class="flex flex-wrap items-center gap-1.5"
             data-testid="admin-wildcard-active-chips"
@@ -2582,6 +2656,23 @@ const savingSelfApplyConfig = ref(false)
 const cnameTargetInput = ref('')
 const wildcardBaseDomainsInput = ref('')
 const wildcardMaxPerSubsiteInput = ref('1')
+const wildcardReservedPrefixInputs = reactive<Record<string, string>>({})
+const WILDCARD_RESERVED_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+const parsedWildcardBaseDomains = computed(() => {
+  const entries = wildcardBaseDomainsInput.value
+    .split(/[\n,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const clean = normalizeAndValidateSubsiteDomain(entry)
+    if (!clean || seen.has(clean)) continue
+    seen.add(clean)
+    out.push(clean)
+  }
+  return out
+})
 const cnameConfig = reactive<AdminSubsiteConfig>({
   cname_target: '',
   db_cname_target: '',
@@ -2597,6 +2688,8 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   default_commission_freeze_days: 7,
   wildcard_base_domains: [],
   wildcard_max_per_subsite: 1,
+  wildcard_reserved_prefixes: {},
+  wildcard_reserved_conflicts: [],
 })
 
 const minWithdrawalInConfig = ref(false)
@@ -2678,10 +2771,49 @@ function syncWildcardConfigState(cfg: AdminSubsiteConfig) {
     typeof cfg.wildcard_max_per_subsite === 'number' && Number.isFinite(cfg.wildcard_max_per_subsite) && cfg.wildcard_max_per_subsite >= 1
       ? Math.trunc(cfg.wildcard_max_per_subsite)
       : 1
+  const reservedMap: Record<string, string[]> = {}
+  if (cfg.wildcard_reserved_prefixes && typeof cfg.wildcard_reserved_prefixes === 'object') {
+    for (const [rawBase, prefixes] of Object.entries(cfg.wildcard_reserved_prefixes)) {
+      const base = rawBase.trim().toLowerCase()
+      if (!base || !Array.isArray(prefixes)) continue
+      reservedMap[base] = prefixes.map((p) => String(p).trim().toLowerCase()).filter(Boolean)
+    }
+  }
   cnameConfig.wildcard_base_domains = list
   cnameConfig.wildcard_max_per_subsite = maxPer
+  cnameConfig.wildcard_reserved_prefixes = reservedMap
+  cnameConfig.wildcard_reserved_conflicts = Array.isArray(cfg.wildcard_reserved_conflicts)
+    ? cfg.wildcard_reserved_conflicts
+    : []
   wildcardBaseDomainsInput.value = list.join('\n')
   wildcardMaxPerSubsiteInput.value = String(maxPer)
+  for (const key of Object.keys(wildcardReservedPrefixInputs)) {
+    if (!list.includes(key)) {
+      delete wildcardReservedPrefixInputs[key]
+    }
+  }
+  for (const base of list) {
+    wildcardReservedPrefixInputs[base] = (reservedMap[base] ?? []).join('\n')
+  }
+}
+
+async function handleOpenConflictSubsiteDomains(subsiteId: number) {
+  const existing = subsites.value.find((s) => s.id === subsiteId)
+  if (existing) {
+    openDomainsDialog(existing)
+    return
+  }
+  if (typeof subsitesAPI.getById === 'function') {
+    try {
+      const fetched = await subsitesAPI.getById(subsiteId)
+      if (fetched) {
+        openDomainsDialog(fetched)
+      }
+    } catch (error) {
+      if (isStepUpCancelled(error)) return
+      appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+    }
+  }
 }
 
 async function handleSaveWildcardConfig() {
@@ -2708,12 +2840,38 @@ async function handleSaveWildcardConfig() {
     appStore.showError(t('admin.subsites.wildcardConfig.invalidMaxPerSubsite'))
     return
   }
+  const reservedPrefixes: Record<string, string[]> = {}
+  for (const base of normalized) {
+    const lines = String(wildcardReservedPrefixInputs[base] ?? '')
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const cleanPrefixes: string[] = []
+    const prefixSeen = new Set<string>()
+    for (const line of lines) {
+      const lower = line.toLowerCase()
+      if (!WILDCARD_RESERVED_LABEL_RE.test(lower)) {
+        appStore.showError(
+          t('admin.subsites.wildcardConfig.invalidReservedPrefix', { domain: base, prefix: line }),
+        )
+        return
+      }
+      if (!prefixSeen.has(lower)) {
+        prefixSeen.add(lower)
+        cleanPrefixes.push(lower)
+      }
+    }
+    if (cleanPrefixes.length > 0) {
+      reservedPrefixes[base] = cleanPrefixes
+    }
+  }
 
   savingWildcardConfig.value = true
   try {
     const cfg = await subsitesAPI.updateConfig({
       wildcard_base_domains: normalized,
       wildcard_max_per_subsite: parsedMax,
+      wildcard_reserved_prefixes: reservedPrefixes,
     })
     syncWildcardConfigState(cfg)
     appStore.showSuccess(t('admin.subsites.wildcardConfig.saveSuccess'))

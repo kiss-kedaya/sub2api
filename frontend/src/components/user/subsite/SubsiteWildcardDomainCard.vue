@@ -8,10 +8,12 @@ const props = defineProps<{
   maxPerSubsite: number
   usedCount: number
   claiming?: boolean
+  serverError?: string
 }>()
 
 const emit = defineEmits<{
   claim: [payload: { prefix: string; base_domain: string; is_primary: boolean }]
+  'clear-error': []
 }>()
 
 const { t } = useI18n()
@@ -46,8 +48,14 @@ const prefixValidation = computed(() => {
   return validateSubsiteWildcardPrefix(raw)
 })
 
+watch([prefixInput, selectedBaseDomain], () => {
+  if (props.serverError) {
+    emit('clear-error')
+  }
+})
+
 const validationErrorText = computed(() => {
-  if (!prefixValidation.value || prefixValidation.value.valid) return ''
+  if (!prefixValidation.value || prefixValidation.value.valid) return props.serverError || ''
   return prefixValidation.value.reason === 'reserved'
     ? t('subsiteAdmin.domains.wildcard.reservedPrefix')
     : t('subsiteAdmin.domains.wildcard.invalidPrefix')

@@ -968,6 +968,23 @@ func TestSubsiteHandler_Config_WildcardBaseDomainsValidationAndPersistence(t *te
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"wildcard_base_domains":["sites.neutral-sub.net"]`)
 	require.Contains(t, w.Body.String(), `"wildcard_max_per_subsite":2`)
+
+	// Rejects reserved prefix for unconfigured base domain.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"wildcard_reserved_prefixes":{"unconfigured.net":["shop"]}}`)))
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "INVALID_WILDCARD_RESERVED_PREFIXES")
+
+	// Saves per-base reserved prefixes (normalized lowercase & deduped) and echoes them on GET.
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"wildcard_reserved_prefixes":{"sites.neutral-sub.net":["Shop","shop","vip"]}}`)))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"wildcard_reserved_prefixes":{"sites.neutral-sub.net":["shop","vip"]}`)
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"wildcard_reserved_prefixes":{"sites.neutral-sub.net":["shop","vip"]}`)
 }
 
 func TestSubsiteHandler_UpdatePolicy_TogglesAllowOnlineBalanceClawback(t *testing.T) {

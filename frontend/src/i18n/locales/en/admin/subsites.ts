@@ -67,7 +67,16 @@ export default {
       save: 'Save Wildcard Config',
       saveSuccess: 'Wildcard base domain configuration updated',
       invalidDomain: 'Invalid base domain "{domain}" (no IP, scheme, *. wildcard, or path)',
-      invalidMaxPerSubsite: 'Per-subsite quota must be an integer between 1 and 10'
+      invalidMaxPerSubsite: 'Per-subsite quota must be an integer between 1 and 10',
+      reservedPrefixesTitle: 'Reserved Prefixes per Base Domain (subsite claims only)',
+      reservedPrefixesHint: 'One prefix per line, exact match, case-insensitive (e.g. reserving "shop" blocks shop.<base> while allowing shop01.<base>). Does not restrict admin usage or auto-disable existing claimed domains.',
+      reservedPrefixesPlaceholder: 'One prefix per line, e.g.\nshop\npay\nstatus',
+      invalidReservedPrefix: 'Invalid reserved prefix "{prefix}" for "{domain}" (use 1-63 letters, digits, or hyphens with no leading/trailing hyphen)',
+      conflictsTitle: 'Existing subsite domains conflict with reserved prefixes (not auto-disabled)',
+      conflictsDesc: 'Review and handle these existing domains manually. The platform will not automatically disable them.',
+      conflictSubsiteLabel: 'Subsite #{id}',
+      conflictPrimaryBadge: 'Primary',
+      conflictManageDomains: 'Manage Domains'
     },
     kpi: {
       totalSubsites: 'Total',

@@ -1817,6 +1817,7 @@ export default {
     SUBSITE_WILDCARD_BASE_DOMAIN_NOT_ALLOWED: 'Selected base domain is not enabled. Refresh and try again.',
     SUBSITE_WILDCARD_PREFIX_INVALID: 'Prefix must be 3-32 lowercase letters, digits, or hyphens without leading/trailing hyphens.',
     SUBSITE_WILDCARD_PREFIX_RESERVED: 'This prefix is reserved and cannot be claimed.',
+    SUBSITE_WILDCARD_PREFIX_PLATFORM_RESERVED: 'This prefix is reserved by the platform. Please choose another.',
     SUBSITE_WILDCARD_QUOTA_EXCEEDED: 'Wildcard subdomain quota reached for this subsite.',
     SUBSITE_GROUP_NOT_DISTRIBUTABLE: 'This group is not enabled for distribution.',
     SUBSITE_SUBSCRIPTION_GROUP_NOT_DISTRIBUTABLE: 'Subscription groups cannot be distributed to subsites.',
