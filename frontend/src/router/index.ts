@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { routes } from './records'
 import { installNavigationGuards } from './guards'
+import { registerLocaleRouter } from '@/i18n'
 export { routes } from './records'
 
 const router = createRouter({
@@ -20,4 +21,5 @@ const router = createRouter({
   },
 })
 installNavigationGuards(router)
+registerLocaleRouter(router)
 export default router

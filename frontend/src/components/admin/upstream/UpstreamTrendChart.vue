@@ -4,8 +4,8 @@
       <Chart
         :key="chartKey"
         type="bar"
-        :data="chartData"
-        :options="chartOptions"
+        :data="(chartData as unknown as ChartData)"
+        :options="(chartOptions as unknown as ChartOptions)"
         :aria-label="ariaLabel"
       />
     </div>
@@ -37,6 +37,7 @@ import {
   type ChartData,
   type ChartOptions,
   type ScriptableContext,
+  type TooltipItem,
 } from 'chart.js'
 import { Chart } from 'vue-chartjs'
 import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
@@ -229,7 +230,7 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
       tooltip: {
         ...chartTooltipStyle(c),
         callbacks: {
-          title(items) {
+          title(items: TooltipItem<'bar' | 'line'>[]) {
             if (!items.length) return ''
             const idx = items[0].dataIndex
             if (isHistory) {
@@ -239,12 +240,12 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
             const pt = props.trendPoints[idx]
             return pt ? pt.day : String(items[0].label ?? '')
           },
-          label(ctx) {
+          label(ctx: TooltipItem<'bar' | 'line'>) {
             const val = ctx.parsed.y
             if (typeof val !== 'number' || !Number.isFinite(val)) return `${ctx.dataset.label}: —`
             return ` ${ctx.dataset.label}: ${formatUpstreamMoney(val, unit)}`
           },
-          afterBody(items) {
+          afterBody(items: TooltipItem<'bar' | 'line'>[]) {
             if (isHistory || !items.length) return []
             const pt = props.trendPoints[items[0].dataIndex]
             if (!pt) return []
@@ -278,7 +279,7 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
           color: c.text,
           font: { size: 11 },
           maxTicksLimit: 5,
-          callback(value) {
+          callback(value: string | number) {
             return compactMoney(Number(value), unit)
           },
         },

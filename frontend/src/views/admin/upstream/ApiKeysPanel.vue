@@ -10,33 +10,6 @@
       @update:model-value="id => workspace.selectChannel(id)"
       @refresh-balance="() => selectedChannel && refreshSelectedBalance()"
     >
-      <template #filters>
-        <UInput
-          v-model="search"
-          icon="i-lucide-search"
-          size="sm"
-          class="w-full sm:w-44"
-          :placeholder="t('upstreamChannels.apiKeys.searchPlaceholder')"
-          :aria-label="t('upstreamChannels.apiKeys.searchPlaceholder')"
-        />
-        <Select
-          v-model="statusFilter"
-          :options="statusFilterOptions"
-          :searchable="false"
-          size="sm"
-          class="min-w-28"
-          :aria-label="t('upstreamChannels.common.status')"
-        />
-        <Select
-          v-if="groupFilterOptions.length > 1"
-          v-model="groupFilter"
-          :options="groupFilterOptions"
-          :searchable="false"
-          size="sm"
-          class="min-w-32"
-          :aria-label="t('upstreamChannels.apiKeys.colGroup')"
-        />
-      </template>
       <template #actions>
         <UButton
           icon="i-lucide-refresh-cw"
@@ -59,6 +32,36 @@
         />
       </template>
     </UpstreamChannelContextBar>
+
+    <div class="flex flex-wrap items-center gap-2 rounded-xl border border-default bg-default px-3.5 py-2.5">
+      <UInput
+        v-model="search"
+        icon="i-lucide-search"
+        size="sm"
+        class="w-full sm:w-64"
+        :placeholder="t('upstreamChannels.apiKeys.searchPlaceholder')"
+        :aria-label="t('upstreamChannels.apiKeys.searchPlaceholder')"
+      />
+      <div class="grid w-full grid-cols-2 gap-2 sm:contents">
+        <Select
+          v-model="statusFilter"
+          :options="statusFilterOptions"
+          :searchable="false"
+          size="sm"
+          class="w-full min-w-0 sm:w-auto sm:min-w-28"
+          :aria-label="t('upstreamChannels.common.status')"
+        />
+        <Select
+          v-if="groupFilterOptions.length > 1"
+          v-model="groupFilter"
+          :options="groupFilterOptions"
+          :searchable="false"
+          size="sm"
+          class="w-full min-w-0 sm:w-auto sm:min-w-36"
+          :aria-label="t('upstreamChannels.apiKeys.colGroup')"
+        />
+      </div>
+    </div>
 
     <UAlert
       v-if="!channelId"

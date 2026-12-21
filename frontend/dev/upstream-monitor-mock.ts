@@ -1,4 +1,5 @@
 import type {
+  PageResult,
   UpstreamAlert,
   UpstreamAlertRule,
   UpstreamMonitorAccount,
@@ -18,7 +19,11 @@ import type {
 } from '../src/api/admin/upstreamChannel'
 import { DAY_MS, HOUR_MS, MIN_MS, PreviewError, clone } from './mock-kit'
 
-export function createUpstreamMonitorMock(now: Date) {
+export interface UpstreamMonitorMock {
+  handle: (method: string, path: string, query: URLSearchParams, body: Record<string, unknown>) => unknown
+}
+
+export function createUpstreamMonitorMock(now: Date): UpstreamMonitorMock {
   const nowMs = now.getTime()
   const iso = (offsetMs: number) => new Date(nowMs + offsetMs).toISOString()
 
@@ -649,7 +654,7 @@ export function createUpstreamMonitorMock(now: Date) {
     },
   ]
 
-  function paginate<T>(items: T[], query: URLSearchParams) {
+  function paginate<T>(items: T[], query: URLSearchParams): PageResult<T> {
     const page = Math.max(1, Number(query.get('page')) || 1)
     const pageSize = Math.max(1, Math.min(100, Number(query.get('page_size')) || 20))
     const total = items.length
