@@ -926,8 +926,8 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 			(provedKind == "" || entry.upstreamKind == "" || entry.upstreamKind == provedKind) &&
 			upstreamSharedEntryReusable(ctx, entry, balanceIntervalMinutes, now) {
 			cloned := cloneBalanceData(entry.data)
-			// Stamp THIS account's own route proof (includes local platform).
-			cloned["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
+			// Stamp THIS account's own route proof and non-sensitive wallet group metadata.
+			stampUpstreamWalletMetadata(account, target, baseURL, cloned)
 			applyUpstreamBalanceScope(cloned)
 			if provedKind == "" && entry.upstreamKind != "" {
 				snapshot.UpstreamKind = entry.upstreamKind
@@ -1019,8 +1019,8 @@ func (s *UpstreamBillingProbeService) tryReuseSharedBalance(
 	if effectiveKind == UpstreamKindSub2API && isSub2APIWalletModeBalanceData(merged) {
 		merged["remaining"] = donorWalletBalance
 	}
-	// Re-assert THIS account's own authenticated route proof.
-	merged["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
+	// Re-assert THIS account's own authenticated route proof and non-sensitive wallet group metadata.
+	stampUpstreamWalletMetadata(account, target, baseURL, merged)
 	applyUpstreamBalanceScope(merged)
 
 	if entry.upstreamKind != "" && snapshot.UpstreamKind == "" {

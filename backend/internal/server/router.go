@@ -246,6 +246,11 @@ func SetupRouter(
 			monitorService.SetLeaderLock(nil, db)
 		}
 		monitorService.SetNotificationHub(service.DefaultNotificationHub())
+		if handlers.Admin.Account != nil {
+			if probeService := handlers.Admin.Account.UpstreamBillingProbeService(); probeService != nil {
+				monitorService.SetProbeService(probeService)
+			}
+		}
 		handlers.Admin.UpstreamMonitor = adminhandler.NewUpstreamMonitorHandler(monitorService)
 		if gin.Mode() != gin.TestMode {
 			startRouterLoopWithShutdown(handlers, &upstreamMonitorStarted, monitorService.Start)

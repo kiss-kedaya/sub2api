@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 	"encoding/csv"
+	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -55,7 +57,17 @@ func (h *UpstreamMonitorHandler) Accounts(c *gin.Context) {
 	if pageSize > 200 {
 		pageSize = 200
 	}
+	var accountID int64
+	if raw := strings.TrimSpace(c.Query("account_id")); raw != "" {
+		parsed, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || parsed <= 0 {
+			response.BadRequest(c, "invalid account id")
+			return
+		}
+		accountID = parsed
+	}
 	filter := service.UpstreamMonitorFilter{
+		AccountID:     accountID,
 		Platform:      c.Query("platform"),
 		AccountType:   c.Query("type"),
 		AccountStatus: c.Query("status"),
@@ -64,6 +76,9 @@ func (h *UpstreamMonitorHandler) Accounts(c *gin.Context) {
 		Sort:          c.DefaultQuery("sort", "name"),
 		Page:          page,
 		PageSize:      pageSize,
+	}
+	if accountID > 0 {
+		page = 1
 	}
 	items, total, err := h.svc.List(c.Request.Context(), filter)
 	if err != nil {
@@ -198,7 +213,7 @@ func (h *UpstreamMonitorHandler) Trend(c *gin.Context) {
 	response.Success(c, gin.H{"days": days, "points": points})
 }
 
-// GET /api/v1/admin/upstream-monitor/alerts?days=7&status=open|acked&kind=&page=1
+// GET /api/v1/admin/upstream-monitor/alerts?days=90&status=open|acked&kind=&page=1
 func (h *UpstreamMonitorHandler) Alerts(c *gin.Context) {
 	if !h.available(c) {
 		return
@@ -207,8 +222,12 @@ func (h *UpstreamMonitorHandler) Alerts(c *gin.Context) {
 	if pageSize > 200 {
 		pageSize = 200
 	}
+	status := strings.TrimSpace(c.DefaultQuery("status", "all"))
 	days := 7
-	if raw := strings.TrimSpace(c.Query("days")); raw != "" {
+	if status == "open" {
+		days = 90
+	}
+	if raw := strings.TrimSpace(c.Query("days")); raw != "" && raw != "0" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 && parsed <= 90 {
 			days = parsed
 		}
@@ -222,7 +241,7 @@ func (h *UpstreamMonitorHandler) Alerts(c *gin.Context) {
 	items, total, err := h.svc.Alerts(c.Request.Context(), service.UpstreamAlertFilter{
 		AccountID: accountID,
 		Kind:      c.Query("kind"),
-		Acked:     c.DefaultQuery("status", "all"),
+		Acked:     status,
 		From:      time.Now().UTC().AddDate(0, 0, -days),
 		Page:      page,
 		PageSize:  pageSize,
@@ -259,6 +278,44 @@ func (h *UpstreamMonitorHandler) AckAlert(c *gin.Context) {
 		return
 	}
 	response.Success(c, gin.H{"id": id, "acked": true})
+}
+
+// POST /api/v1/admin/upstream-monitor/alerts/ack-batch
+func (h *UpstreamMonitorHandler) AckAlertsBatch(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	var req service.UpstreamAlertAckBatchRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "invalid ack batch payload")
+		return
+	}
+	acked, err := h.svc.AckAlertsBatch(c.Request.Context(), req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"acked_count": acked})
+}
+
+// POST /api/v1/admin/upstream-monitor/probe-unhealthy
+func (h *UpstreamMonitorHandler) ProbeUnhealthy(c *gin.Context) {
+	if !h.available(c) {
+		return
+	}
+	var req service.UpstreamProbeUnhealthyRequest
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "invalid probe payload")
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
+	defer cancel()
+	result, err := h.svc.ProbeUnhealthy(ctx, req)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, result)
 }
 
 // GET /api/v1/admin/upstream-monitor/alert-rules

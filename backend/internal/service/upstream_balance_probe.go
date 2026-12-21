@@ -72,6 +72,7 @@ type upstreamUsageBalanceResponse struct {
 	IsValid      *bool                             `json:"isValid"`
 	Status       *string                           `json:"status"`
 	PlanName     *string                           `json:"planName"`
+	UserID       *int64                            `json:"user_id"`
 	Remaining    *float64                          `json:"remaining"`
 	Unit         *string                           `json:"unit"`
 	Balance      *float64                          `json:"balance"`
@@ -262,6 +263,9 @@ func parseUpstreamBalanceResponse(body []byte) (map[string]any, error) {
 	}
 	if unit, ok := upstreamBalanceToken(response.Unit); ok {
 		data["unit"] = unit
+	}
+	if response.UserID != nil && *response.UserID > 0 {
+		data[UpstreamBillingUserIDExtraKey] = *response.UserID
 	}
 
 	remaining, hasRemaining := finiteUpstreamBalanceNumber(response.Remaining)

@@ -107,6 +107,15 @@ func TestUpstreamChannelReadsAreSecretFreeWhileWritesAndRevealAreGated(t *testin
 			t.Fatalf("%s %s 必须要求 step-up（渠道密钥），实际 %+v ok=%v", route.method, route.path, resolved, ok)
 		}
 	}
+	for _, path := range []string{
+		"/api/v1/admin/upstream-monitor/alerts/ack-batch",
+		"/api/v1/admin/upstream-monitor/probe-unhealthy",
+	} {
+		resolved, ok := Resolve("POST", path)
+		if !ok || resolved.Class != ClassSecretFree || resolved.Reason != ReasonUpstreamMonitorTelemetry || IsStepUpRequired("POST", path) {
+			t.Fatalf("POST %s 应为 secret_free/%s 且免 step-up，实际 %+v ok=%v", path, ReasonUpstreamMonitorTelemetry, resolved, ok)
+		}
+	}
 }
 
 // 页面加载用的批量只读聚合即使实现成 POST，也不能被 mutating 规则误判成 step-up：

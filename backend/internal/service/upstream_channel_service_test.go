@@ -192,13 +192,14 @@ func (r *memoryUpstreamChannelRepo) ListUpstreamChannelsForSync(_ context.Contex
 	return out, nil
 }
 
-func (r *memoryUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Context, channelID int64, items []UpstreamAnnouncement) (int, int, error) {
+func (r *memoryUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Context, channelID int64, items []UpstreamAnnouncement) (int, int, []string, error) {
 	existing := r.announcements[channelID]
 	byKey := make(map[string]int, len(existing))
 	for i, rec := range existing {
 		byKey[rec.SourceKey] = i
 	}
 	added, updated := 0, 0
+	var addedKeys []string
 	for _, item := range items {
 		if idx, ok := byKey[item.SourceKey]; ok {
 			existing[idx].Title = item.Title
@@ -215,11 +216,13 @@ func (r *memoryUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Contex
 				PublishedAt: item.PublishedAt,
 				FirstSeenAt: time.Now().UTC(),
 			})
+			byKey[item.SourceKey] = len(existing) - 1
 			added++
+			addedKeys = append(addedKeys, item.SourceKey)
 		}
 	}
 	r.announcements[channelID] = existing
-	return added, updated, nil
+	return added, updated, addedKeys, nil
 }
 
 func (r *memoryUpstreamChannelRepo) CountUpstreamAnnouncements(_ context.Context, channelID int64) (int64, error) {
@@ -593,5 +596,110 @@ func TestUpstreamChannelServiceCredentialAndConcurrencyGuards(t *testing.T) {
 		plain, decErr := svc.decrypt(repo.channels[channelID].AccessToken)
 		require.NoError(t, decErr)
 		require.Equal(t, newAPITokenSecretPrefix+"origin-b-token", plain)
+	})
+}
+
+func TestUpstreamChannelServiceClearFlagsAndAnnouncementSyncFixes(t *testing.T) {
+	t.Run("update supports clear_proxy_url clear_notes and clear_captcha_api_key", func(t *testing.T) {
+		svc, repo := newTestUpstreamChannelService(t)
+		ch, err := svc.Create(context.Background(), UpstreamChannelInput{
+			Name:            "ClearTest",
+			SiteKind:        UpstreamChannelSiteKindSub2API,
+			SiteURL:         "https://up.example.com",
+			Username:        "alice",
+			Password:        "pw",
+			ProxyURL:        "http://93.184.216.34:8080",
+			Notes:           "old note",
+			CaptchaProvider: "2captcha",
+			CaptchaAPIKey:   "cap-secret",
+		})
+		require.NoError(t, err)
+		require.Equal(t, "http://93.184.216.34:8080", ch.ProxyURL)
+		require.Equal(t, "old note", ch.Notes)
+		require.True(t, ch.HasCaptchaKey)
+
+		updated, err := svc.Update(context.Background(), ch.ID, UpstreamChannelInput{
+			ClearProxyURL:      true,
+			ClearNotes:         true,
+			ClearCaptchaAPIKey: true,
+		})
+		require.NoError(t, err)
+		require.Empty(t, updated.ProxyURL)
+		require.Empty(t, updated.Notes)
+		require.False(t, updated.HasCaptchaKey)
+		require.Empty(t, repo.channels[ch.ID].CaptchaAPIKey)
+	})
+
+	t.Run("NewAPI SyncAnnouncements returns session error instead of swallowing it", func(t *testing.T) {
+		svc, repo := newTestUpstreamChannelService(t)
+		ch, err := svc.Create(context.Background(), UpstreamChannelInput{
+			Name:     "BadSession",
+			SiteKind: UpstreamChannelSiteKindNewAPI,
+			SiteURL:  "https://newapi.example.com",
+			Username: "alice",
+			Password: "pw",
+		})
+		require.NoError(t, err)
+		// Corrupt encrypted password so session() fails deterministically and records LastSyncError.
+		repo.channels[ch.ID].Password = upstreamChannelCipherPrefix + "corrupted-ciphertext"
+		_, err = svc.SyncAnnouncements(context.Background(), ch.ID)
+		require.Error(t, err)
+		require.NotEmpty(t, repo.channels[ch.ID].LastSyncError)
+		require.Nil(t, repo.channels[ch.ID].LastSyncAt)
+	})
+
+	t.Run("non-first SyncAnnouncements pushes only added items and marks pushed_at", func(t *testing.T) {
+		now := time.Now().UTC()
+		first := true
+		server := upstreamTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/auth/login":
+				writeJSON(w, http.StatusOK, map[string]any{
+					"code": 0,
+					"data": map[string]any{"access_token": "tok", "refresh_token": "ref", "expires_in": 3600},
+				})
+			case "/api/v1/announcements":
+				items := []map[string]any{
+					{"id": 1, "title": "old", "content": "old body", "published_at": now.Format(time.RFC3339)},
+				}
+				if !first {
+					items = append(items, map[string]any{
+						"id": 2, "title": "brand-new", "content": "new body", "published_at": now.Format(time.RFC3339),
+					})
+				}
+				writeJSON(w, http.StatusOK, map[string]any{"code": 0, "data": items})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		})
+		svc, repo := newTestUpstreamChannelService(t)
+		var titles []string
+		hub := NewNotificationHub()
+		hub.Register(NotificationChannelFunc{ChannelName: "test", Send: func(_ context.Context, msg NotificationMessage) error {
+			titles = append(titles, msg.Title)
+			return nil
+		}})
+		svc.SetNotificationHub(hub)
+
+		ch, err := svc.Create(context.Background(), UpstreamChannelInput{
+			Name: "SubSite", SiteKind: UpstreamChannelSiteKindSub2API, SiteURL: server.URL, Username: "u", Password: "p",
+		})
+		require.NoError(t, err)
+
+		res1, err := svc.SyncAnnouncements(context.Background(), ch.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, res1.Seeded)
+		require.Empty(t, titles)
+
+		first = false
+		res2, err := svc.SyncAnnouncements(context.Background(), ch.ID)
+		require.NoError(t, err)
+		require.Equal(t, 1, res2.Added)
+		require.Equal(t, 1, res2.Pushed)
+		require.Len(t, titles, 1)
+		require.Contains(t, titles[0], "brand-new")
+		for _, rec := range repo.announcements[ch.ID] {
+			require.NotNil(t, rec.PushedAt, "pushed_at must be stamped after successful push")
+		}
 	})
 }

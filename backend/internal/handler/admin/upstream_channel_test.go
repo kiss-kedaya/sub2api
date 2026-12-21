@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -137,8 +138,8 @@ func (r *stubUpstreamChannelRepo) ListUpstreamChannelsForSync(_ context.Context)
 	return nil, nil
 }
 
-func (r *stubUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Context, _ int64, _ []service.UpstreamAnnouncement) (int, int, error) {
-	return 0, 0, nil
+func (r *stubUpstreamChannelRepo) UpsertUpstreamAnnouncements(_ context.Context, _ int64, _ []service.UpstreamAnnouncement) (int, int, []string, error) {
+	return 0, 0, nil, nil
 }
 
 func (r *stubUpstreamChannelRepo) CountUpstreamAnnouncements(_ context.Context, _ int64) (int64, error) {
@@ -285,4 +286,48 @@ func TestUpstreamChannelHandlerNewAPIEndpointsAndUnsupportedErrors(t *testing.T)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Zero(t, selfHits.Load(), "authenticated /api/user/self must never be called over plaintext HTTP")
 	require.Contains(t, rec.Body.String(), "HTTPS")
+}
+
+type failingDecryptUpstreamEncryptor struct {
+	err error
+}
+
+func (e failingDecryptUpstreamEncryptor) Encrypt(plaintext string) (string, error) {
+	return "ENC:" + plaintext, nil
+}
+func (e failingDecryptUpstreamEncryptor) Decrypt(string) (string, error) {
+	return "", e.err
+}
+
+func TestUpstreamChannelHandlerLoginSanitizesErrorsAndNotFound(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := newStubUpstreamChannelRepo()
+	repo.channels[9] = &service.UpstreamChannel{
+		ID: 9, Name: "broken", SiteKind: service.UpstreamChannelSiteKindSub2API,
+		SiteURL: "https://relay.example.com", Username: "u", Password: "enc:upstream:v1:ENC:stored-ciphertext",
+		Status: service.UpstreamChannelStatusActive,
+	}
+	svc := service.NewUpstreamChannelService(repo, failingDecryptUpstreamEncryptor{
+		err: errors.New("decrypt failed: db-key=internal-secret-leak"),
+	})
+	h := NewUpstreamChannelHandler(svc)
+
+	router := gin.New()
+	router.POST("/api/v1/admin/upstream-monitor/channels/:id/login", h.Login)
+
+	// Missing channel returns 404.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/upstream-monitor/channels/999/login", nil)
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// Raw internal decrypt failure returns sanitized 502 without leaking secret text.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/admin/upstream-monitor/channels/9/login", nil)
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+	require.NotContains(t, rec.Body.String(), "internal-secret-leak")
+	require.NotContains(t, rec.Body.String(), "decrypt failed")
+	require.Contains(t, rec.Body.String(), "UPSTREAM_LOGIN_FAILED")
+	require.Contains(t, rec.Body.String(), "upstream login failed")
 }

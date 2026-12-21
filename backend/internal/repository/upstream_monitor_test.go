@@ -34,8 +34,8 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 			"7.25", "19.6", "available", "true", "USD", "false", "failed", now.Format(time.RFC3339), now.Format(time.RFC3339), "unavailable",
 			"0.75", "ok", now.Format(time.RFC3339), "", "0.7", "true", now, 10.0, true, `{"status":"failed","data":{"plan_name":"my-key"}}`)
 	}
-	mock.ExpectQuery("overview").WillReturnRows(sqlmock.NewRows([]string{"total", "balance", "healthy", "pending", "failed", "unsupported", "stale", "rate"}).AddRow(1, 0, 0, 0, 1, 0, 0, 1))
-	mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts"}))
+	mock.ExpectQuery("overview").WillReturnRows(sqlmock.NewRows([]string{"total", "balance", "healthy", "pending", "failed", "unsupported", "stale", "unknown", "rate"}).AddRow(1, 0, 0, 0, 1, 0, 0, 0, 1))
+	mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts", "unique_wallets", "dedup_mode"}))
 	mock.ExpectQuery("attention").WillReturnRows(accountRow())
 	mock.ExpectQuery("rate count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery("last sample").WillReturnRows(sqlmock.NewRows([]string{"sampled_at"}).AddRow(now))
@@ -72,25 +72,40 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	require.True(t, items[0].AlertEnabled)
 
 	// Verify overview & currencies queries isolate main-site accounts (subsite_id IS NULL),
-	// exclude disabled accounts, normalize currency (UPPER, RMB->CNY, empty->USD), and deduplicate shared wallets.
+	// exclude disabled accounts, normalize currency (UPPER, RMB->CNY, empty->USD),
+	// exclude negative sentinels and non-wallet unlimited rows, parse arbitrary timezone offsets,
+	// and deduplicate shared wallets via site+uid -> wallet_group_key -> acct:<id>.
 	require.Contains(t, queries[0], "subsite_id IS NULL")
 	require.Contains(t, queries[0], "status <> 'disabled'")
 	require.Contains(t, queries[0], "NOT IN ('', 'failed', 'unsupported', 'pending')")
+	require.Contains(t, queries[0], "NOT IN ('ok', 'pending', 'failed', 'unsupported', 'stale')")
 	require.Contains(t, queries[1], "subsite_id IS NULL")
 	require.Contains(t, queries[1], "status <> 'disabled'")
 	require.Contains(t, queries[1], "SUM(CASE WHEN wallet_rn = 1 THEN effective_balance_num ELSE 0 END)::float8")
+	require.Contains(t, queries[1], "COUNT(*) FILTER (WHERE wallet_rn = 1)")
+	require.Contains(t, queries[1], "dedup_mode")
 	require.Contains(t, queries[1], "ROW_NUMBER() OVER")
-	require.Contains(t, queries[1], "WHEN v.raw_unit = 'RMB' THEN 'CNY'")
-	require.Contains(t, queries[1], "WHEN v.raw_unit IS NULL OR v.raw_unit = '' THEN 'USD'")
+	require.Contains(t, queries[1], "= 'RMB' THEN 'CNY'")
+	require.Contains(t, queries[1], "IS NULL THEN 'USD'")
+	require.Contains(t, queries[1], "v.effective_balance_num >= 0")
 	require.Contains(t, queries[1], "v.upstream_user_id <> '' AND v.upstream_site <> ''")
-	require.Contains(t, queries[1], "WHEN v.upstream_user_id = '' AND NULLIF(BTRIM(COALESCE(v.balance_json->'data'->>'wallet_route_identity', '')), '') IS NOT NULL")
+	require.Contains(t, queries[1], "v.wallet_group_key LIKE 'u1:%'")
+	require.Contains(t, queries[1], "v.wallet_route_identity <> ''")
+	require.NotContains(t, queries[1], "WHEN v.wallet_group_key <> '' THEN")
+	require.Contains(t, queries[1], "000[1-9]|00[1-9][0-9]")
+	require.Contains(t, queries[1], "^[1-9][0-9]{0,17}$")
+	require.Contains(t, queries[1], "'/(v1|v1beta)$'")
 	require.Contains(t, queries[1], "ORDER BY received_ts DESC NULLS LAST, id ASC")
+	require.Contains(t, queries[1], "make_timestamp(")
 	require.Contains(t, queries[1], "rpad(regexp_replace(substring(v.balance_received_at FROM 20)")
 	require.NotContains(t, queries[1], "balance_received_at::timestamptz")
 	require.Equal(t, 1, strings.Count(queries[1], "credentials ->> 'base_url'"), "raw_site_url must be hoisted into a prior CTE instead of expanded per branch")
 	require.Contains(t, queries[1], "NOT IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, queries[1], "COALESCE(")
+	require.Contains(t, queries[2], "NOT IN ('pending', 'unsupported')")
+	require.Contains(t, queries[2], "LIMIT 50")
 	require.Contains(t, queries[5], "a.subsite_id IS NULL")
+	require.Contains(t, queries[5], "a.status <> 'disabled'")
 	require.Contains(t, queries[6], "a.subsite_id IS NULL")
 	require.Contains(t, queries[7], "a.subsite_id IS NULL")
 
@@ -98,7 +113,7 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 	alias := regexp.MustCompile(`\bAS ([a-z_]+)$`)
 	bare := regexp.MustCompile(`^[a-z_]+$`)
 	listExpected := strings.Fields(`id name notes platform type status rate_sync_text upstream_kind balance_text wallet_balance_text wallet_status unit_assumed_text unit unlimited_text balance_status balance_received_at balance_fresh_until balance_error rate_text rate_status rate_received_at rate_error rate_synced_text balance_json`)
-	overviewExpected := append(append([]string(nil), listExpected...), "upstream_user_id", "upstream_site")
+	overviewExpected := append(append([]string(nil), listExpected...), "wallet_group_key", "wallet_route_identity", "upstream_user_id", "upstream_site")
 	checked := 0
 	for _, query := range queries {
 		if !strings.HasPrefix(strings.TrimSpace(query), "WITH") {
@@ -155,8 +170,8 @@ func TestUpstreamMonitorListProbeSnapshotsExcludesFailedAndUsesWalletFallback(t 
 	t.Cleanup(func() { _ = db.Close() })
 
 	mock.ExpectQuery("snapshots").WillReturnRows(sqlmock.NewRows([]string{
-		"id", "balance_status", "balance_text", "balance_scope", "unit", "rate_text", "balance_json",
-	}).AddRow(11, "ok", "209.88", "wallet", "USD", "", `{"status":"ok","data":{"plan_name":"默认令牌"}}`))
+		"id", "balance_status", "balance_text", "balance_scope", "unit", "unlimited", "wallet_status", "wallet_group_key", "wallet_route_identity", "wallet_user_id", "upstream_site", "rate_text", "balance_json",
+	}).AddRow(11, "ok", "209.88", "wallet", "USD", true, "available", "u1:abc", "v2:proof", 42, "relay.example.com", "", `{"status":"ok","data":{"plan_name":"默认令牌"}}`))
 
 	items, err := NewUpstreamMonitorRepository(db).ListProbeSnapshots(context.Background())
 	require.NoError(t, err)
@@ -165,9 +180,17 @@ func TestUpstreamMonitorListProbeSnapshotsExcludesFailedAndUsesWalletFallback(t 
 	require.Equal(t, "ok", items[0].BalanceStatus)
 	require.Equal(t, "209.88", items[0].BalanceText)
 	require.Equal(t, "wallet", items[0].BalanceScope)
+	require.True(t, items[0].Unlimited)
+	require.Equal(t, "available", items[0].WalletStatus)
+	require.Equal(t, "u1:abc", items[0].WalletGroupKey)
+	require.Equal(t, "v2:proof", items[0].WalletRouteIdentity)
+	require.EqualValues(t, 42, items[0].WalletUserID)
+	require.Equal(t, "relay.example.com", items[0].UpstreamSite)
+	require.Contains(t, captured, "^[1-9][0-9]{0,17}$")
+	require.Contains(t, captured, "'/(v1|v1beta)$'")
 	require.Contains(t, captured, "a.subsite_id IS NULL")
 	require.Contains(t, captured, "a.status <> 'disabled'")
-	require.Contains(t, captured, "NOT IN ('', 'failed', 'unsupported', 'pending')")
+	require.Contains(t, captured, "IN ('', 'failed', 'unsupported', 'pending')")
 	require.Contains(t, captured, "wallet_balance")
 	require.Contains(t, captured, "'wallet'")
 }
@@ -215,7 +238,7 @@ WHERE NOT EXISTS (
   SELECT 1 FROM upstream_monitor_alerts
   WHERE account_id = $1::bigint AND kind = $2::varchar AND created_at >= $11::timestamptz
 )
-AND EXISTS (SELECT 1 FROM accounts monitor_owner WHERE monitor_owner.id = $1::bigint AND monitor_owner.subsite_id IS NULL)`).WithArgs(alert.AccountID, alert.Kind, alert.Level, nil, nil, alert.Unit, nil, nil,
+AND EXISTS (SELECT 1 FROM accounts monitor_owner WHERE monitor_owner.id = $1::bigint AND monitor_owner.subsite_id IS NULL AND monitor_owner.deleted_at IS NULL AND monitor_owner.status <> 'disabled')`).WithArgs(alert.AccountID, alert.Kind, alert.Level, nil, nil, alert.Unit, nil, nil,
 		alert.Message, alert.CreatedAt, cooldownSince).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
@@ -262,6 +285,7 @@ func TestUpstreamMonitorHistoryAndOpsQueriesScopeMainSiteAccounts(t *testing.T) 
 	mock.ExpectQuery("trend").WillReturnRows(sqlmock.NewRows([]string{"day", "unit", "spend", "balance_close", "accounts"}))
 	_, err = repo.Trend(ctx, now.AddDate(0, 0, -7))
 	require.NoError(t, err)
+	require.NotContains(t, queries[len(queries)-1], "COALESCE(v.unlimited_text, 'false') = 'true'", "Trend must not filter historical balance_close using current account unlimited state")
 
 	mock.ExpectQuery("sample states").WillReturnRows(sqlmock.NewRows([]string{"account_id", "last_balance", "last_unit", "last_rate", "last_sample_at"}))
 	_, err = repo.LoadSampleStates(ctx)
@@ -282,9 +306,88 @@ func TestUpstreamMonitorHistoryAndOpsQueriesScopeMainSiteAccounts(t *testing.T) 
 	mock.ExpectExec("ack alert").WillReturnResult(sqlmock.NewResult(0, 1))
 	require.NoError(t, repo.AckAlert(ctx, 1))
 
+	mock.ExpectQuery("open alerts by kind").WillReturnRows(sqlmock.NewRows([]string{"kind", "count"}).AddRow("rate_jump", 3))
+	byKind, err := repo.OpenAlertCountsByKind(ctx, now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.Equal(t, 3, byKind["rate_jump"])
+
+	mock.ExpectQuery("ack alerts batch").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(10).AddRow(11))
+	ackedCount, err := repo.AckAlertsBatch(ctx, service.UpstreamAlertAckBatchRequest{Kind: "rate_jump"}, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, ackedCount)
+
+	mock.ExpectQuery("list unhealthy").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7).AddRow(8))
+	unhealthyIDs, err := repo.ListUnhealthyAccountIDs(ctx, []string{"failed", "stale"}, 20)
+	require.NoError(t, err)
+	require.Equal(t, []int64{7, 8}, unhealthyIDs)
+
+	mock.ExpectQuery("filter main site active").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
+	filteredIDs, err := repo.FilterMainSiteActiveAccountIDs(ctx, []int64{7, 99})
+	require.NoError(t, err)
+	require.Equal(t, []int64{7}, filteredIDs)
+
 	require.NoError(t, mock.ExpectationsWereMet())
 	require.NotEmpty(t, queries)
 	for _, query := range queries {
 		require.Contains(t, query, "subsite_id IS NULL", "query must scope main-site accounts: %s", query)
+		require.Contains(t, query, "deleted_at IS NULL", "query must exclude deleted accounts: %s", query)
+		require.Contains(t, query, "status <> 'disabled'", "query must exclude disabled accounts: %s", query)
 	}
+}
+
+func TestUpstreamMonitorApplySamplesGuardsCrossCurrencySpend(t *testing.T) {
+	var queries []string
+	matcher := sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		queries = append(queries, actual)
+		return nil
+	})
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	mock.ExpectBegin()
+	mock.ExpectExec("insert sample").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("upsert daily").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("upsert state").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("prune samples").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("prune rates").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("prune daily").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("prune alerts").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectCommit()
+
+	err = NewUpstreamMonitorRepository(db).ApplySamples(context.Background(), []service.UpstreamSampleWrite{
+		{AccountID: 7, HasBalance: true, Balance: 50, Unit: "rmb", BalanceStateUnit: "CNY", SampledAt: &now, Spend: 10},
+	}, now.Add(-time.Hour), now.Add(-time.Hour), now.Add(-time.Hour))
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Contains(t, queries[1], "WHEN CASE WHEN NULLIF(UPPER(BTRIM(COALESCE(upstream_monitor_daily.unit")
+	require.Contains(t, queries[1], "ELSE EXCLUDED.spend")
+}
+
+func TestUpstreamMonitorListAccountsByAccountID(t *testing.T) {
+	var captured []string
+	matcher := sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		captured = append(captured, actual)
+		return nil
+	})
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectQuery("list count").
+		WithArgs("", "", "", "", "all", int64(0), int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+
+	items, total, err := NewUpstreamMonitorRepository(db).ListAccounts(context.Background(), service.UpstreamMonitorFilter{
+		AccountID:     42,
+		BalanceStatus: "all",
+		Page:          1,
+		PageSize:      20,
+	})
+	require.NoError(t, err)
+	require.Empty(t, items)
+	require.Zero(t, total)
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Contains(t, captured[0], "$7::bigint = 0 OR a.id = $7::bigint")
 }

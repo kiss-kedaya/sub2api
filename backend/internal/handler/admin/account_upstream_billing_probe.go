@@ -28,6 +28,15 @@ type upstreamBillingProbeBatchRequest struct {
 	AccountIDs []int64 `json:"account_ids" binding:"required"`
 }
 
+// UpstreamBillingProbeService exposes the attached probe service for reuse by
+// sibling admin handlers (for example the operations center monitor).
+func (h *AccountHandler) UpstreamBillingProbeService() *service.UpstreamBillingProbeService {
+	if h == nil {
+		return nil
+	}
+	return h.upstreamBillingProbe
+}
+
 func (h *AccountHandler) GetUpstreamBillingProbeSettings(c *gin.Context) {
 	if h.upstreamBillingProbe == nil {
 		response.ErrorFrom(c, service.ErrUpstreamBillingProbeUnavailable)

@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -414,6 +416,9 @@ func upstreamNewAPIPublicWalletRoute(a *Account, target upstreamBillingProbeTarg
 	}
 	a.ApplyHeaderOverrides(context.Background(), headers)
 	headers.Del("Authorization")
+	headers.Del("X-Api-Key")
+	headers.Del("Api-Key")
+	headers.Del("X-Goog-Api-Key")
 	siteRoot := upstreamSiteRootURL(base, "/")
 	if canonical := canonicalAccountOpsSite(siteRoot); canonical != "" {
 		siteRoot = canonical
@@ -425,6 +430,78 @@ func upstreamNewAPIPublicWalletRoute(a *Account, target upstreamBillingProbeTarg
 	}
 	raw, _ := json.Marshal(identity)
 	return sha256.Sum256(raw)
+}
+
+func parsePositiveUpstreamUserID(raw any) int64 {
+	switch v := raw.(type) {
+	case int64:
+		if v > 0 {
+			return v
+		}
+	case int:
+		if v > 0 {
+			return int64(v)
+		}
+	case float64:
+		if v > 0 && v == float64(int64(v)) {
+			return int64(v)
+		}
+	case json.Number:
+		if n, err := v.Int64(); err == nil && n > 0 {
+			return n
+		}
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil && n > 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// upstreamWalletGroupKey derives a non-sensitive wallet grouping fingerprint
+// using only tenant scope, provider, canonical site, optional parsed upstream
+// user ID, and the non-Authorization public route hash (no api_key/bearer).
+// Keys with a proven upstream user ID carry the "u1:" prefix (exact); route-only
+// keys carry "r1:" (partial) so overview aggregation can classify dedup fidelity.
+func upstreamWalletGroupKey(a *Account, target upstreamBillingProbeTarget, base string, data map[string]any) string {
+	trimmedBase := strings.TrimRight(strings.TrimSpace(base), "/")
+	if a == nil && trimmedBase == "" {
+		return ""
+	}
+	provider, site, userID := "", "", int64(0)
+	if a != nil {
+		provider, site, userID = accountOpsUpstreamIdentity(a)
+	}
+	if site == "" && trimmedBase != "" {
+		site = canonicalAccountOpsSite(upstreamSiteRootURL(trimmedBase, "/"))
+	}
+	if site == "" {
+		return ""
+	}
+	if userID <= 0 && data != nil {
+		userID = parsePositiveUpstreamUserID(data[UpstreamBillingUserIDExtraKey])
+	}
+	routeID := upstreamNewAPIPublicWalletRoute(a, target, trimmedBase)
+	subsite := upstreamProbeSubsiteScope(a)
+	if userID > 0 {
+		if data != nil {
+			data[UpstreamBillingUserIDExtraKey] = userID
+		}
+		sum := sha256.Sum256([]byte(fmt.Sprintf("u1\x00%s\x00%s\x00%s\x00%d\x00%x", subsite, provider, site, userID, routeID)))
+		return fmt.Sprintf("u1:%x", sum)
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("r1\x00%s\x00%s\x00%s\x00%x", subsite, provider, site, routeID)))
+	return fmt.Sprintf("r1:%x", sum)
+}
+
+func stampUpstreamWalletMetadata(a *Account, target upstreamBillingProbeTarget, base string, data map[string]any) {
+	if data == nil {
+		return
+	}
+	data["wallet_route_identity"] = upstreamWalletRouteProof(a, target, base)
+	if groupKey := upstreamWalletGroupKey(a, target, base, data); groupKey != "" {
+		data["wallet_group_key"] = groupKey
+	}
 }
 
 func upstreamNewAPIBalanceCacheKey(a *Account, proxyURL string, base string) string {
@@ -587,9 +664,10 @@ func (s *UpstreamBillingProbeService) parseNewAPIBalance(ctx context.Context, a 
 	}
 	data, err := parseUpstreamNewAPIUsageResponse(body, ratio)
 	if err == nil {
-		// Bind this observation to the authenticated request route. Legacy
-		// snapshots carry no proof and cannot authorize cross-account reuse.
-		data["wallet_route_identity"] = upstreamWalletRouteProof(a, target, base)
+		// Bind this observation to the authenticated request route and also
+		// record a non-sensitive wallet_group_key (plus upstream_billing_user_id
+		// when known) so overview aggregation can deduplicate shared wallets.
+		stampUpstreamWalletMetadata(a, target, base, data)
 	}
 	return data, err
 }

@@ -569,3 +569,326 @@ func TestBuildUpstreamSampleWritesDoesNotRecordSpendAcrossBalanceScopes(t *testi
 	require.Len(t, alerts, 1)
 	require.Equal(t, UpstreamAlertKindBalanceDepleted, alerts[0].Kind)
 }
+
+func TestBuildUpstreamSampleWritesGuardsSentinelsUnlimitedAnomalyAndWalletDedup(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	prevTime := now.Add(-10 * time.Minute)
+	prev1000 := 1000.0
+	prev10 := 10.0
+	prevWallet := 500.0
+
+	writes := buildUpstreamSampleWrites([]UpstreamProbeSnapshot{
+		// Negative sentinel skipped completely.
+		{AccountID: 1, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "-1", Unit: "USD"},
+		// Unlimited without finite wallet skipped.
+		{AccountID: 2, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "999999", Unlimited: true, Unit: "USD"},
+		// Unlimited with wallet_status=unlimited skipped.
+		{AccountID: 3, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "50", Unlimited: true, BalanceScope: "wallet", WalletStatus: "unlimited", Unit: "USD"},
+		// Unlimited New API key with finite available wallet kept.
+		{AccountID: 4, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "50", Unlimited: true, BalanceScope: "wallet", WalletStatus: "available", Unit: "USD"},
+		// High-balance cliff drop (>90% and <=1 or <10%): updates snapshot but skips spend.
+		{AccountID: 5, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "0", Unit: "USD"},
+		// Small balance drop (10 -> 0): normal depletion spend recorded.
+		{AccountID: 6, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "0", Unit: "USD"},
+		// Currency alias RMB -> CNY matches previous CNY with no false currency reset.
+		{AccountID: 7, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "8", Unit: "rmb"},
+		// Two accounts sharing the same proven wallet: only counted once for spend.
+		{AccountID: 8, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "480", BalanceScope: "wallet", WalletUserID: 77, UpstreamSite: "relay.example.com", Unit: "USD"},
+		{AccountID: 9, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "480", BalanceScope: "wallet", WalletUserID: 77, UpstreamSite: "relay.example.com", Unit: "USD"},
+		// Two accounts with proven u1: wallet_group_key share one wallet spend per batch.
+		{AccountID: 10, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "u1:abc", Unit: "USD"},
+		{AccountID: 11, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "u1:abc", Unit: "USD"},
+		// Two different accounts with route-only r1: and distinct API-key proofs MUST NOT merge spend.
+		{AccountID: 12, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "r1:shared-route", WalletRouteIdentity: "v2:key-1", Unit: "USD"},
+		{AccountID: 13, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "r1:shared-route", WalletRouteIdentity: "v2:key-2", Unit: "USD"},
+		// Two duplicate accounts with identical wallet_route_identity (same API key) share spend once.
+		{AccountID: 14, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletRouteIdentity: "v2:same-key", Unit: "USD"},
+		{AccountID: 15, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletRouteIdentity: "v2:same-key", Unit: "USD"},
+	}, map[int64]UpstreamMonitorState{
+		5:  {LastBalance: &prev1000, LastUnit: "USD", LastSampleAt: &prevTime},
+		6:  {LastBalance: &prev10, LastUnit: "USD", LastSampleAt: &prevTime},
+		7:  {LastBalance: &prev10, LastUnit: "CNY", LastSampleAt: &prevTime},
+		8:  {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		9:  {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		10: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		11: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		12: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		13: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		14: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		15: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+	}, now)
+
+	byID := make(map[int64]UpstreamSampleWrite, len(writes))
+	for _, w := range writes {
+		byID[w.AccountID] = w
+	}
+	require.NotContains(t, byID, int64(1))
+	require.NotContains(t, byID, int64(2))
+	require.NotContains(t, byID, int64(3))
+	require.Contains(t, byID, int64(4))
+	require.Equal(t, 50.0, byID[4].Balance)
+
+	require.Contains(t, byID, int64(5))
+	require.NotNil(t, byID[5].SampledAt)
+	require.Zero(t, byID[5].Spend, "cliff drop >90% from high balance must not pollute daily spend")
+
+	require.InDelta(t, 10.0, byID[6].Spend, 0.0001)
+	require.Equal(t, "CNY", byID[7].Unit)
+	require.InDelta(t, 2.0, byID[7].Spend, 0.0001)
+
+	require.InDelta(t, 20.0, byID[8].Spend+byID[9].Spend, 0.0001, "shared uid wallet spend must count once per batch")
+	require.InDelta(t, 10.0, byID[10].Spend+byID[11].Spend, 0.0001, "shared u1 group key wallet spend must count once per batch")
+	require.InDelta(t, 20.0, byID[12].Spend+byID[13].Spend, 0.0001, "route-only r1 keys with distinct proofs must not merge spend")
+	require.InDelta(t, 10.0, byID[14].Spend+byID[15].Spend, 0.0001, "identical wallet_route_identity proof must count spend once")
+}
+
+func TestNormalizeUpstreamAlertFilterAllKindsAndDefaultWindow(t *testing.T) {
+	for _, kind := range []string{
+		UpstreamAlertKindBalanceLow,
+		UpstreamAlertKindBalanceDepleted,
+		UpstreamAlertKindRateJump,
+		UpstreamAlertKindQuotaLow,
+		UpstreamAlertKindExpiring,
+	} {
+		f := normalizeUpstreamAlertFilter(UpstreamAlertFilter{Kind: kind, Acked: "open"})
+		require.Equal(t, kind, f.Kind)
+		daysAgo := time.Since(f.From).Hours() / 24
+		require.InDelta(t, 90, daysAgo, 1, "open alerts must default to 90d window")
+	}
+	bogus := normalizeUpstreamAlertFilter(UpstreamAlertFilter{Kind: "not_real", Acked: "acked"})
+	require.Empty(t, bogus.Kind)
+	require.InDelta(t, 7, time.Since(bogus.From).Hours()/24, 1)
+}
+
+type upstreamMonitorOpsRepoStub struct {
+	UpstreamMonitorRepository
+	overview      UpstreamMonitorOverview
+	spend         []UpstreamSpendTotal
+	openByKind    map[string]int
+	ackReq        UpstreamAlertAckBatchRequest
+	ackBefore     *time.Time
+	ackCount      int64
+	unhealthyIDs  []int64
+	lastStatuses  []string
+	lastLimit     int
+	allowedIDs    map[int64]bool
+	filteredInput []int64
+	snapshots     []UpstreamProbeSnapshot
+	states        map[int64]UpstreamMonitorState
+	rules         map[int64]UpstreamAlertRule
+	appliedWrites int
+}
+
+func (s *upstreamMonitorOpsRepoStub) Overview(context.Context, time.Time) (UpstreamMonitorOverview, error) {
+	return s.overview, nil
+}
+func (s *upstreamMonitorOpsRepoStub) SpendTotals(context.Context, time.Time) ([]UpstreamSpendTotal, error) {
+	return s.spend, nil
+}
+func (s *upstreamMonitorOpsRepoStub) OpenAlertCountsByKind(context.Context, time.Time) (map[string]int, error) {
+	return s.openByKind, nil
+}
+func (s *upstreamMonitorOpsRepoStub) AckAlertsBatch(_ context.Context, req UpstreamAlertAckBatchRequest, before *time.Time) (int64, error) {
+	s.ackReq = req
+	s.ackBefore = before
+	return s.ackCount, nil
+}
+func (s *upstreamMonitorOpsRepoStub) FilterMainSiteActiveAccountIDs(_ context.Context, ids []int64) ([]int64, error) {
+	s.filteredInput = append([]int64{}, ids...)
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if s.allowedIDs == nil || s.allowedIDs[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+func (s *upstreamMonitorOpsRepoStub) ListUnhealthyAccountIDs(_ context.Context, statuses []string, limit int) ([]int64, error) {
+	s.lastStatuses = statuses
+	s.lastLimit = limit
+	return s.unhealthyIDs, nil
+}
+func (s *upstreamMonitorOpsRepoStub) ListProbeSnapshots(context.Context) ([]UpstreamProbeSnapshot, error) {
+	return s.snapshots, nil
+}
+func (s *upstreamMonitorOpsRepoStub) LoadSampleStates(context.Context) (map[int64]UpstreamMonitorState, error) {
+	return s.states, nil
+}
+func (s *upstreamMonitorOpsRepoStub) LoadAlertRules(context.Context) (map[int64]UpstreamAlertRule, error) {
+	return s.rules, nil
+}
+func (s *upstreamMonitorOpsRepoStub) ApplySamples(_ context.Context, writes []UpstreamSampleWrite, _, _, _ time.Time) error {
+	s.appliedWrites += len(writes)
+	return nil
+}
+
+type upstreamMonitorProberStub struct {
+	calledIDs []int64
+	results   []UpstreamBillingProbeResult
+}
+
+func (p *upstreamMonitorProberStub) ProbeAccounts(_ context.Context, ids []int64) []UpstreamBillingProbeResult {
+	p.calledIDs = append([]int64{}, ids...)
+	return p.results
+}
+
+func TestUpstreamMonitorOverviewAlertsByKindAndAckBatchAndProbeUnhealthy(t *testing.T) {
+	repo := &upstreamMonitorOpsRepoStub{
+		overview: UpstreamMonitorOverview{
+			TotalAccounts: 10, Healthy: 5, Pending: 0, Stale: 1, Failed: 2, Unsupported: 1, Unknown: 1, UniqueWallets: 4,
+		},
+		openByKind:   map[string]int{UpstreamAlertKindRateJump: 3, UpstreamAlertKindQuotaLow: 2},
+		ackCount:     5,
+		unhealthyIDs: []int64{11, 12},
+		snapshots:    []UpstreamProbeSnapshot{{AccountID: 11, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "5", Unit: "USD"}},
+	}
+	svc := NewUpstreamMonitorService(repo)
+
+	overview, err := svc.Overview(context.Background())
+	require.NoError(t, err)
+	require.EqualValues(t, 5, overview.OpenAlerts)
+	require.Equal(t, 3, overview.OpenAlertsByKind[UpstreamAlertKindRateJump])
+	require.Equal(t, 2, overview.OpenAlertsByKind[UpstreamAlertKindQuotaLow])
+	require.Equal(t, 0, overview.OpenAlertsByKind[UpstreamAlertKindBalanceLow])
+	require.Equal(t, 0, overview.OpenAlertsByKind[UpstreamAlertKindBalanceDepleted])
+	require.Equal(t, 0, overview.OpenAlertsByKind[UpstreamAlertKindExpiring])
+
+	_, err = svc.AckAlertsBatch(context.Background(), UpstreamAlertAckBatchRequest{})
+	require.Error(t, err)
+	_, err = svc.AckAlertsBatch(context.Background(), UpstreamAlertAckBatchRequest{Kind: "bogus"})
+	require.Error(t, err)
+	_, err = svc.AckAlertsBatch(context.Background(), UpstreamAlertAckBatchRequest{IDs: []int64{0}})
+	require.Error(t, err)
+	tooMany := make([]int64, 501)
+	for i := range tooMany {
+		tooMany[i] = int64(i + 1)
+	}
+	_, err = svc.AckAlertsBatch(context.Background(), UpstreamAlertAckBatchRequest{IDs: tooMany})
+	require.Error(t, err)
+
+	acked, err := svc.AckAlertsBatch(context.Background(), UpstreamAlertAckBatchRequest{IDs: []int64{3, 3, 4}, Kind: UpstreamAlertKindQuotaLow, BeforeDays: 7})
+	require.NoError(t, err)
+	require.EqualValues(t, 5, acked)
+	require.Equal(t, []int64{3, 4}, repo.ackReq.IDs)
+	require.NotNil(t, repo.ackBefore)
+
+	_, err = svc.ProbeUnhealthy(context.Background(), UpstreamProbeUnhealthyRequest{})
+	require.ErrorIs(t, err, ErrUpstreamBillingProbeUnavailable)
+
+	prober := &upstreamMonitorProberStub{
+		results: []UpstreamBillingProbeResult{
+			{AccountID: 11, Snapshot: &UpstreamBillingProbeSnapshot{Balance: &UpstreamBalanceSnapshot{Status: UpstreamBillingProbeStatusOK}}},
+			{AccountID: 12, Error: "upstream timeout"},
+		},
+	}
+	svc.SetProbeService(prober)
+	res, err := svc.ProbeUnhealthy(context.Background(), UpstreamProbeUnhealthyRequest{Limit: 99})
+	require.NoError(t, err)
+	require.Equal(t, []string{UpstreamBalanceStatusFailed, UpstreamBalanceStatusStale}, repo.lastStatuses)
+	require.Equal(t, UpstreamBillingProbeMaxBatchSize, repo.lastLimit)
+	require.Equal(t, []int64{11, 12}, prober.calledIDs)
+	require.Equal(t, 2, res.Requested)
+	require.Equal(t, 2, res.Probed)
+	require.Equal(t, 1, res.Succeeded)
+	require.Equal(t, 1, res.Failed)
+	require.Equal(t, 1, repo.appliedWrites, "ProbeUnhealthy must refresh monitor snapshots via SampleNow")
+
+	// Explicit account_ids must be filtered to main-site, non-deleted, non-disabled accounts.
+	repo.allowedIDs = map[int64]bool{11: true}
+	res, err = svc.ProbeUnhealthy(context.Background(), UpstreamProbeUnhealthyRequest{AccountIDs: []int64{11, 99, 11}, Limit: 5})
+	require.NoError(t, err)
+	require.Equal(t, []int64{11, 99}, repo.filteredInput)
+	require.Equal(t, []int64{11}, prober.calledIDs)
+	require.Equal(t, 1, res.Requested)
+	require.Equal(t, []int64{11}, res.AccountIDs)
+}
+
+func TestUpstreamMonitorAccountScopedPaginationAndRuleUnitNormalization(t *testing.T) {
+	// RateChanges and Alerts must preserve explicit page > 1 even when account_id > 0.
+	rateFilter := struct {
+		gotPage int
+	}{}
+	repo := &upstreamMonitorOpsRepoStubWithQueries{
+		onRateChanges: func(f UpstreamRateFilter) { rateFilter.gotPage = f.Page },
+	}
+	svc := NewUpstreamMonitorService(repo)
+	_, _, err := svc.RateChanges(context.Background(), UpstreamRateFilter{AccountID: 7, Page: 2, PageSize: 20})
+	require.NoError(t, err)
+	require.Equal(t, 2, rateFilter.gotPage)
+
+	alertFilter := normalizeUpstreamAlertFilter(UpstreamAlertFilter{AccountID: 7, Page: 2, PageSize: 20})
+	require.Equal(t, 2, alertFilter.Page)
+
+	// SaveAlertRule normalizes RMB/usd while keeping empty unit as wildcard.
+	saved, err := svc.SaveAlertRule(context.Background(), UpstreamAlertRule{AccountID: 7, Unit: " rmb ", Threshold: 10, Enabled: true})
+	require.NoError(t, err)
+	require.Equal(t, "CNY", saved.Unit)
+	savedWildcard, err := svc.SaveAlertRule(context.Background(), UpstreamAlertRule{AccountID: 7, Unit: " ", Threshold: 10, Enabled: true})
+	require.NoError(t, err)
+	require.Empty(t, savedWildcard.Unit)
+
+	// buildUpstreamAlerts normalizes rule.Unit ("RMB"/"usd") against write.Unit ("CNY"/"USD").
+	now := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	alerts := buildUpstreamAlerts(
+		[]UpstreamSampleWrite{
+			{AccountID: 1, HasBalance: true, Balance: 5, Unit: "CNY", SampledAt: &now},
+			{AccountID: 2, HasBalance: true, Balance: 0, Unit: "USD", SampledAt: &now},
+		},
+		map[int64]UpstreamAlertRule{
+			1: {AccountID: 1, Threshold: 10, Unit: "RMB", Enabled: true},
+			2: {AccountID: 2, Threshold: 10, Unit: "usd", Enabled: true},
+		},
+	)
+	require.Len(t, alerts, 2)
+	require.Equal(t, "balance_low", alerts[0].Kind)
+	require.Equal(t, "CNY", alerts[0].Unit)
+	require.Equal(t, "balance_depleted", alerts[1].Kind)
+	require.Equal(t, "USD", alerts[1].Unit)
+}
+
+type upstreamMonitorOpsRepoStubWithQueries struct {
+	upstreamMonitorOpsRepoStub
+	onRateChanges func(UpstreamRateFilter)
+}
+
+func (s *upstreamMonitorOpsRepoStubWithQueries) RateChanges(_ context.Context, filter UpstreamRateFilter) ([]UpstreamRateChange, int64, error) {
+	if s.onRateChanges != nil {
+		s.onRateChanges(filter)
+	}
+	return []UpstreamRateChange{}, 0, nil
+}
+func (s *upstreamMonitorOpsRepoStubWithQueries) UpsertAlertRule(_ context.Context, rule UpstreamAlertRule) (UpstreamAlertRule, error) {
+	return rule, nil
+}
+
+func TestUpstreamWalletGroupKeyExcludesAPIKeyAndSupportsUserID(t *testing.T) {
+	accA := &Account{ID: 1, Credentials: map[string]any{"base_url": "https://relay.example.com/v1", "api_key": "key-alpha"}}
+	accB := &Account{ID: 2, Credentials: map[string]any{"base_url": "https://relay.example.com/v1", "api_key": "key-beta"}}
+	dataA, err := parseUpstreamNewAPIUsageResponse([]byte(`{"code":true,"data":{"object":"token_usage","user_id":88,"unlimited_quota":true,"user_quota":{"total_available":500000}}}`), 500000)
+	require.NoError(t, err)
+	dataB, err := parseUpstreamNewAPIUsageResponse([]byte(`{"code":true,"data":{"object":"token_usage","user_id":88,"unlimited_quota":true,"user_quota":{"total_available":500000}}}`), 500000)
+	require.NoError(t, err)
+
+	stampUpstreamWalletMetadata(accA, upstreamBillingProbeTarget{apiKey: "key-alpha"}, "https://relay.example.com/v1", dataA)
+	stampUpstreamWalletMetadata(accB, upstreamBillingProbeTarget{apiKey: "key-beta"}, "https://relay.example.com/v1", dataB)
+
+	require.EqualValues(t, 88, dataA[UpstreamBillingUserIDExtraKey])
+	require.Equal(t, dataA["wallet_group_key"], dataB["wallet_group_key"])
+	groupKeyA, ok := dataA["wallet_group_key"].(string)
+	require.True(t, ok)
+	require.True(t, len(groupKeyA) > 3 && groupKeyA[:3] == "u1:")
+	require.NotEqual(t, dataA["wallet_route_identity"], dataB["wallet_route_identity"])
+
+	dataNoUIDA := map[string]any{}
+	dataNoUIDB := map[string]any{}
+	stampUpstreamWalletMetadata(accA, upstreamBillingProbeTarget{apiKey: "key-alpha"}, "https://relay.example.com/v1", dataNoUIDA)
+	stampUpstreamWalletMetadata(accB, upstreamBillingProbeTarget{apiKey: "key-beta"}, "https://relay.example.com/v1", dataNoUIDB)
+	require.Equal(t, dataNoUIDA["wallet_group_key"], dataNoUIDB["wallet_group_key"])
+	groupKeyNoUIDA, ok := dataNoUIDA["wallet_group_key"].(string)
+	require.True(t, ok)
+	require.True(t, len(groupKeyNoUIDA) > 3 && groupKeyNoUIDA[:3] == "r1:")
+
+	dataOtherProxy := map[string]any{}
+	stampUpstreamWalletMetadata(accB, upstreamBillingProbeTarget{apiKey: "key-beta", proxyURL: "http://proxy.example.com:8080"}, "https://relay.example.com/v1", dataOtherProxy)
+	require.NotEqual(t, dataNoUIDA["wallet_group_key"], dataOtherProxy["wallet_group_key"])
+}

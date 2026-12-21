@@ -2380,7 +2380,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		parseSub2APIBalance := func(body []byte) (map[string]any, error) {
 			data, err := parseUpstreamBalanceResponse(body)
 			if err == nil {
-				data["wallet_route_identity"] = upstreamWalletRouteProof(account, target, baseURL)
+				stampUpstreamWalletMetadata(account, target, baseURL, data)
 			}
 			return data, err
 		}
