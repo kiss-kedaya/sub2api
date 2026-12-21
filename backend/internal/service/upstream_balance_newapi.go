@@ -416,6 +416,9 @@ func upstreamNewAPIPublicWalletRoute(a *Account, target upstreamBillingProbeTarg
 	}
 	a.ApplyHeaderOverrides(context.Background(), headers)
 	headers.Del("Authorization")
+	headers.Del("X-Api-Key")
+	headers.Del("Api-Key")
+	headers.Del("X-Goog-Api-Key")
 	siteRoot := upstreamSiteRootURL(base, "/")
 	if canonical := canonicalAccountOpsSite(siteRoot); canonical != "" {
 		siteRoot = canonical

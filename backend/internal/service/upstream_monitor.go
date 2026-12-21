@@ -45,10 +45,9 @@ const (
 	// or upstream glitches reporting 0/sentinel values for high-balance wallets.
 	upstreamSpendAnomalyMinPrevBalance = 100.0
 	upstreamSpendAnomalyDropRatio      = 0.90
-	upstreamSpendAnomalyMaxCurrRatio   = 0.10
-	upstreamSpendAnomalyFloorBalance   = 1.0
 
-	upstreamMonitorAckBatchMaxIDs = 500
+	upstreamMonitorAckBatchMaxIDs     = 500
+	upstreamMonitorProbeBatchMaxInput = 500
 
 	// Third batch: plan, quota and subscription state stays read-only here. The
 	// probe already parses /v1/usage; these limits only bound what the page
@@ -324,14 +323,15 @@ type UpstreamProbeSnapshot struct {
 	// BalanceScope identifies which balance field BalanceText came from:
 	// "" / "remaining" for the key/account remaining quota, "wallet" when
 	// falling back to wallet_balance (for example an unlimited New API key).
-	BalanceScope   string
-	Unit           string
-	Unlimited      bool
-	WalletStatus   string
-	WalletGroupKey string
-	WalletUserID   int64
-	UpstreamSite   string
-	RateText       string
+	BalanceScope        string
+	Unit                string
+	Unlimited           bool
+	WalletStatus        string
+	WalletGroupKey      string
+	WalletRouteIdentity string
+	WalletUserID        int64
+	UpstreamSite        string
+	RateText            string
 	// BalanceJSON is the raw upstream_billing_probe.balance object. The probe
 	// already parsed /v1/usage into it, so plan and quota state cost no extra
 	// request; ParseUpstreamUsageSummary only reshapes it for readers.
@@ -395,6 +395,7 @@ type UpstreamMonitorRepository interface {
 	Alerts(ctx context.Context, filter UpstreamAlertFilter) ([]UpstreamAlert, int64, error)
 	AckAlert(ctx context.Context, id int64) error
 	AckAlertsBatch(ctx context.Context, req UpstreamAlertAckBatchRequest, before *time.Time) (int64, error)
+	FilterMainSiteActiveAccountIDs(ctx context.Context, ids []int64) ([]int64, error)
 	ListUnhealthyAccountIDs(ctx context.Context, statuses []string, limit int) ([]int64, error)
 	ListAccountsForExport(ctx context.Context, filter UpstreamMonitorFilter, limit int) ([]UpstreamMonitorAccount, error)
 }
@@ -858,7 +859,10 @@ func (s *UpstreamMonitorService) ProbeUnhealthy(ctx context.Context, req Upstrea
 	}
 	var targetIDs []int64
 	if len(req.AccountIDs) > 0 {
-		targetIDs = make([]int64, 0, min(len(req.AccountIDs), limit))
+		if len(req.AccountIDs) > upstreamMonitorProbeBatchMaxInput {
+			return result, infraerrors.BadRequest("INVALID_PROBE_UNHEALTHY", "account_ids limit exceeded (max 500)")
+		}
+		dedupIDs := make([]int64, 0, len(req.AccountIDs))
 		seen := make(map[int64]struct{}, len(req.AccountIDs))
 		for _, id := range req.AccountIDs {
 			if id <= 0 {
@@ -868,11 +872,16 @@ func (s *UpstreamMonitorService) ProbeUnhealthy(ctx context.Context, req Upstrea
 				continue
 			}
 			seen[id] = struct{}{}
-			targetIDs = append(targetIDs, id)
-			if len(targetIDs) >= limit {
-				break
-			}
+			dedupIDs = append(dedupIDs, id)
 		}
+		filtered, err := s.repo.FilterMainSiteActiveAccountIDs(ctx, dedupIDs)
+		if err != nil {
+			return result, err
+		}
+		if len(filtered) > limit {
+			filtered = filtered[:limit]
+		}
+		targetIDs = filtered
 	} else {
 		statuses := req.Statuses
 		if len(statuses) == 0 {
@@ -1012,9 +1021,7 @@ func isUpstreamSpendAnomaly(prev, curr float64) bool {
 	if prev < upstreamSpendAnomalyMinPrevBalance {
 		return false
 	}
-	drop := prev - curr
-	return drop/prev > upstreamSpendAnomalyDropRatio &&
-		(curr <= upstreamSpendAnomalyFloorBalance || curr/prev < upstreamSpendAnomalyMaxCurrRatio)
+	return (prev-curr)/prev > upstreamSpendAnomalyDropRatio
 }
 
 func upstreamSnapshotWalletSpendKey(snapshot UpstreamProbeSnapshot) string {
@@ -1024,8 +1031,14 @@ func upstreamSnapshotWalletSpendKey(snapshot UpstreamProbeSnapshot) string {
 	if snapshot.WalletUserID > 0 && strings.TrimSpace(snapshot.UpstreamSite) != "" {
 		return "site:" + strings.TrimSpace(snapshot.UpstreamSite) + "|uid:" + strconv.FormatInt(snapshot.WalletUserID, 10)
 	}
-	if groupKey := strings.TrimSpace(snapshot.WalletGroupKey); groupKey != "" {
+	// Only deduplicate proven user-scoped wallet groups ("u1:") or exact same
+	// authenticated key proofs. Route-only "r1:" keys are diagnostic hints and
+	// must never merge two different users sharing one relay/proxy.
+	if groupKey := strings.TrimSpace(snapshot.WalletGroupKey); strings.HasPrefix(groupKey, "u1:") {
 		return "wgrp:" + groupKey
+	}
+	if proof := strings.TrimSpace(snapshot.WalletRouteIdentity); proof != "" {
+		return "proof:" + proof
 	}
 	return ""
 }

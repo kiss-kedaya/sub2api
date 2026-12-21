@@ -54,6 +54,9 @@ func (s *upstreamMonitorExportRepoStub) AckAlertsBatch(_ context.Context, req se
 	s.lastAckReq = req
 	return s.ackCount, nil
 }
+func (s *upstreamMonitorExportRepoStub) FilterMainSiteActiveAccountIDs(_ context.Context, ids []int64) ([]int64, error) {
+	return ids, nil
+}
 func (s *upstreamMonitorExportRepoStub) ListUnhealthyAccountIDs(context.Context, []string, int) ([]int64, error) {
 	return s.unhealthyIDs, nil
 }
@@ -242,4 +245,12 @@ func TestUpstreamMonitorHandlerAccountsAlertsOverviewAndBatchOps(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Contains(t, rec.Body.String(), `"requested":2`)
 	require.Contains(t, rec.Body.String(), `"succeeded":2`)
+
+	// Chunked empty body (ContentLength == -1) must succeed with defaults instead of 400.
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/upstream-monitor/probe-unhealthy", http.NoBody)
+	c.Request.ContentLength = -1
+	h.ProbeUnhealthy(c)
+	require.Equal(t, http.StatusOK, rec.Code)
 }

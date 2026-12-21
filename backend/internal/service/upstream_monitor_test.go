@@ -595,9 +595,15 @@ func TestBuildUpstreamSampleWritesGuardsSentinelsUnlimitedAnomalyAndWalletDedup(
 		// Two accounts sharing the same proven wallet: only counted once for spend.
 		{AccountID: 8, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "480", BalanceScope: "wallet", WalletUserID: 77, UpstreamSite: "relay.example.com", Unit: "USD"},
 		{AccountID: 9, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "480", BalanceScope: "wallet", WalletUserID: 77, UpstreamSite: "relay.example.com", Unit: "USD"},
-		// Two accounts sharing route-only wallet_group_key: only counted once for spend.
-		{AccountID: 10, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "r1:abc", Unit: "USD"},
-		{AccountID: 11, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "r1:abc", Unit: "USD"},
+		// Two accounts with proven u1: wallet_group_key share one wallet spend per batch.
+		{AccountID: 10, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "u1:abc", Unit: "USD"},
+		{AccountID: 11, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "u1:abc", Unit: "USD"},
+		// Two different accounts with route-only r1: and distinct API-key proofs MUST NOT merge spend.
+		{AccountID: 12, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "r1:shared-route", WalletRouteIdentity: "v2:key-1", Unit: "USD"},
+		{AccountID: 13, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletGroupKey: "r1:shared-route", WalletRouteIdentity: "v2:key-2", Unit: "USD"},
+		// Two duplicate accounts with identical wallet_route_identity (same API key) share spend once.
+		{AccountID: 14, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletRouteIdentity: "v2:same-key", Unit: "USD"},
+		{AccountID: 15, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "490", BalanceScope: "wallet", WalletRouteIdentity: "v2:same-key", Unit: "USD"},
 	}, map[int64]UpstreamMonitorState{
 		5:  {LastBalance: &prev1000, LastUnit: "USD", LastSampleAt: &prevTime},
 		6:  {LastBalance: &prev10, LastUnit: "USD", LastSampleAt: &prevTime},
@@ -606,6 +612,10 @@ func TestBuildUpstreamSampleWritesGuardsSentinelsUnlimitedAnomalyAndWalletDedup(
 		9:  {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
 		10: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
 		11: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		12: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		13: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		14: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
+		15: {LastBalance: &prevWallet, LastUnit: "USD|w", LastSampleAt: &prevTime},
 	}, now)
 
 	byID := make(map[int64]UpstreamSampleWrite, len(writes))
@@ -627,7 +637,9 @@ func TestBuildUpstreamSampleWritesGuardsSentinelsUnlimitedAnomalyAndWalletDedup(
 	require.InDelta(t, 2.0, byID[7].Spend, 0.0001)
 
 	require.InDelta(t, 20.0, byID[8].Spend+byID[9].Spend, 0.0001, "shared uid wallet spend must count once per batch")
-	require.InDelta(t, 10.0, byID[10].Spend+byID[11].Spend, 0.0001, "shared group key wallet spend must count once per batch")
+	require.InDelta(t, 10.0, byID[10].Spend+byID[11].Spend, 0.0001, "shared u1 group key wallet spend must count once per batch")
+	require.InDelta(t, 20.0, byID[12].Spend+byID[13].Spend, 0.0001, "route-only r1 keys with distinct proofs must not merge spend")
+	require.InDelta(t, 10.0, byID[14].Spend+byID[15].Spend, 0.0001, "identical wallet_route_identity proof must count spend once")
 }
 
 func TestNormalizeUpstreamAlertFilterAllKindsAndDefaultWindow(t *testing.T) {
@@ -659,6 +671,8 @@ type upstreamMonitorOpsRepoStub struct {
 	unhealthyIDs  []int64
 	lastStatuses  []string
 	lastLimit     int
+	allowedIDs    map[int64]bool
+	filteredInput []int64
 	snapshots     []UpstreamProbeSnapshot
 	states        map[int64]UpstreamMonitorState
 	rules         map[int64]UpstreamAlertRule
@@ -678,6 +692,16 @@ func (s *upstreamMonitorOpsRepoStub) AckAlertsBatch(_ context.Context, req Upstr
 	s.ackReq = req
 	s.ackBefore = before
 	return s.ackCount, nil
+}
+func (s *upstreamMonitorOpsRepoStub) FilterMainSiteActiveAccountIDs(_ context.Context, ids []int64) ([]int64, error) {
+	s.filteredInput = append([]int64{}, ids...)
+	out := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if s.allowedIDs == nil || s.allowedIDs[id] {
+			out = append(out, id)
+		}
+	}
+	return out, nil
 }
 func (s *upstreamMonitorOpsRepoStub) ListUnhealthyAccountIDs(_ context.Context, statuses []string, limit int) ([]int64, error) {
 	s.lastStatuses = statuses
@@ -768,6 +792,15 @@ func TestUpstreamMonitorOverviewAlertsByKindAndAckBatchAndProbeUnhealthy(t *test
 	require.Equal(t, 1, res.Succeeded)
 	require.Equal(t, 1, res.Failed)
 	require.Equal(t, 1, repo.appliedWrites, "ProbeUnhealthy must refresh monitor snapshots via SampleNow")
+
+	// Explicit account_ids must be filtered to main-site, non-deleted, non-disabled accounts.
+	repo.allowedIDs = map[int64]bool{11: true}
+	res, err = svc.ProbeUnhealthy(context.Background(), UpstreamProbeUnhealthyRequest{AccountIDs: []int64{11, 99, 11}, Limit: 5})
+	require.NoError(t, err)
+	require.Equal(t, []int64{11, 99}, repo.filteredInput)
+	require.Equal(t, []int64{11}, prober.calledIDs)
+	require.Equal(t, 1, res.Requested)
+	require.Equal(t, []int64{11}, res.AccountIDs)
 }
 
 func TestUpstreamWalletGroupKeyExcludesAPIKeyAndSupportsUserID(t *testing.T) {

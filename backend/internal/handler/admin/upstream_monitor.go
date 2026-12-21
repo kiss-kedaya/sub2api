@@ -3,6 +3,8 @@ package admin
 import (
 	"context"
 	"encoding/csv"
+	"errors"
+	"io"
 	"net/http"
 	"sort"
 	"strconv"
@@ -302,11 +304,9 @@ func (h *UpstreamMonitorHandler) ProbeUnhealthy(c *gin.Context) {
 		return
 	}
 	var req service.UpstreamProbeUnhealthyRequest
-	if c.Request.Body != nil && c.Request.ContentLength != 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			response.BadRequest(c, "invalid probe payload")
-			return
-		}
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		response.BadRequest(c, "invalid probe payload")
+		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Minute)
 	defer cancel()

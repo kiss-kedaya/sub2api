@@ -105,10 +105,11 @@ WITH raw_src AS (
     extra->>'upstream_billing_rate_sync_enabled' AS rate_sync_text,
     extra->'upstream_billing_probe'->'balance' AS balance_json,
     COALESCE(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_group_key'), '') AS wallet_group_key,
+    COALESCE(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_route_identity'), '') AS wallet_route_identity,
     CASE
-      WHEN BTRIM(COALESCE(NULLIF(BTRIM(extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), '')) IN ('', '0')
-        OR BTRIM(COALESCE(NULLIF(BTRIM(extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), '')) ~ '^-[0-9]+$' THEN ''
-      ELSE BTRIM(COALESCE(NULLIF(BTRIM(extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), ''))
+      WHEN BTRIM(COALESCE(NULLIF(BTRIM(extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), '')) ~ '^[1-9][0-9]{0,17}$'
+      THEN BTRIM(COALESCE(NULLIF(BTRIM(extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), ''))
+      ELSE ''
     END AS upstream_user_id,
     CASE
       WHEN raw_site_url ~* '^https://' THEN regexp_replace(trimmed_authority, ':443$', '')
@@ -158,8 +159,10 @@ const upstreamMonitorWalletDedupKeySQL = `CASE
     CASE
       WHEN v.upstream_user_id <> '' AND v.upstream_site <> '' THEN
         'site:' || v.upstream_site || '|uid:' || v.upstream_user_id
-      WHEN v.wallet_group_key <> '' THEN
+      WHEN v.wallet_group_key LIKE 'u1:%' THEN
         'wgrp:' || v.wallet_group_key
+      WHEN v.wallet_route_identity <> '' THEN
+        'proof:' || v.wallet_route_identity
       ELSE
         'acct:' || v.id::text
     END
@@ -172,14 +175,14 @@ const upstreamMonitorWalletDedupTierSQL = `CASE
     CASE
       WHEN v.upstream_user_id <> '' AND v.upstream_site <> '' THEN 'exact'
       WHEN v.wallet_group_key LIKE 'u1:%' THEN 'exact'
-      WHEN v.wallet_group_key <> '' THEN 'partial'
+      WHEN v.wallet_route_identity <> '' THEN 'exact'
       ELSE 'account'
     END
   ELSE 'account'
 END`
 
 const upstreamMonitorReceivedTsSQL = `CASE
-  WHEN v.balance_received_at ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$' THEN
+  WHEN v.balance_received_at ~ '^(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$' THEN
     CASE
       WHEN substring(v.balance_received_at FROM 6 FOR 2) NOT IN ('02','04','06','09','11')
         OR (substring(v.balance_received_at FROM 6 FOR 2) IN ('04','06','09','11') AND substring(v.balance_received_at FROM 9 FOR 2)::int <= 30)
@@ -581,8 +584,9 @@ SELECT a.id,
   COALESCE(NULLIF(a.extra->'upstream_billing_probe'->'balance'->'data'->>'unlimited',''), 'false') = 'true',
   COALESCE(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_status',''),
   COALESCE(BTRIM(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_group_key'),''),
+  COALESCE(BTRIM(a.extra->'upstream_billing_probe'->'balance'->'data'->>'wallet_route_identity'),''),
   CASE
-    WHEN BTRIM(COALESCE(NULLIF(BTRIM(a.extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(a.extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), '')) ~ '^[0-9]+$'
+    WHEN BTRIM(COALESCE(NULLIF(BTRIM(a.extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(a.extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), '')) ~ '^[1-9][0-9]{0,17}$'
     THEN BTRIM(COALESCE(NULLIF(BTRIM(a.extra->>'upstream_billing_user_id'), ''), NULLIF(BTRIM(a.extra->'upstream_billing_probe'->'balance'->'data'->>'upstream_billing_user_id'), ''), ''))::bigint
     ELSE 0
   END,
@@ -607,7 +611,7 @@ ORDER BY a.id ASC`)
 		var item service.UpstreamProbeSnapshot
 		if err := rows.Scan(
 			&item.AccountID, &item.BalanceStatus, &item.BalanceText, &item.BalanceScope, &item.Unit,
-			&item.Unlimited, &item.WalletStatus, &item.WalletGroupKey, &item.WalletUserID, &item.UpstreamSite,
+			&item.Unlimited, &item.WalletStatus, &item.WalletGroupKey, &item.WalletRouteIdentity, &item.WalletUserID, &item.UpstreamSite,
 			&item.RateText, &item.BalanceJSON,
 		); err != nil {
 			return nil, err
@@ -1060,6 +1064,33 @@ RETURNING al.id`, ids, req.Kind, req.AccountID, beforeArg)
 		acked++
 	}
 	return acked, rows.Err()
+}
+
+func (r *upstreamMonitorRepository) FilterMainSiteActiveAccountIDs(ctx context.Context, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	rows, err := r.db.QueryContext(ctx, `
+SELECT a.id
+FROM accounts a
+WHERE a.id = ANY($1::bigint[])
+  AND a.subsite_id IS NULL
+  AND a.deleted_at IS NULL
+  AND a.status <> 'disabled'
+ORDER BY a.id ASC`, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]int64, 0, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func (r *upstreamMonitorRepository) ListUnhealthyAccountIDs(ctx context.Context, statuses []string, limit int) ([]int64, error) {

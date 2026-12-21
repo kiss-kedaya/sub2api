@@ -1009,7 +1009,7 @@ func (s *UpstreamChannelService) Login(ctx context.Context, id int64) (*Upstream
 		return nil, err
 	}
 	if channel.Status != UpstreamChannelStatusActive {
-		return nil, errors.New("channel is disabled")
+		return nil, errInvalidUpstreamChannel("channel is disabled")
 	}
 	creds, err := s.credentials(channel)
 	if err != nil {
@@ -1023,7 +1023,7 @@ func (s *UpstreamChannelService) Login(ctx context.Context, id int64) (*Upstream
 		return s.loginNewAPI(ctx, channel, creds, proxyURL)
 	}
 	if strings.TrimSpace(creds.password) == "" {
-		return nil, errors.New("channel has no stored password")
+		return nil, errInvalidUpstreamChannel("channel has no stored password")
 	}
 	turnstileToken := ""
 	needsTurnstile, siteKey, settingsErr := s.client.PublicSettings(ctx, channel.SiteURL, proxyURL)
@@ -1416,14 +1416,19 @@ func filterAnnouncementsBySourceKeys(items []UpstreamAnnouncement, keys []string
 	for _, key := range keys {
 		allowed[key] = struct{}{}
 	}
-	out := make([]UpstreamAnnouncement, 0, len(allowed))
-	for _, item := range items {
-		if _, ok := allowed[item.SourceKey]; ok {
-			delete(allowed, item.SourceKey)
-			out = append(out, item)
+	// Walk backwards so duplicate source_keys keep the last entry, matching
+	// PostgreSQL's ON CONFLICT DO UPDATE final row semantics.
+	rev := make([]UpstreamAnnouncement, 0, len(allowed))
+	for i := len(items) - 1; i >= 0; i-- {
+		if _, ok := allowed[items[i].SourceKey]; ok {
+			delete(allowed, items[i].SourceKey)
+			rev = append(rev, items[i])
 		}
 	}
-	return out
+	for i, j := 0, len(rev)-1; i < j; i, j = i+1, j-1 {
+		rev[i], rev[j] = rev[j], rev[i]
+	}
+	return rev
 }
 
 func (s *UpstreamChannelService) publishAnnouncements(ctx context.Context, channel *UpstreamChannel, items []UpstreamAnnouncement, all bool) int {
