@@ -8,17 +8,20 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
+	"github.com/Wei-Shaw/sub2api/internal/util/logredact"
 	"github.com/shopspring/decimal"
 )
 
@@ -334,13 +337,79 @@ func roundOrderAmountForCurrency(amount float64, currency string) float64 {
 
 // --- Refund Request / Reject Lifecycle & Metadata Hydration ---
 
+const (
+	AutoRefundStatusManualReview          = "manual_review"
+	AutoRefundStatusRefunded              = "refunded"
+	AutoRefundStatusPendingReconciliation = "pending_reconciliation"
+
+	AutoRefundFallbackAmountExceedsLimit     = "amount_exceeds_limit"
+	AutoRefundFallbackProviderRefundDisabled = "provider_refund_disabled"
+
+	autoRefundExecutionTimeout       = 45 * time.Second
+	autoRefundInsufficientBalanceMsg = "余额不足，无法申请退款"
+	autoRefundSucceededMsg           = "已自动发起原路退款"
+	autoRefundPendingReconcileMsg    = "退款发起结果待确认，冻结余额暂保留待核对"
+	autoRefundExceededCapFallbackMsg = "退款金额超出自动退款限额，已转人工审核"
+	autoRefundDefaultFailureReason   = "支付渠道拒绝退款"
+)
+
+// UserRefundRequestOutcome describes the final state after a user submits a
+// self-service refund request, covering legacy manual review, immediate
+// automatic refund completion, and pending-reconciliation holds.
+type UserRefundRequestOutcome struct {
+	Message                  string  `json:"message"`
+	AutoRefundStatus         string  `json:"auto_refund_status"`
+	OrderStatus              string  `json:"order_status"`
+	RefundAmount             float64 `json:"refund_amount"`
+	BalanceDeducted          float64 `json:"balance_deducted,omitempty"`
+	AutoRefundFallbackReason string  `json:"auto_refund_fallback_reason,omitempty"`
+}
+
 func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reason string) error {
+	_, err := s.RequestRefundWithOutcome(ctx, oid, uid, reason)
+	return err
+}
+
+// RequestRefundWithOutcome atomically freezes the user's refundable balance and
+// records REFUND_REQUESTED, then automatically executes the existing original-route
+// refund engine when admin-controlled auto_refund_enabled is true and within cap.
+func (s *PaymentService) RequestRefundWithOutcome(ctx context.Context, oid, uid int64, reason string) (*UserRefundRequestOutcome, error) {
+	lockedOrder, requestAuditID, cleanReason, err := s.submitUserRefundRequestHold(ctx, oid, uid, reason)
+	if err != nil {
+		return nil, err
+	}
+	manualOutcome := &UserRefundRequestOutcome{
+		Message:          "refund requested",
+		AutoRefundStatus: AutoRefundStatusManualReview,
+		OrderStatus:      OrderStatusRefundRequested,
+		RefundAmount:     lockedOrder.Amount,
+	}
+	if s.configService == nil {
+		return manualOutcome, nil
+	}
+	autoEnabled, maxAmount, policyErr := s.configService.GetAutoRefundPolicy(ctx)
+	if policyErr != nil {
+		slog.Warn("auto refund policy lookup failed; falling back to manual review", "orderID", oid, "error", policyErr)
+		return manualOutcome, nil
+	}
+	if !autoEnabled {
+		return manualOutcome, nil
+	}
+	if maxAmount > 0 && lockedOrder.Amount > maxAmount+1e-9 {
+		manualOutcome.Message = autoRefundExceededCapFallbackMsg
+		manualOutcome.AutoRefundFallbackReason = AutoRefundFallbackAmountExceedsLimit
+		return manualOutcome, nil
+	}
+	return s.executeAutoRefundAfterHold(ctx, lockedOrder, requestAuditID, cleanReason)
+}
+
+func (s *PaymentService) submitUserRefundRequestHold(ctx context.Context, oid, uid int64, reason string) (*PaymentOrder, int64, string, error) {
 	if s == nil || s.entClient == nil {
-		return ErrServiceUnavailable
+		return nil, 0, "", ErrServiceUnavailable
 	}
 	o, err := s.validateRefundRequest(ctx, oid, uid)
 	if err != nil {
-		return err
+		return nil, 0, "", err
 	}
 	nr := strings.TrimSpace(reason)
 	now := time.Now().UTC()
@@ -348,16 +417,17 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 
 	// Dekker in-flight balance fence: install fence and verify zero active gateway
 	// concurrency slots before freezing balance; defer releases strictly AFTER
-	// tx.Commit() and post-commit Redis balance sync.
+	// tx.Commit() and post-commit Redis balance sync (and BEFORE any external
+	// auto-refund gateway HTTP call).
 	releaseFence, err := s.acquireRefundInflightBalanceFence(ctx, o.UserID)
 	if err != nil {
-		return err
+		return nil, 0, "", err
 	}
 	defer releaseFence()
 
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
-		return fmt.Errorf("begin refund request: %w", err)
+		return nil, 0, "", fmt.Errorf("begin refund request: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -372,31 +442,31 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	// and refund finalizers (preventing AB-BA deadlocks on PostgreSQL).
 	userState, err := lockUserBalanceForRefundHoldTx(txCtx, tx.Client(), o.UserID)
 	if err != nil {
-		return fmt.Errorf("lock user for refund request: %w", err)
+		return nil, 0, "", fmt.Errorf("lock user for refund request: %w", err)
 	}
 	if !userState.Found || userState.Deleted {
-		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+		return nil, 0, "", infraerrors.BadRequest("BALANCE_NOT_ENOUGH", autoRefundInsufficientBalanceMsg)
 	}
 	if userState.BalanceDisabled {
-		return ErrBalanceDisabled
+		return nil, 0, "", ErrBalanceDisabled
 	}
 
 	// Lock 2: payment_orders(id) FOR UPDATE.
 	lockedOrder, err := getPaymentOrderForUpdate(txCtx, tx, oid)
 	if err != nil {
 		if IsPaymentSQLNotFound(err) {
-			return infraerrors.NotFound("NOT_FOUND", "order not found")
+			return nil, 0, "", infraerrors.NotFound("NOT_FOUND", "order not found")
 		}
-		return fmt.Errorf("lock order for refund request: %w", err)
+		return nil, 0, "", fmt.Errorf("lock order for refund request: %w", err)
 	}
 	if lockedOrder.UserID != uid {
-		return infraerrors.Forbidden("FORBIDDEN", "no permission")
+		return nil, 0, "", infraerrors.Forbidden("FORBIDDEN", "no permission")
 	}
 	if lockedOrder.OrderType != payment.OrderTypeBalance {
-		return infraerrors.BadRequest("INVALID_ORDER_TYPE", "only balance orders can request refund")
+		return nil, 0, "", infraerrors.BadRequest("INVALID_ORDER_TYPE", "only balance orders can request refund")
 	}
 	if lockedOrder.Status != OrderStatusCompleted {
-		return infraerrors.Conflict("CONFLICT", "order status changed")
+		return nil, 0, "", infraerrors.Conflict("CONFLICT", "order status changed")
 	}
 
 	// Post-lock re-check closes the TOCTOU window between RequestRefund and CreateInvoiceRequestAtomic,
@@ -404,31 +474,31 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 	if s.invoiceChecker != nil {
 		hasInv, invErr := hasActiveInvoiceForOrderInTx(txCtx, tx, oid)
 		if invErr != nil {
-			return fmt.Errorf("check active invoice for refund: %w", invErr)
+			return nil, 0, "", fmt.Errorf("check active invoice for refund: %w", invErr)
 		}
 		if hasInv {
-			return invoice.ErrInvoiceOrderHasActive
+			return nil, 0, "", invoice.ErrInvoiceOrderHasActive
 		}
 	}
 	if err := checkOrderOnlineClawbackRefundCap(txCtx, tx, o, 0, o.Amount); err != nil {
-		return err
+		return nil, 0, "", err
 	}
 
 	unresolvedAttempt, hasUnresolvedAttempt, unresolvedErr := findUnresolvedRefundAttemptWithClient(txCtx, tx.Client(), oid)
 	if unresolvedErr != nil {
-		return infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund attempt history").WithCause(unresolvedErr)
+		return nil, 0, "", infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund attempt history").WithCause(unresolvedErr)
 	}
 	if hasUnresolvedAttempt {
 		msg := "an unresolved gateway refund attempt exists for this order; reconcile with the payment provider before submitting a new refund request"
 		if unresolvedAttempt.RefundAmount > 0 {
 			msg = fmt.Sprintf("an unresolved gateway refund attempt for %.2f exists for this order; reconcile with the payment provider before submitting a new refund request", unresolvedAttempt.RefundAmount)
 		}
-		return infraerrors.Conflict("REFUND_UNRESOLVED_GATEWAY_ATTEMPT", msg)
+		return nil, 0, "", infraerrors.Conflict("REFUND_UNRESOLVED_GATEWAY_ATTEMPT", msg)
 	}
 	if _, hasRollbackMarker, markerErr := s.activeRefundRollbackMarkerWithClient(txCtx, tx.Client(), oid); markerErr != nil {
-		return infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund rollback state").WithCause(markerErr)
+		return nil, 0, "", infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect refund rollback state").WithCause(markerErr)
 	} else if hasRollbackMarker {
-		return infraerrors.Conflict(
+		return nil, 0, "", infraerrors.Conflict(
 			"REFUND_UNRESOLVED_GATEWAY_ATTEMPT",
 			"a previous refund attempt still holds an unconsumed deduction rollback marker; reconcile with the payment provider before submitting a new refund request",
 		)
@@ -436,26 +506,26 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 
 	holdDec := normalizeRefundHoldDecimal(lockedOrder.Amount)
 	if !holdDec.IsPositive() {
-		return infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
+		return nil, 0, "", infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be greater than zero")
 	}
 	if err := ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(txCtx, tx.Client(), uid); err != nil {
-		return err
+		return nil, 0, "", err
 	}
 	unsettledDec, err := sumUnsettledPersonalSettlementsForRefundTx(txCtx, tx.Client(), uid)
 	if err != nil {
-		return fmt.Errorf("check unsettled personal settlements for refund: %w", err)
+		return nil, 0, "", fmt.Errorf("check unsettled personal settlements for refund: %w", err)
 	}
 	availableDec := userState.Balance.Sub(unsettledDec).Truncate(8)
 	if availableDec.LessThan(holdDec) || userState.Balance.LessThan(holdDec) {
-		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+		return nil, 0, "", infraerrors.BadRequest("BALANCE_NOT_ENOUGH", autoRefundInsufficientBalanceMsg)
 	}
 
 	frozen, err := freezeUserBalanceForRefundTx(txCtx, tx.Client(), uid, holdDec, true)
 	if err != nil {
-		return err
+		return nil, 0, "", err
 	}
 	if !frozen {
-		return infraerrors.BadRequest("BALANCE_NOT_ENOUGH", "refund amount exceeds balance")
+		return nil, 0, "", infraerrors.BadRequest("BALANCE_NOT_ENOUGH", autoRefundInsufficientBalanceMsg)
 	}
 	holdAmt, _ := holdDec.Float64()
 
@@ -469,15 +539,15 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 		oid, uid, OrderStatusCompleted, payment.OrderTypeBalance,
 	)
 	if err != nil {
-		return fmt.Errorf("update: %w", err)
+		return nil, 0, "", fmt.Errorf("update: %w", err)
 	}
 	if c == 0 {
-		return infraerrors.Conflict("CONFLICT", "order status changed")
+		return nil, 0, "", infraerrors.Conflict("CONFLICT", "order status changed")
 	}
 
 	action, err := resolveUniquePaymentAuditAction(txCtx, tx.Client(), oid, "REFUND_REQUESTED", fmt.Sprintf("user:%d:%d", uid, now.UnixNano()))
 	if err != nil {
-		return fmt.Errorf("resolve refund request audit action: %w", err)
+		return nil, 0, "", fmt.Errorf("resolve refund request audit action: %w", err)
 	}
 	auditPayload, err := json.Marshal(map[string]any{
 		"amount":              lockedOrder.Amount,
@@ -488,26 +558,249 @@ func (s *PaymentService) RequestRefund(ctx context.Context, oid, uid int64, reas
 		"reason":              nr,
 	})
 	if err != nil {
-		return fmt.Errorf("marshal refund request audit: %w", err)
+		return nil, 0, "", fmt.Errorf("marshal refund request audit: %w", err)
 	}
-	if _, err := CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
+	createdAudit, err := CreatePaymentAuditLog(txCtx, tx, &PaymentAuditLog{
 		OrderID:   strconv.FormatInt(oid, 10),
 		Action:    action,
 		Detail:    string(auditPayload),
 		Operator:  fmt.Sprintf("user:%d", uid),
 		CreatedAt: now,
-	}); err != nil {
-		return fmt.Errorf("write refund request audit: %w", err)
+	})
+	if err != nil {
+		return nil, 0, "", fmt.Errorf("write refund request audit: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit refund request: %w", err)
+		return nil, 0, "", fmt.Errorf("commit refund request: %w", err)
 	}
 	committed = true
 	if holdAmt > 0 {
 		s.ledger().SyncCommittedBalance(ctx, uid, newLiveBalanceAdjustmentEventID("payment-refund-request-hold"), -holdAmt)
 		s.notifyUserBalanceChanged(uid)
 	}
-	return nil
+	var auditID int64
+	if createdAudit != nil {
+		auditID = createdAudit.ID
+	}
+	return lockedOrder, auditID, nr, nil
+}
+
+func (s *PaymentService) executeAutoRefundAfterHold(ctx context.Context, lockedOrder *PaymentOrder, requestAuditID int64, reason string) (*UserRefundRequestOutcome, error) {
+	execCtx, cancel := detachPaymentMoneyContext(ctx, autoRefundExecutionTimeout)
+	defer cancel()
+
+	manualFallback := &UserRefundRequestOutcome{
+		Message:          "refund requested",
+		AutoRefundStatus: AutoRefundStatusManualReview,
+		OrderStatus:      OrderStatusRefundRequested,
+		RefundAmount:     lockedOrder.Amount,
+	}
+
+	plan, earlyResult, prepErr := s.PrepareRefund(execCtx, lockedOrder.ID, lockedOrder.Amount, reason, false, true, requestAuditID)
+	if prepErr != nil {
+		switch infraerrors.Reason(prepErr) {
+		case "REFUND_DISABLED":
+			manualFallback.AutoRefundFallbackReason = AutoRefundFallbackProviderRefundDisabled
+			return manualFallback, nil
+		case "REFUND_REQUEST_CHANGED", "CONFLICT":
+			return s.reconcileAutoRefundConcurrentOutcome(execCtx, lockedOrder), nil
+		default:
+			slog.Warn("auto refund prepare failed; keeping hold for manual review", "orderID", lockedOrder.ID, "error", prepErr)
+			return manualFallback, nil
+		}
+	}
+	if earlyResult != nil || plan == nil {
+		slog.Warn("auto refund deferred to manual review after prepare check", "orderID", lockedOrder.ID, "requireForce", earlyResult != nil && earlyResult.RequireForce)
+		return manualFallback, nil
+	}
+
+	plan.AutoRefund = true
+	plan.AuditOperator = "auto_refund"
+
+	execRes, execErr := s.ExecuteRefund(execCtx, plan)
+	if execErr != nil {
+		switch infraerrors.Reason(execErr) {
+		case "REFUND_REQUEST_CHANGED", "CONFLICT":
+			return s.reconcileAutoRefundConcurrentOutcome(execCtx, lockedOrder), nil
+		}
+		if _, hasUnresolved, checkErr := findUnresolvedRefundAttemptWithClient(execCtx, s.entClient, lockedOrder.ID); checkErr == nil && !hasUnresolved {
+			if _, hasMarker, markerErr := s.activeRefundRollbackMarkerWithClient(execCtx, s.entClient, lockedOrder.ID); markerErr == nil && !hasMarker {
+				if reloaded, getErr := GetPaymentOrderByID(execCtx, s.entClient, lockedOrder.ID); getErr == nil && reloaded != nil && reloaded.Status == OrderStatusRefundRequested {
+					slog.Warn("auto refund aborted before gateway dispatch; keeping hold for manual review", "orderID", lockedOrder.ID, "error", execErr)
+					return manualFallback, nil
+				}
+			}
+		}
+		orderStatus := OrderStatusRefundRequested
+		if reloaded, getErr := GetPaymentOrderByID(execCtx, s.entClient, lockedOrder.ID); getErr == nil && reloaded != nil {
+			orderStatus = reloaded.Status
+		}
+		slog.Warn("auto refund execution returned error; holding balance for reconciliation", "orderID", lockedOrder.ID, "status", orderStatus, "error", execErr)
+		return &UserRefundRequestOutcome{
+			Message:          autoRefundPendingReconcileMsg,
+			AutoRefundStatus: AutoRefundStatusPendingReconciliation,
+			OrderStatus:      orderStatus,
+			RefundAmount:     lockedOrder.Amount,
+		}, nil
+	}
+	if execRes == nil {
+		return &UserRefundRequestOutcome{
+			Message:          autoRefundPendingReconcileMsg,
+			AutoRefundStatus: AutoRefundStatusPendingReconciliation,
+			OrderStatus:      OrderStatusRefundRequested,
+			RefundAmount:     lockedOrder.Amount,
+		}, nil
+	}
+	if execRes.RequireForce {
+		return manualFallback, nil
+	}
+	if execRes.Success {
+		orderStatus := execRes.OrderStatus
+		if orderStatus == "" {
+			orderStatus = OrderStatusRefunded
+		}
+		return &UserRefundRequestOutcome{
+			Message:          autoRefundSucceededMsg,
+			AutoRefundStatus: AutoRefundStatusRefunded,
+			OrderStatus:      orderStatus,
+			RefundAmount:     lockedOrder.Amount,
+			BalanceDeducted:  execRes.BalanceDeducted,
+		}, nil
+	}
+	if execRes.ConfirmedProviderFailed {
+		sanitized := sanitizeAutoRefundFailureReason(execRes.GatewayError)
+		restoredStatus := execRes.OrderStatus
+		if restoredStatus == "" {
+			restoredStatus = OrderStatusCompleted
+		}
+		return nil, infraerrors.BadRequest("AUTO_REFUND_FAILED", "退款发起失败："+sanitized).WithMetadata(map[string]string{
+			"sanitized_reason": sanitized,
+			"order_status":     restoredStatus,
+		})
+	}
+	orderStatus := execRes.OrderStatus
+	if orderStatus == "" {
+		if execRes.ProviderPending {
+			orderStatus = OrderStatusRefundPending
+		} else {
+			orderStatus = OrderStatusRefundRequested
+		}
+	}
+	return &UserRefundRequestOutcome{
+		Message:          autoRefundPendingReconcileMsg,
+		AutoRefundStatus: AutoRefundStatusPendingReconciliation,
+		OrderStatus:      orderStatus,
+		RefundAmount:     lockedOrder.Amount,
+	}, nil
+}
+
+func (s *PaymentService) reconcileAutoRefundConcurrentOutcome(ctx context.Context, lockedOrder *PaymentOrder) *UserRefundRequestOutcome {
+	reloaded, err := GetPaymentOrderByID(ctx, s.entClient, lockedOrder.ID)
+	if err != nil || reloaded == nil {
+		return &UserRefundRequestOutcome{
+			Message:          "refund requested",
+			AutoRefundStatus: AutoRefundStatusManualReview,
+			OrderStatus:      OrderStatusRefundRequested,
+			RefundAmount:     lockedOrder.Amount,
+		}
+	}
+	switch reloaded.Status {
+	case OrderStatusRefunded, OrderStatusPartiallyRefunded:
+		return &UserRefundRequestOutcome{
+			Message:          autoRefundSucceededMsg,
+			AutoRefundStatus: AutoRefundStatusRefunded,
+			OrderStatus:      reloaded.Status,
+			RefundAmount:     reloaded.RefundAmount,
+		}
+	case OrderStatusRefundPending, OrderStatusRefunding, OrderStatusRefundFailed:
+		return &UserRefundRequestOutcome{
+			Message:          autoRefundPendingReconcileMsg,
+			AutoRefundStatus: AutoRefundStatusPendingReconciliation,
+			OrderStatus:      reloaded.Status,
+			RefundAmount:     lockedOrder.Amount,
+		}
+	default:
+		return &UserRefundRequestOutcome{
+			Message:          "refund requested",
+			AutoRefundStatus: AutoRefundStatusManualReview,
+			OrderStatus:      reloaded.Status,
+			RefundAmount:     lockedOrder.Amount,
+		}
+	}
+}
+
+var (
+	reAutoRefundProviderPrefix = regexp.MustCompile(`(?i)^(?:payment\s+refund\s+failed|easypay\s+refund\s+failed|alipay\s+refund\s+failed|wxpay\s+refund\s+failed|stripe\s+refund\s+failed|airwallex\s+refund\s+failed|[a-z0-9_-]+\s+refund\s+failed)\s*(?:\(HTTP\s+\d+\))?\s*:\s*`)
+	reAutoRefundURL            = regexp.MustCompile(`(?i)\b(?:https?|wss?)://\S+`)
+	reAutoRefundBearer         = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+`)
+	reAutoRefundAPIKeyToken    = regexp.MustCompile(`(?i)\b(?:sk|pk|rk|whsec|uak|adm_sc)_[A-Za-z0-9_-]{6,}\b|\bsk-[A-Za-z0-9_-]{6,}\b`)
+	reAutoRefundIPAddr         = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b`)
+	reAutoRefundHexSecret      = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
+	reAutoRefundMultiSpace     = regexp.MustCompile(`\s+`)
+)
+
+// sanitizeAutoRefundFailureReason strips provider transport prefixes, URLs, IPs,
+// and credential-like tokens before exposing a confirmed rejection reason to users.
+func sanitizeAutoRefundFailureReason(err error) string {
+	if err == nil {
+		return autoRefundDefaultFailureReason
+	}
+	msg := strings.TrimSpace(err.Error())
+	for i := 0; i < 4; i++ {
+		next := strings.TrimSpace(reAutoRefundProviderPrefix.ReplaceAllString(msg, ""))
+		if next == msg {
+			break
+		}
+		msg = next
+	}
+	if msg == "" {
+		return autoRefundDefaultFailureReason
+	}
+	// Any raw URL, IP, bearer token, key-like token, or 32+ hex secret indicates
+	// an internal transport/upstream diagnostic string rather than a user-safe
+	// business rejection message — fail closed to the generic localized fallback.
+	if reAutoRefundURL.MatchString(msg) ||
+		reAutoRefundBearer.MatchString(msg) ||
+		reAutoRefundAPIKeyToken.MatchString(msg) ||
+		reAutoRefundIPAddr.MatchString(msg) ||
+		reAutoRefundHexSecret.MatchString(msg) {
+		return autoRefundDefaultFailureReason
+	}
+	redacted := logredact.RedactText(
+		msg,
+		"key", "pkey", "secret", "sign", "signature", "token",
+		"api_key", "apikey", "app_key", "mch_key", "private_key",
+		"pid", "mchid", "appid", "authorization",
+	)
+	if redacted != msg {
+		return autoRefundDefaultFailureReason
+	}
+	msg = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, msg)
+	msg = strings.TrimSpace(reAutoRefundMultiSpace.ReplaceAllString(msg, " "))
+	msg = strings.Trim(msg, " :;,-")
+	lower := strings.ToLower(msg)
+	if msg == "" ||
+		lower == "failed" ||
+		lower == "status failed" ||
+		lower == "payment refund failed" ||
+		strings.Contains(lower, "<html") ||
+		strings.Contains(lower, "<!doctype") ||
+		strings.Contains(lower, "<non-json") ||
+		strings.Contains(lower, "<redacted>") ||
+		strings.Contains(msg, "***") {
+		return autoRefundDefaultFailureReason
+	}
+	const maxRunes = 120
+	runes := []rune(msg)
+	if len(runes) > maxRunes {
+		msg = strings.TrimSpace(string(runes[:maxRunes])) + "..."
+	}
+	return msg
 }
 
 func (s *PaymentService) validateRefundRequest(ctx context.Context, oid, uid int64) (*PaymentOrder, error) {

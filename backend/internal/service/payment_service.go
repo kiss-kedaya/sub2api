@@ -152,15 +152,45 @@ type RefundPlan struct {
 	SubDaysToDeduct          int
 	SubscriptionID           int64
 	SubscriptionRevoked      bool
+	// AutoRefund marks an automatic user-initiated refund execution so audit
+	// entries attribute operator "auto_refund" + metadata "autoRefund": true,
+	// and confirmed provider rejection restores the pre-request order status
+	// (COMPLETED / PARTIALLY_REFUNDED) while releasing the freshly created hold.
+	AutoRefund bool
+	// AuditOperator overrides the default "admin" operator recorded in refund
+	// execution audit logs (e.g. "auto_refund").
+	AuditOperator string
+}
+
+func (p *RefundPlan) auditOperator() string {
+	if p != nil {
+		if op := strings.TrimSpace(p.AuditOperator); op != "" {
+			return op
+		}
+		if p.AutoRefund {
+			return "auto_refund"
+		}
+	}
+	return "admin"
+}
+
+func (p *RefundPlan) applyAuditMeta(detail map[string]any) {
+	if p != nil && p.AutoRefund && detail != nil {
+		detail["autoRefund"] = true
+	}
 }
 
 type RefundResult struct {
-	UserID          int64   `json:"-"`
-	Success         bool    `json:"success"`
-	Warning         string  `json:"warning,omitempty"`
-	RequireForce    bool    `json:"require_force,omitempty"`
-	BalanceDeducted float64 `json:"balance_deducted,omitempty"`
-	SubDaysDeducted int     `json:"subscription_days_deducted,omitempty"`
+	UserID                  int64   `json:"-"`
+	OrderStatus             string  `json:"-"`
+	ProviderPending         bool    `json:"-"`
+	ConfirmedProviderFailed bool    `json:"-"`
+	GatewayError            error   `json:"-"`
+	Success                 bool    `json:"success"`
+	Warning                 string  `json:"warning,omitempty"`
+	RequireForce            bool    `json:"require_force,omitempty"`
+	BalanceDeducted         float64 `json:"balance_deducted,omitempty"`
+	SubDaysDeducted         int     `json:"subscription_days_deducted,omitempty"`
 }
 
 type DashboardStats struct {

@@ -11,6 +11,7 @@ import type {
   CheckoutInfoResponse,
   CreateOrderRequest,
   CreateOrderResult,
+  OrderStatus,
   PaymentOrder
 } from '@/types/payment'
 import type { BasePaginationResponse } from '@/types'
@@ -43,6 +44,19 @@ export interface PublicOrderResult {
   refund_reason?: string
   refund_requested_at?: string
   plan_id?: number
+}
+
+export type AutoRefundStatus = 'manual_review' | 'refunded' | 'pending_reconciliation'
+
+export type AutoRefundFallbackReason = 'amount_exceeds_limit' | 'provider_refund_disabled'
+
+export interface RequestRefundResult {
+  message?: string
+  auto_refund_status?: AutoRefundStatus
+  order_status?: OrderStatus
+  refund_amount?: number
+  balance_deducted?: number
+  auto_refund_fallback_reason?: AutoRefundFallbackReason
 }
 
 export const paymentAPI = {
@@ -103,7 +117,7 @@ export const paymentAPI = {
 
   /** Request a refund for a completed order */
   requestRefund(id: number, data: { reason: string }) {
-    return apiClient.post(`/payment/orders/${id}/refund-request`, data)
+    return apiClient.post<RequestRefundResult>(`/payment/orders/${id}/refund-request`, data)
   },
 
   /** Get provider instance IDs that allow user refund */

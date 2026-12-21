@@ -199,7 +199,8 @@ func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *Refun
 				if aid := strings.TrimSpace(p.InstallmentID); aid != "" {
 					markerDetail["attemptID"] = aid
 				}
-				s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", "admin", psErrMsg(gErr), markerDetail)
+				p.applyAuditMeta(markerDetail)
+				s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", p.auditOperator(), psErrMsg(gErr), markerDetail)
 			}
 			return false
 		}
@@ -235,7 +236,8 @@ func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *Refun
 				if aid := strings.TrimSpace(p.InstallmentID); aid != "" {
 					markerDetail["attemptID"] = aid
 				}
-				s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", "admin", psErrMsg(gErr), markerDetail)
+				p.applyAuditMeta(markerDetail)
+				s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", p.auditOperator(), psErrMsg(gErr), markerDetail)
 			}
 			return false
 		}
@@ -300,6 +302,7 @@ func (s *PaymentService) restoreRefundBalanceAndHoldWithAudit(ctx context.Contex
 	if heldAmt > 0 {
 		detailMap["heldBalanceReleased"] = heldAmt
 	}
+	p.applyAuditMeta(detailMap)
 	detail, err := json.Marshal(detailMap)
 	if err != nil {
 		return LedgerBalanceResult{}, fmt.Errorf("marshal refund balance rollback source: %w", err)
@@ -453,6 +456,12 @@ func refundCleanRollbackTargetStatusForOutcome(p *RefundPlan, confirmedProviderF
 		return OrderStatusPartiallyRefunded
 	}
 	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundRequested {
+		if p.AutoRefund && confirmedProviderFailed {
+			if isSubsiteDriftUndeliveredOrder(p.Order) {
+				return OrderStatusFailed
+			}
+			return OrderStatusCompleted
+		}
 		return OrderStatusRefundRequested
 	}
 	if p != nil && isSubsiteDriftUndeliveredOrder(p.Order) {
@@ -474,7 +483,7 @@ func (s *PaymentService) restoreStatusAfterCleanRollbackForOutcome(ctx context.C
 			return
 		}
 	}
-	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundFailed {
+	if p != nil && p.Order != nil && (p.Order.Status == OrderStatusRefundFailed || (p.Order.Status == OrderStatusRefundRequested && rs != OrderStatusRefundRequested)) {
 		_, _ = s.entClient.ExecContext(
 			ctx,
 			`UPDATE payment_orders SET status = $1, refund_amount = 0, updated_at = $2 WHERE id = $3`,

@@ -720,6 +720,8 @@ export interface SystemSettings {
   payment_cancel_rate_limit_window_mode: string;
   payment_alipay_force_qrcode?: boolean;
   payment_alipay_mobile_precreate_deep_link?: boolean;
+  payment_auto_refund_enabled?: boolean;
+  payment_auto_refund_max_amount?: number;
   invoice_enabled?: boolean;
   invoice_api_base_url?: string;
   invoice_api_key_configured?: boolean;
@@ -1090,6 +1092,8 @@ export interface UpdateSettingsRequest {
   payment_cancel_rate_limit_window_mode?: string;
   payment_alipay_force_qrcode?: boolean;
   payment_alipay_mobile_precreate_deep_link?: boolean;
+  payment_auto_refund_enabled?: boolean;
+  payment_auto_refund_max_amount?: number;
   invoice_enabled?: boolean;
   invoice_api_base_url?: string;
   invoice_api_key?: string;

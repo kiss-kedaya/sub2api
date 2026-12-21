@@ -354,6 +354,9 @@ type UpdateSettingsRequest struct {
 	PaymentAlipayForceQRCode *bool `json:"payment_alipay_force_qrcode"`
 	// Use Alipay face-to-face precreate and an app deep link on mobile clients.
 	PaymentAlipayMobilePrecreateDeepLink *bool `json:"payment_alipay_mobile_precreate_deep_link"`
+	// Admin-controlled automatic refund switch and optional per-order cap (0 = no cap).
+	PaymentAutoRefundEnabled   *bool    `json:"payment_auto_refund_enabled"`
+	PaymentAutoRefundMaxAmount *float64 `json:"payment_auto_refund_max_amount"`
 
 	// Invoice integration configuration (default disabled; main-site only).
 	InvoiceEnabled             *bool    `json:"invoice_enabled"`
@@ -2753,6 +2756,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			CancelRateLimitMode:           req.PaymentCancelRateLimitMode,
 			AlipayForceQRCode:             req.PaymentAlipayForceQRCode,
 			AlipayMobilePrecreateDeepLink: req.PaymentAlipayMobilePrecreateDeepLink,
+			AutoRefundEnabled:             req.PaymentAutoRefundEnabled,
+			AutoRefundMaxAmount:           req.PaymentAutoRefundMaxAmount,
 		}
 		if err := h.paymentConfigService.UpdatePaymentConfig(c.Request.Context(), paymentReq); err != nil {
 			response.ErrorFrom(c, err)
@@ -3081,6 +3086,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		PaymentCancelRateLimitMode:                             updatedPaymentCfg.CancelRateLimitMode,
 		PaymentAlipayForceQRCode:                               updatedPaymentCfg.AlipayForceQRCode,
 		PaymentAlipayMobilePrecreateDeepLink:                   updatedPaymentCfg.AlipayMobilePrecreateDeepLink,
+		PaymentAutoRefundEnabled:                               updatedPaymentCfg.AutoRefundEnabled,
+		PaymentAutoRefundMaxAmount:                             updatedPaymentCfg.AutoRefundMaxAmount,
 		InvoiceEnabled:                                         updatedInvoiceCfg.Enabled,
 		InvoiceAPIBaseURL:                                      updatedInvoiceCfg.APIBaseURL,
 		InvoiceAPIKeyConfigured:                                updatedInvoiceCfg.APIKeyConfigured,
@@ -3173,7 +3180,8 @@ func hasPaymentFields(req UpdateSettingsRequest) bool {
 		req.PaymentHelpText != nil || req.PaymentCancelRateLimitEnabled != nil ||
 		req.PaymentCancelRateLimitMax != nil || req.PaymentCancelRateLimitWindow != nil ||
 		req.PaymentCancelRateLimitUnit != nil || req.PaymentCancelRateLimitMode != nil ||
-		req.PaymentAlipayForceQRCode != nil || req.PaymentAlipayMobilePrecreateDeepLink != nil
+		req.PaymentAlipayForceQRCode != nil || req.PaymentAlipayMobilePrecreateDeepLink != nil ||
+		req.PaymentAutoRefundEnabled != nil || req.PaymentAutoRefundMaxAmount != nil
 }
 
 func hasInvoiceFields(req UpdateSettingsRequest) bool {

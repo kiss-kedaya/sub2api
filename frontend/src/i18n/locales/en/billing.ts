@@ -52,6 +52,9 @@ export default {
     verifyPending: 'Order is still awaiting payment',
     cancelSuccess: 'Order cancelled',
     refundSuccess: 'Refund request submitted',
+    refundAutoSuccess: 'Original-route refund initiated automatically',
+    refundManualReviewLimit: 'Refund amount exceeds the auto-refund limit and has been routed to manual review',
+    refundPendingReconciliation: 'Refund status is awaiting confirmation; frozen balance remains held for reconciliation.',
   },
   invoices: {
     title: 'Invoices',

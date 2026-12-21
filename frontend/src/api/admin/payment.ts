@@ -30,6 +30,10 @@ export interface AdminPaymentConfig {
   product_name_suffix: string
   help_image_url: string
   help_text: string
+  /** Whether eligible user refund requests execute original-route gateway refunds automatically */
+  auto_refund_enabled?: boolean
+  /** Optional per-order auto-refund cap (0 = no extra cap; orders above fall back to manual review) */
+  auto_refund_max_amount?: number
   /** Administrator-managed recharge-centre tab order */
   payment_tab_order?: string[]
   /** Default recharge-centre tab; always one of payment_tab_order */
@@ -54,6 +58,10 @@ export interface UpdatePaymentConfigRequest {
   product_name_suffix?: string
   help_image_url?: string
   help_text?: string
+  /** Enable/disable automatic original-route gateway refunds on eligible user requests */
+  auto_refund_enabled?: boolean
+  /** Optional per-order auto-refund cap (>= 0; 0 = no extra cap) */
+  auto_refund_max_amount?: number
   /** Persisted recharge-centre tab order; omitted leaves the stored layout untouched */
   payment_tab_order?: string[]
   /** Default recharge-centre tab; omitted keeps the stored default */

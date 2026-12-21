@@ -32,6 +32,7 @@ const {
     } as Record<string, unknown>,
     showError: vi.fn(),
     showSuccess: vi.fn(),
+    showWarning: vi.fn(),
   },
   authState: {
     user: { id: 7, email: 'user@example.test', balance: 0, frozen_balance: 0 } as Record<string, unknown> | null,
@@ -178,6 +179,7 @@ beforeEach(() => {
   authState.refreshUser.mockReset().mockResolvedValue(undefined)
   appState.showError.mockReset()
   appState.showSuccess.mockReset()
+  appState.showWarning.mockReset()
   if (keyRotationGateMock.requiredRef) keyRotationGateMock.requiredRef.value = false
   if (keyRotationGateMock.statusRef) keyRotationGateMock.statusRef.value = null
   getMyOrdersMock.mockReset().mockResolvedValue({ data: { items: [], total: 0 } })
@@ -1148,6 +1150,178 @@ describe('BillingView', () => {
       await flushPromises()
 
       expect(requestRefundMock).toHaveBeenCalledWith(72001, { reason: 'duplicate recharge' })
+      expect(authState.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    })
+
+    it('shows auto-refund success toast when backend executes original-route refund immediately', async () => {
+      authState.user = { id: 7, email: 'user@example.test', balance: 100, frozen_balance: 0 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [refundableBalanceOrder], total: 1 } })
+      getRefundEligibleProvidersMock.mockResolvedValue({
+        data: { provider_instance_ids: ['inst-refund-1'] },
+      })
+      requestRefundMock.mockResolvedValueOnce({
+        data: {
+          message: '已自动发起原路退款',
+          auto_refund_status: 'refunded',
+          order_status: 'REFUNDED',
+          refund_amount: 50,
+          balance_deducted: 50,
+        },
+      })
+
+      const { wrapper } = await mountBilling()
+      const refundBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('payment.orders.requestRefund'))
+      await refundBtn!.trigger('click')
+      await flushPromises()
+
+      await wrapper.get('[data-testid="user-refund-request-dialog"] textarea').setValue('auto refund test')
+      await wrapper.get('[data-testid="user-refund-submit-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(appState.showSuccess).toHaveBeenCalledWith('billing.rechargeRecords.refundAutoSuccess')
+      expect(appState.showWarning).not.toHaveBeenCalled()
+      expect(appState.showError).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="user-refund-request-dialog"]').exists()).toBe(false)
+      expect(authState.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    })
+
+    it('renders calm pending-reconciliation warning state without false success or error crash', async () => {
+      authState.user = { id: 7, email: 'user@example.test', balance: 100, frozen_balance: 0 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [refundableBalanceOrder], total: 1 } })
+      getRefundEligibleProvidersMock.mockResolvedValue({
+        data: { provider_instance_ids: ['inst-refund-1'] },
+      })
+      requestRefundMock.mockResolvedValueOnce({
+        data: {
+          message: '退款发起结果待确认，冻结余额暂保留待核对',
+          auto_refund_status: 'pending_reconciliation',
+          order_status: 'REFUND_PENDING',
+          refund_amount: 50,
+        },
+      })
+
+      const { wrapper } = await mountBilling()
+      const refundBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('payment.orders.requestRefund'))
+      await refundBtn!.trigger('click')
+      await flushPromises()
+
+      await wrapper.get('[data-testid="user-refund-request-dialog"] textarea').setValue('timeout case')
+      await wrapper.get('[data-testid="user-refund-submit-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(appState.showWarning).toHaveBeenCalledWith(
+        'billing.rechargeRecords.refundPendingReconciliation',
+        6000,
+      )
+      expect(appState.showSuccess).not.toHaveBeenCalled()
+      expect(appState.showError).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="user-refund-pending-reconciliation-alert"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="user-refund-submit-btn"]').exists()).toBe(false)
+      expect(authState.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+
+      await wrapper.get('[data-testid="user-refund-pending-close-btn"]').trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="user-refund-request-dialog"]').exists()).toBe(false)
+    })
+
+    it('shows manual-review limit notice when refund amount exceeds auto-refund cap', async () => {
+      authState.user = { id: 7, email: 'user@example.test', balance: 100, frozen_balance: 0 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [refundableBalanceOrder], total: 1 } })
+      getRefundEligibleProvidersMock.mockResolvedValue({
+        data: { provider_instance_ids: ['inst-refund-1'] },
+      })
+      requestRefundMock.mockResolvedValueOnce({
+        data: {
+          message: '退款金额超出自动退款限额，已转人工审核',
+          auto_refund_status: 'manual_review',
+          auto_refund_fallback_reason: 'amount_exceeds_limit',
+          order_status: 'REFUND_REQUESTED',
+          refund_amount: 50,
+        },
+      })
+
+      const { wrapper } = await mountBilling()
+      const refundBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('payment.orders.requestRefund'))
+      await refundBtn!.trigger('click')
+      await flushPromises()
+
+      await wrapper.get('[data-testid="user-refund-request-dialog"] textarea').setValue('large refund')
+      await wrapper.get('[data-testid="user-refund-submit-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(appState.showSuccess).toHaveBeenCalledWith('billing.rechargeRecords.refundManualReviewLimit')
+      expect(wrapper.find('[data-testid="user-refund-request-dialog"]').exists()).toBe(false)
+    })
+
+    it('surfaces confirmed gateway rejection with sanitized reason and refreshes thawed balance', async () => {
+      authState.user = { id: 7, email: 'user@example.test', balance: 100, frozen_balance: 0 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [refundableBalanceOrder], total: 1 } })
+      getRefundEligibleProvidersMock.mockResolvedValue({
+        data: { provider_instance_ids: ['inst-refund-1'] },
+      })
+      requestRefundMock.mockRejectedValueOnce({
+        status: 400,
+        reason: 'AUTO_REFUND_FAILED',
+        message: '退款发起失败：channel insufficient settlement balance',
+        metadata: {
+          sanitized_reason: 'channel insufficient settlement balance',
+          order_status: 'COMPLETED',
+        },
+      })
+
+      const { wrapper } = await mountBilling()
+      const refundBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('payment.orders.requestRefund'))
+      await refundBtn!.trigger('click')
+      await flushPromises()
+
+      await wrapper.get('[data-testid="user-refund-request-dialog"] textarea').setValue('gateway reject')
+      await wrapper.get('[data-testid="user-refund-submit-btn"]').trigger('click')
+      await flushPromises()
+
+      const expectedErr = 'payment.errors.AUTO_REFUND_FAILED:{"sanitized_reason":"channel insufficient settlement balance"}'
+      expect(appState.showError).toHaveBeenCalledWith(expectedErr)
+      expect(appState.showSuccess).not.toHaveBeenCalled()
+      expect(wrapper.get('[data-testid="user-refund-error-alert"]').text()).toContain(expectedErr)
+      expect(authState.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
+    })
+
+    it('surfaces backend BALANCE_NOT_ENOUGH error inline and refreshes balance', async () => {
+      authState.user = { id: 7, email: 'user@example.test', balance: 100, frozen_balance: 0 }
+      getMyOrdersMock.mockResolvedValue({ data: { items: [refundableBalanceOrder], total: 1 } })
+      getRefundEligibleProvidersMock.mockResolvedValue({
+        data: { provider_instance_ids: ['inst-refund-1'] },
+      })
+      requestRefundMock.mockRejectedValueOnce({
+        status: 400,
+        reason: 'BALANCE_NOT_ENOUGH',
+        message: '余额不足，无法申请退款',
+      })
+
+      const { wrapper } = await mountBilling()
+      const refundBtn = wrapper
+        .findAll('button')
+        .find((b) => b.text().includes('payment.orders.requestRefund'))
+      await refundBtn!.trigger('click')
+      await flushPromises()
+
+      await wrapper.get('[data-testid="user-refund-request-dialog"] textarea').setValue('race balance drop')
+      await wrapper.get('[data-testid="user-refund-submit-btn"]').trigger('click')
+      await flushPromises()
+
+      expect(appState.showError).toHaveBeenCalledWith(
+        expect.stringContaining('payment.errors.BALANCE_NOT_ENOUGH'),
+      )
+      expect(wrapper.get('[data-testid="user-refund-error-alert"]').text()).toContain(
+        'payment.errors.BALANCE_NOT_ENOUGH',
+      )
       expect(authState.refreshUser).toHaveBeenCalledWith({ force: true, bypassInflight: true })
     })
   })

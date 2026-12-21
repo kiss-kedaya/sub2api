@@ -42,6 +42,8 @@ const (
 	SettingCancelWindowMode              = "CANCEL_RATE_LIMIT_WINDOW_MODE"
 	SettingAlipayForceQRCode             = "ALIPAY_FORCE_QRCODE"
 	SettingAlipayMobilePrecreateDeepLink = "ALIPAY_MOBILE_PRECREATE_DEEP_LINK"
+	SettingAutoRefundEnabled             = "AUTO_REFUND_ENABLED"
+	SettingAutoRefundMaxAmount           = "AUTO_REFUND_MAX_AMOUNT"
 )
 
 // Default values for payment configuration settings.
@@ -84,6 +86,12 @@ type PaymentConfig struct {
 	// Use Alipay face-to-face precreate and an app deep link on mobile clients.
 	AlipayMobilePrecreateDeepLink bool `json:"alipay_mobile_precreate_deep_link"`
 
+	// Admin-controlled automatic refund execution for eligible user refund requests.
+	// Defaults to false (legacy manual admin review). AutoRefundMaxAmount == 0 means
+	// no extra per-order cap when AutoRefundEnabled is true.
+	AutoRefundEnabled   bool    `json:"auto_refund_enabled"`
+	AutoRefundMaxAmount float64 `json:"auto_refund_max_amount"`
+
 	// Recharge-centre tab layout (administrator-managed, global for all users).
 	// TabOrder is always a complete permutation of the known tabs and DefaultTab
 	// is always one of them.
@@ -122,6 +130,10 @@ type UpdatePaymentConfigRequest struct {
 	AlipayForceQRCode *bool `json:"alipay_force_qrcode"`
 	// Use Alipay face-to-face precreate and an app deep link on mobile clients.
 	AlipayMobilePrecreateDeepLink *bool `json:"alipay_mobile_precreate_deep_link"`
+
+	// Admin-controlled automatic refund switch and optional per-order cap (0 = no cap).
+	AutoRefundEnabled   *bool    `json:"auto_refund_enabled"`
+	AutoRefundMaxAmount *float64 `json:"auto_refund_max_amount"`
 
 	// Recharge-centre tab layout. Pointer semantics: omitting both fields keeps
 	// the stored layout untouched, providing only TabDefault keeps the stored
@@ -299,6 +311,7 @@ func (s *PaymentConfigService) GetPaymentConfig(ctx context.Context) (*PaymentCo
 		SettingCancelRateLimitOn, SettingCancelRateLimitMax,
 		SettingCancelWindowSize, SettingCancelWindowUnit, SettingCancelWindowMode,
 		SettingAlipayForceQRCode, SettingAlipayMobilePrecreateDeepLink,
+		SettingAutoRefundEnabled, SettingAutoRefundMaxAmount,
 		SettingPaymentVisibleMethodAlipayEnabled, SettingPaymentVisibleMethodAlipaySource,
 		SettingPaymentVisibleMethodWxpayEnabled, SettingPaymentVisibleMethodWxpaySource,
 		SettingPaymentTabOrder,
@@ -329,6 +342,43 @@ func StripSubsitePaymentConfigBranding(cfg *PaymentConfig) {
 	cfg.HelpImageURL = ""
 }
 
+// StripUserPaymentConfigAdminFields clears admin-only risk-control settings
+// (such as auto-refund policy and caps) before returning PaymentConfig on
+// unprivileged user endpoints.
+func StripUserPaymentConfigAdminFields(cfg *PaymentConfig) {
+	if cfg == nil {
+		return
+	}
+	cfg.AutoRefundEnabled = false
+	cfg.AutoRefundMaxAmount = 0
+}
+
+// GetAutoRefundPolicy reads the admin-controlled automatic refund switch and
+// optional per-order cap directly from the settings KV store. Fails closed to
+// disabled when unconfigured or unavailable.
+func (s *PaymentConfigService) GetAutoRefundPolicy(ctx context.Context) (bool, float64, error) {
+	if s == nil || s.settingRepo == nil {
+		return false, 0, nil
+	}
+	vals, err := s.settingRepo.GetMultiple(ctx, []string{
+		SettingAutoRefundEnabled,
+		SettingAutoRefundMaxAmount,
+	})
+	if err != nil {
+		return false, 0, fmt.Errorf("get auto refund policy: %w", err)
+	}
+	enabled := vals[SettingAutoRefundEnabled] == "true"
+	maxAmount := normalizeAutoRefundMaxAmount(pcParseFloat(vals[SettingAutoRefundMaxAmount], 0))
+	return enabled, maxAmount, nil
+}
+
+func normalizeAutoRefundMaxAmount(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	return v
+}
+
 func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *PaymentConfig {
 	cfg := &PaymentConfig{
 		Enabled:                   vals[SettingPaymentEnabled] == "true",
@@ -356,6 +406,8 @@ func (s *PaymentConfigService) parsePaymentConfig(vals map[string]string) *Payme
 
 		AlipayForceQRCode:             vals[SettingAlipayForceQRCode] == "true",
 		AlipayMobilePrecreateDeepLink: vals[SettingAlipayMobilePrecreateDeepLink] == "true",
+		AutoRefundEnabled:             vals[SettingAutoRefundEnabled] == "true",
+		AutoRefundMaxAmount:           normalizeAutoRefundMaxAmount(pcParseFloat(vals[SettingAutoRefundMaxAmount], 0)),
 	}
 	cfg.AlipayMobilePrecreateDeepLink = pcEnvBoolOverride(
 		SettingAlipayMobilePrecreateDeepLink,
@@ -438,6 +490,12 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate allows at most 2 decimal places")
 		}
 	}
+	if req.AutoRefundMaxAmount != nil {
+		v := *req.AutoRefundMaxAmount
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return infraerrors.BadRequest("INVALID_AUTO_REFUND_MAX_AMOUNT", "auto refund max amount must be 0 (no limit) or a positive number")
+		}
+	}
 	m := make(map[string]string)
 	if req.Enabled != nil {
 		m[SettingPaymentEnabled] = formatBoolOrEmpty(req.Enabled)
@@ -510,6 +568,12 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 	}
 	if req.AlipayMobilePrecreateDeepLink != nil {
 		m[SettingAlipayMobilePrecreateDeepLink] = formatBoolOrEmpty(req.AlipayMobilePrecreateDeepLink)
+	}
+	if req.AutoRefundEnabled != nil {
+		m[SettingAutoRefundEnabled] = formatBoolOrEmpty(req.AutoRefundEnabled)
+	}
+	if req.AutoRefundMaxAmount != nil {
+		m[SettingAutoRefundMaxAmount] = formatPositiveFloatExact(req.AutoRefundMaxAmount)
 	}
 	if req.VisibleMethodAlipaySource != nil {
 		m[SettingPaymentVisibleMethodAlipaySource] = derefStr(req.VisibleMethodAlipaySource)

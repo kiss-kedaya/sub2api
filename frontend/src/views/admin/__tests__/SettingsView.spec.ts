@@ -561,6 +561,8 @@ const baseSettingsResponse = {
   payment_cancel_rate_limit_window: 1,
   payment_cancel_rate_limit_unit: "day",
   payment_cancel_rate_limit_window_mode: "rolling",
+  payment_auto_refund_enabled: false,
+  payment_auto_refund_max_amount: 0,
   payment_visible_method_alipay_source: "alipay_direct",
   payment_visible_method_wxpay_source: "invalid-source",
   payment_visible_method_alipay_enabled: true,
@@ -3479,6 +3481,72 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
 
     expect(updateSettings).not.toHaveBeenCalled();
     expect((draftInput.element as HTMLInputElement).value).toBe("qq");
+    wrapper.unmount();
+  });
+
+  it("renders auto-refund switch with always-visible risk warning, toggles optional max amount, and saves payload", async () => {
+    const initialSettings = {
+      ...baseSettingsResponse,
+      payment_enabled: true,
+      payment_auto_refund_enabled: false,
+      payment_auto_refund_max_amount: 0,
+    };
+    getSettings.mockResolvedValueOnce(initialSettings);
+    updateSettings.mockImplementationOnce(async (payload) => ({
+      ...initialSettings,
+      ...payload,
+    }));
+
+    const wrapper = mountView({ attachTo: document.body });
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    // Toggle defaults to false; warning alert is ALWAYS visible; max amount row hidden while off.
+    const toggle = wrapper.get('[data-testid="payment-auto-refund-toggle"]');
+    expect((toggle.element as HTMLInputElement).checked).toBe(false);
+    expect(wrapper.find('[data-testid="payment-auto-refund-warning"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="payment-auto-refund-max-amount-row"]').exists()).toBe(false);
+
+    // Enable auto-refund and set an optional per-order cap.
+    await toggle.setValue(true);
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="payment-auto-refund-max-amount-row"]').exists()).toBe(true);
+    formOf(wrapper).payment_auto_refund_max_amount = 120.5;
+    await flushPromises();
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(settingsPayload()).toMatchObject({
+      payment_auto_refund_enabled: true,
+      payment_auto_refund_max_amount: 120.5,
+    });
+    wrapper.unmount();
+  });
+
+  it("rejects negative auto-refund max amount before saving", async () => {
+    const initialSettings = {
+      ...baseSettingsResponse,
+      payment_enabled: true,
+      payment_auto_refund_enabled: true,
+      payment_auto_refund_max_amount: 50,
+    };
+    getSettings.mockResolvedValueOnce(initialSettings);
+
+    const wrapper = mountView({ attachTo: document.body });
+    await flushPromises();
+    await openPaymentTab(wrapper);
+
+    formOf(wrapper).payment_auto_refund_max_amount = -10;
+    await flushPromises();
+
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+
+    expect(updateSettings).not.toHaveBeenCalled();
+    expect(showError).toHaveBeenCalledWith("payment.errors.INVALID_AUTO_REFUND_MAX_AMOUNT");
     wrapper.unmount();
   });
 });
