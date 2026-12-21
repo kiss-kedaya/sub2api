@@ -446,15 +446,28 @@ describe('local demo API contracts', () => {
         items: [], total: 0, page: 1, page_size: 20, pages: 0,
       })
 
-      // Upstream monitor (standard envelope)
-      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/overview', query()) as UpstreamMonitorOverview).toMatchObject({
-        generated_at: date.toISOString(), total_accounts: 0, open_alerts: 0, currencies: [],
-      })
-      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/accounts', query())).toMatchObject({ items: [], total: 0 })
-      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/rate-changes', query())).toMatchObject({ items: [], total: 0 })
-      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/trend', query('days=14'))).toEqual({ days: 14, points: [] })
-      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/alerts', query())).toMatchObject({ items: [], total: 0 })
-      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/alert-rules', query())).toEqual({ items: [] })
+      // Upstream monitor (stateful demo fixtures covering overview + all 4 managed site subpanels)
+      const umOverview = api.handle('GET', '/api/v1/admin/upstream-monitor/overview', query()) as UpstreamMonitorOverview
+      expect(umOverview.total_accounts).toBe(10)
+      expect(umOverview.unique_wallets).toBe(4)
+      expect(umOverview.dedup_mode).toBe('exact')
+      expect(umOverview.healthy + (umOverview.pending ?? 0) + umOverview.stale + umOverview.failed + umOverview.unsupported + (umOverview.unknown ?? 0)).toBe(umOverview.total_accounts)
+      expect(umOverview.open_alerts).toBe(5)
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/accounts', query())).toMatchObject({ total: 10 })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/rate-changes', query())).toMatchObject({ total: 3 })
+      const umTrend = api.handle('GET', '/api/v1/admin/upstream-monitor/trend', query('days=14')) as { days: number; points: unknown[] }
+      expect(umTrend.days).toBe(14)
+      expect(umTrend.points.length).toBeGreaterThan(10)
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/alerts', query('days=90&status=open'))).toMatchObject({ total: 5 })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/alert-rules', query())).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ account_id: 101 })]) })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/channels', query())).toMatchObject({ total: 3 })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/announcements', query())).toMatchObject({ total: 3 })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/channels/1/api-keys', query())).toMatchObject({ total: 2 })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/channels/2/api-key-groups', query())).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ name: 'vip' })]) })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/channels/1/recharge', query())).toMatchObject({ min_amount: 10 })
+      expect(api.handle('GET', '/api/v1/admin/upstream-monitor/channels/1/subscriptions', query())).toMatchObject({ plans: expect.arrayContaining([expect.objectContaining({ id: 'pro-200' })]) })
+      expect(api.handle('POST', '/api/v1/admin/upstream-monitor/alerts/ack-batch', query(), { kind: 'rate_jump' })).toEqual({ acked_count: 2 })
+      expect(api.handle('POST', '/api/v1/admin/upstream-monitor/probe-unhealthy', query(), {})).toMatchObject({ failed: 0 })
 
       // Remaining admin mount reads
       expect(api.handle('GET', '/api/v1/admin/excel-grants', query())).toEqual({ items: [] })

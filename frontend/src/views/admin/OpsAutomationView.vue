@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="mx-auto max-w-6xl min-w-0 space-y-5">
+    <div class="mx-auto w-full max-w-[1440px] min-w-0 space-y-5">
       <AdminPageHeader :title="t('opsAutomation.title')" :description="t('opsAutomation.description')">
         <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="busy" :label="t('opsAutomation.refresh')" @click="load()" /></template>
       </AdminPageHeader>

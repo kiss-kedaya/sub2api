@@ -119,7 +119,7 @@
     </template>
   </UDashboardNavbar>
 
-  <OperationsAreaNav class="px-4 pt-4 sm:px-6" />
+  <OperationsAreaNav />
 
   <!-- UDashboardToolbar: shown only while a page puts something in it (CSS :has below). -->
   <UDashboardToolbar
@@ -252,6 +252,17 @@ function formatHeaderMoney(value: number) {
 </script>
 
 <style>
+/* Align the operations toolbar strip with the 1440px centered content rail on wide displays. */
+.operations-area-nav ~ .console-toolbar {
+  padding-inline: max(1rem, calc((100% - 1440px) / 2));
+}
+
+@media (min-width: 640px) {
+  .operations-area-nav ~ .console-toolbar {
+    padding-inline: max(1.5rem, calc((100% - 1440px) / 2));
+  }
+}
+
 /* The toolbar row exists only while a page teleports something into it. */
 .console-toolbar:not(:has(> .console-toolbar-start:not(:empty), > .console-toolbar-end:not(:empty))) {
   display: none;

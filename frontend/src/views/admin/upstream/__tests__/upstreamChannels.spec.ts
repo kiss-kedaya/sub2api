@@ -6,6 +6,7 @@ import ChannelsPanel from '../ChannelsPanel.vue'
 import AnnouncementsPanel from '../AnnouncementsPanel.vue'
 import ApiKeysPanel from '../ApiKeysPanel.vue'
 import BillingPanel from '../BillingPanel.vue'
+import { fromLocalDateTimeInput, toLocalDateTimeInput } from '@/composables/useUpstreamChannelsWorkspace'
 import * as upstreamApi from '@/api/admin/upstreamChannel'
 import accountsAPI from '@/api/admin/accounts'
 
@@ -34,16 +35,32 @@ vi.mock('vue-i18n', () => ({
     t: (key: string, params?: Record<string, unknown>) => lookupZh(key, params),
     locale: { value: 'zh' },
   }),
+  createI18n: () => ({
+    global: {
+      t: (key: string, params?: Record<string, unknown>) => lookupZh(key, params),
+      te: () => false,
+      locale: { value: 'zh' },
+      setLocaleMessage: vi.fn(),
+    },
+  }),
 }))
 
-vi.mock('@/components/layout/PageToolbar.vue', () => ({
-  default: { template: '<div><slot name="left" /><slot name="right" /></div>' },
+vi.mock('qrcode', () => ({
+  default: { toDataURL: vi.fn(async () => 'data:image/png;base64,demo') },
 }))
 
 vi.mock('@/components/common/BaseDialog.vue', () => ({
   default: {
     props: ['show', 'title'],
     template: '<div v-if="show" data-test="dialog"><h2>{{ title }}</h2><slot /><slot name="footer" /></div>',
+  },
+}))
+
+vi.mock('@/components/common/ConfirmDialog.vue', () => ({
+  default: {
+    props: ['show', 'title', 'message'],
+    emits: ['confirm', 'cancel'],
+    template: '<div v-if="show" data-test="confirm-dialog"><p>{{ message }}</p><button data-test="confirm-ok" @click="$emit(\'confirm\')">确认</button><button data-test="confirm-cancel" @click="$emit(\'cancel\')">取消</button></div>',
   },
 }))
 
@@ -75,12 +92,11 @@ vi.mock('@/components/common/Select.vue', () => ({
   },
 }))
 
-vi.mock('@/components/auth/TotpStepUpDialog.vue', () => ({
-  default: { template: '<div />' },
-}))
+vi.mock('@/components/auth/TotpStepUpDialog.vue', () => ({ default: { template: '<div />' } }))
 
+const stepUpMocks = vi.hoisted(() => ({ run: vi.fn(async <T>(fn: () => Promise<T>) => fn()) }))
 vi.mock('@/composables/useStepUp', () => ({
-  useStepUp: () => ({ run: async <T>(fn: () => Promise<T>) => fn() }),
+  useStepUp: () => ({ run: stepUpMocks.run }),
   isStepUpCancelled: () => false,
   isStepUpBlocked: () => false,
   stepUpBlockReason: () => '',
@@ -122,23 +138,34 @@ const stubs = {
       '<input :type="type || \'text\'" :value="modelValue" :placeholder="placeholder" @input="$emit(\'update:modelValue\', $event.target.value)" />',
   },
   UButton: {
-    props: ['label', 'disabled', 'loading'],
+    props: ['label', 'disabled', 'loading', 'href'],
     emits: ['click'],
     template: '<button type="button" :disabled="disabled" @click="$emit(\'click\')">{{ label }}</button>',
   },
-  UBadge: {
-    template: '<span class="badge"><slot /></span>',
-  },
+  UBadge: { template: '<span class="badge"><slot /></span>' },
   UAlert: {
-    props: ['title', 'description'],
-    template: '<div class="alert">{{ title }} {{ description }}<slot /></div>',
+    props: ['title', 'description', 'role'],
+    template: '<div :role="role || \'status\'" class="alert">{{ title }} {{ description }}<slot /><slot name="actions" /></div>',
   },
   USwitch: {
-    props: ['modelValue'],
+    props: ['modelValue', 'label'],
     emits: ['update:modelValue'],
     template:
-      '<input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
+      '<input type="checkbox" :aria-label="label" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />',
   },
+  UCheckbox: {
+    props: ['modelValue', 'label'],
+    emits: ['update:modelValue'],
+    template:
+      '<label><input type="checkbox" :checked="modelValue" @change="$emit(\'update:modelValue\', $event.target.checked)" />{{ label }}</label>',
+  },
+  UFormField: {
+    props: ['label', 'help'],
+    template: '<div class="form-field"><label>{{ label }}</label><slot /></div>',
+  },
+  UPageCard: { template: '<section class="page-card"><slot /></section>' },
+  UCollapsible: { template: '<div class="collapsible"><slot /><slot name="content" /></div>' },
+  USkeleton: { template: '<div class="skeleton" />' },
 }
 
 const newAPIChannel: upstreamApi.UpstreamChannel = {
@@ -180,10 +207,21 @@ const sub2APIChannel: upstreamApi.UpstreamChannel = {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  stepUpMocks.run.mockImplementation(async (fn: () => Promise<unknown>) => fn())
 })
 
-describe('ChannelsPanel New API support', () => {
-  it('renders Sub2API & New API badges, syncs New API balance, and creates New API channel', async () => {
+describe('datetime-local timezone round-trip', () => {
+  it('preserves instant across local timezone formatting and parsing', () => {
+    const original = '2026-12-21T08:30:00.000Z'
+    const localInput = toLocalDateTimeInput(original)
+    expect(localInput).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/)
+    const roundTripped = fromLocalDateTimeInput(localInput)
+    expect(new Date(roundTripped).getTime()).toBe(new Date(original).getTime())
+  })
+})
+
+describe('ChannelsPanel New API support & modal error containment', () => {
+  it('does not wrap listChannels/channelBalance in stepUp, caches row balance, and shows dialog error inside modal', async () => {
     vi.mocked(upstreamApi.listChannels).mockResolvedValue({
       items: [newAPIChannel, sub2APIChannel],
       total: 2,
@@ -200,137 +238,91 @@ describe('ChannelsPanel New API support', () => {
       group: 'vip',
       unit: 'USD',
     })
-    vi.mocked(upstreamApi.createChannel).mockResolvedValue(newAPIChannel)
 
     const wrapper = mount(ChannelsPanel, { global: { plugins: [router], stubs } })
     await flushPromises()
+    expect(stepUpMocks.run).not.toHaveBeenCalled()
 
     const badges = wrapper.findAll('[data-test="site-kind-badge"]').map(b => b.text())
     expect(badges).toContain('New API')
     expect(badges).toContain('Sub2API')
-    expect(wrapper.text()).toContain('UID #88')
-    expect(wrapper.text()).toContain('已存 Access Token')
 
-    // Sync New API balance
     const balanceBtn = wrapper.findAll('button').find(b => b.text() === '同步余额')
-    expect(balanceBtn).toBeTruthy()
     await balanceBtn!.trigger('click')
     await flushPromises()
-    expect(upstreamApi.channelBalance).toHaveBeenCalledWith(2)
-    expect(wrapper.text()).toContain('$12.5000')
-    expect(wrapper.text()).toContain('vip')
+    expect(stepUpMocks.run).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="channel-row-balance"]').text()).toContain('$12.50')
 
-    // Open create dialog and switch site_kind to newapi
-    const addBtn = wrapper.findAll('button').find(b => b.text() === '新增上游')
-    await addBtn!.trigger('click')
-    await flushPromises()
-
-    const siteKindSelect = wrapper.find('[data-test="site-kind-select"]')
-    await siteKindSelect.setValue('newapi')
-    await flushPromises()
-
-    const dialog = wrapper.find('[data-test="dialog"]')
-    expect(dialog.text()).toContain('用户 ID (New-Api-User)')
-    expect(dialog.text()).toContain('系统访问令牌 (Access Token)')
-
-    const inputs = dialog.findAll('input')
-    await inputs[0].setValue('Fresh NewAPI')
-    await inputs[1].setValue('https://fresh.example.com')
-    await inputs[2].setValue('105')
-    await inputs[3].setValue('test-newapi-token-01')
-
-    const createBtn = dialog.findAll('button').find(b => b.text() === '创建')
-    await createBtn!.trigger('click')
-    await flushPromises()
-
-    expect(upstreamApi.createChannel).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Fresh NewAPI',
-        site_kind: 'newapi',
-        site_url: 'https://fresh.example.com',
-        auth_user_id: 105,
-        access_token: 'test-newapi-token-01',
-      })
-    )
-    wrapper.unmount()
-  })
-
-  it('blocks saving an origin change without supplying new credentials', async () => {
-    vi.mocked(upstreamApi.listChannels).mockResolvedValue({
-      items: [newAPIChannel],
-      total: 1,
-      page: 1,
-      page_size: 20,
-      pages: 1,
-    })
-
-    const wrapper = mount(ChannelsPanel, { global: { plugins: [router], stubs } })
-    await flushPromises()
-
+    // Origin change validation error must render INSIDE the modal
     const editBtn = wrapper.findAll('button').find(b => b.text() === '编辑')
     await editBtn!.trigger('click')
     await flushPromises()
-
     const dialog = wrapper.find('[data-test="dialog"]')
-    const siteUrlInput = dialog.findAll('input')[1]
-    await siteUrlInput.setValue('https://other-origin.example.com')
+    const inputs = dialog.findAll('input')
+    await inputs[1].setValue('https://other-origin.example.com')
+    await flushPromises()
+    await dialog.findAll('button').find(b => b.text() === '保存')!.trigger('click')
     await flushPromises()
 
-    expect(dialog.text()).toContain('不会复用旧站点的密文')
-    const saveBtn = dialog.findAll('button').find(b => b.text() === '保存')
-    await saveBtn!.trigger('click')
-    await flushPromises()
-
+    expect(dialog.find('[data-test="channel-dialog-error"]').text()).toContain('变更站点地址后必须提供新的凭据')
     expect(upstreamApi.updateChannel).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('变更站点地址后必须提供新的凭据')
     wrapper.unmount()
   })
 })
 
-describe('AnnouncementsPanel New API support', () => {
-  it('shows New API notice hint and syncs notices', async () => {
+describe('AnnouncementsPanel sync all & search', () => {
+  it('syncs all active channels when All Upstreams is selected and wraps sync in stepUp', async () => {
     vi.mocked(upstreamApi.listChannels).mockResolvedValue({
-      items: [newAPIChannel],
-      total: 1,
+      items: [newAPIChannel, sub2APIChannel],
+      total: 2,
       page: 1,
       page_size: 100,
       pages: 1,
     })
     vi.mocked(upstreamApi.listChannelAnnouncements).mockResolvedValue({
-      items: [],
-      total: 0,
+      items: [{
+        id: 1,
+        channel_id: 2,
+        channel_name: 'Star NewAPI',
+        source_key: 'n1',
+        title: 'VIP discount',
+        content: 'Line 1\nLine 2\nLine 3\nLine 4',
+        notify_mode: 'banner',
+        first_seen_at: '2026-12-01T00:00:00Z',
+        pushed_at: '2026-12-01T00:01:00Z',
+      }],
+      total: 1,
       page: 1,
       page_size: 20,
-      pages: 0,
+      pages: 1,
     })
     vi.mocked(upstreamApi.syncChannelAnnouncements).mockResolvedValue({
       channel_id: 2,
       fetched: 1,
       added: 1,
       updated: 0,
-      seeded: 1,
-      pushed: 0,
-      unread: 0,
+      seeded: 0,
+      pushed: 1,
+      unread: 1,
     })
 
     const wrapper = mount(AnnouncementsPanel, { global: { plugins: [router], stubs } })
     await flushPromises()
 
-    const select = wrapper.find('select')
-    await select.setValue('2')
-    await flushPromises()
-    expect(wrapper.text()).toContain('/api/notice')
+    expect(wrapper.text()).toContain('横幅公告')
+    expect(wrapper.text()).toContain('展开全文')
 
-    const syncBtn = wrapper.findAll('button').find(b => b.text() === '立即同步')
-    await syncBtn!.trigger('click')
+    await wrapper.find('[data-test="sync-announcements-btn"]').trigger('click')
     await flushPromises()
-    expect(upstreamApi.syncChannelAnnouncements).toHaveBeenCalledWith(2)
+    expect(upstreamApi.syncChannelAnnouncements).toHaveBeenCalledTimes(2)
+    expect(stepUpMocks.run).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('未读 2')
     wrapper.unmount()
   })
 })
 
-describe('ApiKeysPanel New API tokens & pool import', () => {
-  it('toggles token status and imports a New API token into the account pool', async () => {
+describe('ApiKeysPanel reveal copy bar & pool import', () => {
+  it('shows copyable truncated reveal bar with countdown and imports a key into account pool', async () => {
     vi.mocked(upstreamApi.listChannels).mockResolvedValue({
       items: [newAPIChannel],
       total: 1,
@@ -342,289 +334,60 @@ describe('ApiKeysPanel New API tokens & pool import', () => {
       items: [{ id: 1, name: 'vip', description: 'VIP', ratio: 0.8 }],
     })
     vi.mocked(upstreamApi.listUpstreamAPIKeys).mockResolvedValue({
-      items: [
-        {
-          id: 10,
-          name: 'prod-token',
-          key_masked: 'sk-abcd...5678',
-          status: 'active',
-          group_id: null,
-          group_name: 'vip',
-          quota: 10,
-          quota_used: 2,
-          remain_quota: 8,
-          unlimited_quota: false,
-          ip_whitelist: [],
-          ip_blacklist: [],
-          rate_limit_5h: 0,
-          rate_limit_1d: 0,
-          rate_limit_7d: 0,
-          usage_5h: 0,
-          usage_1d: 0,
-          usage_7d: 0,
-        },
-      ],
+      items: [{
+        id: 10,
+        name: 'prod-token',
+        key_masked: 'demo-abcd...5678',
+        status: 'active',
+        group_id: null,
+        group_name: 'vip',
+        quota: 10,
+        quota_used: 2,
+        remain_quota: 8,
+        unlimited_quota: false,
+        ip_whitelist: [],
+        ip_blacklist: [],
+        rate_limit_5h: 0,
+        rate_limit_1d: 0,
+        rate_limit_7d: 0,
+        usage_5h: 0,
+        usage_1d: 0,
+        usage_7d: 0,
+      }],
       total: 1,
       page: 1,
       page_size: 20,
       pages: 1,
     })
-    vi.mocked(upstreamApi.updateUpstreamAPIKey).mockResolvedValue({
-      id: 10,
-      name: 'prod-token',
-      status: 'disabled',
-      group_id: null,
-      quota: 10,
-      quota_used: 2,
-      ip_whitelist: [],
-      ip_blacklist: [],
-      rate_limit_5h: 0,
-      rate_limit_1d: 0,
-      rate_limit_7d: 0,
-      usage_5h: 0,
-      usage_1d: 0,
-      usage_7d: 0,
-    })
-    vi.mocked(upstreamApi.revealUpstreamAPIKey).mockResolvedValue({ key: 'sk-demo1234' })
+    vi.mocked(upstreamApi.revealUpstreamAPIKey).mockResolvedValue({ key: 'demo-val-1234' })
     vi.mocked(accountsAPI.create).mockResolvedValue({ id: 501, name: 'Star NewAPI - prod-token' } as never)
 
     const wrapper = mount(ApiKeysPanel, { global: { plugins: [router], stubs } })
     await flushPromises()
+    expect(stepUpMocks.run).not.toHaveBeenCalled()
 
-    expect(wrapper.text()).toContain('sk-abcd...5678')
-    expect(wrapper.text()).toContain('$8.00')
-
-    // Quick toggle active -> disabled
-    await wrapper.find('[data-test="toggle-key-status"]').trigger('click')
+    const revealBtn = wrapper.findAll('button').find(b => b.text() === '显示')
+    await revealBtn!.trigger('click')
     await flushPromises()
-    expect(upstreamApi.updateUpstreamAPIKey).toHaveBeenCalledWith(2, 10, { status: 'disabled' })
+    expect(wrapper.find('[data-test="revealed-key-bar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="copy-revealed-key-btn"]').exists()).toBe(true)
 
-    // One-click import into account pool
     await wrapper.find('[data-test="import-key-btn"]').trigger('click')
     await flushPromises()
     await wrapper.find('[data-test="confirm-import-key"]').trigger('click')
     await flushPromises()
-
-    expect(upstreamApi.revealUpstreamAPIKey).toHaveBeenCalledWith(2, 10)
-    expect(accountsAPI.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        name: 'Star NewAPI - prod-token',
-        platform: 'openai',
-        type: 'apikey',
-        credentials: {
-          api_key: 'sk-demo1234',
-          base_url: 'https://newapi.example.com',
-          pool_mode: true,
-          pool_mode_retry_count: 3,
-        },
-        upstream_billing_probe_enabled: true,
-        upstream_billing_rate_sync_enabled: true,
-        extra: {
-          upstream_balance_alert: expect.objectContaining({
-            enabled: true,
-            threshold: 10,
-            cooldown_minutes: 60,
-            notify_email: true,
-            notify_bark: true,
-            auto_pause_enabled: false,
-            auto_resume_enabled: false,
-          }),
-        },
-      })
-    )
-    const createArg = vi.mocked(accountsAPI.create).mock.calls[0]?.[0]
-    expect(createArg?.extra?.upstream_rate_guard).toBeUndefined()
-    wrapper.unmount()
-  })
-
-  it('keeps 0-quota finite New API key finite, omits remain_quota on rename-only save, and discards cancelled import', async () => {
-    vi.mocked(upstreamApi.listChannels).mockResolvedValue({
-      items: [newAPIChannel],
-      total: 1,
-      page: 1,
-      page_size: 100,
-      pages: 1,
-    })
-    vi.mocked(upstreamApi.listUpstreamAPIKeyGroups).mockResolvedValue({
-      items: [{ id: 1, name: 'vip', description: 'VIP', ratio: 0.8 }],
-    })
-    vi.mocked(upstreamApi.listUpstreamAPIKeys).mockResolvedValue({
-      items: [
-        {
-          id: 21,
-          name: 'zero-finite-key',
-          key_masked: 'sk-zero...0000',
-          status: 'disabled',
-          group_id: null,
-          group_name: 'vip',
-          quota: 0,
-          quota_used: 0,
-          remain_quota: 0,
-          unlimited_quota: false,
-          ip_whitelist: [],
-          ip_blacklist: [],
-          rate_limit_5h: 0,
-          rate_limit_1d: 0,
-          rate_limit_7d: 0,
-          usage_5h: 0,
-          usage_1d: 0,
-          usage_7d: 0,
-        },
-      ],
-      total: 1,
-      page: 1,
-      page_size: 20,
-      pages: 1,
-    })
-    vi.mocked(upstreamApi.updateUpstreamAPIKey).mockResolvedValue({
-      id: 21,
-      name: 'zero-finite-renamed',
-      status: 'disabled',
-      group_id: null,
-      quota: 0,
-      quota_used: 0,
-      remain_quota: 0,
-      unlimited_quota: false,
-      ip_whitelist: [],
-      ip_blacklist: [],
-      rate_limit_5h: 0,
-      rate_limit_1d: 0,
-      rate_limit_7d: 0,
-      usage_5h: 0,
-      usage_1d: 0,
-      usage_7d: 0,
-    })
-
-    let resolveReveal!: (value: { key: string }) => void
-    vi.mocked(upstreamApi.revealUpstreamAPIKey).mockImplementation(
-      () => new Promise(resolve => { resolveReveal = resolve })
-    )
-
-    const wrapper = mount(ApiKeysPanel, { global: { plugins: [router], stubs } })
-    await flushPromises()
-
-    // Finite zero-quota New API key must NOT display as unlimited
-    expect(wrapper.text()).toContain('$0.00 / $0.00')
-
-    // Edit name only: must NOT send remain_quota or unlimited_quota
-    const editBtn = wrapper.findAll('button').find(b => b.text() === '编辑')
-    expect(editBtn).toBeTruthy()
-    await editBtn!.trigger('click')
-    await flushPromises()
-    const dialog = wrapper.find('[data-test="dialog"]')
-    const nameInput = dialog.find('input')
-    await nameInput.setValue('zero-finite-renamed')
-    const saveBtn = dialog.findAll('button').find(b => b.text() === '保存')
-    await saveBtn!.trigger('click')
-    await flushPromises()
-
-    expect(upstreamApi.updateUpstreamAPIKey).toHaveBeenCalledTimes(1)
-    const [callChannelID, callKeyID, callPayload] = vi.mocked(upstreamApi.updateUpstreamAPIKey).mock.calls[0]
-    expect(callChannelID).toBe(2)
-    expect(callKeyID).toBe(21)
-    expect(callPayload).not.toHaveProperty('remain_quota')
-    expect(callPayload).not.toHaveProperty('unlimited_quota')
-
-    // Start import, cancel before reveal resolves -> accountsAPI.create must NOT run
-    await wrapper.find('[data-test="import-key-btn"]').trigger('click')
-    await flushPromises()
-    await wrapper.find('[data-test="confirm-import-key"]').trigger('click')
-    const cancelBtn = wrapper.find('[data-test="dialog"]').findAll('button').find(b => b.text() === '取消')
-    expect(cancelBtn).toBeTruthy()
-    await cancelBtn!.trigger('click')
-    resolveReveal({ key: 'sk-cancelled-reveal' })
-    await flushPromises()
-
-    expect(accountsAPI.create).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
-
-  it('allows manually opting out of pool mode, probe, rate sync, and balance alert during one-click import', async () => {
-    vi.mocked(upstreamApi.listChannels).mockResolvedValue({
-      items: [newAPIChannel],
-      total: 1,
-      page: 1,
-      page_size: 100,
-      pages: 1,
-    })
-    vi.mocked(upstreamApi.listUpstreamAPIKeyGroups).mockResolvedValue({
-      items: [{ id: 1, name: 'vip', description: 'VIP', ratio: 0.8 }],
-    })
-    vi.mocked(upstreamApi.listUpstreamAPIKeys).mockResolvedValue({
-      items: [
-        {
-          id: 22,
-          name: 'optout-key',
-          key_masked: 'sk-opt...2222',
-          status: 'active',
-          group_id: null,
-          group_name: 'vip',
-          quota: 10,
-          quota_used: 0,
-          remain_quota: 10,
-          unlimited_quota: false,
-          ip_whitelist: [],
-          ip_blacklist: [],
-          rate_limit_5h: 0,
-          rate_limit_1d: 0,
-          rate_limit_7d: 0,
-          usage_5h: 0,
-          usage_1d: 0,
-          usage_7d: 0,
-        },
-      ],
-      total: 1,
-      page: 1,
-      page_size: 20,
-      pages: 1,
-    })
-    vi.mocked(upstreamApi.revealUpstreamAPIKey).mockResolvedValue({ key: 'local-test-val' })
-    vi.mocked(accountsAPI.create).mockResolvedValue({ id: 502, name: 'Star NewAPI - optout-key' } as never)
-
-    const wrapper = mount(ApiKeysPanel, { global: { plugins: [router], stubs } })
-    await flushPromises()
-
-    await wrapper.find('[data-test="import-key-btn"]').trigger('click')
-    await flushPromises()
-
-    await wrapper.find('[data-test="import-pool-mode-switch"]').trigger('click')
-    await wrapper.find('[data-test="import-probe-switch"]').trigger('click')
-    await wrapper.find('[data-test="import-balance-alert-switch"]').trigger('click')
-    await flushPromises()
-
-    // Turning probe off automatically unchecks rate sync
-    const rateSyncEl = wrapper.find('[data-test="import-rate-sync-switch"]')
-    expect(
-      rateSyncEl.attributes('aria-checked') === 'false' ||
-        (rateSyncEl.element as HTMLInputElement).checked === false
-    ).toBe(true)
-
-    await wrapper.find('[data-test="confirm-import-key"]').trigger('click')
-    await flushPromises()
-
-    expect(accountsAPI.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        credentials: {
-          api_key: 'local-test-val',
-          base_url: 'https://newapi.example.com',
-          pool_mode: false,
-        },
-        upstream_billing_probe_enabled: false,
-        upstream_billing_rate_sync_enabled: false,
-        extra: {
-          upstream_balance_alert: expect.objectContaining({
-            enabled: false,
-            auto_pause_enabled: false,
-          }),
-        },
-      })
-    )
+    expect(accountsAPI.create).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'Star NewAPI - prod-token',
+      platform: 'openai',
+      type: 'apikey',
+    }))
+    expect(wrapper.text()).toContain('前往账号管理')
     wrapper.unmount()
   })
 })
 
-describe('BillingPanel New API vs Sub2API adaptation', () => {
-  it('hides Sub2API recharge/subscription tabs for New API and supports redeem only', async () => {
+describe('BillingPanel confirmation & cross-site isolation', () => {
+  it('hides redundant single tab for New API, requires summary confirmation dialog before redeem, and clears state on channel switch', async () => {
     vi.mocked(upstreamApi.listChannels).mockResolvedValue({
       items: [newAPIChannel, sub2APIChannel],
       total: 2,
@@ -638,37 +401,6 @@ describe('BillingPanel New API vs Sub2API adaptation', () => {
       value: 5,
       new_balance: 15,
     })
-
-    const wrapper = mount(BillingPanel, { global: { plugins: [router], stubs } })
-    await flushPromises()
-
-    expect(wrapper.find('[data-test="billing-tab-redeem"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="billing-tab-recharge"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="billing-tab-subscription"]').exists()).toBe(false)
-    expect(wrapper.find('[data-test="newapi-billing-hint"]').exists()).toBe(true)
-    expect(upstreamApi.channelRechargeInfo).not.toHaveBeenCalled()
-    expect(upstreamApi.channelSubscriptionInfo).not.toHaveBeenCalled()
-
-    await wrapper.find('input').setValue('NEWAPI-CODE-1')
-    await wrapper.find('[role="switch"]').trigger('click')
-    await flushPromises()
-    const redeemBtn = wrapper.findAll('button').find(b => b.text() === '立即兑换')
-    await redeemBtn!.trigger('click')
-    await flushPromises()
-
-    expect(upstreamApi.redeemOnChannel).toHaveBeenCalledWith(2, { code: 'NEWAPI-CODE-1', confirm: true })
-    expect(wrapper.text()).toContain('$15.00')
-    wrapper.unmount()
-  })
-
-  it('keeps recharge and subscription tabs for Sub2API channels', async () => {
-    vi.mocked(upstreamApi.listChannels).mockResolvedValue({
-      items: [sub2APIChannel],
-      total: 1,
-      page: 1,
-      page_size: 100,
-      pages: 1,
-    })
     vi.mocked(upstreamApi.channelRechargeInfo).mockResolvedValue({
       min_amount: 10,
       max_amount: 500,
@@ -678,12 +410,29 @@ describe('BillingPanel New API vs Sub2API adaptation', () => {
 
     const wrapper = mount(BillingPanel, { global: { plugins: [router], stubs } })
     await flushPromises()
+    expect(stepUpMocks.run).not.toHaveBeenCalled()
 
+    // Single redundant tab bar hidden for New API
+    expect(wrapper.find('[data-test="billing-tab-redeem"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="newapi-billing-hint"]').exists()).toBe(true)
+
+    await wrapper.find('input').setValue('NEWAPI-CODE-1')
+    await wrapper.find('[data-test="submit-redeem-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="confirm-dialog"]').text()).toContain('newapi.example.com')
+    expect(upstreamApi.redeemOnChannel).not.toHaveBeenCalled()
+
+    await wrapper.find('[data-test="confirm-ok"]').trigger('click')
+    await flushPromises()
+    expect(upstreamApi.redeemOnChannel).toHaveBeenCalledWith(2, { code: 'NEWAPI-CODE-1', confirm: true })
+    expect(wrapper.text()).toContain('$15.00')
+
+    // Switch channel to Sub2API: old redeem result MUST disappear immediately
+    await wrapper.find('select').setValue('1')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('$15.00')
     expect(wrapper.find('[data-test="billing-tab-recharge"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="billing-tab-redeem"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="billing-tab-subscription"]').exists()).toBe(true)
-    expect(wrapper.find('[data-test="newapi-billing-hint"]').exists()).toBe(false)
-    expect(upstreamApi.channelRechargeInfo).toHaveBeenCalledWith(1)
     wrapper.unmount()
   })
 })

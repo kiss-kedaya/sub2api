@@ -40,10 +40,10 @@ import type {
   ContentModerationConfig,
   ContentModerationRuntimeStatus,
 } from '../src/api/admin/riskControl'
-import type { UpstreamMonitorOverview } from '../src/api/admin/upstreamMonitor'
 import type { ConnectionTrace } from '../src/api/admin/usageConnections'
 import type { OpsErrorDetail } from '../src/api/admin/ops'
 import { operationsPreviewRead } from './operations-fixtures'
+import { createUpstreamMonitorMock } from './upstream-monitor-mock'
 
 const DEMO_RELEASE_CHANGELOG = {
   published_at: '2026-12-16',
@@ -269,9 +269,6 @@ const EMPTY_PAGE_ROUTES = new Set([
   '/api/v1/admin/promo-codes',
   '/api/v1/admin/audit-logs',
   '/api/v1/admin/risk-control/logs',
-  '/api/v1/admin/upstream-monitor/accounts',
-  '/api/v1/admin/upstream-monitor/rate-changes',
-  '/api/v1/admin/upstream-monitor/alerts',
   '/api/v1/admin/ops/system-logs',
   '/api/v1/user/security/events',
 ])
@@ -281,7 +278,6 @@ const EMPTY_ITEMS_ROUTES = new Set([
   '/api/v1/admin/settings/ip-risk/bans',
   '/api/v1/admin/settings/ip-risk/anonymous-bans',
   '/api/v1/admin/excel-grants',
-  '/api/v1/admin/upstream-monitor/alert-rules',
 ])
 
 const EMPTY_DATA_ARRAY_ROUTES = new Set([
@@ -308,6 +304,7 @@ export function createMockApi(now = new Date()) {
   const data = createFixtures(now)
   const subsiteMock = createSubsiteMock(now, data.user, data.groups, data.affiliateDetail)
   const teamsMock = createTeamsMock(now, data.user, data.groups, data.adminUsers)
+  const upstreamMonitorMock = createUpstreamMonitorMock(now)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
   let demoModelWhitelistAutoSyncSettings = { enabled: true, default_interval_hours: 6 }
@@ -1817,7 +1814,6 @@ export function createMockApi(now = new Date()) {
     '/api/v1/admin/system/check-updates': { current_version: 'local-preview', latest_version: 'local-preview', has_update: false, cached: true, build_type: 'source' },
     '/api/v1/admin/risk-control/config': { engine: 'openai', enabled: false, mode: 'off', base_url: 'https://api.openai.com', model: 'omni-moderation-latest', proxy_id: null, api_key_configured: false, api_key_masked: '', api_key_count: 0, api_key_masks: [], api_key_statuses: [], timeout_ms: 3000, sample_rate: 100, all_groups: true, group_ids: [], record_non_hits: false, thresholds: {}, worker_count: 4, queue_size: 32768, block_status: 403, block_message: 'Content rejected by moderation policy', email_on_hit: false, auto_ban_enabled: false, ban_threshold: 10, violation_window_hours: 720, retry_count: 2, hit_retention_days: 180, non_hit_retention_days: 3, pre_hash_check_enabled: false, blocked_keywords: [], keyword_blocking_mode: 'keyword_and_api', model_filter: { type: 'all', models: [] }, cyber_policy_exclude_from_ban_count: true } satisfies ContentModerationConfig,
     '/api/v1/admin/risk-control/status': { engine: 'openai', enabled: false, risk_control_enabled: true, mode: 'off', keyword_blocking_mode: 'keyword_and_api', worker_count: 4, max_workers: 8, active_workers: 0, idle_workers: 4, queue_size: 32768, queue_length: 0, queue_usage_percent: 0, enqueued: 0, dropped: 0, processed: 0, errors: 0, pre_block_active: 0, pre_block_checked: 0, pre_block_allowed: 0, pre_block_blocked: 0, pre_block_errors: 0, pre_block_avg_latency_ms: 0, pre_block_api_key_active: 0, pre_block_api_key_available_count: 0, pre_block_api_key_total_calls: 0, pre_block_api_key_loads: [], api_key_statuses: [], flagged_hash_count: 0, last_cleanup_deleted_hit: 0, last_cleanup_deleted_non_hit: 0 } satisfies ContentModerationRuntimeStatus,
-    '/api/v1/admin/upstream-monitor/overview': { generated_at: data.now, total_accounts: 0, with_balance: 0, healthy: 0, stale: 0, failed: 0, unsupported: 0, rate_known: 0, rate_changes_24h: 0, currencies: [], attention: [], last_sample_at: null, spend: [], open_alerts: 0 } satisfies UpstreamMonitorOverview,
     '/api/v1/admin/crypto/security/status': { enabled: true, feature_enabled: true, can_setup: true, read_only: false },
     '/api/v1/admin/crypto/wallet/status': { data: { ok: true, configured: true, ready: true, enabled: true, signer_locked: false } satisfies WalletStatus },
     '/api/v1/admin/crypto/wallet/security': { enabled: true, initialized: true, locked: false, deposits_paused: false, alert_pending: false } satisfies WalletSecurityStatus,
@@ -2347,6 +2343,8 @@ export function createMockApi(now = new Date()) {
       }
       const teamsResult = teamsMock.handle(method, path, query, body)
       if (teamsResult !== undefined) return teamsResult
+      const upstreamMonitorResult = upstreamMonitorMock.handle(method, path, query, body)
+      if (upstreamMonitorResult !== undefined) return upstreamMonitorResult
       if (method === 'GET') {
         const operations = operationsPreviewRead(path, query, now.toISOString())
         if (operations !== undefined) return operations
@@ -2602,9 +2600,6 @@ export function createMockApi(now = new Date()) {
         if (path === '/api/v1/admin/proxies') return page(data.adminProxies, query)
         if (path === '/api/v1/admin/usage/connections') {
           return { items: [] as ConnectionTrace[], has_more: false, page: integer(query.get('page'), 1, 1_000_000), page_size: integer(query.get('page_size'), 20, 100), retention_days: 7 }
-        }
-        if (path === '/api/v1/admin/upstream-monitor/trend') {
-          return { days: integer(query.get('days'), 7, 90), points: [] }
         }
         // Admin crypto endpoints: security + signer endpoints use the standard envelope,
         // while legacy crypto endpoints return `{ data: ... }` because `admin/crypto.ts` reads `data.data`.

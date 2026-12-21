@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <div class="space-y-5">
+    <div class="mx-auto w-full max-w-[1440px] min-w-0 space-y-5">
       <AdminPageHeader :title="t('opsCenter.pages.excel')" :description="text('为现有 OpenAI OAuth 账号单独授权，按模型选择 BPS 通道。', 'Authorize an independent grant for an existing OpenAI OAuth account and select BPS models explicitly.')">
         <template #actions>
           <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" :disabled="busy" :label="text('刷新', 'Refresh')" @click="refresh" />
@@ -13,7 +13,8 @@
         <p class="font-medium text-highlighted">{{ text('尚未配置 BPS 账号', 'No BPS accounts configured') }}</p>
         <p class="mt-2 text-sm text-muted">{{ text('添加已有账号，选择模型，再完成官方授权。', 'Add an existing account, select exact models, then complete official authorization.') }}</p>
       </div>
-      <UTable v-else :data="rows" :columns="columns" :loading="busy" class="min-w-[650px]">
+      <div v-else class="overflow-x-auto">
+        <UTable :data="rows" :columns="columns" :loading="busy" class="min-w-[650px]">
         <template #account-cell="{ row }">
           <p class="font-medium text-highlighted">{{ row.original.account_name }}</p>
           <p class="text-xs tabular-nums text-muted">#{{ row.original.account_id }}</p>
@@ -35,7 +36,8 @@
             <UButton size="sm" :disabled="busy" :label="text('官方授权', 'Authorize')" @click="authorize(row.original)" />
           </div>
         </template>
-      </UTable>
+        </UTable>
+      </div>
     </div>
     <BaseDialog :show="settingsDialog" :title="text('BPS 模型设置', 'BPS model settings')" @close="settingsDialog = false">
       <div class="space-y-4">
