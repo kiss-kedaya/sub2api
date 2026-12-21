@@ -319,6 +319,42 @@ func TestLoadServerTimingConfig(t *testing.T) {
 	})
 }
 
+func TestLoadUsageBillingDedupArchiveDaysFromEnvironment(t *testing.T) {
+	t.Run("short alias env sets retention days", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("DASHBOARD_AGGREGATION_RETENTION_USAGE_LOGS_DAYS", "15")
+		t.Setenv("DASHBOARD_AGGREGATION_RETENTION_USAGE_BILLING_DEDUP_DAYS", "15")
+		t.Setenv("USAGE_BILLING_DEDUP_ARCHIVE_DAYS", "75")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 75, cfg.DashboardAgg.Retention.UsageBillingDedupArchiveDays)
+		require.Equal(t, 75, cfg.DashboardAgg.Retention.EffectiveUsageBillingDedupArchiveDays())
+	})
+
+	t.Run("canonical env takes precedence over short alias", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("DASHBOARD_AGGREGATION_RETENTION_USAGE_LOGS_DAYS", "15")
+		t.Setenv("DASHBOARD_AGGREGATION_RETENTION_USAGE_BILLING_DEDUP_DAYS", "15")
+		t.Setenv("DASHBOARD_AGGREGATION_RETENTION_USAGE_BILLING_DEDUP_ARCHIVE_DAYS", "65")
+		t.Setenv("USAGE_BILLING_DEDUP_ARCHIVE_DAYS", "75")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 65, cfg.DashboardAgg.Retention.UsageBillingDedupArchiveDays)
+		require.Equal(t, 65, cfg.DashboardAgg.Retention.EffectiveUsageBillingDedupArchiveDays())
+	})
+
+	t.Run("zero falls back to default 90 when dedup days <= 90", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("DASHBOARD_AGGREGATION_RETENTION_USAGE_LOGS_DAYS", "15")
+		t.Setenv("DASHBOARD_AGGREGATION_RETENTION_USAGE_BILLING_DEDUP_DAYS", "15")
+		t.Setenv("USAGE_BILLING_DEDUP_ARCHIVE_DAYS", "0")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 0, cfg.DashboardAgg.Retention.UsageBillingDedupArchiveDays)
+		require.Equal(t, 90, cfg.DashboardAgg.Retention.EffectiveUsageBillingDedupArchiveDays())
+	})
+}
+
 func TestLoadRedisUsernameFromEnvironment(t *testing.T) {
 	resetViperWithJWTSecret(t)
 	t.Setenv("REDIS_USERNAME", "app-user")
@@ -1445,6 +1481,15 @@ func TestLoadDefaultDashboardAggregationConfig(t *testing.T) {
 	if cfg.DashboardAgg.Retention.UsageBillingDedupDays != 365 {
 		t.Fatalf("DashboardAgg.Retention.UsageBillingDedupDays = %d, want 365", cfg.DashboardAgg.Retention.UsageBillingDedupDays)
 	}
+	if cfg.DashboardAgg.Retention.UsageBillingDedupArchiveDays != 0 {
+		t.Fatalf("DashboardAgg.Retention.UsageBillingDedupArchiveDays = %d, want 0", cfg.DashboardAgg.Retention.UsageBillingDedupArchiveDays)
+	}
+	if got := (DashboardAggregationRetentionConfig{UsageBillingDedupDays: 15}).EffectiveUsageBillingDedupArchiveDays(); got != DefaultUsageBillingDedupArchiveDays {
+		t.Fatalf("EffectiveUsageBillingDedupArchiveDays() = %d, want %d", got, DefaultUsageBillingDedupArchiveDays)
+	}
+	if got := cfg.DashboardAgg.Retention.EffectiveUsageBillingDedupArchiveDays(); got != 365 {
+		t.Fatalf("default EffectiveUsageBillingDedupArchiveDays() = %d, want 365", got)
+	}
 	if cfg.DashboardAgg.Retention.HourlyDays != 180 {
 		t.Fatalf("DashboardAgg.Retention.HourlyDays = %d, want 180", cfg.DashboardAgg.Retention.HourlyDays)
 	}
@@ -2196,6 +2241,53 @@ func TestValidateConfigErrors(t *testing.T) {
 				c.DashboardAgg.Retention.UsageBillingDedupDays = 29
 			},
 			wantErr: "dashboard_aggregation.retention.usage_billing_dedup_days",
+		},
+		{
+			name: "dashboard aggregation dedup archive retention negative",
+			mutate: func(c *Config) {
+				c.DashboardAgg.Enabled = true
+				c.DashboardAgg.Retention.UsageLogsDays = 15
+				c.DashboardAgg.Retention.UsageBillingDedupDays = 15
+				c.DashboardAgg.Retention.UsageBillingDedupArchiveDays = -1
+			},
+			wantErr: "dashboard_aggregation.retention.usage_billing_dedup_archive_days",
+		},
+		{
+			name: "dashboard aggregation dedup archive retention below minimum",
+			mutate: func(c *Config) {
+				c.DashboardAgg.Enabled = true
+				c.DashboardAgg.Retention.UsageLogsDays = 15
+				c.DashboardAgg.Retention.UsageBillingDedupDays = 15
+				c.DashboardAgg.Retention.UsageBillingDedupArchiveDays = 59
+			},
+			wantErr: "at least 60",
+		},
+		{
+			name: "dashboard aggregation dedup archive retention smaller than dedup days",
+			mutate: func(c *Config) {
+				c.DashboardAgg.Enabled = true
+				c.DashboardAgg.Retention.UsageLogsDays = 90
+				c.DashboardAgg.Retention.UsageBillingDedupDays = 90
+				c.DashboardAgg.Retention.UsageBillingDedupArchiveDays = 60
+			},
+			wantErr: "greater than or equal to usage_billing_dedup_days",
+		},
+		{
+			name: "dashboard aggregation disabled dedup archive retention below minimum",
+			mutate: func(c *Config) {
+				c.DashboardAgg.Enabled = false
+				c.DashboardAgg.Retention.UsageBillingDedupArchiveDays = 59
+			},
+			wantErr: "at least 60",
+		},
+		{
+			name: "dashboard aggregation disabled dedup archive retention smaller than dedup days",
+			mutate: func(c *Config) {
+				c.DashboardAgg.Enabled = false
+				c.DashboardAgg.Retention.UsageBillingDedupDays = 90
+				c.DashboardAgg.Retention.UsageBillingDedupArchiveDays = 60
+			},
+			wantErr: "greater than or equal to usage_billing_dedup_days",
 		},
 		{
 			name:    "dashboard aggregation disabled interval",

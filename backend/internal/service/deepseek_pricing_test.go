@@ -362,6 +362,19 @@ func TestDeepseekPricingFileMatchesOfficialRates(t *testing.T) {
 			require.InDelta(t, tt.cacheRead, entry.CacheReadInputTokenCost, 1e-15)
 		})
 	}
+
+	base, ok := pricingData["deepseek-v4.1-flash"]
+	require.True(t, ok, "model deepseek-v4.1-flash must exist in pricing file")
+	for _, alias := range []string{"deepseek-v4.1-flash-expires-on-0910", "deepseek-v4-flash-vision-exp"} {
+		t.Run(alias+"_matches_v41_flash", func(t *testing.T) {
+			entry, exists := pricingData[alias]
+			require.True(t, exists, "model %s must exist in pricing file", alias)
+			require.Equal(t, base.InputCostPerToken, entry.InputCostPerToken)
+			require.Equal(t, base.OutputCostPerToken, entry.OutputCostPerToken)
+			require.Equal(t, base.CacheReadInputTokenCost, entry.CacheReadInputTokenCost)
+			require.Equal(t, base.CacheCreationInputTokenCost, entry.CacheCreationInputTokenCost)
+		})
+	}
 }
 
 // Explicit override-file token prices are final operator rates, including zero.

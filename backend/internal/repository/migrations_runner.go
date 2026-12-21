@@ -129,6 +129,8 @@ const swrAffiliateIndexesMigration = "507_swr_affiliate_indexes_notx.sql"
 const swrAffiliateIdempotencyIndex = "idx_swr_affiliate_idempotency"
 const swrOwnerSourceCreatedIndex = "idx_swr_owner_source_created"
 const swrSourceStatusCreatedIndex = "idx_swr_source_status_created"
+const usageBillingDedupArchiveCreatedAtBRINIndexMigration = "509_usage_billing_dedup_archive_created_at_brin_notx.sql"
+const usageBillingDedupArchiveCreatedAtBRINIndex = "idx_usage_billing_dedup_archive_created_at_brin"
 
 type migrationChecksumCompatibilityRule struct {
 	fileChecksum       string
@@ -658,6 +660,8 @@ func prepareNonTransactionalMigration(ctx context.Context, db migrationConnectio
 			}
 		}
 		return nil
+	case usageBillingDedupArchiveCreatedAtBRINIndexMigration:
+		return dropInvalidIndexIfPresent(ctx, db, usageBillingDedupArchiveCreatedAtBRINIndex)
 	default:
 		return nil
 	}

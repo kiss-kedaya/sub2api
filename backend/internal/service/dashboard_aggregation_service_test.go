@@ -541,3 +541,110 @@ func TestDashboardAggregationService_MultiInstanceCadenceGuardHandlesClockSkewAn
 	require.Equal(t, 1, repo.aggregateCalls)
 	require.Equal(t, 1, repo.groupRollupCalls)
 }
+
+type archiveBoundedDashboardAggregationRepoTestStub struct {
+	*boundedDashboardAggregationRepoTestStub
+	archiveCalls          int
+	archiveMaxBatchesSeen []int
+	archiveCutoffsSeen    []time.Time
+	archiveMoreByCall     []bool
+	archiveErr            error
+}
+
+func (s *archiveBoundedDashboardAggregationRepoTestStub) CleanupUsageBillingDedupArchiveBounded(_ context.Context, cutoff time.Time, maxBatches int) (bool, error) {
+	s.archiveCalls++
+	s.archiveCutoffsSeen = append(s.archiveCutoffsSeen, cutoff)
+	s.archiveMaxBatchesSeen = append(s.archiveMaxBatchesSeen, maxBatches)
+	if s.archiveErr != nil {
+		return true, s.archiveErr
+	}
+	idx := s.archiveCalls - 1
+	if idx < len(s.archiveMoreByCall) {
+		return s.archiveMoreByCall[idx], nil
+	}
+	return false, nil
+}
+
+func TestDashboardAggregationService_CleanupDedupArchiveRetentionDecoupledAndEffectiveDays(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 4, 0, 0, 0, time.UTC)
+
+	t.Run("backlog_and_error_do_not_block_other_items_and_default_is_90d", func(t *testing.T) {
+		repo := &archiveBoundedDashboardAggregationRepoTestStub{
+			boundedDashboardAggregationRepoTestStub: &boundedDashboardAggregationRepoTestStub{
+				dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{},
+			},
+			// Tick 1 fails before consulting archiveMoreByCall; Tick 2 (idx=1) returns true; Tick 3 (idx=2) drains.
+			archiveMoreByCall: []bool{false, true, false},
+			archiveErr:        errors.New("statement timeout"),
+		}
+		svc := &DashboardAggregationService{
+			repo: repo,
+			cfg: config.DashboardAggregationConfig{
+				Retention: config.DashboardAggregationRetentionConfig{
+					UsageLogsDays:         15,
+					UsageBillingDedupDays: 15,
+					HourlyDays:            180,
+					DailyDays:             730,
+				},
+			},
+		}
+
+		// Tick 1: archive error logs and does NOT enter cooldown, while agg/usage/dedup drain normally.
+		svc.maybeCleanupRetention(context.Background(), t0)
+		require.Equal(t, 1, repo.aggCalls)
+		require.Equal(t, 1, repo.usageBoundedCalls)
+		require.Equal(t, 1, repo.dedupBoundedCalls)
+		require.Equal(t, 1, repo.archiveCalls)
+		require.Equal(t, []int{defaultDashboardDedupArchiveRetentionMaxBatches}, repo.archiveMaxBatchesSeen)
+		require.Equal(t, t0.AddDate(0, 0, -90), repo.archiveCutoffsSeen[0])
+		require.Nil(t, svc.lastRetentionCleanup.Load())
+
+		// Tick 2: archive clears error with more=true; other items stay cooled.
+		repo.archiveErr = nil
+		svc.maybeCleanupRetention(context.Background(), t0.Add(time.Minute))
+		require.Equal(t, 1, repo.aggCalls)
+		require.Equal(t, 1, repo.usageBoundedCalls)
+		require.Equal(t, 1, repo.dedupBoundedCalls)
+		require.Equal(t, 2, repo.archiveCalls)
+		require.Nil(t, svc.lastRetentionCleanup.Load())
+
+		// Tick 3: archive drains on next 1m tick and marks overall retention cooled.
+		svc.maybeCleanupRetention(context.Background(), t0.Add(2*time.Minute))
+		require.Equal(t, 3, repo.archiveCalls)
+		require.NotNil(t, svc.lastRetentionCleanup.Load())
+	})
+
+	t.Run("explicit_60d_and_clamp_to_dedup_days", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			dedupDays   int
+			archiveDays int
+			wantDays    int
+		}{
+			{"explicit_60d_when_dedup_15d", 15, 60, 60},
+			{"default_0_when_dedup_120d_clamps_to_dedup_days", 120, 0, 120},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				repo := &archiveBoundedDashboardAggregationRepoTestStub{
+					boundedDashboardAggregationRepoTestStub: &boundedDashboardAggregationRepoTestStub{
+						dashboardAggregationRepoTestStub: &dashboardAggregationRepoTestStub{},
+					},
+				}
+				svc := &DashboardAggregationService{
+					repo: repo,
+					cfg: config.DashboardAggregationConfig{
+						Retention: config.DashboardAggregationRetentionConfig{
+							UsageLogsDays:                tc.dedupDays,
+							UsageBillingDedupDays:        tc.dedupDays,
+							UsageBillingDedupArchiveDays: tc.archiveDays,
+							HourlyDays:                   180,
+							DailyDays:                    730,
+						},
+					},
+				}
+				svc.maybeCleanupRetention(context.Background(), t0)
+				require.Equal(t, []time.Time{t0.AddDate(0, 0, -tc.wantDays)}, repo.archiveCutoffsSeen)
+			})
+		}
+	})
+}
