@@ -2530,7 +2530,7 @@ func TestInvoiceIncludeFeePreviewSubmitApproveIdempotencyAndRefund(t *testing.T)
 			capturedAmount = body.Amount
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(fmt.Sprintf(`{"id":"up_inc_1","status":"QUEUED","charge":"187.20","downloadable":false,"refunded":false,"red_flush_status":"NONE","request":{"order_id":%q,"amount":%q}}`, body.OrderID, body.Amount)))
+			_, _ = fmt.Fprintf(w, `{"id":"up_inc_1","status":"QUEUED","charge":"187.20","downloadable":false,"refunded":false,"red_flush_status":"NONE","request":{"order_id":%q,"amount":%q}}`, body.OrderID, body.Amount)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cancel"):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"id":"up_inc_1","status":"CANCELLED","charge":"187.20","downloadable":false,"refunded":true,"red_flush_status":"NONE"}`))
