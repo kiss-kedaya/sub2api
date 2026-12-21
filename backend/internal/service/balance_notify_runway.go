@@ -35,6 +35,11 @@ const (
 	balanceBurnLongWeight  = 0.4
 	// balanceLowRetryBackoffTTL is the short cluster/local backoff after all SMTP sends fail transiently.
 	balanceLowRetryBackoffTTL = 60 * time.Second
+	// balanceLowRunwayRetryPrefix applies a 60s short backoff after transient SMTP failure
+	// when no push was delivered so outages never hammer SMTP on every deduction.
+	balanceLowRunwayRetryPrefix = "balance_notify:runway_retry:"
+	// maxBalanceNotifyThreshold caps finite balance alert thresholds to prevent absurd floats.
+	maxBalanceNotifyThreshold = 1e9
 	// balanceLowNoEmailRedisPrefix shares negative no-email cache across gateway replicas.
 	balanceLowNoEmailRedisPrefix = "balance_notify:no_email:"
 	// balanceBurnBatchFlushInterval coalesces synchronous deduction burn updates inside 1s windows.
@@ -283,7 +288,7 @@ func buildRunwayTierViews(tiers []int, state RunwayTierState) []BalanceNotifyTie
 	return views
 }
 
-// ValidateBalanceLowNotifyThreshold rejects NaN, Inf, and negative thresholds.
+// ValidateBalanceLowNotifyThreshold rejects NaN, Inf, negative, and excessively large thresholds.
 func ValidateBalanceLowNotifyThreshold(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return infraerrors.BadRequest("INVALID_BALANCE_THRESHOLD", "Balance notify threshold must be a finite number")
@@ -291,14 +296,24 @@ func ValidateBalanceLowNotifyThreshold(v float64) error {
 	if v < 0 {
 		return infraerrors.BadRequest("INVALID_BALANCE_THRESHOLD", "Balance notify threshold cannot be negative")
 	}
+	if v > maxBalanceNotifyThreshold {
+		return infraerrors.BadRequest("INVALID_BALANCE_THRESHOLD", "Balance notify threshold exceeds maximum allowed value")
+	}
 	return nil
 }
 
-// ValidateBalanceLowNotifyRechargeURL verifies optional recharge URLs use http/https with a host.
+// ValidateBalanceLowNotifyRechargeURL verifies optional recharge URLs use http/https with a host
+// and rejects ASCII control characters or backslashes.
 func ValidateBalanceLowNotifyRechargeURL(raw string) error {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return nil
+	}
+	for i := 0; i < len(trimmed); i++ {
+		b := trimmed[i]
+		if b < 0x20 || b == 0x7f || b == '\\' {
+			return infraerrors.BadRequest("INVALID_RECHARGE_URL", "Recharge URL contains disallowed characters")
+		}
 	}
 	parsed, err := url.Parse(trimmed)
 	if err != nil {
@@ -569,6 +584,16 @@ func (s *BalanceNotifyService) evaluateAndNotifyRunway(
 		return false
 	}
 
+	// Skip claim while a recent SMTP-only retry backoff is active (avoids retry storms).
+	if ext, ok := s.getCooldownCache().(balanceNotifyCooldownExt); ok && ext != nil {
+		retryCtx, retryCancel := context.WithTimeout(ctx, balanceLowCooldownAcquireTimeout)
+		inBackoff, bErr := ext.HasCooldown(retryCtx, balanceLowRunwayRetryPrefix+strconv.FormatInt(user.ID, 10))
+		retryCancel()
+		if bErr == nil && inBackoff {
+			return false
+		}
+	}
+
 	// Atomically claim the tighter tier across replicas via Redis Lua CAS.
 	casCtx, casCancel := context.WithTimeout(context.Background(), balanceLowCooldownAcquireTimeout)
 	won, err := cache.CompareAndSetRunwayState(casCtx, user.ID, prevState.LastTier, evalRes.NextState, true)
@@ -603,7 +628,7 @@ func (s *BalanceNotifyService) evaluateAndNotifyRunway(
 		}()
 
 		pushCtx, pushCancel := context.WithTimeout(context.Background(), balanceLowPushTimeout)
-		s.pushUserBalanceRunwayCtx(pushCtx, userSnapshot.ID, balance, etaMin, ratePerHour, tier, skipped)
+		pushDelivered := s.pushUserBalanceRunwayCtx(pushCtx, userSnapshot.ID, balance, etaMin, ratePerHour, tier, skipped)
 		pushCancel()
 
 		if s.emailService == nil || len(emailTarget.recipients) == 0 {
@@ -625,10 +650,19 @@ func (s *BalanceNotifyService) evaluateAndNotifyRunway(
 			emailTarget.subsiteTenant,
 		)
 		if sentCount == 0 && hadTransientErr {
-			// Restore previous tier state so a transient SMTP outage does not swallow the alert.
-			restoreCtx, restoreCancel := context.WithTimeout(context.Background(), balanceLowCooldownAcquireTimeout)
-			_, _ = cache.CompareAndSetRunwayState(restoreCtx, userSnapshot.ID, tier, prevState, false)
-			restoreCancel()
+			if !pushDelivered {
+				// Restore previous tier ONLY when Push did not already deliver, so SMTP outages
+				// never re-bombard Bark/Feishu/WeCom; add a 60s retry backoff to prevent SMTP storms.
+				restoreCtx, restoreCancel := context.WithTimeout(context.Background(), balanceLowCooldownAcquireTimeout)
+				_, _ = cache.CompareAndSetRunwayState(restoreCtx, userSnapshot.ID, tier, prevState, false)
+				if ext, ok := s.getCooldownCache().(balanceNotifyCooldownExt); ok && ext != nil {
+					_ = ext.SetShortCooldown(restoreCtx, balanceLowRunwayRetryPrefix+strconv.FormatInt(userSnapshot.ID, 10), balanceLowRetryBackoffTTL)
+				}
+				restoreCancel()
+			} else {
+				slog.Warn("balance runway email failed transiently after push succeeded; keeping tier claimed to avoid duplicate pushes",
+					"user_id", userSnapshot.ID, "tier", tier)
+			}
 		}
 	}()
 	return true
@@ -653,10 +687,10 @@ func (s *BalanceNotifyService) pushUserBalanceRunwayCtx(
 	balance, etaMinutes, ratePerHour float64,
 	tier int,
 	skipped []int,
-) {
+) bool {
 	notifier := s.getPushNotifier()
 	if notifier == nil {
-		return
+		return false
 	}
 	title, level := runwayPushTitleAndLevel(tier)
 	etaRounded := int(math.Ceil(etaMinutes))
@@ -680,7 +714,9 @@ func (s *BalanceNotifyService) pushUserBalanceRunwayCtx(
 	}
 	if err != nil {
 		slog.Warn("balance runway push failed", "user_id", userID, "tier", tier, "error", err)
+		return false
 	}
+	return true
 }
 
 func (s *BalanceNotifyService) sendBalanceRunwayEmails(

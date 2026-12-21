@@ -536,58 +536,37 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Con
 		newBalance = 0
 	}
 
-	// Evaluate runway tier asynchronously (throttled when above threshold).
+	// Evaluate runway tier asynchronously (never block the billing caller goroutine on Redis I/O).
 	effectiveThreshold, ok := resolveUserEffectiveThresholdFromGlobal(user, cfg.Threshold)
 	belowThreshold := ok && (oldBalance-cost) <= effectiveThreshold
-	if cfg.RunwayEnabled && newBalance > 0 && s.getBurnRateCache() != nil {
-		shouldCheckRunway := belowThreshold || s.runwayEvalTracker.claim(user.ID, now, 15*time.Second)
-		if shouldCheckRunway {
-			if belowThreshold {
-				// Record immediately before runway evaluation when near/below threshold
-				// so the just-committed deduction is included in the prediction.
-				s.flushPendingBurnDeltas()
-				siteName := ""
-				if s.emailService != nil {
-					siteName = s.getSiteName(WithoutSubsiteTenant(ctx))
-				}
-				snapshot := cloneUserForBalanceNotify(user)
-				subsiteTenant, hasSubsiteTenant := SubsiteTenantFromContext(ctx)
-				runCtx := context.Background()
-				if hasSubsiteTenant && subsiteTenant != nil {
-					runCtx = WithSubsiteTenant(runCtx, subsiteTenant)
-				}
-				if s.evaluateAndNotifyRunway(runCtx, snapshot, newBalance, cfg, siteName, subsiteTenant) {
-					// Suppress concurrent threshold_low reminder in the same deduction.
-					return
-				}
-			} else {
-				snapshot := cloneUserForBalanceNotify(user)
-				subsiteTenant, hasSubsiteTenant := SubsiteTenantFromContext(ctx)
-				go func() {
-					defer func() {
-						if r := recover(); r != nil {
-							slog.Error("panic in balance runway evaluation", "recover", r)
-						}
-					}()
-					s.flushPendingBurnDeltas()
-					bgCtx, bgCancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
-					defer bgCancel()
-					if hasSubsiteTenant && subsiteTenant != nil {
-						bgCtx = WithSubsiteTenant(bgCtx, subsiteTenant)
-					}
-					s.evaluateAndNotifyRunway(bgCtx, snapshot, newBalance, cfg, "", subsiteTenant)
-				}()
-			}
-		}
-	}
+	checkRunwayAsync := cfg.RunwayEnabled && newBalance > 0 && s.getBurnRateCache() != nil &&
+		(belowThreshold || s.runwayEvalTracker.claim(user.ID, now, 15*time.Second))
 
-	if !ok || (oldBalance-cost) > effectiveThreshold {
+	if !belowThreshold {
+		if checkRunwayAsync {
+			snapshot := cloneUserForBalanceNotify(user)
+			subsiteTenant, hasSubsiteTenant := SubsiteTenantFromContext(ctx)
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						slog.Error("panic in balance runway evaluation", "recover", r)
+					}
+				}()
+				s.flushPendingBurnDeltas()
+				bgCtx, bgCancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
+				defer bgCancel()
+				if hasSubsiteTenant && subsiteTenant != nil {
+					bgCtx = WithSubsiteTenant(bgCtx, subsiteTenant)
+				}
+				s.evaluateAndNotifyRunway(bgCtx, snapshot, newBalance, cfg, "", subsiteTenant)
+			}()
+		}
 		return
 	}
 
 	needPush := s.claimLocalPushCooldownWith(user.ID, now, cfg.Cooldown)
 	needEmail := !s.noEmailCache.has(user.ID, now) && s.claimLocalEmailCooldownWith(user.ID, now, cfg.Cooldown)
-	if !needPush && !needEmail {
+	if !needPush && !needEmail && !checkRunwayAsync {
 		return
 	}
 	displayBalance := newBalance
@@ -624,6 +603,21 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Con
 				releaseClaimed()
 				return
 			}
+			targetCtx, targetCancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
+			defer targetCancel()
+			if hasSubsiteTenant && subsiteTenant != nil {
+				targetCtx = WithSubsiteTenant(targetCtx, subsiteTenant)
+			}
+			if checkRunwayAsync && alertUser.Balance > 0 {
+				s.flushPendingBurnDeltas()
+				if s.evaluateAndNotifyRunway(targetCtx, alertUser, alertUser.Balance, cfg, "", subsiteTenant) {
+					releaseClaimed()
+					return
+				}
+			}
+			if !needPush && !needEmail {
+				return
+			}
 			recomputedThreshold, ok := resolveUserEffectiveThresholdFromGlobal(alertUser, cfg.Threshold)
 			if !ok || alertUser.Balance > recomputedThreshold {
 				releaseClaimed()
@@ -633,11 +627,6 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Con
 			if liveBalance < 0 {
 				liveBalance = 0
 			}
-			targetCtx, targetCancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
-			defer targetCancel()
-			if hasSubsiteTenant && subsiteTenant != nil {
-				targetCtx = WithSubsiteTenant(targetCtx, subsiteTenant)
-			}
 			if needEmail && s.isNoEmailCached(targetCtx, alertUser.ID, s.settlementNow()) {
 				s.emailAlerts.release(alertUser.ID, now)
 				needEmail = false
@@ -646,6 +635,37 @@ func (s *BalanceNotifyService) CheckBalanceAfterDeductionWithKey(ctx context.Con
 				return
 			}
 			s.dispatchBalanceLowWithContext(targetCtx, alertUser, liveBalance, recomputedThreshold, "", cfg.RechargeURL, needPush, needEmail, now, now, cfg.Cooldown)
+		}()
+		return
+	}
+	if checkRunwayAsync {
+		snapshot := cloneUserForBalanceNotify(user)
+		subsiteTenant, hasSubsiteTenant := SubsiteTenantFromContext(ctx)
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("panic in balance runway evaluation", "recover", r)
+				}
+			}()
+			s.flushPendingBurnDeltas()
+			bgCtx, bgCancel := context.WithTimeout(context.Background(), balanceLowInsufficientTimeout)
+			defer bgCancel()
+			if hasSubsiteTenant && subsiteTenant != nil {
+				bgCtx = WithSubsiteTenant(bgCtx, subsiteTenant)
+			}
+			if s.evaluateAndNotifyRunway(bgCtx, snapshot, displayBalance, cfg, "", subsiteTenant) {
+				if needPush {
+					s.pushAlerts.release(snapshot.ID, now)
+				}
+				if needEmail {
+					s.emailAlerts.release(snapshot.ID, now)
+				}
+				return
+			}
+			if !needPush && !needEmail {
+				return
+			}
+			s.dispatchBalanceLowWithContext(bgCtx, snapshot, displayBalance, effectiveThreshold, "", cfg.RechargeURL, needPush, needEmail, now, now, cfg.Cooldown)
 		}()
 		return
 	}

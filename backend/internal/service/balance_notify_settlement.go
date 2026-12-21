@@ -280,6 +280,7 @@ func (s *BalanceNotifyService) ObserveBalanceSettlements(ctx context.Context, re
 	var siteNameState settlementBatchSiteName
 	runwayTriggered := make(map[int64]bool)
 	if cfg.RunwayEnabled && s.getBurnRateCache() != nil {
+		evalNow := s.settlementNow()
 		for i := range results {
 			if ctx.Err() != nil {
 				return
@@ -289,6 +290,20 @@ func (s *BalanceNotifyService) ObserveBalanceSettlements(ctx context.Context, re
 				continue
 			}
 			if !r.BarkNotifyEnabled && !r.WebhookNotifyEnabled && s.emailService == nil {
+				continue
+			}
+			probe := &User{
+				ID:                         r.UserID,
+				BalanceNotifyEnabled:       true,
+				BalanceNotifyThreshold:     r.NotifyThreshold,
+				BalanceNotifyThresholdType: r.NotifyThresholdType,
+				TotalRecharged:             r.TotalRecharged,
+			}
+			effThr, ok := resolveUserEffectiveThresholdFromGlobal(probe, cfg.Threshold)
+			belowThr := ok && r.NewBalance <= effThr
+			// Throttle above-threshold runway evaluations to once per 15s per user so
+			// high-traffic flushes never hammer GetByID + Redis HGETALL for healthy balances.
+			if !belowThr && !s.runwayEvalTracker.claim(r.UserID, evalNow, 15*time.Second) {
 				continue
 			}
 			userCtx, uCancel := context.WithTimeout(ctx, settlementLowBalanceLoadTimeout)

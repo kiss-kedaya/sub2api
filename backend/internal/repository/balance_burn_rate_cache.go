@@ -17,7 +17,7 @@ const (
 	balanceRunwayKeyPrefix     = "balance_notify:runway:"
 	balanceBurnBucketFieldPref = "m:"
 	balanceBurnLastSpendField  = "meta:last_spend_ts"
-	balanceBurnMaxRetentionMin = 65
+	balanceBurnMaxRetentionMin = 64    // keeps nowMin-64..nowMin (65 buckets) + meta:last_spend_ts = <=66 fields
 	balanceBurnKeyTTLSeconds   = 4500  // 75 minutes
 	balanceRunwayKeyTTLSeconds = 86400 // 24 hours
 	microUSDPerDollarFloat     = 1_000_000.0

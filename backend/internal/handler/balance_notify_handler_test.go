@@ -114,6 +114,17 @@ func TestUserHandler_BalanceNotifyValidationAndStatus(t *testing.T) {
 	router.ServeHTTP(w, req)
 	require.Equal(t, http.StatusBadRequest, w.Code)
 
+	// Switching threshold_type alone to percentage when stored threshold is > 100 must be rejected.
+	high := 150.0
+	repo.user.BalanceNotifyThresholdType = "fixed"
+	repo.user.BalanceNotifyThreshold = &high
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/user", bytes.NewBufferString(`{"balance_notify_threshold_type":"percentage"}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	repo.user.BalanceNotifyThreshold = nil
+
 	// Valid percentage update succeeds.
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPut, "/api/v1/user", bytes.NewBufferString(`{"balance_notify_threshold_type":"percentage","balance_notify_threshold":10}`))

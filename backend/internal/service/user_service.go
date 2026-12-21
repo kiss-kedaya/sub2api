@@ -966,13 +966,14 @@ func (s *UserService) updateProfile(ctx context.Context, userID int64, req Updat
 		if *req.BalanceNotifyThreshold == 0 {
 			user.BalanceNotifyThreshold = nil // clear to system default
 		} else {
-			if normalizeUserThresholdType(user.BalanceNotifyThresholdType) == thresholdTypePercentage && *req.BalanceNotifyThreshold > 100 {
-				return nil, false, infraerrors.BadRequest("INVALID_BALANCE_THRESHOLD", "Percentage balance notify threshold must be between 0 and 100")
-			}
 			v := *req.BalanceNotifyThreshold
 			user.BalanceNotifyThreshold = &v
 		}
 		fields.BalanceNotifySettings = true
+	}
+	if fields.BalanceNotifySettings && normalizeUserThresholdType(user.BalanceNotifyThresholdType) == thresholdTypePercentage &&
+		user.BalanceNotifyThreshold != nil && *user.BalanceNotifyThreshold > 100 {
+		return nil, false, infraerrors.BadRequest("INVALID_BALANCE_THRESHOLD", "Percentage balance notify threshold must be between 0 and 100")
 	}
 
 	if err := s.userRepo.Update(ctx, user, fields); err != nil {

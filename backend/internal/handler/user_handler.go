@@ -295,6 +295,10 @@ func (h *UserHandler) UpdateProfile(c *gin.Context) {
 			response.BadRequest(c, "balance_notify_threshold_type must be 'fixed' or 'percentage'")
 			return
 		}
+		if normalized == "percentage" && req.BalanceNotifyThreshold != nil && *req.BalanceNotifyThreshold > 100 {
+			response.BadRequest(c, "Percentage balance notify threshold must be between 0 and 100")
+			return
+		}
 	}
 	svcReq := service.UpdateProfileRequest{
 		Username:                   req.Username,

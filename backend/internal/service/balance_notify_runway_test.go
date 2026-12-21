@@ -198,8 +198,10 @@ func TestBalanceNotify_ValidationHelpers(t *testing.T) {
 	require.Error(t, ValidateBalanceLowNotifyThreshold(math.NaN()))
 	require.Error(t, ValidateBalanceLowNotifyThreshold(math.Inf(1)))
 	require.Error(t, ValidateBalanceLowNotifyThreshold(-0.01))
+	require.Error(t, ValidateBalanceLowNotifyThreshold(1e9+1))
 	require.NoError(t, ValidateBalanceLowNotifyThreshold(0))
 	require.NoError(t, ValidateBalanceLowNotifyThreshold(12.5))
+	require.NoError(t, ValidateBalanceLowNotifyThreshold(1e9))
 
 	require.NoError(t, ValidateBalanceLowNotifyRechargeURL(""))
 	require.NoError(t, ValidateBalanceLowNotifyRechargeURL("https://example.com/purchase"))
@@ -207,6 +209,8 @@ func TestBalanceNotify_ValidationHelpers(t *testing.T) {
 	require.Error(t, ValidateBalanceLowNotifyRechargeURL("javascript:alert(1)"))
 	require.Error(t, ValidateBalanceLowNotifyRechargeURL("ftp://example.com/pay"))
 	require.Error(t, ValidateBalanceLowNotifyRechargeURL("https:///no-host"))
+	require.Error(t, ValidateBalanceLowNotifyRechargeURL("https://example.com/\r\nX-Injected: 1"))
+	require.Error(t, ValidateBalanceLowNotifyRechargeURL("https://example.com\\evil"))
 
 	require.Error(t, ValidateBalanceLowNotifyCooldownMinutes(29))
 	require.Error(t, ValidateBalanceLowNotifyCooldownMinutes(1441))
@@ -220,4 +224,45 @@ func TestBalanceNotify_ValidationHelpers(t *testing.T) {
 	require.Error(t, err)
 	_, err = ValidateAndNormalizeRunwayTiersCSV("60,,5")
 	require.Error(t, err)
+}
+
+func TestBalanceNotify_RunwayDoesNotRollbackWhenPushSucceededBeforeSMTPFailure(t *testing.T) {
+	now := time.Date(2026, 12, 21, 12, 20, 0, 0, time.UTC)
+	settings := newMockSettingRepo()
+	settings.data[SettingKeyBalanceLowNotifyEnabled] = "true"
+	settings.data[SettingKeyBalanceLowNotifyThreshold] = "10"
+	settings.data[SettingKeyBalanceLowNotifyRunwayEnabled] = "true"
+	settings.data[SettingKeyBalanceLowNotifyRunwayTiers] = "60,30,20,10,5"
+	// Intentionally leave SMTP unconfigured so sendBalanceRunwayEmails returns hadTransientErr=true.
+	emailSvc := NewEmailService(settings, nil)
+	svc := NewBalanceNotifyService(emailSvc, settings, nil)
+	svc.clock = func() time.Time { return now }
+	push := &leveledPushSpy{}
+	svc.SetPushNotifier(push)
+	burn := newMemoryBurnRateCache()
+	svc.SetBurnRateCache(burn)
+
+	user := &User{
+		ID:                   88,
+		Email:                "pushok@example.com",
+		Status:               StatusActive,
+		Balance:              15.0,
+		BalanceNotifyEnabled: true,
+	}
+	require.NoError(t, burn.RecordSpends(context.Background(), map[int64]int64{88: 2_500_000}, now.Add(-5*time.Minute)))
+	require.NoError(t, burn.RecordSpends(context.Background(), map[int64]int64{88: 3_000_000}, now.Add(-time.Minute)))
+
+	cfg := svc.getBalanceNotifyRuntimeConfig(context.Background())
+	require.True(t, svc.evaluateAndNotifyRunway(context.Background(), user, 15.0, cfg, "TestSite", nil))
+	require.Eventually(t, func() bool {
+		push.mu.Lock()
+		defer push.mu.Unlock()
+		return len(push.calls) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+	time.Sleep(120 * time.Millisecond)
+
+	// Because Push already delivered, LastTier must stay claimed (no duplicate push storm).
+	st, err := burn.GetRunwayState(context.Background(), 88)
+	require.NoError(t, err)
+	require.Equal(t, 20, st.LastTier)
 }
