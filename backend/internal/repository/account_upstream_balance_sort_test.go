@@ -96,8 +96,8 @@ func TestSubsiteGetDashboardSummary_IncludesTodayNewUsers(t *testing.T) {
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"subsite_id", "frozen_commission", "available_commission", "pending_withdrawal",
-			"total_earned", "total_withdrawn", "debt_balance", "updated_at",
-		}).AddRow(int64(7), 1.0, 5.0, 0.0, 10.0, 4.0, 0.0, now))
+			"total_earned", "total_withdrawn", "paid_withdrawn", "clawback_deducted", "debt_balance", "updated_at",
+		}).AddRow(int64(7), 1.0, 5.0, 0.0, 10.0, 4.0, 4.0, 0.0, 0.0, now))
 
 	repo := NewSubsiteRepository(db)
 	summary, err := repo.GetDashboardSummary(context.Background(), 7, now)
