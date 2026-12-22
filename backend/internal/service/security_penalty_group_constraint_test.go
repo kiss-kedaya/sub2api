@@ -57,8 +57,8 @@ func TestPenaltyRouteIteratorEnforcesTargetBeforeCatalogAcrossPlatforms(t *testi
 					require.Equal(t, target.ID, *id)
 					return groupModelsCatalog{byPlatform: map[string][]string{platform: {"model"}}, platforms: map[string]struct{}{platform: {}}}
 				},
-				func(context.Context, *int64, string) (ChannelMappingResult, bool) {
-					return ChannelMappingResult{}, false
+				func(context.Context, int64, string) ChannelMappingResult {
+					return ChannelMappingResult{}
 				}, nil)
 			candidate, ok := routes.next()
 			require.True(t, ok)

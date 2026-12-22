@@ -108,7 +108,7 @@ func (s *GatewayService) selectAccountAlongKeyRoutesOnce(ctx context.Context, ap
 		return result, apiKey, err
 	}
 	plan := planRouteGroups(ctx, s.routeGroupDeps(ctx, apiKey), apiKey, groupIDs, requestedModel, sessionHash)
-	routes := newAPIKeyRouteIterator(ctx, apiKey, plan.Order, requestedModel, s.hydrateAPIKeyGroup, s.resolveAPIKeyRouteCandidate, s.ensureGroupModelsCatalog, s.ResolveChannelMappingAndRestrict, nil)
+	routes := newAPIKeyRouteIterator(ctx, apiKey, plan.Order, requestedModel, s.hydrateAPIKeyGroup, s.resolveAPIKeyRouteCandidate, s.ensureGroupModelsCatalog, s.ResolveChannelMapping, nil)
 	routes.subsiteService = s.subsiteService
 	var lastErr error
 	for candidate, ok := routes.next(); ok; candidate, ok = routes.next() {

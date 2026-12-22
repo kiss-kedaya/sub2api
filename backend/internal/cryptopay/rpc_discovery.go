@@ -203,13 +203,17 @@ func (s *Service) startRPCDiscoveryLocked() {
 	if s.discoveryCancel != nil {
 		s.discoveryCancel()
 		s.discoveryCancel = nil
+		s.discoveryDone = nil
 	}
 	if !mode.InstanceEnabled() || !cryptoWorkersAllowed() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	s.discoveryCancel = cancel
+	s.discoveryDone = done
 	go func() {
+		defer close(done)
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
 		for {

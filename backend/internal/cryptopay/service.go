@@ -337,12 +337,15 @@ type Service struct {
 	closed       bool
 	// maintCancel stops the pool top-up / scheduled sweep loop.
 	maintCancel     context.CancelFunc
+	maintDone       chan struct{}
 	securityCancel  context.CancelFunc
 	discoveryCancel context.CancelFunc
-	// nativeCancel stops the address-based native-coin poller. It is separate
+	discoveryDone   chan struct{}
+	// nativeCancel/nativeDone own the address-based native-coin poller. It is separate
 	// from the block worker loop because its cadence is a per-address polling
 	// interval, not the chain scan interval.
 	nativeCancel context.CancelFunc
+	nativeDone   chan struct{}
 	// hotResolver caches the derived gas-wallet address across reloads so the
 	// hot-wallet poll does not audit a derivation row per tick.
 	hotResolver *hotAddressResolver
@@ -603,13 +606,22 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	s.solanaWorker = nil
 	oldAutoGas := s.autoGas
 	s.autoGas = nil
-	discoveryCancel, nativeCancel, maintCancel := s.discoveryCancel, s.nativeCancel, s.maintCancel
-	s.discoveryCancel, s.nativeCancel, s.maintCancel = nil, nil, nil
+	discoveryCancel, discoveryDone := s.discoveryCancel, s.discoveryDone
+	nativeCancel, nativeDone := s.nativeCancel, s.nativeDone
+	maintCancel, maintDone := s.maintCancel, s.maintDone
+	s.discoveryCancel, s.discoveryDone = nil, nil
+	s.nativeCancel, s.nativeDone = nil, nil
+	s.maintCancel, s.maintDone = nil, nil
 	s.reloadFailed = true // An interrupted replacement must retry the same config.
 	s.mu.Unlock()
 	for _, cancel := range []context.CancelFunc{discoveryCancel, nativeCancel, maintCancel} {
 		if cancel != nil {
 			cancel()
+		}
+	}
+	for _, done := range []chan struct{}{discoveryDone, nativeDone, maintDone} {
+		if done != nil {
+			<-done
 		}
 	}
 	if oldWorker != nil {
@@ -870,8 +882,13 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 
 	if cryptoWorkersAllowed() {
 		maintCtx, maintCancel := context.WithCancel(context.Background())
+		maintDone := make(chan struct{})
 		s.maintCancel = maintCancel
-		go s.maintenance(maintCtx)
+		s.maintDone = maintDone
+		go func() {
+			defer close(maintDone)
+			s.maintenance(maintCtx)
+		}()
 	}
 	if !hdEnabled {
 		s.planner = nil

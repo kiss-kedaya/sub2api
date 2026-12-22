@@ -14,7 +14,7 @@ import (
 type keyRouteBillingProvider interface {
 	balancePreauthorizationPricingProvider
 	ResolveAPIKeyRouteSubscription(context.Context, *service.APIKey, *service.UserSubscription) (*service.UserSubscription, error)
-	ResolveChannelMappingAndRestrict(context.Context, *int64, string) (service.ChannelMappingResult, bool)
+	ResolveChannelMapping(context.Context, int64, string) service.ChannelMappingResult
 	ReplaceModelInBody([]byte, string) []byte
 	RebindKeyRouteProfitControl(context.Context, *int64) context.Context
 }
@@ -50,6 +50,20 @@ func deferKeyRoutePreauthorization(ctx context.Context, key *service.APIKey) boo
 	}
 	groupID, _ := ctx.Value(selectedKeyRouteContextKey{}).(int64)
 	return key.GroupID == nil || groupID != *key.GroupID
+}
+
+func resolveChannelMappingPtr(
+	ctx context.Context,
+	resolver interface {
+		ResolveChannelMapping(context.Context, int64, string) service.ChannelMappingResult
+	},
+	groupID *int64,
+	model string,
+) service.ChannelMappingResult {
+	if resolver == nil || groupID == nil {
+		return service.ChannelMappingResult{MappedModel: model}
+	}
+	return resolver.ResolveChannelMapping(ctx, *groupID, model)
 }
 
 func keyRouteGroupChanged(previous, selected *service.APIKey) bool {
@@ -142,7 +156,7 @@ func bindSelectedKeyRoute(c *gin.Context, gateway keyRouteBillingProvider, billi
 	}
 	var mapping service.ChannelMappingResult
 	if binding.Mapping != nil {
-		mapping, _ = gateway.ResolveChannelMappingAndRestrict(ctx, selected.GroupID, binding.Model)
+		mapping = resolveChannelMappingPtr(ctx, gateway, selected.GroupID, binding.Model)
 	}
 	if binding.Guard != nil && *binding.Guard != nil && !(*binding.Guard).MatchesSelfOperatedPolicy(selected.Group) {
 		if refundErr := (*binding.Guard).Refund(ctx); refundErr != nil && !errors.Is(refundErr, service.ErrBalancePreauthorizationAlreadyFinalized) {

@@ -161,6 +161,8 @@ func (m *forwarderMockRPC) handle(method string, params []json.RawMessage) (any,
 				return padWordUint(big.NewInt(1)), nil
 			}
 			return padWordUint(big.NewInt(0)), nil
+		case hex.EncodeToString(forwarder.SelectorEnforceTokenAllowlist[:]):
+			return padWordUint(big.NewInt(1)), nil
 		case hex.EncodeToString(forwarder.SelectorInitCodeHash[:]):
 			return m.initCodeHash.Hex(), nil
 		case hex.EncodeToString(forwarder.SelectorPredictDepositAddress[:]):

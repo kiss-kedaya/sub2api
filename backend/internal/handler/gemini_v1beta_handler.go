@@ -481,7 +481,7 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, modelName)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, modelName)
 	reqModel := modelName // 保存映射前的原始模型名
 	finishModelResponse := service.InstallRequestedModelResponse(c, "gemini", clientRequestModel, func() bool {
 		return service.ContextShouldReturnRequestedModel(c)

@@ -284,7 +284,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 		h.errorResponse(c, status, code, message)
 		return
 	}
-	grokMediaChannelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, routingModel)
+	grokMediaChannelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, routingModel)
 	grokMediaKind := service.BillingRequestKindVideo
 	if endpoint.IsImageGenerationRequest() {
 		grokMediaKind = service.BillingRequestKindImage
@@ -487,7 +487,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				}
 				apiKey = routedKey
 				if grokMediaRouteGroupChanged {
-					grokMediaChannelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(requestCtx, apiKey.GroupID, routingModel)
+					grokMediaChannelMapping = resolveChannelMappingPtr(requestCtx, h.gatewayService, apiKey.GroupID, routingModel)
 				}
 				requestCtx = service.ContextWithAPIKeyRoute(requestCtx, apiKey)
 				if balanceGuard != nil {

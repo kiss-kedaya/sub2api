@@ -33,7 +33,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 
 			// 解析渠道级模型映射
-			channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+			channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, reqModel)
 			if !imageIntent && channelMapping.Mapped && service.IsExplicitImageGenerationIntent(nil, "/v1/responses", channelMapping.MappedModel, nil) {
 				imageIntent = true
 				attachImageGenerationIntentContext(c)

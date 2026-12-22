@@ -397,11 +397,11 @@ func TestIssue945_RuntimeConstraintsIsolationFailClosedAndSmartRouting(t *testin
 	catalog := func(_ context.Context, _ *int64) groupModelsCatalog {
 		return groupModelsCatalog{passthrough: true}
 	}
-	mapping := func(_ context.Context, _ *int64, model string) (ChannelMappingResult, bool) {
+	mapping := func(_ context.Context, _ int64, model string) ChannelMappingResult {
 		if model == "alias-to-gpt4o" {
-			return ChannelMappingResult{Mapped: true, MappedModel: "gpt-4o"}, false
+			return ChannelMappingResult{Mapped: true, MappedModel: "gpt-4o"}
 		}
-		return ChannelMappingResult{MappedModel: model}, false
+		return ChannelMappingResult{MappedModel: model}
 	}
 
 	// Route iterator skips group 100 (blacklisted gpt-4o) and yields group 200

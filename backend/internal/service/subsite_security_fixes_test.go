@@ -277,8 +277,8 @@ func TestSubsiteSecurity_H6_RouteIteratorRejectsDisallowedSubsiteGroup(t *testin
 		},
 		nil,
 		func(_ context.Context, _ *int64) groupModelsCatalog { return groupModelsCatalog{passthrough: true} },
-		func(_ context.Context, _ *int64, m string) (ChannelMappingResult, bool) {
-			return ChannelMappingResult{MappedModel: m}, false
+		func(_ context.Context, _ int64, m string) ChannelMappingResult {
+			return ChannelMappingResult{MappedModel: m}
 		},
 		nil,
 	)

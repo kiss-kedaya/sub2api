@@ -950,7 +950,7 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	// 保存到本地文件
 	pricingFile := s.getPricingFilePath()
 	bodySaved := false
-	if err := os.WriteFile(pricingFile, body, 0644); err != nil {
+	if err := atomicWriteFile(pricingFile, body, 0644); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save file: %v", err)
 	} else {
 		bodySaved = true
@@ -963,7 +963,7 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 		syncHash = remoteHash
 	}
 	hashFile := s.getHashFilePath()
-	if err := os.WriteFile(hashFile, []byte(syncHash+"\n"), 0644); err != nil {
+	if err := atomicWriteFile(hashFile, []byte(syncHash+"\n"), 0644); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save hash: %v", err)
 	}
 	diskDigest := ""
@@ -1761,7 +1761,7 @@ func (s *PricingService) useFallbackPricing() error {
 
 	pricingFile := s.getPricingFilePath()
 	wrotePricingFile := false
-	if err := os.WriteFile(pricingFile, data, 0644); err != nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
+	if err := atomicWriteFile(pricingFile, data, 0644); err != nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to copy fallback: %v", err)
 	} else {
 		wrotePricingFile = true
@@ -2767,9 +2767,46 @@ func (s *PricingService) saveLocalETag(remoteURL, bodyDigest, etag string) {
 		return
 	}
 	payload := pricingURLFingerprint(remoteURL) + " " + bodyDigest + " " + etag + "\n"
-	if err := os.WriteFile(etagFile, []byte(payload), 0644); err != nil {
+	if err := atomicWriteFile(etagFile, []byte(payload), 0644); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save ETag: %v", err)
 	}
+}
+
+// atomicWriteFile writes data to a sibling temp file, sets perm explicitly
+// (os.CreateTemp uses 0600), fsyncs, closes, and renames into place so
+// concurrent readers sharing DATA_DIR never observe truncated files.
+func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-"+filepath.Base(path)+"-*")
+	if err != nil {
+		return err
+	}
+	tmpName := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 func isValidPricingFloatPtr(v *float64) bool {

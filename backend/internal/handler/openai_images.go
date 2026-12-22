@@ -91,7 +91,7 @@ func (h *OpenAIGatewayHandler) Images(c *gin.Context) {
 	setOpsRequestContext(c, clientRequestModel, parsed.Stream)
 	setOpsEndpointContext(c, "", int16(service.RequestTypeFromLegacy(parsed.Stream, false)))
 
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, routingModel)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, routingModel)
 	requiredImageCapability := parsed.RequiredCapabilityForModel(routingModel)
 	if mapped := strings.TrimSpace(channelMapping.MappedModel); mapped != "" &&
 		parsed.RequiredCapabilityForModel(mapped) == service.OpenAIImagesCapabilityAPIKey {

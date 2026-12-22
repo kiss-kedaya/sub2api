@@ -61,6 +61,8 @@ func (s *stubChainCaller) Call(_ context.Context, method string, params any) (js
 		if s.operatorAllowed && common.BytesToAddress(raw[16:36]) == s.operator {
 			word[31] = 1
 		}
+	case forwarder.SelectorEnforceTokenAllowlist:
+		word[31] = 1
 	case forwarder.SelectorInitCodeHash:
 		word = s.initHash
 	case forwarder.SelectorPredictDepositAddress:

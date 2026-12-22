@@ -1700,7 +1700,7 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 
 	effectiveModel := strings.TrimSpace(requestedModel)
 	if effectiveModel != "" && groupIDPtr != nil {
-		if mapping, _ := s.ResolveChannelMappingAndRestrict(ctx, groupIDPtr, effectiveModel); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+		if mapping := s.ResolveChannelMapping(ctx, *groupIDPtr, effectiveModel); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
 			effectiveModel = strings.TrimSpace(mapping.MappedModel)
 		}
 	}
