@@ -137,6 +137,10 @@ type Group struct {
 	// automatically reordered (1..N by lowest effective cost rate multiplier)
 	// whenever a bound account's effective rate multiplier changes. Default false.
 	AutoPriorityByRateEnabled bool `json:"auto_priority_by_rate_enabled"`
+	// StrictMessagesValidation enforces strict POST /v1/messages parameter
+	// validation (including rejecting unknown top-level fields with HTTP 400).
+	// Default false so general clients sending extension fields are unaffected.
+	StrictMessagesValidation bool `json:"strict_messages_validation"`
 	AllowLive                 bool
 	ForceOpenAIFast           bool // 强制 OpenAI 网关请求使用 service_tier=priority
 	FreeOpenAIFast            bool // OpenAI Fast 请求按 Standard 价格向用户计费

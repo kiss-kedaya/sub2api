@@ -1313,6 +1313,11 @@ export default {
         label: 'Return the requested model name',
         hint: 'When enabled, response model fields use the model name from the user request, even without a model mapping. Supports JSON, streaming, and Realtime without changing response content. Disabled by default.'
       },
+      strictMessagesValidation: {
+        label: 'Strict /v1/messages parameter validation',
+        hint: 'Disabled by default. When enabled, POST /v1/messages requests in this group are validated strictly at ingress and return HTTP 400 on violations (max_tokens >= 1, top_p in (0, 1], valid thinking.type enum, and rejecting unknown top-level fields such as custom keys or top-level effort).',
+        warning: 'Note: Enabling this rejects any non-standard Anthropic Messages top-level field and may affect third-party SDKs or clients sending custom extension parameters.'
+      },
       redactUpstreamErrors: {
         label: 'Redact upstream errors',
         hint: 'When enabled, upstream error payloads and messages returned to clients are scrubbed of private domains, IPs, credentials, and relay fingerprints while keeping official vendor docs links and JSON field paths. Enabled by default for OpenAI groups only.',

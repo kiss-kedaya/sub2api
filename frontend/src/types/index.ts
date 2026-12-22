@@ -921,6 +921,9 @@ export interface AdminGroup extends Group {
   // 上游倍率变动自动重排优先级开关（默认关闭）
   auto_priority_by_rate_enabled?: boolean
 
+  // /v1/messages 严格参数校验（含拒绝未知顶层字段，默认关闭）
+  strict_messages_validation?: boolean
+
   // MCP XML 协议注入（仅 antigravity 平台使用）
   mcp_xml_inject: boolean
 
@@ -1307,6 +1310,7 @@ export interface CreateGroupRequest {
   save_response_msg_id?: boolean
   redact_upstream_errors?: boolean
   auto_priority_by_rate_enabled?: boolean
+  strict_messages_validation?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean
@@ -1392,6 +1396,7 @@ export interface UpdateGroupRequest {
   save_response_msg_id?: boolean
   redact_upstream_errors?: boolean
   auto_priority_by_rate_enabled?: boolean
+  strict_messages_validation?: boolean
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean

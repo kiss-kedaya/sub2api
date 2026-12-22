@@ -170,6 +170,7 @@ type APIKeyAuthGroupSnapshot struct {
 	// RedactUpstreamErrors 分组级上游报错脱敏开关。用指针兼容灰度期旧版进程写入的
 	// 共享 Redis 快照：nil 时按平台默认值解析（仅 OpenAI 默认开启），不升快照版本号。
 	RedactUpstreamErrors        *bool                             `json:"redact_upstream_errors,omitempty"`
+	StrictMessagesValidation    bool                              `json:"strict_messages_validation"`
 	AllowLive                   bool                              `json:"allow_live"`
 	ForceOpenAIFast             bool                              `json:"force_openai_fast"`
 	FreeOpenAIFast              bool                              `json:"free_openai_fast"`

@@ -282,6 +282,7 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		SaveResponseMsgID:               g.SaveResponseMsgID,
 		RedactUpstreamErrors:            g.RedactUpstreamErrors,
 		AutoPriorityByRateEnabled:       g.AutoPriorityByRateEnabled,
+		StrictMessagesValidation:        g.StrictMessagesValidation,
 		SearchProviderBaseURL:           g.SearchProviderBaseURL,
 		SearchProviderAPIKeySet:         g.SearchProviderAPIKey != nil && *g.SearchProviderAPIKey != "",
 		ForceOpenAIFast:                 g.ForceOpenAIFast,

@@ -1653,6 +1653,10 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	}
 	bindOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body)
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
+	if message, ok := ValidateStrictMessagesRequest(reqModel, preferredMappedModel, body, service.ContextShouldStrictMessagesValidation(c)); !ok {
+		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
+		return
+	}
 	reqStream := gjson.GetBytes(body, "stream").Bool()
 
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))

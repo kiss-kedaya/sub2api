@@ -2659,6 +2659,7 @@ const buildGroupSubmitPayload = (
     redact_upstream_errors: Boolean(form.redact_upstream_errors),
     auto_priority_by_rate_enabled:
       form.platform !== "composite" && Boolean(form.auto_priority_by_rate_enabled),
+    strict_messages_validation: Boolean(form.strict_messages_validation),
     messages_dispatch_model_config:
       form.platform === "openai"
         ? messagesDispatchFormStateToConfig({
@@ -2895,6 +2896,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.cross_protocol_conversion_enabled =
     group.cross_protocol_conversion_enabled ?? false;
   editForm.return_requested_model = group.return_requested_model ?? false;
+  editForm.strict_messages_validation = Boolean(group.strict_messages_validation);
   editForm.redact_upstream_errors =
     group.redact_upstream_errors ?? group.platform === "openai";
   editForm.auto_priority_by_rate_enabled =
@@ -2960,6 +2962,7 @@ const handleEdit = async (group: AdminGroup) => {
   // Open "advanced options" when the group already uses one of them, so nothing set stays hidden.
   editAdvancedOpen.value =
     editForm.return_requested_model ||
+    editForm.strict_messages_validation ||
     editForm.redact_upstream_errors !== (editForm.platform === "openai") ||
     editForm.allow_live ||
     editForm.require_oauth_only ||

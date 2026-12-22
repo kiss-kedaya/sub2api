@@ -1312,6 +1312,11 @@ export default {
         label: '返回请求中的模型名',
         hint: '开启后，即使未配置模型映射，也将响应中的模型字段统一为用户请求的模型名。支持 JSON、流式和 Realtime，不修改正文内容。默认关闭。'
       },
+      strictMessagesValidation: {
+        label: '/v1/messages 严格参数校验',
+        hint: '默认关闭。开启后，本分组的 POST /v1/messages 请求会按严格参数契约在入口直接返回 400（含 max_tokens >= 1、top_p 属于 (0, 1]、thinking.type 枚举合法，以及拒绝未知顶层字段如未定义扩展字段或顶层 effort）。',
+        warning: '注意：开启后将拒绝任何非标准 Anthropic Messages 顶层字段，可能影响携带自定义扩展字段的第三方 SDK 或客户端。'
+      },
       redactUpstreamErrors: {
         label: '上游错误脱敏打码',
         hint: '开启后，返回给客户端的上游错误体与消息会自动脱敏隐私域名、IP、凭据及中转指纹（保留官方帮助/文档链接与标准 JSON 字段路径）。仅 OpenAI 分组默认开启，其余平台默认关闭。',
