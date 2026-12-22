@@ -754,6 +754,18 @@ func IsPaymentOrCryptoShadowRedeemCode(code, codePrefix, sourceRef string) bool 
 	return false
 }
 
+// IsScrubbedPaymentShadowCandidate reports whether a redeem_codes row has had its
+// legacy code replaced by a historical "scrubbed-*" placeholder with no code_prefix
+// or source_ref, so prefix checks alone cannot distinguish genuine card redeems from
+// legacy payment_orders fulfillment shadows.
+func IsScrubbedPaymentShadowCandidate(code, codePrefix, sourceRef string) bool {
+	lowerCode := strings.ToLower(strings.TrimSpace(code))
+	if !strings.HasPrefix(lowerCode, "scrubbed-") {
+		return false
+	}
+	return strings.TrimSpace(codePrefix) == "" && strings.TrimSpace(sourceRef) == ""
+}
+
 func normalizeSubsiteID(id int64) int64 {
 	if id > 0 {
 		return id
@@ -780,7 +792,7 @@ func ValidateRedeemCodeForInvoice(userID, userSubsiteID int64, rc InvoiceEligibl
 	if rc.Status != StatusUsed {
 		return decimal.Zero, infraerrors.BadRequest("REDEEM_NOT_USED", "only used recharge records are eligible for invoicing")
 	}
-	if !IsInvoiceEligibleRedeemType(rc.Type) || IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
+	if !IsInvoiceEligibleRedeemType(rc.Type) || rc.PaymentShadow || IsPaymentOrCryptoShadowRedeemCode(rc.Code, rc.CodePrefix, rc.SourceRef) {
 		return decimal.Zero, ErrRedeemTypeUnsupported
 	}
 	if !rc.Value.GreaterThan(decimal.Zero) {
