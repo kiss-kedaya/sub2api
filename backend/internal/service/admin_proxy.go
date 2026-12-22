@@ -62,6 +62,39 @@ func (s *adminServiceImpl) GetProxiesByIDs(ctx context.Context, ids []int64) ([]
 	return s.proxyRepo.ListByIDs(ctx, ids)
 }
 
+func sameOptionalInt64(a, b *int64) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func (s *adminServiceImpl) validateMainSiteBackupProxy(ctx context.Context, selfID int64, backupProxyID *int64) error {
+	if backupProxyID == nil {
+		return nil
+	}
+	if *backupProxyID <= 0 {
+		return ErrProxyNotFound
+	}
+	if selfID > 0 && *backupProxyID == selfID {
+		return infraerrors.BadRequest("PROXY_BACKUP_SELF", "backup proxy cannot be itself")
+	}
+	if s.proxyRepo == nil {
+		return ErrProxyNotFound
+	}
+	backup, err := s.proxyRepo.GetByID(ctx, *backupProxyID)
+	if err != nil {
+		return err
+	}
+	if backup == nil || backup.SubsiteID != nil {
+		return ErrProxyNotFound
+	}
+	return nil
+}
+
 func (s *adminServiceImpl) CreateProxy(ctx context.Context, input *CreateProxyInput) (*Proxy, error) {
 	if !isJSONTimeInRange(input.ExpiresAt) {
 		return nil, infraerrors.BadRequest("PROXY_EXPIRY_INVALID", "proxy expiry year must be between 0 and 9999")
@@ -74,6 +107,9 @@ func (s *adminServiceImpl) CreateProxy(ctx context.Context, input *CreateProxyIn
 	// 校验：mode=proxy 必须有 backup
 	if mode == FallbackModeProxy && input.BackupProxyID == nil {
 		return nil, infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
+	}
+	if err := s.validateMainSiteBackupProxy(ctx, 0, input.BackupProxyID); err != nil {
+		return nil, err
 	}
 	if input.ExpiryWarnDays < 0 {
 		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
@@ -127,6 +163,15 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	}
 	if mode == FallbackModeProxy && backupID == nil {
 		return nil, infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
+	}
+	// Validate BackupProxyID whenever a non-nil target is newly assigned/changed,
+	// or when an existing row transitions from none/direct into fallback_mode=proxy,
+	// while preserving compatibility when a row already in fallback_mode=proxy keeps
+	// its unchanged BackupProxyID or clears it.
+	if backupID != nil && (!sameOptionalInt64(proxy.BackupProxyID, backupID) || (mode == FallbackModeProxy && proxy.FallbackMode != FallbackModeProxy)) {
+		if err := s.validateMainSiteBackupProxy(ctx, id, backupID); err != nil {
+			return nil, err
+		}
 	}
 	if input.ExpiryWarnDays != nil && *input.ExpiryWarnDays < 0 {
 		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")

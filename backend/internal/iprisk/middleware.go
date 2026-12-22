@@ -30,7 +30,14 @@ func authCategory(method, path string) string {
 	}
 	if method == http.MethodPost {
 		switch {
-		case strings.HasSuffix(path, "/login"), strings.HasSuffix(path, "/login/2fa"), strings.HasSuffix(path, "/bind-login"), strings.HasSuffix(path, "/passkey/login/begin"), strings.HasSuffix(path, "/passkey/login/finish"):
+		case strings.HasSuffix(path, "/login"),
+			strings.HasSuffix(path, "/login/2fa"),
+			strings.HasSuffix(path, "/login/2fa/passkey/finish"),
+			strings.HasSuffix(path, "/bind-login"),
+			strings.HasSuffix(path, "/passkey/login/begin"),
+			strings.HasSuffix(path, "/passkey/login/finish"),
+			strings.HasSuffix(path, "/handoff-exchange"),
+			strings.HasSuffix(path, "/subsite-exchange"):
 			return "login"
 		case strings.HasSuffix(path, "/register"), strings.HasSuffix(path, "/create-account"), strings.HasSuffix(path, "/complete-registration"):
 			return "register"
@@ -54,7 +61,7 @@ func credentialFailure(c *gin.Context) bool {
 		return false
 	}
 	switch response.ErrorReason(c) {
-	case "INVALID_CREDENTIALS", "TOTP_INVALID_CODE", "PASSKEY_VERIFICATION_FAILED":
+	case "INVALID_CREDENTIALS", "TOTP_INVALID_CODE", "PASSKEY_VERIFICATION_FAILED", "OAUTH_TICKET_INVALID":
 		return true
 	default:
 		return false

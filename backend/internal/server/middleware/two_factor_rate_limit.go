@@ -46,6 +46,12 @@ const (
 	twoFactorRateLimitKeyPrefix = "2fa:verify:user:"
 	// apiKeyPasswordRateLimitKeyPrefix 是 API Key 身份校验里登录密码因子的账号桶。
 	apiKeyPasswordRateLimitKeyPrefix = "api_key_password:verify:user:"
+	// totpSetupPasswordRateLimitKeyPrefix 是开启 TOTP 时密码身份验证的独立账号桶，
+	// 严禁与 2fa:verify:user: 共用，防止输错密码锁死 2FA / step-up 验证。
+	totpSetupPasswordRateLimitKeyPrefix = "totp_setup_password:verify:user:"
+	// passwordChangeRateLimitKeyPrefix 是修改密码 / 已绑邮箱换绑校验当前密码的独立账号桶，
+	// 与 2FA 桶隔离，覆盖未启用 2FA 用户的密码爆破防护。
+	passwordChangeRateLimitKeyPrefix = "password_change:verify:user:"
 )
 
 // NewTwoFactorRateLimiter 创建账号维度 2FA 限速器；redisClient 为 nil 时返回 nil，
@@ -72,12 +78,42 @@ func NewAPIKeyPasswordRateLimiter(redisClient *redis.Client) *TwoFactorRateLimit
 	return limiter
 }
 
+// NewTotpSetupPasswordRateLimiter 创建 POST /user/totp/setup 密码校验分支的独立账号桶
+// （totp_setup_password:verify:user:），与 2fa:verify:user: 完全隔离。
+func NewTotpSetupPasswordRateLimiter(redisClient *redis.Client) *TwoFactorRateLimiter {
+	limiter := NewTwoFactorRateLimiter(redisClient)
+	if limiter != nil {
+		limiter.keyPrefix = totpSetupPasswordRateLimitKeyPrefix
+	}
+	return limiter
+}
+
+// NewPasswordChangeRateLimiter 创建修改密码 / 换绑邮箱当前密码校验的独立账号桶
+// （password_change:verify:user:），与 2fa:verify:user: 完全隔离。
+func NewPasswordChangeRateLimiter(redisClient *redis.Client) *TwoFactorRateLimiter {
+	limiter := NewTwoFactorRateLimiter(redisClient)
+	if limiter != nil {
+		limiter.keyPrefix = passwordChangeRateLimitKeyPrefix
+	}
+	return limiter
+}
+
 // 同一个实现也满足 API Key 密码因子的失败预算端口（见 service.APIKeyPasswordAttemptLimiter）。
 var _ service.APIKeyPasswordAttemptLimiter = (*TwoFactorRateLimiter)(nil)
 
 // TwoFactorRateLimitKey 返回 2FA 校验的账号维度限流 key。
 func TwoFactorRateLimitKey(userID int64) string {
 	return twoFactorRateLimitKeyPrefix + strconv.FormatInt(userID, 10)
+}
+
+// TotpSetupPasswordRateLimitKey 返回 TOTP 绑定密码校验的账号维度限流 key。
+func TotpSetupPasswordRateLimitKey(userID int64) string {
+	return totpSetupPasswordRateLimitKeyPrefix + strconv.FormatInt(userID, 10)
+}
+
+// PasswordChangeRateLimitKey 返回修改密码/换绑邮箱当前密码校验的账号维度限流 key。
+func PasswordChangeRateLimitKey(userID int64) string {
+	return passwordChangeRateLimitKeyPrefix + strconv.FormatInt(userID, 10)
 }
 
 // key 返回本限速器自己的账号桶 key。

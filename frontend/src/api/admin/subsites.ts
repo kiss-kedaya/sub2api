@@ -130,7 +130,7 @@ export interface UpdateAdminSubsitePolicyRequest {
   site_name?: string
   rebate_mode: SubsiteRebateMode
   main_site_aff_policy?: SubsiteMainSiteAffPolicy
-  max_markup_ratio: number
+  max_markup_ratio?: number
   commission_freeze_days: number
   auto_approve_domains?: boolean
   allow_online_balance_clawback?: boolean

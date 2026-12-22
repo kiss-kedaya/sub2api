@@ -104,6 +104,10 @@ var (
 	ErrRestoreInProgress     = infraerrors.Conflict("RESTORE_IN_PROGRESS", "a restore is already in progress")
 	ErrBackupRecordsCorrupt  = infraerrors.InternalServer("BACKUP_RECORDS_CORRUPT", "backup records data is corrupted")
 	ErrBackupS3ConfigCorrupt = infraerrors.InternalServer("BACKUP_S3_CONFIG_CORRUPT", "backup S3 config data is corrupted")
+	ErrBackupS3SecretCorrupt = infraerrors.InternalServer(
+		"BACKUP_S3_SECRET_CORRUPT",
+		"stored S3 backup secret_access_key could not be decrypted; please enter a new secret_access_key",
+	)
 
 	// ErrS3SecretRequiredOnEndpointChange is returned when an operator changes the
 	// S3 endpoint origin without explicitly providing a new SecretAccessKey,
@@ -310,13 +314,14 @@ type BackupObjectStoreFactory func(ctx context.Context, cfg *BackupS3Config) (Ba
 
 // BackupS3Config S3 兼容存储配置（支持 Cloudflare R2）
 type BackupS3Config struct {
-	Endpoint        string `json:"endpoint"` // e.g. https://<account_id>.r2.cloudflarestorage.com
-	Region          string `json:"region"`   // R2 用 "auto"
-	Bucket          string `json:"bucket"`
-	AccessKeyID     string `json:"access_key_id"`
-	SecretAccessKey string `json:"secret_access_key,omitempty"` //nolint:revive // field name follows AWS convention
-	Prefix          string `json:"prefix"`                      // S3 key 前缀，如 "backups/"
-	ForcePathStyle  bool   `json:"force_path_style"`
+	Endpoint         string `json:"endpoint"` // e.g. https://<account_id>.r2.cloudflarestorage.com
+	Region           string `json:"region"`   // R2 用 "auto"
+	Bucket           string `json:"bucket"`
+	AccessKeyID      string `json:"access_key_id"`
+	SecretAccessKey  string `json:"secret_access_key,omitempty"` //nolint:revive // field name follows AWS convention
+	SecretConfigured bool   `json:"secret_configured,omitempty"` // Read-only status flag returned on GET/PUT
+	Prefix           string `json:"prefix"`                      // S3 key 前缀，如 "backups/"
+	ForcePathStyle   bool   `json:"force_path_style"`
 }
 
 // IsConfigured 检查必要字段是否已配置
@@ -1154,15 +1159,25 @@ func (s *BackupService) EncryptionKeyConfigured() bool {
 }
 
 func (s *BackupService) GetS3Config(ctx context.Context) (*BackupS3Config, error) {
-	cfg, err := s.loadS3Config(ctx)
+	cfg, err := s.loadS3ConfigRaw(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if cfg == nil {
 		return &BackupS3Config{}, nil
 	}
+	secretConfigured := false
+	if strings.TrimSpace(cfg.SecretAccessKey) != "" && s.encryptor != nil {
+		decrypted, decErr := s.encryptor.Decrypt(cfg.SecretAccessKey)
+		if decErr != nil {
+			logger.LegacyPrintf("service.backup", "[Backup] S3 SecretAccessKey 解密失败，标记为未配置等待重新输入: %v", decErr)
+		} else {
+			secretConfigured = strings.TrimSpace(decrypted) != ""
+		}
+	}
 	// 脱敏返回
 	cfg.SecretAccessKey = ""
+	cfg.SecretConfigured = secretConfigured
 	return cfg, nil
 }
 
@@ -1182,6 +1197,8 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	cfg.SecretAccessKey = strings.TrimSpace(cfg.SecretAccessKey)
 	// Credential-origin binding: only inherit previously stored secret when the
 	// S3 endpoint origin has NOT changed. Reject origin changes without an explicit secret.
+	// Explicit replacement secrets bypass loading the previous ciphertext so operators
+	// can recover from key rotation or corruption without double-encrypting.
 	if cfg.SecretAccessKey == "" {
 		old, loadErr := s.loadS3Config(ctx)
 		if loadErr != nil {
@@ -1196,7 +1213,8 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	}
 
 	// loadS3Config decrypts inherited secrets, so both paths must encrypt before storage.
-	if cfg.SecretAccessKey != "" {
+	secretConfigured := cfg.SecretAccessKey != ""
+	if secretConfigured {
 		// 拒绝用尚未持久化的临时密钥加密：该密钥每次重启都会变化，落库的密文在
 		// 重启/升级后无法解密（#4524）。与支付、TOTP 的处理保持一致。
 		if !s.encryptionKeyConfigured {
@@ -1209,6 +1227,7 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 		}
 		cfg.SecretAccessKey = encrypted
 	}
+	cfg.SecretConfigured = false
 
 	data, err := json.Marshal(cfg)
 	if err != nil {
@@ -1226,6 +1245,7 @@ func (s *BackupService) UpdateS3Config(ctx context.Context, cfg BackupS3Config) 
 	s.publishBackupConfigChanged(ctx)
 
 	cfg.SecretAccessKey = ""
+	cfg.SecretConfigured = secretConfigured
 	return &cfg, nil
 }
 
@@ -3089,26 +3109,42 @@ func (s *BackupService) LoadS3Config(ctx context.Context) (*BackupS3Config, erro
 	return s.loadS3Config(ctx)
 }
 
-func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, error) {
+func (s *BackupService) loadS3ConfigRaw(ctx context.Context) (*BackupS3Config, error) {
 	raw, err := s.settingRepo.GetValue(ctx, settingKeyBackupS3Config)
-	if err != nil || raw == "" {
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return nil, nil //nolint:nilnil // no config is a valid state
+		}
+		return nil, fmt.Errorf("load backup S3 config: %w", err)
+	}
+	if strings.TrimSpace(raw) == "" {
 		return nil, nil //nolint:nilnil // no config is a valid state
 	}
 	var cfg BackupS3Config
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return nil, ErrBackupS3ConfigCorrupt
 	}
-	// 解密 SecretAccessKey
-	if cfg.SecretAccessKey != "" {
-		decrypted, err := s.encryptor.Decrypt(cfg.SecretAccessKey)
-		if err != nil {
-			// 兼容未加密的旧数据：如果解密失败，保持原值
-			logger.LegacyPrintf("service.backup", "[Backup] S3 SecretAccessKey 解密失败（可能是旧的未加密数据）: %v", err)
-		} else {
-			cfg.SecretAccessKey = decrypted
-		}
-	}
 	return &cfg, nil
+}
+
+func (s *BackupService) loadS3Config(ctx context.Context) (*BackupS3Config, error) {
+	cfg, err := s.loadS3ConfigRaw(ctx)
+	if err != nil || cfg == nil {
+		return cfg, err
+	}
+	// 解密 SecretAccessKey；解密失败一律 fail-closed，严禁把密文当明文使用或再次加密。
+	if cfg.SecretAccessKey != "" {
+		if s.encryptor == nil {
+			return nil, ErrBackupS3SecretCorrupt
+		}
+		decrypted, decErr := s.encryptor.Decrypt(cfg.SecretAccessKey)
+		if decErr != nil {
+			logger.LegacyPrintf("service.backup", "[Backup] S3 SecretAccessKey 解密失败: %v", decErr)
+			return nil, ErrBackupS3SecretCorrupt
+		}
+		cfg.SecretAccessKey = decrypted
+	}
+	return cfg, nil
 }
 
 func s3ConfigsMatch(a, b *BackupS3Config) bool {

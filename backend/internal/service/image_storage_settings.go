@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	subbackup "github.com/Wei-Shaw/sub2api/internal/service/backup"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
@@ -21,6 +22,12 @@ const settingKeyImageStorageConfig = "image_storage_config"
 
 // ErrImageStorageIncomplete 表示开关已打开但凭证不全，无法启用异步生图。
 var ErrImageStorageIncomplete = errors.New("image storage is enabled but bucket/access_key_id/secret_access_key are incomplete")
+
+// ErrImageStorageSecretCorrupt 表示落库的加密密钥无法解密，必须由管理员重新输入后覆盖。
+var ErrImageStorageSecretCorrupt = infraerrors.InternalServer(
+	"IMAGE_STORAGE_SECRET_CORRUPT",
+	"stored image storage secret_access_key could not be decrypted; please enter a new secret_access_key",
+)
 
 // ImageStorageFactory 由 repository 层提供，把配置变成一个可用的对象存储实现。
 // 与 BackupObjectStoreFactory 同样的注入方式，避免 service 反向依赖 repository。
@@ -200,6 +207,7 @@ func (s *ImageStorageSettingService) Get(ctx context.Context) (*ImageStorageSett
 }
 
 // SecretConfigured 供前端展示"已配置"占位符。
+// 若已落库密文无法解密，返回 false 以提示管理员重新输入（不触发 500）。
 func (s *ImageStorageSettingService) SecretConfigured(ctx context.Context) bool {
 	settings, err := s.load(ctx)
 	if err != nil || settings == nil {
@@ -209,7 +217,11 @@ func (s *ImageStorageSettingService) SecretConfigured(ctx context.Context) bool 
 		cfg, err := s.backupCredentials(ctx)
 		return err == nil && cfg != nil && cfg.SecretAccessKey != ""
 	}
-	return settings.SecretAccessKey != ""
+	if strings.TrimSpace(settings.SecretAccessKey) == "" {
+		return false
+	}
+	decrypted, decErr := s.decryptSecret(settings.SecretAccessKey)
+	return decErr == nil && strings.TrimSpace(decrypted) != ""
 }
 
 // Update 保存设置并立即生效。SecretAccessKey 留空表示沿用已保存的值。
@@ -249,6 +261,11 @@ func (s *ImageStorageSettingService) Update(ctx context.Context, in ImageStorage
 				if !clearingDisabled {
 					if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
 						return nil, subbackup.ErrS3SecretRequiredOnEndpointChange
+					}
+					// Fail closed if the stored ciphertext cannot be decrypted: never
+					// silently carry corrupted ciphertext or double-encrypt it.
+					if _, decErr := s.decryptSecret(old.SecretAccessKey); decErr != nil {
+						return nil, ErrImageStorageSecretCorrupt
 					}
 					in.SecretAccessKey = old.SecretAccessKey
 				}
@@ -300,10 +317,14 @@ func (s *ImageStorageSettingService) TestConnection(ctx context.Context, in Imag
 			if s3EndpointOrigin(old.Endpoint) != s3EndpointOrigin(in.Endpoint) {
 				return subbackup.ErrS3SecretRequiredOnEndpointChange
 			}
-			in.SecretAccessKey = old.SecretAccessKey
+			decrypted, decErr := s.decryptSecret(old.SecretAccessKey)
+			if decErr != nil {
+				return ErrImageStorageSecretCorrupt
+			}
+			in.SecretAccessKey = decrypted
 		}
 	}
-	cfg, err := s.toImageStorageConfig(ctx, &in)
+	cfg, err := s.toImageStorageConfig(ctx, &in, false)
 	if err != nil {
 		return err
 	}
@@ -338,10 +359,22 @@ func (s *ImageStorageSettingService) effectiveConfig(ctx context.Context) (*conf
 		fallback := s.fallback
 		return &fallback, nil
 	}
-	return s.toImageStorageConfig(ctx, settings)
+	return s.toImageStorageConfig(ctx, settings, true)
 }
 
-func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, in *ImageStorageSettings) (*config.ImageStorageConfig, error) {
+func (s *ImageStorageSettingService) decryptSecret(ciphertext string) (string, error) {
+	if s == nil || s.encryptor == nil {
+		return "", ErrImageStorageSecretCorrupt
+	}
+	decrypted, err := s.encryptor.Decrypt(ciphertext)
+	if err != nil {
+		logger.L().Warn("image_storage secret decrypt failed", zap.Error(err))
+		return "", ErrImageStorageSecretCorrupt
+	}
+	return decrypted, nil
+}
+
+func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, in *ImageStorageSettings, secretEncrypted bool) (*config.ImageStorageConfig, error) {
 	cfg := &config.ImageStorageConfig{
 		Enabled:         in.Enabled,
 		Bucket:          in.Bucket,
@@ -372,14 +405,12 @@ func (s *ImageStorageSettingService) toImageStorageConfig(ctx context.Context, i
 		if cfg.Bucket == "" {
 			cfg.Bucket = backupCfg.Bucket
 		}
-	} else if cfg.SecretAccessKey != "" {
-		decrypted, err := s.encryptor.Decrypt(cfg.SecretAccessKey)
+	} else if secretEncrypted && cfg.SecretAccessKey != "" {
+		decrypted, err := s.decryptSecret(cfg.SecretAccessKey)
 		if err != nil {
-			// 兼容未加密的旧数据，与备份配置的处理保持一致。
-			logger.L().Warn("image_storage secret decrypt failed; treating the stored value as plaintext", zap.Error(err))
-		} else {
-			cfg.SecretAccessKey = decrypted
+			return nil, err
 		}
+		cfg.SecretAccessKey = decrypted
 	}
 	return cfg, nil
 }

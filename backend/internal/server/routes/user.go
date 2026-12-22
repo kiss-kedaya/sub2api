@@ -86,7 +86,7 @@ func RegisterUserRoutes(
 			if h.IPWhitelistAssist != nil {
 				user.GET("/ip-whitelist-assist", h.IPWhitelistAssist.Get)
 			}
-			user.PUT("/password", h.User.ChangePassword)
+			user.PUT("/password", panelRateLimiter.PasswordChange(), h.User.ChangePassword)
 			user.PUT("", h.User.UpdateProfile)
 			user.GET("/aff", h.User.GetAffiliate)
 			user.GET("/aff/records", h.User.ListAffiliateRecords)
@@ -94,7 +94,7 @@ func RegisterUserRoutes(
 			user.POST("/aff/codes", h.User.CreateAffiliateCode)
 			user.DELETE("/aff/codes/:id", h.User.DeleteAffiliateCode)
 			user.POST("/account-bindings/email/send-code", h.User.SendEmailBindingCode)
-			user.POST("/account-bindings/email", h.User.BindEmailIdentity)
+			user.POST("/account-bindings/email", panelRateLimiter.PasswordChange(), h.User.BindEmailIdentity)
 			user.DELETE("/account-bindings/:provider", h.User.UnbindIdentity)
 			user.POST("/auth-identities/bind/start", h.User.StartIdentityBinding)
 			// API Key 三选一身份校验（登录密码 / TOTP / Passkey）：
@@ -171,7 +171,7 @@ func RegisterUserRoutes(
 				totp.GET("/status", h.Totp.GetStatus)
 				totp.GET("/verification-method", h.Totp.GetVerificationMethod)
 				totp.POST("/send-code", h.Totp.SendVerifyCode)
-				totp.POST("/setup", h.Totp.InitiateSetup)
+				totp.POST("/setup", panelRateLimiter.TotpSetup(), h.Totp.InitiateSetup)
 				totp.POST("/enable", h.Totp.Enable)
 				totp.POST("/disable", h.Totp.Disable)
 				// 敏感操作二次验证：授予当前会话一段时间的 TOTP 因子 step-up 权限

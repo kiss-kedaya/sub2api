@@ -575,7 +575,7 @@
               <template #cell-policy="{ row }">
                 <div class="text-xs text-muted">
                   <div class="tabular-nums">
-                    ≤ {{ row.max_markup_ratio }}x · {{ t('admin.subsites.policyDaysFormat', { days: row.commission_freeze_days }) }}
+                    {{ t('admin.subsites.policyDaysFormat', { days: row.commission_freeze_days }) }}
                   </div>
                   <div class="max-w-28 truncate" :title="rebateModeLabel(row.rebate_mode)">
                     {{ rebateModeShortLabel(row.rebate_mode) }}
@@ -1598,23 +1598,18 @@
             @update:model-value="createRebateModeDirty = true"
           />
         </UFormField>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('admin.subsites.createDialog.maxMarkupLabel')" required>
-            <UInput v-model.number="createForm.max_markup_ratio" type="number" min="1" max="20" step="any" class="w-full" />
-          </UFormField>
-          <UFormField :label="t('admin.subsites.createDialog.freezeDaysLabel')" required>
-            <UInput
-              v-model.number="createForm.commission_freeze_days"
-              type="number"
-              min="0"
-              max="365"
-              step="1"
-              class="w-full"
-              data-testid="create-subsite-freeze-days-input"
-              @update:model-value="createFreezeDaysDirty = true"
-            />
-          </UFormField>
-        </div>
+        <UFormField :label="t('admin.subsites.createDialog.freezeDaysLabel')" required>
+          <UInput
+            v-model.number="createForm.commission_freeze_days"
+            type="number"
+            min="0"
+            max="365"
+            step="1"
+            class="w-full"
+            data-testid="create-subsite-freeze-days-input"
+            @update:model-value="createFreezeDaysDirty = true"
+          />
+        </UFormField>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -1662,14 +1657,9 @@
             data-testid="policy-main-site-aff-select"
           />
         </UFormField>
-        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('admin.subsites.policyDialog.maxMarkupLabel')" required>
-            <UInput v-model.number="policyForm.max_markup_ratio" type="number" min="1" max="20" step="any" class="w-full" data-testid="policy-max-markup-input" />
-          </UFormField>
-          <UFormField :label="t('admin.subsites.policyDialog.freezeDaysLabel')" required>
-            <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="365" step="1" class="w-full" data-testid="policy-freeze-days-input" />
-          </UFormField>
-        </div>
+        <UFormField :label="t('admin.subsites.policyDialog.freezeDaysLabel')" required>
+          <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="365" step="1" class="w-full" data-testid="policy-freeze-days-input" />
+        </UFormField>
         <div
           class="rounded-xl border border-default bg-elevated/45 p-3.5"
           data-testid="policy-allow-online-clawback-card"
@@ -3163,7 +3153,6 @@ const createForm = reactive({
   site_name: '',
   initial_domain: '',
   rebate_mode: 'hybrid' as SubsiteRebateMode,
-  max_markup_ratio: 3,
   commission_freeze_days: 7,
 })
 
@@ -3273,7 +3262,6 @@ function openCreateDialog() {
     cnameConfig.default_rebate_mode === 'spread_only' || cnameConfig.default_rebate_mode === 'hybrid'
       ? cnameConfig.default_rebate_mode
       : 'hybrid'
-  createForm.max_markup_ratio = 3
   createForm.commission_freeze_days =
     typeof cnameConfig.default_commission_freeze_days === 'number' &&
     Number.isInteger(cnameConfig.default_commission_freeze_days) &&
@@ -3286,7 +3274,6 @@ function openCreateDialog() {
 
 async function handleCreateSubsite() {
   const ownerId = Number(createForm.owner_user_id)
-  const maxMarkup = Number(createForm.max_markup_ratio)
   const includeCreateRebateMode = cnameConfigLoaded.value || createRebateModeDirty.value
   const includeCreateFreezeDays = cnameConfigLoaded.value || createFreezeDaysDirty.value
   const freezeDays = Number(createForm.commission_freeze_days)
@@ -3294,9 +3281,6 @@ async function handleCreateSubsite() {
     !Number.isSafeInteger(ownerId) ||
     ownerId <= 0 ||
     !createForm.site_name.trim() ||
-    !Number.isFinite(maxMarkup) ||
-    maxMarkup < 1 ||
-    maxMarkup > 20 ||
     (includeCreateFreezeDays && (!Number.isInteger(freezeDays) || freezeDays < 0 || freezeDays > 365))
   ) {
     appStore.showError(t('admin.subsites.createDialog.validationError'))
@@ -3319,7 +3303,6 @@ async function handleCreateSubsite() {
       site_name: createForm.site_name.trim(),
       ...(normalizedDomain ? { initial_domain: normalizedDomain } : {}),
       ...(includeCreateRebateMode ? { rebate_mode: createForm.rebate_mode } : {}),
-      max_markup_ratio: maxMarkup,
       ...(includeCreateFreezeDays ? { commission_freeze_days: freezeDays } : {}),
     })
     closeCreateDialog()
@@ -3354,7 +3337,6 @@ const policyForm = reactive({
   site_name: '',
   rebate_mode: 'hybrid' as SubsiteRebateMode,
   main_site_aff_policy: 'keep_main_site' as SubsiteMainSiteAffPolicy,
-  max_markup_ratio: 3,
   commission_freeze_days: 7,
   allow_online_balance_clawback: false,
 })
@@ -3365,7 +3347,6 @@ function openPolicyDialog(item: AdminSubsiteItem) {
   policyForm.rebate_mode = item.rebate_mode || 'hybrid'
   policyForm.main_site_aff_policy =
     item.main_site_aff_policy === 'auto_bind_subsite' ? 'auto_bind_subsite' : 'keep_main_site'
-  policyForm.max_markup_ratio = item.max_markup_ratio || 3
   policyForm.commission_freeze_days = item.commission_freeze_days ?? 7
   policyForm.allow_online_balance_clawback = Boolean(item.allow_online_balance_clawback)
 }
@@ -3379,13 +3360,9 @@ function openMigrationDialog(item: AdminSubsiteItem) {
 async function handleSavePolicy() {
   if (!policyTarget.value) return
   const siteName = policyForm.site_name.trim()
-  const maxMarkup = Number(policyForm.max_markup_ratio)
   const freezeDays = Number(policyForm.commission_freeze_days)
   if (
     !siteName ||
-    !Number.isFinite(maxMarkup) ||
-    maxMarkup < 1 ||
-    maxMarkup > 20 ||
     !Number.isInteger(freezeDays) ||
     freezeDays < 0 ||
     freezeDays > 365
@@ -3399,7 +3376,6 @@ async function handleSavePolicy() {
       site_name: siteName,
       rebate_mode: policyForm.rebate_mode,
       main_site_aff_policy: policyForm.main_site_aff_policy,
-      max_markup_ratio: maxMarkup,
       commission_freeze_days: freezeDays,
       allow_online_balance_clawback: Boolean(policyForm.allow_online_balance_clawback),
     })

@@ -996,8 +996,12 @@ func (h *AuthHandler) resolveOAuthBindTarget(c *gin.Context) (*oauthBindTargetMe
 	if user == nil || !user.IsActive() || claims.TokenVersion != user.TokenVersion {
 		return nil, service.ErrInvalidToken
 	}
-	// 与 jwt_auth.go 对齐：revoke-all-sessions / logout 吊销的 access token 不得继续发起 OAuth 绑定。
-	if claims.IssuedAt == nil || h.authService.IsAccessTokenRevoked(c.Request.Context(), user.ID, claims.IssuedAt.Time) {
+	// 与 jwt_auth.go / admin_auth.go 对齐：缺省、零值或非正 iat 一律 fail-closed 拒绝，
+	// 防止绕过 revoke-all-sessions / logout 吊销检查或触发 pending flow 回退到 session.CreatedAt。
+	if claims.IssuedAt == nil || claims.IssuedAt.IsZero() || claims.IssuedAt.Unix() <= 0 {
+		return nil, service.ErrInvalidToken
+	}
+	if h.authService.IsAccessTokenRevoked(c.Request.Context(), user.ID, claims.IssuedAt.Time) {
 		return nil, infraerrors.Unauthorized("TOKEN_REVOKED", "Token has been revoked")
 	}
 	if err := h.ensureLoginPolicyAllowsUser(c.Request.Context(), user); err != nil {

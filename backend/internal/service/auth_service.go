@@ -140,6 +140,7 @@ type AuthService struct {
 	loginTwoFactorPolicy  LoginTwoFactorPolicy
 	subsiteService        *SubsiteService
 	loginLockout          LoginLockoutStore
+	passwordLimiter       APIKeyPasswordAttemptLimiter
 
 	// passwordTimingEqualizer 仅供单测注入，用来断言「账号不存在」等分支确实做了
 	// 等成本比对；为 nil 时走默认的占位哈希 bcrypt 比对。

@@ -76,6 +76,20 @@ func (h *UserHandler) SetBalanceNotifyService(svc *service.BalanceNotifyService)
 	h.balanceNotifyService = svc
 }
 
+// SetPasswordAttemptLimiter injects the isolated per-user password-change attempt
+// limiter into UserService and AuthService (never shared with 2fa:verify:user:).
+func (h *UserHandler) SetPasswordAttemptLimiter(limiter service.APIKeyPasswordAttemptLimiter) {
+	if h == nil {
+		return
+	}
+	if h.userService != nil {
+		h.userService.SetPasswordAttemptLimiter(limiter)
+	}
+	if h.authService != nil {
+		h.authService.SetPasswordAttemptLimiter(limiter)
+	}
+}
+
 // GetBalanceNotifyStatus returns real-time balance alert & exhaustion countdown status.
 // GET /api/v1/user/balance-notify/status
 func (h *UserHandler) GetBalanceNotifyStatus(c *gin.Context) {

@@ -155,7 +155,7 @@ export default {
       freezeDaysLabel: '冻结周期（天）',
       save: '保存',
       success: '分站配置已更新',
-      validationError: '分站名称不能为空，上限倍数须为 1–20，冻结天数须为 0–365 整数'
+      validationError: '分站名称不能为空，冻结天数须为 0–365 整数'
     },
     domainsDialog: {
       wildcardBadge: '平台泛解析子域',

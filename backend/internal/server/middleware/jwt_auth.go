@@ -154,7 +154,12 @@ func jwtAuthWithPersonalKey(
 		}
 
 		// "Revoke all sessions" must also invalidate stateless access tokens.
-		if claims.IssuedAt != nil && authService.IsAccessTokenRevoked(c.Request.Context(), claims.UserID, claims.IssuedAt.Time) {
+		// Fail closed when iat is missing/zero/non-positive so tokens cannot bypass revocation.
+		if claims.IssuedAt == nil || claims.IssuedAt.IsZero() || claims.IssuedAt.Unix() <= 0 {
+			AbortWithError(c, 401, "INVALID_TOKEN", "Invalid token")
+			return
+		}
+		if authService.IsAccessTokenRevoked(c.Request.Context(), claims.UserID, claims.IssuedAt.Time) {
 			AbortWithError(c, 401, "TOKEN_REVOKED", "Token has been revoked")
 			return
 		}

@@ -305,8 +305,12 @@ func validateJWTForAdmin(
 	// "撤销所有会话"必须同样让无状态 access token 失效：管理面与用户面共用同一
 	// 撤销时间线（auth:revoked_before）。此前只有 jwtAuth 中间件检查这里，
 	// 管理员在面板点过"撤销所有会话"后，被盗的管理员 access token 仍可继续访问
-	// /api/v1/admin/* 直到自然过期。
-	if claims.IssuedAt != nil && authService.IsAccessTokenRevoked(c.Request.Context(), claims.UserID, claims.IssuedAt.Time) {
+	// /api/v1/admin/* 直到自然过期。缺少或非正 iat 一律 fail-closed 拒绝，防止绕过撤销检查。
+	if claims.IssuedAt == nil || claims.IssuedAt.IsZero() || claims.IssuedAt.Unix() <= 0 {
+		AbortWithError(c, 401, "INVALID_TOKEN", "Invalid token")
+		return false
+	}
+	if authService.IsAccessTokenRevoked(c.Request.Context(), claims.UserID, claims.IssuedAt.Time) {
 		AbortWithError(c, 401, "TOKEN_REVOKED", "Token has been revoked")
 		return false
 	}

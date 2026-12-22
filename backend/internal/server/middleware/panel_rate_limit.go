@@ -120,6 +120,8 @@ const (
 	userWebhookTestBurstLimit  = 1
 	userWebhookTestBurstWindow = 10 * time.Second
 	userWebhookTestRPM         = 5
+	totpSetupRPM               = 10
+	passwordChangeRPM          = 10
 )
 
 // SubsiteSMTPTest enforces a fixed 5 req/min rate limit per user and per owned
@@ -185,6 +187,18 @@ func (p *PanelRateLimiter) UserWebhookTest() gin.HandlerFunc {
 			c.Next()
 		}
 	}
+}
+
+// TotpSetup 对 POST /user/totp/setup 做固定档按用户限流（每用户每分钟 10 次），
+// 与服务层的独立密码失败预算（totp_setup_password:verify:user:）叠加构成双重防爆破。
+func (p *PanelRateLimiter) TotpSetup() gin.HandlerFunc {
+	return p.fixedUserTier("totp_setup", totpSetupRPM, nil)
+}
+
+// PasswordChange 对 PUT /user/password 与 POST /user/account-bindings/email 做固定档按用户限流
+// （每用户每分钟 10 次），与服务层的独立密码失败预算（password_change:verify:user:）叠加防护。
+func (p *PanelRateLimiter) PasswordChange() gin.HandlerFunc {
+	return p.fixedUserTier("password_change", passwordChangeRPM, nil)
 }
 
 // Admin2FAReset 是破玻璃重置他人 2FA 的固定档按管理员限流（每分钟 3 次 + 每小时 20 次，
