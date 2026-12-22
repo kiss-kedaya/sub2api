@@ -617,7 +617,7 @@ func parseLibpqConnInfoForTest(t *testing.T, dsn string) map[string]string {
 				ch := dsn[i]
 				if ch == '\\' && i+1 < len(dsn) {
 					i++
-					val.WriteByte(dsn[i])
+					_ = val.WriteByte(dsn[i])
 					i++
 					continue
 				}
@@ -626,7 +626,7 @@ func parseLibpqConnInfoForTest(t *testing.T, dsn string) map[string]string {
 					closed = true
 					break
 				}
-				val.WriteByte(ch)
+				_ = val.WriteByte(ch)
 				i++
 			}
 			if !closed {
@@ -634,7 +634,7 @@ func parseLibpqConnInfoForTest(t *testing.T, dsn string) map[string]string {
 			}
 		} else {
 			for i < len(dsn) && dsn[i] != ' ' {
-				val.WriteByte(dsn[i])
+				_ = val.WriteByte(dsn[i])
 				i++
 			}
 		}
