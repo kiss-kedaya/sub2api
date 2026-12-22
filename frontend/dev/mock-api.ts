@@ -3497,7 +3497,7 @@ export function createMockApi(now = new Date()) {
             enabled: hdActive || sharedActive, hd_enabled: hdActive,
             chains: hdActive ? [
               { chain: 'ethereum', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'ETH'], assets: [{ symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3210.12' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
-              { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'], assets: [{ symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
+              { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'], instant_credit: true, assets: [{ symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'polygon', address: demoDepositAddress, tokens: ['USDT', 'USDC'], assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'solana', address: demoSolanaDepositAddress, tokens: ['USDT', 'USDC', 'SOL'], assets: [{ symbol: 'SOL', native: true, market_priced: true, rate: null, reference_price_usd: '185.40' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] }
             ] : [],
