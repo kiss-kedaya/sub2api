@@ -86,8 +86,14 @@ func ticketUnread(actor service.TicketActor) string {
 	return "m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = '" + role + "' AND m.id > t." + ticketUnreadCursor(actor)
 }
 
+// ticketEffectiveLastMessageIDExpr guards against denormalized support_tickets.last_message_id
+// lagging behind committed support_ticket_messages rows. Using support_ticket_messages_page_idx
+// (ticket_id, id DESC) takes a single backward index seek while keeping Detail()'s per-request
+// watermark immutable for concurrent arrivals.
+const ticketEffectiveLastMessageIDExpr = `GREATEST(t.last_message_id, COALESCE((SELECT MAX(m2.id) FROM support_ticket_messages m2 WHERE m2.ticket_id = t.id), 0))`
+
 func ticketHasUnread(actor service.TicketActor) string {
-	return "t.last_message_id > t." + ticketUnreadCursor(actor) + " AND EXISTS (SELECT 1 FROM support_ticket_messages m WHERE " + ticketUnread(actor) + ")"
+	return ticketEffectiveLastMessageIDExpr + " > t." + ticketUnreadCursor(actor) + " AND EXISTS (SELECT 1 FROM support_ticket_messages m WHERE " + ticketUnread(actor) + ")"
 }
 
 func ticketSelect(actor service.TicketActor) string {
@@ -104,7 +110,7 @@ func ticketSelect(actor service.TicketActor) string {
 	return `SELECT t.id, t.user_id, ` + subsiteID + `, t.subject, t.contact, t.category, t.priority, t.status,
 		t.assignee_id, COALESCE(a.username, ''), ` + name + `, ` + email + `,
 		t.created_at, t.updated_at, t.last_message_at, t.last_message_preview,
-		CASE WHEN t.last_message_id > t.` + ticketUnreadCursor(actor) + ` THEN (SELECT COUNT(*) FROM support_ticket_messages m WHERE ` + ticketUnread(actor) + `) ELSE 0 END, t.last_message_id
+		CASE WHEN ` + ticketEffectiveLastMessageIDExpr + ` > t.` + ticketUnreadCursor(actor) + ` THEN (SELECT COUNT(*) FROM support_ticket_messages m WHERE ` + ticketUnread(actor) + `) ELSE 0 END, ` + ticketEffectiveLastMessageIDExpr + `
 		FROM support_tickets t LEFT JOIN users u ON u.id = t.user_id
 		LEFT JOIN users a ON a.id = t.assignee_id `
 }
@@ -946,7 +952,7 @@ func (r *ticketRepository) DeletePendingAttachment(ctx context.Context, actor se
 
 func ticketSave(ctx context.Context, tx *sql.Tx, t *service.Ticket) error {
 	_, err := tx.ExecContext(ctx, `UPDATE support_tickets SET status = $2, priority = $3, assignee_id = $4,
-		last_message_id = $5, last_message_preview = $6, last_message_at = $7, updated_at = clock_timestamp() WHERE id = $1`,
+		last_message_id = GREATEST(last_message_id, $5), last_message_preview = $6, last_message_at = GREATEST(last_message_at, $7), updated_at = clock_timestamp() WHERE id = $1`,
 		t.ID, t.Status, t.Priority, t.AssigneeID, t.LastMessageID, t.LastMessagePreview, t.LastMessageAt)
 	return err
 }
@@ -958,7 +964,12 @@ func (r *ticketRepository) DeleteAdminMessage(ctx context.Context, actor service
 	emailCancelled := false
 	err := r.transaction(ctx, func(tx *sql.Tx) error {
 		var createdAt time.Time
-		if err := tx.QueryRowContext(ctx, `SELECT created_at FROM support_tickets WHERE id = $1 AND subsite_id IS NULL FOR UPDATE`, ticketID).Scan(&createdAt); err != nil {
+		// Match main-site admin inbox ownership (u.subsite_id IS NULL, not t.subsite_id)
+		// so subsite owners' platform tickets can also have admin replies recalled while
+		// subsite customer tickets remain strictly isolated.
+		if err := tx.QueryRowContext(ctx, `SELECT t.created_at FROM support_tickets t
+			LEFT JOIN users u ON u.id = t.user_id
+			WHERE t.id = $1 AND u.subsite_id IS NULL FOR UPDATE OF t`, ticketID).Scan(&createdAt); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return service.ErrTicketNotFound
 			}
@@ -1018,7 +1029,7 @@ func (r *ticketRepository) DeleteAdminMessage(ctx context.Context, actor service
 				admin_read_id = LEAST(admin_read_id, $2),
 				user_read_id = LEAST(user_read_id, $2),
 				updated_at = clock_timestamp()
-			WHERE id = $1 AND subsite_id IS NULL`, ticketID, lastID, lastContent, lastAt)
+			WHERE id = $1`, ticketID, lastID, lastContent, lastAt)
 		return err
 	})
 	if err != nil {

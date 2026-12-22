@@ -572,3 +572,59 @@ func TestTicketPostgresUnreadFilterAndAttachments(t *testing.T) {
 	require.Equal(t, int64(1), total)
 	require.Equal(t, created.Ticket.ID, ownerUnread[0].ID)
 }
+
+func TestTicketPostgresDetailAndUnreadSelfHealDriftedLastMessageID(t *testing.T) {
+	db, s, ctx := ticketPostgres(t)
+	owner := service.TicketActor{UserID: 1}
+	admin := service.TicketActor{UserID: 99, Admin: true}
+
+	created, err := s.Create(ctx, owner, ticketPGInput())
+	require.NoError(t, err)
+	replied, err := s.Reply(ctx, admin, created.Ticket.ID, service.ReplyTicketInput{
+		Content:  "admin answer that must never be hidden",
+		ClientID: uuid.NewString(),
+	})
+	require.NoError(t, err)
+	trueMaxID := replied.Ticket.LastMessageID
+	require.Greater(t, trueMaxID, created.Ticket.LastMessageID)
+
+	// Simulate a drifted / out-of-order support_tickets.last_message_id (both 0 and lag-by-1).
+	for _, drifted := range []int64{0, trueMaxID - 1} {
+		_, err = db.ExecContext(ctx, `UPDATE support_tickets SET last_message_id = $2 WHERE id = $1`, created.Ticket.ID, drifted)
+		require.NoError(t, err)
+
+		detail, err := s.Detail(ctx, owner, created.Ticket.ID, 0)
+		require.NoError(t, err)
+		require.Equal(t, trueMaxID, detail.Ticket.LastMessageID)
+		require.NotEmpty(t, detail.Messages)
+		require.Equal(t, trueMaxID, detail.Messages[len(detail.Messages)-1].ID)
+		require.Equal(t, 1, detail.Ticket.UnreadCount)
+
+		unreadList, total, err := s.List(ctx, owner, service.TicketFilter{PaginationParams: pagination.DefaultPagination(), Status: "unread"})
+		require.NoError(t, err)
+		require.Equal(t, int64(1), total)
+		require.Equal(t, created.Ticket.ID, unreadList[0].ID)
+
+		stats, err := s.Stats(ctx, owner)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), stats.Unread)
+	}
+
+	// MarkRead must succeed using the self-healed watermark ID.
+	require.NoError(t, s.MarkRead(ctx, owner, created.Ticket.ID, trueMaxID))
+
+	// Main-site admin can recall an admin reply even when t.subsite_id is populated
+	// (e.g. subsite owner submitting a platform ticket via /subsite-admin with u.subsite_id IS NULL).
+	_, err = db.ExecContext(ctx, `UPDATE support_tickets SET subsite_id = 55 WHERE id = $1`, created.Ticket.ID)
+	require.NoError(t, err)
+	var adminReplyID int64
+	for _, m := range replied.Messages {
+		if m.AuthorRole == "admin" && m.Kind == "reply" {
+			adminReplyID = m.ID
+		}
+	}
+	require.Greater(t, adminReplyID, int64(0))
+	res, err := s.DeleteAdminMessage(ctx, admin, created.Ticket.ID, adminReplyID)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+}

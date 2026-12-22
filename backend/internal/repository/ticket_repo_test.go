@@ -359,7 +359,7 @@ func TestTicketRepositoryStatsUsesShanghaiDayAndUTCReset(t *testing.T) {
 		canCreate := todayCreated == 0
 		r, mock := ticketSQLMock(t)
 		midnight := time.Date(2026, 9, 25, 0, 0, 0, 0, time.FixedZone("CST", 8*3600))
-		mock.ExpectQuery(`SELECT COUNT\(\*\),.*t\.last_message_id > t\.user_read_id AND EXISTS .*m.author_role = 'admin'.*creation_day = \(statement_timestamp\(\) AT TIME ZONE 'Asia/Shanghai'\)::date.*FROM support_tickets t WHERE t.user_id = \$1`).
+		mock.ExpectQuery(`SELECT COUNT\(\*\),.*GREATEST\(t\.last_message_id, COALESCE\(\(SELECT MAX\(m2\.id\) FROM support_ticket_messages m2 WHERE m2\.ticket_id = t\.id\), 0\)\) > t\.user_read_id AND EXISTS .*m.author_role = 'admin'.*creation_day = \(statement_timestamp\(\) AT TIME ZONE 'Asia/Shanghai'\)::date.*FROM support_tickets t WHERE t.user_id = \$1`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"total", "open", "progress", "waiting", "resolved", "closed", "unread", "today_created", "next"}).
 				AddRow(2, 0, 0, 0, 1, 1, 1, todayCreated, midnight))
@@ -444,10 +444,11 @@ func TestTicketRepositoryUnreadListFilterMatchesActorRole(t *testing.T) {
 			r, mock := ticketSQLMock(t)
 			actor := service.TicketActor{UserID: 7, Admin: admin}
 			scope := `t.user_id = \$1`
-			unread := `t\.last_message_id > t\.user_read_id AND EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'admin' AND m.id > t.user_read_id\)`
+			effectiveLast := regexp.QuoteMeta(ticketEffectiveLastMessageIDExpr)
+			unread := effectiveLast + ` > t\.user_read_id AND EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'admin' AND m.id > t.user_read_id\)`
 			if admin {
 				scope = "TRUE"
-				unread = `t\.last_message_id > t\.admin_read_id AND EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'user' AND m.id > t.admin_read_id\)`
+				unread = effectiveLast + ` > t\.admin_read_id AND EXISTS \(SELECT 1 FROM support_ticket_messages m WHERE m.ticket_id = t.id AND m.kind = 'reply' AND m.author_role = 'user' AND m.id > t.admin_read_id\)`
 			}
 			count := mock.ExpectQuery(`SELECT COUNT\(\*\).*WHERE ` + scope + ` AND ` + unread)
 			list := mock.ExpectQuery(`SELECT t.id,.*WHERE ` + scope + ` AND ` + unread + `.*ORDER BY t.updated_at DESC, t.id DESC LIMIT .* OFFSET`)
@@ -708,7 +709,7 @@ func TestTicketRepositoryDeleteAdminMessage(t *testing.T) {
 	t.Run("deletes_admin_reply_cancels_email_and_recomputes_cursor", func(t *testing.T) {
 		r, mock := ticketSQLMock(t)
 		mock.ExpectBegin()
-		mock.ExpectQuery(`SELECT created_at FROM support_tickets WHERE id = \$1 AND subsite_id IS NULL FOR UPDATE`).
+		mock.ExpectQuery(`SELECT t\.created_at FROM support_tickets t LEFT JOIN users u ON u\.id = t\.user_id WHERE t\.id = \$1 AND u\.subsite_id IS NULL FOR UPDATE OF t`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"created_at"}).AddRow(ticketSQLTime))
 		mock.ExpectExec(`DELETE FROM support_ticket_messages WHERE id = \$1 AND ticket_id = \$2 AND author_role = 'admin' AND kind = 'reply'`).
