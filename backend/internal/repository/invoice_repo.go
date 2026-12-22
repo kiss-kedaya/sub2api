@@ -2312,7 +2312,6 @@ func findPaymentShadowRedeemCodeIDs(ctx context.Context, q invoiceSQLQueryer, us
 		  AND LOWER(BTRIM(COALESCE(rc.code, ''))) LIKE 'scrubbed-%'
 		  AND NULLIF(BTRIM(COALESCE(rc.code_prefix, '')), '') IS NULL
 		  AND NULLIF(BTRIM(COALESCE(rc.source_ref, '')), '') IS NULL
-		  AND NULLIF(BTRIM(COALESCE(rc.notes, '')), '') IS NULL
 		  AND rc.used_at IS NOT NULL
 		  AND rc.created_at IS NOT NULL
 		  AND rc.used_at >= rc.created_at
@@ -2321,7 +2320,7 @@ func findPaymentShadowRedeemCodeIDs(ctx context.Context, q invoiceSQLQueryer, us
 			FROM payment_orders AS po
 			WHERE po.user_id = rc.used_by
 			  AND po.order_type = 'balance'
-			  AND po.status IN ('COMPLETED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'REFUND_REQUESTED')
+			  AND po.status NOT IN ('PENDING', 'CANCELLED', 'EXPIRED', 'FAILED')
 			  AND po.paid_at IS NOT NULL
 			  AND po.completed_at IS NOT NULL
 			  AND po.amount = rc.value

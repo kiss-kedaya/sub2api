@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -887,17 +888,34 @@ func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T)
 		})
 		require.ErrorIs(t, aErr, service.ErrRedeemTypeUnsupported)
 
-		// Direct FindPaymentShadowRedeemCodeIDs lookup works via PaymentShadowRedeemFinder interface.
+		// Direct FindPaymentShadowRedeemCodeIDs lookup works via PaymentShadowRedeemFinder interface,
+		// relies on immutable origin evidence (not editable rc.notes) and remains active across
+		// refund processing states (REFUNDING / REFUND_PENDING / REFUND_FAILED).
 		finder, ok := repo.(service.PaymentShadowRedeemFinder)
 		require.True(t, ok)
-		mock.ExpectQuery(`SELECT DISTINCT rc\.id\s+FROM redeem_codes AS rc.*FROM payment_orders AS po`).
+		mock.ExpectQuery(`SELECT DISTINCT rc\.id\s+FROM redeem_codes AS rc.*po\.status NOT IN \('PENDING', 'CANCELLED', 'EXPIRED', 'FAILED'\)`).
 			WithArgs(pq.Array([]int64{35212}), int64(304)).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(35212)))
 		found, fErr := finder.FindPaymentShadowRedeemCodeIDs(ctx, 304, []int64{35212})
 		require.NoError(t, fErr)
 		require.True(t, found[35212])
 		require.NoError(t, mock.ExpectationsWereMet())
+
+		// Verify SQL never filters on editable rc.notes and never relies on a narrow refund status whitelist.
+		var capturedSQL string
+		_, _ = findPaymentShadowRedeemCodeIDs(ctx, funcQueryer(func(_ context.Context, query string, _ ...any) (*sql.Rows, error) {
+			capturedSQL = query
+			return nil, errors.New("capture-only")
+		}), 304, []int64{35212})
+		require.NotContains(t, capturedSQL, "notes", "shadow identity must remain invariant under admin Notes edits")
+		require.Contains(t, capturedSQL, "po.status NOT IN ('PENDING', 'CANCELLED', 'EXPIRED', 'FAILED')", "shadow exclusion must hold through REFUNDING/REFUND_PENDING/REFUND_FAILED")
 	})
+}
+
+type funcQueryer func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+
+func (f funcQueryer) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return f(ctx, query, args...)
 }
 
 func newInvoiceRequestMockRowsWithSubsite(id int64, invoiceNo string, userID int64, status string, now time.Time, subsiteID int64, subsiteName, subsiteDomain string) *sqlmock.Rows {
