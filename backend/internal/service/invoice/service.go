@@ -1481,6 +1481,7 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	normUserSubsiteID := normalizeSubsiteID(userSubsiteID)
 
 	candidateIDs := make([]int64, 0, len(codes))
+	scrubbedCandidateIDs := make([]int64, 0)
 	for i := range codes {
 		rc := &codes[i]
 		if rc.ID <= 0 || redeemSnapshotSubsiteID(rc.SubsiteID) > 0 || redeemSnapshotSubsiteID(rc.SubsiteID) != normUserSubsiteID || rc.Status != StatusUsed || !IsInvoiceEligibleRedeemType(rc.Type) {
@@ -1493,6 +1494,9 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 			continue
 		}
 		candidateIDs = append(candidateIDs, rc.ID)
+		if IsScrubbedPaymentShadowCandidate(rc.Code, rc.CodePrefix, rc.SourceRef) {
+			scrubbedCandidateIDs = append(scrubbedCandidateIDs, rc.ID)
+		}
 	}
 	if len(candidateIDs) == 0 {
 		return nil, nil
@@ -1501,6 +1505,15 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 	activeInvMap, err := s.repo.GetActiveRedeemInvoiceMap(ctx, userID, candidateIDs)
 	if err != nil {
 		return nil, err
+	}
+	var paymentShadowMap map[int64]bool
+	if len(scrubbedCandidateIDs) > 0 {
+		if finder, ok := s.repo.(PaymentShadowRedeemFinder); ok {
+			paymentShadowMap, err = finder.FindPaymentShadowRedeemCodeIDs(ctx, userID, scrubbedCandidateIDs)
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	cfg, err := s.getResolvedConfig(ctx, false)
 	if err != nil {
@@ -1532,6 +1545,9 @@ func (s *InvoiceService) EnrichRedeemHistoryForUser(ctx context.Context, userID 
 				Invoice:         &copied,
 				InvoiceEligible: false,
 			}
+			continue
+		}
+		if paymentShadowMap[rc.ID] {
 			continue
 		}
 		payCNY := ResolveRedeemItemPayAmountCNY(valDec, rc.SourceRef, rate)

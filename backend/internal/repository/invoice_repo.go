@@ -29,7 +29,12 @@ var (
 	_ service.InvoiceConfigTxProvider    = (*invoiceRepository)(nil)
 	_ service.InvoiceActiveSampleReader  = (*invoiceRepository)(nil)
 	_ service.InvoiceSubsiteMetaEnricher = (*invoiceRepository)(nil)
+	_ service.PaymentShadowRedeemFinder  = (*invoiceRepository)(nil)
 )
+
+type invoiceSQLQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
 
 type invoiceConfigTxRepo struct {
 	tx *sql.Tx
@@ -267,6 +272,9 @@ func (r *invoiceRepository) GetRedeemCodesForInvoicePreview(ctx context.Context,
 		out = append(out, item)
 	}
 	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := markScrubbedPaymentShadows(ctx, r.db, userID, out); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -514,6 +522,9 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 
 		if len(lockedRedeemCodes) != len(sortedRedeemIDs) {
 			return nil, 0, false, infraerrors.BadRequest("ORDER_NOT_FOUND", "one or more selected recharge records do not exist")
+		}
+		if err := markScrubbedPaymentShadows(ctx, tx, input.UserID, lockedRedeemCodes); err != nil {
+			return nil, 0, false, err
 		}
 
 		rate := service.RedeemInvoiceBalanceRate{
@@ -2238,6 +2249,98 @@ func (r *invoiceRepository) GetActiveRedeemInvoiceMap(ctx context.Context, userI
 			return nil, scanErr
 		}
 		out[redeemID] = summary
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// FindPaymentShadowRedeemCodeIDs identifies legacy scrubbed type='balance'
+// redeem_codes rows whose creation and redemption timestamps are tightly
+// anchored to a completed balance payment_orders fulfillment for the same user
+// and amount, preventing double-invoicing after legacy code scrubbing removed
+// the original PAY-* prefix.
+func (r *invoiceRepository) FindPaymentShadowRedeemCodeIDs(ctx context.Context, userID int64, redeemCodeIDs []int64) (map[int64]bool, error) {
+	if r == nil || r.db == nil || userID <= 0 || len(redeemCodeIDs) == 0 {
+		return map[int64]bool{}, nil
+	}
+	return findPaymentShadowRedeemCodeIDs(ctx, r.db, userID, redeemCodeIDs)
+}
+
+func markScrubbedPaymentShadows(ctx context.Context, q invoiceSQLQueryer, userID int64, items []service.InvoiceEligibleRedeemCode) error {
+	if len(items) == 0 || userID <= 0 {
+		return nil
+	}
+	var candidateIDs []int64
+	for i := range items {
+		if items[i].Type == service.RedeemTypeBalance && service.IsScrubbedPaymentShadowCandidate(items[i].Code, items[i].CodePrefix, items[i].SourceRef) {
+			candidateIDs = append(candidateIDs, items[i].ID)
+		}
+	}
+	if len(candidateIDs) == 0 {
+		return nil
+	}
+	shadows, err := findPaymentShadowRedeemCodeIDs(ctx, q, userID, candidateIDs)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		if shadows[items[i].ID] {
+			items[i].PaymentShadow = true
+		}
+	}
+	return nil
+}
+
+func findPaymentShadowRedeemCodeIDs(ctx context.Context, q invoiceSQLQueryer, userID int64, redeemCodeIDs []int64) (map[int64]bool, error) {
+	out := make(map[int64]bool)
+	if q == nil || userID <= 0 || len(redeemCodeIDs) == 0 {
+		return out, nil
+	}
+	sortedIDs := normalizeSortedOrderIDs(redeemCodeIDs)
+	if len(sortedIDs) == 0 {
+		return out, nil
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT DISTINCT rc.id
+		FROM redeem_codes AS rc
+		WHERE rc.id = ANY($1)
+		  AND rc.used_by = $2
+		  AND rc.type = 'balance'
+		  AND rc.status = 'used'
+		  AND LOWER(BTRIM(COALESCE(rc.code, ''))) LIKE 'scrubbed-%'
+		  AND NULLIF(BTRIM(COALESCE(rc.code_prefix, '')), '') IS NULL
+		  AND NULLIF(BTRIM(COALESCE(rc.source_ref, '')), '') IS NULL
+		  AND rc.used_at IS NOT NULL
+		  AND rc.created_at IS NOT NULL
+		  AND rc.used_at >= rc.created_at
+		  AND EXISTS (
+			SELECT 1
+			FROM payment_orders AS po
+			WHERE po.user_id = rc.used_by
+			  AND po.order_type = 'balance'
+			  AND po.status NOT IN ('PENDING', 'CANCELLED', 'EXPIRED', 'FAILED')
+			  AND po.paid_at IS NOT NULL
+			  AND po.completed_at IS NOT NULL
+			  AND po.amount = rc.value
+			  AND rc.created_at >= po.paid_at - INTERVAL '1 second'
+			  AND rc.created_at <= po.paid_at + INTERVAL '15 seconds'
+			  AND rc.used_at <= po.completed_at + INTERVAL '2 seconds'
+			  AND ABS(EXTRACT(EPOCH FROM (po.completed_at - rc.used_at))) <= 10
+		  )
+	`, pq.Array(sortedIDs), userID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return nil, scanErr
+		}
+		out[id] = true
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

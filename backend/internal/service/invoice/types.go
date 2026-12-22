@@ -207,6 +207,7 @@ type InvoiceEligibleRedeemCode struct {
 	SourceRef       string
 	SubsiteID       int64
 	ActiveInvoiceID int64
+	PaymentShadow   bool
 }
 
 // RedeemInvoiceEnrichment holds invoice status and converted CNY face value for redeem history rows.
@@ -410,6 +411,12 @@ type InvoiceRepository interface {
 	HasActiveInvoiceForOrder(ctx context.Context, paymentOrderID int64) (bool, error)
 	CountActiveUpstreamInvoices(ctx context.Context) (int64, error)
 	CountUncertainUpstreamInvoices(ctx context.Context) (int64, error)
+}
+
+// PaymentShadowRedeemFinder optionally identifies legacy scrubbed type='balance'
+// redeem_codes rows that originated as online payment_orders fulfillment shadows.
+type PaymentShadowRedeemFinder interface {
+	FindPaymentShadowRedeemCodeIDs(ctx context.Context, userID int64, redeemCodeIDs []int64) (map[int64]bool, error)
 }
 
 // InvoiceConfigTxRepository executes invoice settings and approval claim operations

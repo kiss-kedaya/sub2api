@@ -4,6 +4,7 @@ package repository
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -824,6 +825,97 @@ func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T)
 		}
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("GetRedeemCodesForInvoicePreview and CreateInvoiceRequestAtomic reject scrubbed legacy payment shadow rows", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		// Preview queries shadow finder only for scrubbed-* rows without code_prefix/source_ref.
+		mock.ExpectQuery(`SELECT\s+rc\.id,\s+rc\.used_by,.*FROM redeem_codes AS rc`).
+			WithArgs(pq.Array([]int64{35212, 35213}), int64(304)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id", "active_invoice_id",
+			}).
+				AddRow(int64(35212), int64(304), "scrubbed-35212", "", service.RedeemTypeBalance, "10.00000000", service.StatusUsed, "", nil, int64(0)).
+				AddRow(int64(35213), int64(304), "scrubbed-35213", "", service.RedeemTypeBalance, "20.00000000", service.StatusUsed, "", nil, int64(0)))
+		mock.ExpectQuery(`SELECT DISTINCT rc\.id\s+FROM redeem_codes AS rc.*FROM payment_orders AS po`).
+			WithArgs(pq.Array([]int64{35212, 35213}), int64(304)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(35212)))
+
+		previewRows, err := repo.GetRedeemCodesForInvoicePreview(ctx, 304, []int64{35212, 35213})
+		require.NoError(t, err)
+		require.Len(t, previewRows, 2)
+		require.True(t, previewRows[0].PaymentShadow)
+		require.False(t, previewRows[1].PaymentShadow)
+		rate := service.RedeemInvoiceBalanceRate{BalancePerCNY: decimal.NewFromInt(1)}
+		_, vErr0 := service.ValidateRedeemCodeForInvoice(304, 0, previewRows[0], rate, true)
+		require.ErrorIs(t, vErr0, service.ErrRedeemTypeUnsupported)
+		cny1, vErr1 := service.ValidateRedeemCodeForInvoice(304, 0, previewRows[1], rate, true)
+		require.NoError(t, vErr1)
+		require.Equal(t, "20.00", cny1.StringFixed(2))
+
+		// Atomic submit rejects scrubbed payment shadow inside transaction.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+			WithArgs(int64(304)).
+			WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+				AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
+		mock.ExpectQuery(`SELECT\s+id,\s+used_by,.*FROM redeem_codes\s+WHERE id = ANY\(\$1\)\s+AND used_by = \$2\s+AND \(subsite_id IS NULL OR subsite_id <= 0\)\s+AND LOWER\(BTRIM\(COALESCE\(source_ref, ''\)\)\) NOT LIKE 'subsite:%'\s+ORDER BY id ASC\s+FOR UPDATE`).
+			WithArgs(pq.Array([]int64{35212}), int64(304)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "used_by", "code", "code_prefix", "type", "value", "status", "source_ref", "subsite_id",
+			}).AddRow(int64(35212), int64(304), "scrubbed-35212", "", service.RedeemTypeBalance, "10.00000000", service.StatusUsed, "", nil))
+		mock.ExpectQuery(`SELECT DISTINCT rc\.id\s+FROM redeem_codes AS rc.*FROM payment_orders AS po`).
+			WithArgs(pq.Array([]int64{35212}), int64(304)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(35212)))
+		mock.ExpectRollback()
+
+		_, _, _, aErr := repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+			InvoiceNo:           "INV-SCRUBBED-SHADOW",
+			UserID:              304,
+			RedeemCodeIDs:       []int64{35212},
+			RedeemBalancePerCNY: decimal.NewFromInt(1),
+			UpstreamFeeRate:     decimal.NewFromInt(3),
+			SurchargeFeeRate:    decimal.NewFromInt(1),
+			MinAmountCNY:        decimal.RequireFromString("0.01"),
+			BuyerName:           "测试企业",
+			Category:            "normal",
+			Seller:              "default",
+			TaxRate:             "EXEMPT",
+			ItemName:            "技术服务费",
+		})
+		require.ErrorIs(t, aErr, service.ErrRedeemTypeUnsupported)
+
+		// Direct FindPaymentShadowRedeemCodeIDs lookup works via PaymentShadowRedeemFinder interface,
+		// relies on immutable origin evidence (not editable rc.notes) and remains active across
+		// refund processing states (REFUNDING / REFUND_PENDING / REFUND_FAILED).
+		finder, ok := repo.(service.PaymentShadowRedeemFinder)
+		require.True(t, ok)
+		mock.ExpectQuery(`SELECT DISTINCT rc\.id\s+FROM redeem_codes AS rc.*po\.status NOT IN \('PENDING', 'CANCELLED', 'EXPIRED', 'FAILED'\)`).
+			WithArgs(pq.Array([]int64{35212}), int64(304)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(35212)))
+		found, fErr := finder.FindPaymentShadowRedeemCodeIDs(ctx, 304, []int64{35212})
+		require.NoError(t, fErr)
+		require.True(t, found[35212])
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// Verify SQL never filters on editable rc.notes and never relies on a narrow refund status whitelist.
+		var capturedSQL string
+		_, _ = findPaymentShadowRedeemCodeIDs(ctx, funcQueryer(func(_ context.Context, query string, _ ...any) (*sql.Rows, error) {
+			capturedSQL = query
+			return nil, errors.New("capture-only")
+		}), 304, []int64{35212})
+		require.NotContains(t, capturedSQL, "notes", "shadow identity must remain invariant under admin Notes edits")
+		require.Contains(t, capturedSQL, "po.status NOT IN ('PENDING', 'CANCELLED', 'EXPIRED', 'FAILED')", "shadow exclusion must hold through REFUNDING/REFUND_PENDING/REFUND_FAILED")
+	})
+}
+
+type funcQueryer func(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+
+func (f funcQueryer) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	return f(ctx, query, args...)
 }
 
 func newInvoiceRequestMockRowsWithSubsite(id int64, invoiceNo string, userID int64, status string, now time.Time, subsiteID int64, subsiteName, subsiteDomain string) *sqlmock.Rows {

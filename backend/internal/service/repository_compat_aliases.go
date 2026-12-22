@@ -137,6 +137,7 @@ var (
 	SameInvoiceIdempotencyPayloadItems            = subinvoice.SameInvoiceIdempotencyPayloadItems
 	SameInvoiceIdempotencyPayloadItemsWithOptions = subinvoice.SameInvoiceIdempotencyPayloadItemsWithOptions
 	ValidateRedeemCodeForInvoice                  = subinvoice.ValidateRedeemCodeForInvoice
+	IsScrubbedPaymentShadowCandidate              = subinvoice.IsScrubbedPaymentShadowCandidate
 )
 
 type (
@@ -151,6 +152,7 @@ type (
 	CreateInvoiceRequestAtomicInput = subinvoice.CreateInvoiceRequestAtomicInput
 	ApplyUpstreamStateInput         = subinvoice.ApplyUpstreamStateInput
 	InvoiceRepository               = subinvoice.InvoiceRepository
+	PaymentShadowRedeemFinder       = subinvoice.PaymentShadowRedeemFinder
 	InvoiceConfigTxRepository       = subinvoice.InvoiceConfigTxRepository
 	InvoiceConfigTxProvider         = subinvoice.InvoiceConfigTxProvider
 	InvoiceActiveSampleReader       = subinvoice.InvoiceActiveSampleReader
