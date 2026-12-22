@@ -160,6 +160,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { totpAPI } from '@/api'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import { writeClipboardText } from '@/utils/clipboard'
 import type { TotpSetupResponse } from '@/types'
 import QRCode from 'qrcode'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -235,13 +236,11 @@ watch(
 )
 
 const copySecret = async () => {
-  if (setupData.value) {
-    try {
-      await navigator.clipboard.writeText(setupData.value.secret)
-      appStore.showSuccess(t('common.copied'))
-    } catch {
-      appStore.showError(t('common.copyFailed'))
-    }
+  if (!setupData.value) return
+  if (await writeClipboardText(setupData.value.secret)) {
+    appStore.showSuccess(t('common.copied'))
+  } else {
+    appStore.showError(t('common.copyFailed'))
   }
 }
 

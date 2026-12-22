@@ -1,3 +1,4 @@
+import { nextTick, ref } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TOTP_ATTEMPT_LIMIT, useTotpAttemptLimit } from '../useTotpAttemptLimit'
 
@@ -95,6 +96,46 @@ describe('useTotpAttemptLimit', () => {
     expect(limit.canSubmit.value).toBe(true)
     expect(limit.remainingSeconds.value).toBe(0)
     expect(limit.recordAttempt()).toBe(true)
+    limit.stopTimer()
+  })
+
+  it('scopes server Retry-After cooldown per reactive accountKey without bleeding A->B while preserving A->B->A', async () => {
+    const accountKey = ref<string | undefined>('a@example.com')
+    const limit = useTotpAttemptLimit({ accountKey: () => accountKey.value })
+
+    limit.applyServerRetryAfter(45)
+    expect(limit.canSubmit.value).toBe(false)
+    expect(limit.remainingSeconds.value).toBe(45)
+
+    // Switch A -> B: B must not inherit A's 429 cooldown.
+    accountKey.value = 'b@example.com'
+    await nextTick()
+    expect(limit.canSubmit.value).toBe(true)
+    expect(limit.remainingSeconds.value).toBe(0)
+    expect(limit.recordAttempt()).toBe(true)
+
+    // Switch B -> undefined: remains unblocked.
+    accountKey.value = undefined
+    await nextTick()
+    expect(limit.canSubmit.value).toBe(true)
+    expect(limit.remainingSeconds.value).toBe(0)
+
+    // Switch back to A: A still retains its remaining cooldown.
+    vi.advanceTimersByTime(10_000)
+    accountKey.value = 'a@example.com'
+    await nextTick()
+    expect(limit.canSubmit.value).toBe(false)
+    expect(limit.remainingSeconds.value).toBe(35)
+
+    // Resetting A clears only A.
+    limit.reset()
+    expect(limit.canSubmit.value).toBe(true)
+    expect(limit.remainingSeconds.value).toBe(0)
+
+    // B's own recorded attempt remains intact.
+    accountKey.value = 'b@example.com'
+    await nextTick()
+    expect(limit.remainingAttempts.value).toBe(TOTP_ATTEMPT_LIMIT - 1)
     limit.stopTimer()
   })
 })

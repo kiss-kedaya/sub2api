@@ -113,10 +113,19 @@ const apiClient = axios.create({
 // Get user's timezone
 const getUserTimezone = (): string => {
   try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   } catch {
     return 'UTC'
   }
+}
+
+const hasTimezoneInUrl = (url: string): boolean => {
+  const queryIndex = url.indexOf('?')
+  if (queryIndex === -1) return false
+  const hashIndex = url.indexOf('#', queryIndex)
+  const query = hashIndex === -1 ? url.slice(queryIndex + 1) : url.slice(queryIndex + 1, hashIndex)
+  const value = new URLSearchParams(query).get('timezone')
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 apiClient.interceptors.request.use(
@@ -143,11 +152,25 @@ apiClient.interceptors.request.use(
     }
 
     // Attach timezone for all GET requests (backend may use it for default date ranges)
-    if (config.method === 'get') {
-      if (!config.params) {
-        config.params = {}
+    if (config.method?.toLowerCase() === 'get' && !hasTimezoneInUrl(requestURL)) {
+      if (config.params instanceof URLSearchParams) {
+        const cloned = new URLSearchParams(config.params)
+        if (!cloned.get('timezone')?.trim()) {
+          cloned.set('timezone', getUserTimezone())
+        }
+        config.params = cloned
+      } else {
+        const cloned = config.params ? { ...config.params } : {}
+        const existingTimezone = cloned.timezone
+        if (
+          existingTimezone === undefined ||
+          existingTimezone === null ||
+          String(existingTimezone).trim() === ''
+        ) {
+          cloned.timezone = getUserTimezone()
+        }
+        config.params = cloned
       }
-      config.params.timezone = getUserTimezone()
     }
 
     if (config.headers) {

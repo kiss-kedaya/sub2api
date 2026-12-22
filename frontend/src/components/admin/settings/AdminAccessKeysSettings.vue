@@ -161,6 +161,7 @@ import Select from '@/components/common/Select.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { confirm } from '@/composables/useConfirmation'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
+import { writeClipboardText } from '@/utils/clipboard'
 
 const { t } = useI18n()
 const stepUp = useStepUp()
@@ -279,7 +280,10 @@ async function deleteRecord(item: AdminKey) {
     notice.value = t('adminAccessKeys.removed')
   })
 }
-async function copySecret() { try { await navigator.clipboard.writeText(secret.value); notice.value = t('adminAccessKeys.copied') } catch { error.value = t('adminAccessKeys.copyFailed') } }
+async function copySecret() {
+  if (await writeClipboardText(secret.value)) notice.value = t('adminAccessKeys.copied')
+  else error.value = t('adminAccessKeys.copyFailed')
+}
 function status(item: AdminKey) { return item.revoked_at ? t('adminAccessKeys.statusRevoked') : !item.enabled ? t('adminAccessKeys.statusDisabled') : item.expires_at && new Date(item.expires_at).getTime() <= Date.now() ? t('adminAccessKeys.statusExpired') : t('adminAccessKeys.statusEnabled') }
 onMounted(load)
 </script>

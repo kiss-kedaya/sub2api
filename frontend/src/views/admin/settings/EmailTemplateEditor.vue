@@ -135,6 +135,7 @@ import { extractApiErrorMessage } from "@/utils/apiError";
 import Select from "@/components/common/Select.vue";
 import SettingsSection from "./SettingsSection.vue";
 import { confirm } from '@/composables/useConfirmation'
+import { writeClipboardText } from '@/utils/clipboard'
 
 const { t, locale } = useI18n();
 const appStore = useAppStore();
@@ -643,11 +644,10 @@ async function restoreOfficial() {
 }
 
 async function copyPlaceholder(placeholder: string) {
-  try {
-    await navigator.clipboard.writeText(placeholder);
+  if (await writeClipboardText(placeholder)) {
     appStore.showSuccess(t("admin.settings.emailTemplates.placeholderCopied"));
-  } catch {
-    appStore.showError(t("common.error"));
+  } else {
+    appStore.showError(t("common.copyFailed"));
   }
 }
 

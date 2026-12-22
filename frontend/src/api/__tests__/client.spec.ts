@@ -94,6 +94,51 @@ describe('API Client', () => {
       expect(config.params).toHaveProperty('timezone')
     })
 
+    it('GET 大小写不敏感附加 timezone，保留调用方显式值且不原地修改 params', async () => {
+      const adapter = vi.fn().mockResolvedValue({
+        status: 200,
+        data: { code: 0, data: {} },
+        headers: {},
+        config: {},
+        statusText: 'OK',
+      })
+      apiClient.defaults.adapter = adapter
+
+      await apiClient.request({ method: 'GET', url: '/test-upper' })
+      expect(adapter.mock.calls[0][0].params.timezone).toBeTruthy()
+
+      const explicitParams = { page: 1, timezone: 'Asia/Tokyo' }
+      await apiClient.get('/test-explicit', { params: explicitParams })
+      expect(adapter.mock.calls[1][0].params).toEqual({ page: 1, timezone: 'Asia/Tokyo' })
+      expect(adapter.mock.calls[1][0].params).not.toBe(explicitParams)
+
+      const blankParams = { page: 2, timezone: '   ' }
+      await apiClient.get('/test-blank', { params: blankParams })
+      expect(adapter.mock.calls[2][0].params.timezone).toBeTruthy()
+      expect(adapter.mock.calls[2][0].params.timezone.trim()).not.toBe('')
+      expect(blankParams.timezone).toBe('   ')
+
+      const uspMissing = new URLSearchParams({ page: '3' })
+      await apiClient.get('/test-usp-missing', { params: uspMissing })
+      expect(adapter.mock.calls[3][0].params).toBeInstanceOf(URLSearchParams)
+      expect(adapter.mock.calls[3][0].params.get('timezone')).toBeTruthy()
+      expect(uspMissing.has('timezone')).toBe(false)
+
+      const uspExplicit = new URLSearchParams({ timezone: 'Europe/London' })
+      await apiClient.get('/test-usp-explicit', { params: uspExplicit })
+      expect(adapter.mock.calls[4][0].params.get('timezone')).toBe('Europe/London')
+      expect(adapter.mock.calls[4][0].params).not.toBe(uspExplicit)
+
+      await apiClient.get('/test-url-tz?timezone=America/New_York')
+      expect(adapter.mock.calls[5][0].params?.timezone).toBeUndefined()
+
+      vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(() => ({
+        resolvedOptions: () => ({ timeZone: '' }),
+      }) as unknown as Intl.DateTimeFormat)
+      await apiClient.get('/test-empty-tz-fallback')
+      expect(adapter.mock.calls[6][0].params.timezone).toBe('UTC')
+    })
+
     it('报表类 GET 请求统一使用 180s 超时预算', async () => {
       const adapter = vi.fn().mockResolvedValue({
         status: 200,

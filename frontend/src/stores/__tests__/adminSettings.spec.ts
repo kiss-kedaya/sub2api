@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 const { getSettings, getPaymentConfig } = vi.hoisted(() => ({
@@ -88,6 +88,11 @@ describe('useAdminSettingsStore', () => {
     expect(getSettings.mock.calls.length).toBe(callsAfterLoad)
   })
 
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
   it('patchFromSettings 不认识的字段保持原值', async () => {
     getSettings.mockResolvedValue(settingsPayload({ ops_monitoring_enabled: true }))
     const store = useAdminSettingsStore()
@@ -97,5 +102,52 @@ describe('useAdminSettingsStore', () => {
 
     expect(store.opsMonitoringEnabled).toBe(true)
     expect(store.customMenuItems).toEqual([])
+  })
+
+  it('首次 fetch 失败不置 loaded=true，遵循 30s 冷却且支持 force 立即重试', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-22T00:00:00Z'))
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    getSettings
+      .mockRejectedValueOnce(new Error('503'))
+      .mockResolvedValueOnce(settingsPayload({ ops_query_mode_default: 'preagg' }))
+
+    const store = useAdminSettingsStore()
+    await store.fetch()
+    expect(store.loaded).toBe(false)
+    expect(getSettings).toHaveBeenCalledTimes(1)
+
+    // Cooldown skips immediate non-forced retry
+    await store.fetch()
+    expect(getSettings).toHaveBeenCalledTimes(1)
+
+    // Advancing past 30s allows non-forced retry to succeed
+    vi.advanceTimersByTime(30_000)
+    await store.fetch()
+    expect(getSettings).toHaveBeenCalledTimes(2)
+    expect(store.loaded).toBe(true)
+    expect(store.opsQueryModeDefault).toBe('preagg')
+
+    // Force bypasses cooldown immediately after a failure
+    getSettings
+      .mockRejectedValueOnce(new Error('502'))
+      .mockResolvedValueOnce(settingsPayload({ ops_query_mode_default: 'raw' }))
+    await store.fetch(true)
+    expect(getSettings).toHaveBeenCalledTimes(3)
+    await store.fetch()
+    expect(getSettings).toHaveBeenCalledTimes(3)
+    await store.fetch(true)
+    expect(getSettings).toHaveBeenCalledTimes(4)
+    expect(store.opsQueryModeDefault).toBe('raw')
+  })
+
+  it('store $dispose 时注销 ops-monitoring-disabled 监听器', () => {
+    const store = useAdminSettingsStore()
+    expect(store.opsMonitoringEnabled).toBe(true)
+
+    store.$dispose()
+    window.dispatchEvent(new Event('ops-monitoring-disabled'))
+
+    expect(store.opsMonitoringEnabled).toBe(true)
   })
 })
