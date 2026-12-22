@@ -931,9 +931,13 @@ async function sendCodeFor(idx: number) {
   pe.sending = true
   try {
     await userAPI.sendNotifyEmailCode(pe.email)
-    if (authStore.accountDataEpoch !== epoch) return
+    if (disposed || authStore.accountDataEpoch !== epoch || !pendingEmails.value.includes(pe)) return
     pe.codeSent = true
     pe.countdown = 60
+    if (pe.timer) {
+      clearInterval(pe.timer)
+      pe.timer = null
+    }
     pe.timer = setInterval(() => {
       pe.countdown--
       if (pe.countdown <= 0 && pe.timer) {
@@ -943,10 +947,12 @@ async function sendCodeFor(idx: number) {
     }, 1000)
     appStore.showSuccess(t('profile.balanceNotify.codeSent'))
   } catch (err: unknown) {
-    if (authStore.accountDataEpoch !== epoch) return
+    if (disposed || authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
-    pe.sending = false
+    if (!disposed) {
+      pe.sending = false
+    }
   }
 }
 
@@ -1008,7 +1014,7 @@ async function sendCodeForSaved(email: string) {
   sendingSavedCode.value = true
   try {
     await userAPI.sendNotifyEmailCode(email)
-    if (authStore.accountDataEpoch !== epoch) return
+    if (disposed || authStore.accountDataEpoch !== epoch) return
     verifyingEmail.value = email
     verifyCode.value = ''
     verifyCountdown.value = 60
@@ -1022,10 +1028,12 @@ async function sendCodeForSaved(email: string) {
     }, 1000)
     appStore.showSuccess(t('profile.balanceNotify.codeSent'))
   } catch (err: unknown) {
-    if (authStore.accountDataEpoch !== epoch) return
+    if (disposed || authStore.accountDataEpoch !== epoch) return
     appStore.showError(extractApiErrorMessage(err, t('common.error')))
   } finally {
-    sendingSavedCode.value = false
+    if (!disposed) {
+      sendingSavedCode.value = false
+    }
   }
 }
 

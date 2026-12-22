@@ -343,9 +343,8 @@ async function loadWatchSubscriptions() {
   }
   try {
     const ids = await groupWatchAPI.listSubscriptions()
-    if (!isViewCacheGenerationCurrent(cacheGen)) return
+    if (seq !== watchLoadSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     setViewCache(MONITOR_WATCH_SUBS_CACHE_KEY, ids, { generation: cacheGen })
-    if (seq !== watchLoadSeq) return
     subscribedGroupIds.value = new Set(ids)
     watchSubscriptionsState.value = 'ready'
   } catch (error) {

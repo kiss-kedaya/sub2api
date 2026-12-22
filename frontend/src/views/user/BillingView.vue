@@ -154,7 +154,7 @@
       <!-- Sticky Merge-Invoice Selection Bar (shared by Section 2 paginated orders & Section 4 ledger) -->
       <div
         v-if="invoiceEnabled && totalSelectedCount > 0"
-        class="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-default/95 px-4 py-3 shadow-sm backdrop-blur-sm"
+        class="sticky top-4 sm:top-6 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-primary/35 bg-default/95 px-4 py-3 shadow-sm backdrop-blur-sm"
         data-testid="invoice-merge-bar"
       >
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1">

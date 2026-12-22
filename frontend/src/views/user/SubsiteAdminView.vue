@@ -105,7 +105,7 @@
             <div class="flex w-full min-w-0 items-center gap-1.5">
               <div
                 ref="tabsScrollRef"
-                class="min-w-0 flex-1 overflow-x-auto pr-5 [mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                class="min-w-0 flex-1 overflow-x-auto max-md:pr-5 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)] max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
               >
                 <UTabs
                   v-model="activeTab"
@@ -315,7 +315,7 @@
                 <UIcon name="i-lucide-wallet" class="size-3.5 shrink-0 text-success sm:size-4" />
                 <span class="truncate">{{ t('subsiteAdmin.overview.availableCommission') }}</span>
               </p>
-              <p class="amount amount-positive mt-2 truncate text-xl sm:text-2xl">
+              <p class="amount amount-positive mt-2 whitespace-normal break-words text-xl sm:text-2xl">
                 {{ formatSubsiteUsd(overview.wallet.available_commission, 4) }}
               </p>
               <div class="mt-auto flex flex-wrap items-center justify-between gap-1.5 pt-1.5">
@@ -352,7 +352,7 @@
                 <UIcon name="i-lucide-clock-3" class="size-3.5 shrink-0 text-warning sm:size-4" />
                 <span class="truncate">{{ t('subsiteAdmin.overview.frozenCommission') }}</span>
               </p>
-              <p class="amount amount-pending mt-2 truncate text-xl sm:text-2xl">
+              <p class="amount amount-pending mt-2 whitespace-normal break-words text-xl sm:text-2xl">
                 {{ formatSubsiteUsd(overview.wallet.frozen_commission, 4) }}
               </p>
               <p class="mt-auto pt-1.5 truncate text-[11px] text-muted sm:text-xs">
@@ -365,7 +365,7 @@
                 <UIcon name="i-lucide-trending-up" class="size-3.5 shrink-0 text-primary sm:size-4" />
                 <span class="truncate">{{ t('subsiteAdmin.overview.totalEarned') }}</span>
               </p>
-              <p class="amount mt-2 truncate text-xl text-highlighted sm:text-2xl">
+              <p class="amount mt-2 whitespace-normal break-words text-xl text-highlighted sm:text-2xl">
                 {{ formatSubsiteUsd(overview.wallet.total_earned, 4) }}
               </p>
               <p class="mt-auto pt-1.5 truncate text-[11px] text-muted sm:text-xs">
@@ -3071,7 +3071,7 @@
                     <button
                       type="button"
                       :class="[
-                        'mt-0.5 block min-h-8 w-full cursor-pointer truncate rounded text-left font-mono text-sm font-semibold tabular-nums transition-colors hover:text-primary hover:underline active:opacity-80',
+                        'mt-0.5 block min-h-8 w-full cursor-pointer whitespace-normal break-words rounded text-left font-mono text-sm font-semibold tabular-nums transition-colors hover:text-primary hover:underline active:opacity-80',
                         row.balance > 0 ? 'text-success' : 'text-highlighted',
                       ]"
                       :title="t('subsiteAdmin.users.viewOrdersTip')"
@@ -3080,13 +3080,13 @@
                     >
                       {{ formatSubsiteUsd(row.balance, 2) }}
                     </button>
-                    <p v-if="(row.bonus_balance ?? 0) > 0" class="mt-0.5 truncate text-[10px] tabular-nums text-warning">
+                    <p v-if="(row.bonus_balance ?? 0) > 0" class="mt-0.5 whitespace-normal break-words text-[10px] tabular-nums text-warning">
                       {{ t('subsiteAdmin.users.mobileCardBonus') }} {{ formatSubsiteUsd(row.bonus_balance ?? 0, 2) }}
                     </p>
                   </div>
                   <div class="min-w-0">
                     <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.mobileCardSpent') }}</p>
-                    <p class="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-highlighted">
+                    <p class="mt-0.5 whitespace-normal break-words font-mono text-sm font-semibold tabular-nums text-highlighted">
                       {{ formatSubsiteUsd(row.total_spent, 2) }}
                     </p>
                   </div>
@@ -3095,7 +3095,7 @@
                   </div>
                   <div class="min-w-0 border-t border-default/60 pt-2">
                     <p class="truncate text-[11px] text-muted">{{ t('subsiteAdmin.users.mobileCardRefundable') }}</p>
-                    <p class="mt-0.5 truncate font-mono text-sm font-semibold tabular-nums text-primary">
+                    <p class="mt-0.5 whitespace-normal break-words font-mono text-sm font-semibold tabular-nums text-primary">
                       {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
                     </p>
                   </div>

@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, nextTick, reactive } from 'vue'
 import TeamsView from '@/views/user/TeamsView.vue'
 import TeamWorkspaceView from '@/views/user/TeamWorkspaceView.vue'
-import { setViewCache } from '@/utils/viewCache'
+import { getViewCache, setViewCache } from '@/utils/viewCache'
 import type {
   Team,
   TeamAPIKey,
@@ -1241,5 +1241,40 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     expect((form.get('textarea').element as HTMLTextAreaElement).value).toBe('Updated Server Description')
     expect(wrapper.get('[data-testid="kpi-team-balance"]').text()).toContain('250.0000')
     expect(wrapper.get('h1').text()).toBe('Stale Server Name')
+  })
+
+  it('does not pollute viewCache when a stale loadTeamDetailOnly resolves after switching teams', async () => {
+    setViewCache('user:teams:detail:1', { ...sampleDetail, id: 1, name: 'Fresh Alpha' })
+    let resolveStaleTeam1!: (detail: TeamDetail) => void
+    mockGetTeamDetail.mockImplementationOnce(
+      () => new Promise<TeamDetail>((resolve) => { resolveStaleTeam1 = resolve }),
+    )
+
+    const wrapper = mountWorkspace()
+    await nextTick()
+
+    mockGetTeamDetail.mockResolvedValueOnce({ ...sampleDetail, id: 2, name: 'Beta Compute' })
+    mockRoute.params.id = '2'
+    await nextTick()
+    await flushPromises()
+
+    resolveStaleTeam1({ ...sampleDetail, id: 1, name: 'Stale Alpha' })
+    await flushPromises()
+
+    expect(getViewCache<TeamDetail>('user:teams:detail:1')?.name).toBe('Fresh Alpha')
+    expect(wrapper.find('h1').text()).toBe('Beta Compute')
+    wrapper.unmount()
+  })
+
+  it('scopes workspace tabs scrollbar hiding to max-md viewports', async () => {
+    const wrapper = mountWorkspace()
+    await flushPromises()
+
+    const tabsClasses = wrapper.get('[data-testid="workspace-tabs-bar"]').classes()
+    expect(tabsClasses).toContain('max-md:[scrollbar-width:none]')
+    expect(tabsClasses).toContain('max-md:[&::-webkit-scrollbar]:hidden')
+    expect(tabsClasses).not.toContain('[scrollbar-width:none]')
+    expect(tabsClasses).not.toContain('[&::-webkit-scrollbar]:hidden')
+    wrapper.unmount()
   })
 })

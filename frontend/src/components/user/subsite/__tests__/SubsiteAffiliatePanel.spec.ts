@@ -438,4 +438,16 @@ describe('SubsiteAffiliatePanel', () => {
 
     wrapper.unmount()
   })
+
+  it('wraps monetary summary values instead of truncating them on narrow viewports', async () => {
+    const wrapper = mountPanel()
+    await (wrapper.vm as unknown as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    const spendable = wrapper.get('[data-testid="affiliate-owner-spendable-balance"]')
+    expect(spendable.classes()).toContain('whitespace-normal')
+    expect(spendable.classes()).toContain('break-words')
+    expect(spendable.classes()).not.toContain('truncate')
+    wrapper.unmount()
+  })
 })
