@@ -582,7 +582,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	directOutcome := newDirectStreamOutcome(ctx, c, resp)
 	directOutcome.Enable()
 	defer directOutcome.Finish()
-	TriggerRequestBodyRelease(ctx, c, account)
+	clientOutputCommitted := false
 
 	usage := &ClaudeUsage{}
 	ttft := streamengine.NewTTFTTracker(startTime)
@@ -949,6 +949,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						directOutcome.MarkExpectsTerminal()
 					}
 					parseSSEUsagePassthrough(data, usage)
+					if usage.InputTokens > 0 || usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0 {
+						MarkStreamInputUsageObserved(ctx, c)
+					}
 					observedBytes = progress.observeData(trimmed)
 					if observedBytes > 0 && strings.Contains(trimmed, `"text_delta"`) {
 						directOutcome.MarkTextDelta()
@@ -1017,6 +1020,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					if writeErr := fb.WriteBlankLine(w); writeErr != nil {
 						markClientGone("client write failed")
 					} else {
+						if !clientOutputCommitted {
+							clientOutputCommitted = true
+							TriggerRequestBodyRelease(ctx, c, account)
+						}
 						if pump.QueueDrained() || !firstEventFlushed || sawTerminalEvent {
 							flusher.Flush()
 							firstEventFlushed = true
@@ -1040,6 +1047,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					} else {
 						if wrote {
 							directOutcome.MarkOutputCommitted()
+							if !clientOutputCommitted {
+								clientOutputCommitted = true
+								TriggerRequestBodyRelease(ctx, c, account)
+							}
 							unflushedOutput = true
 						}
 						if unflushedOutput && !clientDisconnected && pump.QueueDrained() {
@@ -1099,6 +1110,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				markClientGone("keepalive write failed")
 				keepalive.Disable()
 				continue
+			}
+			if !clientOutputCommitted {
+				clientOutputCommitted = true
+				TriggerRequestBodyRelease(ctx, c, account)
 			}
 			flusher.Flush()
 			unflushedOutput = false

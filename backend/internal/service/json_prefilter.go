@@ -79,3 +79,75 @@ func isDecimalIndex(s string) bool {
 func jsonMayContainText(raw, text string) bool {
 	return strings.Contains(raw, text) || strings.Contains(raw, `\u`)
 }
+
+// HasJSONIdentifierUnicodeEscape reports whether raw JSON bytes contain a
+// \u00XX escape that decodes to an ASCII identifier character ([a-zA-Z0-9_-]).
+//
+// Plain bytes.Contains(body, `\u`) false-triggers on almost every real AI
+// payload because Go's encoding/json HTML-escapes <, >, & (\u003c/\u003e/\u0026)
+// and prompts routinely contain CJK (\u4e00-\u9fff), smart quotes (\u2019),
+// emojis (\ud83d), or ANSI control codes (\u001b). None of those can ever
+// spell an ASCII JSON key or enum identifier such as "file_id", "video_read",
+// "input_audio", "reasoning", or "function_call_output", whereas any obfuscated
+// identifier escape (e.g. "file\u005fid", "\u0076ideo_read") MUST use \u00XX
+// in [a-zA-Z0-9_-] per RFC 8259.
+func HasJSONIdentifierUnicodeEscape(raw []byte) bool {
+	for rest := raw; len(rest) >= 6; {
+		idx := bytes.Index(rest, []byte(`\u`))
+		if idx < 0 || idx+6 > len(rest) {
+			return false
+		}
+		if rest[idx+2] == '0' && rest[idx+3] == '0' {
+			if hi, ok1 := parseFastHexNibble(rest[idx+4]); ok1 {
+				if lo, ok2 := parseFastHexNibble(rest[idx+5]); ok2 {
+					b := (hi << 4) | lo
+					if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
+						(b >= '0' && b <= '9') || b == '_' || b == '-' {
+						return true
+					}
+				}
+			}
+		}
+		rest = rest[idx+2:]
+	}
+	return false
+}
+
+// bytesContainsASCIIFold reports whether body contains needle (which must be
+// lowercase ASCII) ignoring ASCII case, with zero allocations.
+func bytesContainsASCIIFold(body []byte, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(body) < n {
+		return false
+	}
+	firstLower := lowerNeedle[0]
+	firstUpper := firstLower
+	if firstLower >= 'a' && firstLower <= 'z' {
+		firstUpper = firstLower - ('a' - 'A')
+	}
+	limit := len(body) - n
+	for i := 0; i <= limit; i++ {
+		c := body[i]
+		if c != firstLower && c != firstUpper {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			bc := body[i+j]
+			if bc >= 'A' && bc <= 'Z' {
+				bc += 'a' - 'A'
+			}
+			if bc != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}

@@ -67,7 +67,7 @@ func codexBootstrapInputLooksRelevant(c *gin.Context, body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	if !bytes.Contains(body, []byte(`\u`)) {
+	if !service.HasJSONIdentifierUnicodeEscape(body) {
 		if !bytes.Contains(body, []byte("function_call_output")) {
 			return false
 		}

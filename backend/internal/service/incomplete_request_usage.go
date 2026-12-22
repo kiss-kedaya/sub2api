@@ -738,9 +738,9 @@ func estimateIncompleteResponsesInput(body []byte, models ...string) (int, error
 // invented). It dispatches by the request shape: Gemini (contents / systemInstruction),
 // OpenAI Responses (input), Anthropic and Chat Completions (messages). History that is
 // not in the body, such as the context behind previous_response_id, is not counted, so
-// the result is a lower bound. Billing must use estimateRequestInputTokens instead:
-// this one counts base64 payloads as text. The balance preauthorization reserve keeps
-// it on purpose, it only sizes a hold and is a conservative upper bound.
+// the result is a lower bound. Production billing and preauthorization use the folded
+// fast estimator instead; this unfolded tiktoken helper is kept as a calibration
+// reference for tests.
 func estimateRequestInputTokensRaw(body []byte) int {
 	if len(body) == 0 {
 		return 0

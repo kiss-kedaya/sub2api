@@ -770,7 +770,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 复用前置权限与并发阶段在未修改 body 上确认的显式生图意图，避免大 tools 请求重复扫描。
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
 	hasVideoReadOrRef := service.HasOpenAIVideoReadOrVideoReferenceRequest(body)
-	hasServerVideoRead := service.HasOpenAIServerVideoReadRequest(body)
+	hasServerVideoRead := hasVideoReadOrRef && service.HasOpenAIServerVideoReadRequest(body)
 	needsResponses := nativeV2 || legacyCompact || hasVideoReadOrRef
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {

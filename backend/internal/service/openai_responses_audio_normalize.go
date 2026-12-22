@@ -42,12 +42,12 @@ type openAIResponsesAudioPartSpan struct {
 // O(N^2) CPU amplification on payloads with thousands of audio parts.
 func normalizeOpenAIResponsesInputAudioParts(body []byte) ([]byte, bool, error) {
 	if len(body) == 0 ||
-		(!bytes.Contains(body, []byte(`"input_audio"`)) &&
-			!bytes.Contains(body, []byte(`"audio_url"`)) &&
-			!bytes.Contains(body, []byte(`\u`))) {
+		(!bytes.Contains(body, []byte("input_audio")) &&
+			!bytes.Contains(body, []byte("audio_url")) &&
+			!HasJSONIdentifierUnicodeEscape(body)) {
 		return body, false, nil
 	}
-	input := gjson.GetBytes(body, "input")
+	input := gjson.Get(jsonView(body), "input")
 	if !input.IsArray() {
 		return body, false, nil
 	}

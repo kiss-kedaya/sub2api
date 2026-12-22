@@ -1228,9 +1228,9 @@ func ExtractOpenAIRequestFileIDs(body []byte, isChat bool) ([]string, error) {
 	if len(body) == 0 {
 		return nil, nil
 	}
-	hasEscape := bytes.Contains(body, []byte(`\u`))
+	hasEscape := HasJSONIdentifierUnicodeEscape(body)
 	hasFileIDKey := bytes.Contains(body, []byte(`"file_id"`)) || bytes.Contains(body, []byte(`"file_ids"`))
-	hasVideoRefKey := !isChat && bytes.Contains(body, []byte(`"input_video_reference"`))
+	hasVideoRefKey := !isChat && bytesContainsASCIIFold(body, "input_video_reference")
 	if !hasEscape && !hasFileIDKey && !hasVideoRefKey {
 		return nil, nil
 	}
@@ -1360,8 +1360,8 @@ func HasOpenAIServerVideoReadRequest(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	hasEscape := bytes.Contains(body, []byte(`\u`))
-	if !hasEscape && !bytes.Contains(body, []byte(`"video_read"`)) && !bytes.Contains(body, []byte(`"input_video_reference"`)) {
+	hasEscape := HasJSONIdentifierUnicodeEscape(body)
+	if !hasEscape && !bytesContainsASCIIFold(body, "video_read") && !bytesContainsASCIIFold(body, "input_video_reference") {
 		return false
 	}
 	root := openAIRequestPayloadView(body)
@@ -1439,13 +1439,13 @@ func HasOpenAIVideoReadOrVideoReferenceRequest(body []byte) bool {
 	if len(body) == 0 {
 		return false
 	}
-	hasEscape := bytes.Contains(body, []byte(`\u`))
+	hasEscape := HasJSONIdentifierUnicodeEscape(body)
 	if !hasEscape &&
-		!bytes.Contains(body, []byte(`"video_read"`)) &&
-		!bytes.Contains(body, []byte(`"input_video_reference"`)) &&
-		!bytes.Contains(body, []byte(`"input_video"`)) &&
-		!bytes.Contains(body, []byte(`"video_metadata_call"`)) &&
-		!bytes.Contains(body, []byte(`"video_read_call"`)) {
+		!bytesContainsASCIIFold(body, "video_read") &&
+		!bytesContainsASCIIFold(body, "input_video_reference") &&
+		!bytesContainsASCIIFold(body, "input_video") &&
+		!bytesContainsASCIIFold(body, "video_metadata_call") &&
+		!bytesContainsASCIIFold(body, "video_read_call") {
 		return false
 	}
 	root := openAIRequestPayloadView(body)
