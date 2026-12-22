@@ -64,12 +64,18 @@ export async function markRead(id: number): Promise<{ message: string }> {
   return data
 }
 
+export async function markAllRead(): Promise<{ message: string }> {
+  const { data } = await apiClient.post<{ message: string }>('/announcements/read-all')
+  return data
+}
+
 const announcementsAPI = {
   list,
   summary,
   popups,
   getById,
-  markRead
+  markRead,
+  markAllRead
 }
 
 export default announcementsAPI

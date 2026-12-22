@@ -268,6 +268,7 @@ func RegisterUserRoutes(
 			announcements.GET("/summary", h.Announcement.Summary)
 			announcements.GET("/popups", h.Announcement.Popups)
 			announcements.GET("/item/:id", h.Announcement.Get)
+			announcements.POST("/read-all", h.Announcement.MarkAllRead)
 			announcements.POST("/:id/read", h.Announcement.MarkRead)
 		}
 

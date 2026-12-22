@@ -4,7 +4,7 @@
  */
 
 import { defineStore, getActivePinia } from 'pinia'
-import { ref, computed, readonly, onScopeDispose, watch } from 'vue'
+import { ref, computed, readonly, getCurrentScope, onScopeDispose, watch } from 'vue'
 import { getAppRuntimeContext } from '@runtime/context'
 import { authAPI, isTotp2FARequired, type LoginResponse } from '@/api/auth'
 import { passkeyAPI } from '@/api/passkey'
@@ -268,6 +268,9 @@ export const useAuthStore = defineStore('auth', () => {
     () => computeViewCacheScope(user.value),
     (nextScope, prevScope) => {
       setViewCacheScope(nextScope)
+      if (prevScope && nextScope && nextScope !== prevScope) {
+        sessionGeneration += 1
+      }
       if (!nextScope || (prevScope && nextScope !== prevScope)) {
         clearAccountData()
       }
@@ -330,8 +333,12 @@ export const useAuthStore = defineStore('auth', () => {
 
     if (savedToken && savedUser) {
       try {
+        const parsedUser = JSON.parse(savedUser)
+        signingOut.value = false
+        stopTokenRefresh()
+        sessionGeneration += 1
         token.value = savedToken
-        user.value = JSON.parse(savedUser)
+        user.value = parsedUser
         syncViewCacheScope(user.value)
         refreshTokenValue.value = savedRefreshToken
         tokenExpiresAt.value = savedExpiresAt ? parseInt(savedExpiresAt, 10) : null
@@ -420,8 +427,14 @@ export const useAuthStore = defineStore('auth', () => {
       document.removeEventListener('visibilitychange', refreshOnReturn)
     }
   }
-  // The listeners live on window / document: a disposed store (hot reload, a test) must not leave them behind.
-  onScopeDispose(stopAutoRefresh)
+  // The listeners and refresh timers live outside component state: a disposed store
+  // (hot reload, a test) must not leave listeners or proactive refresh timers behind.
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      stopAutoRefresh()
+      stopTokenRefresh()
+    })
+  }
 
   /**
    * Schedule proactive token refresh before expiry (based on expiry timestamp)
@@ -434,18 +447,27 @@ export const useAuthStore = defineStore('auth', () => {
       tokenRefreshTimeoutId = null
     }
 
+    if (signingOut.value || !refreshTokenValue.value) {
+      return
+    }
+
     // Calculate remaining time until refresh (buffer time before expiry)
     const now = Date.now()
     const refreshInMs = Math.max(0, expiresAtMs - now - TOKEN_REFRESH_BUFFER)
 
     if (refreshInMs <= 0) {
       // Token is about to expire or already expired, refresh immediately
-      performTokenRefresh()
+      void performTokenRefresh()
       return
     }
 
+    const scheduledGen = sessionGeneration
     tokenRefreshTimeoutId = setTimeout(() => {
-      performTokenRefresh()
+      tokenRefreshTimeoutId = null
+      if (signingOut.value || scheduledGen !== sessionGeneration || !refreshTokenValue.value) {
+        return
+      }
+      void performTokenRefresh()
     }, refreshInMs)
   }
 
@@ -454,9 +476,14 @@ export const useAuthStore = defineStore('auth', () => {
    * @param expiresInSeconds - Token expiry time in seconds from now
    */
   function scheduleTokenRefresh(expiresInSeconds: number): void {
+    if (signingOut.value || !refreshTokenValue.value) {
+      return
+    }
     const expiresAtMs = Date.now() + expiresInSeconds * 1000
     tokenExpiresAt.value = expiresAtMs
-    localStorage.setItem(TOKEN_EXPIRES_AT_KEY, String(expiresAtMs))
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TOKEN_EXPIRES_AT_KEY, String(expiresAtMs))
+    }
     scheduleTokenRefreshAt(expiresAtMs)
   }
 
@@ -464,12 +491,49 @@ export const useAuthStore = defineStore('auth', () => {
    * Perform the actual token refresh
    */
   async function performTokenRefresh(): Promise<void> {
-    if (!refreshTokenValue.value) {
+    if (signingOut.value || !refreshTokenValue.value) {
       return
     }
 
+    const gen = sessionGeneration
+    const expectedUserId = user.value?.id ?? null
+
     try {
       const response = await authAPI.refreshToken()
+
+      // Guard every post-await write (including cross-tab peerResult adoption)
+      // against logout, clearAuth, user switch, or session replacement while
+      // the refresh request was in flight.
+      if (
+        signingOut.value ||
+        gen !== sessionGeneration ||
+        !refreshTokenValue.value ||
+        (expectedUserId !== null && user.value?.id !== expectedUserId)
+      ) {
+        return
+      }
+
+      // Also refuse to re-authenticate if another tab cleared or replaced localStorage
+      // with a different user while our refresh / peerResult lookup was in flight.
+      if (typeof localStorage !== 'undefined') {
+        const storedRefresh = localStorage.getItem(REFRESH_TOKEN_KEY)
+        if (!storedRefresh) {
+          return
+        }
+        if (expectedUserId !== null) {
+          const rawStoredUser = localStorage.getItem(AUTH_USER_KEY)
+          if (rawStoredUser) {
+            try {
+              const parsed = JSON.parse(rawStoredUser) as { id?: unknown }
+              if (Number(parsed?.id) !== expectedUserId) {
+                return
+              }
+            } catch {
+              return
+            }
+          }
+        }
+      }
 
       // Update state
       token.value = response.access_token
@@ -478,6 +542,9 @@ export const useAuthStore = defineStore('auth', () => {
       // Schedule next refresh (this also updates tokenExpiresAt and localStorage)
       scheduleTokenRefresh(response.expires_in)
     } catch (error) {
+      if (signingOut.value || gen !== sessionGeneration) {
+        return
+      }
       console.error('Token refresh failed:', error)
       // Don't clear auth here - the interceptor will handle 401 errors
     }
@@ -633,6 +700,7 @@ export const useAuthStore = defineStore('auth', () => {
     // adopting a fresh session payload (including the cookieSession early return below).
     clearAccountData()
     clearViewCache()
+    stopTokenRefresh()
     // A fresh login payload is authoritative; never answer from a window that
     // belonged to the previous session.
     resetSessionRefreshState()
@@ -829,6 +897,10 @@ export const useAuthStore = defineStore('auth', () => {
     // Clear local account data before waiting for remote revocation. Keep
     // the session itself intact until the existing sign-out flow finishes.
     signingOut.value = true
+    sessionGeneration += 1
+    refreshGeneration += 1
+    stopAutoRefresh()
+    stopTokenRefresh()
     clearAccountData()
     clearViewCache()
     const signingOutUserId = user.value?.id ?? null
@@ -864,7 +936,7 @@ export const useAuthStore = defineStore('auth', () => {
    * @throws Error if not authenticated or request fails
    */
   async function refreshUser(options?: { force?: boolean; bypassInflight?: boolean; fresh?: boolean }): Promise<User> {
-    if (!token.value && !cookieSession.value) {
+    if (signingOut.value || (!token.value && !cookieSession.value)) {
       throw new Error('Not authenticated')
     }
 
@@ -886,7 +958,7 @@ export const useAuthStore = defineStore('auth', () => {
         const response = fresh
           ? await authAPI.getCurrentUser({ fresh: true })
           : await authAPI.getCurrentUser()
-        if (gen !== refreshGeneration || (!token.value && !cookieSession.value)) {
+        if (signingOut.value || gen !== refreshGeneration || (!token.value && !cookieSession.value)) {
           return user.value ?? response.data
         }
         if (response.data.run_mode) {

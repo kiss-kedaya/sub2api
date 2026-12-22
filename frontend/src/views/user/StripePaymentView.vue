@@ -95,7 +95,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { usePaymentStore } from '@/stores/payment'
@@ -130,12 +130,22 @@ const wechatQrUrl = ref('')
 const redirecting = ref(false)
 const showPaymentElement = ref(false)
 
+let disposed = false
+let resolvedOrderId = 0
 let stripeInstance: Stripe | null = null
 let elementsInstance: StripeElements | null = null
 let redirectTimer: ReturnType<typeof setTimeout> | null = null
 
+function parsePositiveOrderId(value: unknown): number {
+  const raw = Array.isArray(value) ? value[0] : value
+  const str = typeof raw === 'string' ? raw.trim() : typeof raw === 'number' ? String(raw) : ''
+  if (!/^[1-9]\d{0,18}$/.test(str)) return 0
+  const parsed = Number(str)
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0
+}
+
 onMounted(async () => {
-  const orderId = Number(route.query.order_id)
+  const orderId = parsePositiveOrderId(route.query.order_id)
   const clientSecret = String(route.query.client_secret || '')
   const method = String(route.query.method || '')
   const resumeToken = typeof route.query.resume_token === 'string' ? route.query.resume_token : undefined
@@ -145,6 +155,7 @@ onMounted(async () => {
     initError.value = t('payment.stripeMissingParams')
     return
   }
+  resolvedOrderId = orderId
 
   try {
     if (typeof window !== 'undefined') {
@@ -157,17 +168,21 @@ onMounted(async () => {
       }
     }
     const res = await paymentAPI.getOrder(orderId)
+    if (disposed) return
     order.value = res.data
     if (res.data.currency) {
       currency.value = normalizePaymentCurrency(res.data.currency)
     }
 
     await paymentStore.fetchConfig()
+    if (disposed) return
     const publishableKey = paymentStore.config?.stripe_publishable_key
     if (!publishableKey) { initError.value = t('payment.stripeNotConfigured'); return }
 
     const { loadStripe } = await import('@stripe/stripe-js/pure')
+    if (disposed) return
     const stripe = await loadStripe(publishableKey)
+    if (disposed) return
     if (!stripe) { initError.value = t('payment.stripeLoadFailed'); return }
 
     stripeInstance = stripe
@@ -182,12 +197,16 @@ onMounted(async () => {
       // 未指定方式时渲染完整 Payment Element
       showPaymentElement.value = true
       await nextTick()
+      if (disposed) return
       mountPaymentElement(stripe, clientSecret)
     }
   } catch (err: unknown) {
+    if (disposed) return
     initError.value = extractI18nErrorMessage(err, t, 'payment.errors', t('payment.stripeLoadFailed'))
   } finally {
-    loading.value = false
+    if (!disposed) {
+      loading.value = false
+    }
   }
 })
 
@@ -205,9 +224,11 @@ function formatGatewayAmount(value: number): string {
 }
 
 async function confirmAlipay(stripe: Stripe, clientSecret: string, orderId: number) {
+  if (disposed) return
   redirecting.value = true
-  const returnUrl = window.location.origin + '/payment/result?order_id=' + orderId + '&status=success'
+  const returnUrl = window.location.origin + '/payment/result?order_id=' + encodeURIComponent(String(orderId)) + '&status=success'
   const { error } = await stripe.confirmAlipayPayment(clientSecret, { return_url: returnUrl })
+  if (disposed) return
   if (error) {
     redirecting.value = false
     stripeError.value = error.message || t('payment.result.failed')
@@ -216,11 +237,13 @@ async function confirmAlipay(stripe: Stripe, clientSecret: string, orderId: numb
 }
 
 async function confirmWechatPay(stripe: Stripe, clientSecret: string) {
+  if (disposed) return
   const { paymentIntent, error } = await (stripe as Stripe & {
     confirmWechatPayPayment: (cs: string, opts: Record<string, unknown>) => Promise<{ paymentIntent?: { status: string; next_action?: { wechat_pay_display_qr_code?: { image_data_url?: string } } }; error?: { message?: string } }>
   }).confirmWechatPayPayment(clientSecret, {
     payment_method_options: { wechat_pay: { client: isMobileDevice() ? 'mobile_web' : 'web' } },
   })
+  if (disposed) return
 
   if (error) {
     stripeError.value = error.message || t('payment.result.failed')
@@ -257,17 +280,18 @@ function mountPaymentElement(stripe: Stripe, clientSecret: string) {
 }
 
 async function handleGenericPay() {
-  if (!stripeInstance || !elementsInstance || stripeSubmitting.value) return
+  if (disposed || !stripeInstance || !elementsInstance || stripeSubmitting.value || !resolvedOrderId) return
   stripeSubmitting.value = true
   stripeError.value = ''
   try {
     const { error } = await stripeInstance.confirmPayment({
       elements: elementsInstance,
       confirmParams: {
-        return_url: window.location.origin + '/payment/result?order_id=' + route.query.order_id + '&status=success',
+        return_url: window.location.origin + '/payment/result?order_id=' + encodeURIComponent(String(resolvedOrderId)) + '&status=success',
       },
       redirect: 'if_required',
     })
+    if (disposed) return
     if (error) {
       stripeError.value = error.message || t('payment.result.failed')
     } else {
@@ -275,9 +299,12 @@ async function handleGenericPay() {
       scheduleClose()
     }
   } catch (err: unknown) {
+    if (disposed) return
     stripeError.value = extractI18nErrorMessage(err, t, 'payment.errors', t('payment.result.failed'))
   } finally {
-    stripeSubmitting.value = false
+    if (!disposed) {
+      stripeSubmitting.value = false
+    }
   }
 }
 
@@ -291,16 +318,16 @@ function stopPolling() {
 }
 
 function startPolling() {
-  const orderId = Number(route.query.order_id)
-  if (!orderId) return
+  const orderId = resolvedOrderId || parsePositiveOrderId(route.query.order_id)
+  if (disposed || !orderId) return
   stopPolling()
   let pollInFlight = false
   pollTimer = setInterval(async () => {
-    if (pollInFlight) return
+    if (disposed || pollInFlight) return
     pollInFlight = true
     try {
       const o = await paymentStore.pollOrderStatus(orderId)
-      if (!o || !pollTimer) return
+      if (disposed || !o || !pollTimer) return
       if (o.status === 'COMPLETED' || o.status === 'PAID') {
         stopPolling()
         stripeSuccess.value = true
@@ -314,16 +341,29 @@ function startPolling() {
 }
 
 function scheduleClose() {
+  if (disposed) return
+  if (redirectTimer) {
+    clearTimeout(redirectTimer)
+    redirectTimer = null
+  }
   if (window.opener) {
-    redirectTimer = setTimeout(() => { window.close() }, 2000)
-  } else {
     redirectTimer = setTimeout(() => {
-      router.push({ path: '/payment/result', query: { order_id: String(route.query.order_id || ''), status: 'success' } })
+      redirectTimer = null
+      if (!disposed) window.close()
+    }, 2000)
+  } else {
+    const targetOrderId = String(resolvedOrderId || '')
+    redirectTimer = setTimeout(() => {
+      redirectTimer = null
+      if (!disposed) {
+        void router.push({ path: '/payment/result', query: { order_id: targetOrderId, status: 'success' } })
+      }
     }, 2000)
   }
 }
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
+  disposed = true
   if (redirectTimer) {
     clearTimeout(redirectTimer)
     redirectTimer = null

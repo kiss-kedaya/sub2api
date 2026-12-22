@@ -229,3 +229,232 @@ func TestAnnouncementService_ListUserReadStatusIncludesSubsiteEligibility(t *tes
 	require.True(t, rows[1].Eligible)
 	require.False(t, rows[2].Eligible)
 }
+
+type annMemoryReadRepo struct {
+	reads         map[int64]map[int64]time.Time // userID -> announcementID -> readAt
+	singleCalls   int
+	batchCalls    int
+	supportsBatch bool
+}
+
+func newAnnMemoryReadRepo(supportsBatch bool) *annMemoryReadRepo {
+	return &annMemoryReadRepo{
+		reads:         make(map[int64]map[int64]time.Time),
+		supportsBatch: supportsBatch,
+	}
+}
+
+func (r *annMemoryReadRepo) record(userID, announcementID int64, readAt time.Time) {
+	if r.reads[userID] == nil {
+		r.reads[userID] = make(map[int64]time.Time)
+	}
+	if _, exists := r.reads[userID][announcementID]; !exists {
+		r.reads[userID][announcementID] = readAt
+	}
+}
+
+func (r *annMemoryReadRepo) MarkRead(_ context.Context, announcementID, userID int64, readAt time.Time) error {
+	r.singleCalls++
+	r.record(userID, announcementID, readAt)
+	return nil
+}
+
+func (r *annMemoryReadRepo) GetReadMapByUser(_ context.Context, userID int64, announcementIDs []int64) (map[int64]time.Time, error) {
+	out := make(map[int64]time.Time)
+	userReads := r.reads[userID]
+	for _, id := range announcementIDs {
+		if ts, ok := userReads[id]; ok {
+			out[id] = ts
+		}
+	}
+	return out, nil
+}
+
+func (r *annMemoryReadRepo) GetReadMapByUsers(_ context.Context, announcementID int64, userIDs []int64) (map[int64]time.Time, error) {
+	out := make(map[int64]time.Time)
+	for _, uid := range userIDs {
+		if ts, ok := r.reads[uid][announcementID]; ok {
+			out[uid] = ts
+		}
+	}
+	return out, nil
+}
+
+func (r *annMemoryReadRepo) CountByAnnouncementID(_ context.Context, announcementID int64) (int64, error) {
+	var cnt int64
+	for _, m := range r.reads {
+		if _, ok := m[announcementID]; ok {
+			cnt++
+		}
+	}
+	return cnt, nil
+}
+
+type annMemoryBatchReadRepo struct {
+	*annMemoryReadRepo
+}
+
+func (r *annMemoryBatchReadRepo) MarkReadBatch(_ context.Context, userID int64, announcementIDs []int64, readAt time.Time) error {
+	r.batchCalls++
+	for _, id := range announcementIDs {
+		r.record(userID, id, readAt)
+	}
+	return nil
+}
+
+func TestAnnouncementService_MarkAllRead_TenantIsolationAndOver20(t *testing.T) {
+	ctx := context.Background()
+	subA := int64(10)
+	subB := int64(20)
+	past := time.Now().Add(-time.Hour)
+
+	activeItems := make([]Announcement, 0, 60)
+	// 25 eligible main-site announcements (exceeds frontend 20-item timeline slice)
+	for i := int64(1); i <= 25; i++ {
+		activeItems = append(activeItems, Announcement{
+			ID:             i,
+			Status:         AnnouncementStatusActive,
+			SubsiteID:      nil,
+			ShowOnSubsites: i%2 == 0, // even legacy flag must NEVER leak to subsites
+			Title:          "Main Notice",
+		})
+	}
+	// Non-eligible main-site announcements (draft, expired, unmatched balance targeting)
+	activeItems = append(activeItems,
+		Announcement{ID: 1001, Status: AnnouncementStatusDraft, SubsiteID: nil, Title: "Draft"},
+		Announcement{ID: 1002, Status: AnnouncementStatusActive, SubsiteID: nil, EndsAt: &past, Title: "Expired"},
+		Announcement{
+			ID:        1003,
+			Status:    AnnouncementStatusActive,
+			SubsiteID: nil,
+			Title:     "High Balance Only",
+			Targeting: AnnouncementTargeting{
+				AnyOf: []AnnouncementConditionGroup{
+					{AllOf: []AnnouncementCondition{{Type: AnnouncementConditionTypeBalance, Operator: AnnouncementOperatorGTE, Value: 500}}},
+				},
+			},
+		},
+	)
+	// 25 active Subsite A announcements
+	for i := int64(101); i <= 125; i++ {
+		activeItems = append(activeItems, Announcement{
+			ID:        i,
+			Status:    AnnouncementStatusActive,
+			SubsiteID: &subA,
+			Title:     "Subsite A Notice",
+		})
+	}
+	// 5 active Subsite B announcements
+	for i := int64(201); i <= 205; i++ {
+		activeItems = append(activeItems, Announcement{
+			ID:        i,
+			Status:    AnnouncementStatusActive,
+			SubsiteID: &subB,
+			Title:     "Subsite B Notice",
+		})
+	}
+
+	annRepo := &announcementRepoStub{activeItems: activeItems}
+	userRepo := &annStubUserRepo{
+		users: []UserAccount{
+			{ID: 1, Balance: 100, SubsiteID: nil},
+			{ID: 2, Balance: 100, SubsiteID: &subA},
+			{ID: 3, Balance: 100, SubsiteID: &subB},
+		},
+	}
+	batchReadRepo := &annMemoryBatchReadRepo{annMemoryReadRepo: newAnnMemoryReadRepo(true)}
+	svc := NewAnnouncementService(annRepo, batchReadRepo, userRepo, &annStubUserSubRepo{})
+	svc.SetSubsiteVisibilityChecker(annStubSubsiteVisibility{subA: true, subB: true})
+
+	// 1. Main-site user marks all read: all 25 eligible main announcements marked in 1 batch,
+	//    ZERO subsite or ineligible announcements marked, unread drops 25 -> 0.
+	total, unread, err := svc.SummaryForUser(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, 25, total)
+	require.Equal(t, 25, unread)
+
+	require.NoError(t, svc.MarkAllRead(ctx, 1))
+	require.Equal(t, 1, batchReadRepo.batchCalls)
+	require.Equal(t, 0, batchReadRepo.singleCalls)
+	require.Len(t, batchReadRepo.reads[1], 25)
+	for i := int64(1); i <= 25; i++ {
+		require.Contains(t, batchReadRepo.reads[1], i)
+	}
+	require.NotContains(t, batchReadRepo.reads[1], int64(1001))
+	require.NotContains(t, batchReadRepo.reads[1], int64(1002))
+	require.NotContains(t, batchReadRepo.reads[1], int64(1003))
+	require.NotContains(t, batchReadRepo.reads[1], int64(101))
+	require.NotContains(t, batchReadRepo.reads[1], int64(201))
+
+	total, unread, err = svc.SummaryForUser(ctx, 1)
+	require.NoError(t, err)
+	require.Equal(t, 25, total)
+	require.Equal(t, 0, unread)
+
+	// Calling MarkAllRead again is a no-op (no extra writes).
+	require.NoError(t, svc.MarkAllRead(ctx, 1))
+	require.Equal(t, 1, batchReadRepo.batchCalls)
+
+	// 2. Subsite A user marks all read: ONLY Subsite A's 25 announcements marked, NEVER main or Subsite B.
+	total, unread, err = svc.SummaryForUser(ctx, 2)
+	require.NoError(t, err)
+	require.Equal(t, 25, total)
+	require.Equal(t, 25, unread)
+
+	require.NoError(t, svc.MarkAllRead(ctx, 2))
+	require.Len(t, batchReadRepo.reads[2], 25)
+	for i := int64(101); i <= 125; i++ {
+		require.Contains(t, batchReadRepo.reads[2], i)
+	}
+	require.NotContains(t, batchReadRepo.reads[2], int64(1))
+	require.NotContains(t, batchReadRepo.reads[2], int64(2))
+	require.NotContains(t, batchReadRepo.reads[2], int64(201))
+
+	total, unread, err = svc.SummaryForUser(ctx, 2)
+	require.NoError(t, err)
+	require.Equal(t, 25, total)
+	require.Equal(t, 0, unread)
+
+	// 3. Main-site user browsing an active Subsite B host: ONLY Subsite B's 5 announcements marked.
+	type tenantCtxKey struct{}
+	svc.SetRuntimeHooks(RuntimeHooks{
+		ResolveTenant: func(c context.Context) (*SubsiteTenantInfo, bool) {
+			info, ok := c.Value(tenantCtxKey{}).(*SubsiteTenantInfo)
+			return info, ok && info != nil
+		},
+	})
+	subBHostCtx := context.WithValue(ctx, tenantCtxKey{}, &SubsiteTenantInfo{ID: subB, Active: true})
+	// Use a fresh main user (id=4) so reads are cleanly isolated from user 1 above.
+	userRepo.users = append(userRepo.users, UserAccount{ID: 4, Balance: 100, SubsiteID: nil})
+	require.NoError(t, svc.MarkAllRead(subBHostCtx, 4))
+	require.Len(t, batchReadRepo.reads[4], 5)
+	for i := int64(201); i <= 205; i++ {
+		require.Contains(t, batchReadRepo.reads[4], i)
+	}
+	require.NotContains(t, batchReadRepo.reads[4], int64(1))
+	require.NotContains(t, batchReadRepo.reads[4], int64(101))
+}
+
+func TestAnnouncementService_MarkAllRead_FallsBackWithoutBatchRepo(t *testing.T) {
+	ctx := context.Background()
+	annRepo := &announcementRepoStub{
+		activeItems: []Announcement{
+			{ID: 1, Status: AnnouncementStatusActive, Title: "First"},
+			{ID: 2, Status: AnnouncementStatusActive, Title: "Second"},
+		},
+	}
+	userRepo := &annStubUserRepo{
+		users: []UserAccount{{ID: 9, Balance: 10}},
+	}
+	singleReadRepo := newAnnMemoryReadRepo(false)
+	svc := NewAnnouncementService(annRepo, singleReadRepo, userRepo, &annStubUserSubRepo{})
+
+	require.NoError(t, svc.MarkAllRead(ctx, 9))
+	require.Equal(t, 2, singleReadRepo.singleCalls)
+	require.Contains(t, singleReadRepo.reads[9], int64(1))
+	require.Contains(t, singleReadRepo.reads[9], int64(2))
+
+	_, unread, err := svc.SummaryForUser(ctx, 9)
+	require.NoError(t, err)
+	require.Equal(t, 0, unread)
+}

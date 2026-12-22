@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -30,6 +31,52 @@ func (r *announcementReadRepository) MarkRead(ctx context.Context, announcementI
 		return nil
 	}
 	return err
+}
+
+func (r *announcementReadRepository) MarkReadBatch(ctx context.Context, userID int64, announcementIDs []int64, readAt time.Time) error {
+	if userID <= 0 || len(announcementIDs) == 0 {
+		return nil
+	}
+	uniqueIDs := make([]int64, 0, len(announcementIDs))
+	seen := make(map[int64]struct{}, len(announcementIDs))
+	for _, id := range announcementIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	const chunkSize = 200
+	client := clientFromContext(ctx, r.client)
+	for start := 0; start < len(uniqueIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(uniqueIDs) {
+			end = len(uniqueIDs)
+		}
+		chunk := uniqueIDs[start:end]
+		valueParts := make([]string, 0, len(chunk))
+		args := make([]any, 0, len(chunk)*4)
+		for _, announcementID := range chunk {
+			base := len(args)
+			valueParts = append(valueParts, fmt.Sprintf("($%d, $%d, $%d, $%d)", base+1, base+2, base+3, base+4))
+			args = append(args, announcementID, userID, readAt, now)
+		}
+		query := `INSERT INTO announcement_reads (announcement_id, user_id, read_at, created_at) VALUES ` +
+			strings.Join(valueParts, ", ") +
+			` ON CONFLICT (announcement_id, user_id) DO NOTHING`
+		if _, err := client.ExecContext(ctx, query, args...); err != nil && !isSQLNoRowsError(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *announcementReadRepository) GetReadMapByUser(ctx context.Context, userID int64, announcementIDs []int64) (map[int64]time.Time, error) {

@@ -293,6 +293,31 @@ func TestAnnouncementAndReadRepositories_SQL(t *testing.T) {
 	require.Contains(t, byUsers, int64(100))
 	require.NotContains(t, byUsers, int64(101))
 
+	// Batch mark-read (idempotent ON CONFLICT DO NOTHING, ignores duplicates and invalid IDs)
+	batchReadRepo, ok := readRepo.(*announcementReadRepository)
+	require.True(t, ok)
+	extraMainIDs := make([]int64, 0, 25)
+	for i := 0; i < 25; i++ {
+		extra := &service.Announcement{
+			Title:      fmt.Sprintf("Main Bulk %d", i),
+			Content:    "Bulk content",
+			Status:     service.AnnouncementStatusActive,
+			NotifyMode: service.AnnouncementNotifyModeSilent,
+		}
+		require.NoError(t, annRepo.Create(ctx, extra))
+		extraMainIDs = append(extraMainIDs, extra.ID)
+	}
+	batchInput := append([]int64{0, -1, mainAnn.ID, extraMainIDs[0]}, extraMainIDs...)
+	require.NoError(t, batchReadRepo.MarkReadBatch(ctx, 100, batchInput, now))
+	require.NoError(t, batchReadRepo.MarkReadBatch(ctx, 100, batchInput, now.Add(time.Minute)))
+	bulkReadMap, err := readRepo.GetReadMapByUser(ctx, 100, append([]int64{mainAnn.ID, subAnn.ID}, extraMainIDs...))
+	require.NoError(t, err)
+	require.Len(t, bulkReadMap, 26)
+	require.NotContains(t, bulkReadMap, subAnn.ID, "MarkReadBatch must only mark the provided IDs")
+	otherUserReadMap, err := readRepo.GetReadMapByUser(ctx, 101, extraMainIDs)
+	require.NoError(t, err)
+	require.Empty(t, otherUserReadMap, "MarkReadBatch must not touch other users")
+
 	// Subsite batch update & delete must only affect owned announcements
 	concreteAnnRepo, ok := annRepo.(*announcementRepository)
 	require.True(t, ok)

@@ -1523,4 +1523,222 @@ describe('useAuthStore', () => {
       expect(clearPayment).toHaveBeenCalledTimes(1)
     })
   })
+
+  describe('proactive token refresh race & scope disposal (FECORE-01)', () => {
+    function deferred<T>() {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    it('drops stale token refresh resolving during or after logout without re-authenticating', async () => {
+      // Case A: refresh resolves mid-logout while revokeAllSessions is still pending
+      const refreshReqA = deferred<{ access_token: string; refresh_token: string; expires_in: number; token_type: string }>()
+      const revokeReqA = deferred<void>()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, expires_in: 180 })
+      mockRefreshToken.mockReturnValueOnce(refreshReqA.promise)
+      mockRevokeAllSessions.mockReturnValueOnce(revokeReqA.promise)
+      mockLogout.mockResolvedValueOnce(undefined)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      // 180s - 120s buffer = 60s -> triggers performTokenRefresh()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+
+      const logoutPromiseA = store.logout()
+      expect(store.signingOut).toBe(true)
+
+      refreshReqA.resolve({
+        access_token: 'stale-mid-logout-access',
+        refresh_token: 'stale-mid-logout-refresh',
+        expires_in: 3600,
+        token_type: 'Bearer',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+
+      // Must NOT overwrite in-memory token while signing out
+      expect(store.token).toBe('test-token-123')
+
+      revokeReqA.resolve()
+      await logoutPromiseA
+
+      expect(store.token).toBeNull()
+      expect(store.user).toBeNull()
+      expect(store.isAuthenticated).toBe(false)
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(localStorage.getItem('refresh_token')).toBeNull()
+      expect(localStorage.getItem('token_expires_at')).toBeNull()
+
+      // No refresh timer was re-armed
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+
+      // Case B: refresh resolves AFTER logout() already completed (signingOut back to false)
+      const refreshReqB = deferred<{ access_token: string; refresh_token: string; expires_in: number; token_type: string }>()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, expires_in: 180 })
+      mockRefreshToken.mockReturnValueOnce(refreshReqB.promise)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+      mockLogout.mockResolvedValueOnce(undefined)
+
+      await store.login({ email: 'test@example.com', password: '123456' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(2)
+
+      await store.logout()
+      expect(store.signingOut).toBe(false)
+      expect(store.isAuthenticated).toBe(false)
+
+      refreshReqB.resolve({
+        access_token: 'stale-post-logout-access',
+        refresh_token: 'stale-post-logout-refresh',
+        expires_in: 3600,
+        token_type: 'Bearer',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.token).toBeNull()
+      expect(store.isAuthenticated).toBe(false)
+      expect(localStorage.getItem('token_expires_at')).toBeNull()
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(2)
+    })
+
+    it('refuses cross-tab peerResult adoption during and after logout', async () => {
+      const peerRefresh = deferred<{ access_token: string; refresh_token: string; expires_in: number; token_type: string }>()
+      const revokeReq = deferred<void>()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, expires_in: 180 })
+      mockRefreshToken.mockReturnValueOnce(peerRefresh.promise)
+      mockRevokeAllSessions.mockReturnValueOnce(revokeReq.promise)
+      mockLogout.mockResolvedValueOnce(undefined)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+
+      // Another tab rotates tokens in localStorage while this tab starts signing out
+      localStorage.setItem('auth_token', 'peer-rotated-access')
+      localStorage.setItem('refresh_token', 'peer-rotated-refresh')
+      localStorage.setItem('token_expires_at', String(Date.now() + 3600_000))
+
+      const logoutPromise = store.logout()
+      expect(store.signingOut).toBe(true)
+
+      // authAPI.refreshToken() adopts peerResult from localStorage and resolves
+      peerRefresh.resolve({
+        access_token: 'peer-rotated-access',
+        refresh_token: 'peer-rotated-refresh',
+        expires_in: 3600,
+        token_type: 'Bearer',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.token).not.toBe('peer-rotated-access')
+
+      revokeReq.resolve()
+      await logoutPromise
+
+      expect(store.token).toBeNull()
+      expect(store.user).toBeNull()
+      expect(store.isAuthenticated).toBe(false)
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(localStorage.getItem('refresh_token')).toBeNull()
+      expect(localStorage.getItem('token_expires_at')).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses to re-authenticate if another tab cleared localStorage during refresh', async () => {
+      const refreshReq = deferred<{ access_token: string; refresh_token: string; expires_in: number; token_type: string }>()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, expires_in: 180 })
+      mockRefreshToken.mockReturnValueOnce(refreshReq.promise)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+
+      // Peer tab signed out and wiped localStorage
+      localStorage.removeItem('auth_token')
+      localStorage.removeItem('refresh_token')
+      localStorage.removeItem('token_expires_at')
+
+      refreshReq.resolve({
+        access_token: 'resurrected-access',
+        refresh_token: 'resurrected-refresh',
+        expires_in: 3600,
+        token_type: 'Bearer',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.token).toBe('test-token-123')
+      expect(localStorage.getItem('token_expires_at')).toBeNull()
+      await vi.advanceTimersByTimeAsync(3600_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+    })
+
+    it('discards stale refresh when user switches session while refresh is in flight', async () => {
+      const staleRefresh = deferred<{ access_token: string; refresh_token: string; expires_in: number; token_type: string }>()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, expires_in: 180 })
+      mockRefreshToken.mockReturnValueOnce(staleRefresh.promise)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+
+      // Switch to User 2 via setAuthFromResponse while User 1's refresh is in flight
+      store.setAuthFromResponse({
+        access_token: 'user2-access-token',
+        refresh_token: 'user2-refresh-token',
+        expires_in: 7200,
+        token_type: 'Bearer',
+        user: { ...fakeAdminUser, id: 2 },
+      })
+      const user2ExpiresAt = localStorage.getItem('token_expires_at')
+
+      // User 1's stale refresh settles -> must NOT overwrite User 2
+      staleRefresh.resolve({
+        access_token: 'user1-stale-access',
+        refresh_token: 'user1-stale-refresh',
+        expires_in: 180,
+        token_type: 'Bearer',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.user?.id).toBe(2)
+      expect(store.token).toBe('user2-access-token')
+      expect(localStorage.getItem('refresh_token')).toBe('user2-refresh-token')
+      expect(localStorage.getItem('token_expires_at')).toBe(user2ExpiresAt)
+
+      // Advancing past User 1's 60s refresh window must NOT trigger a refresh (User 2 has 7080s left)
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+    })
+
+    it('stops proactive token refresh timer when store scope is disposed', async () => {
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, expires_in: 300 })
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      // Dispose before the 180s proactive refresh fires
+      store.$dispose()
+      await vi.advanceTimersByTimeAsync(600_000)
+
+      expect(mockRefreshToken).not.toHaveBeenCalled()
+    })
+  })
 })
