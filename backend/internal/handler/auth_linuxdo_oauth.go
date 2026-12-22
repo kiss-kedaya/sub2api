@@ -998,7 +998,7 @@ func (h *AuthHandler) resolveOAuthBindTarget(c *gin.Context) (*oauthBindTargetMe
 	}
 	// 与 jwt_auth.go / admin_auth.go 对齐：缺省、零值或非正 iat 一律 fail-closed 拒绝，
 	// 防止绕过 revoke-all-sessions / logout 吊销检查或触发 pending flow 回退到 session.CreatedAt。
-	if claims.IssuedAt == nil || claims.IssuedAt.Time.IsZero() || claims.IssuedAt.Time.Unix() <= 0 {
+	if claims.IssuedAt == nil || claims.IssuedAt.IsZero() || claims.IssuedAt.Unix() <= 0 {
 		return nil, service.ErrInvalidToken
 	}
 	if h.authService.IsAccessTokenRevoked(c.Request.Context(), user.ID, claims.IssuedAt.Time) {

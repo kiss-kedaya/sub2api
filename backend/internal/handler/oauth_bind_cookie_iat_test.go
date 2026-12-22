@@ -80,7 +80,7 @@ func TestResolveOAuthBindTarget_RejectsMissingZeroAndNonPositiveIAT(t *testing.T
 
 	// -62135596800 is Unix timestamp of Go's zero time.Time{} (year 0001-01-01T00:00:00Z).
 	zeroTimeEpoch := jwt.NewNumericDate(time.Unix(-62135596800, 0).UTC())
-	require.True(t, zeroTimeEpoch.Time.IsZero())
+	require.True(t, zeroTimeEpoch.IsZero())
 	unixZero := jwt.NewNumericDate(time.Unix(0, 0).UTC())
 	negativeIAT := jwt.NewNumericDate(time.Unix(-100, 0).UTC())
 	validNow := jwt.NewNumericDate(time.Now().UTC())
