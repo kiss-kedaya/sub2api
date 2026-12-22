@@ -137,6 +137,23 @@ func (h *AnnouncementHandler) MarkRead(c *gin.Context) {
 	response.Success(c, gin.H{"message": "ok"})
 }
 
+// MarkAllRead marks all visible announcements as read for current user
+// POST /api/v1/announcements/read-all
+func (h *AnnouncementHandler) MarkAllRead(c *gin.Context) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok || subject.UserID <= 0 {
+		response.Unauthorized(c, "User not found in context")
+		return
+	}
+
+	if err := h.announcementService.MarkAllRead(c.Request.Context(), subject.UserID); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, gin.H{"message": "ok"})
+}
+
 func parseBoolQuery(v string) bool {
 	switch strings.TrimSpace(strings.ToLower(v)) {
 	case "1", "true", "yes", "y", "on":

@@ -5378,6 +5378,9 @@ export function createMockApi(now = new Date()) {
         if (target && !target.read_at) target.read_at = new Date().toISOString()
         return { message: 'ok' }
       }
+      if (method === 'POST' && path === '/api/v1/announcements/read-all') {
+        return { message: 'ok' }
+      }
       if (method === 'POST' && path === '/api/v1/group-watch/notifications/read-all') {
         const ts = new Date().toISOString()
         for (const item of demoGroupWatchNotifications) {

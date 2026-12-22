@@ -243,15 +243,19 @@ func (s *AnnouncementService) List(ctx context.Context, params pagination.Pagina
 }
 
 // visibleForUser resolves the announcements a user may see plus their read map.
-// The list, the popup bootstrap, the unread summary and the detail view all go
-// through it so the targeting rules live in exactly one place.
+// The list, the popup bootstrap, the unread summary, the detail view and
+// mark-all-read all go through it so the tenant and targeting rules live in
+// exactly one place.
 func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) ([]Announcement, map[int64]time.Time, error) {
+	return s.visibleForUserAt(ctx, userID, time.Now())
+}
+
+func (s *AnnouncementService) visibleForUserAt(ctx context.Context, userID int64, now time.Time) ([]Announcement, map[int64]time.Time, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("get user: %w", err)
 	}
 
-	now := time.Now()
 	scope := s.resolveAnnouncementScopeForUser(ctx, user)
 	anns, err := s.announcementRepo.ListActiveForScope(ctx, now, scope)
 	if err != nil {
@@ -268,6 +272,9 @@ func (s *AnnouncementService) visibleForUser(ctx context.Context, userID int64) 
 
 	var activeGroupIDs map[int64]struct{}
 	if needSubs {
+		if s.userSubRepo == nil {
+			return nil, nil, ErrServiceUnavailable
+		}
 		activeSubs, err := s.userSubRepo.ListActiveByUserID(ctx, userID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("list active subscriptions: %w", err)
@@ -449,6 +456,46 @@ func (s *AnnouncementService) MarkRead(ctx context.Context, userID, announcement
 
 	if err := s.readRepo.MarkRead(ctx, announcementID, userID, now); err != nil {
 		return fmt.Errorf("mark read: %w", err)
+	}
+	return nil
+}
+
+// MarkAllRead marks every active, tenant-visible, targeting-matched unread
+// announcement for userID as read. It strictly reuses visibleForUserAt so a
+// caller can never mark announcements outside their exact tenant scope.
+func (s *AnnouncementService) MarkAllRead(ctx context.Context, userID int64) error {
+	if s == nil || s.announcementRepo == nil || s.readRepo == nil || s.userRepo == nil {
+		return ErrServiceUnavailable
+	}
+	now := time.Now()
+	visible, readMap, err := s.visibleForUserAt(ctx, userID, now)
+	if err != nil {
+		return err
+	}
+	if len(visible) == 0 {
+		return nil
+	}
+
+	unreadIDs := make([]int64, 0, len(visible))
+	for i := range visible {
+		if _, alreadyRead := readMap[visible[i].ID]; !alreadyRead {
+			unreadIDs = append(unreadIDs, visible[i].ID)
+		}
+	}
+	if len(unreadIDs) == 0 {
+		return nil
+	}
+
+	if batchRepo, ok := s.readRepo.(AnnouncementReadBatchRepository); ok {
+		if err := batchRepo.MarkReadBatch(ctx, userID, unreadIDs, now); err != nil {
+			return fmt.Errorf("mark all read: %w", err)
+		}
+		return nil
+	}
+	for _, id := range unreadIDs {
+		if err := s.readRepo.MarkRead(ctx, id, userID, now); err != nil {
+			return fmt.Errorf("mark all read: %w", err)
+		}
 	}
 	return nil
 }

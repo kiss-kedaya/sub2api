@@ -131,4 +131,63 @@ describe('StripePaymentView', () => {
     expect(loadStripe).toHaveBeenCalledWith('pk_test')
     expect(wrapper.text()).toContain(formatPaymentAmount(103, 'HKD', 'zh-CN'))
   })
+
+  it('校验并编码 return_url 中的 order_id，且拒绝非法 order_id 参数', async () => {
+    routeState.query = {
+      order_id: '42&evil=1',
+      client_secret: 'pi_secret_42',
+    }
+    const invalidWrapper = mountView()
+    await flushPromises()
+    expect(getOrder).not.toHaveBeenCalled()
+    expect(loadStripe).not.toHaveBeenCalled()
+    expect(invalidWrapper.text()).toContain('payment.stripeMissingParams')
+    invalidWrapper.unmount()
+
+    routeState.query = {
+      order_id: '42',
+      client_secret: 'pi_secret_42',
+    }
+    getOrder.mockResolvedValue({ data: orderFactory() })
+    stripeInstance.confirmPayment.mockResolvedValue({})
+
+    const wrapper = mountView()
+    await flushPromises()
+    await flushPromises()
+
+    // Mutating route.query.order_id after mount must not inject into return_url
+    routeState.query.order_id = '42&injected=1'
+    await wrapper.get('button.btn-stripe').trigger('click')
+    await flushPromises()
+
+    expect(stripeInstance.confirmPayment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmParams: {
+          return_url: `${window.location.origin}/payment/result?order_id=42&status=success`,
+        },
+      }),
+    )
+    wrapper.unmount()
+  })
+
+  it('卸载时清理自动跳转定时器，避免卸载后触发路由跳转', async () => {
+    vi.useFakeTimers()
+    try {
+      getOrder.mockResolvedValue({ data: orderFactory() })
+      stripeInstance.confirmPayment.mockResolvedValue({})
+
+      const wrapper = mountView()
+      await flushPromises()
+      await flushPromises()
+
+      await wrapper.get('button.btn-stripe').trigger('click')
+      await flushPromises()
+
+      wrapper.unmount()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(routerPush).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

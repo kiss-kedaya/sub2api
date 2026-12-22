@@ -52,10 +52,19 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   // Session-scoped dedup set — not reactive, used as a plain lookup only
   let shownPopupIds = new Set<number>()
 
+  let storeGeneration = 0
   let summaryGeneration = 0
   let listGeneration = 0
   let detailGeneration = 0
   let popupsGeneration = 0
+  let markAllGeneration = 0
+  let listInflightCount = 0
+  let markAllInflightCount = 0
+  let activeMarkAllSubmissions: Array<{ sessionGen: number; listGenAtStart: number; ids: Set<number> }> = []
+  let announcementMutationVersion = 0
+  let announcementMarkAllVersion = 0
+  let locallyReadAnnouncementIds = new Set<number>()
+  let locallyMarkedAllAnnouncementsReadAt: string | null = null
   let groupWatchListGeneration = 0
   let groupWatchMutationVersion = 0
   let locallyReadGroupWatchIds = new Set<number>()
@@ -140,18 +149,45 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       if (listLastFetch > 0 && Date.now() - listLastFetch < LIST_THROTTLE_MS) return
     }
 
+    const sessionGen = storeGeneration
     const generation = ++listGeneration
+    const mutationAtStart = announcementMutationVersion
+    const markAllAtStart = announcementMarkAllVersion
     listLastFetch = Date.now()
     listAbort?.abort()
     const controller = new AbortController()
     listAbort = controller
+    listInflightCount++
     loading.value = true
 
     const request = (async () => {
       try {
         const items = await announcementsAPI.list(false, { signal: controller.signal })
         if (generation !== listGeneration) return
-        announcements.value = items.slice(0, 20)
+        const reconciled = announcementMutationVersion === mutationAtStart
+          ? items
+          : items.map((item) => {
+              if (item.read_at) return item
+              if (announcementMarkAllVersion !== markAllAtStart && locallyMarkedAllAnnouncementsReadAt) {
+                return { ...item, read_at: locallyMarkedAllAnnouncementsReadAt }
+              }
+              if (locallyReadAnnouncementIds.has(item.id)) {
+                return { ...item, read_at: new Date().toISOString() }
+              }
+              return item
+            })
+        const sliced = reconciled.slice(0, 20)
+        announcements.value = sliced
+        // If a cold-start ensureList() that started BEFORE an in-flight markAllAsRead()
+        // resolves right before markAllAsRead() completes, include those items in the
+        // in-flight markAll submission so they are marked read instead of treated as new.
+        for (const sub of activeMarkAllSubmissions) {
+          if (sub.sessionGen === sessionGen && generation <= sub.listGenAtStart) {
+            for (const item of sliced) {
+              sub.ids.add(item.id)
+            }
+          }
+        }
         listLoaded.value = true
         listError.value = null
       } catch (err: unknown) {
@@ -160,7 +196,12 @@ export const useAnnouncementStore = defineStore('announcements', () => {
         listError.value = err instanceof Error ? err.message : String(err)
         console.error('Failed to fetch announcements:', err)
       } finally {
-        if (generation === listGeneration) loading.value = false
+        if (sessionGen === storeGeneration) {
+          listInflightCount = Math.max(0, listInflightCount - 1)
+          if (generation === listGeneration && listInflightCount === 0 && markAllInflightCount === 0) {
+            loading.value = false
+          }
+        }
       }
     })()
 
@@ -309,38 +350,91 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   }
 
   async function markAsRead(id: number) {
+    const sessionGen = storeGeneration
     try {
       await announcementsAPI.markRead(id)
+      if (sessionGen !== storeGeneration) return
+      announcementMutationVersion++
+      locallyReadAnnouncementIds.add(id)
       applyReadLocally(id, new Date().toISOString())
     } catch (err: unknown) {
+      if (sessionGen !== storeGeneration) return
       console.error('Failed to mark announcement as read:', err)
       throw err
     }
   }
 
   async function markAllAsRead() {
-    const unread = announcements.value.filter((a) => !a.read_at)
-    if (unread.length === 0) {
-      unreadCount.value = 0
+    const hasUnreadLoaded = announcements.value.some((a) => !a.read_at)
+    if (unreadCount.value === 0 && !hasUnreadLoaded) {
       return
     }
 
+    const sessionGen = storeGeneration
+    const markGen = ++markAllGeneration
+    const submittedIds = new Set(announcements.value.map((a) => a.id))
+    const submittedDetailIds = new Set(Object.keys(detailCache.value).map(Number))
+    const submission = {
+      sessionGen,
+      listGenAtStart: listGeneration,
+      ids: submittedIds,
+    }
+    activeMarkAllSubmissions.push(submission)
+    markAllInflightCount++
+
     try {
       loading.value = true
-      const results = await Promise.allSettled(
-        unread.map(async (a) => {
-          await announcementsAPI.markRead(a.id)
-          applyReadLocally(a.id, new Date().toISOString())
-        })
-      )
-      const failure = results.find((result) => result.status === 'rejected')
-      if (failure) throw (failure as PromiseRejectedResult).reason
-      unreadCount.value = 0
+      await announcementsAPI.markAllRead()
+      if (sessionGen !== storeGeneration) return
+
+      const nowISO = new Date().toISOString()
+      announcementMutationVersion++
+      announcementMarkAllVersion++
+      locallyMarkedAllAnnouncementsReadAt = nowISO
+
+      // Invalidate any in-flight summary poll started before markAllRead finished
+      // so a stale unread count cannot overwrite the freshly cleared badge.
+      summaryGeneration++
+      summaryAbort?.abort()
+      summaryAbort = null
+      summaryLoading.value = false
+      summaryLastFetch = 0
+
+      for (const item of announcements.value) {
+        if (submittedIds.has(item.id) && !item.read_at) {
+          item.read_at = nowISO
+        }
+      }
+      const nextDetailCache = { ...detailCache.value }
+      let detailChanged = false
+      for (const id of submittedDetailIds) {
+        const cached = nextDetailCache[id]
+        if (cached && !cached.read_at) {
+          nextDetailCache[id] = { ...cached, read_at: nowISO }
+          detailChanged = true
+        }
+      }
+      if (detailChanged) {
+        detailCache.value = nextDetailCache
+      }
+
+      const newlyArrivedUnread = announcements.value.filter(
+        (item) => !item.read_at && !submittedIds.has(item.id)
+      ).length
+      unreadCount.value = newlyArrivedUnread
     } catch (err: unknown) {
+      if (sessionGen !== storeGeneration) return
       console.error('Failed to mark all as read:', err)
       throw err
     } finally {
-      loading.value = false
+      const subIdx = activeMarkAllSubmissions.indexOf(submission)
+      if (subIdx !== -1) activeMarkAllSubmissions.splice(subIdx, 1)
+      if (sessionGen === storeGeneration) {
+        markAllInflightCount = Math.max(0, markAllInflightCount - 1)
+        if (markGen === markAllGeneration && markAllInflightCount === 0 && listInflightCount === 0) {
+          loading.value = false
+        }
+      }
     }
   }
 
@@ -438,10 +532,19 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   }
 
   function reset() {
+    storeGeneration++
     summaryGeneration++
     listGeneration++
     detailGeneration++
     popupsGeneration++
+    markAllGeneration++
+    listInflightCount = 0
+    markAllInflightCount = 0
+    activeMarkAllSubmissions = []
+    announcementMutationVersion++
+    announcementMarkAllVersion = 0
+    locallyReadAnnouncementIds = new Set<number>()
+    locallyMarkedAllAnnouncementsReadAt = null
     groupWatchListGeneration++
     groupWatchMutationVersion++
     locallyReadGroupWatchIds = new Set<number>()
@@ -530,6 +633,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     dismissPopup,
     markAsRead,
     markAllAsRead,
+    markAllRead: markAllAsRead,
     markGroupWatchRead,
     markAllGroupWatchRead,
     reset,

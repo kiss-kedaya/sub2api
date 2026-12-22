@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   popups: vi.fn(),
   getById: vi.fn(),
   markRead: vi.fn(),
+  markAllRead: vi.fn(),
 }))
 vi.mock('@/api', () => ({ announcementsAPI: api, groupWatchAPI: undefined }))
 

@@ -55,12 +55,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { isMobileDevice } from '@/utils/device'
-import { buildApiUrl } from '@/api/client'
+import { apiClient } from '@/api/client'
 
 interface StripeWithWechatPay {
   confirmWechatPayPayment(clientSecret: string, options: Record<string, unknown>): Promise<{ error?: { message?: string }; paymentIntent?: { status: string } }>
@@ -71,13 +71,25 @@ const METHOD_COLOR_CLASSES: Record<string, string> = {
   wechat_pay: 'text-[#15803d] dark:text-[#4ade80]',
 }
 const DEFAULT_METHOD_COLOR_CLASS = 'text-[#4f46e5] dark:text-[#818cf8]'
+// Reject empty strings, control characters, path traversal, and query/fragment delimiters.
+const VALID_ORDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/
+
+function readSingleQueryParam(value: unknown): string {
+  const raw = Array.isArray(value) ? value[0] : value
+  return typeof raw === 'string' ? raw.trim() : ''
+}
+
+function isValidOrderId(value: string): boolean {
+  return VALID_ORDER_ID_RE.test(value)
+}
 
 const { t } = useI18n()
 const route = useRoute()
 
-const orderId = String(route.query.order_id || '')
-const method = String(route.query.method || 'alipay')
-const amount = String(route.query.amount || '')
+const rawOrderId = readSingleQueryParam(route.query.order_id)
+const orderId = isValidOrderId(rawOrderId) ? rawOrderId : ''
+const method = readSingleQueryParam(route.query.method) || 'alipay'
+const amount = readSingleQueryParam(route.query.amount)
 
 const methodColorClass = computed(() => METHOD_COLOR_CLASSES[method] || DEFAULT_METHOD_COLOR_CLASS)
 
@@ -85,8 +97,11 @@ const error = ref('')
 const success = ref(false)
 const hint = ref(t('payment.stripePopup.redirecting'))
 
+let disposed = false
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let initTimeoutTimer: ReturnType<typeof setTimeout> | null = null
+let closeTimer: ReturnType<typeof setTimeout> | null = null
+let pollAbortController: AbortController | null = null
 let messageHandler: ((event: MessageEvent) => void) | null = null
 
 function closeWindow() { window.close() }
@@ -98,17 +113,56 @@ function clearInitTimeout() {
   }
 }
 
+function clearCloseTimer() {
+  if (closeTimer) {
+    clearTimeout(closeTimer)
+    closeTimer = null
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  if (pollAbortController) {
+    pollAbortController.abort()
+    pollAbortController = null
+  }
+}
+
+function scheduleClose() {
+  if (disposed) return
+  clearCloseTimer()
+  closeTimer = setTimeout(() => {
+    closeTimer = null
+    if (!disposed) {
+      closeWindow()
+    }
+  }, 2000)
+}
+
+function removeMessageHandler() {
+  if (messageHandler) {
+    window.removeEventListener('message', messageHandler)
+    messageHandler = null
+  }
+}
+
 onMounted(() => {
+  if (!orderId) {
+    error.value = t('payment.stripeMissingParams')
+    return
+  }
+
   messageHandler = (event: MessageEvent) => {
+    if (disposed) return
     if (event.origin !== window.location.origin) return
     if (event.data?.type !== 'STRIPE_POPUP_INIT') return
     // INIT 已到达，取消兜底超时，避免长时间的扫码支付被误判为超时。
     clearInitTimeout()
-    if (messageHandler) {
-      window.removeEventListener('message', messageHandler)
-      messageHandler = null
-    }
-    initStripe(event.data.clientSecret, event.data.publishableKey)
+    removeMessageHandler()
+    void initStripe(event.data.clientSecret, event.data.publishableKey)
   }
   window.addEventListener('message', messageHandler)
 
@@ -118,36 +172,40 @@ onMounted(() => {
 
   // 仅兜底“父窗口始终未发 STRIPE_POPUP_INIT”的场景。
   initTimeoutTimer = setTimeout(() => {
-    if (!error.value && !success.value) {
+    initTimeoutTimer = null
+    if (!disposed && !error.value && !success.value) {
       error.value = t('payment.stripePopup.timeout')
     }
   }, 15000)
 })
 
-onUnmounted(() => {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+onBeforeUnmount(() => {
+  disposed = true
+  stopPolling()
   clearInitTimeout()
-  if (messageHandler) {
-    window.removeEventListener('message', messageHandler)
-    messageHandler = null
-  }
+  clearCloseTimer()
+  removeMessageHandler()
 })
 
 async function initStripe(clientSecret: string, publishableKey: string) {
-  if (!clientSecret || !publishableKey) {
+  if (disposed) return
+  if (!orderId || !clientSecret || !publishableKey) {
     error.value = t('payment.stripeMissingParams')
     return
   }
   try {
     const { loadStripe } = await import('@stripe/stripe-js/pure')
+    if (disposed) return
     const stripe = await loadStripe(publishableKey)
+    if (disposed) return
     if (!stripe) { error.value = t('payment.stripeLoadFailed'); return }
 
-    const returnUrl = window.location.origin + '/payment/result?order_id=' + orderId + '&status=success'
+    const returnUrl = window.location.origin + '/payment/result?order_id=' + encodeURIComponent(orderId) + '&status=success'
 
     if (method === 'alipay') {
       // Alipay: redirect this popup to Alipay payment page
       const { error: err } = await stripe.confirmAlipayPayment(clientSecret, { return_url: returnUrl })
+      if (disposed) return
       if (err) error.value = err.message || t('payment.result.failed')
     } else if (method === 'wechat_pay') {
       // WeChat: Stripe shows its built-in QR dialog, user scans, promise resolves
@@ -155,44 +213,87 @@ async function initStripe(clientSecret: string, publishableKey: string) {
       const result = await (stripe as unknown as StripeWithWechatPay).confirmWechatPayPayment(clientSecret, {
         payment_method_options: { wechat_pay: { client: isMobileDevice() ? 'mobile_web' : 'web' } },
       })
+      if (disposed) return
       if (result.error) {
         error.value = result.error.message || t('payment.result.failed')
       } else if (result.paymentIntent?.status === 'succeeded') {
         success.value = true
-        setTimeout(closeWindow, 2000)
+        scheduleClose()
       } else {
         // Payment not completed (user closed QR dialog)
         startPolling()
       }
     }
   } catch (err: unknown) {
+    if (disposed) return
     error.value = extractI18nErrorMessage(err, t, 'payment.errors', t('payment.stripeLoadFailed'))
   }
 }
 
+function isTerminalPollError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const obj = err as {
+    name?: unknown
+    code?: unknown
+    status?: unknown
+    response?: { status?: unknown }
+  }
+  const code = typeof obj.code === 'string' ? obj.code : ''
+  const name = typeof obj.name === 'string' ? obj.name : ''
+  if (code === 'ERR_CANCELED' || name === 'CanceledError' || name === 'AbortError') {
+    return false
+  }
+  if (code === 'TOKEN_REFRESH_UNAVAILABLE') {
+    return false
+  }
+  if (code === 'TOKEN_REFRESH_FAILED' || code === 'AUTH_SESSION_CHANGED') {
+    return true
+  }
+  const status =
+    typeof obj.status === 'number'
+      ? obj.status
+      : typeof obj.response?.status === 'number'
+        ? obj.response.status
+        : 0
+  if (status === 0 || status >= 500) {
+    return false
+  }
+  return status === 400 || status === 401 || status === 403 || status === 404
+}
+
 function startPolling() {
+  if (disposed || !orderId) return
+  stopPolling()
+  const encodedOrderId = encodeURIComponent(orderId)
   let inFlight = false
   pollTimer = setInterval(async () => {
     // 防重入：接口响应慢于轮询间隔时避免并发重叠请求。
-    if (inFlight) return
+    if (disposed || inFlight) return
     inFlight = true
+    const controller = new AbortController()
+    pollAbortController = controller
     try {
-      // access token 存储在 localStorage 的 'auth_token' 键下（见 api/client.ts），
-      // 之前误读 'token' 导致轮询请求不带认证、永远 401，支付成功无法被检测到。
-      const token = localStorage.getItem('auth_token') || ''
-      const res = await fetch(buildApiUrl(`/payment/orders/${orderId}`), {
-        headers: token ? { Authorization: 'Bearer ' + token } : {},
-        credentials: 'include',
+      // Use apiClient so 401 responses automatically trigger token refresh and retry.
+      const res = await apiClient.get<{ status?: string }>(`/payment/orders/${encodedOrderId}`, {
+        signal: controller.signal,
       })
-      if (!res.ok) return
-      const data = await res.json()
-      const status = data?.data?.status
+      if (disposed) return
+      const status = res.data?.status
       if (status === 'COMPLETED' || status === 'PAID') {
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+        stopPolling()
         success.value = true
-        setTimeout(closeWindow, 2000)
+        scheduleClose()
       }
-    } catch { /* ignore */ } finally {
+    } catch (err: unknown) {
+      if (disposed) return
+      if (isTerminalPollError(err)) {
+        stopPolling()
+        error.value = extractI18nErrorMessage(err, t, 'payment.errors', t('payment.result.failed'))
+      }
+    } finally {
+      if (pollAbortController === controller) {
+        pollAbortController = null
+      }
       inFlight = false
     }
   }, 3000)

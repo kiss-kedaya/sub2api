@@ -98,3 +98,9 @@ type AnnouncementReadRepository interface {
 	GetReadMapByUsers(ctx context.Context, announcementID int64, userIDs []int64) (map[int64]time.Time, error)
 	CountByAnnouncementID(ctx context.Context, announcementID int64) (int64, error)
 }
+
+// AnnouncementReadBatchRepository is an optional batch optimization on AnnouncementReadRepository
+// used by MarkAllRead to persist multiple read receipts in a single idempotent statement.
+type AnnouncementReadBatchRepository interface {
+	MarkReadBatch(ctx context.Context, userID int64, announcementIDs []int64, readAt time.Time) error
+}
