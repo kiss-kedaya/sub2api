@@ -5,7 +5,7 @@
       :loading="statsLoading"
       :show-account-cost="false"
       :strike-standard-cost="false"
-      :owner-cost-label="t('subsiteAdmin.usage.ownerCost')"
+      :owner-cost-label="ownerCostLabel"
     />
 
     <!-- Tenant-scoped Usage Charts (reusing main-site TokenUsageTrend & ModelDistributionChart) -->
@@ -80,15 +80,28 @@
               {{ t('subsiteAdmin.usage.tabs.ranking') }}
             </button>
           </div>
-          <div class="flex items-center gap-2" data-testid="subsite-usage-ranking-public-toggle">
-            <span class="text-xs text-muted">{{ t('subsiteAdmin.usage.rankingPublicLabel') }}</span>
-            <USwitch
-              :model-value="rankingPublicEnabled"
-              :disabled="savingRankingPublic"
-              :aria-label="t('subsiteAdmin.usage.rankingPublicLabel')"
-              data-testid="subsite-usage-ranking-public-switch"
-              @update:model-value="toggleRankingPublic"
-            />
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <div class="flex items-center" data-testid="subsite-usage-show-owner-cost-toggle">
+              <UCheckbox
+                :model-value="showOwnerCost"
+                size="sm"
+                :label="t('subsiteAdmin.usage.showOwnerCostLabel')"
+                :ui="{ label: 'text-xs font-normal text-muted select-none cursor-pointer' }"
+                data-testid="subsite-usage-show-owner-cost-checkbox"
+                @update:model-value="onShowOwnerCostChange"
+              />
+            </div>
+            <span class="hidden h-3.5 w-px bg-gray-200/80 dark:bg-dark-700/80 sm:block" aria-hidden="true" />
+            <div class="flex items-center gap-2" data-testid="subsite-usage-ranking-public-toggle">
+              <span class="text-xs text-muted">{{ t('subsiteAdmin.usage.rankingPublicLabel') }}</span>
+              <USwitch
+                :model-value="rankingPublicEnabled"
+                :disabled="savingRankingPublic"
+                :aria-label="t('subsiteAdmin.usage.rankingPublicLabel')"
+                data-testid="subsite-usage-ranking-public-switch"
+                @update:model-value="toggleRankingPublic"
+              />
+            </div>
           </div>
         </div>
         <UsageFilters
@@ -139,7 +152,7 @@
           :columns="visibleColumns"
           :show-account-billing="false"
           :show-upstream-endpoint="false"
-          :owner-cost-label="t('subsiteAdmin.usage.ownerCost')"
+          :owner-cost-label="ownerCostLabel"
           :distributed-upstream-label="t('admin.usage.distributedUpstream')"
           :server-side-sort="true"
           :default-sort-key="sortState.sort_by"
@@ -377,6 +390,28 @@ const ALWAYS_VISIBLE = ['user', 'created_at']
 const DEFAULT_HIDDEN_COLUMNS = ['reasoning_effort', 'request_id', 'user_agent', 'note']
 const HIDDEN_COLUMNS_KEY = 'subsite-usage-hidden-columns'
 const NOTE_COLUMN_DEFAULT_MIGRATION_KEY = 'subsite-usage-note-column-hidden-v1'
+const SHOW_OWNER_COST_KEY = 'subsite-usage-show-owner-cost'
+
+const loadInitialShowOwnerCost = (): boolean => {
+  try {
+    return localStorage.getItem(SHOW_OWNER_COST_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+const showOwnerCost = ref<boolean>(loadInitialShowOwnerCost())
+const ownerCostLabel = computed(() => (showOwnerCost.value ? t('subsiteAdmin.usage.ownerCost') : ''))
+
+const onShowOwnerCostChange = (value: boolean | 'indeterminate') => {
+  const next = value === true
+  showOwnerCost.value = next
+  try {
+    localStorage.setItem(SHOW_OWNER_COST_KEY, next ? '1' : '0')
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const loadInitialHiddenColumns = (): Set<string> => {
   let hidden = new Set(DEFAULT_HIDDEN_COLUMNS)

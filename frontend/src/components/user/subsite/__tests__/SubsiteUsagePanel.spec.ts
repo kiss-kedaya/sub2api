@@ -370,6 +370,48 @@ describe('SubsiteUsagePanel', () => {
     wrapper.unmount()
   })
 
+  it('toggles owner cost visibility across stats cards and usage table and persists in localStorage', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const checkboxBtn = wrapper.get('[data-testid="subsite-usage-show-owner-cost-toggle"] button[role="checkbox"]')
+    const statsCards = wrapper.findComponent({ name: 'UsageStatsCards' })
+    const table = wrapper.findComponent({ name: 'UsageTable' })
+
+    expect(checkboxBtn.attributes('aria-checked')).toBe('true')
+    expect(statsCards.props('ownerCostLabel')).toBe('subsiteAdmin.usage.ownerCost')
+    expect(table.props('ownerCostLabel')).toBe('subsiteAdmin.usage.ownerCost')
+
+    await checkboxBtn.trigger('click')
+    await flushPromises()
+
+    expect(checkboxBtn.attributes('aria-checked')).toBe('false')
+    expect(localStorage.getItem('subsite-usage-show-owner-cost')).toBe('0')
+    expect(statsCards.props('ownerCostLabel')).toBe('')
+    expect(table.props('ownerCostLabel')).toBe('')
+    wrapper.unmount()
+
+    // Persisted hidden preference survives remount and can be re-enabled.
+    const remounted = mountPanel()
+    await flushPromises()
+    const remountedBtn = remounted.get('[data-testid="subsite-usage-show-owner-cost-toggle"] button[role="checkbox"]')
+    const remountedStats = remounted.findComponent({ name: 'UsageStatsCards' })
+    const remountedTable = remounted.findComponent({ name: 'UsageTable' })
+
+    expect(remountedBtn.attributes('aria-checked')).toBe('false')
+    expect(remountedStats.props('ownerCostLabel')).toBe('')
+    expect(remountedTable.props('ownerCostLabel')).toBe('')
+
+    await remountedBtn.trigger('click')
+    await flushPromises()
+
+    expect(remountedBtn.attributes('aria-checked')).toBe('true')
+    expect(localStorage.getItem('subsite-usage-show-owner-cost')).toBe('1')
+    expect(remountedStats.props('ownerCostLabel')).toBe('subsiteAdmin.usage.ownerCost')
+    expect(remountedTable.props('ownerCostLabel')).toBe('subsiteAdmin.usage.ownerCost')
+    remounted.unmount()
+  })
+
   it('exports CSV via saveAs and emits view-user when clicking a user row', async () => {
     const wrapper = mountPanel()
     await flushPromises()

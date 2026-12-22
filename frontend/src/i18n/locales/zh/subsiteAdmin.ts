@@ -2593,6 +2593,7 @@ export default {
     granularityHour: '按小时',
     chartsTitle: '用量趋势与模型分布',
     ownerCost: '成本',
+    showOwnerCostLabel: '显示成本',
     tabs: {
       usage: '用量明细',
       errors: '错误请求',
