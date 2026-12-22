@@ -1,5 +1,5 @@
 import type { Account, AccountListItem, UpstreamKind } from '@/types'
-import { sanitizeUrl } from '@/utils/url'
+import { sanitizeUrl } from './url'
 
 const DISPLAYABLE_UPSTREAM_KINDS = new Set<UpstreamKind>(['sub2api', 'standard_relay', 'newapi', 'openai_compatible'])
 
@@ -54,6 +54,40 @@ export function normalizeUpstreamHostFromUrl(raw?: string | null): { host: strin
   } catch {
     return null
   }
+}
+
+/**
+ * Returns the strictly allowlisted non-secret upstream URL strings for an
+ * account, matching the backend's account search fields (never api_key or
+ * other credential secrets).
+ */
+export function getAccountSearchableUpstreamUrls(account: Account | AccountListItem): string[] {
+  const credentials = account.credentials as Record<string, unknown> | undefined
+  const extra = account.extra as Record<string, unknown> | undefined
+  const apiBaseUrls = credentials?.api_base_urls as Record<string, unknown> | undefined
+
+  const candidates = [
+    credentials?.base_url,
+    credentials?.custom_base_url,
+    apiBaseUrls?.chat_completions,
+    apiBaseUrls?.responses,
+    apiBaseUrls?.anthropic,
+    apiBaseUrls?.gemini,
+    extra?.custom_base_url,
+    extra?.upstream_billing_site
+  ]
+
+  return candidates.filter((value): value is string => typeof value === 'string' && value.length > 0)
+}
+
+/**
+ * Case-insensitive substring match against an account's allowlisted non-secret
+ * upstream URL fields.
+ */
+export function accountMatchesUpstreamUrlSearch(account: Account | AccountListItem, rawSearch: string): boolean {
+  const needle = rawSearch.trim().toLowerCase()
+  if (!needle) return false
+  return getAccountSearchableUpstreamUrls(account).some((url) => url.toLowerCase().includes(needle))
 }
 
 /**

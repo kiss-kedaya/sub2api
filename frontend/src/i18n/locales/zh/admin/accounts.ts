@@ -179,7 +179,7 @@ export default {
       crsBack: '返回',
       editAccount: '编辑账号',
       deleteAccount: '删除账号',
-      searchAccounts: '搜索账号名称或 ID...',
+      searchAccounts: '搜索账号名称、ID 或上游 URL...',
       notes: '备注',
       notesPlaceholder: '请输入备注',
       notesHint: '备注可选',
