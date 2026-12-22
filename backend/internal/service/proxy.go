@@ -62,17 +62,39 @@ func ProxyOriginChanged(oldProtocol, oldHost string, oldPort int, newProtocol, n
 // It fails closed (returns an error, NEVER silently degrading to direct IP) when
 // lookup fails or the resolved proxy does not match the account's tenant.
 func ResolveAccountProxyURL(ctx context.Context, account *Account, proxyRepo ProxyRepository) (string, error) {
+	proxy, err := resolveAccountProxy(ctx, account, proxyRepo)
+	if err != nil || proxy == nil {
+		return "", err
+	}
+	if account.Proxy == nil {
+		account.Proxy = proxy
+	}
+	return proxy.URL(), nil
+}
+
+// ResolveAccountProxyURLReadOnly resolves the outbound proxy URL for an account
+// with the same fail-closed and tenant-isolation semantics as ResolveAccountProxyURL,
+// without mutating account.Proxy. Safe to call concurrently on shared *Account pointers.
+func ResolveAccountProxyURLReadOnly(ctx context.Context, account *Account, proxyRepo ProxyRepository) (string, error) {
+	proxy, err := resolveAccountProxy(ctx, account, proxyRepo)
+	if err != nil || proxy == nil {
+		return "", err
+	}
+	return proxy.URL(), nil
+}
+
+func resolveAccountProxy(ctx context.Context, account *Account, proxyRepo ProxyRepository) (*Proxy, error) {
 	if account == nil || account.ProxyID == nil {
-		return "", nil
+		return nil, nil
 	}
 	if account.Proxy != nil {
 		if !ProxySubsiteIDEqual(account.SubsiteID, account.Proxy.SubsiteID) {
-			return "", ErrProxyNotFound
+			return nil, ErrProxyNotFound
 		}
-		return account.Proxy.URL(), nil
+		return account.Proxy, nil
 	}
 	if proxyRepo == nil {
-		return "", ErrProxyNotFound
+		return nil, ErrProxyNotFound
 	}
 	var (
 		proxy *Proxy
@@ -81,20 +103,19 @@ func ResolveAccountProxyURL(ctx context.Context, account *Account, proxyRepo Pro
 	if account.SubsiteID != nil {
 		sr, ok := proxyRepo.(SubsiteProxyRepository)
 		if !ok || sr == nil {
-			return "", ErrProxyNotFound
+			return nil, ErrProxyNotFound
 		}
 		proxy, err = sr.GetByIDForSubsite(ctx, *account.SubsiteID, *account.ProxyID)
 	} else {
 		proxy, err = proxyRepo.GetByID(ctx, *account.ProxyID)
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if proxy == nil || !ProxySubsiteIDEqual(account.SubsiteID, proxy.SubsiteID) {
-		return "", ErrProxyNotFound
+		return nil, ErrProxyNotFound
 	}
-	account.Proxy = proxy
-	return proxy.URL(), nil
+	return proxy, nil
 }
 
 func (p *Proxy) IsActive() bool {

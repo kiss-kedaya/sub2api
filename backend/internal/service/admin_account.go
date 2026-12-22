@@ -2383,6 +2383,10 @@ func (s *adminServiceImpl) ResetAccountQuota(ctx context.Context, id int64) erro
 	return s.accountRepo.ResetQuotaUsedAndClearRateLimitCooldown(ctx, id)
 }
 
+func (s *adminServiceImpl) resolvePrivacyProxyURL(ctx context.Context, account *Account) (string, error) {
+	return ResolveAccountProxyURLReadOnly(ctx, account, s.proxyRepo)
+}
+
 // EnsureOpenAIPrivacy 检查 OpenAI OAuth 账号是否已设置 privacy_mode，
 // 未设置则调用 disableOpenAITraining 并持久化到 Extra，返回设置的 mode 值。
 func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Account) string {
@@ -2405,11 +2409,10 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 		return ""
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "ensure_openai_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		return ""
 	}
 
 	mode := disableOpenAITraining(ctx, s.privacyClientFactory, token, proxyURL)
@@ -2439,11 +2442,10 @@ func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Acco
 		return ""
 	}
 
-	var proxyURL string
-	if account.ProxyID != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "force_openai_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		return ""
 	}
 
 	mode := disableOpenAITraining(ctx, s.privacyClientFactory, token, proxyURL)
@@ -2482,11 +2484,10 @@ func (s *adminServiceImpl) EnsureAntigravityPrivacy(ctx context.Context, account
 
 	projectID, _ := account.Credentials["project_id"].(string)
 
-	var proxyURL string
-	if account.ProxyID != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "ensure_antigravity_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		return ""
 	}
 
 	mode := setAntigravityPrivacy(ctx, token, projectID, proxyURL)
@@ -2515,11 +2516,10 @@ func (s *adminServiceImpl) ForceAntigravityPrivacy(ctx context.Context, account 
 
 	projectID, _ := account.Credentials["project_id"].(string)
 
-	var proxyURL string
-	if account.ProxyID != nil {
-		if p, err := s.proxyRepo.GetByID(ctx, *account.ProxyID); err == nil && p != nil {
-			proxyURL = p.URL()
-		}
+	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
+	if err != nil {
+		logger.LegacyPrintf("service.admin", "force_antigravity_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		return ""
 	}
 
 	mode := setAntigravityPrivacy(ctx, token, projectID, proxyURL)

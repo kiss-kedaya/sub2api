@@ -40,6 +40,15 @@ func (h *TotpHandler) SetTwoFactorRateLimiter(limiter twoFactorRateLimiter) {
 	h.twoFactorLimiter = limiter
 }
 
+// SetPasswordAttemptLimiter 注入 TOTP 绑定密码校验的独立失败预算器并透传给 TotpService。
+// 严禁复用 twoFactorLimiter（2fa:verify:user: 桶）。
+func (h *TotpHandler) SetPasswordAttemptLimiter(limiter service.APIKeyPasswordAttemptLimiter) {
+	if h == nil || h.totpService == nil {
+		return
+	}
+	h.totpService.SetPasswordAttemptLimiter(limiter)
+}
+
 // SetPersonalAPIKeyRevoker 注入个人接口密钥吊销器并透传给 TotpService（由路由装配）。
 func (h *TotpHandler) SetPersonalAPIKeyRevoker(revoker service.PersonalAPIKeyRevoker) {
 	if h == nil || h.totpService == nil {

@@ -33,19 +33,21 @@ import (
 )
 
 var (
-	ErrUserNotFound             = infraerrors.NotFound("USER_NOT_FOUND", "user not found")
-	ErrPasswordIncorrect        = infraerrors.BadRequest("PASSWORD_INCORRECT", "current password is incorrect")
-	ErrBalanceNegative          = infraerrors.BadRequest("BALANCE_NEGATIVE", "balance cannot be negative")
-	ErrInsufficientPerms        = infraerrors.Forbidden("INSUFFICIENT_PERMISSIONS", "insufficient permissions")
-	ErrUserSecurityStateChanged = infraerrors.Conflict("USER_SECURITY_STATE_CHANGED", "user security state changed; refresh and retry")
-	ErrNotifyCodeUserRateLimit  = infraerrors.TooManyRequests("NOTIFY_CODE_USER_RATE_LIMIT", "too many verification codes requested, please try again later")
-	ErrAvatarInvalid            = infraerrors.BadRequest("AVATAR_INVALID", "avatar must be a valid image data URL or http(s) URL")
-	ErrAvatarTooLarge           = infraerrors.BadRequest("AVATAR_TOO_LARGE", "avatar image must be 100KB or smaller")
-	ErrAvatarNotImage           = infraerrors.BadRequest("AVATAR_NOT_IMAGE", "avatar content must be an image")
-	ErrAvatarUnsupportedType    = infraerrors.BadRequest("AVATAR_UNSUPPORTED_TYPE", "avatar must be a PNG, JPEG or WebP image")
-	ErrIdentityProviderInvalid  = infraerrors.BadRequest("IDENTITY_PROVIDER_INVALID", "identity provider is invalid")
-	ErrIdentityRedirectInvalid  = infraerrors.BadRequest("IDENTITY_REDIRECT_INVALID", "identity redirect path is invalid")
-	ErrIdentityUnbindLastMethod = infraerrors.Conflict(
+	ErrUserNotFound              = infraerrors.NotFound("USER_NOT_FOUND", "user not found")
+	ErrPasswordIncorrect         = infraerrors.BadRequest("PASSWORD_INCORRECT", "current password is incorrect")
+	ErrPasswordChangeRateLimited = infraerrors.TooManyRequests("PASSWORD_CHANGE_RATE_LIMITED", "too many password verification attempts, please try again later")
+	ErrPasswordVerifyUnavailable = infraerrors.ServiceUnavailable("PASSWORD_VERIFY_UNAVAILABLE", "password verification is temporarily unavailable, please try again later")
+	ErrBalanceNegative           = infraerrors.BadRequest("BALANCE_NEGATIVE", "balance cannot be negative")
+	ErrInsufficientPerms         = infraerrors.Forbidden("INSUFFICIENT_PERMISSIONS", "insufficient permissions")
+	ErrUserSecurityStateChanged  = infraerrors.Conflict("USER_SECURITY_STATE_CHANGED", "user security state changed; refresh and retry")
+	ErrNotifyCodeUserRateLimit   = infraerrors.TooManyRequests("NOTIFY_CODE_USER_RATE_LIMIT", "too many verification codes requested, please try again later")
+	ErrAvatarInvalid             = infraerrors.BadRequest("AVATAR_INVALID", "avatar must be a valid image data URL or http(s) URL")
+	ErrAvatarTooLarge            = infraerrors.BadRequest("AVATAR_TOO_LARGE", "avatar image must be 100KB or smaller")
+	ErrAvatarNotImage            = infraerrors.BadRequest("AVATAR_NOT_IMAGE", "avatar content must be an image")
+	ErrAvatarUnsupportedType     = infraerrors.BadRequest("AVATAR_UNSUPPORTED_TYPE", "avatar must be a PNG, JPEG or WebP image")
+	ErrIdentityProviderInvalid   = infraerrors.BadRequest("IDENTITY_PROVIDER_INVALID", "identity provider is invalid")
+	ErrIdentityRedirectInvalid   = infraerrors.BadRequest("IDENTITY_REDIRECT_INVALID", "identity redirect path is invalid")
+	ErrIdentityUnbindLastMethod  = infraerrors.Conflict(
 		"IDENTITY_UNBIND_LAST_METHOD",
 		"bind another sign-in method before unbinding this provider",
 	)
@@ -473,6 +475,7 @@ type UserService struct {
 	authCacheInvalidator    APIKeyAuthCacheInvalidator
 	billingCache            BillingCache
 	noEmailCacheInvalidator BalanceNotifyNoEmailCacheInvalidator
+	passwordLimiter         APIKeyPasswordAttemptLimiter
 	lastActiveTouchL1       sync.Map
 	lastActiveTouchL1Ops    atomic.Uint64
 	lastActiveTouchL1Mu     sync.Mutex
@@ -524,6 +527,52 @@ func (s *UserService) SetSubsiteSecurityReader(reader SubsiteSecurityReader) {
 		return
 	}
 	s.subsiteSecurityReader = reader
+}
+
+// SetPasswordAttemptLimiter attaches an isolated per-user password-change attempt
+// limiter (password_change:verify:user:) for current-password verification.
+func (s *UserService) SetPasswordAttemptLimiter(limiter APIKeyPasswordAttemptLimiter) {
+	if s == nil {
+		return
+	}
+	s.passwordLimiter = limiter
+}
+
+// verifyPasswordWithAttemptBudget enforces per-user password verification rate
+// limiting with fail-closed semantics when the backing limiter store is unavailable.
+func verifyPasswordWithAttemptBudget(
+	ctx context.Context,
+	limiter APIKeyPasswordAttemptLimiter,
+	userID int64,
+	password string,
+	verify func() bool,
+) error {
+	if password == "" {
+		return ErrPasswordIncorrect
+	}
+	if limiter != nil {
+		allowed, retryAfter, err := limiter.Check(ctx, userID)
+		if err != nil {
+			return ErrPasswordVerifyUnavailable
+		}
+		if !allowed {
+			if retryAfter <= 0 {
+				retryAfter = time.Minute
+			}
+			seconds := int64(retryAfter / time.Second)
+			if retryAfter%time.Second > 0 {
+				seconds++
+			}
+			return ErrPasswordChangeRateLimited.WithMetadata(map[string]string{"retry_after": strconv.FormatInt(seconds, 10)})
+		}
+	}
+	if !verify() {
+		return ErrPasswordIncorrect
+	}
+	if limiter != nil {
+		limiter.Reset(ctx, userID)
+	}
+	return nil
 }
 
 // EnableAsyncLastActiveTouch offloads best-effort users.last_active_at updates
@@ -1519,9 +1568,11 @@ func (s *UserService) ChangePassword(ctx context.Context, userID int64, req Chan
 		return fmt.Errorf("get user: %w", err)
 	}
 
-	// 验证当前密码
-	if !user.CheckPassword(req.CurrentPassword) {
-		return ErrPasswordIncorrect
+	// 验证当前密码（先走按用户独立失败预算再做 bcrypt，Redis 异常时 fail-closed，成功清零）
+	if err := verifyPasswordWithAttemptBudget(ctx, s.passwordLimiter, user.ID, req.CurrentPassword, func() bool {
+		return user.CheckPassword(req.CurrentPassword)
+	}); err != nil {
+		return err
 	}
 
 	if err := user.SetPassword(req.NewPassword); err != nil {

@@ -186,3 +186,82 @@ func TestConfigureAccountVerificationBudgetsWiresPasskeyPasswordBudget(t *testin
 	require.ErrorIs(t, err, service.ErrAPIKeyPasswordRateLimited,
 		"6th passkey password attempt must be rate-limited even with the right password")
 }
+
+type budgetWiringSettingRepo struct {
+	service.SettingRepository
+	values map[string]string
+}
+
+func (r *budgetWiringSettingRepo) GetValue(_ context.Context, key string) (string, error) {
+	return r.values[key], nil
+}
+
+func (r *budgetWiringSettingRepo) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := r.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func TestConfigureAccountVerificationBudgetsWiresTotpSetupAndPasswordChangeBudgets(t *testing.T) {
+	redisServer := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+
+	users := newBudgetWiringUsers(t, "correct-password")
+	settingRepo := &budgetWiringSettingRepo{values: map[string]string{
+		service.SettingKeyTotpEnabled:        "true",
+		service.SettingKeyEmailVerifyEnabled: "false",
+	}}
+	settingSvc := service.NewSettingService(settingRepo, &config.Config{})
+
+	totpSvc := service.NewTotpService(users, nil, nil, settingSvc, nil, nil)
+	totpHandler := handler.NewTotpHandler(totpSvc)
+	userSvc := service.NewUserService(users, nil, nil, nil)
+	authSvc := service.NewAuthService(nil, users, nil, nil, &config.Config{}, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+	userHandler := handler.NewUserHandler(userSvc, authSvc, nil, nil, nil, nil)
+
+	configureAccountVerificationBudgets(&handler.Handlers{
+		Totp: totpHandler,
+		User: userHandler,
+	}, client)
+
+	ctx := context.Background()
+
+	// 1. TOTP setup password verification: 5 wrong attempts -> 6th blocked, NEVER touching 2fa:verify:user:.
+	for i := 1; i <= 5; i++ {
+		_, err := totpSvc.InitiateSetup(ctx, 21, "", "wrong-password")
+		require.ErrorIs(t, err, service.ErrPasswordIncorrect, "totp setup guess %d", i)
+		time.Sleep(25 * time.Millisecond)
+	}
+	_, err := totpSvc.InitiateSetup(ctx, 21, "", "correct-password")
+	require.ErrorIs(t, err, service.ErrTotpTooManyAttempts)
+
+	// 2. Password change verification: 5 wrong attempts -> 6th blocked in its own bucket.
+	for i := 1; i <= 5; i++ {
+		err = userSvc.ChangePassword(ctx, 21, service.ChangePasswordRequest{
+			CurrentPassword: "wrong-password",
+			NewPassword:     "NewPass!1234",
+		})
+		require.ErrorIs(t, err, service.ErrPasswordIncorrect, "password change guess %d", i)
+		time.Sleep(25 * time.Millisecond)
+	}
+	err = userSvc.ChangePassword(ctx, 21, service.ChangePasswordRequest{
+		CurrentPassword: "correct-password",
+		NewPassword:     "NewPass!1234",
+	})
+	require.ErrorIs(t, err, service.ErrPasswordChangeRateLimited)
+
+	var sawTotpSetupBucket, sawPwdChangeBucket, sawTwoFactorBucket bool
+	for _, key := range redisServer.Keys() {
+		sawTotpSetupBucket = sawTotpSetupBucket || strings.Contains(key, middleware.TotpSetupPasswordRateLimitKey(21))
+		sawPwdChangeBucket = sawPwdChangeBucket || strings.Contains(key, middleware.PasswordChangeRateLimitKey(21))
+		sawTwoFactorBucket = sawTwoFactorBucket || strings.Contains(key, middleware.TwoFactorRateLimitKey(21))
+	}
+	require.True(t, sawTotpSetupBucket, "totp setup password failures must use dedicated totp_setup_password bucket")
+	require.True(t, sawPwdChangeBucket, "password change failures must use dedicated password_change bucket")
+	require.False(t, sawTwoFactorBucket, "password failures must NEVER touch 2fa:verify:user: bucket")
+}

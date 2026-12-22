@@ -14,6 +14,15 @@ import (
 	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 )
 
+// SetPasswordAttemptLimiter attaches an isolated per-user password-change attempt
+// limiter for re-binding an already-bound email (skipped during firstRealEmailBind).
+func (s *AuthService) SetPasswordAttemptLimiter(limiter APIKeyPasswordAttemptLimiter) {
+	if s == nil {
+		return
+	}
+	s.passwordLimiter = limiter
+}
+
 // BindEmailIdentity verifies and binds a local email/password identity to the
 // current user, or replaces the existing bound primary email.
 func (s *AuthService) BindEmailIdentity(
@@ -49,11 +58,18 @@ func (s *AuthService) BindEmailIdentity(
 		return nil, err
 	}
 	firstRealEmailBind := !hasBindableEmailIdentitySubject(currentUser.Email)
-	if firstRealEmailBind && len(password) < 6 {
-		return nil, infraerrors.BadRequest("PASSWORD_TOO_SHORT", "password must be at least 6 characters")
-	}
-	if !firstRealEmailBind && !s.CheckPassword(password, currentUser.PasswordHash) {
-		return nil, ErrPasswordIncorrect
+	if firstRealEmailBind {
+		if len(password) < 6 {
+			return nil, infraerrors.BadRequest("PASSWORD_TOO_SHORT", "password must be at least 6 characters")
+		}
+	} else {
+		// Replacing an already-bound email verifies the current password: enforce
+		// the isolated per-user failure budget (never applied to firstRealEmailBind).
+		if err := verifyPasswordWithAttemptBudget(ctx, s.passwordLimiter, currentUser.ID, password, func() bool {
+			return s.CheckPassword(password, currentUser.PasswordHash)
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := s.ensureEmailIdentityAvailableForUser(ctx, currentUser, normalizedEmail); err != nil {

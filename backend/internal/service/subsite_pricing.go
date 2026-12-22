@@ -192,7 +192,8 @@ func ComputeSubsiteImageFloorRateWithOwnerDiscount(
 }
 
 // ComputeSubsiteEffectiveRate ensures configuredRate never drops below floorRate.
-// No upper markup ceiling is enforced; invalid/non-positive values fall back to floorRate.
+// The legacy maxMarkupRatio parameter is deprecated and ignored (uncapped subsite
+// pricing); invalid/non-positive values fall back to floorRate.
 func ComputeSubsiteEffectiveRate(floorRate, configuredRate, _ float64) float64 {
 	if math.IsNaN(floorRate) || math.IsInf(floorRate, 0) || floorRate < 0 {
 		floorRate = 0

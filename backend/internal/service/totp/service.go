@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +35,13 @@ var (
 type SecretEncryptor interface {
 	Encrypt(plaintext string) (string, error)
 	Decrypt(ciphertext string) (string, error)
+}
+
+// PasswordAttemptLimiter bounds per-user password verification attempts on
+// TOTP setup using an isolated bucket (never shared with 2fa:verify:user:).
+type PasswordAttemptLimiter interface {
+	Check(ctx context.Context, userID int64) (allowed bool, retryAfter time.Duration, err error)
+	Reset(ctx context.Context, userID int64)
 }
 
 // TotpSetupSession represents a TOTP setup session.
@@ -113,6 +121,7 @@ type TotpService struct {
 	cryptoSecurity        CryptoSecurity
 	personalAPIKeyRevoker PersonalAPIKeyRevoker
 	subsiteResolver       SubsiteResolver
+	passwordLimiter       PasswordAttemptLimiter
 	hooks                 RuntimeHooks
 }
 
@@ -157,6 +166,15 @@ func (s *TotpService) SetSubsiteResolver(resolver SubsiteResolver) {
 		return
 	}
 	s.subsiteResolver = resolver
+}
+
+// SetPasswordAttemptLimiter attaches an isolated per-user password-attempt limiter
+// for POST /user/totp/setup password verification (never shared with 2fa:verify:user:).
+func (s *TotpService) SetPasswordAttemptLimiter(limiter PasswordAttemptLimiter) {
+	if s == nil {
+		return
+	}
+	s.passwordLimiter = limiter
 }
 
 func (s *TotpService) resolveSubsite() SubsiteResolver {
@@ -338,10 +356,33 @@ func (s *TotpService) verifyIdentity(ctx context.Context, user *UserAccount, ema
 	if password == "" {
 		return ErrPasswordRequired
 	}
+	if s.passwordLimiter != nil {
+		allowed, retryAfter, err := s.passwordLimiter.Check(ctx, user.ID)
+		if err != nil {
+			return ErrTotpUnavailable
+		}
+		if !allowed {
+			return totpPasswordRateLimited(retryAfter)
+		}
+	}
 	if !user.VerifyPassword(password) {
 		return ErrPasswordIncorrect
 	}
+	if s.passwordLimiter != nil {
+		s.passwordLimiter.Reset(ctx, user.ID)
+	}
 	return nil
+}
+
+func totpPasswordRateLimited(retryAfter time.Duration) error {
+	if retryAfter <= 0 {
+		retryAfter = time.Minute
+	}
+	seconds := int64(retryAfter / time.Second)
+	if retryAfter%time.Second > 0 {
+		seconds++
+	}
+	return ErrTotpTooManyAttempts.WithMetadata(map[string]string{"retry_after": strconv.FormatInt(seconds, 10)})
 }
 
 // InitiateSetup starts the TOTP setup process.

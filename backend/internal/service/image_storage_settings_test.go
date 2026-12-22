@@ -392,3 +392,115 @@ func TestImageStorageSettingsUpdateAndResolveRejectPrivateEndpoints(t *testing.T
 		require.Len(t, *built2, 1)
 	})
 }
+
+func TestImageStorageSettings_CorruptedSecretFailClosedAndRecoverable(t *testing.T) {
+	ctx := context.Background()
+	stubOutboundResolver(t, "93.184.216.34")
+	svc, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{})
+
+	// 1. Store an undecryptable ciphertext (simulating encryption key rotation / DB corruption).
+	corruptPayload, err := json.Marshal(ImageStorageSettings{
+		Enabled:         true,
+		Bucket:          "images-bucket",
+		Endpoint:        "https://s3.example.com",
+		Region:          "auto",
+		AccessKeyID:     "AKIA_IMG",
+		SecretAccessKey: "CORRUPT_CIPHERTEXT_BASE64==",
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.Set(ctx, settingKeyImageStorageConfig, string(corruptPayload)))
+
+	// Get must NOT 500; admin UI stays usable and SecretConfigured reports false.
+	got, err := svc.Get(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "images-bucket", got.Bucket)
+	require.Empty(t, got.SecretAccessKey)
+	require.False(t, svc.SecretConfigured(ctx))
+
+	// Update with empty secret must FAIL CLOSED instead of carrying/double-encrypting corrupt ciphertext.
+	_, err = svc.Update(ctx, ImageStorageSettings{
+		Enabled:     true,
+		Bucket:      "images-bucket",
+		Endpoint:    "https://s3.example.com",
+		AccessKeyID: "AKIA_IMG_2",
+	})
+	require.ErrorIs(t, err, ErrImageStorageSecretCorrupt)
+	rawAfter, err := repo.GetValue(ctx, settingKeyImageStorageConfig)
+	require.NoError(t, err)
+	require.Equal(t, string(corruptPayload), rawAfter, "failed save must not mutate or double-encrypt stored row")
+
+	// TestConnection with empty secret fails closed without invoking factory.
+	err = svc.TestConnection(ctx, ImageStorageSettings{
+		Enabled:     true,
+		Bucket:      "images-bucket",
+		Endpoint:    "https://s3.example.com",
+		AccessKeyID: "AKIA_IMG",
+	})
+	require.ErrorIs(t, err, ErrImageStorageSecretCorrupt)
+
+	// Runtime effectiveConfig and resolve fail closed; factory NEVER receives ciphertext as secret.
+	_, err = svc.effectiveConfig(ctx)
+	require.ErrorIs(t, err, ErrImageStorageSecretCorrupt)
+	uploader, enabled := svc.resolve()
+	require.False(t, enabled)
+	require.Nil(t, uploader)
+	require.Empty(t, *built, "storage factory must never be called with undecryptable ciphertext")
+
+	// TestConnection with a freshly supplied plaintext secret MUST work directly (not erroneously decrypted).
+	require.NoError(t, svc.TestConnection(ctx, ImageStorageSettings{
+		Enabled:         true,
+		Bucket:          "images-bucket",
+		Endpoint:        "https://s3.example.com",
+		AccessKeyID:     "AKIA_IMG",
+		SecretAccessKey: "fresh-plaintext-secret",
+	}))
+	require.Len(t, *built, 1)
+	require.Equal(t, "fresh-plaintext-secret", (*built)[0].SecretAccessKey)
+
+	// Recovery: Update with fresh secret overwrites cleanly and re-enables runtime resolution.
+	saved, err := svc.Update(ctx, ImageStorageSettings{
+		Enabled:         true,
+		Bucket:          "images-bucket",
+		Endpoint:        "https://s3.example.com",
+		AccessKeyID:     "AKIA_IMG",
+		SecretAccessKey: "fresh-plaintext-secret",
+	})
+	require.NoError(t, err)
+	require.Empty(t, saved.SecretAccessKey)
+	require.True(t, svc.SecretConfigured(ctx))
+
+	uploader, enabled = svc.resolve()
+	require.True(t, enabled)
+	require.NotNil(t, uploader)
+	require.Len(t, *built, 2)
+	require.Equal(t, "fresh-plaintext-secret", (*built)[1].SecretAccessKey)
+}
+
+func TestImageStorageSettings_ReuseBackupS3FailClosedWhenBackupSecretCorrupt(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, built := newImageStorageFixture(t, config.ImageStorageConfig{})
+
+	corruptBackup, err := json.Marshal(subbackup.BackupS3Config{
+		Endpoint:        "https://acct.r2.cloudflarestorage.com",
+		Region:          "auto",
+		Bucket:          "backup-bucket",
+		AccessKeyID:     "backup-ak",
+		SecretAccessKey: "UNDECRYPTABLE_BACKUP_SECRET",
+	})
+	require.NoError(t, err)
+	require.NoError(t, repo.Set(ctx, subbackup.SettingKeyBackupS3Config, string(corruptBackup)))
+
+	_, err = svc.Update(ctx, ImageStorageSettings{Enabled: true, ReuseBackupS3: true})
+	require.NoError(t, err)
+	require.False(t, svc.SecretConfigured(ctx))
+
+	_, err = svc.effectiveConfig(ctx)
+	require.ErrorIs(t, err, subbackup.ErrBackupS3SecretCorrupt)
+
+	err = svc.TestConnection(ctx, ImageStorageSettings{Enabled: true, ReuseBackupS3: true})
+	require.ErrorIs(t, err, subbackup.ErrBackupS3SecretCorrupt)
+
+	_, enabled := svc.resolve()
+	require.False(t, enabled)
+	require.Empty(t, *built)
+}
