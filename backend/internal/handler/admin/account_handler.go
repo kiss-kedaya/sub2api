@@ -3296,56 +3296,118 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 	RespondAvailableModels(c, h.accountTestService, account)
 }
 
-// RespondAvailableModels writes the available models list for an account, shared
-// between main-admin and subsite self-operated console handlers.
-func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountTestService, account *service.Account) {
-	// TypeSafe accounts serve only the native System One model.
+// explicitAccountModelMappingKeys extracts deterministically sorted, trimmed,
+// deduplicated model keys explicitly configured on account.Credentials["model_mapping"].
+// Reading credentials directly (instead of account.GetModelMapping) preserves exact
+// operator-configured allowlists on platforms like Grok/Antigravity/GoogleOne whose
+// GetModelMapping injects synthetic defaults or passthrough entries.
+func explicitAccountModelMappingKeys(account *service.Account) []string {
+	if account == nil || account.Credentials == nil {
+		return nil
+	}
+	raw, exists := account.Credentials["model_mapping"]
+	if !exists || raw == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	keys := make([]string, 0)
+	addKey := func(k string) {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			return
+		}
+		if _, ok := seen[k]; ok {
+			return
+		}
+		seen[k] = struct{}{}
+		keys = append(keys, k)
+	}
+	switch mapping := raw.(type) {
+	case map[string]any:
+		for k, v := range mapping {
+			if _, ok := v.(string); ok {
+				addKey(k)
+			}
+		}
+	case map[string]string:
+		for k := range mapping {
+			addKey(k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func accountModelDisplayName(account *service.Account, modelID string) string {
+	if account != nil {
+		if meta, ok := account.GetUpstreamModelMetadata(modelID); ok {
+			if display := strings.TrimSpace(meta.DisplayName); display != "" {
+				return display
+			}
+		}
+	}
+	return modelID
+}
+
+// RespondAvailableModels writes the locally configured available models list for
+// an account, shared between main-admin and subsite self-operated console handlers.
+// It never calls upstream to fetch live models: clicking "Test Account" reads
+// exclusively from the account's existing configured model list (falling back to
+// local platform defaults only when no model list is configured).
+func RespondAvailableModels(c *gin.Context, _ *service.AccountTestService, account *service.Account) {
+	if account == nil {
+		response.Success(c, []claude.Model{})
+		return
+	}
+	configuredKeys := explicitAccountModelMappingKeys(account)
+
+	// Handle TypeSafe accounts: honor configured model list first, fallback to jev-latest.
 	if account.IsTypeSafe() {
+		if len(configuredKeys) > 0 {
+			models := make([]claude.Model, 0, len(configuredKeys))
+			for _, modelID := range configuredKeys {
+				models = append(models, claude.Model{
+					ID:          modelID,
+					Type:        "model",
+					DisplayName: accountModelDisplayName(account, modelID),
+				})
+			}
+			response.Success(c, models)
+			return
+		}
 		response.Success(c, []claude.Model{{ID: typesafe.JevLatestModel, Type: "model", DisplayName: typesafe.JevLatestModel}})
 		return
 	}
 
-	// Handle OpenAI accounts
+	// Handle OpenAI accounts: never pull upstream models during account testing.
 	if account.IsOpenAI() {
-		// Prefer the shared, account-keyed upstream catalog. If discovery fails,
-		// retain the legacy local catalog below so the test dialog remains usable.
-		if accountTestService != nil {
-			if models, fetchErr := accountTestService.FetchOpenAIAccountModels(c.Request.Context(), account); fetchErr == nil {
-				response.Success(c, models)
-				return
-			}
-		}
-		// OpenAI 自动透传会绕过常规模型改写，测试/模型列表也应回落到默认模型集。
-		if account.IsOpenAIPassthroughEnabled() {
+		// OpenAI 自动透传（未开启透传白名单过滤时）会绕过模型白名单限制，回落到默认模型集。
+		if account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled() {
 			response.Success(c, openai.DefaultModels)
 			return
 		}
 
-		mapping := account.GetModelMapping()
-		if len(mapping) == 0 {
+		if len(configuredKeys) == 0 {
 			response.Success(c, openai.DefaultModels)
 			return
 		}
 
-		// Return mapped models
-		var models []openai.Model
-		for requestedModel := range mapping {
-			var found bool
-			for _, dm := range openai.DefaultModels {
-				if dm.ID == requestedModel {
-					models = append(models, dm)
-					found = true
-					break
-				}
+		defaultByID := make(map[string]openai.Model, len(openai.DefaultModels))
+		for _, dm := range openai.DefaultModels {
+			defaultByID[dm.ID] = dm
+		}
+		models := make([]openai.Model, 0, len(configuredKeys))
+		for _, requestedModel := range configuredKeys {
+			if dm, found := defaultByID[requestedModel]; found {
+				models = append(models, dm)
+				continue
 			}
-			if !found {
-				models = append(models, openai.Model{
-					ID:          requestedModel,
-					Object:      "model",
-					Type:        "model",
-					DisplayName: requestedModel,
-				})
-			}
+			models = append(models, openai.Model{
+				ID:          requestedModel,
+				Object:      "model",
+				Type:        "model",
+				DisplayName: accountModelDisplayName(account, requestedModel),
+			})
 		}
 		response.Success(c, models)
 		return
@@ -3353,73 +3415,70 @@ func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountT
 
 	// Handle Gemini accounts
 	if account.IsGemini() {
-		// Consumer Google One OAuth still uses the legacy Gemini CLI / Code
-		// Assist channel. Do not advertise newer 3.x or image models that the
-		// channel cannot serve.
-		if account.IsOAuth() {
-			if account.IsGeminiGoogleOne() {
-				response.Success(c, geminicli.GoogleOneModels)
-				return
-			}
-			response.Success(c, geminicli.DefaultModels)
-			return
-		}
-
-		// For API Key accounts: return models based on model_mapping
-		mapping := account.GetModelMapping()
-		if len(mapping) == 0 {
-			response.Success(c, geminicli.DefaultModels)
-			return
-		}
-
-		var models []geminicli.Model
-		for requestedModel := range mapping {
-			var found bool
+		if len(configuredKeys) > 0 {
+			defaultByID := make(map[string]geminicli.Model, len(geminicli.DefaultModels))
 			for _, dm := range geminicli.DefaultModels {
-				if dm.ID == requestedModel {
-					models = append(models, dm)
-					found = true
-					break
-				}
+				defaultByID[dm.ID] = dm
 			}
-			if !found {
+			models := make([]geminicli.Model, 0, len(configuredKeys))
+			for _, requestedModel := range configuredKeys {
+				if dm, found := defaultByID[requestedModel]; found {
+					models = append(models, dm)
+					continue
+				}
 				models = append(models, geminicli.Model{
 					ID:          requestedModel,
 					Type:        "model",
-					DisplayName: requestedModel,
+					DisplayName: accountModelDisplayName(account, requestedModel),
 					CreatedAt:   "",
 				})
 			}
+			response.Success(c, models)
+			return
 		}
-		response.Success(c, models)
+
+		// Consumer Google One OAuth still uses the legacy Gemini CLI / Code
+		// Assist channel. Do not advertise newer 3.x or image models that the
+		// channel cannot serve.
+		if account.IsOAuth() && account.IsGeminiGoogleOne() {
+			response.Success(c, geminicli.GoogleOneModels)
+			return
+		}
+		response.Success(c, geminicli.DefaultModels)
 		return
 	}
 
-	// Handle Antigravity accounts: return Claude + Gemini models
+	// Handle Antigravity accounts: honor explicit model_mapping first, else default catalog.
 	if account.Platform == service.PlatformAntigravity {
-		// 直接复用 antigravity.DefaultModels()，与 /v1/models 端点保持同步
-		response.Success(c, antigravity.DefaultModels())
+		defaultModels := antigravity.DefaultModels()
+		if len(configuredKeys) == 0 {
+			response.Success(c, defaultModels)
+			return
+		}
+		defaultByID := make(map[string]antigravity.ClaudeModel, len(defaultModels))
+		for _, dm := range defaultModels {
+			defaultByID[dm.ID] = dm
+		}
+		models := make([]antigravity.ClaudeModel, 0, len(configuredKeys))
+		for _, requestedModel := range configuredKeys {
+			if dm, found := defaultByID[requestedModel]; found {
+				models = append(models, dm)
+				continue
+			}
+			models = append(models, antigravity.ClaudeModel{
+				ID:          requestedModel,
+				Type:        "model",
+				DisplayName: accountModelDisplayName(account, requestedModel),
+			})
+		}
+		response.Success(c, models)
 		return
 	}
 
 	// Handle Grok accounts
 	if account.Platform == service.PlatformGrok {
 		defaultModels := xai.DefaultModels()
-
-		hasExplicitMapping := false
-		switch rawMapping := account.Credentials["model_mapping"].(type) {
-		case map[string]any:
-			hasExplicitMapping = len(rawMapping) > 0
-		case map[string]string:
-			hasExplicitMapping = len(rawMapping) > 0
-		}
-		if !hasExplicitMapping {
-			response.Success(c, defaultModels)
-			return
-		}
-
-		mapping := account.GetModelMapping()
-		if len(mapping) == 0 {
+		if len(configuredKeys) == 0 {
 			response.Success(c, defaultModels)
 			return
 		}
@@ -3429,14 +3488,8 @@ func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountT
 			defaultByID[model.ID] = model
 		}
 
-		requestedModels := make([]string, 0, len(mapping))
-		for requestedModel := range mapping {
-			requestedModels = append(requestedModels, requestedModel)
-		}
-		sort.Strings(requestedModels)
-
-		var models []xai.Model
-		for _, requestedModel := range requestedModels {
+		models := make([]xai.Model, 0, len(configuredKeys))
+		for _, requestedModel := range configuredKeys {
 			if defaultModel, found := defaultByID[requestedModel]; found {
 				models = append(models, defaultModel)
 				continue
@@ -3445,7 +3498,7 @@ func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountT
 				ID:          requestedModel,
 				Object:      "model",
 				OwnedBy:     "xai",
-				DisplayName: requestedModel,
+				DisplayName: accountModelDisplayName(account, requestedModel),
 			})
 		}
 		response.Success(c, models)
@@ -3454,10 +3507,34 @@ func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountT
 
 	// Handle Cline & Command Code accounts
 	if account.Platform == service.PlatformCline {
+		if len(configuredKeys) > 0 {
+			models := make([]claude.Model, 0, len(configuredKeys))
+			for _, modelID := range configuredKeys {
+				models = append(models, claude.Model{
+					ID:          modelID,
+					Type:        "model",
+					DisplayName: accountModelDisplayName(account, modelID),
+				})
+			}
+			response.Success(c, models)
+			return
+		}
 		response.Success(c, []claude.Model{{ID: service.DefaultClineTestModel, Type: "model", DisplayName: service.DefaultClineTestModel}})
 		return
 	}
 	if account.Platform == service.PlatformCommandCode {
+		if len(configuredKeys) > 0 {
+			models := make([]claude.Model, 0, len(configuredKeys))
+			for _, modelID := range configuredKeys {
+				models = append(models, claude.Model{
+					ID:          modelID,
+					Type:        "model",
+					DisplayName: accountModelDisplayName(account, modelID),
+				})
+			}
+			response.Success(c, models)
+			return
+		}
 		response.Success(c, []claude.Model{{ID: service.DefaultCommandCodeTestModel, Type: "model", DisplayName: service.DefaultCommandCodeTestModel}})
 		return
 	}
@@ -3465,19 +3542,13 @@ func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountT
 	// Non-Anthropic platforms without static default catalogs (e.g. kimi, deepseek, zhipu, minimax)
 	// must never fall through to Claude default models when unmapped.
 	if account.Platform != "" && account.Platform != service.PlatformAnthropic {
-		mapping := account.GetModelMapping()
-		if len(mapping) > 0 {
-			keys := make([]string, 0, len(mapping))
-			for requestedModel := range mapping {
-				keys = append(keys, requestedModel)
-			}
-			sort.Strings(keys)
-			models := make([]claude.Model, 0, len(keys))
-			for _, requestedModel := range keys {
+		if len(configuredKeys) > 0 {
+			models := make([]claude.Model, 0, len(configuredKeys))
+			for _, requestedModel := range configuredKeys {
 				models = append(models, claude.Model{
 					ID:          requestedModel,
 					Type:        "model",
-					DisplayName: requestedModel,
+					DisplayName: accountModelDisplayName(account, requestedModel),
 				})
 			}
 			response.Success(c, models)
@@ -3509,41 +3580,27 @@ func RespondAvailableModels(c *gin.Context, accountTestService *service.AccountT
 	}
 
 	// Handle Claude/Anthropic accounts
-	// For OAuth and Setup-Token accounts: return default models
-	if account.IsOAuth() {
+	if len(configuredKeys) == 0 {
 		response.Success(c, claude.DefaultModels)
 		return
 	}
 
-	// For API Key accounts: return models based on model_mapping
-	mapping := account.GetModelMapping()
-	if len(mapping) == 0 {
-		// No mapping configured, return default models
-		response.Success(c, claude.DefaultModels)
-		return
+	defaultByID := make(map[string]claude.Model, len(claude.DefaultModels))
+	for _, dm := range claude.DefaultModels {
+		defaultByID[dm.ID] = dm
 	}
-
-	// Return mapped models (keys of the mapping are the available model IDs)
-	var models []claude.Model
-	for requestedModel := range mapping {
-		// Try to find display info from default models
-		var found bool
-		for _, dm := range claude.DefaultModels {
-			if dm.ID == requestedModel {
-				models = append(models, dm)
-				found = true
-				break
-			}
+	models := make([]claude.Model, 0, len(configuredKeys))
+	for _, requestedModel := range configuredKeys {
+		if dm, found := defaultByID[requestedModel]; found {
+			models = append(models, dm)
+			continue
 		}
-		// If not found in defaults, create a basic entry
-		if !found {
-			models = append(models, claude.Model{
-				ID:          requestedModel,
-				Type:        "model",
-				DisplayName: requestedModel,
-				CreatedAt:   "",
-			})
-		}
+		models = append(models, claude.Model{
+			ID:          requestedModel,
+			Type:        "model",
+			DisplayName: accountModelDisplayName(account, requestedModel),
+			CreatedAt:   "",
+		})
 	}
 
 	response.Success(c, models)

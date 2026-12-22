@@ -753,7 +753,7 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 
 	if account.IsTypeSafe() {
-		return s.testTypeSafeAccountConnection(c, account, prompt)
+		return s.testTypeSafeAccountConnection(c, account, modelID, prompt)
 	}
 
 	return s.testClaudeAccountConnection(c, account, modelID, prompt)

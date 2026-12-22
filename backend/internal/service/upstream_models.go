@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/urljoin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/util/sliceutil"
@@ -1238,6 +1239,8 @@ func upstreamModelRegistryBaseURL(account *Account) string {
 		return account.GetBaseURL()
 	case account.Platform == PlatformAntigravity:
 		return account.GetGeminiBaseURL(geminicli.AIStudioBaseURL)
+	case account.IsTypeSafe():
+		return typeSafeUpstreamModelsBaseURL(account)
 	default:
 		return strings.TrimSpace(account.GetCredential("base_url"))
 	}
@@ -1842,6 +1845,8 @@ func matchModelsDevProviderByKnownHost(registry map[string]modelsDevProvider, ac
 		providerID = "openai"
 	case host == "api.x.ai" || strings.HasSuffix(host, ".api.x.ai") || host == xai.CLIProxyHost:
 		providerID = "xai"
+	case host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai"):
+		providerID = "openrouter"
 	default:
 		return modelsDevProvider{}, false
 	}
@@ -1963,11 +1968,63 @@ func (s *AccountTestService) buildUpstreamModelsRequest(ctx context.Context, acc
 		return s.buildGeminiUpstreamModelsRequest(ctx, account)
 	case account.IsAnthropic():
 		return s.buildAnthropicUpstreamModelsRequest(ctx, account)
+	case account.IsTypeSafe():
+		return s.buildTypeSafeUpstreamModelsRequest(ctx, account)
 	default:
 		return nil, newUpstreamModelSyncUnsupportedError(
 			fmt.Sprintf("Unsupported platform for upstream model sync: %s", account.Platform), nil,
 		)
 	}
+}
+
+func typeSafeUpstreamModelsBaseURL(account *Account) string {
+	if account == nil {
+		return typesafe.DefaultBaseURL
+	}
+	raw := strings.TrimSpace(account.GetCredential("base_url"))
+	if raw == "" {
+		return typesafe.DefaultBaseURL
+	}
+	trimmed := strings.TrimRight(raw, "/")
+	if parsed, err := url.Parse(trimmed); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		cleanPath := strings.TrimRight(parsed.Path, "/")
+		const suffix = "/systemone"
+		if len(cleanPath) >= len(suffix) && strings.EqualFold(cleanPath[len(cleanPath)-len(suffix):], suffix) {
+			parsed.Path = strings.TrimRight(cleanPath[:len(cleanPath)-len(suffix)], "/")
+			parsed.RawPath = ""
+			return parsed.String()
+		}
+	}
+	return raw
+}
+
+func (s *AccountTestService) buildTypeSafeUpstreamModelsRequest(ctx context.Context, account *Account) (*http.Request, error) {
+	if account == nil {
+		return nil, newUpstreamModelSyncConfigError("Account is required", nil)
+	}
+	if account.Type != AccountTypeAPIKey {
+		return nil, newUpstreamModelSyncUnsupportedError(
+			fmt.Sprintf("Unsupported TypeSafe account type for upstream model sync: %s", account.Type), nil,
+		)
+	}
+	apiKey := account.GetTypeSafeAPIKey()
+	if apiKey == "" {
+		return nil, newUpstreamModelSyncConfigError("No TypeSafe API key is available", nil)
+	}
+
+	normalizedBaseURL, err := s.validateUpstreamBaseURLForAccount(account, typeSafeUpstreamModelsBaseURL(account))
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid TypeSafe base URL", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildOpenAIModelsURL(normalizedBaseURL), nil)
+	if err != nil {
+		return nil, newUpstreamModelSyncConfigError("Invalid TypeSafe model list URL", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	account.ApplyHeaderOverrides(withoutHeaderOverrideRequestScope(req.Context()), req.Header)
+	return req, nil
 }
 
 func (s *AccountTestService) buildGrokUpstreamModelsRequest(ctx context.Context, account *Account) (*http.Request, error) {
@@ -2425,23 +2482,47 @@ type upstreamModelEntry struct {
 	Meta         json.RawMessage `json:"_meta"`
 }
 
+type openRouterModelArchitecture struct {
+	InputModalities  []string `json:"input_modalities"`
+	OutputModalities []string `json:"output_modalities"`
+}
+
+type openRouterTopProvider struct {
+	ContextLength       int64 `json:"context_length"`
+	MaxCompletionTokens int64 `json:"max_completion_tokens"`
+}
+
+type openRouterReasoningObject struct {
+	Supported         *bool    `json:"supported"`
+	Mandatory         *bool    `json:"mandatory"`
+	DefaultEnabled    *bool    `json:"default_enabled"`
+	Persistent        *bool    `json:"persistent"`
+	SupportsMaxTokens *bool    `json:"supports_max_tokens"`
+	DefaultEffort     string   `json:"default_effort"`
+	SupportedEfforts  []string `json:"supported_efforts"`
+}
+
 type upstreamModelCapabilityEntry struct {
-	Name                     string                     `json:"name"`
-	DisplayName              string                     `json:"display_name"`
-	Description              string                     `json:"description"`
-	Reasoning                *bool                      `json:"reasoning"`
-	DefaultReasoningLevel    string                     `json:"default_reasoning_level"`
-	SupportedReasoningLevels []json.RawMessage          `json:"supported_reasoning_levels"`
-	ReasoningOptions         []modelsDevReasoningOption `json:"reasoning_options"`
-	InputModalities          []string                   `json:"input_modalities"`
-	Modalities               modelsDevModalities        `json:"modalities"`
-	ContextWindow            int64                      `json:"context_window"`
-	ContextLength            int64                      `json:"context_length"`
-	MaxContextWindow         int64                      `json:"max_context_window"`
-	MaxOutputTokens          int64                      `json:"max_output_tokens"`
-	SupportsReasoningEffort  *bool                      `json:"supports_reasoning_effort"`
-	Capabilities             *grokModelCapabilities     `json:"capabilities"`
-	Limit                    modelsDevLimit             `json:"limit"`
+	Name                     string                       `json:"name"`
+	DisplayName              string                       `json:"display_name"`
+	Description              string                       `json:"description"`
+	Reasoning                json.RawMessage              `json:"reasoning"`
+	DefaultReasoningLevel    string                       `json:"default_reasoning_level"`
+	SupportedReasoningLevels []json.RawMessage            `json:"supported_reasoning_levels"`
+	ReasoningOptions         []modelsDevReasoningOption   `json:"reasoning_options"`
+	InputModalities          []string                     `json:"input_modalities"`
+	OutputModalities         []string                     `json:"output_modalities"`
+	Modalities               modelsDevModalities          `json:"modalities"`
+	Architecture             *openRouterModelArchitecture `json:"architecture"`
+	ContextWindow            int64                        `json:"context_window"`
+	ContextLength            int64                        `json:"context_length"`
+	MaxContextWindow         int64                        `json:"max_context_window"`
+	MaxOutputTokens          int64                        `json:"max_output_tokens"`
+	TopProvider              *openRouterTopProvider       `json:"top_provider"`
+	SupportedParameters      []string                     `json:"supported_parameters"`
+	SupportsReasoningEffort  *bool                        `json:"supports_reasoning_effort"`
+	Capabilities             *grokModelCapabilities       `json:"capabilities"`
+	Limit                    modelsDevLimit               `json:"limit"`
 }
 
 type grokModelCapabilities struct {
@@ -2649,15 +2730,54 @@ func extractUpstreamModelRawEntries(body []byte) ([]json.RawMessage, error) {
 	return entries, nil
 }
 
+func parseUpstreamReasoningField(raw json.RawMessage) (*bool, string, []string) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, "", nil
+	}
+	switch trimmed[0] {
+	case 't', 'f':
+		var flag bool
+		if err := json.Unmarshal(trimmed, &flag); err == nil {
+			return &flag, "", nil
+		}
+	case '{':
+		// OpenRouter /api/v1/models encodes `reasoning` as an object
+		// (e.g. {"mandatory":true,"supported_efforts":[...],"default_effort":"medium"}).
+		var obj openRouterReasoningObject
+		if err := json.Unmarshal(trimmed, &obj); err == nil {
+			flag := true
+			if obj.Supported != nil {
+				flag = *obj.Supported
+			}
+			return &flag, normalizeReasoningLevel(obj.DefaultEffort), normalizeReasoningLevels(obj.SupportedEfforts)
+		}
+	}
+	return nil, "", nil
+}
+
+func supportedParametersIncludeReasoning(params []string) bool {
+	for _, param := range params {
+		switch strings.ToLower(strings.TrimSpace(param)) {
+		case "reasoning", "reasoning_effort", "include_reasoning":
+			return true
+		}
+	}
+	return false
+}
+
 func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapabilityEntry) UpstreamModelMetadata {
+	reasoning, reasoningObjDefault, reasoningObjLevels := parseUpstreamReasoningField(entry.Reasoning)
 	levels := reasoningLevelsFromRawEntries(entry.SupportedReasoningLevels)
 	if len(levels) == 0 {
 		levels = reasoningLevelsFromModelsDevOptions(entry.ReasoningOptions)
 	}
+	if len(levels) == 0 && len(reasoningObjLevels) > 0 {
+		levels = reasoningObjLevels
+	}
 	if len(levels) == 0 && entry.Capabilities != nil && len(entry.Capabilities.ReasoningEffort) > 0 {
 		levels = normalizeReasoningLevels(entry.Capabilities.ReasoningEffort)
 	}
-	reasoning := entry.Reasoning
 	if reasoning == nil && entry.SupportsReasoningEffort != nil {
 		reasoning = copyBoolPointer(entry.SupportsReasoningEffort)
 	}
@@ -2665,9 +2785,23 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 		inferred := len(levels) != 1 || levels[0] != "none"
 		reasoning = &inferred
 	}
+	if reasoning == nil && supportedParametersIncludeReasoning(entry.SupportedParameters) {
+		inferred := true
+		reasoning = &inferred
+	}
 	modalities := entry.InputModalities
 	if len(modalities) == 0 {
 		modalities = entry.Modalities.Input
+	}
+	if len(modalities) == 0 && entry.Architecture != nil {
+		modalities = entry.Architecture.InputModalities
+	}
+	outputModalities := entry.OutputModalities
+	if len(outputModalities) == 0 {
+		outputModalities = entry.Modalities.Output
+	}
+	if len(outputModalities) == 0 && entry.Architecture != nil {
+		outputModalities = entry.Architecture.OutputModalities
 	}
 	contextWindow := entry.ContextWindow
 	if contextWindow <= 0 {
@@ -2679,11 +2813,20 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 	if contextWindow <= 0 {
 		contextWindow = entry.Limit.Context
 	}
+	if contextWindow <= 0 && entry.TopProvider != nil {
+		contextWindow = entry.TopProvider.ContextLength
+	}
 	maxOutputTokens := entry.MaxOutputTokens
 	if maxOutputTokens <= 0 {
 		maxOutputTokens = entry.Limit.Output
 	}
+	if maxOutputTokens <= 0 && entry.TopProvider != nil {
+		maxOutputTokens = entry.TopProvider.MaxCompletionTokens
+	}
 	defaultReasoningLevel := normalizeReasoningLevel(entry.DefaultReasoningLevel)
+	if defaultReasoningLevel == "" {
+		defaultReasoningLevel = reasoningObjDefault
+	}
 	if defaultReasoningLevel == "" && entry.Capabilities != nil {
 		defaultReasoningLevel = normalizeReasoningLevel(entry.Capabilities.DefaultReasoningEffort)
 	}
@@ -2702,6 +2845,7 @@ func upstreamMetadataFromCapabilityEntry(modelID string, entry upstreamModelCapa
 		DefaultReasoningLevel:    defaultReasoningLevel,
 		SupportedReasoningLevels: levels,
 		InputModalities:          normalizeCodexInputModalities(modalities),
+		OutputModalities:         normalizeModelModalities(outputModalities),
 		ContextWindow:            contextWindow,
 		MaxContextWindow:         entry.MaxContextWindow,
 		MaxOutputTokens:          maxOutputTokens,

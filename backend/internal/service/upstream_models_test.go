@@ -6,11 +6,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1770,4 +1773,133 @@ func TestSyncUpstreamModelCatalog_AuthoritativeDeepSeekOverridesModelsDevReselle
 	overlay, _, _ := resolveUpstreamModelMetadataOverlay(nil, []string{"deepseek-v4.1-flash-1017"}, nil, stalePrev)
 	require.Equal(t, int64(1_048_576), overlay["deepseek-v4.1-flash-1017"].ContextWindow)
 	require.Equal(t, int64(393_216), overlay["deepseek-v4.1-flash-1017"].MaxOutputTokens)
+}
+
+func TestSyncUpstreamModelCatalog_TypeSafeOpenRouterObjectReasoningAndMetadata(t *testing.T) {
+	openRouterBody := `{"data":[
+		{
+			"id":"anthropic/claude-opus-5.6",
+			"name":"Claude Opus 5.6",
+			"description":"Flagship reasoning model",
+			"context_length":1000000,
+			"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},
+			"top_provider":{"context_length":1000000,"max_completion_tokens":128000},
+			"supported_parameters":["reasoning","reasoning_effort"],
+			"reasoning":{"mandatory":true,"supported_efforts":["max","xhigh","high","medium","low"],"default_effort":"medium"}
+		},
+		{
+			"id":"openai/gpt-6.2-cyber",
+			"name":"GPT-6.2 Cyber",
+			"context_length":256000,
+			"architecture":{"input_modalities":["text"],"output_modalities":["text"]},
+			"top_provider":{"context_length":null,"max_completion_tokens":32768},
+			"supported_parameters":["reasoning"],
+			"reasoning":{"mandatory":false}
+		},
+		{
+			"id":"typesafe/jev-router",
+			"name":"TypeSafe: Jev Router",
+			"context_length":1000000,
+			"architecture":{"input_modalities":["audio","file","image","text","video"],"output_modalities":["text"]},
+			"top_provider":{"context_length":null,"max_completion_tokens":65536},
+			"supported_parameters":["reasoning","reasoning_effort","temperature"]
+		}
+	]}`
+	upstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(openRouterBody))},
+		{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(`{}`))},
+	}}
+	repo := &upstreamModelMetadataRepoStub{}
+	svc := &AccountTestService{accountRepo: repo, httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+
+	catalog, err := svc.SyncUpstreamModelCatalog(context.Background(), &Account{
+		ID:       35060,
+		Platform: PlatformTypeSafe,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "openrouter-key-val",
+			"base_url": "https://openrouter.ai/api/v1",
+		},
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, upstream.requests)
+	require.Equal(t, "https://openrouter.ai/api/v1/models", upstream.requests[0].URL.String())
+	require.Equal(t, "Bearer openrouter-key-val", upstream.requests[0].Header.Get("Authorization"))
+	require.Equal(t, []string{"anthropic/claude-opus-5.6", "openai/gpt-6.2-cyber", "typesafe/jev-router"}, catalog.Models)
+
+	opus := catalog.Metadata["anthropic/claude-opus-5.6"]
+	require.NotNil(t, opus.Reasoning)
+	require.True(t, *opus.Reasoning)
+	require.Equal(t, "medium", opus.DefaultReasoningLevel)
+	require.Equal(t, []string{"max", "xhigh", "high", "medium", "low"}, opus.SupportedReasoningLevels)
+	require.Equal(t, []string{"text", "image"}, opus.InputModalities)
+	require.Equal(t, []string{"text"}, opus.OutputModalities)
+	require.Equal(t, int64(1_000_000), opus.ContextWindow)
+	require.Equal(t, int64(128_000), opus.MaxOutputTokens)
+
+	cyber := catalog.Metadata["openai/gpt-6.2-cyber"]
+	require.NotNil(t, cyber.Reasoning)
+	require.True(t, *cyber.Reasoning)
+	require.Equal(t, int64(256_000), cyber.ContextWindow)
+	require.Equal(t, int64(32_768), cyber.MaxOutputTokens)
+
+	router := catalog.Metadata["typesafe/jev-router"]
+	require.NotNil(t, router.Reasoning)
+	require.True(t, *router.Reasoning)
+	require.Equal(t, []string{"audio", "image", "text", "video"}, router.InputModalities)
+	require.Equal(t, int64(1_000_000), router.ContextWindow)
+	require.Equal(t, int64(65_536), router.MaxOutputTokens)
+}
+
+func TestTestTypeSafeAccountConnection_UsesConfiguredModelAndMapping(t *testing.T) {
+	var capturedBody []byte
+	var capturedURL string
+	upstream := &httpUpstreamStubFunc{do: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+		capturedURL = req.URL.String()
+		capturedBody, _ = io.ReadAll(req.Body)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"model":"typesafe/jev-router","answers":{"connection_test":{"type":"noul","noul":1.0}},"usage":{"input_tokens":5,"output_tokens":2}}`)),
+		}, nil
+	}}
+	svc := &AccountTestService{httpUpstream: upstream, cfg: upstreamModelSyncTestConfig()}
+	account := &Account{
+		ID:       35060,
+		Platform: PlatformTypeSafe,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "openrouter-key-val",
+			"base_url": "https://openrouter.ai/api/v1",
+			"model_mapping": map[string]any{
+				"jev-alias": "typesafe/jev-router",
+			},
+		},
+	}
+
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/35060/test", nil)
+	err := svc.testTypeSafeAccountConnection(c, account, "jev-alias", "ping")
+	require.NoError(t, err)
+	require.Equal(t, "https://openrouter.ai/api/v1/systemone", capturedURL)
+
+	var reqPayload map[string]any
+	require.NoError(t, json.Unmarshal(capturedBody, &reqPayload))
+	require.Equal(t, "typesafe/jev-router", reqPayload["model"])
+	require.Contains(t, recorder.Body.String(), `"model":"typesafe/jev-router"`)
+	require.Contains(t, recorder.Body.String(), `"success":true`)
+}
+
+type httpUpstreamStubFunc struct {
+	do func(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error)
+}
+
+func (f *httpUpstreamStubFunc) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
+	return f.do(req, proxyURL, accountID, accountConcurrency)
+}
+
+func (f *httpUpstreamStubFunc) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return f.do(req, proxyURL, accountID, accountConcurrency)
 }

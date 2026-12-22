@@ -1278,7 +1278,7 @@ func TestSubsiteAccountTest_CNAdaptiveAndTypeSafeEnforcePublicOnlySSRF(t *testin
 		},
 	}
 	c, recorder = newTestContext()
-	require.Error(t, svc.testTypeSafeAccountConnection(c, typeSafeSubAcc, "hi"))
+	require.Error(t, svc.testTypeSafeAccountConnection(c, typeSafeSubAcc, "", "hi"))
 	require.Contains(t, recorder.Body.String(), "Invalid base URL")
 	require.Nil(t, rec.lastReq)
 

@@ -201,7 +201,8 @@ const upstreamSyncPlatforms = new Set([
   'kimi',
   'zhipu',
   'deepseek',
-  'minimax'
+  'minimax',
+  'typesafe'
 ])
 const canSyncUpstream = computed(() => {
   if (props.accountId) {

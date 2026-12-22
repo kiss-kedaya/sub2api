@@ -292,4 +292,22 @@ describe('ModelWhitelistSelector', () => {
     expect(wrapper.find('[data-testid="selected-models-grid-scroll"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="model-dropdown-trigger"]').attributes('aria-expanded')).toBe('false')
   })
+
+  it('enables upstream model sync for typesafe OpenRouter accounts', async () => {
+    syncUpstreamModels.mockResolvedValue({
+      models: ['jev-latest', 'typesafe/jev-router'],
+    })
+    const wrapper = mountSelector({
+      platform: 'typesafe',
+      accountId: 35060,
+      modelValue: ['jev-latest'],
+    })
+
+    const syncButton = wrapper.get('[data-testid="sync-upstream-models"]')
+    await syncButton.trigger('click')
+    await flushPromises()
+
+    expect(syncUpstreamModels).toHaveBeenCalledWith(35060)
+    expect(wrapper.emitted('update:modelValue')).toEqual([[['jev-latest', 'typesafe/jev-router']]])
+  })
 })
