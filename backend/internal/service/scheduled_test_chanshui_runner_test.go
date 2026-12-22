@@ -317,3 +317,131 @@ func TestChanshuiPartialAuditIsTerminal(t *testing.T) {
 	require.Contains(t, results.results[0].ResponseText, "partial")
 	require.NotContains(t, results.results[0].ErrorMessage, "无法识别")
 }
+
+type chanshuiSubsiteGateRepoFake struct {
+	chanshuiPlanRepoFake
+	claimCount     int
+	releaseCount   int
+	setIntentErr   error
+	clearIntentErr error
+}
+
+func (r *chanshuiSubsiteGateRepoFake) ClaimSubsiteAuditGate(context.Context, int64, time.Duration) (bool, error) {
+	r.claimCount++
+	return true, nil
+}
+
+func (r *chanshuiSubsiteGateRepoFake) ReleaseSubsiteAuditGate(context.Context, int64) error {
+	r.releaseCount++
+	return nil
+}
+
+func (r *chanshuiSubsiteGateRepoFake) SetChanshuiAudit(_ context.Context, _ int64, s *ChanshuiAuditState) error {
+	if s != nil && r.setIntentErr != nil {
+		return r.setIntentErr
+	}
+	if s == nil && r.clearIntentErr != nil {
+		return r.clearIntentErr
+	}
+	r.state = s
+	return nil
+}
+
+func TestChanshuiSubsiteGateReleaseMatrixAndCopyNeutralization(t *testing.T) {
+	require.True(t, isKnownChanshuiPollStatus("queued"))
+	require.True(t, isKnownChanshuiPollStatus("running"))
+	require.True(t, isKnownChanshuiPollStatus("done"))
+	require.True(t, isKnownChanshuiPollStatus("partial"))
+	require.True(t, isKnownChanshuiPollStatus("error"))
+	require.True(t, isKnownChanshuiPollStatus("failed"))
+	require.False(t, isKnownChanshuiPollStatus("unknown_state"))
+
+	subsiteID := int64(77)
+	cases := []struct {
+		name         string
+		setIntentErr error
+		clearErr     error
+		transport    chanshuiTestTransport
+		wantRelease  int
+		wantErr      bool
+	}{
+		{
+			name:         "releases gate on SetChanshuiAudit intent error",
+			setIntentErr: fmt.Errorf("db down"),
+			transport: func(*http.Request) (*http.Response, error) {
+				t.Fatal("POST must not run when intent save fails")
+				return nil, nil
+			},
+			wantRelease: 1,
+			wantErr:     true,
+		},
+		{
+			name: "releases gate on HTTP 429 after clearing intent",
+			transport: func(*http.Request) (*http.Response, error) {
+				r := chanshuiTestResponse(429, `{"error":"busy"}`)
+				r.Header.Set("Retry-After", "30")
+				return r, nil
+			},
+			wantRelease: 1,
+		},
+		{
+			name: "releases gate on HTTP 503 after clearing intent",
+			transport: func(*http.Request) (*http.Response, error) {
+				r := chanshuiTestResponse(503, `{"error":"unavailable"}`)
+				r.Header.Set("Retry-After", "30")
+				return r, nil
+			},
+			wantRelease: 1,
+		},
+		{
+			name:     "keeps gate when HTTP 429 fails to clear intent",
+			clearErr: fmt.Errorf("clear failed"),
+			transport: func(*http.Request) (*http.Response, error) {
+				return chanshuiTestResponse(429, `{"error":"busy"}`), nil
+			},
+			wantRelease: 0,
+			wantErr:     true,
+		},
+		{
+			name: "keeps gate on ambiguous post-POST transport error",
+			transport: func(*http.Request) (*http.Response, error) {
+				return nil, fmt.Errorf("timeout")
+			},
+			wantRelease: 0,
+		},
+		{
+			name: "keeps gate on non-202 post-POST HTTP response",
+			transport: func(*http.Request) (*http.Response, error) {
+				return chanshuiTestResponse(500, `{"error":"boom"}`), nil
+			},
+			wantRelease: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, _, _, plan, accounts := newChanshuiTestRunner(tc.transport)
+			accounts.account.SubsiteID = &subsiteID
+			accounts.account.Credentials["base_url"] = "https://93.184.216.34/v1"
+			plan.SubsiteID = &subsiteID
+			plan.QualityConfig.BaseURL = DefaultChanshuiBaseURL
+			gateRepo := &chanshuiSubsiteGateRepoFake{
+				chanshuiPlanRepoFake: chanshuiPlanRepoFake{allow: true},
+				setIntentErr:         tc.setIntentErr,
+				clearIntentErr:       tc.clearErr,
+			}
+			runner.planRepo = gateRepo
+			res, _, err := runner.runChanshuiPlan(context.Background(), plan)
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, 1, gateRepo.claimCount)
+			require.Equal(t, tc.wantRelease, gateRepo.releaseCount)
+			if res != nil {
+				require.NotContains(t, res.ErrorMessage, "掺水")
+			}
+		})
+	}
+}

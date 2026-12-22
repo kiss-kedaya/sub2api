@@ -21,6 +21,13 @@ import (
 
 var accountOpsHTTPClient = newSSRFSafeHTTPClient(12 * time.Second)
 
+const accountOpsRobotMinInterval = 3100 * time.Millisecond
+
+func hashRobotURL(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
 func opsSign(key, msg string) string {
 	h := hmac.New(sha256.New, []byte(key))
 	_, _ = h.Write([]byte(msg))
@@ -46,21 +53,50 @@ func (s *AccountOpsService) sendRobot(ctx context.Context, w AccountOpsWebhook, 
 	}
 	// Keep robot requests sequential with a minimum interval below provider's 20/minute ceiling.
 	if w.Provider == "wecom" || w.Provider == "dingtalk" {
+		key := hashRobotURL(raw)
+		var wait time.Duration
+		var last time.Time
+		var nextSlot time.Time
+
 		s.robotMu.Lock()
-		last := s.robotLast[raw]
-		wait := time.Until(last.Add(3100 * time.Millisecond))
+		now := time.Now()
+		if s.robotLast == nil {
+			s.robotLast = make(map[string]time.Time)
+		}
+		for k, t := range s.robotLast {
+			if t.Add(accountOpsRobotMinInterval).Before(now) {
+				delete(s.robotLast, k)
+			}
+		}
+		last = s.robotLast[key]
+		earliest := last.Add(accountOpsRobotMinInterval)
+		if earliest.After(now) {
+			nextSlot = earliest
+			wait = earliest.Sub(now)
+		} else {
+			nextSlot = now
+		}
+		s.robotLast[key] = nextSlot
+		s.robotMu.Unlock()
+
 		if wait > 0 {
 			timer := time.NewTimer(wait)
+			defer timer.Stop()
 			select {
 			case <-ctx.Done():
-				timer.Stop()
+				s.robotMu.Lock()
+				if s.robotLast[key].Equal(nextSlot) {
+					if last.IsZero() {
+						delete(s.robotLast, key)
+					} else {
+						s.robotLast[key] = last
+					}
+				}
 				s.robotMu.Unlock()
 				return errors.New("robot request cancelled")
 			case <-timer.C:
 			}
 		}
-		s.robotLast[raw] = time.Now()
-		s.robotMu.Unlock()
 	}
 	now := time.Now()
 	title := message.robotTitle
@@ -219,6 +255,5 @@ func (s *AccountOpsService) robotIdentity(w AccountOpsWebhook) (string, error) {
 	if err != nil {
 		return "", errors.New("robot credential decryption failed")
 	}
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:]), nil
+	return hashRobotURL(raw), nil
 }

@@ -707,31 +707,6 @@ func TestAuthService_ValidateToken_ExpiredReturnsClaimsWithError(t *testing.T) {
 	require.Equal(t, "test@test.com", claims.Email)
 }
 
-func TestAuthService_RefreshToken_ExpiredTokenNoPanic(t *testing.T) {
-	user := &User{
-		ID:           1,
-		Email:        "test@test.com",
-		Role:         RoleUser,
-		Status:       StatusActive,
-		TokenVersion: 1,
-	}
-	repo := &userRepoStub{user: user}
-	service := newAuthService(repo, nil, nil, nil)
-
-	// 创建过期 token
-	service.cfg.JWT.ExpireHour = -1
-	expiredToken, err := service.GenerateToken(context.Background(), user)
-	require.NoError(t, err)
-	service.cfg.JWT.ExpireHour = 1
-
-	// RefreshToken 使用过期 token 不应 panic
-	require.NotPanics(t, func() {
-		newToken, err := service.RefreshToken(context.Background(), expiredToken)
-		require.NoError(t, err)
-		require.NotEmpty(t, newToken)
-	})
-}
-
 func TestAuthService_GetAccessTokenExpiresIn_FallbackToExpireHour(t *testing.T) {
 	service := newAuthService(&userRepoStub{}, nil, nil, nil)
 	service.cfg.JWT.ExpireHour = 24

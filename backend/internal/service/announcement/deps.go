@@ -65,14 +65,6 @@ type SubsiteTenantInfo struct {
 	ShowMainAnnouncements *bool
 }
 
-// ShouldShowMainAnnouncements returns whether this tenant displays main-site broadcast announcements.
-func (t *SubsiteTenantInfo) ShouldShowMainAnnouncements() bool {
-	if t == nil || t.ShowMainAnnouncements == nil {
-		return true
-	}
-	return *t.ShowMainAnnouncements
-}
-
 // RuntimeHooks injects host-level tenant context extraction so package announcement
 // stays decoupled from package service.
 type RuntimeHooks struct {

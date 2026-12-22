@@ -82,3 +82,100 @@ func TestPasskeyAssertionRoutesNeverPersistRequestBody(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditLogBatch5AuthAndSubsiteRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("PUT personal-api-key omits body and sets update action on rejection", func(t *testing.T) {
+		capture := &auditCaptureRepository{}
+		audit := service.NewAuditLogService(capture, nil)
+		audit.Start()
+		router := gin.New()
+		router.Use(func(c *gin.Context) {
+			c.Set(string(ContextKeyUser), AuthSubject{UserID: 41})
+			c.Next()
+		})
+		router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+		var received string
+		router.PUT("/api/v1/user/personal-api-key", func(c *gin.Context) {
+			raw, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			received = string(raw)
+			c.Status(http.StatusForbidden)
+		})
+
+		body := `{"method":"password","password":"super-secret-value"}`
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/user/personal-api-key", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		audit.Stop()
+
+		require.Equal(t, http.StatusForbidden, w.Code)
+		require.Equal(t, body, received)
+		require.Equal(t, service.AuditActionUserPersonalAPIKeyUpdate, auditActionOverrides["PUT /api/v1/user/personal-api-key"])
+		require.Contains(t, auditBodyOmittedRoutes, "PUT /api/v1/user/personal-api-key")
+		require.Len(t, capture.logs, 1)
+		require.Equal(t, service.AuditActionUserPersonalAPIKeyUpdate, capture.logs[0].Action)
+		require.Equal(t, "<credential-bearing body omitted>", capture.logs[0].RequestBody)
+	})
+
+	t.Run("GET oauth github and google bind start are audited", func(t *testing.T) {
+		for _, provider := range []string{"github", "google"} {
+			route := "GET /api/v1/auth/oauth/" + provider + "/bind/start"
+			meta, ok := auditAuthEvents[route]
+			require.True(t, ok, "route %q must be in auditAuthEvents", route)
+			require.Equal(t, service.AuditActionOAuthBind, meta.Action)
+			require.Equal(t, provider, meta.Provider)
+			require.Equal(t, "bind_start", meta.Flow)
+
+			capture := &auditCaptureRepository{}
+			audit := service.NewAuditLogService(capture, nil)
+			audit.Start()
+			router := gin.New()
+			router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+			router.GET("/api/v1/auth/oauth/"+provider+"/bind/start", func(c *gin.Context) {
+				c.Status(http.StatusFound)
+			})
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oauth/"+provider+"/bind/start", nil)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			audit.Stop()
+
+			require.Equal(t, http.StatusFound, w.Code)
+			require.Len(t, capture.logs, 1)
+			require.Equal(t, service.AuditActionOAuthBind, capture.logs[0].Action)
+			require.Equal(t, provider, capture.logs[0].Extra["provider"])
+			require.Equal(t, "bind_start", capture.logs[0].Extra["flow"])
+			require.Equal(t, service.AuditResultStarted, capture.logs[0].Extra["result"])
+		}
+	})
+
+	t.Run("POST subsite-admin bonus-redeem-codes omits body", func(t *testing.T) {
+		const route = "POST /api/v1/subsite-admin/bonus-redeem-codes"
+		require.Contains(t, auditBodyOmittedRoutes, route)
+		capture := &auditCaptureRepository{}
+		audit := service.NewAuditLogService(capture, nil)
+		audit.Start()
+		router := gin.New()
+		router.Use(gin.HandlerFunc(NewAuditLogMiddleware(audit)))
+		var received string
+		router.POST("/api/v1/subsite-admin/bonus-redeem-codes", func(c *gin.Context) {
+			raw, err := io.ReadAll(c.Request.Body)
+			require.NoError(t, err)
+			received = string(raw)
+			c.Status(http.StatusCreated)
+		})
+		body := `{"value":10,"count":5,"notes":"internal-operator-note"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/subsite-admin/bonus-redeem-codes", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		audit.Stop()
+
+		require.Equal(t, http.StatusCreated, w.Code)
+		require.Equal(t, body, received)
+		require.Len(t, capture.logs, 1)
+		require.Equal(t, "<credential-bearing body omitted>", capture.logs[0].RequestBody)
+	})
+}

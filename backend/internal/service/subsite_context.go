@@ -262,15 +262,6 @@ type SubsiteTenant struct {
 	DailyTransferLimit        float64  `json:"daily_transfer_limit"`
 }
 
-// ShouldShowMainAnnouncements reports whether main-site announcements marked
-// show_on_subsites=true may be shown on this subsite (defaults to true when unset).
-func (t *SubsiteTenant) ShouldShowMainAnnouncements() bool {
-	if t == nil || t.ShowMainAnnouncements == nil {
-		return true
-	}
-	return *t.ShowMainAnnouncements
-}
-
 // ShouldShowSelfOperatedMonitor reports whether this subsite's self-operated
 // channels are displayed on the customer-facing /monitor page (defaults to true when unset).
 func (t *SubsiteTenant) ShouldShowSelfOperatedMonitor() bool {

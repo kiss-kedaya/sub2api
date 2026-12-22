@@ -630,3 +630,61 @@ func TestEmailService_SendVerifyCode_ResendPrefersFreshSenderDomainAndCloudflare
 	require.NoError(t, svc.SendVerifyCode(context.Background(), recipient, "Kedaya", "zh"))
 	require.Equal(t, int32(2), cfDomainACalls.Load())
 }
+
+func TestIsPlatformEmailDeliveryConfiguredExcludesDisabledAndIncompleteRelays(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name   string
+		relays []SMTPRelayConfig
+		want   bool
+	}{
+		{
+			name: "empty primary and disabled smtp relay",
+			relays: []SMTPRelayConfig{
+				{ID: "r1", Provider: EmailRelayProviderSMTP, Enabled: false, Host: "smtp.example.com", Port: 587, From: "noreply@example.com"},
+			},
+			want: false,
+		},
+		{
+			name: "empty primary and incomplete smtp relay",
+			relays: []SMTPRelayConfig{
+				{ID: "r2", Provider: EmailRelayProviderSMTP, Enabled: true, Host: "", Port: 587, From: "noreply@example.com"},
+			},
+			want: false,
+		},
+		{
+			name: "empty primary and incomplete cloudflare relay",
+			relays: []SMTPRelayConfig{
+				{ID: "r3", Provider: EmailRelayProviderCloudflare, Enabled: true, From: "noreply@example.com"},
+			},
+			want: false,
+		},
+		{
+			name: "empty primary and enabled configured cloudflare relay",
+			relays: []SMTPRelayConfig{
+				{ID: "r4", Provider: EmailRelayProviderCloudflare, Enabled: true, AccountID: "0123456789abcdef0123456789abcdef", Password: "cf-token-fixture", From: "noreply@example.com"},
+			},
+			want: true,
+		},
+		{
+			name: "empty primary and enabled configured smtp relay",
+			relays: []SMTPRelayConfig{
+				{ID: "r5", Provider: EmailRelayProviderSMTP, Enabled: true, Host: "smtp.example.com", Port: 587, From: "noreply@example.com"},
+			},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.relays)
+			require.NoError(t, err)
+			repo := &emailAtRestSettingRepo{values: map[string]string{
+				SettingKeySMTPRelays: string(raw),
+			}}
+			svc := NewEmailService(repo, &subsiteEmailTestCache{})
+			require.Equal(t, tc.want, svc.IsPlatformEmailDeliveryConfigured(ctx))
+		})
+	}
+}

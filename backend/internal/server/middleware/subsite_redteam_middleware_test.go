@@ -715,7 +715,7 @@ func TestRedTeamMiddleware_P0_4_ClosedSubsiteWithDisabledDomainReturns503(t *tes
 
 // 7. P1-2: Plaintext subsite tickets MUST NEVER be recorded in audit_logs
 func TestRedTeamMiddleware_P1_2_SubsiteTicketAuditOmittedAndRedacted(t *testing.T) {
-	for _, route := range []string{"POST /api/v1/auth/subsite-exchange", "POST /api/v1/auth/subsite-ticket"} {
+	for _, route := range []string{"POST /api/v1/auth/subsite-exchange", "POST /api/v1/auth/subsite-ticket", "POST /api/v1/auth/handoff-exchange"} {
 		_, inAuth := auditAuthEvents[route]
 		require.True(t, inAuth, "route %q must be registered in auditAuthEvents", route)
 		_, inOmit := auditBodyOmittedRoutes[route]

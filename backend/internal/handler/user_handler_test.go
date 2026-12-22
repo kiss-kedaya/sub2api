@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -939,4 +940,136 @@ func TestUserHandlerStartIdentityBindingReturnsAuthorizeURL(t *testing.T) {
 	require.Contains(t, resp.Data.AuthorizeURL, "/api/v1/auth/oauth/wechat/bind/start")
 	require.Contains(t, resp.Data.AuthorizeURL, "intent=bind_current_user")
 	require.Contains(t, resp.Data.AuthorizeURL, "redirect=%2Fsettings%2Fprofile")
+}
+
+type unbindRefreshCacheStub struct {
+	*userHandlerRefreshTokenCacheStub
+	err    error
+	ctxErr error
+	called int
+}
+
+func (s *unbindRefreshCacheStub) DeleteUserRefreshTokens(ctx context.Context, userID int64) error {
+	s.called++
+	s.ctxErr = ctx.Err()
+	if s.err != nil {
+		return s.err
+	}
+	return s.userHandlerRefreshTokenCacheStub.DeleteUserRefreshTokens(ctx, userID)
+}
+
+type unbindGrantCacheStub struct {
+	*twoFactorGrantCacheStub
+	ctxErr         error
+	revokedUserIDs []int64
+}
+
+func (c *unbindGrantCacheStub) RevokeTwoFactorGrantsForUser(ctx context.Context, userID int64) (int64, error) {
+	c.ctxErr = ctx.Err()
+	c.revokedUserIDs = append(c.revokedUserIDs, userID)
+	return c.twoFactorGrantCacheStub.RevokeTwoFactorGrantsForUser(ctx, userID)
+}
+
+type unbindPersonalKeyRevokerStub struct {
+	ctxErr  error
+	userIDs []int64
+}
+
+func (r *unbindPersonalKeyRevokerStub) Delete(ctx context.Context, userID int64) (bool, error) {
+	r.ctxErr = ctx.Err()
+	r.userIDs = append(r.userIDs, userID)
+	return true, nil
+}
+
+func TestUserHandlerUnbindIdentityUsesDetachedContextAndRevokesTwoFactorGrants(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newFixture := func(revokeErr error) (*UserHandler, *unbindRefreshCacheStub, *unbindGrantCacheStub, *unbindPersonalKeyRevokerStub) {
+		repo := &userHandlerRepoStub{
+			user: &service.User{
+				ID:           25,
+				Email:        "identity@example.com",
+				Username:     "identity-user",
+				Role:         service.RoleUser,
+				Status:       service.StatusActive,
+				TokenVersion: 4,
+			},
+			identities: []service.UserAuthIdentityRecord{
+				{ProviderType: "email", ProviderKey: "email", ProviderSubject: "identity@example.com"},
+				{ProviderType: "linuxdo", ProviderKey: "linuxdo", ProviderSubject: "linuxdo-subject-25"},
+			},
+		}
+		refreshCache := &unbindRefreshCacheStub{
+			userHandlerRefreshTokenCacheStub: &userHandlerRefreshTokenCacheStub{},
+			err:                              revokeErr,
+		}
+		grantCache := &unbindGrantCacheStub{twoFactorGrantCacheStub: newTwoFactorGrantCacheStub()}
+		keyRevoker := &unbindPersonalKeyRevokerStub{}
+		cfg := &config.Config{JWT: config.JWTConfig{Secret: "test-secret", ExpireHour: 1}}
+		authService := service.NewAuthService(nil, repo, nil, refreshCache, cfg, nil, nil, nil, nil, nil, nil, nil, nil)
+		authService.SetPersonalAPIKeyRevoker(keyRevoker)
+		totpService := service.NewTotpService(repo, nil, grantCache, nil, nil, nil)
+		h := NewUserHandler(service.NewUserService(repo, nil, nil, nil), authService, nil, nil, nil, nil)
+		h.SetTotpService(totpService)
+		return h, refreshCache, grantCache, keyRevoker
+	}
+
+	t.Run("canceled request context still revokes sessions, grants, and cookies", func(t *testing.T) {
+		h, refreshCache, grantCache, keyRevoker := newFixture(nil)
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodDelete, "/api/v1/user/account-bindings/linuxdo", nil).WithContext(canceledCtx)
+		c.Request.AddCookie(&http.Cookie{Name: twoFactorGrantCookieName(service.FactorTOTP), Value: "totp-grant"})
+		c.Request.AddCookie(&http.Cookie{Name: twoFactorGrantCookieName(service.FactorPasskey), Value: "passkey-grant"})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 25})
+		c.Params = gin.Params{{Key: "provider", Value: "linuxdo"}}
+
+		h.UnbindIdentity(c)
+
+		require.Equal(t, http.StatusOK, recorder.Code)
+		require.Equal(t, 1, refreshCache.called)
+		require.NoError(t, refreshCache.ctxErr)
+		require.Equal(t, []int64{25}, refreshCache.revokedUserIDs)
+		require.Equal(t, []int64{25}, grantCache.revokedUserIDs)
+		require.NoError(t, grantCache.ctxErr)
+		// RevokeAllUserTokens revokes personal API keys once on success.
+		require.Equal(t, []int64{25}, keyRevoker.userIDs)
+		require.NoError(t, keyRevoker.ctxErr)
+		require.Len(t, recorder.Result().Cookies(), 2)
+		for _, ck := range recorder.Result().Cookies() {
+			require.Less(t, ck.MaxAge, 0)
+		}
+	})
+
+	t.Run("token revocation error still runs personal key fallback, grant revocation, and cookie clear", func(t *testing.T) {
+		h, refreshCache, grantCache, keyRevoker := newFixture(errors.New("redis down"))
+		canceledCtx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodDelete, "/api/v1/user/account-bindings/linuxdo", nil).WithContext(canceledCtx)
+		c.Request.AddCookie(&http.Cookie{Name: twoFactorGrantCookieName(service.FactorTOTP), Value: "totp-grant"})
+		c.Request.AddCookie(&http.Cookie{Name: twoFactorGrantCookieName(service.FactorPasskey), Value: "passkey-grant"})
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 25})
+		c.Params = gin.Params{{Key: "provider", Value: "linuxdo"}}
+
+		h.UnbindIdentity(c)
+
+		require.Equal(t, http.StatusInternalServerError, recorder.Code)
+		require.Equal(t, 1, refreshCache.called)
+		require.NoError(t, refreshCache.ctxErr)
+		// Once inside RevokeAllUserTokens and once in UnbindIdentity's error fallback.
+		require.Equal(t, []int64{25, 25}, keyRevoker.userIDs)
+		require.NoError(t, keyRevoker.ctxErr)
+		require.Equal(t, []int64{25}, grantCache.revokedUserIDs)
+		require.NoError(t, grantCache.ctxErr)
+		require.Len(t, recorder.Result().Cookies(), 2)
+		for _, ck := range recorder.Result().Cookies() {
+			require.Less(t, ck.MaxAge, 0)
+		}
+	})
 }
