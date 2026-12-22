@@ -2593,6 +2593,7 @@ export default {
     granularityHour: 'Hourly',
     chartsTitle: 'Usage Trend & Model Distribution',
     ownerCost: 'Cost',
+    showOwnerCostLabel: 'Show Cost',
     tabs: {
       usage: 'Usage Logs',
       errors: 'Error Requests',
