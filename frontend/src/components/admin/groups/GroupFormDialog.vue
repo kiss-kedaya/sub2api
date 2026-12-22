@@ -137,7 +137,7 @@
           </div>
           <div
             v-if="
-              (subsiteEnabled || formState.subsite_only) &&
+              (subsiteEnabled || Boolean(editingGroup?.subsite_only) || formState.subsite_only) &&
               formState.subscription_type !== 'subscription' &&
               (mode === 'create' || !editingGroup?.is_self_operated)
             "
