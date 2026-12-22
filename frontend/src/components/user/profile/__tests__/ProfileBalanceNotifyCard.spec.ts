@@ -295,4 +295,34 @@ describe('ProfileBalanceNotifyCard', () => {
     expect(pendingRows(wrapper)).toHaveLength(0)
     expect(showErrorMock).toHaveBeenCalledWith('profile.balanceNotify.invalidEmail')
   })
+
+  it('ignores sendCodeFor and sendCodeForSaved settlements after unmount without creating orphan timers', async () => {
+    const pendingReq = deferred()
+    const savedReq = deferred()
+    sendNotifyEmailCode
+      .mockReturnValueOnce(pendingReq.promise)
+      .mockReturnValueOnce(savedReq.promise)
+
+    const wrapper = mount(ProfileBalanceNotifyCard, {
+      props: { enabled: true, threshold: null, extraEmails: [], systemDefaultThreshold: 5, userEmail: '' }
+    })
+
+    await wrapper.get('input[type="email"]').setValue('pending@example.com')
+    await button(wrapper, 'common.add').trigger('click')
+    await pendingRows(wrapper)[0]!
+      .findAll('button')
+      .find(item => item.text() === 'profile.balanceNotify.sendCode')!
+      .trigger('click')
+    void (wrapper.vm as unknown as { sendCodeForSaved: (email: string) => Promise<void> }).sendCodeForSaved('saved@example.com')
+
+    wrapper.unmount()
+
+    pendingReq.resolve()
+    savedReq.resolve()
+    await flushPromises()
+
+    expect(showSuccessMock).not.toHaveBeenCalled()
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

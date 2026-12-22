@@ -141,4 +141,78 @@ describe('version controls follow the owner permission', () => {
     expect(performUpdate).not.toHaveBeenCalled()
     expect(restartService).not.toHaveBeenCalled()
   })
+
+  it('surfaces HTTP 4xx/500 restart failures via restartError without counting down or reloading', async () => {
+    vi.useFakeTimers()
+    const reloadSpy = vi.fn()
+    const originalLocation = window.location
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    })
+    auth.isAdmin = true
+    restartService.mockRejectedValueOnce({ status: 403, message: 'Forbidden restart' })
+    try {
+      const wrapper = mount(VersionBadge, { props: { version: '2.1.0' } })
+      await flushPromises()
+
+      const vm = wrapper.vm as unknown as {
+        updateSuccess: boolean
+        needRestart: boolean
+        restarting: boolean
+        restartError: string
+        handleRestart: () => Promise<void>
+      }
+      vm.updateSuccess = true
+      vm.needRestart = true
+      await vm.handleRestart()
+      await flushPromises()
+
+      expect(vm.restarting).toBe(false)
+      expect(vm.restartError).toBe('Forbidden restart')
+      await wrapper.get('button').trigger('click')
+      await flushPromises()
+      expect(document.body.querySelector('[data-testid="version-badge-restart-error"]')?.textContent).toContain('Forbidden restart')
+
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(reloadSpy).not.toHaveBeenCalled()
+      wrapper.unmount()
+      document.body.innerHTML = ''
+    } finally {
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears countdown and health-retry timers on unmount after an expected restart disconnect', async () => {
+    vi.useFakeTimers()
+    const reloadSpy = vi.fn()
+    const fetchSpy = vi.fn().mockRejectedValue(new Error('offline'))
+    const originalLocation = window.location
+    const originalFetch = globalThis.fetch
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { ...originalLocation, reload: reloadSpy },
+    })
+    globalThis.fetch = fetchSpy as unknown as typeof fetch
+    auth.isAdmin = true
+    restartService.mockRejectedValueOnce({ status: 502 })
+    try {
+      const wrapper = mount(VersionBadge, { props: { version: '2.1.0' } })
+      await flushPromises()
+
+      const vm = wrapper.vm as unknown as { handleRestart: () => Promise<void> }
+      await vm.handleRestart()
+      await vi.advanceTimersByTimeAsync(9000)
+      expect(fetchSpy).toHaveBeenCalled()
+
+      wrapper.unmount()
+      await vi.advanceTimersByTimeAsync(20000)
+      expect(reloadSpy).not.toHaveBeenCalled()
+    } finally {
+      globalThis.fetch = originalFetch
+      Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+      vi.useRealTimers()
+    }
+  })
 })

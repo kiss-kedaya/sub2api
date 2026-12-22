@@ -111,13 +111,13 @@
           <div class="grid grid-cols-2 gap-2.5 sm:gap-3">
             <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
               <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.availableCommissionLabel') }}</p>
-              <p class="mt-1 truncate text-base font-semibold tabular-nums text-highlighted sm:text-lg">
+              <p class="mt-1 whitespace-normal break-words text-base font-semibold tabular-nums text-highlighted sm:text-lg">
                 {{ formatSubsiteUsd(config?.available_commission ?? 0) }}
               </p>
             </div>
             <div class="min-w-0 rounded-xl border border-default bg-muted/20 p-3">
               <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.affiliate.ownerSpendableBalanceLabel') }}</p>
-              <p class="mt-1 truncate text-base font-semibold tabular-nums text-highlighted sm:text-lg" data-testid="affiliate-owner-spendable-balance">
+              <p class="mt-1 whitespace-normal break-words text-base font-semibold tabular-nums text-highlighted sm:text-lg" data-testid="affiliate-owner-spendable-balance">
                 {{ formatSubsiteUsd(ownerSpendableBalance) }}
               </p>
               <p v-if="ownerFrozenBalance > 0" class="mt-0.5 text-[11px] tabular-nums text-muted" data-testid="affiliate-owner-frozen-hint">

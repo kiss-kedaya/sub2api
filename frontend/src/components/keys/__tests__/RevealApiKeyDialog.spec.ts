@@ -4,10 +4,11 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import type { ApiKey, ApiKeySecretSeal, ApiKeyVerificationFactors } from '@/types'
 import RevealApiKeyDialog from '../RevealApiKeyDialog.vue'
-import { sealApiKey } from '@/utils/apikeySeal'
+import { openApiKeySeal, sealApiKey } from '@/utils/apikeySeal'
 
 const {
   getSecretSeal,
+  putSecretSeal,
   getVerificationFactors,
   authorizeReveal,
   beginKeyPasskeyVerification,
@@ -15,6 +16,7 @@ const {
   copyToClipboard,
 } = vi.hoisted(() => ({
   getSecretSeal: vi.fn(),
+  putSecretSeal: vi.fn(),
   getVerificationFactors: vi.fn(),
   authorizeReveal: vi.fn(),
   beginKeyPasskeyVerification: vi.fn(),
@@ -25,6 +27,7 @@ const {
 vi.mock('@/api', () => ({
   keysAPI: {
     getSecretSeal,
+    putSecretSeal,
     getVerificationFactors,
     authorizeReveal,
     beginKeyPasskeyVerification,
@@ -66,6 +69,18 @@ const messages: Record<string, string> = {
   'keys.reveal.reverify': 'Verification expired. Please verify again.',
   'keys.reveal.factorMismatch': 'This key was sealed with "{factor}" verification.',
   'keys.reveal.factorUnavailable': 'The "{factor}" method used when this key was created is unavailable.',
+  'keys.reveal.oldPasswordTitle': 'Decrypt with your previous password',
+  'keys.reveal.oldPasswordDescription': 'Your current login password passed verification, but local decryption did not match.',
+  'keys.reveal.oldPasswordNotice': 'Your current login password passed server verification. Enter your previous password to decrypt locally.',
+  'keys.reveal.oldPasswordLabel': 'Previous login password',
+  'keys.reveal.oldPasswordPlaceholder': 'Enter the previous password',
+  'keys.reveal.oldPasswordHint': 'Used locally only.',
+  'keys.reveal.oldPasswordRequired': 'Enter your previous login password.',
+  'keys.reveal.oldPasswordWrong': 'That previous password could not decrypt this key either.',
+  'keys.reveal.oldPasswordSubmit': 'Decrypt with old password',
+  'keys.reveal.resealSaving': 'Re-sealing with current password...',
+  'keys.reveal.resealSaved': 'Re-sealed with your current login password.',
+  'keys.reveal.resealFailed': 'Automatic re-sealing failed.',
   'keys.factor.description': 'Verify your identity once.',
   'keys.factor.methodLabel': 'Verification method',
   'keys.factor.methodPassword': 'Login password',
@@ -112,12 +127,14 @@ vi.mock('vue-i18n', async () => {
 
 const KEY = 'sk-fixture-reveal'
 const PASSWORD = 'correct horse battery staple'
+const OLD_PASSWORD = 'previous horse battery staple'
 const GRANT = 'reveal-grant-fixture-token'
 
 const getRandomValues = <T extends ArrayBufferView>(array: T): T =>
   webcrypto.getRandomValues(array as unknown as Uint8Array) as unknown as T
 
 let seal: ApiKeySecretSeal
+let oldPasswordSeal: ApiKeySecretSeal
 
 const createApiKey = (sealAuthFactor: ApiKey['seal_auth_factor'] = 'password'): ApiKey =>
   ({
@@ -199,6 +216,10 @@ beforeAll(async () => {
     subtle: webcrypto.subtle as unknown as SubtleCrypto,
     getRandomValues,
   })
+  oldPasswordSeal = await sealApiKey(KEY, OLD_PASSWORD, {
+    subtle: webcrypto.subtle as unknown as SubtleCrypto,
+    getRandomValues,
+  })
 })
 
 beforeEach(() => {
@@ -208,6 +229,7 @@ beforeEach(() => {
   copyToClipboard.mockResolvedValue(true)
   getVerificationFactors.mockResolvedValue(factorsWith(['password']))
   getSecretSeal.mockResolvedValue(seal)
+  putSecretSeal.mockResolvedValue(undefined)
   authorizeReveal.mockResolvedValue({ grant: GRANT, factor: 'password', expires_in: 300 })
 })
 
@@ -476,6 +498,104 @@ describe('RevealApiKeyDialog three-way identity verification', () => {
     expect(code.classes()).toContain('select-all')
     expect(code.classes()).not.toContain('break-all')
     expect(code.classes()).not.toContain('wrap-anywhere')
+    wrapper.unmount()
+  })
+
+  it('keeps the fetched seal for local old-password decryption and re-seals after password verification succeeds', async () => {
+    getSecretSeal.mockResolvedValueOnce(oldPasswordSeal)
+    const wrapper = await mountDialog()
+
+    await wrapper.get('[data-test="key-factor-password-input"]').setValue(PASSWORD)
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-old-password-panel"]')
+
+    expect(authorizeReveal).toHaveBeenCalledTimes(1)
+    expect(getSecretSeal).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="api-key-reveal-error"]').exists()).toBe(false)
+
+    // Wrong old password retries purely locally with no extra server call.
+    await wrapper.get('[data-test="api-key-reveal-old-password-input"]').setValue('still wrong')
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-old-password-error"]')
+    expect(authorizeReveal).toHaveBeenCalledTimes(1)
+    expect(getSecretSeal).toHaveBeenCalledTimes(1)
+
+    // Matching old password reveals locally, copies, and seamlessly re-seals with PASSWORD.
+    await wrapper.get('[data-test="api-key-reveal-old-password-input"]').setValue(OLD_PASSWORD)
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-value"]')
+    await vi.waitFor(() => {
+      expect(putSecretSeal).toHaveBeenCalledTimes(1)
+    })
+    await flushPromises()
+
+    expect(authorizeReveal).toHaveBeenCalledTimes(1)
+    expect(getSecretSeal).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('[data-test="api-key-reveal-value"]').text()).toBe(KEY)
+    expect(copyToClipboard).toHaveBeenCalledWith(KEY, 'Copied')
+    const [keyId, resealed, opts] = putSecretSeal.mock.calls[0]!
+    expect(keyId).toBe(42)
+    expect(opts).toEqual({ password: PASSWORD, authFactor: 'password' })
+    expect(
+      await openApiKeySeal(resealed, PASSWORD, {
+        subtle: webcrypto.subtle as unknown as SubtleCrypto,
+        getRandomValues,
+      }),
+    ).toBe(KEY)
+    expect(wrapper.get('[data-test="api-key-reveal-reseal-status"]').text()).toContain(
+      'Re-sealed with your current login password.',
+    )
+    wrapper.unmount()
+  })
+
+  it('keeps the revealed key usable when automatic re-sealing fails', async () => {
+    getSecretSeal.mockResolvedValueOnce(oldPasswordSeal)
+    putSecretSeal.mockRejectedValueOnce({ status: 500, message: 'boom' })
+    const wrapper = await mountDialog()
+
+    await wrapper.get('[data-test="key-factor-password-input"]').setValue(PASSWORD)
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-old-password-panel"]')
+
+    await wrapper.get('[data-test="api-key-reveal-old-password-input"]').setValue(OLD_PASSWORD)
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-value"]')
+    await vi.waitFor(() => {
+      expect(putSecretSeal).toHaveBeenCalledTimes(1)
+    })
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="api-key-reveal-value"]').text()).toBe(KEY)
+    expect(wrapper.get('[data-test="api-key-reveal-reseal-status"]').text()).toContain(
+      'Automatic re-sealing failed.',
+    )
+    wrapper.unmount()
+  })
+
+  it('clears the in-memory old-password seal on close and when switching apiKey id', async () => {
+    getSecretSeal.mockResolvedValueOnce(oldPasswordSeal)
+    const wrapper = await mountDialog(createApiKey('password'))
+
+    await wrapper.get('[data-test="key-factor-password-input"]').setValue(PASSWORD)
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-old-password-panel"]')
+
+    await wrapper.setProps({ apiKey: { ...createApiKey('password'), id: 99 } })
+    await waitForSelector(wrapper, '[data-test="key-factor-verification"]')
+    expect(wrapper.find('[data-test="api-key-reveal-old-password-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="key-factor-verification"]').exists()).toBe(true)
+
+    getSecretSeal.mockResolvedValueOnce(oldPasswordSeal)
+    await wrapper.get('[data-test="key-factor-password-input"]').setValue(PASSWORD)
+    await submit(wrapper)
+    await waitForSelector(wrapper, '[data-test="api-key-reveal-old-password-panel"]')
+
+    await wrapper.setProps({ show: false })
+    await flushPromises()
+    await wrapper.setProps({ show: true })
+    await waitForSelector(wrapper, '[data-test="key-factor-verification"]')
+    expect(wrapper.find('[data-test="api-key-reveal-old-password-panel"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="key-factor-verification"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

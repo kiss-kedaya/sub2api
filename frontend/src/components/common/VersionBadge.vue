@@ -83,6 +83,15 @@
                   :title="successKind === 'rollback' ? t('version.rollbackComplete') : t('version.updateComplete')"
                   :description="t('version.restartRequired')"
                 />
+                <UAlert
+                  v-if="restartError"
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-x"
+                  :title="t('version.restartFailed')"
+                  :description="restartError"
+                  data-testid="version-badge-restart-error"
+                />
                 <!-- Restart button with countdown -->
                 <UButton
                   color="success"
@@ -368,7 +377,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onBeforeUnmount, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'
 import {
@@ -442,6 +451,27 @@ const needRestart = ref(false)
 const updateError = ref('')
 const updateSuccess = ref(false)
 const restartCountdown = ref(0)
+const restartError = ref('')
+let disposed = false
+let countdownInterval: ReturnType<typeof setInterval> | null = null
+let retryTimeout: ReturnType<typeof setTimeout> | null = null
+let resolveRetryWait: (() => void) | null = null
+
+function clearRestartTimers() {
+  if (countdownInterval) {
+    clearInterval(countdownInterval)
+    countdownInterval = null
+  }
+  if (retryTimeout) {
+    clearTimeout(retryTimeout)
+    retryTimeout = null
+  }
+  if (resolveRetryWait) {
+    const resolve = resolveRetryWait
+    resolveRetryWait = null
+    resolve()
+  }
+}
 // Distinguishes the success + restart panel between update and rollback flows
 const successKind = ref<'update' | 'rollback'>('update')
 
@@ -494,6 +524,7 @@ async function refreshVersion(force = true) {
 
   // Reset update states when refreshing
   updateError.value = ''
+  restartError.value = ''
   updateSuccess.value = false
   needRestart.value = false
   resetRollbackState()
@@ -614,23 +645,51 @@ async function handleRestart() {
   if (restarting.value) return
 
   restarting.value = true
+  restartError.value = ''
   restartCountdown.value = 8
+  clearRestartTimers()
 
   try {
     await restartService()
     // Service will restart, page will reload automatically or show disconnected
-  } catch (error) {
+  } catch (error: unknown) {
+    const err = error as {
+      status?: number
+      message?: string
+      response?: { status?: number; data?: { message?: string } }
+    }
+    const status = err?.status ?? err?.response?.status
+    const isExpectedDisconnect =
+      status === 0 || status === undefined || status === 502 || status === 503 || status === 504
+    if (!isExpectedDisconnect) {
+      if (!disposed) {
+        restarting.value = false
+        restartCountdown.value = 0
+        restartError.value =
+          err?.response?.data?.message || err?.message || t('version.restartFailed')
+      }
+      return
+    }
     // Expected - connection will be lost during restart
     console.log('Service restarting...')
   }
 
+  if (disposed) return
+
   // Start countdown
-  const countdownInterval = setInterval(() => {
+  countdownInterval = setInterval(() => {
+    if (disposed) {
+      clearRestartTimers()
+      return
+    }
     restartCountdown.value--
     if (restartCountdown.value <= 0) {
-      clearInterval(countdownInterval)
+      if (countdownInterval) {
+        clearInterval(countdownInterval)
+        countdownInterval = null
+      }
       // Try to check if service is back before reload
-      checkServiceAndReload()
+      void checkServiceAndReload()
     }
   }, 1000)
 }
@@ -640,11 +699,13 @@ async function checkServiceAndReload() {
   const retryDelay = 1000
 
   for (let i = 0; i < maxRetries; i++) {
+    if (disposed) return
     try {
       const response = await fetch('/health', {
         method: 'GET',
         cache: 'no-cache'
       })
+      if (disposed) return
       if (response.ok) {
         // Service is back, reload page
         window.location.reload()
@@ -654,11 +715,20 @@ async function checkServiceAndReload() {
       // Service not ready yet
     }
 
+    if (disposed) return
     if (i < maxRetries - 1) {
-      await new Promise((resolve) => setTimeout(resolve, retryDelay))
+      await new Promise<void>((resolve) => {
+        resolveRetryWait = resolve
+        retryTimeout = setTimeout(() => {
+          retryTimeout = null
+          resolveRetryWait = null
+          resolve()
+        }, retryDelay)
+      })
     }
   }
 
+  if (disposed) return
   // After retries, reload anyway
   window.location.reload()
 }
@@ -669,5 +739,10 @@ onMounted(() => {
     // Use cached version if available, otherwise fetch
     appStore.fetchVersion(false)
   }
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  clearRestartTimers()
 })
 </script>

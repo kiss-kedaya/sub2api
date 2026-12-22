@@ -385,7 +385,19 @@ export default {
       passkeyFailed: 'Passkey 验证失败，请重试。',
       reverify: '身份验证已过期，请重新验证。',
       factorMismatch: '这把 Key 创建时使用的是「{factor}」验证，请使用同一方式重新验证。',
-      factorUnavailable: '这把 Key 创建时使用的「{factor}」验证当前不可用，无法再查看明文；可以轮换生成新 Key。'
+      factorUnavailable: '这把 Key 创建时使用的「{factor}」验证当前不可用，无法再查看明文；可以轮换生成新 Key。',
+      oldPasswordTitle: '输入旧密码解密密钥',
+      oldPasswordDescription: '当前登录密码已通过服务端校验，但本地解密失败。',
+      oldPasswordNotice: '当前登录密码已通过验证。如果这把 Key 是在修改密码前封存的，请输入当时的旧密码在浏览器本地解密，无需再次请求服务端；解密成功后会尝试用当前登录密码重新封存。',
+      oldPasswordLabel: '旧登录密码',
+      oldPasswordPlaceholder: '请输入创建这把 Key 时的登录密码',
+      oldPasswordHint: '仅在浏览器本地尝试解密，不会发送到服务端。',
+      oldPasswordRequired: '请输入旧登录密码。',
+      oldPasswordWrong: '这个旧密码仍无法解密这把 Key。请再试其他曾经使用的密码，或轮换生成新 Key。',
+      oldPasswordSubmit: '用旧密码解密',
+      resealSaving: '正在用当前登录密码重新封存这把 Key…',
+      resealSaved: '已用当前登录密码重新封存，下次可直接使用当前密码查看。',
+      resealFailed: '已解密并可正常复制，但自动重新封存失败；下次查看仍需旧密码，或可创建新 Key。'
     },
     // 创建时没启用「以后查看」：没有密文，只能轮换。
     noSeal: {

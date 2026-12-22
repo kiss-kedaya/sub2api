@@ -2,9 +2,11 @@ import { defineComponent, h } from 'vue'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MonitorMatrixRow, MonitorSnapshot } from '@/api/channelMonitorV2'
+import { getViewCache, setViewCache } from '@/utils/viewCache'
 
 const getMatrix = vi.fn()
 const getSnapshot = vi.fn()
+const listSubscriptions = vi.fn()
 enableAutoUnmount(afterEach)
 
 vi.mock('@/api/channelMonitorV2', () => ({
@@ -19,7 +21,7 @@ vi.mock('@/api/groups', () => ({
 }))
 vi.mock('@/api/groupWatch', () => ({
   groupWatchAPI: {
-    listSubscriptions: vi.fn().mockResolvedValue([]),
+    listSubscriptions: (...args: unknown[]) => listSubscriptions(...args),
     subscribe: vi.fn().mockResolvedValue({ group_id: 1, subscribed: true }),
     unsubscribe: vi.fn().mockResolvedValue({ group_id: 1, subscribed: false }),
   },
@@ -119,6 +121,8 @@ const snapshot: MonitorSnapshot = {
 
 describe('ChannelStatusV3View platform grouping', () => {
   beforeEach(() => {
+    listSubscriptions.mockReset()
+    listSubscriptions.mockResolvedValue([])
     getSnapshot.mockResolvedValue(snapshot)
     getMatrix.mockResolvedValue({
       coverage: coverage(),
@@ -283,5 +287,28 @@ describe('ChannelStatusV3View platform grouping', () => {
       wrapper.unmount()
       vi.useRealTimers()
     }
+  })
+
+  it('does not pollute watch subscription viewCache when an older load resolves late', async () => {
+    let resolveStale!: (ids: number[]) => void
+    let resolveFresh!: (ids: number[]) => void
+    listSubscriptions
+      .mockImplementationOnce(() => new Promise<number[]>((resolve) => { resolveStale = resolve }))
+      .mockImplementationOnce(() => new Promise<number[]>((resolve) => { resolveFresh = resolve }))
+
+    setViewCache('user:monitor:watchSubs', [99])
+    const wrapper = mountView()
+    await flushPromises()
+
+    const vm = wrapper.vm as unknown as { loadWatchSubscriptions: () => Promise<void> }
+    void vm.loadWatchSubscriptions()
+
+    resolveFresh([2])
+    await flushPromises()
+    expect(getViewCache<number[]>('user:monitor:watchSubs')).toEqual([2])
+
+    resolveStale([1])
+    await flushPromises()
+    expect(getViewCache<number[]>('user:monitor:watchSubs')).toEqual([2])
   })
 })

@@ -1,8 +1,20 @@
 <template>
   <BaseDialog
     :show="show"
-    :title="plaintext ? t('keys.reveal.revealedTitle') : t('keys.reveal.title')"
-    :description="plaintext ? t('keys.reveal.revealedDescription') : t('keys.reveal.description')"
+    :title="
+      plaintext
+        ? t('keys.reveal.revealedTitle')
+        : pendingOldPasswordSeal
+          ? t('keys.reveal.oldPasswordTitle')
+          : t('keys.reveal.title')
+    "
+    :description="
+      plaintext
+        ? t('keys.reveal.revealedDescription')
+        : pendingOldPasswordSeal
+          ? t('keys.reveal.oldPasswordDescription')
+          : t('keys.reveal.description')
+    "
     width="normal"
     @close="close"
   >
@@ -42,7 +54,7 @@
       <Transition name="reveal-pane" mode="out-in">
         <!-- 身份校验与创建时同一套组件：只渲染账号实际可用的因子，
              并用密文元数据里的 seal_auth_factor 预选创建时使用的方式。 -->
-        <div v-if="!plaintext" key="verify" class="space-y-3">
+        <div v-if="!plaintext && !pendingOldPasswordSeal" key="verify" class="space-y-3">
           <div
             v-if="factorsLoading"
             class="rounded-xl bg-muted/60 p-3 text-xs text-muted ring-1 ring-inset ring-default"
@@ -75,6 +87,50 @@
           >
             <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ error }}</span>
+          </p>
+        </div>
+
+        <div
+          v-else-if="!plaintext && pendingOldPasswordSeal"
+          key="old-password"
+          class="space-y-3"
+          data-test="api-key-reveal-old-password-panel"
+        >
+          <UAlert
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-key-round"
+            :description="t('keys.reveal.oldPasswordNotice')"
+          />
+
+          <div class="space-y-1.5">
+            <label for="api-key-reveal-old-password" class="block text-sm font-medium text-default">
+              {{ t('keys.reveal.oldPasswordLabel') }}
+            </label>
+            <UInput
+              id="api-key-reveal-old-password"
+              v-model="oldPasswordInput"
+              type="password"
+              name="old-password"
+              autocomplete="off"
+              size="lg"
+              :ui="{ base: 'py-[11px]' }"
+              :disabled="oldPasswordDecrypting"
+              class="w-full"
+              :placeholder="t('keys.reveal.oldPasswordPlaceholder')"
+              data-test="api-key-reveal-old-password-input"
+            />
+            <p class="text-xs text-muted">{{ t('keys.reveal.oldPasswordHint') }}</p>
+          </div>
+
+          <p
+            v-if="oldPasswordError"
+            class="flex items-start gap-1.5 text-xs leading-5 text-error"
+            role="alert"
+            data-test="api-key-reveal-old-password-error"
+          >
+            <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ oldPasswordError }}</span>
           </p>
         </div>
 
@@ -122,6 +178,42 @@
           >
             <UIcon name="i-lucide-shield-check" class="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
             <span>{{ t('keys.reveal.onlyThisTime') }}</span>
+          </p>
+
+          <p
+            v-if="resealState !== 'idle'"
+            class="flex items-start gap-2 rounded-xl px-3 py-2 text-xs leading-5 ring-1 ring-inset"
+            :class="
+              resealState === 'saved'
+                ? 'bg-success/10 text-success ring-success/25'
+                : resealState === 'failed'
+                  ? 'bg-warning/10 text-warning ring-warning/25'
+                  : 'bg-muted/50 text-muted ring-default/70'
+            "
+            role="status"
+            data-test="api-key-reveal-reseal-status"
+          >
+            <UIcon
+              :name="
+                resealState === 'saved'
+                  ? 'i-lucide-circle-check'
+                  : resealState === 'failed'
+                    ? 'i-lucide-triangle-alert'
+                    : 'i-lucide-loader-circle'
+              "
+              class="mt-0.5 size-3.5 shrink-0"
+              :class="resealState === 'saving' ? 'animate-spin' : ''"
+              aria-hidden="true"
+            />
+            <span>
+              {{
+                resealState === 'saved'
+                  ? t('keys.reveal.resealSaved')
+                  : resealState === 'failed'
+                    ? t('keys.reveal.resealFailed')
+                    : t('keys.reveal.resealSaving')
+              }}
+            </span>
           </p>
         </div>
       </Transition>
@@ -175,6 +267,17 @@
             @click="emit('rotate')"
           />
           <UButton
+            v-else-if="!plaintext && pendingOldPasswordSeal"
+            type="submit"
+            form="api-key-reveal-form"
+            color="primary"
+            :ui="quietPrimaryUi"
+            :loading="oldPasswordDecrypting"
+            :disabled="oldPasswordDecrypting || !oldPasswordInput"
+            :label="t('keys.reveal.oldPasswordSubmit')"
+            data-test="api-key-reveal-old-password-submit"
+          />
+          <UButton
             v-else-if="!plaintext"
             type="submit"
             form="api-key-reveal-form"
@@ -204,7 +307,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { ApiKey, ApiKeyVerificationFactors, ApiKeyVerificationMethod } from '@/types'
+import type { ApiKey, ApiKeySecretSeal, ApiKeyVerificationFactors, ApiKeyVerificationMethod } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import KeyFactorVerification from './KeyFactorVerification.vue'
 import { quietPrimaryUi } from './quietUi'
@@ -215,6 +318,7 @@ import {
   ApiKeySealFormatError,
   ApiKeySealUnsupportedError,
   openApiKeySeal,
+  sealApiKey,
 } from '@/utils/apikeySeal'
 import { extractApiErrorMessage } from '@/utils/apiError'
 
@@ -248,8 +352,26 @@ const loading = ref(false)
 const error = ref('')
 const notFound = ref(false)
 const copied = ref(false)
+const pendingOldPasswordSeal = ref<ApiKeySecretSeal | null>(null)
+const oldPasswordInput = ref('')
+const oldPasswordError = ref('')
+const oldPasswordDecrypting = ref(false)
+const resealState = ref<'idle' | 'saving' | 'saved' | 'failed'>('idle')
+let verifiedCurrentPassword = ''
+let pendingSealKeyId: number | null = null
+let pendingSealAuthFactor = ''
 let copiedTimer: ReturnType<typeof setTimeout> | null = null
 let revealGeneration = 0
+
+const clearPendingOldPasswordState = () => {
+  pendingOldPasswordSeal.value = null
+  oldPasswordInput.value = ''
+  oldPasswordError.value = ''
+  oldPasswordDecrypting.value = false
+  verifiedCurrentPassword = ''
+  pendingSealKeyId = null
+  pendingSealAuthFactor = ''
+}
 
 const clearCopiedTimer = () => {
   if (copiedTimer) {
@@ -296,6 +418,8 @@ const factorUnavailable = computed(() => {
 const reset = () => {
   revealGeneration += 1
   clearCopiedTimer()
+  clearPendingOldPasswordState()
+  resealState.value = 'idle'
   factors.value = null
   factorsLoading.value = false
   plaintext.value = ''
@@ -331,13 +455,24 @@ watch(
   () => props.show,
   (show) => {
     if (show) open()
+    else reset()
   },
   { immediate: true },
+)
+
+watch(
+  () => props.apiKey?.id,
+  (nextId, prevId) => {
+    if (nextId !== prevId && props.show) {
+      open()
+    }
+  },
 )
 
 onUnmounted(() => {
   revealGeneration += 1
   clearCopiedTimer()
+  clearPendingOldPasswordState()
 })
 
 const close = () => {
@@ -350,7 +485,86 @@ const reasonOf = (error: unknown): string =>
     ? String((error as Record<string, unknown>).reason ?? '')
     : ''
 
+const resealWithCurrentPassword = async (
+  keyId: number,
+  secret: string,
+  currentPassword: string,
+  authFactor: string,
+  resealGen: number,
+) => {
+  const isStale = () =>
+    !props.show || props.apiKey?.id !== keyId || resealGen !== revealGeneration
+  if (isStale()) return
+  resealState.value = 'saving'
+  try {
+    const resealed = await sealApiKey(secret, currentPassword)
+    if (isStale()) return
+    await keysAPI.putSecretSeal(keyId, resealed, {
+      password: currentPassword,
+      authFactor: authFactor || 'password',
+    })
+    if (isStale()) return
+    resealState.value = 'saved'
+  } catch {
+    if (isStale()) return
+    resealState.value = 'failed'
+  }
+}
+
+const submitOldPassword = async () => {
+  const seal = pendingOldPasswordSeal.value
+  if (!seal || oldPasswordDecrypting.value) return
+  if (!oldPasswordInput.value) {
+    oldPasswordError.value = t('keys.reveal.oldPasswordRequired')
+    return
+  }
+
+  const targetKeyId = pendingSealKeyId
+  const currentPassword = verifiedCurrentPassword
+  const authFactor = pendingSealAuthFactor
+  const oldPassword = oldPasswordInput.value
+  const submitGen = revealGeneration
+  const isStale = () =>
+    !props.show || props.apiKey?.id !== targetKeyId || submitGen !== revealGeneration
+
+  oldPasswordError.value = ''
+  oldPasswordDecrypting.value = true
+  try {
+    const revealed = await openApiKeySeal(seal, oldPassword)
+    if (isStale()) return
+    clearPendingOldPasswordState()
+    plaintext.value = revealed
+    emit('revealed', revealed)
+    const ok = await copyToClipboard(revealed, t('keys.reveal.copied'))
+    if (ok && !isStale()) {
+      markCopiedBriefly()
+    }
+    if (currentPassword && targetKeyId != null && !isStale()) {
+      void resealWithCurrentPassword(targetKeyId, revealed, currentPassword, authFactor, submitGen)
+    }
+  } catch (err) {
+    if (isStale()) return
+    if (err instanceof ApiKeySealDecryptError) {
+      oldPasswordError.value = t('keys.reveal.oldPasswordWrong')
+    } else if (err instanceof ApiKeySealUnsupportedError) {
+      oldPasswordError.value = t('keys.reveal.unsupported')
+    } else if (err instanceof ApiKeySealFormatError) {
+      oldPasswordError.value = t('keys.reveal.broken')
+    } else {
+      oldPasswordError.value = t('keys.reveal.failed')
+    }
+  } finally {
+    if (submitGen === revealGeneration) {
+      oldPasswordDecrypting.value = false
+    }
+  }
+}
+
 const submit = async () => {
+  if (pendingOldPasswordSeal.value) {
+    await submitOldPassword()
+    return
+  }
   if (!props.apiKey || loading.value) return
   const targetKey = props.apiKey
   const targetKeyId = targetKey.id
@@ -369,6 +583,7 @@ const submit = async () => {
   const isStale = () =>
     !props.show || props.apiKey?.id !== targetKeyId || submitGen !== revealGeneration
 
+  let fetchedSeal: ApiKeySecretSeal | null = null
   loading.value = true
   try {
     // 1) 用同一因子完成服务端身份校验，换取 5 分钟一次性 reveal grant；
@@ -378,6 +593,7 @@ const submit = async () => {
     if (isStale()) return
     const seal = await keysAPI.getSecretSeal(targetKeyId, grant.grant)
     if (isStale()) return
+    fetchedSeal = seal
     const revealed = await openApiKeySeal(seal, decryptPassword)
     if (isStale()) return
     plaintext.value = revealed
@@ -389,6 +605,23 @@ const submit = async () => {
   } catch (err) {
     if (isStale()) return
     const reason = reasonOf(err)
+    if (
+      err instanceof ApiKeySealDecryptError &&
+      verification.method === 'password' &&
+      fetchedSeal
+    ) {
+      // 登录密码已通过服务端校验，但本地密文解不开：多为改密前封存的旧 Key。
+      // 把密文与已验证的新密码暂留在当前弹窗内存中，允许用户直接用旧密码本地解密。
+      verificationRef.value?.reset()
+      pendingOldPasswordSeal.value = fetchedSeal
+      pendingSealKeyId = targetKeyId
+      pendingSealAuthFactor = targetKey.seal_auth_factor || 'password'
+      verifiedCurrentPassword = decryptPassword
+      oldPasswordInput.value = ''
+      oldPasswordError.value = ''
+      error.value = ''
+      return
+    }
     if (err instanceof ApiKeySealDecryptError) {
       error.value = t('keys.reveal.wrongPassword')
     } else if (err instanceof ApiKeySealUnsupportedError) {
