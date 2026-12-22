@@ -47,25 +47,26 @@ const (
 	UpstreamBillingRateSyncRebaselineExtraKey = "upstream_billing_rate_sync_rebaseline"
 	UpstreamBillingRateSyncRebaselineTTL      = 15 * time.Minute
 
-	upstreamBillingProbeDefaultIntervalMinutes = 30
-	upstreamBillingProbeMinIntervalMinutes     = 5
-	upstreamBillingProbeMaxIntervalMinutes     = 24 * 60
-	upstreamBillingProbeCycleInterval          = time.Minute
-	upstreamBillingProbeRequestTimeout         = 10 * time.Second
-	upstreamBillingProbeSingleflightTimeout    = 45 * time.Second
-	upstreamBillingProbeScheduledFlightTimeout = 90 * time.Second
-	upstreamProbeCancelDrainTimeout            = 250 * time.Millisecond
-	upstreamBillingProbeMaxBodyBytes           = 64 * 1024
-	upstreamBillingProbeMaxPerCycle            = 20
-	upstreamBillingProbeConcurrency            = 4
-	upstreamBillingProbeMaxDelay               = 24 * time.Hour
+	upstreamBillingProbeDefaultIntervalMinutes  = 30
+	upstreamBillingProbeMinIntervalMinutes      = 5
+	upstreamBillingProbeMaxIntervalMinutes      = 24 * 60
+	upstreamBillingProbeCycleInterval           = time.Minute
+	upstreamBillingProbeRequestTimeout          = 10 * time.Second
+	upstreamBillingProbeScheduledRequestTimeout = 15 * time.Second
+	upstreamBillingProbeSingleflightTimeout     = 45 * time.Second
+	upstreamBillingProbeScheduledFlightTimeout  = 120 * time.Second
+	upstreamProbeCancelDrainTimeout             = 250 * time.Millisecond
+	upstreamBillingProbeMaxBodyBytes            = 64 * 1024
+	upstreamBillingProbeMaxPerCycle             = 20
+	upstreamBillingProbeConcurrency             = 4
+	upstreamBillingProbeMaxDelay                = 24 * time.Hour
 	// unsupported 账号与「识别到了但读不到余额」的账号统一按 10 分钟重探：
 	// 老板的要求是「识别到了就自动填、10 分钟刷一次」。原先按 interval×8 拉长
 	// 到数小时，页面上就看到「旧数据 · 2 小时前」。
 	upstreamBillingProbeUnsupportedRetryInterval = 10 * time.Minute
 	upstreamBillingProbeAccountRateScale         = 10000.0
 	upstreamBillingProbeLeaderLockKey            = "upstream:billing:probe:leader"
-	upstreamBillingProbeLeaderLockTTL            = 2 * time.Minute
+	upstreamBillingProbeLeaderLockTTL            = 5 * time.Minute
 	upstreamRateGuardLeaderLockKey               = "upstream:rate:guard:leader"
 	// upstreamProbeMaxRedirects bounds the manual hop-following done by
 	// fetchUpstreamProbeBodyFollowingRedirects. new-api answers a trailing-slash
@@ -667,6 +668,7 @@ type UpstreamBillingProbeService struct {
 	sharedWalletCache    boundedSharedBalanceCache
 	sameKeyBalanceCache  boundedSharedBalanceCache
 	siteGates            boundedSiteGatePool
+	hostThrottles        boundedHostThrottlePool
 	accountInvalidations boundedAccountInvalidationTracker
 	probeSlots           chan struct{}
 	now                  func() time.Time
@@ -1050,46 +1052,80 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	}
 
 	rateInterval, balanceInterval := probeIntervalsFromSettings(settings)
-	// Partition due accounts by canonical upstream site so different upstreams
-	// proceed concurrently (bounded by probeSlots), while multiple keys on the
-	// same upstream run sequentially: the first proven key reads the shared
-	// wallet once and siblings reuse it without firing concurrent bursts.
-	siteOrder := make([]string, 0, len(due))
-	dueBySite := make(map[string][]Account, len(due))
+	maxPerHost := upstreamBillingProbeScheduledHostConcurrency
+	if maxPerHost < 1 {
+		maxPerHost = 1
+	}
+	if maxPerHost > upstreamBillingProbeConcurrency {
+		maxPerHost = upstreamBillingProbeConcurrency
+	}
+	// Partition due accounts by normalized upstream hostname so multiple keys
+	// targeting the same host (even across subsites, proxies, or ports) are
+	// throttled and paced together instead of firing concurrent WAF/429 bursts,
+	// while distinct hosts execute concurrently up to upstreamBillingProbeConcurrency.
+	hostOrder := make([]string, 0, len(due))
+	dueByHost := make(map[string][]Account, len(due))
 	for i := range due {
-		siteKey := upstreamProbeSiteKey(&due[i])
-		if _, exists := dueBySite[siteKey]; !exists {
-			siteOrder = append(siteOrder, siteKey)
+		hostKey := upstreamProbeNormalizedHost(&due[i])
+		if _, exists := dueByHost[hostKey]; !exists {
+			hostOrder = append(hostOrder, hostKey)
 		}
-		dueBySite[siteKey] = append(dueBySite[siteKey], due[i])
+		dueByHost[hostKey] = append(dueByHost[hostKey], due[i])
 	}
 
 	collector := newAutoPriorityRateChangeCollector()
 	runCtx := withAutoPriorityRateChangeCollector(ctx, collector)
 
+	hostQueues := make(map[string]chan int64, len(hostOrder))
+	for _, hostKey := range hostOrder {
+		accountsForHost := dueByHost[hostKey]
+		q := make(chan int64, len(accountsForHost))
+		for i := range accountsForHost {
+			q <- accountsForHost[i].ID
+		}
+		close(q)
+		hostQueues[hostKey] = q
+	}
+
+	// Launch bounded round-robin workers across distinct hosts so queued
+	// accounts never enter singleflight or burn execCtx timeouts while waiting
+	// for global probe slots, and a slow host never starves other hosts.
 	var group errgroup.Group
-	for _, siteKey := range siteOrder {
-		siteAccounts := dueBySite[siteKey]
-		group.Go(func() error {
-			madeNetworkCall := false
-			for i := range siteAccounts {
-				if runCtx.Err() != nil {
-					return nil
-				}
-				if i > 0 && madeNetworkCall && upstreamSameHostProbeStaggerDelay > 0 {
-					if !upstreamBalanceWait(runCtx, upstreamSameHostProbeStaggerDelay) {
+	group.SetLimit(upstreamBillingProbeConcurrency)
+dispatchLoop:
+	for pass := 0; pass < maxPerHost; pass++ {
+		for _, hostKey := range hostOrder {
+			if runCtx.Err() != nil {
+				break dispatchLoop
+			}
+			if pass >= len(dueByHost[hostKey]) {
+				continue
+			}
+			host := hostKey
+			q := hostQueues[host]
+			group.Go(func() error {
+				for accountID := range q {
+					if runCtx.Err() != nil {
 						return nil
 					}
+					releaseHost, acquired := s.acquireHostThrottle(runCtx, host, maxPerHost, upstreamSameHostProbeStaggerDelay)
+					if !acquired {
+						return nil
+					}
+					func() {
+						madeNet := false
+						defer func() { releaseHost(madeNet) }()
+						probeCtx, netCalls := withUpstreamProbeNetworkCounter(runCtx)
+						_, probeErr := s.probeScheduledAccountWithIntervals(probeCtx, accountID, rateInterval, balanceInterval)
+						madeNet = netCalls.Load() > 0
+						if probeErr != nil {
+							logger.LegacyPrintf("service.upstream_billing_probe", "probe_due_failed: account_id=%d err=%v", accountID, probeErr)
+						}
+					}()
 				}
-				accountID := siteAccounts[i].ID
-				probeCtx, netCalls := withUpstreamProbeNetworkCounter(runCtx)
-				if _, probeErr := s.probeScheduledAccountWithIntervals(probeCtx, accountID, rateInterval, balanceInterval); probeErr != nil {
-					logger.LegacyPrintf("service.upstream_billing_probe", "probe_due_failed: account_id=%d err=%v", accountID, probeErr)
-				}
-				madeNetworkCall = netCalls.Load() > 0
-			}
-			return nil
-		})
+				return nil
+			})
+		}
 	}
 	err = group.Wait()
 	if targets := collector.Targets(); len(targets) > 0 && ctx.Err() == nil {
@@ -1229,6 +1265,9 @@ func (s *UpstreamBillingProbeService) deriveSingleflightExecContext(callerCtx co
 	execCtx, cancel := context.WithTimeout(baseCtx, timeout)
 	if upstreamProbeIsAutomated(callerCtx) {
 		execCtx = withUpstreamProbeAutomated(execCtx)
+	}
+	if upstreamProbeForcesBalance(callerCtx) {
+		execCtx = withUpstreamProbeForceBalance(execCtx)
 	}
 	if upstreamBalanceRetryAllowed(callerCtx) {
 		execCtx = withUpstreamBalanceRetry(execCtx)
@@ -1496,10 +1535,21 @@ func (s *UpstreamBillingProbeService) ProbeAccounts(ctx context.Context, account
 	}
 
 	var group errgroup.Group
+	group.SetLimit(upstreamBillingProbeConcurrency)
 	for _, siteKey := range siteOrder {
 		items := siteBuckets[siteKey]
+		if batchCtx.Err() != nil {
+			for _, item := range items {
+				results[item.index].Error = safeProbeError(batchCtx.Err())
+			}
+			continue
+		}
 		group.Go(func() error {
 			for _, item := range items {
+				if batchCtx.Err() != nil {
+					results[item.index].Error = safeProbeError(batchCtx.Err())
+					continue
+				}
 				snapshot, err := s.probeAccountWithModeAndIntervals(batchCtx, item.accountID, rateInterval, balanceInterval, false)
 				if err != nil {
 					results[item.index].Error = safeProbeError(err)
@@ -1801,8 +1851,10 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 		}
 	} else {
 		if !skipRateAsNewAPI {
-			rateResult = s.fetchUpstreamProbeBody(ctx, account, target,
-				buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing"), upstreamBillingProbeMaxBodyBytes)
+			rateURL := buildOpenAIEndpointURL(normalizedBaseURL, "/v1/sub2api/billing")
+			rateResult = upstreamProbeFetchWithTransientRetry(ctx, s.currentTime, func() upstreamBillingProbeHTTPResult {
+				return s.fetchUpstreamProbeBody(ctx, account, target, rateURL, upstreamBillingProbeMaxBodyBytes)
+			})
 		}
 		allowAnomalyOverride, expectedRate := upstreamBillingRateSyncConfirmAnomaly(ctx)
 		snapshot, syncRate = upstreamBillingRateSnapshotFromResultWithOptionsAndMode(
@@ -1853,10 +1905,8 @@ func (s *UpstreamBillingProbeService) probeLoadedAccountWithIntervals(ctx contex
 	observedNewBalance := false
 	if balanceAllowed && !skipBalanceFresh {
 		if !rateAuthRejected && s.tryReuseSharedBalance(ctx, account, target, normalizedBaseURL, balanceIntervalMinutes, now, previous, snapshot) {
-			if snapshot.Status != UpstreamBillingProbeStatusOK && !skipRateBackoff {
-				snapshot.Status = UpstreamBillingProbeStatusOK
-				snapshot.LastError = ""
-				snapshot.FailureCount = 0
+			if !rateFailureBlocksStatusPromotion(snapshot, now) {
+				promoteSnapshotStatusForHealthyBalance(snapshot)
 			}
 			if snapshot.Balance != nil && snapshot.Balance.NextProbeAt != nil {
 				snapshot.NextProbeAt = *snapshot.Balance.NextProbeAt
@@ -2073,7 +2123,10 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		}
 	}
 	fetch := func(path string, maxBytes int) upstreamBillingProbeHTTPResult {
-		return s.fetchUpstreamProbeBody(ctx, account, target, buildOpenAIEndpointURL(baseURL, path), maxBytes)
+		endpointURL := buildOpenAIEndpointURL(baseURL, path)
+		return upstreamProbeFetchWithTransientRetry(ctx, s.currentTime, func() upstreamBillingProbeHTTPResult {
+			return s.fetchUpstreamProbeBody(ctx, account, target, endpointURL, maxBytes)
+		})
 	}
 	// readable keeps a recognised upstream on the normal interval. The stretched
 	// "unsupported" delay is for upstreams that return nothing useful; applying
@@ -2081,22 +2134,11 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 	readable := func() {
 		observedNewBalance = true
 		// Reading a balance is proof the upstream answers balance queries, so the
-		// snapshot must not stay "unsupported". Status comes from
-		// /v1/sub2api/billing, which every new-api site answers with 404: without
-		// this the account page showed "unsupported" and hid a balance that had
-		// just been read successfully from /api/usage/token/.
-		// When rate is currently in backoff (Status == Failed with a future
-		// RateNextProbeAt), preserve the failed rate status so balance-only wakes
-		// do not mask a real rate-probe error.
-		rateInBackoff := snapshot.UpstreamKind != UpstreamKindNewAPI &&
-			snapshot.Status == UpstreamBillingProbeStatusFailed &&
-			snapshot.RateNextProbeAt != nil &&
-			now.Before(*snapshot.RateNextProbeAt)
-		if snapshot.Status != UpstreamBillingProbeStatusOK && !rateInBackoff {
-			snapshot.Status = UpstreamBillingProbeStatusOK
-			snapshot.LastError = ""
-			snapshot.ErrorCode = ""
-			snapshot.FailureCount = 0
+		// snapshot must not stay "unsupported" or clobbered by a non-Sub2API /
+		// partial rate endpoint. Preserve genuine Sub2API rate failure backoffs
+		// while keeping healthy balance status cleanly separated.
+		if !rateFailureBlocksStatusPromotion(snapshot, now) {
+			promoteSnapshotStatusForHealthyBalance(snapshot)
 		}
 		nextAt := now.Add(nextProbeDelay(intervalMinutes, retryAfter(rateResult.header, now)))
 		if snapshot.Balance != nil {
@@ -2293,7 +2335,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 		if kind != UpstreamKindNewAPI && upstreamBalanceRetryAllowed(ctx) {
 			attempts = upstreamBalanceRetryAttempts
 		}
-		result, data, ok := upstreamBalanceRead(ctx, attempts, fetch, parse)
+		result, data, ok := upstreamBalanceReadWithClock(ctx, attempts, s.currentTime, fetch, parse)
 		if ok {
 			snapshot.UpstreamKind = kind
 			snapshot.Balance = fresh(data, source, result.statusCode)
@@ -2393,7 +2435,7 @@ func (s *UpstreamBillingProbeService) identifyUpstreamAndReadBalance(
 			// unidentified site: skip /v1/usage and let New API identification run.
 			return false
 		}
-		result := fetchBalance()
+		result := upstreamProbeFetchWithTransientRetry(ctx, s.currentTime, fetchBalance)
 		noteResponse(result)
 		lastStatusCode = result.statusCode
 		if upstreamProbeAnswered(result) {
@@ -2612,7 +2654,11 @@ func (s *UpstreamBillingProbeService) fetchUpstreamProbeBody(
 	requestURL string,
 	maxBodyBytes int,
 ) upstreamBillingProbeHTTPResult {
-	probeCtx, cancel := context.WithTimeout(ctx, upstreamBillingProbeRequestTimeout)
+	reqTimeout := upstreamBillingProbeRequestTimeout
+	if upstreamBalanceRetryAllowed(ctx) && upstreamBillingProbeScheduledRequestTimeout > reqTimeout {
+		reqTimeout = upstreamBillingProbeScheduledRequestTimeout
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, reqTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, requestURL, bytes.NewReader(nil))
 	if err != nil {
@@ -2850,6 +2896,49 @@ func upstreamBillingRateSnapshotFromResultWithOptions(
 	)
 }
 
+func upstreamBillingBodyLooksLikeSub2APIBilling(body []byte) bool {
+	var envelope struct {
+		Object string `json:"object"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return false
+	}
+	return envelope.Object == "sub2api.key_billing"
+}
+
+// rateFailureBlocksStatusPromotion reports whether a failed top-level rate
+// probe should keep snapshot.Status="failed" when the balance probe succeeds.
+// Only Sub2API relays actually serve /v1/sub2api/billing; non-Sub2API relays
+// (New API, OpenAI-compatible) and relays without prior rate data that returned
+// HTTP 200 non-JSON / invalid_response must never clobber a healthy balance
+// probe into a red failure.
+func rateFailureBlocksStatusPromotion(snapshot *UpstreamBillingProbeSnapshot, now time.Time) bool {
+	if snapshot == nil || snapshot.Status != UpstreamBillingProbeStatusFailed {
+		return false
+	}
+	if snapshot.UpstreamKind != UpstreamKindSub2API {
+		return false
+	}
+	if snapshot.LastError == "invalid_response" && len(snapshot.Data) == 0 {
+		return false
+	}
+	return snapshot.RateNextProbeAt != nil && now.Before(*snapshot.RateNextProbeAt)
+}
+
+func promoteSnapshotStatusForHealthyBalance(snapshot *UpstreamBillingProbeSnapshot) {
+	if snapshot == nil || snapshot.Status == UpstreamBillingProbeStatusOK {
+		return
+	}
+	snapshot.Status = UpstreamBillingProbeStatusOK
+	snapshot.LastError = ""
+	snapshot.ErrorCode = ""
+	snapshot.FailureCount = 0
+	if len(snapshot.Data) == 0 {
+		snapshot.HTTPStatus = 0
+		snapshot.RateNextProbeAt = nil
+	}
+}
+
 func upstreamBillingRateSnapshotFromResultWithOptionsAndMode(
 	account *Account,
 	intervalMinutes int,
@@ -2860,10 +2949,16 @@ func upstreamBillingRateSnapshotFromResultWithOptionsAndMode(
 	expectedRateMultiplier *float64,
 	automated bool,
 ) (*UpstreamBillingProbeSnapshot, *float64) {
+	previous := decodeUpstreamBillingProbeSnapshot(account.Extra)
+	hasPriorRateData := previous != nil && len(previous.Data) > 0
 	reason := result.failure
 	if reason == "" {
 		switch {
 		case result.statusCode == http.StatusNotFound || result.statusCode == http.StatusMethodNotAllowed:
+			reason = "unsupported"
+		case result.statusCode >= 300 && result.statusCode < 400 && !hasPriorRateData:
+			// Relays without /v1/sub2api/billing commonly redirect unknown paths
+			// to /login or the panel root; treat as unsupported instead of red failure.
 			reason = "unsupported"
 		case result.statusCode < 200 || result.statusCode >= 300:
 			reason = "http_error"
@@ -2873,7 +2968,14 @@ func upstreamBillingRateSnapshotFromResultWithOptionsAndMode(
 	if reason == "" {
 		var err error
 		if data, err = parseUpstreamBillingProbeResponse(result.body); err != nil {
-			reason = "invalid_response"
+			// HTTP 200 HTML SPA fallback or non-Sub2API JSON on an account that
+			// has never served sub2api.key_billing means the rate endpoint is
+			// unsupported rather than a hard sync failure.
+			if !hasPriorRateData && !upstreamBillingBodyLooksLikeSub2APIBilling(result.body) {
+				reason = "unsupported"
+			} else {
+				reason = "invalid_response"
+			}
 		}
 	}
 	if reason != "" {

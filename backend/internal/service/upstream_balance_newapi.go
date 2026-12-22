@@ -568,8 +568,12 @@ func (s *UpstreamBillingProbeService) fetchNewAPIBalance(ctx context.Context, a 
 			cached.done = nil
 		}()
 
-		result := s.fetchUpstreamProbeBodyFollowingRedirects(ctx, a, target, upstreamSiteRootURL(base, upstreamNewAPIUsagePath), upstreamKindProbeMaxBodyBytes)
+		usageURL := upstreamSiteRootURL(base, upstreamNewAPIUsagePath)
+		result := upstreamProbeFetchWithTransientRetry(ctx, s.currentTime, func() upstreamBillingProbeHTTPResult {
+			return s.fetchUpstreamProbeBodyFollowingRedirects(ctx, a, target, usageURL, upstreamKindProbeMaxBodyBytes)
+		})
 		cached.mu.Lock()
+		now = s.currentTime()
 		delay := upstreamNewAPIMinInterval
 		if result.failure != "" || result.statusCode >= 500 || result.statusCode == http.StatusTooManyRequests {
 			cached.failures++
@@ -624,9 +628,16 @@ func (s *UpstreamBillingProbeService) newAPIStatus(ctx context.Context, a *Accou
 		}
 		public := target
 		public.apiKey = ""
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBillingProbeRequestTimeout)
+		statusTimeout := upstreamBillingProbeRequestTimeout
+		if upstreamBalanceRetryAllowed(ctx) {
+			statusTimeout = upstreamBillingProbeSingleflightTimeout
+		}
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), statusTimeout)
 		defer cancel()
-		result := s.fetchUpstreamProbeBody(fetchCtx, a, public, upstreamSiteRootURL(base, upstreamNewAPIStatusPath), upstreamKindProbeMaxBodyBytes)
+		statusURL := upstreamSiteRootURL(base, upstreamNewAPIStatusPath)
+		result := upstreamProbeFetchWithTransientRetry(fetchCtx, s.currentTime, func() upstreamBillingProbeHTTPResult {
+			return s.fetchUpstreamProbeBody(fetchCtx, a, public, statusURL, upstreamKindProbeMaxBodyBytes)
+		})
 		now := s.currentTime()
 		entry := upstreamNewAPIStatusCacheEntry{
 			result:    result,

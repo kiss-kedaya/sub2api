@@ -458,6 +458,187 @@ func (t *boundedAccountInvalidationTracker) InvalidatedSince(accountID int64, st
 // Kept as a var so unit tests can shrink it.
 var upstreamSameHostProbeStaggerDelay = 500 * time.Millisecond
 
+// upstreamBillingProbeScheduledHostConcurrency bounds how many scheduled probes
+// in RunDue may target the same normalized upstream hostname simultaneously.
+// Default 1 serializes accounts aimed at the same host across subsites/proxies
+// during scheduled sweeps so upstream WAFs/rate-limiters are not tripped by
+// batch bursts, while distinct hosts proceed concurrently.
+// Kept as a var so unit tests can exercise both serialized (1) and bounded (>1)
+// per-host throttling.
+var upstreamBillingProbeScheduledHostConcurrency = 1
+
+type hostThrottleEntry struct {
+	host        string
+	cap         int
+	sem         chan struct{}
+	refs        int
+	lastUsed    time.Time
+	lastNetDone time.Time
+	lruElem     *list.Element // non-nil only while refs == 0
+}
+
+// boundedHostThrottlePool enforces a bounded per-normalized-host semaphore and
+// optional post-network stagger pacing for scheduled batch sweeps, reclaiming
+// idle entries by LRU + TTL while never evicting active entries (refs > 0).
+type boundedHostThrottlePool struct {
+	mu         sync.Mutex
+	maxEntries int
+	idleTTL    time.Duration
+	entries    map[string]*hostThrottleEntry
+	idleLRU    *list.List // front = MRU idle, back = LRU idle
+}
+
+func (p *boundedHostThrottlePool) initLocked() {
+	if p.maxEntries <= 0 {
+		p.maxEntries = defaultUpstreamSiteGateMaxEntries
+	}
+	if p.idleTTL <= 0 {
+		p.idleTTL = defaultUpstreamSiteGateIdleTTL
+	}
+	if p.entries == nil {
+		p.entries = make(map[string]*hostThrottleEntry)
+	}
+	if p.idleLRU == nil {
+		p.idleLRU = list.New()
+	}
+}
+
+func (p *boundedHostThrottlePool) evictIdleElemLocked(elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	p.idleLRU.Remove(elem)
+	entry, ok := elem.Value.(*hostThrottleEntry)
+	if !ok || entry == nil {
+		return
+	}
+	entry.lruElem = nil
+	if entry.refs == 0 {
+		delete(p.entries, entry.host)
+	}
+}
+
+func (p *boundedHostThrottlePool) sweepExpiredIdleLocked(now time.Time) int {
+	if p.idleLRU == nil || now.IsZero() || p.idleTTL <= 0 {
+		return 0
+	}
+	removed := 0
+	for elem := p.idleLRU.Back(); elem != nil; {
+		prev := elem.Prev()
+		entry, ok := elem.Value.(*hostThrottleEntry)
+		if !ok || entry == nil {
+			p.idleLRU.Remove(elem)
+			elem = prev
+			continue
+		}
+		if !entry.lastUsed.IsZero() && !now.Before(entry.lastUsed.Add(p.idleTTL)) {
+			p.evictIdleElemLocked(elem)
+			removed++
+		} else {
+			break
+		}
+		elem = prev
+	}
+	return removed
+}
+
+func (p *boundedHostThrottlePool) checkout(host string, limit int, now time.Time) *hostThrottleEntry {
+	if limit < 1 {
+		limit = 1
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.initLocked()
+
+	if existing, ok := p.entries[host]; ok {
+		if existing.refs == 0 && existing.cap != limit {
+			existing.cap = limit
+			existing.sem = make(chan struct{}, limit)
+		}
+		existing.refs++
+		existing.lastUsed = now
+		if existing.lruElem != nil {
+			p.idleLRU.Remove(existing.lruElem)
+			existing.lruElem = nil
+		}
+		return existing
+	}
+
+	p.sweepExpiredIdleLocked(now)
+	for len(p.entries) >= p.maxEntries && p.idleLRU.Len() > 0 {
+		p.evictIdleElemLocked(p.idleLRU.Back())
+	}
+
+	created := &hostThrottleEntry{
+		host:     host,
+		cap:      limit,
+		sem:      make(chan struct{}, limit),
+		refs:     1,
+		lastUsed: now,
+	}
+	p.entries[host] = created
+	return created
+}
+
+func (p *boundedHostThrottlePool) checkin(entry *hostThrottleEntry, now time.Time) {
+	if entry == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if entry.refs > 0 {
+		entry.refs--
+	}
+	entry.lastUsed = now
+	if entry.refs > 0 {
+		return
+	}
+	if len(p.entries) > p.maxEntries {
+		delete(p.entries, entry.host)
+		return
+	}
+	entry.lruElem = p.idleLRU.PushFront(entry)
+	p.sweepExpiredIdleLocked(now)
+}
+
+func (p *boundedHostThrottlePool) lastNetworkDone(entry *hostThrottleEntry) time.Time {
+	if entry == nil {
+		return time.Time{}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return entry.lastNetDone
+}
+
+func (p *boundedHostThrottlePool) recordNetworkDone(entry *hostThrottleEntry, doneAt time.Time) {
+	if entry == nil || doneAt.IsZero() {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if doneAt.After(entry.lastNetDone) {
+		entry.lastNetDone = doneAt
+	}
+}
+
+func (p *boundedHostThrottlePool) SweepIdle(now time.Time) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sweepExpiredIdleLocked(now)
+}
+
+func (p *boundedHostThrottlePool) Len() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.entries)
+}
+
 type upstreamProbeBatchContextKey struct{}
 type upstreamProbeNetworkCounterKey struct{}
 
@@ -533,6 +714,29 @@ func upstreamProbeProxyHash(proxyURL string, proxyID *int64) string {
 		return "proxy_id:" + strconv.FormatInt(*proxyID, 10)
 	}
 	return "direct"
+}
+
+// upstreamProbeNormalizedHost returns the normalized upstream hostname
+// (lowercased, trailing DNS dot stripped, independent of scheme, port, path,
+// subsite, or proxy) used for per-host concurrency throttling and pacing in
+// scheduled batch sweeps.
+func upstreamProbeNormalizedHost(account *Account) string {
+	if account == nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(upstreamProbeResolvedBaseURL(account))
+	if trimmed != "" {
+		if parsed, err := url.Parse(trimmed); err == nil {
+			host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(parsed.Hostname())), ".")
+			if host != "" {
+				return host
+			}
+		}
+	}
+	if account.ID > 0 {
+		return fmt.Sprintf("account:%d", account.ID)
+	}
+	return ""
 }
 
 // upstreamProbeSiteKey returns a tenant- and proxy-isolated canonical site key
@@ -701,8 +905,52 @@ func (s *UpstreamBillingProbeService) acquireSiteGate(ctx context.Context, siteK
 	}
 }
 
+func (s *UpstreamBillingProbeService) acquireHostThrottle(
+	ctx context.Context,
+	hostKey string,
+	maxPerHost int,
+	stagger time.Duration,
+) (func(madeNetworkCall bool), bool) {
+	if s == nil || hostKey == "" {
+		return func(bool) {}, true
+	}
+	entry := s.hostThrottles.checkout(hostKey, maxPerHost, s.currentTime())
+	releaseRef := func(held bool, madeNetworkCall bool) {
+		if madeNetworkCall {
+			s.hostThrottles.recordNetworkDone(entry, time.Now())
+		}
+		if held {
+			<-entry.sem
+		}
+		s.hostThrottles.checkin(entry, s.currentTime())
+	}
+	select {
+	case entry.sem <- struct{}{}:
+	case <-ctx.Done():
+		releaseRef(false, false)
+		return nil, false
+	}
+	if stagger > 0 {
+		if lastDone := s.hostThrottles.lastNetworkDone(entry); !lastDone.IsZero() {
+			if wait := stagger - time.Since(lastDone); wait > 0 {
+				if !upstreamBalanceWait(ctx, wait) {
+					releaseRef(true, false)
+					return nil, false
+				}
+			}
+		}
+	}
+	var once sync.Once
+	return func(madeNetworkCall bool) {
+		once.Do(func() {
+			releaseRef(true, madeNetworkCall)
+		})
+	}, true
+}
+
 // sweepDedupCaches reclaims expired entries from the bounded balance dedup
-// caches, idle per-site serialization gates, and New API balance/status caches.
+// caches, idle per-site serialization gates, per-host throttles, and New API
+// balance/status caches.
 func (s *UpstreamBillingProbeService) sweepDedupCaches(now time.Time) {
 	if s == nil {
 		return
@@ -710,6 +958,7 @@ func (s *UpstreamBillingProbeService) sweepDedupCaches(now time.Time) {
 	s.sameKeyBalanceCache.SweepExpired(now)
 	s.sharedWalletCache.SweepExpired(now)
 	s.siteGates.SweepIdle(now)
+	s.hostThrottles.SweepIdle(now)
 	s.balanceCache.SweepExpired(now)
 	s.statusCache.SweepExpired(now)
 }

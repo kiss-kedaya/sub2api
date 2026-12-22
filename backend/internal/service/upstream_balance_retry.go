@@ -132,9 +132,87 @@ func upstreamBalanceReadResult(
 	return parse(result.body)
 }
 
+// upstreamProbeTransientRetryable reports whether an HTTP probe result is a
+// transient transport, gateway, or short burst rate-limit fault that is safe
+// to retry inside a scheduled round, plus any explicit Retry-After delay the
+// upstream requested when it fits within the in-round retry budget.
+func upstreamProbeTransientRetryable(result upstreamBillingProbeHTTPResult, now time.Time) (bool, time.Duration) {
+	if result.failure != "" {
+		switch result.failure {
+		case "timeout", "request_failed", "empty_response", "response_read_failed":
+			return true, 0
+		default:
+			// Deterministic policy/local errors (blocked_host, request_build_failed,
+			// response_too_large) must never be retried.
+			return false, 0
+		}
+	}
+	switch result.statusCode {
+	case http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout,
+		520, 521, 522, 523, 524:
+		// If the upstream explicitly asked for a Retry-After longer than our
+		// in-round retry cap, honor it immediately instead of retrying now.
+		ra := retryAfter(result.header, now)
+		if ra > upstreamBalanceRetryMaxDelay {
+			return false, 0
+		}
+		return true, ra
+	default:
+		return false, 0
+	}
+}
+
+// upstreamProbeFetchWithTransientRetry executes fetch once on interactive/manual
+// rounds and up to upstreamBalanceRetryAttempts times with bounded cancellable
+// backoff on scheduled rounds (when upstreamBalanceRetryAllowed(ctx) is true).
+// Deterministic responses (2xx, 3xx, 400/401/403/404/405, blocked_host, or
+// 429/5xx carrying a Retry-After beyond the in-round cap) return on attempt 1.
+func upstreamProbeFetchWithTransientRetry(
+	ctx context.Context,
+	nowFn func() time.Time,
+	fetch func() upstreamBillingProbeHTTPResult,
+) upstreamBillingProbeHTTPResult {
+	maxAttempts := 1
+	if upstreamBalanceRetryAllowed(ctx) {
+		maxAttempts = upstreamBalanceRetryAttempts
+	}
+	var result upstreamBillingProbeHTTPResult
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		result = fetch()
+		if attempt >= maxAttempts || ctx.Err() != nil {
+			return result
+		}
+		now := time.Now()
+		if nowFn != nil {
+			now = nowFn()
+		}
+		retryable, waitHint := upstreamProbeTransientRetryable(result, now)
+		if !retryable {
+			return result
+		}
+		delay := upstreamBalanceRetryDelay(attempt)
+		if waitHint > delay {
+			delay = waitHint
+		}
+		if delay > upstreamBalanceRetryMaxDelay {
+			delay = upstreamBalanceRetryMaxDelay
+		}
+		if !upstreamBalanceWait(ctx, delay) {
+			return result
+		}
+	}
+	return result
+}
+
 // upstreamBalanceRead retries one recognised balance endpoint until it parses
-// or the round budget is spent. A rejected key ends the round immediately: the
-// upstream already answered, and repeating it is what gets an IP rate limited.
+// or the round budget is spent. Auth rejections (401/403), deterministic
+// unsupported/policy errors, and 429s with Retry-After exceeding the in-round
+// cap end the round immediately so repeating a rejected key never triggers
+// upstream IP bans.
 //
 // attempts <= 1 performs a single read, which is what a manual probe uses so it
 // never blocks the request thread. The caller must gate the retry on
@@ -142,6 +220,16 @@ func upstreamBalanceReadResult(
 func upstreamBalanceRead(
 	ctx context.Context,
 	attempts int,
+	fetch func() upstreamBillingProbeHTTPResult,
+	parse func([]byte) (map[string]any, error),
+) (upstreamBillingProbeHTTPResult, map[string]any, bool) {
+	return upstreamBalanceReadWithClock(ctx, attempts, time.Now, fetch, parse)
+}
+
+func upstreamBalanceReadWithClock(
+	ctx context.Context,
+	attempts int,
+	nowFn func() time.Time,
 	fetch func() upstreamBillingProbeHTTPResult,
 	parse func([]byte) (map[string]any, error),
 ) (upstreamBillingProbeHTTPResult, map[string]any, bool) {
@@ -153,15 +241,39 @@ func upstreamBalanceRead(
 	}
 	var result upstreamBillingProbeHTTPResult
 	for attempt := 1; attempt <= attempts; attempt++ {
-		if attempt > 1 && !upstreamBalanceWait(ctx, upstreamBalanceRetryDelay(attempt-1)) {
-			return result, nil, false
-		}
 		result = fetch()
-		if upstreamProbeRejectedKey(result) {
+		if result.statusCode == http.StatusUnauthorized || result.statusCode == http.StatusForbidden {
 			return result, nil, false
 		}
 		if data, err := upstreamBalanceReadResult(result, parse); err == nil {
 			return result, data, true
+		}
+		if attempt >= attempts || ctx.Err() != nil {
+			return result, nil, false
+		}
+		switch result.failure {
+		case "blocked_host", "request_build_failed", "response_too_large":
+			return result, nil, false
+		}
+		if result.statusCode == http.StatusNotFound || result.statusCode == http.StatusMethodNotAllowed {
+			return result, nil, false
+		}
+		delay := upstreamBalanceRetryDelay(attempt)
+		if result.statusCode == http.StatusTooManyRequests || (result.statusCode >= 500 && result.statusCode < 600) {
+			now := time.Now()
+			if nowFn != nil {
+				now = nowFn()
+			}
+			ra := retryAfter(result.header, now)
+			if ra > upstreamBalanceRetryMaxDelay {
+				return result, nil, false
+			}
+			if ra > delay {
+				delay = ra
+			}
+		}
+		if !upstreamBalanceWait(ctx, delay) {
+			return result, nil, false
 		}
 	}
 	return result, nil, false
