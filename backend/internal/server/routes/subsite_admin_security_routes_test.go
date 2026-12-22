@@ -200,7 +200,7 @@ func TestSubsiteAdminSecurityRoutes_StepUpRateLimitAndRedaction(t *testing.T) {
 			SiteName:    "Route Sub",
 		},
 	}
-	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
+	subSvc := service.NewSubsiteService(subRepo, cfg, newRouteTestSubsiteEnabledSettingService(cfg), nil, nil, nil)
 	secRepo := &routeTestSecurityRepo{}
 	secSvc := service.NewSubsiteSecurityService(secRepo, subSvc, nil, nil, nil)
 	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)

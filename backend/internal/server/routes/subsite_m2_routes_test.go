@@ -72,15 +72,15 @@ func TestSubsiteAdminM2Routes_RegistrationStepUpAndGuards(t *testing.T) {
 			},
 		},
 	}
-	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
-	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)
-
 	settingRepo := &m2RouteSettingRepo{
 		vals: map[string]string{
 			service.SettingKeyChannelMonitorEnabled: "true",
+			service.SettingKeySubsiteEnabled:        "true",
 		},
 	}
 	settingSvc := service.NewSettingService(settingRepo, cfg)
+	subSvc := service.NewSubsiteService(subRepo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, settingSvc)
 
 	allowStepUp := false
 	stepUpMW := middleware.SubsiteOwnerStepUpMiddleware(func(c *gin.Context) {

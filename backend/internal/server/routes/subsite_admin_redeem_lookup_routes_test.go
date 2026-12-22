@@ -144,7 +144,7 @@ func newRedeemLookupTestRouter(
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 
-	subsiteSvc := service.NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	subsiteSvc := service.NewSubsiteService(repo, nil, newRouteTestSubsiteEnabledSettingService(nil), nil, nil, nil)
 	consoleSvc := service.NewSubsiteConsoleService(subsiteSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	adminHandler := handler.NewSubsiteAdminHandler(consoleSvc)
 	handlers := &handler.Handlers{SubsiteAdmin: adminHandler}

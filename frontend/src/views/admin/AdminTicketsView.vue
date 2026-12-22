@@ -602,7 +602,7 @@ async function submitProactiveTicket() {
     proactiveUpload.discardAll(false)
 
     const targetSubsiteID = Number(created?.ticket?.subsite_id || 0)
-    const nextScope: 'main' | 'subsite' = targetSubsiteID > 0 ? 'subsite' : 'main'
+    const nextScope: 'main' | 'subsite' = subsiteEnabled.value && targetSubsiteID > 0 ? 'subsite' : 'main'
     const nextSubsiteFilter =
       nextScope === 'subsite' && selectedSubsiteID.value && Number(selectedSubsiteID.value) !== targetSubsiteID
         ? String(targetSubsiteID)

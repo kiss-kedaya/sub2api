@@ -133,7 +133,10 @@ func newRedTeamMWSubsiteService() *service.SubsiteService {
 			"closed.example.test":     {ID: 8, SubsiteID: 4, Domain: "closed.example.test", Status: service.SubsiteDomainStatusActive},
 		},
 	}
-	return service.NewSubsiteService(repo, &config.Config{}, nil, nil, nil, nil)
+	settingSvc := service.NewSettingService(&stubSubsiteOwnerSettingRepo{
+		values: map[string]string{service.SettingKeySubsiteEnabled: "true"},
+	}, &config.Config{})
+	return service.NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
 }
 
 // 1. Host / X-Forwarded-Host Spoofing

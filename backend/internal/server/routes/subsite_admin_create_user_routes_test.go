@@ -22,7 +22,7 @@ func TestRegisterSubsiteAdminRoutes_CreateUserEnforcesAuthLifecycleAndStepUp(t *
 	buildRouter := func(subsite *service.Subsite, callerID int64, stepUpMW middleware.SubsiteOwnerStepUpMiddleware, attachSubsiteTenant bool) *gin.Engine {
 		repo := &routeTestSubsiteRepo{subsite: subsite}
 		cfg := &config.Config{}
-		subSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
+		subSvc := service.NewSubsiteService(repo, cfg, newRouteTestSubsiteEnabledSettingService(cfg), nil, nil, nil)
 		consoleSvc := service.NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 		h := &handler.Handlers{SubsiteAdmin: handler.NewSubsiteAdminHandler(consoleSvc)}
 

@@ -12,7 +12,8 @@ WHERE NOT EXISTS (SELECT 1 FROM settings WHERE key = 'subsite_enabled')
     OR EXISTS (
       SELECT 1 FROM settings
       WHERE key = 'subsite_self_apply_enabled'
-        AND lower(trim(value)) IN ('true', '1')
+        AND trim(value) <> ''
+        AND lower(trim(value)) NOT IN ('false', '0', 'no', 'off', 'disabled')
     )
   )
 ON CONFLICT (key) DO NOTHING;
