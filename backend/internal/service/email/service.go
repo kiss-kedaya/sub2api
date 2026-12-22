@@ -457,7 +457,7 @@ func (s *EmailService) IsPlatformEmailDeliveryConfigured(ctx context.Context) bo
 	if snap.primary != nil && strings.TrimSpace(snap.primary.Host) != "" {
 		return true
 	}
-	return len(buildEffectiveSMTPRelays(snap, true)) > 0
+	return len(buildEffectiveSMTPRelays(snap, false)) > 0
 }
 
 // SendEmail 发送邮件（使用数据库中保存的配置；平台默认路径走多 SMTP 中继池调度与自动故障转移）

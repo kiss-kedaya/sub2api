@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -326,4 +327,78 @@ func requireOpsType[T any](t *testing.T, value any) T {
 	result, ok := value.(T)
 	require.True(t, ok, "unexpected payload type %T", value)
 	return result
+}
+
+func TestAccountOpsRobotRateLimitParallelDifferentWebhooksAndCancelRollback(t *testing.T) {
+	svc := NewAccountOpsService(&accountOpsSettingsStub{}, &accountOpsRepoStub{}, nil)
+	svc.SetNotificationDependencies(nil, opsTestEncryptor{}, true, "Asia/Shanghai")
+	svc.robotLast = nil // verify lazy init
+
+	urlA := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=alpha-secret"
+	urlB := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=beta-secret"
+	staleKey := "stale-entry"
+	cipherA, err := svc.encryptor.Encrypt(urlA)
+	require.NoError(t, err)
+	cipherB, err := svc.encryptor.Encrypt(urlB)
+	require.NoError(t, err)
+
+	svc.robotClient = &http.Client{Transport: opsRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"errcode":0}`))}, nil
+	})}
+
+	// Seed an expired entry and verify it is pruned, while keys are SHA-256 hex digests (no raw URL).
+	svc.robotLast = map[string]time.Time{staleKey: time.Now().Add(-time.Minute)}
+	msg := accountOpsMessage{title: "test", plain: "test", markdown: "test"}
+	wA := AccountOpsWebhook{Provider: "wecom", urlCipher: cipherA}
+	wB := AccountOpsWebhook{Provider: "wecom", urlCipher: cipherB}
+
+	require.NoError(t, svc.sendRobot(context.Background(), wA, msg))
+	keyA := hashRobotURL(urlA)
+	svc.robotMu.Lock()
+	_, staleExists := svc.robotLast[staleKey]
+	_, rawExists := svc.robotLast[urlA]
+	slotA1 := svc.robotLast[keyA]
+	svc.robotMu.Unlock()
+	require.False(t, staleExists, "expired robotLast entry must be pruned")
+	require.False(t, rawExists, "raw webhook URL must not be stored in robotLast")
+	require.False(t, slotA1.IsZero())
+
+	// A different webhook must NOT serialize behind urlA's 3.1s cooldown.
+	start := time.Now()
+	require.NoError(t, svc.sendRobot(context.Background(), wB, msg))
+	require.Less(t, time.Since(start), time.Second)
+
+	// Cancelling a waiting call for urlA must return immediately and CAS-rollback only its own slot.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err = svc.sendRobot(cancelCtx, wA, msg)
+	require.EqualError(t, err, "robot request cancelled")
+	svc.robotMu.Lock()
+	require.True(t, svc.robotLast[keyA].Equal(slotA1), "cancelled waiter must roll back its own reserved slot")
+	svc.robotMu.Unlock()
+
+	// Concurrent cancel must not clobber a later caller's slot.
+	svc.robotMu.Lock()
+	futureSlot := time.Now().Add(10 * time.Second)
+	svc.robotLast[keyA] = futureSlot
+	svc.robotMu.Unlock()
+	// Verify two distinct goroutines cancelling / proceeding remain race-free.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		c, stop := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer stop()
+		_ = svc.sendRobot(c, wA, msg)
+	}()
+	go func() {
+		defer wg.Done()
+		c, stop := context.WithTimeout(context.Background(), 40*time.Millisecond)
+		defer stop()
+		_ = svc.sendRobot(c, wB, msg)
+	}()
+	wg.Wait()
+	svc.robotMu.Lock()
+	require.True(t, svc.robotLast[keyA].Equal(futureSlot))
+	svc.robotMu.Unlock()
 }

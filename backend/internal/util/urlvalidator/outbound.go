@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
+	"golang.org/x/net/proxy"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -601,6 +603,61 @@ type HTTPClientOptions struct {
 	ProxyURL string
 }
 
+type failingRoundTripper struct {
+	err error
+}
+
+func (f failingRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, f.err
+}
+
+type outboundProxyContextDialer func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func (f outboundProxyContextDialer) Dial(network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), outboundDialTimeout)
+	defer cancel()
+	return f(ctx, network, addr)
+}
+
+func (f outboundProxyContextDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, outboundDialTimeout)
+		defer cancel()
+	}
+	return f(ctx, network, addr)
+}
+
+func configureSafeTransportProxy(
+	transport *http.Transport,
+	proxyURL *url.URL,
+	proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error),
+) error {
+	switch strings.ToLower(proxyURL.Scheme) {
+	case "http", "https":
+		transport.Proxy = http.ProxyURL(proxyURL)
+		return nil
+	case "socks5", "socks5h":
+		dialer, err := proxy.FromURL(proxyURL, outboundProxyContextDialer(proxyDialer))
+		if err != nil {
+			return fmt.Errorf("create socks5 dialer: %w", err)
+		}
+		if contextDialer, ok := dialer.(proxy.ContextDialer); ok {
+			transport.DialContext = contextDialer.DialContext
+		} else {
+			transport.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+				return dialer.Dial(network, addr)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported proxy scheme %q", proxyURL.Scheme)
+	}
+}
+
 // NewSafeHTTPClient 构造一个对出站目标做强制校验的 http.Client：
 // 连接前按「即将连接的 IP」校验（防 DNS rebinding），每一跳都校验（防重定向
 // 到私网）。policy.AllowPrivate 为 true 时只保留重定向跳数限制，不做地址拦截。
@@ -623,10 +680,24 @@ func NewSafeHTTPClient(policy OutboundPolicy, opts HTTPClientOptions) *http.Clie
 		transport.DialContext = safeOutboundDialContext(dialer)
 	}
 	if opts.ProxyURL != "" {
-		// 代理模式下无法在本地按最终 IP 校验，调用方需自行确认代理可信；
-		// 这里仍保留重定向守卫。
-		if proxyURL, err := url.Parse(opts.ProxyURL); err == nil && proxyURL.Host != "" {
-			transport.Proxy = http.ProxyURL(proxyURL)
+		_, parsedProxy, err := proxyurl.Parse(opts.ProxyURL)
+		if err != nil {
+			return &http.Client{
+				Transport:     failingRoundTripper{err: err},
+				Timeout:       opts.Timeout,
+				CheckRedirect: NewRedirectGuard(policy),
+			}
+		}
+		if parsedProxy != nil {
+			// 代理模式下无法在本地按最终 IP 校验，调用方需自行确认代理可信；
+			// 这里仍保留重定向守卫，并直接配置 HTTP(S)/SOCKS5(H) 代理以避免与 proxyutil 测试形成循环依赖。
+			if err := configureSafeTransportProxy(transport, parsedProxy, transport.DialContext); err != nil {
+				return &http.Client{
+					Transport:     failingRoundTripper{err: err},
+					Timeout:       opts.Timeout,
+					CheckRedirect: NewRedirectGuard(policy),
+				}
+			}
 		}
 	}
 	return &http.Client{

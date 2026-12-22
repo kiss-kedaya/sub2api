@@ -38,7 +38,6 @@ func TestValidateAccountSchedulingFields(t *testing.T) {
 func TestAccountSchedulingInvalidFieldsRejectedBeforeRepositoryAccess(t *testing.T) {
 	ctx := context.Background()
 	adminSvc := &adminServiceImpl{}
-	accountSvc := NewAccountService(nil, nil)
 	for _, tc := range []struct {
 		name        string
 		concurrency int
@@ -55,10 +54,6 @@ func TestAccountSchedulingInvalidFieldsRejectedBeforeRepositoryAccess(t *testing
 			_, err = adminSvc.UpdateAccount(ctx, 1, &UpdateAccountInput{Concurrency: &tc.concurrency, Priority: &tc.priority})
 			require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
 			_, err = adminSvc.BulkUpdateAccounts(ctx, &BulkUpdateAccountsInput{AccountIDs: []int64{1}, Concurrency: &tc.concurrency, Priority: &tc.priority})
-			require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
-			_, err = accountSvc.Create(ctx, CreateAccountRequest{Concurrency: tc.concurrency, Priority: tc.priority})
-			require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
-			_, err = accountSvc.Update(ctx, 1, UpdateAccountRequest{Concurrency: &tc.concurrency, Priority: &tc.priority})
 			require.Equal(t, http.StatusBadRequest, infraerrors.Code(err))
 		})
 	}

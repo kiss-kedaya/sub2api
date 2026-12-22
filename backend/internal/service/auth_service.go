@@ -2015,53 +2015,6 @@ func (s *AuthService) EqualizePasswordTiming(password string) {
 	_ = bcrypt.CompareHashAndPassword(loginTimingDummyHash(), []byte(password))
 }
 
-// RefreshToken 刷新token
-func (s *AuthService) RefreshToken(ctx context.Context, oldTokenString string) (string, error) {
-	// 验证旧token（即使过期也允许，用于刷新）
-	claims, err := s.ValidateToken(oldTokenString)
-	if err != nil && !errors.Is(err, ErrTokenExpired) {
-		return "", err
-	}
-
-	// 获取最新的用户信息
-	user, err := s.userRepo.GetByID(ctx, claims.UserID)
-	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
-			return "", ErrInvalidToken
-		}
-		logger.LegacyPrintf("service.auth", "[Auth] Database error refreshing token: %v", err)
-		return "", ErrServiceUnavailable
-	}
-
-	// 检查用户状态
-	if !user.IsActive() {
-		return "", ErrUserNotActive
-	}
-
-	// Security: Check TokenVersion to prevent refreshing revoked tokens
-	// This ensures tokens issued before a password change cannot be refreshed
-	if claims.TokenVersion != resolvedTokenVersion(user) {
-		return "", ErrTokenRevoked
-	}
-
-	// 会话绑定检查：指纹变化的旧 token 的处置由 security.session_binding_on_mismatch 决定：
-	// rebind（默认）只放行「浏览器家族 + 系统家族没变、只是 IP 变了」，下面签发的新 token 带当前指纹，
-	// 即「重绑」；家族变了、或 revoke 模式，撤销整个会话家族。
-	// refresh 路径始终校验绑定（不再受后台 session_binding_enabled 开关控制），
-	// 只有 security.session_binding_mode=off 才整体关闭。
-	if s.cfg != nil && !s.cfg.SessionBindingDisabled() && claims.BindingHash != "" {
-		binding := SessionBindingFromContext(ctx)
-		if !binding.Matches(s.cfg.Security.SessionBindingMode, claims.BindingHash, claims.BindingCoarse) &&
-			(s.cfg.SessionBindingRevokeOnMismatch() || !binding.ClientFamilyMatches(claims.BindingCoarse)) {
-			_ = s.RevokeSessionFamily(ctx, claims.SessionID)
-			return "", ErrSessionBindingMismatch
-		}
-	}
-
-	// 生成新token
-	return s.GenerateToken(ctx, user)
-}
-
 // IsPasswordResetEnabled 检查是否启用密码重置功能
 func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 	if s.settingService == nil {

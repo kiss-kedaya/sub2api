@@ -147,22 +147,4 @@ func TestAccountStatusTransitionsClearErrorMessageAcrossAllPaths(t *testing.T) {
 		require.Equal(t, StatusActive, *repo.bulkUpdates[0].Status)
 		require.True(t, repo.bulkUpdates[0].ClearErrorMessage)
 	})
-
-	t.Run("AccountService.Update clears error_message on active or leaving error", func(t *testing.T) {
-		repo := &clearErrorStatusStubAccountRepo{accounts: map[int64]*Account{
-			9:  {ID: 9, Name: "svc-1", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusError, ErrorMessage: "err9"},
-			10: {ID: 10, Name: "svc-2", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusError, ErrorMessage: "err10"},
-		}}
-		accSvc := &AccountService{accountRepo: repo}
-
-		got9, err := accSvc.Update(ctx, 9, UpdateAccountRequest{Status: &active})
-		require.NoError(t, err)
-		require.Equal(t, StatusActive, got9.Status)
-		require.Empty(t, got9.ErrorMessage)
-
-		got10, err := accSvc.Update(ctx, 10, UpdateAccountRequest{Status: &disabled})
-		require.NoError(t, err)
-		require.Equal(t, StatusDisabled, got10.Status)
-		require.Empty(t, got10.ErrorMessage)
-	})
 }

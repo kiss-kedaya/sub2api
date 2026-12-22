@@ -613,3 +613,53 @@ func TestIsBlockedHost_NonASCIIWhitespaceAndCanceledContextLiteralParity(t *test
 		require.NotErrorIs(t, err, ErrOutboundDNSLookupFailed, blocked)
 	}
 }
+
+func TestNewSafeHTTPClientFailsClosedOnInvalidOrUnsupportedProxyURL(t *testing.T) {
+	t.Parallel()
+
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("request must not bypass invalid proxy via direct egress")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	// Invalid / empty-host / unsupported schemes must return a failing RoundTripper instead of direct egress.
+	for _, proxyRaw := range []string{
+		"://broken-proxy",
+		"http://",
+		"ftp://proxy.example:21",
+		"gopher://proxy.example:70",
+	} {
+		t.Run("reject_"+proxyRaw, func(t *testing.T) {
+			client := NewSafeHTTPClient(OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true}, HTTPClientOptions{
+				Timeout:  2 * time.Second,
+				ProxyURL: proxyRaw,
+			})
+			resp, err := client.Get(target.URL)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			require.Error(t, err, "expected error for invalid proxy %q", proxyRaw)
+		})
+	}
+
+	// socks5:// (upgraded to socks5h://) and socks5h:// must route via the SOCKS5 dialer, never direct egress.
+	deadListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	deadAddr := deadListener.Addr().String()
+	require.NoError(t, deadListener.Close())
+
+	for _, scheme := range []string{"socks5", "socks5h"} {
+		t.Run("socks_no_direct_"+scheme, func(t *testing.T) {
+			client := NewSafeHTTPClient(OutboundPolicy{AllowPrivate: true, AllowInsecureHTTP: true}, HTTPClientOptions{
+				Timeout:  2 * time.Second,
+				ProxyURL: scheme + "://" + deadAddr,
+			})
+			resp, err := client.Get(target.URL)
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			require.Error(t, err, "expected proxy dial error for %s", scheme)
+		})
+	}
+}

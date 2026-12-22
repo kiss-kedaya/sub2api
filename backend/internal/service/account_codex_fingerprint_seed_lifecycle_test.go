@@ -213,33 +213,3 @@ func TestDuplicateCreatePathMintsFreshSeedWhenEligible(t *testing.T) {
 	require.NotEqual(t, testCodexFingerprintSeed, requireValidCodexFingerprintSeed(t, account.Extra))
 	require.Equal(t, "session", account.Extra[codexFingerprintModeExtraKey])
 }
-
-func TestAccountServiceCreateAndUpdateCodexSeedLifecycle(t *testing.T) {
-	ctx := context.Background()
-	repo := &upstreamBillingProbeAccountRepo{accounts: make(map[int64]*Account)}
-	svc := NewAccountService(repo, nil)
-
-	created, err := svc.Create(ctx, CreateAccountRequest{
-		Name:     "legacy-create",
-		Platform: PlatformOpenAI,
-		Type:     AccountTypeOAuth,
-		Extra: map[string]any{
-			codexFingerprintModeExtraKey: "session",
-			codexFingerprintSeedExtraKey: userSuppliedCodexFingerprintSeed,
-		},
-	})
-	require.NoError(t, err)
-	createdSeed := requireValidCodexFingerprintSeed(t, created.Extra)
-	require.NotEqual(t, userSuppliedCodexFingerprintSeed, createdSeed)
-
-	updateSeed := userSuppliedCodexFingerprintSeed
-	updated, err := svc.Update(ctx, created.ID, UpdateAccountRequest{
-		Extra: &map[string]any{
-			codexFingerprintModeExtraKey: "full",
-			codexFingerprintSeedExtraKey: updateSeed,
-		},
-	})
-	require.NoError(t, err)
-	require.Equal(t, createdSeed, requireValidCodexFingerprintSeed(t, updated.Extra))
-	require.Equal(t, "full", updated.Extra[codexFingerprintModeExtraKey])
-}

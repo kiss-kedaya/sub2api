@@ -591,3 +591,95 @@ func TestPrepareAdminCredentialsAcceptsMinimumLengthPassword(t *testing.T) {
 		t.Fatalf("password = %q, want unchanged", admin.Password)
 	}
 }
+
+func parseLibpqConnInfoForTest(t *testing.T, dsn string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	i := 0
+	for i < len(dsn) {
+		for i < len(dsn) && dsn[i] == ' ' {
+			i++
+		}
+		if i >= len(dsn) {
+			break
+		}
+		eq := strings.IndexByte(dsn[i:], '=')
+		if eq < 0 {
+			t.Fatalf("missing '=' in DSN %q at %d", dsn, i)
+		}
+		key := dsn[i : i+eq]
+		i += eq + 1
+		var val strings.Builder
+		if i < len(dsn) && dsn[i] == '\'' {
+			i++
+			closed := false
+			for i < len(dsn) {
+				ch := dsn[i]
+				if ch == '\\' && i+1 < len(dsn) {
+					i++
+					_ = val.WriteByte(dsn[i])
+					i++
+					continue
+				}
+				if ch == '\'' {
+					i++
+					closed = true
+					break
+				}
+				_ = val.WriteByte(ch)
+				i++
+			}
+			if !closed {
+				t.Fatalf("unterminated single-quoted value for key %q in DSN %q", key, dsn)
+			}
+		} else {
+			for i < len(dsn) && dsn[i] != ' ' {
+				_ = val.WriteByte(dsn[i])
+				i++
+			}
+		}
+		out[key] = val.String()
+	}
+	return out
+}
+
+func TestBuildPostgresDSNEscapesPasswordAndPreservesIPv6(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		host     string
+		password string
+	}{
+		{name: "empty password", host: "127.0.0.1", password: ""},
+		{name: "spaces quotes backslashes sslmode injection", host: "db.internal", password: `p'a\s s sslmode=disable`},
+		{name: "ipv6 literal host", host: "::1", password: `a\'b c`},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &DatabaseConfig{
+				Host:     tc.host,
+				Port:     5432,
+				User:     "sub2api",
+				Password: tc.password,
+				DBName:   "sub2api",
+				SSLMode:  "require",
+			}
+			dsn := buildPostgresDSN(cfg, cfg.DBName)
+			if !strings.Contains(dsn, "dbname=sub2api") {
+				t.Fatalf("DSN %q missing dbname=sub2api", dsn)
+			}
+			parsed := parseLibpqConnInfoForTest(t, dsn)
+			if parsed["host"] != tc.host {
+				t.Fatalf("host = %q, want %q (dsn=%q)", parsed["host"], tc.host, dsn)
+			}
+			if parsed["password"] != tc.password {
+				t.Fatalf("password = %q, want %q (dsn=%q)", parsed["password"], tc.password, dsn)
+			}
+			if parsed["sslmode"] != "require" {
+				t.Fatalf("sslmode = %q, want %q (dsn=%q)", parsed["sslmode"], "require", dsn)
+			}
+		})
+	}
+}

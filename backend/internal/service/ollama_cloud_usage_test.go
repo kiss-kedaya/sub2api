@@ -228,21 +228,6 @@ func (r *ollamaRefreshPreflightIdentityChangeRepo) GetByID(ctx context.Context, 
 	return r.upstreamBillingProbeAccountRepo.GetByID(ctx, id)
 }
 
-type ollamaManagedExtraUpdateRepo struct {
-	AccountRepository
-	account *Account
-	updated *Account
-}
-
-func (r *ollamaManagedExtraUpdateRepo) GetByID(_ context.Context, _ int64) (*Account, error) {
-	return r.account, nil
-}
-
-func (r *ollamaManagedExtraUpdateRepo) Update(_ context.Context, account *Account) error {
-	r.updated = account
-	return nil
-}
-
 func sameOllamaUsageTestIdentity(left, right *Account) bool {
 	return left != nil && right != nil && left.Platform == right.Platform && left.Type == right.Type &&
 		reflect.DeepEqual(left.Credentials, right.Credentials) && reflect.DeepEqual(left.ProxyID, right.ProxyID)
@@ -657,32 +642,6 @@ func TestOllamaCloudUsageManagedExtraCannotBeImported(t *testing.T) {
 	require.NotContains(t, targetExtra, OllamaCloudUsageSessionExtraKey)
 	require.NotContains(t, targetExtra, OllamaCloudUsageAutoRefreshExtraKey)
 	require.NotContains(t, targetExtra, OllamaCloudUsageSnapshotExtraKey)
-}
-
-func TestAccountServiceUpdateStripsOllamaManagedExtra(t *testing.T) {
-	account := ollamaUsageAccount(61)
-	account.Extra = map[string]any{
-		OllamaCloudUsageSessionExtraKey:     "local-ciphertext",
-		OllamaCloudUsageAutoRefreshExtraKey: true,
-		OllamaCloudUsageSnapshotExtraKey:    map[string]any{"status": OllamaCloudUsageStatusOK},
-	}
-	repo := &ollamaManagedExtraUpdateRepo{account: account}
-	svc := NewAccountService(repo, nil)
-	requestedExtra := map[string]any{
-		"note":                              "preserved",
-		OllamaCloudUsageSessionExtraKey:     "forged-ciphertext",
-		OllamaCloudUsageAutoRefreshExtraKey: nil,
-		OllamaCloudUsageSnapshotExtraKey:    nil,
-	}
-
-	_, err := svc.Update(context.Background(), account.ID, UpdateAccountRequest{Extra: &requestedExtra})
-	require.NoError(t, err)
-	require.Equal(t, "preserved", repo.updated.Extra["note"])
-	require.NotContains(t, repo.updated.Extra, OllamaCloudUsageSessionExtraKey)
-	require.NotContains(t, repo.updated.Extra, OllamaCloudUsageAutoRefreshExtraKey)
-	require.NotContains(t, repo.updated.Extra, OllamaCloudUsageSnapshotExtraKey)
-	// The request map is not mutated while managed fields are stripped.
-	require.Contains(t, requestedExtra, OllamaCloudUsageSessionExtraKey)
 }
 
 func TestOllamaCloudUsageSessionEncryptionFailClosedAndWriteOnlyState(t *testing.T) {

@@ -656,9 +656,6 @@ func TestAuthServiceBindEmailIdentity_RevokesExistingAccessAndRefreshTokens(t *t
 	require.Equal(t, "new@example.com", storedUser.Email)
 	require.True(t, svc.CheckPassword("new-password", storedUser.PasswordHash))
 
-	_, err = svc.RefreshToken(ctx, oldTokenPair.AccessToken)
-	require.ErrorIs(t, err, service.ErrTokenRevoked)
-
 	_, err = svc.RefreshTokenPair(ctx, oldTokenPair.RefreshToken)
 	require.True(t, errors.Is(err, service.ErrTokenRevoked) || errors.Is(err, service.ErrRefreshTokenInvalid))
 }
