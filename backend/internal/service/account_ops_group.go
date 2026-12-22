@@ -95,7 +95,8 @@ func legacyAccountOpsGroupAssignment(a *Account, c AccountOpsConfig) AccountOpsG
 	}
 
 	provider, site, userID := accountOpsUpstreamIdentity(a)
-	if site == "" || (provider != "new_api" && upstreamBillingProbeTargetIsOfficialAPI(site)) {
+	hostSite := canonicalAccountOpsHost(site)
+	if hostSite == "" || upstreamBillingProbeTargetIsOfficialAPI(hostSite) || isOfficialUpstreamHost(upstreamCanonicalHostFromSite(hostSite)) {
 		id := "account:" + strconv.FormatInt(a.ID, 10)
 		assignment := AccountOpsGroupAssignment{ID: id, Name: a.Name, DefaultName: a.Name, Provider: provider, Site: site, Mode: "account"}
 		for _, group := range c.Groups {
@@ -106,24 +107,13 @@ func legacyAccountOpsGroupAssignment(a *Account, c AccountOpsConfig) AccountOpsG
 		}
 		return assignment
 	}
-	identity := provider + "|" + site
-	if provider == "new_api" {
-		if userID <= 0 {
-			id := "account:" + strconv.FormatInt(a.ID, 10)
-			assignment := AccountOpsGroupAssignment{ID: id, Name: a.Name, DefaultName: a.Name, Provider: provider, Site: site, Mode: "account"}
-			for _, group := range c.Groups {
-				if group.ID == id && strings.TrimSpace(group.Name) != "" {
-					assignment.Name = strings.TrimSpace(group.Name)
-					break
-				}
-			}
-			return assignment
-		}
+	identity := provider + "|" + hostSite
+	if userID > 0 {
 		identity += "|" + strconv.FormatInt(userID, 10)
 	}
 	hash := sha256.Sum256([]byte(identity))
 	id := "auto:" + hex.EncodeToString(hash[:])[:32]
-	assignment := AccountOpsGroupAssignment{ID: id, Name: site, DefaultName: site, Provider: provider, Site: site, Mode: "auto"}
+	assignment := AccountOpsGroupAssignment{ID: id, Name: hostSite, DefaultName: hostSite, Provider: provider, Site: hostSite, Mode: "auto"}
 	for _, group := range c.Groups {
 		if group.ID == id && strings.TrimSpace(group.Name) != "" {
 			assignment.Name = strings.TrimSpace(group.Name)
@@ -138,29 +128,37 @@ func (s *AccountOpsService) legacyAccountOpsGroupAssignment(_ context.Context, a
 }
 
 func accountOpsUpstreamIdentity(a *Account) (provider, site string, userID int64) {
+	if a == nil {
+		return "sub2api", "", 0
+	}
 	provider, _ = a.Extra[accountOpsProviderExtraKey].(string)
 	site, _ = a.Extra[UpstreamBillingSiteExtraKey].(string)
 	if site == "" {
-		site = canonicalAccountOpsSite(a.GetCredential("base_url"))
+		site = canonicalAccountOpsSite(upstreamProbeResolvedBaseURL(a))
 	} else {
 		site = canonicalAccountOpsSite(site)
 	}
 	if provider == "" {
 		provider = "sub2api"
 	}
-	if raw, ok := a.Extra[UpstreamBillingUserIDExtraKey]; ok {
-		switch v := raw.(type) {
-		case float64:
-			userID = int64(v)
-		case int64:
-			userID = v
-		case int:
-			userID = int64(v)
-		case string:
-			userID, _ = strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		}
-	}
+	userID = extractAccountUpstreamBillingUserID(a, nil)
 	return provider, site, userID
+}
+
+// canonicalAccountOpsHost normalizes an upstream URL down to its origin
+// (scheme://host[:port] with default ports stripped and path removed) so
+// accounts pointing to /claude, /openai/v1, /v1beta on the same custom relay
+// group under one upstream identity (#1365).
+func canonicalAccountOpsHost(raw string) string {
+	canonical := canonicalAccountOpsSite(raw)
+	if canonical == "" {
+		return ""
+	}
+	u, err := url.Parse(canonical)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func canonicalAccountOpsSite(raw string) string {

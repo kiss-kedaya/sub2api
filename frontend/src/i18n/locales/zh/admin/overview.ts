@@ -90,6 +90,8 @@ export default {
         title: '上游余额概览',
         subtitle: '基于已探测的上游余额缓存统计（不触发实时上游请求）',
         withBalanceCount: '{count} 个账号已同步余额',
+        uniqueUpstreamsCount: '已去重为 {count} 个上游',
+        dedupedBalanceCount: '{upstreams} 个上游（合并 {accounts} 个账号）',
         healthyCount: '正常 {count}',
         staleCount: '待刷新 {count}',
         failedCount: '探测失败 {count}',

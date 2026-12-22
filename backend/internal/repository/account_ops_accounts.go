@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
@@ -112,6 +113,83 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 				}
 			}
 		}
+	}
+	return accounts, nil
+}
+
+// ListUpstreamAlertPeers loads a lightweight, bounded projection of active API-key
+// accounts sharing the same tenant scope and canonical upstream host, without
+// decrypting credentials or loading proxies/groups, for consolidated #1365 alerts.
+func (r *accountRepository) ListUpstreamAlertPeers(ctx context.Context, subsiteID *int64, upstreamHost string, limit int) (accounts []service.Account, err error) {
+	normalizedHost := service.NormalizeAccountUpstreamHostDisplay(upstreamHost)
+	if normalizedHost == "" {
+		return []service.Account{}, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	wb := &sqlCondBuilder{}
+	wb.add("deleted_at IS NULL")
+	wb.eq("status", service.StatusActive)
+	wb.eq("type", service.AccountTypeAPIKey)
+	if subsiteID == nil {
+		wb.add("subsite_id IS NULL")
+	} else {
+		wb.eq("subsite_id", *subsiteID)
+	}
+	hostExpr := accountUpstreamHostNormalizedSQLExpr("credentials", "extra")
+	hostArg := wb.arg(normalizedHost)
+	wb.add("((" + hostExpr + ") = " + hostArg + " OR LOWER(BTRIM(COALESCE(extra ->> 'upstream_billing_site', ''))) = " + hostArg + ")")
+
+	client := clientFromContext(ctx, r.client)
+	limitArg := wb.arg(limit)
+	rows, err := client.QueryContext(
+		ctx,
+		`SELECT id, name, platform, type, status, subsite_id, extra FROM accounts`+wb.whereSQL()+` ORDER BY id ASC LIMIT `+limitArg,
+		wb.args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+
+	accounts = make([]service.Account, 0, 8)
+	for rows.Next() {
+		var (
+			id       int64
+			name     string
+			platform string
+			accType  string
+			status   string
+			subID    sql.NullInt64
+			extraRaw []byte
+		)
+		if scanErr := rows.Scan(&id, &name, &platform, &accType, &status, &subID, &extraRaw); scanErr != nil {
+			return nil, scanErr
+		}
+		var extra map[string]any
+		if len(extraRaw) > 0 && string(extraRaw) != "null" {
+			if unmarshalErr := json.Unmarshal(extraRaw, &extra); unmarshalErr != nil {
+				return nil, fmt.Errorf("unmarshal accounts.extra (id=%d): %w", id, unmarshalErr)
+			}
+		}
+		accounts = append(accounts, service.Account{
+			ID:           id,
+			Name:         strings.TrimSpace(name),
+			Platform:     platform,
+			Type:         accType,
+			Status:       status,
+			SubsiteID:    sqlNullInt64Ptr(subID),
+			UpstreamHost: normalizedHost,
+			Extra:        extra,
+		})
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
 	}
 	return accounts, nil
 }

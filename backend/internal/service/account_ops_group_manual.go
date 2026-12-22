@@ -71,6 +71,23 @@ func appendUniqueAccountOpsGroupMember(group *AccountOpsGroup, accountID int64) 
 	return true
 }
 
+func accountOpsGroupHasConflictingUserID(group AccountOpsGroup, accounts map[int64]*Account, targetUID int64) bool {
+	if targetUID <= 0 {
+		return false
+	}
+	for _, id := range group.AccountIDs {
+		member := accounts[id]
+		if member == nil {
+			continue
+		}
+		_, _, memberUID := accountOpsUpstreamIdentity(member)
+		if memberUID > 0 && memberUID != targetUID {
+			return true
+		}
+	}
+	return false
+}
+
 func copyBalanceRuleForAccount(rule AccountOpsBalanceRule, accountID int64) AccountOpsBalanceRule {
 	rule.AccountID = accountID
 	if rule.NotifyAlert != nil {
@@ -305,13 +322,21 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 		assignment := s.legacyAccountOpsGroupAssignment(ctx, account, AccountOpsConfig{Groups: original})
 		if !bootstrap {
 			// Once the initial conversion is complete, a new account inherits the
-			// first existing group for its site, regardless of its provider user ID.
-			_, site, _ := accountOpsUpstreamIdentity(account)
+			// first existing group for its upstream host unless that group belongs
+			// to a proven different upstream user_id (#1365).
+			_, site, accountUID := accountOpsUpstreamIdentity(account)
 			if assignment.Site != "" {
 				site = assignment.Site
 			}
-			for groupIndex := range groups {
-				if canonicalAccountOpsSite(groups[groupIndex].Site) == canonicalAccountOpsSite(site) && site != "" {
+			accountHost := canonicalAccountOpsHost(site)
+			if accountHost != "" && !upstreamBillingProbeTargetIsOfficialAPI(accountHost) && !isOfficialUpstreamHost(upstreamCanonicalHostFromSite(accountHost)) {
+				for groupIndex := range groups {
+					if canonicalAccountOpsHost(groups[groupIndex].Site) != accountHost {
+						continue
+					}
+					if accountUID > 0 && accountOpsGroupHasConflictingUserID(groups[groupIndex], byID, accountUID) {
+						continue
+					}
 					groups[groupIndex].AccountIDs = append(groups[groupIndex].AccountIDs, account.ID)
 					grouped[account.ID] = true
 					changed = true

@@ -858,6 +858,9 @@ func (s *AccountOpsService) assessThresholdGroup(ctx context.Context, group Acco
 		e, state := s.assessThreshold(ctx, member.account, kind, effective, now)
 		if e != nil {
 			e.GroupID, e.GroupName, e.Identity, e.Criteria = group.ID, group.Name, group.ID, criteria
+			if kind == "balance_threshold" {
+				populateAccountOpsUpstreamDetails(e.Details, group, members)
+			}
 			return e, state
 		}
 	}
@@ -917,6 +920,43 @@ func groupAccountID(members []accountOpsThresholdMember) int64 {
 		return 0
 	}
 	return members[0].id
+}
+
+func populateAccountOpsUpstreamDetails(details *AccountOpsDetails, group AccountOpsGroupAssignment, members []accountOpsThresholdMember) {
+	if details == nil || len(members) <= 1 {
+		return
+	}
+	seen := make(map[int64]bool, len(members))
+	names := make([]string, 0, upstreamBalanceAlertMaxPeerSampleNames)
+	count := 0
+	host := upstreamCanonicalHostFromSite(group.Site)
+	for _, m := range members {
+		if m.id <= 0 || seen[m.id] {
+			continue
+		}
+		seen[m.id] = true
+		count++
+		if host == "" && m.account != nil {
+			host = ExtractAccountUpstreamHostDisplay(m.account)
+		}
+		if len(names) < upstreamBalanceAlertMaxPeerSampleNames {
+			name := ""
+			if m.account != nil {
+				name = strings.TrimSpace(m.account.Name)
+			}
+			if name == "" {
+				name = fmt.Sprintf("#%d", m.id)
+			}
+			names = append(names, name)
+		}
+	}
+	if count > 1 {
+		details.AffectedAccountCount = count
+		details.AffectedAccountNames = names
+		if host != "" {
+			details.UpstreamHost = host
+		}
+	}
 }
 
 // Keep deleted or temporarily unreadable accounts in their configured group so

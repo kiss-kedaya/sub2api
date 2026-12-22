@@ -18,6 +18,136 @@ type accountOpsMessage struct {
 	burnRate, etaMinutes, tier, remaining, unit     string
 }
 
+type accountOpsUpstreamCooldownEntry struct {
+	eventKey  string
+	expiresAt time.Time
+}
+
+func isAccountOpsUpstreamDedupKind(kind string) bool {
+	return kind == "balance_low" || kind == "balance_threshold" || kind == "balance_eta"
+}
+
+func accountOpsUpstreamEventKey(e *AccountOpsEvent) string {
+	if e == nil {
+		return ""
+	}
+	if strings.TrimSpace(e.ID) != "" {
+		return strings.TrimSpace(e.ID)
+	}
+	return e.GroupID + "|" + e.EpisodeID + "|" + e.Kind + "|" + e.Phase
+}
+
+func (s *AccountOpsService) resolveEventUpstreamDedupKey(ctx context.Context, e *AccountOpsEvent) string {
+	if s == nil || e == nil || !isAccountOpsUpstreamDedupKind(e.Kind) {
+		return ""
+	}
+	if s.accounts != nil && e.AccountID > 0 {
+		query, cancel := context.WithTimeout(ctx, 2*time.Second)
+		a, err := s.accounts.GetByID(query, e.AccountID)
+		cancel()
+		if err == nil && a != nil {
+			if upID := resolveUpstreamAlertIdentity(a, nil); upID.Key != "" {
+				return upID.Key
+			}
+		}
+	}
+	if strings.HasPrefix(e.GroupID, "auto:") {
+		raw := strings.TrimPrefix(e.GroupID, "auto:")
+		if strings.HasPrefix(raw, "u1_") || strings.HasPrefix(raw, "w1_") || strings.HasPrefix(raw, "h1_") {
+			return raw[:2] + ":" + raw[3:]
+		}
+		return e.GroupID
+	}
+	if e.Details != nil && strings.TrimSpace(e.Details.UpstreamHost) != "" {
+		host := upstreamCanonicalHostFromSite(e.Details.UpstreamHost)
+		if host != "" && !isOfficialUpstreamHost(host) {
+			return hashUpstreamAlertIdentityKey("h1", "main|h1|"+host)
+		}
+	}
+	return ""
+}
+
+func (s *AccountOpsService) isUpstreamDeliveryCoolingDown(upstreamKey string, e *AccountOpsEvent, now time.Time) bool {
+	if s == nil || upstreamKey == "" || e == nil {
+		return false
+	}
+	dedupKey := upstreamKey + "|" + e.Kind + "|" + e.Phase
+	eventKey := accountOpsUpstreamEventKey(e)
+	s.upstreamDedupMu.Lock()
+	defer s.upstreamDedupMu.Unlock()
+	if len(s.upstreamDedupLast) == 0 {
+		return false
+	}
+	for k, entry := range s.upstreamDedupLast {
+		if !now.Before(entry.expiresAt) {
+			delete(s.upstreamDedupLast, k)
+		}
+	}
+	entry, ok := s.upstreamDedupLast[dedupKey]
+	if !ok || !now.Before(entry.expiresAt) {
+		return false
+	}
+	// Never block retries of the exact same event whose previous attempt partially failed.
+	if eventKey != "" && entry.eventKey == eventKey {
+		return false
+	}
+	return true
+}
+
+func (s *AccountOpsService) recordUpstreamDeliveryCooldown(upstreamKey string, e *AccountOpsEvent, ttl time.Duration, now time.Time) {
+	if s == nil || upstreamKey == "" || e == nil {
+		return
+	}
+	minTTL := time.Duration(MinBalanceLowCooldownMinutes) * time.Minute
+	if ttl < minTTL {
+		ttl = minTTL
+	}
+	dedupKey := upstreamKey + "|" + e.Kind + "|" + e.Phase
+	eventKey := accountOpsUpstreamEventKey(e)
+	s.upstreamDedupMu.Lock()
+	defer s.upstreamDedupMu.Unlock()
+	if s.upstreamDedupLast == nil {
+		s.upstreamDedupLast = make(map[string]accountOpsUpstreamCooldownEntry)
+	}
+	for k, entry := range s.upstreamDedupLast {
+		if !now.Before(entry.expiresAt) {
+			delete(s.upstreamDedupLast, k)
+		}
+	}
+	if len(s.upstreamDedupLast) >= defaultUpstreamBalanceSharedCacheMaxEntries {
+		for k := range s.upstreamDedupLast {
+			delete(s.upstreamDedupLast, k)
+			break
+		}
+	}
+	s.upstreamDedupLast[dedupKey] = accountOpsUpstreamCooldownEntry{
+		eventKey:  eventKey,
+		expiresAt: now.Add(ttl),
+	}
+	// A fresh alert episode re-arms recovery delivery for this upstream.
+	if e.Phase != "recovery" {
+		delete(s.upstreamDedupLast, upstreamKey+"|"+e.Kind+"|recovery")
+	}
+}
+
+func formatAccountOpsAffectedSummary(d *AccountOpsDetails) string {
+	if d == nil || d.AffectedAccountCount <= 1 {
+		return ""
+	}
+	parts := fmt.Sprintf("共 %d 个账号", d.AffectedAccountCount)
+	if len(d.AffectedAccountNames) > 0 {
+		names := strings.Join(d.AffectedAccountNames, "、")
+		if d.AffectedAccountCount > len(d.AffectedAccountNames) {
+			names += " 等"
+		}
+		parts += "（" + names + "）"
+	}
+	if host := strings.TrimSpace(d.UpstreamHost); host != "" {
+		return host + " · " + parts
+	}
+	return parts
+}
+
 func (s *AccountOpsService) notificationMessage(e *AccountOpsEvent) accountOpsMessage {
 	reason := "上游余额不足"
 	action := "请检查账号的上游余额并充值。"
@@ -61,6 +191,9 @@ func (s *AccountOpsService) notificationMessage(e *AccountOpsEvent) accountOpsMe
 		accountLabel = e.GroupName
 	}
 	fields := [][2]string{{"账号", fmt.Sprintf("%s（#%d）", accountLabel, e.AccountID)}, {"提醒原因", reason}}
+	if summary := formatAccountOpsAffectedSummary(e.Details); summary != "" {
+		fields = append(fields, [2]string{"同上游范围", summary})
+	}
 	if e.Details != nil {
 		d := e.Details
 		if d.UsedPercent != nil {
@@ -191,6 +324,9 @@ func (s *AccountOpsService) compactRobotMessage(e *AccountOpsEvent, title string
 		{"余额", balance},
 		{"阈值", threshold},
 	}
+	if summary := formatAccountOpsAffectedSummary(e.Details); summary != "" {
+		fields = append(fields, [2]string{"上游范围", summary})
+	}
 	if e.Kind == "balance_eta" && e.Details != nil {
 		if e.Details.BurnRatePerMin != nil {
 			fields = append(fields, [2]string{"消耗速率", opsRobotAmount(*e.Details.BurnRatePerMin, e.Details.Unit) + "/m"})
@@ -271,8 +407,14 @@ func (s *AccountOpsService) deliverNotification(ctx context.Context, e *AccountO
 				return
 			}
 		}
+		upstreamKey := s.resolveEventUpstreamDedupKey(ctx, e)
+		if upstreamKey != "" && s.isUpstreamDeliveryCoolingDown(upstreamKey, e, time.Now()) {
+			s.finishNotification(ctx, e, "suppressed", delay)
+			return
+		}
 		message := s.notificationMessage(e)
 		state = "sent"
+		deliveredAny := false
 		if e.Deliveries == nil {
 			e.Deliveries = map[string]AccountOpsDelivery{}
 		}
@@ -480,6 +622,7 @@ func (s *AccountOpsService) deliverNotification(ctx context.Context, e *AccountO
 			} else {
 				now := time.Now()
 				out.LastSentAt = &now
+				deliveredAny = true
 			}
 			e.Deliveries[key] = out
 			if progress, ok := s.repo.(accountOpsDeliveryRepository); ok {
@@ -491,6 +634,9 @@ func (s *AccountOpsService) deliverNotification(ctx context.Context, e *AccountO
 					return
 				}
 			}
+		}
+		if deliveredAny && upstreamKey != "" {
+			s.recordUpstreamDeliveryCooldown(upstreamKey, e, delay, time.Now())
 		}
 	}
 	s.finishNotification(ctx, e, state, delay)

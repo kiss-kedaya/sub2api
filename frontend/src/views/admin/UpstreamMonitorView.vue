@@ -126,9 +126,28 @@
                   />
                 </span>
               </div>
-              <span class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <UIcon name="i-lucide-wallet" class="size-4" aria-hidden="true" />
-              </span>
+              <div
+                class="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-default bg-muted/70 p-0.5 dark:bg-elevated/50"
+                role="group"
+                :aria-label="tr('admin.upstreamMonitor.dedupModeLabel', '余额汇总口径', 'Balance aggregation mode')"
+                @click.stop
+                @keydown.stop
+              >
+                <button
+                  v-for="opt in dedupModeOptions"
+                  :key="opt.value"
+                  type="button"
+                  :data-test="`dedup-mode-${opt.value}`"
+                  :aria-pressed="dedupMode === opt.value"
+                  class="rounded px-1.5 py-0.5 text-[11px] font-medium leading-tight transition-colors focus-visible:outline-2 focus-visible:outline-primary"
+                  :class="dedupMode === opt.value
+                    ? 'bg-default text-highlighted shadow-xs ring-1 ring-inset ring-default dark:bg-elevated'
+                    : 'text-muted hover:text-highlighted'"
+                  @click.stop="() => changeDedupMode(opt.value)"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
             </div>
             <div class="my-2 min-w-0 space-y-0.5">
               <template v-if="showOverviewSkeleton">
@@ -1247,6 +1266,7 @@ import {
   saveAlertRule,
   type UpstreamAlert,
   type UpstreamAlertRule,
+  type UpstreamBalanceDedupMode,
   type UpstreamMonitorAccount,
   type UpstreamMonitorOverview,
   type UpstreamMonitorPoint,
@@ -1270,9 +1290,12 @@ import { useDelayedLoading } from '@/composables/useDelayedLoading'
 
 const ALERT_WINDOW_DAYS = 90
 const CACHE_KEY = 'admin:upstream-monitor:overview-v2'
+const DEDUP_MODE_STORAGE_KEY = 'sub2api:upstream-monitor:dedup-mode'
 const VALID_TABS: UpstreamWorkspaceTab[] = ['overview', 'accounts', 'channels', 'announcements', 'keys', 'billing']
+const VALID_DEDUP_MODES: UpstreamBalanceDedupMode[] = ['site', 'wallet', 'account']
 
 interface UpstreamMonitorCache {
+  dedupMode?: UpstreamBalanceDedupMode
   overview: UpstreamMonitorOverview | null
   trend: UpstreamTrendPoint[]
   alerts: UpstreamAlert[]
@@ -1351,8 +1374,21 @@ watch(
   }
 )
 
+function readStoredDedupMode(): UpstreamBalanceDedupMode {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(DEDUP_MODE_STORAGE_KEY) : null
+    if (raw && (VALID_DEDUP_MODES as string[]).includes(raw)) {
+      return raw as UpstreamBalanceDedupMode
+    }
+  } catch {
+    // Ignore restricted storage environments.
+  }
+  return 'site'
+}
+
 const cached = getViewCache<UpstreamMonitorCache>(CACHE_KEY)
 
+const dedupMode = ref<UpstreamBalanceDedupMode>(cached?.dedupMode ?? readStoredDedupMode())
 const overview = ref<UpstreamMonitorOverview | null>(cached?.overview ?? null)
 const rows = ref<UpstreamMonitorAccount[]>(cached?.rows ?? [])
 const total = ref(cached?.total ?? 0)
@@ -1426,6 +1462,7 @@ const showTableSkeleton = useDelayedLoading(refreshing, {
 
 let accountsAbort: AbortController | null = null
 let alertsAbort: AbortController | null = null
+let overviewSeq = 0
 let refreshSeq = 0
 let alertsSeq = 0
 let trendSeq = 0
@@ -1468,15 +1505,54 @@ const balanceTooltipText = computed(() => {
   return walletDedupLabel.value ? `${base} ${walletDedupLabel.value}` : base
 })
 
+const dedupModeOptions = computed<Array<{ value: UpstreamBalanceDedupMode; label: string }>>(() => [
+  { value: 'site', label: tr('admin.upstreamMonitor.dedupModes.site', '按上游', 'By upstream') },
+  { value: 'wallet', label: tr('admin.upstreamMonitor.dedupModes.wallet', '按钱包', 'By wallet') },
+  { value: 'account', label: tr('admin.upstreamMonitor.dedupModes.account', '按账号', 'Per account') },
+])
+
 const walletShortSummary = computed(() => {
   const ov = overview.value
   if (!ov) return ''
   const wallets = ov.unique_wallets ?? ov.currencies?.[0]?.unique_wallets
-  if (wallets != null && wallets > 0) {
-    return text(
-      `${wallets} 个独立钱包 · ${ov.with_balance} / ${ov.total_accounts} 账号`,
-      `${wallets} wallets · ${ov.with_balance} / ${ov.total_accounts} accounts`
+  const collapsed = wallets != null && wallets > 0 && ov.with_balance > wallets
+    ? ov.with_balance - wallets
+    : 0
+  if (dedupMode.value === 'account') {
+    return tr(
+      'admin.upstreamMonitor.kpi.accountsRawSummary',
+      '{count} / {total} 账号（未去重）',
+      '{count} / {total} accounts (raw sum)',
+      { count: ov.with_balance, total: ov.total_accounts }
     )
+  }
+  if (wallets != null && wallets > 0) {
+    if (collapsed > 0) {
+      return dedupMode.value === 'site'
+        ? tr(
+            'admin.upstreamMonitor.kpi.upstreamsCollapsedSummary',
+            '{wallets} 个上游 · 合并 {collapsed} 个同源账号（{count}/{total}）',
+            '{wallets} upstreams · {collapsed} merged ({count}/{total})',
+            { wallets, collapsed, count: ov.with_balance, total: ov.total_accounts }
+          )
+        : tr(
+            'admin.upstreamMonitor.kpi.walletsCollapsedSummary',
+            '{wallets} 个钱包 · 合并 {collapsed} 个同源账号（{count}/{total}）',
+            '{wallets} wallets · {collapsed} merged ({count}/{total})',
+            { wallets, collapsed, count: ov.with_balance, total: ov.total_accounts }
+          )
+    }
+    return dedupMode.value === 'site'
+      ? tr(
+          'admin.upstreamMonitor.kpi.upstreamsSummary',
+          '{wallets} 个上游 · {count} / {total} 账号',
+          '{wallets} upstreams · {count} / {total} accounts',
+          { wallets, count: ov.with_balance, total: ov.total_accounts }
+        )
+      : text(
+          `${wallets} 个独立钱包 · ${ov.with_balance} / ${ov.total_accounts} 账号`,
+          `${wallets} wallets · ${ov.with_balance} / ${ov.total_accounts} accounts`
+        )
   }
   return tr('admin.upstreamMonitor.kpi.accountsWithBalance', '{count} / {total} 个账号有余额', '{count} / {total} accounts with balance', { count: ov.with_balance, total: ov.total_accounts })
 })
@@ -1485,13 +1561,16 @@ const walletDedupLabel = computed(() => {
   const ov = overview.value
   if (!ov) return ''
   const wallets = ov.unique_wallets ?? ov.currencies?.[0]?.unique_wallets
-  const mode = ov.dedup_mode ?? ov.currencies?.[0]?.dedup_mode
+  const currencyMode = ov.currencies?.[0]?.dedup_mode ?? ov.dedup_mode
   const accountsCount = ov.with_balance
-  if (!mode || wallets == null) return ''
-  if (mode === 'exact') {
+  if (!currencyMode || wallets == null) return ''
+  if (currencyMode === 'exact') {
     return tr('admin.upstreamMonitor.dedupExact', '已按上游钱包去重（{wallets} 个独立钱包 / {accounts} 个账号）', 'Deduplicated by upstream wallet ({wallets} wallets / {accounts} accounts)', { wallets, accounts: accountsCount })
   }
-  if (mode === 'partial') {
+  if (currencyMode === 'site') {
+    return tr('admin.upstreamMonitor.dedupSite', '已按上游站点去重（{wallets} 个上游 / {accounts} 个账号，不同上游 user_id 独立计入）', 'Deduplicated by upstream site ({wallets} upstreams / {accounts} accounts; distinct user IDs remain separate)', { wallets, accounts: accountsCount })
+  }
+  if (currencyMode === 'partial') {
     return tr('admin.upstreamMonitor.dedupPartial', '部分钱包已去重（{wallets} 个独立钱包 / {accounts} 个账号）', 'Partially deduplicated ({wallets} wallets / {accounts} accounts)', { wallets, accounts: accountsCount })
   }
   return tr('admin.upstreamMonitor.dedupAccount', '按账号分别统计（{accounts} 个账号）', 'Counted per account ({accounts} accounts)', { accounts: accountsCount })
@@ -1842,6 +1921,7 @@ function isMissingEndpointError(err: unknown): boolean {
 function persistCache(gen: number) {
   if (!isViewCacheGenerationCurrent(gen)) return
   setViewCache<UpstreamMonitorCache>(CACHE_KEY, {
+    dedupMode: dedupMode.value,
     overview: overview.value,
     trend: trend.value,
     alerts: alerts.value,
@@ -1904,20 +1984,34 @@ async function refreshAccounts() {
 }
 
 async function refreshOverview() {
+  const seq = ++overviewSeq
   const gen = getViewCacheGeneration()
   try {
-    const nextOverview = await getOverview()
-    if (!alive || !isViewCacheGenerationCurrent(gen)) return
+    const nextOverview = await getOverview(dedupMode.value)
+    if (!alive || seq !== overviewSeq || !isViewCacheGenerationCurrent(gen)) return
     overview.value = nextOverview
     if (!trendUnit.value && nextOverview.currencies?.length) {
       trendUnit.value = nextOverview.currencies[0].unit || 'USD'
     }
     persistCache(gen)
   } catch (cause) {
-    if (alive) {
+    if (alive && seq === overviewSeq) {
       error.value = extractUpstreamError(cause, text('加载概览失败', 'Failed to load overview'))
     }
   }
+}
+
+function changeDedupMode(mode: UpstreamBalanceDedupMode) {
+  if (dedupMode.value === mode) return
+  dedupMode.value = mode
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(DEDUP_MODE_STORAGE_KEY, mode)
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  void Promise.all([refreshOverview(), loadTrend()])
 }
 
 async function handleGlobalRefresh() {
@@ -1941,7 +2035,7 @@ async function loadTrend() {
   const seq = ++trendSeq
   const gen = getViewCacheGeneration()
   try {
-    const result = await getTrend(trendDays.value)
+    const result = await getTrend(trendDays.value, dedupMode.value)
     if (!alive || seq !== trendSeq || !isViewCacheGenerationCurrent(gen)) return
     trend.value = result.points ?? []
     if (!trendUnit.value || !trend.value.some(point => (point.unit || 'USD') === trendUnit.value)) {

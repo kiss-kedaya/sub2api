@@ -194,11 +194,89 @@ const upstreamMonitorWalletDedupTierSQL = `CASE
     CASE
       WHEN v.upstream_user_id <> '' AND v.upstream_site <> '' THEN 'exact'
       WHEN v.wallet_group_key LIKE 'u1:%' THEN 'exact'
-      WHEN v.wallet_route_identity <> '' THEN 'exact'
       ELSE 'account'
     END
   ELSE 'account'
 END`
+
+func upstreamMonitorHostFromSiteSQL(siteExpr string) string {
+	return `regexp_replace(regexp_replace(` + siteExpr + `, '^https?://', ''), '/.*$', '')`
+}
+
+func upstreamMonitorNonOfficialHostCondSQL(hostExpr string) string {
+	return `(` + hostExpr + ` <> '' AND NOT (` + hostExpr + ` ~* '(^|\.)(openai\.com|anthropic\.com|googleapis\.com|x\.ai|grok\.com|deepseek\.com|moonshot\.cn|moonshot\.ai|kimi\.com|bigmodel\.cn|volces\.com|aliyuncs\.com|minimaxi\.com|minimax\.io|minimax\.chat|ollama\.com)(:[0-9]+)?$'))`
+}
+
+func upstreamMonitorBalanceDedupKeySQL(mode string) string {
+	hostExpr := upstreamMonitorHostFromSiteSQL("v.upstream_site")
+	nonOfficialHost := upstreamMonitorNonOfficialHostCondSQL(hostExpr)
+	switch service.NormalizeUpstreamBalanceDedupMode(mode) {
+	case service.UpstreamBalanceDedupModeAccount:
+		return `'acct:' || v.id::text`
+	case service.UpstreamBalanceDedupModeWallet:
+		return upstreamMonitorWalletDedupKeySQL
+	default:
+		return `CASE
+  WHEN v.upstream_user_id <> '' AND v.upstream_site <> '' THEN
+    'host:' || ` + hostExpr + ` || '|uid:' || v.upstream_user_id
+  WHEN v.wallet_group_key LIKE 'u1:%' THEN
+    'wgrp:' || v.wallet_group_key
+  WHEN ` + nonOfficialHost + ` THEN
+    'host:' || ` + hostExpr + `
+  WHEN ` + upstreamMonitorWalletScopeGuard + ` AND v.wallet_route_identity <> '' THEN
+    'proof:' || v.wallet_route_identity
+  ELSE
+    'acct:' || v.id::text
+END`
+	}
+}
+
+func upstreamMonitorBalanceDedupTierSQL(mode string) string {
+	hostExpr := upstreamMonitorHostFromSiteSQL("v.upstream_site")
+	nonOfficialHost := upstreamMonitorNonOfficialHostCondSQL(hostExpr)
+	switch service.NormalizeUpstreamBalanceDedupMode(mode) {
+	case service.UpstreamBalanceDedupModeAccount:
+		return `'account'`
+	case service.UpstreamBalanceDedupModeWallet:
+		return upstreamMonitorWalletDedupTierSQL
+	default:
+		return `CASE
+  WHEN v.upstream_user_id <> '' AND v.upstream_site <> '' THEN 'exact'
+  WHEN v.wallet_group_key LIKE 'u1:%' THEN 'exact'
+  WHEN ` + nonOfficialHost + ` THEN 'site'
+  ELSE 'account'
+END`
+	}
+}
+
+func upstreamMonitorCurrencyDedupModeSQL(mode string) string {
+	switch service.NormalizeUpstreamBalanceDedupMode(mode) {
+	case service.UpstreamBalanceDedupModeAccount:
+		return `'account'`
+	case service.UpstreamBalanceDedupModeWallet:
+		return `CASE
+    WHEN COUNT(*) FILTER (WHERE dedup_tier = 'exact') = COUNT(*) THEN 'exact'
+    WHEN COUNT(*) FILTER (WHERE dedup_tier = 'account') = COUNT(*) THEN 'account'
+    ELSE 'partial'
+  END`
+	default:
+		return `CASE
+    WHEN COUNT(*) FILTER (WHERE dedup_tier = 'exact') = COUNT(*) THEN 'exact'
+    WHEN COUNT(*) FILTER (WHERE dedup_tier IN ('exact', 'site')) = COUNT(*) THEN 'site'
+    WHEN COUNT(*) FILTER (WHERE dedup_tier = 'account') = COUNT(*) THEN 'account'
+    ELSE 'partial'
+  END`
+	}
+}
+
+func upstreamMonitorSiteKeySQL() string {
+	hostExpr := upstreamMonitorHostFromSiteSQL("v.upstream_site")
+	nonOfficialHost := upstreamMonitorNonOfficialHostCondSQL(hostExpr)
+	return `CASE
+  WHEN ` + nonOfficialHost + ` THEN ` + hostExpr + `
+  ELSE 'acct:' || v.id::text
+END`
+}
 
 const upstreamMonitorReceivedTsSQL = `CASE
   WHEN v.balance_received_at ~ '^(000[1-9]|00[1-9][0-9]|0[1-9][0-9]{2}|[1-9][0-9]{3})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])[T ]([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\.[0-9]+)?([Zz]|[+-](0[0-9]|1[0-4]):[0-5][0-9])$' THEN
@@ -354,7 +432,12 @@ func scanUpstreamMonitorAccount(row scannable) (service.UpstreamMonitorAccount, 
 }
 
 func (r *upstreamMonitorRepository) Overview(ctx context.Context, now time.Time) (service.UpstreamMonitorOverview, error) {
-	overview := service.UpstreamMonitorOverview{GeneratedAt: now}
+	return r.OverviewWithDedupMode(ctx, now, service.UpstreamBalanceDedupModeSite)
+}
+
+func (r *upstreamMonitorRepository) OverviewWithDedupMode(ctx context.Context, now time.Time, dedupMode string) (service.UpstreamMonitorOverview, error) {
+	mode := service.NormalizeUpstreamBalanceDedupMode(dedupMode)
+	overview := service.UpstreamMonitorOverview{GeneratedAt: now, DedupMode: mode}
 	err := r.db.QueryRowContext(ctx, upstreamMonitorOverviewCTE+`
 SELECT
   COUNT(*),
@@ -387,8 +470,9 @@ FROM valued v`).Scan(
     v.id,
     v.effective_balance_num,
     `+upstreamMonitorNormUnitSQL("v.raw_unit")+` AS norm_unit,
-    `+upstreamMonitorWalletDedupKeySQL+` AS wallet_dedup_key,
-    `+upstreamMonitorWalletDedupTierSQL+` AS dedup_tier,
+    `+upstreamMonitorBalanceDedupKeySQL(mode)+` AS wallet_dedup_key,
+    `+upstreamMonitorBalanceDedupTierSQL(mode)+` AS dedup_tier,
+    `+upstreamMonitorSiteKeySQL()+` AS site_key,
     `+upstreamMonitorReceivedTsSQL+` AS received_ts
   FROM (
     SELECT v.*,
@@ -414,6 +498,7 @@ FROM valued v`).Scan(
     norm_unit,
     effective_balance_num,
     dedup_tier,
+    site_key,
     ROW_NUMBER() OVER (
       PARTITION BY norm_unit, wallet_dedup_key
       ORDER BY received_ts DESC NULLS LAST, id ASC
@@ -425,11 +510,8 @@ SELECT
   SUM(CASE WHEN wallet_rn = 1 THEN effective_balance_num ELSE 0 END)::float8,
   COUNT(*),
   COUNT(*) FILTER (WHERE wallet_rn = 1),
-  CASE
-    WHEN COUNT(*) FILTER (WHERE dedup_tier = 'exact') = COUNT(*) THEN 'exact'
-    WHEN COUNT(*) FILTER (WHERE dedup_tier = 'account') = COUNT(*) THEN 'account'
-    ELSE 'partial'
-  END AS dedup_mode
+  COUNT(DISTINCT site_key),
+  `+upstreamMonitorCurrencyDedupModeSQL(mode)+` AS dedup_mode
 FROM ranked
 GROUP BY norm_unit
 ORDER BY SUM(CASE WHEN wallet_rn = 1 THEN effective_balance_num ELSE 0 END) DESC, norm_unit ASC`)
@@ -440,10 +522,14 @@ ORDER BY SUM(CASE WHEN wallet_rn = 1 THEN effective_balance_num ELSE 0 END) DESC
 	overview.Currencies = make([]service.UpstreamCurrencyTotal, 0, 4)
 	for currencyRows.Next() {
 		var total service.UpstreamCurrencyTotal
-		if err := currencyRows.Scan(&total.Unit, &total.Total, &total.Accounts, &total.UniqueWallets, &total.DedupMode); err != nil {
+		if err := currencyRows.Scan(&total.Unit, &total.Total, &total.Accounts, &total.UniqueWallets, &total.UniqueSites, &total.DedupMode); err != nil {
 			return overview, err
 		}
+		if total.Accounts > total.UniqueWallets && total.UniqueWallets > 0 {
+			total.CollapsedAccounts = total.Accounts - total.UniqueWallets
+		}
 		overview.UniqueWallets += total.UniqueWallets
+		overview.UniqueSites += total.UniqueSites
 		overview.Currencies = append(overview.Currencies, total)
 	}
 	if err := currencyRows.Err(); err != nil {
@@ -843,6 +929,11 @@ GROUP BY al.kind`, since)
 }
 
 func (r *upstreamMonitorRepository) Trend(ctx context.Context, from time.Time) ([]service.UpstreamTrendPoint, error) {
+	return r.TrendWithDedupMode(ctx, from, service.UpstreamBalanceDedupModeSite)
+}
+
+func (r *upstreamMonitorRepository) TrendWithDedupMode(ctx context.Context, from time.Time, dedupMode string) ([]service.UpstreamTrendPoint, error) {
+	mode := service.NormalizeUpstreamBalanceDedupMode(dedupMode)
 	rows, err := r.db.QueryContext(ctx, upstreamMonitorOverviewCTE+`, daily AS (
   SELECT
     d.day,
@@ -851,7 +942,7 @@ func (r *upstreamMonitorRepository) Trend(ctx context.Context, from time.Time) (
     CASE
       WHEN d.balance_close IS NOT NULL AND d.balance_close >= 0 THEN d.balance_close
     END AS valid_close,
-    `+upstreamMonitorWalletDedupKeySQL+` AS wallet_dedup_key,
+    `+upstreamMonitorBalanceDedupKeySQL(mode)+` AS wallet_dedup_key,
     d.updated_at,
     d.account_id
   FROM upstream_monitor_daily d

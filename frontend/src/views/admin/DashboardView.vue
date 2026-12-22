@@ -285,6 +285,16 @@
                 <UBadge color="neutral" variant="subtle" size="xs" class="tabular-nums">
                   {{ t('admin.dashboard.upstreamBalance.withBalanceCount', { count: upstreamOverview.with_balance }) }}
                 </UBadge>
+                <UBadge
+                  v-if="upstreamOverview.unique_wallets != null && upstreamOverview.unique_wallets > 0 && upstreamOverview.unique_wallets < upstreamOverview.with_balance"
+                  color="primary"
+                  variant="subtle"
+                  size="xs"
+                  class="tabular-nums"
+                  data-testid="admin-dashboard-upstream-unique-badge"
+                >
+                  {{ t('admin.dashboard.upstreamBalance.uniqueUpstreamsCount', { count: upstreamOverview.unique_wallets }) }}
+                </UBadge>
               </div>
               <p class="mt-0.5 text-xs text-muted">
                 {{ t('admin.dashboard.upstreamBalance.subtitle') }}
@@ -341,7 +351,9 @@
                 {{ formatUpstreamCurrency(item.unit, item.total) }}
               </span>
               <span class="mt-0.5 text-[11px] tabular-nums text-muted">
-                {{ t('admin.dashboard.upstreamBalance.withBalanceCount', { count: item.accounts }) }}
+                {{ item.unique_wallets != null && item.unique_wallets > 0 && item.unique_wallets < item.accounts
+                  ? t('admin.dashboard.upstreamBalance.dedupedBalanceCount', { upstreams: item.unique_wallets, accounts: item.accounts })
+                  : t('admin.dashboard.upstreamBalance.withBalanceCount', { count: item.accounts }) }}
               </span>
             </RouterLink>
           </div>
