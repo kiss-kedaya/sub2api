@@ -1350,6 +1350,9 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		streamRes, err := s.handleStreamingResponse(c, resp, startTime, originalModel)
 		popRelease()
 		if err != nil {
+			if errors.Is(err, streamengine.ErrStreamIntervalTimeout) && s.rateLimitService != nil && !geminiClientGoneCtx(ctx, c) {
+				s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
+			}
 			// Read failures and locally synthesized failures keep their existing nil
 			// result behavior; only an observed provider error or balance hold abort
 			// preserves partial usage for settlement.
@@ -2702,7 +2705,75 @@ func (s *GeminiMessagesCompatService) writeGeminiMessagesSignalError(c *gin.Cont
 	return errors.New("upstream response failed: Gemini upstream returned an error event")
 }
 
+// geminiSSELineSource adapts bounded readSSELineLimited reads to
+// streamengine.LineSource so Gemini compat streaming paths reuse StartLinePump
+// (panic recovery, monotonic read activity tracking, and clean body close on Stop).
+type geminiSSELineSource struct {
+	reader    *bufio.Reader
+	lineLimit int
+	line      []byte
+	err       error
+	done      bool
+}
+
+func (s *geminiSSELineSource) Scan() bool {
+	if s.done {
+		return false
+	}
+	line, err := readSSELineLimited(s.reader, s.lineLimit)
+	if err != nil && !errors.Is(err, io.EOF) {
+		s.done = true
+		s.err = err
+		return false
+	}
+	if len(line) > 0 {
+		s.line = line
+		if errors.Is(err, io.EOF) {
+			s.done = true
+		}
+		return true
+	}
+	s.done = true
+	return false
+}
+
+func (s *geminiSSELineSource) Bytes() []byte { return s.line }
+func (s *geminiSSELineSource) Err() error    { return s.err }
+
+func startGeminiCompatLinePump(body io.ReadCloser, lineLimit int, component, label string) *streamengine.LinePump {
+	return streamengine.StartLinePump(streamengine.LinePumpConfig{
+		Source: &geminiSSELineSource{
+			reader:    bufio.NewReader(body),
+			lineLimit: lineLimit,
+		},
+		Closer:     body,
+		PanicError: errGatewaySSEPanic,
+		OnPanic: func(recovered any) {
+			logSSEReaderPanic(component, label, recovered)
+		},
+		OnShutdownTimeout: func() {
+			logger.LegacyPrintf(component, "[%s] stream reader did not exit after upstream body close", label)
+		},
+	})
+}
+
 func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, resp *http.Response, startTime time.Time, originalModel string) (*geminiStreamResult, error) {
+	streamInterval := time.Duration(0)
+	if s != nil && s.cfg != nil {
+		streamInterval = streamengine.ResolveDataIntervalTimeout(s.cfg.Gateway.StreamDataIntervalTimeout, false)
+	}
+	keepaliveInterval := s.streamKeepaliveInterval()
+	return s.handleStreamingResponseWithIntervals(c, resp, startTime, originalModel, streamInterval, keepaliveInterval)
+}
+
+func (s *GeminiMessagesCompatService) handleStreamingResponseWithIntervals(
+	c *gin.Context,
+	resp *http.Response,
+	startTime time.Time,
+	originalModel string,
+	streamInterval time.Duration,
+	keepaliveInterval time.Duration,
+) (*geminiStreamResult, error) {
 	// 上游已确认 2xx 才开始允许 pre-header 心跳写下游（Messages 入口有 gate）。
 	ArmOpenAIStreamSSEKeepalive(c)
 	c.Header("Content-Type", "text/event-stream")
@@ -2746,6 +2817,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	}
 	writeSSE(c.Writer, "message_start", messageStart)
 	flusher.Flush()
+	lastDownstreamWriteAt := time.Now()
 
 	var firstTokenMs *int
 	var usage ClaudeUsage
@@ -2800,49 +2872,31 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	}
 
 	lineLimit := resolveGeminiSSELineLimit(s.cfg)
-	reader := bufio.NewReader(resp.Body)
-	var parser openAICompatSSEFrameParser
-	for {
-		if tracker.failed || geminiClientGone(c) {
-			return goneResult()
-		}
-		line, readErr := readSSELineStringLimited(reader, lineLimit)
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			if tracker.failed || geminiClientGone(c) {
-				return goneResult()
-			}
-			if nonBillableUpstreamError {
-				return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, s.writeGeminiMessagesSignalError(c, errorSignal, true)
-			}
-			return nil, fmt.Errorf("stream read error: %w", normalizeNonClientCancelError(readErr))
-		}
+	pump := startGeminiCompatLinePump(resp.Body, lineLimit, "service.gemini_messages_compat", "GeminiMessagesCompat")
+	defer pump.Stop()
 
-		trimmed := strings.TrimRight(line, "\r\n")
-		if !sawDataEvent && !strings.HasPrefix(trimmed, "data:") && !strings.HasPrefix(trimmed, "event:") {
-			fallback.AddLine(trimmed)
-		}
-		frame, ready := parser.AddLine(trimmed)
-		if errors.Is(readErr, io.EOF) && !ready {
-			frame, ready = parser.Finish()
-		}
-		if !ready {
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			continue
-		}
+	watchdog := streamengine.NewIntervalTimer(streamInterval)
+	defer watchdog.Stop()
+
+	keepalive := streamengine.NewKeepaliveTimer(keepaliveInterval)
+	defer keepalive.Stop()
+
+	var clientDone <-chan struct{}
+	if c != nil && c.Request != nil {
+		clientDone = c.Request.Context().Done()
+	}
+
+	var parser openAICompatSSEFrameParser
+	processFrame := func(frame openAICompatSSEFrame) (*geminiStreamResult, error, bool) {
 		payload := strings.TrimSpace(frame.Data)
 		if payload == "" || payload == "[DONE]" {
-			if errors.Is(readErr, io.EOF) {
-				break
-			}
-			continue
+			return nil, nil, false
 		}
 
 		sawDataEvent = true
 		unwrappedBytes, err := unwrapGeminiResponse([]byte(payload))
 		if err != nil {
-			continue
+			return nil, nil, false
 		}
 		observer := upstreamResponseModelObserverFromContext(c)
 		if observer == nil {
@@ -2853,7 +2907,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 		var geminiResp map[string]any
 		if err := json.Unmarshal(unwrappedBytes, &geminiResp); err != nil {
-			continue
+			return nil, nil, false
 		}
 
 		signal := geminiParsedResponseSignal(geminiResp, unwrappedBytes, frame.EventType)
@@ -2931,11 +2985,13 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					},
 				})
 				flusher.Flush()
+				lastDownstreamWriteAt = time.Now()
 				// 文本/思考增量计量：累加已发字节作 token 上界，跨预扣窗口时补扣。补扣
 				// 失败中止上游流并保留已交付输出估算，避免退回已交付内容费用。
 				// tracker 为 nil 时逐增量零开销。
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
-					return balanceAbortResult(unwrappedBytes, topUpErr)
+					res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
+					return res, abortErr, true
 				}
 				continue
 			}
@@ -2943,7 +2999,8 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			if thoughtText, ok := part["thought"].(string); ok && thoughtText != "" {
 				meter.addText(thoughtText)
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
-					return balanceAbortResult(unwrappedBytes, topUpErr)
+					res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
+					return res, abortErr, true
 				}
 				continue
 			}
@@ -3026,9 +3083,11 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					})
 				}
 				flusher.Flush()
+				lastDownstreamWriteAt = time.Now()
 				if observedToolBytes > 0 {
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, observedToolBytes); topUpErr != nil {
-						return balanceAbortResult(unwrappedBytes, topUpErr)
+						res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
+						return res, abortErr, true
 					}
 				}
 			}
@@ -3036,7 +3095,8 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				if code, ok := ec["code"].(string); ok && code != "" {
 					meter.addText(code)
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(code)); topUpErr != nil {
-						return balanceAbortResult(unwrappedBytes, topUpErr)
+						res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
+						return res, abortErr, true
 					}
 				}
 			}
@@ -3044,7 +3104,8 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				if output, ok := cer["output"].(string); ok && output != "" {
 					meter.addText(output)
 					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(output)); topUpErr != nil {
-						return balanceAbortResult(unwrappedBytes, topUpErr)
+						res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
+						return res, abortErr, true
 					}
 				}
 			}
@@ -3054,10 +3115,112 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 			usage = *u
 		}
 		nonBillableUpstreamError = geminiNativeErrorBillingSignal(nonBillableUpstreamError, signal)
+		return nil, nil, false
+	}
 
-		// Process the final unterminated event at EOF as well.
-		if errors.Is(readErr, io.EOF) {
-			break
+streamLoop:
+	for {
+		if tracker.failed || geminiClientGone(c) {
+			return goneResult()
+		}
+		select {
+		case <-clientDone:
+			return goneResult()
+
+		case ev, ok := <-pump.Events():
+			if !ok {
+				if frame, ready := parser.Finish(); ready {
+					if res, err, stop := processFrame(frame); stop {
+						return res, err
+					}
+				}
+				break streamLoop
+			}
+			if ev.Err != nil {
+				readErr := ev.Err
+				pump.Release(ev)
+				if errors.Is(readErr, streamengine.ErrStreamPanic) {
+					directOutcome.MarkFailed()
+					if !tracker.failed && !geminiClientGone(c) {
+						writeSSE(c.Writer, "error", map[string]any{
+							"type": "error",
+							"error": map[string]any{
+								"type":    "api_error",
+								"message": "Upstream stream reader panicked",
+							},
+						})
+						flusher.Flush()
+					}
+					return nil, readErr
+				}
+				if tracker.failed || geminiClientGone(c) {
+					return goneResult()
+				}
+				if nonBillableUpstreamError {
+					return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, s.writeGeminiMessagesSignalError(c, errorSignal, true)
+				}
+				return nil, fmt.Errorf("stream read error: %w", normalizeNonClientCancelError(readErr))
+			}
+
+			trimmed := strings.TrimRight(string(ev.Line), "\r\n")
+			pump.Release(ev)
+			if !sawDataEvent && !strings.HasPrefix(trimmed, "data:") && !strings.HasPrefix(trimmed, "event:") {
+				fallback.AddLine(trimmed)
+			}
+			if frame, ready := parser.AddLine(trimmed); ready {
+				if res, err, stop := processFrame(frame); stop {
+					return res, err
+				}
+			}
+
+		case <-watchdog.C():
+			if tracker.failed || geminiClientGone(c) {
+				return goneResult()
+			}
+			if !pump.QueueDrained() {
+				watchdog.Rearm(pump.SinceLastRead())
+				continue
+			}
+			if !watchdog.Expired(pump.SinceLastRead()) {
+				continue
+			}
+			_ = resp.Body.Close()
+			directOutcome.MarkFailed()
+			if nonBillableUpstreamError {
+				return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, s.writeGeminiMessagesSignalError(c, errorSignal, true)
+			}
+			if !tracker.failed && !geminiClientGone(c) {
+				MarkOpsStreamErrorValue(c, OpsStreamError{
+					ErrType:         "stream_timeout",
+					Code:            "stream_data_interval_timeout",
+					Message:         "Upstream stream data interval timeout",
+					IntendedStatus:  http.StatusGatewayTimeout,
+					CountTowardsSLA: true,
+				})
+				writeSSE(c.Writer, "error", map[string]any{
+					"type": "error",
+					"error": map[string]any{
+						"type":    "stream_timeout",
+						"message": "Upstream stream data interval timeout",
+					},
+				})
+				flusher.Flush()
+			}
+			return nil, streamengine.ErrStreamIntervalTimeout
+
+		case <-keepalive.C():
+			if tracker.failed || geminiClientGone(c) {
+				return goneResult()
+			}
+			if !keepalive.Ready(lastDownstreamWriteAt) {
+				continue
+			}
+			if _, writeErr := c.Writer.Write(SSEKeepalivePayloadAnthropicPing); writeErr != nil || tracker.failed {
+				return goneResult()
+			}
+			flusher.Flush()
+			lastDownstreamWriteAt = time.Now()
+			keepalive.ResetInterval()
 		}
 	}
 

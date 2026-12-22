@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -15,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 )
@@ -312,6 +312,9 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		streamRes, err := s.handleChatCompletionsStreamingResponseFromGemini(c, resp, startTime, originalModel, account.Type == AccountTypeOAuth, includeUsage)
 		popRelease()
 		if err != nil {
+			if errors.Is(err, streamengine.ErrStreamIntervalTimeout) && s.rateLimitService != nil && !geminiClientGoneCtx(ctx, c) {
+				s.rateLimitService.HandleStreamTimeout(ctx, account, originalModel)
+			}
 			if streamRes == nil || (!streamRes.balanceAborted && !isBalanceHoldTopUpError(err)) {
 				return nil, err
 			}
@@ -625,9 +628,31 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	isOAuth bool,
 	includeUsage bool,
 ) (*geminiStreamResult, error) {
+	streamInterval := time.Duration(0)
+	if s != nil && s.cfg != nil {
+		streamInterval = streamengine.ResolveDataIntervalTimeout(s.cfg.Gateway.StreamDataIntervalTimeout, false)
+	}
+	keepaliveInterval := s.streamKeepaliveInterval()
+	return s.handleChatCompletionsStreamingResponseFromGeminiWithIntervals(
+		c, resp, startTime, originalModel, isOAuth, includeUsage,
+		streamInterval, keepaliveInterval,
+	)
+}
+
+func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFromGeminiWithIntervals(
+	c *gin.Context,
+	resp *http.Response,
+	startTime time.Time,
+	originalModel string,
+	isOAuth bool,
+	includeUsage bool,
+	streamInterval time.Duration,
+	keepaliveInterval time.Duration,
+) (*geminiStreamResult, error) {
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	}
+	ArmOpenAIStreamSSEKeepalive(c)
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")
@@ -654,6 +679,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	var firstTokenMs *int
 	firstChunk := true
 
+	lastDownstreamWriteAt := time.Now()
 	writeChatChunk := func(chunk apicompat.ChatCompletionsChunk) bool {
 		directOutcome.ObserveChatChunk(chunk)
 		sse, err := apicompat.ChatChunkToSSE(chunk)
@@ -663,6 +689,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		if _, err := io.WriteString(c.Writer, sse); err != nil {
 			return true
 		}
+		lastDownstreamWriteAt = time.Now()
 		return false
 	}
 
@@ -754,198 +781,284 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	}
 
 	lineLimit := resolveGeminiSSELineLimit(s.cfg)
-	reader := bufio.NewReader(resp.Body)
-	for {
-		if geminiClientGone(c) {
-			return disconnectedResult(), nil
+	pump := startGeminiCompatLinePump(resp.Body, lineLimit, "service.gemini_chat_completions", "GeminiChatCompletionsCompat")
+	defer pump.Stop()
+
+	watchdog := streamengine.NewIntervalTimer(streamInterval)
+	defer watchdog.Stop()
+
+	keepalive := streamengine.NewKeepaliveTimer(keepaliveInterval)
+	defer keepalive.Stop()
+
+	var clientDone <-chan struct{}
+	if c != nil && c.Request != nil {
+		clientDone = c.Request.Context().Done()
+	}
+
+	processLine := func(line string) (*geminiStreamResult, error, bool) {
+		if len(line) == 0 {
+			return nil, nil, false
 		}
-		line, err := readSSELineStringLimited(reader, lineLimit)
-		if len(line) > 0 {
-			trimmed := strings.TrimRight(line, "\r\n")
-			if strings.HasPrefix(trimmed, "data:") {
-				payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
-				if payload != "" && payload != "[DONE]" {
-					rawBytes := []byte(payload)
-					if isOAuth {
-						if innerBytes, uwErr := unwrapGeminiResponse(rawBytes); uwErr == nil {
-							rawBytes = innerBytes
-						}
+		trimmed := strings.TrimRight(line, "\r\n")
+		if !strings.HasPrefix(trimmed, "data:") {
+			return nil, nil, false
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			return nil, nil, false
+		}
+		rawBytes := []byte(payload)
+		if isOAuth {
+			if innerBytes, uwErr := unwrapGeminiResponse(rawBytes); uwErr == nil {
+				rawBytes = innerBytes
+			}
+		}
+
+		var geminiResp map[string]any
+		if err := json.Unmarshal(rawBytes, &geminiResp); err != nil {
+			return nil, nil, false
+		}
+		if firstChunk {
+			firstChunk = false
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
+		hasFinish := geminiChunkHasFinishReason(rawBytes)
+		if fr := strings.TrimSpace(extractGeminiFinishReason(geminiResp)); fr != "" {
+			finishReason = fr
+			hasFinish = true
+		}
+		if geminiChunkHasPromptBlockReason(rawBytes) {
+			policyRefusalBilled = true
+			sawUpstreamTerminal = true
+		} else if hasFinish {
+			sawUpstreamTerminal = true
+		}
+		if u := extractGeminiUsage(rawBytes); u != nil {
+			usage = *u
+		}
+
+		for _, part := range extractGeminiParts(geminiResp) {
+			if text, ok := part["text"].(string); ok && text != "" {
+				if openToolIndex >= 0 {
+					if closeOpenTool() {
+						return disconnectedResult(), nil, true
 					}
+				}
+				delta := seenText.next(text)
+				if delta == "" {
+					continue
+				}
+				meter.addText(delta)
+				if openBlockType != "text" {
+					if closeOpenBlock() {
+						return disconnectedResult(), nil, true
+					}
+					idx := nextBlockIndex
+					nextBlockIndex++
+					openBlockIndex = idx
+					openBlockType = "text"
+					if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+						Type:  "content_block_start",
+						Index: &idx,
+						ContentBlock: &apicompat.AnthropicContentBlock{
+							Type: "text",
+							Text: "",
+						},
+					}) {
+						return disconnectedResult(), nil, true
+					}
+				}
+				if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+					Type: "content_block_delta",
+					Delta: &apicompat.AnthropicDelta{
+						Type: "text_delta",
+						Text: delta,
+					},
+				}) {
+					return disconnectedResult(), nil, true
+				}
+				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
+					res, abortErr := balanceAbortResult(topUpErr)
+					return res, abortErr, true
+				}
+				continue
+			}
 
-					var geminiResp map[string]any
-					if err := json.Unmarshal(rawBytes, &geminiResp); err == nil {
-						if firstChunk {
-							firstChunk = false
-							ms := int(time.Since(startTime).Milliseconds())
-							firstTokenMs = &ms
-						}
-						hasFinish := geminiChunkHasFinishReason(rawBytes)
-						if fr := strings.TrimSpace(extractGeminiFinishReason(geminiResp)); fr != "" {
-							finishReason = fr
-							hasFinish = true
-						}
-						if geminiChunkHasPromptBlockReason(rawBytes) {
-							policyRefusalBilled = true
-							sawUpstreamTerminal = true
-						} else if hasFinish {
-							sawUpstreamTerminal = true
-						}
-						if u := extractGeminiUsage(rawBytes); u != nil {
-							usage = *u
-						}
+			if thoughtText, ok := part["thought"].(string); ok && thoughtText != "" {
+				meter.addText(thoughtText)
+				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
+					res, abortErr := balanceAbortResult(topUpErr)
+					return res, abortErr, true
+				}
+				continue
+			}
 
-						for _, part := range extractGeminiParts(geminiResp) {
-							if text, ok := part["text"].(string); ok && text != "" {
-								if openToolIndex >= 0 {
-									if closeOpenTool() {
-										return disconnectedResult(), nil
-									}
-								}
-								delta := seenText.next(text)
-								if delta == "" {
-									continue
-								}
-								meter.addText(delta)
-								if openBlockType != "text" {
-									if closeOpenBlock() {
-										return disconnectedResult(), nil
-									}
-									idx := nextBlockIndex
-									nextBlockIndex++
-									openBlockIndex = idx
-									openBlockType = "text"
-									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
-										Type:  "content_block_start",
-										Index: &idx,
-										ContentBlock: &apicompat.AnthropicContentBlock{
-											Type: "text",
-											Text: "",
-										},
-									}) {
-										return disconnectedResult(), nil
-									}
-								}
-								if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
-									Type: "content_block_delta",
-									Delta: &apicompat.AnthropicDelta{
-										Type: "text_delta",
-										Text: delta,
-									},
-								}) {
-									return disconnectedResult(), nil
-								}
-								if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
-									return balanceAbortResult(topUpErr)
-								}
-								continue
-							}
+			if fc, ok := part["functionCall"].(map[string]any); ok && fc != nil {
+				name, _ := fc["name"].(string)
+				if strings.TrimSpace(name) == "" {
+					name = "tool"
+				}
+				if closeOpenBlock() {
+					return disconnectedResult(), nil, true
+				}
+				if openToolIndex >= 0 && openToolName != name {
+					if closeOpenTool() {
+						return disconnectedResult(), nil, true
+					}
+				}
+				observedToolBytes := 0
+				if openToolIndex < 0 {
+					idx := nextBlockIndex
+					nextBlockIndex++
+					openToolIndex = idx
+					openToolName = name
+					sawToolUse = true
+					meter.addText(name)
+					observedToolBytes += len(name)
+					if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+						Type:  "content_block_start",
+						Index: &idx,
+						ContentBlock: &apicompat.AnthropicContentBlock{
+							Type:  "tool_use",
+							ID:    "toolu_" + randomHex(8),
+							Name:  name,
+							Input: json.RawMessage(`{}`),
+						},
+					}) {
+						return disconnectedResult(), nil, true
+					}
+				}
 
-							if thoughtText, ok := part["thought"].(string); ok && thoughtText != "" {
-								meter.addText(thoughtText)
-								if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
-									return balanceAbortResult(topUpErr)
-								}
-								continue
-							}
-
-							if fc, ok := part["functionCall"].(map[string]any); ok && fc != nil {
-								name, _ := fc["name"].(string)
-								if strings.TrimSpace(name) == "" {
-									name = "tool"
-								}
-								if closeOpenBlock() {
-									return disconnectedResult(), nil
-								}
-								if openToolIndex >= 0 && openToolName != name {
-									if closeOpenTool() {
-										return disconnectedResult(), nil
-									}
-								}
-								observedToolBytes := 0
-								if openToolIndex < 0 {
-									idx := nextBlockIndex
-									nextBlockIndex++
-									openToolIndex = idx
-									openToolName = name
-									sawToolUse = true
-									meter.addText(name)
-									observedToolBytes += len(name)
-									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
-										Type:  "content_block_start",
-										Index: &idx,
-										ContentBlock: &apicompat.AnthropicContentBlock{
-											Type:  "tool_use",
-											ID:    "toolu_" + randomHex(8),
-											Name:  name,
-											Input: json.RawMessage(`{}`),
-										},
-									}) {
-										return disconnectedResult(), nil
-									}
-								}
-
-								argsJSONText := "{}"
-								switch v := fc["args"].(type) {
-								case nil:
-								case string:
-									if strings.TrimSpace(v) != "" {
-										argsJSONText = v
-									}
-								default:
-									if b, err := json.Marshal(v); err == nil && len(b) > 0 {
-										argsJSONText = string(b)
-									}
-								}
-								delta := seenToolJSON.next(argsJSONText)
-								if delta != "" {
-									meter.addText(delta)
-									observedToolBytes += len(delta)
-									if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
-										Type: "content_block_delta",
-										Delta: &apicompat.AnthropicDelta{
-											Type:        "input_json_delta",
-											PartialJSON: delta,
-										},
-									}) {
-										return disconnectedResult(), nil
-									}
-								}
-								if observedToolBytes > 0 {
-									if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, observedToolBytes); topUpErr != nil {
-										return balanceAbortResult(topUpErr)
-									}
-								}
-							}
-							if ec, ok := part["executableCode"].(map[string]any); ok && ec != nil {
-								if code, ok := ec["code"].(string); ok && code != "" {
-									meter.addText(code)
-									if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(code)); topUpErr != nil {
-										return balanceAbortResult(topUpErr)
-									}
-								}
-							}
-							if cer, ok := part["codeExecutionResult"].(map[string]any); ok && cer != nil {
-								if output, ok := cer["output"].(string); ok && output != "" {
-									meter.addText(output)
-									if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(output)); topUpErr != nil {
-										return balanceAbortResult(topUpErr)
-									}
-								}
-							}
-						}
+				argsJSONText := "{}"
+				switch v := fc["args"].(type) {
+				case nil:
+				case string:
+					if strings.TrimSpace(v) != "" {
+						argsJSONText = v
+					}
+				default:
+					if b, err := json.Marshal(v); err == nil && len(b) > 0 {
+						argsJSONText = string(b)
+					}
+				}
+				delta := seenToolJSON.next(argsJSONText)
+				if delta != "" {
+					meter.addText(delta)
+					observedToolBytes += len(delta)
+					if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+						Type: "content_block_delta",
+						Delta: &apicompat.AnthropicDelta{
+							Type:        "input_json_delta",
+							PartialJSON: delta,
+						},
+					}) {
+						return disconnectedResult(), nil, true
+					}
+				}
+				if observedToolBytes > 0 {
+					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, observedToolBytes); topUpErr != nil {
+						res, abortErr := balanceAbortResult(topUpErr)
+						return res, abortErr, true
+					}
+				}
+			}
+			if ec, ok := part["executableCode"].(map[string]any); ok && ec != nil {
+				if code, ok := ec["code"].(string); ok && code != "" {
+					meter.addText(code)
+					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(code)); topUpErr != nil {
+						res, abortErr := balanceAbortResult(topUpErr)
+						return res, abortErr, true
+					}
+				}
+			}
+			if cer, ok := part["codeExecutionResult"].(map[string]any); ok && cer != nil {
+				if output, ok := cer["output"].(string); ok && output != "" {
+					meter.addText(output)
+					if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(output)); topUpErr != nil {
+						res, abortErr := balanceAbortResult(topUpErr)
+						return res, abortErr, true
 					}
 				}
 			}
 		}
+		return nil, nil, false
+	}
 
-		if errors.Is(err, io.EOF) {
-			break
+streamLoop:
+	for {
+		if geminiClientGone(c) {
+			return disconnectedResult(), nil
 		}
-		if err != nil {
+		select {
+		case <-clientDone:
+			return disconnectedResult(), nil
+
+		case ev, ok := <-pump.Events():
+			if !ok {
+				break streamLoop
+			}
+			if ev.Err != nil {
+				readErr := ev.Err
+				pump.Release(ev)
+				if errors.Is(readErr, streamengine.ErrStreamPanic) {
+					directOutcome.MarkFailed()
+					if !geminiClientGone(c) {
+						_, _ = io.WriteString(c.Writer, streamengine.FormatOpenAIErrorSSE("stream_read_error", "Upstream stream reader panicked", false))
+						flusher.Flush()
+					}
+					return nil, readErr
+				}
+				if geminiClientGone(c) {
+					return disconnectedResult(), nil
+				}
+				return nil, fmt.Errorf("stream read error: %w", normalizeNonClientCancelError(readErr))
+			}
+			line := string(ev.Line)
+			pump.Release(ev)
+			if res, err, stop := processLine(line); stop {
+				return res, err
+			}
+
+		case <-watchdog.C():
 			if geminiClientGone(c) {
 				return disconnectedResult(), nil
 			}
-			return nil, fmt.Errorf("stream read error: %w", normalizeNonClientCancelError(err))
+			if !pump.QueueDrained() {
+				watchdog.Rearm(pump.SinceLastRead())
+				continue
+			}
+			if !watchdog.Expired(pump.SinceLastRead()) {
+				continue
+			}
+			_ = resp.Body.Close()
+			directOutcome.MarkFailed()
+			if !geminiClientGone(c) {
+				MarkOpsStreamErrorValue(c, OpsStreamError{
+					ErrType:         "stream_timeout",
+					Code:            "stream_data_interval_timeout",
+					Message:         "Upstream stream data interval timeout",
+					IntendedStatus:  http.StatusGatewayTimeout,
+					CountTowardsSLA: true,
+				})
+				_, _ = io.WriteString(c.Writer, streamengine.FormatOpenAIErrorSSE("stream_timeout", "Upstream stream data interval timeout", false))
+				flusher.Flush()
+			}
+			return nil, streamengine.ErrStreamIntervalTimeout
+
+		case <-keepalive.C():
+			if geminiClientGone(c) {
+				return disconnectedResult(), nil
+			}
+			if !keepalive.Ready(lastDownstreamWriteAt) {
+				continue
+			}
+			if _, writeErr := c.Writer.Write(streamengine.KeepaliveCommentBytes); writeErr != nil {
+				return disconnectedResult(), nil
+			}
+			flusher.Flush()
+			lastDownstreamWriteAt = time.Now()
+			keepalive.ResetInterval()
 		}
 	}
 
