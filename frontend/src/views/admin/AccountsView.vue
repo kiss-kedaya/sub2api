@@ -3657,7 +3657,7 @@ const buildUpstreamHostCatalogFilters = () => {
   if (typeof rawParams.group === 'string' && rawParams.group) filters.group = rawParams.group
   if (typeof rawParams.search === 'string' && rawParams.search.trim()) filters.search = rawParams.search.trim()
   if (typeof rawParams.privacy_mode === 'string' && rawParams.privacy_mode) filters.privacy_mode = rawParams.privacy_mode
-  if (Boolean(rawParams.has_upstream_balance)) filters.has_upstream_balance = true
+  if (rawParams.has_upstream_balance) filters.has_upstream_balance = true
   return filters
 }
 
