@@ -587,4 +587,46 @@ describe('admin DashboardView', () => {
       observerWrapper.unmount()
     }
   })
+
+  it('shows deduplicated upstream count badge when multiple accounts share fewer upstreams (#1368)', async () => {
+    getUpstreamMonitorOverview.mockResolvedValueOnce({
+      generated_at: '2026-12-22T00:00:00Z',
+      total_accounts: 80,
+      with_balance: 80,
+      unique_wallets: 6,
+      unique_sites: 6,
+      dedup_mode: 'site',
+      healthy: 80,
+      stale: 0,
+      failed: 0,
+      unsupported: 0,
+      rate_known: 80,
+      rate_changes_24h: 0,
+      currencies: [
+        { unit: 'USD', total: 2850, accounts: 80, unique_wallets: 6, unique_sites: 6, collapsed_accounts: 74, dedup_mode: 'site' }
+      ],
+      attention: [],
+      spend: [],
+      open_alerts: 0
+    })
+
+    const wrapper = mount(DashboardView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          LoadingSpinner: true,
+          ModelDistributionChart: true,
+          TokenUsageTrend: true,
+          Line: true
+        }
+      }
+    })
+    await flushPromises()
+
+    const card = wrapper.get('[data-testid="admin-dashboard-upstream-balance"]')
+    expect(card.text()).toContain('$2,850.00')
+    expect(wrapper.find('[data-testid="admin-dashboard-upstream-unique-badge"]').exists()).toBe(true)
+    expect(card.text()).toContain('admin.dashboard.upstreamBalance.dedupedBalanceCount')
+    wrapper.unmount()
+  })
 })

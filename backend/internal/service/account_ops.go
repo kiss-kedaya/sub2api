@@ -131,6 +131,8 @@ type AccountOpsService struct {
 	robotClient            *http.Client
 	robotMu                sync.Mutex
 	robotLast              map[string]time.Time
+	upstreamDedupMu        sync.Mutex
+	upstreamDedupLast      map[string]accountOpsUpstreamCooldownEntry
 	adminChannels          AccountOpsAdminChannels
 	settings               SettingRepository
 	repo                   AccountOpsRepository
@@ -226,6 +228,20 @@ func (s *AccountOpsService) Observe(account *Account, status int, headers http.H
 	}
 	group := accountOpsGroupAssignment(account, c)
 	event := AccountOpsEvent{AccountID: account.ID, AccountName: string(name), GroupID: group.ID, GroupName: group.Name, Kind: kind, Signal: signal, HTTPStatus: status}
+	if kind == "balance_low" {
+		upID := resolveUpstreamAlertIdentity(account, nil)
+		if upID.Key != "" {
+			if group.Mode == "account" {
+				event.GroupID = "auto:" + strings.ReplaceAll(upID.Key, ":", "_")
+				if upID.DisplayHost != "" {
+					event.GroupName = upID.DisplayHost
+				}
+			}
+			if upID.DisplayHost != "" {
+				event.Details = &AccountOpsDetails{UpstreamHost: upID.DisplayHost}
+			}
+		}
+	}
 	// The hot request path never waits for SMTP or the database. Raw errors and credentials do not enter the queue.
 	select {
 	case s.queue <- event:

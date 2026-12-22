@@ -1,7 +1,14 @@
 export default {
   upstreamMonitor: {
     balanceNote: 'Counts valid balance snapshots only (excludes failed, pending, unlimited, and invalid negative reads). New API uses key remaining quota first and falls back to the wallet when unlimited.',
+    dedupModeLabel: 'Balance aggregation mode',
+    dedupModes: {
+      site: 'By upstream',
+      wallet: 'By wallet',
+      account: 'Per account',
+    },
     dedupExact: 'Deduplicated by upstream wallet ({wallets} wallets / {accounts} accounts)',
+    dedupSite: 'Deduplicated by upstream site ({wallets} upstreams / {accounts} accounts; distinct user IDs remain separate)',
     dedupPartial: 'Partially deduplicated ({wallets} wallets / {accounts} accounts; unproven keys counted per account)',
     dedupAccount: 'Counted per account ({accounts} accounts; wallet ownership proof unavailable)',
     pendingShort: 'Pending',
@@ -25,6 +32,10 @@ export default {
     kpi: {
       effectiveBalance: 'Effective upstream balance',
       accountsWithBalance: '{count} / {total} accounts with balance',
+      accountsRawSummary: '{count} / {total} accounts (raw sum)',
+      upstreamsSummary: '{wallets} upstreams · {count} / {total} accounts',
+      upstreamsCollapsedSummary: '{wallets} upstreams · {collapsed} merged ({count}/{total})',
+      walletsCollapsedSummary: '{wallets} wallets · {collapsed} merged ({count}/{total})',
       spendToday: 'Estimated spend today',
       spendExcluded: 'Derived from balance drops, top-ups excluded',
       spend7d: '7d',

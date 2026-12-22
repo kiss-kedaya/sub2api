@@ -550,12 +550,18 @@ func TestUpstreamBalanceAlertPlatformProbeCooldownAndRecovery(t *testing.T) {
 	require.Nil(t, emailSpy.calls[0].subsiteTenant)
 	require.Contains(t, emailSpy.calls[0].body, "$4.5")
 	require.Contains(t, emailSpy.calls[0].body, "$10")
+	expectedUpID := resolveUpstreamAlertIdentity(repo.accounts[10], snap)
+	require.NotEmpty(t, expectedUpID.Key)
 	require.Equal(t, []string{
 		"upstream_bal_alert:lease:10",
+		upstreamBalanceAlertUpstreamLeaseKeyPrefix + expectedUpID.Key,
 		"upstream_bal_alert:cd:10",
+		upstreamBalanceAlertUpstreamCooldownKeyPrefix + expectedUpID.Key,
 	}, cdSpy.keys)
 	require.Equal(t, []time.Duration{
 		upstreamBalanceAlertDeliveryLeaseTTL,
+		upstreamBalanceAlertDeliveryLeaseTTL,
+		60 * time.Minute,
 		60 * time.Minute,
 	}, cdSpy.ttls)
 
@@ -2647,5 +2653,388 @@ func TestUpstreamBalanceAlertIssue1068_SubsiteOwnerEmailResolutionAndSMTPDisable
 		})
 		require.False(t, allowed)
 		require.Equal(t, "event_cap", reason)
+	})
+}
+
+type peerAwareBalanceAlertRepo struct {
+	*upstreamBillingProbeAccountRepo
+	pausedIDs map[int64]bool
+}
+
+func (r *peerAwareBalanceAlertRepo) ListUpstreamAlertPeers(_ context.Context, subsiteID *int64, upstreamHost string, limit int) ([]Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Account, 0)
+	for _, acc := range r.accounts {
+		if acc == nil || !acc.IsActive() || acc.Type != AccountTypeAPIKey {
+			continue
+		}
+		if (subsiteID == nil) != (acc.SubsiteID == nil) {
+			continue
+		}
+		if subsiteID != nil && *subsiteID != *acc.SubsiteID {
+			continue
+		}
+		if ExtractAccountUpstreamHostDisplay(acc) != upstreamHost {
+			continue
+		}
+		cloned := *acc
+		out = append(out, cloned)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (r *peerAwareBalanceAlertRepo) ApplyUpstreamBalancePause(_ context.Context, account *Account, pause map[string]any, _ time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pausedIDs == nil {
+		r.pausedIDs = make(map[int64]bool)
+	}
+	stored := r.accounts[account.ID]
+	if stored == nil {
+		return false, nil
+	}
+	stored.Schedulable = false
+	if stored.Extra == nil {
+		stored.Extra = map[string]any{}
+	}
+	stored.Extra[UpstreamBalancePauseExtraKey] = pause
+	r.pausedIDs[account.ID] = true
+	return true, nil
+}
+
+func (r *peerAwareBalanceAlertRepo) ClearUpstreamBalancePause(_ context.Context, accountID int64, autoResume bool, _ time.Time) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	stored := r.accounts[accountID]
+	if stored == nil {
+		return false, nil
+	}
+	delete(stored.Extra, UpstreamBalancePauseExtraKey)
+	if autoResume {
+		stored.Schedulable = true
+	}
+	return true, nil
+}
+
+func TestUpstreamBalanceAlertDeduplicatesByUpstream(t *testing.T) {
+	ctx := context.Background()
+
+	makeAccount := func(id int64, name, baseURL string, subsiteID *int64, userID int64, extraOverrides map[string]any) *Account {
+		alertCfg := map[string]any{
+			"enabled":          true,
+			"threshold":        10.0,
+			"cooldown_minutes": 30,
+			"notify_email":     true,
+			"notify_bark":      true,
+		}
+		extra := map[string]any{
+			UpstreamBillingProbeEnabledExtraKey: true,
+			UpstreamBalanceAlertExtraKey:        alertCfg,
+		}
+		if userID > 0 {
+			extra[UpstreamBillingUserIDExtraKey] = userID
+		}
+		for k, v := range extraOverrides {
+			if k == UpstreamBalanceAlertExtraKey {
+				if m, ok := v.(map[string]any); ok {
+					for ak, av := range m {
+						alertCfg[ak] = av
+					}
+					continue
+				}
+			}
+			extra[k] = v
+		}
+		return &Account{
+			ID:          id,
+			Name:        name,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			SubsiteID:   subsiteID,
+			Credentials: map[string]any{
+				"api_key":  "synthetic-key-" + strconv.FormatInt(id, 10),
+				"base_url": baseURL,
+			},
+			Extra: extra,
+		}
+	}
+
+	t.Run("multiple accounts on same upstream send one consolidated low and one recovery alert", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+		baseRepo := &upstreamBillingProbeAccountRepo{
+			accounts: map[int64]*Account{
+				101: makeAccount(101, "RelayA-Key1", "https://relay-a.example.com/v1", nil, 0, nil),
+				102: makeAccount(102, "RelayA-Key2", "https://relay-a.example.com/claude", nil, 0, nil),
+				103: makeAccount(103, "RelayA-Key3", "https://relay-a.example.com/openai/v1", nil, 0, nil),
+			},
+		}
+		repo := &peerAwareBalanceAlertRepo{upstreamBillingProbeAccountRepo: baseRepo}
+		httpStub := &balanceAlertProbeHTTPStub{remaining: 3.5, unit: "USD"}
+		testSvc := &AccountTestService{
+			httpUpstream: httpStub,
+			cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+		}
+		svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+		svc.now = func() time.Time { return now }
+
+		pushSpy := &spyUpstreamBalancePushNotifier{}
+		emailSpy := &spyUpstreamBalanceEmailSender{}
+		cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+		userRepo := &stubBalanceAlertUserRepo{
+			users: map[int64]*User{
+				1: {ID: 1, Role: RoleAdmin, Status: StatusActive, Email: "admin@example.com"},
+			},
+		}
+		svc.SetPushNotifier(pushSpy)
+		svc.SetCooldownCache(cdCache)
+		svc.emailSender = emailSpy
+		svc.SetUserRepository(userRepo)
+
+		// All 3 accounts probe low balance -> ONLY ONE Bark + ONE Email should be sent!
+		for _, id := range []int64{101, 102, 103} {
+			_, err := svc.ProbeAccount(ctx, id)
+			require.NoError(t, err)
+		}
+		require.Len(t, pushSpy.adminCalls, 1, "same upstream must send only 1 Bark alert across 3 sibling accounts")
+		require.Len(t, emailSpy.calls, 1, "same upstream must send only 1 email alert across 3 sibling accounts")
+		require.Contains(t, pushSpy.adminCalls[0].body, "relay-a.example.com")
+		require.Contains(t, pushSpy.adminCalls[0].body, "共 3 个账号")
+		require.Contains(t, pushSpy.adminCalls[0].body, "RelayA-Key1")
+		require.Contains(t, pushSpy.adminCalls[0].body, "RelayA-Key2")
+		require.Contains(t, emailSpy.calls[0].body, "relay-a.example.com")
+		require.Contains(t, emailSpy.calls[0].body, "共 3 个账号")
+
+		// All 3 accounts must mark alerting=true so any sibling can drive recovery.
+		for _, id := range []int64{101, 102, 103} {
+			saved, err := repo.GetByID(ctx, id)
+			require.NoError(t, err)
+			st := UpstreamBalanceAlertStateFromExtra(saved.Extra)
+			require.NotNil(t, st)
+			require.True(t, st.Alerting, "account %d must record alerting=true", id)
+		}
+
+		// Re-probe 15m later (<30m cooldown floor) -> still suppressed across all siblings.
+		now = now.Add(15 * time.Minute)
+		for _, id := range []int64{101, 102, 103} {
+			_, err := svc.ProbeAccount(ctx, id)
+			require.NoError(t, err)
+		}
+		require.Len(t, pushSpy.adminCalls, 1)
+		require.Len(t, emailSpy.calls, 1)
+
+		// Recharge above threshold -> ONLY ONE recovery alert across all 3 siblings!
+		now = now.Add(5 * time.Minute)
+		httpStub.mu.Lock()
+		httpStub.remaining = 50.0
+		httpStub.mu.Unlock()
+		for _, id := range []int64{102, 103, 101} {
+			_, err := svc.ProbeAccount(ctx, id)
+			require.NoError(t, err)
+		}
+		require.Len(t, pushSpy.adminCalls, 2, "recovery across 3 siblings must fire only once")
+		require.Contains(t, pushSpy.adminCalls[1].title, "恢复")
+		require.Contains(t, pushSpy.adminCalls[1].body, "relay-a.example.com")
+		require.Len(t, emailSpy.calls, 2)
+		for _, id := range []int64{101, 102, 103} {
+			saved, err := repo.GetByID(ctx, id)
+			require.NoError(t, err)
+			st := UpstreamBalanceAlertStateFromExtra(saved.Extra)
+			require.NotNil(t, st)
+			require.False(t, st.Alerting, "account %d must clear alerting after upstream recovery", id)
+		}
+
+		// After >= 30m cooldown elapses and balance drops again -> sends 1 fresh alert again.
+		now = now.Add(35 * time.Minute)
+		httpStub.mu.Lock()
+		httpStub.remaining = 2.0
+		httpStub.mu.Unlock()
+		for _, id := range []int64{103, 101} {
+			_, err := svc.ProbeAccount(ctx, id)
+			require.NoError(t, err)
+		}
+		require.Len(t, pushSpy.adminCalls, 3)
+		require.Len(t, emailSpy.calls, 3)
+	})
+
+	t.Run("distinct upstream user_ids on same host send separate alerts", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 11, 0, 0, 0, time.UTC)
+		baseRepo := &upstreamBillingProbeAccountRepo{
+			accounts: map[int64]*Account{
+				201: makeAccount(201, "RelayB-UID1", "https://relay-b.example.com/v1", nil, 1001, nil),
+				202: makeAccount(202, "RelayB-UID2", "https://relay-b.example.com/v1", nil, 2002, nil),
+			},
+		}
+		repo := &peerAwareBalanceAlertRepo{upstreamBillingProbeAccountRepo: baseRepo}
+		httpStub := &balanceAlertProbeHTTPStub{remaining: 2.0, unit: "USD"}
+		testSvc := &AccountTestService{
+			httpUpstream: httpStub,
+			cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+		}
+		svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+		svc.now = func() time.Time { return now }
+
+		pushSpy := &spyUpstreamBalancePushNotifier{}
+		cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+		svc.SetPushNotifier(pushSpy)
+		svc.SetCooldownCache(cdCache)
+
+		_, err := svc.ProbeAccount(ctx, 201)
+		require.NoError(t, err)
+		_, err = svc.ProbeAccount(ctx, 202)
+		require.NoError(t, err)
+		require.Len(t, pushSpy.adminCalls, 2, "distinct proven upstream user_ids on same host must alert separately")
+	})
+
+	t.Run("subsite and main-site accounts on same host stay isolated", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+		subID := int64(50)
+		baseRepo := &upstreamBillingProbeAccountRepo{
+			accounts: map[int64]*Account{
+				301: makeAccount(301, "Main-Relay", "https://shared-relay.example.com/v1", nil, 0, nil),
+				302: makeAccount(302, "Sub-Relay", "https://shared-relay.example.com/v1", &subID, 0, nil),
+			},
+		}
+		repo := &peerAwareBalanceAlertRepo{upstreamBillingProbeAccountRepo: baseRepo}
+		httpStub := &balanceAlertProbeHTTPStub{remaining: 2.0, unit: "USD"}
+		testSvc := &AccountTestService{
+			httpUpstream: httpStub,
+			cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+		}
+		svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+		svc.now = func() time.Time { return now }
+
+		pushSpy := &spyUpstreamBalancePushNotifier{}
+		cdCache := newMemoryBalanceCooldownCache(func() time.Time { return now })
+		subRepo := &stubBalanceAlertSubsiteRepo{
+			subsites: map[int64]*Subsite{
+				subID: {ID: subID, Status: SubsiteStatusActive, OwnerUserID: 500, SiteName: "Sub50"},
+			},
+		}
+		svc.SetPushNotifier(pushSpy)
+		svc.SetCooldownCache(cdCache)
+		svc.SetSubsiteRepository(subRepo)
+
+		_, err := svc.ProbeAccount(ctx, 301)
+		require.NoError(t, err)
+		_, err = svc.ProbeAccount(ctx, 302)
+		require.NoError(t, err)
+		require.Len(t, pushSpy.adminCalls, 1)
+		require.Len(t, pushSpy.userCalls, 1)
+		require.Equal(t, int64(500), pushSpy.userCalls[0].userID)
+	})
+
+	t.Run("official API hosts and deduplicate_by_upstream=false keep per-account alerts", func(t *testing.T) {
+		// Validate bool validation for deduplicate_by_upstream.
+		badExtra := map[string]any{
+			UpstreamBalanceAlertExtraKey: map[string]any{
+				"enabled":                 true,
+				"threshold":               5.0,
+				"deduplicate_by_upstream": "yes",
+			},
+		}
+		require.Error(t, ValidateUpstreamBalanceAlertExtra(badExtra))
+		goodExtra := map[string]any{
+			UpstreamBalanceAlertExtraKey: map[string]any{
+				"enabled":                 true,
+				"threshold":               5.0,
+				"deduplicate_by_upstream": false,
+			},
+		}
+		require.NoError(t, ValidateUpstreamBalanceAlertExtra(goodExtra))
+		parsedCfg, ok := UpstreamBalanceAlertConfigFromExtra(goodExtra)
+		require.True(t, ok)
+		require.False(t, parsedCfg.ShouldDeduplicateByUpstream())
+
+		now := time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC)
+		baseRepo := &upstreamBillingProbeAccountRepo{
+			accounts: map[int64]*Account{
+				401: makeAccount(401, "OptOut-1", "https://relay-optout.example.com/v1", nil, 0, map[string]any{
+					UpstreamBalanceAlertExtraKey: map[string]any{"deduplicate_by_upstream": false},
+				}),
+				402: makeAccount(402, "OptOut-2", "https://relay-optout.example.com/v1", nil, 0, map[string]any{
+					UpstreamBalanceAlertExtraKey: map[string]any{"deduplicate_by_upstream": false},
+				}),
+				403: makeAccount(403, "Official-1", "https://api.openai.com/v1", nil, 0, nil),
+				404: makeAccount(404, "Official-2", "https://api.openai.com/v1", nil, 0, nil),
+			},
+		}
+		repo := &peerAwareBalanceAlertRepo{upstreamBillingProbeAccountRepo: baseRepo}
+		httpStub := &balanceAlertProbeHTTPStub{remaining: 2.0, unit: "USD"}
+		testSvc := &AccountTestService{
+			httpUpstream: httpStub,
+			cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+		}
+		svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+		svc.now = func() time.Time { return now }
+		pushSpy := &spyUpstreamBalancePushNotifier{}
+		svc.SetPushNotifier(pushSpy)
+		svc.SetCooldownCache(newMemoryBalanceCooldownCache(func() time.Time { return now }))
+
+		for _, id := range []int64{401, 402} {
+			_, err := svc.ProbeAccount(ctx, id)
+			require.NoError(t, err)
+		}
+		receivedAt := now
+		freshUntil := now.Add(15 * time.Minute)
+		officialSnap := &UpstreamBillingProbeSnapshot{
+			Balance: &UpstreamBalanceSnapshot{
+				Status:     UpstreamBillingProbeStatusOK,
+				ReceivedAt: &receivedAt,
+				FreshUntil: &freshUntil,
+				Data: map[string]any{
+					"remaining": 2.0,
+					"unit":      "USD",
+				},
+			},
+		}
+		for _, id := range []int64{403, 404} {
+			acc := baseRepo.accounts[id]
+			require.Empty(t, resolveUpstreamAlertIdentity(acc, officialSnap).Key)
+			svc.evaluateUpstreamBalanceAlert(ctx, acc, officialSnap, now)
+		}
+		require.Len(t, pushSpy.adminCalls, 4)
+	})
+
+	t.Run("per-account auto-pause still pauses every sibling even when notification is deduplicated", func(t *testing.T) {
+		now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+		pauseCfg := map[string]any{
+			UpstreamBalanceAlertExtraKey: map[string]any{
+				"auto_pause_enabled":       true,
+				"auto_pause_threshold":     5.0,
+				"auto_pause_confirm_count": 1,
+			},
+		}
+		baseRepo := &upstreamBillingProbeAccountRepo{
+			accounts: map[int64]*Account{
+				501: makeAccount(501, "Pause-1", "https://relay-pause.example.com/v1", nil, 0, pauseCfg),
+				502: makeAccount(502, "Pause-2", "https://relay-pause.example.com/v1", nil, 0, pauseCfg),
+			},
+		}
+		repo := &peerAwareBalanceAlertRepo{upstreamBillingProbeAccountRepo: baseRepo}
+		httpStub := &balanceAlertProbeHTTPStub{remaining: 1.0, unit: "USD"}
+		testSvc := &AccountTestService{
+			httpUpstream: httpStub,
+			cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowInsecureHTTP: true}}},
+		}
+		svc := NewUpstreamBillingProbeService(repo, testSvc, nil)
+		svc.now = func() time.Time { return now }
+		pushSpy := &spyUpstreamBalancePushNotifier{}
+		svc.SetPushNotifier(pushSpy)
+		svc.SetCooldownCache(newMemoryBalanceCooldownCache(func() time.Time { return now }))
+
+		_, err := svc.ProbeAccount(ctx, 501)
+		require.NoError(t, err)
+		_, err = svc.ProbeAccount(ctx, 502)
+		require.NoError(t, err)
+
+		require.Len(t, pushSpy.adminCalls, 1, "alert notification deduplicated to 1")
+		require.True(t, repo.pausedIDs[501], "first sibling must be auto-paused")
+		require.True(t, repo.pausedIDs[502], "second sibling must also be auto-paused independently")
 	})
 }

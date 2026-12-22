@@ -697,6 +697,7 @@ func (s *AccountOpsService) observeGroupEta(
 		f := snap.UnitFactor
 		details.UnitFactor = &f
 	}
+	populateAccountOpsUpstreamDetails(details, group, members)
 	// Single-account mode must use opsAccountIdentity(a) to match recheckThreshold.
 	eventIdentity := group.ID
 	if group.Mode == "account" {

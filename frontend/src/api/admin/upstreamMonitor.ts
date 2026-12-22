@@ -4,6 +4,8 @@ import { SILENT_STEP_UP } from '../silentStepUp'
 
 export type UpstreamBalanceStatus = 'ok' | 'pending' | 'stale' | 'failed' | 'unsupported' | 'unknown'
 
+export type UpstreamBalanceDedupMode = 'site' | 'wallet' | 'account'
+
 export type UpstreamSiteKind = 'sub2api' | 'newapi' | 'openai_compatible' | 'official' | 'custom'
 
 export interface UpstreamMonitorAccount {
@@ -66,7 +68,9 @@ export interface UpstreamCurrencyTotal {
   total: number
   accounts: number
   unique_wallets?: number
-  dedup_mode?: 'exact' | 'partial' | 'account' | string
+  unique_sites?: number
+  collapsed_accounts?: number
+  dedup_mode?: 'exact' | 'site' | 'partial' | 'account' | string
 }
 
 export interface UpstreamSpendTotal {
@@ -94,7 +98,8 @@ export interface UpstreamMonitorOverview {
   spend: UpstreamSpendTotal[]
   open_alerts: number
   unique_wallets?: number
-  dedup_mode?: 'exact' | 'partial' | 'account' | string
+  unique_sites?: number
+  dedup_mode?: UpstreamBalanceDedupMode | 'exact' | 'partial' | string
   alert_window_days?: number
   open_alerts_by_kind?: Record<string, number>
   alert_counts?: Record<string, number>
@@ -195,8 +200,11 @@ export interface AlertQuery {
   accountId?: number
 }
 
-export async function getOverview(): Promise<UpstreamMonitorOverview> {
-  const { data } = await apiClient.get<UpstreamMonitorOverview>('/admin/upstream-monitor/overview', SILENT_STEP_UP)
+export async function getOverview(dedupMode?: UpstreamBalanceDedupMode): Promise<UpstreamMonitorOverview> {
+  const { data } = await apiClient.get<UpstreamMonitorOverview>(
+    '/admin/upstream-monitor/overview',
+    dedupMode ? { ...SILENT_STEP_UP, params: { dedup_mode: dedupMode } } : SILENT_STEP_UP
+  )
   return data
 }
 
@@ -229,10 +237,13 @@ export async function getHistory(accountId: number, days = 7): Promise<{ account
   return data
 }
 
-export async function getTrend(days = 7): Promise<{ days: number; points: UpstreamTrendPoint[] }> {
-  const { data } = await apiClient.get<{ days: number; points: UpstreamTrendPoint[] }>('/admin/upstream-monitor/trend', {
+export async function getTrend(
+  days = 7,
+  dedupMode?: UpstreamBalanceDedupMode
+): Promise<{ days: number; dedup_mode?: UpstreamBalanceDedupMode; points: UpstreamTrendPoint[] }> {
+  const { data } = await apiClient.get<{ days: number; dedup_mode?: UpstreamBalanceDedupMode; points: UpstreamTrendPoint[] }>('/admin/upstream-monitor/trend', {
     ...SILENT_STEP_UP,
-    params: { days },
+    params: { days, ...(dedupMode ? { dedup_mode: dedupMode } : {}) },
   })
   return data
 }

@@ -20,14 +20,28 @@ import (
 
 type upstreamMonitorExportRepoStub struct {
 	service.UpstreamMonitorRepository
-	rows          []service.UpstreamMonitorAccount
-	lastFilter    service.UpstreamMonitorFilter
-	lastAlertFilt service.UpstreamAlertFilter
-	overview      service.UpstreamMonitorOverview
-	openByKind    map[string]int
-	ackCount      int64
-	lastAckReq    service.UpstreamAlertAckBatchRequest
-	unhealthyIDs  []int64
+	rows             []service.UpstreamMonitorAccount
+	lastFilter       service.UpstreamMonitorFilter
+	lastAlertFilt    service.UpstreamAlertFilter
+	overview         service.UpstreamMonitorOverview
+	openByKind       map[string]int
+	ackCount         int64
+	lastAckReq       service.UpstreamAlertAckBatchRequest
+	unhealthyIDs     []int64
+	lastOverviewMode string
+	lastTrendMode    string
+	trendPoints      []service.UpstreamTrendPoint
+}
+
+func (s *upstreamMonitorExportRepoStub) OverviewWithDedupMode(_ context.Context, _ time.Time, dedupMode string) (service.UpstreamMonitorOverview, error) {
+	s.lastOverviewMode = dedupMode
+	ov := s.overview
+	ov.DedupMode = dedupMode
+	return ov, nil
+}
+func (s *upstreamMonitorExportRepoStub) TrendWithDedupMode(_ context.Context, _ time.Time, dedupMode string) ([]service.UpstreamTrendPoint, error) {
+	s.lastTrendMode = dedupMode
+	return s.trendPoints, nil
 }
 
 func (s *upstreamMonitorExportRepoStub) ListAccountsForExport(context.Context, service.UpstreamMonitorFilter, int) ([]service.UpstreamMonitorAccount, error) {
@@ -253,4 +267,46 @@ func TestUpstreamMonitorHandlerAccountsAlertsOverviewAndBatchOps(t *testing.T) {
 	c.Request.ContentLength = -1
 	h.ProbeUnhealthy(c)
 	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+func TestUpstreamMonitorHandlerDedupModeQueryParams(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &upstreamMonitorExportRepoStub{
+		overview: service.UpstreamMonitorOverview{
+			TotalAccounts: 80, WithBalance: 80, UniqueWallets: 6, UniqueSites: 6,
+			Currencies: []service.UpstreamCurrencyTotal{{Unit: "USD", Total: 2800, Accounts: 80, UniqueWallets: 6, UniqueSites: 6, DedupMode: "site"}},
+		},
+		trendPoints: []service.UpstreamTrendPoint{{Day: "2026-12-22", Unit: "USD", Spend: 10, Accounts: 6}},
+	}
+	h := NewUpstreamMonitorHandler(service.NewUpstreamMonitorService(repo))
+
+	for _, tc := range []struct {
+		url      string
+		wantMode string
+	}{
+		{"/api/v1/admin/upstream-monitor/overview", service.UpstreamBalanceDedupModeSite},
+		{"/api/v1/admin/upstream-monitor/overview?dedup_mode=wallet", service.UpstreamBalanceDedupModeWallet},
+		{"/api/v1/admin/upstream-monitor/overview?group_by=account", service.UpstreamBalanceDedupModeAccount},
+		{"/api/v1/admin/upstream-monitor/overview?dedup_mode=invalid", service.UpstreamBalanceDedupModeSite},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, tc.url, nil)
+		h.Overview(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, tc.wantMode, repo.lastOverviewMode)
+		var resp struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Equal(t, tc.wantMode, resp.Data["dedup_mode"])
+	}
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/upstream-monitor/trend?days=14&dedup_mode=wallet", nil)
+	h.Trend(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, service.UpstreamBalanceDedupModeWallet, repo.lastTrendMode)
+	require.Contains(t, rec.Body.String(), `"dedup_mode":"wallet"`)
 }

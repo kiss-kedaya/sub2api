@@ -35,7 +35,7 @@ func TestUpstreamMonitorQueriesHaveDefinedUniqueColumns(t *testing.T) {
 			"0.75", "ok", now.Format(time.RFC3339), "", "0.7", "true", now, 10.0, true, `{"status":"failed","data":{"plan_name":"my-key"}}`)
 	}
 	mock.ExpectQuery("overview").WillReturnRows(sqlmock.NewRows([]string{"total", "balance", "healthy", "pending", "failed", "unsupported", "stale", "unknown", "rate"}).AddRow(1, 0, 0, 0, 1, 0, 0, 0, 1))
-	mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts", "unique_wallets", "dedup_mode"}))
+	mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts", "unique_wallets", "unique_sites", "dedup_mode"}))
 	mock.ExpectQuery("attention").WillReturnRows(accountRow())
 	mock.ExpectQuery("rate count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery("last sample").WillReturnRows(sqlmock.NewRows([]string{"sampled_at"}).AddRow(now))
@@ -390,4 +390,119 @@ func TestUpstreamMonitorListAccountsByAccountID(t *testing.T) {
 	require.Zero(t, total)
 	require.NoError(t, mock.ExpectationsWereMet())
 	require.Contains(t, captured[0], "$7::bigint = 0 OR a.id = $7::bigint")
+}
+
+func TestUpstreamMonitorDedupModesSQL(t *testing.T) {
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		mode            string
+		wantMode        string
+		returnedWallets int64
+		returnedSites   int64
+		returnedTier    string
+		wantCollapsed   int64
+		mustContain     []string
+		mustNotContain  []string
+	}{
+		{
+			mode:            "site",
+			wantMode:        "site",
+			returnedWallets: 6,
+			returnedSites:   6,
+			returnedTier:    "site",
+			wantCollapsed:   74,
+			mustContain: []string{
+				"v.upstream_user_id <> '' AND v.upstream_site <> ''",
+				"v.wallet_group_key LIKE 'u1:%'",
+				"openai\\.com|anthropic\\.com|googleapis\\.com",
+				"COUNT(DISTINCT site_key)",
+				"'host:' ||",
+			},
+		},
+		{
+			mode:            "wallet",
+			wantMode:        "wallet",
+			returnedWallets: 65,
+			returnedSites:   6,
+			returnedTier:    "partial",
+			wantCollapsed:   15,
+			mustContain: []string{
+				"v.upstream_user_id <> '' AND v.upstream_site <> ''",
+				"v.wallet_group_key LIKE 'u1:%'",
+				"v.wallet_route_identity <> ''",
+			},
+			mustNotContain: []string{
+				"WHEN v.wallet_route_identity <> '' THEN 'exact'",
+			},
+		},
+		{
+			mode:            "account",
+			wantMode:        "account",
+			returnedWallets: 80,
+			returnedSites:   6,
+			returnedTier:    "account",
+			wantCollapsed:   0,
+			mustContain: []string{
+				"'acct:' || v.id::text AS wallet_dedup_key",
+				"'account' AS dedup_tier",
+			},
+		},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			var queries []string
+			matcher := sqlmock.QueryMatcherFunc(func(_, actual string) error {
+				queries = append(queries, actual)
+				return nil
+			})
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+
+			repo, ok := NewUpstreamMonitorRepository(db).(service.UpstreamMonitorDedupModeRepository)
+			require.True(t, ok)
+			mock.ExpectQuery("overview").WillReturnRows(sqlmock.NewRows([]string{"total", "balance", "healthy", "pending", "failed", "unsupported", "stale", "unknown", "rate"}).AddRow(80, 80, 80, 0, 0, 0, 0, 0, 80))
+			mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts", "unique_wallets", "unique_sites", "dedup_mode"}).AddRow("USD", 2850.0, 80, tc.returnedWallets, tc.returnedSites, tc.returnedTier))
+			mock.ExpectQuery("attention").WillReturnRows(sqlmock.NewRows([]string{
+				"id", "name", "notes", "platform", "type", "status", "upstream_kind",
+				"balance_text", "wallet_balance_text", "wallet_status", "unit_assumed_text", "unit", "unlimited_text", "balance_status", "balance_received_at", "balance_fresh_until", "balance_error",
+				"rate_text", "rate_status", "rate_received_at", "rate_error", "rate_synced_text", "rate_sync_text",
+				"last_sample_at", "threshold", "enabled", "balance_json",
+			}))
+			mock.ExpectQuery("rate count").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+			mock.ExpectQuery("last sample").WillReturnRows(sqlmock.NewRows([]string{"sampled_at"}).AddRow(now))
+			mock.ExpectQuery("trend").WillReturnRows(sqlmock.NewRows([]string{"day", "unit", "spend", "balance_close", "accounts"}).AddRow("2026-12-22", "USD", 12.5, 2850.0, tc.returnedWallets))
+
+			ov, err := repo.OverviewWithDedupMode(context.Background(), now, tc.mode)
+			require.NoError(t, err)
+			require.Equal(t, tc.wantMode, ov.DedupMode)
+			require.EqualValues(t, tc.returnedWallets, ov.UniqueWallets)
+			require.EqualValues(t, tc.returnedSites, ov.UniqueSites)
+			require.Len(t, ov.Currencies, 1)
+			require.EqualValues(t, tc.wantCollapsed, ov.Currencies[0].CollapsedAccounts)
+			require.Equal(t, tc.returnedTier, ov.Currencies[0].DedupMode)
+
+			points, err := repo.TrendWithDedupMode(context.Background(), now.AddDate(0, 0, -6), tc.mode)
+			require.NoError(t, err)
+			require.Len(t, points, 1)
+			require.NoError(t, mock.ExpectationsWereMet())
+
+			currencySQL := queries[1]
+			trendSQL := queries[5]
+			for _, sub := range tc.mustContain {
+				require.Contains(t, currencySQL, sub)
+			}
+			for _, sub := range tc.mustNotContain {
+				require.NotContains(t, currencySQL, sub)
+			}
+			switch tc.mode {
+			case "account":
+				require.Contains(t, trendSQL, "'acct:' || v.id::text AS wallet_dedup_key")
+			case "site":
+				require.Contains(t, trendSQL, "'host:' ||")
+			default:
+				require.Contains(t, trendSQL, "v.wallet_route_identity <> ''")
+			}
+		})
+	}
 }

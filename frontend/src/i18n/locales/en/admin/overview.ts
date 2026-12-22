@@ -90,6 +90,8 @@ export default {
         title: 'Upstream Balance Summary',
         subtitle: 'Aggregated from cached upstream balance probes (no live upstream calls)',
         withBalanceCount: '{count} account(s) with balance',
+        uniqueUpstreamsCount: 'Deduped to {count} upstream(s)',
+        dedupedBalanceCount: '{upstreams} upstream(s) ({accounts} accounts)',
         healthyCount: '{count} healthy',
         staleCount: '{count} stale',
         failedCount: '{count} failed',

@@ -355,4 +355,71 @@ describe('UpstreamMonitorView overhaul', () => {
     expect(api.saveAlertRule).toHaveBeenCalledWith(expect.objectContaining({ account_id: 7, unit: 'USD' }))
     wrapper.unmount()
   })
+
+  it('defaults to site dedup mode, renders collapsed upstream counts, and switches dedup_mode without leaving overview tab (#1368)', async () => {
+    try {
+      localStorage.removeItem('sub2api:upstream-monitor:dedup-mode')
+    } catch {
+      // ignore
+    }
+    vi.mocked(api.getOverview).mockImplementation(async (mode) => {
+      if (mode === 'account') {
+        return {
+          ...overview(),
+          total_accounts: 80,
+          with_balance: 80,
+          unique_wallets: 80,
+          unique_sites: 6,
+          dedup_mode: 'account',
+          currencies: [{ unit: 'USD', total: 42000, accounts: 80, unique_wallets: 80, unique_sites: 6, collapsed_accounts: 0, dedup_mode: 'account' }],
+        }
+      }
+      if (mode === 'wallet') {
+        return {
+          ...overview(),
+          total_accounts: 80,
+          with_balance: 80,
+          unique_wallets: 67,
+          unique_sites: 6,
+          dedup_mode: 'wallet',
+          currencies: [{ unit: 'USD', total: 35000, accounts: 80, unique_wallets: 67, unique_sites: 6, collapsed_accounts: 13, dedup_mode: 'partial' }],
+        }
+      }
+      return {
+        ...overview(),
+        total_accounts: 80,
+        with_balance: 80,
+        unique_wallets: 6,
+        unique_sites: 6,
+        dedup_mode: 'site',
+        currencies: [{ unit: 'USD', total: 2850, accounts: 80, unique_wallets: 6, unique_sites: 6, collapsed_accounts: 74, dedup_mode: 'site' }],
+      }
+    })
+
+    const wrapper = mount(UpstreamMonitorView, { global: { plugins: [makeRouter()], stubs: globalStubs } })
+    await flushPromises()
+
+    expect(api.getOverview).toHaveBeenCalledWith('site')
+    expect(api.getTrend).toHaveBeenCalledWith(7, 'site')
+    expect(wrapper.find('[data-test="kpi-balance"]').text()).toContain('$2,850.00')
+    expect(wrapper.find('[data-test="kpi-balance"]').text()).toContain('6 个上游 · 合并 74 个同源账号（80/80）')
+
+    // Toggle to wallet mode -> stays on overview tab, refetches overview + trend with 'wallet'
+    await wrapper.find('[data-test="dedup-mode-wallet"]').trigger('click')
+    await flushPromises()
+    expect(api.getOverview).toHaveBeenCalledWith('wallet')
+    expect(api.getTrend).toHaveBeenCalledWith(7, 'wallet')
+    expect(wrapper.find('[data-test="workspace-tab-overview"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-test="kpi-balance"]').text()).toContain('$35,000.00')
+
+    // Toggle to account mode -> shows raw sum without switching tabs
+    await wrapper.find('[data-test="dedup-mode-account"]').trigger('click')
+    await flushPromises()
+    expect(api.getOverview).toHaveBeenCalledWith('account')
+    expect(api.getTrend).toHaveBeenCalledWith(7, 'account')
+    expect(wrapper.find('[data-test="workspace-tab-overview"]').attributes('aria-selected')).toBe('true')
+    expect(wrapper.find('[data-test="kpi-balance"]').text()).toContain('$42,000.00')
+
+    wrapper.unmount()
+  })
 })

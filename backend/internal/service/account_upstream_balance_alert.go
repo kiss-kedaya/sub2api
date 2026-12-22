@@ -10,8 +10,10 @@ import (
 	"math"
 	"net/mail"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -50,6 +52,9 @@ const (
 	upstreamBalanceAlertCooldownKeyPrefix                 = "upstream_bal_alert:cd:"
 	upstreamBalanceAlertLeaseKeyPrefix                    = "upstream_bal_alert:lease:"
 	upstreamBalanceAlertRecoveryKeyPrefix                 = "upstream_bal_alert:rec:"
+	upstreamBalanceAlertUpstreamCooldownKeyPrefix         = "upstream_bal_alert:up_cd:"
+	upstreamBalanceAlertUpstreamLeaseKeyPrefix            = "upstream_bal_alert:up_lease:"
+	upstreamBalanceAlertUpstreamRecoveryKeyPrefix         = "upstream_bal_alert:up_rec:"
 	upstreamBalanceAlertSubsiteRecipientCooldownKeyPrefix = "upstream_bal_alert:subsite_rcpt:"
 	upstreamBalanceAlertSubsiteRecipientLeaseKeyPrefix    = "upstream_bal_alert:subsite_rcpt_lease:"
 	upstreamBalanceAlertDeliveryLeaseTTL                  = 30 * time.Second
@@ -57,6 +62,8 @@ const (
 	upstreamBalanceAlertCooldownTimeout                   = 2 * time.Second
 	upstreamBalanceAlertDeliveryTimeout                   = 15 * time.Second
 	upstreamBalanceAlertPushGroup                         = "upstream-balance"
+	upstreamBalanceAlertMaxPeerLookup                     = 200
+	upstreamBalanceAlertMaxPeerSampleNames                = 4
 )
 
 var (
@@ -99,10 +106,27 @@ type UpstreamBalanceAlertConfig struct {
 	NotifyEmail           bool     `json:"notify_email"`
 	NotifyBark            bool     `json:"notify_bark"`
 	CustomEmails          []string `json:"custom_emails,omitempty"`
+	DeduplicateByUpstream *bool    `json:"deduplicate_by_upstream,omitempty"`
 	AutoPauseEnabled      bool     `json:"auto_pause_enabled"`
 	AutoPauseThreshold    *float64 `json:"auto_pause_threshold,omitempty"`
 	AutoPauseConfirmCount int      `json:"auto_pause_confirm_count"`
 	AutoResumeEnabled     bool     `json:"auto_resume_enabled"`
+}
+
+// ShouldDeduplicateByUpstream reports whether low-balance and recovery notifications
+// should be deduplicated once per upstream wallet/site (default true, #1365).
+func (c UpstreamBalanceAlertConfig) ShouldDeduplicateByUpstream() bool {
+	return c.DeduplicateByUpstream == nil || *c.DeduplicateByUpstream
+}
+
+type upstreamBalanceAlertPeerReader interface {
+	ListUpstreamAlertPeers(ctx context.Context, subsiteID *int64, upstreamHost string, limit int) ([]Account, error)
+}
+
+type upstreamBalanceAlertPeerSummary struct {
+	UpstreamHost  string
+	AffectedCount int
+	SampleNames   []string
 }
 
 // UpstreamBalanceAlertState is the server-owned runtime alert state persisted in
@@ -589,6 +613,15 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 		autoResumeEnabled = flag
 	}
 
+	var deduplicateByUpstream *bool
+	if value, present := config["deduplicate_by_upstream"]; present && value != nil {
+		flag, isBool := value.(bool)
+		if !isBool {
+			return errUpstreamBalanceAlertInvalid
+		}
+		deduplicateByUpstream = &flag
+	}
+
 	if enabled {
 		if threshold == nil {
 			return errUpstreamBalanceAlertThresholdRequired
@@ -618,6 +651,9 @@ func ValidateUpstreamBalanceAlertExtra(extra map[string]any) error {
 	}
 	if len(customEmails) > 0 {
 		normalized["custom_emails"] = customEmails
+	}
+	if deduplicateByUpstream != nil {
+		normalized["deduplicate_by_upstream"] = *deduplicateByUpstream
 	}
 	extra[UpstreamBalanceAlertExtraKey] = normalized
 	return nil
@@ -707,6 +743,10 @@ func UpstreamBalanceAlertConfigFromExtra(extra map[string]any) (UpstreamBalanceA
 	}
 	if value, isBool := config["auto_resume_enabled"].(bool); isBool {
 		cfg.AutoResumeEnabled = value
+	}
+	if value, isBool := config["deduplicate_by_upstream"].(bool); isBool {
+		v := value
+		cfg.DeduplicateByUpstream = &v
 	}
 	return cfg, true
 }
@@ -1396,10 +1436,26 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		return
 	}
 
+	var (
+		upIdentity upstreamAlertIdentity
+		upCdKey    string
+		upLeaseKey string
+		upRecKey   string
+	)
+	if cfg.ShouldDeduplicateByUpstream() {
+		upIdentity = resolveUpstreamAlertIdentity(currentAccount, snapshot)
+		if upIdentity.Key != "" {
+			upCdKey = upstreamBalanceAlertUpstreamCooldownKeyPrefix + upIdentity.Key
+			upLeaseKey = upstreamBalanceAlertUpstreamLeaseKeyPrefix + upIdentity.Key
+			upRecKey = upstreamBalanceAlertUpstreamRecoveryKeyPrefix + upIdentity.Key
+		}
+	}
+
 	if trigger {
 		cdKey := upstreamBalanceAlertAccountRedisKey(upstreamBalanceAlertCooldownKeyPrefix, currentAccount.ID)
 		suppressed := isWithinUpstreamBalanceAlertCooldown(&nextState, now, cooldown) ||
-			s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID)
+			s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID) ||
+			(upCdKey != "" && s.hasUpstreamBalanceAlertUpstreamKey(evalCtx, upCdKey, currentAccount.ID, now))
 		if suppressed {
 			if !nextState.Alerting || nextState.RecoveryPending || stateDirty {
 				balCopy := roundedBalance
@@ -1427,15 +1483,47 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			persistDirtyState()
 			return
 		}
-		if s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID) {
-			persistDirtyState()
+		if upLeaseKey != "" {
+			if !s.acquireUpstreamBalanceAlertUpstreamLease(evalCtx, upLeaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL, now) {
+				if !nextState.Alerting || nextState.RecoveryPending || stateDirty {
+					balCopy := roundedBalance
+					nextState.Alerting = true
+					nextState.RecoveryPending = false
+					nextState.LastBalance = &balCopy
+					nextState.Unit = unit
+					nextState.ObservedAt = observedAt
+					_ = s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState)
+				}
+				return
+			}
+		}
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID) ||
+			(upCdKey != "" && s.hasUpstreamBalanceAlertUpstreamKey(evalCtx, upCdKey, currentAccount.ID, now)) {
+			s.releaseUpstreamBalanceAlertUpstreamKey(evalCtx, upLeaseKey, currentAccount.ID)
+			if upCdKey != "" && (!nextState.Alerting || nextState.RecoveryPending || stateDirty) {
+				balCopy := roundedBalance
+				nextState.Alerting = true
+				nextState.RecoveryPending = false
+				nextState.LastBalance = &balCopy
+				nextState.Unit = unit
+				nextState.ObservedAt = observedAt
+				_ = s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState)
+			} else {
+				persistDirtyState()
+			}
 			return
 		}
 
-		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, cooldown, false)
+		peerSummary := s.collectUpstreamAlertPeerSummary(evalCtx, currentAccount, upIdentity)
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlertWithSummary(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, cooldown, false, peerSummary)
 		if deliveredAny {
 			s.commitUpstreamBalanceAlertCooldown(evalCtx, cdKey, currentAccount.ID, cooldown)
+			if upCdKey != "" {
+				s.commitUpstreamBalanceAlertUpstreamKey(evalCtx, upCdKey, currentAccount.ID, cooldown, now)
+				s.releaseUpstreamBalanceAlertUpstreamKey(evalCtx, upRecKey, currentAccount.ID)
+			}
 		}
+		s.releaseUpstreamBalanceAlertUpstreamKey(evalCtx, upLeaseKey, currentAccount.ID)
 
 		balCopy := roundedBalance
 		nextState.LastBalance = &balCopy
@@ -1470,7 +1558,8 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 		if episode := strings.TrimSpace(nextState.LastNotifiedAt); episode != "" {
 			recKey += ":" + episode
 		}
-		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) ||
+			(upRecKey != "" && s.hasUpstreamBalanceAlertUpstreamKey(evalCtx, upRecKey, currentAccount.ID, now)) {
 			if nextState.Alerting || nextState.RecoveryPending || stateDirty {
 				balCopy := roundedBalance
 				nextState.Alerting = false
@@ -1494,15 +1583,47 @@ func (s *UpstreamBillingProbeService) evaluateUpstreamBalanceAlert(
 			persistDirtyState()
 			return
 		}
-		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) {
-			persistDirtyState()
+		upRecLeaseKey := ""
+		if upLeaseKey != "" {
+			upRecLeaseKey = upLeaseKey + ":rec"
+			if !s.acquireUpstreamBalanceAlertUpstreamLease(evalCtx, upRecLeaseKey, currentAccount.ID, upstreamBalanceAlertDeliveryLeaseTTL, now) {
+				persistDirtyState()
+				return
+			}
+		}
+		if s.hasUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID) ||
+			(upRecKey != "" && s.hasUpstreamBalanceAlertUpstreamKey(evalCtx, upRecKey, currentAccount.ID, now)) {
+			s.releaseUpstreamBalanceAlertUpstreamKey(evalCtx, upRecLeaseKey, currentAccount.ID)
+			if upRecKey != "" && (nextState.Alerting || nextState.RecoveryPending || stateDirty) {
+				balCopy := roundedBalance
+				nextState.Alerting = false
+				nextState.RecoveryPending = false
+				if strings.TrimSpace(nextState.LastRecoveredAt) == "" {
+					nextState.LastRecoveredAt = now.UTC().Format(time.RFC3339)
+				}
+				nextState.LastBalance = &balCopy
+				nextState.Unit = unit
+				nextState.ObservedAt = observedAt
+				_ = s.persistUpstreamBalanceAlertState(evalCtx, currentAccount, &nextState)
+			} else {
+				persistDirtyState()
+			}
 			return
 		}
 
-		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlert(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, cooldown, true)
+		peerSummary := s.collectUpstreamAlertPeerSummary(evalCtx, currentAccount, upIdentity)
+		deliveredAny, deliveryErr := s.deliverUpstreamBalanceAlertWithSummary(evalCtx, currentAccount, cfg, audience, roundedBalance, unit, cooldown, true, peerSummary)
 		if deliveredAny {
 			s.commitUpstreamBalanceAlertCooldown(evalCtx, recKey, currentAccount.ID, upstreamBalanceAlertRecoveryDedupeTTL)
+			if upRecKey != "" {
+				recTTL := cooldown
+				if recTTL < upstreamBalanceAlertRecoveryDedupeTTL {
+					recTTL = upstreamBalanceAlertRecoveryDedupeTTL
+				}
+				s.commitUpstreamBalanceAlertUpstreamKey(evalCtx, upRecKey, currentAccount.ID, recTTL, now)
+			}
 		}
+		s.releaseUpstreamBalanceAlertUpstreamKey(evalCtx, upRecLeaseKey, currentAccount.ID)
 
 		balCopy := roundedBalance
 		nextState.LastBalance = &balCopy
@@ -1639,6 +1760,218 @@ func (s *UpstreamBillingProbeService) commitUpstreamBalanceAlertCooldown(ctx con
 	}
 }
 
+// upstreamAlertLocalStore provides a bounded, service-scoped fallback store for
+// upstream-level alert cooldowns and leases when Redis/RateGuard is absent or
+// temporarily unreachable. Keyed by *UpstreamBillingProbeService so isolated
+// service instances in tests never interfere with each other.
+var upstreamAlertLocalStore = struct {
+	mu      sync.Mutex
+	buckets map[*UpstreamBillingProbeService]map[string]time.Time
+}{
+	buckets: make(map[*UpstreamBillingProbeService]map[string]time.Time),
+}
+
+func pruneUpstreamAlertLocalBucketLocked(bucket map[string]time.Time, now time.Time) {
+	for k, exp := range bucket {
+		if !now.Before(exp) {
+			delete(bucket, k)
+		}
+	}
+}
+
+func upstreamAlertLocalBucketLocked(s *UpstreamBillingProbeService, now time.Time, create bool) map[string]time.Time {
+	if s == nil {
+		return nil
+	}
+	bucket, ok := upstreamAlertLocalStore.buckets[s]
+	if ok {
+		pruneUpstreamAlertLocalBucketLocked(bucket, now)
+		return bucket
+	}
+	if !create {
+		return nil
+	}
+	if len(upstreamAlertLocalStore.buckets) >= 256 {
+		for svcKey, b := range upstreamAlertLocalStore.buckets {
+			pruneUpstreamAlertLocalBucketLocked(b, now)
+			if len(b) == 0 {
+				delete(upstreamAlertLocalStore.buckets, svcKey)
+			}
+		}
+		for svcKey := range upstreamAlertLocalStore.buckets {
+			if len(upstreamAlertLocalStore.buckets) < 256 {
+				break
+			}
+			delete(upstreamAlertLocalStore.buckets, svcKey)
+		}
+	}
+	bucket = make(map[string]time.Time)
+	upstreamAlertLocalStore.buckets[s] = bucket
+	return bucket
+}
+
+func (s *UpstreamBillingProbeService) hasUpstreamBalanceAlertUpstreamKey(ctx context.Context, key string, accountID int64, now time.Time) bool {
+	if key == "" {
+		return false
+	}
+	if s.hasUpstreamBalanceAlertCooldown(ctx, key, accountID) {
+		return true
+	}
+	upstreamAlertLocalStore.mu.Lock()
+	defer upstreamAlertLocalStore.mu.Unlock()
+	bucket := upstreamAlertLocalBucketLocked(s, now, false)
+	if bucket == nil {
+		return false
+	}
+	exp, ok := bucket[key]
+	return ok && now.Before(exp)
+}
+
+func (s *UpstreamBillingProbeService) acquireUpstreamBalanceAlertUpstreamLease(ctx context.Context, leaseKey string, accountID int64, ttl time.Duration, now time.Time) bool {
+	if leaseKey == "" || ttl <= 0 {
+		return true
+	}
+	upstreamAlertLocalStore.mu.Lock()
+	bucket := upstreamAlertLocalBucketLocked(s, now, true)
+	if exp, ok := bucket[leaseKey]; ok && now.Before(exp) {
+		upstreamAlertLocalStore.mu.Unlock()
+		return false
+	}
+	if len(bucket) >= defaultUpstreamBalanceSharedCacheMaxEntries {
+		for k := range bucket {
+			delete(bucket, k)
+			break
+		}
+	}
+	bucket[leaseKey] = now.Add(ttl)
+	upstreamAlertLocalStore.mu.Unlock()
+
+	if !s.acquireUpstreamBalanceAlertCooldown(ctx, leaseKey, accountID, ttl) {
+		upstreamAlertLocalStore.mu.Lock()
+		if b := upstreamAlertLocalStore.buckets[s]; b != nil {
+			delete(b, leaseKey)
+		}
+		upstreamAlertLocalStore.mu.Unlock()
+		return false
+	}
+	return true
+}
+
+func (s *UpstreamBillingProbeService) commitUpstreamBalanceAlertUpstreamKey(ctx context.Context, key string, accountID int64, ttl time.Duration, now time.Time) {
+	if key == "" || ttl <= 0 {
+		return
+	}
+	upstreamAlertLocalStore.mu.Lock()
+	bucket := upstreamAlertLocalBucketLocked(s, now, true)
+	if len(bucket) >= defaultUpstreamBalanceSharedCacheMaxEntries {
+		for k := range bucket {
+			delete(bucket, k)
+			break
+		}
+	}
+	bucket[key] = now.Add(ttl)
+	upstreamAlertLocalStore.mu.Unlock()
+
+	s.commitUpstreamBalanceAlertCooldown(ctx, key, accountID, ttl)
+}
+
+func (s *UpstreamBillingProbeService) releaseUpstreamBalanceAlertUpstreamKey(ctx context.Context, key string, accountID int64) {
+	if key == "" {
+		return
+	}
+	upstreamAlertLocalStore.mu.Lock()
+	if b := upstreamAlertLocalStore.buckets[s]; b != nil {
+		delete(b, key)
+	}
+	upstreamAlertLocalStore.mu.Unlock()
+
+	if guard, _ := s.resolveAlertEmailRateGuard(); guard != nil {
+		guard.ReleaseLocalCooldown(key)
+	}
+	cache := s.getCooldownCache()
+	if cache == nil {
+		return
+	}
+	if releaser, ok := cache.(balanceNotifyCooldownReleaser); ok {
+		cdCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), upstreamBalanceAlertCooldownTimeout)
+		defer cancel()
+		if err := releaser.ReleaseCooldown(cdCtx, key); err != nil {
+			slog.Warn("upstream_balance_alert_upstream_key_release_failed",
+				"account_id", accountID, "error", err)
+		}
+	}
+}
+
+func (s *UpstreamBillingProbeService) collectUpstreamAlertPeerSummary(
+	ctx context.Context,
+	account *Account,
+	identity upstreamAlertIdentity,
+) *upstreamBalanceAlertPeerSummary {
+	if s == nil || account == nil || identity.Key == "" || identity.DisplayHost == "" || s.accountRepo == nil {
+		return nil
+	}
+	peerReader, ok := s.accountRepo.(upstreamBalanceAlertPeerReader)
+	if !ok {
+		return nil
+	}
+	peerCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	peers, err := peerReader.ListUpstreamAlertPeers(peerCtx, account.SubsiteID, identity.DisplayHost, upstreamBalanceAlertMaxPeerLookup)
+	if err != nil || len(peers) == 0 {
+		return nil
+	}
+	matching := make([]Account, 0, len(peers))
+	seen := make(map[int64]bool, len(peers)+1)
+	seen[account.ID] = true
+	for i := range peers {
+		p := peers[i]
+		if seen[p.ID] {
+			continue
+		}
+		if resolveUpstreamAlertIdentity(&p, nil).Key != identity.Key {
+			continue
+		}
+		seen[p.ID] = true
+		matching = append(matching, p)
+	}
+	if len(matching) == 0 {
+		return nil
+	}
+	sort.Slice(matching, func(i, j int) bool { return matching[i].ID < matching[j].ID })
+	names := make([]string, 0, upstreamBalanceAlertMaxPeerSampleNames)
+	primaryName := strings.TrimSpace(account.Name)
+	if primaryName == "" {
+		primaryName = fmt.Sprintf("#%d", account.ID)
+	}
+	names = append(names, primaryName)
+	for _, p := range matching {
+		if len(names) >= upstreamBalanceAlertMaxPeerSampleNames {
+			break
+		}
+		n := strings.TrimSpace(p.Name)
+		if n == "" {
+			n = fmt.Sprintf("#%d", p.ID)
+		}
+		names = append(names, n)
+	}
+	return &upstreamBalanceAlertPeerSummary{
+		UpstreamHost:  identity.DisplayHost,
+		AffectedCount: 1 + len(matching),
+		SampleNames:   names,
+	}
+}
+
+func formatUpstreamAlertPeerNames(summary *upstreamBalanceAlertPeerSummary) string {
+	if summary == nil || len(summary.SampleNames) == 0 {
+		return ""
+	}
+	joined := strings.Join(summary.SampleNames, "、")
+	if summary.AffectedCount > len(summary.SampleNames) {
+		joined += " 等"
+	}
+	return joined
+}
+
 func (s *UpstreamBillingProbeService) persistUpstreamBalanceAlertState(
 	ctx context.Context,
 	account *Account,
@@ -1689,6 +2022,20 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 	cooldown time.Duration,
 	recovered bool,
 ) (bool, error) {
+	return s.deliverUpstreamBalanceAlertWithSummary(ctx, account, cfg, audience, balance, unit, cooldown, recovered, nil)
+}
+
+func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlertWithSummary(
+	ctx context.Context,
+	account *Account,
+	cfg UpstreamBalanceAlertConfig,
+	audience *upstreamBalanceAlertAudience,
+	balance float64,
+	unit string,
+	cooldown time.Duration,
+	recovered bool,
+	peerSummary *upstreamBalanceAlertPeerSummary,
+) (bool, error) {
 	thresholdVal := 0.0
 	if cfg.Threshold != nil {
 		thresholdVal = *cfg.Threshold
@@ -1717,7 +2064,7 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 				}
 			}
 			if barkReady {
-				title, body := buildUpstreamBalanceAlertPushMessage(account, accountName, balanceText, thresholdText, recovered)
+				title, body := buildUpstreamBalanceAlertPushMessageWithSummary(account, accountName, balanceText, thresholdText, recovered, peerSummary)
 				var pushErr error
 				if audience.isSubsite {
 					if barkOnly, ok := push.(upstreamBalanceAlertBarkPusher); ok {
@@ -1742,7 +2089,7 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 	if cfg.NotifyEmail {
 		sender := s.getEmailSender()
 		if sender != nil && len(audience.emailRecipients) > 0 {
-			subject, htmlBody := buildUpstreamBalanceAlertEmail(audience.brandName, account, accountName, balanceText, thresholdText, recovered)
+			subject, htmlBody := buildUpstreamBalanceAlertEmailWithSummary(audience.brandName, account, accountName, balanceText, thresholdText, recovered, peerSummary)
 			sendCtx := WithoutSubsiteTenant(ctx)
 			if audience.isSubsite && audience.subsiteTenant != nil {
 				sendCtx = WithSubsiteTenant(ctx, audience.subsiteTenant)
@@ -1875,28 +2222,39 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlert(
 	return deliveredAny, nil
 }
 
-func buildUpstreamBalanceAlertPushMessage(
+func buildUpstreamBalanceAlertPushMessageWithSummary(
 	account *Account,
 	accountName, balanceText, thresholdText string,
 	recovered bool,
+	peerSummary *upstreamBalanceAlertPeerSummary,
 ) (string, string) {
+	suffix := ""
+	if peerSummary != nil && peerSummary.AffectedCount > 1 {
+		names := formatUpstreamAlertPeerNames(peerSummary)
+		if peerSummary.UpstreamHost != "" {
+			suffix = fmt.Sprintf("（上游 %s 共 %d 个账号：%s）", peerSummary.UpstreamHost, peerSummary.AffectedCount, names)
+		} else {
+			suffix = fmt.Sprintf("（同上游共 %d 个账号：%s）", peerSummary.AffectedCount, names)
+		}
+	}
 	if recovered {
 		return "上游余额已恢复", fmt.Sprintf(
-			"账号「%s」(#%d · %s) 当前余额 %s，已恢复至提醒阈值 %s 以上",
-			accountName, account.ID, account.Platform, balanceText, thresholdText,
+			"账号「%s」(#%d · %s) 当前余额 %s，已恢复至提醒阈值 %s 以上%s",
+			accountName, account.ID, account.Platform, balanceText, thresholdText, suffix,
 		)
 	}
 	return "上游余额不足提醒", fmt.Sprintf(
-		"账号「%s」(#%d · %s) 当前余额 %s，低于提醒阈值 %s，请及时充值",
-		accountName, account.ID, account.Platform, balanceText, thresholdText,
+		"账号「%s」(#%d · %s) 当前余额 %s，低于提醒阈值 %s，请及时充值%s",
+		accountName, account.ID, account.Platform, balanceText, thresholdText, suffix,
 	)
 }
 
-func buildUpstreamBalanceAlertEmail(
+func buildUpstreamBalanceAlertEmailWithSummary(
 	brandName string,
 	account *Account,
 	accountName, balanceText, thresholdText string,
 	recovered bool,
+	peerSummary *upstreamBalanceAlertPeerSummary,
 ) (string, string) {
 	safeBrandHeader := sanitizeEmailHeader(brandName)
 	safeAccountHeader := sanitizeEmailHeader(accountName)
@@ -1905,6 +2263,18 @@ func buildUpstreamBalanceAlertEmail(
 	escapedPlatform := html.EscapeString(account.Platform)
 	escapedBalance := html.EscapeString(balanceText)
 	escapedThreshold := html.EscapeString(thresholdText)
+
+	upstreamRow := ""
+	if peerSummary != nil && peerSummary.AffectedCount > 1 {
+		label := fmt.Sprintf("共 %d 个账号：%s", peerSummary.AffectedCount, formatUpstreamAlertPeerNames(peerSummary))
+		if peerSummary.UpstreamHost != "" {
+			label = fmt.Sprintf("%s（%s）", peerSummary.UpstreamHost, label)
+		}
+		upstreamRow = fmt.Sprintf(
+			"\n            <div class=\"metric\"><span class=\"metric-label\">影响上游 / Affected Upstream</span><span class=\"metric-value\">%s</span></div>",
+			html.EscapeString(label),
+		)
+	}
 
 	if recovered {
 		subject := fmt.Sprintf("[%s] 上游账号余额已恢复 / Upstream Balance Recovered - %s", safeBrandHeader, safeAccountHeader)
@@ -1916,6 +2286,13 @@ func buildUpstreamBalanceAlertEmail(
 			escapedBalance,
 			escapedThreshold,
 		)
+		if upstreamRow != "" {
+			body = strings.Replace(body,
+				`<div class="metric"><span class="metric-label">当前余额 / Current Balance</span>`,
+				upstreamRow+"\n            "+`<div class="metric"><span class="metric-label">当前余额 / Current Balance</span>`,
+				1,
+			)
+		}
 		return subject, body
 	}
 
@@ -1928,6 +2305,13 @@ func buildUpstreamBalanceAlertEmail(
 		escapedBalance,
 		escapedThreshold,
 	)
+	if upstreamRow != "" {
+		body = strings.Replace(body,
+			`<div class="metric"><span class="metric-label">当前余额 / Current Balance</span>`,
+			upstreamRow+"\n            "+`<div class="metric"><span class="metric-label">当前余额 / Current Balance</span>`,
+			1,
+		)
+	}
 	return subject, body
 }
 

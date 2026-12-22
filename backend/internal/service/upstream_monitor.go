@@ -70,7 +70,28 @@ const (
 	UpstreamBalanceStatusFailed      = "failed"
 	UpstreamBalanceStatusUnsupported = "unsupported"
 	UpstreamBalanceStatusUnknown     = "unknown"
+
+	// UpstreamBalanceDedupModeSite deduplicates multi-key accounts sharing the
+	// same custom upstream host while preserving distinct proven user wallets.
+	UpstreamBalanceDedupModeSite = "site"
+	// UpstreamBalanceDedupModeWallet deduplicates only proven shared wallets.
+	UpstreamBalanceDedupModeWallet = "wallet"
+	// UpstreamBalanceDedupModeAccount sums every eligible account without dedup.
+	UpstreamBalanceDedupModeAccount = "account"
 )
+
+// NormalizeUpstreamBalanceDedupMode canonicalizes the requested overview/trend
+// balance aggregation mode, defaulting to "site".
+func NormalizeUpstreamBalanceDedupMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case UpstreamBalanceDedupModeWallet:
+		return UpstreamBalanceDedupModeWallet
+	case UpstreamBalanceDedupModeAccount:
+		return UpstreamBalanceDedupModeAccount
+	default:
+		return UpstreamBalanceDedupModeSite
+	}
+}
 
 // UpstreamMonitorFilter is the account list query. Empty strings mean "all".
 type UpstreamMonitorFilter struct {
@@ -122,11 +143,13 @@ type UpstreamMonitorAccount struct {
 
 // UpstreamCurrencyTotal is the balance sum of one currency unit.
 type UpstreamCurrencyTotal struct {
-	Unit          string  `json:"unit"`
-	Total         float64 `json:"total"`
-	Accounts      int64   `json:"accounts"`
-	UniqueWallets int64   `json:"unique_wallets"`
-	DedupMode     string  `json:"dedup_mode"`
+	Unit              string  `json:"unit"`
+	Total             float64 `json:"total"`
+	Accounts          int64   `json:"accounts"`
+	UniqueWallets     int64   `json:"unique_wallets"`
+	UniqueSites       int64   `json:"unique_sites,omitempty"`
+	CollapsedAccounts int64   `json:"collapsed_accounts,omitempty"`
+	DedupMode         string  `json:"dedup_mode"`
 }
 
 // UpstreamMonitorOverview is the header payload of the page. It is intentionally
@@ -137,6 +160,8 @@ type UpstreamMonitorOverview struct {
 	TotalAccounts    int64                    `json:"total_accounts"`
 	WithBalance      int64                    `json:"with_balance"`
 	UniqueWallets    int64                    `json:"unique_wallets"`
+	UniqueSites      int64                    `json:"unique_sites,omitempty"`
+	DedupMode        string                   `json:"dedup_mode,omitempty"`
 	Healthy          int64                    `json:"healthy"`
 	Pending          int64                    `json:"pending"`
 	Stale            int64                    `json:"stale"`
@@ -192,19 +217,21 @@ type UpstreamAlertRule struct {
 
 // UpstreamAlert is one recorded alert.
 type UpstreamAlert struct {
-	ID        int64      `json:"id"`
-	AccountID int64      `json:"account_id"`
-	Name      string     `json:"name"`
-	Kind      string     `json:"kind"`
-	Level     string     `json:"level"`
-	Balance   *float64   `json:"balance,omitempty"`
-	Threshold *float64   `json:"threshold,omitempty"`
-	Unit      string     `json:"unit"`
-	OldRate   *float64   `json:"old_rate,omitempty"`
-	NewRate   *float64   `json:"new_rate,omitempty"`
-	Message   string     `json:"message"`
-	CreatedAt time.Time  `json:"created_at"`
-	AckedAt   *time.Time `json:"acked_at,omitempty"`
+	ID               int64      `json:"id"`
+	AccountID        int64      `json:"account_id"`
+	Name             string     `json:"name"`
+	Kind             string     `json:"kind"`
+	Level            string     `json:"level"`
+	Balance          *float64   `json:"balance,omitempty"`
+	Threshold        *float64   `json:"threshold,omitempty"`
+	Unit             string     `json:"unit"`
+	OldRate          *float64   `json:"old_rate,omitempty"`
+	NewRate          *float64   `json:"new_rate,omitempty"`
+	Message          string     `json:"message"`
+	CreatedAt        time.Time  `json:"created_at"`
+	AckedAt          *time.Time `json:"acked_at,omitempty"`
+	UpstreamDedupKey string     `json:"-"`
+	UpstreamHost     string     `json:"-"`
 }
 
 // UpstreamAlertFilter queries recorded alerts. Acked is "", "open" or "acked".
@@ -400,6 +427,15 @@ type UpstreamMonitorRepository interface {
 	ListAccountsForExport(ctx context.Context, filter UpstreamMonitorFilter, limit int) ([]UpstreamMonitorAccount, error)
 }
 
+// UpstreamMonitorDedupModeRepository is an optional extension implemented by the
+// PostgreSQL repository to evaluate Overview and Trend under an explicit
+// aggregation mode ("site" | "wallet" | "account") without breaking existing
+// repository mocks.
+type UpstreamMonitorDedupModeRepository interface {
+	OverviewWithDedupMode(ctx context.Context, now time.Time, dedupMode string) (UpstreamMonitorOverview, error)
+	TrendWithDedupMode(ctx context.Context, from time.Time, dedupMode string) ([]UpstreamTrendPoint, error)
+}
+
 // UpstreamMonitorService serves the operations center page and runs the sampler.
 type UpstreamMonitorService struct {
 	repo       UpstreamMonitorRepository
@@ -411,8 +447,9 @@ type UpstreamMonitorService struct {
 
 	// ponytail: retries are process-local and bounded to one alert per account/kind;
 	// durable retries across leader changes would need an outbox.
-	sampleMu      sync.Mutex
-	pendingAlerts map[string]UpstreamAlert
+	sampleMu                 sync.Mutex
+	pendingAlerts            map[string]UpstreamAlert
+	lastUpstreamBalanceAlert map[string]time.Time
 }
 
 func NewUpstreamMonitorService(repo UpstreamMonitorRepository) *UpstreamMonitorService {
@@ -445,18 +482,26 @@ func (s *UpstreamMonitorService) publishAlerts(ctx context.Context, alerts []Ups
 		if alert.Name != "" {
 			title = fmt.Sprintf("上游账号告警 · %s", alert.Name)
 		}
+		dedupeKey := fmt.Sprintf("upstream:alert:%d:%s", alert.AccountID, alert.Kind)
+		if alert.UpstreamDedupKey != "" {
+			dedupeKey = fmt.Sprintf("upstream:alert:up:%s:%s", alert.UpstreamDedupKey, alert.Kind)
+		}
+		meta := map[string]string{
+			"account_id": strconv.FormatInt(alert.AccountID, 10),
+			"kind":       alert.Kind,
+		}
+		if alert.UpstreamHost != "" {
+			meta["upstream_host"] = alert.UpstreamHost
+		}
 		s.hub.Publish(ctx, NotificationMessage{
 			EventKind: "upstream.alert",
-			DedupeKey: fmt.Sprintf("upstream:alert:%d:%s", alert.AccountID, alert.Kind),
+			DedupeKey: dedupeKey,
 			Title:     title,
 			Body:      alert.Message,
 			Level:     level,
 			Group:     "上游监控",
 			Target:    NotificationTargetAdmins,
-			Metadata: map[string]string{
-				"account_id": strconv.FormatInt(alert.AccountID, 10),
-				"kind":       alert.Kind,
-			},
+			Metadata:  meta,
 		})
 	}
 }
@@ -494,16 +539,35 @@ func (s *UpstreamMonitorService) List(ctx context.Context, filter UpstreamMonito
 }
 
 func (s *UpstreamMonitorService) Overview(ctx context.Context) (UpstreamMonitorOverview, error) {
-	overview, err := s.repo.Overview(ctx, time.Now().UTC())
+	return s.OverviewWithDedupMode(ctx, UpstreamBalanceDedupModeSite)
+}
+
+func (s *UpstreamMonitorService) OverviewWithDedupMode(ctx context.Context, dedupMode string) (UpstreamMonitorOverview, error) {
+	mode := NormalizeUpstreamBalanceDedupMode(dedupMode)
+	now := time.Now().UTC()
+	var (
+		overview UpstreamMonitorOverview
+		err      error
+	)
+	if modeRepo, ok := s.repo.(UpstreamMonitorDedupModeRepository); ok {
+		overview, err = modeRepo.OverviewWithDedupMode(ctx, now, mode)
+	} else {
+		overview, err = s.repo.Overview(ctx, now)
+	}
 	if err != nil {
 		return UpstreamMonitorOverview{}, err
 	}
-	now := time.Now().UTC()
+	overview.DedupMode = mode
 	for i := range overview.Attention {
 		overview.Attention[i].finalize(now)
 	}
 	if overview.Currencies == nil {
 		overview.Currencies = []UpstreamCurrencyTotal{}
+	}
+	for i := range overview.Currencies {
+		if overview.Currencies[i].Accounts > overview.Currencies[i].UniqueWallets && overview.Currencies[i].UniqueWallets > 0 {
+			overview.Currencies[i].CollapsedAccounts = overview.Currencies[i].Accounts - overview.Currencies[i].UniqueWallets
+		}
 	}
 	if overview.Attention == nil {
 		overview.Attention = []UpstreamMonitorAccount{}
@@ -625,6 +689,8 @@ func (s *UpstreamMonitorService) SampleNow(ctx context.Context) (UpstreamMonitor
 		return result, err
 	}
 	alerts := buildUpstreamAlerts(writes, rules)
+	alerts = deduplicateUpstreamMonitorBalanceAlerts(alerts, snapshots)
+	alerts = s.filterUpstreamMonitorBalanceCooldown(alerts, now)
 	alerts = append(alerts, buildUpstreamUsageAlerts(snapshots, rules, now)...)
 	cooldownSince := now.Add(-upstreamMonitorAlertCooldown)
 	accounts := make(map[int64]bool, len(snapshots))
@@ -640,7 +706,7 @@ func (s *UpstreamMonitorService) SampleNow(ctx context.Context) (UpstreamMonitor
 		s.pendingAlerts = make(map[string]UpstreamAlert)
 	}
 	for _, alert := range alerts {
-		key := fmt.Sprintf("%d:%s", alert.AccountID, alert.Kind)
+		key := upstreamPendingAlertKey(alert)
 		if _, pending := s.pendingAlerts[key]; !pending {
 			s.pendingAlerts[key] = alert
 		}
@@ -658,6 +724,7 @@ func (s *UpstreamMonitorService) SampleNow(ctx context.Context) (UpstreamMonitor
 		if recordErr == nil {
 			result.Alerts = recorded
 			s.pendingAlerts = nil
+			s.recordUpstreamMonitorBalanceCooldown(alerts, now)
 			s.publishAlerts(ctx, alerts)
 		}
 	}
@@ -720,14 +787,29 @@ func (s *UpstreamMonitorService) runOnce(ctx context.Context) {
 
 // Trend returns the daily rollup for the last N days (7, 14 or 30).
 func (s *UpstreamMonitorService) Trend(ctx context.Context, days int) ([]UpstreamTrendPoint, error) {
+	return s.TrendWithDedupMode(ctx, days, UpstreamBalanceDedupModeSite)
+}
+
+// TrendWithDedupMode returns the daily rollup under an explicit balance
+// deduplication mode ("site" | "wallet" | "account").
+func (s *UpstreamMonitorService) TrendWithDedupMode(ctx context.Context, days int, dedupMode string) ([]UpstreamTrendPoint, error) {
 	if days <= 0 {
 		days = 7
 	}
 	if days > 30 {
 		days = 30
 	}
+	mode := NormalizeUpstreamBalanceDedupMode(dedupMode)
 	from := beginOfUpstreamBeijingDay(time.Now().UTC()).AddDate(0, 0, -(days - 1))
-	points, err := s.repo.Trend(ctx, from)
+	var (
+		points []UpstreamTrendPoint
+		err    error
+	)
+	if modeRepo, ok := s.repo.(UpstreamMonitorDedupModeRepository); ok {
+		points, err = modeRepo.TrendWithDedupMode(ctx, from, mode)
+	} else {
+		points, err = s.repo.Trend(ctx, from)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1298,6 +1380,151 @@ func buildUpstreamAlerts(writes []UpstreamSampleWrite, rules map[int64]UpstreamA
 		}
 	}
 	return alerts
+}
+
+func isUpstreamMonitorBalanceAlertKind(kind string) bool {
+	return kind == UpstreamAlertKindBalanceLow || kind == UpstreamAlertKindBalanceDepleted
+}
+
+func upstreamPendingAlertKey(alert UpstreamAlert) string {
+	if isUpstreamMonitorBalanceAlertKind(alert.Kind) && alert.UpstreamDedupKey != "" {
+		return "up:" + alert.UpstreamDedupKey + ":" + alert.Kind
+	}
+	return fmt.Sprintf("%d:%s", alert.AccountID, alert.Kind)
+}
+
+// deduplicateUpstreamMonitorBalanceAlerts collapses multiple low-balance or
+// depleted-balance alerts belonging to the same upstream wallet/site into one
+// representative alert per sampling pass (#1365). Non-balance alerts (rate jump,
+// quota, expiry) and accounts without an upstream identity are preserved as-is.
+func deduplicateUpstreamMonitorBalanceAlerts(alerts []UpstreamAlert, snapshots []UpstreamProbeSnapshot) []UpstreamAlert {
+	if len(alerts) == 0 {
+		return alerts
+	}
+	snapByAccount := make(map[int64]UpstreamProbeSnapshot, len(snapshots))
+	for _, snap := range snapshots {
+		snapByAccount[snap.AccountID] = snap
+	}
+	type groupedAlert struct {
+		rep      UpstreamAlert
+		identity upstreamAlertIdentity
+		count    int
+		orderIdx int
+	}
+	groups := make(map[string]*groupedAlert)
+	out := make([]UpstreamAlert, 0, len(alerts))
+	type emittedSlot struct {
+		groupKey string
+		alert    UpstreamAlert
+	}
+	slots := make([]emittedSlot, 0, len(alerts))
+
+	for idx, alert := range alerts {
+		if !isUpstreamMonitorBalanceAlertKind(alert.Kind) {
+			slots = append(slots, emittedSlot{alert: alert})
+			continue
+		}
+		snap, hasSnap := snapByAccount[alert.AccountID]
+		if !hasSnap {
+			slots = append(slots, emittedSlot{alert: alert})
+			continue
+		}
+		identity := resolveUpstreamAlertIdentityFromSnapshot(snap)
+		if identity.Key == "" {
+			slots = append(slots, emittedSlot{alert: alert})
+			continue
+		}
+		alert.UpstreamDedupKey = identity.Key
+		alert.UpstreamHost = identity.DisplayHost
+		existing, ok := groups[identity.Key]
+		if !ok {
+			groups[identity.Key] = &groupedAlert{
+				rep:      alert,
+				identity: identity,
+				count:    1,
+				orderIdx: idx,
+			}
+			slots = append(slots, emittedSlot{groupKey: identity.Key})
+			continue
+		}
+		existing.count++
+		// Prefer critical balance_depleted over warning balance_low, then lower account_id.
+		if (alert.Kind == UpstreamAlertKindBalanceDepleted && existing.rep.Kind != UpstreamAlertKindBalanceDepleted) ||
+			(alert.Kind == existing.rep.Kind && alert.AccountID < existing.rep.AccountID) {
+			existing.rep = alert
+		}
+	}
+
+	for _, slot := range slots {
+		if slot.groupKey == "" {
+			out = append(out, slot.alert)
+			continue
+		}
+		g := groups[slot.groupKey]
+		if g == nil {
+			continue
+		}
+		rep := g.rep
+		if g.count > 1 {
+			if g.identity.DisplayHost != "" {
+				rep.Message = fmt.Sprintf("%s（上游 %s 共 %d 个账号受影响）", rep.Message, g.identity.DisplayHost, g.count)
+			} else {
+				rep.Message = fmt.Sprintf("%s（同上游共 %d 个账号受影响）", rep.Message, g.count)
+			}
+		}
+		out = append(out, rep)
+	}
+	return out
+}
+
+func (s *UpstreamMonitorService) filterUpstreamMonitorBalanceCooldown(alerts []UpstreamAlert, now time.Time) []UpstreamAlert {
+	if s == nil || len(alerts) == 0 || len(s.lastUpstreamBalanceAlert) == 0 {
+		return alerts
+	}
+	cutoff := now.Add(-upstreamMonitorAlertCooldown)
+	for key, ts := range s.lastUpstreamBalanceAlert {
+		if !ts.After(cutoff) {
+			delete(s.lastUpstreamBalanceAlert, key)
+		}
+	}
+	filtered := make([]UpstreamAlert, 0, len(alerts))
+	for _, alert := range alerts {
+		if isUpstreamMonitorBalanceAlertKind(alert.Kind) && alert.UpstreamDedupKey != "" {
+			cdKey := alert.UpstreamDedupKey + "|" + alert.Kind
+			if last, ok := s.lastUpstreamBalanceAlert[cdKey]; ok && last.After(cutoff) {
+				continue
+			}
+		}
+		filtered = append(filtered, alert)
+	}
+	return filtered
+}
+
+func (s *UpstreamMonitorService) recordUpstreamMonitorBalanceCooldown(alerts []UpstreamAlert, now time.Time) {
+	if s == nil || len(alerts) == 0 {
+		return
+	}
+	if s.lastUpstreamBalanceAlert == nil {
+		s.lastUpstreamBalanceAlert = make(map[string]time.Time)
+	}
+	cutoff := now.Add(-upstreamMonitorAlertCooldown)
+	for key, ts := range s.lastUpstreamBalanceAlert {
+		if !ts.After(cutoff) {
+			delete(s.lastUpstreamBalanceAlert, key)
+		}
+	}
+	for _, alert := range alerts {
+		if isUpstreamMonitorBalanceAlertKind(alert.Kind) && alert.UpstreamDedupKey != "" {
+			if len(s.lastUpstreamBalanceAlert) >= defaultUpstreamBalanceSharedCacheMaxEntries {
+				// Bounded guard against unbounded heap growth.
+				for k := range s.lastUpstreamBalanceAlert {
+					delete(s.lastUpstreamBalanceAlert, k)
+					break
+				}
+			}
+			s.lastUpstreamBalanceAlert[alert.UpstreamDedupKey+"|"+alert.Kind] = now
+		}
+	}
 }
 
 // ParseUpstreamUsageSummary reshapes the stored balance snapshot into the

@@ -1,7 +1,14 @@
 export default {
   upstreamMonitor: {
     balanceNote: '仅统计有效余额快照（已排除读取失败/待重试/无限额/异常负值账号）；New API 优先取 Key 剩余额度（Key 不限额时取账户钱包余额）。',
+    dedupModeLabel: '余额汇总口径',
+    dedupModes: {
+      site: '按上游',
+      wallet: '按钱包',
+      account: '按账号',
+    },
     dedupExact: '已按上游钱包去重（{wallets} 个独立钱包 / {accounts} 个账号）',
+    dedupSite: '已按上游站点去重（{wallets} 个上游 / {accounts} 个账号，不同上游 user_id 独立计入）',
     dedupPartial: '部分钱包已去重（{wallets} 个独立钱包 / {accounts} 个账号，未确认归属的 Key 仍按账号计入）',
     dedupAccount: '按账号分别统计（{accounts} 个账号，暂缺同钱包归属证明）',
     pendingShort: '待探测',
@@ -25,6 +32,10 @@ export default {
     kpi: {
       effectiveBalance: '上游有效总余额',
       accountsWithBalance: '{count} / {total} 个账号有余额',
+      accountsRawSummary: '{count} / {total} 账号（未去重）',
+      upstreamsSummary: '{wallets} 个上游 · {count} / {total} 账号',
+      upstreamsCollapsedSummary: '{wallets} 个上游 · 合并 {collapsed} 个同源账号（{count}/{total}）',
+      walletsCollapsedSummary: '{wallets} 个钱包 · 合并 {collapsed} 个同源账号（{count}/{total}）',
       spendToday: '今日估算消费',
       spendExcluded: '按余额下降推算，不含充值',
       spend7d: '7d',

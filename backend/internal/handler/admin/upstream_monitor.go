@@ -35,12 +35,22 @@ func (h *UpstreamMonitorHandler) available(c *gin.Context) bool {
 	return true
 }
 
-// GET /api/v1/admin/upstream-monitor/overview
+func upstreamMonitorDedupModeQuery(c *gin.Context) string {
+	if raw := strings.TrimSpace(c.Query("dedup_mode")); raw != "" {
+		return service.NormalizeUpstreamBalanceDedupMode(raw)
+	}
+	if raw := strings.TrimSpace(c.Query("group_by")); raw != "" {
+		return service.NormalizeUpstreamBalanceDedupMode(raw)
+	}
+	return service.UpstreamBalanceDedupModeSite
+}
+
+// GET /api/v1/admin/upstream-monitor/overview?dedup_mode=site|wallet|account
 func (h *UpstreamMonitorHandler) Overview(c *gin.Context) {
 	if !h.available(c) {
 		return
 	}
-	overview, err := h.svc.Overview(c.Request.Context())
+	overview, err := h.svc.OverviewWithDedupMode(c.Request.Context(), upstreamMonitorDedupModeQuery(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -194,7 +204,7 @@ func (h *UpstreamMonitorHandler) Sample(c *gin.Context) {
 	response.Success(c, result)
 }
 
-// GET /api/v1/admin/upstream-monitor/trend?days=7|14|30
+// GET /api/v1/admin/upstream-monitor/trend?days=7|14|30&dedup_mode=site|wallet|account
 func (h *UpstreamMonitorHandler) Trend(c *gin.Context) {
 	if !h.available(c) {
 		return
@@ -205,12 +215,13 @@ func (h *UpstreamMonitorHandler) Trend(c *gin.Context) {
 			days = parsed
 		}
 	}
-	points, err := h.svc.Trend(c.Request.Context(), days)
+	mode := upstreamMonitorDedupModeQuery(c)
+	points, err := h.svc.TrendWithDedupMode(c.Request.Context(), days, mode)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
-	response.Success(c, gin.H{"days": days, "points": points})
+	response.Success(c, gin.H{"days": days, "dedup_mode": mode, "points": points})
 }
 
 // GET /api/v1/admin/upstream-monitor/alerts?days=90&status=open|acked&kind=&page=1

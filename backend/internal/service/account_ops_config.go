@@ -57,20 +57,23 @@ type AccountOpsQuotaRule struct {
 	Window           string  `json:"window"`
 }
 type AccountOpsDetails struct {
-	UsedPercent      *float64   `json:"used_percent,omitempty"`
-	ThresholdPercent *float64   `json:"threshold_percent,omitempty"`
-	Window           string     `json:"window,omitempty"`
-	ResetsAt         *time.Time `json:"resets_at,omitempty"`
-	Balance          *float64   `json:"balance,omitempty"`
-	Threshold        *float64   `json:"threshold,omitempty"`
-	Unit             string     `json:"unit,omitempty"`
-	ObservedAt       *time.Time `json:"observed_at,omitempty"`
-	BurnRatePerMin   *float64   `json:"burn_rate_per_min,omitempty"`
-	ETAMinutes       *float64   `json:"eta_minutes,omitempty"`
-	Tier             *int       `json:"tier,omitempty"`
-	SkippedTiers     []int      `json:"skipped_tiers,omitempty"`
-	ETAConfidence    string     `json:"eta_confidence,omitempty"`
-	UnitFactor       *float64   `json:"unit_factor,omitempty"`
+	UsedPercent          *float64   `json:"used_percent,omitempty"`
+	ThresholdPercent     *float64   `json:"threshold_percent,omitempty"`
+	Window               string     `json:"window,omitempty"`
+	ResetsAt             *time.Time `json:"resets_at,omitempty"`
+	Balance              *float64   `json:"balance,omitempty"`
+	Threshold            *float64   `json:"threshold,omitempty"`
+	Unit                 string     `json:"unit,omitempty"`
+	ObservedAt           *time.Time `json:"observed_at,omitempty"`
+	BurnRatePerMin       *float64   `json:"burn_rate_per_min,omitempty"`
+	ETAMinutes           *float64   `json:"eta_minutes,omitempty"`
+	Tier                 *int       `json:"tier,omitempty"`
+	SkippedTiers         []int      `json:"skipped_tiers,omitempty"`
+	ETAConfidence        string     `json:"eta_confidence,omitempty"`
+	UnitFactor           *float64   `json:"unit_factor,omitempty"`
+	UpstreamHost         string     `json:"upstream_host,omitempty"`
+	AffectedAccountCount int        `json:"affected_account_count,omitempty"`
+	AffectedAccountNames []string   `json:"affected_account_names,omitempty"`
 }
 type AccountOpsDelivery struct {
 	Provider string `json:"provider"`

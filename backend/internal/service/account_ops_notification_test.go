@@ -402,3 +402,83 @@ func TestAccountOpsRobotRateLimitParallelDifferentWebhooksAndCancelRollback(t *t
 	require.True(t, svc.robotLast[keyA].Equal(futureSlot))
 	svc.robotMu.Unlock()
 }
+
+func TestAccountOpsObserveAndDeliveryDeduplicatesByUpstream(t *testing.T) {
+	settings := &accountOpsSettingsStub{}
+	sender := &accountOpsSenderStub{}
+	repo := &accountOpsRepoStub{}
+	svc := NewAccountOpsService(settings, repo, sender)
+
+	acc1 := &Account{ID: 71, Name: "RelayOps-1", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay-ops.example.invalid/claude/v1"}}
+	acc2 := &Account{ID: 72, Name: "RelayOps-2", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay-ops.example.invalid/openai/v1"}}
+	accUID2 := &Account{ID: 73, Name: "RelayOps-UID2", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://relay-ops.example.invalid/v1"}, Extra: map[string]any{UpstreamBillingUserIDExtraKey: int64(202)}}
+	accOfficial := &Account{ID: 74, Name: "Official-1", Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: map[string]any{"base_url": "https://api.openai.com/v1"}}
+	svc.SetNotificationDependencies(&opsMultiAccountsStub{accounts: map[int64]*Account{71: acc1, 72: acc2, 73: accUID2, 74: accOfficial}}, opsTestEncryptor{}, true, "Asia/Shanghai")
+
+	cfg := defaultAccountOpsConfig()
+	cfg.Enabled = true
+	cfg.BalanceLow = true
+	cfg.CooldownMinutes = 30
+	cfg.Recipient = "ops@example.invalid"
+	cfg.UseAdminEmail = opsBool(false)
+	require.NoError(t, svc.SaveConfig(context.Background(), cfg))
+
+	// 1. Observe() groups runtime balance_low events for ungrouped sibling accounts into the same upstream auto group.
+	lowBody := []byte(`{"error":{"code":"insufficient_balance","message":"insufficient balance"}}`)
+	svc.Observe(acc1, 402, http.Header{}, lowBody)
+	svc.Observe(acc2, 402, http.Header{}, lowBody)
+	svc.Observe(accUID2, 402, http.Header{}, lowBody)
+	svc.Observe(accOfficial, 402, http.Header{}, lowBody)
+
+	popEvent := func() AccountOpsEvent {
+		select {
+		case ev := <-svc.queue:
+			return ev
+		default:
+			t.Fatal("expected AccountOpsEvent in queue")
+			return AccountOpsEvent{}
+		}
+	}
+	ev1 := popEvent()
+	ev2 := popEvent()
+	evUID2 := popEvent()
+	evOfficial := popEvent()
+
+	require.Equal(t, ev1.GroupID, ev2.GroupID, "sibling accounts on same relay must share Observe GroupID")
+	require.True(t, strings.HasPrefix(ev1.GroupID, "auto:h1_"))
+	require.Equal(t, "relay-ops.example.invalid", ev1.GroupName)
+	require.NotEqual(t, ev1.GroupID, evUID2.GroupID, "distinct user_id must not share Observe GroupID")
+	require.Equal(t, "account:74", evOfficial.GroupID, "official API must remain per-account")
+
+	// 2. deliverNotification suppresses a second event from another group pointing to the same upstream within cooldown.
+	eGroupA := &AccountOpsEvent{ID: "ev-a", AccountID: 71, AccountName: "RelayOps-1", GroupID: "manual-group-a", GroupName: "GroupA", Kind: "balance_low", HTTPStatus: 402, Signal: "balance_error_code"}
+	eGroupB := &AccountOpsEvent{ID: "ev-b", AccountID: 72, AccountName: "RelayOps-2", GroupID: "manual-group-b", GroupName: "GroupB", Kind: "balance_low", HTTPStatus: 402, Signal: "balance_error_code"}
+	eGroupUID2 := &AccountOpsEvent{ID: "ev-uid2", AccountID: 73, AccountName: "RelayOps-UID2", GroupID: "manual-group-c", GroupName: "GroupC", Kind: "balance_low", HTTPStatus: 402, Signal: "balance_error_code"}
+
+	svc.deliverNotification(context.Background(), eGroupA)
+	require.Equal(t, "sent", repo.state)
+	require.Equal(t, 1, sender.calls)
+
+	svc.deliverNotification(context.Background(), eGroupB)
+	require.Equal(t, "suppressed", repo.state, "second group on same upstream must be suppressed within cooldown")
+	require.Equal(t, 1, sender.calls)
+
+	svc.deliverNotification(context.Background(), eGroupUID2)
+	require.Equal(t, "sent", repo.state, "distinct upstream user_id must still deliver")
+	require.Equal(t, 2, sender.calls)
+
+	// 3. Consolidated multi-account message renders affected upstream summary, while single-account omits it.
+	val, th := 2.5, 10.0
+	at := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	multiMsg := svc.notificationMessage(&AccountOpsEvent{
+		AccountID: 71, AccountName: "RelayOps-1", GroupID: "manual-group-a", GroupName: "relay-ops.example.invalid",
+		Kind: "balance_threshold", Phase: "alert", LastSeen: at,
+		Details: &AccountOpsDetails{
+			Balance: &val, Threshold: &th, Unit: "USD",
+			UpstreamHost: "relay-ops.example.invalid", AffectedAccountCount: 5, AffectedAccountNames: []string{"RelayOps-1", "RelayOps-2"},
+		},
+	})
+	require.Contains(t, multiMsg.plain, "上游范围：relay-ops.example.invalid · 共 5 个账号（RelayOps-1、RelayOps-2 等）")
+	require.Contains(t, multiMsg.html, "同上游范围")
+	require.Contains(t, multiMsg.html, "共 5 个账号")
+}

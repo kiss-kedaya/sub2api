@@ -892,3 +892,147 @@ func TestUpstreamWalletGroupKeyExcludesAPIKeyAndSupportsUserID(t *testing.T) {
 	stampUpstreamWalletMetadata(accB, upstreamBillingProbeTarget{apiKey: "key-beta", proxyURL: "http://proxy.example.com:8080"}, "https://relay.example.com/v1", dataOtherProxy)
 	require.NotEqual(t, dataNoUIDA["wallet_group_key"], dataOtherProxy["wallet_group_key"])
 }
+
+type upstreamMonitorDedupModeRepoStub struct {
+	upstreamMonitorOpsRepoStub
+	lastOverviewMode string
+	lastTrendMode    string
+	trendPoints      []UpstreamTrendPoint
+}
+
+func (s *upstreamMonitorDedupModeRepoStub) OverviewWithDedupMode(_ context.Context, _ time.Time, dedupMode string) (UpstreamMonitorOverview, error) {
+	s.lastOverviewMode = dedupMode
+	return s.overview, nil
+}
+
+func (s *upstreamMonitorDedupModeRepoStub) TrendWithDedupMode(_ context.Context, _ time.Time, dedupMode string) ([]UpstreamTrendPoint, error) {
+	s.lastTrendMode = dedupMode
+	return s.trendPoints, nil
+}
+
+func TestUpstreamMonitorOverviewAndTrendDedupModeDelegation(t *testing.T) {
+	require.Equal(t, UpstreamBalanceDedupModeSite, NormalizeUpstreamBalanceDedupMode(""))
+	require.Equal(t, UpstreamBalanceDedupModeSite, NormalizeUpstreamBalanceDedupMode("  SITE "))
+	require.Equal(t, UpstreamBalanceDedupModeWallet, NormalizeUpstreamBalanceDedupMode("wallet"))
+	require.Equal(t, UpstreamBalanceDedupModeAccount, NormalizeUpstreamBalanceDedupMode("account"))
+	require.Equal(t, UpstreamBalanceDedupModeSite, NormalizeUpstreamBalanceDedupMode("bogus"))
+
+	repo := &upstreamMonitorDedupModeRepoStub{
+		upstreamMonitorOpsRepoStub: upstreamMonitorOpsRepoStub{
+			overview: UpstreamMonitorOverview{
+				TotalAccounts: 80,
+				WithBalance:   80,
+				UniqueWallets: 6,
+				UniqueSites:   6,
+				Currencies: []UpstreamCurrencyTotal{
+					{Unit: "USD", Total: 2800, Accounts: 80, UniqueWallets: 6, UniqueSites: 6, DedupMode: "site"},
+				},
+			},
+		},
+		trendPoints: []UpstreamTrendPoint{{Day: "2026-12-22", Unit: "USD", Accounts: 6}},
+	}
+	svc := NewUpstreamMonitorService(repo)
+
+	ov, err := svc.Overview(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, UpstreamBalanceDedupModeSite, repo.lastOverviewMode)
+	require.Equal(t, UpstreamBalanceDedupModeSite, ov.DedupMode)
+	require.EqualValues(t, 74, ov.Currencies[0].CollapsedAccounts)
+
+	ovWallet, err := svc.OverviewWithDedupMode(context.Background(), "wallet")
+	require.NoError(t, err)
+	require.Equal(t, UpstreamBalanceDedupModeWallet, repo.lastOverviewMode)
+	require.Equal(t, UpstreamBalanceDedupModeWallet, ovWallet.DedupMode)
+
+	pts, err := svc.TrendWithDedupMode(context.Background(), 14, "account")
+	require.NoError(t, err)
+	require.Equal(t, UpstreamBalanceDedupModeAccount, repo.lastTrendMode)
+	require.Len(t, pts, 1)
+}
+
+func TestUpstreamMonitorSampleNowDeduplicatesBalanceAlertsByUpstream(t *testing.T) {
+	prevRate := 1.0
+	repo := &upstreamMonitorSampleRepo{
+		snapshots: []UpstreamProbeSnapshot{
+			// 3 accounts on the same custom relay (different path prefixes, no user_id) -> 1 consolidated alert
+			{AccountID: 1, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "4", Unit: "USD", UpstreamSite: "https://relay1.example.com", RateText: "1.5"},
+			{AccountID: 2, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "4", Unit: "USD", UpstreamSite: "https://relay1.example.com/claude"},
+			{AccountID: 3, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "4", Unit: "USD", UpstreamSite: "https://relay1.example.com/openai"},
+			// 2 accounts on relay2 with DISTINCT user_ids -> 2 separate alerts
+			{AccountID: 4, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "3", Unit: "USD", UpstreamSite: "https://relay2.example.com", WalletUserID: 101},
+			{AccountID: 5, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "2", Unit: "USD", UpstreamSite: "https://relay2.example.com", WalletUserID: 202},
+			// 2 accounts on official OpenAI API -> NOT collapsed, 2 separate alerts
+			{AccountID: 6, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "1", Unit: "USD", UpstreamSite: "https://api.openai.com"},
+			{AccountID: 7, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "1.5", Unit: "USD", UpstreamSite: "https://api.openai.com"},
+		},
+		states: map[int64]UpstreamMonitorState{
+			1: {LastRate: &prevRate},
+		},
+		rules: map[int64]UpstreamAlertRule{
+			1: {AccountID: 1, Threshold: 10, Unit: "USD", RateMinPct: 10, Enabled: true},
+			2: {AccountID: 2, Threshold: 10, Unit: "USD", Enabled: true},
+			3: {AccountID: 3, Threshold: 10, Unit: "USD", Enabled: true},
+			4: {AccountID: 4, Threshold: 10, Unit: "USD", Enabled: true},
+			5: {AccountID: 5, Threshold: 10, Unit: "USD", Enabled: true},
+			6: {AccountID: 6, Threshold: 10, Unit: "USD", Enabled: true},
+			7: {AccountID: 7, Threshold: 10, Unit: "USD", Enabled: true},
+		},
+	}
+
+	svc := NewUpstreamMonitorService(repo)
+	hub := NewNotificationHub()
+	var published []NotificationMessage
+	hub.Register(NotificationChannelFunc{ChannelName: "test", Send: func(_ context.Context, msg NotificationMessage) error {
+		published = append(published, msg)
+		return nil
+	}})
+	svc.SetNotificationHub(hub)
+
+	res, err := svc.SampleNow(context.Background())
+	require.NoError(t, err)
+	// Expected alerts: 1 (relay1 balance_low) + 1 (acct 1 rate_jump) + 2 (relay2 uid 101 & 202) + 2 (official openai 6 & 7) = 6
+	require.Equal(t, 6, res.Alerts)
+	require.Len(t, repo.recordCalls, 1)
+	require.Len(t, repo.recordCalls[0], 6)
+
+	var relay1BalanceAlerts []UpstreamAlert
+	var relay1RateAlerts []UpstreamAlert
+	for _, al := range repo.recordCalls[0] {
+		if al.AccountID <= 3 && al.Kind == UpstreamAlertKindBalanceLow {
+			relay1BalanceAlerts = append(relay1BalanceAlerts, al)
+		}
+		if al.AccountID == 1 && al.Kind == UpstreamAlertKindRateJump {
+			relay1RateAlerts = append(relay1RateAlerts, al)
+		}
+	}
+	require.Len(t, relay1BalanceAlerts, 1, "3 accounts on relay1 must collapse into 1 balance_low alert")
+	require.Equal(t, int64(1), relay1BalanceAlerts[0].AccountID)
+	require.Contains(t, relay1BalanceAlerts[0].Message, "relay1.example.com")
+	require.Contains(t, relay1BalanceAlerts[0].Message, "共 3 个账号受影响")
+	require.Len(t, relay1RateAlerts, 1, "rate_jump must not be suppressed by balance alert dedup")
+
+	var foundUpDedupe bool
+	for _, msg := range published {
+		if msg.Metadata["upstream_host"] == "relay1.example.com" {
+			foundUpDedupe = true
+			require.Contains(t, msg.DedupeKey, "upstream:alert:up:")
+		}
+	}
+	require.True(t, foundUpDedupe)
+
+	// Next cycle: a 4th sibling account on relay1 drops low within 6h -> suppressed by per-upstream cooldown!
+	repo.snapshots = append(repo.snapshots, UpstreamProbeSnapshot{
+		AccountID: 8, BalanceStatus: UpstreamBalanceStatusOK, BalanceText: "3.5", Unit: "USD", UpstreamSite: "https://relay1.example.com/v1",
+	})
+	repo.rules[8] = UpstreamAlertRule{AccountID: 8, Threshold: 10, Unit: "USD", Enabled: true}
+	res2, err := svc.SampleNow(context.Background())
+	require.NoError(t, err)
+	require.Zero(t, res2.Alerts, "sibling account on relay1 within 6h cooldown must be suppressed")
+
+	// Escalation from balance_low to balance_depleted on relay1 MUST fire immediately.
+	repo.snapshots[0].BalanceText = "0"
+	res3, err := svc.SampleNow(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, 1, res3.Alerts)
+	require.Equal(t, UpstreamAlertKindBalanceDepleted, repo.recordCalls[1][0].Kind)
+}
