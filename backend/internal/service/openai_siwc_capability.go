@@ -244,7 +244,7 @@ func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilit
 									outputSpan = jsonSpan{start: ivs, end: ive}
 								}
 							}
-							return !(hasType && hasContent && hasOutput)
+							return !hasType || !hasContent || !hasOutput
 						}) {
 							walkErr = true
 							return false
@@ -446,7 +446,7 @@ func openAIContentObjectCapabilityMaskSpan(body []byte, objStart, objEnd, depth 
 				contentSpan = jsonSpan{start: vs, end: ve}
 			}
 		}
-		return !(hasType && hasContent)
+		return !hasType || !hasContent
 	}) {
 		return 0, false
 	}

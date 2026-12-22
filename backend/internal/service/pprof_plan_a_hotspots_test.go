@@ -28,6 +28,9 @@ func TestHasJSONIdentifierUnicodeEscape(t *testing.T) {
 		{"escaped uppercase hex", `{"video\u005Fread":true}`},
 		{"escaped digit", `{"m":"gpt\u0036"}`},
 		{"escaped hyphen", `{"m":"gpt\u002d6"}`},
+		{"unicode casefold dotted I", `{"type":"v\u0130deo_read"}`},
+		{"unicode casefold long s", `{"type":"re\u017fponses"}`},
+		{"unicode casefold kelvin sign", `{"type":"\u212aey"}`},
 		{"after harmless escapes", `{"html":"\u003cdiv\u003e","k":"file\u005fid"}`},
 	}
 	for _, tc := range trueCases {
@@ -96,6 +99,11 @@ func TestHasJSONIdentifierUnicodeEscape(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, changedWS)
 	require.Contains(t, string(normWS), "data:audio/wav;base64,UklGRg==")
+
+	// Unicode dotted-I (\u0130 -> 'i' under strings.ToLower) must also bypass fast-skip.
+	dottedIVideo := []byte(`{"model":"gpt-6","tools":[{"type":"v\u0130deo_read","execution":"server"}]}`)
+	require.True(t, HasOpenAIVideoReadOrVideoReferenceRequest(dottedIVideo))
+	require.True(t, HasOpenAIServerVideoReadRequest(dottedIVideo))
 }
 
 func TestExtractOpenAISIWCRequiredCapabilities_FastVsGJSONParity(t *testing.T) {
@@ -217,19 +225,33 @@ func (w *planAFlushOrderWriter) Flush() {
 func TestAnthropicPassthrough_MarksInputUsageObservedBeforeRelease(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	for _, withUsage := range []bool{true, false} {
-		name := "with_message_start_usage"
-		if !withUsage {
-			name = "without_message_start_usage"
-		}
-		t.Run(name, func(t *testing.T) {
+	cases := []struct {
+		name         string
+		messageStart string
+		wantObserved bool
+	}{
+		{
+			name:         "with_positive_input_tokens",
+			messageStart: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":1234,\"cache_read_input_tokens\":500,\"output_tokens\":0}}}\n\n",
+			wantObserved: true,
+		},
+		{
+			name:         "without_message_start_usage",
+			messageStart: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n",
+			wantObserved: false,
+		},
+		{
+			name:         "cache_read_only_does_not_mark_observed",
+			messageStart: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":0,\"cache_read_input_tokens\":500,\"output_tokens\":0}}}\n\n",
+			wantObserved: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			pr, pw := io.Pipe()
 			go func() {
-				if withUsage {
-					_, _ = io.WriteString(pw, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":1234,\"cache_read_input_tokens\":500,\"output_tokens\":0}}}\n\n")
-				} else {
-					_, _ = io.WriteString(pw, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n\n")
-				}
+				_, _ = io.WriteString(pw, tc.messageStart)
 				_, _ = io.WriteString(pw, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n")
 				_, _ = io.WriteString(pw, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 				_ = pw.Close()
@@ -264,7 +286,7 @@ func TestAnthropicPassthrough_MarksInputUsageObservedBeforeRelease(t *testing.T)
 			require.NotNil(t, res)
 			require.True(t, released.Load(), "TriggerRequestBodyRelease must fire")
 			require.True(t, ow.releasedAtFlush.Load(), "TriggerRequestBodyRelease must fire before flusher.Flush()")
-			require.Equal(t, withUsage, observedAtRelease.Load())
+			require.Equal(t, tc.wantObserved, observedAtRelease.Load())
 		})
 	}
 }

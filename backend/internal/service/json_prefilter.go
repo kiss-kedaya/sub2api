@@ -81,7 +81,9 @@ func jsonMayContainText(raw, text string) bool {
 }
 
 // HasJSONIdentifierUnicodeEscape reports whether raw JSON bytes contain a
-// \u00XX escape that decodes to an ASCII identifier character ([a-zA-Z0-9_-]).
+// \uXXXX escape that decodes to an ASCII identifier character ([a-zA-Z0-9_-])
+// or a Unicode codepoint whose Go case-folding (strings.ToLower / EqualFold)
+// maps onto ASCII letters (U+0130 'İ' -> 'i', U+017F 'ſ' -> 's', U+212A 'K' -> 'k').
 //
 // Plain bytes.Contains(body, `\u`) false-triggers on almost every real AI
 // payload because Go's encoding/json HTML-escapes <, >, & (\u003c/\u003e/\u0026)
@@ -89,21 +91,24 @@ func jsonMayContainText(raw, text string) bool {
 // emojis (\ud83d), or ANSI control codes (\u001b). None of those can ever
 // spell an ASCII JSON key or enum identifier such as "file_id", "video_read",
 // "input_audio", "reasoning", or "function_call_output", whereas any obfuscated
-// identifier escape (e.g. "file\u005fid", "\u0076ideo_read") MUST use \u00XX
-// in [a-zA-Z0-9_-] per RFC 8259.
+// identifier escape (e.g. "file\u005fid", "\u0076ideo_read", "v\u0130deo_read")
+// MUST decode into one of those codepoints.
 func HasJSONIdentifierUnicodeEscape(raw []byte) bool {
 	for rest := raw; len(rest) >= 6; {
 		idx := bytes.Index(rest, []byte(`\u`))
 		if idx < 0 || idx+6 > len(rest) {
 			return false
 		}
-		if rest[idx+2] == '0' && rest[idx+3] == '0' {
-			if hi, ok1 := parseFastHexNibble(rest[idx+4]); ok1 {
-				if lo, ok2 := parseFastHexNibble(rest[idx+5]); ok2 {
-					b := (hi << 4) | lo
-					if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
-						(b >= '0' && b <= '9') || b == '_' || b == '-' {
-						return true
+		if h0, ok0 := parseFastHexNibble(rest[idx+2]); ok0 {
+			if h1, ok1 := parseFastHexNibble(rest[idx+3]); ok1 {
+				if h2, ok2 := parseFastHexNibble(rest[idx+4]); ok2 {
+					if h3, ok3 := parseFastHexNibble(rest[idx+5]); ok3 {
+						cp := (uint16(h0) << 12) | (uint16(h1) << 8) | (uint16(h2) << 4) | uint16(h3)
+						if (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') ||
+							(cp >= '0' && cp <= '9') || cp == '_' || cp == '-' ||
+							cp == 0x0130 || cp == 0x017f || cp == 0x212a {
+							return true
+						}
 					}
 				}
 			}
