@@ -217,7 +217,7 @@ func (h *AsyncImageHandler) checkPricingGuardBeforeSubmit(c *gin.Context, apiKey
 		return true
 	}
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
-	mapping, _ := h.openAI.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+	mapping := resolveChannelMappingPtr(c.Request.Context(), h.openAI.gatewayService, apiKey.GroupID, model)
 	guard := h.openAI.gatewayService.CheckPreRequestPricingGuard(
 		c.Request.Context(), apiKey, subscription, mapping, nil, model, service.BillingRequestKindImage, sizeTier, "",
 	)

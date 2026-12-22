@@ -1529,6 +1529,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 
 	pump := streamengine.StartLinePump(streamengine.LinePumpConfig{
 		Source:     scanner,
+		Closer:     resp.Body,
 		CopyLines:  true,
 		PanicError: errOpenAISSEPanic,
 		OnPanic: func(recovered any) {
@@ -2211,6 +2212,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 	// ── With keepalive: goroutine + channel + select ──
 	pump := streamengine.StartLinePump(streamengine.LinePumpConfig{
 		Source:     scanner,
+		Closer:     resp.Body,
 		CopyLines:  true,
 		PanicError: errOpenAISSEPanic,
 		OnPanic: func(recovered any) {
@@ -2292,6 +2294,10 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				zap.String("model", originalModel),
 				zap.Duration("interval", streamInterval),
 			)
+			watch.closeBodyOnce()
+			if s.rateLimitService != nil && account != nil && !clientDisconnected && !watch.Gone() {
+				s.rateLimitService.HandleStreamTimeout(releaseCtx, account, originalModel)
+			}
 			writeInterruptionError(fmt.Errorf("stream data interval timeout"))
 			return finishIncomplete(fmt.Errorf("stream data interval timeout"))
 

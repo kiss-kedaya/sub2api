@@ -396,8 +396,11 @@ func (s *Service) startNativePoller(parent context.Context, interval time.Durati
 		interval = DefaultNativePollSeconds * time.Second
 	}
 	ctx, cancel := context.WithCancel(parent)
+	done := make(chan struct{})
 	s.nativeCancel = cancel
+	s.nativeDone = done
 	go func() {
+		defer close(done)
 		defer cancel()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
@@ -606,9 +609,13 @@ func (s *Service) newNativePoll(cfg CryptoConfig, chainConfigs []scanner.ChainCo
 	// A chain without an RPC pool cannot verify a receipt or read a head; the
 	// block worker skips it silently, so the poller must not turn that known
 	// state into a repeating error.
+	pools := make(map[string]*rpc.Pool, len(s.pools))
+	for chain, pool := range s.pools {
+		pools[chain] = pool
+	}
 	reachable := poll.chains[:0]
 	for _, chain := range poll.chains {
-		if s.pools[chain.Chain] != nil {
+		if pools[chain.Chain] != nil {
 			reachable = append(reachable, chain)
 		}
 	}
@@ -631,7 +638,7 @@ func (s *Service) newNativePoll(cfg CryptoConfig, chainConfigs []scanner.ChainCo
 	poll.addresses = addressLister
 	poll.hotWallet = s.hotAddress
 	poll.head = func(ctx context.Context, chain string) (uint64, error) {
-		pool := s.pools[chain]
+		pool := pools[chain]
 		if pool == nil {
 			return 0, fmt.Errorf("no RPC pool configured for chain %s", chain)
 		}
@@ -645,13 +652,16 @@ func (s *Service) newNativePoll(cfg CryptoConfig, chainConfigs []scanner.ChainCo
 	return poll
 }
 
-// stopNativePoller cancels the running address poller, if any. It is safe to
-// call repeatedly and while holding s.mu.
-func (s *Service) stopNativePollerLocked() {
+// stopNativePollerLocked cancels the running address poller, if any, and
+// returns its done channel so the caller can wait after releasing s.mu.
+func (s *Service) stopNativePollerLocked() chan struct{} {
 	if s.nativeCancel != nil {
 		s.nativeCancel()
 		s.nativeCancel = nil
 	}
+	done := s.nativeDone
+	s.nativeDone = nil
+	return done
 }
 
 // pollNativeOutflowsIdle keeps the hot-wallet native guard alive while the

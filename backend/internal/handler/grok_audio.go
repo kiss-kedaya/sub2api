@@ -102,7 +102,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 	if strings.TrimSpace(model) == "" {
 		model = "grok-voice-latest"
 	}
-	rtMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+	rtMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, model)
 	rtGuard := h.gatewayService.CheckPreRequestPricingGuard(
 		c.Request.Context(), apiKey, subscription, rtMapping, nil, model, service.BillingRequestKindAudio, "realtime", "",
 	)
@@ -177,7 +177,7 @@ func (h *OpenAIGatewayHandler) GrokRealtime(c *gin.Context) {
 			}
 			apiKey = routedKey
 			if rtRouteGroupChanged {
-				rtMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, model)
+				rtMapping = resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, model)
 			}
 		}
 		if selectErr != nil || candidate == nil || candidate.Account == nil {
@@ -449,7 +449,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			return
 		}
 	}
-	voiceMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, endpoint)
+	voiceMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, endpoint)
 	voiceGuard := h.gatewayService.CheckPreRequestPricingGuard(
 		c.Request.Context(), apiKey, subscription, voiceMapping, nil, endpoint, service.BillingRequestKindAudio, endpoint, "",
 	)
@@ -536,7 +536,7 @@ func (h *OpenAIGatewayHandler) GrokVoice(c *gin.Context, endpoint string) {
 			}
 			apiKey = routedKey
 			if voiceRouteGroupChanged {
-				voiceMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, endpoint)
+				voiceMapping = resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, endpoint)
 			}
 		}
 		if selectErr != nil || selection == nil || selection.Account == nil {

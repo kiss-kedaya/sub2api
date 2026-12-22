@@ -136,8 +136,8 @@ func TestAPIKeyRouteIterator_DoesNotSkipPassthroughGroupWhenSiblingListsModel(t 
 		},
 		nil,
 		func(_ context.Context, groupID *int64) groupModelsCatalog { return catalogs[*groupID] },
-		func(_ context.Context, _ *int64, model string) (ChannelMappingResult, bool) {
-			return ChannelMappingResult{MappedModel: model}, false
+		func(_ context.Context, _ int64, model string) ChannelMappingResult {
+			return ChannelMappingResult{MappedModel: model}
 		},
 		nil,
 	)
@@ -168,8 +168,8 @@ func TestAPIKeyRouteIterator_SkipSummaryReportsReasons(t *testing.T) {
 		},
 		nil,
 		func(_ context.Context, groupID *int64) groupModelsCatalog { return catalogs[*groupID] },
-		func(_ context.Context, _ *int64, model string) (ChannelMappingResult, bool) {
-			return ChannelMappingResult{MappedModel: model}, false
+		func(_ context.Context, _ int64, model string) ChannelMappingResult {
+			return ChannelMappingResult{MappedModel: model}
 		},
 		nil,
 	)

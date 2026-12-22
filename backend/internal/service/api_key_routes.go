@@ -516,7 +516,7 @@ type apiKeyRouteIterator struct {
 	hydrate           func(context.Context, *APIKey, int64) (*APIKey, error)
 	resolveCandidate  func(context.Context, *APIKey) (*APIKey, error)
 	catalog           func(context.Context, *int64) groupModelsCatalog
-	resolveMapping    func(context.Context, *int64, string) (ChannelMappingResult, bool)
+	resolveMapping    func(context.Context, int64, string) ChannelMappingResult
 	fallbackModel     func(context.Context, *Group, string) string
 	candidates        []apiKeyRouteCandidate
 	nextGroup         int
@@ -531,13 +531,12 @@ type apiKeyRouteIterator struct {
 
 // keyRouteSkipReasons 是路由层候选被过滤原因的分类常量。
 const (
-	keyRouteSkipUnauthorized      = "unauthorized"
-	keyRouteSkipModelNotAllowed   = "model_not_in_group_allowlist"
-	keyRouteSkipChannelRestricted = "channel_mapping_restricted"
-	keyRouteSkipCatalogAbsent     = "catalog_model_absent"
-	keyRouteSkipCatalogUnknown    = "catalog_unknown_with_sibling"
-	keyRouteSkipPlatformMismatch  = "platform_mismatch"
-	keyRouteSkipHydrateFailed     = "group_hydrate_failed"
+	keyRouteSkipUnauthorized     = "unauthorized"
+	keyRouteSkipModelNotAllowed  = "model_not_in_group_allowlist"
+	keyRouteSkipCatalogAbsent    = "catalog_model_absent"
+	keyRouteSkipCatalogUnknown   = "catalog_unknown_with_sibling"
+	keyRouteSkipPlatformMismatch = "platform_mismatch"
+	keyRouteSkipHydrateFailed    = "group_hydrate_failed"
 )
 
 func (r *apiKeyRouteIterator) recordSkip(reason string) {
@@ -588,7 +587,7 @@ func newAPIKeyRouteIterator(ctx context.Context, apiKey *APIKey, groupIDs []int6
 	hydrate func(context.Context, *APIKey, int64) (*APIKey, error),
 	resolveCandidate func(context.Context, *APIKey) (*APIKey, error),
 	catalog func(context.Context, *int64) groupModelsCatalog,
-	resolveMapping func(context.Context, *int64, string) (ChannelMappingResult, bool),
+	resolveMapping func(context.Context, int64, string) ChannelMappingResult,
 	fallbackModel func(context.Context, *Group, string) string,
 ) apiKeyRouteIterator {
 	groupIDs, constraintErr := securityPenaltyRouteCandidateIDs(ctx, apiKey, groupIDs)
@@ -685,10 +684,9 @@ func (r *apiKeyRouteIterator) loadNext() bool {
 			continue
 		}
 		routeCtx := ContextWithAPIKeyRoute(r.ctx, routed)
-		mapping, restricted := r.resolveMapping(routeCtx, routed.GroupID, r.requestedModel)
-		if restricted {
-			r.recordSkip(keyRouteSkipChannelRestricted)
-			continue
+		mapping := ChannelMappingResult{MappedModel: r.requestedModel}
+		if routed.GroupID != nil && r.resolveMapping != nil {
+			mapping = r.resolveMapping(routeCtx, *routed.GroupID, r.requestedModel)
 		}
 		model := mapping.MappedModel
 		if !mapping.Mapped && r.fallbackModel != nil {

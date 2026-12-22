@@ -1177,11 +1177,10 @@ func TestIsModelRestricted_CaseInsensitive(t *testing.T) {
 	require.False(t, restricted)
 }
 
-// --- 4.5 ResolveChannelMappingAndRestrict ---
-// 注意：模型限制检查已移至调度阶段（GatewayService.checkChannelPricingRestriction），
-// ResolveChannelMappingAndRestrict 仅做映射，restricted 始终为 false。
+// --- 4.5 ResolveChannelMapping ---
+// 注意：模型限制检查已移至调度阶段（GatewayService.checkChannelPricingRestriction）。
 
-func TestResolveChannelMappingAndRestrict_NilGroupID(t *testing.T) {
+func TestResolveChannelMapping_ZeroGroupID(t *testing.T) {
 	repo := &mockChannelRepository{
 		listAllFn: func(_ context.Context) ([]Channel, error) {
 			return nil, nil
@@ -1189,13 +1188,12 @@ func TestResolveChannelMappingAndRestrict_NilGroupID(t *testing.T) {
 	}
 	svc := newTestChannelService(repo)
 
-	mapping, restricted := svc.ResolveChannelMappingAndRestrict(context.Background(), nil, "claude-opus-4")
-	require.False(t, restricted)
+	mapping := svc.ResolveChannelMapping(context.Background(), 0, "claude-opus-4")
 	require.False(t, mapping.Mapped)
 	require.Equal(t, "claude-opus-4", mapping.MappedModel)
 }
 
-func TestResolveChannelMappingAndRestrict_WithMapping(t *testing.T) {
+func TestResolveChannelMapping_WithMappingWhenRestricted(t *testing.T) {
 	ch := Channel{
 		ID:             1,
 		Status:         StatusActive,
@@ -1213,14 +1211,12 @@ func TestResolveChannelMappingAndRestrict_WithMapping(t *testing.T) {
 	repo := makeStandardRepo(ch, map[int64]string{10: "anthropic"})
 	svc := newTestChannelService(repo)
 
-	gid := int64(10)
-	mapping, restricted := svc.ResolveChannelMappingAndRestrict(context.Background(), &gid, "claude-sonnet-4")
-	require.False(t, restricted) // restricted 始终为 false，限制检查在调度阶段
+	mapping := svc.ResolveChannelMapping(context.Background(), 10, "claude-sonnet-4")
 	require.True(t, mapping.Mapped)
 	require.Equal(t, "claude-sonnet-4-20250514", mapping.MappedModel)
 }
 
-func TestResolveChannelMappingAndRestrict_NoMapping(t *testing.T) {
+func TestResolveChannelMapping_NoMappingWhenRestricted(t *testing.T) {
 	ch := Channel{
 		ID:             1,
 		Status:         StatusActive,
@@ -1233,9 +1229,7 @@ func TestResolveChannelMappingAndRestrict_NoMapping(t *testing.T) {
 	repo := makeStandardRepo(ch, map[int64]string{10: "anthropic"})
 	svc := newTestChannelService(repo)
 
-	gid := int64(10)
-	mapping, restricted := svc.ResolveChannelMappingAndRestrict(context.Background(), &gid, "unknown-model")
-	require.False(t, restricted) // restricted 始终为 false，限制检查在调度阶段
+	mapping := svc.ResolveChannelMapping(context.Background(), 10, "unknown-model")
 	require.False(t, mapping.Mapped)
 	require.Equal(t, "unknown-model", mapping.MappedModel)
 }

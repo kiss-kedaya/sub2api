@@ -661,7 +661,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, reqModel)
 	forwardBody := openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 	seedOpenAIForwardImageIntentHint(c, channelMapping.Mapped, imageIntent)
 	forwardModel := openAIChannelForwardModel(channelMapping, reqModel)
@@ -1666,7 +1666,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMappingMsg, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	channelMappingMsg := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, reqModel)
 	mappedBodyForMessages := newOpenAIModelMappedBodyCache(body, h.gatewayService.ReplaceModelInBody)
 	// Schedule by the channel-mapped model, matching Responses and Chat Completions.
 	routingModel := service.NormalizeOpenAICompatRequestedModel(openAIChannelForwardModel(channelMappingMsg, reqModel))
@@ -3745,7 +3745,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射
-	channelMappingWS, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, reqModel)
+	channelMappingWS := resolveChannelMappingPtr(ctx, h.gatewayService, apiKey.GroupID, reqModel)
 	wsForwardModel := openAIChannelForwardModel(channelMappingWS, reqModel)
 
 	// Multi-turn WebSocket turns immediately reacquire user/key/account slots in
@@ -4401,7 +4401,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					effectiveModel = strings.TrimSpace(snap.mapping.MappedModel)
 				} else if strings.EqualFold(model, reqModel) && channelMappingWS.Mapped && strings.TrimSpace(channelMappingWS.MappedModel) != "" {
 					effectiveModel = strings.TrimSpace(channelMappingWS.MappedModel)
-				} else if mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, model); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+				} else if mapping := resolveChannelMappingPtr(ctx, h.gatewayService, apiKey.GroupID, model); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
 					effectiveModel = strings.TrimSpace(mapping.MappedModel)
 				}
 				payload = service.RewriteDeepSeekCallIDsForAccount(account, payload, effectiveModel)
@@ -4440,7 +4440,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					model = reqModel
 				}
 				setOpsRequestContext(c, model, true)
-				mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, model)
+				mapping := resolveChannelMappingPtr(ctx, h.gatewayService, apiKey.GroupID, model)
 				turnKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				if turnKey != nil && turnKey.Group != nil && strings.TrimSpace(mapping.MappedModel) != "" && turnKey.Group.IsModelDisabledBySubsite(mapping.MappedModel) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
@@ -4601,7 +4601,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if snap := turnChannelMapping.Load(); snap != nil && snap.turn == turn {
 						turnPricingMapping = snap.mapping
 					} else if turn > 1 && turnKey != nil {
-						turnPricingMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(turnBillingCtx, turnKey.GroupID, turnModel)
+						turnPricingMapping = resolveChannelMappingPtr(turnBillingCtx, h.gatewayService, turnKey.GroupID, turnModel)
 					}
 					turnPricingKind := service.BillingRequestKindToken
 					if turnImageIntent {
@@ -4697,7 +4697,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					turnPricing.freeze(turnAt)
 					if turn > 1 || !turnPreauth.has(turn) {
-						turnPreauthMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(turnBillingCtx, turnKey.GroupID, turnModel)
+						turnPreauthMapping := resolveChannelMappingPtr(turnBillingCtx, h.gatewayService, turnKey.GroupID, turnModel)
 						turnPreauthBody := openAIModelMappedBody(turnBody, turnPreauthMapping.Mapped, turnPreauthMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 						turnPreauthReqID := turnPreauth.nextRequestID(turn)
 						turnGuard, preauthErr := preauthorizeTextGatewayRequestWithID(
@@ -4797,7 +4797,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				if snapshot := turnChannelMapping.Load(); snapshot != nil && snapshot.turn == turn {
 					turnMapping = snapshot.mapping
 				} else {
-					turnMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, turnRequestedModel)
+					turnMapping = resolveChannelMappingPtr(ctx, h.gatewayService, apiKey.GroupID, turnRequestedModel)
 				}
 				if turnUpstreamModel == "" {
 					turnUpstreamModel = turnRequestedModel
@@ -5080,7 +5080,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					}
 					if strings.EqualFold(retryModel, reqModel) && channelMappingWS.Mapped && strings.TrimSpace(channelMappingWS.MappedModel) != "" {
 						retryModel = strings.TrimSpace(channelMappingWS.MappedModel)
-					} else if mapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(ctx, apiKey.GroupID, retryModel); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
+					} else if mapping := resolveChannelMappingPtr(ctx, h.gatewayService, apiKey.GroupID, retryModel); mapping.Mapped && strings.TrimSpace(mapping.MappedModel) != "" {
 						retryModel = strings.TrimSpace(mapping.MappedModel)
 					}
 					wsFirstMessage = service.RewriteDeepSeekCallIDsForAccount(account, wsAttemptMessage, retryModel)

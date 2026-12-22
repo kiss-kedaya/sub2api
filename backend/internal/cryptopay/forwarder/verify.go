@@ -109,6 +109,16 @@ func InspectHubOnChain(
 		res.OperatorAuthorized = isOp
 	}
 
+	allowlistRaw, err := ethCallBytes(ctx, caller, hub, EncodeEnforceTokenAllowlistCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: enforceTokenAllowlist() call failed: %w", err)
+	}
+	enforceAllowlist, err := DecodeBool(allowlistRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode enforceTokenAllowlist(): %w", err)
+	}
+	res.EnforceTokenAllowlist = enforceAllowlist
+
 	hashRaw, err := ethCallBytes(ctx, caller, hub, EncodeInitCodeHashCall())
 	if err != nil {
 		return res, fmt.Errorf("forwarder: initCodeHash() call failed: %w", err)

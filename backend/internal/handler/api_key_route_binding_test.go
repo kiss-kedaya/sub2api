@@ -29,8 +29,8 @@ func (s *routeBindingGatewayStub) ResolveAPIKeyRouteSubscription(_ context.Conte
 	return s.subscription, s.err
 }
 
-func (s *routeBindingGatewayStub) ResolveChannelMappingAndRestrict(context.Context, *int64, string) (service.ChannelMappingResult, bool) {
-	return s.mapping, false
+func (s *routeBindingGatewayStub) ResolveChannelMapping(context.Context, int64, string) service.ChannelMappingResult {
+	return s.mapping
 }
 
 func (s *routeBindingGatewayStub) ReplaceModelInBody(body []byte, model string) []byte {

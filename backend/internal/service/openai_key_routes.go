@@ -213,7 +213,7 @@ func (s *OpenAIGatewayService) selectAlongKeyRoutes(
 	}
 	sessionHash := routeSessionHashFromContext(ctx)
 	plan := planRouteGroups(ctx, s.routeGroupDeps(ctx, apiKey), apiKey, groupIDs, requestedModel, sessionHash)
-	routes := newAPIKeyRouteIterator(ctx, apiKey, plan.Order, requestedModel, s.hydrateAPIKeyGroup, nil, s.routeModelsCatalog, s.ResolveChannelMappingAndRestrict, openAIMessagesKeyRouteModel)
+	routes := newAPIKeyRouteIterator(ctx, apiKey, plan.Order, requestedModel, s.hydrateAPIKeyGroup, nil, s.routeModelsCatalog, s.ResolveChannelMapping, openAIMessagesKeyRouteModel)
 	routes.subsiteService = s.subsiteService
 	var lastErr error
 	var lastDecision OpenAIAccountScheduleDecision

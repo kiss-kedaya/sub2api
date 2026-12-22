@@ -705,8 +705,8 @@ func TestAPIKeyRouteCandidateRemembersTheListEntryItCameFrom(t *testing.T) {
 		func(context.Context, *int64) groupModelsCatalog {
 			return groupModelsCatalog{byPlatform: map[string][]string{PlatformOpenAI: {"gpt-5"}}, platforms: map[string]struct{}{PlatformOpenAI: {}}}
 		},
-		func(context.Context, *int64, string) (ChannelMappingResult, bool) {
-			return ChannelMappingResult{}, false
+		func(context.Context, int64, string) ChannelMappingResult {
+			return ChannelMappingResult{}
 		}, nil)
 	candidate, ok := routes.next()
 	require.True(t, ok)

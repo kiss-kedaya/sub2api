@@ -942,7 +942,7 @@ func (h *UsageHandler) DashboardSnapshotV2(c *gin.Context) {
 		if raw, hit := cache.Get(cacheKey, time.Now()); hit {
 			return raw, nil
 		}
-		loadCtx, cancel := context.WithTimeout(c.Request.Context(), userSnapshotV2LoadTimeout)
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), userSnapshotV2LoadTimeout)
 		defer cancel()
 
 		resp := gin.H{

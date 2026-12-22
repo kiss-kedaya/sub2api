@@ -273,7 +273,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 
 	// 解析渠道级模型映射
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, reqModel)
 
 	// 设置 max_tokens=1 + haiku 探测请求标识到 context 中
 	// 必须在 SetClaudeCodeClientContext 之前设置，因为 ClaudeCodeValidator 需要读取此标识进行绕过判断
@@ -3222,7 +3222,7 @@ func (h *GatewayHandler) CountTokens(c *gin.Context) {
 	}
 
 	// 解析渠道级模型映射，与 Messages 入口保持一致（支持渠道别名模型）。
-	channelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, parsedReq.Model)
+	channelMapping := resolveChannelMappingPtr(c.Request.Context(), h.gatewayService, apiKey.GroupID, parsedReq.Model)
 	routingModel := parsedReq.Model
 	if channelMapping.Mapped && strings.TrimSpace(channelMapping.MappedModel) != "" {
 		routingModel = strings.TrimSpace(channelMapping.MappedModel)

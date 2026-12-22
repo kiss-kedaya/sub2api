@@ -2,9 +2,7 @@ package rpc
 
 import (
 	"net/url"
-	"strconv"
 	"strings"
-	"sync/atomic"
 )
 
 // deniedRPC hosts are refused on every path: configured lists, automatic
@@ -61,31 +59,4 @@ func filterRPCList(endpoints string) []string {
 		list = append(list, trimmed)
 	}
 	return list
-}
-
-// Gas-price sanity. A node that answers below the floor is not asked again for
-// a price in this call; the floor itself is the answer so a signed transaction
-// is never underpriced just because one endpoint is broken.
-var defaultGasPriceFloorWei atomic.Int64
-
-// SetDefaultGasPriceFloor installs the process-wide floor in wei.
-func SetDefaultGasPriceFloor(wei int64) {
-	if wei > 0 {
-		defaultGasPriceFloorWei.Store(wei)
-	}
-}
-
-// DefaultGasPriceFloorWei returns the installed floor (0 when unset).
-func DefaultGasPriceFloorWei() int64 {
-	return defaultGasPriceFloorWei.Load()
-}
-
-// Gwei converts a gwei count to wei. Kept here so chain floors read as gwei.
-func Gwei(value float64) int64 {
-	return int64(value * 1e9)
-}
-
-// FormatWeiGwei renders wei as a gwei string for logs.
-func FormatWeiGwei(wei int64) string {
-	return strconv.FormatFloat(float64(wei)/1e9, 'f', -1, 64)
 }

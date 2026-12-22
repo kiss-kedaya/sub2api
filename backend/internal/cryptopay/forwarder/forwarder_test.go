@@ -185,15 +185,16 @@ func TestABIRoundTripEncodingAndDecoding(t *testing.T) {
 }
 
 type fakeHubCaller struct {
-	code             string
-	treasury         common.Address
-	factory          common.Address
-	paused           bool
-	operator         common.Address
-	operatorAllowed  bool
-	initCodeHash     common.Hash
-	predictionOffset common.Address // optional override to simulate mismatch
-	callErr          error
+	code                  string
+	treasury              common.Address
+	factory               common.Address
+	paused                bool
+	operator              common.Address
+	operatorAllowed       bool
+	enforceTokenAllowlist bool
+	initCodeHash          common.Hash
+	predictionOffset      common.Address // optional override to simulate mismatch
+	callErr               error
 }
 
 func (f *fakeHubCaller) Call(_ context.Context, method string, params any) (json.RawMessage, error) {
@@ -234,6 +235,10 @@ func (f *fakeHubCaller) Call(_ context.Context, method string, params any) (json
 			if f.operatorAllowed && addr == f.operator {
 				out[31] = 1
 			}
+		case SelectorEnforceTokenAllowlist:
+			if f.enforceTokenAllowlist {
+				out[31] = 1
+			}
 		case SelectorInitCodeHash:
 			out = f.initCodeHash
 		case SelectorPredictDepositAddress:
@@ -261,13 +266,14 @@ func TestVerifyHubOnChainFailClosed(t *testing.T) {
 
 	base := func() *fakeHubCaller {
 		return &fakeHubCaller{
-			code:            "0x6080604052",
-			treasury:        treasury,
-			factory:         hub,
-			paused:          false,
-			operator:        operator,
-			operatorAllowed: true,
-			initCodeHash:    initHash,
+			code:                  "0x6080604052",
+			treasury:              treasury,
+			factory:               hub,
+			paused:                false,
+			operator:              operator,
+			operatorAllowed:       true,
+			enforceTokenAllowlist: true,
+			initCodeHash:          initHash,
 		}
 	}
 
@@ -277,11 +283,19 @@ func TestVerifyHubOnChainFailClosed(t *testing.T) {
 	require.Equal(t, treasury, v.Treasury)
 	require.Equal(t, hub, v.Factory)
 	require.True(t, v.OperatorAuthorized)
+	require.True(t, v.EnforceTokenAllowlist)
 	require.False(t, v.Paused)
 	require.True(t, v.PredictionMatches)
 
-	// Empty bytecode
+	// EnforceTokenAllowlist=false reported accurately
 	c := base()
+	c.enforceTokenAllowlist = false
+	v, err = InspectHubOnChain(context.Background(), c, hub, operator)
+	require.NoError(t, err)
+	require.False(t, v.EnforceTokenAllowlist)
+
+	// Empty bytecode
+	c = base()
 	c.code = "0x"
 	_, err = VerifyHubOnChain(context.Background(), c, hub, treasury, operator, initHash)
 	require.ErrorIs(t, err, ErrHubNoCode)

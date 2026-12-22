@@ -64,7 +64,9 @@ const (
 	antigravitySingleAccountSmartRetryTotalMaxWait = 30 * time.Second
 
 	// MODEL_CAPACITY_EXHAUSTED 全局去重：重试全部失败后的 cooldown 时间
-	antigravityModelCapacityCooldown = 10 * time.Second
+	antigravityModelCapacityCooldown   = 10 * time.Second
+	antigravityModelCapacityMaxEntries = 256
+	antigravityModelCapacityMaxKeyLen  = 128
 )
 
 // antigravityPassthroughErrorMessages 透传给客户端的错误消息白名单（小写）
@@ -78,6 +80,35 @@ var (
 	modelCapacityExhaustedMu    sync.RWMutex
 	modelCapacityExhaustedUntil = make(map[string]time.Time) // modelName -> cooldown until
 )
+
+func recordModelCapacityExhausted(modelName string, now time.Time) {
+	if modelName == "" || len(modelName) > antigravityModelCapacityMaxKeyLen {
+		return
+	}
+	modelCapacityExhaustedMu.Lock()
+	defer modelCapacityExhaustedMu.Unlock()
+	for k, until := range modelCapacityExhaustedUntil {
+		if !now.Before(until) {
+			delete(modelCapacityExhaustedUntil, k)
+		}
+	}
+	if _, exists := modelCapacityExhaustedUntil[modelName]; !exists && len(modelCapacityExhaustedUntil) >= antigravityModelCapacityMaxEntries {
+		var oldestKey string
+		var oldestUntil time.Time
+		first := true
+		for k, until := range modelCapacityExhaustedUntil {
+			if first || until.Before(oldestUntil) {
+				oldestKey = k
+				oldestUntil = until
+				first = false
+			}
+		}
+		if !first {
+			delete(modelCapacityExhaustedUntil, oldestKey)
+		}
+	}
+	modelCapacityExhaustedUntil[modelName] = now.Add(antigravityModelCapacityCooldown)
+}
 
 const (
 	antigravityForwardBaseURLEnv  = "GATEWAY_ANTIGRAVITY_FORWARD_BASE_URL"
