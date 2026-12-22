@@ -278,13 +278,13 @@ func (s *WebhookSink) Send(ctx context.Context, cfg Config, ev Event) error {
 				return fmt.Errorf("webhook_url rejected: %w", urlvalidator.ErrOutboundTargetNotAllowed)
 			}
 		}
-		if _, err := urlvalidator.ValidateOutboundURL(ctx, endpoint, urlvalidator.OutboundPolicy{AllowInsecureHTTP: true}); err != nil {
+		if _, err := urlvalidator.ValidateOutboundURL(ctx, endpoint, urlvalidator.OutboundPolicy{}); err != nil {
 			return fmt.Errorf("webhook_url rejected: %w", err)
 		}
 	} else {
 		parsed, err := url.Parse(endpoint)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return fmt.Errorf("webhook_url must be an absolute http(s) URL")
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+			return fmt.Errorf("webhook_url must be an absolute https URL")
 		}
 	}
 	payload, err := json.Marshal(webhookPayload(ev))

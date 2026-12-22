@@ -106,6 +106,32 @@ func (r *ForwarderRuntime) recordNonceLocked(chain string, nonce uint64) {
 	}
 }
 
+// RollbackNonce rolls back or clears the in-memory operator nonce watermark for
+// chain under its chain lock when an unbroadcast forwarder sweep nonce is
+// released on the free-nonce path. When confirmed == 0, hasLastNonce is cleared
+// instead of subtracting 1 (which would underflow uint64 to MaxUint64).
+func (r *ForwarderRuntime) RollbackNonce(chain string, releasedNonce, confirmed uint64) {
+	if r == nil {
+		return
+	}
+	unlock := r.lockChain(chain)
+	defer unlock()
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if !r.hasLastNonce[chain] || r.lastNonce[chain] < releasedNonce {
+		return
+	}
+	if confirmed == 0 {
+		r.hasLastNonce[chain] = false
+		delete(r.lastNonce, chain)
+		return
+	}
+	target := confirmed - 1
+	if target < r.lastNonce[chain] {
+		r.lastNonce[chain] = target
+	}
+}
+
 func (r *ForwarderRuntime) tokenAllowed(chain string, token common.Address) bool {
 	if r == nil || len(r.AllowedTokens) == 0 {
 		return true
@@ -334,9 +360,9 @@ func (e *Executor) resolveForwarderMetaForVerify(ctx context.Context, chain stri
 	return meta, true, nil
 }
 
-func (p *Planner) isForwarderBalance(ctx context.Context, chain string, index uint32, address string) bool {
+func (p *Planner) isForwarderBalance(ctx context.Context, chain string, index uint32, address string) (bool, error) {
 	if p == nil || p.forwarder == nil || isSolanaChain(chain) {
-		return false
+		return false, nil
 	}
 	var (
 		kind string
@@ -347,7 +373,16 @@ func (p *Planner) isForwarderBalance(ctx context.Context, chain string, index ui
 	} else if p.db != nil {
 		kind, _, err = lookupForwarderPoolRow(ctx, p.db, index, address, true)
 	}
-	return err == nil && kind == forwarder.AddressKindCreate2Forwarder
+	if err != nil {
+		return false, err
+	}
+	if kind == "" || kind == forwarder.AddressKindHDEOA {
+		return false, nil
+	}
+	if kind == forwarder.AddressKindCreate2Forwarder {
+		return true, nil
+	}
+	return false, fmt.Errorf("unsupported pool address_kind %q", kind)
 }
 
 func (e *Executor) verifyForwarderHubOnce(ctx context.Context, pool *rpc.Pool, chain string, meta *ForwarderMeta) error {

@@ -85,10 +85,11 @@ func (e *Executor) jobAgeMinutes(ctx context.Context, id int64) (int64, error) {
 //     act on a nonce gap (latest < nonce) and never blind-release gas == true.
 func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, j *sweepJob, gas, allowRebroadcast bool) (bool, error) {
 	hash, raw, nonceStr, address := j.SweepHash, j.SweepRaw, j.SweepNonce, j.Address
+	isFwd := false
 	if gas {
 		hash, raw, nonceStr, address = j.GasHash, j.GasRaw, j.GasNonce, j.GasPayer
 	} else if !isSolanaChain(j.Chain) {
-		isFwd := j.AddressKind == "create2_forwarder"
+		isFwd = j.AddressKind == "create2_forwarder"
 		if !isFwd {
 			_, detected, detErr := e.resolveForwarderMetaForVerify(ctx, j.Chain, j.DerivationIndex, j.Address, true, j.AddressKind)
 			if detErr != nil {
@@ -217,7 +218,15 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	if allRejectedKnown {
 		reason := fmt.Sprintf("%stx absent and rejected across %d replays; nonce %d is still free; released",
 			staleReleasePrefix, staleRebroadcasts, nonce)
-		return true, e.markStaleReleased(ctx, j, gas, reason)
+		if err := e.markStaleReleased(ctx, j, gas, reason); err != nil {
+			return false, err
+		}
+		if gas {
+			e.gasSequencer.RollbackNonce(j.Chain, nonce, latest)
+		} else if isFwd {
+			e.forwarder.RollbackNonce(j.Chain, nonce, latest)
+		}
+		return true, nil
 	}
 	return false, nil
 }
@@ -253,6 +262,11 @@ func isPermanentRejection(err error) bool {
 func (e *Executor) markStaleReleased(ctx context.Context, j *sweepJob, gas bool, reason string) error {
 	slog.Error("[cryptopay] stale sweep transaction released",
 		"job_id", j.ID, "chain", j.Chain, "gas", gas, "reason", reason)
+	oldStatus, oldErr := j.Status, j.Error
 	j.Status, j.Error = "failed", reason
-	return e.saveJob(ctx, j)
+	if err := e.saveJob(ctx, j); err != nil {
+		j.Status, j.Error = oldStatus, oldErr
+		return err
+	}
+	return nil
 }

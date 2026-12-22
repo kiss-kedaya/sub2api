@@ -336,7 +336,10 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 		if usdValue < minAmount {
 			continue
 		}
-		isFwd := p.isForwarderBalance(ctx, chain, balance.DerivationIndex, balance.Address)
+		isFwd, fwdErr := p.isForwarderBalance(ctx, chain, balance.DerivationIndex, balance.Address)
+		if fwdErr != nil {
+			return nil, 0, fmt.Errorf("resolve forwarder address kind %s/%s: %w", chain, balance.Address, fwdErr)
+		}
 		if isNativeToken(balance.Token) && !isSolanaChain(chain) && !isFwd {
 			// A native EVM sweep must leave the fee behind, so anything at or
 			// below that reserve cannot be swept at all. Solana uses Vault Hot

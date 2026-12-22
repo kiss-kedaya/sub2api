@@ -288,6 +288,8 @@ func TestNormalizeConfigNativePriceFeed(t *testing.T) {
 
 func TestNormalizeConfigRejectsPrivateExplorerAndWebhookURLs(t *testing.T) {
 	for _, bad := range []string{
+		"http://api.bscscan.com/v2/api",
+		"http://api.etherscan.io/v2/api",
 		"http://127.0.0.1:8080/api",
 		"http://localhost/api",
 		"http://169.254.169.254/latest/meta-data",
@@ -310,6 +312,8 @@ func TestNormalizeConfigRejectsPrivateExplorerAndWebhookURLs(t *testing.T) {
 	}
 
 	for _, bad := range []string{
+		"http://api.day.app/my-bark-key",
+		"http://hook.example.com/push",
 		"http://127.0.0.1:8080/push",
 		"http://localhost/push",
 		"http://169.254.169.254/latest/meta-data",
@@ -328,6 +332,14 @@ func TestNormalizeConfigRejectsPrivateExplorerAndWebhookURLs(t *testing.T) {
 		}); err == nil {
 			t.Fatalf("unsafe notify.webhook_url %q was accepted", bad)
 		}
+	}
+
+	// Valid public HTTPS explorer & Bark webhook URLs remain accepted.
+	if _, err := NormalizeConfig(CryptoConfig{
+		ExplorerAPIURL: map[string]string{ChainBSC: "https://api.bscscan.com/v2/api"},
+		Notify:         &CryptoNotifyConfig{Enabled: true, WebhookURL: "https://api.day.app/test-device-key"},
+	}); err != nil {
+		t.Fatalf("valid HTTPS explorer & notify URLs were rejected: %v", err)
 	}
 }
 

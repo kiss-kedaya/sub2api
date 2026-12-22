@@ -5,6 +5,8 @@ package sweeper
 import (
 	"context"
 	"crypto/ed25519"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -16,12 +18,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/stretchr/testify/require"
+	sqlite "modernc.org/sqlite"
 )
 
 func sweepTestSolKeypair(seed byte) (solanago.PrivateKey, string) {
@@ -857,4 +861,209 @@ func TestSolanaSweeperInvalidLastValidBlockHeight(t *testing.T) {
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
+}
+
+func TestSolanaRevertedSweepCircuitBreakerAndExpiredBlockhash(t *testing.T) {
+	registerSweeperSQLiteNowOnce.Do(func() {
+		_ = sqlite.RegisterScalarFunction("NOW", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+			return time.Now().UTC().Format(time.RFC3339Nano), nil
+		})
+	})
+
+	newSolanaSweepSQLite := func(t *testing.T) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		_, err = db.Exec(`CREATE TABLE sweep_records (
+			id INTEGER PRIMARY KEY,
+			chain TEXT NOT NULL,
+			from_address TEXT NOT NULL,
+			to_address TEXT NOT NULL DEFAULT '',
+			token TEXT NOT NULL,
+			amount TEXT NOT NULL DEFAULT '0',
+			raw_amount TEXT NOT NULL DEFAULT '0',
+			token_decimals INTEGER NOT NULL DEFAULT 6,
+			derivation_index INTEGER NOT NULL DEFAULT 0,
+			status TEXT NOT NULL,
+			error TEXT NOT NULL DEFAULT '',
+			job_version INTEGER NOT NULL DEFAULT 1,
+			revision INTEGER NOT NULL DEFAULT 0,
+			confirmations_required TEXT NOT NULL DEFAULT '1',
+			gas_payer TEXT NOT NULL DEFAULT '',
+			gas_amount TEXT NOT NULL DEFAULT '',
+			gas_nonce TEXT NOT NULL DEFAULT '',
+			gas_raw_tx TEXT NOT NULL DEFAULT '',
+			gas_tx_hash TEXT NOT NULL DEFAULT '',
+			gas_confirmed BOOLEAN NOT NULL DEFAULT 0,
+			sweep_nonce TEXT NOT NULL DEFAULT '',
+			sweep_raw_tx TEXT NOT NULL DEFAULT '',
+			sweep_tx_hash TEXT NOT NULL DEFAULT '',
+			updated_at TEXT
+		)`)
+		require.NoError(t, err)
+		return db
+	}
+
+	insertSolJob := func(t *testing.T, db *sql.DB, id int64, depAddr, destAddr, token, rawB64, sig string) *sweepJob {
+		t.Helper()
+		_, err := db.Exec(`INSERT INTO sweep_records
+			(id, chain, from_address, to_address, token, amount, raw_amount, token_decimals, derivation_index,
+			 status, error, job_version, revision, confirmations_required, sweep_nonce, sweep_raw_tx, sweep_tx_hash)
+			VALUES (?, 'solana', ?, ?, ?, '1', '1000000', 6, 1, 'sweep_pending', '', 1, 1, '1', '310000100', ?, ?)`,
+			id, depAddr, destAddr, token, rawB64, sig)
+		require.NoError(t, err)
+		return &sweepJob{
+			PlanEntry: PlanEntry{
+				Chain: "solana", Address: depAddr, DerivationIndex: 1,
+				Token: token, RawAmount: big.NewInt(1_000_000), Decimals: 6,
+			},
+			ID: id, Revision: 1, Version: 1, Destination: destAddr,
+			Status: "sweep_pending", Confirmations: 1,
+			SweepNonce: "310000100", SweepRaw: rawB64, SweepHash: sig,
+		}
+	}
+
+	depPriv, depAddr := sweepTestSolKeypair(61)
+	_, destAddr := sweepTestSolKeypair(62)
+	hotPriv, _ := sweepTestSolKeypair(63)
+	blockhash := sweepTestSolPubkey(64)
+	rawB64, txSig := buildRealSignedSolanaSweepTx(t, hotPriv, depPriv, SolanaSignRequest{
+		Index: 1, Token: solrpc.USDTMint, Decimals: 6, To: destAddr,
+		Amount: 1_000_000, RecentBlockhash: blockhash,
+	})
+
+	t.Run("expired blockhashes do NOT increment revert count; 1st revert replans; 2nd consecutive revert pauses manual_review", func(t *testing.T) {
+		db := newSolanaSweepSQLite(t)
+		var mode atomic.Int32 // 0 = expired blockhash, 1 = on-chain revert, 2 = post-height recheck revert
+		var statusCallCount atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int    `json:"id"`
+				Method string `json:"method"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch req.Method {
+			case "getSignatureStatuses":
+				n := statusCallCount.Add(1)
+				switch mode.Load() {
+				case 0:
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": []any{nil}}})
+				case 1:
+					_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": []any{map[string]any{"slot": 321_000_000, "err": map[string]any{"InstructionError": []any{0, "Custom"}}, "confirmationStatus": "finalized"}}}})
+				case 2:
+					if n == 1 {
+						_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": []any{nil}}})
+					} else {
+						_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": []any{map[string]any{"slot": 321_000_001, "err": map[string]any{"InstructionError": []any{0, "Custom"}}, "confirmationStatus": "finalized"}}}})
+					}
+				}
+			case "getBlockHeight":
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": uint64(310_000_200)})
+			}
+		}))
+		defer srv.Close()
+
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}, Config{
+			HotWalletSolana: destAddr,
+			Confirmations:   map[string]uint64{"solana": 1},
+		}, nil, nil, 0)
+		solClient := solrpc.NewClient(pool)
+
+		// Two expired blockhash jobs must release as failed without consuming the revert budget.
+		mode.Store(0)
+		for _, id := range []int64{1, 2} {
+			expJob := insertSolJob(t, db, id, depAddr, destAddr, solrpc.USDTMint, rawB64, txSig)
+			out, err := exec.settleSolanaSweep(context.Background(), solClient, expJob)
+			require.NoError(t, err)
+			require.Equal(t, "failed", out.Status)
+			require.Contains(t, out.Error, "solana blockhash expired")
+		}
+
+		// 1st on-chain revert (after two expired blockhashes) MUST still release once for replan.
+		mode.Store(1)
+		rev1 := insertSolJob(t, db, 3, depAddr, destAddr, solrpc.USDTMint, rawB64, txSig)
+		out1, err := exec.settleSolanaSweep(context.Background(), solClient, rev1)
+		require.NoError(t, err)
+		require.Equal(t, "failed", out1.Status)
+		require.Contains(t, out1.Error, "reverted transfer released for replan")
+
+		// 2nd consecutive on-chain revert via post-height recheck MUST pause in manual_review.
+		statusCallCount.Store(0)
+		mode.Store(2)
+		rev2 := insertSolJob(t, db, 4, depAddr, destAddr, solrpc.USDTMint, rawB64, txSig)
+		out2, err := exec.settleSolanaSweep(context.Background(), solClient, rev2)
+		require.NoError(t, err)
+		require.Equal(t, "manual_review", out2.Status)
+		require.Contains(t, out2.Error, "paused after 2 consecutive reverted transfers")
+
+		var dbStatus, dbErr string
+		require.NoError(t, db.QueryRow(`SELECT status, error FROM sweep_records WHERE id=4`).Scan(&dbStatus, &dbErr))
+		require.Equal(t, "manual_review", dbStatus)
+		require.Contains(t, dbErr, "paused after 2 consecutive reverted transfers")
+	})
+
+	t.Run("observeSolanaSweep and reconcileSolanaSweep enforce consecutive-2-revert circuit breaker", func(t *testing.T) {
+		db := newSolanaSweepSQLite(t)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int    `json:"id"`
+				Method string `json:"method"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			if req.Method == "getSignatureStatuses" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{"value": []any{map[string]any{"slot": 321_000_000, "err": "AccountFrozen", "confirmationStatus": "finalized"}}},
+				})
+			}
+		}))
+		defer srv.Close()
+
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		exec := NewExecutor(db, map[string]*rpc.Pool{"solana": pool}, &fakeSolanaWallet{t: t, hotPriv: hotPriv, depPriv: depPriv, destLock: destAddr}, Config{
+			HotWalletSolana: destAddr,
+			Confirmations:   map[string]uint64{"solana": 1},
+		}, nil, nil, 0)
+		solClient := solrpc.NewClient(pool)
+
+		// 1st revert through observeSolanaSweep releases once for replan.
+		obsJob := insertSolJob(t, db, 10, depAddr, destAddr, solrpc.USDTMint, rawB64, txSig)
+		outObs, err := exec.observeSolanaSweep(context.Background(), solClient, obsJob)
+		require.NoError(t, err)
+		require.Equal(t, "failed", outObs.Status)
+		require.Contains(t, outObs.Error, "reverted transfer released for replan")
+
+		// 2nd consecutive revert through reconcileSolanaSweep pauses in manual_review.
+		recJob := insertSolJob(t, db, 11, depAddr, destAddr, solrpc.USDTMint, rawB64, txSig)
+		res := &ReconcileResult{JobID: recJob.ID, Chain: recJob.Chain, Status: recJob.Status}
+		outRec, err := exec.reconcileSolanaSweep(context.Background(), pool, recJob, res)
+		require.NoError(t, err)
+		require.Equal(t, ReconcileObserved, outRec.Action)
+		require.Equal(t, "manual_review", outRec.Status)
+		require.Contains(t, outRec.Message, "paused after 2 consecutive reverted transfers")
+	})
+
+	t.Run("sets manual_review BEFORE invoking handleRevertedManualReview and fails closed if saveJob fails", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectExec(`UPDATE sweep_records SET`).
+			WithArgs(int64(30), "manual_review", confirmedRevertedTransferError, "1", "", "", "", "", "", false, "310000100", rawB64, txSig, int64(1)).
+			WillReturnError(errors.New("db write failed"))
+
+		exec := NewExecutor(db, nil, nil, Config{HotWalletSolana: destAddr}, nil, nil, 0)
+		job := &sweepJob{
+			PlanEntry: PlanEntry{Chain: "solana", Address: depAddr, Token: solrpc.USDTMint, RawAmount: big.NewInt(1_000_000), Decimals: 6},
+			ID:        30, Revision: 1, Version: 1, Destination: destAddr, Status: "sweep_pending",
+			Confirmations: 1, SweepNonce: "310000100", SweepRaw: rawB64, SweepHash: txSig,
+		}
+		out, err := exec.handleSolanaRevertedSweep(context.Background(), job)
+		require.Error(t, err)
+		require.Equal(t, "pending", out.Status)
+		require.Equal(t, "sweep_pending", job.Status, "failed saveJob must not leave mutated manual_review in memory")
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

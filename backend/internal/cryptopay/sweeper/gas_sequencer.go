@@ -60,6 +60,31 @@ func (g *GasSequencer) chain(name string) *chainGasSequencer {
 	return c
 }
 
+// RollbackNonce rolls back or clears the in-memory lastNonce watermark for
+// chain under its chain lock when an unbroadcast gas nonce is released on the
+// free-nonce path. When confirmed == 0, hasLast is cleared instead of
+// subtracting 1 (which would underflow uint64 to MaxUint64).
+func (g *GasSequencer) RollbackNonce(chain string, releasedNonce, confirmed uint64) {
+	if g == nil {
+		return
+	}
+	chainSeq := g.chain(chain)
+	chainSeq.mu.Lock()
+	defer chainSeq.mu.Unlock()
+	if !chainSeq.hasLast || chainSeq.lastNonce < releasedNonce {
+		return
+	}
+	if confirmed == 0 {
+		chainSeq.hasLast = false
+		chainSeq.lastNonce = 0
+		return
+	}
+	target := confirmed - 1
+	if target < chainSeq.lastNonce {
+		chainSeq.lastNonce = target
+	}
+}
+
 type gasInFlightRow struct {
 	id     int64
 	nonce  uint64

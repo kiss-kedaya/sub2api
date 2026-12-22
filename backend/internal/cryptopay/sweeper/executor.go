@@ -1048,17 +1048,15 @@ func (e *Executor) handleRevertedManualReview(ctx context.Context, job *sweepJob
 		out.Error = pausedErr
 		return out, nil
 	}
-	job.Status = "failed"
-	job.Error = "stale pending released: reverted transfer released for replan"
+	releasedErr := "stale pending released: reverted transfer released for replan"
 	if _, err := e.queries().ExecContext(ctx,
 		`UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW() WHERE id=$1 AND status='manual_review'`,
-		job.ID, job.Error); err != nil {
+		job.ID, releasedErr); err != nil {
 		return pendingError(job, atStep(StepPersist, err))
 	}
-	out := job.outcome()
-	out.Status = "failed"
-	out.Error = job.Error
-	return out, nil
+	job.Status = "failed"
+	job.Error = releasedErr
+	return job.outcome(), nil
 }
 
 func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error) {
@@ -1522,7 +1520,9 @@ func pendingError(job *sweepJob, err error) (SweepEntry, error) {
 	// already did (the limiter keys on job, step and category, not on the message).
 	logJobFailure("[cryptopay] sweep job could not advance", job, err)
 	out := job.outcome()
-	if out.Status == "swept" { // final persistence may have failed
+	if out.Status == "swept" || (out.Status == "failed" && (hasStorageFailure(err) || stepOf(err) == StepPersist)) {
+		// Persistence of a terminal transition may have failed; keep the entry
+		// pending so callers do not assume the transition was durably saved.
 		out.Status = "pending"
 	}
 	out.Error = rpc.SafeError(err)

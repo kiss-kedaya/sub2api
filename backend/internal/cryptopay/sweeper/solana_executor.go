@@ -436,7 +436,7 @@ func (e *Executor) settleSolanaSweep(ctx context.Context, solClient *solrpc.Clie
 	case receiptConfirmed:
 		return e.markSolanaSwept(ctx, job)
 	case receiptReverted:
-		return e.releaseSolanaJob(ctx, job, "stale pending released: solana transaction failed on-chain")
+		return e.handleSolanaRevertedSweep(ctx, job)
 	case receiptWaiting:
 		return e.observeSolanaSweep(ctx, solClient, job)
 	}
@@ -472,7 +472,7 @@ func (e *Executor) settleSolanaSweep(ctx context.Context, solClient *solrpc.Clie
 		case receiptConfirmed:
 			return e.markSolanaSwept(ctx, job)
 		case receiptReverted:
-			return e.releaseSolanaJob(ctx, job, "stale pending released: solana transaction failed on-chain")
+			return e.handleSolanaRevertedSweep(ctx, job)
 		case receiptWaiting:
 			return e.observeSolanaSweep(ctx, solClient, job)
 		case receiptAbsent:
@@ -514,7 +514,7 @@ func (e *Executor) observeSolanaSweep(ctx context.Context, solClient *solrpc.Cli
 		case receiptConfirmed:
 			return e.markSolanaSwept(ctx, job)
 		case receiptReverted:
-			return e.releaseSolanaJob(ctx, job, "stale pending released: solana transaction failed on-chain")
+			return e.handleSolanaRevertedSweep(ctx, job)
 		}
 		if e.confirmationDeadline.IsZero() || !time.Now().Before(e.confirmationDeadline) {
 			return job.outcome(), nil
@@ -545,16 +545,34 @@ func (e *Executor) markSolanaSwept(ctx context.Context, job *sweepJob) (SweepEnt
 	return job.outcome(), nil
 }
 
+const confirmedRevertedTransferError = "confirmed transaction reverted; automatic replacement/funding refused"
+
+// handleSolanaRevertedSweep enforces the consecutive-2-revert manual_review
+// circuit breaker for confirmed on-chain Solana execution reverts (matching
+// EVM's pattern). It persists status='manual_review' BEFORE calling
+// handleRevertedManualReview so the revert-streak count includes this row and
+// the status='manual_review' guard matches cleanly. Expired blockhashes never
+// call this path and never increment the revert streak.
+func (e *Executor) handleSolanaRevertedSweep(ctx context.Context, job *sweepJob) (SweepEntry, error) {
+	oldStatus, oldErr := job.Status, job.Error
+	job.Status = "manual_review"
+	job.Error = confirmedRevertedTransferError
+	if err := e.saveJob(ctx, job); err != nil {
+		job.Status, job.Error = oldStatus, oldErr
+		return pendingError(job, err)
+	}
+	return e.handleRevertedManualReview(ctx, job)
+}
+
 func (e *Executor) releaseSolanaJob(ctx context.Context, job *sweepJob, reason string) (SweepEntry, error) {
+	oldStatus, oldErr := job.Status, job.Error
 	job.Status = "failed"
 	job.Error = reason
 	if err := e.saveJob(ctx, job); err != nil {
+		job.Status, job.Error = oldStatus, oldErr
 		return pendingError(job, err)
 	}
-	out := job.outcome()
-	out.Status = "failed"
-	out.Error = job.Error
-	return out, nil
+	return job.outcome(), nil
 }
 
 func checkSolanaSweptAudit(ctx context.Context, pool *rpc.Pool, job *sweepJob) (sweptObservation, string, error) {

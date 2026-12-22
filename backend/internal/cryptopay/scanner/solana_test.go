@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 	solanago "github.com/gagliardetto/solana-go"
 	"github.com/stretchr/testify/require"
 )
@@ -732,4 +734,167 @@ func TestSolanaWorkerNullGetTxRetriesPaginationAndSweepInvalidation(t *testing.T
 	worker.InvalidateAddressSnapshot(userAddr)
 	require.NoError(t, worker.RunHotPass(context.Background()))
 	require.Len(t, handler.credited, 2, fmt.Sprintf("expected equal-value redeposit after sweep invalidation, got %d", len(handler.credited)))
+}
+
+type failingDepositHandler struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (h *failingDepositHandler) Process(_ context.Context, _ Transfer, _ int) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.calls++
+	return false, h.err
+}
+
+func (h *failingDepositHandler) ProcessPending(_ context.Context, _ Transfer, _ int) error {
+	return nil
+}
+
+func TestSolanaWorkerCursorAdvancementOnRateUnavailableOnly(t *testing.T) {
+	newHarness := func(t *testing.T, processErr error) (*SolanaWorker, *failingDepositHandler, *atomic.Int32, string, string, string) {
+		t.Helper()
+		userAddr := testSolPubkey(101)
+		extSender := testSolPubkey(102)
+		usdtATA, err := solrpc.DeriveATA(userAddr, solrpc.USDTMint)
+		require.NoError(t, err)
+		txSig := testSolSig(105)
+		blockhash := testSolPubkey(106)
+
+		var getTxCalls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     int               `json:"id"`
+				Method string            `json:"method"`
+				Params []json.RawMessage `json:"params"`
+			}
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			switch req.Method {
+			case "getSlot":
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": uint64(350_000_100)})
+			case "getMultipleAccounts":
+				var keys []string
+				require.NoError(t, json.Unmarshal(req.Params[0], &keys))
+				vals := make([]any, len(keys))
+				for i, k := range keys {
+					switch k {
+					case userAddr:
+						vals[i] = map[string]any{"lamports": 0, "owner": solanago.SystemProgramID.String(), "data": []string{"", "base64"}}
+					case usdtATA:
+						buf := make([]byte, 8)
+						binary.LittleEndian.PutUint64(buf, 15_000_000)
+						vals[i] = map[string]any{
+							"lamports": 2039280,
+							"owner":    solanago.TokenProgramID.String(),
+							"data":     []string{base64.StdEncoding.EncodeToString(buf), "base64"},
+						}
+					}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{"value": vals}})
+			case "getSignaturesForAddress":
+				var target string
+				require.NoError(t, json.Unmarshal(req.Params[0], &target))
+				if target == usdtATA {
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0", "id": req.ID,
+						"result": []map[string]any{
+							{"signature": txSig, "slot": 350_000_099, "err": nil, "confirmationStatus": "finalized"},
+						},
+					})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": []any{}})
+			case "getTransaction":
+				getTxCalls.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"jsonrpc": "2.0", "id": req.ID,
+					"result": map[string]any{
+						"slot": 350_000_099,
+						"meta": map[string]any{
+							"err":          nil,
+							"preBalances":  []uint64{10_000_000, 0, 0},
+							"postBalances": []uint64{9_995_000, 0, 0},
+							"preTokenBalances": []map[string]any{
+								{"accountIndex": 1, "mint": solrpc.USDTMint, "owner": extSender, "uiTokenAmount": map[string]any{"amount": "50000000", "decimals": 6}},
+							},
+							"postTokenBalances": []map[string]any{
+								{"accountIndex": 1, "mint": solrpc.USDTMint, "owner": extSender, "uiTokenAmount": map[string]any{"amount": "35000000", "decimals": 6}},
+								{"accountIndex": 2, "mint": solrpc.USDTMint, "owner": userAddr, "uiTokenAmount": map[string]any{"amount": "15000000", "decimals": 6}},
+							},
+						},
+						"transaction": map[string]any{
+							"signatures": []string{txSig},
+							"message": map[string]any{
+								"recentBlockhash": blockhash,
+								"accountKeys": []map[string]any{
+									{"pubkey": extSender, "signer": true},
+									{"pubkey": testSolPubkey(107), "signer": false},
+									{"pubkey": usdtATA, "signer": false},
+								},
+							},
+						},
+					},
+				})
+			}
+		}))
+		t.Cleanup(srv.Close)
+
+		handler := &failingDepositHandler{err: processErr}
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		worker := NewSolanaWorker(nil, pool, nil, handler, nil, 5*time.Second)
+		worker.MarkHot(userAddr)
+		return worker, handler, &getTxCalls, userAddr, usdtATA, txSig
+	}
+
+	t.Run("usdtrate.ErrUnavailable advances signature cursor and avoids burning getTransaction quota", func(t *testing.T) {
+		rateErr := fmt.Errorf("credit rate unavailable: %w", usdtrate.ErrUnavailable)
+		worker, handler, getTxCalls, userAddr, usdtATA, txSig := newHarness(t, rateErr)
+
+		require.NoError(t, worker.RunHotPass(context.Background()))
+		require.Equal(t, int32(1), getTxCalls.Load())
+		require.Equal(t, 1, handler.calls)
+
+		worker.mu.Lock()
+		gotCursor := worker.lastSigByAddr[usdtATA]
+		_, sigProcessed := worker.processedSigs[userAddr+"|"+txSig]
+		worker.mu.Unlock()
+		require.Equal(t, txSig, gotCursor, "signature cursor must advance on usdtrate.ErrUnavailable")
+		require.True(t, sigProcessed, "signature must be marked processed after pending row persisted")
+
+		// Second pass must NOT re-fetch getTransaction because cursor and balance snapshot advanced.
+		require.NoError(t, worker.RunHotPass(context.Background()))
+		require.Equal(t, int32(1), getTxCalls.Load(), "must not burn getTransaction RPC quota during rate outage")
+	})
+
+	t.Run("generic DB or handler error does NOT advance signature cursor and retries on next pass", func(t *testing.T) {
+		dbErr := errors.New("database connection lost")
+		worker, handler, getTxCalls, userAddr, usdtATA, txSig := newHarness(t, dbErr)
+
+		err := worker.RunHotPass(context.Background())
+		require.Error(t, err)
+		require.ErrorIs(t, err, dbErr)
+		require.Equal(t, int32(1), getTxCalls.Load())
+		require.Equal(t, 1, handler.calls)
+
+		worker.mu.Lock()
+		gotCursor := worker.lastSigByAddr[usdtATA]
+		_, sigProcessed := worker.processedSigs[userAddr+"|"+txSig]
+		worker.mu.Unlock()
+		require.Empty(t, gotCursor, "generic error must NEVER advance signature cursor")
+		require.False(t, sigProcessed, "generic error must NEVER mark signature processed")
+
+		// Once DB recovers, next pass retries and succeeds.
+		handler.mu.Lock()
+		handler.err = nil
+		handler.mu.Unlock()
+		require.NoError(t, worker.RunHotPass(context.Background()))
+		require.Equal(t, int32(2), getTxCalls.Load())
+
+		worker.mu.Lock()
+		gotCursor = worker.lastSigByAddr[usdtATA]
+		worker.mu.Unlock()
+		require.Equal(t, txSig, gotCursor)
+	})
 }

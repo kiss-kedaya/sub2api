@@ -844,7 +844,7 @@ func normalizeNativeScan(cfg *CryptoConfig, def CryptoConfig) error {
 			continue // keep the built-in default for this chain
 		}
 		if !validPublicExplorerURL(root) {
-			return fmt.Errorf("crypto config: explorer_api_url for chain %q must be a public absolute http(s) URL without query string", chain)
+			return fmt.Errorf("crypto config: explorer_api_url for chain %q must be a public absolute https URL without query string", chain)
 		}
 		urls[key] = strings.TrimSuffix(root, "/")
 	}
@@ -976,8 +976,23 @@ func validPublicOutboundURL(endpoint string, allowPrivate bool) bool {
 	return true
 }
 
-func validPublicExplorerURL(endpoint string) bool {
+// validPublicHTTPSOutboundURL validates a credential-bearing public outbound
+// URL (explorer API endpoints carrying apikey, notify/Bark webhook URLs
+// carrying bearer device keys) and strictly enforces HTTPS transport without
+// altering validPublicOutboundURL for other callers.
+func validPublicHTTPSOutboundURL(endpoint string) bool {
 	if !validPublicOutboundURL(endpoint, false) {
+		return false
+	}
+	parsed, err := url.Parse(strings.Trim(endpoint, " "))
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	return true
+}
+
+func validPublicExplorerURL(endpoint string) bool {
+	if !validPublicHTTPSOutboundURL(endpoint) {
 		return false
 	}
 	parsed, err := url.Parse(strings.TrimSpace(endpoint))

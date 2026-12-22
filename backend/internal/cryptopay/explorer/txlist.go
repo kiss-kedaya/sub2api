@@ -119,7 +119,7 @@ func isPublicExplorerRoot(root string) bool {
 	if urlvalidator.HasControlOrBackslash(root) {
 		return false
 	}
-	validated, err := urlvalidator.ValidateHTTPURL(root, true, urlvalidator.ValidationOptions{})
+	validated, err := urlvalidator.ValidateHTTPSURL(root, urlvalidator.ValidationOptions{})
 	if err != nil {
 		return false
 	}
@@ -156,7 +156,7 @@ func NewClient(cfg Config) (*Client, error) {
 			return nil, fmt.Errorf("explorer: invalid endpoint for chain %q", chain)
 		}
 		parsed, err := url.Parse(root)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
 			return nil, fmt.Errorf("explorer: invalid endpoint for chain %q", chain)
 		}
 		if parsed.RawQuery != "" {
@@ -269,7 +269,7 @@ func (c *Client) TxList(ctx context.Context, chain, address string, startBlock, 
 
 func (c *Client) fetch(ctx context.Context, endpoint string) ([]Tx, error) {
 	if !c.customClient {
-		if _, err := urlvalidator.ValidateOutboundURL(ctx, endpoint, urlvalidator.OutboundPolicy{AllowInsecureHTTP: true}); err != nil {
+		if _, err := urlvalidator.ValidateOutboundURL(ctx, endpoint, urlvalidator.OutboundPolicy{}); err != nil {
 			return nil, &APIError{Message: "outbound", Detail: err.Error(), Retryable: false}
 		}
 	}

@@ -67,11 +67,24 @@ func newBalanceReader(db *sql.DB, decimals map[string]int) *balanceReader {
 	return &balanceReader{db: db, decimals: decimals}
 }
 
+const maxTokenDecimals = 18
+
 // tokenDecimalsKey builds the balanceReader/executor lookup key for one
 // (chain, contract) pair. EVM contracts compare case-insensitively while
 // Solana SPL mints are Base58 and remain case-sensitive.
 func tokenDecimalsKey(chain, contract string) string {
 	return strings.ToLower(strings.TrimSpace(chain)) + "|" + NormalizeToken(chain, contract)
+}
+
+func (b *balanceReader) tokenDecimals(chain, token string) (int, error) {
+	if b == nil {
+		return 0, fmt.Errorf("missing token decimals for %s/%s", chain, token)
+	}
+	decimals, ok := b.decimals[tokenDecimalsKey(chain, token)]
+	if !ok || decimals <= 0 || decimals > maxTokenDecimals {
+		return 0, fmt.Errorf("missing or invalid token decimals (%d) for %s/%s", decimals, chain, token)
+	}
+	return decimals, nil
 }
 
 // UnsweptBalances returns (address, token, raw) for credited deposits with
@@ -142,11 +155,10 @@ func (b *balanceReader) UnsweptBalances(ctx context.Context, chain string) ([]sw
 		// Decimals come from the chain's token config: deriving them from
 		// the stored rows cannot work (the NUMERIC column loses precision
 		// information) and a wrong guess shifts the amount by orders of
-		// magnitude. Lookup is per token contract because one chain now
-		// watches several assets with different decimals.
-		decimals := b.decimals[tokenDecimalsKey(chain, token)]
-		if decimals == 0 {
-			decimals = 6
+		// magnitude. Fail closed when decimals are missing or invalid.
+		decimals, err := b.tokenDecimals(chain, token)
+		if err != nil {
+			return nil, fmt.Errorf("read unswept balance: %w", err)
 		}
 		raw, err := decimalToRaw(amount.String, decimals)
 		if err != nil {
@@ -198,9 +210,9 @@ func (b *balanceReader) CurrentBalance(ctx context.Context, chain, address, toke
 	if !index.Valid || index.Int64 < 0 || index.Int64 > math.MaxUint32 {
 		return nil, fmt.Errorf("sweep address assignment is missing or invalid")
 	}
-	decimals := b.decimals[tokenDecimalsKey(chain, token)]
-	if decimals == 0 {
-		decimals = 6
+	decimals, err := b.tokenDecimals(chain, token)
+	if err != nil {
+		return nil, fmt.Errorf("read current sweep balance: %w", err)
 	}
 	raw, err := decimalToRaw(amount, decimals)
 	if err != nil {
@@ -213,6 +225,9 @@ func (b *balanceReader) CurrentBalance(ctx context.Context, chain, address, toke
 // decimalToRaw converts a NUMERIC string ("12.345678") into raw units for
 // the token's decimals ("12345678" at 6 decimals).
 func decimalToRaw(value string, decimals int) (*big.Int, error) {
+	if decimals < 0 || decimals > maxTokenDecimals {
+		return nil, fmt.Errorf("invalid decimals %d", decimals)
+	}
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return big.NewInt(0), nil
