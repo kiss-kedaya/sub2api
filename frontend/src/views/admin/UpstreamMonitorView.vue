@@ -45,7 +45,7 @@
       <!-- Single-layer underline workspace tabs (visually lighter than OperationsAreaNav pills above) -->
       <div class="border-b border-default">
         <nav
-          class="-mb-px flex w-fit max-w-full items-center gap-1 overflow-x-auto scrollbar-hide"
+          class="-mb-px flex w-fit max-w-full items-center gap-1 overflow-x-auto max-md:scrollbar-hide"
           :aria-label="t('nav.upstreamMonitor')"
           role="tablist"
         >
@@ -387,7 +387,7 @@
               />
             </div>
 
-            <div class="flex items-center gap-1 overflow-x-auto scrollbar-hide border-b border-default/70 px-3 py-2">
+            <div class="flex items-center gap-1 overflow-x-auto max-md:scrollbar-hide border-b border-default/70 px-3 py-2">
               <button
                 v-for="filterOpt in attentionTabOptions"
                 :key="filterOpt.value"
@@ -654,7 +654,7 @@
             </div>
           </div>
           <!-- Quick status pills -->
-          <div class="flex items-center gap-1 overflow-x-auto scrollbar-hide border-t border-default/60 pt-2.5" role="group" :aria-label="text('余额状态', 'Balance status')">
+          <div class="flex items-center gap-1 overflow-x-auto max-md:scrollbar-hide border-t border-default/60 pt-2.5" role="group" :aria-label="text('余额状态', 'Balance status')">
             <button
               v-for="pill in quickStatusPills"
               :key="pill.value"

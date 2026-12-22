@@ -3550,4 +3550,52 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(showError).toHaveBeenCalledWith("payment.errors.INVALID_AUTO_REFUND_MAX_AMOUNT");
     wrapper.unmount();
   });
+
+  it("gates panel rate limit save until loaded, exposes retry on load error, and preserves hydrated state on refresh error", async () => {
+    getPanelRateLimitSettings.mockReset();
+    updatePanelRateLimitSettings.mockReset();
+    getPanelRateLimitSettings.mockRejectedValueOnce(new Error("boom"));
+    updatePanelRateLimitSettings.mockImplementation(async (payload) => payload);
+
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+
+    const saveButton = wrapper.find('[data-testid="panel-rate-limit-save"]');
+    expect(saveButton.exists()).toBe(true);
+    expect(saveButton.attributes("disabled")).toBeDefined();
+    expect(wrapper.find('[data-testid="panel-rate-limit-load-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="panel-rate-limit-user-rpm"]').exists()).toBe(false);
+
+    await saveButton.trigger("click");
+    await flushPromises();
+    expect(updatePanelRateLimitSettings).not.toHaveBeenCalled();
+
+    getPanelRateLimitSettings.mockResolvedValueOnce({
+      enabled: true,
+      user_rpm: 180,
+      heavy_rpm: 45,
+      exempt_admin: false,
+      public_ip_rpm: 200,
+    });
+    await wrapper.find('[data-testid="panel-rate-limit-retry"]').trigger("click");
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="panel-rate-limit-load-error"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="panel-rate-limit-user-rpm"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="panel-rate-limit-save"]').attributes("disabled")).toBeUndefined();
+
+    // Subsequent refresh failure keeps hydrated form visible and saveable while surfacing the alert.
+    getPanelRateLimitSettings.mockRejectedValueOnce(new Error("refresh failed"));
+    const vm = wrapper.findComponent({ name: "SecurityTab" }).vm as unknown as {
+      loadPanelRateLimitSettings: () => Promise<void>;
+    };
+    await vm.loadPanelRateLimitSettings();
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="panel-rate-limit-load-error"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="panel-rate-limit-user-rpm"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="panel-rate-limit-save"]').attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
 });

@@ -373,7 +373,9 @@ export default {
         exemptAdmin: 'Exempt administrators',
         exemptAdminHint: 'When enabled, admin accounts bypass panel rate limits so bulk operations are never throttled.',
         saved: 'Panel rate limit settings saved',
-        saveFailed: 'Failed to save panel rate limit settings'
+        saveFailed: 'Failed to save panel rate limit settings',
+        loadFailed: 'Failed to load panel rate limit settings. Saving is disabled to avoid overwriting live values.',
+        retry: 'Retry'
       },
       adminAuthProbe: {
         title: 'Admin 401/403 probe alerts',

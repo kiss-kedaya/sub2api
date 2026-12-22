@@ -12,9 +12,9 @@
             :placeholder="t('payment.admin.searchOrders')"
             @update:model-value="debounceLoadOrders"
           />
-          <Select v-model="orderFilters.status" :options="statusFilterOptions" class="w-36" @change="loadOrders" />
-          <Select v-model="orderFilters.payment_type" :options="paymentTypeFilterOptions" class="w-40" @change="loadOrders" />
-          <Select v-model="orderFilters.order_type" :options="orderTypeFilterOptions" class="w-40" @change="loadOrders" />
+          <Select v-model="orderFilters.status" :options="statusFilterOptions" class="w-36" @change="handleFilterChange" />
+          <Select v-model="orderFilters.payment_type" :options="paymentTypeFilterOptions" class="w-40" @change="handleFilterChange" />
+          <Select v-model="orderFilters.order_type" :options="orderTypeFilterOptions" class="w-40" @change="handleFilterChange" />
         </template>
         <template #right>
           <UButton
@@ -78,7 +78,7 @@
       :show="showDetailDialog"
       :order="selectedOrder"
       :audit-logs="orderAuditLogs"
-      @close="showDetailDialog = false"
+      @close="closeDetailDialog"
     >
       <template #footer>
         <template v-if="selectedOrder?.status === 'REFUND_REQUESTED'">
@@ -162,7 +162,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, watch } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -244,9 +244,24 @@ const orderAuditLogs = ref<OrderAuditLogEntry[]>([])
 const creditedAmountSymbol = currencySymbol('USD')
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let detailRequestSeq = 0
+function clearDebounceTimer() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+}
+function handleFilterChange() {
+  clearDebounceTimer()
+  orderPagination.page = 1
+  return loadOrders()
+}
 function debounceLoadOrders() {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => loadOrders(), 300)
+  clearDebounceTimer()
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null
+    void handleFilterChange()
+  }, 300)
 }
 
 const isDefaultOrdersQuery = () => (
@@ -307,14 +322,21 @@ const paymentTypeFilterOptions = computed(() => buildOrderPaymentTypeFilterOptio
 const orderTypeFilterOptions = computed(() => buildOrderTypeFilterOptions(t))
 
 async function showOrderDetail(order: PaymentOrder) {
+  const seq = ++detailRequestSeq
   selectedOrder.value = order
   orderAuditLogs.value = []
   showDetailDialog.value = true
   try {
     const res = await adminPaymentAPI.getOrder(order.id)
+    if (seq !== detailRequestSeq || selectedOrder.value?.id !== order.id || !showDetailDialog.value) return
     selectedOrder.value = res.data.order
     orderAuditLogs.value = res.data.auditLogs
   } catch (_err: unknown) { /* keep cached order data */ }
+}
+
+function closeDetailDialog() {
+  detailRequestSeq++
+  showDetailDialog.value = false
 }
 
 async function handleCancelOrder(order: PaymentOrder) {
@@ -328,6 +350,7 @@ async function handleRetryOrder(order: PaymentOrder) {
 }
 
 function openRefundDialog(order: PaymentOrder) {
+  detailRequestSeq++
   selectedOrder.value = order
   refundRequireForce.value = false
   refundWarning.value = ''
@@ -335,6 +358,7 @@ function openRefundDialog(order: PaymentOrder) {
 }
 
 function closeRefundDialog() {
+  detailRequestSeq++
   showRefundDialog.value = false
   refundRequireForce.value = false
   refundWarning.value = ''
@@ -354,6 +378,7 @@ function closeRejectRefundDialog() {
 
 function openApproveFromDetail() {
   if (!selectedOrder.value) return
+  detailRequestSeq++
   const target = selectedOrder.value
   showDetailDialog.value = false
   openRefundDialog(target)
@@ -361,6 +386,7 @@ function openApproveFromDetail() {
 
 function openRejectFromDetail() {
   if (!selectedOrder.value) return
+  detailRequestSeq++
   const target = selectedOrder.value
   showDetailDialog.value = false
   openRejectRefundDialog(target)
@@ -497,6 +523,7 @@ watch(
   () => {
     const nextSearch = readRouteSearchQuery()
     if (nextSearch === orderSearch.value) return
+    clearDebounceTimer()
     orderSearch.value = nextSearch
     orderPagination.page = 1
     void loadOrders()
@@ -504,4 +531,8 @@ watch(
 )
 
 onMounted(() => void fetchOrders(hasLoadedOnce.value))
+onUnmounted(() => {
+  detailRequestSeq++
+  clearDebounceTimer()
+})
 </script>

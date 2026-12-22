@@ -291,7 +291,10 @@ const pageSize = ref(10)
 const batchFactor = ref<number | null>(null)
 const batchSetValue = ref<number | null>(null)
 
-let searchTimeout: ReturnType<typeof setTimeout>
+let searchTimeout: ReturnType<typeof setTimeout> | undefined
+let loadSeq = 0
+let searchSeq = 0
+let disposed = false
 
 // 是否显示"最终倍率"预览列
 const showFinalRate = computed(() => {
@@ -333,19 +336,25 @@ const cloneEntries = (entries: GroupRateMultiplierEntry[]): LocalEntry[] => {
 }
 
 const loadEntries = async () => {
-  if (!props.group) return
+  if (!props.group || disposed) return
+  const seq = ++loadSeq
+  const groupId = props.group.id
   loading.value = true
   try {
-    const raw = await adminAPI.groups.getGroupRateMultipliers(props.group.id)
+    const raw = await adminAPI.groups.getGroupRateMultipliers(groupId)
+    if (disposed || seq !== loadSeq || !props.show || props.group?.id !== groupId) return
     // 仅显示已设置 rate_multiplier 的条目；rpm_override 在另一个弹窗管理，保留不动
     serverEntries.value = raw.filter(e => e.rate_multiplier != null)
     localEntries.value = cloneEntries(serverEntries.value)
     adjustPage()
   } catch (error) {
+    if (disposed || seq !== loadSeq || !props.show || props.group?.id !== groupId) return
     appStore.showError(t('admin.groups.failedToLoad'))
     console.error('Error loading group rate multipliers:', error)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -358,14 +367,23 @@ const adjustPage = () => {
 
 watch(() => props.show, (val) => {
   if (val && props.group) {
+    searchSeq++
+    clearTimeout(searchTimeout)
     currentPage.value = 1
     batchFactor.value = null
     batchSetValue.value = null
     searchQuery.value = ''
     searchResults.value = []
+    showDropdown.value = false
     selectedUser.value = null
     newRate.value = null
     loadEntries()
+  } else {
+    loadSeq++
+    searchSeq++
+    clearTimeout(searchTimeout)
+    loading.value = false
+    showDropdown.value = false
   }
 }, { immediate: true })
 
@@ -376,24 +394,39 @@ const handlePageSizeChange = (newSize: number) => {
 
 const handleSearchUsers = () => {
   clearTimeout(searchTimeout)
+  const seq = ++searchSeq
   selectedUser.value = null
-  if (!searchQuery.value.trim()) {
+  const query = searchQuery.value.trim()
+  if (!query) {
     searchResults.value = []
     showDropdown.value = false
     return
   }
+  const groupId = props.group?.id
   searchTimeout = setTimeout(async () => {
+    if (disposed || seq !== searchSeq || !props.show || props.group?.id !== groupId) return
     try {
-      const res = await adminAPI.users.list(1, 10, { search: searchQuery.value.trim() })
+      const res = await adminAPI.users.list(1, 10, { search: query })
+      if (
+        disposed ||
+        seq !== searchSeq ||
+        !props.show ||
+        props.group?.id !== groupId ||
+        searchQuery.value.trim().length === 0
+      ) return
       searchResults.value = res.items
       showDropdown.value = true
     } catch {
+      if (disposed || seq !== searchSeq || !props.show || props.group?.id !== groupId) return
       searchResults.value = []
+      showDropdown.value = false
     }
   }, 300)
 }
 
 const selectUser = (user: AdminUser) => {
+  searchSeq++
+  clearTimeout(searchTimeout)
   selectedUser.value = user
   searchQuery.value = user.email
   showDropdown.value = false
@@ -403,6 +436,8 @@ const selectUser = (user: AdminUser) => {
 // 本地添加（或覆盖已有用户）
 const handleAddLocal = () => {
   if (!selectedUser.value || !newRate.value) return
+  searchSeq++
+  clearTimeout(searchTimeout)
   const user = selectedUser.value
   const idx = localEntries.value.findIndex(e => e.user_id === user.id)
   const entry: LocalEntry = {
@@ -420,6 +455,8 @@ const handleAddLocal = () => {
     localEntries.value.push(entry)
   }
   searchQuery.value = ''
+  searchResults.value = []
+  showDropdown.value = false
   selectedUser.value = null
   newRate.value = null
   adjustPage()
@@ -504,6 +541,11 @@ const handleSave = async () => {
 
 // 关闭时如果有未保存修改，先恢复
 const handleClose = () => {
+  loadSeq++
+  searchSeq++
+  clearTimeout(searchTimeout)
+  loading.value = false
+  showDropdown.value = false
   if (isDirty.value) {
     localEntries.value = cloneEntries(serverEntries.value)
   }
@@ -522,6 +564,9 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  loadSeq++
+  searchSeq++
   clearTimeout(searchTimeout)
   if (typeof document !== 'undefined') {
     document.removeEventListener('click', handleClickOutside)

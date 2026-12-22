@@ -411,6 +411,8 @@ export function useSettingsViewState() {
 
   // Panel API Rate Limit 状态
   const panelRateLimitLoading = ref(true);
+  const panelRateLimitLoaded = ref(false);
+  const panelRateLimitLoadError = ref(false);
   const panelRateLimitSaving = ref(false);
   const panelRateLimitForm = reactive({
     enabled: true,
@@ -3914,17 +3916,20 @@ export function useSettingsViewState() {
   // Panel API Rate Limit 方法
   async function loadPanelRateLimitSettings() {
     panelRateLimitLoading.value = true;
+    panelRateLimitLoadError.value = false;
     try {
       const settings = await adminAPI.settings.getPanelRateLimitSettings();
       Object.assign(panelRateLimitForm, settings);
+      panelRateLimitLoaded.value = true;
     } catch (_error: unknown) {
-      // Silent fail - settings will use defaults
+      panelRateLimitLoadError.value = true;
     } finally {
       panelRateLimitLoading.value = false;
     }
   }
 
   async function savePanelRateLimitSettings() {
+    if (!panelRateLimitLoaded.value || panelRateLimitLoading.value) return;
     panelRateLimitSaving.value = true;
     try {
       const updated = await adminAPI.settings.updatePanelRateLimitSettings({
@@ -5337,6 +5342,7 @@ export function useSettingsViewState() {
     linuxdoRedirectUrlSuggestion,
     loadBalanceOptions,
     loadFailed,
+    loadPanelRateLimitSettings,
     loadProviders,
     loading,
     localText,
@@ -5370,6 +5376,8 @@ export function useSettingsViewState() {
     overloadCooldownLoading,
     overloadCooldownSaving,
     panelRateLimitForm,
+    panelRateLimitLoadError,
+    panelRateLimitLoaded,
     panelRateLimitLoading,
     panelRateLimitSaving,
     parseSubscribedAt,

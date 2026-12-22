@@ -229,4 +229,84 @@ describe('AdminOrdersView (Channel C Approve & Reject)', () => {
     )
     wrapper.unmount()
   })
+
+  it('ignores stale getOrder detail response after closing detail and opening refund for another order', async () => {
+    const orderA = { ...sampleOrders[0], id: 51000, out_trade_no: 'ORDER-A' }
+    const orderB = { ...sampleOrders[0], id: 51001, out_trade_no: 'ORDER-B' }
+    let resolveOrderA!: (value: unknown) => void
+    apiMock.getOrders.mockResolvedValue({
+      data: { items: [orderA, orderB], total: 2, page: 1, page_size: 20 },
+    })
+    apiMock.getOrder.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveOrderA = resolve
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="admin-order-row-51000"] button').trigger('click')
+    const vm = wrapper.vm as unknown as {
+      closeDetailDialog: () => void
+      selectedOrder: { id: number } | null
+    }
+    vm.closeDetailDialog()
+    await wrapper.get('[data-testid="approve-refund-order-51001"]').trigger('click')
+    expect(vm.selectedOrder?.id).toBe(51001)
+
+    resolveOrderA({ data: { order: { ...orderA, out_trade_no: 'ORDER-A-FRESH' }, auditLogs: [] } })
+    await flushPromises()
+
+    expect(vm.selectedOrder?.id).toBe(51001)
+    await wrapper.get('[data-testid="confirm-approve-stub"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.refundOrder).toHaveBeenCalledWith(51001, expect.any(Object))
+    wrapper.unmount()
+  })
+
+  it('resets page to 1 on filter or debounced search and cancels pending debounce on unmount or route search', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mountView()
+      await flushPromises()
+
+      const vm = wrapper.vm as unknown as {
+        orderPagination: { page: number }
+        handleFilterChange: () => void
+        debounceLoadOrders: () => void
+      }
+
+      vm.orderPagination.page = 3
+      apiMock.getOrders.mockClear()
+      vm.handleFilterChange()
+      await flushPromises()
+      expect(apiMock.getOrders).toHaveBeenCalledWith(expect.objectContaining({ page: 1 }))
+
+      vm.orderPagination.page = 4
+      apiMock.getOrders.mockClear()
+      vm.debounceLoadOrders()
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(apiMock.getOrders).toHaveBeenCalledWith(expect.objectContaining({ page: 1 }))
+
+      apiMock.getOrders.mockClear()
+      vm.debounceLoadOrders()
+      reactiveQuery.search = 'route-wins'
+      await flushPromises()
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(apiMock.getOrders).toHaveBeenCalledTimes(1)
+      expect(apiMock.getOrders).toHaveBeenCalledWith(expect.objectContaining({ page: 1, keyword: 'route-wins' }))
+
+      apiMock.getOrders.mockClear()
+      vm.debounceLoadOrders()
+      wrapper.unmount()
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(apiMock.getOrders).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

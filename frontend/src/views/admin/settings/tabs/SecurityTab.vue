@@ -483,12 +483,33 @@
                 :loading="panelRateLimitSaving"
                 data-testid="panel-rate-limit-save"
                 @click="savePanelRateLimitSettings"
-                :disabled="panelRateLimitSaving"
+                :disabled="panelRateLimitSaving || panelRateLimitLoading || !panelRateLimitLoaded"
               >
                 {{ panelRateLimitSaving ? t("common.saving") : t("common.save") }}
               </UButton>
             </template>
             <SettingPanel hide-summary>
+              <UAlert
+                v-if="panelRateLimitLoadError"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                data-testid="panel-rate-limit-load-error"
+                :description="t('admin.settings.panelRateLimit.loadFailed')"
+              >
+                <template #actions>
+                  <UButton
+                    color="error"
+                    variant="outline"
+                    size="xs"
+                    :loading="panelRateLimitLoading"
+                    data-testid="panel-rate-limit-retry"
+                    @click="loadPanelRateLimitSettings"
+                  >
+                    {{ t("admin.settings.panelRateLimit.retry") }}
+                  </UButton>
+                </template>
+              </UAlert>
               <!-- 计数维度说明：按账号计数，反代部署无误伤 -->
               <UAlert
                 color="info"
@@ -496,7 +517,7 @@
                 icon="i-lucide-info"
                 :description="t('admin.settings.panelRateLimit.proxySafeNote')"
               />
-              <SettingGroup>
+              <SettingGroup v-if="panelRateLimitLoaded">
                 <SettingRow
                   :label="t('admin.settings.panelRateLimit.enabled')"
                   :hint="t('admin.settings.panelRateLimit.enabledHint')"
@@ -2428,10 +2449,13 @@ const {
   handleWeChatOpenEnabledChange,
   isZhLocale,
   linuxdoRedirectUrlSuggestion,
+  loadPanelRateLimitSettings,
   localText,
   newAdminApiKey,
   oidcRedirectUrlSuggestion,
   panelRateLimitForm,
+  panelRateLimitLoadError,
+  panelRateLimitLoaded,
   panelRateLimitLoading,
   panelRateLimitSaving,
   registrationEmailSuffixWhitelistDraft,

@@ -98,22 +98,22 @@
                       {{ t('admin.riskControl.preBlockAPIKeyTotals', { total: formatNumber(item.total), success: formatNumber(item.success), errors: formatNumber(item.errors) }) }}
                     </p>
                   </div>
-                  <div class="grid grid-cols-4 gap-2 text-right text-xs text-muted sm:min-w-[280px]">
+                  <div class="grid grid-cols-2 gap-2 text-left text-xs text-muted sm:min-w-[280px] sm:grid-cols-4 sm:text-right">
                     <div>
                       <p>{{ t('admin.riskControl.preBlockKeyActiveShort') }}</p>
-                      <p class="mt-1 text-sm font-semibold text-info">{{ formatNumber(item.active) }}</p>
+                      <p class="mt-1 text-sm font-semibold tabular-nums text-info">{{ formatNumber(item.active) }}</p>
                     </div>
                     <div>
                       <p>{{ t('admin.riskControl.preBlockKeyTotalShort') }}</p>
-                      <p class="mt-1 text-sm font-semibold text-highlighted">{{ formatNumber(item.total) }}</p>
+                      <p class="mt-1 text-sm font-semibold tabular-nums text-highlighted">{{ formatNumber(item.total) }}</p>
                     </div>
                     <div>
                       <p>{{ t('admin.riskControl.preBlockKeyAvgShort') }}</p>
-                      <p class="mt-1 text-sm font-semibold text-highlighted">{{ formatNumber(item.avg_latency_ms) }} ms</p>
+                      <p class="mt-1 text-sm font-semibold tabular-nums text-highlighted">{{ formatNumber(item.avg_latency_ms) }} ms</p>
                     </div>
                     <div>
                       <p>{{ t('admin.riskControl.preBlockKeyLastShort') }}</p>
-                      <p class="mt-1 text-sm font-semibold text-highlighted">{{ formatNumber(item.last_latency_ms) }} ms</p>
+                      <p class="mt-1 text-sm font-semibold tabular-nums text-highlighted">{{ formatNumber(item.last_latency_ms) }} ms</p>
                     </div>
                   </div>
                 </div>

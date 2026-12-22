@@ -16,7 +16,7 @@
         data-testid="migration-inactive-warning"
       />
 
-      <div class="w-full max-w-full min-w-0 overflow-x-auto border-b border-default [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div class="w-full max-w-full min-w-0 overflow-x-auto border-b border-default max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
         <UTabs
           v-model="activeTab"
           :items="tabItems"
