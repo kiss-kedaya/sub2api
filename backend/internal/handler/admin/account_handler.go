@@ -3312,8 +3312,7 @@ func explicitAccountModelMappingKeys(account *service.Account) []string {
 	seen := make(map[string]struct{})
 	keys := make([]string, 0)
 	addKey := func(k string) {
-		k = strings.TrimSpace(k)
-		if k == "" {
+		if strings.TrimSpace(k) == "" {
 			return
 		}
 		if _, ok := seen[k]; ok {
@@ -3415,6 +3414,18 @@ func RespondAvailableModels(c *gin.Context, _ *service.AccountTestService, accou
 
 	// Handle Gemini accounts
 	if account.IsGemini() {
+		// Consumer Google One OAuth still uses the legacy Gemini CLI / Code
+		// Assist channel. Do not advertise newer 3.x or image models that the
+		// channel cannot serve.
+		if account.IsOAuth() {
+			if account.IsGeminiGoogleOne() {
+				response.Success(c, geminicli.GoogleOneModels)
+				return
+			}
+			response.Success(c, geminicli.DefaultModels)
+			return
+		}
+
 		if len(configuredKeys) > 0 {
 			defaultByID := make(map[string]geminicli.Model, len(geminicli.DefaultModels))
 			for _, dm := range geminicli.DefaultModels {
@@ -3437,13 +3448,6 @@ func RespondAvailableModels(c *gin.Context, _ *service.AccountTestService, accou
 			return
 		}
 
-		// Consumer Google One OAuth still uses the legacy Gemini CLI / Code
-		// Assist channel. Do not advertise newer 3.x or image models that the
-		// channel cannot serve.
-		if account.IsOAuth() && account.IsGeminiGoogleOne() {
-			response.Success(c, geminicli.GoogleOneModels)
-			return
-		}
 		response.Success(c, geminicli.DefaultModels)
 		return
 	}
@@ -3580,6 +3584,12 @@ func RespondAvailableModels(c *gin.Context, _ *service.AccountTestService, accou
 	}
 
 	// Handle Claude/Anthropic accounts
+	// For OAuth and Setup-Token accounts: neither connection testing nor OAuth
+	// forwarding applies model_mapping, so stay on the default catalog.
+	if account.IsOAuth() {
+		response.Success(c, claude.DefaultModels)
+		return
+	}
 	if len(configuredKeys) == 0 {
 		response.Success(c, claude.DefaultModels)
 		return

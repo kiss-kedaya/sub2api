@@ -35,11 +35,14 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 	}
 
-	testModelID := strings.TrimSpace(modelID)
-	if testModelID == "" {
-		testModelID = typesafe.JevLatestModel
+	testModelID := typesafe.JevLatestModel
+	if requested := strings.TrimSpace(modelID); requested != "" {
+		if mapped, matched := account.ResolveMappedModel(requested); matched {
+			if trimmed := strings.TrimSpace(mapped); trimmed != "" {
+				testModelID = trimmed
+			}
+		}
 	}
-	testModelID = account.GetMappedModel(testModelID)
 
 	state := strings.TrimSpace(prompt)
 	if state == "" {
