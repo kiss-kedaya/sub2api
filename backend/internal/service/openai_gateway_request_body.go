@@ -3674,7 +3674,7 @@ func JSONMayEscapePlainASCII(body []byte) bool {
 }
 
 func bodyMayContainConfigurationUpdate(body []byte) bool {
-	return bytes.Contains(body, []byte(responsesConfigurationUpdate)) || JSONMayEscapePlainASCII(body)
+	return bytes.Contains(body, []byte(responsesConfigurationUpdate)) || HasJSONIdentifierUnicodeEscape(body)
 }
 
 func isGPT63PersistentEffort(model, effort string) bool {

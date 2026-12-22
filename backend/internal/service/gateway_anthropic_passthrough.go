@@ -366,6 +366,14 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			// 流中断时保留已观测到的 usage 与错误一起返回，避免上游已计量的请求
 			// 完全漏记漏计费（issue #5148）。上游没有 usage 上报的部分按已产出内容
 			// 和请求体估算，并按模型与请求 max_tokens 上限钳制防止上游异常狂吐天价计费。
+			if !hasEstimatedInputTokens && len(sentBody) > 0 &&
+				streamResult != nil && streamResult.usage != nil && streamResult.incompleteStream &&
+				!anthropicEstimateSkippedForError(err) &&
+				(streamResult.clientDisconnect || streamResult.progress.producedTokens() > 0) &&
+				streamResult.usage.InputTokens == 0 && streamResult.usage.CacheReadInputTokens == 0 && streamResult.usage.CacheCreationInputTokens == 0 {
+				estimatedInputTokens = estimateRequestInputTokensForProtocol(sentBody, incompleteProtocolAnthropic, input.RequestModel, input.OriginalModel)
+				hasEstimatedInputTokens = true
+			}
 			applyIncompleteAnthropicStreamUsageWithCap(account, streamResult, sentBody, estimatedInputTokens, hasEstimatedInputTokens, incompleteOutputCap, input.OriginalModel, resp.Header.Get("x-request-id"), err)
 			if partial := partialStreamUsageResultForAccount(c, resp, account, streamResult, input.OriginalModel, input.RequestModel, input.StartTime, err); partial != nil {
 				return partial, err
@@ -582,7 +590,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 	directOutcome := newDirectStreamOutcome(ctx, c, resp)
 	directOutcome.Enable()
 	defer directOutcome.Finish()
-	TriggerRequestBodyRelease(ctx, c, account)
+	clientOutputCommitted := false
 
 	usage := &ClaudeUsage{}
 	ttft := streamengine.NewTTFTTracker(startTime)
@@ -949,6 +957,14 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						directOutcome.MarkExpectsTerminal()
 					}
 					parseSSEUsagePassthrough(data, usage)
+					// Only mark input usage observed once positive InputTokens is seen:
+					// parseSSEUsagePassthrough guards positive InputTokens from being
+					// overwritten to 0 by a placeholder message_delta (unless positive
+					// cache usage is also restated), whereas cache_read/cache_creation
+					// alone can still be zeroed out by a later message_delta.
+					if usage.InputTokens > 0 {
+						MarkStreamInputUsageObserved(ctx, c)
+					}
 					observedBytes = progress.observeData(trimmed)
 					if observedBytes > 0 && strings.Contains(trimmed, `"text_delta"`) {
 						directOutcome.MarkTextDelta()
@@ -1017,6 +1033,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					if writeErr := fb.WriteBlankLine(w); writeErr != nil {
 						markClientGone("client write failed")
 					} else {
+						if !clientOutputCommitted {
+							clientOutputCommitted = true
+							TriggerRequestBodyRelease(ctx, c, account)
+						}
 						if pump.QueueDrained() || !firstEventFlushed || sawTerminalEvent {
 							flusher.Flush()
 							firstEventFlushed = true
@@ -1040,6 +1060,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 					} else {
 						if wrote {
 							directOutcome.MarkOutputCommitted()
+							if !clientOutputCommitted {
+								clientOutputCommitted = true
+								TriggerRequestBodyRelease(ctx, c, account)
+							}
 							unflushedOutput = true
 						}
 						if unflushedOutput && !clientDisconnected && pump.QueueDrained() {
@@ -1099,6 +1123,10 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 				markClientGone("keepalive write failed")
 				keepalive.Disable()
 				continue
+			}
+			if !clientOutputCommitted {
+				clientOutputCommitted = true
+				TriggerRequestBodyRelease(ctx, c, account)
 			}
 			flusher.Flush()
 			unflushedOutput = false

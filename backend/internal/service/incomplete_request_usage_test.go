@@ -74,13 +74,13 @@ func TestSplitIncompleteInput_OfARequestEstimate(t *testing.T) {
 }
 
 // The preauthorization reserve keeps its byte-length floor for shapes the shared
-// estimator cannot read, and its raw tiktoken bound for known shapes.
+// estimator cannot read, and uses the calibrated folded estimator for known shapes.
 func TestEstimateBalancePreauthorizationInputTokens_KeepsTheByteFallback(t *testing.T) {
 	unknown := []byte(`{"model":"x","prompt":"hello there"}`)
 	require.Equal(t, len(unknown), estimateBalancePreauthorizationInputTokens(unknown))
 	require.Zero(t, estimateBalancePreauthorizationInputTokens(nil))
 	known := []byte(`{"model":"gpt-5.4","input":"hello there"}`)
-	require.Equal(t, estimateRequestInputTokensRaw(known), estimateBalancePreauthorizationInputTokens(known))
+	require.Equal(t, estimateRequestInputTokensForProtocol(known, incompleteProtocolAuto), estimateBalancePreauthorizationInputTokens(known))
 }
 
 func TestAddOpenAIUsage_KeepsTheEstimatedCacheReadMark(t *testing.T) {

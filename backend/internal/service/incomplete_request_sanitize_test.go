@@ -140,8 +140,9 @@ func TestClampIncompleteInputTokens(t *testing.T) {
 }
 
 // A request carrying screenshots that is cut off is billed for its text, not for the
-// base64 of its images; the preauthorization reserve keeps the raw upper bound.
-func TestFillIncompleteStreamUsage_FoldsBlobsAndPreauthKeepsTheRawBound(t *testing.T) {
+// base64 of its images; preauthorization likewise folds base64 payloads so multimodal
+// tool results are not inflated to hundreds of thousands of tokens (issue #1343).
+func TestFillIncompleteStreamUsage_FoldsBlobsAndPreauthFoldsBlobs(t *testing.T) {
 	image := "data:image/png;base64," + randomBase64(10, 300_000)
 	body, _ := json.Marshal(map[string]any{"model": "gpt-5.4", "input": []any{
 		map[string]any{"role": "user", "content": []any{map[string]any{"type": "input_text", "text": "look at this"}}},
@@ -153,7 +154,8 @@ func TestFillIncompleteStreamUsage_FoldsBlobsAndPreauthKeepsTheRawBound(t *testi
 	require.Less(t, in, 200)
 	require.Equal(t, in, usage.InputTokens)
 	require.True(t, usage.CacheReadEstimated)
-	require.Greater(t, estimateBalancePreauthorizationInputTokens(body), 100_000, "the reserve is meant to stay conservative")
+	require.Greater(t, estimateRequestInputTokensRaw(body), 100_000, "unfolded tiktoken reference still illustrates the raw inflation")
+	require.Less(t, estimateBalancePreauthorizationInputTokens(body), 200, "preauth must fold base64 tool outputs instead of falsely rejecting with spend_limit_reached")
 }
 
 // A Responses body with no input field (only instructions and a previous_response_id)

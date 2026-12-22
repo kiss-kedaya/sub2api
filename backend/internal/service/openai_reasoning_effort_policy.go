@@ -125,7 +125,7 @@ func deleteReasoningEffortField(body []byte, path string) ([]byte, error) {
 			break
 		}
 		path = path[:dot]
-		parent := gjson.GetBytes(updated, path)
+		parent := gjson.Get(jsonView(updated), path)
 		if !parent.Exists() || !parent.IsObject() || len(parent.Map()) != 0 {
 			break
 		}
@@ -562,7 +562,7 @@ func applyAnthropicActiveThinking(body []byte, requestModel, effective string, c
 			out = next
 			changed = true
 		}
-		if gjson.GetBytes(out, "thinking.budget_tokens").Exists() {
+		if gjson.Get(jsonView(out), "thinking.budget_tokens").Exists() {
 			if next, err := sjson.DeleteBytes(out, "thinking.budget_tokens"); err == nil {
 				out = next
 				changed = true
@@ -578,7 +578,7 @@ func applyAnthropicActiveThinking(body []byte, requestModel, effective string, c
 			changed = true
 		}
 		budget := thinkingBudgetForEffort(effective)
-		if mt := gjson.GetBytes(out, "max_tokens"); mt.Exists() && mt.Type == gjson.Number {
+		if mt := gjson.Get(jsonView(out), "max_tokens"); mt.Exists() && mt.Type == gjson.Number {
 			maxTok := mt.Int()
 			if maxTok > 0 && maxTok <= 1024 {
 				if next, err := sjson.SetBytes(out, "max_tokens", budget+1024); err == nil {
@@ -602,7 +602,7 @@ func applyAnthropicActiveThinking(body []byte, requestModel, effective string, c
 		// output_config.effort fields.
 		if !isClaudeModelID(requestModel) ||
 			len(claude.EffortLevelsForModel(requestModel)) > 0 ||
-			gjson.GetBytes(out, "output_config").Exists() {
+			gjson.Get(jsonView(out), "output_config").Exists() {
 			if next, err := sjson.SetBytes(out, "output_config.effort", clampAnthropicEffortForModel(requestModel, effective)); err == nil {
 				out = next
 				changed = true
@@ -611,13 +611,13 @@ func applyAnthropicActiveThinking(body []byte, requestModel, effective string, c
 	}
 
 	if clearIncompatibleSampling && isClaudeModelID(requestModel) {
-		if temp := gjson.GetBytes(out, "temperature"); temp.Exists() && temp.Type == gjson.Number && temp.Float() != 1 {
+		if temp := gjson.Get(jsonView(out), "temperature"); temp.Exists() && temp.Type == gjson.Number && temp.Float() != 1 {
 			if next, err := sjson.DeleteBytes(out, "temperature"); err == nil {
 				out = next
 				changed = true
 			}
 		}
-		if topP := gjson.GetBytes(out, "top_p"); topP.Exists() && topP.Type == gjson.Number && topP.Float() != 1 {
+		if topP := gjson.Get(jsonView(out), "top_p"); topP.Exists() && topP.Type == gjson.Number && topP.Float() != 1 {
 			if next, err := sjson.DeleteBytes(out, "top_p"); err == nil {
 				out = next
 				changed = true
@@ -635,7 +635,8 @@ func isOpenAIResponsesShapedBody(body []byte, protocol reasoningEffortProtocol) 
 	if protocol == reasoningEffortProtocolOpenAIChat {
 		return false
 	}
-	return gjson.GetBytes(body, "input").Exists() && !gjson.GetBytes(body, "messages").Exists()
+	view := jsonView(body)
+	return gjson.Get(view, "input").Exists() && !gjson.Get(view, "messages").Exists()
 }
 
 func shouldTreatDisabledThinkingAsAnthropic(body []byte, requestModel string, protocol reasoningEffortProtocol) bool {
@@ -645,13 +646,14 @@ func shouldTreatDisabledThinkingAsAnthropic(body []byte, requestModel string, pr
 	case reasoningEffortProtocolOpenAIResponses, reasoningEffortProtocolOpenAIChat:
 		return false
 	default:
-		if isClaudeModelID(requestModel) || gjson.GetBytes(body, "output_config").Exists() {
+		view := jsonView(body)
+		if isClaudeModelID(requestModel) || gjson.Get(view, "output_config").Exists() {
 			return true
 		}
-		if gjson.GetBytes(body, "reasoning").Exists() ||
-			gjson.GetBytes(body, "reasoning_effort").Exists() ||
-			gjson.GetBytes(body, "enable_thinking").Exists() ||
-			gjson.GetBytes(body, "chat_template_kwargs").Exists() {
+		if gjson.Get(view, "reasoning").Exists() ||
+			gjson.Get(view, "reasoning_effort").Exists() ||
+			gjson.Get(view, "enable_thinking").Exists() ||
+			gjson.Get(view, "chat_template_kwargs").Exists() {
 			return false
 		}
 		return true
@@ -861,15 +863,31 @@ func ApplyAnthropicReasoningEffortPolicy(body []byte, maxEffort string, mappings
 	return applyReasoningEffortPolicyWithProtocol(body, maxEffort, mappings, overLimit, reasoningEffortProtocolAnthropic)
 }
 
+func bodyMayContainReasoningPolicyFields(body []byte, hasMappings bool) bool {
+	if bytes.Contains(body, []byte("reasoning")) ||
+		bytes.Contains(body, []byte("output_config")) ||
+		bytes.Contains(body, []byte(responsesConfigurationUpdate)) {
+		return true
+	}
+	if hasMappings && (bytes.Contains(body, []byte("thinking")) ||
+		bytes.Contains(body, []byte("chat_template_kwargs"))) {
+		return true
+	}
+	return HasJSONIdentifierUnicodeEscape(body)
+}
+
 func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string, protocol reasoningEffortProtocol) ([]byte, bool, error) {
 	maxRank, hasMax := reasoningEffortRank(maxEffort)
 	if len(body) == 0 || (!hasMax && len(mappings) == 0) {
 		return body, false, nil
 	}
+	if !bodyMayContainReasoningPolicyFields(body, len(mappings) > 0) {
+		return body, false, nil
+	}
 	deny := hasMax && NormalizeMaxReasoningEffortOverLimit(overLimit) == ReasoningEffortOverLimitDeny
 	canonicalMax := NormalizeMaxReasoningEffort(maxEffort)
 
-	requestModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	requestModel := strings.TrimSpace(gjson.Get(jsonView(body), "model").String())
 	result := body
 	changed := false
 
@@ -879,7 +897,7 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 	// with reasoning.effort omitted. Evaluate it as canonical "persistent" so
 	// group max_reasoning_effort / deny / mapping policies cannot be bypassed,
 	// while never injecting reasoning.effort into an active persistent request.
-	if persistentField := gjson.GetBytes(result, "reasoning.experimental.persistent"); persistentField.Exists() && persistentField.Type != gjson.Null {
+	if persistentField := gjson.Get(jsonView(result), "reasoning.experimental.persistent"); persistentField.Exists() && persistentField.Type != gjson.Null {
 		effective, mapped := mapReasoningEffort("persistent", mappings, requestModel)
 		if mapped && isReasoningEffortMappingDeny(effective) {
 			return body, false, &ReasoningEffortMappingDeniedError{Requested: "persistent"}
@@ -905,7 +923,7 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 			updated, err := sjson.DeleteBytes(result, "reasoning.experimental.persistent")
 			if err == nil {
 				result = updated
-				if exp := gjson.GetBytes(result, "reasoning.experimental"); exp.Exists() && exp.IsObject() && len(exp.Map()) == 0 {
+				if exp := gjson.Get(jsonView(result), "reasoning.experimental"); exp.Exists() && exp.IsObject() && len(exp.Map()) == 0 {
 					if pruned, delErr := sjson.DeleteBytes(result, "reasoning.experimental"); delErr == nil {
 						result = pruned
 					}
@@ -921,7 +939,7 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 
 	hasActiveOpenAIScalarEffort := false
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {
-		field := gjson.GetBytes(result, path)
+		field := gjson.Get(jsonView(result), path)
 		if !field.Exists() || field.Type != gjson.String {
 			continue
 		}
@@ -941,7 +959,7 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 
 		effective, mapped := mapReasoningEffort(lookupSource, mappings, requestModel)
 		if mapped && isReasoningEffortMappingDeny(effective) {
-			return body, false, &ReasoningEffortMappingDeniedError{Requested: requestedReasoningEffortForError(lookupSource)}
+			return body, false, &ReasoningEffortMappingDeniedError{Requested: strings.Clone(requestedReasoningEffortForError(lookupSource))}
 		}
 		if mapped && isReasoningEffortMappingRemove(effective) {
 			updated, err := deleteReasoningEffortField(result, path)
@@ -1000,7 +1018,7 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 	// thinking: { "type": "disabled" } and vendor enable_thinking: false into
 	// enabled thinking parameters. When no mapping matches, leave untouched.
 	if len(mappings) > 0 {
-		if thinking := gjson.GetBytes(result, "thinking"); thinking.IsObject() &&
+		if thinking := gjson.Get(jsonView(result), "thinking"); thinking.IsObject() &&
 			strings.EqualFold(strings.TrimSpace(thinking.Get("type").String()), "disabled") {
 			if target, matchedSource, _, matched := resolveDisabledThinkingMapping(mappings, requestModel); matched {
 				if isReasoningEffortMappingDeny(target) {
@@ -1045,7 +1063,7 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 		}
 
 		for _, path := range []string{"enable_thinking", "chat_template_kwargs.enable_thinking"} {
-			field := gjson.GetBytes(result, path)
+			field := gjson.Get(jsonView(result), path)
 			if !field.Exists() || field.Type != gjson.False {
 				continue
 			}
@@ -1109,13 +1127,14 @@ func ApplyProbeReasoningEffortPolicy(
 	if len(body) == 0 || (NormalizeMaxReasoningEffort(maxEffort) == "" && len(mappings) == 0) {
 		return body, false, nil
 	}
-	hasExplicit := gjson.GetBytes(body, "reasoning.effort").Exists() ||
-		gjson.GetBytes(body, "reasoning.experimental.persistent").Exists() ||
-		gjson.GetBytes(body, "reasoning_effort").Exists() ||
-		gjson.GetBytes(body, "output_config.effort").Exists() ||
-		gjson.GetBytes(body, "thinking").Exists() ||
-		gjson.GetBytes(body, "enable_thinking").Exists() ||
-		gjson.GetBytes(body, "chat_template_kwargs.enable_thinking").Exists()
+	view := jsonView(body)
+	hasExplicit := gjson.Get(view, "reasoning.effort").Exists() ||
+		gjson.Get(view, "reasoning.experimental.persistent").Exists() ||
+		gjson.Get(view, "reasoning_effort").Exists() ||
+		gjson.Get(view, "output_config.effort").Exists() ||
+		gjson.Get(view, "thinking").Exists() ||
+		gjson.Get(view, "enable_thinking").Exists() ||
+		gjson.Get(view, "chat_template_kwargs.enable_thinking").Exists()
 	if hasExplicit {
 		return applyReasoningEffortPolicyWithProtocol(body, maxEffort, mappings, overLimit, protocol)
 	}
@@ -1123,7 +1142,7 @@ func ApplyProbeReasoningEffortPolicy(
 		return body, false, nil
 	}
 
-	bodyModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	bodyModel := strings.TrimSpace(gjson.Get(view, "model").String())
 	targetModel := strings.TrimSpace(requestedModel)
 	if targetModel == "" {
 		targetModel = bodyModel
@@ -1287,8 +1306,15 @@ func policyResponsesEffortMatcher(requestModel string, mappings []ReasoningEffor
 // ApplyOpenAIReasoningEffortPolicy applies reasoning effort policy with
 // OpenAI-compatible protocol semantics (Responses & Chat Completions).
 func ApplyOpenAIReasoningEffortPolicy(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string) ([]byte, bool, error) {
+	if len(body) == 0 || (NormalizeMaxReasoningEffort(maxEffort) == "" && len(mappings) == 0) {
+		return body, false, nil
+	}
+	if !bodyMayContainReasoningPolicyFields(body, len(mappings) > 0) {
+		return body, false, nil
+	}
 	protocol := reasoningEffortProtocolOpenAIChat
-	if gjson.GetBytes(body, "input").Exists() && !gjson.GetBytes(body, "messages").Exists() {
+	view := jsonView(body)
+	if gjson.Get(view, "input").Exists() && !gjson.Get(view, "messages").Exists() {
 		protocol = reasoningEffortProtocolOpenAIResponses
 	}
 	return applyReasoningEffortPolicyWithProtocol(body, maxEffort, mappings, overLimit, protocol)

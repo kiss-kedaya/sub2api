@@ -96,9 +96,24 @@ func estimateUpstreamRequestGzipCap(contentLength int64) int {
 	if contentLength <= 0 {
 		return upstreamRequestGzipSmallPoolCap
 	}
-	// JSON payloads typically compress 4-6x; estimating contentLength/4 + 512
-	// avoids jumping straight into oversized tiers while keeping growth rare.
-	est := int(contentLength/4) + 512
+	if contentLength >= int64(maxUpstreamRequestGzipBytes)*4 {
+		return maxUpstreamRequestGzipBytes
+	}
+	// BestSpeed (level 1) gzip on mixed JSON/code/reasoning payloads typically
+	// compresses 2.2-3.5x (~28-45% of raw size). Sizing at contentLength/2 + 512
+	// keeps requests up to ~8MiB inside the existing pooled tiers
+	// (64KiB/256KiB/1MiB/4MiB) while avoiding frequent mid-stream bytes.growSlice
+	// reallocations. For ~8-16MiB payloads, stay on the 4MiB XLargePool tier
+	// rather than falling off the pool into unpooled per-request allocations;
+	// above ~16MiB fall back to contentLength/4 + 512 (capped at 32MiB).
+	est := int(contentLength/2) + 512
+	if est > upstreamRequestGzipXLargePoolCap {
+		quarter := int(contentLength/4) + 512
+		if quarter <= upstreamRequestGzipXLargePoolCap {
+			return upstreamRequestGzipXLargePoolCap
+		}
+		est = quarter
+	}
 	if est < 8192 {
 		return 8192
 	}

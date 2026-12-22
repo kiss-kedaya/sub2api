@@ -28,7 +28,7 @@ type BalancePreauthorizationTokenEstimate struct {
 // conservative upper bound. The minimum protects small requests without any
 // database lookup; it is a reserve only and is never written as actual usage.
 func EstimateBalancePreauthorizationTokens(body []byte) BalancePreauthorizationTokenEstimate {
-	isStream := gjson.GetBytes(body, "stream").Bool()
+	isStream := gjson.Get(jsonView(body), "stream").Bool()
 	return EstimateBalancePreauthorizationTokensForStream(body, isStream)
 }
 
@@ -73,12 +73,23 @@ func estimateBalancePreauthorizationInputTokens(body []byte) int {
 	if len(body) == 0 {
 		return 0
 	}
-	// The shape-based estimator is shared with the incomplete-request billing
-	// (incomplete_request_usage.go); it returns 0 for a shape it cannot estimate.
-	// The raw variant is kept on purpose: a reserve is a conservative upper bound and
-	// the billing variant folds base64 payloads, which would shrink it.
-	if estimated := estimateRequestInputTokensRaw(body); estimated > 0 {
-		return estimated
+	// Use the zero-allocation calibrated fast estimator shared with incomplete-
+	// request billing (incomplete_request_usage.go), bypassing the disconnect-
+	// billing cap-clamp so preauthorization neither pollutes
+	// gateway.input_estimate_hit_cap metrics nor downgrades >=2M payloads on
+	// unknown model aliases down to 200k. Unlike estimateRequestInputTokensRaw,
+	// it handles multimodal/array tool outputs without falling back to full-JSON
+	// tiktoken, skips opaque encrypted_content blobs, and folds base64 media data
+	// URIs so long Codex / multimodal sessions are neither delayed by multi-second
+	// tokenization nor falsely rejected with spend_limit_reached (issue #1343).
+	// Unrecognized request shapes still return 0 and fall back to len(body).
+	if spans, ok := scanIncompleteRequestSpans(body); ok {
+		if estimated := estimateRequestInputTokensFromSpansForProtocol(body, spans, incompleteProtocolAuto); estimated > 0 {
+			if estimated > maxIncompleteInputTokens {
+				return maxIncompleteInputTokens
+			}
+			return estimated
+		}
 	}
 
 	// One token cannot encode fewer than one source byte, so this fallback is
@@ -87,7 +98,7 @@ func estimateBalancePreauthorizationInputTokens(body []byte) int {
 }
 
 func requestedBalancePreauthorizationOutputTokens(body []byte, defaultOutputWindow int) int {
-	root := gjson.ParseBytes(body)
+	root := gjson.Parse(jsonView(body))
 	hasContents, hasInput, hasMessages := detectPreauthProtocolShapes(root)
 	shapes := boolToInt(hasContents) + boolToInt(hasInput) + boolToInt(hasMessages)
 

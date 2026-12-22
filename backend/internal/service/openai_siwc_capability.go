@@ -126,6 +126,364 @@ func ExtractOpenAISIWCRequiredCapabilities(body []byte) OpenAISIWCCapabilityMask
 	if len(body) == 0 {
 		return 0
 	}
+	if mask, ok := extractOpenAISIWCRequiredCapabilitiesFast(body); ok {
+		return mask
+	}
+	return extractOpenAISIWCRequiredCapabilitiesGJSON(body)
+}
+
+func extractOpenAISIWCRequiredCapabilitiesFast(body []byte) (OpenAISIWCCapabilityMask, bool) {
+	objStart, objEnd, ok := trimJSONObjectBounds(body)
+	if !ok {
+		return 0, false
+	}
+
+	var (
+		mask             OpenAISIWCCapabilityMask
+		seenMaxToolCalls bool
+		seenAudio        bool
+		seenModalities   bool
+		seenTools        bool
+		seenInput        bool
+		seenMessages     bool
+		walkErr          bool
+	)
+
+	walkOK := jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(key string, vs, ve, _, _ int) bool {
+		switch key {
+		case "max_tool_calls":
+			if !seenMaxToolCalls {
+				seenMaxToolCalls = true
+				if !isJSONNullSpanBytes(body, vs, ve) {
+					mask |= OpenAISIWCCapabilityMaxToolCalls
+				}
+			}
+		case "audio":
+			if !seenAudio {
+				seenAudio = true
+				if !isJSONNullSpanBytes(body, vs, ve) {
+					mask |= OpenAISIWCCapabilityAudioVideo
+				}
+			}
+		case "modalities":
+			if !seenModalities {
+				seenModalities = true
+				if ve > vs && body[vs] == '[' {
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if ee > es && body[es] == '"' {
+							if mod := siwcLowerTrimJSONString(body, es, ee); mod != "" && mod != "text" {
+								mask |= OpenAISIWCCapabilityAudioVideo
+								return false
+							}
+						}
+						return true
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		case "tools":
+			if !seenTools {
+				seenTools = true
+				if ve > vs && body[vs] == '[' {
+					const allToolBits = OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if mask&allToolBits == allToolBits {
+							return false
+						}
+						if ee > es && body[es] == '{' {
+							toolType, toolOK := siwcExtractFirstStringField(body, es, ee, "type")
+							if !toolOK {
+								walkErr = true
+								return false
+							}
+							if toolType == "video_read" {
+								mask |= OpenAISIWCCapabilityHostedTools | OpenAISIWCCapabilityVideoRead
+							} else if toolType != "" && !isOpenAISIWCSupportedToolType(toolType) {
+								mask |= OpenAISIWCCapabilityHostedTools
+							}
+						}
+						return mask&allToolBits != allToolBits
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		case "input":
+			if !seenInput {
+				seenInput = true
+				if ve > vs && body[vs] == '[' {
+					const inputContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+					const allInputBits = inputContentBits | OpenAISIWCCapabilityItemReference | OpenAISIWCCapabilityNativeCompaction
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if mask&allInputBits == allInputBits {
+							return false
+						}
+						if ee <= es || body[es] != '{' {
+							return true
+						}
+						var typeSpan, contentSpan, outputSpan jsonSpan
+						var hasType, hasContent, hasOutput bool
+						if !jsonForEachMemberSpanAllowEscapes(body, es, ee, func(ik string, ivs, ive, _, _ int) bool {
+							switch ik {
+							case "type":
+								if !hasType {
+									hasType = true
+									typeSpan = jsonSpan{start: ivs, end: ive}
+								}
+							case "content":
+								if !hasContent {
+									hasContent = true
+									contentSpan = jsonSpan{start: ivs, end: ive}
+								}
+							case "output":
+								if !hasOutput {
+									hasOutput = true
+									outputSpan = jsonSpan{start: ivs, end: ive}
+								}
+							}
+							return !hasType || !hasContent || !hasOutput
+						}) {
+							walkErr = true
+							return false
+						}
+						if hasType && typeSpan.valid() {
+							itemType := siwcLowerTrimJSONValue(body, typeSpan.start, typeSpan.end)
+							switch {
+							case itemType == "item_reference":
+								mask |= OpenAISIWCCapabilityItemReference
+							case itemType == "compaction_trigger":
+								mask |= OpenAISIWCCapabilityNativeCompaction
+							case isOpenAIAudioOrVideoContentPartType(itemType):
+								mask |= OpenAISIWCCapabilityAudioVideo
+							case itemType != "" && !isOpenAISIWCSupportedInputItemType(itemType):
+								mask |= OpenAISIWCCapabilityUnsupportedInput
+							}
+						}
+						if mask&inputContentBits != inputContentBits && hasContent && contentSpan.valid() {
+							subMask, subOK := openAIContentValueCapabilityMaskSpan(body, contentSpan.start, contentSpan.end, 0)
+							if !subOK {
+								walkErr = true
+								return false
+							}
+							mask |= subMask
+						}
+						if mask&inputContentBits != inputContentBits && hasOutput && outputSpan.valid() {
+							subMask, subOK := openAIContentValueCapabilityMaskSpan(body, outputSpan.start, outputSpan.end, 0)
+							if !subOK {
+								walkErr = true
+								return false
+							}
+							mask |= subMask
+						}
+						return mask&allInputBits != allInputBits
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		case "messages":
+			if !seenMessages {
+				seenMessages = true
+				const msgContentBits = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+				if mask&msgContentBits != msgContentBits && ve > vs && body[vs] == '[' {
+					if !jsonForEachElementSpan(body, vs, ve, func(es, ee int) bool {
+						if mask&msgContentBits == msgContentBits {
+							return false
+						}
+						if ee <= es || body[es] != '{' {
+							return true
+						}
+						var contentSpan jsonSpan
+						var hasContent bool
+						if !jsonForEachMemberSpanAllowEscapes(body, es, ee, func(mk string, mvs, mve, _, _ int) bool {
+							if mk == "content" {
+								hasContent = true
+								contentSpan = jsonSpan{start: mvs, end: mve}
+								return false
+							}
+							return true
+						}) {
+							walkErr = true
+							return false
+						}
+						if hasContent && contentSpan.valid() {
+							subMask, subOK := openAIContentValueCapabilityMaskSpan(body, contentSpan.start, contentSpan.end, 0)
+							if !subOK {
+								walkErr = true
+								return false
+							}
+							mask |= subMask
+						}
+						return mask&msgContentBits != msgContentBits
+					}) {
+						walkErr = true
+						return false
+					}
+				}
+			}
+		}
+		return !walkErr
+	})
+	if !walkOK || walkErr {
+		return 0, false
+	}
+	return mask, true
+}
+
+func isJSONNullSpanBytes(body []byte, start, end int) bool {
+	return end <= start || (end-start == 4 && string(body[start:end]) == "null")
+}
+
+func siwcLowerTrimJSONString(body []byte, start, end int) string {
+	if end-start < 2 || body[start] != '"' || body[end-1] != '"' {
+		return ""
+	}
+	inner := body[start+1 : end-1]
+	if bytes.IndexByte(inner, '\\') < 0 {
+		l, r := 0, len(inner)
+		for l < r && isFastASCIISpace(inner[l]) {
+			l++
+		}
+		for r > l && isFastASCIISpace(inner[r-1]) {
+			r--
+		}
+		trimmed := inner[l:r]
+		if len(trimmed) == 0 {
+			return ""
+		}
+		needsLower := false
+		for i := 0; i < len(trimmed); i++ {
+			c := trimmed[i]
+			if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+				needsLower = true
+				break
+			}
+		}
+		if !needsLower {
+			return jsonView(trimmed)
+		}
+		return strings.ToLower(strings.TrimSpace(jsonView(trimmed)))
+	}
+	return strings.ToLower(strings.TrimSpace(gjson.Parse(jsonView(body[start:end])).String()))
+}
+
+func siwcLowerTrimJSONValue(body []byte, start, end int) string {
+	if end <= start || isJSONNullSpanBytes(body, start, end) {
+		return ""
+	}
+	if body[start] == '"' {
+		return siwcLowerTrimJSONString(body, start, end)
+	}
+	return strings.ToLower(strings.TrimSpace(gjson.Parse(jsonView(body[start:end])).String()))
+}
+
+func siwcExtractFirstStringField(body []byte, objStart, objEnd int, field string) (string, bool) {
+	var out string
+	ok := jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(k string, vs, ve, _, _ int) bool {
+		if k == field {
+			if ve > vs {
+				out = siwcLowerTrimJSONValue(body, vs, ve)
+			}
+			return false
+		}
+		return true
+	})
+	return out, ok
+}
+
+func openAIContentValueCapabilityMaskSpan(body []byte, start, end, depth int) (OpenAISIWCCapabilityMask, bool) {
+	if depth >= maxOpenAISIWCContentNestingDepth || end <= start {
+		return 0, true
+	}
+	switch body[start] {
+	case '[':
+		var mask OpenAISIWCCapabilityMask
+		const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+		walkErr := false
+		ok := jsonForEachElementSpan(body, start, end, func(es, ee int) bool {
+			if mask&allParts == allParts {
+				return false
+			}
+			if ee <= es || body[es] != '{' {
+				return true
+			}
+			subMask, subOK := openAIContentObjectCapabilityMaskSpan(body, es, ee, depth)
+			if !subOK {
+				walkErr = true
+				return false
+			}
+			mask |= subMask
+			return mask&allParts != allParts
+		})
+		if !ok || walkErr {
+			return 0, false
+		}
+		return mask, true
+	case '{':
+		return openAIContentObjectCapabilityMaskSpan(body, start, end, depth)
+	default:
+		return 0, true
+	}
+}
+
+func openAIContentObjectCapabilityMaskSpan(body []byte, objStart, objEnd, depth int) (OpenAISIWCCapabilityMask, bool) {
+	var typeSpan, contentSpan jsonSpan
+	var hasType, hasContent bool
+	if !jsonForEachMemberSpanAllowEscapes(body, objStart, objEnd, func(k string, vs, ve, _, _ int) bool {
+		switch k {
+		case "type":
+			if !hasType {
+				hasType = true
+				typeSpan = jsonSpan{start: vs, end: ve}
+			}
+		case "content":
+			if !hasContent {
+				hasContent = true
+				contentSpan = jsonSpan{start: vs, end: ve}
+			}
+		}
+		return !hasType || !hasContent
+	}) {
+		return 0, false
+	}
+
+	var mask OpenAISIWCCapabilityMask
+	if hasType && typeSpan.valid() {
+		partType := siwcLowerTrimJSONValue(body, typeSpan.start, typeSpan.end)
+		if partType != "" {
+			if isOpenAIAudioOrVideoContentPartType(partType) {
+				mask |= OpenAISIWCCapabilityAudioVideo
+			} else if isOpenAIMultimodalContentPartType(partType) {
+				if isOpenAIAudioOrVideoContentPart(gjson.Parse(jsonView(body[objStart:objEnd]))) {
+					mask |= OpenAISIWCCapabilityAudioVideo
+				} else {
+					mask |= OpenAISIWCCapabilityMultimodal
+				}
+			} else if !isOpenAISIWCSupportedContentPartType(partType) {
+				if isOpenAIAudioOrVideoContentPart(gjson.Parse(jsonView(body[objStart:objEnd]))) {
+					mask |= OpenAISIWCCapabilityAudioVideo
+				} else {
+					mask |= OpenAISIWCCapabilityUnsupportedInput
+				}
+			}
+		}
+	}
+	const allParts = OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityMultimodal | OpenAISIWCCapabilityAudioVideo
+	if mask&allParts != allParts && hasContent && contentSpan.valid() {
+		subMask, subOK := openAIContentValueCapabilityMaskSpan(body, contentSpan.start, contentSpan.end, depth+1)
+		if !subOK {
+			return 0, false
+		}
+		mask |= subMask
+	}
+	return mask, true
+}
+
+func extractOpenAISIWCRequiredCapabilitiesGJSON(body []byte) OpenAISIWCCapabilityMask {
 	// Use a read-only zero-copy view so gjson.Get never copies multi-MB
 	// multimodal payloads out of body; only the uint32 bitmask escapes.
 	bodyView := jsonView(body)

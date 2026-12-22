@@ -1068,7 +1068,9 @@ func TestHTTPUpstreamRequestGzip_EarlyAbortsIncompressibleLargePayload(t *testin
 func TestHTTPUpstreamRequestGzip_TieredPoolRouting(t *testing.T) {
 	require.Equal(t, upstreamRequestGzipSmallPoolCap, estimateUpstreamRequestGzipCap(0))
 	require.Equal(t, 8192, estimateUpstreamRequestGzipCap(4096))
-	require.Equal(t, 200*1024/4+512, estimateUpstreamRequestGzipCap(200*1024))
+	require.Equal(t, 200*1024/2+512, estimateUpstreamRequestGzipCap(200*1024))
+	require.Equal(t, upstreamRequestGzipXLargePoolCap, estimateUpstreamRequestGzipCap(10*1024*1024))
+	require.Equal(t, 20*1024*1024/4+512, estimateUpstreamRequestGzipCap(20*1024*1024))
 	require.Equal(t, maxUpstreamRequestGzipBytes, estimateUpstreamRequestGzipCap(200*1024*1024))
 
 	small := getUpstreamRequestGzipBuffer(16 * 1024)
