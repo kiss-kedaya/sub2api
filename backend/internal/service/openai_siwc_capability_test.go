@@ -1277,6 +1277,41 @@ func TestOpenAIAudioVideoFastFailAndNoCrossGroupFallback(t *testing.T) {
 	require.False(t, svcMixed.handleOpenAIAccountUpstreamError(audioCtx, &acc1, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
 	_, _, errMixed := svcMixed.SelectAccountWithScheduler(audioCtx, &groupID, "", "av-mixed", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NotErrorIs(t, errMixed, ErrOpenAIAudioVideoUnsupported, "transiently blocked capable account must not trigger false 400")
+
+	// A tool-only rejection on a request that also carried audio (conservative reqMask
+	// inheritance) must NOT stamp fresh AudioVideo fast-fail; pure audio must still fail open.
+	svcToolOnly := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{acc1}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(acc1),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	toolAndAudioBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"tool_search"}],"input":[{"type":"message","role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,UklG"}]}]}`)
+	toolAndAudioCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), toolAndAudioBody)
+	toolOnlyErr := []byte(`{"error":{"code":"codex_unsupported_capability","message":"tool 'tool_search' is not supported","type":"invalid_request_error"}}`)
+	require.False(t, svcToolOnly.handleOpenAIAccountUpstreamError(toolAndAudioCtx, &acc1, http.StatusBadRequest, http.Header{}, toolOnlyErr, "gpt-6.3-astra"))
+	selAfterToolErr, _, errToolOnly := svcToolOnly.SelectAccountWithScheduler(audioCtx, &groupID, "", "av-after-tool-err", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, errToolOnly, "tool-only rejection must not fast-fail pure audio requests")
+	require.Equal(t, acc1.ID, selAfterToolErr.Account.ID)
+
+	// A model-scoped audio_not_supported rejection (without route-wide Codex/SIWC code)
+	// must NOT stamp fresh account-wide fast-fail so an audio-capable model on the same
+	// account still fails open and can recover.
+	svcModelScoped := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{acc1}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(acc1),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	modelAudioErr := []byte(`{"error":{"code":"audio_not_supported","message":"Audio input is not supported by this model.","type":"invalid_request_error"}}`)
+	require.False(t, svcModelScoped.handleOpenAIAccountUpstreamError(audioCtx, &acc1, http.StatusBadRequest, http.Header{}, modelAudioErr, "gpt-5.3-codex"))
+	selOtherModel, _, errOtherModel := svcModelScoped.SelectAccountWithScheduler(audioCtx, &groupID, "", "av-other-model", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, errOtherModel, "model-scoped audio_not_supported must not fast-fail another audio-capable model on the same account")
+	require.Equal(t, acc1.ID, selOtherModel.Account.ID)
 }
 
 type stubVideoReadSnapshotCache struct {

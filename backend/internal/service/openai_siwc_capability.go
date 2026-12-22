@@ -1102,6 +1102,35 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 	return mask
 }
 
+// isExplicitRouteWideAudioVideoRejection reports whether an upstream error
+// carries explicit route-wide (Codex/SIWC channel-level) evidence that audio or
+// video input is unsupported across the account, rather than a conservative
+// request-mask inheritance (e.g. a tool_search rejection on a request that also
+// carried audio) or a model-specific "this model does not support audio" error.
+func isExplicitRouteWideAudioVideoRejection(reqMask OpenAISIWCCapabilityMask, responseBody []byte) bool {
+	if !openAIStructuredUpstreamErrorCodeMatches(responseBody, "codex_unsupported_capability") &&
+		!openAIStructuredUpstreamErrorCodeMatches(responseBody, "subscription_sharing_unsupported_capability") {
+		return false
+	}
+	msg := strings.ToLower(ExtractOpenAISIWCUpstreamErrorMessage(responseBody))
+	if msg == "" {
+		return false
+	}
+	if strings.Contains(msg, "input_audio") ||
+		strings.Contains(msg, "audio input") ||
+		strings.Contains(msg, "audio_url") ||
+		strings.Contains(msg, "input_video") ||
+		strings.Contains(msg, "video_url") ||
+		strings.Contains(msg, "input_video_reference") ||
+		strings.Contains(msg, "音频") ||
+		strings.Contains(msg, "视频") {
+		return true
+	}
+	return strings.Contains(msg, "supports text, image, and file input") &&
+		reqMask&OpenAISIWCCapabilityAudioVideo != 0 &&
+		reqMask&OpenAISIWCCapabilityUnsupportedInput == 0
+}
+
 type openAISIWCRequiredCapabilitiesCtxKey struct{}
 type openAISIWCCapabilityBypassCtxKey struct{}
 type openAISIWCCapabilityGateCtxKey struct{}
@@ -1378,6 +1407,15 @@ func (c *openAISIWCCapabilityCache) getWithFastRejectFreshness(accountID int64, 
 }
 
 func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask OpenAISIWCCapabilityMask, now time.Time) OpenAISIWCCapabilityMask {
+	return c.recordUnsupportedWithFreshness(accountID, mask, mask&OpenAISIWCCapabilityVideoRead, now)
+}
+
+func (c *openAISIWCCapabilityCache) recordUnsupportedWithFreshness(
+	accountID int64,
+	mask OpenAISIWCCapabilityMask,
+	freshMask OpenAISIWCCapabilityMask,
+	now time.Time,
+) OpenAISIWCCapabilityMask {
 	if c == nil || accountID <= 0 || mask == 0 {
 		return 0
 	}
@@ -1409,10 +1447,10 @@ func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask Open
 	if mask&OpenAISIWCCapabilityNativeCompaction != 0 {
 		nativeExp = now.Add(c.ttl)
 	}
-	if mask&OpenAISIWCCapabilityVideoRead != 0 {
+	if freshMask&OpenAISIWCCapabilityVideoRead != 0 {
 		videoReadRecordedAt = now
 	}
-	if mask&OpenAISIWCCapabilityAudioVideo != 0 {
+	if freshMask&OpenAISIWCCapabilityAudioVideo != 0 {
 		audioVideoRecordedAt = now
 	}
 	c.entries[accountID] = openAISIWCCapabilityEntry{
@@ -1688,7 +1726,11 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 	}
 	cache := s.getOpenAISIWCCapabilityCache()
 	now := time.Now()
-	merged := cache.recordUnsupported(account.ID, detected, now)
+	freshMask := detected & OpenAISIWCCapabilityVideoRead
+	if detected&OpenAISIWCCapabilityAudioVideo != 0 && isExplicitRouteWideAudioVideoRejection(reqMask, responseBody) {
+		freshMask |= OpenAISIWCCapabilityAudioVideo
+	}
+	merged := cache.recordUnsupportedWithFreshness(account.ID, detected, freshMask, now)
 	slog.Info("openai_siwc_capability_auto_detected_unsupported",
 		"account_id", account.ID,
 		"detected", detected.String(),
