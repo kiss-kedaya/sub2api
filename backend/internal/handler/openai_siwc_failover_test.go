@@ -593,3 +593,107 @@ func TestResponsesVideoReadFastFailReturnsImmediateHTTP400AndCleanCode(t *testin
 	require.Contains(t, rec3.Body.String(), `"code":"video_read_not_supported"`)
 	require.NotContains(t, rec3.Body.String(), "subscription_sharing_unsupported_capability")
 }
+
+func TestResponsesFakeTTFTSpaceBeforeCodexAudioFailedFailsOverAndFastFails400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	fakeTTFTSSEFailed := strings.Join([]string{
+		`event: response.created`,
+		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_ft_av","status":"in_progress"}}`,
+		"",
+		`event: response.output_item.added`,
+		`data: {"type":"response.output_item.added","sequence_number":1,"item":{"id":"item_1","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		"",
+		`event: response.content_part.added`,
+		`data: {"type":"response.content_part.added","sequence_number":2,"part":{"type":"output_text","text":""}}`,
+		"",
+		`event: response.output_text.delta`,
+		`data: {"type":"response.output_text.delta","sequence_number":3,"delta":" "}`,
+		"",
+		`event: response.output_text.done`,
+		`data: {"type":"response.output_text.done","sequence_number":4,"text":" "}`,
+		"",
+		`event: response.content_part.done`,
+		`data: {"type":"response.content_part.done","sequence_number":5,"part":{"type":"output_text","text":" "}}`,
+		"",
+		`event: response.output_item.done`,
+		`data: {"type":"response.output_item.done","sequence_number":6,"item":{"id":"item_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":" "}]}}`,
+		"",
+		`event: response.failed`,
+		`data: {"response":{"created_at":1797947338,"error":{"code":"codex_unsupported_capability","message":"codex 暂不支持音频或视频输入"},"id":"resp_ft_av","model":"gpt-6.3-astra","object":"response","output":[{"content":[{"annotations":[],"logprobs":[],"text":" ","type":"output_text"}],"id":"item_1","role":"assistant","status":"completed","type":"message"}],"status":"failed"},"sequence_number":8,"type":"response.failed"}`,
+		"",
+	}, "\n")
+	audioStreamReq := `{"model":"gpt-6.3-astra","stream":true,"input":[{"type":"message","role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,UklG"}]}]}`
+
+	t.Run("recovers_within_same_group", func(t *testing.T) {
+		accounts := siwcTestAccounts(2)
+		sseOK := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_siwc_ok\",\"status\":\"in_progress\"}}\n\n" +
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\n" +
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + handlerSIWCResponsesOK + "}\n\n"
+		upstream := newAstraProCapturedUpstream(
+			&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(fakeTTFTSSEFailed)),
+			},
+			&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(sseOK)),
+			},
+		)
+		h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+		c, rec := newAstraProFailoverContext(t, audioStreamReq)
+		h.Responses(c)
+
+		_, accountIDs, _ := upstream.snapshot()
+		require.Equal(t, []int64{1, 2}, accountIDs)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "recovered")
+		require.NotContains(t, rec.Body.String(), `"delta":" "`)
+		require.NotContains(t, rec.Body.String(), "codex_unsupported_capability")
+		require.Empty(t, repo.errorIDs())
+		require.Empty(t, repo.rateLimitedAccountIDs())
+	})
+
+	t.Run("all_unsupported_returns_http_400_json_then_fast_fails", func(t *testing.T) {
+		accounts := siwcTestAccounts(2)
+		codexAV400 := `{"error":{"code":"codex_unsupported_capability","message":"codex 暂不支持音频或视频输入","type":"invalid_request_error"}}`
+		upstream := newAstraProCapturedUpstream(
+			&http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(codexAV400)),
+			},
+			&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(fakeTTFTSSEFailed)),
+			},
+		)
+		h, repo := newSolToolsFailoverHandler(t, accounts, upstream)
+
+		// Request 1: account 1 returns 400 JSON, account 2 sends fake-space SSE + response.failed.
+		// Neither leaks HTTP 200 SSE; client gets clean HTTP 400 JSON.
+		c1, rec1 := newAstraProFailoverContext(t, audioStreamReq)
+		h.Responses(c1)
+		require.Equal(t, http.StatusBadRequest, rec1.Code)
+		require.True(t, json.Valid(rec1.Body.Bytes()), "must return HTTP 400 JSON instead of 200 SSE response.failed")
+		require.Equal(t, "invalid_request_error", gjson.GetBytes(rec1.Body.Bytes(), "error.type").String())
+		require.Equal(t, "codex_unsupported_capability", gjson.GetBytes(rec1.Body.Bytes(), "error.code").String())
+		require.Contains(t, gjson.GetBytes(rec1.Body.Bytes(), "error.message").String(), "codex 暂不支持音频或视频输入")
+
+		// Request 2: warm cache fast-fails immediately with HTTP 400 JSON and ZERO upstream calls.
+		c2, rec2 := newAstraProFailoverContext(t, audioStreamReq)
+		h.Responses(c2)
+		require.Equal(t, http.StatusBadRequest, rec2.Code)
+		require.True(t, json.Valid(rec2.Body.Bytes()))
+		require.Equal(t, "invalid_request_error", gjson.GetBytes(rec2.Body.Bytes(), "error.type").String())
+		require.Equal(t, "audio_input_not_supported", gjson.GetBytes(rec2.Body.Bytes(), "error.code").String())
+
+		_, accountIDs, _ := upstream.snapshot()
+		require.Equal(t, []int64{1, 2}, accountIDs, "second request must fast-fail without hitting upstream")
+		require.Empty(t, repo.errorIDs())
+		require.Empty(t, repo.rateLimitedAccountIDs())
+	})
+}

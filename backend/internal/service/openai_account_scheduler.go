@@ -2755,6 +2755,16 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 		s.allOpenAIConfiguredAccountsFreshVideoReadUnsupported(ctx, groupID, platform, requestedModel) {
 		return nil, decision, ErrOpenAIVideoReadUnsupported
 	}
+	// Mirror video_read fast-fail for audio/video-only groups: once every
+	// configured active account in this group has freshly confirmed it rejects
+	// audio/video inputs, return an immediate HTTP 400 without entering slow
+	// upstream rejection loops or committing SSE keepalive headers (and never
+	// falling back across groups).
+	if reqMask&OpenAISIWCCapabilityAudioVideo != 0 &&
+		openAISIWCCapabilityGateAllVetoedByFreshAudioVideo(ctx) &&
+		s.allOpenAIConfiguredAccountsFreshAudioVideoUnsupported(ctx, groupID, platform, requestedModel) {
+		return nil, decision, ErrOpenAIAudioVideoUnsupported
+	}
 	s.logOpenAISIWCCapabilityFailOpen(requestedModel, reqMask)
 	return s.selectAccountWithSchedulerBySize(withOpenAISIWCCapabilityBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 }

@@ -667,7 +667,7 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
 		return false
 	}
-	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
 	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
 		return false
 	}
@@ -709,7 +709,7 @@ func isOpenAIUnsupportedAudioInputError(statusCode int, body []byte) bool {
 	if (statusCode != http.StatusBadRequest && statusCode != http.StatusUnprocessableEntity) || len(body) == 0 || !gjson.ValidBytes(body) {
 		return false
 	}
-	errType := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")))
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
 	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
 		return false
 	}
@@ -880,6 +880,17 @@ func ExtractOpenAISIWCUpstreamErrorCode(body []byte, fallbackCode string) string
 	return strings.TrimSpace(fallbackCode)
 }
 
+// openAISIWCErrorType extracts the error category from an SIWC/upstream JSON
+// error envelope, ignoring SSE event discriminators ("response.failed", "error")
+// carried on the top-level "type" field.
+func openAISIWCErrorType(body []byte) string {
+	errType := openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")
+	if strings.EqualFold(errType, "response.failed") || strings.EqualFold(errType, "error") {
+		return ""
+	}
+	return errType
+}
+
 // NormalizeOpenAISIWCClientErrorBody normalizes accepted SIWC envelopes
 // (response.error.*, detail.*, top-level code/message) into the standard
 // {"error":{...}} shape so WriteOpenAIUpstreamClientError preserves code,
@@ -894,7 +905,7 @@ func NormalizeOpenAISIWCClientErrorBody(body []byte, fallbackCode, fallbackType 
 	if code == "" {
 		code = strings.TrimSpace(fallbackCode)
 	}
-	errType := openAISIWCFirstJSONString(body, "error.type", "response.error.type", "detail.type", "type")
+	errType := openAISIWCErrorType(body)
 	if errType == "" {
 		errType = strings.TrimSpace(fallbackType)
 	}

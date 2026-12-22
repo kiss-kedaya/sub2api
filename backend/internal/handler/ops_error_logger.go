@@ -2891,7 +2891,10 @@ func inferResponsesFailedOpsErrorType(code string) string {
 		return "rate_limit_error"
 	case "permission_denied", "permission_error", "insufficient_permissions", "cyber_policy", "content_policy":
 		return "permission_error"
-	case "invalid_request", "context_length_exceeded":
+	case "invalid_request", "context_length_exceeded",
+		"codex_unsupported_capability", "subscription_sharing_unsupported_capability",
+		"audio_input_not_supported", "audio_not_supported", "unsupported_audio_input",
+		"video_read_not_supported":
 		return "invalid_request_error"
 	case "server_is_overloaded":
 		return "overloaded_error"
@@ -2933,7 +2936,10 @@ func inferStreamFailureStatus(c *gin.Context, parsed parsedOpsError) int {
 		return http.StatusTooManyRequests
 	case "permission_denied", "permission_error", "insufficient_permissions", "cyber_policy", "content_policy":
 		return http.StatusForbidden
-	case "invalid_request", "context_length_exceeded":
+	case "invalid_request", "context_length_exceeded",
+		"codex_unsupported_capability", "subscription_sharing_unsupported_capability",
+		"audio_input_not_supported", "audio_not_supported", "unsupported_audio_input",
+		"video_read_not_supported":
 		return http.StatusBadRequest
 	case "server_is_overloaded":
 		return http.StatusServiceUnavailable

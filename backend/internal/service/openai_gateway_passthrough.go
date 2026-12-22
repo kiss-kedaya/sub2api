@@ -1812,6 +1812,35 @@ func openAIStreamEventIsTextLikeDelta(eventType string) bool {
 	}
 }
 
+func openAIStreamEventIsTextLikeDone(eventType string) bool {
+	switch eventType {
+	case "response.output_text.done",
+		"response.reasoning_summary_text.done",
+		"response.reasoning_text.done",
+		"response.refusal.done",
+		"response.audio_transcript.done":
+		return true
+	default:
+		return false
+	}
+}
+
+func openAIStreamTextLikeDoneHasOutput(frame openAISSEDataFrame) bool {
+	if !frame.validJSON {
+		return true
+	}
+	switch frame.eventType {
+	case "response.refusal.done":
+		return strings.TrimSpace(frame.root.Get("refusal").String()) != "" ||
+			strings.TrimSpace(frame.root.Get("text").String()) != ""
+	case "response.audio_transcript.done":
+		return strings.TrimSpace(frame.root.Get("transcript").String()) != "" ||
+			strings.TrimSpace(frame.root.Get("text").String()) != ""
+	default:
+		return strings.TrimSpace(frame.root.Get("text").String()) != ""
+	}
+}
+
 // isOpenAIAudioDeltaSilentOrEmpty reports whether a base64-encoded audio delta
 // is empty/whitespace or decodes exclusively to zero-byte silence (0x00).
 // Decodes in 4-symbol quanta on the stack with zero heap allocations and stops
@@ -1906,6 +1935,51 @@ func openAIStreamAddedEventStartsClientOutput(payload []byte, eventType string) 
 	return openAIStreamAddedFrameStartsClientOutput(frame)
 }
 
+func openAIStreamMessageItemHasOutput(item gjson.Result) bool {
+	content := item.Get("content")
+	if !content.IsArray() {
+		return false
+	}
+	for _, part := range content.Array() {
+		switch strings.TrimSpace(part.Get("type").String()) {
+		case "output_text":
+			if strings.TrimSpace(part.Get("text").String()) != "" {
+				return true
+			}
+		case "refusal":
+			if strings.TrimSpace(part.Get("refusal").String()) != "" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func openAIStreamReasoningItemHasOutput(item gjson.Result) bool {
+	if item.Get("encrypted_content").String() != "" {
+		return true
+	}
+	if summary := item.Get("summary"); summary.IsArray() {
+		for _, part := range summary.Array() {
+			if strings.TrimSpace(part.Get("type").String()) != "summary_text" ||
+				strings.TrimSpace(part.Get("text").String()) != "" {
+				return true
+			}
+		}
+	}
+	if content := item.Get("content"); content.IsArray() {
+		for _, part := range content.Array() {
+			if strings.TrimSpace(part.Get("type").String()) != "reasoning_text" ||
+				strings.TrimSpace(part.Get("text").String()) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func openAIStreamAddedFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 	if !frame.validJSON {
 		return true
@@ -1919,39 +1993,9 @@ func openAIStreamAddedFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 		}
 		switch strings.TrimSpace(item.Get("type").String()) {
 		case "reasoning":
-			if item.Get("encrypted_content").String() != "" {
-				return true
-			}
-			summary := item.Get("summary")
-			if !summary.IsArray() {
-				return false
-			}
-			for _, part := range summary.Array() {
-				if strings.TrimSpace(part.Get("type").String()) != "summary_text" || part.Get("text").String() != "" {
-					return true
-				}
-			}
-			return false
+			return openAIStreamReasoningItemHasOutput(item)
 		case "message":
-			content := item.Get("content")
-			if !content.IsArray() {
-				return false
-			}
-			for _, part := range content.Array() {
-				switch strings.TrimSpace(part.Get("type").String()) {
-				case "output_text":
-					if part.Get("text").String() != "" {
-						return true
-					}
-				case "refusal":
-					if part.Get("refusal").String() != "" {
-						return true
-					}
-				default:
-					return true
-				}
-			}
-			return false
+			return openAIStreamMessageItemHasOutput(item)
 		case "function_call":
 			return item.Get("arguments").String() != ""
 		case "custom_tool_call":
@@ -1968,9 +2012,11 @@ func openAIStreamAddedFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 		}
 		switch strings.TrimSpace(part.Get("type").String()) {
 		case "output_text":
-			return part.Get("text").String() != ""
+			return strings.TrimSpace(part.Get("text").String()) != ""
 		case "refusal":
-			return part.Get("refusal").String() != ""
+			return strings.TrimSpace(part.Get("refusal").String()) != ""
+		case "reasoning_text":
+			return strings.TrimSpace(part.Get("text").String()) != ""
 		default:
 			return true
 		}
@@ -1979,7 +2025,57 @@ func openAIStreamAddedFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 		if !part.Exists() || !part.IsObject() || strings.TrimSpace(part.Get("type").String()) != "summary_text" {
 			return true
 		}
-		return part.Get("text").String() != ""
+		return strings.TrimSpace(part.Get("text").String()) != ""
+	default:
+		return true
+	}
+}
+
+// openAIStreamStructuralDoneFrameStartsClientOutput prevents fake-TTFT relays
+// that emit a whitespace-only message/reasoning item (e.g. delta=" " followed
+// by output_text.done, content_part.done, output_item.done) right before
+// response.failed from prematurely committing HTTP 200 and blocking failover.
+// Non-text items (function_call, custom_tool_call, compaction, hosted tools)
+// always commit on output_item.done so zero-arg tool calls are never delayed.
+func openAIStreamStructuralDoneFrameStartsClientOutput(frame openAISSEDataFrame) bool {
+	if !frame.validJSON {
+		return true
+	}
+	switch frame.eventType {
+	case "response.output_item.done":
+		item := frame.root.Get("item")
+		if !item.Exists() || !item.IsObject() {
+			return true
+		}
+		switch strings.TrimSpace(item.Get("type").String()) {
+		case "message":
+			return openAIStreamMessageItemHasOutput(item)
+		case "reasoning":
+			return openAIStreamReasoningItemHasOutput(item)
+		default:
+			return true
+		}
+	case "response.content_part.done":
+		part := frame.root.Get("part")
+		if !part.Exists() || !part.IsObject() {
+			return true
+		}
+		switch strings.TrimSpace(part.Get("type").String()) {
+		case "output_text":
+			return strings.TrimSpace(part.Get("text").String()) != ""
+		case "refusal":
+			return strings.TrimSpace(part.Get("refusal").String()) != ""
+		case "reasoning_text":
+			return strings.TrimSpace(part.Get("text").String()) != ""
+		default:
+			return true
+		}
+	case "response.reasoning_summary_part.done":
+		part := frame.root.Get("part")
+		if !part.Exists() || !part.IsObject() || strings.TrimSpace(part.Get("type").String()) != "summary_text" {
+			return true
+		}
+		return strings.TrimSpace(part.Get("text").String()) != ""
 	default:
 		return true
 	}
@@ -2010,6 +2106,8 @@ func openAIStreamFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 		return !openAIStreamFailedEventShouldFailover(payload, extractOpenAISSEErrorMessage(payload))
 	case "response.output_item.added", "response.content_part.added", "response.reasoning_summary_part.added":
 		return openAIStreamAddedFrameStartsClientOutput(frame)
+	case "response.output_item.done", "response.content_part.done", "response.reasoning_summary_part.done":
+		return openAIStreamStructuralDoneFrameStartsClientOutput(frame)
 	case "response.audio.delta":
 		if !frame.validJSON {
 			return true
@@ -2021,6 +2119,9 @@ func openAIStreamFrameStartsClientOutput(frame openAISSEDataFrame) bool {
 			return true
 		}
 		return frame.deltaHasNonWhitespace()
+	}
+	if openAIStreamEventIsTextLikeDone(frame.eventType) {
+		return openAIStreamTextLikeDoneHasOutput(frame)
 	}
 	return !openAIStreamEventIsPreamble(frame.eventType)
 }
@@ -2118,6 +2219,8 @@ func openAIStreamFrameStartsSemanticTTFT(frame openAISSEDataFrame) bool {
 		return false
 	case "error":
 		return !openAIStreamFailedEventShouldFailover(frame.trimmed, extractOpenAISSEErrorMessage(frame.trimmed))
+	case "response.output_item.done", "response.content_part.done", "response.reasoning_summary_part.done":
+		return openAIStreamStructuralDoneFrameStartsClientOutput(frame)
 	case "response.audio.delta":
 		if !frame.validJSON {
 			return true
@@ -2129,6 +2232,9 @@ func openAIStreamFrameStartsSemanticTTFT(frame openAISSEDataFrame) bool {
 			return true
 		}
 		return frame.deltaHasNonWhitespace()
+	}
+	if openAIStreamEventIsTextLikeDone(frame.eventType) {
+		return openAIStreamTextLikeDoneHasOutput(frame)
 	}
 	return !openAIStreamEventIsPreamble(frame.eventType)
 }
@@ -2311,6 +2417,10 @@ func openAIStreamFailedEventSemanticStatus(payload []byte, message string) int {
 		return 524
 	}
 	if isOpenAIContextWindowError(message, payload) {
+		return http.StatusBadRequest
+	}
+	if isOpenAICapabilityMismatchUpstreamError(http.StatusBadRequest, payload) ||
+		isOpenAICodexUpstreamRelayRouteError(http.StatusBadRequest, payload) {
 		return http.StatusBadRequest
 	}
 

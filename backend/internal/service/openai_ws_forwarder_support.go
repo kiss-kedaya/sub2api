@@ -434,8 +434,8 @@ func isOpenAIWSTokenEvent(eventType string) bool {
 }
 
 // isOpenAIWSTokenEventWithPayload refines isOpenAIWSTokenEvent by ignoring
-// whitespace-only text/reasoning delta frames (such as `" "` heartbeat deltas
-// on response.reasoning_summary_text.delta).
+// whitespace-only text/reasoning delta and .done frames (such as `" "` fake-TTFT
+// or heartbeat frames emitted before response.failed).
 func isOpenAIWSTokenEventWithPayload(eventType string, payload []byte) bool {
 	if !isOpenAIWSTokenEvent(eventType) {
 		return false
@@ -444,6 +444,12 @@ func isOpenAIWSTokenEventWithPayload(eventType string, payload []byte) bool {
 	if openAIStreamEventIsTextLikeDelta(trimmedType) && len(payload) > 0 {
 		d := gjson.GetBytes(payload, "delta")
 		if d.Exists() && d.Type == gjson.String && strings.TrimSpace(d.Str) == "" {
+			return false
+		}
+	}
+	if openAIStreamEventIsTextLikeDone(trimmedType) && len(payload) > 0 {
+		frame := parseOpenAISSEDataFrame(payload, trimmedType)
+		if frame.validJSON && !openAIStreamTextLikeDoneHasOutput(frame) {
 			return false
 		}
 	}
