@@ -366,7 +366,7 @@ func (r *cancelAfterDebitUserRepo) UpdateBalance(ctx context.Context, id int64, 
 }
 
 func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
-	t.Run("handleGwFail quarantines order to REFUND_FAILED even when parent ctx is already canceled", func(t *testing.T) {
+	t.Run("handleGwFail persists REFUND_ROLLBACK_FAILED under canceled ctx and retry never double-deducts balance", func(t *testing.T) {
 		ctx := context.Background()
 		client := newPaymentConfigServiceTestClient(t)
 		order := createPendingRefundOrderForTest(t, ctx, client, "quarantine-canceled-ctx")
@@ -375,15 +375,20 @@ func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
 			OrderStatusRefunding, order.ID,
 		)
 		require.NoError(t, err)
+		// Simulate initial balance 200 -> 50 already deducted before gateway failure -> live balance 150.
+		_, err = client.ExecContext(ctx, `UPDATE users SET balance = 150 WHERE id = $1`, order.UserID)
+		require.NoError(t, err)
 		order, err = GetPaymentOrderByID(ctx, client, order.ID)
 		require.NoError(t, err)
 
+		userRepo := &failOnceUpdateBalanceUserRepo{
+			transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client},
+			failUpdateBalance:            true,
+		}
 		svc := &PaymentService{
-			entClient: client,
-			userRepo: &failOnceUpdateBalanceUserRepo{
-				transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client},
-				failUpdateBalance:            true,
-			},
+			entClient:    client,
+			userRepo:     userRepo,
+			loadBalancer: &captureLoadBalancer{},
 		}
 		plan := &RefundPlan{
 			OrderID:         order.ID,
@@ -410,12 +415,37 @@ func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
 		require.NotNil(t, reloaded.FailedReason)
 		require.Contains(t, *reloaded.FailedReason, "gateway timeout")
 
-		audits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_FAILED")
+		rbAudits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_ROLLBACK_FAILED")
 		require.NoError(t, err)
-		require.NotEmpty(t, audits, "REFUND_FAILED audit must be written with detached context")
+		require.NotEmpty(t, rbAudits, "REFUND_ROLLBACK_FAILED marker MUST be persisted even under canceled parent ctx")
+
+		failAudits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_FAILED")
+		require.NoError(t, err)
+		require.NotEmpty(t, failAudits, "REFUND_FAILED audit must be written with detached context")
+
+		// Subsequent retry MUST see the persisted REFUND_ROLLBACK_FAILED marker and
+		// reuse the retained 50 deduction instead of deducting users.balance a second time.
+		userRepo.failUpdateBalance = false
+		restore := replacePaymentProviderFactoryForTest(t, &countingRefundProvider{
+			response: &payment.RefundResponse{Status: payment.ProviderStatusSuccess, RefundID: "re_after_canceled_quarantine"},
+		})
+		defer restore()
+
+		retryPlan, early, err := svc.PrepareRefund(ctx, order.ID, 50, "retry after canceled rollback fail", false, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		retryRes, err := svc.ExecuteRefund(ctx, retryPlan)
+		require.NoError(t, err)
+		require.NotNil(t, retryRes)
+		require.True(t, retryRes.Success)
+		require.InDelta(t, 50.0, retryRes.BalanceDeducted, 1e-9)
+
+		afterUser, err := GetUserByIDSQL(ctx, client, order.UserID)
+		require.NoError(t, err)
+		require.InDelta(t, 150.0, afterUser.Balance, 1e-9, "retry must NOT double-deduct users.balance")
 	})
 
-	t.Run("ensureRefundInstallmentID failure after deduction quarantines to REFUND_FAILED under canceled parent ctx", func(t *testing.T) {
+	t.Run("ensureRefundInstallmentID failure after deduction persists marker under canceled ctx and retry avoids double deduction", func(t *testing.T) {
 		ctx := context.Background()
 		client := newPaymentConfigServiceTestClient(t)
 		order := createPendingRefundOrderForTest(t, ctx, client, "quarantine-installment-canceled")
@@ -432,13 +462,15 @@ func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
 		reqCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 
+		userRepo := &cancelAfterDebitUserRepo{
+			transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client},
+			cancel:                       cancel,
+			failCreditAfter:              true,
+		}
 		svc := &PaymentService{
-			entClient: client,
-			userRepo: &cancelAfterDebitUserRepo{
-				transactionalBalanceUserRepo: &transactionalBalanceUserRepo{client: client},
-				cancel:                       cancel,
-				failCreditAfter:              true,
-			},
+			entClient:    client,
+			userRepo:     userRepo,
+			loadBalancer: &captureLoadBalancer{},
 		}
 		plan := &RefundPlan{
 			OrderID:         order.ID,
@@ -458,6 +490,74 @@ func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, OrderStatusRefundFailed, reloaded.Status, "order must be quarantined to REFUND_FAILED instead of stuck in REFUNDING")
 		require.NotNil(t, reloaded.FailedAt)
+
+		rbAudits, err := testListPaymentAuditLogsByAction(ctx, client, order.ID, "REFUND_ROLLBACK_FAILED")
+		require.NoError(t, err)
+		require.NotEmpty(t, rbAudits, "REFUND_ROLLBACK_FAILED marker MUST be persisted after mid-refund ctx cancel")
+
+		midUser, err := GetUserByIDSQL(ctx, client, order.UserID)
+		require.NoError(t, err)
+		require.InDelta(t, 150.0, midUser.Balance, 1e-9)
+
+		// Subsequent retry must consume the marker without deducting a second 50.
+		userRepo.cancel = nil
+		userRepo.failCreditAfter = false
+		restore := replacePaymentProviderFactoryForTest(t, &countingRefundProvider{
+			response: &payment.RefundResponse{Status: payment.ProviderStatusSuccess, RefundID: "re_after_installment_canceled"},
+		})
+		defer restore()
+
+		retryPlan, early, err := svc.PrepareRefund(ctx, order.ID, 50, "retry after mid-refund cancel", false, true)
+		require.NoError(t, err)
+		require.Nil(t, early)
+		retryRes, err := svc.ExecuteRefund(ctx, retryPlan)
+		require.NoError(t, err)
+		require.True(t, retryRes.Success)
+
+		finalUser, err := GetUserByIDSQL(ctx, client, order.UserID)
+		require.NoError(t, err)
+		require.InDelta(t, 150.0, finalUser.Balance, 1e-9, "retry must NOT double-deduct users.balance")
+	})
+
+	t.Run("marker persistence failure keeps order locked in REFUNDING and refuses transition to retryable REFUND_FAILED", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		defer func() { _ = client.Close() }()
+
+		svc := &PaymentService{
+			entClient: client,
+			userRepo:  &failOnceUpdateBalanceUserRepo{failUpdateBalance: true},
+		}
+		plan := &RefundPlan{
+			OrderID:         89,
+			Order:           &PaymentOrder{ID: 89, UserID: 5, Status: OrderStatusRefunding, OrderType: payment.OrderTypeBalance},
+			RefundAmount:    25,
+			GatewayAmount:   25,
+			BalanceToDeduct: 25,
+			DeductionType:   payment.DeductionTypeBalance,
+		}
+
+		// Rollback fails
+		mock.ExpectQuery(`SELECT .* FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
+			WithArgs("89", sqlmock.AnyArg()).
+			WillReturnError(errors.New("rollback audit check failed"))
+		// Persisting REFUND_ROLLBACK_FAILED fails!
+		markerPersistErr := errors.New("pq: audit table unavailable")
+		mock.ExpectQuery(`SELECT 1 FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
+			WithArgs("89", sqlmock.AnyArg()).
+			WillReturnError(markerPersistErr)
+		// NOTE: NO UPDATE payment_orders SET status = REFUND_FAILED is expected!
+
+		gwErr := errors.New("upstream gateway error")
+		res, gotErr := svc.handleGwFail(context.Background(), plan, gwErr)
+		require.Nil(t, res)
+		require.Error(t, gotErr)
+		require.Equal(t, "REFUND_FAILED", infraerrors.Reason(gotErr))
+		require.ErrorIs(t, gotErr, markerPersistErr)
+		require.ErrorIs(t, gotErr, gwErr)
+		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
 	t.Run("quarantine SQL failure is logged and wrapped into returned error instead of swallowed", func(t *testing.T) {
@@ -473,6 +573,8 @@ func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
 				failUpdateBalance: true,
 			},
 		}
+		require.Error(t, svc.quarantineRefundFailedOrder(context.Background(), nil, errors.New("bad plan")))
+
 		plan := &RefundPlan{
 			OrderID:         88,
 			Order:           &PaymentOrder{ID: 88, UserID: 5, Status: OrderStatusRefunding, OrderType: payment.OrderTypeBalance},
@@ -486,7 +588,7 @@ func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
 		mock.ExpectQuery(`SELECT .* FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
 			WithArgs("88", sqlmock.AnyArg()).
 			WillReturnError(errors.New("rollback audit check failed"))
-		// writeRepeatableAuditLog for REFUND_ROLLBACK_FAILED -> resolveUnique + INSERT
+		// writeRepeatableAuditLogStrict for REFUND_ROLLBACK_FAILED -> resolveUnique + INSERT succeeds
 		mock.ExpectQuery(`SELECT 1 FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
 			WithArgs("88", sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}))
@@ -494,10 +596,10 @@ func TestPaymentRefundQuarantine_CanceledParentCtxAndExecFailure(t *testing.T) {
 			WithArgs("88", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail", "operator", "created_at"}).
 				AddRow(int64(1), "88", "REFUND_ROLLBACK_FAILED", "{}", "admin", time.Now().UTC()))
-		// quarantineRefundFailedOrder UPDATE fails!
+		// quarantineRefundFailedOrder UPDATE (guarded by AND status = REFUNDING) fails!
 		quarantineDBErr := errors.New("pq: disk full during quarantine")
-		mock.ExpectExec(`UPDATE payment_orders SET status = \$1, failed_at = \$2, failed_reason = \$3, updated_at = \$4 WHERE id = \$5`).
-			WithArgs(OrderStatusRefundFailed, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(88)).
+		mock.ExpectExec(`UPDATE payment_orders SET status = \$1, failed_at = \$2, failed_reason = \$3, updated_at = \$4 WHERE id = \$5 AND status = \$6`).
+			WithArgs(OrderStatusRefundFailed, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(88), OrderStatusRefunding).
 			WillReturnError(quarantineDBErr)
 		// writeRepeatableAuditLog for REFUND_FAILED -> resolveUnique + INSERT
 		mock.ExpectQuery(`SELECT 1 FROM payment_audit_logs WHERE order_id = \$1 AND action = \$2 LIMIT 1`).
@@ -558,11 +660,17 @@ func TestPaymentStats_PartiallyRefundedGrossTimezoneAndDaysClamp(t *testing.T) {
 	})
 
 	t.Run("GetDashboardStats includes PARTIALLY_REFUNDED with gross PayAmount and clamps unbounded days", func(t *testing.T) {
+		prevTZ := timezone.Name()
 		prevLoc := time.Local
 		t.Cleanup(func() {
+			if prevTZ != "" && prevTZ != "Local" {
+				_ = timezone.Init(prevTZ)
+				return
+			}
 			time.Local = prevLoc
+			_ = timezone.Init("Local")
 		})
-		_ = timezone.Init("Asia/Shanghai")
+		require.NoError(t, timezone.Init("Asia/Shanghai"))
 
 		db, err := sql.Open("sqlite", "file:payment_stats_bill07?mode=memory&cache=shared&_fk=1")
 		require.NoError(t, err)

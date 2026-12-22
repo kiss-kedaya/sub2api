@@ -31,9 +31,11 @@ func TestAffiliateThawFrozenQuota_SharedCTEAndLockOrderingInvariants(t *testing.
 		"locked":  locked,
 	} {
 		require.Contains(t, sqlText, "order_prior_settled AS", name)
+		require.Contains(t, sqlText, "order_reversals_raw AS", name)
 		require.Contains(t, sqlText, "unlinked_null_prior_settled AS", name)
-		require.Contains(t, sqlText, "GREATEST(COALESCE(r.reversed_amount, 0) - COALESCE(p.prior_amount, 0), 0)", name)
-		require.Contains(t, sqlText, "GREATEST((SELECT amt FROM unattributed_null_reversals) - (SELECT amt FROM unlinked_null_prior_settled), 0)", name)
+		require.Contains(t, sqlText, "unattributed_null_reversals_raw AS", name)
+		require.Contains(t, sqlText, "r.created_at >= r0.created_at", name)
+		require.Contains(t, sqlText, "p.updated_at >= r0.created_at", name)
 		require.NotContains(t, sqlText, "FOR UPDATE", "%s CTE must not acquire extra row locks", name)
 		require.NotContains(t, sqlText, "FOR SHARE", "%s CTE must not acquire extra share locks", name)
 	}
@@ -45,10 +47,11 @@ func TestAffiliateThawFrozenQuota_SharedCTEAndLockOrderingInvariants(t *testing.
 	require.Contains(t, locked, "(frozen_until IS NULL OR frozen_until <= NOW())")
 	require.Contains(t, locked, "(ual.frozen_until IS NULL OR ual.frozen_until <= NOW())")
 
-	// Overview SQL must mirror the exact same consumed-reversal math.
-	require.Contains(t, overview, "GREATEST(COALESCE(rev.reversed_amount, 0) - COALESCE(prior.prior_amount, 0), 0)")
-	require.Contains(t, overview, "frozen_until IS NULL")
-	require.Contains(t, overview, "(frozen_until IS NULL OR frozen_until <= NOW())")
+	// Overview SQL must mirror the exact same chronological consumed-reversal math.
+	require.Contains(t, overview, "r.created_at >= r0.created_at")
+	require.Contains(t, overview, "p.updated_at >= r0.created_at")
+	require.Contains(t, overview, "p.frozen_until IS NULL")
+	require.Contains(t, overview, "(p.frozen_until IS NULL OR p.frozen_until <= NOW())")
 }
 
 // TestAffiliateThawFrozenQuota_PreservesL1L2L3LockOrder verifies that
@@ -140,6 +143,7 @@ CREATE TABLE user_affiliate_ledger (
     source_order_id INTEGER NULL,
     wallet_target TEXT NOT NULL DEFAULT 'affiliate',
     frozen_until INTEGER NULL,
+    created_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE subsite_owner_funding_rebates (
@@ -184,10 +188,14 @@ func (h *sqliteAffiliateThawHarness) seedUser(t *testing.T, userID int64, quota,
 }
 
 func (h *sqliteAffiliateThawHarness) insertLedger(t *testing.T, userID int64, action string, amount float64, orderID *int64, frozenUntil *int64) int64 {
+	return h.insertLedgerAt(t, userID, action, amount, orderID, frozenUntil, 50, 50)
+}
+
+func (h *sqliteAffiliateThawHarness) insertLedgerAt(t *testing.T, userID int64, action string, amount float64, orderID *int64, frozenUntil *int64, createdAt, updatedAt int64) int64 {
 	t.Helper()
 	res, err := h.db.Exec(
-		`INSERT INTO user_affiliate_ledger (user_id, action, amount, source_order_id, wallet_target, frozen_until) VALUES (?, ?, ?, ?, 'affiliate', ?)`,
-		userID, action, amount, orderID, frozenUntil,
+		`INSERT INTO user_affiliate_ledger (user_id, action, amount, source_order_id, wallet_target, frozen_until, created_at, updated_at) VALUES (?, ?, ?, ?, 'affiliate', ?, ?, ?)`,
+		userID, action, amount, orderID, frozenUntil, createdAt, updatedAt,
 	)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
@@ -380,8 +388,8 @@ func TestAffiliateThawFrozenQuota_MultiPeriodPartialReversalNoDoubleDeduct(t *te
 		require.InDelta(t, 4.0, h.queryOverviewAvailable(t, 7, t1), 1e-9)
 		require.InDelta(t, 4.0, h.runThaw(t, 7, t1), 1e-9)
 
-		// Second partial reversal (-8) occurs before T2, deducted from aff_frozen_quota (20 -> 12).
-		h.insertLedger(t, 7, "refund_reversal", -8, int64Ptr(200), nil)
+		// Second partial reversal (-8) occurs at tMid (after T1, before T2), deducted from aff_frozen_quota (20 -> 12).
+		h.insertLedgerAt(t, 7, "refund_reversal", -8, int64Ptr(200), nil, tMid, tMid)
 		_, err := h.db.Exec(`UPDATE user_affiliates SET aff_frozen_quota = 12, aff_history_quota = 16 WHERE user_id = 7`)
 		require.NoError(t, err)
 
@@ -397,6 +405,110 @@ func TestAffiliateThawFrozenQuota_MultiPeriodPartialReversalNoDoubleDeduct(t *te
 		require.InDelta(t, 10.0, h.runThaw(t, 7, t3), 1e-9)
 		q, f = h.balances(t, 7)
 		require.InDelta(t, 16.0, q, 1e-9)
+		require.Zero(t, f)
+	})
+
+	t.Run("Counterexample A: old settled unlinked accrual does NOT absorb later unattributed reversal and starve unrelated maturing order", func(t *testing.T) {
+		h := newSQLiteAffiliateThawHarness(t)
+		// Old settled U0 (+100, frozen_until=NULL, settled at t=10),
+		// locked U1 (+10, T3), unrelated O1 (order=200, +10, T2 < T3).
+		// Before T2 (at t=150 > 10), U1 gets unattributed -10 reversal (frozen drops 20 -> 10, 100% belongs to O1).
+		h.seedUser(t, 7, 0, 10, 110)
+		h.insertLedgerAt(t, 7, "accrue", 100, nil, nil, 10, 10)
+		h.insertLedgerAt(t, 7, "accrue", 10, nil, int64Ptr(t3), 50, 50)
+		h.insertLedgerAt(t, 7, "accrue", 10, int64Ptr(200), int64Ptr(t2), 50, 50)
+		h.insertLedgerAt(t, 7, "refund_reversal", -10, nil, nil, 150, 150)
+
+		// At T2: U1's -10 reversal (t=150 > U0.updated_at=10) still zeroes U1's still_locked_net,
+		// so O1 MUST thaw its full $10 instead of being starved to $0!
+		require.InDelta(t, 10.0, h.queryOverviewAvailable(t, 7, t2), 1e-9)
+		require.InDelta(t, 10.0, h.runThaw(t, 7, t2), 1e-9)
+		q, f := h.balances(t, 7)
+		require.InDelta(t, 10.0, q, 1e-9)
+		require.Zero(t, f)
+
+		// At T3: U1 matures but cannot resurrect the reversed $10.
+		require.InDelta(t, 10.0, h.queryOverviewAvailable(t, 7, t3), 1e-9)
+		require.Zero(t, h.runThaw(t, 7, t3))
+		q, f = h.balances(t, 7)
+		require.InDelta(t, 10.0, q, 1e-9)
+		require.Zero(t, f)
+	})
+
+	t.Run("Counterexample B: post-thaw partial refunds on multi-period order never starve unrelated order or trap aff_frozen_quota", func(t *testing.T) {
+		h := newSQLiteAffiliateThawHarness(t)
+		// Order 100: Row 1 (+10, T1) + Row 2 (+10, T3).
+		// Order 200: Row 3 (+10, T2), T1(200) < T2(300) < T3(400).
+		h.seedUser(t, 7, 0, 30, 30)
+		h.insertLedgerAt(t, 7, "accrue", 10, int64Ptr(100), int64Ptr(t1), 10, 10)
+		row2ID := h.insertLedgerAt(t, 7, "accrue", 10, int64Ptr(100), int64Ptr(t3), 10, 10)
+		h.insertLedgerAt(t, 7, "accrue", 10, int64Ptr(200), int64Ptr(t2), 10, 10)
+
+		// At T1: Row 1 thaws cleanly (updated_at=T1=200, aff_quota=10, aff_frozen_quota=20).
+		require.InDelta(t, 10.0, h.queryOverviewAvailable(t, 7, t1), 1e-9)
+		require.InDelta(t, 10.0, h.runThaw(t, 7, t1), 1e-9)
+		q, f := h.balances(t, 7)
+		require.InDelta(t, 10.0, q, 1e-9)
+		require.InDelta(t, 20.0, f, 1e-9)
+
+		// At T1.5 (250 > T1): Order 100 partial refund -6 takes frozen first (aff_frozen_quota 20 -> 14).
+		h.insertLedgerAt(t, 7, "refund_reversal", -6, int64Ptr(100), nil, tMid, tMid)
+		_, err := h.db.Exec(`UPDATE user_affiliates SET aff_frozen_quota = 14, aff_history_quota = 24 WHERE user_id = 7`)
+		require.NoError(t, err)
+
+		// At T2 (300): Order 200 matures! Row 1 (updated_at=200 < 250) MUST NOT mask the -6 reversal,
+		// so Order 100 Row 2 still_locked_net = 4, releasableCap = 14 - 4 = 10, Order 200 thaws full $10!
+		require.InDelta(t, 20.0, h.queryOverviewAvailable(t, 7, t2), 1e-9)
+		require.InDelta(t, 10.0, h.runThaw(t, 7, t2), 1e-9)
+		q, f = h.balances(t, 7)
+		require.InDelta(t, 20.0, q, 1e-9)
+		require.InDelta(t, 4.0, f, 1e-9)
+
+		// At T2.5 (350): Order 100 2nd partial refund -4 takes remaining 4 from frozen and clears Row 2's frozen_until.
+		h.insertLedgerAt(t, 7, "refund_reversal", -4, int64Ptr(100), nil, 350, 350)
+		_, err = h.db.Exec(`UPDATE user_affiliates SET aff_frozen_quota = 0, aff_history_quota = 20 WHERE user_id = 7`)
+		require.NoError(t, err)
+		_, err = h.db.Exec(`UPDATE user_affiliate_ledger SET frozen_until = NULL, updated_at = 350 WHERE id = ?`, row2ID)
+		require.NoError(t, err)
+
+		// Final state: aff_quota = 20, aff_frozen_quota = 0 (zero trapped funds!).
+		q, f = h.balances(t, 7)
+		require.InDelta(t, 20.0, q, 1e-9)
+		require.Zero(t, f)
+		require.InDelta(t, 20.0, h.queryOverviewAvailable(t, 7, t3), 1e-9)
+	})
+
+	t.Run("carryover reversal plus post-thaw second reversal computes exact Lindley suffix debt across three periods", func(t *testing.T) {
+		h := newSQLiteAffiliateThawHarness(t)
+		// Order 250: Row 1 (+10, T1), Row 2 (+10, T2), Row 3 (+10, T3).
+		// r1 = -14 at t=50 (< T1) -> aff_frozen_quota = 16.
+		h.seedUser(t, 7, 0, 16, 16)
+		h.insertLedgerAt(t, 7, "accrue", 10, int64Ptr(250), int64Ptr(t1), 10, 10)
+		h.insertLedgerAt(t, 7, "accrue", 10, int64Ptr(250), int64Ptr(t2), 10, 10)
+		h.insertLedgerAt(t, 7, "accrue", 10, int64Ptr(250), int64Ptr(t3), 10, 10)
+		h.insertLedgerAt(t, 7, "refund_reversal", -14, int64Ptr(250), nil, 50, 50)
+
+		// At T1: Row 1 absorbs 10 of r1 (4 carries over), thaws 0.
+		require.Zero(t, h.queryOverviewAvailable(t, 7, t1))
+		require.Zero(t, h.runThaw(t, 7, t1))
+
+		// At T1.5 (250): r2 = -3 -> aff_frozen_quota drops 16 -> 13; unconsumed debt entering T2 = 4 + 3 = 7.
+		h.insertLedgerAt(t, 7, "refund_reversal", -3, int64Ptr(250), nil, tMid, tMid)
+		_, err := h.db.Exec(`UPDATE user_affiliates SET aff_frozen_quota = 13, aff_history_quota = 13 WHERE user_id = 7`)
+		require.NoError(t, err)
+
+		// At T2: Row 2 (10) minus unconsumed 7 = 3; Row 3 stays locked (10) -> thaws 3.
+		require.InDelta(t, 3.0, h.queryOverviewAvailable(t, 7, t2), 1e-9)
+		require.InDelta(t, 3.0, h.runThaw(t, 7, t2), 1e-9)
+		q, f := h.balances(t, 7)
+		require.InDelta(t, 3.0, q, 1e-9)
+		require.InDelta(t, 10.0, f, 1e-9)
+
+		// At T3: Row 3 thaws full 10 -> total 13 = 30 - 17, aff_frozen_quota = 0.
+		require.InDelta(t, 13.0, h.queryOverviewAvailable(t, 7, t3), 1e-9)
+		require.InDelta(t, 10.0, h.runThaw(t, 7, t3), 1e-9)
+		q, f = h.balances(t, 7)
+		require.InDelta(t, 13.0, q, 1e-9)
 		require.Zero(t, f)
 	})
 

@@ -166,10 +166,43 @@ func (s *PaymentService) RollbackRefund(ctx context.Context, p *RefundPlan, gErr
 	if p != nil && p.Order != nil && p.Order.Status == OrderStatusRefundRequested && !confirmedProviderFailed {
 		releaseHeld = false
 	}
-	return s.rollbackRefundWithOptions(ctx, p, gErr, releaseHeld)
+	ok, _ := s.rollbackRefundWithOptions(ctx, p, gErr, releaseHeld)
+	return ok
 }
 
-func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *RefundPlan, gErr error, releaseHeld bool) bool {
+func (s *PaymentService) writeRepeatableAuditLogStrict(ctx context.Context, oid int64, baseAction, op, seed string, detail map[string]any) error {
+	if s == nil || s.entClient == nil {
+		return errors.New("payment audit client is unavailable")
+	}
+	payload, err := json.Marshal(detail)
+	if err != nil {
+		return fmt.Errorf("marshal %s audit: %w", baseAction, err)
+	}
+	action, err := resolveUniquePaymentAuditAction(ctx, s.entClient, oid, baseAction, seed)
+	if err != nil {
+		return fmt.Errorf("resolve %s audit action: %w", baseAction, err)
+	}
+	if _, err := CreatePaymentAuditLog(ctx, s.entClient, &PaymentAuditLog{
+		OrderID:  strconv.FormatInt(oid, 10),
+		Action:   action,
+		Detail:   string(payload),
+		Operator: op,
+	}); err != nil {
+		return fmt.Errorf("persist %s audit: %w", baseAction, err)
+	}
+	return nil
+}
+
+// rollbackRefundWithOptions attempts to roll back any deducted balance/hold/subscription
+// using a detached short-timeout context so an already-canceled inbound request context
+// cannot abort rollback or drop the REFUND_ROLLBACK_FAILED marker.
+// When rollback fails and a new marker is required, markerErr is non-nil if persisting
+// REFUND_ROLLBACK_FAILED fails — callers MUST keep the order locked in REFUNDING rather
+// than transitioning to retryable REFUND_FAILED so retries cannot double-deduct.
+func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *RefundPlan, gErr error, releaseHeld bool) (bool, error) {
+	rbCtx, cancel := detachRefundQuarantineContext(ctx)
+	defer cancel()
+
 	balToRestore, subDaysToRestore := effectiveRefundDeductions(p)
 	if p.DeductionType != payment.DeductionTypeBalance {
 		balToRestore = 0
@@ -181,7 +214,7 @@ func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *Refun
 	if balToRestore > 0 || heldToRelease > 0 {
 		rbPlan := *p
 		rbPlan.BalanceToDeduct = balToRestore
-		balRes, err := s.restoreRefundBalanceAndHoldWithAudit(ctx, &rbPlan, balToRestore, heldToRelease)
+		balRes, err := s.restoreRefundBalanceAndHoldWithAudit(rbCtx, &rbPlan, balToRestore, heldToRelease)
 		if err != nil {
 			slog.Error("[CRITICAL] rollback failed", "orderID", p.OrderID, "amount", balToRestore, "held", heldToRelease, "error", err)
 			if strings.TrimSpace(p.ConsumedRollbackMarker) == "" || p.BalanceToDeduct > 0 {
@@ -200,11 +233,18 @@ func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *Refun
 					markerDetail["attemptID"] = aid
 				}
 				p.applyAuditMeta(markerDetail)
-				s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", p.auditOperator(), psErrMsg(gErr), markerDetail)
+				if markerErr := s.writeRepeatableAuditLogStrict(rbCtx, p.OrderID, "REFUND_ROLLBACK_FAILED", p.auditOperator(), psErrMsg(gErr), markerDetail); markerErr != nil {
+					slog.Error("[CRITICAL] failed to persist REFUND_ROLLBACK_FAILED marker; keeping order locked in REFUNDING",
+						"orderID", p.OrderID,
+						"amount", balToRestore,
+						"error", markerErr,
+					)
+					return false, markerErr
+				}
 			}
-			return false
+			return false, nil
 		}
-		s.ledger().RunPostCommitSettlement(ctx, balRes.PostCommitSyncStep(s.ledger(), "refund-rollback-balance-sync"))
+		s.ledger().RunPostCommitSettlement(rbCtx, balRes.PostCommitSyncStep(s.ledger(), "refund-rollback-balance-sync"))
 		if p != nil && p.Order != nil {
 			s.notifyUserBalanceChanged(p.Order.UserID)
 		}
@@ -214,9 +254,9 @@ func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *Refun
 		if p.SubscriptionRevoked {
 			// RevokeSubscription soft-deleted the subscription without shortening
 			// ExpiresAt; restoring it recovers the exact original expiry.
-			rollbackErr = s.restoreRevokedSubscriptionForRefund(ctx, p.SubscriptionID)
+			rollbackErr = s.restoreRevokedSubscriptionForRefund(rbCtx, p.SubscriptionID)
 		} else {
-			_, rollbackErr = s.subscriptionSvc.ExtendSubscription(ctx, p.SubscriptionID, subDaysToRestore)
+			_, rollbackErr = s.subscriptionSvc.ExtendSubscription(rbCtx, p.SubscriptionID, subDaysToRestore)
 		}
 		if rollbackErr != nil {
 			slog.Error("[CRITICAL] subscription rollback failed", "orderID", p.OrderID, "subID", p.SubscriptionID, "days", subDaysToRestore, "revoked", p.SubscriptionRevoked, "error", rollbackErr)
@@ -237,12 +277,19 @@ func (s *PaymentService) rollbackRefundWithOptions(ctx context.Context, p *Refun
 					markerDetail["attemptID"] = aid
 				}
 				p.applyAuditMeta(markerDetail)
-				s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_ROLLBACK_FAILED", p.auditOperator(), psErrMsg(gErr), markerDetail)
+				if markerErr := s.writeRepeatableAuditLogStrict(rbCtx, p.OrderID, "REFUND_ROLLBACK_FAILED", p.auditOperator(), psErrMsg(gErr), markerDetail); markerErr != nil {
+					slog.Error("[CRITICAL] failed to persist subscription REFUND_ROLLBACK_FAILED marker; keeping order locked in REFUNDING",
+						"orderID", p.OrderID,
+						"subID", p.SubscriptionID,
+						"error", markerErr,
+					)
+					return false, markerErr
+				}
 			}
-			return false
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 func refundBalanceRollbackAction(p *RefundPlan) string {
@@ -421,6 +468,12 @@ func (s *PaymentService) refundBalanceRollbackRecorded(ctx context.Context, orde
 }
 
 func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
+	if s == nil || s.entClient == nil || p == nil || p.OrderID <= 0 {
+		return
+	}
+	rCtx, cancel := detachRefundQuarantineContext(ctx)
+	defer cancel()
+
 	rs := OrderStatusCompleted
 	if p.Order != nil {
 		switch p.Order.Status {
@@ -436,11 +489,13 @@ func (s *PaymentService) restoreStatus(ctx context.Context, p *RefundPlan) {
 			}
 		}
 	}
-	_, _ = s.entClient.ExecContext(
-		ctx,
+	if _, err := s.entClient.ExecContext(
+		rCtx,
 		`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`,
 		rs, time.Now().UTC(), p.OrderID,
-	)
+	); err != nil {
+		slog.Error("failed to restore payment order status", "orderID", p.OrderID, "targetStatus", rs, "error", err)
+	}
 }
 
 func refundCleanRollbackTargetStatusForOutcome(p *RefundPlan, confirmedProviderFailed bool) string {
@@ -471,29 +526,41 @@ func refundCleanRollbackTargetStatusForOutcome(p *RefundPlan, confirmedProviderF
 }
 
 func (s *PaymentService) restoreStatusAfterCleanRollbackForOutcome(ctx context.Context, p *RefundPlan, confirmedProviderFailed bool) {
+	if s == nil || s.entClient == nil || p == nil || p.OrderID <= 0 {
+		return
+	}
+	rCtx, cancel := detachRefundQuarantineContext(ctx)
+	defer cancel()
+
 	now := time.Now().UTC()
 	rs := refundCleanRollbackTargetStatusForOutcome(p, confirmedProviderFailed)
 	if rs == OrderStatusPartiallyRefunded {
 		if priorRefunded := refundPlanPriorRefunded(p); priorRefunded > 0 {
-			_, _ = s.entClient.ExecContext(
-				ctx,
+			if _, err := s.entClient.ExecContext(
+				rCtx,
 				`UPDATE payment_orders SET status = $1, refund_amount = $2, updated_at = $3 WHERE id = $4`,
 				OrderStatusPartiallyRefunded, priorRefunded, now, p.OrderID,
-			)
+			); err != nil {
+				slog.Error("failed to restore partially refunded order status after clean rollback", "orderID", p.OrderID, "error", err)
+			}
 			return
 		}
 	}
-	if p != nil && p.Order != nil && (p.Order.Status == OrderStatusRefundFailed || (p.Order.Status == OrderStatusRefundRequested && rs != OrderStatusRefundRequested)) {
-		_, _ = s.entClient.ExecContext(
-			ctx,
+	if p.Order != nil && (p.Order.Status == OrderStatusRefundFailed || (p.Order.Status == OrderStatusRefundRequested && rs != OrderStatusRefundRequested)) {
+		if _, err := s.entClient.ExecContext(
+			rCtx,
 			`UPDATE payment_orders SET status = $1, refund_amount = 0, updated_at = $2 WHERE id = $3`,
 			rs, now, p.OrderID,
-		)
+		); err != nil {
+			slog.Error("failed to restore order status and reset refund_amount after clean rollback", "orderID", p.OrderID, "targetStatus", rs, "error", err)
+		}
 		return
 	}
-	_, _ = s.entClient.ExecContext(
-		ctx,
+	if _, err := s.entClient.ExecContext(
+		rCtx,
 		`UPDATE payment_orders SET status = $1, updated_at = $2 WHERE id = $3`,
 		rs, now, p.OrderID,
-	)
+	); err != nil {
+		slog.Error("failed to restore order status after clean rollback", "orderID", p.OrderID, "targetStatus", rs, "error", err)
+	}
 }
