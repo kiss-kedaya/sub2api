@@ -3047,6 +3047,19 @@ func (s *OpenAIGatewayService) reportOpenAIStreamOutputHoldTopUpFailure(c *gin.C
 	}
 }
 
+func (s *OpenAIGatewayService) resolveOpenAIPassthroughStreamInterval(c *gin.Context, account *Account) time.Duration {
+	cfgIntervalSec := 0
+	if s != nil && s.cfg != nil {
+		cfgIntervalSec = s.cfg.Gateway.StreamDataIntervalTimeout
+	}
+	persistentStream := isOpenAIPersistentRequestContext(c)
+	streamInterval := streamengine.ResolveDataIntervalTimeout(cfgIntervalSec, persistentStream)
+	if !persistentStream && account != nil && account.Platform == PlatformGrok {
+		streamInterval = resolveGrokStreamIdleTimeout(cfgIntervalSec)
+	}
+	return streamInterval
+}
+
 func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	ctx context.Context,
 	resp *http.Response,
@@ -3056,13 +3069,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	originalModel string,
 	mappedModel string,
 ) (*openaiStreamingResultPassthrough, error) {
-	cfgIntervalSec := 0
 	cfgKeepaliveSec := 0
 	if s.cfg != nil {
-		cfgIntervalSec = s.cfg.Gateway.StreamDataIntervalTimeout
 		cfgKeepaliveSec = s.cfg.Gateway.StreamKeepaliveInterval
 	}
-	streamInterval := streamengine.ResolveDataIntervalTimeout(cfgIntervalSec, isOpenAIPersistentRequestContext(c))
+	streamInterval := s.resolveOpenAIPassthroughStreamInterval(c, account)
 	keepaliveInterval := streamengine.ResolveKeepaliveInterval(cfgKeepaliveSec)
 	return s.handleStreamingResponsePassthroughWithIntervals(
 		ctx, resp, c, account, startTime, originalModel, mappedModel,
@@ -3949,15 +3960,6 @@ streamLoop:
 			if !watchdog.Expired(pump.SinceLastRead()) {
 				continue
 			}
-			if failureDelivered {
-				_ = resp.Body.Close()
-				if failedRequestScoped {
-					MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
-				} else {
-					s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, true)
-				}
-				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
-			}
 			if codexFailureTerminal && sawBareError && !sawResponseFailed {
 				_ = resp.Body.Close()
 				ensureResponseFailedTerminal()
@@ -3968,8 +3970,22 @@ streamLoop:
 				}
 				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 			}
+			if failureDelivered || sawFailedEvent {
+				_ = resp.Body.Close()
+				if !failureDelivered {
+					terminateOpenEvent()
+					flushPendingOutput()
+				}
+				if failedRequestScoped {
+					MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+				} else {
+					s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, true)
+				}
+				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
+			}
 			if (sawDone || sawTerminalEvent) && !sawFailedEvent {
 				_ = resp.Body.Close()
+				terminateOpenEvent()
 				flushPendingOutput()
 				s.clearOpenAIProxyStreamDisconnect(account)
 				logOpenAISuccessMissingUsage(ctx, c, account, resp, usage, terminalEventType, clientDisconnected)
@@ -4002,13 +4018,13 @@ streamLoop:
 			s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
 			if !clientDisconnected && !failureDelivered {
 				if terminateOpenEvent() {
+					directOutcome.Enable()
+					directOutcome.MarkExpectsTerminal()
+					directOutcome.MarkFailed()
 					frame := streamengine.FormatOpenAIErrorSSE("stream_timeout", "stream_timeout", false)
 					if _, werr := io.WriteString(w, frame); werr != nil {
 						markClientDisconnected()
 					} else {
-						directOutcome.Enable()
-						directOutcome.MarkExpectsTerminal()
-						directOutcome.MarkFailed()
 						directOutcome.MarkOutputCommitted()
 						if !clientOutputStarted {
 							TriggerRequestBodyRelease(ctx, c, account)
@@ -4021,6 +4037,9 @@ streamLoop:
 			return resultWithUsage(), fmt.Errorf("stream data interval timeout")
 
 		case <-keepalive.C():
+			if openAIClientGone(ctx, requestCtx) {
+				markClientDisconnected()
+			}
 			if clientDisconnected || failureDelivered || sawDone || sawTerminalEvent {
 				keepalive.Disable()
 				continue

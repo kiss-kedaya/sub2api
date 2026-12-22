@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -163,6 +164,43 @@ func TestGeminiMessagesCompatStream_TimeoutKeepalivePanicAndCancel(t *testing.T)
 		require.True(t, res.clientDisconnect)
 		require.True(t, body.closed.Load(), "resp.Body must be closed on client cancel")
 	})
+
+	t.Run("stalled_after_upstream_error_signal_preserves_signal_error", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			// Emit a Gemini upstream error frame, then stall without EOF.
+			_, _ = io.WriteString(pw, `data: {"error":{"code":500,"message":"internal backend failure","status":"INTERNAL"}}`+"\n\n")
+		}()
+
+		body := &gw02TrackingCloser{Reader: pr, close: pr.Close}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       body,
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		svc := &GeminiMessagesCompatService{}
+		res, err := svc.handleStreamingResponseWithIntervals(
+			c, resp, time.Now(), "claude-sonnet-4-5",
+			80*time.Millisecond, 0,
+		)
+		<-writerDone
+		require.Error(t, err)
+		require.False(t, errors.Is(err, streamengine.ErrStreamIntervalTimeout), "must surface observed upstream signal error instead of stream_timeout")
+		require.Contains(t, err.Error(), "upstream response failed")
+		require.NotNil(t, res)
+		require.True(t, res.nonBillableUpstreamError)
+		require.True(t, body.closed.Load())
+		wire := rec.Body.String()
+		require.Contains(t, wire, "event: error\n")
+		require.NotContains(t, wire, `"stream_timeout"`)
+	})
 }
 
 func TestGeminiChatCompletionsCompatStream_TimeoutKeepalivePanicAndCancel(t *testing.T) {
@@ -288,5 +326,157 @@ func TestGeminiChatCompletionsCompatStream_TimeoutKeepalivePanicAndCancel(t *tes
 		require.NotNil(t, res)
 		require.True(t, res.clientDisconnect)
 		require.True(t, body.closed.Load(), "resp.Body must be closed on client cancel")
+	})
+}
+
+type gw02StaticUpstreamStub struct {
+	HTTPUpstream
+	resp *http.Response
+}
+
+func (u *gw02StaticUpstreamStub) Do(*http.Request, string, int64, int) (*http.Response, error) {
+	return u.resp, nil
+}
+
+func TestGeminiCompatOuterForward_StreamTimeoutCallsHandleStreamTimeout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newAccount := func(id int64) *Account {
+		return &Account{
+			ID:          id,
+			Name:        "gw02-outer-gemini",
+			Platform:    PlatformGemini,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 5,
+			Credentials: map[string]any{"api_key": "test-cred-gemini-outer"},
+		}
+	}
+
+	t.Run("Forward_notifies_ratelimit_on_timeout_and_skips_on_client_cancel", func(t *testing.T) {
+		t.Run("timeout_notifies_ratelimit", func(t *testing.T) {
+			rl, counter := newGW01TimeoutRateLimitService(t)
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			body := &gw02TrackingCloser{Reader: pr, close: pr.Close}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       body,
+			}
+			svc := &GeminiMessagesCompatService{
+				cfg:              &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 1}},
+				rateLimitService: rl,
+				httpUpstream:     &gw02StaticUpstreamStub{resp: resp},
+			}
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			reqBody := []byte(`{"model":"gemini-2.5-pro","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(string(reqBody)))
+
+			_, err := svc.Forward(c.Request.Context(), c, newAccount(801), reqBody)
+			require.ErrorIs(t, err, streamengine.ErrStreamIntervalTimeout)
+			require.True(t, body.closed.Load())
+			require.Equal(t, int32(1), counter.calls.Load(), "Forward must invoke HandleStreamTimeout once on upstream silence timeout")
+		})
+
+		t.Run("client_cancel_skips_ratelimit", func(t *testing.T) {
+			rl, counter := newGW01TimeoutRateLimitService(t)
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			body := &gw02TrackingCloser{Reader: pr, close: pr.Close}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       body,
+			}
+			svc := &GeminiMessagesCompatService{
+				cfg:              &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 1}},
+				rateLimitService: rl,
+				httpUpstream:     &gw02StaticUpstreamStub{resp: resp},
+			}
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			ctx, cancel := context.WithCancel(context.Background())
+			reqBody := []byte(`{"model":"gemini-2.5-pro","max_tokens":32,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(string(reqBody))).WithContext(ctx)
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}()
+
+			res, err := svc.Forward(ctx, c, newAccount(802), reqBody)
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.ClientDisconnect)
+			require.True(t, body.closed.Load())
+			require.Equal(t, int32(0), counter.calls.Load(), "Forward must NOT invoke HandleStreamTimeout on client cancel")
+		})
+	})
+
+	t.Run("ForwardAsChatCompletions_notifies_ratelimit_on_timeout_and_skips_on_client_cancel", func(t *testing.T) {
+		t.Run("timeout_notifies_ratelimit", func(t *testing.T) {
+			rl, counter := newGW01TimeoutRateLimitService(t)
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			body := &gw02TrackingCloser{Reader: pr, close: pr.Close}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       body,
+			}
+			svc := &GeminiMessagesCompatService{
+				cfg:              &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 1}},
+				rateLimitService: rl,
+				httpUpstream:     &gw02StaticUpstreamStub{resp: resp},
+			}
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			reqBody := []byte(`{"model":"gemini-2.5-pro","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(string(reqBody)))
+
+			_, err := svc.ForwardAsChatCompletions(c.Request.Context(), c, newAccount(803), reqBody)
+			require.ErrorIs(t, err, streamengine.ErrStreamIntervalTimeout)
+			require.True(t, body.closed.Load())
+			require.Equal(t, int32(1), counter.calls.Load(), "ForwardAsChatCompletions must invoke HandleStreamTimeout once on upstream silence timeout")
+		})
+
+		t.Run("client_cancel_skips_ratelimit", func(t *testing.T) {
+			rl, counter := newGW01TimeoutRateLimitService(t)
+			pr, pw := io.Pipe()
+			defer func() { _ = pw.Close() }()
+			body := &gw02TrackingCloser{Reader: pr, close: pr.Close}
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+				Body:       body,
+			}
+			svc := &GeminiMessagesCompatService{
+				cfg:              &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 1}},
+				rateLimitService: rl,
+				httpUpstream:     &gw02StaticUpstreamStub{resp: resp},
+			}
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			ctx, cancel := context.WithCancel(context.Background())
+			reqBody := []byte(`{"model":"gemini-2.5-pro","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(string(reqBody))).WithContext(ctx)
+			go func() {
+				time.Sleep(50 * time.Millisecond)
+				cancel()
+			}()
+
+			res, err := svc.ForwardAsChatCompletions(ctx, c, newAccount(804), reqBody)
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.True(t, res.ClientDisconnect)
+			require.True(t, body.closed.Load())
+			require.Equal(t, int32(0), counter.calls.Load(), "ForwardAsChatCompletions must NOT invoke HandleStreamTimeout on client cancel")
+		})
 	})
 }

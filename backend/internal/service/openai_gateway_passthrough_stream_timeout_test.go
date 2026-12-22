@@ -374,3 +374,202 @@ func TestOpenAIPassthroughStream_NormalStreamAndReaderPanicRecovery(t *testing.T
 		require.NotContains(t, rec.Body.String(), "[DONE]")
 	})
 }
+
+func TestOpenAIPassthroughStream_AuditFollowups(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("unclosed_response_failed_on_timeout_preserves_failure_without_handle_stream_timeout", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			code          string
+			message       string
+			requestScoped bool
+		}{
+			{
+				name:          "request_scoped_4xx_error",
+				code:          "context_length_exceeded",
+				message:       "Your input exceeds the context window",
+				requestScoped: true,
+			},
+			{
+				name:          "upstream_server_error",
+				code:          "server_error",
+				message:       "upstream processing failed",
+				requestScoped: false,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rl, counter := newGW01TimeoutRateLimitService(t)
+				svc := &OpenAIGatewayService{
+					cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+					rateLimitService: rl,
+				}
+				pr, pw := io.Pipe()
+				defer func() { _ = pw.Close() }()
+				writerDone := make(chan struct{})
+				go func() {
+					defer close(writerDone)
+					_, _ = io.WriteString(pw, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n")
+					// Emit response.failed WITHOUT trailing blank line and stall.
+					_, _ = io.WriteString(pw, "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_unclosed_fail\",\"status\":\"failed\",\"error\":{\"code\":\""+tc.code+"\",\"message\":\""+tc.message+"\"},\"usage\":{\"input_tokens\":7,\"output_tokens\":2}}}\n")
+				}()
+
+				body := &gw01TrackingCloser{Reader: pr, close: pr.Close}
+				resp := &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       body,
+				}
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				account := &Account{ID: 710, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+				res, err := svc.handleStreamingResponsePassthroughWithIntervals(
+					c.Request.Context(), resp, c, account, time.Now(), "gpt-5", "gpt-5",
+					80*time.Millisecond, 0,
+				)
+				<-writerDone
+				require.Error(t, err)
+				require.Contains(t, err.Error(), "upstream response failed")
+				require.NotContains(t, err.Error(), "stream data interval timeout")
+				require.NotNil(t, res)
+				require.Equal(t, 7, res.usage.InputTokens)
+				require.Equal(t, 2, res.usage.OutputTokens)
+				require.True(t, body.closed.Load())
+				require.Equal(t, int32(0), counter.calls.Load(), "unclosed response.failed must NOT trigger HandleStreamTimeout")
+
+				wire := rec.Body.String()
+				require.True(t, strings.HasSuffix(wire, "\n\n"), "unclosed response.failed must be terminated cleanly on timeout: %q", wire)
+				require.NotContains(t, wire, `"stream_timeout"`, "must not append duplicate stream_timeout frame after response.failed")
+				if tc.requestScoped {
+					require.True(t, IsOpsRequestScopedError(c))
+					require.Equal(t, openAIUpstreamClientErrorFallbackType, c.GetString(OpsLocalErrorTypeKey))
+				} else {
+					require.False(t, IsOpsRequestScopedError(c))
+				}
+			})
+		}
+	})
+
+	t.Run("unclosed_response_completed_on_timeout_terminates_open_sse_frame", func(t *testing.T) {
+		rl, counter := newGW01TimeoutRateLimitService(t)
+		svc := &OpenAIGatewayService{
+			cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			rateLimitService: rl,
+		}
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		writerDone := make(chan struct{})
+		go func() {
+			defer close(writerDone)
+			// Emit response.completed WITHOUT trailing blank line and stall.
+			_, _ = io.WriteString(pw, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_unclosed_ok\",\"status\":\"completed\",\"usage\":{\"input_tokens\":15,\"output_tokens\":6}}}\n")
+		}()
+
+		body := &gw01TrackingCloser{Reader: pr, close: pr.Close}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       body,
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		account := &Account{ID: 711, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		res, err := svc.handleStreamingResponsePassthroughWithIntervals(
+			c.Request.Context(), resp, c, account, time.Now(), "gpt-5", "gpt-5",
+			80*time.Millisecond, 0,
+		)
+		<-writerDone
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, 15, res.usage.InputTokens)
+		require.Equal(t, 6, res.usage.OutputTokens)
+		require.True(t, body.closed.Load())
+		require.Equal(t, int32(0), counter.calls.Load())
+
+		wire := rec.Body.String()
+		require.True(t, strings.HasSuffix(wire, "\n\n"), "open terminal SSE event must be terminated by blank line on timeout: %q", wire)
+	})
+
+	t.Run("grok_default_idle_timeout_fallback_and_pre_output_failover", func(t *testing.T) {
+		svcDefault := &OpenAIGatewayService{cfg: &config.Config{}}
+		svcCustom := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 30}}}
+		grokAcct := &Account{ID: 712, Platform: PlatformGrok, Type: AccountTypeOAuth}
+		openaiAcct := &Account{ID: 713, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+		cNormal, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cNormal.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		require.Equal(t, defaultGrokStreamIdleTimeout, svcDefault.resolveOpenAIPassthroughStreamInterval(cNormal, grokAcct))
+		require.Equal(t, 30*time.Second, svcCustom.resolveOpenAIPassthroughStreamInterval(cNormal, grokAcct))
+		require.Equal(t, time.Duration(0), svcDefault.resolveOpenAIPassthroughStreamInterval(cNormal, openaiAcct))
+
+		cPersist, _ := gin.CreateTestContext(httptest.NewRecorder())
+		cPersist.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		cPersist.Set(openAIPersistentRequestContextKey, true)
+		require.Equal(t, time.Duration(0), svcDefault.resolveOpenAIPassthroughStreamInterval(cPersist, grokAcct))
+
+		// Live Grok pre-output stall triggers grokStreamIdleFailoverError + HandleStreamTimeout + body close.
+		rl, counter := newGW01TimeoutRateLimitService(t)
+		svcLive := &OpenAIGatewayService{
+			cfg:              &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			rateLimitService: rl,
+		}
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		body := &gw01TrackingCloser{Reader: pr, close: pr.Close}
+		resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: body}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		_, err := svcLive.handleStreamingResponsePassthroughWithIntervals(
+			c.Request.Context(), resp, c, grokAcct, time.Now(), "grok-4", "grok-4",
+			60*time.Millisecond, 0,
+		)
+		require.Error(t, err)
+		var failoverErr *UpstreamFailoverError
+		require.ErrorAs(t, err, &failoverErr)
+		require.True(t, failoverErr.SafeToFailoverAfterWrite)
+		require.True(t, failoverErr.RetryableOnSameAccount)
+		require.True(t, body.closed.Load())
+		require.Equal(t, int32(1), counter.calls.Load())
+		require.Empty(t, rec.Body.String())
+	})
+
+	t.Run("keepalive_tick_observes_client_cancel_without_writing_after_disconnect", func(t *testing.T) {
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+		}
+		pr, pw := io.Pipe()
+		defer func() { _ = pw.Close() }()
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			_, _ = io.WriteString(pw, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n")
+			time.Sleep(15 * time.Millisecond)
+			cancel()
+		}()
+
+		body := &gw01TrackingCloser{Reader: pr, close: pr.Close}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       body,
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(ctx)
+
+		res, _ := svc.handleStreamingResponsePassthroughWithIntervals(
+			ctx, resp, c, &Account{ID: 714, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+			time.Now(), "gpt-5", "gpt-5",
+			0, 30*time.Millisecond,
+		)
+		require.NotNil(t, res)
+		require.True(t, res.clientDisconnect)
+		require.True(t, body.closed.Load())
+		require.NotContains(t, rec.Body.String(), string(streamengine.KeepaliveCommentBytes))
+	})
+}

@@ -3186,6 +3186,9 @@ streamLoop:
 			}
 			_ = resp.Body.Close()
 			directOutcome.MarkFailed()
+			if nonBillableUpstreamError {
+				return &geminiStreamResult{usage: &usage, firstTokenMs: firstTokenMs, nonBillableUpstreamError: true}, s.writeGeminiMessagesSignalError(c, errorSignal, true)
+			}
 			if !tracker.failed && !geminiClientGone(c) {
 				MarkOpsStreamErrorValue(c, OpsStreamError{
 					ErrType:         "stream_timeout",
