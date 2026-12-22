@@ -1,7 +1,7 @@
 <template>
   <UCard :ui="{ header: 'flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5', body: 'p-4 sm:p-5' }">
     <template #header>
-      <h3 class="text-xs font-medium uppercase text-muted">
+      <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium uppercase text-muted'">
         {{ title || t('usage.endpointDistribution') }}
       </h3>
       <div class="flex flex-wrap items-center justify-end gap-2">
@@ -22,7 +22,7 @@
           :content="false"
           color="neutral"
           size="xs"
-          :ui="segmentedTabsUi"
+          :ui="layout === 'table' ? underlineTabsUi : segmentedTabsUi"
           @update:model-value="onMetricChange"
         />
       </div>
@@ -33,6 +33,7 @@
     </div>
     <DistributionPanel
       v-else-if="displayEndpointStats.length > 0 && chartData"
+      :layout="layout"
       :chart-data="chartData"
       :chart-options="doughnutOptions"
       :rows="displayEndpointStats"
@@ -44,8 +45,11 @@
     >
       <template #endpoint-cell="{ row }">
         <span
-          class="inline-flex max-w-[180px] items-center gap-1 truncate font-medium"
-          :class="enableBreakdown ? 'text-primary' : 'text-highlighted'"
+          class="inline-flex items-center gap-1 truncate font-medium"
+          :class="[
+            layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[180px]',
+            enableBreakdown ? 'text-primary' : 'text-highlighted'
+          ]"
           :title="row.original.endpoint"
         >
           <UIcon
@@ -74,7 +78,7 @@ import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
-import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, useChartTheme } from './chartTheme'
+import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, underlineTabsUi, useChartTheme } from './chartTheme'
 import type { EndpointStat, UserBreakdownItem } from '@/types'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
@@ -98,6 +102,7 @@ const props = withDefaults(
     showSourceToggle?: boolean
     enableBreakdown?: boolean
     showAccountCost?: boolean
+    layout?: 'doughnut' | 'table'
     startDate?: string
     endDate?: string
     filters?: Record<string, any>
@@ -112,7 +117,8 @@ const props = withDefaults(
     showMetricToggle: false,
     showSourceToggle: false,
     enableBreakdown: true,
-    showAccountCost: true
+    showAccountCost: true,
+    layout: 'doughnut'
   }
 )
 

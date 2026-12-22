@@ -23,45 +23,47 @@
         </template>
       </UserPageHeader>
 
-      <!--
-        No overflow clipping here: the rounded ring/corner is painted by the element itself
-        (background + ring both follow border-radius), so nothing needs to be cropped. Clipping
-        the content used to slice the cache-detail popover that opens out of the 总 Token cell.
-      -->
-      <div class="usage-stats-strip rounded-lg shadow-xs ring ring-default dark:shadow-none">
-        <UsageStatsCards class="signal-usage-metrics" :stats="usageStats" :loading="showStatsLoading" :show-account-cost="false" :strike-standard-cost="true" />
-      </div>
-
-      <UCard class="shadow-xs dark:shadow-none" :ui="{ root: 'overflow-visible', body: 'p-3 sm:px-4 sm:py-3' }">
-        <div class="grid grid-cols-1 gap-2.5 sm:flex sm:flex-wrap sm:items-center sm:gap-x-6 sm:gap-y-3">
-          <div class="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center">
-            <span class="shrink-0 text-sm font-medium text-muted">{{ t('admin.dashboard.timeRange') }}</span>
-            <DateRangePicker
-              ref="dateRangeRef"
-              trigger-class="h-10 rounded-xl max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
-              v-model:start-date="startDate"
-              v-model:end-date="endDate"
-              @change="onDateRangeChange"
-            />
-          </div>
-          <div
-            v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && activeTab !== 'errors'"
-            class="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center"
-            data-test="usage-team-scope"
-          >
-            <span class="shrink-0 text-sm font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
-            <div class="min-w-0 sm:w-48">
-              <Select v-model="selectedTeamId" :options="teamScopeOptions" @change="onTeamScopeChange" />
+      <UsageSpendHero
+        :stats="usageStats"
+        :trend-data="trendData"
+        :start-date="startDate"
+        :end-date="endDate"
+        :granularity="granularity"
+        :stats-loading="showStatsLoading"
+        :trend-loading="showChartsLoading"
+        :animation-duration="chartAnimationDuration"
+      >
+        <template #controls>
+          <div class="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-3">
+            <div class="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center">
+              <span class="shrink-0 text-xs font-medium text-muted">{{ t('admin.dashboard.timeRange') }}</span>
+              <DateRangePicker
+                ref="dateRangeRef"
+                trigger-class="h-9 rounded-xl max-sm:h-10 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
+                v-model:start-date="startDate"
+                v-model:end-date="endDate"
+                @change="onDateRangeChange"
+              />
+            </div>
+            <div
+              v-if="teamsEnabled && teamsStore && teamsStore.myTeams.length > 0 && activeTab !== 'errors'"
+              class="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center"
+              data-test="usage-team-scope"
+            >
+              <span class="shrink-0 text-xs font-medium text-muted">{{ t('teams.adapters.scopeLabel') }}</span>
+              <div class="min-w-0 sm:w-44">
+                <Select v-model="selectedTeamId" :options="teamScopeOptions" @change="onTeamScopeChange" />
+              </div>
+            </div>
+            <div class="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center">
+              <span class="shrink-0 text-xs font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
+              <div class="min-w-0 sm:w-32">
+                <Select v-model="granularity" :options="granularityOptions" @change="() => loadChartData()" />
+              </div>
             </div>
           </div>
-          <div class="grid min-w-0 grid-cols-[4.75rem_minmax(0,1fr)] items-center gap-2 sm:ml-auto sm:flex sm:w-auto sm:items-center">
-            <span class="shrink-0 text-sm font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
-            <div class="min-w-0 sm:w-36">
-              <Select v-model="granularity" :options="granularityOptions" @change="() => loadChartData()" />
-            </div>
-          </div>
-        </div>
-      </UCard>
+        </template>
+      </UsageSpendHero>
 
       <p
         v-if="statsBusyNotice"
@@ -75,6 +77,7 @@
 
       <div class="usage-charts grid grid-cols-1 gap-4 lg:grid-cols-2">
         <ModelDistributionChart
+          layout="table"
           v-model:metric="modelDistributionMetric"
           :model-stats="requestedModelStats"
           :animation-duration="chartAnimationDuration"
@@ -87,6 +90,7 @@
           :end-date="endDate"
         />
         <GroupDistributionChart
+          layout="table"
           v-model:metric="groupDistributionMetric"
           :group-stats="groupStats"
           :animation-duration="chartAnimationDuration"
@@ -98,6 +102,7 @@
           :end-date="endDate"
         />
         <EndpointDistributionChart
+          layout="table"
           v-model:source="endpointDistributionSource"
           v-model:metric="endpointDistributionMetric"
           :endpoint-stats="inboundEndpointStats"
@@ -116,10 +121,18 @@
         <TokenUsageTrend :trend-data="trendData" :loading="showChartsLoading" :animation-duration="chartAnimationDuration" />
       </div>
 
+      <!--
+        No overflow clipping here so the cache-detail popover escaping the Total Tokens card
+        is never sliced on desktop or narrow screens.
+      -->
+      <div class="usage-stats-strip rounded-lg">
+        <UsageStatsCards class="signal-usage-metrics" :stats="usageStats" :loading="showStatsLoading" :show-account-cost="false" :strike-standard-cost="true" />
+      </div>
+
       <UCard class="shadow-xs dark:shadow-none" :ui="{ root: 'overflow-visible', body: 'p-4 sm:p-5' }">
-        <div v-if="activeTab === 'errors'" class="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <div v-if="activeTab === 'errors'" class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-5">
           <UFormField :label="t('admin.usage.requestId')">
-            <UInput v-model="errorFilter.request_id" type="text" name="usage-error-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-10 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyErrorFilters" @keyup.enter="applyErrorFilters" />
+            <UInput v-model="errorFilter.request_id" type="text" name="usage-error-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-9 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyErrorFilters" @keyup.enter="applyErrorFilters" />
           </UFormField>
           <UFormField :label="t('usage.errors.keyName')">
             <Select v-model="errorFilter.api_key_id" :options="errorKeyOptions" @change="applyErrorFilters" />
@@ -142,9 +155,9 @@
             <Select v-model="errorFilter.status_code" :options="errorStatusOptions" @change="applyErrorFilters" />
           </UFormField>
         </div>
-        <div v-else class="grid grid-cols-1 items-end gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div v-else class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-4">
           <UFormField :label="t('admin.usage.requestId')">
-            <UInput v-model="filters.request_id" type="text" name="usage-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-10 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyRequestIdFilter" @keyup.enter="applyRequestIdFilter" />
+            <UInput v-model="filters.request_id" type="text" name="usage-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-9 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyRequestIdFilter" @keyup.enter="applyRequestIdFilter" />
           </UFormField>
           <UFormField v-if="selectedTeamId === null || teamApiKeys.length > 0" :label="t('usage.apiKeyFilter')">
             <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
@@ -168,111 +181,113 @@
             <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
           </UFormField>
         </div>
-      </UCard>
 
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <div v-if="errorViewEnabled || usageRankingEnabled" class="usage-tabs rounded-lg" role="tablist">
-          <button type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'usage'" @click="activeTab = 'usage'">
-            {{ t('usage.tabs.usage') }}
-          </button>
-          <button v-if="errorViewEnabled" type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'errors'" @click="switchToErrors">
-            {{ t('usage.tabs.errors') }}
-          </button>
-          <button v-if="usageRankingEnabled" type="button" role="tab" data-testid="usage-tab-ranking" class="usage-tab rounded-md" :aria-selected="activeTab === 'ranking'" @click="switchToRanking">
-            {{ t('usage.tabs.ranking') }}
-          </button>
-        </div>
-        <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
-          <UButton
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-refresh-cw"
-            class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
-            :ui="{ leadingIcon: (activeTab === 'errors' ? errorLoading : loading) ? 'animate-spin motion-reduce:animate-none' : '' }"
-            :disabled="activeTab === 'errors' ? errorLoading : loading"
-            :title="t('common.refresh')"
-            :aria-label="t('common.refresh')"
-            @click="refreshData"
-          />
-          <UButton
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-filter-x"
-            class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
-            :title="t('common.reset')"
-            :aria-label="t('common.reset')"
-            @click="resetFilters"
-          />
-          <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
+        <div class="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-default pt-3.5">
+          <div v-if="errorViewEnabled || usageRankingEnabled" class="usage-tabs rounded-lg" role="tablist">
+            <button type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'usage'" @click="activeTab = 'usage'">
+              {{ t('usage.tabs.usage') }}
+            </button>
+            <button v-if="errorViewEnabled" type="button" role="tab" class="usage-tab rounded-md" :aria-selected="activeTab === 'errors'" @click="switchToErrors">
+              {{ t('usage.tabs.errors') }}
+            </button>
+            <button v-if="usageRankingEnabled" type="button" role="tab" data-testid="usage-tab-ranking" class="usage-tab rounded-md" :aria-selected="activeTab === 'ranking'" @click="switchToRanking">
+              {{ t('usage.tabs.ranking') }}
+            </button>
+          </div>
+          <div class="ml-auto flex flex-wrap items-center justify-end gap-2">
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-columns-3"
+              icon="i-lucide-refresh-cw"
               class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
-              data-testid="usage-column-settings"
-              :title="t('admin.users.columnSettings')"
-              :aria-label="t('admin.users.columnSettings')"
-              :aria-expanded="showColumnDropdown"
-              @click="toggleColumnDropdown"
+              :ui="{ leadingIcon: (activeTab === 'errors' ? errorLoading : loading) ? 'animate-spin motion-reduce:animate-none' : '' }"
+              :disabled="activeTab === 'errors' ? errorLoading : loading"
+              :title="t('common.refresh')"
+              :aria-label="t('common.refresh')"
+              @click="refreshData"
             />
-            <Teleport to="body">
-              <div
-                v-if="showColumnDropdown"
-                ref="columnDropdownMenuRef"
-                :style="columnDropdownStyle"
-                data-testid="usage-column-dropdown"
-                :class="[
-                  'fixed z-50 max-h-[min(20rem,calc(100dvh-16px))] w-52 overflow-y-auto rounded-lg bg-default p-1 shadow-(--app-shadow-popover) ring ring-default',
-                  columnDropdownPlacement === 'top' ? 'origin-bottom' : 'origin-top'
-                ]"
-              >
-                <button
-                  v-for="col in currentToggleableColumns"
-                  :key="col.key"
-                  type="button"
-                  :data-testid="`usage-column-toggle-${col.key}`"
-                  @click="toggleCurrentColumn(col.key)"
-                  class="flex min-h-11 w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-sm text-default transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
-                >
-                  <span>{{ col.label }}</span>
-                  <UIcon v-if="isCurrentColumnVisible(col.key)" name="i-lucide-check" class="size-4 text-highlighted" />
-                </button>
-              </div>
-            </Teleport>
-          </div>
-          <UButton
-            v-if="activeTab === 'usage'"
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-folder-down"
-            class="min-h-11 sm:min-h-0"
-            data-testid="usage-export-tasks-trigger"
-            v-on="usageExportTasksModal.prefetchHandlers"
-            @click="asyncExport.openModal"
-          >
-            {{ t('usage.exportTasks.menuLabel') }}
-            <UBadge
-              v-if="asyncExport.activeCount.value > 0"
-              color="primary"
-              variant="soft"
-              size="sm"
-              :label="String(asyncExport.activeCount.value)"
-            />
-          </UButton>
-          <UDropdownMenu v-if="activeTab === 'usage'" :items="exportMenuItems" :content="{ align: 'end' }">
             <UButton
-              icon="i-lucide-download"
-              trailing-icon="i-lucide-chevron-down"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-filter-x"
+              class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+              :title="t('common.reset')"
+              :aria-label="t('common.reset')"
+              @click="resetFilters"
+            />
+            <div v-if="activeTab !== 'ranking'" class="relative" ref="columnDropdownRef">
+              <UButton
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-columns-3"
+                class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                data-testid="usage-column-settings"
+                :title="t('admin.users.columnSettings')"
+                :aria-label="t('admin.users.columnSettings')"
+                :aria-expanded="showColumnDropdown"
+                @click="toggleColumnDropdown"
+              />
+              <Teleport to="body">
+                <div
+                  v-if="showColumnDropdown"
+                  ref="columnDropdownMenuRef"
+                  :style="columnDropdownStyle"
+                  data-testid="usage-column-dropdown"
+                  :class="[
+                    'fixed z-50 max-h-[min(20rem,calc(100dvh-16px))] w-52 overflow-y-auto rounded-lg bg-default p-1 shadow-(--app-shadow-popover) ring ring-default',
+                    columnDropdownPlacement === 'top' ? 'origin-bottom' : 'origin-top'
+                  ]"
+                >
+                  <button
+                    v-for="col in currentToggleableColumns"
+                    :key="col.key"
+                    type="button"
+                    :data-testid="`usage-column-toggle-${col.key}`"
+                    @click="toggleCurrentColumn(col.key)"
+                    class="flex min-h-11 w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-sm text-default transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
+                  >
+                    <span>{{ col.label }}</span>
+                    <UIcon v-if="isCurrentColumnVisible(col.key)" name="i-lucide-check" class="size-4 text-highlighted" />
+                  </button>
+                </div>
+              </Teleport>
+            </div>
+            <UButton
+              v-if="activeTab === 'usage'"
+              color="neutral"
+              variant="outline"
+              icon="i-lucide-folder-down"
               class="min-h-11 sm:min-h-0"
-              :loading="exporting"
-              :disabled="exporting"
-              data-testid="usage-export-trigger"
+              data-testid="usage-export-tasks-trigger"
+              v-on="usageExportTasksModal.prefetchHandlers"
+              @click="asyncExport.openModal"
             >
-              {{ t(exporting ? 'usage.exporting' : 'common.export') }}
+              {{ t('usage.exportTasks.menuLabel') }}
+              <UBadge
+                v-if="asyncExport.activeCount.value > 0"
+                color="primary"
+                variant="soft"
+                size="sm"
+                :label="String(asyncExport.activeCount.value)"
+              />
             </UButton>
-          </UDropdownMenu>
+            <UDropdownMenu v-if="activeTab === 'usage'" :items="exportMenuItems" :content="{ align: 'end' }">
+              <UButton
+                color="neutral"
+                variant="solid"
+                icon="i-lucide-download"
+                trailing-icon="i-lucide-chevron-down"
+                class="min-h-11 sm:min-h-0"
+                :loading="exporting"
+                :disabled="exporting"
+                data-testid="usage-export-trigger"
+              >
+                {{ t(exporting ? 'usage.exporting' : 'common.export') }}
+              </UButton>
+            </UDropdownMenu>
+          </div>
         </div>
-      </div>
+      </UCard>
 
       <template v-if="activeTab === 'usage'">
         <InflightUsagePanel
@@ -390,6 +405,7 @@ import ModelDistributionChart from '@/components/charts/ModelDistributionChart.v
 import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
+import UsageSpendHero from '@/components/charts/UsageSpendHero.vue'
 import type UserTokenRankingComponent from '@/components/admin/usage/UserTokenRanking.vue'
 import { defineAsyncModal } from '@/composables/useAsyncModal'
 
@@ -1645,10 +1661,9 @@ watch(endpointDistributionSource, () => {
 </script>
 
 <style scoped>
-/* Stat strip: one card with hairline dividers (the cards keep their own dividers). */
-.usage-stats-strip { background: var(--ui-bg); }
+/* Stat strip: clean separated rounded-xl KPI cards without clipping the cache-detail popover. */
+.usage-stats-strip { background: transparent; }
 .usage-stats-strip :deep(.signal-usage-metrics) { border: 0; }
-.usage-stats-strip :deep(.signal-usage-metrics > .card) { border-radius: 0; box-shadow: none; background: transparent; }
 /* Usage / error records switch: neutral track with a raised pill. */
 .usage-tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--ui-bg-elevated); }
 .usage-tab { min-height: 32px; padding: 4px 14px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--ui-text-muted); transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }

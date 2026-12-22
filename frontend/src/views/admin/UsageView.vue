@@ -1,36 +1,42 @@
 <template>
   <AppLayout>
     <div class="admin-usage-workbench">
-      <AdminPageHeader :title="t('admin.usage.title')" :description="t('admin.usage.description')">
-        <template #actions>
+      <AdminPageHeader :title="t('admin.usage.title')" :description="t('admin.usage.description')" />
+      <UsageSpendHero
+        :stats="usageStats"
+        :trend-data="trendData"
+        :start-date="startDate"
+        :end-date="endDate"
+        :granularity="granularity"
+        :trend-loading="showChartsLoading"
+      >
+        <template #controls>
           <div class="usage-range-controls">
             <div class="usage-control-cluster">
-              <span class="text-sm font-medium text-default">{{ t('admin.dashboard.timeRange') }}:</span>
+              <span class="text-xs font-medium text-muted">{{ t('admin.dashboard.timeRange') }}</span>
               <DateRangePicker
                 ref="rangeToolbarRef"
                 include-time
-                trigger-class="max-sm:h-10 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
+                trigger-class="h-9 rounded-xl max-sm:h-10 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
                 @change="onDateRangeChange"
               />
             </div>
             <div class="usage-control-cluster">
-              <span class="text-sm font-medium text-default">{{ t('admin.dashboard.granularity') }}:</span>
-              <div class="w-36">
+              <span class="text-xs font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
+              <div class="w-32">
                 <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
               </div>
             </div>
           </div>
         </template>
-      </AdminPageHeader>
-      <section class="usage-summary-strip">
-        <UsageStatsCards :stats="usageStats" />
-      </section>
+      </UsageSpendHero>
       <!-- Charts Section -->
       <section class="usage-analysis-workspace">
         <div class="usage-chart-grid">
           <ModelDistributionChart
+            layout="table"
             v-model:source="modelDistributionSource"
             v-model:metric="modelDistributionMetric"
             :model-stats="requestedModelStats"
@@ -45,6 +51,7 @@
             :enable-breakdown="!isObserver"
           />
           <GroupDistributionChart
+            layout="table"
             v-model:metric="groupDistributionMetric"
             :group-stats="groupStats"
             :loading="showChartsLoading"
@@ -57,6 +64,7 @@
         </div>
         <div class="usage-chart-grid">
           <EndpointDistributionChart
+            layout="table"
             v-model:source="endpointDistributionSource"
             v-model:metric="endpointDistributionMetric"
             :endpoint-stats="inboundEndpointStats"
@@ -73,6 +81,9 @@
           />
           <TokenUsageTrend :trend-data="trendData" :loading="showChartsLoading" />
         </div>
+      </section>
+      <section class="usage-summary-strip">
+        <UsageStatsCards :stats="usageStats" />
       </section>
       <!-- 明细区：tab 栏 + 筛选 + 内容收进同一张卡片，消除割裂感 -->
       <section class="card usage-detail-workspace rounded-xl">
@@ -308,6 +319,7 @@ import { listErrorLogs } from '@/api/admin/ops'
 import type { OpsErrorLog } from '@/api/admin/ops'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'; import GroupDistributionChart from '@/components/charts/GroupDistributionChart.vue'; import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
+import UsageSpendHero from '@/components/charts/UsageSpendHero.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import type { AdminUsageLog, TrendDataPoint, ModelStat, GroupStat, EndpointStat, AdminUser } from '@/types'; import type { AdminUsageStatsResponse, AdminUsageQueryParams, CreateAdminUsageExportRequest } from '@/api/admin/usage'
@@ -1386,7 +1398,7 @@ defineExpose({ requestedModelStats, refreshData })
 
 .usage-summary-strip :deep(.card) {
   border-color: var(--signal-line);
-  border-radius: 8px;
+  border-radius: 12px;
   box-shadow: inset 0 1px color-mix(in srgb, var(--signal-text) 6%, transparent);
 }
 

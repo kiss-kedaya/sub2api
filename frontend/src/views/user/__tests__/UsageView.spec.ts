@@ -134,6 +134,7 @@ vi.mock('vue-i18n', async () => {
 })
 
 const simpleStub = { template: '<div><slot /></div>' }
+const heroStub = { template: '<div><slot name="controls" /></div>' }
 const chartStub = { template: '<div />' }
 const statsCardsStub = { props: ['stats', 'loading'], template: '<div data-testid="stats-cards" />' }
 const endpointChartStub = { props: ['endpointStats', 'loading'], template: '<div data-testid="endpoint-chart" />' }
@@ -187,6 +188,7 @@ function mountUsageView() {
         UsageStatsCards: statsCardsStub,
         UsageTable: usageTableStub,
         UserErrorRequestsTable: chartStub,
+        UsageSpendHero: heroStub,
         ModelDistributionChart: chartStub,
         GroupDistributionChart: chartStub,
         EndpointDistributionChart: endpointChartStub,
@@ -922,6 +924,7 @@ describe('user UsageView refresh window', () => {
         UsageStatsCards: chartStub,
         UsageTable: chartStub,
         UserErrorRequestsTable: chartStub,
+        UsageSpendHero: heroStub,
         ModelDistributionChart: chartStub,
         GroupDistributionChart: chartStub,
         EndpointDistributionChart: chartStub,

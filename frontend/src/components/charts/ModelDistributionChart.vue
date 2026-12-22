@@ -1,7 +1,7 @@
 <template>
   <UCard :ui="{ header: 'flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5', body: 'p-4 sm:p-5' }">
     <template #header>
-      <h3 class="text-xs font-medium uppercase text-muted">
+      <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium uppercase text-muted'">
         {{ !enableRankingView || activeView === 'model_distribution'
           ? t('admin.dashboard.modelDistribution')
           : t('admin.dashboard.spendingRankingTitle') }}
@@ -24,7 +24,7 @@
           :content="false"
           color="neutral"
           size="xs"
-          :ui="segmentedTabsUi"
+          :ui="layout === 'table' ? underlineTabsUi : segmentedTabsUi"
           @update:model-value="onMetricChange"
         />
         <UTabs
@@ -44,6 +44,7 @@
     </div>
     <DistributionPanel
       v-else-if="activeView === 'model_distribution' && displayModelStats.length > 0 && chartData"
+      :layout="layout"
       :chart-data="chartData"
       :chart-options="doughnutOptions"
       :rows="displayModelStats"
@@ -64,7 +65,8 @@
           <template #trigger>
             <button
               type="button"
-              class="inline-flex max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px] items-center gap-1 truncate rounded-sm font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              class="inline-flex items-center gap-1 truncate rounded-sm font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px]'"
               :title="row.original.model"
             >
               <span class="truncate">{{ row.original.model }}</span>
@@ -81,7 +83,8 @@
           <template #trigger>
             <button
               type="button"
-              class="inline-flex max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px] items-center gap-1 truncate rounded-sm font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              class="inline-flex items-center gap-1 truncate rounded-sm font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+              :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px]'"
               :title="row.original.model"
               :aria-expanded="expandedKey === `model-${row.original.model}`"
               @click.stop="toggleBreakdown('model', row.original.model)"
@@ -155,7 +158,7 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
-import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, useChartTheme } from './chartTheme'
+import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, underlineTabsUi, useChartTheme } from './chartTheme'
 import type { ModelStat, UserSpendingRankingItem, UserBreakdownItem } from '@/types'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
@@ -183,6 +186,7 @@ const props = withDefaults(defineProps<{
   showMetricToggle?: boolean
   enableBreakdown?: boolean
   showAccountCost?: boolean
+  layout?: 'doughnut' | 'table'
   rankingLoading?: boolean
   rankingError?: boolean
   startDate?: string
@@ -203,6 +207,7 @@ const props = withDefaults(defineProps<{
   showMetricToggle: false,
   enableBreakdown: true,
   showAccountCost: true,
+  layout: 'doughnut',
   rankingLoading: false,
   rankingError: false
 })

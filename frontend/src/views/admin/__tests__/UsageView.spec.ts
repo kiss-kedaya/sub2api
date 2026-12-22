@@ -116,6 +116,7 @@ vi.mock('vue-router', () => ({
 }))
 
 const AppLayoutStub = { template: '<div><slot /></div>' }
+const UsageSpendHeroStub = { template: '<div><slot name="controls" /></div>' }
 // 列设置现在是筛选卡「更多」菜单里的一项：页面通过 columnMenuItems 交给 UsageFilters 渲染。
 // 桩把这些菜单项画成 usage-column-toggle-<key> 按钮，测试点它就是真实的切换列。
 const UsageFiltersStub = defineComponent({
@@ -201,7 +202,7 @@ const mountRouteFilteredUsageView = () => mount(UsageView, {
     AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
     UsageTable: true, UsageCleanupDialog: true,
     UserBalanceHistoryModal: true, Pagination: true, Select: true,
-    DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+    DateRangePicker: true, Icon: true, TokenUsageTrend: true, UsageSpendHero: UsageSpendHeroStub,
     ModelDistributionChart: true, GroupDistributionChart: true,
     EndpointDistributionChart: true, UserTokenRanking: true,
   } },
@@ -549,7 +550,7 @@ describe('admin UsageView distribution metric toggles', () => {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
         UsageTable: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
-        DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true, UsageSpendHero: UsageSpendHeroStub,
         ModelDistributionChart: ModelDistributionChartStub, GroupDistributionChart: GroupDistributionChartStub,
         EndpointDistributionChart: true, UserTokenRanking: true,
       } },
@@ -586,6 +587,7 @@ describe('admin UsageView distribution metric toggles', () => {
           DateRangePicker: true,
           Icon: true,
           TokenUsageTrend: true,
+          UsageSpendHero: UsageSpendHeroStub,
           ModelDistributionChart: ModelDistributionChartStub,
           GroupDistributionChart: GroupDistributionChartStub,
           UserTokenRanking: true,
@@ -657,6 +659,7 @@ describe('admin UsageView request ID column visibility', () => {
           DateRangePicker: true,
           Icon: true,
           TokenUsageTrend: true,
+          UsageSpendHero: UsageSpendHeroStub,
           ModelDistributionChart: true,
           GroupDistributionChart: true,
           EndpointDistributionChart: true,
@@ -698,6 +701,7 @@ describe('admin UsageView request ID column visibility', () => {
           DateRangePicker: true,
           Icon: true,
           TokenUsageTrend: true,
+          UsageSpendHero: UsageSpendHeroStub,
           ModelDistributionChart: true,
           GroupDistributionChart: true,
           EndpointDistributionChart: true,
@@ -758,6 +762,7 @@ describe('admin UsageView handleUserClick', () => {
           DateRangePicker: true,
           Icon: true,
           TokenUsageTrend: true,
+          UsageSpendHero: UsageSpendHeroStub,
           ModelDistributionChart: true,
           GroupDistributionChart: true,
           EndpointDistributionChart: true,
@@ -805,7 +810,7 @@ describe('admin UsageView errors tab filter forwarding', () => {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
         UsageTable: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, AuditLogModal: true, Pagination: true, Select: true,
-        DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true, UsageSpendHero: UsageSpendHeroStub,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
         UserTokenRanking: true, OpsErrorLogTable: true, OpsErrorDetailModal: true,
       } },
@@ -865,7 +870,7 @@ describe('admin UsageView ranking tab', () => {
         AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
         UsageTable: true, UsageCleanupDialog: true,
         UserBalanceHistoryModal: true, Pagination: true, Select: true,
-        DateRangePicker: true, Icon: true, TokenUsageTrend: true,
+        DateRangePicker: true, Icon: true, TokenUsageTrend: true, UsageSpendHero: UsageSpendHeroStub,
         ModelDistributionChart: true, GroupDistributionChart: true, EndpointDistributionChart: true,
         UserTokenRanking: UserTokenRankingStub, OpsErrorLogTable: true, OpsErrorDetailModal: true,
       } },
@@ -1044,7 +1049,7 @@ describe('admin UsageView refresh window', () => {
       AppLayout: AppLayoutStub, UsageStatsCards: true, UsageFilters: UsageFiltersStub,
       UsageTable: true, UsageCleanupDialog: true,
       UserBalanceHistoryModal: true, Pagination: true, Select: true,
-      DateRangePicker: stub, Icon: true, TokenUsageTrend: true,
+      DateRangePicker: stub, Icon: true, TokenUsageTrend: true, UsageSpendHero: UsageSpendHeroStub,
       ModelDistributionChart: true, GroupDistributionChart: true,
       EndpointDistributionChart: true, UserTokenRanking: true,
     } },
