@@ -2025,6 +2025,14 @@ describe('local custom usage fixtures', () => {
       expect(accountsPage.items.length).toBeGreaterThan(0)
       expect(accountsPage.items[0].id).toBe(targetAccount.id)
     }
+
+    const byUrl = api.handle('GET', '/api/v1/admin/accounts', query('search=UPSTREAM.EXAMPLE.COM&page_size=50')) as PaginatedResponse<{ id: number; type: string }>
+    expect(byUrl.items.length).toBeGreaterThan(0)
+    expect(byUrl.items.length).toBeLessThan(allAccounts.items.length)
+    expect(byUrl.items.every(item => item.type === 'apikey')).toBe(true)
+
+    const noUrlMatch = api.handle('GET', '/api/v1/admin/accounts', query('search=nonexistent-relay.invalid')) as PaginatedResponse<{ id: number }>
+    expect(noUrlMatch.items).toHaveLength(0)
   })
 
   it('serves zero-output profile, enriched diagnostic, ops correlation filters, and zero-output settings updates', () => {

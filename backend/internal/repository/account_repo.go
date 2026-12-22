@@ -383,6 +383,34 @@ func accountUpstreamHostNormalizedSQLExpr(credCol, extraCol string) string {
 		"ELSE '' END"
 }
 
+// accountUpstreamURLSearchExprs returns strictly allowlisted non-secret
+// upstream URL expressions for account search. Never search raw credentials
+// JSON or secret fields such as api_key, tokens, session_key, or password.
+func accountUpstreamURLSearchExprs(isPostgres bool) []string {
+	if isPostgres {
+		return []string{
+			"COALESCE(credentials ->> 'base_url', '')",
+			"COALESCE(credentials ->> 'custom_base_url', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'chat_completions', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'responses', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'anthropic', '')",
+			"COALESCE(credentials -> 'api_base_urls' ->> 'gemini', '')",
+			"COALESCE(extra ->> 'custom_base_url', '')",
+			"COALESCE(extra ->> 'upstream_billing_site', '')",
+		}
+	}
+	return []string{
+		"COALESCE(CAST(json_extract(credentials, '$.base_url') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.custom_base_url') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.chat_completions') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.responses') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.anthropic') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(credentials, '$.api_base_urls.gemini') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(extra, '$.custom_base_url') AS TEXT), '')",
+		"COALESCE(CAST(json_extract(extra, '$.upstream_billing_site') AS TEXT), '')",
+	}
+}
+
 func applyAccountUpstreamHostFilterSQL(ctx context.Context, wb *sqlCondBuilder) {
 	upstreamHost := service.AccountListUpstreamHostFromContext(ctx)
 	if upstreamHost == "" || wb == nil {
@@ -2046,14 +2074,18 @@ func (r *accountRepository) accountListFilteredBaseBuilder(ctx context.Context, 
 		}
 	}
 	if search = strings.TrimSpace(search); search != "" {
+		isPostgres := isEntPostgresClient(r.client)
 		pat := sqlLikeContainsPattern(search)
+		clauses := make([]string, 0, 10)
 		if parsedID, ok := parsePositiveSearchID(search); ok {
-			pID := wb.arg(parsedID)
-			pName := wb.arg(pat)
-			wb.add("(id = " + pID + " OR " + sqlContainsFoldExpr("name", pName) + ")")
-		} else {
-			wb.add(sqlContainsFoldExpr("name", wb.arg(pat)))
+			clauses = append(clauses, "id = "+wb.arg(parsedID))
 		}
+		pPat := wb.arg(pat)
+		clauses = append(clauses, sqlContainsFoldExpr("name", pPat))
+		for _, expr := range accountUpstreamURLSearchExprs(isPostgres) {
+			clauses = append(clauses, sqlContainsFoldExpr(expr, pPat))
+		}
+		wb.add("(" + strings.Join(clauses, " OR ") + ")")
 	}
 	if groupID == service.AccountListGroupUngrouped {
 		wb.add("NOT " + accountHasAnyGroupSQL("accounts.id"))

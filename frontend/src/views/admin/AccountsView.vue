@@ -809,6 +809,7 @@ import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'v
 import { createReusableTemplate, useIntervalFn } from '@vueuse/core'
 import {
   UPSTREAM_DEFAULT_GROUP_KEY,
+  accountMatchesUpstreamUrlSearch,
   groupAccountsByUpstream,
   type UpstreamAccountGroup
 } from '@/utils/accountUpstreamGroup'
@@ -3898,7 +3899,8 @@ const accountMatchesCurrentFilters = (account: Account) => {
     const search = rawSearch.toLowerCase()
     const matchesId = parsedSearchId !== null && account.id === parsedSearchId
     const matchesName = account.name.toLowerCase().includes(search)
-    if (!matchesId && !matchesName) return false
+    const matchesUpstreamUrl = accountMatchesUpstreamUrlSearch(account, rawSearch)
+    if (!matchesId && !matchesName && !matchesUpstreamUrl) return false
   }
   return true
 }

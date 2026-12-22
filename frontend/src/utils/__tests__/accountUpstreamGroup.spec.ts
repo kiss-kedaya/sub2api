@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { AccountListItem } from '@/types'
 import {
   UPSTREAM_DEFAULT_GROUP_KEY,
+  accountMatchesUpstreamUrlSearch,
   groupAccountsByUpstream,
   normalizeUpstreamHostFromUrl,
   resolveAccountUpstreamGroup
@@ -135,5 +136,47 @@ describe('accountUpstreamGroup', () => {
       activeCount: 1,
       issueCount: 0
     })
+  })
+
+  it('matches allowlisted upstream URL fields case-insensitively and ignores secrets', () => {
+    const cases: Array<[Partial<AccountListItem>, string]> = [
+      [{ credentials: { base_url: 'https://Relay-Base.Example.com/v1' } }, 'relay-base.example'],
+      [{ credentials: { custom_base_url: 'https://Cred-Custom.Example.com/v1' } }, 'cred-custom.example'],
+      [{ credentials: { api_base_urls: { chat_completions: 'https://CC.Example.com/v1' } } }, 'cc.example.com'],
+      [{ credentials: { api_base_urls: { responses: 'https://Resp.Example.com/v1' } } }, 'resp.example.com'],
+      [{ credentials: { api_base_urls: { anthropic: 'https://Anth.Example.com/v1' } } }, 'anth.example.com'],
+      [{ credentials: { api_base_urls: { gemini: 'https://Gem.Example.com/v1beta' } } }, 'gem.example.com'],
+      [{ extra: { custom_base_url: 'https://Extra-Custom.Example.com/v1' } }, 'extra-custom.example'],
+      [{ extra: { upstream_billing_site: 'https://Billing-Site.Example.com' } }, 'billing-site.example']
+    ]
+
+    for (const [overrides, query] of cases) {
+      expect(accountMatchesUpstreamUrlSearch(makeAccount(overrides), `  ${query.toUpperCase()}  `)).toBe(true)
+    }
+
+    const secretAccount = makeAccount({
+      notes: 'secret-note-token',
+      credentials: {
+        base_url: 'https://public-relay.example.com/v1',
+        api_key: 'fake-key-value-12345',
+        access_token: 'fake-access-value',
+        refresh_token: 'fake-refresh-value',
+        session_key: 'fake-session-value',
+        secret: 'fake-secret-value',
+        password: 'fake-password-value'
+      }
+    })
+    for (const needle of [
+      'fake-key-value',
+      'fake-access-value',
+      'fake-refresh-value',
+      'fake-session-value',
+      'fake-secret-value',
+      'fake-password-value',
+      'secret-note-token',
+      '   '
+    ]) {
+      expect(accountMatchesUpstreamUrlSearch(secretAccount, needle)).toBe(false)
+    }
   })
 })
