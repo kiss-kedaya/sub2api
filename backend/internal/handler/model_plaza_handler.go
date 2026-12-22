@@ -273,6 +273,7 @@ type modelPlazaGroup struct {
 	ToolRateMultiplier  float64 `json:"tool_rate_multiplier"`
 	// 分组是否启用长上下文阶梯计费；关闭时模型实付列只展示最低档/基础价。
 	LongContextPricingEnabled bool              `json:"long_context_pricing_enabled"`
+	CCSPreferredModel         string            `json:"ccs_preferred_model,omitempty"`
 	WalletMode                string            `json:"wallet_mode,omitempty"`
 	SortOrder                 *int              `json:"sort_order,omitempty"`
 	PricingCurrency           string            `json:"pricing_currency,omitempty"`
@@ -735,6 +736,7 @@ func toModelPlazaGroupDTO(g *service.PlazaGroup, userRates map[int64]float64, qu
 		ToolRateIndependent:       g.ToolRateIndependent,
 		ToolRateMultiplier:        g.ToolRateMultiplier,
 		LongContextPricingEnabled: g.LongContextPricingEnabled,
+		CCSPreferredModel:         g.CCSPreferredModel,
 		WalletMode:                walletMode,
 		PricingCurrency:           groupCurrency,
 		Models:                    models,

@@ -110,6 +110,7 @@ type SubsiteSelfOperatedGroupCreateInput struct {
 	AutoPriorityByRateEnabled      bool
 	CrossProtocolConversionEnabled bool
 	AllowMessagesDispatch          bool
+	CCSPreferredModel              string
 	SortOrder                      *int
 	AccountIDs                     []int64
 }
@@ -147,6 +148,7 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	AutoPriorityByRateEnabled      *bool
 	CrossProtocolConversionEnabled *bool
 	AllowMessagesDispatch          *bool
+	CCSPreferredModel              *string
 	SortOrder                      *int
 	// Explicitly rejected cross-site / unsupported fields if passed by callers:
 	FallbackGroupID             *int64
@@ -2457,6 +2459,10 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		}
 		sortOrder = *input.SortOrder
 	}
+	ccsPreferredModel, err := NormalizeCCSPreferredModel(input.CCSPreferredModel)
+	if err != nil {
+		return nil, err
+	}
 	group := &Group{
 		Name:                           name,
 		Description:                    SanitizeSubsitePlainText(input.Description, 500),
@@ -2487,6 +2493,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		AutoPriorityByRateEnabled:      input.AutoPriorityByRateEnabled,
 		CrossProtocolConversionEnabled: input.CrossProtocolConversionEnabled,
 		AllowMessagesDispatch:          input.AllowMessagesDispatch,
+		CCSPreferredModel:              ccsPreferredModel,
 		SortOrder:                      sortOrder,
 		SubsiteDistributable:           false,
 		SubsiteID:                      &subID,
@@ -2667,6 +2674,13 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 	}
 	if input.AllowMessagesDispatch != nil {
 		group.AllowMessagesDispatch = *input.AllowMessagesDispatch
+	}
+	if input.CCSPreferredModel != nil {
+		ccsModel, cErr := NormalizeCCSPreferredModel(*input.CCSPreferredModel)
+		if cErr != nil {
+			return nil, cErr
+		}
+		group.CCSPreferredModel = ccsModel
 	}
 	if input.SortOrder != nil {
 		if err := validateSubsiteGroupSortOrder(*input.SortOrder); err != nil {

@@ -208,4 +208,84 @@ describe('CcsImportModal', () => {
     expect(href).not.toContain('main-platform.test')
     wrapper.unmount()
   })
+
+  it('uses group preferredModel as default selection and pins it first (deduped) in model suggestions', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: [
+            { id: 'claude-sonnet-5-5' },
+            { id: 'claude-opus-5-5' },
+            { id: 'claude-haiku-4-5' },
+          ],
+        }),
+      }),
+    )
+
+    const wrapper = mount(CcsImportModal, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        apiKey: 'demo-ccs-preset-key',
+        baseUrl: 'https://gateway.example.test',
+        siteName: 'Partner AI',
+        defaultApp: 'claude',
+        preferredModel: 'claude-opus-5-5',
+      },
+      global: { stubs: { Transition: { template: '<slot />' }, teleport: true } },
+    })
+    await flushPromises()
+
+    const modelSelect = wrapper.findAllComponents(Select)[1]
+    expect(modelSelect.props('modelValue')).toBe('claude-opus-5-5')
+    expect(modelSelect.props('options')).toEqual([
+      { value: 'claude-opus-5-5', label: 'claude-opus-5-5' },
+      { value: 'claude-sonnet-5-5', label: 'claude-sonnet-5-5' },
+      { value: 'claude-haiku-4-5', label: 'claude-haiku-4-5' },
+    ])
+
+    const href = wrapper.get('[data-test="ccs-import-confirm"]').attributes('href') || ''
+    const params = new URLSearchParams(href.split('?')[1] || '')
+    expect(params.get('model')).toBe('claude-opus-5-5')
+    wrapper.unmount()
+  })
+
+  it('keeps preferredModel selected and importable even when /v1/models returns empty or omits it', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ data: [] }),
+      }),
+    )
+
+    const wrapper = mount(CcsImportModal, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        apiKey: 'demo-ccs-preset-empty',
+        baseUrl: 'https://gateway.example.test',
+        siteName: 'Partner AI',
+        defaultApp: 'pi',
+        preferredModel: 'custom-preset-model',
+      },
+      global: { stubs: { Transition: { template: '<slot />' }, teleport: true } },
+    })
+    await flushPromises()
+
+    const modelSelect = wrapper.findAllComponents(Select)[1]
+    expect(modelSelect.props('modelValue')).toBe('custom-preset-model')
+    expect(modelSelect.props('options')).toEqual([
+      { value: 'custom-preset-model', label: 'custom-preset-model' },
+    ])
+    const confirmLink = wrapper.get('[data-test="ccs-import-confirm"]')
+    expect(confirmLink.element.tagName).toBe('A')
+    const params = new URLSearchParams((confirmLink.attributes('href') || '').split('?')[1] || '')
+    expect(params.get('model')).toBe('custom-preset-model')
+    wrapper.unmount()
+  })
 })

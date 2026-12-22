@@ -4184,6 +4184,73 @@ describe('SubsiteAdminView', () => {
     wrapper.unmount()
   })
 
+  it('edits, quick-picks, and clears ccs_preferred_model for a distributed subsite group', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 32,
+          group_name: 'Claude Dist',
+          platform: 'anthropic',
+          floor_rate_multiplier: 1.0,
+          max_rate_multiplier: 0,
+          rate_multiplier: 1.25,
+          enabled: true,
+          configured: true,
+          display_name: 'Claude VIP',
+          description: '',
+          ccs_preferred_model: 'claude-sonnet-5-5',
+          sort_order: 1,
+        },
+      ],
+      max_markup_ratio: 0,
+    })
+    apiMock.listGroupModels.mockResolvedValue({
+      models: ['claude-sonnet-5-5', 'claude-opus-5-5'],
+    })
+    apiMock.updateGroup.mockResolvedValue({
+      group_id: 32,
+      group_name: 'Claude Dist',
+      platform: 'anthropic',
+      floor_rate_multiplier: 1.0,
+      max_rate_multiplier: 0,
+      rate_multiplier: 1.25,
+      enabled: true,
+      configured: true,
+      display_name: 'Claude VIP',
+      description: '',
+      ccs_preferred_model: 'claude-opus-5-5',
+      sort_order: 1,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    // Badge renders existing preset model in table
+    expect(wrapper.get('[data-testid="group-ccs-preferred-model-badge-32"]').text()).toContain(
+      'subsiteAdmin.pricing.ccsPreferredModelBadge',
+    )
+
+    // Open edit modal, click quick-pick candidate claude-opus-5-5, save
+    await wrapper.get('[data-testid="edit-group-32"]').trigger('click')
+    await flushPromises()
+    const input = wrapper.get('[data-testid="edit-group-ccs-preferred-model-input"]')
+    expect((input.element as HTMLInputElement).value).toBe('claude-sonnet-5-5')
+    await wrapper.get('[data-testid="pick-ccs-preferred-model-claude-opus-5-5"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('#subsite-group-form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateGroup).toHaveBeenCalledWith(
+      32,
+      expect.objectContaining({
+        ccs_preferred_model: 'claude-opus-5-5',
+      }),
+    )
+
+    wrapper.unmount()
+  })
+
   it('jumps from Users tab username to Usage tab filtered by user_id and balance to Finance/Orders filtered by search without leaking main-site routes', async () => {
     apiMock.listUsers.mockResolvedValue({
       items: [

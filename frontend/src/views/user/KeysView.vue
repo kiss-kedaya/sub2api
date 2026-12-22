@@ -1392,6 +1392,7 @@
       :show="showCcsImportModal"
       :api-key="pendingCcsRow?.key || ''"
       :platform="pendingCcsRow?.group?.platform || 'anthropic'"
+      :preferred-model="pendingCcsRow?.group?.ccs_preferred_model || ''"
       :base-url="effectiveApiBaseUrl"
       :site-name="effectiveSiteName"
       @close="closeCcsImportModal"

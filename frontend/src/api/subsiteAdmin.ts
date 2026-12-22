@@ -322,6 +322,7 @@ export interface SubsiteGroupConfig {
   image_rate_multiplier?: number | null
   effective_image_rate_multiplier?: number
   disabled_models?: string[]
+  ccs_preferred_model?: string
   updated_at?: string
 }
 
@@ -367,6 +368,7 @@ export interface UpdateSubsiteGroupRequest {
   allow_image_generation?: boolean | null
   image_rate_multiplier?: number | null
   disabled_models?: string[]
+  ccs_preferred_model?: string
   sort_order?: number
 }
 
@@ -374,6 +376,7 @@ export interface UpdateSubsiteGroupDisplayPayload {
   display_name?: string
   description?: string
   hide_description?: boolean
+  ccs_preferred_model?: string
 }
 
 export type UpdateSubsiteGroupPayload = UpdateSubsiteGroupRequest | UpdateSubsiteGroupDisplayPayload
@@ -1949,6 +1952,7 @@ export interface SubsiteSelfOperatedGroup {
   auto_priority_by_rate_enabled?: boolean
   cross_protocol_conversion_enabled?: boolean
   allow_messages_dispatch?: boolean
+  ccs_preferred_model?: string
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -1994,6 +1998,7 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   auto_priority_by_rate_enabled?: boolean
   cross_protocol_conversion_enabled?: boolean
   allow_messages_dispatch?: boolean
+  ccs_preferred_model?: string
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean
@@ -2025,6 +2030,7 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   auto_priority_by_rate_enabled?: boolean
   cross_protocol_conversion_enabled?: boolean
   allow_messages_dispatch?: boolean
+  ccs_preferred_model?: string
   allow_image_generation?: boolean
   allow_batch_image_generation?: boolean
   image_rate_independent?: boolean

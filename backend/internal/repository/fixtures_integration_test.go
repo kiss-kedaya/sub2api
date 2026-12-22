@@ -90,6 +90,7 @@ func mustCreateGroup(t *testing.T, client *dbent.Client, g *service.Group) *serv
 		{"redact_upstream_errors", g.RedactUpstreamErrors},
 		{"auto_priority_by_rate_enabled", g.AutoPriorityByRateEnabled},
 		{"strict_messages_validation", g.StrictMessagesValidation},
+		{"ccs_preferred_model", g.CCSPreferredModel},
 		{"free_openai_fast", g.FreeOpenAIFast},
 		{"model_allowlist", modelAllowlistJSON},
 		{"codex_models_manifest_config", codexManifestJSON},
