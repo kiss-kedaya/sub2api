@@ -333,7 +333,6 @@
 
           <aside class="card deposit-view__guide">
             <h2>{{ t('deposit.creditDetails') }}</h2>
-            <p class="deposit-view__desc">{{ t('deposit.creditDetailsHint') }}</p>
             <dl class="deposit-view__terms">
               <div v-if="selectedMarketPriced">
                 <dt>{{ t('deposit.settlementLabel') }}</dt>
@@ -371,18 +370,37 @@
                 <dd>{{ info.max_amount }} <span>{{ limitUnit }}</span></dd>
               </div>
             </dl>
-            <p v-if="selectedMarketPriced && referencePrice" class="deposit-view__reference">
-              {{ t('deposit.referencePrice', { price: '$' + referencePrice }) }}
-            </p>
-            <p v-else-if="!selectedMarketPriced && isOkxC2CRate && selectedFixedRate !== null" class="deposit-view__reference" data-testid="deposit-rate-source-note">
-              {{ okxRateCaption }}
-            </p>
-            <p v-if="selectedInstantCredit" class="deposit-view__instant-rule rounded-lg" data-testid="deposit-instant-credit-rule">
-              {{ t('deposit.instantCreditRule') }}
-            </p>
-            <div class="deposit-view__confirmation rounded-lg">
+            <div v-if="selectedMarketPriced && referencePrice" class="deposit-view__meta">
+              <UIcon name="i-lucide-info" class="deposit-view__meta-icon" aria-hidden="true" />
+              <p class="deposit-view__reference">{{ t('deposit.referencePrice', { price: '$' + referencePrice }) }}</p>
+            </div>
+            <div v-else-if="!selectedMarketPriced && isOkxC2CRate && selectedFixedRate !== null" class="deposit-view__meta">
+              <UIcon name="i-lucide-clock-3" class="deposit-view__meta-icon" aria-hidden="true" />
+              <p class="deposit-view__reference" data-testid="deposit-rate-source-note">{{ okxRateCaption }}</p>
+            </div>
+            <div
+              v-if="selectedInstantCredit"
+              class="deposit-view__credit-callout deposit-view__credit-callout--instant rounded-xl"
+              data-testid="deposit-instant-credit-rule"
+            >
+              <span class="deposit-view__credit-icon" aria-hidden="true">
+                <UIcon name="i-lucide-zap" class="size-3.5" />
+              </span>
+              <div class="deposit-view__credit-body">
+                <strong>{{ t('deposit.instantCreditTitle') }}</strong>
+                <p>{{ t('deposit.instantCreditRule') }}</p>
+              </div>
+            </div>
+            <div
+              v-else
+              class="deposit-view__credit-callout deposit-view__credit-callout--confirm rounded-xl"
+              data-testid="deposit-confirmation-rule"
+            >
               <span class="deposit-view__confirmation-dot" aria-hidden="true"></span>
-              <div><strong>{{ t('deposit.autoCredit') }}</strong><p>{{ t('deposit.confirmationHint') }}</p></div>
+              <div class="deposit-view__credit-body">
+                <strong>{{ t('deposit.autoCredit') }}</strong>
+                <p>{{ t('deposit.confirmationHint') }}</p>
+              </div>
             </div>
           </aside>
         </div>
@@ -1113,7 +1131,7 @@ const isOkxC2CRate = computed(() => info.value?.rate_source === 'okx_c2c')
 
 const okxRateCaption = computed(() => {
   const updatedAt = info.value?.rate_updated_at?.trim()
-  if (updatedAt) return t('deposit.rateSourceOkxUpdated', { time: formatTime(updatedAt) })
+  if (updatedAt) return t('deposit.rateSourceOkxUpdated', { time: formatRateTime(updatedAt) })
   return t('deposit.rateSourceOkx')
 })
 
@@ -1311,6 +1329,14 @@ function formatTime(iso: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
+}
+
+function formatRateTime(iso: string): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 // Credited amounts are exact balance units (0.01 USDT × 6.7 = 0.067). A
@@ -1826,7 +1852,6 @@ onUnmounted(() => {
 .deposit-view__chain--active .deposit-view__network-dot { background: var(--signal-accent, var(--ui-primary)); }
 .deposit-view__eta-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .75rem 1rem; margin-top: .75rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 26%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); font-size: .75rem; line-height: 1.7; }
 .deposit-view__eta-mark { display: grid; place-items: center; width: 1rem; height: 1rem; flex-shrink: 0; margin-top: .15rem; border: 1px solid var(--signal-accent, var(--ui-primary)); border-radius: 50%; color: var(--signal-accent, var(--ui-primary)); font-size: .6875rem; font-weight: 700; }
-.deposit-view__instant-rule { margin-top: .75rem; padding: .625rem .75rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 24%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; line-height: 1.7; }
 .deposit-view__assets { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .deposit-view__asset { display: inline-flex; align-items: center; justify-content: center; min-height: 2.25rem; padding: .45rem .75rem; border: 1px solid var(--ui-border); border-radius: 10px; font-size: .8125rem; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), box-shadow .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__asset:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 2px; }
@@ -1847,19 +1872,22 @@ onUnmounted(() => {
 .deposit-view__notice, .deposit-view__network-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .875rem 1rem; margin-top: 1.5rem; border: 1px solid #d9770638; border-radius: 12px; background: #d977060a; font-size: .75rem; line-height: 1.7; }
 .deposit-view__network-notice { margin-top: .75rem; }
 .deposit-view__notice-mark { display: grid; place-items: center; width: 1rem; height: 1rem; flex-shrink: 0; margin-top: .15rem; border: 1px solid #d97706; border-radius: 50%; color: #d97706; font-size: .6875rem; font-weight: 700; }
-.deposit-view__terms { margin-top: 1rem; }
-.deposit-view__desc { margin-top: .25rem; color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; line-height: 1.55; }
-.deposit-view__terms > div { padding: 1rem 0; border-top: 1px solid var(--signal-line, var(--ui-border)); }
-.deposit-view__terms dt { color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; }
-.deposit-view__terms dd { margin-top: .5rem; font-size: 1.1875rem; font-weight: 600; font-variant-numeric: tabular-nums; }
-.deposit-view__terms dd span { font-size: .8125rem; font-weight: 400; }
-.deposit-view__terms dd.deposit-view__settlement { font-size: .9375rem; line-height: 1.55; font-weight: 600; }
+.deposit-view__terms { margin-top: .875rem; }
+.deposit-view__terms > div { padding: .75rem 0; border-top: 1px solid var(--signal-line, var(--ui-border)); }
+.deposit-view__terms dt { color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; line-height: 1.4; }
+.deposit-view__terms dd { margin-top: .375rem; color: var(--ui-text-highlighted); font-size: 1.125rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.35; }
+.deposit-view__terms dd span { color: var(--ui-text-muted); font-size: .8125rem; font-weight: 400; }
+.deposit-view__terms dd.deposit-view__settlement { font-size: .9375rem; line-height: 1.5; font-weight: 600; }
 .deposit-view__terms dd .deposit-view__bonus-badge { display: flex; align-items: center; width: fit-content; margin-top: .375rem; padding: .15rem .55rem; border-radius: 999px; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 28%, transparent); background: color-mix(in oklab, var(--app-amount-positive) 12%, transparent); color: var(--app-amount-positive); font-size: .75rem; font-weight: 600; line-height: 1.4; }
-.deposit-view__reference { margin-top: .75rem; color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; font-variant-numeric: tabular-nums; line-height: 1.6; }
-.deposit-view__confirmation { display: flex; align-items: flex-start; gap: .625rem; margin-top: .5rem; padding: 1rem; border-radius: 12px; background: color-mix(in oklab, var(--app-amount-positive) 7%, transparent); }
-.deposit-view__confirmation-dot { width: .375rem; height: .375rem; flex-shrink: 0; margin-top: .4rem; background: var(--app-amount-positive); border-radius: 50%; }
-.deposit-view__confirmation strong { font-size: .8125rem; font-weight: 600; }
-.deposit-view__confirmation p { margin-top: .4rem; color: var(--signal-muted, var(--ui-text-muted)); font-size: .75rem; line-height: 1.7; }
+.deposit-view__meta { display: flex; align-items: flex-start; gap: .375rem; padding-top: .75rem; border-top: 1px solid var(--signal-line, var(--ui-border)); color: var(--signal-muted, var(--ui-text-muted)); }
+.deposit-view__meta-icon { width: .8125rem; height: .8125rem; flex-shrink: 0; margin-top: .175rem; opacity: .78; }
+.deposit-view__reference { margin: 0; color: inherit; font-size: .71875rem; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.deposit-view__credit-callout { display: flex; align-items: flex-start; gap: .625rem; margin-top: .875rem; padding: .875rem; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 24%, var(--ui-border)); border-radius: 12px; background: color-mix(in oklab, var(--app-amount-positive) 7%, var(--ui-bg)); }
+.deposit-view__credit-icon { display: grid; place-items: center; width: 1.375rem; height: 1.375rem; flex-shrink: 0; margin-top: .05rem; border-radius: 8px; background: color-mix(in oklab, var(--app-amount-positive) 15%, transparent); color: var(--app-amount-positive); }
+.deposit-view__confirmation-dot { width: .4375rem; height: .4375rem; flex-shrink: 0; margin-top: .375rem; background: var(--app-amount-positive); border-radius: 50%; box-shadow: 0 0 0 3px color-mix(in oklab, var(--app-amount-positive) 18%, transparent); }
+.deposit-view__credit-body { min-width: 0; flex: 1 1 auto; }
+.deposit-view__credit-body strong { display: block; color: var(--ui-text-highlighted); font-size: .8125rem; font-weight: 600; line-height: 1.4; }
+.deposit-view__credit-body p { margin-top: .25rem; color: var(--ui-text-toned); font-size: .75rem; line-height: 1.55; text-wrap: balance; }
 
 /* ---- 我的充值记录 ---- */
 .deposit-view__history { margin-top: 1.25rem; }
@@ -1943,11 +1971,13 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__copy { margin-top: .5rem; }
   .deposit-view__copy-status { margin-top: .5rem; line-height: 1.45; }
   .deposit-view__notice { padding: .625rem .75rem; margin-top: .875rem; line-height: 1.5; }
-  .deposit-view__terms { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .deposit-view__terms > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; }
+  .deposit-view__terms { grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: .625rem; }
+  .deposit-view__terms > div { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem 1rem; padding: .625rem 0; }
   .deposit-view__terms dt { flex: 0 1 auto; min-width: 0; overflow-wrap: break-word; }
   .deposit-view__terms dd { flex: 0 1 auto; min-width: 0; margin-top: 0; margin-left: auto; font-size: 1rem; text-align: right; }
   .deposit-view__terms dd .deposit-view__bonus-badge { margin-left: auto; }
+  .deposit-view__meta { padding-top: .625rem; }
+  .deposit-view__credit-callout { margin-top: .75rem; padding: .75rem; }
   .deposit-view__callout { max-width: none; }
   .deposit-view__hash-row { width: 100%; max-width: 100%; justify-content: space-between; }
   .deposit-view__progress { max-width: none; }

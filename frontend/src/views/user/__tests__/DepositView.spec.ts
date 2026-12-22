@@ -417,24 +417,45 @@ describe('user deposit network status', () => {
     expect(wrapper.find('.deposit-view__network-notice').exists()).toBe(false)
   })
 
-  it('switches the copy to instant credit for an instant-credit network', async () => {
+  it('switches the copy to instant credit for an instant-credit network without stacking contradictory confirmation copy', async () => {
     mocks.getDepositInfo.mockResolvedValueOnce({
       enabled: true,
-      chains: [{ chain: 'bsc', address: bscAddress, tokens: ['USDT'], instant_credit: true, eta_seconds: 35 }],
+      chains: [
+        { chain: 'bsc', address: bscAddress, tokens: ['USDT'], instant_credit: true, eta_seconds: 35 },
+        { chain: 'base', address: baseAddress, tokens: ['USDT'], instant_credit: false, eta_seconds: 90 },
+      ],
       min_amount: 1, max_amount: 0
     })
     mocks.getDepositNetworkStatus.mockResolvedValueOnce([
       { chain: 'bsc', status: 'available', eta_seconds: 35, expires_at: expiresSoon() },
+      { chain: 'base', status: 'available', eta_seconds: 90, expires_at: expiresSoon() },
     ])
     const wrapper = render()
     await flushPromises()
 
-    const card = wrapper.get('.deposit-view__chain')
-    expect(card.get('.deposit-view__network-status').text()).toContain('deposit.networkStatusDetail.availableInstant')
-    expect(card.get('.deposit-view__chain-eta').text()).toContain('deposit.eta.cardInstant')
-    // 即时入账必须说清「失败会回滚」。
+    const [bscCard, baseCard] = wrapper.findAll('.deposit-view__chain')
+    expect(bscCard.get('.deposit-view__network-status').text()).toContain('deposit.networkStatusDetail.availableInstant')
+    expect(bscCard.get('.deposit-view__chain-eta').text()).toContain('deposit.eta.cardInstant')
+    // 即时入账必须说清「失败会回滚」，且右侧到账说明只渲染唯一一条即时入账提示，绝不堆叠矛盾的「链上确认后自动入账」。
     expect(wrapper.get('.deposit-view__eta-notice').text()).toContain('deposit.instantCreditNotice')
-    expect(wrapper.get('[data-testid="deposit-instant-credit-rule"]').text()).toContain('deposit.instantCreditRule')
+    const instantCallout = wrapper.get('[data-testid="deposit-instant-credit-rule"]')
+    expect(instantCallout.text()).toContain('deposit.instantCreditTitle')
+    expect(instantCallout.text()).toContain('deposit.instantCreditRule')
+    expect(wrapper.find('[data-testid="deposit-confirmation-rule"]').exists()).toBe(false)
+    const guideTextInstant = wrapper.get('.deposit-view__guide').text()
+    expect(guideTextInstant).not.toContain('deposit.autoCredit')
+    expect(guideTextInstant).not.toContain('deposit.confirmationHint')
+
+    // 切换到非即时入账网络后，只展示「链上确认后自动入账」并隐藏即时入账说明。
+    await baseCard.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-instant-credit-rule"]').exists()).toBe(false)
+    const confirmCallout = wrapper.get('[data-testid="deposit-confirmation-rule"]')
+    expect(confirmCallout.text()).toContain('deposit.autoCredit')
+    expect(confirmCallout.text()).toContain('deposit.confirmationHint')
+    const guideTextConfirm = wrapper.get('.deposit-view__guide').text()
+    expect(guideTextConfirm).not.toContain('deposit.instantCreditTitle')
+    expect(guideTextConfirm).not.toContain('deposit.instantCreditRule')
   })
 
   it('treats an expired status as unknown instead of keeping its delay alarm or estimate', async () => {
