@@ -2222,14 +2222,6 @@ func (s *UpstreamBillingProbeService) deliverUpstreamBalanceAlertWithSummary(
 	return deliveredAny, nil
 }
 
-func buildUpstreamBalanceAlertPushMessage(
-	account *Account,
-	accountName, balanceText, thresholdText string,
-	recovered bool,
-) (string, string) {
-	return buildUpstreamBalanceAlertPushMessageWithSummary(account, accountName, balanceText, thresholdText, recovered, nil)
-}
-
 func buildUpstreamBalanceAlertPushMessageWithSummary(
 	account *Account,
 	accountName, balanceText, thresholdText string,
@@ -2255,15 +2247,6 @@ func buildUpstreamBalanceAlertPushMessageWithSummary(
 		"账号「%s」(#%d · %s) 当前余额 %s，低于提醒阈值 %s，请及时充值%s",
 		accountName, account.ID, account.Platform, balanceText, thresholdText, suffix,
 	)
-}
-
-func buildUpstreamBalanceAlertEmail(
-	brandName string,
-	account *Account,
-	accountName, balanceText, thresholdText string,
-	recovered bool,
-) (string, string) {
-	return buildUpstreamBalanceAlertEmailWithSummary(brandName, account, accountName, balanceText, thresholdText, recovered, nil)
 }
 
 func buildUpstreamBalanceAlertEmailWithSummary(

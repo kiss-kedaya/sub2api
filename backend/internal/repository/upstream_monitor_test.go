@@ -459,7 +459,8 @@ func TestUpstreamMonitorDedupModesSQL(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = db.Close() })
 
-			repo := NewUpstreamMonitorRepository(db).(service.UpstreamMonitorDedupModeRepository)
+			repo, ok := NewUpstreamMonitorRepository(db).(service.UpstreamMonitorDedupModeRepository)
+			require.True(t, ok)
 			mock.ExpectQuery("overview").WillReturnRows(sqlmock.NewRows([]string{"total", "balance", "healthy", "pending", "failed", "unsupported", "stale", "unknown", "rate"}).AddRow(80, 80, 80, 0, 0, 0, 0, 0, 80))
 			mock.ExpectQuery("currencies").WillReturnRows(sqlmock.NewRows([]string{"unit", "total", "accounts", "unique_wallets", "unique_sites", "dedup_mode"}).AddRow("USD", 2850.0, 80, tc.returnedWallets, tc.returnedSites, tc.returnedTier))
 			mock.ExpectQuery("attention").WillReturnRows(sqlmock.NewRows([]string{
@@ -494,11 +495,12 @@ func TestUpstreamMonitorDedupModesSQL(t *testing.T) {
 			for _, sub := range tc.mustNotContain {
 				require.NotContains(t, currencySQL, sub)
 			}
-			if tc.mode == "account" {
+			switch tc.mode {
+			case "account":
 				require.Contains(t, trendSQL, "'acct:' || v.id::text AS wallet_dedup_key")
-			} else if tc.mode == "site" {
+			case "site":
 				require.Contains(t, trendSQL, "'host:' ||")
-			} else {
+			default:
 				require.Contains(t, trendSQL, "v.wallet_route_identity <> ''")
 			}
 		})
