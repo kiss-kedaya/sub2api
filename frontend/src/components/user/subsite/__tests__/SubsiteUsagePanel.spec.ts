@@ -85,6 +85,8 @@ vi.mock('@/api/subsiteAdmin', () => ({
 const setUserKeywordSpy = vi.fn()
 const setAccountKeywordSpy = vi.fn()
 const setAdvancedOpenSpy = vi.fn()
+const refreshActivePresetSpy = vi.fn<() => { startDate: string; endDate: string } | null>(() => null)
+const resetToPresetSpy = vi.fn<(preset: string) => { startDate: string; endDate: string } | null>(() => null)
 
 function mountPanel() {
   return mount(SubsiteUsagePanel, {
@@ -145,6 +147,8 @@ function mountPanel() {
             setAccountKeyword: (...args: unknown[]) => setAccountKeywordSpy(...args),
             setAdvancedOpen: (...args: unknown[]) => setAdvancedOpenSpy(...args),
             getUserSearchRevision: () => 0,
+            refreshActivePreset: () => refreshActivePresetSpy(),
+            resetToPreset: (preset: string) => resetToPresetSpy(preset),
           },
           emits: ['query', 'refresh', 'reset', 'export-csv', 'date-range-change'],
           template: '<div data-testid="usage-filters-stub"><slot name="after-reset" /></div>',
@@ -274,6 +278,8 @@ describe('SubsiteUsagePanel', () => {
     setUserKeywordSpy.mockReset()
     setAccountKeywordSpy.mockReset()
     setAdvancedOpenSpy.mockReset()
+    refreshActivePresetSpy.mockReset().mockReturnValue(null)
+    resetToPresetSpy.mockReset().mockReturnValue(null)
     getUsageUserBreakdownMock.mockResolvedValue({
       users: [
         {
@@ -625,6 +631,122 @@ describe('SubsiteUsagePanel', () => {
     expect(setAdvancedOpenSpy).toHaveBeenCalledWith(true)
     expect(setAccountKeywordSpy).toHaveBeenCalledWith('SelfOp-Claude')
     expect(listUsageMock).toHaveBeenLastCalledWith(expect.objectContaining({ account_id: 7001 }))
+
+    wrapper.unmount()
+  })
+
+  it('slides an active rolling preset and forces fresh list/stats/charts reload when clicking Query without editing filters (#1366)', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    listUsageMock.mockClear()
+    getUsageStatsMock.mockClear()
+    getUsageTrendMock.mockClear()
+    getUsageModelsMock.mockClear()
+
+    refreshActivePresetSpy.mockReturnValue({
+      startDate: '2026-10-16T12:30:00',
+      endDate: '2026-10-17T12:30:00',
+    })
+
+    const filtersComp = wrapper.findComponent({ name: 'UsageFilters' })
+    filtersComp.vm.$emit('query')
+    await flushPromises()
+
+    expect(refreshActivePresetSpy).toHaveBeenCalledTimes(1)
+    expect(listUsageMock).toHaveBeenCalledTimes(1)
+    expect(listUsageMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        start_date: '2026-10-16T12:30:00',
+        end_date: '2026-10-17T12:30:00',
+      }),
+    )
+    expect(getUsageStatsMock).toHaveBeenCalledTimes(1)
+    expect(getUsageStatsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        start_date: '2026-10-16T12:30:00',
+        end_date: '2026-10-17T12:30:00',
+      }),
+    )
+    expect(getUsageTrendMock).toHaveBeenCalledTimes(1)
+    expect(getUsageTrendMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        start_date: '2026-10-16T12:30:00',
+        end_date: '2026-10-17T12:30:00',
+      }),
+    )
+    expect(getUsageModelsMock).toHaveBeenCalledTimes(1)
+    expect(getUsageModelsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        start_date: '2026-10-16T12:30:00',
+        end_date: '2026-10-17T12:30:00',
+      }),
+    )
+    expect(filtersComp.props('startDate')).toBe('2026-10-16T12:30:00')
+    expect(filtersComp.props('endDate')).toBe('2026-10-17T12:30:00')
+
+    wrapper.unmount()
+  })
+
+  it('keeps a custom date range untouched on Query while forcing fresh reload of logs, stats, charts, and ranking (#1366)', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    // Switch to ranking tab so UserTokenRanking mounts and loads once.
+    await wrapper.get('[data-testid="subsite-usage-tab-ranking"]').trigger('click')
+    await flushPromises()
+    expect(getUsageUserBreakdownMock).toHaveBeenCalledTimes(1)
+
+    const initialCall = listUsageMock.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    listUsageMock.mockClear()
+    getUsageStatsMock.mockClear()
+    getUsageTrendMock.mockClear()
+    getUsageModelsMock.mockClear()
+    getUsageUserBreakdownMock.mockClear()
+
+    // Custom range -> refreshActivePreset returns null
+    refreshActivePresetSpy.mockReturnValue(null)
+    wrapper.findComponent({ name: 'UsageFilters' }).vm.$emit('query')
+    await flushPromises()
+
+    expect(listUsageMock).toHaveBeenCalledTimes(1)
+    expect(listUsageMock.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        start_date: initialCall.start_date,
+        end_date: initialCall.end_date,
+      }),
+    )
+    expect(getUsageStatsMock).toHaveBeenCalledTimes(1)
+    expect(getUsageTrendMock).toHaveBeenCalledTimes(1)
+    expect(getUsageModelsMock).toHaveBeenCalledTimes(1)
+    expect(getUsageUserBreakdownMock).toHaveBeenCalledTimes(1)
+
+    wrapper.unmount()
+  })
+
+  it('slides active preset on Refresh without committing unsaved non-date draft filters (#1366)', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+
+    const filtersComp = wrapper.findComponent({ name: 'UsageFilters' })
+    ;(filtersComp.props('modelValue') as Record<string, unknown>).model = 'unsaved-draft-model'
+    await flushPromises()
+
+    listUsageMock.mockClear()
+    refreshActivePresetSpy.mockReturnValue({
+      startDate: '2026-10-16T13:00:00',
+      endDate: '2026-10-17T13:00:00',
+    })
+
+    filtersComp.vm.$emit('refresh')
+    await flushPromises()
+
+    expect(listUsageMock).toHaveBeenCalledTimes(1)
+    const params = listUsageMock.mock.calls[0][0] as Record<string, unknown>
+    expect(params.start_date).toBe('2026-10-16T13:00:00')
+    expect(params.end_date).toBe('2026-10-17T13:00:00')
+    expect(params.model).toBeUndefined()
 
     wrapper.unmount()
   })

@@ -961,6 +961,104 @@ describe('user UsageView refresh window', () => {
     wrapper.unmount()
   })
 
+  it('slides an active rolling preset and forces fresh list/stats/models/charts reload on applyFilters (#1366)', async () => {
+    const wrapper = mountWithSlider(sliderDateRangeStub({ startDate: '2026-12-06', endDate: '2026-12-07' }))
+    await flushPromises()
+    query.mockClear()
+    getStats.mockClear()
+    getDashboardModels.mockClear()
+    getDashboardSnapshotV2.mockClear()
+
+    ;(wrapper.vm as any).pagination.page = 3
+    ;(wrapper.vm as any).applyFilters()
+    await flushPromises()
+
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 1, start_date: '2026-12-06', end_date: '2026-12-07' }),
+      expect.anything(),
+    )
+    expect(getStats).toHaveBeenCalledTimes(2)
+    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ scope: 'summary', start_date: '2026-12-06', end_date: '2026-12-07' }))
+    expect(getStats).toHaveBeenCalledWith(expect.objectContaining({ scope: 'endpoints', start_date: '2026-12-06', end_date: '2026-12-07' }))
+    expect(getDashboardModels).toHaveBeenCalledTimes(1)
+    expect(getDashboardModels).toHaveBeenLastCalledWith(expect.objectContaining({ start_date: '2026-12-06', end_date: '2026-12-07' }))
+    expect(getDashboardSnapshotV2).toHaveBeenCalledTimes(1)
+    expect(getDashboardSnapshotV2).toHaveBeenLastCalledWith(expect.objectContaining({ start_date: '2026-12-06', end_date: '2026-12-07' }))
+    wrapper.unmount()
+  })
+
+  it('keeps a custom window untouched on applyFilters while still forcing fresh list/stats/models/charts reload (#1366)', async () => {
+    const wrapper = mountWithSlider(sliderDateRangeStub(null))
+    await flushPromises()
+    const initial = { ...(query.mock.calls.at(-1)?.[0] ?? {}) }
+    query.mockClear()
+    getStats.mockClear()
+    getDashboardModels.mockClear()
+    getDashboardSnapshotV2.mockClear()
+
+    ;(wrapper.vm as any).applyFilters()
+    await flushPromises()
+
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.calls[0][0].start_date).toBe(initial.start_date)
+    expect(query.mock.calls[0][0].end_date).toBe(initial.end_date)
+    expect(getStats).toHaveBeenCalledTimes(2)
+    expect(getDashboardModels).toHaveBeenCalledTimes(1)
+    expect(getDashboardSnapshotV2).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('slides an active rolling preset on manual request-id and error filter queries, while keeping row requestIdClick on its current window (#1366)', async () => {
+    listMyErrorRequests.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20 })
+    const wrapper = mountWithSlider(sliderDateRangeStub({ startDate: '2026-12-06', endDate: '2026-12-07' }))
+    await flushPromises()
+    const initial = { ...(query.mock.calls.at(-1)?.[0] ?? {}) }
+    const vm = wrapper.vm as any
+
+    // Clicking an existing row's request ID must stay in the row's window.
+    query.mockClear()
+    vm.handleRequestIdClick('req-existing')
+    await flushPromises()
+    expect(query).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        request_id: '=req-existing',
+        start_date: initial.start_date,
+        end_date: initial.end_date,
+      }),
+      expect.anything(),
+    )
+
+    // Submitting a manual request-id filter slides the active rolling preset to current day.
+    query.mockClear()
+    vm.filters.request_id = 'req-new'
+    vm.applyRequestIdFilter()
+    await flushPromises()
+    expect(query).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        request_id: 'req-new',
+        start_date: '2026-12-06',
+        end_date: '2026-12-07',
+      }),
+      expect.anything(),
+    )
+
+    // Submitting error filters slides the active rolling preset as well.
+    listMyErrorRequests.mockClear()
+    vm.applyErrorFilters()
+    await flushPromises()
+    expect(listMyErrorRequests).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        page: 1,
+        start_date: '2026-12-06',
+        end_date: '2026-12-07',
+      }),
+    )
+    wrapper.unmount()
+  })
+
   it('exposes request_id and response_msg_id columns and filters on requestIdClick', async () => {
     const wrapper = mountWithSlider(sliderDateRangeStub(null))
     await flushPromises()

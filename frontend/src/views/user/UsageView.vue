@@ -575,6 +575,7 @@ const errorStatusOptions = computed<SelectOption[]>(() => [
 ])
 
 const applyErrorFilters = () => {
+  slideActivePresetWindow()
   errorPage.value = 1
   void loadErrors()
 }
@@ -1118,26 +1119,52 @@ const refreshModelOptions = (models: ModelStat[]) => {
   modelOptionValues.value = Array.from(set).sort()
 }
 
-const applyFilters = () => {
+const slideActivePresetWindow = (): { startDate: string; endDate: string } | null => {
+  const presetRange = dateRangeRef.value?.refreshActivePreset?.() ?? null
+  if (!presetRange) return null
+  startDate.value = presetRange.startDate
+  endDate.value = presetRange.endDate
+  filters.value = { ...filters.value, start_date: presetRange.startDate, end_date: presetRange.endDate }
+  return presetRange
+}
+
+const rankingSnapshotKey = () => JSON.stringify([
+  startDate.value,
+  endDate.value,
+  filters.value.model || '',
+  rankingFilters.value,
+])
+
+const runApplyFilters = (slidePreset: boolean) => {
   clearStatsBusy()
+  const prevRankingKey = rankingSnapshotKey()
+  if (slidePreset) {
+    slideActivePresetWindow()
+  }
   pagination.page = 1
   void loadLogs()
   loadStats()
   void loadModelStats()
   void loadChartData()
   resetErrorRows()
+  if (activeTab.value === 'ranking' && rankingMounted.value && rankingSnapshotKey() === prevRankingKey) {
+    void rankingRef.value?.reload?.()
+  }
+}
+
+const applyFilters = () => {
+  runApplyFilters(true)
 }
 
 const refreshData = () => {
   clearStatsBusy()
+  const prevRankingKey = rankingSnapshotKey()
   // 刷新时先把还在使用中的快捷时间窗（近24小时等）滑到当前时刻，
   // 不然加载时算出来的窗口把刷新后产生的记录挡在外面，看起来像没刷新。
-  const presetRange = dateRangeRef.value?.refreshActivePreset?.() ?? null
+  const presetRange = slideActivePresetWindow()
   if (presetRange) {
-    startDate.value = presetRange.startDate
-    endDate.value = presetRange.endDate
-    filters.value = { ...filters.value, start_date: presetRange.startDate, end_date: presetRange.endDate }
     pagination.page = 1
+    errorPage.value = 1
   }
   void loadLogs()
   if (inflightOpen.value) void loadInflight(false)
@@ -1145,7 +1172,9 @@ const refreshData = () => {
   void loadModelStats()
   void loadChartData()
   if (activeTab.value === 'errors') void loadErrors()
-  if (activeTab.value === 'ranking' && rankingMounted.value) void rankingRef.value?.reload?.()
+  if (activeTab.value === 'ranking' && rankingMounted.value && rankingSnapshotKey() === prevRankingKey) {
+    void rankingRef.value?.reload?.()
+  }
 }
 
 const loadScopedTeamKeys = async (teamId: number) => {
@@ -1219,7 +1248,10 @@ const onTeamScopeChange = () => {
 
 const resetFilters = () => {
   const wasTeamScoped = selectedTeamId.value !== null
-  const range = getLast24HoursRangeDates()
+  const resetRange = dateRangeRef.value?.resetToPreset?.('last24Hours') ?? null
+  const range = resetRange
+    ? { start: resetRange.startDate, end: resetRange.endDate }
+    : getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
   selectedTeamId.value = null
@@ -1235,13 +1267,14 @@ const resetFilters = () => {
     billing_mode: null,
   }
   granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
+  runApplyFilters(false)
   if (wasTeamScoped && inflightOpen.value) {
     void loadInflight(false)
   }
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null, request_id: '' }
-    applyErrorFilters()
+    errorPage.value = 1
+    void loadErrors()
   }
 }
 
@@ -1251,7 +1284,7 @@ const onDateRangeChange = (range: { startDate: string; endDate: string; preset: 
   filters.value.start_date = range.startDate
   filters.value.end_date = range.endDate
   granularity.value = getGranularityForRange(range.startDate, range.endDate)
-  applyFilters()
+  runApplyFilters(false)
 }
 
 const handlePageChange = (page: number) => {
@@ -1273,6 +1306,7 @@ const handleSort = (key: string, order: 'asc' | 'desc') => {
 }
 
 const applyRequestIdFilter = () => {
+  slideActivePresetWindow()
   pagination.page = 1
   void loadLogs()
 }
@@ -1281,7 +1315,8 @@ const handleRequestIdClick = (requestId: string) => {
   const trimmed = requestId.trim()
   if (!trimmed) return
   filters.value.request_id = `=${trimmed}`
-  applyRequestIdFilter()
+  pagination.page = 1
+  void loadLogs()
 }
 
 const handleIpGeoBatchFailed = () => {
@@ -1551,7 +1586,10 @@ const resetErrorRows = () => {
   }
 }
 
+let errorReqSeq = 0
+
 const loadErrors = async () => {
+  const seq = ++errorReqSeq
   errorLoading.value = true
   try {
     const resp = await usageAPI.listMyErrorRequests({
@@ -1567,13 +1605,15 @@ const loadErrors = async () => {
       sort_by: errorSortBy.value,
       sort_order: errorSortOrder.value,
     })
+    if (seq !== errorReqSeq) return
     errorRows.value = resp.items
     errorTotal.value = resp.total
   } catch (error) {
+    if (seq !== errorReqSeq) return
     console.error('[UsageView] loadErrors failed:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errorLoading.value = false
+    if (seq === errorReqSeq) errorLoading.value = false
   }
 }
 
