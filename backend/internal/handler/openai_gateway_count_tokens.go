@@ -299,7 +299,7 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	}
 	defer accountRelease()
 
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	setOpsSelectedAccountModel(c, account)
 	if err := h.gatewayService.ForwardResponsesInputTokens(c.Request.Context(), c, account, forwardBody); err != nil {
 		reqLog.Error("openai_input_tokens.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	}
@@ -556,7 +556,7 @@ func (h *OpenAIGatewayHandler) CountTokens(c *gin.Context) {
 	}
 	defer accountRelease()
 
-	setOpsSelectedAccount(c, account.ID, account.Platform)
+	setOpsSelectedAccountModel(c, account)
 	forwardBody := mappedBodyForMessages(channelMapping.Mapped, channelMapping.MappedModel)
 	defaultMappedModel := preferredMappedModel
 

@@ -44,6 +44,10 @@ const (
 	// AccountName is the selected account's display name; only admin usage DTOs expose it.
 	AccountName Key = "ctx_account_name"
 
+	// AccountCircuitBreakerDisabled 标识当前选中账号是否显式关闭了自动熔断。
+	// 仅在 ctxkey.AccountID 与本次上游尝试的账号一致时生效，避免故障转移串号。
+	AccountCircuitBreakerDisabled Key = "ctx_account_circuit_breaker_disabled"
+
 	// RetryCount 表示当前请求在网关层的重试次数（用于 Ops 记录与排障）。
 	RetryCount Key = "ctx_retry_count"
 

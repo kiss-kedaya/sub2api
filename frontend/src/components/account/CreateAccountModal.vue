@@ -1419,6 +1419,16 @@
             </template>
           </SettingRow>
   
+          <SettingRow
+            :label="t('admin.accounts.circuitBreakerEnabled')"
+            :hint="t('admin.accounts.circuitBreakerEnabledDesc')"
+            :on="circuitBreakerEnabled"
+          >
+            <template #control>
+              <Toggle v-model="circuitBreakerEnabled" data-testid="create-account-circuit-breaker-enabled" />
+            </template>
+          </SettingRow>
+
               <AccountTempUnschedSection
                 v-model:enabled="tempUnschedEnabled"
                 :rules="tempUnschedRules"
@@ -2048,6 +2058,7 @@ const oauthStepTitle = computed(() => {
 // Platform-specific hints for API Key type
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const upstreamRequestIdHeader = ref('')
+const circuitBreakerEnabled = ref(true)
 const zeroOutputClientCancelPolicy = ref<ZeroOutputClientCancelPolicy>('')
 const relayKeepaliveEvents = ref<string[]>([])
 const upstreamVendorFingerprint = ref('')
@@ -2056,12 +2067,14 @@ const withUpstreamRequestIdHeader = <T extends Record<string, unknown> | undefin
   const policy = normalizeZeroOutputClientCancelPolicy(zeroOutputClientCancelPolicy.value)
   const keepalive = normalizeRelayKeepaliveEvents(relayKeepaliveEvents.value)
   const vendor = normalizeVendorFingerprint(upstreamVendorFingerprint.value)
-  if (!name && !policy && keepalive.length === 0 && !vendor) return extra
+  const circuitBreakerDisabled = !circuitBreakerEnabled.value
+  if (!name && !policy && keepalive.length === 0 && !vendor && !circuitBreakerDisabled) return extra
   const next: Record<string, unknown> = { ...(extra || {}) }
   if (name) next.upstream_request_id_header = name
   if (policy) next.zero_output_client_cancel_policy = policy
   if (keepalive.length > 0) next.relay_keepalive_events = keepalive
   if (vendor) next.upstream_vendor_fingerprint = vendor
+  if (circuitBreakerDisabled) next.circuit_breaker_enabled = false
   return next
 }
 
@@ -3377,6 +3390,7 @@ const resetForm = () => {
   grokOAuthBaseUrl.value = ''
   interceptWarmupRequests.value = false
   autoPauseOnExpired.value = true
+  circuitBreakerEnabled.value = true
   openaiPassthroughEnabled.value = false
   openaiFlattenNamespacesEnabled.value = false
   openAILongContextBillingEnabled.value = false

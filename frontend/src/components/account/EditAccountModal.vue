@@ -937,6 +937,16 @@
               </SettingRow>
             </div>
 
+            <SettingRow
+              :label="t('admin.accounts.circuitBreakerEnabled')"
+              :hint="t('admin.accounts.circuitBreakerEnabledDesc')"
+              :on="circuitBreakerEnabled"
+            >
+              <template #control>
+                <Toggle v-model="circuitBreakerEnabled" data-testid="edit-account-circuit-breaker-enabled" />
+              </template>
+            </SettingRow>
+
             <AccountTempUnschedSection
               v-model:enabled="tempUnschedEnabled"
               :rules="tempUnschedRules"
@@ -2049,6 +2059,9 @@ const readUpstreamRequestIdHeader = (extra: unknown): string => {
   const value = (extra as Record<string, unknown> | undefined)?.upstream_request_id_header
   return typeof value === 'string' ? value : ''
 }
+const circuitBreakerEnabled = ref(true)
+const readCircuitBreakerEnabled = (extra: unknown): boolean =>
+  (extra as Record<string, unknown> | undefined)?.circuit_breaker_enabled !== false
 const zeroOutputClientCancelPolicy = ref<ZeroOutputClientCancelPolicy>('')
 const relayKeepaliveEvents = ref<string[]>([])
 const upstreamVendorFingerprint = ref('')
@@ -2667,6 +2680,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 	mixedScheduling.value = extra?.mixed_scheduling === true
 	allowOverages.value = extra?.allow_overages === true
 	upstreamRequestIdHeader.value = readUpstreamRequestIdHeader(extra)
+	circuitBreakerEnabled.value = readCircuitBreakerEnabled(extra)
 	zeroOutputClientCancelPolicy.value = readZeroOutputClientCancelPolicy(extra)
 	relayKeepaliveEvents.value = readRelayKeepaliveEvents(extra)
 	upstreamVendorFingerprint.value = readUpstreamVendorFingerprint(extra)
@@ -4131,7 +4145,8 @@ const handleSubmit = async () => {
     const zeroOutputPolicyDirty = nextZeroOutputPolicy !== readZeroOutputClientCancelPolicy(props.account.extra)
     const relayKeepaliveDirty = !stringArraysEqual(nextRelayKeepaliveEvents, readRelayKeepaliveEvents(props.account.extra))
     const vendorFingerprintDirty = nextVendorFingerprint !== readUpstreamVendorFingerprint(props.account.extra)
-    if (upstreamHeaderDirty || zeroOutputPolicyDirty || relayKeepaliveDirty || vendorFingerprintDirty) {
+    const circuitBreakerDirty = circuitBreakerEnabled.value !== readCircuitBreakerEnabled(props.account.extra)
+    if (upstreamHeaderDirty || zeroOutputPolicyDirty || relayKeepaliveDirty || vendorFingerprintDirty || circuitBreakerDirty) {
       const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
       const newExtra: Record<string, unknown> = { ...currentExtra }
       if (upstreamHeaderDirty) {
@@ -4149,6 +4164,10 @@ const handleSubmit = async () => {
       if (vendorFingerprintDirty) {
         if (nextVendorFingerprint) newExtra.upstream_vendor_fingerprint = nextVendorFingerprint
         else delete newExtra.upstream_vendor_fingerprint
+      }
+      if (circuitBreakerDirty) {
+        if (!circuitBreakerEnabled.value) newExtra.circuit_breaker_enabled = false
+        else delete newExtra.circuit_breaker_enabled
       }
       updatePayload.extra = newExtra
     }

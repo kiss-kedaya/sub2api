@@ -15,6 +15,25 @@ import (
 
 const openAIAPIKeyHealthBreakerReason = "openai_apikey_health_breaker"
 
+func isOpenAIAPIKeyHealthBreakerReason(reason string) bool {
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, openAIAPIKeyHealthBreakerReason+":") {
+		return true
+	}
+	var state TempUnschedState
+	if err := json.Unmarshal([]byte(trimmed), &state); err == nil {
+		return state.MatchedKeyword == openAIAPIKeyHealthBreakerReason
+	}
+	return false
+}
+
+func isAutoCircuitBreakerTempUnschedReason(reason string) bool {
+	return IsAccountCircuitBreakerReason(reason) || isOpenAIAPIKeyHealthBreakerReason(reason)
+}
+
 func isOpenAIAPIKeyHealthBreakerAccount(account *Account) bool {
 	return account != nil && account.Platform == PlatformOpenAI && account.Type == AccountTypeAPIKey && account.IsPoolMode()
 }
@@ -51,7 +70,7 @@ func classifyOpenAIAPIKeyHealthFailure(err error) (int, []byte, bool) {
 }
 
 func (s *RateLimitService) ObserveOpenAIAPIKeyHealthFailure(ctx context.Context, account *Account, upstreamErr error) bool {
-	if s == nil || s.openAIAPIKeyHealth == nil || s.settingService == nil || s.accountRepo == nil || !isOpenAIAPIKeyHealthBreakerAccount(account) {
+	if s == nil || s.openAIAPIKeyHealth == nil || s.settingService == nil || s.accountRepo == nil || !isOpenAIAPIKeyHealthBreakerAccount(account) || !account.IsCircuitBreakerEnabled() {
 		return false
 	}
 	statusCode, responseBody, eligible := classifyOpenAIAPIKeyHealthFailure(upstreamErr)

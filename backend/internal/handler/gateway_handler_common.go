@@ -714,7 +714,7 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 				return
 			}
 		}
-		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+		setOpsSelectedAccountModel(c, account)
 		requestCtx = c.Request.Context()
 
 		// Acquire account concurrency slot
