@@ -31,6 +31,7 @@ import type {
   OpenAIMultimodalProbeResult,
   UpstreamBillingProbeSettings,
   UpstreamBillingRatesResponse,
+  AccountUpstreamHostsResponse,
   ModelWhitelistAutoSyncSettings,
   ModelWhitelistAutoSyncStatusResponse,
   ModelWhitelistAutoSyncRunResult,
@@ -127,6 +128,32 @@ export async function getUpstreamBillingRatesWithEtag(
   const etagHeader = typeof response.headers?.etag === 'string' ? response.headers.etag : null
   if (response.status === 304) return { notModified: true, etag: etagHeader, data: null }
   return { notModified: false, etag: etagHeader, data: response.data }
+}
+
+/**
+ * List distinct canonical upstream host buckets matching the active account
+ * filters (excluding upstream_host itself) for quick cross-page locating.
+ */
+export async function listUpstreamHosts(
+  filters?: {
+    platform?: string
+    type?: string
+    status?: string
+    group?: string
+    search?: string
+    privacy_mode?: string
+    has_upstream_balance?: boolean
+  },
+  options?: {
+    signal?: AbortSignal
+  }
+): Promise<AccountUpstreamHostsResponse> {
+  const { data } = await apiClient.get<AccountUpstreamHostsResponse>('/admin/accounts/upstream-hosts', {
+    ...SILENT_STEP_UP,
+    params: filters,
+    signal: options?.signal
+  })
+  return data
 }
 
 export async function listWithEtag(
@@ -1338,6 +1365,7 @@ export async function getZeroOutputProfile(
 export const accountsAPI = {
   list,
   listWithEtag,
+  listUpstreamHosts,
   getUpstreamBillingRatesWithEtag,
   getById,
   create,

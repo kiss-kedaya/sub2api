@@ -2168,6 +2168,71 @@ func (r *accountRepository) ListAllWithFilters(ctx context.Context, platform, ac
 	return r.accountsToService(ctx, accounts)
 }
 
+// ListUpstreamHostsWithFilters aggregates distinct canonical upstream host
+// buckets across matching main-site accounts without loading full rows or
+// touching encrypted credential columns. It deliberately omits upstream_host
+// filtering so callers can switch directly between upstreams in the active
+// filter scope.
+func (r *accountRepository) ListUpstreamHostsWithFilters(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.AccountUpstreamHostSummary, error) {
+	wb := r.accountListFilteredBuilder(ctx, platform, accountType, status, search, groupID, privacyMode)
+	applyAccountOwnerScopeSQL(ctx, wb)
+	applyAccountHasUpstreamBalanceFilterSQL(ctx, wb)
+
+	client := clientFromContext(ctx, r.client)
+	isPostgres := isEntPostgresClient(client)
+
+	var hostExpr string
+	if isPostgres {
+		hostExpr = accountUpstreamHostNormalizedSQLExpr(`"accounts"."credentials"`, `"accounts"."extra"`)
+	} else {
+		hostExpr = `COALESCE(` +
+			`NULLIF(TRIM(CAST(json_extract(credentials, '$.base_url') AS TEXT)), ''), ` +
+			`NULLIF(TRIM(CAST(json_extract(credentials, '$.api_base_urls.chat_completions') AS TEXT)), ''), ` +
+			`NULLIF(TRIM(CAST(json_extract(credentials, '$.api_base_urls.responses') AS TEXT)), ''), ` +
+			`NULLIF(TRIM(CAST(json_extract(extra, '$.upstream_billing_site') AS TEXT)), ''), ` +
+			`''` +
+			`)`
+	}
+
+	query := `SELECT ` + hostExpr + ` AS upstream_host, COUNT(*) AS account_count FROM accounts` + wb.whereSQL() + ` GROUP BY 1`
+	rows, err := client.QueryContext(ctx, query, wb.args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	counts := make(map[string]int64)
+	for rows.Next() {
+		var (
+			rawHost sql.NullString
+			count   int64
+		)
+		if scanErr := rows.Scan(&rawHost, &count); scanErr != nil {
+			return nil, scanErr
+		}
+		if count <= 0 {
+			continue
+		}
+		rawValue := strings.TrimSpace(rawHost.String)
+		if !isPostgres {
+			lower := strings.ToLower(rawValue)
+			if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+				rawValue = ""
+			}
+		}
+		canonical := service.NormalizeAccountUpstreamHostDisplay(rawValue)
+		key := service.AccountListUpstreamHostDefaultFilter
+		if canonical != "" {
+			key = canonical
+		}
+		counts[key] += count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return service.BuildAccountUpstreamHostSummaries(counts), nil
+}
+
 func (r *accountRepository) ListOpsAccountsForStats(ctx context.Context, platformFilter string, groupIDFilter *int64) ([]service.Account, error) {
 	if r == nil || r.client == nil {
 		return []service.Account{}, nil

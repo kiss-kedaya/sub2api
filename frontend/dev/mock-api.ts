@@ -11,7 +11,12 @@ import type {
 import type { MonitorMatrixGroupBy, MonitorMatrixRow } from '../src/api/channelMonitorV2'
 import { VENDOR_STATUS_CATALOG, type VendorStatusSnapshot } from '../src/api/vendorStatusCatalog'
 import { parsePositiveSearchId } from '../src/utils/searchId'
-import { accountMatchesUpstreamUrlSearch } from '../src/utils/accountUpstreamGroup'
+import {
+  accountMatchesUpstreamUrlSearch,
+  buildUpstreamHostSummariesFromAccounts,
+  normalizeUpstreamHostFilterInput,
+  resolveAccountUpstreamGroup,
+} from '../src/utils/accountUpstreamGroup'
 import { isSolanaChain, isValidDepositTxHash, normalizeDepositTxHash } from '../src/utils/cryptoValidation'
 import type { DashboardStats as PaymentDashboardStats, PaymentOrder } from '../src/types/payment'
 import type { TrafficDeliveryHealth, TrafficPeriod, TrafficReport } from '../src/api/traffic'
@@ -2723,18 +2728,35 @@ export function createMockApi(now = new Date()) {
             cost: item.actual_cost, actual_cost: item.actual_cost, account_cost: item.actual_cost * 0.82,
           })), start_date: ranking.start_date, end_date: ranking.end_date }
         }
-        if (path === '/api/v1/admin/accounts') {
+        const filterDemoAdminAccounts = (includeUpstreamHost: boolean) => {
           const rawSearch = query.get('search')?.trim() ?? ''
           const search = rawSearch.toLowerCase()
           const searchId = parsePositiveSearchId(rawSearch)
-          const items = data.adminAccounts.filter(account =>
+          const normalizedUpstreamHost = includeUpstreamHost
+            ? normalizeUpstreamHostFilterInput(query.get('upstream_host'))
+            : ''
+          const groupParam = query.get('group')
+          return data.adminAccounts.filter(account =>
             (!search || (searchId !== null && account.id === searchId) || `${account.name} ${account.notes ?? ''}`.toLowerCase().includes(search) || accountMatchesUpstreamUrlSearch(account, rawSearch)) &&
             (!query.get('platform') || account.platform === query.get('platform')) &&
             (!query.get('type') || account.type === query.get('type')) &&
             (!query.get('status') || account.status === query.get('status')) &&
-            (!query.get('group') || account.group_ids?.includes(Number(query.get('group')))))
+            (!groupParam || (groupParam === 'ungrouped'
+              ? !(account.group_ids && account.group_ids.length > 0)
+              : account.group_ids?.includes(Number(groupParam)))) &&
+            (!normalizedUpstreamHost || resolveAccountUpstreamGroup(account).key === normalizedUpstreamHost))
+        }
+        if (path === '/api/v1/admin/accounts') {
+          const rawSearch = query.get('search')?.trim() ?? ''
+          const searchId = parsePositiveSearchId(rawSearch)
+          const items = filterDemoAdminAccounts(true)
           const sorted = sort(items, query, ['id', 'name', 'platform', 'type', 'status', 'priority', 'created_at', 'last_used_at'], 'id')
           return page(prioritizeExactId(sorted, searchId), query)
+        }
+        if (path === '/api/v1/admin/accounts/upstream-hosts') {
+          const items = filterDemoAdminAccounts(false)
+          const summaries = buildUpstreamHostSummariesFromAccounts(items)
+          return { items: summaries, total: items.length }
         }
         if (path === '/api/v1/admin/accounts/upstream-billing-rates') {
           return page(data.adminAccounts.map(account => ({

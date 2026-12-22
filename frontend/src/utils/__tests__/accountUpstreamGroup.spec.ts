@@ -3,7 +3,10 @@ import type { AccountListItem } from '@/types'
 import {
   UPSTREAM_DEFAULT_GROUP_KEY,
   accountMatchesUpstreamUrlSearch,
+  buildUpstreamHostSummariesFromAccounts,
   groupAccountsByUpstream,
+  matchesUpstreamHostOptionQuery,
+  normalizeUpstreamHostFilterInput,
   normalizeUpstreamHostFromUrl,
   resolveAccountUpstreamGroup
 } from '../accountUpstreamGroup'
@@ -178,5 +181,46 @@ describe('accountUpstreamGroup', () => {
     ]) {
       expect(accountMatchesUpstreamUrlSearch(secretAccount, needle)).toBe(false)
     }
+  })
+
+  it('builds sorted upstream host summaries and normalizes filter input / URL queries', () => {
+    const summaries = buildUpstreamHostSummariesFromAccounts([
+      makeAccount({ id: 1, type: 'oauth', credentials: {} }),
+      makeAccount({ id: 2, credentials: { base_url: 'https://relay-b.example.com:8443/v1' } }),
+      makeAccount({ id: 3, credentials: { base_url: 'https://RELAY-A.example.com:443/v1' } }),
+      makeAccount({ id: 4, credentials: { base_url: 'https://relay-a.example.com/anthropic' } })
+    ])
+    expect(summaries).toEqual([
+      { key: 'relay-a.example.com', host: 'relay-a.example.com', is_default: false, account_count: 2 },
+      { key: 'relay-b.example.com:8443', host: 'relay-b.example.com:8443', is_default: false, account_count: 1 },
+      { key: UPSTREAM_DEFAULT_GROUP_KEY, host: '', is_default: true, account_count: 1 }
+    ])
+
+    expect(normalizeUpstreamHostFilterInput(' https://RELAY-A.example.com:443/v1 ')).toBe('relay-a.example.com')
+    expect(normalizeUpstreamHostFilterInput('relay-b.example.com:8443')).toBe('relay-b.example.com:8443')
+    expect(normalizeUpstreamHostFilterInput('__DEFAULT__')).toBe(UPSTREAM_DEFAULT_GROUP_KEY)
+    expect(normalizeUpstreamHostFilterInput('invalid host')).toBe('')
+
+    const relayOption = {
+      value: 'relay-a.example.com',
+      label: 'relay-a.example.com',
+      host: 'relay-a.example.com',
+      description: 'relay-a.example.com'
+    }
+    expect(matchesUpstreamHostOptionQuery(relayOption, '')).toBe(true)
+    expect(matchesUpstreamHostOptionQuery(relayOption, 'relay-a')).toBe(true)
+    expect(matchesUpstreamHostOptionQuery(relayOption, 'https://RELAY-A.example.com:443/v1/chat/completions')).toBe(true)
+    expect(matchesUpstreamHostOptionQuery(relayOption, 'https://relay-a')).toBe(true)
+    expect(matchesUpstreamHostOptionQuery(relayOption, 'relay-b')).toBe(false)
+
+    const defaultOption = {
+      value: UPSTREAM_DEFAULT_GROUP_KEY,
+      label: '默认 / 官方上游',
+      host: '',
+      description: UPSTREAM_DEFAULT_GROUP_KEY
+    }
+    expect(matchesUpstreamHostOptionQuery(defaultOption, '官方')).toBe(true)
+    expect(matchesUpstreamHostOptionQuery(defaultOption, '__default__')).toBe(true)
+    expect(matchesUpstreamHostOptionQuery(defaultOption, 'relay-a')).toBe(false)
   })
 })

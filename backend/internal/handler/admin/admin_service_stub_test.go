@@ -63,6 +63,19 @@ type stubAdminService struct {
 		sortOrder    string
 		calls        int
 	}
+	upstreamHostSummaries []service.AccountUpstreamHostSummary
+	upstreamHostErr       error
+	lastListUpstreamHosts struct {
+		platform           string
+		accountType        string
+		status             string
+		search             string
+		groupID            int64
+		privacyMode        string
+		hasUpstreamBalance bool
+		upstreamHost       string
+		calls              int
+	}
 	lastListUsers struct {
 		page      int
 		pageSize  int
@@ -467,6 +480,39 @@ func (s *stubAdminService) ListAccounts(ctx context.Context, page, pageSize int,
 		end = total
 	}
 	return accounts[start:end], int64(total), nil
+}
+
+func (s *stubAdminService) ListAccountUpstreamHosts(ctx context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.AccountUpstreamHostSummary, error) {
+	s.mu.Lock()
+	s.lastListUpstreamHosts.platform = platform
+	s.lastListUpstreamHosts.accountType = accountType
+	s.lastListUpstreamHosts.status = status
+	s.lastListUpstreamHosts.search = search
+	s.lastListUpstreamHosts.groupID = groupID
+	s.lastListUpstreamHosts.privacyMode = privacyMode
+	s.lastListUpstreamHosts.hasUpstreamBalance = service.AccountListHasUpstreamBalanceFromContext(ctx)
+	s.lastListUpstreamHosts.upstreamHost = service.AccountListUpstreamHostFromContext(ctx)
+	s.lastListUpstreamHosts.calls++
+	summaries := s.upstreamHostSummaries
+	err := s.upstreamHostErr
+	accounts := s.accounts
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if summaries != nil {
+		return summaries, nil
+	}
+	counts := make(map[string]int64)
+	for i := range accounts {
+		host := service.ExtractAccountUpstreamHostDisplay(&accounts[i])
+		key := service.AccountListUpstreamHostDefaultFilter
+		if host != "" {
+			key = host
+		}
+		counts[key]++
+	}
+	return service.BuildAccountUpstreamHostSummaries(counts), nil
 }
 
 func (s *stubAdminService) ListAccountsForSchedulerScoreFilter(_ context.Context, platform, accountType, status, search string, groupID int64, privacyMode string) ([]service.Account, error) {

@@ -26,6 +26,7 @@ func pageLoadReadRoutes() []adminroutepolicy.Route {
 	return []adminroutepolicy.Route{
 		// 账号管理页首屏
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts"},
+		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/upstream-hosts"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/today-stats"},
 		{Method: http.MethodGet, Path: "/api/v1/admin/accounts/:id/stats"},

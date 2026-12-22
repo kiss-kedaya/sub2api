@@ -1674,6 +1674,18 @@ export interface UpstreamBillingRatesResponse {
   page_size: number
 }
 
+export interface AccountUpstreamHostSummary {
+  key: string
+  host: string
+  is_default: boolean
+  account_count: number
+}
+
+export interface AccountUpstreamHostsResponse {
+  items: AccountUpstreamHostSummary[]
+  total: number
+}
+
 export type OllamaCloudUsageStatus = 'ok' | 'unauthorized' | 'failed'
 
 export interface OllamaCloudUsageWindow {

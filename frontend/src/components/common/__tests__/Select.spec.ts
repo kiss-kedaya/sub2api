@@ -465,4 +465,24 @@ describe('Select option icons', () => {
     expect(dropdown!.querySelector('.select-option-icon.platform-icon--anthropic')).not.toBeNull()
     expect(dropdown!.querySelector('.select-option-icon.platform-icon--openai')).not.toBeNull()
   })
+
+  it('supports a custom filterOption predicate when searchable', async () => {
+    const { dropdown } = await openSelect({
+      searchable: true,
+      modelValue: null,
+      options: [
+        { value: 'relay-a.example.com', label: 'relay-a.example.com' },
+        { value: 'relay-b.example.com', label: 'relay-b.example.com' },
+      ],
+      filterOption: (opt: { value: string }, query: string) =>
+        opt.value === query.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase(),
+    })
+
+    const input = dropdown!.querySelector<HTMLInputElement>('.select-search-input')!
+    input.value = 'https://RELAY-A.example.com/v1'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    expect(optionLabels(dropdown)).toEqual(['relay-a.example.com'])
+  })
 })

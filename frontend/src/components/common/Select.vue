@@ -185,6 +185,8 @@ interface Props {
   showKeyboardHint?: boolean
   /** 触发器尺寸 */
   size?: 'sm' | 'md'
+  /** 可选自定义本地搜索匹配函数（不传时默认按 label / description 大小写不敏感子串匹配） */
+  filterOption?: (option: any, query: string) => boolean
 }
 
 interface Emits {
@@ -407,14 +409,19 @@ const filteredOptions = computed(() => {
   let opts = props.options as any[]
   // 远程搜索模式不在本地过滤（选项即服务端搜索结果的一页）。
   if (isSearchable.value && searchTerm.value && !props.remote) {
-    const query = searchTerm.value.toLowerCase()
-    opts = opts.filter((opt) => {
-      // Match label
-      if (getOptionLabel(opt).toLowerCase().includes(query)) return true
-      // Also match description if present
-      if (opt.description && String(opt.description).toLowerCase().includes(query)) return true
-      return false
-    })
+    if (props.filterOption) {
+      const rawQuery = searchTerm.value
+      opts = opts.filter((opt) => props.filterOption!(opt, rawQuery))
+    } else {
+      const query = searchTerm.value.toLowerCase()
+      opts = opts.filter((opt) => {
+        // Match label
+        if (getOptionLabel(opt).toLowerCase().includes(query)) return true
+        // Also match description if present
+        if (opt.description && String(opt.description).toLowerCase().includes(query)) return true
+        return false
+      })
+    }
   }
   return opts
 })

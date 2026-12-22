@@ -166,3 +166,88 @@ func TestAccountListSearchMatchesSafeUpstreamURLsAndEscapesLike(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestAccountRepositoryListUpstreamHostsWithFilters(t *testing.T) {
+	forbiddenTokens := []string{
+		"credentials_cipher",
+		"api_key",
+		"access_token",
+		"refresh_token",
+		"session_key",
+		"password",
+	}
+
+	t.Run("postgres enforces subsite_id IS NULL, owner scope, ignores upstream_host, and merges canonical hosts", func(t *testing.T) {
+		var capturedSQL string
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, actual string) error {
+			capturedSQL = actual
+			return nil
+		})))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+
+		ctx := service.WithAccountOwnerScope(context.Background(), 9, 0)
+		ctx = service.WithAccountListUpstreamHost(ctx, "relay-a.example.com")
+		ctx = service.WithAccountListHasUpstreamBalance(ctx, true)
+
+		mock.ExpectQuery("upstream hosts").WillReturnRows(
+			sqlmock.NewRows([]string{"upstream_host", "account_count"}).
+				AddRow("relay-b.example.com:8443", 3).
+				AddRow("relay-a.example.com", 5).
+				AddRow("", 4),
+		)
+
+		items, err := repo.ListUpstreamHostsWithFilters(ctx, "openai", "apikey", "active", "relay", 0, "")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		require.Contains(t, capturedSQL, "subsite_id IS NULL")
+		require.Contains(t, capturedSQL, `"created_by" =`)
+		require.Contains(t, capturedSQL, "GROUP BY 1")
+		require.NotContains(t, capturedSQL, "relay-a.example.com")
+		lowerSQL := strings.ToLower(capturedSQL)
+		for _, forbidden := range forbiddenTokens {
+			require.NotContains(t, lowerSQL, forbidden)
+		}
+
+		require.Equal(t, []service.AccountUpstreamHostSummary{
+			{Key: "relay-a.example.com", Host: "relay-a.example.com", IsDefault: false, AccountCount: 5},
+			{Key: "relay-b.example.com:8443", Host: "relay-b.example.com:8443", IsDefault: false, AccountCount: 3},
+			{Key: service.AccountListUpstreamHostDefaultFilter, Host: "", IsDefault: true, AccountCount: 4},
+		}, items)
+	})
+
+	t.Run("sqlite normalizes raw URLs, strips userinfo/paths, and excludes non-http URLs into default bucket", func(t *testing.T) {
+		var capturedSQL string
+		db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, actual string) error {
+			capturedSQL = actual
+			return nil
+		})))
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectSQLite, db)))
+		repo := newAccountRepositoryWithSQL(client, db, nil)
+
+		mock.ExpectQuery("sqlite upstream hosts").WillReturnRows(
+			sqlmock.NewRows([]string{"upstream_host", "account_count"}).
+				AddRow("https://user:secret@RELAY-A.example.com:443/v1?k=1", 2).
+				AddRow("https://relay-a.example.com/v1/responses", 3).
+				AddRow("not-a-scheme-url", 1).
+				AddRow("", 2),
+		)
+
+		items, err := repo.ListUpstreamHostsWithFilters(context.Background(), "", "", "", "", 0, "")
+		require.NoError(t, err)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		require.Contains(t, capturedSQL, "subsite_id IS NULL")
+		require.Contains(t, capturedSQL, "json_extract(credentials, '$.base_url')")
+		require.Contains(t, capturedSQL, "GROUP BY 1")
+		require.Equal(t, []service.AccountUpstreamHostSummary{
+			{Key: "relay-a.example.com", Host: "relay-a.example.com", IsDefault: false, AccountCount: 5},
+			{Key: service.AccountListUpstreamHostDefaultFilter, Host: "", IsDefault: true, AccountCount: 3},
+		}, items)
+	})
+}

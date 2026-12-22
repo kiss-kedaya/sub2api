@@ -170,6 +170,13 @@ func TestReadOnlyBatchAggregatesAreSecretFree(t *testing.T) {
 	if IsMachineAllowlisted("GET", "/api/v1/admin/accounts/group-cache-summary") {
 		t.Fatal("GET /api/v1/admin/accounts/group-cache-summary 不得进入机器白名单")
 	}
+	upstreamHosts, ok := Resolve("GET", "/api/v1/admin/accounts/upstream-hosts")
+	if !ok || upstreamHosts.Class != ClassSecretFree || IsStepUpRequired("GET", "/api/v1/admin/accounts/upstream-hosts") {
+		t.Fatalf("GET /api/v1/admin/accounts/upstream-hosts 应为 secret_free，实际 %+v ok=%v", upstreamHosts, ok)
+	}
+	if IsMachineAllowlisted("GET", "/api/v1/admin/accounts/upstream-hosts") {
+		t.Fatal("GET /api/v1/admin/accounts/upstream-hosts 不得进入机器白名单")
+	}
 	timerBatch, ok := Resolve("POST", "/api/v1/admin/accounts/schedulable-timers/batch-summary")
 	if !ok || timerBatch.Class != ClassSecretFree || timerBatch.Reason != ReasonAccountTimerBatchSummary {
 		t.Fatalf("POST /api/v1/admin/accounts/schedulable-timers/batch-summary 应为 secret_free/%s，实际 %+v ok=%v", ReasonAccountTimerBatchSummary, timerBatch, ok)

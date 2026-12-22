@@ -139,7 +139,7 @@
         />
       </template>
       <template #table>
-        <div ref="accountTableRef" class="accounts-table-stage" :class="{ 'accounts-table-stage--grouped': groupByUpstream && !tableLoading && accounts.length > 0 }">
+        <div ref="accountTableRef" class="accounts-table-stage" :class="{ 'accounts-table-stage--grouped': groupByUpstream && !tableLoading && (accounts.length > 0 || Boolean(activeUpstreamHostFilter)) }">
         <DefineAccountTable v-slot="{ rows, embedded }">
         <DataTable
           :ref="embedded ? undefined : bindDataTableRef"
@@ -554,10 +554,10 @@
         </DataTable>
         </DefineAccountTable>
 
-        <template v-if="groupByUpstream && !tableLoading && accounts.length > 0">
+        <template v-if="groupByUpstream && !tableLoading && (accounts.length > 0 || Boolean(activeUpstreamHostFilter))">
           <div class="accounts-upstream-groups" data-test="accounts-upstream-groups">
             <div class="accounts-upstream-toolbar" data-test="upstream-group-toolbar">
-              <div class="flex min-w-0 items-center gap-2 text-xs text-muted">
+              <div class="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted">
                 <UIcon name="i-lucide-layers" class="size-4 shrink-0 text-primary" />
                 <span class="min-w-0 wrap-anywhere">
                   <template v-if="activeUpstreamHostFilter">
@@ -571,29 +571,109 @@
                   </template>
                 </span>
               </div>
-              <div class="flex shrink-0 flex-wrap items-center gap-1.5">
-                <UButton
-                  v-if="activeUpstreamHostFilter"
-                  color="primary"
-                  variant="soft"
-                  size="xs"
-                  icon="i-lucide-x"
-                  data-test="upstream-group-clear-filter"
-                  :label="t('admin.accounts.upstreamGrouping.clearFilter')"
-                  @click="clearUpstreamHostFilter"
-                />
-                <UButton
-                  color="neutral"
-                  variant="ghost"
-                  size="xs"
-                  :icon="allUpstreamGroupsCollapsed ? 'i-lucide-chevrons-down-up' : 'i-lucide-chevrons-up-down'"
-                  data-test="upstream-group-collapse-all"
-                  :label="allUpstreamGroupsCollapsed ? t('admin.accounts.upstreamGrouping.expandAll') : t('admin.accounts.upstreamGrouping.collapseAll')"
-                  @click="toggleCollapseAllUpstreamGroups"
-                />
+              <div class="accounts-upstream-toolbar-controls">
+                <div class="accounts-upstream-locator">
+                  <Select
+                    :model-value="activeUpstreamHostFilter || null"
+                    :options="upstreamHostLocatorOptions"
+                    :searchable="true"
+                    :clearable="true"
+                    :loading="upstreamHostCatalogLoading"
+                    :filter-option="matchesUpstreamHostOptionQuery"
+                    :placeholder="t('admin.accounts.upstreamGrouping.locatePlaceholder')"
+                    :search-placeholder="t('admin.accounts.upstreamGrouping.locateSearchPlaceholder')"
+                    :empty-text="t('admin.accounts.upstreamGrouping.locateEmpty')"
+                    :menu-title="t('admin.accounts.upstreamGrouping.locateMenuTitle')"
+                    :aria-label="t('admin.accounts.upstreamGrouping.locateAriaLabel')"
+                    size="sm"
+                    data-test="upstream-group-locator"
+                    @update:model-value="handleUpstreamHostLocate"
+                  >
+                    <template #selected="{ option }">
+                      <span v-if="option" class="flex min-w-0 items-center gap-1.5">
+                        <UIcon
+                          :name="option.isDefault ? 'i-lucide-cloud' : 'i-lucide-globe'"
+                          class="size-3.5 shrink-0 text-primary"
+                          aria-hidden="true"
+                        />
+                        <span
+                          class="min-w-0 flex-1 truncate text-xs font-medium text-highlighted"
+                          :class="{ 'font-mono': !option.isDefault }"
+                          :title="String(option.label ?? '')"
+                        >
+                          {{ option.label }}
+                        </span>
+                        <span
+                          v-if="typeof option.accountCount === 'number' && option.accountCount > 0"
+                          class="shrink-0 rounded-md bg-elevated px-1.5 py-px font-mono text-[10px] leading-4 tabular-nums text-muted"
+                        >
+                          {{ option.accountCount }}
+                        </span>
+                      </span>
+                      <span v-else class="flex min-w-0 items-center gap-1.5 text-dimmed">
+                        <UIcon name="i-lucide-search" class="size-3.5 shrink-0" aria-hidden="true" />
+                        <span class="min-w-0 truncate text-xs">
+                          {{ t('admin.accounts.upstreamGrouping.locatePlaceholder') }}
+                        </span>
+                      </span>
+                    </template>
+                    <template #option="{ option, selected }">
+                      <div v-if="option" class="flex w-full min-w-0 items-center justify-between gap-2">
+                        <div class="flex min-w-0 flex-1 items-center gap-1.5">
+                          <UIcon
+                            :name="option.isDefault ? 'i-lucide-cloud' : 'i-lucide-globe'"
+                            :class="['size-3.5 shrink-0', selected ? 'text-primary' : 'text-muted']"
+                            aria-hidden="true"
+                          />
+                          <span
+                            class="min-w-0 truncate text-xs"
+                            :class="[
+                              !option.isDefault && 'font-mono',
+                              selected ? 'font-semibold text-highlighted' : 'text-default'
+                            ]"
+                            :title="String(option.label ?? '')"
+                          >
+                            {{ option.label }}
+                          </span>
+                        </div>
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <span class="rounded-md bg-elevated px-1.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-muted">
+                            {{ t('admin.accounts.upstreamGrouping.accountCount', { count: option.accountCount ?? 0 }) }}
+                          </span>
+                          <UIcon v-if="selected" name="i-lucide-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                        </div>
+                      </div>
+                    </template>
+                  </Select>
+                </div>
+                <div class="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <UButton
+                    v-if="activeUpstreamHostFilter"
+                    color="primary"
+                    variant="soft"
+                    size="xs"
+                    icon="i-lucide-x"
+                    class="rounded-xl"
+                    data-test="upstream-group-clear-filter"
+                    :label="t('admin.accounts.upstreamGrouping.clearFilter')"
+                    @click="clearUpstreamHostFilter"
+                  />
+                  <UButton
+                    v-if="upstreamGroups.length > 0"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    :icon="allUpstreamGroupsCollapsed ? 'i-lucide-chevrons-down-up' : 'i-lucide-chevrons-up-down'"
+                    class="rounded-xl"
+                    data-test="upstream-group-collapse-all"
+                    :label="allUpstreamGroupsCollapsed ? t('admin.accounts.upstreamGrouping.expandAll') : t('admin.accounts.upstreamGrouping.collapseAll')"
+                    @click="toggleCollapseAllUpstreamGroups"
+                  />
+                </div>
               </div>
             </div>
 
+            <template v-if="upstreamGroups.length > 0">
             <section
               v-for="group in upstreamGroups"
               :key="group.key"
@@ -699,6 +779,8 @@
                 <ReuseAccountTable :rows="group.accounts" :embedded="true" />
               </div>
             </section>
+            </template>
+            <ReuseAccountTable v-else :rows="accounts" :embedded="false" />
           </div>
         </template>
         <ReuseAccountTable v-else :rows="accounts" :embedded="false" />
@@ -805,12 +887,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted, toRaw, watch } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onUnmounted, toRaw, watch } from 'vue'
 import { createReusableTemplate, useIntervalFn } from '@vueuse/core'
 import {
   UPSTREAM_DEFAULT_GROUP_KEY,
   accountMatchesUpstreamUrlSearch,
+  buildUpstreamHostSummariesFromAccounts,
   groupAccountsByUpstream,
+  matchesUpstreamHostOptionQuery,
   type UpstreamAccountGroup
 } from '@/utils/accountUpstreamGroup'
 import { useI18n } from 'vue-i18n'
@@ -842,7 +926,7 @@ import AccountTableFilters from '@/components/admin/account/AccountTableFilters.
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
 import AccountActionMenu from '@/components/admin/account/AccountActionMenu.vue'
 import AccountDetailSlideover from '@/components/admin/account/AccountDetailSlideover.vue'
-import type { SelectOption } from '@/components/common/Select.vue'
+import Select, { type SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
@@ -956,7 +1040,7 @@ import type { BadgeProps } from '@nuxt/ui'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { sanitizeUrl } from '@/utils/url'
 import { formatMultiplier } from '@/utils/formatters'
-import type { Account, AccountCacheStats, AccountCacheWindowMinutes, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, GroupCacheSummaryResponse, WindowStats, ClaudeModel, UpstreamBalancePause, UpstreamBillingProbeSnapshot, UpstreamRateGuardPause } from '@/types'
+import type { Account, AccountCacheStats, AccountCacheWindowMinutes, AccountListItem, AccountPlatform, AccountSchedulerGroupScore, AccountType, AccountUpstreamHostSummary, AccountUsageInfo, Proxy as AccountProxy, AdminGroup, GroupCacheSummaryResponse, WindowStats, ClaudeModel, UpstreamBalancePause, UpstreamBillingProbeSnapshot, UpstreamRateGuardPause } from '@/types'
 import { confirm } from '@/composables/useConfirmation'
 
 const { t } = useI18n({ useScope: 'local', messages: { zh: { admin: { accounts: { timer: timerZh } } }, en: { admin: { accounts: { timer: timerEn } } } } })
@@ -993,6 +1077,12 @@ const loadUpstreamGroupingPreference = (): boolean => {
 }
 const groupByUpstream = ref<boolean>(loadUpstreamGroupingPreference())
 const collapsedUpstreamGroups = reactive<Set<string>>(new Set())
+const upstreamHostCatalog = ref<AccountUpstreamHostSummary[]>([])
+const upstreamHostCatalogLoaded = ref(false)
+const upstreamHostCatalogLoading = ref(false)
+let upstreamHostCatalogReqSeq = 0
+let upstreamHostCatalogAbortController: AbortController | null = null
+let lastUpstreamHostCatalogFilterKey = ''
 
 const toggleGroupByUpstream = () => {
   groupByUpstream.value = !groupByUpstream.value
@@ -1000,6 +1090,9 @@ const toggleGroupByUpstream = () => {
     localStorage.setItem(UPSTREAM_GROUPING_STORAGE_KEY, groupByUpstream.value ? '1' : '0')
   } catch {
     // ignore storage errors in restricted environments
+  }
+  if (groupByUpstream.value) {
+    void refreshUpstreamHostCatalog()
   }
 }
 type AccountBulkEditTarget =
@@ -2047,11 +2140,12 @@ const load = async (options: AccountLoadOptions = {}) => {
   await Promise.all([
     options.refreshTodayStats !== false ? refreshTodayStatsBatch() : Promise.resolve(),
     refreshCacheStats(),
-    refreshTimerSummariesBatch()
+    refreshTimerSummariesBatch(),
+    refreshUpstreamHostCatalog()
   ])
 }
 
-const reload = async () => {
+const runReload = async (options: { refreshUpstreamHosts?: boolean } = {}) => {
   clearPendingReloadDebounce()
   invalidateViewCache('admin:accounts')
   invalidateViewCache('admin:dashboard:init')
@@ -2065,8 +2159,15 @@ const reload = async () => {
   if (!isViewCacheGenerationCurrent(cacheGen)) return
   hasLoadedOnce.value = true
   persistAccountsCache(cacheGen)
-  await Promise.all([refreshTodayStatsBatch(), refreshCacheStats({ force: true }), refreshTimerSummariesBatch()])
+  await Promise.all([
+    refreshTodayStatsBatch(),
+    refreshCacheStats({ force: true }),
+    refreshTimerSummariesBatch(),
+    options.refreshUpstreamHosts !== false ? refreshUpstreamHostCatalog({ force: true }) : Promise.resolve()
+  ])
 }
+
+const reload = async () => runReload({ refreshUpstreamHosts: true })
 
 const buildUpstreamBillingRateFilters = () => {
   const rawParams = toRaw(params) as Record<string, unknown>
@@ -2377,6 +2478,9 @@ watch(loading, (isLoading, wasLoading) => {
     })
     refreshTimerSummariesBatch().catch((error) => {
       console.error('Failed to refresh account schedulable timer summaries after table load:', error)
+    })
+    refreshUpstreamHostCatalog().catch((error) => {
+      console.error('Failed to refresh account upstream host catalog after table load:', error)
     })
   }
 })
@@ -3536,6 +3640,70 @@ const buildBulkEditFilterSnapshot = () => {
   }
 }
 
+const buildUpstreamHostCatalogFilters = () => {
+  const rawParams = toRaw(params) as Record<string, unknown>
+  const filters: {
+    platform?: string
+    type?: string
+    status?: string
+    group?: string
+    search?: string
+    privacy_mode?: string
+    has_upstream_balance?: boolean
+  } = {}
+  if (typeof rawParams.platform === 'string' && rawParams.platform) filters.platform = rawParams.platform
+  if (typeof rawParams.type === 'string' && rawParams.type) filters.type = rawParams.type
+  if (typeof rawParams.status === 'string' && rawParams.status) filters.status = rawParams.status
+  if (typeof rawParams.group === 'string' && rawParams.group) filters.group = rawParams.group
+  if (typeof rawParams.search === 'string' && rawParams.search.trim()) filters.search = rawParams.search.trim()
+  if (typeof rawParams.privacy_mode === 'string' && rawParams.privacy_mode) filters.privacy_mode = rawParams.privacy_mode
+  if (rawParams.has_upstream_balance) filters.has_upstream_balance = true
+  return filters
+}
+
+const refreshUpstreamHostCatalog = async (options: { force?: boolean } = {}) => {
+  if (!groupByUpstream.value || typeof adminAPI.accounts.listUpstreamHosts !== 'function') return
+  const filters = buildUpstreamHostCatalogFilters()
+  const filterKey = JSON.stringify(filters)
+  if (!options.force && upstreamHostCatalogLoaded.value && filterKey === lastUpstreamHostCatalogFilterKey) {
+    return
+  }
+
+  upstreamHostCatalogAbortController?.abort()
+  const controller = new AbortController()
+  upstreamHostCatalogAbortController = controller
+  const reqSeq = ++upstreamHostCatalogReqSeq
+  upstreamHostCatalogLoading.value = true
+
+  try {
+    const response = await adminAPI.accounts.listUpstreamHosts(filters, { signal: controller.signal })
+    if (controller.signal.aborted || reqSeq !== upstreamHostCatalogReqSeq) return
+    upstreamHostCatalog.value = Array.isArray(response?.items) ? response.items : []
+    upstreamHostCatalogLoaded.value = true
+    lastUpstreamHostCatalogFilterKey = filterKey
+  } catch (error) {
+    if (controller.signal.aborted || reqSeq !== upstreamHostCatalogReqSeq) return
+    const errObj = error as { name?: string; code?: string; status?: number; response?: { status?: number } }
+    const status = errObj?.status ?? errObj?.response?.status
+    if (
+      errObj?.name !== 'AbortError' &&
+      errObj?.name !== 'CanceledError' &&
+      errObj?.code !== 'ERR_CANCELED' &&
+      !isSilentStepUpReadError(error) &&
+      status !== 403
+    ) {
+      console.error('Failed to load upstream host catalog:', error)
+    }
+  } finally {
+    if (upstreamHostCatalogAbortController === controller) {
+      upstreamHostCatalogAbortController = null
+    }
+    if (reqSeq === upstreamHostCatalogReqSeq) {
+      upstreamHostCatalogLoading.value = false
+    }
+  }
+}
+
 const upstreamGroups = computed<UpstreamAccountGroup<AccountListItem>[]>(() =>
   groupAccountsByUpstream(accounts.value, upstreamBillingNow.value)
 )
@@ -3551,6 +3719,47 @@ const activeUpstreamHostFilterLabel = computed<string>(() => {
     ? t('admin.accounts.upstreamGrouping.defaultHost')
     : activeUpstreamHostFilter.value
 })
+
+const upstreamHostLocatorOptions = computed<SelectOption[]>(() => {
+  const source = upstreamHostCatalogLoaded.value
+    ? upstreamHostCatalog.value
+    : buildUpstreamHostSummariesFromAccounts(accounts.value)
+  const options: SelectOption[] = source.map((item) => ({
+    value: item.key,
+    label: item.is_default ? t('admin.accounts.upstreamGrouping.defaultHost') : item.host,
+    host: item.host,
+    isDefault: item.is_default,
+    accountCount: item.account_count,
+    description: item.is_default ? UPSTREAM_DEFAULT_GROUP_KEY : item.host
+  }))
+  const activeKey = activeUpstreamHostFilter.value
+  if (activeKey && !options.some((opt) => opt.value === activeKey)) {
+    const isDefault = activeKey === UPSTREAM_DEFAULT_GROUP_KEY
+    options.unshift({
+      value: activeKey,
+      label: isDefault ? t('admin.accounts.upstreamGrouping.defaultHost') : activeKey,
+      host: isDefault ? '' : activeKey,
+      isDefault,
+      accountCount: pagination.total,
+      description: activeKey
+    })
+  }
+  return options
+})
+
+const focusUpstreamGroupCard = async (hostKey: string) => {
+  await nextTick()
+  const cards = accountTableRef.value?.querySelectorAll<HTMLElement>('[data-test="upstream-group-card"]')
+  if (!cards) return
+  for (const card of cards) {
+    if (card.dataset.upstreamKey === hostKey) {
+      if (typeof card.scrollIntoView === 'function') {
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      }
+      break
+    }
+  }
+}
 
 const allUpstreamGroupsCollapsed = computed<boolean>(() =>
   upstreamGroups.value.length > 0 &&
@@ -3712,6 +3921,24 @@ const handleFiltersUpdate = (newFilters: Record<string, unknown>) => {
   }
 }
 
+const handleUpstreamHostLocate = async (selected: string | number | boolean | null) => {
+  const hostKey = typeof selected === 'string' ? selected.trim() : ''
+  if (!hostKey) {
+    clearUpstreamHostFilter()
+    return
+  }
+  collapsedUpstreamGroups.delete(hostKey)
+  const mutableParams = params as Record<string, unknown>
+  if (mutableParams.upstream_host === hostKey) {
+    await focusUpstreamGroupCard(hostKey)
+    return
+  }
+  mutableParams.upstream_host = hostKey
+  clearSelection()
+  await runReload({ refreshUpstreamHosts: false })
+  await focusUpstreamGroupCard(hostKey)
+}
+
 const toggleUpstreamHostFilter = (hostKey: string) => {
   const mutableParams = params as Record<string, unknown>
   if (mutableParams.upstream_host === hostKey) {
@@ -3721,7 +3948,7 @@ const toggleUpstreamHostFilter = (hostKey: string) => {
     collapsedUpstreamGroups.delete(hostKey)
   }
   clearSelection()
-  void reload()
+  void runReload({ refreshUpstreamHosts: false })
 }
 
 const clearUpstreamHostFilter = () => {
@@ -3729,7 +3956,7 @@ const clearUpstreamHostFilter = () => {
   if (!mutableParams.upstream_host) return
   delete mutableParams.upstream_host
   clearSelection()
-  void reload()
+  void runReload({ refreshUpstreamHosts: false })
 }
 
 const getRowsSelectState = (rows: readonly AccountListItem[]): boolean | 'indeterminate' => {
@@ -4445,6 +4672,7 @@ onUnmounted(() => {
   }
   idleAccountModalsPrewarm.cancel()
   upstreamBillingRateAbortController?.abort()
+  upstreamHostCatalogAbortController?.abort()
   cacheStatsAbortController?.abort()
   if (usageBatchFlushTimer !== null) {
     clearTimeout(usageBatchFlushTimer)
@@ -4577,10 +4805,41 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  border-radius: 10px;
+  border-radius: 12px;
   border: 1px solid var(--ui-border);
   background: color-mix(in srgb, var(--ui-bg-elevated) 65%, transparent);
   padding: 8px 12px;
+}
+
+.accounts-upstream-toolbar-controls {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.accounts-upstream-locator {
+  width: 268px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.accounts-upstream-locator :deep(.select-menu-trigger) {
+  border-radius: 0.75rem;
+}
+
+@media (max-width: 767px) {
+  .accounts-upstream-toolbar-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .accounts-upstream-locator {
+    flex: 1 1 100%;
+    width: 100%;
+  }
 }
 
 .accounts-upstream-group-card {

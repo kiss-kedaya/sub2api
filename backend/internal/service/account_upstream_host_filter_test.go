@@ -46,4 +46,27 @@ func TestAccountListUpstreamHostContextRoundTrip(t *testing.T) {
 
 	ctxInvalid := WithAccountListUpstreamHost(context.Background(), "bad host value")
 	require.Equal(t, "", AccountListUpstreamHostFromContext(ctxInvalid))
+
+	ctxCleared := WithoutAccountListUpstreamHost(ctx)
+	require.Equal(t, "", AccountListUpstreamHostFromContext(ctxCleared))
+}
+
+func TestBuildAccountUpstreamHostSummaries(t *testing.T) {
+	items := BuildAccountUpstreamHostSummaries(map[string]int64{
+		"https://user:pass@RELAY-A.example.com:443/v1?x=1": 2,
+		"relay-a.example.com":                              3,
+		"relay-b.example.com:8443":                         5,
+		"alpha.example.com":                                5,
+		"":                                                 4,
+		"__DEFAULT__":                                      2,
+		"invalid host with spaces":                         1,
+		"ignored-zero.example.com":                         0,
+	})
+
+	require.Equal(t, []AccountUpstreamHostSummary{
+		{Key: "alpha.example.com", Host: "alpha.example.com", IsDefault: false, AccountCount: 5},
+		{Key: "relay-a.example.com", Host: "relay-a.example.com", IsDefault: false, AccountCount: 5},
+		{Key: "relay-b.example.com:8443", Host: "relay-b.example.com:8443", IsDefault: false, AccountCount: 5},
+		{Key: AccountListUpstreamHostDefaultFilter, Host: "", IsDefault: true, AccountCount: 7},
+	}, items)
 }
