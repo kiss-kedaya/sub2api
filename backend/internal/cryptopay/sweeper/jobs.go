@@ -167,7 +167,7 @@ func (j *sweepJob) outcome() SweepEntry {
 		amount = j.RawAmount.String()
 	}
 	status := "pending"
-	if j.Status == "swept" || j.Status == "manual_review" {
+	if j.Status == "swept" || j.Status == "manual_review" || j.Status == "failed" {
 		status = j.Status
 	}
 	return SweepEntry{JobID: j.ID, Chain: j.Chain, Token: j.Token, Address: j.Address, Amount: amount,

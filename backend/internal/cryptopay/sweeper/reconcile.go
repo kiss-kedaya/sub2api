@@ -311,9 +311,7 @@ func (e *Executor) reconcileSolanaSweep(ctx context.Context, pool *rpc.Pool, job
 	case receiptConfirmed:
 		return confirmSwept("solana sweep transaction finalized on chain")
 	case receiptReverted:
-		return e.finishReconcile(ctx, job, out, "failed",
-			"stale pending released: solana transaction failed on-chain",
-			ReconcileReleased, "solana sweep transaction failed on chain; address released for a new plan")
+		return e.reconcileSolanaRevertedSweep(ctx, job, out)
 	case receiptWaiting:
 		return e.retainUnconfirmed(ctx, job, out, false, "solana sweep transaction is not finalized yet")
 	}
@@ -340,9 +338,7 @@ func (e *Executor) reconcileSolanaSweep(ctx context.Context, pool *rpc.Pool, job
 			case receiptConfirmed:
 				return confirmSwept("solana sweep transaction finalized on chain")
 			case receiptReverted:
-				return e.finishReconcile(ctx, job, out, "failed",
-					"stale pending released: solana transaction failed on-chain",
-					ReconcileReleased, "solana sweep transaction failed on chain; address released for a new plan")
+				return e.reconcileSolanaRevertedSweep(ctx, job, out)
 			case receiptWaiting:
 				return e.retainUnconfirmed(ctx, job, out, false, "solana sweep transaction is not finalized yet")
 			case receiptAbsent:
@@ -353,6 +349,23 @@ func (e *Executor) reconcileSolanaSweep(ctx context.Context, pool *rpc.Pool, job
 		}
 	}
 	return e.retainUnconfirmed(ctx, job, out, false, "solana sweep transaction has no finalized status yet")
+}
+
+func (e *Executor) reconcileSolanaRevertedSweep(ctx context.Context, job *sweepJob, out *ReconcileResult) (*ReconcileResult, error) {
+	entry, err := e.handleSolanaRevertedSweep(ctx, job)
+	if err != nil {
+		return nil, err
+	}
+	if entry.Status == "manual_review" {
+		out.Action = ReconcileObserved
+		out.Status = "manual_review"
+		out.Message = entry.Error
+		return out, nil
+	}
+	out.Action = ReconcileReleased
+	out.Status = entry.Status
+	out.Message = "solana sweep transaction failed on chain; address released for a new plan"
+	return out, nil
 }
 
 // retainUnconfirmed never releases an address merely because one RPC cannot

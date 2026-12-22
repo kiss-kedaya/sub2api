@@ -60,6 +60,55 @@ func (g *GasSequencer) chain(name string) *chainGasSequencer {
 	return c
 }
 
+// RollbackNonce rolls back or clears the in-memory lastNonce watermark for
+// chain under its chain lock when an unbroadcast gas nonce is released on the
+// free-nonce path. Only rolls back when lastNonce == releasedNonce so an
+// already-broadcast higher nonce is never wiped. When confirmed == 0, hasLast
+// is cleared instead of subtracting 1 (avoiding uint64 underflow to MaxUint64).
+func (g *GasSequencer) RollbackNonce(chain string, releasedNonce, confirmed uint64) {
+	if g == nil {
+		return
+	}
+	chainSeq := g.chain(chain)
+	chainSeq.mu.Lock()
+	defer chainSeq.mu.Unlock()
+	rollbackGasNonceLocked(chainSeq, releasedNonce, confirmed)
+}
+
+// ReleaseAndRollbackNonce holds chain's lock across releaseFn (durable DB
+// release) and the conditional in-memory lastNonce rollback so concurrent
+// workers on the same chain cannot race between DB update and rollback. Lock
+// order (chain lock -> DB save) matches prepareAndBroadcastGasSequenced.
+// Degrades cleanly to calling releaseFn directly when g is nil.
+func (g *GasSequencer) ReleaseAndRollbackNonce(chain string, releasedNonce, confirmed uint64, releaseFn func() error) error {
+	if g == nil {
+		return releaseFn()
+	}
+	chainSeq := g.chain(chain)
+	chainSeq.mu.Lock()
+	defer chainSeq.mu.Unlock()
+	if err := releaseFn(); err != nil {
+		return err
+	}
+	rollbackGasNonceLocked(chainSeq, releasedNonce, confirmed)
+	return nil
+}
+
+func rollbackGasNonceLocked(chainSeq *chainGasSequencer, releasedNonce, confirmed uint64) {
+	if !chainSeq.hasLast || chainSeq.lastNonce != releasedNonce {
+		return
+	}
+	if confirmed == 0 {
+		chainSeq.hasLast = false
+		chainSeq.lastNonce = 0
+		return
+	}
+	target := confirmed - 1
+	if target < chainSeq.lastNonce {
+		chainSeq.lastNonce = target
+	}
+}
+
 type gasInFlightRow struct {
 	id     int64
 	nonce  uint64

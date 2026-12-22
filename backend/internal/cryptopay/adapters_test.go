@@ -74,3 +74,67 @@ func TestUnsweptBalancesSubtractsSweptRemainder(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBalanceReaderFailsClosedOnMissingOrInvalidDecimals(t *testing.T) {
+	const (
+		addr  = "0x339ffddcc5a3cac856e41ed3793bcf375b7551f5"
+		token = "0x55d398326f99059ff775485246999027b3197955"
+	)
+
+	cases := []struct {
+		name     string
+		decimals map[string]int
+	}{
+		{name: "missing decimals map entry", decimals: map[string]int{}},
+		{name: "nil decimals map", decimals: nil},
+		{name: "zero decimals", decimals: map[string]int{tokenDecimalsKey("bsc", token): 0}},
+		{name: "negative decimals", decimals: map[string]int{tokenDecimalsKey("bsc", token): -6}},
+		{name: "excessive decimals", decimals: map[string]int{tokenDecimalsKey("bsc", token): 19}},
+	}
+
+	for _, tc := range cases {
+		t.Run("UnsweptBalances/"+tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+
+			mock.ExpectQuery(`FROM deposit_transactions`).
+				WithArgs("bsc").
+				WillReturnRows(sqlmock.NewRows([]string{"to_address", "token", "amount", "idx"}).
+					AddRow(addr, token, "10.000000000000000000", 1))
+
+			reader := newBalanceReader(db, tc.decimals)
+			out, err := reader.UnsweptBalances(context.Background(), "bsc")
+			if err == nil {
+				t.Fatalf("expected error for %s, got balances %+v", tc.name, out)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+
+		t.Run("CurrentBalance/"+tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = db.Close() }()
+
+			mock.ExpectQuery(`FROM deposit_addresses`).
+				WithArgs("bsc", addr, token).
+				WillReturnRows(sqlmock.NewRows([]string{"amount", "idx"}).
+					AddRow("10.000000000000000000", 1))
+
+			reader := newBalanceReader(db, tc.decimals)
+			out, err := reader.CurrentBalance(context.Background(), "bsc", addr, token)
+			if err == nil {
+				t.Fatalf("expected error for %s, got balance %+v", tc.name, out)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

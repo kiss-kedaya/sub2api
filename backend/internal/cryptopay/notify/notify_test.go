@@ -22,7 +22,7 @@ func TestWebhookSinkPostsStructuredEventAndBarkFields(t *testing.T) {
 		contentType string
 	}
 	received := make(chan captured, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		received <- captured{body: body, contentType: r.Header.Get("Content-Type")}
 		w.WriteHeader(http.StatusOK)
@@ -59,7 +59,7 @@ func TestWebhookSinkPostsStructuredEventAndBarkFields(t *testing.T) {
 }
 
 func TestWebhookSinkReportsNon2xxAndUnsupportedScheme(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer server.Close()
@@ -71,6 +71,11 @@ func TestWebhookSinkReportsNon2xxAndUnsupportedScheme(t *testing.T) {
 
 	err = sink.Send(context.Background(), Config{Enabled: true, WebhookURL: "file:///tmp/notify"}, Event{Event: "signer.setup"})
 	require.Error(t, err)
+
+	err = sink.Send(context.Background(), Config{Enabled: true, WebhookURL: "http://api.day.app/bark-secret-key"}, Event{Event: "signer.setup"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "https")
+	require.NotContains(t, err.Error(), "bark-secret-key")
 
 	// An empty endpoint means "channel not configured", not a failure.
 	require.NoError(t, sink.Send(context.Background(), Config{Enabled: true}, Event{Event: "signer.setup"}))
@@ -113,7 +118,7 @@ func TestEmailSinkUsesExistingMailSenderAndSkipsEmptyRecipient(t *testing.T) {
 
 func TestDisabledConfigSendsNothing(t *testing.T) {
 	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Count only this test's own event: a test in another package's process can
 		// dial a just-closed port that this server happened to get (seen once in CI,
 		// together with a "closed server answered" failure in the cryptopay tests).
@@ -139,7 +144,7 @@ func TestDisabledConfigSendsNothing(t *testing.T) {
 
 func TestDispatcherNeverBlocksCallerEvenWhenReceiverHangs(t *testing.T) {
 	release := make(chan struct{})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-release
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -165,7 +170,7 @@ func TestDispatcherNeverBlocksCallerEvenWhenReceiverHangs(t *testing.T) {
 
 func TestDispatcherSurvivesProviderErrorAndServerFailure(t *testing.T) {
 	var attempts atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts.Add(1)
 		w.WriteHeader(http.StatusBadGateway)
 	}))
@@ -222,6 +227,8 @@ func TestWebhookSinkBlocksSSRFAndDisablesRedirects(t *testing.T) {
 
 	sink := NewWebhookSink()
 	for name, target := range map[string]string{
+		"plaintext bark":    "http://api.day.app/bark-secret-key",
+		"plaintext webhook": "http://hook.example.com/push",
 		"loopback httptest": loopback.URL + "/push",
 		"loopback literal":  "http://127.0.0.1:8080/push",
 		"aws metadata":      "http://169.254.169.254/latest/meta-data",
@@ -236,6 +243,7 @@ func TestWebhookSinkBlocksSSRFAndDisablesRedirects(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			err := sink.Send(context.Background(), Config{Enabled: true, WebhookURL: target}, Event{Event: "signer.setup"})
 			require.ErrorIs(t, err, urlvalidator.ErrOutboundTargetNotAllowed)
+			require.NotContains(t, err.Error(), "bark-secret-key")
 		})
 	}
 	require.Zero(t, hits.Load())

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/notify"
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,4 +112,68 @@ func TestConfigCASDoesNotRestoreStaleEnableFlag(t *testing.T) {
 	require.ErrorIs(t, SaveConfigIfUnchanged(t.Context(), store, cfg, expected), ErrConfigConflict)
 	require.Equal(t, 0, store.writes)
 	require.Equal(t, fresh, *store.value, "the newer enabled=true row must survive the stale writer")
+}
+
+// A legacy deployment with a previously saved public http:// explorer or Bark
+// webhook URL must still load cleanly on upgrade (so boot/reload and Admin API
+// patching are not locked out), while saving http:// or sending credentials
+// over http:// at runtime remains strictly rejected.
+func TestLegacyHTTPConfigLoadsForPatchToHTTPSWhileRuntimeAndSavesRejectHTTP(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	legacyRaw := `{
+		"enabled": true,
+		"chains": ["bsc"],
+		"explorer_api_key": "legacy-secret-key",
+		"explorer_api_url": {"bsc": "http://api.bscscan.com/v2/api"},
+		"notify": {"enabled": true, "webhook_url": "http://api.day.app/legacy-bark-secret"}
+	}`
+
+	// 1. LoadConfig tolerates legacy public http:// so boot/reload never locks out.
+	readStore := &recordingSettingStore{raw: legacyRaw}
+	loaded, err := LoadConfig(t.Context(), readStore)
+	require.NoError(t, err)
+	require.Equal(t, "http://api.bscscan.com/v2/api", loaded.ExplorerAPIURL[ChainBSC])
+	require.NotNil(t, loaded.Notify)
+	require.Equal(t, "http://api.day.app/legacy-bark-secret", loaded.Notify.WebhookURL)
+
+	// 2. Runtime clients still refuse plaintext http:// with zero credential leak.
+	_, expErr := newExplorerClient(loaded)
+	require.Error(t, expErr)
+	require.NotContains(t, expErr.Error(), "legacy-secret-key")
+
+	notifyErr := notify.NewWebhookSink().Send(t.Context(), notify.Config{
+		Enabled:    true,
+		WebhookURL: loaded.Notify.WebhookURL,
+	}, notify.Event{Event: "signer.setup"})
+	require.ErrorIs(t, notifyErr, urlvalidator.ErrOutboundTargetNotAllowed)
+	require.NotContains(t, notifyErr.Error(), "legacy-bark-secret")
+
+	// 3. LoadConfigForUpdate succeeds so admins can patch http:// -> https://.
+	casStore := &configCASStore{value: &legacyRaw}
+	existing, expected, err := LoadConfigForUpdate(t.Context(), casStore)
+	require.NoError(t, err)
+	require.NotNil(t, expected)
+
+	// Saving back without migrating to https:// is strictly rejected.
+	require.Error(t, SaveConfigIfUnchanged(t.Context(), casStore, existing, expected))
+	require.Equal(t, 0, casStore.writes)
+
+	// Patching both URLs to https:// succeeds via CAS.
+	patchedExplorer := map[string]string{ChainBSC: "https://api.bscscan.com/v2/api"}
+	patched := CryptoConfigPatch{
+		ExplorerAPIURL: &patchedExplorer,
+		Notify:         &CryptoNotifyConfig{Enabled: true, WebhookURL: "https://api.day.app/upgraded-bark-key"},
+	}.Apply(existing)
+	require.NoError(t, SaveConfigIfUnchanged(t.Context(), casStore, patched, expected))
+	require.Equal(t, 1, casStore.writes)
+
+	// 4. Private/loopback/control-char http:// URLs remain rejected even on read.
+	for _, badRaw := range []string{
+		`{"explorer_api_url":{"bsc":"http://127.0.0.1:8080/api"}}`,
+		`{"notify":{"enabled":true,"webhook_url":"http://169.254.169.254/latest/meta-data"}}`,
+		`{"notify":{"enabled":true,"webhook_url":"http://api.day.app/key\r\n"}}`,
+	} {
+		_, readErr := LoadConfig(t.Context(), &recordingSettingStore{raw: badRaw})
+		require.Error(t, readErr, "unsafe legacy URL must still be rejected on read: %s", badRaw)
+	}
 }

@@ -2,6 +2,7 @@ package sweeper
 
 import (
 	"context"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -746,4 +747,97 @@ func TestForwarderOperatorNonceMonotonicAndStaleReleaseUsesGasPayer(t *testing.T
 	require.Contains(t, checkedNonceAddrs, strings.ToLower(opSigner.Address().Hex())+":latest")
 	require.NotContains(t, checkedNonceAddrs, strings.ToLower(child.Hex())+":latest")
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+type staticPlannerReader struct {
+	balances []AddressBalance
+}
+
+func (r *staticPlannerReader) UnsweptBalances(_ context.Context, _ string) ([]AddressBalance, error) {
+	return r.balances, nil
+}
+
+func TestPlannerIsForwarderBalancePropagatesDBErrorsFailClosed(t *testing.T) {
+	const (
+		addr  = "0x3333333333333333333333333333333333333333"
+		token = "0x55d398326f99059ff775485246999027b3197955"
+	)
+	amount := new(big.Int).Mul(big.NewInt(20), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+	reader := &staticPlannerReader{
+		balances: []AddressBalance{{
+			Chain: "bsc", Address: addr, DerivationIndex: 5,
+			Token: token, Raw: amount, Decimals: 18,
+		}},
+	}
+	cfg := Config{
+		GlobalThreshold: 10,
+		MinPerAddress:   map[string]float64{"bsc": 3},
+		GasTopUp:        map[string]float64{"bsc": 0.01},
+	}
+
+	t.Run("Lookup error fails closed in BuildPlan instead of guessing HD EOA", func(t *testing.T) {
+		dbErr := errors.New("postgres read timeout")
+		p := NewPlanner(nil, reader, cfg, nil)
+		p.SetForwarder(&ForwarderRuntime{
+			Enabled: true,
+			Lookup: func(context.Context, uint32, string) (string, *ForwarderMeta, error) {
+				return "", nil, dbErr
+			},
+		})
+		isFwd, err := p.isForwarderBalance(context.Background(), "bsc", 5, addr)
+		require.ErrorIs(t, err, dbErr)
+		require.False(t, isFwd)
+
+		plan, err := p.BuildPlan(context.Background())
+		require.ErrorIs(t, err, dbErr)
+		require.Nil(t, plan)
+	})
+
+	t.Run("pool DB query error fails closed in BuildPlan", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`FROM crypto_address_pool`).
+			WithArgs(int64(5), addr).
+			WillReturnError(errors.New("db connection dropped"))
+
+		p := NewPlanner(db, reader, cfg, nil)
+		p.SetForwarder(&ForwarderRuntime{Enabled: true})
+		plan, err := p.BuildPlan(context.Background())
+		require.Error(t, err)
+		require.Nil(t, plan)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("unsupported address_kind fails closed", func(t *testing.T) {
+		p := NewPlanner(nil, reader, cfg, nil)
+		p.SetForwarder(&ForwarderRuntime{
+			Enabled: true,
+			Lookup: func(context.Context, uint32, string) (string, *ForwarderMeta, error) {
+				return "unexpected_kind", nil, nil
+			},
+		})
+		plan, err := p.BuildPlan(context.Background())
+		require.Error(t, err)
+		require.Nil(t, plan)
+	})
+
+	t.Run("sql.ErrNoRows still resolves cleanly as legacy HD EOA", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		mock.ExpectQuery(`FROM crypto_address_pool`).
+			WithArgs(int64(5), addr).
+			WillReturnError(sql.ErrNoRows)
+
+		p := NewPlanner(db, reader, cfg, nil)
+		p.SetForwarder(&ForwarderRuntime{Enabled: true})
+		plan, err := p.BuildPlan(context.Background())
+		require.NoError(t, err)
+		require.Len(t, plan.Entries, 1)
+		require.Empty(t, plan.Entries[0].AddressKind)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

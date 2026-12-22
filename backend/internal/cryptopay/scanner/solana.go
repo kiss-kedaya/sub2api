@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	solrpc "github.com/Wei-Shaw/sub2api/internal/cryptopay/solana"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
 )
 
 const (
@@ -866,6 +868,15 @@ func (w *SolanaWorker) inspectAddressTransactions(
 				for _, dep := range deposits {
 					decimals := w.tokenDecimals(dep.Token)
 					if _, err := w.handler.Process(ctx, dep, decimals); err != nil {
+						if errors.Is(err, usdtrate.ErrUnavailable) {
+							// Ledger only returns usdtrate.ErrUnavailable after durably
+							// inserting the pending deposit row; allow signature cursor
+							// advancement while RetryPending settles this deposit once
+							// the rate feed recovers (matching EVM scanner parity).
+							slog.Warn("[cryptopay] solana deposit queued pending retry: credit rate unavailable",
+								"chain", dep.Chain, "tx", dep.TxHash, "log_index", dep.LogIndex)
+							continue
+						}
 						return fmt.Errorf("credit solana deposit %s: %w", sig, err)
 					}
 				}

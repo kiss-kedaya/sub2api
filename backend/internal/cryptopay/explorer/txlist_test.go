@@ -29,7 +29,7 @@ func oneRow() string {
 // assert the exact module/action/range the poller sends.
 func captureServer(t *testing.T, body string, query *string, calls *int32) *httptest.Server {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(calls, 1)
 		if query != nil {
 			*query = r.URL.RawQuery
@@ -107,7 +107,7 @@ func TestTxListTreatsNoTransactionsAsEmpty(t *testing.T) {
 
 func TestTxListRetriesRateLimitWithBackoff(t *testing.T) {
 	var calls int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if atomic.AddInt32(&calls, 1) == 1 {
 			_, _ = w.Write([]byte(`{"status":"0","message":"NOTOK","result":"Max rate limit reached"}`))
 			return
@@ -201,6 +201,8 @@ func TestTxListIncrementalRangeIsEmptyBeforeStart(t *testing.T) {
 
 func TestExplorerClientBlocksSSRFRedirectsAndNeverLeaksAPIKey(t *testing.T) {
 	for _, bad := range []string{
+		"http://api.bscscan.com/v2/api",
+		"http://api.etherscan.io/v2/api",
 		"http://127.0.0.1:8080/api",
 		"http://localhost/api",
 		"http://169.254.169.254/latest/meta-data",
@@ -218,6 +220,18 @@ func TestExplorerClientBlocksSSRFRedirectsAndNeverLeaksAPIKey(t *testing.T) {
 			t.Fatalf("unsafe explorer endpoint %q was accepted", bad)
 		}
 	}
+
+	t.Run("custom client also rejects plaintext http explorer endpoints", func(t *testing.T) {
+		plain := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		t.Cleanup(plain.Close)
+		if _, err := NewClient(Config{
+			Endpoints:  map[string]Endpoint{"bsc": {BaseURL: plain.URL, ChainID: 56}},
+			APIKey:     "test-explorer-secret-token",
+			HTTPClient: plain.Client(),
+		}); err == nil {
+			t.Fatalf("plaintext http endpoint %q must be rejected even with custom client", plain.URL)
+		}
+	})
 
 	t.Run("dns resolving to private ip blocked without retries", func(t *testing.T) {
 		client, err := NewClient(Config{
@@ -258,7 +272,7 @@ func TestExplorerClientBlocksSSRFRedirectsAndNeverLeaksAPIKey(t *testing.T) {
 	})
 
 	t.Run("transport error never leaks API key from query string", func(t *testing.T) {
-		closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		closed := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 		closedURL := closed.URL
 		closedClient := closed.Client()
 		closed.Close()

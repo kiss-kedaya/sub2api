@@ -135,7 +135,7 @@ func normalizeSweepDestinationLock(cfg *CryptoConfig) error {
 
 // normalizeNotifyConfig trims and validates the notification channels. An
 // enabled channel set with no channel is a misconfiguration, not "disabled".
-func normalizeNotifyConfig(cfg *CryptoConfig) error {
+func normalizeNotifyConfig(cfg *CryptoConfig, allowLegacyHTTP bool) error {
 	if cfg == nil || cfg.Notify == nil {
 		return nil
 	}
@@ -145,8 +145,14 @@ func normalizeNotifyConfig(cfg *CryptoConfig) error {
 	if len(notifyCfg.WebhookURL) > maxNotifyURLBytes {
 		return fmt.Errorf("crypto config: notify.webhook_url is too long")
 	}
-	if notifyCfg.WebhookURL != "" && !validPublicOutboundURL(notifyCfg.WebhookURL, false) {
-		return fmt.Errorf("crypto config: notify.webhook_url must be a public absolute http(s) URL")
+	if notifyCfg.WebhookURL != "" {
+		valid := validPublicHTTPSOutboundURL(notifyCfg.WebhookURL)
+		if allowLegacyHTTP {
+			valid = validPublicOutboundURL(notifyCfg.WebhookURL, false)
+		}
+		if !valid {
+			return fmt.Errorf("crypto config: notify.webhook_url must be a public absolute https URL")
+		}
 	}
 	if notifyCfg.Email != "" && !validNotifyEmail(notifyCfg.Email) {
 		return fmt.Errorf("crypto config: notify.email is not a valid address")
