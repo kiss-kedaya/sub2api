@@ -741,6 +741,10 @@ html[data-theme-switching]::view-transition-new(root) {
     @apply bg-transparent;
   }
 
+  ::-webkit-scrollbar-corner {
+    @apply bg-transparent;
+  }
+
   ::-webkit-scrollbar-thumb {
     @apply rounded-full bg-transparent;
     transition: background-color 0.2s ease;

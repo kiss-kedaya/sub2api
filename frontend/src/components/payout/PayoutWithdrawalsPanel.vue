@@ -571,7 +571,7 @@
 
         <!-- Status Filter Pills -->
         <div
-          class="-mx-1 flex flex-nowrap gap-1.5 overflow-x-auto px-1 pb-0.5 max-md:pe-6 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden md:mx-0 md:flex-wrap md:overflow-visible md:px-0"
+          class="-mx-1 flex flex-nowrap gap-1.5 overflow-x-auto overflow-y-hidden px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:pe-6 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] md:mx-0 md:flex-wrap md:overflow-visible md:px-0"
         >
           <UButton
             v-for="pill in statusFilterPills"

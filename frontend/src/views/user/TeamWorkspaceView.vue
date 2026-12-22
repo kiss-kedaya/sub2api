@@ -107,7 +107,7 @@
 
         <!-- Sticky Tabs Bar -->
         <div
-          class="sticky top-0 z-20 -mx-1 overflow-x-auto border-b border-default bg-(--app-page-bg)/90 px-1 py-2 backdrop-blur-md max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden [@media(prefers-reduced-transparency:reduce)]:bg-(--app-page-bg) [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
+          class="sticky top-0 z-20 -mx-1 overflow-x-auto overflow-y-hidden border-b border-default bg-(--app-page-bg)/90 px-1 py-2 backdrop-blur-md [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [@media(prefers-reduced-transparency:reduce)]:bg-(--app-page-bg) [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
           data-testid="workspace-tabs-bar"
         >
           <ConsoleTabs
