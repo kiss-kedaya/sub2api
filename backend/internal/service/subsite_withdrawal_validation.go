@@ -34,6 +34,8 @@ func mapPayoutValidationErrToSubsite(err error) error {
 		return ErrSubsiteUSDTAddressInvalid
 	case errors.Is(err, ErrAlipayQRTooLarge):
 		return ErrSubsiteAlipayQRTooLarge
+	case errors.Is(err, ErrAlipayQRDimensionsTooLarge):
+		return ErrSubsiteAlipayQRDimensionsTooLarge
 	case errors.Is(err, ErrAlipayQRUnsupported):
 		return ErrSubsiteAlipayQRUnsupported
 	case errors.Is(err, ErrAlipayQRInvalid):

@@ -211,6 +211,8 @@ func mapPayoutErrorToNeutral(err error) error {
 		return ErrUSDTAddressInvalid
 	case errors.Is(err, ErrSubsiteAlipayQRTooLarge):
 		return ErrAlipayQRTooLarge
+	case errors.Is(err, ErrSubsiteAlipayQRDimensionsTooLarge):
+		return ErrAlipayQRDimensionsTooLarge
 	case errors.Is(err, ErrSubsiteAlipayQRUnsupported):
 		return ErrAlipayQRUnsupported
 	case errors.Is(err, ErrSubsiteAlipayQRInvalid):

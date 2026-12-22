@@ -22,8 +22,8 @@ import (
 
 const (
 	PayoutAlipayQRMaxBytes     = 2 << 20 // 2 MiB
-	PayoutAlipayQRMaxDimension = 2048
-	PayoutAlipayQRMaxPixels    = 4_000_000
+	PayoutAlipayQRMaxDimension = 4096
+	PayoutAlipayQRMaxPixels    = 16_777_216
 
 	PayoutLabelMaxRunes          = 80
 	AlipayAccountNameMaxRunes    = 80
@@ -70,10 +70,11 @@ var (
 	ErrUSDTNetworkInvalid        = infraerrors.BadRequest("PAYOUT_USDT_NETWORK_INVALID", "invalid USDT network")
 	ErrUSDTAddressInvalid        = infraerrors.BadRequest("PAYOUT_USDT_ADDRESS_INVALID", "invalid USDT wallet address")
 
-	ErrAlipayQRTooLarge    = infraerrors.BadRequest("ALIPAY_QR_TOO_LARGE", "Alipay QR image must be 2MB or smaller")
-	ErrAlipayQRUnsupported = infraerrors.BadRequest("ALIPAY_QR_UNSUPPORTED", "only PNG, JPEG, WebP, or GIF images are supported")
-	ErrAlipayQRInvalid     = infraerrors.BadRequest("ALIPAY_QR_INVALID", "invalid or corrupted Alipay QR image")
-	ErrAlipayQRNotFound    = infraerrors.NotFound("ALIPAY_QR_NOT_FOUND", "Alipay QR image not found")
+	ErrAlipayQRTooLarge           = infraerrors.BadRequest("ALIPAY_QR_TOO_LARGE", "Alipay QR image must be 2MB or smaller")
+	ErrAlipayQRDimensionsTooLarge = infraerrors.BadRequest("ALIPAY_QR_DIMENSIONS_TOO_LARGE", "Alipay QR image dimensions must be 4096x4096 or smaller")
+	ErrAlipayQRUnsupported        = infraerrors.BadRequest("ALIPAY_QR_UNSUPPORTED", "only PNG, JPEG, WebP, or GIF images are supported")
+	ErrAlipayQRInvalid            = infraerrors.BadRequest("ALIPAY_QR_INVALID", "invalid or corrupted Alipay QR image")
+	ErrAlipayQRNotFound           = infraerrors.NotFound("ALIPAY_QR_NOT_FOUND", "Alipay QR image not found")
 
 	ErrWithdrawalNotFound             = infraerrors.NotFound("WITHDRAWAL_NOT_FOUND", "withdrawal request not found")
 	ErrWithdrawalStatusConflict       = infraerrors.Conflict("WITHDRAWAL_STATUS_CONFLICT", "withdrawal request cannot transition from its current status")
@@ -326,10 +327,12 @@ func validateAlipayQRConfig(raw []byte) (*alipayQRConfig, error) {
 	default:
 		return nil, ErrAlipayQRUnsupported
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 ||
-		cfg.Width > PayoutAlipayQRMaxDimension || cfg.Height > PayoutAlipayQRMaxDimension ||
-		int64(cfg.Width)*int64(cfg.Height) > PayoutAlipayQRMaxPixels {
+	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return nil, ErrAlipayQRInvalid
+	}
+	if cfg.Width > PayoutAlipayQRMaxDimension || cfg.Height > PayoutAlipayQRMaxDimension ||
+		int64(cfg.Width)*int64(cfg.Height) > PayoutAlipayQRMaxPixels {
+		return nil, ErrAlipayQRDimensionsTooLarge
 	}
 	if isDisallowedAlipayQRColorModel(cfg.ColorModel) {
 		return nil, ErrAlipayQRInvalid

@@ -392,6 +392,10 @@ func TestPayoutValidation_NeutralErrorsHaveZeroSubsitePrefix(t *testing.T) {
 	require.ErrorIs(t, err, ErrAlipayQRUnsupported)
 	require.NotContains(t, err.Error(), "SUBSITE_")
 
+	_, err = ValidateAlipayQRImage(makeTestPNG(t, 4097, 1))
+	require.ErrorIs(t, err, ErrAlipayQRDimensionsTooLarge)
+	require.NotContains(t, err.Error(), "SUBSITE_")
+
 	_, err = ValidateWithdrawalIdempotencyKey("bad key with spaces")
 	require.ErrorIs(t, err, ErrWithdrawalIdempotencyInvalid)
 	require.NotContains(t, err.Error(), "SUBSITE_")

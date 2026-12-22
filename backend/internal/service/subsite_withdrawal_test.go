@@ -193,19 +193,25 @@ func TestValidateSubsiteAlipayQRImage(t *testing.T) {
 	_, err = ValidateSubsiteAlipayQRImage(pngBytes[:len(pngBytes)/2])
 	require.ErrorIs(t, err, ErrSubsiteAlipayQRInvalid)
 
-	// Tightened dimension/pixel limits: 2000x2000 (4_000_000 px) allowed, 2049x1 and 2048x2048 (4_194_304 px) rejected.
-	require.Equal(t, 2048, SubsiteAlipayQRMaxDimension)
-	require.Equal(t, 4_000_000, SubsiteAlipayQRMaxPixels)
-	res2000, err := ValidateSubsiteAlipayQRImage(makeTestPNG(t, 2000, 2000))
+	// Dimension/pixel limits: mobile Alipay posters (e.g. 1500x2600) and boundary
+	// 4096px sides are allowed, while >4096px returns dedicated ErrSubsiteAlipayQRDimensionsTooLarge.
+	require.Equal(t, 4096, SubsiteAlipayQRMaxDimension)
+	require.Equal(t, 16_777_216, SubsiteAlipayQRMaxPixels)
+	resPoster, err := ValidateSubsiteAlipayQRImage(makeTestPNG(t, 1500, 2600))
 	require.NoError(t, err)
-	require.Equal(t, 2000, res2000.Width)
-	require.Equal(t, 2000, res2000.Height)
+	require.Equal(t, 1500, resPoster.Width)
+	require.Equal(t, 2600, resPoster.Height)
 
-	_, err = ValidateSubsiteAlipayQRImage(makeTestPNG(t, 2049, 1))
-	require.ErrorIs(t, err, ErrSubsiteAlipayQRInvalid)
+	resMaxW, err := ValidateSubsiteAlipayQRImage(makeTestPNG(t, 4096, 1))
+	require.NoError(t, err)
+	require.Equal(t, 4096, resMaxW.Width)
+	require.Equal(t, 1, resMaxW.Height)
 
-	_, err = ValidateSubsiteAlipayQRImage(makeTestPNG(t, 2048, 2048))
-	require.ErrorIs(t, err, ErrSubsiteAlipayQRInvalid)
+	_, err = ValidateSubsiteAlipayQRImage(makeTestPNG(t, 4097, 1))
+	require.ErrorIs(t, err, ErrSubsiteAlipayQRDimensionsTooLarge)
+
+	_, err = ValidateSubsiteAlipayQRImage(makeTestPNG(t, 1, 4097))
+	require.ErrorIs(t, err, ErrSubsiteAlipayQRDimensionsTooLarge)
 
 	// 16-bit PNG color models (NRGBA64, RGBA64, Gray16) rejected at DecodeConfig stage.
 	for _, tc := range []struct {
