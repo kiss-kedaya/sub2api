@@ -155,20 +155,24 @@
 
         <template #cell-endpoint="{ row }">
           <div class="max-w-[320px] space-y-1 text-xs">
-            <div class="wrap-anywhere text-toned">
-              <span class="font-medium text-muted">{{ t('usage.inbound') }}:</span>
-              <span class="ml-1">{{ row.inbound_endpoint?.trim() || '-' }}</span>
+            <div class="flex items-center gap-1 whitespace-nowrap text-toned">
+              <span class="shrink-0 whitespace-nowrap font-medium text-muted">{{ t('usage.inbound') }}:</span>
+              <span class="max-w-[200px] truncate whitespace-nowrap" :title="row.inbound_endpoint?.trim() || undefined">{{ row.inbound_endpoint?.trim() || '-' }}</span>
             </div>
-            <div v-if="showUpstreamEndpoint" class="wrap-anywhere text-toned">
-              <span class="font-medium text-muted">{{ t('usage.upstream') }}:</span>
-              <span class="ml-1">{{ row.upstream_endpoint?.trim() || '-' }}</span>
+            <div v-if="showUpstreamEndpoint" class="flex items-center gap-1 whitespace-nowrap text-toned">
+              <span class="shrink-0 whitespace-nowrap font-medium text-muted">{{ t('usage.upstream') }}:</span>
+              <span class="max-w-[200px] truncate whitespace-nowrap" :title="row.upstream_endpoint?.trim() || undefined">{{ row.upstream_endpoint?.trim() || '-' }}</span>
             </div>
           </div>
         </template>
 
         <template #cell-group="{ row }">
-          <span v-if="displayGroup(row)?.name || row.group_id" class="inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-medium bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200">
-            {{ displayGroup(row)?.name || `#${row.group_id}` }}
+          <span
+            v-if="displayGroup(row)?.name || row.group_id"
+            class="inline-flex max-w-[160px] items-center whitespace-nowrap rounded-sm px-2 py-0.5 text-xs font-medium bg-indigo-100 text-indigo-800 dark:bg-indigo-900 dark:text-indigo-200"
+            :title="displayGroup(row)?.name || `#${row.group_id}`"
+          >
+            <span class="truncate whitespace-nowrap">{{ displayGroup(row)?.name || `#${row.group_id}` }}</span>
           </span>
           <span v-else class="text-sm text-dimmed">{{ row.inflight ? t('usage.inflightGroupPending') : '-' }}</span>
         </template>

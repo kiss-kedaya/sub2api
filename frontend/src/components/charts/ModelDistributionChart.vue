@@ -22,6 +22,7 @@
           :model-value="metric"
           :items="metricItems"
           :content="false"
+          :variant="layout === 'table' ? 'link' : 'pill'"
           color="neutral"
           size="xs"
           :ui="layout === 'table' ? underlineTabsUi : segmentedTabsUi"
