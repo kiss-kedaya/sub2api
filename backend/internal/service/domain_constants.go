@@ -822,7 +822,7 @@ const (
 )
 
 const (
-	SubsiteDefaultSelfApplyEnabled       = true
+	SubsiteDefaultSelfApplyEnabled       = false
 	SubsiteDefaultApplyAutoApprove       = true
 	SubsiteDefaultApplyMinTotalRecharged = 1000.0
 	SubsiteDefaultApplyBalanceFee        = 188.0
@@ -839,10 +839,11 @@ const (
 	TeamsEnabledDefault    = true
 )
 
-// Subsite feature flag key and default (defaults to true for backwards compatibility).
+// Subsite feature flag key and default (opt-in: disabled by default on fresh installs;
+// existing deployments with subsites are preserved via migration 512).
 const (
 	SettingKeySubsiteEnabled = "subsite_enabled"
-	SubsiteEnabledDefault    = true
+	SubsiteEnabledDefault    = false
 )
 
 // Issue #953 feature switches (opt-out defaults to true for backwards compatibility).

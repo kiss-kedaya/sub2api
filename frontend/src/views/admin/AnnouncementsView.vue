@@ -16,8 +16,8 @@
           </template>
         </AdminPageHeader>
 
-        <!-- Main-site vs Subsite scope tabs (strictly separated) -->
-        <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <!-- Main-site vs Subsite scope tabs (strictly separated; hidden when subsite feature is disabled) -->
+        <div v-if="subsiteEnabled" class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div
             role="tablist"
             :aria-label="t('admin.announcements.title')"
@@ -339,6 +339,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+const subsiteEnabled = computed(() => appStore.subsiteEnabled === true)
 const stepUp = useStepUp()
 
 // 公告发布（status=active）会立即对所有目标用户可见，后端要求 step-up 2FA；
@@ -458,7 +459,7 @@ function formatSubsiteLabel(row: Announcement): string {
 }
 
 async function ensureSubsitesLoaded() {
-  if (subsitesLoaded.value) return
+  if (!subsiteEnabled.value || subsitesLoaded.value) return
   try {
     const collected: AdminSubsiteItem[] = []
     const pageSize = 100
@@ -573,6 +574,7 @@ function syncScopeQuery() {
 }
 
 function handleScopeChange(scope: 'main' | 'subsite') {
+  if (scope === 'subsite' && !subsiteEnabled.value) return
   if (activeScope.value === scope) return
   activeScope.value = scope
   announcements.value = []
@@ -598,7 +600,7 @@ function handleSubsiteFilterChange() {
 }
 
 function filterBySubsiteId(subsiteId: number) {
-  if (subsiteId <= 0) return
+  if (!subsiteEnabled.value || subsiteId <= 0) return
   activeScope.value = 'subsite'
   filters.subsite_id = String(subsiteId)
   announcements.value = []
@@ -848,6 +850,12 @@ function openReadStatus(row: Announcement) {
 }
 
 function applyScopeFromRouteQuery(): boolean {
+  if (!subsiteEnabled.value) {
+    const changed = activeScope.value !== 'main' || filters.subsite_id !== ''
+    activeScope.value = 'main'
+    filters.subsite_id = ''
+    return changed
+  }
   const rawScope = typeof route.query.scope === 'string' ? route.query.scope.trim().toLowerCase() : ''
   const rawSubsiteId = typeof route.query.subsite_id === 'string' ? route.query.subsite_id.trim() : ''
   const validSubsite = /^\d+$/.test(rawSubsiteId) && Number(rawSubsiteId) > 0 ? rawSubsiteId : ''
@@ -863,7 +871,7 @@ function applyScopeFromRouteQuery(): boolean {
 }
 
 watch(
-  [() => route.query.scope, () => route.query.subsite_id],
+  [() => route.query.scope, () => route.query.subsite_id, subsiteEnabled],
   () => {
     if (applyScopeFromRouteQuery()) {
       announcements.value = []

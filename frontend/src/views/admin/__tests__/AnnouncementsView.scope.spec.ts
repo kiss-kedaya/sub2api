@@ -3,13 +3,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import AnnouncementsView from '../AnnouncementsView.vue'
 
-const { listAnnouncements, createAnnouncement, listSubsites, getAllGroups, routerReplace, routeQuery } = vi.hoisted(() => ({
+const { listAnnouncements, createAnnouncement, listSubsites, getAllGroups, routerReplace, routeQuery, appStoreState } = vi.hoisted(() => ({
   listAnnouncements: vi.fn(),
   createAnnouncement: vi.fn(),
   listSubsites: vi.fn(),
   getAllGroups: vi.fn(),
   routerReplace: vi.fn(),
   routeQuery: {} as Record<string, string>,
+  appStoreState: { subsiteEnabled: true },
 }))
 
 vi.mock('vue-router', () => ({
@@ -32,6 +33,9 @@ vi.mock('@/stores/app', () => ({
     showSuccess: vi.fn(),
     showError: vi.fn(),
     showInfo: vi.fn(),
+    get subsiteEnabled() {
+      return appStoreState.subsiteEnabled
+    },
   }),
 }))
 
@@ -73,6 +77,7 @@ const DataTableStub = {
 describe('AnnouncementsView main/subsite separation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    appStoreState.subsiteEnabled = true
     for (const k of Object.keys(routeQuery)) delete routeQuery[k]
     getAllGroups.mockResolvedValue([])
     listSubsites.mockResolvedValue({
@@ -183,6 +188,54 @@ describe('AnnouncementsView main/subsite separation', () => {
     expect(wrapper.get('[data-testid="table"]').attributes('data-cols')).toContain('subsite')
     expect(wrapper.find('[data-testid="row-73"]').text()).toContain('#42 Alpha Station')
     expect(wrapper.find('[data-testid="row-73"]').text()).toContain('alpha.example.test')
+    wrapper.unmount()
+  })
+
+  it('hides the subsite announcement scope bar and forces scope=main when subsiteEnabled is false', async () => {
+    appStoreState.subsiteEnabled = false
+    routeQuery.scope = 'subsite'
+    routeQuery.subsite_id = '42'
+
+    const wrapper = mount(AnnouncementsView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          TablePageLayout: { template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>' },
+          AdminPageHeader: { template: '<div><slot name="actions" /></div>' },
+          PageToolbar: { template: '<div><slot name="left" /><slot name="right" /></div>' },
+          DataTable: DataTableStub,
+          Pagination: true,
+          BaseDialog: true,
+          ConfirmDialog: true,
+          Select: { props: ['modelValue', 'options'], template: '<div data-testid="select-stub" />' },
+          EmptyState: true,
+          AdminRowAction: true,
+          AnnouncementTargetingEditor: true,
+          AnnouncementReadStatusDialog: true,
+          AnnouncementPopup: true,
+          TotpStepUpDialog: true,
+          UButton: { props: ['label'], template: '<button @click="$emit(\'click\')">{{ label }}</button>' },
+          UInput: true,
+          UBadge: { template: '<span><slot /></span>' },
+          UDropdownMenu: { template: '<div><slot /></div>' },
+          UIcon: true,
+          UAlert: true,
+          UForm: true,
+          UFormField: true,
+          UTextarea: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="announcements-scope-subsite"]').exists()).toBe(false)
+    expect(listSubsites).not.toHaveBeenCalled()
+    expect(listAnnouncements).toHaveBeenCalledWith(
+      1,
+      expect.any(Number),
+      expect.objectContaining({ scope: 'main', subsite_id: undefined }),
+      expect.anything()
+    )
     wrapper.unmount()
   })
 })

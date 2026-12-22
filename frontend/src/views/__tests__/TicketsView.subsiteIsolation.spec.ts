@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   listUsers: vi.fn(),
   showError: vi.fn(),
   showSuccess: vi.fn(),
+  subsiteEnabled: true,
 }))
 
 vi.mock('@/api/tickets', async (importOriginal) => ({
@@ -483,5 +484,18 @@ describe('AdminTicketsView main-site vs subsite isolation & mutation guard', () 
     await flushPromises()
     expect(view.text()).toContain('BobFresh')
     expect(view.text()).not.toContain('AliceStale')
+  })
+
+  it('hides the subsite ticket scope tab and skips listSubsites when subsiteEnabled is false', async () => {
+    mocks.subsiteEnabled = false
+    try {
+      mocks.list.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+      const { wrapper: view } = await mountView(true, '/admin/tickets')
+      expect(view.find('[data-testid="tickets-scope-bar"]').exists()).toBe(false)
+      expect(view.find('[data-testid="tickets-scope-subsite"]').exists()).toBe(false)
+      expect(mocks.listSubsites).not.toHaveBeenCalled()
+    } finally {
+      mocks.subsiteEnabled = true
+    }
   })
 })

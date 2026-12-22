@@ -11,6 +11,7 @@
             @change="handlePageChange(1)"
           />
           <Select
+            v-if="appStore.subsiteEnabled"
             v-model="sourceFilter"
             :options="sourceFilterOptions"
             class="w-full sm:w-36"
