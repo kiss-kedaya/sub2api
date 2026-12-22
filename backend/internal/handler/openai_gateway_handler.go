@@ -583,6 +583,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
+	if msg, ok := validateOpenAICompatTemperature(reqModel, "", openAICompatibleRequestPlatform(c.Request.Context(), apiKey), body, len(apiKey.CandidateGroupIDs()) <= 1 && service.ContextShouldStrictMessagesValidation(c)); !ok {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", msg)
+		return
+	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 	previousResponseID := strings.TrimSpace(service.RequestBodyTop(c, body).Get("previous_response_id").String())
 	if previousResponseID != "" {
@@ -1038,6 +1042,19 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			zap.Float64("load_skew", scheduleDecision.LoadSkew),
 		)
 		account := selection.Account
+		if len(body) > 0 {
+			resolvedModel := openAIChannelForwardModel(channelMapping, reqModel)
+			if accountMapped := strings.TrimSpace(account.GetMappedModel(resolvedModel)); accountMapped != "" {
+				resolvedModel = accountMapped
+			}
+			strictServingGroup := apiKey != nil && apiKey.Group != nil && apiKey.Group.StrictMessagesValidation
+			if msg, ok := validateOpenAICompatTemperature(reqModel, resolvedModel, account.Platform, body, strictServingGroup); !ok {
+				releaseRejectedKeyRouteSelection(selection)
+				retainedUsage.settle(nil)
+				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", msg, streamStarted)
+				return
+			}
+		}
 		if deferResponsesPricingGuard || routeGroupChanged {
 			postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 				c.Request.Context(), apiKey, subscription, channelMapping, account, reqModel, responsesPricingKind, imageSize, "",
@@ -2268,6 +2285,14 @@ func resolveOpenAIMessagesMetadataSession(c *gin.Context, sessionHash, promptCac
 	if promptCacheKey == "" {
 		if claudeSessionID := service.ClaudeCodeSessionIDFromHeader(c); claudeSessionID != "" {
 			return service.DeriveSessionHashFromSeed(claudeSessionID), promptCacheKey
+		}
+		// 结构化的 Anthropic metadata.user_id（含 JSON session_id 或旧版 user_*_session_*）
+		// 优先级高于内容回退哈希，避免多轮对话改工具/裁剪历史时在多账号池里粘性漂移；
+		// 非结构化 opaque user_id 仍回落到既有内容哈希保持兼容。
+		if userID := strings.TrimSpace(gjson.GetBytes(body, "metadata.user_id").String()); userID != "" {
+			if parsedUID := service.ParseMetadataUserID(userID); parsedUID != nil && parsedUID.SessionID != "" {
+				return service.DeriveSessionHashFromSeed(reqModel + "-" + parsedUID.SessionID), promptCacheKey
+			}
 		}
 	}
 	if sessionHash != "" {

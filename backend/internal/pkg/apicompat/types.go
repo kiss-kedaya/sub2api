@@ -310,34 +310,42 @@ func (u AnthropicUsage) HasPositiveCacheTokens() bool {
 // An explicit input_tokens=0 only replaces the earlier input value when the same
 // event also carries a positive cache bucket (see HasPositiveCacheTokens).
 func (u *AnthropicUsage) Merge(src AnthropicUsage) {
+	hasPositiveInput := src.InputTokens > 0 || src.HasPositiveCacheTokens()
 	if src.HasInputTokens() && (src.InputTokens != 0 || src.HasPositiveCacheTokens()) {
 		u.InputTokens, u.inputTokensPresent = src.InputTokens, true
 	}
 	if src.HasOutputTokens() {
 		u.OutputTokens, u.outputTokensPresent = src.OutputTokens, true
 	}
-	if src.HasCacheCreationInputTokens() {
+	if src.HasCacheCreationInputTokens() && (src.CacheCreationInputTokens != 0 || hasPositiveInput) {
 		u.CacheCreationInputTokens, u.cacheCreationInputTokensPresent = src.CacheCreationInputTokens, true
 		if src.CacheCreationInputTokens == 0 && src.CacheCreation == nil {
 			u.CacheCreation = nil
 		}
 	}
-	if src.HasCacheReadInputTokens() {
+	if src.HasCacheReadInputTokens() && (src.CacheReadInputTokens != 0 || hasPositiveInput) {
 		u.CacheReadInputTokens, u.cacheReadInputTokensPresent = src.CacheReadInputTokens, true
 	}
 	if src.CacheCreation != nil {
+		placeholderZeroTTL := !hasPositiveInput &&
+			(src.HasInputTokens() || src.HasCacheCreationInputTokens() || src.HasCacheReadInputTokens())
 		var detail AnthropicCacheCreation
 		if u.CacheCreation != nil {
 			detail = *u.CacheCreation
 		}
-		if src.CacheCreation.Ephemeral5mInputTokens != nil {
+		updatedDetail := false
+		if src.CacheCreation.Ephemeral5mInputTokens != nil && (*src.CacheCreation.Ephemeral5mInputTokens > 0 || !placeholderZeroTTL) {
 			detail.Ephemeral5mInputTokens = src.CacheCreation.Ephemeral5mInputTokens
+			updatedDetail = true
 		}
-		if src.CacheCreation.Ephemeral1hInputTokens != nil {
+		if src.CacheCreation.Ephemeral1hInputTokens != nil && (*src.CacheCreation.Ephemeral1hInputTokens > 0 || !placeholderZeroTTL) {
 			detail.Ephemeral1hInputTokens = src.CacheCreation.Ephemeral1hInputTokens
+			updatedDetail = true
 		}
-		u.CacheCreation = &detail
-		if !src.HasCacheCreationInputTokens() {
+		if updatedDetail {
+			u.CacheCreation = &detail
+		}
+		if !src.HasCacheCreationInputTokens() && updatedDetail {
 			u.CacheCreationInputTokens = 0
 			if detail.Ephemeral5mInputTokens != nil {
 				u.CacheCreationInputTokens += max(*detail.Ephemeral5mInputTokens, 0)

@@ -1240,6 +1240,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 			// issue #8407). A bare placeholder zero - what re-serializing
 			// relays emit - must keep the message_start input, otherwise the
 			// whole uncached-input bucket disappears from billing.
+			hasPositiveInputUsage := anthropicDeltaCarriesPositiveInputUsage(topUsage)
 			if v := topUsage.Get("input_tokens"); v.Exists() && v.Type != gjson.Null {
 				raw := int(v.Int())
 				val := clampNonNegativeInt(raw)
@@ -1251,24 +1252,41 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 				usage.OutputTokens = clampNonNegativeInt(int(v.Int()))
 			}
 			if v := topUsage.Get("cache_creation_input_tokens"); v.Exists() && v.Type != gjson.Null {
-				val := clampNonNegativeInt(int(v.Int()))
-				usage.CacheCreationInputTokens = val
-				if val == 0 && !topUsage.Get("cache_creation").IsObject() {
-					usage.CacheCreation5mTokens = 0
-					usage.CacheCreation1hTokens = 0
+				raw := int(v.Int())
+				val := clampNonNegativeInt(raw)
+				if val != 0 || (raw == 0 && hasPositiveInputUsage) {
+					usage.CacheCreationInputTokens = val
+					if val == 0 && !topUsage.Get("cache_creation").IsObject() {
+						usage.CacheCreation5mTokens = 0
+						usage.CacheCreation1hTokens = 0
+					}
 				}
 			}
 			if v := topUsage.Get("cache_read_input_tokens"); v.Exists() && v.Type != gjson.Null {
-				usage.CacheReadInputTokens = clampNonNegativeInt(int(v.Int()))
+				raw := int(v.Int())
+				val := clampNonNegativeInt(raw)
+				if val != 0 || (raw == 0 && hasPositiveInputUsage) {
+					usage.CacheReadInputTokens = val
+				}
 			}
 
 			cc5m := topUsage.Get("cache_creation.ephemeral_5m_input_tokens")
 			cc1h := topUsage.Get("cache_creation.ephemeral_1h_input_tokens")
-			if cc5m.Exists() {
-				usage.CacheCreation5mTokens = clampNonNegativeInt(int(cc5m.Int()))
+			placeholderZeroTTL := !hasPositiveInputUsage &&
+				(topUsage.Get("input_tokens").Exists() || topUsage.Get("cache_creation_input_tokens").Exists() || topUsage.Get("cache_read_input_tokens").Exists())
+			if cc5m.Exists() && cc5m.Type != gjson.Null {
+				raw := int(cc5m.Int())
+				val := clampNonNegativeInt(raw)
+				if val != 0 || (raw == 0 && !placeholderZeroTTL) {
+					usage.CacheCreation5mTokens = val
+				}
 			}
-			if cc1h.Exists() {
-				usage.CacheCreation1hTokens = clampNonNegativeInt(int(cc1h.Int()))
+			if cc1h.Exists() && cc1h.Type != gjson.Null {
+				raw := int(cc1h.Int())
+				val := clampNonNegativeInt(raw)
+				if val != 0 || (raw == 0 && !placeholderZeroTTL) {
+					usage.CacheCreation1hTokens = val
+				}
 			}
 			mergeAnthropicWebSearchRequests(usage, topUsage)
 		}
@@ -1337,6 +1355,13 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 // a real final value; a relay that merely re-serializes usage with a zero-value
 // input_tokens but no cache counters is not authoritative (see the
 // message_delta branch in parseSSEUsagePassthrough).
+func anthropicDeltaCarriesPositiveInputUsage(deltaUsage gjson.Result) bool {
+	if v := deltaUsage.Get("input_tokens"); v.Exists() && v.Type != gjson.Null && v.Int() > 0 {
+		return true
+	}
+	return anthropicDeltaCarriesPositiveCacheUsage(deltaUsage)
+}
+
 func anthropicDeltaCarriesPositiveCacheUsage(deltaUsage gjson.Result) bool {
 	for _, path := range []string{
 		"cache_read_input_tokens",
