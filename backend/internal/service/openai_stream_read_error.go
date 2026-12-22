@@ -118,6 +118,9 @@ func (s *OpenAIGatewayService) observeOpenAIUpstreamStreamReadError(
 	if s == nil || account == nil || account.ID <= 0 || err == nil || clientDisconnected {
 		return
 	}
+	if !account.IsCircuitBreakerEnabled() {
+		return
+	}
 	if ctx == nil || ctx.Err() != nil {
 		return
 	}

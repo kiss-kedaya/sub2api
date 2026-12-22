@@ -210,7 +210,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 		if routedKey != nil {
 			effectiveKey = routedKey
 		}
-		setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+		setOpsSelectedAccountModel(c, account)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlotWithFailover(c, effectiveKey.GroupID, sessionHash, selection, false, &streamStarted, reqLog, lastFailoverErr, nil)
 		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, effectiveKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, false, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
@@ -394,7 +394,7 @@ func (h *OpenAIGatewayHandler) FilesGet(c *gin.Context) {
 		return
 	}
 
-	setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+	setOpsSelectedAccountModel(c, account)
 	statusCode, body, headers, err := h.gatewayService.ForwardOpenAIFileMetadata(c.Request.Context(), c, account, http.MethodGet, fileID)
 	if err != nil {
 		reqLog.Warn("openai_files.get_upstream_failed", zap.Int64("account_id", account.ID), zap.String("file_id", fileID), zap.Error(err))
@@ -442,7 +442,7 @@ func (h *OpenAIGatewayHandler) FilesDelete(c *gin.Context) {
 		return
 	}
 
-	setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+	setOpsSelectedAccountModel(c, account)
 	statusCode, body, headers, err := h.gatewayService.ForwardOpenAIFileMetadata(c.Request.Context(), c, account, http.MethodDelete, fileID)
 	if err != nil {
 		reqLog.Warn("openai_files.delete_upstream_failed", zap.Int64("account_id", account.ID), zap.String("file_id", fileID), zap.Error(err))
@@ -504,7 +504,7 @@ func (h *OpenAIGatewayHandler) FilesContent(c *gin.Context) {
 		defer userReleaseFunc()
 	}
 
-	setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+	setOpsSelectedAccountModel(c, account)
 	if err := h.gatewayService.ForwardOpenAIFileContent(c.Request.Context(), c, account, fileID, rec.Filename); err != nil {
 		reqLog.Warn("openai_files.content_upstream_failed", zap.Int64("account_id", account.ID), zap.String("file_id", fileID), zap.Error(err))
 		if !c.Writer.Written() {

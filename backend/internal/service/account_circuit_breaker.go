@@ -80,6 +80,8 @@ const (
 	circuitRequestSweepEvery = 10 * time.Second
 )
 
+var errAccountCircuitDisabled = errors.New("account circuit breaker: disabled for account")
+
 // AccountCircuitBreakerSettings 是归一化后的断路器参数。
 type AccountCircuitBreakerSettings struct {
 	Enabled        bool
@@ -517,6 +519,33 @@ func attemptPlatform(ctx context.Context, accountID int64) string {
 	return ""
 }
 
+// accountCircuitBreakerDisabled 报告当前请求所选账号是否显式关闭了账号级自动熔断。
+// 必须同时校验 ctx 里的 AccountID 与本次尝试的 accountID 一致，防止切换账号后误沿用上一个账号的开关。
+func accountCircuitBreakerDisabled(ctx context.Context, accountID int64) bool {
+	if ctx == nil || accountID <= 0 {
+		return false
+	}
+	if aid, _ := ctx.Value(ctxkey.AccountID).(int64); aid != accountID {
+		return false
+	}
+	disabled, _ := ctx.Value(ctxkey.AccountCircuitBreakerDisabled).(bool)
+	return disabled
+}
+
+// resetIfOpen 在账号已被关闭熔断时，顺手清掉本进程可能残留的旧冷却态（例如别的副本刚关掉开关）。
+func (b *AccountCircuitBreaker) resetIfOpen(accountID int64) {
+	if b == nil || accountID <= 0 {
+		return
+	}
+	v, ok := b.states.Load(accountID)
+	if !ok {
+		return
+	}
+	if st, ok := v.(*accountCircuitState); ok && st.openUntil.Load() != 0 {
+		b.Reset(accountID)
+	}
+}
+
 // ObserveUpstreamAttempt 记录一次对账号的上游尝试的结果（实现 UpstreamAttemptObserver）。
 //
 // 只统计真实网关流量（见 isGatewayAttempt）。失败口径见 classifyUpstreamAttempt。
@@ -529,6 +558,9 @@ func (b *AccountCircuitBreaker) ObserveUpstreamAttempt(ctx context.Context, acco
 // 传输层只在这里返回 true 时才预读响应体，其余请求不多读一个字节。
 func (b *AccountCircuitBreaker) WantsAttemptBody(ctx context.Context, accountID int64, statusCode int) bool {
 	if b == nil || !b.enabled || accountID <= 0 || ctx == nil {
+		return false
+	}
+	if accountCircuitBreakerDisabled(ctx, accountID) {
 		return false
 	}
 	if !isGatewayAttempt(ctx, accountID) {
@@ -548,6 +580,10 @@ func (b *AccountCircuitBreaker) ObserveUpstreamAttemptBody(ctx context.Context, 
 // in-bucket 200-header observation to failed so total is not double-counted.
 func (b *AccountCircuitBreaker) ObserveUpstreamStreamError(ctx context.Context, accountID int64, err error) {
 	if b == nil || !b.enabled || accountID <= 0 || ctx == nil || err == nil {
+		return
+	}
+	if accountCircuitBreakerDisabled(ctx, accountID) {
+		b.resetIfOpen(accountID)
 		return
 	}
 	if ctx.Err() != nil {
@@ -629,6 +665,10 @@ func (b *AccountCircuitBreaker) recordStreamError(id int64, ctx context.Context)
 
 func (b *AccountCircuitBreaker) observe(ctx context.Context, accountID int64, statusCode int, err error, body []byte) {
 	if b == nil || !b.enabled || accountID <= 0 || ctx == nil {
+		return
+	}
+	if accountCircuitBreakerDisabled(ctx, accountID) {
+		b.resetIfOpen(accountID)
 		return
 	}
 	if !isGatewayAttempt(ctx, accountID) {
@@ -784,17 +824,19 @@ func (b *AccountCircuitBreaker) maybeTrip(st *accountCircuitState, nowN int64, e
 
 func (b *AccountCircuitBreaker) trip(st *accountCircuitState, nowN int64, epoch uint64) {
 	st.tripMu.Lock()
-	defer st.tripMu.Unlock()
 
 	// 抢到锁后重新判断：别的 goroutine 可能刚熔断过（状态已打开、窗口已清零）。
 	if open := st.openUntil.Load(); open != 0 && nowN < open {
+		st.tripMu.Unlock()
 		return
 	}
 	if nowN < st.nextEval.Load() {
+		st.tripMu.Unlock()
 		return
 	}
 	v := b.evaluate(st, epoch)
 	if !v.trip {
+		st.tripMu.Unlock()
 		return
 	}
 	total, failed := v.total, v.failed
@@ -803,6 +845,7 @@ func (b *AccountCircuitBreaker) trip(st *accountCircuitState, nowN int64, epoch 
 	if blocked, vs := b.valveBlocks(platform, st.id, nowN, epoch); blocked {
 		st.nextEval.Store(nowN + int64(circuitValveRecheckDelay))
 		b.stats.valveBlocked.Add(1)
+		st.tripMu.Unlock()
 		if b.valve.shouldLog(platform, nowN) {
 			b.log.Error("account_circuit_breaker.valve_blocked",
 				zap.String("platform", platform),
@@ -843,6 +886,7 @@ func (b *AccountCircuitBreaker) trip(st *accountCircuitState, nowN int64, epoch 
 	}
 	trip.Reason = fmt.Sprintf("%s %.1f%% of %d upstream attempts failed in %s",
 		accountCircuitBreakerReasonPrefix, float64(failed)*100/float64(total), total, formatCircuitWindow(v.window))
+	st.tripMu.Unlock()
 
 	if last := st.lastTripLog.Load(); last == 0 || nowN-last >= int64(circuitLogThrottle) {
 		st.lastTripLog.Store(nowN)
@@ -902,7 +946,12 @@ func (b *AccountCircuitBreaker) persistTrip(st *accountCircuitState, trip Accoun
 		defer b.inflight.Add(-1)
 		ctx, cancel := context.WithTimeout(context.Background(), circuitPersistTimeout)
 		defer cancel()
-		if err := b.persistSafely(ctx, trip); err != nil {
+		err := b.persistSafely(ctx, trip)
+		if errors.Is(err, errAccountCircuitDisabled) {
+			b.Reset(trip.AccountID)
+			return
+		}
+		if err != nil {
 			b.persistFailed(st, trip, err)
 			return
 		}

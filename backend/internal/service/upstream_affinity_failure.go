@@ -700,7 +700,7 @@ func invalidateUpstreamAffinityWithHealthForContext(ctx context.Context, c *gin.
 
 func (s *GatewayService) InvalidateUpstreamAffinity(ctx context.Context, c *gin.Context, groupID *int64, session string, account *Account, err error) {
 	if s != nil {
-		invalidateUpstreamAffinityWithHealthForContext(ctx, c, s.cache, &s.asyncSessionWrites, s.routeGroupHealthTracker(), groupID, []string{session}, account, err, account != nil && s.rateLimitService.AccountCircuitOpen(account.ID))
+		invalidateUpstreamAffinityWithHealthForContext(ctx, c, s.cache, &s.asyncSessionWrites, s.routeGroupHealthTracker(), groupID, []string{session}, account, err, account != nil && account.IsCircuitBreakerEnabled() && s.rateLimitService.AccountCircuitOpen(account.ID))
 	}
 }
 
@@ -712,7 +712,7 @@ func (s *OpenAIGatewayService) InvalidateUpstreamAffinity(ctx context.Context, c
 	if legacy := s.openAILegacySessionCacheKey(ctx, session); legacy != "" {
 		keys = append(keys, legacy)
 	}
-	invalidateUpstreamAffinityWithHealthForContext(ctx, c, s.cache, &s.asyncSessionWrites, s.routeGroupHealthTracker(), groupID, keys, account, err, account != nil && s.rateLimitService.AccountCircuitOpen(account.ID))
+	invalidateUpstreamAffinityWithHealthForContext(ctx, c, s.cache, &s.asyncSessionWrites, s.routeGroupHealthTracker(), groupID, keys, account, err, account != nil && account.IsCircuitBreakerEnabled() && s.rateLimitService.AccountCircuitOpen(account.ID))
 }
 
 // selectWithUpstreamPreferences preserves all caller exclusions (profit veto,

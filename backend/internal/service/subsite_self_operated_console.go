@@ -796,6 +796,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamRateGuardExtra(extra); err != nil {
 			return nil, err
 		}
+		if err := ValidateAccountCircuitBreakerExtra(extra); err != nil {
+			return nil, err
+		}
 		if err := ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra); err != nil {
 			return nil, err
 		}
@@ -1118,6 +1121,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 		if err := ValidateUpstreamRateGuardExtra(clonedExtra); err != nil {
 			return nil, err
 		}
+		if err := ValidateAccountCircuitBreakerExtra(clonedExtra); err != nil {
+			return nil, err
+		}
 		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {
 			return nil, err
 		}
@@ -1355,6 +1361,11 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 	}
 	evaluateAndApplyAccountUpstreamRateGuard(ctx, s.accountRepo, s.groupRepo, account.ID, timezone.Now())
 	reconcileAccountUpstreamBalancePauseOnConfigChange(ctx, s.accountRepo, account.ID)
+	if !account.IsCircuitBreakerEnabled() && account.TempUnschedulableUntil != nil && isAutoCircuitBreakerTempUnschedReason(account.TempUnschedulableReason) {
+		if clearErr := s.accountRepo.ClearTempUnschedulable(ctx, account.ID); clearErr != nil {
+			slog.Warn("subsite_account_circuit_breaker_disable_clear_temp_unsched_failed", "account_id", account.ID, "error", clearErr)
+		}
+	}
 	if !equalBillingMultiplier(previousRate, account.BillingRateMultiplier()) {
 		effectiveGroupIDs := prevGroupIDs
 		if input.GroupIDs != nil {

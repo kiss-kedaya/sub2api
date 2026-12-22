@@ -784,32 +784,33 @@ var ErrRPMStatusUnavailable = infraerrors.New(http.StatusNotImplemented, "RPM_ST
 
 // adminServiceImpl implements AdminService
 type adminServiceImpl struct {
-	cfg                  *config.Config
-	userRepo             UserRepository
-	groupRepo            GroupRepository
-	groupDuplicateRepo   GroupDuplicateRepository
-	emptyGroupDeleteRepo EmptyGroupDeleteRepository
-	accountRepo          AccountRepository
-	accountDuplicateRepo AccountDuplicateRepository
-	accountBillingRepo   AccountBillingSettingsRepository
-	proxyRepo            ProxyRepository
-	apiKeyRepo           APIKeyRepository
-	redeemCodeRepo       RedeemCodeRepository
-	userGroupRateRepo    UserGroupRateRepository
-	userRPMCache         UserRPMCache
-	billingCacheService  *BillingCacheService
-	proxyProber          ProxyExitInfoProber
-	proxyLatencyCache    ProxyLatencyCache
-	authCacheInvalidator APIKeyAuthCacheInvalidator
-	entClient            *dbent.Client // 用于开启数据库事务
-	settingService       *SettingService
-	defaultSubAssigner   DefaultSubscriptionAssigner
-	userSubRepo          UserSubscriptionRepository
-	privacyClientFactory PrivacyClientFactory
-	runtimeBlocker       AccountRuntimeBlocker
-	affiliateService     adminRechargeAffiliateAccruer
-	compositeRouteRepo   CompositeModelRouteRepository
-	compositeResolver    *CompositeRouteResolver
+	cfg                    *config.Config
+	userRepo               UserRepository
+	groupRepo              GroupRepository
+	groupDuplicateRepo     GroupDuplicateRepository
+	emptyGroupDeleteRepo   EmptyGroupDeleteRepository
+	accountRepo            AccountRepository
+	accountDuplicateRepo   AccountDuplicateRepository
+	accountBillingRepo     AccountBillingSettingsRepository
+	proxyRepo              ProxyRepository
+	apiKeyRepo             APIKeyRepository
+	redeemCodeRepo         RedeemCodeRepository
+	userGroupRateRepo      UserGroupRateRepository
+	userRPMCache           UserRPMCache
+	billingCacheService    *BillingCacheService
+	proxyProber            ProxyExitInfoProber
+	proxyLatencyCache      ProxyLatencyCache
+	authCacheInvalidator   APIKeyAuthCacheInvalidator
+	entClient              *dbent.Client // 用于开启数据库事务
+	settingService         *SettingService
+	defaultSubAssigner     DefaultSubscriptionAssigner
+	userSubRepo            UserSubscriptionRepository
+	privacyClientFactory   PrivacyClientFactory
+	runtimeBlocker         AccountRuntimeBlocker
+	circuitBreakerResetter func(ctx context.Context, accountID int64, clearTempUnschedCache bool)
+	affiliateService       adminRechargeAffiliateAccruer
+	compositeRouteRepo     CompositeModelRouteRepository
+	compositeResolver      *CompositeRouteResolver
 	// 分组平台变更后用来失效渠道缓存；可为 nil（缓存会在 TTL 到期后自然重建）
 	channelCacheInvalidator ChannelCacheInvalidator
 	// 分组改价后异步通知订阅该分组的用户；可为 nil
@@ -822,6 +823,16 @@ type adminServiceImpl struct {
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	// 分组变更后失效模型广场缓存（并广播跨实例失效）；可为 nil
 	modelPlazaInvalidator func()
+}
+
+// SetAccountCircuitBreakerResetter wires an optional callback invoked when an
+// admin disables an account's automatic circuit breaker so any in-process
+// cooldown/runtime block is cleared immediately.
+func (s *adminServiceImpl) SetAccountCircuitBreakerResetter(fn func(ctx context.Context, accountID int64, clearTempUnschedCache bool)) {
+	if s == nil {
+		return
+	}
+	s.circuitBreakerResetter = fn
 }
 
 // SetModelPlazaCacheInvalidator wires a callback invoked after group mutations

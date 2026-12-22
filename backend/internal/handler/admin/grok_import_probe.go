@@ -232,5 +232,12 @@ func ProvideAccountHandler(
 	handler.grokImportProber = grokQuotaService
 	handler.modelWhitelistAutoSync = modelWhitelistAutoSync
 	handler.cfg = cfg
+	if rateLimitService != nil {
+		if setter, ok := adminService.(interface {
+			SetAccountCircuitBreakerResetter(func(ctx context.Context, accountID int64, clearTempUnschedCache bool))
+		}); ok {
+			setter.SetAccountCircuitBreakerResetter(rateLimitService.ClearAccountCircuitBreakerRuntime)
+		}
+	}
 	return handler
 }

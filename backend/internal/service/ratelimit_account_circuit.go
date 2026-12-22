@@ -49,10 +49,42 @@ func (s *RateLimitService) AccountCircuitOpen(accountID int64) bool {
 	return s.circuitBreaker.IsOpen(accountID)
 }
 
+// ClearAccountCircuitBreakerRuntime 在关闭账号级熔断开关后清理本进程内存断路器、
+// 运行时阻断以及（如有需要）Redis 中的临时不可调度缓存。
+func (s *RateLimitService) ClearAccountCircuitBreakerRuntime(ctx context.Context, accountID int64, clearTempUnschedCache bool) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.circuitBreaker.Reset(accountID)
+	if clearTempUnschedCache && s.tempUnschedCache != nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if err := s.tempUnschedCache.DeleteTempUnsched(ctx, accountID); err != nil {
+			logger.L().With(zap.String("component", "service.account_circuit_breaker")).Warn(
+				"account_circuit_breaker.clear_temp_unsched_cache_failed",
+				zap.Int64("account_id", accountID),
+				zap.Error(err),
+			)
+		}
+	}
+	if s.runtimeBlocker != nil {
+		s.runtimeBlocker.ClearAccountSchedulingBlock(accountID)
+	}
+}
+
 // persistAccountCircuitTrip 是断路器的持久化回调：把账号写成临时不可调度。
 func (s *RateLimitService) persistAccountCircuitTrip(ctx context.Context, trip AccountCircuitTrip) error {
 	if s == nil || s.accountRepo == nil {
 		return errCircuitBreakerNoRepo
+	}
+	// 冷路径兜底核验：仅在实际触发熔断时查一次库，防止无完整 Account 对象或跨副本刚关闭开关的账号被误熔断。
+	if acc, err := s.accountRepo.GetByID(ctx, trip.AccountID); err == nil && acc != nil && !acc.IsCircuitBreakerEnabled() {
+		logger.L().With(zap.String("component", "service.account_circuit_breaker")).Info(
+			"account_circuit_breaker.skipped_disabled",
+			zap.Int64("account_id", trip.AccountID),
+		)
+		return errAccountCircuitDisabled
 	}
 	if err := s.accountRepo.SetTempUnschedulable(ctx, trip.AccountID, trip.Until, trip.Reason); err != nil {
 		return err

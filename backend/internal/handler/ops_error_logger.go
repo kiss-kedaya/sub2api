@@ -517,11 +517,25 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform string, acc
 			name = strings.TrimSpace(accountName[0])
 		}
 		// Publish strings with the selected ID, never a mutable account object.
-		// An ID-only selection must also clear the previous account's name.
+		// An ID-only selection must also clear the previous account's name and
+		// circuit-breaker override so failover never leaks per-account state.
 		ctx = context.WithValue(ctx, ctxkey.AccountName, name)
+		ctx = context.WithValue(ctx, ctxkey.AccountCircuitBreakerDisabled, false)
 		if p := strings.TrimSpace(platform); p != "" {
 			ctx = context.WithValue(ctx, ctxkey.Platform, p)
 		}
+		c.Request = c.Request.WithContext(ctx)
+		c.Set(service.UsageInflightRequestContextKey, ctx)
+	}
+}
+
+func setOpsSelectedAccountModel(c *gin.Context, account *service.Account) {
+	if c == nil || account == nil || account.ID <= 0 {
+		return
+	}
+	setOpsSelectedAccount(c, account.ID, account.Platform, account.Name)
+	if !account.IsCircuitBreakerEnabled() && c.Request != nil {
+		ctx := context.WithValue(c.Request.Context(), ctxkey.AccountCircuitBreakerDisabled, true)
 		c.Request = c.Request.WithContext(ctx)
 		c.Set(service.UsageInflightRequestContextKey, ctx)
 	}

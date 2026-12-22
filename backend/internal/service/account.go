@@ -17,6 +17,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/geminicli"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
@@ -1415,6 +1416,47 @@ func (a *Account) IsCustomErrorCodesEnabled() bool {
 		}
 	}
 	return false
+}
+
+// AccountExtraKeyCircuitBreakerEnabled stores the per-account toggle for
+// automatic upstream error-rate circuit breaking. Absent/nil means enabled (default).
+const AccountExtraKeyCircuitBreakerEnabled = "circuit_breaker_enabled"
+
+// IsCircuitBreakerEnabled reports whether automatic circuit breaking is enabled
+// for this account. Defaults to true when not explicitly set to false.
+func (a *Account) IsCircuitBreakerEnabled() bool {
+	if a == nil || a.Extra == nil {
+		return true
+	}
+	raw, exists := a.Extra[AccountExtraKeyCircuitBreakerEnabled]
+	if !exists || raw == nil {
+		return true
+	}
+	enabled, ok := raw.(bool)
+	if !ok {
+		return true
+	}
+	return enabled
+}
+
+// ValidateAccountCircuitBreakerExtra validates optional extra["circuit_breaker_enabled"].
+// Explicit nil is normalized by removing the key (falling back to default enabled).
+func ValidateAccountCircuitBreakerExtra(extra map[string]any) error {
+	if extra == nil {
+		return nil
+	}
+	raw, exists := extra[AccountExtraKeyCircuitBreakerEnabled]
+	if !exists {
+		return nil
+	}
+	if raw == nil {
+		delete(extra, AccountExtraKeyCircuitBreakerEnabled)
+		return nil
+	}
+	if _, ok := raw.(bool); !ok {
+		return infraerrors.BadRequest("INVALID_CIRCUIT_BREAKER_ENABLED", "circuit_breaker_enabled must be a boolean")
+	}
+	return nil
 }
 
 // IsRelayAPIKeyAccount reports whether this account is an API key that points at

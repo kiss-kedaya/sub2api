@@ -258,4 +258,26 @@ func TestGatewayHandlerResponsesPropagatesAccountIdentityAndPlatformToCircuitBre
 		require.Equal(t, service.PlatformAnthropic, (*tripsDisabled)[0].Platform)
 		require.Equal(t, "claude-disabled-400", (*tripsDisabled)[0].AccountName)
 	})
+
+	t.Run("anthropic /v1/messages account with circuit_breaker_enabled=false does not trip on repeated 503", func(t *testing.T) {
+		noBreakerAcct := &service.Account{
+			ID: 9215, Name: "claude-no-cb", Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true, Concurrency: 50,
+			Credentials: map[string]any{"api_key": "ant-test-key", "pool_mode": true},
+			Extra:       map[string]any{service.AccountExtraKeyCircuitBreakerEnabled: false},
+		}
+		hNoCB, keyNoCB, grpNoCB, breakerNoCB, tripsNoCB, tripsMu := newFixture(t, service.PlatformAnthropic, noBreakerAcct, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"api_error","message":"upstream busy"}}`))
+		})
+		for i := 0; i < 25; i++ {
+			_ = send(hNoCB.Messages, keyNoCB, grpNoCB, "/v1/messages", `{"model":"claude-sonnet-4-5","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
+		}
+		require.False(t, breakerNoCB.IsOpen(noBreakerAcct.ID), "account with circuit_breaker_enabled=false must never trip")
+		require.Zero(t, breakerNoCB.Stats().Observed)
+		tripsMu.Lock()
+		defer tripsMu.Unlock()
+		require.Empty(t, *tripsNoCB)
+	})
 }
