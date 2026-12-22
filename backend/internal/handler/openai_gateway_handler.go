@@ -979,6 +979,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "video_read_not_supported", "Unsupported tool type: video_read", streamStarted, false)
 					return
 				}
+				if errors.Is(err, service.ErrOpenAIAudioVideoUnsupported) {
+					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+					h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "audio_input_not_supported", "Audio or video input is not supported on this route", streamStarted, false)
+					return
+				}
 				if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {
 					cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel, requestPlatform)
 					if cls.ModelNotFound {
@@ -4125,6 +4130,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			} else if errors.Is(err, service.ErrOpenAIVideoReadUnsupported) {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Unsupported tool type: video_read")
+			} else if errors.Is(err, service.ErrOpenAIAudioVideoUnsupported) {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Audio or video input is not supported on this route")
 			} else if accountSlotBusySeen {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
 			} else {

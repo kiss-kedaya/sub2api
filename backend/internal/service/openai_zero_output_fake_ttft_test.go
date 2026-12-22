@@ -514,6 +514,118 @@ func TestStreamRawChatCompletions_KeepaliveAndWhitespaceDoNotLockOutputOrFakeTTF
 	})
 }
 
+func TestOpenAIStreamFakeTTFTSpaceMessageDoneBeforeFailedStillFailsOver(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// Mirrors fake-TTFT relays (resp_ft_...) that emit a whitespace-only message
+	// item (delta=" " + .done + content_part.done + output_item.done) right before
+	// response.failed carrying codex_unsupported_capability without an error.type.
+	failedPayload := `{"response":{"created_at":1797947338,"error":{"code":"codex_unsupported_capability","message":"codex 暂不支持音频或视频输入"},"id":"resp_ft_test","model":"gpt-6.3-astra","object":"response","output":[{"content":[{"annotations":[],"logprobs":[],"text":" ","type":"output_text"}],"id":"item_ws","role":"assistant","status":"completed","type":"message"}],"status":"failed"},"sequence_number":8,"type":"response.failed"}`
+	require.Equal(t, http.StatusBadRequest, openAIStreamFailedEventSemanticStatus([]byte(failedPayload), "codex 暂不支持音频或视频输入"))
+
+	streamBody := strings.Join([]string{
+		`event: response.created`,
+		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_ft_test","status":"in_progress"}}`,
+		"",
+		`event: response.in_progress`,
+		`data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_ft_test","status":"in_progress"}}`,
+		"",
+		`event: response.output_item.added`,
+		`data: {"type":"response.output_item.added","sequence_number":2,"item":{"id":"item_ws","type":"message","role":"assistant","status":"in_progress","content":[]}}`,
+		"",
+		`event: response.content_part.added`,
+		`data: {"type":"response.content_part.added","sequence_number":3,"part":{"type":"output_text","text":""}}`,
+		"",
+		`event: response.output_text.delta`,
+		`data: {"type":"response.output_text.delta","sequence_number":4,"delta":" "}`,
+		"",
+		`event: response.output_text.done`,
+		`data: {"type":"response.output_text.done","sequence_number":5,"text":" "}`,
+		"",
+		`event: response.content_part.done`,
+		`data: {"type":"response.content_part.done","sequence_number":6,"part":{"type":"output_text","text":" "}}`,
+		"",
+		`event: response.output_item.done`,
+		`data: {"type":"response.output_item.done","sequence_number":7,"item":{"id":"item_ws","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":" "}]}}`,
+		"",
+		`event: response.failed`,
+		`data: ` + failedPayload,
+		"",
+	}, "\n")
+
+	for _, passthrough := range []bool{false, true} {
+		name := "native"
+		if passthrough {
+			name = "passthrough"
+		}
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_ft"}},
+				Body:       io.NopCloser(strings.NewReader(streamBody)),
+			}
+			svc := &OpenAIGatewayService{
+				cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			}
+			account := &Account{ID: 77, Name: "fake-ttft-relay", Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+
+			var err error
+			if passthrough {
+				_, err = svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-6.3-astra", "gpt-6.3-astra")
+			} else {
+				_, err = svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-6.3-astra", "gpt-6.3-astra")
+			}
+
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr, "whitespace-only .done/item.done before response.failed must keep pre-output failover open")
+			require.Equal(t, OpenAISubscriptionSharingUnsupportedCapabilityReason, failoverErr.Reason)
+			require.Equal(t, http.StatusBadRequest, failoverErr.StatusCode)
+			require.Equal(t, http.StatusBadRequest, failoverErr.ClientStatusCode)
+			require.False(t, c.Writer.Written(), "HTTP 200 SSE must not commit before real output")
+			require.Empty(t, rec.Body.String())
+		})
+	}
+
+	// Legitimate whitespace-only completed reply with usage must still flush cleanly.
+	completedBody := strings.Join([]string{
+		`event: response.created`,
+		`data: {"type":"response.created","response":{"id":"resp_ws_ok","status":"in_progress"}}`,
+		"",
+		`event: response.output_text.delta`,
+		`data: {"type":"response.output_text.delta","delta":" "}`,
+		"",
+		`event: response.output_text.done`,
+		`data: {"type":"response.output_text.done","text":" "}`,
+		"",
+		`event: response.completed`,
+		`data: {"type":"response.completed","response":{"id":"resp_ws_ok","status":"completed","output":[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":" "}]}],"usage":{"input_tokens":5,"output_tokens":1}}}`,
+		"",
+	}, "\n")
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(completedBody)),
+	}
+	svc := &OpenAIGatewayService{
+		cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+	}
+	account := &Account{ID: 78, Name: "ok-acc", Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	_, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-6.3-astra", "gpt-6.3-astra")
+	require.NoError(t, err)
+	require.Contains(t, rec.Body.String(), `"text":" "`)
+	require.Contains(t, rec.Body.String(), `"type":"response.completed"`)
+
+	// WS token helper stays consistent for whitespace-only output_text.done.
+	require.False(t, isOpenAIWSTokenEventWithPayload("response.output_text.done", []byte(`{"type":"response.output_text.done","text":" "}`)))
+	require.True(t, isOpenAIWSTokenEventWithPayload("response.output_text.done", []byte(`{"type":"response.output_text.done","text":"ok"}`)))
+}
+
 func TestClearOpsUpstreamStatusCode(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 

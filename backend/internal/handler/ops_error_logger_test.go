@@ -1835,6 +1835,12 @@ func TestParseOpsSSEFailure_TopLevelErrorsAndUnknownStatus(t *testing.T) {
 			wantStatus: http.StatusBadGateway,
 		},
 		{
+			name:       "codex unsupported capability without error type",
+			body:       "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"code\":\"codex_unsupported_capability\",\"message\":\"codex 暂不支持音频或视频输入\"}}}\n\n",
+			wantType:   "invalid_request_error",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
 			name:       "explicit terminal status",
 			body:       "event: error\ndata: {\"type\":\"error\",\"status_code\":429,\"code\":\"new_rate_code\",\"message\":\"slow down\"}\n\n",
 			wantType:   "api_error",

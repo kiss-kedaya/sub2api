@@ -1356,6 +1356,13 @@ func isTokenEventWithPayload(eventType string, message []byte) bool {
 				return false
 			}
 		}
+	case "response.output_text.done":
+		if len(message) > 0 {
+			txt := gjson.GetBytes(message, "text")
+			if txt.Exists() && txt.Type == gjson.String && strings.TrimSpace(txt.Str) == "" {
+				return false
+			}
+		}
 	}
 	return true
 }
