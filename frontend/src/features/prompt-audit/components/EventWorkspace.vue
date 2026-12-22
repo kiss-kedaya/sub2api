@@ -139,6 +139,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import Pagination from '@/components/common/Pagination.vue'
+import { writeClipboardText } from '@/utils/clipboard'
 import type { PromptAuditEvent, PromptEventFilters } from '../types'
 import { cloneData, emptyEventFilters, SCANNER_CATALOG } from '../viewModel'
 
@@ -255,7 +256,7 @@ function identityLines(event: PromptAuditEvent) {
   ]
 }
 function copy(value: string) {
-  void navigator.clipboard?.writeText(value)
+  void writeClipboardText(value)
 }
 function filtersChanged() {
   emit('filters-change', cloneData(localFilters))

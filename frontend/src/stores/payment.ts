@@ -1,26 +1,23 @@
 /**
  * Payment Store
- * Manages payment configuration, current order state, and subscription plans
+ * Manages tenant-scoped payment configuration and order operations
  */
 
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { paymentAPI } from '@/api/payment'
-import type { PaymentConfig, PaymentOrder, SubscriptionPlan, ApiSubscriptionPlan, CreateOrderRequest } from '@/types/payment'
+import type { PaymentConfig, PaymentOrder, CreateOrderRequest } from '@/types/payment'
 
 export const usePaymentStore = defineStore('payment', () => {
   // ==================== State ====================
 
-  /** Payment configuration from backend */
+  /** Payment configuration from backend (tenant-scoped) */
   const config = ref<PaymentConfig | null>(null)
-  /** Currently active order (for payment flow) */
-  const currentOrder = ref<PaymentOrder | null>(null)
-  /** Available subscription plans */
-  const plans = ref<SubscriptionPlan[]>([])
 
   const configLoading = ref(false)
   const configLoaded = ref(false)
   let configPromise: Promise<PaymentConfig | null> | null = null
+  let configGeneration = 0
 
   // ==================== Actions ====================
 
@@ -34,40 +31,27 @@ export const usePaymentStore = defineStore('payment', () => {
   }
 
   async function loadConfig(): Promise<PaymentConfig | null> {
+    const gen = configGeneration
     configLoading.value = true
     try {
       const response = await paymentAPI.getConfig()
+      if (gen !== configGeneration) return null
       config.value = response.data
       configLoaded.value = true
       return config.value
     } catch (error: unknown) {
+      if (gen !== configGeneration) return null
       console.error('[payment] Failed to fetch config:', error)
       return null
     } finally {
-      configLoading.value = false
-      configPromise = null
+      if (gen === configGeneration) {
+        configLoading.value = false
+        configPromise = null
+      }
     }
   }
 
-  /** Fetch available subscription plans */
-  async function fetchPlans(): Promise<SubscriptionPlan[]> {
-    try {
-      const response = await paymentAPI.getPlans()
-      // Backend returns features as newline-separated string; parse to array
-      plans.value = (response.data || []).map((p: ApiSubscriptionPlan) => ({
-        ...p,
-        features: typeof p.features === 'string'
-          ? p.features.split('\n').map((f: string) => f.trim()).filter(Boolean)
-          : (p.features || []),
-      }))
-      return plans.value
-    } catch (error: unknown) {
-      console.error('[payment] Failed to fetch plans:', error)
-      return []
-    }
-  }
-
-  /** Create a new order and set it as current */
+  /** Create a new order */
   async function createOrder(params: CreateOrderRequest) {
     const response = await paymentAPI.createOrder(params)
     return response.data
@@ -77,32 +61,29 @@ export const usePaymentStore = defineStore('payment', () => {
   async function pollOrderStatus(orderId: number): Promise<PaymentOrder | null> {
     try {
       const response = await paymentAPI.getOrder(orderId)
-      const order = response.data
-      if (currentOrder.value?.id === orderId) {
-        currentOrder.value = order
-      }
-      return order
+      return response.data
     } catch (error: unknown) {
       console.error('[payment] Failed to poll order status:', error)
       return null
     }
   }
 
-  /** Clear current order state */
-  function clearCurrentOrder() {
-    currentOrder.value = null
+  /** Clear cached tenant-scoped payment configuration on session/account change */
+  function clear() {
+    configGeneration += 1
+    config.value = null
+    configLoaded.value = false
+    configLoading.value = false
+    configPromise = null
   }
 
   return {
     config,
-    currentOrder,
-    plans,
     configLoading,
     configLoaded,
     fetchConfig,
-    fetchPlans,
     createOrder,
     pollOrderStatus,
-    clearCurrentOrder
+    clear
   }
 })

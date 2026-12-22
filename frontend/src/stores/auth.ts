@@ -10,6 +10,7 @@ import { authAPI, isTotp2FARequired, type LoginResponse } from '@/api/auth'
 import { passkeyAPI } from '@/api/passkey'
 import { clearUserDialogDrafts, setDialogDraftUserIdResolver } from '@/composables/useDialogDraft'
 import { resetKeyRotationGate } from '@/composables/useKeyRotationGate'
+import { clearStepUpSkip } from '@/composables/useStepUpSkip'
 import { resetTodaySpendCache } from '@/composables/useTodaySpendSummary'
 import { resetRouteDataPrefetchCooldowns } from '@/router/routePrefetchRegistry'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
@@ -176,16 +177,20 @@ export const useAuthStore = defineStore('auth', () => {
     return `${currentUser.id}:${currentUser.role ?? 'user'}:${origin}:${tenantState}:${siteId}:${revision}`
   }
 
-  function clearLoadedTeamsStore(): void {
-    // Clear any already-instantiated `teams` Pinia store without statically importing
-    // `@/stores/teams` (which would drag `@/api/teams` into public boot / create cycles).
+  function clearLoadedStore(id: string): void {
+    // Clear any already-instantiated Pinia store without statically importing it
+    // into public boot / creating circular dependencies.
     const pinia = getActivePinia() as unknown as
       | { _s?: Map<string, { clear?: () => void }> }
       | undefined
-    const teamsStore = pinia?._s?.get('teams')
-    if (typeof teamsStore?.clear === 'function') {
-      teamsStore.clear()
+    const store = pinia?._s?.get(id)
+    if (typeof store?.clear === 'function') {
+      store.clear()
     }
+  }
+
+  function clearLoadedTeamsStore(): void {
+    clearLoadedStore('teams')
     if (typeof localStorage !== 'undefined') {
       try {
         localStorage.removeItem('app.active_team_id')
@@ -200,9 +205,11 @@ export const useAuthStore = defineStore('auth', () => {
   function clearAccountData(): void {
     // A key-rotation block belongs to one account; never carry it to the next user.
     resetKeyRotationGate()
+    clearStepUpSkip()
     useEphemeralKeyStore().clear()
     resetTodaySpendCache()
     clearLoadedTeamsStore()
+    clearLoadedStore('payment')
     resetRouteDataPrefetchCooldowns()
     accountDataEpoch.value += 1
   }

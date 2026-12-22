@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { setActivePinia, createPinia } from 'pinia'
+import { setActivePinia, createPinia, defineStore } from 'pinia'
 import { useAuthStore } from '@/stores/auth'
 import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { useTeamsStore } from '@/stores/teams'
 import { keyRotationGateState, markKeyRotationRequired } from '@/composables/useKeyRotationGate'
+import { recordStepUpSkip, resetStepUpSkipForTests, stepUpSkipRemainingSeconds, stepUpSkipVisible } from '@/composables/useStepUpSkip'
 import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTodaySpendSummary'
 import { clearViewCache, getViewCache, setViewCache } from '@/utils/viewCache'
 
@@ -98,6 +99,7 @@ describe('useAuthStore', () => {
   afterEach(() => {
     // Auto refresh listens on window: drop this test's store so its listeners and timers do not leak into the next test.
     useAuthStore().$dispose()
+    resetStepUpSkipForTests()
     vi.useRealTimers()
   })
 
@@ -1479,6 +1481,46 @@ describe('useAuthStore', () => {
       // Rejects stale epoch
       expect(store.mergeProfileUser({ id: 7, username: 'stale' }, 7, epoch - 1)).toBe(false)
       expect(store.user?.username).toBe('alice-renamed')
+    })
+
+    it('clears step-up skip notice and instantiated payment store on logout, clearAuth, and setAuthFromResponse', async () => {
+      const clearPayment = vi.fn()
+      const useStubPaymentStore = defineStore('payment', () => ({ clear: clearPayment }))
+      useStubPaymentStore()
+      const store = useAuthStore()
+      store.token = 'tok-admin'
+      store.user = { ...fakeAdminUser }
+
+      // logout()
+      recordStepUpSkip(120)
+      expect(stepUpSkipVisible.value).toBe(true)
+      mockRevokeAllSessions.mockResolvedValueOnce(undefined)
+      mockLogout.mockResolvedValueOnce(undefined)
+      await store.logout()
+      expect(stepUpSkipVisible.value).toBe(false)
+      expect(stepUpSkipRemainingSeconds.value).toBe(0)
+      expect(clearPayment).toHaveBeenCalled()
+
+      // clearAuth()
+      clearPayment.mockClear()
+      recordStepUpSkip(90)
+      expect(stepUpSkipVisible.value).toBe(true)
+      store.clearAuth()
+      expect(stepUpSkipVisible.value).toBe(false)
+      expect(stepUpSkipRemainingSeconds.value).toBe(0)
+      expect(clearPayment).toHaveBeenCalledTimes(1)
+
+      // setAuthFromResponse()
+      clearPayment.mockClear()
+      recordStepUpSkip(60)
+      expect(stepUpSkipVisible.value).toBe(true)
+      store.setAuthFromResponse({
+        ...fakeAuthResponse,
+        user: { ...fakeUser, id: 9, username: 'switched-user' },
+      })
+      expect(stepUpSkipVisible.value).toBe(false)
+      expect(stepUpSkipRemainingSeconds.value).toBe(0)
+      expect(clearPayment).toHaveBeenCalledTimes(1)
     })
   })
 })

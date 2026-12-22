@@ -140,6 +140,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import { buildApiUrl } from '@/api/client'
 import { buildEmbeddedUrl, detectTheme } from '@/utils/embedded-url'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
+import { writeClipboardText } from '@/utils/clipboard'
 import { marked } from 'marked'
 
 interface TocItem {
@@ -390,14 +391,9 @@ function injectCopyButtons() {
     btn.textContent = t('customPage.copyCode')
     btn.addEventListener('click', async () => {
       const code = pre.querySelector('code')?.textContent ?? pre.textContent ?? ''
-      try {
-        await navigator.clipboard.writeText(code)
-        btn.textContent = t('customPage.copiedCode')
-        setTimeout(() => { btn.textContent = t('customPage.copyCode') }, 2000)
-      } catch {
-        btn.textContent = t('customPage.copyCodeFailed')
-        setTimeout(() => { btn.textContent = t('customPage.copyCode') }, 2000)
-      }
+      const ok = await writeClipboardText(code)
+      btn.textContent = t(ok ? 'customPage.copiedCode' : 'customPage.copyCodeFailed')
+      setTimeout(() => { btn.textContent = t('customPage.copyCode') }, 2000)
     })
     pre.style.position = 'relative'
     pre.appendChild(btn)

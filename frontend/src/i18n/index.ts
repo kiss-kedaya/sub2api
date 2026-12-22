@@ -138,6 +138,7 @@ interface InstanceLocaleState {
   loadedScopes: Map<LocaleCode, Set<LocaleScope>>
   activeScopes: Set<LocaleScope>
   inflight: Map<string, Promise<void>>
+  localeSwitchSeq: number
 }
 
 const instanceLocaleStates = new WeakMap<object, InstanceLocaleState>()
@@ -149,7 +150,8 @@ function getInstanceState(instance: object): InstanceLocaleState {
       loadedCore: new Set(),
       loadedScopes: new Map(),
       activeScopes: new Set(),
-      inflight: new Map()
+      inflight: new Map(),
+      localeSwitchSeq: 0
     }
     instanceLocaleStates.set(instance, state)
   }
@@ -289,7 +291,13 @@ export async function setLocale(locale: string): Promise<void> {
     return
   }
 
+  const instance = getAppRuntimeContext()?.i18n ?? standaloneI18n
+  const state = getInstanceState(instance)
+  const seq = ++state.localeSwitchSeq
+
   await loadLocaleMessages(locale)
+  if (seq !== state.localeSwitchSeq) return
+
   i18n.global.locale.value = locale
   if (typeof document === 'undefined') return
   localStorage.setItem(LOCALE_KEY, locale)
@@ -301,6 +309,7 @@ export async function setLocale(locale: string): Promise<void> {
   const router = runtime?.router ?? registeredRouter
   if (!router) return
   const { applyDocumentTitle } = await import('@/router/documentTitle')
+  if (seq !== state.localeSwitchSeq) return
   applyDocumentTitle(router.currentRoute.value)
 }
 

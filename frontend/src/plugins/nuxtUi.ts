@@ -1,6 +1,5 @@
 import { _api } from '@iconify/vue'
 import ui from '@nuxt/ui/vue-plugin'
-import { useNuxtUiLocale } from './nuxtUiLocale'
 export { useNuxtUiLocale } from './nuxtUiLocale'
 
 /**
@@ -15,8 +14,5 @@ _api.setFetch((async (input: RequestInfo | URL) => {
   }
   throw new Error('Iconify API disabled')
 }) as typeof fetch)
-
-/** Nuxt UI's built-in strings (close buttons, pagination labels...) follow the app locale. */
-export const nuxtUiLocale = useNuxtUiLocale()
 
 export default ui

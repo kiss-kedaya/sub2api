@@ -75,4 +75,37 @@ describe('payment configuration requests', () => {
     expect(await store.fetchConfig()).toEqual(config)
     expect(getConfig).toHaveBeenCalledTimes(1)
   })
+
+  it('clear() resets cached config and drops stale in-flight loadConfig responses', async () => {
+    const stale = deferred()
+    getConfig.mockReturnValueOnce(stale.promise)
+    const store = usePaymentStore()
+
+    const staleRequest = store.fetchConfig()
+    expect(store.configLoading).toBe(true)
+
+    store.clear()
+    expect(store.config).toBeNull()
+    expect(store.configLoaded).toBe(false)
+    expect(store.configLoading).toBe(false)
+
+    // Start a fresh request for the new tenant before the stale one finishes
+    const fresh = deferred()
+    getConfig.mockReturnValueOnce(fresh.promise)
+    const freshRequest = store.fetchConfig()
+    expect(store.configLoading).toBe(true)
+
+    stale.resolve({ data: config })
+    expect(await staleRequest).toBeNull()
+    expect(store.config).toBeNull()
+    expect(store.configLoaded).toBe(false)
+    expect(store.configLoading).toBe(true)
+
+    const updated = { ...config, stripe_publishable_key: 'pk_test_tenant_b' } as PaymentConfig
+    fresh.resolve({ data: updated })
+    expect(await freshRequest).toEqual(updated)
+    expect(store.config).toEqual(updated)
+    expect(store.configLoaded).toBe(true)
+    expect(store.configLoading).toBe(false)
+  })
 })

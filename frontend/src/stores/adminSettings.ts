@@ -1,11 +1,14 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref } from 'vue'
 import type { CustomMenuItem } from '@/types'
 import type { SystemSettings } from '@/api/admin/settings'
+
+const ADMIN_SETTINGS_RETRY_COOLDOWN_MS = 30_000
 
 export const useAdminSettingsStore = defineStore('adminSettings', () => {
   const loaded = ref(false)
   const loading = ref(false)
+  let retryAfter = 0
 
   const readCachedBool = (key: string, defaultValue: boolean): boolean => {
     try {
@@ -54,7 +57,11 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
   async function fetch(force = false): Promise<void> {
     if (loaded.value && !force) return
     if (loading.value) return
+    if (!force && retryAfter > Date.now()) return
 
+    if (force) {
+      retryAfter = 0
+    }
     loading.value = true
     try {
       const [{ settingsAPI }, { adminPaymentAPI }] = await Promise.all([
@@ -80,9 +87,10 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
       writeCachedBool('payment_enabled_cached', paymentEnabled.value)
 
       loaded.value = true
+      retryAfter = 0
     } catch (err) {
-      // Keep cached/default value: do not "flip" the UI based on a transient fetch failure.
-      loaded.value = true
+      // Keep cached/default value and back off briefly before retrying transient failures.
+      retryAfter = Date.now() + ADMIN_SETTINGS_RETRY_COOLDOWN_MS
       console.error('[adminSettings] Failed to fetch settings:', err)
     } finally {
       loading.value = false
@@ -93,24 +101,28 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
     opsMonitoringEnabled.value = value
     writeCachedBool('ops_monitoring_enabled_cached', value)
     loaded.value = true
+    retryAfter = 0
   }
 
   function setOpsRealtimeMonitoringEnabledLocal(value: boolean) {
     opsRealtimeMonitoringEnabled.value = value
     writeCachedBool('ops_realtime_monitoring_enabled_cached', value)
     loaded.value = true
+    retryAfter = 0
   }
 
   function setPaymentEnabledLocal(value: boolean) {
     paymentEnabled.value = value
     writeCachedBool('payment_enabled_cached', value)
     loaded.value = true
+    retryAfter = 0
   }
 
   function setOpsQueryModeDefaultLocal(value: string) {
     opsQueryModeDefault.value = value || 'auto'
     writeCachedString('ops_query_mode_default_cached', opsQueryModeDefault.value)
     loaded.value = true
+    retryAfter = 0
   }
 
   /** Merge the save response locally instead of fetching the full settings again. */
@@ -144,6 +156,13 @@ export const useAdminSettingsStore = defineStore('adminSettings', () => {
 
   if (typeof window !== 'undefined') {
     initializeEventListeners()
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      eventHandlerCleanup?.()
+      eventHandlerCleanup = null
+    })
   }
 
   return {

@@ -24,12 +24,16 @@ export interface TotpAttemptLimitOptions {
 export function useTotpAttemptLimit(options: TotpAttemptLimitOptions) {
   const now = options.now ?? (() => Date.now())
   const timestamps = ref<number[]>([])
-  const serverBlockedUntil = ref(0)
+  const serverBlockedUntilByKey = new Map<string, number>()
   const remainingSeconds = ref(0)
   let timer: ReturnType<typeof setInterval> | null = null
 
+  function currentAccountKey(): string {
+    return options.accountKey() ?? ''
+  }
+
   function storageKey(): string {
-    const key = options.accountKey()
+    const key = currentAccountKey()
     return key ? `${STORAGE_PREFIX}${key}` : ''
   }
 
@@ -88,8 +92,14 @@ export function useTotpAttemptLimit(options: TotpAttemptLimitOptions) {
       timestamps.value = kept
       persist()
     }
+    const key = currentAccountKey()
+    let serverBlockedUntil = serverBlockedUntilByKey.get(key) ?? 0
+    if (serverBlockedUntil > 0 && serverBlockedUntil <= current) {
+      serverBlockedUntilByKey.delete(key)
+      serverBlockedUntil = 0
+    }
     const blockedUntil = Math.max(
-      serverBlockedUntil.value,
+      serverBlockedUntil,
       timestamps.value.length >= TOTP_ATTEMPT_LIMIT ? current + localBlockedMillis(current) : 0
     )
     remainingSeconds.value = Math.max(0, Math.ceil((blockedUntil - current) / 1000))
@@ -124,14 +134,16 @@ export function useTotpAttemptLimit(options: TotpAttemptLimitOptions) {
   /** 应用服务端 429 的 Retry-After（秒），取本地/服务端更大者。 */
   function applyServerRetryAfter(seconds: number): void {
     if (!Number.isFinite(seconds) || seconds <= 0) return
-    serverBlockedUntil.value = Math.max(serverBlockedUntil.value, now() + seconds * 1000)
+    const key = currentAccountKey()
+    const currentBlocked = serverBlockedUntilByKey.get(key) ?? 0
+    serverBlockedUntilByKey.set(key, Math.max(currentBlocked, now() + seconds * 1000))
     refresh()
   }
 
   /** 验证成功后清空（成功即清）。 */
   function reset(): void {
     timestamps.value = []
-    serverBlockedUntil.value = 0
+    serverBlockedUntilByKey.delete(currentAccountKey())
     persist()
     refresh()
   }
