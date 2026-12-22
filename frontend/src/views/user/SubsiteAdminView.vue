@@ -105,17 +105,18 @@
             <div class="flex w-full min-w-0 items-center gap-1.5">
               <div
                 ref="tabsScrollRef"
-                class="min-w-0 flex-1 overflow-x-auto max-md:pr-5 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)] max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden"
+                class="min-w-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-hide max-md:pr-5 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)]"
               >
                 <UTabs
                   v-model="activeTab"
                   :items="tabItems"
                   :content="false"
                   variant="link"
-                  class="-mx-1 w-max"
+                  class="w-max"
                   :ui="{
                     list: 'border-b-0 flex-nowrap w-max',
                     trigger: 'shrink-0 grow-0 whitespace-nowrap',
+                    indicator: 'bottom-0',
                   }"
                 />
               </div>

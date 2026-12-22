@@ -1266,15 +1266,16 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     wrapper.unmount()
   })
 
-  it('scopes workspace tabs scrollbar hiding to max-md viewports', async () => {
+  it('hides scrollbars and blocks vertical overflow on workspace tabs bar', async () => {
     const wrapper = mountWorkspace()
     await flushPromises()
 
     const tabsClasses = wrapper.get('[data-testid="workspace-tabs-bar"]').classes()
-    expect(tabsClasses).toContain('max-md:[scrollbar-width:none]')
-    expect(tabsClasses).toContain('max-md:[&::-webkit-scrollbar]:hidden')
-    expect(tabsClasses).not.toContain('[scrollbar-width:none]')
-    expect(tabsClasses).not.toContain('[&::-webkit-scrollbar]:hidden')
+    expect(tabsClasses).toContain('overflow-y-hidden')
+    expect(tabsClasses).toContain('[scrollbar-width:none]')
+    expect(tabsClasses).toContain('[&::-webkit-scrollbar]:hidden')
+    expect(tabsClasses).not.toContain('max-md:[scrollbar-width:none]')
+    expect(tabsClasses).not.toContain('max-md:[&::-webkit-scrollbar]:hidden')
     wrapper.unmount()
   })
 })

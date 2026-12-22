@@ -4745,4 +4745,16 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('keeps the top tab strip free of negative-margin overflow and desktop scrollbars', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    const scrollWrap = wrapper.find('.overflow-x-auto.overflow-y-hidden.scrollbar-hide')
+    expect(scrollWrap.exists()).toBe(true)
+    const tabsRoot = scrollWrap.find('[role="tablist"]').element.parentElement
+    expect(tabsRoot?.classList.contains('-mx-1')).toBe(false)
+
+    wrapper.unmount()
+  })
 })
