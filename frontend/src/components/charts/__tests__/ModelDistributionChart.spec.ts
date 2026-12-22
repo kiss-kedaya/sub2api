@@ -218,4 +218,26 @@ describe('ModelDistributionChart', () => {
     expect(setupState.expandedKey).toBeNull()
     expect(setupState.breakdownLoading).toBe(false)
   })
+
+  it('renders a full-width table without doughnut when layout is table', () => {
+    const wrapper = mount(ModelDistributionChart, {
+      props: {
+        modelStats,
+        layout: 'table',
+        showAccountCost: false,
+      },
+      global: {
+        stubs: {
+          LoadingSpinner: true,
+        },
+      },
+    })
+
+    expect(wrapper.find('.chart-data').exists()).toBe(false)
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('model-a')
+    expect(wrapper.findAll('thead th')).toHaveLength(5)
+    wrapper.unmount()
+  })
 })

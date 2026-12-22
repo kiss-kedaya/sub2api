@@ -191,6 +191,14 @@ export const segmentedTabsUi = {
   trigger: 'px-2.5 py-1 text-xs data-[state=active]:text-highlighted'
 }
 
+/** Minimal underline toggle for table-first distribution headers. */
+export const underlineTabsUi = {
+  root: 'gap-0',
+  list: 'w-auto gap-3 bg-transparent p-0 border-b border-transparent',
+  indicator: 'h-0.5 bg-(--ui-text-highlighted) rounded-full',
+  trigger: 'px-0.5 py-1 text-xs font-medium text-muted data-[state=active]:text-highlighted data-[state=active]:font-semibold'
+}
+
 /** Doughnut slices separated by a hairline in the page colour. */
 export function doughnutDataset(theme: ChartTheme, data: number[], backgroundColor: string[]) {
   return { data, backgroundColor, borderColor: theme.surface, borderWidth: 2, hoverOffset: 4 }

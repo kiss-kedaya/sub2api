@@ -1833,4 +1833,81 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     const notes = wrapper.findAll('[data-testid="usage-user-note"]').map((el) => el.text())
     expect(notes).toEqual(['VIP customer', '-'])
   })
+
+  it('renders a compact semantic service tier micro-badge above cost and hides it for fixed tools, inflight unknown, and untiered images', () => {
+    const tokenBase = {
+      ...baseImageRow,
+      billing_mode: 'token',
+      image_count: 0,
+      input_tokens: 100,
+      output_tokens: 50,
+      total_cost: 0.05,
+      actual_cost: 0.02,
+      rate_multiplier: 0.4,
+    }
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...tokenBase, request_id: 'tier-std', service_tier: null },
+          { ...tokenBase, request_id: 'tier-fast', service_tier: 'priority' },
+          { ...tokenBase, request_id: 'tier-ultra', service_tier: 'ultrafast' },
+          { ...tokenBase, request_id: 'tier-flex', service_tier: 'flex' },
+          {
+            ...tokenBase,
+            request_id: 'tier-tool',
+            inbound_endpoint: '/v1/tools/search',
+            rate_multiplier: 1,
+            input_tokens: 0,
+            output_tokens: 0,
+            service_tier: 'priority',
+          },
+          { ...tokenBase, request_id: 'tier-inflight', inflight: true, service_tier: null },
+          { ...baseImageRow, request_id: 'tier-img-plain', service_tier: null },
+        ] as never,
+        loading: false,
+        columns: [],
+        showAccountBilling: false,
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+
+    const badges = wrapper.findAll('[data-testid="usage-service-tier-badge"]')
+    expect(badges.map((b) => b.text())).toEqual(['Standard', 'Fast', 'Ultrafast', 'Flex'])
+    expect(badges[0].classes()).toContain('bg-elevated')
+    expect(badges[1].classes()).toContain('bg-sky-50')
+    expect(badges[2].classes()).toContain('bg-violet-50')
+    expect(badges[3].classes()).toContain('bg-emerald-50')
+    wrapper.unmount()
+  })
+
+  it('uses standardPrice for the inline original-cost subline on Fast/Ultrafast rows so user views never leak upstream tier prices', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            billing_mode: 'token',
+            image_count: 0,
+            input_tokens: 1313,
+            output_tokens: 615,
+            request_id: 'tier-no-leak',
+            service_tier: 'ultrafast',
+            service_tier_multiplier: 1,
+            rate_multiplier: 0.16,
+            total_cost: 0.052656,
+            actual_cost: 0.00140416,
+          },
+        ] as never,
+        loading: false,
+        columns: [],
+        showAccountBilling: false,
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+
+    const originalLine = wrapper.get('[data-testid="usage-inline-original-cost"]').text()
+    expect(originalLine).toContain('$0.00877600')
+    expect(originalLine).not.toContain('0.052656')
+    wrapper.unmount()
+  })
 })

@@ -321,30 +321,23 @@
 
         <template #cell-cost="{ row }">
           <div class="text-sm tabular-nums">
-            <div class="flex items-center gap-1.5">
+            <div v-if="shouldShowInlineServiceTier(row) || row.long_context_billing_applied || !row.inflight" class="mb-0.5 flex items-center gap-1">
               <span
-                v-if="row.inflight"
-                class="inline-flex items-center rounded-sm px-1.5 py-px text-[11px] font-semibold leading-tight bg-amber-100 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/30"
-                :title="(row.actual_cost ?? 0) > 0 ? t('usage.inflightReservedHint') : t('usage.inflightRunningHint')"
-              >{{ t('usage.inflightRunning') }}</span>
-              <span v-if="!row.inflight || (row.actual_cost ?? 0) > 0" class="font-medium text-green-600 dark:text-green-400">${{ row.actual_cost?.toFixed(8) || '0.00000000' }}</span>
+                v-if="shouldShowInlineServiceTier(row)"
+                data-testid="usage-service-tier-badge"
+                class="inline-flex items-center gap-1 rounded px-1.5 py-px text-[10px] leading-tight font-medium whitespace-nowrap"
+                :class="serviceTierBadgeClass(row.service_tier)"
+                :title="t('usage.serviceTier')"
+              >{{ getUsageServiceTierLabel(row.service_tier, t) }}</span>
               <span
                 v-if="row.long_context_billing_applied"
                 data-testid="long-context-billing-marker"
-                class="inline-flex items-center rounded-sm px-1 py-px text-[10px] font-semibold leading-tight bg-amber-100 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/30"
+                class="inline-flex items-center rounded px-1 py-px text-[10px] font-semibold leading-tight bg-amber-100 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/30"
               >x2</span>
-              <div
-                v-if="row.inflight"
-                class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-amber-100 dark:bg-amber-500/20"
-                :title="t('usage.inflightReservedHint')"
-                :aria-label="t('usage.inflightReservedHint')"
-              >
-                <Icon name="infoCircle" size="xs" class="text-amber-600 dark:text-amber-300" />
-              </div>
               <!-- Cost Detail Tooltip -->
               <div
-                v-else
-                class="group relative"
+                v-if="!row.inflight"
+                class="group relative shrink-0"
                 @mouseenter="showTooltip($event, row)"
                 @mouseleave="hideTooltip"
                 @click.stop="showTooltip($event, row)"
@@ -353,6 +346,33 @@
                   <Icon name="infoCircle" size="xs" class="text-dimmed group-hover:text-blue-500 dark:group-hover:text-blue-400" />
                 </div>
               </div>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <span
+                v-if="row.inflight"
+                class="inline-flex items-center rounded-sm px-1.5 py-px text-[11px] font-semibold leading-tight bg-amber-100 text-amber-700 ring-1 ring-inset ring-amber-200 dark:bg-amber-500/20 dark:text-amber-300 dark:ring-amber-500/30"
+                :title="(row.actual_cost ?? 0) > 0 ? t('usage.inflightReservedHint') : t('usage.inflightRunningHint')"
+              >{{ t('usage.inflightRunning') }}</span>
+              <span v-if="!row.inflight || (row.actual_cost ?? 0) > 0" class="inline-flex items-baseline gap-1 whitespace-nowrap">
+                <span class="text-[11px] text-dimmed">{{ t('usage.actualCost') }}</span>
+                <span class="font-semibold text-emerald-600 dark:text-emerald-400">${{ row.actual_cost?.toFixed(8) || '0.00000000' }}</span>
+              </span>
+              <div
+                v-if="row.inflight"
+                class="flex h-4 w-4 cursor-help items-center justify-center rounded-full bg-amber-100 dark:bg-amber-500/20"
+                :title="t('usage.inflightReservedHint')"
+                :aria-label="t('usage.inflightReservedHint')"
+              >
+                <Icon name="infoCircle" size="xs" class="text-amber-600 dark:text-amber-300" />
+              </div>
+            </div>
+            <div
+              v-if="showOriginalCostSubline(row)"
+              data-testid="usage-inline-original-cost"
+              class="mt-0.5 flex items-baseline gap-1 whitespace-nowrap text-[11px] text-dimmed"
+            >
+              <span>{{ t('usage.standardCost') }}</span>
+              <span>${{ getInlineOriginalCost(row)!.toFixed(8) }}</span>
             </div>
             <div v-if="showAccountBilling && row.account_rate_multiplier != null" class="mt-0.5 text-[11px] text-orange-500 dark:text-orange-400">
               A ${{ accountBilled(row).toFixed(8) }}
@@ -807,6 +827,7 @@ import {
   getUsageServiceTierLabel,
   getUsageStandardCostParts,
   getUsageTierPricing,
+  normalizeUsageServiceTier,
   type UsageCostParts,
 } from '@/utils/usageServiceTier'
 import { resolveUsageRequestType } from '@/utils/usageRequestType'
@@ -860,6 +881,45 @@ function isIndependentToolUsage(row: AdminUsageLog | null): boolean {
     row.rate_multiplier === 1 &&
     row.input_tokens === 0 && row.output_tokens === 0 &&
     row.cache_creation_tokens === 0 && row.cache_read_tokens === 0
+}
+
+function shouldShowInlineServiceTier(row: AdminUsageLog): boolean {
+  if (isIndependentToolUsage(row)) return false
+  if (row.inflight && !normalizeUsageServiceTier(row.service_tier)) return false
+  if (isImageUsage(row) && !normalizeUsageServiceTier(row.service_tier)) return false
+  return true
+}
+
+function serviceTierBadgeClass(serviceTier?: string | null): string {
+  const tier = normalizeUsageServiceTier(serviceTier)
+  if (tier === 'priority') {
+    return 'bg-sky-50 text-sky-700 ring-1 ring-inset ring-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/30'
+  }
+  if (tier === 'ultrafast') {
+    return 'bg-violet-50 text-violet-700 ring-1 ring-inset ring-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:ring-violet-500/30'
+  }
+  if (tier === 'flex') {
+    return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30'
+  }
+  return 'bg-elevated text-toned ring-1 ring-inset ring-default'
+}
+
+// Fast / UltraFast rows use standardPrice so user views never leak upstream tier prices.
+function getInlineOriginalCost(row: AdminUsageLog): number | null {
+  if (row.inflight || isIndependentToolUsage(row)) return null
+  const tierPricing = getUsageTierPricing(row)
+  if (tierPricing) return tierPricing.standardPrice
+  if (typeof row.total_cost === 'number' && Number.isFinite(row.total_cost)) {
+    return row.total_cost
+  }
+  return null
+}
+
+function showOriginalCostSubline(row: AdminUsageLog): boolean {
+  const original = getInlineOriginalCost(row)
+  if (original === null) return false
+  const actual = typeof row.actual_cost === 'number' && Number.isFinite(row.actual_cost) ? row.actual_cost : 0
+  return Math.abs(original - actual) >= 1e-8
 }
 
 function isExcludedZeroOutputRow(row: AdminUsageLog): boolean {
