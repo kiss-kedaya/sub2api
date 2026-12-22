@@ -1653,7 +1653,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	}
 	bindOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body)
 	preferredMappedModel := resolveOpenAIMessagesDispatchMappedModel(c, apiKey, reqModel)
-	if message, ok := ValidateStrictMessagesRequest(reqModel, preferredMappedModel, body, service.ContextShouldStrictMessagesValidation(c)); !ok {
+	if message, ok := ValidateStrictMessagesRequest(reqModel, preferredMappedModel, body, len(apiKey.CandidateGroupIDs()) <= 1 && service.ContextShouldStrictMessagesValidation(c)); !ok {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
 		return
 	}
@@ -1930,6 +1930,22 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if len(body) > 0 {
+			resolvedModel := openAIChannelForwardModel(channelMappingMsg, reqModel)
+			if strings.TrimSpace(effectiveMappedModel) != "" {
+				resolvedModel = strings.TrimSpace(effectiveMappedModel)
+			}
+			if accountMapped := strings.TrimSpace(account.GetMappedModel(resolvedModel)); accountMapped != "" {
+				resolvedModel = accountMapped
+			}
+			strictServingGroup := apiKey != nil && apiKey.Group != nil && apiKey.Group.StrictMessagesValidation
+			if message, ok := ValidateStrictMessagesRequest(reqModel, resolvedModel, body, strictServingGroup); !ok {
+				releaseRejectedKeyRouteSelection(selection)
+				retainedUsage.settle(nil)
+				h.anthropicStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
+				return
+			}
+		}
 		if deferMsgPricingGuard || msgRouteGroupChanged {
 			postGuard := h.gatewayService.CheckPreRequestPricingGuardWithDefaultModel(
 				c.Request.Context(), apiKey, subscription, channelMappingMsg, account, reqModel, strings.TrimSpace(effectiveMappedModel), service.BillingRequestKindToken, "", "",

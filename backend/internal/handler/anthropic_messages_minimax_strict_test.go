@@ -88,6 +88,11 @@ func TestValidateStrictMessagesRequest_MiniMaxM4AndStrictGroup(t *testing.T) {
 				wantField: "max_tokens",
 			},
 			{
+				name:      "max_tokens omitted",
+				body:      `{"model":"MiniMax-M4","messages":[{"role":"user","content":"OK"}]}`,
+				wantField: "max_tokens",
+			},
+			{
 				name:      "empty messages",
 				body:      `{"model":"MiniMax-M4","max_tokens":64,"messages":[]}`,
 				wantField: "messages",

@@ -64,10 +64,10 @@ func sanitizeValidationFieldName(raw string) string {
 			continue
 		}
 		if count >= maxRunes {
-			b.WriteString("...")
+			_, _ = b.WriteString("...")
 			break
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 		count++
 	}
 	if b.Len() == 0 {
@@ -102,6 +102,7 @@ func ValidateStrictMessagesRequest(reqModel, mappedModel string, body []byte, st
 
 	var errMsg string
 	hasValidMessages := false
+	hasMaxTokens := false
 
 	parsed.ForEach(func(key, val gjson.Result) bool {
 		k := key.String()
@@ -120,6 +121,7 @@ func ValidateStrictMessagesRequest(reqModel, mappedModel string, body []byte, st
 			}
 			hasValidMessages = true
 		case "max_tokens":
+			hasMaxTokens = true
 			if val.Type != gjson.Number {
 				errMsg = "max_tokens: must be an integer greater than or equal to 1"
 				return false
@@ -189,6 +191,9 @@ func ValidateStrictMessagesRequest(reqModel, mappedModel string, body []byte, st
 	}
 	if !hasValidMessages {
 		return "field messages is required", false
+	}
+	if !hasMaxTokens {
+		return "max_tokens: Field required", false
 	}
 	return "", true
 }

@@ -141,9 +141,9 @@ type Group struct {
 	// validation (including rejecting unknown top-level fields with HTTP 400).
 	// Default false so general clients sending extension fields are unaffected.
 	StrictMessagesValidation bool `json:"strict_messages_validation"`
-	AllowLive                 bool
-	ForceOpenAIFast           bool // 强制 OpenAI 网关请求使用 service_tier=priority
-	FreeOpenAIFast            bool // OpenAI Fast 请求按 Standard 价格向用户计费
+	AllowLive                bool
+	ForceOpenAIFast          bool // 强制 OpenAI 网关请求使用 service_tier=priority
+	FreeOpenAIFast           bool // OpenAI Fast 请求按 Standard 价格向用户计费
 	// OpenAIFastMultiplier / OpenAIUltrafastMultiplier 是叠加在分组倍率上的服务档位倍率：
 	// nil 沿用官方档位价（Fast 通常 2x，GPT-5.5 为 2.5x，UltraFast 6x）；1 表示不加价。
 	OpenAIFastMultiplier        *float64
