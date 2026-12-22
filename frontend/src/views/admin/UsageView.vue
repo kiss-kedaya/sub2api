@@ -26,7 +26,7 @@
             <div class="usage-control-cluster">
               <span class="text-xs font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
               <div class="w-32">
-                <Select v-model="granularity" :options="granularityOptions" @change="loadChartData" />
+                <Select v-model="granularity" :options="granularityOptions" @change="() => loadChartData()" />
               </div>
             </div>
           </div>
@@ -625,6 +625,8 @@ const onDateRangeChange = (range: { startDate: string; endDate: string; preset: 
   isDefaultDateRange.value = false
   startDate.value = range.startDate
   endDate.value = range.endDate
+  usageFiltersRef.value?.syncCommittedRange?.(range.startDate, range.endDate, range.preset)
+  rangeToolbarRef.value?.syncCommittedRange?.(range.startDate, range.endDate, range.preset)
   // 时间范围是独立的即时控件（页头也有同款），切换即生效；草稿只同步日期，不影响其它未提交的草稿条件。
   filters.value = {
     ...filters.value,
@@ -828,7 +830,7 @@ const invalidateModelStatsCache = () => {
   loadedModelSources.mapping = false
 }
 
-const loadModelStats = async (source: ModelDistributionSource, force = false) => {
+const loadModelStats = async (source: ModelDistributionSource, force = false, bypassCache = false) => {
   if (!force && loadedModelSources[source]) {
     return
   }
@@ -852,7 +854,8 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      ...(bypassCache ? { refresh: true } : {}),
     }
 
     const response = await adminAPI.dashboard.getModelStats({ ...baseParams, model_source: source })
@@ -885,7 +888,11 @@ const loadModelStats = async (source: ModelDistributionSource, force = false) =>
   }
 }
 
-const loadChartData = async () => {
+const loadChartData = async (bypassCache = false) => {
+  if (chartInitTimer !== null) {
+    clearTimeout(chartInitTimer)
+    chartInitTimer = null
+  }
   const seq = ++chartReqSeq
   const cacheGen = getViewCacheGeneration()
   const wasDefaultQuery = isDefaultUsageQuery()
@@ -906,12 +913,13 @@ const loadChartData = async () => {
       stream: legacyStream === null ? undefined : legacyStream,
       native_compaction_v2: filters.value.native_compaction_v2,
       billing_type: filters.value.billing_type,
-	  upstream_model_mismatch: filters.value.upstream_model_mismatch,
+      upstream_model_mismatch: filters.value.upstream_model_mismatch,
       include_stats: false,
       include_trend: true,
       include_model_stats: false,
       include_group_stats: true,
-      include_users_trend: false
+      include_users_trend: false,
+      ...(bypassCache ? { refresh: true } : {}),
     })
     if (unmounted || seq !== chartReqSeq || !isViewCacheGenerationCurrent(cacheGen)) return
     trendData.value = snapshot.trend || []
@@ -923,9 +931,56 @@ const loadChartData = async () => {
     })
   } catch (error) { console.error('Failed to load chart data:', error) } finally { if (seq === chartReqSeq) chartsLoading.value = false }
 }
-// 「查询」按钮 / 筛选输入框回车：把草稿整份复制为生效条件（新对象，之后再改草稿不会污染已生效值），
-// 由 applyFilters 重置分页并只发一轮请求。
+const rankingSnapshotKey = () => JSON.stringify([
+  startDate.value,
+  endDate.value,
+  filters.value.model ?? '',
+  breakdownFilters.value,
+])
+
+// 把仍在生效的快捷时间窗（近24小时/今天等）滑到当前时刻，并同步页头与筛选栏两个时间选择器。
+// 自定义时间段返回 null、原样保留。
+const slideActivePresetWindow = (): { startDate: string; endDate: string } | null => {
+  const presetRange =
+    usageFiltersRef.value?.refreshActivePreset?.() ??
+    rangeToolbarRef.value?.refreshActivePreset?.() ??
+    null
+  if (!presetRange) return null
+  startDate.value = presetRange.startDate
+  endDate.value = presetRange.endDate
+  const preset =
+    usageFiltersRef.value?.getActivePreset?.() ??
+    rangeToolbarRef.value?.getActivePreset?.() ??
+    null
+  usageFiltersRef.value?.syncCommittedRange?.(presetRange.startDate, presetRange.endDate, preset)
+  rangeToolbarRef.value?.syncCommittedRange?.(presetRange.startDate, presetRange.endDate, preset)
+  return presetRange
+}
+
+const runApplyFilters = (options: { forceFresh?: boolean; prevRankingKey?: string } = {}) => {
+  const forceFresh = options.forceFresh === true
+  pagination.page = 1
+  invalidateModelStatsCache()
+  loadLogs()
+  loadStats(forceFresh)
+  loadModelStats(modelDistributionSource.value, true, forceFresh)
+  loadChartData(forceFresh)
+  errPage.value = 1
+  if (activeTab.value === 'errors') {
+    loadAdminErrors()
+  } else {
+    errRows.value = []
+  }
+  if (forceFresh && rankingMounted.value && options.prevRankingKey === rankingSnapshotKey()) {
+    void rankingRef.value?.reload?.()
+  }
+}
+
+// 「查询」按钮 / 筛选输入框回车：先将仍在生效的快捷时间窗滑到当前时刻（自定义时间段保持不变），
+// 再把草稿整份复制为生效条件并强制拉取最新列表、统计与图表（即使筛选条件未改动也会更新）。
 const queryFilters = () => {
+  const prevRankingKey = rankingSnapshotKey()
+  slideActivePresetWindow()
   filters.value = {
     ...draftFilters.value,
     start_date: startDate.value,
@@ -933,21 +988,10 @@ const queryFilters = () => {
   }
   // 查询后草稿与生效条件保持一致（下拉框清空值等归一化后回写，避免表单和结果对不上）。
   draftFilters.value = { ...filters.value }
-  applyFilters()
+  runApplyFilters({ forceFresh: true, prevRankingKey })
 }
 const applyFilters = () => {
-  pagination.page = 1
-  invalidateModelStatsCache()
-  loadLogs()
-  loadStats()
-  loadModelStats(modelDistributionSource.value, true)
-  loadChartData()
-  errPage.value = 1
-  if (activeTab.value === 'errors') {
-    loadAdminErrors()
-  } else {
-    errRows.value = []
-  }
+  runApplyFilters()
 }
 const handleRequestIdClick = (requestID: string) => {
   filters.value.request_id = '=' + requestID
@@ -959,31 +1003,38 @@ const refreshData = () => {
   // 刷新时先把还在使用中的快捷时间窗（近24小时等）滑到当前时刻。
   // 页面默认窗口是加载那一刻算出来的，不滑的话新记录一直落在 end_date 之外，
   // 看起来就是"点了刷新没反应"。自定义范围原样保留。
-  const presetRange =
-    usageFiltersRef.value?.refreshActivePreset?.() ??
-    rangeToolbarRef.value?.refreshActivePreset?.() ??
-    null
+  const prevRankingKey = rankingSnapshotKey()
+  const presetRange = slideActivePresetWindow()
   if (presetRange) {
-    startDate.value = presetRange.startDate
-    endDate.value = presetRange.endDate
     filters.value = { ...filters.value, start_date: presetRange.startDate, end_date: presetRange.endDate }
     draftFilters.value = { ...draftFilters.value, start_date: presetRange.startDate, end_date: presetRange.endDate }
     pagination.page = 1
+    errPage.value = 1
   }
   invalidateModelStatsCache()
   loadLogs()
   if (inflightOpen.value) void loadInflight(false)
   loadStats(true)
-  loadModelStats(modelDistributionSource.value, true)
-  loadChartData()
+  loadModelStats(modelDistributionSource.value, true, true)
+  loadChartData(true)
   if (activeTab.value === 'errors') loadAdminErrors()
-  if (rankingMounted.value) rankingRef.value?.reload()
+  if (rankingMounted.value && prevRankingKey === rankingSnapshotKey()) {
+    void rankingRef.value?.reload?.()
+  }
 }
 const resetFilters = () => {
-  const range = getLast24HoursRangeDates()
+  const resetRange =
+    usageFiltersRef.value?.resetToPreset?.('last24Hours') ??
+    rangeToolbarRef.value?.resetToPreset?.('last24Hours') ??
+    null
+  const range = resetRange
+    ? { start: resetRange.startDate, end: resetRange.endDate }
+    : getLast24HoursRangeDates()
   isDefaultDateRange.value = true
   startDate.value = range.start
   endDate.value = range.end
+  usageFiltersRef.value?.syncCommittedRange?.(range.start, range.end, 'last24Hours')
+  rangeToolbarRef.value?.syncCommittedRange?.(range.start, range.end, 'last24Hours')
   const defaults: AdminUsageQueryParams = { start_date: startDate.value, end_date: endDate.value, request_type: undefined, native_compaction_v2: null, billing_type: null, billing_mode: undefined }
   // 重置同时清空草稿和已生效条件，然后立即按默认条件查询。
   filters.value = { ...defaults }
@@ -1230,8 +1281,11 @@ const toRFC3339 = (d: string | undefined, endOfRange = false): string | undefine
   return new Date(date.getTime() + (endOfRange ? 1000 : 0)).toISOString()
 }
 
+let errReqSeq = 0
+
 const loadAdminErrors = async () => {
   if (isObserver.value) return
+  const seq = ++errReqSeq
   errLoading.value = true
   try {
     const resp = await listErrorLogs({
@@ -1252,13 +1306,15 @@ const loadAdminErrors = async () => {
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
+    if (unmounted || seq !== errReqSeq) return
     errRows.value = resp.items
     errTotal.value = resp.total
   } catch (error) {
+    if (unmounted || seq !== errReqSeq) return
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    errLoading.value = false
+    if (seq === errReqSeq) errLoading.value = false
   }
 }
 

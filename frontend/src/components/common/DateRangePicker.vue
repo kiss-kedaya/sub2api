@@ -212,11 +212,29 @@ const presets: DatePreset[] = [
   }
 ]
 
+const ROLLING_24H_MS = 24 * 60 * 60 * 1000
+const ROLLING_24H_JITTER_MS = 2000
+
 const detectPreset = (start: string, end: string): string | null => {
   for (const preset of presets) {
     const range = preset.getRange()
     if (normalizeInput(range.start) === start && normalizeInput(range.end, true) === end) {
       return preset.value
+    }
+  }
+  // Parent components compute the default 24h timestamp window before child mount
+  // or sibling-picker prop sync; crossing a 1s wall-clock boundary must not drop
+  // the active last24Hours preset and silently disable refreshActivePreset().
+  if (props.includeTime && start && end) {
+    const startMs = new Date(start).getTime()
+    const endMs = new Date(end).getTime()
+    if (
+      Number.isFinite(startMs) &&
+      Number.isFinite(endMs) &&
+      endMs - startMs === ROLLING_24H_MS &&
+      Math.abs(Date.now() - endMs) <= ROLLING_24H_JITTER_MS
+    ) {
+      return 'last24Hours'
     }
   }
   return null
@@ -419,7 +437,20 @@ const resetToPreset = (presetValue: string): { startDate: string; endDate: strin
   return { startDate: nextStart, endDate: nextEnd }
 }
 
-defineExpose({ refreshActivePreset, resetToPreset })
+const getActivePreset = (): string | null => committedPreset.value
+
+const syncCommittedRange = (start: string, end: string, preset: string | null) => {
+  const nextStart = normalizeInput(start)
+  const nextEnd = normalizeInput(end, true)
+  committedStartDate.value = nextStart
+  committedEndDate.value = nextEnd
+  committedPreset.value = preset
+  if (!isOpen.value) {
+    resetDraftToCommitted()
+  }
+}
+
+defineExpose({ refreshActivePreset, resetToPreset, getActivePreset, syncCommittedRange })
 
 // Sync committed state when parent props change externally (without discarding
 // an explicit preset like thisMonth that shares dates with 7days on the 7th).

@@ -857,7 +857,22 @@ const handleRankingSelectUser = (userId: number, email?: string) => {
   filterByUser(userId, email)
 }
 
-const loadAll = async () => {
+const rankingSnapshotKey = () => JSON.stringify([
+  startDate.value,
+  endDate.value,
+  filters.value.model || '',
+  rankingFilters.value,
+])
+
+const slideActivePresetWindow = (): { startDate: string; endDate: string } | null => {
+  const refreshedRange = usageFiltersRef.value?.refreshActivePreset?.() ?? null
+  if (!refreshedRange) return null
+  startDate.value = refreshedRange.startDate
+  endDate.value = refreshedRange.endDate
+  return refreshedRange
+}
+
+const loadAll = async (options: { forceRankingReload?: boolean } = {}) => {
   const tasks: Promise<unknown>[] = [loadLogs(), loadStats(), loadCharts()]
   if (errorsMounted.value) {
     if (activeTab.value === 'errors') {
@@ -868,37 +883,52 @@ const loadAll = async () => {
     }
   }
   await Promise.all(tasks)
-  if (rankingMounted.value && activeTab.value === 'ranking') {
+  if (rankingMounted.value && activeTab.value === 'ranking' && options.forceRankingReload !== false) {
     void rankingRef.value?.reload?.()
   }
 }
 
 const applyFilters = () => {
+  const prevRankingKey = rankingSnapshotKey()
+  // 点「查询」时同步滑动仍在生效的快捷时间窗（近24小时/今天等），避免默认 end_date 停留在打开页面那一刻。
+  slideActivePresetWindow()
   filters.value = {
     ...draftFilters.value,
     start_date: startDate.value,
     end_date: endDate.value,
   }
+  draftFilters.value = { ...filters.value }
   pagination.page = 1
   errorsPagination.page = 1
-  void loadAll()
+  void loadAll({ forceRankingReload: rankingSnapshotKey() === prevRankingKey })
 }
 
 const refreshData = () => {
-  const refreshedRange = usageFiltersRef.value?.refreshActivePreset?.()
+  const prevRankingKey = rankingSnapshotKey()
+  const refreshedRange = slideActivePresetWindow()
   if (refreshedRange) {
-    startDate.value = refreshedRange.startDate
-    endDate.value = refreshedRange.endDate
-    filters.value.start_date = refreshedRange.startDate
-    filters.value.end_date = refreshedRange.endDate
-    draftFilters.value.start_date = refreshedRange.startDate
-    draftFilters.value.end_date = refreshedRange.endDate
+    filters.value = {
+      ...filters.value,
+      start_date: refreshedRange.startDate,
+      end_date: refreshedRange.endDate,
+    }
+    draftFilters.value = {
+      ...draftFilters.value,
+      start_date: refreshedRange.startDate,
+      end_date: refreshedRange.endDate,
+    }
+    pagination.page = 1
+    errorsPagination.page = 1
   }
-  void loadAll()
+  void loadAll({ forceRankingReload: rankingSnapshotKey() === prevRankingKey })
 }
 
 const resetFilters = () => {
-  const range = getLast24HoursRangeDates()
+  const prevRankingKey = rankingSnapshotKey()
+  const resetRange = usageFiltersRef.value?.resetToPreset?.('last24Hours') ?? null
+  const range = resetRange
+    ? { start: resetRange.startDate, end: resetRange.endDate }
+    : getLast24HoursRangeDates()
   startDate.value = range.start
   endDate.value = range.end
   const defaults = buildInitialFilters()
@@ -908,7 +938,7 @@ const resetFilters = () => {
   errorFilters.status_code = ''
   pagination.page = 1
   errorsPagination.page = 1
-  void loadAll()
+  void loadAll({ forceRankingReload: rankingSnapshotKey() === prevRankingKey })
 }
 
 const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {

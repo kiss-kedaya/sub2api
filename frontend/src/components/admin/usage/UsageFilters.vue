@@ -1284,10 +1284,20 @@ const getUserSearchRevision = () => userSearchSequence
 const getAccountSearchRevision = () => accountSearchSequence
 
 // refreshActivePreset re-applies the active quick time-range preset (近24小时
-// 等) so the refresh button slides a relative window to "now". Returns null
+// 等) so query/refresh actions slide a relative window to "now". Returns null
 // for a custom range — custom windows stay put.
 const refreshActivePreset = (): { startDate: string; endDate: string } | null =>
   dateRangeRef.value?.refreshActivePreset?.() ?? null
+
+const resetToPreset = (presetValue: string): { startDate: string; endDate: string } | null =>
+  dateRangeRef.value?.resetToPreset?.(presetValue) ?? null
+
+const getActivePreset = (): string | null =>
+  dateRangeRef.value?.getActivePreset?.() ?? null
+
+const syncCommittedRange = (start: string, end: string, preset: string | null) => {
+  dateRangeRef.value?.syncCommittedRange?.(start, end, preset)
+}
 
 defineExpose({
   getUserSearchRevision,
@@ -1297,6 +1307,9 @@ defineExpose({
   setAccountKeyword,
   setAdvancedOpen,
   refreshActivePreset,
+  resetToPreset,
+  getActivePreset,
+  syncCommittedRange,
   advancedOpen
 })
 </script>
