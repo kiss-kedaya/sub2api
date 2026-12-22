@@ -131,6 +131,19 @@ func ValidateStrictMessagesRequest(reqModel, mappedModel string, body []byte, st
 				errMsg = "max_tokens: must be an integer greater than or equal to 1"
 				return false
 			}
+		case "temperature":
+			if val.Type == gjson.Null {
+				return true
+			}
+			if val.Type != gjson.Number {
+				errMsg = "temperature: must be in [0, 1]"
+				return false
+			}
+			v := val.Float()
+			if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+				errMsg = "temperature: must be in [0, 1]"
+				return false
+			}
 		case "top_p":
 			if val.Type == gjson.Null {
 				return true

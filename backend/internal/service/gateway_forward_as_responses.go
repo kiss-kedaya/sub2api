@@ -237,30 +237,38 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 		dst.CacheReadInputTokens = cacheReadTokens
 		dst.CacheCreationInputTokens = src.CacheCreationInputTokens
 	} else {
-		// An explicit input_tokens=0 is only authoritative when the same event
-		// restates the cache split; a bare placeholder zero must keep the
-		// message_start input instead of dropping the uncached-input bucket.
+		// An explicit input_tokens=0 (or cache_*=0) is only authoritative when
+		// the same event carries at least one positive prompt/cache bucket; a
+		// bare placeholder-zero struct from a re-serializing relay must keep the
+		// message_start buckets instead of zeroing them out.
+		hasPositiveInput := src.InputTokens > 0 || src.HasPositiveCacheTokens()
 		if src.HasInputTokens() && (src.InputTokens != 0 || src.HasPositiveCacheTokens()) {
 			dst.InputTokens = src.InputTokens
 		}
-		if src.HasCacheReadInputTokens() {
+		if src.HasCacheReadInputTokens() && (src.CacheReadInputTokens != 0 || hasPositiveInput) {
 			dst.CacheReadInputTokens = src.CacheReadInputTokens
 		}
 		if src.CacheReadInputTokens == 0 && src.CachedTokens > 0 {
 			dst.CacheReadInputTokens = src.CachedTokens
 		}
-		if src.HasCacheCreationInputTokens() {
+		if src.HasCacheCreationInputTokens() && (src.CacheCreationInputTokens != 0 || hasPositiveInput) {
 			dst.CacheCreationInputTokens = src.CacheCreationInputTokens
 		}
 	}
 	if src.CacheCreation != nil {
-		if value := src.CacheCreation.Ephemeral5mInputTokens; value != nil {
+		hasPositiveInput := src.PromptTokens > 0 || src.InputTokens > 0 || src.HasPositiveCacheTokens()
+		placeholderZeroTTL := !hasPositiveInput &&
+			(src.HasInputTokens() || src.HasCacheCreationInputTokens() || src.HasCacheReadInputTokens())
+		updatedDetail := false
+		if value := src.CacheCreation.Ephemeral5mInputTokens; value != nil && (*value > 0 || !placeholderZeroTTL) {
 			dst.CacheCreation5mTokens = max(*value, 0)
+			updatedDetail = true
 		}
-		if value := src.CacheCreation.Ephemeral1hInputTokens; value != nil {
+		if value := src.CacheCreation.Ephemeral1hInputTokens; value != nil && (*value > 0 || !placeholderZeroTTL) {
 			dst.CacheCreation1hTokens = max(*value, 0)
+			updatedDetail = true
 		}
-		if !src.HasCacheCreationInputTokens() {
+		if !src.HasCacheCreationInputTokens() && updatedDetail {
 			dst.CacheCreationInputTokens = dst.CacheCreation5mTokens + dst.CacheCreation1hTokens
 		}
 	} else if src.HasCacheCreationInputTokens() && src.CacheCreationInputTokens == 0 {

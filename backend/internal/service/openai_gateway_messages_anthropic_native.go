@@ -82,6 +82,9 @@ func (s *OpenAIGatewayService) forwardAnthropicViaNativeAnthropicEndpoint(
 	if normalized, changed := NormalizeGLM53AnthropicThinking(body, upstreamModel); changed {
 		body = normalized
 	}
+	if enforcedBody, enforced := enforceMiniMaxToolChoice(account, body, minimaxToolChoiceProtocolMessages); enforced {
+		body = enforcedBody
+	}
 	// 供应商原生 Anthropic 端点也可能代理 Claude 5.x 模型：套用同一条
 	// thinking 协议门（非 Claude 5.x 模型名直接 no-op，不解析 body）。
 	// 改写开关默认关闭：关闭时 body 原样，thinking 一个字节都不动。

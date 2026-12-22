@@ -157,6 +157,9 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletions(
 	if normalizedBody, normalized := NormalizeGLMOpenAIReasoningEffort(upstreamBody, upstreamModel); normalized {
 		upstreamBody = normalizedBody
 	}
+	if enforcedBody, enforced := enforceMiniMaxToolChoice(account, upstreamBody, minimaxToolChoiceProtocolChatCompletions); enforced {
+		upstreamBody = enforcedBody
+	}
 
 	// 4. Apply OpenAI fast policy on the CC body
 	if openai.GPT63ModelID(upstreamModel) != "" {
