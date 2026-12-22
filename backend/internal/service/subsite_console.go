@@ -3779,13 +3779,15 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 
 	maxMarkup := input.MaxMarkupRatio
 	if math.IsNaN(maxMarkup) || math.IsInf(maxMarkup, 0) {
-		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be between 1.0 and 20.0")
+		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be a positive number <= 999999")
 	}
 	if maxMarkup == 0 {
 		maxMarkup = SubsiteDefaultMaxMarkupRatio
 	}
-	if maxMarkup < 1.0 || maxMarkup > 20.0 {
-		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be between 1.0 and 20.0")
+	// max_markup_ratio is retained for schema backward compatibility only (uncapped subsite pricing);
+	// guard only against non-positive values or PostgreSQL NUMERIC(12,6) overflow (0 < v <= 999999).
+	if maxMarkup <= 0 || maxMarkup > 999999 {
+		return nil, infraerrors.BadRequest("INVALID_MAX_MARKUP_RATIO", "max_markup_ratio must be a positive number <= 999999")
 	}
 
 	freezeDays := defaultFreezeDays

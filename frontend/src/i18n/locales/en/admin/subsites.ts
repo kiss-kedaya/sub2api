@@ -155,7 +155,7 @@ export default {
       freezeDaysLabel: 'Freeze Days',
       save: 'Save',
       success: 'Subsite updated',
-      validationError: 'Site name is required, ratio must be 1–20, and freeze days 0–365'
+      validationError: 'Site name is required, and freeze days must be 0–365'
     },
     domainsDialog: {
       wildcardBadge: 'Wildcard Subdomain',

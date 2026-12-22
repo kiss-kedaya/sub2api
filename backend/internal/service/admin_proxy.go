@@ -164,9 +164,11 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	if mode == FallbackModeProxy && backupID == nil {
 		return nil, infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
 	}
-	// Validate BackupProxyID whenever a non-nil target is newly assigned or changed,
-	// while preserving compatibility when an existing row keeps its unchanged BackupProxyID or clears it.
-	if backupID != nil && !sameOptionalInt64(proxy.BackupProxyID, backupID) {
+	// Validate BackupProxyID whenever a non-nil target is newly assigned/changed,
+	// or when an existing row transitions from none/direct into fallback_mode=proxy,
+	// while preserving compatibility when a row already in fallback_mode=proxy keeps
+	// its unchanged BackupProxyID or clears it.
+	if backupID != nil && (!sameOptionalInt64(proxy.BackupProxyID, backupID) || (mode == FallbackModeProxy && proxy.FallbackMode != FallbackModeProxy)) {
 		if err := s.validateMainSiteBackupProxy(ctx, id, backupID); err != nil {
 			return nil, err
 		}

@@ -167,4 +167,49 @@ func TestAdminProxy_BackupProxyValidationAndTenantIsolation(t *testing.T) {
 		require.NoError(t, err)
 		require.Nil(t, got.BackupProxyID)
 	})
+
+	t.Run("UpdateProxy validates existing BackupProxyID when transitioning from none/direct into fallback_mode=proxy", func(t *testing.T) {
+		for _, prevMode := range []string{FallbackModeNone, FallbackModeDirect} {
+			t.Run("rejects subsite backup from "+prevMode, func(t *testing.T) {
+				subBackupID := subProxy.ID
+				row := &Proxy{
+					ID:            11,
+					Name:          "dormant-subsite-backup",
+					Protocol:      "http",
+					Host:          "row.example",
+					Port:          8080,
+					Status:        StatusActive,
+					FallbackMode:  prevMode,
+					BackupProxyID: &subBackupID,
+				}
+				repo := newMapProxyRepoStub(row, mainB, subProxy)
+				svc := &adminServiceImpl{proxyRepo: repo}
+
+				_, err := svc.UpdateProxy(ctx, row.ID, &UpdateProxyInput{FallbackMode: FallbackModeProxy})
+				require.ErrorIs(t, err, ErrProxyNotFound)
+				require.Zero(t, repo.updateCalls)
+			})
+
+			t.Run("allows valid main-site backup from "+prevMode, func(t *testing.T) {
+				validBackupID := mainB.ID
+				row := &Proxy{
+					ID:            12,
+					Name:          "dormant-main-backup",
+					Protocol:      "http",
+					Host:          "row2.example",
+					Port:          8080,
+					Status:        StatusActive,
+					FallbackMode:  prevMode,
+					BackupProxyID: &validBackupID,
+				}
+				repo := newMapProxyRepoStub(row, mainB, subProxy)
+				svc := &adminServiceImpl{proxyRepo: repo}
+
+				got, err := svc.UpdateProxy(ctx, row.ID, &UpdateProxyInput{FallbackMode: FallbackModeProxy})
+				require.NoError(t, err)
+				require.Equal(t, FallbackModeProxy, got.FallbackMode)
+				require.Equal(t, 1, repo.updateCalls)
+			})
+		}
+	})
 }

@@ -2387,6 +2387,13 @@ func (s *adminServiceImpl) resolvePrivacyProxyURL(ctx context.Context, account *
 	return ResolveAccountProxyURLReadOnly(ctx, account, s.proxyRepo)
 }
 
+func derefProxyID(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
+}
+
 // EnsureOpenAIPrivacy 检查 OpenAI OAuth 账号是否已设置 privacy_mode，
 // 未设置则调用 disableOpenAITraining 并持久化到 Extra，返回设置的 mode 值。
 func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Account) string {
@@ -2411,7 +2418,7 @@ func (s *adminServiceImpl) EnsureOpenAIPrivacy(ctx context.Context, account *Acc
 
 	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
 	if err != nil {
-		logger.LegacyPrintf("service.admin", "ensure_openai_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		logger.LegacyPrintf("service.admin", "ensure_openai_privacy_proxy_resolve_failed: account_id=%d proxy_id=%d err=%v", account.ID, derefProxyID(account.ProxyID), err)
 		return ""
 	}
 
@@ -2444,7 +2451,7 @@ func (s *adminServiceImpl) ForceOpenAIPrivacy(ctx context.Context, account *Acco
 
 	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
 	if err != nil {
-		logger.LegacyPrintf("service.admin", "force_openai_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		logger.LegacyPrintf("service.admin", "force_openai_privacy_proxy_resolve_failed: account_id=%d proxy_id=%d err=%v", account.ID, derefProxyID(account.ProxyID), err)
 		return ""
 	}
 
@@ -2486,7 +2493,7 @@ func (s *adminServiceImpl) EnsureAntigravityPrivacy(ctx context.Context, account
 
 	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
 	if err != nil {
-		logger.LegacyPrintf("service.admin", "ensure_antigravity_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		logger.LegacyPrintf("service.admin", "ensure_antigravity_privacy_proxy_resolve_failed: account_id=%d proxy_id=%d err=%v", account.ID, derefProxyID(account.ProxyID), err)
 		return ""
 	}
 
@@ -2518,7 +2525,7 @@ func (s *adminServiceImpl) ForceAntigravityPrivacy(ctx context.Context, account 
 
 	proxyURL, err := s.resolvePrivacyProxyURL(ctx, account)
 	if err != nil {
-		logger.LegacyPrintf("service.admin", "force_antigravity_privacy_proxy_resolve_failed: account_id=%d proxy_id=%v err=%v", account.ID, account.ProxyID, err)
+		logger.LegacyPrintf("service.admin", "force_antigravity_privacy_proxy_resolve_failed: account_id=%d proxy_id=%d err=%v", account.ID, derefProxyID(account.ProxyID), err)
 		return ""
 	}
 
