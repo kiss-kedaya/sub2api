@@ -2033,6 +2033,28 @@ describe('local custom usage fixtures', () => {
 
     const noUrlMatch = api.handle('GET', '/api/v1/admin/accounts', query('search=nonexistent-relay.invalid')) as PaginatedResponse<{ id: number }>
     expect(noUrlMatch.items).toHaveLength(0)
+
+    const upstreamHosts = api.handle('GET', '/api/v1/admin/accounts/upstream-hosts', query()) as {
+      items: Array<{ key: string; host: string; is_default: boolean; account_count: number }>
+      total: number
+    }
+    expect(upstreamHosts.total).toBe(allAccounts.total)
+    expect(upstreamHosts.items.length).toBeGreaterThan(0)
+    const customUpstream = upstreamHosts.items.find(item => !item.is_default)
+    expect(customUpstream).toBeTruthy()
+    const filteredByHost = api.handle(
+      'GET',
+      '/api/v1/admin/accounts',
+      query(`upstream_host=${encodeURIComponent(customUpstream!.key)}&page_size=50`)
+    ) as PaginatedResponse<{ id: number }>
+    expect(filteredByHost.total).toBe(customUpstream!.account_count)
+    // Listing upstream hosts ignores upstream_host so admins can switch directly between upstreams.
+    const hostsWhileFiltered = api.handle(
+      'GET',
+      '/api/v1/admin/accounts/upstream-hosts',
+      query(`upstream_host=${encodeURIComponent(customUpstream!.key)}`)
+    ) as { items: Array<{ key: string }>; total: number }
+    expect(hostsWhileFiltered.items.length).toBe(upstreamHosts.items.length)
   })
 
   it('serves zero-output profile, enriched diagnostic, ops correlation filters, and zero-output settings updates', () => {

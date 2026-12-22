@@ -9,6 +9,7 @@ vi.mock('@/composables/useConfirmation', () => ({ confirm: confirmMock }))
 const {
   listAccounts,
   listWithEtag,
+  listUpstreamHosts,
   getBatchTodayStats,
   getUpstreamBillingProbeSettings,
   getAllProxies,
@@ -16,6 +17,7 @@ const {
 } = vi.hoisted(() => ({
   listAccounts: vi.fn(),
   listWithEtag: vi.fn(),
+  listUpstreamHosts: vi.fn(),
   getBatchTodayStats: vi.fn(),
   getUpstreamBillingProbeSettings: vi.fn(),
   getAllProxies: vi.fn(),
@@ -27,6 +29,7 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       list: listAccounts,
       listWithEtag,
+      listUpstreamHosts,
       getBatchTodayStats,
       getUpstreamBillingProbeSettings,
       batchDelete: vi.fn(),
@@ -222,6 +225,15 @@ describe('AccountsView upstream grouping (#942)', () => {
       pages: 2
     })
     listWithEtag.mockReset().mockResolvedValue({ notModified: true, etag: null, data: null })
+    listUpstreamHosts.mockReset().mockResolvedValue({
+      items: [
+        { key: 'relay-a.example.com', host: 'relay-a.example.com', is_default: false, account_count: 18 },
+        { key: 'relay-page3.example.com', host: 'relay-page3.example.com', is_default: false, account_count: 11 },
+        { key: 'relay-b.example.com:8443', host: 'relay-b.example.com:8443', is_default: false, account_count: 6 },
+        { key: '__default__', host: '', is_default: true, account_count: 5 }
+      ],
+      total: 40
+    })
     getBatchTodayStats.mockReset().mockResolvedValue({ stats: {} })
     getUpstreamBillingProbeSettings.mockReset().mockResolvedValue({
       enabled: true,
@@ -423,5 +435,118 @@ describe('AccountsView upstream grouping (#942)', () => {
     expect(bulkUpdateMock).toHaveBeenCalledWith([101, 102], { schedulable: false })
     wrapper.unmount()
     document.body.innerHTML = ''
+  })
+
+  it('loads cross-page upstream hosts on toggle and jumps directly to an off-page upstream (#1367)', async () => {
+    const wrapper = mountView()
+    await flushPromises()
+
+    // No upstream-hosts call while grouped view is off
+    expect(listUpstreamHosts).not.toHaveBeenCalled()
+
+    // Toggle upstream grouping on -> fetches cross-page upstream host catalog
+    await wrapper.get('[data-test="account-upstream-group-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(listUpstreamHosts).toHaveBeenCalledTimes(1)
+    const locator = wrapper.findComponent({ name: 'Select' })
+    expect(locator.exists()).toBe(true)
+    expect(locator.props('searchable')).toBe(true)
+    expect(locator.props('clearable')).toBe(true)
+    const locatorOptions = locator.props('options') as Array<{ value: string; accountCount: number }>
+    expect(locatorOptions.map((opt) => opt.value)).toEqual([
+      'relay-a.example.com',
+      'relay-page3.example.com',
+      'relay-b.example.com:8443',
+      '__default__'
+    ])
+
+    // Collapse relay-page3 beforehand to verify quick-locate expands it automatically
+    const page3Account = {
+      id: 301,
+      name: 'relay-page3-claude',
+      platform: 'anthropic',
+      type: 'apikey',
+      status: 'active',
+      schedulable: true,
+      credentials: { base_url: 'https://relay-page3.example.com/v1' },
+      extra: {},
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z'
+    }
+    listAccounts.mockResolvedValueOnce({
+      items: [page3Account],
+      total: 11,
+      page: 1,
+      page_size: 20,
+      pages: 1
+    })
+
+    locator.vm.$emit('update:modelValue', 'relay-page3.example.com')
+    await flushPromises()
+
+    const lastCallParams = listAccounts.mock.calls.at(-1)?.[2]
+    expect(lastCallParams).toMatchObject({ upstream_host: 'relay-page3.example.com' })
+    // Selecting an upstream host must not redundantly re-query /upstream-hosts
+    expect(listUpstreamHosts).toHaveBeenCalledTimes(1)
+
+    const filteredCards = wrapper.findAll('[data-test="upstream-group-card"]')
+    expect(filteredCards).toHaveLength(1)
+    expect(filteredCards[0].attributes('data-upstream-key')).toBe('relay-page3.example.com')
+    expect(filteredCards[0].find('[data-test="data-table"]').exists()).toBe(true)
+
+    // Even when an active upstream filter yields 0 rows, toolbar + locator remain visible so admin is never stranded
+    listAccounts.mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+      pages: 0
+    })
+    locator.vm.$emit('update:modelValue', 'relay-b.example.com:8443')
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="upstream-group-toolbar"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="upstream-group-clear-filter"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="upstream-group-card"]')).toHaveLength(0)
+
+    // Clearing via locator null emission clears upstream_host and restores full list
+    listAccounts.mockResolvedValueOnce({
+      items: sampleAccounts,
+      total: 40,
+      page: 1,
+      page_size: 20,
+      pages: 2
+    })
+    wrapper.findComponent({ name: 'Select' }).vm.$emit('update:modelValue', null)
+    await flushPromises()
+
+    const restoredParams = listAccounts.mock.calls.at(-1)?.[2]
+    expect(restoredParams.upstream_host).toBeUndefined()
+    expect(wrapper.findAll('[data-test="upstream-group-card"]')).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('falls back gracefully to current-page upstream groups when upstream-hosts API fails (#1367)', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    listUpstreamHosts.mockRejectedValueOnce(new Error('network error'))
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    await wrapper.get('[data-test="account-upstream-group-toggle"]').trigger('click')
+    await flushPromises()
+
+    const locator = wrapper.findComponent({ name: 'Select' })
+    expect(locator.exists()).toBe(true)
+    const fallbackOptions = locator.props('options') as Array<{ value: string; accountCount: number }>
+    expect(fallbackOptions.map((opt) => [opt.value, opt.accountCount])).toEqual([
+      ['relay-a.example.com', 2],
+      ['relay-b.example.com:8443', 1],
+      ['__default__', 1]
+    ])
+
+    consoleErrorSpy.mockRestore()
+    wrapper.unmount()
   })
 })

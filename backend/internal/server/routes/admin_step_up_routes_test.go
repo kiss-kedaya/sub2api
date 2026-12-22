@@ -265,6 +265,7 @@ func readOnlyStepUpRoutes() []stepUpRouteCase {
 		{http.MethodGet, "/api/v1/admin/audit-logs", "admin"},
 		// 资源列表已明确脱敏（不返回秘密），不要求 step-up；写操作仍要求。
 		{http.MethodGet, "/api/v1/admin/accounts", "admin"},
+		{http.MethodGet, "/api/v1/admin/accounts/upstream-hosts", "admin"},
 		{http.MethodGet, "/api/v1/admin/accounts/1", "admin"},
 		// 页面加载自动调用的批量只读聚合（POST 形式）：绝不能弹 TOTP。
 		{http.MethodPost, "/api/v1/admin/accounts/today-stats/batch", "admin"},
