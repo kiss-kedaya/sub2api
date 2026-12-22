@@ -1527,9 +1527,10 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	resetTimeout()
 	defer stopTimeout()
 
+	// Leave resp.Body closing to the caller so upstream context cancellation
+	// runs before resp.Body.Close() on return (e.g. ForwardAsChatCompletions).
 	pump := streamengine.StartLinePump(streamengine.LinePumpConfig{
 		Source:     scanner,
-		Closer:     resp.Body,
 		CopyLines:  true,
 		PanicError: errOpenAISSEPanic,
 		OnPanic: func(recovered any) {
