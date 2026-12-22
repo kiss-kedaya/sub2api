@@ -520,6 +520,7 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_DEBT_EXISTS')).toBe('WITHDRAWAL_DEBT_EXISTS')
     expect(normalizePayoutErrorCode('SUBSITE_PAYOUT_NOT_CONFIGURED')).toBe('PAYOUT_METHOD_NOT_CONFIGURED')
     expect(normalizePayoutErrorCode('SUBSITE_WITHDRAWAL_NOT_PENDING')).toBe('WITHDRAWAL_NOT_CANCELLABLE')
+    expect(normalizePayoutErrorCode('SUBSITE_ALIPAY_QR_DIMENSIONS_TOO_LARGE')).toBe('ALIPAY_QR_DIMENSIONS_TOO_LARGE')
     expect(normalizePayoutErrorCode('AFFILIATE_WALLET_UNIFIED_TO_SUBSITE')).toBe('AFFILIATE_WALLET_UNIFIED')
 
     const requiredErrorKeys = [
@@ -528,6 +529,7 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
       'PAYOUT_USDT_ADDRESS_INVALID',
       'ALIPAY_QR_UNSUPPORTED',
       'ALIPAY_QR_INVALID',
+      'ALIPAY_QR_DIMENSIONS_TOO_LARGE',
       'WITHDRAWAL_AMOUNT_INVALID',
       'WITHDRAWAL_AMOUNT_PRECISION',
       'WITHDRAWAL_IDEMPOTENCY_INVALID',

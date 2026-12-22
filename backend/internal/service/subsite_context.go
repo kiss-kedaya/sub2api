@@ -179,6 +179,7 @@ var (
 	ErrSubsiteUSDTNetworkInvalid              = infraerrors.BadRequest("SUBSITE_USDT_NETWORK_INVALID", "invalid USDT network")
 	ErrSubsiteUSDTAddressInvalid              = infraerrors.BadRequest("SUBSITE_USDT_ADDRESS_INVALID", "invalid USDT wallet address")
 	ErrSubsiteAlipayQRTooLarge                = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_TOO_LARGE", "Alipay QR image must be 2MB or smaller")
+	ErrSubsiteAlipayQRDimensionsTooLarge      = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_DIMENSIONS_TOO_LARGE", "Alipay QR image dimensions must be 4096x4096 or smaller")
 	ErrSubsiteAlipayQRUnsupported             = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_UNSUPPORTED", "only PNG, JPEG, WebP, or GIF images are supported")
 	ErrSubsiteAlipayQRInvalid                 = infraerrors.BadRequest("SUBSITE_ALIPAY_QR_INVALID", "invalid or corrupted Alipay QR image")
 	ErrSubsiteAlipayQRNotFound                = infraerrors.NotFound("SUBSITE_ALIPAY_QR_NOT_FOUND", "Alipay QR image not found")
