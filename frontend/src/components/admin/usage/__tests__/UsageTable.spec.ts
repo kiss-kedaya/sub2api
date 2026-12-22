@@ -1910,4 +1910,59 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     expect(originalLine).not.toContain('0.052656')
     wrapper.unmount()
   })
+
+  it('prevents mid-word wrapping in endpoint and group cells while keeping ellipsis and title', () => {
+    const CellStub = {
+      props: ['data'],
+      template: `
+        <div>
+          <div v-for="row in data" :key="row.request_id">
+            <div data-testid="endpoint-cell"><slot name="cell-endpoint" :row="row" /></div>
+            <div data-testid="group-cell"><slot name="cell-group" :row="row" /></div>
+          </div>
+        </div>
+      `,
+    }
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          {
+            ...baseImageRow,
+            request_id: 'wrap-check',
+            inbound_endpoint: '/v1/responses',
+            upstream_endpoint: '/v1/chat/completions',
+            group_id: 7,
+            group: { id: 7, name: 'DeepSeek · 演示' },
+          },
+        ] as never,
+        loading: false,
+        columns: [],
+      },
+      global: { stubs: { DataTable: CellStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+
+    const endpointRows = wrapper.get('[data-testid="endpoint-cell"]').findAll('div.flex')
+    expect(endpointRows).toHaveLength(2)
+    for (const row of endpointRows) {
+      expect(row.classes()).toContain('whitespace-nowrap')
+      const spans = row.findAll('span')
+      expect(spans[0].classes()).toContain('whitespace-nowrap')
+      expect(spans[0].classes()).toContain('shrink-0')
+      expect(spans[1].classes()).toContain('whitespace-nowrap')
+      expect(spans[1].classes()).toContain('truncate')
+      expect(spans[1].classes()).toContain('max-w-[200px]')
+    }
+    expect(endpointRows[0].findAll('span')[1].attributes('title')).toBe('/v1/responses')
+    expect(endpointRows[1].findAll('span')[1].attributes('title')).toBe('/v1/chat/completions')
+
+    const groupPill = wrapper.get('[data-testid="group-cell"] > span')
+    expect(groupPill.classes()).toContain('whitespace-nowrap')
+    expect(groupPill.classes()).toContain('max-w-[160px]')
+    expect(groupPill.attributes('title')).toBe('DeepSeek · 演示')
+    const groupLabel = groupPill.get('span')
+    expect(groupLabel.classes()).toContain('truncate')
+    expect(groupLabel.classes()).toContain('whitespace-nowrap')
+    expect(groupLabel.text()).toBe('DeepSeek · 演示')
+    wrapper.unmount()
+  })
 })
