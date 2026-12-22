@@ -2672,6 +2672,17 @@
                       >
                         {{ getEffectiveGroupDescription(row) }}
                       </p>
+                      <div v-if="row.ccs_preferred_model" class="mt-1">
+                        <UBadge
+                          color="primary"
+                          variant="subtle"
+                          size="xs"
+                          class="max-w-full font-mono"
+                          :data-testid="`group-ccs-preferred-model-badge-${row.group_id}`"
+                        >
+                          {{ t('subsiteAdmin.pricing.ccsPreferredModelBadge', { model: row.ccs_preferred_model }) }}
+                        </UBadge>
+                      </div>
                     </div>
                   </div>
                 </template>
@@ -4133,6 +4144,59 @@
             </div>
           </UFormField>
         </div>
+
+        <UFormField
+          :label="t('subsiteAdmin.pricing.ccsPreferredModelLabel')"
+          :description="t('subsiteAdmin.pricing.ccsPreferredModelHint')"
+        >
+          <div class="space-y-2">
+            <div class="flex items-center gap-2">
+              <UInput
+                v-model="groupForm.ccs_preferred_model"
+                class="min-w-0 flex-1 font-mono"
+                maxlength="128"
+                :placeholder="t('subsiteAdmin.pricing.ccsPreferredModelPlaceholder')"
+                data-testid="edit-group-ccs-preferred-model-input"
+              />
+              <UButton
+                v-if="groupForm.ccs_preferred_model.trim()"
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="subtle"
+                :label="t('subsiteAdmin.pricing.ccsPreferredModelClear')"
+                data-testid="edit-group-ccs-preferred-model-clear"
+                @click="groupForm.ccs_preferred_model = ''"
+              />
+            </div>
+            <div
+              v-if="ccsPreferredModelCandidates.length > 0"
+              class="space-y-1.5 rounded-lg border border-default bg-default/70 p-2.5"
+              data-testid="edit-group-ccs-preferred-model-picker"
+            >
+              <span class="block text-[11px] font-medium text-muted">
+                {{ t('subsiteAdmin.pricing.ccsPreferredModelQuickPickLabel') }}
+              </span>
+              <div class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                <button
+                  v-for="candidate in ccsPreferredModelCandidates"
+                  :key="candidate"
+                  type="button"
+                  class="inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs transition-colors"
+                  :class="
+                    groupForm.ccs_preferred_model.trim() === candidate
+                      ? 'border-primary/50 bg-primary/15 text-primary'
+                      : 'border-default bg-elevated/60 text-default hover:border-primary/40 hover:text-highlighted'
+                  "
+                  :data-testid="`pick-ccs-preferred-model-${candidate}`"
+                  @click="groupForm.ccs_preferred_model = candidate"
+                >
+                  {{ candidate }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </UFormField>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -6232,6 +6296,7 @@ const groupForm = reactive({
   allow_image_generation: true,
   image_rate_multiplier_input: '',
   disabled_models: [] as string[],
+  ccs_preferred_model: '',
   sort_order: 0,
 })
 const initialGroupAllowImageGeneration = ref(true)
@@ -6271,6 +6336,10 @@ const filteredGroupModelCandidates = computed(() => {
   if (!q) return groupModelCandidates.value
   return groupModelCandidates.value.filter((m) => m.toLowerCase().includes(q))
 })
+
+const ccsPreferredModelCandidates = computed(() =>
+  groupModelCandidates.value.filter((m) => !isGroupModelDisabled(m)),
+)
 
 function isGroupModelDisabled(modelId: string): boolean {
   const target = modelId.trim().toLowerCase()
@@ -6959,6 +7028,7 @@ function openGroupEditModal(group: SubsiteGroupConfig, options?: { presetEnabled
   const initDisabledModels = normalizeDisabledModelsClient(group.disabled_models)
   groupForm.disabled_models = [...initDisabledModels]
   initialGroupDisabledModels.value = [...initDisabledModels]
+  groupForm.ccs_preferred_model = group.ccs_preferred_model || ''
   groupDisabledModelsSearch.value = ''
   groupDisabledModelCustomInput.value = ''
   void loadGroupModelCandidates(group.group_id)
@@ -7202,6 +7272,7 @@ async function handleSaveGroup() {
     description: groupForm.description.trim(),
     hide_description: groupForm.hide_description,
     rate_multiplier: parsedRate,
+    ccs_preferred_model: groupForm.ccs_preferred_model.trim(),
     sort_order: rawSortOrder,
   }
   if (g.group_allow_image_generation) {

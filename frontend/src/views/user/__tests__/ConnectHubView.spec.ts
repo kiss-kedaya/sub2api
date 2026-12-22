@@ -723,4 +723,61 @@ describe('ConnectHubView', () => {
       vi.useRealTimers()
     }
   })
+
+  it('uses group.ccs_preferred_model in directCcSwitchDeeplink and passes it to CcsImportModal', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const ephemeral = useEphemeralKeyStore()
+    ephemeral.remember(21, 'demo-live-secret-21')
+
+    keysListMock.mockResolvedValue({
+      items: [
+        {
+          id: 21,
+          name: 'preset-key',
+          key_masked: 'sk-***0021',
+          status: 'active',
+          group: {
+            id: 501,
+            name: 'Claude VIP',
+            platform: 'anthropic',
+            ccs_preferred_model: 'claude-opus-5-5',
+          },
+        },
+      ],
+    })
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/connect/:agent', name: 'ConnectAgent', component: ConnectHubView },
+        { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
+      ],
+    })
+    await router.push('/connect/claude-code?tool=cc-switch')
+    await router.isReady()
+
+    const wrapper = mount(ConnectHubView, {
+      global: {
+        plugins: [pinia, router],
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          CreateApiKeyModal: { template: '<div />' },
+          RevealApiKeyDialog: { template: '<div />' },
+          ApiKeySecretDialog: { template: '<div />' },
+          CcsImportModal: {
+            props: ['show', 'preferredModel'],
+            template: '<div data-testid="ccs-modal-stub" :data-preferred-model="preferredModel" />',
+          },
+        },
+      },
+    })
+    await flushPromises()
+
+    const directLink = wrapper.get('a[href^="ccswitch://v1/import?"]')
+    const params = new URLSearchParams((directLink.attributes('href') || '').split('?')[1] || '')
+    expect(params.get('model')).toBe('claude-opus-5-5')
+    expect(wrapper.get('[data-testid="ccs-modal-stub"]').attributes('data-preferred-model')).toBe('claude-opus-5-5')
+    wrapper.unmount()
+  })
 })

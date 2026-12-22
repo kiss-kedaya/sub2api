@@ -150,6 +150,7 @@ import {
 } from '@/utils/siteBrand'
 import {
   buildCcSwitchImportDeeplink,
+  buildCcSwitchModelSuggestions,
   CC_SWITCH_APP_LABEL_KEYS,
   CC_SWITCH_APPS,
   ccSwitchProviderDeeplinkSupported,
@@ -158,6 +159,7 @@ import {
   isCcSwitchApp,
   pickCcSwitchModel,
   resolveCcSwitchImportConfig,
+  sanitizeCcSwitchPreferredModel,
   type CcSwitchApp,
 } from '@/utils/ccswitchImport'
 import type { GroupPlatform, User } from '@/types'
@@ -171,6 +173,7 @@ const props = withDefaults(
     siteName?: string
     defaultApp?: CcSwitchApp
     allowedApps?: CcSwitchApp[]
+    preferredModel?: string
   }>(),
   {
     platform: 'anthropic',
@@ -178,6 +181,7 @@ const props = withDefaults(
     siteName: '',
     defaultApp: undefined,
     allowedApps: undefined,
+    preferredModel: '',
   },
 )
 
@@ -306,8 +310,15 @@ const currentDeeplink = computed(() => {
   })
 })
 
+const normalizedPreferredModel = computed(() =>
+  sanitizeCcSwitchPreferredModel(props.preferredModel),
+)
+
 const ccsModelOptions = computed(() => {
-  const values = [...ccsAvailableModels.value]
+  const values = buildCcSwitchModelSuggestions(
+    ccsAvailableModels.value,
+    normalizedPreferredModel.value,
+  )
   const current = ccsImportModel.value.trim()
   if (
     (ccsModelsError.value || (ccsModelsLoaded.value && ccsAvailableModels.value.length === 0)) &&
@@ -338,6 +349,11 @@ const ccsModelHintText = computed(() => {
 })
 
 const applyCcsModelDefault = () => {
+  const preset = normalizedPreferredModel.value
+  if (preset) {
+    ccsImportModel.value = preset
+    return
+  }
   if (ccsAvailableModels.value.length > 0) {
     ccsImportModel.value = pickCcSwitchModel(
       defaultCcSwitchModel(ccsImportApp.value),
@@ -396,7 +412,7 @@ const loadCcsModels = async () => {
     if (abort.signal.aborted) return
     ccsModelsError.value = true
     ccsModelsLoaded.value = true
-    ccsImportModel.value = ''
+    ccsImportModel.value = normalizedPreferredModel.value
   } finally {
     if (ccsModelsAbort === abort) {
       ccsModelsLoading.value = false
@@ -463,7 +479,7 @@ watch(
       copiedDeeplink.value = false
       pendingImportedPayload.value = null
       ccsImportApp.value = resolveInitialApp()
-      ccsImportModel.value = ''
+      ccsImportModel.value = normalizedPreferredModel.value
       void loadCcsModels()
     } else {
       clearTimers()

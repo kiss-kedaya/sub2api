@@ -93,6 +93,9 @@ func (s *APIKeyService) overlaySubsiteGroupForTeam(ctx context.Context, subsiteI
 	cloned.Name = proj.DisplayName
 	cloned.Description = proj.Description
 	cloned.RateMultiplier = proj.L1Rate
+	if proj.CCSPreferredModel != "" {
+		cloned.CCSPreferredModel = proj.CCSPreferredModel
+	}
 	key.Group = &cloned
 }
 

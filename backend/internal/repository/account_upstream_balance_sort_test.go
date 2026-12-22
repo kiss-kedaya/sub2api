@@ -10,7 +10,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/stretchr/testify/require"
 )
 
@@ -78,14 +78,26 @@ func TestSubsiteGetDashboardSummary_IncludesTodayNewUsers(t *testing.T) {
 	defer func() { _ = db.Close() }()
 
 	now := time.Date(2026, 12, 13, 15, 30, 0, 0, time.UTC)
-	expectedTodayStart := timezone.StartOfDay(now)
+	// 2026-12-13 15:30 UTC == 2026-12-13 23:30 Asia/Shanghai
+	// Local today in Asia/Shanghai: [2026-12-12 16:00 UTC, 2026-12-13 16:00 UTC)
+	_, shanghaiLoc := service.ResolveSubsiteOverviewTimezone(service.DefaultSubsiteOverviewTimezone)
+	localToday := time.Date(2026, 12, 13, 0, 0, 0, 0, shanghaiLoc)
+	expectedTodayStart := localToday.UTC()
+	expectedTomorrowStart := localToday.AddDate(0, 0, 1).UTC()
+	expectedD7Start := localToday.AddDate(0, 0, -6).UTC()
+	expectedD30Start := localToday.AddDate(0, 0, -29).UTC()
 
-	mock.ExpectQuery(`(?s)SELECT COUNT\(\*\),.*COUNT\(\*\) FILTER \(WHERE status = 'active'\),.*COUNT\(\*\) FILTER \(WHERE created_at >= \$2\).*FROM users WHERE subsite_id = \$1 AND deleted_at IS NULL`).
-		WithArgs(int64(7), expectedTodayStart).
+	mock.ExpectQuery(`(?s)SELECT COUNT\(\*\),.*COUNT\(\*\) FILTER \(WHERE status = 'active'\),.*COUNT\(\*\) FILTER \(WHERE created_at >= \$2 AND created_at < \$3\).*FROM users WHERE subsite_id = \$1 AND deleted_at IS NULL`).
+		WithArgs(int64(7), expectedTodayStart, expectedTomorrowStart).
 		WillReturnRows(sqlmock.NewRows([]string{"total", "active", "today_new"}).AddRow(int64(120), int64(98), int64(9)))
 
-	mock.ExpectQuery(`(?s)FROM subsite_usage_daily`).
-		WithArgs(int64(7), "2026-12-13", "2026-12-07", "2026-11-14").
+	mock.ExpectQuery(`(?s)FROM subsite_usage_hourly.*FROM subsite_usage_daily`).
+		WithArgs(
+			int64(7),
+			expectedTodayStart, expectedTomorrowStart, expectedD7Start, expectedD30Start,
+			"2026-12-13", "2026-12-07", "2026-11-14",
+			service.DefaultSubsiteOverviewTimezone,
+		).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"today_req", "today_tok", "today_bill", "today_spread", "today_rech",
 			"d7_req", "d7_bill", "d7_spread", "d7_rech",

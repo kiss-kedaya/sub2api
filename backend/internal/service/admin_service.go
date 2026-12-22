@@ -328,6 +328,7 @@ type CreateGroupInput struct {
 	RedactUpstreamErrors           *bool
 	AutoPriorityByRateEnabled      bool
 	StrictMessagesValidation       bool
+	CCSPreferredModel              string
 	AllowLive                      bool
 	ForceOpenAIFast                bool
 	FreeOpenAIFast                 bool
@@ -437,6 +438,7 @@ type UpdateGroupInput struct {
 	RedactUpstreamErrors           *bool
 	AutoPriorityByRateEnabled      *bool
 	StrictMessagesValidation       *bool
+	CCSPreferredModel              *string
 	AllowLive                      *bool
 	ForceOpenAIFast                *bool
 	FreeOpenAIFast                 *bool

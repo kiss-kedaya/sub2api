@@ -147,12 +147,42 @@ type SubsiteGroupConfig struct {
 	AllowImageGeneration    *bool     `json:"allow_image_generation,omitempty"`
 	ImageRateMultiplier     *float64  `json:"image_rate_multiplier,omitempty"`
 	DisabledModels          []string  `json:"disabled_models,omitempty"`
+	CCSPreferredModel       string    `json:"ccs_preferred_model,omitempty"`
 	AllowImageGenerationSet bool      `json:"-"`
 	ImageRateMultiplierSet  bool      `json:"-"`
 	DisabledModelsSet       bool      `json:"-"`
+	CCSPreferredModelSet    bool      `json:"-"`
 	SortOrder               int       `json:"sort_order"`
 	CreatedAt               time.Time `json:"created_at"`
 	UpdatedAt               time.Time `json:"updated_at"`
+}
+
+const SubsiteMaxCCSPreferredModelRunes = 128
+
+// NormalizeCCSPreferredModel validates and normalizes an optional preset model ID
+// for "Import to CCS": trims outer ASCII spaces, rejects control characters (including
+// newlines/tabs) and oversized values (>128 runes), and allows empty string to clear.
+func NormalizeCCSPreferredModel(raw string) (string, error) {
+	trimmed := strings.Trim(raw, " ")
+	for _, r := range trimmed {
+		if unicode.IsControl(r) {
+			return "", infraerrors.BadRequest(
+				"INVALID_CCS_PREFERRED_MODEL",
+				"ccs_preferred_model must not contain control characters",
+			)
+		}
+	}
+	trimmed = strings.TrimSpace(trimmed)
+	if trimmed == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(trimmed) > SubsiteMaxCCSPreferredModelRunes {
+		return "", infraerrors.BadRequest(
+			"INVALID_CCS_PREFERRED_MODEL",
+			fmt.Sprintf("ccs_preferred_model exceeds maximum %d characters", SubsiteMaxCCSPreferredModelRunes),
+		)
+	}
+	return trimmed, nil
 }
 
 // NormalizeSubsiteDisabledModels validates and normalizes a subsite group's
@@ -207,15 +237,25 @@ func NormalizeSubsiteDisabledModels(raw []string) ([]string, error) {
 // SubsiteGroupDisplayPatch selectively updates display metadata on a
 // subsite_group_configs row without touching unspecified columns.
 type SubsiteGroupDisplayPatch struct {
-	DisplayName     *string
-	Description     *string
-	HideDescription *bool
+	DisplayName       *string
+	Description       *string
+	HideDescription   *bool
+	CCSPreferredModel *string
 }
 
 // SubsiteGroupDisplayRepository is an optional SubsiteRepository extension
 // providing atomic partial display-metadata upserts on subsite_group_configs.
 type SubsiteGroupDisplayRepository interface {
 	UpsertGroupDisplay(ctx context.Context, subsiteID, groupID int64, patch SubsiteGroupDisplayPatch, defaultRateMultiplier float64) (*SubsiteGroupConfig, error)
+}
+
+// SubsiteTimezoneOverviewRepository is an optional SubsiteRepository extension
+// providing timezone-aware dashboard summary and 30-day trend queries backed by
+// pre-aggregated subsite_usage_hourly (+ pre-hourly subsite_usage_daily fallback)
+// without scanning usage_logs.
+type SubsiteTimezoneOverviewRepository interface {
+	GetDashboardSummaryByTimezone(ctx context.Context, subsiteID int64, now time.Time, tzName string, loc *time.Location) (*SubsiteDashboardSummary, error)
+	QueryUsageDailyByTimezone(ctx context.Context, subsiteID int64, startLocalDay, endLocalDay time.Time, tzName string, loc *time.Location) ([]SubsiteUsageDaily, error)
 }
 
 type SubsiteUserGroupRate struct {

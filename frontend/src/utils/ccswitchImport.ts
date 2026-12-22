@@ -250,11 +250,39 @@ const CC_SWITCH_APP_MODEL_MATCHERS: Partial<Record<CcSwitchApp, RegExp>> = {
   mcode: /^(minimax|abab)/i
 }
 
+export function sanitizeCcSwitchPreferredModel(preferredModel?: string | null): string {
+  if (typeof preferredModel !== 'string') return ''
+  return stripControlChars(preferredModel).trim()
+}
+
+export function buildCcSwitchModelSuggestions(
+  available: string[],
+  preferredModel?: string | null
+): string[] {
+  const preset = sanitizeCcSwitchPreferredModel(preferredModel)
+  const seen = new Set<string>()
+  const out: string[] = []
+  if (preset) {
+    seen.add(preset)
+    out.push(preset)
+  }
+  for (const raw of available) {
+    const id = typeof raw === 'string' ? raw.trim() : ''
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
+
 export function pickCcSwitchModel(
   preferred: string,
   available: string[],
-  app?: CcSwitchApp
+  app?: CcSwitchApp,
+  groupPreferredModel?: string | null
 ): string {
+  const preset = sanitizeCcSwitchPreferredModel(groupPreferredModel)
+  if (preset) return preset
   if (preferred && available.includes(preferred)) return preferred
   if (app && available.length > 0) {
     const matcher = CC_SWITCH_APP_MODEL_MATCHERS[app]

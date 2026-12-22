@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata"
 	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -363,7 +364,49 @@ func (s *SubsiteConsoleService) thawSubsiteCommissionsBestEffort(ctx context.Con
 	}
 }
 
-func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *Subsite) (*SubsiteOverviewResult, error) {
+const (
+	DefaultSubsiteOverviewTimezone = "Asia/Shanghai"
+	maxSubsiteTimezoneNameLen      = 64
+)
+
+// ResolveSubsiteOverviewTimezone validates a caller-provided IANA timezone name
+// safely (length/charset guard + time.LoadLocation) and falls back to Asia/Shanghai
+// whenever omitted, "Local", or invalid. The returned tzName is always safe to bind
+// as a SQL parameter (never interpolated into SQL).
+func ResolveSubsiteOverviewTimezone(raw string) (string, *time.Location) {
+	candidate := strings.TrimSpace(raw)
+	if isSafeIANATimezoneName(candidate) {
+		if loc, err := time.LoadLocation(candidate); err == nil && loc != nil {
+			return candidate, loc
+		}
+	}
+	if loc, err := time.LoadLocation(DefaultSubsiteOverviewTimezone); err == nil && loc != nil {
+		return DefaultSubsiteOverviewTimezone, loc
+	}
+	return DefaultSubsiteOverviewTimezone, time.FixedZone(DefaultSubsiteOverviewTimezone, 8*3600)
+}
+
+func isSafeIANATimezoneName(s string) bool {
+	if s == "" || len(s) > maxSubsiteTimezoneNameLen {
+		return false
+	}
+	if strings.EqualFold(s, "local") || strings.HasPrefix(s, "/") || strings.Contains(s, "..") {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if (ch >= 'A' && ch <= 'Z') ||
+			(ch >= 'a' && ch <= 'z') ||
+			(ch >= '0' && ch <= '9') ||
+			ch == '/' || ch == '_' || ch == '+' || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *Subsite, tzRaw ...string) (*SubsiteOverviewResult, error) {
 	repo := s.repo()
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
@@ -371,20 +414,43 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
 	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
 	now := time.Now().UTC()
+	var requestedTZ string
+	if len(tzRaw) > 0 {
+		requestedTZ = tzRaw[0]
+	}
+	tzName, loc := ResolveSubsiteOverviewTimezone(requestedTZ)
+	nowLocal := now.In(loc)
+	endLocalDay := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	startLocalDay := endLocalDay.AddDate(0, 0, -29)
 
 	wallet, err := repo.EnsureWallet(ctx, subsite.ID)
 	if err != nil {
 		return nil, err
 	}
-	summary, err := repo.GetDashboardSummary(ctx, subsite.ID, now)
-	if err != nil {
-		return nil, err
-	}
-	startDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, -29)
-	endDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	trend, err := repo.QueryUsageDaily(ctx, subsite.ID, startDay, endDay)
-	if err != nil {
-		return nil, err
+	var (
+		summary *SubsiteDashboardSummary
+		trend   []SubsiteUsageDaily
+	)
+	if tzRepo, ok := repo.(SubsiteTimezoneOverviewRepository); ok {
+		summary, err = tzRepo.GetDashboardSummaryByTimezone(ctx, subsite.ID, now, tzName, loc)
+		if err != nil {
+			return nil, err
+		}
+		trend, err = tzRepo.QueryUsageDailyByTimezone(ctx, subsite.ID, startLocalDay, endLocalDay, tzName, loc)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		summary, err = repo.GetDashboardSummary(ctx, subsite.ID, now)
+		if err != nil {
+			return nil, err
+		}
+		startDay := time.Date(startLocalDay.Year(), startLocalDay.Month(), startLocalDay.Day(), 0, 0, 0, 0, time.UTC)
+		endDay := time.Date(endLocalDay.Year(), endLocalDay.Month(), endLocalDay.Day(), 0, 0, 0, 0, time.UTC)
+		trend, err = repo.QueryUsageDaily(ctx, subsite.ID, startDay, endDay)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	domains, err := repo.ListDomainsBySubsiteID(ctx, subsite.ID)
@@ -582,6 +648,7 @@ type SubsiteOwnerGroupView struct {
 	ImageRateMultiplier            *float64
 	EffectiveImageRateMultiplier   float64
 	DisabledModels                 []string
+	CCSPreferredModel              string
 	UpdatedAt                      *time.Time
 }
 
@@ -642,6 +709,7 @@ func buildSubsiteOwnerGroupView(dg SubsiteDistributableGroup, cfg *SubsiteGroupC
 			item.ImageRateMultiplier = &raw
 		}
 		item.DisabledModels = cloneStringSlice(cfg.DisabledModels)
+		item.CCSPreferredModel = cfg.CCSPreferredModel
 		updatedAt := cfg.UpdatedAt
 		if updatedAt.IsZero() {
 			updatedAt = time.Now().UTC()
@@ -1044,13 +1112,15 @@ type SubsiteOwnerGroupUpdateInput struct {
 	ImageRateMultiplier     *float64
 	DisabledModelsSet       bool
 	DisabledModels          []string
+	CCSPreferredModel       *string
 	SortOrder               int
 }
 
 type SubsiteOwnerGroupDisplayInput struct {
-	DisplayName     *string
-	Description     *string
-	HideDescription *bool
+	DisplayName       *string
+	Description       *string
+	HideDescription   *bool
+	CCSPreferredModel *string
 }
 
 type SubsiteOwnerGroupBatchUpdateItem struct {
@@ -1067,6 +1137,7 @@ type SubsiteOwnerGroupBatchUpdateItem struct {
 	ImageRateMultiplier     *float64
 	DisabledModelsSet       bool
 	DisabledModels          []string
+	CCSPreferredModel       *string
 	SortOrder               int
 }
 
@@ -1186,6 +1257,23 @@ func resolveOwnerGroupDisabledModels(
 		return cloneStringSlice(existing.DisabledModels), nil
 	}
 	return nil, nil
+}
+
+func resolveOwnerGroupCCSPreferredModel(
+	patch *string,
+	existing *SubsiteGroupConfig,
+) (string, bool, error) {
+	if patch != nil {
+		normalized, err := NormalizeCCSPreferredModel(*patch)
+		if err != nil {
+			return "", false, err
+		}
+		return normalized, true, nil
+	}
+	if existing != nil {
+		return existing.CCSPreferredModel, false, nil
+	}
+	return "", false, nil
 }
 
 // GetOwnerGroupAvailableModels returns the sorted, deduplicated list of concrete
@@ -1423,7 +1511,8 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		input.HideDescription == nil ||
 		!input.AllowImageGenerationSet ||
 		!input.ImageRateMultiplierSet ||
-		!input.DisabledModelsSet
+		!input.DisabledModelsSet ||
+		input.CCSPreferredModel == nil
 	var (
 		existingByGroup map[int64]SubsiteGroupConfig
 		existingCfg     *SubsiteGroupConfig
@@ -1470,6 +1559,13 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 	if disabledErr != nil {
 		return nil, disabledErr
 	}
+	resolvedCCSPreferredModel, ccsModelSet, ccsModelErr := resolveOwnerGroupCCSPreferredModel(
+		input.CCSPreferredModel,
+		existingCfg,
+	)
+	if ccsModelErr != nil {
+		return nil, ccsModelErr
+	}
 	cfg := &SubsiteGroupConfig{
 		SubsiteID:               subsite.ID,
 		GroupID:                 groupID,
@@ -1481,9 +1577,11 @@ func (s *SubsiteConsoleService) UpdateOwnerGroup(ctx context.Context, subsite *S
 		AllowImageGeneration:    resolvedAllowImage,
 		ImageRateMultiplier:     resolvedImageRate,
 		DisabledModels:          resolvedDisabledModels,
+		CCSPreferredModel:       resolvedCCSPreferredModel,
 		AllowImageGenerationSet: input.AllowImageGenerationSet,
 		ImageRateMultiplierSet:  input.ImageRateMultiplierSet,
 		DisabledModelsSet:       input.DisabledModelsSet,
+		CCSPreferredModelSet:    ccsModelSet,
 		SortOrder:               input.SortOrder,
 	}
 
@@ -1520,7 +1618,7 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplay(ctx context.Context, sub
 	if repo == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
 	}
-	if input.DisplayName == nil && input.Description == nil && input.HideDescription == nil {
+	if input.DisplayName == nil && input.Description == nil && input.HideDescription == nil && input.CCSPreferredModel == nil {
 		return nil, infraerrors.BadRequest("INVALID_REQUEST", "at least one display field must be provided")
 	}
 	distGroups, err := s.listOwnerAuthorizedDistributableGroups(ctx, subsite)
@@ -1560,6 +1658,13 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplay(ctx context.Context, sub
 		// Setting a non-empty custom description implicitly un-hides so it takes effect immediately.
 		hide := false
 		patch.HideDescription = &hide
+	}
+	if input.CCSPreferredModel != nil {
+		normalizedModel, mErr := NormalizeCCSPreferredModel(*input.CCSPreferredModel)
+		if mErr != nil {
+			return nil, mErr
+		}
+		patch.CCSPreferredModel = &normalizedModel
 	}
 
 	var cfg *SubsiteGroupConfig
@@ -1603,6 +1708,10 @@ func (s *SubsiteConsoleService) UpdateOwnerGroupDisplay(ctx context.Context, sub
 		}
 		if patch.HideDescription != nil {
 			cfg.HideDescription = *patch.HideDescription
+		}
+		if patch.CCSPreferredModel != nil {
+			cfg.CCSPreferredModel = *patch.CCSPreferredModel
+			cfg.CCSPreferredModelSet = true
 		}
 		if err := repo.UpsertGroupConfig(ctx, cfg); err != nil {
 			return nil, err
@@ -1710,6 +1819,13 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Cont
 		if disabledErr != nil {
 			return nil, disabledErr
 		}
+		resolvedCCSPreferredModel, ccsModelSet, ccsModelErr := resolveOwnerGroupCCSPreferredModel(
+			item.CCSPreferredModel,
+			existingPtr,
+		)
+		if ccsModelErr != nil {
+			return nil, ccsModelErr
+		}
 		cfg := &SubsiteGroupConfig{
 			SubsiteID:               subsite.ID,
 			GroupID:                 item.GroupID,
@@ -1721,9 +1837,11 @@ func (s *SubsiteConsoleService) BatchUpdateOwnerGroupsWithViews(ctx context.Cont
 			AllowImageGeneration:    resolvedAllowImage,
 			ImageRateMultiplier:     resolvedImageRate,
 			DisabledModels:          resolvedDisabledModels,
+			CCSPreferredModel:       resolvedCCSPreferredModel,
 			AllowImageGenerationSet: item.AllowImageGenerationSet,
 			ImageRateMultiplierSet:  item.ImageRateMultiplierSet,
 			DisabledModelsSet:       item.DisabledModelsSet,
+			CCSPreferredModelSet:    ccsModelSet,
 			SortOrder:               item.SortOrder,
 		}
 		cfgs = append(cfgs, cfg)

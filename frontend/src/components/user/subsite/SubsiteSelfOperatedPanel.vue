@@ -594,6 +594,19 @@
           />
         </UFormField>
 
+        <UFormField
+          :label="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelLabel')"
+          :description="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelHint')"
+        >
+          <UInput
+            v-model="groupForm.ccs_preferred_model"
+            class="w-full font-mono"
+            maxlength="128"
+            data-testid="self-operated-group-ccs-preferred-model-input"
+            :placeholder="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelPlaceholder')"
+          />
+        </UFormField>
+
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <UFormField :label="t('subsiteAdmin.selfOperated.groups.dailyLimitLabel')">
             <UInput v-model="groupForm.daily_limit_usd" type="number" min="0" step="any" class="w-full" placeholder="—" />
@@ -1181,6 +1194,7 @@ const initialGroupSortOrderInput = ref('0')
 const groupForm = reactive({
   name: '',
   description: '',
+  ccs_preferred_model: '',
   platform: 'anthropic',
   rate_multiplier_input: '1',
   sort_order_input: '0',
@@ -1587,6 +1601,7 @@ function openCreateGroupDialog() {
   editingGroup.value = null
   groupForm.name = ''
   groupForm.description = ''
+  groupForm.ccs_preferred_model = ''
   groupForm.platform = 'anthropic'
   groupForm.rate_multiplier_input = '1'
   groupForm.sort_order_input = '0'
@@ -1609,6 +1624,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   initialGroupSortOrderInput.value = String(group.sort_order ?? 0)
   groupForm.name = group.name
   groupForm.description = group.description || ''
+  groupForm.ccs_preferred_model = group.ccs_preferred_model || ''
   groupForm.platform = group.platform
   groupForm.rate_multiplier_input = String(group.rate_multiplier)
   groupForm.sort_order_input = initialGroupSortOrderInput.value
@@ -1689,6 +1705,7 @@ async function handleSaveGroup() {
       await subsiteAdminAPI.updateSelfOperatedGroup(editingGroup.value.id, {
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
+        ccs_preferred_model: groupForm.ccs_preferred_model.trim(),
         rate_multiplier: rateMultiplier,
         ...(shouldSendSortOrder ? { sort_order: parsedSortOrder } : {}),
         is_exclusive: groupForm.is_exclusive,
@@ -1708,6 +1725,7 @@ async function handleSaveGroup() {
       await subsiteAdminAPI.createSelfOperatedGroup({
         name: groupForm.name.trim(),
         description: groupForm.description.trim(),
+        ccs_preferred_model: groupForm.ccs_preferred_model.trim(),
         platform: groupForm.platform,
         rate_multiplier: rateMultiplier,
         sort_order: parsedSortOrder,

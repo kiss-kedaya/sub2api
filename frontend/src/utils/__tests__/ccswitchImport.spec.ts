@@ -10,6 +10,7 @@ import {
   MINIMAX_CC_SWITCH_MODEL,
   OPENAI_CC_SWITCH_CODEX_MODEL,
   buildCcSwitchImportDeeplink,
+  buildCcSwitchModelSuggestions,
   ccSwitchProviderDeeplinkSupported,
   defaultCcSwitchApp,
   defaultCcSwitchModel,
@@ -488,6 +489,32 @@ describe('ccswitchImport utils', () => {
           apiKey: 'bad\\key',
         })
       ).toBe('')
+    })
+  })
+
+  describe('group ccs_preferred_model preset helpers', () => {
+    it('pins sanitized preferred model first and deduplicates suggestions', () => {
+      expect(
+        buildCcSwitchModelSuggestions(
+          ['claude-opus-4-6', 'claude-sonnet-5-5', 'claude-haiku-4-5'],
+          '  claude-sonnet-5-5  '
+        )
+      ).toEqual(['claude-sonnet-5-5', 'claude-opus-4-6', 'claude-haiku-4-5'])
+
+      expect(
+        buildCcSwitchModelSuggestions(['claude-opus-4-6'], 'custom-alias\r\n')
+      ).toEqual(['custom-alias', 'claude-opus-4-6'])
+
+      expect(buildCcSwitchModelSuggestions(['claude-opus-4-6'], '')).toEqual(['claude-opus-4-6'])
+    })
+
+    it('prefers groupPreferredModel over app default when non-empty and falls back when empty', () => {
+      expect(
+        pickCcSwitchModel('claude-sonnet-5-5', ['claude-sonnet-5-5', 'claude-opus-5-5'], 'claude', 'claude-opus-5-5')
+      ).toBe('claude-opus-5-5')
+      expect(
+        pickCcSwitchModel('claude-sonnet-5-5', ['claude-sonnet-5-5', 'claude-opus-5-5'], 'claude', '')
+      ).toBe('claude-sonnet-5-5')
     })
   })
 })

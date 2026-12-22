@@ -267,7 +267,7 @@ export default {
         pricingEntry: 'Pricing Entry',
         noModels: 'No models added',
         applyPricingToAccountStats: 'Apply Pricing to Account Stats',
-        applyPricingToAccountStatsDesc: 'When enabled, requests not matched by custom rules will use standard model pricing for account stats calculation',
+        applyPricingToAccountStatsDesc: 'When enabled, requests not matched by custom rules use this channel\'s configured model pricing (before multiplier) for account stats; when disabled, falls back to default reference pricing from the model pricing file.',
         accountStatsPricingRules: 'Custom Account Stats Pricing Rules',
         addRule: 'Add Rule',
         noRulesConfigured: 'No custom rules configured. Channel model pricing above will be used.',

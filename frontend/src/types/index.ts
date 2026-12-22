@@ -801,6 +801,7 @@ export interface Group {
   rpm_limit?: number // Group-level RPM cap (0 = unlimited); overrides user-level rpm_limit when set
   max_reasoning_effort?: string // Anthropic/OpenAI reasoning ceiling; empty means unlimited
   max_reasoning_effort_over_limit?: string // downgrade (default) or deny when over the ceiling
+  ccs_preferred_model?: string // Optional preset default model ID for Import to CCS
   reasoning_effort_mappings?: ReasoningEffortMapping[]
   is_exclusive: boolean
   status: 'active' | 'inactive'
@@ -1311,6 +1312,7 @@ export interface CreateGroupRequest {
   redact_upstream_errors?: boolean
   auto_priority_by_rate_enabled?: boolean
   strict_messages_validation?: boolean
+  ccs_preferred_model?: string
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean
@@ -1397,6 +1399,7 @@ export interface UpdateGroupRequest {
   redact_upstream_errors?: boolean
   auto_priority_by_rate_enabled?: boolean
   strict_messages_validation?: boolean
+  ccs_preferred_model?: string
   fallback_group_id?: number | null
   fallback_group_id_on_invalid_request?: number | null
   mcp_xml_inject?: boolean

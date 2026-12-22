@@ -275,6 +275,9 @@ func (r *fakeConsoleSubsiteRepo) UpsertGroupDisplay(_ context.Context, subsiteID
 		if patch.HideDescription != nil {
 			existing.HideDescription = *patch.HideDescription
 		}
+		if patch.CCSPreferredModel != nil {
+			existing.CCSPreferredModel = *patch.CCSPreferredModel
+		}
 		existing.UpdatedAt = now
 		r.groupConfigs[groupID] = existing
 		cp := existing
@@ -297,6 +300,9 @@ func (r *fakeConsoleSubsiteRepo) UpsertGroupDisplay(_ context.Context, subsiteID
 	}
 	if patch.HideDescription != nil {
 		created.HideDescription = *patch.HideDescription
+	}
+	if patch.CCSPreferredModel != nil {
+		created.CCSPreferredModel = *patch.CCSPreferredModel
 	}
 	r.groupConfigs[groupID] = created
 	cp := created

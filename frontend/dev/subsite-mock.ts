@@ -3039,7 +3039,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         const target = subsiteGroups.find((g) => g.group_id === Number(putGroup[1]))
         if (!target) throw new PreviewError(404, '分组不存在')
         const isDisplayOnly =
-          (body.display_name !== undefined || body.description !== undefined || body.hide_description !== undefined) &&
+          (body.display_name !== undefined || body.description !== undefined || body.hide_description !== undefined || body.ccs_preferred_model !== undefined) &&
           body.rate_multiplier === undefined &&
           body.enabled === undefined &&
           body.sort_order === undefined &&
@@ -3057,6 +3057,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             target.hide_description = Boolean(body.hide_description)
           } else if (body.description !== undefined && target.description !== '') {
             target.hide_description = false
+          }
+          if (body.ccs_preferred_model !== undefined) {
+            target.ccs_preferred_model = String(body.ccs_preferred_model || '').trim()
           }
           target.configured = true
           target.updated_at = new Date().toISOString()
@@ -3082,6 +3085,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           target.hide_description = Boolean(body.hide_description)
         } else if (body.description !== undefined && target.description !== '') {
           target.hide_description = false
+        }
+        if (body.ccs_preferred_model !== undefined) {
+          target.ccs_preferred_model = String(body.ccs_preferred_model || '').trim()
         }
         target.rate_multiplier = rate
         if (body.allow_image_generation !== undefined) {
@@ -4899,6 +4905,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           const createdAt = new Date().toISOString()
           const grp: SubsiteSelfOperatedGroup = {
             id: nextId++, name, description: typeof body.description === 'string' ? body.description : null,
+            ccs_preferred_model: typeof body.ccs_preferred_model === 'string' ? body.ccs_preferred_model.trim() : '',
             platform, rate_multiplier: Number(body.rate_multiplier || 1),
             sort_order: typeof body.sort_order === 'number' && Number.isInteger(body.sort_order) && body.sort_order >= 0 ? body.sort_order : 0,
             is_exclusive: Boolean(body.is_exclusive),
@@ -5012,6 +5019,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           const grp = selfOperatedGroups[idx]
           if (bodyTrim(body, 'name')) grp.name = bodyTrim(body, 'name')
           if (typeof body.description === 'string' || body.description === null) grp.description = body.description
+          if (typeof body.ccs_preferred_model === 'string' || body.ccs_preferred_model === null) {
+            grp.ccs_preferred_model = typeof body.ccs_preferred_model === 'string' ? body.ccs_preferred_model.trim() : ''
+          }
           if (typeof body.rate_multiplier === 'number' && body.rate_multiplier > 0) grp.rate_multiplier = body.rate_multiplier
           if (typeof body.sort_order === 'number' && Number.isInteger(body.sort_order) && body.sort_order >= 0) grp.sort_order = body.sort_order
           if (typeof body.is_exclusive === 'boolean') grp.is_exclusive = body.is_exclusive

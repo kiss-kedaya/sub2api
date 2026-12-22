@@ -229,6 +229,8 @@ type Group struct {
 	MaxReasoningEffort string `json:"max_reasoning_effort"`
 	// MaxReasoningEffortOverLimit 超过上限时的访问控制：downgrade（默认）或 deny。
 	MaxReasoningEffortOverLimit string `json:"max_reasoning_effort_over_limit"`
+	// CCSPreferredModel 可选的 CCS 导入首选模型预设（留空时省略，由客户端自动选择）。
+	CCSPreferredModel string `json:"ccs_preferred_model,omitempty"`
 
 	// Display hints for the viewer, filled only by GET /groups/available. They
 	// never affect pricing. recent_rate_change is the latest base rate edit of

@@ -367,6 +367,7 @@
       :show="showCcsImportModal"
       :api-key="ccsImportSecret"
       :platform="ccsImportPlatform"
+      :preferred-model="ccsImportPreferredModel"
       :base-url="origin"
       :site-name="siteName"
       :default-app="ccsModalDefaultApp"
@@ -469,6 +470,7 @@ const pendingCcsImport = ref(false)
 const ccsImportSucceeded = ref(false)
 const ccsImportSecret = ref('')
 const ccsImportPlatform = ref<GroupPlatform | null>(null)
+const ccsImportPreferredModel = ref('')
 const ccsImportDefaultOverride = ref<CcSwitchApp | undefined>(undefined)
 const ccsImportAllowedOverride = ref<CcSwitchApp[] | undefined>(undefined)
 
@@ -767,6 +769,7 @@ function onKeyRevealed(secret: string) {
 function openImportCcsModal(options?: {
   secret?: string
   platform?: GroupPlatform | null
+  preferredModel?: string
   defaultApp?: CcSwitchApp
   allowedApps?: CcSwitchApp[]
 }) {
@@ -778,6 +781,9 @@ function openImportCcsModal(options?: {
   ccsImportSecret.value = secret
   ccsImportPlatform.value =
     options?.platform ?? selectedUserKey.value?.group?.platform ?? props.preferredPlatform ?? 'anthropic'
+  ccsImportPreferredModel.value = (
+    options?.preferredModel ?? selectedUserKey.value?.group?.ccs_preferred_model ?? ''
+  ).trim()
   ccsImportDefaultOverride.value = options?.defaultApp
   ccsImportAllowedOverride.value = options?.allowedApps
   showCcsImportModal.value = true
@@ -798,6 +804,7 @@ function onImportCcsFromSecret() {
   openImportCcsModal({
     secret: secretPlaintext.value,
     platform: secretRow.value?.group?.platform ?? props.preferredPlatform ?? 'anthropic',
+    preferredModel: secretRow.value?.group?.ccs_preferred_model,
   })
 }
 

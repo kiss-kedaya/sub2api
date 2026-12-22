@@ -371,6 +371,7 @@ func groupFromServiceBase(g *service.Group) Group {
 		RPMLimit:                       g.RPMLimit,
 		MaxReasoningEffort:             g.MaxReasoningEffort,
 		MaxReasoningEffortOverLimit:    g.MaxReasoningEffortOverLimit,
+		CCSPreferredModel:              g.CCSPreferredModel,
 		CreatedAt:                      g.CreatedAt,
 		UpdatedAt:                      g.UpdatedAt,
 	}
