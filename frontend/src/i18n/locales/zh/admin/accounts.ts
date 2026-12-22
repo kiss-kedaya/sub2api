@@ -887,6 +887,8 @@ export default {
         disableAccount: '批量禁用账号',
         resetStatus: '批量重置状态',
         refreshToken: '批量刷新令牌',
+        confirmResetStatus: '确认重置选中的 {count} 个账号状态吗？',
+        confirmRefreshToken: '确认刷新选中的 {count} 个账号令牌吗？',
         probeUpstreamBilling: '探测上游倍率',
         testModels: '批量检测模型',
         resetStatusSuccess: '已成功重置 {count} 个账号状态',

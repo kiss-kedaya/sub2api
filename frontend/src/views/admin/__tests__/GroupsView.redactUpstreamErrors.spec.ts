@@ -195,6 +195,23 @@ describe('GroupsView upstream error redaction setting & filter', () => {
     )
   })
 
+  it('resets pagination to page 1 when platform, status, or exclusive filters change', async () => {
+    mocks.list.mockResolvedValue({ items: [group()], total: 60, page: 1, page_size: 20, pages: 3 })
+    const wrapper = await render()
+    const selects = wrapper.findAll('select')
+    // platform, status, is_exclusive precede redact_upstream_errors
+    for (let i = 0; i < 3; i++) {
+      (wrapper.vm as any).handlePageChange(3)
+      await flushPromises()
+      expect(mocks.list).toHaveBeenLastCalledWith(3, 20, expect.any(Object), expect.any(Object))
+
+      const optValues = selects[i].findAll('option').map(o => o.attributes('value')).filter(Boolean)
+      await selects[i].setValue(optValues[0] ?? '')
+      await flushPromises()
+      expect(mocks.list).toHaveBeenLastCalledWith(1, 20, expect.any(Object), expect.any(Object))
+    }
+  })
+
   it('reloads filtered list when editing a group removes it from active redact filter', async () => {
     mocks.list.mockResolvedValue({
       items: [group({ id: 77, platform: 'openai', redact_upstream_errors: true })],

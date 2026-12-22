@@ -3298,9 +3298,11 @@ const handleBulkDelete = async () => {
   }
 }
 const handleBulkResetStatus = async () => {
-  if (!(await confirm(t('common.confirm')))) return
+  const accountIds = [...selIds.value]
+  if (accountIds.length === 0) return
+  if (!(await confirm(t('admin.accounts.bulkActions.confirmResetStatus', { count: accountIds.length })))) return
   try {
-    const result = await adminAPI.accounts.batchClearError(selIds.value)
+    const result = await adminAPI.accounts.batchClearError(accountIds)
     if (result.failed > 0) {
       appStore.showError(t('admin.accounts.bulkActions.partialSuccess', { success: result.success, failed: result.failed }))
     } else {
@@ -3314,8 +3316,9 @@ const handleBulkResetStatus = async () => {
   }
 }
 const handleBulkRefreshToken = async () => {
-  if (!(await confirm(t('common.confirm')))) return
   const accountIds = [...selIds.value]
+  if (accountIds.length === 0) return
+  if (!(await confirm(t('admin.accounts.bulkActions.confirmRefreshToken', { count: accountIds.length })))) return
   try {
     const result = await adminAPI.accounts.batchRefresh(accountIds)
     if (result.failed > 0) {

@@ -437,6 +437,14 @@ describe('admin RiskControlView', () => {
       'max-h-[280px]',
       'overflow-y-auto',
     ]))
+    const metricGrid = wrapper.get('[data-test="pre-block-api-key-load-list"] .grid')
+    expect(metricGrid.classes()).toEqual(expect.arrayContaining([
+      'grid-cols-2',
+      'sm:grid-cols-4',
+      'text-left',
+      'sm:text-right',
+    ]))
+    expect(metricGrid.findAll('.tabular-nums')).toHaveLength(4)
   })
 
   it('supports observe + keyword_only without engineUnavailable false alarm or pre-block warning, and shows response pause notice', async () => {

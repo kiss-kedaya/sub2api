@@ -20,7 +20,7 @@
       </AdminPageHeader>
       <PageToolbar v-if="routed">
         <template #left>
-          <div ref="sectionStrip" class="crypto-view__section-nav -mx-1 min-w-0 overflow-x-auto overflow-y-hidden px-1 scrollbar-hide" data-testid="crypto-section-nav">
+          <div ref="sectionStrip" class="crypto-view__section-nav -mx-1 min-w-0 overflow-x-auto overflow-y-hidden px-1 max-md:scrollbar-hide" data-testid="crypto-section-nav">
             <UNavigationMenu :items="navItems" highlight class="w-max" />
           </div>
         </template>

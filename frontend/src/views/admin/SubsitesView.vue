@@ -30,7 +30,7 @@
 
       <PageToolbar>
         <template #left>
-          <div class="w-full max-w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div class="w-full max-w-full min-w-0 overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
             <UTabs
               v-model="activeTab"
               :items="tabItems"

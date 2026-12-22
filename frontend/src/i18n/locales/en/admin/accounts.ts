@@ -792,6 +792,8 @@ export default {
         disableAccount: 'Disable Accounts',
         resetStatus: 'Reset Status',
         refreshToken: 'Refresh Token',
+        confirmResetStatus: 'Reset status for the selected {count} account(s)?',
+        confirmRefreshToken: 'Refresh tokens for the selected {count} account(s)?',
         probeUpstreamBilling: 'Probe Upstream Rate',
         testModels: 'Test Models',
         resetStatusSuccess: 'Successfully reset {count} account(s) status',

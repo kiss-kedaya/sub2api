@@ -372,7 +372,9 @@ export default {
         exemptAdmin: '管理员豁免',
         exemptAdminHint: '开启后管理员账号不受面板限流约束，避免批量运维操作被误拦。',
         saved: '面板接口限流配置已保存',
-        saveFailed: '保存面板接口限流配置失败'
+        saveFailed: '保存面板接口限流配置失败',
+        loadFailed: '加载面板接口限流配置失败，已暂停保存以避免覆盖现有配置。',
+        retry: '重试'
       },
       adminAuthProbe: {
         title: '管理端 401/403 探测告警',

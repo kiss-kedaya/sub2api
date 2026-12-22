@@ -7,12 +7,14 @@ import GroupRateMultipliersModal from '../GroupRateMultipliersModal.vue'
 const {
   getGroupRateMultipliers,
   batchSetGroupRateMultipliers,
+  listUsers,
   showSuccess,
   showError,
   translate
 } = vi.hoisted(() => ({
   getGroupRateMultipliers: vi.fn(),
   batchSetGroupRateMultipliers: vi.fn(),
+  listUsers: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
   translate: vi.fn((key: string) => key)
@@ -27,6 +29,9 @@ vi.mock('@/api/admin', () => ({
     groups: {
       getGroupRateMultipliers,
       batchSetGroupRateMultipliers
+    },
+    users: {
+      list: listUsers
     }
   }
 }))
@@ -165,5 +170,61 @@ describe('GroupRateMultipliersModal batch tools', () => {
 
     addSpy.mockRestore()
     removeSpy.mockRestore()
+  })
+
+  it('ignores stale loadEntries and search responses after close or selectUser', async () => {
+    vi.useFakeTimers()
+    try {
+      const deferred = <T>() => {
+        let resolve!: (value: T) => void
+        let reject!: (reason?: unknown) => void
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res
+          reject = rej
+        })
+        return { promise, resolve, reject }
+      }
+
+      const firstLoad = deferred<ReturnType<typeof entry>[]>()
+      getGroupRateMultipliers.mockReturnValueOnce(firstLoad.promise)
+      const wrapper = mountModal()
+      await wrapper.setProps({ show: true })
+      const vm = wrapper.vm as unknown as {
+        searchQuery: string
+        handleSearchUsers: () => void
+        selectUser: (user: { id: number; email: string; username: string }) => void
+        handleClose: () => void
+        showDropdown: boolean
+        searchResults: unknown[]
+      }
+
+      vm.handleClose()
+      firstLoad.reject(new Error('stale'))
+      await flushPromises()
+      expect(showError).not.toHaveBeenCalled()
+
+      getGroupRateMultipliers.mockResolvedValueOnce([entry(1, 2)])
+      await wrapper.setProps({ show: false })
+      await wrapper.setProps({ show: true })
+      await flushPromises()
+
+      const searchReq = deferred<{ items: Array<{ id: number; email: string; username: string }> }>()
+      listUsers.mockReset()
+      listUsers.mockReturnValueOnce(searchReq.promise)
+      vm.searchQuery = 'alice'
+      vm.handleSearchUsers()
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+
+      vm.selectUser({ id: 2, email: 'picked@example.com', username: 'picked' })
+      searchReq.resolve({ items: [{ id: 1, email: 'alice@example.com', username: 'alice' }] })
+      await flushPromises()
+
+      expect(vm.showDropdown).toBe(false)
+      expect(vm.searchResults).toEqual([])
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
