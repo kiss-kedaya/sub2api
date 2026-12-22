@@ -12,8 +12,24 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"golang.org/x/sync/errgroup"
 )
+
+const (
+	defaultPaymentDashboardStatsDays = 30
+	maxPaymentDashboardStatsDays     = 365
+)
+
+func normalizePaymentDashboardStatsDays(days int) int {
+	if days <= 0 {
+		return defaultPaymentDashboardStatsDays
+	}
+	if days > maxPaymentDashboardStatsDays {
+		return maxPaymentDashboardStatsDays
+	}
+	return days
+}
 
 func canParallelizePaymentClient(ctx context.Context, client *dbent.Client) bool {
 	if client == nil || dbent.TxFromContext(ctx) != nil || client.IsTx() {
@@ -28,22 +44,31 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 	if s == nil || s.entClient == nil {
 		return nil, errors.New("payment service is not initialized")
 	}
-	if days <= 0 {
-		days = 30
-	}
-	now := time.Now()
-	since := now.AddDate(0, 0, -days)
-	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	days = normalizePaymentDashboardStatsDays(days)
+	now := timezone.Now()
+	loc := now.Location()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	// Align the SQL window start with the first calendar day included in DailySeries
+	// ([todayStart-(days-1), now]) in the configured application timezone.
+	windowStart := todayStart.AddDate(0, 0, -(days - 1))
+	seriesAnchor := windowStart.AddDate(0, 0, -1)
 
-	paidStatuses := []string{OrderStatusCompleted, OrderStatusPaid, OrderStatusRecharging}
+	// Include PARTIALLY_REFUNDED orders in gross paid revenue stats (using PayAmount
+	// only — never PayAmount - RefundAmount, which mixes currency/fee units).
+	paidStatuses := []string{
+		OrderStatusCompleted,
+		OrderStatusPaid,
+		OrderStatusRecharging,
+		OrderStatusPartiallyRefunded,
+	}
 
 	fetchPaidOrders := func(qctx context.Context) (out []*PaymentOrder, err error) {
 		rows, err := s.entClient.QueryContext(
 			qctx,
 			`SELECT id, pay_amount, paid_at, payment_type, user_id, user_email, provider_snapshot
 			 FROM payment_orders
-			 WHERE status IN ($1, $2, $3) AND paid_at >= $4`,
-			paidStatuses[0], paidStatuses[1], paidStatuses[2], since.UTC(),
+			 WHERE status IN ($1, $2, $3, $4) AND paid_at >= $5`,
+			paidStatuses[0], paidStatuses[1], paidStatuses[2], paidStatuses[3], windowStart.UTC(),
 		)
 		if err != nil {
 			return nil, err
@@ -128,7 +153,7 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 
 	st := &DashboardStats{PendingOrders: pendingOrders}
 	computeBasicStats(st, orders, todayStart)
-	st.DailySeries = buildDailySeries(orders, since, days)
+	st.DailySeries = buildDailySeries(orders, seriesAnchor, days)
 	st.PaymentMethods = buildMethodDistribution(orders)
 	st.TopUsers = buildTopUsers(orders)
 
@@ -160,12 +185,23 @@ func computeBasicStats(st *DashboardStats, orders []*PaymentOrder, todayStart ti
 }
 
 func buildDailySeries(orders []*PaymentOrder, since time.Time, days int) []DailyStats {
+	if days <= 0 {
+		return []DailyStats{}
+	}
+	if days > maxPaymentDashboardStatsDays {
+		days = maxPaymentDashboardStatsDays
+	}
+	loc := since.Location()
+	if loc == nil {
+		loc = timezone.Location()
+	}
+	sinceLocal := since.In(loc)
 	dailyMap := make(map[string]*DailyStats)
 	for _, o := range orders {
 		if o.PaidAt == nil {
 			continue
 		}
-		date := o.PaidAt.Format("2006-01-02")
+		date := o.PaidAt.In(loc).Format("2006-01-02")
 		ds, ok := dailyMap[date]
 		if !ok {
 			ds = &DailyStats{Date: date, Amount: make(CurrencyAmounts)}
@@ -176,7 +212,7 @@ func buildDailySeries(orders []*PaymentOrder, since time.Time, days int) []Daily
 	}
 	series := make([]DailyStats, 0, days)
 	for i := 0; i < days; i++ {
-		date := since.AddDate(0, 0, i+1).Format("2006-01-02")
+		date := sinceLocal.AddDate(0, 0, i+1).Format("2006-01-02")
 		if ds, ok := dailyMap[date]; ok {
 			roundCurrencyAmounts(ds.Amount)
 			series = append(series, *ds)

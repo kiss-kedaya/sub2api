@@ -25,7 +25,154 @@ const (
 
 var affiliateCodeCharset = []byte("ABCDEFGHJKLMNPQRSTUVWXYZ23456789")
 
-const affiliateUserOverviewSQL = `
+// buildAffiliateOverviewBucketNetSQL builds the reversal-aware net quota
+// subquery for either matured (`frozen_until <= NOW()`) or still-locked
+// (`frozen_until > NOW()`) affiliate-wallet accruals. It uses a chronological
+// Lindley max-suffix bound over refund_reversal timestamps so a prior-settled
+// accrual p (`frozen_until IS NULL`) can only absorb reversals created at or
+// before p settled (`r.created_at <= p.updated_at`), while reversals created
+// after p settled (which ReverseQuotaForOrderDetailed claws from frozen rows
+// first) remain attributed to the matured/locked buckets.
+func buildAffiliateOverviewBucketNetSQL(targetFilter, priorSettledFilter string) string {
+	targetFilterUAL := strings.ReplaceAll(targetFilter, "frozen_until", "ual.frozen_until")
+	priorSettledFilterP := strings.ReplaceAll(priorSettledFilter, "frozen_until", "p.frozen_until")
+	return fmt.Sprintf(`(
+                   COALESCE((
+                       SELECT SUM(GREATEST(a.bucket_amount - COALESCE(rev.reversed_amount, 0), 0))
+                       FROM (
+                           SELECT source_order_id, SUM(amount) AS bucket_amount
+                           FROM user_affiliate_ledger
+                           WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate' AND %s AND source_order_id IS NOT NULL
+                           GROUP BY source_order_id
+                       ) a
+                       LEFT JOIN (
+                           SELECT source_order_id, GREATEST(MAX(suffix_debt), 0) AS reversed_amount
+                           FROM (
+                               SELECT r0.source_order_id,
+                                      (
+                                          SELECT COALESCE(SUM(ABS(r.amount)), 0)
+                                          FROM user_affiliate_ledger r
+                                          WHERE r.user_id = $1 AND r.action = 'refund_reversal' AND r.wallet_target = 'affiliate'
+                                            AND r.source_order_id = r0.source_order_id
+                                            AND r.created_at >= r0.created_at
+                                      ) - (
+                                          SELECT COALESCE(SUM(p.amount), 0)
+                                          FROM user_affiliate_ledger p
+                                          WHERE p.user_id = $1 AND p.action = 'accrue' AND p.wallet_target = 'affiliate'
+                                            AND p.source_order_id = r0.source_order_id
+                                            AND %s
+                                            AND ((p.frozen_until IS NOT NULL AND p.frozen_until <= NOW()) OR p.updated_at >= r0.created_at)
+                                      ) AS suffix_debt
+                               FROM (
+                                   SELECT DISTINCT source_order_id, created_at
+                                   FROM user_affiliate_ledger
+                                   WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NOT NULL
+                               ) r0
+                           ) order_rev_suffix
+                           GROUP BY source_order_id
+                       ) rev ON rev.source_order_id = a.source_order_id
+                   ), 0)
+                   + COALESCE((
+                       SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
+                       FROM user_affiliate_ledger ual
+                       JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND %s AND ual.source_order_id IS NULL
+                   ), 0)
+                   + COALESCE((
+                       SELECT SUM(GREATEST(
+                           ual.amount - COALESCE(
+                               CASE
+                                   WHEN left(btrim(pal.detail), 1) = '{'
+                                   THEN NULLIF(pal.detail::jsonb->>'reversed_rebate', '')::numeric
+                                   ELSE NULL
+                               END,
+                               0
+                           ),
+                           0
+                       ))
+                       FROM user_affiliate_ledger ual
+                       JOIN payment_audit_logs pal
+                         ON pal.order_id = 'aff_ledger:' || ual.id::text
+                        AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND %s AND ual.source_order_id IS NULL
+                         AND NOT EXISTS (
+                             SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                         )
+                   ), 0)
+                   + GREATEST(
+                       COALESCE((
+                           SELECT SUM(ual.amount)
+                           FROM user_affiliate_ledger ual
+                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND %s AND ual.source_order_id IS NULL
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+                             )
+                             AND NOT EXISTS (
+                                 SELECT 1 FROM payment_audit_logs pal
+                                 WHERE pal.order_id = 'aff_ledger:' || ual.id::text
+                                   AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+                             )
+                       ), 0) - GREATEST(
+                           COALESCE((
+                               SELECT MAX(suffix_debt)
+                               FROM (
+                                   SELECT (
+                                       SELECT COALESCE(SUM(ABS(r.amount)), 0)
+                                       FROM user_affiliate_ledger r
+                                       WHERE r.user_id = $1 AND r.action = 'refund_reversal' AND r.wallet_target = 'affiliate' AND r.source_order_id IS NULL
+                                         AND r.created_at >= r0.created_at
+                                         AND NOT EXISTS (
+                                             SELECT 1 FROM payment_audit_logs pal
+                                             WHERE pal.order_id = 'aff_ledger:' || r.id::text
+                                               AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
+                                         )
+                                   ) - COALESCE((
+                                       SELECT SUM(sofr.reversed_rebate)
+                                       FROM subsite_owner_funding_rebates sofr
+                                       JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
+                                       WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
+                                   ), 0) - (
+                                       SELECT COALESCE(SUM(p.amount), 0)
+                                       FROM user_affiliate_ledger p
+                                       WHERE p.user_id = $1 AND p.action = 'accrue' AND p.wallet_target = 'affiliate' AND p.source_order_id IS NULL
+                                         AND %s
+                                         AND ((p.frozen_until IS NOT NULL AND p.frozen_until <= NOW()) OR p.updated_at >= r0.created_at)
+                                         AND NOT EXISTS (
+                                             SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = p.id
+                                         )
+                                         AND NOT EXISTS (
+                                             SELECT 1 FROM payment_audit_logs pal
+                                             WHERE pal.order_id = 'aff_ledger:' || p.id::text
+                                               AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+                                         )
+                                   ) AS suffix_debt
+                                   FROM (
+                                       SELECT DISTINCT created_at
+                                       FROM user_affiliate_ledger
+                                       WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
+                                         AND NOT EXISTS (
+                                             SELECT 1 FROM payment_audit_logs pal
+                                             WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
+                                               AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
+                                         )
+                                   ) r0
+                               ) null_rev_suffix
+                           ), 0),
+                           0
+                       ),
+                       0
+                   )
+               )`,
+		targetFilter,
+		priorSettledFilterP,
+		targetFilterUAL,
+		targetFilterUAL,
+		targetFilterUAL,
+		priorSettledFilterP,
+	)
+}
+
+var affiliateUserOverviewSQL = fmt.Sprintf(`
 SELECT ua.user_id,
        COALESCE(u.email, ''),
        COALESCE(u.username, ''),
@@ -53,168 +200,19 @@ LEFT JOIN (
     FROM user_affiliates ua_cap
     LEFT JOIN (
         SELECT $1::bigint AS user_id,
-               (
-                   COALESCE((
-                       SELECT SUM(GREATEST(a.matured_amount - COALESCE(rev.reversed_amount, 0), 0))
-                       FROM (
-                           SELECT source_order_id, SUM(amount) AS matured_amount
-                           FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate' AND frozen_until IS NOT NULL AND frozen_until <= NOW() AND source_order_id IS NOT NULL
-                           GROUP BY source_order_id
-                       ) a
-                       LEFT JOIN (
-                           SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
-                           FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NOT NULL
-                           GROUP BY source_order_id
-                       ) rev ON rev.source_order_id = a.source_order_id
-                   ), 0)
-                   + COALESCE((
-                       SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
-                       FROM user_affiliate_ledger ual
-                       JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
-                   ), 0)
-                   + COALESCE((
-                       SELECT SUM(GREATEST(
-                           ual.amount - COALESCE(
-                               CASE
-                                   WHEN left(btrim(pal.detail), 1) = '{'
-                                   THEN NULLIF(pal.detail::jsonb->>'reversed_rebate', '')::numeric
-                                   ELSE NULL
-                               END,
-                               0
-                           ),
-                           0
-                       ))
-                       FROM user_affiliate_ledger ual
-                       JOIN payment_audit_logs pal
-                         ON pal.order_id = 'aff_ledger:' || ual.id::text
-                        AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
-                         AND NOT EXISTS (
-                             SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
-                         )
-                   ), 0)
-                   + GREATEST(
-                       COALESCE((
-                           SELECT SUM(ual.amount)
-                           FROM user_affiliate_ledger ual
-                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until <= NOW() AND ual.source_order_id IS NULL
-                             AND NOT EXISTS (
-                                 SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
-                             )
-                             AND NOT EXISTS (
-                                 SELECT 1 FROM payment_audit_logs pal
-                                 WHERE pal.order_id = 'aff_ledger:' || ual.id::text
-                                   AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-                             )
-                       ), 0) - GREATEST(
-                           COALESCE((
-                               SELECT SUM(ABS(amount))
-                               FROM user_affiliate_ledger
-                               WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
-                                 AND NOT EXISTS (
-                                     SELECT 1 FROM payment_audit_logs pal
-                                     WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
-                                       AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
-                                 )
-                           ), 0) - COALESCE((
-                               SELECT SUM(sofr.reversed_rebate)
-                               FROM subsite_owner_funding_rebates sofr
-                               JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
-                               WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
-                           ), 0),
-                           0
-                       ),
-                       0
-                   )
-               ) AS matured_net
+               %s AS matured_net
     ) m ON m.user_id = ua_cap.user_id
     LEFT JOIN (
         SELECT $1::bigint AS user_id,
-               (
-                   COALESCE((
-                       SELECT SUM(GREATEST(l.locked_amount - COALESCE(rev.reversed_amount, 0), 0))
-                       FROM (
-                           SELECT source_order_id, SUM(amount) AS locked_amount
-                           FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'accrue' AND wallet_target = 'affiliate' AND frozen_until IS NOT NULL AND frozen_until > NOW() AND source_order_id IS NOT NULL
-                           GROUP BY source_order_id
-                       ) l
-                       LEFT JOIN (
-                           SELECT source_order_id, SUM(ABS(amount)) AS reversed_amount
-                           FROM user_affiliate_ledger
-                           WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NOT NULL
-                           GROUP BY source_order_id
-                       ) rev ON rev.source_order_id = l.source_order_id
-                   ), 0)
-                   + COALESCE((
-                       SELECT SUM(GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0))
-                       FROM user_affiliate_ledger ual
-                       JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = ual.id
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
-                   ), 0)
-                   + COALESCE((
-                       SELECT SUM(GREATEST(
-                           ual.amount - COALESCE(
-                               CASE
-                                   WHEN left(btrim(pal.detail), 1) = '{'
-                                   THEN NULLIF(pal.detail::jsonb->>'reversed_rebate', '')::numeric
-                                   ELSE NULL
-                               END,
-                               0
-                           ),
-                           0
-                       ))
-                       FROM user_affiliate_ledger ual
-                       JOIN payment_audit_logs pal
-                         ON pal.order_id = 'aff_ledger:' || ual.id::text
-                        AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-                       WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
-                         AND NOT EXISTS (
-                             SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
-                         )
-                   ), 0)
-                   + GREATEST(
-                       COALESCE((
-                           SELECT SUM(ual.amount)
-                           FROM user_affiliate_ledger ual
-                           WHERE ual.user_id = $1 AND ual.action = 'accrue' AND ual.wallet_target = 'affiliate' AND ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW() AND ual.source_order_id IS NULL
-                             AND NOT EXISTS (
-                                 SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
-                             )
-                             AND NOT EXISTS (
-                                 SELECT 1 FROM payment_audit_logs pal
-                                 WHERE pal.order_id = 'aff_ledger:' || ual.id::text
-                                   AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-                             )
-                       ), 0) - GREATEST(
-                           COALESCE((
-                               SELECT SUM(ABS(amount))
-                               FROM user_affiliate_ledger
-                               WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
-                                 AND NOT EXISTS (
-                                     SELECT 1 FROM payment_audit_logs pal
-                                     WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
-                                       AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
-                                 )
-                           ), 0) - COALESCE((
-                               SELECT SUM(sofr.reversed_rebate)
-                               FROM subsite_owner_funding_rebates sofr
-                               JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
-                               WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
-                           ), 0),
-                           0
-                       ),
-                       0
-                   )
-               ) AS still_locked_net
+               %s AS still_locked_net
     ) locked ON locked.user_id = ua_cap.user_id
     WHERE ua_cap.user_id = $1
 ) matured ON matured.user_id = ua.user_id
 WHERE ua.user_id = $1
-LIMIT 1`
+LIMIT 1`,
+	buildAffiliateOverviewBucketNetSQL("frozen_until IS NOT NULL AND frozen_until <= NOW()", "frozen_until IS NULL"),
+	buildAffiliateOverviewBucketNetSQL("frozen_until IS NOT NULL AND frozen_until > NOW()", "(frozen_until IS NULL OR frozen_until <= NOW())"),
+)
 
 type affiliateQueryExecer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -2700,52 +2698,85 @@ func thawFrozenQuotaTx(txCtx context.Context, txClient *dbent.Client, userID int
 	return thawFrozenQuotaTxLocked(txCtx, txClient, userID, currentFrozenQuota)
 }
 
-// thawFrozenQuotaTxLocked assumes the caller holds FOR UPDATE on user_affiliates
-// for userID. It subtracts prior refund_reversals per source_order_id and per
-// subsite_owner_funding_rebates row (plus any unattributed null-order reversals)
-// and caps the thawed amount against the inviter's remaining unencumbered
-// aff_frozen_quota so refunded/clawed-back rebates can never resurrect.
-func thawFrozenQuotaTxLocked(txCtx context.Context, txClient affiliateQueryExecer, userID int64, currentFrozenQuota float64) (float64, error) {
-	rows, err := txClient.QueryContext(txCtx, `
-WITH matured_rows AS (
-    UPDATE user_affiliate_ledger
-    SET frozen_until = NULL, updated_at = NOW()
-    WHERE user_id = $1
-      AND action = 'accrue'
-      AND wallet_target = 'affiliate'
-      AND frozen_until IS NOT NULL
-      AND frozen_until <= NOW()
-    RETURNING id, source_order_id, amount
+// buildAffiliateThawNetSQL generates the shared CTE used by thawFrozenQuotaTxLocked
+// for both matured rows (clearing frozen_until at L3) and remaining locked rows.
+// It chronologically bounds prior-settled reversal absorption via Lindley's
+// max-suffix equation: a prior-settled accrual p (`frozen_until IS NULL`) can
+// only absorb reversals with `r.created_at <= p.updated_at`, while later
+// reversals (clawed from frozen quota first by ReverseQuotaForOrderDetailed)
+// remain in the unconsumed reversal pool for matured/locked buckets.
+func buildAffiliateThawNetSQL(bucket, rowAlias, baseRowsCTE, priorSettledFilter string) string {
+	rowsCTE := bucket + "_rows"
+	priorSettledFilterUAL := strings.ReplaceAll(priorSettledFilter, "frozen_until", "ual.frozen_until")
+	excludeCurrentOrderClause := ""
+	excludeCurrentNullClause := ""
+	if bucket == "matured" {
+		excludeCurrentOrderClause = fmt.Sprintf("\n      AND NOT EXISTS (SELECT 1 FROM %s cur WHERE cur.id = user_affiliate_ledger.id)", rowsCTE)
+		excludeCurrentNullClause = fmt.Sprintf("\n      AND NOT EXISTS (SELECT 1 FROM %s cur WHERE cur.id = ual.id)", rowsCTE)
+	}
+	return fmt.Sprintf(`
+WITH %s AS (
+%s
 ),
-order_matured AS (
-    SELECT source_order_id, SUM(amount) AS matured_amount
-    FROM matured_rows
+order_%s AS (
+    SELECT source_order_id, SUM(amount) AS bucket_amount
+    FROM %s
     WHERE source_order_id IS NOT NULL
     GROUP BY source_order_id
 ),
-order_reversals AS (
-    SELECT source_order_id, COALESCE(SUM(ABS(amount)), 0) AS reversed_amount
+order_prior_settled AS (
+    SELECT source_order_id, amount, frozen_until, updated_at
+    FROM user_affiliate_ledger
+    WHERE user_id = $1
+      AND action = 'accrue'
+      AND wallet_target = 'affiliate'
+      AND source_order_id IS NOT NULL
+      AND %s%s
+),
+order_reversals_raw AS (
+    SELECT source_order_id, ABS(amount) AS abs_amount, created_at
     FROM user_affiliate_ledger
     WHERE user_id = $1
       AND action = 'refund_reversal'
       AND wallet_target = 'affiliate'
       AND source_order_id IS NOT NULL
+),
+order_reversals AS (
+    SELECT source_order_id, GREATEST(MAX(suffix_debt), 0) AS reversed_amount
+    FROM (
+        SELECT r0.source_order_id,
+               (
+                   SELECT COALESCE(SUM(r.abs_amount), 0)
+                   FROM order_reversals_raw r
+                   WHERE r.source_order_id = r0.source_order_id
+                     AND r.created_at >= r0.created_at
+               ) - (
+                   SELECT COALESCE(SUM(p.amount), 0)
+                   FROM order_prior_settled p
+                   WHERE p.source_order_id = r0.source_order_id
+                     AND ((p.frozen_until IS NOT NULL AND p.frozen_until <= NOW()) OR p.updated_at >= r0.created_at)
+               ) AS suffix_debt
+        FROM (
+            SELECT DISTINCT source_order_id, created_at
+            FROM order_reversals_raw
+        ) r0
+    ) order_rev_suffix
     GROUP BY source_order_id
 ),
 order_net AS (
-    SELECT COALESCE(SUM(GREATEST(m.matured_amount - COALESCE(r.reversed_amount, 0), 0)), 0) AS amt
-    FROM order_matured m
-    LEFT JOIN order_reversals r ON r.source_order_id = m.source_order_id
+    SELECT COALESCE(SUM(GREATEST(b.bucket_amount - COALESCE(r.reversed_amount, 0), 0)), 0) AS amt
+    FROM order_%s b
+    LEFT JOIN order_reversals r ON r.source_order_id = b.source_order_id
 ),
-sofr_matured AS (
-    SELECT COALESCE(SUM(GREATEST(mr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt
-    FROM matured_rows mr
-    JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = mr.id
-    WHERE mr.source_order_id IS NULL
+sofr_%s AS (
+    SELECT COALESCE(SUM(GREATEST(%s.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt
+    FROM %s %s
+    JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = %s.id
+    WHERE %s.source_order_id IS NULL
 ),
-adm_matured AS (
+adm_%s AS (
     SELECT COALESCE(SUM(GREATEST(
-        mr.amount - COALESCE(
+        %s.amount - COALESCE(
             CASE
                 WHEN left(btrim(pal.detail), 1) = '{'
                 THEN NULLIF(pal.detail::jsonb->>'reversed_rebate', '')::numeric
@@ -2755,54 +2786,139 @@ adm_matured AS (
         ),
         0
     )), 0) AS amt
-    FROM matured_rows mr
+    FROM %s %s
     JOIN payment_audit_logs pal
-      ON pal.order_id = 'aff_ledger:' || mr.id::text
+      ON pal.order_id = 'aff_ledger:' || %s.id::text
      AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-    WHERE mr.source_order_id IS NULL
+    WHERE %s.source_order_id IS NULL
       AND NOT EXISTS (
-          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = mr.id
+          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = %s.id
       )
 ),
-unlinked_null_matured AS (
-    SELECT COALESCE(SUM(mr.amount), 0) AS amt
-    FROM matured_rows mr
-    WHERE mr.source_order_id IS NULL
+unlinked_null_%s AS (
+    SELECT COALESCE(SUM(%s.amount), 0) AS amt
+    FROM %s %s
+    WHERE %s.source_order_id IS NULL
       AND NOT EXISTS (
-          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = mr.id
+          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = %s.id
       )
       AND NOT EXISTS (
           SELECT 1 FROM payment_audit_logs pal
-          WHERE pal.order_id = 'aff_ledger:' || mr.id::text
+          WHERE pal.order_id = 'aff_ledger:' || %s.id::text
             AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
       )
+),
+unlinked_null_prior_settled AS (
+    SELECT ual.amount, ual.frozen_until, ual.updated_at
+    FROM user_affiliate_ledger ual
+    WHERE ual.user_id = $1
+      AND ual.action = 'accrue'
+      AND ual.wallet_target = 'affiliate'
+      AND ual.source_order_id IS NULL
+      AND %s%s
+      AND NOT EXISTS (
+          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = ual.id
+      )
+      AND NOT EXISTS (
+          SELECT 1 FROM payment_audit_logs pal
+          WHERE pal.order_id = 'aff_ledger:' || ual.id::text
+            AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
+      )
+),
+unattributed_null_reversals_raw AS (
+    SELECT ABS(amount) AS abs_amount, created_at
+    FROM user_affiliate_ledger
+    WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
+      AND NOT EXISTS (
+          SELECT 1 FROM payment_audit_logs pal
+          WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
+            AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
+      )
+),
+unattributed_null_sofr_reversals AS (
+    SELECT COALESCE((
+        SELECT SUM(sofr.reversed_rebate)
+        FROM subsite_owner_funding_rebates sofr
+        JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
+        WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
+    ), 0) AS amt
 ),
 unattributed_null_reversals AS (
     SELECT GREATEST(
         COALESCE((
-            SELECT SUM(ABS(amount))
-            FROM user_affiliate_ledger
-            WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
-              AND NOT EXISTS (
-                  SELECT 1 FROM payment_audit_logs pal
-                  WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
-                    AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
-              )
-        ), 0) - COALESCE((
-            SELECT SUM(sofr.reversed_rebate)
-            FROM subsite_owner_funding_rebates sofr
-            JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
-            WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
+            SELECT MAX(suffix_debt)
+            FROM (
+                SELECT (
+                    SELECT COALESCE(SUM(r.abs_amount), 0)
+                    FROM unattributed_null_reversals_raw r
+                    WHERE r.created_at >= r0.created_at
+                ) - (SELECT amt FROM unattributed_null_sofr_reversals) - (
+                    SELECT COALESCE(SUM(p.amount), 0)
+                    FROM unlinked_null_prior_settled p
+                    WHERE (p.frozen_until IS NOT NULL AND p.frozen_until <= NOW()) OR p.updated_at >= r0.created_at
+                ) AS suffix_debt
+                FROM (SELECT DISTINCT created_at FROM unattributed_null_reversals_raw) r0
+            ) null_rev_suffix
         ), 0),
         0
     ) AS amt
 )
 SELECT (
     (SELECT amt FROM order_net)
-    + (SELECT amt FROM sofr_matured)
-    + (SELECT amt FROM adm_matured)
-    + GREATEST((SELECT amt FROM unlinked_null_matured) - (SELECT amt FROM unattributed_null_reversals), 0)
-)::double precision`, userID)
+    + (SELECT amt FROM sofr_%s)
+    + (SELECT amt FROM adm_%s)
+    + GREATEST((SELECT amt FROM unlinked_null_%s) - (SELECT amt FROM unattributed_null_reversals), 0)
+)::double precision`,
+		rowsCTE, baseRowsCTE,
+		bucket, rowsCTE,
+		priorSettledFilter, excludeCurrentOrderClause,
+		bucket,
+		bucket, rowAlias, rowsCTE, rowAlias, rowAlias, rowAlias,
+		bucket, rowAlias, rowsCTE, rowAlias, rowAlias, rowAlias, rowAlias,
+		bucket, rowAlias, rowsCTE, rowAlias, rowAlias, rowAlias, rowAlias,
+		priorSettledFilterUAL, excludeCurrentNullClause,
+		bucket, bucket, bucket,
+	)
+}
+
+var (
+	thawMaturedFrozenQuotaSQL = buildAffiliateThawNetSQL(
+		"matured",
+		"mr",
+		`    UPDATE user_affiliate_ledger
+    SET frozen_until = NULL, updated_at = NOW()
+    WHERE user_id = $1
+      AND action = 'accrue'
+      AND wallet_target = 'affiliate'
+      AND frozen_until IS NOT NULL
+      AND frozen_until <= NOW()
+    RETURNING id, source_order_id, amount`,
+		"frozen_until IS NULL",
+	)
+	thawLockedFrozenQuotaSQL = buildAffiliateThawNetSQL(
+		"locked",
+		"lr",
+		`    SELECT id, source_order_id, amount
+    FROM user_affiliate_ledger
+    WHERE user_id = $1
+      AND action = 'accrue'
+      AND wallet_target = 'affiliate'
+      AND frozen_until IS NOT NULL
+      AND frozen_until > NOW()`,
+		"(frozen_until IS NULL OR frozen_until <= NOW())",
+	)
+)
+
+// thawFrozenQuotaTxLocked assumes the caller holds FOR UPDATE on user_affiliates
+// (L2) for userID and preserves L1 -> L2 -> L3 lock ordering (touching only L3
+// user_affiliate_ledger rows before updating the already-locked L2 row). It
+// subtracts only unconsumed refund_reversals per source_order_id and per
+// unlinked null-order pool (plus 1:1 sofr/admin-balance row reversals) and caps
+// the thawed amount against the inviter's remaining unencumbered aff_frozen_quota
+// so refunded/clawed-back rebates can never resurrect nor double-deduct across
+// periods.
+func thawFrozenQuotaTxLocked(txCtx context.Context, txClient affiliateQueryExecer, userID int64, currentFrozenQuota float64) (float64, error) {
+	rows, err := txClient.QueryContext(txCtx, thawMaturedFrozenQuotaSQL, userID)
 	if err != nil {
 		return 0, fmt.Errorf("thaw frozen quota: %w", err)
 	}
@@ -2826,102 +2942,7 @@ SELECT (
 		return 0, nil
 	}
 
-	lockedRows, err := txClient.QueryContext(txCtx, `
-WITH locked_rows AS (
-    SELECT id, source_order_id, amount
-    FROM user_affiliate_ledger
-    WHERE user_id = $1
-      AND action = 'accrue'
-      AND wallet_target = 'affiliate'
-      AND frozen_until IS NOT NULL
-      AND frozen_until > NOW()
-),
-order_locked AS (
-    SELECT source_order_id, SUM(amount) AS locked_amount
-    FROM locked_rows
-    WHERE source_order_id IS NOT NULL
-    GROUP BY source_order_id
-),
-order_reversals AS (
-    SELECT source_order_id, COALESCE(SUM(ABS(amount)), 0) AS reversed_amount
-    FROM user_affiliate_ledger
-    WHERE user_id = $1
-      AND action = 'refund_reversal'
-      AND wallet_target = 'affiliate'
-      AND source_order_id IS NOT NULL
-    GROUP BY source_order_id
-),
-order_net AS (
-    SELECT COALESCE(SUM(GREATEST(l.locked_amount - COALESCE(r.reversed_amount, 0), 0)), 0) AS amt
-    FROM order_locked l
-    LEFT JOIN order_reversals r ON r.source_order_id = l.source_order_id
-),
-sofr_locked AS (
-    SELECT COALESCE(SUM(GREATEST(lr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt
-    FROM locked_rows lr
-    JOIN subsite_owner_funding_rebates sofr ON sofr.affiliate_ledger_id = lr.id
-    WHERE lr.source_order_id IS NULL
-),
-adm_locked AS (
-    SELECT COALESCE(SUM(GREATEST(
-        lr.amount - COALESCE(
-            CASE
-                WHEN left(btrim(pal.detail), 1) = '{'
-                THEN NULLIF(pal.detail::jsonb->>'reversed_rebate', '')::numeric
-                ELSE NULL
-            END,
-            0
-        ),
-        0
-    )), 0) AS amt
-    FROM locked_rows lr
-    JOIN payment_audit_logs pal
-      ON pal.order_id = 'aff_ledger:' || lr.id::text
-     AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-    WHERE lr.source_order_id IS NULL
-      AND NOT EXISTS (
-          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = lr.id
-      )
-),
-unlinked_null_locked AS (
-    SELECT COALESCE(SUM(lr.amount), 0) AS amt
-    FROM locked_rows lr
-    WHERE lr.source_order_id IS NULL
-      AND NOT EXISTS (
-          SELECT 1 FROM subsite_owner_funding_rebates sofr WHERE sofr.affiliate_ledger_id = lr.id
-      )
-      AND NOT EXISTS (
-          SELECT 1 FROM payment_audit_logs pal
-          WHERE pal.order_id = 'aff_ledger:' || lr.id::text
-            AND pal.action = 'ADMIN_BALANCE_REBATE_LEDGER'
-      )
-),
-unattributed_null_reversals AS (
-    SELECT GREATEST(
-        COALESCE((
-            SELECT SUM(ABS(amount))
-            FROM user_affiliate_ledger
-            WHERE user_id = $1 AND action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL
-              AND NOT EXISTS (
-                  SELECT 1 FROM payment_audit_logs pal
-                  WHERE pal.order_id = 'aff_ledger:' || user_affiliate_ledger.id::text
-                    AND pal.action = 'ADMIN_BALANCE_REBATE_REVERSAL_LEDGER'
-              )
-        ), 0) - COALESCE((
-            SELECT SUM(sofr.reversed_rebate)
-            FROM subsite_owner_funding_rebates sofr
-            JOIN user_affiliate_ledger ual_s ON ual_s.id = sofr.affiliate_ledger_id
-            WHERE sofr.owner_user_id = $1 AND ual_s.wallet_target = 'affiliate'
-        ), 0),
-        0
-    ) AS amt
-)
-SELECT (
-    (SELECT amt FROM order_net)
-    + (SELECT amt FROM sofr_locked)
-    + (SELECT amt FROM adm_locked)
-    + GREATEST((SELECT amt FROM unlinked_null_locked) - (SELECT amt FROM unattributed_null_reversals), 0)
-)::double precision`, userID)
+	lockedRows, err := txClient.QueryContext(txCtx, thawLockedFrozenQuotaSQL, userID)
 	if err != nil {
 		return 0, fmt.Errorf("query remaining locked frozen quota: %w", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -894,12 +893,12 @@ func TestAffiliateRepo_AdminBalanceRecordsAndThawSQLInvariants(t *testing.T) {
 		require.Contains(t, normalized, "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER", name)
 	}
 
-	raw, err := os.ReadFile("affiliate_repo.go")
-	require.NoError(t, err)
-	content := strings.Join(strings.Fields(string(raw)), " ")
-	require.Contains(t, content, "adm_matured AS")
-	require.Contains(t, content, "adm_locked AS")
-	require.Contains(t, content, "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER")
+	maturedSQL := strings.Join(strings.Fields(thawMaturedFrozenQuotaSQL), " ")
+	lockedSQL := strings.Join(strings.Fields(thawLockedFrozenQuotaSQL), " ")
+	require.Contains(t, maturedSQL, "adm_matured AS")
+	require.Contains(t, maturedSQL, "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER")
+	require.Contains(t, lockedSQL, "adm_locked AS")
+	require.Contains(t, lockedSQL, "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER")
 }
 
 func TestSubsiteOwnerExternalPaymentCashSQL_IncludesRefundPendingFailedAndRequested(t *testing.T) {

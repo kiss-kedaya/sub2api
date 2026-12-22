@@ -328,8 +328,14 @@ func (r *ModelPricingResolver) applyTokenOverrides(chPricing *ChannelModelPricin
 			break
 		}
 	}
-	resolved.BasePricing.FastMultiplier = chPricing.FastMultiplier
-	resolved.BasePricing.FlexMultiplier = chPricing.FlexMultiplier
+	if chPricing.FastMultiplier != nil {
+		fast := *chPricing.FastMultiplier
+		resolved.BasePricing.FastMultiplier = &fast
+	}
+	if chPricing.FlexMultiplier != nil {
+		flex := *chPricing.FlexMultiplier
+		resolved.BasePricing.FlexMultiplier = &flex
+	}
 	// 渠道显式 Ultra Fast 倍率优先于模型自有倍率；nil/非正回退模型默认。
 	if chPricing.UltrafastMultiplier != nil && *chPricing.UltrafastMultiplier > 0 {
 		resolved.BasePricing.UltrafastMultiplierOverride = chPricing.UltrafastMultiplier
