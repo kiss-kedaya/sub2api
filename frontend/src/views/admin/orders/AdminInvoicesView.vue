@@ -11,6 +11,7 @@
             @change="handlePageChange(1)"
           />
           <Select
+            v-if="appStore.subsiteEnabled"
             v-model="sourceFilter"
             :options="sourceFilterOptions"
             class="w-full sm:w-36"
@@ -496,7 +497,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { adminInvoicesAPI } from '@/api/admin/invoices'
@@ -701,7 +702,7 @@ async function fetchList(silent = false) {
       page: pagination.page,
       page_size: pagination.page_size,
       status: statusFilter.value || undefined,
-      source: sourceFilter.value || undefined,
+      source: appStore.subsiteEnabled ? (sourceFilter.value || undefined) : undefined,
       search: searchQuery.value.trim() || undefined,
     })
     if (seq !== listRequestSeq || !isViewCacheGenerationCurrent(cacheGen)) return
@@ -749,6 +750,17 @@ function handlePageSizeChange(size: number) {
   pagination.page = 1
   void fetchList()
 }
+
+watch(
+  () => appStore.subsiteEnabled,
+  (enabled) => {
+    if (!enabled && sourceFilter.value) {
+      sourceFilter.value = ''
+      pagination.page = 1
+      void fetchList()
+    }
+  },
+)
 
 async function openDetail(row: InvoiceRequest) {
   const seq = ++detailRequestSeq

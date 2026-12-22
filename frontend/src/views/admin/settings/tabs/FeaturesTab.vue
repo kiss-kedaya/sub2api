@@ -110,7 +110,7 @@
             <span class="block">
               {{ t('admin.settings.features.subsite.description') }}
             </span>
-            <span class="block mt-1">
+            <span v-if="form.subsite_enabled" class="block mt-1">
               <router-link
                 to="/admin/subsites"
                 class="inline-flex items-center gap-1 text-primary hover:underline"

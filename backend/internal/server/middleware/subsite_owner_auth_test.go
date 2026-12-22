@@ -63,13 +63,20 @@ func newTestSubsiteOwnerEngine(subsiteSvc *service.SubsiteService, userID int64,
 	return r
 }
 
+func newEnabledSubsiteServiceForOwnerAuthTest(repo service.SubsiteRepository) *service.SubsiteService {
+	settingSvc := service.NewSettingService(&stubSubsiteOwnerSettingRepo{
+		values: map[string]string{service.SettingKeySubsiteEnabled: "true"},
+	}, nil)
+	return service.NewSubsiteService(repo, nil, settingSvc, nil, nil, nil)
+}
+
 func TestSubsiteOwnerAuth_RejectsUnauthenticatedAndPersonalAPIKey(t *testing.T) {
 	repo := &stubSubsiteOwnerRepo{
 		byOwner: map[int64]*service.Subsite{
 			10: {ID: 100, OwnerUserID: 10, Status: service.SubsiteStatusActive},
 		},
 	}
-	svc := service.NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	svc := newEnabledSubsiteServiceForOwnerAuthTest(repo)
 
 	// Unauthenticated -> 401
 	rUnauth := newTestSubsiteOwnerEngine(svc, 0, "")
@@ -97,7 +104,7 @@ func TestSubsiteOwnerAuth_RejectsUnauthenticatedAndPersonalAPIKey(t *testing.T) 
 
 func TestSubsiteOwnerAuth_NonOwnerReturnsSubsiteNotOwner(t *testing.T) {
 	repo := &stubSubsiteOwnerRepo{byOwner: map[int64]*service.Subsite{}}
-	svc := service.NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	svc := newEnabledSubsiteServiceForOwnerAuthTest(repo)
 	r := newTestSubsiteOwnerEngine(svc, 99, service.AuditAuthMethodJWT)
 
 	w := httptest.NewRecorder()
@@ -114,7 +121,7 @@ func TestSubsiteOwnerAuth_PendingStatusAllowsBrandAndDomainWritesOnly(t *testing
 			20: {ID: 200, OwnerUserID: 20, Status: service.SubsiteStatusPending},
 		},
 	}
-	svc := service.NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	svc := newEnabledSubsiteServiceForOwnerAuthTest(repo)
 	r := newTestSubsiteOwnerEngine(svc, 20, service.AuditAuthMethodJWT)
 
 	allowed := []struct{ method, path string }{
@@ -154,7 +161,7 @@ func TestSubsiteOwnerAuth_SuspendedAndClosedBlockAllWrites(t *testing.T) {
 				30: {ID: 300, OwnerUserID: 30, Status: status},
 			},
 		}
-		svc := service.NewSubsiteService(repo, nil, nil, nil, nil, nil)
+		svc := newEnabledSubsiteServiceForOwnerAuthTest(repo)
 		r := newTestSubsiteOwnerEngine(svc, 30, service.AuditAuthMethodJWT)
 
 		// GET remains allowed for ledger/banner visibility
@@ -196,10 +203,9 @@ func TestSubsiteOwnerAuth_BlocksWhenSubsiteFeatureDisabled(t *testing.T) {
 			40: {ID: 400, OwnerUserID: 40, Status: service.SubsiteStatusActive},
 		},
 	}
+	// 1. Unset default must block with 403 SUBSITE_DISABLED (opt-in default false).
 	settingRepo := &stubSubsiteOwnerSettingRepo{
-		values: map[string]string{
-			service.SettingKeySubsiteEnabled: "false",
-		},
+		values: map[string]string{},
 	}
 	settingSvc := service.NewSettingService(settingRepo, nil)
 	svc := service.NewSubsiteService(repo, nil, settingSvc, nil, nil, nil)
@@ -212,7 +218,15 @@ func TestSubsiteOwnerAuth_BlocksWhenSubsiteFeatureDisabled(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
 	require.Equal(t, "SUBSITE_DISABLED", body["code"])
 
-	// Re-enabling immediately restores owner console access.
+	// 2. Explicit false also blocks.
+	settingRepo.values[service.SettingKeySubsiteEnabled] = "false"
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.Equal(t, "SUBSITE_DISABLED", body["code"])
+
+	// 3. Enabling immediately restores owner console access.
 	settingRepo.values[service.SettingKeySubsiteEnabled] = "true"
 	w = httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))

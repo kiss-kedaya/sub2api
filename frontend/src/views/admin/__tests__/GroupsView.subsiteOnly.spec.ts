@@ -9,7 +9,8 @@ import en from '@/i18n/locales/en/admin/overview'
 const mocks = vi.hoisted(() => ({
   list: vi.fn(), create: vi.fn(), update: vi.fn(), duplicate: vi.fn(),
   candidates: vi.fn(), usage: vi.fn(), capacity: vi.fn(), live: vi.fn(),
-  showError: vi.fn(), showSuccess: vi.fn()
+  showError: vi.fn(), showSuccess: vi.fn(),
+  subsiteEnabled: true,
 }))
 
 vi.mock('@/api/admin', () => ({ adminAPI: {
@@ -28,7 +29,7 @@ vi.mock('@/api/admin', () => ({ adminAPI: {
   },
   accounts: { list: vi.fn().mockResolvedValue({ items: [] }), getById: vi.fn() }
 } }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: mocks.showError, showSuccess: mocks.showSuccess }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: mocks.showError, showSuccess: mocks.showSuccess, get subsiteEnabled() { return mocks.subsiteEnabled } }) }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isSimpleMode: false }) }))
 vi.mock('@/stores/onboarding', () => ({ useOnboardingStore: () => ({ isCurrentStep: () => false, nextStep: vi.fn() }) }))
 vi.mock('vue-i18n', async () => ({
@@ -272,5 +273,19 @@ describe('GroupsView subsite_only toggle and table badge', () => {
     expect(en.groups.form.subsiteOnly).toBeTruthy()
     expect(zh.groups.form.subsiteOnlyHint).toBeTruthy()
     expect(en.groups.form.subsiteOnlyHint).toBeTruthy()
+  })
+
+  it('hides create subsite_only toggle when subsiteEnabled is false', async () => {
+    mocks.subsiteEnabled = false
+    try {
+      mocks.list.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 20, pages: 0 })
+      const wrapper = await render()
+      const createBtn = wrapper.findAll('button').find(b => b.text() === 'admin.groups.createGroup')!
+      await createBtn.trigger('click')
+      await flushPromises()
+      expect(wrapper.find('[data-testid="create-subsite-only-toggle"]').exists()).toBe(false)
+    } finally {
+      mocks.subsiteEnabled = true
+    }
   })
 })

@@ -40,6 +40,12 @@ func (r *backendModeRouteSettingRepo) SetMultiple(_ context.Context, settings ma
 	return nil
 }
 
+func newRouteTestSubsiteEnabledSettingService(cfg *config.Config) *service.SettingService {
+	return service.NewSettingService(&backendModeRouteSettingRepo{
+		values: map[string]string{service.SettingKeySubsiteEnabled: "true"},
+	}, cfg)
+}
+
 func TestRegisterSubsiteAdminRoutes_EnforcesBackendModeUserGuard(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -48,21 +54,25 @@ func TestRegisterSubsiteAdminRoutes_EnforcesBackendModeUserGuard(t *testing.T) {
 	buildRouter := func(backendMode bool, callerID int64, callerRole string) *gin.Engine {
 		repo := &routeTestSubsiteRepo{subsite: activeSub}
 		cfg := &config.Config{}
-		subSvc := service.NewSubsiteService(repo, cfg, nil, nil, nil, nil)
-		consoleSvc := service.NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil)
-		h := &handler.Handlers{SubsiteAdmin: handler.NewSubsiteAdminHandler(consoleSvc)}
 
 		val := "false"
 		if backendMode {
 			val = "true"
 		}
 		settingRepo := &backendModeRouteSettingRepo{
-			values: map[string]string{service.SettingKeyBackendModeEnabled: val},
+			values: map[string]string{
+				service.SettingKeyBackendModeEnabled: val,
+				service.SettingKeySubsiteEnabled:     "true",
+			},
 		}
 		settingSvc := service.NewSettingService(settingRepo, cfg)
 		require.NoError(t, settingSvc.UpdateSettings(context.Background(), &service.SystemSettings{
 			BackendModeEnabled: backendMode,
+			SubsiteEnabled:     true,
 		}))
+		subSvc := service.NewSubsiteService(repo, cfg, settingSvc, nil, nil, nil)
+		consoleSvc := service.NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+		h := &handler.Handlers{SubsiteAdmin: handler.NewSubsiteAdminHandler(consoleSvc)}
 		t.Cleanup(func() {
 			_ = settingSvc.UpdateSettings(context.Background(), &service.SystemSettings{BackendModeEnabled: false})
 		})

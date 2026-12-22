@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminInvoicesView from '../AdminInvoicesView.vue'
 import { invalidateViewCache } from '@/utils/viewCache'
 
-const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+const { apiMock, showSuccessMock, showErrorMock, appStoreState } = vi.hoisted(() => ({
   apiMock: {
     list: vi.fn(),
     getDetail: vi.fn(),
@@ -16,6 +16,7 @@ const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   },
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
+  appStoreState: { subsiteEnabled: true },
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -36,6 +37,9 @@ vi.mock('@/stores', () => ({
   useAppStore: () => ({
     showSuccess: showSuccessMock,
     showError: showErrorMock,
+    get subsiteEnabled() {
+      return appStoreState.subsiteEnabled
+    },
   }),
 }))
 
@@ -192,6 +196,17 @@ describe('AdminInvoicesView subsite source attribution & filtering', () => {
       expect.objectContaining({ page: 1, source: 'subsite' }),
     )
     wrapper.unmount()
+
+    // When subsite feature is disabled, hide the subsite source filter select.
+    appStoreState.subsiteEnabled = false
+    try {
+      const disabledWrapper = mountView()
+      await flushPromises()
+      expect(disabledWrapper.findAll('select.select-stub')).toHaveLength(1)
+      disabledWrapper.unmount()
+    } finally {
+      appStoreState.subsiteEnabled = true
+    }
   })
 
   it('shows subsite source site and domain in Approve and Detail dialogs and approves cleanly', async () => {

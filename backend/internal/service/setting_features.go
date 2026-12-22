@@ -168,14 +168,33 @@ func (s *SettingService) isOptOutFeatureEnabled(ctx context.Context, key string,
 	return !isFalseSettingValue(value), nil
 }
 
+// isOptInFeatureEnabled reads a boolean setting that defaults to defaultVal (false)
+// when unset/empty and fails closed with ErrServiceUnavailable on transient storage errors.
+func (s *SettingService) isOptInFeatureEnabled(ctx context.Context, key string, defaultVal bool) (bool, error) {
+	if s == nil || s.settingRepo == nil {
+		return defaultVal, nil
+	}
+	value, err := s.settingRepo.GetValue(ctx, key)
+	if err != nil {
+		if errors.Is(err, ErrSettingNotFound) {
+			return defaultVal, nil
+		}
+		return false, ErrServiceUnavailable.WithCause(err)
+	}
+	if strings.TrimSpace(value) == "" {
+		return defaultVal, nil
+	}
+	return isTrueSettingValue(value), nil
+}
+
 // IsTeamsEnabled reports whether the Teams feature is enabled (defaults to true).
 func (s *SettingService) IsTeamsEnabled(ctx context.Context) (bool, error) {
 	return s.isOptOutFeatureEnabled(ctx, SettingKeyTeamsEnabled, TeamsEnabledDefault)
 }
 
-// IsSubsiteEnabled reports whether the Subsite feature is enabled (defaults to true).
+// IsSubsiteEnabled reports whether the Subsite feature is enabled (opt-in, defaults to false).
 func (s *SettingService) IsSubsiteEnabled(ctx context.Context) (bool, error) {
-	return s.isOptOutFeatureEnabled(ctx, SettingKeySubsiteEnabled, SubsiteEnabledDefault)
+	return s.isOptInFeatureEnabled(ctx, SettingKeySubsiteEnabled, SubsiteEnabledDefault)
 }
 
 // IsAIToolsEnabled reports whether the AI Tools feature is enabled (defaults to true).

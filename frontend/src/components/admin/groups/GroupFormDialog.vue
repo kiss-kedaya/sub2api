@@ -137,6 +137,7 @@
           </div>
           <div
             v-if="
+              (subsiteEnabled || Boolean(editingGroup?.subsite_only) || formState.subsite_only) &&
               formState.subscription_type !== 'subscription' &&
               (mode === 'create' || !editingGroup?.is_self_operated)
             "
@@ -1752,6 +1753,7 @@ const props = defineProps<{
   show: boolean;
   submitting: boolean;
   isSimpleMode: boolean;
+  subsiteEnabled?: boolean;
   form: GroupFormState;
   editingGroup?: AdminGroup | null;
   platformOptions: SelectOptionLike[];

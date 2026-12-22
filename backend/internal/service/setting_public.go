@@ -607,8 +607,8 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		FeishuNotifyEnabled:             !isFalseSettingValue(settings[SettingKeyFeishuNotifyEnabled]),
 		WeComNotifyEnabled:              !isFalseSettingValue(settings[SettingKeyWeComNotifyEnabled]),
 
-		SubsiteEnabled:          !isFalseSettingValue(settings[SettingKeySubsiteEnabled]),
-		SubsiteSelfApplyEnabled: !isFalseSettingValue(settings[SettingKeySubsiteSelfApplyEnabled]),
+		SubsiteEnabled:          isTrueSettingValue(settings[SettingKeySubsiteEnabled]),
+		SubsiteSelfApplyEnabled: isTrueSettingValue(settings[SettingKeySubsiteEnabled]) && isTrueSettingValue(settings[SettingKeySubsiteSelfApplyEnabled]),
 
 		SiteTheme: parseSiteThemeSettings(settings),
 	}

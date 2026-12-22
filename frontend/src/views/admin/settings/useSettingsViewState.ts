@@ -1312,8 +1312,8 @@ export function useSettingsViewState() {
     affiliate_enabled: false,
     // Teams collaboration feature switch
     teams_enabled: true,
-    // Subsite feature switch
-    subsite_enabled: true,
+    // Subsite feature switch (opt-in, default false)
+    subsite_enabled: false,
     // AI tools & user profile feature switches
     ai_tools_enabled: true,
     personal_api_key_enabled: true,

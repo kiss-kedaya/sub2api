@@ -383,7 +383,7 @@ func TestSubsiteService_SelfApplyConfig_DefaultsAndValidation(t *testing.T) {
 
 	cfg, err := svc.ResolveSelfApplyConfigStrict(ctx)
 	require.NoError(t, err)
-	require.True(t, cfg.SelfApplyEnabled)
+	require.False(t, cfg.SelfApplyEnabled)
 	require.True(t, cfg.AutoApprove)
 	require.InDelta(t, 1000.0, cfg.MinTotalRecharged, 1e-9)
 	require.InDelta(t, 188.0, cfg.BalanceFee, 1e-9)
@@ -401,18 +401,18 @@ func TestSubsiteService_SelfApplyConfig_DefaultsAndValidation(t *testing.T) {
 		require.Error(t, updErr)
 	}
 
-	disabled := false
+	enabled := true
 	autoOff := false
 	minRec := 2500.0
 	fee := 99.5
 	updated, err := svc.UpdateSelfApplyConfig(ctx, SubsiteSelfApplyConfigUpdate{
-		SelfApplyEnabled:  &disabled,
+		SelfApplyEnabled:  &enabled,
 		AutoApprove:       &autoOff,
 		MinTotalRecharged: &minRec,
 		BalanceFee:        &fee,
 	})
 	require.NoError(t, err)
-	require.False(t, updated.SelfApplyEnabled)
+	require.True(t, updated.SelfApplyEnabled)
 	require.False(t, updated.AutoApprove)
 	require.InDelta(t, 2500.0, updated.MinTotalRecharged, 1e-9)
 	require.InDelta(t, 99.5, updated.BalanceFee, 1e-9)
@@ -431,6 +431,8 @@ func TestSubsiteConsole_SelfApplyDualThreshold_ConcurrencyAndRefundIdempotency(t
 	repo := newAppTestSubsiteRepo(userRepo)
 	// Pin manual review mode to verify pending/reject/close/refund/re-apply lifecycle.
 	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySubsiteEnabled:          "true",
+		SettingKeySubsiteSelfApplyEnabled: "true",
 		SettingKeySubsiteApplyAutoApprove: "false",
 	}}
 	settingSvc := NewSettingService(settingRepo, &config.Config{})
@@ -595,6 +597,8 @@ func TestSubsiteConsole_AdminApproveApplication_EmailNotificationAndDefaults(t *
 	require.NoError(t, settingRepo.SetMultiple(ctx, platSMTP.settings()))
 	require.NoError(t, settingRepo.Set(ctx, SettingKeySiteName, "Kedaya Main"))
 	require.NoError(t, settingRepo.Set(ctx, SettingKeyFrontendURL, "https://main.example.test"))
+	require.NoError(t, settingRepo.Set(ctx, SettingKeySubsiteEnabled, "true"))
+	require.NoError(t, settingRepo.Set(ctx, SettingKeySubsiteSelfApplyEnabled, "true"))
 	require.NoError(t, settingRepo.Set(ctx, SettingKeySubsiteApplyAutoApprove, "false"))
 
 	secRepo := newStubSubsiteSecurityRepo()
@@ -750,8 +754,11 @@ func TestSubsiteConsole_SelfApply_AutoApproveImmediateActivationAndConcurrency(t
 		},
 	}
 	repo := newAppTestSubsiteRepo(userRepo)
-	// Empty setting repo verifies SubsiteDefaultApplyAutoApprove == true by default.
-	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{}}
+	// Explicitly enable subsite + self-apply while leaving auto-approve unset to verify SubsiteDefaultApplyAutoApprove == true.
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySubsiteEnabled:          "true",
+		SettingKeySubsiteSelfApplyEnabled: "true",
+	}}
 	settingSvc := NewSettingService(settingRepo, &config.Config{})
 	subSvc := NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
 	billingCacheRaw := &appTestBillingCache{}
@@ -820,6 +827,8 @@ func TestSubsiteConsole_SelfApply_AutoApproveImmediateActivationAndConcurrency(t
 	// P1-6: balance=50 with frozen_balance=40 must allow a 45 fee (no double-deduction).
 	userRepo.users[304] = &User{ID: 304, Email: "bal50@example.test", Username: "bal50", Status: StatusActive, Balance: 50, FrozenBalance: 40, TotalRecharged: 100}
 	appSettingSvc := NewSettingService(&stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySubsiteEnabled:                "true",
+		SettingKeySubsiteSelfApplyEnabled:       "true",
 		SettingKeySubsiteApplyAutoApprove:       "false",
 		SettingKeySubsiteApplyBalanceFee:        "45",
 		SettingKeySubsiteApplyMinTotalRecharged: "1000",
@@ -835,7 +844,7 @@ func TestSubsiteConsole_SelfApply_AutoApproveImmediateActivationAndConcurrency(t
 	require.InDelta(t, 5.0, userRepo.users[304].Balance, 1e-9)
 }
 
-func TestSubsiteFeatureToggleDefaultsTrueAndBlocksApplicationsWhenDisabled(t *testing.T) {
+func TestSubsiteFeatureToggleDefaultsFalseAndEnablesOnOptIn(t *testing.T) {
 	ctx := context.Background()
 	userRepo := &appTestUserRepo{
 		users: map[int64]*User{
@@ -848,19 +857,37 @@ func TestSubsiteFeatureToggleDefaultsTrueAndBlocksApplicationsWhenDisabled(t *te
 	subSvc := NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
 	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, settingSvc)
 
-	// Default when unset in DB must be true for production backwards compatibility.
+	// Default when unset in DB must be false (opt-in) and block applications with ErrSubsiteDisabled.
 	enabled, err := settingSvc.IsSubsiteEnabled(ctx)
 	require.NoError(t, err)
-	require.True(t, enabled)
+	require.False(t, enabled)
 	subEnabled, err := subSvc.IsSubsiteEnabled(ctx)
 	require.NoError(t, err)
-	require.True(t, subEnabled)
+	require.False(t, subEnabled)
 
+	_, err = consoleSvc.GetMySubsiteApplicationStatus(ctx, 401)
+	require.ErrorIs(t, err, ErrSubsiteDisabled)
+	_, err = consoleSvc.SubmitSubsiteApplication(ctx, 401, "BlockedSite", "Should fail when unset", appTestPtrFloat64(0))
+	require.ErrorIs(t, err, ErrSubsiteDisabled)
+
+	// Opting in subsite_enabled=true unlocks status, while self-apply stays off until explicitly enabled.
+	settingRepo.values[SettingKeySubsiteEnabled] = "true"
+	enabled, err = settingSvc.IsSubsiteEnabled(ctx)
+	require.NoError(t, err)
+	require.True(t, enabled)
 	status, err := consoleSvc.GetMySubsiteApplicationStatus(ctx, 401)
 	require.NoError(t, err)
+	require.False(t, status.SelfApplyEnabled)
+	require.False(t, status.CanApply)
+
+	// Opting in subsite_self_apply_enabled=true allows application.
+	settingRepo.values[SettingKeySubsiteSelfApplyEnabled] = "true"
+	status, err = consoleSvc.GetMySubsiteApplicationStatus(ctx, 401)
+	require.NoError(t, err)
+	require.True(t, status.SelfApplyEnabled)
 	require.True(t, status.CanApply)
 
-	// Turning subsite_enabled off blocks application status and submission with ErrSubsiteDisabled.
+	// Turning subsite_enabled back off blocks application status and submission with ErrSubsiteDisabled.
 	settingRepo.values[SettingKeySubsiteEnabled] = "false"
 	enabled, err = settingSvc.IsSubsiteEnabled(ctx)
 	require.NoError(t, err)
@@ -967,6 +994,8 @@ func TestSubsiteService_NewSubsiteDefaults_ConfigAndAllCreationPaths(t *testing.
 	require.Equal(t, 0, overrideView.Subsite.CommissionFreezeDays)
 
 	// 5. Path 2: Manual approval of pending application uses saved defaults.
+	settingRepo.values[SettingKeySubsiteEnabled] = "true"
+	settingRepo.values[SettingKeySubsiteSelfApplyEnabled] = "true"
 	pendingView, err := consoleSvc.SubmitSubsiteApplication(ctx, 503, "ManualApproveSub", "Apply", appTestPtrFloat64(0))
 	require.NoError(t, err)
 	require.NotNil(t, pendingView.Application)

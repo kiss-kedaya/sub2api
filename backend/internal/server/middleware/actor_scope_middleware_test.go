@@ -21,7 +21,7 @@ func TestActorScopeMiddleware_PopulatesSubsiteOwnerScope(t *testing.T) {
 			42: {ID: 707, OwnerUserID: 42, Status: service.SubsiteStatusActive},
 		},
 	}
-	svc := service.NewSubsiteService(repo, nil, nil, nil, nil, nil)
+	svc := newEnabledSubsiteServiceForOwnerAuthTest(repo)
 
 	r := gin.New()
 	var captured service.ActorScope

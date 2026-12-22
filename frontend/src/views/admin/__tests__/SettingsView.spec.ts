@@ -3241,6 +3241,7 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
 
     formOf(wrapper).subsite_enabled = false;
     await flushPromises();
+    expect(wrapper.find('a[href="/admin/subsites"]').exists()).toBe(false);
     await wrapper.find("form").trigger("submit.prevent");
     await flushPromises();
 

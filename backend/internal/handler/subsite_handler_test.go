@@ -878,9 +878,30 @@ func TestSubsiteHandler_SelfApplication_GuardsSanitizationAndPublicSettings(t *t
 	h.SetConsoleService(consoleSvc)
 	settingH := NewSettingHandler(settingSvc, "2.4.7")
 
-	// 1. PublicSettings & SSR injection report subsite_enabled=true and subsite_self_apply_enabled=true on main site, omitted on subsite.
+	// 0. When unset in DB, PublicSettings & SSR injection default to subsite_enabled=false and subsite_self_apply_enabled=false.
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
+	settingH.GetPublicSettings(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Contains(t, w.Body.String(), `"subsite_enabled":false`)
+	require.Contains(t, w.Body.String(), `"subsite_self_apply_enabled":false`)
+
+	defaultInj, err := settingSvc.GetPublicSettingsForInjection(context.Background())
+	require.NoError(t, err)
+	defaultInjPayload, ok := defaultInj.(*service.PublicSettingsInjectionPayload)
+	require.True(t, ok)
+	require.NotNil(t, defaultInjPayload.SubsiteEnabled)
+	require.False(t, *defaultInjPayload.SubsiteEnabled)
+	require.NotNil(t, defaultInjPayload.SubsiteSelfApplyEnabled)
+	require.False(t, *defaultInjPayload.SubsiteSelfApplyEnabled)
+
+	// 1. After opting in subsite_enabled=true and subsite_self_apply_enabled=true, main site reports true while subsite still omits them.
+	settingRepo.values[service.SettingKeySubsiteEnabled] = "true"
+	settingRepo.values[service.SettingKeySubsiteSelfApplyEnabled] = "true"
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/settings/public", nil)
 	settingH.GetPublicSettings(c)
 	require.Equal(t, http.StatusOK, w.Code)

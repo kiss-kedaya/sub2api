@@ -1086,7 +1086,7 @@ func (s *SubsiteService) SetSettingService(settingService *SettingService) {
 }
 
 // IsSubsiteEnabled reports whether the global subsite feature toggle is enabled
-// (defaults to true for backwards compatibility when unset or unconfigured).
+// (opt-in: defaults to false when unset or unconfigured).
 func (s *SubsiteService) IsSubsiteEnabled(ctx context.Context) (bool, error) {
 	if s == nil || s.settingService == nil {
 		return SubsiteEnabledDefault, nil
@@ -1366,7 +1366,7 @@ func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (Subs
 	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteSelfApplyEnabled); err != nil {
 		return out, err
 	} else if found {
-		out.SelfApplyEnabled = !isFalseSettingValue(raw)
+		out.SelfApplyEnabled = isTrueSettingValue(raw)
 	}
 	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteApplyAutoApprove); err != nil {
 		return out, err

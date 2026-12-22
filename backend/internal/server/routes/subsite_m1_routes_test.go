@@ -59,7 +59,7 @@ func TestSubsiteAdminM1Routes_RegistrationAndStepUpEnforcement(t *testing.T) {
 			},
 		},
 	}
-	subSvc := service.NewSubsiteService(subRepo, cfg, nil, nil, nil, nil)
+	subSvc := service.NewSubsiteService(subRepo, cfg, newRouteTestSubsiteEnabledSettingService(cfg), nil, nil, nil)
 	consoleSvc := service.NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	allowStepUp := false

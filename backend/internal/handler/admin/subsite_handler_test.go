@@ -835,7 +835,7 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/admin/subsites/config", nil))
 	require.Equal(t, http.StatusOK, w.Code)
-	require.Contains(t, w.Body.String(), `"self_apply_enabled":true`)
+	require.Contains(t, w.Body.String(), `"self_apply_enabled":false`)
 	require.Contains(t, w.Body.String(), `"min_total_recharged":1000`)
 	require.Contains(t, w.Body.String(), `"balance_fee":188`)
 
@@ -847,10 +847,10 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 
 	// 3. PUT /config updates self-apply config without touching cname_target.
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"self_apply_enabled":false,"min_total_recharged":2000,"balance_fee":99}`)))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"self_apply_enabled":true,"min_total_recharged":2000,"balance_fee":99}`)))
 	require.Equal(t, http.StatusOK, w.Code)
 	require.Contains(t, w.Body.String(), `"cname_target":"edge.example.test"`)
-	require.Contains(t, w.Body.String(), `"self_apply_enabled":false`)
+	require.Contains(t, w.Body.String(), `"self_apply_enabled":true`)
 	require.Contains(t, w.Body.String(), `"min_total_recharged":2000`)
 	require.Contains(t, w.Body.String(), `"balance_fee":99`)
 
@@ -915,10 +915,10 @@ func TestAdminSubsiteHandler_SelfApplyConfigAndApplicationReview(t *testing.T) {
 	settingRepo.writeErr = errors.New("write failed")
 	settingRepo.mu.Unlock()
 	w = httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"cname_target":"new-edge.example.test","self_apply_enabled":true,"balance_fee":300}`)))
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/admin/subsites/config", bytes.NewBufferString(`{"cname_target":"new-edge.example.test","self_apply_enabled":false,"balance_fee":300}`)))
 	require.NotEqual(t, http.StatusOK, w.Code)
 	require.Equal(t, "edge.example.test", settingRepo.values[service.SettingKeySubsiteCnameTarget])
-	require.Equal(t, "false", settingRepo.values[service.SettingKeySubsiteSelfApplyEnabled])
+	require.Equal(t, "true", settingRepo.values[service.SettingKeySubsiteSelfApplyEnabled])
 	require.Equal(t, "99", settingRepo.values[service.SettingKeySubsiteApplyBalanceFee])
 }
 
