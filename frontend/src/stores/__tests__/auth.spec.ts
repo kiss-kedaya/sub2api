@@ -1740,5 +1740,136 @@ describe('useAuthStore', () => {
 
       expect(mockRefreshToken).not.toHaveBeenCalled()
     })
+
+    it('keeps scheduled proactive token refresh alive across same-user profile_revision and role updates', async () => {
+      const expiresAt = Date.now() + 300_000
+      localStorage.setItem('auth_token', 'saved-token')
+      localStorage.setItem('refresh_token', 'saved-refresh')
+      localStorage.setItem('token_expires_at', String(expiresAt))
+      localStorage.setItem(
+        'auth_user',
+        JSON.stringify({
+          ...fakeUser,
+          tenant_isolated: true,
+          tenant_profile: {
+            site_name: 'Partner',
+            site_subtitle: '',
+            site_logo: '',
+            contact_url: '',
+            footer_text: '',
+            affiliate_enabled: false,
+            usage_user_ranking_enabled: false,
+            tenant_active: true,
+            profile_revision: 'rev-1',
+          },
+        }),
+      )
+
+      // checkAuth() triggers refreshUser(), which returns a newer profile_revision and role for the SAME user id.
+      mockGetCurrentUser.mockResolvedValueOnce({
+        data: {
+          ...fakeUser,
+          role: 'admin',
+          tenant_isolated: true,
+          tenant_profile: {
+            site_name: 'Partner v2',
+            site_subtitle: '',
+            site_logo: '',
+            contact_url: '',
+            footer_text: '',
+            affiliate_enabled: true,
+            usage_user_ranking_enabled: true,
+            tenant_active: true,
+            profile_revision: 'rev-2',
+          },
+        },
+      })
+      mockRefreshToken.mockResolvedValueOnce({
+        access_token: 'proactive-refreshed-token',
+        refresh_token: 'proactive-refreshed-refresh',
+        expires_in: 3600,
+        token_type: 'Bearer',
+      })
+
+      const store = useAuthStore()
+      store.checkAuth()
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.user?.tenant_profile?.profile_revision).toBe('rev-2')
+      expect(store.user?.role).toBe('admin')
+
+      // 300s - 120s buffer = 180s -> scheduled proactive refresh must still fire!
+      await vi.advanceTimersByTimeAsync(180_000)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+      expect(store.token).toBe('proactive-refreshed-token')
+    })
+
+    it('drops an in-flight token refresh that resolves after store $dispose() without writing localStorage or leaking a timer', async () => {
+      const pendingRefresh = deferred<{ access_token: string; refresh_token: string; expires_in: number; token_type: string }>()
+      mockLogin.mockResolvedValueOnce({ ...fakeAuthResponse, expires_in: 180 })
+      mockRefreshToken.mockReturnValueOnce(pendingRefresh.promise)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+      const expiresBefore = localStorage.getItem('token_expires_at')
+
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+
+      // Dispose store while performTokenRefresh is awaiting authAPI.refreshToken()
+      store.$dispose()
+
+      pendingRefresh.resolve({
+        access_token: 'post-dispose-access',
+        refresh_token: 'post-dispose-refresh',
+        expires_in: 180,
+        token_type: 'Bearer',
+      })
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(store.token).toBe('test-token-123')
+      expect(localStorage.getItem('token_expires_at')).toBe(expiresBefore)
+
+      // No leaked follow-up timer was scheduled
+      await vi.advanceTimersByTimeAsync(300_000)
+      expect(mockRefreshToken).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not clobber a concurrent login when an earlier logout settles and clears signingOut safely', async () => {
+      const revokeReq = deferred<void>()
+      mockLogin.mockResolvedValueOnce(fakeAuthResponse)
+      mockRevokeAllSessions.mockReturnValueOnce(revokeReq.promise)
+      mockLogout.mockResolvedValueOnce(undefined)
+
+      const store = useAuthStore()
+      await store.login({ email: 'test@example.com', password: '123456' })
+
+      const logoutPromise = store.logout()
+      expect(store.signingOut).toBe(true)
+
+      // New login arrives while prior logout is still awaiting server revocation
+      store.setAuthFromResponse({
+        access_token: 'new-session-token',
+        refresh_token: 'new-session-refresh',
+        expires_in: 3600,
+        token_type: 'Bearer',
+        user: { ...fakeAdminUser, id: 2 },
+      })
+      expect(store.signingOut).toBe(false)
+
+      revokeReq.resolve()
+      await logoutPromise
+
+      // Prior logout must NOT wipe the newer login session
+      expect(store.isAuthenticated).toBe(true)
+      expect(store.user?.id).toBe(2)
+      expect(store.token).toBe('new-session-token')
+      expect(store.signingOut).toBe(false)
+    })
   })
 })

@@ -317,4 +317,113 @@ describe('StripePopupView (FEUSR-03)', () => {
     await vi.advanceTimersByTimeAsync(20_000)
     expect(loadStripe).not.toHaveBeenCalled()
   })
+
+  it('stops polling immediately on terminal 401/4xx errors (no infinite /auth/refresh storm) while retrying transient 5xx and TOKEN_REFRESH_UNAVAILABLE errors', async () => {
+    // 1. Terminal 401 after apiClient refreshes once and retry still returns 401
+    localStorage.setItem('auth_token', 'expired-tok')
+    localStorage.setItem('refresh_token', 'revoked-refresh')
+    localStorage.setItem('auth_user', JSON.stringify({ id: 7 }))
+
+    mockRefreshAuthTokens.mockResolvedValue({
+      access_token: 'still-rejected-tok',
+      refresh_token: 'still-rejected-refresh',
+      expires_in: 3600,
+      token_type: 'Bearer',
+    })
+
+    let httpCalls = 0
+    apiClient.defaults.adapter = async (config) => {
+      httpCalls += 1
+      const res = makeAxiosResponse(config, 401, {
+        code: 401,
+        reason: 'TOKEN_REVOKED',
+        message: 'Session revoked',
+      })
+      throw new axios.AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, res)
+    }
+
+    const wrapper1 = mountPopup()
+    dispatchInit()
+    await flushPromises()
+
+    // First 3s tick: initial 401 -> 1 refresh -> 1 retry -> 401 -> terminal stop
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushPromises()
+    expect(mockRefreshAuthTokens).toHaveBeenCalledTimes(1)
+    expect(httpCalls).toBe(2)
+    expect(wrapper1.text()).toContain('Session revoked')
+
+    // Subsequent 30s must trigger ZERO further polls or token refreshes
+    await vi.advanceTimersByTimeAsync(30_000)
+    await flushPromises()
+    expect(mockRefreshAuthTokens).toHaveBeenCalledTimes(1)
+    expect(httpCalls).toBe(2)
+    wrapper1.unmount()
+
+    // 2. Terminal 404 stops polling immediately
+    let notFoundCalls = 0
+    apiClient.defaults.adapter = async (config) => {
+      notFoundCalls += 1
+      const res = makeAxiosResponse(config, 404, { code: 404, message: 'Order not found' })
+      throw new axios.AxiosError('Not Found', 'ERR_BAD_REQUEST', config, undefined, res)
+    }
+
+    const wrapper2 = mountPopup()
+    dispatchInit()
+    await flushPromises()
+
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushPromises()
+    expect(notFoundCalls).toBe(1)
+    expect(wrapper2.text()).toContain('Order not found')
+
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(notFoundCalls).toBe(1)
+    wrapper2.unmount()
+
+    // 3. Transient 503 and TOKEN_REFRESH_UNAVAILABLE keep polling until PAID
+    mockRefreshAuthTokens.mockReset()
+    mockRefreshAuthTokens.mockRejectedValueOnce(
+      Object.assign(new Error('Network Error'), { code: 'ERR_NETWORK' }),
+    )
+    let transientAttempt = 0
+    apiClient.defaults.adapter = async (config) => {
+      transientAttempt += 1
+      if (transientAttempt === 1) {
+        const res = makeAxiosResponse(config, 503, { code: 503, message: 'Temporary overload' })
+        throw new axios.AxiosError('Service Unavailable', 'ERR_BAD_RESPONSE', config, undefined, res)
+      }
+      if (transientAttempt === 2) {
+        const res = makeAxiosResponse(config, 401, { code: 401, reason: 'TOKEN_EXPIRED', message: 'expired' })
+        throw new axios.AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, res)
+      }
+      return makeAxiosResponse(config, 200, { code: 0, message: 'ok', data: { id: 42, status: 'PAID' } })
+    }
+
+    const wrapper3 = mountPopup()
+    dispatchInit()
+    await flushPromises()
+
+    // Tick 1 (503) -> continues polling
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushPromises()
+    expect(transientAttempt).toBe(1)
+    expect(wrapper3.text()).not.toContain('Temporary overload')
+
+    // Tick 2 (401 + refresh network error => TOKEN_REFRESH_UNAVAILABLE) -> continues polling
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushPromises()
+    expect(transientAttempt).toBe(2)
+    expect(wrapper3.text()).not.toContain('payment.result.success')
+
+    // Tick 3 (200 PAID) -> succeeds and schedules close
+    await vi.advanceTimersByTimeAsync(3_000)
+    await flushPromises()
+    expect(transientAttempt).toBe(3)
+    expect(wrapper3.text()).toContain('payment.result.success')
+
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(windowCloseSpy).toHaveBeenCalledTimes(1)
+    wrapper3.unmount()
+  })
 })

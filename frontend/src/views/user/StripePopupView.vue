@@ -230,6 +230,37 @@ async function initStripe(clientSecret: string, publishableKey: string) {
   }
 }
 
+function isTerminalPollError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const obj = err as {
+    name?: unknown
+    code?: unknown
+    status?: unknown
+    response?: { status?: unknown }
+  }
+  const code = typeof obj.code === 'string' ? obj.code : ''
+  const name = typeof obj.name === 'string' ? obj.name : ''
+  if (code === 'ERR_CANCELED' || name === 'CanceledError' || name === 'AbortError') {
+    return false
+  }
+  if (code === 'TOKEN_REFRESH_UNAVAILABLE') {
+    return false
+  }
+  if (code === 'TOKEN_REFRESH_FAILED' || code === 'AUTH_SESSION_CHANGED') {
+    return true
+  }
+  const status =
+    typeof obj.status === 'number'
+      ? obj.status
+      : typeof obj.response?.status === 'number'
+        ? obj.response.status
+        : 0
+  if (status === 0 || status >= 500) {
+    return false
+  }
+  return status === 400 || status === 401 || status === 403 || status === 404
+}
+
 function startPolling() {
   if (disposed || !orderId) return
   stopPolling()
@@ -253,7 +284,13 @@ function startPolling() {
         success.value = true
         scheduleClose()
       }
-    } catch { /* ignore */ } finally {
+    } catch (err: unknown) {
+      if (disposed) return
+      if (isTerminalPollError(err)) {
+        stopPolling()
+        error.value = extractI18nErrorMessage(err, t, 'payment.errors', t('payment.result.failed'))
+      }
+    } finally {
       if (pollAbortController === controller) {
         pollAbortController = null
       }

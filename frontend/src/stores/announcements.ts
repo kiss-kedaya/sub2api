@@ -58,7 +58,11 @@ export const useAnnouncementStore = defineStore('announcements', () => {
   let detailGeneration = 0
   let popupsGeneration = 0
   let markAllGeneration = 0
+  let listInflightCount = 0
+  let markAllInflightCount = 0
+  let activeMarkAllSubmissions: Array<{ sessionGen: number; listGenAtStart: number; ids: Set<number> }> = []
   let announcementMutationVersion = 0
+  let announcementMarkAllVersion = 0
   let locallyReadAnnouncementIds = new Set<number>()
   let locallyMarkedAllAnnouncementsReadAt: string | null = null
   let groupWatchListGeneration = 0
@@ -145,12 +149,15 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       if (listLastFetch > 0 && Date.now() - listLastFetch < LIST_THROTTLE_MS) return
     }
 
+    const sessionGen = storeGeneration
     const generation = ++listGeneration
     const mutationAtStart = announcementMutationVersion
+    const markAllAtStart = announcementMarkAllVersion
     listLastFetch = Date.now()
     listAbort?.abort()
     const controller = new AbortController()
     listAbort = controller
+    listInflightCount++
     loading.value = true
 
     const request = (async () => {
@@ -161,7 +168,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
           ? items
           : items.map((item) => {
               if (item.read_at) return item
-              if (locallyMarkedAllAnnouncementsReadAt) {
+              if (announcementMarkAllVersion !== markAllAtStart && locallyMarkedAllAnnouncementsReadAt) {
                 return { ...item, read_at: locallyMarkedAllAnnouncementsReadAt }
               }
               if (locallyReadAnnouncementIds.has(item.id)) {
@@ -169,7 +176,18 @@ export const useAnnouncementStore = defineStore('announcements', () => {
               }
               return item
             })
-        announcements.value = reconciled.slice(0, 20)
+        const sliced = reconciled.slice(0, 20)
+        announcements.value = sliced
+        // If a cold-start ensureList() that started BEFORE an in-flight markAllAsRead()
+        // resolves right before markAllAsRead() completes, include those items in the
+        // in-flight markAll submission so they are marked read instead of treated as new.
+        for (const sub of activeMarkAllSubmissions) {
+          if (sub.sessionGen === sessionGen && generation <= sub.listGenAtStart) {
+            for (const item of sliced) {
+              sub.ids.add(item.id)
+            }
+          }
+        }
         listLoaded.value = true
         listError.value = null
       } catch (err: unknown) {
@@ -178,7 +196,12 @@ export const useAnnouncementStore = defineStore('announcements', () => {
         listError.value = err instanceof Error ? err.message : String(err)
         console.error('Failed to fetch announcements:', err)
       } finally {
-        if (generation === listGeneration) loading.value = false
+        if (sessionGen === storeGeneration) {
+          listInflightCount = Math.max(0, listInflightCount - 1)
+          if (generation === listGeneration && listInflightCount === 0 && markAllInflightCount === 0) {
+            loading.value = false
+          }
+        }
       }
     })()
 
@@ -351,6 +374,13 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     const markGen = ++markAllGeneration
     const submittedIds = new Set(announcements.value.map((a) => a.id))
     const submittedDetailIds = new Set(Object.keys(detailCache.value).map(Number))
+    const submission = {
+      sessionGen,
+      listGenAtStart: listGeneration,
+      ids: submittedIds,
+    }
+    activeMarkAllSubmissions.push(submission)
+    markAllInflightCount++
 
     try {
       loading.value = true
@@ -359,6 +389,7 @@ export const useAnnouncementStore = defineStore('announcements', () => {
 
       const nowISO = new Date().toISOString()
       announcementMutationVersion++
+      announcementMarkAllVersion++
       locallyMarkedAllAnnouncementsReadAt = nowISO
 
       // Invalidate any in-flight summary poll started before markAllRead finished
@@ -396,8 +427,13 @@ export const useAnnouncementStore = defineStore('announcements', () => {
       console.error('Failed to mark all as read:', err)
       throw err
     } finally {
-      if (sessionGen === storeGeneration && markGen === markAllGeneration && !listInflight) {
-        loading.value = false
+      const subIdx = activeMarkAllSubmissions.indexOf(submission)
+      if (subIdx !== -1) activeMarkAllSubmissions.splice(subIdx, 1)
+      if (sessionGen === storeGeneration) {
+        markAllInflightCount = Math.max(0, markAllInflightCount - 1)
+        if (markGen === markAllGeneration && markAllInflightCount === 0 && listInflightCount === 0) {
+          loading.value = false
+        }
       }
     }
   }
@@ -502,7 +538,11 @@ export const useAnnouncementStore = defineStore('announcements', () => {
     detailGeneration++
     popupsGeneration++
     markAllGeneration++
+    listInflightCount = 0
+    markAllInflightCount = 0
+    activeMarkAllSubmissions = []
     announcementMutationVersion++
+    announcementMarkAllVersion = 0
     locallyReadAnnouncementIds = new Set<number>()
     locallyMarkedAllAnnouncementsReadAt = null
     groupWatchListGeneration++

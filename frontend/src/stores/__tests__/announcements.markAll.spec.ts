@@ -177,4 +177,68 @@ describe('mark all announcements read (FECORE-04)', () => {
     expect(store.announcements[1].read_at).toBeFalsy()
     expect(store.unreadCount).toBe(1)
   })
+
+  it('does not let an earlier markAllAsRead timestamp falsely mark future unread announcements during a later ensureList + markAsRead overlap', async () => {
+    const store = useAnnouncementStore()
+    store.announcements = [announcement(1)]
+    store.unreadCount = 1
+
+    // Earlier in the session, user marked all read
+    await store.markAllAsRead()
+    expect(store.unreadCount).toBe(0)
+
+    // Later, a new list fetch starts while brand-new announcements #998 and #999 exist
+    const laterList = deferred<UserAnnouncement[]>()
+    api.list.mockReturnValueOnce(laterList.promise)
+    const listPromise = store.ensureList(true)
+
+    // User marks only #998 read while the later ensureList is in flight
+    await store.markAsRead(998)
+
+    laterList.resolve([
+      announcement(1, '2026-09-15T01:00:00Z'),
+      announcement(998, null),
+      announcement(999, null),
+    ])
+    await listPromise
+
+    const row1 = store.announcements.find((a) => a.id === 1)
+    const row998 = store.announcements.find((a) => a.id === 998)
+    const row999 = store.announcements.find((a) => a.id === 999)
+    expect(row1?.read_at).toBeTruthy()
+    expect(row998?.read_at).toBeTruthy()
+    expect(row999?.read_at).toBeFalsy()
+  })
+
+  it('keeps loading true until markAllAsRead completes when a cold-start ensureList resolves first, and marks those cold-start items read with unreadCount 0', async () => {
+    const store = useAnnouncementStore()
+    store.unreadCount = 3
+    store.announcements = []
+
+    const coldList = deferred<UserAnnouncement[]>()
+    const pendingMarkAll = deferred<{ message: string }>()
+    api.list.mockReturnValueOnce(coldList.promise)
+    api.markAllRead.mockReturnValueOnce(pendingMarkAll.promise)
+
+    // Cold-start bell open starts ensureList(), user immediately clicks "Mark all read"
+    const listPromise = store.ensureList(true)
+    const markAllPromise = store.markAllAsRead()
+    expect(store.loading).toBe(true)
+
+    // Cold-start ensureList resolves BEFORE markAllRead completes
+    coldList.resolve([announcement(1), announcement(2), announcement(3)])
+    await listPromise
+
+    // loading must stay true while markAllAsRead is still in flight
+    expect(store.loading).toBe(true)
+    expect(store.announcements).toHaveLength(3)
+
+    // markAllAsRead finishes: all cold-start items must be marked read and unreadCount becomes 0
+    pendingMarkAll.resolve({ message: 'ok' })
+    await markAllPromise
+
+    expect(store.loading).toBe(false)
+    expect(store.unreadCount).toBe(0)
+    expect(store.announcements.every((item) => Boolean(item.read_at))).toBe(true)
+  })
 })
