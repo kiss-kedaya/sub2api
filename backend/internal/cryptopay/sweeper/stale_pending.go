@@ -218,13 +218,19 @@ func (e *Executor) releaseStaleTransaction(ctx context.Context, pool *rpc.Pool, 
 	if allRejectedKnown {
 		reason := fmt.Sprintf("%stx absent and rejected across %d replays; nonce %d is still free; released",
 			staleReleasePrefix, staleRebroadcasts, nonce)
-		if err := e.markStaleReleased(ctx, j, gas, reason); err != nil {
-			return false, err
+		releaseFn := func() error {
+			return e.markStaleReleased(ctx, j, gas, reason)
 		}
+		var relErr error
 		if gas {
-			e.gasSequencer.RollbackNonce(j.Chain, nonce, latest)
+			relErr = e.gasSequencer.ReleaseAndRollbackNonce(j.Chain, nonce, latest, releaseFn)
 		} else if isFwd {
-			e.forwarder.RollbackNonce(j.Chain, nonce, latest)
+			relErr = e.forwarder.ReleaseAndRollbackNonce(j.Chain, nonce, latest, releaseFn)
+		} else {
+			relErr = releaseFn()
+		}
+		if relErr != nil {
+			return false, relErr
 		}
 		return true, nil
 	}

@@ -385,6 +385,12 @@ func TestGasSequencerAndForwarderRollbackNonce(t *testing.T) {
 		if !c.hasLast || c.lastNonce != 5 {
 			t.Fatalf("sequential rollback failed: hasLast=%v lastNonce=%d, want true/5", c.hasLast, c.lastNonce)
 		}
+		// Higher nonce already broadcast (lastNonce > releasedNonce): MUST NOT roll back!
+		c.lastNonce = 7
+		seq.RollbackNonce("polygon", 5, 5)
+		if !c.hasLast || c.lastNonce != 7 {
+			t.Fatalf("lastNonce > releasedNonce must NOT roll back: hasLast=%v lastNonce=%d, want true/7", c.hasLast, c.lastNonce)
+		}
 
 		rt := &ForwarderRuntime{}
 		rt.recordNonceLocked("polygon", 5)
@@ -396,6 +402,82 @@ func TestGasSequencerAndForwarderRollbackNonce(t *testing.T) {
 		rt.RollbackNonce("polygon", 6, 6)
 		if next, ok := rt.nextMinNonceLocked("polygon"); !ok || next != 6 {
 			t.Fatalf("forwarder sequential rollback = (%d, %v), want (6, true)", next, ok)
+		}
+		// Higher nonce already broadcast (lastNonce > releasedNonce): MUST NOT roll back!
+		rt.recordNonceLocked("polygon", 7)
+		rt.RollbackNonce("polygon", 5, 5)
+		if next, ok := rt.nextMinNonceLocked("polygon"); !ok || next != 8 {
+			t.Fatalf("forwarder lastNonce > releasedNonce must NOT roll back: got (%d, %v), want (8, true)", next, ok)
+		}
+	})
+
+	t.Run("ReleaseAndRollbackNonce serializes DB release and rollback under chain lock and degrades on nil", func(t *testing.T) {
+		var nilSeq *GasSequencer
+		called := false
+		if err := nilSeq.ReleaseAndRollbackNonce("bsc", 1, 1, func() error { called = true; return nil }); err != nil || !called {
+			t.Fatalf("nil GasSequencer must degrade directly to releaseFn: err=%v called=%v", err, called)
+		}
+		var nilRT *ForwarderRuntime
+		called = false
+		if err := nilRT.ReleaseAndRollbackNonce("bsc", 1, 1, func() error { called = true; return nil }); err != nil || !called {
+			t.Fatalf("nil ForwarderRuntime must degrade directly to releaseFn: err=%v called=%v", err, called)
+		}
+
+		// Verify GasSequencer holds chainSeq.mu across releaseFn + rollback so a
+		// concurrent allocator cannot observe the window between DB update and rollback.
+		seq := NewGasSequencer(4)
+		cs := seq.chain("arbitrum")
+		cs.hasLast = true
+		cs.lastNonce = 4
+
+		inRelease := make(chan struct{})
+		proceedRelease := make(chan struct{})
+		allocatorDone := make(chan uint64, 1)
+
+		go func() {
+			<-inRelease
+			cs.mu.Lock()
+			got := cs.lastNonce
+			cs.mu.Unlock()
+			allocatorDone <- got
+		}()
+
+		err := seq.ReleaseAndRollbackNonce("arbitrum", 4, 4, func() error {
+			close(inRelease)
+			time.Sleep(15 * time.Millisecond)
+			close(proceedRelease)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("ReleaseAndRollbackNonce failed: %v", err)
+		}
+		<-proceedRelease
+		if got := <-allocatorDone; got != 3 {
+			t.Fatalf("concurrent waiter saw lastNonce=%d instead of rolled-back 3", got)
+		}
+
+		// Same atomicity check for ForwarderRuntime.
+		rt := &ForwarderRuntime{}
+		rt.recordNonceLocked("arbitrum", 4)
+		inFwd := make(chan struct{})
+		fwdDone := make(chan uint64, 1)
+		go func() {
+			<-inFwd
+			unlock := rt.lockChain("arbitrum")
+			next, _ := rt.nextMinNonceLocked("arbitrum")
+			unlock()
+			fwdDone <- next
+		}()
+		err = rt.ReleaseAndRollbackNonce("arbitrum", 4, 4, func() error {
+			close(inFwd)
+			time.Sleep(15 * time.Millisecond)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("ForwarderRuntime.ReleaseAndRollbackNonce failed: %v", err)
+		}
+		if got := <-fwdDone; got != 4 {
+			t.Fatalf("concurrent forwarder waiter saw nextMinNonce=%d instead of rolled-back 4", got)
 		}
 	})
 
@@ -499,9 +581,9 @@ func TestGasSequencerAndForwarderRollbackNonce(t *testing.T) {
 					cs.hasLast = true
 					cs.mu.Unlock()
 					if step%3 == 0 {
-						seq.RollbackNonce(ch, step, 0)
+						_ = seq.ReleaseAndRollbackNonce(ch, step, 0, func() error { return nil })
 					} else {
-						seq.RollbackNonce(ch, step, step)
+						_ = seq.ReleaseAndRollbackNonce(ch, step, step, func() error { return nil })
 					}
 
 					unlock := rt.lockChain(ch)
@@ -509,9 +591,9 @@ func TestGasSequencerAndForwarderRollbackNonce(t *testing.T) {
 					_, _ = rt.nextMinNonceLocked(ch)
 					unlock()
 					if step%3 == 0 {
-						rt.RollbackNonce(ch, step, 0)
+						_ = rt.ReleaseAndRollbackNonce(ch, step, 0, func() error { return nil })
 					} else {
-						rt.RollbackNonce(ch, step, step)
+						_ = rt.ReleaseAndRollbackNonce(ch, step, step, func() error { return nil })
 					}
 				}
 			}(i)

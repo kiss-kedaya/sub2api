@@ -812,7 +812,7 @@ func normalizeRPCLimits(cfg *CryptoConfig) error {
 // normalizeNativeScan validates the address-based native scan settings. It
 // refuses values that would make the poller useless (a typo'd mode, a poll
 // interval that drains the provider plan) instead of clamping them silently.
-func normalizeNativeScan(cfg *CryptoConfig, def CryptoConfig) error {
+func normalizeNativeScan(cfg *CryptoConfig, def CryptoConfig, allowLegacyHTTP bool) error {
 	switch strings.ToLower(strings.TrimSpace(cfg.NativeScan)) {
 	case "":
 		cfg.NativeScan = def.NativeScan
@@ -843,7 +843,7 @@ func normalizeNativeScan(cfg *CryptoConfig, def CryptoConfig) error {
 		if root == "" {
 			continue // keep the built-in default for this chain
 		}
-		if !validPublicExplorerURL(root) {
+		if !validPublicExplorerURL(root, allowLegacyHTTP) {
 			return fmt.Errorf("crypto config: explorer_api_url for chain %q must be a public absolute https URL without query string", chain)
 		}
 		urls[key] = strings.TrimSuffix(root, "/")
@@ -991,8 +991,12 @@ func validPublicHTTPSOutboundURL(endpoint string) bool {
 	return true
 }
 
-func validPublicExplorerURL(endpoint string) bool {
-	if !validPublicHTTPSOutboundURL(endpoint) {
+func validPublicExplorerURL(endpoint string, allowLegacyHTTP bool) bool {
+	if allowLegacyHTTP {
+		if !validPublicOutboundURL(endpoint, false) {
+			return false
+		}
+	} else if !validPublicHTTPSOutboundURL(endpoint) {
 		return false
 	}
 	parsed, err := url.Parse(strings.TrimSpace(endpoint))
@@ -1006,8 +1010,17 @@ func validRPCURL(endpoint string) bool {
 	return validPublicOutboundURL(endpoint, false)
 }
 
-// NormalizeConfig fills defaults for zero values and validates.
+// NormalizeConfig fills defaults for zero values and strictly validates
+// configuration for writes (enforcing HTTPS-only explorer and notify URLs).
 func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
+	return normalizeConfig(cfg, false)
+}
+
+// normalizeConfig validates and fills defaults. allowLegacyHTTP is enabled only
+// on read paths (LoadConfig / LoadConfigForUpdate) so a deployment upgrading
+// from a previously saved public http:// explorer or notify URL can still boot
+// and patch it to https:// via Admin API while runtime clients enforce HTTPS.
+func normalizeConfig(cfg CryptoConfig, allowLegacyHTTP bool) (CryptoConfig, error) {
 	if cfg.HotIndex != 0 {
 		return cfg, fmt.Errorf("crypto config: Gas wallet index must be zero")
 	}
@@ -1038,7 +1051,7 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if err := normalizeRPCLimits(&cfg); err != nil {
 		return cfg, err
 	}
-	if err := normalizeNativeScan(&cfg, def); err != nil {
+	if err := normalizeNativeScan(&cfg, def, allowLegacyHTTP); err != nil {
 		return cfg, err
 	}
 	if err := normalizeScanTuning(&cfg, def); err != nil {
@@ -1191,7 +1204,7 @@ func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
 	if err := normalizeSweepDestinationLock(&cfg); err != nil {
 		return cfg, err
 	}
-	if err := normalizeNotifyConfig(&cfg); err != nil {
+	if err := normalizeNotifyConfig(&cfg, allowLegacyHTTP); err != nil {
 		return cfg, err
 	}
 	if err := normalizeSharedAddressConfig(&cfg, def); err != nil {
@@ -1637,7 +1650,7 @@ func LoadConfig(ctx context.Context, store SettingStore) (CryptoConfig, error) {
 			return DefaultCryptoConfig(), fmt.Errorf("crypto config: invalid JSON: %w", err)
 		}
 	}
-	return NormalizeConfig(cfg)
+	return normalizeConfig(cfg, true)
 }
 
 // SaveConfig validates and persists the config.

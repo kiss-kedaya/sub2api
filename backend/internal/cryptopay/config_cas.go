@@ -40,7 +40,7 @@ func LoadConfigForUpdate(ctx context.Context, store SettingStore) (cfg CryptoCon
 			return cfg, nil, fmt.Errorf("crypto config: invalid JSON: %w", err)
 		}
 	}
-	cfg, err = NormalizeConfig(cfg)
+	cfg, err = normalizeConfig(cfg, true)
 	return cfg, &raw, err
 }
 
