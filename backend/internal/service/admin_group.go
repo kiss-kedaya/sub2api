@@ -996,6 +996,7 @@ func (s *adminServiceImpl) CreateGroup(ctx context.Context, input *CreateGroupIn
 		SaveResponseMsgID:               platform == PlatformAnthropic && input.SaveResponseMsgID,
 		RedactUpstreamErrors:            resolveCreateGroupRedactUpstreamErrors(platform, input.RedactUpstreamErrors),
 		AutoPriorityByRateEnabled:       platform != PlatformComposite && input.AutoPriorityByRateEnabled,
+		StrictMessagesValidation:        input.StrictMessagesValidation,
 		AllowLive:                       input.AllowLive,
 		ForceOpenAIFast:                 input.ForceOpenAIFast,
 		FreeOpenAIFast:                  input.FreeOpenAIFast,
@@ -1615,6 +1616,9 @@ func (s *adminServiceImpl) UpdateGroup(ctx context.Context, id int64, input *Upd
 			}
 		}
 		group.AutoPriorityByRateEnabled = *input.AutoPriorityByRateEnabled
+	}
+	if input.StrictMessagesValidation != nil {
+		group.StrictMessagesValidation = *input.StrictMessagesValidation
 	}
 	if input.AllowLive != nil {
 		group.AllowLive = *input.AllowLive

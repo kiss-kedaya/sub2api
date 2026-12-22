@@ -278,6 +278,8 @@ type AdminGroup struct {
 	RedactUpstreamErrors bool `json:"redact_upstream_errors"`
 	// AutoPriorityByRateEnabled controls whether bound accounts are auto-reordered by cost rate on rate changes.
 	AutoPriorityByRateEnabled bool `json:"auto_priority_by_rate_enabled"`
+	// StrictMessagesValidation controls whether POST /v1/messages enforces strict parameter contract and rejects unknown top-level fields.
+	StrictMessagesValidation bool `json:"strict_messages_validation"`
 	// 搜索上游配置仅供主管理员读取，普通分组及其嵌套 DTO 不携带。
 	// 密钥本身永不返回，只暴露是否已配置。
 	SearchProviderBaseURL   *string `json:"search_provider_base_url"`

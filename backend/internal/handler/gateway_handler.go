@@ -255,6 +255,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
 		return
 	}
+	rawClientBody := body
+	if message, ok := ValidateStrictMessagesRequest(reqModel, "", rawClientBody, len(apiKey.CandidateGroupIDs()) <= 1 && service.ContextShouldStrictMessagesValidation(c)); !ok {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", message)
+		return
+	}
 	bindRequestedReasoningEffort(c, body, reqModel)
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if policyBody, changed, err := applyAnthropicReasoningEffortPolicyForRequest(c, apiKey, body); err != nil {
@@ -519,6 +524,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			bodyRef.Replace(nil)
 		}
 		body = nil
+		rawClientBody = nil
 	})
 	c.Request = c.Request.WithContext(hookCtx)
 	defer releaseHook.Clear(c)
@@ -1059,6 +1065,21 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			account := selection.Account
+			if len(rawClientBody) > 0 {
+				resolvedModel := reqModel
+				if channelMapping.Mapped && channelMapping.MappedModel != "" {
+					resolvedModel = channelMapping.MappedModel
+				}
+				if accountMapped := account.GetMappedModel(resolvedModel); accountMapped != "" {
+					resolvedModel = accountMapped
+				}
+				strictServingGroup := currentAPIKey != nil && currentAPIKey.Group != nil && currentAPIKey.Group.StrictMessagesValidation
+				if message, ok := ValidateStrictMessagesRequest(reqModel, resolvedModel, rawClientBody, strictServingGroup); !ok {
+					releaseRejectedKeyRouteSelection(selection)
+					h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", message, streamStarted)
+					return
+				}
+			}
 			if deferPricingGuard || mainRouteGroupChanged || fallbackUsed {
 				postGuard := h.gatewayService.CheckPreRequestPricingGuard(
 					c.Request.Context(), currentAPIKey, currentSubscription, channelMapping, account, reqModel, pricingGuardKind, platform,

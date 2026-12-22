@@ -324,6 +324,7 @@ type CreateGroupInput struct {
 	SaveResponseMsgID              bool
 	RedactUpstreamErrors           *bool
 	AutoPriorityByRateEnabled      bool
+	StrictMessagesValidation       bool
 	AllowLive                      bool
 	ForceOpenAIFast                bool
 	FreeOpenAIFast                 bool
@@ -432,6 +433,7 @@ type UpdateGroupInput struct {
 	SaveResponseMsgID              *bool
 	RedactUpstreamErrors           *bool
 	AutoPriorityByRateEnabled      *bool
+	StrictMessagesValidation       *bool
 	AllowLive                      *bool
 	ForceOpenAIFast                *bool
 	FreeOpenAIFast                 *bool
