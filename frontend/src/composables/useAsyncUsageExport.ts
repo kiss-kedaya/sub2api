@@ -55,7 +55,7 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   document.body.appendChild(link)
   link.click()
   document.body.removeChild(link)
-  window.setTimeout(() => window.URL.revokeObjectURL(url), 1000)
+  window.setTimeout(() => window.URL?.revokeObjectURL?.(url), 1000)
 }
 
 export function useAsyncUsageExport<TCreatePayload>(adapter: AsyncUsageExportAdapter<TCreatePayload>) {
