@@ -2640,6 +2640,198 @@ func gatewayStickyMixedPlatformOK(account *Account, nativePlatform string) bool 
 	return account.Platform == nativePlatform || (account.Platform == PlatformAntigravity && account.IsMixedSchedulingEnabled())
 }
 
+type legacyModelRoutingOptions struct {
+	groupID                 *int64
+	sessionHash             string
+	requestedModel          string
+	excludedIDs             map[int64]struct{}
+	platform                string
+	routingAccountIDs       []int64
+	schedGroup              *Group
+	preferOAuth             bool
+	mixedScheduling         bool
+	allowForcePlatform      bool
+	geminiOnlyOAuthTieBreak bool
+	debugPrefix             string
+}
+
+type legacyModelRoutingResult struct {
+	selected       *Account
+	accounts       []Account
+	accountsLoaded bool
+	ctx            context.Context
+}
+
+// selectLegacyModelRoutedAccount resolves the legacy (non-load-aware) Model Routing
+// step shared by single-platform and mixed-scheduling selection paths while
+// preserving caller-specific force-platform, Gemini-only OAuth tie-break,
+// loaded-accounts reuse, and sticky-hit snapshot isolation invariants.
+func (s *GatewayService) selectLegacyModelRoutedAccount(
+	ctx context.Context,
+	opts legacyModelRoutingOptions,
+) (legacyModelRoutingResult, error) {
+	if len(opts.routingAccountIDs) == 0 {
+		return legacyModelRoutingResult{ctx: ctx}, nil
+	}
+	if s.debugModelRoutingEnabled() {
+		logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] %s begin: group_id=%v model=%s platform=%s session=%s routed_ids=%v",
+			opts.debugPrefix, derefGroupID(opts.groupID), opts.requestedModel, opts.platform, shortSessionHash(opts.sessionHash), opts.routingAccountIDs)
+	}
+	// 1) Sticky session only applies if the bound account is within the routing set.
+	if opts.sessionHash != "" && s.cache != nil {
+		accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(opts.groupID), opts.sessionHash)
+		if err == nil && accountID > 0 && containsInt64(opts.routingAccountIDs, accountID) {
+			if _, excluded := opts.excludedIDs[accountID]; !excluded {
+				account, err := s.getSchedulableAccount(ctx, accountID)
+				// 检查账号分组归属和平台匹配（确保粘性会话不会跨分组或跨平台）
+				if err == nil {
+					clearSticky := shouldClearStickySession(account, opts.requestedModel)
+					if clearSticky {
+						s.deleteStickySession(ctx, opts.groupID, opts.sessionHash)
+					}
+					platformOK := account.Platform == opts.platform
+					if opts.mixedScheduling {
+						platformOK = gatewayStickyMixedPlatformOK(account, opts.platform)
+					}
+					if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, opts.groupID, opts.requestedModel) && platformOK {
+						if s.debugModelRoutingEnabled() {
+							logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] %s sticky hit: group_id=%v model=%s session=%s account=%d",
+								opts.debugPrefix, derefGroupID(opts.groupID), opts.requestedModel, shortSessionHash(opts.sessionHash), accountID)
+						}
+						return legacyModelRoutingResult{
+							selected: s.isolateSelectedAccount(account),
+							ctx:      ctx,
+						}, nil
+					}
+				}
+			}
+		}
+	}
+
+	// 2) Select an account from the routed candidates.
+	hasForcePlatform := false
+	if opts.allowForcePlatform {
+		forcePlatform, ok := ctx.Value(ctxkey.ForcePlatform).(string)
+		hasForcePlatform = ok && forcePlatform != ""
+	}
+	accounts, _, err := s.listSchedulableAccounts(ctx, opts.groupID, opts.platform, hasForcePlatform)
+	if err != nil {
+		return legacyModelRoutingResult{ctx: ctx}, fmt.Errorf("query accounts failed: %w", err)
+	}
+	accounts = applySchedulerFreshnessForRequest(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
+
+	// 提前预取窗口费用+RPM 计数，确保 routing 段内的调度检查调用能命中缓存
+	ctx = s.withWindowCostPrefetch(ctx, accounts)
+	ctx = s.withRPMPrefetch(ctx, accounts)
+
+	routingSet := make(map[int64]struct{}, len(opts.routingAccountIDs))
+	for _, id := range opts.routingAccountIDs {
+		if id > 0 {
+			routingSet[id] = struct{}{}
+		}
+	}
+
+	var selected *Account
+	for i := range accounts {
+		acc := &accounts[i]
+		if _, ok := routingSet[acc.ID]; !ok {
+			continue
+		}
+		if _, excluded := opts.excludedIDs[acc.ID]; excluded {
+			continue
+		}
+		// Scheduler snapshots can be temporarily stale; re-check schedulability here to
+		// avoid selecting accounts that were recently rate-limited/overloaded.
+		if !s.isAccountSchedulableForSelection(acc) {
+			continue
+		}
+		if !s.isGatewayAccountProfitEligible(ctx, acc) {
+			continue
+		}
+		// require_privacy_set: 跳过 privacy 未设置的账号并标记异常
+		if opts.schedGroup != nil && opts.schedGroup.RequirePrivacySet && !acc.IsPrivacySet() {
+			// Snapshot-only requests must not perform a synchronous account write
+			// while filtering candidates. The immutable snapshot already excludes
+			// this account for the current request; an operator can inspect/fix the
+			// privacy state through the admin path. Keep the legacy marker write for
+			// explicit durable-validation callers.
+			if !schedulerSnapshotOnlyFromContext(ctx) && s.accountRepo != nil {
+				_ = s.accountRepo.SetError(ctx, acc.ID,
+					fmt.Sprintf("Privacy not set, required by group [%s]", opts.schedGroup.Name))
+			}
+			continue
+		}
+		if opts.mixedScheduling && acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
+			continue
+		}
+		if opts.requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, opts.requestedModel) {
+			continue
+		}
+		if !s.isAccountSchedulableForModelSelection(ctx, acc, opts.requestedModel) {
+			continue
+		}
+		if !s.isAccountSchedulableForQuota(acc) {
+			continue
+		}
+		if !s.isAccountSchedulableForWindowCost(ctx, acc, false) {
+			continue
+		}
+		if !s.isAccountSchedulableForRPM(ctx, acc, false) {
+			continue
+		}
+		if selected == nil {
+			selected = acc
+			continue
+		}
+		accPrio := schedulingPriorityKeyForGroup(acc, opts.schedGroup)
+		selPrio := schedulingPriorityKeyForGroup(selected, opts.schedGroup)
+		if accPrio.less(selPrio) {
+			selected = acc
+		} else if accPrio == selPrio {
+			switch {
+			case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
+				selected = acc
+			case acc.LastUsedAt != nil && selected.LastUsedAt == nil:
+				// keep selected (never used is preferred)
+			case acc.LastUsedAt == nil && selected.LastUsedAt == nil:
+				if opts.preferOAuth && acc.Type != selected.Type && acc.Type == AccountTypeOAuth {
+					if !opts.geminiOnlyOAuthTieBreak || (acc.Platform == PlatformGemini && selected.Platform == PlatformGemini) {
+						selected = acc
+					}
+				}
+			default:
+				if acc.LastUsedAt.Before(*selected.LastUsedAt) {
+					selected = acc
+				}
+			}
+		}
+	}
+
+	if selected != nil {
+		if opts.sessionHash != "" && s.cache != nil {
+			if err := s.bindGatewayStickySessionDuringSelection(ctx, opts.groupID, opts.sessionHash, selected.ID); err != nil {
+				logger.LegacyPrintf("service.gateway", "set session account failed: session=%s account_id=%d err=%v", opts.sessionHash, selected.ID, err)
+			}
+		}
+		if s.debugModelRoutingEnabled() {
+			logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] %s select: group_id=%v model=%s session=%s account=%d",
+				opts.debugPrefix, derefGroupID(opts.groupID), opts.requestedModel, shortSessionHash(opts.sessionHash), selected.ID)
+		}
+		return legacyModelRoutingResult{
+			selected:       selected,
+			accounts:       accounts,
+			accountsLoaded: true,
+			ctx:            ctx,
+		}, nil
+	}
+	logger.LegacyPrintf("service.gateway", "[ModelRouting] No routed accounts available for model=%s, falling back to normal selection", opts.requestedModel)
+	return legacyModelRoutingResult{
+		accounts:       accounts,
+		accountsLoaded: true,
+		ctx:            ctx,
+	}, nil
+}
+
 // selectAccountForModelWithPlatform 选择单平台账户（完全隔离）
 func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}, platform string) (*Account, error) {
 	preferOAuth := platform == PlatformGemini
@@ -2655,140 +2847,29 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 	// When load-awareness is disabled (e.g. concurrency service not configured), we still honor model routing
 	// so switching model can switch upstream account within the same sticky session.
 	if len(routingAccountIDs) > 0 {
-		if s.debugModelRoutingEnabled() {
-			logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed begin: group_id=%v model=%s platform=%s session=%s routed_ids=%v",
-				derefGroupID(groupID), requestedModel, platform, shortSessionHash(sessionHash), routingAccountIDs)
-		}
-		// 1) Sticky session only applies if the bound account is within the routing set.
-		if sessionHash != "" && s.cache != nil {
-			accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
-			if err == nil && accountID > 0 && containsInt64(routingAccountIDs, accountID) {
-				if _, excluded := excludedIDs[accountID]; !excluded {
-					account, err := s.getSchedulableAccount(ctx, accountID)
-					// 检查账号分组归属和平台匹配（确保粘性会话不会跨分组或跨平台）
-					if err == nil {
-						clearSticky := shouldClearStickySession(account, requestedModel)
-						if clearSticky {
-							s.deleteStickySession(ctx, groupID, sessionHash)
-						}
-						if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && account.Platform == platform {
-							if s.debugModelRoutingEnabled() {
-								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
-							}
-							return s.isolateSelectedAccount(account), nil
-						}
-					}
-				}
-			}
-		}
-
-		// 2) Select an account from the routed candidates.
-		forcePlatform, hasForcePlatform := ctx.Value(ctxkey.ForcePlatform).(string)
-		if hasForcePlatform && forcePlatform == "" {
-			hasForcePlatform = false
-		}
-		var err error
-		accounts, _, err = s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+		routed, err := s.selectLegacyModelRoutedAccount(ctx, legacyModelRoutingOptions{
+			groupID:                 groupID,
+			sessionHash:             sessionHash,
+			requestedModel:          requestedModel,
+			excludedIDs:             excludedIDs,
+			platform:                platform,
+			routingAccountIDs:       routingAccountIDs,
+			schedGroup:              schedGroup,
+			preferOAuth:             preferOAuth,
+			mixedScheduling:         false,
+			allowForcePlatform:      true,
+			geminiOnlyOAuthTieBreak: false,
+			debugPrefix:             "legacy routed",
+		})
 		if err != nil {
-			return nil, fmt.Errorf("query accounts failed: %w", err)
+			return nil, err
 		}
-		accountsLoaded = true
-		accounts = applySchedulerFreshnessForRequest(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
-
-		// 提前预取窗口费用+RPM 计数，确保 routing 段内的调度检查调用能命中缓存
-		ctx = s.withWindowCostPrefetch(ctx, accounts)
-		ctx = s.withRPMPrefetch(ctx, accounts)
-
-		routingSet := make(map[int64]struct{}, len(routingAccountIDs))
-		for _, id := range routingAccountIDs {
-			if id > 0 {
-				routingSet[id] = struct{}{}
-			}
+		if routed.selected != nil {
+			return routed.selected, nil
 		}
-
-		var selected *Account
-		for i := range accounts {
-			acc := &accounts[i]
-			if _, ok := routingSet[acc.ID]; !ok {
-				continue
-			}
-			if _, excluded := excludedIDs[acc.ID]; excluded {
-				continue
-			}
-			// Scheduler snapshots can be temporarily stale; re-check schedulability here to
-			// avoid selecting accounts that were recently rate-limited/overloaded.
-			if !s.isAccountSchedulableForSelection(acc) {
-				continue
-			}
-			if !s.isGatewayAccountProfitEligible(ctx, acc) {
-				continue
-			}
-			// require_privacy_set: 跳过 privacy 未设置的账号并标记异常
-			if schedGroup != nil && schedGroup.RequirePrivacySet && !acc.IsPrivacySet() {
-				// Snapshot-only requests must not perform a synchronous account write
-				// while filtering candidates. The immutable snapshot already excludes
-				// this account for the current request; an operator can inspect/fix the
-				// privacy state through the admin path. Keep the legacy marker write for
-				// explicit durable-validation callers.
-				if !schedulerSnapshotOnlyFromContext(ctx) && s.accountRepo != nil {
-					_ = s.accountRepo.SetError(ctx, acc.ID,
-						fmt.Sprintf("Privacy not set, required by group [%s]", schedGroup.Name))
-				}
-				continue
-			}
-			if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel) {
-				continue
-			}
-			if !s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) {
-				continue
-			}
-			if !s.isAccountSchedulableForQuota(acc) {
-				continue
-			}
-			if !s.isAccountSchedulableForWindowCost(ctx, acc, false) {
-				continue
-			}
-			if !s.isAccountSchedulableForRPM(ctx, acc, false) {
-				continue
-			}
-			if selected == nil {
-				selected = acc
-				continue
-			}
-			accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
-			selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
-			if accPrio.less(selPrio) {
-				selected = acc
-			} else if accPrio == selPrio {
-				switch {
-				case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
-					selected = acc
-				case acc.LastUsedAt != nil && selected.LastUsedAt == nil:
-					// keep selected (never used is preferred)
-				case acc.LastUsedAt == nil && selected.LastUsedAt == nil:
-					if preferOAuth && acc.Type != selected.Type && acc.Type == AccountTypeOAuth {
-						selected = acc
-					}
-				default:
-					if acc.LastUsedAt.Before(*selected.LastUsedAt) {
-						selected = acc
-					}
-				}
-			}
-		}
-
-		if selected != nil {
-			if sessionHash != "" && s.cache != nil {
-				if err := s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, selected.ID); err != nil {
-					logger.LegacyPrintf("service.gateway", "set session account failed: session=%s account_id=%d err=%v", sessionHash, selected.ID, err)
-				}
-			}
-			if s.debugModelRoutingEnabled() {
-				logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed select: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), selected.ID)
-			}
-			return selected, nil
-		}
-		logger.LegacyPrintf("service.gateway", "[ModelRouting] No routed accounts available for model=%s, falling back to normal selection", requestedModel)
+		accounts = routed.accounts
+		accountsLoaded = routed.accountsLoaded
+		ctx = routed.ctx
 	}
 
 	// 1. 查询粘性会话
@@ -2931,135 +3012,29 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 
 	// ============ Model Routing (legacy path): apply before sticky session ============
 	if len(routingAccountIDs) > 0 {
-		if s.debugModelRoutingEnabled() {
-			logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed begin: group_id=%v model=%s platform=%s session=%s routed_ids=%v",
-				derefGroupID(groupID), requestedModel, nativePlatform, shortSessionHash(sessionHash), routingAccountIDs)
-		}
-		// 1) Sticky session only applies if the bound account is within the routing set.
-		if sessionHash != "" && s.cache != nil {
-			accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
-			if err == nil && accountID > 0 && containsInt64(routingAccountIDs, accountID) {
-				if _, excluded := excludedIDs[accountID]; !excluded {
-					account, err := s.getSchedulableAccount(ctx, accountID)
-					// 检查账号分组归属和有效性：原生平台直接匹配，antigravity 需要启用混合调度
-					if err == nil {
-						clearSticky := shouldClearStickySession(account, requestedModel)
-						if clearSticky {
-							s.deleteStickySession(ctx, groupID, sessionHash)
-						}
-						if !clearSticky && s.gatewayStickyAccountEligible(ctx, account, groupID, requestedModel) && gatewayStickyMixedPlatformOK(account, nativePlatform) {
-							if s.debugModelRoutingEnabled() {
-								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
-							}
-							return s.isolateSelectedAccount(account), nil
-						}
-					}
-				}
-			}
-		}
-
-		// 2) Select an account from the routed candidates.
-		var err error
-		accounts, _, err = s.listSchedulableAccounts(ctx, groupID, nativePlatform, false)
+		routed, err := s.selectLegacyModelRoutedAccount(ctx, legacyModelRoutingOptions{
+			groupID:                 groupID,
+			sessionHash:             sessionHash,
+			requestedModel:          requestedModel,
+			excludedIDs:             excludedIDs,
+			platform:                nativePlatform,
+			routingAccountIDs:       routingAccountIDs,
+			schedGroup:              schedGroup,
+			preferOAuth:             preferOAuth,
+			mixedScheduling:         true,
+			allowForcePlatform:      false,
+			geminiOnlyOAuthTieBreak: true,
+			debugPrefix:             "legacy mixed routed",
+		})
 		if err != nil {
-			return nil, fmt.Errorf("query accounts failed: %w", err)
+			return nil, err
 		}
-		accountsLoaded = true
-		accounts = applySchedulerFreshnessForRequest(ctx, s.accountRepo, s.schedulerSnapshot, accounts)
-
-		// 提前预取窗口费用+RPM 计数，确保 routing 段内的调度检查调用能命中缓存
-		ctx = s.withWindowCostPrefetch(ctx, accounts)
-		ctx = s.withRPMPrefetch(ctx, accounts)
-
-		routingSet := make(map[int64]struct{}, len(routingAccountIDs))
-		for _, id := range routingAccountIDs {
-			if id > 0 {
-				routingSet[id] = struct{}{}
-			}
+		if routed.selected != nil {
+			return routed.selected, nil
 		}
-
-		var selected *Account
-		for i := range accounts {
-			acc := &accounts[i]
-			if _, ok := routingSet[acc.ID]; !ok {
-				continue
-			}
-			if _, excluded := excludedIDs[acc.ID]; excluded {
-				continue
-			}
-			// Scheduler snapshots can be temporarily stale; re-check schedulability here to
-			// avoid selecting accounts that were recently rate-limited/overloaded.
-			if !s.isAccountSchedulableForSelection(acc) {
-				continue
-			}
-			if !s.isGatewayAccountProfitEligible(ctx, acc) {
-				continue
-			}
-			// require_privacy_set: 跳过 privacy 未设置的账号并标记异常
-			if schedGroup != nil && schedGroup.RequirePrivacySet && !acc.IsPrivacySet() {
-				if !schedulerSnapshotOnlyFromContext(ctx) && s.accountRepo != nil {
-					_ = s.accountRepo.SetError(ctx, acc.ID,
-						fmt.Sprintf("Privacy not set, required by group [%s]", schedGroup.Name))
-				}
-				continue
-			}
-			// 过滤：原生平台直接通过，antigravity 需要启用混合调度
-			if acc.Platform == PlatformAntigravity && !acc.IsMixedSchedulingEnabled() {
-				continue
-			}
-			if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, acc, requestedModel) {
-				continue
-			}
-			if !s.isAccountSchedulableForModelSelection(ctx, acc, requestedModel) {
-				continue
-			}
-			if !s.isAccountSchedulableForQuota(acc) {
-				continue
-			}
-			if !s.isAccountSchedulableForWindowCost(ctx, acc, false) {
-				continue
-			}
-			if !s.isAccountSchedulableForRPM(ctx, acc, false) {
-				continue
-			}
-			if selected == nil {
-				selected = acc
-				continue
-			}
-			accPrio := schedulingPriorityKeyForGroup(acc, schedGroup)
-			selPrio := schedulingPriorityKeyForGroup(selected, schedGroup)
-			if accPrio.less(selPrio) {
-				selected = acc
-			} else if accPrio == selPrio {
-				switch {
-				case acc.LastUsedAt == nil && selected.LastUsedAt != nil:
-					selected = acc
-				case acc.LastUsedAt != nil && selected.LastUsedAt == nil:
-					// keep selected (never used is preferred)
-				case acc.LastUsedAt == nil && selected.LastUsedAt == nil:
-					if preferOAuth && acc.Platform == PlatformGemini && selected.Platform == PlatformGemini && acc.Type != selected.Type && acc.Type == AccountTypeOAuth {
-						selected = acc
-					}
-				default:
-					if acc.LastUsedAt.Before(*selected.LastUsedAt) {
-						selected = acc
-					}
-				}
-			}
-		}
-
-		if selected != nil {
-			if sessionHash != "" && s.cache != nil {
-				if err := s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, selected.ID); err != nil {
-					logger.LegacyPrintf("service.gateway", "set session account failed: session=%s account_id=%d err=%v", sessionHash, selected.ID, err)
-				}
-			}
-			if s.debugModelRoutingEnabled() {
-				logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed select: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), selected.ID)
-			}
-			return selected, nil
-		}
-		logger.LegacyPrintf("service.gateway", "[ModelRouting] No routed accounts available for model=%s, falling back to normal selection", requestedModel)
+		accounts = routed.accounts
+		accountsLoaded = routed.accountsLoaded
+		ctx = routed.ctx
 	}
 
 	// 1. 查询粘性会话
