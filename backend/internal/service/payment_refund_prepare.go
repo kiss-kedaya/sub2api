@@ -162,7 +162,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	hasActiveMarker := snap.HasActiveMarker
 	activeRequestAuditID := snap.ActiveRequestAuditID
 	requireRequestAuditMatch := snap.RequireRequestAuditMatch
-	if hasActiveMarker && (activeMarker.BalanceDeducted > 0 || activeMarker.HeldBalanceAmount > 0 || activeMarker.SubDaysDeducted > 0) && !deduct {
+	if hasActiveMarker && (activeMarker.BalanceDeducted > 0 || activeMarker.HeldBalanceAmount > 0 || activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) && !deduct {
 		return nil, nil, infraerrors.Conflict("REFUND_RETRY_DEDUCTION_REQUIRED", "previous attempt still holds a retained deduction; retry with deduction enabled to settle or release it")
 	}
 	remainingRefundable := math.Max(0, o.Amount-priorRefunded)
@@ -268,7 +268,7 @@ func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentO
 			}
 			p.SubDaysToDeduct = daysToDeduct
 			if daysToDeduct > 0 {
-				if hasActiveMarker && activeMarker.SubDaysDeducted > 0 {
+				if hasActiveMarker && (activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) {
 					if activeMarker.SubscriptionID > 0 {
 						p.SubscriptionID = activeMarker.SubscriptionID
 					}
@@ -280,6 +280,14 @@ func (s *PaymentService) prepDeductWithSnapshot(ctx context.Context, o *PaymentO
 				} else if !force {
 					return &RefundResult{Success: false, Warning: "cannot find active subscription for deduction, use force", RequireForce: true}, nil
 				}
+			} else if hasActiveMarker && (activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) {
+				if activeMarker.SubscriptionID > 0 {
+					p.SubscriptionID = activeMarker.SubscriptionID
+				}
+			}
+		} else if hasActiveMarker && (activeMarker.SubDaysDeducted > 0 || activeMarker.SubscriptionRevoked) {
+			if activeMarker.SubscriptionID > 0 {
+				p.SubscriptionID = activeMarker.SubscriptionID
 			}
 		}
 		return nil, nil

@@ -1884,8 +1884,14 @@ func (s *BillingService) GetModelPricingWithChannel(model string, channelPricing
 	cloned := *pricing
 	pricing = &cloned
 	applyChannelTokenPriceOverrides(pricing, channelPricing)
-	pricing.FastMultiplier = channelPricing.FastMultiplier
-	pricing.FlexMultiplier = channelPricing.FlexMultiplier
+	if channelPricing.FastMultiplier != nil {
+		fast := *channelPricing.FastMultiplier
+		pricing.FastMultiplier = &fast
+	}
+	if channelPricing.FlexMultiplier != nil {
+		flex := *channelPricing.FlexMultiplier
+		pricing.FlexMultiplier = &flex
+	}
 	// Ultrafast is normally model-owned, but an operator may override it per
 	// channel: providers price the tier differently and a fixed 6x is wrong for
 	// some upstreams. A nil or non-positive override keeps the model default.
@@ -2192,7 +2198,7 @@ func (s *BillingService) computeTokenBreakdownWithCacheTTL(
 	longContextPricingEligible := applyLongCtx && s.shouldApplySessionLongContextPricing(tokens, pricing)
 	var baselineCost *CostBreakdown
 	if longContextPricingEligible {
-		baselineCost = s.computeTokenBreakdown(pricing, tokens, rateMultiplier, serviceTier, false)
+		baselineCost = s.computeTokenBreakdownWithCacheTTL(pricing, tokens, rateMultiplier, serviceTier, false, cacheTTLHint)
 		// 倍率 ≤0 表示该项未配置（目录/覆写条目可能只写了 input 或 output 一侧），
 		// 按 1 计而不是乘 0：乘 0 会把超阈值请求的对应分项算成免费。
 		longCtxInputMultiplier := longContextMultiplierOrOne(pricing.LongContextInputMultiplier)

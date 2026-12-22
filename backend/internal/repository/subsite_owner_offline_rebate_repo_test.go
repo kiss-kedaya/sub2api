@@ -5,7 +5,6 @@ package repository
 import (
 	"context"
 	"database/sql"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -891,10 +890,10 @@ func TestAffiliateRepo_NullOrderReversalSQLInOverviewAndThaw(t *testing.T) {
 	require.Contains(t, overview, "GREATEST(ual.amount - COALESCE(sofr.reversed_rebate, 0), 0)")
 	require.Contains(t, overview, "action = 'refund_reversal' AND wallet_target = 'affiliate' AND source_order_id IS NULL")
 
-	raw, err := os.ReadFile("affiliate_repo.go")
-	require.NoError(t, err)
-	content := strings.Join(strings.Fields(string(raw)), " ")
-	require.Contains(t, content, "sofr_matured AS ( SELECT COALESCE(SUM(GREATEST(mr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt")
-	require.Contains(t, content, "sofr_locked AS ( SELECT COALESCE(SUM(GREATEST(lr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt")
-	require.Contains(t, content, "unattributed_null_reversals AS")
+	maturedSQL := strings.Join(strings.Fields(thawMaturedFrozenQuotaSQL), " ")
+	lockedSQL := strings.Join(strings.Fields(thawLockedFrozenQuotaSQL), " ")
+	require.Contains(t, maturedSQL, "sofr_matured AS ( SELECT COALESCE(SUM(GREATEST(mr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt")
+	require.Contains(t, lockedSQL, "sofr_locked AS ( SELECT COALESCE(SUM(GREATEST(lr.amount - COALESCE(sofr.reversed_rebate, 0), 0)), 0) AS amt")
+	require.Contains(t, maturedSQL, "unattributed_null_reversals AS")
+	require.Contains(t, lockedSQL, "unattributed_null_reversals AS")
 }

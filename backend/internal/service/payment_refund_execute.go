@@ -441,13 +441,8 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 			// held frozen_balance intact when rolling back only the fresh deduction.
 			if s.rollbackRefundWithOptions(ctx, p, err, false) {
 				s.restoreStatus(ctx, p)
-			} else {
-				now := time.Now().UTC()
-				_, _ = s.entClient.ExecContext(
-					ctx,
-					`UPDATE payment_orders SET status = $1, failed_at = $2, failed_reason = $3, updated_at = $4 WHERE id = $5`,
-					OrderStatusRefundFailed, now, preserveSubsiteDriftFailedReason(p.Order, psErrMsg(err)), now, p.OrderID,
-				)
+			} else if qErr := s.quarantineRefundFailedOrder(ctx, p, err); qErr != nil {
+				return nil, errors.Join(err, qErr)
 			}
 		} else {
 			s.restoreStatus(ctx, p)
@@ -660,12 +655,7 @@ func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr e
 			Warning:                 "gateway failed: " + psErrMsg(gErr) + ", rolled back",
 		}, nil
 	}
-	now := time.Now().UTC()
-	_, _ = s.entClient.ExecContext(
-		ctx,
-		`UPDATE payment_orders SET status = $1, failed_at = $2, failed_reason = $3, updated_at = $4 WHERE id = $5`,
-		OrderStatusRefundFailed, now, preserveSubsiteDriftFailedReason(p.Order, psErrMsg(gErr)), now, p.OrderID,
-	)
+	qErr := s.quarantineRefundFailedOrder(ctx, p, gErr)
 	failDetail := map[string]any{
 		"detail":              psErrMsg(gErr),
 		"priorRefundedAmount": refundPlanPriorRefunded(p),
@@ -675,8 +665,51 @@ func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr e
 		failDetail["attemptID"] = aid
 	}
 	p.applyAuditMeta(failDetail)
-	s.writeRepeatableAuditLog(ctx, p.OrderID, "REFUND_FAILED", p.auditOperator(), psErrMsg(gErr), failDetail)
+	auditCtx, cancelAudit := detachRefundQuarantineContext(ctx)
+	defer cancelAudit()
+	s.writeRepeatableAuditLog(auditCtx, p.OrderID, "REFUND_FAILED", p.auditOperator(), psErrMsg(gErr), failDetail)
+	if qErr != nil {
+		return nil, infraerrors.InternalServer("REFUND_FAILED", psErrMsg(gErr)).WithCause(errors.Join(gErr, qErr))
+	}
 	return nil, infraerrors.InternalServer("REFUND_FAILED", psErrMsg(gErr))
+}
+
+const refundQuarantineTimeout = 5 * time.Second
+
+func detachRefundQuarantineContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(context.WithoutCancel(parent), refundQuarantineTimeout)
+}
+
+// quarantineRefundFailedOrder moves an order out of REFUNDING into REFUND_FAILED
+// after a deduction rollback failure, using a short-timeout detached context so
+// an already-canceled inbound request context cannot strand the order in REFUNDING.
+func (s *PaymentService) quarantineRefundFailedOrder(ctx context.Context, p *RefundPlan, cause error) error {
+	qCtx, cancel := detachRefundQuarantineContext(ctx)
+	defer cancel()
+
+	now := time.Now().UTC()
+	var order *PaymentOrder
+	var orderID int64
+	if p != nil {
+		order = p.Order
+		orderID = p.OrderID
+	}
+	if _, execErr := s.entClient.ExecContext(
+		qCtx,
+		`UPDATE payment_orders SET status = $1, failed_at = $2, failed_reason = $3, updated_at = $4 WHERE id = $5`,
+		OrderStatusRefundFailed, now, preserveSubsiteDriftFailedReason(order, psErrMsg(cause)), now, orderID,
+	); execErr != nil {
+		slog.Error("[CRITICAL] failed to quarantine refund order to REFUND_FAILED after rollback failure",
+			"orderID", orderID,
+			"cause", psErrMsg(cause),
+			"error", execErr,
+		)
+		return fmt.Errorf("quarantine refund order %d to %s: %w", orderID, OrderStatusRefundFailed, execErr)
+	}
+	return nil
 }
 
 func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (_ *RefundResult, err error) {

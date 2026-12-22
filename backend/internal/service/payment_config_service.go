@@ -13,6 +13,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -200,7 +201,8 @@ func validateOptionalRechargeFeeRate(v *float64) error {
 	if math.IsNaN(*v) || math.IsInf(*v, 0) || *v < 0 || *v > 100 {
 		return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate must be between 0 and 100")
 	}
-	if math.Round(*v*100) != *v*100 {
+	d := decimal.NewFromFloat(*v)
+	if !d.Equal(d.Round(2)) {
 		return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate allows at most 2 decimal places")
 	}
 	return nil
@@ -480,15 +482,8 @@ func (s *PaymentConfigService) UpdatePaymentConfig(ctx context.Context, req Upda
 			return infraerrors.BadRequest("INVALID_SUBSCRIPTION_USD_TO_CNY_RATE", "subscription USD to CNY rate must be 0 (disabled) or a positive number")
 		}
 	}
-	if req.RechargeFeeRate != nil {
-		v := *req.RechargeFeeRate
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
-			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate must be between 0 and 100")
-		}
-		// Enforce max 2 decimal places
-		if math.Round(v*100) != v*100 {
-			return infraerrors.BadRequest("INVALID_RECHARGE_FEE_RATE", "recharge fee rate allows at most 2 decimal places")
-		}
+	if err := validateOptionalRechargeFeeRate(req.RechargeFeeRate); err != nil {
+		return err
 	}
 	if req.AutoRefundMaxAmount != nil {
 		v := *req.AutoRefundMaxAmount
