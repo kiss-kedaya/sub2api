@@ -639,6 +639,61 @@ func TestRedactChannelMonitorV2MetricKeepsRates(t *testing.T) {
 	require.Zero(t, m.RPM)
 	require.Zero(t, m.TPM)
 	require.InDelta(t, 0.1, m.ErrorRate, 0.0001)
+	require.True(t, m.HasSamples, "redaction must preserve HasSamples even after zeroing volume and throughput")
+	require.True(t, m.HasCacheSamples, "redaction must preserve HasCacheSamples even after zeroing CacheRateDenominator")
+}
+
+func TestRedactChannelMonitorV2MetricPreservesSampleFlags(t *testing.T) {
+	t.Run("no_traffic_stays_false", func(t *testing.T) {
+		m := ChannelMonitorV2Metric{}
+		redactChannelMonitorV2Metric(&m, true)
+		require.False(t, m.HasSamples)
+		require.False(t, m.HasCacheSamples)
+		require.Zero(t, m.RequestCount)
+		require.Zero(t, m.CacheRateDenominator)
+		require.Zero(t, m.RPM)
+		require.Zero(t, m.TPM)
+	})
+
+	t.Run("real_zero_cache_and_100pct_success_with_hidden_throughput", func(t *testing.T) {
+		m := ChannelMonitorV2Metric{
+			SuccessRequests:      25,
+			RequestCount:         25,
+			RPM:                  5.0,
+			TPM:                  1200.0,
+			ErrorRate:            0,
+			SuccessRate:          1,
+			CacheRate:            0,
+			CacheRateNumerator:   0,
+			CacheRateDenominator: 5000,
+		}
+		redactChannelMonitorV2Metric(&m, true)
+		require.Zero(t, m.RequestCount)
+		require.Zero(t, m.CacheRateDenominator)
+		require.Zero(t, m.RPM)
+		require.Zero(t, m.TPM)
+		require.True(t, m.HasSamples)
+		require.True(t, m.HasCacheSamples)
+		require.Zero(t, m.ErrorRate)
+		require.Zero(t, m.CacheRate)
+	})
+
+	t.Run("traffic_without_cache_samples_distinguished_from_zero_cache", func(t *testing.T) {
+		m := ChannelMonitorV2Metric{
+			ErrorRequests:        10,
+			RequestCount:         10,
+			RPM:                  2.0,
+			ErrorRate:            1.0,
+			CacheRate:            0,
+			CacheRateDenominator: 0,
+		}
+		redactChannelMonitorV2Metric(&m, true)
+		require.Zero(t, m.RequestCount)
+		require.Zero(t, m.RPM)
+		require.True(t, m.HasSamples)
+		require.False(t, m.HasCacheSamples)
+		require.InDelta(t, 1.0, m.ErrorRate, 0.0001)
+	})
 }
 
 func TestChannelMonitorV2HealthTTFTAtTargetIsHealthy(t *testing.T) {

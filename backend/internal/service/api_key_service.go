@@ -429,6 +429,12 @@ type APIKeyService struct {
 	// blacklist. nil means ipquality.ClassifyDatacenterIPs; tests inject a
 	// deterministic classifier instead of standing up the lookup endpoint.
 	datacenterClassifier datacenterIPClassifier
+	// Per-key anti-amplification guard for manual BlockDatacenterIPs requests.
+	datacenterBlockMu       sync.Mutex
+	datacenterBlockInFlight map[int64]struct{}
+	datacenterBlockLastAt   map[int64]time.Time
+	datacenterBlockCooldown time.Duration
+	datacenterBlockNow      func() time.Time
 }
 
 type APIKeyAuthLookupMetrics struct {

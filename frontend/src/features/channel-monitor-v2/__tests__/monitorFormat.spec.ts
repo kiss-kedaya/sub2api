@@ -12,6 +12,8 @@ import {
   formatMonitorTokensPerSecond,
   healthScoreClass,
   healthStateClass,
+  metricHasCacheSamples,
+  metricHasSamples,
   scoreToBand,
   tokensPerSecondFromTpm,
   ttftDisplayState,
@@ -134,5 +136,27 @@ describe('monitorFormat accuracy', () => {
     expect(formatLatencyPrivacy(100, 250, 120, 300)).toBe('AVG 120ms · P50 100ms · P90 250ms')
     expect(formatLatencyPrivacy(100, null, null, 300)).toBe('P50 100ms · P95 300ms')
     expect(formatLatencyPrivacy(null, null)).toBe('-')
+  })
+
+  it('distinguishes no-traffic from redacted real 0%/100% via has_samples and has_cache_samples', () => {
+    // Redacted payload with hideThroughput=true: counts/rpm/tpm are 0, has_samples decides.
+    expect(metricHasSamples({ request_count: 0, rpm: 0, tpm: 0, has_samples: false }, { allowHiddenThroughputFallback: true })).toBe(false)
+    expect(metricHasSamples({ request_count: 0, rpm: 0, tpm: 0, has_samples: true }, { allowHiddenThroughputFallback: false })).toBe(true)
+    expect(metricHasCacheSamples({ has_samples: false, has_cache_samples: false })).toBe(false)
+    expect(metricHasCacheSamples({ has_samples: true, has_cache_samples: false })).toBe(false)
+    expect(metricHasCacheSamples({ has_samples: true, has_cache_samples: true })).toBe(true)
+
+    const coarseHealth: MonitorHealth = {
+      overall: 'healthy',
+      error_rate: 'healthy',
+      ttft: 'healthy',
+      cache: 'critical',
+      score: null,
+      minimum_sample: 20,
+    }
+    expect(healthScoreClass(coarseHealth, 'overall', 0, false, false)).toBe('health-unknown')
+    expect(healthScoreClass(coarseHealth, 'overall', 0, true, false)).toBe('health-healthy')
+    expect(healthScoreClass(coarseHealth, 'cache', 0, true, false)).toBe('health-unknown')
+    expect(healthScoreClass(coarseHealth, 'cache', 0, true, true)).toBe('health-critical')
   })
 })

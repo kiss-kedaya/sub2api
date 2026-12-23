@@ -175,3 +175,87 @@ describe('RelayPulseMatrix axis range', () => {
     expect(wrapper.findAll('.pulse-cell')).toHaveLength(5)
   })
 })
+
+describe('RelayPulseMatrix redacted hideThroughput sample distinction', () => {
+  it('distinguishes no-traffic buckets from redacted real 100% success / 0% cache buckets', () => {
+    const redactedNoTraffic: MonitorMetric = {
+      ...metrics(0),
+      rpm: 0,
+      tpm: 0,
+      error_rate: 0,
+      cache_rate: 0,
+      cache_rate_numerator: 0,
+      cache_rate_denominator: 0,
+      has_samples: false,
+      has_cache_samples: false,
+    }
+    const redactedRealZeroCache: MonitorMetric = {
+      ...metrics(0),
+      rpm: 0,
+      tpm: 0,
+      error_rate: 0,
+      cache_rate: 0,
+      cache_rate_numerator: 0,
+      cache_rate_denominator: 0,
+      has_samples: true,
+      has_cache_samples: true,
+    }
+    const redactedNoCacheSamples: MonitorMetric = {
+      ...metrics(0),
+      rpm: 0,
+      tpm: 0,
+      error_rate: 1,
+      cache_rate: 0,
+      cache_rate_numerator: 0,
+      cache_rate_denominator: 0,
+      has_samples: true,
+      has_cache_samples: false,
+    }
+
+    const wrapper = mount(RelayPulseMatrix, {
+      props: {
+        showThroughput: false,
+        rows: [{
+          platform: 'openai',
+          group_id: 9,
+          group_name: '脱敏组',
+          model: 'gpt-5',
+          metrics: redactedRealZeroCache,
+          health,
+          buckets: [
+            { bucket_start: '2026-08-01T00:00:00Z', metrics: redactedNoTraffic, health: { ...health, overall: 'unknown', score: null } },
+            { bucket_start: '2026-08-01T00:01:00Z', metrics: redactedRealZeroCache, health },
+            { bucket_start: '2026-08-01T00:02:00Z', metrics: redactedNoCacheSamples, health },
+          ],
+        }],
+        coverage: {
+          requested_start: '2026-08-01T00:00:00Z',
+          requested_end: '2026-08-01T00:03:00Z',
+          coverage_start: '2026-08-01T00:00:00Z',
+          data_through: '2026-08-01T00:03:00Z',
+          computed_at: '2026-08-01T00:03:00Z',
+          aggregation_lag_seconds: 0,
+          coverage_complete: true,
+          bucket_seconds: 60,
+        },
+        healthMode: 'overall',
+      },
+    })
+
+    const cells = wrapper.findAll('.pulse-cell')
+    expect(cells).toHaveLength(3)
+    // Bucket 0: genuinely no traffic -> unknown + is-empty + "无流量" (never 100.0%).
+    expect(cells[0].classes()).toContain('health-unknown')
+    expect(cells[0].classes()).toContain('is-empty')
+    expect(cells[0].text()).toContain('无流量')
+    expect(cells[0].text()).not.toContain('100.0%')
+    // Bucket 1: redacted real 100% success & real 0% cache rate -> shows 100.0% and 0.00%.
+    expect(cells[1].classes()).toContain('has-data')
+    expect(cells[1].text()).toContain('成功率 100.0%')
+    expect(cells[1].text()).toContain('缓存率 0.00%')
+    // Bucket 2: redacted real 0% success & no cache samples -> shows 0.00% success and '-' cache.
+    expect(cells[2].classes()).toContain('has-data')
+    expect(cells[2].text()).toContain('成功率 0.00%')
+    expect(cells[2].text()).toContain('缓存率 -')
+  })
+})

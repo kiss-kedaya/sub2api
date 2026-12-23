@@ -317,3 +317,50 @@ describe('ChannelMonitorV3Timeline time alignment', () => {
     winRemove.mockRestore()
   })
 })
+
+describe('ChannelMonitorV3Timeline redacted sample flags', () => {
+  it('renders no-traffic redacted bucket as grey unknown instead of green or black', () => {
+    const noTraffic: MonitorMatrixBucket = {
+      bucket_start: '2026-09-11T12:00:00Z',
+      metrics: { ...metrics(0), cache_rate: 0, has_samples: false, has_cache_samples: false },
+      health: health('healthy'),
+    }
+    const wrapper = mount(ChannelMonitorV3Timeline, {
+      props: { buckets: [noTraffic], countdownSeconds: 0, length: 1 },
+    })
+    const bar = wrapper.get('.v3-soft-glass-bar')
+    expect(bar.classes()).toContain('bg-accented')
+    expect(bar.classes()).not.toContain('bg-black')
+    expect(bar.classes()).not.toContain('bg-emerald-600')
+    expect(wrapper.get('.v3-bar-hitbox').attributes('aria-label')).toContain('"availability":"-"')
+    expect(wrapper.get('.v3-bar-hitbox').attributes('aria-label')).toContain('"cache":"-"')
+    wrapper.unmount()
+  })
+
+  it('keeps availability green when traffic has no cache samples, and black for real 0% cache', () => {
+    const noCacheSamples: MonitorMatrixBucket = {
+      bucket_start: '2026-09-11T12:00:00Z',
+      metrics: { ...metrics(0), cache_rate: 0, has_samples: true, has_cache_samples: false },
+      health: health('healthy'),
+    }
+    const realZeroCache: MonitorMatrixBucket = {
+      bucket_start: '2026-09-11T12:05:00Z',
+      metrics: { ...metrics(0), cache_rate: 0, has_samples: true, has_cache_samples: true },
+      health: health('healthy'),
+    }
+    const wrapper = mount(ChannelMonitorV3Timeline, {
+      props: { buckets: [noCacheSamples, realZeroCache], countdownSeconds: 0, length: 2 },
+    })
+    const bars = wrapper.findAll('.v3-soft-glass-bar')
+    expect(bars).toHaveLength(2)
+    expect(bars[0].classes()).toContain('bg-emerald-600')
+    expect(bars[0].classes()).not.toContain('bg-black')
+    expect(bars[1].classes()).toContain('bg-black')
+    const hitboxes = wrapper.findAll('.v3-bar-hitbox')
+    expect(hitboxes[0].attributes('aria-label')).toContain('"availability":"100.0%"')
+    expect(hitboxes[0].attributes('aria-label')).toContain('"cache":"-"')
+    expect(hitboxes[1].attributes('aria-label')).toContain('"availability":"100.0%"')
+    expect(hitboxes[1].attributes('aria-label')).toContain('"cache":"0.00%"')
+    wrapper.unmount()
+  })
+})

@@ -2217,12 +2217,32 @@ func (s *ContentModerationService) callModeration(ctx context.Context, cfg *Cont
 	return nil, lastErr
 }
 
+func buildContentModerationEndpoint(baseURL string) (string, error) {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "", errors.New("moderation base url is empty")
+	}
+	parsed, err := url.Parse(base)
+	if err != nil {
+		return "", err
+	}
+	trimmedPath := strings.TrimRight(parsed.Path, "/")
+	if strings.HasSuffix(trimmedPath, "/v1/moderations") {
+		parsed.Path = trimmedPath
+		return parsed.String(), nil
+	}
+	suffix := "/v1/moderations"
+	if trimmedPath == "/v1" || strings.HasSuffix(trimmedPath, "/v1") {
+		suffix = "moderations"
+	}
+	return url.JoinPath(base, suffix)
+}
+
 func (s *ContentModerationService) callModerationOnceWithInput(ctx context.Context, cfg *ContentModerationConfig, apiKey string, input any, httpStatus *int) (*moderationAPIResult, error) {
 	if cfg.Engine == ContentModerationEngineTypeSafe {
 		return s.callTypeSafeModeration(ctx, cfg, apiKey, input, httpStatus)
 	}
-	base := strings.TrimRight(cfg.BaseURL, "/")
-	endpoint, err := url.JoinPath(base, "/v1/moderations")
+	endpoint, err := buildContentModerationEndpoint(cfg.BaseURL)
 	if err != nil {
 		return nil, err
 	}

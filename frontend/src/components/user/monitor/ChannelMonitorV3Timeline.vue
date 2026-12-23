@@ -73,7 +73,12 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MonitorMatrixBucket } from '@/api/channelMonitorV2'
-import { formatMonitorMs, formatMonitorPercent, monitorBarClass } from '@/features/channel-monitor-v2/monitorFormat'
+import {
+  formatMonitorMs,
+  formatMonitorPercent,
+  metricHasCacheSamples,
+  monitorBarClass,
+} from '@/features/channel-monitor-v2/monitorFormat'
 
 const props = withDefaults(defineProps<{
   buckets?: MonitorMatrixBucket[]
@@ -237,25 +242,30 @@ const displayBars = computed<TimelineBar[]>(() => {
       : props.length - real.length + offset
     if (index < 0 || index >= props.length) continue
     // Ascending traversal lets the newer bucket win any slot collision.
-    const state = bucket.health.overall === 'healthy' || bucket.health.overall === 'warning' || bucket.health.overall === 'critical'
-      ? bucket.health.overall
-      : 'unknown'
-    const availabilityPercent = (1 - bucket.metrics.error_rate) * 100
+    const hasSamples = bucket.metrics.has_samples !== false
+    const hasCacheSamples = hasSamples && metricHasCacheSamples(bucket.metrics)
+    const state = !hasSamples
+      ? 'unknown'
+      : (bucket.health.overall === 'healthy' || bucket.health.overall === 'warning' || bucket.health.overall === 'critical'
+        ? bucket.health.overall
+        : 'unknown')
+    const availabilityPercent = hasSamples ? (1 - bucket.metrics.error_rate) * 100 : null
+    const cacheRateForBar = hasCacheSamples ? bucket.metrics.cache_rate : null
     // Only the cache rate decides the black band; every other rate keeps the
     // availability colour scale exactly as before.
     const style = state === 'unknown'
       ? { ...STATUS_STYLE.unknown }
       : {
           ...(STATUS_STYLE[state]),
-          colorClass: monitorBarClass(bucket.metrics.cache_rate, availabilityPercent),
+          colorClass: monitorBarClass(cacheRateForBar, availabilityPercent),
         }
     bars[index] = {
       key: bucket.bucket_start,
       ...style,
       title: t('channelMonitorV3.timelineTooltip', {
         time: formatBucketTime(bucket.bucket_start),
-        availability: formatMonitorPercent(1 - bucket.metrics.error_rate, locale.value || 'zh-CN'),
-        cache: formatMonitorPercent(bucket.metrics.cache_rate, locale.value || 'zh-CN'),
+        availability: hasSamples ? formatMonitorPercent(1 - bucket.metrics.error_rate, locale.value || 'zh-CN') : '-',
+        cache: hasCacheSamples ? formatMonitorPercent(bucket.metrics.cache_rate, locale.value || 'zh-CN') : '-',
         ttft: formatMonitorMs(bucket.metrics.ttft.p50_ms),
       }),
     }

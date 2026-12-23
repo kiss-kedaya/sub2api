@@ -223,8 +223,8 @@ func TestSingleflightDeduplicatesConcurrentLookups(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		got := ClassifyDatacenterIPs(context.Background(), []string{"10.20.30.40"})
-		results[0] = got["10.20.30.40"]
+		got := ClassifyDatacenterIPs(context.Background(), []string{"93.184.216.34"})
+		results[0] = got["93.184.216.34"]
 	}()
 
 	// Wait until the leader request is in flight, then unleash concurrent callers.
@@ -234,11 +234,11 @@ func TestSingleflightDeduplicatesConcurrentLookups(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			if idx%2 == 0 {
-				got := ClassifyDatacenterIPs(context.Background(), []string{"10.20.30.40"})
-				results[idx] = got["10.20.30.40"]
+				got := ClassifyDatacenterIPs(context.Background(), []string{"93.184.216.34"})
+				results[idx] = got["93.184.216.34"]
 			} else {
-				geo := LookupGeo(context.Background(), []string{"10.20.30.40"})
-				results[idx] = geo["10.20.30.40"].Hosting && geo["10.20.30.40"].City == "Ashburn"
+				geo := LookupGeo(context.Background(), []string{"93.184.216.34"})
+				results[idx] = geo["93.184.216.34"].Hosting && geo["93.184.216.34"].City == "Ashburn"
 			}
 		}(i)
 	}
@@ -334,24 +334,24 @@ func TestCacheBoundedLRUEviction(t *testing.T) {
 
 	ctx := context.Background()
 	for i := 1; i <= 4; i++ {
-		_ = ClassifyDatacenterIPs(ctx, []string{fmt.Sprintf("203.0.113.%d", i)})
+		_ = ClassifyDatacenterIPs(ctx, []string{fmt.Sprintf("93.184.216.%d", i)})
 	}
-	// Touch 203.0.113.1 so 203.0.113.2 becomes the least-recently-used entry.
-	_ = ClassifyDatacenterIPs(ctx, []string{"203.0.113.1"})
+	// Touch 93.184.216.1 so 93.184.216.2 becomes the least-recently-used entry.
+	_ = ClassifyDatacenterIPs(ctx, []string{"93.184.216.1"})
 	if calls.Load() != 4 {
 		t.Fatalf("touch should be a cache hit, got calls=%d", calls.Load())
 	}
 
-	// Insert 2 more IPs -> must evict 203.0.113.2 and 203.0.113.3 while retaining 203.0.113.1.
-	_ = ClassifyDatacenterIPs(ctx, []string{"203.0.113.5"})
-	_ = ClassifyDatacenterIPs(ctx, []string{"203.0.113.6"})
+	// Insert 2 more IPs -> must evict 93.184.216.2 and 93.184.216.3 while retaining 93.184.216.1.
+	_ = ClassifyDatacenterIPs(ctx, []string{"93.184.216.5"})
+	_ = ClassifyDatacenterIPs(ctx, []string{"93.184.216.6"})
 
 	mu.Lock()
 	size := len(cache)
-	_, has1 := cache["203.0.113.1"]
-	_, has2 := cache["203.0.113.2"]
-	_, has3 := cache["203.0.113.3"]
-	_, has6 := cache["203.0.113.6"]
+	_, has1 := cache["93.184.216.1"]
+	_, has2 := cache["93.184.216.2"]
+	_, has3 := cache["93.184.216.3"]
+	_, has6 := cache["93.184.216.6"]
 	mu.Unlock()
 
 	if size != 4 {
@@ -377,7 +377,7 @@ func TestCallerDeadlineExpiryDoesNotNegativeCache(t *testing.T) {
 			}
 		}
 		_ = json.NewEncoder(w).Encode([]batchResult{
-			{Status: "success", Query: "198.51.100.42", Hosting: true, City: "Frankfurt"},
+			{Status: "success", Query: "93.184.216.42", Hosting: true, City: "Frankfurt"},
 		})
 	}))
 	defer server.Close()
@@ -387,14 +387,14 @@ func TestCallerDeadlineExpiryDoesNotNegativeCache(t *testing.T) {
 
 	shortCtx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	got := ClassifyDatacenterIPs(shortCtx, []string{"198.51.100.42"})
-	if got["198.51.100.42"] {
+	got := ClassifyDatacenterIPs(shortCtx, []string{"93.184.216.42"})
+	if got["93.184.216.42"] {
 		t.Fatalf("expected timed-out call to return fail-open false")
 	}
 
 	// Next live caller must NOT hit a negative cache entry from the previous caller's deadline expiry.
-	got = ClassifyDatacenterIPs(context.Background(), []string{"198.51.100.42"})
-	if !got["198.51.100.42"] || calls.Load() != 2 {
+	got = ClassifyDatacenterIPs(context.Background(), []string{"93.184.216.42"})
+	if !got["93.184.216.42"] || calls.Load() != 2 {
 		t.Fatalf("expected fresh lookup after caller deadline expiry, got=%#v calls=%d", got, calls.Load())
 	}
 }
@@ -411,7 +411,7 @@ func TestIPNormalizationPreventsSelfPoisoningAndBackfillsCallerKeys(t *testing.T
 		_ = json.NewEncoder(w).Encode([]batchResult{
 			// Provider returns canonical forms (and uppercase IPv6 to verify query normalization too).
 			{Status: "success", Query: "1.2.3.4", Hosting: true, Country: "US", City: "Ashburn"},
-			{Status: "success", Query: "2001:0DB8::1", Hosting: true, Country: "DE", City: "Frankfurt"},
+			{Status: "success", Query: "2606:4700:4700::1111", Hosting: true, Country: "DE", City: "Frankfurt"},
 			// Unsolicited IP not in requested chunk must be ignored.
 			{Status: "success", Query: "9.9.9.9", Hosting: true, Country: "ZZ", City: "Poison"},
 		})
@@ -422,7 +422,7 @@ func TestIPNormalizationPreventsSelfPoisoningAndBackfillsCallerKeys(t *testing.T
 	defer func() { lookupURL = oldURL }()
 
 	rawMapped := "::ffff:1.2.3.4"
-	rawV6 := "2001:0db8:0000::0001"
+	rawV6 := "2606:4700:4700:0000::1111"
 	got := ClassifyDatacenterIPs(context.Background(), []string{rawMapped, rawV6})
 	if !got[rawMapped] || !got[rawV6] {
 		t.Fatalf("expected caller keys backfilled: got=%#v", got)
@@ -433,13 +433,13 @@ func TestIPNormalizationPreventsSelfPoisoningAndBackfillsCallerKeys(t *testing.T
 	if calls.Load() != 1 {
 		t.Fatalf("expected 1 upstream call, got %d", calls.Load())
 	}
-	if len(gotPayload) != 2 || gotPayload[0] != "1.2.3.4" || gotPayload[1] != "2001:db8::1" {
+	if len(gotPayload) != 2 || gotPayload[0] != "1.2.3.4" || gotPayload[1] != "2606:4700:4700::1111" {
 		t.Fatalf("expected canonical payload sent upstream, got %#v", gotPayload)
 	}
 
 	// Canonical lookups must hit cache with 0 extra upstream calls; unsolicited 9.9.9.9 must NOT be cached.
-	geo := LookupGeo(context.Background(), []string{"1.2.3.4", "2001:db8::1"})
-	if calls.Load() != 1 || geo["1.2.3.4"].City != "Ashburn" || geo["2001:db8::1"].City != "Frankfurt" {
+	geo := LookupGeo(context.Background(), []string{"1.2.3.4", "2606:4700:4700::1111"})
+	if calls.Load() != 1 || geo["1.2.3.4"].City != "Ashburn" || geo["2606:4700:4700::1111"].City != "Frankfurt" {
 		t.Fatalf("expected shared canonical cache hit, calls=%d geo=%#v", calls.Load(), geo)
 	}
 	mu.Lock()
@@ -466,7 +466,7 @@ func TestMultiChunkBatchAbortsAndNegativeCachesRemainingOnStatusFailure(t *testi
 
 	ips := make([]string, 0, 150)
 	for i := 1; i <= 150; i++ {
-		ips = append(ips, fmt.Sprintf("198.51.100.%d", i))
+		ips = append(ips, fmt.Sprintf("93.184.217.%d", i))
 	}
 	got := ClassifyDatacenterIPs(context.Background(), ips)
 	if len(got) != 0 {
@@ -477,7 +477,7 @@ func TestMultiChunkBatchAbortsAndNegativeCachesRemainingOnStatusFailure(t *testi
 	}
 
 	// Second call for an IP from chunk 2 must hit negative cache without touching upstream.
-	_ = ClassifyDatacenterIPs(context.Background(), []string{"198.51.100.145"})
+	_ = ClassifyDatacenterIPs(context.Background(), []string{"93.184.217.145"})
 	if calls.Load() != 1 {
 		t.Fatalf("expected chunk 2 IP to be negative-cached after batch abort, got calls=%d", calls.Load())
 	}
@@ -489,7 +489,7 @@ func TestLookupResponseBodyIsSizeCapped(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"status":"success","query":"203.0.113.99","hosting":true,"isp":"`))
+		_, _ = w.Write([]byte(`[{"status":"success","query":"93.184.216.99","hosting":true,"isp":"`))
 		_, _ = w.Write([]byte(strings.Repeat("x", (1<<20)+1024)))
 		_, _ = w.Write([]byte(`"}]`))
 	}))
@@ -498,8 +498,8 @@ func TestLookupResponseBodyIsSizeCapped(t *testing.T) {
 	lookupURL = server.URL
 	defer func() { lookupURL = oldURL }()
 
-	got := ClassifyDatacenterIPs(context.Background(), []string{"203.0.113.99"})
-	if got["203.0.113.99"] {
+	got := ClassifyDatacenterIPs(context.Background(), []string{"93.184.216.99"})
+	if got["93.184.216.99"] {
 		t.Fatalf("expected oversized >1MiB response to fail decode and fail-open, got=%#v", got)
 	}
 }
@@ -514,8 +514,8 @@ func TestClassifyIPQualityReturnsCountryCodeAndRespectsEnvOverride(t *testing.T)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]batchResult{
-			{Status: "success", Query: "198.51.100.10", Hosting: true, Country: "United States", CountryCode: "us"},
-			{Status: "success", Query: "198.51.100.11", Hosting: true, Country: "China", CountryCode: "CN"},
+			{Status: "success", Query: "93.184.216.10", Hosting: true, Country: "United States", CountryCode: "us"},
+			{Status: "success", Query: "93.184.216.11", Hosting: true, Country: "China", CountryCode: "CN"},
 		})
 	}))
 	defer server.Close()
@@ -523,15 +523,102 @@ func TestClassifyIPQualityReturnsCountryCodeAndRespectsEnvOverride(t *testing.T)
 	// Exercise SECURITY_IPQUALITY_URL override while lookupURL stays at defaultLookupURL.
 	t.Setenv("SECURITY_IPQUALITY_URL", server.URL)
 
-	got := ClassifyIPQuality(context.Background(), []string{"198.51.100.10", "198.51.100.11"})
-	if !got["198.51.100.10"].Resolved || !got["198.51.100.10"].Datacenter || got["198.51.100.10"].CountryCode != "US" {
-		t.Fatalf("unexpected US quality: %#v", got["198.51.100.10"])
+	got := ClassifyIPQuality(context.Background(), []string{"93.184.216.10", "93.184.216.11"})
+	if !got["93.184.216.10"].Resolved || !got["93.184.216.10"].Datacenter || got["93.184.216.10"].CountryCode != "US" {
+		t.Fatalf("unexpected US quality: %#v", got["93.184.216.10"])
 	}
-	if !got["198.51.100.11"].Resolved || !got["198.51.100.11"].Datacenter || got["198.51.100.11"].CountryCode != "CN" {
-		t.Fatalf("unexpected CN quality: %#v", got["198.51.100.11"])
+	if !got["93.184.216.11"].Resolved || !got["93.184.216.11"].Datacenter || got["93.184.216.11"].CountryCode != "CN" {
+		t.Fatalf("unexpected CN quality: %#v", got["93.184.216.11"])
 	}
-	geo := LookupGeo(context.Background(), []string{"198.51.100.10"})
-	if geo["198.51.100.10"].CountryCode != "US" {
-		t.Fatalf("expected LookupGeo to expose normalized CountryCode, got %#v", geo["198.51.100.10"])
+	geo := LookupGeo(context.Background(), []string{"93.184.216.10"})
+	if geo["93.184.216.10"].CountryCode != "US" {
+		t.Fatalf("expected LookupGeo to expose normalized CountryCode, got %#v", geo["93.184.216.10"])
+	}
+}
+
+func TestPrivateLoopbackLinkLocalReservedIPsAreNeverSentOutbound(t *testing.T) {
+	resetForTest()
+	t.Cleanup(resetForTest)
+
+	var calls atomic.Int32
+	var received []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_ = json.NewDecoder(r.Body).Decode(&received)
+		res := make([]batchResult, 0, len(received))
+		for _, ip := range received {
+			res = append(res, batchResult{Status: "success", Query: ip, Hosting: true, CountryCode: "US"})
+		}
+		_ = json.NewEncoder(w).Encode(res)
+	}))
+	defer server.Close()
+	oldURL := lookupURL
+	lookupURL = server.URL
+	defer func() { lookupURL = oldURL }()
+
+	nonPublic := []string{
+		"127.0.0.1",
+		"10.0.0.1",
+		"172.16.0.1",
+		"192.168.1.1",
+		"169.254.169.254",
+		"100.64.0.1",
+		"0.0.0.0",
+		"224.0.0.1",
+		"240.0.0.1",
+		"192.0.2.1",
+		"198.51.100.1",
+		"203.0.113.1",
+		"::1",
+		"fe80::1",
+		"fc00::1",
+		"2001:db8::1",
+		"::ffff:127.0.0.1",
+		"::ffff:10.0.0.5",
+	}
+	if got := ClassifyDatacenterIPs(context.Background(), nonPublic); len(got) != 0 {
+		t.Fatalf("non-public IPs must not be classified: %#v", got)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("expected 0 outbound calls for non-public IPs, got %d", calls.Load())
+	}
+
+	// Mixed list: only the public IP may leave the process.
+	mixed := append([]string{"1.1.1.1"}, nonPublic...)
+	got := ClassifyDatacenterIPs(context.Background(), mixed)
+	if !got["1.1.1.1"] || len(got) != 1 {
+		t.Fatalf("expected only 1.1.1.1 classified, got %#v", got)
+	}
+	if calls.Load() != 1 || len(received) != 1 || received[0] != "1.1.1.1" {
+		t.Fatalf("non-public IP leaked in outbound batch: calls=%d received=%#v", calls.Load(), received)
+	}
+}
+
+func TestRedirectsAreDisabled(t *testing.T) {
+	resetForTest()
+	t.Cleanup(resetForTest)
+
+	var targetHits atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits.Add(1)
+		_ = json.NewEncoder(w).Encode([]batchResult{{Status: "success", Query: "1.1.1.1", Hosting: true}})
+	}))
+	defer target.Close()
+
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer redirector.Close()
+
+	oldURL := lookupURL
+	lookupURL = redirector.URL
+	defer func() { lookupURL = oldURL }()
+
+	got := ClassifyDatacenterIPs(context.Background(), []string{"1.1.1.1"})
+	if got["1.1.1.1"] {
+		t.Fatalf("redirected response must not be accepted, got %#v", got)
+	}
+	if targetHits.Load() != 0 {
+		t.Fatalf("redirect target must never be contacted, got %d hits", targetHits.Load())
 	}
 }

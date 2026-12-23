@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"math/rand/v2"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/zerooutputdiag"
 )
 
 var ErrOpsDisabled = infraerrors.NotFound("OPS_DISABLED", "Ops monitoring is disabled")
@@ -1212,8 +1214,12 @@ func isSensitiveKey(key string) bool {
 	case "authorization",
 		"proxy-authorization",
 		"x-api-key",
+		"api-key",
 		"api_key",
 		"apikey",
+		"x-goog-api-key",
+		"x-origin-auth",
+		"x-amz-security-token",
 		"access_token",
 		"refresh_token",
 		"id_token",
@@ -1388,6 +1394,25 @@ func shallowCopyMap(m map[string]any) map[string]any {
 	return out
 }
 
+var (
+	opsNonJSONHeaderSecretRe         = regexp.MustCompile(`(?im)\b((?:authorization|proxy-authorization|x-api-key|api-key|apikey|x-goog-api-key|x-origin-auth|cookie|set-cookie|x-amz-security-token)\s*:\s*)([^\r\n]+)`)
+	opsNonJSONUnclosedQuotedSecretRe = regexp.MustCompile(`(?i)("(?:authorization|proxy-authorization|x-api-key|api-key|api_key|apikey|x-goog-api-key|x-origin-auth|x-amz-security-token|access_token|refresh_token|id_token|session_token|token|password|passwd|passphrase|secret|client_secret|private_key|jwt|signature|cookie|set-cookie)"\s*:\s*")([^"]*)("|$)`)
+	opsNonJSONQueryOrKVSecretRe      = regexp.MustCompile(`(?i)\b(authorization|proxy-authorization|x-api-key|api-key|api_key|apikey|x-goog-api-key|x-origin-auth|x-amz-security-token|access_token|refresh_token|id_token|session_token|client_secret|password|passwd|passphrase|private_key|cookie|set-cookie|secret|token|jwt|signature)(\s*[:=]\s*)([^&\s,;'"}\]]+)`)
+	opsNonJSONGOCSPXRe               = regexp.MustCompile(`GOCSPX-[0-9A-Za-z_-]{16,}`)
+	opsNonJSONJWTRe                  = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+)
+
+func redactNonJSONOpsErrorBody(raw string) string {
+	out := zerooutputdiag.ScrubSensitiveTokens(raw)
+	out = opsNonJSONGOCSPXRe.ReplaceAllString(out, "GOCSPX-[REDACTED]")
+	out = opsNonJSONJWTRe.ReplaceAllString(out, "[REDACTED]")
+	out = opsNonJSONHeaderSecretRe.ReplaceAllString(out, `${1}[REDACTED]`)
+	out = opsNonJSONUnclosedQuotedSecretRe.ReplaceAllString(out, `${1}[REDACTED]${3}`)
+	out = opsNonJSONQueryOrKVSecretRe.ReplaceAllString(out, `${1}${2}[REDACTED]`)
+	out = zerooutputdiag.RedactTrailingPartialSecret(out)
+	return out
+}
+
 func sanitizeErrorBodyForStorage(raw string, maxBytes int) (sanitized string, truncated bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -1399,9 +1424,11 @@ func sanitizeErrorBodyForStorage(raw string, maxBytes int) (sanitized string, tr
 		return out, trunc
 	}
 
-	// Non-JSON: best-effort truncate.
-	if maxBytes > 0 && len(raw) > maxBytes {
-		return truncateString(raw, maxBytes), true
+	// Non-JSON: ALWAYS redact credentials BEFORE truncating so truncation can
+	// never slice a secret across the byte boundary and evade redaction.
+	redacted := redactNonJSONOpsErrorBody(raw)
+	if maxBytes > 0 && len(redacted) > maxBytes {
+		return zerooutputdiag.RedactTrailingPartialSecret(truncateString(redacted, maxBytes)), true
 	}
-	return raw, false
+	return redacted, false
 }

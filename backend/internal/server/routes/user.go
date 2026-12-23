@@ -219,7 +219,7 @@ func RegisterUserRoutes(
 			// 单条轮换（regenerate_key=true）同样下发新明文：只有这类请求计入校验档的限流，
 			// 改名 / 启停 / 配额等不下发明文的编辑不受影响。
 			keys.PUT("/:id", panelRateLimiter.KeyVerificationOnRotation(), h.APIKey.Update)
-			keys.POST("/:id/block-datacenter-ips", h.APIKey.BlockDatacenterIPs)
+			keys.POST("/:id/block-datacenter-ips", panelRateLimiter.DatacenterIPBlock(), h.APIKey.BlockDatacenterIPs)
 			keys.DELETE("/:id", h.APIKey.Delete)
 		}
 

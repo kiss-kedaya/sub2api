@@ -5,7 +5,9 @@ package service
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -221,4 +223,125 @@ func TestAPIKeyUpdate_DeclaresAutoBlockDatacenterIPsColumn(t *testing.T) {
 	_, err := svc.Update(context.Background(), 1, 7, UpdateAPIKeyRequest{AutoBlockDatacenterIPs: &enabled})
 	require.NoError(t, err)
 	require.Equal(t, []APIKeyUpdateFields{{AutoBlockDatacenterIPs: true}}, repo.updateFields)
+}
+
+type datacenterAuthCacheStub struct {
+	authCacheStub
+	publishAuthKeys []string
+}
+
+func (s *datacenterAuthCacheStub) PublishAuthCacheInvalidation(_ context.Context, cacheKey string) error {
+	s.publishAuthKeys = append(s.publishAuthKeys, cacheKey)
+	return nil
+}
+
+func TestAppendDatacenterIPsToBlacklist_InvalidatesAuthCacheAndSkipsAlreadyBlocked(t *testing.T) {
+	keyHash := HashAPIKey("synthetic-dc-cache-key")
+	repo := &autoBlockRepoStub{
+		keys: []APIKey{{
+			ID:          11,
+			UserID:      7,
+			KeyHash:     keyHash,
+			IPBlacklist: []string{"9.9.9.9"},
+		}},
+		recent: map[int64][]string{
+			11: {"9.9.9.9", "1.1.1.1"},
+		},
+	}
+	cache := &datacenterAuthCacheStub{}
+	var seenCandidates [][]string
+	svc := &APIKeyService{
+		apiKeyRepo: repo,
+		cache:      cache,
+		datacenterClassifier: func(_ context.Context, ips []string) map[string]bool {
+			seenCandidates = append(seenCandidates, append([]string(nil), ips...))
+			return map[string]bool{"1.1.1.1": true}
+		},
+	}
+
+	added, checked, err := svc.AppendDatacenterIPsToBlacklist(context.Background(), &repo.keys[0])
+	require.NoError(t, err)
+	require.Equal(t, []string{"1.1.1.1"}, added)
+	require.Equal(t, 2, checked)
+	// 9.9.9.9 was already blacklisted so only 1.1.1.1 should be sent to the classifier.
+	require.Equal(t, [][]string{{"1.1.1.1"}}, seenCandidates)
+	// Auth cache must be evicted + invalidation published for the updated key hash.
+	require.Equal(t, []string{keyHash}, cache.deleteAuthKeys)
+	require.Equal(t, []string{keyHash}, cache.publishAuthKeys)
+
+	// Repeat sweep when all recent IPs are now already blacklisted: 0 classifier calls, 0 cache evictions.
+	added, checked, err = svc.AppendDatacenterIPsToBlacklist(context.Background(), &repo.keys[0])
+	require.NoError(t, err)
+	require.Empty(t, added)
+	require.Equal(t, 2, checked)
+	require.Len(t, seenCandidates, 1, "already-blacklisted IPs must not re-trigger external classification")
+	require.Len(t, cache.deleteAuthKeys, 1, "no DB write means no unnecessary cache eviction")
+}
+
+func TestBlockDatacenterIPs_CooldownAndInFlightAntiAmplification(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	repo := &autoBlockRepoStub{
+		keys: []APIKey{
+			{ID: 1, UserID: 7, KeyHash: HashAPIKey("synthetic-key-1")},
+			{ID: 2, UserID: 7, KeyHash: HashAPIKey("synthetic-key-2")},
+		},
+		recent: map[int64][]string{
+			1: {"1.1.1.1"},
+			2: {"8.8.8.8"},
+		},
+	}
+	var classifyCalls atomic.Int32
+	svc := &APIKeyService{
+		apiKeyRepo:              repo,
+		datacenterBlockCooldown: 10 * time.Second,
+		datacenterBlockNow:      func() time.Time { return now },
+		datacenterClassifier: func(_ context.Context, ips []string) map[string]bool {
+			classifyCalls.Add(1)
+			return map[string]bool{}
+		},
+	}
+
+	// First call succeeds.
+	_, checked, err := svc.BlockDatacenterIPs(context.Background(), 1, 7)
+	require.NoError(t, err)
+	require.Equal(t, 1, checked)
+	require.Equal(t, int32(1), classifyCalls.Load())
+
+	// Immediate repeat call on same key within cooldown is rate-limited without re-querying.
+	_, _, err = svc.BlockDatacenterIPs(context.Background(), 1, 7)
+	require.ErrorIs(t, err, ErrDatacenterIPBlockRateLimited)
+	require.Equal(t, int32(1), classifyCalls.Load())
+
+	// Different key ID is unaffected by key 1's cooldown.
+	_, checked, err = svc.BlockDatacenterIPs(context.Background(), 2, 7)
+	require.NoError(t, err)
+	require.Equal(t, 1, checked)
+	require.Equal(t, int32(2), classifyCalls.Load())
+
+	// After cooldown elapses, key 1 can be checked again.
+	now = now.Add(11 * time.Second)
+	_, checked, err = svc.BlockDatacenterIPs(context.Background(), 1, 7)
+	require.NoError(t, err)
+	require.Equal(t, 1, checked)
+	require.Equal(t, int32(3), classifyCalls.Load())
+
+	// Concurrent in-flight check on the same key is rejected immediately.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	now = now.Add(11 * time.Second)
+	svc.datacenterClassifier = func(_ context.Context, _ []string) map[string]bool {
+		close(started)
+		<-release
+		return map[string]bool{}
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, callErr := svc.BlockDatacenterIPs(context.Background(), 1, 7)
+		done <- callErr
+	}()
+	<-started
+	_, _, concurrentErr := svc.BlockDatacenterIPs(context.Background(), 1, 7)
+	require.ErrorIs(t, concurrentErr, ErrDatacenterIPBlockRateLimited)
+	close(release)
+	require.NoError(t, <-done)
 }

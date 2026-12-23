@@ -599,6 +599,9 @@ type HTTPClientOptions struct {
 	ResponseHeaderTimeout time.Duration
 	MaxIdleConns          int
 	MaxIdleConnsPerHost   int
+	// Dialer 可选自定义拨号器；非空时透传其 Timeout / KeepAlive / LocalAddr /
+	// FallbackDelay / Control / ControlContext 等参数（公网校验守卫始终前置生效）。
+	Dialer *net.Dialer
 	// ProxyURL 非空时沿用调用方的代理配置（由调用方负责代理本身的安全）。
 	ProxyURL string
 }
@@ -662,7 +665,6 @@ func configureSafeTransportProxy(
 // 连接前按「即将连接的 IP」校验（防 DNS rebinding），每一跳都校验（防重定向
 // 到私网）。policy.AllowPrivate 为 true 时只保留重定向跳数限制，不做地址拦截。
 func NewSafeHTTPClient(policy OutboundPolicy, opts HTTPClientOptions) *http.Client {
-	dialer := &net.Dialer{Timeout: outboundDialTimeout}
 	transport := &http.Transport{
 		// 不继承 HTTP(S)_PROXY：代理会把真正的目的地移出本地校验范围。
 		Proxy:                 nil,
@@ -674,11 +676,7 @@ func NewSafeHTTPClient(policy OutboundPolicy, opts HTTPClientOptions) *http.Clie
 		ResponseHeaderTimeout: opts.ResponseHeaderTimeout,
 		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	if policy.AllowPrivate {
-		transport.DialContext = dialer.DialContext
-	} else {
-		transport.DialContext = safeOutboundDialContext(dialer)
-	}
+	transport.DialContext = NewSafeDialContext(policy, opts.Dialer)
 	if opts.ProxyURL != "" {
 		_, parsedProxy, err := proxyurl.Parse(opts.ProxyURL)
 		if err != nil {
@@ -709,12 +707,24 @@ func NewSafeHTTPClient(policy OutboundPolicy, opts HTTPClientOptions) *http.Clie
 
 // NewSafeDialContext 返回一个在 connect 前校验目标的拨号函数，
 // 供使用自有 http.Transport 的调用方接入（防 DNS rebinding）。
-func NewSafeDialContext(policy OutboundPolicy) func(ctx context.Context, network, addr string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: outboundDialTimeout}
-	if policy.AllowPrivate {
-		return dialer.DialContext
+// 可选传入调用方自定义的 *net.Dialer 以透传 Timeout / KeepAlive / LocalAddr /
+// FallbackDelay / Control / ControlContext 等参数；未传或为 nil 时使用默认配置。
+func NewSafeDialContext(policy OutboundPolicy, dialers ...*net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	var custom *net.Dialer
+	if len(dialers) > 0 {
+		custom = dialers[0]
 	}
-	return safeOutboundDialContext(dialer)
+	if policy.AllowPrivate {
+		base := net.Dialer{Timeout: outboundDialTimeout}
+		if custom != nil {
+			base = *custom
+			if base.Timeout <= 0 {
+				base.Timeout = outboundDialTimeout
+			}
+		}
+		return base.DialContext
+	}
+	return safeOutboundDialContext(custom)
 }
 
 func outboundControlPublicOnly(_, address string, _ syscall.RawConn) error {
@@ -817,9 +827,18 @@ func safeOutboundDialContext(dialer *net.Dialer) func(ctx context.Context, netwo
 		}
 	}
 	origControl := base.Control
-	base.Control = func(network, address string, c syscall.RawConn) error {
+	origControlContext := base.ControlContext
+	// net.Dialer 在 ControlContext 非空时会完全忽略 Control。
+	// 因此统一在 ControlContext 中前置执行公网 IP 校验并清空 Control，
+	// 既防止调用方传入 ControlContext 绕过 socket 级 SSRF 守卫，
+	// 又严格保留 stdlib ControlContext 优先于 Control 的回调语义。
+	base.Control = nil
+	base.ControlContext = func(ctx context.Context, network, address string, c syscall.RawConn) error {
 		if err := outboundControlPublicOnly(network, address, c); err != nil {
 			return err
+		}
+		if origControlContext != nil {
+			return origControlContext(ctx, network, address, c)
 		}
 		if origControl != nil {
 			return origControl(network, address, c)

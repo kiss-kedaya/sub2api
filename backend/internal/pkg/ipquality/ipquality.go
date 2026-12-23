@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 )
 
 const defaultLookupURL = "http://ip-api.com/batch?fields=status,query,hosting,proxy,country,countryCode,regionName,city,isp&lang=zh-CN"
@@ -84,20 +86,15 @@ var (
 	maxCacheEntries = 65536
 	httpClient      = &http.Client{
 		Timeout: 8 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("stopped after 5 redirects")
-			}
-			for _, prev := range via {
-				if prev != nil && prev.URL != nil && strings.EqualFold(prev.URL.Scheme, "https") &&
-					(req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https")) {
-					return errors.New("refusing https to http downgrade redirect")
-				}
-			}
-			return nil
+		// Disable HTTP redirects to prevent SSRF via 3xx hops to private/metadata
+		// endpoints when using HTTP default lookup or custom SECURITY_IPQUALITY_URL.
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errRedirectDisabled
 		},
 	}
 )
+
+var errRedirectDisabled = errors.New("ipquality redirects are disabled")
 
 type batchResult struct {
 	Status      string `json:"status"`
@@ -166,7 +163,13 @@ func normalizeIPKey(raw string) (string, bool) {
 	if err != nil || addr.Zone() != "" {
 		return "", false
 	}
-	return addr.Unmap().String(), true
+	addr = addr.Unmap()
+	// Never send private, loopback, link-local, CGNAT, multicast, unspecified,
+	// or reserved/documentation IPs to third-party lookup endpoints.
+	if !urlvalidator.IsPublicResolvedIP(addr) {
+		return "", false
+	}
+	return addr.String(), true
 }
 
 // resolveIPs fulfills ips from the bounded LRU cache and coalesces concurrent
