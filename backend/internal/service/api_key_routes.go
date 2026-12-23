@@ -461,6 +461,7 @@ func shouldContinueAlongKeyRoutes(err error) bool {
 		errors.Is(err, ErrClaudeCodeOnly) ||
 		errors.Is(err, ErrNoAvailableCompactAccounts) ||
 		errors.Is(err, ErrOpenAIVideoReadUnsupported) ||
+		errors.Is(err, ErrOpenAIFilesUnsupported) ||
 		errors.Is(err, ErrGroupNotFound)
 }
 

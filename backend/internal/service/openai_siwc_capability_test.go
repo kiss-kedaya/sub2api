@@ -1536,6 +1536,62 @@ func TestOpenAIFilesCapabilityFreshFastFailAndRecovery(t *testing.T) {
 	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
 	_, _, _, err = svc.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), apiKey, "files-key-doc", false, nil)
 	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
+	require.True(t, shouldContinueAlongKeyRoutes(ErrOpenAIFilesUnsupported), "multi-group smart routing must continue to next group when primary group lacks /v1/files")
+
+	// Multi-group regression: when Group A has every eligible account freshly marked
+	// Files unsupported and Group B has a capable API-key account, SelectAccountForOpenAIFilesAlongKeyRoutes
+	// must continue past Group A's ErrOpenAIFilesUnsupported fast-fail and select Group B
+	// for both video and non-video (PDF/JSONL) uploads.
+	groupBID := int64(240)
+	groupA := &Group{ID: groupID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	groupB := &Group{ID: groupBID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	accGroupB := Account{
+		ID:          815,
+		Name:        "official-files-group-b",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupBID},
+	}
+	multiSnap, _ := newSmartRouteCoreSnapshot([]*Group{groupA, groupB}, &accOAuth, &accAPI1, &accAPI2, &accGroupB)
+	svcMultiGroup := &OpenAIGatewayService{
+		schedulerSnapshot: multiSnap,
+		cache:             newStubSIWCRedisGatewayCache(nil),
+		rateLimitService:  &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	svcMultiGroup.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI1)
+	svcMultiGroup.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI2)
+
+	multiGroupKey := &APIKey{
+		ID:            102,
+		UserID:        1,
+		User:          &User{ID: 1, Status: StatusActive, AllowedGroups: []int64{groupID, groupBID}},
+		GroupID:       &gid,
+		Group:         groupA,
+		RouteGroupIDs: []int64{groupID, groupBID},
+	}
+	selMultiVid, _, routedVidKey, err := svcMultiGroup.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), multiGroupKey, "files-multi-vid", true, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selMultiVid)
+	require.Equal(t, accGroupB.ID, selMultiVid.Account.ID)
+	require.NotNil(t, routedVidKey)
+	require.Equal(t, groupBID, *routedVidKey.GroupID)
+
+	selMultiDoc, _, routedDocKey, err := svcMultiGroup.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), multiGroupKey, "files-multi-doc", false, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selMultiDoc)
+	require.Equal(t, accGroupB.ID, selMultiDoc.Account.ID)
+	require.NotNil(t, routedDocKey)
+	require.Equal(t, groupBID, *routedDocKey.GroupID)
+
+	// When Group B also freshly confirms /v1/files is unsupported, multi-group selection
+	// exhausts both groups and returns ErrOpenAIFilesUnsupported.
+	svcMultiGroup.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accGroupB)
+	_, _, _, err = svcMultiGroup.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), multiGroupKey, "files-multi-all-unsup", false, nil)
+	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
 
 	// A server video_read /v1/responses call (OpenAIEndpointCapabilityFilesResponses
 	// WITHOUT OpenAISIWCCapabilityFiles in reqMask) must NOT trigger ErrOpenAIFilesUnsupported.
