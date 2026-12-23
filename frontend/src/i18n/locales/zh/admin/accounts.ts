@@ -1207,6 +1207,12 @@ export default {
         compactUnknown: 'Compact Auto',
         compactLastChecked: '最近探测',
         multimodalMode: '多模态输入能力',
+        codexVideoReadBridge: '视频理解桥接 (video_read)',
+        codexVideoReadBridgeDesc:
+          '控制本 OpenAI 账号的服务端 video_read 桥接策略。跟随默认：OAuth 账号继承渠道/全局配置，API Key 账号默认关闭上游中继；强制开启：允许 API Key 账号走上游二次中继或强制启用 OAuth MCP 桥接；强制关闭：排除本账号承接视频理解桥接。',
+        codexVideoReadBridgeAuto: '跟随默认',
+        codexVideoReadBridgeForceOn: '强制开启',
+        codexVideoReadBridgeForceOff: '强制关闭',
         multimodalModeDesc:
           '控制本账号在图片/文件等多模态请求中的路由策略。自动模式下遇上游不支持错误将自动避开并切换用户会话粘性，且支持后台周期探测恢复。',
         multimodalModeAuto: '自动探测',

@@ -1865,7 +1865,7 @@ func filterSchedulerCredentials(credentials map[string]any) map[string]any {
 	// the operator's opt-in, so Seedance/MinMax-H3 accounts are rejected with
 	// capability_mismatch while the DB fallback path (full credentials) admits
 	// them (#436).
-	keys := []string{"model_mapping", "compact_model_mapping", "api_key", "project_id", "oauth_type", "plan_type", "account_scheduling_threshold", "base_url", "auth_mode", "openai_capabilities", "explicit_cache_upstream", "explicit_cache_upstream_max_ttl_seconds"}
+	keys := []string{"model_mapping", "compact_model_mapping", "api_key", "project_id", "oauth_type", "plan_type", "chatgpt_account_id", "account_scheduling_threshold", "base_url", "auth_mode", "openai_auth_mode", "openai_capabilities", "explicit_cache_upstream", "explicit_cache_upstream_max_ttl_seconds"}
 	filtered := make(map[string]any)
 	for _, key := range keys {
 		if value, ok := credentials[key]; ok && value != nil {
@@ -1933,6 +1933,9 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		// 生图尺寸档位在候选过滤阶段按本投影判定，裁掉后受限账号会接到不允许的档位。
 		service.AccountExtraOpenAIImageSizeTiers,
 		"openai_copilot_sdk",
+		service.CodexVideoReadBridgeExtraKey,
+		service.CodexVideoReadBridgeLegacyExtraKey,
+		service.OpenAIVideoReadBridgeModeExtraKey,
 		"excel_bps_enabled",
 		"excel_bps_models",
 		"openai_oauth_passthrough",

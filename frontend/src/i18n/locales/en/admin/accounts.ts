@@ -1121,6 +1121,12 @@ export default {
         compactUnknown: 'Compact Auto',
         compactLastChecked: 'Last compact probe',
         multimodalMode: 'Multimodal input capability',
+        codexVideoReadBridge: 'Video understanding bridge (video_read)',
+        codexVideoReadBridgeDesc:
+          'Controls server-side video_read bridging on this OpenAI account. Follow default inherits channel/global settings for OAuth accounts (off by default for API Key accounts); Force Enable opts API Key accounts into upstream relay or forces OAuth MCP bridge on; Force Disable excludes this account from video_read bridging.',
+        codexVideoReadBridgeAuto: 'Follow default',
+        codexVideoReadBridgeForceOn: 'Force Enable',
+        codexVideoReadBridgeForceOff: 'Force Disable',
         multimodalModeDesc:
           'Controls how this account participates in multimodal (image/file) routing. Auto avoids unsupported upstreams, switches user sticky sessions, and probes for recovery.',
         multimodalModeAuto: 'Auto-detect',

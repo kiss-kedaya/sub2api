@@ -178,6 +178,29 @@ const (
 	// supports both /v1/files and native /v1/responses (used for video uploads and
 	// server-side video_read execution:"server").
 	OpenAIEndpointCapabilityFilesResponses OpenAIEndpointCapability = "files_responses"
+	// OpenAIEndpointCapabilityCodexVideoRead requires either a direct OpenAI OAuth
+	// credential with chatgpt_account_id (excluding PAT, Agent Identity, passthrough,
+	// and shadow accounts) or an OpenAI API-key account that explicitly opted into
+	// codex_video_read_bridge (true / force_on) and supports /v1/responses.
+	OpenAIEndpointCapabilityCodexVideoRead OpenAIEndpointCapability = "codex_video_read"
+)
+
+const (
+	// CodexVideoReadBridgeExtraKey is the canonical account.extra key for per-account
+	// OpenAI server-side video_read bridge overrides ("auto" / "force_on" / "force_off"
+	// or legacy boolean true / false).
+	CodexVideoReadBridgeExtraKey = "codex_video_read_bridge"
+	// CodexVideoReadBridgeLegacyExtraKey is the legacy boolean alias for
+	// CodexVideoReadBridgeExtraKey.
+	CodexVideoReadBridgeLegacyExtraKey = "codex_video_read_bridge_enabled"
+	// OpenAIVideoReadBridgeModeExtraKey selects per-account video_read execution mode:
+	// "auto" (default), "local_ffmpeg", "upstream_relay", or "oauth_mcp".
+	OpenAIVideoReadBridgeModeExtraKey = "video_read_bridge_mode"
+
+	OpenAIVideoReadBridgeModeAuto          = "auto"
+	OpenAIVideoReadBridgeModeLocalFFmpeg   = "local_ffmpeg"
+	OpenAIVideoReadBridgeModeUpstreamRelay = "upstream_relay"
+	OpenAIVideoReadBridgeModeOAuthMCP      = "oauth_mcp"
 )
 
 const openAIEndpointCapabilitiesCredentialKey = "openai_capabilities"
@@ -2378,6 +2401,40 @@ func (a *Account) SupportsOpenAIEndpointCapability(capability OpenAIEndpointCapa
 		if a.Platform != PlatformOpenAI || a.Type != AccountTypeAPIKey || a.IsCopilotSDKEnabled() || !openai_compat.ShouldUseResponsesAPI(a.Extra) {
 			return false
 		}
+	case OpenAIEndpointCapabilityCodexVideoRead:
+		if a.Platform != PlatformOpenAI || a.IsShadow() {
+			return false
+		}
+		if override := a.CodexVideoReadBridgeOverride(); override != nil && !*override {
+			return false
+		}
+		mode := a.OpenAIVideoReadBridgeMode()
+		if mode == OpenAIVideoReadBridgeModeLocalFFmpeg {
+			return false
+		}
+		switch a.Type {
+		case AccountTypeOAuth:
+			if mode == OpenAIVideoReadBridgeModeUpstreamRelay {
+				return false
+			}
+			if a.IsOpenAIPersonalAccessToken() ||
+				a.IsOpenAIAgentIdentity() ||
+				a.IsOpenAIPassthroughEnabled() ||
+				strings.TrimSpace(a.GetChatGPTAccountID()) == "" {
+				return false
+			}
+		case AccountTypeAPIKey:
+			if mode == OpenAIVideoReadBridgeModeOAuthMCP {
+				return false
+			}
+			override := a.CodexVideoReadBridgeOverride()
+			if override == nil || !*override || a.IsCopilotSDKEnabled() || !openai_compat.ShouldUseResponsesAPI(a.Extra) {
+				return false
+			}
+		default:
+			return false
+		}
+		capability = OpenAIEndpointCapabilityChatCompletions
 	default:
 		return false
 	}

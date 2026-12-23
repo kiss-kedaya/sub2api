@@ -391,6 +391,70 @@ func TestDecodeCachedAccountConcurrentRace(t *testing.T) {
 	wg.Wait()
 }
 
+func TestSchedulerMetadataAccountProjectsCodexVideoReadFields(t *testing.T) {
+	oauthAccount := service.Account{
+		ID:       88,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeOAuth,
+		Status:   service.StatusActive,
+		Credentials: map[string]any{
+			"plan_type":          "plus",
+			"chatgpt_account_id": "acct-chatgpt-plus-1",
+			"access_token":       "secret-oauth-token",
+			"refresh_token":      "secret-refresh-token",
+		},
+		Extra: map[string]any{
+			service.CodexVideoReadBridgeExtraKey:      "force_on",
+			service.OpenAIVideoReadBridgeModeExtraKey: service.OpenAIVideoReadBridgeModeOAuthMCP,
+			"unused_telemetry_blob":                   "drop-me",
+		},
+	}
+
+	metaOAuth := buildSchedulerMetadataAccount(oauthAccount)
+	require.Equal(t, "acct-chatgpt-plus-1", metaOAuth.GetChatGPTAccountID())
+	require.Empty(t, metaOAuth.GetCredential("access_token"))
+	require.Empty(t, metaOAuth.GetCredential("refresh_token"))
+	require.NotNil(t, metaOAuth.CodexVideoReadBridgeOverride())
+	require.True(t, *metaOAuth.CodexVideoReadBridgeOverride())
+	require.Equal(t, service.OpenAIVideoReadBridgeModeOAuthMCP, metaOAuth.OpenAIVideoReadBridgeMode())
+	require.True(t, metaOAuth.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))
+	require.NotContains(t, metaOAuth.Extra, "unused_telemetry_blob")
+
+	apiKeyAccount := service.Account{
+		ID:       89,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeAPIKey,
+		Status:   service.StatusActive,
+		Credentials: map[string]any{
+			"api_key": "test-placeholder-credential",
+		},
+		Extra: map[string]any{
+			service.CodexVideoReadBridgeExtraKey:      true,
+			service.OpenAIVideoReadBridgeModeExtraKey: service.OpenAIVideoReadBridgeModeUpstreamRelay,
+			"openai_responses_mode":                   "force_responses",
+		},
+	}
+	metaKey := buildSchedulerMetadataAccount(apiKeyAccount)
+	require.NotNil(t, metaKey.CodexVideoReadBridgeOverride())
+	require.True(t, *metaKey.CodexVideoReadBridgeOverride())
+	require.Equal(t, service.OpenAIVideoReadBridgeModeUpstreamRelay, metaKey.OpenAIVideoReadBridgeMode())
+	require.True(t, metaKey.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))
+
+	patAccount := service.Account{
+		ID:       90,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeOAuth,
+		Status:   service.StatusActive,
+		Credentials: map[string]any{
+			"chatgpt_account_id": "acct-pat-90",
+			"openai_auth_mode":   service.OpenAIAuthModePersonalAccessToken,
+		},
+	}
+	metaPAT := buildSchedulerMetadataAccount(patAccount)
+	require.True(t, metaPAT.IsOpenAIPersonalAccessToken())
+	require.False(t, metaPAT.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))
+}
+
 func BenchmarkDecodeCachedAccount(b *testing.B) {
 	rate := 1.25
 	now := time.Now().UTC()

@@ -162,3 +162,121 @@ func (s *OpenAIGatewayService) applyOpenAITierBilling(
 	}
 	return nil, nil
 }
+
+// applyOpenAIMultiTurnTierBilling re-prices per-turn premium tiers (Fast / UltraFast)
+// for multi-turn OpenAI requests (e.g., server-side video_read) so each turn respects
+// its own resolved service tier and group override without double-scaling non-premium turns.
+func (s *OpenAIGatewayService) applyOpenAIMultiTurnTierBilling(
+	ctx context.Context,
+	result *OpenAIForwardResult,
+	apiKey *APIKey,
+	billingAccount *Account,
+	billingModels []string,
+	multiplier float64,
+	imageMultiplier float64,
+	videoMultiplier float64,
+	baseMultiplier float64,
+	tokens UsageTokens,
+	serviceTier string,
+	longContextBillingGate *bool,
+	pricingAt time.Time,
+	cost *CostBreakdown,
+	policy *OpenAITierBillingPolicy,
+) (*float64, error) {
+	if result == nil || len(result.TurnUsages) == 0 || cost == nil {
+		return nil, nil
+	}
+
+	// Determine up front whether any turn is covered by a group tier override.
+	// Without an override, this helper only computes the diagnostic
+	// service_tier_multiplier and must degrade gracefully on pricing errors
+	// instead of blocking RecordUsage (matching single-turn applyOpenAITierBilling).
+	anyOverride := false
+	for _, turnUsage := range result.TurnUsages {
+		turnTier := resolveTurnBillingServiceTier(turnUsage, serviceTier, false)
+		if _, ok := policy.multiplierFor(billingAccount, turnTier); ok {
+			anyOverride = true
+			break
+		}
+	}
+
+	tokenResult := result
+	tierTokens := cost
+	if result.SearchCount > 0 || result.FetchCount > 0 {
+		noSearch := *result
+		noSearch.SearchCount = 0
+		noSearch.FetchCount = 0
+		tokenResult = &noSearch
+		var err error
+		tierTokens, err = s.calculateOpenAIRecordUsageCost(ctx, tokenResult, apiKey, billingModels,
+			multiplier, imageMultiplier, videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, pricingAt)
+		if err != nil {
+			if anyOverride {
+				return nil, err
+			}
+			return nil, nil
+		}
+	}
+	standard, err := s.calculateOpenAIRecordUsageCost(withForceOpenAIStandardTurnTier(ctx), tokenResult, apiKey, billingModels,
+		multiplier, imageMultiplier, videoMultiplier, baseMultiplier, tokens, "", longContextBillingGate, pricingAt)
+	if err != nil {
+		if anyOverride {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if standard == nil || tierTokens == nil {
+		return nil, nil
+	}
+
+	if !anyOverride {
+		if standardPortion := tokenCostPortion(standard); standardPortion > 0 {
+			applied := roundTierMultiplier(tokenCostPortion(tierTokens) / standardPortion)
+			return &applied, nil
+		}
+		return nil, nil
+	}
+
+	var newActualSum float64
+	for _, turnUsage := range result.TurnUsages {
+		turnTier := resolveTurnBillingServiceTier(turnUsage, serviceTier, false)
+		singleRes := *tokenResult
+		singleRes.TurnUsages = []OpenAIUsage{turnUsage}
+		turnTokens := turnUsage.billingUsageTokens()
+
+		if override, hasOverride := policy.multiplierFor(billingAccount, turnTier); hasOverride {
+			turnStd, stdErr := s.calculateOpenAIRecordUsageCost(
+				withForceOpenAIStandardTurnTier(ctx), &singleRes, apiKey, billingModels,
+				multiplier, imageMultiplier, videoMultiplier, baseMultiplier, turnTokens, "", longContextBillingGate, pricingAt,
+			)
+			if stdErr != nil {
+				return nil, stdErr
+			}
+			if turnStd != nil {
+				newActualSum += turnStd.ActualCost * override
+			}
+			continue
+		}
+		turnCost, tcErr := s.calculateOpenAIRecordUsageCost(
+			ctx, &singleRes, apiKey, billingModels,
+			multiplier, imageMultiplier, videoMultiplier, baseMultiplier, turnTokens, turnTier, longContextBillingGate, pricingAt,
+		)
+		if tcErr != nil {
+			return nil, tcErr
+		}
+		if turnCost != nil {
+			newActualSum += turnCost.ActualCost
+		}
+	}
+
+	perCallAddOns := cost.ActualCost - tierTokens.ActualCost
+	cost.ActualCost = newActualSum + perCallAddOns
+	// Always divide by the pure standard-tier denominator so un-overridden
+	// premium turns (e.g. Fast override + official UltraFast turn) never distort
+	// the effective service_tier_multiplier logged on usage_logs.
+	if standard.ActualCost > 0 {
+		applied := roundTierMultiplier(newActualSum / standard.ActualCost)
+		return &applied, nil
+	}
+	return nil, nil
+}

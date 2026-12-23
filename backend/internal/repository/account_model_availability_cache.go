@@ -229,6 +229,13 @@ var modelAvailabilityCredentialsSubKeys = []string{
 	"openai_capabilities",
 	"aws_region",
 	"aws_force_global",
+	// chatgpt_account_id / plan_type / auth_mode / openai_auth_mode：用于
+	// OpenAIEndpointCapabilityCodexVideoRead 选号与冷回退判别，避免直连 OAuth 账号
+	// 缺少 chatgpt_account_id，同时准确排除 PAT 与 Agent Identity 账号。
+	"chatgpt_account_id",
+	"plan_type",
+	"auth_mode",
+	"openai_auth_mode",
 }
 
 // modelAvailabilityExtraSubKeys 同理，是判别消费的 extra JSONB 子键白名单：
@@ -257,6 +264,15 @@ var modelAvailabilityExtraSubKeys = []string{
 	// openai_image_size_tiers：生图尺寸档位分流。OpenAIImageSizeTierUnsupported
 	// 用该查询判定“分组里是否有账号允许请求的档位”，缺了它受限账号会被当成不限档位。
 	"openai_image_size_tiers",
+	// openai_copilot_sdk：用于冷回退时排除 Copilot SDK 账号承接 /v1/files 与
+	// codex_video_read 能力判别（修复 PR #1390 遗漏）。
+	"openai_copilot_sdk",
+	// codex_video_read_bridge / video_read_bridge_mode：视频桥接能力判别所需账号级开关。
+	"codex_video_read_bridge",
+	"codex_video_read_bridge_enabled",
+	"video_read_bridge_mode",
+	"openai_responses_mode",
+	"openai_responses_supported",
 }
 
 func appendProjectedJSONColumns(cols []string, alias, column string, keys []string) []string {
@@ -298,6 +314,7 @@ func modelAvailabilityCandidateSelectList(alias string) string {
 		alias + ".priority",
 		alias + ".status",
 		alias + ".schedulable",
+		alias + ".parent_account_id",
 	}
 	cols = appendProjectedJSONColumns(cols, alias, "credentials", modelAvailabilityCredentialsSubKeys)
 	cols = appendProjectedJSONColumns(cols, alias, "extra", modelAvailabilityExtraSubKeys)
@@ -367,14 +384,19 @@ ORDER BY a.priority`, modelAvailabilityCandidateSelectList("a"), platformsClause
 	out := make([]service.Account, 0, 16)
 	for rows.Next() {
 		var acc service.Account
+		var parentAccountID sql.NullInt64
 		subValues := make([]sql.NullString, subKeyCount)
-		dest := make([]any, 0, 7+subKeyCount)
-		dest = append(dest, &acc.ID, &acc.Platform, &acc.Type, &acc.Concurrency, &acc.Priority, &acc.Status, &acc.Schedulable)
+		dest := make([]any, 0, 8+subKeyCount)
+		dest = append(dest, &acc.ID, &acc.Platform, &acc.Type, &acc.Concurrency, &acc.Priority, &acc.Status, &acc.Schedulable, &parentAccountID)
 		for i := range subValues {
 			dest = append(dest, &subValues[i])
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
+		}
+		if parentAccountID.Valid {
+			v := parentAccountID.Int64
+			acc.ParentAccountID = &v
 		}
 
 		// 仅解码白名单子键：与 ListAccountCredentialSubset 相同的扫描策略，
