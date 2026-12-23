@@ -900,9 +900,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	defer stopStreamHeaderKeepalive()
 	siwcCtx := service.WithOpenAISIWCRequiredCapabilities(c.Request.Context(), body)
 	if stagedVideoExpanded {
+		// Only strip server-side video_read (already expanded into frames/audio);
+		// never unconditionally strip HostedTools (preserves user's other hosted
+		// tools such as code_interpreter/file_search/mcp) or VideoReadClient.
 		siwcCtx = service.WithoutOpenAISIWCCapabilityMask(
 			siwcCtx,
-			service.OpenAISIWCCapabilityVideoRead|service.OpenAISIWCCapabilityHostedTools,
+			service.OpenAISIWCCapabilityVideoRead,
 		)
 		if stagedVideoHasAudio {
 			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)

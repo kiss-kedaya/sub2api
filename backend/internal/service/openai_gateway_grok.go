@@ -101,7 +101,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	requestedMaxOutputTokens := 0
 	ctx, releaseGrokSvc := PushServiceRequestBodyRelease(ctx, c, func(_ *Account) {
 		if inGrokStream && !hasEstimatedInputTokens && len(patchedBody) > 0 {
-			estimatedInputTokens, _ = estimateIncompleteResponsesInput(patchedBody, upstreamModel, originalModel)
+			estimatedInputTokens, _ = estimateIncompleteResponsesInputForContext(ctx, patchedBody, upstreamModel, originalModel)
 			requestedMaxOutputTokens = extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses)
 			hasEstimatedInputTokens = true
 		}
@@ -331,7 +331,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 				reqMaxOut = extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses)
 			}
 			outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
-			applyIncompleteOpenAIStreamUsageWithCap(account, streamResult, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
+			applyIncompleteOpenAIStreamUsageWithCapForContext(ctx, account, streamResult, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
 			return preserveOpenAIStreamingResultOnError(buildForwardResult(), err)
 		}
 	} else {
@@ -346,7 +346,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 					usage = &OpenAIUsage{}
 				}
 				outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
-				fillIncompleteStreamUsageWithCapForProtocol(usage, nonStreamResult.incompleteOutputTokens, patchedBody, 0, false, outputCap, false, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
+				fillIncompleteStreamUsageWithCapForContext(ctx, usage, nonStreamResult.incompleteOutputTokens, patchedBody, 0, false, outputCap, false, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 				return buildForwardResult(), err
 			}
 			if clientErr := clientCtx.Err(); clientErr != nil {

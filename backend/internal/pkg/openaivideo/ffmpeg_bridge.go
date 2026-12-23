@@ -11,7 +11,9 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,7 +30,14 @@ const (
 	DefaultFFmpegPath    = "/usr/bin/ffmpeg"
 	DefaultFFprobePath   = "/usr/bin/ffprobe"
 	DefaultBwrapPath     = "/usr/bin/bwrap"
+	DefaultNicePath      = "/usr/bin/nice"
+	DefaultPrlimitPath   = "/usr/bin/prlimit"
 	DefaultBridgeTempDir = "/opt/sub2api/tmp-vbridge"
+
+	// DefaultNiceLevel lowers FFmpeg/FFprobe CPU priority on shared DB/gateway hosts.
+	DefaultNiceLevel = 15
+	// DefaultMaxAddressSpaceBytes caps child virtual memory at 1 GiB (prlimit --as=1073741824).
+	DefaultMaxAddressSpaceBytes int64 = 1 << 30
 
 	// DefaultBridgeMaxConcurrency protects high-baseline hosts (e.g. primary DB host).
 	DefaultBridgeMaxConcurrency = 2
@@ -119,33 +128,44 @@ var allowedAudioCodecs = map[string]struct{}{
 
 // FFmpegBridgeConfig configures the pure-Go (CGO_ENABLED=0) sandboxed FFmpeg bridge.
 type FFmpegBridgeConfig struct {
-	FFmpegPath          string
-	FFprobePath         string
-	BwrapPath           string
-	TempDir             string
-	MaxConcurrency      int
-	QueueTimeout        time.Duration
-	TempDirQuotaBytes   int64
-	PerJobReserveBytes  int64
-	MaxInputBytes       int64
-	FFprobeTimeout      time.Duration
-	FFprobeMaxStdout    int64
-	FFmpegTimeout       time.Duration
-	MaxFrameBytes       int64
-	MaxAudioBytes       int64
-	MaxExpandedBytes    int64
-	CacheMaxEntries     int
-	CacheMaxBytes       int64
-	CacheTTL            time.Duration
-	OrphanSweepInterval time.Duration
-	OrphanMaxAge        time.Duration
+	FFmpegPath           string
+	FFprobePath          string
+	BwrapPath            string
+	NicePath             string
+	PrlimitPath          string
+	MaxAddressSpaceBytes int64
+	TempDir              string
+	MaxConcurrency       int
+	QueueTimeout         time.Duration
+	TempDirQuotaBytes    int64
+	PerJobReserveBytes   int64
+	MaxInputBytes        int64
+	FFprobeTimeout       time.Duration
+	FFprobeMaxStdout     int64
+	FFmpegTimeout        time.Duration
+	MaxFrameBytes        int64
+	MaxAudioBytes        int64
+	MaxExpandedBytes     int64
+	CacheMaxEntries      int
+	CacheMaxBytes        int64
+	CacheTTL             time.Duration
+	OrphanSweepInterval  time.Duration
+	OrphanMaxAge         time.Duration
 
+	// DisableBwrap explicitly opts out of bubblewrap sandboxing (intended for local dev/tests).
+	DisableBwrap bool
+	// RequireBwrap fails closed when BwrapPath does not exist on disk.
+	RequireBwrap bool
+	// DisableResourceLimits skips nice/prlimit wrapping (for tests where host binaries differ).
+	DisableResourceLimits bool
 	// DisableOrphanSweeper disables the background orphan-cleanup goroutine (for unit tests).
 	DisableOrphanSweeper bool
 	// SkipStartupProbe skips probing binaries on construction (for unit tests with custom runners).
 	SkipStartupProbe bool
 	// ForceBwrapAvailable forces bwrap wrapping when SkipStartupProbe is set (for unit tests).
 	ForceBwrapAvailable bool
+	// ForceResourceLimitsAvailable forces nice/prlimit wrapping when SkipStartupProbe is set (for unit tests).
+	ForceResourceLimitsAvailable bool
 
 	// CommandRunner optionally overrides subprocess execution in unit tests while
 	// still receiving the exact *exec.Cmd (path, args, env, SysProcAttr) built by the bridge.
@@ -190,9 +210,14 @@ type ExtractedVideoArtifacts struct {
 // sandboxed single-pass FFmpeg frame + audio extraction with bounded concurrency,
 // atomic temp-dir quota, singleflight deduplication, and bounded LRU caching.
 type FFmpegBridge struct {
-	cfg            FFmpegBridgeConfig
-	available      atomic.Bool
-	bwrapAvailable atomic.Bool
+	cfg               FFmpegBridgeConfig
+	available         atomic.Bool
+	bwrapAvailable    atomic.Bool
+	niceAvailable     atomic.Bool
+	prlimitAvailable  atomic.Bool
+	bwrapProbeFailed  atomic.Bool
+	tempDirInvalid    bool
+	unavailableReason string
 
 	sem           chan struct{}
 	usedTempBytes atomic.Int64
@@ -222,28 +247,37 @@ type sharedVideoFlight struct {
 // availability without ever blocking startup, cleans stale orphan directories,
 // and starts the periodic orphan sweeper.
 func NewFFmpegBridge(cfg FFmpegBridgeConfig) *FFmpegBridge {
-	cfg = normalizeFFmpegBridgeConfig(cfg)
+	cfg, tempDirInvalid := normalizeFFmpegBridgeConfig(cfg)
 	b := &FFmpegBridge{
-		cfg:     cfg,
-		sem:     make(chan struct{}, cfg.MaxConcurrency),
-		cache:   newArtifactLRUCache(cfg.CacheMaxEntries, cfg.CacheMaxBytes, cfg.CacheTTL, cfg.nowFunc),
-		flights: make(map[string]*sharedVideoFlight),
-		now:     cfg.nowFunc,
-		stopCh:  make(chan struct{}),
-		doneCh:  make(chan struct{}),
+		cfg:            cfg,
+		tempDirInvalid: tempDirInvalid,
+		sem:            make(chan struct{}, cfg.MaxConcurrency),
+		cache:          newArtifactLRUCache(cfg.CacheMaxEntries, cfg.CacheMaxBytes, cfg.CacheTTL, cfg.nowFunc),
+		flights:        make(map[string]*sharedVideoFlight),
+		now:            cfg.nowFunc,
+		stopCh:         make(chan struct{}),
+		doneCh:         make(chan struct{}),
 	}
 
-	if cfg.SkipStartupProbe {
+	if tempDirInvalid {
+		b.unavailableReason = fmt.Sprintf("invalid video bridge temp dir %q", cfg.TempDir)
+	} else if cfg.SkipStartupProbe {
 		b.available.Store(true)
-		b.bwrapAvailable.Store(cfg.ForceBwrapAvailable && strings.TrimSpace(cfg.BwrapPath) != "")
+		b.bwrapAvailable.Store(!cfg.DisableBwrap && cfg.ForceBwrapAvailable && strings.TrimSpace(cfg.BwrapPath) != "")
+		if !cfg.DisableResourceLimits && cfg.ForceResourceLimitsAvailable {
+			b.niceAvailable.Store(strings.TrimSpace(cfg.NicePath) != "")
+			b.prlimitAvailable.Store(strings.TrimSpace(cfg.PrlimitPath) != "" && cfg.MaxAddressSpaceBytes > 0)
+		}
 	} else {
 		b.probeToolchain()
 	}
 
 	// Best-effort initial orphan sweep (non-fatal if temp dir does not exist yet).
-	_ = b.SweepOrphanDirs(b.now())
+	if !b.tempDirInvalid {
+		_ = b.SweepOrphanDirs(b.now())
+	}
 
-	if !cfg.DisableOrphanSweeper && cfg.OrphanSweepInterval > 0 {
+	if !cfg.DisableOrphanSweeper && cfg.OrphanSweepInterval > 0 && !b.tempDirInvalid {
 		go b.orphanSweepLoop()
 	} else {
 		close(b.doneCh)
@@ -252,16 +286,67 @@ func NewFFmpegBridge(cfg FFmpegBridgeConfig) *FFmpegBridge {
 	return b
 }
 
-func normalizeFFmpegBridgeConfig(cfg FFmpegBridgeConfig) FFmpegBridgeConfig {
+func cleanBinaryPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if runtime.GOOS == "windows" && strings.HasPrefix(p, "/") {
+		return path.Clean(p)
+	}
+	return filepath.Clean(p)
+}
+
+func normalizeFFmpegBridgeConfig(cfg FFmpegBridgeConfig) (FFmpegBridgeConfig, bool) {
 	if strings.TrimSpace(cfg.FFmpegPath) == "" {
 		cfg.FFmpegPath = DefaultFFmpegPath
+	} else {
+		cfg.FFmpegPath = cleanBinaryPath(cfg.FFmpegPath)
 	}
 	if strings.TrimSpace(cfg.FFprobePath) == "" {
 		cfg.FFprobePath = DefaultFFprobePath
+	} else {
+		cfg.FFprobePath = cleanBinaryPath(cfg.FFprobePath)
 	}
-	if strings.TrimSpace(cfg.TempDir) == "" {
-		cfg.TempDir = DefaultBridgeTempDir
+	if !cfg.DisableBwrap {
+		if strings.TrimSpace(cfg.BwrapPath) == "" && runtime.GOOS == "linux" {
+			cfg.BwrapPath = DefaultBwrapPath
+		} else if strings.TrimSpace(cfg.BwrapPath) != "" {
+			cfg.BwrapPath = cleanBinaryPath(cfg.BwrapPath)
+		}
+	} else {
+		cfg.BwrapPath = ""
 	}
+	if !cfg.DisableResourceLimits {
+		if strings.TrimSpace(cfg.NicePath) == "" && (runtime.GOOS == "linux" || cfg.ForceResourceLimitsAvailable) {
+			cfg.NicePath = DefaultNicePath
+		} else if strings.TrimSpace(cfg.NicePath) != "" {
+			cfg.NicePath = cleanBinaryPath(cfg.NicePath)
+		}
+		if strings.TrimSpace(cfg.PrlimitPath) == "" && (runtime.GOOS == "linux" || cfg.ForceResourceLimitsAvailable) {
+			cfg.PrlimitPath = DefaultPrlimitPath
+		} else if strings.TrimSpace(cfg.PrlimitPath) != "" {
+			cfg.PrlimitPath = cleanBinaryPath(cfg.PrlimitPath)
+		}
+		if cfg.MaxAddressSpaceBytes <= 0 {
+			cfg.MaxAddressSpaceBytes = DefaultMaxAddressSpaceBytes
+		}
+	}
+
+	rawTemp := strings.TrimSpace(cfg.TempDir)
+	if rawTemp == "" {
+		rawTemp = DefaultBridgeTempDir
+	}
+	tempDirInvalid := false
+	cleanedTemp := filepath.Clean(rawTemp)
+	absTemp, absErr := filepath.Abs(cleanedTemp)
+	if absErr != nil || absTemp == "" || absTemp == "/" || absTemp == filepath.VolumeName(absTemp)+string(filepath.Separator) {
+		tempDirInvalid = true
+		cfg.TempDir = cleanedTemp
+	} else {
+		cfg.TempDir = absTemp
+	}
+
 	if cfg.MaxConcurrency <= 0 {
 		cfg.MaxConcurrency = DefaultBridgeMaxConcurrency
 	}
@@ -316,7 +401,7 @@ func normalizeFFmpegBridgeConfig(cfg FFmpegBridgeConfig) FFmpegBridgeConfig {
 	if cfg.nowFunc == nil {
 		cfg.nowFunc = time.Now
 	}
-	return cfg
+	return cfg, tempDirInvalid
 }
 
 // Available reports whether ffmpeg and ffprobe passed startup probing.
@@ -327,6 +412,20 @@ func (b *FFmpegBridge) Available() bool {
 // BwrapAvailable reports whether bubblewrap kernel sandboxing passed startup probing.
 func (b *FFmpegBridge) BwrapAvailable() bool {
 	return b != nil && b.bwrapAvailable.Load()
+}
+
+// BwrapProbeFailed reports whether bwrap existed on disk but failed its startup
+// sandbox probe, causing the bridge to fail closed instead of running unsandboxed.
+func (b *FFmpegBridge) BwrapProbeFailed() bool {
+	return b != nil && b.bwrapProbeFailed.Load()
+}
+
+// UnavailableReason returns a diagnostic reason when Available() is false.
+func (b *FFmpegBridge) UnavailableReason() string {
+	if b == nil {
+		return "bridge is nil"
+	}
+	return b.unavailableReason
 }
 
 // Close stops the background orphan sweeper goroutine cleanly.
@@ -385,50 +484,70 @@ func (b *FFmpegBridge) SweepOrphanDirs(now time.Time) int {
 }
 
 func (b *FFmpegBridge) probeToolchain() {
-	if !isExecutableFile(b.cfg.FFmpegPath) || !isExecutableFile(b.cfg.FFprobePath) {
+	if b.tempDirInvalid {
 		b.available.Store(false)
 		b.bwrapAvailable.Store(false)
 		return
 	}
-
-	probeDir := ""
-	if err := os.MkdirAll(b.cfg.TempDir, 0o700); err == nil {
-		probeDir, _ = os.MkdirTemp(b.cfg.TempDir, bridgeJobDirPrefix+"probe-")
-	}
-	if probeDir == "" {
-		if tmpDir, err := os.MkdirTemp("", bridgeJobDirPrefix+"probe-"); err == nil {
-			probeDir = tmpDir
-		} else {
-			probeDir = os.TempDir()
-		}
-	}
-	if probeDir != os.TempDir() {
-		defer func() { _ = os.RemoveAll(probeDir) }()
-	}
-
-	// Probe bwrap using the exact production Debian 13 golden arguments if configured.
-	useBwrap := false
-	if strings.TrimSpace(b.cfg.BwrapPath) != "" && isExecutableFile(b.cfg.BwrapPath) {
-		ctx, cancel := context.WithTimeout(context.Background(), defaultProbeVersionLimit)
-		cmd := b.buildCommand(ctx, true, probeDir, b.cfg.FFprobePath, []string{"-version"})
-		var outBuf limitedBuffer
-		outBuf.limit = 4096
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &outBuf
-		probeErr := b.runCommand(ctx, cmd)
-		cancel()
-		if probeErr == nil {
-			useBwrap = true
-		}
-	}
-	b.bwrapAvailable.Store(useBwrap)
-
-	if !b.probeBinary(useBwrap, probeDir, b.cfg.FFprobePath) {
+	if !isExecutableFile(b.cfg.FFmpegPath) || !isExecutableFile(b.cfg.FFprobePath) {
 		b.available.Store(false)
+		b.bwrapAvailable.Store(false)
+		b.unavailableReason = "ffmpeg or ffprobe binary not found"
 		return
 	}
-	if !b.probeBinary(useBwrap, probeDir, b.cfg.FFmpegPath) {
+
+	if err := os.MkdirAll(b.cfg.TempDir, 0o700); err != nil {
 		b.available.Store(false)
+		b.bwrapAvailable.Store(false)
+		b.unavailableReason = fmt.Sprintf("cannot initialize temp dir %q: %v", b.cfg.TempDir, err)
+		return
+	}
+	probeDir, err := os.MkdirTemp(b.cfg.TempDir, bridgeJobDirPrefix+"probe-")
+	if err != nil {
+		b.available.Store(false)
+		b.bwrapAvailable.Store(false)
+		b.unavailableReason = fmt.Sprintf("cannot create probe dir in %q: %v", b.cfg.TempDir, err)
+		return
+	}
+	defer func() { _ = os.RemoveAll(probeDir) }()
+
+	useNice := !b.cfg.DisableResourceLimits && b.cfg.NicePath != "" && isExecutableFile(b.cfg.NicePath)
+	usePrlimit := !b.cfg.DisableResourceLimits && b.cfg.PrlimitPath != "" && b.cfg.MaxAddressSpaceBytes > 0 && isExecutableFile(b.cfg.PrlimitPath)
+	b.niceAvailable.Store(useNice)
+	b.prlimitAvailable.Store(usePrlimit)
+
+	// Fail-closed bwrap invariant: when BwrapPath exists on disk, bwrap MUST
+	// succeed; never silently downgrade to unsandboxed host execution.
+	useBwrap := false
+	if !b.cfg.DisableBwrap && b.cfg.BwrapPath != "" {
+		if isExecutableFile(b.cfg.BwrapPath) {
+			useBwrap = true
+		} else if b.cfg.RequireBwrap {
+			b.available.Store(false)
+			b.bwrapAvailable.Store(false)
+			b.bwrapProbeFailed.Store(true)
+			b.unavailableReason = fmt.Sprintf("required bwrap binary %q not found", b.cfg.BwrapPath)
+			return
+		}
+	}
+
+	if useBwrap {
+		if !b.probeBinary(true, probeDir, b.cfg.FFprobePath) || !b.probeBinary(true, probeDir, b.cfg.FFmpegPath) {
+			b.available.Store(false)
+			b.bwrapAvailable.Store(false)
+			b.bwrapProbeFailed.Store(true)
+			b.unavailableReason = fmt.Sprintf("bwrap sandbox probe failed for %q; refusing unsandboxed fallback", b.cfg.BwrapPath)
+			return
+		}
+		b.bwrapAvailable.Store(true)
+		b.available.Store(true)
+		return
+	}
+
+	b.bwrapAvailable.Store(false)
+	if !b.probeBinary(false, probeDir, b.cfg.FFprobePath) || !b.probeBinary(false, probeDir, b.cfg.FFmpegPath) {
+		b.available.Store(false)
+		b.unavailableReason = "ffmpeg or ffprobe version probe failed"
 		return
 	}
 	b.available.Store(true)
@@ -494,6 +613,7 @@ func BuildSanitizedCommandEnv(jobDir string) []string {
 }
 
 // BuildFFprobeArgs constructs the hardened L2 ffprobe invocation arguments.
+// Passes -threads 2 and explicit -i before inPath to prevent flag injection.
 func BuildFFprobeArgs(inPath string) []string {
 	return []string{
 		"-hide_banner",
@@ -502,11 +622,35 @@ func BuildFFprobeArgs(inPath string) []string {
 		"-f", "mov,mp4",
 		"-enable_drefs", "0",
 		"-use_absolute_path", "0",
+		"-threads", "2",
 		"-show_format",
 		"-show_streams",
 		"-of", "json",
-		inPath,
+		"-i", inPath,
 	}
+}
+
+// BuildResourceLimitedCommand wraps binaryPath + toolArgs with Linux nice -n 15
+// and prlimit --as=<maxASBytes> -- when configured, protecting shared DB/gateway
+// hosts from CPU starvation and virtual-memory spikes during video decoding.
+func BuildResourceLimitedCommand(nicePath, prlimitPath string, maxASBytes int64, binaryPath string, toolArgs []string) (string, []string) {
+	execBin := binaryPath
+	execArgs := toolArgs
+	if strings.TrimSpace(prlimitPath) != "" && maxASBytes > 0 {
+		wrapped := make([]string, 0, 3+len(execArgs))
+		wrapped = append(wrapped, fmt.Sprintf("--as=%d", maxASBytes), "--", execBin)
+		wrapped = append(wrapped, execArgs...)
+		execBin = prlimitPath
+		execArgs = wrapped
+	}
+	if strings.TrimSpace(nicePath) != "" {
+		wrapped := make([]string, 0, 3+len(execArgs))
+		wrapped = append(wrapped, "-n", strconv.Itoa(DefaultNiceLevel), execBin)
+		wrapped = append(wrapped, execArgs...)
+		execBin = nicePath
+		execArgs = wrapped
+	}
+	return execBin, execArgs
 }
 
 // BuildFFmpegArgs constructs the hardened L3 single-pass ffmpeg command that
@@ -564,12 +708,22 @@ func BuildFFmpegArgs(inPath, jobDir string, probe VideoProbeInfo) ([]string, int
 }
 
 func (b *FFmpegBridge) buildCommand(ctx context.Context, useBwrap bool, jobDir, binaryPath string, toolArgs []string) *exec.Cmd {
+	nicePath := ""
+	if b.niceAvailable.Load() {
+		nicePath = b.cfg.NicePath
+	}
+	prlimitPath := ""
+	if b.prlimitAvailable.Load() {
+		prlimitPath = b.cfg.PrlimitPath
+	}
+	innerBin, innerArgs := BuildResourceLimitedCommand(nicePath, prlimitPath, b.cfg.MaxAddressSpaceBytes, binaryPath, toolArgs)
+
 	var cmd *exec.Cmd
 	if useBwrap && strings.TrimSpace(b.cfg.BwrapPath) != "" {
-		bwrapArgs := BuildBwrapArgs(jobDir, binaryPath, toolArgs)
+		bwrapArgs := BuildBwrapArgs(jobDir, innerBin, innerArgs)
 		cmd = exec.CommandContext(ctx, b.cfg.BwrapPath, bwrapArgs...)
 	} else {
-		cmd = exec.CommandContext(ctx, binaryPath, toolArgs...)
+		cmd = exec.CommandContext(ctx, innerBin, innerArgs...)
 	}
 	cmd.Dir = jobDir
 	cmd.Stdin = nil
@@ -640,20 +794,26 @@ func (b *FFmpegBridge) extractSingleflight(
 		b.flightsMu.Unlock()
 
 		go func() {
-			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					flight.result = nil
+					flight.err = fmt.Errorf("%w: internal extraction panic: %v", ErrVideoExtractFailed, r)
+				}
+				cancel()
+				close(flight.done)
+
+				b.flightsMu.Lock()
+				if b.flights[cacheKey] == flight {
+					delete(b.flights, cacheKey)
+				}
+				b.flightsMu.Unlock()
+			}()
 			res, err := b.extractUncached(workCtx, declaredBytes, streamInput)
 			if err == nil && res != nil {
 				b.cache.Put(cacheKey, res)
 			}
 			flight.result = res
 			flight.err = err
-			close(flight.done)
-
-			b.flightsMu.Lock()
-			if b.flights[cacheKey] == flight {
-				delete(b.flights, cacheKey)
-			}
-			b.flightsMu.Unlock()
 		}()
 	} else {
 		flight.waiters++

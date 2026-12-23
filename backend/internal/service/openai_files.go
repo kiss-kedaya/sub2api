@@ -70,7 +70,6 @@ const (
 	defaultOpenAIVideoStageTTL                = 15 * time.Minute
 	minOpenAIVideoStageTTL                    = 60 * time.Second
 	maxOpenAIVideoStageTTL                    = 24 * time.Hour
-	openAIFilesStageFallbackFreshWindow       = 10 * time.Minute
 )
 
 var (
@@ -1565,22 +1564,8 @@ func (s *OpenAIGatewayService) hasFreshLocalOpenAIFilesUnsupported(accountID int
 	if cache == nil {
 		return false
 	}
-	mask, hit := cache.get(accountID, now)
-	if !hit || mask&OpenAISIWCCapabilityFiles == 0 {
-		return false
-	}
-	cache.mu.RLock()
-	entry, ok := cache.entries[accountID]
-	ttl := cache.ttl
-	cache.mu.RUnlock()
-	if !ok || entry.isMiss || !now.Before(entry.expiresAt) {
-		return false
-	}
-	if ttl <= 0 {
-		ttl = defaultOpenAISIWCCapabilityTTL
-	}
-	age := ttl - entry.expiresAt.Sub(now)
-	return age >= 0 && age < openAIFilesStageFallbackFreshWindow
+	_, hit, freshMask := cache.getWithFastRejectFreshness(accountID, now)
+	return hit && freshMask&OpenAISIWCCapabilityFiles != 0
 }
 
 // CanFallbackOpenAIVideoUploadToStaging reports whether every persistently

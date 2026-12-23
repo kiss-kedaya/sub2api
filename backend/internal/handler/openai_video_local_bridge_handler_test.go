@@ -103,10 +103,13 @@ func TestOpenAIResponsesLocalVideoBridgeSIWCRoutingSilentVsAudio(t *testing.T) {
 	// #34939 rejects VideoRead | HostedTools | AudioVideo | Files
 	// #30772 rejects VideoRead | Files (supports AudioVideo + Multimodal)
 	videoReadErr := []byte(`{"error":{"code":"codex_unsupported_capability","message":"Unsupported tool type: video_read"}}`)
+	hostedToolErr := []byte(`{"error":{"code":"codex_unsupported_capability","message":"Unsupported tool type: code_interpreter"}}`)
 	audioErr := []byte(`{"error":{"code":"codex_unsupported_capability","message":"Audio input is not supported"}}`)
-	videoReadCtx := service.WithOpenAISIWCRequiredCapabilityMask(context.Background(), service.OpenAISIWCCapabilityVideoRead|service.OpenAISIWCCapabilityHostedTools)
+	videoReadCtx := service.WithOpenAISIWCRequiredCapabilityMask(context.Background(), service.OpenAISIWCCapabilityVideoRead)
+	hostedToolCtx := service.WithOpenAISIWCRequiredCapabilityMask(context.Background(), service.OpenAISIWCCapabilityHostedTools)
 	audioCtx := service.WithOpenAISIWCRequiredCapabilityMask(context.Background(), service.OpenAISIWCCapabilityAudioVideo)
 	h.gatewayService.RecordOpenAISIWCUnsupportedCapability(videoReadCtx, &accSilentOnly, http.StatusBadRequest, videoReadErr)
+	h.gatewayService.RecordOpenAISIWCUnsupportedCapability(hostedToolCtx, &accSilentOnly, http.StatusBadRequest, hostedToolErr)
 	h.gatewayService.RecordOpenAISIWCUnsupportedCapability(audioCtx, &accSilentOnly, http.StatusBadRequest, audioErr)
 	h.gatewayService.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accSilentOnly)
 	h.gatewayService.RecordOpenAISIWCUnsupportedCapability(videoReadCtx, &accWithAudio, http.StatusBadRequest, videoReadErr)
@@ -178,6 +181,30 @@ func TestOpenAIResponsesLocalVideoBridgeSIWCRoutingSilentVsAudio(t *testing.T) {
 	calls = upstream.snapshot()
 	require.Len(t, calls, 2)
 	require.Equal(t, int64(30772), calls[1].AccountID, "audio bridged video must skip audio-vetoed #34939 and route directly to #30772")
+
+	// 3. HostedTools preservation (Major P3-2): when the expanded request retains
+	//    another hosted tool (e.g. code_interpreter), HostedTools MUST stay set
+	//    while VideoRead is cleared, routing away from HostedTools-vetoed #34939 to #30772.
+	hostedExpanded := []byte(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"code_interpreter","container":{"type":"auto"}}],"input":[{"role":"user","content":[{"type":"input_text","text":"[Video metadata]"},{"type":"input_image","image_url":"data:image/jpeg;base64,/9j/"}]}]}`)
+	h.gatewayService.SetVideoBridgeExpander(&detailedVideoExpanderStub{
+		handled: true,
+		res: &service.OpenAIVideoBridgeExpandResult{
+			ExpandedBody:         hostedExpanded,
+			HasAudio:             false,
+			FrameCount:           8,
+			MediaInputTokenFloor: 8 * service.OpenAIVideoBridgeTokensPerFrame,
+		},
+	})
+	cHosted, recHosted := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+	h.Responses(cHosted)
+	require.Equal(t, http.StatusOK, recHosted.Code, recHosted.Body.String())
+
+	hostedMask := service.OpenAISIWCRequiredCapabilitiesFromContext(cHosted.Request.Context())
+	require.NotZero(t, hostedMask&service.OpenAISIWCCapabilityHostedTools, "other hosted tools must keep OpenAISIWCCapabilityHostedTools")
+	require.Zero(t, hostedMask&service.OpenAISIWCCapabilityVideoRead)
+	calls = upstream.snapshot()
+	require.Len(t, calls, 3)
+	require.Equal(t, int64(30772), calls[2].AccountID, "hosted-tool bridged request must skip HostedTools-vetoed #34939 and route to #30772")
 }
 
 func TestOpenAIResponsesLocalVideoBridgeBusyReturns503WithRetryAfter5(t *testing.T) {

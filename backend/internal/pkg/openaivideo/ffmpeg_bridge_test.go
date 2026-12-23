@@ -98,6 +98,79 @@ func TestBuildBwrapArgsIncludesDebian13AlternativesAndLdSoCache(t *testing.T) {
 	require.Contains(t, joined, "--ro-bind /etc/ld.so.cache /etc/ld.so.cache")
 	require.Contains(t, joined, "--proc /proc --dev /dev --tmpfs /tmp")
 	require.Contains(t, joined, "--bind "+jobDir+" "+jobDir+" /usr/bin/ffmpeg -version")
+
+	// Verify BuildFFprobeArgs includes -threads 2 and explicit -i before path.
+	fpArgs := BuildFFprobeArgs("/job/-leading-dash.mp4")
+	fpJoined := strings.Join(fpArgs, " ")
+	require.Contains(t, fpJoined, "-threads 2")
+	require.Contains(t, fpJoined, "-i /job/-leading-dash.mp4")
+
+	// Verify BuildResourceLimitedCommand wraps nice -n 15 + prlimit --as=1073741824.
+	rlBin, rlArgs := BuildResourceLimitedCommand(DefaultNicePath, DefaultPrlimitPath, DefaultMaxAddressSpaceBytes, "/usr/bin/ffmpeg", []string{"-version"})
+	require.Equal(t, DefaultNicePath, rlBin)
+	require.Equal(t, []string{"-n", "15", DefaultPrlimitPath, "--as=1073741824", "--", "/usr/bin/ffmpeg", "-version"}, rlArgs)
+}
+
+func TestFFmpegBridgeBwrapProbeFailureFailsClosed(t *testing.T) {
+	binDir := t.TempDir()
+	fakeFFmpeg := filepath.Join(binDir, "ffmpeg")
+	fakeFFprobe := filepath.Join(binDir, "ffprobe")
+	fakeBwrap := filepath.Join(binDir, "bwrap")
+	require.NoError(t, os.WriteFile(fakeFFmpeg, []byte("bin"), 0o700))
+	require.NoError(t, os.WriteFile(fakeFFprobe, []byte("bin"), 0o700))
+	require.NoError(t, os.WriteFile(fakeBwrap, []byte("bin"), 0o700))
+
+	b := NewFFmpegBridge(FFmpegBridgeConfig{
+		FFmpegPath:           fakeFFmpeg,
+		FFprobePath:          fakeFFprobe,
+		BwrapPath:            fakeBwrap,
+		TempDir:              t.TempDir(),
+		DisableOrphanSweeper: true,
+		CommandRunner: func(_ context.Context, cmd *exec.Cmd) error {
+			// Fail bwrap invocations while bare calls would have succeeded.
+			if cmd.Args[0] == fakeBwrap {
+				return errors.New("bwrap userns denied")
+			}
+			return nil
+		},
+	})
+	defer func() { _ = b.Close() }()
+
+	require.False(t, b.Available(), "bwrap probe failure must fail closed and never silently run unsandboxed")
+	require.False(t, b.BwrapAvailable())
+	require.True(t, b.BwrapProbeFailed())
+	require.Contains(t, b.UnavailableReason(), "refusing unsandboxed fallback")
+}
+
+func TestFFmpegBridgeSingleflightPanicRecoversWithoutDeadlock(t *testing.T) {
+	b := NewFFmpegBridge(FFmpegBridgeConfig{
+		TempDir:              t.TempDir(),
+		SkipStartupProbe:     true,
+		DisableOrphanSweeper: true,
+		CommandRunner: func(_ context.Context, cmd *exec.Cmd) error {
+			if strings.Contains(strings.Join(cmd.Args, " "), "ffprobe") {
+				_, _ = cmd.Stdout.Write([]byte(`{"format":{"duration":"5","nb_streams":1},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":640,"height":360,"avg_frame_rate":"30/1"}]}`))
+				return nil
+			}
+			return os.WriteFile(filepath.Join(cmd.Dir, "frame_01.jpg"), fakeJPEGBytes(128), 0o600)
+		},
+	})
+	defer func() { _ = b.Close() }()
+
+	_, err := b.ExtractFromStream(context.Background(), "panic-key", 100, func(_ context.Context, _ io.Writer) error {
+		panic("boom in stream reader")
+	})
+	require.ErrorIs(t, err, ErrVideoExtractFailed)
+	require.Contains(t, err.Error(), "panic")
+
+	// Subsequent request for the same cache key must not be stuck on a stale flight.
+	mp4 := buildMinimalValidBridgeMP4()
+	art, err := b.ExtractFromStream(context.Background(), "panic-key", int64(len(mp4)), func(_ context.Context, w io.Writer) error {
+		_, writeErr := w.Write(mp4)
+		return writeErr
+	})
+	require.NoError(t, err)
+	require.Len(t, art.Frames, 1)
 }
 
 func TestBuildFFmpegArgsHardenedFlagsAndAudioSwitch(t *testing.T) {
@@ -146,13 +219,14 @@ func TestFFmpegBridgeSanitizesChildEnvAndAppliesBwrap(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	b := NewFFmpegBridge(FFmpegBridgeConfig{
-		FFmpegPath:           "/usr/bin/ffmpeg",
-		FFprobePath:          "/usr/bin/ffprobe",
-		BwrapPath:            "/usr/bin/bwrap",
-		TempDir:              tmpDir,
-		SkipStartupProbe:     true,
-		ForceBwrapAvailable:  true,
-		DisableOrphanSweeper: true,
+		FFmpegPath:                   "/usr/bin/ffmpeg",
+		FFprobePath:                  "/usr/bin/ffprobe",
+		BwrapPath:                    "/usr/bin/bwrap",
+		TempDir:                      tmpDir,
+		SkipStartupProbe:             true,
+		ForceBwrapAvailable:          true,
+		ForceResourceLimitsAvailable: true,
+		DisableOrphanSweeper:         true,
 		CommandRunner: func(_ context.Context, cmd *exec.Cmd) error {
 			mu.Lock()
 			seenCmds = append(seenCmds, cmd)
@@ -200,6 +274,7 @@ func TestFFmpegBridgeSanitizesChildEnvAndAppliesBwrap(t *testing.T) {
 		require.Contains(t, joined, "--ro-bind /etc/alternatives /etc/alternatives")
 		require.Contains(t, joined, "--ro-bind /etc/ld.so.cache /etc/ld.so.cache")
 		require.Contains(t, joined, "--unshare-all")
+		require.Contains(t, joined, "/usr/bin/nice -n 15 /usr/bin/prlimit --as=1073741824 --")
 
 		// Verify strict child env isolation (zero inherited secrets).
 		require.Len(t, cmd.Env, 3)

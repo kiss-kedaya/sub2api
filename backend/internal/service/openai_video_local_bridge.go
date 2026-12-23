@@ -149,11 +149,22 @@ func NewLocalFFmpegVideoBridgeExpander(cfg *config.Config, stageStore OpenAIVide
 		MaxInputBytes:  cfg.Gateway.VideoStageMaxFileBytes,
 	})
 	if !bridge.Available() {
+		reason := bridge.UnavailableReason()
+		bwrapFailed := bridge.BwrapProbeFailed()
 		_ = bridge.Close()
-		logger.L().Warn("openai_video_local_bridge.disabled_toolchain_unavailable",
-			zap.String("ffmpeg_path", cfg.Gateway.VideoBridgeFFmpegPath),
-			zap.String("ffprobe_path", cfg.Gateway.VideoBridgeFFprobePath),
-		)
+		if bwrapFailed {
+			logger.L().Error("openai_video_local_bridge.disabled_bwrap_sandbox_failed",
+				zap.String("bwrap_path", cfg.Gateway.VideoBridgeBwrapPath),
+				zap.String("temp_dir", cfg.Gateway.VideoBridgeTempDir),
+				zap.String("reason", reason),
+			)
+		} else {
+			logger.L().Warn("openai_video_local_bridge.disabled_toolchain_unavailable",
+				zap.String("ffmpeg_path", cfg.Gateway.VideoBridgeFFmpegPath),
+				zap.String("ffprobe_path", cfg.Gateway.VideoBridgeFFprobePath),
+				zap.String("reason", reason),
+			)
+		}
 		return nil
 	}
 	logger.L().Info("openai_video_local_bridge.enabled",
