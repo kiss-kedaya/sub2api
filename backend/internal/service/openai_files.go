@@ -70,7 +70,6 @@ const (
 	defaultOpenAIVideoStageTTL                = 15 * time.Minute
 	minOpenAIVideoStageTTL                    = 60 * time.Second
 	maxOpenAIVideoStageTTL                    = 24 * time.Hour
-	openAIFilesStageFallbackFreshWindow       = 10 * time.Minute
 )
 
 var (
@@ -836,15 +835,28 @@ func (s *OpenAIGatewayService) VideoStageStore() OpenAIVideoStageStore {
 	return s.videoStageStore
 }
 
-// CloseVideoStageStore closes the dedicated video staging Redis client if owned.
+// CloseVideoStageStore closes the dedicated video staging Redis client and any
+// owned local video bridge resources (e.g. orphan temp-dir sweeper).
 func (s *OpenAIGatewayService) CloseVideoStageStore() error {
-	if s == nil || s.videoStageStore == nil {
+	if s == nil {
 		return nil
 	}
-	if closer, ok := s.videoStageStore.(io.Closer); ok {
-		return closer.Close()
+	var firstErr error
+	if s.videoBridgeExpander != nil {
+		if closer, ok := s.videoBridgeExpander.(io.Closer); ok {
+			if err := closer.Close(); err != nil {
+				firstErr = err
+			}
+		}
 	}
-	return nil
+	if s.videoStageStore != nil {
+		if closer, ok := s.videoStageStore.(io.Closer); ok {
+			if err := closer.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
 }
 
 // SetVideoBridgeExpander installs the optional HTTP Responses video bridge
@@ -1552,22 +1564,8 @@ func (s *OpenAIGatewayService) hasFreshLocalOpenAIFilesUnsupported(accountID int
 	if cache == nil {
 		return false
 	}
-	mask, hit := cache.get(accountID, now)
-	if !hit || mask&OpenAISIWCCapabilityFiles == 0 {
-		return false
-	}
-	cache.mu.RLock()
-	entry, ok := cache.entries[accountID]
-	ttl := cache.ttl
-	cache.mu.RUnlock()
-	if !ok || entry.isMiss || !now.Before(entry.expiresAt) {
-		return false
-	}
-	if ttl <= 0 {
-		ttl = defaultOpenAISIWCCapabilityTTL
-	}
-	age := ttl - entry.expiresAt.Sub(now)
-	return age >= 0 && age < openAIFilesStageFallbackFreshWindow
+	_, hit, freshMask := cache.getWithFastRejectFreshness(accountID, now)
+	return hit && freshMask&OpenAISIWCCapabilityFiles != 0
 }
 
 // CanFallbackOpenAIVideoUploadToStaging reports whether every persistently
@@ -1665,10 +1663,11 @@ type OpenAIFilePinnedResolution struct {
 // OpenAIFileRoutingError carries an exact HTTP status & safe client message for
 // file_id validation, ownership, conflict, or pinned-account unavailability.
 type OpenAIFileRoutingError struct {
-	Status  int
-	Code    string
-	Message string
-	Cause   error
+	Status            int
+	Code              string
+	Message           string
+	Cause             error
+	RetryAfterSeconds int
 }
 
 func (e *OpenAIFileRoutingError) Error() string {

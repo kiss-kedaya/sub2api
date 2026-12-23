@@ -72,10 +72,14 @@ func passthroughStreamEventContributesOutput(eventType string) bool {
 // stream's usage from the estimates, with the same rules and output cap as the
 // non-passthrough stream.
 func applyIncompletePassthroughStreamUsageWithCap(account *Account, result *openaiStreamingResultPassthrough, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
+	applyIncompletePassthroughStreamUsageWithCapForContext(context.Background(), account, result, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, model, streamErr)
+}
+
+func applyIncompletePassthroughStreamUsageWithCapForContext(ctx context.Context, account *Account, result *openaiStreamingResultPassthrough, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
 	if result == nil {
 		return
 	}
-	applyIncompleteOpenAIStreamUsageWithCap(account, &openaiStreamingResult{
+	applyIncompleteOpenAIStreamUsageWithCapForContext(ctx, account, &openaiStreamingResult{
 		usage:                    result.usage,
 		responseID:               result.responseID,
 		nonBillableUpstreamError: result.nonBillableUpstreamError,

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -69,6 +70,10 @@ func fillIncompleteStreamUsageWithCap(usage *OpenAIUsage, outputEstimate int, re
 }
 
 func fillIncompleteStreamUsageWithCapForProtocol(usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
+	return fillIncompleteStreamUsageWithCapForContext(context.Background(), usage, outputEstimate, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, protocol, models...)
+}
+
+func fillIncompleteStreamUsageWithCapForContext(ctx context.Context, usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
 	if usage == nil {
 		return 0, 0, 0, 0
 	}
@@ -94,13 +99,15 @@ func fillIncompleteStreamUsageWithCapForProtocol(usage *OpenAIUsage, outputEstim
 		if !hasPrecomputed {
 			if protocol == incompleteProtocolOpenAIResponses {
 				var err error
-				inputTokens, err = estimateIncompleteResponsesInput(requestBody, models...)
+				inputTokens, err = estimateIncompleteResponsesInputForContext(ctx, requestBody, models...)
 				if err != nil {
-					inputTokens = 0
+					inputTokens = applyMediaInputTokenFloorForModels(ctx, 0, requestBody, models...)
 				}
 			} else {
-				inputTokens = estimateRequestInputTokensForProtocol(requestBody, protocol, models...)
+				inputTokens = estimateRequestInputTokensForProtocolWithContext(ctx, requestBody, protocol, models...)
 			}
+		} else if floor := MediaInputTokenFloorFromContext(ctx); floor > 0 && inputTokens < floor {
+			inputTokens = applyMediaInputTokenFloorForModels(ctx, 0, requestBody, models...)
 		}
 		if inputTokens > 0 {
 			split := splitOpenAIIncompleteInput(inputTokens)
@@ -126,6 +133,10 @@ func fillIncompleteStreamUsageWithCapForProtocol(usage *OpenAIUsage, outputEstim
 // closed the stream without a terminal frame, so it may already have billed it, and
 // the handler bills the estimate only if no retry succeeds (issue #456).
 func applyIncompleteOpenAIStreamUsageWithCap(account *Account, result *openaiStreamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
+	applyIncompleteOpenAIStreamUsageWithCapForContext(context.Background(), account, result, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, model, streamErr)
+}
+
+func applyIncompleteOpenAIStreamUsageWithCapForContext(ctx context.Context, account *Account, result *openaiStreamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
 	if streamErr == nil || result == nil || result.usage == nil || !result.incompleteStream {
 		return
 	}
@@ -151,7 +162,7 @@ func applyIncompleteOpenAIStreamUsageWithCap(account *Account, result *openaiStr
 	// (new-api bills the merged prompt at the plain input price), so treating it as
 	// free would leave the operator absorbing the cost (issue #456). Output is billed
 	// only for what was really produced, bounded by request/model output ceilings.
-	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCapForProtocol(result.usage, result.incompleteOutputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, result.hasFinalOutput, incompleteProtocolOpenAIResponses, model)
+	outputTokens, rawOutput, effectiveCap, inputTokens := fillIncompleteStreamUsageWithCapForContext(ctx, result.usage, result.incompleteOutputTokens, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, result.hasFinalOutput, incompleteProtocolOpenAIResponses, model)
 	if outputTokens == 0 && inputTokens == 0 {
 		return
 	}
@@ -375,6 +386,30 @@ func fillDeliveredOpenAIOutputAndZeroInputUsage(
 	protocol incompleteRequestProtocol,
 	models ...string,
 ) (filledOutput, filledInput int) {
+	return fillDeliveredOpenAIOutputAndZeroInputUsageForContext(
+		context.Background(),
+		usage,
+		deliveredOutputTokens,
+		requestBody,
+		precomputedInputTokens,
+		hasPrecomputed,
+		outputCap,
+		protocol,
+		models...,
+	)
+}
+
+func fillDeliveredOpenAIOutputAndZeroInputUsageForContext(
+	ctx context.Context,
+	usage *OpenAIUsage,
+	deliveredOutputTokens int,
+	requestBody []byte,
+	precomputedInputTokens int,
+	hasPrecomputed bool,
+	outputCap int,
+	protocol incompleteRequestProtocol,
+	models ...string,
+) (filledOutput, filledInput int) {
 	if usage == nil {
 		return 0, 0
 	}
@@ -401,14 +436,18 @@ func fillDeliveredOpenAIOutputAndZeroInputUsage(
 			if len(requestBody) > 0 {
 				if protocol == incompleteProtocolOpenAIResponses {
 					var err error
-					inputTokens, err = estimateIncompleteResponsesInput(requestBody, models...)
+					inputTokens, err = estimateIncompleteResponsesInputForContext(ctx, requestBody, models...)
 					if err != nil {
-						inputTokens = 0
+						inputTokens = applyMediaInputTokenFloorForModels(ctx, 0, requestBody, models...)
 					}
 				} else {
-					inputTokens = estimateRequestInputTokensForProtocol(requestBody, protocol, models...)
+					inputTokens = estimateRequestInputTokensForProtocolWithContext(ctx, requestBody, protocol, models...)
 				}
+			} else if floor := MediaInputTokenFloorFromContext(ctx); floor > 0 {
+				inputTokens = applyMediaInputTokenFloorForModels(ctx, 0, requestBody, models...)
 			}
+		} else if floor := MediaInputTokenFloorFromContext(ctx); floor > 0 && inputTokens < floor {
+			inputTokens = applyMediaInputTokenFloorForModels(ctx, 0, requestBody, models...)
 		}
 		if inputTokens > 0 {
 			split := splitOpenAIIncompleteInput(inputTokens)
@@ -444,7 +483,8 @@ func fillCompatDeliveredOutputAndZeroInput(
 		stash.requestedMaxOutputTokens,
 		resolveModelMaxOutputTokens(nil, account, modelList...),
 	)
-	return fillDeliveredOpenAIOutputAndZeroInputUsage(
+	return fillDeliveredOpenAIOutputAndZeroInputUsageForContext(
+		openAIRequestContext(c),
 		usage,
 		deliveredOutputTokens,
 		nil,

@@ -915,15 +915,23 @@ func TestCanFallbackOpenAIVideoUploadToStagingFreshnessAndFailClosed(t *testing.
 	// 3. Confirmed unsupported in this request -> true.
 	require.True(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, map[int64]struct{}{acc.ID: {}}))
 
-	// 4. Fresh local OpenAISIWCCapabilityFiles (<10m) -> true; once aged past 10m -> false.
+	// 4. Fresh local OpenAISIWCCapabilityFiles (<10m via filesRecordedAt) -> true;
+	//    once aged past openAIFilesFastRejectWindow or cold-loaded without filesRecordedAt -> false.
 	svc.RecordOpenAIFilesUnsupportedCapability(ctx, &acc)
 	require.True(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil))
 
 	cache := svc.getOpenAISIWCCapabilityCache()
 	cache.mu.Lock()
 	entry := cache.entries[acc.ID]
-	entry.expiresAt = time.Now().Add(cache.ttl - openAIFilesStageFallbackFreshWindow - time.Minute)
+	entry.filesRecordedAt = time.Now().Add(-openAIFilesFastRejectWindow - time.Minute)
 	cache.entries[acc.ID] = entry
 	cache.mu.Unlock()
 	require.False(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil), "stale (>10m) Files capability record must fail closed")
+
+	cache.mu.Lock()
+	entry = cache.entries[acc.ID]
+	entry.filesRecordedAt = time.Time{}
+	cache.entries[acc.ID] = entry
+	cache.mu.Unlock()
+	require.False(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil), "cold-loaded Files record without local filesRecordedAt must fail closed")
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -729,18 +730,27 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	deferResponsesPricingGuard := responsesPricingGuard.DeferToPostSelection
 
-	// Pre-selection hook reserved for PR-3 local FFmpeg video bridge expansion.
+	// Pre-selection hook for PR-3 local FFmpeg video bridge expansion.
 	// Runs AFTER auth, user concurrency slot, and billing eligibility checks,
 	// and BEFORE inflight balance estimation, preauthorization, SSE keepalive,
 	// and account selection.
+	var (
+		stagedVideoExpanded  bool
+		stagedVideoHasAudio  bool
+		mediaInputTokenFloor int
+		origBodyBytes        = len(body)
+	)
 	if pinnedFile != nil && pinnedFile.IsGatewayStaged {
 		tenant := service.ResolveOpenAIFileTenant(apiKey, subject.UserID)
-		expandedBody, handled, expandErr := h.gatewayService.ExpandStagedVideoRequest(c.Request.Context(), tenant, pinnedFile, body)
+		expandRes, handled, expandErr := h.gatewayService.ExpandStagedVideoRequestDetailed(c.Request.Context(), tenant, pinnedFile, body)
 		if expandErr != nil {
+			if errors.Is(expandErr, context.Canceled) && c.Request.Context().Err() != nil {
+				return
+			}
 			h.writeOpenAIFileRoutingError(c, expandErr, streamStarted)
 			return
 		}
-		if !handled {
+		if !handled || expandRes == nil || len(expandRes.ExpandedBody) == 0 {
 			h.writeOpenAIFileRoutingError(
 				c,
 				service.NewOpenAIStagedFileUnsupportedEndpointError("HTTP /v1/responses (video bridge executor not enabled)"),
@@ -748,13 +758,29 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			)
 			return
 		}
-		body = expandedBody
+		body = expandRes.ExpandedBody
 		forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		pinnedFile = nil
+		stagedVideoExpanded = true
+		stagedVideoHasAudio = expandRes.HasAudio
+		mediaInputTokenFloor = expandRes.MediaInputTokenFloor
+		if mediaInputTokenFloor > 0 {
+			c.Request = c.Request.WithContext(service.WithMediaInputTokenFloor(c.Request.Context(), mediaInputTokenFloor))
+		}
 	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
+	inflightReq := tokenInflightEstimate(c, reqModel, body)
+	if stagedVideoExpanded && mediaInputTokenFloor > 0 {
+		// Combine pre-expansion text bytes with calibrated media input token floor
+		// so inflight reservation neither under-counts tiny synthetic frames nor
+		// over-inflates multi-megabyte base64 data URIs.
+		mediaBytes := mediaInputTokenFloor * service.OpenAIVideoBridgeInflightBytesPerToken
+		if mediaBytes > 0 && origBodyBytes <= math.MaxInt-mediaBytes {
+			inflightReq.BodyBytes = origBodyBytes + mediaBytes
+		}
+	}
+	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightReq)
 	if err != nil {
 		reqLog.Info("openai.inflight_reservation_rejected", zap.Error(err))
 		if writeCodexSpendLimitError(c, err, streamStarted) {
@@ -801,7 +827,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
 	hasVideoReadOrRef := service.HasOpenAIVideoReadOrVideoReferenceRequest(body)
 	hasServerVideoRead := hasVideoReadOrRef && service.HasOpenAIServerVideoReadRequest(body)
-	needsResponses := nativeV2 || legacyCompact || hasVideoReadOrRef
+	needsResponses := nativeV2 || legacyCompact || hasVideoReadOrRef || stagedVideoExpanded
+	if stagedVideoExpanded {
+		// Locally bridged staged videos have already stripped video_read and
+		// expanded input_video_reference; downgrade from FilesResponses to
+		// Responses so standard API-key / SIWC accounts can serve them.
+		hasServerVideoRead = false
+	}
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
 	if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {
 		requiredCapability = service.OpenAIEndpointCapabilityFilesResponses
@@ -867,6 +899,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	defer stopStreamHeaderKeepalive()
 	siwcCtx := service.WithOpenAISIWCRequiredCapabilities(c.Request.Context(), body)
+	if stagedVideoExpanded {
+		// Only strip server-side video_read (already expanded into frames/audio);
+		// never unconditionally strip HostedTools (preserves user's other hosted
+		// tools such as code_interpreter/file_search/mcp) or VideoReadClient.
+		siwcCtx = service.WithoutOpenAISIWCCapabilityMask(
+			siwcCtx,
+			service.OpenAISIWCCapabilityVideoRead,
+		)
+		if stagedVideoHasAudio {
+			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)
+		}
+	}
 	if legacyCompact || nativeV2 {
 		siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityNativeCompaction)
 	}
