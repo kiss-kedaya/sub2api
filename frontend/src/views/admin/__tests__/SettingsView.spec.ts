@@ -354,6 +354,7 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.defaults.platformQuotaNotice": "月限额为 30 天滚动窗口，非自然月",
     "admin.settings.authSourceDefaults.platformQuotasOverride": "平台限额覆盖",
     "admin.settings.authSourceDefaults.platformQuotasOverrideHint": "留空的字段继承「系统默认平台限额」；填 0 表示禁止该窗口使用。",
+    "admin.settings.unsavedChangesCount": "有 {count} 项未保存修改",
   };
   return {
     ...actual,
@@ -3681,6 +3682,88 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(wrapper.find('[data-testid="panel-rate-limit-load-error"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="panel-rate-limit-user-rpm"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="panel-rate-limit-save"]').attributes("disabled")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("does not report false unsaved changes on load when smtp_relays and openai_fast_policy_settings contain undefined optional fields, and resets on discard", async () => {
+    const initialSettings = {
+      ...baseSettingsResponse,
+      site_name: "Sub2API",
+      smtp_dispatch_strategy: "weighted_round_robin" as const,
+      smtp_relays: [
+        {
+          id: "relay-configured-pw",
+          name: "Primary Relay",
+          provider: "smtp" as const,
+          enabled: true,
+          priority: 10,
+          weight: 3,
+          host: "smtp.example.test",
+          port: 587,
+          username: "mailer",
+          password_configured: true,
+          from: "noreply@example.test",
+          from_name: "Sub2API",
+          use_tls: true,
+          max_per_minute: 60,
+          max_per_hour: 600,
+        },
+      ],
+      openai_fast_policy_settings: {
+        rules: [
+          {
+            service_tier: "priority" as const,
+            action: "pass" as const,
+            scope: "all" as const,
+            user_ids: [],
+            model_whitelist: [],
+          },
+          {
+            service_tier: "ultrafast" as const,
+            action: "filter" as const,
+            scope: "all" as const,
+            model_whitelist: ["gpt-5.6-sol"],
+            fallback_action: "pass" as const,
+          },
+        ],
+      },
+    };
+    getSettings.mockResolvedValueOnce(initialSettings);
+    updateSettings.mockImplementationOnce(async (payload) => ({
+      ...initialSettings,
+      ...payload,
+    }));
+
+    const wrapper = mountView();
+    await flushPromises();
+
+    const setupState = (wrapper.vm as unknown as { $?: { setupState?: { unsavedChangesCount?: number } } }).$?.setupState;
+    expect(setupState?.unsavedChangesCount).toBe(0);
+    expect(wrapper.find('[data-testid="settings-unsaved-bar"]').exists()).toBe(false);
+
+    // Editing a single unrelated field reports exactly 1 unsaved change.
+    formOf(wrapper).site_name = "Sub2API Edited";
+    await flushPromises();
+    expect(setupState?.unsavedChangesCount).toBe(1);
+    const bar = wrapper.get('[data-testid="settings-unsaved-bar"]');
+    expect(bar.text()).toContain("有 1 项未保存修改");
+
+    // Clicking Discard resets the form and hides the unsaved banner completely.
+    await wrapper.get('[data-testid="settings-discard-btn"]').trigger("click");
+    await flushPromises();
+    expect(formOf(wrapper).site_name).toBe("Sub2API");
+    expect(setupState?.unsavedChangesCount).toBe(0);
+    expect(wrapper.find('[data-testid="settings-unsaved-bar"]').exists()).toBe(false);
+
+    // Saving a single real change must not spuriously include smtp_relays or openai_fast_policy_settings.
+    formOf(wrapper).site_name = "Sub2API Saved";
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(settingsPayload()).toEqual({ site_name: "Sub2API Saved" });
+    expect(setupState?.unsavedChangesCount).toBe(0);
+    expect(wrapper.find('[data-testid="settings-unsaved-bar"]').exists()).toBe(false);
     wrapper.unmount();
   });
 });

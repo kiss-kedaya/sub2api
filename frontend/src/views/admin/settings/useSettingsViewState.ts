@@ -1579,12 +1579,27 @@ export function useSettingsViewState() {
   const webSearchHydrated = ref(false);
 
   function stableSettingsValue(value: unknown): string {
-    if (Array.isArray(value)) return `[${value.map(stableSettingsValue).join(',')}]`;
-    if (value !== null && typeof value === 'object') {
-      const object = value as Record<string, unknown>;
-      return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${stableSettingsValue(object[key])}`).join(',')}}`;
+    if (Array.isArray(value)) {
+      return `[${value
+        .map((item) =>
+          item === undefined || typeof item === "function" || typeof item === "symbol"
+            ? "null"
+            : stableSettingsValue(item),
+        )
+        .join(",")}]`;
     }
-    return JSON.stringify(value) ?? 'undefined';
+    if (value !== null && typeof value === "object") {
+      const object = value as Record<string, unknown>;
+      return `{${Object.keys(object)
+        .filter((key) => {
+          const prop = object[key];
+          return prop !== undefined && typeof prop !== "function" && typeof prop !== "symbol";
+        })
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${stableSettingsValue(object[key])}`)
+        .join(",")}}`;
+    }
+    return JSON.stringify(value) ?? "undefined";
   }
 
   const expandedProviders = reactive<Record<number, boolean>>({});
