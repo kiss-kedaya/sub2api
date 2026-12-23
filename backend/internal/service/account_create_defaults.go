@@ -269,10 +269,6 @@ func defaultCreateUpstreamRateGuardExtraFromConfig(cfg *APIKeyAccountCreateDefau
 	return out
 }
 
-func defaultCreateUpstreamBalanceAlertExtra() map[string]any {
-	return defaultCreateUpstreamBalanceAlertExtraFromConfig(nil)
-}
-
 // applyAPIKeyAccountCreateDefaults applies the built-in creation defaults (#1257).
 func applyAPIKeyAccountCreateDefaults(
 	platform, accountType string,
