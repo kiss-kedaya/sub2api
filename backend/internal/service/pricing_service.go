@@ -383,6 +383,7 @@ type PricingService struct {
 	cfg                    *config.Config
 	remoteClient           PricingRemoteClient
 	downloadMu             sync.Mutex
+	openRouterSyncMu       sync.Mutex
 	mu                     sync.RWMutex
 	pricingData            map[string]*LiteLLMModelPricing
 	pricingKeys            []string
@@ -399,6 +400,8 @@ type PricingService struct {
 	// fallback/override 文件在最近一次成功重建时的内容指纹，定时器据此判断是否
 	// 需要从本地目录缓存重建叠加层。
 	customFilesHash string
+	// openRouterDecisionsDigest 记录最近一次并入的 OpenRouter 决策模型目录指纹。
+	openRouterDecisionsDigest string
 	// 按 (model, candidate) 去重 OpenAI image fallback 调试日志，避免高频刷屏。
 	imageFallbackLogged      sync.Map
 	imageFallbackLoggedCount atomic.Int32
@@ -463,7 +466,8 @@ func (s *PricingService) Initialize() error {
 		}
 	}
 
-	// 启动定时更新
+	// 启动后台补充同步（OpenRouter 决策模型定价）与定时更新
+	s.maybeStartOpenRouterDecisionStartupSync()
 	s.startUpdateScheduler()
 
 	s.mu.RLock()
@@ -500,11 +504,12 @@ func (s *PricingService) startUpdateScheduler() {
 		return
 	}
 	remoteEnabled := strings.TrimSpace(s.cfg.Pricing.RemoteURL) != ""
+	openRouterEnabled := strings.TrimSpace(s.cfg.Pricing.OpenRouterDecisionsURL) != ""
 	watchCustom := s.hasCustomPricingFiles()
 	if !remoteEnabled {
 		logger.LegacyPrintf("service.pricing", "%s", "[Pricing] Remote sync disabled: pricing remote URL is empty")
 	}
-	if !remoteEnabled && !watchCustom {
+	if !remoteEnabled && !openRouterEnabled && !watchCustom {
 		return
 	}
 
@@ -527,6 +532,9 @@ func (s *PricingService) startUpdateScheduler() {
 						s.catalogDegraded.Store(true)
 						logger.LegacyPrintf("service.pricing", "[Pricing] Sync failed: %v", err)
 					}
+				}
+				if openRouterEnabled {
+					s.syncOpenRouterDecisionPricing(false)
 				}
 				if watchCustom {
 					s.reloadIfCustomFilesChanged()
@@ -751,7 +759,7 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 	// 定价层文件可能在读取期间被替换。只有构建前后指纹一致时才提交，
 	// 否则丢弃这次混合快照并重试，避免短暂应用不匹配的 fallback/override。
 	var data map[string]*LiteLLMModelPricing
-	var fingerprint string
+	var fingerprint, orDigest string
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
 		s.mu.RLock()
@@ -766,7 +774,7 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 		if readErr != nil {
 			return fmt.Errorf("read file failed: %w", readErr)
 		}
-		data, fingerprint, err = s.buildPricingData(body)
+		data, fingerprint, orDigest, err = s.buildPricingDataWithLayers(body)
 		if err != nil {
 			return fmt.Errorf("parse pricing data: %w", err)
 		}
@@ -799,6 +807,7 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 		s.baseNameIndex = baseNameIndex
 		s.baseNameIndexSourceLen = len(data)
 		s.customFilesHash = fingerprint
+		s.openRouterDecisionsDigest = orDigest
 		s.resetImageFallbackLogCache()
 		s.mu.Unlock()
 
@@ -942,7 +951,7 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 			remoteHash[:min(8, len(remoteHash))], dataHashStr[:8])
 	}
 
-	data, customFilesHash, err := s.buildPricingData(body)
+	data, customFilesHash, orDigest, err := s.buildPricingDataWithLayers(body)
 	if err != nil {
 		return fmt.Errorf("parse pricing data: %w", err)
 	}
@@ -996,6 +1005,7 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 	s.localBodyDigest = diskDigest
 	s.catalogGen++
 	s.customFilesHash = customFilesHash
+	s.openRouterDecisionsDigest = orDigest
 	s.resetImageFallbackLogCache()
 	s.mu.Unlock()
 	s.catalogDegraded.Store(len(data) == 0)
@@ -1515,19 +1525,24 @@ func (s *PricingService) mergeOverrideOnlyModels(data map[string]*LiteLLMModelPr
 	return data
 }
 
-// buildPricingData 解析目录正文并依次叠加 fallback、override-only 与 Anthropic 1h 缓存推导，
-// 返回合并结果与叠加层文件指纹。指纹在合并读取之前采样：并发改文件只会让存下的指纹落后于
-// 实际合并的数据、不会领先，下一轮定时比对因此会再次重建。
+// buildPricingData 解析目录正文并依次叠加 fallback、OpenRouter 决策模型目录、
+// override-only 与 Anthropic 1h 缓存推导，返回合并结果与叠加层文件指纹。
 func (s *PricingService) buildPricingData(body []byte) (map[string]*LiteLLMModelPricing, string, error) {
+	data, fingerprint, _, err := s.buildPricingDataWithLayers(body)
+	return data, fingerprint, err
+}
+
+func (s *PricingService) buildPricingDataWithLayers(body []byte) (map[string]*LiteLLMModelPricing, string, string, error) {
 	fingerprint := s.customPricingFilesFingerprint()
 	data, err := s.parsePricingData(body)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	data = s.mergeFallbackPricingData(data)
+	data, orDigest := s.mergeOpenRouterDecisionPricingData(data)
 	data = s.mergeOverrideOnlyModels(data)
 	s.deriveMissingAnthropic1hCacheWritePrices(data)
-	return data, fingerprint, nil
+	return data, fingerprint, orDigest, nil
 }
 
 // loadPricingData 从本地文件加载价格数据
@@ -1540,7 +1555,7 @@ func (s *PricingService) loadPricingData(filePath string) error {
 }
 
 func (s *PricingService) loadPricingDataFromBytes(data []byte, filePath string) error {
-	pricingData, customFilesHash, err := s.buildPricingData(data)
+	pricingData, customFilesHash, orDigest, err := s.buildPricingDataWithLayers(data)
 	if err != nil {
 		return fmt.Errorf("parse pricing data: %w", err)
 	}
@@ -1578,6 +1593,7 @@ func (s *PricingService) loadPricingDataFromBytes(data []byte, filePath string) 
 	}
 	s.catalogGen++
 	s.customFilesHash = customFilesHash
+	s.openRouterDecisionsDigest = orDigest
 	s.resetImageFallbackLogCache()
 
 	var info os.FileInfo
@@ -2699,7 +2715,9 @@ func (s *PricingService) SetCatalogDegraded(degraded bool) {
 
 // ForceUpdate 强制更新
 func (s *PricingService) ForceUpdate() error {
-	return s.downloadPricingData()
+	err := s.downloadPricingData()
+	s.syncOpenRouterDecisionPricing(true)
+	return err
 }
 
 // getPricingFilePath 获取价格文件路径

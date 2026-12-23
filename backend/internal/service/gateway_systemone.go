@@ -11,6 +11,8 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type SystemOneForwardResult struct {
@@ -43,7 +45,23 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	if err != nil {
 		return nil, err
 	}
-	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, key, body)
+	requestedModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	if requestedModel == "" {
+		requestedModel = typesafe.JevLatestModel
+	}
+	mappedModel := strings.TrimSpace(account.GetMappedModel(requestedModel))
+	if mappedModel == "" {
+		mappedModel = requestedModel
+	}
+	forwardBody := body
+	if mappedModel != requestedModel && gjson.GetBytes(body, "model").Exists() {
+		if updated, setErr := sjson.SetBytes(body, "model", mappedModel); setErr == nil {
+			forwardBody = updated
+		}
+	}
+	SetOpsUpstreamModel(c, mappedModel)
+
+	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, key, forwardBody)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +81,7 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL)
+		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL, mappedModel)
 	}
 
 	decoded, err := typesafe.DecodeSystemOneResponse(resp.Body)
@@ -86,13 +104,18 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 		})
 		return nil, err
 	}
-	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, typesafe.JevLatestModel)
+	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, mappedModel)
 	return &SystemOneForwardResult{
 		ForwardResult: ForwardResult{
-			RequestID:             resp.Header.Get("x-request-id"),
-			UpstreamHeaders:       resp.Header.Clone(),
-			Usage:                 ClaudeUsage{InputTokens: decoded.Usage.InputTokens, OutputTokens: decoded.Usage.OutputTokens},
-			Model:                 typesafe.JevLatestModel,
+			RequestID:       resp.Header.Get("x-request-id"),
+			UpstreamHeaders: resp.Header.Clone(),
+			Usage: ClaudeUsage{
+				InputTokens:          decoded.Usage.InputTokens,
+				OutputTokens:         decoded.Usage.OutputTokens,
+				CacheReadInputTokens: decoded.Usage.CacheReadInputTokens,
+			},
+			Model:                 requestedModel,
+			UpstreamModel:         mappedModel,
 			UpstreamResponseModel: decoded.Model,
 			Duration:              time.Since(started),
 		},
@@ -120,7 +143,7 @@ func IsSystemOneRequestErrorStatus(status int) bool {
 // goes through the account error policy (custom error codes, temporary
 // unschedulable rules, pool mode) and fails over when the status is retryable
 // or the policy took the account out of rotation.
-func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL string) error {
+func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL, model string) error {
 	respBody, _ := s.readUpstreamErrorBody(resp)
 	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
@@ -143,9 +166,12 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 		return &SystemOneUpstreamError{StatusCode: resp.StatusCode}
 	}
 
+	if strings.TrimSpace(model) == "" {
+		model = typesafe.JevLatestModel
+	}
 	shouldDisable := false
 	if s.rateLimitService != nil {
-		shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, typesafe.JevLatestModel)
+		shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, model)
 	}
 	if !shouldDisable && !s.shouldFailoverUpstreamError(resp.StatusCode) {
 		appendOpsUpstreamError(c, event)

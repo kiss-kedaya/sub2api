@@ -38,8 +38,8 @@ func ValidateSystemOneRequest(body []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if model != JevLatestModel {
-		return "", fmt.Errorf("model must be %s", JevLatestModel)
+	if strings.TrimSpace(model) != model || hasSystemOneControlChars(model) {
+		return "", errors.New("model must not contain leading/trailing whitespace or control characters")
 	}
 	if err := validateStringObjectOrArray(envelope.State, "state"); err != nil {
 		return "", err
@@ -147,6 +147,15 @@ func requiredString(raw json.RawMessage, name string) (string, error) {
 		return "", fmt.Errorf("%s must be a non-empty string", name)
 	}
 	return value, nil
+}
+
+func hasSystemOneControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func validateStringObjectOrArray(raw json.RawMessage, name string) error {

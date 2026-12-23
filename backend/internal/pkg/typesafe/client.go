@@ -38,8 +38,9 @@ type Result struct {
 }
 
 type Usage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	InputTokens          int `json:"input_tokens"`
+	OutputTokens         int `json:"output_tokens"`
+	CacheReadInputTokens int `json:"cache_read_input_tokens,omitempty"`
 }
 
 type SystemOneResponse struct {
@@ -96,12 +97,30 @@ func DecodeSystemOneResponse(r io.Reader) (*SystemOneResponse, error) {
 	_ = json.Unmarshal(envelope["model"], &model)
 	var usage map[string]json.RawMessage
 	_ = json.Unmarshal(envelope["usage"], &usage)
+	inputTokens := systemOneTokenCount(usage["input_tokens"])
+	outputTokens := systemOneTokenCount(usage["output_tokens"])
+	cacheReadTokens := systemOneTokenCount(usage["cache_read_input_tokens"])
+	if cacheReadTokens == 0 && len(usage["input_tokens_details"]) > 0 {
+		var details map[string]json.RawMessage
+		if json.Unmarshal(usage["input_tokens_details"], &details) == nil {
+			if cached := systemOneTokenCount(details["cached_tokens"]); cached > 0 {
+				cacheReadTokens = cached
+				// OpenRouter / OpenAI input_tokens includes cached_tokens; avoid double-counting.
+				if inputTokens >= cached {
+					inputTokens -= cached
+				} else {
+					inputTokens = 0
+				}
+			}
+		}
+	}
 	return &SystemOneResponse{
 		Body:  body,
 		Model: model,
 		Usage: Usage{
-			InputTokens:  systemOneTokenCount(usage["input_tokens"]),
-			OutputTokens: systemOneTokenCount(usage["output_tokens"]),
+			InputTokens:          inputTokens,
+			OutputTokens:         outputTokens,
+			CacheReadInputTokens: cacheReadTokens,
 		},
 	}, nil
 }

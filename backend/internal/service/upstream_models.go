@@ -2017,7 +2017,20 @@ func (s *AccountTestService) buildTypeSafeUpstreamModelsRequest(ctx context.Cont
 		return nil, newUpstreamModelSyncConfigError("Invalid TypeSafe base URL", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, buildOpenAIModelsURL(normalizedBaseURL), nil)
+	modelsURL := buildOpenAIModelsURL(normalizedBaseURL)
+	if parsedURL, parseErr := url.Parse(modelsURL); parseErr == nil {
+		host := strings.ToLower(strings.TrimSpace(parsedURL.Hostname()))
+		if host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai") {
+			q := parsedURL.Query()
+			if strings.TrimSpace(q.Get("output_modalities")) == "" {
+				q.Set("output_modalities", "decisions")
+				parsedURL.RawQuery = q.Encode()
+				modelsURL = parsedURL.String()
+			}
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
 	if err != nil {
 		return nil, newUpstreamModelSyncConfigError("Invalid TypeSafe model list URL", err)
 	}

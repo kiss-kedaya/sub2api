@@ -1823,7 +1823,7 @@ func TestSyncUpstreamModelCatalog_TypeSafeOpenRouterObjectReasoningAndMetadata(t
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, upstream.requests)
-	require.Equal(t, "https://openrouter.ai/api/v1/models", upstream.requests[0].URL.String())
+	require.Equal(t, "https://openrouter.ai/api/v1/models?output_modalities=decisions", upstream.requests[0].URL.String())
 	require.Equal(t, "Bearer openrouter-key-val", upstream.requests[0].Header.Get("Authorization"))
 	require.Equal(t, []string{"anthropic/claude-opus-5.6", "openai/gpt-6.2-cyber", "typesafe/jev-router"}, catalog.Models)
 
