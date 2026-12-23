@@ -58,12 +58,14 @@ const (
 	SourceCustom = "custom"
 	SourceOKXC2C = "okx_c2c"
 
-	requestTimeout   = 8 * time.Second
-	maxAttempts      = 3
-	defaultBackoff   = 150 * time.Millisecond
-	maxBodyBytes     = 2 << 20
-	maxValidRate     = 1000
-	defaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	requestTimeout       = 8 * time.Second
+	defaultDualPeerGrace = 3 * time.Second
+	maxAttempts          = 3
+	defaultBackoff       = 150 * time.Millisecond
+	maxBodyBytes         = 2 << 20
+	maxAPICodeLen        = 32
+	maxValidRate         = 1000
+	defaultUserAgent     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
 var (
@@ -146,6 +148,7 @@ type Provider struct {
 	client          *http.Client
 	customClient    bool
 	cacheTTL        time.Duration
+	dualPeerGrace   time.Duration
 	now             func() time.Time
 	sleep           func(time.Duration)
 	sleepBase       time.Duration
@@ -166,6 +169,17 @@ type Option func(*Provider)
 func WithBinanceEndpoint(endpoint string) Option {
 	return func(p *Provider) {
 		p.binanceEndpoint = strings.TrimSpace(endpoint)
+	}
+}
+
+// WithDualPeerGrace bounds how long dual-exchange fetches wait for the slower
+// peer after the first exchange succeeds before cancelling the slow peer and
+// degrading to the healthy exchange's 5-tier average.
+func WithDualPeerGrace(d time.Duration) Option {
+	return func(p *Provider) {
+		if d > 0 {
+			p.dualPeerGrace = d
+		}
 	}
 }
 
@@ -249,6 +263,7 @@ func New(endpoint string, opts ...Option) *Provider {
 		binanceEndpoint: binanceEndpoint,
 		client:          defaultHTTPClient(),
 		cacheTTL:        CacheTTL,
+		dualPeerGrace:   defaultDualPeerGrace,
 		now:             time.Now,
 		sleepBase:       defaultBackoff,
 	}
@@ -275,6 +290,7 @@ func NewDual(okxEndpoint, binanceEndpoint string, opts ...Option) *Provider {
 		binanceEndpoint: binanceEndpoint,
 		client:          defaultHTTPClient(),
 		cacheTTL:        CacheTTL,
+		dualPeerGrace:   defaultDualPeerGrace,
 		now:             time.Now,
 		sleepBase:       defaultBackoff,
 	}
@@ -367,6 +383,7 @@ type exchangeQuote struct {
 	avg          decimal.Decimal
 	samplePrices []decimal.Decimal
 	totalOrders  int
+	observedAt   time.Time
 }
 
 func (p *Provider) fetchQuote(ctx context.Context) (Quote, error) {
@@ -392,23 +409,78 @@ func (p *Provider) fetchQuote(ctx context.Context) (Quote, error) {
 		return p.buildSingleExchangeQuote(res, false), nil
 	}
 
-	// Dual-exchange mode: fetch OKX (lowest 5) and Binance (lowest 5) in parallel.
-	var (
-		wg         sync.WaitGroup
-		okxRes     exchangeQuote
-		okxErr     error
-		binanceRes exchangeQuote
-		binanceErr error
-	)
+	// Dual-exchange mode: fetch OKX (lowest 5) and Binance (lowest 5) in parallel
+	// under independent cancellable child contexts. Once either exchange succeeds,
+	// give the slower peer at most dualPeerGrace before cancelling it so a single
+	// hanging/packet-dropping exchange never stalls callers past their deadline.
+	okxCtx, cancelOKX := context.WithCancel(ctx)
+	defer cancelOKX()
+	binanceCtx, cancelBinance := context.WithCancel(ctx)
+	defer cancelBinance()
+
+	type exchangeOutcome struct {
+		isOKX bool
+		res   exchangeQuote
+		err   error
+	}
+	results := make(chan exchangeOutcome, 2)
+
+	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		okxRes, okxErr = p.fetchExchangeWithRetry(ctx, p.endpoint, PerExchangeOrderCount, p.fetchOKX)
+		res, err := p.fetchExchangeWithRetry(okxCtx, p.endpoint, PerExchangeOrderCount, p.fetchOKX)
+		results <- exchangeOutcome{isOKX: true, res: res, err: err}
 	}()
 	go func() {
 		defer wg.Done()
-		binanceRes, binanceErr = p.fetchExchangeWithRetry(ctx, p.binanceEndpoint, PerExchangeOrderCount, p.fetchBinance)
+		res, err := p.fetchExchangeWithRetry(binanceCtx, p.binanceEndpoint, PerExchangeOrderCount, p.fetchBinance)
+		results <- exchangeOutcome{isOKX: false, res: res, err: err}
 	}()
+
+	var (
+		okxRes, binanceRes exchangeQuote
+		okxErr, binanceErr error
+	)
+	record := func(o exchangeOutcome) {
+		if o.isOKX {
+			okxRes, okxErr = o.res, o.err
+		} else {
+			binanceRes, binanceErr = o.res, o.err
+		}
+	}
+
+	first := <-results
+	record(first)
+
+	if first.err == nil {
+		grace := p.dualPeerGrace
+		if grace <= 0 {
+			grace = defaultDualPeerGrace
+		}
+		timer := time.NewTimer(grace)
+		select {
+		case second := <-results:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			record(second)
+		case <-timer.C:
+			if first.isOKX {
+				cancelBinance()
+			} else {
+				cancelOKX()
+			}
+			second := <-results
+			record(second)
+		}
+	} else {
+		second := <-results
+		record(second)
+	}
 	wg.Wait()
 
 	switch {
@@ -429,7 +501,7 @@ func (p *Provider) fetchQuote(ctx context.Context) (Quote, error) {
 		for _, price := range combined {
 			samplePrices = append(samplePrices, price.String())
 		}
-		observedAt := p.now().UTC()
+		observedAt := earliestObservedAt(okxRes.observedAt, binanceRes.observedAt, p.now().UTC())
 		return Quote{
 			Rate:               avg,
 			OKXRate:            &okxAvg,
@@ -453,8 +525,27 @@ func (p *Provider) fetchQuote(ctx context.Context) (Quote, error) {
 	}
 }
 
+func earliestObservedAt(a, b, fallback time.Time) time.Time {
+	switch {
+	case !a.IsZero() && !b.IsZero():
+		if b.Before(a) {
+			return b.UTC()
+		}
+		return a.UTC()
+	case !a.IsZero():
+		return a.UTC()
+	case !b.IsZero():
+		return b.UTC()
+	default:
+		return fallback.UTC()
+	}
+}
+
 func (p *Provider) buildSingleExchangeQuote(res exchangeQuote, isOKX bool) Quote {
-	observedAt := p.now().UTC()
+	observedAt := res.observedAt.UTC()
+	if observedAt.IsZero() {
+		observedAt = p.now().UTC()
+	}
 	avg := res.avg
 	samplePrices := make([]string, 0, len(res.samplePrices))
 	for _, price := range res.samplePrices {
@@ -567,7 +658,11 @@ func (c *apiCode) UnmarshalJSON(data []byte) error {
 		if err := json.Unmarshal(trimmed, &s); err != nil {
 			return err
 		}
-		*c = apiCode(strings.TrimSpace(s))
+		code := strings.TrimSpace(s)
+		if len(code) > maxAPICodeLen {
+			return fmt.Errorf("c2c api code exceeds %d bytes", maxAPICodeLen)
+		}
+		*c = apiCode(code)
 		return nil
 	}
 	var num json.Number
@@ -576,10 +671,14 @@ func (c *apiCode) UnmarshalJSON(data []byte) error {
 	if err := dec.Decode(&num); err != nil {
 		return err
 	}
-	if _, err := strconv.ParseInt(num.String(), 10, 64); err != nil {
-		return fmt.Errorf("invalid c2c api numeric code %q", num.String())
+	rawNum := num.String()
+	if len(rawNum) > maxAPICodeLen {
+		return fmt.Errorf("c2c api numeric code exceeds %d bytes", maxAPICodeLen)
 	}
-	*c = apiCode(num.String())
+	if _, err := strconv.ParseInt(rawNum, 10, 64); err != nil {
+		return fmt.Errorf("invalid c2c api numeric code %q", rawNum)
+	}
+	*c = apiCode(rawNum)
 	return nil
 }
 
@@ -790,7 +889,12 @@ func (p *Provider) fetchOKX(ctx context.Context, endpoint string, sampleLimit in
 	if len(prices) == 0 {
 		return exchangeQuote{}, fmt.Errorf("okx c2c response contained no valid sell prices")
 	}
-	return averageLowestPrices(prices, sampleLimit)
+	res, err := averageLowestPrices(prices, sampleLimit)
+	if err != nil {
+		return exchangeQuote{}, err
+	}
+	res.observedAt = p.now().UTC()
+	return res, nil
 }
 
 func (p *Provider) fetchBinance(ctx context.Context, endpoint string, sampleLimit int) (exchangeQuote, error) {
@@ -820,7 +924,12 @@ func (p *Provider) fetchBinance(ctx context.Context, endpoint string, sampleLimi
 	if len(prices) == 0 {
 		return exchangeQuote{}, fmt.Errorf("binance c2c response contained no valid buy prices")
 	}
-	return averageLowestPrices(prices, sampleLimit)
+	res, err := averageLowestPrices(prices, sampleLimit)
+	if err != nil {
+		return exchangeQuote{}, err
+	}
+	res.observedAt = p.now().UTC()
+	return res, nil
 }
 
 const (

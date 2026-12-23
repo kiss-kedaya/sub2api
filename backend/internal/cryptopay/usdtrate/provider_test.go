@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -742,6 +743,347 @@ func TestProviderDualConcurrentRaceSafety(t *testing.T) {
 	}
 	require.EqualValues(t, 1, okxHits.Load())
 	require.EqualValues(t, 1, binanceHits.Load())
+}
+
+func TestProviderDualFastDegradesWhenOnePeerHangs(t *testing.T) {
+	restore := SetAllowPrivateForTest(true)
+	t.Cleanup(restore)
+
+	t.Run("cancels hanging Binance peer after grace window and degrades to OKX", func(t *testing.T) {
+		peerCancelled := make(chan struct{}, 1)
+		okxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(okxPayload("6.62", "6.62", "6.62", "6.62", "6.62"))
+		}))
+		t.Cleanup(okxSrv.Close)
+
+		binanceRelease := make(chan struct{})
+		releaseBinance := sync.OnceFunc(func() { close(binanceRelease) })
+		binanceSrv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			// Drain POST body so net/http HTTP/1.1 starts backgroundRead and
+			// propagates client TCP cancellation to r.Context().
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+				select {
+				case peerCancelled <- struct{}{}:
+				default:
+				}
+			case <-binanceRelease:
+			}
+		}))
+		t.Cleanup(func() {
+			releaseBinance()
+			binanceSrv.Close()
+		})
+
+		p := NewDual(okxSrv.URL, binanceSrv.URL,
+			WithDualPeerGrace(60*time.Millisecond),
+			WithBackoff(time.Millisecond),
+		)
+		start := time.Now()
+		q, err := p.Quote(t.Context())
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		require.Less(t, elapsed, 2*time.Second, "hanging peer must be cancelled after dualPeerGrace rather than stalling 24s")
+		require.Equal(t, "6.62", q.Rate.String())
+		require.NotNil(t, q.OKXRate)
+		require.Equal(t, 5, q.OKXSampleCount)
+		require.Nil(t, q.BinanceRate)
+		require.Equal(t, 0, q.BinanceSampleCount)
+
+		select {
+		case <-peerCancelled:
+		case <-time.After(time.Second):
+			t.Fatal("hanging Binance peer request was not cancelled cleanly")
+		}
+	})
+
+	t.Run("cancels hanging OKX peer after grace window and degrades to Binance", func(t *testing.T) {
+		peerCancelled := make(chan struct{}, 1)
+		okxRelease := make(chan struct{})
+		releaseOKX := sync.OnceFunc(func() { close(okxRelease) })
+		okxSrv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			select {
+			case <-r.Context().Done():
+				select {
+				case peerCancelled <- struct{}{}:
+				default:
+				}
+			case <-okxRelease:
+			}
+		}))
+		t.Cleanup(func() {
+			releaseOKX()
+			okxSrv.Close()
+		})
+
+		binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(binancePricesPayload("6.60", "6.60", "6.60", "6.60", "6.60"))
+		}))
+		t.Cleanup(binanceSrv.Close)
+
+		p := NewDual(okxSrv.URL, binanceSrv.URL,
+			WithDualPeerGrace(60*time.Millisecond),
+			WithBackoff(time.Millisecond),
+		)
+		start := time.Now()
+		q, err := p.Quote(t.Context())
+		elapsed := time.Since(start)
+		require.NoError(t, err)
+		require.Less(t, elapsed, 2*time.Second)
+		require.Equal(t, "6.6", q.Rate.String())
+		require.Nil(t, q.OKXRate)
+		require.Equal(t, 0, q.OKXSampleCount)
+		require.NotNil(t, q.BinanceRate)
+		require.Equal(t, 5, q.BinanceSampleCount)
+
+		select {
+		case <-peerCancelled:
+		case <-time.After(time.Second):
+			t.Fatal("hanging OKX peer request was not cancelled cleanly")
+		}
+	})
+}
+
+func TestProviderQuoteAtTracksPerExchangeObservationTime(t *testing.T) {
+	restore := SetAllowPrivateForTest(true)
+	t.Cleanup(restore)
+
+	t.Run("dual quote uses earliest per-exchange observation timestamp", func(t *testing.T) {
+		t1 := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+		t2 := t1.Add(5 * time.Second)
+		var clockMu sync.Mutex
+		now := t1
+		clock := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		setClock := func(v time.Time) {
+			clockMu.Lock()
+			now = v
+			clockMu.Unlock()
+		}
+
+		okxResponded := make(chan struct{})
+		releaseBinance := make(chan struct{})
+		releaseOnce := sync.OnceFunc(func() { close(releaseBinance) })
+		t.Cleanup(releaseOnce)
+
+		okxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(okxPayload("6.62", "6.62", "6.62", "6.62", "6.62"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			close(okxResponded)
+		}))
+		t.Cleanup(okxSrv.Close)
+
+		binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			<-releaseBinance
+			_, _ = w.Write(binancePricesPayload("6.60", "6.60", "6.60", "6.60", "6.60"))
+		}))
+		t.Cleanup(binanceSrv.Close)
+
+		p := NewDual(okxSrv.URL, binanceSrv.URL,
+			WithClock(clock),
+			WithDualPeerGrace(2*time.Second),
+			WithBackoff(time.Millisecond),
+		)
+
+		done := make(chan Quote, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			q, err := p.Quote(t.Context())
+			if err != nil {
+				errCh <- err
+				return
+			}
+			done <- q
+		}()
+
+		<-okxResponded
+		// Give OKX client goroutine a moment to finish decoding and stamp t1 before advancing clock to t2.
+		time.Sleep(30 * time.Millisecond)
+		setClock(t2)
+		releaseOnce()
+
+		select {
+		case err := <-errCh:
+			require.NoError(t, err)
+		case q := <-done:
+			require.Equal(t, "6.61", q.Rate.String())
+			require.Equal(t, t1, q.At, "dual quote At must be min(okxAt, binanceAt)")
+			require.Equal(t, t1.Add(CacheTTL), q.ExpiresAt)
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for dual quote")
+		}
+	})
+
+	t.Run("slow degraded Quote cannot overwrite a newer concurrent Refresh", func(t *testing.T) {
+		t1 := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+		t2 := t1.Add(2 * time.Second)
+		t3 := t1.Add(4 * time.Second)
+		var clockMu sync.Mutex
+		now := t1
+		clock := func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		}
+		setClock := func(v time.Time) {
+			clockMu.Lock()
+			now = v
+			clockMu.Unlock()
+		}
+
+		var phase atomic.Int32 // 0: slow Quote (OKX=6.60, Binance hangs); 1: fast Refresh (both=6.75)
+		okxFirstDone := make(chan struct{})
+		okxFirstOnce := sync.OnceFunc(func() { close(okxFirstDone) })
+
+		okxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if phase.Load() == 0 {
+				_, _ = w.Write(okxPayload("6.60", "6.60", "6.60", "6.60", "6.60"))
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				okxFirstOnce()
+				return
+			}
+			_, _ = w.Write(okxPayload("6.75", "6.75", "6.75", "6.75", "6.75"))
+		}))
+		t.Cleanup(okxSrv.Close)
+
+		binanceHangRelease := make(chan struct{})
+		releaseBinanceHang := sync.OnceFunc(func() { close(binanceHangRelease) })
+		binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			if phase.Load() == 0 {
+				select {
+				case <-r.Context().Done():
+				case <-binanceHangRelease:
+				}
+				return
+			}
+			_, _ = w.Write(binancePricesPayload("6.75", "6.75", "6.75", "6.75", "6.75"))
+		}))
+		t.Cleanup(func() {
+			releaseBinanceHang()
+			binanceSrv.Close()
+		})
+
+		p := NewDual(okxSrv.URL, binanceSrv.URL,
+			WithClock(clock),
+			WithDualPeerGrace(250*time.Millisecond),
+			WithBackoff(time.Millisecond),
+		)
+
+		slowDone := make(chan Quote, 1)
+		slowErr := make(chan error, 1)
+		go func() {
+			q, err := p.Quote(t.Context())
+			if err != nil {
+				slowErr <- err
+				return
+			}
+			slowDone <- q
+		}()
+
+		<-okxFirstDone
+		time.Sleep(30 * time.Millisecond)
+
+		// Advance clock to t2 and complete a fresh Refresh with 6.75 while slow Quote is still in peer grace wait.
+		phase.Store(1)
+		setClock(t2)
+		refreshed, err := p.Refresh(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "6.75", refreshed.Rate.String())
+		require.Equal(t, t2, refreshed.At)
+
+		// Advance clock to t3 before slow Quote finishes peer grace cancellation.
+		setClock(t3)
+		select {
+		case err := <-slowErr:
+			require.NoError(t, err)
+		case slowQuote := <-slowDone:
+			require.Equal(t, "6.6", slowQuote.Rate.String())
+			require.Equal(t, t1, slowQuote.At, "degraded quote must carry the exchange observation timestamp t1, not post-grace t3")
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for slow degraded quote")
+		}
+
+		// Cache must retain the newer Refresh quote (6.75 @ t2), not the older degraded quote (6.6 @ t1).
+		cached, err := p.Quote(t.Context())
+		require.NoError(t, err)
+		require.True(t, cached.Cached)
+		require.Equal(t, "6.75", cached.Rate.String())
+		require.Equal(t, t2, cached.At)
+	})
+}
+
+func TestProviderRejectsOversizedAPICode(t *testing.T) {
+	restore := SetAllowPrivateForTest(true)
+	t.Cleanup(restore)
+
+	longStrCode := strings.Repeat("X", maxAPICodeLen+16)
+	longNumCode := strings.Repeat("9", maxAPICodeLen+16)
+
+	t.Run("rejects oversized string and numeric OKX apiCode without leaking payload", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			body   string
+			forbid string
+		}{
+			{
+				name:   "oversized string code",
+				body:   `{"code":"` + longStrCode + `","msg":"","data":{"sell":[{"price":"6.65"}]}}`,
+				forbid: longStrCode,
+			},
+			{
+				name:   "oversized numeric code",
+				body:   `{"code":` + longNumCode + `,"msg":"","data":{"sell":[{"price":"6.65"}]}}`,
+				forbid: longNumCode,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = w.Write([]byte(tc.body))
+				}))
+				t.Cleanup(srv.Close)
+				p := New(srv.URL, WithBackoff(time.Millisecond))
+				_, err := p.Quote(t.Context())
+				require.ErrorIs(t, err, ErrUnavailable)
+				require.NotContains(t, err.Error(), tc.forbid)
+			})
+		}
+	})
+
+	t.Run("rejects oversized Binance apiCode without leaking payload and accepts padded valid code", func(t *testing.T) {
+		okxDown := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadGateway)
+		}))
+		t.Cleanup(okxDown.Close)
+
+		badBinance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"` + longStrCode + `","success":true,"data":[{"adv":{"price":"6.65","isTradable":true}}]}`))
+		}))
+		t.Cleanup(badBinance.Close)
+
+		pBad := NewDual(okxDown.URL, badBinance.URL, WithBackoff(time.Millisecond))
+		_, err := pBad.Quote(t.Context())
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.NotContains(t, err.Error(), longStrCode)
+
+		paddedBinance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"   000000   ","success":true,"data":[{"adv":{"price":"6.65","isTradable":true}}]}`))
+		}))
+		t.Cleanup(paddedBinance.Close)
+
+		pGood := NewDual(okxDown.URL, paddedBinance.URL, WithBackoff(time.Millisecond))
+		q, err := pGood.Quote(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, "6.65", q.Rate.String())
+	})
 }
 
 func mustTestDecimal(t *testing.T, s string) decimal.Decimal {
