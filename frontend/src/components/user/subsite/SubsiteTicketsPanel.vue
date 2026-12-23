@@ -18,7 +18,7 @@
             size="xs"
             color="neutral"
             variant="outline"
-            :icon="ticketSettingsOpen ? 'i-lucide-chevron-up' : 'i-lucide-sliders-horizontal'"
+            :icon="ticketSettingsOpen ? 'i-kubai-chevron-up' : 'i-kubai-sliders'"
             :label="t(ticketSettingsOpen ? 'subsiteAdmin.tickets.settings.collapse' : 'subsiteAdmin.tickets.settings.configure')"
             data-testid="subsite-ticket-settings-toggle"
             @click="() => toggleTicketSettings()"
@@ -135,7 +135,7 @@
         </div>
         <UButton
           color="primary"
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           class="w-full shrink-0 justify-center sm:w-auto"
           :label="t('subsiteAdmin.tickets.newTicket')"
           data-testid="open-create-ticket-btn"
@@ -152,7 +152,7 @@
             size="xs"
             color="success"
             variant="subtle"
-            icon="i-lucide-check-circle-2"
+            icon="i-kubai-circle-check"
             :loading="batchRunningTickets"
             :label="t('subsiteAdmin.batch.resolve')"
             data-testid="tickets-batch-resolve"
@@ -162,7 +162,7 @@
             size="xs"
             color="neutral"
             variant="subtle"
-            icon="i-lucide-lock"
+            icon="i-kubai-lock"
             :loading="batchRunningTickets"
             :label="t('subsiteAdmin.batch.close')"
             data-testid="tickets-batch-close"
@@ -241,7 +241,7 @@
 
           <template #empty>
             <EmptyState
-              icon="i-lucide-message-circle"
+              icon="i-kubai-message-circle"
               :title="t('subsiteAdmin.tickets.empty')"
               :action-text="t('subsiteAdmin.tickets.newTicket')"
               @action="openCreateTicketDialog()"
@@ -294,7 +294,7 @@
       <div class="max-h-[52dvh] min-h-48 space-y-3 overflow-y-auto overscroll-contain pr-1">
         <EmptyState
           v-if="!activeTicket.messages?.length"
-          icon="i-lucide-messages-square"
+          icon="i-kubai-messages-square"
           :title="t('subsiteAdmin.tickets.noMessages')"
         />
         <div
@@ -346,7 +346,7 @@
         v-if="activeTicket.status === 'closed'"
         color="neutral"
         variant="subtle"
-        icon="i-lucide-lock"
+        icon="i-kubai-lock"
         :title="t('subsiteAdmin.tickets.closedReplyHint')"
         data-testid="ticket-closed-reply-hint"
       />

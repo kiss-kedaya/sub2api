@@ -28,7 +28,7 @@
         <div
           class="mb-4 inline-flex size-16 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-inset ring-primary/20 shadow-(--app-shadow-card)"
         >
-          <UIcon name="i-lucide-triangle-alert" class="size-8" aria-hidden="true" />
+          <UIcon name="i-kubai-triangle-alert" class="size-8" aria-hidden="true" />
         </div>
       </template>
 
@@ -38,7 +38,7 @@
           color="neutral"
           variant="outline"
           size="lg"
-          icon="i-lucide-arrow-left"
+          icon="i-kubai-arrow-left"
           class="min-h-11 justify-center sm:min-h-0"
           @click="goBack"
         >
@@ -49,7 +49,7 @@
           color="primary"
           variant="solid"
           size="lg"
-          icon="i-lucide-house"
+          icon="i-kubai-home"
           class="min-h-11 justify-center sm:min-h-0"
         >
           {{ t('errors.goToDashboard') }}

@@ -10,7 +10,7 @@
       color="primary"
       variant="ghost"
       size="xs"
-      icon="i-lucide-map-pin"
+      icon="i-kubai-map-pin"
       :loading="loading"
       :disabled="loading || pendingCount === 0"
       :label="loading ? t('usage.ipGeo.batchFetching') : t('usage.ipGeo.batchFetch')"

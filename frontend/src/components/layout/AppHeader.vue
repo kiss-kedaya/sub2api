@@ -22,7 +22,7 @@
     </template>
 
     <template #title>
-      <span v-if="!titleClaim?.slot" class="truncate" :title="pageTitle">{{ pageTitle }}</span>
+      <span v-if="!titleClaim?.slot" class="min-w-0 truncate" :title="pageTitle">{{ pageTitle }}</span>
       <span :id="FRAME_TARGETS.title" class="console-navbar-target"></span>
     </template>
 
@@ -50,7 +50,7 @@
         variant="ghost"
         square
         class="hidden sm:inline-flex"
-        :icon="colorMode.isDark.value ? 'i-lucide-moon' : 'i-lucide-sun'"
+        :icon="colorMode.isDark.value ? 'i-kubai-moon' : 'i-kubai-sun'"
         :title="themeToggleLabel"
         :aria-label="themeToggleLabel"
         @click="colorMode.toggle()"
@@ -84,7 +84,7 @@
         @keydown.esc.stop="closeBalancePopover"
         @focusout="onBalanceFocusOut"
       >
-        <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-dimmed" />
+        <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-dimmed" />
         <span class="header-balance-value">{{ formatHeaderMoney(availableBalance) }}</span>
         <span v-if="frozenBalance > 0" class="header-balance-frozen hidden xl:inline">{{ balanceFrozenLabel }}</span>
         <div
@@ -211,7 +211,7 @@ const headerRechargeLinks = computed(() => {
     links.push({
       to: '/purchase',
       label: t('common.quickRecharge.online'),
-      icon: 'i-lucide-credit-card',
+      icon: 'i-kubai-credit-card',
       iconClass: 'text-primary',
     })
   }
@@ -219,20 +219,20 @@ const headerRechargeLinks = computed(() => {
     links.push({
       to: '/deposit',
       label: t('common.quickRecharge.usdt'),
-      icon: 'i-lucide-wallet',
+      icon: 'i-kubai-wallet',
       iconClass: 'text-emerald-600 dark:text-emerald-400',
     })
   }
   links.push({
     to: '/redeem',
     label: t('common.quickRecharge.redeemCode'),
-    icon: 'i-lucide-gift',
+    icon: 'i-kubai-gift',
     iconClass: 'text-violet-600 dark:text-violet-400',
   })
   links.push({
     to: '/billing',
     label: t('common.quickRecharge.billing'),
-    icon: 'i-lucide-receipt',
+    icon: 'i-kubai-receipt',
     iconClass: 'text-toned',
   })
   return links
@@ -416,6 +416,12 @@ function formatHeaderMoney(value: number) {
   color: var(--ui-text-muted);
   font-size: 14px;
   white-space: nowrap;
+}
+
+/* Badges teleported into #trailing must stay intact while the page title truncates. */
+.console-navbar-trailing:not(:has(.user-page-header__status)) {
+  flex-shrink: 0;
+  overflow: visible;
 }
 
 .console-navbar-actions {
@@ -647,10 +653,16 @@ function formatHeaderMoney(value: number) {
     padding-top: env(safe-area-inset-top, 0px);
   }
 
-  /* A long page title truncates instead of pushing the bell and the avatar aside. */
+  /* A long page title truncates instead of pushing the bell, badge, and avatar aside. */
   .console-navbar [data-slot='title'] {
     min-width: 0;
+    flex: 0 1 auto;
     overflow: hidden;
+  }
+
+  .console-navbar-trailing {
+    flex-shrink: 0;
+    overflow: visible;
   }
 
   .console-navbar .header-bell > button {

@@ -23,7 +23,7 @@
       <UAlert
         color="error"
         variant="subtle"
-        icon="i-lucide-shield-alert"
+        icon="i-kubai-shield-alert"
         data-test="reset-2fa-warning"
         :title="t('admin.users.reset2fa.warningTitle')"
         :description="t('admin.users.reset2fa.warningBody')"
@@ -33,14 +33,14 @@
         v-if="isTargetAdmin"
         color="warning"
         variant="subtle"
-        icon="i-lucide-user-cog"
+        icon="i-kubai-user-cog"
         :description="t('admin.users.reset2fa.adminTargetWarning')"
       />
 
       <UAlert
         color="info"
         variant="subtle"
-        icon="i-lucide-key-round"
+        icon="i-kubai-key-round"
         :description="t('admin.users.reset2fa.passkeyNotice')"
       />
 
@@ -48,7 +48,7 @@
       <UAlert
         color="neutral"
         variant="subtle"
-        icon="i-lucide-smartphone"
+        icon="i-kubai-smartphone"
         data-test="reset-2fa-fresh-notice"
         :description="t('admin.users.reset2fa.freshVerifyNotice')"
       />
@@ -82,7 +82,7 @@
         v-if="errorMessage"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         data-test="reset-2fa-error"
         :description="errorMessage"
       />
@@ -103,7 +103,7 @@
           form="reset-2fa-form"
           color="error"
           variant="solid"
-          icon="i-lucide-shield-off"
+          icon="i-kubai-shield-off"
           :loading="submitting"
           :disabled="!canSubmit"
           :label="submitting ? t('admin.users.reset2fa.submitting') : t('admin.users.reset2fa.confirm')"

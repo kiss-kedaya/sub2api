@@ -28,7 +28,7 @@
           v-if="config?.platform_affiliate_enabled === false"
           color="error"
           variant="subtle"
-          icon="i-lucide-shield-off"
+          icon="i-kubai-shield-off"
           :description="t('subsiteAdmin.affiliate.platformDisabledNotice')"
           data-testid="affiliate-platform-disabled-notice"
         />
@@ -37,7 +37,7 @@
           v-if="config && !config.enabled"
           color="warning"
           variant="subtle"
-          icon="i-lucide-pause-circle"
+          icon="i-kubai-circle-pause"
           :description="t('subsiteAdmin.affiliate.disabledNotice')"
           data-testid="affiliate-disabled-notice"
         />
@@ -130,7 +130,7 @@
             v-if="debtBalance > 0"
             color="error"
             variant="subtle"
-            icon="i-lucide-alert-octagon"
+            icon="i-kubai-octagon-alert"
             :description="t('subsiteAdmin.affiliate.debtDowngradeAlert', { debt: formatSubsiteUsd(debtBalance), baseline: baselinePercent })"
             data-testid="affiliate-debt-block-alert"
           />
@@ -139,7 +139,7 @@
             v-else-if="showExcessLiquidityWarning"
             color="warning"
             variant="subtle"
-            icon="i-lucide-triangle-alert"
+            icon="i-kubai-triangle-alert"
             :description="t('subsiteAdmin.affiliate.insufficientLiquidityWarning', { baseline: baselinePercent })"
             data-testid="affiliate-liquidity-warning"
           />
@@ -148,7 +148,7 @@
         <UAlert
           color="info"
           variant="subtle"
-          icon="i-lucide-info"
+          icon="i-kubai-info"
           :title="t('subsiteAdmin.affiliate.fundingRulesTitle')"
           data-testid="affiliate-funding-rules"
         >
@@ -178,7 +178,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-users"
+            icon="i-kubai-users"
             :aria-selected="activeBottomTab === 'overrides' ? 'true' : 'false'"
             class="min-h-9 flex-1 justify-center rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
             :class="activeBottomTab === 'overrides'
@@ -198,7 +198,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-receipt-text"
+            icon="i-kubai-receipt"
             :aria-selected="activeBottomTab === 'records' ? 'true' : 'false'"
             class="min-h-9 flex-1 justify-center rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
             :class="activeBottomTab === 'records'
@@ -223,7 +223,7 @@
             color="neutral"
             variant="ghost"
             size="xs"
-            icon="i-lucide-rotate-ccw"
+            icon="i-kubai-rotate-ccw"
             :label="t('subsiteAdmin.affiliate.records.filters.resetFilters')"
             data-testid="subsite-affiliate-records-reset"
             @click="resetRecordsFilters"
@@ -232,7 +232,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             :disabled="recordsLoading"
             :ui="{ leadingIcon: recordsLoading ? 'animate-spin motion-reduce:animate-none' : '' }"
@@ -281,7 +281,7 @@
             size="xs"
             color="primary"
             variant="subtle"
-            icon="i-lucide-percent"
+            icon="i-kubai-percent"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.setRate')"
             data-testid="affiliate-batch-set-rate-btn"
@@ -291,7 +291,7 @@
             size="xs"
             color="error"
             variant="subtle"
-            icon="i-lucide-eraser"
+            icon="i-kubai-eraser"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.clearRate')"
             data-testid="affiliate-batch-clear-rate-btn"
@@ -414,7 +414,7 @@
           </template>
 
           <template #empty>
-            <EmptyState icon="i-lucide-users" :title="t('subsiteAdmin.affiliate.empty')" />
+            <EmptyState icon="i-kubai-users" :title="t('subsiteAdmin.affiliate.empty')" />
           </template>
         </DataTable>
       </div>
@@ -540,7 +540,7 @@
               variant="ghost"
               size="sm"
               square
-              icon="i-lucide-x"
+              icon="i-kubai-x"
               :title="t('subsiteAdmin.affiliate.records.filters.clearDateRange')"
               :aria-label="t('subsiteAdmin.affiliate.records.filters.clearDateRange')"
               data-testid="subsite-affiliate-records-clear-date"
@@ -556,7 +556,7 @@
           color="error"
           variant="subtle"
           orientation="horizontal"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :title="t('subsiteAdmin.affiliate.records.loadFailed')"
           data-testid="subsite-affiliate-records-error"
         >
@@ -565,7 +565,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               @click="() => loadAffiliateRecords()"
             >
               {{ t('common.refresh') }}
@@ -819,7 +819,7 @@
 
             <template #empty>
               <EmptyState
-                icon="i-lucide-receipt-text"
+                icon="i-kubai-receipt"
                 :title="hasActiveRecordsFilter ? t('subsiteAdmin.affiliate.records.emptyFiltered') : t('subsiteAdmin.affiliate.records.empty')"
               >
                 <template v-if="hasActiveRecordsFilter" #action>
@@ -827,7 +827,7 @@
                     color="neutral"
                     variant="outline"
                     size="sm"
-                    icon="i-lucide-rotate-ccw"
+                    icon="i-kubai-rotate-ccw"
                     :label="t('subsiteAdmin.affiliate.records.filters.resetFilters')"
                     @click="resetRecordsFilters"
                   />
@@ -890,7 +890,7 @@
           v-if="editingRateExcess > 0 && (debtBalance > 0 || totalOwnerLiquidity <= 0)"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :description="t('subsiteAdmin.affiliate.insufficientLiquidityWarning', { baseline: baselinePercent })"
         />
       </form>

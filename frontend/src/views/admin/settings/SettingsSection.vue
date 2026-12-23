@@ -29,7 +29,7 @@
       :ui="{ container: 'gap-y-4 divide-y divide-default *:not-last:pb-4' }"
     >
       <div v-if="loading" class="flex items-center gap-2 text-sm text-muted">
-        <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />
+        <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin" />
         {{ t('common.loading') }}
       </div>
       <slot v-else />

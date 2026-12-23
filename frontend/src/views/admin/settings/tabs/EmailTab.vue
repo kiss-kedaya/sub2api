@@ -396,7 +396,7 @@
                           class="flex-1"
                         />
                         <UButton
-                          icon="i-lucide-x"
+                          icon="i-kubai-x"
                           square
                           color="neutral"
                           variant="ghost"
@@ -404,7 +404,7 @@
                           @click="form.account_quota_notify_emails.splice(index, 1)"
                         />
                       </div>
-                      <UButton icon="i-lucide-plus" color="neutral" variant="outline" size="sm" @click="addQuotaNotifyEmail">
+                      <UButton icon="i-kubai-plus" color="neutral" variant="outline" size="sm" @click="addQuotaNotifyEmail">
                         {{ t("admin.settings.quotaNotify.addEmail") }}
                       </UButton>
                     </div>

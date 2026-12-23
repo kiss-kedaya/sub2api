@@ -45,7 +45,7 @@
                 color="neutral"
                 variant="outline"
                 size="xs"
-                :icon="copiedId === `matrix-${row.appId}-${entry.key}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedId === `matrix-${row.appId}-${entry.key}` ? 'i-kubai-check' : 'i-kubai-copy'"
                 :data-testid="`mobile-matrix-copy-card-${row.appId}-${entry.key}`"
                 class="min-h-10 shrink-0 rounded-lg px-3 text-xs font-medium"
                 @click="emit('copy', `matrix-${row.appId}-${entry.key}`, entry.url)"
@@ -100,7 +100,7 @@
                   variant="outline"
                   size="xs"
                   square
-                  :icon="copiedId === `matrix-${row.appId}-openai` ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedId === `matrix-${row.appId}-openai` ? 'i-kubai-check' : 'i-kubai-copy'"
                   :data-testid="`mobile-matrix-copy-${row.appId}-openai`"
                   class="h-7 w-7 shrink-0 justify-center rounded-lg"
                   :aria-label="t('docs.agentSetup.copyValue')"
@@ -118,7 +118,7 @@
                   variant="outline"
                   size="xs"
                   square
-                  :icon="copiedId === `matrix-${row.appId}-claude` ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedId === `matrix-${row.appId}-claude` ? 'i-kubai-check' : 'i-kubai-copy'"
                   :data-testid="`mobile-matrix-copy-${row.appId}-claude`"
                   class="h-7 w-7 shrink-0 justify-center rounded-lg"
                   :aria-label="t('docs.agentSetup.copyValue')"
@@ -137,7 +137,7 @@
                     variant="outline"
                     size="xs"
                     square
-                    :icon="copiedId === `matrix-${row.appId}-gemini` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :icon="copiedId === `matrix-${row.appId}-gemini` ? 'i-kubai-check' : 'i-kubai-copy'"
                     :data-testid="`mobile-matrix-copy-${row.appId}-gemini`"
                     class="h-7 w-7 shrink-0 justify-center rounded-lg"
                     :aria-label="t('docs.agentSetup.copyValue')"
@@ -163,7 +163,7 @@
     <!-- High-contrast pitfall callout -->
     <div class="rounded-2xl border border-warning/30 bg-warning/10 p-4.5 sm:p-5">
       <div class="flex items-start gap-3">
-        <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+        <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
         <div class="min-w-0 space-y-1.5 text-[13.5px] leading-6 text-default">
           <p class="font-semibold text-highlighted">{{ t('docs.agentSetup.mobileMatrixPitfallTitle') }}</p>
           <p class="text-toned">{{ t('docs.agentSetup.mobileMatrixPitfallGemini') }}</p>

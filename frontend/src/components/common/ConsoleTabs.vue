@@ -56,7 +56,7 @@
             :title="defaultLabel"
           >
             <UIcon
-              name="i-lucide-star"
+              name="i-kubai-star"
               class="size-3.5 fill-current"
               :class="modelValue === item.key ? 'text-amber-500 dark:text-amber-300' : 'text-amber-400'"
             />
@@ -77,7 +77,7 @@
         aria-pressed="false"
         @click.stop="onSetDefault(item.key)"
       >
-        <UIcon name="i-lucide-star-off" class="size-3" />
+        <UIcon name="i-kubai-star-off" class="size-3" />
       </button>
     </div>
   </div>

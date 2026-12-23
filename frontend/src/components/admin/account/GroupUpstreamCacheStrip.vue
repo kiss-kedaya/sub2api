@@ -59,7 +59,7 @@
           size="xs"
           color="error"
           variant="soft"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           class="rounded-full font-medium tabular-nums"
           data-testid="group-cache-anomaly-badge"
           :label="t('admin.accounts.cacheRate.lowCacheAlertBadge', { count: summary.low_cache_accounts })"
@@ -97,7 +97,7 @@
           size="xs"
           :color="sortMode === 'lowest' ? 'warning' : 'neutral'"
           :variant="sortMode === 'lowest' ? 'soft' : 'outline'"
-          :icon="sortMode === 'lowest' ? 'i-lucide-arrow-up-narrow-wide' : 'i-lucide-flame'"
+          :icon="sortMode === 'lowest' ? 'i-kubai-arrow-up' : 'i-kubai-flame'"
           class="h-8 rounded-xl"
           data-testid="group-cache-sort-toggle"
           :label="sortMode === 'lowest' ? t('admin.accounts.cacheRate.sortLowest') : t('admin.accounts.cacheRate.sortTraffic')"
@@ -110,7 +110,7 @@
           variant="outline"
           square
           class="h-8 w-8 justify-center rounded-xl"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
           :title="t('common.refresh')"
           :aria-label="t('common.refresh')"
@@ -124,7 +124,7 @@
           variant="ghost"
           square
           class="h-8 w-8 justify-center rounded-xl"
-          :icon="collapsed ? 'i-lucide-chevron-down' : 'i-lucide-chevron-up'"
+          :icon="collapsed ? 'i-kubai-chevron-down' : 'i-kubai-chevron-up'"
           :title="collapsed ? t('common.expand') : t('common.collapse')"
           :aria-label="collapsed ? t('common.expand') : t('common.collapse')"
           :aria-expanded="!collapsed"
@@ -246,7 +246,7 @@
           size="xs"
           color="neutral"
           variant="ghost"
-          :icon="showAllTiles ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+          :icon="showAllTiles ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
           data-testid="group-cache-expand-all"
           :label="showAllTiles
             ? t('common.collapse')

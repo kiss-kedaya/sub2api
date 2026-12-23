@@ -16,7 +16,7 @@
               <UInput
                 v-model="searchQuery"
                 type="text"
-                icon="i-lucide-search"
+                icon="i-kubai-search"
                 autocapitalize="none"
                 enterkeyhint="search"
                 :placeholder="t('availableChannels.searchPlaceholder')"
@@ -28,7 +28,7 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-refresh-cw"
+                icon="i-kubai-rotate-cw"
                 square
                 class="min-h-11 min-w-11 justify-center sm:min-h-0 sm:min-w-0"
                 :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"

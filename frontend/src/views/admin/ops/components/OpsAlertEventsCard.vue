@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import Select from '@/components/common/Select.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { opsAPI, type AlertEventsQuery } from '@/api/admin/ops'
 import type { AlertEvent } from '../types'
@@ -377,19 +378,14 @@ const empty = computed(() => events.value.length === 0 && !loading.value)
           :disabled="loading"
           @click="loadFirstPage"
         >
-          <svg class="h-3.5 w-3.5" :class="{ 'animate-spin motion-reduce:animate-none': loading }" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-          </svg>
+          <UIcon name="i-kubai-rotate-cw" class="size-3.5" :class="{ 'animate-spin motion-reduce:animate-none': loading }" aria-hidden="true" />
           {{ t('common.refresh') }}
         </button>
       </div>
     </div>
 
     <div v-if="loading" class="flex items-center gap-2 text-sm text-muted">
-      <svg class="h-4 w-4 animate-spin motion-reduce:animate-none" fill="none" viewBox="0 0 24 24">
-        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-      </svg>
+      <LoadingSpinner size="sm" color="current" decorative />
       {{ t('admin.ops.alertEvents.loading') }}
     </div>
 
@@ -539,10 +535,7 @@ const empty = computed(() => events.value.length === 0 && !loading.value)
           </tbody>
         </table>
         <div v-if="loadingMore" class="flex items-center justify-center gap-2 py-3 text-xs text-muted">
-          <svg class="h-4 w-4 animate-spin motion-reduce:animate-none" fill="none" viewBox="0 0 24 24">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-          </svg>
+          <LoadingSpinner size="sm" color="current" decorative />
           {{ t('admin.ops.alertEvents.loading') }}
         </div>
         <div v-else-if="!hasMore && events.length > 0" class="py-3 text-center text-xs text-dimmed">

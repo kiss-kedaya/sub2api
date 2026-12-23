@@ -155,7 +155,7 @@
           :class="isAutoPaused ? 'border-error/25 bg-error/8 text-error' : 'border-warning/25 bg-warning/8 text-warning'"
           data-testid="upstream-balance-alert-banner"
         >
-          <UIcon name="i-lucide-bell-ring" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+          <UIcon name="i-kubai-bell-ring" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
           <span class="min-w-0 flex-1 font-medium wrap-anywhere">{{ alertBannerText }}</span>
         </div>
 
@@ -208,7 +208,7 @@
             @click.stop.prevent="$emit('probe')"
           >
             <UIcon
-              name="i-lucide-refresh-cw"
+              name="i-kubai-rotate-cw"
               class="size-3 shrink-0"
               :class="probing ? 'animate-spin text-primary' : ''"
               aria-hidden="true"
@@ -231,7 +231,7 @@
       @click.prevent="$emit('probe')"
     >
       <UIcon
-        name="i-lucide-refresh-cw"
+        name="i-kubai-rotate-cw"
         class="size-3.5"
         :class="probing ? 'animate-spin' : ''"
         aria-hidden="true"
@@ -347,10 +347,10 @@ const headline = computed(() => {
 const headlineIcon = computed(() => {
   const v = view.value
   if (v.state === 'failed' || v.state === 'invalid_key' || v.state === 'ip_forbidden' || v.state === 'rate_limited') {
-    return 'i-lucide-triangle-alert'
+    return 'i-kubai-triangle-alert'
   }
-  if (v.state === 'reading') return 'i-lucide-loader-circle'
-  if (v.state === 'unlimited') return 'i-lucide-infinity'
+  if (v.state === 'reading') return 'i-kubai-loader-circle'
+  if (v.state === 'unlimited') return 'i-kubai-infinity'
   return ''
 })
 
@@ -422,9 +422,9 @@ const statusSubline = computed(() => {
 
 const statusSublineIcon = computed(() => {
   const v = view.value
-  if (v.freshness === 'failed_retained') return 'i-lucide-triangle-alert'
-  if (v.freshness === 'stale') return 'i-lucide-clock'
-  if (v.freshness === 'retrying_retained') return 'i-lucide-refresh-cw'
+  if (v.freshness === 'failed_retained') return 'i-kubai-triangle-alert'
+  if (v.freshness === 'stale') return 'i-kubai-clock'
+  if (v.freshness === 'retrying_retained') return 'i-kubai-rotate-cw'
   return ''
 })
 
@@ -474,32 +474,32 @@ const freshnessBadge = computed(() => {
     case 'fresh':
       return {
         label: t('admin.accounts.upstreamBalance.freshness.fresh'),
-        icon: 'i-lucide-check-circle-2',
+        icon: 'i-kubai-circle-check',
         className: 'bg-success/10 text-success ring-success/20'
       }
     case 'retrying_retained':
       return {
         label: t('admin.accounts.upstreamBalance.freshness.retrying'),
-        icon: 'i-lucide-refresh-cw',
+        icon: 'i-kubai-rotate-cw',
         className: 'bg-warning/10 text-warning ring-warning/25'
       }
     case 'stale':
       return {
         label: t('admin.accounts.upstreamBalance.freshness.stale'),
-        icon: 'i-lucide-clock',
+        icon: 'i-kubai-clock',
         className: 'bg-warning/10 text-warning ring-warning/25'
       }
     case 'failed_retained':
     case 'failed':
       return {
         label: t('admin.accounts.upstreamBalance.freshness.failed'),
-        icon: 'i-lucide-triangle-alert',
+        icon: 'i-kubai-triangle-alert',
         className: 'bg-error/10 text-error ring-error/25'
       }
     case 'reading':
       return {
         label: t('admin.accounts.upstreamBalance.reading'),
-        icon: 'i-lucide-loader-circle',
+        icon: 'i-kubai-loader-circle',
         className: 'bg-primary/10 text-primary ring-primary/20'
       }
     case 'unsupported':
@@ -507,13 +507,13 @@ const freshnessBadge = computed(() => {
         label: v.state === 'official'
           ? t('admin.accounts.upstreamBalance.official')
           : t('admin.accounts.upstreamBalance.unsupported'),
-        icon: 'i-lucide-minus-circle',
+        icon: 'i-kubai-circle-minus',
         className: 'bg-elevated text-muted ring-default'
       }
     default:
       return {
         label: t('admin.accounts.upstreamBalance.notRead'),
-        icon: 'i-lucide-circle-dashed',
+        icon: 'i-kubai-circle-dashed',
         className: 'bg-elevated text-muted ring-default'
       }
   }
@@ -534,7 +534,7 @@ const diagnosticBanner = computed(() => {
       ? `${baseNote.replace(/[。.]+$/, '')} · ${retryPart}`
       : baseNote
     return {
-      icon: 'i-lucide-triangle-alert',
+      icon: 'i-kubai-triangle-alert',
       className: 'border-error/25 bg-error/8 text-error',
       title,
       subtitle
@@ -545,7 +545,7 @@ const diagnosticBanner = computed(() => {
       ? `${reason}${httpSuffix}`
       : `${t('admin.accounts.upstreamBalance.failed')}${httpSuffix}`
     return {
-      icon: 'i-lucide-triangle-alert',
+      icon: 'i-kubai-triangle-alert',
       className: 'border-error/25 bg-error/8 text-error',
       title,
       subtitle: retryPart
@@ -556,7 +556,7 @@ const diagnosticBanner = computed(() => {
       ? `${t('admin.accounts.upstreamBalance.retryingWithReason', { reason })}${httpSuffix}`
       : t('admin.accounts.upstreamBalance.retryingShort')
     return {
-      icon: 'i-lucide-refresh-cw',
+      icon: 'i-kubai-rotate-cw',
       className: 'border-warning/25 bg-warning/8 text-warning',
       title,
       subtitle: retryPart || t('admin.accounts.upstreamBalance.keptLastValueNote')
@@ -566,7 +566,7 @@ const diagnosticBanner = computed(() => {
     const age = elapsed(v.balance?.received_at)
     const probeDisabled = props.account.extra?.upstream_billing_probe_enabled === false
     return {
-      icon: 'i-lucide-clock',
+      icon: 'i-kubai-clock',
       className: 'border-warning/25 bg-warning/8 text-warning',
       title: age
         ? t('admin.accounts.upstreamBalance.staleBannerTitle', { value: age })

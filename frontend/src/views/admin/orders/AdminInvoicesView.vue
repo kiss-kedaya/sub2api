@@ -19,7 +19,7 @@
           />
           <UInput
             v-model="searchQuery"
-            icon="i-lucide-search"
+            icon="i-kubai-search"
             class="w-full sm:w-72"
             :ui="{ base: 'h-10 rounded-xl' }"
             :placeholder="t('admin.settings.invoice.searchPlaceholderWithSource')"
@@ -41,7 +41,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             class="h-10 rounded-xl px-3.5"
             :loading="loading"
             @click="refreshAll()"
@@ -150,7 +150,7 @@
           </template>
           <template #cell-actions="{ row }">
             <div class="flex items-center gap-1 whitespace-nowrap">
-              <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-eye" :title="t('invoice.actions.details')" @click="openDetail(row)">
+              <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-eye" :title="t('invoice.actions.details')" @click="openDetail(row)">
                 {{ t('invoice.actions.details') }}
               </UButton>
               <UButton
@@ -158,7 +158,7 @@
                 color="primary"
                 variant="soft"
                 size="xs"
-                icon="i-lucide-check"
+                icon="i-kubai-check"
                 class="dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
                 @click="approveTarget = row"
               >
@@ -169,7 +169,7 @@
                 color="error"
                 variant="soft"
                 size="xs"
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 class="dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25"
                 @click="openRejectDialog(row)"
               >
@@ -180,7 +180,7 @@
                 color="neutral"
                 variant="outline"
                 size="xs"
-                icon="i-lucide-refresh-cw"
+                icon="i-kubai-rotate-cw"
                 :loading="syncingId === row.id"
                 :title="t('invoice.actions.sync')"
                 :aria-label="t('invoice.actions.sync')"
@@ -191,7 +191,7 @@
                 color="warning"
                 variant="soft"
                 size="xs"
-                icon="i-lucide-ban"
+                icon="i-kubai-ban"
                 class="dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
                 @click="openCancelDialog(row)"
               >
@@ -202,7 +202,7 @@
                 color="primary"
                 variant="soft"
                 size="xs"
-                icon="i-lucide-download"
+                icon="i-kubai-download"
                 class="dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
                 :loading="downloadingKey === `${row.id}:pdf`"
                 @click="handleDownload(row.id, 'pdf')"
@@ -269,7 +269,7 @@
       <template #footer>
         <div class="flex flex-wrap justify-end gap-2">
           <UButton color="neutral" variant="outline" class="h-10 rounded-xl px-4" :disabled="actionLoading" @click="approveTarget = null">{{ t('common.cancel') }}</UButton>
-          <UButton color="primary" icon="i-lucide-send" class="h-10 rounded-xl px-4" :loading="actionLoading" @click="confirmApprove">
+          <UButton color="primary" icon="i-kubai-send" class="h-10 rounded-xl px-4" :loading="actionLoading" @click="confirmApprove">
             {{ t('invoice.admin.approveSubmitBtn') }}
           </UButton>
         </div>
@@ -471,7 +471,7 @@
           <UButton
             v-if="detailTarget && canDownload(detailTarget)"
             color="primary"
-            icon="i-lucide-download"
+            icon="i-kubai-download"
             class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailTarget.id}:pdf`"
             @click="handleDownload(detailTarget.id, 'pdf')"
@@ -482,7 +482,7 @@
             v-if="detailTarget && canDownload(detailTarget)"
             color="neutral"
             variant="outline"
-            icon="i-lucide-file-down"
+            icon="i-kubai-file-down"
             class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailTarget.id}:original`"
             @click="handleDownload(detailTarget.id, 'original')"
@@ -555,18 +555,18 @@ const detailTarget = ref<InvoiceRequest | null>(null)
 const reasonInput = ref('')
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('common.all'), icon: 'i-lucide-layers' },
-  { value: 'PENDING_REVIEW', label: t('invoice.status.pendingReview'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
-  { value: 'PROCESSING', label: t('invoice.status.processing'), icon: 'i-lucide-loader-circle', iconClass: 'text-sky-500' },
-  { value: 'COMPLETED', label: t('invoice.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'REJECTED', label: t('invoice.status.rejected'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
-  { value: 'CANCELLED', label: t('invoice.status.cancelled'), icon: 'i-lucide-ban', iconClass: 'text-muted' },
+  { value: '', label: t('common.all'), icon: 'i-kubai-layers' },
+  { value: 'PENDING_REVIEW', label: t('invoice.status.pendingReview'), icon: 'i-kubai-clock', iconClass: 'text-amber-500' },
+  { value: 'PROCESSING', label: t('invoice.status.processing'), icon: 'i-kubai-loader-circle', iconClass: 'text-sky-500' },
+  { value: 'COMPLETED', label: t('invoice.status.completed'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'REJECTED', label: t('invoice.status.rejected'), icon: 'i-kubai-circle-x', iconClass: 'text-error' },
+  { value: 'CANCELLED', label: t('invoice.status.cancelled'), icon: 'i-kubai-ban', iconClass: 'text-muted' },
 ])
 
 const sourceFilterOptions = computed(() => [
-  { value: '', label: t('admin.settings.invoice.sourceFilterAll'), icon: 'i-lucide-globe' },
-  { value: 'main', label: t('admin.settings.invoice.sourceFilterMain'), icon: 'i-lucide-home', iconClass: 'text-sky-500' },
-  { value: 'subsite', label: t('admin.settings.invoice.sourceFilterSubsite'), icon: 'i-lucide-network', iconClass: 'text-indigo-500' },
+  { value: '', label: t('admin.settings.invoice.sourceFilterAll'), icon: 'i-kubai-globe' },
+  { value: 'main', label: t('admin.settings.invoice.sourceFilterMain'), icon: 'i-kubai-home', iconClass: 'text-sky-500' },
+  { value: 'subsite', label: t('admin.settings.invoice.sourceFilterSubsite'), icon: 'i-kubai-network', iconClass: 'text-indigo-500' },
 ])
 
 function isSubsiteInvoice(row: InvoiceRequest): boolean {

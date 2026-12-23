@@ -11,7 +11,7 @@
         v-if="order?.refund_requested_at || order?.refund_request_reason"
         color="info"
         variant="subtle"
-        icon="i-lucide-info"
+        icon="i-kubai-info"
         :title="t('payment.admin.refundRequestInfo')"
       >
         <template #description>
@@ -58,7 +58,7 @@
           v-if="clawbackNote"
           color="info"
           variant="subtle"
-          icon="i-lucide-shield-alert"
+          icon="i-kubai-shield-alert"
           :description="clawbackNote"
           data-testid="refund-clawback-note"
         />
@@ -80,7 +80,7 @@
           v-if="form.deduct_balance && heldBalanceAmount > 0"
           color="info"
           variant="subtle"
-          icon="i-lucide-lock"
+          icon="i-kubai-lock"
           :description="t('payment.admin.heldRefundBalanceHint', { amount: `${creditedAmountSymbol}${heldBalanceAmount.toFixed(2)}` })"
           data-testid="refund-held-balance-alert"
         />
@@ -88,11 +88,11 @@
           v-if="form.deduct_balance && balanceInsufficient"
           :color="allowForce ? 'warning' : 'error'"
           variant="subtle"
-          :icon="allowForce ? 'i-lucide-triangle-alert' : 'i-lucide-ban'"
+          :icon="allowForce ? 'i-kubai-triangle-alert' : 'i-kubai-ban'"
           :description="t('payment.admin.insufficientBalance')"
           data-testid="refund-insufficient-balance-alert"
         />
-        <UAlert v-if="allowSkipDeduct && !form.deduct_balance" color="info" variant="subtle" icon="i-lucide-info" :description="t('payment.admin.noDeduction')" />
+        <UAlert v-if="allowSkipDeduct && !form.deduct_balance" color="info" variant="subtle" icon="i-kubai-info" :description="t('payment.admin.noDeduction')" />
       </div>
 
       <UFormField
@@ -109,14 +109,14 @@
         <UTextarea v-model="form.reason" :rows="3" required class="w-full" :placeholder="t('payment.admin.refundReasonPlaceholder')" />
       </UFormField>
 
-      <UAlert v-if="warning" :color="allowForce ? 'warning' : 'error'" variant="subtle" icon="i-lucide-triangle-alert" :description="warning" data-testid="refund-warning-alert" />
+      <UAlert v-if="warning" :color="allowForce ? 'warning' : 'error'" variant="subtle" icon="i-kubai-triangle-alert" :description="warning" data-testid="refund-warning-alert" />
 
       <UCheckbox v-if="allowForce && requireForce" id="force-refund" v-model="form.force" color="error" :label="t('payment.admin.forceRefund')" />
       <UAlert
         v-else-if="!allowForce && requireForce && !warning"
         color="error"
         variant="subtle"
-        icon="i-lucide-ban"
+        icon="i-kubai-ban"
         :description="t('payment.admin.insufficientBalance')"
         data-testid="refund-force-blocked"
       />

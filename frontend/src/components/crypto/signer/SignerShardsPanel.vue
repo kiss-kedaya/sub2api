@@ -6,14 +6,14 @@
     </div>
 
     <p v-if="loading && !status" role="status" class="text-sm text-muted">{{ t('admin.crypto.signer.loading') }}</p>
-    <UAlert v-if="loadError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="loadError" />
+    <UAlert v-if="loadError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="loadError" />
 
     <template v-if="status">
       <div class="flex flex-wrap items-center gap-2">
         <UBadge
           :color="status.configured ? 'success' : 'warning'"
           variant="subtle"
-          icon="i-lucide-shield-check"
+          icon="i-kubai-shield-check"
         >{{ t(status.configured ? 'admin.crypto.signer.configuredTitle' : 'admin.crypto.signer.notConfiguredTitle') }}</UBadge>
         <template v-if="status.configured">
           <UBadge
@@ -27,7 +27,7 @@
             <UBadge
               :color="countdownTone"
               variant="subtle"
-              icon="i-lucide-timer"
+              icon="i-kubai-timer"
               class="tabular-nums"
               data-testid="signer-unlock-countdown"
               :data-tone="countdownTone"
@@ -47,7 +47,7 @@
         v-if="!status.configured"
         color="warning"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :title="t('admin.crypto.signer.notConfiguredTitle')"
         :description="t('admin.crypto.signer.notConfiguredHint')"
       />
@@ -57,7 +57,7 @@
           v-if="windowExpired"
           color="warning"
           variant="subtle"
-          icon="i-lucide-timer-off"
+          icon="i-kubai-timer-off"
           :title="t('admin.crypto.signer.lockedExpired')"
           :description="t('admin.crypto.signer.windowExpiredHint')"
           :actions="[{ label: t('admin.crypto.signer.reunlockAction'), color: 'warning', variant: 'solid', onClick: () => emit('open-sweep') }]"
@@ -67,7 +67,7 @@
           v-else-if="status.locked"
           color="warning"
           variant="subtle"
-          icon="i-lucide-lock"
+          icon="i-kubai-lock"
           :title="t('admin.crypto.signer.locked')"
           :description="t('admin.crypto.signer.lockedHint')"
           :actions="[{ label: t('admin.crypto.signer.goUnlock'), color: 'warning', variant: 'solid', onClick: () => emit('open-sweep') }]"
@@ -77,7 +77,7 @@
           v-else-if="unlocked"
           color="success"
           variant="subtle"
-          icon="i-lucide-timer"
+          icon="i-kubai-timer"
           :title="t('admin.crypto.signer.unlocked')"
           :description="t('admin.crypto.signer.unlockedHint')"
           data-testid="signer-unlocked-notice"
@@ -100,7 +100,7 @@
         v-if="!cryptoReady"
         color="error"
         variant="subtle"
-        icon="i-lucide-shield-alert"
+        icon="i-kubai-shield-alert"
         :title="t('admin.crypto.signer.insecureTitle')"
         :description="t(cryptoUnavailableKey || 'admin.crypto.signer.noAes')"
       />
@@ -108,7 +108,7 @@
       <div class="flex flex-wrap items-center gap-2">
         <UButton
           v-if="!status.configured"
-          icon="i-lucide-split"
+          icon="i-kubai-split"
           data-testid="signer-generate"
           :disabled="!cryptoReady || loading"
           @click="openWizard('setup')"
@@ -120,7 +120,7 @@
           <UButton
             :color="effectivelyLocked ? 'warning' : 'neutral'"
             :variant="effectivelyLocked ? 'solid' : 'outline'"
-            icon="i-lucide-badge-check"
+            icon="i-kubai-badge-verified"
             data-testid="signer-verify"
             :data-locked="effectivelyLocked ? 'true' : 'false'"
             :class="effectivelyLocked ? 'signer-verify--primary' : 'signer-verify--secondary'"
@@ -130,7 +130,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             data-testid="signer-resplit"
             :disabled="!cryptoReady || !status.dk_commitment"
             @click="openWizard('resplit')"
@@ -145,7 +145,7 @@
           color="neutral"
           variant="ghost"
           size="xs"
-          trailing-icon="i-lucide-chevron-down"
+          trailing-icon="i-kubai-chevron-down"
           :ui="{ trailingIcon: advancedOpen ? 'rotate-180 transition-transform' : 'transition-transform' }"
           :aria-expanded="advancedOpen ? 'true' : 'false'"
           data-testid="signer-advanced-toggle"
@@ -269,9 +269,9 @@ const unlockRemainingLabel = computed(() => {
 })
 const countdownTone = computed<string>(() => (unlockRemainingSeconds.value <= 60 && unlockRemainingSeconds.value > 0 ? 'warning' : 'success'))
 const lockState = computed<{ id: 'expired' | 'locked' | 'unlocked'; tone: 'error' | 'success'; icon: string; labelKey: string }>(() => {
-  if (windowExpired.value) return { id: 'expired', tone: 'error', icon: 'i-lucide-timer-off', labelKey: 'admin.crypto.signer.lockedExpired' }
-  if (status.value?.locked) return { id: 'locked', tone: 'error', icon: 'i-lucide-lock', labelKey: 'admin.crypto.signer.locked' }
-  return { id: 'unlocked', tone: 'success', icon: 'i-lucide-lock-open', labelKey: 'admin.crypto.signer.unlocked' }
+  if (windowExpired.value) return { id: 'expired', tone: 'error', icon: 'i-kubai-timer-off', labelKey: 'admin.crypto.signer.lockedExpired' }
+  if (status.value?.locked) return { id: 'locked', tone: 'error', icon: 'i-kubai-lock', labelKey: 'admin.crypto.signer.locked' }
+  return { id: 'unlocked', tone: 'success', icon: 'i-kubai-lock-open', labelKey: 'admin.crypto.signer.unlocked' }
 })
 const secondaryStatusLabel = computed(() => {
   if (!status.value) return ''

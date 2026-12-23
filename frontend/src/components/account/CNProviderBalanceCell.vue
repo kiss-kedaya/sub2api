@@ -23,7 +23,7 @@
         color="neutral"
         variant="ghost"
         size="xs"
-        icon="i-lucide-refresh-cw"
+        icon="i-kubai-rotate-cw"
         class="px-1.5 whitespace-nowrap"
         :loading="loading"
         :disabled="loading"

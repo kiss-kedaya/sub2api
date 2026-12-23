@@ -9,7 +9,7 @@
         >
           <template #actions>
             <UButton
-              icon="i-lucide-plus"
+              icon="i-kubai-plus"
               data-tour="groups-create-btn"
               class="min-h-11 lg:min-h-8"
               @click="openCreateModal"
@@ -28,7 +28,7 @@
           />
           <UButton
             class="max-sm:min-h-11 md:hidden"
-            icon="i-lucide-list-filter"
+            icon="i-kubai-filter"
             color="neutral"
             variant="outline"
             :aria-expanded="groupFiltersExpanded"
@@ -80,7 +80,7 @@
             v-if="totalActiveGroupFilters > 0"
             color="neutral"
             variant="ghost"
-            icon="i-lucide-rotate-ccw"
+            icon="i-kubai-rotate-ccw"
             class="max-sm:min-h-11"
             data-testid="groups-reset-filters"
             @click="resetGroupFilters"
@@ -90,7 +90,7 @@
           </UButton>
           <template #right>
             <UButton
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               color="neutral"
               variant="outline"
               square
@@ -105,7 +105,7 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                trailing-icon="i-lucide-settings-2"
+                trailing-icon="i-kubai-settings"
                 class="max-sm:min-h-11 max-sm:min-w-11"
                 :title="t('admin.groups.displayColumns')"
                 :aria-label="t('admin.groups.displayColumns')"
@@ -116,7 +116,7 @@
             </UDropdownMenu>
             <UButton
               v-if="!authStore.isSimpleMode"
-              icon="i-lucide-arrow-up-down"
+              icon="i-kubai-arrow-up-down"
               color="neutral"
               variant="outline"
               class="max-sm:min-h-11 max-sm:min-w-11"
@@ -143,7 +143,7 @@
             size="xs"
             color="error"
             variant="soft"
-            icon="i-lucide-trash-2"
+            icon="i-kubai-trash"
             class="max-sm:min-h-11 max-sm:px-3"
             data-testid="groups-bulk-delete"
             :loading="bulkDeleting"
@@ -323,7 +323,7 @@
                 :data-testid="`group-view-cache-rate-${row.id}`"
                 @click.stop="handleViewGroupCacheRate(row)"
               >
-                <UIcon name="i-lucide-gauge" class="size-3 shrink-0" aria-hidden="true" />
+                <UIcon name="i-kubai-gauge" class="size-3 shrink-0" aria-hidden="true" />
                 <span>{{ t("admin.groups.viewUpstreamCacheRate") }}</span>
               </button>
             </div>
@@ -412,7 +412,7 @@
               />
               <UDropdownMenu :items="rowMenuItems(row)" :content="{ align: 'end' }">
                 <UButton
-                  icon="i-lucide-ellipsis-vertical"
+                  icon="i-kubai-more-vertical"
                   color="neutral"
                   variant="ghost"
                   size="sm"
@@ -572,7 +572,7 @@
             :key="group.id"
             class="flex cursor-grab items-center gap-3 bg-default px-3 py-2.5 hover:bg-elevated/50 active:cursor-grabbing"
           >
-            <UIcon name="i-lucide-grip-vertical" class="size-4 shrink-0 text-dimmed" />
+            <UIcon name="i-kubai-grip-vertical" class="size-4 shrink-0 text-dimmed" />
             <span class="min-w-0 flex-1 truncate text-sm font-medium text-highlighted">{{ group.name }}</span>
             <UBadge color="neutral" variant="subtle" size="sm" class="gap-1">
               <PlatformIcon :platform="group.platform" size="xs" />
@@ -613,7 +613,7 @@
               {{ t("admin.groups.compositeRoutes.routes") }}
             </h3>
             <UButton
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               color="neutral"
               variant="ghost"
               size="sm"
@@ -673,7 +673,7 @@
                   :title="t('common.edit')"
                   :aria-label="t('common.edit')"
                   @click="editCompositeRoute(row.original)"
-                  icon="i-lucide-pencil"
+                  icon="i-kubai-pencil"
                   color="neutral"
                   variant="ghost"
                   size="sm"
@@ -683,7 +683,7 @@
                   :title="t('common.delete')"
                   :aria-label="t('common.delete')"
                   @click="deleteCompositeRoute(row.original)"
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   color="error"
                   variant="ghost"
                   size="sm"
@@ -779,7 +779,7 @@
               />
               <UButton
                 type="submit"
-                icon="i-lucide-check"
+                icon="i-kubai-check"
                 :disabled="compositeRouteSaving"
                 :loading="compositeRouteSaving"
               >
@@ -809,7 +809,7 @@
                 <UButton
                   :disabled="compositePreviewLoading || !compositePreviewModel"
                   @click="previewCompositeRoute"
-                  icon="i-lucide-play"
+                  icon="i-kubai-play"
                   color="neutral"
                   variant="outline"
                   square
@@ -1225,33 +1225,33 @@ const rowMenuItems = (row: AdminGroup): DropdownMenuItem[][] => {
         ...(row.platform === "composite"
           ? [{
               label: t("admin.groups.compositeRoutes.action"),
-              icon: "i-lucide-shuffle",
+              icon: "i-kubai-shuffle",
               class: "groups-row-composite-routes",
               onSelect: () => handleCompositeRoutes(row),
             }]
           : []),
         {
           label: t("admin.groups.rateMultipliers"),
-          icon: "i-lucide-circle-dollar-sign",
+          icon: "i-kubai-currency-dollar",
           class: "groups-row-rate-multipliers",
           onSelect: () => handleRateMultipliers(row),
         },
         {
           label: t("admin.groups.rpmOverrides"),
-          icon: "i-lucide-zap",
+          icon: "i-kubai-zap",
           class: "groups-row-rpm-overrides",
           onSelect: () => handleRPMOverrides(row),
         },
         ...(row.platform !== "composite"
           ? [{
               label: t("admin.groups.viewUpstreamCacheRate"),
-              icon: "i-lucide-gauge",
+              icon: "i-kubai-gauge",
               class: "groups-row-cache-rate",
               onSelect: () => handleViewGroupCacheRate(row),
             },
             {
               label: t("admin.accounts.groupAutoPriority.action"),
-              icon: "i-lucide-list-ordered",
+              icon: "i-kubai-list-ordered",
               class: "groups-row-auto-priority",
               onSelect: () => handleAutoPriority(row),
             }]
@@ -1259,7 +1259,7 @@ const rowMenuItems = (row: AdminGroup): DropdownMenuItem[][] => {
       ];
   const remove: DropdownMenuItem[] = [{
     label: t("common.delete"),
-    icon: "i-lucide-trash-2",
+    icon: "i-kubai-trash",
     color: "error",
     class: "groups-row-delete",
     onSelect: () => handleDelete(row),
@@ -1386,21 +1386,21 @@ if (typeof window !== "undefined") {
 
 // Filter options
 const statusOptions = computed(() => [
-  { value: "", label: t("admin.groups.allStatus"), icon: "i-lucide-layers" },
-  { value: "active", label: t("admin.accounts.status.active"), icon: "i-lucide-circle-check", iconClass: "text-emerald-500" },
-  { value: "inactive", label: t("admin.accounts.status.inactive"), icon: "i-lucide-circle-slash" },
+  { value: "", label: t("admin.groups.allStatus"), icon: "i-kubai-layers" },
+  { value: "active", label: t("admin.accounts.status.active"), icon: "i-kubai-circle-check", iconClass: "text-emerald-500" },
+  { value: "inactive", label: t("admin.accounts.status.inactive"), icon: "i-kubai-circle-slash" },
 ]);
 
 const exclusiveOptions = computed(() => [
-  { value: "", label: t("admin.groups.allGroups"), icon: "i-lucide-layers" },
-  { value: "true", label: t("admin.groups.exclusive"), icon: "i-lucide-lock", iconClass: "text-amber-500" },
-  { value: "false", label: t("admin.groups.nonExclusive"), icon: "i-lucide-globe", iconClass: "text-emerald-500" },
+  { value: "", label: t("admin.groups.allGroups"), icon: "i-kubai-layers" },
+  { value: "true", label: t("admin.groups.exclusive"), icon: "i-kubai-lock", iconClass: "text-amber-500" },
+  { value: "false", label: t("admin.groups.nonExclusive"), icon: "i-kubai-globe", iconClass: "text-emerald-500" },
 ]);
 
 const redactUpstreamErrorsFilterOptions = computed(() => [
-  { value: "", label: t("admin.groups.redactUpstreamErrors.filterAll"), icon: "i-lucide-layers" },
-  { value: "true", label: t("admin.groups.redactUpstreamErrors.filterEnabled"), icon: "i-lucide-eye-off", iconClass: "text-primary" },
-  { value: "false", label: t("admin.groups.redactUpstreamErrors.filterDisabled"), icon: "i-lucide-eye" },
+  { value: "", label: t("admin.groups.redactUpstreamErrors.filterAll"), icon: "i-kubai-layers" },
+  { value: "true", label: t("admin.groups.redactUpstreamErrors.filterEnabled"), icon: "i-kubai-eye-off", iconClass: "text-primary" },
+  { value: "false", label: t("admin.groups.redactUpstreamErrors.filterDisabled"), icon: "i-kubai-eye" },
 ]);
 
 const platformOptions = computed(() =>
@@ -1410,7 +1410,7 @@ const platformOptions = computed(() =>
 );
 
 const platformFilterOptions = computed(() => [
-  { value: "", label: t("admin.groups.allPlatforms"), icon: "i-lucide-layers" },
+  { value: "", label: t("admin.groups.allPlatforms"), icon: "i-kubai-layers" },
   ...GROUP_PLATFORM_OPTIONS,
 ]);
 
@@ -1450,18 +1450,18 @@ const compositeRouteMatchOptions = computed(() => [
 ]);
 
 const editStatusOptions = computed(() => [
-  { value: "active", label: t("admin.accounts.status.active"), icon: "i-lucide-circle-check", iconClass: "text-emerald-500" },
-  { value: "inactive", label: t("admin.accounts.status.inactive"), icon: "i-lucide-circle-slash" },
+  { value: "active", label: t("admin.accounts.status.active"), icon: "i-kubai-circle-check", iconClass: "text-emerald-500" },
+  { value: "inactive", label: t("admin.accounts.status.inactive"), icon: "i-kubai-circle-slash" },
 ]);
 
 const subscriptionTypeOptions = computed(() => [
-  { value: "standard", label: t("admin.groups.subscription.standard"), icon: "i-lucide-wallet" },
-  { value: "subscription", label: t("admin.groups.subscription.subscription"), icon: "i-lucide-credit-card", iconClass: "text-primary" },
+  { value: "standard", label: t("admin.groups.subscription.standard"), icon: "i-kubai-wallet" },
+  { value: "subscription", label: t("admin.groups.subscription.subscription"), icon: "i-kubai-credit-card", iconClass: "text-primary" },
 ]);
 
 const dailyResetModeOptions = computed(() => [
-  { value: "calendar", label: t("admin.groups.subscription.dailyResetCalendar"), icon: "i-lucide-calendar-days" },
-  { value: "anchored_24h", label: t("admin.groups.subscription.dailyResetAnchored24h"), icon: "i-lucide-clock" },
+  { value: "calendar", label: t("admin.groups.subscription.dailyResetCalendar"), icon: "i-kubai-calendar-days" },
+  { value: "anchored_24h", label: t("admin.groups.subscription.dailyResetAnchored24h"), icon: "i-kubai-clock" },
 ]);
 
 // 降级分组选项（创建时）- 仅包含 anthropic 平台且未启用 claude_code_only 的分组

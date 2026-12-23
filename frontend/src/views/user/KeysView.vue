@@ -11,7 +11,7 @@
             data-test="keys-rotation-filter"
           >
             <span class="flex items-center gap-2">
-              <UIcon name="i-lucide-shield-alert" class="size-4 shrink-0" aria-hidden="true" />
+              <UIcon name="i-kubai-shield-alert" class="size-4 shrink-0" aria-hidden="true" />
               {{ t('keys.rotationFilterHint', { count: rotationOnlyRows.length }) }}
             </span>
             <UButton
@@ -68,7 +68,7 @@
               v-if="canClearFilters"
               color="neutral"
               variant="soft"
-              icon="i-lucide-list-filter-x"
+              icon="i-kubai-list-x"
               class="col-span-2 h-10 justify-center rounded-xl sm:w-10"
               square
               data-test="keys-clear-filters"
@@ -84,7 +84,7 @@
                 class="inline-flex h-10 min-w-0 max-w-full items-center gap-1.5 rounded-xl bg-elevated/70 px-2.5 text-xs text-muted ring-1 ring-inset ring-default sm:max-w-48 2xl:max-w-xs"
                 :title="t('teams.adapters.teamKeysReadOnlyHint')"
               >
-                <UIcon name="i-lucide-eye" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
+                <UIcon name="i-kubai-eye" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
                 <span class="truncate">{{ t('teams.adapters.teamKeysReadOnlyHint') }}</span>
               </span>
               <UButton
@@ -92,7 +92,7 @@
                 size="sm"
                 color="primary"
                 variant="soft"
-                trailing-icon="i-lucide-arrow-up-right"
+                trailing-icon="i-kubai-arrow-up-right"
                 class="h-10 shrink-0 rounded-xl px-3"
                 data-test="keys-open-team-workspace"
               >
@@ -120,7 +120,7 @@
                 color="primary"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-pencil"
+                icon="i-kubai-pencil"
                 data-test="keys-bulk-edit"
                 @click="showBulkEditDialog = true"
               >
@@ -131,7 +131,7 @@
                 color="warning"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-refresh-cw"
+                icon="i-kubai-rotate-cw"
                 :loading="batchRotateRunning"
                 data-test="keys-bulk-rotate"
                 @click="openBatchRotate"
@@ -143,7 +143,7 @@
                 color="error"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-trash-2"
+                icon="i-kubai-trash"
                 data-test="keys-bulk-delete"
                 @click="openBulkDelete"
               >
@@ -164,7 +164,7 @@
               v-if="!isTeamScope && pendingRotationCount > 0"
               color="warning"
               variant="subtle"
-              icon="i-lucide-shield-alert"
+              icon="i-kubai-shield-alert"
               class="tabular-nums"
               data-test="keys-rotation-count"
               :title="t('keys.rotationPendingHint')"
@@ -177,7 +177,7 @@
               v-if="!isTeamScope && pendingRotationCount > 0"
               color="warning"
               variant="outline"
-              icon="i-lucide-list-checks"
+              icon="i-kubai-list-checks"
               class="max-sm:min-h-11"
               data-test="keys-rotation-process"
               @click="startRotationRemediation"
@@ -189,7 +189,7 @@
               variant="outline"
               square
               class="max-sm:min-h-11 max-sm:min-w-11 max-sm:justify-center"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
               :disabled="loading"
               :title="t('common.refresh')"
@@ -202,7 +202,7 @@
                 variant="outline"
                 square
                 class="max-sm:min-h-11 max-sm:min-w-11 max-sm:justify-center"
-                icon="i-lucide-columns-3"
+                icon="i-kubai-columns"
                 :title="t('keys.columnSettings')"
                 :aria-label="t('keys.columnSettings')"
                 :aria-expanded="showColumnDropdown"
@@ -229,7 +229,7 @@
                     {{ t('keys.columnSettings') }}
                     <UButton
                       data-test="keys-reset-columns"
-                      icon="i-lucide-rotate-ccw"
+                      icon="i-kubai-rotate-ccw"
                       size="xs"
                       color="neutral"
                       variant="ghost"
@@ -246,7 +246,7 @@
                     class="flex min-h-11 w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-sm text-muted transition-colors aria-pressed:text-highlighted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary sm:min-h-0 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
                   >
                     <span>{{ col.label }}</span>
-                    <UIcon v-if="isColumnVisible(col.key)" name="i-lucide-check" class="size-4 text-primary" />
+                    <UIcon v-if="isColumnVisible(col.key)" name="i-kubai-check" class="size-4 text-primary" />
                   </button>
                 </div>
               </Teleport>
@@ -260,7 +260,7 @@
                 color="neutral"
                 variant="outline"
                 square
-                icon="i-lucide-ellipsis"
+                icon="i-kubai-more-horizontal"
                 class="min-h-11 min-w-11 justify-center"
                 :title="t('common.more')"
                 :aria-label="t('common.more')"
@@ -271,7 +271,7 @@
               type="button"
               color="neutral"
               variant="outline"
-              icon="i-lucide-book-open"
+              icon="i-kubai-book-open"
               class="hidden sm:inline-flex"
               data-test="keys-agent-guide"
               @click="openAgentGuide"
@@ -291,7 +291,7 @@
               class="shrink-0 max-sm:order-last max-sm:w-full"
               data-test="keys-agent-setup-pill"
             />
-            <UButton v-if="!isTeamScope" icon="i-lucide-plus" data-tour="keys-create-btn" class="max-sm:ml-auto max-sm:min-h-11 lg:min-h-8" @click="openCreateModal">
+            <UButton v-if="!isTeamScope" icon="i-kubai-plus" data-tour="keys-create-btn" class="max-sm:ml-auto max-sm:min-h-11 lg:min-h-8" @click="openCreateModal">
               {{ t('keys.createKey') }}
             </UButton>
           </template>
@@ -355,7 +355,7 @@
                   class="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-200"
                   data-test="key-needs-rotation-badge"
                 >
-                  <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+                  <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" aria-hidden="true" />
                   {{ t('keys.rotationBadge') }}
                 </span>
                 <span v-if="rotationReasonText(row)" class="text-[11px] text-amber-700 dark:text-amber-300" data-test="key-needs-rotation-reason">
@@ -369,7 +369,7 @@
                   data-test="key-needs-rotation-rotate"
                   @click="rotateKeyValue(row)"
                 >
-                  <UIcon name="i-lucide-refresh-cw" :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']" />
+                  <UIcon name="i-kubai-rotate-cw" :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']" />
                   <span>{{ t('keys.rotationFixByRotate') }}</span>
                 </button>
                 <button
@@ -379,13 +379,13 @@
                   data-test="key-needs-rotation-whitelist"
                   @click="editKey(row)"
                 >
-                  <UIcon name="i-lucide-network" class="size-3.5" />
+                  <UIcon name="i-kubai-network" class="size-3.5" />
                   <span>{{ t('keys.rotationFixByWhitelist') }}</span>
                 </button>
               </div>
               <div v-if="row.risk_disabled" class="flex flex-wrap items-center gap-1.5">
                 <span class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                  <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0" />
+                  <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" />
                   {{ t('keys.riskWarning') }}
                 </span>
                 <button
@@ -395,7 +395,7 @@
                   :disabled="rotatingKeyId === row.id || row.status === 'disabled'"
                   @click="rotateKeyValue(row)"
                 >
-                  <UIcon name="i-lucide-refresh-cw" :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']" />
+                  <UIcon name="i-kubai-rotate-cw" :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']" />
                   <span>{{ t('keys.riskRotateAction') }}</span>
                 </button>
               </div>
@@ -417,7 +417,7 @@
                   :variant="copiedKeyId === row.id ? 'soft' : 'ghost'"
                   size="xs"
                   square
-                  :icon="copiedKeyId === row.id ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedKeyId === row.id ? 'i-kubai-check' : 'i-kubai-copy'"
                   :aria-label="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
                   :title="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
                   class="-my-1 -mr-1 size-10 shrink-0 justify-center rounded-lg"
@@ -662,7 +662,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  trailing-icon="i-lucide-arrow-up-right"
+                  trailing-icon="i-kubai-arrow-up-right"
                   data-test="team-key-open-workspace"
                 >
                   {{ t('teams.actions.openWorkspace') }}
@@ -672,7 +672,7 @@
                     color="neutral"
                     variant="ghost"
                     size="xs"
-                    :icon="row.status === 'active' ? 'i-lucide-ban' : 'i-lucide-circle-check'"
+                    :icon="row.status === 'active' ? 'i-kubai-ban' : 'i-kubai-circle-check'"
                     :disabled="row.status === 'disabled'"
                     @click.stop="toggleKeyStatus(row)"
                   >
@@ -682,7 +682,7 @@
                     color="neutral"
                     variant="ghost"
                     size="xs"
-                    icon="i-lucide-pencil"
+                    icon="i-kubai-pencil"
                     @click.stop="editKey(row)"
                   >
                     {{ t('common.edit') }}
@@ -691,7 +691,7 @@
                     color="error"
                     variant="ghost"
                     size="xs"
-                    icon="i-lucide-trash-2"
+                    icon="i-kubai-trash"
                     @click.stop="confirmDelete(row)"
                   >
                     {{ t('common.delete') }}
@@ -722,7 +722,7 @@
                 :variant="copiedKeyId === row.id ? 'soft' : 'ghost'"
                 size="xs"
                 square
-                :icon="copiedKeyId === row.id ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedKeyId === row.id ? 'i-kubai-check' : 'i-kubai-copy'"
                 :aria-label="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
                 :title="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
                 class="size-8 shrink-0 justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
@@ -750,7 +750,7 @@
                   class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring ring-inset ring-amber-300 dark:bg-amber-400/15 dark:text-amber-200 dark:ring-amber-400/40"
                   data-test="key-needs-rotation-badge"
                 >
-                  <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+                  <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" aria-hidden="true" />
                   {{ t('keys.rotationBadge') }}
                 </span>
                 <span v-if="rotationReasonText(row)" class="text-[11px] text-amber-700 dark:text-amber-300" data-test="key-needs-rotation-reason">
@@ -766,7 +766,7 @@
                   @click="rotateKeyValue(row)"
                 >
                   <UIcon
-                    name="i-lucide-refresh-cw"
+                    name="i-kubai-rotate-cw"
                     :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']"
                   />
                   <span>{{ t('keys.rotationFixByRotate') }}</span>
@@ -779,7 +779,7 @@
                   data-test="key-needs-rotation-whitelist"
                   @click="editKey(row)"
                 >
-                  <UIcon name="i-lucide-network" class="size-3.5" />
+                  <UIcon name="i-kubai-network" class="size-3.5" />
                   <span>{{ t('keys.rotationFixByWhitelist') }}</span>
                 </button>
               </div>
@@ -787,7 +787,7 @@
                    one-click rotation that restores it. -->
               <div v-if="row.risk_disabled" class="flex flex-wrap items-center gap-1.5">
                 <span class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                  <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0" />
+                  <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" />
                   {{ t('keys.riskWarning') }}
                 </span>
                 <button
@@ -799,7 +799,7 @@
                   @click="rotateKeyValue(row)"
                 >
                   <UIcon
-                    name="i-lucide-refresh-cw"
+                    name="i-kubai-rotate-cw"
                     :class="['size-3.5', rotatingKeyId === row.id ? 'animate-spin motion-reduce:animate-none' : '']"
                   />
                   <span>{{ t('keys.riskRotateAction') }}</span>
@@ -976,7 +976,7 @@
                 data-test="key-usage-details"
                 @click="openUsageDialog(row)"
               >
-                <UIcon name="i-lucide-chart-no-axes-column" class="size-3.5" />
+                <UIcon name="i-kubai-chart-bar" class="size-3.5" />
                 {{ t('keys.usageDialog.open') }}
               </button>
             </div>
@@ -1098,7 +1098,7 @@
               color="neutral"
               variant="ghost"
               size="xs"
-              trailing-icon="i-lucide-arrow-up-right"
+              trailing-icon="i-kubai-arrow-up-right"
               data-test="team-key-open-workspace"
             >
               {{ t('teams.actions.openWorkspace') }}
@@ -1114,18 +1114,18 @@
                 :title="row.status === 'disabled' ? t('keys.disabledByAdminHint') : undefined"
                 @click="toggleKeyStatus(row)"
               >
-                <UIcon v-if="row.status === 'active'" name="i-lucide-ban" class="size-4" />
-                <UIcon v-else name="i-lucide-circle-check" class="size-4" />
+                <UIcon v-if="row.status === 'active'" name="i-kubai-ban" class="size-4" />
+                <UIcon v-else name="i-kubai-circle-check" class="size-4" />
                 <span>{{ row.status === 'active' ? t('keys.disable') : t('keys.enable') }}</span>
               </button>
               <!-- Edit Button -->
               <button type="button" class="key-row-action rounded-md" @click="editKey(row)">
-                <UIcon name="i-lucide-pencil" class="size-4" />
+                <UIcon name="i-kubai-pencil" class="size-4" />
                 <span>{{ t('common.edit') }}</span>
               </button>
               <!-- Delete Button -->
               <button type="button" class="key-row-action key-row-action--danger rounded-md" @click="confirmDelete(row)">
-                <UIcon name="i-lucide-trash-2" class="size-4" />
+                <UIcon name="i-kubai-trash" class="size-4" />
                 <span>{{ t('common.delete') }}</span>
               </button>
             </div>
@@ -1142,7 +1142,7 @@
             />
             <EmptyState
               v-else-if="keysLoadFailed"
-              icon="i-lucide-cloud-off"
+              icon="i-kubai-cloud-off"
               :title="t('keys.failedToLoad')"
               :action-text="t('common.refresh')"
               :action-icon="false"
@@ -1151,7 +1151,7 @@
             />
             <EmptyState
               v-else-if="hasListFilters"
-              icon="i-lucide-search-x"
+              icon="i-kubai-search-x"
               :title="t('keys.noMatchingKeys')"
               :action-text="t('keys.clearFilters')"
               :action-icon="false"
@@ -1559,11 +1559,11 @@ const keyScopeTeamId = ref<number | null>(null)
 let keyScopeGeneration = 0
 const isTeamScope = computed(() => keyScopeTeamId.value !== null)
 const keyScopeOptions = computed(() => [
-  { value: null, label: t('teams.adapters.scopePersonal'), icon: 'i-lucide-user' },
+  { value: null, label: t('teams.adapters.scopePersonal'), icon: 'i-kubai-user' },
   ...(teamsStore?.myTeams ?? []).map((team) => ({
     value: team.id,
     label: t('teams.adapters.scopeTeamOption', { name: team.name }),
-    icon: 'i-lucide-users-round',
+    icon: 'i-kubai-users-round',
     iconClass: 'text-primary',
   })),
 ])
@@ -2266,18 +2266,18 @@ const shouldSubmitEditStatus = (key: ApiKey, status: 'active' | 'inactive') => {
 
 // Filter dropdown options
 const groupFilterOptions = computed(() => [
-  { value: '', label: t('keys.allGroups'), icon: 'i-lucide-layers' },
-  { value: 0, label: t('keys.noGroup'), icon: 'i-lucide-folder-x' },
+  { value: '', label: t('keys.allGroups'), icon: 'i-kubai-layers' },
+  { value: 0, label: t('keys.noGroup'), icon: 'i-kubai-folder-x' },
   ...groups.value.map((g) => ({ value: g.id, label: g.name, platformIcon: g.platform }))
 ])
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('keys.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'active', label: t('keys.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'inactive', label: t('keys.status.inactive'), icon: 'i-lucide-circle-slash' },
-  { value: 'disabled', label: t('keys.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
-  { value: 'quota_exhausted', label: t('keys.status.quota_exhausted'), icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
-  { value: 'expired', label: t('keys.status.expired'), icon: 'i-lucide-calendar-off' }
+  { value: '', label: t('keys.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'active', label: t('keys.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('keys.status.inactive'), icon: 'i-kubai-circle-slash' },
+  { value: 'disabled', label: t('keys.status.disabled'), icon: 'i-kubai-ban', iconClass: 'text-error' },
+  { value: 'quota_exhausted', label: t('keys.status.quota_exhausted'), icon: 'i-kubai-gauge', iconClass: 'text-amber-500' },
+  { value: 'expired', label: t('keys.status.expired'), icon: 'i-kubai-calendar-off' }
 ])
 
 const onFilterChange = () => {
@@ -4008,12 +4008,12 @@ const mobileSecondaryActionItems = computed(() => [
   [
     {
       label: t('keys.agentGuide'),
-      icon: 'i-lucide-book-open',
+      icon: 'i-kubai-book-open',
       onSelect: () => openAgentGuide(),
     },
     {
       label: t('keys.columnSettings'),
-      icon: 'i-lucide-columns-3',
+      icon: 'i-kubai-columns',
       onSelect: () => toggleColumnDropdown(),
     },
   ],

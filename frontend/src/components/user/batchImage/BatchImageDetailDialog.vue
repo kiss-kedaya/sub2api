@@ -34,7 +34,7 @@
 
       <div class="flex flex-wrap items-center justify-between gap-3">
         <h3 class="text-sm font-semibold text-highlighted">{{ t('batchImage.detail.items') }}</h3>
-        <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" :loading="refreshing || loadingItems" :disabled="refreshing || loadingItems" @click="emit('refresh')">
+        <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-rotate-cw" :loading="refreshing || loadingItems" :disabled="refreshing || loadingItems" @click="emit('refresh')">
           {{ t('common.refresh') }}
         </UButton>
       </div>
@@ -116,7 +116,7 @@
                     color="neutral"
                     variant="ghost"
                     square
-                    :icon="previewLoadingIds.has(itemKey(item)) ? 'i-lucide-refresh-cw' : 'i-lucide-eye'"
+                    :icon="previewLoadingIds.has(itemKey(item)) ? 'i-kubai-rotate-cw' : 'i-kubai-eye'"
                     class="flex h-full w-full items-center justify-center rounded-none text-muted disabled:cursor-wait disabled:opacity-70"
                     :ui="{ leadingIcon: previewLoadingIds.has(itemKey(item)) ? 'animate-spin motion-reduce:animate-none' : '' }"
                     :disabled="previewLoadingIds.has(itemKey(item))"
@@ -161,7 +161,7 @@
           v-if="currentJob && currentDisplayJob && canRetry"
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           class="min-w-[116px] justify-center"
           :loading="retryingBatchId === currentJob.id"
           :disabled="retryingBatchId === currentJob.id"
@@ -170,7 +170,7 @@
           {{ t('batchImage.actions.retryFailedItems') }}
         </UButton>
         <UButton
-          icon="i-lucide-download"
+          icon="i-kubai-download"
           class="min-w-[112px] justify-center"
           :loading="Boolean(currentJob && downloading && downloadingBatchId === currentJob.id)"
           :disabled="!currentJob || !canDownload || downloading"

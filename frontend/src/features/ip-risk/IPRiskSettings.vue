@@ -7,7 +7,7 @@
           color="neutral"
           variant="ghost"
           block
-          trailing-icon="i-lucide-chevron-down"
+          trailing-icon="i-kubai-chevron-down"
           class="px-0 py-3 text-base font-semibold text-highlighted hover:bg-transparent active:bg-transparent"
           :ui="{ trailingIcon: ['transition-transform duration-200', open ? 'rotate-180' : ''] }"
         >
@@ -19,20 +19,20 @@
           <section class="flex flex-col gap-4">
             <UPageCard :title="tr('title')" :description="tr('description')" variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
               <div class="flex flex-wrap items-center gap-2 lg:ms-auto">
-                <UButton :label="tr('load')" icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="busy" @click="load" />
+                <UButton :label="tr('load')" icon="i-kubai-rotate-cw" color="neutral" variant="outline" :disabled="busy" @click="load" />
                 <UButton v-if="draft && snapshot" :label="tr('save')" type="submit" form="ip-risk-form" :disabled="busy" data-testid="risk-save" />
               </div>
             </UPageCard>
             <div v-if="snapshot" class="flex flex-wrap items-center gap-2 text-sm">
-              <UBadge color="neutral" variant="subtle" icon="i-lucide-globe">{{ tr('currentIP') }}: {{ snapshot.current_ip || '—' }}</UBadge>
-              <UBadge :color="snapshot.health?.redis_available ? 'success' : 'error'" variant="subtle" icon="i-lucide-database">Redis: {{ snapshot.health?.redis_available ? tr('available') : tr('unavailable') }}</UBadge>
+              <UBadge color="neutral" variant="subtle" icon="i-kubai-globe">{{ tr('currentIP') }}: {{ snapshot.current_ip || '—' }}</UBadge>
+              <UBadge :color="snapshot.health?.redis_available ? 'success' : 'error'" variant="subtle" icon="i-kubai-database">Redis: {{ snapshot.health?.redis_available ? tr('available') : tr('unavailable') }}</UBadge>
             </div>
-            <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="error" />
-            <UAlert v-if="notice" role="status" color="success" variant="subtle" icon="i-lucide-circle-check" :description="notice" />
+            <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="error" />
+            <UAlert v-if="notice" role="status" color="success" variant="subtle" icon="i-kubai-circle-check" :description="notice" />
             <template v-if="draft && snapshot">
-              <UAlert v-if="snapshot.health?.emergency_disabled" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="tr('emergencyActive')" />
-              <UAlert v-if="!snapshot.trusted_proxies_configured" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="tr('proxyWarning')" />
-              <UAlert v-if="snapshot.health?.config_error" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="tr('staleConfig')" />
+              <UAlert v-if="snapshot.health?.emergency_disabled" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="tr('emergencyActive')" />
+              <UAlert v-if="!snapshot.trusted_proxies_configured" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="tr('proxyWarning')" />
+              <UAlert v-if="snapshot.health?.config_error" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="tr('staleConfig')" />
             </template>
           </section>
           <template v-if="draft && snapshot">
@@ -53,11 +53,11 @@
                   </UFormField>
                   <USeparator />
                   <UFormField :label="tr('trustedIP')" :description="tr('trustedIPHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
-                    <UButton :label="tr('whitelistCurrent')" icon="i-lucide-plus" color="neutral" variant="outline" class="shrink-0" data-testid="risk-whitelist-current" @click="addCurrentIP" />
+                    <UButton :label="tr('whitelistCurrent')" icon="i-kubai-plus" color="neutral" variant="outline" class="shrink-0" data-testid="risk-whitelist-current" @click="addCurrentIP" />
                   </UFormField>
                   <USeparator />
                   <UFormField :label="tr('blacklist')" :description="draft.blacklist.length ? tr('ruleCount', { count: draft.blacklist.length }) : tr('noRules')" class="flex max-sm:flex-col justify-between items-start gap-4" data-testid="risk-blacklist-summary">
-                    <UButton :label="tr('manageBlacklist')" icon="i-lucide-list" color="neutral" variant="outline" class="shrink-0" data-testid="risk-manage-blacklist" @click="showBlacklist = true" />
+                    <UButton :label="tr('manageBlacklist')" icon="i-kubai-list" color="neutral" variant="outline" class="shrink-0" data-testid="risk-manage-blacklist" @click="showBlacklist = true" />
                   </UFormField>
                 </UPageCard>
 
@@ -140,14 +140,14 @@
 
             <section class="flex flex-col gap-4">
               <UPageCard :title="tr('records')" variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
-                <UButton :label="tr('refreshRecords')" icon="i-lucide-refresh-cw" color="neutral" variant="outline" class="w-fit lg:ms-auto" :disabled="busy" @click="refreshRecords" />
+                <UButton :label="tr('refreshRecords')" icon="i-kubai-rotate-cw" color="neutral" variant="outline" class="w-fit lg:ms-auto" :disabled="busy" @click="refreshRecords" />
               </UPageCard>
               <UPageCard variant="subtle" :ui="{ container: 'gap-y-2 sm:py-4' }">
                 <RiskSettingsSection :title="tr('anonymousBans')" :status="tr('banCount', { count: anonymousBans.length })" data-testid="anonymous-bans">
                   <p class="text-sm text-muted">{{ tr('anonymousUnbanHint') }}</p>
                   <div class="flex flex-wrap items-center gap-2">
-                    <UInput v-model="anonymousReleaseIP" icon="i-lucide-search" class="w-full sm:w-80" :placeholder="tr('anonymousExactIP')" :aria-label="tr('anonymousExactIP')" data-testid="anonymous-release-ip" />
-                    <UButton :label="tr('anonymousUnban')" icon="i-lucide-unlock" color="neutral" variant="outline" :disabled="busy || !anonymousReleaseIP.trim()" data-testid="anonymous-release-manual" @click="unbanAnonymous(anonymousReleaseIP.trim())" />
+                    <UInput v-model="anonymousReleaseIP" icon="i-kubai-search" class="w-full sm:w-80" :placeholder="tr('anonymousExactIP')" :aria-label="tr('anonymousExactIP')" data-testid="anonymous-release-ip" />
+                    <UButton :label="tr('anonymousUnban')" icon="i-kubai-lock-open" color="neutral" variant="outline" :disabled="busy || !anonymousReleaseIP.trim()" data-testid="anonymous-release-manual" @click="unbanAnonymous(anonymousReleaseIP.trim())" />
                   </div>
                   <UTable :data="anonymousBans" :columns="anonymousBanColumns" :empty="tr('noBans')" :ui="tableUi">
                     <template #network-cell="{ row }"><code class="text-default">{{ row.original.network }}</code></template>
@@ -155,7 +155,7 @@
                     <template #expires-cell="{ row }">{{ date(row.original.expires_at) }}</template>
                     <template #actions-cell="{ row }">
                       <div class="flex justify-end">
-                        <UButton :label="tr('anonymousUnban')" icon="i-lucide-unlock" color="neutral" variant="ghost" size="sm" :disabled="busy" data-testid="anonymous-unban" @click="unbanAnonymous(row.original.network)" />
+                        <UButton :label="tr('anonymousUnban')" icon="i-kubai-lock-open" color="neutral" variant="ghost" size="sm" :disabled="busy" data-testid="anonymous-unban" @click="unbanAnonymous(row.original.network)" />
                       </div>
                     </template>
                   </UTable>
@@ -167,7 +167,7 @@
                     <UInput v-model="checkIP" class="w-full sm:w-52" :placeholder="tr('network')" :aria-label="tr('checkIP')" data-testid="risk-check-ip" />
                     <UInput v-model="checkUA" class="w-full sm:w-64" placeholder="User-Agent" aria-label="User-Agent" />
                     <UCheckbox v-model="checkAuth" :label="tr('authRequest')" />
-                    <UButton :label="tr('check')" icon="i-lucide-flask-conical" color="neutral" variant="outline" :disabled="busy || !checkIP.trim()" data-testid="risk-check" @click="check" />
+                    <UButton :label="tr('check')" icon="i-kubai-flask" color="neutral" variant="outline" :disabled="busy || !checkIP.trim()" data-testid="risk-check" @click="check" />
                   </div>
                   <div v-if="checkResult" role="status" class="flex flex-wrap items-center gap-2 text-sm text-muted">
                     <UBadge :color="decisionTone(checkResult.decision)" variant="subtle">{{ label(checkResult.decision) }}</UBadge>
@@ -190,7 +190,7 @@
                     <template #expires-cell="{ row }">{{ date(row.original.expires_at) }}</template>
                     <template #actions-cell="{ row }">
                       <div class="flex justify-end">
-                        <UButton :label="tr('unban')" icon="i-lucide-unlock" color="neutral" variant="ghost" size="sm" :disabled="busy" @click="unban(row.original.network)" />
+                        <UButton :label="tr('unban')" icon="i-kubai-lock-open" color="neutral" variant="ghost" size="sm" :disabled="busy" @click="unban(row.original.network)" />
                       </div>
                     </template>
                   </UTable>
@@ -205,19 +205,19 @@
                 </template>
               </UPageCard>
               <div class="flex flex-wrap items-center justify-between gap-1.5">
-                <UInput v-model="filterIP" icon="i-lucide-search" class="w-full sm:max-w-xs" :placeholder="tr('filterIP')" :aria-label="tr('filterIP')" />
+                <UInput v-model="filterIP" icon="i-kubai-search" class="w-full sm:max-w-xs" :placeholder="tr('filterIP')" :aria-label="tr('filterIP')" />
                 <div class="flex flex-wrap items-center gap-1.5">
                   <USelect v-model="categoryFilter" :items="categoryItems" class="min-w-36" :aria-label="tr('category')" data-testid="risk-category" />
                   <USelect v-model="reasonFilter" :items="reasonItems" class="min-w-40" :aria-label="tr('filterReason')" />
-                  <UButton :label="tr('filter')" icon="i-lucide-list-filter" color="neutral" variant="outline" :disabled="busy" data-testid="risk-filter" @click="refreshRecords" />
-                  <UButton :label="tr('clearEvents')" icon="i-lucide-trash-2" color="error" variant="soft" :disabled="busy || !events.length" @click="confirmClear = !confirmClear" />
+                  <UButton :label="tr('filter')" icon="i-kubai-filter" color="neutral" variant="outline" :disabled="busy" data-testid="risk-filter" @click="refreshRecords" />
+                  <UButton :label="tr('clearEvents')" icon="i-kubai-trash" color="error" variant="soft" :disabled="busy || !events.length" @click="confirmClear = !confirmClear" />
                 </div>
               </div>
               <UAlert
                 v-if="confirmClear"
                 color="warning"
                 variant="subtle"
-                icon="i-lucide-triangle-alert"
+                icon="i-kubai-triangle-alert"
                 orientation="horizontal"
                 :description="tr('clearConfirm')"
                 :actions="[
@@ -254,7 +254,7 @@
                 />
               </fieldset>
               <UPopover :content="{ align: 'start' }">
-                <UButton :label="tr('recovery')" icon="i-lucide-life-buoy" color="neutral" variant="link" class="w-fit px-0" />
+                <UButton :label="tr('recovery')" icon="i-kubai-lifebuoy" color="neutral" variant="link" class="w-fit px-0" />
                 <template #content><p class="max-w-md p-3 text-sm text-pretty text-muted">{{ tr('recoveryHint') }}</p></template>
               </UPopover>
             </section>

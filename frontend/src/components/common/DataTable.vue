@@ -18,7 +18,7 @@
       <div class="rounded-lg bg-default px-4 py-12 text-center ring ring-default">
         <slot name="empty">
           <div class="flex flex-col items-center gap-2">
-            <UIcon name="i-lucide-inbox" class="size-8 text-dimmed" />
+            <UIcon name="i-kubai-inbox" class="size-8 text-dimmed" />
             <p class="text-sm text-muted">{{ t('empty.noData') }}</p>
           </div>
         </slot>
@@ -46,7 +46,7 @@
             variant="outline"
             square
             class="shrink-0 justify-center max-md:h-11 max-md:w-11"
-            :icon="sortOrder === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-narrow-wide'"
+            :icon="sortOrder === 'desc' ? 'i-kubai-arrow-down' : 'i-kubai-arrow-up'"
             :disabled="!sortKey"
             :title="sortOrder === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
             :aria-label="sortOrder === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
@@ -115,7 +115,7 @@
                 size="sm"
                 block
                 class="min-h-11 justify-center text-xs text-muted"
-                :trailing-icon="isMobileCardExpanded(row, index) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                :trailing-icon="isMobileCardExpanded(row, index) ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
                 :aria-expanded="isMobileCardExpanded(row, index) ? 'true' : 'false'"
                 data-test="mobile-card-toggle-more"
                 @click.stop="toggleMobileCardExpanded(row, index)"
@@ -216,7 +216,7 @@
     <template #empty>
       <slot name="empty">
         <div class="flex flex-col items-center gap-2">
-          <UIcon name="i-lucide-inbox" class="size-8 text-dimmed" />
+          <UIcon name="i-kubai-inbox" class="size-8 text-dimmed" />
           <p class="text-sm text-muted">{{ t('empty.noData') }}</p>
         </div>
       </slot>
@@ -588,8 +588,8 @@ const getColumnAriaSort = (key: string) => {
 
 // Sortable headers are ghost buttons with one arrow icon, as in the Nuxt UI dashboard table.
 const getSortIcon = (key: string) => {
-  if (sortKey.value !== key) return 'i-lucide-arrow-up-down'
-  return sortOrder.value === 'asc' ? 'i-lucide-arrow-up-narrow-wide' : 'i-lucide-arrow-down-wide-narrow'
+  if (sortKey.value !== key) return 'i-kubai-arrow-up-down'
+  return sortOrder.value === 'asc' ? 'i-kubai-arrow-up' : 'i-kubai-arrow-down'
 }
 
 const getColumnAlignment = (column: Column): 'start' | 'center' | 'end' => {

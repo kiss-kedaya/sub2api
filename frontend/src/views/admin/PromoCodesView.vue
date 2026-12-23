@@ -8,7 +8,7 @@
           :description="t('admin.promo.description')"
         >
           <template #actions>
-            <UButton icon="i-lucide-plus" :label="t('admin.promo.createCode')" @click="showCreateDialog = true" />
+            <UButton icon="i-kubai-plus" :label="t('admin.promo.createCode')" @click="showCreateDialog = true" />
           </template>
         </AdminPageHeader>
         <!-- Toolbar row (template customers page) -->
@@ -16,7 +16,7 @@
           <template #left>
             <UInput
               v-model="searchQuery"
-              icon="i-lucide-search"
+              icon="i-kubai-search"
               :placeholder="t('admin.promo.searchCodes')"
               class="w-56 sm:w-64"
               @update:model-value="handleSearch"
@@ -27,7 +27,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
               :disabled="loading"
               :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
@@ -36,7 +36,7 @@
               @click="loadCodes"
             />
             <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
-              <UButton color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" :aria-label="t('admin.promo.displayColumns')">
+              <UButton color="neutral" variant="outline" trailing-icon="i-kubai-settings" :aria-label="t('admin.promo.displayColumns')">
                 <span class="hidden sm:inline">{{ t('admin.promo.displayColumns') }}</span>
               </UButton>
             </UDropdownMenu>
@@ -63,7 +63,7 @@
                 size="xs"
                 square
                 class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                :icon="copiedCode === value ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedCode === value ? 'i-kubai-check' : 'i-kubai-copy'"
                 :title="copiedCode === value ? t('admin.promo.copied') : t('keys.copyToClipboard')"
                 :aria-label="copiedCode === value ? t('admin.promo.copied') : t('keys.copyToClipboard')"
                 @click="copyToClipboard(value)"
@@ -175,7 +175,7 @@
     <!-- Usages Dialog -->
     <BaseDialog :show="showUsagesDialog" :title="t('admin.promo.usageRecords')" width="wide" @close="showUsagesDialog = false">
       <div v-if="usagesLoading" class="flex items-center justify-center py-8">
-        <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin text-dimmed" />
       </div>
       <p v-else-if="usages.length === 0" class="py-8 text-center text-sm text-muted">{{ t('admin.promo.noUsages') }}</p>
       <div v-else>
@@ -337,14 +337,14 @@ const editForm = reactive({
 
 // Options
 const filterStatusOptions = computed(() => [
-  { value: '', label: t('admin.promo.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'active', label: t('admin.promo.statusActive'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'disabled', label: t('admin.promo.statusDisabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
+  { value: '', label: t('admin.promo.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'active', label: t('admin.promo.statusActive'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.promo.statusDisabled'), icon: 'i-kubai-ban', iconClass: 'text-error' }
 ])
 
 const statusOptions = computed(() => [
-  { value: 'active', label: t('admin.promo.statusActive'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'disabled', label: t('admin.promo.statusDisabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
+  { value: 'active', label: t('admin.promo.statusActive'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.promo.statusDisabled'), icon: 'i-kubai-ban', iconClass: 'text-error' }
 ])
 
 const allColumns = computed<Column[]>(() => [
@@ -366,8 +366,8 @@ const { visibleColumns, menuItems: columnMenuItems } = useListColumnMenu({
 
 // Row "…" menu: usage records, delete
 const rowMenuItems = (row: PromoCode): DropdownMenuItem[][] => [
-  [{ label: t('admin.promo.viewUsages'), icon: 'i-lucide-eye', onSelect: () => handleViewUsages(row) }],
-  [{ label: t('common.delete'), icon: 'i-lucide-trash', color: 'error', onSelect: () => handleDelete(row) }]
+  [{ label: t('admin.promo.viewUsages'), icon: 'i-kubai-eye', onSelect: () => handleViewUsages(row) }],
+  [{ label: t('common.delete'), icon: 'i-kubai-trash', color: 'error', onSelect: () => handleDelete(row) }]
 ]
 
 // Helpers

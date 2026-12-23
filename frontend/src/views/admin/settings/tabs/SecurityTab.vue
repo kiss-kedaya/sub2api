@@ -15,12 +15,12 @@
               <UAlert
                 color="warning"
                 variant="subtle"
-                icon="i-lucide-triangle-alert"
+                icon="i-kubai-triangle-alert"
                 :description="t('admin.settings.adminApiKey.securityWarning')"
               />
               <!-- Loading State -->
               <div v-if="adminApiKeyLoading" class="flex items-center gap-2 text-sm text-muted">
-                <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-muted" />
+                <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin text-muted" />
                 {{ t("common.loading") }}
               </div>
               <!-- No Key Configured -->
@@ -147,7 +147,7 @@
                         >
                           <span>{{ suffix }}</span>
                           <UButton
-                            icon="i-lucide-x"
+                            icon="i-kubai-x"
                             square
                             @click="
                               removeRegistrationEmailSuffixWhitelistTag(suffix)
@@ -441,7 +441,7 @@
                         >
                           <span>{{ header }}</span>
                           <UButton
-                            icon="i-lucide-x"
+                            icon="i-kubai-x"
                             square
                             :aria-label="t('admin.settings.apiKeyAcl.removeForwardedClientIpHeader', { header })"
                             @click="removeForwardedClientIpHeader(header)"
@@ -493,7 +493,7 @@
                 v-if="panelRateLimitLoadError"
                 color="error"
                 variant="subtle"
-                icon="i-lucide-triangle-alert"
+                icon="i-kubai-triangle-alert"
                 data-testid="panel-rate-limit-load-error"
                 :description="t('admin.settings.panelRateLimit.loadFailed')"
               >
@@ -514,7 +514,7 @@
               <UAlert
                 color="info"
                 variant="subtle"
-                icon="i-lucide-info"
+                icon="i-kubai-info"
                 :description="t('admin.settings.panelRateLimit.proxySafeNote')"
               />
               <SettingGroup v-if="panelRateLimitLoaded">
@@ -632,7 +632,7 @@
               <UAlert
                 color="warning"
                 variant="subtle"
-                icon="i-lucide-shield-alert"
+                icon="i-kubai-shield-alert"
                 :description="t('admin.settings.adminAuthProbe.privacyNote')"
               />
               <SettingGroup>
@@ -1691,7 +1691,7 @@
                   "
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-triangle-alert"
+                  icon="i-kubai-triangle-alert"
                 >
                   <template #description>
 
@@ -2027,7 +2027,7 @@
           <SettingsSection id="settings-oidc" :title="t('admin.settings.oidc.title')" :description="t('admin.settings.oidc.description')">
             <template #actions>
               <span class="inline-flex size-9 items-center justify-center rounded-lg bg-elevated" aria-hidden="true">
-                <UIcon name="i-lucide-fingerprint" class="size-5 text-muted" />
+                <UIcon name="i-kubai-fingerprint" class="size-5 text-muted" />
               </span>
             </template>
             <SettingPanel>

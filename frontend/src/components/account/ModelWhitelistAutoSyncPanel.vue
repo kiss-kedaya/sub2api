@@ -50,7 +50,7 @@
           size="xs"
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :loading="running"
           :disabled="running || hasCustomMapping"
           data-testid="model-auto-sync-run-now"
@@ -62,7 +62,7 @@
     </div>
 
     <div v-if="globalDisabled" class="mt-2 flex items-center gap-1.5 text-warning" data-testid="model-auto-sync-global-disabled">
-      <UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0" />
+      <UIcon name="i-kubai-triangle-alert" class="size-3.5 shrink-0" />
       <span>{{ t('admin.accounts.modelAutoSync.globalDisabledHint') }}</span>
     </div>
 
@@ -72,7 +72,7 @@
       data-testid="model-auto-sync-status"
     >
       <span v-if="effectiveState.last_success_at" class="inline-flex items-center gap-1">
-        <UIcon name="i-lucide-check-circle-2" class="size-3.5 text-success" />
+        <UIcon name="i-kubai-circle-check" class="size-3.5 text-success" />
         <span>
           {{
             t('admin.accounts.modelAutoSync.lastSuccess', {

@@ -16,7 +16,7 @@
                 <p>{{ t('accountOps.manualGroup') }}</p>
                 <p class="mt-1 max-w-56 truncate" :title="group.site || group.id">{{ group.site || group.id }}</p>
               </div>
-              <UButton color="error" variant="ghost" size="xs" icon="i-lucide-trash-2" :disabled="busy" :data-testid="`delete-account-group-${group.id}`" :label="t('accountOps.deleteAccountGroup')" @click="removeGroup(group.id)" />
+              <UButton color="error" variant="ghost" size="xs" icon="i-kubai-trash" :disabled="busy" :data-testid="`delete-account-group-${group.id}`" :label="t('accountOps.deleteAccountGroup')" @click="removeGroup(group.id)" />
             </div>
           </div>
           <div class="grid max-h-48 gap-2 overflow-y-auto sm:grid-cols-2">
@@ -35,7 +35,7 @@
           </div>
         </div>
       </div>
-      <UButton color="neutral" variant="outline" icon="i-lucide-plus" data-testid="add-account-group" :label="t('accountOps.addAccountGroup')" @click="addGroup" />
+      <UButton color="neutral" variant="outline" icon="i-kubai-plus" data-testid="add-account-group" :label="t('accountOps.addAccountGroup')" @click="addGroup" />
       <p v-if="error" role="alert" class="text-sm text-error">{{ error }}</p>
     </div>
     <template #footer>

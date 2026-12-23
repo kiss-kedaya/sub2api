@@ -28,7 +28,7 @@
               data-1p-ignore="true"
               data-bwignore="true"
               data-form-type="other"
-              icon="i-lucide-search"
+              icon="i-kubai-search"
               :ui="groupSearchUi"
               class="w-full"
               :placeholder="t('admin.promptAudit.policy.searchGroups')"
@@ -44,7 +44,7 @@
                   @mousedown.prevent
                   @click="groupSearch = ''"
                 >
-                  <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-x" class="size-3.5" aria-hidden="true" />
                 </button>
               </template>
             </UInput>

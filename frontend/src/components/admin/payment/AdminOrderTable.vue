@@ -44,7 +44,7 @@
           v-if="showExport"
           color="neutral"
           variant="outline"
-          icon="i-lucide-file-down"
+          icon="i-kubai-file-down"
           class="max-sm:flex-1 max-sm:justify-center"
           :loading="exporting"
           :disabled="loading || exporting"
@@ -55,7 +55,7 @@
         <UButton
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           square
           class="max-sm:flex-1 max-sm:justify-center sm:shrink-0"
           :disabled="loading"
@@ -72,7 +72,7 @@
       <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         <UInput
           v-model="searchQuery"
-          icon="i-lucide-search"
+          icon="i-kubai-search"
           class="w-full sm:max-w-xs"
           :placeholder="resolvedSearchPlaceholder"
           @update:model-value="handleSearch"
@@ -86,7 +86,7 @@
         <UButton
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           square
           :disabled="loading"
           :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
@@ -250,16 +250,16 @@
           </div>
           <div v-else class="flex items-center gap-0.5">
             <AdminRowAction :label="t('common.view')" icon="eye" @click="emit('detail', row)" />
-            <UButton v-if="row.status === 'PENDING'" color="warning" variant="ghost" size="xs" icon="i-lucide-x" :label="t('payment.orders.cancel')" @click="emit('cancel', row)" />
-            <UButton v-if="row.status === 'FAILED'" color="info" variant="ghost" size="xs" icon="i-lucide-rotate-cw" :label="t('payment.admin.retry')" @click="emit('retry', row)" />
-            <UButton v-if="canRefundRow(row)" color="error" variant="ghost" size="xs" icon="i-lucide-circle-dollar-sign" :label="t('payment.admin.refund')" @click="emit('refund', row)" />
+            <UButton v-if="row.status === 'PENDING'" color="warning" variant="ghost" size="xs" icon="i-kubai-x" :label="t('payment.orders.cancel')" @click="emit('cancel', row)" />
+            <UButton v-if="row.status === 'FAILED'" color="info" variant="ghost" size="xs" icon="i-kubai-rotate-cw" :label="t('payment.admin.retry')" @click="emit('retry', row)" />
+            <UButton v-if="canRefundRow(row)" color="error" variant="ghost" size="xs" icon="i-kubai-currency-dollar" :label="t('payment.admin.refund')" @click="emit('refund', row)" />
           </div>
         </template>
 
         <template v-if="isSubsiteMode || $slots.empty" #empty>
           <slot name="empty">
             <EmptyState
-              icon="i-lucide-shopping-bag"
+              icon="i-kubai-shopping-bag"
               :title="emptyTitle || t('subsiteAdmin.finance.ordersEmpty')"
             >
               <template v-if="hasActiveFilters" #action>
@@ -267,7 +267,7 @@
                   size="sm"
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-rotate-ccw"
+                  icon="i-kubai-rotate-ccw"
                   :label="t('subsiteAdmin.finance.ordersResetFilters')"
                   data-testid="subsite-orders-reset-filters"
                   @click="resetFilters"

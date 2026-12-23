@@ -10,7 +10,7 @@
       <span class="text-base leading-none">{{ currentLocale?.flag }}</span>
       <span class="hidden sm:inline">{{ currentLocale?.code.toUpperCase() }}</span>
       <UIcon
-        name="i-lucide-chevron-down"
+        name="i-kubai-chevron-down"
         class="size-3.5 text-dimmed transition-transform duration-200 ease-out"
         :class="{ 'rotate-180': isOpen }"
       />

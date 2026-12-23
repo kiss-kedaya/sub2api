@@ -14,7 +14,7 @@
         />
         <UserPageHeader v-if="paymentPhase === 'select' && !selectedPlan" flush :title="t('nav.buySubscription')">
           <template #actions>
-            <UButton to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('payment.orders.title') }}</UButton>
+            <UButton to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">{{ t('payment.orders.title') }}</UButton>
           </template>
         </UserPageHeader>
         <RechargeMethodNav
@@ -30,7 +30,7 @@
           data-test="payment-team-billing-hint"
         >
           <span class="inline-flex items-center gap-2">
-            <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <UIcon name="i-kubai-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
             {{ t('teams.adapters.fundTeamHint') }}
           </span>
           <router-link :to="teamBillingTarget" class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
@@ -101,7 +101,7 @@
           <section v-if="activeTab === 'recharge'" id="payment-view-panel-recharge"
             class="signal-payment-flow" role="tabpanel" :aria-labelledby="tabs.length > 1 ? 'payment-view-tab-recharge' : undefined" :aria-label="tabs.length <= 1 ? t('payment.tabTopUp') : undefined" tabindex="0">
             <div v-if="checkout.balance_disabled || enabledMethods.length === 0" class="pay-card pay-empty rounded-lg">
-              <UIcon name="i-lucide-wallet" class="mx-auto mb-3 size-8 text-dimmed" />
+              <UIcon name="i-kubai-wallet" class="mx-auto mb-3 size-8 text-dimmed" />
               <p class="text-sm text-muted">{{ t('payment.notAvailable') }}</p>
               <div
                 v-if="!checkout.balance_disabled && (cryptoMethodEnabled || redeemMethodEnabled)"
@@ -113,7 +113,7 @@
                   to="/deposit"
                   color="primary"
                   variant="soft"
-                  icon="i-lucide-wallet"
+                  icon="i-kubai-wallet"
                   class="max-sm:min-h-11"
                 >
                   {{ t('billing.rechargeChannels.usdtTitle') }}
@@ -123,7 +123,7 @@
                   to="/redeem"
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-gift"
+                  icon="i-kubai-gift"
                   class="max-sm:min-h-11"
                 >
                   {{ t('billing.rechargeChannels.redeemTitle') }}
@@ -217,7 +217,7 @@
                     color="neutral"
                     variant="outline"
                     size="sm"
-                    :icon="isRechargeCenterFullscreen ? 'i-lucide-minimize-2' : 'i-lucide-maximize-2'"
+                    :icon="isRechargeCenterFullscreen ? 'i-kubai-minimize' : 'i-kubai-maximize'"
                     class="signal-tool-button rounded-md"
                     :aria-label="isRechargeCenterFullscreen ? t('payment.rechargeCenterExitFullscreen') : t('payment.rechargeCenterFullscreen')"
                     @click="toggleRechargeCenterFullscreen"
@@ -230,7 +230,7 @@
                     rel="noopener noreferrer"
                     class="signal-tool-button rounded-md"
                   >
-                    <UIcon name="i-lucide-external-link" class="size-4" aria-hidden="true" />
+                    <UIcon name="i-kubai-external-link" class="size-4" aria-hidden="true" />
                     {{ t('payment.rechargeCenterOpen') }}
                   </a>
                 </div>
@@ -269,7 +269,7 @@
                   rel="noopener noreferrer"
                   class="signal-tool-button mt-4 rounded-md"
                 >
-                  <UIcon name="i-lucide-external-link" class="size-4" aria-hidden="true" />
+                  <UIcon name="i-kubai-external-link" class="size-4" aria-hidden="true" />
                   {{ t('payment.rechargeCenterOpen') }}
                 </a>
               </div>
@@ -383,7 +383,7 @@
             <!-- Plan list -->
             <template v-else>
               <div v-if="checkout.plans.length === 0" class="pay-card rounded-lg py-16 text-center">
-                <UIcon name="i-lucide-gift" class="mx-auto mb-3 size-10 text-dimmed" />
+                <UIcon name="i-kubai-gift" class="mx-auto mb-3 size-10 text-dimmed" />
                 <p class="text-sm text-muted">{{ t('payment.noPlans') }}</p>
                 <div
                   v-if="cryptoMethodEnabled || redeemMethodEnabled"
@@ -394,7 +394,7 @@
                     to="/deposit"
                     color="primary"
                     variant="soft"
-                    icon="i-lucide-wallet"
+                    icon="i-kubai-wallet"
                     class="max-sm:min-h-11"
                   >
                     {{ t('billing.rechargeChannels.usdtTitle') }}
@@ -404,7 +404,7 @@
                     to="/redeem"
                     color="neutral"
                     variant="outline"
-                    icon="i-lucide-gift"
+                    icon="i-kubai-gift"
                     class="max-sm:min-h-11"
                   >
                     {{ t('billing.rechargeChannels.redeemTitle') }}

@@ -7,7 +7,7 @@
   >
     <div class="space-y-4">
       <div v-if="loading" class="flex items-center justify-center py-8">
-        <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin text-dimmed" />
       </div>
 
       <div v-else-if="!isActive" class="py-6 text-center text-sm text-muted">
@@ -111,7 +111,7 @@
       <div class="flex justify-end gap-3">
         <UButton color="neutral" variant="subtle" :label="t('common.close')" @click="handleClose" />
         <UButton :disabled="!isActive || resetting" @click="handleReset">
-          <UIcon v-if="resetting" name="i-lucide-loader-circle" class="size-4 animate-spin" />
+          <UIcon v-if="resetting" name="i-kubai-loader-circle" class="size-4 animate-spin" />
           {{ t('admin.accounts.recoverState') }}
         </UButton>
       </div>

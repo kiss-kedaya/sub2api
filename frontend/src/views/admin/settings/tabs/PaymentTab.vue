@@ -11,7 +11,7 @@
                   rel="noopener noreferrer"
                   class="ml-2 inline-flex items-center text-primary hover:underline"
                 >
-                  <UIcon name="i-lucide-external-link" class="size-3.5 mr-0.5" />
+                  <UIcon name="i-kubai-external-link" class="size-3.5 mr-0.5" />
                   {{ t("admin.settings.payment.configGuide") }}
                 </a>
               </span>
@@ -272,7 +272,7 @@
                         <UAlert
                           color="warning"
                           variant="subtle"
-                          icon="i-lucide-triangle-alert"
+                          icon="i-kubai-triangle-alert"
                           :title="t('admin.settings.payment.autoRefundWarningTitle')"
                           :description="t('admin.settings.payment.autoRefundWarningDesc')"
                           class="rounded-xl"
@@ -320,7 +320,7 @@
                           class="ml-1 text-primary hover:underline"
                         >
                           {{ t("admin.settings.payment.findProvider") }}
-                          <UIcon name="i-lucide-external-link" class="size-3.5 mb-0.5 ml-0.5 inline" />
+                          <UIcon name="i-kubai-external-link" class="size-3.5 mb-0.5 ml-0.5 inline" />
                         </a>
                       </span>
                     </template>

@@ -4,7 +4,7 @@
     :data-testid="cardTestId || undefined"
   >
     <div class="flex items-start gap-2">
-      <UIcon name="i-lucide-shield-check" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+      <UIcon name="i-kubai-shield-check" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
       <div class="min-w-0 space-y-0.5">
         <p class="text-xs font-semibold text-highlighted">
           {{ title || t(`${i18nPrefix}.title`) }}
@@ -84,7 +84,7 @@
       v-if="(emailOnly || method === 'email_code') && !emailAvailable"
       color="warning"
       variant="subtle"
-      icon="i-lucide-mail-warning"
+      icon="i-kubai-mail-warning"
       :title="t(`${i18nPrefix}.emailUnavailable`)"
     />
 
@@ -101,7 +101,7 @@
           type="button"
           :color="passkeyVerified ? 'success' : 'primary'"
           :variant="passkeyVerified ? 'soft' : 'outline'"
-          :icon="passkeyVerified ? 'i-lucide-badge-check' : 'i-lucide-fingerprint'"
+          :icon="passkeyVerified ? 'i-kubai-badge-verified' : 'i-kubai-fingerprint'"
           :loading="verifyingPasskey"
           :disabled="verifyingPasskey || passkeyVerified"
           :label="

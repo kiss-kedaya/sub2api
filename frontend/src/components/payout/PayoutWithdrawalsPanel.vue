@@ -5,7 +5,7 @@
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div class="flex min-w-0 items-start gap-3">
           <div class="icon-orb-primary mt-0.5 flex size-10 shrink-0 items-center justify-center" aria-hidden="true">
-            <UIcon name="i-lucide-banknote-arrow-up" class="size-5" />
+            <UIcon name="i-kubai-banknote" class="size-5" />
           </div>
           <div class="min-w-0 space-y-1">
             <h2 class="text-base font-semibold text-highlighted">
@@ -20,7 +20,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-settings-2"
+            icon="i-kubai-settings"
             class="flex-1 justify-center sm:flex-initial"
             :label="t('payoutWithdrawals.configShortcutButton')"
             data-testid="scroll-payout-config-btn"
@@ -28,7 +28,7 @@
           />
           <UButton
             color="primary"
-            icon="i-lucide-banknote-arrow-up"
+            icon="i-kubai-banknote"
             class="flex-1 justify-center sm:flex-initial"
             :disabled="readOnly || effectiveDebtBalance > 0"
             :label="t('payoutWithdrawals.applyButton')"
@@ -44,7 +44,7 @@
         color="error"
         variant="subtle"
         role="alert"
-        icon="i-lucide-alert-octagon"
+        icon="i-kubai-octagon-alert"
         :title="t('payoutWithdrawals.debtAlertTitle', { amount: formatUsd(effectiveDebtBalance, 2) })"
         :description="t('payoutWithdrawals.debtAlertDescription')"
         data-testid="withdrawal-debt-alert"
@@ -57,7 +57,7 @@
           data-testid="kpi-available-commission"
         >
           <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted sm:text-xs">
-            <UIcon name="i-lucide-wallet" class="size-3.5 shrink-0 text-success sm:size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-wallet" class="size-3.5 shrink-0 text-success sm:size-4" aria-hidden="true" />
             <span class="min-w-0 break-words">{{ t('payoutWithdrawals.kpi.availableCommission') }}</span>
           </p>
           <p class="amount amount-positive mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums sm:text-2xl">
@@ -77,7 +77,7 @@
           data-testid="kpi-pending-withdrawal"
         >
           <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted sm:text-xs">
-            <UIcon name="i-lucide-clock-3" class="size-3.5 shrink-0 text-warning sm:size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-clock" class="size-3.5 shrink-0 text-warning sm:size-4" aria-hidden="true" />
             <span class="min-w-0 break-words">{{ t('payoutWithdrawals.kpi.pendingWithdrawal') }}</span>
           </p>
           <p class="amount amount-pending mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums sm:text-2xl">
@@ -105,7 +105,7 @@
           data-testid="kpi-frozen-commission"
         >
           <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted sm:text-xs">
-            <UIcon name="i-lucide-snowflake" class="size-3.5 shrink-0 text-muted sm:size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-snowflake" class="size-3.5 shrink-0 text-muted sm:size-4" aria-hidden="true" />
             <span class="min-w-0 break-words">{{ t('payoutWithdrawals.kpi.frozenCommission') }}</span>
           </p>
           <p class="mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums text-default sm:text-2xl">
@@ -121,7 +121,7 @@
           data-testid="kpi-total-withdrawn"
         >
           <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted sm:text-xs">
-            <UIcon name="i-lucide-badge-check" class="size-3.5 shrink-0 text-primary sm:size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-badge-verified" class="size-3.5 shrink-0 text-primary sm:size-4" aria-hidden="true" />
             <span class="min-w-0 break-words">{{ t('payoutWithdrawals.kpi.totalWithdrawn') }}</span>
           </p>
           <p class="mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums text-primary sm:text-2xl">
@@ -136,7 +136,7 @@
               class="inline-flex max-w-full items-start gap-1 rounded-md bg-default/75 px-2 py-1 text-[11px] leading-snug text-muted ring-1 ring-inset ring-default/80 tabular-nums whitespace-normal break-words"
               data-testid="kpi-clawback-deducted-note"
             >
-              <UIcon name="i-lucide-info" class="mt-0.5 size-3 shrink-0 text-muted" aria-hidden="true" />
+              <UIcon name="i-kubai-info" class="mt-0.5 size-3 shrink-0 text-muted" aria-hidden="true" />
               <span class="min-w-0 break-words">
                 {{ t('payoutWithdrawals.kpi.clawbackDeductedNote', { amount: formatUsd(effectiveClawbackDeducted, 2) }) }}
               </span>
@@ -152,7 +152,7 @@
       color="error"
       variant="subtle"
       role="alert"
-      icon="i-lucide-alert-octagon"
+      icon="i-kubai-octagon-alert"
       :title="t('payoutWithdrawals.debtAlertTitle', { amount: formatUsd(effectiveDebtBalance, 2) })"
       :description="t('payoutWithdrawals.debtAlertDescription')"
       data-testid="withdrawal-debt-alert"
@@ -162,7 +162,7 @@
       v-if="readOnly && allowCancelWhenReadOnly"
       color="neutral"
       variant="subtle"
-      icon="i-lucide-info"
+      icon="i-kubai-info"
       :title="t('payoutWithdrawals.readOnlyHint')"
       data-testid="withdrawal-readonly-alert"
     />
@@ -228,7 +228,7 @@
           {{ t('payoutWithdrawals.payoutSection.title') }}
         </h3>
         <span class="inline-flex items-center gap-1.5 text-xs text-muted">
-          <UIcon name="i-lucide-shield-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <UIcon name="i-kubai-shield-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
           {{ t('payoutWithdrawals.payoutSection.securityBadge') }}
         </span>
       </div>
@@ -240,7 +240,7 @@
             <div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
               <div class="flex min-w-0 items-center gap-3">
                 <div class="icon-orb-positive flex size-10 shrink-0 items-center justify-center" aria-hidden="true">
-                  <UIcon name="i-lucide-coins" class="size-5" />
+                  <UIcon name="i-kubai-coins" class="size-5" />
                 </div>
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
@@ -270,7 +270,7 @@
                   size="xs"
                   :color="payoutAccount?.usdt_configured ? 'neutral' : 'primary'"
                   :variant="payoutAccount?.usdt_configured ? 'outline' : 'soft'"
-                  :icon="payoutAccount?.usdt_configured ? 'i-lucide-pencil' : 'i-lucide-plus'"
+                  :icon="payoutAccount?.usdt_configured ? 'i-kubai-pencil' : 'i-kubai-plus'"
                   :disabled="readOnly"
                   :label="
                     payoutAccount?.usdt_configured
@@ -285,7 +285,7 @@
                   size="xs"
                   color="error"
                   variant="ghost"
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   :label="t('payoutWithdrawals.payoutSection.clearBtn')"
                   data-testid="clear-usdt-btn"
                   @click="openClearModal('usdt')"
@@ -316,7 +316,7 @@
                   size="xs"
                   color="neutral"
                   variant="ghost"
-                  :icon="copiedKey === 'payout-usdt' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedKey === 'payout-usdt' ? 'i-kubai-check' : 'i-kubai-copy'"
                   :ui="{ leadingIcon: copiedKey === 'payout-usdt' ? 'text-success' : '' }"
                   :label="
                     copiedKey === 'payout-usdt'
@@ -343,7 +343,7 @@
                 size="xs"
                 color="primary"
                 variant="soft"
-                icon="i-lucide-plus"
+                icon="i-kubai-plus"
                 class="shrink-0"
                 :disabled="readOnly"
                 :label="t('payoutWithdrawals.payoutSection.configureBtn')"
@@ -354,7 +354,7 @@
 
           <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default/70 pt-3 text-[11px] text-muted">
             <span class="inline-flex items-center gap-1">
-              <UIcon name="i-lucide-lock" class="size-3 shrink-0" aria-hidden="true" />
+              <UIcon name="i-kubai-lock" class="size-3 shrink-0" aria-hidden="true" />
               {{ t('payoutWithdrawals.payoutSection.securityBadge') }}
             </span>
             <span v-if="payoutAccount?.last_verified_at" class="tabular-nums">
@@ -369,7 +369,7 @@
             <div class="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
               <div class="flex min-w-0 items-center gap-3">
                 <div class="icon-orb-primary flex size-10 shrink-0 items-center justify-center" aria-hidden="true">
-                  <UIcon name="i-lucide-qr-code" class="size-5" />
+                  <UIcon name="i-kubai-qr-code" class="size-5" />
                 </div>
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
@@ -399,7 +399,7 @@
                   size="xs"
                   :color="payoutAccount?.alipay_configured ? 'neutral' : 'primary'"
                   :variant="payoutAccount?.alipay_configured ? 'outline' : 'soft'"
-                  icon="i-lucide-upload"
+                  icon="i-kubai-upload"
                   :disabled="readOnly"
                   :label="
                     payoutAccount?.alipay_configured
@@ -414,7 +414,7 @@
                   size="xs"
                   color="error"
                   variant="ghost"
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   :label="t('payoutWithdrawals.payoutSection.deleteBtn')"
                   data-testid="clear-alipay-qr-btn"
                   @click="openClearModal('alipay')"
@@ -434,13 +434,13 @@
                   role="status"
                   :aria-label="t('payoutWithdrawals.payoutSection.qrLoading')"
                 >
-                  <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin motion-reduce:animate-none" />
+                  <UIcon name="i-kubai-loader-circle" class="size-5 animate-spin motion-reduce:animate-none" />
                 </div>
                 <div
                   v-else-if="payoutQrLoadError || !payoutQrObjectUrl"
                   class="flex size-24 flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-default bg-default p-2 text-center text-[11px] text-muted"
                 >
-                  <UIcon name="i-lucide-image-off" class="size-4 text-muted" />
+                  <UIcon name="i-kubai-image-off" class="size-4 text-muted" />
                   <span>{{ t('payoutWithdrawals.payoutSection.qrLoadFailed') }}</span>
                   <button
                     type="button"
@@ -469,7 +469,7 @@
                     class="pointer-events-none absolute inset-0 flex items-center justify-center rounded-xl bg-black/0 opacity-0 transition group-hover:bg-black/30 group-hover:opacity-100"
                     aria-hidden="true"
                   >
-                    <UIcon name="i-lucide-zoom-in" class="size-5 text-white drop-shadow" />
+                    <UIcon name="i-kubai-zoom-in" class="size-5 text-white drop-shadow" />
                   </span>
                 </button>
               </div>
@@ -495,7 +495,7 @@
                   class="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
                   @click="openPayoutQrLightbox"
                 >
-                  <UIcon name="i-lucide-zoom-in" class="size-3.5" aria-hidden="true" />
+                  <UIcon name="i-kubai-zoom-in" class="size-3.5" aria-hidden="true" />
                   {{ t('payoutWithdrawals.payoutSection.clickToEnlarge') }}
                 </button>
               </div>
@@ -512,7 +512,7 @@
                 size="xs"
                 color="primary"
                 variant="soft"
-                icon="i-lucide-upload"
+                icon="i-kubai-upload"
                 class="shrink-0"
                 :disabled="readOnly"
                 :label="t('payoutWithdrawals.payoutSection.uploadBtn')"
@@ -523,7 +523,7 @@
 
           <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default/70 pt-3 text-[11px] text-muted">
             <span class="inline-flex items-center gap-1">
-              <UIcon name="i-lucide-lock" class="size-3 shrink-0" aria-hidden="true" />
+              <UIcon name="i-kubai-lock" class="size-3 shrink-0" aria-hidden="true" />
               {{ t('payoutWithdrawals.payoutSection.securityBadge') }}
             </span>
             <span v-if="payoutAccount?.alipay_qr_sha256" class="font-mono text-[10px] opacity-80">
@@ -546,7 +546,7 @@
               v-if="!showHeaderSummary && !readOnly"
               size="xs"
               color="primary"
-              icon="i-lucide-banknote-arrow-up"
+              icon="i-kubai-banknote"
               :disabled="effectiveDebtBalance > 0"
               :label="t('payoutWithdrawals.applyButton')"
               data-testid="open-withdrawal-apply-btn"
@@ -556,7 +556,7 @@
               size="xs"
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
               class="justify-center"
               :disabled="listLoading || payoutLoading"
@@ -571,7 +571,10 @@
 
         <!-- Status Filter Pills -->
         <div
-          class="-mx-1 flex flex-nowrap gap-1.5 overflow-x-auto overflow-y-hidden px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:pe-6 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] md:mx-0 md:flex-wrap md:overflow-visible md:px-0"
+          ref="statusFilterStripRef"
+          v-bind="statusFilterFadeAttrs"
+          :style="statusFilterFadeMaskStyle"
+          class="-mx-1 flex flex-nowrap gap-1.5 overflow-x-auto overflow-y-hidden px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:mx-0 md:flex-wrap md:overflow-visible md:px-0"
         >
           <UButton
             v-for="pill in statusFilterPills"
@@ -580,6 +583,7 @@
             class="shrink-0 whitespace-nowrap"
             :color="query.status === pill.value ? 'primary' : 'neutral'"
             :variant="query.status === pill.value ? 'solid' : 'outline'"
+            :aria-pressed="query.status === pill.value"
             :label="pill.label"
             :data-testid="`withdrawal-status-filter-${pill.value || 'all'}`"
             @click="selectStatusFilter(pill.value)"
@@ -630,7 +634,7 @@
                   @click.stop="copyWithFeedback(`req-${row.id}`, row.request_no)"
                 >
                   <UIcon
-                    :name="copiedKey === `req-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :name="copiedKey === `req-${row.id}` ? 'i-kubai-check' : 'i-kubai-copy'"
                     :class="['size-3.5', copiedKey === `req-${row.id}` ? 'text-success' : '']"
                   />
                 </button>
@@ -681,7 +685,7 @@
                   @click.stop="copyWithFeedback(`ref-${row.id}`, row.payout_reference)"
                 >
                   <UIcon
-                    :name="copiedKey === `ref-${row.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :name="copiedKey === `ref-${row.id}` ? 'i-kubai-check' : 'i-kubai-copy'"
                     :class="['size-3.5', copiedKey === `ref-${row.id}` ? 'text-success' : '']"
                   />
                 </button>
@@ -715,7 +719,7 @@
                 size="xs"
                 color="error"
                 variant="ghost"
-                icon="i-lucide-x-circle"
+                icon="i-kubai-circle-x"
                 :label="t('payoutWithdrawals.history.cancelButton')"
                 :data-testid="`cancel-withdrawal-${row.id}`"
                 @click="pendingCancelItem = row"
@@ -726,7 +730,7 @@
 
           <template #empty>
             <EmptyState
-              icon="i-lucide-banknote-arrow-up"
+              icon="i-kubai-banknote"
               :title="
                 hasActiveFilters
                   ? t('payoutWithdrawals.history.emptyFiltered')
@@ -917,7 +921,7 @@
             @drop.prevent="handleAlipayDrop"
           >
             <div class="icon-orb-primary flex size-11 items-center justify-center" aria-hidden="true">
-              <UIcon name="i-lucide-image-up" class="size-5" />
+              <UIcon name="i-kubai-image-up" class="size-5" />
             </div>
             <p class="text-sm font-medium text-highlighted">
               {{ t('payoutWithdrawals.alipayModal.dropzoneTitle') }}
@@ -949,7 +953,7 @@
                   size="xs"
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-refresh-cw"
+                  icon="i-kubai-rotate-cw"
                   :label="t('payoutWithdrawals.alipayModal.repickButton')"
                   @click="triggerAlipayFilePick"
                 />
@@ -958,7 +962,7 @@
                   size="xs"
                   color="error"
                   variant="ghost"
-                  icon="i-lucide-x"
+                  icon="i-kubai-x"
                   :label="t('payoutWithdrawals.alipayModal.removeFileButton')"
                   data-testid="alipay-remove-file-btn"
                   @click="clearSelectedAlipayFile"
@@ -1038,7 +1042,7 @@
         <UAlert
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('payoutWithdrawals.clearModal.warning')"
         />
 
@@ -1103,7 +1107,7 @@
           color="error"
           variant="subtle"
           role="alert"
-          icon="i-lucide-alert-octagon"
+          icon="i-kubai-octagon-alert"
           :title="t('payoutWithdrawals.applyModal.errors.debtBlocked')"
         />
 
@@ -1180,7 +1184,7 @@
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-                  <UIcon name="i-lucide-coins" class="size-4 text-success" aria-hidden="true" />
+                  <UIcon name="i-kubai-coins" class="size-4 text-success" aria-hidden="true" />
                   {{ t('payoutWithdrawals.applyModal.usdtOptionTitle') }}
                 </span>
                 <UBadge
@@ -1232,7 +1236,7 @@
             >
               <div class="flex items-center justify-between gap-2">
                 <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-                  <UIcon name="i-lucide-qr-code" class="size-4 text-primary" aria-hidden="true" />
+                  <UIcon name="i-kubai-qr-code" class="size-4 text-primary" aria-hidden="true" />
                   {{ t('payoutWithdrawals.applyModal.alipayOptionTitle') }}
                 </span>
                 <UBadge
@@ -1270,7 +1274,7 @@
             v-if="!hasAnyConfiguredPayoutMethod"
             color="warning"
             variant="subtle"
-            icon="i-lucide-info"
+            icon="i-kubai-info"
             :title="t('payoutWithdrawals.applyModal.noMethodWarning')"
           />
         </div>
@@ -1282,7 +1286,7 @@
           data-testid="apply-snapshot-preview"
         >
           <div class="flex items-center gap-1.5 text-xs font-semibold text-primary">
-            <UIcon name="i-lucide-lock" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-lock" class="size-3.5 shrink-0" aria-hidden="true" />
             {{ t('payoutWithdrawals.applyModal.snapshotTitle') }}
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -1305,7 +1309,7 @@
           data-testid="apply-snapshot-preview"
         >
           <div class="flex items-center gap-1.5 text-xs font-semibold text-primary">
-            <UIcon name="i-lucide-lock" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-lock" class="size-3.5 shrink-0" aria-hidden="true" />
             {{ t('payoutWithdrawals.applyModal.snapshotTitle') }}
           </div>
           <div class="flex items-center gap-3">
@@ -1317,7 +1321,7 @@
               />
             </div>
             <div v-else class="icon-orb-primary flex size-12 shrink-0 items-center justify-center" aria-hidden="true">
-              <UIcon name="i-lucide-qr-code" class="size-5" />
+              <UIcon name="i-kubai-qr-code" class="size-5" />
             </div>
             <div class="min-w-0 space-y-0.5">
               <p class="text-xs font-medium text-highlighted">
@@ -1447,7 +1451,7 @@
           class="flex items-center gap-2 rounded-xl border border-default bg-elevated/45 px-3 py-2 text-xs text-muted"
           data-testid="apply-withdraw-2fa-hint"
         >
-          <UIcon name="i-lucide-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <UIcon name="i-kubai-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
           <span>{{ t('payoutWithdrawals.applyModal.verify.twoFactorNotice') }}</span>
         </div>
       </form>
@@ -1497,13 +1501,13 @@
           v-if="lightboxLoading"
           class="flex h-64 w-64 items-center justify-center rounded-2xl border border-default bg-elevated/40 text-muted"
         >
-          <UIcon name="i-lucide-loader-circle" class="size-7 animate-spin motion-reduce:animate-none" />
+          <UIcon name="i-kubai-loader-circle" class="size-7 animate-spin motion-reduce:animate-none" />
         </div>
         <div
           v-else-if="lightboxError || !lightboxUrl"
           class="flex h-52 w-full flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-default bg-elevated/35 p-4 text-sm text-muted"
         >
-          <UIcon name="i-lucide-image-off" class="size-7 text-muted" />
+          <UIcon name="i-kubai-image-off" class="size-7 text-muted" />
           <p>{{ lightboxError || t('payoutWithdrawals.payoutSection.qrLoadFailed') }}</p>
         </div>
         <div
@@ -1624,7 +1628,7 @@ export function __resetUnresolvedWithdrawalStoreForTest() {
 </script>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -1639,6 +1643,7 @@ import type { Column } from '@/components/common/types'
 import { createObjectURLSafe, revokeObjectURLSafe } from '@/components/tickets/ticketImages'
 import { useClipboard } from '@/composables/useClipboard'
 import { usePayoutVerification } from '@/composables/usePayoutVerification'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
@@ -2030,6 +2035,21 @@ async function ensureLoaded(): Promise<void> {
 }
 
 // ==================== Filter & Pagination Handlers ====================
+const statusFilterStripRef = ref<HTMLElement | null>(null)
+const {
+  fadeAttrs: statusFilterFadeAttrs,
+  fadeMaskStyle: statusFilterFadeMaskStyle,
+  scrollActiveIntoView: scrollStatusFilterIntoView,
+} = useScrollFadeMask(statusFilterStripRef)
+
+watch(
+  () => query.status,
+  () => {
+    void scrollStatusFilterIntoView('[aria-pressed="true"]')
+  },
+  { immediate: true, flush: 'post' },
+)
+
 function selectStatusFilter(next: WithdrawalStatus | '') {
   if (query.status === next) return
   query.status = next

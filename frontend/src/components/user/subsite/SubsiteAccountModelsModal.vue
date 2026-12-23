@@ -51,7 +51,7 @@
             size="xs"
             color="neutral"
             variant="ghost"
-            icon="i-lucide-copy"
+            icon="i-kubai-copy"
             :title="t('subsiteAdmin.copy.button')"
             :data-testid="`copy-subsite-model-${model.id}`"
             @click="copyModelId(model.id)"

@@ -22,7 +22,7 @@
           v-if="affiliateDisabled"
           color="warning"
           variant="subtle"
-          icon="i-lucide-pause-circle"
+          icon="i-kubai-circle-pause"
           :title="t('affiliate.disabledNoticeTitle')"
           :description="t('affiliate.disabledNoticeDescription')"
           data-testid="affiliate-disabled-banner"
@@ -31,7 +31,7 @@
           v-else-if="Number(detail.effective_rebate_rate_percent ?? 0) <= 0"
           color="neutral"
           variant="subtle"
-          icon="i-lucide-info"
+          icon="i-kubai-info"
           :title="t('affiliate.zeroRateNoticeTitle')"
           :description="t('affiliate.zeroRateNoticeDescription')"
           data-testid="affiliate-zero-rate-banner"
@@ -56,7 +56,7 @@
               size="xs"
               color="warning"
               variant="soft"
-              :icon="showLegacyWithdrawals ? 'i-lucide-chevron-up' : 'i-lucide-history'"
+              :icon="showLegacyWithdrawals ? 'i-kubai-chevron-up' : 'i-kubai-history'"
               :label="
                 showLegacyWithdrawals
                   ? t('affiliate.legacyWithdrawals.toggleHide')
@@ -89,7 +89,7 @@
             data-testid="affiliate-kpi-available"
           >
             <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
-              <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-success" aria-hidden="true" />
+              <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-success" aria-hidden="true" />
               <span class="min-w-0 break-words">{{ t('affiliate.stats.availableQuota') }}</span>
             </p>
             <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-success sm:text-2xl">
@@ -101,7 +101,7 @@
           </div>
           <div class="surface-card flex min-w-0 flex-col p-4 sm:p-5" data-testid="affiliate-kpi-frozen">
             <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
-              <UIcon name="i-lucide-snowflake" class="size-4 shrink-0 text-muted" aria-hidden="true" />
+              <UIcon name="i-kubai-snowflake" class="size-4 shrink-0 text-muted" aria-hidden="true" />
               <span class="min-w-0 break-words">{{ t('affiliate.stats.frozenQuota') }}</span>
             </p>
             <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
@@ -113,7 +113,7 @@
           </div>
           <div class="surface-card flex min-w-0 flex-col p-4 sm:p-5" data-testid="affiliate-kpi-pending">
             <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
-              <UIcon name="i-lucide-clock-3" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+              <UIcon name="i-kubai-clock" class="size-4 shrink-0 text-warning" aria-hidden="true" />
               <span class="min-w-0 break-words">{{ t('affiliate.stats.pendingWithdrawal') }}</span>
             </p>
             <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-warning sm:text-2xl">
@@ -122,7 +122,7 @@
           </div>
           <div class="surface-card flex min-w-0 flex-col p-4 sm:p-5" data-testid="affiliate-kpi-total">
             <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
-              <UIcon name="i-lucide-badge-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+              <UIcon name="i-kubai-badge-verified" class="size-4 shrink-0 text-primary" aria-hidden="true" />
               <span class="min-w-0 break-words">{{ t('affiliate.stats.totalQuota') }}</span>
             </p>
             <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
@@ -137,7 +137,7 @@
                 class="inline-flex max-w-full items-start gap-1 rounded-md bg-elevated px-2 py-1 text-[11px] leading-snug text-muted ring-1 ring-inset ring-default/80 tabular-nums whitespace-normal break-words"
                 data-testid="affiliate-kpi-clawback-deducted-note"
               >
-                <UIcon name="i-lucide-info" class="mt-0.5 size-3 shrink-0 text-muted" aria-hidden="true" />
+                <UIcon name="i-kubai-info" class="mt-0.5 size-3 shrink-0 text-muted" aria-hidden="true" />
                 <span class="min-w-0 break-words">
                   {{
                     t('affiliate.stats.clawbackDeductedHint', {
@@ -157,7 +157,7 @@
         >
           <div class="surface-card p-5">
             <p class="flex items-center gap-1.5 text-sm text-muted">
-              <UIcon name="i-lucide-circle-dollar-sign" class="size-4 text-primary" />
+              <UIcon name="i-kubai-currency-dollar" class="size-4 text-primary" />
               {{ t('affiliate.stats.rebateRate') }}
             </p>
             <p class="mt-2 text-2xl font-semibold tabular-nums text-primary">
@@ -196,10 +196,10 @@
             class="mb-4 flex flex-wrap items-center gap-2"
             data-testid="affiliate-hero-pills"
           >
-            <UBadge color="primary" variant="subtle" size="sm" icon="i-lucide-circle-dollar-sign" class="tabular-nums">
+            <UBadge color="primary" variant="subtle" size="sm" icon="i-kubai-currency-dollar" class="tabular-nums">
               {{ t('affiliate.stats.ratePill', { rate: formattedRebateRate }) }}
             </UBadge>
-            <UBadge color="neutral" variant="subtle" size="sm" icon="i-lucide-users" class="tabular-nums">
+            <UBadge color="neutral" variant="subtle" size="sm" icon="i-kubai-users" class="tabular-nums">
               {{ t('affiliate.stats.invitedPill', { count: formatCount(detail.aff_count) }) }}
             </UBadge>
           </div>
@@ -215,7 +215,7 @@
                   color="neutral"
                   variant="outline"
                   size="sm"
-                  icon="i-lucide-copy"
+                  icon="i-kubai-copy"
                   class="min-h-11 w-full justify-center sm:min-h-0 sm:w-auto sm:shrink-0"
                   @click="copyCode"
                 >
@@ -237,7 +237,7 @@
                   color="neutral"
                   variant="outline"
                   size="sm"
-                  icon="i-lucide-copy"
+                  icon="i-kubai-copy"
                   class="min-h-11 w-full justify-center sm:min-h-0 sm:w-auto sm:shrink-0"
                   @click="copyInviteLink"
                 >
@@ -247,7 +247,7 @@
             </div>
           </div>
 
-          <UAlert class="mt-5" color="neutral" variant="subtle" icon="i-lucide-info" :title="t('affiliate.tips.title')">
+          <UAlert class="mt-5" color="neutral" variant="subtle" icon="i-kubai-info" :title="t('affiliate.tips.title')">
             <template #description>
               <ul class="mt-1 space-y-1">
                 <li>1. {{ t('affiliate.tips.line1') }}</li>
@@ -288,7 +288,7 @@
                 variant="outline"
                 size="sm"
                 square
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
                 :disabled="copyingId === 'default'"
                 :aria-label="t('affiliate.customCodes.copy')"
@@ -323,7 +323,7 @@
                     variant="outline"
                     size="sm"
                     square
-                    icon="i-lucide-copy"
+                    icon="i-kubai-copy"
                     class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
                     :disabled="copyingId === item.code"
                     :aria-label="t('affiliate.customCodes.copy')"
@@ -335,7 +335,7 @@
                     variant="outline"
                     size="sm"
                     square
-                    icon="i-lucide-trash-2"
+                    icon="i-kubai-trash"
                     class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
                     :loading="deletingId === item.id"
                     :disabled="deletingId === item.id"
@@ -358,7 +358,7 @@
               @keyup.enter="addCode"
             />
             <UButton
-              icon="i-lucide-plus"
+              icon="i-kubai-plus"
               class="min-h-11 shrink-0 justify-center sm:min-h-0"
               :loading="adding"
               :disabled="adding || !newCode.trim()"
@@ -389,7 +389,7 @@
               <UButton
                 v-if="withdrawalEnabled"
                 color="primary"
-                icon="i-lucide-banknote-arrow-up"
+                icon="i-kubai-banknote"
                 class="min-h-11 justify-center sm:min-h-0"
                 :disabled="debtBalance > 0"
                 data-testid="affiliate-open-withdraw-btn"
@@ -400,7 +400,7 @@
               <UButton
                 :color="withdrawalEnabled ? 'neutral' : 'primary'"
                 :variant="withdrawalEnabled ? 'outline' : 'solid'"
-                icon="i-lucide-circle-dollar-sign"
+                icon="i-kubai-currency-dollar"
                 class="min-h-11 justify-center sm:min-h-0"
                 :loading="transferring"
                 :disabled="transferring || detail.aff_quota <= 0"
@@ -417,7 +417,7 @@
             role="alert"
             color="error"
             variant="subtle"
-            icon="i-lucide-alert-octagon"
+            icon="i-kubai-octagon-alert"
             :title="t('affiliate.wallet.debtAlertTitle', { amount: formatCurrency(debtBalance) })"
             :description="t('affiliate.wallet.debtAlertDescription')"
             data-testid="affiliate-debt-alert"
@@ -435,7 +435,7 @@
               <p class="mt-1 text-sm text-muted">{{ t('affiliate.transfer.description') }}</p>
             </div>
             <UButton
-              icon="i-lucide-circle-dollar-sign"
+              icon="i-kubai-currency-dollar"
               class="min-h-11 shrink-0 justify-center sm:min-h-0"
               :loading="transferring"
               :disabled="transferring || detail.aff_quota <= 0"
@@ -463,7 +463,7 @@
                 color="neutral"
                 variant="ghost"
                 size="sm"
-                icon="i-lucide-receipt-text"
+                icon="i-kubai-receipt"
                 :aria-selected="activeTab === 'records' ? 'true' : 'false'"
                 class="min-h-9 flex-1 justify-center rounded-lg px-3.5 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
                 :class="activeTab === 'records'
@@ -486,7 +486,7 @@
                 color="neutral"
                 variant="ghost"
                 size="sm"
-                icon="i-lucide-users"
+                icon="i-kubai-users"
                 :aria-selected="activeTab === 'invitees' ? 'true' : 'false'"
                 class="min-h-9 flex-1 justify-center rounded-lg px-3.5 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
                 :class="activeTab === 'invitees'
@@ -507,7 +507,7 @@
                 color="neutral"
                 variant="ghost"
                 size="sm"
-                icon="i-lucide-banknote-arrow-up"
+                icon="i-kubai-banknote"
                 :aria-selected="activeTab === 'withdrawals' ? 'true' : 'false'"
                 class="min-h-9 flex-1 justify-center rounded-lg px-3.5 py-1.5 font-medium transition-colors duration-150 sm:flex-initial"
                 :class="activeTab === 'withdrawals'
@@ -528,7 +528,7 @@
                 color="neutral"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-refresh-cw"
+                icon="i-kubai-rotate-cw"
                 square
                 class="min-h-10 min-w-10 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
                 :disabled="recordsLoading"
@@ -571,7 +571,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-rotate-ccw"
+                icon="i-kubai-rotate-ccw"
                 :label="t('affiliate.records.filters.resetFilters')"
                 data-testid="affiliate-records-reset"
                 @click="resetRecordsFilters"
@@ -611,7 +611,7 @@
                   variant="ghost"
                   size="sm"
                   square
-                  icon="i-lucide-x"
+                  icon="i-kubai-x"
                   :title="t('affiliate.records.filters.clearDateRange')"
                   :aria-label="t('affiliate.records.filters.clearDateRange')"
                   data-testid="affiliate-records-clear-date"
@@ -626,7 +626,7 @@
               class="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/8 px-3 py-2 text-xs text-primary dark:border-primary/30 dark:bg-primary/15"
               data-testid="affiliate-invitee-filter-chip"
             >
-              <UIcon name="i-lucide-user-check" class="size-3.5 shrink-0" />
+              <UIcon name="i-kubai-user-check" class="size-3.5 shrink-0" />
               <span class="min-w-0 flex-1 font-medium wrap-anywhere">
                 {{ t('affiliate.records.filters.filteredByInvitee', { target: selectedInviteeLabel }) }}
               </span>
@@ -634,7 +634,7 @@
                 color="primary"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 :label="t('affiliate.records.filters.clearInviteeFilter')"
                 data-testid="affiliate-clear-invitee-filter"
                 @click="clearInviteeFilter"
@@ -648,7 +648,7 @@
               color="error"
               variant="subtle"
               orientation="horizontal"
-              icon="i-lucide-circle-alert"
+              icon="i-kubai-circle-alert"
               :title="t('affiliate.records.loadFailed')"
               data-testid="affiliate-records-error"
             >
@@ -657,7 +657,7 @@
                   color="neutral"
                   variant="outline"
                   size="sm"
-                  icon="i-lucide-refresh-cw"
+                  icon="i-kubai-rotate-cw"
                   @click="() => loadRebateRecords()"
                 >
                   {{ t('common.refresh') }}
@@ -695,7 +695,7 @@
               class="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-accented px-4 py-10 text-center"
               data-testid="affiliate-records-empty"
             >
-              <UIcon name="i-lucide-receipt-text" class="size-8 text-dimmed" />
+              <UIcon name="i-kubai-receipt" class="size-8 text-dimmed" />
               <p class="text-sm text-muted">
                 {{ hasActiveRecordsFilter ? t('affiliate.records.emptyFiltered') : t('affiliate.records.empty') }}
               </p>
@@ -704,7 +704,7 @@
                 color="neutral"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-rotate-ccw"
+                icon="i-kubai-rotate-ccw"
                 :label="t('affiliate.records.filters.resetFilters')"
                 @click="resetRecordsFilters"
               />
@@ -742,7 +742,7 @@
 
                 <template #cell-invitee="{ row }">
                   <div v-if="row.action === 'transfer'" class="inline-flex items-center gap-1.5 text-sm text-muted">
-                    <UIcon name="i-lucide-wallet" class="size-3.5 shrink-0 text-primary" />
+                    <UIcon name="i-kubai-wallet" class="size-3.5 shrink-0 text-primary" />
                     <span>{{ t('affiliate.records.selfTransferLabel') }}</span>
                   </div>
                   <div v-else class="min-w-0 space-y-0.5">
@@ -935,7 +935,7 @@
                       color="primary"
                       variant="ghost"
                       size="xs"
-                      trailing-icon="i-lucide-arrow-right"
+                      trailing-icon="i-kubai-arrow-right"
                       :label="t('affiliate.records.viewInviteeRecords')"
                       :data-testid="`invitee-view-rebates-${row.user_id}`"
                       @click="drillDownInvitee(row)"
@@ -967,12 +967,12 @@
         color="error"
         variant="subtle"
         orientation="horizontal"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="t('affiliate.loadFailed')"
         data-testid="affiliate-error"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="() => loadAffiliateDetail()">
+          <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-rotate-cw" @click="() => loadAffiliateDetail()">
             {{ t('common.refresh') }}
           </UButton>
         </template>

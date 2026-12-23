@@ -5,7 +5,7 @@
         color="neutral"
         variant="ghost"
         block
-        trailing-icon="i-lucide-chevron-down"
+        trailing-icon="i-kubai-chevron-down"
         class="px-0 py-2 font-medium text-highlighted hover:bg-transparent active:bg-transparent"
         :ui="{ trailingIcon: ['transition-transform duration-200', open ? 'rotate-180' : ''] }"
       >

@@ -13,13 +13,13 @@ import {
 const base: TransactionItem = { id: 1, title: 'On-chain deposit' }
 
 describe('transaction list row model', () => {
-  it('maps record types to a lucide icon and lets an explicit icon win', () => {
-    expect(transactionIcon({ ...base, type: 'deposit' })).toBe('i-lucide-arrow-down-left')
-    expect(transactionIcon({ ...base, type: 'reversal' })).toBe('i-lucide-undo-2')
-    expect(transactionIcon({ ...base, type: 'subscription' })).toBe('i-lucide-badge-check')
-    expect(transactionIcon({ ...base, type: 'usage' })).toBe('i-lucide-zap')
-    expect(transactionIcon({ ...base, type: 'exchange' })).toBe('i-lucide-repeat-2')
-    expect(transactionIcon(base)).toBe('i-lucide-circle-dot')
+  it('maps record types to a kubai icon and lets an explicit icon win', () => {
+    expect(transactionIcon({ ...base, type: 'deposit' })).toBe('i-kubai-arrow-down-left')
+    expect(transactionIcon({ ...base, type: 'reversal' })).toBe('i-kubai-undo-2')
+    expect(transactionIcon({ ...base, type: 'subscription' })).toBe('i-kubai-badge-verified')
+    expect(transactionIcon({ ...base, type: 'usage' })).toBe('i-kubai-zap')
+    expect(transactionIcon({ ...base, type: 'exchange' })).toBe('i-kubai-repeat')
+    expect(transactionIcon(base)).toBe('i-kubai-circle-dot')
     expect(transactionIcon({ ...base, type: 'deposit', icon: 'i-lucide-hand-coins' }))
       .toBe('i-lucide-hand-coins')
   })

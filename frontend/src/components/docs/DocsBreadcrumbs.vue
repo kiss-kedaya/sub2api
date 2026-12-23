@@ -6,7 +6,7 @@
     <UBreadcrumb
       :items="breadcrumbItems"
       :aria-label="t('docs.breadcrumbsLabel')"
-      separator-icon="i-lucide-chevron-right"
+      separator-icon="i-kubai-chevron-right"
       class="min-w-0"
       :ui="{
         list: 'flex flex-wrap items-center gap-1.5',
@@ -22,7 +22,7 @@
       color="neutral"
       variant="subtle"
       size="sm"
-      icon="i-lucide-clock"
+      icon="i-kubai-clock"
       class="shrink-0 rounded-full font-normal tabular-nums text-muted"
       data-testid="docs-reading-time"
     >
@@ -59,7 +59,7 @@ const { t } = useI18n()
 const breadcrumbItems = computed<BreadcrumbItem[]>(() => {
   const items: BreadcrumbItem[] = [
     {
-      icon: 'i-lucide-house',
+      icon: 'i-kubai-home',
       to: props.homeLocation,
       'aria-label': t('docs.title'),
       class: 'rounded-md px-1 py-0.5 text-muted hover:text-highlighted',

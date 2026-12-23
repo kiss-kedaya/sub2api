@@ -5,7 +5,7 @@
         color="neutral"
         variant="ghost"
         size="xs"
-        icon="i-lucide-radar"
+        icon="i-kubai-radar"
         class="px-1.5"
         :loading="loading"
         :disabled="loading"

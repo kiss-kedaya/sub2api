@@ -49,8 +49,8 @@
         <UButton
           :color="hiddenFilterCount > 0 ? 'primary' : 'neutral'"
           :variant="filtersExpanded || hiddenFilterCount > 0 ? 'soft' : 'outline'"
-          icon="i-lucide-list-filter"
-          :trailing-icon="filtersExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+          icon="i-kubai-filter"
+          :trailing-icon="filtersExpanded ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
           class="account-filter-toggle"
           :aria-expanded="filtersExpanded"
           aria-controls="account-advanced-filters"
@@ -115,8 +115,8 @@
         <UButton
           :color="hiddenFilterCount > 0 ? 'primary' : 'neutral'"
           :variant="filtersExpanded || hiddenFilterCount > 0 ? 'soft' : 'outline'"
-          icon="i-lucide-list-filter"
-          :trailing-icon="filtersExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+          icon="i-kubai-filter"
+          :trailing-icon="filtersExpanded ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
           class="account-filter-toggle"
           :aria-expanded="filtersExpanded"
           aria-controls="account-advanced-filters"
@@ -183,7 +183,7 @@
         <UButton
           :color="Boolean(filters.has_upstream_balance) ? 'primary' : 'neutral'"
           :variant="Boolean(filters.has_upstream_balance) ? 'soft' : 'outline'"
-          icon="i-lucide-wallet"
+          icon="i-kubai-wallet"
           :class="[
             'account-filter-balance-toggle',
             Boolean(filters.has_upstream_balance) && 'account-filter-balance-toggle--active'
@@ -210,7 +210,7 @@
             color="neutral"
             variant="subtle"
             size="xs"
-            trailing-icon="i-lucide-x"
+            trailing-icon="i-kubai-x"
             class="account-filter-tag"
             :data-filter-key="filter.key"
             :title="`${filter.label}: ${filter.valueLabel}`"
@@ -225,7 +225,7 @@
           color="neutral"
           variant="ghost"
           size="xs"
-          icon="i-lucide-rotate-ccw"
+          icon="i-kubai-rotate-ccw"
           class="account-filter-reset"
           data-test="reset-account-filters"
           :label="t('common.reset')"
@@ -279,35 +279,35 @@ const rootEl = ref<HTMLElement | null>(null)
 const filterTags = ref<HTMLElement | null>(null)
 
 const pOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allPlatforms'), icon: 'i-lucide-layers' },
+  { value: '', label: t('admin.accounts.allPlatforms'), icon: 'i-kubai-layers' },
   ...CONCRETE_PLATFORM_OPTIONS
 ])
 const tOpts = computed(() => props.accountTypeOptions ?? [
-  { value: '', label: t('admin.accounts.allTypes'), icon: 'i-lucide-layers' },
-  { value: 'oauth', label: t('admin.accounts.oauthType'), icon: 'i-lucide-shield-check' },
-  { value: 'setup-token', label: t('admin.accounts.setupToken'), icon: 'i-lucide-ticket' },
-  { value: 'apikey', label: t('admin.accounts.apiKey'), icon: 'i-lucide-key-round' },
-  { value: 'bedrock', label: 'AWS Bedrock', icon: 'i-lucide-cloud' }
+  { value: '', label: t('admin.accounts.allTypes'), icon: 'i-kubai-layers' },
+  { value: 'oauth', label: t('admin.accounts.oauthType'), icon: 'i-kubai-shield-check' },
+  { value: 'setup-token', label: t('admin.accounts.setupToken'), icon: 'i-kubai-ticket' },
+  { value: 'apikey', label: t('admin.accounts.apiKey'), icon: 'i-kubai-key-round' },
+  { value: 'bedrock', label: 'AWS Bedrock', icon: 'i-kubai-cloud' }
 ])
 const sOpts = computed(() => props.statusOptions ?? [
-  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: props.disabledStatusValue, label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
-  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-lucide-circle-alert', iconClass: 'text-error' },
-  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
-  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-lucide-circle-pause', iconClass: 'text-amber-500' },
-  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-lucide-ban', iconClass: 'text-error' }
+  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: props.disabledStatusValue, label: t('admin.accounts.status.inactive'), icon: 'i-kubai-circle-slash' },
+  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-kubai-circle-alert', iconClass: 'text-error' },
+  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-kubai-gauge', iconClass: 'text-amber-500' },
+  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-kubai-circle-pause', iconClass: 'text-amber-500' },
+  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-kubai-ban', iconClass: 'text-error' }
 ])
 const privacyOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allPrivacyModes'), icon: 'i-lucide-layers' },
-  { value: '__unset__', label: t('admin.accounts.privacyUnset'), icon: 'i-lucide-circle-dashed' },
-  { value: 'training_off', label: 'Privacy', icon: 'i-lucide-lock', iconClass: 'text-emerald-500' },
-  { value: 'training_set_cf_blocked', label: 'CF', icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
-  { value: 'training_set_failed', label: 'Fail', icon: 'i-lucide-circle-x', iconClass: 'text-error' }
+  { value: '', label: t('admin.accounts.allPrivacyModes'), icon: 'i-kubai-layers' },
+  { value: '__unset__', label: t('admin.accounts.privacyUnset'), icon: 'i-kubai-circle-dashed' },
+  { value: 'training_off', label: 'Privacy', icon: 'i-kubai-lock', iconClass: 'text-emerald-500' },
+  { value: 'training_set_cf_blocked', label: 'CF', icon: 'i-kubai-shield-alert', iconClass: 'text-amber-500' },
+  { value: 'training_set_failed', label: 'Fail', icon: 'i-kubai-circle-x', iconClass: 'text-error' }
 ])
 const gOpts = computed(() => [
-  { value: '', label: t('admin.accounts.allGroups'), icon: 'i-lucide-layers' },
-  { value: 'ungrouped', label: t('admin.accounts.ungroupedGroup'), icon: 'i-lucide-folder-x' },
+  { value: '', label: t('admin.accounts.allGroups'), icon: 'i-kubai-layers' },
+  { value: 'ungrouped', label: t('admin.accounts.ungroupedGroup'), icon: 'i-kubai-folder-x' },
   ...(props.groups || []).map((group) => ({ value: String(group.id), label: `#${group.id} ${group.name}`, platformIcon: group.platform }))
 ])
 

@@ -108,7 +108,7 @@
           v-if="batchRotateOkItems.length > 0"
           color="primary"
           size="xs"
-          :icon="batchRotateCopiedAll ? 'i-lucide-check' : 'i-lucide-copy'"
+          :icon="batchRotateCopiedAll ? 'i-kubai-check' : 'i-kubai-copy'"
           :label="batchRotateCopiedAll ? t('common.copied') : t('keys.batchRotate.copyAll')"
           data-test="batch-rotate-copy-all"
           @click="emit('copy-all-rotated')"

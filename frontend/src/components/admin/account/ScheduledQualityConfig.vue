@@ -19,7 +19,7 @@
         </UFormField>
       </div>
       <UCollapsible :unmount-on-hide="false" data-testid="chanshui-sections">
-        <UButton color="neutral" variant="link" class="p-0" trailing-icon="i-lucide-chevron-down">
+        <UButton color="neutral" variant="link" class="p-0" trailing-icon="i-kubai-chevron-down">
           {{ t('admin.scheduledTests.auditSections') }} · {{ config.sections.length ? `${config.sections.length}` : t('admin.scheduledTests.auditAll') }}
         </UButton>
         <template #content>
@@ -57,7 +57,7 @@
       <div v-for="(probe, index) in probes" :key="index" class="space-y-2 rounded-lg border border-default p-3" :data-testid="`probe-row-${index}`">
         <div class="flex items-center justify-between">
           <span class="text-xs font-medium text-toned">{{ t('admin.scheduledTests.probe') }} {{ index + 1 }}</span>
-          <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" :disabled="probes.length === 1" :label="t('common.delete')" @click="removeProbe(index)" />
+          <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-trash" :disabled="probes.length === 1" :label="t('common.delete')" @click="removeProbe(index)" />
         </div>
         <UFormField :label="t('admin.scheduledTests.probePrompt')">
           <UTextarea :model-value="probe.prompt" :rows="3" class="w-full" :placeholder="t('admin.scheduledTests.promptPlaceholder')"
@@ -103,7 +103,7 @@
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="text-xs text-muted">{{ t('admin.scheduledTests.probeLimits') }}</p>
-        <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-plus" :disabled="probes.length >= maxProbesPerPlan"
+        <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-plus" :disabled="probes.length >= maxProbesPerPlan"
           :label="t('admin.scheduledTests.addProbe')" data-testid="add-probe" @click="addProbe" />
       </div>
       <ChanshuiStopConditions :model-value="config.stop_condition" :model="model" mode="probe" :probe-count="probes.length"

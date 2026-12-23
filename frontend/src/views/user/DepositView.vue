@@ -7,11 +7,11 @@
             v-if="anyDepositEnabled && !loading && !depositBlocked && activeDepositMode === 'shared'"
             color="primary"
             variant="subtle"
-            icon="i-lucide-layers"
+            icon="i-kubai-layers"
             data-testid="deposit-shared-mode-badge"
           >{{ t('deposit.sharedOrderMode') }}</UBadge>
-          <UBadge v-else-if="anyDepositEnabled && !loading && !depositBlocked" color="success" variant="subtle" icon="i-lucide-shield-check">{{ t('deposit.exclusiveAddress') }}</UBadge>
-          <UButton v-if="hasRouter && !authStore.isSimpleMode" to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">
+          <UBadge v-else-if="anyDepositEnabled && !loading && !depositBlocked" color="success" variant="subtle" icon="i-kubai-shield-check">{{ t('deposit.exclusiveAddress') }}</UBadge>
+          <UButton v-if="hasRouter && !authStore.isSimpleMode" to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">
             {{ t('billing.rechargeChannels.viewBilling') }}
           </UButton>
         </template>
@@ -53,7 +53,7 @@
             "
             @click="switchDepositMode('hd')"
           >
-            <UIcon name="i-lucide-shield-check" class="size-4 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-shield-check" class="size-4 shrink-0" aria-hidden="true" />
             <span>{{ t('deposit.modeExclusive') }}</span>
           </UButton>
           <UButton
@@ -71,7 +71,7 @@
             "
             @click="switchDepositMode('shared')"
           >
-            <UIcon name="i-lucide-layers" class="size-4 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-layers" class="size-4 shrink-0" aria-hidden="true" />
             <span>{{ t('deposit.modeShared') }}</span>
           </UButton>
         </div>
@@ -192,7 +192,7 @@
                       data-testid="deposit-address-explorer-link"
                     >
                       <span>{{ t('deposit.viewAddressOnExplorer') }}</span>
-                      <UIcon name="i-lucide-arrow-up-right" class="size-3.5 shrink-0" aria-hidden="true" />
+                      <UIcon name="i-kubai-arrow-up-right" class="size-3.5 shrink-0" aria-hidden="true" />
                     </a>
                   </div>
                   <code class="deposit-view__address rounded-md">{{ current.address }}</code>
@@ -231,7 +231,7 @@
               >
                 <span class="flex min-w-0 flex-1 items-start gap-2.5 text-left">
                   <span class="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
-                    <UIcon name="i-lucide-zap" class="size-4" aria-hidden="true" />
+                    <UIcon name="i-kubai-zap" class="size-4" aria-hidden="true" />
                   </span>
                   <span class="min-w-0 flex-1">
                     <span class="block text-sm font-semibold text-highlighted">{{ t('deposit.verifyTx.toggleTitle') }}</span>
@@ -239,7 +239,7 @@
                   </span>
                 </span>
                 <UIcon
-                  name="i-lucide-chevron-down"
+                  name="i-kubai-chevron-down"
                   class="size-4 shrink-0 text-muted transition-transform duration-150"
                   :class="verifyPanelOpen ? 'rotate-180' : ''"
                   aria-hidden="true"
@@ -282,7 +282,7 @@
                   <UButton
                     type="button"
                     color="primary"
-                    icon="i-lucide-search-check"
+                    icon="i-kubai-search-check"
                     class="h-10 w-full justify-center rounded-xl px-4 whitespace-nowrap sm:w-auto"
                     :loading="verifyingTx"
                     :disabled="!canSubmitVerifyTx"
@@ -307,7 +307,7 @@
                   role="alert"
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-circle-alert"
+                  icon="i-kubai-circle-alert"
                   :description="verifyError"
                   data-testid="deposit-verify-tx-error"
                 />
@@ -371,11 +371,11 @@
               </div>
             </dl>
             <div v-if="selectedMarketPriced && referencePrice" class="deposit-view__meta">
-              <UIcon name="i-lucide-info" class="deposit-view__meta-icon" aria-hidden="true" />
+              <UIcon name="i-kubai-info" class="deposit-view__meta-icon" aria-hidden="true" />
               <p class="deposit-view__reference">{{ t('deposit.referencePrice', { price: '$' + referencePrice }) }}</p>
             </div>
             <div v-else-if="!selectedMarketPriced && isOkxC2CRate && selectedFixedRate !== null" class="deposit-view__meta">
-              <UIcon name="i-lucide-clock-3" class="deposit-view__meta-icon" aria-hidden="true" />
+              <UIcon name="i-kubai-clock" class="deposit-view__meta-icon" aria-hidden="true" />
               <p class="deposit-view__reference" data-testid="deposit-rate-source-note">{{ okxRateCaption }}</p>
             </div>
             <div
@@ -384,7 +384,7 @@
               data-testid="deposit-instant-credit-rule"
             >
               <span class="deposit-view__credit-icon" aria-hidden="true">
-                <UIcon name="i-lucide-zap" class="size-3.5" />
+                <UIcon name="i-kubai-zap" class="size-3.5" />
               </span>
               <div class="deposit-view__credit-body">
                 <strong>{{ t('deposit.instantCreditTitle') }}</strong>
@@ -418,7 +418,7 @@
           :skeleton-rows="3"
           :show-icon="false"
           :animate-items="true"
-          :empty-icon="filtersActive ? 'i-lucide-filter-x' : 'i-lucide-wallet-minimal'"
+          :empty-icon="filtersActive ? 'i-kubai-list-x' : 'i-kubai-wallet'"
           :empty-title="filtersActive ? t('deposit.noFilteredHistory') : t('deposit.noHistory')"
           :empty-description="filtersActive ? t('deposit.noFilteredHistoryHint') : (info?.enabled ? t('deposit.noHistoryHint') : '')"
           :empty-test-id="filtersActive ? 'deposit-no-filtered-history' : 'deposit-no-history'"
@@ -431,7 +431,7 @@
                 color="neutral"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-refresh-ccw"
+                icon="i-kubai-rotate-ccw"
                 :loading="manualRefreshingHistory"
                 :disabled="loading || manualRefreshingHistory"
                 :label="t('common.refresh')"
@@ -512,11 +512,11 @@
                       target="_blank" rel="noopener noreferrer" class="deposit-view__hash"
                       :title="item.row.tx_hash"
                       :aria-label="t('deposit.viewTransaction', { hash: item.row.tx_hash })">{{ item.row.tx_hash }}</a>
-                    <UIcon name="i-lucide-arrow-up-right" class="deposit-view__hash-ext" aria-hidden="true" />
+                    <UIcon name="i-kubai-arrow-up-right" class="deposit-view__hash-ext" aria-hidden="true" />
                   </template>
                   <code v-else class="deposit-view__hash" :title="item.row.tx_hash">{{ item.row.tx_hash }}</code>
                   <UButton color="neutral" variant="ghost" size="xs"
-                    :icon="copiedTxKey === item.id ? 'i-lucide-check' : 'i-lucide-copy'" square
+                    :icon="copiedTxKey === item.id ? 'i-kubai-check' : 'i-kubai-copy'" square
                     class="deposit-view__hash-copy"
                     :class="{ 'deposit-view__hash-copy--done': copiedTxKey === item.id }"
                     :aria-label="t('deposit.copyTxHash')" :title="t('deposit.copyTxHash')"
@@ -843,18 +843,18 @@ const verifyResultCardClass = computed(() => {
 const verifyResultIcon = computed(() => {
   switch (verifyResult.value?.status) {
     case 'credited':
-      return 'i-lucide-circle-check'
+      return 'i-kubai-circle-check'
     case 'already_credited':
-      return verifyResult.value?.provisional ? 'i-lucide-zap' : 'i-lucide-circle-check'
+      return verifyResult.value?.provisional ? 'i-kubai-zap' : 'i-kubai-circle-check'
     case 'provisional':
-      return 'i-lucide-zap'
+      return 'i-kubai-zap'
     case 'pending':
-      return 'i-lucide-clock-3'
+      return 'i-kubai-clock'
     case 'below_min':
     case 'above_max':
-      return 'i-lucide-triangle-alert'
+      return 'i-kubai-triangle-alert'
     default:
-      return 'i-lucide-info'
+      return 'i-kubai-info'
   }
 })
 

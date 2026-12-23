@@ -11,7 +11,7 @@
     <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
       <div class="flex flex-wrap items-center gap-2">
         <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-          <UIcon name="i-lucide-refresh-cw" class="h-3.5 w-3.5 text-primary" />
+          <UIcon name="i-kubai-rotate-cw" class="h-3.5 w-3.5 text-primary" />
           {{ t('subsiteAdmin.pricing.autoSync.title') }}
         </span>
 
@@ -58,7 +58,7 @@
           type="button"
           color="primary"
           size="sm"
-          icon="i-lucide-save"
+          icon="i-kubai-save"
           class="justify-center shrink-0"
           :loading="saving"
           :disabled="disabled || saving"
@@ -136,7 +136,7 @@
         type="button"
         color="primary"
         size="sm"
-        icon="i-lucide-save"
+        icon="i-kubai-save"
         class="w-full justify-center sm:w-auto shrink-0"
         :loading="saving"
         :disabled="disabled || saving || Boolean(validationError)"

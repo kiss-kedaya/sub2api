@@ -127,19 +127,19 @@ function formatCustomTimeRangeLabel(startTime: string, endTime: string): string 
 const groups = ref<Array<{ id: number; name: string; platform: string }>>([])
 
 const platformOptions = computed(() => [
-  { value: '', label: t('common.all'), icon: 'i-lucide-layers' },
+  { value: '', label: t('common.all'), icon: 'i-kubai-layers' },
   ...CONCRETE_PLATFORM_OPTIONS
 ])
 
 const timeRangeOptions = computed(() => [
-  { value: '5m', label: t('admin.ops.timeRange.5m'), icon: 'i-lucide-clock' },
-  { value: '30m', label: t('admin.ops.timeRange.30m'), icon: 'i-lucide-clock' },
-  { value: '1h', label: t('admin.ops.timeRange.1h'), icon: 'i-lucide-clock' },
-  { value: '6h', label: t('admin.ops.timeRange.6h'), icon: 'i-lucide-clock' },
-  { value: '24h', label: t('admin.ops.timeRange.24h'), icon: 'i-lucide-calendar-days' },
+  { value: '5m', label: t('admin.ops.timeRange.5m'), icon: 'i-kubai-clock' },
+  { value: '30m', label: t('admin.ops.timeRange.30m'), icon: 'i-kubai-clock' },
+  { value: '1h', label: t('admin.ops.timeRange.1h'), icon: 'i-kubai-clock' },
+  { value: '6h', label: t('admin.ops.timeRange.6h'), icon: 'i-kubai-clock' },
+  { value: '24h', label: t('admin.ops.timeRange.24h'), icon: 'i-kubai-calendar-days' },
   {
     value: 'custom',
-    icon: 'i-lucide-calendar-range',
+    icon: 'i-kubai-calendar-range',
     label: props.timeRange === 'custom' && props.customStartTime && props.customEndTime
       ? `${t('admin.ops.timeRange.custom')} (${formatCustomTimeRangeLabel(props.customStartTime, props.customEndTime)})`
       : t('admin.ops.timeRange.custom')
@@ -147,15 +147,15 @@ const timeRangeOptions = computed(() => [
 ])
 
 const queryModeOptions = computed(() => [
-  { value: 'auto', label: t('admin.ops.queryMode.auto'), icon: 'i-lucide-sparkles' },
-  { value: 'raw', label: t('admin.ops.queryMode.raw'), icon: 'i-lucide-database' },
-  { value: 'preagg', label: t('admin.ops.queryMode.preagg'), icon: 'i-lucide-zap', iconClass: 'text-amber-500' }
+  { value: 'auto', label: t('admin.ops.queryMode.auto'), icon: 'i-kubai-sparkles' },
+  { value: 'raw', label: t('admin.ops.queryMode.raw'), icon: 'i-kubai-database' },
+  { value: 'preagg', label: t('admin.ops.queryMode.preagg'), icon: 'i-kubai-zap', iconClass: 'text-amber-500' }
 ])
 
 const groupOptions = computed(() => {
   const filtered = props.platform ? groups.value.filter((g) => g.platform === props.platform) : groups.value
   return [
-    { value: null, label: t('common.all'), icon: 'i-lucide-layers' },
+    { value: null, label: t('common.all'), icon: 'i-kubai-layers' },
     ...filtered.map((g) => ({ value: g.id, label: g.name, platformIcon: g.platform }))
   ]
 })
@@ -888,7 +888,7 @@ function handleToolbarRefresh() {
     <div class="flex flex-wrap items-center justify-between gap-4 border-b border-muted pb-4">
       <div>
         <h1 class="flex items-center gap-2 text-xl font-semibold tracking-tight text-highlighted">
-          <UIcon name="i-lucide-bar-chart-3" class="size-6 shrink-0 text-primary" aria-hidden="true" />
+          <UIcon name="i-kubai-chart-bar-increasing" class="size-6 shrink-0 text-primary" aria-hidden="true" />
           {{ t('admin.ops.title') }}
         </h1>
 
@@ -951,7 +951,7 @@ function handleToolbarRefresh() {
           variant="soft"
           size="sm"
           square
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
           class="h-11 w-11 justify-center rounded-xl sm:h-9 sm:w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :disabled="loading"
@@ -969,7 +969,7 @@ function handleToolbarRefresh() {
           color="primary"
           variant="soft"
           size="sm"
-          icon="i-lucide-bell"
+          icon="i-kubai-bell"
           class="h-11 rounded-xl px-3 text-xs font-bold ring-1 ring-inset ring-primary/20 sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.alertRules.title')"
           :title="t('admin.ops.alertRules.title')"
@@ -985,7 +985,7 @@ function handleToolbarRefresh() {
           color="neutral"
           variant="soft"
           size="sm"
-          icon="i-lucide-settings"
+          icon="i-kubai-settings"
           class="h-11 rounded-xl px-3 text-xs font-bold sm:h-9 [@media(pointer:coarse)]:h-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.settings.title')"
           :title="t('admin.ops.settings.title')"
@@ -1002,7 +1002,7 @@ function handleToolbarRefresh() {
           variant="soft"
           size="sm"
           square
-          icon="i-lucide-maximize-2"
+          icon="i-kubai-maximize"
           class="h-11 w-11 justify-center rounded-xl sm:h-9 sm:w-9 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
           :aria-label="t('admin.ops.fullscreen.enter')"
           :title="t('admin.ops.fullscreen.enter')"
@@ -1074,22 +1074,22 @@ function handleToolbarRefresh() {
 
               <template #content>
                 <h4 class="mb-3 flex items-center gap-2 border-b border-muted pb-2 text-sm font-bold text-highlighted">
-                  <UIcon name="i-lucide-brain" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                  <UIcon name="i-kubai-brain" class="size-4 shrink-0 text-primary" aria-hidden="true" />
                   {{ t('admin.ops.diagnosis.title') }}
                 </h4>
 
                 <div class="space-y-3">
                   <div v-for="(item, idx) in diagnosisReport" :key="idx" class="flex gap-3">
                     <div class="mt-0.5 shrink-0">
-                      <UIcon v-if="item.type === 'critical'" name="i-lucide-circle-x" class="size-4 text-error" aria-hidden="true" />
-                      <UIcon v-else-if="item.type === 'warning'" name="i-lucide-triangle-alert" class="size-4 text-warning" aria-hidden="true" />
-                      <UIcon v-else name="i-lucide-info" class="size-4 text-primary" aria-hidden="true" />
+                      <UIcon v-if="item.type === 'critical'" name="i-kubai-circle-x" class="size-4 text-error" aria-hidden="true" />
+                      <UIcon v-else-if="item.type === 'warning'" name="i-kubai-triangle-alert" class="size-4 text-warning" aria-hidden="true" />
+                      <UIcon v-else name="i-kubai-info" class="size-4 text-primary" aria-hidden="true" />
                     </div>
                     <div class="min-w-0 flex-1">
                       <div class="text-xs font-semibold text-highlighted">{{ item.message }}</div>
                       <div class="mt-0.5 text-[11px] text-muted">{{ item.impact }}</div>
                       <div v-if="item.action" class="mt-1 flex items-center gap-1 text-[11px] text-primary">
-                        <UIcon name="i-lucide-lightbulb" class="size-3.5 shrink-0" aria-hidden="true" />
+                        <UIcon name="i-kubai-lightbulb" class="size-3.5 shrink-0" aria-hidden="true" />
                         {{ item.action }}
                       </div>
                     </div>

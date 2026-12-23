@@ -61,7 +61,7 @@
           size="sm"
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :label="t('common.refresh')"
           @click="() => loadSortableGroups()"
         />
@@ -99,7 +99,7 @@
                 class="subsite-sort-drag-handle inline-flex h-7 w-7 shrink-0 cursor-grab items-center justify-center rounded-lg text-dimmed hover:bg-elevated hover:text-highlighted active:cursor-grabbing"
                 :aria-label="t('subsiteAdmin.pricing.sortOrder.dragAria', { name: item.display_name })"
               >
-                <UIcon name="i-lucide-grip-vertical" class="size-4" />
+                <UIcon name="i-kubai-grip-vertical" class="size-4" />
               </button>
 
               <span
@@ -147,7 +147,7 @@
                   size="xs"
                   color="neutral"
                   variant="ghost"
-                  icon="i-lucide-chevron-up"
+                  icon="i-kubai-chevron-up"
                   square
                   class="inline-flex items-center justify-center text-default disabled:opacity-30"
                   :disabled="idx === 0 || saving"
@@ -160,7 +160,7 @@
                   size="xs"
                   color="neutral"
                   variant="ghost"
-                  icon="i-lucide-chevron-down"
+                  icon="i-kubai-chevron-down"
                   square
                   class="inline-flex items-center justify-center text-default disabled:opacity-30"
                   :disabled="idx === displayedItems.length - 1 || saving"

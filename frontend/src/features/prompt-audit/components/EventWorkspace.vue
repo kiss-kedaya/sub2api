@@ -8,7 +8,7 @@
         <div class="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           <UInput
             :model-value="localFilters.keyword"
-            icon="i-lucide-search"
+            icon="i-kubai-search"
             class="w-full sm:max-w-xs"
             :placeholder="t('admin.promptAudit.events.keyword')"
             :aria-label="t('admin.promptAudit.events.keyword')"
@@ -20,7 +20,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-sliders-horizontal"
+            icon="i-kubai-sliders"
             :label="t('admin.promptAudit.events.moreFilters')"
             :aria-expanded="showMore"
             data-test="more-filters"
@@ -36,13 +36,13 @@
             v-if="selectedIds.length"
             color="error"
             variant="subtle"
-            icon="i-lucide-trash-2"
+            icon="i-kubai-trash"
             :label="t('admin.promptAudit.events.deleteSelected', { count: selectedIds.length })"
             @click="$emit('batch-delete')"
           />
-          <UButton color="error" variant="outline" icon="i-lucide-funnel-x" :label="t('admin.promptAudit.events.deleteByFilter')" data-test="filter-delete" @click="$emit('preview-delete')" />
+          <UButton color="error" variant="outline" icon="i-kubai-funnel" :label="t('admin.promptAudit.events.deleteByFilter')" data-test="filter-delete" @click="$emit('preview-delete')" />
           <UDropdownMenu :items="columnMenu" :content="{ align: 'end' }">
-            <UButton color="neutral" variant="outline" trailing-icon="i-lucide-columns-3" :label="t('admin.promptAudit.events.columns')" />
+            <UButton color="neutral" variant="outline" trailing-icon="i-kubai-columns" :label="t('admin.promptAudit.events.columns')" />
           </UDropdownMenu>
         </div>
       </div>
@@ -64,7 +64,7 @@
       </UCollapsible>
     </form>
 
-    <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="error" />
+    <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="error" />
 
     <UTable
       class="overflow-x-auto"
@@ -90,7 +90,7 @@
             <span class="truncate text-default" :title="line.value">{{ line.value || '—' }}</span>
             <UButton
               v-if="line.value"
-              icon="i-lucide-copy"
+              icon="i-kubai-copy"
               color="neutral"
               variant="ghost"
               size="xs"
@@ -117,8 +117,8 @@
       </template>
       <template #actions-cell="{ row }">
         <div class="flex justify-end gap-1">
-          <UButton icon="i-lucide-eye" color="neutral" variant="ghost" size="sm" class="max-sm:min-h-11 max-sm:min-w-11" :aria-label="`${t('common.view')} #${row.original.id}`" :title="t('common.view')" @click="$emit('view', row.original.id)" />
-          <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="sm" class="max-sm:min-h-11 max-sm:min-w-11" :aria-label="`${t('common.delete')} #${row.original.id}`" :title="t('common.delete')" @click="$emit('delete', row.original.id)" />
+          <UButton icon="i-kubai-eye" color="neutral" variant="ghost" size="sm" class="max-sm:min-h-11 max-sm:min-w-11" :aria-label="`${t('common.view')} #${row.original.id}`" :title="t('common.view')" @click="$emit('view', row.original.id)" />
+          <UButton icon="i-kubai-trash" color="error" variant="ghost" size="sm" class="max-sm:min-h-11 max-sm:min-w-11" :aria-label="`${t('common.delete')} #${row.original.id}`" :title="t('common.delete')" @click="$emit('delete', row.original.id)" />
         </div>
       </template>
       <template #loading>

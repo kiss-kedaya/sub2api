@@ -1,7 +1,7 @@
 <template>
   <UPopover :content="{ side: 'top', align: 'start' }" arrow>
     <UButton
-      icon="i-lucide-circle-help"
+      icon="i-kubai-circle-help"
       color="neutral"
       variant="link"
       size="xs"

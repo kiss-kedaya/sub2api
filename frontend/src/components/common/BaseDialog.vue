@@ -46,7 +46,7 @@
             role="status"
           >
             <span class="inline-flex items-center gap-1.5">
-              <UIcon name="i-lucide-history" class="size-3.5 shrink-0" />
+              <UIcon name="i-kubai-history" class="size-3.5 shrink-0" />
               {{ draftNotice }}
             </span>
             <UButton

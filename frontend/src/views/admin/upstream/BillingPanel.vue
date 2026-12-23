@@ -35,7 +35,7 @@
       </template>
       <template #actions>
         <UButton
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           color="neutral"
           variant="outline"
           size="sm"
@@ -52,14 +52,14 @@
       v-if="!channelId"
       color="neutral"
       variant="subtle"
-      icon="i-lucide-info"
+      icon="i-kubai-info"
       :title="t('upstreamChannels.billing.noChannelHint')"
     />
     <UAlert
       v-if="isNewAPI"
       color="info"
       variant="subtle"
-      icon="i-lucide-sparkles"
+      icon="i-kubai-sparkles"
       :title="t('upstreamChannels.billing.newApiInfoTitle')"
       :description="t('upstreamChannels.billing.newApiInfoDesc')"
       data-test="newapi-billing-hint"
@@ -69,7 +69,7 @@
       role="alert"
       color="error"
       variant="subtle"
-      icon="i-lucide-circle-alert"
+      icon="i-kubai-circle-alert"
       :title="error"
       close
       @update:open="error = $event ? error : ''"
@@ -80,7 +80,7 @@
       class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-success/30 bg-success/10 px-4 py-2.5 text-sm text-success"
     >
       <div class="flex min-w-0 items-center gap-2">
-        <UIcon name="i-lucide-check-circle-2" class="size-4 shrink-0" aria-hidden="true" />
+        <UIcon name="i-kubai-circle-check" class="size-4 shrink-0" aria-hidden="true" />
         <span class="break-words font-medium">{{ notice }}</span>
       </div>
       <div class="flex shrink-0 items-center gap-2">
@@ -89,12 +89,12 @@
           size="xs"
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :label="t('upstreamChannels.billing.refreshBalance')"
           @click="() => refreshBalance()"
         />
         <UButton
-          icon="i-lucide-x"
+          icon="i-kubai-x"
           color="neutral"
           variant="ghost"
           size="xs"
@@ -109,7 +109,7 @@
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="space-y-1">
           <div class="flex items-center gap-2">
-            <UIcon name="i-lucide-external-link" class="size-4 text-warning" aria-hidden="true" />
+            <UIcon name="i-kubai-external-link" class="size-4 text-warning" aria-hidden="true" />
             <h3 class="text-sm font-semibold text-highlighted">{{ t('upstreamChannels.billing.paymentCreated') }}</h3>
           </div>
           <p v-if="launch.expires_at" class="text-xs tabular-nums text-muted">
@@ -135,7 +135,7 @@
               :href="safeLaunchPayUrl"
               target="_blank"
               rel="noopener noreferrer"
-              icon="i-lucide-external-link"
+              icon="i-kubai-external-link"
               size="sm"
               :label="t('upstreamChannels.billing.openPaymentPage')"
               class="max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -144,7 +144,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-copy"
+              icon="i-kubai-copy"
               :label="t('upstreamChannels.billing.copyPayUrl')"
               class="max-sm:min-h-11 pointer-coarse:min-h-11"
               @click="() => copyText(safeLaunchPayUrl)"
@@ -160,7 +160,7 @@
                 color="neutral"
                 variant="outline"
                 size="xs"
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 :label="t('upstreamChannels.billing.copyQrPayload')"
                 class="shrink-0 max-sm:min-h-11 pointer-coarse:min-h-11"
                 @click="() => copyText(launch!.qr_code!)"

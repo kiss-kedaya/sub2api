@@ -1,6 +1,6 @@
 <template>
   <section class="space-y-4">
-    <UButton v-if="!single" variant="link" size="xs" icon="i-lucide-plus" class="p-0" :disabled="modelValue.length >= 5 || !encryptionConfigured" data-testid="account-ops-add-webhook" :label="t('accountOps.addRobot')" @click="add" />
+    <UButton v-if="!single" variant="link" size="xs" icon="i-kubai-plus" class="p-0" :disabled="modelValue.length >= 5 || !encryptionConfigured" data-testid="account-ops-add-webhook" :label="t('accountOps.addRobot')" @click="add" />
     <p class="text-xs text-muted">{{ t('accountOps.robotHint') }}</p>
     <p v-if="!encryptionConfigured" role="alert" class="text-xs text-warning">{{ t('accountOps.encryptionMissing') }}</p>
     <div v-for="hook in modelValue" :key="hook.id" class="space-y-4">
@@ -56,7 +56,7 @@
         :data-testid="`account-ops-webhook-clear-secret-${hook.id}`"
       />
       <UCollapsible v-if="detectedProvider(hook) === 'custom'" :default-open="!!hook.message_template" :unmount-on-hide="false">
-        <UButton color="neutral" variant="link" class="p-0 font-medium" trailing-icon="i-lucide-chevron-down" :label="t('accountOps.webhookTemplate')" />
+        <UButton color="neutral" variant="link" class="p-0 font-medium" trailing-icon="i-kubai-chevron-down" :label="t('accountOps.webhookTemplate')" />
         <template #content>
           <div class="mt-3 space-y-3">
             <p class="text-xs leading-5 text-muted">{{ t('accountOps.webhookTemplateHint') }}</p>

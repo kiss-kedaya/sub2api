@@ -12,7 +12,7 @@
     >
       <template #actions>
         <UButton
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           color="neutral"
           variant="outline"
           size="sm"
@@ -23,7 +23,7 @@
           @click="() => load(1)"
         />
         <UButton
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           size="sm"
           :disabled="!channelId"
           :label="t('upstreamChannels.apiKeys.newKey')"
@@ -36,7 +36,7 @@
     <div class="flex flex-wrap items-center gap-2 rounded-xl border border-default bg-default px-3.5 py-2.5">
       <UInput
         v-model="search"
-        icon="i-lucide-search"
+        icon="i-kubai-search"
         size="sm"
         class="w-full sm:w-64"
         :placeholder="t('upstreamChannels.apiKeys.searchPlaceholder')"
@@ -67,7 +67,7 @@
       v-if="!channelId"
       color="neutral"
       variant="subtle"
-      icon="i-lucide-info"
+      icon="i-kubai-info"
       :title="t('upstreamChannels.apiKeys.noChannelHint')"
     />
     <UAlert
@@ -75,7 +75,7 @@
       role="alert"
       color="error"
       variant="subtle"
-      icon="i-lucide-circle-alert"
+      icon="i-kubai-circle-alert"
       :title="error"
       close
       @update:open="error = $event ? error : ''"
@@ -86,7 +86,7 @@
       class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-success/30 bg-success/10 px-4 py-2.5 text-sm text-success"
     >
       <div class="flex min-w-0 items-center gap-2">
-        <UIcon name="i-lucide-check-circle-2" class="size-4 shrink-0" aria-hidden="true" />
+        <UIcon name="i-kubai-circle-check" class="size-4 shrink-0" aria-hidden="true" />
         <span class="break-words font-medium">{{ notice }}</span>
       </div>
       <div class="flex shrink-0 items-center gap-2">
@@ -96,10 +96,10 @@
           class="inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-success/35 bg-default px-2.5 py-1 text-xs font-medium text-success hover:bg-success/10"
         >
           {{ t('upstreamChannels.apiKeys.importSuccessLink') }}
-          <UIcon name="i-lucide-arrow-up-right" class="size-3.5" aria-hidden="true" />
+          <UIcon name="i-kubai-arrow-up-right" class="size-3.5" aria-hidden="true" />
         </RouterLink>
         <UButton
-          icon="i-lucide-x"
+          icon="i-kubai-x"
           color="neutral"
           variant="ghost"
           size="xs"
@@ -117,7 +117,7 @@
       class="rounded-xl border border-warning/35 bg-warning/10 px-4 py-3 text-sm"
     >
       <div class="flex items-center gap-2 font-medium text-warning">
-        <UIcon name="i-lucide-key-round" class="size-4 shrink-0" aria-hidden="true" />
+        <UIcon name="i-kubai-key-round" class="size-4 shrink-0" aria-hidden="true" />
         <span>{{ t('upstreamChannels.apiKeys.revealedTitle', { seconds: revealSecondsLeft }) }}</span>
       </div>
       <div class="mt-2 flex min-w-0 items-center gap-2">
@@ -128,7 +128,7 @@
           size="xs"
           color="primary"
           variant="soft"
-          icon="i-lucide-copy"
+          icon="i-kubai-copy"
           class="shrink-0 max-sm:min-h-11 pointer-coarse:min-h-11"
           :label="t('upstreamChannels.common.copy')"
           data-test="copy-revealed-key-btn"
@@ -194,7 +194,7 @@
             <p v-if="key.ip_blacklist?.length" class="text-muted">{{ t('upstreamChannels.apiKeys.denyIps') }}: {{ key.ip_blacklist.join(', ') }}</p>
           </div>
           <div class="flex flex-wrap gap-1.5 border-t border-default/60 pt-2.5">
-            <UButton size="xs" color="neutral" variant="soft" icon="i-lucide-copy" class="min-h-11" :label="t('upstreamChannels.apiKeys.copyKey')" @click="() => revealAndCopy(key)" />
+            <UButton size="xs" color="neutral" variant="soft" icon="i-kubai-copy" class="min-h-11" :label="t('upstreamChannels.apiKeys.copyKey')" @click="() => revealAndCopy(key)" />
             <UButton
               v-if="key.status === 'active' || key.status === 'disabled'"
               size="xs"
@@ -275,7 +275,7 @@
                       size="xs"
                       color="neutral"
                       variant="ghost"
-                      icon="i-lucide-copy"
+                      icon="i-kubai-copy"
                       :aria-label="t('upstreamChannels.apiKeys.copyKey')"
                       :title="t('upstreamChannels.apiKeys.copyKey')"
                       @click="() => revealAndCopy(key)"
@@ -322,7 +322,7 @@
         <span class="tabular-nums">{{ t('upstreamChannels.apiKeys.countSummary', { total }) }}</span>
         <div class="flex items-center gap-2">
           <UButton
-            icon="i-lucide-chevron-left"
+            icon="i-kubai-chevron-left"
             color="neutral"
             variant="ghost"
             size="xs"
@@ -333,7 +333,7 @@
           />
           <span class="tabular-nums">{{ page }} / {{ pages || 1 }}</span>
           <UButton
-            icon="i-lucide-chevron-right"
+            icon="i-kubai-chevron-right"
             color="neutral"
             variant="ghost"
             size="xs"
@@ -353,7 +353,7 @@
       @close="dialogOpen = false"
     >
       <div class="space-y-4">
-        <UAlert v-if="dialogError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="dialogError" />
+        <UAlert v-if="dialogError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="dialogError" />
         <div class="grid gap-3 sm:grid-cols-2">
           <UFormField :label="t('upstreamChannels.apiKeys.fieldName')">
             <UInput v-model="form.name" class="w-full" />
@@ -445,7 +445,7 @@
       @close="closeImport"
     >
       <div class="space-y-4">
-        <UAlert v-if="importError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="importError" />
+        <UAlert v-if="importError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="importError" />
         <div v-if="importTarget" class="rounded-lg border border-default bg-muted/40 px-3 py-2 text-xs text-muted">
           <span class="font-medium text-highlighted">{{ t('upstreamChannels.apiKeys.importSourceSummary') }}:</span>
           {{ selectedChannel?.name }} · {{ importTarget.name || `#${importTarget.id}` }}
@@ -522,7 +522,7 @@
         <div class="flex justify-end gap-2">
           <UButton color="neutral" variant="outline" :label="t('upstreamChannels.common.cancel')" @click="closeImport" />
           <UButton
-            icon="i-lucide-upload"
+            icon="i-kubai-upload"
             :loading="importing"
             :disabled="!importForm.name.trim() || !importForm.base_url.trim()"
             :label="t('upstreamChannels.apiKeys.importSubmit')"

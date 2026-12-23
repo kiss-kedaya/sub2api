@@ -9,7 +9,7 @@
       :data-scheduled="hasSchedule ? 'true' : 'false'"
       :color="hasSchedule ? 'primary' : 'neutral'"
       :variant="hasSchedule ? 'soft' : 'outline'"
-      icon="i-lucide-alarm-clock"
+      icon="i-kubai-alarm-clock"
       size="xs"
       square
       class="justify-center max-md:h-8 max-md:w-8"
@@ -136,7 +136,7 @@
                       data-test="timer-period-remove"
                       color="neutral"
                       variant="ghost"
-                      icon="i-lucide-x"
+                      icon="i-kubai-x"
                       square
                       :aria-label="t('admin.accounts.timer.removePeriod')"
                       :title="t('admin.accounts.timer.removePeriod')"
@@ -144,7 +144,7 @@
                     />
                   </div>
                 </div>
-                <UButton data-test="timer-add-period" variant="link" size="xs" icon="i-lucide-plus" class="p-0" :disabled="recurringPeriods.length >= 24" :label="t('admin.accounts.timer.addPeriod')" @click="addPeriod" />
+                <UButton data-test="timer-add-period" variant="link" size="xs" icon="i-kubai-plus" class="p-0" :disabled="recurringPeriods.length >= 24" :label="t('admin.accounts.timer.addPeriod')" @click="addPeriod" />
                 <p class="text-xs text-muted">{{ t('admin.accounts.timer.recurringHint') }}</p>
                 <p v-if="pending.length" class="text-xs text-warning">{{ t('admin.accounts.timer.replacesOneShotHint') }}</p>
               </div>

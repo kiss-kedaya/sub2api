@@ -8,7 +8,7 @@
       <UButton
         color="neutral"
         variant="outline"
-        icon="i-lucide-activity"
+        icon="i-kubai-activity"
         class="h-10 rounded-xl"
         :loading="checkingStatus"
         :disabled="checkingStatus || disabled"
@@ -85,7 +85,7 @@
                 color="error"
                 variant="soft"
                 size="sm"
-                icon="i-lucide-trash-2"
+                icon="i-kubai-trash"
                 class="h-10 rounded-xl px-3 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25"
                 :disabled="disabled"
                 @click="toggleClearApiKey(true)"
@@ -218,7 +218,7 @@
               <UAlert
                 color="warning"
                 variant="subtle"
-                icon="i-lucide-triangle-alert"
+                icon="i-kubai-triangle-alert"
                 :title="t('admin.settings.invoice.autoApproveWarningTitle')"
                 :description="t('admin.settings.invoice.autoApproveWarningDesc')"
                 class="rounded-xl"
@@ -268,7 +268,7 @@
           <div class="rounded-xl border border-default bg-elevated/50 p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2">
-                <UIcon name="i-lucide-webhook" class="size-4 text-primary" />
+                <UIcon name="i-kubai-webhook" class="size-4 text-primary" />
                 <span class="text-sm font-semibold text-highlighted">{{ t('admin.settings.invoice.webhookTitle') }}</span>
               </div>
               <div class="flex flex-wrap items-center gap-2">
@@ -293,7 +293,7 @@
                   color="primary"
                   variant="soft"
                   size="sm"
-                  icon="i-lucide-refresh-cw"
+                  icon="i-kubai-rotate-cw"
                   class="rounded-xl dark:bg-blue-500/15 dark:text-blue-300 dark:hover:bg-blue-500/25"
                   :loading="syncingWebhook"
                   :disabled="syncingWebhook || !apiKeyConfigured"
@@ -305,7 +305,7 @@
                   color="neutral"
                   variant="outline"
                   size="sm"
-                  icon="i-lucide-send"
+                  icon="i-kubai-send"
                   class="rounded-xl"
                   :loading="testingWebhook"
                   :disabled="testingWebhook || !webhookSecretConfigured"
@@ -329,7 +329,7 @@
             >
               <div v-if="upstreamStatus.connected" class="flex flex-wrap items-center justify-between gap-2">
                 <span class="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-300">
-                  <UIcon name="i-lucide-circle-check" class="size-4 shrink-0" />
+                  <UIcon name="i-kubai-circle-check" class="size-4 shrink-0" />
                   {{ t('admin.settings.invoice.connectedLabel') }}
                 </span>
                 <span class="tabular-nums text-emerald-950 dark:text-emerald-100">

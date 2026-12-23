@@ -8,14 +8,14 @@
     <div class="space-y-4">
       <div class="flex flex-col gap-2 rounded-xl border border-default bg-elevated/60 px-3.5 py-2.5 text-xs text-muted sm:flex-row sm:items-center sm:justify-between">
         <div class="flex items-start gap-2 sm:items-center">
-          <UIcon name="i-lucide-cloud-download" class="mt-0.5 size-4 shrink-0 text-primary sm:mt-0" />
+          <UIcon name="i-kubai-cloud-download" class="mt-0.5 size-4 shrink-0 text-primary sm:mt-0" />
           <span>{{ t('usage.exportTasks.asyncNotice') }}</span>
         </div>
         <UButton
           color="neutral"
           variant="outline"
           size="xs"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           class="self-end sm:self-auto"
           :loading="loading"
           :label="t('common.refresh')"
@@ -25,7 +25,7 @@
       </div>
 
       <div v-if="loading && jobs.length === 0" class="flex justify-center py-10">
-        <UIcon name="i-lucide-loader-circle" class="size-7 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-7 animate-spin text-dimmed" />
       </div>
 
       <div
@@ -33,7 +33,7 @@
         class="flex flex-col items-center justify-center rounded-xl border border-dashed border-default px-4 py-10 text-center"
         data-testid="usage-export-tasks-empty"
       >
-        <UIcon name="i-lucide-file-spreadsheet" class="mb-2.5 size-9 text-dimmed" />
+        <UIcon name="i-kubai-file-spreadsheet" class="mb-2.5 size-9 text-dimmed" />
         <p class="text-sm font-medium text-default">{{ t('usage.exportTasks.emptyTitle') }}</p>
         <p class="mt-1 text-xs text-muted">{{ t('usage.exportTasks.emptyHint') }}</p>
       </div>
@@ -65,7 +65,7 @@
                 <span class="inline-flex items-center gap-1">
                   <UIcon
                     v-if="job.status === 'pending' || job.status === 'running'"
-                    name="i-lucide-loader-circle"
+                    name="i-kubai-loader-circle"
                     class="size-3 animate-spin"
                   />
                   {{ statusLabel(job.status) }}
@@ -105,7 +105,7 @@
               v-if="job.status === 'completed'"
               color="primary"
               size="sm"
-              icon="i-lucide-download"
+              icon="i-kubai-download"
               class="min-h-10 sm:min-h-0"
               :loading="isDownloading(job.id)"
               :label="t('usage.exportTasks.download')"
@@ -117,7 +117,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-x"
+              icon="i-kubai-x"
               class="min-h-10 sm:min-h-0"
               :loading="cancelingId === job.id"
               :label="t('usage.cancelExport')"

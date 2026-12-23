@@ -30,7 +30,7 @@
 
       <!-- Success -->
       <div v-else-if="success" class="space-y-3 py-4 text-center">
-        <UIcon name="i-lucide-circle-check" class="mx-auto size-12 text-success" />
+        <UIcon name="i-kubai-circle-check" class="mx-auto size-12 text-success" />
         <p class="text-sm text-muted">{{ t('payment.result.success') }}</p>
         <button
           type="button"

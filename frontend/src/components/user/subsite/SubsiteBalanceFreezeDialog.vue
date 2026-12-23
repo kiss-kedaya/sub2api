@@ -35,7 +35,7 @@
       <UAlert
         :color="targetDisabled ? 'warning' : 'info'"
         variant="subtle"
-        :icon="targetDisabled ? 'i-lucide-snowflake' : 'i-lucide-unlock'"
+        :icon="targetDisabled ? 'i-kubai-snowflake' : 'i-kubai-lock-open'"
         :description="
           isBatch
             ? targetDisabled
@@ -59,7 +59,7 @@
       </UFormField>
 
       <p class="flex items-center gap-1.5 text-xs text-muted">
-        <UIcon name="i-lucide-shield-alert" class="size-4 shrink-0 text-warning" />
+        <UIcon name="i-kubai-shield-alert" class="size-4 shrink-0 text-warning" />
         <span>{{ t('subsiteAdmin.users.balanceStepUpNote') }}</span>
       </p>
     </form>

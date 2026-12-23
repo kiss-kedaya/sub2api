@@ -86,7 +86,7 @@
       </template>
 
       <template v-if="familyKey || hasCreatableItem || hasOptionIcon" #item-leading="{ item }">
-        <UIcon v-if="isCreatable(item)" name="i-lucide-search" class="size-4 shrink-0 text-dimmed" />
+        <UIcon v-if="isCreatable(item)" name="i-kubai-search" class="size-4 shrink-0 text-dimmed" />
         <PlatformIcon
           v-else-if="getOptionPlatformIcon(optionOf(item))"
           :platform="getOptionPlatformIcon(optionOf(item))"
@@ -194,7 +194,7 @@
             <span v-else class="truncate text-dimmed">{{ placeholderText }}</span>
           </span>
           <UIcon
-            name="i-lucide-chevron-down"
+            name="i-kubai-chevron-down"
             :class="['size-4 shrink-0 text-dimmed transition-transform duration-200 ease-out', isOpen && 'rotate-180']"
             aria-hidden="true"
           />
@@ -206,7 +206,7 @@
           aria-label="Clear selection"
           @click.stop="clearSelection"
         >
-          <UIcon name="i-lucide-x" class="size-4" aria-hidden="true" />
+          <UIcon name="i-kubai-x" class="size-4" aria-hidden="true" />
         </button>
       </div>
 
@@ -227,7 +227,7 @@
             <div v-if="isSearchable" class="sticky top-0 z-10 border-b border-default bg-default px-4 py-2.5">
               <UInput
                 v-model="searchTerm"
-                icon="i-lucide-search"
+                icon="i-kubai-search"
                 :placeholder="searchPlaceholderText"
                 :aria-label="searchPlaceholderText"
                 class="w-full"
@@ -258,7 +258,7 @@
                     ]"
                     @click="onMobileOptionClick(item)"
                   >
-                    <UIcon v-if="isCreatable(item)" name="i-lucide-search" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
+                    <UIcon v-if="isCreatable(item)" name="i-kubai-search" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
                     <PlatformIcon
                       v-else-if="getOptionPlatformIcon(item.option)"
                       :platform="getOptionPlatformIcon(item.option)"
@@ -290,7 +290,7 @@
                     </span>
                     <UIcon
                       v-if="isSelected(item.option)"
-                      name="i-lucide-check"
+                      name="i-kubai-check"
                       class="size-4 shrink-0 text-primary"
                       aria-hidden="true"
                     />

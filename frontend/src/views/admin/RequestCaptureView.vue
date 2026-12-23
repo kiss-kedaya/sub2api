@@ -3,19 +3,19 @@
     <div class="flex flex-col gap-4">
       <AdminPageHeader :title="t('admin.requestCapture.title')" :description="t('admin.requestCapture.description')">
         <template #actions>
-          <UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :label="t('admin.requestCapture.refresh')" :disabled="loading || !configLoaded || captureConfig.storage_ready === false" @click="refresh(false)" />
-          <UButton icon="i-lucide-plus" :label="t('admin.requestCapture.create')" @click="openCreate" />
+          <UButton icon="i-kubai-rotate-cw" color="neutral" variant="outline" :label="t('admin.requestCapture.refresh')" :disabled="loading || !configLoaded || captureConfig.storage_ready === false" @click="refresh(false)" />
+          <UButton icon="i-kubai-plus" :label="t('admin.requestCapture.create')" @click="openCreate" />
         </template>
       </AdminPageHeader>
       <PageToolbar>
         <template #left><UNavigationMenu v-if="routed" :items="navItems" highlight class="-mx-1" /><UTabs v-else v-model="tab" :items="tabs" :content="false" variant="link" class="-mx-1" :ui="{ list: 'border-b-0' }" /></template>
         <template v-if="tab === 'tasks'" #right>
           <UDropdownMenu :items="columnMenu" :content="{ align: 'end' }">
-            <UButton :label="t('admin.requestCapture.columns')" color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" />
+            <UButton :label="t('admin.requestCapture.columns')" color="neutral" variant="outline" trailing-icon="i-kubai-settings" />
           </UDropdownMenu>
         </template>
       </PageToolbar>
-      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
+      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="error" />
       <p v-if="tab === 'tasks'" class="text-sm text-muted">{{ t('admin.requestCapture.instanceScope') }} <code v-if="captureConfig.instance_id" class="text-default">{{ captureConfig.instance_id }}</code><span v-else class="text-warning">{{ t('admin.requestCapture.storageNotConfigured') }}</span></p>
 
       <div v-show="tab === 'tasks'" class="flex flex-col gap-4">
@@ -31,12 +31,12 @@
             <UBadge v-if="stats.storage_error" color="error" variant="subtle">{{ t('admin.requestCapture.storageError') }}</UBadge>
             <span v-for="[reason, count] in dropReasons" :key="reason">{{ dropReason(reason) }}: <span class="text-highlighted">{{ count }}</span></span>
             <UPopover v-if="dropReasons.length">
-              <UButton icon="i-lucide-info" color="neutral" variant="ghost" size="xs" :aria-label="t('admin.requestCapture.droppedHint')" />
+              <UButton icon="i-kubai-info" color="neutral" variant="ghost" size="xs" :aria-label="t('admin.requestCapture.droppedHint')" />
               <template #content><p class="max-w-xs p-3 text-sm text-muted">{{ t('admin.requestCapture.droppedHint') }}</p></template>
             </UPopover>
           </div>
         </template>
-        <UAlert color="warning" variant="subtle" icon="i-lucide-shield-alert" :description="t('admin.requestCapture.privacy')" />
+        <UAlert color="warning" variant="subtle" icon="i-kubai-shield-alert" :description="t('admin.requestCapture.privacy')" />
         <UTable v-model:column-visibility="columnVisibility" :data="tasks" :columns="taskColumns" :meta="taskMeta" :ui="tableUi">
           <template #target-cell="{ row: { original: task } }">
             <UButton variant="link" class="p-0 text-left font-medium" :data-testid="'select-capture-' + task.id" @click="selectTask(task)">{{ t('admin.requestCapture.' + task.target_type) }} #{{ task.target_id }} {{ task.target_name }}</UButton>
@@ -52,9 +52,9 @@
           <template #bytes-cell="{ row: { original: task } }"><span class="tabular-nums">{{ bytes(task.bytes) }}</span></template>
           <template #actions-cell="{ row: { original: task } }">
             <div class="flex items-center justify-end gap-1">
-              <UButton v-if="task.status === 'running' && !isDiagnostic(task)" icon="i-lucide-square" color="neutral" variant="ghost" size="sm" :label="t('admin.requestCapture.stop')" :disabled="busy" @click="stop(task)" />
-              <UButton v-if="task.status !== 'running'" icon="i-lucide-download" color="neutral" variant="ghost" size="sm" :label="t('admin.requestCapture.export')" :disabled="busy || !streamExport" @click="download(task.id)" />
-              <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="sm" :aria-label="t('admin.requestCapture.delete')" :title="t('admin.requestCapture.delete')" data-testid="delete-capture" :disabled="busy || (isDiagnostic(task) && (!!captureConfig.id1_diagnostic_enabled || task.status === 'running'))" @click="remove(task)" />
+              <UButton v-if="task.status === 'running' && !isDiagnostic(task)" icon="i-kubai-square" color="neutral" variant="ghost" size="sm" :label="t('admin.requestCapture.stop')" :disabled="busy" @click="stop(task)" />
+              <UButton v-if="task.status !== 'running'" icon="i-kubai-download" color="neutral" variant="ghost" size="sm" :label="t('admin.requestCapture.export')" :disabled="busy || !streamExport" @click="download(task.id)" />
+              <UButton icon="i-kubai-trash" color="error" variant="ghost" size="sm" :aria-label="t('admin.requestCapture.delete')" :title="t('admin.requestCapture.delete')" data-testid="delete-capture" :disabled="busy || (isDiagnostic(task) && (!!captureConfig.id1_diagnostic_enabled || task.status === 'running'))" @click="remove(task)" />
             </div>
             <p v-if="isDiagnostic(task) && task.status === 'running'" class="mt-1 max-w-xs whitespace-normal text-right text-xs text-muted">{{ t('admin.requestCapture.diagnosticStopHint') }}</p>
           </template>
@@ -63,16 +63,16 @@
         <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
           <span class="text-sm text-muted">{{ streamExport ? '' : t('admin.requestCapture.exportBrowser') }}</span>
           <div class="flex items-center gap-1.5">
-            <UButton icon="i-lucide-chevron-left" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.previous')" :disabled="taskPage <= 1" @click="changeTaskPage(-1)" />
+            <UButton icon="i-kubai-chevron-left" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.previous')" :disabled="taskPage <= 1" @click="changeTaskPage(-1)" />
             <span class="min-w-8 text-center text-sm tabular-nums text-muted">{{ taskPage }}</span>
-            <UButton icon="i-lucide-chevron-right" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.next')" :disabled="!taskMore" @click="changeTaskPage(1)" />
+            <UButton icon="i-kubai-chevron-right" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.next')" :disabled="!taskMore" @click="changeTaskPage(1)" />
           </div>
         </div>
 
         <section v-if="selectedTask" class="flex flex-col gap-4 pt-2">
           <UPageCard :title="`${t('admin.requestCapture.records')} - ${selectedTask.target_name}`" :description="t(isDiagnostic(selectedTask) ? 'admin.requestCapture.allOutcomes' : 'admin.requestCapture.errorsOnly')" variant="naked" />
           <form class="flex flex-wrap items-center gap-1.5" @submit.prevent="recordPage = 1; loadRecords()">
-            <UInput v-model.trim="requestID" icon="i-lucide-search" class="w-full max-w-sm" :placeholder="t('admin.requestCapture.requestIdPlaceholder')" :aria-label="t('admin.requestCapture.requestIdPlaceholder')" />
+            <UInput v-model.trim="requestID" icon="i-kubai-search" class="w-full max-w-sm" :placeholder="t('admin.requestCapture.requestIdPlaceholder')" :aria-label="t('admin.requestCapture.requestIdPlaceholder')" />
             <UButton type="submit" color="neutral" variant="outline" :label="t('admin.requestCapture.filter')" />
           </form>
           <UTable :data="records" :columns="recordColumns" :ui="tableUi">
@@ -92,14 +92,14 @@
             <template #bytes-cell="{ row: { original: record } }"><span class="tabular-nums">{{ bytes(record.bytes) }}</span></template>
           </UTable>
           <div class="flex items-center justify-end gap-1.5 border-t border-default pt-4">
-            <UButton icon="i-lucide-chevron-left" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.previous')" :disabled="recordPage <= 1" @click="recordPage--; loadRecords()" />
+            <UButton icon="i-kubai-chevron-left" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.previous')" :disabled="recordPage <= 1" @click="recordPage--; loadRecords()" />
             <span class="min-w-8 text-center text-sm tabular-nums text-muted">{{ recordPage }}</span>
-            <UButton icon="i-lucide-chevron-right" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.next')" :disabled="!recordMore" @click="recordPage++; loadRecords()" />
+            <UButton icon="i-kubai-chevron-right" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.next')" :disabled="!recordMore" @click="recordPage++; loadRecords()" />
           </div>
         </section>
         <section v-if="detail" class="flex flex-col gap-4 pt-2">
           <UPageCard :title="`${t('admin.requestCapture.detail')} - ${detail.request_id}`" variant="naked" orientation="horizontal" :ui="{ title: 'wrap-anywhere' }">
-            <UButton icon="i-lucide-download" color="neutral" variant="outline" class="w-fit lg:ms-auto" :label="t('admin.requestCapture.export')" data-testid="export-capture-record" :disabled="busy || !streamExport || (selectedTask?.status === 'running' && !isDiagnostic(selectedTask))" @click="download(detail.task_id, detail.id)" />
+            <UButton icon="i-kubai-download" color="neutral" variant="outline" class="w-fit lg:ms-auto" :label="t('admin.requestCapture.export')" data-testid="export-capture-record" :disabled="busy || !streamExport || (selectedTask?.status === 'running' && !isDiagnostic(selectedTask))" @click="download(detail.task_id, detail.id)" />
           </UPageCard>
           <div class="flex flex-col gap-1 text-sm">
             <p v-if="detail.expires_at" class="text-xs text-muted">{{ t('admin.requestCapture.expiresAt') }}: {{ detail.expires_at }}</p>
@@ -107,7 +107,7 @@
             <p v-if="detail.partial" class="text-warning">{{ t('admin.requestCapture.partial') }}: {{ detail.reason }}</p>
           </div>
           <UCollapsible v-model:open="metadataOpen" class="flex flex-col gap-2">
-            <UButton color="neutral" variant="ghost" class="-mx-2.5 w-fit" :label="t('admin.requestCapture.metadata')" :trailing-icon="metadataOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+            <UButton color="neutral" variant="ghost" class="-mx-2.5 w-fit" :label="t('admin.requestCapture.metadata')" :trailing-icon="metadataOpen ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'" />
             <template #content><pre class="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere rounded-md bg-elevated p-3 text-xs text-default">{{ metadata }}</pre></template>
           </UCollapsible>
           <UTabs :model-value="stage" :items="stageItems" :content="false" variant="pill" size="sm" class="w-fit max-w-full" @update:model-value="selectStage(String($event))" />
@@ -117,7 +117,7 @@
           <pre v-if="part" class="max-h-144 overflow-auto whitespace-pre-wrap wrap-anywhere rounded-lg bg-elevated p-4 text-xs leading-5 text-default ring ring-inset ring-default">{{ content }}</pre>
           <div v-if="part" class="flex gap-1.5">
             <UButton color="neutral" variant="outline" :label="t('admin.requestCapture.firstSegment')" :disabled="contentOffset === 0 || contentLoading" @click="readContent(0)" />
-            <UButton color="neutral" variant="outline" trailing-icon="i-lucide-chevron-right" :label="t('admin.requestCapture.nextSegment')" :disabled="!contentMore || contentLoading" :loading="contentLoading" @click="readContent(nextOffset)" />
+            <UButton color="neutral" variant="outline" trailing-icon="i-kubai-chevron-right" :label="t('admin.requestCapture.nextSegment')" :disabled="!contentMore || contentLoading" :loading="contentLoading" @click="readContent(nextOffset)" />
           </div>
         </section>
       </div>
@@ -151,17 +151,17 @@
     </div>
     <BaseDialog :show="createOpen" :title="t('admin.requestCapture.create')" @close="createOpen = false">
       <form id="capture-create" class="space-y-4" @submit.prevent="create">
-        <UAlert v-if="configLoaded && !captureConfig.enabled" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="t('admin.requestCapture.captureDisabled')" />
+        <UAlert v-if="configLoaded && !captureConfig.enabled" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.requestCapture.captureDisabled')" />
         <div class="grid gap-4 sm:grid-cols-2">
           <UFormField :label="t('admin.requestCapture.targetType')"><USelect v-model="targetType" :items="kindItems" class="w-full" /></UFormField>
           <UFormField :label="t('admin.requestCapture.duration')" required><UInput v-model.number="duration" type="number" min="1" max="1440" step="1" required class="w-full" /></UFormField>
         </div>
-        <UFormField :label="t('admin.requestCapture.search')"><UInput v-model="search" type="search" icon="i-lucide-search" class="w-full" :placeholder="t('admin.requestCapture.searchHint')" /></UFormField>
+        <UFormField :label="t('admin.requestCapture.search')"><UInput v-model="search" type="search" icon="i-kubai-search" class="w-full" :placeholder="t('admin.requestCapture.searchHint')" /></UFormField>
         <UFormField :label="t('admin.requestCapture.target')" :help="t('admin.requestCapture.targetHint')" required>
           <div class="flex items-center gap-1.5">
             <USelect v-model="targetID" :items="targetItems" :placeholder="t('admin.requestCapture.selectTarget')" :loading="searching" class="min-w-0 flex-1" :aria-label="t('admin.requestCapture.target')" />
-            <UButton type="button" icon="i-lucide-chevron-left" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.previous')" :disabled="targetPage <= 1 || searching" @click="loadTargets(targetPage - 1)" />
-            <UButton type="button" icon="i-lucide-chevron-right" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.next')" :disabled="!targetMore || searching" @click="loadTargets(targetPage + 1)" />
+            <UButton type="button" icon="i-kubai-chevron-left" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.previous')" :disabled="targetPage <= 1 || searching" @click="loadTargets(targetPage - 1)" />
+            <UButton type="button" icon="i-kubai-chevron-right" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.next')" :disabled="!targetMore || searching" @click="loadTargets(targetPage + 1)" />
           </div>
         </UFormField>
         <USwitch v-model="saveMedia" :label="t('admin.requestCapture.saveMedia')" />
@@ -169,7 +169,7 @@
       </form>
       <template #footer>
         <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="createOpen = false" />
-        <UButton type="submit" form="capture-create" icon="i-lucide-radio" :label="t('admin.requestCapture.start')" :loading="busy" :disabled="busy || !configLoaded || !captureConfig.enabled || !targetID || !validDuration" />
+        <UButton type="submit" form="capture-create" icon="i-kubai-radio" :label="t('admin.requestCapture.start')" :loading="busy" :disabled="busy || !configLoaded || !captureConfig.enabled || !targetID || !validDuration" />
       </template>
     </BaseDialog>
     <TotpStepUpDialog :controller="stepUp" />
@@ -225,16 +225,16 @@ const knownDropReasons = new Set(['quota_exceeded', 'record_limit', 'buffer_limi
 function dropReason(reason: string) { return knownDropReasons.has(reason) ? t('admin.requestCapture.dropReasons.' + reason) : reason }
 function isDiagnostic(task?: CaptureTask) { return task?.mode === 'id1_diagnostic' }
 const tabs = computed(() => [
-  { label: t('admin.requestCapture.tabs.tasks'), value: 'tasks', icon: 'i-lucide-radio' },
-  { label: t('admin.requestCapture.tabs.settings'), value: 'settings', icon: 'i-lucide-settings-2' },
+  { label: t('admin.requestCapture.tabs.tasks'), value: 'tasks', icon: 'i-kubai-radio' },
+  { label: t('admin.requestCapture.tabs.settings'), value: 'settings', icon: 'i-kubai-settings' },
 ])
 const navItems = computed(() => tabs.value.map(item => ({ label: item.label, icon: item.icon, to: sectionTo(item.value as 'tasks' | 'settings') })))
 const statCardUi = { container: 'gap-y-1.5', wrapper: 'items-start', leading: 'icon-orb-primary', title: 'font-normal text-muted text-xs uppercase' }
 const statCards = computed(() => stats.value ? [
-  { key: 'instance', icon: 'i-lucide-server', label: t('admin.requestCapture.instance'), value: stats.value.instance_id || '—' },
-  { key: 'used', icon: 'i-lucide-hard-drive', label: t('admin.requestCapture.used'), value: bytes(stats.value.used_bytes) },
-  { key: 'active', icon: 'i-lucide-activity', label: t('admin.requestCapture.active'), value: stats.value.active_requests },
-  { key: 'buffer', icon: 'i-lucide-database', label: t('admin.requestCapture.buffer'), value: bytes(stats.value.buffer_bytes) },
+  { key: 'instance', icon: 'i-kubai-server', label: t('admin.requestCapture.instance'), value: stats.value.instance_id || '—' },
+  { key: 'used', icon: 'i-kubai-hard-drive', label: t('admin.requestCapture.used'), value: bytes(stats.value.used_bytes) },
+  { key: 'active', icon: 'i-kubai-activity', label: t('admin.requestCapture.active'), value: stats.value.active_requests },
+  { key: 'buffer', icon: 'i-kubai-database', label: t('admin.requestCapture.buffer'), value: bytes(stats.value.buffer_bytes) },
 ] : [])
 const kindItems = computed(() => kinds.map(kind => ({ label: t('admin.requestCapture.' + kind), value: kind })))
 const targetItems = computed(() => targets.value.map(option => ({ label: `#${option.id} ${option.label}`, value: option.id })))

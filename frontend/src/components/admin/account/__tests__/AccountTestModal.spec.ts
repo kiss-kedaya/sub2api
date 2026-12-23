@@ -113,11 +113,6 @@ function mountModal(account: Record<string, unknown> = {
           emits: ['update:modelValue'],
           template: '<select class="select-stub" :value="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option></select>'
         },
-        TextArea: {
-          props: ['modelValue'],
-          emits: ['update:modelValue'],
-          template: '<textarea class="textarea-stub" :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
-        },
         Icon: true
       }
     }
@@ -175,7 +170,7 @@ describe('AccountTestModal', () => {
     await wrapper.setProps({ show: true })
     await flushPromises()
 
-    const promptInput = wrapper.find('textarea.textarea-stub')
+    const promptInput = wrapper.find('.account-test-prompt textarea')
     expect(promptInput.exists()).toBe(true)
     await promptInput.setValue('draw a tiny orange cat astronaut')
 
@@ -456,11 +451,6 @@ describe('AccountTestModal', () => {
             props: ['modelValue', 'options', 'disabled'],
             emits: ['update:modelValue'],
             template: '<select class="select-stub" :value="modelValue" :disabled="disabled" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option></select>'
-          },
-          TextArea: {
-            props: ['modelValue'],
-            emits: ['update:modelValue'],
-            template: '<textarea :value="modelValue" @input="$emit(\'update:modelValue\', $event.target.value)" />'
           },
           Icon: true
         }

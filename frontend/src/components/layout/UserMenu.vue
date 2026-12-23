@@ -14,7 +14,7 @@
       :square="collapsed"
       :avatar="avatar"
       :label="collapsed ? undefined : displayName"
-      :trailing-icon="collapsed ? undefined : 'i-lucide-chevrons-up-down'"
+      :trailing-icon="collapsed ? undefined : 'i-kubai-chevrons-up-down'"
       :title="collapsed ? displayName : undefined"
       :aria-label="t('common.userMenu')"
       class="user-menu-trigger data-[state=open]:bg-elevated"
@@ -33,7 +33,7 @@
 
     <template #contact-label>
       <span class="flex min-w-0 items-center gap-1.5 text-xs font-normal text-muted">
-        <UIcon name="i-lucide-headset" class="size-3.5 shrink-0" />
+        <UIcon name="i-kubai-headset" class="size-3.5 shrink-0" />
         <span class="shrink-0">{{ t('common.contactSupport') }}:</span>
         <a
           v-if="contactUrl"
@@ -151,7 +151,7 @@
               color="neutral"
               variant="ghost"
               block
-              icon="i-lucide-sparkles"
+              icon="i-kubai-sparkles"
               :label="t('appUpdate.whatsNew')"
               class="min-h-11 justify-start gap-2.5 px-3"
               @click="openMobileChangelog"
@@ -173,7 +173,7 @@
               v-if="contactUrl || contactInfo"
               class="flex min-h-11 items-center gap-2 px-3 text-xs text-muted"
             >
-              <UIcon name="i-lucide-headset" class="size-4 shrink-0" />
+              <UIcon name="i-kubai-headset" class="size-4 shrink-0" />
               <span class="shrink-0">{{ t('common.contactSupport') }}:</span>
               <a
                 v-if="contactUrl"
@@ -191,7 +191,7 @@
               color="neutral"
               variant="ghost"
               block
-              icon="i-lucide-circle-help"
+              icon="i-kubai-circle-help"
               :label="t('onboarding.restartTour')"
               class="min-h-11 justify-start gap-2.5 px-3"
               @click="replayMobileTour"
@@ -204,7 +204,7 @@
               color="error"
               variant="soft"
               block
-              icon="i-lucide-log-out"
+              icon="i-kubai-log-out"
               :label="t('nav.logout')"
               class="min-h-11 justify-center"
               @click="handleMobileLogout"
@@ -301,9 +301,9 @@ watch(
 )
 
 const MODE_ICONS: Record<ThemeMode, string> = {
-  system: 'i-lucide-monitor',
-  light: 'i-lucide-sun',
-  dark: 'i-lucide-moon'
+  system: 'i-kubai-monitor',
+  light: 'i-kubai-sun',
+  dark: 'i-kubai-moon'
 }
 
 const menuContent = computed(() => {
@@ -319,10 +319,10 @@ const items = computed<DropdownMenuItem[][]>(() => {
   if (props.variant === 'header') account.push({ type: 'label', slot: 'account-balance', class: 'sm:hidden' })
 
   const links: DropdownMenuItem[] = [
-    { label: t('nav.profile'), icon: 'i-lucide-user', to: '/profile' },
-    { label: t('nav.apiKeys'), icon: 'i-lucide-key-round', to: '/keys' },
+    { label: t('nav.profile'), icon: 'i-kubai-user', to: '/profile' },
+    { label: t('nav.apiKeys'), icon: 'i-kubai-key-round', to: '/keys' },
     ...(appStore.subsiteEnabled && ownsSubsite.value && !authStore.isSimpleMode && !isSubsite.value && !authStore.isSubsiteUser
-      ? [{ label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', to: '/subsite-admin' }]
+      ? [{ label: t('nav.subsiteAdmin'), icon: 'i-kubai-store', to: '/subsite-admin' }]
       : [])
   ]
 
@@ -343,7 +343,7 @@ const items = computed<DropdownMenuItem[][]>(() => {
     },
     {
       label: t('nav.language'),
-      icon: 'i-lucide-languages',
+      icon: 'i-kubai-languages',
       children: availableLocales.map((option) => ({
         type: 'checkbox' as const,
         label: option.name,
@@ -358,7 +358,7 @@ const items = computed<DropdownMenuItem[][]>(() => {
   const extras: DropdownMenuItem[] = [
     {
       label: t('appUpdate.whatsNew'),
-      icon: 'i-lucide-sparkles',
+      icon: 'i-kubai-sparkles',
       onSelect: () => {
         void openChangelog()
       }
@@ -375,7 +375,7 @@ const items = computed<DropdownMenuItem[][]>(() => {
   }
   if (contactUrl.value || contactInfo.value) extras.push({ type: 'label', slot: 'contact' })
   if (showOnboardingButton.value) {
-    extras.push({ label: t('onboarding.restartTour'), icon: 'i-lucide-circle-help', onSelect: () => onboardingStore.replay() })
+    extras.push({ label: t('onboarding.restartTour'), icon: 'i-kubai-circle-help', onSelect: () => onboardingStore.replay() })
   }
 
   return [
@@ -383,15 +383,15 @@ const items = computed<DropdownMenuItem[][]>(() => {
     links,
     preferences,
     ...(extras.length ? [extras] : []),
-    [{ label: t('nav.logout'), icon: 'i-lucide-log-out', color: 'error', onSelect: handleLogout }]
+    [{ label: t('nav.logout'), icon: 'i-kubai-log-out', color: 'error', onSelect: handleLogout }]
   ]
 })
 
 const mobileLinks = computed(() => [
-  { label: t('nav.profile'), icon: 'i-lucide-user', to: '/profile' },
-  { label: t('nav.apiKeys'), icon: 'i-lucide-key-round', to: '/keys' },
+  { label: t('nav.profile'), icon: 'i-kubai-user', to: '/profile' },
+  { label: t('nav.apiKeys'), icon: 'i-kubai-key-round', to: '/keys' },
   ...(appStore.subsiteEnabled && ownsSubsite.value && !authStore.isSimpleMode && !isSubsite.value && !authStore.isSubsiteUser
-    ? [{ label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', to: '/subsite-admin' }]
+    ? [{ label: t('nav.subsiteAdmin'), icon: 'i-kubai-store', to: '/subsite-admin' }]
     : [])
 ])
 

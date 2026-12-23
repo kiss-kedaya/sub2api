@@ -9,7 +9,7 @@
         >
           <template #actions>
             <UButton
-              icon="i-lucide-plus"
+              icon="i-kubai-plus"
               :label="activeScope === 'subsite' ? t('admin.announcements.createMainAnnouncement') : t('admin.announcements.createAnnouncement')"
               @click="openCreateDialog"
             />
@@ -34,7 +34,7 @@
                 : 'text-muted hover:text-highlighted'"
               @click="handleScopeChange('main')"
             >
-              <UIcon name="i-lucide-home" class="size-4" :class="activeScope === 'main' ? 'text-primary' : 'text-muted'" />
+              <UIcon name="i-kubai-home" class="size-4" :class="activeScope === 'main' ? 'text-primary' : 'text-muted'" />
               <span>{{ t('admin.announcements.scopeTabs.main') }}</span>
             </button>
             <button
@@ -48,13 +48,13 @@
                 : 'text-muted hover:text-highlighted'"
               @click="handleScopeChange('subsite')"
             >
-              <UIcon name="i-lucide-network" class="size-4" :class="activeScope === 'subsite' ? 'text-primary' : 'text-muted'" />
+              <UIcon name="i-kubai-network" class="size-4" :class="activeScope === 'subsite' ? 'text-primary' : 'text-muted'" />
               <span>{{ t('admin.announcements.scopeTabs.subsite') }}</span>
             </button>
           </div>
           <div class="inline-flex items-center gap-1.5 text-xs text-muted">
             <UIcon
-              :name="activeScope === 'main' ? 'i-lucide-shield-check' : 'i-lucide-layers'"
+              :name="activeScope === 'main' ? 'i-kubai-shield-check' : 'i-kubai-layers'"
               class="size-3.5 shrink-0"
               :class="activeScope === 'main' ? 'text-emerald-500' : 'text-primary'"
             />
@@ -67,7 +67,7 @@
           <template #left>
             <UInput
               v-model="searchQuery"
-              icon="i-lucide-search"
+              icon="i-kubai-search"
               :placeholder="t('admin.announcements.searchAnnouncements')"
               class="w-56 sm:w-64"
               @update:model-value="handleSearch"
@@ -88,7 +88,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
               :disabled="loading"
               :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
@@ -97,7 +97,7 @@
               @click="() => loadAnnouncements()"
             />
             <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
-              <UButton color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" :aria-label="t('admin.announcements.displayColumns')">
+              <UButton color="neutral" variant="outline" trailing-icon="i-kubai-settings" :aria-label="t('admin.announcements.displayColumns')">
                 <span class="hidden sm:inline">{{ t('admin.announcements.displayColumns') }}</span>
               </UButton>
             </UDropdownMenu>
@@ -199,7 +199,7 @@
             />
             <EmptyState
               v-else
-              icon="i-lucide-network"
+              icon="i-kubai-network"
               :title="t('empty.noData')"
               :description="t('admin.announcements.subsiteEmptyDescription')"
             />
@@ -231,14 +231,14 @@
           v-if="editingSubsiteLabel"
           color="warning"
           variant="subtle"
-          icon="i-lucide-network"
+          icon="i-kubai-network"
           :description="t('admin.announcements.editingSubsiteBanner', { name: editingSubsiteLabel })"
         />
         <UAlert
           v-else-if="!isEditing"
           color="neutral"
           variant="subtle"
-          icon="i-lucide-shield-check"
+          icon="i-kubai-shield-check"
           :description="t('admin.announcements.creatingMainNotice')"
         />
         <UFormField :label="t('admin.announcements.form.title')" required>
@@ -393,25 +393,25 @@ const sortState = reactive({
 })
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('admin.announcements.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'draft', label: t('admin.announcements.statusLabels.draft'), icon: 'i-lucide-file-edit' },
-  { value: 'active', label: t('admin.announcements.statusLabels.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'archived', label: t('admin.announcements.statusLabels.archived'), icon: 'i-lucide-archive' }
+  { value: '', label: t('admin.announcements.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'draft', label: t('admin.announcements.statusLabels.draft'), icon: 'i-kubai-notebook-pen' },
+  { value: 'active', label: t('admin.announcements.statusLabels.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'archived', label: t('admin.announcements.statusLabels.archived'), icon: 'i-kubai-archive' }
 ])
 
 const statusOptions = computed(() => [
-  { value: 'draft', label: t('admin.announcements.statusLabels.draft'), icon: 'i-lucide-file-edit' },
-  { value: 'active', label: t('admin.announcements.statusLabels.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'archived', label: t('admin.announcements.statusLabels.archived'), icon: 'i-lucide-archive' }
+  { value: 'draft', label: t('admin.announcements.statusLabels.draft'), icon: 'i-kubai-notebook-pen' },
+  { value: 'active', label: t('admin.announcements.statusLabels.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'archived', label: t('admin.announcements.statusLabels.archived'), icon: 'i-kubai-archive' }
 ])
 
 const notifyModeOptions = computed(() => [
-  { value: 'silent', label: t('admin.announcements.notifyModeLabels.silent'), icon: 'i-lucide-bell-off' },
-  { value: 'popup', label: t('admin.announcements.notifyModeLabels.popup'), icon: 'i-lucide-bell-ring', iconClass: 'text-primary' }
+  { value: 'silent', label: t('admin.announcements.notifyModeLabels.silent'), icon: 'i-kubai-bell-off' },
+  { value: 'popup', label: t('admin.announcements.notifyModeLabels.popup'), icon: 'i-kubai-bell-ring', iconClass: 'text-primary' }
 ])
 
 const subsiteFilterOptions = computed(() => [
-  { value: '', label: t('admin.announcements.allSubsites'), icon: 'i-lucide-network' },
+  { value: '', label: t('admin.announcements.allSubsites'), icon: 'i-kubai-network' },
   ...subsites.value.map((sub) => {
     const primaryDomain = sub.domains?.find((d) => d.status === 'active' && d.is_primary)?.domain
       || sub.domains?.find((d) => d.status === 'active')?.domain
@@ -486,8 +486,8 @@ const { visibleColumns, menuItems: columnMenuItems } = useListColumnMenu({
 
 // Row "…" menu: read status, delete
 const rowMenuItems = (row: Announcement): DropdownMenuItem[][] => [
-  [{ label: t('admin.announcements.readStatus'), icon: 'i-lucide-chart-column', onSelect: () => openReadStatus(row) }],
-  [{ label: t('common.delete'), icon: 'i-lucide-trash', color: 'error', onSelect: () => handleDelete(row) }]
+  [{ label: t('admin.announcements.readStatus'), icon: 'i-kubai-chart-column-increasing', onSelect: () => openReadStatus(row) }],
+  [{ label: t('common.delete'), icon: 'i-kubai-trash', color: 'error', onSelect: () => handleDelete(row) }]
 ]
 
 const statusLabel = (status: string) => {

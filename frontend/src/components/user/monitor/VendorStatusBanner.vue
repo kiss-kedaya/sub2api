@@ -28,7 +28,7 @@
             aria-hidden="true"
           >
             <UIcon
-              :name="isOutage ? 'i-lucide-circle-alert' : 'i-lucide-triangle-alert'"
+              :name="isOutage ? 'i-kubai-circle-alert' : 'i-kubai-triangle-alert'"
               class="size-4.5 shrink-0"
             />
           </div>
@@ -66,7 +66,7 @@
           color="neutral"
           variant="outline"
           size="xs"
-          icon="i-lucide-activity"
+          icon="i-kubai-activity"
           data-testid="vendor-status-banner-open-all"
           class="w-full justify-center rounded-lg sm:w-auto sm:shrink-0"
           :label="t('vendorStatus.viewAll')"
@@ -93,7 +93,7 @@
               />
               <UIcon
                 v-else
-                :name="brandVisual(item.id).icon || 'i-lucide-globe'"
+                :name="brandVisual(item.id).icon || 'i-kubai-globe'"
                 class="size-3.5 shrink-0"
                 :class="brandVisual(item.id).accentClass"
               />
@@ -133,7 +133,7 @@
             class="inline-flex min-h-8 w-full shrink-0 items-center justify-center gap-1 rounded-lg border border-default bg-default px-2.5 py-1 text-xs font-medium text-highlighted transition-colors hover:border-primary/45 hover:bg-primary/[0.06] hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary sm:min-h-7 sm:w-auto"
           >
             <span>{{ t('vendorStatus.openOfficialPage') }}</span>
-            <UIcon name="i-lucide-arrow-up-right" class="size-3.5 shrink-0 opacity-75" />
+            <UIcon name="i-kubai-arrow-up-right" class="size-3.5 shrink-0 opacity-75" />
           </a>
         </li>
       </ul>

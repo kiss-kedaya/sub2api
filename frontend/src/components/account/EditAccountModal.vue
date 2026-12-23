@@ -266,7 +266,7 @@
               v-if="formCaps.showOriginChangeSecretWarning && editSyncBlockedReason"
               color="warning"
               variant="subtle"
-              icon="i-lucide-triangle-alert"
+              icon="i-kubai-triangle-alert"
               data-testid="edit-account-origin-change-warning"
               :description="t('admin.accounts.originChangeSecretWarning')"
               class="mt-2"
@@ -307,7 +307,7 @@
               v-if="formCaps.showOriginChangeSecretWarning && editSyncBlockedReason"
               color="warning"
               variant="subtle"
-              icon="i-lucide-triangle-alert"
+              icon="i-kubai-triangle-alert"
               data-testid="edit-account-origin-change-warning"
               :description="t('admin.accounts.originChangeSecretWarning')"
               class="mt-2"
@@ -656,7 +656,7 @@
                     · {{ t(`admin.accounts.grokMediaEligibility.reasons.${grokMediaEligibilityState.reason}`) }}
                   </span>
                 </div>
-                <UAlert v-if="grokMediaEligibilityMode === 'enabled'" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.accounts.grokMediaEligibility.forceEnableWarning')" />
+                <UAlert v-if="grokMediaEligibilityMode === 'enabled'" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.accounts.grokMediaEligibility.forceEnableWarning')" />
                 <p v-else-if="grokMediaEligibilityMode === 'auto'" class="text-xs text-muted">
                   {{ t('admin.accounts.grokMediaEligibility.autoHint') }}
                 </p>
@@ -676,7 +676,7 @@
               </SettingRow>
 
               <div v-if="headerOverrideEnabled" class="space-y-3 pb-3 ps-4">
-                <UAlert color="neutral" variant="subtle" icon="i-lucide-info" :description="t('admin.accounts.headerOverride.info')" />
+                <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.headerOverride.info')" />
 
                 <HeaderOverrideEditor
                   :rows="headerOverrideRows"

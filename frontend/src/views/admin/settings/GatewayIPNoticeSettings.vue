@@ -14,7 +14,7 @@
       </UButton>
     </template>
     <SettingPanel hide-summary>
-      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="error" />
+      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="error" />
       <SettingGroup>
         <SettingRow :label="t('admin.settings.gatewayIPNotice.enabled')" :on="form.enabled">
           <template #control>
@@ -179,7 +179,7 @@
               v-if="form.auto_entries.length && !form.enabled"
               color="warning"
               variant="subtle"
-              icon="i-lucide-triangle-alert"
+              icon="i-kubai-triangle-alert"
               :description="t('admin.settings.gatewayIPNotice.autoEntriesInactive')"
             />
             <p v-if="!form.auto_entries.length" class="text-sm text-muted">
@@ -204,7 +204,7 @@
                         color="warning"
                         variant="subtle"
                         size="sm"
-                        icon="i-lucide-users"
+                        icon="i-kubai-users"
                       >
                         {{ t('admin.settings.gatewayIPNotice.autoPeakBadge', { peak: entryPeakUsers(entry) }) }}
                       </UBadge>
@@ -247,7 +247,7 @@
                     size="xs"
                     color="error"
                     variant="ghost"
-                    icon="i-lucide-trash-2"
+                    icon="i-kubai-trash"
                     :disabled="saving || loadFailed"
                     :data-testid="`gateway-ip-notice-remove-auto-${entry.ip}`"
                     @click="removeAutoEntry(entry.ip)"

@@ -21,7 +21,7 @@
           role="alert"
           color="error"
           variant="subtle"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :description="formError"
           data-testid="password-form-error"
         />
@@ -50,7 +50,7 @@
                 color="neutral"
                 variant="link"
                 size="sm"
-                :icon="showOldPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="showOldPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-pressed="showOldPassword"
                 :aria-label="t('profile.currentPassword')"
                 class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
@@ -65,7 +65,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="old-password-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.old_password }}</span>
           </p>
         </div>
@@ -94,7 +94,7 @@
                 color="neutral"
                 variant="link"
                 size="sm"
-                :icon="showNewPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="showNewPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-pressed="showNewPassword"
                 :aria-label="t('profile.newPassword')"
                 class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
@@ -109,7 +109,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="new-password-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.new_password }}</span>
           </p>
           <p v-else class="input-hint">
@@ -141,7 +141,7 @@
                 color="neutral"
                 variant="link"
                 size="sm"
-                :icon="showConfirmPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="showConfirmPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-pressed="showConfirmPassword"
                 :aria-label="t('profile.confirmNewPassword')"
                 class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
@@ -156,7 +156,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="confirm-password-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.confirm_password }}</span>
           </p>
         </div>

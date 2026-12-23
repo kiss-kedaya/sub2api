@@ -60,19 +60,21 @@
                 <p>{{ t('admin.accounts.policyGroupHint') }}</p>
               </div>
 
-              <TextArea
-                v-model="testPrompt"
-                class="account-test-prompt"
-                :label="promptInputLabel"
-                :placeholder="promptInputPlaceholder"
-                :disabled="standaloneBusy"
-                rows="2"
-              />
+              <UFormField class="account-test-prompt" :label="promptInputLabel">
+                <UTextarea
+                  v-model="testPrompt"
+                  class="w-full"
+                  :placeholder="promptInputPlaceholder"
+                  :disabled="standaloneBusy"
+                  :rows="2"
+                  :ui="{ base: 'min-h-20 resize-y' }"
+                />
+              </UFormField>
 
               <div v-if="supportsImageUpload" class="account-test-field">
                 <label>{{ imageUploadLabel }}</label>
                 <div class="account-test-file">
-                  <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-image-up" :disabled="standaloneBusy" :label="t('admin.accounts.grok.chooseImageFile')" @click="imageFileInput?.click()" />
+                  <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-image-up" :disabled="standaloneBusy" :label="t('admin.accounts.grok.chooseImageFile')" @click="imageFileInput?.click()" />
                   <span>{{ uploadImageName || t('common.noFileSelected') }}</span>
                   <input
                     ref="imageFileInput"
@@ -88,7 +90,7 @@
               <div v-if="supportsAudioUpload" class="account-test-field">
                 <label>{{ t('admin.accounts.grok.audioUploadLabel') }}</label>
                 <div class="account-test-file">
-                  <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-file-audio" :disabled="standaloneBusy" :label="t('admin.accounts.grok.chooseAudioFile')" @click="audioFileInput?.click()" />
+                  <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-file-audio" :disabled="standaloneBusy" :label="t('admin.accounts.grok.chooseAudioFile')" @click="audioFileInput?.click()" />
                   <span>{{ uploadAudioName || t('common.noFileSelected') }}</span>
                   <input
                     ref="audioFileInput"
@@ -100,7 +102,7 @@
                 </div>
               </div>
 
-              <UButton v-if="isGrokStandaloneMode" color="neutral" variant="outline" icon="i-lucide-play" data-test="standalone-start" :disabled="standaloneBusy" @click="startStandalone">{{ standaloneBusy ? t('admin.accounts.testing') : t('admin.accounts.startTest') }}</UButton>
+              <UButton v-if="isGrokStandaloneMode" color="neutral" variant="outline" icon="i-kubai-play" data-test="standalone-start" :disabled="standaloneBusy" @click="startStandalone">{{ standaloneBusy ? t('admin.accounts.testing') : t('admin.accounts.startTest') }}</UButton>
               <pre v-if="standaloneOutput" class="account-test-standalone">{{ standaloneOutput }}</pre>
               <p v-if="standaloneDuration !== undefined" data-test="standalone-duration">
                 {{ t('admin.accounts.batchTest.duration') }}: {{ formatAccountModelTestDuration(standaloneDuration) }}
@@ -137,7 +139,6 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
-import TextArea from '@/components/common/TextArea.vue'
 import AccountModelTestPanel from '@/components/admin/account/AccountModelTestPanel.vue'
 import type { Account, ClaudeModel } from '@/types'
 import {

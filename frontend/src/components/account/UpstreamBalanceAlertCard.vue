@@ -167,7 +167,7 @@
                   :data-testid="`upstream-balance-alert-email-remove-${email}`"
                   @click="handleRemoveEmail(email)"
                 >
-                  <UIcon name="i-lucide-x" class="h-3 w-3" />
+                  <UIcon name="i-kubai-x" class="h-3 w-3" />
                 </button>
               </UBadge>
             </div>
@@ -263,7 +263,7 @@
       v-if="pause"
       color="warning"
       variant="subtle"
-      icon="i-lucide-pause-circle"
+      icon="i-kubai-circle-pause"
       class="mt-2"
       data-testid="upstream-balance-alert-auto-paused-banner"
       :title="t(`${i18nPrefix}.autoPausedBannerTitle`)"
@@ -274,7 +274,7 @@
       v-if="state?.alerting"
       color="warning"
       variant="subtle"
-      icon="i-lucide-triangle-alert"
+      icon="i-kubai-triangle-alert"
       class="mt-2"
       data-testid="upstream-balance-alert-active-banner"
       :title="t(`${i18nPrefix}.alertingBannerTitle`)"
@@ -285,7 +285,7 @@
       v-if="state?.last_error"
       color="error"
       variant="subtle"
-      icon="i-lucide-circle-alert"
+      icon="i-kubai-circle-alert"
       class="mt-2"
       data-testid="upstream-balance-alert-error-banner"
       :title="t(`${i18nPrefix}.lastErrorTitle`)"

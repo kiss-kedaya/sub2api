@@ -11,7 +11,7 @@
       <span class="flex flex-wrap items-center gap-2">
         <UBadge v-if="!preview" color="primary" variant="subtle" size="sm" :label="t('announcements.unread')" />
         <span class="inline-flex items-center gap-1.5 text-muted">
-          <UIcon name="i-lucide-clock" class="size-4" />
+          <UIcon name="i-kubai-clock" class="size-4" />
           <time class="tabular-nums">{{ displayedAnnouncement ? formatRelativeWithDateTime(displayedAnnouncement.created_at) : '' }}</time>
         </span>
       </span>
@@ -19,16 +19,16 @@
 
     <template #body>
       <div v-if="bodyLoading" class="flex items-center justify-center py-10">
-        <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-muted" />
+        <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin text-muted" />
       </div>
       <div v-else-if="bodyError" class="flex flex-col items-center gap-3 py-10 text-center">
-        <UIcon name="i-lucide-triangle-alert" class="size-6 text-error" />
+        <UIcon name="i-kubai-triangle-alert" class="size-6 text-error" />
         <p class="text-sm text-muted">{{ t('announcements.loadFailed') }}</p>
         <UButton
           color="neutral"
           variant="subtle"
           size="sm"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :label="t('common.tryAgain')"
           @click="retryBody"
         />
@@ -45,7 +45,7 @@
         data-testid="announcement-popup-dismiss"
         :color="preview ? 'neutral' : 'primary'"
         :variant="preview ? 'subtle' : 'solid'"
-        :icon="preview ? 'i-lucide-x' : 'i-lucide-check'"
+        :icon="preview ? 'i-kubai-x' : 'i-kubai-check'"
         :label="preview ? t('common.close') : t('announcements.markRead')"
         @click="handleDismiss"
       />

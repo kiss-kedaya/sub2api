@@ -1,6 +1,6 @@
 <template>
   <BaseDialog :show="show" :title="t('admin.accounts.customUsage.title')" width="wide" :close-on-escape="!saving" :show-close-button="!saving" @close="close">
-    <div v-if="loading" class="flex items-center justify-center gap-2 py-12 text-sm text-muted" role="status"><UIcon name="i-lucide-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" />{{ t('admin.accounts.customUsage.loading') }}</div>
+    <div v-if="loading" class="flex items-center justify-center gap-2 py-12 text-sm text-muted" role="status"><UIcon name="i-kubai-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" />{{ t('admin.accounts.customUsage.loading') }}</div>
     <div v-else-if="loadFailed" class="space-y-3 py-6 text-sm" role="alert">
       <p>{{ t('admin.accounts.customUsage.loadFailed') }}</p>
       <UButton color="neutral" variant="outline" :label="t('admin.accounts.customUsage.retry')" @click="load" />
@@ -66,7 +66,7 @@
       <div class="flex w-full flex-wrap items-center justify-between gap-3">
         <div class="flex items-center gap-2">
           <UButton color="neutral" variant="outline" :disabled="busy || loading || loadFailed || !draft.enabled" @click="test">
-            <UIcon v-if="testing" name="i-lucide-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" />{{ t('admin.accounts.customUsage.test') }}
+            <UIcon v-if="testing" name="i-kubai-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" />{{ t('admin.accounts.customUsage.test') }}
           </UButton>
           <span class="text-xs text-dimmed">{{ t('admin.accounts.customUsage.testHint') }}</span>
         </div>

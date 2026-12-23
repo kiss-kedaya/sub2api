@@ -46,7 +46,7 @@
             type="button"
             color="neutral"
             variant="outline"
-            :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+            :icon="showPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
             square
             class="min-h-9 min-w-9 shrink-0"
             :aria-label="showPassword ? t('subsiteAdmin.users.createHidePassword') : t('subsiteAdmin.users.createShowPassword')"
@@ -59,7 +59,7 @@
             type="button"
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             class="min-h-9 min-w-9 shrink-0"
             :aria-label="t('subsiteAdmin.users.createGeneratePassword')"
@@ -72,7 +72,7 @@
             type="button"
             color="neutral"
             variant="outline"
-            icon="i-lucide-copy"
+            icon="i-kubai-copy"
             square
             class="min-h-9 min-w-9 shrink-0"
             :aria-label="t('subsiteAdmin.users.createCopyPassword')"
@@ -98,11 +98,11 @@
 
       <div class="space-y-1.5 rounded-xl border border-default bg-elevated/45 p-3 text-xs text-muted">
         <p class="flex items-start gap-2">
-          <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-primary" />
+          <UIcon name="i-kubai-info" class="mt-0.5 size-4 shrink-0 text-primary" />
           <span>{{ t('subsiteAdmin.users.createZeroBalanceNote') }}</span>
         </p>
         <p class="flex items-start gap-2">
-          <UIcon name="i-lucide-shield-check" class="mt-0.5 size-4 shrink-0 text-warning" />
+          <UIcon name="i-kubai-shield-check" class="mt-0.5 size-4 shrink-0 text-warning" />
           <span>{{ t('subsiteAdmin.users.createStepUpNote') }}</span>
         </p>
       </div>

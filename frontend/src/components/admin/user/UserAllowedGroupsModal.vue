@@ -10,11 +10,11 @@
       </div>
 
       <div v-if="loading" class="flex justify-center py-12">
-        <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-8 animate-spin text-dimmed" />
       </div>
 
       <div v-else-if="loadFailed" class="flex flex-col items-center justify-center gap-3 py-12 text-center" role="alert">
-        <UIcon name="i-lucide-alert-circle" class="size-10 text-error" />
+        <UIcon name="i-kubai-circle-alert" class="size-10 text-error" />
         <p class="text-sm text-muted">{{ t('admin.users.failedToLoadGroups') }}</p>
         <UButton color="neutral" variant="outline" size="sm" :label="t('common.refresh')" @click="() => load()" />
       </div>
@@ -43,7 +43,7 @@
                   v-if="independentRateHintFor(config)"
                   class="mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
                 >
-                  <UIcon name="i-lucide-info" class="size-3.5 shrink-0" />
+                  <UIcon name="i-kubai-info" class="size-3.5 shrink-0" />
                   <span>{{ independentRateHintFor(config) }}</span>
                 </p>
               </div>
@@ -93,7 +93,7 @@
                   v-if="independentRateHintFor(config)"
                   class="mt-1 flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
                 >
-                  <UIcon name="i-lucide-info" class="size-3.5 shrink-0" />
+                  <UIcon name="i-kubai-info" class="size-3.5 shrink-0" />
                   <span>{{ independentRateHintFor(config) }}</span>
                 </p>
               </div>
@@ -114,7 +114,7 @@
         </section>
 
         <div v-if="groups.length === 0" class="flex flex-col items-center justify-center py-12 text-center">
-          <UIcon name="i-lucide-layers" class="mb-3 size-10 text-dimmed" />
+          <UIcon name="i-kubai-layers" class="mb-3 size-10 text-dimmed" />
           <p class="text-muted">{{ t('common.noGroupsAvailable') }}</p>
         </div>
       </div>

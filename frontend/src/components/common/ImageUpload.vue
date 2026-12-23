@@ -24,7 +24,7 @@
               class="h-full w-full object-contain"
             />
             <!-- Empty placeholder -->
-            <UIcon v-else name="i-lucide-image" class="text-dimmed" :class="placeholderSizeClass" />
+            <UIcon v-else name="i-kubai-image" class="text-dimmed" :class="placeholderSizeClass" />
           </div>
         </div>
 
@@ -35,7 +35,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-upload"
+              icon="i-kubai-upload"
               :label="resolvedUploadLabel"
               @click="open()"
             />
@@ -44,7 +44,7 @@
               color="error"
               variant="soft"
               size="sm"
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               :label="resolvedRemoveLabel"
               @click="$emit('update:modelValue', '')"
             />

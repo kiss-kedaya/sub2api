@@ -34,7 +34,7 @@
           >
             {{ accountLabel(id) }}
             <UButton
-              icon="i-lucide-x"
+              icon="i-kubai-x"
               color="neutral"
               variant="link"
               size="xs"
@@ -49,7 +49,7 @@
         <div class="relative" ref="searchContainerRef">
           <UInput
             v-model="searchKeyword"
-            icon="i-lucide-search"
+            icon="i-kubai-search"
             class="w-full"
             data-testid="codex-manifest-search"
             :placeholder="t('admin.groups.codexModelsManifest.searchPlaceholder')"

@@ -17,13 +17,13 @@
                 :color="passwordCopied ? 'success' : 'neutral'"
                 variant="link"
                 size="sm"
-                :icon="passwordCopied ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="passwordCopied ? 'i-kubai-check' : 'i-kubai-copy'"
                 :aria-label="t('common.copy')"
                 @click="copyPassword"
               />
             </template>
           </UInput>
-          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" square :aria-label="t('admin.users.generatePassword')" :title="t('admin.users.generatePassword')" @click="generatePassword" />
+          <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" square :aria-label="t('admin.users.generatePassword')" :title="t('admin.users.generatePassword')" @click="generatePassword" />
         </div>
       </UFormField>
       <UFormField :label="t('admin.users.username')">
@@ -52,7 +52,7 @@
           variant="link"
           size="sm"
           class="self-start px-0"
-          trailing-icon="i-lucide-chevron-down"
+          trailing-icon="i-kubai-chevron-down"
           :label="t('admin.users.advancedOptions')"
           :ui="{ trailingIcon: 'group-data-[state=open]:rotate-180 transition-transform' }"
         />
@@ -75,7 +75,7 @@
       <div class="space-y-2 rounded-lg border border-default bg-elevated/30 p-3.5" data-test="user-edit-teams">
         <div class="flex items-center justify-between gap-2">
           <span class="flex items-center gap-1.5 text-sm font-medium text-highlighted">
-            <UIcon name="i-lucide-users-round" class="size-4 text-primary" aria-hidden="true" />
+            <UIcon name="i-kubai-users-round" class="size-4 text-primary" aria-hidden="true" />
             {{ t('admin.teams.userTeams.title') }}
           </span>
           <UBadge v-if="userTeams.length > 0" color="neutral" variant="subtle" size="xs" class="tabular-nums">
@@ -83,7 +83,7 @@
           </UBadge>
         </div>
         <div v-if="userTeamsLoading" class="flex items-center gap-2 py-2 text-xs text-muted">
-          <UIcon name="i-lucide-loader-circle" class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+          <UIcon name="i-kubai-loader-circle" class="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
           {{ t('common.loading') }}
         </div>
         <p v-else-if="userTeamsError" class="text-xs text-error">

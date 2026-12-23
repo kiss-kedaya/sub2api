@@ -14,7 +14,7 @@
       <UAlert
         color="info"
         variant="subtle"
-        icon="i-lucide-shield-check"
+        icon="i-kubai-shield-check"
         :title="copy.authTitle"
         :description="copy.authBody"
       />
@@ -33,11 +33,11 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        <UButton icon="i-lucide-scan-search" :label="copy.previewButton" :disabled="rawText.trim() === ''" @click="handlePreview" />
+        <UButton icon="i-kubai-scan-search" :label="copy.previewButton" :disabled="rawText.trim() === ''" @click="handlePreview" />
         <UButton
           color="neutral"
           variant="outline"
-          icon="i-lucide-users"
+          icon="i-kubai-users"
           :loading="loadingExisting"
           :label="loadingExisting ? copy.cancelLoad : copy.loadExistingButton"
           @click="toggleExistingLoad"
@@ -45,7 +45,7 @@
         <UButton
           color="neutral"
           variant="ghost"
-          icon="i-lucide-eraser"
+          icon="i-kubai-eraser"
           :label="copy.clearButton"
           :disabled="rawText === '' && !snapshot"
           @click="handleClear"
@@ -53,7 +53,7 @@
         <span v-if="existingLoadedCount > 0" class="text-xs text-muted">{{ copy.existingCap(existingLoadedCount, EXISTING_CAP) }}</span>
       </div>
 
-      <UAlert v-if="issues.length > 0" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="copy.issuesTitle">
+      <UAlert v-if="issues.length > 0" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="copy.issuesTitle">
         <template #description>
           <ul class="list-inside list-disc space-y-1 text-xs">
             <li v-for="issue in issues" :key="issue">{{ issue }}</li>
@@ -65,7 +65,7 @@
         v-if="importResult"
         :color="importFailedCount > 0 ? 'warning' : 'success'"
         variant="subtle"
-        icon="i-lucide-list-checks"
+        icon="i-kubai-list-checks"
         :title="copy.resultTitle"
         :description="importSummaryText"
       >
@@ -144,7 +144,7 @@
           <div class="flex items-center gap-2">
             <span v-if="importableCount === 0" class="text-xs text-muted">{{ copy.noImportable }}</span>
             <UButton
-              icon="i-lucide-upload"
+              icon="i-kubai-upload"
               :disabled="importableCount === 0 || importing"
               :label="copy.importButton(importableCount)"
               @click="confirmOpen = true"

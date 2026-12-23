@@ -2,7 +2,7 @@
   <section aria-labelledby="prompt-pool-title">
     <UPageCard variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }" class="mb-4" :description="t('admin.promptAudit.pool.description')">
       <template #title><h2 id="prompt-pool-title">{{ t('admin.promptAudit.pool.title') }}</h2></template>
-      <UButton icon="i-lucide-plus" :label="t('admin.promptAudit.pool.add')" class="w-fit lg:ms-auto" data-test="add-endpoint" @click="openCreate" />
+      <UButton icon="i-kubai-plus" :label="t('admin.promptAudit.pool.add')" class="w-fit lg:ms-auto" data-test="add-endpoint" @click="openCreate" />
     </UPageCard>
 
     <UPageCard variant="subtle" :ui="{ container: 'p-0 sm:p-0 gap-y-0', wrapper: 'items-stretch' }">
@@ -37,8 +37,8 @@
 
           <div class="flex items-center justify-end gap-1">
             <UButton color="neutral" variant="outline" size="sm" :loading="probingIds.includes(endpoint.id)" :label="probingIds.includes(endpoint.id) ? t('admin.promptAudit.pool.probing') : t('admin.promptAudit.pool.probe')" @click="$emit('probe', endpoint)" />
-            <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-pencil" :label="t('common.edit')" @click="openEdit(endpoint)" />
-            <UButton color="error" variant="ghost" size="sm" icon="i-lucide-trash-2" :aria-label="`${t('common.delete')} ${endpoint.name}`" :title="t('common.delete')" @click="removeEndpoint(endpoint)" />
+            <UButton color="neutral" variant="ghost" size="sm" icon="i-kubai-pencil" :label="t('common.edit')" @click="openEdit(endpoint)" />
+            <UButton color="error" variant="ghost" size="sm" icon="i-kubai-trash" :aria-label="`${t('common.delete')} ${endpoint.name}`" :title="t('common.delete')" @click="removeEndpoint(endpoint)" />
           </div>
         </li>
       </ul>
@@ -77,7 +77,7 @@
         </UFormField>
         <UCollapsible :unmount-on-hide="false" class="sm:col-span-2">
           <template #default="{ open }">
-            <UButton color="neutral" variant="ghost" size="sm" :trailing-icon="open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" :label="t('admin.promptAudit.pool.advanced')" class="-ms-2.5" />
+            <UButton color="neutral" variant="ghost" size="sm" :trailing-icon="open ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'" :label="t('admin.promptAudit.pool.advanced')" class="-ms-2.5" />
           </template>
           <template #content>
             <div class="mt-3 grid gap-4 sm:grid-cols-2">

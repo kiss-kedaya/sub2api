@@ -55,7 +55,7 @@
         >
           <UIcon
             v-if="enableBreakdown"
-            :name="expandedKey === row.original.endpoint ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+            :name="expandedKey === row.original.endpoint ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
             class="size-3 shrink-0"
           />
           <span class="truncate">{{ row.original.endpoint }}</span>

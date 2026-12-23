@@ -10,7 +10,7 @@
         v-if="hasActiveSubscription"
         color="warning"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :description="t('admin.users.platformQuota.subscriptionWarning')"
       />
       <p class="text-sm text-muted">{{ t('admin.users.platformQuota.subtitle', { email: user.email }) }}</p>

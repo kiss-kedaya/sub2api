@@ -11,7 +11,7 @@
         <p class="text-sm text-muted">
           {{ t('admin.scheduledTests.title') }}
         </p>
-        <UButton icon="i-lucide-plus" :label="t('admin.scheduledTests.addPlan')" @click="showAddForm = !showAddForm" />
+        <UButton icon="i-kubai-plus" :label="t('admin.scheduledTests.addPlan')" @click="showAddForm = !showAddForm" />
       </div>
 
       <!-- Add Plan Form -->
@@ -54,11 +54,13 @@
                 </div>
               </HelpTooltip>
             </label>
-            <Input
-              v-model="newPlan.cron_expression"
-              :placeholder="'*/5 * * * *'"
-              :hint="t('admin.scheduledTests.cronHelp')"
-            />
+            <UFormField :help="t('admin.scheduledTests.cronHelp')">
+              <UInput
+                v-model="newPlan.cron_expression"
+                class="w-full"
+                :placeholder="'*/5 * * * *'"
+              />
+            </UFormField>
           </div>
           <div v-if="policyGroupSelectOptions.length > 1" class="sm:col-span-2">
             <label class="mb-1 block text-xs font-medium text-muted">
@@ -103,10 +105,12 @@
                 </div>
               </HelpTooltip>
             </label>
-            <Input
-              v-model="newPlan.max_results"
+            <UInput
+              :model-value="newPlan.max_results"
               type="number"
+              class="w-full"
               placeholder="100"
+              @update:model-value="newPlan.max_results = String($event ?? '')"
             />
           </div>
           <div class="flex items-end">
@@ -141,7 +145,7 @@
         <div class="mt-3 flex justify-end gap-2">
           <UButton color="neutral" variant="subtle" size="sm" :label="t('common.cancel')" @click="showAddForm = false; resetNewPlan()" />
           <UButton size="sm" :disabled="!newPlan.model_id || !newPlan.cron_expression || creating || !qualityConfigValid(newPlan)" @click="handleCreate">
-            <UIcon v-if="creating" name="i-lucide-loader-circle" class="size-4 animate-spin" />
+            <UIcon v-if="creating" name="i-kubai-loader-circle" class="size-4 animate-spin" />
             {{ t('common.save') }}
           </UButton>
         </div>
@@ -240,8 +244,8 @@
 
               <!-- Actions -->
               <div class="flex items-center gap-1" @click.stop>
-                <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" square :title="t('admin.scheduledTests.editPlan')" :aria-label="t('admin.scheduledTests.editPlan')" @click="startEdit(plan)" />
-                <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" square :title="t('admin.scheduledTests.deletePlan')" :aria-label="t('admin.scheduledTests.deletePlan')" @click="confirmDeletePlan(plan)" />
+                <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-pencil" square :title="t('admin.scheduledTests.editPlan')" :aria-label="t('admin.scheduledTests.editPlan')" @click="startEdit(plan)" />
+                <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-trash" square :title="t('admin.scheduledTests.deletePlan')" :aria-label="t('admin.scheduledTests.deletePlan')" @click="confirmDeletePlan(plan)" />
               </div>
 
               <!-- Expand indicator -->
@@ -297,11 +301,13 @@
                     </div>
                   </HelpTooltip>
                 </label>
-                <Input
-                  v-model="editForm.cron_expression"
-                  :placeholder="'*/5 * * * *'"
-                  :hint="t('admin.scheduledTests.cronHelp')"
-                />
+                <UFormField :help="t('admin.scheduledTests.cronHelp')">
+                  <UInput
+                    v-model="editForm.cron_expression"
+                    class="w-full"
+                    :placeholder="'*/5 * * * *'"
+                  />
+                </UFormField>
               </div>
               <div v-if="policyGroupSelectOptions.length > 1" class="sm:col-span-2">
                 <label class="mb-1 block text-xs font-medium text-muted">
@@ -346,10 +352,12 @@
                     </div>
                   </HelpTooltip>
                 </label>
-                <Input
-                  v-model="editForm.max_results"
+                <UInput
+                  :model-value="editForm.max_results"
                   type="number"
+                  class="w-full"
                   placeholder="100"
+                  @update:model-value="editForm.max_results = String($event ?? '')"
                 />
               </div>
               <div class="flex items-end">
@@ -384,7 +392,7 @@
             <div class="mt-3 flex justify-end gap-2">
               <UButton color="neutral" variant="subtle" size="sm" :label="t('common.cancel')" @click="cancelEdit" />
               <UButton size="sm" :disabled="!editForm.model_id || !editForm.cron_expression || updating || !qualityConfigValid(editForm)" @click="handleEdit">
-                <UIcon v-if="updating" name="i-lucide-loader-circle" class="size-4 animate-spin" />
+                <UIcon v-if="updating" name="i-kubai-loader-circle" class="size-4 animate-spin" />
                 {{ t('common.save') }}
               </UButton>
             </div>
@@ -538,7 +546,6 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
-import Input from '@/components/common/Input.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import { Icon } from '@/components/icons'
 import { adminAPI } from '@/api/admin'

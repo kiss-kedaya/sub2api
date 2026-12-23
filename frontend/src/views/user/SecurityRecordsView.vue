@@ -7,12 +7,12 @@
         :description="t('securityRecords.description')"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" class="max-sm:min-h-11" :disabled="loading" @click="load">
+          <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" class="max-sm:min-h-11" :disabled="loading" @click="load">
             {{ t('common.refresh') }}
           </UButton>
         </template>
       </UserPageHeader>
-      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="error" />
+      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="error" />
       <section v-if="summary" class="space-y-3 rounded-lg bg-default p-5 shadow-xs ring ring-default dark:shadow-none">
         <h2 class="text-base font-semibold text-highlighted">
           {{ summary.restricted ? t('securityRecords.statusRestricted') : t('securityRecords.statusClear') }}

@@ -11,7 +11,7 @@
           {{ scanHint }}
         </p>
         <div v-if="expired" class="signal-payment-qr__status signal-payment-qr__status--expired">
-          <UIcon name="i-lucide-circle-alert" class="size-6" />
+          <UIcon name="i-kubai-circle-alert" class="size-6" />
           <p>{{ t('payment.qr.expired') }}</p>
           <UButton size="lg" class="mt-2 min-h-11 sm:min-h-0" @click="router.push('/purchase')">{{ t('payment.result.backToRecharge') }}</UButton>
         </div>
@@ -21,7 +21,7 @@
           <p>{{ t('payment.qr.waitingPayment') }}</p>
         </div>
         <div v-if="!expired" class="signal-payment-qr__actions">
-          <UButton v-if="payUrl && !qrUrl" :href="payUrl" target="_blank" rel="noopener noreferrer" size="xl" block icon="i-lucide-external-link">
+          <UButton v-if="payUrl && !qrUrl" :href="payUrl" target="_blank" rel="noopener noreferrer" size="xl" block icon="i-kubai-external-link">
             {{ t('payment.qr.openPayWindow') }}
           </UButton>
           <!-- Cancel button -->

@@ -35,7 +35,7 @@ const reason = (value?: string) => t(`accountOps.adminReasons.${value || 'unavai
           </div>
           <div class="flex items-center gap-3">
             <Toggle :model-value="config.use_admin_email === true" aria-labelledby="admin-email-label" :disabled="busy" data-testid="use-admin-email" @update:model-value="emit('toggle', 'email', $event)" />
-            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-send" :disabled="busy || !!testingId || !status?.email_available || !smtpConfigured"
+            <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-send" :disabled="busy || !!testingId || !status?.email_available || !smtpConfigured"
               data-testid="test-admin-email" :label="t(testingId === 'admin-email' ? 'common.loading' : 'accountOps.testRobot')" @click="emit('test', 'email')" />
           </div>
         </li>
@@ -49,7 +49,7 @@ const reason = (value?: string) => t(`accountOps.adminReasons.${value || 'unavai
           <div class="flex items-center gap-3">
             <Toggle :model-value="config.use_admin_bark === true" aria-labelledby="admin-bark-label" :disabled="busy || (!config.use_admin_bark && (config.webhooks?.length ?? 0) >= 5)"
               data-testid="use-admin-bark" @update:model-value="emit('toggle', 'bark', $event)" />
-            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-send" :disabled="busy || !!testingId || !status?.bark_available"
+            <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-send" :disabled="busy || !!testingId || !status?.bark_available"
               data-testid="test-admin-bark" :label="t(testingId === 'admin-bark' ? 'common.loading' : 'accountOps.testRobot')" @click="emit('test', 'bark')" />
           </div>
         </li>

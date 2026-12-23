@@ -5,9 +5,9 @@
 
       <!-- Current group → picked group -->
       <p class="flex items-center gap-2 text-sm">
-        <UIcon name="i-lucide-shield" class="size-4 text-muted" />
+        <UIcon name="i-kubai-shield" class="size-4 text-muted" />
         <span class="font-medium text-highlighted">{{ oldGroup.name }}</span>
-        <UIcon name="i-lucide-arrow-right" class="size-4 text-dimmed" />
+        <UIcon name="i-kubai-arrow-right" class="size-4 text-dimmed" />
         <span v-if="selectedGroupId" class="font-medium text-primary">{{ availableGroups.find(g => g.id === selectedGroupId)?.name }}</span>
         <span v-else class="text-dimmed">?</span>
       </p>

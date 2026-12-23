@@ -20,7 +20,7 @@
         v-if="authStore.user?.balance_disabled"
         color="warning"
         variant="subtle"
-        icon="i-lucide-snowflake"
+        icon="i-kubai-snowflake"
         :title="t('billing.balanceDisabledTitle')"
         :description="t('billing.balanceDisabledNotice')"
         data-testid="billing-balance-disabled-alert"
@@ -120,7 +120,7 @@
                     </span>
                   </span>
                   <UIcon
-                    name="i-lucide-arrow-right"
+                    name="i-kubai-arrow-right"
                     class="size-4 shrink-0 text-dimmed transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-primary motion-reduce:transform-none"
                     aria-hidden="true"
                   />
@@ -159,7 +159,7 @@
       >
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
           <div class="flex items-center gap-2 text-sm font-medium text-highlighted">
-            <UIcon name="i-lucide-layers" class="size-4 text-primary" />
+            <UIcon name="i-kubai-layers" class="size-4 text-primary" />
             <span>{{ t('invoice.mergeBar.selectedCount', { count: totalSelectedCount }) }}</span>
           </div>
           <div class="text-sm text-muted">
@@ -174,7 +174,7 @@
           <UButton
             color="primary"
             size="sm"
-            icon="i-lucide-file-plus-2"
+            icon="i-kubai-file-plus"
             data-testid="invoice-merge-submit-btn"
             v-on="invoiceApplyModal.prefetchHandlers"
             @click="openApplyModal(selectedOrdersList, selectedRedeemList)"
@@ -211,7 +211,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               class="min-h-8 rounded-lg"
               :ui="{ leadingIcon: loadingRecharges ? 'animate-spin motion-reduce:animate-none' : '' }"
               :disabled="loadingRecharges"
@@ -250,13 +250,13 @@
           class="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-error/30 bg-error/5 px-4 py-6 text-center"
           role="alert"
         >
-          <UIcon name="i-lucide-circle-alert" class="size-5 text-error" aria-hidden="true" />
+          <UIcon name="i-kubai-circle-alert" class="size-5 text-error" aria-hidden="true" />
           <p class="text-[13.5px] text-highlighted">{{ rechargesError }}</p>
           <UButton
             color="neutral"
             variant="outline"
             size="xs"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             class="rounded-lg"
             data-testid="billing-recharges-retry"
             @click="retryRecharges"
@@ -270,7 +270,7 @@
           data-testid="billing-recharges-empty"
           class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/85 bg-default/55 px-4 py-7 text-center"
         >
-          <UIcon name="i-lucide-wallet" class="size-5 text-dimmed" aria-hidden="true" />
+          <UIcon name="i-kubai-wallet" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.rechargeRecords.empty') }}</p>
         </div>
 
@@ -282,10 +282,10 @@
             role="alert"
           >
             <span class="inline-flex items-center gap-2">
-              <UIcon name="i-lucide-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+              <UIcon name="i-kubai-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
               {{ t('billing.partialLoadFailed') }}
             </span>
-            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" @click="retryRecharges">
+            <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-rotate-cw" @click="retryRecharges">
               {{ t('billing.retry') }}
             </UButton>
           </div>
@@ -350,7 +350,7 @@
                   color="primary"
                   variant="soft"
                   size="xs"
-                  icon="i-lucide-file-plus-2"
+                  icon="i-kubai-file-plus"
                   class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   :data-testid="`recharge-apply-order-${item.order.id}`"
                   v-on="invoiceApplyModal.prefetchHandlers"
@@ -363,7 +363,7 @@
                   color="primary"
                   variant="soft"
                   size="xs"
-                  icon="i-lucide-refresh-cw"
+                  icon="i-kubai-rotate-cw"
                   class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   :loading="verifyingOrderId === item.order.id"
                   @click="handleVerifyOrder(item.order)"
@@ -375,7 +375,7 @@
                   color="neutral"
                   variant="outline"
                   size="xs"
-                  icon="i-lucide-arrow-right"
+                  icon="i-kubai-arrow-right"
                   class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="handleContinuePay(item.order)"
                 >
@@ -386,7 +386,7 @@
                   color="warning"
                   variant="soft"
                   size="xs"
-                  icon="i-lucide-x"
+                  icon="i-kubai-x"
                   class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="cancelTargetId = item.order.id"
                 >
@@ -397,7 +397,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  icon="i-lucide-circle-dollar-sign"
+                  icon="i-kubai-currency-dollar"
                   class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="openRefundDialog(item.order)"
                 >
@@ -407,7 +407,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  icon="i-lucide-eye"
+                  icon="i-kubai-eye"
                   class="rounded-lg max-sm:min-h-9 max-sm:px-2.5"
                   @click="detailOrder = item.order"
                 >
@@ -475,7 +475,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-file-text"
+              icon="i-kubai-file-text"
               class="min-h-9 shrink-0 rounded-xl px-4 font-medium"
               data-testid="billing-apply-invoice-btn"
               @click="handleApplyInvoice"
@@ -502,13 +502,13 @@
           class="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-error/30 bg-error/5 px-4 py-6 text-center"
           role="alert"
         >
-          <UIcon name="i-lucide-circle-alert" class="size-5 text-error" aria-hidden="true" />
+          <UIcon name="i-kubai-circle-alert" class="size-5 text-error" aria-hidden="true" />
           <p class="text-[13.5px] text-highlighted">{{ invoicesError }}</p>
           <UButton
             color="neutral"
             variant="outline"
             size="xs"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             class="rounded-lg"
             data-testid="billing-invoices-retry"
             @click="() => fetchMyInvoices()"
@@ -522,7 +522,7 @@
           data-testid="billing-invoices-empty"
           class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/85 bg-default/55 px-4 py-7 text-center"
         >
-          <UIcon name="i-lucide-receipt-text" class="size-5 text-dimmed" aria-hidden="true" />
+          <UIcon name="i-kubai-receipt" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.invoices.empty') }}</p>
         </div>
 
@@ -558,7 +558,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-eye"
+                icon="i-kubai-eye"
                 class="rounded-lg"
                 @click="openInvoiceDetail(inv)"
               >
@@ -569,7 +569,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-refresh-cw"
+                icon="i-kubai-rotate-cw"
                 class="rounded-lg"
                 :loading="syncingInvoiceId === inv.id"
                 @click="handleSyncMyInvoice(inv.id)"
@@ -581,7 +581,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-download"
+                icon="i-kubai-download"
                 class="rounded-lg"
                 :loading="downloadingKey === `${inv.id}:pdf`"
                 @click="downloadInvoicePdf(inv.id, 'pdf')"
@@ -593,7 +593,7 @@
                 color="neutral"
                 variant="outline"
                 size="xs"
-                icon="i-lucide-file-down"
+                icon="i-kubai-file-down"
                 class="rounded-lg"
                 :loading="downloadingKey === `${inv.id}:original`"
                 @click="downloadInvoicePdf(inv.id, 'original')"
@@ -669,13 +669,13 @@
           class="flex flex-col items-center justify-center gap-2.5 rounded-2xl border border-error/30 bg-error/5 px-4 py-6 text-center"
           role="alert"
         >
-          <UIcon name="i-lucide-circle-alert" class="size-5 text-error" aria-hidden="true" />
+          <UIcon name="i-kubai-circle-alert" class="size-5 text-error" aria-hidden="true" />
           <p class="text-[13.5px] text-highlighted">{{ ledgerSectionError }}</p>
           <UButton
             color="neutral"
             variant="outline"
             size="xs"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             class="rounded-lg"
             data-testid="billing-ledger-retry"
             @click="retryLedger"
@@ -689,7 +689,7 @@
           data-testid="billing-ledger-empty"
           class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-accented/85 bg-default/55 px-4 py-7 text-center"
         >
-          <UIcon name="i-lucide-receipt" class="size-5 text-dimmed" aria-hidden="true" />
+          <UIcon name="i-kubai-receipt" class="size-5 text-dimmed" aria-hidden="true" />
           <p class="mt-2.5 text-[13.5px] text-muted">{{ t('billing.ledger.empty') }}</p>
         </div>
 
@@ -701,10 +701,10 @@
             role="alert"
           >
             <span class="inline-flex items-center gap-2">
-              <UIcon name="i-lucide-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+              <UIcon name="i-kubai-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
               {{ t('billing.partialLoadFailed') }}
             </span>
-            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" @click="retryLedger">
+            <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-rotate-cw" @click="retryLedger">
               {{ t('billing.retry') }}
             </UButton>
           </div>
@@ -772,7 +772,7 @@
                 color="primary"
                 variant="soft"
                 size="xs"
-                icon="i-lucide-file-plus-2"
+                icon="i-kubai-file-plus"
                 class="rounded-lg"
                 @click="openSingleApply(entry)"
               >
@@ -941,7 +941,7 @@
           <UButton
             v-if="detailInvoice && canDownload(detailInvoice)"
             color="primary"
-            icon="i-lucide-download"
+            icon="i-kubai-download"
             class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailInvoice.id}:pdf`"
             @click="downloadInvoicePdf(detailInvoice.id, 'pdf')"
@@ -952,7 +952,7 @@
             v-if="detailInvoice && canDownload(detailInvoice)"
             color="neutral"
             variant="outline"
-            icon="i-lucide-file-down"
+            icon="i-kubai-file-down"
             class="h-10 rounded-xl px-4"
             :loading="downloadingKey === `${detailInvoice.id}:original`"
             @click="downloadInvoicePdf(detailInvoice.id, 'original')"
@@ -1036,7 +1036,7 @@
           <UAlert
             color="warning"
             variant="subtle"
-            icon="i-lucide-clock"
+            icon="i-kubai-clock"
             :title="t('payment.orders.refundPendingTitle')"
             :description="refundPendingNotice"
             class="rounded-xl"
@@ -1060,7 +1060,7 @@
           <UAlert
             color="warning"
             variant="subtle"
-            icon="i-lucide-lock"
+            icon="i-kubai-lock"
             :description="t('payment.orders.refundFreezeNotice')"
             class="rounded-xl"
             data-testid="user-refund-freeze-notice"
@@ -1083,7 +1083,7 @@
             v-if="refundBalanceInsufficient"
             color="error"
             variant="subtle"
-            icon="i-lucide-ban"
+            icon="i-kubai-ban"
             :description="t('payment.orders.refundBalanceInsufficient', { required: formatMoney(Number(refundTarget.amount ?? 0)), available: formatMoney(availableBalance) })"
             class="rounded-xl"
             data-testid="user-refund-insufficient-balance-alert"
@@ -1092,7 +1092,7 @@
             v-if="refundErrorMessage"
             color="error"
             variant="subtle"
-            icon="i-lucide-circle-alert"
+            icon="i-kubai-circle-alert"
             :description="refundErrorMessage"
             class="rounded-xl"
             data-testid="user-refund-error-alert"
@@ -1227,7 +1227,7 @@ const billingRechargeChannels = computed(() => {
       id: 'payment',
       to: '/purchase',
       testId: 'billing-recharge-cta',
-      icon: 'i-lucide-credit-card',
+      icon: 'i-kubai-credit-card',
       iconClass: 'bg-primary/12 text-primary group-hover:bg-primary/18',
       title: t('billing.rechargeChannels.onlineTitle'),
       desc: t('billing.rechargeChannels.onlineDesc'),
@@ -1238,7 +1238,7 @@ const billingRechargeChannels = computed(() => {
       id: 'crypto',
       to: '/deposit',
       testId: 'billing-crypto-cta',
-      icon: 'i-lucide-wallet',
+      icon: 'i-kubai-wallet',
       iconClass: 'bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/18',
       title: t('billing.rechargeChannels.usdtTitle'),
       desc: t('billing.rechargeChannels.usdtDesc'),
@@ -1248,7 +1248,7 @@ const billingRechargeChannels = computed(() => {
     id: 'redeem',
     to: '/redeem',
     testId: 'billing-redeem-cta',
-    icon: 'i-lucide-gift',
+    icon: 'i-kubai-gift',
     iconClass: 'bg-violet-500/12 text-violet-600 dark:text-violet-400 group-hover:bg-violet-500/18',
     title: t('billing.rechargeChannels.redeemTitle'),
     desc: t('billing.rechargeChannels.redeemDesc'),
@@ -1387,21 +1387,21 @@ const applyTargetOrders = ref<PaymentOrder[]>([])
 const applyTargetRedeemItems = ref<RedeemHistoryItem[]>([])
 
 const orderStatusFilterOptions = computed(() => [
-  { value: '', label: t('billing.rechargeRecords.statusFilterAll'), icon: 'i-lucide-layers' },
-  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
-  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
-  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
-  { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-ban', iconClass: 'text-muted' },
+  { value: '', label: t('billing.rechargeRecords.statusFilterAll'), icon: 'i-kubai-layers' },
+  { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-kubai-clock', iconClass: 'text-amber-500' },
+  { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-kubai-rotate-ccw', iconClass: 'text-sky-500' },
+  { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-kubai-circle-x', iconClass: 'text-error' },
+  { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-kubai-ban', iconClass: 'text-muted' },
 ])
 
 const invoiceStatusFilters = computed(() => [
-  { value: '', label: t('common.all'), icon: 'i-lucide-layers' },
-  { value: 'PENDING_REVIEW', label: t('invoice.status.pendingReview'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
-  { value: 'PROCESSING', label: t('invoice.status.processing'), icon: 'i-lucide-loader-circle', iconClass: 'text-sky-500' },
-  { value: 'COMPLETED', label: t('invoice.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'REJECTED', label: t('invoice.status.rejected'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
-  { value: 'CANCELLED', label: t('invoice.status.cancelled'), icon: 'i-lucide-ban', iconClass: 'text-muted' },
+  { value: '', label: t('common.all'), icon: 'i-kubai-layers' },
+  { value: 'PENDING_REVIEW', label: t('invoice.status.pendingReview'), icon: 'i-kubai-clock', iconClass: 'text-amber-500' },
+  { value: 'PROCESSING', label: t('invoice.status.processing'), icon: 'i-kubai-loader-circle', iconClass: 'text-sky-500' },
+  { value: 'COMPLETED', label: t('invoice.status.completed'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'REJECTED', label: t('invoice.status.rejected'), icon: 'i-kubai-circle-x', iconClass: 'text-error' },
+  { value: 'CANCELLED', label: t('invoice.status.cancelled'), icon: 'i-kubai-ban', iconClass: 'text-muted' },
 ])
 
 const ledgerFilterOptions = computed(() => [

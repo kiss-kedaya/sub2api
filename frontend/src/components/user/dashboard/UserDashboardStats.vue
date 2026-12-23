@@ -1,7 +1,7 @@
 <template>
   <section class="signal-stats min-w-0" :aria-label="t('dashboard.title')">
     <UPageGrid v-if="section !== 'platforms'" class="signal-summary-grid" :class="statGridClass">
-      <DashboardStat v-if="!isSimple" icon="i-lucide-wallet" class="signal-metric signal-metric--balance" :class="corner('balance')">
+      <DashboardStat v-if="!isSimple" icon="i-kubai-wallet" class="signal-metric signal-metric--balance" :class="corner('balance')">
         <template #title>{{ t('dashboard.balance') }} <span class="signal-unit">USD</span></template>
         <template #value>
           <span :class="{ 'signal-long-value': formatBalance(balance).length > 9 }">$<AnimatedNumber :value="balance" :format="formatBalance" /></span>
@@ -13,7 +13,7 @@
           </dl>
         </template>
       </DashboardStat>
-      <DashboardStat icon="i-lucide-circle-dollar-sign" :title="t('dashboard.todayCost')" class="signal-metric signal-metric--cost" :class="corner('cost')">
+      <DashboardStat icon="i-kubai-currency-dollar" :title="t('dashboard.todayCost')" class="signal-metric signal-metric--cost" :class="corner('cost')">
         <template #value>
           <span :title="t('dashboard.actual')" :class="{ 'signal-long-value': formatCost(stats?.today_actual_cost || 0).length > 9 }">
             $<AnimatedNumber :value="stats?.today_actual_cost || 0" :format="formatCost" :duration="480" />
@@ -21,7 +21,7 @@
         </template>
         <template #sub>{{ t('dashboard.standard') }} <span class="text-highlighted">${{ formatCost(stats?.today_cost || 0) }}</span></template>
       </DashboardStat>
-      <DashboardStat icon="i-lucide-coins" :title="t('dashboard.todayTokens')" class="signal-metric signal-metric--tokens" :class="corner('tokens')">
+      <DashboardStat icon="i-kubai-coins" :title="t('dashboard.todayTokens')" class="signal-metric signal-metric--tokens" :class="corner('tokens')">
         <template #value><AnimatedNumber :value="stats?.today_tokens || 0" :format="formatTokens" /></template>
         <template #sub>
           <dl class="signal-token-today">
@@ -31,11 +31,11 @@
           </dl>
         </template>
       </DashboardStat>
-      <DashboardStat icon="i-lucide-chart-column" :title="t('dashboard.todayRequests')" class="signal-metric" :class="corner('requests')">
+      <DashboardStat icon="i-kubai-chart-column-increasing" :title="t('dashboard.todayRequests')" class="signal-metric" :class="corner('requests')">
         <template #value><AnimatedNumber :class="{ 'signal-long-value': (stats?.today_requests || 0) >= 1e9 }" :value="stats?.today_requests || 0" :decimals="0" /></template>
         <template #sub>{{ t('dashboard.recentTotal') }} <span class="text-highlighted">{{ formatNumber(stats?.total_requests || 0) }}</span></template>
       </DashboardStat>
-      <DashboardStat icon="i-lucide-layers" :title="t('dashboard.recentTokens')" class="signal-metric signal-metric--total" :class="corner('total')">
+      <DashboardStat icon="i-kubai-layers" :title="t('dashboard.recentTokens')" class="signal-metric signal-metric--total" :class="corner('total')">
         <template #value><AnimatedNumber :value="stats?.total_tokens || 0" :format="formatTokens" /></template>
         <template #sub>
           <dl class="signal-token-split">
@@ -45,17 +45,17 @@
           </dl>
         </template>
       </DashboardStat>
-      <DashboardStat icon="i-lucide-key-round" :title="t('dashboard.apiKeys')" class="signal-metric" :class="corner('keys')">
+      <DashboardStat icon="i-kubai-key-round" :title="t('dashboard.apiKeys')" class="signal-metric" :class="corner('keys')">
         <template #value><AnimatedNumber :value="stats?.total_api_keys || 0" :decimals="0" /></template>
         <template #badge>
           <UBadge class="signal-active py-0.5" color="success" variant="subtle" size="md">{{ stats?.active_api_keys || 0 }} {{ t('common.active') }}</UBadge>
         </template>
       </DashboardStat>
-      <DashboardStat icon="i-lucide-zap" :title="t('dashboard.performance')" class="signal-reading" :class="corner('performance')">
+      <DashboardStat icon="i-kubai-zap" :title="t('dashboard.performance')" class="signal-reading" :class="corner('performance')">
         <template #value>{{ formatTokens(stats?.rpm || 0) }} <span class="text-sm font-normal text-muted">RPM</span></template>
         <template #sub><span class="text-highlighted">{{ formatTokens(stats?.tpm || 0) }}</span> TPM</template>
       </DashboardStat>
-      <DashboardStat icon="i-lucide-clock" :title="t('dashboard.avgResponse')" :value="formatDuration(stats?.average_duration_ms || 0)" class="signal-reading" :class="corner('response')" />
+      <DashboardStat icon="i-kubai-clock" :title="t('dashboard.avgResponse')" :value="formatDuration(stats?.average_duration_ms || 0)" class="signal-reading" :class="corner('response')" />
     </UPageGrid>
 
     <section v-if="section !== 'summary' && !isSimple && platformCards.length > 0" class="signal-platforms">

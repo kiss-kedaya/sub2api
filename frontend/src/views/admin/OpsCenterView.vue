@@ -4,14 +4,14 @@
       <AdminPageHeader :title="t('opsCenter.title')" :description="t('opsCenter.description')">
         <template #actions>
           <UButton v-if="navigation.length" to="/admin/account-ops" color="neutral" variant="outline" :label="t('accountOps.title')" />
-          <UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :loading="loading" :label="t('common.refresh')" @click="refresh" />
+          <UButton icon="i-kubai-rotate-cw" color="neutral" variant="outline" :loading="loading" :label="t('common.refresh')" @click="refresh" />
         </template>
       </AdminPageHeader>
-      <UAlert v-if="error" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="error" role="alert" />
+      <UAlert v-if="error" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="error" role="alert" />
       <UAlert v-if="observer" color="neutral" variant="subtle" :title="t('opsCenter.observer')" />
 
       <section class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4" :aria-label="t('opsCenter.areas.overview')" :aria-busy="loading">
-        <UPageCard variant="subtle" icon="i-lucide-wallet" :title="t('opsCenter.balance')" :ui="statUi">
+        <UPageCard variant="subtle" icon="i-kubai-wallet" :title="t('opsCenter.balance')" :ui="statUi">
           <div class="space-y-0.5 text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted">
             <p v-for="total in balanceTotals.slice(0, 2)" :key="total.unit">{{ formatMoney(total.total, total.unit) }}</p>
             <p v-if="!balanceTotals.length">—</p>
@@ -20,14 +20,14 @@
           <p class="text-xs text-muted tabular-nums">{{ t('opsCenter.balanceSnapshots', { count: accountsWithBalance }) }}</p>
         </UPageCard>
 
-        <UPageCard variant="subtle" icon="i-lucide-circle-dollar-sign" :title="t('opsCenter.spend')" :ui="statUi">
+        <UPageCard variant="subtle" icon="i-kubai-currency-dollar" :title="t('opsCenter.spend')" :ui="statUi">
           <p class="text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted">${{ formatCost(stats?.today_actual_cost) }}</p>
           <p class="text-xs text-muted tabular-nums">
             {{ t('opsCenter.requests') }} <span class="font-medium text-highlighted">{{ stats?.today_requests ?? 0 }}</span>
           </p>
         </UPageCard>
 
-        <UPageCard variant="subtle" icon="i-lucide-activity" :title="t('opsCenter.health')" :ui="healthStatUi">
+        <UPageCard variant="subtle" icon="i-kubai-activity" :title="t('opsCenter.health')" :ui="healthStatUi">
           <p class="text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums text-highlighted">
             {{ stats?.normal_accounts ?? 0 }} <span class="text-sm font-normal text-muted">/ {{ stats?.total_accounts ?? 0 }}</span>
           </p>
@@ -46,7 +46,7 @@
           </div>
         </UPageCard>
 
-        <UPageCard variant="subtle" icon="i-lucide-shield-alert" :title="t('opsCenter.attention')" :ui="attentionStatUi">
+        <UPageCard variant="subtle" icon="i-kubai-shield-alert" :title="t('opsCenter.attention')" :ui="attentionStatUi">
           <div class="flex flex-wrap items-center gap-2">
             <p
               class="text-2xl font-semibold tracking-[-0.02em] leading-tight tabular-nums"
@@ -97,7 +97,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            trailing-icon="i-lucide-arrow-right"
+            trailing-icon="i-kubai-arrow-right"
             :label="t('opsCenter.openNotifications')"
           />
         </div>
@@ -125,7 +125,7 @@
               class="shrink-0 gap-1 rounded-full"
             >
               <UIcon
-                :name="item.severity === 'critical' ? 'i-lucide-circle-alert' : 'i-lucide-triangle-alert'"
+                :name="item.severity === 'critical' ? 'i-kubai-circle-alert' : 'i-kubai-triangle-alert'"
                 class="size-3 shrink-0"
                 aria-hidden="true"
               />
@@ -142,7 +142,7 @@
                 color="neutral"
                 variant="outline"
                 size="xs"
-                trailing-icon="i-lucide-arrow-up-right"
+                trailing-icon="i-kubai-arrow-up-right"
                 :label="t('opsCenter.resolve')"
               />
             </div>
@@ -150,7 +150,7 @@
         </ul>
         <div v-else class="flex flex-col items-center justify-center gap-2 px-5 py-9 text-center" role="status">
           <span class="inline-flex size-9 items-center justify-center rounded-xl bg-success/10 text-success ring-1 ring-inset ring-success/25">
-            <UIcon name="i-lucide-check-circle-2" class="size-4.5" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-check" class="size-4.5" aria-hidden="true" />
           </span>
           <p class="text-sm text-muted">{{ t('opsCenter.noAttention') }}</p>
         </div>
@@ -178,7 +178,7 @@
               </div>
               <UButton
                 :to="area.items[0].path"
-                icon="i-lucide-arrow-up-right"
+                icon="i-kubai-arrow-up-right"
                 color="neutral"
                 variant="ghost"
                 size="sm"

@@ -34,7 +34,7 @@
           size="xs"
           color="neutral"
           :variant="chip.active ? 'soft' : 'outline'"
-          :icon="chip.active ? 'i-lucide-check' : undefined"
+          :icon="chip.active ? 'i-kubai-check' : undefined"
           :label="chip.label"
           :disabled="field.locked"
           :aria-label="chip.ariaLabel"

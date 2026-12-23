@@ -11,7 +11,7 @@
   </div>
 
   <div v-else-if="entry.status === 'loading'" class="mt-0.5 flex items-center gap-1 text-xs text-dimmed">
-    <UIcon name="i-lucide-refresh-cw" class="size-3 animate-spin" />
+    <UIcon name="i-kubai-rotate-cw" class="size-3 animate-spin" />
     {{ t('usage.ipGeo.fetching') }}
   </div>
 
@@ -30,7 +30,7 @@
       color="neutral"
       variant="link"
       size="xs"
-      icon="i-lucide-refresh-cw"
+      icon="i-kubai-rotate-cw"
       class="p-0 text-dimmed hover:text-primary"
       :ui="{ leadingIcon: 'size-3' }"
       :title="t('usage.ipGeo.refreshTitle')"

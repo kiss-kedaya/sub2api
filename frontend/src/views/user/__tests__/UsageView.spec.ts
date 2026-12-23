@@ -516,8 +516,8 @@ describe('user UsageView', () => {
     await flushPromises()
 
     expect((wrapper.vm as any).compactionOptions).toEqual([
-      { value: null, label: 'All Requests', icon: 'i-lucide-layers' },
-      { value: true, label: 'Compaction Only', icon: 'i-lucide-minimize-2' },
+      { value: null, label: 'All Requests', icon: 'i-kubai-layers' },
+      { value: true, label: 'Compaction Only', icon: 'i-kubai-minimize' },
     ])
 
     query.mockClear()
@@ -1140,14 +1140,14 @@ describe('user UsageView refresh window', () => {
     expect(typeSelect).toBeTruthy()
     expect(typeSelect!.props('placeholder')).toBe('All types')
     expect(typeSelect!.props('options')).toEqual([
-      { value: null, label: 'All types', icon: 'i-lucide-layers' },
-      { value: 'ws_v2', label: 'WS', icon: 'i-lucide-cable' },
-      { value: 'live', label: 'Live', icon: 'i-lucide-radio' },
-      { value: 'stream', label: 'Stream', icon: 'i-lucide-waves' },
-      { value: 'sync', label: 'Sync', icon: 'i-lucide-arrow-left-right' },
-      { value: 'cyber', label: 'Cyber', icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
-      { value: 'claude_refusal', label: 'Policy refusal', icon: 'i-lucide-shield-alert', iconClass: 'text-amber-500' },
-      { value: 'upstream_zero_output', label: 'Upstream zero output', icon: 'i-lucide-alert-triangle', iconClass: 'text-orange-500' },
+      { value: null, label: 'All types', icon: 'i-kubai-layers' },
+      { value: 'ws_v2', label: 'WS', icon: 'i-kubai-cable' },
+      { value: 'live', label: 'Live', icon: 'i-kubai-radio' },
+      { value: 'stream', label: 'Stream', icon: 'i-kubai-waves' },
+      { value: 'sync', label: 'Sync', icon: 'i-kubai-arrow-left-right' },
+      { value: 'cyber', label: 'Cyber', icon: 'i-kubai-shield-ban', iconClass: 'text-error' },
+      { value: 'claude_refusal', label: 'Policy refusal', icon: 'i-kubai-shield-alert', iconClass: 'text-amber-500' },
+      { value: 'upstream_zero_output', label: 'Upstream zero output', icon: 'i-kubai-triangle-alert', iconClass: 'text-orange-500' },
     ])
 
     for (const requestType of ['claude_refusal', 'upstream_zero_output', 'cyber'] as const) {

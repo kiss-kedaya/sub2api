@@ -5,7 +5,7 @@
         <!-- Header -->
         <div class="flex items-start gap-3">
           <div class="icon-orb-primary flex size-11 shrink-0 items-center justify-center" aria-hidden="true">
-            <UIcon name="i-lucide-users-round" class="size-5" />
+            <UIcon name="i-kubai-users-round" class="size-5" />
           </div>
           <div class="min-w-0 space-y-1">
             <h1 class="text-lg font-semibold text-highlighted">
@@ -36,7 +36,7 @@
           v-else-if="loadError"
           color="error"
           variant="subtle"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :title="t('teams.invitePage.loadFailed')"
           :description="loadError"
           data-testid="invite-preview-error"
@@ -89,7 +89,7 @@
             v-if="!preview.valid"
             color="warning"
             variant="subtle"
-            icon="i-lucide-triangle-alert"
+            icon="i-kubai-triangle-alert"
             :title="t('teams.invitePage.invalidTitle')"
             :description="preview.invalid_reason || t('teams.invitePage.invalidDescription')"
             data-testid="invite-invalid-alert"
@@ -99,7 +99,7 @@
             v-else-if="preview.already_member"
             color="info"
             variant="subtle"
-            icon="i-lucide-check-circle-2"
+            icon="i-kubai-circle-check"
             :title="t('teams.invitePage.alreadyMemberTitle')"
             :description="t('teams.invitePage.alreadyMemberDescription')"
             data-testid="invite-already-member-alert"
@@ -109,7 +109,7 @@
             v-if="acceptError"
             color="error"
             variant="subtle"
-            icon="i-lucide-circle-alert"
+            icon="i-kubai-circle-alert"
             :title="acceptError"
             data-testid="invite-accept-error"
           />

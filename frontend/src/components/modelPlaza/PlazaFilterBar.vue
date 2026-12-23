@@ -31,7 +31,7 @@
         type="button"
         color="neutral"
         variant="outline"
-        icon="i-lucide-rotate-ccw"
+        icon="i-kubai-rotate-ccw"
         class="plaza-reset-btn max-md:min-h-11"
         data-testid="plaza-reset-filters"
         @click="$emit('reset')"
@@ -42,10 +42,9 @@
 
     <div
       ref="segWrapRef"
+      v-bind="segFadeAttrs"
+      :style="segFadeMaskStyle"
       class="plaza-seg-wrap"
-      :data-fade-start="segFadeStart ? 'true' : undefined"
-      :data-fade-end="segFadeEnd ? 'true' : undefined"
-      @scroll.passive="updateSegFade"
     >
       <div
         class="plaza-seg"
@@ -71,8 +70,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
@@ -112,30 +112,22 @@ function tryUseAppStore() {
 const appStore = tryUseAppStore()
 
 const segWrapRef = ref<HTMLElement | null>(null)
-const segFadeStart = ref(false)
-const segFadeEnd = ref(false)
-
-function updateSegFade() {
-  const el = segWrapRef.value
-  if (!el) {
-    segFadeStart.value = false
-    segFadeEnd.value = false
-    return
-  }
-  segFadeStart.value = el.scrollLeft > 2
-  segFadeEnd.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-}
-
-onMounted(() => {
-  void nextTick(updateSegFade)
-  window.addEventListener('resize', updateSegFade)
-})
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', updateSegFade)
-})
+const {
+  fadeAttrs: segFadeAttrs,
+  fadeMaskStyle: segFadeMaskStyle,
+  scrollActiveIntoView: scrollActivePlatformIntoView,
+  update: updateSegFade,
+} = useScrollFadeMask(segWrapRef)
 
 const platformChoices = computed(() => ['all', ...props.platforms])
+
+watch(
+  () => props.platform,
+  () => {
+    void scrollActivePlatformIntoView('[role="radio"][aria-checked="true"]')
+  },
+  { immediate: true, flush: 'post' }
+)
 
 watch(platformChoices, () => {
   void nextTick(updateSegFade)
@@ -286,21 +278,6 @@ function onRateChange(value: string | number | boolean | null) {
 
 .plaza-seg-wrap::-webkit-scrollbar {
   display: none;
-}
-
-.plaza-seg-wrap[data-fade-start='true']:not([data-fade-end='true']) {
-  mask-image: linear-gradient(to right, transparent, #000 24px);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px);
-}
-
-.plaza-seg-wrap[data-fade-end='true']:not([data-fade-start='true']) {
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-}
-
-.plaza-seg-wrap[data-fade-start='true'][data-fade-end='true'] {
-  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
 }
 
 .plaza-seg {

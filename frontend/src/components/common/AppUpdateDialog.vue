@@ -35,7 +35,7 @@ function handleViewChangelog() {
           type="button"
           color="neutral"
           variant="outline"
-          icon="i-lucide-sparkles"
+          icon="i-kubai-sparkles"
           :label="t('appUpdate.whatsNew')"
           data-testid="app-update-dialog-changelog"
           @click="handleViewChangelog"
@@ -43,7 +43,7 @@ function handleViewChangelog() {
         <UButton
           type="button"
           size="lg"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :label="t('appUpdate.dialogAction')"
           data-testid="app-update-dialog-refresh"
           @click="reloadNow"

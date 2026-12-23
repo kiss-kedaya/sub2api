@@ -4,7 +4,7 @@
       <AdminPageHeader :title="t('admin.settings.title')" :description="t('admin.settings.description')" />
       <!-- Loading State -->
       <div v-if="loading" class="flex min-h-48 items-center justify-center py-12">
-        <UIcon v-if="showInitialLoading" name="i-lucide-loader-circle" class="size-8 animate-spin text-muted" />
+        <UIcon v-if="showInitialLoading" name="i-kubai-loader-circle" class="size-8 animate-spin text-muted" />
       </div>
 
       <!-- Settings Form -->
@@ -13,10 +13,9 @@
         <div class="settings-toolbar sticky top-0 z-20 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-default bg-(--ui-bg)/90 px-1 py-1.5 backdrop-blur-md sm:min-h-14 sm:py-1">
           <div
             ref="tabsScrollWrapRef"
+            v-bind="tabsFadeAttrs"
+            :style="tabsFadeMaskStyle"
             class="settings-toolbar-tabs min-w-0 flex-1 basis-[40rem] overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            :data-fade-start="tabsFadeStart ? 'true' : undefined"
-            :data-fade-end="tabsFadeEnd ? 'true' : undefined"
-            @scroll.passive="updateTabsFade"
           >
             <UTabs
               :model-value="activeTab"
@@ -27,7 +26,7 @@
               class="w-max"
               :ui="{
                 list: 'border-b-0 p-0 flex-nowrap w-max',
-                trigger: 'shrink-0 py-3',
+                trigger: 'shrink-0 py-3 max-sm:min-h-11',
                 indicator: 'bottom-0',
               }"
               @update:model-value="selectSettingsTab($event as SettingsTab)"
@@ -56,7 +55,7 @@
           class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm"
         >
           <div class="flex min-w-0 items-center gap-2 text-highlighted">
-            <UIcon name="i-lucide-alert-circle" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
             <span class="font-medium">{{ t("admin.settings.unsavedChangesCount", { count: unsavedChangesCount }) }}</span>
           </div>
           <div class="flex shrink-0 items-center gap-2">
@@ -189,9 +188,10 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, provide, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { useI18n } from "vue-i18n";
+import { useScrollFadeMask } from "@/composables/useScrollFadeMask";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import BackupSettings from "@/views/admin/BackupView.vue";
@@ -261,19 +261,28 @@ void claudeOAuthSystemPromptBlocks;
 void saveRectifierSettings;
 
 const tabsScrollWrapRef = ref<HTMLElement | null>(null);
-const tabsFadeStart = ref(false);
-const tabsFadeEnd = ref(false);
+const {
+  fadeAttrs: tabsFadeAttrs,
+  fadeMaskStyle: tabsFadeMaskStyle,
+  scrollActiveIntoView: scrollActiveTabIntoView,
+  update: updateTabsFade,
+} = useScrollFadeMask(tabsScrollWrapRef);
 
-function updateTabsFade(): void {
-  const el = tabsScrollWrapRef.value;
-  if (!el) {
-    tabsFadeStart.value = false;
-    tabsFadeEnd.value = false;
-    return;
-  }
-  tabsFadeStart.value = el.scrollLeft > 2;
-  tabsFadeEnd.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-}
+watch(
+  activeTab,
+  () => {
+    void scrollActiveTabIntoView('[role="tab"][data-state="active"], [role="tab"][aria-selected="true"]');
+  },
+  { immediate: true, flush: "post" },
+);
+
+watch(
+  settingsTabItems,
+  () => {
+    void nextTick(updateTabsFade);
+  },
+  { flush: "post" },
+);
 
 function handleBeforeUnload(event: BeforeUnloadEvent): void {
   if (!hasUnsavedChanges.value) return;
@@ -298,13 +307,10 @@ try {
 
 onMounted(() => {
   idleSettingsModalsPrewarm.start();
-  void nextTick(updateTabsFade);
-  window.addEventListener("resize", updateTabsFade);
   window.addEventListener("beforeunload", handleBeforeUnload);
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("resize", updateTabsFade);
   window.removeEventListener("beforeunload", handleBeforeUnload);
 });
 </script>
@@ -407,21 +413,6 @@ onBeforeUnmount(() => {
 
 .settings-toolbar {
   min-width: 0;
-}
-
-.settings-toolbar-tabs[data-fade-start="true"]:not([data-fade-end="true"]) {
-  mask-image: linear-gradient(to right, transparent, #000 24px);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px);
-}
-
-.settings-toolbar-tabs[data-fade-end="true"]:not([data-fade-start="true"]) {
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-}
-
-.settings-toolbar-tabs[data-fade-start="true"][data-fade-end="true"] {
-  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
 }
 
 .settings-mobile-save-bar {

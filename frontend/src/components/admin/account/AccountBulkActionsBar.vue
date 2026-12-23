@@ -41,7 +41,7 @@
   <!-- Toolbar: bulk actions with the selected count, like the template's "Delete [n]" button. -->
   <div v-else class="account-bulk-bar">
     <template v-if="selectedIds.length > 0">
-      <UButton color="neutral" variant="outline" icon="i-lucide-pencil" :disabled="loading" @click="$emit('edit-selected')">
+      <UButton color="neutral" variant="outline" icon="i-kubai-pencil" :disabled="loading" @click="$emit('edit-selected')">
         {{ t('admin.accounts.bulkActions.edit') }}
         <template #trailing>
           <UBadge color="neutral" variant="subtle" size="sm" class="tabular-nums">{{ selectedIds.length }}</UBadge>
@@ -50,7 +50,7 @@
       <UButton
         color="error"
         variant="subtle"
-        icon="i-lucide-trash-2"
+        icon="i-kubai-trash"
         :disabled="loading"
         :label="t('admin.accounts.bulkActions.delete')"
         @click="$emit('delete')"
@@ -59,7 +59,7 @@
         <UButton
           color="neutral"
           variant="outline"
-          icon="i-lucide-ellipsis"
+          icon="i-kubai-more-horizontal"
           square
           :loading="loading"
           data-test="bulk-more"
@@ -72,7 +72,7 @@
       v-else-if="caps.allowBulkEditFiltered"
       color="neutral"
       variant="outline"
-      icon="i-lucide-list-checks"
+      icon="i-kubai-list-checks"
       :label="t('admin.accounts.bulkEdit.submit')"
       @click="$emit('edit-filtered')"
     />
@@ -127,32 +127,32 @@ const caps = computed(() => resolveAccountTableCapabilities(props.capabilities, 
 // Less frequent bulk actions; edit and delete stay visible next to the selected count.
 const moreItems = computed<DropdownMenuItem[][]>(() => {
   const probeAndTest: DropdownMenuItem[] = [
-    { label: t('admin.accounts.bulkActions.testModels'), icon: 'i-lucide-flask-conical', onSelect: () => emit('test-models') },
-    { label: t('admin.accounts.bulkActions.probeUpstreamBilling'), icon: 'i-lucide-radar', onSelect: () => emit('probe-upstream-billing') }
+    { label: t('admin.accounts.bulkActions.testModels'), icon: 'i-kubai-flask', onSelect: () => emit('test-models') },
+    { label: t('admin.accounts.bulkActions.probeUpstreamBilling'), icon: 'i-kubai-radar', onSelect: () => emit('probe-upstream-billing') }
   ]
 
   const stateGroup: DropdownMenuItem[] = []
   if (caps.value.allowBulkEnableDisable) {
     stateGroup.push(
-      { label: t('admin.accounts.bulkActions.enableAccount'), icon: 'i-lucide-check-circle-2', onSelect: () => emit('enable') },
-      { label: t('admin.accounts.bulkActions.disableAccount'), icon: 'i-lucide-pause-circle', onSelect: () => emit('disable') }
+      { label: t('admin.accounts.bulkActions.enableAccount'), icon: 'i-kubai-circle-check', onSelect: () => emit('enable') },
+      { label: t('admin.accounts.bulkActions.disableAccount'), icon: 'i-kubai-circle-pause', onSelect: () => emit('disable') }
     )
   }
   stateGroup.push(
-    { label: t('admin.accounts.bulkActions.enableScheduling'), icon: 'i-lucide-play', onSelect: () => emit('toggle-schedulable', true) },
-    { label: t('admin.accounts.bulkActions.disableScheduling'), icon: 'i-lucide-pause', onSelect: () => emit('toggle-schedulable', false) },
-    { label: t('admin.accounts.bulkActions.resetStatus'), icon: 'i-lucide-rotate-ccw', onSelect: () => emit('reset-status') }
+    { label: t('admin.accounts.bulkActions.enableScheduling'), icon: 'i-kubai-play', onSelect: () => emit('toggle-schedulable', true) },
+    { label: t('admin.accounts.bulkActions.disableScheduling'), icon: 'i-kubai-pause', onSelect: () => emit('toggle-schedulable', false) },
+    { label: t('admin.accounts.bulkActions.resetStatus'), icon: 'i-kubai-rotate-ccw', onSelect: () => emit('reset-status') }
   )
   if (caps.value.allowBulkRefreshToken) {
     stateGroup.push(
-      { label: t('admin.accounts.bulkActions.refreshToken'), icon: 'i-lucide-key-round', onSelect: () => emit('refresh-token') }
+      { label: t('admin.accounts.bulkActions.refreshToken'), icon: 'i-kubai-key-round', onSelect: () => emit('refresh-token') }
     )
   }
 
   const groups: DropdownMenuItem[][] = [probeAndTest, stateGroup]
   if (caps.value.allowBulkEditFiltered) {
     groups.push([
-      { label: t('admin.accounts.bulkEdit.submit'), icon: 'i-lucide-list-checks', onSelect: () => emit('edit-filtered') }
+      { label: t('admin.accounts.bulkEdit.submit'), icon: 'i-kubai-list-checks', onSelect: () => emit('edit-filtered') }
     ])
   }
   return groups

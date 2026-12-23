@@ -16,7 +16,7 @@
           {{ t("admin.settings.openaiFastPolicy.userDeleted") }}
         </span>
         <UButton
-          icon="i-lucide-x"
+          icon="i-kubai-x"
           square
           :aria-label="t('admin.settings.openaiFastPolicy.removeUser')"
           :title="t('admin.settings.openaiFastPolicy.removeUser')"
@@ -31,7 +31,7 @@
 
     <div ref="anchorRef">
       <UInput
-        icon="i-lucide-search"
+        icon="i-kubai-search"
         v-model="searchQuery"
         type="text"
         autocomplete="off"

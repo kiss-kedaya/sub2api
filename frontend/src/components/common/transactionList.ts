@@ -73,15 +73,15 @@ export interface TransactionItem {
 }
 
 const TYPE_ICONS: Record<TransactionType, string> = {
-  deposit: 'i-lucide-arrow-down-left',
-  chain: 'i-lucide-link-2',
-  exchange: 'i-lucide-repeat-2',
-  reversal: 'i-lucide-undo-2',
-  subscription: 'i-lucide-badge-check',
-  usage: 'i-lucide-zap',
-  adjustment: 'i-lucide-wand-2',
-  refund: 'i-lucide-rotate-ccw',
-  other: 'i-lucide-circle-dot'
+  deposit: 'i-kubai-arrow-down-left',
+  chain: 'i-kubai-link-2',
+  exchange: 'i-kubai-repeat',
+  reversal: 'i-kubai-undo-2',
+  subscription: 'i-kubai-badge-verified',
+  usage: 'i-kubai-zap',
+  adjustment: 'i-kubai-wand-sparkles',
+  refund: 'i-kubai-rotate-ccw',
+  other: 'i-kubai-circle-dot'
 }
 
 const TONE_AMOUNT_CLASS: Record<TransactionTone, string> = {

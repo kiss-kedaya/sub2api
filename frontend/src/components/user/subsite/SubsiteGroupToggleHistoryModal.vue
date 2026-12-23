@@ -38,7 +38,7 @@
         <UInput
           v-model="searchInput"
           size="sm"
-          icon="i-lucide-search"
+          icon="i-kubai-search"
           class="w-full sm:w-60"
           :placeholder="t('subsiteAdmin.pricing.toggleHistory.searchPlaceholder')"
           data-testid="toggle-history-search"
@@ -51,7 +51,7 @@
               data-testid="toggle-history-search-clear"
               @click="searchInput = ''"
             >
-              <UIcon name="i-lucide-x" class="h-3.5 w-3.5" />
+              <UIcon name="i-kubai-x" class="h-3.5 w-3.5" />
             </button>
           </template>
         </UInput>
@@ -76,7 +76,7 @@
           size="sm"
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :label="t('subsiteAdmin.pricing.toggleHistory.retry')"
           data-testid="toggle-history-retry"
           @click="() => loadHistory()"
@@ -85,7 +85,7 @@
 
       <EmptyState
         v-else-if="items.length === 0"
-        icon="i-lucide-history"
+        icon="i-kubai-history"
         :title="hasActiveFilter ? t('subsiteAdmin.pricing.toggleHistory.emptyFiltered') : t('subsiteAdmin.pricing.toggleHistory.empty')"
         data-testid="toggle-history-empty"
       />

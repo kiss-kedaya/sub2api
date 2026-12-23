@@ -3,8 +3,8 @@
     <div class="crypto-mnemonics text-sm">
       <Transition name="mnemonic-panel" mode="out-in">
         <div v-if="!hasMnemonics" key="request" class="crypto-mnemonics__intro space-y-4">
-          <UAlert v-if="expiredNotice" role="status" class="crypto-mnemonics__expired" color="success" variant="subtle" icon="i-lucide-circle-check" :title="t('admin.crypto.mnemonicsExpired')" />
-          <UAlert color="warning" variant="subtle" icon="i-lucide-lock" :title="t('admin.crypto.mnemonicsSensitive')" :description="t('admin.crypto.mnemonicsWarning')" />
+          <UAlert v-if="expiredNotice" role="status" class="crypto-mnemonics__expired" color="success" variant="subtle" icon="i-kubai-circle-check" :title="t('admin.crypto.mnemonicsExpired')" />
+          <UAlert color="warning" variant="subtle" icon="i-kubai-lock" :title="t('admin.crypto.mnemonicsSensitive')" :description="t('admin.crypto.mnemonicsWarning')" />
 
           <div class="crypto-mnemonics__risk-map grid gap-4 sm:grid-cols-2" role="group" :aria-label="t('admin.crypto.mnemonicsScope')">
             <div class="flex gap-3">
@@ -25,14 +25,14 @@
 
           <USeparator />
           <form id="crypto-mnemonics-form" class="crypto-mnemonics__form space-y-3" autocomplete="off" @submit.prevent="requestExport">
-            <UAlert v-if="operationIntentError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="operationIntentError" />
+            <UAlert v-if="operationIntentError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="operationIntentError" />
             <UCheckbox v-model="productionConfirmed" data-testid="crypto-mnemonics-confirm" :disabled="busy" :label="t('admin.crypto.mnemonicsProductionConfirm')" />
           </form>
         </div>
 
         <div v-else key="results" class="crypto-mnemonics__results space-y-4" aria-live="off">
           <div class="crypto-mnemonics__session flex items-center gap-3 text-xs text-muted tabular-nums" role="timer" aria-live="off">
-            <UIcon name="i-lucide-shield-check" class="size-4 shrink-0" />
+            <UIcon name="i-kubai-shield-check" class="size-4 shrink-0" />
             <span>{{ t('admin.crypto.mnemonicsAutoClear', { seconds: remainingSeconds }) }}</span>
             <UProgress :model-value="remainingSeconds" :max="DISPLAY_SECONDS" size="xs" class="w-20 shrink-0" aria-hidden="true" />
           </div>
@@ -60,7 +60,7 @@
                 color="neutral"
                 variant="outline"
                 size="sm"
-                :icon="seed.visible ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="seed.visible ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-controls="`crypto-${seed.kind}-seed-part-1 crypto-${seed.kind}-seed-part-2`"
                 :aria-pressed="seed.visible"
                 @click="toggleVisible(seed.kind)"
@@ -88,7 +88,7 @@
                     variant="outline"
                     size="xs"
                     class="crypto-mnemonics__part-copy shrink-0"
-                    :icon="isCopied(seed.kind, segment.part) ? 'i-lucide-check' : 'i-lucide-clipboard'"
+                    :icon="isCopied(seed.kind, segment.part) ? 'i-kubai-check' : 'i-kubai-clipboard'"
                     :data-copy-part="`${seed.kind}-${segment.part}`"
                     :aria-label="t('admin.crypto.mnemonicsCopyPart', { wallet: t(seed.kind === 'deposit' ? 'admin.crypto.depositMnemonicShort' : 'admin.crypto.hotMnemonicShort'), part: segment.part })"
                     @click="copyMnemonic(seed.kind, segment.part)"
@@ -115,7 +115,7 @@
             </div>
           </section>
           <p v-if="copyNotice" role="status" class="crypto-mnemonics__notice flex items-start gap-2 text-xs" :class="copyFailed ? 'text-error' : 'text-success'">
-            <UIcon :name="copyFailed ? 'i-lucide-circle-alert' : 'i-lucide-circle-check'" class="mt-px size-4 shrink-0" />
+            <UIcon :name="copyFailed ? 'i-kubai-circle-alert' : 'i-kubai-circle-check'" class="mt-px size-4 shrink-0" />
             {{ copyNotice }}
           </p>
         </div>
@@ -125,7 +125,7 @@
     <template #footer>
       <div class="crypto-mnemonics__footer flex flex-wrap justify-end gap-2">
         <UButton color="neutral" variant="subtle" data-testid="crypto-mnemonics-cancel" :disabled="busy" @click="close">{{ t('common.cancel') }}</UButton>
-        <UButton v-if="!hasMnemonics" form="crypto-mnemonics-form" type="submit" color="error" :icon="busy ? undefined : 'i-lucide-lock'" :disabled="busy || !productionConfirmed">
+        <UButton v-if="!hasMnemonics" form="crypto-mnemonics-form" type="submit" color="error" :icon="busy ? undefined : 'i-kubai-lock'" :disabled="busy || !productionConfirmed">
           {{ busy ? t('common.processing') : t('admin.crypto.mnemonicsExportAction') }}
         </UButton>
         <UButton v-else data-testid="crypto-mnemonics-close" @click="close">{{ t('common.close') }}</UButton>

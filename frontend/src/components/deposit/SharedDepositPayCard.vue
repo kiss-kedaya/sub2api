@@ -18,7 +18,7 @@
         />
         <UIcon
           v-else
-          :name="order.status === 'paid' ? 'i-lucide-circle-check-big' : 'i-lucide-clock-alert'"
+          :name="order.status === 'paid' ? 'i-kubai-circle-check' : 'i-kubai-clock-alert'"
           class="size-5 shrink-0"
           :class="order.status === 'paid' ? 'text-success' : 'text-muted'"
           aria-hidden="true"
@@ -50,7 +50,7 @@
         class="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/10 px-3 py-1.5 text-xs font-semibold tabular-nums text-primary"
         data-testid="shared-pay-confirming-badge"
       >
-        <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         <span>
           {{
             order.required_confirmations > 0
@@ -73,7 +73,7 @@
         color="warning"
         variant="soft"
         size="xs"
-        icon="i-lucide-refresh-cw"
+        icon="i-kubai-rotate-cw"
         data-testid="shared-pay-manual-refresh"
         :loading="manualRefreshing"
         @click="emit('manual-refresh')"
@@ -110,7 +110,7 @@
       data-testid="shared-pay-success"
     >
       <div class="mx-auto flex size-12 items-center justify-center rounded-full bg-success/15 text-success">
-        <UIcon name="i-lucide-check" class="size-6" />
+        <UIcon name="i-kubai-check" class="size-6" />
       </div>
       <div>
         <h3 class="text-lg font-bold text-highlighted">{{ t('deposit.shared.paidTitle') }}</h3>
@@ -130,14 +130,14 @@
           class="inline-flex items-center gap-1 rounded-lg border border-default bg-default px-3 py-1.5 font-mono text-xs text-primary hover:underline"
         >
           {{ shortHex(order.tx_hash, 10, 8) }}
-          <UIcon name="i-lucide-arrow-up-right" class="size-3.5" />
+          <UIcon name="i-kubai-arrow-up-right" class="size-3.5" />
         </a>
-        <UButton color="neutral" variant="outline" size="xs" :icon="copiedKey === 'tx' ? 'i-lucide-check' : 'i-lucide-copy'" @click="copy('tx', order.tx_hash)">
+        <UButton color="neutral" variant="outline" size="xs" :icon="copiedKey === 'tx' ? 'i-kubai-check' : 'i-kubai-copy'" @click="copy('tx', order.tx_hash)">
           {{ copiedKey === 'tx' ? t('deposit.copied') : t('deposit.copyTxHash') }}
         </UButton>
       </div>
       <div class="pt-2">
-        <UButton icon="i-lucide-plus" class="min-h-10" data-testid="shared-pay-new-order" @click="emit('new-order')">
+        <UButton icon="i-kubai-plus" class="min-h-10" data-testid="shared-pay-new-order" @click="emit('new-order')">
           {{ t('deposit.shared.createAnotherOrder') }}
         </UButton>
       </div>
@@ -150,7 +150,7 @@
       data-testid="shared-pay-closed"
     >
       <div class="mx-auto flex size-11 items-center justify-center rounded-full bg-elevated text-muted ring-1 ring-default">
-        <UIcon :name="order.status === 'expired' ? 'i-lucide-timer-off' : 'i-lucide-circle-x'" class="size-5" />
+        <UIcon :name="order.status === 'expired' ? 'i-kubai-timer-off' : 'i-kubai-circle-x'" class="size-5" />
       </div>
       <div>
         <h3 class="text-base font-semibold text-highlighted">
@@ -165,7 +165,7 @@
           v-if="order.status === 'expired'"
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           class="min-h-10"
           data-testid="shared-pay-manual-refresh"
           :loading="manualRefreshing"
@@ -173,7 +173,7 @@
         >
           {{ t('deposit.shared.manualRefreshCta') }}
         </UButton>
-        <UButton icon="i-lucide-plus" class="min-h-10" data-testid="shared-pay-new-order" @click="emit('new-order')">
+        <UButton icon="i-kubai-plus" class="min-h-10" data-testid="shared-pay-new-order" @click="emit('new-order')">
           {{ t('deposit.shared.createNewOrder') }}
         </UButton>
       </div>
@@ -188,7 +188,7 @@
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-xs font-semibold uppercase tracking-wide text-primary">{{ t('deposit.shared.exactAmountLabel') }}</span>
-          <UBadge color="warning" variant="subtle" size="xs" icon="i-lucide-alert-circle">{{ t('deposit.shared.exactDecimalBadge') }}</UBadge>
+          <UBadge color="warning" variant="subtle" size="xs" icon="i-kubai-circle-alert">{{ t('deposit.shared.exactDecimalBadge') }}</UBadge>
         </div>
         <div class="mt-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
           <div class="flex items-baseline font-mono text-3xl font-extrabold tracking-tight tabular-nums sm:text-4xl" data-testid="shared-pay-exact-amount">
@@ -209,7 +209,7 @@
           block
           size="lg"
           :color="copiedKey === 'amount' ? 'success' : 'primary'"
-          :icon="copiedKey === 'amount' ? 'i-lucide-check' : 'i-lucide-copy'"
+          :icon="copiedKey === 'amount' ? 'i-kubai-check' : 'i-kubai-copy'"
           class="mt-3.5 min-h-11 justify-center font-semibold"
           data-testid="shared-pay-copy-amount"
           @click="copy('amount', order.payable_amount)"
@@ -239,7 +239,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            :icon="copiedKey === 'address' ? 'i-lucide-check' : 'i-lucide-copy'"
+            :icon="copiedKey === 'address' ? 'i-kubai-check' : 'i-kubai-copy'"
             class="min-h-11 justify-center font-medium"
             data-testid="shared-pay-copy-address"
             @click="copy('address', order.receive_address)"
@@ -257,7 +257,7 @@
         data-testid="shared-pay-warnings"
       >
         <div class="flex items-center gap-2 text-sm font-bold text-amber-900 dark:text-amber-200">
-          <UIcon name="i-lucide-triangle-alert" class="size-4.5 shrink-0 text-warning dark:text-amber-300" aria-hidden="true" />
+          <UIcon name="i-kubai-triangle-alert" class="size-4.5 shrink-0 text-warning dark:text-amber-300" aria-hidden="true" />
           <span>{{ t('deposit.shared.warningTitle') }}</span>
         </div>
         <ol class="mt-2.5 space-y-2 text-xs leading-relaxed text-amber-950/95 dark:text-amber-100/95 sm:text-[13px]">
@@ -274,7 +274,7 @@
         <div class="flex items-center gap-1.5">
           <a v-if="txExplorerUrl" :href="txExplorerUrl" target="_blank" rel="noopener noreferrer" class="font-mono text-primary hover:underline">{{ shortHex(order.tx_hash, 10, 8) }}</a>
           <span v-else class="font-mono text-muted">{{ shortHex(order.tx_hash, 10, 8) }}</span>
-          <UButton color="neutral" variant="ghost" size="xs" square class="justify-center" :icon="copiedKey === 'tx' ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="t('deposit.copyTxHash')" @click="copy('tx', order.tx_hash)" />
+          <UButton color="neutral" variant="ghost" size="xs" square class="justify-center" :icon="copiedKey === 'tx' ? 'i-kubai-check' : 'i-kubai-copy'" :aria-label="t('deposit.copyTxHash')" @click="copy('tx', order.tx_hash)" />
         </div>
       </div>
 
@@ -283,14 +283,14 @@
         <div class="flex min-w-0 items-center gap-1.5 text-xs text-muted">
           <span>{{ t('deposit.shared.orderNoLabel') }}</span>
           <code class="font-mono text-toned break-all" data-testid="shared-pay-order-no">{{ order.order_no }}</code>
-          <UButton color="neutral" variant="ghost" size="xs" square class="justify-center" :icon="copiedKey === 'orderNo' ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="t('deposit.shared.copyOrderNo')" @click="copy('orderNo', order.order_no)" />
+          <UButton color="neutral" variant="ghost" size="xs" square class="justify-center" :icon="copiedKey === 'orderNo' ? 'i-kubai-check' : 'i-kubai-copy'" :aria-label="t('deposit.shared.copyOrderNo')" @click="copy('orderNo', order.order_no)" />
         </div>
 
         <UButton
           color="neutral"
           variant="outline"
           size="sm"
-          icon="i-lucide-x"
+          icon="i-kubai-x"
           class="min-h-10"
           data-testid="shared-pay-cancel-btn"
           :loading="cancelling"

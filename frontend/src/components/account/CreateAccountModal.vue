@@ -147,7 +147,7 @@
               variant="outline"
               :highlight="form.platform === 'typesafe'"
               :aria-pressed="form.platform === 'typesafe'"
-              icon="i-lucide-shield-check"
+              icon="i-kubai-shield-check"
               title="TypeSafe / Jev"
               :ui="choiceCardUi"
               @click="selectTypeSafePlatform()"
@@ -166,7 +166,7 @@
               variant="outline"
               :highlight="accountCategory === 'oauth-based'"
               :aria-pressed="accountCategory === 'oauth-based'"
-              icon="i-lucide-sparkles"
+              icon="i-kubai-sparkles"
               :title="t('admin.accounts.claudeCode')"
               :description="t('admin.accounts.oauthSetupToken')"
               :ui="choiceCardUi"
@@ -179,7 +179,7 @@
               variant="outline"
               :highlight="accountCategory === 'apikey'"
               :aria-pressed="accountCategory === 'apikey'"
-              icon="i-lucide-key"
+              icon="i-kubai-key"
               :title="t('admin.accounts.claudeConsole')"
               :description="t('admin.accounts.apiKey')"
               :ui="choiceCardUi"
@@ -192,7 +192,7 @@
               variant="outline"
               :highlight="accountCategory === 'bedrock'"
               :aria-pressed="accountCategory === 'bedrock'"
-              icon="i-lucide-cloud"
+              icon="i-kubai-cloud"
               :title="t('admin.accounts.bedrockLabel')"
               :description="t('admin.accounts.bedrockDesc')"
               :ui="choiceCardUi"
@@ -205,7 +205,7 @@
               variant="outline"
               :highlight="accountCategory === 'service_account'"
               :aria-pressed="accountCategory === 'service_account'"
-              icon="i-lucide-cloud"
+              icon="i-kubai-cloud"
               :title="'Vertex'"
               :description="'Service Account'"
               :ui="choiceCardUi"
@@ -214,7 +214,7 @@
   
           </div>
   
-          <UAlert v-if="accountCategory === 'service_account'" color="neutral" variant="subtle" icon="i-lucide-info" :description="t('admin.accounts.vertexAnthropicHint')" class="mt-3" />
+          <UAlert v-if="accountCategory === 'service_account'" color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.vertexAnthropicHint')" class="mt-3" />
         </div>
 
         <!-- Account Type Selection (OpenAI) -->
@@ -228,7 +228,7 @@
               variant="outline"
               :highlight="accountCategory === 'oauth-based'"
               :aria-pressed="accountCategory === 'oauth-based'"
-              icon="i-lucide-key"
+              icon="i-kubai-key"
               :title="'OAuth'"
               :description="t('admin.accounts.types.chatgptOauth')"
               :ui="choiceCardUi"
@@ -241,7 +241,7 @@
               variant="outline"
               :highlight="accountCategory === 'apikey'"
               :aria-pressed="accountCategory === 'apikey'"
-              icon="i-lucide-key"
+              icon="i-kubai-key"
               :title="'API Key'"
               :description="t('admin.accounts.types.responsesApi')"
               :ui="choiceCardUi"
@@ -254,7 +254,7 @@
               variant="outline"
               :highlight="accountCategory === 'cloudflare'"
               :aria-pressed="accountCategory === 'cloudflare'"
-              icon="i-lucide-cloud"
+              icon="i-kubai-cloud"
               :title="'Cloudflare'"
               :description="t('admin.accounts.types.cloudflareWorkers')"
               :ui="choiceCardUi"
@@ -289,7 +289,7 @@
               variant="outline"
               :highlight="accountCategory === 'apikey'"
               :aria-pressed="accountCategory === 'apikey'"
-              icon="i-lucide-key"
+              icon="i-kubai-key"
               :title="'API Key'"
               :description="t('admin.accounts.types.responsesApi')"
               :ui="choiceCardUi"
@@ -310,7 +310,7 @@
               variant="outline"
               :highlight="accountMode === 'payg'"
               :aria-pressed="accountMode === 'payg'"
-              icon="i-lucide-credit-card"
+              icon="i-kubai-credit-card"
               :title="t('admin.accounts.cnProviders.accountMode.payg')"
               :description="t('admin.accounts.cnProviders.accountMode.paygDesc')"
               :ui="choiceCardUi"
@@ -323,7 +323,7 @@
               variant="outline"
               :highlight="accountMode === 'coding'"
               :aria-pressed="accountMode === 'coding'"
-              icon="i-lucide-zap"
+              icon="i-kubai-zap"
               :title="t('admin.accounts.cnProviders.accountMode.coding')"
               :description="t('admin.accounts.cnProviders.accountMode.codingDesc')"
               :ui="choiceCardUi"
@@ -363,7 +363,7 @@
               color="primary"
               variant="link"
               size="xs"
-              icon="i-lucide-circle-help"
+              icon="i-kubai-circle-help"
               type="button"
               @click="showGeminiHelpDialog = true"
             >{{ t('admin.accounts.gemini.helpButton') }}</UButton>
@@ -376,7 +376,7 @@
               variant="outline"
               :highlight="accountCategory === 'oauth-based'"
               :aria-pressed="accountCategory === 'oauth-based'"
-              icon="i-lucide-key"
+              icon="i-kubai-key"
               :title="t('admin.accounts.gemini.accountType.oauthTitle')"
               :description="t('admin.accounts.gemini.accountType.oauthDesc')"
               :ui="choiceCardUi"
@@ -389,7 +389,7 @@
               variant="outline"
               :highlight="accountCategory === 'apikey'"
               :aria-pressed="accountCategory === 'apikey'"
-              icon="i-lucide-key-round"
+              icon="i-kubai-key-round"
               :title="t('admin.accounts.gemini.accountType.apiKeyTitle')"
               :description="t('admin.accounts.gemini.accountType.apiKeyDesc')"
               :ui="choiceCardUi"
@@ -402,7 +402,7 @@
               variant="outline"
               :highlight="accountCategory === 'service_account'"
               :aria-pressed="accountCategory === 'service_account'"
-              icon="i-lucide-cloud"
+              icon="i-kubai-cloud"
               :title="'Vertex'"
               :description="'Service Account'"
               :ui="choiceCardUi"
@@ -427,7 +427,7 @@
             </div>
           </div>
   
-          <UAlert v-if="accountCategory === 'service_account'" color="neutral" variant="subtle" icon="i-lucide-info" :description="t('admin.accounts.vertexGeminiHint')" class="mt-3" />
+          <UAlert v-if="accountCategory === 'service_account'" color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.vertexGeminiHint')" class="mt-3" />
   
           <!-- OAuth Type Selection (only show when oauth-based is selected) -->
           <div v-if="accountCategory === 'oauth-based'" class="mt-4">
@@ -440,7 +440,7 @@
                 variant="outline"
                 :highlight="geminiOAuthType === 'google_one'"
                 :aria-pressed="geminiOAuthType === 'google_one'"
-                icon="i-lucide-user"
+                icon="i-kubai-user"
                 :title="'Google One'"
                 :description="t('admin.accounts.gemini.oauthType.googleOneDesc')"
                 :ui="choiceCardUi"
@@ -463,7 +463,7 @@
                 variant="outline"
                 :highlight="geminiOAuthType === 'code_assist'"
                 :aria-pressed="geminiOAuthType === 'code_assist'"
-                icon="i-lucide-cloud"
+                icon="i-kubai-cloud"
                 :title="'GCP Code Assist'"
                 :description="t('admin.accounts.gemini.oauthType.codeAssistDesc')"
                 :ui="choiceCardUi"
@@ -501,7 +501,7 @@
                 type="button"
                 @click="showAdvancedOAuth = !showAdvancedOAuth"
               >
-                <UIcon name="i-lucide-chevron-right" :class="['size-4 transition-transform', showAdvancedOAuth ? 'rotate-90' : '']" />
+                <UIcon name="i-kubai-chevron-right" :class="['size-4 transition-transform', showAdvancedOAuth ? 'rotate-90' : '']" />
                 <span>
                   {{
                     showAdvancedOAuth
@@ -520,7 +520,7 @@
                 variant="outline"
                 :highlight="geminiOAuthType === 'ai_studio'"
                 :aria-pressed="geminiOAuthType === 'ai_studio'"
-                icon="i-lucide-sparkles"
+                icon="i-kubai-sparkles"
                 :title="t('admin.accounts.gemini.oauthType.customTitle')"
                 :description="t('admin.accounts.gemini.oauthType.customDesc')"
                 :ui="choiceCardUi"
@@ -603,7 +603,7 @@
               variant="outline"
               :highlight="antigravityAccountType === 'oauth'"
               :aria-pressed="antigravityAccountType === 'oauth'"
-              icon="i-lucide-key"
+              icon="i-kubai-key"
               :title="'OAuth'"
               :description="t('admin.accounts.types.antigravityOauth')"
               :ui="choiceCardUi"
@@ -616,7 +616,7 @@
               variant="outline"
               :highlight="antigravityAccountType === 'upstream'"
               :aria-pressed="antigravityAccountType === 'upstream'"
-              icon="i-lucide-cloud"
+              icon="i-kubai-cloud"
               :title="'API Key'"
               :description="t('admin.accounts.types.antigravityApikey')"
               :ui="choiceCardUi"
@@ -1348,7 +1348,7 @@
             </SettingRow>
   
             <div v-if="headerOverrideEnabled" class="space-y-3 pb-3 ps-4">
-              <UAlert color="neutral" variant="subtle" icon="i-lucide-info" :description="t('admin.accounts.headerOverride.info')" />
+              <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.headerOverride.info')" />
   
               <HeaderOverrideEditor
                 :rows="headerOverrideRows"
@@ -1384,7 +1384,7 @@
           </SettingRow>
   
           <div v-if="headerOverrideEnabled" class="space-y-3 pb-3 ps-4">
-            <UAlert color="neutral" variant="subtle" icon="i-lucide-info" :description="t('admin.accounts.headerOverride.info')" />
+            <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.headerOverride.info')" />
   
             <HeaderOverrideEditor
               :rows="headerOverrideRows"
@@ -1419,7 +1419,7 @@
         />
 
         <UCollapsible>
-          <UButton type="button" color="neutral" variant="ghost" data-testid="create-advanced-options-toggle" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-lucide-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" />
+          <UButton type="button" color="neutral" variant="ghost" data-testid="create-advanced-options-toggle" :label="t('admin.accounts.advancedOptions')" trailing-icon="i-kubai-chevron-down" class="group -ms-2.5 font-semibold text-highlighted" :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }" />
           <template #content>
             <div class="grid min-w-0 gap-[18px] pt-4">
               <SettingGroup :title="t('admin.accounts.formSections.scheduling')">
@@ -1639,7 +1639,7 @@
           v-if="!wizardOnLastStep && !wizardShowsAll"
           color="primary"
           type="button"
-          trailing-icon="i-lucide-arrow-right"
+          trailing-icon="i-kubai-arrow-right"
           data-testid="wizard-next"
           @click="wizardNext"
         >
@@ -1650,7 +1650,7 @@
           v-show="wizardOnLastStep || wizardShowsAll"
           color="primary"
           variant="soft"
-          icon="i-lucide-play"
+          icon="i-kubai-play"
           type="button"
           :disabled="submitting || Boolean(createAccountRateMultiplierError)"
           :loading="submitting && pendingSaveAndTest"

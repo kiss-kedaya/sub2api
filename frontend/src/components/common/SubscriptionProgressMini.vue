@@ -5,7 +5,7 @@
       <UButton
         color="neutral"
         variant="ghost"
-        icon="i-lucide-credit-card"
+        icon="i-kubai-credit-card"
         :title="t('subscriptionProgress.viewDetails')"
         class="gap-2"
       >
@@ -49,7 +49,7 @@
                 v-if="isUnlimited(subscription)"
                 color="success"
                 variant="subtle"
-                icon="i-lucide-infinity"
+                icon="i-kubai-infinity"
                 :label="t('subscriptionProgress.unlimited')"
               />
 

@@ -2572,7 +2572,7 @@ describe('user KeysView ephemeral and sealed keys', () => {
     await wrapper.get('[data-test="key-copy"]').trigger('click')
     await flushPromises()
     expect(copyToClipboard).toHaveBeenCalledWith('sk-fixture-full')
-    expect(wrapper.get('[data-test="key-copy"]').html()).toContain('i-lucide-check')
+    expect(wrapper.get('[data-test="key-copy"]').html()).toContain('i-kubai-check')
     expect(wrapper.get('[data-test="key-copy"]').attributes('aria-label')).toBe('Copied')
     wrapper.unmount()
   })

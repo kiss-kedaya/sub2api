@@ -115,7 +115,7 @@
                             {{ t("admin.settings.site.customEndpoints.itemLabel", { n: index + 1, }) }}
                           </span>
                           <UButton
-                            icon="i-lucide-trash-2"
+                            icon="i-kubai-trash"
                             square
                             @click="removeEndpoint(index)"
                             color="error"
@@ -241,7 +241,7 @@
                         </div>
                       </div>
                     </div>
-                    <UButton icon="i-lucide-plus" @click="addEndpoint" variant="link" class="mt-3 w-full justify-center">
+                    <UButton icon="i-kubai-plus" @click="addEndpoint" variant="link" class="mt-3 w-full justify-center">
                       {{ t("admin.settings.site.customEndpoints.add") }}
                     </UButton>
                   </template>
@@ -358,7 +358,7 @@
                   <div class="flex items-center gap-2">
                     <!-- Move up -->
                     <UButton
-                      icon="i-lucide-chevron-up"
+                      icon="i-kubai-chevron-up"
                       square
                       :aria-label="t('admin.settings.customMenu.moveUp')"
                       v-if="index > 0"
@@ -369,7 +369,7 @@
                     />
                     <!-- Move down -->
                     <UButton
-                      icon="i-lucide-chevron-down"
+                      icon="i-kubai-chevron-down"
                       square
                       :aria-label="t('admin.settings.customMenu.moveDown')"
                       v-if="index < form.custom_menu_items.length - 1"
@@ -380,7 +380,7 @@
                     />
                     <!-- Delete -->
                     <UButton
-                      icon="i-lucide-trash-2"
+                      icon="i-kubai-trash"
                       square
                       :aria-label="t('admin.settings.customMenu.remove')"
                       :title="t('admin.settings.customMenu.remove')"
@@ -471,7 +471,7 @@
                 </div>
               </div>
               <!-- Add button -->
-              <UButton icon="i-lucide-plus" @click="addMenuItem" variant="link" class="w-full justify-center">
+              <UButton icon="i-kubai-plus" @click="addMenuItem" variant="link" class="w-full justify-center">
                 {{ t("admin.settings.customMenu.add") }}
               </UButton>
             </SettingPanel>

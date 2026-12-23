@@ -10,7 +10,7 @@
     @close="noop"
   >
     <div class="space-y-5">
-      <UAlert color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="t('adminCompliance.blockingNotice')" :description="t('adminCompliance.riskNotice')" :ui="{ description: 'leading-6' }" />
+      <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="t('adminCompliance.blockingNotice')" :description="t('adminCompliance.riskNotice')" :ui="{ description: 'leading-6' }" />
 
       <div class="grid gap-4 md:grid-cols-[minmax(0,1fr)_220px]">
         <section class="max-h-[46dvh] min-h-[320px] overflow-y-auto rounded-lg border border-default p-5">
@@ -28,7 +28,7 @@
             rel="noopener noreferrer"
             class="inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
           >
-            <UIcon name="i-lucide-external-link" class="size-4" />
+            <UIcon name="i-kubai-external-link" class="size-4" />
             {{ t('adminCompliance.openDocument') }}
           </ULink>
           <p class="leading-6 text-muted">{{ t('adminCompliance.documentSource') }}</p>
@@ -40,15 +40,17 @@
           {{ t('adminCompliance.inputLabel') }}
         </label>
         <p class="rounded-md bg-elevated px-3 py-2 font-mono text-sm text-highlighted">{{ expectedPhrase }}</p>
-        <Input
-          id="admin-compliance-phrase"
-          v-model="typedPhrase"
-          :placeholder="t('adminCompliance.inputPlaceholder')"
-          autocomplete="off"
-          :disabled="complianceStore.submitting"
-          :error="inputError"
-          @enter="submit"
-        />
+        <UFormField :error="inputError || false">
+          <UInput
+            id="admin-compliance-phrase"
+            v-model="typedPhrase"
+            class="w-full"
+            :placeholder="t('adminCompliance.inputPlaceholder')"
+            autocomplete="off"
+            :disabled="complianceStore.submitting"
+            @keyup.enter="submit"
+          />
+        </UFormField>
       </div>
 
       <p class="text-xs leading-5 text-muted">
@@ -61,7 +63,7 @@
         <UButton
           color="neutral"
           variant="subtle"
-          icon="i-lucide-log-out"
+          icon="i-kubai-log-out"
           :label="t('adminCompliance.logout')"
           :disabled="complianceStore.submitting"
           class="justify-center"
@@ -84,7 +86,6 @@ import { computed, ref, watch } from 'vue'
 import { marked } from 'marked'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import Input from '@/components/common/Input.vue'
 import { useAppStore, useAuthStore } from '@/stores'
 import { useAdminComplianceStore } from '@/stores/adminCompliance'
 import { getLocale } from '@/i18n'

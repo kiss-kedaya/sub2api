@@ -3,7 +3,7 @@
     <UAlert
       color="info"
       variant="subtle"
-      icon="i-lucide-shield-check"
+      icon="i-kubai-shield-check"
       :title="t('subsiteAdmin.finance.bonusCodes.zeroCostBadge')"
       :description="t('subsiteAdmin.finance.bonusCodes.isolationNote')"
     />
@@ -26,7 +26,7 @@
           </div>
           <UButton
             color="primary"
-            icon="i-lucide-gift"
+            icon="i-kubai-gift"
             class="w-full shrink-0 justify-center sm:w-auto"
             :disabled="readOnly"
             :label="t('subsiteAdmin.finance.bonusCodes.createButton')"
@@ -48,7 +48,7 @@
               size="xs"
               color="success"
               variant="soft"
-              icon="i-lucide-copy"
+              icon="i-kubai-copy"
               :label="t('subsiteAdmin.finance.bonusCodes.copyAll')"
               data-testid="copy-all-bonus-codes-btn"
               @click="copyAllIssuedCodes"
@@ -97,7 +97,7 @@
             size="xs"
             color="error"
             variant="subtle"
-            icon="i-lucide-ban"
+            icon="i-kubai-ban"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.revoke')"
             data-testid="bonus-codes-batch-revoke-btn"
@@ -126,7 +126,7 @@
                 size="xs"
                 color="neutral"
                 variant="ghost"
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 square
                 :aria-label="t('subsiteAdmin.finance.bonusCodes.copyCode')"
                 @click="copySingleCode(row.code)"
@@ -190,7 +190,7 @@
           </template>
 
           <template #empty>
-            <EmptyState icon="i-lucide-gift" :title="t('subsiteAdmin.finance.bonusCodes.empty')" />
+            <EmptyState icon="i-kubai-gift" :title="t('subsiteAdmin.finance.bonusCodes.empty')" />
           </template>
         </DataTable>
       </div>
@@ -216,7 +216,7 @@
         <UAlert
           color="success"
           variant="subtle"
-          icon="i-lucide-sparkles"
+          icon="i-kubai-sparkles"
           :description="t('subsiteAdmin.finance.bonusCodes.ownerCostPreview', {
             count: form.count || 0,
             value: formatSubsiteUsd(form.value || 0),

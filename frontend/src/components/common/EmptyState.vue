@@ -27,7 +27,7 @@
           color="neutral"
           variant="outline"
           size="md"
-          icon="i-lucide-rotate-ccw"
+          icon="i-kubai-rotate-ccw"
           class="max-sm:min-h-11"
           :label="resolvedResetText"
           data-test="empty-state-reset"
@@ -41,7 +41,7 @@
             size="lg"
             class="max-sm:min-h-11"
             :to="actionTo"
-            :icon="actionIcon ? 'i-lucide-plus' : undefined"
+            :icon="actionIcon ? 'i-kubai-plus' : undefined"
             :label="actionText"
             @click="!actionTo && $emit('action')"
           />
@@ -82,7 +82,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const displayTitle = computed(() => props.title || props.message || t('common.noData'))
-const defaultIconName = computed(() => (props.variant === 'search' ? 'i-lucide-search-x' : 'i-lucide-inbox'))
+const defaultIconName = computed(() => (props.variant === 'search' ? 'i-kubai-search-x' : 'i-kubai-inbox'))
 const showResetAction = computed(() => props.showReset || props.variant === 'search' || Boolean(props.resetText))
 const resolvedResetText = computed(() => {
   if (props.resetText) return props.resetText

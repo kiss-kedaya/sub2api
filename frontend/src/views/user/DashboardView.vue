@@ -47,7 +47,7 @@
         color="error"
         variant="subtle"
         orientation="horizontal"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="t('dashboard.loadFailed')"
       >
         <template #actions>
@@ -65,7 +65,7 @@
         >
           <div class="flex min-w-0 items-start gap-3">
             <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-success/15 text-success ring-1 ring-inset ring-success/25">
-              <UIcon name="i-lucide-gift" class="size-4.5" aria-hidden="true" />
+              <UIcon name="i-kubai-gift" class="size-4.5" aria-hidden="true" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -95,7 +95,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-list"
+              icon="i-kubai-list"
               class="shrink-0 max-sm:min-h-11"
               data-testid="dashboard-subsite-bonus-ledger-btn"
               @click="openSubsiteBonusLedger"
@@ -109,7 +109,7 @@
           color="warning"
           variant="subtle"
           orientation="horizontal"
-          icon="i-lucide-snowflake"
+          icon="i-kubai-snowflake"
           :title="t('billing.balanceDisabledTitle')"
           :description="t('billing.balanceDisabledNotice')"
           data-testid="dashboard-balance-disabled-alert"
@@ -120,7 +120,7 @@
           color="warning"
           variant="subtle"
           orientation="horizontal"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('redeem.negativeBalanceTitle')"
           :description="t('redeem.negativeBalanceNotice')"
           data-testid="dashboard-negative-balance"
@@ -133,7 +133,7 @@
         >
           <div class="flex min-w-0 items-center gap-3">
             <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-              <UIcon name="i-lucide-users-round" class="size-4.5" aria-hidden="true" />
+              <UIcon name="i-kubai-users-round" class="size-4.5" aria-hidden="true" />
             </div>
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
@@ -158,7 +158,7 @@
               size="sm"
               color="primary"
               variant="soft"
-              icon="i-lucide-arrow-right"
+              icon="i-kubai-arrow-right"
               class="max-sm:min-h-11"
             >
               {{ t('teams.adapters.openActiveTeam', { name: activeTeamName }) }}
@@ -180,9 +180,9 @@
         <div class="divide-y divide-default overflow-hidden rounded-lg bg-default ring ring-default">
           <UCollapsible v-if="!authStore.isSimpleMode" :open="platformsOpen" data-detail="platforms" @update:open="setPlatformsOpen">
             <UButton v-bind="foldTrigger">
-              <UIcon name="i-lucide-layout-grid" class="size-4 shrink-0 text-muted" />
+              <UIcon name="i-kubai-layout-grid" class="size-4 shrink-0 text-muted" />
               <span class="min-w-0 flex-1 truncate text-start">{{ t('dashboard.platformBreakdown') }}</span>
-              <UIcon name="i-lucide-chevron-down" :class="foldChevron" />
+              <UIcon name="i-kubai-chevron-down" :class="foldChevron" />
             </UButton>
             <template #content>
             <div class="border-t border-default px-4 pb-4 sm:px-5">
@@ -194,7 +194,7 @@
                 color="error"
                 variant="subtle"
                 orientation="horizontal"
-                icon="i-lucide-circle-alert"
+                icon="i-kubai-circle-alert"
                 :title="t('dashboard.chartsFailed')"
               >
                 <template #actions>
@@ -207,9 +207,9 @@
           </UCollapsible>
           <UCollapsible :open="recentOpen" data-detail="recent" @update:open="setRecentOpen">
             <UButton v-bind="foldTrigger">
-              <UIcon name="i-lucide-clock" class="size-4 shrink-0 text-muted" />
+              <UIcon name="i-kubai-clock" class="size-4 shrink-0 text-muted" />
               <span class="min-w-0 flex-1 truncate text-start">{{ t('dashboard.recentUsage') }}</span>
-              <UIcon name="i-lucide-chevron-down" :class="foldChevron" />
+              <UIcon name="i-kubai-chevron-down" :class="foldChevron" />
             </UButton>
             <template #content>
             <div class="border-t border-default px-4 pb-4 sm:px-5">
@@ -220,7 +220,7 @@
                 color="error"
                 variant="subtle"
                 orientation="horizontal"
-                icon="i-lucide-circle-alert"
+                icon="i-kubai-circle-alert"
                 :title="t('dashboard.chartsFailed')"
               >
                 <template #actions>
@@ -245,7 +245,7 @@
         <UAlert
           color="info"
           variant="subtle"
-          icon="i-lucide-shield-check"
+          icon="i-kubai-shield-check"
           :description="t('dashboard.bonusWallet.isolationHint')"
         />
         <div v-if="loadingBonusLedger" class="flex justify-center py-8">

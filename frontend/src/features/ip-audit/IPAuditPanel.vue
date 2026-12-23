@@ -2,12 +2,12 @@
   <section class="flex min-w-0 flex-col gap-4" data-testid="ip-audit-panel">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <p class="max-w-3xl text-sm text-muted">{{ t('ipAudit.scopeHint') }}</p>
-      <UButton :label="t('ipAudit.settings')" icon="i-lucide-settings-2" color="neutral" variant="link" class="px-0" data-testid="ip-open-settings" @click="$emit('configure')" />
+      <UButton :label="t('ipAudit.settings')" icon="i-kubai-settings" color="neutral" variant="link" class="px-0" data-testid="ip-open-settings" @click="$emit('configure')" />
     </div>
-    <UAlert color="warning" variant="subtle" icon="i-lucide-server-off" :description="t('ipAudit.externalHint')" data-testid="host-disconnected" />
+    <UAlert color="warning" variant="subtle" icon="i-kubai-cloud-off" :description="t('ipAudit.externalHint')" data-testid="host-disconnected" />
     <UCollapsible data-testid="ip-source-inventory">
       <template #default="{ open }">
-        <UButton :label="t('ipAudit.inventory')" icon="i-lucide-shield-check" color="neutral" variant="ghost" class="px-0 font-medium text-default hover:bg-transparent" trailing-icon="i-lucide-chevron-down" :ui="{ trailingIcon: ['transition-transform duration-200', open ? 'rotate-180' : ''] }" />
+        <UButton :label="t('ipAudit.inventory')" icon="i-kubai-shield-check" color="neutral" variant="ghost" class="px-0 font-medium text-default hover:bg-transparent" trailing-icon="i-kubai-chevron-down" :ui="{ trailingIcon: ['transition-transform duration-200', open ? 'rotate-180' : ''] }" />
       </template>
       <template #content>
         <ul class="mt-2 flex flex-col gap-2 text-sm">
@@ -27,7 +27,7 @@
       <fieldset :disabled="releasing" class="flex min-w-0 flex-col gap-2">
         <div class="flex flex-wrap items-center gap-1.5">
           <USelect :model-value="source" :items="sourceItems" class="min-w-48" :aria-label="t('ipAudit.source')" data-testid="audit-source" @update:model-value="onSourceSelect" />
-          <UInput v-model="ip" icon="i-lucide-search" class="w-full sm:w-56" placeholder="IP / CIDR" aria-label="IP / CIDR" maxlength="80" :disabled="source === 'admin_history' || source === 'security_penalty'" data-testid="audit-ip" />
+          <UInput v-model="ip" icon="i-kubai-search" class="w-full sm:w-56" placeholder="IP / CIDR" aria-label="IP / CIDR" maxlength="80" :disabled="source === 'admin_history' || source === 'security_penalty'" data-testid="audit-ip" />
           <UInput v-if="source === 'security_penalty'" v-model="userId" type="number" min="1" class="w-full sm:w-56" :placeholder="t('ipAudit.explicitUser')" :aria-label="t('ipAudit.explicitUser')" data-testid="audit-user" />
           <USelect v-model="stateFilter" :items="stateItems" class="min-w-36" :aria-label="t('ipAudit.state')" data-testid="audit-state" />
           <USelect v-model="sort" :items="sortItems" class="min-w-36" :aria-label="t('ipAudit.order')" :disabled="source === 'admin_history'" />
@@ -42,25 +42,25 @@
               <UBadge color="neutral" variant="outline" size="lg" :label="t('ipAudit.end')" />
               <UInput v-model="end" type="datetime-local" :aria-label="t('ipAudit.end')" />
             </UFieldGroup>
-            <UButton type="submit" :label="t('common.search')" icon="i-lucide-search" :disabled="loading || releasing" data-testid="audit-filter" />
-            <UButton :label="t('common.refresh')" icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="loading || releasing" @click="refresh" />
+            <UButton type="submit" :label="t('common.search')" icon="i-kubai-search" :disabled="loading || releasing" data-testid="audit-filter" />
+            <UButton :label="t('common.refresh')" icon="i-kubai-rotate-cw" color="neutral" variant="outline" :disabled="loading || releasing" @click="refresh" />
           </div>
           <UDropdownMenu :items="columnItems" :content="{ align: 'end' }">
-            <UButton :label="t('ipAudit.columns')" color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" />
+            <UButton :label="t('ipAudit.columns')" color="neutral" variant="outline" trailing-icon="i-kubai-settings" />
           </UDropdownMenu>
         </div>
       </fieldset>
     </form>
-    <UAlert v-if="exactSource && !applied.ip" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('ipAudit.exactHint')" />
+    <UAlert v-if="exactSource && !applied.ip" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('ipAudit.exactHint')" />
     <p v-if="source === 'security_penalty'" class="text-sm text-muted">{{ t('ipAudit.penaltyHint') }}</p>
     <p v-if="source === 'admin_history'" class="text-sm text-muted">{{ t('ipAudit.historyHint') }}</p>
     <p v-if="selectedSource && !selectedSource.can_release" class="text-sm text-muted">
       {{ t('ipAudit.readOnlyHint') }}
       <UButton v-if="selectedSource.manage_url" :to="selectedSource.manage_url" :label="t('ipAudit.sourceManagement')" color="neutral" variant="link" size="sm" class="px-0 align-baseline" />
     </p>
-    <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="error" />
-    <UAlert v-if="partial" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('ipAudit.partial')" />
-    <UAlert v-if="outcome" role="status" :color="outcome.readback === 'released' ? 'success' : 'warning'" variant="subtle" :icon="outcome.readback === 'released' ? 'i-lucide-circle-check' : 'i-lucide-triangle-alert'" :title="t(outcome.readback === 'released' ? 'ipAudit.released' : outcome.readback === 'still_present' ? 'ipAudit.stillRestricted' : 'ipAudit.unverified')" data-testid="release-outcome">
+    <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="error" />
+    <UAlert v-if="partial" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('ipAudit.partial')" />
+    <UAlert v-if="outcome" role="status" :color="outcome.readback === 'released' ? 'success' : 'warning'" variant="subtle" :icon="outcome.readback === 'released' ? 'i-kubai-circle-check' : 'i-kubai-triangle-alert'" :title="t(outcome.readback === 'released' ? 'ipAudit.released' : outcome.readback === 'still_present' ? 'ipAudit.stillRestricted' : 'ipAudit.unverified')" data-testid="release-outcome">
       <template #description>
         <p>{{ t('ipAudit.notUnrestricted') }}</p>
         <p v-if="outcome.remaining.length">{{ t('ipAudit.remaining') }}: {{ outcome.remaining.map(r => `${sourceName(r.source)} (${r.network})`).join(', ') }}</p>
@@ -91,14 +91,14 @@
       <template #time-cell="{ row }"><div class="tabular-nums">{{ date(row.original.started_at) }}<p class="text-dimmed">{{ date(row.original.expires_at) }}</p></div></template>
       <template #actions-cell="{ row }">
         <div class="flex justify-end">
-          <UButton v-if="row.original.can_release" :label="t('ipAudit.release')" icon="i-lucide-unlock" color="neutral" variant="outline" size="sm" :disabled="releasing" data-testid="release-source" @click="confirmEntry = row.original" />
-          <UBadge v-else color="neutral" variant="outline" icon="i-lucide-lock">{{ t('ipAudit.readOnly') }}</UBadge>
+          <UButton v-if="row.original.can_release" :label="t('ipAudit.release')" icon="i-kubai-lock-open" color="neutral" variant="outline" size="sm" :disabled="releasing" data-testid="release-source" @click="confirmEntry = row.original" />
+          <UBadge v-else color="neutral" variant="outline" icon="i-kubai-lock">{{ t('ipAudit.readOnly') }}</UBadge>
         </div>
       </template>
     </UTable>
     <div class="flex items-center justify-between gap-3 border-t border-default pt-4">
-      <UButton :label="t('ipAudit.previous')" icon="i-lucide-chevron-left" color="neutral" variant="outline" :disabled="loading || releasing || !previous.length" @click="previousPage" />
-      <UButton :label="t('ipAudit.next')" trailing-icon="i-lucide-chevron-right" color="neutral" variant="outline" :disabled="loading || releasing || !hasMore" data-testid="audit-next" @click="nextPage" />
+      <UButton :label="t('ipAudit.previous')" icon="i-kubai-chevron-left" color="neutral" variant="outline" :disabled="loading || releasing || !previous.length" @click="previousPage" />
+      <UButton :label="t('ipAudit.next')" trailing-icon="i-kubai-chevron-right" color="neutral" variant="outline" :disabled="loading || releasing || !hasMore" data-testid="audit-next" @click="nextPage" />
     </div>
 
     <BaseDialog :show="!!confirmEntry" :title="t('ipAudit.confirmTitle')" width="narrow" @close="!releasing && (confirmEntry = null)">

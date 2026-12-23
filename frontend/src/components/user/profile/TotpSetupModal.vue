@@ -80,7 +80,7 @@
               color="neutral"
               variant="ghost"
               size="sm"
-              icon="i-lucide-copy"
+              icon="i-kubai-copy"
               class="relative min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 justify-center"
               data-testid="totp-setup-copy"
               @click="copySecret"

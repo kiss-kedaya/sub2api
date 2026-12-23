@@ -9,7 +9,7 @@
           <template #actions>
             <UButton
               v-if="adapter.capabilities?.billingDiagnostics"
-              icon="i-lucide-calculator"
+              icon="i-kubai-calculator"
               color="neutral"
               variant="outline"
               class="max-sm:min-h-11"
@@ -19,7 +19,7 @@
             />
             <UButton
               v-if="adapter.capabilities?.billingDiagnostics"
-              icon="i-lucide-shield-check"
+              icon="i-kubai-shield-check"
               color="neutral"
               variant="outline"
               class="max-sm:min-h-11"
@@ -28,7 +28,7 @@
               @click="openPricingIntegrityModal"
             />
             <UButton
-              icon="i-lucide-plus"
+              icon="i-kubai-plus"
               :disabled="readOnly"
               class="max-sm:min-h-11 max-sm:flex-1 max-sm:justify-center"
               data-testid="channel-create-btn"
@@ -61,14 +61,14 @@
               v-if="hasActiveFilters"
               color="neutral"
               variant="ghost"
-              icon="i-lucide-rotate-ccw"
+              icon="i-kubai-rotate-ccw"
               class="max-sm:min-h-11"
               data-testid="channel-reset-filters-btn"
               :label="t('common.reset')"
               @click="resetChannelFilters"
             />
             <UButton
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               color="neutral"
               variant="outline"
               square
@@ -85,7 +85,7 @@
                 color="neutral"
                 variant="outline"
                 class="max-sm:min-h-11"
-                trailing-icon="i-lucide-settings-2"
+                trailing-icon="i-kubai-settings"
               />
             </UDropdownMenu>
           </template>
@@ -248,13 +248,13 @@
             v-if="hasActiveFilters"
             color="neutral"
             variant="ghost"
-            icon="i-lucide-rotate-ccw"
+            icon="i-kubai-rotate-ccw"
             class="max-sm:min-h-11"
             :label="t('common.reset')"
             @click="resetChannelFilters"
           />
           <UButton
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             color="neutral"
             variant="outline"
             square
@@ -271,11 +271,11 @@
               color="neutral"
               variant="outline"
               class="max-sm:min-h-11"
-              trailing-icon="i-lucide-settings-2"
+              trailing-icon="i-kubai-settings"
             />
           </UDropdownMenu>
           <UButton
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             :disabled="readOnly"
             class="max-sm:min-h-11 max-sm:flex-1 max-sm:justify-center"
             data-testid="channel-create-btn"
@@ -295,7 +295,7 @@
           size="xs"
           color="success"
           variant="subtle"
-          icon="i-lucide-check-circle-2"
+          icon="i-kubai-circle-check"
           :loading="batchRunning"
           :label="t('subsiteAdmin.batch.enable')"
           data-testid="channels-batch-enable"
@@ -305,7 +305,7 @@
           size="xs"
           color="neutral"
           variant="subtle"
-          icon="i-lucide-pause-circle"
+          icon="i-kubai-circle-pause"
           :loading="batchRunning"
           :label="t('subsiteAdmin.batch.disable')"
           data-testid="channels-batch-disable"
@@ -315,7 +315,7 @@
           size="xs"
           color="error"
           variant="subtle"
-          icon="i-lucide-trash-2"
+          icon="i-kubai-trash"
           :loading="batchRunning"
           :label="t('subsiteAdmin.batch.delete')"
           data-testid="channels-batch-delete"
@@ -651,9 +651,9 @@ const columnMenuItems = computed<DropdownMenuItem[]>(() =>
 )
 
 const statusFilterOptions = computed(() => [
-  { value: '', label: t('admin.channels.allStatus', 'All Status'), icon: 'i-lucide-layers' },
-  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+  { value: '', label: t('admin.channels.allStatus', 'All Status'), icon: 'i-kubai-layers' },
+  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-kubai-ban', iconClass: 'text-error' },
 ])
 
 const channels = ref<Channel[]>([])

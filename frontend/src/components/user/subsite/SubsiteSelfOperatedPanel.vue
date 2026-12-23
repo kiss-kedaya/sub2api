@@ -7,7 +7,7 @@
           size="sm"
           :color="activeSubtab === 'groups' ? 'primary' : 'neutral'"
           :variant="activeSubtab === 'groups' ? 'solid' : 'outline'"
-          icon="i-lucide-layers"
+          icon="i-kubai-layers"
           :label="t('subsiteAdmin.selfOperated.subtabs.groups')"
           data-testid="self-operated-subtab-groups"
           @click="switchSubtab('groups')"
@@ -16,7 +16,7 @@
           size="sm"
           :color="activeSubtab === 'accounts' ? 'primary' : 'neutral'"
           :variant="activeSubtab === 'accounts' ? 'solid' : 'outline'"
-          icon="i-lucide-server"
+          icon="i-kubai-server"
           :label="t('subsiteAdmin.selfOperated.subtabs.accounts')"
           data-testid="self-operated-subtab-accounts"
           @click="switchSubtab('accounts')"
@@ -25,7 +25,7 @@
           size="sm"
           :color="activeSubtab === 'channels' ? 'primary' : 'neutral'"
           :variant="activeSubtab === 'channels' ? 'solid' : 'outline'"
-          icon="i-lucide-sliders-horizontal"
+          icon="i-kubai-sliders"
           :label="t('subsiteAdmin.selfOperated.subtabs.channels')"
           data-testid="self-operated-subtab-channels"
           @click="switchSubtab('channels')"
@@ -34,7 +34,7 @@
           size="sm"
           :color="activeSubtab === 'monitor' ? 'primary' : 'neutral'"
           :variant="activeSubtab === 'monitor' ? 'solid' : 'outline'"
-          icon="i-lucide-activity"
+          icon="i-kubai-activity"
           :label="t('subsiteAdmin.selfOperated.subtabs.monitor')"
           data-testid="self-operated-subtab-monitor"
           @click="switchSubtab('monitor')"
@@ -43,7 +43,7 @@
           size="sm"
           :color="activeSubtab === 'proxies' ? 'primary' : 'neutral'"
           :variant="activeSubtab === 'proxies' ? 'solid' : 'outline'"
-          icon="i-lucide-globe"
+          icon="i-kubai-globe"
           :label="t('subsiteAdmin.selfOperated.subtabs.proxies')"
           data-testid="self-operated-subtab-proxies"
           @click="switchSubtab('proxies')"
@@ -67,7 +67,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
               :loading="groupsLoading"
               :disabled="groupsLoading"
@@ -79,7 +79,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-arrow-up-down"
+              icon="i-kubai-arrow-up-down"
               class="shrink-0 justify-center"
               :disabled="readOnly"
               :label="t('subsiteAdmin.pricing.sortOrder.button')"
@@ -88,7 +88,7 @@
             />
             <UButton
               color="primary"
-              icon="i-lucide-plus"
+              icon="i-kubai-plus"
               class="flex-1 justify-center sm:flex-none sm:shrink-0"
               :disabled="readOnly"
               :label="t('subsiteAdmin.selfOperated.groups.createButton')"
@@ -137,7 +137,7 @@
             size="xs"
             color="success"
             variant="subtle"
-            icon="i-lucide-check-circle-2"
+            icon="i-kubai-circle-check"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.enable')"
             data-testid="self-operated-groups-batch-enable"
@@ -147,7 +147,7 @@
             size="xs"
             color="neutral"
             variant="subtle"
-            icon="i-lucide-pause-circle"
+            icon="i-kubai-circle-pause"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.disable')"
             data-testid="self-operated-groups-batch-disable"
@@ -157,7 +157,7 @@
             size="xs"
             color="primary"
             variant="subtle"
-            icon="i-lucide-arrow-left-right"
+            icon="i-kubai-arrow-left-right"
             :loading="batchRunning"
             :label="t('subsiteAdmin.selfOperated.groups.fundingModes.bonus_only')"
             data-testid="self-operated-groups-batch-bonus"
@@ -167,7 +167,7 @@
             size="xs"
             color="primary"
             variant="outline"
-            icon="i-lucide-arrow-left-right"
+            icon="i-kubai-arrow-left-right"
             :loading="batchRunning"
             :label="t('subsiteAdmin.selfOperated.groups.fundingModes.balance_only')"
             data-testid="self-operated-groups-batch-balance"
@@ -177,7 +177,7 @@
             size="xs"
             color="error"
             variant="subtle"
-            icon="i-lucide-trash-2"
+            icon="i-kubai-trash"
             :loading="batchRunning"
             :label="t('subsiteAdmin.batch.delete')"
             data-testid="self-operated-groups-batch-delete"
@@ -244,7 +244,7 @@
                 size="xs"
                 color="neutral"
                 variant="ghost"
-                icon="i-lucide-arrow-left-right"
+                icon="i-kubai-arrow-left-right"
                 square
                 :disabled="readOnly"
                 :title="t('subsiteAdmin.selfOperated.groups.switchModeConfirmTitle')"
@@ -364,7 +364,7 @@
                 size="xs"
                 color="primary"
                 variant="subtle"
-                icon="i-lucide-link"
+                icon="i-kubai-link"
                 :disabled="readOnly"
                 :label="t('subsiteAdmin.selfOperated.groups.bindAccountsButton')"
                 :data-testid="`bind-self-operated-group-accounts-${row.id}`"
@@ -374,7 +374,7 @@
                 size="xs"
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-list-ordered"
+                icon="i-kubai-list-ordered"
                 :disabled="readOnly || (row.account_count ?? 0) === 0"
                 :title="t('subsiteAdmin.selfOperated.groups.autoPriorityHint')"
                 :label="t('subsiteAdmin.selfOperated.groups.autoPriorityButton')"
@@ -409,7 +409,7 @@
           </template>
 
           <template #empty>
-            <EmptyState icon="i-lucide-layers" :title="t('subsiteAdmin.selfOperated.groups.empty')" />
+            <EmptyState icon="i-kubai-layers" :title="t('subsiteAdmin.selfOperated.groups.empty')" />
           </template>
         </DataTable>
       </div>
@@ -660,7 +660,7 @@
             class="flex items-start gap-1.5 text-xs leading-relaxed text-warning"
             data-testid="self-operated-group-auto-priority-warning"
           >
-            <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
+            <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
             <span>{{ t('subsiteAdmin.selfOperated.groups.autoPriorityByRateSharedWarning') }}</span>
           </p>
         </div>
@@ -734,7 +734,7 @@
             size="xs"
             color="primary"
             variant="soft"
-            icon="i-lucide-clock-3"
+            icon="i-kubai-clock"
             :label="t('subsiteAdmin.selfOperated.groups.gotoChannelsButton')"
             data-testid="group-modal-goto-channels-btn"
             @click="goToChannelsFromGroupModal"
@@ -768,14 +768,14 @@
         <UAlert
           color="info"
           variant="subtle"
-          icon="i-lucide-info"
+          icon="i-kubai-info"
           :description="t('subsiteAdmin.selfOperated.groups.bindAccountsHint', { platform: bindingGroup.platform })"
         />
         <UAlert
           v-if="selectedLossRiskCount > 0"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           data-testid="bind-accounts-loss-summary"
           :description="t('subsiteAdmin.selfOperated.groups.bindLossSummaryWarning', {
             count: selectedLossRiskCount,

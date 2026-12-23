@@ -6,17 +6,17 @@
         <p class="wallet-security__hint mt-1 text-sm text-muted">{{ t('admin.crypto.walletSecurityScope') }}</p>
       </div>
       <p v-if="!status && loading" role="status" class="text-sm text-muted">{{ t('common.loading') }}</p>
-      <UAlert v-if="error" role="alert" class="wallet-security__error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
+      <UAlert v-if="error" role="alert" class="wallet-security__error" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="error" />
       <template v-if="status">
         <div class="wallet-security__badges flex flex-wrap gap-2">
-          <UBadge v-if="status.locked || status.deposits_paused" color="error" variant="subtle" icon="i-lucide-lock">{{ t('admin.crypto.walletSecurityLocked') }}</UBadge>
-          <UBadge v-else :color="status.enabled ? status.initialized ? 'success' : 'warning' : 'neutral'" variant="subtle" icon="i-lucide-shield-check">
+          <UBadge v-if="status.locked || status.deposits_paused" color="error" variant="subtle" icon="i-kubai-lock">{{ t('admin.crypto.walletSecurityLocked') }}</UBadge>
+          <UBadge v-else :color="status.enabled ? status.initialized ? 'success' : 'warning' : 'neutral'" variant="subtle" icon="i-kubai-shield-check">
             {{ t(status.enabled ? status.initialized ? 'admin.crypto.walletSecurityMonitoring' : 'admin.crypto.walletSecurityInitializing' : 'admin.crypto.walletSecurityDisabled') }}
           </UBadge>
           <UBadge v-if="status.deposits_paused" color="error" variant="subtle">{{ t('admin.crypto.walletSecurityDepositsPaused') }}</UBadge>
-          <UBadge v-if="status.alert_pending" role="status" color="warning" variant="subtle" icon="i-lucide-bell">{{ t('admin.crypto.walletSecurityAlertPending') }}</UBadge>
+          <UBadge v-if="status.alert_pending" role="status" color="warning" variant="subtle" icon="i-kubai-bell">{{ t('admin.crypto.walletSecurityAlertPending') }}</UBadge>
         </div>
-        <UAlert v-if="status.locked || status.deposits_paused" color="error" variant="subtle" icon="i-lucide-triangle-alert">
+        <UAlert v-if="status.locked || status.deposits_paused" color="error" variant="subtle" icon="i-kubai-triangle-alert">
           <template #description>
             <dl class="wallet-security__details grid gap-2 text-sm">
               <div class="grid gap-1 sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3"><dt class="text-muted">{{ t('admin.crypto.walletSecurityReason') }}</dt><dd class="wrap-anywhere text-default">{{ reasonText(status.reason) }}</dd></div>
@@ -35,7 +35,7 @@
     <CryptoForwarderPanel ref="forwarderPanel" :auto-load="false" />
     <BaseDialog :show="confirmOpen" :title="t('admin.crypto.walletSecurityRecoveryTitle')" @close="closeConfirmation">
       <form id="wallet-security-recover-form" class="space-y-4 text-sm" @submit.prevent="confirmRecovery">
-        <UAlert color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.crypto.walletSecurityRecoveryWarning')" />
+        <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.walletSecurityRecoveryWarning')" />
         <UFormField :label="t('admin.crypto.walletSecurityRecoveryConfirmation')">
           <UInput id="wallet-security-confirmation" v-model="confirmation" type="text" autocomplete="off" spellcheck="false" :disabled="recovering" class="w-full" :ui="{ base: 'font-mono' }" />
         </UFormField>

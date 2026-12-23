@@ -5,7 +5,7 @@
       <div v-if="!editor" ref="listView" class="flex flex-col gap-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <UBadge color="neutral" variant="subtle">{{ tr('ruleCount', { count: rules.length }) }}</UBadge>
-          <UButton :label="tr('newRule')" icon="i-lucide-plus" size="sm" data-risk-focus="add-rule" data-testid="risk-add-rule" @click="openEditor(null)" />
+          <UButton :label="tr('newRule')" icon="i-kubai-plus" size="sm" data-risk-focus="add-rule" data-testid="risk-add-rule" @click="openEditor(null)" />
         </div>
         <UTable v-if="rules.length" :data="rules" :columns="ruleColumns" :caption="tr('blacklist')" class="min-w-0" :ui="tableUi" data-testid="risk-blacklist-table">
           <template #network-cell="{ row }">
@@ -18,8 +18,8 @@
           <template #expires-cell="{ row }">{{ row.original.expires_at ? new Date(row.original.expires_at * 1000).toLocaleString() : tr('permanent') }}</template>
           <template #actions-cell="{ row }">
             <div class="flex justify-end gap-1">
-              <UButton icon="i-lucide-pencil" color="neutral" variant="ghost" size="sm" square :aria-label="`${tr('edit')} ${row.original.network}`" :title="tr('edit')" :data-testid="`risk-rule-edit-${row.index}`" :data-rule-key="row.original.key" @click="openEditor(row.original)" />
-              <UButton icon="i-lucide-trash-2" color="error" variant="ghost" size="sm" square :aria-label="`${tr('remove')} ${row.original.network}`" :title="tr('remove')" :data-testid="`risk-rule-remove-${row.index}`" @click="rules.splice(row.index, 1)" />
+              <UButton icon="i-kubai-pencil" color="neutral" variant="ghost" size="sm" square :aria-label="`${tr('edit')} ${row.original.network}`" :title="tr('edit')" :data-testid="`risk-rule-edit-${row.index}`" :data-rule-key="row.original.key" @click="openEditor(row.original)" />
+              <UButton icon="i-kubai-trash" color="error" variant="ghost" size="sm" square :aria-label="`${tr('remove')} ${row.original.network}`" :title="tr('remove')" :data-testid="`risk-rule-remove-${row.index}`" @click="rules.splice(row.index, 1)" />
             </div>
           </template>
         </UTable>

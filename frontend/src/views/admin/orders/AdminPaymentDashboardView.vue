@@ -13,7 +13,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             :disabled="loading"
             :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"

@@ -18,14 +18,14 @@
         v-if="cryptoUnavailableKey"
         color="error"
         variant="subtle"
-        icon="i-lucide-shield-alert"
+        icon="i-kubai-shield-alert"
         :title="t('admin.crypto.signer.insecureTitle')"
         :description="t(cryptoUnavailableKey)"
         data-testid="signer-wizard-unavailable"
       />
 
       <p v-else-if="generating" role="status" class="flex items-center gap-2 text-muted" data-testid="signer-wizard-generating">
-        <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />
+        <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin" />
         {{ t('admin.crypto.signer.wizard.generating') }}
       </p>
 
@@ -51,7 +51,7 @@
             input-id="signer-wizard-old-c"
             :disabled="busy"
           />
-          <UAlert v-if="recoverError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="recoverError" />
+          <UAlert v-if="recoverError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="recoverError" />
           <div class="flex justify-end">
             <UButton :disabled="busy || !oldShareB.trim() || !oldShareC.trim()" data-testid="signer-wizard-recover-action" @click="recoverOldKey">
               {{ busy ? t('common.loading') : t('admin.crypto.signer.wizard.recoverAction') }}
@@ -74,8 +74,8 @@
             :autofocus="false"
             @complete="onTotpComplete"
           />
-          <UAlert v-if="authError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="authError" />
-          <UAlert v-else-if="submitError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="submitError" />
+          <UAlert v-if="authError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="authError" />
+          <UAlert v-else-if="submitError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="submitError" />
           <div class="flex justify-end">
             <UButton :disabled="busy || totpCode.length !== 6" data-testid="signer-wizard-auth-next" @click="openRisk">
               {{ t('admin.crypto.signer.wizard.authAction') }}
@@ -85,7 +85,7 @@
 
         <!-- Step: the one-time shares. Both are shown here and never again. -->
         <section v-else-if="step === 'reveal'" class="space-y-4" data-testid="signer-wizard-reveal">
-          <UAlert color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="t('admin.crypto.signer.wizard.revealTitle')" :description="t('admin.crypto.signer.wizard.revealWarning')" />
+          <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.crypto.signer.wizard.revealTitle')" :description="t('admin.crypto.signer.wizard.revealWarning')" />
           <ShardRevealCard
             v-if="shareB"
             :share-text="shareB"
@@ -112,7 +112,7 @@
 
         <!-- Step: type one share back; submission only happens after it matches. -->
         <section v-else-if="step === 'confirm'" class="space-y-4" data-testid="signer-wizard-confirm">
-          <UAlert color="warning" variant="subtle" icon="i-lucide-clipboard-check" :title="t('admin.crypto.signer.wizard.confirmTitle')" :description="t('admin.crypto.signer.wizard.confirmHint')" />
+          <UAlert color="warning" variant="subtle" icon="i-kubai-clipboard-check" :title="t('admin.crypto.signer.wizard.confirmTitle')" :description="t('admin.crypto.signer.wizard.confirmHint')" />
           <ShareInputPanel
             v-model="backfillText"
             :crypto="crypto"
@@ -131,7 +131,7 @@
             />
             <p class="text-xs text-muted">{{ t('admin.crypto.signer.wizard.submitTotpHint') }}</p>
           </div>
-          <UAlert v-if="submitError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="submitError" />
+          <UAlert v-if="submitError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="submitError" />
           <div class="flex justify-end">
             <UButton :disabled="busy || !backfillText.trim() || submitTotpCode.length !== 6" data-testid="signer-wizard-submit" @click="submit">
               {{ busy ? t('admin.crypto.signer.wizard.submitting') : t('admin.crypto.signer.wizard.confirmAction') }}
@@ -141,7 +141,7 @@
 
         <!-- Step: done; the shares are already wiped. -->
         <section v-else-if="step === 'done'" class="space-y-4" data-testid="signer-wizard-done">
-          <UAlert color="success" variant="subtle" icon="i-lucide-circle-check" :title="t('admin.crypto.signer.wizard.doneTitle')" :description="t('admin.crypto.signer.wizard.doneHint')" />
+          <UAlert color="success" variant="subtle" icon="i-kubai-circle-check" :title="t('admin.crypto.signer.wizard.doneTitle')" :description="t('admin.crypto.signer.wizard.doneHint')" />
           <dl class="grid gap-2 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
             <dt class="text-muted">{{ t('admin.crypto.signer.vaultVersion') }}</dt>
             <dd class="text-default">{{ doneStatus?.vault_version ?? '—' }}</dd>
@@ -169,7 +169,7 @@
   />
 
   <BaseDialog :show="discardOpen" :title="t('admin.crypto.signer.wizard.closeTitle')" @close="discardOpen = false">
-    <UAlert color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.crypto.signer.wizard.closeWarning')" />
+    <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.signer.wizard.closeWarning')" />
     <template #footer>
       <UButton color="neutral" variant="subtle" data-testid="signer-wizard-stay" @click="discardOpen = false">{{ t('admin.crypto.signer.wizard.closeStay') }}</UButton>
       <UButton color="error" data-testid="signer-wizard-discard" @click="discardAndClose">{{ t('admin.crypto.signer.wizard.closeConfirm') }}</UButton>

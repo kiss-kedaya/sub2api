@@ -10,7 +10,7 @@
       <div class="rounded-xl border border-default bg-elevated/60 p-3.5">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
-            <UIcon name="i-lucide-receipt-text" class="size-4 text-primary" />
+            <UIcon name="i-kubai-receipt" class="size-4 text-primary" />
             <span class="text-sm font-semibold text-highlighted">
               {{ t('invoice.applyModal.selectedSummary', { count: totalSelectedCount }) }}
             </span>
@@ -132,7 +132,7 @@
           >
             <span>{{ t('invoice.applyModal.optionalFieldsToggle') }}</span>
             <UIcon
-              :name="showOptionalFields ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+              :name="showOptionalFields ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
               class="size-4"
             />
           </button>
@@ -154,7 +154,7 @@
           <div class="flex items-center justify-between gap-2">
             <span class="text-sm font-semibold text-highlighted">{{ t('invoice.applyModal.feeCardTitle') }}</span>
             <span v-if="previewLoading" class="inline-flex items-center gap-1.5 text-xs text-muted">
-              <UIcon name="i-lucide-loader-2" class="size-3.5 animate-spin" />
+              <UIcon name="i-kubai-loader-circle" class="size-3.5 animate-spin" />
               {{ t('common.loading') }}
             </span>
             <span v-else-if="options?.processing_days" class="text-xs text-muted">
@@ -251,7 +251,7 @@
         </UButton>
         <UButton
           color="primary"
-          icon="i-lucide-file-check-2"
+          icon="i-kubai-file-check"
           class="h-10 rounded-xl px-4"
           :loading="submitting"
           :disabled="!canSubmit"

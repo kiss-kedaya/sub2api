@@ -37,7 +37,7 @@
               <span v-if="files.length > 1"> · {{ fileListTitle }}</span>
             </div>
           </div>
-          <UButton color="neutral" variant="outline" icon="i-lucide-upload" class="shrink-0" :label="t('common.chooseFile')" @click="openFilePicker" />
+          <UButton color="neutral" variant="outline" icon="i-kubai-upload" class="shrink-0" :label="t('common.chooseFile')" @click="openFilePicker" />
         </div>
         <input
           ref="fileInput"

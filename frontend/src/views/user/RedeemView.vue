@@ -3,7 +3,7 @@
     <div class="signal-account-page mx-auto max-w-3xl space-y-4 sm:space-y-6">
       <UserPageHeader flush :title="t('redeem.title')">
         <template v-if="hasRouter" #actions>
-          <UButton to="/billing" color="neutral" variant="outline" icon="i-lucide-receipt-text">{{ t('billing.rechargeChannels.viewBilling') }}</UButton>
+          <UButton to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">{{ t('billing.rechargeChannels.viewBilling') }}</UButton>
         </template>
       </UserPageHeader>
 
@@ -46,7 +46,7 @@
         v-if="showSubsiteBonusCard"
         color="info"
         variant="subtle"
-        icon="i-lucide-gift"
+        icon="i-kubai-gift"
         :description="t('redeem.bonusIsolationBanner')"
         data-testid="redeem-subsite-bonus-banner"
       />
@@ -56,10 +56,10 @@
         data-test="redeem-team-billing-hint"
       >
         <span class="inline-flex items-center gap-2">
-          <UIcon name="i-lucide-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <UIcon name="i-kubai-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
           {{ t('teams.adapters.fundTeamHint') }}
         </span>
-        <UButton :to="teamBillingTarget" size="xs" color="primary" variant="link" trailing-icon="i-lucide-arrow-right">
+        <UButton :to="teamBillingTarget" size="xs" color="primary" variant="link" trailing-icon="i-kubai-arrow-right">
           {{ t('teams.adapters.goToTeamBilling') }}
         </UButton>
       </div>
@@ -70,7 +70,7 @@
         v-if="isNegativeBalance"
         color="error"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :title="t('redeem.negativeBalanceTitle')"
         :description="t('redeem.negativeBalanceNotice')"
         data-testid="negative-balance-notice"
@@ -89,7 +89,7 @@
               type="text"
               required
               size="xl"
-              icon="i-lucide-gift"
+              icon="i-kubai-gift"
               class="w-full"
               :placeholder="t('redeem.redeemCodePlaceholder')"
               :disabled="submitting"
@@ -105,7 +105,7 @@
             size="xl"
             block
             :loading="submitting"
-            :icon="submitting ? 'i-lucide-loader-circle' : 'i-lucide-circle-check'"
+            :icon="submitting ? 'i-kubai-loader-circle' : 'i-kubai-circle-check'"
             :ui="{ leadingIcon: submitting ? 'animate-spin motion-reduce:animate-none' : '' }"
             :disabled="!redeemCode.trim() || submitting"
             data-testid="redeem-submit"
@@ -127,14 +127,14 @@
           role="alert"
           color="error"
           variant="subtle"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :title="t('redeem.redeemFailed')"
           :description="errorMessage"
         />
       </div>
 
       <!-- Information Card -->
-      <UAlert color="neutral" variant="subtle" icon="i-lucide-info" :title="t('redeem.aboutCodes')">
+      <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :title="t('redeem.aboutCodes')">
         <template #description>
           <ul class="mt-1 list-outside list-disc space-y-1 pl-4">
             <li>{{ t('redeem.codeRule1') }}</li>
@@ -161,7 +161,7 @@
         <div class="px-5 py-4 sm:px-6" :aria-busy="loadingHistory" data-testid="redeem-history">
           <!-- Loading State -->
           <div v-if="showHistorySpinner" class="flex items-center justify-center py-8">
-            <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin motion-reduce:animate-none text-muted" />
+            <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin motion-reduce:animate-none text-muted" />
           </div>
 
           <div v-else-if="loadingHistory && history.length === 0 && !hasLoadedHistoryOnce" class="min-h-24" />
@@ -268,7 +268,7 @@
           <!-- Empty State -->
           <div v-else class="flex flex-col items-center py-8 text-center">
             <div class="mb-3 flex size-12 items-center justify-center rounded-lg bg-elevated">
-              <UIcon name="i-lucide-clock" class="size-6 text-dimmed" />
+              <UIcon name="i-kubai-clock" class="size-6 text-dimmed" />
             </div>
             <p class="text-sm text-muted">
               {{ t('redeem.historyWillAppear') }}
@@ -320,7 +320,7 @@
       @close="showRedeemResult = false"
     >
       <div v-if="redeemResult" data-testid="redeem-result-modal-content" class="space-y-4">
-        <UAlert color="success" variant="subtle" icon="i-lucide-circle-check">
+        <UAlert color="success" variant="subtle" icon="i-kubai-circle-check">
           <template #description>
             <div v-if="redeemResult.type === 'balance'" class="space-y-2">
               <p class="font-semibold tabular-nums">

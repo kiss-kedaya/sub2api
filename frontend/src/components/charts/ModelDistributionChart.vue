@@ -91,7 +91,7 @@
               @click.stop="toggleBreakdown('model', row.original.model)"
             >
               <UIcon
-                :name="expandedKey === `model-${row.original.model}` ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+                :name="expandedKey === `model-${row.original.model}` ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
                 class="size-3 shrink-0"
               />
               <span class="truncate">{{ row.original.model }}</span>

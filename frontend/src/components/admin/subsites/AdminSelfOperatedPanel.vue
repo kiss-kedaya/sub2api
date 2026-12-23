@@ -13,7 +13,7 @@
               size="sm"
               :color="activeSubtab === 'groups' ? 'primary' : 'neutral'"
               :variant="activeSubtab === 'groups' ? 'solid' : 'outline'"
-              icon="i-lucide-layers"
+              icon="i-kubai-layers"
               :label="t('admin.subsites.selfOperated.subtabs.groups')"
               data-testid="admin-self-operated-subtab-groups"
               @click="switchSubtab('groups')"
@@ -22,7 +22,7 @@
               size="sm"
               :color="activeSubtab === 'accounts' ? 'primary' : 'neutral'"
               :variant="activeSubtab === 'accounts' ? 'solid' : 'outline'"
-              icon="i-lucide-server"
+              icon="i-kubai-server"
               :label="t('admin.subsites.selfOperated.subtabs.accounts')"
               data-testid="admin-self-operated-subtab-accounts"
               @click="switchSubtab('accounts')"
@@ -141,7 +141,7 @@
           </template>
 
           <template #empty>
-            <EmptyState icon="i-lucide-layers" :title="t('admin.subsites.selfOperated.groups.empty')" />
+            <EmptyState icon="i-kubai-layers" :title="t('admin.subsites.selfOperated.groups.empty')" />
           </template>
         </DataTable>
       </div>
@@ -210,7 +210,7 @@
           </template>
 
           <template #empty>
-            <EmptyState icon="i-lucide-server" :title="t('admin.subsites.selfOperated.accounts.empty')" />
+            <EmptyState icon="i-kubai-server" :title="t('admin.subsites.selfOperated.accounts.empty')" />
           </template>
         </DataTable>
       </div>

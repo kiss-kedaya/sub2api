@@ -14,7 +14,7 @@
             size="xs"
             color="neutral"
             variant="outline"
-            icon="i-lucide-rotate-ccw"
+            icon="i-kubai-rotate-ccw"
             class="shrink-0"
             :disabled="readOnly"
             :label="t('subsiteAdmin.users.clawbackButton')"
@@ -76,7 +76,7 @@
             </div>
             <UButton
               color="primary"
-              icon="i-lucide-ticket-plus"
+              icon="i-kubai-ticket"
               class="w-full shrink-0 justify-center sm:w-auto"
               :label="t('subsiteAdmin.finance.createRedeemButton')"
               data-testid="open-create-redeem-btn"
@@ -91,7 +91,7 @@
                 size="xs"
                 color="primary"
                 variant="soft"
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 :label="t('common.copy')"
                 @click="copyValue(lastGeneratedCodes.map((c) => c.code).join('\n'))"
               />
@@ -117,7 +117,7 @@
               size="xs"
               color="error"
               variant="subtle"
-              icon="i-lucide-ban"
+              icon="i-kubai-ban"
               :loading="batchRunningRedeemCodes"
               :label="t('subsiteAdmin.batch.revoke')"
               data-testid="redeem-codes-batch-revoke"
@@ -184,7 +184,7 @@
 
             <template #empty>
               <EmptyState
-                icon="i-lucide-ticket"
+                icon="i-kubai-ticket"
                 :title="t('subsiteAdmin.finance.redeemEmpty')"
                 :action-text="t('subsiteAdmin.finance.createRedeemButton')"
                 @action="createRedeemOpen = true"
@@ -234,7 +234,7 @@
         <UAlert
           color="primary"
           variant="subtle"
-          icon="i-lucide-calculator"
+          icon="i-kubai-calculator"
           :title="t('subsiteAdmin.finance.totalDeductionPreview', {
             total: formatSubsiteUsd((redeemForm.value || 0) * (redeemForm.count || 0)),
             value: formatSubsiteUsd(redeemForm.value || 0),

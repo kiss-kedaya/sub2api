@@ -178,7 +178,7 @@ describe('admin RedeemView plaintext-once contract', () => {
     const row = wrapper.get('[data-test="code-row-1"]')
     expect(row.text()).toContain('AAAA****')
     const copyButtons = Array.from(row.element.querySelectorAll('button')).filter((button) =>
-      Boolean(button.querySelector('.i-lucide-copy'))
+      Boolean(button.querySelector('.i-kubai-copy'))
     )
     expect(copyButtons).toHaveLength(0)
     wrapper.unmount()
@@ -224,7 +224,7 @@ describe('admin RedeemView plaintext-once contract', () => {
     expect(copyButton()!.attributes('disabled')).toBeDefined()
 
     // 不再提供「下载」这种第二条明文外带通道。
-    expect(wrapper.html()).not.toContain('i-lucide-download')
+    expect(wrapper.html()).not.toContain('i-kubai-download')
     wrapper.unmount()
   })
 

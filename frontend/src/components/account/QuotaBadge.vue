@@ -33,7 +33,7 @@ const fmt = (v: number) => v.toFixed(2)
     :title="tooltip"
   >
     <span v-if="label" class="font-medium text-dimmed">{{ label }}</span>
-    <UIcon v-else name="i-lucide-wallet" class="size-3 text-dimmed" />
+    <UIcon v-else name="i-kubai-wallet" class="size-3 text-dimmed" />
     <span>${{ fmt(used) }}</span>
     <span class="text-dimmed">/</span>
     <span>${{ fmt(limit) }}</span>

@@ -7,7 +7,7 @@
       </div>
       <UButton
         color="primary"
-        icon="i-lucide-plus"
+        icon="i-kubai-plus"
         class="w-full justify-center sm:w-auto"
         :label="t('subsiteAdmin.brand.newAnnouncement')"
         data-testid="new-announcement-btn"
@@ -25,7 +25,7 @@
           size="xs"
           color="success"
           variant="subtle"
-          icon="i-lucide-check-circle-2"
+          icon="i-kubai-circle-check"
           :loading="batchRunningAnnouncements"
           :label="t('subsiteAdmin.batch.enable')"
           data-testid="announcements-batch-enable"
@@ -35,7 +35,7 @@
           size="xs"
           color="neutral"
           variant="subtle"
-          icon="i-lucide-pause-circle"
+          icon="i-kubai-circle-pause"
           :loading="batchRunningAnnouncements"
           :label="t('subsiteAdmin.batch.disable')"
           data-testid="announcements-batch-disable"
@@ -45,7 +45,7 @@
           size="xs"
           color="error"
           variant="subtle"
-          icon="i-lucide-trash-2"
+          icon="i-kubai-trash"
           :loading="batchRunningAnnouncements"
           :label="t('subsiteAdmin.batch.delete')"
           data-testid="announcements-batch-delete"
@@ -120,7 +120,7 @@
 
         <template #empty>
           <EmptyState
-            icon="i-lucide-megaphone"
+            icon="i-kubai-megaphone"
             :title="t('subsiteAdmin.brand.announcementsEmpty')"
             :action-text="t('subsiteAdmin.brand.newAnnouncement')"
             @action="openAnnouncementDialog(null)"

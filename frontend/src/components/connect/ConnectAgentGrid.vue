@@ -20,7 +20,7 @@
         <span class="mt-5 inline-flex items-center gap-1.5 text-[13.5px] font-medium text-highlighted transition-colors group-hover:text-primary">
           <span>{{ t('connectHub.agent.setupCta', { name: item.name }) }}</span>
           <UIcon
-            name="i-lucide-arrow-right"
+            name="i-kubai-arrow-right"
             class="size-3.5 transition-transform duration-150 group-hover:translate-x-0.5 motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
             aria-hidden="true"
           />

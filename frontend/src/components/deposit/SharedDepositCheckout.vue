@@ -42,7 +42,7 @@
             size="xs"
             color="primary"
             variant="outline"
-            :icon="creatingAdditional ? 'i-lucide-arrow-left' : 'i-lucide-plus'"
+            :icon="creatingAdditional ? 'i-kubai-arrow-left' : 'i-kubai-plus'"
             :data-testid="creatingAdditional ? 'shared-back-to-active' : 'shared-create-another-active'"
             @click="toggleCreateAdditional"
           >
@@ -69,7 +69,7 @@
             v-if="balanceDisabled"
             color="warning"
             variant="subtle"
-            icon="i-lucide-snowflake"
+            icon="i-kubai-snowflake"
             :title="t('deposit.shared.balanceDisabledTitle')"
             :description="t('deposit.shared.balanceDisabledNotice')"
             data-testid="shared-balance-disabled-alert"
@@ -83,7 +83,7 @@
                   <span class="font-mono text-xs text-muted">01</span>
                   <h2 class="text-sm font-semibold text-highlighted">{{ t('deposit.chooseNetwork') }}</h2>
                 </div>
-                <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-refresh-cw" @click="emit('refresh-networks')">
+                <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-rotate-cw" @click="emit('refresh-networks')">
                   {{ t('deposit.refreshNetworkStatus') }}
                 </UButton>
               </div>
@@ -110,7 +110,7 @@
                 v-if="selectedChainBlocked"
                 color="warning"
                 variant="subtle"
-                icon="i-lucide-triangle-alert"
+                icon="i-kubai-triangle-alert"
                 :description="t('deposit.networkStatusHint.' + selectedNetworkState, { network: sharedChainLabel(selectedChain) })"
               />
             </div>
@@ -178,7 +178,7 @@
               </div>
 
               <p v-if="amountValidationError" class="text-xs text-error" role="alert" data-testid="shared-amount-error">{{ amountValidationError }}</p>
-              <UAlert v-if="createError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="createError" data-testid="shared-create-error" />
+              <UAlert v-if="createError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="createError" data-testid="shared-create-error" />
 
               <!-- Compact inline estimated-credit bar for mobile (<1280px) right above CTA -->
               <div
@@ -193,7 +193,7 @@
               <UButton
                 block
                 size="lg"
-                icon="i-lucide-qr-code"
+                icon="i-kubai-qr-code"
                 class="min-h-11 justify-center font-semibold"
                 data-testid="shared-create-submit"
                 :loading="creating"

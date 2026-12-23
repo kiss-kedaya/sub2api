@@ -19,10 +19,10 @@
               :disabled="!remote || loading || mutating || globalSaving" class="disabled:cursor-wait disabled:opacity-50"
               data-testid="notifications-enabled" @update:model-value="toggleNotifications" />
           </div>
-          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" :loading="loading" :disabled="loading || thresholdLoading || mutating || globalSaving" :label="t('qualityOps.refresh')" @click="() => refresh()" />
+          <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" :loading="loading" :disabled="loading || thresholdLoading || mutating || globalSaving" :label="t('qualityOps.refresh')" @click="() => refresh()" />
         </template>
       </PageToolbar>
-      <UAlert v-if="loadError" role="alert" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="`${t('accountOps.previousData')} ${loadError}`" />
+      <UAlert v-if="loadError" role="alert" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="`${t('accountOps.previousData')} ${loadError}`" />
 
       <!-- Overview: 4 KPI cards + Burn-Rate Radar Top 5 + pending attention alerts. -->
       <section v-if="activeTab === 'overview' && remote" class="space-y-6" data-testid="account-ops-overview">
@@ -57,7 +57,7 @@
         <div class="space-y-3" data-testid="account-ops-radar">
           <div class="flex items-center justify-between gap-3">
             <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.etaRadarTitle') }}</h2>
-            <UButton color="neutral" variant="link" size="sm" trailing-icon="i-lucide-arrow-right" :to="{ path: sectionRoutes.rules, query: { filter: 'eta_1h' } }" :label="t('accountOps.viewAll')" />
+            <UButton color="neutral" variant="link" size="sm" trailing-icon="i-kubai-arrow-right" :to="{ path: sectionRoutes.rules, query: { filter: 'eta_1h' } }" :label="t('accountOps.viewAll')" />
           </div>
           <UPageCard variant="subtle" :ui="{ container: 'p-0 sm:p-0 gap-y-0' }">
             <ul class="divide-y divide-default">
@@ -109,7 +109,7 @@
         <div class="space-y-3" data-testid="account-ops-attention">
           <div class="flex items-center justify-between gap-3">
             <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.attention') }}</h2>
-            <UButton color="neutral" variant="link" size="sm" trailing-icon="i-lucide-arrow-right" :to="sectionRoutes.records" data-testid="account-ops-view-all-records" :label="t('accountOps.viewAll')" />
+            <UButton color="neutral" variant="link" size="sm" trailing-icon="i-kubai-arrow-right" :to="sectionRoutes.records" data-testid="account-ops-view-all-records" :label="t('accountOps.viewAll')" />
           </div>
           <UPageCard variant="subtle" :ui="{ container: 'p-0 sm:p-0 gap-y-0' }">
             <ul class="divide-y divide-default">
@@ -130,7 +130,7 @@
         <div class="flex flex-wrap items-center justify-between gap-3">
           <p class="text-sm text-muted">{{ t('accountOps.recordsOnceHint') }}</p>
           <div class="flex flex-wrap items-center gap-1.5">
-            <UInput v-model="query" icon="i-lucide-search" class="w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
+            <UInput v-model="query" icon="i-kubai-search" class="w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
             <USelect v-model="kind" :items="kindItems" class="min-w-36" :aria-label="t('accountOps.alertTypes')" />
             <USelect v-model="phase" :items="phaseItems" class="min-w-28" :aria-label="t('accountOps.eventPhase')" />
           </div>
@@ -189,7 +189,7 @@
           </UTable>
         </div>
         <div v-if="!filteredEvents.length" class="flex min-h-64 flex-col items-center justify-center gap-2 p-8 text-center">
-          <UIcon name="i-lucide-bell" class="size-8 text-dimmed" />
+          <UIcon name="i-kubai-bell" class="size-8 text-dimmed" />
           <p class="text-sm text-highlighted">{{ t(loading ? 'common.loading' : events.length ? 'accountOps.noMatchingRecords' : 'accountOps.empty') }}</p>
           <p class="max-w-lg text-xs leading-5 text-muted">{{ t('accountOps.recordsEmptyHint') }}</p>
           <div class="mt-1 flex flex-wrap justify-center gap-2">
@@ -213,7 +213,7 @@
               <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.customChannels') }}</h2>
               <p class="mt-1 text-sm text-muted">{{ t('accountOps.channelSummaryHint') }}</p>
             </div>
-            <UButton color="neutral" variant="outline" icon="i-lucide-plus" :disabled="!canAddChannel" data-testid="account-ops-add-channel" :label="t('accountOps.addChannel')" @click="showAddChannel = true" />
+            <UButton color="neutral" variant="outline" icon="i-kubai-plus" :disabled="!canAddChannel" data-testid="account-ops-add-channel" :label="t('accountOps.addChannel')" @click="showAddChannel = true" />
           </div>
           <UPageCard variant="subtle" :ui="{ container: 'p-0 sm:p-0 gap-y-0' }">
             <ul class="divide-y divide-default">
@@ -224,8 +224,8 @@
                 </div>
                 <div class="flex items-center gap-2">
                   <UBadge color="neutral" variant="subtle" size="sm">{{ t(remote.config.recipient ? 'accountOps.channelConfigured' : 'accountOps.channelUnconfigured') }}</UBadge>
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" data-testid="edit-email-channel" :label="t('common.edit')" @click="showEmail = true" />
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" :disabled="mutating" data-testid="delete-email-channel" :aria-label="t('common.delete')" :title="t('common.delete')" @click="() => removeEmail()" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-pencil" data-testid="edit-email-channel" :label="t('common.edit')" @click="showEmail = true" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-trash" :disabled="mutating" data-testid="delete-email-channel" :aria-label="t('common.delete')" :title="t('common.delete')" @click="() => removeEmail()" />
                 </div>
               </li>
               <li v-for="(hook, index) in remote.config.webhooks" :key="hook.id" class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
@@ -235,9 +235,9 @@
                 </div>
                 <div class="flex items-center gap-2">
                   <UBadge :color="hook.enabled ? 'success' : 'neutral'" variant="subtle" size="sm">{{ t(hook.enabled ? 'accountOps.channelEnabled' : 'accountOps.channelDisabled') }}</UBadge>
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-send" :disabled="!hook.url_configured || !!testingId" :data-testid="`account-ops-webhook-test-${hook.id}`" :label="t(testingId === hook.id ? 'common.loading' : 'accountOps.testRobot')" @click="() => testWebhook(hook.id)" />
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" :data-testid="`edit-webhook-${hook.id}`" :label="t('common.edit')" @click="() => editWebhook(hook)" />
-                  <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-trash-2" :aria-label="t('common.delete')" :title="t('common.delete')" @click="() => removeWebhook(hook.id)" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-send" :disabled="!hook.url_configured || !!testingId" :data-testid="`account-ops-webhook-test-${hook.id}`" :label="t(testingId === hook.id ? 'common.loading' : 'accountOps.testRobot')" @click="() => testWebhook(hook.id)" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-pencil" :data-testid="`edit-webhook-${hook.id}`" :label="t('common.edit')" @click="() => editWebhook(hook)" />
+                  <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-trash" :aria-label="t('common.delete')" :title="t('common.delete')" @click="() => removeWebhook(hook.id)" />
                 </div>
               </li>
               <li v-if="!remote.config.recipient && !(remote.config.webhooks?.length)" class="px-4 py-6 text-center text-sm text-muted">
@@ -255,7 +255,7 @@
             <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.accountGroups') }}</h2>
             <p class="mt-1 text-sm text-muted max-sm:text-xs/5">{{ t('accountOps.accountGroupsSummary', { count: accountGroups.length }) }}</p>
           </div>
-          <UButton color="neutral" variant="outline" icon="i-lucide-pencil" class="shrink-0 max-sm:min-h-10" :disabled="thresholdLoading || mutating" data-testid="edit-account-groups" :label="t('common.edit')" @click="showGroupDialog = true" />
+          <UButton color="neutral" variant="outline" icon="i-kubai-pencil" class="shrink-0 max-sm:min-h-10" :disabled="thresholdLoading || mutating" data-testid="edit-account-groups" :label="t('common.edit')" @click="showGroupDialog = true" />
         </div>
 
         <AccountOpsRuleList
@@ -344,10 +344,10 @@ const initialRuleFilter = computed<'all' | 'eta_1h' | 'warning' | 'unknown' | 'u
   return (['all', 'eta_1h', 'warning', 'unknown', 'unconfigured'].includes(f) ? f : 'all') as 'all' | 'eta_1h' | 'warning' | 'unknown' | 'unconfigured'
 })
 const navItems = computed<NavigationMenuItem[]>(() => [
-  { label: t('accountOps.overviewTab'), icon: 'i-lucide-layout-dashboard', to: sectionRoutes.overview, exact: true, active: activeTab.value === 'overview' },
-  { label: t('accountOps.notificationChannels'), icon: 'i-lucide-send', to: sectionRoutes.channels, active: activeTab.value === 'channels' },
-  { label: t('accountOps.accountRules'), icon: 'i-lucide-list-checks', to: sectionRoutes.rules, active: activeTab.value === 'rules' },
-  { label: t('accountOps.recordsTab'), icon: 'i-lucide-bell', to: sectionRoutes.records, active: activeTab.value === 'records' }
+  { label: t('accountOps.overviewTab'), icon: 'i-kubai-layout-dashboard', to: sectionRoutes.overview, exact: true, active: activeTab.value === 'overview' },
+  { label: t('accountOps.notificationChannels'), icon: 'i-kubai-send', to: sectionRoutes.channels, active: activeTab.value === 'channels' },
+  { label: t('accountOps.accountRules'), icon: 'i-kubai-list-checks', to: sectionRoutes.rules, active: activeTab.value === 'rules' },
+  { label: t('accountOps.recordsTab'), icon: 'i-kubai-bell', to: sectionRoutes.records, active: activeTab.value === 'records' }
 ])
 const loading = ref(false), loadingMore = ref(false), mutating = ref(false)
 const thresholdAccounts = ref<AccountOpsThresholdAccount[]>([]), thresholdLoading = ref(false), thresholdReady = ref(false), thresholdError = ref('')

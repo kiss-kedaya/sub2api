@@ -24,7 +24,7 @@
         role="alert"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :description="error"
       />
       <SettingGroup>
@@ -64,7 +64,7 @@
       <UAlert
         color="warning"
         variant="subtle"
-        icon="i-lucide-info"
+        icon="i-kubai-info"
         :description="t('admin.settings.keyRotationRiskAck.auditHint')"
       />
     </SettingPanel>

@@ -51,7 +51,7 @@
           @click.stop="emit('copy-address', row.snapshot_usdt_address, copyFeedbackKey)"
         >
           <UIcon
-            :name="copiedKey === copyFeedbackKey ? 'i-lucide-check' : 'i-lucide-copy'"
+            :name="copiedKey === copyFeedbackKey ? 'i-kubai-check' : 'i-kubai-copy'"
             :class="[isAdmin ? 'size-3' : 'size-3.5', copiedKey === copyFeedbackKey ? 'text-success' : '']"
           />
         </button>
@@ -64,7 +64,7 @@
           color="info"
           variant="subtle"
           size="xs"
-          :icon="isAdmin ? 'i-lucide-qr-code' : undefined"
+          :icon="isAdmin ? 'i-kubai-qr-code' : undefined"
         >
           {{ t('payoutWithdrawals.history.methodAlipay') }}
         </UBadge>
@@ -73,7 +73,7 @@
           size="xs"
           color="neutral"
           variant="outline"
-          icon="i-lucide-scan-line"
+          icon="i-kubai-scan-line"
           :label="t('payoutWithdrawals.history.scanOrView')"
           :data-testid="`admin-withdrawal-scan-qr-${row.id}`"
           @click.stop="emit('view-qr')"
@@ -96,7 +96,7 @@
           size="xs"
           color="primary"
           variant="soft"
-          icon="i-lucide-qr-code"
+          icon="i-kubai-qr-code"
           :label="t('payoutWithdrawals.history.viewQrSnapshot')"
           :data-testid="`view-withdrawal-qr-${row.id}`"
           @click="emit('view-qr')"

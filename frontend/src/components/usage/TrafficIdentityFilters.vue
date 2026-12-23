@@ -16,7 +16,7 @@
         data-1p-ignore="true"
         data-bwignore="true"
         data-form-type="other"
-        icon="i-lucide-user"
+        icon="i-kubai-user"
         :ui="searchInputUi(Boolean(modelValue.user_id || userKeyword))"
         class="w-full"
         :placeholder="t('admin.usage.searchUserPlaceholder')"
@@ -34,7 +34,7 @@
             @mousedown.prevent
             @click="clearUser"
           >
-            <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-x" class="size-3.5" aria-hidden="true" />
           </button>
         </template>
       </UInput>
@@ -53,7 +53,7 @@
             class="ml-auto shrink-0 font-mono text-xs tabular-nums"
             :class="modelValue.user_id === user.id ? 'text-primary/80' : 'text-dimmed'"
           >#{{ user.id }}</span>
-          <UIcon v-if="modelValue.user_id === user.id" name="i-lucide-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <UIcon v-if="modelValue.user_id === user.id" name="i-kubai-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
         </button>
       </div>
       <p v-if="userError" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ t('traffic.identityFailed') }}</p>
@@ -73,7 +73,7 @@
         data-1p-ignore="true"
         data-bwignore="true"
         data-form-type="other"
-        icon="i-lucide-key-round"
+        icon="i-kubai-key-round"
         :ui="searchInputUi(Boolean(modelValue.api_key_id || keyKeyword))"
         class="w-full"
         :placeholder="t('admin.usage.searchApiKeyPlaceholder')"
@@ -91,7 +91,7 @@
             @mousedown.prevent
             @click="clearKey"
           >
-            <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-x" class="size-3.5" aria-hidden="true" />
           </button>
         </template>
       </UInput>
@@ -111,7 +111,7 @@
             class="ml-auto shrink-0 font-mono text-xs tabular-nums"
             :class="modelValue.api_key_id === key.id ? 'text-primary/80' : 'text-dimmed'"
           >#{{ key.id }}</span>
-          <UIcon v-if="modelValue.api_key_id === key.id" name="i-lucide-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+          <UIcon v-if="modelValue.api_key_id === key.id" name="i-kubai-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
         </button>
       </div>
       <p v-if="keyError" role="alert" class="mt-1 text-xs text-red-600 dark:text-red-400">{{ t('traffic.keysFailed') }}</p>

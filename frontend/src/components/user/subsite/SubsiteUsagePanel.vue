@@ -134,7 +134,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-file-down"
+              icon="i-kubai-file-down"
               :loading="exporting"
               :label="t('subsiteAdmin.usage.exportCsv')"
               data-testid="subsite-usage-export-csv"

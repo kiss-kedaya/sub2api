@@ -15,7 +15,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             class="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
             :disabled="loading"
@@ -27,7 +27,7 @@
           />
           <UButton
             color="primary"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             class="min-h-11 sm:min-h-0"
             :label="t('teams.actions.createTeam')"
             data-testid="create-team-btn"
@@ -69,7 +69,7 @@
         v-else-if="teamsLoadError && myTeams.length === 0 && pendingInvitations.length === 0"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="t('teams.states.loadFailed')"
         :description="teamsLoadError"
         data-testid="teams-error-alert"
@@ -91,7 +91,7 @@
           v-if="teamsLoadError"
           color="error"
           variant="subtle"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :title="t('teams.states.loadFailed')"
           :description="teamsLoadError"
           data-testid="teams-error-alert"
@@ -112,7 +112,7 @@
           v-if="invitesLoadError"
           color="error"
           variant="subtle"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :title="t('teams.invitations.loadFailed')"
           :description="invitesLoadError"
           data-testid="teams-invitations-error-alert"
@@ -137,7 +137,7 @@
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <UIcon name="i-lucide-mail-plus" class="size-4 text-primary" aria-hidden="true" />
+              <UIcon name="i-kubai-mail-plus" class="size-4 text-primary" aria-hidden="true" />
               <h2 class="text-sm font-semibold text-highlighted">
                 {{ t('teams.invitationsInbox.title') }}
               </h2>
@@ -199,7 +199,7 @@
         <!-- Empty State -->
         <div v-if="myTeams.length === 0" class="surface-card" data-testid="teams-empty-state">
           <EmptyState
-            icon="i-lucide-users-round"
+            icon="i-kubai-users-round"
             :title="t('teams.empty.title')"
             :description="t('teams.empty.description')"
             :action-text="t('teams.actions.createTeam')"
@@ -283,7 +283,7 @@
                 color="primary"
                 variant="soft"
                 block
-                trailing-icon="i-lucide-arrow-right"
+                trailing-icon="i-kubai-arrow-right"
                 class="min-h-11 justify-center sm:min-h-0"
                 :to="`/teams/${team.id}`"
                 :label="t('teams.actions.openWorkspace')"

@@ -23,8 +23,8 @@ const route = useRoute(), router = useRouter()
 type IPAuditTab = 'sources' | 'config'
 const activeTab = computed<IPAuditTab>(() => route.query.tab === 'config' || route.hash === '#ip-risk-settings' ? 'config' : 'sources')
 const tabs = computed(() => [
-  { value: 'sources', label: t('ipAudit.tabs.sources'), icon: 'i-lucide-shield-check' },
-  { value: 'config', label: t('ipAudit.tabs.config'), icon: 'i-lucide-settings-2' },
+  { value: 'sources', label: t('ipAudit.tabs.sources'), icon: 'i-kubai-shield-check' },
+  { value: 'config', label: t('ipAudit.tabs.config'), icon: 'i-kubai-settings' },
 ])
 const tabModel = computed({ get: () => activeTab.value, set: (value: string | number) => selectTab(value === 'config' ? 'config' : 'sources') })
 function selectTab(tab: IPAuditTab) {

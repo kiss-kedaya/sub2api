@@ -80,7 +80,7 @@ withDefaults(defineProps<{
 }>(), {
   loading: false,
   skeletonRows: 3,
-  emptyIcon: 'i-lucide-inbox',
+  emptyIcon: 'i-kubai-inbox',
   emptyTitle: '',
   emptyDescription: '',
   emptyTestId: 'transaction-list-empty',

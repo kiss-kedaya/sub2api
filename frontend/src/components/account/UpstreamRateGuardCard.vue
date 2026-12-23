@@ -86,7 +86,7 @@
       v-if="pause"
       color="error"
       variant="subtle"
-      icon="i-lucide-shield-alert"
+      icon="i-kubai-shield-alert"
       class="mt-2"
       data-testid="upstream-rate-guard-pause-alert"
       :title="t('admin.accounts.upstreamRateGuard.pausedBannerTitle')"

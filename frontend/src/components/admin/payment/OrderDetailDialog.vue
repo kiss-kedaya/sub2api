@@ -18,7 +18,7 @@
         v-if="isSubsite && rejectionInfo"
         color="warning"
         variant="subtle"
-        icon="i-lucide-circle-x"
+        icon="i-kubai-circle-x"
         :title="t('subsiteAdmin.finance.ordersRefundRejectedAlertTitle')"
         data-testid="order-refund-rejected-alert"
       >
@@ -175,7 +175,7 @@
         v-if="!isSubsite && order.refund_reject_reason"
         color="warning"
         variant="subtle"
-        icon="i-lucide-circle-x"
+        icon="i-kubai-circle-x"
         :title="t('payment.admin.refundRejectedBadge')"
         data-testid="admin-order-rejected-info"
       >

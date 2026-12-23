@@ -11,7 +11,7 @@
           color="neutral"
           variant="outline"
           size="sm"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           data-testid="crypto-overview-refresh"
           :loading="refreshing"
           :disabled="refreshing"
@@ -29,7 +29,7 @@
         >
           <div class="flex min-w-0 items-center gap-2">
             <UIcon
-              :name="segment.ok ? 'i-lucide-circle-check' : 'i-lucide-circle-alert'"
+              :name="segment.ok ? 'i-kubai-circle-check' : 'i-kubai-circle-alert'"
               class="size-4 shrink-0"
               :class="segment.ok ? 'text-success' : 'text-error'"
             />

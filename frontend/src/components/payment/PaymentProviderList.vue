@@ -5,7 +5,7 @@
   >
     <template #actions>
       <UButton
-        icon="i-lucide-refresh-cw"
+        icon="i-kubai-rotate-cw"
         color="neutral"
         variant="outline"
         square
@@ -15,14 +15,14 @@
         :aria-label="t('common.refresh')"
         @click="emit('refresh')"
       />
-      <UButton icon="i-lucide-plus" :disabled="!canCreate" data-testid="provider-create" @click="emit('create')">
+      <UButton icon="i-kubai-plus" :disabled="!canCreate" data-testid="provider-create" @click="emit('create')">
         {{ t('admin.settings.payment.createProvider') }}
       </UButton>
     </template>
 
     <!-- Loading -->
     <div v-if="loading && !providers.length" class="flex items-center justify-center py-4">
-      <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-muted" />
+      <UIcon name="i-kubai-loader-circle" class="size-5 animate-spin text-muted" />
     </div>
 
     <!-- Provider rows (draggable) -->
@@ -36,7 +36,7 @@
     >
       <div v-for="p in localProviders" :key="p.id" class="flex items-center gap-2 py-3 first:pt-0 last:pb-0">
         <UIcon
-          name="i-lucide-grip-vertical"
+          name="i-kubai-grip-vertical"
           class="drag-handle size-4 shrink-0 cursor-grab text-dimmed hover:text-muted active:cursor-grabbing"
         />
         <div class="min-w-0 flex-1">

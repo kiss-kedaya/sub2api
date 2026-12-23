@@ -21,7 +21,7 @@
 
       <!-- Single-user live reclaim preview loading -->
       <div v-if="!isBatch && previewLoading" class="space-y-2 py-1" data-testid="disable-reclaim-preview-loading">
-        <Skeleton class="h-14 w-full rounded-xl" />
+        <USkeleton class="h-14 w-full rounded-xl" />
       </div>
 
       <!-- Reclaim Policy Radio Cards -->
@@ -124,7 +124,7 @@
       </UFormField>
 
       <p v-if="reclaimMode !== 'none'" class="flex items-center gap-1.5 text-xs text-muted">
-        <UIcon name="i-lucide-shield-alert" class="size-4 shrink-0 text-warning" />
+        <UIcon name="i-kubai-shield-alert" class="size-4 shrink-0 text-warning" />
         <span>{{ t('subsiteAdmin.users.disableReclaimStepUpNote') }}</span>
       </p>
     </form>
@@ -163,7 +163,6 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
-import Skeleton from '@/components/common/Skeleton.vue'
 import { useAppStore } from '@/stores/app'
 import {
   subsiteAdminAPI,

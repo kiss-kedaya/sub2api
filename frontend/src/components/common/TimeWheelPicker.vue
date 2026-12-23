@@ -5,7 +5,7 @@
         color="neutral"
         variant="outline"
         block
-        trailing-icon="i-lucide-chevron-down"
+        trailing-icon="i-kubai-chevron-down"
         class="justify-between font-normal tabular-nums max-md:min-h-11"
         :class="value ? 'text-highlighted' : 'text-dimmed'"
         :disabled="disabled"
@@ -70,7 +70,7 @@
         color="neutral"
         variant="outline"
         block
-        trailing-icon="i-lucide-chevron-down"
+        trailing-icon="i-kubai-chevron-down"
         class="min-h-11 justify-between font-normal tabular-nums"
         :class="value ? 'text-highlighted' : 'text-dimmed'"
         :disabled="disabled"

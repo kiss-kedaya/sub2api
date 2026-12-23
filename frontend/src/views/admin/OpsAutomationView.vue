@@ -2,9 +2,9 @@
   <AppLayout>
     <div class="mx-auto w-full max-w-[1440px] min-w-0 space-y-5">
       <AdminPageHeader :title="t('opsAutomation.title')" :description="t('opsAutomation.description')">
-        <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="busy" :label="t('opsAutomation.refresh')" @click="load()" /></template>
+        <template #actions><UButton icon="i-kubai-rotate-cw" color="neutral" variant="outline" :disabled="busy" :label="t('opsAutomation.refresh')" @click="load()" /></template>
       </AdminPageHeader>
-      <UAlert v-if="error" role="alert" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="error" />
+      <UAlert v-if="error" role="alert" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="error" />
       <UAlert v-if="notice" role="status" color="success" variant="subtle" :title="notice" />
       <UAlert v-if="draft?.ramp_suspended" role="alert" color="warning" variant="subtle" :title="t('opsAutomation.rampSuspended')" />
       <form v-if="draft" class="space-y-4" @submit.prevent="save">
@@ -28,7 +28,7 @@
                 <UFormField :label="t('opsAutomation.maximum')"><UInput v-model.number="draft.ramp.maximum" class="w-full" type="number" min="1" max="10000" /></UFormField>
               </div>
               <UCollapsible class="mt-3">
-                <UButton type="button" color="neutral" variant="link" trailing-icon="i-lucide-chevron-down" :label="t('opsAutomation.advanced')" />
+                <UButton type="button" color="neutral" variant="link" trailing-icon="i-kubai-chevron-down" :label="t('opsAutomation.advanced')" />
                 <template #content><UFormField :label="t('opsAutomation.cooldown')" class="mt-3"><UInput v-model.number="draft.ramp.cooldown_seconds" type="number" min="1" max="86400" class="w-36" /></UFormField></template>
               </UCollapsible>
             </template>
@@ -42,7 +42,7 @@
                 <UFormField :label="t('opsAutomation.window')"><UInput v-model.number="draft.ranking.window_minutes" class="w-full" type="number" min="5" max="1440" /></UFormField>
               </div>
               <UCollapsible class="mt-3">
-                <UButton type="button" color="neutral" variant="link" trailing-icon="i-lucide-chevron-down" :label="t('opsAutomation.advanced')" />
+                <UButton type="button" color="neutral" variant="link" trailing-icon="i-kubai-chevron-down" :label="t('opsAutomation.advanced')" />
                 <template #content>
                   <div class="mt-3 grid gap-4 sm:grid-cols-4">
                     <UFormField :label="t('opsAutomation.samples')"><UInput v-model.number="draft.ranking.minimum_samples" class="w-full" type="number" min="1" max="100000" /></UFormField>

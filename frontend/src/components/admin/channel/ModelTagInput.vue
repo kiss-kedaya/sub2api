@@ -8,7 +8,7 @@
       :add-on-paste="false"
       :duplicate="false"
       delimiter=""
-      delete-icon="i-lucide-x"
+      delete-icon="i-kubai-x"
       class="w-full"
       :ui="{
         base: 'min-h-9',

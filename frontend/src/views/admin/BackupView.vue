@@ -123,7 +123,7 @@
             <UAlert
               color="info"
               variant="subtle"
-              icon="i-lucide-shield-check"
+              icon="i-kubai-shield-check"
               :description="t('admin.backup.github.securityNotice')"
             />
           </div>
@@ -347,7 +347,7 @@
                   v-if="!githubConfigured"
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-triangle-alert"
+                  icon="i-kubai-triangle-alert"
                   :description="t('admin.backup.schedule.storageGitHubMissingConfig')"
                   data-testid="schedule-github-missing-alert"
                 />
@@ -355,7 +355,7 @@
                   v-if="!hasDraftOrPersistedAgeEncryption"
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-lock"
+                  icon="i-kubai-lock"
                   :description="t('admin.backup.schedule.storageGitHubNeedsAge')"
                   data-testid="schedule-github-needs-age-alert"
                 />
@@ -452,7 +452,7 @@
                   v-if="ageRecipientsClientError"
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-shield-alert"
+                  icon="i-kubai-shield-alert"
                   :description="ageRecipientsClientError"
                   data-testid="schedule-age-error-alert"
                 />
@@ -460,7 +460,7 @@
                   v-if="serverAgeEncryptionForced"
                   color="info"
                   variant="subtle"
-                  icon="i-lucide-lock"
+                  icon="i-kubai-lock"
                   :description="t('admin.backup.schedule.ageServerForcedNotice', { count: serverAgeRecipientCount || 1 })"
                   data-testid="schedule-age-server-forced-alert"
                 />
@@ -528,7 +528,7 @@
                 v-if="scheduleForm.disable_cleanup"
                 color="success"
                 variant="subtle"
-                icon="i-lucide-archive"
+                icon="i-kubai-archive"
                 class="mb-2"
                 :description="t('admin.backup.schedule.disableCleanupActiveNotice')"
                 data-testid="schedule-disable-cleanup-alert"
@@ -613,10 +613,10 @@
         <UInput v-model.number="manualExpireDays" type="number" min="0" class="w-36" :aria-label="t('admin.backup.operations.expireDays')">
           <template #trailing><span class="text-xs text-muted">{{ t('admin.backup.operations.expireDays') }}</span></template>
         </UInput>
-        <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" :loading="loadingBackups" :disabled="loadingBackups" @click="loadBackups">
+        <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" :loading="loadingBackups" :disabled="loadingBackups" @click="loadBackups">
           {{ loadingBackups ? t('common.loading') : t('common.refresh') }}
         </UButton>
-        <UButton icon="i-lucide-database-backup" :loading="creatingBackup" :disabled="creatingBackup" @click="createBackup">
+        <UButton icon="i-kubai-database-backup" :loading="creatingBackup" :disabled="creatingBackup" @click="createBackup">
           {{ creatingBackup ? t('admin.backup.operations.backing') : t('admin.backup.operations.createBackup') }}
         </UButton>
       </template>
@@ -708,7 +708,7 @@
           <li>{{ t('admin.backup.r2Guide.step2.line3') }}</li>
           <li>{{ t('admin.backup.r2Guide.step2.line4') }}</li>
         </ol>
-        <UAlert color="warning" variant="subtle" icon="i-lucide-triangle-alert" class="mt-2 ml-7 w-auto" :description="t('admin.backup.r2Guide.step2.warning')" />
+        <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" class="mt-2 ml-7 w-auto" :description="t('admin.backup.r2Guide.step2.warning')" />
       </section>
       <section>
         <p class="mb-2 flex items-center gap-2 font-medium text-highlighted">
@@ -730,7 +730,7 @@
           </template>
         </dl>
       </section>
-      <UAlert color="success" variant="subtle" icon="i-lucide-circle-check" :description="t('admin.backup.r2Guide.freeTier')" />
+      <UAlert color="success" variant="subtle" icon="i-kubai-circle-check" :description="t('admin.backup.r2Guide.freeTier')" />
     </div>
     <template #footer>
       <div class="flex justify-end">
@@ -794,7 +794,7 @@
           {{ t('admin.backup.actions.partLabel', { index: part.index }) }}
           <span class="ml-2 text-xs tabular-nums text-muted">{{ formatSize(part.size_bytes) }}</span>
         </span>
-        <UButton :to="part.url" rel="noopener" color="neutral" variant="outline" size="xs" icon="i-lucide-download">
+        <UButton :to="part.url" rel="noopener" color="neutral" variant="outline" size="xs" icon="i-kubai-download">
           {{ t('admin.backup.actions.download') }}
         </UButton>
       </div>
@@ -818,7 +818,7 @@
       <UAlert
         color="warning"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :description="t('admin.backup.actions.restoreConfirm')"
       />
       <form id="backup-restore-form" class="space-y-2" @submit.prevent="submitRestoreBackup">
@@ -932,7 +932,7 @@ const storageProviderOptions = computed(() => [
   {
     value: 's3' as BackupStorageProvider,
     label: t('admin.backup.schedule.storageS3'),
-    icon: 'i-lucide-hard-drive',
+    icon: 'i-kubai-hard-drive',
     iconClass: 'text-sky-500',
   },
   {
@@ -947,7 +947,7 @@ const manualStorageProviderOptions = computed(() => [
   {
     value: 's3' as BackupStorageProvider,
     label: t('admin.backup.scope.s3'),
-    icon: 'i-lucide-hard-drive',
+    icon: 'i-kubai-hard-drive',
     iconClass: 'text-sky-500',
   },
   {

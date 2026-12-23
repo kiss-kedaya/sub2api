@@ -43,7 +43,7 @@
         >
           <UIcon
             v-if="enableBreakdown && row.original.group_id > 0"
-            :name="expandedKey === `group-${row.original.group_id}` ? 'i-lucide-chevron-down' : 'i-lucide-chevron-right'"
+            :name="expandedKey === `group-${row.original.group_id}` ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
             class="size-3 shrink-0"
           />
           <span class="truncate">{{ row.original.group_name || t('admin.dashboard.noGroup') }}</span>

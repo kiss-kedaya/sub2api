@@ -47,7 +47,7 @@
               color="warning"
               variant="ghost"
               size="xs"
-              icon="i-lucide-rotate-ccw"
+              icon="i-kubai-rotate-ccw"
               class="max-sm:min-h-11 pointer-coarse:min-h-11"
               :disabled="readOnly"
               :label="t('subsiteAdmin.finance.ordersRequestRefund')"
@@ -75,7 +75,7 @@
         <UButton
           v-if="detailOrder && canRequestRefund(detailOrder)"
           color="warning"
-          icon="i-lucide-rotate-ccw"
+          icon="i-kubai-rotate-ccw"
           :disabled="readOnly"
           :label="t('subsiteAdmin.finance.ordersRequestRefund')"
           data-testid="detail-request-refund-btn"
@@ -102,7 +102,7 @@
         <UAlert
           color="info"
           variant="subtle"
-          icon="i-lucide-shield-check"
+          icon="i-kubai-shield-check"
           :description="t('subsiteAdmin.finance.ordersRefundRequestNote')"
           data-testid="refund-request-platform-note"
         />
@@ -161,7 +161,7 @@
           v-if="requestBalanceInsufficient"
           color="error"
           variant="subtle"
-          icon="i-lucide-ban"
+          icon="i-kubai-ban"
           :description="
             t('subsiteAdmin.finance.ordersRefundRequestBalanceInsufficient', {
               required: formatSubsiteUsd(requestForm.amount),

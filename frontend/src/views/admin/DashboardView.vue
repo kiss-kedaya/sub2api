@@ -50,7 +50,7 @@
         color="error"
         variant="subtle"
         orientation="horizontal"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="t('admin.dashboard.failedToLoad')"
       >
         <template #actions>
@@ -69,7 +69,7 @@
         >
           <div class="flex min-w-0 flex-wrap items-center gap-2">
             <UIcon
-              :name="chartsLoading ? 'i-lucide-loader-circle' : 'i-lucide-calendar-range'"
+              :name="chartsLoading ? 'i-kubai-loader-circle' : 'i-kubai-calendar-range'"
               :class="['size-3.5 shrink-0 text-primary', chartsLoading ? 'animate-spin motion-reduce:animate-none' : '']"
               aria-hidden="true"
             />
@@ -81,7 +81,7 @@
             color="neutral"
             variant="ghost"
             size="xs"
-            icon="i-lucide-rotate-ccw"
+            icon="i-kubai-rotate-ccw"
             data-testid="admin-dashboard-range-reset"
             @click="resetToDefaultRange"
           >
@@ -91,13 +91,13 @@
 
         <!-- Stats: two rows of four, joined matte-carbon KPI grid -->
         <UPageGrid :class="statGridClass">
-          <DashboardStat icon="i-lucide-key-round" :title="t('admin.dashboard.apiKeys')" :value="formatNumber(stats.total_api_keys)" :class="corner(0)">
+          <DashboardStat icon="i-kubai-key-round" :title="t('admin.dashboard.apiKeys')" :value="formatNumber(stats.total_api_keys)" :class="corner(0)">
             <template #badge>
               <UBadge color="success" variant="subtle" size="xs">{{ stats.active_api_keys }} {{ t('common.active') }}</UBadge>
             </template>
           </DashboardStat>
           <DashboardStat
-            icon="i-lucide-server"
+            icon="i-kubai-server"
             :title="t('admin.dashboard.accounts')"
             :value="formatNumber(stats.total_accounts)"
             :tone="accountPoolTone"
@@ -153,7 +153,7 @@
           </DashboardStat>
 
           <DashboardStat
-            icon="i-lucide-chart-column"
+            icon="i-kubai-chart-column-increasing"
             :title="rangeSelected ? t('admin.dashboard.rangeRequests') : t('admin.dashboard.todayRequests')"
             :class="corner(2)"
             data-testid="admin-stat-requests"
@@ -184,7 +184,7 @@
               </template>
             </template>
           </DashboardStat>
-          <DashboardStat icon="i-lucide-users" :title="t('admin.dashboard.users')" :value="formatNumber(stats.total_users)" :class="corner(3)">
+          <DashboardStat icon="i-kubai-users" :title="t('admin.dashboard.users')" :value="formatNumber(stats.total_users)" :class="corner(3)">
             <template #badge>
               <UBadge :color="stats.today_new_users > 0 ? 'success' : 'neutral'" variant="subtle" size="xs" :title="t('admin.dashboard.newUsersToday')">+{{ stats.today_new_users }}</UBadge>
             </template>
@@ -194,7 +194,7 @@
           </DashboardStat>
 
           <DashboardStat
-            icon="i-lucide-box"
+            icon="i-kubai-cube"
             :title="rangeSelected ? t('admin.dashboard.rangeTokens') : t('admin.dashboard.todayTokens')"
             :class="corner(4)"
             data-testid="admin-stat-tokens"
@@ -230,7 +230,7 @@
             </template>
           </DashboardStat>
 
-          <DashboardStat icon="i-lucide-database" :title="t('admin.dashboard.totalTokens')" :value="formatTokens(stats.total_tokens)" :class="corner(5)">
+          <DashboardStat icon="i-kubai-database" :title="t('admin.dashboard.totalTokens')" :value="formatTokens(stats.total_tokens)" :class="corner(5)">
             <template #sub>
               <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <span class="inline-flex items-baseline gap-1">{{ t('admin.dashboard.actual') }} <span class="font-medium text-highlighted">${{ formatCost(stats.total_actual_cost) }}</span></span>
@@ -240,7 +240,7 @@
             </template>
           </DashboardStat>
 
-          <DashboardStat icon="i-lucide-zap" :title="t('admin.dashboard.performance')" :class="corner(6)">
+          <DashboardStat icon="i-kubai-zap" :title="t('admin.dashboard.performance')" :class="corner(6)">
             <template #value>{{ formatTokens(stats.rpm) }} <span class="text-sm font-normal text-muted">RPM</span></template>
             <template #sub>
               <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -250,7 +250,7 @@
             </template>
           </DashboardStat>
           <!-- 余额卡：上面是有余额用户的总余额，下面是这些用户的数量。 -->
-          <DashboardStat icon="i-lucide-wallet" :title="t('admin.dashboard.usersWithBalance')" :value="formatCost(stats.users_with_balance_total)" :class="corner(7)">
+          <DashboardStat icon="i-kubai-wallet" :title="t('admin.dashboard.usersWithBalance')" :value="formatCost(stats.users_with_balance_total)" :class="corner(7)">
             <template #sub><span class="font-medium text-toned">{{ stats.users_with_balance }}</span> {{ t('admin.dashboard.usersWithBalanceUnit') }}</template>
           </DashboardStat>
         </UPageGrid>
@@ -278,7 +278,7 @@
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2">
-                <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-primary" aria-hidden="true" />
                 <h2 class="text-sm font-semibold text-highlighted">
                   {{ t('admin.dashboard.upstreamBalance.title') }}
                 </h2>
@@ -306,7 +306,7 @@
                 size="xs"
                 color="error"
                 variant="soft"
-                trailing-icon="i-lucide-arrow-right"
+                trailing-icon="i-kubai-arrow-right"
                 :to="{ path: '/admin/accounts', query: { status: 'anomalous' } }"
                 data-testid="admin-dashboard-upstream-anomalies-btn"
               >
@@ -316,7 +316,7 @@
                 size="xs"
                 color="primary"
                 variant="soft"
-                trailing-icon="i-lucide-arrow-right"
+                trailing-icon="i-kubai-arrow-right"
                 :to="{ path: '/admin/accounts', query: { has_upstream_balance: '1' } }"
                 data-testid="admin-dashboard-upstream-accounts-btn"
               >
@@ -326,7 +326,7 @@
                 size="xs"
                 color="neutral"
                 variant="outline"
-                trailing-icon="i-lucide-external-link"
+                trailing-icon="i-kubai-external-link"
                 to="/admin/accounts/upstream-ops"
                 data-testid="admin-dashboard-upstream-monitor-btn"
               >
@@ -750,7 +750,7 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
         label: t('dashboard.adminWorkbench.usageTitle'),
         description: t('dashboard.adminWorkbench.usageDesc'),
         to: '/admin/usage',
-        icon: 'i-lucide-chart-column',
+        icon: 'i-kubai-chart-column-increasing',
       },
     ]
   }
@@ -761,7 +761,7 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
       label: t('dashboard.adminWorkbench.usersTitle'),
       description: t('admin.dashboard.viewUserAccounts'),
       to: '/admin/users',
-      icon: 'i-lucide-users',
+      icon: 'i-kubai-users',
     })
   }
 
@@ -771,7 +771,7 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
       label: t('dashboard.adminWorkbench.accountsTitle'),
       description: t('admin.dashboard.configureAiAccounts'),
       to: '/admin/accounts',
-      icon: 'i-lucide-server',
+      icon: 'i-kubai-server',
       ...(errorAccounts > 0
         ? { badge: t('dashboard.adminWorkbench.accountsErrorsBadge', { count: errorAccounts }), badgeColor: 'error' as const }
         : {}),
@@ -780,13 +780,13 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
       label: t('dashboard.adminWorkbench.groupsTitle'),
       description: t('admin.dashboard.groupPricingDesc'),
       to: '/admin/groups',
-      icon: 'i-lucide-layout-grid',
+      icon: 'i-kubai-layout-grid',
     },
     {
       label: t('dashboard.adminWorkbench.opsCenterTitle'),
       description: t('dashboard.adminWorkbench.opsCenterDesc'),
       to: '/admin/ops-center',
-      icon: 'i-lucide-gauge',
+      icon: 'i-kubai-gauge',
     },
   )
 
@@ -795,7 +795,7 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
       label: t('dashboard.adminWorkbench.ordersTitle'),
       description: t('dashboard.adminWorkbench.ordersDesc'),
       to: '/admin/orders',
-      icon: 'i-lucide-receipt-text',
+      icon: 'i-kubai-receipt',
     })
   }
 
@@ -805,7 +805,7 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
       label: t('dashboard.adminWorkbench.ticketsTitle'),
       description: t('dashboard.adminWorkbench.ticketsDesc'),
       to: '/admin/tickets',
-      icon: 'i-lucide-life-buoy',
+      icon: 'i-kubai-lifebuoy',
       ...(unreadTickets > 0
         ? { badge: unreadTickets > 99 ? '99+' : unreadTickets, badgeColor: 'warning' as const }
         : {}),
@@ -814,7 +814,7 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
       label: t('dashboard.adminWorkbench.settingsTitle'),
       description: t('admin.dashboard.configureSystem'),
       to: '/admin/settings',
-      icon: 'i-lucide-sliders-horizontal',
+      icon: 'i-kubai-sliders',
     },
   )
 
@@ -823,7 +823,7 @@ const quickLinks = computed<DashboardQuickLink[]>(() => {
       label: t('admin.dashboard.batchImage'),
       description: t('admin.dashboard.batchImageDesc'),
       to: '/batch-image',
-      icon: 'i-lucide-sparkles',
+      icon: 'i-kubai-sparkles',
     })
   }
 

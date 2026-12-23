@@ -11,14 +11,14 @@
           <USelect v-model="chainFilter" :items="chainItems" class="min-w-32" :aria-label="t('admin.crypto.chain')" data-testid="crypto-sweep-chain-filter" />
           <UInput
             v-model="search"
-            icon="i-lucide-search"
+            icon="i-kubai-search"
             class="w-80 max-w-full"
             :placeholder="t('admin.crypto.sweepView.searchPlaceholder')"
             :aria-label="t('admin.crypto.sweepView.searchPlaceholder')"
             data-testid="crypto-sweep-search"
           />
         </div>
-        <UButton color="neutral" variant="ghost" icon="i-lucide-refresh-cw" :loading="loading" :aria-label="t('common.refresh')" data-testid="crypto-sweep-refresh" @click="emit('refresh')" />
+        <UButton color="neutral" variant="ghost" icon="i-kubai-rotate-cw" :loading="loading" :aria-label="t('common.refresh')" data-testid="crypto-sweep-refresh" @click="emit('refresh')" />
       </div>
 
       <!-- Three status groups, in the order an operator needs them. Legacy rows
@@ -35,7 +35,7 @@
           color="neutral"
           variant="ghost"
           size="xs"
-          icon="i-lucide-archive"
+          icon="i-kubai-archive"
           data-testid="crypto-sweep-archive-toggle"
           @click="showArchived = !showArchived"
         >
@@ -53,14 +53,14 @@
         <template #from_address-cell="{ row }">
           <div class="flex items-center gap-0.5">
             <span class="font-mono" :title="row.original.from_address" data-testid="crypto-sweep-address">{{ shortValue(row.original.from_address) }}</span>
-            <UButton color="neutral" variant="ghost" size="xs" class="p-0.5" icon="i-lucide-copy" :aria-label="t('admin.crypto.sweepView.copyAddress')" data-testid="crypto-sweep-copy" @click="copyToClipboard(row.original.from_address)" />
+            <UButton color="neutral" variant="ghost" size="xs" class="p-0.5" icon="i-kubai-copy" :aria-label="t('admin.crypto.sweepView.copyAddress')" data-testid="crypto-sweep-copy" @click="copyToClipboard(row.original.from_address)" />
             <UButton
               v-if="addressLink(row.original)"
               color="neutral"
               variant="ghost"
               size="xs"
               class="p-0.5"
-              icon="i-lucide-external-link"
+              icon="i-kubai-external-link"
               :to="addressLink(row.original)"
               target="_blank"
               rel="noopener noreferrer"

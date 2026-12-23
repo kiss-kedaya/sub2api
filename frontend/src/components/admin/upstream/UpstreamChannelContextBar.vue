@@ -37,7 +37,7 @@
             {{ balance ? formatUpstreamMoney(balance.balance, balance.unit || 'USD') : '—' }}
           </span>
           <UButton
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             color="neutral"
             variant="ghost"
             size="xs"

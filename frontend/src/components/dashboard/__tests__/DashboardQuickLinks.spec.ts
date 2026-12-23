@@ -6,10 +6,10 @@ import DashboardQuickLinks from '../DashboardQuickLinks.vue'
 import type { DashboardQuickLink } from '../dashboardUi'
 
 const items: DashboardQuickLink[] = [
-  { label: 'API Keys', to: '/keys', icon: 'i-lucide-key-round' },
-  { label: 'Infinite Canvas', to: '/infinite-canvas', icon: 'i-lucide-layout-grid' },
-  { label: 'Usage', to: '/usage', icon: 'i-lucide-chart-column' },
-  { label: 'Redeem', to: '/redeem', icon: 'i-lucide-gift' },
+  { label: 'API Keys', to: '/keys', icon: 'i-kubai-key-round' },
+  { label: 'Infinite Canvas', to: '/infinite-canvas', icon: 'i-kubai-layout-grid' },
+  { label: 'Usage', to: '/usage', icon: 'i-kubai-chart-column-increasing' },
+  { label: 'Redeem', to: '/redeem', icon: 'i-kubai-gift' },
 ]
 
 const Page = { render: () => null }
@@ -116,8 +116,8 @@ describe('dashboard quick links', () => {
 
   it('navigates the admin dashboard quick actions too, including the admin-only destination', async () => {
     const adminItems: DashboardQuickLink[] = [
-      { label: 'Batch Image', to: '/batch-image', icon: 'i-lucide-sparkles' },
-      { label: 'Group Pricing', to: '/admin/groups', icon: 'i-lucide-layout-grid' },
+      { label: 'Batch Image', to: '/batch-image', icon: 'i-kubai-sparkles' },
+      { label: 'Group Pricing', to: '/admin/groups', icon: 'i-kubai-layout-grid' },
     ]
     const { router, wrapper } = await mountLinks(adminItems)
     const links = wrapper.findAll('a[href]')
