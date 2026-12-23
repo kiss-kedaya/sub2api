@@ -393,3 +393,187 @@ func TestOpenAIGatewayService_Forward_TwoStageMultiItemInvalidEncryptedContentRe
 		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_RS_2"))
 	})
 }
+
+func TestOpenAIAccountBoundAndEncryptedAgentOwnerErrorClassification(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		upstreamMsg string
+		body        string
+		want        bool
+	}{
+		{
+			name:        "400_account_bound_history_with_msg",
+			status:      http.StatusBadRequest,
+			upstreamMsg: "this request contains account-bound history or file references; resend a self-contained input on the original account or start a new session",
+			body:        `{"error":{"message":"this request contains account-bound history or file references; resend a self-contained input on the original account or start a new session","type":"invalid_request_error"}}`,
+			want:        true,
+		},
+		{
+			name:        "400_account_bound_history_body_only_ws_bridge",
+			status:      http.StatusBadRequest,
+			upstreamMsg: "",
+			body:        `{"error":{"message":"this request contains account-bound history or file references; resend a self-contained input on the original account or start a new session","type":"invalid_request_error"}}`,
+			want:        true,
+		},
+		{
+			name:        "409_encrypted_agent_recovery_owner_unavailable",
+			status:      http.StatusConflict,
+			upstreamMsg: "The proven encrypted agent owner is currently unavailable.",
+			body:        `{"error":{"code":"encrypted_agent_recovery_owner_unavailable","message":"The proven encrypted agent owner is currently unavailable. Preserve this task and context.","type":"invalid_request_error"}}`,
+			want:        true,
+		},
+		{
+			name:        "409_conflicting_compatible_owners",
+			status:      http.StatusConflict,
+			upstreamMsg: "",
+			body:        `{"error":{"message":"The encrypted agent items have conflicting compatible owners. Preserve this task and context.","type":"invalid_request_error"}}`,
+			want:        true,
+		},
+		{
+			name:        "400_conflicting_compatible_owners",
+			status:      http.StatusBadRequest,
+			upstreamMsg: "",
+			body:        `{"error":{"message":"The encrypted agent items have conflicting compatible owners.","type":"invalid_request_error"}}`,
+			want:        true,
+		},
+		{
+			name:        "409_unrelated_conflict_must_not_match",
+			status:      http.StatusConflict,
+			upstreamMsg: "resource already exists",
+			body:        `{"error":{"code":"resource_conflict","message":"resource already exists","type":"conflict_error"}}`,
+			want:        false,
+		},
+		{
+			name:        "409_account_bound_without_agent_owner_must_not_match",
+			status:      http.StatusConflict,
+			upstreamMsg: "this request contains account-bound history",
+			body:        `{"error":{"message":"this request contains account-bound history"}}`,
+			want:        false,
+		},
+		{
+			name:        "500_must_not_match",
+			status:      http.StatusInternalServerError,
+			upstreamMsg: "this request contains account-bound history",
+			body:        `{"error":{"code":"encrypted_agent_recovery_owner_unavailable","message":"The proven encrypted agent owner is currently unavailable."}}`,
+			want:        false,
+		},
+	}
+
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	acc := newEncryptedContentRecoveryAccount(30772)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := isOpenAIInvalidEncryptedContentError(tc.status, tc.upstreamMsg, []byte(tc.body))
+			require.Equal(t, tc.want, got)
+			if tc.want {
+				require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(acc, tc.status, tc.upstreamMsg, []byte(tc.body)))
+				require.False(t, shouldFailoverOpenAIPassthroughResponse(acc, tc.status, []byte(tc.body)))
+				reason, canFallback := classifyOpenAIWSErrorEventFromRaw(extractUpstreamErrorCode([]byte(tc.body)), "invalid_request_error", extractUpstreamErrorMessage([]byte(tc.body)))
+				require.Equal(t, "invalid_encrypted_content", reason)
+				require.True(t, canFallback)
+			}
+		})
+	}
+}
+
+func TestOpenAIAccountBoundAndEncryptedAgentOwnerRecovery(t *testing.T) {
+	bodyWithEncrypted := `{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"reasoning","id":"rs_foreign","encrypted_content":"FOREIGN_CIPHERTEXT","summary":[]},{"type":"message","role":"user","content":[{"type":"input_text","text":"continue"}]}]}`
+	bodyWithoutEncrypted := `{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"message","role":"user","content":[{"type":"input_file","file_id":"file_other_account"},{"type":"input_text","text":"read"}]}]}`
+
+	errorCases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{
+			name:   "400_account_bound_history",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"this request contains account-bound history or file references; resend a self-contained input on the original account or start a new session","type":"invalid_request_error"}}`,
+		},
+		{
+			name:   "409_encrypted_agent_owner_unavailable",
+			status: http.StatusConflict,
+			body:   `{"error":{"code":"encrypted_agent_recovery_owner_unavailable","message":"The proven encrypted agent owner is currently unavailable. Preserve this task and context.","type":"invalid_request_error"}}`,
+		},
+	}
+
+	for _, ec := range errorCases {
+		for _, passthrough := range []bool{false, true} {
+			mode := "non_passthrough"
+			if passthrough {
+				mode = "passthrough"
+			}
+			t.Run(ec.name+"_"+mode+"_recovers_when_encrypted_present", func(t *testing.T) {
+				svc, upstream, c := newEncryptedContentRetryService(t,
+					&http.Response{
+						StatusCode: ec.status,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(ec.body)),
+					},
+					&http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(`{"id":"resp_recovered","usage":{"input_tokens":5,"output_tokens":3}}`)),
+					},
+				)
+				svc.openaiWSStateStore = NewOpenAIWSStateStore(nil)
+				acc := newEncryptedContentRecoveryAccount(30772)
+				if passthrough {
+					acc.Extra["openai_passthrough"] = true
+				}
+
+				res, err := svc.Forward(context.Background(), c, acc, []byte(bodyWithEncrypted))
+				require.NoError(t, err)
+				require.NotNil(t, res)
+				require.Len(t, upstream.bodies, 2, "must strip encrypted content and retry once")
+				require.NotContains(t, string(upstream.bodies[1]), "FOREIGN_CIPHERTEXT")
+				require.Contains(t, string(upstream.bodies[1]), "continue")
+			})
+
+			t.Run(ec.name+"_"+mode+"_no_retry_when_no_encrypted_content", func(t *testing.T) {
+				svc, upstream, c := newEncryptedContentRetryService(t,
+					&http.Response{
+						StatusCode: ec.status,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(strings.NewReader(ec.body)),
+					},
+				)
+				acc := newEncryptedContentRecoveryAccount(30772)
+				if passthrough {
+					acc.Extra["openai_passthrough"] = true
+				}
+
+				res, err := svc.Forward(context.Background(), c, acc, []byte(bodyWithoutEncrypted))
+				require.Nil(t, res)
+				require.Error(t, err)
+				require.True(t, IsOpenAIInvalidEncryptedContentError(err), "must classify as request-scoped ErrOpenAIInvalidEncryptedContent")
+				require.Len(t, upstream.bodies, 1, "must not retry when payload has no encrypted items")
+			})
+		}
+
+		t.Run(ec.name+"_non_passthrough_custom_error_codes_preserves_status_and_request_scope", func(t *testing.T) {
+			svc, upstream, c := newEncryptedContentRetryService(t,
+				&http.Response{
+					StatusCode: ec.status,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(ec.body)),
+				},
+			)
+			acc := newEncryptedContentRecoveryAccount(30772)
+			acc.Extra["custom_error_codes_enabled"] = true
+			acc.Extra["custom_error_codes"] = []any{float64(http.StatusTooManyRequests), float64(http.StatusInternalServerError)}
+
+			res, err := svc.Forward(context.Background(), c, acc, []byte(bodyWithoutEncrypted))
+			require.Nil(t, res)
+			require.Error(t, err)
+			require.True(t, IsOpenAIInvalidEncryptedContentError(err), "custom_error_codes_enabled must not swallow ErrOpenAIInvalidEncryptedContent")
+			require.Len(t, upstream.bodies, 1)
+			require.Equal(t, ec.status, c.Writer.Status(), "must preserve upstream 400/409 instead of turning into 500")
+		})
+	}
+
+	t.Run("ws_status_maps_encrypted_agent_recovery_owner_unavailable_to_409", func(t *testing.T) {
+		require.Equal(t, http.StatusConflict, openAIWSErrorHTTPStatusFromFields("encrypted_agent_recovery_owner_unavailable", "invalid_request_error", ""))
+	})
+}

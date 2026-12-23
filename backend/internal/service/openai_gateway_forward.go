@@ -1284,6 +1284,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			return wsResult, wsErr
 		}
+		var fallbackErr *openAIWSFallbackError
+		if errors.As(wsErr, &fallbackErr) && fallbackErr.Reason == "invalid_encrypted_content" {
+			return nil, fmt.Errorf("%w: %w", ErrOpenAIInvalidEncryptedContent, wsErr)
+		}
 		return nil, wsErr
 	}
 
@@ -1454,14 +1458,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			respBody = s.redactAgentIdentitySensitiveBody(ctx, account, respBody)
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
-			invalidEncryptedContentError := upstreamCode == "invalid_encrypted_content" ||
-				(upstreamCode == "thinking_signature_invalid" &&
-					strings.Contains(upstreamMsg, "The encrypted content") &&
-					strings.Contains(upstreamMsg, "could not be verified") &&
-					strings.Contains(upstreamMsg, "could not be decrypted or parsed")) ||
-				openAIEncryptedContentHydrationFailedMessage(upstreamMsg) ||
-				isOpenAIInvalidEncryptedReasoningMessage(upstreamMsg)
-			if !nativeDeepSeekResponses && httpInvalidEncryptedRecoveryStage != openAIInvalidEncryptedRecoveryFull && resp.StatusCode == http.StatusBadRequest && invalidEncryptedContentError {
+			if !nativeDeepSeekResponses && httpInvalidEncryptedRecoveryStage != openAIInvalidEncryptedRecoveryFull &&
+				isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, respBody) {
 				decoded, decodeErr := ensureReqBody()
 				if decodeErr != nil {
 					return nil, decodeErr

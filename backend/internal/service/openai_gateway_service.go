@@ -1128,6 +1128,11 @@ func (s *OpenAIGatewayService) writeOpenAIWSFallbackErrorResponse(c *gin.Context
 	}
 
 	defer GuardUpstreamFinancialError(c, statusCode, []byte(upstreamMessage))()
+	var fallbackErr *openAIWSFallbackError
+	if errors.As(wsErr, &fallbackErr) && fallbackErr.Reason == "invalid_encrypted_content" &&
+		!IsUpstreamFinancialError(statusCode, []byte(upstreamMessage)) {
+		MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+	}
 	setOpsUpstreamError(c, statusCode, upstreamMessage, "")
 	if account != nil {
 		proxyID, proxyName := opsUpstreamWSProxyAttribution(account)

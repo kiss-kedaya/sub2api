@@ -1241,14 +1241,19 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 
 	// 验证账号是否可用于当前请求
 	// Verify account is usable for current request
-	if vetoed, _ := openAISIWCCapabilityVetoReasonFromContext(ctx, account); vetoed {
+	// NativeCompaction is a soft preference for fresh/unpinned compactions and
+	// must never evict an active sticky session off its encrypted-history owner
+	// account (same rule as pinned files in openai_files.go). Hard capabilities
+	// (VideoRead, AudioVideo, Files, Multimodal, HostedTools, etc.) still veto.
+	stickyCtx := withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction)
+	if vetoed, _ := openAISIWCCapabilityVetoReasonFromContext(stickyCtx, account); vetoed {
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
-	if !isOpenAICompatibleAccountEligibleForRequest(ctx, account, platform, requestedModel, false, requiredCapability) {
+	if !isOpenAICompatibleAccountEligibleForRequest(stickyCtx, account, platform, requestedModel, false, requiredCapability) {
 		return nil
 	}
-	if !s.matchesOpenAILegacySelectionRequirements(ctx, account, requiredCapability) {
+	if !s.matchesOpenAILegacySelectionRequirements(stickyCtx, account, requiredCapability) {
 		return nil
 	}
 	if !parentHealthyForShadow(account, s.parentAccountLookup(ctx)) {
@@ -1259,12 +1264,12 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
-	account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
+	account = s.recheckSelectedOpenAIAccountFromDB(stickyCtx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
 	if account == nil || !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
-	if !s.matchesOpenAILegacySelectionRequirements(ctx, account, requiredCapability) {
+	if !s.matchesOpenAILegacySelectionRequirements(stickyCtx, account, requiredCapability) {
 		return nil
 	}
 	if groupID != nil && s.needsUpstreamChannelRestrictionCheck(ctx, groupID) &&
@@ -1508,19 +1513,21 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		if accountID > 0 && !isExcluded(accountID) {
 			// getSchedulableAccount enforces single-account freshness (state.apply),
 			// scheduling threshold, and Grok free-quota soft gate before eligibility checks.
+			// Keep soft NativeCompaction preference from evicting active sticky owners.
+			stickyCtx := withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction)
 			account, err := s.getSchedulableAccount(ctx, accountID)
 			if err != nil || account == nil || shouldClearStickySession(account, requestedModel) {
 				_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
-			} else if vetoed, _ := openAISIWCCapabilityVetoReasonFromContext(ctx, account); vetoed {
+			} else if vetoed, _ := openAISIWCCapabilityVetoReasonFromContext(stickyCtx, account); vetoed {
 				_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
-			} else if isOpenAICompatibleAccountEligibleForRequest(ctx, account, platform, requestedModel, false, requiredCapability) &&
-				s.matchesOpenAILegacySelectionRequirements(ctx, account, requiredCapability) {
-				account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
+			} else if isOpenAICompatibleAccountEligibleForRequest(stickyCtx, account, platform, requestedModel, false, requiredCapability) &&
+				s.matchesOpenAILegacySelectionRequirements(stickyCtx, account, requiredCapability) {
+				account = s.recheckSelectedOpenAIAccountFromDB(stickyCtx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
 				if account == nil {
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 				} else if !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
-				} else if !s.matchesOpenAILegacySelectionRequirements(ctx, account, requiredCapability) {
+				} else if !s.matchesOpenAILegacySelectionRequirements(stickyCtx, account, requiredCapability) {
 					// Preserve existing sticky binding when this request's transport/image
 					// requirements do not match (e.g., failed WS handshake before HTTP fallback).
 				} else if s.isOpenAIAccountRequestRuntimeBlocked(ctx, account, requestedModel, requireCompact) {

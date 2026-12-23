@@ -874,7 +874,9 @@ func classifyOpenAIWSErrorEventFromRaw(codeRaw, errTypeRaw, msgRaw string) (stri
 	if strings.Contains(msg, "invalid_encrypted_content") ||
 		(strings.Contains(msg, "encrypted content") && strings.Contains(msg, "could not be verified")) ||
 		openAIEncryptedContentHydrationFailedMessage(msg) ||
-		isOpenAIInvalidEncryptedReasoningMessage(msg) {
+		isOpenAIInvalidEncryptedReasoningMessage(msg) ||
+		isOpenAIAccountBoundHistoryMessage(msg) ||
+		isOpenAIEncryptedAgentOwnerConflictError(code, msg) {
 		return "invalid_encrypted_content", true
 	}
 	if strings.Contains(msg, "previous_response_not_found") ||
@@ -905,6 +907,8 @@ func openAIWSErrorHTTPStatusFromFields(codeRaw, errTypeRaw, msgRaw string) int {
 	code := strings.ToLower(strings.TrimSpace(codeRaw))
 	errType := strings.ToLower(strings.TrimSpace(errTypeRaw))
 	switch {
+	case code == "encrypted_agent_recovery_owner_unavailable":
+		return http.StatusConflict
 	case strings.Contains(errType, "invalid_request"),
 		strings.Contains(code, "invalid_request"),
 		strings.Contains(code, "bad_request"),
