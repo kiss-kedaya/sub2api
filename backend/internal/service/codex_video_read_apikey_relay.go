@@ -667,12 +667,9 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 		resultModel = clientModel
 	}
 	clientGoneResult := func() *OpenAIForwardResult {
-		res := newClientGoneOpenAIForwardResult(
-			c, account, rewrittenBody, resultModel, billingModel, finalModel, reasoningEffort, false, startTime,
+		return buildOpenAIVideoRelayClientGoneResult(
+			c, account, rewrittenBody, resultModel, billingModel, finalModel, reasoningEffort, startTime, serviceTier,
 		)
-		res.UpstreamEndpoint = openAIVideoResponsesEndpoint
-		res.ServiceTier = resolvedOpenAIUpstreamServiceTier(c, serviceTier)
-		return res
 	}
 
 	upstreamStart := time.Now()
@@ -908,4 +905,24 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 	}
 
 	return buildForwardResult(turnUsage, strings.TrimSpace(extractOpenAIResponseIDFromJSONBytes(finalPayload)), false), nil
+}
+
+func buildOpenAIVideoRelayClientGoneResult(
+	c *gin.Context,
+	account *Account,
+	requestBody []byte,
+	originalModel, billingModel, upstreamModel string,
+	reasoningEffort *string,
+	startTime time.Time,
+	serviceTier *string,
+) *OpenAIForwardResult {
+	res := newClientGoneOpenAIForwardResult(
+		c, account, requestBody, originalModel, billingModel, upstreamModel, reasoningEffort, false, startTime,
+	)
+	if res == nil {
+		return nil
+	}
+	res.UpstreamEndpoint = openAIVideoResponsesEndpoint
+	res.ServiceTier = resolvedOpenAIUpstreamServiceTier(c, serviceTier)
+	return res
 }

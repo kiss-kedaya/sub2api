@@ -319,4 +319,15 @@ func TestAPIKeyVideoReadRelay_Passthrough422And400WithCleanupAndRedirectBlock(t 
 		require.Greater(t, res.Usage.InputTokens, 0)
 		require.True(t, deleted.Load(), "defer DELETE must still run via context.WithoutCancel after client disconnect")
 	})
+
+	t.Run("client_gone helper returns nil cleanly without panic when zero tokens can be estimated", func(t *testing.T) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		res := buildOpenAIVideoRelayClientGoneResult(
+			c, account, []byte(`{}`), "gpt-5.4", "gpt-5.4", "gpt-5.4", nil, time.Now(), nil,
+		)
+		require.Nil(t, res)
+	})
 }
