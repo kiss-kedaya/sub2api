@@ -264,13 +264,13 @@ export const segmentedTabsUi = {
   root: 'gap-0',
   list: 'w-auto bg-elevated p-0.5',
   indicator: 'bg-default shadow-xs ring ring-default',
-  trigger: 'px-2.5 py-1 text-xs data-[state=active]:text-highlighted'
+  trigger: 'px-2.5 py-1 text-xs font-medium data-[state=active]:text-highlighted'
 }
 
 /** Minimal underline toggle for table-first distribution headers. */
 export const underlineTabsUi = {
   root: 'gap-0',
-  list: 'w-auto gap-3 bg-transparent p-0 mb-0 border-b border-default',
+  list: 'w-auto gap-4 bg-transparent p-0 mb-0 border-b border-default',
   indicator: 'top-auto -bottom-px h-0.5 bg-(--ui-text-highlighted) rounded-full',
   trigger: 'px-0.5 py-1.5 text-xs font-medium text-muted data-[state=active]:text-highlighted data-[state=active]:font-semibold'
 }

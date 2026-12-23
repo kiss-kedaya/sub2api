@@ -1,5 +1,8 @@
 <template>
-  <UCard :ui="{ header: 'flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5', body: 'p-4 sm:p-5' }">
+  <UCard
+    class="rounded-2xl shadow-xs dark:shadow-none"
+    :ui="{ root: 'rounded-2xl', header: 'flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-6', body: 'p-5 sm:p-6' }"
+  >
     <template #header>
       <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium uppercase text-muted'">
         {{ t('admin.dashboard.groupDistribution') }}

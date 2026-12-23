@@ -488,6 +488,7 @@ func setOpsRequestContext(c *gin.Context, model string, stream bool) {
 		ctx := context.WithValue(c.Request.Context(), ctxkey.Model, model)
 		c.Request = c.Request.WithContext(ctx)
 		c.Set(service.UsageInflightRequestContextKey, ctx)
+		service.NotifyUsageInflightMetadataChanged(c)
 	}
 }
 
@@ -526,6 +527,7 @@ func setOpsSelectedAccount(c *gin.Context, accountID int64, platform string, acc
 		}
 		c.Request = c.Request.WithContext(ctx)
 		c.Set(service.UsageInflightRequestContextKey, ctx)
+		service.NotifyUsageInflightMetadataChanged(c)
 	}
 }
 

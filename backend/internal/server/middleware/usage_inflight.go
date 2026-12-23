@@ -97,6 +97,7 @@ func trackUsageInflight(c *gin.Context) func() {
 	if service.HasUsageInflightStore() && reqCtx.Err() == nil {
 		sw := defaultUsageInflightSweeper.shardFor(userID, requestID)
 		state.sweeper = sw
+		c.Set(service.UsageInflightNotifyKey, state)
 		sw.register(state, state.nextFlushAt)
 	}
 
@@ -206,6 +207,8 @@ type usageInflightWriteState struct {
 	bytes         atomic.Int64
 	firstRecorded atomic.Bool
 	closedFlag    atomic.Bool
+	persistedFlag atomic.Bool
+	metaComplete  atomic.Bool
 	streamFlag    atomic.Bool
 	first         *int
 	closed        bool
@@ -267,6 +270,55 @@ func (s *usageInflightWriteState) note(n int, header http.Header, padding bool) 
 	sweeper := s.sweeper
 	s.mu.Unlock()
 	if wakeSweeper && sweeper != nil {
+		sweeper.markDirtyAndWake(s)
+	}
+}
+
+// NotifyMetadataChanged implements service.UsageInflightMetadataNotifier.
+func (s *usageInflightWriteState) NotifyMetadataChanged() {
+	s.notifyMetadataChanged()
+}
+
+// notifyMetadataChanged 在首次落盘缺少关键元数据（Model 或 AccountID）且新上下文已补齐时，
+// 立刻唤醒 sweeper 刷新 Redis 快照；未落盘短请求（<1s）或已完整落盘请求走原子快路径，0 锁竞争、0 额外唤醒。
+func (s *usageInflightWriteState) notifyMetadataChanged() {
+	if s == nil || s.closedFlag.Load() || !s.persistedFlag.Load() || s.metaComplete.Load() {
+		return
+	}
+	s.mu.Lock()
+	if s.closed || !s.persisted || s.ginCtx == nil {
+		s.mu.Unlock()
+		return
+	}
+	needModel := s.snap.Model == ""
+	needAccount := s.snap.AccountID == 0
+	if !needModel && !needAccount {
+		s.metaComplete.Store(true)
+		s.mu.Unlock()
+		return
+	}
+	ctx := s.requestCtx
+	if value, ok := s.ginCtx.Get(service.UsageInflightRequestContextKey); ok {
+		if current, ok := value.(context.Context); ok {
+			ctx = current
+		}
+	}
+	hasNewModel := needModel && usageInflightModel(ctx) != ""
+	hasNewAccount := false
+	if needAccount && ctx != nil {
+		if accountID, ok := ctx.Value(ctxkey.AccountID).(int64); ok && accountID > 0 {
+			hasNewAccount = true
+		}
+	}
+	if !hasNewModel && !hasNewAccount {
+		s.mu.Unlock()
+		return
+	}
+	alreadyDirty := s.dirty
+	s.dirty = true
+	sweeper := s.sweeper
+	s.mu.Unlock()
+	if !alreadyDirty && sweeper != nil {
 		sweeper.markDirtyAndWake(s)
 	}
 }
@@ -840,9 +892,13 @@ func (sw *usageInflightSweeper) collectDueAndCheckExit(now time.Time) ([]usageIn
 		due := (!s.persisted && !now.Before(s.nextFlushAt)) || (s.persisted && (s.dirty || !now.Before(s.nextFlushAt)))
 		if due {
 			s.persisted = true
+			s.persistedFlag.Store(true)
 			s.dirty = false
 			s.nextFlushAt = now.Add(usageInflightRefreshInterval)
 			snap := s.snapshotLocked()
+			if snap.Model != "" && snap.AccountID > 0 {
+				s.metaComplete.Store(true)
+			}
 			nextAt := s.nextFlushAt
 			s.mu.Unlock()
 			toSave = append(toSave, usageInflightFlushItem{state: s, snap: snap})

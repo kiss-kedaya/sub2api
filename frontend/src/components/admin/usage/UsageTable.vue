@@ -119,7 +119,8 @@
                 <span class="mr-0.5">↳</span>{{ row.response_model }}
               </div>
             </div>
-            <span v-else class="font-medium text-highlighted">{{ row.model }}</span>
+            <span v-else-if="row.model?.trim()" class="font-medium text-highlighted">{{ row.model }}</span>
+            <span v-else class="text-xs text-dimmed" data-testid="usage-model-fallback">{{ row.inflight ? t('usage.inflightReceiving') : '-' }}</span>
             <div
               v-if="row.upstream_model_mismatch === true && row.upstream_response_model"
               class="wrap-anywhere pl-3 text-[11px]"

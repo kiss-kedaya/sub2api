@@ -102,11 +102,23 @@ describe('UsageSpendHero', () => {
     const bar = wrapper.getComponent(Bar)
     const dataset = bar.props('data').datasets[0]
     expect(dataset.data).toEqual([8.5, 16.2])
-    expect(dataset.borderRadius).toBe(6)
-    expect(dataset.borderSkipped).toBe(false)
-    expect(bar.props('options').animation).toBe(false)
+    expect(dataset.borderRadius).toEqual({
+      topLeft: 4,
+      topRight: 4,
+      bottomLeft: 0,
+      bottomRight: 0,
+    })
+    expect(dataset.borderSkipped).toBe('bottom')
+    expect(dataset.maxBarThickness).toBe(10)
+    expect(dataset.categoryPercentage).toBe(0.72)
+    expect(dataset.barPercentage).toBe(0.78)
+    const options = bar.props('options')
+    expect(options.animation).toBe(false)
+    expect(options.scales.x.border.display).toBe(true)
+    expect(options.scales.y.border).toEqual({ display: false })
+    expect(options.scales.y.ticks.maxTicksLimit).toBe(3)
 
-    const tooltipLines = bar.props('options').plugins.tooltip.callbacks.label({
+    const tooltipLines = options.plugins.tooltip.callbacks.label({
       dataIndex: 1,
       raw: 16.2,
     })
@@ -116,7 +128,14 @@ describe('UsageSpendHero', () => {
       'Requests: 240',
     ])
 
-    expect(wrapper.findAll('svg')).toHaveLength(2)
+    const svgs = wrapper.findAll('svg')
+    expect(svgs).toHaveLength(2)
+    for (const svg of svgs) {
+      const strokePath = svg.findAll('path').find((p) => p.attributes('fill') === 'none')
+      expect(strokePath?.attributes('stroke-width')).toBe('1.35')
+      const topStop = svg.find('stop[offset="0%"]')
+      expect(topStop.attributes('stop-opacity')).toBe('0.05')
+    }
     wrapper.unmount()
   })
 

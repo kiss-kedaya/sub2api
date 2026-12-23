@@ -84,6 +84,7 @@ const messages: Record<string, string> = {
   'usage.outputRateHint': 'Average output tokens per second',
   'usage.cacheHitRate': 'Cache hit rate',
   'usage.cacheHitRateBadge': 'Cache {rate}%',
+  'usage.inflightReceiving': 'Receiving request',
 }
 
 vi.mock('vue-i18n', async () => {
@@ -2171,5 +2172,30 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('shows inflightReceiving placeholder for inflight rows with blank model and dash for settled rows', () => {
+    const wrapper = mount(UsageTable, {
+      props: {
+        data: [
+          { ...baseImageRow, request_id: 'inflight-empty-model', inflight: true, model: '' },
+          { ...baseImageRow, request_id: 'inflight-space-model', inflight: true, model: '   ' },
+          { ...baseImageRow, request_id: 'settled-empty-model', inflight: false, model: '' },
+          { ...baseImageRow, request_id: 'inflight-named-model', inflight: true, model: 'deepseek-v4.1-flash' },
+        ] as never,
+        loading: false,
+        columns: [],
+      },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+
+    const fallbacks = wrapper.findAll('[data-testid="usage-model-fallback"]')
+    expect(fallbacks).toHaveLength(3)
+    expect(fallbacks[0].text()).toBe('Receiving request')
+    expect(fallbacks[0].classes()).toContain('text-dimmed')
+    expect(fallbacks[1].text()).toBe('Receiving request')
+    expect(fallbacks[2].text()).toBe('-')
+    expect(wrapper.text()).toContain('deepseek-v4.1-flash')
+    wrapper.unmount()
   })
 })
