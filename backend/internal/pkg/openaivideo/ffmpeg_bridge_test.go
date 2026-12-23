@@ -105,10 +105,10 @@ func TestBuildBwrapArgsIncludesDebian13AlternativesAndLdSoCache(t *testing.T) {
 	require.Contains(t, fpJoined, "-threads 2")
 	require.Contains(t, fpJoined, "-i /job/-leading-dash.mp4")
 
-	// Verify BuildResourceLimitedCommand wraps nice -n 15 + prlimit --as=1073741824.
+	// Verify BuildResourceLimitedCommand wraps nice -n 15 + prlimit --as=2147483648 (2 GiB).
 	rlBin, rlArgs := BuildResourceLimitedCommand(DefaultNicePath, DefaultPrlimitPath, DefaultMaxAddressSpaceBytes, "/usr/bin/ffmpeg", []string{"-version"})
 	require.Equal(t, DefaultNicePath, rlBin)
-	require.Equal(t, []string{"-n", "15", DefaultPrlimitPath, "--as=1073741824", "--", "/usr/bin/ffmpeg", "-version"}, rlArgs)
+	require.Equal(t, []string{"-n", "15", DefaultPrlimitPath, "--as=2147483648", "--", "/usr/bin/ffmpeg", "-version"}, rlArgs)
 }
 
 func TestFFmpegBridgeBwrapProbeFailureFailsClosed(t *testing.T) {
@@ -192,10 +192,12 @@ func TestBuildFFmpegArgsHardenedFlagsAndAudioSwitch(t *testing.T) {
 	require.True(t, slices.Contains(silentArgs, "-use_absolute_path"))
 	require.True(t, slices.Contains(silentArgs, "-dn"))
 	require.True(t, slices.Contains(silentArgs, "-sn"))
+	require.True(t, slices.Contains(silentArgs, "-filter_threads"))
 	require.True(t, slices.Contains(silentArgs, "-fps_mode"))
 	require.True(t, slices.Contains(silentArgs, "vfr"))
 	require.False(t, slices.Contains(silentArgs, "libmp3lame"))
 	require.False(t, slices.Contains(silentArgs, "-vn"))
+	require.Equal(t, 2, strings.Count(strings.Join(silentArgs, " "), "-threads 2"), "decoder and mjpeg output must each cap -threads 2")
 
 	probeAudio := probeSilent
 	probeAudio.HasAudio = true
@@ -204,6 +206,7 @@ func TestBuildFFmpegArgsHardenedFlagsAndAudioSwitch(t *testing.T) {
 	joined := strings.Join(audioArgs, " ")
 	require.Contains(t, joined, "-vn")
 	require.Contains(t, joined, "-ac 1 -ar 16000 -b:a 32k -c:a libmp3lame -t 600 -fs 8M -f mp3")
+	require.Equal(t, 3, strings.Count(joined, "-threads 2"), "decoder, mjpeg output, and mp3 output must each cap -threads 2")
 }
 
 func TestFFmpegBridgeSanitizesChildEnvAndAppliesBwrap(t *testing.T) {
@@ -274,14 +277,17 @@ func TestFFmpegBridgeSanitizesChildEnvAndAppliesBwrap(t *testing.T) {
 		require.Contains(t, joined, "--ro-bind /etc/alternatives /etc/alternatives")
 		require.Contains(t, joined, "--ro-bind /etc/ld.so.cache /etc/ld.so.cache")
 		require.Contains(t, joined, "--unshare-all")
-		require.Contains(t, joined, "/usr/bin/nice -n 15 /usr/bin/prlimit --as=1073741824 --")
+		require.Contains(t, joined, "/usr/bin/nice -n 15 /usr/bin/prlimit --as=2147483648 --")
 
-		// Verify strict child env isolation (zero inherited secrets).
-		require.Len(t, cmd.Env, 3)
+		// Verify strict child env isolation (zero inherited secrets + fixed thread/arena caps).
+		require.Len(t, cmd.Env, 6)
 		envText := strings.Join(cmd.Env, "\n")
 		require.Contains(t, envText, "PATH=/usr/bin:/bin")
 		require.Contains(t, envText, "HOME="+cmd.Dir)
 		require.Contains(t, envText, "TMPDIR="+cmd.Dir)
+		require.Contains(t, envText, "MALLOC_ARENA_MAX=2")
+		require.Contains(t, envText, "OPENBLAS_NUM_THREADS=1")
+		require.Contains(t, envText, "OMP_NUM_THREADS=1")
 		require.NotContains(t, envText, "DATABASE_URL")
 		require.NotContains(t, envText, "REDIS_PASSWORD")
 		require.NotContains(t, envText, "JWT_SECRET")

@@ -36,8 +36,9 @@ const (
 
 	// DefaultNiceLevel lowers FFmpeg/FFprobe CPU priority on shared DB/gateway hosts.
 	DefaultNiceLevel = 15
-	// DefaultMaxAddressSpaceBytes caps child virtual memory at 1 GiB (prlimit --as=1073741824).
-	DefaultMaxAddressSpaceBytes int64 = 1 << 30
+	// DefaultMaxAddressSpaceBytes caps child virtual memory at 2 GiB (prlimit --as=2147483648),
+	// giving 64-core Debian 13 hosts headroom for FFmpeg shared libs + mjpeg/mp3 threads.
+	DefaultMaxAddressSpaceBytes int64 = 2 << 30
 
 	// DefaultBridgeMaxConcurrency protects high-baseline hosts (e.g. primary DB host).
 	DefaultBridgeMaxConcurrency = 2
@@ -603,12 +604,16 @@ func BuildBwrapArgs(jobDir, binaryPath string, toolArgs []string) []string {
 }
 
 // BuildSanitizedCommandEnv constructs a strictly isolated child environment
-// so ffmpeg/ffprobe/bwrap never inherit DB, Redis, JWT, or upstream API secrets.
+// so ffmpeg/ffprobe/bwrap never inherit DB, Redis, JWT, or upstream API secrets,
+// while bounding glibc malloc arenas and OpenBLAS/OMP thread pools on high-core hosts.
 func BuildSanitizedCommandEnv(jobDir string) []string {
 	return []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + jobDir,
 		"TMPDIR=" + jobDir,
+		"MALLOC_ARENA_MAX=2",
+		"OPENBLAS_NUM_THREADS=1",
+		"OMP_NUM_THREADS=1",
 	}
 }
 
@@ -664,6 +669,7 @@ func BuildFFmpegArgs(inPath, jobDir string, probe VideoProbeInfo) ([]string, int
 		"-nostdin",
 		"-hide_banner",
 		"-loglevel", "error",
+		"-filter_threads", "2",
 		"-protocol_whitelist", "file",
 		"-f", "mov,mp4",
 		"-enable_drefs", "0",
