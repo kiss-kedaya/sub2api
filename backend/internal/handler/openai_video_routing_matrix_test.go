@@ -720,11 +720,17 @@ func TestOpenAIResponsesVideoAuditRegressionsM2AndM3(t *testing.T) {
 	// keepalive comments were already written before semantic bytes.
 	t.Run("M2_streaming_cold_start_fallback_succeeds_after_sse_keepalive_comment", func(t *testing.T) {
 		acc := makeOpenAIFilesTestAccount(501, service.AccountTypeAPIKey, groupID, 1, "https://acc501.example")
+		keepaliveFired := make(chan struct{})
+		var fireOnce sync.Once
 		upstream := &filesTestUpstream{
 			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
 				if strings.Contains(string(call.Body), `"type":"video_read"`) {
-					// Delay slightly so a fast test SSE keepalive comment fires first.
-					time.Sleep(50 * time.Millisecond)
+					// Synchronize deterministically on the first keepalive write before returning 400.
+					select {
+					case <-keepaliveFired:
+					case <-time.After(2 * time.Second):
+						t.Errorf("timed out waiting for SSE keepalive comment")
+					}
 					return &http.Response{
 						StatusCode: http.StatusBadRequest,
 						Header:     http.Header{"Content-Type": []string{"application/json"}},
@@ -749,6 +755,14 @@ func TestOpenAIResponsesVideoAuditRegressionsM2AndM3(t *testing.T) {
 		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
 		reqBody := []byte(`{"model":"gpt-6.3-astra","stream":true,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip_m2"}]}]}`)
 		c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		c.Writer = &keepaliveSignalGinWriter{
+			ResponseWriter: c.Writer,
+			onWrite: func(p []byte) {
+				if bytes.Contains(p, []byte(": keepalive")) {
+					fireOnce.Do(func() { close(keepaliveFired) })
+				}
+			},
+		}
 		// Arm a 5ms keepalive comment heartbeat so c.Writer.Written() becomes true
 		// with zero semantic bytes BEFORE the first 400 returns.
 		stopKA := service.StartStreamSSEKeepalive(c, service.StreamSSEKeepaliveOptions{
@@ -764,4 +778,17 @@ func TestOpenAIResponsesVideoAuditRegressionsM2AndM3(t *testing.T) {
 		require.Contains(t, rec.Body.String(), `"type":"video_metadata_call"`)
 		require.NotContains(t, rec.Body.String(), "__sub2_")
 	})
+}
+
+type keepaliveSignalGinWriter struct {
+	gin.ResponseWriter
+	onWrite func([]byte)
+}
+
+func (w *keepaliveSignalGinWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if w.onWrite != nil && n > 0 {
+		w.onWrite(p[:n])
+	}
+	return n, err
 }

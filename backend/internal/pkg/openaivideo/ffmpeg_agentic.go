@@ -112,6 +112,9 @@ func (j *PreparedVideoJob) Close() error {
 	var rmErr error
 	if j.jobDir != "" {
 		rmErr = os.RemoveAll(j.jobDir)
+		if j.bridge != nil {
+			j.bridge.unregisterActiveJobDir(j.jobDir)
+		}
 	}
 	if j.bridge != nil && j.reserveBytes > 0 {
 		j.bridge.releaseTempQuota(j.reserveBytes)
@@ -218,6 +221,7 @@ func (b *FFmpegBridge) PrepareJobFromStream(
 		if !success {
 			if jobDir != "" {
 				_ = os.RemoveAll(jobDir)
+				b.unregisterActiveJobDir(jobDir)
 			}
 			b.releaseTempQuota(reserveBytes)
 		}
@@ -236,6 +240,7 @@ func (b *FFmpegBridge) PrepareJobFromStream(
 		jobDir = ""
 		return nil, fmt.Errorf("%w: create job dir: %v", ErrVideoBridgeUnavailable, err)
 	}
+	b.registerActiveJobDir(jobDir)
 
 	inPath := filepath.Join(jobDir, "in.mp4")
 	if err := b.writeAndValidateInput(ctx, inPath, streamInput); err != nil {

@@ -572,6 +572,15 @@ func PrepareAgenticVideoInitialRequest(body []byte, rec *OpenAIFileRecord, probe
 		return nil, err
 	}
 
+	// Enforce store=false on all internal agentic bridge turns (aligning with
+	// openaivideo/turn_loop.go and encrypted_content history replay) so intermediate
+	// planning rounds containing internal __sub2_video_read calls are never persisted
+	// upstream and subsequent previous_response_id lookups cannot land on a partial turn.
+	outBody, err = sjson.SetBytes(outBody, "store", false)
+	if err != nil {
+		return nil, err
+	}
+
 	// Ensure no unexpanded file-stg-* remains anywhere in the rewritten body.
 	remainingFileIDs, idErr := ExtractOpenAIRequestFileIDs(outBody, false)
 	if idErr != nil {
@@ -1117,6 +1126,31 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			return state.finishResult(), nil
 		}
 
+		// If the model mixed internal __sub2_video_read calls with user-owned
+		// client tool calls in the same round, do NOT run FFmpeg or fabricate
+		// status:"completed" for frames/audio the model will never see. Close any
+		// in-progress video_read_call items cleanly as "failed" and return the
+		// turn (with the user's client tool calls intact) to the caller.
+		if writer.hasExternalClientCalls() {
+			for _, call := range writer.calls {
+				if startSec, endSec, fps, _, _, modalities, parseErr := parseAgenticVideoCallArgs(call.arguments, probe); parseErr == nil {
+					call.startSec = startSec
+					call.endSec = endSec
+					call.fps = fps
+					call.modalities = modalities
+					call.hasParsedArg = true
+				}
+				call.status = "failed"
+				if err := state.completeVideoReadCall(call); err != nil {
+					return fail(err)
+				}
+			}
+			if writeErr := state.writeFinal(writer); writeErr != nil {
+				return fail(writeErr)
+			}
+			return state.finishResult(), nil
+		}
+
 		// Execute internal __sub2_video_read tool calls.
 		executed := make([]agenticExecutedCall, 0, len(writer.calls))
 		budgetExhausted := false
@@ -1275,15 +1309,6 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			if err := state.completeVideoReadCall(call); err != nil {
 				return fail(err)
 			}
-		}
-
-		// If the model mixed in user-owned client function calls, hand the turn
-		// back to the caller so client tool outputs stay well-formed.
-		if writer.hasExternalClientCalls() {
-			if writeErr := state.writeFinal(writer); writeErr != nil {
-				return fail(writeErr)
-			}
-			return state.finishResult(), nil
 		}
 
 		nextReq, nextErr := buildNextAgenticVideoRequest(request, writer.response, executed, state.toolCallsExecuted >= openAIVideoAgenticMaxToolCalls || round+1 >= openAIVideoAgenticMaxToolCalls || budgetExhausted)
@@ -1508,6 +1533,8 @@ func (s *agenticVideoLoopState) recordRoundResult(roundRes *OpenAIForwardResult,
 			s.result.IncompleteStream = s.result.IncompleteStream || roundRes.IncompleteStream
 			s.result.PolicyRefusalBilled = s.result.PolicyRefusalBilled || roundRes.PolicyRefusalBilled
 			s.result.NonBillableUpstreamError = s.result.NonBillableUpstreamError || roundRes.NonBillableUpstreamError
+			s.result.SearchCount += roundRes.SearchCount
+			s.result.ImageCount += roundRes.ImageCount
 			if roundRes.RequestID != "" {
 				s.result.RequestID = roundRes.RequestID
 			}
@@ -2068,10 +2095,18 @@ func (w *agenticVideoRoundWriter) frame(frame []byte) error {
 	}
 	if call != nil {
 		if kind == "response.function_call_arguments.delta" {
-			call.arguments += gjson.GetBytes(raw, "delta").String()
+			delta := gjson.GetBytes(raw, "delta").String()
+			if len(call.arguments)+len(delta) > maxClientVideoBridgeCallArgsBytes {
+				return errors.New("agentic video tool call arguments exceeded size limit")
+			}
+			call.arguments += delta
 		}
 		if kind == "response.function_call_arguments.done" {
-			call.arguments = gjson.GetBytes(raw, "arguments").String()
+			args := gjson.GetBytes(raw, "arguments").String()
+			if len(args) > maxClientVideoBridgeCallArgsBytes {
+				return errors.New("agentic video tool call arguments exceeded size limit")
+			}
+			call.arguments = args
 		}
 		return nil
 	}
@@ -2144,8 +2179,13 @@ func (w *agenticVideoRoundWriter) captureOutput() {
 		}
 		w.state.outputs[idx] = json.RawMessage(raw)
 	}
-	if w.state.responseID == "" {
-		w.state.responseID = gjson.GetBytes(w.response, "id").String()
+	if respID := gjson.GetBytes(w.response, "id").String(); respID != "" {
+		// In non-streaming JSON responses, surface the final turn's response.id
+		// (the turn containing the terminal answer) rather than a round-0 planning ID.
+		// In streaming SSE, preserve Round 0's response.id so it matches response.created.
+		if !w.state.stream || w.state.responseID == "" {
+			w.state.responseID = respID
+		}
 	}
 }
 

@@ -1412,7 +1412,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		forwardCtx := c.Request.Context()
 		if pinnedFile != nil && !account.IsPoolMode() {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
-		} else if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) && !(hasClientVideoReq && !clientVideoBridgeActive) {
+		} else if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) && (!hasClientVideoReq || clientVideoBridgeActive) {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
 		}
 		service.ClearOpsUpstreamStatusCode(c)

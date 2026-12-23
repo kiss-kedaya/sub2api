@@ -385,3 +385,52 @@ func TestValidateSegmentRangeRespectsVideoDurationSec(t *testing.T) {
 	require.Equal(t, 5, frames)
 	require.InDelta(t, 1.0, fps, 1e-6)
 }
+
+func TestSweepOrphanDirsSkipsActivePreparedVideoJob(t *testing.T) {
+	tempDir := t.TempDir()
+	now := time.Now()
+	probeJSON := `{"format":{"duration":"240.0","nb_streams":1},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720,"avg_frame_rate":"30/1"}]}`
+	bridge := NewFFmpegBridge(FFmpegBridgeConfig{
+		TempDir:              tempDir,
+		SkipStartupProbe:     true,
+		DisableBwrap:         true,
+		DisableOrphanSweeper: true,
+		OrphanMaxAge:         10 * time.Minute,
+		CommandRunner: func(_ context.Context, cmd *exec.Cmd) error {
+			if cmd.Stdout != nil {
+				_, _ = cmd.Stdout.Write([]byte(probeJSON))
+			}
+			return nil
+		},
+	})
+	defer func() { _ = bridge.Close() }()
+
+	mp4 := makeAgenticTestMP4()
+	job, err := bridge.PrepareJobFromStream(context.Background(), int64(len(mp4)), func(_ context.Context, w io.Writer) error {
+		_, writeErr := w.Write(mp4)
+		return writeErr
+	})
+	require.NoError(t, err)
+	activeDir := job.JobDir()
+
+	// Backdate active job dir and create an unrelated stale orphan dir.
+	staleTime := now.Add(-2 * time.Hour)
+	require.NoError(t, os.Chtimes(activeDir, staleTime, staleTime))
+	orphanDir := filepath.Join(tempDir, bridgeJobDirPrefix+"stale-orphan")
+	require.NoError(t, os.Mkdir(orphanDir, 0o700))
+	require.NoError(t, os.Chtimes(orphanDir, staleTime, staleTime))
+
+	// Sweeper must remove ONLY the stale orphan and skip the active PreparedVideoJob dir.
+	removed := bridge.SweepOrphanDirs(now)
+	require.Equal(t, 1, removed)
+	_, err = os.Stat(orphanDir)
+	require.True(t, os.IsNotExist(err))
+	_, err = os.Stat(activeDir)
+	require.NoError(t, err, "active PreparedVideoJob dir must not be swept while in use")
+
+	// Closing the job removes activeDir and unregisters it cleanly.
+	require.NoError(t, job.Close())
+	_, err = os.Stat(activeDir)
+	require.True(t, os.IsNotExist(err))
+	require.False(t, bridge.isActiveJobDir(filepath.Base(activeDir)))
+}

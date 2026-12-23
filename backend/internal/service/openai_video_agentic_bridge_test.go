@@ -252,7 +252,7 @@ func TestAgenticVideoBridgeStreamingMultiTurnStitchingAndTurnUsages(t *testing.T
 		createdCount    int
 		completedCount  int
 		finalOutput     gjson.Result
-		textDeltaOutIdx int = -1
+		textDeltaOutIdx = -1
 	)
 	for _, block := range strings.Split(bodyStr, "\n\n") {
 		for _, line := range strings.Split(block, "\n") {
@@ -778,4 +778,180 @@ func (c *countingStageStoreStub) OpenToWriter(ctx context.Context, fileID string
 		c.onOpen()
 	}
 	return c.stubVideoStageStore.OpenToWriter(ctx, fileID, chunkCount, w)
+}
+
+func TestAgenticVideoBridgeCodeRabbitMajorRegressions(t *testing.T) {
+	// Major 1: SearchCount and ImageCount accumulate across multi-turn rounds.
+	t.Run("Major1_accumulates_search_and_image_counts_across_rounds", func(t *testing.T) {
+		ext := &stubAgenticExtractor{
+			fileID:   "file-stg-7001aaaa7001aaaa7001aaaa7001aaaa",
+			filename: "hosted_tools.mp4",
+			probe:    openaivideo.VideoProbeInfo{DurationSec: 220, Width: 1280, Height: 720, HasAudio: false},
+		}
+		session := makeAgenticTestSession(t, ext, false, "")
+		svc := &OpenAIGatewayService{}
+		c, rec := newAgenticTestGinContext(context.Background(), session.OriginalRaw)
+
+		rounds := 0
+		res, err := svc.runAgenticFFmpegVideoBridge(context.Background(), c, session, session.InitialBody, func(_ context.Context, roundC *gin.Context, _ []byte) (*OpenAIForwardResult, error) {
+			cur := rounds
+			rounds++
+			roundC.Header("Content-Type", "application/json")
+			roundC.Status(http.StatusOK)
+			if cur == 0 {
+				_, _ = roundC.Writer.Write([]byte(`{"id":"r0","status":"completed","output":[{"id":"fc0","type":"function_call","call_id":"c0","name":"__sub2_video_read","arguments":"{\"start_seconds\":0,\"end_seconds\":10,\"modalities\":[\"frames\"]}"}],"usage":{"input_tokens":500,"output_tokens":20}}`))
+				return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 500, OutputTokens: 20}, SearchCount: 1, ImageCount: 0}, nil
+			}
+			_, _ = roundC.Writer.Write([]byte(`{"id":"r1","status":"completed","output":[{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}],"usage":{"input_tokens":700,"output_tokens":30}}`))
+			return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 700, OutputTokens: 30}, SearchCount: 2, ImageCount: 1}, nil
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, 3, res.SearchCount, "SearchCount must sum across all agentic rounds")
+		require.Equal(t, 1, res.ImageCount, "ImageCount must sum across all agentic rounds")
+	})
+
+	// Major 2: Same-round mixed __sub2_video_read + external user function call must
+	// NOT execute FFmpeg or emit status:"completed" for discarded media.
+	t.Run("Major2_mixed_internal_and_external_calls_never_fabricate_completed", func(t *testing.T) {
+		for _, stream := range []bool{false, true} {
+			name := "non_stream"
+			if stream {
+				name = "stream"
+			}
+			t.Run(name, func(t *testing.T) {
+				ext := &stubAgenticExtractor{
+					fileID:   "file-stg-7002bbbb7002bbbb7002bbbb7002bbbb",
+					filename: "mixed_calls.mp4",
+					probe:    openaivideo.VideoProbeInfo{DurationSec: 240, Width: 1280, Height: 720, HasAudio: true},
+				}
+				session := makeAgenticTestSession(t, ext, stream, `{"type":"function","name":"get_weather","parameters":{"type":"object"}}`)
+				svc := &OpenAIGatewayService{}
+				c, rec := newAgenticTestGinContext(context.Background(), session.OriginalRaw)
+
+				rounds := 0
+				res, err := svc.runAgenticFFmpegVideoBridge(context.Background(), c, session, session.InitialBody, func(_ context.Context, roundC *gin.Context, _ []byte) (*OpenAIForwardResult, error) {
+					rounds++
+					if !stream {
+						roundC.Header("Content-Type", "application/json")
+						roundC.Status(http.StatusOK)
+						_, _ = roundC.Writer.Write([]byte(`{"id":"r_mix","status":"completed","output":[{"id":"fc_v","type":"function_call","call_id":"c_vid","name":"__sub2_video_read","arguments":"{\"start_seconds\":0,\"end_seconds\":10,\"modalities\":[\"frames\"]}"},{"id":"fc_w","type":"function_call","call_id":"c_w","name":"get_weather","arguments":"{\"city\":\"Tokyo\"}"}],"usage":{"input_tokens":300,"output_tokens":25}}`))
+						return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 300, OutputTokens: 25}}, nil
+					}
+					roundC.Header("Content-Type", "text/event-stream")
+					roundC.Status(http.StatusOK)
+					sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r_mix_s\"}}\n\n" +
+						"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_v\",\"type\":\"function_call\",\"call_id\":\"c_vid\",\"name\":\"__sub2_video_read\",\"arguments\":\"{\\\"start_seconds\\\":0,\\\"end_seconds\\\":10,\\\"modalities\\\":[\\\"frames\\\"]}\"}}\n\n" +
+						"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"fc_w\",\"type\":\"function_call\",\"call_id\":\"c_w\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}}\n\n" +
+						"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_mix_s\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_v\",\"type\":\"function_call\",\"call_id\":\"c_vid\",\"name\":\"__sub2_video_read\",\"arguments\":\"{\\\"start_seconds\\\":0,\\\"end_seconds\\\":10,\\\"modalities\\\":[\\\"frames\\\"]}\"},{\"id\":\"fc_w\",\"type\":\"function_call\",\"call_id\":\"c_w\",\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\\\"Tokyo\\\"}\"}],\"usage\":{\"input_tokens\":300,\"output_tokens\":25}}}\n\n" +
+						"data: [DONE]\n\n"
+					_, _ = roundC.Writer.Write([]byte(sse))
+					return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 300, OutputTokens: 25}}, nil
+				})
+				require.NoError(t, err)
+				require.NotNil(t, res)
+				require.Equal(t, 1, rounds)
+				require.Zero(t, ext.calls, "FFmpeg ExtractSegment must not run when yielding to external user calls")
+				require.Equal(t, 300, res.Usage.InputTokens, "unseen media must not inflate media token floor")
+
+				if !stream {
+					out := gjson.GetBytes(rec.Body.Bytes(), "output").Array()
+					require.Len(t, out, 2)
+					require.Equal(t, "video_read_call", out[0].Get("type").String())
+					require.Equal(t, "failed", out[0].Get("status").String())
+					require.Equal(t, "function_call", out[1].Get("type").String())
+					require.Equal(t, "get_weather", out[1].Get("name").String())
+				} else {
+					require.NotContains(t, rec.Body.String(), `"type":"video_read_call","status":"completed"`)
+					var completed gjson.Result
+					for _, block := range strings.Split(rec.Body.String(), "\n\n") {
+						for _, line := range strings.Split(block, "\n") {
+							if strings.HasPrefix(line, "data: ") {
+								p := strings.TrimPrefix(line, "data: ")
+								if gjson.Get(p, "type").String() == "response.completed" {
+									completed = gjson.Get(p, "response")
+								}
+							}
+						}
+					}
+					require.Equal(t, "failed", completed.Get("output.0.status").String())
+					require.Equal(t, "get_weather", completed.Get("output.1.name").String())
+				}
+			})
+		}
+	})
+
+	// Major 3: Agentic bridge enforces store=false on every internal round and
+	// surfaces the final turn's response.id in non-streaming JSON (while keeping
+	// Round-0 response.id consistent with response.created in streaming SSE).
+	t.Run("Major3_store_false_and_final_response_id_semantics", func(t *testing.T) {
+		ext := &stubAgenticExtractor{
+			fileID:   "file-stg-7003cccc7003cccc7003cccc7003cccc",
+			filename: "store_id.mp4",
+			probe:    openaivideo.VideoProbeInfo{DurationSec: 250, Width: 1280, Height: 720, HasAudio: false},
+		}
+		// Non-streaming: final JSON must carry Round 1's resp_final_1 and send store:false on all rounds.
+		sessionNS := makeAgenticTestSession(t, ext, false, "")
+		svc := &OpenAIGatewayService{}
+		cNS, recNS := newAgenticTestGinContext(context.Background(), sessionNS.OriginalRaw)
+		nsRounds := 0
+		_, err := svc.runAgenticFFmpegVideoBridge(context.Background(), cNS, sessionNS, sessionNS.InitialBody, func(_ context.Context, roundC *gin.Context, roundBody []byte) (*OpenAIForwardResult, error) {
+			cur := nsRounds
+			nsRounds++
+			require.True(t, gjson.GetBytes(roundBody, "store").Exists(), "store must be explicitly set on round %d", cur)
+			require.False(t, gjson.GetBytes(roundBody, "store").Bool(), "store must be false on round %d", cur)
+			roundC.Header("Content-Type", "application/json")
+			roundC.Status(http.StatusOK)
+			if cur == 0 {
+				_, _ = roundC.Writer.Write([]byte(`{"id":"resp_plan_0","status":"completed","output":[{"id":"fc0","type":"function_call","call_id":"c0","name":"__sub2_video_read","arguments":"{\"start_seconds\":0,\"end_seconds\":10,\"modalities\":[\"frames\"]}"}],"usage":{"input_tokens":400,"output_tokens":15}}`))
+				return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 400, OutputTokens: 15}}, nil
+			}
+			_, _ = roundC.Writer.Write([]byte(`{"id":"resp_final_1","status":"completed","output":[{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Final answer"}]}],"usage":{"input_tokens":600,"output_tokens":20}}`))
+			return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 600, OutputTokens: 20}}, nil
+		})
+		require.NoError(t, err)
+		require.Equal(t, "resp_final_1", gjson.GetBytes(recNS.Body.Bytes(), "id").String(), "non-streaming final JSON must surface final turn response.id")
+
+		// Streaming: all rounds send store:false; response.created and response.completed share Round 0's resp_stream_0.
+		sessionS := makeAgenticTestSession(t, ext, true, "")
+		cS, recS := newAgenticTestGinContext(context.Background(), sessionS.OriginalRaw)
+		sRounds := 0
+		_, err = svc.runAgenticFFmpegVideoBridge(context.Background(), cS, sessionS, sessionS.InitialBody, func(_ context.Context, roundC *gin.Context, roundBody []byte) (*OpenAIForwardResult, error) {
+			cur := sRounds
+			sRounds++
+			require.True(t, gjson.GetBytes(roundBody, "store").Exists())
+			require.False(t, gjson.GetBytes(roundBody, "store").Bool())
+			roundC.Header("Content-Type", "text/event-stream")
+			roundC.Status(http.StatusOK)
+			if cur == 0 {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_stream_0\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_stream_0\",\"status\":\"completed\",\"output\":[{\"id\":\"fc0\",\"type\":\"function_call\",\"call_id\":\"c0\",\"name\":\"__sub2_video_read\",\"arguments\":\"{\\\"start_seconds\\\":0,\\\"end_seconds\\\":10,\\\"modalities\\\":[\\\"frames\\\"]}\"}],\"usage\":{\"input_tokens\":400,\"output_tokens\":15}}}\n\n"
+				_, _ = roundC.Writer.Write([]byte(sse))
+				return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 400, OutputTokens: 15}}, nil
+			}
+			sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_stream_1\"}}\n\n" +
+				"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_stream_1\",\"status\":\"completed\",\"output\":[{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"Streamed answer\"}]}],\"usage\":{\"input_tokens\":600,\"output_tokens\":20}}}\n\n" +
+				"data: [DONE]\n\n"
+			_, _ = roundC.Writer.Write([]byte(sse))
+			return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 600, OutputTokens: 20}}, nil
+		})
+		require.NoError(t, err)
+		var createdID, completedID string
+		for _, block := range strings.Split(recS.Body.String(), "\n\n") {
+			for _, line := range strings.Split(block, "\n") {
+				if strings.HasPrefix(line, "data: ") {
+					p := strings.TrimPrefix(line, "data: ")
+					switch gjson.Get(p, "type").String() {
+					case "response.created":
+						createdID = gjson.Get(p, "response.id").String()
+					case "response.completed":
+						completedID = gjson.Get(p, "response.id").String()
+					}
+				}
+			}
+		}
+		require.Equal(t, "resp_stream_0", createdID)
+		require.Equal(t, "resp_stream_0", completedID)
+	})
 }

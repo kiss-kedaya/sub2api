@@ -236,6 +236,9 @@ type FFmpegBridge struct {
 	flightsMu sync.Mutex
 	flights   map[string]*sharedVideoFlight
 
+	activeJobDirsMu sync.Mutex
+	activeJobDirs   map[string]struct{}
+
 	now func() time.Time
 
 	stopOnce sync.Once
@@ -263,6 +266,7 @@ func NewFFmpegBridge(cfg FFmpegBridgeConfig) *FFmpegBridge {
 		sem:            make(chan struct{}, cfg.MaxConcurrency),
 		cache:          newArtifactLRUCache(cfg.CacheMaxEntries, cfg.CacheMaxBytes, cfg.CacheTTL, cfg.nowFunc),
 		flights:        make(map[string]*sharedVideoFlight),
+		activeJobDirs:  make(map[string]struct{}),
 		now:            cfg.nowFunc,
 		stopCh:         make(chan struct{}),
 		doneCh:         make(chan struct{}),
@@ -463,7 +467,41 @@ func (b *FFmpegBridge) orphanSweepLoop() {
 	}
 }
 
-// SweepOrphanDirs removes stale vbridge-* job directories older than OrphanMaxAge.
+func (b *FFmpegBridge) registerActiveJobDir(jobDir string) {
+	if b == nil || jobDir == "" {
+		return
+	}
+	name := filepath.Base(filepath.Clean(jobDir))
+	b.activeJobDirsMu.Lock()
+	if b.activeJobDirs == nil {
+		b.activeJobDirs = make(map[string]struct{})
+	}
+	b.activeJobDirs[name] = struct{}{}
+	b.activeJobDirsMu.Unlock()
+}
+
+func (b *FFmpegBridge) unregisterActiveJobDir(jobDir string) {
+	if b == nil || jobDir == "" {
+		return
+	}
+	name := filepath.Base(filepath.Clean(jobDir))
+	b.activeJobDirsMu.Lock()
+	delete(b.activeJobDirs, name)
+	b.activeJobDirsMu.Unlock()
+}
+
+func (b *FFmpegBridge) isActiveJobDir(name string) bool {
+	if b == nil || name == "" {
+		return false
+	}
+	b.activeJobDirsMu.Lock()
+	_, ok := b.activeJobDirs[name]
+	b.activeJobDirsMu.Unlock()
+	return ok
+}
+
+// SweepOrphanDirs removes stale vbridge-* job directories older than OrphanMaxAge,
+// skipping directories belonging to active extraction or agentic jobs.
 func (b *FFmpegBridge) SweepOrphanDirs(now time.Time) int {
 	if b == nil || strings.TrimSpace(b.cfg.TempDir) == "" {
 		return 0
@@ -477,6 +515,9 @@ func (b *FFmpegBridge) SweepOrphanDirs(now time.Time) int {
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.IsDir() || !strings.HasPrefix(name, bridgeJobDirPrefix) {
+			continue
+		}
+		if b.isActiveJobDir(name) {
 			continue
 		}
 		info, statErr := entry.Info()
@@ -881,7 +922,11 @@ func (b *FFmpegBridge) extractUncached(
 	if err := os.Mkdir(jobDir, 0o700); err != nil {
 		return nil, fmt.Errorf("%w: create job dir: %v", ErrVideoBridgeUnavailable, err)
 	}
-	defer func() { _ = os.RemoveAll(jobDir) }()
+	b.registerActiveJobDir(jobDir)
+	defer func() {
+		_ = os.RemoveAll(jobDir)
+		b.unregisterActiveJobDir(jobDir)
+	}()
 
 	inPath := filepath.Join(jobDir, "in.mp4")
 

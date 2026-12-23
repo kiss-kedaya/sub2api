@@ -49,7 +49,10 @@ func TestClientVideoBridgeInboundTranslationAndSecurityGuards(t *testing.T) {
 	require.Equal(t, openAIVideoClientMetadataToolName, tools[0].Get("name").String())
 	require.Equal(t, openAIVideoClientReadToolName, tools[1].Get("name").String())
 	require.Equal(t, "get_weather", tools[2].Get("name").String())
-	require.Equal(t, "auto", gjson.GetBytes(res1.TranslatedBody, "tool_choice").String())
+	require.Equal(t, "allowed_tools", gjson.GetBytes(res1.TranslatedBody, "tool_choice.type").String())
+	require.Equal(t, "required", gjson.GetBytes(res1.TranslatedBody, "tool_choice.mode").String())
+	require.Equal(t, openAIVideoClientMetadataToolName, gjson.GetBytes(res1.TranslatedBody, "tool_choice.tools.0.name").String())
+	require.Equal(t, openAIVideoClientReadToolName, gjson.GetBytes(res1.TranslatedBody, "tool_choice.tools.1.name").String())
 	require.Contains(t, gjson.GetBytes(res1.TranslatedBody, "input.0.content.1.text").String(), `video_id="clip_42"`)
 	// Verify SIWC mask on translated body no longer requires VideoReadClient.
 	require.Zero(t, ExtractOpenAISIWCRequiredCapabilities(res1.TranslatedBody)&OpenAISIWCCapabilityVideoReadClient)
@@ -324,4 +327,74 @@ func TestClientVideoBridgeAuditRegressionsM1AndMinors(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "First note", gjson.GetBytes(inRes.TranslatedBody, "input.1.content.0.text").String())
 	require.Equal(t, "Second note", gjson.GetBytes(inRes.TranslatedBody, "input.1.content.1.text").String())
+}
+
+func TestClientVideoBridgeCodeRabbitMinorRegressions(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tinyPNG := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A})
+
+	// Minor 1: Nested object image_url: {"url": "data:..."} works in both array and frames[] outputs.
+	nestedObjArrReq := []byte(`{
+		"model":"gpt-6.3-astra",
+		"tools":[{"type":"video_read","execution":"client"}],
+		"input":[{"type":"video_read_call_output","call_id":"c_nested","execution":"client","output":[
+			{"type":"image_url","image_url":{"url":"data:image/png;base64,` + tinyPNG + `"}}
+		]}]
+	}`)
+	nestedRes, err := TranslateInboundClientVideoReadRequest(nestedObjArrReq)
+	require.NoError(t, err)
+	require.True(t, nestedRes.HasFrames)
+	require.Equal(t, 1, nestedRes.FrameCount)
+	require.Equal(t, "data:image/png;base64,"+tinyPNG, gjson.GetBytes(nestedRes.TranslatedBody, "input.1.content.0.image_url").String())
+
+	nestedObjFramesReq := []byte(`{
+		"model":"gpt-6.3-astra",
+		"tools":[{"type":"video_read","execution":"client"}],
+		"input":[{"type":"video_read_call_output","call_id":"c_nested2","execution":"client","output":{
+			"frames":[{"image_url":{"url":"data:image/png;base64,` + tinyPNG + `"},"timestamp_seconds":1.5}]
+		}}]
+	}`)
+	nestedRes2, err := TranslateInboundClientVideoReadRequest(nestedObjFramesReq)
+	require.NoError(t, err)
+	require.True(t, nestedRes2.HasFrames)
+	require.Equal(t, 1, nestedRes2.FrameCount)
+	require.Equal(t, "data:image/png;base64,"+tinyPNG, gjson.GetBytes(nestedRes2.TranslatedBody, "input.1.content.1.image_url").String())
+
+	// Minor 2: Accumulated function_call_arguments.delta exceeding 1 MiB fails closed.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	w := NewClientVideoBridgeResponseWriter(c.Writer, []string{"clip_big"}, nil)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	_, err = w.Write([]byte("event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"fc_big\",\"type\":\"function_call\",\"call_id\":\"c_big\",\"name\":\"__sub2_video_read\",\"arguments\":\"\"}}\n\n"))
+	require.NoError(t, err)
+	chunk := strings.Repeat("x", 64*1024)
+	var limitErr error
+	for i := 0; i < 20; i++ {
+		frame := "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_big\",\"delta\":\"" + chunk + "\"}\n\n"
+		if _, wErr := w.Write([]byte(frame)); wErr != nil {
+			limitErr = wErr
+			break
+		}
+	}
+	require.Error(t, limitErr, "accumulated delta bytes > 1 MiB must be rejected")
+	require.Contains(t, limitErr.Error(), "exceeded size limit")
+
+	// Minor 6: User custom function tool colliding with reserved __sub2_video_* name is rejected explicitly (400).
+	for _, reservedName := range []string{openAIVideoClientMetadataToolName, openAIVideoClientReadToolName} {
+		collisionReq := []byte(`{
+			"model":"gpt-6.3-astra",
+			"tools":[
+				{"type":"video_read","execution":"client"},
+				{"type":"function","name":"` + reservedName + `","parameters":{"type":"object"}}
+			],
+			"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip_1"}]}]
+		}`)
+		_, cErr := TranslateInboundClientVideoReadRequest(collisionReq)
+		require.Error(t, cErr)
+		var routingErr *OpenAIFileRoutingError
+		require.ErrorAs(t, cErr, &routingErr)
+		require.Equal(t, http.StatusBadRequest, routingErr.Status)
+		require.Contains(t, routingErr.Message, reservedName)
+	}
 }

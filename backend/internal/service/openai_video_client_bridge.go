@@ -29,6 +29,7 @@ const (
 	MaxClientVideoBridgeTotalMediaBytes = int64(16 << 20) // 16 MiB total decoded media per request
 	MaxClientVideoBridgeBodyBytes       = int64(24 << 20) // 24 MiB rewritten JSON body cap
 	maxClientVideoBridgeSSEBufferBytes  = 16 << 20
+	maxClientVideoBridgeCallArgsBytes   = 1 << 20 // 1 MiB cap on buffered internal function_call arguments
 )
 
 var allowedClientVideoImageMIMEs = map[string]string{
@@ -709,9 +710,19 @@ func translateClientVideoReadCallOutput(
 				if f.Type == gjson.String {
 					imgURL = f.String()
 				} else if f.IsObject() {
-					imgURL = f.Get("image_url").String()
+					imgNode := f.Get("image_url")
+					switch {
+					case imgNode.Type == gjson.String:
+						imgURL = imgNode.String()
+					case imgNode.IsObject():
+						if nested := imgNode.Get("url"); nested.Type == gjson.String {
+							imgURL = nested.String()
+						}
+					}
 					if imgURL == "" {
-						imgURL = f.Get("url").String()
+						if urlNode := f.Get("url"); urlNode.Type == gjson.String {
+							imgURL = urlNode.String()
+						}
 					}
 					if tsVal := f.Get("timestamp_seconds"); tsVal.Exists() && tsVal.Type == gjson.Number {
 						hasTS = true
@@ -764,9 +775,15 @@ func translateClientVideoReadCallOutput(
 			elemType := strings.ToLower(strings.TrimSpace(elem.Get("type").String()))
 			switch elemType {
 			case "input_image", "image_url":
-				rawURL := elem.Get("image_url").String()
-				if rawURL == "" && elem.Get("image_url").IsObject() {
-					rawURL = elem.Get("image_url.url").String()
+				urlNode := elem.Get("image_url")
+				var rawURL string
+				switch {
+				case urlNode.Type == gjson.String:
+					rawURL = urlNode.String()
+				case urlNode.IsObject():
+					if nested := urlNode.Get("url"); nested.Type == gjson.String {
+						rawURL = nested.String()
+					}
 				}
 				if err := addImage(rawURL, false, 0); err != nil {
 					return "", nil, stats, err
@@ -973,6 +990,7 @@ func rewriteClientVideoReadToolsAndChoice(body []byte) ([]byte, []json.RawMessag
 		kept            []json.RawMessage
 		origClientTools []json.RawMessage
 		inserted        bool
+		reservedErr     error
 	)
 
 	if toolsRes := root.Get("tools"); toolsRes.Exists() && toolsRes.IsArray() {
@@ -986,11 +1004,19 @@ func rewriteClientVideoReadToolsAndChoice(body []byte) ([]byte, []json.RawMessag
 				return true
 			}
 			if tool.Get("type").String() == "function" && isClientVideoBridgeInternalToolName(tool.Get("name").String()) {
-				return true
+				reservedErr = &OpenAIFileRoutingError{
+					Status:  http.StatusBadRequest,
+					Code:    "invalid_request_error",
+					Message: fmt.Sprintf("Function tool name %q is reserved for video_read bridging", tool.Get("name").String()),
+				}
+				return false
 			}
 			kept = append(kept, json.RawMessage(tool.Raw))
 			return true
 		})
+	}
+	if reservedErr != nil {
+		return nil, nil, reservedErr
 	}
 	if !inserted {
 		kept = append(kept, json.RawMessage(metaToolBytes), json.RawMessage(readToolBytes))
@@ -1010,7 +1036,14 @@ func rewriteClientVideoReadToolsAndChoice(body []byte) ([]byte, []json.RawMessag
 		choiceType := strings.ToLower(strings.TrimSpace(toolChoice.Get("type").String()))
 		switch choiceType {
 		case "video_read":
-			out, err = sjson.SetBytes(out, "tool_choice", "auto")
+			out, err = sjson.SetBytes(out, "tool_choice", map[string]any{
+				"type": "allowed_tools",
+				"mode": "required",
+				"tools": []map[string]string{
+					{"type": "function", "name": openAIVideoClientMetadataToolName},
+					{"type": "function", "name": openAIVideoClientReadToolName},
+				},
+			})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1606,6 +1639,9 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 				outputIndex: outIdx,
 			}
 			if initArgs := item.Get("arguments").String(); initArgs != "" {
+				if len(initArgs) > maxClientVideoBridgeCallArgsBytes {
+					return errors.New("client video bridge tool call arguments exceeded size limit")
+				}
 				_, _ = p.arguments.WriteString(initArgs)
 			}
 			w.pendingByIndex[outIdx] = p
@@ -1629,7 +1665,11 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 			}
 		}
 		if p != nil {
-			_, _ = p.arguments.WriteString(gjson.GetBytes(raw, "delta").String())
+			delta := gjson.GetBytes(raw, "delta").String()
+			if p.arguments.Len()+len(delta) > maxClientVideoBridgeCallArgsBytes {
+				return errors.New("client video bridge tool call arguments exceeded size limit")
+			}
+			_, _ = p.arguments.WriteString(delta)
 			return nil
 		}
 		return w.emitSSEEvent(kind, raw)
@@ -1646,8 +1686,12 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 			}
 		}
 		if p != nil {
+			args := gjson.GetBytes(raw, "arguments").String()
+			if len(args) > maxClientVideoBridgeCallArgsBytes {
+				return errors.New("client video bridge tool call arguments exceeded size limit")
+			}
 			p.arguments.Reset()
-			_, _ = p.arguments.WriteString(gjson.GetBytes(raw, "arguments").String())
+			_, _ = p.arguments.WriteString(args)
 			return nil
 		}
 		return w.emitSSEEvent(kind, raw)
