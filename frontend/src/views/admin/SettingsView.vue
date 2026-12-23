@@ -9,35 +9,81 @@
 
       <!-- Settings Form -->
       <UForm v-else :state="form" :disabled="saving" class="space-y-6" novalidate @submit="saveSettings">
-        <!-- Toolbar: sticky translucent tab bar on the left, the form save action on the right -->
+        <!-- Toolbar: sticky translucent tab bar on the left, desktop save action on the right -->
         <div class="settings-toolbar sticky top-0 z-20 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-default bg-(--ui-bg)/90 px-1 py-1.5 backdrop-blur-md sm:min-h-14 sm:py-1">
-          <UTabs
-            :model-value="activeTab"
-            :items="settingsTabItems"
-            :content="false"
-            variant="link"
-            size="sm"
-            class="settings-toolbar-tabs min-w-0 flex-1 basis-[40rem]"
-            :ui="{
-              list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:pe-6 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)]',
-              trigger: 'shrink-0 py-3',
-              indicator: 'bottom-0',
-            }"
-            @update:model-value="selectSettingsTab($event as SettingsTab)"
+          <div
+            ref="tabsScrollWrapRef"
+            class="settings-toolbar-tabs min-w-0 flex-1 basis-[40rem] overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            :data-fade-start="tabsFadeStart ? 'true' : undefined"
+            :data-fade-end="tabsFadeEnd ? 'true' : undefined"
+            @scroll.passive="updateTabsFade"
           >
-            <template #default="{ item }">
-              <span :id="`settings-tab-${item.value}`">{{ item.label }}</span>
-            </template>
-          </UTabs>
+            <UTabs
+              :model-value="activeTab"
+              :items="settingsTabItems"
+              :content="false"
+              variant="link"
+              size="sm"
+              class="w-max"
+              :ui="{
+                list: 'border-b-0 p-0 flex-nowrap w-max',
+                trigger: 'shrink-0 py-3',
+                indicator: 'bottom-0',
+              }"
+              @update:model-value="selectSettingsTab($event as SettingsTab)"
+            >
+              <template #default="{ item }">
+                <span :id="`settings-tab-${item.value}`">{{ item.label }}</span>
+              </template>
+            </UTabs>
+          </div>
           <UButton
             v-show="activeTab !== 'backup' && activeTab !== 'appearance'"
             type="submit"
             :loading="saving"
             :disabled="saving || loadFailed"
-            class="settings-toolbar-save ml-auto shrink-0 max-sm:w-full max-sm:justify-center"
+            class="settings-toolbar-save ml-auto shrink-0 max-sm:hidden"
           >
             {{ saving ? t("admin.settings.saving") : t("admin.settings.saveSettings") }}
           </UButton>
+        </div>
+
+        <!-- Persistent unsaved-changes banner: stays visible even when switching to Backup / Appearance tabs -->
+        <div
+          v-if="hasUnsavedChanges"
+          role="status"
+          data-testid="settings-unsaved-bar"
+          class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm"
+        >
+          <div class="flex min-w-0 items-center gap-2 text-highlighted">
+            <UIcon name="i-lucide-alert-circle" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <span class="font-medium">{{ t("admin.settings.unsavedChangesCount", { count: unsavedChangesCount }) }}</span>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <UButton
+              type="button"
+              color="neutral"
+              variant="outline"
+              size="sm"
+              class="max-sm:min-h-11"
+              :disabled="saving"
+              data-testid="settings-discard-btn"
+              @click="discardSettingsEdits"
+            >
+              {{ t("admin.settings.discardChanges") }}
+            </UButton>
+            <UButton
+              type="submit"
+              color="primary"
+              size="sm"
+              class="max-sm:min-h-11"
+              :loading="saving"
+              :disabled="saving || loadFailed"
+              data-testid="settings-unsaved-save-btn"
+            >
+              {{ saving ? t("admin.settings.saving") : t("admin.settings.saveSettings") }}
+            </UButton>
+          </div>
         </div>
 
         <div class="settings-tabs-root mx-auto flex w-full max-w-3xl flex-col gap-4 sm:gap-6 lg:gap-12">
@@ -74,6 +120,33 @@
           <div v-if="visitedTabs.has('appearance')" v-show="activeTab === 'appearance'" data-testid="settings-appearance">
             <ThemeCustomizer />
           </div>
+        </div>
+
+        <!-- Mobile sticky bottom save bar with safe-area padding -->
+        <div
+          v-if="hasUnsavedChanges || (activeTab !== 'backup' && activeTab !== 'appearance')"
+          data-testid="settings-mobile-save-bar"
+          class="settings-mobile-save-bar sticky bottom-0 z-20 -mx-4 flex items-center gap-2 border-t border-default bg-(--ui-bg)/95 px-4 pt-3 backdrop-blur-md sm:hidden"
+        >
+          <UButton
+            v-if="hasUnsavedChanges"
+            type="button"
+            color="neutral"
+            variant="outline"
+            class="min-h-11 shrink-0 justify-center"
+            :disabled="saving"
+            @click="discardSettingsEdits"
+          >
+            {{ t("admin.settings.discardChanges") }}
+          </UButton>
+          <UButton
+            type="submit"
+            :loading="saving"
+            :disabled="saving || loadFailed"
+            class="min-h-11 flex-1 justify-center"
+          >
+            {{ saving ? t("admin.settings.saving") : t("admin.settings.saveSettings") }}
+          </UButton>
         </div>
       </UForm>
 
@@ -116,7 +189,8 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, provide } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, provide, ref } from "vue";
+import { onBeforeRouteLeave } from "vue-router";
 import { useI18n } from "vue-i18n";
 import AppLayout from "@/components/layout/AppLayout.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
@@ -124,6 +198,7 @@ import BackupSettings from "@/views/admin/BackupView.vue";
 import ThemeCustomizer from "@/components/admin/theme/ThemeCustomizer.vue";
 import AdminPageHeader from "@/components/admin/page/AdminPageHeader.vue";
 import TotpStepUpDialog from "@/components/auth/TotpStepUpDialog.vue";
+import { confirm } from "@/composables/useConfirmation";
 import { defineAsyncModal, useIdleModalPrewarm } from "@/composables/useAsyncModal";
 import { useSettingsViewState, type SettingsTab } from "@/views/admin/settings/useSettingsViewState";
 import { SETTINGS_VIEW_CONTEXT_KEY } from "@/views/admin/settings/tabs/settingsContext";
@@ -154,6 +229,9 @@ const {
   saving,
   loadFailed,
   saveSettings,
+  hasUnsavedChanges,
+  unsavedChangesCount,
+  discardSettingsEdits,
   activeTab,
   visitedTabs,
   settingsTabItems,
@@ -182,8 +260,52 @@ const saveRectifierSettings = _saveRectifierSettings;
 void claudeOAuthSystemPromptBlocks;
 void saveRectifierSettings;
 
+const tabsScrollWrapRef = ref<HTMLElement | null>(null);
+const tabsFadeStart = ref(false);
+const tabsFadeEnd = ref(false);
+
+function updateTabsFade(): void {
+  const el = tabsScrollWrapRef.value;
+  if (!el) {
+    tabsFadeStart.value = false;
+    tabsFadeEnd.value = false;
+    return;
+  }
+  tabsFadeStart.value = el.scrollLeft > 2;
+  tabsFadeEnd.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+}
+
+function handleBeforeUnload(event: BeforeUnloadEvent): void {
+  if (!hasUnsavedChanges.value) return;
+  event.preventDefault();
+  event.returnValue = "";
+}
+
+try {
+  onBeforeRouteLeave(async () => {
+    if (!hasUnsavedChanges.value || saving.value) return true;
+    return await confirm({
+      title: t("admin.settings.unsavedLeaveTitle"),
+      message: t("admin.settings.unsavedLeaveConfirm"),
+      confirmText: t("admin.settings.unsavedLeaveAction"),
+      cancelText: t("common.cancel"),
+      danger: true,
+    });
+  });
+} catch {
+  // Mounted in an isolated unit test without vue-router context.
+}
+
 onMounted(() => {
   idleSettingsModalsPrewarm.start();
+  void nextTick(updateTabsFade);
+  window.addEventListener("resize", updateTabsFade);
+  window.addEventListener("beforeunload", handleBeforeUnload);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", updateTabsFade);
+  window.removeEventListener("beforeunload", handleBeforeUnload);
 });
 </script>
 
@@ -287,6 +409,25 @@ onMounted(() => {
   min-width: 0;
 }
 
+.settings-toolbar-tabs[data-fade-start="true"]:not([data-fade-end="true"]) {
+  mask-image: linear-gradient(to right, transparent, #000 24px);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px);
+}
+
+.settings-toolbar-tabs[data-fade-end="true"]:not([data-fade-start="true"]) {
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+
+.settings-toolbar-tabs[data-fade-start="true"][data-fade-end="true"] {
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+
+.settings-mobile-save-bar {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
 @media (max-width: 767px) {
   .settings-toolbar-tabs {
     flex-basis: 100%;
@@ -294,7 +435,7 @@ onMounted(() => {
   }
 
   .settings-toolbar-save {
-    min-height: 40px;
+    min-height: 44px;
   }
 }
 </style>

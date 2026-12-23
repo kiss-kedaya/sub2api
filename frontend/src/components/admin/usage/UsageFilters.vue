@@ -54,12 +54,16 @@
         </div>
       </div>
 
-      <!-- 常用筛选：时间范围 / 用户 / API 密钥 / 模型（默认桌面 4 列、平板 2 列、手机 1 列；compact 模式用于弹窗 2 列） -->
+      <!-- 常用筛选：时间范围（可隐藏防重复） / 用户 / API 密钥 / 模型（默认桌面 4 列、平板 2 列、手机 1 列；compact 模式用于弹窗 2 列） -->
       <div
-        :class="['mt-3 grid items-end gap-x-4 gap-y-3 sm:grid-cols-2', compact ? '' : 'xl:grid-cols-4']"
+        :class="[
+          'mt-3 grid items-end gap-x-4 gap-y-3 sm:grid-cols-2',
+          compact ? '' : (showDateRange ? 'xl:grid-cols-4' : 'xl:grid-cols-3')
+        ]"
         data-testid="usage-filters-common"
       >
         <UFormField
+          v-if="showDateRange"
           v-bind="{ 'data-testid': 'usage-filters-field', 'data-field': 'date' }"
           :label="t('admin.dashboard.timeRange')"
           :class="['min-w-0', compact ? 'sm:col-span-2' : '']"
@@ -67,7 +71,7 @@
           <DateRangePicker
             ref="dateRangeRef"
             class="w-full min-w-0"
-            trigger-class="h-10 rounded-xl focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary"
+            trigger-class="h-10 rounded-xl max-sm:min-h-11 focus:outline-none focus-visible:outline-3 focus-visible:outline-offset-0 focus-visible:outline-primary/20 focus-visible:ring-primary"
             include-time
             :start-date="startDate"
             :end-date="endDate"
@@ -311,7 +315,7 @@
                     :title="t('common.clear')"
                     data-testid="usage-filter-clear-request-id"
                     @mousedown.prevent
-                    @click="filters.request_id = ''"
+                    @click="clearRequestId"
                   >
                     <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
                   </button>
@@ -535,34 +539,34 @@
       </div>
     </UCard>
 
-    <!-- 清理二次确认：确认后才打开原有的清理对话框，行为与改前一致 -->
-    <UModal
-      v-model:open="confirmCleanupOpen"
+    <!-- 清理二次确认：确认后才打开原有的清理对话框，统一使用 BaseDialog -->
+    <BaseDialog
+      :show="confirmCleanupOpen"
       :title="t('admin.usage.cleanup.confirmTitle')"
       :description="t('admin.usage.cleanup.warning')"
-      :ui="{ footer: 'justify-end gap-2' }"
-      data-testid="usage-filters-cleanup-confirm"
+      width="narrow"
+      @close="confirmCleanupOpen = false"
     >
-      <template #body>
-        <p class="text-sm text-muted">{{ t('admin.usage.cleanup.confirmMessage') }}</p>
-      </template>
+      <p class="text-sm text-muted" data-testid="usage-filters-cleanup-confirm">{{ t('admin.usage.cleanup.confirmMessage') }}</p>
       <template #footer>
-        <UButton
-          color="neutral"
-          variant="outline"
-          :label="t('common.cancel')"
-          data-testid="usage-filters-cleanup-cancel"
-          @click="confirmCleanupOpen = false"
-        />
-        <UButton
-          color="error"
-          icon="i-lucide-trash-2"
-          :label="t('admin.usage.cleanup.confirmSubmit')"
-          data-testid="usage-filters-cleanup-confirm-button"
-          @click="onConfirmCleanup"
-        />
+        <div class="flex justify-end gap-2">
+          <UButton
+            color="neutral"
+            variant="outline"
+            :label="t('common.cancel')"
+            data-testid="usage-filters-cleanup-cancel"
+            @click="confirmCleanupOpen = false"
+          />
+          <UButton
+            color="error"
+            icon="i-lucide-trash-2"
+            :label="t('admin.usage.cleanup.confirmSubmit')"
+            data-testid="usage-filters-cleanup-confirm-button"
+            @click="onConfirmCleanup"
+          />
+        </div>
       </template>
-    </UModal>
+    </BaseDialog>
   </div>
 </template>
 
@@ -572,6 +576,7 @@ import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import { adminAPI } from '@/api/admin'
 import { fetchPaginatedItems } from '@/utils/paginatedItems'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { COMMON_ERROR_STATUS_CODES, formatErrorStatusLabel } from '@/utils/errorBadges'
@@ -626,6 +631,7 @@ interface Props {
   loadGroupsFn?: () => Promise<SimpleGroupItem[]>
   searchAccountsFn?: (keyword: string) => Promise<SimpleAccount[]>
   /** 区块显隐开关（默认保持管理后台完整能力） */
+  showDateRange?: boolean
   showCleanup?: boolean
   showAccountFilter?: boolean
   showUpstreamAuditFilter?: boolean
@@ -642,6 +648,7 @@ const props = withDefaults(defineProps<Props>(), {
   compact: false,
   observer: false,
   columnMenuItems: () => [],
+  showDateRange: true,
   showCleanup: true,
   showAccountFilter: true,
   showUpstreamAuditFilter: true,
@@ -1280,6 +1287,11 @@ const setAdvancedOpen = (open: boolean) => {
   advancedOpen.value = open
 }
 
+const clearRequestId = () => {
+  filters.value.request_id = ''
+  emitQuery()
+}
+
 const getUserSearchRevision = () => userSearchSequence
 const getAccountSearchRevision = () => accountSearchSequence
 
@@ -1344,7 +1356,7 @@ defineExpose({
 
 @media (prefers-reduced-motion: reduce) {
   .usage-adv-enter-active {
-    transition: opacity 120ms linear;
+    transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
   }
   .usage-adv-enter-from {
     transform: none;

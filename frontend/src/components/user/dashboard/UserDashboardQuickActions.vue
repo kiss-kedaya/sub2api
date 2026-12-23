@@ -20,7 +20,7 @@ const aiToolsEnabled = computed(() => (getActivePinia() ? isFeatureFlagEnabled(F
 
 const items = computed<DashboardQuickLink[]>(() => {
   const all: DashboardQuickLink[] = [
-    { label: t('dashboard.createApiKey'), to: '/keys', icon: 'i-lucide-key-round' },
+    { label: t('dashboard.createApiKey'), to: '/keys?create=1', icon: 'i-lucide-key-round' },
     { label: t('connectHub.title'), to: '/connect/magpie', icon: 'i-lucide-feather', primary: true },
     ...(aiToolsEnabled.value ? [{ label: t('dashboard.infiniteCanvas'), to: '/infinite-canvas', icon: 'i-lucide-layout-grid' }] : []),
     { label: t('dashboard.viewUsage'), to: '/usage', icon: 'i-lucide-chart-column' },

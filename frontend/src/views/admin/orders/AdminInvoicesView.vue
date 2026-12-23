@@ -408,9 +408,9 @@
             <span class="text-xs text-muted">{{ t('invoice.admin.feeBreakdown') }}</span>
             <div class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-default">
               <span>{{ t('invoice.admin.rateDetail', { up: detailTarget.upstream_fee_rate, sur: detailTarget.surcharge_fee_rate, total: detailTarget.user_fee_rate }) }}</span>
-              <span>· CNY ¥{{ Number(detailTarget.fee_amount_cny || 0).toFixed(2) }}</span>
-              <span>· Balance ${{ formatBalance(detailTarget.fee_balance_amount) }}</span>
-              <span>· Ratio {{ Number(detailTarget.cny_to_balance_rate || 0).toFixed(4) }}</span>
+              <span>· {{ t('invoice.admin.feeCnyValue', { amount: Number(detailTarget.fee_amount_cny || 0).toFixed(2) }) }}</span>
+              <span>· {{ t('invoice.admin.feeBalanceValue', { amount: formatBalance(detailTarget.fee_balance_amount) }) }}</span>
+              <span>· {{ t('invoice.admin.feeRatioValue', { ratio: Number(detailTarget.cny_to_balance_rate || 0).toFixed(4) }) }}</span>
               <UBadge v-if="detailTarget.fee_refunded" color="success" variant="subtle" size="xs">{{ t('invoice.feeRefunded') }}</UBadge>
             </div>
           </div>

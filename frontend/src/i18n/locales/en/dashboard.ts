@@ -440,8 +440,11 @@ export default {
     lastUsedIP: 'Last Used IP',
     useKey: 'Use Key',
     agentGuide: 'Agent setup guide',
+    providerNoAvailableGroup: 'No available group',
     useKeyModal: {
       title: 'Use API Key',
+      clientTabsAria: 'Client',
+      shellTabsAria: 'Shell environment',
       description:
         'Add the following environment variables to your terminal profile or run directly in terminal to configure API access.',
       copy: 'Copy',
@@ -1090,10 +1093,15 @@ export default {
     filters: {
       platformLabel: 'Platform',
       groupLabel: 'Group',
+      allGroups: 'All groups',
       rateLabel: 'Rate',
+      allRates: 'All rates',
       modelLabel: 'Model',
       searchPlaceholder: 'Search models',
-      all: 'All'
+      all: 'All',
+      resetFilters: 'Reset filters',
+      clearFilters: 'Clear filters',
+      autoRelaxedHint: 'Conflicting filter automatically reset to All'
     },
     badges: {
       exclusive: 'Exclusive',

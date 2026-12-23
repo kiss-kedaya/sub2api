@@ -160,7 +160,7 @@
           :on="true"
           :in-summary="false"
           persistent-summary
-          :summary="modelValue.invoice_default_item || '技术服务费'"
+          :summary="modelValue.invoice_default_item || t('admin.settings.invoice.defaultItemDefault')"
         >
           <template #fields>
             <UInput
@@ -168,7 +168,7 @@
               class="w-full sm:w-72"
               :ui="{ base: 'h-10 rounded-xl' }"
               :maxlength="200"
-              placeholder="技术服务费"
+              :placeholder="t('admin.settings.invoice.defaultItemDefault')"
               @update:model-value="updateField('invoice_default_item', String($event))"
             />
           </template>

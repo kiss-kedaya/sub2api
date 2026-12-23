@@ -127,7 +127,7 @@
       </div>
       <div class="flex flex-col gap-4 sm:flex-row sm:items-start">
         <div v-if="qrDataUrl" class="shrink-0 rounded-xl border border-default bg-white p-2.5">
-          <img :src="qrDataUrl" alt="Payment QR code" class="size-36 object-contain" />
+          <img :src="qrDataUrl" :alt="t('upstreamChannels.billing.paymentQrAlt')" class="size-36 object-contain" />
         </div>
         <div class="min-w-0 flex-1 space-y-2.5 text-sm">
           <div v-if="safeLaunchPayUrl" class="flex flex-wrap items-center gap-2">

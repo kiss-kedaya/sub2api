@@ -72,7 +72,7 @@
         <section v-if="selectedTask" class="flex flex-col gap-4 pt-2">
           <UPageCard :title="`${t('admin.requestCapture.records')} - ${selectedTask.target_name}`" :description="t(isDiagnostic(selectedTask) ? 'admin.requestCapture.allOutcomes' : 'admin.requestCapture.errorsOnly')" variant="naked" />
           <form class="flex flex-wrap items-center gap-1.5" @submit.prevent="recordPage = 1; loadRecords()">
-            <UInput v-model.trim="requestID" icon="i-lucide-search" class="w-full max-w-sm" placeholder="Request ID" aria-label="Request ID" />
+            <UInput v-model.trim="requestID" icon="i-lucide-search" class="w-full max-w-sm" :placeholder="t('admin.requestCapture.requestIdPlaceholder')" :aria-label="t('admin.requestCapture.requestIdPlaceholder')" />
             <UButton type="submit" color="neutral" variant="outline" :label="t('admin.requestCapture.filter')" />
           </form>
           <UTable :data="records" :columns="recordColumns" :ui="tableUi">

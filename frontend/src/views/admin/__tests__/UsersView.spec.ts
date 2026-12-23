@@ -613,7 +613,8 @@ describe('admin UsersView', () => {
     await flushPromises()
 
     // A fixed 256px search box cut its own placeholder short on a 402px phone.
-    const searchBox = wrapper.get('input[placeholder="admin.users.searchUsers"]').element.closest('[data-slot="root"]')
+    const searchRoot = wrapper.get('input[placeholder="admin.users.searchUsers"]').element.closest('[data-slot="root"]')
+    const searchBox = searchRoot?.parentElement ?? searchRoot
     expect(searchBox, 'the search field root').not.toBeNull()
     expect(searchBox!.classList.contains('w-full')).toBe(true)
     expect(searchBox!.classList.contains('sm:w-80')).toBe(true)
@@ -622,10 +623,10 @@ describe('admin UsersView', () => {
     const create = wrapper.findAll('button').find(b => b.text().includes('admin.users.createUser'))
     expect(create?.classes()).toEqual(expect.arrayContaining(['max-sm:flex-1', 'max-sm:justify-center']))
 
-    // 32px is a mouse size; a finger needs 40px.
+    // 32px is a mouse size; a finger needs 44px.
     const iconButtons = ['common.refresh', 'admin.users.filterSettings', 'admin.users.displayColumns', 'admin.users.attributes.configButton']
     for (const label of iconButtons) {
-      expect(wrapper.get(`button[aria-label="${label}"]`).classes(), label).toEqual(expect.arrayContaining(['pointer-coarse:min-h-10', 'pointer-coarse:min-w-10']))
+      expect(wrapper.get(`button[aria-label="${label}"]`).classes(), label).toEqual(expect.arrayContaining(['pointer-coarse:min-h-11', 'pointer-coarse:min-w-11']))
     }
     // These two show a text label on wide screens; on a phone they shrink to the same square as the others.
     for (const label of ['admin.users.filterSettings', 'admin.users.displayColumns']) {

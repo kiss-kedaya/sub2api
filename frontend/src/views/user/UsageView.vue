@@ -39,7 +39,7 @@
               <span class="shrink-0 text-xs font-medium text-muted">{{ t('admin.dashboard.timeRange') }}</span>
               <DateRangePicker
                 ref="dateRangeRef"
-                trigger-class="h-9 rounded-xl max-sm:h-10 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
+                trigger-class="h-9 rounded-xl max-sm:min-h-11 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
                 @change="onDateRangeChange"
@@ -57,8 +57,29 @@
             </div>
             <div class="grid min-w-0 grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 sm:flex sm:w-auto sm:items-center">
               <span class="shrink-0 text-xs font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
-              <div class="min-w-0 sm:w-32">
-                <Select v-model="granularity" :options="granularityOptions" @change="() => loadChartData()" />
+              <div
+                class="inline-flex rounded-xl bg-elevated p-0.5 ring-1 ring-inset ring-default"
+                role="radiogroup"
+                :aria-label="t('admin.dashboard.granularity')"
+                data-testid="user-usage-granularity-segmented"
+              >
+                <button
+                  v-for="opt in granularityOptions"
+                  :key="String(opt.value)"
+                  type="button"
+                  role="radio"
+                  :aria-checked="granularity === opt.value"
+                  :data-testid="`user-usage-granularity-${opt.value}`"
+                  :class="[
+                    'min-h-8 flex-1 rounded-lg px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary max-sm:min-h-10 sm:flex-initial',
+                    granularity === opt.value
+                      ? 'bg-default text-highlighted shadow-xs ring-1 ring-default'
+                      : 'text-muted hover:text-highlighted'
+                  ]"
+                  @click="selectGranularity(opt.value as 'day' | 'hour')"
+                >
+                  {{ opt.label }}
+                </button>
               </div>
             </div>
           </div>
@@ -132,7 +153,14 @@
       <UCard class="shadow-xs dark:shadow-none" :ui="{ root: 'overflow-visible', body: 'p-4 sm:p-5' }">
         <div v-if="activeTab === 'errors'" class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 xl:grid-cols-5">
           <UFormField :label="t('admin.usage.requestId')">
-            <UInput v-model="errorFilter.request_id" type="text" name="usage-error-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-9 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyErrorFilters" @keyup.enter="applyErrorFilters" />
+            <SearchInput
+              :model-value="errorFilter.request_id ?? ''"
+              :placeholder="t('usage.requestIdPlaceholder')"
+              class="w-full max-sm:[&_input]:min-h-11"
+              @update:model-value="errorFilter.request_id = $event"
+              @search="applyErrorFilters"
+              @submit="applyErrorFilters"
+            />
           </UFormField>
           <UFormField :label="t('usage.errors.keyName')">
             <Select v-model="errorFilter.api_key_id" :options="errorKeyOptions" @change="applyErrorFilters" />
@@ -155,31 +183,77 @@
             <Select v-model="errorFilter.status_code" :options="errorStatusOptions" @change="applyErrorFilters" />
           </UFormField>
         </div>
-        <div v-else class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-4">
-          <UFormField :label="t('admin.usage.requestId')">
-            <UInput v-model="filters.request_id" type="text" name="usage-request-id" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" data-form-type="other" class="w-full" :ui="{ base: 'h-9 rounded-xl' }" :placeholder="t('usage.requestIdPlaceholder')" @change="applyRequestIdFilter" @keyup.enter="applyRequestIdFilter" />
-          </UFormField>
-          <UFormField v-if="selectedTeamId === null || teamApiKeys.length > 0" :label="t('usage.apiKeyFilter')">
-            <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('usage.model')">
-            <Select v-model="filters.model" :options="modelOptions" searchable @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('admin.usage.group')">
-            <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('usage.type')">
-            <Select v-model="filters.request_type" :options="requestTypeOptions" :placeholder="t('admin.usage.allTypes')" :searchable="false" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('usage.compactionFilter')">
-            <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('admin.usage.billingType')">
-            <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
-          </UFormField>
-          <UFormField :label="t('admin.usage.billingMode')">
-            <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
-          </UFormField>
+        <div v-else class="space-y-3">
+          <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <UFormField :label="t('admin.usage.requestId')">
+              <SearchInput
+                :model-value="filters.request_id ?? ''"
+                :placeholder="t('usage.requestIdPlaceholder')"
+                class="w-full max-sm:[&_input]:min-h-11"
+                data-testid="user-usage-request-id-search"
+                @update:model-value="filters.request_id = $event"
+                @search="applyRequestIdFilter"
+                @submit="applyRequestIdFilter"
+              />
+            </UFormField>
+            <UFormField v-if="selectedTeamId === null || teamApiKeys.length > 0" :label="t('usage.apiKeyFilter')">
+              <Select v-model="filters.api_key_id" :options="apiKeyOptions" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('usage.model')">
+              <Select v-model="filters.model" :options="modelOptions" searchable @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('admin.usage.group')">
+              <Select v-model="filters.group_id" :options="groupOptions" searchable @change="applyFilters" />
+            </UFormField>
+          </div>
+
+          <div class="flex items-center justify-between gap-2">
+            <UButton
+              type="button"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              class="max-sm:min-h-11"
+              :aria-expanded="advancedFiltersOpen"
+              data-testid="user-usage-advanced-toggle"
+              @click="advancedFiltersOpen = !advancedFiltersOpen"
+            >
+              <span>{{ t('admin.usage.filters.advanced') }}</span>
+              <UBadge
+                v-if="advancedFilterCount > 0"
+                :label="String(advancedFilterCount)"
+                color="primary"
+                variant="soft"
+                size="sm"
+                data-testid="user-usage-advanced-count"
+              />
+              <template #trailing>
+                <UIcon
+                  name="i-lucide-chevron-down"
+                  :class="['size-4 transition-transform duration-200', advancedFiltersOpen ? 'rotate-180' : '']"
+                />
+              </template>
+            </UButton>
+          </div>
+
+          <div
+            v-show="advancedFiltersOpen"
+            class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4"
+            data-testid="user-usage-advanced-filters"
+          >
+            <UFormField :label="t('usage.type')">
+              <Select v-model="filters.request_type" :options="requestTypeOptions" :placeholder="t('admin.usage.allTypes')" :searchable="false" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('usage.compactionFilter')">
+              <Select v-model="filters.native_compaction_v2" :options="compactionOptions" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('admin.usage.billingType')">
+              <Select v-model="filters.billing_type" :options="billingTypeOptions" @change="applyFilters" />
+            </UFormField>
+            <UFormField :label="t('admin.usage.billingMode')">
+              <Select v-model="filters.billing_mode" :options="billingModeOptions" @change="applyFilters" />
+            </UFormField>
+          </div>
         </div>
 
         <div class="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-default pt-3.5">
@@ -396,6 +470,7 @@ import { keysAPI, usageAPI, userGroupsAPI } from '@/api'
 import { teamsAPI } from '@/api/teams'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Pagination from '@/components/common/Pagination.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'
@@ -757,6 +832,20 @@ const granularityOptions = computed<SelectOption[]>(() => [
   { value: 'day', label: t('admin.dashboard.day'), icon: 'i-lucide-calendar-days' },
   { value: 'hour', label: t('admin.dashboard.hour'), icon: 'i-lucide-clock' },
 ])
+const selectGranularity = (next: 'day' | 'hour') => {
+  if (granularity.value === next) return
+  granularity.value = next
+  void loadChartData()
+}
+const advancedFiltersOpen = ref(false)
+const advancedFilterCount = computed(() => {
+  let count = 0
+  if (filters.value.request_type) count += 1
+  if (filters.value.native_compaction_v2 != null) count += 1
+  if (filters.value.billing_type != null) count += 1
+  if (filters.value.billing_mode != null) count += 1
+  return count
+})
 const requestTypeOptions = computed<SelectOption[]>(() => [
   { value: null, label: t('admin.usage.allTypes'), icon: 'i-lucide-layers' },
   { value: 'ws_v2', label: t('usage.ws'), icon: 'i-lucide-cable' },

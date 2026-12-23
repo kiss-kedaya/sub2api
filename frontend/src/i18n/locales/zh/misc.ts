@@ -247,6 +247,7 @@ export default {
       scanToPay: '请扫码支付',
       scanAlipay: '支付宝扫码支付',
       scanWxpay: '微信扫码支付',
+      wxpayAlt: '微信支付二维码',
       scanAlipayHint: '请使用手机打开支付宝，扫描二维码完成支付',
       scanWxpayHint: '请使用手机打开微信，扫描二维码完成支付',
       payInNewWindow: '请在新窗口中完成支付',
@@ -593,6 +594,40 @@ export default {
         expired: '已过期',
         revoked: '已撤销',
       },
+    },
+  },
+
+  securityRecords: {
+    title: '安全记录',
+    description: '查看自己的 API 安全限制、原因与解除时间；网站登录不受这些限制影响。',
+    statusRestricted: '当前存在 API 限制',
+    statusClear: '当前没有生效的 API 限制',
+    observeOnlyNotice: '当前规则为观察模式，仅记录，不限制请求。',
+    reason: '原因',
+    expires: '解除时间',
+    historyTitle: '历史记录',
+    empty: '暂无安全记录',
+    loadFailed: '加载失败',
+    columns: {
+      time: '时间',
+      reason: '原因',
+      scope: '范围',
+      strikes: '累计',
+      request: '请求',
+    },
+    scope: {
+      user: '全部 API Key',
+      session: '该会话（跨 Key）',
+      anonymousSession: '会话级策略：无标识，仅记录',
+    },
+    action: {
+      block: '禁止 API 请求',
+      route: '仅允许受限分组',
+      record: '仅记录',
+    },
+    reasonType: {
+      promptAuditBlocked: '提示词安全审计命中',
+      contentPolicyViolation: '内容审核命中',
     },
   },
 

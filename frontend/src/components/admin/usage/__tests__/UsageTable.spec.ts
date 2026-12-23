@@ -381,7 +381,7 @@ describe('admin UsageTable tooltip', () => {
     })
 
     const tooltipTriggers = wrapper.findAll('.group.relative')
-    await tooltipTriggers[tooltipTriggers.length - 1].trigger('mouseenter')
+    await tooltipTriggers[tooltipTriggers.length - 1].trigger('click')
     await nextTick()
 
     const text = wrapper.text()
@@ -434,11 +434,11 @@ describe('admin UsageTable tooltip', () => {
         global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
       })
       const triggers = wrapper.findAll('.group.relative')
-      await triggers[triggers.length - 1].trigger('mouseenter')
+      await triggers[triggers.length - 1].trigger('click')
       await nextTick()
-      const rows = wrapper.get('.fixed').findAll('div.flex.items-center.justify-between.gap-6')
+      const rows = wrapper.get('.usage-cost-tooltip').findAll('div.flex.items-center.justify-between.gap-6')
       const line = (label: string) => rows.find((item) => item.findAll('span')[0].text() === label)
-      const blockRows = wrapper.get('.fixed').findAll('div.flex.items-center.justify-between.gap-4')
+      const blockRows = wrapper.get('.usage-cost-tooltip').findAll('div.flex.items-center.justify-between.gap-4')
       return {
         wrapper,
         labels: rows.map((item) => item.findAll('span')[0].text()),
@@ -538,7 +538,7 @@ describe('admin UsageTable tooltip', () => {
       expect(user.labels).not.toContain('Upstream cost')
       expect(user.wrapper.find('[data-testid="usage-upstream-cost"]').exists()).toBe(false)
       // 用户端连数字都不能出现：total_cost 只有管理端能看到
-      expect(user.wrapper.get('.fixed').text()).not.toContain('0.02272')
+      expect(user.wrapper.get('.usage-cost-tooltip').text()).not.toContain('0.02272')
     })
 
     // 分组倍率 × 档位倍率 ≤ 0 时反推标准价会除零：整行退回老样子，不出现新行、不出现 NaN / Infinity
@@ -557,7 +557,7 @@ describe('admin UsageTable tooltip', () => {
         for (const testid of ['usage-tier-multiplier', 'usage-combined-multiplier', 'usage-standard-price', 'usage-upstream-cost']) {
           expect(wrapper.find(`[data-testid="${testid}"]`).exists(), testid).toBe(false)
         }
-        const text = wrapper.get('.fixed').text()
+        const text = wrapper.get('.usage-cost-tooltip').text()
         expect(text).not.toContain('NaN')
         expect(text).not.toContain('Infinity')
         wrapper.unmount()
@@ -666,7 +666,7 @@ describe('admin UsageTable tooltip', () => {
         expect(value('Original (Standard price)')).toBe('$0.00877600')
         expect(value('User billed')).toBe('$0.00140416')
         // 上游 6 倍价在用户端的气泡里一个数字都不能出现
-        const text = wrapper.get('.fixed').text()
+        const text = wrapper.get('.usage-cost-tooltip').text()
         for (const upstream of ['0.015756', '0.0369', '12.0000', '60.0000', '0.052656']) {
           expect(text, upstream).not.toContain(upstream)
         }
@@ -816,10 +816,10 @@ describe('admin UsageTable tooltip', () => {
       })
       // 每行两个触发点：[tokens 1, cost 1, tokens 2, cost 2]
       const triggers = wrapper.findAll('.group.relative')
-      await triggers[1].trigger('mouseenter')
+      await triggers[1].trigger('click')
       await nextTick()
       expect(wrapper.text()).toContain('Combined rate')
-      await triggers[3].trigger('mouseenter')
+      await triggers[3].trigger('click')
       await nextTick()
       expect(wrapper.text()).not.toContain('Combined rate')
     })
@@ -832,13 +832,13 @@ describe('admin UsageTable tooltip', () => {
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
     const triggers = wrapper.findAll('.group.relative')
-    await triggers[triggers.length - 1].trigger('mouseenter')
+    await triggers[triggers.length - 1].trigger('click')
     await nextTick()
     expect(wrapper.get('[data-testid="fixed-tool-billing"]').text()).toContain('Fixed per call')
     expect(wrapper.text()).toContain('$0.00500000')
-    await wrapper.setProps({ data: [{ ...row, inbound_endpoint: '/v1/responses', input_tokens: 10 }] })
+    await wrapper.setProps({ data: [{ ...row, request_id: 'req-admin-responses', inbound_endpoint: '/v1/responses', input_tokens: 10 }] })
     const updated = wrapper.findAll('.group.relative')
-    await updated[updated.length - 1].trigger('mouseenter')
+    await updated[updated.length - 1].trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="fixed-tool-billing"]').exists()).toBe(false)
   })
@@ -1044,8 +1044,8 @@ describe('admin UsageTable tooltip', () => {
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
     const triggers = wrapper.findAll('.group.relative')
-    await triggers[triggers.length - 1].trigger('mouseenter')
-    const amounts = wrapper.get('.fixed').findAll('span').map(span => span.text())
+    await triggers[triggers.length - 1].trigger('click')
+    const amounts = wrapper.get('.usage-cost-tooltip').findAll('span').map(span => span.text())
     expect(amounts).toEqual(expect.arrayContaining([
       '$0.00000001', '$0.00000002', '$0.00000003', '$0.00000004',
       '$0.00000005', '$0.00000006', '$0.00000022', '$0.00000042', '$0.00000018',
@@ -1064,8 +1064,8 @@ describe('admin UsageTable tooltip', () => {
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
     const triggers = wrapper.findAll('.group.relative')
-    await triggers[triggers.length - 1].trigger('mouseenter')
-    const amounts = wrapper.get('.fixed').findAll('span').map(span => span.text()).filter(text => text.startsWith('$'))
+    await triggers[triggers.length - 1].trigger('click')
+    const amounts = wrapper.get('.usage-cost-tooltip').findAll('span').map(span => span.text()).filter(text => text.startsWith('$'))
     expect(amounts).toEqual(['$0.00000000', '$0.00000000', '$0.00000000', '$0.00000000'])
     wrapper.unmount()
   })
@@ -1297,7 +1297,7 @@ describe('admin UsageTable tooltip', () => {
       },
     })
 
-    await wrapper.find('.group.relative').trigger('mouseenter')
+    await wrapper.find('.group.relative').trigger('click')
     await nextTick()
 
     const text = wrapper.text()
@@ -1341,7 +1341,7 @@ describe('admin UsageTable tooltip', () => {
       },
     })
 
-    await wrapper.find('.group.relative').trigger('mouseenter')
+    await wrapper.find('.group.relative').trigger('click')
     await nextTick()
 
     const text = wrapper.text()
@@ -1644,9 +1644,9 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
     const triggers = wrapper.findAll('.group.relative')
-    await triggers[triggers.length - 1].trigger('mouseenter')
+    await triggers[triggers.length - 1].trigger('click')
     await nextTick()
-    const costText = wrapper.get('.fixed').text()
+    const costText = wrapper.get('.usage-cost-tooltip').text()
     expect(costText).toContain('$2.0000 / 1M tokens')
     expect(costText).not.toContain('usage.imageInputTokenPrice')
     expect(costText).not.toContain('usage.imageInputCost')
@@ -2137,6 +2137,39 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
       expect(subsiteSuppressed.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
       expect(subsiteSuppressed.find('[data-testid="usage-tooltip-owner-cost-hint"]').exists()).toBe(false)
       subsiteSuppressed.unmount()
+    }
+  })
+
+  it('delays hover open by 250ms and keeps cost popover open during 200ms leave buffer', async () => {
+    vi.useFakeTimers()
+    try {
+      const wrapper = mount(UsageTable, {
+        props: { data: [baseImageRow as never], loading: false, columns: [] },
+        global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+      })
+      const trigger = wrapper.findAll('.group.relative')[0]!
+      await trigger.trigger('mouseenter')
+      expect(wrapper.find('.usage-cost-tooltip').exists()).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(250)
+      await nextTick()
+      expect(wrapper.find('.usage-cost-tooltip').exists()).toBe(true)
+
+      await trigger.trigger('mouseleave')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(wrapper.find('.usage-cost-tooltip').exists()).toBe(true)
+
+      await wrapper.get('.usage-cost-tooltip').trigger('mouseenter')
+      await vi.advanceTimersByTimeAsync(300)
+      expect(wrapper.find('.usage-cost-tooltip').exists()).toBe(true)
+
+      await wrapper.get('.usage-cost-tooltip').trigger('mouseleave')
+      await vi.advanceTimersByTimeAsync(220)
+      await nextTick()
+      expect(wrapper.find('.usage-cost-tooltip').exists()).toBe(false)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
     }
   })
 })

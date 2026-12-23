@@ -43,9 +43,16 @@
       <div class="tickets-workspace">
         <aside class="tickets-inbox" :aria-label="t(admin ? 'tickets.adminTitle' : 'tickets.title')">
           <div class="tickets-list-tools">
-            <label class="tickets-search"><Icon name="search" size="sm" /><input v-model="filters.search" type="search" maxlength="160" :aria-label="t('tickets.search')" :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')" /></label>
+            <SearchInput
+              :model-value="filters.search ?? ''"
+              :placeholder="t(admin ? 'tickets.adminSearch' : 'tickets.search')"
+              :aria-label="t('tickets.search')"
+              :debounce-ms="0"
+              class="min-w-0 flex-1 max-sm:[&_input]:min-h-11"
+              @update:model-value="(val: string) => { filters.search = val }"
+            />
             <div class="tickets-list-filters">
-              <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-28 max-sm:[&_button]:min-h-[42px]" />
+              <Select v-model="filters.category" :options="categoryOptions" :aria-label="t('tickets.category')" size="sm" class="min-w-28 max-sm:[&_button]:min-h-11" />
               <slot name="list-filters" />
             </div>
           </div>
@@ -79,7 +86,38 @@
 
         <section class="tickets-detail" :aria-label="t('tickets.selectDetail')" :aria-busy="detailLoading">
           <div v-if="!selectedID" class="tickets-welcome"><Icon name="chat" size="xl" /><h2>{{ t('tickets.selectTicket') }}</h2></div>
-          <div v-else-if="showDetailLoading" class="tickets-empty" role="status"><Icon name="refresh" size="lg" class="animate-spin motion-reduce:animate-none" /><p>{{ t('tickets.loading') }}</p></div>
+          <div
+            v-else-if="showDetailLoading"
+            class="flex flex-1 flex-col gap-4 p-5"
+            role="status"
+            :aria-label="t('tickets.loading')"
+            data-testid="ticket-detail-skeleton"
+          >
+            <div class="space-y-2 border-b border-default pb-4">
+              <div class="flex items-center gap-2">
+                <div class="h-5 w-14 animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+                <div class="h-5 w-20 animate-pulse rounded-full bg-elevated/70 motion-reduce:animate-none" />
+              </div>
+              <div class="h-6 w-2/3 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none" />
+              <div class="h-3.5 w-40 animate-pulse rounded bg-elevated/60 motion-reduce:animate-none" />
+            </div>
+            <div class="flex flex-1 flex-col gap-4 py-2">
+              <div class="w-4/5 max-w-md space-y-2 rounded-2xl bg-elevated/55 p-4">
+                <div class="h-3.5 w-24 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none" />
+                <div class="h-4 w-full animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+                <div class="h-4 w-3/4 animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+              </div>
+              <div class="ml-auto w-3/4 max-w-md space-y-2 rounded-2xl bg-primary/10 p-4">
+                <div class="h-3.5 w-20 animate-pulse rounded bg-primary/20 motion-reduce:animate-none" />
+                <div class="h-4 w-full animate-pulse rounded bg-primary/15 motion-reduce:animate-none" />
+                <div class="h-4 w-2/3 animate-pulse rounded bg-primary/15 motion-reduce:animate-none" />
+              </div>
+              <div class="w-3/5 max-w-sm space-y-2 rounded-2xl bg-elevated/55 p-4">
+                <div class="h-3.5 w-20 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none" />
+                <div class="h-4 w-5/6 animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+              </div>
+            </div>
+          </div>
           <div v-else-if="detailLoading && !detail" class="min-h-40" />
           <div v-else-if="!detail" class="tickets-empty" role="alert"><Icon name="exclamationCircle" size="lg" /><p>{{ detailError || t('tickets.loadFailed') }}</p><button type="button" class="ticket-text-button" @click="refresh(true)">{{ t('tickets.retry') }}</button><button type="button" class="ticket-text-button" @click="back">{{ t('tickets.back') }}</button></div>
           <template v-else>
@@ -307,6 +345,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import TicketImagePicker from '@/components/tickets/TicketImagePicker.vue'
 import TicketStatusBadge from '@/components/tickets/TicketStatusBadge.vue'

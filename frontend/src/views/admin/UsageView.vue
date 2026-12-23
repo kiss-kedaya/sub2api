@@ -17,7 +17,7 @@
               <DateRangePicker
                 ref="rangeToolbarRef"
                 include-time
-                trigger-class="h-9 rounded-xl max-sm:h-10 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
+                trigger-class="h-9 rounded-xl max-sm:min-h-11 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
                 @change="onDateRangeChange"
@@ -25,8 +25,29 @@
             </div>
             <div class="usage-control-cluster">
               <span class="text-xs font-medium text-muted">{{ t('admin.dashboard.granularity') }}</span>
-              <div class="w-32">
-                <Select v-model="granularity" :options="granularityOptions" @change="() => loadChartData()" />
+              <div
+                class="inline-flex rounded-xl bg-elevated p-0.5 ring-1 ring-inset ring-default"
+                role="radiogroup"
+                :aria-label="t('admin.dashboard.granularity')"
+                data-testid="admin-usage-granularity-segmented"
+              >
+                <button
+                  v-for="opt in granularityOptions"
+                  :key="opt.value"
+                  type="button"
+                  role="radio"
+                  :aria-checked="granularity === opt.value"
+                  :data-testid="`admin-usage-granularity-${opt.value}`"
+                  :class="[
+                    'min-h-8 rounded-lg px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary max-sm:min-h-10',
+                    granularity === opt.value
+                      ? 'bg-default text-highlighted shadow-xs ring-1 ring-default'
+                      : 'text-muted hover:text-highlighted'
+                  ]"
+                  @click="selectGranularity(opt.value as 'day' | 'hour')"
+                >
+                  {{ opt.label }}
+                </button>
               </div>
             </div>
           </div>
@@ -114,6 +135,7 @@
           v-model="draftFilters"
           ref="usageFiltersRef"
           flat
+          :show-date-range="false"
           :observer="isObserver"
           :mode="activeTab"
           :column-menu-items="columnMenuItems"
@@ -275,7 +297,7 @@ import { useAsyncUsageExport } from '@/composables/useAsyncUsageExport'
 import { getViewCache, getViewCacheGeneration, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { buildErrorLogColumns } from '@/utils/errorLogColumns'
 import { requestTypeToLegacyStream } from '@/utils/usageRequestType'
-import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
+import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'
 import type UserTokenRankingComponent from '@/components/admin/usage/UserTokenRanking.vue'
@@ -477,6 +499,11 @@ const granularityOptions = computed(() => [
   { value: 'day', label: t('admin.dashboard.day'), icon: 'i-lucide-calendar-days' },
   { value: 'hour', label: t('admin.dashboard.hour'), icon: 'i-lucide-clock' }
 ])
+const selectGranularity = (next: 'day' | 'hour') => {
+  if (granularity.value === next) return
+  granularity.value = next
+  void loadChartData()
+}
 // Use local timezone to avoid UTC timezone issues
 const formatLD = (d: Date) => {
   const year = d.getFullYear()

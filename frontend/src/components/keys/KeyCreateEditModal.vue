@@ -55,6 +55,7 @@
               v-for="provider in keyProviders"
               :key="provider.value"
               class="relative min-w-0"
+              :title="!availableKeyProviders.has(provider.value) ? t('keys.providerNoAvailableGroup') : undefined"
             >
               <input
                 type="radio"
@@ -65,7 +66,7 @@
                 class="peer sr-only"
                 @change="emit('select-provider', provider.value)"
               />
-              <span class="flex min-h-24 flex-col items-center justify-center gap-2 rounded-lg border border-accented bg-default px-2 py-3 text-sm font-semibold text-highlighted transition-colors peer-enabled:cursor-pointer [@media(hover:hover)_and_(pointer:fine)]:hover:peer-enabled:border-primary/60 peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:ring-1 peer-checked:ring-primary peer-focus-visible:outline-solid peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary peer-disabled:cursor-not-allowed peer-disabled:opacity-40">
+              <span class="flex min-h-24 flex-col items-center justify-center gap-1.5 rounded-lg border border-accented bg-default px-2 py-3 text-sm font-semibold text-highlighted transition-colors peer-enabled:cursor-pointer [@media(hover:hover)_and_(pointer:fine)]:hover:peer-enabled:border-primary/60 peer-checked:border-primary peer-checked:bg-primary/10 peer-checked:ring-1 peer-checked:ring-primary peer-focus-visible:outline-solid peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-primary peer-disabled:cursor-not-allowed peer-disabled:opacity-55">
                 <span class="flex h-8 items-center justify-center gap-1" aria-hidden="true">
                   <span
                     v-for="platform in provider.icons"
@@ -76,6 +77,13 @@
                   </span>
                 </span>
                 <span class="max-w-full wrap-break-word text-center">{{ provider.label }}</span>
+                <span
+                  v-if="!availableKeyProviders.has(provider.value)"
+                  class="max-w-full text-center text-[11px] font-normal leading-tight text-muted"
+                  data-test="key-provider-disabled-reason"
+                >
+                  {{ t('keys.providerNoAvailableGroup') }}
+                </span>
               </span>
               <span
                 v-if="activeKeyProvider === provider.value"

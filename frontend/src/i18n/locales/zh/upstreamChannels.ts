@@ -241,6 +241,7 @@ export default {
     newApiInfoTitle: 'New API 站点支持兑换码充值',
     newApiInfoDesc: 'New API 上游通过 /api/user/topup 使用兑换码充值余额；Sub2API 专属在线下单与订阅套餐已自动隐藏。',
     paymentCreated: '已生成支付入口，请在有效期内完成支付',
+    paymentQrAlt: '支付二维码',
     qrPayload: '二维码内容',
     expires: '过期时间',
     rechargeTitle: '充值',

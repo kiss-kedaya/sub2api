@@ -243,6 +243,7 @@ export default {
       scanToPay: 'Scan to Pay',
       scanAlipay: 'Alipay QR Payment',
       scanWxpay: 'WeChat QR Payment',
+      wxpayAlt: 'WeChat Pay QR',
       scanAlipayHint: 'Open Alipay on your phone and scan the QR code to pay',
       scanWxpayHint: 'Open WeChat on your phone and scan the QR code to pay',
       payInNewWindow: 'Complete Payment in New Window',
@@ -589,6 +590,40 @@ export default {
         expired: 'Expired',
         revoked: 'Revoked',
       },
+    },
+  },
+
+  securityRecords: {
+    title: 'Security records',
+    description: 'Review your API restrictions, reasons and expiry. These restrictions do not disable website sign-in.',
+    statusRestricted: 'API access is currently restricted',
+    statusClear: 'No active API restrictions',
+    observeOnlyNotice: 'The current policy records events without restricting requests.',
+    reason: 'Reason',
+    expires: 'Expires',
+    historyTitle: 'History',
+    empty: 'No security records',
+    loadFailed: 'Could not load records',
+    columns: {
+      time: 'Time',
+      reason: 'Reason',
+      scope: 'Scope',
+      strikes: 'Strikes',
+      request: 'Request',
+    },
+    scope: {
+      user: 'All API keys',
+      session: 'Conversation across keys',
+      anonymousSession: 'Session policy: no identity; recorded only',
+    },
+    action: {
+      block: 'API requests blocked',
+      route: 'Restricted group only',
+      record: 'Recorded',
+    },
+    reasonType: {
+      promptAuditBlocked: 'Prompt safety audit finding',
+      contentPolicyViolation: 'Content moderation finding',
     },
   },
 
