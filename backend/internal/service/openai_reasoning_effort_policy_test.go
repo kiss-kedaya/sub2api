@@ -943,6 +943,16 @@ func TestApplyReasoningEffortPolicyCrossProtocolMandatoryThinking(t *testing.T) 
 		require.NoError(t, err4)
 		require.True(t, changed4)
 		require.False(t, gjson.GetBytes(got4, "chat_template_kwargs").Exists())
+
+		claudeAdaptiveChatBody := []byte(`{"model":"claude-opus-5-6","thinking":{"type":"disabled","budget_tokens":1024},"messages":[{"role":"user","content":"hi"}]}`)
+		got5, changed5, err5 := ApplyOpenAIReasoningEffortPolicy(claudeAdaptiveChatBody, "", []ReasoningEffortMapping{
+			{From: "disabled", To: "high"},
+		}, "")
+		require.NoError(t, err5)
+		require.True(t, changed5)
+		require.Equal(t, "adaptive", gjson.GetBytes(got5, "thinking.type").String())
+		require.False(t, gjson.GetBytes(got5, "thinking.budget_tokens").Exists())
+		require.Equal(t, "high", gjson.GetBytes(got5, "reasoning_effort").String())
 	})
 
 	t.Run("strictly preserves GPT-6.3 Codex CLI Persistent Mode disabled semantics", func(t *testing.T) {

@@ -86,11 +86,7 @@ func (s *AntigravityGatewayService) ForwardAsChatCompletions(
 	}
 
 	mappedModel := s.getMappedModel(account, request.Model)
-	responsesRequest, err := apicompat.ChatCompletionsToResponses(&request)
-	if err != nil {
-		return nil, s.writeAntigravityCompatError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
-	}
-	claudeRequest, err := apicompat.ResponsesToAnthropicRequestWithOptions(responsesRequest, &apicompat.ResponsesToAnthropicOptions{
+	claudeRequest, err := apicompat.ChatCompletionsToAnthropicRequestWithOptions(&request, &apicompat.ChatCompletionsToResponsesOptions{
 		TargetModel: mappedModel,
 	})
 	if err != nil {

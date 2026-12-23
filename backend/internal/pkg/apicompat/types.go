@@ -1080,8 +1080,9 @@ type ChatCompletionsRequest struct {
 	Tools               []ChatTool             `json:"tools,omitempty"`
 	ParallelToolCalls   *bool                  `json:"parallel_tool_calls,omitempty"`
 	ToolChoice          json.RawMessage        `json:"tool_choice,omitempty"`
-	ReasoningEffort     string                 `json:"reasoning_effort,omitempty"` // "low" | "medium" | "high" | "xhigh"
-	Thinking            *AnthropicThinking     `json:"thinking,omitempty"`         // DeepSeek native thinking toggle; converted only with provider opt-in
+	ReasoningEffort     string                 `json:"reasoning_effort,omitempty"` // "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+	Reasoning           *ResponsesReasoning    `json:"reasoning,omitempty"`        // nested OpenAI/OpenRouter compat form: {"effort":"high"}
+	Thinking            *AnthropicThinking     `json:"thinking,omitempty"`         // DeepSeek native thinking toggle / Anthropic compat thinking config
 	ServiceTier         string                 `json:"service_tier,omitempty"`
 	PromptCacheOptions  json.RawMessage        `json:"prompt_cache_options,omitempty"`
 	Stop                json.RawMessage        `json:"stop,omitempty"` // string or []string

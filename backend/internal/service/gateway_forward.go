@@ -692,7 +692,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					// 默认关闭：这条链路会替客户端改写 thinking/max_tokens 参数。
 					var rectifiedBody []byte
 					applied := false
-					if s.cfg != nil && s.cfg.Gateway.ThinkingBudgetRectifyEnabled {
+					if s.cfg != nil && s.cfg.Gateway.ThinkingBudgetRectifyEnabled && !anthropicModelRequiresAdaptiveThinking(reqModel) {
 						rectifiedBody, applied = RectifyThinkingBudget(body)
 					}
 					if applied && time.Since(retryStart) < maxRetryElapsed {

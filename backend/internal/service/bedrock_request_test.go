@@ -832,6 +832,27 @@ func TestSanitizeBedrockThinking(t *testing.T) {
 		assert.Equal(t, "enabled", gjson.GetBytes(result, "thinking.type").String())
 		assert.Equal(t, int64(defaultThinkingBudgetTokens), gjson.GetBytes(result, "thinking.budget_tokens").Int())
 	})
+
+	for _, model := range []string{
+		"us.anthropic.claude-sonnet-5-6-v1",
+		"us.anthropic.claude-sonnet-5-5-v1",
+		"us.anthropic.claude-opus-5-6-v1",
+		"us.anthropic.claude-haiku-5-5-v1",
+		"anthropic.claude-fable-5",
+	} {
+		t.Run("adaptive-only "+model+" converts enabled and removes disabled", func(t *testing.T) {
+			enabledInput := `{"thinking":{"type":"enabled","budget_tokens":10000},"messages":[]}`
+			enabledOut := sanitizeBedrockThinking([]byte(enabledInput), model)
+			assert.Equal(t, "adaptive", gjson.GetBytes(enabledOut, "thinking.type").String())
+			assert.False(t, gjson.GetBytes(enabledOut, "thinking.budget_tokens").Exists())
+
+			disabledInput := `{"thinking":{"type":"disabled"},"context_management":{"edits":[{"type":"clear_thinking_20251015"},{"type":"compact_20251015"}]},"messages":[]}`
+			disabledOut := sanitizeBedrockThinking([]byte(disabledInput), model)
+			assert.False(t, gjson.GetBytes(disabledOut, "thinking").Exists())
+			assert.Len(t, gjson.GetBytes(disabledOut, "context_management.edits").Array(), 1)
+			assert.Equal(t, "compact_20251015", gjson.GetBytes(disabledOut, "context_management.edits.0.type").String())
+		})
+	}
 }
 
 func TestSanitizeBedrockToolUseIDs(t *testing.T) {
