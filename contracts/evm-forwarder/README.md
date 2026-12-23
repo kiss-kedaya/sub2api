@@ -19,6 +19,14 @@ Minimal, non-upgradeable CREATE2 counterfactual deposit forwarder hub (**Mode 3*
 3. `KedayaDepositReceiver.flushERC20` verifies `token.code.length > 0`, supports non-standard void-return tokens (e.g., Ethereum mainnet USDT) as well as standard boolean ERC-20s, and checks the actual `TREASURY` balance increase (`treasuryAfter > treasuryBefore`).
 4. `KedayaDepositReceiver.flushNative` uses `.call{value: swept}("")` so multisig / Safe treasuries receive native coins without hitting a 2,300 gas limit.
 5. `owner` uses two-step ownership handoff (`transferOwnership` -> `acceptOwnership`, rejecting `address(0)`) and controls only operator authorization, token allowlist policy, pause/unpause, and emergency rescues to `TREASURY`.
+6. **Co-rescue without privilege escalation (`onlyOwnerOrTreasury`)**: Both `owner` and immutable `TREASURY` can call the 4 emergency rescue functions (`rescueERC20`, `rescueNative`, `rescueHubERC20`, `rescueHubNative`), even while paused, with 100% of funds still routed strictly to `TREASURY`. When `owner != TREASURY`, a compromised or lost `owner` calling `pause()` cannot lock funds, while `TREASURY` gains no admin control (`setOperator`, `setTokenAllowed`, `pause`, `transferOwnership` remain strictly `onlyOwner`).
+
+### Native Coin Deposit Scanning Boundary (Top-Level `tx.To`)
+
+Consistent with Mode 1 (`hd_eoa`), the EVM scanner auto-credits native coin deposits by inspecting **top-level transactions (`tx.To == depositAddress`)** and credits ERC-20 deposits via standard `Transfer` logs:
+
+- Native coin withdrawals sent via **internal contract transfers** (for example, certain CEX hot wallets or smart-contract routers where top-level `tx.To` is an intermediate router contract rather than the user's deposit address) still arrive safely on-chain at the user's `depositAddress` (and repeat `.transfer()` / 2,300-gas deposits succeed even after deployment), **but do not auto-credit via top-level `tx.To` scanning**.
+- Such internal native transfers require manual operator verification, sweep/rescue to `TREASURY`, and manual balance crediting.
 
 ## ABI, Selectors, Salt & CREATE2 Determinism
 
@@ -68,6 +76,8 @@ Go equivalent: `crypto.CreateAddress2(hub, salt, initCodeHash.Bytes())`.
 | `treasury()` | `0x61d027b3` | `view` |
 | `TREASURY()` | `0x2d2c5565` | `view` |
 | `factory()` | `0xc45a0155` | `view` |
+| `owner()` | `0x8da5cb5b` | `view` |
+| `pendingOwner()` | `0xe30c3978` | `view` |
 | `paused()` | `0x5c975abb` | `view` |
 | `isOperator(address)` | `0x6d70f7ae` | `view` |
 | `isTokenAllowed(address)` | `0xf9eaee0d` | `view` |
@@ -82,10 +92,10 @@ Go equivalent: `crypto.CreateAddress2(hub, salt, initCodeHash.Bytes())`.
 | `unpause()` | `0x3f4ba83a` | `onlyOwner` |
 | `transferOwnership(address)` | `0xf2fde38b` | `onlyOwner` |
 | `acceptOwnership()` | `0x79ba5097` | `pendingOwner` |
-| `rescueERC20(bytes32,address)` | `0xf68e84eb` | `onlyOwner` |
-| `rescueNative(bytes32)` | `0x77abb54b` | `onlyOwner` |
-| `rescueHubERC20(address)` | `0xa9a51eff` | `onlyOwner` |
-| `rescueHubNative()` | `0x1d465fd6` | `onlyOwner` |
+| `rescueERC20(bytes32,address)` | `0xf68e84eb` | `onlyOwnerOrTreasury` (works while paused) |
+| `rescueNative(bytes32)` | `0x77abb54b` | `onlyOwnerOrTreasury` (works while paused) |
+| `rescueHubERC20(address)` | `0xa9a51eff` | `onlyOwnerOrTreasury` (works while paused) |
+| `rescueHubNative()` | `0x1d465fd6` | `onlyOwnerOrTreasury` (works while paused) |
 
 ### Key Event Signatures (Topic0)
 
@@ -118,14 +128,18 @@ solc --evm-version paris --optimize --optimize-runs 200 \
   src/KedayaDepositHub.sol > out/combined.json
 ```
 
+> **Metadata & CREATE2 Caveat**: `foundry.toml` keeps `bytecode_hash = "ipfs"` and `cbor_metadata = true` for reproducible Sourcify verification. Because the appended CBOR metadata hash depends on compiler input paths, remappings, file contents/line endings (`.gitattributes` enforces `*.sol text eol=lf`), and standard-JSON settings, standalone `solc` can emit a **different CBOR metadata suffix** — and therefore a **different `creationCode` and different CREATE2 hub/receiver address** — than `forge build`. Always deploy all chains from the same locked git tag using the same pinned `forge` toolchain, and pass `EXPECTED_HUB_ADDRESS` on chains 2..N so `Deploy.s.sol` fails closed before broadcasting if bytecode drifts.
+
 ## Cross-Chain Address Determinism Notes
 
-Because users share a single EVM deposit address across BSC, Ethereum, Polygon, Plasma, Arbitrum, Base, and XLayer, the deployed `KedayaDepositHub` **must have the exact same address on every enabled chain**:
+Because users share a single EVM deposit address across the 4 live EVM chains (**BSC, Ethereum, Polygon, Plasma**) — plus any optionally enabled L2s (**Arbitrum, Base, XLayer**) — the deployed `KedayaDepositHub` **must have the exact same address on every enabled chain**:
 
-1. Use the **exact same `TREASURY_ADDRESS`** (cold hardware wallet or deterministic Safe multisig deployed at the same address across chains) and **exact same `INITIAL_OWNER`** in constructor arguments on every chain.
-2. Use the **exact same `DEPLOY_SALT`** (default `keccak256("kedaya:deposit-hub:v1")`) and the **exact same compiled bytecode** (`solc 0.8.24`, `paris`, `optimizer_runs = 200`, `via_ir = false`).
-3. Confirm the Arachnid Deterministic Deployment Proxy (`0x4e59b44847b379578588920cA78FbF26c0B4956C`) has bytecode on each target chain before broadcasting (`cast code 0x4e59b44847b379578588920cA78FbF26c0B4956C --rpc-url <RPC_URL>`). If a chain requires a custom CREATE2 factory via `CREATE2_DEPLOYER=<ADDR>`, you **must** also pass `--create2-deployer <ADDR>` to `forge script` (otherwise `Deploy.s.sol` fails closed with `hub address mismatch`).
-4. Post-deploy configuration (`setOperator`, `setTokenAllowed`) happens via state-mutating calls after deployment and therefore does **not** affect the hub or deposit addresses.
+1. **Lock a git tag before multi-chain deployment**: Commit and tag the exact contract revision (with LF line endings enforced by `.gitattributes` `*.sol text eol=lf`) before broadcasting on Chain 1, and deploy every chain from that exact tag and toolchain version.
+2. Use the **exact same `TREASURY_ADDRESS`** (cold hardware wallet or deterministic Safe multisig deployed at the same address across chains) and **exact same `INITIAL_OWNER`** in constructor arguments on every chain. If `owner` is later transferred on Chain 1, subsequent chain deployments and script re-runs must still pass the original `INITIAL_OWNER` (constructor arg) so the CREATE2 hub address stays identical; `Deploy.s.sol` allows `hub.owner() != INITIAL_OWNER` when re-running against an already-deployed hub.
+3. Use the **exact same `DEPLOY_SALT`** (default `keccak256("kedaya:deposit-hub:v1")`) and the **exact same compiled bytecode** (`solc 0.8.24`, `paris`, `optimizer_runs = 200`, `via_ir = false`). On Chains 2..N, set `EXPECTED_HUB_ADDRESS=<CHAIN1_HUB_ADDRESS>` so `Deploy.s.sol` aborts before broadcasting on any mismatch.
+4. Confirm the Arachnid Deterministic Deployment Proxy (`0x4e59b44847b379578588920cA78FbF26c0B4956C`) has bytecode on **all target live chains (`bsc`, `ethereum`, `polygon`, `plasma`)** before broadcasting on the first chain (`cast code 0x4e59b44847b379578588920cA78FbF26c0B4956C --rpc-url <RPC_URL>`). If a chain requires a custom CREATE2 factory via `CREATE2_DEPLOYER=<ADDR>`, you **must** also pass `--create2-deployer <ADDR>` to `forge script` (otherwise `Deploy.s.sol` fails closed with `hub address mismatch`).
+5. **Broadcast from a disposable gas-only hot EOA**: `predictHubAddress` does not depend on the deployer/broadcaster address or nonce. Never expose the cold `TREASURY` or `INITIAL_OWNER` wallet to sign deployment transactions; broadcast `Deploy.s.sol` from a disposable gas-only hot EOA (leaving `INITIAL_OPERATOR` and `INITIAL_ALLOWED_TOKEN` unset), then execute only minimal `setOperator` / `setTokenAllowed` calls from `INITIAL_OWNER` after deployment.
+6. Post-deploy configuration (`setOperator`, `setTokenAllowed`) happens via state-mutating calls after deployment and therefore does **not** affect the hub or deposit addresses.
 
 ## Sourcify Verification
 
@@ -159,32 +173,49 @@ forge verify-contract \
 
 ## Mainnet Deploy Checklist
 
-1. **Verify `TREASURY_ADDRESS` custody**: Confirm it is a hardware cold wallet or audited multisig that you control on **all 7 EVM chains** (send a small test transaction out of it on a testnet/mainnet first; `TREASURY` is immutable forever).
-2. **Verify `INITIAL_OWNER` custody**: Use a cold wallet or multisig (never the hot server's operator key).
-3. **Create a dedicated gas-only `operator` key**: Generate a fresh EOA exclusively for `CRYPTO_FORWARDER_OPERATOR_KEY`, fund it only with minimal gas balance (e.g. small BNB/ETH/POL), and confirm it holds zero treasury funds.
-4. **Dry-run deployment** on each chain:
+1. **Lock git tag & check CREATE2 factory parity across all 4 live chains**:
+   - Tag the exact commit before deploying Chain 1 and confirm clean LF checkout (`*.sol text eol=lf`).
+   - Run `cast code 0x4e59b44847b379578588920cA78FbF26c0B4956C --rpc-url <RPC_URL>` on **all 4 live EVM chains (`bsc`, `ethereum`, `polygon`, `plasma`)** (plus any optional L2s `arbitrum`, `base`, `xlayer` you intend to enable) BEFORE broadcasting on Chain 1.
+2. **Verify `TREASURY_ADDRESS` custody**: Confirm it is a hardware cold wallet or audited multisig that you control on **all 4 live EVM chains (`bsc`, `ethereum`, `polygon`, `plasma`)** — plus any optional L2s (`arbitrum`, `base`, `xlayer`) you plan to enable later (send a small test transaction out of it on a testnet/mainnet first; `TREASURY` is immutable forever).
+3. **Verify `INITIAL_OWNER` custody**: Use a dedicated cold hardware wallet or Safe multisig separate from `TREASURY` (never the hot server's operator key). Even if `owner` is lost or compromised and pauses sweeps, `TREASURY` retains independent `onlyOwnerOrTreasury` co-rescue capability.
+4. **Create a dedicated gas-only `operator` key & isolate secret placement**:
+   - Generate a fresh EOA exclusively for `CRYPTO_FORWARDER_OPERATOR_KEY` (never reuse the Mode 1 hot gas wallet).
+   - Keep `CRYPTO_FORWARDER_OPERATOR_KEY` **strictly on the isolated crypto worker process/host** — never place it on public API gateway nodes.
+   - Fund it only with minimal gas balance (e.g. small BNB/ETH/POL/XPL) and confirm it holds zero treasury funds.
+5. **Dry-run deployment** on each chain (leaving `INITIAL_OPERATOR` and `INITIAL_ALLOWED_TOKEN` unset):
    ```bash
    TREASURY_ADDRESS=0x... \
    INITIAL_OWNER=0x... \
    forge script script/Deploy.s.sol:DeployKedayaDepositHub --rpc-url <RPC_URL>
    ```
-5. **Broadcast deployment** with hardware signer (`--ledger` / `--trezor` / keystore — avoid raw private keys in shell history):
+6. **Broadcast deployment from a disposable gas-only hot EOA** (cold `TREASURY` and `INITIAL_OWNER` never sign the deploy transaction; pass `EXPECTED_HUB_ADDRESS` on chains 2..N to fail closed on any address drift):
    ```bash
+   # Chain 1:
    TREASURY_ADDRESS=0x... \
    INITIAL_OWNER=0x... \
-   forge script script/Deploy.s.sol:DeployKedayaDepositHub --rpc-url <RPC_URL> --broadcast --ledger
+   forge script script/Deploy.s.sol:DeployKedayaDepositHub \
+     --rpc-url <RPC_URL> --broadcast --keystore <DISPOSABLE_DEPLOYER_KEYSTORE>
+
+   # Chains 2..N (pin to Chain 1's deployed hub address):
+   TREASURY_ADDRESS=0x... \
+   INITIAL_OWNER=0x... \
+   EXPECTED_HUB_ADDRESS=<CHAIN1_HUB_ADDRESS> \
+   forge script script/Deploy.s.sol:DeployKedayaDepositHub \
+     --rpc-url <RPC_URL> --broadcast --keystore <DISPOSABLE_DEPLOYER_KEYSTORE>
    ```
-6. **Confirm cross-chain parity**: Check on every deployed chain that:
+7. **Confirm cross-chain parity**: Check on every deployed chain that:
    - `hub` address is identical across all chains.
    - `cast call <HUB> "treasury()(address)"` == `<TREASURY_ADDRESS>`.
    - `cast call <HUB> "factory()(address)"` == `<HUB>`.
+   - `cast call <HUB> "owner()(address)"` == `<INITIAL_OWNER>`.
+   - `cast call <HUB> "enforceTokenAllowlist()(bool)"` == `true`.
    - `cast call <HUB> "initCodeHash()(bytes32)"` is identical across all chains.
    - `cast call <HUB> "paused()(bool)"` == `false`.
-7. **Configure per-chain allowlist & operator** (from `INITIAL_OWNER`):
+8. **Configure per-chain allowlist & operator** (minimal post-deploy transactions signed by `INITIAL_OWNER` only):
    - Call `setOperator(<OPERATOR_ADDRESS>, true)`.
    - Call `setTokenAllowed(<CHAIN_USDT_ADDRESS>, true)` (and USDC if supported).
-8. **Smoke-test with dust amount**:
-   - Compute `salt = computeSalt(0)` and `dep = predictDepositAddress(salt)`.
+9. **Smoke-test with dust amount using an independent smoke salt**:
+   - Use a dedicated domain-separated smoke salt — e.g. `salt = keccak256("kedaya:deposit:smoke-test:v1")` (`0x057df9eaa017406ef9018813e3068dd4f77ae79190a1269eee3cb6911ebfb4ba`) — and compute `dep = predictDepositAddress(salt)`. (Note: `computeSalt(0)` / `index = 0` is reserved for the hot-wallet index and never allocated to users, while a dedicated smoke salt keeps operational probes completely separate from sequential user derivation indices.)
    - Send a tiny amount of USDT and native gas to `dep`.
    - Trigger `sweepERC20(salt, usdt)` and `sweepNative(salt)` from `operator` and confirm 100% arrives at `TREASURY_ADDRESS`.
-9. **Verify contracts on Sourcify** before enabling `EVMForwarderConfig` in production backend settings.
+10. **Verify contracts on Sourcify** before enabling `EVMForwarderConfig` in production backend settings.

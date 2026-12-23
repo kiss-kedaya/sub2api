@@ -2,6 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {KedayaDepositHub, KedayaDepositReceiver} from "../src/KedayaDepositHub.sol";
+import {DeployKedayaDepositHub} from "../script/Deploy.s.sol";
 
 /// @notice Minimal Foundry VM cheatcode interface so `forge test` runs with zero external deps.
 interface IVm {
@@ -202,6 +203,47 @@ contract MockContractTreasury {
 contract StipendSender {
     function sendWith2300Gas(address payable to) external payable {
         to.transfer(msg.value);
+    }
+}
+
+/// @dev Minimal CREATE2 factory used to verify `DeployKedayaDepositHub.predictHubAddress`
+///      against real EVM `CREATE2` execution inside `forge test`.
+contract MockCreate2Factory {
+    function deployHub(
+        bytes32 deploySalt,
+        address treasury_,
+        address initialOwner_
+    ) external returns (KedayaDepositHub) {
+        return new KedayaDepositHub{salt: deploySalt}(treasury_, initialOwner_);
+    }
+}
+
+/// @dev Mock hub returning `owner() == address(0)` to test `verifyDeployedHub` zero-owner guard.
+contract MockZeroOwnerHub {
+    address private immutable _treasury;
+
+    constructor(address treasury_) {
+        _treasury = treasury_;
+    }
+
+    function treasury() external view returns (address) {
+        return _treasury;
+    }
+
+    function factory() external view returns (address) {
+        return address(this);
+    }
+
+    function owner() external pure returns (address) {
+        return address(0);
+    }
+
+    function paused() external pure returns (bool) {
+        return false;
+    }
+
+    function initCodeHash() external pure returns (bytes32) {
+        return bytes32(uint256(1));
     }
 }
 
@@ -517,7 +559,7 @@ contract KedayaDepositHubTest {
         hub.pause();
 
         vm.prank(OPERATOR);
-        vm.expectRevert(KedayaDepositHub.OnlyOwner.selector);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
         hub.rescueERC20(salt, address(usdc));
 
         // Direct self-call helpers cannot be called externally.
@@ -842,5 +884,530 @@ contract KedayaDepositHubTest {
         assertEq(dep2.balance, 2 ether);
         assertTrue(dep3.code.length > 0);
         assertEq(address(toggleTreasury).balance, 4 ether);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. TREASURY Co-Rescue (Zero Privilege Escalation) & Selector Parity
+    // -------------------------------------------------------------------------
+
+    function test_TreasuryCanRescueAllFourFunctionsWhenOwnerDiffersIncludingWhilePaused() public {
+        assertTrue(OWNER != TREASURY);
+
+        MockStandardERC20 wrongToken = new MockStandardERC20();
+        MockVoidReturnUSDT strayHubUsdt = new MockVoidReturnUSDT();
+
+        bytes32 saltUnpaused = hub.computeSalt(300);
+        address depUnpaused = hub.predictDepositAddress(saltUnpaused);
+        wrongToken.mint(depUnpaused, 123e18);
+        vm.deal(depUnpaused, 0.4 ether);
+        strayHubUsdt.mint(address(hub), 456e6);
+        vm.deal(address(hub), 0.15 ether);
+
+        // Unpaused: TREASURY calls all 4 rescue functions directly.
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit Rescued(saltUnpaused, depUnpaused, address(wrongToken), TREASURY, 123e18);
+        vm.prank(TREASURY);
+        assertEq(hub.rescueERC20(saltUnpaused, address(wrongToken)), 123e18);
+        assertEq(wrongToken.balanceOf(TREASURY), 123e18);
+        assertEq(wrongToken.balanceOf(OWNER), 0);
+
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit Rescued(saltUnpaused, depUnpaused, address(0), TREASURY, 0.4 ether);
+        vm.prank(TREASURY);
+        assertEq(hub.rescueNative(saltUnpaused), 0.4 ether);
+        assertEq(TREASURY.balance, 0.4 ether);
+
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit Rescued(bytes32(0), address(hub), address(strayHubUsdt), TREASURY, 456e6);
+        vm.prank(TREASURY);
+        assertEq(hub.rescueHubERC20(address(strayHubUsdt)), 456e6);
+        assertEq(strayHubUsdt.balanceOf(TREASURY), 456e6);
+
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit Rescued(bytes32(0), address(hub), address(0), TREASURY, 0.15 ether);
+        vm.prank(TREASURY);
+        assertEq(hub.rescueHubNative(), 0.15 ether);
+        assertEq(TREASURY.balance, 0.55 ether);
+
+        // Owner pauses hub (simulating lost/compromised owner DoS).
+        vm.prank(OWNER);
+        hub.pause();
+        assertTrue(hub.paused());
+
+        // Paused: TREASURY STILL rescues all 4 paths strictly to itself.
+        bytes32 saltPaused = hub.computeSalt(301);
+        address depPaused = hub.predictDepositAddress(saltPaused);
+        wrongToken.mint(depPaused, 77e18);
+        vm.deal(depPaused, 0.25 ether);
+        strayHubUsdt.mint(address(hub), 88e6);
+        vm.deal(address(hub), 0.2 ether);
+
+        vm.prank(TREASURY);
+        assertEq(hub.rescueERC20(saltPaused, address(wrongToken)), 77e18);
+        assertEq(wrongToken.balanceOf(TREASURY), 200e18);
+
+        vm.prank(TREASURY);
+        assertEq(hub.rescueNative(saltPaused), 0.25 ether);
+        assertEq(TREASURY.balance, 0.8 ether);
+
+        vm.prank(TREASURY);
+        assertEq(hub.rescueHubERC20(address(strayHubUsdt)), 88e6);
+        assertEq(strayHubUsdt.balanceOf(TREASURY), 544e6);
+
+        vm.prank(TREASURY);
+        assertEq(hub.rescueHubNative(), 0.2 ether);
+        assertEq(TREASURY.balance, 1.0 ether);
+        assertEq(OWNER.balance, 0);
+    }
+
+    function test_TreasuryHasZeroPrivilegeEscalationWhenOwnerDiffers() public {
+        assertTrue(OWNER != TREASURY);
+        bytes32 salt = hub.computeSalt(302);
+
+        // TREASURY cannot call any onlyOwner admin function.
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOwner.selector);
+        hub.setOperator(ATTACKER, true);
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOwner.selector);
+        hub.setTokenAllowed(address(usdc), false);
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOwner.selector);
+        hub.setEnforceTokenAllowlist(false);
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOwner.selector);
+        hub.pause();
+
+        vm.prank(OWNER);
+        hub.pause();
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOwner.selector);
+        hub.unpause();
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOwner.selector);
+        hub.transferOwnership(TREASURY);
+
+        vm.prank(OWNER);
+        hub.unpause();
+
+        // TREASURY is not implicitly an operator.
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOperator.selector);
+        hub.sweepERC20(salt, address(usdc));
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOperator.selector);
+        hub.sweepNative(salt);
+
+        bytes32[] memory salts = new bytes32[](1);
+        address[] memory tokens = new address[](1);
+        salts[0] = salt;
+        tokens[0] = address(usdc);
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOperator.selector);
+        hub.sweepERC20Batch(salts, tokens);
+
+        vm.prank(TREASURY);
+        vm.expectRevert(KedayaDepositHub.OnlyOperator.selector);
+        hub.sweepNativeBatch(salts);
+    }
+
+    function test_UnauthorizedAndOperatorRevertWithOnlyOwnerOrTreasuryOnAllFourRescues() public {
+        bytes32 salt = hub.computeSalt(303);
+        address dep = hub.predictDepositAddress(salt);
+        usdc.mint(dep, 50e6);
+        vm.deal(dep, 0.1 ether);
+        usdc.mint(address(hub), 25e6);
+        vm.deal(address(hub), 0.1 ether);
+
+        // Attacker reverts on all 4 rescues.
+        vm.prank(ATTACKER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueERC20(salt, address(usdc));
+
+        vm.prank(ATTACKER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueNative(salt);
+
+        vm.prank(ATTACKER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueHubERC20(address(usdc));
+
+        vm.prank(ATTACKER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueHubNative();
+
+        // Operator reverts on all 4 rescues.
+        vm.prank(OPERATOR);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueERC20(salt, address(usdc));
+
+        vm.prank(OPERATOR);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueNative(salt);
+
+        vm.prank(OPERATOR);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueHubERC20(address(usdc));
+
+        vm.prank(OPERATOR);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueHubNative();
+
+        // Previous owner after ownership transfer also reverts on all 4 rescues.
+        vm.prank(OWNER);
+        hub.transferOwnership(NEW_OWNER);
+        vm.prank(NEW_OWNER);
+        hub.acceptOwnership();
+
+        vm.prank(OWNER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueERC20(salt, address(usdc));
+
+        vm.prank(OWNER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueNative(salt);
+
+        vm.prank(OWNER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueHubERC20(address(usdc));
+
+        vm.prank(OWNER);
+        vm.expectRevert(KedayaDepositHub.OnlyOwnerOrTreasury.selector);
+        hub.rescueHubNative();
+    }
+
+    function test_FunctionSelectorsAndSmokeSaltParity() public view {
+        // Owner/pendingOwner getters and rescue selectors must remain stable.
+        assertEqBytes4(hub.owner.selector, bytes4(0x8da5cb5b));
+        assertEqBytes4(hub.pendingOwner.selector, bytes4(0xe30c3978));
+        assertEqBytes4(hub.rescueERC20.selector, bytes4(0xf68e84eb));
+        assertEqBytes4(hub.rescueNative.selector, bytes4(0x77abb54b));
+        assertEqBytes4(hub.rescueHubERC20.selector, bytes4(0xa9a51eff));
+        assertEqBytes4(hub.rescueHubNative.selector, bytes4(0x1d465fd6));
+        assertEqBytes4(KedayaDepositHub.OnlyOwnerOrTreasury.selector, bytes4(0x8ec00133));
+
+        // Documented independent smoke-test salt vector.
+        assertEq(
+            keccak256("kedaya:deposit:smoke-test:v1"),
+            bytes32(0x057df9eaa017406ef9018813e3068dd4f77ae79190a1269eee3cb6911ebfb4ba)
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. DeployKedayaDepositHub Determinism & Post-Deploy Verification Invariants
+    // -------------------------------------------------------------------------
+
+    function test_DeployScript_PredictHubAddressMatchesCreate2AndInputs() public {
+        DeployKedayaDepositHub deployScript = new DeployKedayaDepositHub();
+        MockCreate2Factory factory = new MockCreate2Factory();
+        bytes32 deploySalt = deployScript.DEFAULT_DEPLOY_SALT();
+
+        address predicted = deployScript.predictHubAddress(
+            TREASURY,
+            OWNER,
+            deploySalt,
+            address(factory)
+        );
+
+        // Actual CREATE2 deployment matches prediction byte-for-byte.
+        KedayaDepositHub deployed = factory.deployHub(deploySalt, TREASURY, OWNER);
+        assertEq(address(deployed), predicted);
+        assertEq(deployed.treasury(), TREASURY);
+        assertEq(deployed.owner(), OWNER);
+        assertTrue(deployed.enforceTokenAllowlist());
+
+        // Prediction is independent of caller/broadcaster, but sensitive to every input parameter.
+        vm.prank(ATTACKER);
+        assertEq(
+            deployScript.predictHubAddress(TREASURY, OWNER, deploySalt, address(factory)),
+            predicted
+        );
+        assertTrue(
+            deployScript.predictHubAddress(NEW_OWNER, OWNER, deploySalt, address(factory)) !=
+                predicted
+        );
+        assertTrue(
+            deployScript.predictHubAddress(TREASURY, NEW_OWNER, deploySalt, address(factory)) !=
+                predicted
+        );
+        assertTrue(
+            deployScript.predictHubAddress(
+                TREASURY,
+                OWNER,
+                keccak256("other-salt"),
+                address(factory)
+            ) != predicted
+        );
+        assertTrue(
+            deployScript.predictHubAddress(
+                TREASURY,
+                OWNER,
+                deploySalt,
+                deployScript.DEFAULT_CREATE2_DEPLOYER()
+            ) != predicted
+        );
+    }
+
+    function test_DeployScript_CheckExpectedHubAddressFailsClosedOnMismatch() public {
+        DeployKedayaDepositHub deployScript = new DeployKedayaDepositHub();
+        address predicted = deployScript.predictHubAddress(
+            TREASURY,
+            OWNER,
+            deployScript.DEFAULT_DEPLOY_SALT(),
+            deployScript.DEFAULT_CREATE2_DEPLOYER()
+        );
+
+        // Unset (address(0)) or exact match succeeds.
+        deployScript.checkExpectedHubAddress(predicted, address(0));
+        deployScript.checkExpectedHubAddress(predicted, predicted);
+
+        // Non-zero mismatch fails closed before broadcast.
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "predicted hub does not match EXPECTED_HUB_ADDRESS"
+            )
+        );
+        deployScript.checkExpectedHubAddress(predicted, ATTACKER);
+    }
+
+    function test_DeployScript_VerifyDeployedHubFreshAndOwnerTransferredRerun() public {
+        DeployKedayaDepositHub deployScript = new DeployKedayaDepositHub();
+        MockCreate2Factory factory = new MockCreate2Factory();
+        bytes32 deploySalt = deployScript.DEFAULT_DEPLOY_SALT();
+
+        address expectedHub = deployScript.predictHubAddress(
+            TREASURY,
+            OWNER,
+            deploySalt,
+            address(factory)
+        );
+        KedayaDepositHub deployed = factory.deployHub(deploySalt, TREASURY, OWNER);
+
+        // Fresh deploy with no optional operator/token passes and returns receiver initCodeHash.
+        bytes32 initHash = deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: expectedHub,
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: address(0),
+                initialAllowedToken: address(0),
+                existedBefore: false
+            })
+        );
+        assertEq(initHash, deployed.initCodeHash());
+        assertTrue(initHash != bytes32(0));
+
+        // Fresh deploy with unconfigured operator or token fails closed.
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "initial operator not enabled"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: expectedHub,
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: OPERATOR,
+                initialAllowedToken: address(0),
+                existedBefore: false
+            })
+        );
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "initial allowed token not enabled"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: expectedHub,
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: address(0),
+                initialAllowedToken: address(usdc),
+                existedBefore: false
+            })
+        );
+
+        // Enable operator and token -> fresh deploy verification succeeds.
+        vm.startPrank(OWNER);
+        deployed.setOperator(OPERATOR, true);
+        deployed.setTokenAllowed(address(usdc), true);
+        vm.stopPrank();
+
+        assertEq(
+            deployScript.verifyDeployedHub(
+                DeployKedayaDepositHub.VerifyParams({
+                    hub: address(deployed),
+                    expectedHub: expectedHub,
+                    treasury: TREASURY,
+                    initialOwner: OWNER,
+                    initialOperator: OPERATOR,
+                    initialAllowedToken: address(usdc),
+                    existedBefore: false
+                })
+            ),
+            initHash
+        );
+
+        // Fresh deploy requires enforceTokenAllowlist() == true.
+        vm.prank(OWNER);
+        deployed.setEnforceTokenAllowlist(false);
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "token allowlist not enforced"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: expectedHub,
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: OPERATOR,
+                initialAllowedToken: address(usdc),
+                existedBefore: false
+            })
+        );
+
+        // Restore allowlist enforcement and transfer ownership away from INITIAL_OWNER.
+        vm.startPrank(OWNER);
+        deployed.setEnforceTokenAllowlist(true);
+        deployed.transferOwnership(NEW_OWNER);
+        vm.stopPrank();
+        vm.prank(NEW_OWNER);
+        deployed.acceptOwnership();
+        assertEq(deployed.owner(), NEW_OWNER);
+
+        // Fresh-deploy mode rejects owner != initialOwner.
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "owner mismatch"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: expectedHub,
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: OPERATOR,
+                initialAllowedToken: address(usdc),
+                existedBefore: false
+            })
+        );
+
+        // Re-run mode (existedBefore == true) succeeds even after owner transferred to NEW_OWNER.
+        assertEq(
+            deployScript.verifyDeployedHub(
+                DeployKedayaDepositHub.VerifyParams({
+                    hub: address(deployed),
+                    expectedHub: expectedHub,
+                    treasury: TREASURY,
+                    initialOwner: OWNER,
+                    initialOperator: OPERATOR,
+                    initialAllowedToken: address(usdc),
+                    existedBefore: true
+                })
+            ),
+            initHash
+        );
+
+        // Paused hub fails closed in both modes.
+        vm.prank(NEW_OWNER);
+        deployed.pause();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "hub paused"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: expectedHub,
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: OPERATOR,
+                initialAllowedToken: address(usdc),
+                existedBefore: true
+            })
+        );
+
+        // Hub address mismatch and treasury mismatch fail closed.
+        vm.prank(NEW_OWNER);
+        deployed.unpause();
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "hub address mismatch"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: ATTACKER,
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: address(0),
+                initialAllowedToken: address(0),
+                existedBefore: true
+            })
+        );
+
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "treasury mismatch"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(deployed),
+                expectedHub: expectedHub,
+                treasury: ATTACKER,
+                initialOwner: OWNER,
+                initialOperator: address(0),
+                initialAllowedToken: address(0),
+                existedBefore: true
+            })
+        );
+
+        // Existing hub with zero owner fails closed.
+        MockZeroOwnerHub zeroOwnerHub = new MockZeroOwnerHub(TREASURY);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                DeployKedayaDepositHub.HubVerificationFailed.selector,
+                "zero owner"
+            )
+        );
+        deployScript.verifyDeployedHub(
+            DeployKedayaDepositHub.VerifyParams({
+                hub: address(zeroOwnerHub),
+                expectedHub: address(zeroOwnerHub),
+                treasury: TREASURY,
+                initialOwner: OWNER,
+                initialOperator: address(0),
+                initialAllowedToken: address(0),
+                existedBefore: true
+            })
+        );
     }
 }
