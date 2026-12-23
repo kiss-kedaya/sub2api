@@ -781,7 +781,8 @@ func TestOpenAICompactionSinglePassStripAndCacheInvariants(t *testing.T) {
 		}
 
 		// 2. tryFallbackToWeightedSticky keeps accSynthetic and MUST NOT delete sticky binding.
-		sched := svc.getOpenAIAccountScheduler(compactCtx).(*defaultOpenAIAccountScheduler)
+		sched, ok := svc.getOpenAIAccountScheduler(compactCtx).(*defaultOpenAIAccountScheduler)
+		require.True(t, ok)
 		gatedCompactCtx := svc.withOpenAISIWCCapabilityGate(compactCtx)
 		fbSel, err := sched.tryFallbackToWeightedSticky(gatedCompactCtx, OpenAIAccountScheduleRequest{
 			GroupID:         &groupID,
