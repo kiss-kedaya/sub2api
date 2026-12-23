@@ -25,7 +25,9 @@ describe('navigation contract', () => {
 
   it('mounts the console shell once and keys pages by route pattern', () => {
     const app = read('../../../App.vue')
-    expect(app).toContain('<UApp :locale="nuxtUiLocale">')
+    expect(app).toMatch(/<UApp\b[^>]*:locale="nuxtUiLocale"/)
+    expect(app).toMatch(/<UApp\b[^>]*:tooltip="tooltipConfig"/)
+    expect(app).toMatch(/<UApp\b[^>]*:toaster="toasterConfig"/)
     expect(app).toContain('<AppLayout v-if="consoleShell">')
     expect(app).toContain('useClientAnchorNavigation(router)')
     expect(read('../AppLayout.vue')).toContain('CONSOLE_SHELL_KEY')
