@@ -64,7 +64,22 @@ func ResponsesToAnthropicRequestWithPassthrough(
 	if opts != nil && opts.PassthroughUnmappedFields {
 		return converted, collectResponsesPassthroughFields(rawBody, opts.PassthroughReasoning, true), nil
 	}
-	return converted, ResponsesUnsupportedPassthroughFields(rawBody), nil
+	fields := ResponsesUnsupportedPassthroughFields(rawBody)
+	if len(fields) > 0 && isActiveAnthropicThinking(converted.Thinking) {
+		targetModel := ""
+		if opts != nil {
+			targetModel = opts.TargetModel
+		}
+		if isClaudeAnthropicModel(resolveAnthropicThinkingModel(targetModel, req.Model)) {
+			if rawTopK, ok := fields["top_k"]; ok {
+				var topK float64
+				if json.Unmarshal(rawTopK, &topK) == nil && topK != 0 {
+					delete(fields, "top_k")
+				}
+			}
+		}
+	}
+	return converted, fields, nil
 }
 
 // ResponsesToAnthropicRequestWithOptions is ResponsesToAnthropicRequest with
@@ -119,47 +134,51 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 
 	// reasoning.effort → output_config.effort + thinking。透传模式下不合成任何
 	// thinking/output_config：用户参数必须原样到达上游，不在网关层被改写。
-	if (opts == nil || !opts.PassthroughReasoning) && req.Reasoning != nil && req.Reasoning.Effort != "" {
-		effort := mapResponsesEffortToAnthropic(req.Reasoning.Effort)
-		thinkingModel := strings.TrimSpace(req.Model)
-		if opts != nil && strings.TrimSpace(opts.TargetModel) != "" {
-			thinkingModel = strings.TrimSpace(opts.TargetModel)
-		}
-		adaptiveOnly := claude.RequiresAdaptiveThinking(thinkingModel)
-		switch effort {
-		case "none", "off", "disabled":
-			// Do not send output_config.effort=none: Anthropic does not accept it.
-			// Adaptive-only Claude 5.5+/5.6/Fable-5 models also reject thinking.type="disabled";
-			// omitting thinking is the only valid non-thinking form for them.
-			if !adaptiveOnly {
-				out.Thinking = &AnthropicThinking{Type: "disabled"}
+	if (opts == nil || !opts.PassthroughReasoning) && req.Reasoning != nil {
+		if effort := mapResponsesEffortToAnthropic(req.Reasoning.Effort); effort != "" {
+			targetModel := ""
+			if opts != nil {
+				targetModel = opts.TargetModel
 			}
-		case "low":
-			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
-		default:
-			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
-			if adaptiveOnly {
-				// Adaptive-only models reject thinking.type="enabled" and do not take
-				// budget_tokens; synthesize {"type":"adaptive"} directly so OpenAI
-				// Chat Completions / Responses callers work even with rectifier off.
-				out.Thinking = &AnthropicThinking{Type: "adaptive"}
-			} else if out.MaxTokens > minAnthropicThinkingBudget {
-				// Anthropic Messages API requires 1024 <= thinking.budget_tokens < max_tokens
-				// whenever thinking.type == "enabled". Preserve max_tokens unchanged (both
-				// explicit client limits and synthesized defaults): when max_tokens > 1024,
-				// clamp synthesized budget below max_tokens while keeping it >= 1024 and
-				// reserving visible output headroom; when max_tokens <= 1024 no valid
-				// enabled budget exists, so emit thinking.type = "disabled".
-				budget := defaultThinkingBudget(effort)
-				if budget >= out.MaxTokens {
-					budget = max(minAnthropicThinkingBudget, out.MaxTokens-defaultThinkingOutputHeadroom)
+			thinkingModel := resolveAnthropicThinkingModel(targetModel, req.Model)
+			adaptiveOnly := claude.RequiresAdaptiveThinking(thinkingModel)
+			switch effort {
+			case "none", "off", "disabled":
+				// Do not send output_config.effort=none: Anthropic does not accept it.
+				// Adaptive-only Claude 5.5+/5.6/Fable-5 models also reject thinking.type="disabled";
+				// omitting thinking is the only valid non-thinking form for them.
+				if !adaptiveOnly {
+					out.Thinking = &AnthropicThinking{Type: "disabled"}
 				}
-				out.Thinking = &AnthropicThinking{
-					Type:         "enabled",
-					BudgetTokens: budget,
+			case "low":
+				out.OutputConfig = &AnthropicOutputConfig{Effort: clampAnthropicEffortForModel(thinkingModel, effort)}
+			default:
+				effort = clampAnthropicEffortForModel(thinkingModel, effort)
+				out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
+				if adaptiveOnly {
+					// Adaptive-only models reject thinking.type="enabled" and do not take
+					// budget_tokens; synthesize {"type":"adaptive"} directly so OpenAI
+					// Chat Completions / Responses callers work even with rectifier off.
+					out.Thinking = &AnthropicThinking{Type: "adaptive"}
+				} else if out.MaxTokens > minAnthropicThinkingBudget {
+					// Anthropic Messages API requires 1024 <= thinking.budget_tokens < max_tokens
+					// whenever thinking.type == "enabled". Preserve max_tokens unchanged (both
+					// explicit client limits and synthesized defaults): when max_tokens > 1024,
+					// clamp synthesized budget below max_tokens while keeping it >= 1024 and
+					// reserving visible output headroom; when max_tokens <= 1024 no valid
+					// enabled budget exists, so emit thinking.type = "disabled".
+					budget := defaultThinkingBudget(effort)
+					if budget >= out.MaxTokens {
+						budget = max(minAnthropicThinkingBudget, out.MaxTokens-defaultThinkingOutputHeadroom)
+					}
+					out.Thinking = &AnthropicThinking{
+						Type:         "enabled",
+						BudgetTokens: budget,
+					}
+				} else {
+					out.Thinking = &AnthropicThinking{Type: "disabled"}
 				}
-			} else {
-				out.Thinking = &AnthropicThinking{Type: "disabled"}
+				clearIncompatibleClaudeThinkingSampling(out, thinkingModel)
 			}
 		}
 	}
@@ -384,18 +403,103 @@ func defaultThinkingBudget(effort string) int {
 	}
 }
 
-// mapResponsesEffortToAnthropic converts OpenAI Responses reasoning effort to
-// Anthropic effort levels. Reverse of mapAnthropicEffortToResponses.
+// mapResponsesEffortToAnthropic converts OpenAI Responses / Chat Completions
+// reasoning effort to canonical Anthropic effort levels. Reverse of
+// mapAnthropicEffortToResponses.
 //
-//	low    → low
-//	medium → medium
-//	high   → high
-//	xhigh  → max
+//	none/off/disabled → unchanged canonical token (caller disables/omits thinking)
+//	minimal           → low  (Anthropic rejects "minimal")
+//	low               → low
+//	medium            → medium
+//	high              → high
+//	xhigh / x-high    → max
+//	ultra             → max  (Anthropic rejects "ultra")
+//	max               → max
 func mapResponsesEffortToAnthropic(effort string) string {
-	if effort == "xhigh" {
+	normalized := strings.ToLower(strings.TrimSpace(effort))
+	switch normalized {
+	case "minimal":
+		return "low"
+	case "xhigh", "x-high", "x_high", "extra_high", "extra-high", "ultra":
 		return "max"
+	default:
+		return normalized
 	}
-	return effort // low→low, medium→medium, high→high, unknown→passthrough
+}
+
+func resolveAnthropicThinkingModel(targetModel, reqModel string) string {
+	trimmedTarget := strings.TrimSpace(targetModel)
+	if trimmedTarget != "" && !isOpaqueAnthropicTargetModel(normalizeAnthropicDefaultMaxTokensModel(trimmedTarget)) {
+		return trimmedTarget
+	}
+	return strings.TrimSpace(reqModel)
+}
+
+func isClaudeAnthropicModel(model string) bool {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(lower, "claude") || strings.HasPrefix(lower, "anthropic.")
+}
+
+func isActiveAnthropicThinking(thinking *AnthropicThinking) bool {
+	if thinking == nil {
+		return false
+	}
+	return thinking.Type == "enabled" || thinking.Type == "adaptive" || thinking.Type == "between_tools"
+}
+
+func clearIncompatibleClaudeThinkingSampling(out *AnthropicRequest, thinkingModel string) {
+	if out == nil || !isActiveAnthropicThinking(out.Thinking) || !isClaudeAnthropicModel(thinkingModel) {
+		return
+	}
+	// Anthropic rejects non-1 temperature and top_p whenever thinking is active.
+	if out.Temperature != nil && *out.Temperature != 1 {
+		out.Temperature = nil
+	}
+	if out.TopP != nil && *out.TopP != 1 {
+		out.TopP = nil
+	}
+}
+
+func clampAnthropicEffortForModel(model, effort string) string {
+	levels := claude.EffortLevelsForModel(model)
+	if len(levels) == 0 {
+		return effort
+	}
+	for _, allowed := range levels {
+		if allowed == effort {
+			return effort
+		}
+	}
+	targetRank := anthropicEffortRank(effort)
+	if targetRank <= 0 {
+		return effort
+	}
+	best := levels[0]
+	bestRank := 0
+	for _, allowed := range levels {
+		if r := anthropicEffortRank(allowed); r > 0 && r <= targetRank && r > bestRank {
+			best = allowed
+			bestRank = r
+		}
+	}
+	return best
+}
+
+func anthropicEffortRank(effort string) int {
+	switch effort {
+	case "low":
+		return 1
+	case "medium":
+		return 2
+	case "high":
+		return 3
+	case "xhigh":
+		return 4
+	case "max":
+		return 5
+	default:
+		return 0
+	}
 }
 
 // convertResponsesInputToAnthropic extracts system prompt and messages from

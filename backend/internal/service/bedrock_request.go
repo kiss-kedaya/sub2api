@@ -745,7 +745,9 @@ func isBedrockFable5(modelID string) bool {
 const defaultThinkingBudgetTokens = 10000
 
 // sanitizeBedrockThinking 修复 thinking 字段的 Bedrock 兼容性问题：
-//   - Fable 5: 仅使用 always-on adaptive thinking，不支持手动 budget_tokens
+//   - Fable 5 / Claude 5.5+（claude.RequiresAdaptiveThinking）: 仅支持 "adaptive"
+//     或省略 thinking，将 "enabled" 转为 "adaptive" 并移除 budget_tokens，
+//     将 "disabled" 整段删除
 //   - Opus 4.7+: 仅支持 "adaptive"，将 "enabled" 转换为 "adaptive" 并移除 budget_tokens
 //   - 其他模型: "enabled" 必须带 budget_tokens，缺失时补充默认值
 func sanitizeBedrockThinking(body []byte, modelID string) []byte {
@@ -759,12 +761,17 @@ func sanitizeBedrockThinking(body []byte, modelID string) []byte {
 		return body
 	}
 
-	if isBedrockFable5(modelID) {
-		if thinkingType == "enabled" {
+	if isBedrockFable5(modelID) || claude.RequiresAdaptiveThinking(modelID) {
+		switch thinkingType {
+		case "enabled":
 			body, _ = sjson.SetBytes(body, "thinking.type", "adaptive")
-		}
-		if thinkingType == "enabled" || thinkingType == "adaptive" {
 			body, _ = sjson.DeleteBytes(body, "thinking.budget_tokens")
+		case "adaptive":
+			body, _ = sjson.DeleteBytes(body, "thinking.budget_tokens")
+		case "disabled":
+			if out, err := sjson.DeleteBytes(body, "thinking"); err == nil {
+				body = removeThinkingDependentContextStrategies(out)
+			}
 		}
 		return body
 	}

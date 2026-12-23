@@ -1041,9 +1041,19 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 								changed = true
 							}
 						} else {
-							if updated, setErr := sjson.SetBytes(result, "thinking.type", "enabled"); setErr == nil {
+							thinkingType := "enabled"
+							if anthropicModelRequiresAdaptiveThinking(requestModel) {
+								thinkingType = "adaptive"
+							}
+							if updated, setErr := sjson.SetBytes(result, "thinking.type", thinkingType); setErr == nil {
 								result = updated
 								changed = true
+							}
+							if thinkingType == "adaptive" && gjson.Get(jsonView(result), "thinking.budget_tokens").Exists() {
+								if updated, delErr := sjson.DeleteBytes(result, "thinking.budget_tokens"); delErr == nil {
+									result = updated
+									changed = true
+								}
 							}
 							if !hasActiveOpenAIScalarEffort {
 								effortPath := "reasoning_effort"

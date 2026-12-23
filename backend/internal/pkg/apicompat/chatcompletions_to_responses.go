@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
@@ -52,15 +53,92 @@ func ChatCompletionsToAnthropicRequestWithOptions(req *ChatCompletionsRequest, o
 	if opts != nil {
 		targetModel = opts.TargetModel
 	}
-	return ResponsesToAnthropicRequestWithOptions(responses, &ResponsesToAnthropicOptions{
+	out, err := ResponsesToAnthropicRequestWithOptions(responses, &ResponsesToAnthropicOptions{
 		PreserveReasoningText: opts != nil && opts.PreserveReasoningContent,
 		PreserveSafetyCheck:   opts != nil && opts.PreserveSafetyCheck,
 		TargetModel:           targetModel,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if out.Thinking == nil && responses.Reasoning == nil && req.Thinking != nil {
+		applyExplicitChatThinkingToAnthropic(out, req.Thinking, targetModel, req.Model)
+	}
+	return out, nil
+}
+
+func effectiveChatReasoningEffort(req *ChatCompletionsRequest) (effort, summary string) {
+	if req == nil {
+		return "", ""
+	}
+	if req.Reasoning != nil {
+		summary = strings.TrimSpace(req.Reasoning.Summary)
+	}
+	if e := strings.TrimSpace(req.ReasoningEffort); e != "" {
+		return e, summary
+	}
+	if req.Reasoning != nil {
+		return strings.TrimSpace(req.Reasoning.Effort), summary
+	}
+	return "", summary
+}
+
+func applyExplicitChatThinkingToAnthropic(out *AnthropicRequest, thinking *AnthropicThinking, targetModel, reqModel string) {
+	if out == nil || thinking == nil {
+		return
+	}
+	thinkingType := strings.ToLower(strings.TrimSpace(thinking.Type))
+	if thinkingType == "" {
+		return
+	}
+	thinkingModel := resolveAnthropicThinkingModel(targetModel, reqModel)
+	adaptiveOnly := claude.RequiresAdaptiveThinking(thinkingModel)
+	switch thinkingType {
+	case "disabled":
+		if !adaptiveOnly {
+			out.Thinking = &AnthropicThinking{Type: "disabled"}
+		}
+	case "adaptive":
+		out.Thinking = &AnthropicThinking{Type: "adaptive"}
+		if !adaptiveOnly && thinking.BudgetTokens > 0 {
+			out.Thinking.BudgetTokens = thinking.BudgetTokens
+		}
+		clearIncompatibleClaudeThinkingSampling(out, thinkingModel)
+	case "between_tools":
+		if adaptiveOnly && !strings.Contains(strings.ToLower(thinkingModel), "sonnet") {
+			out.Thinking = &AnthropicThinking{Type: "adaptive"}
+		} else {
+			out.Thinking = &AnthropicThinking{Type: "between_tools"}
+		}
+		clearIncompatibleClaudeThinkingSampling(out, thinkingModel)
+	case "enabled":
+		if adaptiveOnly {
+			out.Thinking = &AnthropicThinking{Type: "adaptive"}
+			clearIncompatibleClaudeThinkingSampling(out, thinkingModel)
+			return
+		}
+		if out.MaxTokens > minAnthropicThinkingBudget {
+			budget := thinking.BudgetTokens
+			if budget < minAnthropicThinkingBudget {
+				budget = defaultThinkingBudget("medium")
+			}
+			if budget >= out.MaxTokens {
+				budget = max(minAnthropicThinkingBudget, out.MaxTokens-defaultThinkingOutputHeadroom)
+			}
+			out.Thinking = &AnthropicThinking{
+				Type:         "enabled",
+				BudgetTokens: budget,
+			}
+			clearIncompatibleClaudeThinkingSampling(out, thinkingModel)
+		} else {
+			out.Thinking = &AnthropicThinking{Type: "disabled"}
+		}
+	}
 }
 
 func chatCompletionsToResponses(req *ChatCompletionsRequest, anthropic bool, opts *ChatCompletionsToResponsesOptions) (*ResponsesRequest, error) {
-	if err := openai.ValidateGPT61SolReasoningEffort(req.Model, req.ReasoningEffort); err != nil {
+	effectiveEffort, effectiveSummary := effectiveChatReasoningEffort(req)
+	if err := openai.ValidateGPT61SolReasoningEffort(req.Model, effectiveEffort); err != nil {
 		return nil, err
 	}
 	preserveReasoningContent := opts != nil && opts.PreserveReasoningContent
@@ -88,7 +166,7 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, anthropic bool, opt
 
 	// Reasoning models (gpt-5.x) do not accept sampling parameters.
 	// See isReasoningModel in anthropic_to_responses.go.
-	if !isReasoningModel(req.Model) || (openai.IsGPT6SolOrLunaModelSpelling(req.Model) && req.ReasoningEffort == "none") {
+	if !isReasoningModel(req.Model) || (openai.IsGPT6SolOrLunaModelSpelling(req.Model) && strings.EqualFold(effectiveEffort, "none")) {
 		out.Temperature = req.Temperature
 		out.TopP = req.TopP
 	}
@@ -112,11 +190,14 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, anthropic bool, opt
 		out.MaxOutputTokens = &v
 	}
 
-	// reasoning_effort → reasoning.effort + reasoning.summary="auto"
-	if req.ReasoningEffort != "" {
+	// reasoning_effort / reasoning.effort → reasoning.effort + reasoning.summary="auto"
+	if effectiveEffort != "" {
+		if effectiveSummary == "" {
+			effectiveSummary = "auto"
+		}
 		out.Reasoning = &ResponsesReasoning{
-			Effort:  req.ReasoningEffort,
-			Summary: "auto",
+			Effort:  effectiveEffort,
+			Summary: effectiveSummary,
 		}
 	}
 	if preserveReasoningContent && req.Thinking != nil && req.Thinking.Type == "disabled" {
