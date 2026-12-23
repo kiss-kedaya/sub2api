@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
 
@@ -24,7 +25,8 @@ const (
 
 // withCountTokensExchangeTimeout bounds the full upstream exchange (headers + body read)
 // for non-streaming token-counting requests so a stalled upstream body cannot pin an
-// API-key concurrency slot indefinitely.
+// API-key concurrency slot indefinitely, and marks the context to skip account
+// circuit-breaker sampling so unbilled token-count probes cannot trip shared accounts.
 func withCountTokensExchangeTimeout(ctx context.Context, cfg *config.Config) (context.Context, context.CancelFunc) {
 	timeout := defaultCountTokensExchangeTimeout
 	if cfg != nil && cfg.Gateway.ResponseHeaderTimeout > 0 {
@@ -35,6 +37,7 @@ func withCountTokensExchangeTimeout(ctx context.Context, cfg *config.Config) (co
 			timeout = maxCountTokensExchangeTimeout
 		}
 	}
+	ctx = context.WithValue(ctx, ctxkey.SkipAccountCircuitBreaker, true)
 	return context.WithTimeout(ctx, timeout)
 }
 

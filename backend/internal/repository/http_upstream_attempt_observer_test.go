@@ -826,3 +826,47 @@ func TestHTTPUpstream400PeekWithRequestCapturePreservesBodyWithoutDuplication(t 
 		})
 	}
 }
+
+func TestHTTPUpstream_CountTokensPathsSkipCircuitBreakerObserver(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"type":"api_error","message":"boom"}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	settings := service.DefaultAccountCircuitBreakerSettings()
+	settings.MinRequests = 5
+	settings.FastTripMinRequests = 5
+	breaker := service.NewAccountCircuitBreaker(settings, nil)
+	breaker.RunPersistSynchronouslyForTest()
+	up := NewHTTPUpstream(nil)
+	observableOf(t, up).SetUpstreamAttemptObserver(breaker)
+
+	const accountID int64 = 777
+	countPaths := []string{
+		"/v1/messages/count_tokens?beta=true",
+		"/v1/responses/input_tokens",
+		"/backend-api/codex/responses/input_tokens",
+		"/v1beta/models/gemini-2.5-pro:countTokens",
+		"/v1internal:countTokens",
+	}
+	for i := 0; i < 15; i++ {
+		path := countPaths[i%len(countPaths)]
+		req := gatewayRequestForAccount(t, srv.URL+path, accountID, service.PlatformAnthropic)
+		resp, err := up.Do(req, "", accountID, 1)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+	}
+	require.Zero(t, breaker.Stats().Observed, "count_tokens/input_tokens/:countTokens must not be observed by circuit breaker")
+	require.Zero(t, breaker.Stats().Failures)
+	require.Zero(t, breaker.Stats().Trips)
+	require.False(t, breaker.IsOpen(accountID))
+
+	// Normal generation endpoint on the same account must still be observed and trip normally.
+	req := gatewayRequestForAccount(t, srv.URL+"/v1/messages", accountID, service.PlatformAnthropic)
+	resp, err := up.Do(req, "", accountID, 1)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, int64(1), breaker.Stats().Observed)
+	require.Equal(t, int64(1), breaker.Stats().Failures)
+}

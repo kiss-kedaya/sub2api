@@ -48,6 +48,11 @@ const (
 	// 仅在 ctxkey.AccountID 与本次上游尝试的账号一致时生效，避免故障转移串号。
 	AccountCircuitBreakerDisabled Key = "ctx_account_circuit_breaker_disabled"
 
+	// SkipAccountCircuitBreaker 标识本次上游尝试跳过账号错误率断路器采样
+	// （例如不计费的 count_tokens / input_tokens / :countTokens 探测请求）。
+	// 与 AccountCircuitBreakerDisabled 不同：本 key 仅跳过本次采样，不重置账号已有熔断态。
+	SkipAccountCircuitBreaker Key = "ctx_skip_account_circuit_breaker"
+
 	// RetryCount 表示当前请求在网关层的重试次数（用于 Ops 记录与排障）。
 	RetryCount Key = "ctx_retry_count"
 
