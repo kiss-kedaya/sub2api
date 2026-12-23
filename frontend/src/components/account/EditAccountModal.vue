@@ -972,7 +972,7 @@
             :show-codex-c-l-i-only="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
             :show-codex-request-compression="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
             :show-codex-fingerprint-mode="account?.platform === 'openai' && account?.type === 'oauth'"
-            :show-codex-video-read-bridge="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
+            :show-codex-video-read-bridge="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'apikey')"
             :show-open-a-i-compact="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
             :show-open-a-i-multimodal="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
             :has-extra-slots="(account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')) || (account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token') && codexTurnTickets.length > 0)"
@@ -2807,9 +2807,25 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       extra?.codex_video_read_bridge !== undefined
         ? extra.codex_video_read_bridge
         : extra?.codex_video_read_bridge_enabled
-    if (rawVideoReadBridge === true || rawVideoReadBridge === 'force_on') {
+    const normalizedVideoReadBridge =
+      typeof rawVideoReadBridge === 'string' ? rawVideoReadBridge.trim().toLowerCase() : ''
+    if (
+      rawVideoReadBridge === true ||
+      normalizedVideoReadBridge === 'force_on' ||
+      normalizedVideoReadBridge === 'true' ||
+      normalizedVideoReadBridge === 'on' ||
+      normalizedVideoReadBridge === 'enabled' ||
+      normalizedVideoReadBridge === '1'
+    ) {
       codexVideoReadBridgeMode.value = 'force_on'
-    } else if (rawVideoReadBridge === false || rawVideoReadBridge === 'force_off') {
+    } else if (
+      rawVideoReadBridge === false ||
+      normalizedVideoReadBridge === 'force_off' ||
+      normalizedVideoReadBridge === 'false' ||
+      normalizedVideoReadBridge === 'off' ||
+      normalizedVideoReadBridge === 'disabled' ||
+      normalizedVideoReadBridge === '0'
+    ) {
       codexVideoReadBridgeMode.value = 'force_off'
     } else {
       codexVideoReadBridgeMode.value = 'auto'

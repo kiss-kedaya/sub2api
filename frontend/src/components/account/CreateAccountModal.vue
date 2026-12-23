@@ -1455,7 +1455,7 @@
                 :show-codex-c-l-i-only="form.platform === 'openai' && accountCategory === 'oauth-based'"
                 :show-codex-request-compression="form.platform === 'openai' && accountCategory === 'oauth-based'"
                 :show-codex-fingerprint-mode="form.platform === 'openai' && accountCategory === 'oauth-based'"
-                :show-codex-video-read-bridge="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
+                :show-codex-video-read-bridge="form.platform === 'openai' && (form.type === 'oauth' || accountCategory === 'apikey')"
                 :show-open-a-i-compact="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
                 :show-open-a-i-multimodal="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
                 :open-a-i-endpoint-capabilities="openAIEndpointCapabilities"

@@ -367,14 +367,14 @@ func applyAccountStatsCostWithTurns(
 			}
 		default:
 			var sum float64
-			var anyPositive bool
+			var anyMatched bool
 			for _, turn := range turnUsages {
 				if c := calculateTokenStatsCost(pricing, turn.billingUsageTokens()); c != nil {
 					sum += *c * effortMult
-					anyPositive = true
+					anyMatched = true
 				}
 			}
-			if anyPositive && sum > 0 {
+			if anyMatched {
 				usageLog.AccountStatsCost = &sum
 				return
 			}
@@ -392,7 +392,7 @@ func applyAccountStatsCostWithTurns(
 
 	if bs != nil {
 		var sum float64
-		var anyPositive bool
+		var anyMatched bool
 		for _, turn := range turnUsages {
 			turnTier := serviceTier
 			if turn.HasBillingServiceTier {
@@ -400,10 +400,10 @@ func applyAccountStatsCostWithTurns(
 			}
 			if c := tryModelFilePricing(bs, model, turn.billingUsageTokens(), turnTier, pricingAt, reasoningEffort); c != nil {
 				sum += *c
-				anyPositive = true
+				anyMatched = true
 			}
 		}
-		if anyPositive && sum > 0 {
+		if anyMatched {
 			usageLog.AccountStatsCost = &sum
 		}
 	}

@@ -268,4 +268,55 @@ func TestAPIKeyVideoReadRelay_Passthrough422And400WithCleanupAndRedirectBlock(t 
 		require.True(t, handled)
 		require.Equal(t, http.StatusBadGateway, w.Code)
 	})
+
+	t.Run("client disconnect after /v1/responses leaves gateway returns client_gone billable fallback and cleans up upstream file", func(t *testing.T) {
+		var deleted atomic.Bool
+		reqCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		cfg := &config.Config{}
+		cfg.Gateway.VideoBridgeEnabled = true
+		svc := &OpenAIGatewayService{
+			cfg:             cfg,
+			videoStageStore: stageStore,
+			httpUpstream: &videoBridgeMockHTTPUpstream{
+				doFn: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+					switch {
+					case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/files"):
+						_, _ = io.Copy(io.Discard, req.Body)
+						return videoBridgeHTTPResp(http.StatusOK, "application/json", `{"id":"`+upstreamFileID+`"}`), nil
+					case req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/responses"):
+						// Simulate client canceling mid-flight after request was sent upstream.
+						cancel()
+						return nil, context.Canceled
+					case req.Method == http.MethodDelete && strings.HasSuffix(req.URL.Path, "/files/"+upstreamFileID):
+						deleted.Store(true)
+						return videoBridgeHTTPResp(http.StatusOK, "application/json", `{"deleted":true}`), nil
+					default:
+						t.Fatalf("unexpected request: %s %s", req.Method, req.URL.String())
+						return nil, nil
+					}
+				},
+			},
+		}
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+
+		res, handled, err := svc.TryExecuteUpstreamVideoReadBridge(reqCtx, UpstreamVideoReadBridgeInput{
+			GinContext:  c,
+			Tenant:      tenant,
+			Account:     account,
+			PinnedFile:  record,
+			Body:        sampleHostedVideoBody(localFileID),
+			ClientModel: "gpt-5.4",
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		require.True(t, handled)
+		require.NotNil(t, res, "mid-flight client disconnect must return client_gone fallback result to prevent zero-bill leak")
+		require.True(t, res.ClientDisconnect)
+		require.Greater(t, res.Usage.InputTokens, 0)
+		require.True(t, deleted.Load(), "defer DELETE must still run via context.WithoutCancel after client disconnect")
+	})
 }

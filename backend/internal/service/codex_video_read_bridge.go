@@ -769,50 +769,113 @@ func (s *OpenAIGatewayService) TryExecuteUpstreamVideoReadBridge(
 		res, err := s.forwardOpenAIAPIKeyVideoRead(ctx, in.GinContext, in.Account, record, in.Body, startTime)
 		return res, true, err
 	case OpenAIVideoReadBridgeModeOAuthMCP:
+		var stageNotFound atomicBool
 		if !hasCtxBytes {
-			data, loadErr := s.loadStagedVideoBytesForOAuth(ctx, record)
-			if loadErr != nil {
+			// Lazily load staged video bytes only inside Turn.Prepare right
+			// before Upload (after MCP ProbeVideoTool preflight succeeds),
+			// bounded by record.Bytes / VideoStageMaxFileBytes and accounted on
+			// WorkingLease so unsupported OAuth failovers pull 0 bytes and
+			// concurrent uploads stay within the 128 MiB working-memory cap.
+			stageRecord := record
+			ctx = openaivideo.WithFileLoader(ctx, stageRecord.FileID, stageRecord.Filename, func(loadCtx context.Context) ([]byte, func(), error) {
+				data, release, loadErr := s.loadStagedVideoBytesForOAuth(loadCtx, stageRecord)
 				if errors.Is(loadErr, ErrOpenAIFileNotFound) {
-					return nil, true, s.writeOpenAIVideoLocalError(in.GinContext, http.StatusNotFound, "invalid_request_error", ErrOpenAIFileNotFound.Error(), loadErr)
+					stageNotFound.Store(true)
 				}
-				return nil, true, s.writeOpenAIVideoPostUploadFailure(in.GinContext, loadErr)
-			}
-			ctx = openaivideo.WithFileWithName(ctx, record.FileID, record.Filename, data)
+				return data, release, loadErr
+			})
 		}
-		res, err := s.forwardOpenAICodexVideoRead(ctx, in.GinContext, in.Account, in.Body, startTime)
+		res, err := s.forwardOpenAICodexVideoRead(ctx, in.GinContext, in.Account, in.Body, startTime, &stageNotFound)
 		return res, true, err
 	default:
 		return nil, false, nil
 	}
 }
 
-func (s *OpenAIGatewayService) loadStagedVideoBytesForOAuth(ctx context.Context, record *OpenAIFileRecord) ([]byte, error) {
+type atomicBool struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (b *atomicBool) Store(v bool) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.v = v
+	b.mu.Unlock()
+}
+
+func (b *atomicBool) Load() bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.v
+}
+
+type boundedStageWriter struct {
+	w       io.Writer
+	limit   int64
+	written int64
+}
+
+func (bw *boundedStageWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > bw.limit-bw.written {
+		return 0, openaivideo.NewTurnError("staged video stream exceeded declared size limit")
+	}
+	n, err := bw.w.Write(p)
+	bw.written += int64(n)
+	return n, err
+}
+
+func (s *OpenAIGatewayService) loadStagedVideoBytesForOAuth(ctx context.Context, record *OpenAIFileRecord) ([]byte, func(), error) {
 	if s == nil || s.videoStageStore == nil || record == nil || !record.IsGatewayStaged() {
-		return nil, ErrOpenAIVideoStageUnavailable
+		return nil, nil, ErrOpenAIVideoStageUnavailable
 	}
 	maxBytes := s.VideoStageMaxFileBytes()
 	if record.Bytes <= 0 || record.ChunkCount <= 0 {
-		return nil, ErrOpenAIFileNotFound
+		return nil, nil, ErrOpenAIFileNotFound
 	}
-	if maxBytes > 0 && record.Bytes > maxBytes {
-		return nil, openaivideo.NewTurnError("staged video exceeds maximum allowed size")
+	limit := record.Bytes
+	if maxBytes > 0 && limit > maxBytes {
+		return nil, nil, openaivideo.NewTurnError("staged video exceeds maximum allowed size")
+	}
+	lease := openaivideo.WorkingLeaseFromContext(ctx)
+	var reserved int64
+	release := func() {
+		if lease != nil && reserved > 0 {
+			lease.ReleaseReadBytes(reserved)
+			reserved = 0
+		}
+	}
+	if lease != nil {
+		if err := lease.AddReadBytes(limit); err != nil {
+			return nil, nil, err
+		}
+		reserved = limit
 	}
 	var buf bytes.Buffer
-	buf.Grow(int(record.Bytes))
-	if err := s.videoStageStore.OpenToWriter(ctx, record.FileID, record.ChunkCount, &buf); err != nil {
-		return nil, err
+	buf.Grow(int(limit))
+	bw := &boundedStageWriter{w: &buf, limit: limit}
+	if err := s.videoStageStore.OpenToWriter(ctx, record.FileID, record.ChunkCount, bw); err != nil {
+		release()
+		return nil, nil, err
 	}
 	data := buf.Bytes()
 	if int64(len(data)) != record.Bytes {
-		return nil, ErrOpenAIFileNotFound
+		release()
+		return nil, nil, ErrOpenAIFileNotFound
 	}
 	if record.ContentSHA256 != "" {
 		sum := sha256.Sum256(data)
 		if !strings.EqualFold(hex.EncodeToString(sum[:]), record.ContentSHA256) {
-			return nil, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
+			release()
+			return nil, nil, openaivideo.NewPostUploadStatusError(http.StatusBadGateway)
 		}
 	}
-	return data, nil
+	return data, release, nil
 }
 
 func resolveOpenAIVideoClientModel(ctx context.Context, forwardInputModel string) string {
@@ -831,6 +894,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 	account *Account,
 	body []byte,
 	startTime time.Time,
+	stageNotFound *atomicBool,
 ) (*OpenAIForwardResult, error) {
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
@@ -985,6 +1049,7 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		}()
 	}
 	recordTurnUsage := func(tu OpenAIUsage, requestedTier *string, observedTier string) {
+		clampNonNegativeOpenAIUsage(&tu)
 		tu.RequestedServiceTier = optionalStringValue(requestedTier)
 		tu.ObservedServiceTier = observedTier
 		tu.HasTurnServiceTier = true
@@ -1271,6 +1336,9 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		if preUploadFailover != nil {
 			return nil, preUploadFailover
 		}
+		if stageNotFound != nil && stageNotFound.Load() {
+			return partialResultOrNil(false), s.writeOpenAIVideoLocalError(c, http.StatusNotFound, "invalid_request_error", ErrOpenAIFileNotFound.Error(), ErrOpenAIFileNotFound)
+		}
 		if errors.Is(runErr, openaivideo.ErrVideoToolUnsupported) {
 			s.recordOpenAIVideoToolSupport(account, false)
 			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalModelConfiguration)
@@ -1335,8 +1403,14 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		}
 	}
 
-	usageValue, hasFinalUsage := extractOpenAIUsageFromJSONBytes(finalPayload)
-	if !hasFinalUsage && openAIUsageHasBillableTokens(consumedUsage) {
+	var usageValue OpenAIUsage
+	if len(turnUsages) > 0 && openAIUsageHasBillableTokens(consumedUsage) {
+		// Keep Usage strictly equal to the clamped sum of TurnUsages so
+		// usage_logs totals conserve per-turn billing slices identically.
+		usageValue = consumedUsage
+	} else if extracted, ok := extractOpenAIUsageFromJSONBytes(finalPayload); ok {
+		usageValue = extracted
+	} else {
 		usageValue = consumedUsage
 	}
 	if c != nil && c.Writer != nil {

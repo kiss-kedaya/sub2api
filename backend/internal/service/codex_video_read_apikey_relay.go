@@ -662,6 +662,19 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 		})
 	}
 
+	resultModel := forwardInputModel
+	if resultModel == "" {
+		resultModel = clientModel
+	}
+	clientGoneResult := func() *OpenAIForwardResult {
+		res := newClientGoneOpenAIForwardResult(
+			c, account, rewrittenBody, resultModel, billingModel, finalModel, reasoningEffort, false, startTime,
+		)
+		res.UpstreamEndpoint = openAIVideoResponsesEndpoint
+		res.ServiceTier = resolvedOpenAIUpstreamServiceTier(c, serviceTier)
+		return res
+	}
+
 	upstreamStart := time.Now()
 	resp, doErr := s.doOpenAIVideoDirectHTTP(upstreamReq, proxyURL, account, false)
 	if turnHeaderTimer != nil {
@@ -679,7 +692,10 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 			return nil, s.writeOpenAIVideoPostUploadFailure(c, openaivideo.ErrIdleTimeout)
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			if errors.Is(doErr, errOpenAIRequestNotSent) {
+				return nil, ctx.Err()
+			}
+			return clientGoneResult(), ctx.Err()
 		}
 		return nil, s.writeOpenAIVideoPostUploadFailure(c, doErr)
 	}
@@ -687,10 +703,6 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 	defer func() { _ = idleRespBody.Close() }()
 	resp.Body = idleRespBody
 
-	resultModel := forwardInputModel
-	if resultModel == "" {
-		resultModel = clientModel
-	}
 	buildForwardResult := func(usage OpenAIUsage, responseID string, clientDisconnect bool) *OpenAIForwardResult {
 		return &OpenAIForwardResult{
 			RequestID:                     resp.Header.Get("x-request-id"),
@@ -799,6 +811,9 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 			partialRes = buildForwardResult(partialUsage, "", ctx.Err() != nil)
 		}
 		if ctx.Err() != nil {
+			if partialRes == nil {
+				partialRes = clientGoneResult()
+			}
 			return partialRes, ctx.Err()
 		}
 		return partialRes, s.writeOpenAIVideoPostUploadFailure(c, readErr)
@@ -817,6 +832,9 @@ func (s *OpenAIGatewayService) forwardOpenAIAPIKeyVideoRead(
 	finalPayload, turnUsage, hasTurnUsage, _, parseErr := s.extractOpenAIVideoTurnResponseJSON(c, resp, account, rawRespBody, finalModel, nil, true)
 	billableResult := func(clientDisconnect bool) *OpenAIForwardResult {
 		if !hasTurnUsage || !openAIUsageHasBillableTokens(turnUsage) {
+			if clientDisconnect {
+				return clientGoneResult()
+			}
 			return nil
 		}
 		return buildForwardResult(turnUsage, strings.TrimSpace(extractOpenAIResponseIDFromJSONBytes(finalPayload)), clientDisconnect)

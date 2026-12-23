@@ -4675,7 +4675,9 @@ func modelAvailabilityExtraUpdatesRelevant(updates map[string]any) bool {
 			"openai_copilot_sdk",
 			"codex_video_read_bridge",
 			"codex_video_read_bridge_enabled",
-			"video_read_bridge_mode":
+			"video_read_bridge_mode",
+			"openai_responses_mode",
+			"openai_responses_supported":
 			return true
 		}
 	}

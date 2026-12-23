@@ -323,6 +323,61 @@ func TestRecordUsage_MultiTurnMixedServiceTierOverride(t *testing.T) {
 	require.InDelta(t, f.standard*4, row.TotalCost, 1e-9)
 	// Customer ActualCost (rate=0.5): turn 0 at 1.5x*0.5 + turn 1 at 1x*0.5 = 2.5 * 0.5 * standard.
 	require.InDelta(t, f.standard*2.5*0.5, row.ActualCost, 1e-9)
+	require.NotNil(t, row.ServiceTierMultiplier)
+	require.InDelta(t, 1.25, *row.ServiceTierMultiplier, 1e-4)
+
+	// P4-1 regression: Fast override (1.5x) + un-overridden UltraFast turn (official 6x).
+	// Pure standard denominator = 2 * standard; customer pays (1.5 + 6.0) * standard * rate = 7.5 * standard * rate.
+	// Effective service_tier_multiplier MUST be 7.5 / 2.0 = 3.75 (not distorted by official 6x in denominator).
+	ultrafast := "ultrafast"
+	inMixedPremium := &OpenAIRecordUsageInput{
+		Result: &OpenAIForwardResult{
+			RequestID:   "req_mixed_fast_ultrafast",
+			Model:       model,
+			ServiceTier: &ultrafast,
+			Usage:       OpenAIUsage{InputTokens: 200, OutputTokens: 100},
+			TurnUsages: []OpenAIUsage{
+				{InputTokens: 100, OutputTokens: 50, RequestedServiceTier: "priority", ObservedServiceTier: "priority", HasTurnServiceTier: true},
+				{InputTokens: 100, OutputTokens: 50, RequestedServiceTier: "ultrafast", ObservedServiceTier: "ultrafast", HasTurnServiceTier: true},
+			},
+			Duration: time.Second,
+		},
+		APIKey:  apiKey,
+		User:    &User{ID: 2020},
+		Account: &Account{ID: 3020, Platform: PlatformOpenAI, Type: AccountTypeAPIKey},
+	}
+	require.NoError(t, f.svc.RecordUsage(context.Background(), inMixedPremium))
+	rowMixed := f.usage.lastLog
+	require.NotNil(t, rowMixed)
+	require.InDelta(t, f.standard*9, rowMixed.TotalCost, 1e-9)
+	require.InDelta(t, f.standard*7.5*0.5, rowMixed.ActualCost, 1e-9)
+	require.NotNil(t, rowMixed.ServiceTierMultiplier)
+	require.InDelta(t, 3.75, *rowMixed.ServiceTierMultiplier, 1e-4)
+}
+
+func TestApplyAccountStatsCostWithTurns_PreservesExplicitZeroOverride(t *testing.T) {
+	// P4-2 regression: explicit $0 pricing override must keep AccountStatsCost == &0.0
+	// rather than dropping to nil and falling back to total_cost * account_rate_multiplier.
+	pricingSvc := mustCatalogFromJSON(`{
+		"gpt-free-test": {
+			"input_cost_per_token": 0.0,
+			"output_cost_per_token": 0.0
+		}
+	}`)
+	bs := NewBillingService(&config.Config{}, pricingSvc)
+	cs := newTestChannelServiceForStats(t, &Channel{ID: 1, Status: StatusActive}, 55, PlatformOpenAI)
+	usageLog := &UsageLog{Model: "gpt-free-test"}
+	turns := []OpenAIUsage{
+		{InputTokens: 1000, OutputTokens: 50},
+		{InputTokens: 2000, OutputTokens: 80},
+	}
+	applyAccountStatsCostWithTurns(
+		context.Background(), usageLog, cs, bs,
+		10, 55, "gpt-free-test", "gpt-free-test",
+		UsageTokens{InputTokens: 3000, OutputTokens: 130}, turns, 1.23, time.Now(),
+	)
+	require.NotNil(t, usageLog.AccountStatsCost, "explicit $0 pricing must produce non-nil &0.0")
+	require.Equal(t, 0.0, *usageLog.AccountStatsCost)
 }
 
 func TestEstimateInflightReservation_MultiTurnAndExtraTurnBodyBytes(t *testing.T) {
@@ -597,5 +652,84 @@ func TestTryExecuteUpstreamVideoReadBridge_OAuthMCPEndToEndAndRuntime32001(t *te
 		require.NotNil(t, res, "partial turn 0 tokens must remain billable")
 		require.Len(t, res.TurnUsages, 1)
 		require.Equal(t, 1200, res.TurnUsages[0].InputTokens)
+	})
+
+	t.Run("unsupported Team OAuth fails preflight with 0 bytes loaded from stage store", func(t *testing.T) {
+		teamStageStore := newMockVideoStageStore()
+		teamChunks, teamSHA, putErr := teamStageStore.Put(context.Background(), tenant, fileID, bytes.NewReader(mp4Bytes), int64(len(mp4Bytes)), 15*time.Minute)
+		require.NoError(t, putErr)
+		teamRec := &OpenAIFileRecord{
+			FileID:        fileID,
+			Filename:      "clip.mp4",
+			Bytes:         int64(len(mp4Bytes)),
+			Purpose:       "user_data",
+			StorageMode:   OpenAIFileStorageModeGatewayStaged,
+			StagedKind:    OpenAIFileStagedKindVideoMP4,
+			ChunkCount:    teamChunks,
+			ChunkSize:     OpenAIVideoStageChunkSize,
+			ContentSHA256: teamSHA,
+		}
+		cfg := &config.Config{}
+		cfg.Gateway.VideoBridgeEnabled = true
+		cfg.Gateway.VideoBridgeMode = "auto"
+		svc := &OpenAIGatewayService{
+			cfg:             cfg,
+			videoStageStore: teamStageStore,
+			httpUpstream: &videoBridgeMockHTTPUpstream{
+				doFn: func(req *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+					if req.URL.String() == "https://chatgpt.com/backend-api/ps/mcp" {
+						return videoBridgeHTTPResp(http.StatusOK, "application/json", `{"jsonrpc":"2.0","id":100,"result":{"tools":[{"name":"other.tool"}]}}`), nil
+					}
+					t.Fatalf("must not upload or infer when preflight fails: %s %s", req.Method, req.URL.String())
+					return nil, nil
+				},
+			},
+		}
+		teamAcc := &Account{
+			ID:       402,
+			Platform: PlatformOpenAI,
+			Type:     AccountTypeOAuth,
+			Status:   StatusActive,
+			Credentials: map[string]any{
+				"access_token":       "oauth-team-token",
+				"chatgpt_account_id": "acct-team-402",
+				"plan_type":          "team",
+			},
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		_, handled, err := svc.TryExecuteUpstreamVideoReadBridge(context.Background(), UpstreamVideoReadBridgeInput{
+			GinContext:  c,
+			Tenant:      tenant,
+			Account:     teamAcc,
+			PinnedFile:  teamRec,
+			Body:        sampleHostedVideoBody(fileID),
+			ClientModel: "gpt-5.4",
+		})
+		require.ErrorIs(t, err, openaivideo.ErrVideoToolUnsupported)
+		require.True(t, handled)
+		require.Equal(t, int32(0), teamStageStore.openCalls.Load(), "preflight failure must pull 0 bytes from stage store")
+		require.Equal(t, int64(0), svc.VideoWorkingPool().WorkingUsed(), "working memory lease must return to 0")
+	})
+
+	t.Run("bounded stage loader enforces WorkingLease budget and rejects oversized chunks", func(t *testing.T) {
+		pool := openaivideo.NewWorkingPool(8, 2) // smaller than mp4Bytes (24 bytes)
+		lease, lErr := pool.AcquireWorkingLease()
+		require.NoError(t, lErr)
+		defer lease.ReleaseAll()
+
+		svc := &OpenAIGatewayService{videoStageStore: stageStore}
+		_, _, err := svc.loadStagedVideoBytesForOAuth(openaivideo.WithWorkingLease(context.Background(), lease), record)
+		var memErr openaivideo.MemoryLimitError
+		require.ErrorAs(t, err, &memErr)
+
+		// Oversized chunk exceeding declared record.Bytes fails closed via boundedStageWriter.
+		badRec := *record
+		badRec.Bytes = 4
+		_, _, err = svc.loadStagedVideoBytesForOAuth(context.Background(), &badRec)
+		var turnErr openaivideo.TurnError
+		require.ErrorAs(t, err, &turnErr)
 	})
 }

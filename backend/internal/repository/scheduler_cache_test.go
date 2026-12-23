@@ -439,6 +439,20 @@ func TestSchedulerMetadataAccountProjectsCodexVideoReadFields(t *testing.T) {
 	require.True(t, *metaKey.CodexVideoReadBridgeOverride())
 	require.Equal(t, service.OpenAIVideoReadBridgeModeUpstreamRelay, metaKey.OpenAIVideoReadBridgeMode())
 	require.True(t, metaKey.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))
+
+	patAccount := service.Account{
+		ID:       90,
+		Platform: service.PlatformOpenAI,
+		Type:     service.AccountTypeOAuth,
+		Status:   service.StatusActive,
+		Credentials: map[string]any{
+			"chatgpt_account_id": "acct-pat-90",
+			"openai_auth_mode":   service.OpenAIAuthModePersonalAccessToken,
+		},
+	}
+	metaPAT := buildSchedulerMetadataAccount(patAccount)
+	require.True(t, metaPAT.IsOpenAIPersonalAccessToken())
+	require.False(t, metaPAT.SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead))
 }
 
 func BenchmarkDecodeCachedAccount(b *testing.B) {
