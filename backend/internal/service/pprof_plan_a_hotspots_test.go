@@ -116,8 +116,12 @@ func TestExtractOpenAISIWCRequiredCapabilities_FastVsGJSONParity(t *testing.T) {
 		{"utf8 bom", "\xef\xbb\xbf" + `{"max_tool_calls":3,"audio":{"voice":"alloy"}}`},
 		{"explicit nulls", `{"max_tool_calls":null,"audio":null,"modalities":["text"],"tools":[],"input":[]}`},
 		{"modalities audio", `{"modalities":["text"," AUDIO "]}`},
-		{"tools video_read", `{"tools":[{"type":"VIDEO_READ"}]}`},
+		{"tools video_read default", `{"tools":[{"type":"VIDEO_READ"}]}`},
+		{"tools video_read server", `{"tools":[{"type":"video_read","execution":"server"}]}`},
+		{"tools video_read client", `{"tools":[{"type":"video_read","execution":" CLIENT "}]}`},
+		{"tools video_read execution before type", `{"tools":[{"execution":"client","type":"video_read"}]}`},
 		{"tools code_interpreter", `{"tools":[{"type":"code_interpreter"}]}`},
+		{"input video tool continuation items", `{"input":[{"type":"video_metadata_call"},{"type":"video_metadata_call_output","output":"ok"},{"type":"video_read_call"},{"type":"video_read_call_output","output":"ok"}]}`},
 		{"input item_reference and compaction_trigger", `{"input":[{"type":"item_reference","id":"rs_1"},{"type":"compaction_trigger"}]}`},
 		{"input unknown item type", `{"input":[{"type":"computer_call"}]}`},
 		{"input multimodal image", `{"input":[{"type":"message","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}`},
@@ -143,7 +147,9 @@ func TestExtractOpenAISIWCRequiredCapabilities_FastVsGJSONParity(t *testing.T) {
 	// catches \u-escaped top-level/nested keys like "too\u006cs" and "\u0074ype".
 	t.Run("escaped keys and values detected", func(t *testing.T) {
 		raw := []byte(`{"too\u006cs":[{"\u0074ype":"video\u005fread"}]}`)
-		require.Equal(t, OpenAISIWCCapabilityHostedTools|OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(raw))
+		require.Equal(t, OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(raw))
+		rawClient := []byte(`{"too\u006cs":[{"\u0074ype":"video\u005fread","exec\u0075tion":"cli\u0065nt"}]}`)
+		require.Equal(t, OpenAISIWCCapabilityVideoReadClient, ExtractOpenAISIWCRequiredCapabilities(rawClient))
 	})
 }
 
