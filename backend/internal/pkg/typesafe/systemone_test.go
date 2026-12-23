@@ -34,6 +34,28 @@ func TestValidateSystemOneRequestValidQuestionTypes(t *testing.T) {
 	}
 }
 
+func TestValidateSystemOneRequestAcceptsDecisionModels(t *testing.T) {
+	for _, modelID := range []string{
+		"jev-latest",
+		"jev-1.16",
+		"jev-1.14",
+		"jev-1.13",
+		"typesafe/jev-1.16",
+		"~typesafe/jev-latest",
+		"nace-ai/drex-max-v2",
+		"liquid/d1.3",
+		"levanto/sage2",
+		"heygen/heygen-decision-1-turbo",
+	} {
+		t.Run(modelID, func(t *testing.T) {
+			body := `{"model":"` + modelID + `","state":"sample","questions":{"q":{"type":"noul"}}}`
+			got, err := ValidateSystemOneRequest([]byte(body))
+			require.NoError(t, err)
+			require.Equal(t, modelID, got)
+		})
+	}
+}
+
 func TestValidateSystemOneRequestRejectsInvalidRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -42,8 +64,8 @@ func TestValidateSystemOneRequestRejectsInvalidRequests(t *testing.T) {
 	}{
 		{"invalid json", `{`, "invalid JSON"},
 		{"missing model", `{"state":"x","questions":{"q":{"type":"noul","instructions":"x"}}}`, "model"},
-		{"illegal model", `{"model":"jev-old","state":"x","questions":{"q":{"type":"noul","instructions":"x"}}}`, "jev-latest"},
-		{"model with whitespace", `{"model":" jev-latest ","state":"x","questions":{"q":{"type":"noul","instructions":"x"}}}`, "jev-latest"},
+		{"model with control char", `{"model":"jev-1.16\n","state":"x","questions":{"q":{"type":"noul","instructions":"x"}}}`, "whitespace or control characters"},
+		{"model with whitespace", `{"model":" jev-latest ","state":"x","questions":{"q":{"type":"noul","instructions":"x"}}}`, "whitespace or control characters"},
 		{"missing state", `{"model":"jev-latest","questions":{"q":{"type":"noul","instructions":"x"}}}`, "state"},
 		{"scalar state", `{"model":"jev-latest","state":42,"questions":{"q":{"type":"noul","instructions":"x"}}}`, "state"},
 		{"empty questions", `{"model":"jev-latest","state":"x","questions":{}}`, "questions"},
@@ -90,18 +112,20 @@ func TestValidateSystemOneRequestRejectsInvalidRequests(t *testing.T) {
 
 func TestDecodeSystemOneResponseToleratesUsageShapes(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		body          string
-		model         string
-		input, output int
+		name                     string
+		body                     string
+		model                    string
+		input, output, cacheRead int
 	}{
-		{"integers", `{"model":"jev-1","usage":{"input_tokens":12,"output_tokens":3}}`, "jev-1", 12, 3},
-		{"floats", `{"model":"jev-1","usage":{"input_tokens":12.0,"output_tokens":2.6}}`, "jev-1", 12, 3},
-		{"numeric strings", `{"usage":{"input_tokens":"15","output_tokens":" 4 "}}`, "", 15, 4},
-		{"non numeric usage", `{"model":7,"usage":{"input_tokens":"many","output_tokens":null}}`, "", 0, 0},
-		{"negative usage", `{"usage":{"input_tokens":-5}}`, "", 0, 0},
-		{"usage not object", `{"model":"jev-1","usage":"none","answers":{}}`, "jev-1", 0, 0},
-		{"missing usage", `{"answers":{}}`, "", 0, 0},
+		{"integers", `{"model":"jev-1","usage":{"input_tokens":12,"output_tokens":3}}`, "jev-1", 12, 3, 0},
+		{"floats", `{"model":"jev-1","usage":{"input_tokens":12.0,"output_tokens":2.6}}`, "jev-1", 12, 3, 0},
+		{"numeric strings", `{"usage":{"input_tokens":"15","output_tokens":" 4 "}}`, "", 15, 4, 0},
+		{"openrouter cached tokens", `{"model":"nace-ai/drex-max-v2","usage":{"input_tokens":1000,"output_tokens":0,"input_tokens_details":{"cached_tokens":600}}}`, "nace-ai/drex-max-v2", 400, 0, 600},
+		{"anthropic cache read tokens", `{"model":"nace-ai/drex-max-v2","usage":{"input_tokens":400,"output_tokens":0,"cache_read_input_tokens":600}}`, "nace-ai/drex-max-v2", 400, 0, 600},
+		{"non numeric usage", `{"model":7,"usage":{"input_tokens":"many","output_tokens":null}}`, "", 0, 0, 0},
+		{"negative usage", `{"usage":{"input_tokens":-5}}`, "", 0, 0, 0},
+		{"usage not object", `{"model":"jev-1","usage":"none","answers":{}}`, "jev-1", 0, 0, 0},
+		{"missing usage", `{"answers":{}}`, "", 0, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			decoded, err := DecodeSystemOneResponse(strings.NewReader(tc.body))
@@ -110,6 +134,7 @@ func TestDecodeSystemOneResponseToleratesUsageShapes(t *testing.T) {
 			require.Equal(t, tc.model, decoded.Model)
 			require.Equal(t, tc.input, decoded.Usage.InputTokens)
 			require.Equal(t, tc.output, decoded.Usage.OutputTokens)
+			require.Equal(t, tc.cacheRead, decoded.Usage.CacheReadInputTokens)
 		})
 	}
 }

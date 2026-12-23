@@ -1201,6 +1201,9 @@ func (s *BillingService) initFallbackPricing() {
 		InputPricePerToken:  0.042 / 1_000_000,
 		OutputPricePerToken: 0,
 	}
+	// OpenRouter decision models (https://openrouter.ai/models?output_modalities=decisions)
+	// seeded as offline fallback without overriding bare "jev-latest".
+	initOpenRouterDecisionFallbackPrices(s.fallbackPrices)
 
 	// xAI Grok 4.5: $2 input / $0.30 cached input / $6 output below 200k;
 	// long-context rates are $4 / $0.60 / $12 (>=200k prompt tokens).
@@ -1315,6 +1318,9 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	modelLower := strings.ToLower(model)
 	if modelLower == "jev-latest" {
 		return s.fallbackPrices["jev-latest"]
+	}
+	if decisionPricing := lookupOpenRouterDecisionFallbackPrice(s.fallbackPrices, modelLower); decisionPricing != nil {
+		return decisionPricing
 	}
 
 	// 按模型系列匹配

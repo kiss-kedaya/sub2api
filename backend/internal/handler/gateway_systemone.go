@@ -245,6 +245,13 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 		}
 		account = latest
 		accountRelease = wrapReleaseOnDone(c.Request.Context(), accountRelease)
+		if !h.gatewayService.HasSystemOneModelPricing(c.Request.Context(), apiKey, channelMapping, account, model) {
+			if accountRelease != nil {
+				accountRelease()
+			}
+			writeAnthropicPricingUnavailableError(h, c, false)
+			return
+		}
 		setOpsSelectedAccountModel(c, account)
 		service.SetOpsUpstreamModel(c, model)
 

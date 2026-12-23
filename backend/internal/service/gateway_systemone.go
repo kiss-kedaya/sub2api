@@ -11,6 +11,8 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/typesafe"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type SystemOneForwardResult struct {
@@ -43,7 +45,23 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	if err != nil {
 		return nil, err
 	}
-	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, key, body)
+	requestedModel := strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	if requestedModel == "" {
+		requestedModel = typesafe.JevLatestModel
+	}
+	mappedModel := strings.TrimSpace(account.GetMappedModel(requestedModel))
+	if mappedModel == "" {
+		mappedModel = requestedModel
+	}
+	forwardBody := body
+	if mappedModel != requestedModel && gjson.GetBytes(body, "model").Exists() {
+		if updated, setErr := sjson.SetBytes(body, "model", mappedModel); setErr == nil {
+			forwardBody = updated
+		}
+	}
+	SetOpsUpstreamModel(c, mappedModel)
+
+	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, key, forwardBody)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +81,7 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL)
+		return nil, s.handleSystemOneErrorResponse(ctx, c, account, resp, upstreamURL, requestedModel)
 	}
 
 	decoded, err := typesafe.DecodeSystemOneResponse(resp.Body)
@@ -86,13 +104,18 @@ func (s *GatewayService) ForwardSystemOne(ctx context.Context, c *gin.Context, a
 		})
 		return nil, err
 	}
-	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, typesafe.JevLatestModel)
+	s.rateLimitService.observeModelTransientSuccess(ctx, c, account, requestedModel)
 	return &SystemOneForwardResult{
 		ForwardResult: ForwardResult{
-			RequestID:             resp.Header.Get("x-request-id"),
-			UpstreamHeaders:       resp.Header.Clone(),
-			Usage:                 ClaudeUsage{InputTokens: decoded.Usage.InputTokens, OutputTokens: decoded.Usage.OutputTokens},
-			Model:                 typesafe.JevLatestModel,
+			RequestID:       resp.Header.Get("x-request-id"),
+			UpstreamHeaders: resp.Header.Clone(),
+			Usage: ClaudeUsage{
+				InputTokens:          decoded.Usage.InputTokens,
+				OutputTokens:         decoded.Usage.OutputTokens,
+				CacheReadInputTokens: decoded.Usage.CacheReadInputTokens,
+			},
+			Model:                 requestedModel,
+			UpstreamModel:         mappedModel,
 			UpstreamResponseModel: decoded.Model,
 			Duration:              time.Since(started),
 		},
@@ -120,7 +143,7 @@ func IsSystemOneRequestErrorStatus(status int) bool {
 // goes through the account error policy (custom error codes, temporary
 // unschedulable rules, pool mode) and fails over when the status is retryable
 // or the policy took the account out of rotation.
-func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL string) error {
+func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gin.Context, account *Account, resp *http.Response, upstreamURL, model string) error {
 	respBody, _ := s.readUpstreamErrorBody(resp)
 	upstreamMsg := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 	setOpsUpstreamError(c, resp.StatusCode, upstreamMsg, "")
@@ -143,9 +166,12 @@ func (s *GatewayService) handleSystemOneErrorResponse(ctx context.Context, c *gi
 		return &SystemOneUpstreamError{StatusCode: resp.StatusCode}
 	}
 
+	if strings.TrimSpace(model) == "" {
+		model = typesafe.JevLatestModel
+	}
 	shouldDisable := false
 	if s.rateLimitService != nil {
-		shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, typesafe.JevLatestModel)
+		shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, model)
 	}
 	if !shouldDisable && !s.shouldFailoverUpstreamError(resp.StatusCode) {
 		appendOpsUpstreamError(c, event)
@@ -181,4 +207,94 @@ func systemOneResponseContentType(raw string) string {
 		return strings.TrimSpace(raw)
 	}
 	return "application/json"
+}
+
+// HasSystemOneModelPricing reports whether the System One model resolves to a
+// valid pricing card (group/channel/catalog/fallback) or is explicitly free.
+// Used before ForwardSystemOne so unpriced or per-request-only decision models
+// (such as parallel/decisions-fast) cannot slip through under legacy guard mode
+// and settle as $0.
+func (s *GatewayService) HasSystemOneModelPricing(
+	ctx context.Context,
+	apiKey *APIKey,
+	mapping ChannelMappingResult,
+	account *Account,
+	requestedModel string,
+) bool {
+	if s == nil || s.billingService == nil {
+		return true
+	}
+	var (
+		group   *Group
+		groupID *int64
+	)
+	if apiKey != nil {
+		group = apiKey.Group
+		if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+			gid := *apiKey.GroupID
+			groupID = &gid
+		} else if group != nil && group.ID > 0 {
+			gid := group.ID
+			groupID = &gid
+		}
+		if group != nil && group.RateMultiplier == 0 {
+			return true
+		}
+	}
+	if s.settingService != nil {
+		guardCfg := s.settingService.GetBillingPricingGuardSettings(ctx)
+		for _, freeModel := range guardCfg.FreeModels {
+			if strings.EqualFold(strings.TrimSpace(freeModel), strings.TrimSpace(requestedModel)) {
+				return true
+			}
+		}
+	}
+
+	candidates := make([]string, 0, 3)
+	addCandidate := func(raw string) {
+		m := strings.TrimSpace(raw)
+		if m == "" {
+			return
+		}
+		for _, existing := range candidates {
+			if strings.EqualFold(existing, m) {
+				return
+			}
+		}
+		candidates = append(candidates, m)
+	}
+	addCandidate(BalancePreauthorizationBillingModel(requestedModel, mapping))
+	addCandidate(requestedModel)
+	if account != nil {
+		addCandidate(account.GetMappedModel(requestedModel))
+	}
+
+	for _, candidate := range candidates {
+		if s.resolver != nil {
+			resolved := s.resolver.Resolve(ctx, PricingInput{
+				Model:   candidate,
+				GroupID: groupID,
+				Group:   group,
+			})
+			if resolved != nil {
+				if resolved.channelPricing != nil {
+					if isNonTokenBillingMode(resolved.Mode) {
+						if resolved.channelPricing.PerRequestPrice != nil || len(resolved.RequestTiers) > 0 || resolved.DefaultPerRequestPrice > 0 {
+							return true
+						}
+					} else if hasPositiveExactModelPricing(resolved.BasePricing) || resolved.Source == PricingSourceChannel || resolved.Source == PricingSourceGroup {
+						return true
+					}
+				}
+				if hasPositiveExactModelPricing(resolved.BasePricing) {
+					return true
+				}
+			}
+			continue
+		}
+		if mp, err := s.billingService.GetModelPricing(candidate); err == nil && hasPositiveExactModelPricing(mp) {
+			return true
+		}
+	}
+	return false
 }

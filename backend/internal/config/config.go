@@ -854,9 +854,15 @@ const DefaultPricingFallbackFile = "./resources/model-pricing/model_prices_and_c
 // DefaultPricingRemoteURL 是模型定价数据的默认远程地址（models.dev 公开 API）。
 const DefaultPricingRemoteURL = "https://models.dev/api.json"
 
+// DefaultPricingOpenRouterDecisionsURL 是 OpenRouter 决策模型（output_modalities=decisions）
+// 的公开定价目录地址，用于补齐 models.dev / LiteLLM 未收录的 System One 决策模型价格。
+const DefaultPricingOpenRouterDecisionsURL = "https://openrouter.ai/api/v1/models?output_modalities=decisions"
+
 type PricingConfig struct {
 	// 价格数据远程URL（默认使用 models.dev API，亦兼容 LiteLLM 扁平 JSON）
 	RemoteURL string `mapstructure:"remote_url"`
+	// OpenRouter 决策模型补充定价目录URL（可选；留空关闭远端同步）
+	OpenRouterDecisionsURL string `mapstructure:"openrouter_decisions_url"`
 	// 哈希校验文件URL（可选；留空时自动使用 ETag/If-None-Match 条件刷新，旧 LiteLLM 源可配置 .sha256）
 	HashURL string `mapstructure:"hash_url"`
 	// 本地数据目录
@@ -2826,6 +2832,7 @@ func setDefaults() {
 	viper.SetDefault("security.url_allowlist.pricing_hosts", []string{
 		"models.dev",
 		"raw.githubusercontent.com",
+		"openrouter.ai",
 	})
 	viper.SetDefault("security.url_allowlist.crs_hosts", []string{})
 	viper.SetDefault("security.url_allowlist.allow_private_hosts", true)
@@ -3131,6 +3138,7 @@ func setDefaults() {
 	// Pricing - 默认从 models.dev 同步模型定价与上下文窗口数据（ETag 条件刷新），
 	// 显式配置旧 LiteLLM JSON + hash_url 时仍完整兼容。
 	viper.SetDefault("pricing.remote_url", DefaultPricingRemoteURL)
+	viper.SetDefault("pricing.openrouter_decisions_url", DefaultPricingOpenRouterDecisionsURL)
 	viper.SetDefault("pricing.hash_url", "")
 	viper.SetDefault("pricing.data_dir", "./data")
 	viper.SetDefault("pricing.fallback_file", DefaultPricingFallbackFile)

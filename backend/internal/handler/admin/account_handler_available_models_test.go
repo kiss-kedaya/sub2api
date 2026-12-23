@@ -899,7 +899,7 @@ func TestAccountHandlerSyncUpstreamModels_TypeSafeOpenRouterFetchesModels(t *tes
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "https://openrouter.ai/api/v1/models", captured)
+	require.Equal(t, "https://openrouter.ai/api/v1/models?output_modalities=decisions", captured)
 	var resp struct {
 		Data service.UpstreamModelCatalog `json:"data"`
 	}
@@ -944,7 +944,7 @@ func TestAccountHandlerSyncUpstreamModelsPreview_TypeSafeSystemOneSuffixNormaliz
 	router.ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
-	require.Equal(t, "https://openrouter.ai/api/v1/models", captured)
+	require.Equal(t, "https://openrouter.ai/api/v1/models?output_modalities=decisions", captured)
 }
 
 type countingFailUpstream struct {

@@ -410,3 +410,51 @@ func TestTypeSafeModelsListCandidates(t *testing.T) {
 	require.Equal(t, []string{typesafe.JevLatestModel}, defaultModelsListCandidateIDs(PlatformTypeSafe))
 	require.NotContains(t, compositeDefaultModelsListCandidateIDs(), typesafe.JevLatestModel)
 }
+
+func TestForwardSystemOnePreservesRequestedModelMapsUpstreamAndBillsCachedTokens(t *testing.T) {
+	requestBody := []byte(`{"model":"jev-1.16","state":"hello","questions":{"q":{"type":"noul","instructions":"Is greeting?"}}}`)
+	var forwardedBody []byte
+	upstream := &systemOneHTTPUpstream{do: func(req *http.Request) (*http.Response, error) {
+		var err error
+		forwardedBody, err = io.ReadAll(req.Body)
+		require.NoError(t, err)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(
+				`{"model":"typesafe/jev-1.16-20261216","answers":{"q":{"type":"noul","noul":0.95}},"usage":{"input_tokens":1000,"output_tokens":12,"input_tokens_details":{"cached_tokens":600}}}`,
+			)),
+		}, nil
+	}}
+	account := &Account{
+		ID:       35060,
+		Platform: PlatformTypeSafe,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"base_url": "https://openrouter.ai/api/v1",
+			"api_key":  "openrouter-key-val",
+			"model_mapping": map[string]any{
+				"jev-1.16":      "typesafe/jev-1.16",
+				"levanto/sage2": "levanto/sage2",
+			},
+		},
+	}
+
+	result, err := newSystemOneTestService(upstream).ForwardSystemOne(context.Background(), newSystemOneTestContext(), account, requestBody)
+	require.NoError(t, err)
+	require.Contains(t, string(forwardedBody), `"model":"typesafe/jev-1.16"`)
+	require.Equal(t, "jev-1.16", result.Model)
+	require.Equal(t, "typesafe/jev-1.16", result.UpstreamModel)
+	require.Equal(t, "typesafe/jev-1.16-20261216", result.UpstreamResponseModel)
+	require.Equal(t, 400, result.Usage.InputTokens)
+	require.Equal(t, 12, result.Usage.OutputTokens)
+	require.Equal(t, 600, result.Usage.CacheReadInputTokens)
+
+	// Unmapped pass-through model preserves exact requested model without rewriting.
+	sageBody := []byte(`{"model":"levanto/sage2","state":"hello","questions":{"q":{"type":"noul"}}}`)
+	sageRes, err := newSystemOneTestService(upstream).ForwardSystemOne(context.Background(), newSystemOneTestContext(), account, sageBody)
+	require.NoError(t, err)
+	require.Equal(t, sageBody, forwardedBody)
+	require.Equal(t, "levanto/sage2", sageRes.Model)
+	require.Equal(t, "levanto/sage2", sageRes.UpstreamModel)
+}
