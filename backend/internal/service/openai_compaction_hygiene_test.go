@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	coderws "github.com/coder/websocket"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -296,14 +297,29 @@ func TestOpenAISyntheticCompactionSIWCSchedulingAndNonFlapping(t *testing.T) {
 	require.NotZero(t, remaining&OpenAISIWCCapabilityNativeCompaction, "NativeCompaction must not self-clear on HTTP 200")
 	require.Zero(t, remaining&OpenAISIWCCapabilityItemReference, "other SIWC bits should still self-heal")
 
-	// End-to-end scheduler preference: explicit v2 compact evicts sticky accSynthetic
-	// and routes to priority-50 accNative.
+	// Active sticky session already living on accSynthetic MUST stay on its
+	// encrypted-history & prompt-cache owner during compaction instead of being
+	// evicted mid-conversation onto another vendor (which causes 400/409
+	// account-bound encrypted-history failures).
 	v2Ctx := WithOpenAISIWCRequiredCapabilities(context.Background(), v2CompactBody)
-	selCompact, _, err := svc.SelectAccountWithScheduler(v2Ctx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+	selStickyCompact, _, err := svc.SelectAccountWithScheduler(v2Ctx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
 	require.NoError(t, err)
-	require.Equal(t, accNative.ID, selCompact.Account.ID)
+	require.Equal(t, accSynthetic.ID, selStickyCompact.Account.ID)
+	require.Equal(t, accSynthetic.ID, cache.sessionBindings[cacheKey], "soft NativeCompaction preference must not delete active sticky binding")
 
-	// Legacy compact mask also prefers accNative over priority-1 accSynthetic.
+	// Hard SIWC capabilities (e.g. AudioVideo) MUST still evict sticky off
+	// accSynthetic even when combined with NativeCompaction.
+	hardAndCompactCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction|OpenAISIWCCapabilityAudioVideo)
+	selHardEvict, _, err := svc.SelectAccountWithScheduler(hardAndCompactCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+	require.NoError(t, err)
+	require.Equal(t, accNative.ID, selHardEvict.Account.ID)
+
+	// Fresh / unpinned v2 compact still prefers clean accNative over priority-1 accSynthetic.
+	selFreshV2, _, err := svc.SelectAccountWithScheduler(v2Ctx, &groupID, "", "fresh-v2-compact", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+	require.NoError(t, err)
+	require.Equal(t, accNative.ID, selFreshV2.Account.ID)
+
+	// Legacy compact mask also prefers accNative over priority-1 accSynthetic when unpinned.
 	legacyCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction)
 	selLegacy, _, err := svc.SelectAccountWithScheduler(legacyCtx, &groupID, "", "fresh-legacy-compact", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
 	require.NoError(t, err)
@@ -547,5 +563,253 @@ func TestOpenAICompactionSinglePassStripAndCacheInvariants(t *testing.T) {
 		pinnedVideoCtx := withoutOpenAISIWCCapabilityMask(videoCompactCtx, OpenAISIWCCapabilityNativeCompaction)
 		vetoedVideo, _ := svc.openAISIWCCapabilityVetoReason(pinnedVideoCtx, acc)
 		require.True(t, vetoedVideo, "pinned file must still enforce non-compaction capabilities")
+	})
+
+	t.Run("advanced_scheduler_and_profit_control_keep_sticky_owner_on_native_compaction", func(t *testing.T) {
+		resetOpenAIAdvancedSchedulerSettingCacheForTest()
+		t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+		groupID := int64(109)
+		const stickyHash = "adv-compact-sticky"
+		const stickyKey = "openai:" + stickyHash
+
+		accSynthetic := Account{
+			ID:          34763,
+			Name:        "primary-synthetic",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    5,
+			Concurrency: 100,
+			GroupIDs:    []int64{groupID},
+		}
+		accNative := Account{
+			ID:          30772,
+			Name:        "backup-native",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    500000,
+			Concurrency: 100,
+			GroupIDs:    []int64{groupID},
+		}
+		accountRepo := &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accSynthetic, accNative}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accSynthetic, accNative),
+		}
+		settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+			values: map[string]string{
+				openAIAdvancedSchedulerSettingKey:           "true",
+				SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+			},
+		}
+		cache := newStubSIWCRedisGatewayCache(map[string]int64{stickyKey: accSynthetic.ID})
+		svc := &OpenAIGatewayService{
+			accountRepo:      accountRepo,
+			cache:            cache,
+			rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+		}
+		svc.getOpenAISIWCCapabilityCache().recordUnsupported(accSynthetic.ID, OpenAISIWCCapabilityNativeCompaction, time.Now())
+
+		compactCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction)
+		selSticky, dec, err := svc.SelectAccountWithScheduler(compactCtx, &groupID, "", stickyHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+		require.NoError(t, err)
+		require.Equal(t, accSynthetic.ID, selSticky.Account.ID)
+		require.True(t, dec.StickySessionHit)
+		require.Equal(t, accSynthetic.ID, cache.sessionBindings[stickyKey])
+
+		// Profit-control sticky preservation must not yield solely for NativeCompaction.
+		gatedCompactCtx := svc.withOpenAISIWCCapabilityGate(compactCtx)
+		require.False(t, svc.stickySessionShouldYieldToFailover(gatedCompactCtx, accSynthetic.ID))
+
+		// Fresh unpinned compaction in advanced scheduler still prefers clean accNative.
+		selFresh, _, err := svc.SelectAccountWithScheduler(compactCtx, &groupID, "", "adv-fresh-compact", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+		require.NoError(t, err)
+		require.Equal(t, accNative.ID, selFresh.Account.ID)
+
+		// Hard SIWC capability (VideoRead) still evicts sticky in advanced scheduler and profit control.
+		svc.getOpenAISIWCCapabilityCache().recordUnsupported(accSynthetic.ID, OpenAISIWCCapabilityVideoRead, time.Now())
+		hardCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction|OpenAISIWCCapabilityVideoRead)
+		require.True(t, svc.stickySessionShouldYieldToFailover(svc.withOpenAISIWCCapabilityGate(hardCtx), accSynthetic.ID))
+		selHard, _, err := svc.SelectAccountWithScheduler(hardCtx, &groupID, "", stickyHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+		require.NoError(t, err)
+		require.Equal(t, accNative.ID, selHard.Account.ID)
+	})
+
+	t.Run("legacy_load_batch_layer1_sticky_keeps_owner_on_native_compaction", func(t *testing.T) {
+		resetOpenAIAdvancedSchedulerSettingCacheForTest()
+		t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+		groupID := int64(109)
+		const stickyHash = "lb-compact-sticky"
+		const stickyKey = "openai:" + stickyHash
+
+		accSynthetic := Account{
+			ID:          34763,
+			Name:        "primary-synthetic",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    5,
+			Concurrency: 100,
+			GroupIDs:    []int64{groupID},
+		}
+		accNative := Account{
+			ID:          30772,
+			Name:        "backup-native",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    500000,
+			Concurrency: 100,
+			GroupIDs:    []int64{groupID},
+		}
+		accountRepo := &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accSynthetic, accNative}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accSynthetic, accNative),
+		}
+		settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+			values: map[string]string{
+				openAIAdvancedSchedulerSettingKey:           "false",
+				SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+			},
+		}
+		cache := newStubSIWCRedisGatewayCache(map[string]int64{stickyKey: accSynthetic.ID})
+		concurrencySvc := NewConcurrencyService(&schedulerTestConcurrencyCache{})
+		svc := &OpenAIGatewayService{
+			accountRepo:        accountRepo,
+			cache:              cache,
+			concurrencyService: concurrencySvc,
+			cfg: &config.Config{
+				Gateway: config.GatewayConfig{
+					Scheduling: config.GatewaySchedulingConfig{
+						LoadBatchEnabled: true,
+					},
+				},
+			},
+			rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+		}
+		svc.getOpenAISIWCCapabilityCache().recordUnsupported(accSynthetic.ID, OpenAISIWCCapabilityNativeCompaction, time.Now())
+
+		compactCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction)
+		selSticky, _, err := svc.SelectAccountWithScheduler(compactCtx, &groupID, "", stickyHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+		require.NoError(t, err)
+		require.Equal(t, accSynthetic.ID, selSticky.Account.ID)
+		require.Equal(t, accSynthetic.ID, cache.sessionBindings[stickyKey], "Layer 1 load-batch sticky must not be deleted for NativeCompaction")
+		if selSticky.ReleaseFunc != nil {
+			selSticky.ReleaseFunc()
+		}
+
+		// Fresh unpinned compact in load-batch mode still prefers clean accNative.
+		selFresh, _, err := svc.SelectAccountWithScheduler(compactCtx, &groupID, "", "lb-fresh-compact", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+		require.NoError(t, err)
+		require.Equal(t, accNative.ID, selFresh.Account.ID)
+		if selFresh.ReleaseFunc != nil {
+			selFresh.ReleaseFunc()
+		}
+	})
+
+	t.Run("sticky_weighted_primary_fallback_and_previous_response_keep_owner_on_native_compaction", func(t *testing.T) {
+		resetOpenAIAdvancedSchedulerSettingCacheForTest()
+		t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+		groupID := int64(109)
+		const stickyHash = "sw-compact-sticky"
+		const stickyKey = "openai:" + stickyHash
+		const prevRespID = "resp_prev_compact_owner"
+
+		accSynthetic := Account{
+			ID:          34763,
+			Name:        "primary-synthetic",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    5,
+			Concurrency: 100,
+			GroupIDs:    []int64{groupID},
+		}
+		accNative := Account{
+			ID:          30772,
+			Name:        "backup-native",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Priority:    500000,
+			Concurrency: 100,
+			GroupIDs:    []int64{groupID},
+		}
+		accountRepo := &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accSynthetic, accNative}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accSynthetic, accNative),
+		}
+		settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+			values: map[string]string{
+				openAIAdvancedSchedulerSettingKey:                      "true",
+				SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled: "true",
+				SettingKeyOpenAICapabilityAutoDetectEnabled:            "true",
+			},
+		}
+		cache := newStubSIWCRedisGatewayCache(map[string]int64{stickyKey: accSynthetic.ID})
+		wsStore := NewOpenAIWSStateStore(nil)
+		require.NoError(t, wsStore.BindResponseAccount(context.Background(), groupID, prevRespID, accSynthetic.ID, time.Hour))
+		concurrencySvc := NewConcurrencyService(&schedulerTestConcurrencyCache{})
+		svc := &OpenAIGatewayService{
+			accountRepo:        accountRepo,
+			cache:              cache,
+			concurrencyService: concurrencySvc,
+			openaiWSStateStore: wsStore,
+			rateLimitService:   &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+		}
+		svc.getOpenAISIWCCapabilityCache().recordUnsupported(accSynthetic.ID, OpenAISIWCCapabilityNativeCompaction, time.Now())
+
+		compactCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityNativeCompaction)
+
+		// 1. StickyWeighted primary selection keeps sticky accSynthetic through fresh + DB rechecks.
+		selWeighted, decWeighted, err := svc.SelectAccountWithScheduler(compactCtx, &groupID, "", stickyHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+		require.NoError(t, err)
+		require.Equal(t, accSynthetic.ID, selWeighted.Account.ID)
+		require.True(t, decWeighted.StickySessionHit)
+		require.Equal(t, accSynthetic.ID, cache.sessionBindings[stickyKey])
+		if selWeighted.ReleaseFunc != nil {
+			selWeighted.ReleaseFunc()
+		}
+
+		// 2. tryFallbackToWeightedSticky keeps accSynthetic and MUST NOT delete sticky binding.
+		sched, ok := svc.getOpenAIAccountScheduler(compactCtx).(*defaultOpenAIAccountScheduler)
+		require.True(t, ok)
+		gatedCompactCtx := svc.withOpenAISIWCCapabilityGate(compactCtx)
+		fbSel, err := sched.tryFallbackToWeightedSticky(gatedCompactCtx, OpenAIAccountScheduleRequest{
+			GroupID:         &groupID,
+			Platform:        PlatformOpenAI,
+			SessionHash:     stickyHash,
+			StickyAccountID: accSynthetic.ID,
+			StickyWeighted:  true,
+			RequestedModel:  "gpt-6.3-astra",
+			RequireCompact:  true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, fbSel)
+		require.Equal(t, accSynthetic.ID, fbSel.Account.ID)
+		require.Equal(t, accSynthetic.ID, cache.sessionBindings[stickyKey], "tryFallbackToWeightedSticky must not delete active sticky binding for NativeCompaction")
+		if fbSel.ReleaseFunc != nil {
+			fbSel.ReleaseFunc()
+		}
+
+		// 3. previous_response_id owner selection (non-movable) keeps accSynthetic on NativeCompaction.
+		settingRepo.values[SettingKeyOpenAIAdvancedSchedulerStickyWeightedEnabled] = "false"
+		resetOpenAIAdvancedSchedulerSettingCacheForTest()
+		selPrev, decPrev, err := svc.SelectAccountWithScheduler(compactCtx, &groupID, prevRespID, "", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, true)
+		require.NoError(t, err)
+		require.Equal(t, accSynthetic.ID, selPrev.Account.ID)
+		require.True(t, decPrev.StickyPreviousHit)
+		if selPrev.ReleaseFunc != nil {
+			selPrev.ReleaseFunc()
+		}
 	})
 }

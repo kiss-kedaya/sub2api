@@ -463,7 +463,8 @@ func (s *defaultOpenAIAccountScheduler) Select(
 			return nil, decision, err
 		}
 		if selection != nil && selection.Account != nil {
-			compatible, _ := s.isAccountRequestCompatibleReason(withOpenAIImageSizeStickyAccount(ctx, selection.Account.ID), selection.Account, req)
+			prevCtx := withoutOpenAISIWCCapabilityMask(withOpenAIImageSizeStickyAccount(ctx, selection.Account.ID), OpenAISIWCCapabilityNativeCompaction)
+			compatible, _ := s.isAccountRequestCompatibleReason(prevCtx, selection.Account, req)
 			hasGroupMetadata := len(selection.Account.GroupIDs) > 0 || len(selection.Account.AccountGroups) > 0
 			groupCompatible := !hasGroupMetadata || openAIStickyAccountMatchesGroup(selection.Account, req.GroupID)
 			if hasGroupMetadata && s.service != nil {
@@ -587,7 +588,8 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 		clearBinding()
 		return nil, false, nil
 	}
-	if compatible, reason := s.isAccountRequestCompatibleReason(ctx, account, req); !compatible {
+	stickyCtx := withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction)
+	if compatible, reason := s.isAccountRequestCompatibleReason(stickyCtx, account, req); !compatible {
 		if reason == openAISIWCCapabilityVetoReasonName {
 			clearBinding()
 		}
@@ -596,12 +598,12 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	if !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 		return nil, false, nil
 	}
-	account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
+	account = s.service.recheckSelectedOpenAIAccountFromDB(stickyCtx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
 	if account == nil || !s.service.openAIAccountMatchesSchedulingGroup(account, req.GroupID) {
 		clearBinding()
 		return nil, false, nil
 	}
-	if compatible, reason := s.isAccountRequestCompatibleReason(ctx, account, req); !compatible {
+	if compatible, reason := s.isAccountRequestCompatibleReason(stickyCtx, account, req); !compatible {
 		if reason == openAISIWCCapabilityVetoReasonName {
 			clearBinding()
 		}
@@ -1458,8 +1460,9 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			continue
 		}
 
-		fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
-		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+		candCtx := openAIStickyWeightedSIWCCtx(ctx, req, candidate.account.ID)
+		fresh := s.service.resolveFreshSchedulableOpenAIAccount(candCtx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(candCtx, fresh, req) {
 			release(result)
 			continue
 		}
@@ -1467,8 +1470,8 @@ func (s *defaultOpenAIAccountScheduler) tryAcquireOpenAISelectionOrderWithBudget
 			release(result)
 			break
 		}
-		fresh = s.service.recheckSelectedOpenAIAccountFromDB(ctx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
-		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+		fresh = s.service.recheckSelectedOpenAIAccountFromDB(candCtx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+		if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(candCtx, fresh, req) {
 			release(result)
 			continue
 		}
@@ -1544,10 +1547,11 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 		if err != nil || account == nil {
 			continue
 		}
-		if !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
+		stickyCtx := openAIStickyWeightedSIWCCtx(ctx, req, account.ID)
+		if !s.isAccountRequestCompatible(stickyCtx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 			continue
 		}
-		account = s.service.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
+		account = s.service.recheckSelectedOpenAIAccountFromDB(stickyCtx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
 		if account == nil {
 			if accountID == req.StickyAccountID && strings.TrimSpace(req.SessionHash) != "" {
 				_ = s.service.deleteStickySessionAccountID(ctx, req.GroupID, req.SessionHash)
@@ -1560,7 +1564,7 @@ func (s *defaultOpenAIAccountScheduler) tryFallbackToWeightedSticky(
 			}
 			continue
 		}
-		if !s.isAccountRequestCompatible(ctx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
+		if !s.isAccountRequestCompatible(stickyCtx, account, req) || !s.isAccountTransportCompatible(account, req.RequiredTransport) {
 			continue
 		}
 		if req.RequireCompact && openAICompactSupportTier(account) == 0 {
@@ -2009,15 +2013,16 @@ func (s *defaultOpenAIAccountScheduler) finishLoadBalanceSelectionFallback(
 					continue
 				}
 			}
-			fresh := s.service.resolveFreshSchedulableOpenAIAccount(ctx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
-			if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+			candCtx := openAIStickyWeightedSIWCCtx(ctx, req, candidate.account.ID)
+			fresh := s.service.resolveFreshSchedulableOpenAIAccount(candCtx, candidate.account, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+			if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(candCtx, fresh, req) {
 				continue
 			}
 			if !s.consumeOpenAISelectionDBRecheck(budget) {
 				return nil, candidateCount, topK, loadSkew, noAvailableOpenAISelectionError(req.RequestedModel, compactBlocked, filterStats, "selection_order_exhausted")
 			}
-			fresh = s.service.recheckSelectedOpenAIAccountFromDB(ctx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
-			if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(ctx, fresh, req) {
+			fresh = s.service.recheckSelectedOpenAIAccountFromDB(candCtx, fresh, req.GroupID, req.Platform, req.RequestedModel, false, req.RequiredCapability)
+			if fresh == nil || !s.isAccountTransportCompatible(fresh, req.RequiredTransport) || !s.isAccountRequestCompatible(candCtx, fresh, req) {
 				continue
 			}
 			if req.RequireCompact && openAICompactSupportTier(fresh) == 0 {
@@ -2076,6 +2081,14 @@ func (s *defaultOpenAIAccountScheduler) lookupShadowParentAccount(ctx context.Co
 	}
 	account, _ := s.service.accountRepo.GetByID(ctx, id)
 	return account
+}
+
+func openAIStickyWeightedSIWCCtx(ctx context.Context, req OpenAIAccountScheduleRequest, accountID int64) context.Context {
+	if req.StickyWeighted && accountID > 0 &&
+		(accountID == req.StickyAccountID || accountID == req.StickyPreviousAccountID) {
+		return withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction)
+	}
+	return ctx
 }
 
 func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) bool {
@@ -2151,7 +2164,8 @@ func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatibleReason(ctx con
 		return false, reason
 	}
 	if s != nil && s.service != nil {
-		if vetoed, reason := s.service.openAISIWCCapabilityVetoReason(ctx, account); vetoed {
+		siwcCtx := openAIStickyWeightedSIWCCtx(ctx, req, account.ID)
+		if vetoed, reason := s.service.openAISIWCCapabilityVetoReason(siwcCtx, account); vetoed {
 			return false, reason
 		}
 	}

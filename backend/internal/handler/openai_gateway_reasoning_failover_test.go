@@ -242,6 +242,8 @@ func TestOpenAIForwardFailureCountsAsAccountFailure(t *testing.T) {
 
 	require.False(t, openAIForwardFailureCountsAsAccountFailure(liveCtx,
 		fmt.Errorf("wrapped: %w", service.ErrOpenAIInvalidEncryptedContent)))
+	require.False(t, shouldReportOpenAIWSProxyAccountFailure(
+		fmt.Errorf("wrapped: %w", service.ErrOpenAIInvalidEncryptedContent)))
 	require.False(t, openAIForwardFailureCountsAsAccountFailure(liveCtx,
 		fmt.Errorf("wrapped: %w", service.ErrKimiMediaValidation)))
 	require.False(t, openAIForwardFailureCountsAsAccountFailure(canceledCtx, context.Canceled))

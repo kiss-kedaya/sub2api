@@ -89,6 +89,7 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 		return false
 	}
 	return !errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
+		!service.IsOpenAIInvalidEncryptedContentError(err) &&
 		!service.IsOpenAIWSSessionPreemptedError(err) &&
 		!service.IsBalanceHoldTopUpError(err) &&
 		!errors.Is(err, service.ErrBalanceWithholdingFailed) &&

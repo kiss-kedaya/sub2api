@@ -199,7 +199,7 @@ func (s *OpenAIGatewayService) CheckOpenAIWSHTTPBridgeStickyRebind(
 	if !s.openAIAccountMatchesSchedulingGroup(target, groupID) {
 		return 0, false
 	}
-	if !isOpenAICompatibleAccountEligibleForRequest(ctx, target, platform, requestedModel, false, requiredCapability) {
+	if !isOpenAICompatibleAccountEligibleForRequest(withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction), target, platform, requestedModel, false, requiredCapability) {
 		return 0, false
 	}
 	if s.isOpenAIAccountRequestRuntimeBlocked(ctx, target, requestedModel, false) {
@@ -734,7 +734,8 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			return nil, fmt.Errorf("%s %s", grokContentPolicyRejectionPrefix, extractUpstreamErrorMessage(respBody))
 		}
 		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
-		if isOpenAIInvalidEncryptedContentError(resp.StatusCode, "", respBody) {
+		invalidEncrypted := isOpenAIInvalidEncryptedContentError(resp.StatusCode, "", respBody)
+		if invalidEncrypted {
 			s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(
 				c, body, "ingress_ws_http_bridge_invalid_encrypted_lineage_mark", account.ID, turn, extractUpstreamErrorMessage(respBody),
 			)
@@ -789,6 +790,12 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		}
 		if IsGrokModerationRefusalResponse(account.Platform, resp.StatusCode, respBody) {
 			return nil, fmt.Errorf("%s %s", grokContentPolicyRejectionPrefix, upstreamMsg)
+		}
+		if invalidEncrypted {
+			if !IsUpstreamFinancialError(resp.StatusCode, respBody) {
+				MarkOpsRequestScopedError(c, openAIUpstreamClientErrorFallbackType)
+			}
+			return nil, fmt.Errorf("%w: upstream http bridge error: status=%d message=%s", ErrOpenAIInvalidEncryptedContent, resp.StatusCode, upstreamMsg)
 		}
 		return nil, fmt.Errorf("upstream http bridge error: status=%d message=%s", resp.StatusCode, upstreamMsg)
 	}
