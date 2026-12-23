@@ -34,6 +34,9 @@ const (
 	// AgenticMaxInferenceTurns is the hard ceiling on inference rounds (4 tool turns + 1 final answer).
 	AgenticMaxInferenceTurns = AgenticMaxToolCalls + 1
 
+	// AgenticMinSegmentDurationSec rejects sub-50ms windows that would format as -t 0.000.
+	AgenticMinSegmentDurationSec = 0.05
+
 	agenticMinSegmentFPS = 0.01
 	agenticMaxSegmentFPS = 60.0
 )
@@ -118,15 +121,18 @@ func (j *PreparedVideoJob) Close() error {
 
 // ExtractSinglePass executes the L3 single-pass frame+audio extraction directly
 // against the already-validated MP4 on disk, caches the artifacts under
-// cacheKey (when non-empty), and closes the job directory.
+// cacheKey (when non-empty), and closes the job directory on every exit path.
 func (j *PreparedVideoJob) ExtractSinglePass(ctx context.Context, cacheKey string) (*ExtractedVideoArtifacts, error) {
-	if j == nil || j.bridge == nil || !j.bridge.Available() {
+	if j == nil {
+		return nil, ErrVideoBridgeUnavailable
+	}
+	defer func() { _ = j.Close() }()
+	if j.bridge == nil || !j.bridge.Available() {
 		return nil, ErrVideoBridgeUnavailable
 	}
 	if j.closed.Load() {
 		return nil, ErrVideoExtractFailed
 	}
-	defer func() { _ = j.Close() }()
 
 	if err := j.bridge.acquireSlot(ctx); err != nil {
 		return nil, err
@@ -150,13 +156,24 @@ func (j *PreparedVideoJob) ExtractSegment(
 	startSec, endSec, fps float64,
 	wantFrames, wantAudio bool,
 ) (*ExtractedVideoSegment, error) {
+	return j.ExtractSegmentWithBudget(ctx, startSec, endSec, fps, wantFrames, wantAudio, AgenticMaxTotalMediaBytes)
+}
+
+// ExtractSegmentWithBudget enforces an explicit remaining raw-media byte budget
+// during disk reads (preventing CWE-770 memory amplification across turns).
+func (j *PreparedVideoJob) ExtractSegmentWithBudget(
+	ctx context.Context,
+	startSec, endSec, fps float64,
+	wantFrames, wantAudio bool,
+	maxMediaBytes int64,
+) (*ExtractedVideoSegment, error) {
 	if j == nil || j.bridge == nil || !j.bridge.Available() {
 		return nil, ErrVideoBridgeUnavailable
 	}
 	if j.closed.Load() {
 		return nil, ErrVideoExtractFailed
 	}
-	return j.bridge.ExtractSegment(ctx, j.jobDir, j.inPath, j.probe, startSec, endSec, fps, wantFrames, wantAudio)
+	return j.bridge.ExtractSegmentWithBudget(ctx, j.jobDir, j.inPath, j.probe, startSec, endSec, fps, wantFrames, wantAudio, maxMediaBytes)
 }
 
 // GetCachedArtifacts returns cached single-pass extraction artifacts when present
@@ -254,6 +271,9 @@ func ValidateSegmentRange(
 	}
 	if startSec < 0 || endSec <= startSec || endSec > meta.DurationSec {
 		return 0, 0, fmt.Errorf("%w: require 0 <= start_seconds (%.3f) < end_seconds (%.3f) <= duration (%.3f)", ErrInvalidVideoSegmentRange, startSec, endSec, meta.DurationSec)
+	}
+	if endSec-startSec < AgenticMinSegmentDurationSec {
+		return 0, 0, fmt.Errorf("%w: segment span %.4fs is below minimum %.2fs", ErrInvalidVideoSegmentRange, endSec-startSec, AgenticMinSegmentDurationSec)
 	}
 	if !wantFrames && !wantAudio {
 		return 0, 0, fmt.Errorf("%w: at least one modality (frames or audio) must be requested", ErrInvalidVideoSegmentRange)
@@ -387,11 +407,31 @@ func (b *FFmpegBridge) ExtractSegment(
 	startSec, endSec, fps float64,
 	wantFrames, wantAudio bool,
 ) (*ExtractedVideoSegment, error) {
+	return b.ExtractSegmentWithBudget(ctx, jobDir, inPath, meta, startSec, endSec, fps, wantFrames, wantAudio, AgenticMaxTotalMediaBytes)
+}
+
+// ExtractSegmentWithBudget behaves like ExtractSegment while enforcing an
+// incremental remaining raw-media byte budget before reading each extracted file.
+func (b *FFmpegBridge) ExtractSegmentWithBudget(
+	ctx context.Context,
+	jobDir, inPath string,
+	meta VideoProbeInfo,
+	startSec, endSec, fps float64,
+	wantFrames, wantAudio bool,
+	maxMediaBytes int64,
+) (*ExtractedVideoSegment, error) {
 	if b == nil || !b.Available() {
 		return nil, ErrVideoBridgeUnavailable
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if maxMediaBytes <= 0 {
+		return nil, ErrVideoAgenticMediaBudgetExceeded
+	}
+	effectiveBudget := AgenticMaxTotalMediaBytes
+	if maxMediaBytes < effectiveBudget {
+		effectiveBudget = maxMediaBytes
 	}
 	cleanJobDir := filepath.Clean(strings.TrimSpace(jobDir))
 	cleanInPath := filepath.Clean(strings.TrimSpace(inPath))
@@ -470,9 +510,20 @@ func (b *FFmpegBridge) ExtractSegment(
 		}
 		frames = make([]ExtractedVideoFrame, 0, len(frameNames))
 		for i, name := range frameNames {
-			data, readErr := readBoundedFile(filepath.Join(segDir, name), b.cfg.MaxFrameBytes)
+			rem := effectiveBudget - totalMediaBytes
+			if rem <= 0 {
+				return nil, ErrVideoAgenticMediaBudgetExceeded
+			}
+			frameLimit := b.cfg.MaxFrameBytes
+			if rem < frameLimit {
+				frameLimit = rem
+			}
+			data, readErr := readBoundedFile(filepath.Join(segDir, name), frameLimit)
 			if readErr != nil {
 				if errors.Is(readErr, errFileTooLarge) {
+					if rem < b.cfg.MaxFrameBytes {
+						return nil, ErrVideoAgenticMediaBudgetExceeded
+					}
 					return nil, fmt.Errorf("%w: extracted segment frame exceeds %d bytes", ErrVideoExpandedBodyTooLarge, b.cfg.MaxFrameBytes)
 				}
 				return nil, fmt.Errorf("%w: read segment frame", ErrVideoExtractFailed)
@@ -481,7 +532,7 @@ func (b *FFmpegBridge) ExtractSegment(
 				return nil, fmt.Errorf("%w: extracted segment frame is not valid JPEG", ErrVideoExtractFailed)
 			}
 			totalMediaBytes += int64(len(data))
-			if totalMediaBytes > AgenticMaxTotalMediaBytes {
+			if totalMediaBytes > effectiveBudget {
 				return nil, ErrVideoAgenticMediaBudgetExceeded
 			}
 			ts := startSec + (float64(i)+0.5)*span/float64(len(frameNames))
@@ -504,20 +555,31 @@ func (b *FFmpegBridge) ExtractSegment(
 	if wantAudio && meta.HasAudio {
 		audioPath := filepath.Join(segDir, "audio.mp3")
 		if info, statErr := os.Stat(audioPath); statErr == nil && !info.IsDir() && info.Size() > 0 {
+			rem := effectiveBudget - totalMediaBytes
+			if rem <= 0 {
+				return nil, ErrVideoAgenticMediaBudgetExceeded
+			}
 			maxSegAudio := AgenticMaxSegmentAudioBytes
 			if b.cfg.MaxAudioBytes > 0 && b.cfg.MaxAudioBytes < maxSegAudio {
 				maxSegAudio = b.cfg.MaxAudioBytes
 			}
-			data, readErr := readBoundedFile(audioPath, maxSegAudio)
+			readLimit := maxSegAudio
+			if rem < readLimit {
+				readLimit = rem
+			}
+			data, readErr := readBoundedFile(audioPath, readLimit)
 			if readErr != nil {
 				if errors.Is(readErr, errFileTooLarge) {
+					if rem < maxSegAudio {
+						return nil, ErrVideoAgenticMediaBudgetExceeded
+					}
 					return nil, fmt.Errorf("%w: extracted segment audio exceeds %d bytes", ErrVideoExpandedBodyTooLarge, maxSegAudio)
 				}
 				return nil, fmt.Errorf("%w: read segment audio", ErrVideoExtractFailed)
 			}
 			if len(data) > 0 {
 				totalMediaBytes += int64(len(data))
-				if totalMediaBytes > AgenticMaxTotalMediaBytes {
+				if totalMediaBytes > effectiveBudget {
 					return nil, ErrVideoAgenticMediaBudgetExceeded
 				}
 				audioMP3 = data
@@ -536,7 +598,7 @@ func (b *FFmpegBridge) ExtractSegment(
 		}
 	}
 
-	if wantFrames && len(frames) == 0 && !hasAudio {
+	if len(frames) == 0 && !hasAudio {
 		return nil, fmt.Errorf("%w: no frames or audio extracted for segment [%.3f, %.3f)", ErrVideoExtractFailed, startSec, endSec)
 	}
 

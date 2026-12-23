@@ -1017,6 +1017,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			siwcCtx,
 			service.OpenAISIWCCapabilityVideoRead,
 		)
+		if agenticVideoSession != nil {
+			// Round-0 of L2-Agentic only carries text metadata, but Round-1+
+			// injects extracted JPEG frames; require Multimodal up front so
+			// text-only / multimodal_mode:force_off accounts are never picked.
+			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityMultimodal)
+		}
 		if stagedVideoHasAudio {
 			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)
 		}
@@ -1043,8 +1049,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// semantic bytes reach the client, rewrite into standard function tools and
 	// replay once across the pool without leaking internal __sub2_ names.
 	activateClientVideoBridgeFallback := func() (activated bool, wroteErr bool) {
+		// Check semantic output (ignoring pure SSE keepalive comment heartbeats)
+		// so streaming cold-start fallback works even after pre-header keepalives.
 		if !hasClientVideoReq || clientVideoBridgeActive || len(canonicalPreClientBody) == 0 ||
-			streamStarted || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) > 0 {
+			service.IsResponseCommitted(c) || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) > 0 {
 			return false, false
 		}
 		inbound, transErr := service.TranslateInboundClientVideoReadRequest(canonicalPreClientBody)
@@ -1264,6 +1272,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 			} else if accountSlotBusySeen {
 				h.handleOpenAIAccountSlotBusyExhausted(c, streamStarted, reqLog)
+			} else if upstreamVideoBridgeActive {
+				if msg, unsupported := h.gatewayService.OpenAIVideoReadPlanToolUnsupported(c.Request.Context(), apiKey, reqModel); unsupported {
+					h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", msg, streamStarted)
+				} else {
+					h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
+				}
 			} else {
 				h.handleFailoverExhaustedSimple(c, 502, streamStarted)
 			}
@@ -1598,6 +1612,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					shouldRetryNext := failoverErr.ShouldRetryNextAccount()
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
+							if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+								if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+									continue
+								} else if wroteErr {
+									return
+								}
+							}
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
 							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							markFailoverBudgetExhausted(lastFailoverErr)

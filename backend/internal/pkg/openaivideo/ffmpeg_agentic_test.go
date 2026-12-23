@@ -286,3 +286,76 @@ func TestExtractSegmentEnforces4MiBAudioCapAndSinglePassReuse(t *testing.T) {
 	require.Same(t, artifacts, cached)
 	_ = time.Second
 }
+
+func TestAgenticSegmentM5M8AuditRegressions(t *testing.T) {
+	// M8-1: Sub-50ms span rejected so ffmpeg never receives -t 0.000.
+	meta := VideoProbeInfo{DurationSec: 120, Width: 1280, Height: 720, HasAudio: true, AudioDurationSec: 120}
+	_, _, err := ValidateSegmentRange(meta, 10.0, 10.0001, 1, true, false)
+	require.ErrorIs(t, err, ErrInvalidVideoSegmentRange)
+
+	// M8-2 & M5: Audio-only empty output returns error; ExtractSegmentWithBudget
+	// rejects before reading past remaining budget; ExtractSinglePass closes job
+	// even when bridge becomes unavailable.
+	jpg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x22}, 200)...)
+	jpg = append(jpg, 0xFF, 0xD9)
+	probeJSON := `{"format":{"duration":"120.0","nb_streams":2},"streams":[{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720,"avg_frame_rate":"30/1"},{"index":1,"codec_type":"audio","codec_name":"aac","duration":"120.0"}]}`
+
+	emitAudio := false
+	bridge := NewFFmpegBridge(FFmpegBridgeConfig{
+		FFmpegPath:           "/usr/bin/ffmpeg",
+		FFprobePath:          "/usr/bin/ffprobe",
+		TempDir:              t.TempDir(),
+		MaxConcurrency:       2,
+		SkipStartupProbe:     true,
+		DisableBwrap:         true,
+		DisableOrphanSweeper: true,
+		CommandRunner: func(_ context.Context, cmd *exec.Cmd) error {
+			joined := strings.Join(cmd.Args, " ")
+			if strings.Contains(joined, "/usr/bin/ffprobe") {
+				_, _ = cmd.Stdout.Write([]byte(probeJSON))
+				return nil
+			}
+			var outDir string
+			for _, a := range cmd.Args {
+				if strings.HasSuffix(a, "frame_%02d.jpg") || strings.HasSuffix(a, "audio.mp3") {
+					outDir = filepath.Dir(a)
+					break
+				}
+			}
+			require.NotEmpty(t, outDir)
+			if strings.Contains(joined, "frame_%02d.jpg") {
+				return os.WriteFile(filepath.Join(outDir, "frame_01.jpg"), jpg, 0o600)
+			}
+			if emitAudio {
+				return os.WriteFile(filepath.Join(outDir, "audio.mp3"), bytes.Repeat([]byte{0x41}, 512), 0o600)
+			}
+			return nil
+		},
+	})
+	t.Cleanup(func() { _ = bridge.Close() })
+
+	mp4 := makeAgenticTestMP4()
+	job, err := bridge.PrepareJobFromStream(context.Background(), int64(len(mp4)), func(_ context.Context, w io.Writer) error {
+		_, writeErr := w.Write(mp4)
+		return writeErr
+	})
+	require.NoError(t, err)
+
+	// Audio-only call producing 0 bytes must error instead of returning an empty segment.
+	emitAudio = false
+	_, err = job.ExtractSegmentWithBudget(context.Background(), 0, 10, 0, false, true, AgenticMaxTotalMediaBytes)
+	require.ErrorIs(t, err, ErrVideoExtractFailed)
+
+	// Remaining media budget of 100 bytes rejects 206-byte frame during read.
+	_, err = job.ExtractSegmentWithBudget(context.Background(), 0, 10, 1, true, false, 100)
+	require.ErrorIs(t, err, ErrVideoAgenticMediaBudgetExceeded)
+
+	// ExtractSinglePass closes jobDir and releases quota even when bridge becomes unavailable.
+	jobDir := job.JobDir()
+	bridge.available.Store(false)
+	_, err = job.ExtractSinglePass(context.Background(), "k")
+	require.ErrorIs(t, err, ErrVideoBridgeUnavailable)
+	require.Equal(t, int64(0), bridge.usedTempBytes.Load())
+	_, statErr := os.Stat(jobDir)
+	require.True(t, os.IsNotExist(statErr))
+}

@@ -263,3 +263,62 @@ func TestClientVideoBridgeOutboundNonStreamingAndStreamingTranslation(t *testing
 		require.Equal(t, "completed", item.Get("status").String())
 	}
 }
+
+func TestClientVideoBridgeAuditRegressionsM1AndMinors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	// M1-1: SSE response.failed sanitizes echoed tools[]/output[] (zero __sub2_ leak)
+	// and preserves failed/incomplete status without fabricating start_seconds:0.0 on truncated JSON.
+	rec1 := httptest.NewRecorder()
+	c1, _ := gin.CreateTestContext(rec1)
+	w1 := NewClientVideoBridgeResponseWriter(c1.Writer, []string{"clip_9"}, nil)
+	w1.Header().Set("Content-Type", "text/event-stream")
+	w1.WriteHeader(http.StatusOK)
+	_, err := w1.Write([]byte(
+		"event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"fc_trunc\",\"type\":\"function_call\",\"name\":\"__sub2_video_read\",\"arguments\":\"\"}}\n\n" +
+			"event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"sequence_number\":1,\"output_index\":0,\"item_id\":\"fc_trunc\",\"delta\":\"{\\\"video_id\\\":\\\"clip_9\\\",\\\"start_sec\"}\n\n" +
+			"event: response.failed\ndata: {\"type\":\"response.failed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_f1\",\"status\":\"failed\",\"tools\":[{\"type\":\"function\",\"name\":\"__sub2_video_read\"}],\"output\":[{\"id\":\"fc_trunc\",\"type\":\"function_call\",\"name\":\"__sub2_video_read\",\"status\":\"incomplete\",\"arguments\":\"{\\\"video_id\\\":\\\"clip_9\\\",\\\"start_sec\"}]}}\n\n",
+	))
+	require.NoError(t, err)
+	require.NoError(t, w1.Finish())
+
+	sseOut := rec1.Body.String()
+	require.NotContains(t, sseOut, "__sub2_", "response.failed must never leak internal tool names")
+	var addedCallID, doneCallID string
+	var doneItem gjson.Result
+	for _, block := range strings.Split(sseOut, "\n\n") {
+		for _, line := range strings.Split(block, "\n") {
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			raw := strings.TrimPrefix(line, "data: ")
+			switch gjson.Get(raw, "type").String() {
+			case "response.output_item.added":
+				addedCallID = gjson.Get(raw, "item.call_id").String()
+			case "response.output_item.done":
+				doneItem = gjson.Get(raw, "item")
+				doneCallID = doneItem.Get("call_id").String()
+			}
+		}
+	}
+	require.NotEmpty(t, addedCallID)
+	require.Equal(t, addedCallID, doneCallID, "missing upstream call_id must stay identical across added and done events")
+	require.Equal(t, "incomplete", doneItem.Get("status").String(), "truncated arguments must not fabricate completed status")
+	require.False(t, doneItem.Get("start_seconds").Exists(), "truncated arguments must not fabricate start_seconds:0")
+
+	// Minor 3: Multi-note array video_read_call_output preserves original note order.
+	tinyPNG := base64.StdEncoding.EncodeToString([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A})
+	arrReq := []byte(`{
+		"model":"gpt-6.3-astra",
+		"tools":[{"type":"video_read","execution":"client"}],
+		"input":[{"type":"video_read_call_output","call_id":"c_arr","execution":"client","output":[
+			{"type":"input_text","text":"First note"},
+			{"type":"input_text","text":"Second note"},
+			{"type":"input_image","image_url":"data:image/png;base64,` + tinyPNG + `"}
+		]}]
+	}`)
+	inRes, err := TranslateInboundClientVideoReadRequest(arrReq)
+	require.NoError(t, err)
+	require.Equal(t, "First note", gjson.GetBytes(inRes.TranslatedBody, "input.1.content.0.text").String())
+	require.Equal(t, "Second note", gjson.GetBytes(inRes.TranslatedBody, "input.1.content.1.text").String())
+}

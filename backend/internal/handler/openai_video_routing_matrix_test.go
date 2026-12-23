@@ -675,3 +675,93 @@ func TestOpenAIResponsesClientVideoReadBidirectionalBridgeEndToEnd(t *testing.T)
 	require.NotZero(t, service.OpenAISIWCRequiredCapabilitiesFromContext(c3.Request.Context())&service.OpenAISIWCCapabilityAudioVideo)
 	require.Zero(t, service.OpenAISIWCRequiredCapabilitiesFromContext(c3.Request.Context())&service.OpenAISIWCCapabilityVideoReadClient)
 }
+
+func TestOpenAIResponsesVideoAuditRegressionsM2AndM3(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 409
+
+	// M3: L2-Agentic silent long video injects OpenAISIWCCapabilityMultimodal up front,
+	// skipping a higher-priority multimodal_mode:force_off text-only account.
+	t.Run("M3_agentic_long_video_skips_text_only_multimodal_force_off_account", func(t *testing.T) {
+		accTextOnly := makeOpenAIFilesTestAccount(401, service.AccountTypeAPIKey, groupID, 1, "https://textonly.example")
+		accTextOnly.Extra[service.OpenAIMultimodalModeExtraKey] = service.OpenAIMultimodalModeForceOff
+		accVision := makeOpenAIFilesTestAccount(402, service.AccountTypeAPIKey, groupID, 2, "https://vision.example")
+
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				require.Equal(t, int64(402), call.AccountID, "L2-Agentic must skip multimodal force_off account #401")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"id":"resp_m3","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Vision account served"}]}],"usage":{"input_tokens":100,"output_tokens":10}}`))),
+				}, nil
+			},
+		}
+		store := &handlerTestStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{accTextOnly, accVision}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+			cfg.Gateway.VideoBridgeMode = "auto"
+		})
+		h.gatewayService.SetVideoStageStore(store)
+		h.gatewayService.SetVideoBridgeExpander(newHandlerLocalFFmpegExpander(t, store, 240, false))
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
+		stagedID := "file-stg-40200000111122223333444455556666"
+		saveStagedVideoForTest(t, h, store, userKey, stagedID, makeHandlerValidTestMP4())
+
+		reqBody := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_text","text":"describe"},{"type":"input_video_reference","execution":"server","file_id":%q}]}]}`, stagedID))
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		h.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NotZero(t, service.OpenAISIWCRequiredCapabilitiesFromContext(c.Request.Context())&service.OpenAISIWCCapabilityMultimodal)
+	})
+
+	// M2: Cold-start streaming execution:"client" fallback still activates when SSE
+	// keepalive comments were already written before semantic bytes.
+	t.Run("M2_streaming_cold_start_fallback_succeeds_after_sse_keepalive_comment", func(t *testing.T) {
+		acc := makeOpenAIFilesTestAccount(501, service.AccountTypeAPIKey, groupID, 1, "https://acc501.example")
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				if strings.Contains(string(call.Body), `"type":"video_read"`) {
+					// Delay slightly so a fast test SSE keepalive comment fires first.
+					time.Sleep(50 * time.Millisecond)
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"type":"invalid_request_error","message":"Unsupported tool type: video_read"}}`))),
+					}, nil
+				}
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_m2\",\"status\":\"in_progress\"}}\n\n" +
+					"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"fc_m2\",\"type\":\"function_call\",\"call_id\":\"call_m2\",\"name\":\"__sub2_video_metadata\",\"arguments\":\"{\\\"video_id\\\":\\\"clip_m2\\\"}\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_m2\",\"status\":\"completed\",\"output\":[{\"id\":\"fc_m2\",\"type\":\"function_call\",\"call_id\":\"call_m2\",\"name\":\"__sub2_video_metadata\",\"arguments\":\"{\\\"video_id\\\":\\\"clip_m2\\\"}\"}],\"usage\":{\"input_tokens\":50,\"output_tokens\":10}}}\n\n" +
+					"data: [DONE]\n\n"
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(sse)),
+				}, nil
+			},
+		}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{acc}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+			cfg.Gateway.VideoBridgeMode = "auto"
+		})
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
+		reqBody := []byte(`{"model":"gpt-6.3-astra","stream":true,"tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip_m2"}]}]}`)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		// Arm a 5ms keepalive comment heartbeat so c.Writer.Written() becomes true
+		// with zero semantic bytes BEFORE the first 400 returns.
+		stopKA := service.StartStreamSSEKeepalive(c, service.StreamSSEKeepaliveOptions{
+			Interval:     5 * time.Millisecond,
+			InitialDelay: 5 * time.Millisecond,
+			Payload:      service.SSEKeepalivePayloadComment,
+		})
+		defer stopKA()
+
+		h.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), ": keepalive")
+		require.Contains(t, rec.Body.String(), `"type":"video_metadata_call"`)
+		require.NotContains(t, rec.Body.String(), "__sub2_")
+	})
+}

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type stubAgenticExtractor struct {
@@ -562,8 +564,218 @@ func TestAgenticVideoBridgeInvalidRangeFailoverMidFailureAndDisconnectBilling(t 
 		require.True(t, res.ClientDisconnect)
 		require.False(t, res.NonBillableUpstreamError, "client disconnect must stay billable")
 		expectedFloor := ComputeVideoBridgeMediaInputTokenFloor(8, true, 30) // 8*255 + 30*32 = 3000
-		require.GreaterOrEqual(t, res.Usage.InputTokens, expectedFloor)
+		// M4: Round 0 (400 tokens) MUST NOT offset Round 1's 3000 media floor!
+		require.Equal(t, 400+expectedFloor, res.Usage.InputTokens)
 		require.Equal(t, 20, res.Usage.OutputTokens)
-		require.GreaterOrEqual(t, len(res.TurnUsages), 2)
+		require.Len(t, res.TurnUsages, 2)
+		require.Equal(t, 400, res.TurnUsages[0].InputTokens)
+		require.Equal(t, expectedFloor, res.TurnUsages[1].InputTokens)
 	})
+}
+
+func TestAgenticVideoBridgeAuditRegressionsC1C2M4M5M6M7(t *testing.T) {
+	// C1 + M4: Mid-loop ErrBalanceWithholdingFailed must NEVER waive billing, must
+	// not emit fake server_error, and must bill Round 0 (10k) + Round 1 floor (3000) = 13k.
+	t.Run("C1_M4_balance_abort_stays_billable_without_cross_turn_offset", func(t *testing.T) {
+		ext := &stubAgenticExtractor{
+			fileID:   "file-stg-c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
+			filename: "clip.mp4",
+			probe:    openaivideo.VideoProbeInfo{DurationSec: 250, Width: 1280, Height: 720, HasAudio: true, AudioDurationSec: 250},
+			fn: func(_ context.Context, startSec, endSec, _ float64, _, _ bool) (*openaivideo.ExtractedVideoSegment, error) {
+				jpg := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9}
+				frames := make([]openaivideo.ExtractedVideoFrame, 8)
+				for i := range frames {
+					frames[i] = openaivideo.ExtractedVideoFrame{TimestampSec: startSec + float64(i), Label: "[Frame 00:01.0]", JPEG: jpg}
+				}
+				return &openaivideo.ExtractedVideoSegment{
+					StartSec: startSec, EndSec: endSec, FPS: 0.4, Frames: frames,
+					HasAudio: true, AudioMP3: []byte("ID3audio"), AudioDurationSec: 30, TotalMediaBytes: 1024,
+				}, nil
+			},
+		}
+		session := makeAgenticTestSession(t, ext, true, "")
+		svc := &OpenAIGatewayService{}
+		c, rec := newAgenticTestGinContext(context.Background(), session.OriginalRaw)
+
+		rounds := 0
+		res, err := svc.runAgenticFFmpegVideoBridge(context.Background(), c, session, session.InitialBody, func(_ context.Context, roundC *gin.Context, _ []byte) (*OpenAIForwardResult, error) {
+			cur := rounds
+			rounds++
+			if cur == 0 {
+				roundC.Header("Content-Type", "text/event-stream")
+				roundC.Status(http.StatusOK)
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_bal\"}}\n\n" +
+					"event: response.in_progress\ndata: {\"type\":\"response.in_progress\",\"response\":{\"id\":\"resp_bal\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_bal\",\"status\":\"completed\",\"output\":[{\"id\":\"fc1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"__sub2_video_read\",\"arguments\":\"{\\\"start_seconds\\\":0,\\\"end_seconds\\\":30,\\\"modalities\\\":[\\\"frames\\\",\\\"audio\\\"]}\"}],\"usage\":{\"input_tokens\":10000,\"output_tokens\":50}}}\n\n"
+				_, _ = roundC.Writer.Write([]byte(sse))
+				return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 10000, OutputTokens: 50}}, nil
+			}
+			return &OpenAIForwardResult{Model: "gpt-6.3-astra"}, ErrBalanceWithholdingFailed
+		})
+
+		require.ErrorIs(t, err, ErrBalanceWithholdingFailed)
+		require.NotNil(t, res)
+		require.False(t, res.NonBillableUpstreamError, "ErrBalanceWithholdingFailed must NEVER waive billing")
+		require.NotContains(t, rec.Body.String(), `"server_error"`, "balance abort must not emit fake server_error")
+		require.Contains(t, rec.Body.String(), "response.in_progress", "Round 0 response.in_progress must not be swallowed")
+		expectedFloor := ComputeVideoBridgeMediaInputTokenFloor(8, true, 30) // 3000
+		require.Equal(t, 10000+expectedFloor, res.Usage.InputTokens, "Round 0 10k must NOT offset Round 1 3000 media floor")
+		require.Len(t, res.TurnUsages, 2)
+		require.Equal(t, 10000, res.TurnUsages[0].InputTokens)
+		require.Equal(t, expectedFloor, res.TurnUsages[1].InputTokens)
+	})
+
+	// C2: Malformed upstream SSE triggers writer.err and causes Forward to mark
+	// roundRes.ClientDisconnect=true; bridge must NOT misattribute it as a billable client disconnect.
+	t.Run("C2_writer_protocol_error_waives_billing_not_client_disconnect", func(t *testing.T) {
+		ext := &stubAgenticExtractor{
+			fileID:   "file-stg-c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2",
+			filename: "clip.mp4",
+			probe:    openaivideo.VideoProbeInfo{DurationSec: 250, Width: 1280, Height: 720},
+		}
+		session := makeAgenticTestSession(t, ext, true, "")
+		svc := &OpenAIGatewayService{}
+		c, rec := newAgenticTestGinContext(context.Background(), session.OriginalRaw)
+
+		rounds := 0
+		res, err := svc.runAgenticFFmpegVideoBridge(context.Background(), c, session, session.InitialBody, func(_ context.Context, roundC *gin.Context, _ []byte) (*OpenAIForwardResult, error) {
+			cur := rounds
+			rounds++
+			roundC.Header("Content-Type", "text/event-stream")
+			roundC.Status(http.StatusOK)
+			if cur == 0 {
+				sse := "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_c2\"}}\n\n" +
+					"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_c2\",\"status\":\"completed\",\"output\":[{\"id\":\"fc1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"__sub2_video_read\",\"arguments\":\"{\\\"start_seconds\\\":0,\\\"end_seconds\\\":10,\\\"modalities\\\":[\\\"frames\\\"]}\"}],\"usage\":{\"input_tokens\":500,\"output_tokens\":20}}}\n\n"
+				_, _ = roundC.Writer.Write([]byte(sse))
+				return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 500, OutputTokens: 20}}, nil
+			}
+			// Malformed SSE JSON causes writer.Write to fail; simulate Forward returning ClientDisconnect=true.
+			_, writeErr := roundC.Writer.Write([]byte("event: response.output_text.delta\ndata: {not-json}\n\n"))
+			require.Error(t, writeErr)
+			return &OpenAIForwardResult{Model: "gpt-6.3-astra", ClientDisconnect: true}, writeErr
+		})
+
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.False(t, res.ClientDisconnect, "online client must NOT be marked ClientDisconnect on upstream bad SSE")
+		require.True(t, res.NonBillableUpstreamError, "upstream bad SSE must waive billing")
+		require.Contains(t, rec.Body.String(), "response.failed")
+	})
+
+	// M7: Upstream SSE event:error does NOT leak downstream, preserving Round-0 failover;
+	// and removeAgenticVideoTool cleans tool_choice.type=="allowed_tools".
+	t.Run("M7_sse_error_event_does_not_leak_and_allowed_tools_cleaned", func(t *testing.T) {
+		ext := &stubAgenticExtractor{
+			fileID:   "file-stg-7777aaaa7777aaaa7777aaaa7777aaaa",
+			filename: "clip.mp4",
+			probe:    openaivideo.VideoProbeInfo{DurationSec: 250, Width: 1280, Height: 720},
+		}
+		session := makeAgenticTestSession(t, ext, true, "")
+		svc := &OpenAIGatewayService{}
+		c, rec := newAgenticTestGinContext(context.Background(), session.OriginalRaw)
+
+		_, err := svc.runAgenticFFmpegVideoBridge(context.Background(), c, session, session.InitialBody, func(_ context.Context, roundC *gin.Context, _ []byte) (*OpenAIForwardResult, error) {
+			roundC.Header("Content-Type", "text/event-stream")
+			roundC.Status(http.StatusOK)
+			_, writeErr := roundC.Writer.Write([]byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"overloaded\"}}\n\n"))
+			require.Error(t, writeErr)
+			return nil, &UpstreamFailoverError{StatusCode: http.StatusServiceUnavailable}
+		})
+		var fe *UpstreamFailoverError
+		require.ErrorAs(t, err, &fe)
+		require.Empty(t, rec.Body.String(), "SSE error frame on Round 0 must not leak downstream or block failover")
+
+		// Verify allowed_tools cleanup in removeAgenticVideoTool.
+		withAllowed := []byte(`{
+			"model":"gpt-6.3-astra",
+			"tools":[{"type":"function","name":"__sub2_video_read"},{"type":"function","name":"keep_fn"}],
+			"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"__sub2_video_read"},{"type":"function","name":"keep_fn"}]}
+		}`)
+		cleaned, err := removeAgenticVideoTool(withAllowed)
+		require.NoError(t, err)
+		require.NotContains(t, string(cleaned), openAIVideoAgenticToolName)
+		require.Equal(t, "keep_fn", gjson.GetBytes(cleaned, "tool_choice.tools.0.name").String())
+		require.Len(t, gjson.GetBytes(cleaned, "tool_choice.tools").Array(), 1)
+	})
+
+	// M6: PlanStagedVideoLocalRoute rejects misplaced file-stg-* BEFORE reading Redis or running ffprobe.
+	t.Run("M6_prevalidates_request_before_redis_or_ffprobe", func(t *testing.T) {
+		readCount := 0
+		store := &countingStageStoreStub{
+			onOpen: func() { readCount++ },
+		}
+		exp := newTestVideoExpander(t, store, 2, 240, false, 32, DefaultOpenAIVideoBridgeMaxExpandedBodyBytes)
+		tenant := OpenAIFileTenant{UserID: 1}
+		pinned := &OpenAIFilePinnedResolution{
+			IsGatewayStaged: true,
+			Records: []*OpenAIFileRecord{{
+				FileID: "file-stg-6666bbbb6666bbbb6666bbbb6666bbbb", Filename: "bad.mp4", Bytes: 128,
+				StorageMode: OpenAIFileStorageModeGatewayStaged, StagedKind: OpenAIFileStagedKindVideoMP4, ChunkCount: 1,
+			}},
+		}
+		// Misplaced in input_file instead of input_video_reference(server).
+		badBody := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_file","file_id":"file-stg-6666bbbb6666bbbb6666bbbb6666bbbb"}]}]}`)
+		_, handled, err := exp.PlanStagedVideoLocalRoute(context.Background(), tenant, pinned, badBody, "auto")
+		require.Error(t, err)
+		require.False(t, handled)
+		require.Equal(t, 0, readCount, "malformed/misplaced staged video request must fail fast with 0 Redis reads")
+	})
+
+	// M5: 24 MiB replay body ceiling winds down cleanly (status:"failed" + final answer) without aborting the request.
+	t.Run("M5_24MiB_body_budget_winds_down_gracefully", func(t *testing.T) {
+		ext := &stubAgenticExtractor{
+			fileID:   "file-stg-5555cccc5555cccc5555cccc5555cccc",
+			filename: "huge_ctx.mp4",
+			probe:    openaivideo.VideoProbeInfo{DurationSec: 250, Width: 1280, Height: 720},
+			fn: func(_ context.Context, startSec, endSec, _ float64, _, _ bool) (*openaivideo.ExtractedVideoSegment, error) {
+				// 3 MiB raw JPEG (~4 MiB base64) when combined with a 21 MiB existing request > 24 MiB.
+				bigJPG := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{0x77}, 3<<20)...)
+				bigJPG = append(bigJPG, 0xFF, 0xD9)
+				return &openaivideo.ExtractedVideoSegment{
+					StartSec: startSec, EndSec: endSec, FPS: 1,
+					Frames:          []openaivideo.ExtractedVideoFrame{{TimestampSec: 1, Label: "[Frame 00:01.0]", JPEG: bigJPG}},
+					TotalMediaBytes: int64(len(bigJPG)),
+				}, nil
+			},
+		}
+		session := makeAgenticTestSession(t, ext, false, "")
+		// Inflate initial request text to ~21 MiB so adding 4 MiB base64 exceeds 24 MiB ceiling.
+		paddedInitial, padErr := sjson.SetBytes(session.InitialBody, "instructions", strings.Repeat("a", 21<<20))
+		require.NoError(t, padErr)
+		svc := &OpenAIGatewayService{}
+		c, rec := newAgenticTestGinContext(context.Background(), session.OriginalRaw)
+
+		rounds := 0
+		res, err := svc.runAgenticFFmpegVideoBridge(context.Background(), c, session, paddedInitial, func(_ context.Context, roundC *gin.Context, roundBody []byte) (*OpenAIForwardResult, error) {
+			cur := rounds
+			rounds++
+			roundC.Header("Content-Type", "application/json")
+			roundC.Status(http.StatusOK)
+			if cur == 0 {
+				_, _ = roundC.Writer.Write([]byte(`{"id":"r0","status":"completed","output":[{"id":"fc0","type":"function_call","call_id":"c0","name":"__sub2_video_read","arguments":"{\"start_seconds\":0,\"end_seconds\":10,\"modalities\":[\"frames\"]}"}],"usage":{"input_tokens":500,"output_tokens":10}}`))
+				return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 500, OutputTokens: 10}}, nil
+			}
+			require.Contains(t, string(roundBody), "24 MiB")
+			require.False(t, gjson.GetBytes(roundBody, "tools").Exists())
+			_, _ = roundC.Writer.Write([]byte(`{"id":"r1","status":"completed","output":[{"id":"m1","type":"message","role":"assistant","content":[{"type":"output_text","text":"Graceful wind-down answer."}]}],"usage":{"input_tokens":600,"output_tokens":15}}`))
+			return &OpenAIForwardResult{Model: "gpt-6.3-astra", Usage: OpenAIUsage{InputTokens: 600, OutputTokens: 15}}, nil
+		})
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Equal(t, "failed", gjson.GetBytes(rec.Body.Bytes(), "output.0.status").String())
+		require.Contains(t, rec.Body.String(), "Graceful wind-down answer.")
+	})
+}
+
+type countingStageStoreStub struct {
+	stubVideoStageStore
+	onOpen func()
+}
+
+func (c *countingStageStoreStub) OpenToWriter(ctx context.Context, fileID string, chunkCount int, w io.Writer) error {
+	if c.onOpen != nil {
+		c.onOpen()
+	}
+	return c.stubVideoStageStore.OpenToWriter(ctx, fileID, chunkCount, w)
 }

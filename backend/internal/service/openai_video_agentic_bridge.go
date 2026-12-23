@@ -131,6 +131,12 @@ func (p *preparedJobSegmentExtractor) FileID() string {
 	return p.fileID
 }
 
+// OpenAIVideoAgenticBudgetExtractor is an optional extension implemented by
+// prepared FFmpeg jobs to enforce remaining raw-media budgets during disk reads.
+type OpenAIVideoAgenticBudgetExtractor interface {
+	ExtractSegmentWithBudget(ctx context.Context, startSec, endSec, fps float64, wantFrames, wantAudio bool, maxMediaBytes int64) (*openaivideo.ExtractedVideoSegment, error)
+}
+
 func (p *preparedJobSegmentExtractor) ExtractSegment(
 	ctx context.Context,
 	startSec, endSec, fps float64,
@@ -140,6 +146,18 @@ func (p *preparedJobSegmentExtractor) ExtractSegment(
 		return nil, openaivideo.ErrVideoBridgeUnavailable
 	}
 	return p.job.ExtractSegment(ctx, startSec, endSec, fps, wantFrames, wantAudio)
+}
+
+func (p *preparedJobSegmentExtractor) ExtractSegmentWithBudget(
+	ctx context.Context,
+	startSec, endSec, fps float64,
+	wantFrames, wantAudio bool,
+	maxMediaBytes int64,
+) (*openaivideo.ExtractedVideoSegment, error) {
+	if p == nil || p.job == nil {
+		return nil, openaivideo.ErrVideoBridgeUnavailable
+	}
+	return p.job.ExtractSegmentWithBudget(ctx, startSec, endSec, fps, wantFrames, wantAudio, maxMediaBytes)
 }
 
 func (p *preparedJobSegmentExtractor) Close() error {
@@ -187,6 +205,12 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 
 	if normMode != "auto" && normMode != "agentic_ffmpeg" {
 		return nil, false, nil
+	}
+
+	// Pre-validate JSON structure and server input_video_reference placement in
+	// memory BEFORE pulling staged Redis chunks or invoking ffprobe/ffmpeg (anti-DoS).
+	if valErr := validateStagedVideoRequestReferences(recordsByID, body); valErr != nil {
+		return nil, false, valErr
 	}
 
 	// Single staged video: inspect LRU cache first in auto mode so short cached
@@ -252,6 +276,115 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 			HasAudio:    probe.HasAudio,
 		},
 	}, true, nil
+}
+
+// validateStagedVideoRequestReferences verifies in memory that body is valid
+// JSON containing at least one server input_video_reference matching recordsByID
+// and no misplaced staged file_id references (e.g. inside input_file), so
+// malformed requests fail fast with 400 before touching Redis or FFmpeg.
+func validateStagedVideoRequestReferences(recordsByID map[string]*OpenAIFileRecord, body []byte) error {
+	normalizedBody, err := normalizeVideoBridgeJSONBody(body)
+	if err != nil {
+		return &OpenAIFileRoutingError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_request_error",
+			Message: "Invalid JSON request body",
+			Cause:   err,
+		}
+	}
+	root := gjson.ParseBytes(normalizedBody)
+	if !root.IsObject() {
+		return &OpenAIFileRoutingError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_request_error",
+			Message: "Request body must be a JSON object",
+		}
+	}
+	inputRes := root.Get("input")
+	if !inputRes.Exists() || !inputRes.IsArray() {
+		return &OpenAIFileRoutingError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_request_error",
+			Message: `Gateway-staged video files (file-stg-*) require an input_video_reference item with execution "server"`,
+			Cause:   ErrOpenAIStagedFileUnsupportedEndpoint,
+		}
+	}
+
+	matchedRefs := 0
+	var scrubbedItems []json.RawMessage
+	inputRes.ForEach(func(_, item gjson.Result) bool {
+		if !item.IsObject() {
+			scrubbedItems = append(scrubbedItems, json.RawMessage(item.Raw))
+			return true
+		}
+		if _, ok := matchStagedServerVideoReference(item, recordsByID); ok {
+			matchedRefs++
+			return true
+		}
+		if content := item.Get("content"); content.Exists() && content.IsArray() {
+			var keptParts []json.RawMessage
+			modified := false
+			content.ForEach(func(_, part gjson.Result) bool {
+				if _, ok := matchStagedServerVideoReference(part, recordsByID); ok {
+					matchedRefs++
+					modified = true
+					return true
+				}
+				keptParts = append(keptParts, json.RawMessage(part.Raw))
+				return true
+			})
+			if modified {
+				if len(keptParts) > 0 {
+					if rawParts, mErr := json.Marshal(keptParts); mErr == nil {
+						if updated, sErr := sjson.SetRawBytes([]byte(item.Raw), "content", rawParts); sErr == nil {
+							scrubbedItems = append(scrubbedItems, json.RawMessage(updated))
+						}
+					}
+				}
+				return true
+			}
+		}
+		scrubbedItems = append(scrubbedItems, json.RawMessage(item.Raw))
+		return true
+	})
+
+	if matchedRefs == 0 {
+		return &OpenAIFileRoutingError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_request_error",
+			Message: `Gateway-staged video files (file-stg-*) can only be referenced via input_video_reference with execution "server"`,
+			Cause:   ErrOpenAIStagedFileUnsupportedEndpoint,
+		}
+	}
+
+	scrubbedInput, err := json.Marshal(scrubbedItems)
+	if err != nil {
+		return err
+	}
+	scrubbedBody, err := sjson.SetRawBytes(normalizedBody, "input", scrubbedInput)
+	if err != nil {
+		return err
+	}
+	remainingIDs, idErr := ExtractOpenAIRequestFileIDs(scrubbedBody, false)
+	if idErr != nil {
+		return &OpenAIFileRoutingError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_request_error",
+			Message: "Invalid file reference in video request",
+			Cause:   idErr,
+		}
+	}
+	for _, fid := range remainingIDs {
+		if strings.HasPrefix(fid, OpenAIFileStagedIDPrefix) {
+			return &OpenAIFileRoutingError{
+				Status:  http.StatusBadRequest,
+				Code:    "invalid_request_error",
+				Message: fmt.Sprintf(`Gateway-staged file %q cannot be used outside input_video_reference (execution "server")`, fid),
+				Cause:   ErrOpenAIStagedFileUnsupportedEndpoint,
+			}
+		}
+	}
+	return nil
 }
 
 // PlanStagedVideoLocalRoute dispatches staged video planning to the installed
@@ -633,11 +766,40 @@ func removeAgenticVideoTool(body []byte) ([]byte, error) {
 				out, err = sjson.SetBytes(out, "tool_choice", "auto")
 			}
 		case choice.IsObject():
+			choiceType := strings.ToLower(strings.TrimSpace(choice.Get("type").String()))
 			if choice.Get("name").String() == openAIVideoAgenticToolName {
 				if len(remaining) == 0 {
 					out, err = sjson.DeleteBytes(out, "tool_choice")
 				} else {
 					out, err = sjson.SetBytes(out, "tool_choice", "auto")
+				}
+			} else if choiceType == "allowed_tools" {
+				if allowed := choice.Get("tools"); allowed.Exists() && allowed.IsArray() {
+					filtered := make([]json.RawMessage, 0)
+					removed := false
+					allowed.ForEach(func(_, item gjson.Result) bool {
+						if item.Get("type").String() == "function" && item.Get("name").String() == openAIVideoAgenticToolName {
+							removed = true
+							return true
+						}
+						filtered = append(filtered, json.RawMessage(item.Raw))
+						return true
+					})
+					if removed {
+						if len(filtered) == 0 {
+							if len(remaining) == 0 {
+								out, err = sjson.DeleteBytes(out, "tool_choice")
+							} else {
+								out, err = sjson.SetBytes(out, "tool_choice", "auto")
+							}
+						} else {
+							rawAllowed, mErr := json.Marshal(filtered)
+							if mErr != nil {
+								return nil, mErr
+							}
+							out, err = sjson.SetRawBytes(out, "tool_choice.tools", rawAllowed)
+						}
+					}
 				}
 			}
 		}
@@ -702,7 +864,10 @@ type agenticVideoLoopState struct {
 	toolCallsExecuted        int
 	totalMediaBytes          int64
 	totalMediaFloor          int
-	sentMediaFloor           int
+	currentRoundMediaFloor   int
+	currentTurnInputTokens   int
+	createdEmitted           bool
+	inProgressEmitted        bool
 	clientDisconnected       bool
 	nonBillableUpstreamError bool
 }
@@ -787,19 +952,26 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 	}
 
 	fail := func(cause error) (*OpenAIForwardResult, error) {
+		balanceAbort := IsBalanceHoldTopUpError(cause)
 		if isClientContextEnded(ctx, c) {
 			state.clientDisconnected = true
 		}
-		if !state.clientDisconnected {
+		if !state.clientDisconnected && !balanceAbort {
 			cause = normalizeNonClientCancelError(cause)
 		}
 		// Preserve Round-0 account failover before any tool ran or any semantic bytes left.
-		if cause != nil && !state.clientDisconnected && state.toolCallsExecuted == 0 && state.sequence == 0 &&
+		if cause != nil && !state.clientDisconnected && !balanceAbort && state.toolCallsExecuted == 0 && state.sequence == 0 &&
 			OpenAICompactKeepaliveAdjustedWrittenSize(c) == writtenAtEntry {
 			var failover *UpstreamFailoverError
 			if errors.As(cause, &failover) {
 				return nil, cause
 			}
+		}
+		// Balance-hold abort must NEVER waive completed turns or delivered output,
+		// and must let the handler surface 429 insufficient_quota cleanly.
+		if balanceAbort {
+			state.ensureCurrentTurnMediaFloor()
+			return state.finishResult(), cause
 		}
 		if !state.clientDisconnected && GetOpsCyberPolicy(c) == nil {
 			// Mid-loop upstream/bridge failure waives billing for the whole logical response.
@@ -818,7 +990,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			_ = state.writeFailure()
 		}
 		if state.clientDisconnected {
-			state.ensureDisconnectMediaFloor()
+			state.ensureCurrentTurnMediaFloor()
 		}
 		return state.finishResult(), cause
 	}
@@ -830,6 +1002,8 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 		if err := clientContextErr(); err != nil {
 			return fail(err)
 		}
+		state.currentTurnInputTokens = 0
+		state.currentRoundMediaFloor = 0
 
 		shadow := c.Copy()
 		writer := &agenticVideoRoundWriter{
@@ -844,7 +1018,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 		roundCtx := WithOpsGinContext(ctx, shadow)
 		if state.totalMediaFloor > 0 {
 			roundCtx = WithMediaInputTokenFloor(roundCtx, state.totalMediaFloor)
-			state.sentMediaFloor = state.totalMediaFloor
+			state.currentRoundMediaFloor = state.totalMediaFloor
 		}
 		shadow.Request = c.Request.Clone(roundCtx)
 		shadow.Writer = writer
@@ -858,8 +1032,15 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			}
 		}
 
-		if isClientContextEnded(ctx, c) || (roundRes != nil && roundRes.ClientDisconnect) {
+		// Distinguish genuine client disconnect from local writer protocol errors
+		// (e.g. malformed upstream SSE causing Forward to tag ClientDisconnect=true).
+		confirmedClientDisconnect := isClientStreamDisconnect(ctx, c, state.clientDisconnected, false)
+		if confirmedClientDisconnect {
 			state.clientDisconnected = true
+		} else if roundRes != nil && roundRes.ClientDisconnect {
+			partial := *roundRes
+			partial.ClientDisconnect = false
+			roundRes = &partial
 		}
 
 		// Record per-turn usage slice for accurate 272k tiered billing.
@@ -872,7 +1053,21 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			}
 		}
 
+		if IsBalanceHoldTopUpError(forwardErr) {
+			return fail(forwardErr)
+		}
 		if writer.err != nil {
+			// On Round 0 before any semantic bytes reach the client, preserve an
+			// explicit *UpstreamFailoverError returned by Forward (e.g. upstream
+			// emitted SSE event:error before any content) so the handler can retry
+			// another account instead of masking it behind writer.err.
+			if state.toolCallsExecuted == 0 && state.sequence == 0 &&
+				OpenAICompactKeepaliveAdjustedWrittenSize(c) == writtenAtEntry {
+				var failover *UpstreamFailoverError
+				if errors.As(forwardErr, &failover) {
+					return fail(forwardErr)
+				}
+			}
 			if forwardErr == nil || writer.size > 0 || len(writer.buffer) > 0 || len(writer.response) > 0 {
 				return fail(writer.err)
 			}
@@ -936,6 +1131,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			state.callIDs[call.callID] = struct{}{}
 		}
 
+		projectedReqBytes := int64(len(request)) + int64(len(writer.response)) + 1024
 		for _, call := range writer.calls {
 			if err := clientContextErr(); err != nil {
 				return fail(err)
@@ -972,7 +1168,8 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			call.modalities = modalities
 			call.hasParsedArg = true
 
-			if state.totalMediaBytes >= openAIVideoAgenticMaxTotalMedia {
+			remainingMedia := openAIVideoAgenticMaxTotalMedia - state.totalMediaBytes
+			if remainingMedia <= 0 {
 				budgetExhausted = true
 				outJSON := `{"error":"cumulative 16 MiB media budget reached; answer using the frames and audio already inspected"}`
 				executed = append(executed, agenticExecutedCall{callID: call.callID, outputJSON: outJSON})
@@ -982,7 +1179,15 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 				continue
 			}
 
-			seg, segErr := session.Extractor.ExtractSegment(ctx, startSec, endSec, fps, wantFrames, wantAudio)
+			var (
+				seg    *openaivideo.ExtractedVideoSegment
+				segErr error
+			)
+			if budgetExt, ok := session.Extractor.(OpenAIVideoAgenticBudgetExtractor); ok {
+				seg, segErr = budgetExt.ExtractSegmentWithBudget(ctx, startSec, endSec, fps, wantFrames, wantAudio, remainingMedia)
+			} else {
+				seg, segErr = session.Extractor.ExtractSegment(ctx, startSec, endSec, fps, wantFrames, wantAudio)
+			}
 			if segErr != nil {
 				if errors.Is(segErr, context.Canceled) && clientContextErr() != nil {
 					return fail(segErr)
@@ -1026,6 +1231,20 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 				continue
 			}
 
+			// Pre-check base64-encoded replay growth BEFORE base64 encoding or
+			// emitting status:"completed" (CWE-770 + graceful final-answer wind-down).
+			encodedGrowth := estimateAgenticSegmentEncodedBytes(seg)
+			if projectedReqBytes+encodedGrowth > openAIVideoAgenticMaxBodyBytes {
+				budgetExhausted = true
+				outJSON := `{"error":"request payload size budget (24 MiB) reached; answer using the frames and audio already inspected"}`
+				executed = append(executed, agenticExecutedCall{callID: call.callID, outputJSON: outJSON})
+				if err := state.completeVideoReadCall(call); err != nil {
+					return fail(err)
+				}
+				continue
+			}
+
+			projectedReqBytes += encodedGrowth
 			state.totalMediaBytes += seg.TotalMediaBytes
 			segFloor := ComputeVideoBridgeMediaInputTokenFloor(len(seg.Frames), seg.HasAudio, seg.AudioDurationSec)
 			state.totalMediaFloor += segFloor
@@ -1072,9 +1291,20 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			return fail(nextErr)
 		}
 		if len(nextReq) > openAIVideoAgenticMaxBodyBytes {
-			// Guard against memory blowup on massive multi-turn replay bodies:
-			// strip the tool so the final turn answers with already-loaded media.
-			return fail(openaivideo.ErrVideoExpandedBodyTooLarge)
+			// Fallback wind-down: drop the heavy newly added media from this
+			// round's tool outputs and strip __sub2_video_read so the model can
+			// still conclude using already-loaded turns.
+			trimmedExec := make([]agenticExecutedCall, len(executed))
+			for i, ex := range executed {
+				trimmedExec[i] = agenticExecutedCall{
+					callID:     ex.callID,
+					outputJSON: `{"error":"request payload size budget (24 MiB) reached; answer using previously inspected content"}`,
+				}
+			}
+			nextReq, nextErr = buildNextAgenticVideoRequest(request, writer.response, trimmedExec, true)
+			if nextErr != nil || len(nextReq) > openAIVideoAgenticMaxBodyBytes {
+				return fail(openaivideo.ErrVideoExpandedBodyTooLarge)
+			}
 		}
 		request = nextReq
 	}
@@ -1137,6 +1367,20 @@ func parseAgenticVideoCallArgs(rawArgs string, probe openaivideo.VideoProbeInfo)
 		return 0, 0, 0, false, false, nil, valErr
 	}
 	return startSec, endSec, fps, wantFrames, wantAudio, modalities, nil
+}
+
+func estimateAgenticSegmentEncodedBytes(seg *openaivideo.ExtractedVideoSegment) int64 {
+	if seg == nil {
+		return 0
+	}
+	var total int64 = 512 // function_call_output + user message JSON framing
+	for _, f := range seg.Frames {
+		total += int64(base64.StdEncoding.EncodedLen(len(f.JPEG))) + 128
+	}
+	if seg.HasAudio && len(seg.AudioMP3) > 0 {
+		total += int64(base64.StdEncoding.EncodedLen(len(seg.AudioMP3))) + 128
+	}
+	return total
 }
 
 func buildAgenticSegmentMediaParts(seg *openaivideo.ExtractedVideoSegment) []map[string]any {
@@ -1299,19 +1543,21 @@ func (s *agenticVideoLoopState) recordRoundResult(roundRes *OpenAIForwardResult,
 	}
 
 	if hasUsage {
+		s.currentTurnInputTokens += turnUsage.InputTokens
 		s.turnUsages = append(s.turnUsages, turnUsage)
 		accumulateOpenAIUsage(&s.aggregateUsage, turnUsage)
 	}
 }
 
-func (s *agenticVideoLoopState) ensureDisconnectMediaFloor() {
-	if s.sentMediaFloor <= 0 {
+func (s *agenticVideoLoopState) ensureCurrentTurnMediaFloor() {
+	if s.currentRoundMediaFloor <= 0 {
 		return
 	}
-	if s.aggregateUsage.InputTokens >= s.sentMediaFloor {
+	if s.currentTurnInputTokens >= s.currentRoundMediaFloor {
 		return
 	}
-	deficit := s.sentMediaFloor - s.aggregateUsage.InputTokens
+	deficit := s.currentRoundMediaFloor - s.currentTurnInputTokens
+	s.currentTurnInputTokens += deficit
 	floorTurn := OpenAIUsage{InputTokens: deficit}
 	s.turnUsages = append(s.turnUsages, floorTurn)
 	accumulateOpenAIUsage(&s.aggregateUsage, floorTurn)
@@ -1755,19 +2001,41 @@ func (w *agenticVideoRoundWriter) frame(frame []byte) error {
 		return errors.New("agentic video received invalid SSE JSON")
 	}
 	kind := gjson.GetBytes(raw, "type").String()
-	if kind == "" || (!strings.HasPrefix(kind, "response.") && kind != "error") {
+	if kind == "error" {
+		// Never forward raw upstream SSE error frames downstream (breaks Round-0
+		// failover and causes duplicate terminal events with response.failed).
+		msg := strings.TrimSpace(gjson.GetBytes(raw, "error.message").String())
+		if msg == "" {
+			msg = strings.TrimSpace(gjson.GetBytes(raw, "message").String())
+		}
+		if msg == "" {
+			msg = "upstream SSE error event"
+		}
+		return fmt.Errorf("agentic video upstream error: %s", msg)
+	}
+	if kind == "" || !strings.HasPrefix(kind, "response.") {
 		if msg := gjson.GetBytes(raw, "message").String(); msg != "" {
 			return fmt.Errorf("agentic video upstream returned unsupported SSE event: %s", msg)
 		}
 		return errors.New("agentic video upstream returned unsupported SSE event")
 	}
 	w.state.header = w.header.Clone()
-	if kind == "response.created" || kind == "response.in_progress" {
-		id := gjson.GetBytes(raw, "response.id").String()
-		if w.state.responseID != "" {
+	if kind == "response.created" {
+		if w.state.createdEmitted {
 			return nil
 		}
-		if id != "" {
+		w.state.createdEmitted = true
+		if id := gjson.GetBytes(raw, "response.id").String(); id != "" && w.state.responseID == "" {
+			w.state.responseID = id
+		}
+		return w.state.rawEvent(raw)
+	}
+	if kind == "response.in_progress" {
+		if w.state.inProgressEmitted {
+			return nil
+		}
+		w.state.inProgressEmitted = true
+		if id := gjson.GetBytes(raw, "response.id").String(); id != "" && w.state.responseID == "" {
 			w.state.responseID = id
 		}
 		return w.state.rawEvent(raw)

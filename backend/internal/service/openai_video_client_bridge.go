@@ -592,16 +592,28 @@ func translateClientVideoReadCallOutput(
 
 	var mediaParts []map[string]any
 	addImage := func(rawURL string, hasTS bool, tsSec float64) error {
-		normalizedURI, decodedLen, err := validateClientVideoDataURI(rawURL, allowedClientVideoImageMIMEs, MaxClientVideoBridgeFrameBytes, "frame image_url")
-		if err != nil {
-			return err
-		}
 		if *totalFrames+1 > MaxClientVideoBridgeFrames {
 			return &OpenAIFileRoutingError{
 				Status:  http.StatusBadRequest,
 				Code:    "invalid_request_error",
 				Message: fmt.Sprintf("video_read_call_output exceeds maximum of %d frames per request", MaxClientVideoBridgeFrames),
 			}
+		}
+		remBudget := MaxClientVideoBridgeTotalMediaBytes - *totalDecodedBytes
+		if remBudget <= 0 {
+			return &OpenAIFileRoutingError{
+				Status:  http.StatusBadRequest,
+				Code:    "invalid_request_error",
+				Message: fmt.Sprintf("video_read_call_output total media exceeds maximum of %d MiB", MaxClientVideoBridgeTotalMediaBytes>>20),
+			}
+		}
+		frameLimit := MaxClientVideoBridgeFrameBytes
+		if remBudget < frameLimit {
+			frameLimit = remBudget
+		}
+		normalizedURI, decodedLen, err := validateClientVideoDataURI(rawURL, allowedClientVideoImageMIMEs, frameLimit, "frame image_url")
+		if err != nil {
+			return err
 		}
 		if *totalDecodedBytes+decodedLen > MaxClientVideoBridgeTotalMediaBytes {
 			return &OpenAIFileRoutingError{
@@ -627,12 +639,24 @@ func translateClientVideoReadCallOutput(
 	}
 
 	addAudio := func(rawURI, mimeHint string, explicitDurSec float64) error {
+		remBudget := MaxClientVideoBridgeTotalMediaBytes - *totalDecodedBytes
+		if remBudget <= 0 {
+			return &OpenAIFileRoutingError{
+				Status:  http.StatusBadRequest,
+				Code:    "invalid_request_error",
+				Message: fmt.Sprintf("video_read_call_output total media exceeds maximum of %d MiB", MaxClientVideoBridgeTotalMediaBytes>>20),
+			}
+		}
+		audioLimit := MaxClientVideoBridgeAudioBytes
+		if remBudget < audioLimit {
+			audioLimit = remBudget
+		}
 		var normalizedURI string
 		var decodedLen int64
 		var resolvedMIME string
 		var err error
 		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rawURI)), "data:") {
-			normalizedURI, decodedLen, resolvedMIME, err = validateClientVideoAudioDataURI(rawURI)
+			normalizedURI, decodedLen, resolvedMIME, err = validateClientVideoAudioDataURI(rawURI, audioLimit)
 		} else if mimeHint != "" && !looksLikeRemoteURL(rawURI) {
 			canonicalMIME, ok := audioFormatToMIME(mimeHint)
 			if !ok {
@@ -642,7 +666,7 @@ func translateClientVideoReadCallOutput(
 					Message: fmt.Sprintf("unsupported client video audio format %q", mimeHint),
 				}
 			}
-			normalizedURI, decodedLen, resolvedMIME, err = validateClientVideoAudioDataURI("data:" + canonicalMIME + ";base64," + strings.TrimSpace(rawURI))
+			normalizedURI, decodedLen, resolvedMIME, err = validateClientVideoAudioDataURI("data:"+canonicalMIME+";base64,"+strings.TrimSpace(rawURI), audioLimit)
 		} else {
 			return &OpenAIFileRoutingError{
 				Status:  http.StatusBadRequest,
@@ -771,8 +795,12 @@ func translateClientVideoReadCallOutput(
 		if len(mediaParts) == 0 {
 			return output.Raw, nil, stats, nil
 		}
-		for _, note := range textNotes {
-			mediaParts = append([]map[string]any{{"type": "input_text", "text": note}}, mediaParts...)
+		if len(textNotes) > 0 {
+			prefixed := make([]map[string]any, 0, len(textNotes)+len(mediaParts))
+			for _, note := range textNotes {
+				prefixed = append(prefixed, map[string]any{"type": "input_text", "text": note})
+			}
+			mediaParts = append(prefixed, mediaParts...)
 		}
 
 	default:
@@ -872,8 +900,11 @@ func validateClientVideoDataURI(raw string, allowedMIMEs map[string]string, maxD
 	return "data:" + canonicalMIME + ";base64," + base64.StdEncoding.EncodeToString(decoded), int64(len(decoded)), nil
 }
 
-func validateClientVideoAudioDataURI(raw string) (string, int64, string, error) {
-	uri, decodedLen, err := validateClientVideoDataURI(raw, allowedClientVideoAudioMIMEs, MaxClientVideoBridgeAudioBytes, "audio")
+func validateClientVideoAudioDataURI(raw string, maxDecodedBytes int64) (string, int64, string, error) {
+	if maxDecodedBytes <= 0 || maxDecodedBytes > MaxClientVideoBridgeAudioBytes {
+		maxDecodedBytes = MaxClientVideoBridgeAudioBytes
+	}
+	uri, decodedLen, err := validateClientVideoDataURI(raw, allowedClientVideoAudioMIMEs, maxDecodedBytes, "audio")
 	if err != nil {
 		return "", 0, "", err
 	}
@@ -1032,9 +1063,21 @@ func buildOutboundClientVideoItem(name, origID, callID, arguments string, knownV
 		callID = "call_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
 	}
 
-	var args gjson.Result
+	var (
+		args      gjson.Result
+		validArgs bool
+	)
 	if trimmed := strings.TrimSpace(arguments); trimmed != "" && gjson.Valid(trimmed) {
-		args = gjson.Parse(trimmed)
+		parsed := gjson.Parse(trimmed)
+		if parsed.IsObject() {
+			args = parsed
+			validArgs = true
+		}
+	}
+	// Do not fabricate status:"completed" when truncated/malformed JSON arguments
+	// arrive (e.g. response.incomplete or response.failed).
+	if !validArgs && status == "completed" {
+		status = "incomplete"
 	}
 
 	videoID := strings.TrimSpace(args.Get("video_id").String())
@@ -1067,34 +1110,38 @@ func buildOutboundClientVideoItem(name, origID, callID, arguments string, knownV
 		"video_id":  videoID,
 		"status":    status,
 	}
-	if v := args.Get("start_seconds"); v.Exists() && v.Type == gjson.Number {
-		item["start_seconds"] = v.Float()
-	} else {
-		item["start_seconds"] = 0.0
-	}
-	if v := args.Get("end_seconds"); v.Exists() && v.Type == gjson.Number {
-		item["end_seconds"] = v.Float()
-	}
-	var mods []string
-	if v := args.Get("modalities"); v.Exists() && v.IsArray() {
-		for _, m := range v.Array() {
-			if s := strings.TrimSpace(m.String()); s != "" {
-				mods = append(mods, s)
+	if validArgs {
+		if v := args.Get("start_seconds"); v.Exists() && v.Type == gjson.Number {
+			item["start_seconds"] = v.Float()
+		} else if status == "completed" {
+			item["start_seconds"] = 0.0
+		}
+		if v := args.Get("end_seconds"); v.Exists() && v.Type == gjson.Number {
+			item["end_seconds"] = v.Float()
+		}
+		var mods []string
+		if v := args.Get("modalities"); v.Exists() && v.IsArray() {
+			for _, m := range v.Array() {
+				if s := strings.TrimSpace(m.String()); s != "" {
+					mods = append(mods, s)
+				}
 			}
 		}
-	}
-	if len(mods) == 0 {
-		mods = []string{"frames"}
-	}
-	item["modalities"] = mods
-
-	if v := args.Get("frames"); v.Exists() && v.IsObject() {
-		var framesObj map[string]any
-		if json.Unmarshal([]byte(v.Raw), &framesObj) == nil && len(framesObj) > 0 {
-			item["frames"] = framesObj
+		if len(mods) == 0 && status == "completed" {
+			mods = []string{"frames"}
 		}
-	} else if fpsVal := args.Get("fps"); fpsVal.Exists() && fpsVal.Type == gjson.Number && fpsVal.Float() > 0 {
-		item["frames"] = map[string]any{"fps": fpsVal.Float()}
+		if len(mods) > 0 {
+			item["modalities"] = mods
+		}
+
+		if v := args.Get("frames"); v.Exists() && v.IsObject() {
+			var framesObj map[string]any
+			if json.Unmarshal([]byte(v.Raw), &framesObj) == nil && len(framesObj) > 0 {
+				item["frames"] = framesObj
+			}
+		} else if fpsVal := args.Get("fps"); fpsVal.Exists() && fpsVal.Type == gjson.Number && fpsVal.Float() > 0 {
+			item["frames"] = map[string]any{"fps": fpsVal.Float()}
+		}
 	}
 	return item, true
 }
@@ -1116,6 +1163,12 @@ func TranslateOutboundClientVideoReadJSON(respBody []byte, knownVideoIDs []strin
 	out := respBody
 	changed := false
 
+	respStatus := strings.ToLower(strings.TrimSpace(root.Get("status").String()))
+	defaultItemStatus := "completed"
+	if respStatus == "incomplete" || respStatus == "failed" || respStatus == "cancelled" || respStatus == "canceled" {
+		defaultItemStatus = respStatus
+	}
+
 	if outputRes := root.Get("output"); outputRes.Exists() && outputRes.IsArray() {
 		var rewritten []json.RawMessage
 		outputChanged := false
@@ -1123,13 +1176,17 @@ func TranslateOutboundClientVideoReadJSON(respBody []byte, knownVideoIDs []strin
 			if item.IsObject() &&
 				item.Get("type").String() == "function_call" &&
 				isClientVideoBridgeInternalToolName(item.Get("name").String()) {
+				itemStatus := strings.TrimSpace(item.Get("status").String())
+				if itemStatus == "" {
+					itemStatus = defaultItemStatus
+				}
 				translated, ok := buildOutboundClientVideoItem(
 					item.Get("name").String(),
 					item.Get("id").String(),
 					item.Get("call_id").String(),
 					item.Get("arguments").String(),
 					knownVideoIDs,
-					"completed",
+					itemStatus,
 				)
 				if ok {
 					if raw, err := json.Marshal(translated); err == nil {
@@ -1420,9 +1477,16 @@ func (w *ClientVideoBridgeResponseWriter) emitSSEEvent(eventType string, rawJSON
 	return nil
 }
 
-func (w *ClientVideoBridgeResponseWriter) emitTranslatedPendingCall(pending *pendingClientVideoCall, explicitArgs string) error {
+func (w *ClientVideoBridgeResponseWriter) emitTranslatedPendingCall(pending *pendingClientVideoCall, explicitArgs string, finalStatus string) error {
 	if pending == nil || pending.emitted {
 		return nil
+	}
+	// Stabilize callID once so added and done events never diverge when upstream omits call_id.
+	if strings.TrimSpace(pending.callID) == "" {
+		pending.callID = "call_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	}
+	if strings.TrimSpace(finalStatus) == "" {
+		finalStatus = "completed"
 	}
 	argsStr := explicitArgs
 	if strings.TrimSpace(argsStr) == "" {
@@ -1445,7 +1509,7 @@ func (w *ClientVideoBridgeResponseWriter) emitTranslatedPendingCall(pending *pen
 		pending.callID,
 		argsStr,
 		w.knownVideoIDs,
-		"completed",
+		finalStatus,
 	)
 	pending.emitted = true
 
@@ -1542,7 +1606,7 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 				outputIndex: outIdx,
 			}
 			if initArgs := item.Get("arguments").String(); initArgs != "" {
-				p.arguments.WriteString(initArgs)
+				_, _ = p.arguments.WriteString(initArgs)
 			}
 			w.pendingByIndex[outIdx] = p
 			if p.origID != "" {
@@ -1565,7 +1629,7 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 			}
 		}
 		if p != nil {
-			p.arguments.WriteString(gjson.GetBytes(raw, "delta").String())
+			_, _ = p.arguments.WriteString(gjson.GetBytes(raw, "delta").String())
 			return nil
 		}
 		return w.emitSSEEvent(kind, raw)
@@ -1583,7 +1647,7 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 		}
 		if p != nil {
 			p.arguments.Reset()
-			p.arguments.WriteString(gjson.GetBytes(raw, "arguments").String())
+			_, _ = p.arguments.WriteString(gjson.GetBytes(raw, "arguments").String())
 			return nil
 		}
 		return w.emitSSEEvent(kind, raw)
@@ -1607,6 +1671,7 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 			w.pendingByIndex[outIdx] = p
 		}
 		if p != nil {
+			itemStatus := "completed"
 			if item.IsObject() {
 				if cid := item.Get("call_id").String(); cid != "" {
 					p.callID = cid
@@ -1614,21 +1679,44 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 				if oid := item.Get("id").String(); oid != "" {
 					p.origID = oid
 				}
+				if st := strings.TrimSpace(item.Get("status").String()); st != "" {
+					itemStatus = st
+				}
 			}
-			return w.emitTranslatedPendingCall(p, item.Get("arguments").String())
+			return w.emitTranslatedPendingCall(p, item.Get("arguments").String(), itemStatus)
 		}
 		return w.emitSSEEvent(kind, raw)
 
-	case "response.completed", "response.done", "response.incomplete":
+	case "response.completed", "response.done", "response.incomplete", "response.failed":
 		respObj := gjson.GetBytes(raw, "response")
 		if respObj.IsObject() {
-			// Flush any buffered internal tool calls if upstream skipped output_item.done.
+			fallbackStatus := "completed"
+			if kind == "response.incomplete" {
+				fallbackStatus = "incomplete"
+			} else if kind == "response.failed" {
+				fallbackStatus = "failed"
+			}
+			// Flush any buffered internal tool calls if upstream skipped output_item.done,
+			// matching by either item ID or output index.
 			for idx, item := range respObj.Get("output").Array() {
-				if p := w.pendingByIndex[idx]; p != nil && !p.emitted {
+				var p *pendingClientVideoCall
+				if item.IsObject() {
+					if oid := item.Get("id").String(); oid != "" {
+						p = w.pendingByItemID[oid]
+					}
+				}
+				if p == nil {
+					p = w.pendingByIndex[idx]
+				}
+				if p != nil && !p.emitted {
 					if cid := item.Get("call_id").String(); cid != "" {
 						p.callID = cid
 					}
-					if err := w.emitTranslatedPendingCall(p, item.Get("arguments").String()); err != nil {
+					itemStatus := strings.TrimSpace(item.Get("status").String())
+					if itemStatus == "" {
+						itemStatus = fallbackStatus
+					}
+					if err := w.emitTranslatedPendingCall(p, item.Get("arguments").String(), itemStatus); err != nil {
 						return err
 					}
 				}
