@@ -1645,11 +1645,16 @@ func (h *SubsiteAdminHandler) ListUsers(c *gin.Context) {
 	if rawED := strings.TrimSpace(strings.ToLower(c.Query("exclude_disabled"))); rawED == "true" || rawED == "1" {
 		excludeDisabled = true
 	}
+	excludeUnrecharged := false
+	if rawEU := strings.TrimSpace(strings.ToLower(c.Query("exclude_unrecharged"))); rawEU == "true" || rawEU == "1" {
+		excludeUnrecharged = true
+	}
 	items, pageRes, err := h.consoleSvc.ListOwnerUsers(c.Request.Context(), subsite, service.SubsiteUserFilter{
-		Search:          strings.TrimSpace(c.Query("search")),
-		Status:          strings.TrimSpace(c.Query("status")),
-		ExcludeDisabled: excludeDisabled,
-		BalanceDisabled: balanceDisabledFilter,
+		Search:             strings.TrimSpace(c.Query("search")),
+		Status:             strings.TrimSpace(c.Query("status")),
+		ExcludeDisabled:    excludeDisabled,
+		ExcludeUnrecharged: excludeUnrecharged,
+		BalanceDisabled:    balanceDisabledFilter,
 		PaginationParams: pagination.PaginationParams{
 			Page:      page,
 			PageSize:  pageSize,

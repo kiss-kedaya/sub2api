@@ -1057,6 +1057,7 @@ export type SubsiteUserSortBy =
   | 'created_at'
 
 export interface SubsiteUserListQuery extends SubsiteListQuery {
+  exclude_unrecharged?: boolean
   sort_by?: SubsiteUserSortBy | string
   sort_order?: 'asc' | 'desc'
 }

@@ -2877,20 +2877,39 @@
                   />
                 </div>
                 <label
-                  class="col-span-2 inline-flex min-h-9 cursor-pointer select-none items-center justify-between gap-2 rounded-lg border px-3 text-xs font-medium transition-colors sm:col-span-1 sm:shrink-0"
+                  class="col-span-1 inline-flex min-h-9 cursor-pointer select-none items-center justify-between gap-2 rounded-lg border px-2.5 text-xs font-medium transition-colors sm:shrink-0 sm:px-3"
                   :class="
                     usersQuery.hide_disabled
                       ? 'border-primary/40 bg-primary/10 text-primary'
                       : 'border-default bg-default text-default hover:bg-elevated/60'
                   "
+                  :title="t('subsiteAdmin.users.hideDisabled')"
                   data-testid="users-hide-disabled-toggle"
                 >
-                  <span>{{ t('subsiteAdmin.users.hideDisabled') }}</span>
+                  <span class="truncate">{{ t('subsiteAdmin.users.hideDisabled') }}</span>
                   <USwitch
                     :model-value="usersQuery.hide_disabled"
                     size="sm"
                     :aria-label="t('subsiteAdmin.users.hideDisabled')"
                     @update:model-value="handleUsersHideDisabledChange"
+                  />
+                </label>
+                <label
+                  class="col-span-1 inline-flex min-h-9 cursor-pointer select-none items-center justify-between gap-2 rounded-lg border px-2.5 text-xs font-medium transition-colors sm:shrink-0 sm:px-3"
+                  :class="
+                    usersQuery.hide_unrecharged
+                      ? 'border-primary/40 bg-primary/10 text-primary'
+                      : 'border-default bg-default text-default hover:bg-elevated/60'
+                  "
+                  :title="t('subsiteAdmin.users.hideUnrecharged')"
+                  data-testid="users-hide-unrecharged-toggle"
+                >
+                  <span class="truncate">{{ t('subsiteAdmin.users.hideUnrecharged') }}</span>
+                  <USwitch
+                    :model-value="usersQuery.hide_unrecharged"
+                    size="sm"
+                    :aria-label="t('subsiteAdmin.users.hideUnrecharged')"
+                    @update:model-value="handleUsersHideUnrechargedChange"
                   />
                 </label>
                 <UButton
@@ -7305,6 +7324,7 @@ async function handleSaveGroup() {
 
 // ==================== Downstream Users ====================
 const SUBSITE_USERS_HIDE_DISABLED_KEY = 'subsite-admin-users-hide-disabled'
+const SUBSITE_USERS_HIDE_UNRECHARGED_KEY = 'subsite-admin-users-hide-unrecharged'
 function loadSubsiteUsersHideDisabled(): boolean {
   try {
     return localStorage.getItem(SUBSITE_USERS_HIDE_DISABLED_KEY) === 'true'
@@ -7315,6 +7335,20 @@ function loadSubsiteUsersHideDisabled(): boolean {
 function saveSubsiteUsersHideDisabled(value: boolean) {
   try {
     localStorage.setItem(SUBSITE_USERS_HIDE_DISABLED_KEY, value ? 'true' : 'false')
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+}
+function loadSubsiteUsersHideUnrecharged(): boolean {
+  try {
+    return localStorage.getItem(SUBSITE_USERS_HIDE_UNRECHARGED_KEY) === 'true'
+  } catch {
+    return false
+  }
+}
+function saveSubsiteUsersHideUnrecharged(value: boolean) {
+  try {
+    localStorage.setItem(SUBSITE_USERS_HIDE_UNRECHARGED_KEY, value ? 'true' : 'false')
   } catch {
     // Ignore storage quota / privacy mode errors.
   }
@@ -7330,6 +7364,7 @@ const usersQuery = reactive({
   search: '',
   status: '',
   hide_disabled: loadSubsiteUsersHideDisabled(),
+  hide_unrecharged: loadSubsiteUsersHideUnrecharged(),
   balance_disabled: '',
   sort_by: 'created_at' as SubsiteUserSortBy,
   sort_order: 'desc' as 'asc' | 'desc',
@@ -7418,6 +7453,12 @@ function handleUsersHideDisabledChange(value: boolean) {
     usersQuery.status = ''
   }
   saveSubsiteUsersHideDisabled(usersQuery.hide_disabled)
+  handleUsersSearch()
+}
+
+function handleUsersHideUnrechargedChange(value: boolean) {
+  usersQuery.hide_unrecharged = Boolean(value)
+  saveSubsiteUsersHideUnrecharged(usersQuery.hide_unrecharged)
   handleUsersSearch()
 }
 
@@ -7551,6 +7592,7 @@ async function loadUsers() {
       ...(search ? { search } : {}),
       ...(usersQuery.status ? { status: usersQuery.status } : {}),
       ...(usersQuery.hide_disabled ? { exclude_disabled: true } : {}),
+      ...(usersQuery.hide_unrecharged ? { exclude_unrecharged: true } : {}),
       ...(usersQuery.balance_disabled ? { balance_disabled: usersQuery.balance_disabled } : {}),
     })
     if (seq !== usersLoadSeq) return

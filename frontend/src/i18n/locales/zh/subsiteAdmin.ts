@@ -710,6 +710,7 @@ export default {
     statusActive: '正常',
     statusDisabled: '已禁用',
     hideDisabled: '隐藏已禁用',
+    hideUnrecharged: '隐藏未充值',
     createButton: '添加用户',
     createTitle: '手动添加分站用户',
     createEmailLabel: '邮箱',

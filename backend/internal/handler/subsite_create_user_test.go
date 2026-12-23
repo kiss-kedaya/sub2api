@@ -130,6 +130,9 @@ func (r *createUserTestSubsiteRepo) ListSubsiteUsers(_ context.Context, subsiteI
 		if filter.ExcludeDisabled && u.Status == service.StatusDisabled {
 			continue
 		}
+		if filter.ExcludeUnrecharged && u.TotalRecharged <= 0 && u.FundingBreakdown.TotalFunded <= 0 {
+			continue
+		}
 		out = append(out, *u)
 	}
 	return out, &pagination.PaginationResult{Total: int64(len(out)), Page: 1, PageSize: 20}, nil
@@ -363,4 +366,62 @@ func TestSubsiteAdminHandler_ListUsers_ExcludeDisabled(t *testing.T) {
 	require.True(t, subRepo.lastListFilter.ExcludeDisabled)
 	require.Contains(t, w2.Body.String(), "active@example.com")
 	require.NotContains(t, w2.Body.String(), "disabled@example.com")
+}
+
+func TestSubsiteAdminHandler_ListUsers_ExcludeUnrecharged(t *testing.T) {
+	subsite := &service.Subsite{ID: 88, OwnerUserID: 501, Status: service.SubsiteStatusActive}
+	r, _, subRepo := newCreateUserTestHarness(subsite, nil)
+	subRepo.subUsers[1] = &service.SubsiteUserSummary{
+		ID:             1,
+		SubsiteID:      88,
+		Email:          "recharged@example.com",
+		Status:         service.StatusActive,
+		TotalRecharged: 50,
+	}
+	subRepo.subUsers[2] = &service.SubsiteUserSummary{
+		ID:        2,
+		SubsiteID: 88,
+		Email:     "unrecharged@example.com",
+		Status:    service.StatusActive,
+	}
+	subRepo.subUsers[3] = &service.SubsiteUserSummary{
+		ID:        3,
+		SubsiteID: 88,
+		Email:     "ownerfunded@example.com",
+		Status:    service.StatusActive,
+		FundingBreakdown: service.SubsiteUserFundingBreakdown{
+			OwnerTransferIn: 25,
+			TotalFunded:     25,
+		},
+	}
+
+	// Default returns all users.
+	w1 := httptest.NewRecorder()
+	r.ServeHTTP(w1, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/users", nil))
+	require.Equal(t, http.StatusOK, w1.Code)
+	require.False(t, subRepo.lastListFilter.ExcludeUnrecharged)
+	require.Contains(t, w1.Body.String(), "recharged@example.com")
+	require.Contains(t, w1.Body.String(), "unrecharged@example.com")
+	require.Contains(t, w1.Body.String(), "ownerfunded@example.com")
+
+	// exclude_unrecharged=true filters out unrecharged users while keeping funded users.
+	w2 := httptest.NewRecorder()
+	r.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/users?exclude_unrecharged=true", nil))
+	require.Equal(t, http.StatusOK, w2.Code)
+	require.True(t, subRepo.lastListFilter.ExcludeUnrecharged)
+	require.Contains(t, w2.Body.String(), "recharged@example.com")
+	require.Contains(t, w2.Body.String(), "ownerfunded@example.com")
+	require.NotContains(t, w2.Body.String(), "unrecharged@example.com")
+
+	// exclude_unrecharged=1 also enables the filter.
+	w3 := httptest.NewRecorder()
+	r.ServeHTTP(w3, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/users?exclude_unrecharged=1", nil))
+	require.Equal(t, http.StatusOK, w3.Code)
+	require.True(t, subRepo.lastListFilter.ExcludeUnrecharged)
+
+	// exclude_unrecharged=false keeps unrecharged users.
+	w4 := httptest.NewRecorder()
+	r.ServeHTTP(w4, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/users?exclude_unrecharged=false", nil))
+	require.Equal(t, http.StatusOK, w4.Code)
+	require.False(t, subRepo.lastListFilter.ExcludeUnrecharged)
 }
