@@ -4463,9 +4463,9 @@ func (c *Config) Validate() error {
 		c.Gateway.VideoBridgeMode = "auto"
 	}
 	switch c.Gateway.VideoBridgeMode {
-	case "auto", "local", "upstream", "disabled", "off":
+	case "auto", "local", "local_ffmpeg", "agentic_ffmpeg", "upstream", "upstream_relay", "oauth_mcp", "disabled", "off":
 	default:
-		return fmt.Errorf("gateway.video_bridge_mode must be one of auto, local, upstream, disabled, off")
+		return fmt.Errorf("gateway.video_bridge_mode must be one of auto, local, local_ffmpeg, agentic_ffmpeg, upstream, upstream_relay, oauth_mcp, disabled, off")
 	}
 	c.Gateway.VideoBridgeFFmpegPath = strings.TrimSpace(c.Gateway.VideoBridgeFFmpegPath)
 	c.Gateway.VideoBridgeFFprobePath = strings.TrimSpace(c.Gateway.VideoBridgeFFprobePath)

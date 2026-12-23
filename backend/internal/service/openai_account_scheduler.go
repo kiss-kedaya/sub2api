@@ -17,6 +17,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -3109,7 +3110,7 @@ func (s *OpenAIGatewayService) ReportOpenAIAccountScheduleResult(account *Accoun
 	if account == nil {
 		return false
 	}
-	if !success && len(observedErr) > 0 && IsKimiMediaValidationError(observedErr[0]) {
+	if !success && len(observedErr) > 0 && (IsKimiMediaValidationError(observedErr[0]) || openaivideo.IsAccountNeutralError(observedErr[0])) {
 		return false
 	}
 	accountID := account.ID

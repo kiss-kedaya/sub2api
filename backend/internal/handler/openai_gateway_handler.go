@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requestmodel"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
@@ -730,27 +731,104 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	deferResponsesPricingGuard := responsesPricingGuard.DeferToPostSelection
 
-	// Pre-selection hook for PR-3 local FFmpeg video bridge expansion.
+	// Pre-selection 4-tier video routing hook (PR-5 unified orchestration):
 	// Runs AFTER auth, user concurrency slot, and billing eligibility checks,
 	// and BEFORE inflight balance estimation, preauthorization, SSE keepalive,
 	// and account selection.
+	//   - L1: pinnedFile.IsGatewayStaged == false -> untouched native API-key pin
+	//   - L3/L4: gateway_staged + openaivideo.Reference + eligible opted-in API-key
+	//     or direct OAuth account -> TryExecuteUpstreamVideoReadBridge
+	//   - L2-Agentic: gateway_staged + (mode=="agentic_ffmpeg" || auto && >180s)
+	//   - L2-SinglePass: gateway_staged + <=180s PR-3 single-pass FFmpeg bridge
+	//   - Client Bridge: execution:"client" bidirectional protocol bridge (no FFmpeg)
 	var (
-		stagedVideoExpanded  bool
-		stagedVideoHasAudio  bool
-		mediaInputTokenFloor int
-		origBodyBytes        = len(body)
+		stagedVideoExpanded       bool
+		stagedVideoHasAudio       bool
+		mediaInputTokenFloor      int
+		origBodyBytes             = len(body)
+		upstreamVideoBridgeActive bool
+		stagedUpstreamRecord      *service.OpenAIFileRecord
+		agenticVideoSession       *service.OpenAIVideoAgenticSession
+		clientVideoBridgeInbound  *service.ClientVideoBridgeInboundResult
+		clientVideoBridgeActive   bool
+		canonicalPreClientBody    []byte
 	)
+	defer func() {
+		if agenticVideoSession != nil {
+			_ = agenticVideoSession.Close()
+		}
+	}()
 	if pinnedFile != nil && pinnedFile.IsGatewayStaged {
 		tenant := service.ResolveOpenAIFileTenant(apiKey, subject.UserID)
-		expandRes, handled, expandErr := h.gatewayService.ExpandStagedVideoRequestDetailed(c.Request.Context(), tenant, pinnedFile, body)
-		if expandErr != nil {
-			if errors.Is(expandErr, context.Canceled) && c.Request.Context().Err() != nil {
+		refID, refMatched, refErr := service.MatchesUpstreamVideoReadReference(body)
+		if requestPlatform == service.PlatformOpenAI && !legacyCompact && !nativeV2 &&
+			h.gatewayService.UpstreamVideoBridgeAllowed() &&
+			refMatched && refErr == nil &&
+			pinnedFile.Record != nil && pinnedFile.Record.FileID == refID &&
+			h.gatewayService.HasEligibleUpstreamVideoReadAccount(c.Request.Context(), apiKey, reqModel) {
+			upstreamVideoBridgeActive = true
+			stagedUpstreamRecord = pinnedFile.Record
+			pinnedFile = nil
+		} else if h.gatewayService.LocalVideoBridgeAllowed() {
+			plan, handled, planErr := h.gatewayService.PlanStagedVideoLocalRoute(c.Request.Context(), tenant, pinnedFile, body)
+			if planErr != nil {
+				if errors.Is(planErr, context.Canceled) && c.Request.Context().Err() != nil {
+					return
+				}
+				h.writeOpenAIFileRoutingError(c, planErr, streamStarted)
 				return
 			}
-			h.writeOpenAIFileRoutingError(c, expandErr, streamStarted)
+			if !handled || plan == nil || (plan.SinglePass == nil && plan.AgenticSession == nil) {
+				h.writeOpenAIFileRoutingError(
+					c,
+					service.NewOpenAIStagedFileUnsupportedEndpointError("HTTP /v1/responses (video bridge executor not enabled)"),
+					streamStarted,
+				)
+				return
+			}
+			if plan.AgenticSession != nil {
+				agenticVideoSession = plan.AgenticSession
+				body = agenticVideoSession.InitialBody
+				forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+				pinnedFile = nil
+				stagedVideoExpanded = true
+				stagedVideoHasAudio = agenticVideoSession.HasAudio
+			} else {
+				expandRes := plan.SinglePass
+				if len(expandRes.ExpandedBody) == 0 {
+					h.writeOpenAIFileRoutingError(
+						c,
+						service.NewOpenAIStagedFileUnsupportedEndpointError("HTTP /v1/responses (video bridge executor not enabled)"),
+						streamStarted,
+					)
+					return
+				}
+				body = expandRes.ExpandedBody
+				forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+				pinnedFile = nil
+				stagedVideoExpanded = true
+				stagedVideoHasAudio = expandRes.HasAudio
+				mediaInputTokenFloor = expandRes.MediaInputTokenFloor
+				if mediaInputTokenFloor > 0 {
+					c.Request = c.Request.WithContext(service.WithMediaInputTokenFloor(c.Request.Context(), mediaInputTokenFloor))
+				}
+			}
+		} else if h.gatewayService.UpstreamVideoBridgeAllowed() {
+			if !refMatched || refErr != nil {
+				msg := "Upstream video_read bridge requires a single non-streaming server video_read request"
+				if refErr != nil {
+					msg = refErr.Error()
+				}
+				h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", msg, streamStarted)
+				return
+			}
+			if msg, unsupported := h.gatewayService.OpenAIVideoReadPlanToolUnsupported(c.Request.Context(), apiKey, reqModel); unsupported {
+				h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", msg, streamStarted)
+				return
+			}
+			h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
 			return
-		}
-		if !handled || expandRes == nil || len(expandRes.ExpandedBody) == 0 {
+		} else {
 			h.writeOpenAIFileRoutingError(
 				c,
 				service.NewOpenAIStagedFileUnsupportedEndpointError("HTTP /v1/responses (video bridge executor not enabled)"),
@@ -758,20 +836,41 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			)
 			return
 		}
-		body = expandRes.ExpandedBody
-		forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
-		pinnedFile = nil
-		stagedVideoExpanded = true
-		stagedVideoHasAudio = expandRes.HasAudio
-		mediaInputTokenFloor = expandRes.MediaInputTokenFloor
-		if mediaInputTokenFloor > 0 {
-			c.Request = c.Request.WithContext(service.WithMediaInputTokenFloor(c.Request.Context(), mediaInputTokenFloor))
+	}
+
+	hasClientVideoReq := pinnedFile == nil &&
+		!upstreamVideoBridgeActive &&
+		!stagedVideoExpanded &&
+		requestPlatform == service.PlatformOpenAI &&
+		!legacyCompact && !nativeV2 &&
+		h.gatewayService.ClientVideoBridgeAllowed() &&
+		service.HasOpenAIClientVideoReadRequest(body)
+	if hasClientVideoReq {
+		canonicalPreClientBody = append([]byte(nil), body...)
+		clientCap := openAIResponsesRequiredCapabilityForRequest(imageIntent, true, requestPlatform)
+		if h.gatewayService.ShouldPreemptivelyBridgeClientVideoRead(c.Request.Context(), apiKey, reqModel, clientCap) {
+			inbound, transErr := service.TranslateInboundClientVideoReadRequest(body)
+			if transErr != nil {
+				h.writeOpenAIFileRoutingError(c, transErr, streamStarted)
+				return
+			}
+			clientVideoBridgeActive = true
+			clientVideoBridgeInbound = inbound
+			body = inbound.TranslatedBody
+			forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+			if inbound.MediaInputTokenFloor > 0 {
+				mediaInputTokenFloor = inbound.MediaInputTokenFloor
+				c.Request = c.Request.WithContext(service.WithMediaInputTokenFloor(c.Request.Context(), mediaInputTokenFloor))
+			}
 		}
 	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightReq := tokenInflightEstimate(c, reqModel, body)
-	if stagedVideoExpanded && mediaInputTokenFloor > 0 {
+	if upstreamVideoBridgeActive || agenticVideoSession != nil {
+		inflightReq.Turns = openaivideo.MaxInferenceTurns
+	}
+	if (stagedVideoExpanded || clientVideoBridgeActive) && mediaInputTokenFloor > 0 {
 		// Combine pre-expansion text bytes with calibrated media input token floor
 		// so inflight reservation neither under-counts tiny synthetic frames nor
 		// over-inflates multi-megabyte base64 data URIs.
@@ -827,7 +926,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// 该判断已排除 Codex 被动 image_gen namespace，避免 CC-only 账号被误过滤（#4476）。
 	hasVideoReadOrRef := service.HasOpenAIVideoReadOrVideoReferenceRequest(body)
 	hasServerVideoRead := hasVideoReadOrRef && service.HasOpenAIServerVideoReadRequest(body)
-	needsResponses := nativeV2 || legacyCompact || hasVideoReadOrRef || stagedVideoExpanded
+	needsResponses := nativeV2 || legacyCompact || hasVideoReadOrRef || stagedVideoExpanded || upstreamVideoBridgeActive || clientVideoBridgeActive
 	if stagedVideoExpanded {
 		// Locally bridged staged videos have already stripped video_read and
 		// expanded input_video_reference; downgrade from FilesResponses to
@@ -835,7 +934,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		hasServerVideoRead = false
 	}
 	requiredCapability := openAIResponsesRequiredCapabilityForRequest(imageIntent, needsResponses, requestPlatform)
-	if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {
+	if upstreamVideoBridgeActive && requestPlatform == service.PlatformOpenAI {
+		requiredCapability = service.OpenAIEndpointCapabilityCodexVideoRead
+	} else if hasServerVideoRead && requestPlatform == service.PlatformOpenAI {
 		requiredCapability = service.OpenAIEndpointCapabilityFilesResponses
 	}
 	// 生图尺寸档位分流：把 Responses 生图工具声明的 size 带进选号上下文。
@@ -899,6 +1000,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	defer stopStreamHeaderKeepalive()
 	siwcCtx := service.WithOpenAISIWCRequiredCapabilities(c.Request.Context(), body)
+	if upstreamVideoBridgeActive {
+		// Upstream bridges (L3 API-key relay / L4 direct OAuth MCP) handle
+		// video_read via CodexVideoRead eligibility rather than SIWC native
+		// video_read capability probes.
+		siwcCtx = service.WithoutOpenAISIWCCapabilityMask(
+			siwcCtx,
+			service.OpenAISIWCCapabilityVideoRead|service.OpenAISIWCCapabilityAudioVideo,
+		)
+	}
 	if stagedVideoExpanded {
 		// Only strip server-side video_read (already expanded into frames/audio);
 		// never unconditionally strip HostedTools (preserves user's other hosted
@@ -907,7 +1017,25 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			siwcCtx,
 			service.OpenAISIWCCapabilityVideoRead,
 		)
+		if agenticVideoSession != nil {
+			// Round-0 of L2-Agentic only carries text metadata, but Round-1+
+			// injects extracted JPEG frames; require Multimodal up front so
+			// text-only / multimodal_mode:force_off accounts are never picked.
+			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityMultimodal)
+		}
 		if stagedVideoHasAudio {
+			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)
+		}
+	}
+	if clientVideoBridgeActive {
+		siwcCtx = service.WithoutOpenAISIWCCapabilityMask(
+			siwcCtx,
+			service.OpenAISIWCCapabilityVideoReadClient|service.OpenAISIWCCapabilityAudioVideo,
+		)
+		if clientVideoBridgeInbound != nil && clientVideoBridgeInbound.HasFrames {
+			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityMultimodal)
+		}
+		if clientVideoBridgeInbound != nil && clientVideoBridgeInbound.HasAudio {
 			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)
 		}
 	}
@@ -915,6 +1043,49 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityNativeCompaction)
 	}
 	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(siwcCtx))
+
+	// Dynamic fallback activator for execution:"client" bidirectional bridge:
+	// when native video_read(client) is rejected across the group before any
+	// semantic bytes reach the client, rewrite into standard function tools and
+	// replay once across the pool without leaking internal __sub2_ names.
+	activateClientVideoBridgeFallback := func() (activated bool, wroteErr bool) {
+		// Check semantic output (ignoring pure SSE keepalive comment heartbeats)
+		// so streaming cold-start fallback works even after pre-header keepalives.
+		if !hasClientVideoReq || clientVideoBridgeActive || len(canonicalPreClientBody) == 0 ||
+			service.IsResponseCommitted(c) || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) > 0 {
+			return false, false
+		}
+		inbound, transErr := service.TranslateInboundClientVideoReadRequest(canonicalPreClientBody)
+		if transErr != nil {
+			h.writeOpenAIFileRoutingError(c, transErr, streamStarted)
+			return false, true
+		}
+		clientVideoBridgeActive = true
+		clientVideoBridgeInbound = inbound
+		body = inbound.TranslatedBody
+		forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+		updatedCtx := service.WithoutOpenAISIWCCapabilityMask(
+			c.Request.Context(),
+			service.OpenAISIWCCapabilityVideoReadClient|service.OpenAISIWCCapabilityAudioVideo,
+		)
+		if inbound.HasFrames {
+			updatedCtx = service.WithOpenAISIWCRequiredCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityMultimodal)
+		}
+		if inbound.HasAudio {
+			updatedCtx = service.WithOpenAISIWCRequiredCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityAudioVideo)
+		}
+		if inbound.MediaInputTokenFloor > 0 {
+			mediaInputTokenFloor = inbound.MediaInputTokenFloor
+			updatedCtx = service.WithMediaInputTokenFloor(updatedCtx, mediaInputTokenFloor)
+		}
+		c.Request = c.Request.WithContext(updatedCtx)
+		failedAccountIDs = make(map[int64]struct{})
+		sameAccountRetryCount = make(map[int64]int)
+		lastFailoverErr = nil
+		switchCount = 0
+		budget = newFailoverBudgetForBodySize(len(body))
+		return true, false
+	}
 
 	var precomputedCyberPlan cyberSessionBlockWritePlan
 	var precomputedCyberLastUserTurn string
@@ -1045,9 +1216,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					return
 				}
 				if errors.Is(err, service.ErrOpenAIVideoReadUnsupported) {
+					if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+						continue
+					} else if wroteErr {
+						return
+					}
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "video_read_not_supported", "Unsupported tool type: video_read", streamStarted, false)
 					return
+				}
+				if upstreamVideoBridgeActive {
+					if msg, unsupported := h.gatewayService.OpenAIVideoReadPlanToolUnsupported(c.Request.Context(), apiKey, reqModel); unsupported {
+						h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", msg, streamStarted)
+						return
+					}
 				}
 				if errors.Is(err, service.ErrOpenAIAudioVideoUnsupported) {
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
@@ -1080,9 +1262,22 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			if lastFailoverErr != nil {
+				if service.IsOpenAIUnsupportedVideoReadToolError(lastFailoverErr.StatusCode, lastFailoverErr.ResponseBody) {
+					if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+						continue
+					} else if wroteErr {
+						return
+					}
+				}
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 			} else if accountSlotBusySeen {
 				h.handleOpenAIAccountSlotBusyExhausted(c, streamStarted, reqLog)
+			} else if upstreamVideoBridgeActive {
+				if msg, unsupported := h.gatewayService.OpenAIVideoReadPlanToolUnsupported(c.Request.Context(), apiKey, reqModel); unsupported {
+					h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", msg, streamStarted)
+				} else {
+					h.handleStreamingAwareError(c, http.StatusUnprocessableEntity, "invalid_request_error", openaivideo.ErrUnsupported.Error(), streamStarted)
+				}
 			} else {
 				h.handleFailoverExhaustedSimple(c, 502, streamStarted)
 			}
@@ -1166,6 +1361,17 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			)
 			continue
 		}
+		if upstreamVideoBridgeActive {
+			if _, eligible := h.gatewayService.ShouldRouteUpstreamVideoReadBridge(c.Request.Context(), apiKey, account, forwardBody); !eligible {
+				failedAccountIDs[account.ID] = struct{}{}
+				selection.ReleaseRouteProbe()
+				if selection.ReleaseFunc != nil {
+					selection.ReleaseFunc()
+					selection.ReleaseFunc = nil
+				}
+				continue
+			}
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		setOpsSelectedAccountModel(c, account)
@@ -1206,7 +1412,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		forwardCtx := c.Request.Context()
 		if pinnedFile != nil && !account.IsPoolMode() {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
-		} else if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
+		} else if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) && (!hasClientVideoReq || clientVideoBridgeActive) {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
 		}
 		service.ClearOpsUpstreamStatusCode(c)
@@ -1216,6 +1422,28 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					accountReleaseFunc()
 				}
 			}()
+			if upstreamVideoBridgeActive {
+				tenant := service.ResolveOpenAIFileTenant(apiKey, subject.UserID)
+				bridgeRes, handled, bridgeErr := h.gatewayService.TryExecuteUpstreamVideoReadBridge(forwardCtx, service.UpstreamVideoReadBridgeInput{
+					GinContext:  c,
+					APIKey:      apiKey,
+					Tenant:      tenant,
+					Account:     account,
+					PinnedFile:  stagedUpstreamRecord,
+					Body:        fwdBody,
+					ClientModel: reqModel,
+					StartTime:   forwardStart,
+				})
+				if handled {
+					return bridgeRes, bridgeErr
+				}
+			}
+			if agenticVideoSession != nil {
+				return h.gatewayService.ForwardAgenticFFmpegVideoBridge(forwardCtx, c, account, agenticVideoSession, fwdBody)
+			}
+			if clientVideoBridgeActive {
+				return h.gatewayService.ForwardWithClientVideoBridge(forwardCtx, c, account, fwdBody, clientVideoBridgeInbound)
+			}
 			return h.gatewayService.Forward(forwardCtx, c, account, fwdBody)
 		}(attemptBody)
 		hasCyberMark := service.GetOpsCyberPolicy(c) != nil
@@ -1384,6 +1612,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					shouldRetryNext := failoverErr.ShouldRetryNextAccount()
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
+							if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+								if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+									continue
+								} else if wroteErr {
+									return
+								}
+							}
 							logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
 							recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 							markFailoverBudgetExhausted(lastFailoverErr)
@@ -1441,6 +1676,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 					if !shouldRetryNext {
+						if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+							if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+								continue
+							} else if wroteErr {
+								return
+							}
+						}
 						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
@@ -1451,6 +1693,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
+						if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+							if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+								continue
+							} else if wroteErr {
+								return
+							}
+						}
 						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return
@@ -5483,6 +5732,18 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		message := strings.TrimSpace(failoverErr.ClientMessage)
 		if message == "" {
 			message = "This model requires the Responses API for tool calls; this account only supports Chat Completions"
+		}
+		h.handleStreamingAwareError(c, status, "invalid_request_error", message, streamStarted)
+		return
+	}
+	if failoverErr.Reason == service.OpenAIVideoReadToolUnsupportedReason {
+		status := failoverErr.ClientStatusCode
+		if status <= 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		message := strings.TrimSpace(failoverErr.ClientMessage)
+		if message == "" {
+			message = service.OpenAIVideoReadToolUnsupportedMessage
 		}
 		h.handleStreamingAwareError(c, status, "invalid_request_error", message, streamStarted)
 		return
