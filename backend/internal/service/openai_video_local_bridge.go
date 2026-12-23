@@ -324,14 +324,6 @@ func collectStagedMP4Records(pinned *OpenAIFilePinnedResolution) (map[string]*Op
 	return recordsByID, nil
 }
 
-func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
-	recordsByID map[string]*OpenAIFileRecord,
-	body []byte,
-	loadArtifacts func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error),
-) (*OpenAIVideoBridgeExpandResult, bool, error) {
-	return e.expandStagedVideoBodyWithLoaderOptions(recordsByID, body, loadArtifacts, OpenAIVideoLocalRouteOptions{})
-}
-
 func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 	recordsByID map[string]*OpenAIFileRecord,
 	body []byte,
@@ -689,11 +681,6 @@ func matchStagedServerVideoReference(obj gjson.Result, recordsByID map[string]*O
 	}
 	rec, ok := recordsByID[fileID]
 	return rec, ok
-}
-
-func buildVideoBridgeContentPartsWithBudget(rec *OpenAIFileRecord, artifacts *openaivideo.ExtractedVideoArtifacts, budgetBytes int64) ([]map[string]any, int64, bool) {
-	parts, est, _, ok := buildVideoBridgeContentPartsWithBudgetAndOptions(rec, artifacts, budgetBytes, OpenAIVideoLocalRouteOptions{})
-	return parts, est, ok
 }
 
 func buildVideoBridgeContentPartsWithBudgetAndOptions(rec *OpenAIFileRecord, artifacts *openaivideo.ExtractedVideoArtifacts, budgetBytes int64, opts OpenAIVideoLocalRouteOptions) ([]map[string]any, int64, bool, bool) {

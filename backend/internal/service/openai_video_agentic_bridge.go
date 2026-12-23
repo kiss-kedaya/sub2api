@@ -734,10 +734,6 @@ func PrepareAgenticVideoInitialRequestWithOptions(body []byte, rec *OpenAIFileRe
 	return outBody, nil
 }
 
-func buildAgenticVideoMetadataPart(rec *OpenAIFileRecord, probe openaivideo.VideoProbeInfo) map[string]any {
-	return buildAgenticVideoMetadataPartWithOptions(rec, probe, OpenAIVideoLocalRouteOptions{})
-}
-
 func buildAgenticVideoMetadataPartWithOptions(rec *OpenAIFileRecord, probe openaivideo.VideoProbeInfo, opts OpenAIVideoLocalRouteOptions) map[string]any {
 	safeName := "video.mp4"
 	if rec != nil {
@@ -771,10 +767,6 @@ func buildAgenticVideoMetadataPartWithOptions(rec *OpenAIFileRecord, probe opena
 		"type": "input_text",
 		"text": text,
 	}
-}
-
-func replaceServerVideoReadWithAgenticTool(body []byte) ([]byte, error) {
-	return replaceServerVideoReadWithAgenticToolWithOptions(body, OpenAIVideoLocalRouteOptions{})
 }
 
 func replaceServerVideoReadWithAgenticToolWithOptions(body []byte, opts OpenAIVideoLocalRouteOptions) ([]byte, error) {
@@ -1787,10 +1779,6 @@ func estimateAgenticSegmentEncodedBytes(seg *openaivideo.ExtractedVideoSegment) 
 		total += int64(base64.StdEncoding.EncodedLen(len(seg.AudioMP3))) + 128
 	}
 	return total
-}
-
-func buildAgenticSegmentMediaParts(seg *openaivideo.ExtractedVideoSegment) []map[string]any {
-	return buildAgenticSegmentMediaPartsWithNotice(seg, "")
 }
 
 func buildAgenticSegmentMediaPartsWithNotice(seg *openaivideo.ExtractedVideoSegment, audioOmitNotice string) []map[string]any {

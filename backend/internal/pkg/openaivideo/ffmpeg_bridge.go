@@ -1426,10 +1426,6 @@ func FormatFrameTimestamp(tsSec float64) string {
 	return fmt.Sprintf("[Frame %02d:%02d.%d]", mins, remTenths/10, remTenths%10)
 }
 
-func (b *FFmpegBridge) runFFmpegExtract(ctx context.Context, jobDir, inPath string, probe VideoProbeInfo) (*ExtractedVideoArtifacts, error) {
-	return b.runFFmpegExtractWithOptions(ctx, jobDir, inPath, probe, true)
-}
-
 func (b *FFmpegBridge) runFFmpegExtractWithOptions(ctx context.Context, jobDir, inPath string, probe VideoProbeInfo, includeAudio bool) (*ExtractedVideoArtifacts, error) {
 	ffCtx, cancel := context.WithTimeout(ctx, b.cfg.FFmpegTimeout)
 	defer cancel()

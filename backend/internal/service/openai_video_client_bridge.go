@@ -575,10 +575,6 @@ func TranslateInboundClientVideoReadRequestWithOptions(body []byte, opts ClientV
 	return res, nil
 }
 
-func buildClientVideoReferenceTextPart(videoID string) map[string]any {
-	return buildClientVideoReferenceTextPartWithOptions(videoID, ClientVideoBridgeTranslateOptions{})
-}
-
 func buildClientVideoReferenceTextPartWithOptions(videoID string, opts ClientVideoBridgeTranslateOptions) map[string]any {
 	if videoID == "" {
 		videoID = "video"
@@ -1050,10 +1046,6 @@ func estimateAudioDurationFromDecodedBytes(decodedBytes int64, mimeType string) 
 		dur = 600.0
 	}
 	return dur
-}
-
-func rewriteClientVideoReadToolsAndChoice(body []byte) ([]byte, []json.RawMessage, error) {
-	return rewriteClientVideoReadToolsAndChoiceWithOptions(body, ClientVideoBridgeTranslateOptions{})
 }
 
 func rewriteClientVideoReadToolsAndChoiceWithOptions(body []byte, opts ClientVideoBridgeTranslateOptions) ([]byte, []json.RawMessage, error) {
