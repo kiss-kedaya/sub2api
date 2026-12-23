@@ -279,8 +279,8 @@ describe('UseKeyModal', () => {
     expect(parsedSettings.env).not.toHaveProperty('CLAUDE_CODE_ATTRIBUTION_HEADER')
     expect(wrapper.text()).toContain('keys.useKeyModal.claudeSettingsHint')
     expect(wrapper.text()).toContain('keys.useKeyModal.grok.claudeNote')
-    expect(wrapper.find('nav[aria-label="Client"]').classes()).toContain('min-w-max')
-    expect(wrapper.find('nav[aria-label="Client"]').element.parentElement?.classList.contains('overflow-x-auto')).toBe(true)
+    expect(wrapper.find('nav[aria-label="keys.useKeyModal.clientTabsAria"]').classes()).toContain('min-w-max')
+    expect(wrapper.find('nav[aria-label="keys.useKeyModal.clientTabsAria"]').element.parentElement?.classList.contains('overflow-x-auto')).toBe(true)
 
     const cmdTab = wrapper.findAll('button').find(
       (button) => button.text().trim() === 'Windows CMD'
@@ -1322,7 +1322,7 @@ describe('UseKeyModal no-group warning', () => {
     expect(clientPanel.attributes('role')).toBe('tabpanel')
     expect(clientPanel.attributes('aria-labelledby')).toBe('use-key-client-tab-codex')
 
-    const clientTabs = wrapper.findAll('nav[aria-label="Client"] [role="tab"]')
+    const clientTabs = wrapper.findAll('nav[aria-label="keys.useKeyModal.clientTabsAria"] [role="tab"]')
     expect(clientTabs.length).toBeGreaterThan(0)
     for (const tab of clientTabs) {
       expect(tab.attributes('id')).toMatch(/^use-key-client-tab-/)
@@ -1333,7 +1333,7 @@ describe('UseKeyModal no-group warning', () => {
     expect(shellPanel.attributes('role')).toBe('tabpanel')
     expect(shellPanel.attributes('aria-labelledby')).toBe('use-key-shell-tab-unix')
 
-    const shellTabs = wrapper.findAll('nav[aria-label="Tabs"] [role="tab"]')
+    const shellTabs = wrapper.findAll('nav[aria-label="keys.useKeyModal.shellTabsAria"] [role="tab"]')
     expect(shellTabs.length).toBe(2)
     for (const tab of shellTabs) {
       expect(tab.attributes('id')).toMatch(/^use-key-shell-tab-/)

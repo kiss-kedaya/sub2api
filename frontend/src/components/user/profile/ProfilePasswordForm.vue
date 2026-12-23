@@ -9,24 +9,65 @@
       </h2>
     </div>
     <div :class="props.embedded ? '' : 'p-5 sm:p-6'">
-      <form @submit.prevent="handleChangePassword" class="space-y-4">
+      <form novalidate @submit.prevent="handleChangePassword" class="space-y-4">
         <div v-if="props.embedded">
           <p class="text-sm font-semibold text-highlighted">
             {{ t('profile.changePassword') }}
           </p>
         </div>
+
+        <UAlert
+          v-if="formError"
+          role="alert"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          :description="formError"
+          data-testid="password-form-error"
+        />
+
         <div>
           <label for="old_password" class="input-label">
             {{ t('profile.currentPassword') }}
           </label>
           <UInput
             id="old_password"
+            ref="oldPasswordRef"
             v-model="form.old_password"
-            type="password"
+            :type="showOldPassword ? 'text' : 'password'"
             required
             autocomplete="current-password"
+            :aria-invalid="Boolean(errors.old_password) || undefined"
+            :color="errors.old_password ? 'error' : undefined"
+            :highlight="Boolean(errors.old_password)"
+            :ui="{ trailing: 'pe-1' }"
             class="w-full"
-          />
+            @update:model-value="errors.old_password = ''; formError = ''"
+          >
+            <template #trailing>
+              <UButton
+                type="button"
+                color="neutral"
+                variant="link"
+                size="sm"
+                :icon="showOldPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :aria-pressed="showOldPassword"
+                :aria-label="t('profile.currentPassword')"
+                class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                data-testid="toggle-old-password"
+                @click="showOldPassword = !showOldPassword"
+              />
+            </template>
+          </UInput>
+          <p
+            v-if="errors.old_password"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="old-password-error"
+          >
+            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ errors.old_password }}</span>
+          </p>
         </div>
 
         <div>
@@ -35,13 +76,43 @@
           </label>
           <UInput
             id="new_password"
+            ref="newPasswordRef"
             v-model="form.new_password"
-            type="password"
+            :type="showNewPassword ? 'text' : 'password'"
             required
             autocomplete="new-password"
+            :aria-invalid="Boolean(errors.new_password) || undefined"
+            :color="errors.new_password ? 'error' : undefined"
+            :highlight="Boolean(errors.new_password)"
+            :ui="{ trailing: 'pe-1' }"
             class="w-full"
-          />
-          <p class="input-hint">
+            @update:model-value="errors.new_password = ''; errors.confirm_password = ''; formError = ''"
+          >
+            <template #trailing>
+              <UButton
+                type="button"
+                color="neutral"
+                variant="link"
+                size="sm"
+                :icon="showNewPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :aria-pressed="showNewPassword"
+                :aria-label="t('profile.newPassword')"
+                class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                data-testid="toggle-new-password"
+                @click="showNewPassword = !showNewPassword"
+              />
+            </template>
+          </UInput>
+          <p
+            v-if="errors.new_password"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="new-password-error"
+          >
+            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ errors.new_password }}</span>
+          </p>
+          <p v-else class="input-hint">
             {{ t('profile.passwordHint') }}
           </p>
         </div>
@@ -52,16 +123,46 @@
           </label>
           <UInput
             id="confirm_password"
+            ref="confirmPasswordRef"
             v-model="form.confirm_password"
-            type="password"
+            :type="showConfirmPassword ? 'text' : 'password'"
             required
             autocomplete="new-password"
+            :aria-invalid="Boolean(errors.confirm_password) || undefined"
+            :color="errors.confirm_password ? 'error' : undefined"
+            :highlight="Boolean(errors.confirm_password)"
+            :ui="{ trailing: 'pe-1' }"
             class="w-full"
-          />
+            @update:model-value="errors.confirm_password = ''; formError = ''"
+          >
+            <template #trailing>
+              <UButton
+                type="button"
+                color="neutral"
+                variant="link"
+                size="sm"
+                :icon="showConfirmPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :aria-pressed="showConfirmPassword"
+                :aria-label="t('profile.confirmNewPassword')"
+                class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                data-testid="toggle-confirm-password"
+                @click="showConfirmPassword = !showConfirmPassword"
+              />
+            </template>
+          </UInput>
+          <p
+            v-if="errors.confirm_password"
+            role="alert"
+            class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
+            data-testid="confirm-password-error"
+          >
+            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{{ errors.confirm_password }}</span>
+          </p>
         </div>
 
         <div class="flex justify-end pt-4">
-          <UButton type="submit" :disabled="loading" :loading="loading">
+          <UButton type="submit" class="max-sm:min-h-11" :disabled="loading" :loading="loading">
             {{ loading ? t('profile.changingPassword') : t('profile.changePasswordButton') }}
           </UButton>
         </div>
@@ -71,7 +172,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { userAPI } from '@/api'
@@ -85,21 +186,63 @@ const props = withDefaults(defineProps<{
   embedded: false,
 })
 
+type InputRefTarget = { inputRef?: HTMLInputElement | null } | HTMLInputElement | null
+
 const loading = ref(false)
+const formError = ref('')
+const showOldPassword = ref(false)
+const showNewPassword = ref(false)
+const showConfirmPassword = ref(false)
+const oldPasswordRef = ref<InputRefTarget>(null)
+const newPasswordRef = ref<InputRefTarget>(null)
+const confirmPasswordRef = ref<InputRefTarget>(null)
+
 const form = ref({
   old_password: '',
   new_password: '',
   confirm_password: ''
 })
 
+const errors = reactive({
+  old_password: '',
+  new_password: '',
+  confirm_password: ''
+})
+
+function focusField(target: InputRefTarget) {
+  const el = target instanceof HTMLInputElement ? target : target?.inputRef ?? null
+  el?.focus?.()
+}
+
 const handleChangePassword = async () => {
-  if (form.value.new_password !== form.value.confirm_password) {
-    appStore.showError(t('profile.passwordsNotMatch'))
-    return
+  errors.old_password = ''
+  errors.new_password = ''
+  errors.confirm_password = ''
+  formError.value = ''
+
+  let firstInvalid: InputRefTarget | null = null
+
+  if (!form.value.old_password) {
+    errors.old_password = t('auth.passwordRequired')
+    firstInvalid = firstInvalid ?? oldPasswordRef.value
   }
 
-  if (Array.from(form.value.new_password).length < 8) {
-    appStore.showError(t('profile.passwordTooShort'))
+  if (!form.value.new_password) {
+    errors.new_password = t('auth.passwordRequired')
+    firstInvalid = firstInvalid ?? newPasswordRef.value
+  } else if (Array.from(form.value.new_password).length < 8) {
+    errors.new_password = t('profile.passwordTooShort')
+    firstInvalid = firstInvalid ?? newPasswordRef.value
+  }
+
+  if (form.value.new_password !== form.value.confirm_password) {
+    errors.confirm_password = t('profile.passwordsNotMatch')
+    firstInvalid = firstInvalid ?? confirmPasswordRef.value
+  }
+
+  if (firstInvalid) {
+    await nextTick()
+    focusField(firstInvalid)
     return
   }
 
@@ -109,7 +252,9 @@ const handleChangePassword = async () => {
     form.value = { old_password: '', new_password: '', confirm_password: '' }
     appStore.showSuccess(t('profile.passwordChangeSuccess'))
   } catch (error: unknown) {
-    appStore.showError(extractApiErrorMessage(error, t('profile.passwordChangeFailed')))
+    const message = extractApiErrorMessage(error, t('profile.passwordChangeFailed'))
+    formError.value = message
+    appStore.showError(message)
   } finally {
     loading.value = false
   }

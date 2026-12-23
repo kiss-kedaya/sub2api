@@ -39,7 +39,7 @@
 
         <!-- Client Tabs -->
         <div v-if="clientTabs.length" class="overflow-x-auto border-b border-default">
-          <nav ref="clientTablistRef" class="-mb-px flex min-w-max gap-4 sm:gap-6" role="tablist" aria-label="Client">
+          <nav ref="clientTablistRef" class="-mb-px flex min-w-max gap-4 sm:gap-6" role="tablist" :aria-label="t('keys.useKeyModal.clientTabsAria')">
             <button
               v-for="(tab, index) in clientTabs"
               :key="tab.id"
@@ -156,7 +156,7 @@
 
         <!-- OS/Shell Tabs -->
         <div v-if="showShellTabs" class="overflow-x-auto border-b border-default">
-          <nav ref="shellTablistRef" class="-mb-px flex min-w-max gap-4" role="tablist" aria-label="Tabs">
+          <nav ref="shellTablistRef" class="-mb-px flex min-w-max gap-4" role="tablist" :aria-label="t('keys.useKeyModal.shellTabsAria')">
             <button
               v-for="(tab, index) in currentTabs"
               :key="tab.id"

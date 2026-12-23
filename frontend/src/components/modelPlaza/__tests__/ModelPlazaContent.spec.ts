@@ -217,4 +217,38 @@ describe('ModelPlazaContent', () => {
     })
     expect(defaultWrapper.findAll('[data-testid="group-name"]').map((n) => n.text())).toEqual(['Cheap', 'Expensive'])
   })
+
+  it('hides UserPageHeader when embedded, shows skeleton while loading, and provides inline retry on error', async () => {
+    const loadingWrapper = mount(ModelPlazaContent, {
+      props: { loading: true, embedded: true, response: null },
+      global: {
+        stubs: {
+          UserPageHeader: { template: '<div data-testid="plaza-header" />' },
+          Icon: true,
+          PlazaFilterBar: true,
+          PlazaGroupSection: true,
+        },
+      },
+    })
+    expect(loadingWrapper.find('[data-testid="plaza-header"]').exists()).toBe(false)
+    expect(loadingWrapper.find('[data-testid="plaza-loading-skeleton"]').exists()).toBe(true)
+    loadingWrapper.unmount()
+
+    const onRetry = vi.fn()
+    const errorWrapper = mount(ModelPlazaContent, {
+      props: { loading: false, error: true, response: null, onRetry },
+      global: {
+        stubs: {
+          UserPageHeader: { template: '<div data-testid="plaza-header" />' },
+          Icon: true,
+          PlazaFilterBar: true,
+          PlazaGroupSection: true,
+        },
+      },
+    })
+    expect(errorWrapper.find('[data-testid="plaza-header"]').exists()).toBe(true)
+    await errorWrapper.get('[data-testid="plaza-retry-btn"]').trigger('click')
+    expect(onRetry).toHaveBeenCalledTimes(1)
+    errorWrapper.unmount()
+  })
 })

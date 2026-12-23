@@ -200,9 +200,10 @@ describe('TicketsView requester statistics availability', () => {
     expect(combined).toContain('text-success')
     expect(combined).toContain('overscroll-contain')
     const spinMatches = combined.match(/animate-spin/g) || []
-    expect(spinMatches).toHaveLength(5)
+    expect(spinMatches).toHaveLength(4)
     const guardedMatches = combined.match(/animate-spin motion-reduce:animate-none/g) || []
-    expect(guardedMatches).toHaveLength(5)
+    expect(guardedMatches).toHaveLength(4)
+    expect(source).toContain('ticket-detail-skeleton')
     expect(combined).toContain('@media (pointer: coarse), (max-width: 767px)')
     expect(combined).toContain('font-size: 16px;')
   })

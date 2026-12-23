@@ -9,26 +9,17 @@
           :description="t('admin.users.description')"
         >
           <template #actions>
-            <UButton class="max-sm:flex-1 max-sm:justify-center pointer-coarse:min-h-10" icon="i-lucide-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
+            <UButton class="max-sm:flex-1 max-sm:justify-center max-sm:min-h-11 pointer-coarse:min-h-11" icon="i-lucide-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
           </template>
         </AdminPageHeader>
         <PageToolbar>
           <template #left>
-            <UInput
+            <SearchInput
               v-model="searchQuery"
-              type="search"
-              name="admin-users-search"
-              autocomplete="off"
-              autocorrect="off"
-              autocapitalize="off"
-              spellcheck="false"
-              data-lpignore="true"
-              data-1p-ignore="true"
-              data-form-type="other"
-              icon="i-lucide-search"
               :placeholder="t('admin.users.searchUsers')"
-              class="w-full sm:w-80"
-              @update:model-value="handleSearch"
+              class="w-full sm:w-80 max-sm:[&_input]:min-h-11"
+              @search="handleSearch"
+              @submit="handleSearch"
             />
 
             <div v-if="visibleFilters.has('role')" class="w-[calc(50%-0.25rem)] sm:w-36">
@@ -56,7 +47,8 @@
             </div>
 
             <label
-              class="inline-flex min-h-9 cursor-pointer select-none items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors"
+              v-if="filters.status === ''"
+              class="inline-flex min-h-11 cursor-pointer select-none items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors sm:min-h-9"
               :class="
                 filters.hideDisabled
                   ? 'border-primary/40 bg-primary/10 text-primary'
@@ -73,7 +65,7 @@
               />
             </label>
 
-            <div v-if="visibleFilters.has('group')" class="w-44">
+            <div v-if="visibleFilters.has('group')" class="w-full sm:w-44">
               <Select
                 v-model="filters.group"
                 :options="groupFilterOptions"
@@ -85,7 +77,7 @@
               />
             </div>
 
-            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-44">
+            <div v-if="visibleFilters.has('apiKeyGroup')" class="w-full sm:w-44">
               <Select
                 v-model="filters.apiKeyGroup"
                 :options="apiKeyGroupFilterOptions"
@@ -97,7 +89,7 @@
 
             <!-- Dynamic attribute filters -->
             <template v-for="(value, attrId) in activeAttributeFilters" :key="attrId">
-              <div v-if="visibleFilters.has(`attr_${attrId}`)" class="w-36">
+              <div v-if="visibleFilters.has(`attr_${attrId}`)" class="w-full sm:w-36">
                 <Select
                   v-if="['select', 'multi_select'].includes(getAttributeDefinition(Number(attrId))?.type || '')"
                   :model-value="value"
@@ -112,12 +104,38 @@
                   :model-value="value"
                   :type="getAttributeDefinition(Number(attrId))?.type === 'number' ? 'number' : 'text'"
                   :placeholder="getAttributeDefinitionName(Number(attrId))"
-                  class="w-full"
-                  @update:model-value="(val: string | number | null) => updateAttributeFilter(Number(attrId), String(val ?? ''))"
-                  @keyup.enter="applyFilter"
-                />
+                  class="w-full max-sm:[&_input]:min-h-11"
+                  @update:model-value="(val: string | number | null) => { updateAttributeFilter(Number(attrId), String(val ?? '')); scheduleAttributeFilterApply() }"
+                  @blur="flushAttributeFilterApply"
+                  @keyup.enter="flushAttributeFilterApply"
+                >
+                  <template v-if="value" #trailing>
+                    <button
+                      type="button"
+                      class="inline-flex size-6 items-center justify-center rounded text-dimmed hover:text-highlighted"
+                      :aria-label="t('common.clear')"
+                      @mousedown.prevent
+                      @click="clearSingleAttributeFilter(Number(attrId))"
+                    >
+                      <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                    </button>
+                  </template>
+                </UInput>
               </div>
             </template>
+
+            <UButton
+              v-if="activeUserFilterCount > 0"
+              color="neutral"
+              variant="ghost"
+              icon="i-lucide-rotate-ccw"
+              class="max-sm:min-h-11"
+              data-testid="admin-users-reset-filters"
+              @click="resetAllUserFilters"
+            >
+              {{ t('common.reset') }}
+              <UBadge color="primary" variant="soft" size="sm">{{ activeUserFilterCount }}</UBadge>
+            </UButton>
           </template>
           <template #right>
             <template v-if="selectedCount > 0">
@@ -152,9 +170,9 @@
               variant="outline"
               icon="i-lucide-refresh-cw"
               square
-              class="pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+              class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               :disabled="loading"
-              :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
+              :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
               :title="t('common.refresh')"
               :aria-label="t('common.refresh')"
               @click="loadUsers"
@@ -164,7 +182,7 @@
                 color="neutral"
                 variant="outline"
                 icon="i-lucide-list-filter"
-                class="max-sm:px-1.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+                class="max-sm:min-h-11 max-sm:min-w-11 max-sm:px-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 :title="t('admin.users.filterSettings')"
                 :aria-label="t('admin.users.filterSettings')"
               >
@@ -176,7 +194,7 @@
                 color="neutral"
                 variant="outline"
                 trailing-icon="i-lucide-settings-2"
-                class="max-sm:px-1.5 pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+                class="max-sm:min-h-11 max-sm:min-w-11 max-sm:px-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 :title="t('admin.users.displayColumns')"
                 :aria-label="t('admin.users.displayColumns')"
               >
@@ -188,7 +206,7 @@
               variant="outline"
               icon="i-lucide-tags"
               square
-              class="pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+              class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               :title="t('admin.users.attributes.configButton')"
               :aria-label="t('admin.users.attributes.configButton')"
               @click="showAttributesModal = true"
@@ -561,6 +579,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'
 import { buildApiKeyGroupFilterOptions } from './apiKeyGroupFilterOptions'
 import UserConcurrencyCell from '@/components/user/UserConcurrencyCell.vue'
@@ -1640,6 +1659,62 @@ const updateAttributeFilter = (attrId: number, value: string) => {
   activeAttributeFilters[attrId] = value
 }
 
+let attributeFilterTimer: ReturnType<typeof setTimeout> | null = null
+const scheduleAttributeFilterApply = () => {
+  if (attributeFilterTimer) clearTimeout(attributeFilterTimer)
+  attributeFilterTimer = setTimeout(() => {
+    attributeFilterTimer = null
+    pagination.page = 1
+    applyFilter()
+  }, 300)
+}
+
+const flushAttributeFilterApply = () => {
+  if (attributeFilterTimer) {
+    clearTimeout(attributeFilterTimer)
+    attributeFilterTimer = null
+  }
+  pagination.page = 1
+  applyFilter()
+}
+
+const clearSingleAttributeFilter = (attrId: number) => {
+  activeAttributeFilters[attrId] = ''
+  flushAttributeFilterApply()
+}
+
+const activeUserFilterCount = computed(() => {
+  let count = 0
+  if (searchQuery.value.trim()) count += 1
+  if (filters.role) count += 1
+  if (filters.status) count += 1
+  if (filters.hideDisabled) count += 1
+  if (filters.group) count += 1
+  if (filters.apiKeyGroup != null) count += 1
+  for (const val of Object.values(activeAttributeFilters)) {
+    if (String(val ?? '').trim()) count += 1
+  }
+  return count
+})
+
+const resetAllUserFilters = () => {
+  if (attributeFilterTimer) {
+    clearTimeout(attributeFilterTimer)
+    attributeFilterTimer = null
+  }
+  searchQuery.value = ''
+  filters.role = ''
+  filters.status = ''
+  filters.hideDisabled = false
+  filters.group = ''
+  filters.apiKeyGroup = null
+  for (const key of Object.keys(activeAttributeFilters)) {
+    activeAttributeFilters[Number(key)] = ''
+  }
+  pagination.page = 1
+  applyFilter()
+}
+
 // Apply filter and save to localStorage
 const applyFilter = () => {
   saveFiltersToStorage()
@@ -1656,7 +1731,7 @@ const handleHideDisabledChange = (val: boolean) => {
 }
 
 const handleStatusFilterChange = () => {
-  if (filters.status === 'disabled' && filters.hideDisabled) {
+  if (filters.status !== '' && filters.hideDisabled) {
     filters.hideDisabled = false
   }
   pagination.page = 1

@@ -127,7 +127,7 @@
               </div>
               <div class="min-w-0 space-y-0.5">
                 <code
-                  class="inline-block rounded-md bg-default px-2 py-0.5 font-mono text-xs font-semibold text-highlighted ring ring-inset ring-default"
+                  class="inline-block max-w-full wrap-anywhere rounded-md bg-default px-2 py-0.5 font-mono text-xs font-semibold text-highlighted ring ring-inset ring-default"
                   data-test="personal-api-key-prefix"
                 >{{ status.key_prefix }}</code>
                 <p class="text-xs text-muted">
@@ -146,7 +146,7 @@
               :variant="status.allow_api_key_write ? 'outline' : 'soft'"
               size="xs"
               :icon="status.allow_api_key_write ? 'i-lucide-shield-minus' : 'i-lucide-shield-plus'"
-              class="shrink-0"
+              class="shrink-0 max-sm:min-h-11 max-sm:px-3"
               :disabled="submitting || deleting"
               data-test="personal-api-key-toggle-write"
               @pointerenter="prefetchFactors"
@@ -531,7 +531,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default/70 bg-muted/50 px-3.5 py-2">
             <div class="flex items-center gap-2">
               <span class="font-mono text-[11px] font-semibold uppercase tracking-wider text-muted">
-                Personal API Key
+                {{ t('profile.personalApiKey.title') }}
               </span>
               <UBadge
                 :color="status?.allow_api_key_write ? 'warning' : 'info'"

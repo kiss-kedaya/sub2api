@@ -12,24 +12,32 @@
         data-testid="profile-tabs-toolbar"
         class="profile-tabs-toolbar sticky top-0 z-20 flex min-h-12 items-center border-b border-default bg-(--app-page-bg)/90 px-1 backdrop-blur-md [@media(prefers-reduced-transparency:reduce)]:bg-(--app-page-bg) [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
       >
-        <UTabs
-          :model-value="activeTab"
-          :items="profileTabItems"
-          :content="false"
-          variant="link"
-          size="sm"
-          class="min-w-0 flex-1"
-          :ui="{
-            list: 'overflow-x-auto overflow-y-hidden border-b-0 p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-md:pe-6 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] md:pe-0',
-            trigger: 'shrink-0 py-3',
-            indicator: 'bottom-0',
-          }"
-          @update:model-value="selectProfileTab($event as ProfileTab)"
+        <div
+          ref="tabsScrollRef"
+          class="profile-tabs-scroll min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          :data-fade-start="tabsFadeStart ? 'true' : undefined"
+          :data-fade-end="tabsFadeEnd ? 'true' : undefined"
+          @scroll.passive="updateTabsFade"
         >
-          <template #default="{ item }">
-            <span :id="`profile-tab-${item.value}`">{{ item.label }}</span>
-          </template>
-        </UTabs>
+          <UTabs
+            :model-value="activeTab"
+            :items="profileTabItems"
+            :content="false"
+            variant="link"
+            size="sm"
+            class="w-max"
+            :ui="{
+              list: 'border-b-0 p-0 flex-nowrap w-max overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+              trigger: 'shrink-0 py-3',
+              indicator: 'bottom-0',
+            }"
+            @update:model-value="selectProfileTab($event as ProfileTab)"
+          >
+            <template #default="{ item }">
+              <span :id="`profile-tab-${item.value}`">{{ item.label }}</span>
+            </template>
+          </UTabs>
+        </div>
       </div>
 
       <!-- Tab: Profile Basics -->
@@ -145,7 +153,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TabsItem } from '@nuxt/ui'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
@@ -370,10 +378,27 @@ watch(
   { flush: 'post' },
 )
 
+const tabsScrollRef = ref<HTMLElement | null>(null)
+const tabsFadeStart = ref(false)
+const tabsFadeEnd = ref(false)
+
+function updateTabsFade(): void {
+  const el = tabsScrollRef.value
+  if (!el) {
+    tabsFadeStart.value = false
+    tabsFadeEnd.value = false
+    return
+  }
+  tabsFadeStart.value = el.scrollLeft > 2
+  tabsFadeEnd.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
+}
+
 onMounted(async () => {
   syncTabFromRoute()
   await nextTick()
   scrollActiveTabIntoView()
+  updateTabsFade()
+  window.addEventListener('resize', updateTabsFade)
 
   const profileRefresh = authStore.refreshUser({ force: true }).catch((error) => {
     console.error('Failed to refresh profile:', error)
@@ -388,5 +413,28 @@ onMounted(async () => {
     })
 
   await Promise.all([profileRefresh, settingsLoad])
+  await nextTick()
+  updateTabsFade()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateTabsFade)
 })
 </script>
+
+<style scoped>
+.profile-tabs-scroll[data-fade-start='true']:not([data-fade-end='true']) {
+  mask-image: linear-gradient(to right, transparent, #000 24px);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px);
+}
+
+.profile-tabs-scroll[data-fade-end='true']:not([data-fade-start='true']) {
+  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
+}
+
+.profile-tabs-scroll[data-fade-start='true'][data-fade-end='true'] {
+  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+}
+</style>

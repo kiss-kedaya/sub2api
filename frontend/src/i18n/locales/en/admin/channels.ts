@@ -41,6 +41,8 @@ export default {
       displayColumns: 'Display',
       noChannelsYet: 'No Channels Yet',
       createFirstChannel: 'Create your first channel to manage model pricing',
+      noMatchingChannels: 'No matching channels',
+      noMatchingChannelsHint: 'Try adjusting your search or status filter, or reset filters to see all channels',
       loadError: 'Failed to load channels',
       loadGroupsError: 'Failed to load groups, please try again',
       createSuccess: 'Channel created',

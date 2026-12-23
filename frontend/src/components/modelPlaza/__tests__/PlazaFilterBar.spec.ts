@@ -54,7 +54,7 @@ function mountBar(props: Record<string, unknown> = {}) {
 }
 
 describe('PlazaFilterBar faceted filters', () => {
-  it('keeps unmatched platforms, groups and rates disabled instead of hiding them', () => {
+  it('keeps all platforms, groups and rates selectable and auto-relaxes conflicting filters', async () => {
     const byGroup = mountBar({ groupId: 2 })
     const platforms = byGroup.findAll('.plaza-seg-item')
     expect(platforms.map((button) => button.text().replace(/\s+/g, ' ').trim())).toEqual([
@@ -63,25 +63,36 @@ describe('PlazaFilterBar faceted filters', () => {
       'openai',
       'grok',
     ])
-    expect(platforms[1].attributes('disabled')).toBeDefined()
+    expect(platforms[1].attributes('disabled')).toBeUndefined()
     expect(platforms[2].attributes('disabled')).toBeUndefined()
-    expect(platforms[3].attributes('disabled')).toBeDefined()
+    expect(platforms[3].attributes('disabled')).toBeUndefined()
+
+    // Clicking a conflicting platform relaxes groupId back to 'all' instead of locking out.
+    await platforms[1].trigger('click')
+    expect(byGroup.emitted('update:platform')?.at(-1)).toEqual(['anthropic'])
+    expect(byGroup.emitted('update:groupId')?.at(-1)).toEqual(['all'])
 
     const byPlatform = mountBar({ platform: 'openai' })
     const groupButtons = byPlatform.get('[aria-label="modelPlaza.filters.groupLabel"]').findAll('button')
-    expect(groupButtons.map((button) => button.text())).toEqual(['modelPlaza.filters.groupLabel', 'Claude', 'GPT', 'Grok'])
-    expect(groupButtons[1].attributes('disabled')).toBeDefined()
+    expect(groupButtons.map((button) => button.text())).toEqual(['modelPlaza.filters.allGroups', 'Claude', 'GPT', 'Grok'])
+    expect(groupButtons[1].attributes('disabled')).toBeUndefined()
     expect(groupButtons[2].attributes('disabled')).toBeUndefined()
 
+    await groupButtons[1].trigger('click')
+    expect(byPlatform.emitted('update:groupId')?.at(-1)).toEqual([1])
+    expect(byPlatform.emitted('update:platform')?.at(-1)).toEqual(['all'])
+
     const rateButtons = byPlatform.get('[aria-label="modelPlaza.filters.rateLabel"]').findAll('button')
-    expect(rateButtons.map((button) => button.text())).toEqual(['modelPlaza.filters.rateLabel', '0.07x', '1x'])
+    expect(rateButtons.map((button) => button.text())).toEqual(['modelPlaza.filters.allRates', '0.07x', '1x'])
     expect(rateButtons[1].attributes('disabled')).toBeUndefined()
-    expect(rateButtons[2].attributes('disabled')).toBeDefined()
+    expect(rateButtons[2].attributes('disabled')).toBeUndefined()
   })
 
-  it('emits compact toolbar changes without dropping the all option', async () => {
+  it('emits compact toolbar changes and exposes reset button when filters are active', async () => {
     const wrapper = mountBar()
-    await wrapper.get('.plaza-search-input').setValue('gpt-5')
+    expect(wrapper.find('[data-testid="plaza-reset-filters"]').exists()).toBe(false)
+
+    await wrapper.get('.plaza-search input').setValue('gpt-5')
     expect(wrapper.emitted('update:search')?.at(-1)).toEqual(['gpt-5'])
     await wrapper.get('[aria-label="modelPlaza.filters.groupLabel"]').get('[data-option="2"]').trigger('click')
     expect(wrapper.emitted('update:groupId')?.at(-1)).toEqual([2])
@@ -89,5 +100,9 @@ describe('PlazaFilterBar faceted filters', () => {
     expect(wrapper.emitted('update:rate')?.at(-1)).toEqual([0.07])
     await wrapper.get('.plaza-seg-item[aria-checked="true"]').trigger('click')
     expect(wrapper.emitted('update:platform')?.at(-1)).toEqual(['all'])
+
+    const activeBar = mountBar({ platform: 'openai', search: 'gpt' })
+    await activeBar.get('[data-testid="plaza-reset-filters"]').trigger('click')
+    expect(activeBar.emitted('reset')).toHaveLength(1)
   })
 })

@@ -66,6 +66,16 @@
 
         <!-- Form State -->
         <form v-else key="form" @submit.prevent="handleSubmit" class="space-y-5">
+          <UAlert
+            v-if="errorMessage"
+            role="alert"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-circle-alert"
+            :description="errorMessage"
+            data-testid="forgot-password-error-alert"
+          />
+
           <!-- Email Input -->
           <div>
             <label for="email" class="input-label">
@@ -91,7 +101,7 @@
                 class="input pl-11"
                 :class="{ 'input-error': errors.email }"
                 :placeholder="t('auth.emailPlaceholder')"
-                @input="errors.email = ''"
+                @input="errors.email = ''; errorMessage = ''"
               />
             </div>
             <Transition name="fade">

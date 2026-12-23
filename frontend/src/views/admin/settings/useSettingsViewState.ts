@@ -1079,7 +1079,7 @@ export function useSettingsViewState() {
     invoice_api_key_configured: false,
     invoice_fee_surcharge_percent: 1,
     invoice_cny_to_balance_rate: 0,
-    invoice_default_item: "技术服务费",
+    invoice_default_item: t("admin.settings.invoice.defaultItemDefault"),
     invoice_min_amount_cny: 0.01,
     invoice_auto_approve_enabled: false,
     invoice_auto_approve_max_amount_cny: 0,
@@ -2695,19 +2695,46 @@ export function useSettingsViewState() {
     }
   }
 
-  function hasUnsavedSettingsEdits(): boolean {
+  function countUnsavedSettingsEdits(): number {
+    if (!hasHydratedSettings.value || loadFailed.value) {
+      return 0;
+    }
+    let count = 0;
     if (tablePageSizeOptionsInput.value !== loadedTablePageSizeOptionsInput.value) {
-      return true;
+      count += 1;
     }
     if (registrationEmailSuffixWhitelistDraft.value.trim() !== "") {
-      return true;
+      count += 1;
     }
     const currentPayload = buildSettingsPayload();
-    return Object.entries(currentPayload).some(
-      ([key, value]) =>
+    for (const [key, value] of Object.entries(currentPayload)) {
+      if (
         stableSettingsValue(value) !==
-        stableSettingsValue(loadedSettingsPayload.value[key]),
-    );
+        stableSettingsValue(loadedSettingsPayload.value[key])
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  function hasUnsavedSettingsEdits(): boolean {
+    return countUnsavedSettingsEdits() > 0;
+  }
+
+  const unsavedChangesCount = computed(() => countUnsavedSettingsEdits());
+  const hasUnsavedChanges = computed(() => unsavedChangesCount.value > 0);
+
+  function discardSettingsEdits(): void {
+    if (Object.keys(loadedSettingsSnapshot.value).length > 0) {
+      applySettingsToForm(loadedSettingsSnapshot.value as unknown as SystemSettings);
+    }
+    tablePageSizeOptionsInput.value = loadedTablePageSizeOptionsInput.value;
+    registrationEmailSuffixWhitelistDraft.value = "";
+    form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
+    loadedSettingsPayload.value = JSON.parse(
+      JSON.stringify(buildSettingsPayload()),
+    ) as Record<string, unknown>;
   }
 
   async function loadSettings(silent = false) {
@@ -3181,7 +3208,7 @@ export function useSettingsViewState() {
           Number(form.invoice_fee_surcharge_percent) || 0,
         invoice_cny_to_balance_rate:
           Number(form.invoice_cny_to_balance_rate) || 0,
-        invoice_default_item: form.invoice_default_item.trim() || "技术服务费",
+        invoice_default_item: form.invoice_default_item.trim() || t("admin.settings.invoice.defaultItemDefault"),
         invoice_min_amount_cny: Math.max(
           0.01,
           Number(form.invoice_min_amount_cny) || 0.01,
@@ -4471,7 +4498,7 @@ export function useSettingsViewState() {
       invoice_clear_api_key: Boolean(form.invoice_clear_api_key),
       invoice_fee_surcharge_percent: Number(form.invoice_fee_surcharge_percent ?? 1),
       invoice_cny_to_balance_rate: Number(form.invoice_cny_to_balance_rate ?? 0),
-      invoice_default_item: String(form.invoice_default_item || "技术服务费"),
+      invoice_default_item: String(form.invoice_default_item || t("admin.settings.invoice.defaultItemDefault")),
       invoice_min_amount_cny: Number(form.invoice_min_amount_cny ?? 0.01),
       invoice_auto_approve_enabled: Boolean(form.invoice_auto_approve_enabled),
       invoice_auto_approve_max_amount_cny: Number(
@@ -5487,6 +5514,9 @@ export function useSettingsViewState() {
     handleWeChatOpenEnabledChange,
     hasAnyPaymentTypeEnabled,
     hasOpenAIFastPolicyTargetModels,
+    hasUnsavedChanges,
+    unsavedChangesCount,
+    discardSettingsEdits,
     invoiceFormModel,
     isPaymentTypeEnabled,
     isZhLocale,

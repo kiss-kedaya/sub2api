@@ -178,7 +178,7 @@
               color="warning"
               variant="outline"
               icon="i-lucide-list-checks"
-              class="max-sm:h-9 max-sm:min-h-9"
+              class="max-sm:min-h-11"
               data-test="keys-rotation-process"
               @click="startRotationRemediation"
             >
@@ -188,7 +188,7 @@
               color="neutral"
               variant="outline"
               square
-              class="max-sm:h-9 max-sm:w-9 max-sm:justify-center"
+              class="max-sm:min-h-11 max-sm:min-w-11 max-sm:justify-center"
               icon="i-lucide-refresh-cw"
               :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
               :disabled="loading"
@@ -196,12 +196,12 @@
               :aria-label="t('common.refresh')"
               @click="() => loadApiKeys()"
             />
-            <div class="relative" ref="columnDropdownRef">
+            <div class="relative hidden sm:block" ref="columnDropdownRef">
               <UButton
                 color="neutral"
                 variant="outline"
                 square
-                class="max-sm:h-9 max-sm:w-9 max-sm:justify-center"
+                class="max-sm:min-h-11 max-sm:min-w-11 max-sm:justify-center"
                 icon="i-lucide-columns-3"
                 :title="t('keys.columnSettings')"
                 :aria-label="t('keys.columnSettings')"
@@ -233,7 +233,7 @@
                       size="xs"
                       color="neutral"
                       variant="ghost"
-                      class="max-sm:min-h-9"
+                      class="max-sm:min-h-11"
                       @click="resetColumns"
                     >{{ t('common.reset') }}</UButton>
                   </div>
@@ -251,6 +251,22 @@
                 </div>
               </Teleport>
             </div>
+            <UDropdownMenu
+              :items="mobileSecondaryActionItems"
+              :content="{ align: 'end' }"
+              class="sm:hidden"
+            >
+              <UButton
+                color="neutral"
+                variant="outline"
+                square
+                icon="i-lucide-ellipsis"
+                class="min-h-11 min-w-11 justify-center"
+                :title="t('common.more')"
+                :aria-label="t('common.more')"
+                data-test="keys-mobile-more-menu"
+              />
+            </UDropdownMenu>
             <UButton
               type="button"
               color="neutral"
@@ -275,7 +291,7 @@
               class="shrink-0 max-sm:order-last max-sm:w-full"
               data-test="keys-agent-setup-pill"
             />
-            <UButton v-if="!isTeamScope" icon="i-lucide-plus" data-tour="keys-create-btn" data-ignore-tap-target class="max-sm:ml-auto max-sm:h-9 max-sm:min-h-9 lg:min-h-8" @click="openCreateModal">
+            <UButton v-if="!isTeamScope" icon="i-lucide-plus" data-tour="keys-create-btn" class="max-sm:ml-auto max-sm:min-h-11 lg:min-h-8" @click="openCreateModal">
               {{ t('keys.createKey') }}
             </UButton>
           </template>
@@ -3988,24 +4004,43 @@ function formatResetTime(resetAt: string | null): string {
   return `${mins}m`
 }
 
-/** 支持从文档等入口携带 ?action=create 直达创建弹窗，并在消费后清理查询参数避免刷新重复弹出。 */
+const mobileSecondaryActionItems = computed(() => [
+  [
+    {
+      label: t('keys.agentGuide'),
+      icon: 'i-lucide-book-open',
+      onSelect: () => openAgentGuide(),
+    },
+    {
+      label: t('keys.columnSettings'),
+      icon: 'i-lucide-columns-3',
+      onSelect: () => toggleColumnDropdown(),
+    },
+  ],
+])
+
+/** 支持从 Dashboard/文档等入口携带 ?create=1 或 ?action=create 直达创建弹窗，并在消费后清理查询参数避免刷新重复弹出。 */
 const consumeQuickCreateQuery = () => {
   if (!route) return
   const rawAction = route.query.action
   const action = Array.isArray(rawAction) ? rawAction[0] : rawAction
-  if (action !== 'create') return
-  if (!showCreateModal.value && !showEditModal.value) {
+  const rawCreate = route.query.create
+  const createFlag = Array.isArray(rawCreate) ? rawCreate[0] : rawCreate
+  const shouldCreate = action === 'create' || createFlag === '1' || createFlag === 'true'
+  if (!shouldCreate) return
+  if (!isTeamScope.value && !showCreateModal.value && !showEditModal.value) {
     openCreateModal()
   }
   if (router) {
     const nextQuery = { ...route.query }
     delete nextQuery.action
+    delete nextQuery.create
     void router.replace({ path: route.path, query: nextQuery, hash: route.hash }).catch(() => {})
   }
 }
 
 watch(
-  () => route?.query.action,
+  [() => route?.query.action, () => route?.query.create],
   () => {
     consumeQuickCreateQuery()
   },

@@ -241,6 +241,7 @@ export default {
     newApiInfoTitle: 'Redeem-code top-up for New API',
     newApiInfoDesc: 'New API sites support code redemption via /api/user/topup. Sub2API online checkout and subscription plans are hidden automatically.',
     paymentCreated: 'Payment entry created; complete it before it expires',
+    paymentQrAlt: 'Payment QR code',
     qrPayload: 'QR payload',
     expires: 'Expires',
     rechargeTitle: 'Recharge',

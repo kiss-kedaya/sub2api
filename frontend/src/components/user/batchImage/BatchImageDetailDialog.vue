@@ -50,8 +50,8 @@
           </colgroup>
           <thead class="bg-muted">
             <tr>
-              <th class="px-3 py-3 text-center text-sm font-medium text-muted">Custom ID</th>
-              <th class="px-3 py-3 text-left text-sm font-medium text-muted">Prompt</th>
+              <th class="px-3 py-3 text-center text-sm font-medium text-muted">{{ t('batchImage.detail.customId') }}</th>
+              <th class="px-3 py-3 text-left text-sm font-medium text-muted">{{ t('batchImage.detail.prompt') }}</th>
               <th class="px-3 py-3 text-center text-sm font-medium text-muted">{{ t('common.status') }}</th>
               <th class="px-3 py-3 text-center text-sm font-medium text-muted">{{ t('batchImage.detail.preview') }}</th>
               <th class="px-3 py-3 text-center text-sm font-medium text-muted">{{ t('batchImage.detail.result') }}</th>

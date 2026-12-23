@@ -13,7 +13,12 @@
     </template>
 
     <template #leading>
-      <UDashboardSidebarCollapse data-test="sidebar-collapse" class="-ms-1.5" />
+      <UDashboardSidebarCollapse
+        data-test="sidebar-collapse"
+        class="-ms-1.5"
+        :title="sidebarCollapseTitle"
+        :aria-label="sidebarCollapseTitle"
+      />
     </template>
 
     <template #title>
@@ -51,25 +56,44 @@
         @click="colorMode.toggle()"
       />
 
-      <!-- Balance; hover or focus shows available / frozen / total.
-           The ring around it shows the refresh: it flashes while the number is being fetched, then breathes
-           light green (see data-sync in the style block). -->
+      <!-- Balance; hidden on expanded desktop when the sidebar already displays the user's balance card.
+           Opens on 500ms hover (with 200ms leave buffer) or click/tap, and toggles closed cleanly on touch. -->
       <div
         v-if="showHeaderBalance"
+        ref="headerBalanceRef"
         class="header-balance group relative hidden items-center gap-1.5 sm:flex"
-        :class="{ 'header-balance--dismissed': balancePopoverDismissed }"
+        :class="[
+          hideHeaderBalanceOnExpandedDesktop ? 'lg:hidden' : '',
+          {
+            'header-balance--open': balancePopoverOpen,
+            'header-balance--dismissed': balancePopoverDismissed,
+          },
+        ]"
         tabindex="0"
+        role="button"
+        :aria-expanded="balancePopoverOpen"
         :data-sync="balanceSync"
         :aria-busy="balanceSync === 'loading'"
         :style="{ '--balance-flash': `${FLASH_CYCLE_MS}ms` }"
         :aria-label="`${balanceAvailableText} ${formatHeaderMoney(availableBalance)}`"
-        @mouseleave="balancePopoverDismissed = false"
-        @focusin="balancePopoverDismissed = false"
+        @mouseenter="onBalanceMouseEnter"
+        @mouseleave="onBalanceMouseLeave"
+        @click="onBalanceClick"
+        @keydown.enter.prevent="onBalanceClick"
+        @keydown.space.prevent="onBalanceClick"
+        @keydown.esc.stop="closeBalancePopover"
+        @focusout="onBalanceFocusOut"
       >
         <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-dimmed" />
         <span class="header-balance-value">{{ formatHeaderMoney(availableBalance) }}</span>
         <span v-if="frozenBalance > 0" class="header-balance-frozen hidden xl:inline">{{ balanceFrozenLabel }}</span>
-        <div class="header-balance-detail">
+        <div
+          class="header-balance-detail"
+          data-testid="header-balance-detail"
+          @mouseenter="cancelBalanceCloseTimer"
+          @mouseleave="onBalanceMouseLeave"
+          @click.stop
+        >
           <div class="flex items-center justify-between">
             <span class="text-muted">{{ balanceAvailableText }}</span>
             <span class="font-medium text-highlighted">{{ formatHeaderMoney(availableBalance) }}</span>
@@ -132,7 +156,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useLocale } from '@nuxt/ui/composables/useLocale'
@@ -157,6 +181,15 @@ const frame = useDashboardFrame()
 const user = computed(() => authStore.user)
 const isAdminRoute = computed(() => route.path === '/admin' || route.path.startsWith('/admin/'))
 const showHeaderBalance = computed(() => Boolean(user.value) && !(authStore.isAdmin && isAdminRoute.value))
+const sidebarShowsBalanceCard = computed(
+  () => Boolean(user.value) && !authStore.isAdmin && !authStore.isSimpleMode && !appStore.backendModeEnabled
+)
+const hideHeaderBalanceOnExpandedDesktop = computed(
+  () => sidebarShowsBalanceCard.value && !appStore.sidebarCollapsed
+)
+const isMacPlatform = typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent || '')
+const sidebarShortcutText = isMacPlatform ? '⌘\\' : 'Ctrl+\\'
+const sidebarCollapseTitle = computed(() => `${t('common.toggleMenu')} (${sidebarShortcutText})`)
 const balanceSync = useBalanceSyncIndicator(() => authStore.userSyncState)
 const availableBalance = computed(() => Number(user.value?.balance || 0))
 const frozenBalance = computed(() => Number(user.value?.frozen_balance || 0))
@@ -165,23 +198,19 @@ const subsiteBonusBalance = computed(() =>
   Number(user.value?.bonus_balance ?? user.value?.subsite_bonus_balance ?? 0)
 )
 const showSubsiteBonus = computed(() => subsiteBonusBalance.value > 0)
-const balanceAvailableText = computed(() => t('common.availableBalance') === 'common.availableBalance' ? '可用余额' : t('common.availableBalance'))
-const balanceFrozenText = computed(() => t('common.frozenBalance') === 'common.frozenBalance' ? '冻结金额' : t('common.frozenBalance'))
-const balanceTotalText = computed(() => t('common.totalBalance') === 'common.totalBalance' ? '总余额' : t('common.totalBalance'))
-const balanceSubsiteBonusText = computed(() => t('common.bonusBalance') === 'common.bonusBalance' ? '赠金余额' : t('common.bonusBalance'))
+const balanceAvailableText = computed(() => t('common.availableBalance'))
+const balanceFrozenText = computed(() => t('common.frozenBalance'))
+const balanceTotalText = computed(() => t('common.totalBalance'))
+const balanceSubsiteBonusText = computed(() => t('common.bonusBalance'))
 const balanceFrozenLabel = computed(() => `${balanceFrozenText.value} ${formatHeaderMoney(frozenBalance.value)}`)
-const headerT = (key: string, fallback: string) => {
-  const translated = t(key)
-  return translated === key ? fallback : translated
-}
-const quickRechargeHeading = computed(() => headerT('billing.rechargeChannels.quickHeading', '快捷充值'))
+const quickRechargeHeading = computed(() => t('common.quickRecharge.heading'))
 const headerRechargeLinks = computed(() => {
   if (!user.value || authStore.isAdmin || authStore.isSimpleMode || appStore.backendModeEnabled) return []
   const links: Array<{ to: string; label: string; icon: string; iconClass: string }> = []
   if (appStore.cachedPublicSettings?.payment_enabled !== false) {
     links.push({
       to: '/purchase',
-      label: headerT('billing.rechargeChannels.onlineTitle', '在线充值'),
+      label: t('common.quickRecharge.online'),
       icon: 'i-lucide-credit-card',
       iconClass: 'text-primary',
     })
@@ -189,29 +218,123 @@ const headerRechargeLinks = computed(() => {
   if (appStore.cachedPublicSettings?.crypto_enabled === true) {
     links.push({
       to: '/deposit',
-      label: headerT('billing.rechargeChannels.usdtTitle', 'USDT 充值'),
+      label: t('common.quickRecharge.usdt'),
       icon: 'i-lucide-wallet',
       iconClass: 'text-emerald-600 dark:text-emerald-400',
     })
   }
   links.push({
     to: '/redeem',
-    label: headerT('billing.useRedeemCode', '兑换码'),
+    label: t('common.quickRecharge.redeemCode'),
     icon: 'i-lucide-gift',
     iconClass: 'text-violet-600 dark:text-violet-400',
   })
   links.push({
     to: '/billing',
-    label: headerT('billing.title', '账单'),
+    label: t('common.quickRecharge.billing'),
     icon: 'i-lucide-receipt',
     iconClass: 'text-toned',
   })
   return links
 })
 
+const BALANCE_HOVER_OPEN_DELAY_MS = 500
+const BALANCE_HOVER_CLOSE_DELAY_MS = 200
+const headerBalanceRef = ref<HTMLElement | null>(null)
+const balancePopoverOpen = ref(false)
 const balancePopoverDismissed = ref(false)
+let balanceOpenTimer: ReturnType<typeof setTimeout> | null = null
+let balanceCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearBalanceTimers() {
+  if (balanceOpenTimer) {
+    clearTimeout(balanceOpenTimer)
+    balanceOpenTimer = null
+  }
+  if (balanceCloseTimer) {
+    clearTimeout(balanceCloseTimer)
+    balanceCloseTimer = null
+  }
+}
+
+function cancelBalanceCloseTimer() {
+  if (balanceCloseTimer) {
+    clearTimeout(balanceCloseTimer)
+    balanceCloseTimer = null
+  }
+}
+
+function isFineHoverPointer(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches
+}
+
+function onBalanceMouseEnter() {
+  balancePopoverDismissed.value = false
+  if (!isFineHoverPointer()) return
+  cancelBalanceCloseTimer()
+  if (balancePopoverOpen.value) return
+  if (balanceOpenTimer) clearTimeout(balanceOpenTimer)
+  balanceOpenTimer = setTimeout(() => {
+    balanceOpenTimer = null
+    balancePopoverOpen.value = true
+  }, BALANCE_HOVER_OPEN_DELAY_MS)
+}
+
+function onBalanceMouseLeave() {
+  if (balanceOpenTimer) {
+    clearTimeout(balanceOpenTimer)
+    balanceOpenTimer = null
+  }
+  if (!balancePopoverOpen.value) return
+  cancelBalanceCloseTimer()
+  balanceCloseTimer = setTimeout(() => {
+    balanceCloseTimer = null
+    balancePopoverOpen.value = false
+  }, BALANCE_HOVER_CLOSE_DELAY_MS)
+}
+
+function onBalanceClick() {
+  clearBalanceTimers()
+  balancePopoverDismissed.value = false
+  balancePopoverOpen.value = !balancePopoverOpen.value
+}
+
+function closeBalancePopover() {
+  clearBalanceTimers()
+  balancePopoverOpen.value = false
+  balancePopoverDismissed.value = true
+}
+
+function onBalanceFocusOut(event: FocusEvent) {
+  const related = event.relatedTarget as Node | null
+  if (related && headerBalanceRef.value?.contains(related)) return
+  onBalanceMouseLeave()
+}
+
+function handleDocumentPointerDown(event: PointerEvent) {
+  if (!balancePopoverOpen.value) return
+  const target = event.target as Node | null
+  if (target && headerBalanceRef.value?.contains(target)) return
+  balancePopoverOpen.value = false
+}
+
+onMounted(() => {
+  if (typeof document !== 'undefined') {
+    document.addEventListener('pointerdown', handleDocumentPointerDown)
+  }
+})
+
+onBeforeUnmount(() => {
+  clearBalanceTimers()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  }
+})
 
 function blurHeaderBalance() {
+  clearBalanceTimers()
+  balancePopoverOpen.value = false
   balancePopoverDismissed.value = true
   if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
     document.activeElement.blur()
@@ -439,14 +562,7 @@ function formatHeaderMoney(value: number) {
   height: 10px;
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .console-navbar .header-balance:hover .header-balance-detail {
-    display: block;
-  }
-}
-
-.console-navbar .header-balance:focus-visible .header-balance-detail,
-.console-navbar .header-balance:focus-within .header-balance-detail {
+.console-navbar .header-balance.header-balance--open .header-balance-detail {
   display: block;
 }
 

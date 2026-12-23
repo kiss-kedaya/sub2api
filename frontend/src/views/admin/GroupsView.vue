@@ -19,24 +19,15 @@
           </template>
         </AdminPageHeader>
         <PageToolbar>
-          <UInput
+          <SearchInput
             v-model="searchQuery"
-            type="search"
-            name="admin-groups-search"
-            autocomplete="off"
-            autocorrect="off"
-            autocapitalize="off"
-            spellcheck="false"
-            data-lpignore="true"
-            data-1p-ignore="true"
-            data-form-type="other"
-            icon="i-lucide-search"
             :placeholder="t('admin.groups.searchGroups')"
-            class="w-full sm:w-52 xl:w-60"
-            @input="handleSearch"
+            class="w-full sm:w-52 xl:w-60 max-sm:[&_input]:min-h-11"
+            @search="handleSearch"
+            @submit="handleSearch"
           />
           <UButton
-            class="md:hidden"
+            class="max-sm:min-h-11 md:hidden"
             icon="i-lucide-list-filter"
             color="neutral"
             variant="outline"
@@ -50,7 +41,7 @@
           <div
             :class="[
               groupFiltersExpanded ? 'grid' : 'hidden',
-              'w-[48rem] max-w-full grid-cols-2 gap-2 max-[359px]:grid-cols-1 md:flex md:w-auto md:items-center',
+              'w-full grid-cols-2 gap-2 max-[359px]:grid-cols-1 md:flex md:w-auto md:items-center',
             ]"
           >
             <Select
@@ -85,12 +76,25 @@
               @change="handleFilterChange"
             />
           </div>
+          <UButton
+            v-if="totalActiveGroupFilters > 0"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-rotate-ccw"
+            class="max-sm:min-h-11"
+            data-testid="groups-reset-filters"
+            @click="resetGroupFilters"
+          >
+            {{ t("common.reset") }}
+            <UBadge color="primary" variant="soft" size="sm">{{ totalActiveGroupFilters }}</UBadge>
+          </UButton>
           <template #right>
             <UButton
               icon="i-lucide-refresh-cw"
               color="neutral"
               variant="outline"
               square
+              class="max-sm:min-h-11 max-sm:min-w-11"
               :disabled="loading"
               :loading="loading"
               :title="t('common.refresh')"
@@ -102,15 +106,20 @@
                 color="neutral"
                 variant="outline"
                 trailing-icon="i-lucide-settings-2"
+                class="max-sm:min-h-11 max-sm:min-w-11"
+                :title="t('admin.groups.displayColumns')"
+                :aria-label="t('admin.groups.displayColumns')"
                 data-testid="groups-display-columns"
-                :label="t('admin.groups.displayColumns')"
-              />
+              >
+                <span class="max-sm:hidden">{{ t("admin.groups.displayColumns") }}</span>
+              </UButton>
             </UDropdownMenu>
             <UButton
               v-if="!authStore.isSimpleMode"
               icon="i-lucide-arrow-up-down"
               color="neutral"
               variant="outline"
+              class="max-sm:min-h-11 max-sm:min-w-11"
               :title="t('admin.groups.sortOrder')"
               :aria-label="t('admin.groups.sortOrder')"
               @click="openSortModal"
@@ -135,6 +144,7 @@
             color="error"
             variant="soft"
             icon="i-lucide-trash-2"
+            class="max-sm:min-h-11 max-sm:px-3"
             data-testid="groups-bulk-delete"
             :loading="bulkDeleting"
             :disabled="bulkDeleting"
@@ -145,6 +155,7 @@
             size="xs"
             color="neutral"
             variant="ghost"
+            class="max-sm:min-h-11 max-sm:px-3"
             data-testid="groups-clear-selection"
             :label="t('common.cancel')"
             @click="clearGroupSelection"
@@ -932,6 +943,7 @@ import BaseDialog from "@/components/common/BaseDialog.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import GroupAutoPriorityModal from "@/components/common/GroupAutoPriorityModal.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
+import SearchInput from "@/components/common/SearchInput.vue";
 import Select from "@/components/common/Select.vue";
 import PlatformIcon from "@/components/common/PlatformIcon.vue";
 import AdminPageHeader from "@/components/admin/page/AdminPageHeader.vue";
@@ -1623,6 +1635,18 @@ const groupFiltersExpanded = ref(false);
 const activeGroupFilterCount = computed(() =>
   [filters.platform, filters.status, filters.is_exclusive, filters.redact_upstream_errors].filter(Boolean).length,
 );
+const totalActiveGroupFilters = computed(
+  () => activeGroupFilterCount.value + (searchQuery.value.trim() ? 1 : 0),
+);
+const resetGroupFilters = () => {
+  searchQuery.value = "";
+  filters.platform = "";
+  filters.status = "";
+  filters.is_exclusive = "";
+  filters.redact_upstream_errors = "";
+  pagination.page = 1;
+  loadGroups();
+};
 const pagination = reactive({
   page: 1,
   page_size: getPersistedPageSize(),

@@ -447,7 +447,8 @@
                       color="neutral"
                       variant="outline"
                       type="button"
-                      title="Copy URL"
+                      :title="t('admin.accounts.oauth.copyUrl')"
+                      :aria-label="t('admin.accounts.oauth.copyUrl')"
                       @click="handleCopyUrl"
                       class="p-2"
                     >

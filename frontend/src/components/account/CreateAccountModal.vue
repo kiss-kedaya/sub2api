@@ -772,7 +772,7 @@
         <!-- Vertex Service Account -->
         <div v-if="(form.platform === 'gemini' || form.platform === 'anthropic') && accountCategory === 'service_account'" class="space-y-4">
           <div>
-            <label class="mb-1.5 block text-sm font-medium text-default">Service Account JSON</label>
+            <label class="mb-1.5 block text-sm font-medium text-default">{{ t('admin.accounts.vertexSaJsonLabel') }}</label>
             <input
               ref="vertexServiceAccountFileInput"
               type="file"
@@ -817,8 +817,8 @@
                 v-if="vertexClientEmail"
                 class="mt-3 rounded-md border border-default bg-default px-3 py-2 text-xs text-highlighted"
               >
-                <div class="truncate">Project ID: <span class="font-mono">{{ vertexProjectId }}</span></div>
-                <div class="truncate">Client Email: <span class="font-mono">{{ vertexClientEmail }}</span></div>
+                <div class="truncate">{{ t('admin.accounts.vertexProjectIdLabel') }}: <span class="font-mono">{{ vertexProjectId }}</span></div>
+                <div class="truncate">{{ t('admin.accounts.vertexClientEmailLabel') }}: <span class="font-mono">{{ vertexClientEmail }}</span></div>
               </div>
             </div>
             <p class="mt-1.5 text-xs text-muted">{{ t('admin.accounts.vertexSaJsonUploadHint') }}</p>

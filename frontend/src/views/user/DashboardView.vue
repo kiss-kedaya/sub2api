@@ -51,7 +51,7 @@
         :title="t('dashboard.loadFailed')"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" size="sm" @click="refreshAll">{{ t('common.refresh') }}</UButton>
+          <UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11" @click="refreshAll">{{ t('common.refresh') }}</UButton>
         </template>
       </UAlert>
       <template v-if="stats">
@@ -96,7 +96,7 @@
               variant="outline"
               size="sm"
               icon="i-lucide-list"
-              class="shrink-0"
+              class="shrink-0 max-sm:min-h-11"
               data-testid="dashboard-subsite-bonus-ledger-btn"
               @click="openSubsiteBonusLedger"
             >
@@ -159,6 +159,7 @@
               color="primary"
               variant="soft"
               icon="i-lucide-arrow-right"
+              class="max-sm:min-h-11"
             >
               {{ t('teams.adapters.openActiveTeam', { name: activeTeamName }) }}
             </UButton>
@@ -167,6 +168,7 @@
               size="sm"
               color="neutral"
               variant="outline"
+              class="max-sm:min-h-11"
             >
               {{ t('teams.adapters.openTeams') }}
             </UButton>
@@ -196,7 +198,7 @@
                 :title="t('dashboard.chartsFailed')"
               >
                 <template #actions>
-                  <UButton color="neutral" variant="outline" size="sm" @click="loadQuotas(true)">{{ t('common.refresh') }}</UButton>
+                  <UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11" @click="loadQuotas(true)">{{ t('common.refresh') }}</UButton>
                 </template>
               </UAlert>
               <UserDashboardStats v-else section="platforms" :stats="stats" :balance="user?.balance || 0" :is-simple="false" :platform-quotas="platformQuotas" />
@@ -222,7 +224,7 @@
                 :title="t('dashboard.chartsFailed')"
               >
                 <template #actions>
-                  <UButton color="neutral" variant="outline" size="sm" @click="loadRecent()">{{ t('common.refresh') }}</UButton>
+                  <UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11" @click="loadRecent()">{{ t('common.refresh') }}</UButton>
                 </template>
               </UAlert>
               <UserDashboardRecentUsage v-else :data="recentUsage" :loading="loadingUsage" :start-date="startDate" :end-date="endDate" />
@@ -280,7 +282,7 @@
                 <td class="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted">
                   ${{ Number(entry.balance_after).toFixed(4) }}
                 </td>
-                <td class="max-w-xs truncate px-3 py-2 text-xs text-muted">{{ entry.remark || '-' }}</td>
+                <td class="max-w-xs truncate px-3 py-2 text-xs text-muted" :title="entry.remark || undefined">{{ entry.remark || '-' }}</td>
               </tr>
             </tbody>
           </table>
@@ -290,6 +292,7 @@
             size="xs"
             color="neutral"
             variant="outline"
+            class="max-sm:min-h-11 max-sm:px-3"
             :disabled="bonusLedgerPage <= 1 || loadingBonusLedger"
             @click="loadSubsiteBonusSummary(bonusLedgerPage - 1)"
           >
@@ -300,6 +303,7 @@
             size="xs"
             color="neutral"
             variant="outline"
+            class="max-sm:min-h-11 max-sm:px-3"
             :disabled="bonusLedgerPage * bonusLedgerPageSize >= bonusLedgerTotal || loadingBonusLedger"
             @click="loadSubsiteBonusSummary(bonusLedgerPage + 1)"
           >

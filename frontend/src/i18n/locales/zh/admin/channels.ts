@@ -41,6 +41,8 @@ export default {
       displayColumns: '显示列',
       noChannelsYet: '暂无渠道',
       createFirstChannel: '创建第一个渠道来管理模型定价',
+      noMatchingChannels: '没有匹配的渠道',
+      noMatchingChannelsHint: '尝试调整搜索词或状态筛选，或一键重置筛选条件',
       loadError: '加载渠道列表失败',
       loadGroupsError: '加载分组列表失败，请重试',
       createSuccess: '渠道创建成功',

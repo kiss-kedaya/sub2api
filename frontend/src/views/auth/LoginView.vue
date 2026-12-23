@@ -31,6 +31,16 @@
           data-testid="login-credentials-pane"
           :data-pane-state="paneState('credentials')"
         >
+          <UAlert
+            v-if="errorMessage"
+            role="alert"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-circle-alert"
+            :description="errorMessage"
+            data-testid="login-error-alert"
+          />
+
           <!-- Email Input -->
           <div>
             <label for="email" class="input-label">
@@ -53,7 +63,7 @@
               class="w-full"
               :ui="{ base: ['h-10 rounded-[10px] px-3.5 text-base', errors.email ? 'input-error' : ''] }"
               :placeholder="t('auth.emailPlaceholder')"
-              @update:model-value="errors.email = ''"
+              @update:model-value="errors.email = ''; errorMessage = ''"
             />
             <p
               v-if="errors.email"
@@ -88,7 +98,7 @@
               class="w-full"
               :ui="{ base: ['h-10 rounded-[10px] pl-3.5 text-base', errors.password ? 'input-error' : ''], trailing: 'pe-1' }"
               :placeholder="t('auth.passwordPlaceholder')"
-              @update:model-value="errors.password = ''"
+              @update:model-value="errors.password = ''; errorMessage = ''"
             >
               <template #trailing>
                 <UButton
@@ -97,7 +107,7 @@
                   variant="link"
                   size="sm"
                   :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
-                  :disabled="authActionDisabled"
+                  :disabled="isLoading || passkeyLoading || !publicSettingsLoaded"
                   :aria-pressed="showPassword"
                   :aria-label="t('auth.passwordLabel')"
                   class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
@@ -162,23 +172,30 @@
             size="lg"
             block
             :loading="isLoading"
-            :disabled="authActionDisabled || (turnstileEnabled && !turnstileToken)"
+            :disabled="isLoading || passkeyLoading || !publicSettingsLoaded || (turnstileEnabled && !turnstileToken)"
             icon="i-lucide-log-in"
             class="h-10 justify-center rounded-full [@media(pointer:coarse)]:min-h-11"
             :label="isLoading ? t('auth.signingIn') : t('auth.signIn')"
           />
 
-          <LoginAgreementPrompt
+          <div
             v-if="loginAgreementEnabled"
-            :accepted="agreementAccepted"
-            :documents="loginAgreementDocuments"
-            :mode="loginAgreementMode"
-            :updated-at="loginAgreementUpdatedAt"
-            :visible="showAgreementModal"
-            @accept="acceptLoginAgreement"
-            @reject="rejectLoginAgreement"
-            @open="showAgreementModal = true"
-          />
+            ref="agreementPromptWrapRef"
+            data-testid="login-agreement-wrap"
+            class="rounded-xl transition-shadow duration-200"
+            :class="agreementHighlighted ? 'ring-2 ring-warning/70 ring-offset-2 ring-offset-(--ui-bg)' : ''"
+          >
+            <LoginAgreementPrompt
+              :accepted="agreementAccepted"
+              :documents="loginAgreementDocuments"
+              :mode="loginAgreementMode"
+              :updated-at="loginAgreementUpdatedAt"
+              :visible="showAgreementModal"
+              @accept="acceptLoginAgreement"
+              @reject="rejectLoginAgreement"
+              @open="showAgreementModal = true"
+            />
+          </div>
 
           <div v-if="showPasskeyLogin || showOAuthLogin" class="space-y-2.5 pt-1">
             <div class="flex items-center gap-3 pt-2">
@@ -404,6 +421,18 @@ const loginAgreementRevision = ref<string>('')
 const loginAgreementDocuments = ref<LoginAgreementDocument[]>([])
 const agreementAccepted = ref<boolean>(false)
 const showAgreementModal = ref<boolean>(false)
+const agreementHighlighted = ref<boolean>(false)
+const agreementPromptWrapRef = ref<HTMLElement | null>(null)
+let agreementHighlightTimer: ReturnType<typeof setTimeout> | null = null
+
+function guideToAgreementPrompt(): void {
+  agreementHighlighted.value = true
+  agreementPromptWrapRef.value?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+  if (agreementHighlightTimer) clearTimeout(agreementHighlightTimer)
+  agreementHighlightTimer = setTimeout(() => {
+    agreementHighlighted.value = false
+  }, 2400)
+}
 
 // Turnstile
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
@@ -473,7 +502,14 @@ const formData = reactive({
 })
 
 watch([() => formData.email, () => formData.password], () => {
+  errorMessage.value = ''
   if (loginChallenge.value) leaveChallenge()
+})
+
+watch(agreementAccepted, (accepted) => {
+  if (accepted) {
+    agreementHighlighted.value = false
+  }
 })
 
 const errors = reactive({
@@ -494,10 +530,9 @@ const authActionDisabled = computed(
   () => isLoading.value || passkeyLoading.value || !publicSettingsLoaded.value || agreementGateActive.value
 )
 
-// The fields are only really disabled while the page cannot take input at all. While a request is in flight they are
-// read-only instead (see the template): disabling a focused field on a phone drops the soft keyboard, the viewport
-// resizes, and the card jumps once per attempt.
-const inputsLocked = computed(() => !publicSettingsLoaded.value || agreementGateActive.value)
+// Never lock email/password inputs behind the agreement checkbox so users can type
+// or let browser password managers autofill credentials before ticking the agreement.
+const inputsLocked = computed(() => !publicSettingsLoaded.value)
 
 // Back is off while a second-factor request is in flight, same as the old modal's Cancel.
 const factorBusy = computed(() => passkeyVerifying.value || totpVerifying.value)
@@ -602,6 +637,7 @@ watch(
 
 onBeforeUnmount(() => {
   if (paneTimer) clearTimeout(paneTimer)
+  if (agreementHighlightTimer) clearTimeout(agreementHighlightTimer)
 })
 
 const showPasskeyLogin = computed(
@@ -821,6 +857,8 @@ function validateForm(): boolean {
     appStore.showWarning(t('legal.loginAgreementPrompt.loginRequiredWarning'))
     if (loginAgreementMode.value !== 'checkbox') {
       showAgreementModal.value = true
+    } else {
+      guideToAgreementPrompt()
     }
     return false
   }

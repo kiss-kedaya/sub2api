@@ -128,7 +128,7 @@
               <span class="deposit-view__step">01</span>
               <h2>{{ t('deposit.chooseNetwork') }}</h2>
               <UButton v-if="current" color="neutral" variant="outline" size="sm" class="deposit-view__network-refresh"
-                :disabled="networkStatusRequest !== null" @click="refreshNetworkStatuses">
+                :loading="networkStatusRequest !== null" :disabled="networkStatusRequest !== null" @click="refreshNetworkStatuses">
                 {{ t('deposit.refreshNetworkStatus') }}
               </UButton>
             </div>
@@ -1867,7 +1867,7 @@ onUnmounted(() => {
 .deposit-view__address-explorer { display: inline-flex; align-items: center; gap: .2rem; color: var(--ui-primary); font-size: .75rem; font-weight: 500; text-decoration: none; transition: opacity 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__address-explorer:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 2px; border-radius: 4px; }
 .deposit-view__address { display: block; padding: .875rem; min-width: 0; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-bg-muted); font-size: .8125rem; line-height: 1.8; overflow-wrap: anywhere; user-select: all; }
-.deposit-view__copy { width: 100%; min-height: 2.75rem; margin-top: .75rem; }
+.deposit-view__copy { width: 100%; min-width: 8.5rem; min-height: 2.75rem; margin-top: .75rem; }
 .deposit-view__copy-status { margin-top: .75rem; font-size: .75rem; line-height: 1.7; color: var(--signal-muted, var(--ui-text-muted)); }
 .deposit-view__notice, .deposit-view__network-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .875rem 1rem; margin-top: 1.5rem; border: 1px solid #d9770638; border-radius: 12px; background: #d977060a; font-size: .75rem; line-height: 1.7; }
 .deposit-view__network-notice { margin-top: .75rem; }
@@ -1959,8 +1959,8 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__chain,
   .deposit-view__asset,
   .deposit-view__network-refresh,
-  .deposit-view__hash-copy { min-height: 2.5rem; }
-  .deposit-view__hash-copy { min-width: 2.5rem; }
+  .deposit-view__hash-copy { min-height: 2.75rem; }
+  .deposit-view__hash-copy { min-width: 2.75rem; }
   .deposit-view__address-block { grid-template-columns: minmax(0, 1fr); gap: .75rem; }
   .deposit-view__qr-wrap { justify-self: center; }
   .deposit-view__qr { width: 9.75rem; min-height: 9.75rem; }

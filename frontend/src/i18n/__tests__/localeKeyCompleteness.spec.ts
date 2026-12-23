@@ -56,6 +56,29 @@ function sourceKeys(): string[] {
     .flatMap(([, source]) => collectStaticSourceKeys(source))
 }
 
+function readLeafValue(messages: LocaleValue, key: string): unknown {
+  let current: unknown = messages
+  for (const segment of key.split('.')) {
+    if (current == null || typeof current !== 'object') return undefined
+    current = (current as LocaleValue)[segment]
+  }
+  return current
+}
+
+/**
+ * Extract unique `{var}` interpolation placeholder names across all `|` plural branches.
+ * Supports vue-i18n plural forms where one locale uses `a | {count} b` and another uses `{count} b`.
+ */
+function extractPlaceholders(message: string): string[] {
+  const names = new Set<string>()
+  for (const branch of message.split('|')) {
+    for (const match of branch.matchAll(/\{([a-zA-Z0-9_]+)\}/g)) {
+      names.add(match[1])
+    }
+  }
+  return [...names].sort()
+}
+
 function missingKeys(usedKeys: string[], availableKeys: Set<string>): string[] {
   return usedKeys.filter((key) => !availableKeys.has(key)).sort()
 }
@@ -73,14 +96,27 @@ describe('locale key completeness', () => {
   it('contains a non-empty message for every locale leaf', () => {
     for (const [locale, messages] of Object.entries({ en, zh })) {
       const emptyKeys = flattenLeafKeys(messages).filter((key) => {
-        let current: unknown = messages
-        for (const segment of key.split('.')) {
-          current = (current as LocaleValue)[segment]
-        }
+        const current = readLeafValue(messages as LocaleValue, key)
         return typeof current !== 'string' || current.trim() === ''
       })
       expect(emptyKeys, `${locale} has empty or non-string messages`).toEqual([])
     }
+  })
+
+  it('keeps interpolation placeholder sets symmetric between English and Chinese', () => {
+    const mismatches: Array<{ key: string; en: string[]; zh: string[] }> = []
+    for (const key of enKeys) {
+      if (!zhKeys.has(key)) continue
+      const enVal = readLeafValue(en as LocaleValue, key)
+      const zhVal = readLeafValue(zh as LocaleValue, key)
+      if (typeof enVal !== 'string' || typeof zhVal !== 'string') continue
+      const enVars = extractPlaceholders(enVal)
+      const zhVars = extractPlaceholders(zhVal)
+      if (enVars.length !== zhVars.length || enVars.some((name, idx) => name !== zhVars[idx])) {
+        mismatches.push({ key, en: enVars, zh: zhVars })
+      }
+    }
+    expect(mismatches, 'Locale interpolation placeholders must match across en and zh').toEqual([])
   })
 
   it('contains every statically referenced production key', () => {

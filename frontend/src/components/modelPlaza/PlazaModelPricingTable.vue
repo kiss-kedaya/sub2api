@@ -18,7 +18,7 @@
             <div class="flex flex-wrap items-center gap-1.5">
               <template v-if="toolSpec(row.model)">
                 <span
-                  class="inline-flex items-center rounded bg-sky-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-sky-700 ring-1 ring-inset ring-sky-500/20 dark:bg-sky-400/15 dark:text-sky-300 dark:ring-sky-400/25"
+                  class="inline-flex items-center rounded bg-sky-500/12 px-1.5 py-0.5 font-mono text-xs font-semibold tracking-wide text-sky-700 ring-1 ring-inset ring-sky-500/20 dark:bg-sky-400/15 dark:text-sky-300 dark:ring-sky-400/25"
                 >
                   {{ toolSpec(row.model)!.method }}
                 </span>
@@ -26,7 +26,7 @@
                   {{ toolSpec(row.model)!.path }}
                 </span>
                 <span
-                  class="rounded-md bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-default"
+                  class="rounded-md bg-elevated px-1.5 py-0.5 text-xs font-medium text-default"
                 >
                   {{ t(toolSpec(row.model)!.titleKey) }}
                 </span>
@@ -35,7 +35,7 @@
               <span
                 v-if="platform && row.model.platform !== platform"
                 :class="[
-                  'inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium',
+                  'inline-flex items-center rounded-md px-1.5 py-0.5 text-xs font-medium',
                   platformBadgeLightClass(row.model.platform)
                 ]"
               >
@@ -43,27 +43,27 @@
               </span>
               <span
                 v-if="billingMode(row.model) !== BILLING_MODE_TOKEN"
-                class="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted"
+                class="rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-muted"
               >
                 {{ billingModeLabel(row.model) }}
               </span>
               <span
                 v-if="row.model.official_pricing?.custom"
-                class="rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300"
+                class="rounded-md bg-emerald-50 px-1.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300"
                 :title="t('modelPlaza.table.customReferenceHint')"
               >
                 {{ t('modelPlaza.table.customReference') }}
               </span>
               <span
                 v-if="row.model.long_context_basis === 'marginal'"
-                class="rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted"
+                class="rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-muted"
                 :title="t('modelPlaza.table.tierHintMarginal')"
               >
                 {{ t('modelPlaza.table.marginalBadge') }}
               </span>
               <span
                 v-if="row.model.pricing?.max_reasoning_effort_multiplier"
-                class="rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
+                class="rounded-md bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
                 :title="t('modelPlaza.table.maxReasoningMultiplierHint', { multiplier: row.model.pricing.max_reasoning_effort_multiplier })"
               >
                 {{ t('modelPlaza.table.maxReasoningMultiplierBadge', { multiplier: row.model.pricing.max_reasoning_effort_multiplier }) }}
@@ -94,14 +94,14 @@
               <span
                 v-for="chip in capabilityChips(row.model)"
                 :key="chip.key"
-                class="inline-flex whitespace-nowrap items-center rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted"
+                class="inline-flex whitespace-nowrap items-center rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-muted"
               >
                 {{ chip.label }}
               </span>
               <button
                 v-if="row.model.description"
                 type="button"
-                class="plaza-meta-toggle whitespace-nowrap"
+                class="plaza-meta-toggle inline-flex min-h-11 items-center whitespace-nowrap px-1.5 text-xs sm:min-h-0 sm:px-0"
                 :title="row.model.description"
                 :aria-expanded="isDescriptionOpen(row.model)"
                 @click="toggleDescription(row.model)"
@@ -131,7 +131,7 @@
             v-for="g in timeGroups(row.model)"
             :key="g.multiplier"
             :class="[
-              'inline-flex flex-wrap items-center gap-x-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-4',
+              'inline-flex flex-wrap items-center gap-x-1 rounded-md px-1.5 py-0.5 text-xs font-medium leading-4',
               g.rate > effectiveRate
                 ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/20 dark:text-rose-300'
                 : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300'
@@ -548,7 +548,7 @@
                   v-for="g in timeGroups(row.model)"
                   :key="g.multiplier"
                   :class="[
-                    'inline-flex flex-wrap items-center gap-x-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-4',
+                    'inline-flex flex-wrap items-center gap-x-1 rounded-md px-1.5 py-0.5 text-xs font-medium leading-4',
                     g.rate > effectiveRate
                       ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/20 dark:text-rose-300'
                       : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-300'

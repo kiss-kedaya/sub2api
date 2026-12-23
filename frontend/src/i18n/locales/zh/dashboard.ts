@@ -439,8 +439,11 @@ export default {
     lastUsedIP: '最近使用 IP',
     useKey: '使用密钥',
     agentGuide: 'Agent 配置指南',
+    providerNoAvailableGroup: '当前无可用分组',
     useKeyModal: {
       title: '使用 API 密钥',
+      clientTabsAria: '客户端切换',
+      shellTabsAria: '终端环境切换',
       description: '将以下环境变量添加到您的终端配置文件或直接在终端中运行。',
       copy: '复制',
       copied: '已复制',
@@ -1094,10 +1097,15 @@ export default {
     filters: {
       platformLabel: '平台',
       groupLabel: '分组',
+      allGroups: '全部分组',
       rateLabel: '倍率',
+      allRates: '全部倍率',
       modelLabel: '模型',
       searchPlaceholder: '搜索模型名称',
-      all: '全部'
+      all: '全部',
+      resetFilters: '重置筛选',
+      clearFilters: '清空筛选',
+      autoRelaxedHint: '已自动放宽冲突筛选项'
     },
     badges: {
       exclusive: '专属分组',

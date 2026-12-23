@@ -143,8 +143,8 @@ describe('i18n locale bundle split (core + lazy console/docs/monitor/partnerNav/
     expect(resolveRouteLocaleScopes('/dashboard', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
     expect(resolveRouteLocaleScopes('/monitor', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
     expect(resolveRouteLocaleScopes('/admin/accounts', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav'])
-    // /affiliate lazy-loads 'payout' inside AffiliateWithdrawalsTab defineAsyncComponent on demand
-    expect(resolveRouteLocaleScopes('/affiliate', true, false)).toEqual(['console', 'docs', 'partnerNav'])
+    // /affiliate includes 'payout' scope so withdrawal tab strings are ready on initial visit
+    expect(resolveRouteLocaleScopes('/affiliate', true, false)).toEqual(['console', 'docs', 'partnerNav', 'payout'])
     expect(resolveRouteLocaleScopes('/subsite-admin', true, false)).toEqual(['console', 'docs', 'monitor', 'partnerNav', 'payout', 'subsiteAdmin'])
     expect(resolveRouteLocaleScopes('/subsite-apply', true, false)).toEqual(['console', 'docs', 'partnerNav', 'subsiteAdmin'])
 

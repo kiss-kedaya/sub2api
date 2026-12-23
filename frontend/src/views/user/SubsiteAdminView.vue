@@ -105,7 +105,7 @@
             <div class="flex w-full min-w-0 items-center gap-1.5">
               <div
                 ref="tabsScrollRef"
-                class="min-w-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-hide max-md:pr-5 max-md:[mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent)]"
+                class="min-w-0 flex-1 overflow-x-auto overflow-y-hidden scrollbar-hide"
               >
                 <UTabs
                   v-model="activeTab"
@@ -121,18 +121,19 @@
                 />
               </div>
 
-              <!-- Compact Mobile Section Switcher so users never miss off-screen tabs -->
-              <UPopover
+              <!-- Mobile Section Switcher upgraded to Bottom Drawer with 44px tap targets -->
+              <UDrawer
                 v-if="!isDesktopViewport"
                 v-model:open="mobileNavOpen"
-                :content="{ align: 'end', sideOffset: 6 }"
+                direction="bottom"
+                :title="t('subsiteAdmin.mobileNav.sectionsTitle')"
               >
                 <UButton
-                  size="xs"
+                  size="sm"
                   color="neutral"
                   variant="outline"
                   icon="i-lucide-layout-grid"
-                  class="relative shrink-0"
+                  class="relative min-h-11 shrink-0"
                   :label="t('subsiteAdmin.mobileNav.allSections')"
                   data-testid="mobile-section-switcher-btn"
                 >
@@ -140,18 +141,18 @@
                     <span class="size-1.5 rounded-full bg-error" aria-hidden="true" />
                   </template>
                 </UButton>
-                <template #content>
-                  <div class="w-72 space-y-2.5 p-3" data-testid="mobile-section-switcher-panel">
-                    <p class="px-1 text-xs font-semibold text-muted">
-                      {{ t('subsiteAdmin.mobileNav.sectionsTitle') }}
-                    </p>
-                    <div class="grid grid-cols-2 gap-1.5">
+                <template #body>
+                  <div
+                    class="space-y-3 pb-[max(1rem,env(safe-area-inset-bottom))]"
+                    data-testid="mobile-section-switcher-panel"
+                  >
+                    <div class="grid grid-cols-2 gap-2">
                       <button
                         v-for="tab in tabItems"
                         :key="tab.value"
                         type="button"
                         :class="[
-                          'flex min-h-9 cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 text-left text-xs font-medium transition-colors',
+                          'flex min-h-11 cursor-pointer items-center justify-between gap-1.5 rounded-xl border px-3 py-2 text-left text-xs font-medium transition-colors',
                           activeTab === tab.value
                             ? 'border-primary/50 bg-primary/10 text-primary dark:bg-primary/15'
                             : 'border-default bg-default text-default hover:border-accented hover:bg-elevated/60',
@@ -160,7 +161,7 @@
                         @click="selectMobileSection(tab.value as MainTab)"
                       >
                         <span class="flex min-w-0 items-center gap-1.5">
-                          <UIcon :name="tab.icon" class="size-3.5 shrink-0" aria-hidden="true" />
+                          <UIcon :name="tab.icon" class="size-4 shrink-0" aria-hidden="true" />
                           <span class="truncate">{{ tab.label }}</span>
                         </span>
                         <span
@@ -172,16 +173,16 @@
                     </div>
                   </div>
                 </template>
-              </UPopover>
+              </UDrawer>
 
               <UButton
                 v-if="!isWideNavbar && overview?.subsite"
-                size="xs"
+                size="sm"
                 color="neutral"
                 variant="outline"
                 icon="i-lucide-refresh-cw"
                 square
-                class="shrink-0"
+                class="min-h-11 min-w-11 shrink-0 justify-center"
                 :disabled="refreshingCurrentTab"
                 :ui="{ leadingIcon: refreshingCurrentTab ? 'animate-spin motion-reduce:animate-none' : '' }"
                 :title="t('common.refresh')"
@@ -1368,7 +1369,7 @@
                     v-else
                     :class="[
                       'space-y-2 whitespace-normal break-words text-xs',
-                      isDomainDnsExpanded(row.id) ? 'w-full min-w-[290px] sm:min-w-[340px] max-w-[420px]' : 'max-w-48',
+                      isDomainDnsExpanded(row.id) ? 'w-full min-w-0 max-w-full sm:min-w-[340px] sm:max-w-[420px]' : 'max-w-48',
                     ]"
                   >
                     <div class="flex items-center gap-1.5">
@@ -3414,7 +3415,7 @@
 
         <!-- ==================== TAB 7: REDEEM CODES, BALANCE TRANSFER, LEDGER, ORDERS, AUDIT ==================== -->
         <section v-if="mountedTabs.finance" v-show="activeTab === 'finance'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-finance">
-          <div class="-mx-1 flex flex-nowrap gap-2 overflow-x-auto px-1 pb-0.5 pr-6 [mask-image:linear-gradient(to_right,black_calc(100%-24px),transparent)] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:[mask-image:none]">
+          <div class="-mx-1 flex flex-nowrap gap-2 overflow-x-auto px-1 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0">
             <UButton
               v-for="sub in financeSubtabs"
               :key="sub.value"

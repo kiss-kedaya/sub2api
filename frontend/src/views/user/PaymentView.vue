@@ -103,6 +103,32 @@
             <div v-if="checkout.balance_disabled || enabledMethods.length === 0" class="pay-card pay-empty rounded-lg">
               <UIcon name="i-lucide-wallet" class="mx-auto mb-3 size-8 text-dimmed" />
               <p class="text-sm text-muted">{{ t('payment.notAvailable') }}</p>
+              <div
+                v-if="!checkout.balance_disabled && (cryptoMethodEnabled || redeemMethodEnabled)"
+                class="mt-4 flex flex-wrap items-center justify-center gap-2"
+                data-test="payment-alternative-ctas"
+              >
+                <UButton
+                  v-if="cryptoMethodEnabled"
+                  to="/deposit"
+                  color="primary"
+                  variant="soft"
+                  icon="i-lucide-wallet"
+                  class="max-sm:min-h-11"
+                >
+                  {{ t('billing.rechargeChannels.usdtTitle') }}
+                </UButton>
+                <UButton
+                  v-if="redeemMethodEnabled"
+                  to="/redeem"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-gift"
+                  class="max-sm:min-h-11"
+                >
+                  {{ t('billing.rechargeChannels.redeemTitle') }}
+                </UButton>
+              </div>
             </div>
             <div v-else class="pay-layout">
               <div class="pay-card pay-fields rounded-lg">
@@ -115,7 +141,9 @@
                     :max="globalMaxAmount"
                     :currency="selectedCurrency"
                   />
-                  <p v-if="amountError" class="pay-warning">{{ amountError }}</p>
+                  <div class="min-h-6 pt-2" aria-live="polite">
+                    <p v-if="amountError" role="alert" class="pay-warning !mt-0">{{ amountError }}</p>
+                  </div>
                 </section>
                 <section v-if="enabledMethods.length >= 1" class="pay-section">
                   <h2 class="pay-section__title">{{ t('payment.paymentMethod') }}</h2>
@@ -250,7 +278,7 @@
                   :key="rechargeCenterUrl"
                   ref="rechargeCenterIframeRef"
                   :src="rechargeCenterUrl"
-                  title="Recharge Center"
+                  :title="t('payment.rechargeCenterTitle')"
                   class="h-[clamp(520px,calc(100dvh-210px),1080px)] min-h-[480px] w-full rounded-md border border-default bg-default sm:min-h-[640px]"
                   allow="payment *; clipboard-write"
                   allowfullscreen
@@ -357,6 +385,31 @@
               <div v-if="checkout.plans.length === 0" class="pay-card rounded-lg py-16 text-center">
                 <UIcon name="i-lucide-gift" class="mx-auto mb-3 size-10 text-dimmed" />
                 <p class="text-sm text-muted">{{ t('payment.noPlans') }}</p>
+                <div
+                  v-if="cryptoMethodEnabled || redeemMethodEnabled"
+                  class="mt-4 flex flex-wrap items-center justify-center gap-2"
+                >
+                  <UButton
+                    v-if="cryptoMethodEnabled"
+                    to="/deposit"
+                    color="primary"
+                    variant="soft"
+                    icon="i-lucide-wallet"
+                    class="max-sm:min-h-11"
+                  >
+                    {{ t('billing.rechargeChannels.usdtTitle') }}
+                  </UButton>
+                  <UButton
+                    v-if="redeemMethodEnabled"
+                    to="/redeem"
+                    color="neutral"
+                    variant="outline"
+                    icon="i-lucide-gift"
+                    class="max-sm:min-h-11"
+                  >
+                    {{ t('billing.rechargeChannels.redeemTitle') }}
+                  </UButton>
+                </div>
               </div>
               <div v-else :class="planGridClass">
                 <SubscriptionPlanCard v-for="plan in checkout.plans" :key="plan.id" :plan="plan" :active-subscriptions="activeSubscriptions" @select="selectPlan" />

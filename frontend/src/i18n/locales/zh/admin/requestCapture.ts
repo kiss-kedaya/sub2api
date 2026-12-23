@@ -63,6 +63,7 @@ export default { requestCapture: {
   "exportBrowser": "流式导出需要支持安全文件保存的浏览器, 例如 HTTPS 下的 Chrome 或 Edge. 导出不会在浏览器内存中聚合整个文件.",
   "errorsOnly": "仅展示已收尾的错误请求或轮次",
   "filter": "筛选",
+  "requestIdPlaceholder": "按 Request ID 筛选",
   "model": "模型",
   "partial": "采集不完整",
   "detail": "请求详情",

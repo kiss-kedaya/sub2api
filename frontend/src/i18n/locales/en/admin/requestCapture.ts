@@ -63,6 +63,7 @@ export default { requestCapture: {
   "exportBrowser": "Streaming export requires a browser with secure file saving, such as Chrome or Edge over HTTPS. The archive is never aggregated in browser memory.",
   "errorsOnly": "Only finalized error requests or turns",
   "filter": "Filter",
+  "requestIdPlaceholder": "Filter by Request ID",
   "model": "Model",
   "partial": "Incomplete capture",
   "detail": "Request detail",

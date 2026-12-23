@@ -1,6 +1,6 @@
 <template>
   <div class="model-plaza-content space-y-5">
-    <UserPageHeader flush :title="t('modelPlaza.title')" :description="t('modelPlaza.description')" />
+    <UserPageHeader v-if="!embedded" flush :title="t('modelPlaza.title')" :description="t('modelPlaza.description')" />
 
     <!-- 全局价格说明(管理员配置,Markdown) -->
     <div
@@ -19,14 +19,49 @@
     </p>
 
     <!-- 加载/错误/空 -->
-    <div v-if="loading" class="flex min-h-[240px] items-center justify-center">
-      <div class="h-8 w-8 animate-spin rounded-full border-2 border-primary-600/25 border-t-primary-600 dark:border-primary-400/25 dark:border-t-primary-400"></div>
+    <div
+      v-if="loading"
+      class="space-y-4"
+      role="status"
+      :aria-label="t('common.loading')"
+      data-testid="plaza-loading-skeleton"
+    >
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_180px_130px]">
+        <div class="h-10 animate-pulse rounded-xl bg-elevated/70 motion-reduce:animate-none" />
+        <div class="h-10 animate-pulse rounded-xl bg-elevated/70 motion-reduce:animate-none" />
+        <div class="h-10 animate-pulse rounded-xl bg-elevated/70 motion-reduce:animate-none" />
+      </div>
+      <div class="flex gap-2">
+        <div v-for="i in 4" :key="`tab-sk-${i}`" class="h-8 w-20 animate-pulse rounded-lg bg-elevated/60 motion-reduce:animate-none" />
+      </div>
+      <div v-for="i in 2" :key="`card-sk-${i}`" class="space-y-3 rounded-xl border border-default bg-default p-4">
+        <div class="flex items-center justify-between gap-3">
+          <div class="h-5 w-40 animate-pulse rounded bg-elevated/70 motion-reduce:animate-none" />
+          <div class="h-5 w-16 animate-pulse rounded bg-elevated/60 motion-reduce:animate-none" />
+        </div>
+        <div class="space-y-2">
+          <div v-for="r in 3" :key="`row-sk-${i}-${r}`" class="h-11 animate-pulse rounded-lg bg-elevated/50 motion-reduce:animate-none" />
+        </div>
+      </div>
     </div>
     <div
       v-else-if="error"
-      class="plaza-status plaza-status-error rounded-lg"
+      role="alert"
+      class="plaza-status plaza-status-error flex flex-col items-center gap-3 rounded-lg"
+      data-testid="plaza-load-error"
     >
-      {{ t('modelPlaza.loadFailed') }}
+      <p>{{ t('modelPlaza.loadFailed') }}</p>
+      <UButton
+        type="button"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-refresh-cw"
+        class="max-sm:min-h-11"
+        data-testid="plaza-retry-btn"
+        @click="handleRetry"
+      >
+        {{ t('common.retry') }}
+      </UButton>
     </div>
     <template v-else>
       <!-- 筛选区:平台 → 分组 → 倍率 -->
@@ -42,6 +77,7 @@
         @update:group-id="selectedGroupId = $event"
         @update:rate="selectedRate = $event"
         @update:search="searchQuery = $event"
+        @reset="resetFilters"
       />
 
       <!-- 分组分节的模型清单(默认按生效倍率升序) -->
@@ -50,16 +86,29 @@
       </div>
       <div
         v-else
-        class="plaza-status rounded-lg"
+        class="plaza-status flex flex-col items-center gap-3 rounded-lg"
+        data-testid="plaza-empty-state"
       >
-        {{ searchActive ? t('modelPlaza.noSearchResult') : t('modelPlaza.empty') }}
+        <p>{{ hasActiveFilters ? t('modelPlaza.noSearchResult') : t('modelPlaza.empty') }}</p>
+        <UButton
+          v-if="hasActiveFilters"
+          type="button"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-rotate-ccw"
+          class="max-sm:min-h-11"
+          data-testid="plaza-clear-filters-btn"
+          @click="resetFilters"
+        >
+          {{ t('modelPlaza.filters.clearFilters') }}
+        </UButton>
       </div>
     </template>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, getCurrentInstance, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
@@ -80,7 +129,12 @@ const props = defineProps<{
   embedded?: boolean
 }>()
 
+const emit = defineEmits<{
+  retry: []
+}>()
+
 const { t } = useI18n()
+const instance = getCurrentInstance()
 const appStore = useAppStore()
 const authStore = useAuthStore()
 const isAuthenticated = computed(() => authStore.isAuthenticated)
@@ -90,7 +144,27 @@ const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
 const searchQuery = ref('')
 
-const searchActive = computed(() => searchQuery.value.trim() !== '')
+const hasActiveFilters = computed(
+  () =>
+    searchQuery.value.trim() !== '' ||
+    selectedPlatform.value !== 'all' ||
+    selectedGroupId.value !== 'all' ||
+    selectedRate.value !== 'all'
+)
+
+function resetFilters() {
+  selectedPlatform.value = 'all'
+  selectedGroupId.value = 'all'
+  selectedRate.value = 'all'
+  searchQuery.value = ''
+}
+
+function handleRetry() {
+  emit('retry')
+  if (!instance?.vnode.props?.onRetry && typeof window !== 'undefined') {
+    window.location.reload()
+  }
+}
 
 const descriptionHtml = computed(() => {
   const md = props.response?.description?.trim()
