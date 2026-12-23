@@ -6,7 +6,7 @@
  * request/error/token counts in user-facing surfaces.
  */
 
-import type { HealthScoreBand, HealthState, MonitorHealth } from '@/api/channelMonitorV2'
+import type { HealthScoreBand, HealthState, MonitorHealth, MonitorMetric } from '@/api/channelMonitorV2'
 import { formatCompactNumber } from '@/utils/format'
 
 export function monitorIntlLocale(): string {
@@ -189,16 +189,50 @@ export function healthModeScore(
   return health.score ?? null
 }
 
+/**
+ * Reports whether a metric bucket/summary has real request samples.
+ * Prefers backend-provided `has_samples` (preserved even when hideThroughput=true
+ * zeros request_count/rpm/tpm) and falls back to volume signals on legacy payloads.
+ */
+export function metricHasSamples(
+  metrics: Pick<MonitorMetric, 'request_count' | 'rpm' | 'tpm' | 'has_samples'> | null | undefined,
+  options?: { allowHiddenThroughputFallback?: boolean },
+): boolean {
+  if (!metrics) return false
+  if (typeof metrics.has_samples === 'boolean') return metrics.has_samples
+  if (metrics.request_count > 0 || (metrics.rpm || 0) > 0 || (metrics.tpm || 0) > 0) return true
+  return Boolean(options?.allowHiddenThroughputFallback)
+}
+
+/**
+ * Reports whether a metric bucket/summary has real cache-rate samples.
+ * Prefers backend-provided `has_cache_samples` so redacted payloads distinguish
+ * "no cache samples" from a real 0% cache hit rate.
+ */
+export function metricHasCacheSamples(
+  metrics: Pick<MonitorMetric, 'has_cache_samples' | 'has_samples'> | null | undefined,
+): boolean {
+  if (!metrics) return false
+  if (typeof metrics.has_cache_samples === 'boolean') return metrics.has_cache_samples
+  if (typeof metrics.has_samples === 'boolean' && !metrics.has_samples) return false
+  return true
+}
+
 export function healthScoreClass(
   health: MonitorHealth,
   mode: HealthDisplayMode,
   requestCount: number,
+  hasSamples?: boolean,
+  hasCacheSamples?: boolean,
 ): string {
+  if (hasSamples === false) return 'health-unknown'
+  if (mode === 'cache' && hasCacheSamples === false) return 'health-unknown'
   const score = healthModeScore(health, mode)
   // Sync-only traffic has no first-token samples. Never paint TTFT as red/empty-fail.
   if (mode === 'ttft' && score == null) return 'health-unknown'
   if (score == null) {
-    if (requestCount <= 0) return 'health-unknown'
+    const hasVolume = typeof hasSamples === 'boolean' ? hasSamples : requestCount > 0
+    if (!hasVolume) return 'health-unknown'
     // Fall back to coarse state when score is absent (older payloads).
     const coarse =
       mode === 'success'

@@ -57,7 +57,7 @@
             :class="showThroughput ? 'matrix-row--with-tps' : ''"
           >
             <div class="dimension-cell flex min-w-0 items-center gap-2 bg-white dark:bg-dark-800" :title="rowLabel(entry.row)">
-              <span :class="['status-dot', cellClass(entry.row.health, entry.row.metrics.request_count)]"></span>
+              <span :class="['status-dot', cellClass(entry.row.health, entry.row.metrics)]"></span>
               <strong class="truncate text-xs font-semibold text-gray-800 dark:text-gray-100">{{ rowLabel(entry.row) }}</strong>
             </div>
             <strong class="summary-value bg-white text-xs font-medium tabular-nums text-gray-600 dark:bg-dark-800 dark:text-gray-300">
@@ -79,7 +79,7 @@
             <strong
               class="summary-value bg-white text-xs font-medium tabular-nums text-gray-600 dark:bg-dark-800 dark:text-gray-300"
             >
-              {{ formatPercent(entry.row.metrics.cache_rate) }}
+              {{ cacheRateDisplay(entry.row.metrics) }}
             </strong>
             <div class="pulse-track grid items-stretch" :style="pulseStyle">
               <span
@@ -87,12 +87,12 @@
                 :key="slot.start"
                 class="pulse-cell relative rounded-xs border-0 p-0 outline-offset-1"
                 :class="[
-                  slot.bucket ? cellClass(slot.bucket.health, slot.bucket.metrics.request_count) : 'health-unknown',
-                  slot.bucket ? 'has-data' : 'is-empty',
+                  hasBucketData(slot.bucket) ? cellClass(slot.bucket!.health, slot.bucket!.metrics) : 'health-unknown',
+                  hasBucketData(slot.bucket) ? 'has-data' : 'is-empty',
                 ]"
                 tabindex="0"
                 role="img"
-                :aria-label="slot.bucket ? bucketTooltip(slot.bucket) : t('channelMonitorV2.matrix.noTrafficAt', { time: formatBucketRange(slot.start) })"
+                :aria-label="hasBucketData(slot.bucket) ? bucketTooltip(slot.bucket!) : t('channelMonitorV2.matrix.noTrafficAt', { time: formatBucketRange(slot.start) })"
                 @mouseenter="showTooltip($event, slot)"
                 @mousemove="moveTooltip($event)"
                 @mouseleave="hideTooltip"
@@ -100,16 +100,16 @@
                 @blur="hideTooltip"
               >
                 <span class="pulse-tooltip" role="tooltip">
-                  <template v-if="slot.bucket">
+                  <template v-if="hasBucketData(slot.bucket)">
                     <span class="pulse-tooltip-line pulse-tooltip-title">{{ formatBucketRange(slot.start) }}</span>
-                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.matrix.scoreLine', { score: formatScore(slot.bucket.health) }) }}</span>
-                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.successRateValue', { value: successRate(slot.bucket.metrics) }) }}</span>
-                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.ttftValue', { value: latencyPrivacy(slot.bucket.metrics.ttft) }) }}</span>
-                    <span v-if="showThroughput" class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.tpsValue', { value: formatTps(slot.bucket.metrics.tpm) }) }}</span>
-                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.cacheRateValue', { value: formatPercent(slot.bucket.metrics.cache_rate) }) }}</span>
-                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(slot.bucket.metrics.error_rate) }) }}</span>
-                    <span v-if="showThroughput" class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.rpmValue', { value: formatRate(slot.bucket.metrics.rpm) }) }}</span>
-                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.durationValue', { value: latencyPrivacy(slot.bucket.metrics.duration) }) }}</span>
+                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.matrix.scoreLine', { score: formatScore(slot.bucket!.health) }) }}</span>
+                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.successRateValue', { value: successRate(slot.bucket!.metrics) }) }}</span>
+                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.ttftValue', { value: latencyPrivacy(slot.bucket!.metrics.ttft) }) }}</span>
+                    <span v-if="showThroughput" class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.tpsValue', { value: formatTps(slot.bucket!.metrics.tpm) }) }}</span>
+                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.cacheRateValue', { value: cacheRateDisplay(slot.bucket!.metrics) }) }}</span>
+                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.errorRateValue', { value: errorRateDisplay(slot.bucket!.metrics) }) }}</span>
+                    <span v-if="showThroughput" class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.rpmValue', { value: formatRate(slot.bucket!.metrics.rpm) }) }}</span>
+                    <span class="pulse-tooltip-line">{{ t('channelMonitorV2.metrics.durationValue', { value: latencyPrivacy(slot.bucket!.metrics.duration) }) }}</span>
                   </template>
                   <template v-else>
                     <span class="pulse-tooltip-line pulse-tooltip-title">{{ formatBucketRange(slot.start) }}</span>
@@ -187,6 +187,8 @@ import {
   tokensPerSecondFromTpm,
   healthModeScore,
   healthScoreClass,
+  metricHasCacheSamples,
+  metricHasSamples,
 } from '@/features/channel-monitor-v2/monitorFormat'
 import {
   applyWheelZoom,
@@ -359,8 +361,12 @@ watch(
   },
 )
 
-function cellClass(health: MonitorHealth, requestCount: number): string {
-  return healthScoreClass(health, props.healthMode, requestCount)
+function hasBucketData(bucket: MonitorMatrixBucket | null | undefined): bucket is MonitorMatrixBucket {
+  return Boolean(bucket && bucket.metrics.has_samples !== false)
+}
+
+function cellClass(health: MonitorHealth, metrics: MonitorMetric): string {
+  return healthScoreClass(health, props.healthMode, metrics.request_count, metrics.has_samples, metrics.has_cache_samples)
 }
 
 function rowLabel(row: MonitorMatrixRow): string {
@@ -375,12 +381,24 @@ function rowKey(row: MonitorMatrixRow): string {
 }
 
 function successRate(metrics: MonitorMetric): string {
-  // Empty traffic: no request count and no throughput signal.
-  // When throughput is hidden for privacy, still show success from error_rate.
-  const noCount = metrics.request_count <= 0
-  const noTP = (metrics.rpm || 0) <= 0 && (metrics.tpm || 0) <= 0
-  if (noCount && noTP && props.showThroughput) return '-'
+  if (!metricHasSamples(metrics, { allowHiddenThroughputFallback: !props.showThroughput })) {
+    return '-'
+  }
   return formatMonitorSuccessRateFromError(metrics.error_rate)
+}
+
+function errorRateDisplay(metrics: MonitorMetric): string {
+  if (!metricHasSamples(metrics, { allowHiddenThroughputFallback: !props.showThroughput })) {
+    return '-'
+  }
+  return formatPercent(metrics.error_rate)
+}
+
+function cacheRateDisplay(metrics: MonitorMetric): string {
+  if (!metricHasCacheSamples(metrics)) {
+    return '-'
+  }
+  return formatPercent(metrics.cache_rate)
 }
 
 function formatScore(health: MonitorHealth): string {
@@ -405,8 +423,8 @@ function bucketTooltipLines(bucket: MonitorMatrixBucket): string[] {
     lines.push(t('channelMonitorV2.metrics.tpsValue', { value: formatTps(metrics.tpm) }))
   }
   lines.push(
-    t('channelMonitorV2.metrics.cacheRateValue', { value: formatPercent(metrics.cache_rate) }),
-    t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(metrics.error_rate) }),
+    t('channelMonitorV2.metrics.cacheRateValue', { value: cacheRateDisplay(metrics) }),
+    t('channelMonitorV2.metrics.errorRateValue', { value: errorRateDisplay(metrics) }),
   )
   if (props.showThroughput) {
     lines.push(t('channelMonitorV2.metrics.rpmValue', { value: formatRate(metrics.rpm) }))
@@ -419,7 +437,7 @@ function emptyTooltipLines(start: string): string[] {
 }
 
 function showTooltip(event: MouseEvent | FocusEvent, slot: AlignedSlot) {
-  floatingTooltip.lines = slot.bucket ? bucketTooltipLines(slot.bucket) : emptyTooltipLines(slot.start)
+  floatingTooltip.lines = hasBucketData(slot.bucket) ? bucketTooltipLines(slot.bucket) : emptyTooltipLines(slot.start)
   floatingTooltip.visible = true
   positionTooltip(event)
 }

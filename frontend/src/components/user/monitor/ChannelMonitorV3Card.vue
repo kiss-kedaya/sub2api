@@ -114,7 +114,13 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { MonitorMatrixRow } from '@/api/channelMonitorV2'
-import { availabilityTextClass, cacheTextClass, formatMonitorMs, formatMonitorPercent } from '@/features/channel-monitor-v2/monitorFormat'
+import {
+  availabilityTextClass,
+  cacheTextClass,
+  formatMonitorMs,
+  formatMonitorPercent,
+  metricHasCacheSamples,
+} from '@/features/channel-monitor-v2/monitorFormat'
 import type { GroupSignalSource } from '@/utils/groupRateSignals'
 import { providerGradient, useChannelMonitorFormat } from '@/composables/useChannelMonitorFormat'
 import GroupRateSignals from '@/components/common/GroupRateSignals.vue'
@@ -175,10 +181,12 @@ const latestBucket = computed(() => [...props.row.buckets]
   .at(-1))
 const latestMetrics = computed(() => latestBucket.value?.metrics ?? props.row.metrics)
 
-const cacheRate = computed(() => formatMonitorPercent(latestMetrics.value.cache_rate))
-const cacheRateClass = computed(() => cacheTextClass(latestMetrics.value.cache_rate))
-const availabilityPercent = computed(() => (1 - latestMetrics.value.error_rate) * 100)
-const successRate = computed(() => formatMonitorPercent(availabilityPercent.value / 100))
+const hasSamples = computed(() => latestMetrics.value.has_samples !== false)
+const hasCacheSamples = computed(() => hasSamples.value && metricHasCacheSamples(latestMetrics.value))
+const cacheRate = computed(() => (hasCacheSamples.value ? formatMonitorPercent(latestMetrics.value.cache_rate) : '-'))
+const cacheRateClass = computed(() => cacheTextClass(hasCacheSamples.value ? latestMetrics.value.cache_rate : null))
+const availabilityPercent = computed(() => (hasSamples.value ? (1 - latestMetrics.value.error_rate) * 100 : null))
+const successRate = computed(() => (availabilityPercent.value != null ? formatMonitorPercent(availabilityPercent.value / 100) : '-'))
 const availabilityClass = computed(() => availabilityTextClass(availabilityPercent.value))
 const ttft = computed(() => formatMonitorMs(latestMetrics.value.ttft.p50_ms))
 </script>

@@ -278,16 +278,17 @@ func buildTransport(opts Options) (*http.Transport, error) {
 		maxIdleConnsPerHost = defaultMaxIdleConnsPerHost
 	}
 
-	dialContext := (&net.Dialer{
+	baseDialer := &net.Dialer{
 		Timeout: defaultDialTimeout,
-	}).DialContext
+	}
+	dialContext := baseDialer.DialContext
 	hasProxy := strings.TrimSpace(opts.ProxyURL) != ""
 	var proxyDialer func(ctx context.Context, network, addr string) (net.Conn, error)
 	if opts.ValidateResolvedIP && !opts.AllowPrivateHosts {
 		safeDial := urlvalidator.NewSafeDialContext(urlvalidator.OutboundPolicy{
 			AllowPrivate:      false,
 			AllowInsecureHTTP: true,
-		})
+		}, baseDialer)
 		// AllowPrivateProxy relaxes only the proxy-hop dialer (when a proxy is configured);
 		// target URL validation via validatedTransport and CheckRedirect remain enforced.
 		if !hasProxy || !opts.AllowPrivateProxy {

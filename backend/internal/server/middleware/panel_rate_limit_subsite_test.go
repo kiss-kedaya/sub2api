@@ -53,3 +53,43 @@ func TestPanelRateLimiter_SubsiteSMTPTest_EnforcesUserAndSubsiteLimits(t *testin
 	r.ServeHTTP(w2, req2)
 	require.Equal(t, http.StatusTooManyRequests, w2.Code)
 }
+
+func TestPanelRateLimiter_DatacenterIPBlock_EnforcesPerKeyAndPerUserLimits(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	allower := &fakePanelAllower{}
+	limiter := &PanelRateLimiter{limiter: allower}
+
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 55, Concurrency: 1})
+		c.Next()
+	})
+	r.POST("/keys/:id/block-datacenter-ips", limiter.DatacenterIPBlock(), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	// First request for key 10 succeeds.
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/keys/10/block-datacenter-ips", nil))
+	require.Equal(t, http.StatusOK, w.Code)
+
+	// Immediate second request for the SAME key 10 hits per-key cooldown (429).
+	wDup := httptest.NewRecorder()
+	r.ServeHTTP(wDup, httptest.NewRequest(http.MethodPost, "/keys/10/block-datacenter-ips", nil))
+	require.Equal(t, http.StatusTooManyRequests, wDup.Code)
+
+	// Different keys succeed up to the user's fixed RPM cap, then 429.
+	// Note: the duplicate call above consumed 1 slot of the user RPM bucket before per-key rejection.
+	okCount := 1
+	for id := 11; id <= 25; id++ {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/keys/"+string(rune('a'+id-11))+"/block-datacenter-ips", nil))
+		if rec.Code == http.StatusOK {
+			okCount++
+		} else {
+			require.Equal(t, http.StatusTooManyRequests, rec.Code)
+			break
+		}
+	}
+	require.LessOrEqual(t, okCount, datacenterIPBlockRPM)
+}

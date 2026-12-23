@@ -44,6 +44,8 @@ export interface MonitorMetric {
   cache_rate: number
   cache_rate_numerator: number
   cache_rate_denominator: number
+  has_samples?: boolean
+  has_cache_samples?: boolean
   ttft: LatencyMetric
   duration: LatencyMetric
   upstream_affected_requests?: number

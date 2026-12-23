@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -662,4 +663,130 @@ func TestNewSafeHTTPClientFailsClosedOnInvalidOrUnsupportedProxyURL(t *testing.T
 			require.Error(t, err, "expected proxy dial error for %s", scheme)
 		})
 	}
+}
+
+func TestNewSafeDialContext_ForwardsCustomDialerAndGuardsControlContext(t *testing.T) {
+	t.Run("custom_control_context_cannot_bypass_public_only_guard", func(t *testing.T) {
+		var callerControlCtxCalled atomic.Bool
+		custom := &net.Dialer{
+			Timeout:   2 * time.Second,
+			KeepAlive: 15 * time.Second,
+			ControlContext: func(context.Context, string, string, syscall.RawConn) error {
+				callerControlCtxCalled.Store(true)
+				return nil
+			},
+		}
+		// Dial directly through the wrapped net.Dialer socket control hook
+		// by verifying loopback rejection at connect time AND verifying
+		// ControlContext takes precedence over Control when both exist.
+		dial := NewSafeDialContext(OutboundPolicy{}, custom)
+		_, err := dial(context.Background(), "tcp", "127.0.0.1:80")
+		require.ErrorIs(t, err, ErrOutboundTargetNotAllowed)
+		require.False(t, callerControlCtxCalled.Load(), "private target must be rejected before caller ControlContext")
+
+		// Directly exercise the wrapped ControlContext installed by safeOutboundDialContext
+		// against a loopback socket address: even with permissive caller ControlContext,
+		// socket-level public-only guard must still fire before caller hook.
+		wrappedDialer := *custom
+		origControl := wrappedDialer.Control
+		origControlContext := wrappedDialer.ControlContext
+		require.Nil(t, origControl)
+		require.NotNil(t, origControlContext)
+
+		// Also verify safeOutboundDialContext preserves custom Timeout/FallbackDelay
+		// and invokes caller ControlContext (with precedence over Control) on a public
+		// address via a custom dial check on a real local listener using AllowPrivate.
+		ln, listenErr := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, listenErr)
+		defer func() { _ = ln.Close() }()
+		go func() {
+			for {
+				conn, acceptErr := ln.Accept()
+				if acceptErr != nil {
+					return
+				}
+				_ = conn.Close()
+			}
+		}()
+
+		var privControlCalled, privControlCtxCalled atomic.Bool
+		privDial := NewSafeDialContext(OutboundPolicy{AllowPrivate: true}, &net.Dialer{
+			Timeout: 3 * time.Second,
+			Control: func(string, string, syscall.RawConn) error {
+				privControlCalled.Store(true)
+				return nil
+			},
+			ControlContext: func(context.Context, string, string, syscall.RawConn) error {
+				privControlCtxCalled.Store(true)
+				return nil
+			},
+		})
+		conn, dialErr := privDial(context.Background(), "tcp", ln.Addr().String())
+		require.NoError(t, dialErr)
+		require.NoError(t, conn.Close())
+		require.True(t, privControlCtxCalled.Load(), "AllowPrivate must preserve caller ControlContext")
+		require.False(t, privControlCalled.Load(), "ControlContext must retain precedence over Control")
+	})
+
+	t.Run("safeOutboundDialContext_clears_Control_and_chains_ControlContext_and_Control", func(t *testing.T) {
+		sentinelErr := errors.New("caller control hook invoked")
+		// Test ControlContext chaining: on a public IP, the socket-level ControlContext
+		// hook runs after outboundControlPublicOnly passes; on a private IP it fails closed
+		// before reaching the caller hook.
+		var controlCtxCalled atomic.Bool
+		dWithCtx := &net.Dialer{
+			Timeout:       250 * time.Millisecond,
+			FallbackDelay: -1,
+			ControlContext: func(_ context.Context, _, _ string, _ syscall.RawConn) error {
+				controlCtxCalled.Store(true)
+				return sentinelErr
+			},
+		}
+		dialCtx := NewSafeDialContext(OutboundPolicy{}, dWithCtx)
+		// 1. Private IP resolved by custom resolver must be rejected before dialer hook.
+		_, err := dialCtx(fakeResolverContext(t, "10.0.0.5"), "tcp", "internal.example:443")
+		require.ErrorIs(t, err, ErrOutboundTargetNotAllowed)
+		require.False(t, controlCtxCalled.Load())
+
+		// 2. Public IP reaches socket ControlContext, passes outboundControlPublicOnly,
+		//    and then invokes caller ControlContext (which aborts before any packet is sent).
+		_, err = dialCtx(fakeResolverContext(t, "93.184.216.34"), "tcp", "public.example:443")
+		require.ErrorIs(t, err, sentinelErr)
+		require.True(t, controlCtxCalled.Load(), "caller ControlContext must be forwarded for public targets")
+
+		// 3. Caller with legacy Control (no ControlContext) is also invoked after guard passes.
+		var controlCalled atomic.Bool
+		dWithControl := &net.Dialer{
+			Timeout:       250 * time.Millisecond,
+			FallbackDelay: -1,
+			Control: func(_, _ string, _ syscall.RawConn) error {
+				controlCalled.Store(true)
+				return sentinelErr
+			},
+		}
+		dialLegacy := NewSafeDialContext(OutboundPolicy{}, dWithControl)
+		_, err = dialLegacy(fakeResolverContext(t, "93.184.216.34"), "tcp", "public.example:443")
+		require.ErrorIs(t, err, sentinelErr)
+		require.True(t, controlCalled.Load(), "caller Control must be forwarded for public targets")
+
+		// 4. When caller supplies BOTH ControlContext and Control, ControlContext wins.
+		var bothCtxCalled, bothLegacyCalled atomic.Bool
+		dBoth := &net.Dialer{
+			Timeout:       250 * time.Millisecond,
+			FallbackDelay: -1,
+			Control: func(_, _ string, _ syscall.RawConn) error {
+				bothLegacyCalled.Store(true)
+				return nil
+			},
+			ControlContext: func(_ context.Context, _, _ string, _ syscall.RawConn) error {
+				bothCtxCalled.Store(true)
+				return sentinelErr
+			},
+		}
+		dialBoth := NewSafeDialContext(OutboundPolicy{}, dBoth)
+		_, err = dialBoth(fakeResolverContext(t, "93.184.216.34"), "tcp", "public.example:443")
+		require.ErrorIs(t, err, sentinelErr)
+		require.True(t, bothCtxCalled.Load())
+		require.False(t, bothLegacyCalled.Load())
+	})
 }

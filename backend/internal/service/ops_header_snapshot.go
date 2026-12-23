@@ -24,7 +24,7 @@ import (
 //
 // 安全约束（必须遵守）：
 //   - 凭据类头一律不进快照：authorization / x-api-key / api-key / cookie /
-//     set-cookie / proxy-authorization / x-goog-api-key。命中即丢弃整条，
+//     set-cookie / proxy-authorization / x-goog-api-key / x-origin-auth。命中即丢弃整条，
 //     而不是打码后保留——避免任何形式的凭据片段入库。
 //   - 其余头的值按 opsHeaderSnapshotMaxValueBytes 截断，条数按
 //     opsHeaderSnapshotMaxEntries 截断，避免大头把一次错误记录撑爆。
@@ -48,6 +48,7 @@ var opsHeaderCredentialDenylist = map[string]bool{
 	"api-key":              true,
 	"apikey":               true,
 	"x-goog-api-key":       true,
+	"x-origin-auth":        true,
 	"cookie":               true,
 	"set-cookie":           true,
 	"x-amz-security-token": true,

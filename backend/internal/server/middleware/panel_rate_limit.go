@@ -122,6 +122,8 @@ const (
 	userWebhookTestRPM         = 5
 	totpSetupRPM               = 10
 	passwordChangeRPM          = 10
+	datacenterIPBlockRPM       = 6
+	datacenterIPBlockKeyWindow = 10 * time.Second
 )
 
 // SubsiteSMTPTest enforces a fixed 5 req/min rate limit per user and per owned
@@ -186,6 +188,35 @@ func (p *PanelRateLimiter) UserWebhookTest() gin.HandlerFunc {
 			p.fixedUserAllow(c, "user_webhook_test", userWebhookTestRPM, panelRateLimitWindow, nil) {
 			c.Next()
 		}
+	}
+}
+
+// DatacenterIPBlock enforces a fixed per-user RPM cap (6 req/min) plus a
+// per-key cooldown (1 req / 10s) on POST /keys/:id/block-datacenter-ips so
+// repeated manual clicks or scripts cannot amplify DB recent-IP scans and
+// third-party ipquality lookups.
+func (p *PanelRateLimiter) DatacenterIPBlock() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if p == nil || p.limiter == nil {
+			c.Next()
+			return
+		}
+		if !p.fixedUserAllow(c, "datacenter_ip_block", datacenterIPBlockRPM, panelRateLimitWindow, nil) {
+			return
+		}
+		if keyID := c.Param("id"); keyID != "" {
+			if subject, ok := GetAuthSubjectFromContext(c); ok && subject.UserID > 0 {
+				key := "panel:datacenter_ip_block:user:" + strconv.FormatInt(subject.UserID, 10) + ":key:" + keyID
+				result, err := p.limiter.Allow(c.Request.Context(), key, 1, datacenterIPBlockKeyWindow)
+				if err != nil {
+					slog.Warn("panel datacenter ip block per-key rate limit check failed, allowing request", "key_id", keyID, "error", err)
+				} else if !result.Allowed {
+					abortPanelRateLimited(c, result.RetryAfter)
+					return
+				}
+			}
+		}
+		c.Next()
 	}
 }
 

@@ -221,9 +221,9 @@
         <MetricCell
           class="signal-metric-cell"
           :label="t('channelMonitorV2.metrics.successRate')"
-          :value="formatPercent(1 - snapshot.metrics.error_rate)"
-          :detail="t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(snapshot.metrics.error_rate) })"
-          :state="snapshot.health.error_rate"
+          :value="successRateDisplay(snapshot.metrics)"
+          :detail="t('channelMonitorV2.metrics.errorRateValue', { value: errorRateDisplay(snapshot.metrics) })"
+          :state="snapshot.metrics.has_samples === false ? 'unknown' : snapshot.health.error_rate"
         />
         <MetricCell
           class="signal-metric-cell"
@@ -244,9 +244,9 @@
         <MetricCell
           class="signal-metric-cell"
           :label="t('channelMonitorV2.metrics.cacheRate')"
-          :value="formatPercent(snapshot.metrics.cache_rate)"
+          :value="cacheRateDisplay(snapshot.metrics)"
           :detail="t('channelMonitorV2.metrics.cacheDetail')"
-          :state="snapshot.health.cache || snapshot.health.overall"
+          :state="metricHasCacheSamples(snapshot.metrics) ? (snapshot.health.cache || snapshot.health.overall) : 'unknown'"
         />
         <MetricCell
           v-if="showThroughput"
@@ -344,15 +344,15 @@
                     </div>
                   </td>
                   <td class="tabular-nums">
-                    <span class="block">{{ formatPercent(1 - row.metrics.error_rate) }}</span>
-                    <small class="text-xs text-dimmed">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(row.metrics.error_rate) }) }}</small>
+                    <span class="block">{{ successRateDisplay(row.metrics) }}</span>
+                    <small class="text-xs text-dimmed">{{ t('channelMonitorV2.metrics.errorRateValue', { value: errorRateDisplay(row.metrics) }) }}</small>
                   </td>
                   <td class="tabular-nums">
                     <span class="block">{{ formatMs(row.metrics.ttft.p50_ms) }}</span>
                     <small class="text-xs text-dimmed">{{ latencyDetail(row.metrics.ttft) }}</small>
                   </td>
                   <td v-if="showThroughput" class="tabular-nums" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td class="tabular-nums">{{ formatPercent(row.metrics.cache_rate) }}</td>
+                  <td class="tabular-nums">{{ cacheRateDisplay(row.metrics) }}</td>
                   <td v-if="showThroughput" class="tabular-nums">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>
@@ -446,15 +446,15 @@
                     </strong>
                   </td>
                   <td class="tabular-nums">
-                    <span class="block">{{ formatPercent(1 - row.metrics.error_rate) }}</span>
-                    <small class="text-xs text-dimmed">{{ t('channelMonitorV2.metrics.errorRateValue', { value: formatPercent(row.metrics.error_rate) }) }}</small>
+                    <span class="block">{{ successRateDisplay(row.metrics) }}</span>
+                    <small class="text-xs text-dimmed">{{ t('channelMonitorV2.metrics.errorRateValue', { value: errorRateDisplay(row.metrics) }) }}</small>
                   </td>
                   <td class="tabular-nums">
                     <span class="block">{{ formatMs(row.metrics.ttft.p50_ms) }}</span>
                     <small class="text-xs text-dimmed">{{ latencyDetail(row.metrics.ttft) }}</small>
                   </td>
                   <td v-if="showThroughput" class="tabular-nums" :title="exactTps(row.metrics.tpm)">{{ formatTps(row.metrics.tpm) }}</td>
-                  <td class="tabular-nums">{{ formatPercent(row.metrics.cache_rate) }}</td>
+                  <td class="tabular-nums">{{ cacheRateDisplay(row.metrics) }}</td>
                   <td v-if="showThroughput" class="tabular-nums">{{ formatRate(row.metrics.rpm) }}</td>
                 </tr>
               </tbody>
@@ -510,6 +510,7 @@ import type {
   MonitorHealth,
   MonitorMatrixGroupBy,
   MonitorMatrixResponse,
+  MonitorMetric,
   MonitorModelRow,
   MonitorRange,
   MonitorScope,
@@ -525,6 +526,8 @@ import {
   formatMonitorTokensPerSecond,
   tokensPerSecondFromTpm,
   healthScoreClass,
+  metricHasCacheSamples,
+  metricHasSamples,
   monitorErrorCategoryLabel,
   ttftDisplayState,
 } from '@/features/channel-monitor-v2/monitorFormat'
@@ -959,6 +962,27 @@ function statusDot(health?: MonitorHealth | HealthState) {
 function errorLabel(value: string) {
   const key = `channelMonitorV2.errorCategories.${value}`
   return te(key) ? t(key) : monitorErrorCategoryLabel(value)
+}
+
+function successRateDisplay(metrics: MonitorMetric): string {
+  if (!metricHasSamples(metrics, { allowHiddenThroughputFallback: !props.showThroughput })) {
+    return '-'
+  }
+  return formatPercent(1 - metrics.error_rate)
+}
+
+function errorRateDisplay(metrics: MonitorMetric): string {
+  if (!metricHasSamples(metrics, { allowHiddenThroughputFallback: !props.showThroughput })) {
+    return '-'
+  }
+  return formatPercent(metrics.error_rate)
+}
+
+function cacheRateDisplay(metrics: MonitorMetric): string {
+  if (!metricHasCacheSamples(metrics)) {
+    return '-'
+  }
+  return formatPercent(metrics.cache_rate)
 }
 
 function toggleError(category: string) {

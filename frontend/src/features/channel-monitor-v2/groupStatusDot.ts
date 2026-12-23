@@ -11,6 +11,9 @@ import { availabilityBarClass } from './monitorFormat'
  */
 export function bucketStatusClass(bucket: MonitorMatrixBucket | null | undefined): string {
   if (!bucket) return 'bg-gray-300 dark:bg-dark-600'
+  if (bucket.metrics?.has_samples === false) {
+    return 'bg-gray-300 dark:bg-dark-600'
+  }
   const overall = bucket.health?.overall
   if (overall !== 'healthy' && overall !== 'warning' && overall !== 'critical') {
     return 'bg-gray-300 dark:bg-dark-600'

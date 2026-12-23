@@ -1779,3 +1779,155 @@ func TestStreamRawChatCompletions_PostDoneClientCloseClassification(t *testing.T
 		require.True(t, res.IncompleteStream)
 	})
 }
+
+func TestForwardAsRawChatCompletions_DeepSeekNonStreamingAppliesSearchResults(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	makeDeepSeekCtxAndAccount := func(reqBody []byte, toolInjection *bool) (*gin.Context, *httptest.ResponseRecorder, *Account) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(reqBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+		price := 5.0
+		searchKey := "synthetic-search-key"
+		group := &Group{
+			ID:                   42,
+			Platform:             PlatformDeepseek,
+			SearchPricePer1k:     &price,
+			SearchProviderAPIKey: &searchKey,
+		}
+		c.Set("api_key", &APIKey{
+			ID:                           99,
+			GroupID:                      &group.ID,
+			Group:                        group,
+			DeepSeekToolInjectionEnabled: toolInjection,
+		})
+		account := &Account{
+			ID:       301,
+			Name:     "deepseek-raw-search",
+			Platform: PlatformDeepseek,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "synthetic-ds-key",
+				"base_url": "https://api.deepseek.com",
+			},
+		}
+		return c, rec, account
+	}
+
+	toolCallRespJSON := `{"id":"chatcmpl_ds_search","object":"chat.completion","model":"deepseek-chat","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_ws_1","type":"function","function":{"name":"web_search","arguments":"{\"query\":\"golang 1.25\",\"count\":3}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":15,"completion_tokens":8,"total_tokens":23}}`
+
+	t.Run("hosted_web_search_executes_and_bills_even_when_compat_flag_off", func(t *testing.T) {
+		reqBody := []byte(`{"model":"deepseek-chat","stream":false,"messages":[{"role":"user","content":"latest go"}],"tools":[{"type":"web_search"}]}`)
+		c, rec, account := makeDeepSeekCtxAndAccount(reqBody, nil)
+		upstream := &hostedSearchUpstream{
+			modelResponses: [][]byte{[]byte(toolCallRespJSON)},
+			searchResponse: `{"results":[{"title":"Go Release","url":"https://go.dev","snippet":"ok"}]}`,
+		}
+		svc := &OpenAIGatewayService{
+			cfg:          rawChatCompletionsTestConfig(), // DeepSeekResponseCompatEnabled == false
+			httpUpstream: upstream,
+		}
+
+		res, err := svc.forwardAsRawChatCompletions(context.Background(), c, account, reqBody, "")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Len(t, upstream.modelRequests, 1)
+		require.Equal(t, "function", gjson.GetBytes(upstream.modelRequests[0], "tools.0.type").String())
+		require.Len(t, upstream.searchRequests, 1)
+		require.Equal(t, "call_ws_1", gjson.GetBytes(rec.Body.Bytes(), "choices.0.message.search_results.call_id").String())
+		require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "choices.0.message.search_results.results").String(), "Go Release")
+		require.Equal(t, 1, res.SearchCount)
+		require.True(t, res.FixedToolBilling)
+	})
+
+	t.Run("non_billable_error_response_does_not_execute_search", func(t *testing.T) {
+		reqBody := []byte(`{"model":"deepseek-chat","stream":false,"messages":[{"role":"user","content":"latest go"}],"tools":[{"type":"web_search"}]}`)
+		c, rec, account := makeDeepSeekCtxAndAccount(reqBody, nil)
+		upstream := &hostedSearchUpstream{
+			modelResponses: [][]byte{[]byte(`{"error":{"type":"server_error","message":"upstream boom"}}`)},
+			searchResponse: `{"results":[]}`,
+		}
+		svc := &OpenAIGatewayService{
+			cfg:          rawChatCompletionsTestConfig(),
+			httpUpstream: upstream,
+		}
+
+		res, err := svc.forwardAsRawChatCompletions(context.Background(), c, account, reqBody, "")
+		require.Error(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.NonBillableUpstreamError)
+		require.Empty(t, upstream.searchRequests)
+		require.Zero(t, res.SearchCount)
+		require.False(t, res.FixedToolBilling)
+		require.GreaterOrEqual(t, rec.Code, http.StatusBadRequest)
+	})
+
+	t.Run("client_owned_function_tool_untouched_when_compat_flag_off", func(t *testing.T) {
+		reqBody := []byte(`{"model":"deepseek-chat","stream":false,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"web_search","parameters":{"type":"object"}}}]}`)
+		c, rec, account := makeDeepSeekCtxAndAccount(reqBody, nil)
+		upstream := &hostedSearchUpstream{
+			modelResponses: [][]byte{[]byte(toolCallRespJSON)},
+			searchResponse: `{"results":[{"title":"Should Not Run"}]}`,
+		}
+		svc := &OpenAIGatewayService{
+			cfg:          rawChatCompletionsTestConfig(),
+			httpUpstream: upstream,
+		}
+
+		res, err := svc.forwardAsRawChatCompletions(context.Background(), c, account, reqBody, "")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Empty(t, upstream.searchRequests)
+		require.False(t, gjson.GetBytes(rec.Body.Bytes(), "choices.0.message.search_results").Exists())
+		require.Zero(t, res.SearchCount)
+		require.False(t, res.FixedToolBilling)
+	})
+
+	t.Run("compat_flag_on_executes_search_via_bufferRawChatCompletions", func(t *testing.T) {
+		reqBody := []byte(`{"model":"deepseek-chat","stream":false,"messages":[{"role":"user","content":"hi"}]}`)
+		c, rec, account := makeDeepSeekCtxAndAccount(reqBody, nil)
+		upstream := &hostedSearchUpstream{
+			searchResponse: `{"results":[{"title":"Compat Search"}]}`,
+		}
+		cfg := rawChatCompletionsTestConfig()
+		cfg.Gateway.DeepSeekResponseCompatEnabled = true
+		svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(toolCallRespJSON)),
+		}
+
+		res, err := svc.bufferRawChatCompletions(c, resp, account, "deepseek-chat", "deepseek-chat", "deepseek-chat", nil, nil, time.Now())
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Len(t, upstream.searchRequests, 1)
+		require.Contains(t, gjson.GetBytes(rec.Body.Bytes(), "choices.0.message.search_results.results").String(), "Compat Search")
+		require.Equal(t, 1, res.SearchCount)
+		require.True(t, res.FixedToolBilling)
+	})
+
+	t.Run("tool_injection_disabled_skips_rewrite_and_execution", func(t *testing.T) {
+		disabled := false
+		reqBody := []byte(`{"model":"deepseek-chat","stream":false,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search"}]}`)
+		c, rec, account := makeDeepSeekCtxAndAccount(reqBody, &disabled)
+		upstream := &hostedSearchUpstream{
+			modelResponses: [][]byte{[]byte(toolCallRespJSON)},
+			searchResponse: `{"results":[{"title":"Should Not Run"}]}`,
+		}
+		svc := &OpenAIGatewayService{
+			cfg:          rawChatCompletionsTestConfig(),
+			httpUpstream: upstream,
+		}
+
+		res, err := svc.forwardAsRawChatCompletions(context.Background(), c, account, reqBody, "")
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Empty(t, upstream.searchRequests)
+		require.False(t, gjson.GetBytes(rec.Body.Bytes(), "choices.0.message.search_results").Exists())
+		require.Zero(t, res.SearchCount)
+		require.False(t, res.FixedToolBilling)
+	})
+}

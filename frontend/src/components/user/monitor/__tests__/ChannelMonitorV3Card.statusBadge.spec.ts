@@ -357,4 +357,52 @@ describe('ChannelMonitorV3Card collapsible quality history and shared countdown'
     expect(wrapper.find('[data-testid="channel-card-countdown"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('distinguishes redacted no-traffic card from real 100% success / 0% cache card', () => {
+    const noTrafficMetrics: MonitorMetric = {
+      ...metrics(),
+      request_count: 0,
+      rpm: 0,
+      tpm: 0,
+      error_rate: 0,
+      cache_rate: 0,
+      cache_rate_denominator: 0,
+      has_samples: false,
+      has_cache_samples: false,
+    }
+    const noTrafficWrapper = mount(ChannelMonitorV3Card, {
+      props: {
+        row: row('unknown', {
+          metrics: noTrafficMetrics,
+          buckets: [{ bucket_start: '2026-09-09T12:00:00Z', metrics: noTrafficMetrics, health: health('unknown') }],
+        }),
+        timelineLength: 12,
+      },
+      global: { stubs: { ProviderIcon: true, ChannelMonitorV3Timeline: true } },
+    })
+    const metricVals = noTrafficWrapper.findAll('.channel-signal-card__metric .font-mono').map(n => n.text())
+    expect(metricVals[0]).toBe('-')
+    expect(metricVals[1]).toBe('-')
+    noTrafficWrapper.unmount()
+
+    const realZeroCacheMetrics: MonitorMetric = {
+      ...noTrafficMetrics,
+      has_samples: true,
+      has_cache_samples: true,
+    }
+    const realWrapper = mount(ChannelMonitorV3Card, {
+      props: {
+        row: row('healthy', {
+          metrics: realZeroCacheMetrics,
+          buckets: [{ bucket_start: '2026-09-09T12:00:00Z', metrics: realZeroCacheMetrics, health: health('healthy') }],
+        }),
+        timelineLength: 12,
+      },
+      global: { stubs: { ProviderIcon: true, ChannelMonitorV3Timeline: true } },
+    })
+    const realVals = realWrapper.findAll('.channel-signal-card__metric .font-mono').map(n => n.text())
+    expect(realVals[0]).toBe('0.00%')
+    expect(realVals[1]).toBe('100.0%')
+    realWrapper.unmount()
+  })
 })
