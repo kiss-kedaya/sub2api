@@ -391,6 +391,8 @@ type SystemSettings struct {
 	InvoiceCNYToBalanceRate        float64 `json:"invoice_cny_to_balance_rate"`
 	InvoiceDefaultItem             string  `json:"invoice_default_item"`
 	InvoiceMinAmountCNY            float64 `json:"invoice_min_amount_cny"`
+	InvoiceAutoApproveEnabled      bool    `json:"invoice_auto_approve_enabled"`
+	InvoiceAutoApproveMaxAmountCNY float64 `json:"invoice_auto_approve_max_amount_cny"`
 	InvoiceWebhookURL              string  `json:"invoice_webhook_url"`
 	InvoiceWebhookSecretConfigured bool    `json:"invoice_webhook_secret_configured"`
 

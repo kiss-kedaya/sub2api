@@ -414,8 +414,15 @@ func (m *memInvoiceRepo) ClaimForApproveSubmit(_ context.Context, id, adminID in
 		return nil, false, ErrInvoiceOrderAlreadyUsed
 	}
 	r.Status = InvoiceStatusSubmitting
-	r.ReviewedBy = &adminID
-	r.UpdatedAt = time.Now()
+	if adminID > 0 {
+		adminCopy := adminID
+		r.ReviewedBy = &adminCopy
+	}
+	now := time.Now()
+	if r.ReviewedAt == nil {
+		r.ReviewedAt = &now
+	}
+	r.UpdatedAt = now
 	cp := *r
 	return &cp, fromUnknown, nil
 }
@@ -428,6 +435,9 @@ func (m *memInvoiceRepo) RevertSubmittingToPendingReview(_ context.Context, id i
 		return nil, nil
 	}
 	r.Status = InvoiceStatusPendingReview
+	if r.ReviewedBy == nil {
+		r.ReviewedAt = nil
+	}
 	r.LastError = lastError
 	r.UpdatedAt = time.Now()
 	cp := *r
@@ -516,17 +526,23 @@ func (m *memInvoiceRepo) ApplyUpstreamStateAtomic(_ context.Context, input Apply
 		target.UpstreamStatus = input.UpstreamStatus
 	}
 	if input.RedFlushStatus != "" {
-		target.RedFlushStatus = input.RedFlushStatus
+		if target.RedFlushStatus != InvoiceRedFlushCompleted {
+			target.RedFlushStatus = input.RedFlushStatus
+		}
 	}
+	target.UpstreamRefunded = target.UpstreamRefunded || input.UpstreamRefunded
 	target.Downloadable = input.Downloadable && target.RedFlushStatus != InvoiceRedFlushCompleted
 	target.UpstreamInvoiceID = input.UpstreamInvoiceID
 	if input.UpstreamChargeCNY.GreaterThan(decimal.Zero) {
 		target.UpstreamChargeCNY, _ = input.UpstreamChargeCNY.Round(2).Float64()
 	}
 	var refund float64
-	isReleased := target.Status == InvoiceStatusCancelled || target.Status == InvoiceStatusRejected || target.RedFlushStatus == InvoiceRedFlushCompleted
+	isCancelledOrRejected := target.Status == InvoiceStatusCancelled || target.Status == InvoiceStatusRejected
+	isRedFlushed := target.RedFlushStatus == InvoiceRedFlushCompleted
+	isReleased := isCancelledOrRejected || isRedFlushed
 	if isReleased {
-		if target.FeeDeducted && !target.FeeRefunded {
+		shouldRefundFee := isCancelledOrRejected || (isRedFlushed && target.UpstreamRefunded)
+		if shouldRefundFee && target.FeeDeducted && !target.FeeRefunded {
 			target.FeeRefunded = true
 			refund = target.FeeBalanceAmount
 			m.userBalance = m.userBalance.Add(decimal.NewFromFloat(refund))
@@ -2408,7 +2424,19 @@ func TestSubmitAndApproveInvoiceNormalizeBuyerTaxID(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, personal.BuyerTaxID)
 
-	// Special invoice whose tax ID is only 5 chars once whitespace is stripped is rejected.
+	// Special invoice with empty tax ID is rejected with BUYER_TAX_ID_REQUIRED.
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		BuyerName:       "企业",
+		BuyerTaxID:      "   ",
+		Category:        "special",
+		Seller:          "default",
+		TaxRate:         "1%",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "BUYER_TAX_ID_REQUIRED")
+
+	// Special invoice whose tax ID is only 5 chars once whitespace is stripped is rejected with BUYER_TAX_ID_INVALID.
 	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
 		PaymentOrderIDs: []int64{2},
 		BuyerName:       "企业",
@@ -2418,7 +2446,45 @@ func TestSubmitAndApproveInvoiceNormalizeBuyerTaxID(t *testing.T) {
 		TaxRate:         "1%",
 	})
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "BUYER_TAX_ID_REQUIRED")
+	require.Contains(t, err.Error(), "BUYER_TAX_ID_INVALID")
+
+	// Major-3: UTF-8 byte-length bypass ("测试" = 6 bytes) is rejected on both special and normal invoices.
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		BuyerName:       "企业",
+		BuyerTaxID:      "测试",
+		Category:        "special",
+		Seller:          "default",
+		TaxRate:         "1%",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "BUYER_TAX_ID_INVALID")
+
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		BuyerName:       "企业",
+		BuyerTaxID:      "测试汉字绕过",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "BUYER_TAX_ID_INVALID")
+
+	// Non-standard lengths (e.g. 16 chars) are rejected while 15 / 18 / 20 ASCII alphanumeric tax IDs are accepted.
+	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		BuyerName:       "企业",
+		BuyerTaxID:      "91310000MA000001",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "BUYER_TAX_ID_INVALID")
+	require.True(t, isValidInvoiceTaxID("110101199001011"))      // 15 chars
+	require.True(t, isValidInvoiceTaxID("91310000MA00000001"))   // 18 chars
+	require.True(t, isValidInvoiceTaxID("91310000MA0000000100")) // 20 chars
 
 	// Submit with internal ASCII + Unicode spaces normalizes stored BuyerTaxID and idempotency replays cleanly.
 	company, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
@@ -2469,7 +2535,8 @@ func TestSubmitAndApproveInvoiceNormalizeBuyerTaxID(t *testing.T) {
 }
 
 func TestComputeInvoiceFeeWithOptionsIncludeFee(t *testing.T) {
-	// 1. Standard 6000 CNY order at 3% upstream + 1% surcharge = 4% user fee (240 CNY).
+	// 1. Standard 6000 CNY order at 3% upstream + 1% surcharge = 4% user fee.
+	// Gross-up formula: I = 6000 / (1 - 0.04) = 6250.00, F = 250.00; upstream = 6250 * 3% = 187.50 (profit +62.50).
 	orders := []InvoiceEligibleOrder{
 		{ID: 1, OrderType: payment.OrderTypeBalance, Amount: decimal.NewFromInt(6000), PayAmount: decimal.NewFromInt(6000)},
 	}
@@ -2484,26 +2551,60 @@ func TestComputeInvoiceFeeWithOptionsIncludeFee(t *testing.T) {
 	calcOn, err := ComputeInvoiceFeeWithOptions(orders, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero, true)
 	require.NoError(t, err)
 	require.Equal(t, "6000.00", calcOn.BaseAmountCNY.StringFixed(2))
-	require.Equal(t, "6240.00", calcOn.InvoiceAmountCNY.StringFixed(2))
-	require.Equal(t, "240.00", calcOn.FeeAmountCNY.StringFixed(2))
-	require.Equal(t, "240.00000000", calcOn.FeeBalanceAmount.StringFixed(8))
+	require.Equal(t, "6250.00", calcOn.InvoiceAmountCNY.StringFixed(2))
+	require.Equal(t, "250.00", calcOn.FeeAmountCNY.StringFixed(2))
+	require.Equal(t, "250.00000000", calcOn.FeeBalanceAmount.StringFixed(8))
 	require.True(t, calcOn.IncludeFee)
 
-	// 2. Non-1:1 CNY->USD exchange rate (71.50 CNY -> $10 credited): fee stays computed on base B,
-	// invoice face value becomes B + F = 74.36 while credited_amount_total stays 10.00000000.
+	// 2. Non-1:1 CNY->USD exchange rate (71.50 CNY -> $10 credited): gross-up I = 71.50 / 0.96 = 74.48,
+	// F = 2.98, FeeBalance = 2.98 * 10 / 71.50 = 0.41678322 while credited_amount_total stays 10.00000000.
 	fxOrders := []InvoiceEligibleOrder{
 		{ID: 2, OrderType: payment.OrderTypeBalance, Amount: decimal.RequireFromString("10.00"), PayAmount: decimal.RequireFromString("71.50")},
 	}
 	calcFX, err := ComputeInvoiceFeeWithOptions(fxOrders, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero, true)
 	require.NoError(t, err)
 	require.Equal(t, "71.50", calcFX.BaseAmountCNY.StringFixed(2))
-	require.Equal(t, "74.36", calcFX.InvoiceAmountCNY.StringFixed(2))
+	require.Equal(t, "74.48", calcFX.InvoiceAmountCNY.StringFixed(2))
 	require.Equal(t, "10.00000000", calcFX.CreditedAmountTotal.StringFixed(8))
-	require.Equal(t, "2.86", calcFX.FeeAmountCNY.StringFixed(2))
-	require.Equal(t, "0.40000000", calcFX.FeeBalanceAmount.StringFixed(8))
+	require.Equal(t, "2.98", calcFX.FeeAmountCNY.StringFixed(2))
+	require.Equal(t, "0.41678322", calcFX.FeeBalanceAmount.StringFixed(8))
 	require.True(t, calcFX.IncludeFee)
 
-	// 3. Zero fee rate: includeFee=true keeps InvoiceAmountCNY == BaseAmountCNY and effective IncludeFee=false.
+	// 3. Major-1 zero-loss guarantee: 13% upstream + 1% surcharge = 14% on 1000 CNY -> I=1162.79, F=162.79;
+	// upstream charge = 1162.79 * 13% = 151.1627 -> strictly zero loss (+11.63 margin).
+	highTaxOrders := []InvoiceEligibleOrder{
+		{ID: 3, OrderType: payment.OrderTypeBalance, Amount: decimal.NewFromInt(1000), PayAmount: decimal.NewFromInt(1000)},
+	}
+	calcHighTax, err := ComputeInvoiceFeeWithOptions(highTaxOrders, decimal.NewFromInt(13), decimal.NewFromInt(1), decimal.Zero, true)
+	require.NoError(t, err)
+	require.Equal(t, "1162.79", calcHighTax.InvoiceAmountCNY.StringFixed(2))
+	require.Equal(t, "162.79", calcHighTax.FeeAmountCNY.StringFixed(2))
+	upstreamFee := calcHighTax.InvoiceAmountCNY.Mul(decimal.NewFromInt(13)).Div(decimal.NewFromInt(100))
+	require.True(t, calcHighTax.FeeAmountCNY.GreaterThanOrEqual(upstreamFee), "fee %s must cover upstream fee %s", calcHighTax.FeeAmountCNY, upstreamFee)
+
+	// 4. Zero-surcharge edge cases where standard Round(2) would under-collect by a fraction of a cent:
+	// RoundCeil guard ensures feeAmountCNY >= invoiceAmountCNY * upstreamRate / 100 for ALL base amounts.
+	for _, tc := range []struct {
+		base     string
+		upstream int64
+	}{
+		{"1000.00", 13},
+		{"10.00", 13},
+		{"100.00", 6},
+		{"0.01", 13},
+	} {
+		ord := []InvoiceEligibleOrder{{ID: 4, OrderType: payment.OrderTypeBalance, Amount: decimal.RequireFromString(tc.base), PayAmount: decimal.RequireFromString(tc.base)}}
+		c, cErr := ComputeInvoiceFeeWithOptions(ord, decimal.NewFromInt(tc.upstream), decimal.Zero, decimal.Zero, true)
+		require.NoError(t, cErr)
+		upCost := c.InvoiceAmountCNY.Mul(decimal.NewFromInt(tc.upstream)).Div(decimal.NewFromInt(100))
+		require.True(t, c.FeeAmountCNY.GreaterThanOrEqual(upCost), "base=%s rate=%d%% fee=%s < upstream=%s", tc.base, tc.upstream, c.FeeAmountCNY, upCost)
+	}
+
+	// 5. Combined fee rate >= 100% with include_fee=true returns ErrInvoiceInvalidFeeRate instead of dividing by zero.
+	_, err = ComputeInvoiceFeeWithOptions(orders, decimal.NewFromInt(10), decimal.NewFromInt(90), decimal.Zero, true)
+	require.ErrorIs(t, err, ErrInvoiceInvalidFeeRate)
+
+	// 6. Zero fee rate: includeFee=true keeps InvoiceAmountCNY == BaseAmountCNY and effective IncludeFee=false.
 	calcZeroFee, err := ComputeInvoiceFeeWithOptions(orders, decimal.Zero, decimal.Zero, decimal.Zero, true)
 	require.NoError(t, err)
 	require.Equal(t, "6000.00", calcZeroFee.BaseAmountCNY.StringFixed(2))
@@ -2530,10 +2631,10 @@ func TestInvoiceIncludeFeePreviewSubmitApproveIdempotencyAndRefund(t *testing.T)
 			capturedAmount = body.Amount
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `{"id":"up_inc_1","status":"QUEUED","charge":"187.20","downloadable":false,"refunded":false,"red_flush_status":"NONE","request":{"order_id":%q,"amount":%q}}`, body.OrderID, body.Amount)
+			_, _ = fmt.Fprintf(w, `{"id":"up_inc_1","status":"QUEUED","charge":"187.50","downloadable":false,"refunded":false,"red_flush_status":"NONE","request":{"order_id":%q,"amount":%q}}`, body.OrderID, body.Amount)
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cancel"):
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"id":"up_inc_1","status":"CANCELLED","charge":"187.20","downloadable":false,"refunded":true,"red_flush_status":"NONE"}`))
+			_, _ = w.Write([]byte(`{"id":"up_inc_1","status":"CANCELLED","charge":"187.50","downloadable":false,"refunded":true,"red_flush_status":"NONE"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -2594,7 +2695,7 @@ func TestInvoiceIncludeFeePreviewSubmitApproveIdempotencyAndRefund(t *testing.T)
 	require.Equal(t, 240.0, prevOff.FeeBalanceAmount)
 	require.False(t, prevOff.IncludeFee)
 
-	// 2. Preview with include_fee=true yields 6240.00 while fee remains 240.00.
+	// 2. Preview with include_fee=true yields grossed-up 6250.00 and fee 250.00 (6000 / 0.96).
 	prevOn, err := svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
 		PaymentOrderIDs: []int64{1},
 		Category:        "normal",
@@ -2604,12 +2705,12 @@ func TestInvoiceIncludeFeePreviewSubmitApproveIdempotencyAndRefund(t *testing.T)
 	})
 	require.NoError(t, err)
 	require.Equal(t, 6000.0, prevOn.BaseAmountCNY)
-	require.Equal(t, 6240.0, prevOn.InvoiceAmountCNY)
-	require.Equal(t, 240.0, prevOn.FeeAmountCNY)
-	require.Equal(t, 240.0, prevOn.FeeBalanceAmount)
+	require.Equal(t, 6250.0, prevOn.InvoiceAmountCNY)
+	require.Equal(t, 250.0, prevOn.FeeAmountCNY)
+	require.Equal(t, 250.0, prevOn.FeeBalanceAmount)
 	require.True(t, prevOn.IncludeFee)
 
-	// 3. Upper bound guard: base + fee > 9999999999.99 is rejected cleanly.
+	// 3. Upper bound guard: grossed-up face value > 9999999999.99 is rejected cleanly.
 	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
 		PaymentOrderIDs: []int64{2},
 		Category:        "normal",
@@ -2634,11 +2735,11 @@ func TestInvoiceIncludeFeePreviewSubmitApproveIdempotencyAndRefund(t *testing.T)
 	require.False(t, replay)
 	require.Equal(t, prevOn.InvoiceAmountCNY, created.InvoiceAmountCNY)
 	require.Equal(t, 6000.0, created.BaseAmountCNY)
-	require.Equal(t, 6240.0, created.InvoiceAmountCNY)
-	require.Equal(t, 240.0, created.FeeAmountCNY)
-	require.Equal(t, 240.0, created.FeeBalanceAmount)
+	require.Equal(t, 6250.0, created.InvoiceAmountCNY)
+	require.Equal(t, 250.0, created.FeeAmountCNY)
+	require.Equal(t, 250.0, created.FeeBalanceAmount)
 	require.True(t, created.IncludeFee)
-	require.Equal(t, "260.00", repo.userBalance.StringFixed(2))
+	require.Equal(t, "250.00", repo.userBalance.StringFixed(2))
 
 	// 5. Idempotent replay with same include_fee=true succeeds without double charge.
 	replayed, isReplay, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
@@ -2654,7 +2755,7 @@ func TestInvoiceIncludeFeePreviewSubmitApproveIdempotencyAndRefund(t *testing.T)
 	require.True(t, isReplay)
 	require.Equal(t, created.ID, replayed.ID)
 	require.True(t, replayed.IncludeFee)
-	require.Equal(t, "260.00", repo.userBalance.StringFixed(2))
+	require.Equal(t, "250.00", repo.userBalance.StringFixed(2))
 
 	// 6. Same idempotency key with include_fee toggled to false conflicts (409).
 	_, _, err = svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
@@ -2668,20 +2769,402 @@ func TestInvoiceIncludeFeePreviewSubmitApproveIdempotencyAndRefund(t *testing.T)
 	})
 	require.ErrorIs(t, err, ErrInvoiceIdempConflict)
 
-	// 7. Approve submits 6240.00 to upstream and persists upstream_charge_cny (187.20).
+	// 7. Approve submits 6250.00 to upstream and persists upstream_charge_cny (187.50).
 	approved, err := svc.ApproveInvoiceRequest(ctx, 1, created.ID)
 	require.NoError(t, err)
 	mu.Lock()
 	gotAmt := capturedAmount
 	mu.Unlock()
-	require.Equal(t, "6240.00", gotAmt)
-	require.Equal(t, 187.2, approved.UpstreamChargeCNY)
+	require.Equal(t, "6250.00", gotAmt)
+	require.Equal(t, 187.5, approved.UpstreamChargeCNY)
 
-	// 8. Cancel refunds exact persisted fee_balance_amount (240.00) and releases order lock.
+	// 8. Cancel refunds exact persisted fee_balance_amount (250.00) and releases order lock.
 	cancelled, err := svc.CancelInvoiceRequest(ctx, 1, created.ID, "用户改开")
 	require.NoError(t, err)
 	require.Equal(t, InvoiceStatusCancelled, cancelled.Status)
 	require.True(t, cancelled.FeeRefunded)
 	require.Equal(t, "500.00", repo.userBalance.StringFixed(2))
 	require.Zero(t, repo.activeOrders[1])
+}
+
+func TestInvoiceAutoApproveGuardrailsAndUpstreamOutcomes(t *testing.T) {
+	ctx := context.Background()
+	var (
+		mu              sync.Mutex
+		upstreamMode    = "ok"
+		createCalls     int
+		lastCreatedNo   string
+		lastCreatedItem string
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/options":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3,"1%":4,"13%":13},"tax_rates":{"default_normal":["EXEMPT"],"default_special":["1%","13%"]},"processing_days":"1-2"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
+			var body upstreaminvoice.CreateInvoiceRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			mu.Lock()
+			createCalls++
+			lastCreatedNo = body.OrderID
+			lastCreatedItem = body.Item
+			mode := upstreamMode
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			switch mode {
+			case "reject_409":
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"insufficient_balance","message":"merchant quota exhausted"}}`))
+			case "error_500":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":{"code":"internal_error","message":"upstream timeout"}}`))
+			default:
+				_, _ = fmt.Fprintf(w, `{"id":"up_auto_%d","status":"QUEUED","charge":"3.00","downloadable":false,"refunded":false,"red_flush_status":"NONE","request":{"order_id":%q,"amount":%q}}`, createCalls, body.OrderID, body.Amount)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	encAPIKey, err := payment.EncryptProviderConfig("test-key", encKey)
+	require.NoError(t, err)
+	settingRepo := newMemInvoiceSettingRepo()
+	settingRepo.vals[SettingKeyInvoiceEnabled] = "true"
+	settingRepo.vals[SettingKeyInvoiceAPIBaseURL] = upstream.URL
+	settingRepo.vals[SettingKeyInvoiceAPIKey] = encAPIKey
+	settingRepo.vals[SettingKeyInvoiceFeeSurchargePercent] = "1"
+	settingRepo.vals[SettingKeyInvoiceDefaultItem] = "技术服务费"
+	settingRepo.vals[SettingKeyInvoiceMinAmountCNY] = "1"
+	settingRepo.vals[SettingKeyInvoiceAutoApproveEnabled] = "true"
+	settingRepo.vals[SettingKeyInvoiceAutoApproveMaxAmountCNY] = "200.00"
+
+	repo := newMemInvoiceRepo()
+	repo.userBalance = decimal.NewFromInt(1000)
+	addOrder := func(id int64, pay float64) {
+		repo.orders[id] = InvoiceEligibleOrder{
+			ID:          id,
+			UserID:      7,
+			OutTradeNo:  fmt.Sprintf("ORD-%d", id),
+			OrderType:   payment.OrderTypeBalance,
+			PaymentType: "alipay",
+			ProviderKey: "alipay",
+			Status:      OrderStatusCompleted,
+			Amount:      decimal.NewFromFloat(pay),
+			PayAmount:   decimal.NewFromFloat(pay),
+			Currency:    payment.DefaultPaymentCurrency,
+		}
+	}
+	addOrder(1, 100) // eligible for auto-approve
+	addOrder(2, 50)  // mixed with redeem -> manual
+	addOrder(3, 250) // over 200 cap -> manual
+	addOrder(4, 100) // custom item -> manual
+	addOrder(5, 100) // special VAT -> manual
+	addOrder(6, 100) // upstream 500 -> UNKNOWN, HTTP 200
+	addOrder(7, 100) // upstream 409 quota -> PENDING_REVIEW, HTTP 200
+	addOrder(8, 195) // include_fee=true gross-up 195/0.96=203.13 > 200 cap -> manual
+	repo.redeemCodes[901] = InvoiceEligibleRedeemCode{
+		ID:          901,
+		UserID:      7,
+		HasUsedBy:   true,
+		Code:        "FREE-GIFT-01",
+		CodePrefix:  "FREEGIFT",
+		CodeDisplay: "FREE****",
+		Type:        RedeemTypeBalance,
+		Value:       decimal.NewFromInt(100),
+		Status:      StatusUsed,
+	}
+
+	svc := newTestInvoiceService(repo, settingRepo, nil, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
+
+	// 1. Pure online paid CNY normal invoice with default item within limit -> auto-approved with reviewed_by=nil.
+	req1, replay1, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{1},
+		IdempotencyKey:  "auto-ok-1",
+		BuyerName:       "自动过审测试企业",
+		BuyerTaxID:      "91310000MA00000001",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.False(t, replay1)
+	require.Equal(t, InvoiceStatusQueued, req1.Status)
+	require.Nil(t, req1.ReviewedBy, "auto-approved invoice must keep reviewed_by=NULL")
+	require.NotNil(t, req1.ReviewedAt)
+	require.Equal(t, "up_auto_1", req1.UpstreamInvoiceID)
+	mu.Lock()
+	require.Equal(t, 1, createCalls)
+	require.Equal(t, req1.InvoiceNo, lastCreatedNo)
+	require.Equal(t, "技术服务费", lastCreatedItem)
+	mu.Unlock()
+
+	// Idempotent replay after auto-approve returns stored QUEUED status without re-calling upstream.
+	rep1, isRep1, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{1},
+		IdempotencyKey:  "auto-ok-1",
+		BuyerName:       "自动过审测试企业",
+		BuyerTaxID:      "91310000MA00000001",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.True(t, isRep1)
+	require.Equal(t, InvoiceStatusQueued, rep1.Status)
+	mu.Lock()
+	require.Equal(t, 1, createCalls)
+	mu.Unlock()
+
+	// 2. Critical-1 guardrail: ANY redeem code (mixed with real order or pure redeem) forces PENDING_REVIEW.
+	reqRedeem, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{2},
+		RedeemCodeIDs:   []int64{901},
+		BuyerName:       "兑换码混开企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, reqRedeem.Status)
+	require.Nil(t, reqRedeem.ReviewedBy)
+
+	repo.redeemCodes[902] = InvoiceEligibleRedeemCode{
+		ID:          902,
+		UserID:      7,
+		HasUsedBy:   true,
+		Code:        "FREE-GIFT-02",
+		CodePrefix:  "FREEGIFT",
+		CodeDisplay: "FREE****",
+		Type:        RedeemTypeBalance,
+		Value:       decimal.NewFromInt(50),
+		Status:      StatusUsed,
+	}
+	reqPureRedeem, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		RedeemCodeIDs: []int64{902},
+		BuyerName:     "纯兑换码企业",
+		Category:      "normal",
+		Seller:        "default",
+		TaxRate:       "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, reqPureRedeem.Status)
+	require.Nil(t, reqPureRedeem.ReviewedBy)
+
+	// 3. Max amount cap guardrail: > 200.00 falls back to PENDING_REVIEW.
+	reqOverCap, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{3},
+		BuyerName:       "超限额企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, reqOverCap.Status)
+
+	// 3b. Grossed-up include_fee face value (195 / 0.96 = 203.13 > 200) also falls back to PENDING_REVIEW.
+	reqOverCapGrossUp, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{8},
+		BuyerName:       "含税超限企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+		IncludeFee:      true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, reqOverCapGrossUp.Status)
+
+	// 4. Major-3 guardrail: custom item_name falls back to PENDING_REVIEW.
+	reqCustomItem, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{4},
+		BuyerName:       "自定义品名企业",
+		ItemName:        "餐饮费",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, reqCustomItem.Status)
+
+	// 5. Major-3 guardrail: special VAT invoice falls back to PENDING_REVIEW.
+	reqSpecial, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{5},
+		BuyerName:       "专票测试企业",
+		BuyerTaxID:      "91310000MA00000002",
+		Category:        "special",
+		Seller:          "default",
+		TaxRate:         "1%",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, reqSpecial.Status)
+
+	// None of the guarded requests (2..5) called upstream.
+	mu.Lock()
+	require.Equal(t, 1, createCalls)
+	upstreamMode = "error_500"
+	mu.Unlock()
+
+	// 6. Upstream 5xx / timeout during auto-approve -> persists UNKNOWN and returns err==nil (HTTP 200).
+	reqUnknown, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{6},
+		BuyerName:       "上游超时企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusUnknown, reqUnknown.Status)
+	require.Nil(t, reqUnknown.ReviewedBy)
+
+	// 7. Upstream deterministic rejection (409 quota exhausted) -> reverts to PENDING_REVIEW and returns err==nil (HTTP 200).
+	mu.Lock()
+	upstreamMode = "reject_409"
+	mu.Unlock()
+	reqReverted, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
+		PaymentOrderIDs: []int64{7},
+		BuyerName:       "上游配额不足企业",
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, reqReverted.Status)
+	require.Nil(t, reqReverted.ReviewedBy)
+	require.Nil(t, reqReverted.ReviewedAt)
+}
+
+func TestInvoiceAutoApproveConfigValidationAndDefaults(t *testing.T) {
+	ctx := context.Background()
+	settingRepo := newMemInvoiceSettingRepo()
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	svc := newTestInvoiceService(newMemInvoiceRepo(), settingRepo, nil, nil, encKey)
+
+	// Defaults: safe off + 0 (no extra limit).
+	cfg, err := svc.GetConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, cfg.AutoApproveEnabled)
+	require.Equal(t, 0.0, cfg.AutoApproveMaxAmountCNY)
+
+	// Invalid negative or 3-decimal max amount rejected.
+	neg := -10.0
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{AutoApproveMaxAmountCNY: &neg})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "INVALID_INVOICE_AUTO_APPROVE_MAX_AMOUNT")
+
+	threeDec := 99.123
+	_, err = svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{AutoApproveMaxAmountCNY: &threeDec})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "INVALID_INVOICE_AUTO_APPROVE_MAX_AMOUNT")
+
+	// Valid toggle + cap persist and reload cleanly.
+	tr := true
+	capAmt := 500.5
+	updated, err := svc.UpdateConfig(ctx, UpdateInvoiceConfigRequest{
+		AutoApproveEnabled:      &tr,
+		AutoApproveMaxAmountCNY: &capAmt,
+	})
+	require.NoError(t, err)
+	require.True(t, updated.AutoApproveEnabled)
+	require.Equal(t, 500.5, updated.AutoApproveMaxAmountCNY)
+
+	reloaded, err := svc.GetConfig(ctx)
+	require.NoError(t, err)
+	require.True(t, reloaded.AutoApproveEnabled)
+	require.Equal(t, 500.5, reloaded.AutoApproveMaxAmountCNY)
+}
+
+func TestComputeInvoiceFeeMixedOrderAntiArbitrageAndCurrencyGuard(t *testing.T) {
+	// Major-5: Mixing a high-multiplier balance order ($100 / 100 CNY, rate=1.0),
+	// a low-multiplier balance order ($140 / 1000 CNY, rate=0.14), and a subscription (1000 CNY)
+	// with override=0 must convert each balance order at its own rate ($4.00 + $5.60) and
+	// price the subscription at the highest balance-order rate (1.0 -> $40.00), totaling $49.60
+	// rather than being dragged down to the diluted weighted average (~$27.36).
+	mixed := []InvoiceEligibleOrder{
+		{ID: 1, OrderType: payment.OrderTypeBalance, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100)},
+		{ID: 2, OrderType: payment.OrderTypeBalance, Amount: decimal.NewFromInt(140), PayAmount: decimal.NewFromInt(1000)},
+		{ID: 3, OrderType: payment.OrderTypeSubscription, Amount: decimal.NewFromInt(1000), PayAmount: decimal.NewFromInt(1000)},
+	}
+	calc, err := ComputeInvoiceFee(mixed, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero)
+	require.NoError(t, err)
+	require.Equal(t, "2100.00", calc.InvoiceAmountCNY.StringFixed(2))
+	require.Equal(t, "84.00", calc.FeeAmountCNY.StringFixed(2))
+	require.Equal(t, "49.60000000", calc.FeeBalanceAmount.StringFixed(8))
+
+	// Pure mixed balance orders convert independently without cross-order dilution: 4.00 + 0.56 = 4.56.
+	pureMixedBal := []InvoiceEligibleOrder{
+		{ID: 1, OrderType: payment.OrderTypeBalance, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100)},
+		{ID: 2, OrderType: payment.OrderTypeBalance, Amount: decimal.NewFromInt(14), PayAmount: decimal.NewFromInt(100)},
+	}
+	calcBal, err := ComputeInvoiceFee(pureMixedBal, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero)
+	require.NoError(t, err)
+	require.Equal(t, "4.56000000", calcBal.FeeBalanceAmount.StringFixed(8))
+
+	// Zero-credit balance order cannot be bundled in auto mode to depress rates.
+	badBal := []InvoiceEligibleOrder{
+		{ID: 1, OrderType: payment.OrderTypeBalance, Amount: decimal.NewFromInt(100), PayAmount: decimal.NewFromInt(100)},
+		{ID: 2, OrderType: payment.OrderTypeBalance, Amount: decimal.Zero, PayAmount: decimal.NewFromInt(100)},
+	}
+	_, err = ComputeInvoiceFee(badBal, decimal.NewFromInt(3), decimal.NewFromInt(1), decimal.Zero)
+	require.ErrorIs(t, err, ErrInvoiceInvalidOrderRatio)
+
+	// Minor-1: Missing provider_snapshot.currency only falls back to CNY for domestic channels.
+	require.Equal(t, "CNY", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "alipay", "alipay"))
+	require.Equal(t, "CNY", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "alipay_direct", "alipay"))
+	require.Equal(t, "CNY", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "wxpay", "wxpay"))
+	require.Equal(t, "CNY", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "wxpay", "easypay"))
+	require.Equal(t, "", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "stripe", "stripe"))
+	require.Equal(t, "", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "airwallex", "airwallex"))
+	require.Equal(t, "", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "alipay", "stripe"))
+	require.Equal(t, "CNY", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{"currency":"cny"}`), "alipay", "stripe"))
+	require.Equal(t, "", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "usdt_trc20", "easypay"))
+	require.Equal(t, "", InvoiceCurrencyFromSnapshotJSONForChannel([]byte(`{}`), "", ""))
+	require.Equal(t, "USD", InvoiceCurrencyFromSnapshotJSON([]byte(`{"currency":"USD"}`)))
+	require.Equal(t, "", InvoiceCurrencyFromSnapshotJSON([]byte(`{}`)))
+}
+
+func TestPreviewInvoiceBlocksUnresolvedRefundAuditOrder(t *testing.T) {
+	ctx := context.Background()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"rates":{"EXEMPT":3},"tax_rates":{"default_normal":["EXEMPT"]},"processing_days":"1-2"}`))
+	}))
+	defer upstream.Close()
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	encAPIKey, err := payment.EncryptProviderConfig("test-key", encKey)
+	require.NoError(t, err)
+	settingRepo := newMemInvoiceSettingRepo()
+	settingRepo.vals[SettingKeyInvoiceEnabled] = "true"
+	settingRepo.vals[SettingKeyInvoiceAPIBaseURL] = upstream.URL
+	settingRepo.vals[SettingKeyInvoiceAPIKey] = encAPIKey
+
+	repo := newMemInvoiceRepo()
+	repo.userBalance = decimal.NewFromInt(100)
+	repo.orders[1] = InvoiceEligibleOrder{
+		ID:                       1,
+		UserID:                   7,
+		OutTradeNo:               "ORD-REFUND-TIMEOUT",
+		OrderType:                payment.OrderTypeBalance,
+		PaymentType:              "alipay",
+		ProviderKey:              "alipay",
+		Status:                   OrderStatusCompleted,
+		Amount:                   decimal.NewFromInt(100),
+		PayAmount:                decimal.NewFromInt(100),
+		HasUnresolvedRefundAudit: true,
+		Currency:                 payment.DefaultPaymentCurrency,
+	}
+
+	svc := newTestInvoiceService(repo, settingRepo, nil, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
+
+	_, err = svc.PreviewInvoice(ctx, 7, InvoicePreviewRequest{
+		PaymentOrderIDs: []int64{1},
+		Category:        "normal",
+		Seller:          "default",
+		TaxRate:         "EXEMPT",
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "ORDER_REFUND_PENDING")
 }

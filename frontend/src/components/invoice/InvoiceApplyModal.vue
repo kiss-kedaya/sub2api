@@ -314,7 +314,13 @@ const previewError = ref('')
 const submitting = ref(false)
 const showOptionalFields = ref(false)
 const idempotencyKey = ref('')
-const lastFeeSnapshot = ref<{ feeCNY: number; feeBalance: number; baseCNY: number } | null>(null)
+const lastFeeSnapshot = ref<{
+  feeCNY: number
+  feeBalance: number
+  baseCNY: number
+  userRate: number
+  convRate: number
+} | null>(null)
 
 const form = reactive<{
   category: InvoiceCategory
@@ -374,10 +380,29 @@ const isFeeIncluded = computed(() => {
 })
 
 const includeFeeDescription = computed(() => {
-  const feeCNY = preview.value ? Number(preview.value.fee_amount_cny || 0) : Number(lastFeeSnapshot.value?.feeCNY || 0)
-  const feeBalance = preview.value ? Number(preview.value.fee_balance_amount || 0) : Number(lastFeeSnapshot.value?.feeBalance || 0)
   const baseCNY = preview.value ? baseAmountCNY.value : Number(lastFeeSnapshot.value?.baseCNY || baseAmountCNY.value)
-  const totalWithFee = baseCNY + feeCNY
+  let feeCNY = preview.value ? Number(preview.value.fee_amount_cny || 0) : Number(lastFeeSnapshot.value?.feeCNY || 0)
+  let feeBalance = preview.value ? Number(preview.value.fee_balance_amount || 0) : Number(lastFeeSnapshot.value?.feeBalance || 0)
+  let totalWithFee = baseCNY + feeCNY
+
+  if (isFeeIncluded.value && preview.value) {
+    totalWithFee = Number(preview.value.invoice_amount_cny || 0)
+  } else {
+    // Mirror backend tax-inclusive gross-up formula I = B / (1 - userRate/100) before checkbox is toggled.
+    const userRate = preview.value ? Number(preview.value.user_fee_rate || 0) : Number(lastFeeSnapshot.value?.userRate || 0)
+    const convRate = preview.value ? Number(preview.value.cny_to_balance_rate || 0) : Number(lastFeeSnapshot.value?.convRate || 0)
+    if (baseCNY > 0 && userRate > 0 && userRate < 100) {
+      const grossed = Math.round(((baseCNY * 100) / (100 - userRate)) * 100) / 100
+      const grossedFee = Math.round((grossed - baseCNY) * 100) / 100
+      if (grossedFee > 0) {
+        totalWithFee = grossed
+        feeCNY = grossedFee
+        if (convRate > 0) {
+          feeBalance = Math.round(grossedFee * convRate * 1e8) / 1e8
+        }
+      }
+    }
+  }
   return t('invoice.applyModal.includeFeeDesc', {
     fee: feeCNY.toFixed(2),
     base: baseCNY.toFixed(2),
@@ -414,6 +439,15 @@ const taxRateOptions = computed(() =>
   }),
 )
 
+function normalizeTaxId(raw: string): string {
+  return raw.replace(/\s+/g, '').toUpperCase()
+}
+
+function isValidTaxId(raw: string): boolean {
+  const normalized = normalizeTaxId(raw)
+  return /^(?:[A-Z0-9]{15}|[A-Z0-9]{18}|[A-Z0-9]{20})$/.test(normalized)
+}
+
 const canSubmit = computed(() => {
   if (submitting.value || optionsLoading.value || previewLoading.value) return false
   if (totalSelectedCount.value === 0 || !options.value || !preview.value) return false
@@ -421,7 +455,9 @@ const canSubmit = computed(() => {
   if (mergedAmountCNY.value + 1e-6 < minAmount) return false
   if (!preview.value.sufficient_balance || !!previewError.value || !!optionsError.value) return false
   if (!form.buyer_name.trim() || !form.item_name.trim() || !form.tax_rate) return false
-  if (form.category === 'special' && form.buyer_tax_id.trim().length < 6) return false
+  const normalizedTaxId = normalizeTaxId(form.buyer_tax_id)
+  if (form.category === 'special' && !isValidTaxId(normalizedTaxId)) return false
+  if (normalizedTaxId !== '' && !isValidTaxId(normalizedTaxId)) return false
   return true
 })
 
@@ -515,6 +551,8 @@ async function fetchPreview() {
         feeCNY,
         feeBalance: Number(res.data.fee_balance_amount || 0),
         baseCNY,
+        userRate: Number(res.data.user_fee_rate || 0),
+        convRate: Number(res.data.cny_to_balance_rate || 0),
       }
     } else {
       lastFeeSnapshot.value = null
@@ -544,7 +582,7 @@ async function handleSubmit() {
       ...(redeemIds.length > 0 ? { redeem_code_ids: redeemIds } : {}),
       idempotency_key: idempotencyKey.value,
       buyer_name: form.buyer_name.trim(),
-      buyer_tax_id: form.buyer_tax_id.trim().toUpperCase() || undefined,
+      buyer_tax_id: normalizeTaxId(form.buyer_tax_id) || undefined,
       category: form.category,
       seller: form.seller,
       tax_rate: form.tax_rate,
@@ -554,7 +592,20 @@ async function handleSubmit() {
       remark: form.remark.trim() || undefined,
       ...(form.include_fee ? { include_fee: true } : {}),
     })
-    appStore.showSuccess(t('invoice.messages.submitSuccess'))
+    const status = res.data.invoice?.status
+    if (status === 'PENDING_REVIEW') {
+      appStore.showSuccess(t('invoice.messages.submitSuccess'))
+    } else if (status === 'UNKNOWN') {
+      appStore.showSuccess(t('invoice.messages.submitSuccessVerifying'))
+    } else if (status === 'COMPLETED') {
+      appStore.showSuccess(t('invoice.messages.submitSuccessCompleted'))
+    } else if (status === 'REJECTED') {
+      appStore.showError(res.data.invoice?.reject_reason || t('invoice.messages.submitRejected'))
+    } else if (status === 'CANCELLED') {
+      appStore.showError(t('invoice.messages.submitCancelled'))
+    } else {
+      appStore.showSuccess(t('invoice.messages.submitSuccessAutoApproved'))
+    }
     emit('submitted', res.data.invoice)
   } catch (err: unknown) {
     appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))

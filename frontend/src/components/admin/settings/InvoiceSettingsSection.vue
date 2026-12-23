@@ -195,6 +195,74 @@
           </template>
         </SettingRow>
 
+        <SettingRow
+          :label="t('admin.settings.invoice.autoApproveEnabled')"
+          :description="t('admin.settings.invoice.autoApproveEnabledHint')"
+          :on="Boolean(modelValue.invoice_auto_approve_enabled)"
+          :summary="modelValue.invoice_auto_approve_enabled
+            ? (Number(modelValue.invoice_auto_approve_max_amount_cny) > 0
+              ? t('admin.settings.invoice.autoApproveMaxAmountSummary', { amount: Number(modelValue.invoice_auto_approve_max_amount_cny).toFixed(2) })
+              : t('admin.settings.invoice.autoApproveUnlimitedSummary'))
+            : undefined"
+          test-id="invoice-auto-approve-row"
+        >
+          <template #control>
+            <Toggle
+              :model-value="Boolean(modelValue.invoice_auto_approve_enabled)"
+              data-testid="invoice-auto-approve-toggle"
+              @update:model-value="updateField('invoice_auto_approve_enabled', $event)"
+            />
+          </template>
+          <template #status>
+            <div class="pb-2.5">
+              <UAlert
+                color="warning"
+                variant="subtle"
+                icon="i-lucide-triangle-alert"
+                :title="t('admin.settings.invoice.autoApproveWarningTitle')"
+                :description="t('admin.settings.invoice.autoApproveWarningDesc')"
+                class="rounded-xl"
+                data-testid="invoice-auto-approve-warning"
+              />
+            </div>
+          </template>
+        </SettingRow>
+
+        <SettingRow
+          v-if="modelValue.invoice_auto_approve_enabled"
+          :label="t('admin.settings.invoice.autoApproveMaxAmountCny')"
+          :description="t('admin.settings.invoice.autoApproveMaxAmountCnyHint')"
+          :on="true"
+          :in-summary="false"
+          persistent-summary
+          :summary="isAutoApproveMaxAmountInvalid
+            ? '—'
+            : (Number(modelValue.invoice_auto_approve_max_amount_cny) > 0
+              ? `¥${Number(modelValue.invoice_auto_approve_max_amount_cny).toFixed(2)}`
+              : t('admin.settings.invoice.autoApproveUnlimitedSummary'))"
+          test-id="invoice-auto-approve-max-amount-row"
+        >
+          <template #fields>
+            <div class="space-y-1.5">
+              <UInput
+                :model-value="modelValue.invoice_auto_approve_max_amount_cny === 0 ? undefined : modelValue.invoice_auto_approve_max_amount_cny"
+                type="number"
+                min="0"
+                step="0.01"
+                :color="isAutoApproveMaxAmountInvalid ? 'error' : undefined"
+                :placeholder="t('admin.settings.invoice.autoApproveMaxAmountPlaceholder')"
+                class="w-full sm:w-44"
+                :ui="{ base: 'h-10 rounded-xl tabular-nums' }"
+                data-testid="invoice-auto-approve-max-amount-input"
+                @update:model-value="handleAutoApproveMaxAmountUpdate"
+              />
+              <p v-if="isAutoApproveMaxAmountInvalid" class="text-xs text-error">
+                {{ t('invoice.errors.INVALID_INVOICE_AUTO_APPROVE_MAX_AMOUNT') }}
+              </p>
+            </div>
+          </template>
+        </SettingRow>
+
         <!-- Upstream Health & Webhook Registration Card -->
         <div class="border-t border-default pt-4">
           <div class="rounded-xl border border-default bg-elevated/50 p-4 space-y-3">
@@ -305,6 +373,8 @@ export interface InvoiceSettingsFormModel {
   invoice_cny_to_balance_rate: number
   invoice_default_item: string
   invoice_min_amount_cny: number
+  invoice_auto_approve_enabled: boolean
+  invoice_auto_approve_max_amount_cny: number
 }
 
 const props = defineProps<{
@@ -353,6 +423,26 @@ function updateField<K extends keyof InvoiceSettingsFormModel>(key: K, value: In
     ...props.modelValue,
     [key]: value,
   })
+}
+
+const isAutoApproveMaxAmountInvalid = computed(() => {
+  const val = Number(props.modelValue.invoice_auto_approve_max_amount_cny)
+  if (!Number.isFinite(val) || val < 0) return true
+  return Math.abs(val * 100 - Math.round(val * 100)) > 1e-6
+})
+
+function handleAutoApproveMaxAmountUpdate(value: string | number | null | undefined) {
+  if (value === '' || value === null || value === undefined) {
+    updateField('invoice_auto_approve_max_amount_cny', 0)
+    return
+  }
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) {
+    return
+  }
+  // Never silently coerce negative inputs to 0 (unlimited); preserve the invalid value
+  // so inline validation highlights it and backend pre-validation rejects saving.
+  updateField('invoice_auto_approve_max_amount_cny', parsed)
 }
 
 function handleApiKeyInput(value: string) {

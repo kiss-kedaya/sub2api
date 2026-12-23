@@ -749,6 +749,8 @@ export function createMockApi(now = new Date()) {
     invoice_cny_to_balance_rate: 0,
     invoice_default_item: '技术服务费',
     invoice_min_amount_cny: 0.01,
+    invoice_auto_approve_enabled: false,
+    invoice_auto_approve_max_amount_cny: 0,
     invoice_webhook_url: 'https://preview.example.com/api/v1/payment/webhook/invoice',
     invoice_webhook_secret_configured: true,
   }
@@ -5282,6 +5284,8 @@ export function createMockApi(now = new Date()) {
         if (typeof body.invoice_cny_to_balance_rate === 'number') demoInvoiceConfig.invoice_cny_to_balance_rate = body.invoice_cny_to_balance_rate
         if (typeof body.invoice_default_item === 'string') demoInvoiceConfig.invoice_default_item = body.invoice_default_item
         if (typeof body.invoice_min_amount_cny === 'number') demoInvoiceConfig.invoice_min_amount_cny = body.invoice_min_amount_cny
+        if (typeof body.invoice_auto_approve_enabled === 'boolean') demoInvoiceConfig.invoice_auto_approve_enabled = body.invoice_auto_approve_enabled
+        if (typeof body.invoice_auto_approve_max_amount_cny === 'number') demoInvoiceConfig.invoice_auto_approve_max_amount_cny = body.invoice_auto_approve_max_amount_cny
         return adminSettings()
       }
       const planWrite = path.match(/^\/api\/v1\/admin\/scheduled-test-plans(?:\/(\d+))?$/)

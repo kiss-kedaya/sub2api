@@ -40,6 +40,10 @@ func TestInvoiceRepoCreateAtomicDuplicateOrderConflict(t *testing.T) {
 			AddRow(int64(10), int64(7), "ord_10", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000").
 			AddRow(int64(11), int64(7), "ord_11", "balance", "wxpay", "wxpay", "COMPLETED", "200.000", "200.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
 
+	mock.ExpectQuery(`FROM payment_audit_logs`).
+		WithArgs(pq.Array([]string{"10", "11"})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}))
+
 	mock.ExpectQuery(`FROM billing_balance_settlements`).
 		WithArgs(int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0"))
@@ -90,6 +94,10 @@ func TestInvoiceRepoCreateAtomicDeductsBalanceAndWritesLedger(t *testing.T) {
 			"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
 		}).
 			AddRow(int64(10), int64(7), "ord_10", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
+
+	mock.ExpectQuery(`FROM payment_audit_logs`).
+		WithArgs(pq.Array([]string{"10"})).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}))
 
 	mock.ExpectQuery(`FROM billing_balance_settlements`).
 		WithArgs(int64(7)).
@@ -969,6 +977,9 @@ func TestInvoiceRepoSubsiteCohesionAndAdminAttribution(t *testing.T) {
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
 			}).AddRow(int64(501), int64(42), "ord_sub_501", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), int64(10), "0.00000000"))
+		mock.ExpectQuery(`FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"501"})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}))
 		mock.ExpectQuery(`FROM billing_balance_settlements`).
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0"))
@@ -1246,6 +1257,10 @@ func TestInvoiceRepoCreateAtomicIncludeFeePersistsFaceAmountAndRejectsOverflow(t
 			}).
 				AddRow(int64(10), int64(7), "ord_6000", "balance", "alipay", "alipay", "COMPLETED", "6000.000", "6000.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
 
+		mock.ExpectQuery(`FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"10"})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}))
+
 		mock.ExpectQuery(`FROM billing_balance_settlements`).
 			WithArgs(int64(7)).
 			WillReturnRows(sqlmock.NewRows([]string{"coalesce"}).AddRow("0"))
@@ -1253,10 +1268,10 @@ func TestInvoiceRepoCreateAtomicIncludeFeePersistsFaceAmountAndRejectsOverflow(t
 		now := time.Now()
 		mock.ExpectQuery(`INSERT INTO invoice_requests`).
 			WithArgs(
-				"INV-INC-6240", int64(7), "user@example.com", "", service.InvoiceStatusPendingReview,
-				1, "6240.00", "6000.00000000",
+				"INV-INC-6250", int64(7), "user@example.com", "", service.InvoiceStatusPendingReview,
+				1, "6250.00", "6000.00000000",
 				"3.0000", "1.0000", "4.0000",
-				"1.00000000", "240.00", "240.00000000",
+				"1.00000000", "250.00", "250.00000000",
 				true,
 				"含税测试公司", "", "normal", "default", "EXEMPT",
 				"技术服务费", "", "", "",
@@ -1267,7 +1282,7 @@ func TestInvoiceRepoCreateAtomicIncludeFeePersistsFaceAmountAndRejectsOverflow(t
 			WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(601), now))
 
 		mock.ExpectExec(`UPDATE users\s+SET balance = balance - \$1`).
-			WithArgs("240.00000000", int64(7)).
+			WithArgs("250.00000000", int64(7)).
 			WillReturnResult(sqlmock.NewResult(0, 1))
 
 		mock.ExpectQuery(`INSERT INTO redeem_codes`).
@@ -1279,7 +1294,7 @@ func TestInvoiceRepoCreateAtomicIncludeFeePersistsFaceAmountAndRejectsOverflow(t
 		mock.ExpectCommit()
 
 		req, delta, replay, err := repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
-			InvoiceNo:        "INV-INC-6240",
+			InvoiceNo:        "INV-INC-6250",
 			UserID:           7,
 			PaymentOrderIDs:  []int64{10},
 			UpstreamFeeRate:  decimal.NewFromInt(3),
@@ -1295,11 +1310,11 @@ func TestInvoiceRepoCreateAtomicIncludeFeePersistsFaceAmountAndRejectsOverflow(t
 		require.NoError(t, err)
 		require.False(t, replay)
 		require.Equal(t, 6000.0, req.BaseAmountCNY)
-		require.Equal(t, 6240.0, req.InvoiceAmountCNY)
-		require.Equal(t, 240.0, req.FeeAmountCNY)
-		require.Equal(t, 240.0, req.FeeBalanceAmount)
+		require.Equal(t, 6250.0, req.InvoiceAmountCNY)
+		require.Equal(t, 250.0, req.FeeAmountCNY)
+		require.Equal(t, 250.0, req.FeeBalanceAmount)
 		require.True(t, req.IncludeFee)
-		require.Equal(t, -240.0, delta)
+		require.Equal(t, -250.0, delta)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
@@ -1324,6 +1339,10 @@ func TestInvoiceRepoCreateAtomicIncludeFeePersistsFaceAmountAndRejectsOverflow(t
 			}).
 				AddRow(int64(10), int64(7), "ord_huge", "balance", "alipay", "alipay", "COMPLETED", "9999999990.00", "9999999990.00", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
 
+		mock.ExpectQuery(`FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"10"})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}))
+
 		mock.ExpectRollback()
 
 		_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
@@ -1342,6 +1361,323 @@ func TestInvoiceRepoCreateAtomicIncludeFeePersistsFaceAmountAndRejectsOverflow(t
 		})
 		require.Error(t, err)
 		require.Equal(t, "INVOICE_AMOUNT_EXCEEDS_MAX", infraerrors.Reason(err))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func TestInvoiceRepoGuardrails_AuditRefund_RedFlush_SnapshotRegression_ForeignCurrency_NullReviewer(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	t.Run("Major-2: CreateInvoiceRequestAtomic and GetOrdersForInvoicePreview block unresolved REFUND_ATTEMPT", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		// Preview sets HasUnresolvedRefundAudit=true when REFUND_ATTEMPT is unresolved.
+		mock.ExpectQuery(`SELECT\s+po\.id,\s+po\.user_id,.*FROM payment_orders AS po`).
+			WithArgs(pq.Array([]int64{77}), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "active_invoice_id", "online_clawed_back",
+			}).AddRow(int64(77), int64(7), "ord_77", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil, int64(0), "0.00000000"))
+		mock.ExpectQuery(`FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"77"})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}).
+				AddRow(int64(2), "77", "REFUND_GATEWAY_FAILED", `{"attemptID":"att-1","providerFailed":false}`).
+				AddRow(int64(1), "77", "REFUND_ATTEMPT", `{"attemptID":"att-1"}`))
+
+		previewOrders, err := repo.GetOrdersForInvoicePreview(ctx, 7, []int64{77})
+		require.NoError(t, err)
+		require.Len(t, previewOrders, 1)
+		require.True(t, previewOrders[0].HasUnresolvedRefundAudit)
+
+		// Atomic create rejects with 409 ORDER_REFUND_PENDING under payment_orders FOR UPDATE lock.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+				AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
+		mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+			WithArgs(pq.Array([]int64{77}), int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
+			}).AddRow(int64(77), int64(7), "ord_77", "balance", "alipay", "alipay", "COMPLETED", "100.000", "100.000", "0.000", []byte(`{"currency":"CNY"}`), nil, "0.00000000"))
+		mock.ExpectQuery(`FROM payment_audit_logs`).
+			WithArgs(pq.Array([]string{"77"})).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "order_id", "action", "detail"}).
+				AddRow(int64(2), "77", "REFUND_ROLLBACK_FAILED", `{"attemptID":"att-2"}`))
+		mock.ExpectRollback()
+
+		_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+			InvoiceNo:        "INV-REFUND-PENDING-77",
+			UserID:           7,
+			PaymentOrderIDs:  []int64{77},
+			UpstreamFeeRate:  decimal.NewFromInt(3),
+			SurchargeFeeRate: decimal.NewFromInt(1),
+			MinAmountCNY:     decimal.RequireFromString("0.01"),
+			BuyerName:        "超时退款测试公司",
+			Category:         "normal",
+			Seller:           "default",
+			TaxRate:          "EXEMPT",
+			ItemName:         "技术服务费",
+		})
+		require.Error(t, err)
+		require.Equal(t, "ORDER_REFUND_PENDING", infraerrors.Reason(err))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Major-4: ApplyUpstreamStateAtomic red-flush with UpstreamRefunded=false releases orders without refunding service fee", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT user_id FROM invoice_requests WHERE id = \$1`).
+			WithArgs(int64(141)).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+		mock.ExpectQuery(`SELECT deleted_at IS NULL FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(141)).
+			WillReturnRows(newInvoiceRequestMockRows(141, "INV-RF-NOREFUND", 7, service.InvoiceStatusCompleted, now))
+		mock.ExpectQuery(`SELECT fee_balance_amount::text FROM invoice_requests WHERE id = \$1`).
+			WithArgs(int64(141)).
+			WillReturnRows(sqlmock.NewRows([]string{"fee_balance_amount"}).AddRow("4.00000000"))
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = \$2`).
+			WithArgs(
+				int64(141),
+				service.InvoiceStatusCompleted,
+				"",
+				"COMPLETED",
+				service.InvoiceRedFlushCompleted,
+				false,
+				false, // input.UpstreamRefunded
+				"0.00",
+				`{"red_flush_status":"COMPLETED"}`,
+				"",
+				int64(0),
+				false,
+				true,  // markCompleted (mock row had completed_at = nil)
+				false, // shouldRefund MUST be false!
+				"发票已红冲退费",
+			).
+			WillReturnRows(newInvoiceRequestMockRows(141, "INV-RF-NOREFUND", 7, service.InvoiceStatusCompleted, now))
+		mock.ExpectExec(`UPDATE invoice_request_orders\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(141)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE invoice_request_redeem_codes\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(141)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		// Critically: NO UPDATE users and NO INSERT INTO redeem_codes!
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+			WithArgs(pq.Array([]int64{141})).
+			WillReturnRows(newInvoiceOrderItemMockRows())
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+			WithArgs(pq.Array([]int64{141})).
+			WillReturnRows(newInvoiceRedeemItemMockRows(0, 0, 0, "", "", "", "", false, now))
+		mock.ExpectCommit()
+
+		_, refundDelta, skipped, err := repo.ApplyUpstreamStateAtomic(ctx, service.ApplyUpstreamStateInput{
+			RequestID:        141,
+			InvoiceNo:        "INV-RF-NOREFUND",
+			UpstreamStatus:   service.InvoiceStatusCompleted,
+			RedFlushStatus:   service.InvoiceRedFlushCompleted,
+			UpstreamRefunded: false,
+			UpstreamSnapshot: []byte(`{"red_flush_status":"COMPLETED"}`),
+		})
+		require.NoError(t, err)
+		require.False(t, skipped)
+		require.Zero(t, refundDelta)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Minor-2: delayed COMPLETED webhook without red_flush_status=COMPLETED does not overwrite red-flushed upstream_snapshot", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		cols := []string{
+			"id", "invoice_no", "user_id", "user_email", "idempotency_key", "status",
+			"upstream_invoice_id", "upstream_status", "red_flush_status", "downloadable", "upstream_refunded",
+			"order_count", "invoice_amount_cny", "credited_amount_total",
+			"upstream_fee_rate", "surcharge_fee_rate", "user_fee_rate",
+			"cny_to_balance_rate", "fee_amount_cny", "fee_balance_amount", "upstream_charge_cny",
+			"fee_deducted", "fee_refunded", "fee_refunded_at", "fee_refund_reason",
+			"buyer_name", "buyer_tax_id", "category", "seller", "tax_rate",
+			"item_name", "specification", "unit", "remark",
+			"reviewed_by", "reviewed_at", "reject_reason", "submitted_at", "completed_at",
+			"last_error", "last_synced_at", "last_webhook_sequence", "upstream_snapshot",
+			"created_at", "updated_at",
+		}
+		redFlushedSnapshot := `{"status":"COMPLETED","red_flush_status":"COMPLETED","marker":"keep-me"}`
+		currentRows := sqlmock.NewRows(cols).AddRow(
+			int64(142), "INV-RF-SNAP", int64(7), "user@example.com", "idem-1", service.InvoiceStatusCompleted,
+			"up_142", "COMPLETED", service.InvoiceRedFlushCompleted, false, true,
+			1, "100.00", "100.00000000",
+			"3.0000", "1.0000", "4.0000",
+			"1.00000000", "4.00", "4.00000000", "3.00",
+			true, true, now, "发票已红冲退费",
+			"测试有限公司", "91310000MA00000001", "normal", "default", "EXEMPT",
+			"技术服务费", "", "", "",
+			nil, now, "", now, now,
+			"", now, int64(0), []byte(redFlushedSnapshot),
+			now, now,
+		)
+		updatedRows := sqlmock.NewRows(cols).AddRow(
+			int64(142), "INV-RF-SNAP", int64(7), "user@example.com", "idem-1", service.InvoiceStatusCompleted,
+			"up_142", "COMPLETED", service.InvoiceRedFlushCompleted, false, true,
+			1, "100.00", "100.00000000",
+			"3.0000", "1.0000", "4.0000",
+			"1.00000000", "4.00", "4.00000000", "3.00",
+			true, true, now, "发票已红冲退费",
+			"测试有限公司", "91310000MA00000001", "normal", "default", "EXEMPT",
+			"技术服务费", "", "", "",
+			nil, now, "", now, now,
+			"", now, int64(5), []byte(redFlushedSnapshot),
+			now, now,
+		)
+
+		mock.ExpectBegin()
+		mock.ExpectExec(`INSERT INTO invoice_webhook_events`).
+			WithArgs("evt_stale_completed", "invoice.updated", int64(5), "INV-RF-SNAP").
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`SELECT user_id FROM invoice_requests WHERE invoice_no = \$1`).
+			WithArgs("INV-RF-SNAP").
+			WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow(int64(7)))
+		mock.ExpectQuery(`SELECT deleted_at IS NULL FROM users WHERE id = \$1 FOR UPDATE`).
+			WithArgs(int64(7)).
+			WillReturnRows(sqlmock.NewRows([]string{"active"}).AddRow(true))
+		mock.ExpectQuery(`SELECT\s+id,\s+invoice_no,.*FROM invoice_requests\s+WHERE invoice_no = \$1\s+FOR UPDATE`).
+			WithArgs("INV-RF-SNAP").
+			WillReturnRows(currentRows)
+		mock.ExpectQuery(`SELECT fee_balance_amount::text FROM invoice_requests WHERE id = \$1`).
+			WithArgs(int64(142)).
+			WillReturnRows(sqlmock.NewRows([]string{"fee_balance_amount"}).AddRow("4.00000000"))
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = \$2`).
+			WithArgs(
+				int64(142),
+				service.InvoiceStatusCompleted,
+				"up_142",
+				"COMPLETED",
+				service.InvoiceRedFlushCompleted,
+				false,
+				false,
+				"3.00",
+				redFlushedSnapshot, // MUST preserve red-flushed snapshot, NOT stale webhook body!
+				"",
+				int64(5),
+				false,
+				false,
+				false,
+				"发票已红冲退费",
+			).
+			WillReturnRows(updatedRows)
+		mock.ExpectExec(`UPDATE invoice_request_orders\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(142)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec(`UPDATE invoice_request_redeem_codes\s+SET active = FALSE\s+WHERE invoice_request_id = \$1 AND active = TRUE`).
+			WithArgs(int64(142)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+			WithArgs(pq.Array([]int64{142})).
+			WillReturnRows(newInvoiceOrderItemMockRows())
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+			WithArgs(pq.Array([]int64{142})).
+			WillReturnRows(newInvoiceRedeemItemMockRows(0, 0, 0, "", "", "", "", false, now))
+		mock.ExpectCommit()
+
+		res, refundDelta, skipped, err := repo.ApplyUpstreamStateAtomic(ctx, service.ApplyUpstreamStateInput{
+			InvoiceNo:         "INV-RF-SNAP",
+			WebhookEventID:    "evt_stale_completed",
+			WebhookEventType:  "invoice.updated",
+			WebhookSequence:   5,
+			UpstreamInvoiceID: "up_142",
+			UpstreamStatus:    service.InvoiceStatusCompleted,
+			RedFlushStatus:    service.InvoiceRedFlushNone,
+			Downloadable:      true,
+			UpstreamSnapshot:  []byte(`{"status":"COMPLETED","red_flush_status":"NONE","marker":"stale"}`),
+		})
+		require.NoError(t, err)
+		require.False(t, skipped)
+		require.Zero(t, refundDelta)
+		require.Equal(t, redFlushedSnapshot, string(res.UpstreamSnapshot))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("Minor-1: CreateInvoiceRequestAtomic rejects foreign/unknown channel orders missing provider_snapshot.currency", func(t *testing.T) {
+		for _, tc := range []struct {
+			paymentType string
+			providerKey string
+		}{
+			{"stripe", "stripe"},
+			{"airwallex", "airwallex"},
+			{"alipay", "stripe"},
+		} {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			repo := NewInvoiceRepository(db)
+
+			mock.ExpectBegin()
+			mock.ExpectQuery(`SELECT email, balance::text, status, subsite_id, balance_disabled FROM users`).
+				WithArgs(int64(7)).
+				WillReturnRows(sqlmock.NewRows([]string{"email", "balance", "status", "subsite_id", "balance_disabled"}).
+					AddRow("user@example.com", "100.00000000", payment.EntityStatusActive, nil, false))
+			mock.ExpectQuery(`SELECT\s+id,\s+user_id,.*FROM payment_orders\s+WHERE id = ANY\(\$1\) AND user_id = \$2\s+ORDER BY id ASC\s+FOR UPDATE`).
+				WithArgs(pq.Array([]int64{88}), int64(7)).
+				WillReturnRows(sqlmock.NewRows([]string{
+					"id", "user_id", "out_trade_no", "order_type", "payment_type", "provider_key", "status", "amount", "pay_amount", "refund_amount", "provider_snapshot", "subsite_id", "online_clawed_back",
+				}).AddRow(int64(88), int64(7), "ord_fx_88", "balance", tc.paymentType, tc.providerKey, "COMPLETED", "100.000", "100.000", "0.000", []byte(`{}`), nil, "0.00000000"))
+			mock.ExpectRollback()
+
+			_, _, _, err = repo.CreateInvoiceRequestAtomic(ctx, service.CreateInvoiceRequestAtomicInput{
+				InvoiceNo:        "INV-FX-REJECT",
+				UserID:           7,
+				PaymentOrderIDs:  []int64{88},
+				UpstreamFeeRate:  decimal.NewFromInt(3),
+				SurchargeFeeRate: decimal.NewFromInt(1),
+				MinAmountCNY:     decimal.RequireFromString("0.01"),
+				BuyerName:        "外币测试公司",
+				Category:         "normal",
+				Seller:           "default",
+				TaxRate:          "EXEMPT",
+				ItemName:         "技术服务费",
+			})
+			require.Error(t, err)
+			require.Equal(t, "ORDER_CURRENCY_UNSUPPORTED", infraerrors.Reason(err))
+			require.NoError(t, mock.ExpectationsWereMet())
+			_ = db.Close()
+		}
+	})
+
+	t.Run("Auto-approve ClaimForApproveSubmit with adminID=0 stores SQL NULL for reviewed_by", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := NewInvoiceRepository(db)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT status\s+FROM invoice_requests\s+WHERE id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(150)).
+			WillReturnRows(sqlmock.NewRows([]string{"status"}).AddRow(service.InvoiceStatusPendingReview))
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = 'SUBMITTING'`).
+			WithArgs(int64(150), nil).
+			WillReturnRows(newInvoiceRequestMockRows(150, "INV-AUTO-150", 7, service.InvoiceStatusSubmitting, now))
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, payment_order_id.*FROM invoice_request_orders`).
+			WithArgs(pq.Array([]int64{150})).
+			WillReturnRows(newInvoiceOrderItemMockRows())
+		mock.ExpectQuery(`SELECT\s+id, invoice_request_id, redeem_code_id.*FROM invoice_request_redeem_codes`).
+			WithArgs(pq.Array([]int64{150})).
+			WillReturnRows(newInvoiceRedeemItemMockRows(0, 0, 0, "", "", "", "", false, now))
+		mock.ExpectCommit()
+
+		claimed, fromUnknown, err := repo.ClaimForApproveSubmit(ctx, 150, 0, false)
+		require.NoError(t, err)
+		require.False(t, fromUnknown)
+		require.Nil(t, claimed.ReviewedBy)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }

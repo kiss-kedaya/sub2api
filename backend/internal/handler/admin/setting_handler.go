@@ -434,6 +434,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		InvoiceCNYToBalanceRate:                                invoiceCfg.CNYToBalanceRate,
 		InvoiceDefaultItem:                                     invoiceCfg.DefaultItem,
 		InvoiceMinAmountCNY:                                    invoiceCfg.MinAmountCNY,
+		InvoiceAutoApproveEnabled:                              invoiceCfg.AutoApproveEnabled,
+		InvoiceAutoApproveMaxAmountCNY:                         invoiceCfg.AutoApproveMaxAmountCNY,
 		InvoiceWebhookURL:                                      invoiceCfg.WebhookURL,
 		InvoiceWebhookSecretConfigured:                         invoiceCfg.WebhookSecretConfigured,
 

@@ -59,6 +59,12 @@ func (h *SettingHandler) auditInvoiceSettingsUpdate(c *gin.Context, before, afte
 	if before.MinAmountCNY != after.MinAmountCNY {
 		changed = append(changed, "invoice_min_amount_cny")
 	}
+	if before.AutoApproveEnabled != after.AutoApproveEnabled {
+		changed = append(changed, "invoice_auto_approve_enabled")
+	}
+	if before.AutoApproveMaxAmountCNY != after.AutoApproveMaxAmountCNY {
+		changed = append(changed, "invoice_auto_approve_max_amount_cny")
+	}
 	if (req.InvoiceWebhookSecret != nil && strings.TrimSpace(*req.InvoiceWebhookSecret) != "") || before.WebhookSecretConfigured != after.WebhookSecretConfigured {
 		changed = append(changed, "invoice_webhook_secret")
 	}

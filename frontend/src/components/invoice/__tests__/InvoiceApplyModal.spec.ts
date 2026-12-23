@@ -519,4 +519,66 @@ describe('InvoiceApplyModal', () => {
     expect(wrapper.find('[data-testid="invoice-include-fee-checkbox"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('rejects non-alphanumeric or invalid-length tax IDs and shows status-aware toast on auto-approval', async () => {
+    submitMock.mockResolvedValue({
+      data: {
+        invoice: { id: 904, invoice_no: 'INV-904', status: 'QUEUED' },
+        idempotent_replay: false,
+      },
+    })
+
+    const { wrapper } = await mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const inputs = wrapper.findAll('input')
+    const submitBtn = () =>
+      wrapper.findAll('button').find((b) => b.text().includes('invoice.applyModal.submitBtn'))!
+
+    await inputs[0].setValue('自动审核企业')
+    // Non-ASCII / Chinese tax ID must disable submit even on normal invoice.
+    await inputs[1].setValue('测试汉字')
+    expect(submitBtn().attributes('disabled')).toBeDefined()
+
+    // Valid 18-char tax ID enables submit and auto-approved QUEUED status shows auto-approved toast.
+    await inputs[1].setValue('91310000MA00000001')
+    expect(submitBtn().attributes('disabled')).toBeUndefined()
+
+    await submitBtn().trigger('click')
+    await flushPromises()
+    expect(showSuccessMock).toHaveBeenCalledWith('invoice.messages.submitSuccessAutoApproved')
+
+    // Gross-up description before toggling include_fee matches backend I = B / (1 - r) (300 / 0.96 = 312.50, fee 12.50).
+    expect(wrapper.text()).toContain('"total":"312.50"')
+    expect(wrapper.text()).toContain('"fee":"12.50"')
+
+    // Terminal REJECTED / CANCELLED status on submit must not show false auto-approved success toast.
+    showSuccessMock.mockReset()
+    submitMock.mockResolvedValueOnce({
+      data: {
+        invoice: { id: 905, invoice_no: 'INV-905', status: 'REJECTED', reject_reason: '上游拒绝' },
+        idempotent_replay: false,
+      },
+    })
+    await submitBtn().trigger('click')
+    await flushPromises()
+    expect(showSuccessMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('上游拒绝')
+
+    showErrorMock.mockReset()
+    submitMock.mockResolvedValueOnce({
+      data: {
+        invoice: { id: 906, invoice_no: 'INV-906', status: 'CANCELLED' },
+        idempotent_replay: false,
+      },
+    })
+    await submitBtn().trigger('click')
+    await flushPromises()
+    expect(showSuccessMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('invoice.messages.submitCancelled')
+    wrapper.unmount()
+  })
 })

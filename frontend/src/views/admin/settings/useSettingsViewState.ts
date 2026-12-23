@@ -911,6 +911,8 @@ export function useSettingsViewState() {
     invoice_cny_to_balance_rate: number;
     invoice_default_item: string;
     invoice_min_amount_cny: number;
+    invoice_auto_approve_enabled: boolean;
+    invoice_auto_approve_max_amount_cny: number;
     invoice_webhook_url: string;
     invoice_webhook_secret_configured: boolean;
     smtp_password: string;
@@ -1070,6 +1072,8 @@ export function useSettingsViewState() {
     invoice_cny_to_balance_rate: 0,
     invoice_default_item: "技术服务费",
     invoice_min_amount_cny: 0.01,
+    invoice_auto_approve_enabled: false,
+    invoice_auto_approve_max_amount_cny: 0,
     invoice_webhook_url: "",
     invoice_webhook_secret_configured: false,
     table_default_page_size: tablePageSizeDefault,
@@ -2487,6 +2491,14 @@ export function useSettingsViewState() {
       settings.payment_auto_refund_max_amount >= 0
         ? settings.payment_auto_refund_max_amount
         : 0;
+    form.invoice_auto_approve_enabled =
+      settings.invoice_auto_approve_enabled === true;
+    form.invoice_auto_approve_max_amount_cny =
+      typeof settings.invoice_auto_approve_max_amount_cny === "number" &&
+      Number.isFinite(settings.invoice_auto_approve_max_amount_cny) &&
+      settings.invoice_auto_approve_max_amount_cny >= 0
+        ? settings.invoice_auto_approve_max_amount_cny
+        : 0;
     form.zero_output_client_cancel_default_policy = normalizeZeroOutputEffectivePolicy(
       settings.zero_output_client_cancel_default_policy,
       "bill_after_accepted",
@@ -3165,6 +3177,12 @@ export function useSettingsViewState() {
           0.01,
           Number(form.invoice_min_amount_cny) || 0.01,
         ),
+        invoice_auto_approve_enabled: Boolean(form.invoice_auto_approve_enabled),
+        invoice_auto_approve_max_amount_cny: Number.isFinite(
+          Number(form.invoice_auto_approve_max_amount_cny),
+        )
+          ? Number(form.invoice_auto_approve_max_amount_cny)
+          : -1,
         openai_low_upstream_rate_priority_enabled:
           form.openai_low_upstream_rate_priority_enabled,
         openai_oauth_scheduling_rate_multiplier:
@@ -4333,6 +4351,10 @@ export function useSettingsViewState() {
       invoice_cny_to_balance_rate: Number(form.invoice_cny_to_balance_rate ?? 0),
       invoice_default_item: String(form.invoice_default_item || "技术服务费"),
       invoice_min_amount_cny: Number(form.invoice_min_amount_cny ?? 0.01),
+      invoice_auto_approve_enabled: Boolean(form.invoice_auto_approve_enabled),
+      invoice_auto_approve_max_amount_cny: Number(
+        form.invoice_auto_approve_max_amount_cny ?? 0,
+      ),
     }),
     set: (next) => {
       form.invoice_enabled = next.invoice_enabled;
@@ -4343,6 +4365,9 @@ export function useSettingsViewState() {
       form.invoice_cny_to_balance_rate = next.invoice_cny_to_balance_rate;
       form.invoice_default_item = next.invoice_default_item;
       form.invoice_min_amount_cny = next.invoice_min_amount_cny;
+      form.invoice_auto_approve_enabled = next.invoice_auto_approve_enabled;
+      form.invoice_auto_approve_max_amount_cny =
+        next.invoice_auto_approve_max_amount_cny;
     },
   });
 
