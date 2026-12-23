@@ -37,6 +37,9 @@ func (h *OpenAIGatewayHandler) writeOpenAIFilesUnsupportedPlatform(c *gin.Contex
 func (h *OpenAIGatewayHandler) writeOpenAIFileRoutingError(c *gin.Context, err error, streamStarted bool) {
 	var routeErr *service.OpenAIFileRoutingError
 	if errors.As(err, &routeErr) && routeErr != nil {
+		if routeErr.RetryAfterSeconds > 0 && !streamStarted {
+			c.Header("Retry-After", strconv.Itoa(routeErr.RetryAfterSeconds))
+		}
 		h.handleStreamingAwareError(c, routeErr.Status, routeErr.Code, routeErr.Message, streamStarted)
 		return
 	}

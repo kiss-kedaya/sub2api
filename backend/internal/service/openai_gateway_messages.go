@@ -1241,10 +1241,11 @@ func stashCompatUpstreamRequestBodyForProtocol(c *gin.Context, account *Account,
 		return
 	}
 	var estimatedInput int
+	reqCtx := openAIRequestContext(c)
 	if protocol == incompleteProtocolOpenAIResponses {
-		estimatedInput, _ = estimateIncompleteResponsesInput(body, models...)
+		estimatedInput, _ = estimateIncompleteResponsesInputForContext(reqCtx, body, models...)
 	} else {
-		estimatedInput = estimateRequestInputTokensForProtocol(body, protocol, models...)
+		estimatedInput = estimateRequestInputTokensForProtocolWithContext(reqCtx, body, protocol, models...)
 	}
 	upstreamModel := ""
 	for _, m := range models {

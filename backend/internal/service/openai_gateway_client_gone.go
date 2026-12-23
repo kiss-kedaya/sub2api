@@ -93,7 +93,7 @@ func newClientGoneOpenAIForwardResultWithPartialForProtocol(
 		resolveModelMaxOutputTokens(nil, account, upstreamModel, originalModel),
 	)
 	hasFinalOutput := hasTerminal && partialUsage != nil && partialUsage.OutputTokens > 0
-	filledOutput, rawOutput, effectiveCap, _ := fillIncompleteStreamUsageWithCapForProtocol(&usage, outputEstimate, requestBody, 0, false, outputCap, hasFinalOutput, protocol, upstreamModel, billingModel, originalModel)
+	filledOutput, rawOutput, effectiveCap, _ := fillIncompleteStreamUsageWithCapForContext(openAIRequestContext(c), &usage, outputEstimate, requestBody, 0, false, outputCap, hasFinalOutput, protocol, upstreamModel, billingModel, originalModel)
 	if !openAIUsageHasTokens(&usage) {
 		return nil
 	}

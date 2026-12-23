@@ -35,12 +35,15 @@ func EstimateBalancePreauthorizationTokens(body []byte) BalancePreauthorizationT
 // EstimateBalancePreauthorizationTokensForContext uses an explicit transport-level
 // stream hint on ctx when present (e.g. Gemini URL actions :streamGenerateContent
 // vs :generateContent, where JSON "stream" is ignored or spoofable) and otherwise
-// falls back to the JSON body's "stream" boolean.
+// falls back to the JSON body's "stream" boolean. When a calibrated
+// MediaInputTokenFloor is attached to ctx (e.g. from local FFmpeg video bridge
+// expansion), it is added to the raw text token estimate before applying bounds.
 func EstimateBalancePreauthorizationTokensForContext(ctx context.Context, body []byte) BalancePreauthorizationTokenEstimate {
-	if isStream, hasHint := BalancePreauthorizationStreamHintFromContext(ctx); hasHint {
-		return EstimateBalancePreauthorizationTokensForStream(body, isStream)
+	isStream, hasHint := BalancePreauthorizationStreamHintFromContext(ctx)
+	if !hasHint {
+		isStream = gjson.Get(jsonView(body), "stream").Bool()
 	}
-	return EstimateBalancePreauthorizationTokens(body)
+	return estimateBalancePreauthorizationTokensForStreamWithFloor(body, isStream, MediaInputTokenFloorFromContext(ctx))
 }
 
 // EstimateBalancePreauthorizationTokensForStream estimates prompt and initial
@@ -49,7 +52,18 @@ func EstimateBalancePreauthorizationTokensForContext(ctx context.Context, body [
 // tops up the hold mid-stream and aborts on exhaustion; non-streaming requests
 // without an explicit output limit use the conservative 4096-token window.
 func EstimateBalancePreauthorizationTokensForStream(body []byte, isStream bool) BalancePreauthorizationTokenEstimate {
+	return estimateBalancePreauthorizationTokensForStreamWithFloor(body, isStream, 0)
+}
+
+func estimateBalancePreauthorizationTokensForStreamWithFloor(body []byte, isStream bool, mediaInputTokenFloor int) BalancePreauthorizationTokenEstimate {
 	inputTokens := estimateBalancePreauthorizationInputTokens(body)
+	if mediaInputTokenFloor > 0 {
+		if mediaInputTokenFloor > maxIncompleteInputTokens-inputTokens {
+			inputTokens = maxIncompleteInputTokens
+		} else {
+			inputTokens += mediaInputTokenFloor
+		}
+	}
 	if inputTokens < DefaultBalancePreauthorizationInputTokens {
 		inputTokens = DefaultBalancePreauthorizationInputTokens
 	}
