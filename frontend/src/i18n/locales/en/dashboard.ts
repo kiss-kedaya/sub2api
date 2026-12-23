@@ -812,7 +812,7 @@ export default {
     allCompactionTypes: 'All Requests',
     compactionOnly: 'Compaction Only',
     cyber: 'Cyber',
-    claudeRefusal: 'Claude policy refusal',
+    claudeRefusal: 'Policy refusal',
     upstreamZeroOutput: 'Upstream zero output',
     live: 'Live',
     unknown: 'Unknown',

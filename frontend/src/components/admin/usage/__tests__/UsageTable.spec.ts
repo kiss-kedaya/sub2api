@@ -59,7 +59,7 @@ const messages: Record<string, string> = {
   'usage.imageTotalPrice': 'Image total price',
   'usage.stream': 'Stream',
   'usage.sync': 'Sync',
-  'usage.claudeRefusal': 'Claude policy refusal',
+  'usage.claudeRefusal': 'Policy refusal',
   'usage.upstreamZeroOutput': 'Upstream zero output',
   'usage.nativeCompactionV2': 'Compaction',
   'admin.usage.billingModeToken': 'Token',
@@ -297,7 +297,7 @@ describe('admin UsageTable tooltip', () => {
     expect(wrapper.get('[data-testid="native-compaction-badge"]').text()).toBe('Compaction')
   })
 
-  it('labels Claude policy refusal rows with a distinct warning badge, stream or not', () => {
+  it('labels policy refusal rows with a distinct warning badge, stream or not', () => {
     const DataTableStreamStub = {
       props: ['data'],
       template: `
@@ -332,8 +332,8 @@ describe('admin UsageTable tooltip', () => {
 
     const badges = wrapper.findAll('[data-testid="request-type-badge"]')
     expect(badges).toHaveLength(5)
-    expect(badges[0].text()).toBe('Claude policy refusal')
-    expect(badges[1].text()).toBe('Claude policy refusal')
+    expect(badges[0].text()).toBe('Policy refusal')
+    expect(badges[1].text()).toBe('Policy refusal')
     expect(badges[0].classes()).toContain('bg-orange-100')
     expect(badges[0].classes()).toContain('text-orange-800')
     // 与 cyber（红）、unknown/其它类型的颜色区分开

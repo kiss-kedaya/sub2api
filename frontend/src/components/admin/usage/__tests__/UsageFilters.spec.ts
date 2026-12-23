@@ -20,7 +20,7 @@ const messages: Record<string, string> = {
   'usage.ws': 'WS',
   'usage.stream': 'Stream',
   'usage.sync': 'Sync',
-  'usage.claudeRefusal': 'Claude policy refusal',
+  'usage.claudeRefusal': 'Policy refusal',
   'usage.upstreamZeroOutput': 'Upstream zero output',
   'usage.compactionFilter': 'Request Kind',
   'usage.allCompactionTypes': 'All Requests',
@@ -678,7 +678,7 @@ describe('UsageFilters — native compaction filter', () => {
 })
 
 describe('UsageFilters — request type filter', () => {
-  it('offers Claude policy refusal as a request type and writes it to the draft', async () => {
+  it('offers policy refusal as a request type and writes it to the draft', async () => {
     const filters = defaultFilters()
     const wrapper = mountFilters(filters)
 
@@ -688,7 +688,7 @@ describe('UsageFilters — request type filter', () => {
     expect(typeSelect).toBeDefined()
     expect(typeSelect!.props('options')).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ value: 'claude_refusal', label: 'Claude policy refusal' }),
+        expect.objectContaining({ value: 'claude_refusal', label: 'Policy refusal' }),
         expect.objectContaining({ value: 'upstream_zero_output', label: 'Upstream zero output' }),
       ])
     )
