@@ -22,7 +22,7 @@
     </template>
 
     <template #title>
-      <span v-if="!titleClaim?.slot" class="truncate" :title="pageTitle">{{ pageTitle }}</span>
+      <span v-if="!titleClaim?.slot" class="min-w-0 truncate" :title="pageTitle">{{ pageTitle }}</span>
       <span :id="FRAME_TARGETS.title" class="console-navbar-target"></span>
     </template>
 
@@ -418,6 +418,12 @@ function formatHeaderMoney(value: number) {
   white-space: nowrap;
 }
 
+/* Badges teleported into #trailing must stay intact while the page title truncates. */
+.console-navbar-trailing:not(:has(.user-page-header__status)) {
+  flex-shrink: 0;
+  overflow: visible;
+}
+
 .console-navbar-actions {
   display: flex;
   align-items: center;
@@ -647,10 +653,16 @@ function formatHeaderMoney(value: number) {
     padding-top: env(safe-area-inset-top, 0px);
   }
 
-  /* A long page title truncates instead of pushing the bell and the avatar aside. */
+  /* A long page title truncates instead of pushing the bell, badge, and avatar aside. */
   .console-navbar [data-slot='title'] {
     min-width: 0;
+    flex: 0 1 auto;
     overflow: hidden;
+  }
+
+  .console-navbar-trailing {
+    flex-shrink: 0;
+    overflow: visible;
   }
 
   .console-navbar .header-bell > button {

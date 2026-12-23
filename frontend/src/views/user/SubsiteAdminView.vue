@@ -11,6 +11,7 @@
             :color="subsiteStatusColor(overview.subsite.status)"
             variant="subtle"
             size="sm"
+            class="shrink-0"
             data-testid="subsite-status-badge"
           >
             {{ t(`subsiteAdmin.status.${overview.subsite.status}`) }}
@@ -117,7 +118,7 @@
                   class="w-max"
                   :ui="{
                     list: 'border-b-0 flex-nowrap w-max',
-                    trigger: 'shrink-0 grow-0 whitespace-nowrap',
+                    trigger: 'shrink-0 grow-0 whitespace-nowrap max-sm:min-h-11',
                     indicator: 'bottom-0',
                   }"
                 />
@@ -214,6 +215,7 @@
                 color="error"
                 variant="soft"
                 icon="i-kubai-wrench"
+                class="max-sm:min-h-11 max-sm:px-3.5"
                 :label="t('subsiteAdmin.overview.fixDomainNow')"
                 data-testid="overview-fix-domain-btn"
                 @click="jumpToFirstErroredDomain"
@@ -3427,7 +3429,7 @@
               v-for="sub in financeSubtabs"
               :key="sub.value"
               size="sm"
-              class="shrink-0 whitespace-nowrap"
+              class="shrink-0 whitespace-nowrap max-sm:min-h-11"
               :color="financeSubtab === sub.value ? 'primary' : 'neutral'"
               :variant="financeSubtab === sub.value ? 'solid' : 'outline'"
               :aria-pressed="financeSubtab === sub.value"

@@ -26,7 +26,7 @@
             class="w-max"
             :ui="{
               list: 'border-b-0 p-0 flex-nowrap w-max overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-              trigger: 'shrink-0 py-3',
+              trigger: 'shrink-0 py-3 max-sm:min-h-11',
               indicator: 'bottom-0',
             }"
             @update:model-value="selectProfileTab($event as ProfileTab)"
