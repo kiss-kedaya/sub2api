@@ -408,8 +408,7 @@ func validateFtypBrands(payload []byte) (string, error) {
 		return major, nil
 	}
 	for off := 8; off+4 <= len(payload); off += 4 {
-		brand := string(payload[off : off+4])
-		if _, ok := allowedMP4Brands[brand]; ok {
+		if _, ok := allowedMP4Brands[string(payload[off:off+4])]; ok {
 			return major, nil
 		}
 	}
