@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount } from '@vue/test-utils'
 import { ref } from 'vue'
+import { createI18n } from 'vue-i18n'
 import NavigationProgress from '../../common/NavigationProgress.vue'
 
 // Mock useNavigationLoadingState
@@ -79,5 +80,17 @@ describe('NavigationProgress', () => {
 
     // 清理
     wrapper2.unmount()
+  })
+
+  it('uses localized common.loading aria-label when vue-i18n is installed', () => {
+    mockIsLoading.value = true
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      messages: { zh: { common: { loading: '加载中...' } } },
+    })
+    const wrapper = mount(NavigationProgress, { global: { plugins: [i18n] } })
+    expect(wrapper.find('.navigation-progress').attributes('aria-label')).toBe('加载中...')
+    wrapper.unmount()
   })
 })

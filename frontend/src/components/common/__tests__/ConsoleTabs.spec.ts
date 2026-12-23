@@ -97,4 +97,19 @@ describe('ConsoleTabs administrator tab layout', () => {
     expect(wrapper.emitted('update:modelValue')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('uses semantic surface tokens instead of hardcoded bg-white and scrolls horizontally on mobile', () => {
+    const wrapper = mount(ConsoleTabs, {
+      props: { id: 'pay', label: 'Payment', modelValue: 'rechargeCenter', items: layoutItems },
+    })
+    const tablist = wrapper.get('[role="tablist"]')
+    expect(tablist.classes()).toContain('overflow-x-auto')
+    expect(tablist.classes()).not.toContain('dark:bg-white/5')
+
+    const activeTab = wrapper.get('#pay-tab-rechargeCenter')
+    expect(activeTab.classes()).toContain('bg-default')
+    expect(activeTab.classes()).not.toContain('bg-white')
+    expect(activeTab.classes()).not.toContain('dark:bg-white/15')
+    wrapper.unmount()
+  })
 })

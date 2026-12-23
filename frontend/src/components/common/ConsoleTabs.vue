@@ -3,7 +3,9 @@
        `${id}-tab-${key}` ids, which UTabs generates itself. -->
   <div
     ref="tablist"
-    class="relative z-10 inline-flex max-w-full flex-wrap gap-1 rounded-xl bg-elevated/80 p-1 ring-1 ring-black/5 backdrop-blur dark:bg-white/5 dark:ring-white/10"
+    v-bind="fadeAttrs"
+    :style="fadeMaskStyle"
+    class="relative z-10 inline-flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-xl bg-elevated/80 p-1 ring-1 ring-default backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap md:overflow-visible"
     data-test="console-tabs"
     role="tablist"
     :aria-label="label"
@@ -11,7 +13,7 @@
     <div
       v-for="(item, index) in items"
       :key="item.key"
-      class="group relative inline-flex"
+      class="group relative inline-flex shrink-0"
       :draggable="reorderable"
       :data-tab-key="item.key"
       @dragstart="onDragStart($event, item.key)"
@@ -29,7 +31,7 @@
         :class="[
           'min-w-0 justify-center rounded-lg px-3 py-1.5 font-medium transition-colors duration-150 ease-out [@media(pointer:coarse)]:min-h-11',
           modelValue === item.key
-            ? 'bg-white text-highlighted shadow-sm ring-1 ring-black/5 dark:bg-white/15 dark:text-white dark:ring-white/15 dark:shadow-[0_1px_2px_rgba(0,0,0,0.4)]'
+            ? 'bg-default text-highlighted shadow-xs ring-1 ring-accented/70'
             : 'text-muted hover:bg-transparent hover:text-default',
           reorderable && 'cursor-grab active:cursor-grabbing',
           dragOverKey === item.key && draggingKey !== item.key && 'ring-2 ring-primary-400',
@@ -69,7 +71,7 @@
         type="button"
         data-test="console-tabs-set-default"
         :data-default-tab-key="item.key"
-        class="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-default text-muted opacity-0 shadow-sm ring-1 ring-black/10 transition-opacity hover:text-default focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3.5 [@media(pointer:coarse)]:after:content-[''] dark:bg-white/15 dark:text-white/80 dark:ring-white/20"
+        class="absolute -right-1 -top-1 flex size-4 items-center justify-center rounded-full bg-default text-muted opacity-0 shadow-xs ring-1 ring-default transition-opacity hover:text-default focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3.5 [@media(pointer:coarse)]:after:content-[''] dark:bg-elevated dark:text-default dark:ring-accented"
         :aria-label="setDefaultLabel"
         :title="setDefaultLabel"
         aria-pressed="false"
@@ -82,7 +84,8 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { nextTick, ref, watch } from 'vue'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 
 const props = defineProps<{
   id: string
@@ -102,8 +105,25 @@ const emit = defineEmits<{
   'set-default': [key: string]
 }>()
 const tablist = ref<HTMLElement | null>(null)
+const { fadeAttrs, fadeMaskStyle, scrollActiveIntoView, update: updateScrollFade } = useScrollFadeMask(tablist)
 const draggingKey = ref<string | null>(null)
 const dragOverKey = ref<string | null>(null)
+
+watch(
+  () => props.modelValue,
+  () => {
+    void scrollActiveIntoView('[role="tab"][aria-selected="true"]')
+  },
+  { immediate: true, flush: 'post' }
+)
+
+watch(
+  () => props.items.map((item) => item.key).join('|'),
+  () => {
+    void nextTick(updateScrollFade)
+  },
+  { flush: 'post' }
+)
 
 function onKeydown(event: KeyboardEvent, index: number) {
   const last = props.items.length - 1

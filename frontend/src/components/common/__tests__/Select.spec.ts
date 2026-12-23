@@ -486,3 +486,61 @@ describe('Select option icons', () => {
     expect(optionLabels(dropdown)).toEqual(['relay-a.example.com'])
   })
 })
+
+describe('Select mobile bottom sheet (<=639px)', () => {
+  const originalMatchMedia = window.matchMedia
+
+  afterEach(() => {
+    window.matchMedia = originalMatchMedia
+  })
+
+  function stubNarrowViewport() {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+  }
+
+  it('opens a bottom sheet with 44px rows and multi-select clear/done footer on <=639px viewports', async () => {
+    stubNarrowViewport()
+    const wrapper = mount(Select, {
+      attachTo: document.body,
+      props: {
+        multiple: true,
+        searchable: true,
+        modelValue: ['a'],
+        options: [
+          { value: 'a', label: 'Alpha' },
+          { value: 'b', label: 'Beta' },
+        ],
+      },
+    })
+    unmountWrapper = () => wrapper.unmount()
+
+    await wrapper.get('[data-test="select-mobile-trigger"]').trigger('click')
+    await nextTick()
+
+    const sheet = document.body.querySelector<HTMLElement>('[data-test="select-mobile-sheet"]')
+    expect(sheet).not.toBeNull()
+    expect(sheet!.querySelector('.select-search-input')).not.toBeNull()
+
+    const options = Array.from(sheet!.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+    expect(options).toHaveLength(2)
+    expect(options[0].className).toContain('min-h-11')
+
+    options[1].click()
+    await nextTick()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([['a', 'b']])
+
+    const clearBtn = document.body.querySelector<HTMLButtonElement>('[data-test="select-mobile-clear"]')!
+    clearBtn.click()
+    await nextTick()
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[]])
+  })
+})

@@ -11,23 +11,41 @@ function closeOtherAutoHints(self: () => void) {
 </script>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+function tryUseI18nT(): ((key: string) => string) | null {
+  try {
+    return useI18n().t
+  } catch {
+    return null
+  }
+}
+
+const safeT = tryUseI18nT()
 
 // trigger:
-// - 'hover' (default): mouse enter / leave only. Kept unchanged for the existing call sites.
+// - 'auto' (default): hover opens (with open/close buffer), tap/click pins it open, keyboard focus opens,
+//   Escape / outside click / blur closes. Keeps every tooltip reachable on touch & keyboard.
+// - 'hover': mouse enter / leave only.
 // - 'click': click toggles, outside click / Escape closes.
-// - 'auto': hover opens, tap / click pins it open, keyboard focus opens, Escape / outside click / blur closes.
-//   This is the one form fields use, because a hover-only bubble cannot be opened on a touch screen.
 const props = withDefaults(defineProps<{
   content?: string
   trigger?: 'hover' | 'click' | 'auto'
   widthClass?: string
   ariaLabel?: string
+  openDelay?: number
+  closeDelay?: number
 }>(), {
-  trigger: 'hover',
+  trigger: 'auto',
   widthClass: 'w-64',
   ariaLabel: undefined,
+  openDelay: 300,
+  closeDelay: 200,
 })
+
+const closeLabel = computed(() => (safeT ? safeT('common.close') : 'Close'))
+const triggerAriaLabel = computed(() => props.ariaLabel || (safeT ? safeT('common.info') : 'Info'))
 
 const show = ref(false)
 // 'auto' only: true once the user tapped / clicked / pressed the trigger, so moving the pointer away keeps it
@@ -36,11 +54,37 @@ const pinned = ref(false)
 const triggerRef = useTemplateRef<HTMLElement>('trigger')
 const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
 
+let openTimer: ReturnType<typeof setTimeout> | null = null
+let closeTimer: ReturnType<typeof setTimeout> | null = null
+let pointerDrivenEnter = false
+let pointerDrivenLeave = false
+
+function clearOpenTimer() {
+  if (openTimer !== null) {
+    clearTimeout(openTimer)
+    openTimer = null
+  }
+}
+
+function clearCloseTimer() {
+  if (closeTimer !== null) {
+    clearTimeout(closeTimer)
+    closeTimer = null
+  }
+}
+
+function clearTimers() {
+  clearOpenTimer()
+  clearCloseTimer()
+}
+
 function openTooltip() {
+  clearCloseTimer()
   show.value = true
 }
 
 function closeTooltip() {
+  clearTimers()
   show.value = false
   pinned.value = false
 }
@@ -51,8 +95,72 @@ function openAutoTooltip() {
   openTooltip()
 }
 
+function openForTrigger() {
+  if (props.trigger === 'auto') {
+    openAutoTooltip()
+  } else {
+    openTooltip()
+  }
+}
+
 function isInside(container: HTMLElement | null, target: EventTarget | null): boolean {
   return target instanceof Node && !!container?.contains(target)
+}
+
+function scheduleHoverOpen() {
+  clearCloseTimer()
+  if (show.value) return
+  clearOpenTimer()
+  if (props.openDelay <= 0) {
+    openForTrigger()
+    return
+  }
+  openTimer = setTimeout(() => {
+    openTimer = null
+    openForTrigger()
+  }, props.openDelay)
+}
+
+function scheduleHoverClose() {
+  clearOpenTimer()
+  if (!show.value) return
+  clearCloseTimer()
+  if (props.closeDelay <= 0) {
+    closeTooltip()
+    return
+  }
+  closeTimer = setTimeout(() => {
+    closeTimer = null
+    if (props.trigger === 'auto' && pinned.value) return
+    closeTooltip()
+  }, props.closeDelay)
+}
+
+function onTriggerPointerEnter(event: PointerEvent) {
+  if (props.trigger === 'click' || event.pointerType !== 'mouse') return
+  pointerDrivenEnter = true
+  scheduleHoverOpen()
+}
+
+function onTriggerPointerLeave(event: PointerEvent) {
+  if (props.trigger === 'click' || event.pointerType !== 'mouse') return
+  pointerDrivenLeave = true
+  clearOpenTimer()
+  if (props.trigger === 'auto' && pinned.value) return
+  if (isInside(tooltipRef.value, event.relatedTarget)) return
+  scheduleHoverClose()
+}
+
+function onTooltipPointerEnter() {
+  clearCloseTimer()
+}
+
+function onTooltipPointerLeave(event: PointerEvent) {
+  if (props.trigger === 'click' || event.pointerType !== 'mouse') return
+  pointerDrivenLeave = true
+  if (props.trigger === 'auto' && pinned.value) return
+  if (isInside(triggerRef.value, event.relatedTarget)) return
+  scheduleHoverClose()
 }
 
 function onEnter() {
@@ -68,6 +176,10 @@ function onLeave(event: MouseEvent) {
 }
 
 function onTriggerEnter() {
+  if (pointerDrivenEnter) {
+    pointerDrivenEnter = false
+    return
+  }
   if (props.trigger === 'auto') {
     // Touch also emits an emulated mouse enter right before the click that follows it; opening here is what
     // makes the tap feel immediate, and the click then pins it.
@@ -78,6 +190,11 @@ function onTriggerEnter() {
 }
 
 function onTriggerLeave(event: MouseEvent) {
+  if (pointerDrivenLeave) {
+    pointerDrivenLeave = false
+    return
+  }
+  clearOpenTimer()
   if (props.trigger === 'auto') {
     if (pinned.value || isInside(tooltipRef.value, event.relatedTarget)) return
     closeTooltip()
@@ -87,6 +204,10 @@ function onTriggerLeave(event: MouseEvent) {
 }
 
 function onTooltipLeave(event: MouseEvent) {
+  if (pointerDrivenLeave) {
+    pointerDrivenLeave = false
+    return
+  }
   if (props.trigger === 'click') return
   if (props.trigger === 'auto' && pinned.value) return
   if (isInside(triggerRef.value, event.relatedTarget)) return
@@ -177,6 +298,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  clearTimers()
   autoHintClosers.delete(closeTooltip)
   document.removeEventListener('click', onDocumentClick, true)
   document.removeEventListener('keydown', onDocumentKeydown)
@@ -187,6 +309,8 @@ onBeforeUnmount(() => {
   <div
     ref="trigger"
     class="group relative ml-1 inline-flex items-center align-middle"
+    @pointerenter="onTriggerPointerEnter"
+    @pointerleave="onTriggerPointerLeave"
     @mouseenter="onTriggerEnter"
     @mouseleave="onTriggerLeave"
     @focusin="onFocusIn"
@@ -207,8 +331,8 @@ onBeforeUnmount(() => {
               v-if="props.trigger === 'auto' || props.trigger === 'click'"
               type="button"
               :data-hint-trigger="props.trigger === 'auto' ? '' : undefined"
-              class="relative inline-flex size-5 cursor-help items-center justify-center rounded-full text-dimmed transition-colors hover:text-highlighted focus-visible:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3 [@media(pointer:coarse)]:after:content-['']"
-              :aria-label="props.ariaLabel"
+              class="relative inline-flex size-5 cursor-help items-center justify-center rounded-full text-dimmed transition-colors hover:text-highlighted focus-visible:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary max-sm:after:absolute max-sm:after:-inset-3 max-sm:after:content-[''] [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3 [@media(pointer:coarse)]:after:content-['']"
+              :aria-label="triggerAriaLabel"
               :aria-expanded="show"
             >
               <UIcon name="i-lucide-info" class="size-4" />
@@ -223,15 +347,18 @@ onBeforeUnmount(() => {
       </template>
 
       <template #content>
-        <!-- before: 向下延伸一段透明区域，盖住提示框与触发图标之间的空隙，让指针能连续移入提示框。 -->
+        <!-- before/after: 双向延伸透明桥接，覆盖上下任意翻转方向下触发器与浮层间的空隙。 -->
         <div
           ref="tooltip"
           role="tooltip"
           :class="[
-            'relative select-text p-3 text-xs leading-relaxed text-default before:absolute before:inset-x-0 before:top-full before:h-3',
+            'relative select-text p-3 text-xs leading-relaxed text-default before:absolute before:inset-x-0 before:top-full before:h-3 after:absolute after:inset-x-0 after:bottom-full after:h-3',
             props.trigger === 'click' && 'pr-8',
             props.widthClass,
           ]"
+          @pointerenter="onTooltipPointerEnter"
+          @pointerleave="onTooltipPointerLeave"
+          @mouseenter="onTooltipPointerEnter"
           @mouseleave="onTooltipLeave"
         >
           <UButton
@@ -241,7 +368,7 @@ onBeforeUnmount(() => {
             variant="ghost"
             size="xs"
             class="absolute right-1 top-1 [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-2.5 [@media(pointer:coarse)]:after:content-['']"
-            aria-label="Close"
+            :aria-label="closeLabel"
             @click.stop="closeTooltip"
           />
           <slot><slot name="content">{{ content }}</slot></slot>

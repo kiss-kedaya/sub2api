@@ -209,7 +209,7 @@
         <div class="mt-4 space-y-4">
           <div v-for="section in headerSnapshotSections" :key="section.key">
             <div class="mb-2 text-xs font-bold uppercase tracking-wider text-muted">{{ diagnosticPayloadLabel(section.key) }}</div>
-            <div class="max-h-[360px] overflow-auto overscroll-contain rounded-xl border border-default bg-default">
+            <div class="max-h-[360px] overflow-x-auto overflow-y-auto overscroll-contain rounded-xl border border-default bg-default">
               <table class="w-full text-xs">
                 <tbody>
                   <tr v-for="row in section.rows" :key="row.name" class="border-b border-muted last:border-b-0">

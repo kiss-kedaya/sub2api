@@ -148,7 +148,7 @@ body:has(.console-signal) > .select-dropdown-portal {
 }
 
 .console-signal.signal-admin .table-scroll-container :is(th, td) {
-  padding: 11px 12px;
+  padding: 12px;
   font-size: 13px;
 }
 
@@ -182,11 +182,13 @@ body:has(.console-signal) > .select-dropdown-portal {
   background-color: var(--signal-selected);
 }
 
+.console-signal .accounts-table-stage [data-mobile-card],
 .console-signal .accounts-table-stage > .space-y-3 > .rounded-lg {
   background: var(--signal-surface);
   border-color: var(--signal-line);
 }
 
+.console-signal .accounts-table-stage [data-mobile-card][data-selected='true'],
 .console-signal .accounts-table-stage > .space-y-3 > .rounded-lg:has([data-field='select'] input:checked) {
   background: var(--signal-selected);
   border-color: var(--signal-accent);
@@ -210,7 +212,7 @@ body:has(.console-signal) > .select-dropdown-portal {
 }
 
 .console-signal .table-pagination button:not(.btn) {
-  min-width: 34px;
+  min-width: 36px;
   min-height: 36px;
   margin-left: 0;
   border: 1px solid var(--signal-line);

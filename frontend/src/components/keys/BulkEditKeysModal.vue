@@ -1,145 +1,131 @@
 <template>
-  <UModal
-    :open="open"
-    :ui="{ content: 'max-h-[95dvh] sm:max-h-[90dvh]' }"
-    @update:open="(value: boolean) => { if (!value) emit('close') }"
+  <BaseDialog
+    :show="open"
+    :title="t('keys.bulkEdit.title', { count: selectedIds.length })"
+    :description="t('keys.bulkEdit.hint')"
+    width="normal"
+    :close-on-escape="!saving"
+    :close-button-disabled="saving"
+    @close="handleClose"
   >
-    <template #content>
-      <div class="space-y-4 p-5">
-        <header class="flex items-start justify-between gap-3">
-          <div class="min-w-0 flex-1 space-y-1">
-            <h2 class="text-base font-semibold tabular-nums text-highlighted">
-              {{ t('keys.bulkEdit.title', { count: selectedIds.length }) }}
-            </h2>
-            <p class="text-sm text-muted">
-              {{ t('keys.bulkEdit.hint') }}
-            </p>
-          </div>
-          <UButton
-            color="neutral"
-            variant="ghost"
-            icon="i-lucide-x"
-            square
-            class="-me-1 -mt-1 shrink-0"
-            :aria-label="t('common.close')"
-            :disabled="saving"
-            data-test="bulk-edit-close"
-            @click="emit('close')"
-          />
-        </header>
+    <div class="space-y-4">
+      <!-- 分组 -->
+      <section>
+        <UCheckbox v-model="enabled.group" :label="t('keys.bulkEdit.fields.group')" />
+        <USelect
+          v-if="enabled.group"
+          :model-value="form.groupId === '' ? undefined : form.groupId"
+          :items="groupOptions"
+          class="mt-2 w-full"
+          data-test="bulk-edit-group"
+          @update:model-value="(value: unknown) => (form.groupId = typeof value === 'number' ? value : '')"
+        />
+      </section>
 
-        <div class="max-h-[60dvh] space-y-4 overflow-y-auto overscroll-contain pr-1">
-          <!-- 分组 -->
-          <section>
-            <UCheckbox v-model="enabled.group" :label="t('keys.bulkEdit.fields.group')" />
-            <USelect
-              v-if="enabled.group"
-              :model-value="form.groupId === '' ? undefined : form.groupId"
-              :items="groupOptions"
-              class="mt-2 w-full"
-              data-test="bulk-edit-group"
-              @update:model-value="(value: unknown) => (form.groupId = typeof value === 'number' ? value : '')"
-            />
-          </section>
+      <!-- 状态 -->
+      <section>
+        <UCheckbox v-model="enabled.status" :label="t('keys.bulkEdit.fields.status')" />
+        <USelect
+          v-if="enabled.status"
+          v-model="form.status"
+          :items="statusOptions"
+          class="mt-2 w-full"
+          data-test="bulk-edit-status"
+        />
+      </section>
 
-          <!-- 状态 -->
-          <section>
-            <UCheckbox v-model="enabled.status" :label="t('keys.bulkEdit.fields.status')" />
-            <USelect
-              v-if="enabled.status"
-              v-model="form.status"
-              :items="statusOptions"
-              class="mt-2 w-full"
-              data-test="bulk-edit-status"
-            />
-          </section>
+      <!-- 额度金额 -->
+      <section>
+        <UCheckbox v-model="enabled.quota" :label="t('keys.bulkEdit.fields.quota')" />
+        <UInput
+          v-if="enabled.quota"
+          v-model="form.quota"
+          type="number"
+          min="0"
+          step="0.01"
+          :placeholder="t('keys.bulkEdit.quotaPlaceholder')"
+          class="mt-2 w-full"
+          data-test="bulk-edit-quota"
+        />
+      </section>
 
-          <!-- 额度金额 -->
-          <section>
-            <UCheckbox v-model="enabled.quota" :label="t('keys.bulkEdit.fields.quota')" />
-            <UInput
-              v-if="enabled.quota"
-              v-model="form.quota"
-              type="number"
-              min="0"
-              step="0.01"
-              :placeholder="t('keys.bulkEdit.quotaPlaceholder')"
-              class="mt-2 w-full"
-              data-test="bulk-edit-quota"
-            />
-          </section>
+      <!-- 5 小时 / 日 / 7 天限额 -->
+      <section v-for="limit in limitFields" :key="limit.key">
+        <UCheckbox v-model="enabled[limit.key]" :label="t(limit.label)" />
+        <UInput
+          v-if="enabled[limit.key]"
+          v-model="form[limit.key]"
+          type="number"
+          min="0"
+          step="0.01"
+          :placeholder="t('keys.bulkEdit.limitPlaceholder')"
+          class="mt-2 w-full"
+          :data-test="`bulk-edit-${limit.key}`"
+        />
+      </section>
 
-          <!-- 5 小时 / 日 / 7 天限额 -->
-          <section v-for="limit in limitFields" :key="limit.key">
-            <UCheckbox v-model="enabled[limit.key]" :label="t(limit.label)" />
-            <UInput
-              v-if="enabled[limit.key]"
-              v-model="form[limit.key]"
-              type="number"
-              min="0"
-              step="0.01"
-              :placeholder="t('keys.bulkEdit.limitPlaceholder')"
-              class="mt-2 w-full"
-              :data-test="`bulk-edit-${limit.key}`"
-            />
-          </section>
-
-          <!-- 有效期 -->
-          <section>
-            <UCheckbox v-model="enabled.expiresAt" :label="t('keys.bulkEdit.fields.expiresAt')" />
-            <UInput
-              v-if="enabled.expiresAt"
-              v-model="form.expiresAt"
-              type="datetime-local"
-              :ui="{ base: 'dark:[color-scheme:dark]' }"
-              class="mt-2 w-full"
-              data-test="bulk-edit-expires"
-            />
-            <p v-if="enabled.expiresAt" class="mt-1 text-xs text-muted">
-              {{ t('keys.bulkEdit.expiresHint') }}
-            </p>
-          </section>
-
-          <!-- IP 白名单 -->
-          <section>
-            <UCheckbox v-model="enabled.ipWhitelist" :label="t('keys.bulkEdit.fields.ipWhitelist')" />
-            <UTextarea
-              v-if="enabled.ipWhitelist"
-              v-model="form.ipWhitelist"
-              :rows="3"
-              :placeholder="t('keys.bulkEdit.ipPlaceholder')"
-              class="mt-2 w-full"
-              data-test="bulk-edit-ip"
-            />
-            <IpWhitelistAssist v-if="enabled.ipWhitelist" v-model="form.ipWhitelist" class="mt-2" />
-            <p v-if="enabled.ipWhitelist" class="mt-1 text-xs text-muted">
-              {{ t('keys.bulkEdit.ipHint') }}
-            </p>
-          </section>
-        </div>
-
-        <p v-if="errorMessage" class="text-sm text-error" data-test="bulk-edit-error">
-          {{ errorMessage }}
+      <!-- 有效期 -->
+      <section>
+        <UCheckbox v-model="enabled.expiresAt" :label="t('keys.bulkEdit.fields.expiresAt')" />
+        <UInput
+          v-if="enabled.expiresAt"
+          v-model="form.expiresAt"
+          type="datetime-local"
+          :ui="{ base: 'dark:[color-scheme:dark]' }"
+          class="mt-2 w-full"
+          data-test="bulk-edit-expires"
+        />
+        <p v-if="enabled.expiresAt" class="mt-1 text-xs text-muted">
+          {{ t('keys.bulkEdit.expiresHint') }}
         </p>
+      </section>
 
-        <footer class="flex items-center justify-end gap-2 pt-1">
-          <UButton color="neutral" variant="ghost" :disabled="saving" @click="emit('close')">
-            {{ t('common.cancel') }}
-          </UButton>
-          <UButton
-            color="primary"
-            :loading="saving"
-            :disabled="!hasSelection"
-            class="tabular-nums"
-            data-test="bulk-edit-apply"
-            @click="apply"
-          >
-            {{ t('keys.bulkEdit.apply', { count: selectedIds.length }) }}
-          </UButton>
-        </footer>
+      <!-- IP 白名单 -->
+      <section>
+        <UCheckbox v-model="enabled.ipWhitelist" :label="t('keys.bulkEdit.fields.ipWhitelist')" />
+        <UTextarea
+          v-if="enabled.ipWhitelist"
+          v-model="form.ipWhitelist"
+          :rows="3"
+          :placeholder="t('keys.bulkEdit.ipPlaceholder')"
+          class="mt-2 w-full"
+          data-test="bulk-edit-ip"
+        />
+        <IpWhitelistAssist v-if="enabled.ipWhitelist" v-model="form.ipWhitelist" class="mt-2" />
+        <p v-if="enabled.ipWhitelist" class="mt-1 text-xs text-muted">
+          {{ t('keys.bulkEdit.ipHint') }}
+        </p>
+      </section>
+
+      <p v-if="errorMessage" class="text-sm text-error" data-test="bulk-edit-error">
+        {{ errorMessage }}
+      </p>
+    </div>
+
+    <template #footer>
+      <div class="flex w-full items-center justify-end gap-2 max-sm:flex-col-reverse sm:w-auto">
+        <UButton
+          color="neutral"
+          variant="ghost"
+          class="max-sm:min-h-11 max-sm:w-full max-sm:justify-center"
+          :disabled="saving"
+          @click="handleClose"
+        >
+          {{ t('common.cancel') }}
+        </UButton>
+        <UButton
+          color="primary"
+          :loading="saving"
+          :disabled="!hasSelection"
+          class="tabular-nums max-sm:min-h-11 max-sm:w-full max-sm:justify-center"
+          data-test="bulk-edit-apply"
+          @click="apply"
+        >
+          {{ t('keys.bulkEdit.apply', { count: selectedIds.length }) }}
+        </UButton>
       </div>
     </template>
-  </UModal>
+  </BaseDialog>
 </template>
 
 <script setup lang="ts">
@@ -147,6 +133,7 @@ import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysAPI } from '@/api/keys'
 import type { UpdateApiKeyRequest } from '@/types'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import IpWhitelistAssist from '@/components/keys/IpWhitelistAssist.vue'
 
 const props = defineProps<{
@@ -164,6 +151,11 @@ const { t } = useI18n()
 
 const saving = ref(false)
 const errorMessage = ref('')
+
+function handleClose() {
+  if (saving.value) return
+  emit('close')
+}
 
 // Each field carries its own opt-in switch: a ticked field is the only way its
 // value reaches the payload, which is what makes "unchecked keeps the original"

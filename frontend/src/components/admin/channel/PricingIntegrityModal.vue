@@ -64,7 +64,7 @@
       </div>
 
       <!-- Results Table -->
-      <div class="max-h-[52vh] overflow-auto rounded-xl border border-default">
+      <div class="max-h-[52vh] overflow-x-auto overflow-y-auto rounded-xl border border-default">
         <div v-if="loading && !report" class="flex items-center justify-center py-12 text-sm text-muted">
           {{ t('common.loading', 'Loading...') }}
         </div>

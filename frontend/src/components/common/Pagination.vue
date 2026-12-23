@@ -1,29 +1,105 @@
 <template>
   <!-- No `table-pagination` hook class: old console skins restyle it and would hide Nuxt UI's look. -->
   <div class="flex items-center justify-between gap-3 border-t border-default px-4 py-3 sm:px-6" data-test="pagination">
-    <div class="flex flex-1 items-center justify-between sm:hidden">
+    <div class="flex flex-1 items-center justify-between gap-2 sm:hidden">
       <!-- Mobile pagination -->
       <UButton
         color="neutral"
         variant="outline"
         icon="i-lucide-chevron-left"
-        class="min-h-11"
+        class="min-h-11 shrink-0"
         :label="t('pagination.previous')"
-        :disabled="page === 1"
+        :disabled="page <= 1"
         @click="goToPage(page - 1)"
       />
-      <span class="text-sm text-muted tabular-nums">
-        {{ t('pagination.pageOf', { page, total: totalPages }) }}
-      </span>
+      <button
+        type="button"
+        class="flex min-h-11 min-w-0 flex-col items-center justify-center rounded-lg px-2 text-center transition-colors active:bg-elevated"
+        data-test="pagination-mobile-sheet-trigger"
+        :aria-label="t('pagination.jumpTo')"
+        @click="openMobileSheet"
+      >
+        <span class="inline-flex items-center gap-1 text-sm font-medium text-highlighted tabular-nums">
+          <span>{{ t('pagination.pageOf', { page, total: Math.max(1, totalPages) }) }}</span>
+          <UIcon
+            v-if="showPageSizeSelector || showJump || totalPages > 1"
+            name="i-lucide-chevron-down"
+            class="size-3.5 text-dimmed"
+            aria-hidden="true"
+          />
+        </span>
+        <span class="text-xs text-muted tabular-nums" data-test="pagination-mobile-total">
+          {{ total }} {{ t('pagination.results') }}
+        </span>
+      </button>
       <UButton
         color="neutral"
         variant="outline"
         trailing-icon="i-lucide-chevron-right"
-        class="min-h-11"
+        class="min-h-11 shrink-0"
         :label="t('pagination.next')"
-        :disabled="page === totalPages"
+        :disabled="page >= totalPages"
         @click="goToPage(page + 1)"
       />
+
+      <UDrawer
+        v-model:open="mobileSheetOpen"
+        :title="t('pagination.pageOf', { page, total: Math.max(1, totalPages) })"
+        :description="`${total} ${t('pagination.results')}`"
+        :close="{ 'aria-label': t('common.close') }"
+        :ui="{
+          overlay: 'z-[70]',
+          content: 'z-[70]',
+          body: 'space-y-4 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2'
+        }"
+      >
+        <template #body>
+          <div class="space-y-4" data-test="pagination-mobile-sheet">
+            <div v-if="showJump || totalPages > 1" class="space-y-2">
+              <label class="block text-xs font-medium text-muted">{{ t('pagination.jumpTo') }}</label>
+              <div class="flex items-center gap-2">
+                <UInput
+                  :model-value="mobileJumpPage"
+                  type="number"
+                  min="1"
+                  :max="Math.max(1, totalPages)"
+                  color="neutral"
+                  class="flex-1"
+                  :ui="{ base: 'min-h-11 text-base tabular-nums' }"
+                  :placeholder="t('pagination.jumpPlaceholder')"
+                  data-test="pagination-mobile-jump-input"
+                  @update:model-value="mobileJumpPage = String($event ?? '')"
+                  @keyup.enter="submitMobileJump"
+                />
+                <UButton
+                  color="primary"
+                  variant="solid"
+                  class="min-h-11 shrink-0 px-4"
+                  :label="t('pagination.jumpAction')"
+                  data-test="pagination-mobile-jump-submit"
+                  @click="submitMobileJump"
+                />
+              </div>
+            </div>
+
+            <div v-if="showPageSizeSelector" class="space-y-2">
+              <span class="block text-xs font-medium text-muted">{{ t('pagination.perPage') }}</span>
+              <div class="grid grid-cols-3 gap-2">
+                <UButton
+                  v-for="opt in pageSizeSelectOptions"
+                  :key="opt.value"
+                  :color="opt.value === pageSize ? 'primary' : 'neutral'"
+                  :variant="opt.value === pageSize ? 'solid' : 'outline'"
+                  class="min-h-11 justify-center tabular-nums"
+                  :label="opt.label"
+                  :data-test="`pagination-mobile-size-${opt.value}`"
+                  @click="selectMobilePageSize(opt.value)"
+                />
+              </div>
+            </div>
+          </div>
+        </template>
+      </UDrawer>
     </div>
 
     <div class="hidden sm:flex sm:flex-1 sm:items-center sm:justify-between sm:gap-3">
@@ -84,7 +160,7 @@
         :sibling-count="1"
         show-edges
         :show-controls="false"
-        aria-label="Pagination"
+        :aria-label="t('pagination.page')"
         @update:page="goToPage"
       >
         <template #prev>
@@ -185,6 +261,29 @@ const pageSizeSelectOptions = computed(() => {
 })
 
 const jumpPage = ref('')
+const mobileSheetOpen = ref(false)
+const mobileJumpPage = ref('')
+
+const openMobileSheet = () => {
+  if (!props.showPageSizeSelector && !props.showJump && totalPages.value <= 1) return
+  mobileJumpPage.value = String(props.page)
+  mobileSheetOpen.value = true
+}
+
+const submitMobileJump = () => {
+  const value = String(mobileJumpPage.value).trim()
+  if (!value) return
+  const pageNum = Number.parseInt(value, 10)
+  if (Number.isNaN(pageNum)) return
+  const nextPage = Math.min(Math.max(pageNum, 1), Math.max(1, totalPages.value))
+  mobileSheetOpen.value = false
+  goToPage(nextPage)
+}
+
+const selectMobilePageSize = (size: number) => {
+  handlePageSizeChange(size)
+  mobileSheetOpen.value = false
+}
 
 // UPagination only renders the item slot for page entries; the slot type also covers ellipses.
 const pageOf = (item: { type: string; value?: number }) => (item.type === 'page' ? item.value ?? 0 : 0)

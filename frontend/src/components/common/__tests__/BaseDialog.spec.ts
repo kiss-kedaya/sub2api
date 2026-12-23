@@ -183,4 +183,96 @@ describe('BaseDialog', () => {
     expect(document.body.querySelector('[data-test="dialog-draft-notice"]')).toBeNull()
     wrapper.unmount()
   })
+
+  it('defaults to sheet mobileVariant and exposes center override plus scrolled header state', async () => {
+    const wrapper = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Mobile Sheet' },
+      slots: { default: '<div style="height: 2000px">long</div>' }
+    })
+    await flushPromises()
+
+    const overlay = document.body.querySelector<HTMLElement>('.modal-overlay')!
+    expect(overlay.getAttribute('data-mobile-variant')).toBe('sheet')
+    expect(overlay.getAttribute('data-scrolled')).toBeNull()
+
+    const body = document.body.querySelector<HTMLElement>('.base-dialog-body')!
+    body.scrollTop = 48
+    body.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(overlay.getAttribute('data-scrolled')).toBe('true')
+
+    await wrapper.setProps({ mobileVariant: 'center' })
+    await flushPromises()
+    expect(overlay.getAttribute('data-mobile-variant')).toBe('center')
+    wrapper.unmount()
+  })
+
+  it('prioritizes [data-autofocus] and first body form input over the header close button', async () => {
+    const formDialog = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Edit' },
+      slots: { default: '<input id="first-field" /><button type="button">Action</button>' }
+    })
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('first-field')
+    formDialog.unmount()
+
+    const autoFocusDialog = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Confirm' },
+      slots: {
+        default: '<input id="hidden-field" style="display: none" /><input id="secondary-field" />',
+        footer: '<button id="cancel-btn" data-autofocus>Cancel</button><button id="ok-btn">OK</button>'
+      }
+    })
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('cancel-btn')
+    autoFocusDialog.unmount()
+
+    const skipHiddenDialog = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Skip hidden' },
+      slots: {
+        default: '<div hidden><input id="ancestor-hidden" /></div><input id="css-hidden" style="display: none" /><input id="visible-field" />'
+      }
+    })
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('visible-field')
+    skipHiddenDialog.unmount()
+  })
+
+  it('does not dismiss mobile sheet when touch gesture is cancelled', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+    try {
+      const wrapper = mount(BaseDialog, {
+        attachTo: document.body,
+        props: { show: true, title: 'Swipe cancel' }
+      })
+      await flushPromises()
+      const header = document.body.querySelector<HTMLElement>('.base-dialog-header')!
+      const makeTouchEvent = (type: string, y: number) =>
+        Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 100, clientY: y }] })
+
+      header.dispatchEvent(makeTouchEvent('touchstart', 10))
+      header.dispatchEvent(makeTouchEvent('touchmove', 140))
+      header.dispatchEvent(new Event('touchcancel', { bubbles: true }))
+      await flushPromises()
+
+      expect(wrapper.emitted('close')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
 })

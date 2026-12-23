@@ -107,12 +107,14 @@
   background: var(--signal-accent-soft);
 }
 
-/* DataTable's mobile root has no component class; anchor to its layout slot. */
+/* DataTable mobile cards expose stable data attributes so dark/selected states never drift with radius classes. */
+.console-signal .table-scroll-container [data-mobile-card],
 .console-signal .table-scroll-container > .space-y-3 > .rounded-lg {
   background: var(--signal-surface);
   border-color: var(--signal-line);
 }
 
+.console-signal .table-scroll-container [data-mobile-card][data-selected='true'],
 .console-signal .table-scroll-container > .space-y-3 > .rounded-lg:has(input[data-test='select-row']:checked) {
   background: var(--signal-selected, var(--signal-accent-soft));
   border-color: var(--signal-accent);
@@ -169,7 +171,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .dark :is(.console-signal, body:has(.console-signal) > .modal-overlay) .select-trigger:hover:not(:disabled) {
-    border-color: #48484d;
+    border-color: var(--signal-control-line);
     background: var(--signal-raised);
   }
 }

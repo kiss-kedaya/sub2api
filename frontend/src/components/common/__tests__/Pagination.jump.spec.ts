@@ -72,9 +72,37 @@ describe('pagination page buttons', () => {
 
   it('marks desktop pagination for 44px coarse-pointer tap targets', () => {
     const wrapper = mountAt(1)
-    expect(wrapper.get('nav[aria-label="Pagination"]').classes()).toContain('pagination-desktop')
+    expect(wrapper.get('nav[aria-label="pagination.page"]').classes()).toContain('pagination-desktop')
 
     const sfc = readFileSync('src/components/common/Pagination.vue', 'utf8')
     expect(sfc).toMatch(/@media\s*\(pointer:\s*coarse\)\s*\{[\s\S]*\.pagination-desktop\s*:deep\(button\)\s*\{[\s\S]*min-height:\s*2\.75rem;[\s\S]*min-width:\s*2\.75rem;/s)
+  })
+
+  it('shows total results on mobile and lets the user jump or change page size from the sheet', async () => {
+    const wrapper = mount(Pagination, {
+      attachTo: document.body,
+      props: { total: 200, page: 1, pageSize: 20, pageSizeOptions: [10, 20, 50], showJump: true, showPageSizeSelector: true }
+    })
+
+    expect(wrapper.get('[data-test="pagination-mobile-total"]').text()).toContain('200')
+    await wrapper.get('[data-test="pagination-mobile-sheet-trigger"]').trigger('click')
+    await wrapper.vm.$nextTick()
+
+    const jumpInput = document.body.querySelector<HTMLInputElement>('[data-test="pagination-mobile-jump-input"]')
+    expect(jumpInput).not.toBeNull()
+    jumpInput!.value = '4'
+    jumpInput!.dispatchEvent(new Event('input'))
+    await wrapper.vm.$nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-test="pagination-mobile-jump-submit"]')!.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('update:page')).toEqual([[4]])
+
+    await wrapper.get('[data-test="pagination-mobile-sheet-trigger"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    document.body.querySelector<HTMLButtonElement>('[data-test="pagination-mobile-size-50"]')!.click()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.emitted('update:pageSize')).toEqual([[50]])
+
+    wrapper.unmount()
   })
 })

@@ -194,7 +194,7 @@ const kindBadgeClass = (kind: string) => {
           </div>
 
           <div v-else class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-default">
-            <div class="min-h-0 flex-1 overflow-auto overscroll-contain">
+            <div class="min-h-0 flex-1 overflow-x-auto overflow-y-auto overscroll-contain">
               <div v-if="!isDesktopViewport" class="divide-y divide-muted">
                 <div v-for="(row, idx) in items" :key="idx" class="space-y-2 p-4">
                   <div class="flex flex-wrap items-center gap-2">

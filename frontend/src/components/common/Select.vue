@@ -1,6 +1,7 @@
 <template>
   <div class="relative">
     <USelectMenu
+      v-if="!isMobileSheet"
       :id="id"
       :model-value="(props.multiple ? selectedKeys : selectedKey) as any"
       :items="menuItems"
@@ -122,6 +123,210 @@
         </div>
       </template>
     </USelectMenu>
+
+    <!-- Mobile (<=639px) bottom sheet: prevents soft-keyboard clipping and ensures 44px touch rows. -->
+    <template v-else>
+      <div class="relative flex items-center">
+        <button
+          :id="id"
+          type="button"
+          :disabled="disabled"
+          :aria-label="ariaLabel ?? 'Select option'"
+          :aria-describedby="ariaDescribedby"
+          :aria-expanded="isOpen ? 'true' : 'false'"
+          aria-haspopup="listbox"
+          data-test="select-mobile-trigger"
+          :class="[
+            'select-menu-trigger inline-flex w-full items-center justify-between gap-2 bg-default px-3 py-2 text-left text-sm text-default ring ring-inset transition-colors max-md:min-h-11',
+            props.size === 'sm' ? 'min-h-8 rounded-[calc(var(--ui-radius)*2)]' : 'min-h-10 rounded-[calc(var(--ui-radius)*2.5)]',
+            error ? 'ring-error' : 'ring-accented',
+            disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer active:bg-elevated',
+            clearProps && 'pe-14'
+          ]"
+          @click="!disabled && onOpenChange(!isOpen)"
+        >
+          <span
+            v-if="!props.multiple"
+            :class="[
+              'select-value min-w-0 flex-1',
+              hasSelectedLeadingIcon && !$slots.selected ? 'flex items-center gap-2' : 'truncate',
+              !hasDisplayValue && 'text-dimmed'
+            ]"
+          >
+            <slot name="selected" :option="selectedOption">
+              <PlatformIcon
+                v-if="selectedPlatformIcon"
+                :platform="selectedPlatformIcon"
+                size="sm"
+                class="select-value-icon"
+                aria-hidden="true"
+              />
+              <UIcon
+                v-else-if="selectedIcon"
+                :name="selectedIcon"
+                :class="['select-value-icon size-4 shrink-0', selectedIconClass || 'text-muted']"
+                aria-hidden="true"
+              />
+              <span v-if="hasSelectedLeadingIcon" class="truncate">{{ selectedLabel }}</span>
+              <template v-else>{{ selectedLabel }}</template>
+            </slot>
+          </span>
+          <span v-else class="select-value flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            <template v-if="selectedOptions.length > 0">
+              <UBadge
+                v-for="opt in selectedOptions.slice(0, maxTriggerBadges)"
+                :key="keyOf(getOptionValue(opt))"
+                color="neutral"
+                variant="subtle"
+                size="sm"
+                :icon="getOptionIcon(opt) || undefined"
+                :label="getOptionLabel(opt)"
+                class="max-w-full truncate"
+              />
+              <UBadge
+                v-if="selectedOptions.length > maxTriggerBadges"
+                color="neutral"
+                variant="subtle"
+                size="sm"
+                :label="`+${selectedOptions.length - maxTriggerBadges}`"
+              />
+            </template>
+            <span v-else class="truncate text-dimmed">{{ placeholderText }}</span>
+          </span>
+          <UIcon
+            name="i-lucide-chevron-down"
+            :class="['size-4 shrink-0 text-dimmed transition-transform duration-200 ease-out', isOpen && 'rotate-180']"
+            aria-hidden="true"
+          />
+        </button>
+        <button
+          v-if="clearProps"
+          type="button"
+          class="select-clear absolute right-8 inline-flex size-8 items-center justify-center rounded-md text-dimmed active:bg-elevated"
+          aria-label="Clear selection"
+          @click.stop="clearSelection"
+        >
+          <UIcon name="i-lucide-x" class="size-4" aria-hidden="true" />
+        </button>
+      </div>
+
+      <UDrawer
+        :open="isOpen"
+        :title="menuTitle || placeholderText"
+        :ui="{
+          overlay: 'z-[70]',
+          content: 'z-[70] max-h-[85dvh]',
+          header: 'flex items-center justify-between gap-2 px-4 pb-2',
+          body: 'flex min-h-0 flex-1 flex-col overflow-hidden p-0',
+          footer: 'border-t border-default bg-default px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+        }"
+        @update:open="onOpenChange"
+      >
+        <template #body>
+          <div class="flex min-h-0 flex-1 flex-col" data-test="select-mobile-sheet">
+            <div v-if="isSearchable" class="sticky top-0 z-10 border-b border-default bg-default px-4 py-2.5">
+              <UInput
+                v-model="searchTerm"
+                icon="i-lucide-search"
+                :placeholder="searchPlaceholderText"
+                :aria-label="searchPlaceholderText"
+                class="w-full"
+                :ui="{ base: 'select-search-input min-h-11 text-base' }"
+              />
+            </div>
+
+            <div class="flex-1 overflow-y-auto overscroll-contain p-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]" role="listbox">
+              <template v-if="menuItems.length > 0">
+                <template v-for="item in menuItems" :key="item.value">
+                  <div
+                    v-if="item.type === 'label'"
+                    class="px-3 pb-1 pt-2.5 text-xs font-semibold text-muted"
+                  >
+                    {{ item.label }}
+                  </div>
+                  <button
+                    v-else
+                    type="button"
+                    role="option"
+                    :aria-selected="isSelected(item.option) ? 'true' : 'false'"
+                    :disabled="item.disabled"
+                    :class="[
+                      'select-option flex min-h-11 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm transition-colors',
+                      isSelected(item.option) ? 'bg-elevated font-medium text-highlighted' : 'text-default active:bg-elevated/70',
+                      item.disabled && 'cursor-not-allowed opacity-50',
+                      item.class
+                    ]"
+                    @click="onMobileOptionClick(item)"
+                  >
+                    <UIcon v-if="isCreatable(item)" name="i-lucide-search" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
+                    <PlatformIcon
+                      v-else-if="getOptionPlatformIcon(item.option)"
+                      :platform="getOptionPlatformIcon(item.option)"
+                      size="sm"
+                      class="select-option-icon"
+                      aria-hidden="true"
+                    />
+                    <UIcon
+                      v-else-if="getOptionIcon(item.option)"
+                      :name="getOptionIcon(item.option)"
+                      :class="[
+                        'select-option-icon size-4 shrink-0',
+                        getOptionIconClass(item.option) || (isSelected(item.option) ? 'text-primary' : 'text-muted')
+                      ]"
+                      aria-hidden="true"
+                    />
+                    <UBadge
+                      v-else-if="familyKey && getOptionFamily(item.option)"
+                      :label="getOptionFamily(item.option)"
+                      color="neutral"
+                      variant="soft"
+                      size="sm"
+                      class="select-option-family shrink-0"
+                    />
+                    <span class="select-option-label min-w-0 flex-1 truncate">
+                      <slot name="option" :option="item.option" :selected="isSelected(item.option)">
+                        {{ item.label }}
+                      </slot>
+                    </span>
+                    <UIcon
+                      v-if="isSelected(item.option)"
+                      name="i-lucide-check"
+                      class="size-4 shrink-0 text-primary"
+                      aria-hidden="true"
+                    />
+                  </button>
+                </template>
+              </template>
+              <div v-else class="select-empty px-3 py-8 text-center text-sm text-muted">
+                {{ props.loading ? t('common.loading') : emptyTextDisplay }}
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <template v-if="props.multiple || props.clearable" #footer>
+          <div class="flex items-center gap-2">
+            <UButton
+              color="neutral"
+              variant="outline"
+              class="min-h-11 flex-1 justify-center"
+              :disabled="!hasValue || disabled"
+              :label="t('common.clear')"
+              data-test="select-mobile-clear"
+              @click="clearSelection"
+            />
+            <UButton
+              color="primary"
+              variant="solid"
+              class="min-h-11 flex-1 justify-center"
+              :label="t('common.done')"
+              data-test="select-mobile-done"
+              @click="onOpenChange(false)"
+            />
+          </div>
+        </template>
+      </UDrawer>
+    </template>
   </div>
 </template>
 
@@ -229,6 +434,22 @@ interface MenuItem {
 const maxTriggerBadges = 3
 const isOpen = ref(false)
 const searchTerm = ref('')
+
+// Only switch to the mobile Bottom Sheet when the browser genuinely matches <=639px
+// (and does NOT match >=640px — jsdom's default matchMedia mock returns true for every query).
+const isMobileSheet = ref(false)
+let mobileMaxQuery: MediaQueryList | null = null
+let mobileMinQuery: MediaQueryList | null = null
+const syncMobileSheet = () => {
+  isMobileSheet.value = Boolean(mobileMaxQuery?.matches && !mobileMinQuery?.matches)
+}
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  mobileMaxQuery = window.matchMedia('(max-width: 639px)')
+  mobileMinQuery = window.matchMedia('(min-width: 640px)')
+  syncMobileSheet()
+  mobileMaxQuery.addEventListener?.('change', syncMobileSheet)
+  mobileMinQuery.addEventListener?.('change', syncMobileSheet)
+}
 
 // i18n placeholders
 const placeholderText = computed(() => props.placeholder ?? t('common.selectOption'))
@@ -507,8 +728,8 @@ const contentProps = computed(() => ({
 
 const menuUi = computed(() => ({
   base: [
-    'select-menu-trigger w-full',
-    props.size === 'sm' ? 'min-h-8 rounded-lg' : 'min-h-10 rounded-xl',
+    'select-menu-trigger w-full max-md:min-h-11',
+    props.size === 'sm' ? 'min-h-8 rounded-[calc(var(--ui-radius)*2)]' : 'min-h-10 rounded-[calc(var(--ui-radius)*2.5)]',
     props.multiple && 'h-auto py-1.5'
   ]
     .filter(Boolean)
@@ -564,10 +785,27 @@ const cancelRemoteSearch = () => {
   }
 }
 
+const onMobileOptionClick = (item: MenuItem) => {
+  if (item.disabled || item.type === 'label') return
+  if (props.multiple) {
+    const exists = selectedKeySet.value.has(item.value)
+    const nextKeys = exists
+      ? selectedKeys.value.filter((k) => k !== item.value)
+      : [...selectedKeys.value, item.value]
+    onPick(nextKeys)
+    return
+  }
+  onPick(item.value)
+  onOpenChange(false)
+}
+
 const onOpenChange = (open: boolean) => {
   isOpen.value = open
   // 关闭时取消仍在排队的远程搜索（避免关闭后尾随 emit 一次 search(''))。
-  if (!open) cancelRemoteSearch()
+  if (!open) {
+    cancelRemoteSearch()
+    if (isMobileSheet.value) searchTerm.value = ''
+  }
 }
 
 // 远程搜索：输入防抖后交给父组件请求（!isOpen 抑制关闭重置 searchTerm 触发的空 query）。
@@ -580,5 +818,9 @@ watch(searchTerm, (query) => {
   }, REMOTE_SEARCH_DEBOUNCE_MS)
 })
 
-onUnmounted(cancelRemoteSearch)
+onUnmounted(() => {
+  cancelRemoteSearch()
+  mobileMaxQuery?.removeEventListener?.('change', syncMobileSheet)
+  mobileMinQuery?.removeEventListener?.('change', syncMobileSheet)
+})
 </script>

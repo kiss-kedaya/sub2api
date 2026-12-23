@@ -4,12 +4,23 @@
  * 在页面顶部显示加载进度，提供导航反馈
  */
 import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useNavigationLoadingState } from '@/composables/useNavigationLoading'
 
+function tryUseI18nT(): ((key: string) => string) | null {
+  try {
+    return useI18n().t
+  } catch {
+    return null
+  }
+}
+
+const safeT = tryUseI18nT()
 const { isLoading } = useNavigationLoadingState()
 
 // 进度条可见性
 const isVisible = computed(() => isLoading.value)
+const loadingAriaLabel = computed(() => (safeT ? safeT('common.loading') : 'Loading'))
 </script>
 
 <template>
@@ -18,7 +29,7 @@ const isVisible = computed(() => isLoading.value)
       v-show="isVisible"
       class="navigation-progress"
       role="progressbar"
-      aria-label="Loading"
+      :aria-label="loadingAriaLabel"
       aria-valuenow="0"
       aria-valuemin="0"
       aria-valuemax="100"
@@ -84,7 +95,7 @@ const isVisible = computed(() => isLoading.value)
 }
 
 .progress-fade-leave-active {
-  transition: opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transition: opacity 120ms var(--ease-in, cubic-bezier(0.4, 0, 1, 1));
 }
 
 .progress-fade-enter-from,

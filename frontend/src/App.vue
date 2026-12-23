@@ -426,12 +426,22 @@ onMounted(async () => {
   // Re-resolve document title now that site settings are available
   updateDocumentTitle()
 })
+const tooltipConfig = {
+  delayDuration: 400,
+  skipDelayDuration: 400,
+}
+
+const toasterConfig = {
+  ui: {
+    viewport: 'max-sm:bottom-[calc(1rem+var(--app-bottom-bar-offset,0px)+env(safe-area-inset-bottom,0px))]',
+  },
+}
 </script>
 
 <template>
   <!-- UApp provides Nuxt UI's tooltip/toast/overlay context; it renders no wrapper element.
        The app's own Toast and dialogs keep working alongside it. -->
-  <UApp :locale="nuxtUiLocale">
+  <UApp :locale="nuxtUiLocale" :tooltip="tooltipConfig" :toaster="toasterConfig">
     <NavigationProgress />
     <Transition name="shell-fade" mode="out-in" :duration="SHELL_TRANSITION_MS">
       <AppLayout v-if="consoleShell">

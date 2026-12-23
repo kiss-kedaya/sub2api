@@ -228,7 +228,7 @@ function onNextPage() {
 
     <div v-else class="space-y-3">
       <div class="overflow-hidden rounded-xl border border-default">
-        <div class="max-h-[420px] overflow-auto overscroll-contain">
+        <div class="max-h-[420px] overflow-x-auto overflow-y-auto overscroll-contain">
           <div v-if="!isDesktopViewport" class="divide-y divide-muted">
             <div v-for="row in items" :key="row.model" class="space-y-2 p-3">
               <div class="wrap-anywhere text-xs font-medium text-highlighted">{{ row.model }}</div>
