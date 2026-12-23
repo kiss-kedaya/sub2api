@@ -22,7 +22,7 @@
           <span v-if="activeTitle" class="truncate text-primary">{{ activeTitle }}</span>
         </span>
         <UIcon
-          name="i-lucide-chevron-down"
+          name="i-kubai-chevron-down"
           class="size-3.5 shrink-0 text-dimmed transition-transform duration-150 motion-reduce:transition-none"
           :class="{ 'rotate-180': expanded }"
           aria-hidden="true"

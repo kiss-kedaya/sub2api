@@ -24,7 +24,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 square
                 class="-me-1 size-4 shrink-0 rounded-full p-0"
                 :aria-label="t('common.remove')"
@@ -62,7 +62,7 @@
         class="absolute left-0 right-0 top-full z-50 mt-1 rounded-md bg-default shadow-lg ring ring-default"
       >
         <div class="sticky top-0 z-10 border-b border-default bg-default p-2">
-          <UInput v-model="searchQuery" icon="i-lucide-search" class="w-full" :placeholder="t('admin.accounts.searchModels')" @click.stop />
+          <UInput v-model="searchQuery" icon="i-kubai-search" class="w-full" :placeholder="t('admin.accounts.searchModels')" @click.stop />
         </div>
         <div class="max-h-52 overflow-auto">
           <div
@@ -88,7 +88,7 @@
               color="neutral"
               variant="ghost"
               size="xs"
-              icon="i-lucide-copy"
+              icon="i-kubai-copy"
               square
               class="me-2 opacity-70 group-hover:opacity-100 focus-visible:opacity-100"
               :title="`${t('common.copy')} ${model.value}`"
@@ -106,7 +106,7 @@
     <!-- Quick Actions -->
     <div class="mb-4 flex flex-wrap gap-2" :class="{ 'mb-3': syncOnly }">
       <UButton v-if="!syncOnly" color="neutral" variant="outline" size="sm" :label="t('admin.accounts.fillRelatedModels')" @click="fillRelated" />
-      <UButton v-if="canSyncUpstream" color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" data-testid="sync-upstream-models" :disabled="isSyncingUpstream" @click="syncUpstreamModels">{{ isSyncingUpstream ? t('admin.accounts.syncUpstreamModelsLoading') : t('admin.accounts.syncUpstreamModels') }}</UButton>
+      <UButton v-if="canSyncUpstream" color="neutral" variant="outline" size="sm" icon="i-kubai-rotate-cw" data-testid="sync-upstream-models" :disabled="isSyncingUpstream" @click="syncUpstreamModels">{{ isSyncingUpstream ? t('admin.accounts.syncUpstreamModelsLoading') : t('admin.accounts.syncUpstreamModels') }}</UButton>
       <UButton v-if="!syncOnly" color="error" variant="ghost" size="sm" :label="t('admin.accounts.clearAllModels')" @click="clearAll" />
     </div>
 
@@ -122,7 +122,7 @@
           @compositionstart="isComposing = true"
           @compositionend="isComposing = false"
         />
-        <UButton color="neutral" variant="outline" icon="i-lucide-plus" :label="t('admin.accounts.addModel')" @click="addCustom" />
+        <UButton color="neutral" variant="outline" icon="i-kubai-plus" :label="t('admin.accounts.addModel')" @click="addCustom" />
       </div>
     </div>
   </div>

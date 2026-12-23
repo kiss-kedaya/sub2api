@@ -6,7 +6,7 @@
   >
     <div class="flex items-start gap-4">
       <div class="flex size-11 shrink-0 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-400/20">
-        <UIcon name="i-lucide-shield-alert" class="size-6 text-amber-600 dark:text-amber-300" aria-hidden="true" />
+        <UIcon name="i-kubai-shield-alert" class="size-6 text-amber-600 dark:text-amber-300" aria-hidden="true" />
       </div>
       <div class="min-w-0 space-y-3">
         <div class="space-y-1">
@@ -34,7 +34,7 @@
             :to="remediationPath"
             size="lg"
             color="warning"
-            icon="i-lucide-key-round"
+            icon="i-kubai-key-round"
             data-testid="key-rotation-gate-action"
           >
             {{ t('keyRotationGate.action') }}

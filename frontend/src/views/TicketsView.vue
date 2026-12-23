@@ -34,7 +34,7 @@
         <time v-if="isDailyLimitReached && stats.next_create_at">{{ t('tickets.nextCreate', { time: quotaTime(stats.next_create_at) }) }}</time>
       </div>
 
-      <nav class="tickets-status-tabs" :aria-label="t('tickets.status')">
+      <nav ref="statusTabsRef" v-bind="statusTabsFadeAttrs" class="tickets-status-tabs" :aria-label="t('tickets.status')">
         <button v-for="status in statusTabs" :key="status || 'all'" type="button" :aria-pressed="filters.status === status" :class="{ active: filters.status === status }" @click="filters.status = status">
           {{ t(statusTabLabel(status)) }}<span :class="{ 'tab-badge-unread': status === 'unread' && stats.unread > 0 }">{{ statusTabCount(status) }}</span>
         </button>
@@ -356,6 +356,7 @@ import { TICKET_IMAGE_MAX_COUNT } from '@/components/tickets/ticketImages'
 import { useTicketImageDropZone, useTicketImageUpload } from '@/composables/useTicketImageUpload'
 import { useTicketWorkspace, type TicketWorkspaceOptions } from '@/composables/useTicketWorkspace'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import {
   getViewCache,
   invalidateViewCache,
@@ -607,6 +608,18 @@ const recalling = ref(false)
 const requesterExpanded = ref(false)
 const formatMessagePreview = (preview: string) => stripTicketMarkdownPreview(preview)
 const replyInput = ref<HTMLTextAreaElement | null>(null)
+const statusTabsRef = ref<HTMLElement | null>(null)
+const {
+  fadeAttrs: statusTabsFadeAttrs,
+  scrollActiveIntoView: scrollStatusTabsIntoView,
+} = useScrollFadeMask(statusTabsRef)
+watch(
+  () => filters.status,
+  () => {
+    void scrollStatusTabsIntoView('button.active')
+  },
+  { immediate: true, flush: 'post' },
+)
 const replyImagePicker = ref<InstanceType<typeof TicketImagePicker> | null>(null)
 const timeline = ref<InstanceType<typeof TicketTimeline> | null>(null)
 const atBottom = ref(true)

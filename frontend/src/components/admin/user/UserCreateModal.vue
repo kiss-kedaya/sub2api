@@ -12,7 +12,7 @@
       <UFormField :label="t('admin.users.password')" required>
         <div class="flex gap-2">
           <UInput v-model="form.password" required class="flex-1" :placeholder="t('admin.users.enterPassword')" />
-          <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" square :aria-label="t('admin.users.generatePassword')" :title="t('admin.users.generatePassword')" @click="generateRandomPassword" />
+          <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" square :aria-label="t('admin.users.generatePassword')" :title="t('admin.users.generatePassword')" @click="generateRandomPassword" />
         </div>
       </UFormField>
       <UFormField :label="t('admin.users.username')">
@@ -35,7 +35,7 @@
           variant="link"
           size="sm"
           class="self-start px-0"
-          trailing-icon="i-lucide-chevron-down"
+          trailing-icon="i-kubai-chevron-down"
           :label="t('admin.users.advancedOptions')"
           :ui="{ trailingIcon: 'group-data-[state=open]:rotate-180 transition-transform' }"
         />

@@ -31,7 +31,7 @@
             class="inline-flex min-h-11 items-center gap-1 rounded px-1 text-xs font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:underline [@media(pointer:fine)]:min-h-0"
             @click="loadCcsModels"
           >
-            <UIcon name="i-lucide-refresh-cw" class="size-3" aria-hidden="true" />
+            <UIcon name="i-kubai-rotate-cw" class="size-3" aria-hidden="true" />
             <span>{{ ccsModelsError || ccsAvailableModels.length === 0 ? t('keys.ccsImport.modelRetry') : t('keys.ccsImport.modelRefresh') }}</span>
           </button>
         </div>
@@ -62,7 +62,7 @@
         v-if="ccsImportDeeplinkUnsupported"
         color="warning"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :description="t('keys.ccsImport.deeplinkUnsupported')"
         :ui="{ description: 'text-xs leading-5' }"
       />
@@ -80,7 +80,7 @@
             class="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-white px-2.5 py-1 text-xs font-medium text-sky-900 transition hover:bg-sky-50 dark:border-sky-500/40 dark:bg-dark-900 dark:text-sky-100 dark:hover:bg-dark-800"
             @click="handleRetryLinkClick"
           >
-            <UIcon name="i-lucide-rotate-cw" class="size-3" aria-hidden="true" />
+            <UIcon name="i-kubai-rotate-cw" class="size-3" aria-hidden="true" />
             <span>{{ t('keys.ccsImport.retryOpen') }}</span>
           </a>
           <UButton
@@ -88,7 +88,7 @@
             color="neutral"
             variant="soft"
             size="xs"
-            :icon="copiedDeeplink ? 'i-lucide-check' : 'i-lucide-copy'"
+            :icon="copiedDeeplink ? 'i-kubai-check' : 'i-kubai-copy'"
             :label="copiedDeeplink ? t('keys.ccsImport.deeplinkCopied') : t('keys.ccsImport.copyDeeplink')"
             data-test="ccs-import-copy-deeplink"
             @click="copyLastDeeplink"
@@ -101,7 +101,7 @@
             class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-50 dark:border-dark-700 dark:bg-dark-900 dark:text-slate-200 dark:hover:bg-dark-800"
           >
             <span>{{ t('keys.ccsImport.downloadApp') }}</span>
-            <UIcon name="i-lucide-external-link" class="size-3" aria-hidden="true" />
+            <UIcon name="i-kubai-external-link" class="size-3" aria-hidden="true" />
           </a>
         </div>
       </div>

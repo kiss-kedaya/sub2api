@@ -22,7 +22,7 @@
         >
           <UIcon
             v-if="isLowCacheAlert"
-            name="i-lucide-triangle-alert"
+            name="i-kubai-triangle-alert"
             class="size-3 shrink-0"
             aria-hidden="true"
           />

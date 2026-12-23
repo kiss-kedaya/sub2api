@@ -224,7 +224,7 @@ describe('ProfileView', () => {
 
     try {
       await flushPromises()
-      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+      expect(scrollIntoViewMock).toHaveBeenCalledWith(expect.objectContaining({ block: 'nearest', inline: 'nearest' }))
     } finally {
       wrapper.unmount()
       HTMLElement.prototype.scrollIntoView = originalScrollIntoView

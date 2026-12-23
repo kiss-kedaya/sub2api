@@ -17,7 +17,7 @@ export function buildPersonalPartnerSearchEntries(params: {
     entries.push({
       path: '/subsite-admin',
       label: params.t('nav.subsiteAdmin'),
-      icon: 'i-lucide-store',
+      icon: 'i-kubai-store',
       group: 'personal',
       keywords: ['subsite', '分站', '分站后台'],
     })
@@ -26,7 +26,7 @@ export function buildPersonalPartnerSearchEntries(params: {
     entries.push({
       path: '/subsite-apply',
       label: params.t('nav.openSubsite'),
-      icon: 'i-lucide-store',
+      icon: 'i-kubai-store',
       group: 'personal',
       keywords: ['subsite', 'apply', '开通分站'],
     })
@@ -43,7 +43,7 @@ export function buildAdminPartnerSearchEntries(params: {
     {
       path: '/admin/subsites',
       label: params.t('nav.subsiteManagement'),
-      icon: 'i-lucide-network',
+      icon: 'i-kubai-network',
       group: 'admin',
       keywords: ['subsite', '分站', '分销', '域名'],
     },

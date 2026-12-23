@@ -12,7 +12,7 @@
             ? 'bg-primary/10 text-primary'
             : 'bg-elevated text-toned'"
         >
-          <UIcon :name="hasKey ? 'i-lucide-circle-check' : 'i-lucide-key-round'" class="size-4" aria-hidden="true" />
+          <UIcon :name="hasKey ? 'i-kubai-circle-check' : 'i-kubai-key-round'" class="size-4" aria-hidden="true" />
         </span>
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
@@ -61,7 +61,7 @@
             color="primary"
             variant="solid"
             size="md"
-            icon="i-lucide-zap"
+            icon="i-kubai-zap"
             data-testid="docs-apikey-import-ccs-btn"
             class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium shadow-xs"
             @click="triggerPersistentCcsImport"
@@ -74,7 +74,7 @@
             data-testid="docs-apikey-import-ccs-btn"
             class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl bg-primary px-4 text-[13px] font-medium text-inverted shadow-xs transition-colors hover:bg-primary/90"
           >
-            <UIcon name="i-lucide-zap" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-zap" class="size-3.5" aria-hidden="true" />
             <span>{{ t('docs.agentSetup.keyBarImportCcsBtn') }}</span>
           </router-link>
         </template>
@@ -86,7 +86,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             data-testid="docs-apikey-create-btn"
             class="h-10 rounded-xl px-3.5 text-xs font-medium"
             @click="openCreateModal"
@@ -98,7 +98,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            :icon="masked ? 'i-lucide-eye' : 'i-lucide-eye-off'"
+            :icon="masked ? 'i-kubai-eye' : 'i-kubai-eye-off'"
             data-testid="docs-apikey-toggle-mask"
             class="h-10 rounded-xl px-3.5 text-xs font-medium"
             @click="emit('update:masked', !masked)"
@@ -110,7 +110,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            icon="i-lucide-x"
+            icon="i-kubai-x"
             data-testid="docs-apikey-clear"
             class="h-10 rounded-xl px-3.5 text-xs font-medium"
             @click="clearKey"
@@ -143,7 +143,7 @@
           :color="!showCcsImport ? 'primary' : 'neutral'"
           :variant="!showCcsImport ? 'solid' : 'outline'"
           size="md"
-          :icon="copiedKey ? 'i-lucide-check' : 'i-lucide-copy'"
+          :icon="copiedKey ? 'i-kubai-check' : 'i-kubai-copy'"
           data-testid="docs-apikey-copy-btn"
           class="min-h-10 shrink-0 justify-center rounded-xl px-3.5 text-[13px] font-medium"
           @click="copyActiveKey"
@@ -214,7 +214,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            icon="i-lucide-lock"
+            icon="i-kubai-lock"
             data-testid="docs-apikey-unlock-btn"
             class="h-10 shrink-0 rounded-xl px-3.5 text-[13px] font-medium"
             @click="openUnlockDialog"
@@ -226,7 +226,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             data-testid="docs-apikey-create-btn"
             class="h-10 shrink-0 rounded-xl px-3.5 text-[13px] font-medium"
             @click="openCreateModal"
@@ -239,7 +239,7 @@
             class="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl px-3 text-xs font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted"
           >
             <span>{{ t('docs.agentSetup.keyBarManageLink') }}</span>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5" aria-hidden="true" />
           </router-link>
         </div>
         <p
@@ -295,7 +295,7 @@
           data-testid="docs-apikey-login-cta"
           class="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-default bg-default px-4 text-[13px] font-medium text-highlighted transition-colors hover:bg-muted"
         >
-          <UIcon name="i-lucide-user" class="size-3.5" aria-hidden="true" />
+          <UIcon name="i-kubai-user" class="size-3.5" aria-hidden="true" />
           <span>{{ t('docs.agentSetup.keyBarLoginBtn') }}</span>
         </router-link>
         <template v-else-if="userKeys.length === 0 && !keysLoading">
@@ -304,7 +304,7 @@
             color="neutral"
             variant="outline"
             size="md"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             data-testid="docs-apikey-create-first-cta"
             class="h-10 shrink-0 rounded-xl px-4 text-[13px] font-medium"
             @click="openCreateModal"

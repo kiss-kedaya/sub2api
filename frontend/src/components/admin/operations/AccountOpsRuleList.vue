@@ -6,7 +6,7 @@
         <p class="mt-1 text-sm text-muted max-sm:text-xs">{{ t('accountOps.rulesOnceSummary') }}</p>
       </div>
       <div class="rule-filters grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-1.5">
-        <UInput v-model="search" icon="i-lucide-search" class="col-span-2 w-full sm:w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
+        <UInput v-model="search" icon="i-kubai-search" class="col-span-2 w-full sm:w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
         <USelect v-model="type" :items="typeItems" class="min-w-0 sm:min-w-36" :aria-label="t('accountOps.accountType')" />
         <USelect v-model="state" :items="stateItems" class="min-w-0 sm:min-w-32" :aria-label="t('accountOps.ruleState')" />
       </div>
@@ -14,8 +14,15 @@
 
     <slot name="global-settings" />
 
-    <!-- Quick filter chips strip (mobile horizontal scroll with fade edge mask, >=44px touch targets on narrow screens) -->
-    <div class="quick-filter-strip flex items-center gap-1.5 overflow-x-auto pb-1 max-md:pe-6" role="tablist" :aria-label="t('accountOps.ruleState')">
+    <!-- Quick filter chips strip (mobile horizontal scroll with dynamic edge fade mask, >=44px touch targets on narrow screens) -->
+    <div
+      ref="quickFilterStripRef"
+      v-bind="quickFilterFadeAttrs"
+      :style="quickFilterFadeMaskStyle"
+      class="quick-filter-strip flex items-center gap-1.5 overflow-x-auto pb-1"
+      role="tablist"
+      :aria-label="t('accountOps.ruleState')"
+    >
       <button
         v-for="chip in quickFilterChips"
         :key="chip.value"
@@ -43,7 +50,7 @@
       </p>
       <div class="flex flex-wrap items-center gap-1.5 sm:shrink-0">
         <UButton v-if="selectedGroups.length" color="neutral" variant="ghost" :disabled="busy" :label="t('accountOps.clearSelection')" @click="clearSelection" />
-        <UButton color="neutral" variant="outline" icon="i-lucide-list-checks" data-testid="batch-edit-rules" :disabled="selectionUnavailable || !selectedGroups.length || !selectedAccounts.length" @click="editBatch">
+        <UButton color="neutral" variant="outline" icon="i-kubai-list-checks" data-testid="batch-edit-rules" :disabled="selectionUnavailable || !selectedGroups.length || !selectedAccounts.length" @click="editBatch">
           {{ t('accountOps.batchEditRules') }}
           <template v-if="selectedGroups.length" #trailing>
             <UBadge color="neutral" variant="subtle" size="sm" class="tabular-nums">{{ selectedGroups.length }}</UBadge>
@@ -137,7 +144,7 @@
                   <span class="relative inline-flex size-2 rounded-full bg-error" />
                 </span>
                 <span>{{ row.etaChipLabel }}</span>
-                <UIcon name="i-lucide-chevron-down" class="size-3 opacity-70" aria-hidden="true" />
+                <UIcon name="i-kubai-chevron-down" class="size-3 opacity-70" aria-hidden="true" />
               </button>
               <p v-if="row.burnRateLabel" class="mt-1 font-mono text-xs tabular-nums text-muted">{{ row.burnRateLabel }}</p>
               <UBadge v-if="row.representative.lowest_tier_notified" color="error" variant="soft" size="xs" class="mt-1 tabular-nums">
@@ -166,7 +173,7 @@
                 :title="t('accountOps.channelEnabled')"
                 @update:model-value="emit('toggle', row.group, row.accounts, $event === true)"
               />
-              <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-pencil" class="max-sm:min-h-10" :data-testid="`edit-rule-${row.group.id}`" :label="t('common.edit')" @click="() => editRow(row)" />
+              <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-pencil" class="max-sm:min-h-10" :data-testid="`edit-rule-${row.group.id}`" :label="t('common.edit')" @click="() => editRow(row)" />
             </div>
           </div>
         </div>
@@ -175,7 +182,7 @@
 
     <p v-if="loading" role="status" class="p-8 text-center text-sm text-muted">{{ t('common.loading') }}</p>
     <p v-else-if="!filtered.length && !error" role="status" class="p-8 text-center text-sm text-muted max-sm:rounded-xl max-sm:border max-sm:border-dashed max-sm:border-default">
-      <UIcon name="i-lucide-list-filter" class="mx-auto mb-2 block size-5 sm:hidden" aria-hidden="true" />
+      <UIcon name="i-kubai-filter" class="mx-auto mb-2 block size-5 sm:hidden" aria-hidden="true" />
       {{ t('accountOps.noThresholdAccounts') }}
     </p>
 
@@ -199,7 +206,7 @@
           <div class="flex items-center justify-between gap-2 border-b border-default pb-2">
             <p class="truncate text-xs font-semibold text-highlighted">{{ activeBreakdownRow.group.name }} · {{ t('accountOps.etaBreakdownTitle') }}</p>
             <button ref="popoverCloseBtn" type="button" class="rounded p-0.5 text-muted hover:text-highlighted" :aria-label="t('common.cancel')" @click="closeBreakdown">
-              <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+              <UIcon name="i-kubai-x" class="size-3.5" aria-hidden="true" />
             </button>
           </div>
           <dl class="mt-3 space-y-2 text-xs">
@@ -237,6 +244,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import { accountOpsMessages } from './accountOpsMessages'
 import { accountOpsRuleLookup } from './accountOpsRuleLookup'
 import type { AccountOpsConfig, AccountOpsGroup, AccountOpsThresholdAccount } from '@/api/admin/accountOps'
@@ -290,6 +298,19 @@ const search = ref('')
 const type = ref('all')
 const state = ref('all')
 const quickFilter = ref<QuickFilterKey>(props.initialFilter ?? 'all')
+const quickFilterStripRef = ref<HTMLElement | null>(null)
+const {
+  fadeAttrs: quickFilterFadeAttrs,
+  fadeMaskStyle: quickFilterFadeMaskStyle,
+  scrollActiveIntoView: scrollQuickFilterIntoView,
+} = useScrollFadeMask(quickFilterStripRef)
+watch(
+  quickFilter,
+  () => {
+    void scrollQuickFilterIntoView('[role="tab"][aria-selected="true"]')
+  },
+  { immediate: true, flush: 'post' },
+)
 const selectedIds = ref(new Set<string>())
 const popoverRowId = ref<string | null>(null)
 const popoverPos = ref({ top: 120, left: 24 })
@@ -590,7 +611,6 @@ defineExpose({ clearSelection })
 @media (max-width: 767px) {
   .quick-filter-strip {
     scrollbar-width: none;
-    mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
   }
   .quick-filter-strip::-webkit-scrollbar {
     display: none;

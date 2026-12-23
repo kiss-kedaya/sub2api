@@ -44,7 +44,7 @@
                 :key="hint.key"
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-link"
+                icon="i-kubai-link"
               >
                 {{ hint.text }}
               </UBadge>
@@ -154,7 +154,7 @@
                 :key="hint.key"
                 class="flex items-start gap-3 px-5 py-3 text-sm text-default sm:px-6"
               >
-                <UIcon name="i-lucide-link" class="mt-0.5 size-4 shrink-0 text-dimmed" />
+                <UIcon name="i-kubai-link" class="mt-0.5 size-4 shrink-0 text-dimmed" />
                 <span>{{ hint.text }}</span>
               </li>
             </ul>

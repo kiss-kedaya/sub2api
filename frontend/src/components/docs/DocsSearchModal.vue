@@ -18,7 +18,7 @@
         >
           <!-- Search input bar -->
           <div class="flex items-center gap-3 border-b border-default px-4 py-3.5">
-            <UIcon name="i-lucide-search" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <UIcon name="i-kubai-search" class="size-4 shrink-0 text-primary" aria-hidden="true" />
             <input
               ref="inputRef"
               v-model="query"
@@ -43,7 +43,7 @@
               color="neutral"
               variant="ghost"
               size="xs"
-              icon="i-lucide-x"
+              icon="i-kubai-x"
               data-testid="docs-search-modal-clear"
               :aria-label="t('docs.searchClear')"
               :title="t('docs.searchClear')"
@@ -95,7 +95,7 @@
                       ? 'border-primary/25 bg-default text-primary'
                       : 'border-default bg-muted text-dimmed'"
                   >
-                    <UIcon :name="item.sectionId ? 'i-lucide-link' : 'i-lucide-file-text'" class="size-3.5" aria-hidden="true" />
+                    <UIcon :name="item.sectionId ? 'i-kubai-link' : 'i-kubai-file-text'" class="size-3.5" aria-hidden="true" />
                   </span>
                   <div class="min-w-0 flex-1">
                     <div class="flex flex-wrap items-center gap-1.5 text-[11.5px] text-dimmed">
@@ -123,7 +123,7 @@
                     </p>
                   </div>
                   <UIcon
-                    name="i-lucide-arrow-right"
+                    name="i-kubai-arrow-right"
                     class="mt-2 size-3.5 shrink-0 transition-opacity"
                     :class="idx === selectedIndex ? 'text-primary opacity-100' : 'opacity-0'"
                     aria-hidden="true"
@@ -133,7 +133,7 @@
             </ul>
 
             <div v-else class="flex flex-col items-center justify-center py-12 text-center">
-              <UIcon name="i-lucide-search" class="size-7 text-dimmed/60" aria-hidden="true" />
+              <UIcon name="i-kubai-search" class="size-7 text-dimmed/60" aria-hidden="true" />
               <p class="mt-3 text-sm font-medium text-toned">{{ t('docs.noResults') }}</p>
               <p class="mt-1 text-xs text-dimmed">{{ t('docs.searchEmptyHint') }}</p>
             </div>

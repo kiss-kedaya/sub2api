@@ -453,7 +453,7 @@
         <UAlert
           color="error"
           variant="soft"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           role="alert"
           :title="isTimeoutError ? t('admin.accounts.stats.timeoutTitle', { days: selectedDays }) : t('admin.accounts.stats.loadFailed')"
           :description="loadError"

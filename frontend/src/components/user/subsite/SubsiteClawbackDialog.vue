@@ -41,15 +41,15 @@
 
       <!-- Live Preview Loading / Error -->
       <div v-if="previewLoading" class="space-y-2.5 py-2" data-testid="clawback-preview-loading">
-        <Skeleton class="h-16 w-full rounded-xl" />
-        <Skeleton class="h-24 w-full rounded-xl" />
+        <USkeleton class="h-16 w-full rounded-xl" />
+        <USkeleton class="h-24 w-full rounded-xl" />
       </div>
 
       <UAlert
         v-else-if="previewError"
         color="error"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :title="t('subsiteAdmin.users.clawbackPreviewFailed')"
         :description="previewError"
         data-testid="clawback-preview-error"
@@ -85,7 +85,7 @@
             >
               <span class="flex w-full items-center justify-between gap-2 text-xs font-semibold">
                 <span class="flex min-w-0 items-center gap-1.5">
-                  <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-primary" />
+                  <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-primary" />
                   <span class="truncate">{{ t('subsiteAdmin.users.clawbackChannelBalance') }}</span>
                 </span>
                 <span class="shrink-0 font-mono text-xs font-bold tabular-nums text-primary">
@@ -111,7 +111,7 @@
             >
               <span class="flex w-full items-center justify-between gap-2 text-xs font-semibold">
                 <span class="flex min-w-0 items-center gap-1.5">
-                  <UIcon name="i-lucide-sparkles" class="size-4 shrink-0 text-warning" />
+                  <UIcon name="i-kubai-sparkles" class="size-4 shrink-0 text-warning" />
                   <span class="truncate">{{ t('subsiteAdmin.users.clawbackChannelBonus') }}</span>
                 </span>
                 <span class="shrink-0 font-mono text-xs font-bold tabular-nums text-highlighted">
@@ -144,7 +144,7 @@
               v-if="preview.bonus_balance <= 0"
               color="warning"
               variant="subtle"
-              icon="i-lucide-info"
+              icon="i-kubai-info"
               :description="t('subsiteAdmin.users.clawbackEmptyBonus')"
               data-testid="clawback-empty-bonus"
             />
@@ -267,7 +267,7 @@
               v-if="effectiveMaxBalanceClawback <= 0"
               color="warning"
               variant="subtle"
-              icon="i-lucide-info"
+              icon="i-kubai-info"
               :description="t('subsiteAdmin.users.clawbackEmptyBalanceNoFunds')"
               data-testid="clawback-empty-balance"
             />
@@ -323,7 +323,7 @@
               v-if="effectiveBalanceTargetAmount > 0"
               :color="projectedForfeited > 0 ? 'warning' : 'info'"
               variant="subtle"
-              icon="i-lucide-calculator"
+              icon="i-kubai-calculator"
               :title="t('subsiteAdmin.users.clawbackDebtPreviewTitle')"
               :description="projectedBalanceSettlementText"
               data-testid="clawback-debt-preview"
@@ -344,7 +344,7 @@
           </UFormField>
 
           <p class="flex items-center gap-1.5 text-xs text-muted">
-            <UIcon name="i-lucide-shield-alert" class="size-4 shrink-0 text-warning" />
+            <UIcon name="i-kubai-shield-alert" class="size-4 shrink-0 text-warning" />
             <span>{{ t('subsiteAdmin.users.clawbackStepUpNote') }}</span>
           </p>
         </UForm>
@@ -381,7 +381,6 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
-import Skeleton from '@/components/common/Skeleton.vue'
 import { useAppStore } from '@/stores/app'
 import {
   subsiteAdminAPI,

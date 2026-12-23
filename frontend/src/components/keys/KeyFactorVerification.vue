@@ -80,7 +80,7 @@
           type="button"
           color="neutral"
           variant="outline"
-          icon="i-lucide-fingerprint"
+          icon="i-kubai-fingerprint"
           :loading="passkeyBusy"
           :disabled="disabled || loading"
           data-test="key-factor-passkey-verify"

@@ -26,7 +26,7 @@ const props = withDefaults(defineProps<{
   suppressNativeTooltip?: boolean
 }>(), {
   max: undefined,
-  icon: 'i-lucide-gauge',
+  icon: 'i-kubai-gauge',
   suffix: '',
   showMax: true,
   tone: null,

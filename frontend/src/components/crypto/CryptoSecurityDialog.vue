@@ -43,10 +43,10 @@
         </div>
       </form>
       <p v-else-if="stage === 'done'" role="status" class="text-success">{{ t('admin.crypto.securityBound') }}</p>
-      <UAlert v-else-if="stage === 'read-only'" role="alert" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :title="t('admin.crypto.securityReadOnly')" />
+      <UAlert v-else-if="stage === 'read-only'" role="alert" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.crypto.securityReadOnly')" />
       <UAlert v-else-if="stage === 'expired'" role="alert" color="warning" variant="subtle" :title="t('admin.crypto.securitySetupExpired')" />
-      <UAlert v-else-if="stage === 'unavailable' && !errorMessage" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="t('admin.crypto.securityUnavailable')" />
-      <UAlert v-if="errorMessage" role="alert" class="crypto-security__error" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="errorMessage" />
+      <UAlert v-else-if="stage === 'unavailable' && !errorMessage" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="t('admin.crypto.securityUnavailable')" />
+      <UAlert v-if="errorMessage" role="alert" class="crypto-security__error" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="errorMessage" />
     </div>
     <template #footer>
       <div class="crypto-security__actions flex justify-end gap-2">

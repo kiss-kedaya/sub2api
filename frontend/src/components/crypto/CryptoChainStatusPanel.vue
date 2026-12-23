@@ -21,7 +21,7 @@
       role="alert"
       color="error"
       variant="subtle"
-      icon="i-lucide-circle-alert"
+      icon="i-kubai-circle-alert"
       data-testid="chain-status-error"
       :title="t('admin.crypto.chainStatus.loadFailed')"
       :actions="[{ label: t('common.refresh'), color: 'neutral', variant: 'outline', onClick: () => { void load() } }]"
@@ -55,7 +55,7 @@
           role="alert"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           data-testid="chain-disabled-warning"
           :title="t('admin.crypto.chainStatus.disabledWarning')"
         >
@@ -97,7 +97,7 @@
             data-testid="chain-nodes-toggle"
             @click="toggleNodes(chain.chain)"
           >
-            <UIcon name="i-lucide-chevron-right" class="size-4 shrink-0 text-dimmed transition-transform motion-reduce:transition-none" :class="isNodesOpen(chain.chain) ? 'rotate-90' : ''" aria-hidden="true" />
+            <UIcon name="i-kubai-chevron-right" class="size-4 shrink-0 text-dimmed transition-transform motion-reduce:transition-none" :class="isNodesOpen(chain.chain) ? 'rotate-90' : ''" aria-hidden="true" />
             <span class="text-default">{{ t('admin.crypto.chainStatus.nodesTitle', { count: chain.nodes.length }) }}</span>
             <span :class="nodeSummary(chain).cls" data-testid="chain-nodes-summary">{{ nodeSummary(chain).text }}</span>
           </button>

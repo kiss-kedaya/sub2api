@@ -14,7 +14,7 @@
         />
         <div v-if="state === 'starting'" class="absolute inset-0 flex items-center justify-center bg-black/60 text-white">
           <span class="flex items-center gap-2">
-            <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />
+            <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin" />
             {{ t('admin.crypto.signer.shareInput.scanStarting') }}
           </span>
         </div>
@@ -24,7 +24,7 @@
         role="alert"
         color="warning"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :title="t(errorKey)"
       />
       <p v-if="state === 'scanning'" class="text-xs text-muted">{{ t('admin.crypto.signer.shareInput.scanHint') }}</p>

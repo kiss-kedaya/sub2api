@@ -21,7 +21,7 @@
         <UInput
           :model-value="searchQuery"
           type="text"
-          icon="i-lucide-search"
+          icon="i-kubai-search"
           variant="soft"
           class="w-full"
           :placeholder="t('keys.searchGroup')"

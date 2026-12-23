@@ -4,7 +4,7 @@
     :class="badgeClass"
     data-testid="shared-pay-countdown"
   >
-    <UIcon name="i-lucide-timer" class="size-4 shrink-0" aria-hidden="true" />
+    <UIcon name="i-kubai-timer" class="size-4 shrink-0" aria-hidden="true" />
     <span class="font-mono text-base font-bold tracking-wider">{{ formatted }}</span>
   </div>
 </template>

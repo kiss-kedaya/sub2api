@@ -28,7 +28,7 @@
         <UButton
           color="error"
           variant="ghost"
-          icon="i-lucide-trash-2"
+          icon="i-kubai-trash"
           square
           :aria-label="t('admin.accounts.headerOverride.removeRow')"
           :title="t('admin.accounts.headerOverride.removeRow')"
@@ -67,7 +67,7 @@
     </div>
   </div>
 
-  <UButton color="neutral" variant="outline" icon="i-lucide-plus" block :label="t('admin.accounts.headerOverride.addRow')" @click="addRow" />
+  <UButton color="neutral" variant="outline" icon="i-kubai-plus" block :label="t('admin.accounts.headerOverride.addRow')" @click="addRow" />
 
   <!-- 身份上报变量 -->
   <div

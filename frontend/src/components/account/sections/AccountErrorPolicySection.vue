@@ -18,7 +18,7 @@
           v-if="poolModeEnabled"
           color="neutral"
           variant="subtle"
-          icon="i-lucide-info"
+          icon="i-kubai-info"
           :description="t('admin.accounts.poolModeInfo')"
         />
         <div v-show="poolModeEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -82,7 +82,7 @@
         <UAlert
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :description="t('admin.accounts.customErrorCodesWarning')"
         />
 
@@ -117,7 +117,7 @@
             @click="emit('add-custom-error-code')"
             class="px-3"
           >
-            <UIcon name="i-lucide-plus" class="size-4" />
+            <UIcon name="i-kubai-plus" class="size-4" />
           </UButton>
         </div>
 
@@ -134,7 +134,7 @@
               variant="link"
               square
               size="xs"
-              icon="i-lucide-x"
+              icon="i-kubai-x"
               :aria-label="t('admin.accounts.formActions.remove')"
               class="-me-1 p-0"
               type="button"

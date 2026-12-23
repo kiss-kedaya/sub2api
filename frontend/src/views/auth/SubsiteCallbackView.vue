@@ -18,7 +18,7 @@
           class="icon-orb-reversal mx-auto size-12 ring-1 ring-inset ring-error/25"
           aria-hidden="true"
         >
-          <UIcon name="i-lucide-shield-alert" class="size-6" />
+          <UIcon name="i-kubai-shield-alert" class="size-6" />
         </div>
         <div class="space-y-1.5">
           <h2 class="text-lg font-semibold text-highlighted">

@@ -13,7 +13,7 @@
           :hint="meterHint('concurrency')"
           :used="runtimeKnown ? concurrencyUsed : null"
           :max="concurrencyMax"
-          icon="i-lucide-layout-grid"
+          icon="i-kubai-layout-grid"
           suppress-native-tooltip
         />
       </span>
@@ -71,7 +71,7 @@
       :hint="meterHint('concurrency')"
       :used="runtimeKnown ? concurrencyUsed : null"
       :max="concurrencyMax"
-      icon="i-lucide-layout-grid"
+      icon="i-kubai-layout-grid"
     />
 
     <!-- 活跃用户：最近窗口内真正发过请求的独立用户数。
@@ -82,7 +82,7 @@
       :hint="activeUsersHint"
       :used="activeUsersKnown ? activeUsers : null"
       :show-max="false"
-      icon="i-lucide-users"
+      icon="i-kubai-users"
     />
 
     <!-- 使用人数（活跃会话） -->
@@ -92,7 +92,7 @@
       :hint="meterHint('sessions')"
       :used="runtimeKnown ? sessionsUsed : null"
       :max="sessionsMax"
-      icon="i-lucide-user-check"
+      icon="i-kubai-user-check"
     />
 
     <!-- RPM -->
@@ -102,7 +102,7 @@
       :hint="meterHint('rpm')"
       :used="runtimeKnown ? rpmUsed : null"
       :max="rpmMax"
-      icon="i-lucide-clock"
+      icon="i-kubai-clock"
     />
   </div>
 </template>

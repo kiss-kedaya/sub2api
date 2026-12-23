@@ -3,22 +3,22 @@
     <main class="signal-payment-result__main">
       <!-- Loading -->
       <div v-if="loading" class="flex items-center justify-center py-20">
-        <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-muted motion-reduce:animate-none" />
+        <UIcon name="i-kubai-loader-circle" class="size-8 animate-spin text-muted motion-reduce:animate-none" />
       </div>
       <template v-else>
         <!-- Status Icon -->
         <header class="signal-payment-result__status">
           <div v-if="isSuccess"
             class="signal-payment-result__status-icon signal-payment-result__status-icon--success rounded-lg">
-            <UIcon name="i-lucide-check" class="size-7" />
+            <UIcon name="i-kubai-check" class="size-7" />
           </div>
           <div v-else-if="isPending"
             class="signal-payment-result__status-icon signal-payment-result__status-icon--pending rounded-lg">
-            <UIcon name="i-lucide-clock" class="size-7" />
+            <UIcon name="i-kubai-clock" class="size-7" />
           </div>
           <div v-else
             class="signal-payment-result__status-icon signal-payment-result__status-icon--failed rounded-lg">
-            <UIcon name="i-lucide-x" class="size-7" />
+            <UIcon name="i-kubai-x" class="size-7" />
           </div>
           <h1>
             {{ statusTitle }}
@@ -83,10 +83,10 @@
         </section>
         <!-- Actions -->
         <div class="signal-payment-result__actions">
-          <UButton color="neutral" variant="outline" size="xl" block icon="i-lucide-arrow-left" @click="router.push('/purchase')">
+          <UButton color="neutral" variant="outline" size="xl" block icon="i-kubai-arrow-left" @click="router.push('/purchase')">
             {{ t('payment.result.backToRecharge') }}
           </UButton>
-          <UButton size="xl" block icon="i-lucide-receipt-text" @click="router.push('/billing')">
+          <UButton size="xl" block icon="i-kubai-receipt" @click="router.push('/billing')">
             {{ t('payment.result.viewOrders') }}
           </UButton>
         </div>

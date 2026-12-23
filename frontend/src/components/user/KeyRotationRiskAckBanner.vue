@@ -5,7 +5,7 @@
     role="status"
     data-testid="key-rotation-risk-ack-banner"
   >
-    <UIcon name="i-lucide-shield-check" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+    <UIcon name="i-kubai-shield-check" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
     <div class="min-w-0 space-y-1">
       <p class="font-medium leading-6">{{ t('keyRotationGate.riskAckExpiry', { time: expiresLabel }) }}</p>
       <p class="text-xs leading-5 opacity-90">{{ t('keyRotationGate.riskAckBanner' ) }}</p>

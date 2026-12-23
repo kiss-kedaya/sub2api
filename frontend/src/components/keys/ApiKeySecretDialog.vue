@@ -12,7 +12,7 @@
     <!-- One short line under the title says the only thing that matters: shown once, copy it now. -->
     <template #description>
       <span class="inline-flex items-center gap-1.5" data-test="api-key-secret-notice">
-        <UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+        <UIcon name="i-kubai-triangle-alert" class="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
         {{ t('keys.secretDialog.description') }}
       </span>
     </template>
@@ -22,7 +22,7 @@
         v-if="apiKey"
         class="flex min-w-0 items-center gap-2 rounded-xl bg-muted/50 px-3 py-2 text-sm ring-1 ring-inset ring-default/70"
       >
-        <UIcon name="i-lucide-key-round" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
+        <UIcon name="i-kubai-key-round" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
         <span class="truncate font-medium text-highlighted" data-test="api-key-secret-name">{{ apiKey.name }}</span>
       </div>
 
@@ -35,7 +35,7 @@
             :color="copied ? 'success' : 'neutral'"
             variant="soft"
             size="xs"
-            :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+            :icon="copied ? 'i-kubai-check' : 'i-kubai-copy'"
             :label="copied ? t('keys.secretDialog.copied') : t('keys.secretDialog.copy')"
             class="shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
             data-test="api-key-secret-copy"
@@ -57,7 +57,7 @@
            row at all: a control they cannot use needs no explaining. -->
       <div v-if="apiKey && canSeal" class="space-y-2" data-test="api-key-seal-optin">
         <div class="flex min-h-8 items-center gap-2">
-          <UIcon name="i-lucide-lock-keyhole" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
+          <UIcon name="i-kubai-lock-keyhole" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
           <label for="api-key-seal-switch" class="cursor-pointer text-sm text-default">{{ t('keys.seal.optIn') }}</label>
           <button
             type="button"
@@ -68,7 +68,7 @@
             data-test="api-key-seal-info"
             @click="hintOpen = !hintOpen"
           >
-            <UIcon name="i-lucide-info" class="size-3.5" aria-hidden="true" />
+            <UIcon name="i-kubai-info" class="size-3.5" aria-hidden="true" />
           </button>
           <Toggle
             id="api-key-seal-switch"
@@ -115,7 +115,7 @@
               data-lpignore="true"
               data-1p-ignore="true"
               data-bwignore="true"
-              icon="i-lucide-key-round"
+              icon="i-kubai-key-round"
               :placeholder="t('keys.seal.passwordLabel')"
               :aria-label="t('keys.seal.passwordLabel')"
               :disabled="sealing"
@@ -133,7 +133,7 @@
         role="alert"
         data-test="api-key-seal-error"
       >
-        <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+        <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
         {{ sealError }}
       </p>
 
@@ -156,7 +156,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-upload"
+            icon="i-kubai-upload"
             :label="t('keys.secretDialog.importCcs')"
             data-test="api-key-secret-import-ccs"
             @click="emit('import-ccs')"
@@ -165,7 +165,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-square-terminal"
+            icon="i-kubai-square-terminal"
             :label="t('keys.secretDialog.use')"
             data-test="api-key-secret-use"
             @click="emit('use')"
@@ -183,7 +183,7 @@
           <UButton
             color="primary"
             :ui="quietPrimaryUi"
-            icon="i-lucide-check"
+            icon="i-kubai-check"
             :label="t('keys.secretDialog.done')"
             :disabled="!canClose || sealing"
             :loading="sealing"

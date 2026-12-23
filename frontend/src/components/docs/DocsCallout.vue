@@ -40,7 +40,7 @@ const toneClasses = computed(() => {
   switch (props.tone) {
     case 'tip':
       return {
-        icon: 'i-lucide-lightbulb',
+        icon: 'i-kubai-lightbulb',
         container: 'border-success/25 border-l-success bg-success/10',
         heading: 'text-success',
         body: 'text-default',
@@ -48,7 +48,7 @@ const toneClasses = computed(() => {
       }
     case 'warning':
       return {
-        icon: 'i-lucide-triangle-alert',
+        icon: 'i-kubai-triangle-alert',
         container: 'border-warning/30 border-l-warning bg-warning/10',
         heading: 'text-warning',
         body: 'text-default',
@@ -56,7 +56,7 @@ const toneClasses = computed(() => {
       }
     case 'danger':
       return {
-        icon: 'i-lucide-circle-alert',
+        icon: 'i-kubai-circle-alert',
         container: 'border-error/30 border-l-error bg-error/10',
         heading: 'text-error',
         body: 'text-default',
@@ -65,7 +65,7 @@ const toneClasses = computed(() => {
     case 'info':
     default:
       return {
-        icon: 'i-lucide-info',
+        icon: 'i-kubai-info',
         container: 'border-primary/25 border-l-primary bg-primary/10',
         heading: 'text-primary',
         body: 'text-default',

@@ -65,7 +65,7 @@
               class="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-2.5 text-xs text-default sm:flex-row sm:items-center sm:justify-between"
             >
               <div class="flex min-w-0 items-start gap-2">
-                <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
+                <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
                 <p class="leading-relaxed">
                   {{ restrictModelsWarningMessage }}
                 </p>
@@ -98,7 +98,7 @@
               data-testid="channel-restrict-models-domestic-info"
               class="flex items-start gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs text-default"
             >
-              <UIcon name="i-lucide-info" class="mt-0.5 size-4 shrink-0 text-primary" />
+              <UIcon name="i-kubai-info" class="mt-0.5 size-4 shrink-0 text-primary" />
               <p class="leading-relaxed">
                 {{ restrictModelsDomesticInfoMessage }}
               </p>
@@ -320,7 +320,7 @@
           <section class="space-y-2">
             <div class="flex items-center justify-between">
               <h4 class="text-sm font-medium text-highlighted">{{ t('admin.channels.form.modelMapping', 'Model Mapping') }}</h4>
-              <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addMappingEntry(sIdx)" />
+              <UButton icon="i-kubai-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addMappingEntry(sIdx)" />
             </div>
             <p v-if="Object.keys(section.model_mapping).length === 0" class="text-xs text-muted">
               {{ t('admin.channels.form.noMappingRules', 'No mapping rules. Click "Add" to create one.') }}
@@ -339,7 +339,7 @@
                   :placeholder="t('admin.channels.form.mappingSource', 'Source model')"
                   @change="renameMappingKey(sIdx, srcModel, ($event.target as HTMLInputElement).value)"
                 />
-                <UIcon name="i-lucide-arrow-right" class="size-4 shrink-0 text-dimmed" />
+                <UIcon name="i-kubai-arrow-right" class="size-4 shrink-0 text-dimmed" />
                 <UInput
                   :model-value="section.model_mapping[srcModel]"
                   type="text"
@@ -349,7 +349,7 @@
                   @input="section.model_mapping[srcModel] = ($event.target as HTMLInputElement).value"
                 />
                 <UButton
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   color="neutral"
                   variant="ghost"
                   size="xs"
@@ -368,7 +368,7 @@
               <div class="flex flex-wrap items-center gap-1">
                 <UButton
                   v-if="adapter.getDomesticPricingBatch"
-                  icon="i-lucide-sparkles"
+                  icon="i-kubai-sparkles"
                   color="primary"
                   variant="soft"
                   size="xs"
@@ -381,7 +381,7 @@
                 />
                 <UButton
                   v-if="adapter.syncUpstreamTimePricing"
-                  icon="i-lucide-clock"
+                  icon="i-kubai-clock"
                   color="neutral"
                   variant="ghost"
                   size="xs"
@@ -392,7 +392,7 @@
                   @click="syncUpstreamTimePricing(section._uid)"
                 />
                 <UButton
-                  icon="i-lucide-refresh-cw"
+                  icon="i-kubai-rotate-cw"
                   color="neutral"
                   variant="ghost"
                   size="xs"
@@ -401,7 +401,7 @@
                   :label="syncingSectionUids.has(section._uid) ? t('admin.channels.form.syncingModels') : t('admin.channels.form.syncLatestModels')"
                   @click="syncLatestModels(section._uid)"
                 />
-                <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addPricingEntry(sIdx)" />
+                <UButton icon="i-kubai-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add', 'Add')" @click="addPricingEntry(sIdx)" />
               </div>
             </div>
             <div
@@ -418,7 +418,7 @@
             >
               <template v-if="isSectionCoveredByDomesticDefault(section)">
                 <div class="flex items-start gap-2">
-                  <UIcon name="i-lucide-sparkles" class="mt-0.5 size-4 shrink-0 text-primary" />
+                  <UIcon name="i-kubai-sparkles" class="mt-0.5 size-4 shrink-0 text-primary" />
                   <div class="min-w-0 space-y-1">
                     <p class="font-medium text-highlighted">
                       {{ t('admin.channels.form.domesticDefaultPricingActiveTitle') }}
@@ -431,7 +431,7 @@
                 <div class="flex flex-wrap items-center gap-2 pl-6">
                   <UButton
                     v-if="adapter.getDomesticPricingBatch"
-                    icon="i-lucide-sparkles"
+                    icon="i-kubai-sparkles"
                     color="primary"
                     variant="soft"
                     size="xs"
@@ -443,7 +443,7 @@
                     @click="() => fillDomesticOfficialPricing(section._uid)"
                   />
                   <UButton
-                    icon="i-lucide-plus"
+                    icon="i-kubai-plus"
                     color="neutral"
                     variant="outline"
                     size="xs"
@@ -459,7 +459,7 @@
 
               <template v-else-if="form.restrict_models">
                 <div class="flex items-start gap-2">
-                  <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
+                  <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
                   <div class="min-w-0 space-y-1">
                     <p class="font-medium text-highlighted">
                       {{ t('admin.channels.form.restrictEmptyPricingCardTitle') }}
@@ -472,7 +472,7 @@
                 <div class="flex flex-wrap items-center gap-2 pl-6">
                   <UButton
                     v-if="adapter.getDomesticPricingBatch"
-                    icon="i-lucide-sparkles"
+                    icon="i-kubai-sparkles"
                     color="primary"
                     variant="soft"
                     size="xs"
@@ -484,7 +484,7 @@
                     @click="() => fillDomesticOfficialPricing(section._uid)"
                   />
                   <UButton
-                    icon="i-lucide-plus"
+                    icon="i-kubai-plus"
                     color="neutral"
                     variant="outline"
                     size="xs"
@@ -512,7 +512,7 @@
                   <div class="flex flex-wrap items-center gap-1.5">
                     <UButton
                       v-if="adapter.getDomesticPricingBatch && section.group_ids.length > 0"
-                      icon="i-lucide-sparkles"
+                      icon="i-kubai-sparkles"
                       color="primary"
                       variant="soft"
                       size="xs"
@@ -524,7 +524,7 @@
                       @click="() => fillDomesticOfficialPricing(section._uid)"
                     />
                     <UButton
-                      icon="i-lucide-plus"
+                      icon="i-kubai-plus"
                       color="neutral"
                       variant="outline"
                       size="xs"
@@ -562,7 +562,7 @@
                 <h4 class="text-sm font-medium text-highlighted">
                   {{ t('admin.channels.form.accountStatsPricingRules') }}
                 </h4>
-                <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addRule')" @click="addAccountStatsRule(sIdx)" />
+                <UButton icon="i-kubai-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addRule')" @click="addAccountStatsRule(sIdx)" />
               </div>
 
               <!-- Filter rules for this platform's groups -->
@@ -592,7 +592,7 @@
                     :placeholder="t('admin.channels.form.ruleName')"
                   />
                   <UButton
-                    icon="i-lucide-trash-2"
+                    icon="i-kubai-trash"
                     color="error"
                     variant="ghost"
                     size="xs"
@@ -634,7 +634,7 @@
                     >
                       {{ getRuleAccountLabel(accountId) }}
                       <UButton
-                        icon="i-lucide-x"
+                        icon="i-kubai-x"
                         color="neutral"
                         variant="link"
                         size="xs"
@@ -652,7 +652,7 @@
                   >
                     <UInput
                       :model-value="ruleAccountSearchKeyword[ruleAccountKey(section.platform, rule._uid)]"
-                      icon="i-lucide-search"
+                      icon="i-kubai-search"
                       type="text"
                       size="sm"
                       class="w-full"
@@ -691,7 +691,7 @@
                 <div class="space-y-2">
                   <div class="flex items-center justify-between">
                     <span class="text-xs font-medium text-muted">{{ t('admin.channels.form.ruleModelPricing') }}</span>
-                    <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add')" @click="addRulePricingEntry(section._uid, rule._uid)" />
+                    <UButton icon="i-kubai-plus" color="neutral" variant="ghost" size="xs" :label="t('common.add')" @click="addRulePricingEntry(section._uid, rule._uid)" />
                   </div>
                   <p v-if="rule.pricing.length === 0" class="text-xs text-muted">
                     {{ t('admin.channels.form.noPricingRules') }}
@@ -867,15 +867,15 @@ const toggleFieldUi = { root: 'items-center gap-6', description: 'text-xs', cont
 const ruleFieldUi = { label: 'text-muted', help: 'mt-1.5 text-xs' }
 
 const statusEditOptions = computed(() => [
-  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+  { value: 'active', label: t('admin.channels.statusActive', 'Active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.channels.statusDisabled', 'Disabled'), icon: 'i-kubai-ban', iconClass: 'text-error' },
 ])
 
 const billingModelSourceOptions = computed(() => [
-  { value: 'channel_mapped', label: t('admin.channels.form.billingModelSourceChannelMapped', 'Bill by channel-mapped model'), icon: 'i-lucide-git-branch' },
-  { value: 'requested', label: t('admin.channels.form.billingModelSourceRequested', 'Bill by requested model'), icon: 'i-lucide-arrow-up-right' },
-  { value: 'upstream', label: t('admin.channels.form.billingModelSourceUpstream', 'Bill by final upstream model'), icon: 'i-lucide-server' },
-  { value: 'response_model', label: t('admin.channels.form.billingModelSourceResponse', 'Bill by upstream response model'), icon: 'i-lucide-arrow-down-left' },
+  { value: 'channel_mapped', label: t('admin.channels.form.billingModelSourceChannelMapped', 'Bill by channel-mapped model'), icon: 'i-kubai-git-branch' },
+  { value: 'requested', label: t('admin.channels.form.billingModelSourceRequested', 'Bill by requested model'), icon: 'i-kubai-arrow-up-right' },
+  { value: 'upstream', label: t('admin.channels.form.billingModelSourceUpstream', 'Bill by final upstream model'), icon: 'i-kubai-server' },
+  { value: 'response_model', label: t('admin.channels.form.billingModelSourceResponse', 'Bill by upstream response model'), icon: 'i-kubai-arrow-down-left' },
 ])
 
 const platformOrder: GroupPlatform[] = ['anthropic', 'openai', 'gemini', 'antigravity', 'grok', 'kimi', 'zhipu', 'deepseek', 'minimax']

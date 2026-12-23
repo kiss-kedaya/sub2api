@@ -1,5 +1,5 @@
 <template>
-  <UAlert v-if="scanning || activeScan" :color="alertColor" variant="subtle" :icon="running ? 'i-lucide-loader-circle' : 'i-lucide-circle-alert'" :title="alertTitle" data-testid="crypto-scan-progress">
+  <UAlert v-if="scanning || activeScan" :color="alertColor" variant="subtle" :icon="running ? 'i-kubai-loader-circle' : 'i-kubai-circle-alert'" :title="alertTitle" data-testid="crypto-scan-progress">
     <template #description>
       <div class="space-y-0.5">
         <p v-if="running">{{ t('admin.crypto.scanDepositsRunningHint') }}</p>

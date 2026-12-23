@@ -381,7 +381,7 @@
                   <UButton
                     :disabled="index === 0"
                     @click="emit('move-allowlist-item', index, index - 1)"
-                    icon="i-lucide-arrow-up"
+                    icon="i-kubai-arrow-up"
                     color="neutral"
                     variant="ghost"
                     size="sm"
@@ -390,7 +390,7 @@
                   <UButton
                     :disabled="index === allowlistState.items.length - 1"
                     @click="emit('move-allowlist-item', index, index + 1)"
-                    icon="i-lucide-arrow-down"
+                    icon="i-kubai-arrow-down"
                     color="neutral"
                     variant="ghost"
                     size="sm"
@@ -492,7 +492,7 @@
               </div>
               <UButton
                 @click="addGroupPricing"
-                icon="i-lucide-plus"
+                icon="i-kubai-plus"
                 color="neutral"
                 variant="outline"
                 class="shrink-0 whitespace-nowrap"
@@ -1160,7 +1160,7 @@
                     <span>{{ t("admin.groups.openaiMessages.noExactMappings") }}</span>
                     <UButton
                       @click="emit('add-messages-dispatch-mapping')"
-                      icon="i-lucide-plus"
+                      icon="i-kubai-plus"
                       color="primary"
                       variant="ghost"
                       size="sm"
@@ -1202,7 +1202,7 @@
                         <UButton
                           @click="emit('remove-messages-dispatch-mapping', row)"
                           :title="t('admin.groups.openaiMessages.removeExactMapping')"
-                          icon="i-lucide-trash-2"
+                          icon="i-kubai-trash"
                           color="error"
                           variant="ghost"
                           size="sm"
@@ -1214,7 +1214,7 @@
 
                     <UButton
                       @click="emit('add-messages-dispatch-mapping')"
-                      icon="i-lucide-plus"
+                      icon="i-kubai-plus"
                       color="neutral"
                       variant="outline"
                       size="sm"
@@ -1328,7 +1328,7 @@
           <UButton
             color="neutral"
             variant="ghost"
-            trailing-icon="i-lucide-chevron-down"
+            trailing-icon="i-kubai-chevron-down"
             :label="t('admin.groups.formSections.advanced')"
             class="-mx-2.5 text-base font-semibold text-highlighted"
             :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }"
@@ -1376,7 +1376,7 @@
                   v-if="formState.strict_messages_validation"
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-triangle-alert"
+                  icon="i-kubai-triangle-alert"
                   :data-testid="`${mode}-strict-messages-validation-warning`"
                   :description="t('admin.groups.strictMessagesValidation.warning')"
                 />
@@ -1423,7 +1423,7 @@
                   v-if="formState.auto_priority_by_rate_enabled"
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-triangle-alert"
+                  icon="i-kubai-triangle-alert"
                   :data-testid="`${mode}-auto-priority-by-rate-warning`"
                   :description="t('admin.groups.autoPriorityByRate.sharedWarning')"
                 />
@@ -1571,7 +1571,7 @@
                               {{ account.name }}
                               <UButton
                                 @click="accountSearch.removeSelectedAccount(rule, account.id)"
-                                icon="i-lucide-x"
+                                icon="i-kubai-x"
                                 color="primary"
                                 variant="ghost"
                                 size="sm"
@@ -1633,7 +1633,7 @@
                       <UButton
                         @click="emit('remove-routing-rule', rule)"
                         :title="t('admin.groups.modelRouting.removeRule')"
-                        icon="i-lucide-trash-2"
+                        icon="i-kubai-trash"
                         color="error"
                         variant="ghost"
                         size="sm"
@@ -1647,7 +1647,7 @@
                 <UButton
                   v-if="formState.model_routing_enabled"
                   @click="emit('add-routing-rule')"
-                  icon="i-lucide-plus"
+                  icon="i-kubai-plus"
                   color="primary"
                   variant="ghost"
                   size="sm"

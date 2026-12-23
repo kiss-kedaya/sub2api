@@ -29,7 +29,7 @@
         <UButton
           v-if="!readOnly"
           size="sm"
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           :disabled="!accountEligible || quotaAtLimit"
           :label="t('subsiteAdmin.selfOperated.scheduledTests.addPlan')"
           data-testid="subsite-scheduled-tests-add-btn"
@@ -241,7 +241,7 @@
 
       <!-- Loading State -->
       <div v-if="loading" class="flex items-center justify-center py-8">
-        <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-muted" />
+        <UIcon name="i-kubai-loader-circle" class="size-5 animate-spin text-muted" />
         <span class="ml-2 text-sm text-muted">{{ t('common.loading') }}...</span>
       </div>
 
@@ -250,7 +250,7 @@
         v-else-if="plans.length === 0"
         class="rounded-xl border border-dashed border-default py-10 text-center"
       >
-        <UIcon name="i-lucide-calendar-clock" class="mx-auto mb-2 size-7 text-muted" />
+        <UIcon name="i-kubai-calendar-clock" class="mx-auto mb-2 size-7 text-muted" />
         <p class="text-sm text-muted">{{ t('subsiteAdmin.selfOperated.scheduledTests.noPlans') }}</p>
       </div>
 
@@ -273,7 +273,7 @@
                 @click="toggleExpand(plan.id)"
               >
                 <UIcon
-                  name="i-lucide-chevron-down"
+                  name="i-kubai-chevron-down"
                   class="size-4 shrink-0 text-muted transition-transform duration-200"
                   :class="expandedPlanId === plan.id ? 'rotate-180' : ''"
                 />
@@ -335,7 +335,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  icon="i-lucide-pencil"
+                  icon="i-kubai-pencil"
                   square
                   :title="t('subsiteAdmin.selfOperated.scheduledTests.editPlan')"
                   :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.editPlan')"
@@ -345,7 +345,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   square
                   :title="t('subsiteAdmin.selfOperated.scheduledTests.deletePlan')"
                   :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.deletePlan')"
@@ -521,7 +521,7 @@
             </div>
 
             <div v-if="loadingResults" class="flex items-center justify-center py-4">
-              <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin text-muted" />
+              <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin text-muted" />
               <span class="ml-2 text-xs text-muted">{{ t('common.loading') }}...</span>
             </div>
 

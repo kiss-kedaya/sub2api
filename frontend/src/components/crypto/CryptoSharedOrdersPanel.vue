@@ -20,7 +20,7 @@
         <UInput
           v-model="searchQuery"
           data-testid="shared-orders-search"
-          icon="i-lucide-search"
+          icon="i-kubai-search"
           class="w-full min-w-44 sm:max-w-xs"
           :placeholder="t('admin.crypto.sharedOrders.searchPlaceholder')"
           @keyup.enter="applyFilters"
@@ -46,21 +46,21 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-1.5">
-        <UButton color="neutral" variant="outline" icon="i-lucide-search" data-testid="shared-orders-search-btn" @click="applyFilters">
+        <UButton color="neutral" variant="outline" icon="i-kubai-search" data-testid="shared-orders-search-btn" @click="applyFilters">
           {{ t('common.search') }}
         </UButton>
-        <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" data-testid="shared-orders-refresh" :loading="loading" :disabled="loading" @click="loadOrders">
+        <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" data-testid="shared-orders-refresh" :loading="loading" :disabled="loading" @click="loadOrders">
           {{ t('common.refresh') }}
         </UButton>
         <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
-          <UButton color="neutral" variant="outline" icon="i-lucide-settings-2" class="max-md:px-2" :aria-label="t('admin.crypto.columns')" data-testid="shared-orders-columns-trigger">
+          <UButton color="neutral" variant="outline" icon="i-kubai-settings" class="max-md:px-2" :aria-label="t('admin.crypto.columns')" data-testid="shared-orders-columns-trigger">
             <span class="hidden md:inline">{{ t('admin.crypto.columns') }}</span>
           </UButton>
         </UDropdownMenu>
       </div>
     </div>
 
-    <UAlert v-if="loadError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="loadError" />
+    <UAlert v-if="loadError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="loadError" />
 
     <!-- Desktop table -->
     <div class="hidden min-w-0 max-w-full overflow-x-auto md:block">
@@ -81,7 +81,7 @@
               size="xs"
               square
               class="justify-center"
-              :icon="copiedKey === `order-${row.original.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedKey === `order-${row.original.id}` ? 'i-kubai-check' : 'i-kubai-copy'"
               :aria-label="t('admin.crypto.sharedOrders.copyOrderNo')"
               @click="copy(`order-${row.original.id}`, row.original.order_no)"
             />
@@ -112,7 +112,7 @@
         <template #receive_address-cell="{ row }">
           <UButton color="neutral" variant="link" size="xs" class="px-0 font-mono" :title="row.original.receive_address" @click="copy(`addr-${row.original.id}`, row.original.receive_address)">
             {{ shortHex(row.original.receive_address) }}
-            <UIcon :name="copiedKey === `addr-${row.original.id}` ? 'i-lucide-check' : 'i-lucide-copy'" class="size-3.5 text-dimmed" />
+            <UIcon :name="copiedKey === `addr-${row.original.id}` ? 'i-kubai-check' : 'i-kubai-copy'" class="size-3.5 text-dimmed" />
           </UButton>
         </template>
 
@@ -145,10 +145,10 @@
 
         <template #actions-cell="{ row }">
           <div class="flex justify-end gap-1">
-            <UButton v-if="row.original.status !== 'paid'" color="warning" variant="soft" size="xs" icon="i-lucide-circle-check-big" :data-testid="`shared-order-confirm-${row.original.id}`" @click="confirmTarget = row.original">
+            <UButton v-if="row.original.status !== 'paid'" color="warning" variant="soft" size="xs" icon="i-kubai-circle-check" :data-testid="`shared-order-confirm-${row.original.id}`" @click="confirmTarget = row.original">
               {{ t('admin.crypto.sharedOrders.manualConfirm') }}
             </UButton>
-            <UButton v-if="row.original.status === 'pending'" color="error" variant="ghost" size="xs" icon="i-lucide-x" :data-testid="`shared-order-cancel-${row.original.id}`" @click="cancelTarget = row.original">
+            <UButton v-if="row.original.status === 'pending'" color="error" variant="ghost" size="xs" icon="i-kubai-x" :data-testid="`shared-order-cancel-${row.original.id}`" @click="cancelTarget = row.original">
               {{ t('admin.crypto.sharedOrders.cancelAction') }}
             </UButton>
           </div>
@@ -173,7 +173,7 @@
                 size="xs"
                 square
                 class="shrink-0 justify-center"
-                :icon="copiedKey === `order-${order.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedKey === `order-${order.id}` ? 'i-kubai-check' : 'i-kubai-copy'"
                 :aria-label="t('admin.crypto.sharedOrders.copyOrderNo')"
                 @click="copy(`order-${order.id}`, order.order_no)"
               />
@@ -201,7 +201,7 @@
             <dt class="text-muted">{{ t('admin.crypto.sharedOrders.colReceiveAddress') }}</dt>
             <dd class="mt-0.5 flex items-center gap-1.5">
               <span class="font-mono text-[11px] text-toned break-all">{{ order.receive_address }}</span>
-              <UButton color="neutral" variant="ghost" size="xs" square class="shrink-0 justify-center" :icon="copiedKey === `addr-${order.id}` ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="t('admin.crypto.sharedOrders.copyReceiveAddress')" @click="copy(`addr-${order.id}`, order.receive_address)" />
+              <UButton color="neutral" variant="ghost" size="xs" square class="shrink-0 justify-center" :icon="copiedKey === `addr-${order.id}` ? 'i-kubai-check' : 'i-kubai-copy'" :aria-label="t('admin.crypto.sharedOrders.copyReceiveAddress')" @click="copy(`addr-${order.id}`, order.receive_address)" />
             </dd>
           </div>
           <div v-if="isColVisible('tx_hash') && order.tx_hash" class="col-span-2">
@@ -232,10 +232,13 @@
       </article>
     </div>
 
-    <div class="crypto-view__pager flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
-      <span class="text-sm text-muted">{{ t('admin.crypto.pageSummary', { page, pages: totalPages, total }) }}</span>
-      <UPagination v-if="totalPages > 1" :page="page" :total="total" :items-per-page="pageSize" @update:page="gotoPage" />
-    </div>
+    <Pagination
+      :page="page"
+      :total="total"
+      :page-size="pageSize"
+      :show-page-size-selector="false"
+      @update:page="gotoPage"
+    />
 
     <CryptoSharedOrderConfirmDialog :show="confirmTarget !== null" :order="confirmTarget" :submitting="confirming" @close="confirmTarget = null" @confirm="submitManualConfirm" />
 
@@ -259,6 +262,7 @@ import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import Pagination from '@/components/common/Pagination.vue'
 import CryptoSharedOrderConfirmDialog from '@/components/crypto/CryptoSharedOrderConfirmDialog.vue'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
@@ -310,10 +314,10 @@ const cancelTarget = ref<AdminSharedOrder | null>(null)
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 
 const kpiCards = computed(() => [
-  { key: 'pending', label: 'admin.crypto.sharedOrders.kpiPending', icon: 'i-lucide-clock-3', value: summary.value.pending_count },
-  { key: 'confirming', label: 'admin.crypto.sharedOrders.kpiConfirming', icon: 'i-lucide-loader-circle', value: summary.value.confirming_count },
-  { key: 'paid', label: 'admin.crypto.sharedOrders.kpiPaid', icon: 'i-lucide-circle-check', value: summary.value.paid_count },
-  { key: 'totalUsdt', label: 'admin.crypto.sharedOrders.kpiTotalUsdt', icon: 'i-lucide-coins', value: formatUsdt(summary.value.total_paid_usdt) }
+  { key: 'pending', label: 'admin.crypto.sharedOrders.kpiPending', icon: 'i-kubai-clock', value: summary.value.pending_count },
+  { key: 'confirming', label: 'admin.crypto.sharedOrders.kpiConfirming', icon: 'i-kubai-loader-circle', value: summary.value.confirming_count },
+  { key: 'paid', label: 'admin.crypto.sharedOrders.kpiPaid', icon: 'i-kubai-circle-check', value: summary.value.paid_count },
+  { key: 'totalUsdt', label: 'admin.crypto.sharedOrders.kpiTotalUsdt', icon: 'i-kubai-coins', value: formatUsdt(summary.value.total_paid_usdt) }
 ])
 
 const statusOptions = computed<SelectOption[]>(() => [

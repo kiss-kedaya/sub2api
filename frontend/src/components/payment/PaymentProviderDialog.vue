@@ -106,7 +106,7 @@
           :description="t('admin.settings.payment.easypayCustomMethodsHint')"
           class="flex max-sm:flex-col justify-between sm:items-center gap-4"
         >
-          <UButton icon="i-lucide-plus" data-testid="easypay-add-custom-method" @click="addEasyPayCustomMethod" color="neutral" variant="outline" size="sm">
+          <UButton icon="i-kubai-plus" data-testid="easypay-add-custom-method" @click="addEasyPayCustomMethod" color="neutral" variant="outline" size="sm">
             {{ t('admin.settings.payment.addCustomMethod') }}
           </UButton>
         </UFormField>
@@ -131,7 +131,7 @@
               />
             </UFormField>
             <UButton
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               color="error"
               variant="ghost"
               square
@@ -154,7 +154,7 @@
               <UButton
                 :aria-label="t('admin.settings.payment.paymentGuideTrigger')"
                 :title="t('admin.settings.payment.paymentGuideTrigger')"
-                icon="i-lucide-circle-help"
+                icon="i-kubai-circle-help"
                 color="neutral"
                 variant="ghost"
                 size="xs"
@@ -219,7 +219,7 @@
               >
                 <template #trailing>
                   <UButton
-                    :icon="visibleFields[field.key] ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                    :icon="visibleFields[field.key] ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                     color="neutral"
                     variant="link"
                     size="sm"
@@ -263,7 +263,7 @@
         </div>
 
         <!-- 服务商 Webhook 提示 -->
-        <UAlert v-if="providerWebhookUrl" color="info" variant="subtle" icon="i-lucide-info">
+        <UAlert v-if="providerWebhookUrl" color="info" variant="subtle" icon="i-kubai-info">
           <template #description>
             <p>
               {{ t(providerWebhookHint) }}
@@ -283,7 +283,7 @@
       <div v-if="limitableTypes.length">
         <UButton
           :label="t('admin.settings.payment.limitsTitle')"
-          :trailing-icon="limitsExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+          :trailing-icon="limitsExpanded ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
           :aria-expanded="limitsExpanded"
           color="neutral"
           variant="link"

@@ -23,7 +23,7 @@
         aria-hidden="true"
       >
         <UIcon
-          :name="mode === 'https_error' ? 'i-lucide-shield-alert' : 'i-lucide-triangle-alert'"
+          :name="mode === 'https_error' ? 'i-kubai-shield-alert' : 'i-kubai-triangle-alert'"
           class="size-4"
         />
       </div>
@@ -64,7 +64,7 @@
       data-testid="troubleshoot-apex-warning"
     >
       <div class="flex items-start gap-2.5">
-        <UIcon name="i-lucide-lightbulb" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+        <UIcon name="i-kubai-lightbulb" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
         <div class="min-w-0 flex-1 space-y-1">
           <p class="text-xs font-semibold text-highlighted">
             {{ t('subsiteAdmin.domains.troubleshoot.apexWarningTitle') }}
@@ -83,7 +83,7 @@
           size="xs"
           color="warning"
           variant="soft"
-          icon="i-lucide-sparkles"
+          icon="i-kubai-sparkles"
           class="w-full justify-center sm:w-auto"
           :label="t('subsiteAdmin.domains.troubleshoot.switchToSubdomain', { suggested: suggestedSubdomain })"
           data-testid="troubleshoot-switch-subdomain-btn"
@@ -98,7 +98,7 @@
       data-testid="troubleshoot-fix-steps"
     >
       <p class="flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-        <UIcon name="i-lucide-list-checks" class="size-3.5 text-primary" aria-hidden="true" />
+        <UIcon name="i-kubai-list-checks" class="size-3.5 text-primary" aria-hidden="true" />
         {{ t('subsiteAdmin.domains.troubleshoot.howToFixTitle') }}
       </p>
       <ol class="space-y-2">
@@ -126,7 +126,7 @@
     >
       <div class="flex flex-wrap items-center justify-between gap-2">
         <p class="flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-          <UIcon name="i-lucide-network" class="size-3.5 text-primary" aria-hidden="true" />
+          <UIcon name="i-kubai-network" class="size-3.5 text-primary" aria-hidden="true" />
           {{ t('subsiteAdmin.domains.troubleshoot.verifyRecordTitle') }}
         </p>
         <UBadge color="warning" variant="subtle" size="xs">
@@ -170,7 +170,7 @@
               color="neutral"
               variant="soft"
               class="shrink-0"
-              :icon="copiedFieldKey === `ts-host-${domain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedFieldKey === `ts-host-${domain.id}` ? 'i-kubai-check' : 'i-kubai-copy'"
               :label="copiedFieldKey === `ts-host-${domain.id}` ? t('subsiteAdmin.domains.copied') : t('common.copy')"
               data-testid="troubleshoot-copy-host-btn"
               @click="emit('copy', `ts-host-${domain.id}`, formattedHost)"
@@ -190,7 +190,7 @@
               color="neutral"
               variant="soft"
               class="shrink-0"
-              :icon="copiedFieldKey === `ts-target-${domain.id}` ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedFieldKey === `ts-target-${domain.id}` ? 'i-kubai-check' : 'i-kubai-copy'"
               :label="copiedFieldKey === `ts-target-${domain.id}` ? t('subsiteAdmin.domains.copied') : t('common.copy')"
               data-testid="troubleshoot-copy-target-btn"
               @click="emit('copy', `ts-target-${domain.id}`, cnameTarget)"
@@ -205,7 +205,7 @@
           size="sm"
           color="neutral"
           variant="outline"
-          icon="i-lucide-radar"
+          icon="i-kubai-radar"
           class="w-full justify-center sm:w-auto"
           :loading="checkingCname"
           :disabled="!cnameTarget"
@@ -222,7 +222,7 @@
           data-testid="troubleshoot-dns-check-result"
         >
           <UIcon
-            :name="cnameCheckResult?.matched ? 'i-lucide-check-circle-2' : 'i-lucide-alert-circle'"
+            :name="cnameCheckResult?.matched ? 'i-kubai-circle-check' : 'i-kubai-circle-alert'"
             class="size-3.5 shrink-0"
           />
           <span>{{ cnameCheckSummary }}</span>
@@ -240,7 +240,7 @@
         size="sm"
         color="neutral"
         variant="outline"
-        icon="i-lucide-radar"
+        icon="i-kubai-radar"
         class="w-full justify-center sm:w-auto"
         :loading="checkingCname"
         :disabled="!cnameTarget"
@@ -257,7 +257,7 @@
         data-testid="troubleshoot-dns-check-result"
       >
         <UIcon
-          :name="cnameCheckResult?.matched ? 'i-lucide-check-circle-2' : 'i-lucide-alert-circle'"
+          :name="cnameCheckResult?.matched ? 'i-kubai-circle-check' : 'i-kubai-circle-alert'"
           class="size-3.5 shrink-0"
         />
         <span>{{ cnameCheckSummary }}</span>
@@ -276,7 +276,7 @@
         size="xs"
         color="neutral"
         variant="soft"
-        icon="i-lucide-life-buoy"
+        icon="i-kubai-lifebuoy"
         class="w-full justify-center sm:w-auto"
         :label="t('subsiteAdmin.domains.troubleshoot.openSupportTicket')"
         data-testid="troubleshoot-support-ticket-btn"

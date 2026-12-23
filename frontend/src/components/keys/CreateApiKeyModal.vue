@@ -111,7 +111,7 @@
                 <span v-else class="text-sm text-muted">#{{ formData.group_ids[0] }}</span>
               </div>
               <UButton
-                icon="i-lucide-arrow-down"
+                icon="i-kubai-arrow-down"
                 type="button"
                 color="neutral"
                 variant="ghost"
@@ -122,7 +122,7 @@
                 @click="moveSmartRoute(0, 1)"
               />
               <UButton
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 type="button"
                 color="error"
                 variant="ghost"
@@ -139,7 +139,7 @@
                 color="neutral"
                 variant="outline"
                 block
-                trailing-icon="i-lucide-chevron-down"
+                trailing-icon="i-kubai-chevron-down"
                 :label="t('keys.smartRoutingOtherRoutes', { count: formData.group_ids.length - 1 })"
                 :ui="{ trailingIcon: 'transition-transform duration-200 group-data-[state=open]:rotate-180' }"
               />
@@ -159,7 +159,7 @@
                       <span v-else class="text-sm text-muted">#{{ groupId }}</span>
                     </div>
                     <UButton
-                      icon="i-lucide-arrow-up"
+                      icon="i-kubai-arrow-up"
                       type="button"
                       color="neutral"
                       variant="ghost"
@@ -169,7 +169,7 @@
                       @click="moveSmartRoute(offset + 1, -1)"
                     />
                     <UButton
-                      icon="i-lucide-arrow-down"
+                      icon="i-kubai-arrow-down"
                       type="button"
                       color="neutral"
                       variant="ghost"
@@ -179,7 +179,7 @@
                       @click="moveSmartRoute(offset + 1, 1)"
                     />
                     <UButton
-                      icon="i-lucide-x"
+                      icon="i-kubai-x"
                       type="button"
                       color="error"
                       variant="ghost"
@@ -257,7 +257,7 @@
           @click="advancedOpen = !advancedOpen"
         >
           <UIcon
-            name="i-lucide-chevron-down"
+            name="i-kubai-chevron-down"
             class="key-more-chevron size-4 shrink-0"
             :class="advancedOpen ? 'rotate-180' : ''"
           />

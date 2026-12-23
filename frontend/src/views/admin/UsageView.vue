@@ -158,7 +158,7 @@
               color="neutral"
               variant="ghost"
               size="sm"
-              icon="i-lucide-folder-down"
+              icon="i-kubai-folder-down"
               data-testid="admin-usage-export-tasks-trigger"
               @click="asyncExport.openModal"
             >
@@ -496,8 +496,8 @@ const handleRankingSelectUser = (userId: number, email: string) => {
 }
 
 const granularityOptions = computed(() => [
-  { value: 'day', label: t('admin.dashboard.day'), icon: 'i-lucide-calendar-days' },
-  { value: 'hour', label: t('admin.dashboard.hour'), icon: 'i-lucide-clock' }
+  { value: 'day', label: t('admin.dashboard.day'), icon: 'i-kubai-calendar-days' },
+  { value: 'hour', label: t('admin.dashboard.hour'), icon: 'i-kubai-clock' }
 ])
 const selectGranularity = (next: 'day' | 'hour') => {
   if (granularity.value === next) return

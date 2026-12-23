@@ -2,7 +2,7 @@
   <section class="min-w-0 space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <p class="max-w-3xl text-sm text-muted">{{ t('channelMonitorV2.settings.description') }}</p>
-      <UButton icon="i-lucide-check" :disabled="saving || !dirty" :loading="saving" :label="t('channelMonitorV2.settings.save')" @click="save" />
+      <UButton icon="i-kubai-check" :disabled="saving || !dirty" :loading="saving" :label="t('channelMonitorV2.settings.save')" @click="save" />
     </div>
     <UAlert v-if="!systemModeV2" color="warning" variant="subtle" role="status" :title="t('channelMonitorV2.settings.modeBanner', { mode: systemModeLabel, modeV2: t('channelMonitorV2.settings.modeV2') })">
       <template #description><RouterLink to="/admin/settings" class="underline">{{ t('admin.settings.tabs.features') }}</RouterLink></template>
@@ -126,7 +126,7 @@
       </UPageCard>
       <UAlert color="neutral" variant="subtle" :title="namedModelCount === 0 ? t('channelMonitorV2.settings.namedModelsEmpty') : t('channelMonitorV2.settings.namedModelsCount', { count: namedModelCount })" />
       <UCollapsible>
-        <UButton color="neutral" variant="ghost" trailing-icon="i-lucide-chevron-down" :label="t('channelMonitorV2.settings.userContractTitle')" />
+        <UButton color="neutral" variant="ghost" trailing-icon="i-kubai-chevron-down" :label="t('channelMonitorV2.settings.userContractTitle')" />
         <template #content><ul class="mt-3 list-disc space-y-1 pl-5 text-xs leading-6 text-muted"><li>{{ t('channelMonitorV2.settings.userContract.health') }}</li><li>{{ t('channelMonitorV2.settings.userContract.trend') }}</li><li>{{ t('channelMonitorV2.settings.userContract.latency') }}</li><li>{{ t('channelMonitorV2.settings.userContract.models') }}</li></ul></template>
       </UCollapsible>
     </template>

@@ -4,7 +4,7 @@
       <template #actions>
         <AdminPageHeader :title="t('admin.accounts.title')" :description="t('admin.accounts.description')">
           <template #actions>
-            <UButton icon="i-lucide-plus" :label="t('admin.accounts.createAccount')" v-on="createAccountModal.prefetchHandlers" @click="showCreate = true" />
+            <UButton icon="i-kubai-plus" :label="t('admin.accounts.createAccount')" v-on="createAccountModal.prefetchHandlers" @click="showCreate = true" />
           </template>
         </AdminPageHeader>
       </template>
@@ -42,7 +42,7 @@
                   <UButton
                     color="neutral"
                     :variant="autoRefreshEnabled ? 'soft' : 'outline'"
-                    icon="i-lucide-timer"
+                    icon="i-kubai-timer"
                     :square="!autoRefreshEnabled"
                     :title="t('admin.accounts.autoRefresh')"
                     :aria-label="t('admin.accounts.autoRefresh')"
@@ -57,7 +57,7 @@
                 <UButton
                   :color="groupByUpstream ? 'primary' : 'neutral'"
                   :variant="groupByUpstream ? 'soft' : 'outline'"
-                  icon="i-lucide-folder-tree"
+                  icon="i-kubai-folders"
                   class="max-md:px-2"
                   :title="t('admin.accounts.upstreamGrouping.toggleHint')"
                   :aria-label="t('admin.accounts.upstreamGrouping.toggle')"
@@ -78,7 +78,7 @@
                   <UButton
                     color="neutral"
                     variant="outline"
-                    icon="i-lucide-settings-2"
+                    icon="i-kubai-settings"
                     class="max-md:px-2"
                     :title="t('admin.accounts.viewColumns')"
                     :aria-label="t('admin.accounts.viewColumns')"
@@ -98,7 +98,7 @@
                   <UButton
                     color="neutral"
                     variant="outline"
-                    icon="i-lucide-ellipsis"
+                    icon="i-kubai-more-horizontal"
                     square
                     :title="t('admin.accounts.moreActions')"
                     :aria-label="t('admin.accounts.moreActions')"
@@ -117,7 +117,7 @@
           v-if="hasPendingListSync"
           color="warning"
           variant="subtle"
-          icon="i-lucide-refresh-ccw"
+          icon="i-kubai-rotate-ccw"
           orientation="horizontal"
           class="mt-2"
           :description="t('admin.accounts.listPendingSyncHint')"
@@ -278,7 +278,7 @@
                 color="warning"
                 variant="subtle"
                 size="sm"
-                icon="i-lucide-hand"
+                icon="i-kubai-hand"
                 class="cursor-help"
                 data-testid="schedulable-manual-off"
                 :title="t('admin.accounts.schedulableManualOffHint')"
@@ -291,7 +291,7 @@
                 color="error"
                 variant="subtle"
                 size="sm"
-                icon="i-lucide-shield-alert"
+                icon="i-kubai-shield-alert"
                 class="cursor-help"
                 data-testid="schedulable-rate-guard-pause"
                 :title="formatRateGuardPauseHint(getRateGuardPause(row)!)"
@@ -406,7 +406,7 @@
                 :title="t('admin.accounts.upstreamBilling.syncedRateTooltip')"
                 data-testid="account-rate-sync-indicator"
               >
-                <UIcon name="i-lucide-link" class="size-3" />
+                <UIcon name="i-kubai-link" class="size-3" />
               </span>
             </span>
           </template>
@@ -519,7 +519,7 @@
               data-testid="accounts-subsite-self-operated-hint"
             >
               <div class="inline-flex size-10 items-center justify-center rounded-full bg-primary/10 text-primary">
-                <UIcon name="i-lucide-network" class="size-5" aria-hidden="true" />
+                <UIcon name="i-kubai-network" class="size-5" aria-hidden="true" />
               </div>
               <div class="space-y-1">
                 <p class="text-sm font-semibold text-highlighted">
@@ -539,7 +539,7 @@
                 size="sm"
                 color="primary"
                 variant="soft"
-                icon="i-lucide-arrow-right"
+                icon="i-kubai-arrow-right"
                 trailing
                 :label="t('admin.accounts.subsiteSelfOperatedHint.action')"
                 data-testid="accounts-go-subsite-self-operated"
@@ -547,7 +547,7 @@
               />
             </div>
             <div v-else class="flex flex-col items-center gap-2">
-              <UIcon name="i-lucide-inbox" class="size-8 text-dimmed" />
+              <UIcon name="i-kubai-inbox" class="size-8 text-dimmed" />
               <p class="text-sm text-muted">{{ t('empty.noData') }}</p>
             </div>
           </template>
@@ -558,7 +558,7 @@
           <div class="accounts-upstream-groups" data-test="accounts-upstream-groups">
             <div class="accounts-upstream-toolbar" data-test="upstream-group-toolbar">
               <div class="flex min-w-0 flex-1 items-center gap-2 text-xs text-muted">
-                <UIcon name="i-lucide-layers" class="size-4 shrink-0 text-primary" />
+                <UIcon name="i-kubai-layers" class="size-4 shrink-0 text-primary" />
                 <span class="min-w-0 wrap-anywhere">
                   <template v-if="activeUpstreamHostFilter">
                     {{ t('admin.accounts.upstreamGrouping.filteredScopeSummary', { host: activeUpstreamHostFilterLabel, total: pagination.total }) }}
@@ -592,7 +592,7 @@
                     <template #selected="{ option }">
                       <span v-if="option" class="flex min-w-0 items-center gap-1.5">
                         <UIcon
-                          :name="option.isDefault ? 'i-lucide-cloud' : 'i-lucide-globe'"
+                          :name="option.isDefault ? 'i-kubai-cloud' : 'i-kubai-globe'"
                           class="size-3.5 shrink-0 text-primary"
                           aria-hidden="true"
                         />
@@ -611,7 +611,7 @@
                         </span>
                       </span>
                       <span v-else class="flex min-w-0 items-center gap-1.5 text-dimmed">
-                        <UIcon name="i-lucide-search" class="size-3.5 shrink-0" aria-hidden="true" />
+                        <UIcon name="i-kubai-search" class="size-3.5 shrink-0" aria-hidden="true" />
                         <span class="min-w-0 truncate text-xs">
                           {{ t('admin.accounts.upstreamGrouping.locatePlaceholder') }}
                         </span>
@@ -621,7 +621,7 @@
                       <div v-if="option" class="flex w-full min-w-0 items-center justify-between gap-2">
                         <div class="flex min-w-0 flex-1 items-center gap-1.5">
                           <UIcon
-                            :name="option.isDefault ? 'i-lucide-cloud' : 'i-lucide-globe'"
+                            :name="option.isDefault ? 'i-kubai-cloud' : 'i-kubai-globe'"
                             :class="['size-3.5 shrink-0', selected ? 'text-primary' : 'text-muted']"
                             aria-hidden="true"
                           />
@@ -640,7 +640,7 @@
                           <span class="rounded-md bg-elevated px-1.5 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-muted">
                             {{ t('admin.accounts.upstreamGrouping.accountCount', { count: option.accountCount ?? 0 }) }}
                           </span>
-                          <UIcon v-if="selected" name="i-lucide-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                          <UIcon v-if="selected" name="i-kubai-check" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
                         </div>
                       </div>
                     </template>
@@ -652,7 +652,7 @@
                     color="primary"
                     variant="soft"
                     size="xs"
-                    icon="i-lucide-x"
+                    icon="i-kubai-x"
                     class="rounded-xl"
                     data-test="upstream-group-clear-filter"
                     :label="t('admin.accounts.upstreamGrouping.clearFilter')"
@@ -663,7 +663,7 @@
                     color="neutral"
                     variant="ghost"
                     size="xs"
-                    :icon="allUpstreamGroupsCollapsed ? 'i-lucide-chevrons-down-up' : 'i-lucide-chevrons-up-down'"
+                    :icon="allUpstreamGroupsCollapsed ? 'i-kubai-chevrons-down-up' : 'i-kubai-chevrons-up-down'"
                     class="rounded-xl"
                     data-test="upstream-group-collapse-all"
                     :label="allUpstreamGroupsCollapsed ? t('admin.accounts.upstreamGrouping.expandAll') : t('admin.accounts.upstreamGrouping.collapseAll')"
@@ -702,12 +702,12 @@
                     @click="toggleUpstreamGroupCollapse(group.key)"
                   >
                     <UIcon
-                      name="i-lucide-chevron-right"
+                      name="i-kubai-chevron-right"
                       class="size-4 shrink-0 text-muted transition-transform duration-150"
                       :class="{ 'rotate-90': !collapsedUpstreamGroups.has(group.key) }"
                     />
                     <UIcon
-                      :name="group.isDefault ? 'i-lucide-cloud' : 'i-lucide-globe'"
+                      :name="group.isDefault ? 'i-kubai-cloud' : 'i-kubai-globe'"
                       class="size-4 shrink-0 text-muted transition-colors group-hover:text-primary"
                     />
                     <span
@@ -729,7 +729,7 @@
                     :aria-label="`${t('admin.accounts.upstreamGrouping.openUpstream')}: ${group.host}`"
                     @click.stop
                   >
-                    <UIcon name="i-lucide-external-link" class="size-3.5" />
+                    <UIcon name="i-kubai-external-link" class="size-3.5" />
                   </a>
                 </div>
 
@@ -754,8 +754,8 @@
                       size="xs"
                       color="neutral"
                       variant="outline"
-                      icon="i-lucide-sliders-horizontal"
-                      trailing-icon="i-lucide-chevron-down"
+                      icon="i-kubai-sliders"
+                      trailing-icon="i-kubai-chevron-down"
                       class="rounded-xl"
                       data-test="upstream-group-batch-trigger"
                       :label="t('admin.accounts.upstreamGrouping.groupActions')"
@@ -766,7 +766,7 @@
                     size="xs"
                     :color="activeUpstreamHostFilter === group.key ? 'primary' : 'neutral'"
                     :variant="activeUpstreamHostFilter === group.key ? 'soft' : 'outline'"
-                    :icon="activeUpstreamHostFilter === group.key ? 'i-lucide-filter-x' : 'i-lucide-filter'"
+                    :icon="activeUpstreamHostFilter === group.key ? 'i-kubai-list-x' : 'i-kubai-filter'"
                     class="rounded-xl"
                     data-test="upstream-group-filter"
                     :label="activeUpstreamHostFilter === group.key ? t('admin.accounts.upstreamGrouping.clearFilter') : t('admin.accounts.upstreamGrouping.onlyThisUpstream')"
@@ -3053,21 +3053,21 @@ const autoRefreshMenuItems = computed<DropdownMenuItem[][]>(() => [
 const accountToolsMenuItems = computed<DropdownMenuItem[][]>(() => [
   [
     { type: 'label', label: t('admin.accounts.dataActions') },
-    { label: t('admin.accounts.syncFromCrs'), icon: 'i-lucide-refresh-cw', onSelect: openSyncFromCrs },
-    { label: t('admin.accounts.dataImport'), icon: 'i-lucide-upload', onSelect: openImportData },
-    { label: t('admin.accounts.upstreamOpsImport'), icon: 'i-lucide-inbox', onSelect: openUpstreamOpsImport },
+    { label: t('admin.accounts.syncFromCrs'), icon: 'i-kubai-rotate-cw', onSelect: openSyncFromCrs },
+    { label: t('admin.accounts.dataImport'), icon: 'i-kubai-upload', onSelect: openImportData },
+    { label: t('admin.accounts.upstreamOpsImport'), icon: 'i-kubai-inbox', onSelect: openUpstreamOpsImport },
     {
       label: selIds.value.length ? t('admin.accounts.dataExportSelected') : t('admin.accounts.dataExport'),
-      icon: 'i-lucide-download',
+      icon: 'i-kubai-download',
       slot: 'export',
       onSelect: openExportDataDialogFromMenu
     }
   ],
   [
     { type: 'label', label: t('admin.accounts.toolActions') },
-    { label: t('admin.errorPassthrough.title'), icon: 'i-lucide-shield', onSelect: openErrorPassthrough },
-    { label: t('admin.tlsFingerprintProfiles.title'), icon: 'i-lucide-lock', onSelect: openTLSFingerprintProfiles },
-    { label: t('admin.accounts.balanceAlert.title'), icon: 'i-lucide-bell', onSelect: openBalanceAlert }
+    { label: t('admin.errorPassthrough.title'), icon: 'i-kubai-shield', onSelect: openErrorPassthrough },
+    { label: t('admin.tlsFingerprintProfiles.title'), icon: 'i-kubai-lock', onSelect: openTLSFingerprintProfiles },
+    { label: t('admin.accounts.balanceAlert.title'), icon: 'i-kubai-bell', onSelect: openBalanceAlert }
   ]
 ])
 // "列显示" menu: one checkbox per optional column (persisted in localStorage).
@@ -3216,25 +3216,25 @@ const parseGroupFilterQuery = (query: Record<string, unknown> | undefined): stri
 }
 
 const accountStatusOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'anomalous', label: t('admin.accounts.statusFilters.anomalous'), icon: 'i-lucide-alert-octagon', iconClass: 'text-error' },
-  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
-  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-lucide-circle-alert', iconClass: 'text-error' },
-  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-lucide-gauge', iconClass: 'text-amber-500' },
-  { value: 'overloaded', label: t('admin.accounts.status.overloaded'), icon: 'i-lucide-flame', iconClass: 'text-error' },
-  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-lucide-circle-pause', iconClass: 'text-amber-500' },
-  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-lucide-ban', iconClass: 'text-error' },
-  { value: 'expired', label: t('admin.accounts.status.expired'), icon: 'i-lucide-calendar-x', iconClass: 'text-amber-500' },
-  { value: 'rate_sync_enabled', label: t('admin.accounts.statusFilters.rateSyncEnabled'), icon: 'i-lucide-link', iconClass: 'text-emerald-500' },
-  { value: 'rate_sync_anomaly', label: t('admin.accounts.statusFilters.rateSyncAnomaly'), icon: 'i-lucide-triangle-alert', iconClass: 'text-amber-500' },
-  { value: 'rate_probe_failed', label: t('admin.accounts.statusFilters.rateProbeFailed'), icon: 'i-lucide-wifi-off', iconClass: 'text-error' },
-  { value: 'probe_enabled', label: t('admin.accounts.statusFilters.probeEnabled'), icon: 'i-lucide-radar', iconClass: 'text-primary' },
-  { value: 'rate_guard_paused', label: t('admin.accounts.statusFilters.rateGuardPaused'), icon: 'i-lucide-shield-alert', iconClass: 'text-error' },
-  { value: 'balance_paused', label: t('admin.accounts.statusFilters.balancePaused'), icon: 'i-lucide-wallet', iconClass: 'text-error' },
-  { value: 'balance_alerting', label: t('admin.accounts.statusFilters.balanceAlerting'), icon: 'i-lucide-bell-ring', iconClass: 'text-amber-500' },
-  { value: 'quality_paused', label: t('admin.accounts.statusFilters.qualityPaused'), icon: 'i-lucide-shield-off', iconClass: 'text-amber-500' },
-  { value: 'pool_mode', label: t('admin.accounts.statusFilters.poolMode'), icon: 'i-lucide-layers', iconClass: 'text-info' },
+  { value: '', label: t('admin.accounts.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'anomalous', label: t('admin.accounts.statusFilters.anomalous'), icon: 'i-kubai-octagon-alert', iconClass: 'text-error' },
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-kubai-circle-slash' },
+  { value: 'error', label: t('admin.accounts.status.error'), icon: 'i-kubai-circle-alert', iconClass: 'text-error' },
+  { value: 'rate_limited', label: t('admin.accounts.status.rateLimited'), icon: 'i-kubai-gauge', iconClass: 'text-amber-500' },
+  { value: 'overloaded', label: t('admin.accounts.status.overloaded'), icon: 'i-kubai-flame', iconClass: 'text-error' },
+  { value: 'temp_unschedulable', label: t('admin.accounts.status.tempUnschedulable'), icon: 'i-kubai-circle-pause', iconClass: 'text-amber-500' },
+  { value: 'unschedulable', label: t('admin.accounts.status.unschedulable'), icon: 'i-kubai-ban', iconClass: 'text-error' },
+  { value: 'expired', label: t('admin.accounts.status.expired'), icon: 'i-kubai-calendar-x', iconClass: 'text-amber-500' },
+  { value: 'rate_sync_enabled', label: t('admin.accounts.statusFilters.rateSyncEnabled'), icon: 'i-kubai-link', iconClass: 'text-emerald-500' },
+  { value: 'rate_sync_anomaly', label: t('admin.accounts.statusFilters.rateSyncAnomaly'), icon: 'i-kubai-triangle-alert', iconClass: 'text-amber-500' },
+  { value: 'rate_probe_failed', label: t('admin.accounts.statusFilters.rateProbeFailed'), icon: 'i-kubai-wifi-off', iconClass: 'text-error' },
+  { value: 'probe_enabled', label: t('admin.accounts.statusFilters.probeEnabled'), icon: 'i-kubai-radar', iconClass: 'text-primary' },
+  { value: 'rate_guard_paused', label: t('admin.accounts.statusFilters.rateGuardPaused'), icon: 'i-kubai-shield-alert', iconClass: 'text-error' },
+  { value: 'balance_paused', label: t('admin.accounts.statusFilters.balancePaused'), icon: 'i-kubai-wallet', iconClass: 'text-error' },
+  { value: 'balance_alerting', label: t('admin.accounts.statusFilters.balanceAlerting'), icon: 'i-kubai-bell-ring', iconClass: 'text-amber-500' },
+  { value: 'quality_paused', label: t('admin.accounts.statusFilters.qualityPaused'), icon: 'i-kubai-shield-off', iconClass: 'text-amber-500' },
+  { value: 'pool_mode', label: t('admin.accounts.statusFilters.poolMode'), icon: 'i-kubai-layers', iconClass: 'text-info' },
 ])
 
 const ALLOWED_ROUTE_STATUS_FILTERS = new Set([
@@ -3876,14 +3876,14 @@ const getUpstreamGroupActionItems = (group: UpstreamAccountGroup<AccountListItem
   [
     {
       label: t('admin.accounts.upstreamGrouping.enableAll'),
-      icon: 'i-lucide-circle-check',
+      icon: 'i-kubai-circle-check',
       onSelect: () => {
         void handleUpstreamGroupBatchAction(group, 'enable')
       }
     },
     {
       label: t('admin.accounts.upstreamGrouping.disableAll'),
-      icon: 'i-lucide-ban',
+      icon: 'i-kubai-ban',
       onSelect: () => {
         void handleUpstreamGroupBatchAction(group, 'disable')
       }
@@ -3892,14 +3892,14 @@ const getUpstreamGroupActionItems = (group: UpstreamAccountGroup<AccountListItem
   [
     {
       label: t('admin.accounts.upstreamGrouping.enableSchedulableAll'),
-      icon: 'i-lucide-play',
+      icon: 'i-kubai-play',
       onSelect: () => {
         void handleUpstreamGroupBatchAction(group, 'enable_schedulable')
       }
     },
     {
       label: t('admin.accounts.upstreamGrouping.disableSchedulableAll'),
-      icon: 'i-lucide-pause',
+      icon: 'i-kubai-pause',
       onSelect: () => {
         void handleUpstreamGroupBatchAction(group, 'disable_schedulable')
       }

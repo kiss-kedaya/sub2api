@@ -16,7 +16,7 @@
         v-if="!registrationEnabled && settingsLoaded"
         color="warning"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :description="t('auth.registrationDisabled')"
       />
 
@@ -70,7 +70,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="register-email-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.email }}</span>
           </p>
         </div>
@@ -103,7 +103,7 @@
                 color="neutral"
                 variant="link"
                 size="sm"
-                :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="showPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :disabled="registrationFieldsDisabled"
                 :aria-pressed="showPassword"
                 :aria-label="t('auth.passwordLabel')"
@@ -118,7 +118,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="register-password-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.password }}</span>
           </p>
           <p v-else class="input-hint">
@@ -139,7 +139,7 @@
             :disabled="registrationFieldsDisabled"
             :loading="invitationValidating"
             trailing
-            :trailing-icon="invitationValidation.valid ? 'i-lucide-circle-check' : (invitationValidation.invalid || errors.invitation_code) ? 'i-lucide-circle-alert' : undefined"
+            :trailing-icon="invitationValidation.valid ? 'i-kubai-circle-check' : (invitationValidation.invalid || errors.invitation_code) ? 'i-kubai-circle-alert' : undefined"
             :color="invitationValidation.valid ? 'success' : (invitationValidation.invalid || errors.invitation_code) ? 'error' : 'primary'"
             :highlight="Boolean(invitationValidation.valid || invitationValidation.invalid || errors.invitation_code)"
             size="lg"
@@ -157,7 +157,7 @@
               v-if="invitationValidation.valid"
               color="success"
               variant="subtle"
-              icon="i-lucide-circle-check"
+              icon="i-kubai-circle-check"
               :description="t('auth.invitationCodeValid')"
               class="mt-2"
             />
@@ -168,7 +168,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="register-invitation-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.invitation_code || invitationValidation.message }}</span>
           </p>
         </div>
@@ -204,7 +204,7 @@
             :disabled="registrationFieldsDisabled"
             :loading="promoValidating"
             trailing
-            :trailing-icon="promoValidation.valid ? 'i-lucide-circle-check' : promoValidation.invalid ? 'i-lucide-circle-alert' : undefined"
+            :trailing-icon="promoValidation.valid ? 'i-kubai-circle-check' : promoValidation.invalid ? 'i-kubai-circle-alert' : undefined"
             :color="promoValidation.valid ? 'success' : promoValidation.invalid ? 'error' : 'primary'"
             :highlight="Boolean(promoValidation.valid || promoValidation.invalid)"
             size="lg"
@@ -222,7 +222,7 @@
               v-if="promoValidation.valid"
               color="success"
               variant="subtle"
-              icon="i-lucide-gift"
+              icon="i-kubai-gift"
               :description="t('auth.promoCodeValid', { amount: promoValidation.bonusAmount?.toFixed(2) })"
               class="mt-2"
             />
@@ -233,7 +233,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="register-promo-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ promoValidation.message }}</span>
           </p>
         </div>
@@ -273,7 +273,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
             data-testid="register-turnstile-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.turnstile }}</span>
           </p>
         </div>
@@ -347,7 +347,7 @@
             size="md"
             :loading="isLoading"
             :disabled="registrationActionDisabled || (turnstileEnabled && !turnstileToken)"
-            icon="i-lucide-user-plus"
+            icon="i-kubai-user-plus"
             class="ml-auto h-9 rounded-full px-5 [@media(pointer:coarse)]:min-h-11"
             data-testid="register-step-primary"
             :label="submitLabel"

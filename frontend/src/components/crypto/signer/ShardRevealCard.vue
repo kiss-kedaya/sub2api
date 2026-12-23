@@ -16,7 +16,7 @@
         color="neutral"
         variant="outline"
         size="sm"
-        icon="i-lucide-eye"
+        icon="i-kubai-eye"
         data-testid="shard-reveal-toggle"
         @click="reveal"
       >{{ t('admin.crypto.signer.wizard.revealShow') }}</UButton>
@@ -27,10 +27,10 @@
       <p class="shard-reveal__text rounded-md bg-elevated/60 p-3 font-mono text-sm leading-relaxed wrap-anywhere text-highlighted">{{ shareText }}</p>
 
       <div class="flex flex-wrap items-center gap-2">
-        <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-copy" data-testid="shard-copy" @click="copy">{{ t('admin.crypto.signer.wizard.revealCopy') }}</UButton>
-        <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-download" data-testid="shard-download" @click="download">{{ t('admin.crypto.signer.wizard.revealDownload') }}</UButton>
-        <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-printer" data-testid="shard-print" @click="print">{{ t('admin.crypto.signer.wizard.revealPrint') }}</UButton>
-        <UButton color="neutral" variant="ghost" size="sm" icon="i-lucide-eye-off" data-testid="shard-hide" @click="hide">{{ t('admin.crypto.signer.wizard.revealHide') }}</UButton>
+        <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-copy" data-testid="shard-copy" @click="copy">{{ t('admin.crypto.signer.wizard.revealCopy') }}</UButton>
+        <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-download" data-testid="shard-download" @click="download">{{ t('admin.crypto.signer.wizard.revealDownload') }}</UButton>
+        <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-printer" data-testid="shard-print" @click="print">{{ t('admin.crypto.signer.wizard.revealPrint') }}</UButton>
+        <UButton color="neutral" variant="ghost" size="sm" icon="i-kubai-eye-off" data-testid="shard-hide" @click="hide">{{ t('admin.crypto.signer.wizard.revealHide') }}</UButton>
       </div>
 
       <div class="shard-reveal__qr flex flex-col items-center gap-2 rounded-md bg-white p-3">

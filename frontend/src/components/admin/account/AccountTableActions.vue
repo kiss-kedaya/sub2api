@@ -4,7 +4,7 @@
     <UButton
       color="neutral"
       variant="outline"
-      icon="i-lucide-refresh-cw"
+      icon="i-kubai-rotate-cw"
       square
       :loading="loading"
       :title="t('common.refresh')"

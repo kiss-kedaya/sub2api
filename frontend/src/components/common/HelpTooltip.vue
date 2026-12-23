@@ -335,11 +335,11 @@ onBeforeUnmount(() => {
               :aria-label="triggerAriaLabel"
               :aria-expanded="show"
             >
-              <UIcon name="i-lucide-info" class="size-4" />
+              <UIcon name="i-kubai-info" class="size-4" />
             </button>
             <UIcon
               v-else
-              name="i-lucide-info"
+              name="i-kubai-info"
               class="size-4 cursor-help text-dimmed transition-colors hover:text-highlighted"
             />
           </slot>
@@ -363,7 +363,7 @@ onBeforeUnmount(() => {
         >
           <UButton
             v-if="props.trigger === 'click'"
-            icon="i-lucide-x"
+            icon="i-kubai-x"
             color="neutral"
             variant="ghost"
             size="xs"

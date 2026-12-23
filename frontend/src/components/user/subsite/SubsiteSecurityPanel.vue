@@ -2,9 +2,9 @@
   <section class="space-y-5" data-testid="subsite-panel-security">
     <div v-if="securityLoading && !securityConfig" class="grid grid-cols-1 gap-4">
       <div v-for="n in 3" :key="n" class="surface-card space-y-3 p-5">
-        <Skeleton variant="text" width="36%" height="18px" />
-        <Skeleton variant="text" width="80%" height="14px" />
-        <Skeleton variant="text" width="100%" height="40px" />
+        <USkeleton class="h-4.5 w-[36%] rounded-md" />
+        <USkeleton class="h-3.5 w-4/5 rounded-md" />
+        <USkeleton class="h-10 w-full rounded-md" />
       </div>
     </div>
 
@@ -13,7 +13,7 @@
         v-if="securityConfig.admin_reset_reason"
         color="warning"
         variant="subtle"
-        icon="i-lucide-shield-alert"
+        icon="i-kubai-shield-alert"
         :title="t('subsiteAdmin.security.adminResetBanner', { reason: securityConfig.admin_reset_reason })"
         data-testid="security-admin-reset-banner"
       />
@@ -38,7 +38,7 @@
           v-if="securityConfig.admin_disabled_captcha"
           color="error"
           variant="subtle"
-          icon="i-lucide-shield-off"
+          icon="i-kubai-shield-off"
           :title="t('subsiteAdmin.security.captcha.adminDisabledBanner')"
           data-testid="security-captcha-admin-disabled"
         />
@@ -207,7 +207,7 @@
           v-if="securityConfig.admin_disabled_oauth"
           color="error"
           variant="subtle"
-          icon="i-lucide-shield-off"
+          icon="i-kubai-shield-off"
           :title="t('subsiteAdmin.security.oauth.adminDisabledBanner')"
           data-testid="security-oauth-admin-disabled"
         />
@@ -263,7 +263,7 @@
                     size="xs"
                     color="neutral"
                     variant="outline"
-                    icon="i-lucide-copy"
+                    icon="i-kubai-copy"
                     :label="t('common.copy')"
                     :data-testid="`security-oauth-${providerKey}-copy-callback`"
                     @click="copyOAuthCallbackUrl(securityConfig.oauth_providers[providerKey].callback_url || '')"
@@ -510,7 +510,7 @@
           v-if="securityConfig.admin_disabled_smtp"
           color="error"
           variant="subtle"
-          icon="i-lucide-shield-off"
+          icon="i-kubai-shield-off"
           :title="t('subsiteAdmin.security.smtp.adminDisabledBanner')"
           data-testid="security-smtp-admin-disabled"
         />
@@ -697,7 +697,7 @@
                 type="button"
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-send"
+                icon="i-kubai-send"
                 class="w-full shrink-0 justify-center sm:w-auto"
                 :loading="testingSecuritySMTP"
                 :disabled="testingSecuritySMTP || Boolean(securityConfig.admin_disabled_smtp) || !canTestSecuritySMTP"
@@ -738,7 +738,6 @@ import { useI18n } from 'vue-i18n'
 import CloudflareEmailGuide from '@/components/common/CloudflareEmailGuide.vue'
 import ConfiguredSecretField from '@/components/common/ConfiguredSecretField.vue'
 import Select from '@/components/common/Select.vue'
-import Skeleton from '@/components/common/Skeleton.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'

@@ -47,7 +47,7 @@
             class="mt-0.5 inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-medium leading-4 text-error"
             data-testid="upstream-billing-status"
           >
-            <UIcon name="i-lucide-shield-alert" class="size-3 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-shield-alert" class="size-3 shrink-0" aria-hidden="true" />
             <span>{{ t('admin.accounts.schedulableRateGuardPause') }}</span>
           </span>
           <span
@@ -249,7 +249,7 @@
             data-testid="upstream-billing-popover-override"
             @click.stop.prevent="$emit('override-anomaly')"
           >
-            <UIcon name="i-lucide-shield-check" class="size-3 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-shield-check" class="size-3 shrink-0" aria-hidden="true" />
             <span>{{ t('admin.accounts.upstreamBilling.rateSyncAnomalyOverride') }}</span>
           </button>
           <button
@@ -259,7 +259,7 @@
             data-testid="upstream-billing-popover-edit"
             @click.stop.prevent="$emit('edit-account')"
           >
-            <UIcon name="i-lucide-sliders-horizontal" class="size-3 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-sliders" class="size-3 shrink-0" aria-hidden="true" />
             <span>{{ t('admin.accounts.upstreamBilling.adjustAccountRate') }}</span>
           </button>
           <button
@@ -270,7 +270,7 @@
             @click.stop.prevent="$emit('probe')"
           >
             <UIcon
-              name="i-lucide-refresh-cw"
+              name="i-kubai-rotate-cw"
               class="size-3 shrink-0"
               :class="probing ? 'animate-spin text-primary' : ''"
               aria-hidden="true"
@@ -293,7 +293,7 @@
       @click.prevent="$emit('probe')"
     >
       <UIcon
-        name="i-lucide-refresh-cw"
+        name="i-kubai-rotate-cw"
         class="size-3.5"
         :class="probing ? 'animate-spin' : ''"
         aria-hidden="true"
@@ -590,7 +590,7 @@ const primaryClass = computed(() => {
 })
 
 const headlineIcon = computed(() => {
-  if (!hasDisplayRate.value && freshness.value === 'failed') return 'i-lucide-triangle-alert'
+  if (!hasDisplayRate.value && freshness.value === 'failed') return 'i-kubai-triangle-alert'
   return ''
 })
 const headlineIconClass = computed(() => 'text-error')
@@ -621,8 +621,8 @@ const statusSubline = computed(() => {
 })
 
 const statusSublineIcon = computed(() => {
-  if (freshness.value === 'failed_retained') return 'i-lucide-triangle-alert'
-  if (freshness.value === 'stale') return 'i-lucide-clock'
+  if (freshness.value === 'failed_retained') return 'i-kubai-triangle-alert'
+  if (freshness.value === 'stale') return 'i-kubai-clock'
   return ''
 })
 
@@ -638,20 +638,20 @@ const driftBadge = computed(() => {
   const pct = Math.max(1, Math.round(Math.abs(d.deltaPercent)))
   if (d.level === 'higher_risk') {
     return {
-      icon: 'i-lucide-trending-up',
+      icon: 'i-kubai-trending-up',
       className: 'text-error',
       label: t('admin.accounts.upstreamBilling.driftHigherShort', { percent: pct })
     }
   }
   if (d.level === 'higher_mild') {
     return {
-      icon: 'i-lucide-trending-up',
+      icon: 'i-kubai-trending-up',
       className: 'text-warning',
       label: t('admin.accounts.upstreamBilling.driftHigherShort', { percent: pct })
     }
   }
   return {
-    icon: 'i-lucide-trending-down',
+    icon: 'i-kubai-trending-down',
     className: 'text-info',
     label: t('admin.accounts.upstreamBilling.driftLowerShort', { percent: pct })
   }
@@ -690,32 +690,32 @@ const freshnessBadge = computed(() => {
     case 'fresh':
       return {
         label: t('admin.accounts.upstreamBalance.freshness.fresh'),
-        icon: 'i-lucide-check-circle-2',
+        icon: 'i-kubai-circle-check',
         className: 'bg-success/10 text-success ring-success/20'
       }
     case 'stale':
       return {
         label: t('admin.accounts.upstreamBalance.freshness.stale'),
-        icon: 'i-lucide-clock',
+        icon: 'i-kubai-clock',
         className: 'bg-warning/10 text-warning ring-warning/25'
       }
     case 'failed_retained':
     case 'failed':
       return {
         label: t('admin.accounts.upstreamBalance.freshness.failed'),
-        icon: 'i-lucide-triangle-alert',
+        icon: 'i-kubai-triangle-alert',
         className: 'bg-error/10 text-error ring-error/25'
       }
     case 'unsupported':
       return {
         label: t('admin.accounts.upstreamBilling.unsupported'),
-        icon: 'i-lucide-minus-circle',
+        icon: 'i-kubai-circle-minus',
         className: 'bg-elevated text-muted ring-default'
       }
     default:
       return {
         label: t('admin.accounts.upstreamBilling.notProbed'),
-        icon: 'i-lucide-circle-dashed',
+        icon: 'i-kubai-circle-dashed',
         className: 'bg-elevated text-muted ring-default'
       }
   }
@@ -727,7 +727,7 @@ const diagnosticBanner = computed(() => {
     const rate = formatMultiplier(pause.upstream_rate ?? 0)
     const threshold = formatMultiplier(pause.threshold ?? 0)
     return {
-      icon: 'i-lucide-shield-alert',
+      icon: 'i-kubai-shield-alert',
       className: 'border-error/25 bg-error/8 text-error',
       title: t('admin.accounts.schedulableRateGuardPause'),
       subtitle: pause.reason === 'exceeded_selling_price'
@@ -741,7 +741,7 @@ const diagnosticBanner = computed(() => {
   }
   if (rateSyncRejectedReason.value) {
     return {
-      icon: 'i-lucide-alert-octagon',
+      icon: 'i-kubai-octagon-alert',
       className: 'border-warning/25 bg-warning/8 text-warning',
       title: t('admin.accounts.upstreamBilling.rateSyncAnomalyBadge'),
       subtitle: sanitizeUpstreamErrorDisplay(rateSyncRejectedReason.value)
@@ -749,7 +749,7 @@ const diagnosticBanner = computed(() => {
   }
   if (freshness.value === 'failed' || freshness.value === 'failed_retained') {
     return {
-      icon: 'i-lucide-triangle-alert',
+      icon: 'i-kubai-triangle-alert',
       className: 'border-error/25 bg-error/8 text-error',
       title: failureReasonText.value || t('admin.accounts.upstreamBilling.probeFailed'),
       subtitle: freshness.value === 'failed_retained'
@@ -760,7 +760,7 @@ const diagnosticBanner = computed(() => {
   if (freshness.value === 'stale') {
     const age = elapsedFrom(snapshot.value?.received_at)
     return {
-      icon: 'i-lucide-clock',
+      icon: 'i-kubai-clock',
       className: 'border-warning/25 bg-warning/8 text-warning',
       title: age
         ? t('admin.accounts.upstreamBalance.staleBannerTitle', { value: age })

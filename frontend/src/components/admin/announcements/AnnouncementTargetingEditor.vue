@@ -18,7 +18,7 @@
           color="neutral"
           variant="outline"
           size="sm"
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           :disabled="anyOf.length >= 50"
           :label="t('admin.announcements.form.addOrGroup')"
           @click="addOrGroup"
@@ -41,7 +41,7 @@
               color="error"
               variant="ghost"
               size="sm"
-              icon="i-lucide-trash"
+              icon="i-kubai-trash"
               :label="t('common.delete')"
               @click="removeOrGroup(groupIndex)"
             />
@@ -83,7 +83,7 @@
             <UButton
               color="neutral"
               variant="ghost"
-              icon="i-lucide-x"
+              icon="i-kubai-x"
               square
               class="self-end"
               :aria-label="t('common.delete')"
@@ -96,7 +96,7 @@
             color="neutral"
             variant="link"
             size="sm"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             class="px-0"
             :disabled="(group.all_of?.length || 0) >= 50"
             :label="t('admin.announcements.form.addAndCondition')"
@@ -105,7 +105,7 @@
         </div>
       </template>
 
-      <UAlert v-if="validationError" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="validationError" />
+      <UAlert v-if="validationError" color="error" variant="subtle" icon="i-kubai-circle-alert" :description="validationError" />
     </div>
   </div>
 </template>

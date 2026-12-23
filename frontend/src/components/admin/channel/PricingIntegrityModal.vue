@@ -20,7 +20,7 @@
             @change="loadReport"
           />
           <UButton
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             color="neutral"
             variant="outline"
             :loading="loading"
@@ -36,7 +36,7 @@
         v-if="report?.catalog_degraded"
         class="flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-default"
       >
-        <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
+        <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" />
         <span>{{ t('admin.channels.billingDiagnostics.catalogDegradedWarn', 'Pricing catalog is currently degraded or empty. Reject mode automatically fails open until the catalog recovers.') }}</span>
       </div>
 

@@ -9,7 +9,7 @@
       <div class="flex items-center gap-1.5">
         <UInput
           v-model="search"
-          icon="i-lucide-search"
+          icon="i-kubai-search"
           class="w-full sm:max-w-sm"
           :placeholder="t('admin.announcements.searchUsers')"
           @update:model-value="handleSearch"
@@ -17,7 +17,7 @@
         <UButton
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           square
           class="ms-auto"
           :disabled="loading"

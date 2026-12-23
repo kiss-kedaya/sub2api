@@ -222,7 +222,7 @@
             variant="ghost"
             size="md"
             square
-            :icon="isDark ? 'i-lucide-sun' : 'i-lucide-moon'"
+            :icon="isDark ? 'i-kubai-sun' : 'i-kubai-moon'"
             :title="isDark ? t('home.switchToLight') : t('home.switchToDark')"
             :aria-label="isDark ? t('home.switchToLight') : t('home.switchToDark')"
             class="min-h-11 min-w-11 rounded-full sm:min-h-0 sm:min-w-0"
@@ -262,7 +262,7 @@
             size="lg"
             color="primary"
             variant="solid"
-            trailing-icon="i-lucide-arrow-right"
+            trailing-icon="i-kubai-arrow-right"
             class="min-h-12 justify-center rounded-full px-7 text-[15px] font-medium"
           >
             {{ primaryCta.label }}
@@ -394,7 +394,7 @@
               size="md"
               color="neutral"
               variant="outline"
-              trailing-icon="i-lucide-arrow-right"
+              trailing-icon="i-kubai-arrow-right"
               class="shrink-0 self-start rounded-full px-5 sm:self-auto"
               data-testid="home-pricing-view-all"
             >
@@ -474,7 +474,7 @@
                   size="md"
                   color="neutral"
                   variant="outline"
-                  leading-icon="i-lucide-key-round"
+                  leading-icon="i-kubai-key-round"
                   class="rounded-full px-5"
                 >
                   {{ keyAction.label }}
@@ -501,7 +501,7 @@
                     size="xs"
                     color="neutral"
                     variant="ghost"
-                    :icon="copiedField === 'baseUrl' ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :icon="copiedField === 'baseUrl' ? 'i-kubai-check' : 'i-kubai-copy'"
                     :aria-label="copiedField === 'baseUrl' ? t('common.copied') : t('common.copy')"
                     @click="copyExample('baseUrl', sdkBaseUrl)"
                   >
@@ -559,7 +559,7 @@
                   @click="copyExample('endpoint', activeProtocolEndpointUrl)"
                 >
                   <span class="min-w-0 truncate underline decoration-dotted underline-offset-4">{{ activeProtocolEndpointPath }}</span>
-                  <UIcon :name="copiedField === 'endpoint' ? 'i-lucide-check' : 'i-lucide-copy'" class="size-3 shrink-0" aria-hidden="true" />
+                  <UIcon :name="copiedField === 'endpoint' ? 'i-kubai-check' : 'i-kubai-copy'" class="size-3 shrink-0" aria-hidden="true" />
                 </button>
               </div>
 
@@ -592,7 +592,7 @@
                     size="xs"
                     color="neutral"
                     variant="ghost"
-                    :icon="copiedField === 'request' ? 'i-lucide-check' : 'i-lucide-copy'"
+                    :icon="copiedField === 'request' ? 'i-kubai-check' : 'i-kubai-copy'"
                     :aria-label="copiedField === 'request' ? t('common.copied') : t('common.copy')"
                     @click="copyExample('request', requestExample)"
                   >
@@ -610,7 +610,7 @@
                   color="neutral"
                   variant="link"
                   size="sm"
-                  trailing-icon="i-lucide-arrow-up-right"
+                  trailing-icon="i-kubai-arrow-up-right"
                   class="px-0 text-[14px]"
                 >
                   {{ t('home.quickStart.request.docs') }}
@@ -642,7 +642,7 @@
             size="md"
             color="neutral"
             variant="outline"
-            trailing-icon="i-lucide-arrow-right"
+            trailing-icon="i-kubai-arrow-right"
             class="shrink-0 self-start rounded-full px-5 sm:self-auto"
           >
             {{ t('home.agentSetup.viewAll') }}
@@ -695,7 +695,7 @@
               size="sm"
               color="neutral"
               variant="link"
-              trailing-icon="i-lucide-arrow-right"
+              trailing-icon="i-kubai-arrow-right"
               class="shrink-0 px-0 text-[14px]"
             >
               {{ t('home.agentSetup.openMagpieConnect') }}
@@ -707,7 +707,7 @@
               size="sm"
               color="neutral"
               variant="link"
-              trailing-icon="i-lucide-arrow-right"
+              trailing-icon="i-kubai-arrow-right"
               class="shrink-0 px-0 text-[14px]"
             >
               {{ t('home.agentSetup.openCcSwitchGuide') }}

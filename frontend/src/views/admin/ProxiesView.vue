@@ -8,7 +8,7 @@
           :description="t('admin.proxies.description')"
         >
           <template #actions>
-            <UButton icon="i-lucide-plus" :label="t('admin.proxies.createProxy')" @click="showCreateModal = true" />
+            <UButton icon="i-kubai-plus" :label="t('admin.proxies.createProxy')" @click="showCreateModal = true" />
           </template>
         </AdminPageHeader>
         <!-- Toolbar row (template customers page) -->
@@ -25,7 +25,7 @@
               data-lpignore="true"
               data-1p-ignore="true"
               data-form-type="other"
-              icon="i-lucide-search"
+              icon="i-kubai-search"
               :placeholder="t('admin.proxies.searchProxies')"
               class="w-56 sm:w-64"
               @update:model-value="handleSearch"
@@ -52,7 +52,7 @@
               v-if="selectedCount > 0"
               color="error"
               variant="subtle"
-              icon="i-lucide-trash"
+              icon="i-kubai-trash"
               :label="t('common.delete')"
               :title="t('admin.proxies.batchDeleteAction')"
               @click="openBatchDelete"
@@ -64,7 +64,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
               :disabled="loading"
               :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
@@ -75,7 +75,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-play"
+              icon="i-kubai-play"
               :disabled="batchTesting || loading"
               :ui="{ leadingIcon: batchTesting ? 'animate-pulse' : '' }"
               :title="t('admin.proxies.testConnection')"
@@ -83,13 +83,13 @@
               @click="handleBatchTest"
             />
             <UDropdownMenu :items="toolbarMenuItems" :content="{ align: 'end' }">
-              <UButton color="neutral" variant="outline" trailing-icon="i-lucide-chevron-down" :label="t('common.more')" />
+              <UButton color="neutral" variant="outline" trailing-icon="i-kubai-chevron-down" :label="t('common.more')" />
             </UDropdownMenu>
             <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
               <UButton
                 color="neutral"
                 variant="outline"
-                trailing-icon="i-lucide-settings-2"
+                trailing-icon="i-kubai-settings"
                 :title="t('admin.proxies.displayColumns')"
                 :aria-label="t('admin.proxies.displayColumns')"
               >
@@ -156,7 +156,7 @@
                   size="xs"
                   square
                   class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                  icon="i-lucide-copy"
+                  icon="i-kubai-copy"
                   :title="t('admin.proxies.copyProxyUrl')"
                   :aria-label="t('admin.proxies.copyProxyUrl')"
                   @click.stop="copyProxyUrl(row)"
@@ -180,7 +180,7 @@
                 size="xs"
                 square
                 class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
-                :icon="visiblePasswordIds.has(row.id) ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="visiblePasswordIds.has(row.id) ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-label="t('admin.proxies.password')"
                 @click.stop="visiblePasswordIds.has(row.id) ? visiblePasswordIds.delete(row.id) : visiblePasswordIds.add(row.id)"
               />
@@ -280,8 +280,8 @@
                 @click="handleTestConnection(row)"
               >
                 <template #icon>
-                  <UIcon v-if="testingProxyIds.has(row.id)" name="i-lucide-loader-circle" class="size-4 animate-spin" />
-                  <UIcon v-else name="i-lucide-circle-check" class="size-4" />
+                  <UIcon v-if="testingProxyIds.has(row.id)" name="i-kubai-loader-circle" class="size-4 animate-spin" />
+                  <UIcon v-else name="i-kubai-circle-check" class="size-4" />
                 </template>
               </AdminRowAction>
               <AdminRowAction :label="t('common.edit')" icon="edit" tone="primary" @click="handleEdit(row)" />
@@ -378,7 +378,7 @@
                 color="neutral"
                 variant="link"
                 size="sm"
-                :icon="createPasswordVisible ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="createPasswordVisible ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-label="t('admin.proxies.password')"
                 @click="createPasswordVisible = !createPasswordVisible"
               />
@@ -408,7 +408,7 @@
             variant="link"
             size="sm"
             class="self-start px-0"
-            trailing-icon="i-lucide-chevron-down"
+            trailing-icon="i-kubai-chevron-down"
             :label="t('admin.proxies.advancedOptions')"
             :ui="{ trailingIcon: 'group-data-[state=open]:rotate-180 transition-transform' }"
           />
@@ -438,15 +438,15 @@
         </UFormField>
         <div v-if="batchParseResult.total > 0" class="flex flex-wrap items-center gap-4 text-sm">
           <span class="flex items-center gap-1.5 text-default">
-            <UIcon name="i-lucide-circle-check" class="size-4 text-success" />
+            <UIcon name="i-kubai-circle-check" class="size-4 text-success" />
             {{ t('admin.proxies.parsedCount', { count: batchParseResult.valid }) }}
           </span>
           <span v-if="batchParseResult.invalid > 0" class="flex items-center gap-1.5 text-warning">
-            <UIcon name="i-lucide-circle-alert" class="size-4" />
+            <UIcon name="i-kubai-circle-alert" class="size-4" />
             {{ t('admin.proxies.invalidCount', { count: batchParseResult.invalid }) }}
           </span>
           <span v-if="batchParseResult.duplicate > 0" class="flex items-center gap-1.5 text-muted">
-            <UIcon name="i-lucide-copy" class="size-4" />
+            <UIcon name="i-kubai-copy" class="size-4" />
             {{ t('admin.proxies.duplicateCount', { count: batchParseResult.duplicate }) }}
           </span>
         </div>
@@ -518,7 +518,7 @@
                 color="neutral"
                 variant="link"
                 size="sm"
-                :icon="editPasswordVisible ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="editPasswordVisible ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-label="t('admin.proxies.password')"
                 @click="editPasswordVisible = !editPasswordVisible"
               />
@@ -551,7 +551,7 @@
             variant="link"
             size="sm"
             class="self-start px-0"
-            trailing-icon="i-lucide-chevron-down"
+            trailing-icon="i-kubai-chevron-down"
             :label="t('admin.proxies.advancedOptions')"
             :ui="{ trailingIcon: 'group-data-[state=open]:rotate-180 transition-transform' }"
           />
@@ -785,8 +785,8 @@ const { visibleColumns, menuItems: columnMenuItems } = useListColumnMenu({
 })
 
 const createModeTabs = computed(() => [
-  { label: t('admin.proxies.standardAdd'), value: 'standard', icon: 'i-lucide-plus' },
-  { label: t('admin.proxies.batchAdd'), value: 'batch', icon: 'i-lucide-list' }
+  { label: t('admin.proxies.standardAdd'), value: 'standard', icon: 'i-kubai-plus' },
+  { label: t('admin.proxies.batchAdd'), value: 'batch', icon: 'i-kubai-list' }
 ])
 
 const fallbackModeOptions = computed(() => [
@@ -797,31 +797,31 @@ const fallbackModeOptions = computed(() => [
 
 // Filter options
 const protocolOptions = computed(() => [
-  { value: '', label: t('admin.proxies.allProtocols'), icon: 'i-lucide-layers' },
-  { value: 'http', label: 'HTTP', icon: 'i-lucide-globe' },
-  { value: 'https', label: 'HTTPS', icon: 'i-lucide-lock', iconClass: 'text-emerald-500' },
-  { value: 'socks5', label: 'SOCKS5', icon: 'i-lucide-shield', iconClass: 'text-primary' },
-  { value: 'socks5h', label: 'SOCKS5H', icon: 'i-lucide-shield-check', iconClass: 'text-primary' }
+  { value: '', label: t('admin.proxies.allProtocols'), icon: 'i-kubai-layers' },
+  { value: 'http', label: 'HTTP', icon: 'i-kubai-globe' },
+  { value: 'https', label: 'HTTPS', icon: 'i-kubai-lock', iconClass: 'text-emerald-500' },
+  { value: 'socks5', label: 'SOCKS5', icon: 'i-kubai-shield', iconClass: 'text-primary' },
+  { value: 'socks5h', label: 'SOCKS5H', icon: 'i-kubai-shield-check', iconClass: 'text-primary' }
 ])
 
 const statusOptions = computed(() => [
-  { value: '', label: t('admin.proxies.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' },
-  { value: 'expired', label: t('admin.proxies.expired'), icon: 'i-lucide-calendar-off' }
+  { value: '', label: t('admin.proxies.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-kubai-circle-slash' },
+  { value: 'expired', label: t('admin.proxies.expired'), icon: 'i-kubai-calendar-off' }
 ])
 
 // Form options
 const protocolSelectOptions = computed(() => [
-  { value: 'http', label: t('admin.proxies.protocols.http'), icon: 'i-lucide-globe' },
-  { value: 'https', label: t('admin.proxies.protocols.https'), icon: 'i-lucide-lock', iconClass: 'text-emerald-500' },
-  { value: 'socks5', label: t('admin.proxies.protocols.socks5'), icon: 'i-lucide-shield', iconClass: 'text-primary' },
-  { value: 'socks5h', label: t('admin.proxies.protocols.socks5h'), icon: 'i-lucide-shield-check', iconClass: 'text-primary' }
+  { value: 'http', label: t('admin.proxies.protocols.http'), icon: 'i-kubai-globe' },
+  { value: 'https', label: t('admin.proxies.protocols.https'), icon: 'i-kubai-lock', iconClass: 'text-emerald-500' },
+  { value: 'socks5', label: t('admin.proxies.protocols.socks5'), icon: 'i-kubai-shield', iconClass: 'text-primary' },
+  { value: 'socks5h', label: t('admin.proxies.protocols.socks5h'), icon: 'i-kubai-shield-check', iconClass: 'text-primary' }
 ])
 
 const editStatusOptions = computed(() => [
-  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-lucide-circle-slash' }
+  { value: 'active', label: t('admin.accounts.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'inactive', label: t('admin.accounts.status.inactive'), icon: 'i-kubai-circle-slash' }
 ])
 
 interface AdminProxiesInitCache {
@@ -1896,16 +1896,16 @@ const toolbarMenuItems = computed<DropdownMenuItem[][]>(() => [
   [
     {
       label: t('admin.proxies.batchQualityCheck'),
-      icon: 'i-lucide-shield-check',
+      icon: 'i-kubai-shield-check',
       disabled: batchQualityChecking.value || loading.value,
       onSelect: () => handleBatchQualityCheck()
     }
   ],
   [
-    { label: t('admin.proxies.dataImport'), icon: 'i-lucide-upload', onSelect: () => { showImportData.value = true } },
+    { label: t('admin.proxies.dataImport'), icon: 'i-kubai-upload', onSelect: () => { showImportData.value = true } },
     {
       label: selectedCount.value > 0 ? t('admin.proxies.dataExportSelected') : t('admin.proxies.dataExport'),
-      icon: 'i-lucide-download',
+      icon: 'i-kubai-download',
       onSelect: () => { showExportDataDialog.value = true }
     }
   ]
@@ -1916,12 +1916,12 @@ const rowMenuItems = (row: Proxy): DropdownMenuItem[][] => [
   [
     {
       label: t('admin.proxies.qualityCheck'),
-      icon: 'i-lucide-shield',
+      icon: 'i-kubai-shield',
       disabled: qualityCheckingProxyIds.value.has(row.id),
       onSelect: () => handleQualityCheck(row)
     }
   ],
-  [{ label: t('common.delete'), icon: 'i-lucide-trash', color: 'error', onSelect: () => handleDelete(row) }]
+  [{ label: t('common.delete'), icon: 'i-kubai-trash', color: 'error', onSelect: () => handleDelete(row) }]
 ]
 
 const qualityColumns = computed<TableColumn<ProxyQualityCheckItem>[]>(() => [

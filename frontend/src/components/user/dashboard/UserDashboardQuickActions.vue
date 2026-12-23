@@ -20,12 +20,12 @@ const aiToolsEnabled = computed(() => (getActivePinia() ? isFeatureFlagEnabled(F
 
 const items = computed<DashboardQuickLink[]>(() => {
   const all: DashboardQuickLink[] = [
-    { label: t('dashboard.createApiKey'), to: '/keys?create=1', icon: 'i-lucide-key-round' },
-    { label: t('connectHub.title'), to: '/connect/magpie', icon: 'i-lucide-feather', primary: true },
-    ...(aiToolsEnabled.value ? [{ label: t('dashboard.infiniteCanvas'), to: '/infinite-canvas', icon: 'i-lucide-layout-grid' }] : []),
-    { label: t('dashboard.viewUsage'), to: '/usage', icon: 'i-lucide-chart-column' },
-    ...(aiToolsEnabled.value && canUseBatchImage.value ? [{ label: t('dashboard.batchImageAgent'), to: '/batch-image', icon: 'i-lucide-sparkles' }] : []),
-    { label: t('dashboard.redeemCode'), to: '/redeem', icon: 'i-lucide-gift' },
+    { label: t('dashboard.createApiKey'), to: '/keys?create=1', icon: 'i-kubai-key-round' },
+    { label: t('connectHub.title'), to: '/connect/magpie', icon: 'i-kubai-feather', primary: true },
+    ...(aiToolsEnabled.value ? [{ label: t('dashboard.infiniteCanvas'), to: '/infinite-canvas', icon: 'i-kubai-layout-grid' }] : []),
+    { label: t('dashboard.viewUsage'), to: '/usage', icon: 'i-kubai-chart-column-increasing' },
+    ...(aiToolsEnabled.value && canUseBatchImage.value ? [{ label: t('dashboard.batchImageAgent'), to: '/batch-image', icon: 'i-kubai-sparkles' }] : []),
+    { label: t('dashboard.redeemCode'), to: '/redeem', icon: 'i-kubai-gift' },
   ]
   // Simple mode redirects these routes back to the dashboard, so offering the
   // card reads as a dead click; the sidebar hides the same entries (#400).

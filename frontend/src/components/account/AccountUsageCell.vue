@@ -96,7 +96,7 @@
           >
             {{ t('admin.accounts.usageWindow.passiveSampled') }}
           </span>
-          <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" class="px-1.5" :loading="activeQueryLoading" :disabled="activeQueryLoading" :label="t('admin.accounts.usageWindow.activeQuery')" @click="loadActiveUsage" />
+          <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-rotate-cw" class="px-1.5" :loading="activeQueryLoading" :disabled="activeQueryLoading" :label="t('admin.accounts.usageWindow.activeQuery')" @click="loadActiveUsage" />
         </template>
       </ClaudeResetCreditsCell>
     </template>
@@ -160,7 +160,7 @@
         -->
         <OpenAIQuotaResetCell :account="account" @account-updated="handleQuotaResetAccountUpdated">
           <template #pre-actions>
-            <UButton color="neutral" variant="ghost" size="xs" icon="i-lucide-refresh-cw" class="px-1.5" :loading="activeQueryLoading" :disabled="activeQueryLoading" :label="t('admin.accounts.usageWindow.activeQuery')" @click="loadActiveUsage" />
+            <UButton color="neutral" variant="ghost" size="xs" icon="i-kubai-rotate-cw" class="px-1.5" :loading="activeQueryLoading" :disabled="activeQueryLoading" :label="t('admin.accounts.usageWindow.activeQuery')" @click="loadActiveUsage" />
           </template>
         </OpenAIQuotaResetCell>
       </div>
@@ -200,7 +200,7 @@
             class="relative inline-flex cursor-help text-error [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3 [@media(pointer:coarse)]:after:content-['']"
             :aria-label="t('admin.accounts.ineligibleWarning')"
           >
-            <UIcon name="i-lucide-circle-alert" class="size-3.5" />
+            <UIcon name="i-kubai-circle-alert" class="size-3.5" />
           </span>
           <template #content>
             <p class="w-80 max-w-[calc(100vw-2rem)] px-3 py-2 text-xs leading-relaxed text-default">{{ t('admin.accounts.ineligibleWarning') }}</p>
@@ -288,11 +288,11 @@
         />
 
         <div v-if="aiCreditsDisplay" class="mt-1 text-xs text-muted">
-          <UIcon name="i-lucide-credit-card" class="me-1 inline size-3 align-[-2px] text-dimmed" />{{ t('admin.accounts.aiCreditsBalance') }}: {{ aiCreditsDisplay }}
+          <UIcon name="i-kubai-credit-card" class="me-1 inline size-3 align-[-2px] text-dimmed" />{{ t('admin.accounts.aiCreditsBalance') }}: {{ aiCreditsDisplay }}
         </div>
       </div>
       <div v-else-if="aiCreditsDisplay" class="text-xs text-muted">
-        <UIcon name="i-lucide-credit-card" class="me-1 inline size-3 align-[-2px] text-dimmed" />{{ t('admin.accounts.aiCreditsBalance') }}: {{ aiCreditsDisplay }}
+        <UIcon name="i-kubai-credit-card" class="me-1 inline size-3 align-[-2px] text-dimmed" />{{ t('admin.accounts.aiCreditsBalance') }}: {{ aiCreditsDisplay }}
       </div>
       <div v-else class="text-xs text-dimmed">-</div>
     </template>
@@ -423,7 +423,7 @@
             class="relative inline-flex cursor-help text-dimmed hover:text-muted [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3 [@media(pointer:coarse)]:after:content-['']"
             :aria-label="t('admin.accounts.gemini.quotaPolicy.title')"
           >
-            <UIcon name="i-lucide-circle-help" class="size-3.5" />
+            <UIcon name="i-kubai-circle-help" class="size-3.5" />
           </span>
           <template #content>
             <div class="w-80 max-w-[calc(100vw-2rem)] space-y-1 px-3 py-2 text-xs leading-relaxed text-default">

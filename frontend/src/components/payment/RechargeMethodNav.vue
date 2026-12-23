@@ -50,7 +50,7 @@
         </span>
         <UIcon
           v-if="ch.id !== active"
-          name="i-lucide-chevron-right"
+          name="i-kubai-chevron-right"
           class="size-4 shrink-0 text-dimmed transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-toned motion-reduce:transform-none"
           aria-hidden="true"
         />
@@ -99,7 +99,7 @@ const channels = computed<ChannelItem[]>(() => {
     list.push({
       id: 'payment',
       to: '/purchase',
-      icon: 'i-lucide-credit-card',
+      icon: 'i-kubai-credit-card',
       title: t('billing.rechargeChannels.onlineTitle'),
       desc: t('billing.rechargeChannels.onlineDesc'),
       activeIconClass: 'bg-primary/14 text-primary',
@@ -110,7 +110,7 @@ const channels = computed<ChannelItem[]>(() => {
     list.push({
       id: 'crypto',
       to: '/deposit',
-      icon: 'i-lucide-wallet',
+      icon: 'i-kubai-wallet',
       title: t('billing.rechargeChannels.usdtTitle'),
       desc: t('billing.rechargeChannels.usdtDesc'),
       activeIconClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
@@ -121,7 +121,7 @@ const channels = computed<ChannelItem[]>(() => {
     list.push({
       id: 'redeem',
       to: '/redeem',
-      icon: 'i-lucide-gift',
+      icon: 'i-kubai-gift',
       title: t('billing.rechargeChannels.redeemTitle'),
       desc: t('billing.rechargeChannels.redeemDesc'),
       activeIconClass: 'bg-violet-500/15 text-violet-600 dark:text-violet-400',

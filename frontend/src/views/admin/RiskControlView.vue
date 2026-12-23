@@ -2,14 +2,14 @@
   <AppLayout>
     <div class="flex flex-col gap-6">
       <div v-if="loading" class="flex items-center justify-center py-16">
-        <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-muted" />
+        <UIcon name="i-kubai-loader-circle" class="size-8 animate-spin text-muted" />
       </div>
 
       <template v-else>
         <AdminPageHeader :title="t('admin.riskControl.title')" :description="t('admin.riskControl.description')">
           <template #actions>
-            <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" :loading="statusLoading" :disabled="statusLoading" :label="t('admin.riskControl.refreshStatus')" @click="loadStatus(false)" />
-            <UButton v-if="!routed" icon="i-lucide-settings" :label="t('admin.riskControl.openSettings')" @click="openSettings" />
+            <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" :loading="statusLoading" :disabled="statusLoading" :label="t('admin.riskControl.refreshStatus')" @click="loadStatus(false)" />
+            <UButton v-if="!routed" icon="i-kubai-settings" :label="t('admin.riskControl.openSettings')" @click="openSettings" />
           </template>
         </AdminPageHeader>
         <PageToolbar v-if="routed"><template #left><UNavigationMenu :items="riskNavItems" highlight class="-mx-1" /></template></PageToolbar>
@@ -23,7 +23,7 @@
             role="status"
             color="warning"
             variant="subtle"
-            icon="i-lucide-triangle-alert"
+            icon="i-kubai-triangle-alert"
             :title="t('admin.riskControl.engineUnavailable')"
           />
         </div>
@@ -61,7 +61,7 @@
           <UCard v-show="showPart('overview')" data-test="pre-block-sync-card" :ui="{ header: 'flex items-start justify-between gap-3' }">
             <template #header>
               <div class="min-w-0">
-                <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.preBlockSyncStatus') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-lucide-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.preBlockSyncHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.preBlockSyncHint') }}</p></template></UPopover></div>
+                <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.preBlockSyncStatus') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-kubai-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.preBlockSyncHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.preBlockSyncHint') }}</p></template></UPopover></div>
               </div>
               <UBadge color="neutral" variant="subtle" class="shrink-0">{{ modeLabel(status?.mode ?? configForm.mode) }}</UBadge>
             </template>
@@ -77,7 +77,7 @@
           <UCard v-show="showPart('keys')" data-test="pre-block-api-key-load-card" :ui="{ header: 'flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between' }">
             <template #header>
               <div class="min-w-0">
-                <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.preBlockAPIKeyLoad') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-lucide-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.preBlockAPIKeyLoadHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.preBlockAPIKeyLoadHint') }}</p></template></UPopover></div>
+                <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.preBlockAPIKeyLoad') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-kubai-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.preBlockAPIKeyLoadHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.preBlockAPIKeyLoadHint') }}</p></template></UPopover></div>
               </div>
               <p class="shrink-0 text-xs text-muted lg:max-w-xs lg:text-right">{{ preBlockAPIKeyLoadSummaryText }}</p>
             </template>
@@ -127,7 +127,7 @@
         <UCard v-if="showWorkerRuntimeCard" v-show="showPart('overview')" :ui="{ header: 'flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between' }">
           <template #header>
             <div class="min-w-0">
-              <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.workerStatus') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-lucide-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.workerStatusHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.workerStatusHint') }}</p></template></UPopover></div>
+              <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.workerStatus') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-kubai-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.workerStatusHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.workerStatusHint') }}</p></template></UPopover></div>
             </div>
             <div class="flex flex-wrap items-center gap-2 text-xs text-muted">
               <span>{{ t('admin.riskControl.autoRefresh') }}</span>
@@ -193,14 +193,14 @@
 
         <section v-show="showPart('records')" class="flex flex-col gap-4">
           <div class="flex flex-col gap-1">
-            <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.records') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-lucide-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.recordsHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.recordsHint') }}</p></template></UPopover></div>
+            <div class="flex items-center gap-1"><h2 class="font-semibold text-highlighted">{{ t('admin.riskControl.records') }}</h2><UPopover :content="{ align: 'start', side: 'bottom' }"><UButton icon="i-kubai-info" color="neutral" variant="ghost" size="xs" square class="text-dimmed"><span class="sr-only">{{ t('admin.riskControl.recordsHint') }}</span></UButton><template #content><p class="max-w-sm p-3 text-sm text-pretty text-muted">{{ t('admin.riskControl.recordsHint') }}</p></template></UPopover></div>
           </div>
 
           <div class="flex flex-wrap items-center justify-between gap-1.5">
             <UInput
               v-model.trim="filters.search"
               type="search"
-              icon="i-lucide-search"
+              icon="i-kubai-search"
               class="w-full sm:w-60"
               :placeholder="t('admin.riskControl.filters.search')"
               @keyup.enter="reloadLogsFromFirstPage"
@@ -212,12 +212,12 @@
               <UInput v-model="filters.from" type="datetime-local" class="w-full sm:w-auto" :title="t('admin.riskControl.filters.from')" :aria-label="t('admin.riskControl.filters.from')" @change="reloadLogsFromFirstPage" />
               <UInput v-model="filters.to" type="datetime-local" class="w-full sm:w-auto" :title="t('admin.riskControl.filters.to')" :aria-label="t('admin.riskControl.filters.to')" @change="reloadLogsFromFirstPage" />
               <UDropdownMenu :items="logColumnMenuItems" :content="{ align: 'end' }">
-                <UButton color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" :label="t('admin.accounts.viewColumns')" />
+                <UButton color="neutral" variant="outline" trailing-icon="i-kubai-settings" :label="t('admin.accounts.viewColumns')" />
               </UDropdownMenu>
               <UButton
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-refresh-cw"
+                icon="i-kubai-rotate-cw"
                 :loading="logsLoading"
                 :disabled="logsLoading"
                 :aria-label="t('admin.riskControl.refresh')"
@@ -228,7 +228,7 @@
           </div>
 
           <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 text-sm">
-            <UIcon name="i-lucide-list-filter" class="size-4 shrink-0 text-dimmed" />
+            <UIcon name="i-kubai-filter" class="size-4 shrink-0 text-dimmed" />
             <span class="font-medium text-default">{{ t('admin.riskControl.modelFilter') }}</span>
             <span class="truncate text-muted">{{ modelFilterSummary }}</span>
             <UBadge v-for="model in modelFilterPreviewModels" :key="model" color="neutral" variant="subtle" class="max-w-[180px] font-mono">{{ model }}</UBadge>
@@ -305,7 +305,7 @@
                   size="xs"
                   color="success"
                   variant="soft"
-                  icon="i-lucide-circle-check"
+                  icon="i-kubai-circle-check"
                   class="mt-1.5"
                   :loading="unbanningUserID === row.original.user_id"
                   :disabled="unbanningUserID === row.original.user_id"
@@ -326,7 +326,7 @@
               <UButton
                 color="neutral"
                 variant="ghost"
-                trailing-icon="i-lucide-eye"
+                trailing-icon="i-kubai-eye"
                 class="w-48 max-w-48 min-w-0 justify-between font-normal"
                 :ui="{ label: 'truncate', trailingIcon: 'text-dimmed' }"
                 :title="inputSummaryText(row.original)"
@@ -378,7 +378,7 @@
                 role="status"
                 color="warning"
                 variant="subtle"
-                icon="i-lucide-triangle-alert"
+                icon="i-kubai-triangle-alert"
                 :description="t('admin.riskControl.typeSafeNotice')"
               />
               <USeparator />
@@ -412,7 +412,7 @@
             <UPageCard variant="subtle">
               <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                 <div class="flex items-start gap-3">
-                  <UIcon name="i-lucide-key-round" class="mt-0.5 size-5 shrink-0 text-muted" />
+                  <UIcon name="i-kubai-key-round" class="mt-0.5 size-5 shrink-0 text-muted" />
                   <div>
                     <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.apiKeys') }}</p>
                     <p class="mt-1 max-w-3xl text-sm text-muted">{{ t('admin.riskControl.apiKeysHint', { count: configForm.api_key_count }) }}</p>
@@ -422,7 +422,7 @@
                   <UButton
                     color="neutral"
                     variant="outline"
-                    icon="i-lucide-flask-conical"
+                    icon="i-kubai-flask"
                     :disabled="apiKeyTesting || inputApiKeyCount === 0 || configForm.clear_api_key"
                     :label="apiKeyTesting ? t('admin.riskControl.testingApiKeys') : t('admin.riskControl.testInputApiKeys')"
                     @click="testApiKeys(true)"
@@ -430,7 +430,7 @@
                   <UButton
                     color="neutral"
                     variant="outline"
-                    icon="i-lucide-shield-check"
+                    icon="i-kubai-shield-check"
                     :disabled="apiKeyTesting || effectiveStoredApiKeyCount === 0 || pendingDeletedApiKeyCount > 0 || configForm.clear_api_key || configForm.api_keys_mode === 'replace'"
                     :label="storedApiKeyTestButtonText"
                     @click="testApiKeys(false)"
@@ -439,7 +439,7 @@
                     v-if="configForm.api_key_configured"
                     :color="configForm.clear_api_key ? 'neutral' : 'error'"
                     :variant="configForm.clear_api_key ? 'outline' : 'soft'"
-                    :icon="configForm.clear_api_key ? 'i-lucide-x' : 'i-lucide-trash-2'"
+                    :icon="configForm.clear_api_key ? 'i-kubai-x' : 'i-kubai-trash'"
                     :label="configForm.clear_api_key ? t('admin.riskControl.keepApiKey') : t('admin.riskControl.clearApiKey')"
                     @click="toggleClearApiKey"
                   />
@@ -490,7 +490,7 @@
                         size="xs"
                         color="neutral"
                         variant="ghost"
-                        icon="i-lucide-x"
+                        icon="i-kubai-x"
                         :label="t('admin.riskControl.clearAuditTest')"
                         @click="clearModerationTestInput"
                       />
@@ -509,7 +509,7 @@
                       accept="image/*"
                       :preview="false"
                       :interactive="false"
-                      icon="i-lucide-upload"
+                      icon="i-kubai-upload"
                       :label="t('admin.riskControl.auditTestImages')"
                       :description="t('admin.riskControl.auditTestImagesHint')"
                       class="w-full"
@@ -517,7 +517,7 @@
                       @update:model-value="handleModerationImageFiles"
                     >
                       <template #actions="{ open }">
-                        <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-plus" :label="t('admin.riskControl.addAuditTestImage')" @click="open()" />
+                        <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-plus" :label="t('admin.riskControl.addAuditTestImage')" @click="open()" />
                       </template>
                     </UFileUpload>
                     <div v-if="moderationTestImages.length > 0" class="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -531,7 +531,7 @@
                           size="xs"
                           color="neutral"
                           variant="solid"
-                          icon="i-lucide-x"
+                          icon="i-kubai-x"
                           class="absolute right-1.5 top-1.5 rounded-full"
                           :aria-label="t('common.remove')"
                           :title="t('common.remove')"
@@ -551,11 +551,9 @@
                     <UBadge color="neutral" variant="subtle" class="shrink-0">{{ t('admin.riskControl.apiKeyRows', { count: apiKeyRows.length }) }}</UBadge>
                   </div>
 
-                  <UEmpty
+                  <EmptyState
                     v-if="apiKeyRows.length === 0"
-                    variant="naked"
-                    size="sm"
-                    icon="i-lucide-info"
+                    icon="i-kubai-info"
                     :title="t('admin.riskControl.apiKeyHealthEmpty')"
                     :description="t('admin.riskControl.apiKeyHealthEmptyHint')"
                   />
@@ -584,7 +582,7 @@
                               size="xs"
                               color="neutral"
                               variant="ghost"
-                              :icon="isStoredApiKeyPendingDelete(row) ? 'i-lucide-undo-2' : 'i-lucide-trash-2'"
+                              :icon="isStoredApiKeyPendingDelete(row) ? 'i-kubai-undo-2' : 'i-kubai-trash'"
                               :aria-label="isStoredApiKeyPendingDelete(row) ? t('admin.riskControl.undoDeleteApiKey') : t('admin.riskControl.deleteApiKey')"
                               :title="isStoredApiKeyPendingDelete(row) ? t('admin.riskControl.undoDeleteApiKey') : t('admin.riskControl.deleteApiKey')"
                               @click="toggleDeleteStoredApiKey(row)"
@@ -602,7 +600,7 @@
                         size="xs"
                         color="neutral"
                         variant="link"
-                        :icon="apiKeyRowsExpanded ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                        :icon="apiKeyRowsExpanded ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
                         :label="apiKeyRowsExpanded ? t('admin.riskControl.collapseApiKeyRows') : t('admin.riskControl.expandApiKeyRows')"
                         @click="apiKeyRowsExpanded = !apiKeyRowsExpanded"
                       />
@@ -662,7 +660,7 @@
               </UFormField>
               <template v-if="!configForm.all_groups">
                 <USeparator />
-                <UInput v-model.trim="groupSearch" type="search" icon="i-lucide-search" class="w-full sm:max-w-sm" :placeholder="t('admin.riskControl.searchGroups')" />
+                <UInput v-model.trim="groupSearch" type="search" icon="i-kubai-search" class="w-full sm:max-w-sm" :placeholder="t('admin.riskControl.searchGroups')" />
                 <div class="grid max-h-[420px] grid-cols-1 gap-2 overflow-y-auto pr-1 md:grid-cols-2 xl:grid-cols-3">
                   <UCheckbox
                     v-for="group in filteredGroups"
@@ -732,7 +730,7 @@
                 <UButton
                   color="error"
                   variant="soft"
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   class="w-fit shrink-0"
                   :loading="hashActionLoading"
                   :disabled="hashActionLoading || (status?.flagged_hash_count ?? 0) === 0"
@@ -751,7 +749,7 @@
                 <UButton
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   class="shrink-0 justify-center"
                   :disabled="hashActionLoading || !isFlaggedHashInputValid"
                   :label="t('admin.riskControl.deleteFlaggedHash')"
@@ -806,14 +804,14 @@
             <UPageCard :title="t('admin.riskControl.riskThresholds')" :description="t('admin.riskControl.riskThresholdsHint')" variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
               <div class="flex flex-wrap items-center gap-2 lg:justify-end">
                 <UBadge color="neutral" variant="subtle">{{ engineLabel(configForm.engine) }}</UBadge>
-                <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" :label="t('admin.riskControl.riskThresholdReset')" @click="resetRiskThresholds" />
+                <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" :label="t('admin.riskControl.riskThresholdReset')" @click="resetRiskThresholds" />
               </div>
             </UPageCard>
             <UAlert
               v-if="configForm.engine === 'typesafe'"
               color="warning"
               variant="subtle"
-              icon="i-lucide-triangle-alert"
+              icon="i-kubai-triangle-alert"
               :description="t('admin.riskControl.typeSafeThresholds')"
             />
             <UPageCard variant="subtle" :ui="{ container: 'divide-y divide-default gap-0 sm:gap-0 py-2 sm:py-2' }">
@@ -897,7 +895,7 @@
               </UFormField>
               <USeparator />
               <div class="flex flex-wrap items-center gap-3 text-sm text-muted">
-                <UIcon name="i-lucide-database" class="size-5 text-dimmed" />
+                <UIcon name="i-kubai-database" class="size-5 text-dimmed" />
                 <span>{{ t('admin.riskControl.cleanupStats', { hit: status?.last_cleanup_deleted_hit ?? 0, nonHit: status?.last_cleanup_deleted_non_hit ?? 0 }) }}</span>
               </div>
             </UPageCard>
@@ -907,7 +905,7 @@
         <template #footer>
           <div class="flex justify-end gap-2">
             <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeSettings" />
-            <UButton icon="i-lucide-check" :loading="saving" :disabled="saving" :label="saving ? t('common.saving') : t('admin.riskControl.saveConfig')" @click="saveConfig" />
+            <UButton icon="i-kubai-check" :loading="saving" :disabled="saving" :label="saving ? t('common.saving') : t('admin.riskControl.saveConfig')" @click="saveConfig" />
           </div>
         </template>
       </component>
@@ -986,6 +984,7 @@ import { useI18n } from 'vue-i18n'
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { useSectionRoute } from './sysSectionRoute'
@@ -1218,9 +1217,9 @@ const settingsTabs = computed<Array<{ id: SettingsTab; label: string }>>(() => [
 ])
 
 const modeOptions = computed<SelectOption[]>(() => [
-  { value: 'pre_block', label: t('admin.riskControl.modePreBlock'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
-  { value: 'observe', label: t('admin.riskControl.modeObserve'), icon: 'i-lucide-eye', iconClass: 'text-amber-500' },
-  { value: 'off', label: t('admin.riskControl.modeOff'), icon: 'i-lucide-circle-slash' },
+  { value: 'pre_block', label: t('admin.riskControl.modePreBlock'), icon: 'i-kubai-shield-ban', iconClass: 'text-error' },
+  { value: 'observe', label: t('admin.riskControl.modeObserve'), icon: 'i-kubai-eye', iconClass: 'text-amber-500' },
+  { value: 'off', label: t('admin.riskControl.modeOff'), icon: 'i-kubai-circle-slash' },
 ])
 
 const keywordBlockingModeOptions = computed<Array<{ value: KeywordBlockingMode; label: string; description: string }>>(() => {
@@ -1274,9 +1273,9 @@ type KeywordNoticeView = {
 }
 
 const keywordNoticeTones = {
-  info: { icon: 'i-lucide-info', color: 'neutral' as BadgeColor },
-  observe: { icon: 'i-lucide-eye', color: 'info' as BadgeColor },
-  warning: { icon: 'i-lucide-triangle-alert', color: 'warning' as BadgeColor },
+  info: { icon: 'i-kubai-info', color: 'neutral' as BadgeColor },
+  observe: { icon: 'i-kubai-eye', color: 'info' as BadgeColor },
+  warning: { icon: 'i-kubai-triangle-alert', color: 'warning' as BadgeColor },
 }
 
 const keywordNotice = computed<KeywordNoticeView>(() => {
@@ -1342,11 +1341,11 @@ const responseModeNotice = computed<KeywordNoticeView | null>(() => {
 })
 
 const resultOptions = computed<SelectOption[]>(() => [
-  { value: '', label: t('admin.riskControl.result.all'), icon: 'i-lucide-layers' },
-  { value: 'hit', label: t('admin.riskControl.result.hit'), icon: 'i-lucide-triangle-alert', iconClass: 'text-amber-500' },
-  { value: 'blocked', label: t('admin.riskControl.result.blocked'), icon: 'i-lucide-shield-ban', iconClass: 'text-error' },
-  { value: 'pass', label: t('admin.riskControl.result.pass'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'error', label: t('admin.riskControl.result.error'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
+  { value: '', label: t('admin.riskControl.result.all'), icon: 'i-kubai-layers' },
+  { value: 'hit', label: t('admin.riskControl.result.hit'), icon: 'i-kubai-triangle-alert', iconClass: 'text-amber-500' },
+  { value: 'blocked', label: t('admin.riskControl.result.blocked'), icon: 'i-kubai-shield-ban', iconClass: 'text-error' },
+  { value: 'pass', label: t('admin.riskControl.result.pass'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'error', label: t('admin.riskControl.result.error'), icon: 'i-kubai-circle-x', iconClass: 'text-error' },
 ])
 
 const endpointOptions = computed<SelectOption[]>(() => [
@@ -1486,7 +1485,7 @@ const overviewItems = computed<OverviewItem[]>(() => [
     meta: runtimeMode.value === 'off'
       ? modeLabel(runtimeMode.value)
       : `${modeLabel(runtimeMode.value)} · ${keywordBlockingModeLabel(activeKeywordBlockingMode.value)}`,
-    icon: 'i-lucide-shield',
+    icon: 'i-kubai-shield',
     badge: runtimeBadgeText.value,
     badgeColor: runtimeBadgeColor.value,
   },
@@ -1495,21 +1494,21 @@ const overviewItems = computed<OverviewItem[]>(() => [
     label: t('admin.riskControl.overview.apiKey'),
     value: configForm.api_key_configured ? t('admin.riskControl.apiKeyCount', { count: configForm.api_key_count }) : t('admin.riskControl.notConfigured'),
     meta: configForm.api_key_configured ? apiKeyHealthSummary.value || configForm.model || '-' : configForm.model || '-',
-    icon: 'i-lucide-key-round',
+    icon: 'i-kubai-key-round',
   },
   {
     key: 'scope',
     label: t('admin.riskControl.overview.groupScope'),
     value: configForm.all_groups ? t('admin.riskControl.allGroups') : selectedGroupCount.value,
     meta: modelFilterSummary.value,
-    icon: 'i-lucide-users',
+    icon: 'i-kubai-users',
   },
   {
     key: 'logs',
     label: t('admin.riskControl.overview.logs'),
     value: formatNumber(pagination.total),
     meta: t('admin.riskControl.overview.currentFilter'),
-    icon: 'i-lucide-file-text',
+    icon: 'i-kubai-file-text',
   },
 ])
 
@@ -2028,10 +2027,10 @@ const showPart = (part: RiskSection) => !routed || riskSection.value === part
 const settingsInline = computed(() => routed && riskSection.value === 'settings')
 const statLink = (key: string) => key === 'logs' ? sectionTo('records') : key === 'api-key' ? sectionTo('keys') : undefined
 const riskNavItems = computed(() => [
-  { label: locale.value.startsWith('zh') ? '概览' : 'Overview', icon: 'i-lucide-layout-dashboard', to: sectionTo('overview') },
-  { label: t('admin.riskControl.records'), icon: 'i-lucide-list', to: sectionTo('records') },
-  { label: t('admin.riskControl.preBlockAPIKeyLoad'), icon: 'i-lucide-key-round', to: sectionTo('keys') },
-  { label: t('admin.riskControl.openSettings'), icon: 'i-lucide-settings', to: sectionTo('settings') },
+  { label: locale.value.startsWith('zh') ? '概览' : 'Overview', icon: 'i-kubai-layout-dashboard', to: sectionTo('overview') },
+  { label: t('admin.riskControl.records'), icon: 'i-kubai-list', to: sectionTo('records') },
+  { label: t('admin.riskControl.preBlockAPIKeyLoad'), icon: 'i-kubai-key-round', to: sectionTo('keys') },
+  { label: t('admin.riskControl.openSettings'), icon: 'i-kubai-settings', to: sectionTo('settings') },
 ])
 // The settings sub-page renders the dialog's content in the page (same default and footer slots).
 const InlineSettingsShell = defineComponent({

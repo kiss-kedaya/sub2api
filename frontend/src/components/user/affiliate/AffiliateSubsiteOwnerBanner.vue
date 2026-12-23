@@ -6,7 +6,7 @@
     <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
       <div class="flex min-w-0 items-start gap-3">
         <div class="icon-orb-primary mt-0.5 flex size-10 shrink-0 items-center justify-center" aria-hidden="true">
-          <UIcon name="i-lucide-layers" class="size-5" />
+          <UIcon name="i-kubai-layers" class="size-5" />
         </div>
         <div class="min-w-0 space-y-1">
           <h2 class="text-base font-semibold text-highlighted">
@@ -21,7 +21,7 @@
       <div class="grid grid-cols-1 gap-2 sm:flex sm:shrink-0 sm:flex-wrap sm:items-center">
         <UButton
           color="primary"
-          icon="i-lucide-banknote-arrow-up"
+          icon="i-kubai-banknote"
           class="min-h-11 justify-center sm:min-h-0"
           :label="t('partnerAffiliateBanner.goWithdrawals')"
           data-testid="unified-banner-go-withdrawals"
@@ -30,7 +30,7 @@
         <UButton
           color="neutral"
           variant="outline"
-          icon="i-lucide-book-open-text"
+          icon="i-kubai-book-open-text"
           class="min-h-11 justify-center sm:min-h-0"
           :label="t('partnerAffiliateBanner.viewLedger')"
           data-testid="unified-banner-view-ledger"
@@ -67,7 +67,7 @@
         class="inline-flex items-center gap-1.5 rounded-xl border border-error/30 bg-error/10 px-3 py-1.5 text-xs"
         data-testid="unified-banner-debt-pill"
       >
-        <UIcon name="i-lucide-alert-triangle" class="size-3.5 shrink-0 text-error" aria-hidden="true" />
+        <UIcon name="i-kubai-triangle-alert" class="size-3.5 shrink-0 text-error" aria-hidden="true" />
         <span class="text-error">{{ t('partnerAffiliateBanner.debtLabel') }}</span>
         <span class="font-semibold tabular-nums text-error">
           {{ formatCurrency(summary.debt_balance) }}

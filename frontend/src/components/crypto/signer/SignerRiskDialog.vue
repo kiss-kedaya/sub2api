@@ -8,7 +8,7 @@
     @close="emit('close')"
   >
     <div class="signer-risk space-y-4 text-sm">
-      <UAlert color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="t('admin.crypto.signer.wizard.riskHint')" />
+      <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.crypto.signer.wizard.riskHint')" />
       <ol class="signer-risk__points space-y-2">
         <li v-for="(point, index) in displayPoints" :key="index" class="flex gap-3">
           <UBadge color="error" variant="outline" class="mt-0.5 h-6 shrink-0 font-mono">{{ index + 1 }}</UBadge>

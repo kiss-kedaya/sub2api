@@ -8,7 +8,7 @@
       v-if="disabledByPassthrough"
       color="warning"
       variant="subtle"
-      icon="i-lucide-triangle-alert"
+      icon="i-kubai-triangle-alert"
       :description="t('admin.accounts.openai.modelRestrictionDisabledByPassthrough')"
       class="mb-3"
     />
@@ -20,7 +20,7 @@
           :color="mode === 'whitelist' ? 'primary' : 'neutral'"
           :variant="mode === 'whitelist' ? 'solid' : 'ghost'"
           size="sm"
-          :icon="showModeIcons ? 'i-lucide-circle-check' : undefined"
+          :icon="showModeIcons ? 'i-kubai-circle-check' : undefined"
           block
           class="flex-1"
           type="button"
@@ -30,7 +30,7 @@
           :color="mode === 'mapping' ? 'primary' : 'neutral'"
           :variant="mode === 'mapping' ? 'solid' : 'ghost'"
           size="sm"
-          :icon="showModeIcons ? 'i-lucide-arrow-left-right' : undefined"
+          :icon="showModeIcons ? 'i-kubai-arrow-left-right' : undefined"
           block
           class="flex-1"
           type="button"
@@ -69,7 +69,7 @@
           v-if="!compactVariant"
           color="neutral"
           variant="subtle"
-          icon="i-lucide-info"
+          icon="i-kubai-info"
           :description="t('admin.accounts.mapRequestModels')"
           class="mb-3"
         />
@@ -101,7 +101,7 @@
                 class="flex-1"
               />
               <span v-if="compactVariant" class="text-muted">→</span>
-              <UIcon v-else name="i-lucide-arrow-right" class="size-4 flex-shrink-0 text-muted" />
+              <UIcon v-else name="i-kubai-arrow-right" class="size-4 flex-shrink-0 text-muted" />
               <UInput
                 v-model="mapping.to"
                 type="text"
@@ -115,7 +115,7 @@
                 variant="ghost"
                 square
                 size="sm"
-                icon="i-lucide-trash-2"
+                icon="i-kubai-trash"
                 :aria-label="t('admin.accounts.formActions.remove')"
                 type="button"
                 @click="emit('remove-mapping', index)"
@@ -147,7 +147,7 @@
           color="neutral"
           variant="soft"
           block
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           class="mb-3"
           type="button"
           @click="emit('add-mapping')"

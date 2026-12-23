@@ -90,7 +90,7 @@
                 class="pointer-events-none absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-inverted"
                 aria-hidden="true"
               >
-                <UIcon name="i-lucide-check" class="size-3" />
+                <UIcon name="i-kubai-check" class="size-3" />
               </span>
             </label>
           </div>
@@ -133,7 +133,7 @@
                 <span v-else class="text-sm text-muted">#{{ formData.group_ids[0] }}</span>
               </div>
               <UButton
-                icon="i-lucide-arrow-down"
+                icon="i-kubai-arrow-down"
                 type="button"
                 color="neutral"
                 variant="ghost"
@@ -145,7 +145,7 @@
                 @click="emit('move-smart-route', 0, 1)"
               />
               <UButton
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 type="button"
                 color="error"
                 variant="ghost"
@@ -169,7 +169,7 @@
                 color="neutral"
                 variant="outline"
                 block
-                trailing-icon="i-lucide-chevron-down"
+                trailing-icon="i-kubai-chevron-down"
                 :label="t('keys.smartRoutingOtherRoutes', { count: formData.group_ids.length - 1 })"
                 :ui="{ trailingIcon: 'transition-transform duration-200 ease-out motion-reduce:transition-none group-data-[state=open]:rotate-180' }"
                 data-test="smart-routes-toggle"
@@ -191,7 +191,7 @@
                       <span v-else class="text-sm text-muted">#{{ groupId }}</span>
                     </div>
                     <UButton
-                      icon="i-lucide-arrow-up"
+                      icon="i-kubai-arrow-up"
                       type="button"
                       color="neutral"
                       variant="ghost"
@@ -202,7 +202,7 @@
                       @click="emit('move-smart-route', offset + 1, -1)"
                     />
                     <UButton
-                      icon="i-lucide-arrow-down"
+                      icon="i-kubai-arrow-down"
                       type="button"
                       color="neutral"
                       variant="ghost"
@@ -213,7 +213,7 @@
                       @click="emit('move-smart-route', offset + 1, 1)"
                     />
                     <UButton
-                      icon="i-lucide-x"
+                      icon="i-kubai-x"
                       type="button"
                       color="error"
                       variant="ghost"
@@ -304,7 +304,7 @@
           @click="emit('update:createAdvancedOpen', !createAdvancedOpen)"
         >
           <UIcon
-            name="i-lucide-chevron-down"
+            name="i-kubai-chevron-down"
             class="key-more-chevron size-4 shrink-0"
             :class="createAdvancedOpen ? 'rotate-180' : ''"
           />
@@ -584,7 +584,7 @@
 
                 <!-- Reset Rate Limit button (edit mode only) -->
                 <div v-if="showEditModal && selectedKey && (selectedKey.rate_limit_5h > 0 || selectedKey.rate_limit_1d > 0 || selectedKey.rate_limit_7d > 0)">
-                  <UButton color="neutral" variant="outline" icon="i-lucide-rotate-ccw" @click="emit('confirm-reset-rate-limit')">
+                  <UButton color="neutral" variant="outline" icon="i-kubai-rotate-ccw" @click="emit('confirm-reset-rate-limit')">
                     {{ t('keys.resetRateLimitUsage') }}
                   </UButton>
                 </div>
@@ -620,10 +620,10 @@
                 <Select
                   v-model="formData.anthropic_cache_ttl_mode"
                   :options="[
-                    { value: 'inherit', label: t('keys.anthropicCacheTtlInherit'), icon: 'i-lucide-sparkles' },
-                    { value: 'off', label: t('keys.anthropicCacheTtlOff'), icon: 'i-lucide-circle-slash' },
-                    { value: '1h', label: t('keys.anthropicCacheTtl1h'), icon: 'i-lucide-clock', iconClass: 'text-primary' },
-                    { value: '5m', label: t('keys.anthropicCacheTtl5m'), icon: 'i-lucide-timer' },
+                    { value: 'inherit', label: t('keys.anthropicCacheTtlInherit'), icon: 'i-kubai-sparkles' },
+                    { value: 'off', label: t('keys.anthropicCacheTtlOff'), icon: 'i-kubai-circle-slash' },
+                    { value: '1h', label: t('keys.anthropicCacheTtl1h'), icon: 'i-kubai-clock', iconClass: 'text-primary' },
+                    { value: '5m', label: t('keys.anthropicCacheTtl5m'), icon: 'i-kubai-timer' },
                   ]"
                 />
               </UFormField>

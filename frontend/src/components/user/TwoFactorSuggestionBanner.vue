@@ -2,7 +2,7 @@
   <UBanner
     v-if="visible"
     color="info"
-    icon="i-lucide-shield-check"
+    icon="i-kubai-shield-check"
     :close="{
       color: 'neutral',
       variant: 'ghost',

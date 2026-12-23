@@ -659,8 +659,8 @@ describe('UsageFilters — native compaction filter', () => {
     )
     expect(compactionSelect).toBeDefined()
     expect(compactionSelect!.props('options')).toEqual([
-      { value: null, label: 'All Requests', icon: 'i-lucide-layers' },
-      { value: true, label: 'Compaction Only', icon: 'i-lucide-minimize-2' },
+      { value: null, label: 'All Requests', icon: 'i-kubai-layers' },
+      { value: true, label: 'Compaction Only', icon: 'i-kubai-minimize' },
     ])
     // 刻意不提供 false：「全部」本身就是“不过滤”，false 没有意义
     expect(compactionSelect!.props('options')).not.toEqual(
@@ -1054,7 +1054,7 @@ describe('UsageFilters — custom fetchers and scoped visibility props', () => {
     const groupField = fieldByLabel(wrapper, 'Group')
     const select = groupField.findComponent(SelectStub)
     expect(select.props('options')).toEqual([
-      { value: null, label: 'All Groups', icon: 'i-lucide-layers' },
+      { value: null, label: 'All Groups', icon: 'i-kubai-layers' },
       { value: 1, label: 'Claude Pool', platformIcon: 'anthropic' },
       { value: 2, label: 'DeepSeek Official', platformIcon: 'deepseek' },
     ])

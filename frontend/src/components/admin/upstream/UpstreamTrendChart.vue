@@ -14,7 +14,7 @@
       class="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-default px-4 py-8 text-center"
       :class="emptyHeightClass"
     >
-      <UIcon name="i-lucide-chart-line" class="size-5 text-dimmed" aria-hidden="true" />
+      <UIcon name="i-kubai-chart-line" class="size-5 text-dimmed" aria-hidden="true" />
       <p class="text-sm text-muted">{{ emptyText }}</p>
     </div>
   </div>

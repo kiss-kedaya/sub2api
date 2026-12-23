@@ -20,10 +20,10 @@ const TOAST_COLOR: Record<ToastType, 'success' | 'error' | 'warning' | 'info'> =
 }
 
 const TOAST_ICON: Record<ToastType, string> = {
-  success: 'i-lucide-circle-check',
-  error: 'i-lucide-circle-x',
-  warning: 'i-lucide-triangle-alert',
-  info: 'i-lucide-info'
+  success: 'i-kubai-circle-check',
+  error: 'i-kubai-circle-x',
+  warning: 'i-kubai-triangle-alert',
+  info: 'i-kubai-info'
 }
 
 /**

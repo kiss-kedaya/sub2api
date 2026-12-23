@@ -33,7 +33,7 @@
                   color="info"
                   variant="subtle"
                   size="sm"
-                  icon="i-lucide-layers"
+                  icon="i-kubai-layers"
                   data-testid="account-detail-pool-mode"
                 >
                   {{ t('admin.accounts.poolMode') }}
@@ -68,7 +68,7 @@
                   color="success"
                   variant="subtle"
                   size="xs"
-                  icon="i-lucide-link"
+                  icon="i-kubai-link"
                   data-testid="account-detail-rate-sync-badge"
                 >
                   {{
@@ -209,7 +209,7 @@
                     color="warning"
                     variant="subtle"
                     size="sm"
-                    icon="i-lucide-triangle-alert"
+                    icon="i-kubai-triangle-alert"
                     data-testid="account-detail-upstream-balance-alert-alerting"
                   >
                     {{ t('admin.accounts.upstreamBalanceAlert.statusAlerting') }}
@@ -290,7 +290,7 @@
                   v-if="manualSchedulingOff"
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-hand"
+                  icon="i-kubai-hand"
                   data-testid="account-detail-manual-off"
                   :title="t('admin.accounts.schedulableManualOffHint')"
                 >
@@ -300,7 +300,7 @@
                   v-if="rateGuardPause"
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-shield-alert"
+                  icon="i-kubai-shield-alert"
                   data-testid="account-detail-rate-guard-pause"
                   :title="rateGuardPauseHint"
                 >
@@ -310,7 +310,7 @@
                   v-if="balancePause"
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-wallet"
+                  icon="i-kubai-wallet"
                   data-testid="account-detail-balance-pause"
                 >
                   {{
@@ -323,7 +323,7 @@
                   v-if="mode === 'subsite' && qualityPauseCount > 0"
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-shield-alert"
+                  icon="i-kubai-shield-alert"
                   data-testid="account-detail-quality-pause"
                 >
                   {{ t('subsiteAdmin.selfOperated.accounts.statusBadges.qualityPaused') }}
@@ -341,9 +341,9 @@
             </section>
             <USeparator />
             <div class="flex flex-wrap gap-2">
-              <UButton color="neutral" variant="outline" icon="i-lucide-play" :disabled="readOnly" :label="t('admin.accounts.testConnection')" @click="emit('test', account)" />
-              <UButton v-if="caps.allowViewModels" color="neutral" variant="outline" icon="i-lucide-cpu" :label="t('admin.accounts.viewModels')" @click="emit('view-models', account)" />
-              <UButton v-if="caps.allowSchedule && (mode !== 'subsite' || (account.type === 'apikey' && account.parent_account_id == null))" color="neutral" variant="outline" icon="i-lucide-calendar-clock" :label="t(mode === 'subsite' ? 'subsiteAdmin.selfOperated.scheduledTests.schedule' : 'admin.scheduledTests.schedule')" @click="emit('schedule', account)" />
+              <UButton color="neutral" variant="outline" icon="i-kubai-play" :disabled="readOnly" :label="t('admin.accounts.testConnection')" @click="emit('test', account)" />
+              <UButton v-if="caps.allowViewModels" color="neutral" variant="outline" icon="i-kubai-cpu" :label="t('admin.accounts.viewModels')" @click="emit('view-models', account)" />
+              <UButton v-if="caps.allowSchedule && (mode !== 'subsite' || (account.type === 'apikey' && account.parent_account_id == null))" color="neutral" variant="outline" icon="i-kubai-calendar-clock" :label="t(mode === 'subsite' ? 'subsiteAdmin.selfOperated.scheduledTests.schedule' : 'admin.scheduledTests.schedule')" @click="emit('schedule', account)" />
             </div>
           </div>
         </template>
@@ -352,8 +352,8 @@
 
     <template #footer>
       <div v-if="account" class="flex w-full justify-end gap-2">
-        <UButton v-if="caps.allowStats" color="neutral" variant="outline" icon="i-lucide-chart-column" :label="t('admin.accounts.viewStats')" @click="emit('stats', account)" />
-        <UButton v-if="!readOnly" icon="i-lucide-pencil" :label="t('common.edit')" @click="emit('edit', account)" />
+        <UButton v-if="caps.allowStats" color="neutral" variant="outline" icon="i-kubai-chart-column-increasing" :label="t('admin.accounts.viewStats')" @click="emit('stats', account)" />
+        <UButton v-if="!readOnly" icon="i-kubai-pencil" :label="t('common.edit')" @click="emit('edit', account)" />
       </div>
     </template>
   </USlideover>

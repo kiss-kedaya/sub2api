@@ -9,7 +9,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             :disabled="refreshing"
             :ui="{ leadingIcon: refreshing ? 'animate-spin motion-reduce:animate-none' : '' }"
@@ -20,7 +20,7 @@
           />
           <UButton
             color="primary"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             :label="t('admin.subsites.actions.create')"
             data-testid="admin-subsites-create-btn"
             @click="openCreateDialog"
@@ -54,7 +54,7 @@
           v-if="cnameConfigLoaded && !cnameConfig.cname_target"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('admin.subsites.cnameConfig.unsetWarning')"
           data-testid="admin-cname-unset-alert"
         />
@@ -92,7 +92,7 @@
               size="xs"
               color="neutral"
               variant="ghost"
-              :icon="cnameGuideOpen ? 'i-lucide-chevron-up' : 'i-lucide-circle-help'"
+              :icon="cnameGuideOpen ? 'i-kubai-chevron-up' : 'i-kubai-circle-help'"
               :label="cnameGuideOpen ? t('admin.subsites.cnameConfig.guideHide') : t('admin.subsites.cnameConfig.guideToggle')"
               data-testid="admin-cname-guide-toggle"
               @click="cnameGuideOpen = !cnameGuideOpen"
@@ -103,7 +103,7 @@
             <UInput
               v-model.trim="cnameTargetInput"
               class="min-w-0 flex-1"
-              icon="i-lucide-link-2"
+              icon="i-kubai-link-2"
               :placeholder="t('admin.subsites.cnameConfig.placeholder')"
               data-testid="admin-cname-target-input"
             />
@@ -158,7 +158,7 @@
           <UAlert
             color="warning"
             variant="subtle"
-            icon="i-lucide-shield-alert"
+            icon="i-kubai-shield-alert"
             :title="t('admin.subsites.wildcardConfig.securityWarningTitle')"
             :description="t('admin.subsites.wildcardConfig.securityWarningDesc')"
             data-testid="admin-wildcard-security-warning"
@@ -237,7 +237,7 @@
             v-if="cnameConfig.wildcard_reserved_conflicts?.length"
             color="warning"
             variant="subtle"
-            icon="i-lucide-triangle-alert"
+            icon="i-kubai-triangle-alert"
             :title="t('admin.subsites.wildcardConfig.conflictsTitle')"
             :description="t('admin.subsites.wildcardConfig.conflictsDesc')"
             data-testid="admin-wildcard-reserved-conflicts"
@@ -505,7 +505,7 @@
               v-if="awaitingDomainsCount > 0 || awaitingDomainsOnly"
               :color="awaitingDomainsOnly ? 'primary' : 'neutral'"
               :variant="awaitingDomainsOnly ? 'solid' : 'soft'"
-              icon="i-lucide-sparkles"
+              icon="i-kubai-sparkles"
               class="shrink-0 justify-center"
               :label="t('admin.subsites.filters.awaitingDomainsOnly', { count: awaitingDomainsCount })"
               data-testid="filter-awaiting-domains"
@@ -707,7 +707,7 @@
 
               <template #empty>
                 <EmptyState
-                  icon="i-lucide-network"
+                  icon="i-kubai-network"
                   :title="t('admin.subsites.empty')"
                   :action-text="t('admin.subsites.actions.create')"
                   @action="openCreateDialog"
@@ -876,7 +876,7 @@
               </template>
 
               <template #empty>
-                <EmptyState icon="i-lucide-file-check-2" :title="t('admin.subsites.applications.empty')" />
+                <EmptyState icon="i-kubai-file-check" :title="t('admin.subsites.applications.empty')" />
               </template>
             </DataTable>
           </div>
@@ -904,7 +904,7 @@
 
       <!-- ==================== TAB 3: DISTRIBUTABLE GROUPS & FLOOR RATES ==================== -->
       <section v-show="activeTab === 'groups'" class="space-y-4" data-testid="admin-panel-groups">
-        <UAlert color="primary" variant="subtle" icon="i-lucide-layers" :title="t('admin.subsites.groups.description')" />
+        <UAlert color="primary" variant="subtle" icon="i-kubai-layers" :title="t('admin.subsites.groups.description')" />
 
         <div class="surface-card overflow-hidden">
           <div
@@ -974,7 +974,7 @@
               <UInput
                 v-model="adminGroupsSearch"
                 size="sm"
-                icon="i-lucide-search"
+                icon="i-kubai-search"
                 class="min-w-0 flex-1 sm:min-w-56"
                 :placeholder="t('admin.subsites.groups.filters.searchPlaceholder')"
                 data-testid="admin-groups-search"
@@ -986,7 +986,7 @@
                     :aria-label="t('admin.subsites.groups.filters.reset')"
                     @click="adminGroupsSearch = ''"
                   >
-                    <UIcon name="i-lucide-x" class="h-3.5 w-3.5" />
+                    <UIcon name="i-kubai-x" class="h-3.5 w-3.5" />
                   </button>
                 </template>
               </UInput>
@@ -1006,7 +1006,7 @@
                 size="sm"
                 color="neutral"
                 variant="subtle"
-                icon="i-lucide-rotate-ccw"
+                icon="i-kubai-rotate-ccw"
                 class="w-full sm:w-auto"
                 :label="t('admin.subsites.groups.filters.reset')"
                 data-testid="admin-groups-filter-reset"
@@ -1023,7 +1023,7 @@
             <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div class="flex flex-wrap items-center gap-2.5">
               <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-                <UIcon name="i-lucide-sparkles" class="h-3.5 w-3.5 text-primary" />
+                <UIcon name="i-kubai-sparkles" class="h-3.5 w-3.5 text-primary" />
                 {{ t('admin.subsites.groups.quickSetup.title') }}
               </span>
 
@@ -1134,7 +1134,7 @@
                 color="neutral"
                 variant="outline"
                 size="sm"
-                icon="i-lucide-save"
+                icon="i-kubai-save"
                 class="w-full sm:w-auto"
                 :loading="batchSavingGroups"
                 :disabled="savingGroupId !== null || batchSavingGroups"
@@ -1145,7 +1145,7 @@
               <UButton
                 color="primary"
                 size="sm"
-                icon="i-lucide-wand-sparkles"
+                icon="i-kubai-wand-sparkles"
                 class="w-full sm:w-auto"
                 :loading="batchSavingGroups"
                 :disabled="savingGroupId !== null || batchSavingGroups || adminQuickTargetGroups.length === 0"
@@ -1258,7 +1258,7 @@
               <template #empty>
                 <EmptyState
                   v-if="hasActiveAdminGroupsFilter && distributableGroups.length > 0"
-                  icon="i-lucide-filter-x"
+                  icon="i-kubai-list-x"
                   :title="t('admin.subsites.groups.filters.emptyFiltered')"
                 >
                   <template #action>
@@ -1266,14 +1266,14 @@
                       size="sm"
                       color="primary"
                       variant="soft"
-                      icon="i-lucide-rotate-ccw"
+                      icon="i-kubai-rotate-ccw"
                       :label="t('admin.subsites.groups.filters.reset')"
                       data-testid="admin-groups-empty-reset"
                       @click="resetAdminGroupsFilters"
                     />
                   </template>
                 </EmptyState>
-                <EmptyState v-else icon="i-lucide-layers" :title="t('admin.subsites.groups.empty')" />
+                <EmptyState v-else icon="i-kubai-layers" :title="t('admin.subsites.groups.empty')" />
               </template>
             </DataTable>
           </div>
@@ -1391,7 +1391,7 @@
               </template>
 
               <template #empty>
-                <EmptyState icon="i-lucide-book-open-text" :title="t('admin.subsites.ledger.empty')" />
+                <EmptyState icon="i-kubai-book-open-text" :title="t('admin.subsites.ledger.empty')" />
               </template>
             </DataTable>
           </div>
@@ -1480,7 +1480,7 @@
               </template>
 
               <template #empty>
-                <EmptyState icon="i-lucide-scroll-text" :title="t('admin.subsites.audit.empty')" />
+                <EmptyState icon="i-kubai-scroll" :title="t('admin.subsites.audit.empty')" />
               </template>
             </DataTable>
           </div>
@@ -1524,7 +1524,7 @@
               data-lpignore="true"
               data-1p-ignore="true"
               data-form-type="other"
-              icon="i-lucide-user"
+              icon="i-kubai-user"
               :loading="ownerSearching"
               class="w-full"
               :placeholder="t('admin.subsites.createDialog.ownerUserIdPlaceholder')"
@@ -1535,7 +1535,7 @@
             >
               <template v-if="selectedOwnerUser || ownerSearchKeyword" #trailing>
                 <UButton
-                  icon="i-lucide-x"
+                  icon="i-kubai-x"
                   color="neutral"
                   variant="link"
                   size="xs"
@@ -1581,7 +1581,7 @@
             class="mt-1.5 flex items-center gap-1.5 text-xs text-primary"
             data-testid="create-subsite-owner-selected"
           >
-            <UIcon name="i-lucide-check-circle-2" class="size-3.5 shrink-0" />
+            <UIcon name="i-kubai-circle-check" class="size-3.5 shrink-0" />
             <span class="truncate">
               {{ t('admin.subsites.createDialog.ownerSelectedHint', { email: selectedOwnerUser.email, id: selectedOwnerUser.id }) }}
               <template v-if="selectedOwnerUser.username"> · {{ selectedOwnerUser.username }}</template>
@@ -1727,7 +1727,7 @@
       <div v-if="domainsTarget" class="space-y-3">
         <EmptyState
           v-if="!domainsTarget.domains?.length"
-          icon="i-lucide-globe"
+          icon="i-kubai-globe"
           :title="t('admin.subsites.domainsDialog.empty')"
         />
         <ul v-else class="record-divide rounded-xl border border-default overflow-hidden">
@@ -1904,7 +1904,7 @@
       @close="closeTarget = null"
     >
       <form v-if="closeTarget" id="admin-close-subsite-form" class="space-y-4" @submit.prevent="handleCloseSubsite">
-        <UAlert color="error" variant="subtle" icon="i-lucide-alert-triangle" :title="t('admin.subsites.closeDialog.hint')" />
+        <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.subsites.closeDialog.hint')" />
         <UFormField :label="t('admin.subsites.closeDialog.migrationLabel')">
           <Select v-model="closeMigrationPolicy" :options="migrationPolicyOptions" :searchable="false" />
         </UFormField>
@@ -2111,7 +2111,7 @@
           v-if="rejectOrCloseTarget.app.fee_amount > 0"
           color="warning"
           variant="subtle"
-          icon="i-lucide-rotate-ccw"
+          icon="i-kubai-rotate-ccw"
           :title="
             t('admin.subsites.applications.refundNotice', {
               fee: formatSubsiteUsd(rejectOrCloseTarget.app.fee_amount),
@@ -2169,7 +2169,7 @@
         <UAlert
           color="primary"
           variant="subtle"
-          icon="i-lucide-shield-check"
+          icon="i-kubai-shield-check"
           :title="t('admin.subsites.securityDialog.redactedNotice')"
         />
 
@@ -2177,7 +2177,7 @@
           v-if="securityStatus.admin_reset_reason"
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('admin.subsites.securityDialog.lastResetReason', { reason: securityStatus.admin_reset_reason })"
           data-testid="admin-security-reset-reason"
         />
@@ -2511,12 +2511,12 @@ const adminWithdrawalsPanelRef = ref<InstanceType<typeof AdminWithdrawalsPanel> 
 const pendingWithdrawalsCount = ref(0)
 
 const tabItems = computed(() => [
-  { label: t('admin.subsites.tabs.subsites'), value: 'subsites', icon: 'i-lucide-network' },
-  { label: t('admin.subsites.tabs.applications'), value: 'applications', icon: 'i-lucide-file-check-2' },
+  { label: t('admin.subsites.tabs.subsites'), value: 'subsites', icon: 'i-kubai-network' },
+  { label: t('admin.subsites.tabs.applications'), value: 'applications', icon: 'i-kubai-file-check' },
   {
     label: t('admin.subsites.tabs.withdrawals'),
     value: 'withdrawals',
-    icon: 'i-lucide-banknote-arrow-up',
+    icon: 'i-kubai-banknote',
     ...(pendingWithdrawalsCount.value > 0
       ? {
           badge: {
@@ -2527,10 +2527,10 @@ const tabItems = computed(() => [
         }
       : {}),
   },
-  { label: t('admin.subsites.tabs.groups'), value: 'groups', icon: 'i-lucide-layers' },
-  { label: t('admin.subsites.tabs.selfOperated'), value: 'selfOperated', icon: 'i-lucide-server-cog' },
-  { label: t('admin.subsites.tabs.ledger'), value: 'ledger', icon: 'i-lucide-book-open-text' },
-  { label: t('admin.subsites.tabs.audit'), value: 'audit', icon: 'i-lucide-scroll-text' },
+  { label: t('admin.subsites.tabs.groups'), value: 'groups', icon: 'i-kubai-layers' },
+  { label: t('admin.subsites.tabs.selfOperated'), value: 'selfOperated', icon: 'i-kubai-server' },
+  { label: t('admin.subsites.tabs.ledger'), value: 'ledger', icon: 'i-kubai-book-open-text' },
+  { label: t('admin.subsites.tabs.audit'), value: 'audit', icon: 'i-kubai-scroll' },
 ])
 
 const applicationStatusFilterOptions = computed(() => [

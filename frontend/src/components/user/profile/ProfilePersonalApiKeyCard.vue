@@ -76,15 +76,15 @@
       >
         <div class="flex flex-wrap items-center gap-2">
           <span class="inline-flex items-center gap-1.5 rounded-full bg-elevated/80 px-3 py-1 text-xs font-medium text-toned ring ring-inset ring-default">
-            <UIcon name="i-lucide-eye-off" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+            <UIcon name="i-kubai-eye-off" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
             <span>{{ t('profile.personalApiKey.chipOnce') }}</span>
           </span>
           <span class="inline-flex items-center gap-1.5 rounded-full bg-elevated/80 px-3 py-1 text-xs font-medium text-toned ring ring-inset ring-default">
-            <UIcon name="i-lucide-shield-check" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+            <UIcon name="i-kubai-shield-check" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
             <span>{{ t('profile.personalApiKey.chipScope') }}</span>
           </span>
           <span class="inline-flex items-center gap-1.5 rounded-full bg-elevated/80 px-3 py-1 text-xs font-medium tabular-nums text-toned ring ring-inset ring-default">
-            <UIcon name="i-lucide-gauge" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+            <UIcon name="i-kubai-gauge" class="size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
             <span>{{ t('profile.personalApiKey.chipRateLimit', { read: status.rate_limit_rpm }) }}</span>
           </span>
         </div>
@@ -93,7 +93,7 @@
           <UButton
             type="button"
             color="primary"
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             :loading="submitting"
             :disabled="submitting"
             data-test="personal-api-key-create"
@@ -123,7 +123,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2.5">
             <div class="flex min-w-0 flex-wrap items-center gap-2.5">
               <div class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary-500/10 text-primary-600 dark:text-primary-400">
-                <UIcon name="i-lucide-key-round" class="size-4" aria-hidden="true" />
+                <UIcon name="i-kubai-key-round" class="size-4" aria-hidden="true" />
               </div>
               <div class="min-w-0 space-y-0.5">
                 <code
@@ -145,7 +145,7 @@
               :color="status.allow_api_key_write ? 'neutral' : 'primary'"
               :variant="status.allow_api_key_write ? 'outline' : 'soft'"
               size="xs"
-              :icon="status.allow_api_key_write ? 'i-lucide-shield-minus' : 'i-lucide-shield-plus'"
+              :icon="status.allow_api_key_write ? 'i-kubai-shield-minus' : 'i-kubai-shield-plus'"
               class="shrink-0 max-sm:min-h-11 max-sm:px-3"
               :disabled="submitting || deleting"
               data-test="personal-api-key-toggle-write"
@@ -193,7 +193,7 @@
         </div>
 
         <p class="flex items-center gap-1.5 text-xs text-muted">
-          <UIcon name="i-lucide-shield-alert" class="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+          <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
           <span>{{ t('profile.personalApiKey.securityNote') }}</span>
         </p>
 
@@ -212,7 +212,7 @@
               color="neutral"
               variant="outline"
               size="sm"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               :loading="submitting"
               :disabled="submitting || deleting"
               data-test="personal-api-key-regenerate"
@@ -227,7 +227,7 @@
               color="error"
               variant="soft"
               size="sm"
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               :loading="deleting"
               :disabled="submitting || deleting"
               data-test="personal-api-key-delete"
@@ -242,7 +242,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            :icon="showExamples ? 'i-lucide-chevron-up' : 'i-lucide-code-2'"
+            :icon="showExamples ? 'i-kubai-chevron-up' : 'i-kubai-code'"
             data-test="personal-api-key-toggle-examples"
             @click="showExamples = !showExamples"
           >
@@ -309,7 +309,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 @click="copySnippet(profileCurlExample('uak_YOUR_PERSONAL_KEY'))"
               >
                 {{ t('profile.personalApiKey.copyExample') }}
@@ -328,7 +328,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 @click="copySnippet(listKeysCurlExample('uak_YOUR_PERSONAL_KEY'))"
               >
                 {{ t('profile.personalApiKey.copyExample') }}
@@ -347,7 +347,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 @click="copySnippet(createKeyCurlExample('uak_YOUR_PERSONAL_KEY'))"
               >
                 {{ t('profile.personalApiKey.copyExample') }}
@@ -362,7 +362,7 @@
             data-test="personal-api-key-readonly-examples-hint"
           >
             <div class="flex items-start gap-2">
-              <UIcon name="i-lucide-info" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
+              <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
               <span>{{ t('profile.personalApiKey.readOnlyExamplesNotice') }}</span>
             </div>
             <UButton
@@ -370,7 +370,7 @@
               color="primary"
               variant="soft"
               size="xs"
-              icon="i-lucide-shield-plus"
+              icon="i-kubai-shield-plus"
               class="shrink-0 self-start sm:self-center"
               :disabled="submitting || deleting"
               @click="startToggleWritePermission(true)"
@@ -425,7 +425,7 @@
             class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
             data-test="personal-api-key-write-risk-notice"
           >
-            <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+            <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
             <span>{{ t('profile.personalApiKey.writeRiskNotice') }}</span>
           </div>
         </div>
@@ -436,7 +436,7 @@
           class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
           data-test="personal-api-key-write-risk-notice"
         >
-          <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
           <span>{{ t('profile.personalApiKey.writeRiskNotice') }}</span>
         </div>
 
@@ -521,7 +521,7 @@
     >
       <template #description>
         <span class="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400" data-test="personal-api-key-reveal-warning">
-          <UIcon name="i-lucide-triangle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+          <UIcon name="i-kubai-triangle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
           {{ t('profile.personalApiKey.revealWarning') }}
         </span>
       </template>
@@ -550,7 +550,7 @@
               :color="copiedSecret ? 'success' : 'primary'"
               variant="soft"
               size="xs"
-              :icon="copiedSecret ? 'i-lucide-check' : 'i-lucide-copy'"
+              :icon="copiedSecret ? 'i-kubai-check' : 'i-kubai-copy'"
               :label="copiedSecret ? t('profile.personalApiKey.copiedKey') : t('profile.personalApiKey.copyKey')"
               class="shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
               data-test="personal-api-key-reveal-copy"
@@ -603,7 +603,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-copy"
+                icon="i-kubai-copy"
                 @click="copySnippet(revealCurlExample(revealedSecret))"
               >
                 {{ t('profile.personalApiKey.copyExample') }}
@@ -623,7 +623,7 @@
           <UButton
             type="button"
             color="primary"
-            icon="i-lucide-check"
+            icon="i-kubai-check"
             :disabled="!canCloseReveal"
             data-test="personal-api-key-reveal-done"
             @click="closeRevealDialog"

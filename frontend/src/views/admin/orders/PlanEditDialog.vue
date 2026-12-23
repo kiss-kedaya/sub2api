@@ -13,7 +13,7 @@
             </template>
             <template #option="{ option, selected }">
               <span class="flex-1 truncate text-left" :class="option.platform ? platformTextClass(String(option.platform)) : ''">{{ option.label }}</span>
-              <UIcon v-if="selected" name="i-lucide-check" class="size-4 text-primary" />
+              <UIcon v-if="selected" name="i-kubai-check" class="size-4 text-primary" />
             </template>
           </Select>
         </UFormField>
@@ -60,7 +60,7 @@
           variant="link"
           size="sm"
           class="self-start px-0"
-          trailing-icon="i-lucide-chevron-down"
+          trailing-icon="i-kubai-chevron-down"
           :label="t('payment.admin.advancedOptions')"
           :ui="{ trailingIcon: 'group-data-[state=open]:rotate-180 transition-transform' }"
         />

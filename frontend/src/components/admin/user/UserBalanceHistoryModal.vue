@@ -39,12 +39,12 @@
       <!-- Type filter + actions -->
       <div class="flex flex-wrap items-center gap-1.5">
         <Select v-model="typeFilter" :options="typeOptions" class="w-full sm:w-56" @change="loadHistory(1)" />
-        <UButton v-if="!hideActions" color="neutral" variant="outline" icon="i-lucide-circle-plus" :label="t('admin.users.deposit')" @click="emit('deposit')" />
-        <UButton v-if="!hideActions" color="neutral" variant="outline" icon="i-lucide-circle-minus" :label="t('admin.users.withdraw')" @click="emit('withdraw')" />
+        <UButton v-if="!hideActions" color="neutral" variant="outline" icon="i-kubai-circle-plus" :label="t('admin.users.deposit')" @click="emit('deposit')" />
+        <UButton v-if="!hideActions" color="neutral" variant="outline" icon="i-kubai-circle-minus" :label="t('admin.users.withdraw')" @click="emit('withdraw')" />
       </div>
 
       <div v-if="loading" class="flex justify-center py-8">
-        <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-8 animate-spin text-dimmed" />
       </div>
       <p v-else-if="history.length === 0" class="py-8 text-center text-sm text-muted">{{ t('admin.users.noBalanceHistory') }}</p>
 
@@ -157,9 +157,9 @@ const isSubscriptionType = (type: string) => type === 'subscription'
 
 // Icon name based on type
 const getIconName = (item: BalanceHistoryItem) => {
-  if (isBalanceType(item.type)) return 'i-lucide-circle-dollar-sign'
-  if (isSubscriptionType(item.type)) return 'i-lucide-badge-check'
-  return 'i-lucide-zap' // concurrency
+  if (isBalanceType(item.type)) return 'i-kubai-currency-dollar'
+  if (isSubscriptionType(item.type)) return 'i-kubai-badge-verified'
+  return 'i-kubai-zap' // concurrency
 }
 
 // Item title

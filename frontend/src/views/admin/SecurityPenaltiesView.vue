@@ -6,21 +6,21 @@
         <template #left><UTabs v-model="tab" :items="tabs" :content="false" variant="link" class="-mx-1" :ui="{ list: 'border-b-0' }" /></template>
         <template v-if="tab === 'records'" #right>
           <form class="flex flex-wrap items-center gap-1.5" @submit.prevent="page = 1; loadEvents()">
-            <UInput v-model.number="userID" type="number" min="1" icon="i-lucide-search" class="w-48" :placeholder="text('用户 ID，可留空', 'User ID, optional')" :aria-label="text('用户 ID', 'User ID')" />
+            <UInput v-model.number="userID" type="number" min="1" icon="i-kubai-search" class="w-48" :placeholder="text('用户 ID，可留空', 'User ID, optional')" :aria-label="text('用户 ID', 'User ID')" />
             <UButton type="submit" color="neutral" variant="outline" :label="text('查询', 'Search')" :disabled="busy" />
-            <UButton type="button" icon="i-lucide-unlock" color="error" variant="soft" :label="text('解除此用户的 API 限制', 'Release this user’s API restrictions')" :disabled="busy || !userID" @click="releaseOpen = true" />
+            <UButton type="button" icon="i-kubai-lock-open" color="error" variant="soft" :label="text('解除此用户的 API 限制', 'Release this user’s API restrictions')" :disabled="busy || !userID" @click="releaseOpen = true" />
           </form>
         </template>
       </PageToolbar>
-      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
-      <UAlert v-if="success" role="status" color="success" variant="subtle" icon="i-lucide-circle-check" :title="success" />
+      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="error" />
+      <UAlert v-if="success" role="status" color="success" variant="subtle" icon="i-kubai-circle-check" :title="success" />
 
       <div v-show="tab === 'rules'" class="mx-auto w-full lg:max-w-2xl">
         <form v-if="config" id="penalty-config" @submit.prevent="save">
           <UPageCard :title="text('限制规则', 'Restriction policy')" :description="text('会话级策略按用户身份跨 Key 累计；没有明确会话标识时仅记录，不扩大封禁范围。用户级策略始终按用户全部 Key 累计，不依赖会话标识。观察模式切换到执行后，现有累计仍可能生效。', 'Session policies count across keys for the same user; missing conversation identity records only without widening scope. User policies count all keys even without a conversation identity. Existing strikes may become active when leaving observe mode.')" variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
             <UButton type="submit" form="penalty-config" :label="text('保存', 'Save')" :disabled="busy" :loading="busy" class="w-fit lg:ms-auto" />
           </UPageCard>
-          <UAlert v-if="!config.risk_control_enabled" color="warning" variant="subtle" icon="i-lucide-triangle-alert" class="mb-4" :title="text('风控总开关未开启，本规则不会执行。', 'The main risk-control switch is off; this policy is inactive.')" />
+          <UAlert v-if="!config.risk_control_enabled" color="warning" variant="subtle" icon="i-kubai-triangle-alert" class="mb-4" :title="text('风控总开关未开启，本规则不会执行。', 'The main risk-control switch is off; this policy is inactive.')" />
           <UPageCard variant="subtle">
             <UFormField :label="text('启用分层限制', 'Enable layered restrictions')" class="flex items-center justify-between gap-4"><USwitch v-model="config.enabled" data-testid="penalty-enabled" /></UFormField>
             <USeparator />
@@ -61,10 +61,14 @@
           <template #request_id-cell="{ row }"><code class="wrap-anywhere text-xs">{{ row.original.request_id }}</code></template>
           <template #empty>{{ text('暂无记录', 'No records') }}</template>
         </UTable>
-        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4">
-          <span class="text-sm tabular-nums text-muted">{{ text(`共 ${total} 条记录`, `${total} records`) }}</span>
-          <UPagination :page="page" :total="total" :items-per-page="20" :disabled="busy" @update:page="(value: number) => { page = value; loadEvents() }" />
-        </div>
+        <Pagination
+          :page="page"
+          :total="total"
+          :page-size="20"
+          :show-page-size-selector="false"
+          :disabled="busy"
+          @update:page="(value: number) => { page = value; loadEvents() }"
+        />
       </div>
     </div>
     <BaseDialog :show="releaseOpen" width="narrow" :title="text('解除此用户的 API 限制', 'Release this user’s API restrictions')" @close="releaseOpen = false">
@@ -88,6 +92,7 @@ import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import Pagination from '@/components/common/Pagination.vue'
 import { getAll as getGroups } from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'
 import { getPenaltyConfig, savePenaltyConfig, adminPenaltyEvents, releasePenalty, type PenaltyConfig, type PenaltyEvent } from '@/api/securityPenalties'
@@ -97,8 +102,8 @@ const groups = ref<AdminGroup[]>([])
 const config = ref<PenaltyConfig>(), exemptIDs = ref(''), userID = ref<number>(), releaseReason = ref(''), events = ref<PenaltyEvent[]>([]), page = ref(1), total = ref(0), busy = ref(false), error = ref(''), success = ref('')
 const tab = ref<'rules' | 'records'>('rules'), releaseOpen = ref(false)
 const tabs = computed(() => [
-  { label: text('限制规则', 'Restriction policy'), value: 'rules', icon: 'i-lucide-shield-check' },
-  { label: text('安全记录与人工解除', 'Security records and manual release'), value: 'records', icon: 'i-lucide-list-filter' },
+  { label: text('限制规则', 'Restriction policy'), value: 'rules', icon: 'i-kubai-shield-check' },
+  { label: text('安全记录与人工解除', 'Security records and manual release'), value: 'records', icon: 'i-kubai-filter' },
 ])
 const policyItems = computed(() => [
   { label: text('达到阈值后禁止该会话', 'Block conversation at threshold'), value: 'session_block' as const },

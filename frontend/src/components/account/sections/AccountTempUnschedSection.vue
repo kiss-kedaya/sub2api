@@ -15,7 +15,7 @@
       <UAlert
         color="neutral"
         variant="subtle"
-        icon="i-lucide-info"
+        icon="i-kubai-info"
         :description="t('admin.accounts.tempUnschedulable.notice')"
       />
 
@@ -49,7 +49,7 @@
                 variant="ghost"
                 square
                 size="xs"
-                icon="i-lucide-chevron-up"
+                icon="i-kubai-chevron-up"
                 type="button"
                 :disabled="index === 0"
                 @click="emit('move-rule', index, -1)"
@@ -59,7 +59,7 @@
                 variant="ghost"
                 square
                 size="xs"
-                icon="i-lucide-chevron-down"
+                icon="i-kubai-chevron-down"
                 type="button"
                 :disabled="index === rules.length - 1"
                 @click="emit('move-rule', index, 1)"
@@ -69,7 +69,7 @@
                 variant="ghost"
                 square
                 size="xs"
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 :aria-label="t('admin.accounts.formActions.remove')"
                 type="button"
                 @click="emit('remove-rule', index)"
@@ -128,7 +128,7 @@
         color="neutral"
         variant="soft"
         block
-        icon="i-lucide-plus"
+        icon="i-kubai-plus"
         type="button"
         @click="emit('add-rule')"
       >{{ t('admin.accounts.tempUnschedulable.addRule') }}</UButton>

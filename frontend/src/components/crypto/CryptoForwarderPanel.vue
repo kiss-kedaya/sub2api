@@ -16,7 +16,7 @@
               v-if="status"
               :color="status.mode === 'create2_forwarder' ? 'primary' : 'neutral'"
               variant="subtle"
-              :icon="status.mode === 'create2_forwarder' ? 'i-lucide-zap' : 'i-lucide-key-round'"
+              :icon="status.mode === 'create2_forwarder' ? 'i-kubai-zap' : 'i-kubai-key-round'"
               data-testid="forwarder-mode-badge"
             >
               {{ t(status.mode === 'create2_forwarder' ? 'admin.crypto.forwarder.modeCreate2' : 'admin.crypto.forwarder.modeHdEoa') }}
@@ -31,7 +31,7 @@
           color="neutral"
           variant="outline"
           size="xs"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           class="shrink-0"
           :loading="loading"
           :disabled="loading"
@@ -51,7 +51,7 @@
         role="alert"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="loadError"
         data-testid="forwarder-load-error"
       />
@@ -65,7 +65,7 @@
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-                <UIcon name="i-lucide-vault" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <UIcon name="i-kubai-vault" class="size-4 shrink-0 text-primary" aria-hidden="true" />
                 {{ t('admin.crypto.forwarder.treasuryLabel') }}
               </span>
               <UBadge
@@ -95,7 +95,7 @@
                 variant="outline"
                 size="xs"
                 class="shrink-0"
-                :icon="copiedKey === 'treasury' ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedKey === 'treasury' ? 'i-kubai-check' : 'i-kubai-copy'"
                 data-testid="forwarder-copy-treasury"
                 @click="copy('treasury', status.treasury)"
               >
@@ -112,7 +112,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  :icon="copiedKey === 'init_code_hash' ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedKey === 'init_code_hash' ? 'i-kubai-check' : 'i-kubai-copy'"
                   data-testid="forwarder-copy-init-code-hash"
                   @click="copy('init_code_hash', status.init_code_hash)"
                 >
@@ -133,14 +133,14 @@
           >
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
-                <UIcon name="i-lucide-fuel" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                <UIcon name="i-kubai-fuel" class="size-4 shrink-0 text-primary" aria-hidden="true" />
                 {{ t('admin.crypto.forwarder.operatorLabel') }}
               </span>
               <UBadge
                 :color="status.operator_configured ? 'success' : 'warning'"
                 variant="subtle"
                 size="xs"
-                :icon="status.operator_configured ? 'i-lucide-check-circle-2' : 'i-lucide-alert-circle'"
+                :icon="status.operator_configured ? 'i-kubai-circle-check' : 'i-kubai-circle-alert'"
                 data-testid="forwarder-operator-badge"
               >
                 {{ t(status.operator_configured ? 'admin.crypto.forwarder.operatorConfigured' : 'admin.crypto.forwarder.operatorNotConfigured') }}
@@ -163,7 +163,7 @@
                 variant="outline"
                 size="xs"
                 class="shrink-0"
-                :icon="copiedKey === 'operator' ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copiedKey === 'operator' ? 'i-kubai-check' : 'i-kubai-copy'"
                 data-testid="forwarder-copy-operator"
                 @click="copy('operator', status.operator_address)"
               >
@@ -220,7 +220,7 @@
                     :color="item.operator_authorized ? 'success' : 'warning'"
                     variant="subtle"
                     size="xs"
-                    :icon="item.operator_authorized ? 'i-lucide-user-check' : 'i-lucide-user-x'"
+                    :icon="item.operator_authorized ? 'i-kubai-user-check' : 'i-kubai-user-x'"
                     :data-testid="`forwarder-chain-operator-${item.chain}`"
                   >
                     {{ t(item.operator_authorized ? 'admin.crypto.forwarder.operatorAuthorized' : 'admin.crypto.forwarder.operatorUnauthorized') }}
@@ -233,7 +233,7 @@
                   variant="ghost"
                   size="xs"
                   class="shrink-0"
-                  :icon="copiedKey === `hub-${item.chain}` ? 'i-lucide-check' : 'i-lucide-copy'"
+                  :icon="copiedKey === `hub-${item.chain}` ? 'i-kubai-check' : 'i-kubai-copy'"
                   :data-testid="`forwarder-copy-hub-${item.chain}`"
                   @click="copy(`hub-${item.chain}`, item.hub_address)"
                 >
@@ -272,7 +272,7 @@
         <UAlert
           color="info"
           variant="subtle"
-          icon="i-lucide-info"
+          icon="i-kubai-info"
           :title="t('admin.crypto.forwarder.legacyNoticeTitle')"
           :description="t('admin.crypto.forwarder.legacyNoticeDesc')"
           data-testid="forwarder-legacy-notice"
@@ -286,7 +286,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            :icon="configOpen ? 'i-lucide-chevron-up' : 'i-lucide-sliders-horizontal'"
+            :icon="configOpen ? 'i-kubai-chevron-up' : 'i-kubai-sliders'"
             :aria-expanded="configOpen"
             data-testid="forwarder-config-toggle"
             @click="toggleConfigEditor"
@@ -405,7 +405,7 @@
                   role="alert"
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-circle-alert"
+                  icon="i-kubai-circle-alert"
                   :title="configLoadError"
                   data-testid="forwarder-config-load-error"
                 />
@@ -415,7 +415,7 @@
                   role="alert"
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-circle-alert"
+                  icon="i-kubai-circle-alert"
                   :title="saveError"
                   data-testid="forwarder-config-save-error"
                 />
@@ -622,27 +622,27 @@ const treasuryBadge = computed<{
   if (!current || !current.treasury) {
     return {
       color: 'neutral',
-      icon: 'i-lucide-shield',
+      icon: 'i-kubai-shield',
       labelKey: 'admin.crypto.forwarder.treasuryNotConfigured'
     }
   }
   if (chainRows.value.some((item) => item.status === 'mismatch')) {
     return {
       color: 'error',
-      icon: 'i-lucide-shield-alert',
+      icon: 'i-kubai-shield-alert',
       labelKey: 'admin.crypto.forwarder.treasuryMismatch'
     }
   }
   if (chainRows.value.some((item) => item.status === 'verified' && item.verified)) {
     return {
       color: 'success',
-      icon: 'i-lucide-shield-check',
+      icon: 'i-kubai-shield-check',
       labelKey: 'admin.crypto.forwarder.treasuryVerified'
     }
   }
   return {
     color: 'warning',
-    icon: 'i-lucide-shield',
+    icon: 'i-kubai-shield',
     labelKey: 'admin.crypto.forwarder.treasuryUnverified'
   }
 })
@@ -656,32 +656,32 @@ function chainStatusMeta(state: EVMForwarderChainStatusState): {
     case 'verified':
       return {
         color: 'success',
-        icon: 'i-lucide-check-circle-2',
+        icon: 'i-kubai-circle-check',
         labelKey: 'admin.crypto.forwarder.statusVerified'
       }
     case 'mismatch':
       return {
         color: 'error',
-        icon: 'i-lucide-shield-alert',
+        icon: 'i-kubai-shield-alert',
         labelKey: 'admin.crypto.forwarder.statusMismatch'
       }
     case 'paused':
       return {
         color: 'warning',
-        icon: 'i-lucide-pause-circle',
+        icon: 'i-kubai-circle-pause',
         labelKey: 'admin.crypto.forwarder.statusPaused'
       }
     case 'rpc_error':
       return {
         color: 'warning',
-        icon: 'i-lucide-wifi-off',
+        icon: 'i-kubai-wifi-off',
         labelKey: 'admin.crypto.forwarder.statusRpcError'
       }
     case 'unconfigured':
     default:
       return {
         color: 'neutral',
-        icon: 'i-lucide-circle-dashed',
+        icon: 'i-kubai-circle-dashed',
         labelKey: 'admin.crypto.forwarder.statusUnconfigured'
       }
   }

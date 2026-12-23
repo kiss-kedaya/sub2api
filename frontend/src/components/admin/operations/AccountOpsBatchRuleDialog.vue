@@ -10,7 +10,7 @@
         <p class="text-sm font-medium text-highlighted">
           {{ isMixed ? t('accountOps.batchMixedRuleScope') : t('accountOps.batchRuleScope', { count: accounts.length }) }}
         </p>
-        <UAlert color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('accountOps.batchReplaceHint')" />
+        <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('accountOps.batchReplaceHint')" />
         <p v-if="!validSelection" role="alert" class="text-sm text-error">
           {{ t('accountOps.batchInvalidSelection') }}
         </p>
@@ -30,7 +30,7 @@
             {{ t(section.metric === 'quota' ? 'accountOps.batchQuotaRules' : 'accountOps.batchBalanceRules') }}
           </legend>
           <UCollapsible :unmount-on-hide="false" class="pt-3">
-            <UButton color="neutral" variant="link" size="xs" class="p-0" trailing-icon="i-lucide-chevron-down" :label="t('accountOps.selectedAccounts', { count: section.accounts.length })" />
+            <UButton color="neutral" variant="link" size="xs" class="p-0" trailing-icon="i-kubai-chevron-down" :label="t('accountOps.selectedAccounts', { count: section.accounts.length })" />
             <template #content>
               <ul class="mt-2 max-h-32 space-y-2 overflow-y-auto">
                 <li v-for="account in section.accounts" :key="account.account_id" class="wrap-break-word text-sm text-default">

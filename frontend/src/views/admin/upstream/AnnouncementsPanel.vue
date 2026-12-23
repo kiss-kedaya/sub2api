@@ -9,7 +9,7 @@
       <template #filters>
         <UInput
           v-model="search"
-          icon="i-lucide-search"
+          icon="i-kubai-search"
           size="sm"
           class="w-full sm:w-52"
           :placeholder="t('upstreamChannels.announcements.searchPlaceholder')"
@@ -29,7 +29,7 @@
           {{ t('upstreamChannels.announcements.unreadCount', { count: lastUnread }) }}
         </UBadge>
         <UButton
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           color="neutral"
           variant="outline"
           size="sm"
@@ -39,7 +39,7 @@
           @click="() => refreshAll()"
         />
         <UButton
-          icon="i-lucide-cloud-download"
+          icon="i-kubai-cloud-download"
           size="sm"
           :loading="syncing"
           :disabled="!channelId && !channels.length"
@@ -56,7 +56,7 @@
       role="alert"
       color="error"
       variant="subtle"
-      icon="i-lucide-circle-alert"
+      icon="i-kubai-circle-alert"
       :title="error"
       close
       @update:open="error = $event ? error : ''"
@@ -66,7 +66,7 @@
       role="status"
       color="success"
       variant="subtle"
-      icon="i-lucide-check-circle-2"
+      icon="i-kubai-circle-check"
       :title="notice"
       close
       @update:open="notice = $event ? notice : ''"
@@ -132,7 +132,7 @@
       <span class="tabular-nums">{{ t('upstreamChannels.announcements.countSummary', { total }) }}</span>
       <div class="flex items-center gap-2">
         <UButton
-          icon="i-lucide-chevron-left"
+          icon="i-kubai-chevron-left"
           color="neutral"
           variant="ghost"
           size="xs"
@@ -143,7 +143,7 @@
         />
         <span class="tabular-nums">{{ page }} / {{ pages || 1 }}</span>
         <UButton
-          icon="i-lucide-chevron-right"
+          icon="i-kubai-chevron-right"
           color="neutral"
           variant="ghost"
           size="xs"

@@ -427,7 +427,7 @@ describe('AppSidebar secondary subsite application entry', () => {
     sidebarApplyState.subsiteAppOwns = false
   })
 
-  it('renders open-subsite entry directly after nav.docs on main site with icon i-lucide-store', async () => {
+  it('renders open-subsite entry directly after nav.docs on main site with icon i-kubai-store', async () => {
     const { wrapper } = mountSidebar()
     await flushPromises()
     const secondaryMenu = wrapper.findAll('[data-testid="nav-menu"]')[1]
@@ -441,13 +441,13 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(entries[2]).toEqual({
       label: 'nav.openSubsite',
       to: '/subsite-apply',
-      icon: 'i-lucide-store',
+      icon: 'i-kubai-store',
       badge: '',
     })
     expect(entries[3]).toEqual({
       label: 'nav.changelog',
       to: undefined,
-      icon: 'i-lucide-history',
+      icon: 'i-kubai-history',
       badge: '',
     })
 
@@ -478,7 +478,7 @@ describe('AppSidebar secondary subsite application entry', () => {
     const ownerMenu = wrapperOwner.findAll('[data-testid="nav-menu"]')[1]
     const ownerEntry = ownerMenu.find('[data-label="nav.subsiteAdmin"]')
     expect(ownerEntry.attributes('data-to')).toBe('/subsite-admin')
-    expect(ownerEntry.attributes('data-icon')).toBe('i-lucide-store')
+    expect(ownerEntry.attributes('data-icon')).toBe('i-kubai-store')
     wrapperOwner.unmount()
   })
 

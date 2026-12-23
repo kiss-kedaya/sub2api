@@ -6,7 +6,7 @@
         :items="items"
         value-key="value"
         multiple
-        :search-input="isSearchable ? { placeholder: t('common.searchPlaceholder'), icon: 'i-lucide-search' } : false"
+        :search-input="isSearchable ? { placeholder: t('common.searchPlaceholder'), icon: 'i-kubai-search' } : false"
         :filter-fields="['label', 'searchText']"
         :placeholder="t('common.selectedCount', { count: 0 })"
         class="w-full"

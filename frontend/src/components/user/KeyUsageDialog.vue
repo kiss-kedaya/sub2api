@@ -36,7 +36,7 @@
         v-else-if="error"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :description="t('keys.usageDialog.failed')"
       />
       <template v-else>

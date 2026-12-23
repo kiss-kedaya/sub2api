@@ -15,7 +15,7 @@
           class="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning"
           aria-hidden="true"
         >
-          <UIcon name="i-lucide-triangle-alert" class="size-4" />
+          <UIcon name="i-kubai-triangle-alert" class="size-4" />
         </span>
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
@@ -41,7 +41,7 @@
           }}
         </span>
         <UIcon
-          name="i-lucide-chevron-down"
+          name="i-kubai-chevron-down"
           :class="['size-3.5 transition-transform duration-200', open && 'rotate-180']"
         />
       </span>
@@ -55,7 +55,7 @@
       <UAlert
         color="warning"
         variant="subtle"
-        icon="i-lucide-shield-alert"
+        icon="i-kubai-shield-alert"
         :description="warning"
       />
       <div class="flex flex-col gap-4 sm:gap-6 lg:gap-10">

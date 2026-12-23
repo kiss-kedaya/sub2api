@@ -38,7 +38,7 @@
 
       <UCollapsible :unmount-on-hide="false" data-test="more-conditions">
         <template #default="{ open }">
-          <UButton color="neutral" variant="ghost" size="sm" class="-ms-2.5" :trailing-icon="open ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" :label="t('admin.promptAudit.events.moreConditions')" />
+          <UButton color="neutral" variant="ghost" size="sm" class="-ms-2.5" :trailing-icon="open ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'" :label="t('admin.promptAudit.events.moreConditions')" />
         </template>
         <template #content>
           <div class="mt-2 grid gap-3 sm:grid-cols-2">
@@ -49,7 +49,7 @@
         </template>
       </UCollapsible>
 
-      <UAlert v-if="preview" color="error" variant="subtle" icon="i-lucide-triangle-alert" :title="t('admin.promptAudit.events.filterDeleteCount', { count: preview.matched_count })" data-test="delete-preview-result">
+      <UAlert v-if="preview" color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.promptAudit.events.filterDeleteCount', { count: preview.matched_count })" data-test="delete-preview-result">
         <template #description>
           <dl class="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-toned">
             <dt>{{ t('admin.promptAudit.events.snapshotMax') }}</dt>
@@ -63,7 +63,7 @@
         </template>
       </UAlert>
       <p v-else class="flex items-start gap-2 text-xs text-muted" data-test="delete-preview-empty">
-        <UIcon name="i-lucide-info" class="mt-px size-4 shrink-0" />
+        <UIcon name="i-kubai-info" class="mt-px size-4 shrink-0" />
         {{ t('admin.promptAudit.events.filterDeleteNeedPreview') }}
       </p>
     </div>

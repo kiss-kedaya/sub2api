@@ -5,7 +5,7 @@
         <h3 class="text-sm font-semibold text-highlighted">{{ t('deposit.shared.recentOrdersTitle') }}</h3>
         <p class="mt-0.5 text-xs text-muted">{{ t('deposit.shared.recentOrdersHint') }}</p>
       </div>
-      <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-ccw" data-testid="shared-orders-list-refresh" :loading="loading" :disabled="loading" @click="emit('refresh')">
+      <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-rotate-ccw" data-testid="shared-orders-list-refresh" :loading="loading" :disabled="loading" @click="emit('refresh')">
         {{ t('common.refresh') }}
       </UButton>
     </div>
@@ -14,7 +14,7 @@
       <div v-for="i in 2" :key="i" class="h-16 animate-pulse rounded-xl bg-elevated/60 motion-reduce:animate-none" />
     </div>
     <div v-else-if="!orders.length" class="flex flex-col items-center gap-2 py-8 text-center" data-testid="shared-order-list-empty">
-      <UIcon name="i-lucide-receipt-text" class="size-7 text-dimmed" aria-hidden="true" />
+      <UIcon name="i-kubai-receipt" class="size-7 text-dimmed" aria-hidden="true" />
       <p class="text-sm font-medium text-highlighted">{{ t('deposit.shared.noOrders') }}</p>
       <p class="text-xs text-muted">{{ t('deposit.shared.noOrdersHint') }}</p>
     </div>
@@ -50,7 +50,7 @@
               {{ shortHex(order.tx_hash, 10, 8) }}
             </a>
             <code v-else class="truncate font-mono text-muted" :title="order.tx_hash">{{ shortHex(order.tx_hash, 10, 8) }}</code>
-            <UButton color="neutral" variant="ghost" size="xs" square class="justify-center" :icon="copiedKey === `tx-${order.id}` ? 'i-lucide-check' : 'i-lucide-copy'" :aria-label="t('deposit.copyTxHash')" @click="copy(`tx-${order.id}`, order.tx_hash)" />
+            <UButton color="neutral" variant="ghost" size="xs" square class="justify-center" :icon="copiedKey === `tx-${order.id}` ? 'i-kubai-check' : 'i-kubai-copy'" :aria-label="t('deposit.copyTxHash')" @click="copy(`tx-${order.id}`, order.tx_hash)" />
           </div>
           <span v-else />
           <UButton
@@ -58,7 +58,7 @@
             color="primary"
             variant="soft"
             size="xs"
-            icon="i-lucide-arrow-right"
+            icon="i-kubai-arrow-right"
             :data-testid="`shared-order-resume-${order.id}`"
             @click="emit('resume', order)"
           >

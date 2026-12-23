@@ -139,36 +139,36 @@ export function paymentAmountSymbol(order: { currency?: string | null } | null |
 
 export function buildOrderStatusFilterOptions(t: TranslateFn): OrderFilterOption[] {
   return [
-    { value: '', label: t('payment.admin.allStatuses'), icon: 'i-lucide-layers' },
-    { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-lucide-clock', iconClass: 'text-amber-500' },
-    { value: 'PAID', label: t('payment.status.paid'), icon: 'i-lucide-badge-check', iconClass: 'text-sky-500' },
-    { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-    { value: 'EXPIRED', label: t('payment.status.expired'), icon: 'i-lucide-calendar-off' },
-    { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-lucide-circle-slash' },
-    { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-lucide-circle-x', iconClass: 'text-error' },
-    { value: 'PARTIALLY_REFUNDED', label: t('payment.status.partially_refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-purple-500' },
-    { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-lucide-rotate-ccw', iconClass: 'text-sky-500' },
-    { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), icon: 'i-lucide-message-square-warning', iconClass: 'text-amber-500' },
-    { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), icon: 'i-lucide-loader-circle', iconClass: 'text-amber-500' },
-    { value: 'REFUND_FAILED', label: t('payment.status.refund_failed'), icon: 'i-lucide-triangle-alert', iconClass: 'text-error' },
+    { value: '', label: t('payment.admin.allStatuses'), icon: 'i-kubai-layers' },
+    { value: 'PENDING', label: t('payment.status.pending'), icon: 'i-kubai-clock', iconClass: 'text-amber-500' },
+    { value: 'PAID', label: t('payment.status.paid'), icon: 'i-kubai-badge-verified', iconClass: 'text-sky-500' },
+    { value: 'COMPLETED', label: t('payment.status.completed'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+    { value: 'EXPIRED', label: t('payment.status.expired'), icon: 'i-kubai-calendar-off' },
+    { value: 'CANCELLED', label: t('payment.status.cancelled'), icon: 'i-kubai-circle-slash' },
+    { value: 'FAILED', label: t('payment.status.failed'), icon: 'i-kubai-circle-x', iconClass: 'text-error' },
+    { value: 'PARTIALLY_REFUNDED', label: t('payment.status.partially_refunded'), icon: 'i-kubai-rotate-ccw', iconClass: 'text-purple-500' },
+    { value: 'REFUNDED', label: t('payment.status.refunded'), icon: 'i-kubai-rotate-ccw', iconClass: 'text-sky-500' },
+    { value: 'REFUND_REQUESTED', label: t('payment.status.refund_requested'), icon: 'i-kubai-message-square-warning', iconClass: 'text-amber-500' },
+    { value: 'REFUND_PENDING', label: t('payment.status.refund_pending'), icon: 'i-kubai-loader-circle', iconClass: 'text-amber-500' },
+    { value: 'REFUND_FAILED', label: t('payment.status.refund_failed'), icon: 'i-kubai-triangle-alert', iconClass: 'text-error' },
   ]
 }
 
 export function buildOrderPaymentTypeFilterOptions(t: TranslateFn): OrderFilterOption[] {
   return [
-    { value: '', label: t('payment.admin.allPaymentTypes'), icon: 'i-lucide-layers' },
-    { value: 'alipay', label: t('payment.methods.alipay'), icon: 'i-lucide-qr-code', iconClass: 'text-sky-500' },
-    { value: 'wxpay', label: t('payment.methods.wxpay'), icon: 'i-lucide-qr-code', iconClass: 'text-emerald-500' },
-    { value: 'stripe', label: t('payment.methods.stripe'), icon: 'i-lucide-credit-card', iconClass: 'text-indigo-500' },
-    { value: 'airwallex', label: t('payment.methods.airwallex'), icon: 'i-lucide-landmark', iconClass: 'text-primary' },
-    { value: 'epusdt', label: t('payment.methods.epusdt'), icon: 'i-lucide-coins', iconClass: 'text-emerald-500' },
+    { value: '', label: t('payment.admin.allPaymentTypes'), icon: 'i-kubai-layers' },
+    { value: 'alipay', label: t('payment.methods.alipay'), icon: 'i-kubai-qr-code', iconClass: 'text-sky-500' },
+    { value: 'wxpay', label: t('payment.methods.wxpay'), icon: 'i-kubai-qr-code', iconClass: 'text-emerald-500' },
+    { value: 'stripe', label: t('payment.methods.stripe'), icon: 'i-kubai-credit-card', iconClass: 'text-indigo-500' },
+    { value: 'airwallex', label: t('payment.methods.airwallex'), icon: 'i-kubai-landmark', iconClass: 'text-primary' },
+    { value: 'epusdt', label: t('payment.methods.epusdt'), icon: 'i-kubai-coins', iconClass: 'text-emerald-500' },
   ]
 }
 
 export function buildOrderTypeFilterOptions(t: TranslateFn): OrderFilterOption[] {
   return [
-    { value: '', label: t('payment.admin.allOrderTypes'), icon: 'i-lucide-layers' },
-    { value: 'balance', label: t('payment.admin.balanceOrder'), icon: 'i-lucide-wallet' },
-    { value: 'subscription', label: t('payment.admin.subscriptionOrder'), icon: 'i-lucide-credit-card', iconClass: 'text-primary' },
+    { value: '', label: t('payment.admin.allOrderTypes'), icon: 'i-kubai-layers' },
+    { value: 'balance', label: t('payment.admin.balanceOrder'), icon: 'i-kubai-wallet' },
+    { value: 'subscription', label: t('payment.admin.subscriptionOrder'), icon: 'i-kubai-credit-card', iconClass: 'text-primary' },
   ]
 }

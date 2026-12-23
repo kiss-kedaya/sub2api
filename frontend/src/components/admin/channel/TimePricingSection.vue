@@ -31,7 +31,7 @@
         </div>
       </div>
       <UButton
-        icon="i-lucide-plus"
+        icon="i-kubai-plus"
         color="neutral"
         variant="ghost"
         size="xs"
@@ -51,7 +51,7 @@
         size="xs"
         color="neutral"
         variant="outline"
-        icon="i-lucide-sparkles"
+        icon="i-kubai-sparkles"
         :data-testid="`time-pricing-preset-${preset.key}`"
         :label="preset.label"
         :title="preset.hint"
@@ -62,7 +62,7 @@
         size="xs"
         color="error"
         variant="ghost"
-        icon="i-lucide-rotate-ccw"
+        icon="i-kubai-rotate-ccw"
         data-testid="time-pricing-clear-periods"
         :label="t('admin.channels.form.timePricingClearPeriods')"
         @click="clearPeriods"
@@ -119,7 +119,7 @@
           />
         </UFormField>
         <UButton
-          icon="i-lucide-trash-2"
+          icon="i-kubai-trash"
           color="neutral"
           variant="ghost"
           size="sm"

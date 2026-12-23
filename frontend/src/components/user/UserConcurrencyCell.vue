@@ -11,7 +11,7 @@
           :hint="t('admin.users.concurrencyHint')"
           :used="current"
           :max="max"
-          icon="i-lucide-layout-grid"
+          icon="i-kubai-layout-grid"
         />
       </span>
       <template #content>

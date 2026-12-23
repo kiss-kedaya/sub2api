@@ -7,7 +7,7 @@
       :hint="sessionLimitTooltip"
       :used="activeSessions"
       :max="account.max_sessions"
-      icon="i-lucide-users"
+      icon="i-kubai-users"
     />
 
     <!-- 并发槽位 -->
@@ -17,7 +17,7 @@
       :used="currentConcurrency"
       :max="account.concurrency"
       :tone="concurrencyTone"
-      icon="i-lucide-layout-grid"
+      icon="i-kubai-layout-grid"
     />
 
     <!-- 5h窗口费用限制 -->
@@ -28,7 +28,7 @@
       :used="'$' + formatCost(currentWindowCost)"
       :max="'$' + formatCost(account.window_cost_limit)"
       :tone="toneOf(windowCostClass)"
-      icon="i-lucide-circle-dollar-sign"
+      icon="i-kubai-currency-dollar"
     />
 
     <!-- RPM 限制 -->
@@ -40,7 +40,7 @@
       :max="account.base_rpm!"
       :suffix="rpmStrategyTag"
       :tone="toneOf(rpmClass)"
-      icon="i-lucide-clock"
+      icon="i-kubai-clock"
     />
 
     <!-- API Key 账号配额限制 -->

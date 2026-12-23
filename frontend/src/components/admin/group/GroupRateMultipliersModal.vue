@@ -19,7 +19,7 @@
           <div class="relative min-w-0 flex-1">
             <UInput
               v-model="searchQuery"
-              icon="i-lucide-search"
+              icon="i-kubai-search"
               autocomplete="off"
               class="w-full"
               :placeholder="t('admin.groups.searchUserPlaceholder')"
@@ -57,7 +57,7 @@
             :aria-label="t('admin.groups.columns.rateMultiplier')"
           />
           <UButton
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             :label="t('common.add')"
             class="shrink-0"
             :disabled="!selectedUser || !newRate"
@@ -68,7 +68,7 @@
 
       <!-- 加载状态 -->
       <div v-if="loading" class="flex justify-center py-6">
-        <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-muted" />
+        <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin text-muted" />
       </div>
 
       <!-- 已设置的用户列表 -->
@@ -131,7 +131,7 @@
               size="sm"
               color="error"
               variant="subtle"
-              icon="i-lucide-eraser"
+              icon="i-kubai-eraser"
               :label="t('admin.groups.clearAll')"
               @click="clearAllLocal"
             />
@@ -189,7 +189,7 @@
             </template>
             <template #actions-cell="{ row }">
               <UButton
-                icon="i-lucide-trash-2"
+                icon="i-kubai-trash"
                 color="neutral"
                 variant="ghost"
                 size="sm"

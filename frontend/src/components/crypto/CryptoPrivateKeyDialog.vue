@@ -11,10 +11,10 @@
           <pre id="crypto-private-key-value" ref="privateKeyElement" data-testid="private-key-value" aria-labelledby="crypto-private-key-label" class="m-0 rounded-md bg-elevated px-3 py-2 font-mono text-xs whitespace-pre-wrap wrap-anywhere text-default">{{ visible ? privateKey : '••••••••••••••••••••••••••••••••' }}</pre>
         </div>
         <div class="flex flex-wrap gap-2">
-          <UButton color="neutral" variant="outline" size="sm" :icon="visible ? 'i-lucide-eye-off' : 'i-lucide-eye'" :aria-pressed="visible" aria-controls="crypto-private-key-value" @click="visible = !visible">
+          <UButton color="neutral" variant="outline" size="sm" :icon="visible ? 'i-kubai-eye-off' : 'i-kubai-eye'" :aria-pressed="visible" aria-controls="crypto-private-key-value" @click="visible = !visible">
             {{ t(visible ? 'admin.crypto.privateKeyHide' : 'admin.crypto.privateKeyShow') }}
           </UButton>
-          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-copy" data-testid="private-key-copy" @click="copyPrivateKey">
+          <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-copy" data-testid="private-key-copy" @click="copyPrivateKey">
             {{ t('admin.crypto.privateKeyCopy') }}
           </UButton>
         </div>

@@ -30,7 +30,7 @@
           :aria-label="siteName"
           @click="closeMobile"
         >
-          <UIcon name="i-lucide-home" class="size-5" aria-hidden="true" />
+          <UIcon name="i-kubai-home" class="size-5" aria-hidden="true" />
         </router-link>
       </div>
     </template>
@@ -115,7 +115,7 @@
                 : 'bg-primary text-inverted hover:bg-primary/90'"
               @click="closeMobile"
             >
-              <UIcon name="i-lucide-circle-dollar-sign" class="size-4 shrink-0" aria-hidden="true" />
+              <UIcon name="i-kubai-currency-dollar" class="size-4 shrink-0" aria-hidden="true" />
               <span class="min-w-0 truncate">{{ t('connectHub.sidebar.recharge') }}</span>
             </router-link>
 
@@ -129,7 +129,7 @@
                 : 'border-default bg-default/70 text-toned hover:border-accented hover:bg-elevated/80 hover:text-highlighted'"
               @click="closeMobile"
             >
-              <UIcon name="i-lucide-chart-line" class="size-4 shrink-0" aria-hidden="true" />
+              <UIcon name="i-kubai-chart-line" class="size-4 shrink-0" aria-hidden="true" />
               <span class="min-w-0 truncate">{{ t('connectHub.sidebar.usage') }}</span>
             </router-link>
           </div>
@@ -148,7 +148,7 @@
             class="flex size-9 items-center justify-center rounded-xl border border-default bg-default text-toned transition-colors hover:border-accented hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             @click="closeMobile"
           >
-            <UIcon name="i-lucide-wallet" class="size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-wallet" class="size-4" aria-hidden="true" />
           </router-link>
           <router-link
             v-if="sidebarRechargePath"
@@ -158,7 +158,7 @@
             class="flex size-9 items-center justify-center rounded-xl bg-primary text-inverted transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             @click="closeMobile"
           >
-            <UIcon name="i-lucide-circle-dollar-sign" class="size-4" aria-hidden="true" />
+            <UIcon name="i-kubai-currency-dollar" class="size-4" aria-hidden="true" />
           </router-link>
         </div>
       </div>
@@ -473,7 +473,7 @@ function buildRechargeNavItem(): NavItem[] {
   return [{
     path: unifiedRechargePath.value,
     label: t('billing.rechargeChannels.onlineTitle'),
-    icon: 'i-lucide-credit-card',
+    icon: 'i-kubai-credit-card',
     active: isRechargeRouteActive.value,
   }]
 }
@@ -499,7 +499,7 @@ const customUserNavItems = computed<NavItem[]>(() =>
   customMenuItemsForUser.value.map((item): NavItem => ({
     path: `/custom/${item.id}`,
     label: item.label,
-    icon: 'i-lucide-file-text',
+    icon: 'i-kubai-file-text',
     iconSvg: item.icon_svg?.trim() || undefined,
   })),
 )
@@ -533,44 +533,44 @@ const connectGuideItems = computed<NavItem[]>(() =>
 // with zero L2 sub-panel page-swaps.
 function buildUserNavItems(): NavItem[] {
   const workspaceItems: NavItem[] = [
-    { path: '/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' },
-    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' },
+    { path: '/dashboard', label: t('nav.dashboard'), icon: 'i-kubai-layout-dashboard' },
+    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-kubai-key-round' },
     ...(sidebarCollapsed.value
-      ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', hideInSimpleMode: true }]
+      ? [{ path: '/usage', label: t('nav.usage'), icon: 'i-kubai-chart-column-increasing', hideInSimpleMode: true }]
       : []),
-    { path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', featureFlag: flagChannelMonitor },
-    { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
+    { path: '/monitor', label: t('nav.channelStatus'), icon: 'i-kubai-activity', featureFlag: flagChannelMonitor },
+    { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-kubai-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
   ]
   const billingItems: NavItem[] = [
     ...buildRechargeNavItem(),
     {
       path: '/billing',
       label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'),
-      icon: 'i-lucide-receipt',
+      icon: 'i-kubai-receipt',
       hideInSimpleMode: true,
       active: isActive('/billing') || isActive('/orders'),
     },
   ]
   const toolItems: NavItem[] = [
-    { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
-    { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
-    { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
+    { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-kubai-frame', featureFlag: flagAITools },
+    { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-kubai-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
+    { path: '/teams', label: t('nav.teams'), icon: 'i-kubai-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
   ]
   const connectGroup: NavItem[] = connectGuideItems.value.length > 0
     ? [{
         path: '#group-connect',
         label: t('nav.connectGuide'),
-        icon: 'i-lucide-plug',
+        icon: 'i-kubai-plug',
         expandOnly: true,
         children: connectGuideItems.value,
       }]
     : []
   const accountItems: NavItem[] = [
-    { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
-    { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
-    { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
-    { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
-    { path: '/security', label: t('nav.securityRecords'), icon: 'i-lucide-shield-check' },
+    { path: '/tickets', label: t('tickets.title'), icon: 'i-kubai-message-circle' },
+    { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-kubai-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
+    { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-kubai-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
+    { path: '/profile', label: t('nav.profile'), icon: 'i-kubai-user' },
+    { path: '/security', label: t('nav.securityRecords'), icon: 'i-kubai-shield-check' },
     ...customUserNavItems.value,
   ]
 
@@ -607,10 +607,10 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-workspace',
       label: t('nav.sectionWorkspace'),
       items: [
-        { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' },
-        { path: '/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column', hideInSimpleMode: true },
-        { path: '/monitor', label: t('nav.channelStatus'), icon: 'i-lucide-activity', featureFlag: flagChannelMonitor },
-        { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-lucide-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
+        { path: '/keys', label: t('nav.apiKeys'), icon: 'i-kubai-key-round' },
+        { path: '/usage', label: t('nav.usage'), icon: 'i-kubai-chart-column-increasing', hideInSimpleMode: true },
+        { path: '/monitor', label: t('nav.channelStatus'), icon: 'i-kubai-activity', featureFlag: flagChannelMonitor },
+        { path: '/available-channels', label: t('nav.availableChannels'), icon: 'i-kubai-layers', hideInSimpleMode: true, featureFlag: flagAvailableChannels },
       ],
     },
     {
@@ -621,7 +621,7 @@ function buildPersonalNavItems(): NavItem[] {
         {
           path: '/billing',
           label: flagInvoice() ? t('connectHub.sidebar.viewBillingInvoices') : t('nav.billing'),
-          icon: 'i-lucide-receipt',
+          icon: 'i-kubai-receipt',
           hideInSimpleMode: true,
           active: isActive('/billing') || isActive('/orders'),
         },
@@ -631,9 +631,9 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-tools',
       label: t('nav.sectionTools'),
       items: [
-        { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-lucide-frame', featureFlag: flagAITools },
-        { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-lucide-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
-        { path: '/teams', label: t('nav.teams'), icon: 'i-lucide-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
+        { path: '/infinite-canvas', label: t('nav.infiniteCanvas'), icon: 'i-kubai-frame', featureFlag: flagAITools },
+        { path: '/batch-image', label: t('nav.batchImage'), icon: 'i-kubai-images', hideInSimpleMode: true, featureFlag: flagBatchImageAccess },
+        { path: '/teams', label: t('nav.teams'), icon: 'i-kubai-users-round', hideInSimpleMode: true, featureFlag: flagTeams },
       ],
     },
     {
@@ -645,11 +645,11 @@ function buildPersonalNavItems(): NavItem[] {
       id: '#section-account',
       label: t('nav.sectionAccount'),
       items: [
-        { path: '/tickets', label: t('tickets.title'), icon: 'i-lucide-message-circle' },
-        { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
-        { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-lucide-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
-        { path: '/profile', label: t('nav.profile'), icon: 'i-lucide-user' },
-        { path: '/security', label: t('nav.securityRecords'), icon: 'i-lucide-shield-check' },
+        { path: '/tickets', label: t('tickets.title'), icon: 'i-kubai-message-circle' },
+        { path: '/affiliate', label: t('nav.affiliate'), icon: 'i-kubai-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/subsite-admin', label: t('nav.subsiteAdmin'), icon: 'i-kubai-store', hideInSimpleMode: true, featureFlag: flagSubsiteOwner },
+        { path: '/profile', label: t('nav.profile'), icon: 'i-kubai-user' },
+        { path: '/security', label: t('nav.securityRecords'), icon: 'i-kubai-shield-check' },
         ...customUserNavItems.value,
       ],
     },
@@ -675,7 +675,7 @@ const customAdminNavItems = computed<NavItem[]>(() =>
   customMenuItemsForAdmin.value.map((cm): NavItem => ({
     path: `/custom/${cm.id}`,
     label: cm.label,
-    icon: 'i-lucide-file-text',
+    icon: 'i-kubai-file-text',
     iconSvg: cm.icon_svg?.trim() || undefined,
   })),
 )
@@ -750,7 +750,7 @@ const adminOpsSubPanelItems = computed<NavItem[]>(() => {
     }
   }
   const infra = finalizeNav([
-    { path: '/admin/proxies', label: t('nav.proxies'), icon: 'i-lucide-server' },
+    { path: '/admin/proxies', label: t('nav.proxies'), icon: 'i-kubai-server' },
   ])
   if (infra.length > 0) {
     items.push({ path: '#ops-infra', label: t('nav.adminSubPanelOpsInfra'), section: true }, ...infra)
@@ -764,30 +764,30 @@ const adminCommerceSubPanelItems = computed<NavItem[]>(() =>
       id: '#commerce-payments',
       label: t('nav.adminSubPanelCommercePayments'),
       items: [
-        { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-lucide-bar-chart-3', hideInSimpleMode: true, featureFlag: flagAdminPayment },
-        { path: '/admin/orders', label: t('nav.orderManagement'), icon: 'i-lucide-clipboard-list', hideInSimpleMode: true, active: route.path === '/admin/orders', featureFlag: flagAdminPayment },
-        { path: '/admin/orders/plans', label: t('nav.paymentPlans'), icon: 'i-lucide-package', hideInSimpleMode: true, featureFlag: flagAdminPayment },
-        { path: '/admin/orders/invoices', label: t('nav.invoiceManagement'), icon: 'i-lucide-file-text', hideInSimpleMode: true, featureFlag: flagAdminInvoice },
+        { path: '/admin/orders/dashboard', label: t('nav.paymentDashboard'), icon: 'i-kubai-chart-bar-increasing', hideInSimpleMode: true, featureFlag: flagAdminPayment },
+        { path: '/admin/orders', label: t('nav.orderManagement'), icon: 'i-kubai-clipboard-list', hideInSimpleMode: true, active: route.path === '/admin/orders', featureFlag: flagAdminPayment },
+        { path: '/admin/orders/plans', label: t('nav.paymentPlans'), icon: 'i-kubai-package', hideInSimpleMode: true, featureFlag: flagAdminPayment },
+        { path: '/admin/orders/invoices', label: t('nav.invoiceManagement'), icon: 'i-kubai-file-text', hideInSimpleMode: true, featureFlag: flagAdminInvoice },
       ],
     },
     {
       id: '#commerce-topup',
       label: t('nav.adminSubPanelCommerceTopup'),
       items: [
-        { path: '/admin/crypto', label: t('nav.cryptoDeposits'), icon: 'i-lucide-wallet', hideInSimpleMode: true },
-        { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: 'i-lucide-ticket', hideInSimpleMode: true },
-        { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: 'i-lucide-badge-percent', hideInSimpleMode: true },
-        { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: 'i-lucide-credit-card', hideInSimpleMode: true },
+        { path: '/admin/crypto', label: t('nav.cryptoDeposits'), icon: 'i-kubai-wallet', hideInSimpleMode: true },
+        { path: '/admin/redeem', label: t('nav.redeemCodes'), icon: 'i-kubai-ticket', hideInSimpleMode: true },
+        { path: '/admin/promo-codes', label: t('nav.promoCodes'), icon: 'i-kubai-badge-percent', hideInSimpleMode: true },
+        { path: '/admin/subscriptions', label: t('nav.subscriptions'), icon: 'i-kubai-credit-card', hideInSimpleMode: true },
       ],
     },
     {
       id: '#commerce-affiliate',
       label: t('nav.affiliateManagement'),
       items: [
-        { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: 'i-lucide-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
-        { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: 'i-lucide-coins', hideInSimpleMode: true, featureFlag: flagAffiliate },
-        { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-lucide-arrow-left-right', hideInSimpleMode: true, featureFlag: flagAffiliate },
-        { path: '/admin/affiliates/withdrawals', label: t('nav.affiliateWithdrawals'), icon: 'i-lucide-banknote-arrow-up', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/invites', label: t('nav.affiliateInviteRecords'), icon: 'i-kubai-user-plus', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/rebates', label: t('nav.affiliateRebateRecords'), icon: 'i-kubai-coins', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/transfers', label: t('nav.affiliateTransferRecords'), icon: 'i-kubai-arrow-left-right', hideInSimpleMode: true, featureFlag: flagAffiliate },
+        { path: '/admin/affiliates/withdrawals', label: t('nav.affiliateWithdrawals'), icon: 'i-kubai-banknote', hideInSimpleMode: true, featureFlag: flagAffiliate },
       ],
     },
   ]),
@@ -799,10 +799,10 @@ const adminSecuritySubPanelItems = computed<NavItem[]>(() =>
       id: '#security-risk',
       label: t('nav.securityAudit'),
       items: [
-        { path: '/admin/risk-control', label: t('nav.contentModeration'), icon: 'i-lucide-shield-alert', featureFlag: flagRiskControl },
-        { path: '/admin/ip-risk', label: t('nav.ipRisk'), icon: 'i-lucide-shield-ban', featureFlag: flagRiskControl },
-        { path: '/admin/ip-audit', label: t('nav.ipAudit'), icon: 'i-lucide-radar', featureFlag: flagRiskControl },
-        { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: 'i-lucide-file-search', featureFlag: flagRiskControl },
+        { path: '/admin/risk-control', label: t('nav.contentModeration'), icon: 'i-kubai-shield-alert', featureFlag: flagRiskControl },
+        { path: '/admin/ip-risk', label: t('nav.ipRisk'), icon: 'i-kubai-shield-ban', featureFlag: flagRiskControl },
+        { path: '/admin/ip-audit', label: t('nav.ipAudit'), icon: 'i-kubai-radar', featureFlag: flagRiskControl },
+        { path: '/admin/prompt-audit', label: t('nav.promptAudit'), icon: 'i-kubai-file-search', featureFlag: flagRiskControl },
         { path: '/admin/security-penalties', label: t('nav.securityPenalties'), icon: 'i-lucide-gavel', featureFlag: flagRiskControl },
       ],
     },
@@ -810,10 +810,10 @@ const adminSecuritySubPanelItems = computed<NavItem[]>(() =>
       id: '#security-ecosystem',
       label: t('nav.adminSubPanelSecurityEcosystem'),
       items: [
-        { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-lucide-network', hideInSimpleMode: true, featureFlag: flagSubsite },
-        { path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-lucide-users-round', hideInSimpleMode: true },
-        { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-lucide-megaphone' },
-        { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: 'i-lucide-scroll-text', hideInSimpleMode: true },
+        { path: '/admin/subsites', label: t('nav.subsiteManagement'), icon: 'i-kubai-network', hideInSimpleMode: true, featureFlag: flagSubsite },
+        { path: '/admin/teams', label: t('nav.teamManagement'), icon: 'i-kubai-users-round', hideInSimpleMode: true },
+        { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-kubai-megaphone' },
+        { path: '/admin/audit-logs', label: t('nav.auditLogs'), icon: 'i-kubai-scroll', hideInSimpleMode: true },
       ],
     },
   ]),
@@ -821,11 +821,11 @@ const adminSecuritySubPanelItems = computed<NavItem[]>(() =>
 
 function buildSimpleAdminNavItems(): NavItem[] {
   const simpleItems: NavItem[] = [
-    { path: '/admin/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' },
+    { path: '/admin/dashboard', label: t('nav.dashboard'), icon: 'i-kubai-layout-dashboard' },
     {
       path: '/admin/ops-center',
       label: t('opsCenter.title'),
-      icon: 'i-lucide-gauge',
+      icon: 'i-kubai-gauge',
       expandOnly: true,
       children: operationsNavigation.value.map(area => ({
         path: area.items[0].path,
@@ -833,15 +833,15 @@ function buildSimpleAdminNavItems(): NavItem[] {
         active: area.items.some(item => isOperationsPageActive(item.path, route.path)),
       })),
     },
-    { path: '/admin/groups', label: t('nav.groups'), icon: 'i-lucide-folder' },
-    { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-lucide-globe' },
-    { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-lucide-megaphone' },
-    { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: 'i-lucide-message-circle' },
-    { path: '/admin/proxies', label: t('nav.proxies'), icon: 'i-lucide-server' },
+    { path: '/admin/groups', label: t('nav.groups'), icon: 'i-kubai-folder' },
+    { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-kubai-globe' },
+    { path: '/admin/announcements', label: t('nav.announcements'), icon: 'i-kubai-megaphone' },
+    { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: 'i-kubai-message-circle' },
+    { path: '/admin/proxies', label: t('nav.proxies'), icon: 'i-kubai-server' },
     {
       path: '/admin/security-audit',
       label: t('nav.securityAudit'),
-      icon: 'i-lucide-shield',
+      icon: 'i-kubai-shield',
       expandOnly: true,
       featureFlag: flagRiskControl,
       children: [
@@ -852,9 +852,9 @@ function buildSimpleAdminNavItems(): NavItem[] {
         { path: '/admin/security-penalties', label: t('nav.securityPenalties') },
       ],
     },
-    { path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' },
-    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-lucide-key-round' },
-    { path: '/admin/settings', label: t('nav.settings'), icon: 'i-lucide-settings' },
+    { path: '/admin/usage', label: t('nav.usage'), icon: 'i-kubai-chart-column-increasing' },
+    { path: '/keys', label: t('nav.apiKeys'), icon: 'i-kubai-key-round' },
+    { path: '/admin/settings', label: t('nav.settings'), icon: 'i-kubai-settings' },
     ...customAdminNavItems.value,
   ]
   return finalizeNav(simpleItems)
@@ -864,7 +864,7 @@ function buildSimpleAdminNavItems(): NavItem[] {
 // module groups (zero L2 wipeout; also renders as flyout triggers in the 4rem collapsed rail).
 const adminNavItems = computed((): NavItem[] => {
   if (authStore.isAdminObserver) {
-    return [{ path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' }]
+    return [{ path: '/admin/usage', label: t('nav.usage'), icon: 'i-kubai-chart-column-increasing' }]
   }
   if (authStore.isSimpleMode) {
     return buildSimpleAdminNavItems()
@@ -875,13 +875,13 @@ const adminNavItems = computed((): NavItem[] => {
       id: '#admin-core',
       label: t('nav.adminSectionCore'),
       items: [
-        { path: '/admin/dashboard', label: t('nav.dashboard'), icon: 'i-lucide-layout-dashboard' },
-        { path: '/admin/users', label: t('nav.users'), icon: 'i-lucide-users', hideInSimpleMode: true },
-        { path: '/admin/groups', label: t('nav.groups'), icon: 'i-lucide-folder' },
-        { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-lucide-globe' },
-        { path: '/admin/usage', label: t('nav.usage'), icon: 'i-lucide-chart-column' },
-        { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: 'i-lucide-message-circle' },
-        { path: '/admin/settings', label: t('nav.settings'), icon: 'i-lucide-settings' },
+        { path: '/admin/dashboard', label: t('nav.dashboard'), icon: 'i-kubai-layout-dashboard' },
+        { path: '/admin/users', label: t('nav.users'), icon: 'i-kubai-users', hideInSimpleMode: true },
+        { path: '/admin/groups', label: t('nav.groups'), icon: 'i-kubai-folder' },
+        { path: '/admin/accounts', label: t('nav.accounts'), icon: 'i-kubai-globe' },
+        { path: '/admin/usage', label: t('nav.usage'), icon: 'i-kubai-chart-column-increasing' },
+        { path: '/admin/tickets', label: t('tickets.adminTitle'), icon: 'i-kubai-message-circle' },
+        { path: '/admin/settings', label: t('nav.settings'), icon: 'i-kubai-settings' },
       ],
     },
     {
@@ -892,7 +892,7 @@ const adminNavItems = computed((): NavItem[] => {
           ? [{
               path: '/admin/ops-center',
               label: t('opsCenter.title'),
-              icon: 'i-lucide-gauge',
+              icon: 'i-kubai-gauge',
               expandOnly: true,
               children: adminOpsSubPanelItems.value,
             }]
@@ -901,7 +901,7 @@ const adminNavItems = computed((): NavItem[] => {
           ? [{
               path: '/admin/commerce',
               label: t('nav.adminModuleCommerce'),
-              icon: 'i-lucide-landmark',
+              icon: 'i-kubai-landmark',
               hideInSimpleMode: true,
               expandOnly: true,
               children: adminCommerceSubPanelItems.value,
@@ -911,7 +911,7 @@ const adminNavItems = computed((): NavItem[] => {
           ? [{
               path: '/admin/security-audit',
               label: t('nav.adminModuleSecurity'),
-              icon: 'i-lucide-shield',
+              icon: 'i-kubai-shield',
               hideInSimpleMode: true,
               expandOnly: true,
               children: adminSecuritySubPanelItems.value,
@@ -921,7 +921,7 @@ const adminNavItems = computed((): NavItem[] => {
           ? [{
               path: '#admin-personal',
               label: t('nav.myAccount'),
-              icon: 'i-lucide-user-cog',
+              icon: 'i-kubai-user-cog',
               hideInSimpleMode: true,
               expandOnly: true,
               children: personalNavItems.value,
@@ -1124,7 +1124,7 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
   if (authStore.user && modelPlazaEnabled.value) {
     items.push({
       label: t('nav.modelPlaza'),
-      icon: 'i-lucide-layout-grid',
+      icon: 'i-kubai-layout-grid',
       to: { path: '/model-plaza', query: { embedded: '1' } },
       active: route.path === '/model-plaza',
       onSelect: closeMobile,
@@ -1135,7 +1135,7 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
     const external = isExternalDocsUrl(docUrl.value)
     items.push({
       label: t('nav.docs'),
-      icon: 'i-lucide-book-open',
+      icon: 'i-kubai-book-open',
       to: docUrl.value,
       ...(external ? { target: '_blank' as const, rel: 'noopener noreferrer' } : { onSelect: closeMobile }),
       'aria-label': t('nav.docs')
@@ -1144,7 +1144,7 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
   if (showSubsiteSecondaryEntry.value) {
     items.push({
       label: ownsSubsiteResolved.value ? t('nav.subsiteAdmin') : t('nav.openSubsite'),
-      icon: 'i-lucide-store',
+      icon: 'i-kubai-store',
       to: ownsSubsiteResolved.value ? '/subsite-admin' : '/subsite-apply',
       active: ownsSubsiteResolved.value ? isActive('/subsite-admin') : isActive('/subsite-apply'),
       ...(subsiteAppPending.value && !ownsSubsiteResolved.value
@@ -1157,7 +1157,7 @@ const secondaryNavItems = computed((): NavigationMenuItem[] => {
   if (authStore.user) {
     items.push({
       label: t('nav.changelog'),
-      icon: 'i-lucide-history',
+      icon: 'i-kubai-history',
       onSelect: () => {
         closeMobile()
         void openChangelog()

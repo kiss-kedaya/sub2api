@@ -122,7 +122,7 @@ const items = computed<SignalItem[]>(() => {
       kind: 'rate',
       testid: 'group-rate-signal-rate',
       direction: change.direction,
-      icon: up ? 'i-lucide-arrow-up' : 'i-lucide-arrow-down',
+      icon: up ? 'i-kubai-arrow-up' : 'i-kubai-arrow-down',
       label: params.delta,
       // 700 shade in light mode keeps 10px text legible on the tint; the dark theme's pastel token is already tuned for dark surfaces.
       tone: up

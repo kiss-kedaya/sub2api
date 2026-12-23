@@ -12,7 +12,7 @@
     >
       <div class="flex min-w-0 items-center gap-2">
         <UIcon
-          name="i-lucide-chevron-right"
+          name="i-kubai-chevron-right"
           class="size-4 shrink-0 text-dimmed transition-transform duration-200"
           :class="{ 'rotate-90': expanded }"
         />
@@ -239,7 +239,7 @@
               size="xs"
               color="neutral"
               variant="outline"
-              icon="i-lucide-plus"
+              icon="i-kubai-plus"
               :disabled="preset.family in modelValue.video_model_prices"
               :data-testid="`self-operated-video-preset-${preset.family}`"
               :label="preset.label"
@@ -261,7 +261,7 @@
               size="sm"
               color="neutral"
               variant="subtle"
-              icon="i-lucide-plus"
+              icon="i-kubai-plus"
               :disabled="!customModelName.trim()"
               :label="t('common.add')"
               data-testid="self-operated-video-custom-model-add"
@@ -282,7 +282,7 @@
                   {{ item.family }}
                 </span>
                 <UButton
-                  icon="i-lucide-trash-2"
+                  icon="i-kubai-trash"
                   color="neutral"
                   variant="ghost"
                   size="xs"

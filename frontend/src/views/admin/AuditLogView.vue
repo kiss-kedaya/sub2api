@@ -12,7 +12,7 @@
           <template #left>
             <UInput
               v-model.trim="filters.q"
-              icon="i-lucide-search"
+              icon="i-kubai-search"
               class="w-56 sm:w-64"
               :placeholder="t('admin.audit.filters.qPlaceholder')"
               :aria-label="t('admin.audit.filters.q')"
@@ -25,7 +25,7 @@
               <Select :model-value="timeRange" :options="timeRangeOptions" :aria-label="t('admin.dashboard.timeRange')" @update:model-value="handleTimeRangeChange" />
             </div>
             <UPopover :content="{ align: 'start' }">
-              <UButton color="neutral" variant="outline" icon="i-lucide-list-filter" :label="t('admin.audit.filters.more')">
+              <UButton color="neutral" variant="outline" icon="i-kubai-filter" :label="t('admin.audit.filters.more')">
                 <template v-if="extraFilterCount > 0" #trailing>
                   <UBadge :label="String(extraFilterCount)" color="neutral" variant="outline" size="sm" />
                 </template>
@@ -59,7 +59,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
               :disabled="loading"
               :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
@@ -67,11 +67,11 @@
               :aria-label="t('common.search')"
               @click="search"
             />
-            <UBadge color="neutral" variant="subtle" icon="i-lucide-lock">
+            <UBadge color="neutral" variant="subtle" icon="i-kubai-lock">
               {{ t('admin.audit.dbOnlyNotice') }}
             </UBadge>
             <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
-              <UButton color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" :aria-label="t('admin.audit.displayColumns')">
+              <UButton color="neutral" variant="outline" trailing-icon="i-kubai-settings" :aria-label="t('admin.audit.displayColumns')">
                 <span class="hidden sm:inline">{{ t('admin.audit.displayColumns') }}</span>
               </UButton>
             </UDropdownMenu>
@@ -114,7 +114,7 @@
           </template>
           <template #empty>
             <div class="flex flex-col items-center py-8">
-              <UIcon name="i-lucide-shield" class="mb-3 size-10 text-dimmed" />
+              <UIcon name="i-kubai-shield" class="mb-3 size-10 text-dimmed" />
               <p class="text-sm font-medium text-muted">{{ t('admin.audit.empty') }}</p>
             </div>
           </template>
@@ -142,7 +142,7 @@
       @close="detailVisible = false"
     >
       <div v-if="detailLoading" class="flex items-center justify-center gap-2 py-16 text-sm text-muted">
-        <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin" />
+        <UIcon name="i-kubai-loader-circle" class="size-5 animate-spin" />
         {{ t('common.loading') }}
       </div>
       <div v-else-if="detail" class="space-y-5">
@@ -156,7 +156,7 @@
             {{ detail.path }}
           </p>
           <p class="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs tabular-nums text-muted">
-            <span class="inline-flex items-center gap-1"><UIcon name="i-lucide-clock" class="size-3.5" />{{ formatTime(detail.created_at) }}</span>
+            <span class="inline-flex items-center gap-1"><UIcon name="i-kubai-clock" class="size-3.5" />{{ formatTime(detail.created_at) }}</span>
             <span>{{ t('admin.audit.detail.latency') }} {{ detail.latency_ms }} ms</span>
             <span v-if="detail.request_id">{{ t('admin.audit.detail.requestId') }} <span class="wrap-anywhere font-mono">{{ detail.request_id }}</span></span>
           </p>
@@ -351,24 +351,24 @@ const extraFilterCount = computed(() =>
 )
 
 const methodOptions = computed(() => [
-  { value: '', label: t('admin.audit.filters.all'), icon: 'i-lucide-layers' },
-  { value: 'POST', label: 'POST', icon: 'i-lucide-plus-circle', iconClass: 'text-emerald-500' },
-  { value: 'PUT', label: 'PUT', icon: 'i-lucide-pencil', iconClass: 'text-sky-500' },
-  { value: 'PATCH', label: 'PATCH', icon: 'i-lucide-sliders-horizontal', iconClass: 'text-amber-500' },
-  { value: 'DELETE', label: 'DELETE', icon: 'i-lucide-trash-2', iconClass: 'text-error' },
-  { value: 'GET', label: 'GET', icon: 'i-lucide-eye' }
+  { value: '', label: t('admin.audit.filters.all'), icon: 'i-kubai-layers' },
+  { value: 'POST', label: 'POST', icon: 'i-kubai-circle-plus', iconClass: 'text-emerald-500' },
+  { value: 'PUT', label: 'PUT', icon: 'i-kubai-pencil', iconClass: 'text-sky-500' },
+  { value: 'PATCH', label: 'PATCH', icon: 'i-kubai-sliders', iconClass: 'text-amber-500' },
+  { value: 'DELETE', label: 'DELETE', icon: 'i-kubai-trash', iconClass: 'text-error' },
+  { value: 'GET', label: 'GET', icon: 'i-kubai-eye' }
 ])
 
 const authMethodOptions = computed(() => [
-  { value: '', label: t('admin.audit.filters.all'), icon: 'i-lucide-layers' },
-  { value: 'jwt', label: 'JWT', icon: 'i-lucide-shield-check', iconClass: 'text-primary' },
-  { value: 'admin_api_key', label: 'Admin API Key', icon: 'i-lucide-key-round', iconClass: 'text-amber-500' }
+  { value: '', label: t('admin.audit.filters.all'), icon: 'i-kubai-layers' },
+  { value: 'jwt', label: 'JWT', icon: 'i-kubai-shield-check', iconClass: 'text-primary' },
+  { value: 'admin_api_key', label: 'Admin API Key', icon: 'i-kubai-key-round', iconClass: 'text-amber-500' }
 ])
 
 const resultOptions = computed(() => [
-  { value: '', label: `${t('admin.audit.filters.result')}: ${t('admin.audit.filters.all')}`, icon: 'i-lucide-layers' },
-  { value: 'true', label: t('admin.audit.filters.resultSuccess'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'false', label: t('admin.audit.filters.resultFailure'), icon: 'i-lucide-circle-x', iconClass: 'text-error' }
+  { value: '', label: `${t('admin.audit.filters.result')}: ${t('admin.audit.filters.all')}`, icon: 'i-kubai-layers' },
+  { value: 'true', label: t('admin.audit.filters.resultSuccess'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'false', label: t('admin.audit.filters.resultFailure'), icon: 'i-kubai-circle-x', iconClass: 'text-error' }
 ])
 
 function authMethodLabel(method: string): string {

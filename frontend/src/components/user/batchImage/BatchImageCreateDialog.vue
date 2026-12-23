@@ -132,7 +132,7 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-upload"
+                icon="i-kubai-upload"
                 class="h-10 w-full justify-center rounded-xl text-sm"
                 :disabled="referenceImageDrafts.length >= selectedModelReferenceLimit"
                 @click="triggerReferenceFilePicker"
@@ -140,7 +140,7 @@
                 {{ t('batchImage.create.referenceImage') }}
               </UButton>
             </div>
-            <UButton color="neutral" variant="outline" icon="i-lucide-plus" class="h-10 justify-center whitespace-nowrap rounded-xl px-4 text-sm" :disabled="!promptDraft.trim()" @click="addPromptRow">
+            <UButton color="neutral" variant="outline" icon="i-kubai-plus" class="h-10 justify-center whitespace-nowrap rounded-xl px-4 text-sm" :disabled="!promptDraft.trim()" @click="addPromptRow">
               {{ t('common.add') }}
             </UButton>
           </div>
@@ -156,7 +156,7 @@
                 variant="ghost"
                 size="xs"
                 square
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 class="text-dimmed [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                 :title="t('batchImage.create.removeReferenceImage')"
                 :aria-label="t('batchImage.create.removeReferenceImage')"
@@ -187,7 +187,7 @@
               variant="ghost"
               size="xs"
               square
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-9 sm:min-w-9"
               :title="t('common.delete')"
               :aria-label="t('common.delete')"

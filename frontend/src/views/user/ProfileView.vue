@@ -8,16 +8,14 @@
 
       <!-- Horizontal tab groups matching Admin SettingsView -->
       <div
-        ref="tabsToolbarRef"
         data-testid="profile-tabs-toolbar"
         class="profile-tabs-toolbar sticky top-0 z-20 flex min-h-12 items-center border-b border-default bg-(--app-page-bg)/90 px-1 backdrop-blur-md [@media(prefers-reduced-transparency:reduce)]:bg-(--app-page-bg) [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
       >
         <div
           ref="tabsScrollRef"
+          v-bind="tabsFadeAttrs"
+          :style="tabsFadeMaskStyle"
           class="profile-tabs-scroll min-w-0 flex-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          :data-fade-start="tabsFadeStart ? 'true' : undefined"
-          :data-fade-end="tabsFadeEnd ? 'true' : undefined"
-          @scroll.passive="updateTabsFade"
         >
           <UTabs
             :model-value="activeTab"
@@ -66,7 +64,7 @@
           v-if="contactInfo"
           color="neutral"
           variant="outline"
-          icon="i-lucide-message-circle"
+          icon="i-kubai-message-circle"
           class="shadow-xs dark:shadow-none"
           :title="t('common.contactSupport')"
           :description="contactInfo"
@@ -153,9 +151,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TabsItem } from '@nuxt/ui'
+import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import ProfileBalanceNotifyCard from '@/components/user/profile/ProfileBalanceNotifyCard.vue'
@@ -175,10 +174,10 @@ import { useAuthStore } from '@/stores/auth'
 type ProfileTab = 'profile' | 'bindings' | 'security' | 'notifications'
 
 const profileTabs: ReadonlyArray<{ key: ProfileTab; icon: string }> = [
-  { key: 'profile', icon: 'i-lucide-user' },
-  { key: 'bindings', icon: 'i-lucide-link-2' },
-  { key: 'security', icon: 'i-lucide-shield-check' },
-  { key: 'notifications', icon: 'i-lucide-bell' },
+  { key: 'profile', icon: 'i-kubai-user' },
+  { key: 'bindings', icon: 'i-kubai-link-2' },
+  { key: 'security', icon: 'i-kubai-shield-check' },
+  { key: 'notifications', icon: 'i-kubai-bell' },
 ]
 const knownProfileTabs = new Set<ProfileTab>(profileTabs.map((tab) => tab.key))
 
@@ -194,16 +193,14 @@ function onTotpStatusChange(): void {
   totpStatusVersion.value += 1
 }
 const activeTab = ref<ProfileTab>('profile')
-const tabsToolbarRef = ref<HTMLElement | null>(null)
-
-function scrollActiveTabIntoView(): void {
-  const activeTrigger = tabsToolbarRef.value?.querySelector<HTMLElement>(
-    '[role="tab"][data-state="active"], [role="tab"][aria-selected="true"]',
-  )
-  if (activeTrigger && typeof activeTrigger.scrollIntoView === 'function') {
-    activeTrigger.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }
-}
+const tabsScrollRef = ref<HTMLElement | null>(null)
+const {
+  fadeAttrs: tabsFadeAttrs,
+  fadeMaskStyle: tabsFadeMaskStyle,
+  scrollActiveIntoView: scrollActiveTabIntoView,
+  update: updateTabsFade,
+} = useScrollFadeMask(tabsScrollRef)
+const ACTIVE_PROFILE_TAB_SELECTOR = '[role="tab"][data-state="active"], [role="tab"][aria-selected="true"]'
 
 const rawContactInfo = ref('')
 const contactInfo = computed(() => {
@@ -371,34 +368,15 @@ watch(
 )
 watch(
   activeTab,
-  async () => {
-    await nextTick()
-    scrollActiveTabIntoView()
+  () => {
+    void scrollActiveTabIntoView(ACTIVE_PROFILE_TAB_SELECTOR)
   },
   { flush: 'post' },
 )
 
-const tabsScrollRef = ref<HTMLElement | null>(null)
-const tabsFadeStart = ref(false)
-const tabsFadeEnd = ref(false)
-
-function updateTabsFade(): void {
-  const el = tabsScrollRef.value
-  if (!el) {
-    tabsFadeStart.value = false
-    tabsFadeEnd.value = false
-    return
-  }
-  tabsFadeStart.value = el.scrollLeft > 2
-  tabsFadeEnd.value = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-}
-
 onMounted(async () => {
   syncTabFromRoute()
-  await nextTick()
-  scrollActiveTabIntoView()
-  updateTabsFade()
-  window.addEventListener('resize', updateTabsFade)
+  await scrollActiveTabIntoView(ACTIVE_PROFILE_TAB_SELECTOR)
 
   const profileRefresh = authStore.refreshUser({ force: true }).catch((error) => {
     console.error('Failed to refresh profile:', error)
@@ -416,25 +394,4 @@ onMounted(async () => {
   await nextTick()
   updateTabsFade()
 })
-
-onBeforeUnmount(() => {
-  window.removeEventListener('resize', updateTabsFade)
-})
 </script>
-
-<style scoped>
-.profile-tabs-scroll[data-fade-start='true']:not([data-fade-end='true']) {
-  mask-image: linear-gradient(to right, transparent, #000 24px);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px);
-}
-
-.profile-tabs-scroll[data-fade-end='true']:not([data-fade-start='true']) {
-  mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 24px), transparent);
-}
-
-.profile-tabs-scroll[data-fade-start='true'][data-fade-end='true'] {
-  mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
-  -webkit-mask-image: linear-gradient(to right, transparent, #000 24px, #000 calc(100% - 24px), transparent);
-}
-</style>

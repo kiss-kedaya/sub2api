@@ -1,9 +1,9 @@
 <template>
   <AppLayout>
     <div class="mx-auto flex w-full flex-col gap-4 sm:gap-6 lg:max-w-2xl">
-      <AdminPageHeader :title="t('serverless.title')" :description="t('serverless.description')"><template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :label="t('serverless.refresh')" :disabled="busy" @click="load" /></template></AdminPageHeader>
-      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
-      <UAlert v-if="notice" role="status" color="success" variant="subtle" icon="i-lucide-circle-check" :title="notice" />
+      <AdminPageHeader :title="t('serverless.title')" :description="t('serverless.description')"><template #actions><UButton icon="i-kubai-rotate-cw" color="neutral" variant="outline" :label="t('serverless.refresh')" :disabled="busy" @click="load" /></template></AdminPageHeader>
+      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="error" />
+      <UAlert v-if="notice" role="status" color="success" variant="subtle" icon="i-kubai-circle-check" :title="notice" />
       <template v-if="status && draft">
         <form id="serverless-routing" class="flex flex-col gap-4 sm:gap-6" @submit.prevent="save">
           <div>
@@ -24,7 +24,7 @@
           </div>
           <div>
             <UPageCard :title="t('serverless.nodes')" variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
-              <UButton type="button" icon="i-lucide-plus" color="neutral" variant="outline" :label="t('serverless.add')" class="w-fit lg:ms-auto" @click="draft.pods.push({ id: '', endpoint: '', enabled: false })" />
+              <UButton type="button" icon="i-kubai-plus" color="neutral" variant="outline" :label="t('serverless.add')" class="w-fit lg:ms-auto" @click="draft.pods.push({ id: '', endpoint: '', enabled: false })" />
             </UPageCard>
             <UPageCard variant="subtle">
               <p v-if="!draft.pods.length" class="text-sm text-muted">{{ t('serverless.addNodesFirst') }}</p>
@@ -33,7 +33,7 @@
                 <div class="grid items-end gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_auto]">
                   <UFormField :label="t('serverless.nodeId')"><UInput v-model.trim="pod.id" maxlength="63" required class="w-full" /></UFormField>
                   <UFormField :label="t('serverless.endpoint')"><UInput v-model.trim="pod.endpoint" type="url" maxlength="2048" required class="w-full" /></UFormField>
-                  <UButton type="button" icon="i-lucide-trash-2" color="error" variant="ghost" :aria-label="t('serverless.remove')" :title="t('serverless.remove')" @click="removeNode(index)" />
+                  <UButton type="button" icon="i-kubai-trash" color="error" variant="ghost" :aria-label="t('serverless.remove')" :title="t('serverless.remove')" @click="removeNode(index)" />
                 </div>
                 <USwitch v-model="pod.enabled" size="sm" :label="t('serverless.available')" />
               </template>
@@ -41,7 +41,7 @@
           </div>
           <div>
             <UPageCard :title="t('serverless.regions')" :description="t('serverless.countriesHint')" variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
-              <UButton type="button" icon="i-lucide-plus" color="neutral" variant="outline" :label="t('serverless.add')" class="w-fit lg:ms-auto" @click="draft.regions.push({ country: '', pod_ids: [] })" />
+              <UButton type="button" icon="i-kubai-plus" color="neutral" variant="outline" :label="t('serverless.add')" class="w-fit lg:ms-auto" @click="draft.regions.push({ country: '', pod_ids: [] })" />
             </UPageCard>
             <UPageCard v-if="draft.regions.length" variant="subtle">
               <template v-for="(region, index) in draft.regions" :key="index">
@@ -55,7 +55,7 @@
                       <span v-if="!nodeChoices(region.pod_ids).length" class="text-muted">{{ t('serverless.addNodesFirst') }}</span>
                     </div>
                   </fieldset>
-                  <UButton type="button" icon="i-lucide-trash-2" color="error" variant="ghost" class="mt-6" :aria-label="t('serverless.remove')" :title="t('serverless.remove')" @click="draft.regions.splice(index, 1)" />
+                  <UButton type="button" icon="i-kubai-trash" color="error" variant="ghost" class="mt-6" :aria-label="t('serverless.remove')" :title="t('serverless.remove')" @click="draft.regions.splice(index, 1)" />
                 </div>
               </template>
             </UPageCard>
@@ -78,7 +78,7 @@
           </UPageCard>
         </div>
         <UCollapsible v-model:open="statsOpen" class="flex flex-col gap-3">
-          <UButton color="neutral" variant="ghost" class="-mx-2.5 w-fit" :label="t('serverless.advanced')" :trailing-icon="statsOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+          <UButton color="neutral" variant="ghost" class="-mx-2.5 w-fit" :label="t('serverless.advanced')" :trailing-icon="statsOpen ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'" />
           <template #content>
             <UPageGrid class="gap-4 sm:grid-cols-2 lg:grid-cols-2">
               <UPageCard v-for="key in (['requests', 'errors'] as const)" :key="key" variant="subtle" :title="t('serverless.' + key)" :ui="{ container: 'gap-y-1.5', title: 'font-normal text-muted text-xs uppercase' }">

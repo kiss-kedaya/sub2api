@@ -26,7 +26,7 @@
       <UButton
         color="neutral"
         variant="ghost"
-        icon="i-lucide-refresh-cw"
+        icon="i-kubai-rotate-cw"
         class="rounded-lg border border-transparent hover:border-default hover:bg-elevated/80 max-sm:h-11 max-sm:min-h-11 max-sm:w-11 max-sm:min-w-11 max-sm:justify-center max-sm:border-0 max-sm:bg-default max-sm:ring max-sm:ring-inset max-sm:ring-default"
         :ui="{ leadingIcon: refreshing ? 'animate-spin' : '' }"
         :title="refreshLabel"

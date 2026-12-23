@@ -75,17 +75,17 @@ describe('DataTable', () => {
     // Sortable headers are ghost buttons with one arrow icon showing the active direction.
     const nameSort = nameHeader.get('button.data-table-sort')
     expect(nameSort.attributes('data-sort')).toBe('ascending')
-    expect(nameHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-lucide-arrow-up-narrow-wide')
+    expect(nameHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-kubai-arrow-up')
     expect(createdHeader.attributes('aria-sort')).toBe('none')
-    expect(createdHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-lucide-arrow-up-down')
+    expect(createdHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-kubai-arrow-up-down')
 
     await nameSort.trigger('click')
     await wrapper.vm.$nextTick()
 
     expect(nameHeader.attributes('aria-sort')).toBe('descending')
     expect(nameSort.attributes('data-sort')).toBe('descending')
-    expect(nameHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-lucide-arrow-down-wide-narrow')
-    expect(createdHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-lucide-arrow-up-down')
+    expect(nameHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-kubai-arrow-down')
+    expect(createdHeader.findComponent({ name: 'Button' }).props('icon')).toBe('i-kubai-arrow-up-down')
   })
 
   it('renders every row with no virtual padding spacer for small datasets (virtualization off)', async () => {

@@ -1,6 +1,6 @@
 <template>
-  <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-file-input" :label="t('admin.accounts.headerOverride.importJson')" @click="toggleImportPanel" />
-  <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-copy" :disabled="!hasNamedRows" :label="t('admin.accounts.headerOverride.copyJson')" @click="copyAsJson" />
+  <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-file-input" :label="t('admin.accounts.headerOverride.importJson')" @click="toggleImportPanel" />
+  <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-copy" :disabled="!hasNamedRows" :label="t('admin.accounts.headerOverride.copyJson')" @click="copyAsJson" />
 
   <div v-if="showImportPanel" ref="importPanelRef" class="w-full space-y-2">
     <UTextarea ref="importTextareaRef" v-model="importText" :rows="5" class="w-full font-mono" :placeholder="IMPORT_JSON_PLACEHOLDER" />

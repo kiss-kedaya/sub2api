@@ -40,7 +40,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 square
                 :aria-label="t('common.close')"
                 @click="close"

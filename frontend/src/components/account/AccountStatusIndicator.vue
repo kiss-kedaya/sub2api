@@ -25,7 +25,7 @@
           color="warning"
           variant="subtle"
           size="xs"
-          trailing-icon="i-lucide-chevron-right"
+          trailing-icon="i-kubai-chevron-right"
           class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
           :data-status="statusColor"
           :title="t('admin.accounts.status.viewTempUnschedDetails')"
@@ -55,7 +55,7 @@
         :aria-label="t('admin.accounts.status.error')"
         data-test="account-error-info"
       >
-        <UIcon name="i-lucide-circle-help" class="size-4" />
+        <UIcon name="i-kubai-circle-help" class="size-4" />
       </span>
       <template #content>
         <div class="max-w-[300px] whitespace-pre-wrap wrap-break-word px-3 py-2 text-xs leading-relaxed text-default">
@@ -70,7 +70,7 @@
       color="warning"
       variant="outline"
       size="sm"
-      icon="i-lucide-triangle-alert"
+      icon="i-kubai-triangle-alert"
       class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 tabular-nums"
       :title="t('admin.accounts.status.rateLimitedUntil', { time: formatDateTime(account.rate_limit_reset_at) })"
     >
@@ -93,7 +93,7 @@
           :color="item.kind === 'credits_exhausted' ? 'error' : item.kind === 'credits_active' ? 'warning' : 'neutral'"
           variant="subtle"
           size="sm"
-          :icon="item.kind === 'credits_active' ? undefined : 'i-lucide-triangle-alert'"
+          :icon="item.kind === 'credits_active' ? undefined : 'i-kubai-triangle-alert'"
           :title="item.kind === 'credits_exhausted'
             ? t('admin.accounts.status.creditsExhaustedUntil', { time: formatDateTimeToMinute(item.reset_at) })
             : item.kind === 'credits_active'
@@ -113,7 +113,7 @@
       color="error"
       variant="outline"
       size="sm"
-      icon="i-lucide-triangle-alert"
+      icon="i-kubai-triangle-alert"
       class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4 tabular-nums"
       :title="t('admin.accounts.status.overloadedUntil', { time: formatTime(account.overload_until) })"
     >
@@ -126,7 +126,7 @@
       :color="openAIMultimodalBadge.supported ? 'info' : 'warning'"
       variant="subtle"
       size="sm"
-      :icon="openAIMultimodalBadge.supported ? 'i-lucide-image' : 'i-lucide-image-off'"
+      :icon="openAIMultimodalBadge.supported ? 'i-kubai-image' : 'i-kubai-image-off'"
       class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4 ring-1 ring-inset ring-black/[0.06] dark:ring-white/[0.08]"
       :data-test="openAIMultimodalBadge.supported ? 'account-multimodal-supported' : 'account-multimodal-unsupported'"
       :title="openAIMultimodalBadge.title"

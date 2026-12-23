@@ -34,7 +34,7 @@
         </template>
       </UTable>
       <div class="flex justify-end pt-2">
-        <UButton to="/usage" color="neutral" variant="ghost" trailing-icon="i-lucide-arrow-right" class="signal-view-all">{{ t('dashboard.viewAllUsage') }}</UButton>
+        <UButton to="/usage" color="neutral" variant="ghost" trailing-icon="i-kubai-arrow-right" class="signal-view-all">{{ t('dashboard.viewAllUsage') }}</UButton>
       </div>
     </template>
   </section>

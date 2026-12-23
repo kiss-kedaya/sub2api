@@ -10,7 +10,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               :loading="loading"
               @click="loadTeams"
             >
@@ -60,7 +60,7 @@
           v-if="loadError"
           color="error"
           variant="soft"
-          icon="i-lucide-alert-circle"
+          icon="i-kubai-circle-alert"
           class="mt-3"
           :title="t('admin.teams.states.loadFailed')"
           :description="loadError"
@@ -193,7 +193,7 @@
                 size="xs"
                 color="neutral"
                 variant="ghost"
-                icon="i-lucide-eye"
+                icon="i-kubai-eye"
                 :aria-label="t('admin.teams.actions.viewDetail')"
                 @click="openDetailDialog(row)"
               >
@@ -204,7 +204,7 @@
                 size="xs"
                 color="primary"
                 variant="soft"
-                icon="i-lucide-wallet"
+                icon="i-kubai-wallet"
                 @click="openBalanceDialog(row)"
               >
                 {{ t('admin.teams.actions.adjustBalance') }}
@@ -214,7 +214,7 @@
                 size="xs"
                 :color="row.status === 'active' ? 'warning' : 'success'"
                 variant="soft"
-                :icon="row.status === 'active' ? 'i-lucide-pause-circle' : 'i-lucide-play-circle'"
+                :icon="row.status === 'active' ? 'i-kubai-circle-pause' : 'i-kubai-play-circle'"
                 @click="openStatusDialog(row)"
               >
                 {{
@@ -228,7 +228,7 @@
                 size="xs"
                 color="error"
                 variant="ghost"
-                icon="i-lucide-trash-2"
+                icon="i-kubai-trash"
                 :aria-label="t('admin.teams.actions.dissolve')"
                 @click="openDissolveDialog(row)"
               >
@@ -239,7 +239,7 @@
 
           <template #empty>
             <EmptyState
-              icon="i-lucide-users"
+              icon="i-kubai-users"
               :title="t('admin.teams.empty.title')"
               :description="t('admin.teams.empty.description')"
             />
@@ -282,7 +282,7 @@
         v-else-if="detailError"
         color="error"
         variant="soft"
-        icon="i-lucide-alert-circle"
+        icon="i-kubai-circle-alert"
         :title="t('admin.teams.detail.loadFailed')"
         :description="detailError"
       >
@@ -408,7 +408,7 @@
                 size="xs"
                 color="error"
                 variant="ghost"
-                icon="i-lucide-user-minus"
+                icon="i-kubai-user-minus"
                 @click="openRemoveMemberDialog(row)"
               >
                 {{ t('admin.teams.detail.removeMember') }}
@@ -417,7 +417,7 @@
 
             <template #empty>
               <EmptyState
-                icon="i-lucide-users"
+                icon="i-kubai-users"
                 :title="t('admin.teams.detail.noMembers')"
               />
             </template>
@@ -436,7 +436,7 @@
             <UButton
               color="primary"
               variant="soft"
-              icon="i-lucide-filter"
+              icon="i-kubai-filter"
               :loading="usageLoading"
               @click="applyUsageFilter"
             >
@@ -520,7 +520,7 @@
 
             <template #empty>
               <EmptyState
-                icon="i-lucide-activity"
+                icon="i-kubai-activity"
                 :title="t('admin.teams.detail.noUsage')"
               />
             </template>
@@ -590,7 +590,7 @@
 
             <template #empty>
               <EmptyState
-                icon="i-lucide-receipt"
+                icon="i-kubai-receipt"
                 :title="t('admin.teams.detail.noLedger')"
               />
             </template>
@@ -612,7 +612,7 @@
             v-if="teamDetail.team.deleted_at"
             color="warning"
             variant="soft"
-            icon="i-lucide-info"
+            icon="i-kubai-info"
             :title="t('admin.teams.detail.deletedReadOnly')"
           />
 
@@ -894,14 +894,14 @@ const filters = reactive<{
 })
 
 const statusOptions = computed(() => [
-  { value: '', label: t('admin.teams.filters.allStatus'), icon: 'i-lucide-layers' },
-  { value: 'active', label: t('admin.teams.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'disabled', label: t('admin.teams.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+  { value: '', label: t('admin.teams.filters.allStatus'), icon: 'i-kubai-layers' },
+  { value: 'active', label: t('admin.teams.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.teams.status.disabled'), icon: 'i-kubai-ban', iconClass: 'text-error' },
 ])
 
 const teamStatusEditOptions = computed(() => [
-  { value: 'active', label: t('admin.teams.status.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-  { value: 'disabled', label: t('admin.teams.status.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' },
+  { value: 'active', label: t('admin.teams.status.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+  { value: 'disabled', label: t('admin.teams.status.disabled'), icon: 'i-kubai-ban', iconClass: 'text-error' },
 ])
 
 const teamColumns = computed<Column[]>(() => [

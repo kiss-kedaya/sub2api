@@ -23,12 +23,12 @@
         color="error"
         variant="subtle"
         orientation="horizontal"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="t('userSubscriptions.failedToLoad')"
         data-testid="subscriptions-error"
       >
         <template #actions>
-          <UButton color="neutral" variant="outline" size="sm" icon="i-lucide-refresh-cw" @click="loadSubscriptions()">
+          <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-rotate-cw" @click="loadSubscriptions()">
             {{ t('common.refresh') }}
           </UButton>
         </template>

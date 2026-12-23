@@ -9,7 +9,7 @@
           :description="t('admin.users.description')"
         >
           <template #actions>
-            <UButton class="max-sm:flex-1 max-sm:justify-center max-sm:min-h-11 pointer-coarse:min-h-11" icon="i-lucide-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
+            <UButton class="max-sm:flex-1 max-sm:justify-center max-sm:min-h-11 pointer-coarse:min-h-11" icon="i-kubai-plus" :label="t('admin.users.createUser')" v-on="userCreateModal.prefetchHandlers" @click="showCreateModal = true" />
           </template>
         </AdminPageHeader>
         <PageToolbar>
@@ -26,9 +26,9 @@
               <Select
                 v-model="filters.role"
                 :options="[
-                  { value: '', label: t('admin.users.allRoles'), icon: 'i-lucide-layers' },
-                  { value: 'admin', label: t('admin.users.admin'), icon: 'i-lucide-shield', iconClass: 'text-primary' },
-                  { value: 'user', label: t('admin.users.user'), icon: 'i-lucide-user' }
+                  { value: '', label: t('admin.users.allRoles'), icon: 'i-kubai-layers' },
+                  { value: 'admin', label: t('admin.users.admin'), icon: 'i-kubai-shield', iconClass: 'text-primary' },
+                  { value: 'user', label: t('admin.users.user'), icon: 'i-kubai-user' }
                 ]"
                 @change="applyFilter"
               />
@@ -38,9 +38,9 @@
               <Select
                 v-model="filters.status"
                 :options="[
-                  { value: '', label: t('admin.users.allStatus'), icon: 'i-lucide-layers' },
-                  { value: 'active', label: t('common.active'), icon: 'i-lucide-circle-check', iconClass: 'text-emerald-500' },
-                  { value: 'disabled', label: t('admin.users.disabled'), icon: 'i-lucide-ban', iconClass: 'text-error' }
+                  { value: '', label: t('admin.users.allStatus'), icon: 'i-kubai-layers' },
+                  { value: 'active', label: t('common.active'), icon: 'i-kubai-circle-check', iconClass: 'text-emerald-500' },
+                  { value: 'disabled', label: t('admin.users.disabled'), icon: 'i-kubai-ban', iconClass: 'text-error' }
                 ]"
                 @change="handleStatusFilterChange"
               />
@@ -117,7 +117,7 @@
                       @mousedown.prevent
                       @click="clearSingleAttributeFilter(Number(attrId))"
                     >
-                      <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                      <UIcon name="i-kubai-x" class="size-3.5" aria-hidden="true" />
                     </button>
                   </template>
                 </UInput>
@@ -128,7 +128,7 @@
               v-if="activeUserFilterCount > 0"
               color="neutral"
               variant="ghost"
-              icon="i-lucide-rotate-ccw"
+              icon="i-kubai-rotate-ccw"
               class="max-sm:min-h-11"
               data-testid="admin-users-reset-filters"
               @click="resetAllUserFilters"
@@ -142,7 +142,7 @@
               <UButton
                 color="neutral"
                 variant="subtle"
-                icon="i-lucide-gauge"
+                icon="i-kubai-gauge"
                 :label="t('admin.users.bulkLimits.short')"
                 data-test="bulk-edit-limits"
                 @click="showBulkEditModal = true"
@@ -154,7 +154,7 @@
               <UButton
                 color="error"
                 variant="subtle"
-                icon="i-lucide-trash"
+                icon="i-kubai-trash"
                 :label="t('common.delete')"
                 data-test="bulk-delete-users"
                 :disabled="bulkDeleting"
@@ -168,7 +168,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               square
               class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               :disabled="loading"
@@ -181,7 +181,7 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                icon="i-lucide-list-filter"
+                icon="i-kubai-filter"
                 class="max-sm:min-h-11 max-sm:min-w-11 max-sm:px-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 :title="t('admin.users.filterSettings')"
                 :aria-label="t('admin.users.filterSettings')"
@@ -193,7 +193,7 @@
               <UButton
                 color="neutral"
                 variant="outline"
-                trailing-icon="i-lucide-settings-2"
+                trailing-icon="i-kubai-settings"
                 class="max-sm:min-h-11 max-sm:min-w-11 max-sm:px-1.5 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 :title="t('admin.users.displayColumns')"
                 :aria-label="t('admin.users.displayColumns')"
@@ -204,7 +204,7 @@
             <UButton
               color="neutral"
               variant="outline"
-              icon="i-lucide-tags"
+              icon="i-kubai-tags"
               square
               class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
               :title="t('admin.users.attributes.configButton')"
@@ -296,7 +296,7 @@
                   color="neutral"
                   variant="ghost"
                   size="xs"
-                  icon="i-lucide-shield"
+                  icon="i-kubai-shield"
                   class="-mx-1.5 max-sm:min-h-11 pointer-coarse:min-h-11"
                   :title="getUserGroups(row).exclusive.map(g => g.name).join('\n')"
                 >
@@ -306,7 +306,7 @@
               </UDropdownMenu>
               <UTooltip v-if="getUserGroups(row).publicGroups.length > 0" :content="{ side: 'bottom', align: 'start' }">
                 <span class="inline-flex cursor-default items-center gap-1 px-0.5 text-xs">
-                  <UIcon name="i-lucide-globe" class="size-3.5 text-dimmed" />
+                  <UIcon name="i-kubai-globe" class="size-3.5 text-dimmed" />
                   <span class="font-medium tabular-nums text-default">{{ getUserGroups(row).publicGroups.length }}</span>
                   <span class="text-muted">{{ t('admin.users.publicLabel') }}</span>
                 </span>
@@ -1172,8 +1172,8 @@ const toggleUsageSort = (key: string, metric: UsageMetric) => {
 
 // 列头按钮只开关菜单；首次排序由用户在菜单内选择 metric 触发（默认 desc，详见 toggleUsageSort）。
 const usageSortIcon = (key: string) => {
-  if (!usageSort.value || usageSort.value.key !== key) return 'i-lucide-arrow-up-down'
-  return usageSort.value.order === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-narrow-wide'
+  if (!usageSort.value || usageSort.value.key !== key) return 'i-kubai-arrow-up-down'
+  return usageSort.value.order === 'desc' ? 'i-kubai-arrow-down' : 'i-kubai-arrow-up'
 }
 
 const usageSortMenuItems = (key: string): DropdownMenuItem[][] => [
@@ -1183,7 +1183,7 @@ const usageSortMenuItems = (key: string): DropdownMenuItem[][] => [
       label: metric === 'today' ? t('admin.users.today') : t('admin.users.total'),
       slot: `usage-${key}-${metric}`,
       color: order ? ('primary' as const) : undefined,
-      trailingIcon: order === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : order === 'asc' ? 'i-lucide-arrow-up-narrow-wide' : undefined,
+      trailingIcon: order === 'desc' ? 'i-kubai-arrow-down' : order === 'asc' ? 'i-kubai-arrow-up' : undefined,
       onSelect: () => toggleUsageSort(key, metric)
     }
   }),
@@ -1363,14 +1363,14 @@ const refreshCurrentPageSecondaryData = () => {
 const rowMenuItems = (user: AdminUser): DropdownMenuItem[][] => {
   const groups: DropdownMenuItem[][] = [
     [
-      { label: t('admin.users.apiKeys'), icon: 'i-lucide-key-round', onSelect: () => handleViewApiKeys(user) },
-      { label: t('admin.users.groups'), icon: 'i-lucide-users', onSelect: () => handleAllowedGroups(user) }
+      { label: t('admin.users.apiKeys'), icon: 'i-kubai-key-round', onSelect: () => handleViewApiKeys(user) },
+      { label: t('admin.users.groups'), icon: 'i-kubai-users', onSelect: () => handleAllowedGroups(user) }
     ],
     [
-      { label: t('admin.users.deposit'), icon: 'i-lucide-circle-plus', onSelect: () => handleDeposit(user) },
-      { label: t('admin.users.withdraw'), icon: 'i-lucide-circle-minus', onSelect: () => handleWithdraw(user) },
-      { label: t('admin.users.platformQuota.menuItem'), icon: 'i-lucide-chart-column', onSelect: () => handlePlatformQuota(user) },
-      { label: t('admin.users.balanceHistory'), icon: 'i-lucide-wallet', onSelect: () => handleBalanceHistory(user) }
+      { label: t('admin.users.deposit'), icon: 'i-kubai-circle-plus', onSelect: () => handleDeposit(user) },
+      { label: t('admin.users.withdraw'), icon: 'i-kubai-circle-minus', onSelect: () => handleWithdraw(user) },
+      { label: t('admin.users.platformQuota.menuItem'), icon: 'i-kubai-chart-column-increasing', onSelect: () => handlePlatformQuota(user) },
+      { label: t('admin.users.balanceHistory'), icon: 'i-kubai-wallet', onSelect: () => handleBalanceHistory(user) }
     ],
     [
       // 破玻璃重置 2FA：用户自己关 2FA 要输动态码，忘了就只能在管理端重置。
@@ -1379,14 +1379,14 @@ const rowMenuItems = (user: AdminUser): DropdownMenuItem[][] => {
       // 过 step-up 本身就要 2FA，自己丢码走服务器上的 -reset-admin-2fa 命令行。
       {
         label: t('admin.users.reset2fa.menuItem'),
-        icon: 'i-lucide-shield-off',
+        icon: 'i-kubai-shield-off',
         color: 'error',
         onSelect: () => handleReset2FA(user)
       }
     ]
   ]
   if (user.role !== 'admin') {
-    groups.push([{ label: t('common.delete'), icon: 'i-lucide-trash', color: 'error', onSelect: () => handleDelete(user) }])
+    groups.push([{ label: t('common.delete'), icon: 'i-kubai-trash', color: 'error', onSelect: () => handleDelete(user) }])
   }
   return groups
 }
@@ -1396,7 +1396,7 @@ const exclusiveGroupMenuItems = (user: AdminUser): DropdownMenuItem[][] => [
   [{ type: 'label', label: t('admin.users.clickToReplace') }],
   getUserGroups(user).exclusive.map((g) => ({
     label: g.name,
-    icon: 'i-lucide-arrow-left-right',
+    icon: 'i-kubai-arrow-left-right',
     onSelect: () => openGroupReplace(user, g)
   }))
 ]

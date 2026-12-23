@@ -55,7 +55,7 @@ describe('SocialLoginButtons', () => {
 
   it('falls back to a UIcon name when a provider carries one', () => {
     const wrapper = mount(SocialLoginButtons, {
-      props: { providers: [{ id: 'passkey', label: 'Passkey', icon: 'i-lucide-key-round' }] }
+      props: { providers: [{ id: 'passkey', label: 'Passkey', icon: 'i-kubai-key-round' }] }
     })
     expect(wrapper.find('[data-testid="social-login-passkey"] [data-slot="leading"]').exists()).toBe(false)
     expect(wrapper.find('svg, span.iconify').exists()).toBe(true)

@@ -9,7 +9,7 @@
       <UAlert
         color="info"
         variant="subtle"
-        icon="i-lucide-list-ordered"
+        icon="i-kubai-list-ordered"
         :description="t('admin.accounts.groupAutoPriority.description')"
       />
 
@@ -41,7 +41,7 @@
           class="flex items-start gap-1.5 text-xs leading-relaxed text-warning"
           data-testid="auto-priority-auto-sync-shared-note"
         >
-          <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
+          <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
           <span>
             {{
               sharedAccountCount > 0
@@ -53,7 +53,7 @@
       </div>
 
       <div v-if="loading" class="flex items-center justify-center gap-2 py-10 text-sm text-muted">
-        <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-primary" />
+        <UIcon name="i-kubai-loader-circle" class="size-5 animate-spin text-primary" />
         <span>{{ t('common.loading') }}</span>
       </div>
 
@@ -61,7 +61,7 @@
         v-else-if="loadError"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :description="loadError"
       />
 
@@ -105,7 +105,7 @@
             v-if="sharedAccountCount > 0"
             color="warning"
             variant="subtle"
-            icon="i-lucide-triangle-alert"
+            icon="i-kubai-triangle-alert"
             data-testid="auto-priority-shared-warning"
             :description="t('admin.accounts.groupAutoPriority.sharedGroupWarning', { count: sharedAccountCount })"
           />
@@ -160,7 +160,7 @@
                   <td class="whitespace-nowrap px-3 py-2 text-right font-mono tabular-nums">
                     <span v-if="item.changed" class="inline-flex items-center gap-1.5">
                       <span class="text-muted line-through">{{ item.old_priority }}</span>
-                      <UIcon name="i-lucide-arrow-right" class="size-3 text-primary" />
+                      <UIcon name="i-kubai-arrow-right" class="size-3 text-primary" />
                       <span class="font-semibold text-primary">{{ item.new_priority }}</span>
                     </span>
                     <span v-else class="text-muted">
@@ -186,7 +186,7 @@
         />
         <UButton
           color="primary"
-          icon="i-lucide-list-ordered"
+          icon="i-kubai-list-ordered"
           :loading="applying"
           :disabled="loading || applying || !plan || plan.total_accounts === 0 || plan.changed_count === 0"
           :label="t('admin.accounts.groupAutoPriority.applyButton')"

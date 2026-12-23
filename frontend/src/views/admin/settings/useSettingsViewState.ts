@@ -153,16 +153,16 @@ export function useSettingsViewState() {
     { immediate: true, flush: "sync" },
   );
   const settingsTabs = [
-    { key: "general" as SettingsTab, icon: "i-lucide-house" },
-    { key: "appearance" as SettingsTab, icon: "i-lucide-palette" },
-    { key: "agreement" as SettingsTab, icon: "i-lucide-file-text" },
-    { key: "features" as SettingsTab, icon: "i-lucide-zap" },
-    { key: "security" as SettingsTab, icon: "i-lucide-shield" },
-    { key: "users" as SettingsTab, icon: "i-lucide-user" },
-    { key: "gateway" as SettingsTab, icon: "i-lucide-server" },
-    { key: "payment" as SettingsTab, icon: "i-lucide-credit-card" },
-    { key: "email" as SettingsTab, icon: "i-lucide-mail" },
-    { key: "backup" as SettingsTab, icon: "i-lucide-database" },
+    { key: "general" as SettingsTab, icon: "i-kubai-home" },
+    { key: "appearance" as SettingsTab, icon: "i-kubai-palette" },
+    { key: "agreement" as SettingsTab, icon: "i-kubai-file-text" },
+    { key: "features" as SettingsTab, icon: "i-kubai-zap" },
+    { key: "security" as SettingsTab, icon: "i-kubai-shield" },
+    { key: "users" as SettingsTab, icon: "i-kubai-user" },
+    { key: "gateway" as SettingsTab, icon: "i-kubai-server" },
+    { key: "payment" as SettingsTab, icon: "i-kubai-credit-card" },
+    { key: "email" as SettingsTab, icon: "i-kubai-mail" },
+    { key: "backup" as SettingsTab, icon: "i-kubai-database" },
   ];
 
   // UTabs (reka Tabs) owns arrow / Home / End keys and activates on mousedown and focus.

@@ -22,11 +22,11 @@ export interface OperationsArea {
 // Existing URLs only. Sub-pages stay inside their original page's own navigation.
 export const operationsAreas: OperationsArea[] = [
   {
-    id: 'overview', labelKey: 'opsCenter.areas.overview', descriptionKey: 'opsCenter.descriptions.overview', icon: 'i-lucide-gauge',
+    id: 'overview', labelKey: 'opsCenter.areas.overview', descriptionKey: 'opsCenter.descriptions.overview', icon: 'i-kubai-gauge',
     items: [{ path: '/admin/ops-center', name: 'AdminOpsCenter', labelKey: 'opsCenter.areas.overview' }],
   },
   {
-    id: 'accounts', labelKey: 'opsCenter.areas.accounts', descriptionKey: 'opsCenter.descriptions.accounts', icon: 'i-lucide-server',
+    id: 'accounts', labelKey: 'opsCenter.areas.accounts', descriptionKey: 'opsCenter.descriptions.accounts', icon: 'i-kubai-server',
     items: [
       { path: '/admin/upstream-monitor', name: 'AdminUpstreamMonitor', labelKey: 'nav.upstreamMonitor' },
       { path: '/admin/account-ops', name: 'AdminAccountOps', labelKey: 'accountOps.title', children: [
@@ -40,7 +40,7 @@ export const operationsAreas: OperationsArea[] = [
     ],
   },
   {
-    id: 'channels', labelKey: 'opsCenter.areas.channels', descriptionKey: 'opsCenter.descriptions.channels', icon: 'i-lucide-layers',
+    id: 'channels', labelKey: 'opsCenter.areas.channels', descriptionKey: 'opsCenter.descriptions.channels', icon: 'i-kubai-layers',
     items: [
       { path: '/admin/channel-operations', name: 'AdminChannelOperations', labelKey: 'channelOps.title' },
       { path: '/admin/channels/pricing', name: 'AdminChannels', labelKey: 'nav.channelPricing', hideInSimpleMode: true },
@@ -49,7 +49,7 @@ export const operationsAreas: OperationsArea[] = [
     ],
   },
   {
-    id: 'diagnostics', labelKey: 'opsCenter.areas.diagnostics', descriptionKey: 'opsCenter.descriptions.diagnostics', icon: 'i-lucide-scan-search',
+    id: 'diagnostics', labelKey: 'opsCenter.areas.diagnostics', descriptionKey: 'opsCenter.descriptions.diagnostics', icon: 'i-kubai-scan-search',
     items: [
       { path: '/admin/request-captures', name: 'AdminRequestCaptures', labelKey: 'admin.requestCapture.title', children: [
         { path: '/admin/request-captures/settings', name: 'AdminRequestCaptureSettings', labelKey: 'opsCenter.pages.captureSettings' },
@@ -61,7 +61,7 @@ export const operationsAreas: OperationsArea[] = [
     ],
   },
   {
-    id: 'network', labelKey: 'opsCenter.areas.network', descriptionKey: 'opsCenter.descriptions.network', icon: 'i-lucide-globe',
+    id: 'network', labelKey: 'opsCenter.areas.network', descriptionKey: 'opsCenter.descriptions.network', icon: 'i-kubai-globe',
     items: [
       { path: '/admin/serverless', name: 'AdminServerless', labelKey: 'serverless.title' },
     ],

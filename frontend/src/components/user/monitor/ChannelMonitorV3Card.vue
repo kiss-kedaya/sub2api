@@ -81,7 +81,7 @@
           @click="qualityExpanded = !qualityExpanded"
         >
           <UIcon
-            name="i-lucide-chevron-right"
+            name="i-kubai-chevron-right"
             class="size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none"
             :class="{ 'rotate-90': qualityExpanded }"
             aria-hidden="true"

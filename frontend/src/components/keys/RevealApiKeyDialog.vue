@@ -29,7 +29,7 @@
         data-test="api-key-reveal-identity"
       >
         <div class="flex min-w-0 items-center gap-2 text-sm">
-          <UIcon name="i-lucide-key-round" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
+          <UIcon name="i-kubai-key-round" class="size-4 shrink-0 text-dimmed" aria-hidden="true" />
           <span class="truncate font-medium text-highlighted">{{ apiKey?.name || '-' }}</span>
         </div>
         <UBadge
@@ -37,7 +37,7 @@
           color="success"
           variant="subtle"
           size="xs"
-          icon="i-lucide-lock-open"
+          icon="i-kubai-lock-open"
           class="shrink-0"
           data-test="api-key-reveal-unlocked-badge"
         >
@@ -85,7 +85,7 @@
             role="alert"
             data-test="api-key-reveal-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ error }}</span>
           </p>
         </div>
@@ -99,7 +99,7 @@
           <UAlert
             color="warning"
             variant="subtle"
-            icon="i-lucide-key-round"
+            icon="i-kubai-key-round"
             :description="t('keys.reveal.oldPasswordNotice')"
           />
 
@@ -129,7 +129,7 @@
             role="alert"
             data-test="api-key-reveal-old-password-error"
           >
-            <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+            <UIcon name="i-kubai-circle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ oldPasswordError }}</span>
           </p>
         </div>
@@ -148,7 +148,7 @@
                   v-if="copied"
                   class="inline-flex items-center gap-1 truncate text-[11px] font-medium text-success"
                 >
-                  <UIcon name="i-lucide-check" class="size-3 shrink-0" aria-hidden="true" />
+                  <UIcon name="i-kubai-check" class="size-3 shrink-0" aria-hidden="true" />
                   {{ t('keys.reveal.autoCopiedHint') }}
                 </span>
               </div>
@@ -157,7 +157,7 @@
                 :color="copied ? 'success' : 'neutral'"
                 variant="soft"
                 size="xs"
-                :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+                :icon="copied ? 'i-kubai-check' : 'i-kubai-copy'"
                 :label="copied ? t('keys.reveal.copied') : t('keys.reveal.copy')"
                 class="shrink-0 transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
                 data-test="api-key-reveal-copy"
@@ -176,7 +176,7 @@
             class="flex items-start gap-2 rounded-xl bg-muted/50 px-3 py-2 text-xs leading-5 text-muted ring-1 ring-inset ring-default/70"
             data-test="api-key-reveal-only-this-time"
           >
-            <UIcon name="i-lucide-shield-check" class="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <UIcon name="i-kubai-shield-check" class="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
             <span>{{ t('keys.reveal.onlyThisTime') }}</span>
           </p>
 
@@ -196,10 +196,10 @@
             <UIcon
               :name="
                 resealState === 'saved'
-                  ? 'i-lucide-circle-check'
+                  ? 'i-kubai-circle-check'
                   : resealState === 'failed'
-                    ? 'i-lucide-triangle-alert'
-                    : 'i-lucide-loader-circle'
+                    ? 'i-kubai-triangle-alert'
+                    : 'i-kubai-loader-circle'
               "
               class="mt-0.5 size-3.5 shrink-0"
               :class="resealState === 'saving' ? 'animate-spin' : ''"
@@ -228,7 +228,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-upload"
+            icon="i-kubai-upload"
             :label="t('keys.secretDialog.importCcs')"
             class="transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
             data-test="api-key-reveal-import-ccs"
@@ -239,7 +239,7 @@
             color="neutral"
             variant="ghost"
             size="sm"
-            icon="i-lucide-square-terminal"
+            icon="i-kubai-square-terminal"
             :label="t('keys.secretDialog.use')"
             class="transition-transform duration-150 active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
             data-test="api-key-reveal-use"
@@ -261,7 +261,7 @@
             type="button"
             color="primary"
             :ui="quietPrimaryUi"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             :label="t('keys.reveal.rotate')"
             data-test="api-key-reveal-rotate"
             @click="emit('rotate')"
@@ -293,7 +293,7 @@
             type="button"
             color="primary"
             :ui="quietPrimaryUi"
-            icon="i-lucide-check"
+            icon="i-kubai-check"
             :label="t('keys.reveal.done')"
             data-test="api-key-reveal-done"
             @click="close"

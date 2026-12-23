@@ -51,20 +51,20 @@ interface StatCard {
 const cards = computed<StatCard[]>(() => [
   {
     key: 'today-revenue',
-    icon: 'i-lucide-circle-dollar-sign',
+    icon: 'i-kubai-currency-dollar',
     title: t('payment.admin.todayRevenue'),
     amounts: props.stats?.today_amount ?? {},
     hint: `${props.stats?.today_count ?? 0} ${t('payment.admin.orders')}`
   },
   {
     key: 'total-revenue',
-    icon: 'i-lucide-credit-card',
+    icon: 'i-kubai-credit-card',
     title: t('payment.admin.totalRevenue'),
     amounts: props.stats?.total_amount ?? {},
     hint: `${props.stats?.total_count ?? 0} ${t('payment.admin.orders')}`
   },
-  { key: 'today-orders', icon: 'i-lucide-shopping-bag', title: t('payment.admin.todayOrders'), value: props.stats?.today_count ?? 0 },
-  { key: 'avg-amount', icon: 'i-lucide-calculator', title: t('payment.admin.avgAmount'), amounts: props.stats?.avg_amount ?? {} }
+  { key: 'today-orders', icon: 'i-kubai-shopping-bag', title: t('payment.admin.todayOrders'), value: props.stats?.today_count ?? 0 },
+  { key: 'avg-amount', icon: 'i-kubai-calculator', title: t('payment.admin.avgAmount'), amounts: props.stats?.avg_amount ?? {} }
 ])
 
 function sortedAmounts(amounts?: CurrencyAmounts | null): [string, number][] {

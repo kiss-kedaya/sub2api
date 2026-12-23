@@ -3,13 +3,13 @@
     <div class="mx-auto w-full max-w-[1440px] min-w-0 space-y-5">
       <AdminPageHeader :title="t('opsCenter.pages.credentials')" :description="text('按账号开启巡检，失效凭证按需恢复；风控验证交由人工处理。', 'Opt in per account to inspect credentials and recover expired sessions. Security verification always requires an operator.')">
         <template #actions>
-          <UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :label="text('刷新', 'Refresh')" :disabled="busy" @click="refresh" />
-          <UButton icon="i-lucide-plus" :label="text('添加账号', 'Add account')" :disabled="busy" @click="openNew" />
+          <UButton icon="i-kubai-rotate-cw" color="neutral" variant="outline" :label="text('刷新', 'Refresh')" :disabled="busy" @click="refresh" />
+          <UButton icon="i-kubai-plus" :label="text('添加账号', 'Add account')" :disabled="busy" @click="openNew" />
         </template>
       </AdminPageHeader>
-      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
+      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="error" />
       <PageToolbar>
-        <template #left><UInput v-model="search" icon="i-lucide-search" class="w-64 max-w-full" :placeholder="text('搜索账号名称或 ID', 'Search account name or ID')" :aria-label="text('搜索账号', 'Search accounts')" /></template>
+        <template #left><UInput v-model="search" icon="i-kubai-search" class="w-64 max-w-full" :placeholder="text('搜索账号名称或 ID', 'Search account name or ID')" :aria-label="text('搜索账号', 'Search accounts')" /></template>
         <template #right><USelect v-model="stateFilter" :items="stateItems" class="min-w-36" :aria-label="text('状态', 'Status')" /></template>
       </PageToolbar>
       <UTable :data="visibleRows" :columns="columns" :loading="busy" :ui="tableUi">
@@ -25,10 +25,10 @@
         <template #failures-cell="{ row }"><span class="tabular-nums">{{ row.original.failures }} / {{ row.original.config.max_failures }}</span></template>
         <template #actions-cell="{ row }">
           <div class="flex items-center justify-end gap-1">
-            <UButton icon="i-lucide-scan-search" color="neutral" variant="ghost" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :aria-label="text('立即检测', 'Inspect now')" :title="text('立即检测', 'Inspect now')" :disabled="busy" @click="probe(row.original)" />
-            <UButton icon="i-lucide-settings-2" color="neutral" variant="ghost" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :aria-label="text('设置', 'Settings')" :title="text('设置', 'Settings')" :disabled="busy" @click="edit(row.original)" />
+            <UButton icon="i-kubai-scan-search" color="neutral" variant="ghost" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :aria-label="text('立即检测', 'Inspect now')" :title="text('立即检测', 'Inspect now')" :disabled="busy" @click="probe(row.original)" />
+            <UButton icon="i-kubai-settings" color="neutral" variant="ghost" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :aria-label="text('设置', 'Settings')" :title="text('设置', 'Settings')" :disabled="busy" @click="edit(row.original)" />
             <UDropdownMenu v-if="canRelogin(row.original)" :items="rowMenu(row.original)" :content="{ align: 'end' }">
-              <UButton icon="i-lucide-ellipsis-vertical" color="neutral" variant="ghost" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :aria-label="text('更多操作', 'More actions')" />
+              <UButton icon="i-kubai-more-vertical" color="neutral" variant="ghost" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :aria-label="text('更多操作', 'More actions')" />
             </UDropdownMenu>
           </div>
         </template>
@@ -54,7 +54,7 @@
           <UFormField :label="text('失败上限', 'Failure budget')"><UInput v-model.number="draft.max_failures" type="number" min="1" max="5" class="w-full" /></UFormField>
         </div>
         <UCollapsible v-model:open="advancedOpen" class="flex flex-col gap-4">
-          <UButton color="neutral" variant="ghost" class="-mx-2.5 w-fit" :label="text('自动重登（可选）', 'Automatic re-login (optional)')" :trailing-icon="advancedOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'" />
+          <UButton color="neutral" variant="ghost" class="-mx-2.5 w-fit" :label="text('自动重登（可选）', 'Automatic re-login (optional)')" :trailing-icon="advancedOpen ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'" />
           <template #content>
             <div class="space-y-4">
               <USwitch v-model="draft.auto_relogin" :label="text('失效后自动重新登录', 'Automatically re-login after credential expiry')" :description="text('使用你自行信任的 HTTPS 登录服务。保存的密码和验证密钥会加密，页面不回显。403、安全验证或失败超限后停止自动恢复。', 'Use your own trusted HTTPS login service. Passwords and verification secrets are encrypted and never returned. Recovery stops after a 403, security verification or exhausted failure budget.')" />
@@ -131,7 +131,7 @@ const columns = computed<TableColumn<CredentialGuardRecord>[]>(() => [
 const tableUi = { base: 'table-fixed border-separate border-spacing-0', thead: '[&>tr]:bg-elevated/50 [&>tr]:after:content-none', tbody: '[&>tr]:last:[&>td]:border-b-0', th: 'py-2 first:rounded-l-lg last:rounded-r-lg border-y border-default first:border-l last:border-r', td: 'border-b border-default', separator: 'h-0' }
 function statusColor(row: CredentialGuardRecord) { const group = stateGroup(row); return group === 'blocked' ? 'error' as const : group === 'healthy' ? 'success' as const : group === 'invalid' || group === 'transient' ? 'warning' as const : 'neutral' as const }
 const canRelogin = (row: CredentialGuardRecord) => !!(row.secrets_configured && row.config.relogin_endpoint)
-function rowMenu(row: CredentialGuardRecord): DropdownMenuItem[] { return [{ label: text('重新登录', 'Re-login'), icon: 'i-lucide-log-in', disabled: busy.value || row.blocked, onSelect: () => { confirmLogin.value = row } }] }
+function rowMenu(row: CredentialGuardRecord): DropdownMenuItem[] { return [{ label: text('重新登录', 'Re-login'), icon: 'i-kubai-log-in', disabled: busy.value || row.blocked, onSelect: () => { confirmLogin.value = row } }] }
 function statusLabel(row: CredentialGuardRecord) { return row.blocked ? text('需要人工处理', 'Operator required') : !row.config.enabled ? text('已关闭', 'Disabled') : ({ healthy: text('正常', 'Healthy'), invalid: text('凭证失效', 'Expired'), transient: text('暂时不可用', 'Temporarily unavailable'), skipped: text('已跳过', 'Skipped') }[row.state] || text('待检测', 'Pending')) }
 function codeLabel(code: string) { const labels: Record<string, string> = { credential_invalid: text('上游明确拒绝当前凭证', 'The upstream rejected this credential'), policy_blocked: text('上游拒绝或安全策略阻断', 'Upstream policy denied the request'), security_verification_required: text('请人工完成安全验证', 'Complete security verification manually'), relogin_succeeded: text('凭证已恢复并验证通过', 'Credentials recovered and verified'), account_disabled_by_operator: text('保留管理员停调设置', 'Operator scheduling choice preserved'), relogin_budget_or_cooldown: text('达到失败上限或仍在冷却', 'Failure budget exhausted or cooldown active'), identity_mismatch: text('新凭证身份不匹配，未写回', 'Replacement identity mismatch; no credential was saved') }; return labels[code] || (code ? text('查看最近一次检测结果', 'Review the latest inspection result') : '') }
 async function refresh() { busy.value = true; try { rows.value = (await credentialGuardAPI.list()).items; error.value = '' } catch (cause) { error.value = message(cause) } finally { busy.value = false } }

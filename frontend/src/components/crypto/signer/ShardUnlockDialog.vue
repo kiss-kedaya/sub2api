@@ -11,7 +11,7 @@
         v-if="locked"
         color="warning"
         variant="subtle"
-        icon="i-lucide-lock"
+        icon="i-kubai-lock"
         :title="t('admin.crypto.signer.locked')"
         :description="t('admin.crypto.signer.unlock.lockedNotice')"
       />
@@ -39,12 +39,12 @@
           />
           <p class="text-xs text-muted">{{ t('admin.crypto.signer.unlock.totpHint') }}</p>
         </div>
-        <UAlert v-if="rateLimited" role="alert" color="error" variant="subtle" icon="i-lucide-timer-off" :title="t('admin.crypto.signer.unlock.rateLimited')" />
-        <UAlert v-else-if="errorMessage" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="errorMessage" />
+        <UAlert v-if="rateLimited" role="alert" color="error" variant="subtle" icon="i-kubai-timer-off" :title="t('admin.crypto.signer.unlock.rateLimited')" />
+        <UAlert v-else-if="errorMessage" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="errorMessage" />
       </template>
 
       <p v-else-if="stage === 'running'" role="status" class="flex items-center gap-2 text-muted" data-testid="shard-unlock-running">
-        <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />
+        <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin" />
         {{ mode === 'verify' ? t('admin.crypto.signer.unlock.verifying') : t('admin.crypto.signer.unlock.unlocking') }}
       </p>
 
@@ -53,7 +53,7 @@
           v-if="mode === 'verify'"
           color="success"
           variant="subtle"
-          icon="i-lucide-circle-check"
+          icon="i-kubai-circle-check"
           :title="t('admin.crypto.signer.unlock.verifySuccess')"
           data-testid="shard-unlock-verified"
         />
@@ -61,7 +61,7 @@
           <UAlert
             color="success"
             variant="subtle"
-            icon="i-lucide-circle-check"
+            icon="i-kubai-circle-check"
             :title="t('admin.crypto.signer.unlock.auditFinished')"
             :description="audit?.dryRun ? t('admin.crypto.signer.unlock.auditDryRun') : undefined"
           />

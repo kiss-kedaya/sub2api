@@ -10,7 +10,7 @@
   >
     <div class="mb-6 text-center">
       <div class="icon-orb-primary mx-auto flex size-12 items-center justify-center">
-        <UIcon :name="phase === 'passkey' ? 'i-lucide-fingerprint' : 'i-lucide-lock-keyhole'" class="size-6 text-primary" />
+        <UIcon :name="phase === 'passkey' ? 'i-kubai-fingerprint' : 'i-kubai-lock-keyhole'" class="size-6 text-primary" />
       </div>
       <p class="mt-3 text-sm text-muted">
         {{ hintText }}

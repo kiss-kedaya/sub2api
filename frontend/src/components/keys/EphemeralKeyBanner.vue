@@ -9,7 +9,7 @@
     data-test="ephemeral-key-bar"
   >
     <div class="ephemeral-key-bar__icon">
-      <UIcon name="i-lucide-key-round" class="size-4" aria-hidden="true" />
+      <UIcon name="i-kubai-key-round" class="size-4" aria-hidden="true" />
     </div>
     <div class="min-w-0 flex-1">
       <p class="ephemeral-key-bar__title">{{ t('keys.ephemeralBar.title') }}</p>
@@ -18,7 +18,7 @@
     <UButton
       color="primary"
       size="xs"
-      :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+      :icon="copied ? 'i-kubai-check' : 'i-kubai-copy'"
       :label="copied ? t('common.copied') : t('keys.ephemeralBar.copy')"
       data-test="ephemeral-key-copy"
       @click="copyKey"
@@ -30,7 +30,7 @@
       data-test="ephemeral-key-close"
       @click="dismiss"
     >
-      <UIcon name="i-lucide-x" class="size-4" aria-hidden="true" />
+      <UIcon name="i-kubai-x" class="size-4" aria-hidden="true" />
     </button>
   </div>
 </template>

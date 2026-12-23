@@ -2,33 +2,33 @@
   <AppLayout>
     <div class="mx-auto w-full max-w-[1440px] min-w-0 space-y-5">
       <AdminPageHeader :title="t('channelOps.title')" :description="t('channelOps.description')">
-        <template #actions><UButton icon="i-lucide-refresh-cw" color="neutral" variant="outline" :disabled="loading || busy" :label="t('channelOps.refresh')" @click="refresh()" /></template>
+        <template #actions><UButton icon="i-kubai-rotate-cw" color="neutral" variant="outline" :disabled="loading || busy" :label="t('channelOps.refresh')" @click="refresh()" /></template>
       </AdminPageHeader>
       <UCollapsible :unmount-on-hide="false" class="rounded-lg bg-muted/50 px-3 py-2">
-        <UButton color="neutral" variant="link" size="sm" icon="i-lucide-info" trailing-icon="i-lucide-chevron-down" :label="t('channelOps.scopeTitle')" />
+        <UButton color="neutral" variant="link" size="sm" icon="i-kubai-info" trailing-icon="i-kubai-chevron-down" :label="t('channelOps.scopeTitle')" />
         <template #content><p class="px-2 pb-2 pt-3 text-sm leading-6 text-muted">{{ t('channelOps.scope') }}</p></template>
       </UCollapsible>
-      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="error" />
-      <UAlert v-if="notice" role="status" color="success" variant="subtle" icon="i-lucide-circle-check" :title="notice" />
-      <UAlert v-if="showLoadingAlert" role="status" color="neutral" variant="subtle" icon="i-lucide-loader-circle" :title="t('channelOps.loading')" />
-      <UAlert v-if="snapshotStale" role="status" color="warning" variant="subtle" icon="i-lucide-history" :title="t('channelOps.previousData')" />
+      <UAlert v-if="error" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="error" />
+      <UAlert v-if="notice" role="status" color="success" variant="subtle" icon="i-kubai-circle-check" :title="notice" />
+      <UAlert v-if="showLoadingAlert" role="status" color="neutral" variant="subtle" icon="i-kubai-loader-circle" :title="t('channelOps.loading')" />
+      <UAlert v-if="snapshotStale" role="status" color="warning" variant="subtle" icon="i-kubai-history" :title="t('channelOps.previousData')" />
       <fieldset :disabled="busy || loading" class="min-w-0 space-y-5">
         <UPageCard :title="t('channelOps.channels')" variant="outline" :ui="cardUi">
           <div class="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <form class="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:flex-1" @submit.prevent="channelPage = 1; refresh()">
-              <UInput v-model="channelSearch" icon="i-lucide-search" class="w-full sm:w-64" maxlength="100" :placeholder="t('channelOps.search')" :aria-label="t('channelOps.search')" />
+              <UInput v-model="channelSearch" icon="i-kubai-search" class="w-full sm:w-64" maxlength="100" :placeholder="t('channelOps.search')" :aria-label="t('channelOps.search')" />
               <UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" />
-              <UButton color="neutral" :variant="!channelId ? 'soft' : 'ghost'" icon="i-lucide-layers" :label="t('channelOps.overview')" @click="selectChannel(0)" />
+              <UButton color="neutral" :variant="!channelId ? 'soft' : 'ghost'" icon="i-kubai-layers" :label="t('channelOps.overview')" @click="selectChannel(0)" />
             </form>
             <div class="flex flex-wrap gap-2">
-              <UButton data-testid="new-channel" icon="i-lucide-plus" :label="t('channelOps.createChannel')" @click="editChannel(null)" />
+              <UButton data-testid="new-channel" icon="i-kubai-plus" :label="t('channelOps.createChannel')" @click="editChannel(null)" />
               <UButton to="/admin/channels/pricing" color="neutral" variant="outline" :label="t('channelOps.pricing')" />
             </div>
           </div>
           <UAlert v-if="channelsError" role="alert" color="error" variant="subtle" :title="channelsError" />
           <div v-if="channels.length" class="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
             <UButton v-for="channel in channels" :key="channel.id" color="neutral" :variant="channelId === channel.id ? 'soft' : 'outline'" class="w-full justify-between px-3 py-3 text-left" :class="channelId === channel.id ? 'ring-2 ring-primary' : ''" :aria-pressed="channelId === channel.id" @click="selectChannel(channel.id)">
-              <span class="flex min-w-0 items-center gap-2"><UIcon :name="channelId === channel.id ? 'i-lucide-circle-check' : 'i-lucide-radio'" class="size-4 shrink-0" /><span class="truncate font-medium">{{ channel.name }}</span></span>
+              <span class="flex min-w-0 items-center gap-2"><UIcon :name="channelId === channel.id ? 'i-kubai-circle-check' : 'i-kubai-radio'" class="size-4 shrink-0" /><span class="truncate font-medium">{{ channel.name }}</span></span>
               <UBadge :color="channel.status === 'active' ? 'success' : 'neutral'" variant="subtle" size="sm">{{ t(channel.status === 'active' ? 'channelOps.channelActive' : 'channelOps.channelDisabled') }}</UBadge>
             </UButton>
           </div>
@@ -40,14 +40,14 @@
           <div v-if="selectedChannel && selectedChannel.id === channelId" class="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-muted/50 p-3">
             <div class="min-w-0"><strong class="wrap-anywhere text-sm">{{ selectedChannel.name }} <span class="font-normal tabular-nums text-muted">#{{ channelId }}</span></strong><p class="mt-1 text-xs tabular-nums text-muted">{{ t('channelOps.groupLabel') }}: {{ selectedChannel.group_ids?.join(', ') || '—' }}</p></div>
             <div class="flex flex-wrap gap-2 sm:ml-auto">
-              <UButton data-testid="edit-channel" color="neutral" variant="outline" size="sm" icon="i-lucide-pencil" :label="t('channelOps.edit')" @click="editChannel(selectedChannel)" />
+              <UButton data-testid="edit-channel" color="neutral" variant="outline" size="sm" icon="i-kubai-pencil" :label="t('channelOps.edit')" @click="editChannel(selectedChannel)" />
               <UButton color="neutral" variant="outline" size="sm" :to="{ path: '/admin/channels/pricing', query: { edit_channel: channelId } }" :label="t('channelOps.fullConfig')" />
               <UButton data-testid="delete-channel" color="error" variant="subtle" size="sm" :label="t('channelOps.deleteChannel')" @click="pending = { kind: 'channel', channel: selectedChannel }" />
             </div>
           </div>
         </UPageCard>
         <UCollapsible :unmount-on-hide="false" class="rounded-lg border border-default bg-default p-4">
-          <UButton color="neutral" variant="link" icon="i-lucide-sliders-horizontal" trailing-icon="i-lucide-chevron-down" :label="t('channelOps.advancedFilters')" />
+          <UButton color="neutral" variant="link" icon="i-kubai-sliders" trailing-icon="i-kubai-chevron-down" :label="t('channelOps.advancedFilters')" />
           <template #content>
             <form class="mt-4 grid min-w-0 gap-4 sm:grid-cols-2 lg:grid-cols-3" @submit.prevent="applyFilters">
               <UFormField :label="t('channelOps.from')"><UInput v-model="from" class="w-full min-w-0" type="datetime-local" required /></UFormField>
@@ -55,22 +55,22 @@
               <UFormField :label="t('channelOps.groups')"><UInput v-model.number="groupId" class="w-full" type="number" min="0" step="1" /></UFormField>
               <UFormField :label="t('channelOps.modelScope')"><USelect v-model="modelScope" class="w-full" :items="[{ value: 'public', label: t('channelOps.public') }, { value: 'recorded', label: t('channelOps.recorded') }, { value: 'upstream', label: t('channelOps.upstreamModel') }]" /></UFormField>
               <UFormField :label="t('channelOps.model')"><UInput v-model="model" class="w-full" maxlength="200" /></UFormField>
-              <div class="flex items-end justify-end"><UButton type="submit" icon="i-lucide-check" :label="t('channelOps.apply')" /></div>
+              <div class="flex items-end justify-end"><UButton type="submit" icon="i-kubai-check" :label="t('channelOps.apply')" /></div>
             </form>
           </template>
         </UCollapsible>
         <nav :aria-label="t('channelOps.drilldown')">
           <ol class="flex flex-wrap items-center gap-1 text-sm">
-            <li><UButton color="neutral" variant="link" size="sm" icon="i-lucide-layers" :label="t('channelOps.overview')" @click="selectChannel(0)" /></li>
-            <li v-if="channelId" class="flex items-center gap-1"><UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" /><UButton color="neutral" variant="link" size="sm" :label="selectedChannel?.name || `#${channelId}`" @click="selectChannel(channelId)" /></li>
-            <li v-if="upstreamId" class="flex items-center gap-1"><UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" /><UButton color="neutral" variant="link" size="sm" :label="upstreamLabel(upstreamId)" @click="accountId = 0; statsPage = 1; qualityBefore = 0; refresh()" /></li>
-            <li v-if="accountId" aria-current="page" class="flex items-center gap-2 font-medium tabular-nums"><UIcon name="i-lucide-chevron-right" class="size-4 text-dimmed" />{{ t('channelOps.account') }} #{{ accountId }}</li>
+            <li><UButton color="neutral" variant="link" size="sm" icon="i-kubai-layers" :label="t('channelOps.overview')" @click="selectChannel(0)" /></li>
+            <li v-if="channelId" class="flex items-center gap-1"><UIcon name="i-kubai-chevron-right" class="size-4 text-dimmed" /><UButton color="neutral" variant="link" size="sm" :label="selectedChannel?.name || `#${channelId}`" @click="selectChannel(channelId)" /></li>
+            <li v-if="upstreamId" class="flex items-center gap-1"><UIcon name="i-kubai-chevron-right" class="size-4 text-dimmed" /><UButton color="neutral" variant="link" size="sm" :label="upstreamLabel(upstreamId)" @click="accountId = 0; statsPage = 1; qualityBefore = 0; refresh()" /></li>
+            <li v-if="accountId" aria-current="page" class="flex items-center gap-2 font-medium tabular-nums"><UIcon name="i-kubai-chevron-right" class="size-4 text-dimmed" />{{ t('channelOps.account') }} #{{ accountId }}</li>
           </ol>
         </nav>
         <div v-if="snapshot" data-testid="applied-scope" class="space-y-2">
           <p class="text-xs font-medium text-muted">{{ t('channelOps.appliedScope') }}</p>
           <div class="flex flex-wrap gap-2">
-            <UBadge color="neutral" variant="subtle" class="max-w-full whitespace-normal wrap-anywhere tabular-nums" icon="i-lucide-calendar-days">{{ date(snapshot.from) }} → {{ date(snapshot.until) }}</UBadge>
+            <UBadge color="neutral" variant="subtle" class="max-w-full whitespace-normal wrap-anywhere tabular-nums" icon="i-kubai-calendar-days">{{ date(snapshot.from) }} → {{ date(snapshot.until) }}</UBadge>
             <UBadge color="neutral" variant="subtle" class="tabular-nums">{{ t('channelOps.channels') }}: {{ scopeId(snapshot.scope.channel_id) }}</UBadge>
             <UBadge color="neutral" variant="subtle" class="tabular-nums">{{ t('channelOps.upstream') }}: {{ snapshot.scope.upstream_id === -1 ? t('channelOps.unassigned') : scopeId(snapshot.scope.upstream_id) }}</UBadge>
             <UBadge color="neutral" variant="subtle" class="tabular-nums">{{ t('channelOps.account') }}: {{ scopeId(snapshot.scope.account_id) }}</UBadge>
@@ -96,7 +96,7 @@
               <div class="flex flex-wrap gap-2"><UButton v-if="channelId && !accountId && !upstreamId" color="neutral" variant="soft" size="sm" :label="t(accountMode ? 'channelOps.byUpstream' : 'channelOps.byAccount')" @click="accountMode = !accountMode; statsPage = 1; refresh()" /><UButton color="neutral" variant="outline" size="sm" :disabled="statsPage <= 1" :label="t('channelOps.previous')" @click="statsPage--; refresh()" /><UButton data-testid="usage-next" color="neutral" variant="outline" size="sm" :disabled="statsPage * pageSize >= snapshot.usage.data.total" :label="t('channelOps.next')" @click="statsPage++; refresh()" /></div>
             </div>
             <UCollapsible :unmount-on-hide="false" class="border-t border-default pt-3">
-              <UButton color="neutral" variant="link" size="sm" trailing-icon="i-lucide-chevron-down" :label="`${t('channelOps.lineage')} (${snapshot.usage.data.lineage.length} / ${snapshot.usage.data.lineage_total})`" />
+              <UButton color="neutral" variant="link" size="sm" trailing-icon="i-kubai-chevron-down" :label="`${t('channelOps.lineage')} (${snapshot.usage.data.lineage.length} / ${snapshot.usage.data.lineage_total})`" />
               <template #content>
                 <p class="my-3 text-xs leading-5 text-muted">{{ t('channelOps.lineageNote') }}</p>
                 <UTable :data="snapshot.usage.data.lineage" :loading="tableLoading" :columns="[{ accessorKey: 'public_model', header: t('channelOps.public') }, { accessorKey: 'recorded_model', header: t('channelOps.recorded') }, { accessorKey: 'upstream_model', header: t('channelOps.upstreamModel') }, { accessorKey: 'model_mapping_chain', header: t('channelOps.chain') }, { accessorKey: 'samples', header: t('channelOps.requests') }]" :ui="tableUi"><template #upstream_model-cell="{ row }">{{ row.original.upstream_model || '—' }}</template><template #model_mapping_chain-cell="{ row }">{{ row.original.model_mapping_chain || '—' }}</template><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
@@ -109,15 +109,15 @@
           <p class="text-sm leading-6 text-muted">{{ t('channelOps.qualityNote') }}</p>
           <UAlert v-if="snapshot.quality.status !== 'ready'" role="alert" color="error" variant="subtle" :title="snapshot.quality.error" />
           <template v-else-if="snapshot.quality.data">
-            <div class="flex flex-wrap gap-2"><UBadge color="neutral" variant="subtle">{{ t('channelOps.rounds') }} {{ snapshot.quality.data.summary.rounds }}</UBadge><UBadge color="success" variant="subtle" icon="i-lucide-circle-check">{{ t('channelOps.passed') }} {{ snapshot.quality.data.summary.passed }}</UBadge><UBadge color="error" variant="subtle" icon="i-lucide-circle-x">{{ t('channelOps.degraded') }} {{ snapshot.quality.data.summary.degraded }}</UBadge><UBadge color="neutral" variant="subtle" icon="i-lucide-circle-help">{{ t('channelOps.inconclusive') }} {{ snapshot.quality.data.summary.inconclusive }}</UBadge></div>
+            <div class="flex flex-wrap gap-2"><UBadge color="neutral" variant="subtle">{{ t('channelOps.rounds') }} {{ snapshot.quality.data.summary.rounds }}</UBadge><UBadge color="success" variant="subtle" icon="i-kubai-circle-check">{{ t('channelOps.passed') }} {{ snapshot.quality.data.summary.passed }}</UBadge><UBadge color="error" variant="subtle" icon="i-kubai-circle-x">{{ t('channelOps.degraded') }} {{ snapshot.quality.data.summary.degraded }}</UBadge><UBadge color="neutral" variant="subtle" icon="i-kubai-circle-help">{{ t('channelOps.inconclusive') }} {{ snapshot.quality.data.summary.inconclusive }}</UBadge></div>
             <p class="text-xs leading-5 text-muted">{{ t('channelOps.queried') }} {{ date(snapshot.quality.queried_at) }} · {{ t('channelOps.latest') }} {{ date(snapshot.quality.data.summary.latest_sample_at) }}</p>
             <UTable :data="snapshot.quality.data.rows" :loading="tableLoading" :columns="[{ accessorKey: 'observed_at', header: t('channelOps.time') }, { accessorKey: 'account_id', header: t('channelOps.account') }, { accessorKey: 'measured_model', header: t('channelOps.modelLabel') }, { accessorKey: 'outcome', header: t('channelOps.outcome') }, { id: 'probes', header: t('channelOps.probes') }, { id: 'actions', header: t('channelOps.actions') }, { accessorKey: 'plan_id', header: t('channelOps.plan') }]" :ui="tableUi">
               <template #observed_at-cell="{ row }"><span class="tabular-nums">{{ date(row.original.observed_at) }}</span></template>
               <template #account_id-cell="{ row }"><UButton color="neutral" variant="link" size="sm" class="px-0 tabular-nums" :label="`#${row.original.account_id}`" @click="accountId = row.original.account_id; statsPage = 1; qualityBefore = 0; refresh()" /></template>
               <template #measured_model-cell="{ row }">{{ row.original.measured_model || '—' }}</template>
-              <template #outcome-cell="{ row }"><UBadge :color="row.original.outcome === 'degraded' ? 'error' : row.original.outcome === 'passed' ? 'success' : 'neutral'" variant="subtle" :icon="row.original.outcome === 'degraded' ? 'i-lucide-circle-x' : row.original.outcome === 'passed' ? 'i-lucide-circle-check' : 'i-lucide-circle-help'">{{ t(`channelOps.${row.original.outcome}`) }}</UBadge><p v-if="!row.original.round_complete" class="mt-1 whitespace-normal text-xs tabular-nums text-warning">{{ t('channelOps.incompleteRound') }} {{ row.original.round_probes }} / {{ row.original.round_expected ?? '—' }}</p></template>
+              <template #outcome-cell="{ row }"><UBadge :color="row.original.outcome === 'degraded' ? 'error' : row.original.outcome === 'passed' ? 'success' : 'neutral'" variant="subtle" :icon="row.original.outcome === 'degraded' ? 'i-kubai-circle-x' : row.original.outcome === 'passed' ? 'i-kubai-circle-check' : 'i-kubai-circle-help'">{{ t(`channelOps.${row.original.outcome}`) }}</UBadge><p v-if="!row.original.round_complete" class="mt-1 whitespace-normal text-xs tabular-nums text-warning">{{ t('channelOps.incompleteRound') }} {{ row.original.round_probes }} / {{ row.original.round_expected ?? '—' }}</p></template>
               <template #probes-cell="{ row }"><span class="tabular-nums">{{ row.original.passed_probes }} / {{ row.original.probes }} ({{ row.original.expected ?? '—' }})</span></template>
-              <template #actions-cell="{ row }"><UCollapsible v-if="row.original.actions.some(Boolean)" :unmount-on-hide="false"><UButton color="neutral" variant="link" size="sm" class="px-0" trailing-icon="i-lucide-chevron-down" :label="t('channelOps.actionDetails')" /><template #content><p class="max-w-64 whitespace-normal break-words text-xs text-muted">{{ row.original.actions.filter(Boolean).join(', ') }}</p></template></UCollapsible><span v-else>—</span></template>
+              <template #actions-cell="{ row }"><UCollapsible v-if="row.original.actions.some(Boolean)" :unmount-on-hide="false"><UButton color="neutral" variant="link" size="sm" class="px-0" trailing-icon="i-kubai-chevron-down" :label="t('channelOps.actionDetails')" /><template #content><p class="max-w-64 whitespace-normal break-words text-xs text-muted">{{ row.original.actions.filter(Boolean).join(', ') }}</p></template></UCollapsible><span v-else>—</span></template>
               <template #plan_id-cell="{ row }"><span class="tabular-nums">#{{ row.original.plan_id }}</span></template>
               <template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.noQuality') }}</div></template>
             </UTable>
@@ -148,14 +148,14 @@
           <p class="text-sm leading-6 text-muted">{{ t('channelOps.membershipNote') }}</p>
           <UAlert v-if="catalogError" role="alert" color="error" variant="subtle" :title="catalogError" />
           <fieldset v-if="catalog" :disabled="catalogStale || catalogChannelId !== channelId" class="min-w-0 space-y-4">
-            <form class="flex flex-wrap items-center gap-2" @submit.prevent="upstreamPage = 1; refresh()"><UInput v-model="upstreamSearch" icon="i-lucide-search" class="w-full sm:w-64" maxlength="100" :placeholder="t('channelOps.searchUpstream')" :aria-label="t('channelOps.searchUpstream')" /><UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" /><UButton icon="i-lucide-plus" :label="t('channelOps.createUpstream')" @click="dialogError = ''; upstreamEdit = { id: 0, name: '' }" /></form>
+            <form class="flex flex-wrap items-center gap-2" @submit.prevent="upstreamPage = 1; refresh()"><UInput v-model="upstreamSearch" icon="i-kubai-search" class="w-full sm:w-64" maxlength="100" :placeholder="t('channelOps.searchUpstream')" :aria-label="t('channelOps.searchUpstream')" /><UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" /><UButton icon="i-kubai-plus" :label="t('channelOps.createUpstream')" @click="dialogError = ''; upstreamEdit = { id: 0, name: '' }" /></form>
             <UTable :data="catalog.upstreams" :loading="tableLoading" :columns="[{ accessorKey: 'name', header: t('channelOps.upstream') }, { id: 'actions', header: t('channelOps.actions') }]" :ui="tableUi">
               <template #name-cell="{ row }"><UButton color="neutral" variant="link" class="px-0 tabular-nums" :label="`${row.original.name} (#${row.original.id}) · ${row.original.members}`" @click="upstreamId = row.original.id; accountId = 0; statsPage = 1; qualityBefore = 0; refresh()" /></template>
               <template #actions-cell="{ row }"><div class="flex justify-end gap-2"><UButton color="neutral" variant="ghost" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('channelOps.rename')" @click="dialogError = ''; upstreamEdit = { id: row.original.id, name: row.original.name }" /><UButton color="error" variant="ghost" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :label="t('channelOps.deleteUpstream')" @click="queueMutation({ action: 'delete_upstream', upstream_id: row.original.id, confirm: true })" /></div></template>
               <template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.noUpstream') }}</div></template>
             </UTable>
             <div class="flex flex-wrap items-center justify-between gap-3"><span class="text-sm tabular-nums text-muted">{{ t('channelOps.pageSummary', { page: upstreamPage, total: catalog.upstream_total }) }}</span><div class="flex gap-2"><UButton color="neutral" variant="outline" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :disabled="upstreamPage <= 1" :label="t('channelOps.previous')" @click="upstreamPage--; refresh()" /><UButton data-testid="upstream-next" color="neutral" variant="outline" size="sm" class="max-sm:min-h-11 pointer-coarse:min-h-11" :disabled="upstreamPage * pageSize >= catalog.upstream_total" :label="t('channelOps.next')" @click="upstreamPage++; refresh()" /></div></div>
-            <form class="flex flex-wrap items-end gap-3 border-t border-default pt-4" @submit.prevent="memberPage = 1; refresh()"><UFormField :label="t('channelOps.searchAccount')" class="w-full sm:w-64"><UInput v-model="memberSearch" icon="i-lucide-search" maxlength="100" class="w-full" /></UFormField><UFormField :label="t('channelOps.members')" class="w-full sm:w-40"><USelect v-model="membership" class="w-full" :items="[{ value: 'all', label: t('channelOps.all') }, { value: 'assigned', label: t('channelOps.assigned') }, { value: 'unassigned', label: t('channelOps.unassigned') }]" /></UFormField><UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" /></form>
+            <form class="flex flex-wrap items-end gap-3 border-t border-default pt-4" @submit.prevent="memberPage = 1; refresh()"><UFormField :label="t('channelOps.searchAccount')" class="w-full sm:w-64"><UInput v-model="memberSearch" icon="i-kubai-search" maxlength="100" class="w-full" /></UFormField><UFormField :label="t('channelOps.members')" class="w-full sm:w-40"><USelect v-model="membership" class="w-full" :items="[{ value: 'all', label: t('channelOps.all') }, { value: 'assigned', label: t('channelOps.assigned') }, { value: 'unassigned', label: t('channelOps.unassigned') }]" /></UFormField><UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" /></form>
             <UTable :data="catalog.accounts" :loading="tableLoading" :columns="[{ accessorKey: 'name', header: t('channelOps.account') }, { id: 'state', header: t('channelOps.state') }, { accessorKey: 'upstream_id', header: t('channelOps.upstream') }, { id: 'actions', header: t('channelOps.actions') }]" :ui="tableUi">
               <template #name-cell="{ row }"><UButton color="neutral" variant="link" class="px-0 tabular-nums" :label="`${row.original.name} #${row.original.id}`" @click="accountId = row.original.id; upstreamId = 0; statsPage = 1; qualityBefore = 0; refresh()" /><p class="text-xs text-muted">{{ row.original.platform }}</p></template>
               <template #state-cell="{ row }"><div class="flex items-center gap-2"><UBadge :color="row.original.status === 'active' ? 'success' : 'neutral'" variant="subtle">{{ t(row.original.status === 'active' ? 'channelOps.channelActive' : row.original.status === 'disabled' ? 'channelOps.channelDisabled' : row.original.status === 'error' ? 'channelOps.accountError' : 'channelOps.otherState') }}</UBadge><span class="tabular-nums">{{ row.original.concurrency }}</span></div><p v-if="!row.original.eligible" class="mt-1 text-xs text-warning">{{ t('channelOps.ineligible') }}</p></template>
@@ -182,7 +182,7 @@
       <BaseDialog :show="!!assigning" :title="t('channelOps.assign')" @close="!busy && (assigning = null)">
         <div class="space-y-4">
           <div class="rounded-lg bg-muted/50 p-3 text-sm font-medium">{{ assigning?.name }} <span class="tabular-nums text-muted">#{{ assigning?.id }}</span></div><p class="text-sm leading-6 text-muted">{{ t('channelOps.targetHint') }}</p>
-          <form class="flex flex-wrap gap-2" @submit.prevent="upstreamPage = 1; refresh()"><UInput v-model="upstreamSearch" icon="i-lucide-search" class="min-w-0 flex-1" maxlength="100" :placeholder="t('channelOps.searchUpstream')" :aria-label="t('channelOps.searchUpstream')" /><UButton type="submit" color="neutral" variant="outline" :disabled="loading" :label="t('channelOps.apply')" /></form>
+          <form class="flex flex-wrap gap-2" @submit.prevent="upstreamPage = 1; refresh()"><UInput v-model="upstreamSearch" icon="i-kubai-search" class="min-w-0 flex-1" maxlength="100" :placeholder="t('channelOps.searchUpstream')" :aria-label="t('channelOps.searchUpstream')" /><UButton type="submit" color="neutral" variant="outline" :disabled="loading" :label="t('channelOps.apply')" /></form>
           <div v-if="catalog" class="space-y-3">
             <UFormField :label="t('channelOps.upstream')"><div class="max-h-56 space-y-2 overflow-y-auto"><label v-for="target in catalog.upstreams" :key="target.id" class="flex cursor-pointer items-center gap-3 rounded-lg border border-default p-3 text-sm has-[:checked]:bg-muted"><input v-model.number="targetUpstream" type="radio" name="target-upstream" :value="target.id" class="size-4 accent-primary" /><span>{{ target.name }} <span class="text-muted">#{{ target.id }}</span></span></label><p v-if="!catalog.upstreams.length" class="py-4 text-sm text-muted">{{ t('channelOps.noUpstream') }}</p></div></UFormField>
             <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs tabular-nums text-muted">{{ t('channelOps.pageSummary', { page: upstreamPage, total: catalog.upstream_total }) }}</span><div class="flex gap-2"><UButton color="neutral" variant="outline" size="sm" :disabled="loading || upstreamPage <= 1" :label="t('channelOps.previous')" @click="upstreamPage--; refresh()" /><UButton color="neutral" variant="outline" size="sm" :disabled="loading || upstreamPage * pageSize >= catalog.upstream_total" :label="t('channelOps.next')" @click="upstreamPage++; refresh()" /></div></div>

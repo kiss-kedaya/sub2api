@@ -36,8 +36,8 @@ describe('Toast bridge', () => {
 
     const ok = nuxtToasts().find((t) => t.id === okId)
     const err = nuxtToasts().find((t) => t.id === errId)
-    expect(ok).toMatchObject({ title: 'Saved', color: 'success', icon: 'i-lucide-circle-check', duration: 3000 })
-    expect(err).toMatchObject({ title: 'Upstream 502', color: 'error', icon: 'i-lucide-circle-x', duration: 5000 })
+    expect(ok).toMatchObject({ title: 'Saved', color: 'success', icon: 'i-kubai-circle-check', duration: 3000 })
+    expect(err).toMatchObject({ title: 'Upstream 502', color: 'error', icon: 'i-kubai-circle-x', duration: 5000 })
   })
 
   it('keeps a toast without duration open until it is closed', async () => {

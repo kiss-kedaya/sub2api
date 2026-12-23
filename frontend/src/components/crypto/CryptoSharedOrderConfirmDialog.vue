@@ -16,7 +16,7 @@
       <UAlert
         color="warning"
         variant="subtle"
-        icon="i-lucide-triangle-alert"
+        icon="i-kubai-triangle-alert"
         :description="t('admin.crypto.sharedOrders.confirmWarning')"
         data-testid="shared-confirm-warning"
       />

@@ -239,7 +239,7 @@ async function handleAutoDetect() {
         type="button"
         color="neutral"
         variant="outline"
-        icon="i-lucide-radar"
+        icon="i-kubai-radar"
         class="shrink-0 justify-center"
         :loading="detecting"
         :disabled="!canDetect"
@@ -265,7 +265,7 @@ async function handleAutoDetect() {
       class="flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/8 px-2.5 py-1.5 text-xs text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-400/10 dark:text-emerald-300"
       data-testid="detect-upstream-request-id-found"
     >
-      <UIcon name="i-lucide-check-circle-2" class="size-3.5 shrink-0" />
+      <UIcon name="i-kubai-circle-check" class="size-3.5 shrink-0" />
       <span>
         {{
           t('admin.accounts.upstreamRequestIdHeaderDetect.found', {
@@ -300,7 +300,7 @@ async function handleAutoDetect() {
       class="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/8 px-2.5 py-1.5 text-xs text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300"
       data-testid="detect-upstream-request-id-not-found"
     >
-      <UIcon name="i-lucide-info" class="mt-0.5 size-3.5 shrink-0" />
+      <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0" />
       <span>
         {{
           !hasPreviewApiKey && detectCredentials
@@ -320,7 +320,7 @@ async function handleAutoDetect() {
       role="alert"
       data-testid="detect-upstream-request-id-error"
     >
-      <UIcon name="i-lucide-alert-circle" class="mt-0.5 size-3.5 shrink-0" />
+      <UIcon name="i-kubai-circle-alert" class="mt-0.5 size-3.5 shrink-0" />
       <span>{{ detectErrorMessage }}</span>
     </div>
   </div>

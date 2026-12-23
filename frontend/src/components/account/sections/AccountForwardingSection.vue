@@ -404,7 +404,7 @@
                     variant="ghost"
                     square
                     size="sm"
-                    icon="i-lucide-trash-2"
+                    icon="i-kubai-trash"
                     :aria-label="t('admin.accounts.formActions.remove')"
                     type="button"
                     @click="emit('remove-openai-compact-mapping', index)"
@@ -503,7 +503,7 @@
                 variant="outline"
                 size="xs"
                 type="button"
-                icon="i-lucide-scan-search"
+                icon="i-kubai-scan-search"
                 :loading="openAIMultimodalProbing"
                 :disabled="openAIMultimodalProbing"
                 data-testid="edit-openai-multimodal-probe-btn"

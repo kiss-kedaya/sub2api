@@ -50,7 +50,7 @@
         variant="ghost"
         square
         class="hidden sm:inline-flex"
-        :icon="colorMode.isDark.value ? 'i-lucide-moon' : 'i-lucide-sun'"
+        :icon="colorMode.isDark.value ? 'i-kubai-moon' : 'i-kubai-sun'"
         :title="themeToggleLabel"
         :aria-label="themeToggleLabel"
         @click="colorMode.toggle()"
@@ -84,7 +84,7 @@
         @keydown.esc.stop="closeBalancePopover"
         @focusout="onBalanceFocusOut"
       >
-        <UIcon name="i-lucide-wallet" class="size-4 shrink-0 text-dimmed" />
+        <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-dimmed" />
         <span class="header-balance-value">{{ formatHeaderMoney(availableBalance) }}</span>
         <span v-if="frozenBalance > 0" class="header-balance-frozen hidden xl:inline">{{ balanceFrozenLabel }}</span>
         <div
@@ -211,7 +211,7 @@ const headerRechargeLinks = computed(() => {
     links.push({
       to: '/purchase',
       label: t('common.quickRecharge.online'),
-      icon: 'i-lucide-credit-card',
+      icon: 'i-kubai-credit-card',
       iconClass: 'text-primary',
     })
   }
@@ -219,20 +219,20 @@ const headerRechargeLinks = computed(() => {
     links.push({
       to: '/deposit',
       label: t('common.quickRecharge.usdt'),
-      icon: 'i-lucide-wallet',
+      icon: 'i-kubai-wallet',
       iconClass: 'text-emerald-600 dark:text-emerald-400',
     })
   }
   links.push({
     to: '/redeem',
     label: t('common.quickRecharge.redeemCode'),
-    icon: 'i-lucide-gift',
+    icon: 'i-kubai-gift',
     iconClass: 'text-violet-600 dark:text-violet-400',
   })
   links.push({
     to: '/billing',
     label: t('common.quickRecharge.billing'),
-    icon: 'i-lucide-receipt',
+    icon: 'i-kubai-receipt',
     iconClass: 'text-toned',
   })
   return links

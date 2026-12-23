@@ -6,7 +6,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             square
             :disabled="plansLoading"
             :ui="{ leadingIcon: plansLoading ? 'animate-spin' : '' }"
@@ -14,7 +14,7 @@
             :aria-label="t('common.refresh')"
             @click="loadPlans"
           />
-          <UButton icon="i-lucide-plus" :label="t('payment.admin.createPlan')" @click="openPlanEdit(null)" />
+          <UButton icon="i-kubai-plus" :label="t('payment.admin.createPlan')" @click="openPlanEdit(null)" />
         </template>
       </AdminPageHeader>
 

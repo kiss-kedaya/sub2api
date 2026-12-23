@@ -9,14 +9,14 @@
       <UButton
         color="neutral"
         variant="outline"
-        icon="i-lucide-calendar"
+        icon="i-kubai-calendar"
         :class="['group w-full max-w-full max-md:min-h-11 data-[state=open]:bg-elevated', triggerClass]"
         data-test="date-range-trigger"
       >
         <span class="truncate font-medium tabular-nums" :title="displayValue">{{ displayValue }}</span>
         <template #trailing>
           <UIcon
-            name="i-lucide-chevron-down"
+            name="i-kubai-chevron-down"
             class="size-5 shrink-0 text-dimmed transition-transform duration-200 ease-out group-data-[state=open]:rotate-180"
           />
         </template>
@@ -98,7 +98,7 @@
       <UButton
         color="neutral"
         variant="outline"
-        icon="i-lucide-calendar"
+        icon="i-kubai-calendar"
         :class="['group w-full max-w-full min-h-11', isOpen && 'bg-elevated', triggerClass]"
         data-test="date-range-trigger"
         @click="isOpen = !isOpen"
@@ -106,7 +106,7 @@
         <span class="truncate font-medium tabular-nums" :title="displayValue">{{ displayValue }}</span>
         <template #trailing>
           <UIcon
-            name="i-lucide-chevron-down"
+            name="i-kubai-chevron-down"
             :class="['size-5 shrink-0 text-dimmed transition-transform duration-200 ease-out', isOpen && 'rotate-180']"
           />
         </template>

@@ -65,7 +65,7 @@
       v-if="!eventOptions.length || !localeOptions.length"
       color="warning"
       variant="subtle"
-      icon="i-lucide-triangle-alert"
+      icon="i-kubai-triangle-alert"
       :description="t('admin.settings.emailTemplates.empty')"
     />
     <template v-else>

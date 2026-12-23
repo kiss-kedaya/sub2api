@@ -448,7 +448,7 @@ watch(
             color="neutral"
             variant="outline"
             size="xs"
-            icon="i-lucide-activity"
+            icon="i-kubai-activity"
             class="h-8 rounded-lg"
             :loading="profileLoading"
             data-testid="zero-output-profile-load-btn"

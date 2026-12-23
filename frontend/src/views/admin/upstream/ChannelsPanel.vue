@@ -5,7 +5,7 @@
       <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <UInput
           v-model="search"
-          icon="i-lucide-search"
+          icon="i-kubai-search"
           class="w-full sm:w-64"
           :placeholder="t('upstreamChannels.channels.searchPlaceholder')"
           :aria-label="t('upstreamChannels.channels.searchAria')"
@@ -29,7 +29,7 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <UButton
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           color="neutral"
           variant="outline"
           size="sm"
@@ -39,7 +39,7 @@
           @click="() => load(page)"
         />
         <UButton
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           size="sm"
           :label="t('upstreamChannels.channels.addButton')"
           class="max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -53,7 +53,7 @@
       role="alert"
       color="error"
       variant="subtle"
-      icon="i-lucide-circle-alert"
+      icon="i-kubai-circle-alert"
       :title="error"
       close
       @update:open="error = $event ? error : ''"
@@ -63,7 +63,7 @@
       role="status"
       color="success"
       variant="subtle"
-      icon="i-lucide-check-circle-2"
+      icon="i-kubai-circle-check"
       :title="notice"
       close
       @update:open="notice = $event ? notice : ''"
@@ -265,7 +265,7 @@
         <span class="tabular-nums">{{ t('upstreamChannels.channels.countSummary', { total }) }}</span>
         <div class="flex items-center gap-2">
           <UButton
-            icon="i-lucide-chevron-left"
+            icon="i-kubai-chevron-left"
             color="neutral"
             variant="ghost"
             size="xs"
@@ -276,7 +276,7 @@
           />
           <span class="tabular-nums">{{ page }} / {{ pages || 1 }}</span>
           <UButton
-            icon="i-lucide-chevron-right"
+            icon="i-kubai-chevron-right"
             color="neutral"
             variant="ghost"
             size="xs"
@@ -300,7 +300,7 @@
           role="alert"
           color="error"
           variant="subtle"
-          icon="i-lucide-circle-alert"
+          icon="i-kubai-circle-alert"
           :title="dialogError"
           data-test="channel-dialog-error"
         />
@@ -309,7 +309,7 @@
           role="alert"
           color="warning"
           variant="subtle"
-          icon="i-lucide-shield-alert"
+          icon="i-kubai-shield-alert"
           :title="t('upstreamChannels.channels.originChangeWarning')"
         />
 
@@ -382,7 +382,7 @@
                   size="xs"
                   color="neutral"
                   variant="ghost"
-                  :icon="showAccessToken ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                  :icon="showAccessToken ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                   :aria-label="showAccessToken ? t('upstreamChannels.common.hideSecret') : t('upstreamChannels.common.showSecret')"
                   @click="showAccessToken = !showAccessToken"
                 />
@@ -411,7 +411,7 @@
                   size="xs"
                   color="neutral"
                   variant="ghost"
-                  :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                  :icon="showPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                   :aria-label="showPassword ? t('upstreamChannels.common.hideSecret') : t('upstreamChannels.common.showSecret')"
                   @click="showPassword = !showPassword"
                 />
@@ -449,7 +449,7 @@
                 size="xs"
                 color="neutral"
                 variant="ghost"
-                :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                :icon="showPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                 :aria-label="showPassword ? t('upstreamChannels.common.hideSecret') : t('upstreamChannels.common.showSecret')"
                 @click="showPassword = !showPassword"
               />
@@ -493,7 +493,7 @@
             size="sm"
             class="-mx-1 w-full justify-between"
             :label="t('upstreamChannels.common.advancedOptions')"
-            :trailing-icon="advancedOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+            :trailing-icon="advancedOpen ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
           />
           <template #content>
             <div class="mt-3 space-y-3 border-t border-default/60 pt-3">
@@ -533,7 +533,7 @@
                         size="xs"
                         color="neutral"
                         variant="ghost"
-                        :icon="showCaptchaKey ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                        :icon="showCaptchaKey ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                         :aria-label="showCaptchaKey ? t('upstreamChannels.common.hideSecret') : t('upstreamChannels.common.showSecret')"
                         @click="showCaptchaKey = !showCaptchaKey"
                       />

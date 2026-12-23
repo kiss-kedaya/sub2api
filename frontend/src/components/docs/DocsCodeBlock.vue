@@ -39,7 +39,7 @@
           class="hidden items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary md:inline-flex"
           :title="t('docs.codeTabsSyncedHint')"
         >
-          <UIcon name="i-lucide-refresh-cw" class="size-3" aria-hidden="true" />
+          <UIcon name="i-kubai-rotate-cw" class="size-3" aria-hidden="true" />
           <span>{{ t('docs.codeTabsSynced') }}</span>
         </span>
 
@@ -49,7 +49,7 @@
           :variant="wrapLines ? 'soft' : 'ghost'"
           size="xs"
           square
-          icon="i-lucide-wrap-text"
+          icon="i-kubai-wrap-text"
           class="h-8 w-8 justify-center rounded-lg"
           :title="t('docs.toggleWrap')"
           :aria-label="t('docs.toggleWrap')"
@@ -62,7 +62,7 @@
           :color="copied ? 'success' : 'neutral'"
           :variant="copied ? 'soft' : 'ghost'"
           size="xs"
-          :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+          :icon="copied ? 'i-kubai-check' : 'i-kubai-copy'"
           :data-testid="`docs-copy-${sectionId}`"
           class="min-h-8 rounded-lg px-2.5 text-xs font-medium"
           :title="t('docs.copy')"

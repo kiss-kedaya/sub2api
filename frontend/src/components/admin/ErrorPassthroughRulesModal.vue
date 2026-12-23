@@ -11,15 +11,15 @@
         <p class="text-sm text-muted">
           {{ t('admin.errorPassthrough.description') }}
         </p>
-        <UButton icon="i-lucide-plus" :label="t('admin.errorPassthrough.createRule')" @click="showCreateModal = true" />
+        <UButton icon="i-kubai-plus" :label="t('admin.errorPassthrough.createRule')" @click="showCreateModal = true" />
       </div>
 
       <div v-if="loading" class="flex items-center justify-center py-8">
-        <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin text-dimmed" />
       </div>
 
       <div v-else-if="rules.length === 0" class="flex flex-col items-center gap-1 py-10 text-center">
-        <UIcon name="i-lucide-shield" class="mb-2 size-8 text-dimmed" />
+        <UIcon name="i-kubai-shield" class="mb-2 size-8 text-dimmed" />
         <h4 class="text-sm font-medium text-highlighted">
           {{ t('admin.errorPassthrough.noRules') }}
         </h4>
@@ -99,7 +99,7 @@
             <div class="space-y-0.5 text-xs text-muted">
               <div class="flex items-center gap-1">
                 <UIcon
-                  :name="row.original.passthrough_code ? 'i-lucide-circle-check' : 'i-lucide-circle-x'"
+                  :name="row.original.passthrough_code ? 'i-kubai-circle-check' : 'i-kubai-circle-x'"
                   :class="['size-3.5', row.original.passthrough_code ? 'text-success' : 'text-dimmed']"
                 />
                 <span>
@@ -109,7 +109,7 @@
               </div>
               <div class="flex items-center gap-1">
                 <UIcon
-                  :name="row.original.passthrough_body ? 'i-lucide-circle-check' : 'i-lucide-circle-x'"
+                  :name="row.original.passthrough_body ? 'i-kubai-circle-check' : 'i-kubai-circle-x'"
                   :class="['size-3.5', row.original.passthrough_body ? 'text-success' : 'text-dimmed']"
                 />
                 <span>
@@ -118,7 +118,7 @@
                 </span>
               </div>
               <div v-if="row.original.skip_monitoring" class="flex items-center gap-1">
-                <UIcon name="i-lucide-eye-off" class="size-3.5 text-warning" />
+                <UIcon name="i-kubai-eye-off" class="size-3.5 text-warning" />
                 <span>{{ t('admin.errorPassthrough.skipMonitoring') }}</span>
               </div>
             </div>
@@ -137,7 +137,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-pencil"
+                icon="i-kubai-pencil"
                 square
                 :aria-label="t('common.edit')"
                 :title="t('common.edit')"
@@ -147,7 +147,7 @@
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                icon="i-lucide-trash-2"
+                icon="i-kubai-trash"
                 square
                 :aria-label="t('common.delete')"
                 :title="t('common.delete')"
@@ -260,7 +260,7 @@
         <div class="flex justify-end gap-2">
           <UButton color="neutral" variant="subtle" :label="t('common.cancel')" @click="closeFormModal" />
           <UButton :disabled="submitting" @click="handleSubmit">
-            <UIcon v-if="submitting" name="i-lucide-loader-circle" class="size-4 animate-spin" />
+            <UIcon v-if="submitting" name="i-kubai-loader-circle" class="size-4 animate-spin" />
             {{ showEditModal ? t('common.update') : t('common.create') }}
           </UButton>
         </div>

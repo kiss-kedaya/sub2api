@@ -6,7 +6,7 @@
         role="alert"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :description="loadErrors.config"
         :actions="[{ label: t('admin.promptAudit.actions.retry'), color: 'neutral', variant: 'outline', onClick: loadConfig }]"
       />
@@ -28,7 +28,7 @@
           <div class="flex items-center gap-2 text-xs text-muted">
             <span v-if="draft" class="tabular-nums">{{ t('admin.promptAudit.configVersion', { version: draft.config_version }) }}<template v-if="draft.updated_at"> · {{ formatDate(draft.updated_at) }}</template></span>
             <UPopover :content="{ align: 'end' }">
-              <UButton icon="i-lucide-info" color="neutral" variant="ghost" size="xs" :aria-label="t('admin.promptAudit.common.about')" :title="t('admin.promptAudit.common.about')" />
+              <UButton icon="i-kubai-info" color="neutral" variant="ghost" size="xs" :aria-label="t('admin.promptAudit.common.about')" :title="t('admin.promptAudit.common.about')" />
               <template #content>
                 <p class="max-w-sm p-3 text-sm text-toned">{{ t('admin.promptAudit.description') }}</p>
               </template>
@@ -65,7 +65,7 @@
                 @update:endpoints="updateEndpoints"
                 @probe="runProbe"
               />
-              <UAlert v-if="loadErrors.groups" role="alert" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="loadErrors.groups" />
+              <UAlert v-if="loadErrors.groups" role="alert" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="loadErrors.groups" />
               <PolicyPanel :draft="draft" :groups="groups" @update:draft="replaceDraft" />
             </template>
           </div>
@@ -77,7 +77,7 @@
               role="status"
               color="warning"
               variant="subtle"
-              icon="i-lucide-info"
+              icon="i-kubai-info"
               orientation="horizontal"
               :description="t('admin.promptAudit.events.passEventsDisabled')"
               :actions="[{ label: t('admin.promptAudit.events.openConfiguration'), color: 'neutral', variant: 'outline', size: 'xs', onClick: openConfigTab }]"
@@ -108,7 +108,7 @@
         <div v-if="draft && activeTab === 'config'" class="sticky bottom-0 z-20 border-t border-default bg-default py-3">
           <div class="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-end gap-3">
             <span class="me-auto flex items-center gap-2 text-sm" :class="dirty ? 'text-warning' : 'text-muted'">
-              <UIcon :name="dirty ? 'i-lucide-circle-alert' : 'i-lucide-check'" class="size-4 shrink-0" />
+              <UIcon :name="dirty ? 'i-kubai-circle-alert' : 'i-kubai-check'" class="size-4 shrink-0" />
               {{ dirty ? t('admin.promptAudit.saveBar.dirty') : t('admin.promptAudit.saveBar.synced') }}
             </span>
             <UButton color="neutral" variant="subtle" :label="t('common.reset')" :disabled="!dirty || loading.saving" @click="resetDraft" />
@@ -185,8 +185,8 @@ const appStore = useAppStore()
 type PromptAuditPageTab = 'config' | 'events'
 const activeTab = ref<PromptAuditPageTab>('events')
 const pageTabs = computed(() => [
-  { value: 'events', label: t('admin.promptAudit.tabs.events'), icon: 'i-lucide-list-filter' },
-  { value: 'config', label: t('admin.promptAudit.tabs.config'), icon: 'i-lucide-settings-2' },
+  { value: 'events', label: t('admin.promptAudit.tabs.events'), icon: 'i-kubai-filter' },
+  { value: 'config', label: t('admin.promptAudit.tabs.config'), icon: 'i-kubai-settings' },
 ])
 const serverConfig = ref<PromptAuditDraft | null>(null)
 const draft = ref<PromptAuditDraft | null>(null)

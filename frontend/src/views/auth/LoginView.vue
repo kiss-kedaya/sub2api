@@ -36,7 +36,7 @@
             role="alert"
             color="error"
             variant="subtle"
-            icon="i-lucide-circle-alert"
+            icon="i-kubai-circle-alert"
             :description="errorMessage"
             data-testid="login-error-alert"
           />
@@ -71,7 +71,7 @@
               class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
               data-testid="login-email-error"
             >
-              <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+              <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
               <span>{{ errors.email }}</span>
             </p>
           </div>
@@ -106,7 +106,7 @@
                   color="neutral"
                   variant="link"
                   size="sm"
-                  :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                  :icon="showPassword ? 'i-kubai-eye-off' : 'i-kubai-eye'"
                   :disabled="isLoading || passkeyLoading || !publicSettingsLoaded"
                   :aria-pressed="showPassword"
                   :aria-label="t('auth.passwordLabel')"
@@ -122,7 +122,7 @@
                 class="flex items-center gap-1.5 text-xs text-error"
                 data-testid="login-password-error"
               >
-                <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+                <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
                 <span>{{ errors.password }}</span>
               </p>
               <span v-else></span>
@@ -159,7 +159,7 @@
               class="mt-1.5 flex items-center gap-1.5 text-xs text-error"
               data-testid="login-turnstile-error"
             >
-              <UIcon name="i-lucide-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+              <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
               <span>{{ errors.turnstile }}</span>
             </p>
           </div>
@@ -173,7 +173,7 @@
             block
             :loading="isLoading"
             :disabled="isLoading || passkeyLoading || !publicSettingsLoaded || (turnstileEnabled && !turnstileToken)"
-            icon="i-lucide-log-in"
+            icon="i-kubai-log-in"
             class="h-10 justify-center rounded-full [@media(pointer:coarse)]:min-h-11"
             :label="isLoading ? t('auth.signingIn') : t('auth.signIn')"
           />
@@ -219,7 +219,7 @@
             >
               <template v-if="!passkeyLoading" #leading>
                 <span class="pointer-events-none absolute inset-y-0 start-4 flex items-center">
-                  <UIcon name="i-lucide-key-round" class="size-5 text-muted" aria-hidden="true" />
+                  <UIcon name="i-kubai-key-round" class="size-5 text-muted" aria-hidden="true" />
                 </span>
               </template>
               <span class="w-full truncate text-center text-sm font-medium">

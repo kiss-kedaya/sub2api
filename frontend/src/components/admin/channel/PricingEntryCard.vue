@@ -8,7 +8,7 @@
     <!-- Summary header (the collapsible trigger) -->
     <div class="flex cursor-pointer select-none items-center gap-2">
       <UIcon
-        name="i-lucide-chevron-right"
+        name="i-kubai-chevron-right"
         class="size-4 shrink-0 text-dimmed transition-transform duration-200"
         :class="{ 'rotate-90': !collapsed }"
       />
@@ -50,7 +50,7 @@
       </div>
 
       <UButton
-        icon="i-lucide-trash-2"
+        icon="i-kubai-trash"
         color="neutral"
         variant="ghost"
         size="xs"
@@ -176,7 +176,7 @@
                 {{ t('admin.channels.form.intervals') }}
                 <span class="ms-1 font-normal text-dimmed">(min, max]</span>
               </h5>
-              <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addInterval')" @click="addInterval" />
+              <UButton icon="i-kubai-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addInterval')" @click="addInterval" />
             </div>
             <div v-if="entry.intervals && entry.intervals.length > 0" class="mt-2 space-y-2">
               <IntervalRow
@@ -212,7 +212,7 @@
             <h5 class="text-xs font-medium text-highlighted">
               {{ t('admin.channels.form.requestTiers') }}
             </h5>
-            <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addTier')" @click="addInterval" />
+            <UButton icon="i-kubai-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addTier')" @click="addInterval" />
           </div>
           <div v-if="entry.intervals && entry.intervals.length > 0" class="mt-2 space-y-2">
             <IntervalRow
@@ -245,7 +245,7 @@
               size="xs"
               color="neutral"
               variant="outline"
-              icon="i-lucide-sparkles"
+              icon="i-kubai-sparkles"
               :data-testid="`media-preset-${preset.key}`"
               :label="t(preset.labelKey)"
               @click="applyMediaPreset(preset)"
@@ -330,7 +330,7 @@
             <h5 class="text-xs font-medium text-highlighted">
               {{ entry.billing_mode === 'video' ? t('admin.channels.form.videoTiers') : t('admin.channels.form.imageTiers') }}
             </h5>
-            <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addTier')" @click="addMediaTier" />
+            <UButton icon="i-kubai-plus" color="neutral" variant="ghost" size="xs" :label="t('admin.channels.form.addTier')" @click="addMediaTier" />
           </div>
           <div v-if="entry.intervals && entry.intervals.length > 0" class="mt-2 space-y-2">
             <IntervalRow
@@ -352,7 +352,7 @@
                 {{ t('admin.channels.form.videoDurationTiers') }}
               </h5>
               <UButton
-                icon="i-lucide-plus"
+                icon="i-kubai-plus"
                 color="neutral"
                 variant="ghost"
                 size="xs"
@@ -414,7 +414,7 @@
                 />
               </UFormField>
               <UButton
-                icon="i-lucide-x"
+                icon="i-kubai-x"
                 color="neutral"
                 variant="ghost"
                 size="xs"

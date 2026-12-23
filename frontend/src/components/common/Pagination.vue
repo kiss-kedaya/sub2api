@@ -6,16 +6,17 @@
       <UButton
         color="neutral"
         variant="outline"
-        icon="i-lucide-chevron-left"
+        icon="i-kubai-chevron-left"
         class="min-h-11 shrink-0"
         :label="t('pagination.previous')"
-        :disabled="page <= 1"
+        :disabled="disabled || page <= 1"
         @click="goToPage(page - 1)"
       />
       <button
         type="button"
-        class="flex min-h-11 min-w-0 flex-col items-center justify-center rounded-lg px-2 text-center transition-colors active:bg-elevated"
+        class="flex min-h-11 min-w-0 flex-col items-center justify-center rounded-lg px-2 text-center transition-colors active:bg-elevated disabled:pointer-events-none disabled:opacity-50"
         data-test="pagination-mobile-sheet-trigger"
+        :disabled="disabled"
         :aria-label="t('pagination.jumpTo')"
         @click="openMobileSheet"
       >
@@ -23,7 +24,7 @@
           <span>{{ t('pagination.pageOf', { page, total: Math.max(1, totalPages) }) }}</span>
           <UIcon
             v-if="showPageSizeSelector || showJump || totalPages > 1"
-            name="i-lucide-chevron-down"
+            name="i-kubai-chevron-down"
             class="size-3.5 text-dimmed"
             aria-hidden="true"
           />
@@ -35,10 +36,10 @@
       <UButton
         color="neutral"
         variant="outline"
-        trailing-icon="i-lucide-chevron-right"
+        trailing-icon="i-kubai-chevron-right"
         class="min-h-11 shrink-0"
         :label="t('pagination.next')"
-        :disabled="page >= totalPages"
+        :disabled="disabled || page >= totalPages"
         @click="goToPage(page + 1)"
       />
 
@@ -157,6 +158,7 @@
         :page="page"
         :total="total"
         :items-per-page="pageSize"
+        :disabled="disabled"
         :sibling-count="1"
         show-edges
         :show-controls="false"
@@ -167,7 +169,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-chevron-left"
+            icon="i-kubai-chevron-left"
             square
             :aria-label="t('pagination.previous')"
           />
@@ -188,7 +190,7 @@
           <UButton
             color="neutral"
             variant="outline"
-            icon="i-lucide-chevron-right"
+            icon="i-kubai-chevron-right"
             square
             :aria-label="t('pagination.next')"
           />
@@ -214,6 +216,7 @@ interface Props {
   pageSizeOptions?: number[]
   showPageSizeSelector?: boolean
   showJump?: boolean
+  disabled?: boolean
 }
 
 interface Emits {
@@ -224,7 +227,8 @@ interface Emits {
 const props = withDefaults(defineProps<Props>(), {
   pageSizeOptions: () => getConfiguredTablePageSizeOptions(),
   showPageSizeSelector: true,
-  showJump: false
+  showJump: false,
+  disabled: false
 })
 
 const emit = defineEmits<Emits>()
@@ -265,6 +269,7 @@ const mobileSheetOpen = ref(false)
 const mobileJumpPage = ref('')
 
 const openMobileSheet = () => {
+  if (props.disabled) return
   if (!props.showPageSizeSelector && !props.showJump && totalPages.value <= 1) return
   mobileJumpPage.value = String(props.page)
   mobileSheetOpen.value = true
@@ -289,6 +294,7 @@ const selectMobilePageSize = (size: number) => {
 const pageOf = (item: { type: string; value?: number }) => (item.type === 'page' ? item.value ?? 0 : 0)
 
 const goToPage = (newPage: number) => {
+  if (props.disabled) return
   if (newPage >= 1 && newPage <= totalPages.value && newPage !== props.page) {
     emit('update:page', newPage)
   }

@@ -16,7 +16,7 @@
             <div
               class="mx-auto mb-4 flex size-12 items-center justify-center rounded-lg bg-elevated ring ring-default"
             >
-              <UIcon name="i-lucide-link" class="size-6 text-dimmed" />
+              <UIcon name="i-kubai-link" class="size-6 text-dimmed" />
             </div>
             <h3 class="text-base font-semibold text-highlighted">
               {{ t('customPage.notFoundTitle') }}
@@ -83,7 +83,7 @@
             <div
               class="mx-auto mb-4 flex size-12 items-center justify-center rounded-lg bg-elevated ring ring-default"
             >
-              <UIcon name="i-lucide-link" class="size-6 text-dimmed" />
+              <UIcon name="i-kubai-link" class="size-6 text-dimmed" />
             </div>
             <h3 class="text-base font-semibold text-highlighted">
               {{ t('customPage.notConfiguredTitle') }}
@@ -112,7 +112,7 @@
             @dragstart.prevent
             @click="handleOpenButtonClick"
           >
-            <UIcon name="i-lucide-external-link" class="size-4" />
+            <UIcon name="i-kubai-external-link" class="size-4" />
             {{ t('customPage.openInNewTab') }}
           </a>
           <iframe

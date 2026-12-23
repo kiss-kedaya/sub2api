@@ -14,11 +14,11 @@
             class="mr-auto inline-flex items-center gap-1.5 whitespace-nowrap text-xs tabular-nums text-muted sm:mr-0"
             :title="formatUpstreamTime(overview.last_sample_at)"
           >
-            <UIcon name="i-lucide-clock" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
+            <UIcon name="i-kubai-clock" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
             <span>{{ tr('admin.upstreamMonitor.lastSamplePrefix', '最后采样', 'Last sample') }} {{ formatUpstreamRelativeTime(overview.last_sample_at, isZh) }}</span>
           </span>
           <UButton
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             color="neutral"
             variant="outline"
             :label="text('刷新', 'Refresh')"
@@ -28,7 +28,7 @@
           />
           <UDropdownMenu :items="headerMoreItems" :content="{ align: 'end' }">
             <UButton
-              icon="i-lucide-ellipsis"
+              icon="i-kubai-more-horizontal"
               color="neutral"
               variant="outline"
               square
@@ -81,7 +81,7 @@
         role="alert"
         color="error"
         variant="subtle"
-        icon="i-lucide-circle-alert"
+        icon="i-kubai-circle-alert"
         :title="error"
         close
         @update:open="error = $event ? error : ''"
@@ -91,7 +91,7 @@
         role="status"
         color="success"
         variant="subtle"
-        icon="i-lucide-check-circle-2"
+        icon="i-kubai-circle-check"
         :title="notice"
         close
         @update:open="notice = $event ? notice : ''"
@@ -182,7 +182,7 @@
             <div class="flex items-center justify-between gap-2">
               <span class="truncate text-xs font-medium text-muted">{{ tr('admin.upstreamMonitor.kpi.spendToday', '今日估算消费', 'Estimated spend today') }}</span>
               <span class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning">
-                <UIcon name="i-lucide-circle-dollar-sign" class="size-4" aria-hidden="true" />
+                <UIcon name="i-kubai-currency-dollar" class="size-4" aria-hidden="true" />
               </span>
             </div>
             <div class="my-2 min-w-0 space-y-0.5">
@@ -221,7 +221,7 @@
                 />
               </div>
               <span class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg" :class="healthBadgeBgClass">
-                <UIcon name="i-lucide-activity" class="size-4" aria-hidden="true" />
+                <UIcon name="i-kubai-activity" class="size-4" aria-hidden="true" />
               </span>
             </div>
             <div class="my-2 flex flex-wrap items-baseline gap-2">
@@ -290,7 +290,7 @@
                 class="inline-flex size-7 shrink-0 items-center justify-center rounded-lg"
                 :class="openAlertsCount > 0 ? 'bg-warning/12 text-warning' : 'bg-success/10 text-success'"
               >
-                <UIcon name="i-lucide-bell-ring" class="size-4" aria-hidden="true" />
+                <UIcon name="i-kubai-bell-ring" class="size-4" aria-hidden="true" />
               </span>
             </div>
             <div class="my-2 flex flex-wrap items-baseline gap-2">
@@ -396,7 +396,7 @@
                 size="xs"
                 color="primary"
                 variant="soft"
-                icon="i-lucide-refresh-cw"
+                icon="i-kubai-rotate-cw"
                 :loading="batchProbing"
                 :disabled="!actionableAccounts.length"
                 :label="tr('admin.upstreamMonitor.attention.probeAll', '一键复测', 'Re-probe all')"
@@ -463,7 +463,7 @@
                   size="xs"
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-scan-search"
+                  icon="i-kubai-scan-search"
                   :loading="probingIds.has(item.account_id)"
                   :label="tr('admin.upstreamMonitor.attention.probeOne', '复测', 'Re-probe')"
                   class="shrink-0 max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -473,7 +473,7 @@
             </div>
             <div v-else class="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 py-8 text-center">
               <span class="inline-flex size-8 items-center justify-center rounded-lg bg-success/10 text-success">
-                <UIcon name="i-lucide-check-circle-2" class="size-4" aria-hidden="true" />
+                <UIcon name="i-kubai-circle-check" class="size-4" aria-hidden="true" />
               </span>
               <p class="text-sm text-muted">{{ tr('admin.upstreamMonitor.attention.empty', '所有可探测账号状态正常', 'All probeable accounts look healthy') }}</p>
             </div>
@@ -513,7 +513,7 @@
                   size="xs"
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-sparkles"
+                  icon="i-kubai-sparkles"
                   :loading="batchAcking"
                   :label="tr('admin.upstreamMonitor.alerts.clearRateJumps', '清理倍率跳变', 'Clear rate jumps')"
                   class="max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -525,7 +525,7 @@
                   size="xs"
                   color="neutral"
                   variant="outline"
-                  icon="i-lucide-check-check"
+                  icon="i-kubai-check-check"
                   :loading="batchAcking"
                   :label="tr('admin.upstreamMonitor.alerts.ackAllVisible', '批量已读', 'Mark all read')"
                   class="max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -582,7 +582,7 @@
                     size="xs"
                     color="neutral"
                     variant="ghost"
-                    icon="i-lucide-crosshair"
+                    icon="i-kubai-crosshair"
                     :label="tr('admin.upstreamMonitor.alerts.locateAccount', '定位账号', 'Locate')"
                     class="max-sm:min-h-11 pointer-coarse:min-h-11"
                     data-test="locate-alert-account"
@@ -596,7 +596,7 @@
                     size="xs"
                     color="neutral"
                     variant="outline"
-                    icon="i-lucide-check"
+                    icon="i-kubai-check"
                     :loading="ackingIds.has(alert.id)"
                     :label="tr('admin.upstreamMonitor.alerts.dismiss', '忽略', 'Dismiss')"
                     class="max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -611,9 +611,9 @@
             </div>
 
             <div v-if="alertPages > 1" class="flex items-center justify-end gap-2 border-t border-default px-4 py-2 text-xs text-muted">
-              <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="alertPage <= 1" :aria-label="text('上一页', 'Previous page')" @click="() => loadAlerts(alertPage - 1)" />
+              <UButton icon="i-kubai-chevron-left" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="alertPage <= 1" :aria-label="text('上一页', 'Previous page')" @click="() => loadAlerts(alertPage - 1)" />
               <span class="tabular-nums">{{ alertPage }} / {{ alertPages }}</span>
-              <UButton icon="i-lucide-chevron-right" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="alertPage >= alertPages" :aria-label="text('下一页', 'Next page')" @click="() => loadAlerts(alertPage + 1)" />
+              <UButton icon="i-kubai-chevron-right" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="alertPage >= alertPages" :aria-label="text('下一页', 'Next page')" @click="() => loadAlerts(alertPage + 1)" />
             </div>
           </section>
         </div>
@@ -626,7 +626,7 @@
             <div class="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-1 sm:flex-row sm:flex-wrap sm:items-center">
               <UInput
                 v-model="search"
-                icon="i-lucide-search"
+                icon="i-kubai-search"
                 class="w-full sm:w-64"
                 :placeholder="text('搜索账号名称、备注或 ID', 'Search name, note, or ID')"
                 :aria-label="text('搜索账号', 'Search accounts')"
@@ -652,7 +652,7 @@
             </div>
             <div class="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
               <UButton
-                icon="i-lucide-history"
+                icon="i-kubai-history"
                 color="neutral"
                 :variant="rateOpen ? 'soft' : 'outline'"
                 size="sm"
@@ -661,7 +661,7 @@
                 @click="rateOpen = !rateOpen"
               />
               <UButton
-                icon="i-lucide-download"
+                icon="i-kubai-download"
                 color="neutral"
                 variant="outline"
                 size="sm"
@@ -705,7 +705,7 @@
                 class="min-w-32"
                 :aria-label="text('最小变动幅度', 'Minimum move')"
               />
-              <UButton icon="i-lucide-x" color="neutral" variant="ghost" size="xs" :aria-label="text('收起', 'Close')" @click="rateOpen = false" />
+              <UButton icon="i-kubai-x" color="neutral" variant="ghost" size="xs" :aria-label="text('收起', 'Close')" @click="rateOpen = false" />
             </div>
           </div>
           <div class="overflow-x-auto">
@@ -734,9 +734,9 @@
             </table>
           </div>
           <div v-if="ratePages > 1" class="mt-3 flex items-center justify-end gap-2 text-xs text-muted">
-            <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="xs" :disabled="ratePage <= 1" @click="() => loadRateChanges(ratePage - 1)" />
+            <UButton icon="i-kubai-chevron-left" color="neutral" variant="ghost" size="xs" :disabled="ratePage <= 1" @click="() => loadRateChanges(ratePage - 1)" />
             <span class="tabular-nums">{{ ratePage }} / {{ ratePages }}</span>
-            <UButton icon="i-lucide-chevron-right" color="neutral" variant="ghost" size="xs" :disabled="ratePage >= ratePages" @click="() => loadRateChanges(ratePage + 1)" />
+            <UButton icon="i-kubai-chevron-right" color="neutral" variant="ghost" size="xs" :disabled="ratePage >= ratePages" @click="() => loadRateChanges(ratePage + 1)" />
           </div>
         </section>
 
@@ -759,7 +759,7 @@
                     <UBadge v-if="row.upstream_kind" :color="kindColor(row.upstream_kind)" variant="subtle" size="xs" data-testid="upstream-monitor-kind-badge">
                       {{ kindLabel(row.upstream_kind) }}
                     </UBadge>
-                    <UIcon v-if="row.alert_enabled" name="i-lucide-bell-ring" class="size-3.5 shrink-0 text-warning" />
+                    <UIcon v-if="row.alert_enabled" name="i-kubai-bell-ring" class="size-3.5 shrink-0 text-warning" />
                   </div>
                   <p class="mt-0.5 text-xs tabular-nums text-muted">#{{ row.account_id }} · {{ row.platform }} · {{ row.type }}</p>
                 </div>
@@ -794,9 +794,9 @@
               </div>
               <p v-if="row.balance_error" class="break-words text-xs text-error">{{ row.balance_error }}</p>
               <div class="flex flex-wrap gap-1.5 border-t border-default/60 pt-2">
-                <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-bell" class="min-h-11" :label="text('告警', 'Alerts')" @click="() => openDetail(row, 'rules')" />
-                <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-chart-line" class="min-h-11" :label="text('详情', 'Details')" @click="() => openDetail(row, 'overview')" />
-                <UButton size="xs" color="neutral" variant="outline" icon="i-lucide-scan-search" class="min-h-11" :loading="probingIds.has(row.account_id)" :label="tr('admin.upstreamMonitor.attention.probeOne', '复测', 'Re-probe')" @click="() => probeAccount(row)" />
+                <UButton size="xs" color="neutral" variant="outline" icon="i-kubai-bell" class="min-h-11" :label="text('告警', 'Alerts')" @click="() => openDetail(row, 'rules')" />
+                <UButton size="xs" color="neutral" variant="outline" icon="i-kubai-chart-line" class="min-h-11" :label="text('详情', 'Details')" @click="() => openDetail(row, 'overview')" />
+                <UButton size="xs" color="neutral" variant="outline" icon="i-kubai-scan-search" class="min-h-11" :loading="probingIds.has(row.account_id)" :label="tr('admin.upstreamMonitor.attention.probeOne', '复测', 'Re-probe')" @click="() => probeAccount(row)" />
               </div>
             </article>
             <div v-if="!rows.length && !showTableSkeleton" class="p-8 text-center text-sm text-muted">
@@ -830,7 +830,7 @@
                     </UBadge>
                     <UIcon
                       v-if="row.original.alert_enabled"
-                      name="i-lucide-bell-ring"
+                      name="i-kubai-bell-ring"
                       class="size-3.5 shrink-0 text-warning"
                       :title="text('已设置余额告警', 'Balance alert enabled')"
                     />
@@ -939,7 +939,7 @@
               <template #actions-cell="{ row }">
                 <div class="flex items-center justify-end gap-1">
                   <UButton
-                    icon="i-lucide-bell"
+                    icon="i-kubai-bell"
                     color="neutral"
                     variant="ghost"
                     size="xs"
@@ -950,7 +950,7 @@
                     @click="() => openDetail(row.original, 'rules')"
                   />
                   <UButton
-                    icon="i-lucide-chart-line"
+                    icon="i-kubai-chart-line"
                     color="neutral"
                     variant="ghost"
                     size="xs"
@@ -961,7 +961,7 @@
                     @click="() => openDetail(row.original, 'overview')"
                   />
                   <UButton
-                    icon="i-lucide-scan-search"
+                    icon="i-kubai-scan-search"
                     color="neutral"
                     variant="ghost"
                     size="xs"
@@ -987,9 +987,9 @@
           <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default px-4 py-3 text-xs text-muted">
             <span class="tabular-nums">{{ text(`共 ${total} 个账号`, `${total} accounts`) }}</span>
             <div class="flex items-center gap-2">
-              <UButton icon="i-lucide-chevron-left" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="refreshing || page <= 1" :aria-label="text('上一页', 'Previous page')" @click="() => goPage(page - 1)" />
+              <UButton icon="i-kubai-chevron-left" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="refreshing || page <= 1" :aria-label="text('上一页', 'Previous page')" @click="() => goPage(page - 1)" />
               <span class="tabular-nums">{{ page }} / {{ pages || 1 }}</span>
-              <UButton icon="i-lucide-chevron-right" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="refreshing || page >= pages" :aria-label="text('下一页', 'Next page')" @click="() => goPage(page + 1)" />
+              <UButton icon="i-kubai-chevron-right" color="neutral" variant="ghost" size="xs" class="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11" :disabled="refreshing || page >= pages" :aria-label="text('下一页', 'Next page')" @click="() => goPage(page + 1)" />
             </div>
           </div>
         </div>
@@ -1034,7 +1034,7 @@
               size="xs"
               color="primary"
               variant="soft"
-              icon="i-lucide-scan-search"
+              icon="i-kubai-scan-search"
               :loading="probingIds.has(selected.account_id)"
               :label="tr('admin.upstreamMonitor.drawer.probeNow', '立即复测', 'Re-probe now')"
               class="max-sm:min-h-11 pointer-coarse:min-h-11"
@@ -1042,7 +1042,7 @@
             />
           </div>
 
-          <UAlert v-if="drawerError" role="alert" color="error" variant="subtle" icon="i-lucide-circle-alert" :title="drawerError" />
+          <UAlert v-if="drawerError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="drawerError" />
 
           <!-- Drawer Inner Tabs -->
           <div class="flex items-center gap-1 border-b border-default" role="tablist">
@@ -1096,7 +1096,7 @@
               role="alert"
               color="warning"
               variant="subtle"
-              icon="i-lucide-triangle-alert"
+              icon="i-kubai-triangle-alert"
               :title="selected.balance_error"
             />
 
@@ -1483,13 +1483,13 @@ const headerMoreItems = computed<DropdownMenuItem[][]>(() => [
   [
     {
       label: tr('admin.upstreamMonitor.exportCsv', '导出 CSV', 'Export CSV'),
-      icon: 'i-lucide-download',
+      icon: 'i-kubai-download',
       disabled: exporting.value,
       onSelect: () => { void exportCsv() },
     },
     {
       label: tr('admin.upstreamMonitor.syncSnapshot', '手动同步快照', 'Sync snapshot now'),
-      icon: 'i-lucide-scan-line',
+      icon: 'i-kubai-scan-line',
       disabled: sampling.value,
       onSelect: () => { void pullSamples() },
     },

@@ -24,7 +24,7 @@
         <UButton
           color="neutral"
           variant="outline"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
           :disabled="loading"
           :title="t('common.refresh')"
@@ -55,7 +55,7 @@
       <UButton
         color="neutral"
         variant="outline"
-        icon="i-lucide-refresh-cw"
+        icon="i-kubai-rotate-cw"
         :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }"
         :disabled="loading"
         :title="t('common.refresh')"

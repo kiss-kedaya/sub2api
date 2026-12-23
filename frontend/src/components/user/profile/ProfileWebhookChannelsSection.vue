@@ -123,7 +123,7 @@
             color="neutral"
             variant="outline"
             size="sm"
-            icon="i-lucide-send"
+            icon="i-kubai-send"
             :disabled="isChannelBusy(channel) || !!loadError || hasUnsavedCredentialChanges(channel)"
             :loading="testing[channel]"
             :data-test="`webhook-test-${channel}`"

@@ -28,7 +28,7 @@
           {{ formatSubsiteUsd(breakdown.total_funded) }}
         </span>
         <UIcon
-          name="i-lucide-info"
+          name="i-kubai-info"
           class="size-3.5 shrink-0 text-dimmed transition-colors group-hover:text-primary"
         />
       </span>
@@ -63,7 +63,7 @@
     >
       <span class="inline-flex max-w-full items-center gap-1 text-[11px] text-muted">
         <span class="truncate">{{ t('subsiteAdmin.users.columns.funded') }}</span>
-        <UIcon name="i-lucide-info" class="size-3 shrink-0 text-dimmed group-hover:text-primary" />
+        <UIcon name="i-kubai-info" class="size-3 shrink-0 text-dimmed group-hover:text-primary" />
       </span>
       <span
         :class="[
@@ -102,7 +102,7 @@
             color="neutral"
             variant="ghost"
             size="xs"
-            icon="i-lucide-x"
+            icon="i-kubai-x"
             square
             :aria-label="t('common.close')"
             :data-testid="`user-funding-close-${user.id}`"

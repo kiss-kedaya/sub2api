@@ -42,7 +42,7 @@
           </p>
           <p class="mt-1 flex items-start gap-1.5 text-xs text-muted">
             <UIcon
-              name="i-lucide-info"
+              name="i-kubai-info"
               class="mt-0.5 size-3.5 shrink-0 text-dimmed"
               aria-hidden="true"
             />
@@ -50,7 +50,7 @@
           </p>
         </div>
         <UButton
-          icon="i-lucide-plus"
+          icon="i-kubai-plus"
           color="neutral"
           variant="outline"
           class="shrink-0"
@@ -108,7 +108,7 @@
             </UFormField>
 
             <UButton
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               color="neutral"
               variant="ghost"
               class="self-end justify-self-end text-muted hover:text-error md:mb-0.5"
@@ -159,7 +159,7 @@
             </UFormField>
 
             <div class="hidden h-9 items-center justify-center self-end text-dimmed md:flex" aria-hidden="true">
-              <UIcon name="i-lucide-arrow-right" class="size-4" />
+              <UIcon name="i-kubai-arrow-right" class="size-4" />
             </div>
 
             <UFormField
@@ -187,7 +187,7 @@
             </UFormField>
 
             <UButton
-              icon="i-lucide-trash-2"
+              icon="i-kubai-trash"
               color="neutral"
               variant="ghost"
               class="self-end justify-self-end text-muted hover:text-error md:mb-0.5"
@@ -198,7 +198,7 @@
           </div>
 
           <UButton
-            icon="i-lucide-plus"
+            icon="i-kubai-plus"
             variant="link"
             class="px-0"
             :label="t('admin.groups.form.addReasoningEffortPair')"

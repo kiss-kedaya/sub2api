@@ -222,7 +222,7 @@ onBeforeUnmount(() => {
               :aria-expanded="activeIndex === index"
               @click.stop="toggleTooltip(index)"
             >
-              <UIcon name="i-lucide-info" class="size-3.5 sm:size-3" aria-hidden="true" />
+              <UIcon name="i-kubai-info" class="size-3.5 sm:size-3" aria-hidden="true" />
             </button>
             <button
               type="button"

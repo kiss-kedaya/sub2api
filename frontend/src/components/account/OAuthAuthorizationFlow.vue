@@ -2,7 +2,7 @@
   <div>
       <div class="flex items-start gap-3">
       <div class="flex size-8 shrink-0 items-center justify-center rounded-md bg-elevated">
-        <UIcon name="i-lucide-link" class="size-4 text-muted" />
+        <UIcon name="i-kubai-link" class="size-4 text-muted" />
       </div>
       <div class="flex-1">
         <h4 class="mb-3 font-semibold text-highlighted">{{ oauthTitle }}</h4>
@@ -70,7 +70,7 @@
             </div>
 
             <!-- Error Message -->
-            <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-x" :description="error" class="mb-4" />
+            <UAlert v-if="error" color="error" variant="subtle" icon="i-kubai-circle-x" :description="error" class="mb-4" />
 
             <!-- Validate Button -->
             <UButton
@@ -79,7 +79,7 @@
               type="button"
               :disabled="loading || !refreshTokenInput.trim()"
               @click="handleValidateRefreshToken"
-              class="w-full" :loading="loading" icon="i-lucide-sparkles"
+              class="w-full" :loading="loading" icon="i-kubai-sparkles"
             >
               {{
                 loading
@@ -124,7 +124,7 @@
               </p>
             </div>
 
-            <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-x" :description="error" class="mb-4" />
+            <UAlert v-if="error" color="error" variant="subtle" icon="i-kubai-circle-x" :description="error" class="mb-4" />
 
             <UButton
               color="primary"
@@ -132,7 +132,7 @@
               type="button"
               :disabled="loading || !ssoCookieInput.trim()"
               @click="handleImportSSO"
-              class="w-full" :loading="loading" icon="i-lucide-sparkles"
+              class="w-full" :loading="loading" icon="i-kubai-sparkles"
             >
               {{ loading ? t(getOAuthKey('convertingSSO')) : t(getOAuthKey('convertSSOAndCreate')) }}
             </UButton>
@@ -172,14 +172,14 @@
                 {{ t(getOAuthKey('emailPasswordHint')) }}
               </p>
             </div>
-            <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-x" :description="error" class="mb-4" />
+            <UAlert v-if="error" color="error" variant="subtle" icon="i-kubai-circle-x" :description="error" class="mb-4" />
             <UButton
               color="primary"
               variant="solid"
               type="button"
               :disabled="loading || !emailPasswordInput.trim()"
               @click="handleAuthorizePassword"
-              class="w-full" :loading="loading" icon="i-lucide-sparkles"
+              class="w-full" :loading="loading" icon="i-kubai-sparkles"
             >
               {{ loading ? t(getOAuthKey('validating')) : t(getOAuthKey('validateAndCreate')) }}
             </UButton>
@@ -220,7 +220,7 @@
               </p>
             </div>
 
-            <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-x" :description="error" class="mb-4" />
+            <UAlert v-if="error" color="error" variant="subtle" icon="i-kubai-circle-x" :description="error" class="mb-4" />
 
             <UButton
               color="primary"
@@ -228,7 +228,7 @@
               type="button"
               :disabled="loading || !codexSessionInput.trim()"
               @click="handleImportCodexSession"
-              class="w-full" :loading="loading" icon="i-lucide-sparkles"
+              class="w-full" :loading="loading" icon="i-kubai-sparkles"
             >
               {{
                 loading
@@ -267,7 +267,7 @@
               </p>
             </div>
 
-            <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-x" :description="error" class="mb-4" />
+            <UAlert v-if="error" color="error" variant="subtle" icon="i-kubai-circle-x" :description="error" class="mb-4" />
 
             <UButton
               color="primary"
@@ -275,7 +275,7 @@
               type="button"
               :disabled="loading || !codexPATInput.trim()"
               @click="handleImportCodexPAT"
-              class="w-full" :loading="loading" icon="i-lucide-sparkles"
+              class="w-full" :loading="loading" icon="i-kubai-sparkles"
             >
               {{
                 loading
@@ -312,7 +312,7 @@
                   color="primary"
                   variant="link"
                   size="xs"
-                  icon="i-lucide-circle-help"
+                  icon="i-kubai-circle-help"
                   v-if="showHelp"
                   type="button"
                   @click="showHelpDialog = !showHelpDialog"
@@ -361,7 +361,7 @@
             </div>
 
             <!-- Error Message -->
-            <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-x" :description="error" class="mb-4" />
+            <UAlert v-if="error" color="error" variant="subtle" icon="i-kubai-circle-x" :description="error" class="mb-4" />
 
             <!-- Auth Button -->
             <UButton
@@ -370,7 +370,7 @@
               type="button"
               :disabled="loading || !sessionKeyInput.trim()"
               @click="handleCookieAuth"
-              class="w-full" :loading="loading" icon="i-lucide-sparkles"
+              class="w-full" :loading="loading" icon="i-kubai-sparkles"
             >
               {{
                 loading
@@ -410,7 +410,7 @@
                       rel="noopener noreferrer"
                       class="inline-flex items-center gap-1 text-xs font-normal text-primary"
                     >
-                      <UIcon name="i-lucide-circle-help" class="size-3" />
+                      <UIcon name="i-kubai-circle-help" class="size-3" />
                       {{ t('admin.accounts.oauth.gemini.howToGetProjectId') }}
                     </a>
                   </label>
@@ -431,7 +431,7 @@
                   type="button"
                   :disabled="loading"
                   @click="handleGenerateUrl"
-                  class="text-sm" :loading="loading" icon="i-lucide-link"
+                  class="text-sm" :loading="loading" icon="i-kubai-link"
                 >
                   {{ loading ? t('admin.accounts.oauth.generating') : oauthGenerateAuthUrl }}
                 </UButton>
@@ -452,7 +452,7 @@
                       @click="handleCopyUrl"
                       class="p-2"
                     >
-                      <UIcon name="i-lucide-copy" v-if="!copied" class="size-4" />
+                      <UIcon name="i-kubai-copy" v-if="!copied" class="size-4" />
                       <Icon
                         v-else
                         name="check"
@@ -462,7 +462,7 @@
                       />
                     </UButton>
                   </div>
-                  <UButton color="primary" variant="link" size="xs" icon="i-lucide-refresh-cw" type="button" @click="handleRegenerate">{{ t('admin.accounts.oauth.regenerate') }}</UButton>
+                  <UButton color="primary" variant="link" size="xs" icon="i-kubai-rotate-cw" type="button" @click="handleRegenerate">{{ t('admin.accounts.oauth.regenerate') }}</UButton>
                 </div>
               </div>
             </div>
@@ -486,9 +486,9 @@
                   {{ oauthOpenUrlDesc }}
                 </p>
                 <!-- Local callback notice -->
-                <UAlert v-if="showLocalCallbackNotice" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="oauthImportantNotice" class="mt-2" />
+                <UAlert v-if="showLocalCallbackNotice" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="oauthImportantNotice" class="mt-2" />
                 <!-- Proxy Warning (for non-OpenAI) -->
-                <UAlert v-else-if="showProxyWarning" color="warning" variant="subtle" icon="i-lucide-triangle-alert" :description="t('admin.accounts.oauth.proxyWarning')" class="mt-2" />
+                <UAlert v-else-if="showProxyWarning" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.accounts.oauth.proxyWarning')" class="mt-2" />
               </div>
             </div>
           </div>
@@ -548,7 +548,7 @@
                 </div>
 
                 <!-- Error Message -->
-                <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-x" :description="error" class="mt-3" />
+                <UAlert v-if="error" color="error" variant="subtle" icon="i-kubai-circle-x" :description="error" class="mt-3" />
               </div>
             </div>
           </div>

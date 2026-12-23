@@ -29,7 +29,7 @@
               color="neutral"
               variant="ghost"
               size="xs"
-              icon="i-lucide-eraser"
+              icon="i-kubai-eraser"
               :label="t('admin.usage.cleanup.clearFilters')"
               data-testid="cleanup-clear-filters"
               @click="clearOptionalFilters"
@@ -45,7 +45,7 @@
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
-            <UIcon name="i-lucide-scan-search" class="size-4 shrink-0 text-primary" />
+            <UIcon name="i-kubai-scan-search" class="size-4 shrink-0 text-primary" />
             <h4 class="text-sm font-semibold text-highlighted">
               {{ t('admin.usage.cleanup.previewTitle') }}
             </h4>
@@ -61,7 +61,7 @@
             color="neutral"
             variant="ghost"
             size="xs"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             :loading="isPreviewPending"
             :disabled="!hasDateRange"
             :label="t('admin.usage.cleanup.previewRefresh')"
@@ -77,7 +77,7 @@
           class="flex items-start gap-2 rounded-lg border border-error/30 bg-error/10 px-3 py-2 text-sm text-error"
           data-testid="cleanup-preview-error"
         >
-          <UIcon name="i-lucide-circle-alert" class="mt-0.5 size-4 shrink-0" />
+          <UIcon name="i-kubai-circle-alert" class="mt-0.5 size-4 shrink-0" />
           <span class="min-w-0 break-words">{{ previewError }}</span>
         </div>
 
@@ -86,7 +86,7 @@
           class="flex items-center gap-2 rounded-lg border border-default bg-default/70 px-3 py-2.5 text-sm text-muted"
           data-testid="cleanup-preview-loading"
         >
-          <UIcon name="i-lucide-loader-circle" class="size-4 shrink-0 animate-spin" />
+          <UIcon name="i-kubai-loader-circle" class="size-4 shrink-0 animate-spin" />
           <span>{{ t('admin.usage.cleanup.previewLoading') }}</span>
         </div>
 
@@ -97,7 +97,7 @@
         >
           <div class="flex min-w-0 items-center gap-2">
             <UIcon
-              :name="preview.matched_rows > 0 ? 'i-lucide-database-zap' : 'i-lucide-circle-check'"
+              :name="preview.matched_rows > 0 ? 'i-kubai-database-zap' : 'i-kubai-circle-check'"
               :class="[
                 'size-4 shrink-0',
                 preview.matched_rows > 0 ? 'text-warning' : 'text-muted'
@@ -136,7 +136,7 @@
                 :data-testid="`cleanup-scope-chip-remove-${chip.key}`"
                 @click="removeScopeFilter(chip.key)"
               >
-                <UIcon name="i-lucide-x" class="size-3" />
+                <UIcon name="i-kubai-x" class="size-3" />
               </button>
             </span>
           </template>
@@ -155,7 +155,7 @@
           class="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
           data-testid="cleanup-warning-banner"
         >
-          <UIcon name="i-lucide-triangle-alert" class="mt-0.5 size-4 shrink-0" />
+          <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0" />
           <span>{{ t('admin.usage.cleanup.warning') }}</span>
         </div>
       </section>
@@ -180,7 +180,7 @@
             color="neutral"
             variant="ghost"
             size="xs"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             :loading="tasksLoading"
             :label="t('common.refresh')"
             data-testid="cleanup-tasks-refresh"
@@ -194,7 +194,7 @@
             class="flex items-center gap-2 py-4 text-sm text-muted"
             data-testid="cleanup-tasks-loading"
           >
-            <UIcon name="i-lucide-loader-circle" class="size-4 animate-spin" />
+            <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin" />
             <span>{{ t('admin.usage.cleanup.loadingTasks') }}</span>
           </div>
 
@@ -203,7 +203,7 @@
             class="flex flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed border-default py-6 text-center text-sm text-muted"
             data-testid="cleanup-tasks-empty"
           >
-            <UIcon name="i-lucide-inbox" class="size-5 text-dimmed" />
+            <UIcon name="i-kubai-inbox" class="size-5 text-dimmed" />
             <span>{{ t('admin.usage.cleanup.noTasks') }}</span>
           </div>
 
@@ -220,7 +220,7 @@
                     :color="statusColor(task.status)"
                     variant="soft"
                     size="sm"
-                    :icon="task.status === 'running' ? 'i-lucide-loader-circle' : undefined"
+                    :icon="task.status === 'running' ? 'i-kubai-loader-circle' : undefined"
                     :ui="task.status === 'running' ? { leadingIcon: 'animate-spin' } : undefined"
                     :label="statusLabel(task.status)"
                   />
@@ -230,7 +230,7 @@
                     color="error"
                     variant="ghost"
                     size="xs"
-                    icon="i-lucide-ban"
+                    icon="i-kubai-ban"
                     :loading="cancelingTaskId === task.id"
                     :disabled="cancelingTaskId !== null"
                     :label="t('admin.usage.cleanup.cancel')"
@@ -313,7 +313,7 @@
         />
         <UButton
           color="error"
-          icon="i-lucide-trash-2"
+          icon="i-kubai-trash"
           :loading="submitting"
           :disabled="submitDisabled"
           :label="submitting ? t('admin.usage.cleanup.submitting') : t('admin.usage.cleanup.submit')"

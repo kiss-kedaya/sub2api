@@ -6,10 +6,10 @@
         to="/admin/ops-center"
         class="inline-flex shrink-0 items-center gap-1 rounded-md px-1 py-0.5 transition-colors hover:text-highlighted"
       >
-        <UIcon name="i-lucide-gauge" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
+        <UIcon name="i-kubai-gauge" class="size-3.5 shrink-0 text-dimmed" aria-hidden="true" />
         <span>{{ t('opsCenter.title') }}</span>
       </RouterLink>
-      <UIcon name="i-lucide-chevron-right" class="size-3 shrink-0 text-dimmed" aria-hidden="true" />
+      <UIcon name="i-kubai-chevron-right" class="size-3 shrink-0 text-dimmed" aria-hidden="true" />
       <span class="truncate font-medium text-default">{{ t(area.labelKey) }}</span>
     </div>
     <div

@@ -6,7 +6,7 @@
         <!-- Toolbar row (template customers page) -->
         <PageToolbar>
           <template #left>
-            <UInput v-model="filters.search" icon="i-lucide-search" class="w-56 sm:w-64" :placeholder="t('admin.affiliates.records.searchPlaceholder')" @update:model-value="debounceLoad" />
+            <UInput v-model="filters.search" icon="i-kubai-search" class="w-56 sm:w-64" :placeholder="t('admin.affiliates.records.searchPlaceholder')" @update:model-value="debounceLoad" />
             <template v-if="props.type === 'rebates'">
               <div class="w-32">
                 <Select
@@ -43,9 +43,9 @@
             <UInput v-model="filters.end_at" type="date" class="w-40" :title="t('admin.affiliates.records.endAt')" :aria-label="t('admin.affiliates.records.endAt')" @change="reloadFromFirstPage" />
           </template>
           <template #right>
-            <UButton color="neutral" variant="outline" icon="i-lucide-refresh-cw" square :disabled="loading" :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="() => loadRecords()" />
+            <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" square :disabled="loading" :ui="{ leadingIcon: loading ? 'animate-spin motion-reduce:animate-none' : '' }" :title="t('common.refresh')" :aria-label="t('common.refresh')" @click="() => loadRecords()" />
             <UDropdownMenu :items="columnMenuItems" :content="{ align: 'end' }">
-              <UButton color="neutral" variant="outline" trailing-icon="i-lucide-settings-2" :aria-label="t('admin.affiliates.displayColumns')">
+              <UButton color="neutral" variant="outline" trailing-icon="i-kubai-settings" :aria-label="t('admin.affiliates.displayColumns')">
                 <span class="hidden sm:inline">{{ t('admin.affiliates.displayColumns') }}</span>
               </UButton>
             </UDropdownMenu>
@@ -209,7 +209,7 @@
       @close="overviewDialog = false"
     >
       <div v-if="overviewLoading" class="flex justify-center py-8">
-        <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin text-dimmed" />
       </div>
       <div v-else-if="selectedOverview" class="space-y-4">
         <div class="flex items-center gap-3">

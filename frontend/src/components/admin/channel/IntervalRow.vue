@@ -100,7 +100,7 @@
     </template>
 
     <UButton
-      icon="i-lucide-x"
+      icon="i-kubai-x"
       color="neutral"
       variant="ghost"
       size="xs"

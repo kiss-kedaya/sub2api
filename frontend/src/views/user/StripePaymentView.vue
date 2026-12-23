@@ -3,11 +3,11 @@
     <div class="mx-auto max-w-lg space-y-6 py-8" :class="isPopup ? 'px-4' : ''">
       <UserPageHeader v-if="!isPopup" flush :title="t('nav.buySubscription')" />
       <div v-if="loading" class="flex items-center justify-center py-20">
-        <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-muted motion-reduce:animate-none" />
+        <UIcon name="i-kubai-loader-circle" class="size-8 animate-spin text-muted motion-reduce:animate-none" />
       </div>
       <div v-else-if="initError" class="rounded-lg bg-default p-8 text-center shadow-(--app-shadow-card) ring ring-default">
         <div class="mx-auto mb-4 flex size-14 items-center justify-center rounded-lg bg-error/10">
-          <UIcon name="i-lucide-circle-alert" class="size-7 text-error" />
+          <UIcon name="i-kubai-circle-alert" class="size-7 text-error" />
         </div>
         <h2 class="text-base font-semibold text-highlighted">{{ t('payment.stripeLoadFailed') }}</h2>
         <p class="mt-2 wrap-anywhere text-sm text-muted">{{ initError }}</p>
@@ -58,7 +58,7 @@
           <div class="rounded-lg bg-default p-6 text-center shadow-(--app-shadow-card) ring ring-default">
             <div class="flex flex-col items-center gap-3 py-4">
               <div class="flex size-14 items-center justify-center rounded-lg bg-success/10">
-                <UIcon name="i-lucide-check" class="size-7 text-success" />
+                <UIcon name="i-kubai-check" class="size-7 text-success" />
               </div>
               <p class="text-base font-semibold text-highlighted">{{ t('payment.result.success') }}</p>
               <p class="text-sm text-muted">{{ t('payment.stripeSuccessProcessing') }}</p>

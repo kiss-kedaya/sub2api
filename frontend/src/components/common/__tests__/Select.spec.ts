@@ -405,8 +405,8 @@ describe('Select remote search', () => {
 describe('Select option icons', () => {
   it('renders option icons and custom icon classes in both trigger and dropdown options', async () => {
     const options = [
-      { value: null, label: 'Personal', icon: 'i-lucide-user' },
-      { value: 1, label: 'Team: Alpha', icon: 'i-lucide-users-round', iconClass: 'text-primary' },
+      { value: null, label: 'Personal', icon: 'i-kubai-user' },
+      { value: 1, label: 'Team: Alpha', icon: 'i-kubai-users-round', iconClass: 'text-primary' },
     ]
     const { wrapper, dropdown } = await openSelect({ modelValue: null, options })
 
@@ -442,7 +442,7 @@ describe('Select option icons', () => {
     const { wrapper } = await openSelect(
       {
         modelValue: null,
-        options: [{ value: null, label: 'Personal', icon: 'i-lucide-user' }],
+        options: [{ value: null, label: 'Personal', icon: 'i-kubai-user' }],
       },
       {
         selected: '<template #selected="{ option }"><span class="custom-selected">{{ option?.label }}</span></template>',
@@ -455,7 +455,7 @@ describe('Select option icons', () => {
 
   it('renders brand PlatformIcon SVG when option specifies platformIcon', async () => {
     const options = [
-      { value: '', label: 'All Platforms', icon: 'i-lucide-layers' },
+      { value: '', label: 'All Platforms', icon: 'i-kubai-layers' },
       { value: 'anthropic', label: 'Anthropic', platformIcon: 'anthropic' },
       { value: 'openai', label: 'OpenAI', platformIcon: 'openai' },
     ]

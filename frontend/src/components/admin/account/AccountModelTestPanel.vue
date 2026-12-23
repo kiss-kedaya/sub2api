@@ -19,7 +19,7 @@
             data-1p-ignore="true"
             data-bwignore="true"
             data-form-type="other"
-            icon="i-lucide-search"
+            icon="i-kubai-search"
             size="sm"
             class="model-test-search"
             :ui="searchInputUi"
@@ -37,7 +37,7 @@
                 @mousedown.prevent
                 @click="clearModelQuery"
               >
-                <UIcon name="i-lucide-x" class="size-3.5" aria-hidden="true" />
+                <UIcon name="i-kubai-x" class="size-3.5" aria-hidden="true" />
               </button>
             </template>
           </UInput>
@@ -62,9 +62,9 @@
     </div>
 
     <div class="model-test-actions">
-      <UButton v-if="anyRunning" color="error" variant="subtle" icon="i-lucide-square" data-test="test-stop" :label="t('admin.accounts.batchTest.stop')" @click="stopRun" />
+      <UButton v-if="anyRunning" color="error" variant="subtle" icon="i-kubai-square" data-test="test-stop" :label="t('admin.accounts.batchTest.stop')" @click="stopRun" />
       <template v-else>
-        <UButton icon="i-lucide-play" data-test="test-all-models" data-batch-test-start :disabled="!canTestAll" :label="testAllLabel" @click="startRun('all')" />
+        <UButton icon="i-kubai-play" data-test="test-all-models" data-batch-test-start :disabled="!canTestAll" :label="testAllLabel" @click="startRun('all')" />
         <UButton color="neutral" variant="outline" data-test="test-selected-models" :disabled="!canTestSelected" :label="testSelectedLabel" @click="startRun('selected')" />
       </template>
       <div class="model-test-selection">

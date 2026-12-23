@@ -30,7 +30,7 @@
                   <template #control>
                     <div class="settings-segmented rounded-lg" role="group" :aria-label="localText('展示形式', 'Display mode')">
                       <UButton
-                        icon="i-lucide-shield"
+                        icon="i-kubai-shield"
                         @click="form.login_agreement_mode = 'modal'"
                         color="neutral"
                         :variant="form.login_agreement_mode === 'modal' ? 'outline' : 'ghost'"
@@ -41,7 +41,7 @@
                         {{ localText("弹窗", "Modal") }}
                       </UButton>
                       <UButton
-                        icon="i-lucide-circle-check"
+                        icon="i-kubai-circle-check"
                         @click="form.login_agreement_mode = 'checkbox'"
                         color="neutral"
                         :variant="form.login_agreement_mode === 'checkbox' ? 'outline' : 'ghost'"
@@ -78,7 +78,7 @@
                       <UButton @click="fillBundledLoginAgreementDocuments" color="neutral" variant="outline" size="sm">
                         {{ localText("填入内置条款", "Fill bundled terms") }}
                       </UButton>
-                      <UButton icon="i-lucide-plus" @click="addLoginAgreementDocument" size="sm">
+                      <UButton icon="i-kubai-plus" @click="addLoginAgreementDocument" size="sm">
                         {{ localText("添加文档", "Add document") }}
                       </UButton>
                     </div>
@@ -95,12 +95,12 @@
                     <UIcon
                       :name="
                         index === 1
-                          ? 'i-lucide-shield'
+                          ? 'i-kubai-shield'
                           : index === 2
-                            ? 'i-lucide-globe'
+                            ? 'i-kubai-globe'
                             : index === 3
-                              ? 'i-lucide-settings'
-                              : 'i-lucide-file-text'
+                              ? 'i-kubai-settings'
+                              : 'i-kubai-file-text'
                       "
                       class="size-4 shrink-0 text-dimmed"
                     />
@@ -110,7 +110,7 @@
                     </p>
                   </div>
                   <UButton
-                    icon="i-lucide-trash-2"
+                    icon="i-kubai-trash"
                     square
                     size="sm"
                     :disabled="

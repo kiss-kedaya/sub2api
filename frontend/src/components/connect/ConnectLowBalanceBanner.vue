@@ -6,7 +6,7 @@
     role="status"
   >
     <div class="flex w-full min-w-0 items-start gap-2.5 sm:w-auto sm:flex-1 sm:items-center">
-      <UIcon name="i-lucide-triangle-alert" class="mt-1 size-4 shrink-0 text-warning sm:mt-0" aria-hidden="true" />
+      <UIcon name="i-kubai-triangle-alert" class="mt-1 size-4 shrink-0 text-warning sm:mt-0" aria-hidden="true" />
       <p class="min-w-0 flex-1 break-words text-toned">
         <span class="font-medium text-warning">{{ t('connectHub.lowBalance.prefix', { balance: formattedBalance }) }}</span>
         <span>{{ t('connectHub.lowBalance.suffix', { target }) }}</span>
@@ -21,7 +21,7 @@
         size="sm"
         color="neutral"
         variant="solid"
-        trailing-icon="i-lucide-chevron-down"
+        trailing-icon="i-kubai-chevron-down"
         class="shrink-0 self-end rounded-xl bg-inverted px-4 font-medium text-inverted hover:opacity-90 sm:self-auto"
         data-testid="connect-low-balance-recharge"
       >
@@ -67,20 +67,20 @@ const rechargeDropdownItems = computed<DropdownMenuItem[]>(() => {
   if (isFeatureFlagEnabled(FeatureFlags.payment)) {
     items.push({
       label: t('connectHub.sidebar.rechargeOnline'),
-      icon: 'i-lucide-credit-card',
+      icon: 'i-kubai-credit-card',
       to: '/purchase',
     })
   }
   if (isFeatureFlagEnabled(FeatureFlags.crypto)) {
     items.push({
       label: t('connectHub.sidebar.rechargeUsdt'),
-      icon: 'i-lucide-wallet',
+      icon: 'i-kubai-wallet',
       to: '/deposit',
     })
   }
   items.push({
     label: t('connectHub.sidebar.rechargeRedeem'),
-    icon: 'i-lucide-gift',
+    icon: 'i-kubai-gift',
     to: '/redeem',
   })
   return items

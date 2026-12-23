@@ -148,13 +148,13 @@ function categoryBadgeColor(category: ReleaseChangelogCategory): 'primary' | 'in
 function categoryIcon(category: ReleaseChangelogCategory): string {
   switch (category) {
     case 'feature':
-      return 'i-lucide-sparkles'
+      return 'i-kubai-sparkles'
     case 'fix':
-      return 'i-lucide-wrench'
+      return 'i-kubai-wrench'
     case 'security':
-      return 'i-lucide-shield-check'
+      return 'i-kubai-shield-check'
     default:
-      return 'i-lucide-zap'
+      return 'i-kubai-zap'
   }
 }
 
@@ -186,7 +186,7 @@ function handleRetry(): void {
         <UAlert
           color="warning"
           variant="subtle"
-          icon="i-lucide-triangle-alert"
+          icon="i-kubai-triangle-alert"
           :title="t('appUpdate.changelogLoadError')"
         />
         <div class="flex justify-end">
@@ -194,7 +194,7 @@ function handleRetry(): void {
             size="sm"
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             :label="t('appUpdate.changelogRetry')"
             data-testid="release-changelog-retry"
             @click="() => handleRetry()"
@@ -220,7 +220,7 @@ function handleRetry(): void {
           data-testid="release-changelog-refresh-error"
         >
           <span class="inline-flex min-w-0 items-center gap-1.5 text-pretty">
-            <UIcon name="i-lucide-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
+            <UIcon name="i-kubai-triangle-alert" class="size-4 shrink-0 text-warning" aria-hidden="true" />
             <span>{{ t('appUpdate.changelogLoadError') }}</span>
           </span>
           <UButton
@@ -228,7 +228,7 @@ function handleRetry(): void {
             size="xs"
             color="neutral"
             variant="outline"
-            icon="i-lucide-refresh-cw"
+            icon="i-kubai-rotate-cw"
             :label="t('appUpdate.changelogRetry')"
             data-testid="release-changelog-retry"
             @click="() => handleRetry()"
@@ -243,7 +243,7 @@ function handleRetry(): void {
             class="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-muted"
             data-testid="release-changelog-history-count"
           >
-            <UIcon name="i-lucide-history" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+            <UIcon name="i-kubai-history" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
             {{ t('appUpdate.changelogHistoryCount', { count: displayReleases.length }) }}
           </span>
           <div class="flex items-center gap-1.5">
@@ -252,7 +252,7 @@ function handleRetry(): void {
               size="xs"
               color="neutral"
               variant="ghost"
-              :icon="allExpanded ? 'i-lucide-chevrons-down-up' : 'i-lucide-chevrons-up-down'"
+              :icon="allExpanded ? 'i-kubai-chevrons-down-up' : 'i-kubai-chevrons-up-down'"
               :label="allExpanded ? t('appUpdate.changelogCollapseHistory') : t('appUpdate.changelogExpandAll')"
               data-testid="release-changelog-toggle-all"
               @click="() => toggleExpandAll()"
@@ -262,7 +262,7 @@ function handleRetry(): void {
               size="xs"
               color="neutral"
               variant="ghost"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               :loading="loading"
               :disabled="loading"
               :title="t('appUpdate.changelogRefreshList')"
@@ -363,7 +363,7 @@ function handleRetry(): void {
                       {{ t('appUpdate.changelogItemCount', { count: entry.items.length }) }}
                     </span>
                     <UIcon
-                      name="i-lucide-chevron-down"
+                      name="i-kubai-chevron-down"
                       class="size-4 shrink-0 text-dimmed transition-transform duration-150 group-hover:text-default"
                       :class="isExpanded(idx) ? 'rotate-180' : ''"
                       aria-hidden="true"
@@ -495,7 +495,7 @@ function handleRetry(): void {
           v-if="updateAvailable"
           type="button"
           color="primary"
-          icon="i-lucide-refresh-cw"
+          icon="i-kubai-rotate-cw"
           :label="t('appUpdate.changelogRefreshToApply')"
           data-testid="release-changelog-refresh"
           @click="() => reloadNow()"

@@ -101,7 +101,7 @@ defineExpose({ resetPrefix })
   >
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 flex-wrap items-center gap-2">
-        <UIcon name="i-lucide-sparkles" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+        <UIcon name="i-kubai-sparkles" class="size-4 shrink-0 text-primary" aria-hidden="true" />
         <h2 class="text-base font-semibold text-highlighted">
           {{ t('subsiteAdmin.domains.wildcard.title') }}
         </h2>
@@ -128,7 +128,7 @@ defineExpose({ resetPrefix })
       v-if="quotaReached"
       color="info"
       variant="subtle"
-      icon="i-lucide-info"
+      icon="i-kubai-info"
       :title="t('subsiteAdmin.domains.wildcard.quotaReached', { used: usedCount, max: maxPerSubsite })"
       data-testid="wildcard-quota-reached-alert"
     />
@@ -141,7 +141,7 @@ defineExpose({ resetPrefix })
               v-model.trim="prefixInput"
               class="min-w-0 flex-1"
               size="md"
-              icon="i-lucide-globe"
+              icon="i-kubai-globe"
               :placeholder="t('subsiteAdmin.domains.wildcard.prefixPlaceholder')"
               data-testid="wildcard-prefix-input"
             />
@@ -176,7 +176,7 @@ defineExpose({ resetPrefix })
             type="submit"
             color="primary"
             size="md"
-            icon="i-lucide-zap"
+            icon="i-kubai-zap"
             :loading="claiming"
             :disabled="!canSubmit"
             :label="t('subsiteAdmin.domains.wildcard.claimButton')"

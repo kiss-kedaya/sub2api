@@ -13,7 +13,7 @@
     <div v-for="(rule, index) in condition.rules" :key="index" class="space-y-2 border-t border-gray-200 pt-3 dark:border-dark-600" :data-testid="`${testIdPrefix}-stop-rule`">
       <div class="flex items-center gap-2">
         <Select class="min-w-0 flex-1" :model-value="rule.type" :options="ruleOptions" :aria-label="label('stopRuleType')" @update:model-value="setType(index, $event)" />
-        <UButton color="neutral" variant="ghost" icon="i-lucide-trash-2" :disabled="condition.rules.length === 1" :label="t('common.delete')" @click="remove(index)" />
+        <UButton color="neutral" variant="ghost" icon="i-kubai-trash" :disabled="condition.rules.length === 1" :label="t('common.delete')" @click="remove(index)" />
       </div>
       <label v-if="rule.type === 'probe_failed'" class="block text-xs">
         {{ label('minimumFailedProbes') }}
@@ -31,7 +31,7 @@
           @update:model-value="patch(index, { status: String($event ?? '') })" />
       </div>
     </div>
-    <UButton color="neutral" variant="outline" size="xs" icon="i-lucide-plus" :disabled="condition.rules.length >= 10" :label="label('addStopRule')" @click="add" />
+    <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-plus" :disabled="condition.rules.length >= 10" :label="label('addStopRule')" @click="add" />
     <p class="text-xs text-gray-500">{{ label(mode === 'probe' ? 'probeStopConditionHint' : 'stopConditionHint') }}</p>
   </div>
 </template>

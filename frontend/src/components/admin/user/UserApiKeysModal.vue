@@ -12,7 +12,7 @@
         {{ stepUpBlocked === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN' ? t('stepUp.adminApiKeyForbidden') : t('stepUp.notEnabled') }}
       </div>
       <div v-if="loading" class="flex justify-center py-8">
-        <UIcon name="i-lucide-loader-circle" class="size-8 animate-spin text-dimmed" />
+        <UIcon name="i-kubai-loader-circle" class="size-8 animate-spin text-dimmed" />
       </div>
       <p v-else-if="apiKeys.length === 0" class="py-8 text-center text-sm text-muted">{{ t('admin.users.noApiKeys') }}</p>
       <ul v-else ref="scrollContainerRef" class="max-h-96 divide-y divide-default overflow-y-auto border-y border-default" @scroll="closeGroupSelector">
@@ -53,8 +53,8 @@
                     :peak-rate-multiplier="key.group.peak_rate_multiplier"
                   />
                   <span v-else class="italic text-dimmed">{{ t('admin.users.none') }}</span>
-                  <UIcon v-if="updatingKeyIds.has(key.id)" name="i-lucide-loader-circle" class="size-3 animate-spin" />
-                  <UIcon v-else name="i-lucide-chevrons-up-down" class="size-3 text-dimmed" />
+                  <UIcon v-if="updatingKeyIds.has(key.id)" name="i-kubai-loader-circle" class="size-3 animate-spin" />
+                  <UIcon v-else name="i-kubai-chevrons-up-down" class="size-3 text-dimmed" />
                 </UButton>
                 <template #content>
                   <div class="max-h-64 w-64 overflow-y-auto p-1.5">
@@ -64,7 +64,7 @@
                       block
                       class="justify-start"
                       data-test="key-group-option-none"
-                      :trailing-icon="!key.group_id ? 'i-lucide-check' : undefined"
+                      :trailing-icon="!key.group_id ? 'i-kubai-check' : undefined"
                       @click="changeGroup(key, null)"
                     >
                       <span class="italic text-muted">{{ t('admin.users.none') }}</span>

@@ -6,7 +6,7 @@
     <!-- Left: status icon + name + key / mode + type chips -->
     <div :class="['flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5', !enabled && 'pointer-events-none']">
       <UIcon
-        name="i-lucide-server"
+        name="i-kubai-server"
         :class="['size-4 shrink-0', provider.enabled && enabled ? 'text-success' : 'text-dimmed']"
       />
       <span class="text-sm font-medium text-highlighted">{{ provider.name }}</span>
@@ -33,7 +33,7 @@
       <div class="flex items-center gap-1">
         <UTooltip :text="t('common.edit')">
           <UButton
-            icon="i-lucide-pencil"
+            icon="i-kubai-pencil"
             color="neutral"
             variant="ghost"
             size="sm"
@@ -45,7 +45,7 @@
         </UTooltip>
         <UTooltip :text="t('common.delete')">
           <UButton
-            icon="i-lucide-trash-2"
+            icon="i-kubai-trash"
             color="error"
             variant="ghost"
             size="sm"

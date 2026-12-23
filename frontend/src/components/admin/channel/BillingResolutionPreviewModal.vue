@@ -91,7 +91,7 @@
         <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
           <UButton
             color="primary"
-            icon="i-lucide-play"
+            icon="i-kubai-play"
             :loading="loading"
             :disabled="!canSubmit"
             data-testid="billing-preview-run-btn"
@@ -121,22 +121,22 @@
             <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
               {{ t('admin.channels.billingDiagnostics.stageRequested', 'Requested') }}: {{ result.requested_model }}
             </span>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
             <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
               {{ t('admin.channels.billingDiagnostics.stageChannelMapped', 'Channel') }}: {{ result.channel_mapped_model || '-' }}
             </span>
             <template v-if="result.account_mapped_model">
-              <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+              <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
               <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
                 {{ t('admin.channels.billingDiagnostics.stageAccountMapped', 'Account') }}: {{ result.account_mapped_model }}
               </span>
             </template>
-            <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+            <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
             <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
               {{ t('admin.channels.billingDiagnostics.stageUpstream', 'Upstream') }}: {{ result.upstream_model || '-' }}
             </span>
             <template v-if="result.response_model">
-              <UIcon name="i-lucide-arrow-right" class="size-3.5 text-muted" />
+              <UIcon name="i-kubai-arrow-right" class="size-3.5 text-muted" />
               <span class="rounded-lg border border-default bg-elevated px-2.5 py-1 font-mono text-highlighted">
                 {{ t('admin.channels.billingDiagnostics.stageResponse', 'Response') }}: {{ result.response_model }}
               </span>

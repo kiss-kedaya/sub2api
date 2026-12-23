@@ -27,7 +27,7 @@
               color="neutral"
               variant="ghost"
               size="xs"
-              icon="i-lucide-refresh-cw"
+              icon="i-kubai-rotate-cw"
               class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 max-sm:min-h-11 max-sm:min-w-11 justify-center"
               :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
               :disabled="loading"
@@ -40,7 +40,7 @@
           <div class="p-4 pt-2">
             <!-- Loading state -->
             <div v-if="loading" class="flex items-center justify-center py-6">
-              <UIcon name="i-lucide-loader-circle" class="size-6 animate-spin text-muted" />
+              <UIcon name="i-kubai-loader-circle" class="size-6 animate-spin text-muted" />
             </div>
 
             <!-- Content -->
@@ -51,7 +51,7 @@
                   <span v-if="currentVersion" class="text-2xl font-semibold text-highlighted tabular-nums">{{ displayCurrentVersion }}</span>
                   <span v-else class="text-2xl font-semibold text-dimmed">--</span>
                   <!-- Show check mark when up to date -->
-                  <UIcon v-if="!hasUpdate" name="i-lucide-circle-check" class="size-5 text-success" />
+                  <UIcon v-if="!hasUpdate" name="i-kubai-circle-check" class="size-5 text-success" />
                 </div>
                 <p class="mt-1 text-xs text-muted">
                   {{
@@ -66,7 +66,7 @@
                 <UAlert
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-circle-x"
+                  icon="i-kubai-circle-x"
                   :title="t('version.updateFailed')"
                   :description="updateError"
                   :ui="{ description: 'truncate' }"
@@ -80,7 +80,7 @@
                 <UAlert
                   color="success"
                   variant="subtle"
-                  icon="i-lucide-check"
+                  icon="i-kubai-check"
                   :title="successKind === 'rollback' ? t('version.rollbackComplete') : t('version.updateComplete')"
                   :description="t('version.restartRequired')"
                 />
@@ -88,7 +88,7 @@
                   v-if="restartError"
                   color="error"
                   variant="subtle"
-                  icon="i-lucide-circle-x"
+                  icon="i-kubai-circle-x"
                   :title="t('version.restartFailed')"
                   :description="restartError"
                   data-testid="version-badge-restart-error"
@@ -97,7 +97,7 @@
                 <UButton
                   color="success"
                   block
-                  icon="i-lucide-rotate-ccw"
+                  icon="i-kubai-rotate-ccw"
                   :loading="restarting"
                   :disabled="restarting"
                   @click="handleRestart"
@@ -115,7 +115,7 @@
                 <UAlert
                   color="success"
                   variant="subtle"
-                  icon="i-lucide-check"
+                  icon="i-kubai-check"
                   :title="successKind === 'rollback' ? t('version.rollbackComplete') : t('version.updateComplete')"
                   :description="t('version.upToDate')"
                 />
@@ -130,8 +130,8 @@
                   color="warning"
                   variant="subtle"
                   block
-                  icon="i-lucide-download"
-                  trailing-icon="i-lucide-chevron-right"
+                  icon="i-kubai-download"
+                  trailing-icon="i-kubai-chevron-right"
                   class="justify-start"
                 >
                   <span class="min-w-0 flex-1 text-left">
@@ -140,14 +140,14 @@
                   </span>
                 </UButton>
                 <!-- Source build hint -->
-                <UAlert color="info" variant="subtle" icon="i-lucide-info" :description="t('version.sourceModeHint')" />
+                <UAlert color="info" variant="subtle" icon="i-kubai-info" :description="t('version.sourceModeHint')" />
                 <UButton
                   type="button"
                   color="neutral"
                   variant="subtle"
                   size="xs"
                   block
-                  icon="i-lucide-history"
+                  icon="i-kubai-history"
                   :label="t('appUpdate.whatsNew')"
                   data-testid="version-badge-open-changelog"
                   @click="() => handleOpenChangelog()"
@@ -160,7 +160,7 @@
                 <UAlert
                   color="warning"
                   variant="subtle"
-                  icon="i-lucide-download"
+                  icon="i-kubai-download"
                   :title="t('version.updateAvailable')"
                   :description="displayLatestVersion"
                 />
@@ -169,14 +169,14 @@
                   v-if="updateDisabled"
                   color="info"
                   variant="subtle"
-                  icon="i-lucide-info"
+                  icon="i-kubai-info"
                   :description="t('version.updateDisabledHint')"
                 />
                 <UButton
                   v-else
                   color="primary"
                   block
-                  icon="i-lucide-download"
+                  icon="i-kubai-download"
                   :loading="updating"
                   :disabled="updating"
                   :label="updating ? t('version.updating') : t('version.updateNow')"
@@ -189,7 +189,7 @@
                   variant="subtle"
                   size="xs"
                   block
-                  icon="i-lucide-history"
+                  icon="i-kubai-history"
                   :label="t('appUpdate.whatsNew')"
                   data-testid="version-badge-open-changelog"
                   @click="() => handleOpenChangelog()"
@@ -202,7 +202,7 @@
                   variant="link"
                   size="xs"
                   block
-                  trailing-icon="i-lucide-external-link"
+                  trailing-icon="i-kubai-external-link"
                   :label="t('version.viewChangelog')"
                 />
               </div>
@@ -214,7 +214,7 @@
                   variant="subtle"
                   size="xs"
                   block
-                  icon="i-lucide-history"
+                  icon="i-kubai-history"
                   :label="t('appUpdate.whatsNew')"
                   data-testid="version-badge-open-changelog"
                   @click="() => handleOpenChangelog()"
@@ -237,8 +237,8 @@
                     variant="ghost"
                     size="xs"
                     block
-                    icon="i-lucide-history"
-                    trailing-icon="i-lucide-chevron-down"
+                    icon="i-kubai-history"
+                    trailing-icon="i-kubai-chevron-down"
                     :label="t('version.rollback')"
                     class="justify-between text-muted"
                     :ui="{ trailingIcon: ['transition-transform duration-200 ease-out', rollbackPanelOpen ? 'rotate-180' : ''] }"
@@ -252,7 +252,7 @@
                         v-if="updateDisabled"
                         color="info"
                         variant="subtle"
-                        icon="i-lucide-info"
+                        icon="i-kubai-info"
                         :description="t('version.rollbackDisabledHint')"
                       />
                       <!-- Source build: online rollback unavailable, use git instead -->
@@ -260,13 +260,13 @@
                         v-else-if="!isReleaseBuild"
                         color="info"
                         variant="subtle"
-                        icon="i-lucide-info"
+                        icon="i-kubai-info"
                         :description="t('version.rollbackSourceHint')"
                       />
 
                       <!-- Loading versions -->
                       <div v-else-if="rollbackVersionsLoading" class="flex items-center justify-center py-4">
-                        <UIcon name="i-lucide-loader-circle" class="size-5 animate-spin text-muted" />
+                        <UIcon name="i-kubai-loader-circle" class="size-5 animate-spin text-muted" />
                       </div>
 
                       <!-- Load error + retry -->
@@ -290,7 +290,7 @@
                           :color="selectedRollbackVersion === item.version ? 'warning' : 'neutral'"
                           :variant="selectedRollbackVersion === item.version ? 'soft' : 'ghost'"
                           block
-                          :icon="selectedRollbackVersion === item.version ? 'i-lucide-circle-dot' : 'i-lucide-circle'"
+                          :icon="selectedRollbackVersion === item.version ? 'i-kubai-circle-dot' : 'i-kubai-circle'"
                           :aria-pressed="selectedRollbackVersion === item.version ? 'true' : 'false'"
                           :disabled="rollingBack"
                           class="justify-start"
@@ -324,7 +324,7 @@
                                 color="neutral"
                                 variant="ghost"
                                 size="xs"
-                                :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+                                :icon="copied ? 'i-kubai-check' : 'i-kubai-copy'"
                                 :ui="{ leadingIcon: copied ? 'text-success' : '' }"
                                 :label="copied ? t('version.copied') : t('version.copyCommand')"
                                 class="text-[11px]"
@@ -335,7 +335,7 @@
                           </div>
 
                           <p class="flex items-start gap-1.5 px-0.5 text-[11px] leading-4 text-warning">
-                            <UIcon name="i-lucide-triangle-alert" class="mt-px size-3.5 shrink-0" />
+                            <UIcon name="i-kubai-triangle-alert" class="mt-px size-3.5 shrink-0" />
                             {{ t('version.rollbackWarning') }}
                           </p>
 
@@ -344,7 +344,7 @@
                           <UButton
                             color="warning"
                             block
-                            icon="i-lucide-history"
+                            icon="i-kubai-history"
                             :loading="rollingBack"
                             :disabled="rollingBack"
                             :label="rollingBack ? t('version.rollingBack') : t('version.rollbackConfirm', { version: 'v' + selectedRollbackVersion })"
