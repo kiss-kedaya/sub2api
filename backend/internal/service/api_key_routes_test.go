@@ -164,6 +164,8 @@ func TestShouldContinueAlongKeyRoutes(t *testing.T) {
 	require.True(t, shouldContinueAlongKeyRoutes(ErrSchedulerCacheNotReady))
 	require.True(t, shouldContinueAlongKeyRoutes(ErrClaudeCodeOnly))
 	require.True(t, shouldContinueAlongKeyRoutes(ErrNoAvailableCompactAccounts))
+	require.True(t, shouldContinueAlongKeyRoutes(ErrOpenAIVideoReadUnsupported))
+	require.True(t, shouldContinueAlongKeyRoutes(ErrOpenAIFilesUnsupported))
 	require.True(t, shouldContinueAlongKeyRoutes(ErrGroupNotFound))
 	require.False(t, shouldContinueAlongKeyRoutes(nil))
 	require.False(t, shouldContinueAlongKeyRoutes(ErrAPIKeyNotFound))

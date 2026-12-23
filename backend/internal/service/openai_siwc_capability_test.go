@@ -285,6 +285,10 @@ func (r *multimodalSchedulerTestRepo) UpdateExtra(ctx context.Context, id int64,
 	return r.extraRepo.UpdateExtra(ctx, id, updates)
 }
 
+func (r *multimodalSchedulerTestRepo) ListSchedulableByGroupID(ctx context.Context, groupID int64) ([]Account, error) {
+	return r.ListSchedulableByGroupIDAndPlatform(ctx, groupID, PlatformOpenAI)
+}
+
 func TestOpenAISIWCCapabilityAutoDetectRoutingStickySwitchAndToggle(t *testing.T) {
 	resetOpenAIAdvancedSchedulerSettingCacheForTest()
 	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
@@ -663,14 +667,24 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		require.False(t, IsOpenAISubscriptionSharingUnsupportedCapabilityError(tc.status, []byte(tc.body)), tc.body)
 	}
 
-	// 2. Request extraction sets both HostedTools and VideoRead for video_read tools.
-	videoReqBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Reply only with OK."}]}]}`)
-	require.Equal(t, OpenAISIWCCapabilityHostedTools|OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(videoReqBody))
-	mixedToolsBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"code_interpreter"},{"type":"video_read","execution":"client"}],"input":"hi"}`)
-	require.Equal(t, OpenAISIWCCapabilityHostedTools|OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(mixedToolsBody))
+	// 2. Request extraction isolates video_read from HostedTools and separates
+	//    server/unspecified execution (VideoRead) from client execution (VideoReadClient).
+	videoClientReqBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Reply only with OK."}]}]}`)
+	videoServerReqBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Reply only with OK."}]}]}`)
+	videoDefaultReqBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read"}],"input":"hi"}`)
+	require.Equal(t, OpenAISIWCCapabilityVideoReadClient, ExtractOpenAISIWCRequiredCapabilities(videoClientReqBody))
+	require.Equal(t, OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(videoServerReqBody))
+	require.Equal(t, OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(videoDefaultReqBody))
+	mixedClientToolsBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"code_interpreter"},{"type":"video_read","execution":"client"}],"input":"hi"}`)
+	require.Equal(t, OpenAISIWCCapabilityHostedTools|OpenAISIWCCapabilityVideoReadClient, ExtractOpenAISIWCRequiredCapabilities(mixedClientToolsBody))
+	mixedServerToolsBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"code_interpreter"},{"type":"video_read","execution":"server"}],"input":"hi"}`)
+	require.Equal(t, OpenAISIWCCapabilityHostedTools|OpenAISIWCCapabilityVideoRead, ExtractOpenAISIWCRequiredCapabilities(mixedServerToolsBody))
+	bothExecToolsBody := []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"server"},{"type":"video_read","execution":"client"}],"input":"hi"}`)
+	require.Equal(t, OpenAISIWCCapabilityVideoRead|OpenAISIWCCapabilityVideoReadClient, ExtractOpenAISIWCRequiredCapabilities(bothExecToolsBody))
 
-	// 3. Passive rejection marks VideoRead ONLY (does not disable account, does not poison HostedTools or Multimodal)
-	//    and causes subsequent video_read requests to evict sticky binding and route to a capable account.
+	// 3. Passive rejection marks only the rejected video_read mode bit (client vs
+	//    server) without disabling the account, poisoning HostedTools/Multimodal,
+	//    or cross-contaminating the other video_read execution mode.
 	groupID := int64(219)
 	const sessionHash = "video-read-sticky-session"
 	const cacheKey = "openai:" + sessionHash
@@ -715,18 +729,24 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
 	}
 
-	videoCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), videoReqBody)
+	videoClientCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), videoClientReqBody)
+	videoServerCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), videoServerReqBody)
 	errBody := []byte(`{"error":{"message":"Unsupported tool type: video_read","type":"invalid_request_error"}}`)
 
 	require.True(t, svc.shouldFailoverOpenAIUpstreamResponse(&accNoVideo, http.StatusBadRequest, "Unsupported tool type: video_read", errBody))
-	disabled := svc.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra")
+	disabled := svc.handleOpenAIAccountUpstreamError(videoClientCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra")
 	require.False(t, disabled)
-	require.Equal(t, uint32(OpenAISIWCCapabilityVideoRead), cache.siwcMap[accNoVideo.ID])
+	require.Equal(t, uint32(OpenAISIWCCapabilityVideoReadClient), cache.siwcMap[accNoVideo.ID])
 
-	// Subsequent video_read request evicts sticky accNoVideo and picks accVideoCapable.
-	selVideo, _, err := svc.SelectAccountWithScheduler(videoCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	// Subsequent client video_read request evicts sticky accNoVideo and picks accVideoCapable.
+	selVideo, _, err := svc.SelectAccountWithScheduler(videoClientCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.Equal(t, accVideoCapable.ID, selVideo.Account.ID)
+
+	// Server video_read is NOT poisoned by a client video_read rejection (and vice versa).
+	selServerAfterClientReject, _, err := svc.SelectAccountWithScheduler(videoServerCtx, &groupID, "", "fresh-server", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accNoVideo.ID, selServerAfterClientReject.Account.ID)
 
 	// Other hosted tools (code_interpreter) and images still route to priority-1 accNoVideo.
 	codeInterpCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"code_interpreter"}],"input":"hi"}`))
@@ -734,16 +754,28 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, accNoVideo.ID, selCI.Account.ID)
 
-	// A known SIWC account marked HostedTools is also proactively skipped for video_read requests.
-	accSIWC := accNoVideo
-	accSIWC.ID = 603
-	cache.siwcMap[accSIWC.ID] = uint32(OpenAISIWCCapabilityHostedTools)
-	vetoed, reason := svc.openAISIWCCapabilityVetoReason(videoCtx, &accSIWC)
-	require.True(t, vetoed)
-	require.Equal(t, openAISIWCCapabilityVetoReasonName, reason)
+	// An account marked HostedTools-only (e.g. code_interpreter/tool_search rejection)
+	// must NOT be vetoed for video_read (server or client).
+	accHostedOnly := accNoVideo
+	accHostedOnly.ID = 603
+	cache.siwcMap[accHostedOnly.ID] = uint32(OpenAISIWCCapabilityHostedTools)
+	vetoedClient, _ := svc.openAISIWCCapabilityVetoReason(videoClientCtx, &accHostedOnly)
+	require.False(t, vetoedClient, "HostedTools restriction must not veto video_read(client)")
+	vetoedServer, _ := svc.openAISIWCCapabilityVetoReason(videoServerCtx, &accHostedOnly)
+	require.False(t, vetoedServer, "HostedTools restriction must not veto video_read(server)")
+
+	// Server video_read rejection marks VideoRead ONLY and does NOT veto video_read(client).
+	accNoServerVideo := accNoVideo
+	accNoServerVideo.ID = 608
+	require.False(t, svc.handleOpenAIAccountUpstreamError(videoServerCtx, &accNoServerVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	require.Equal(t, uint32(OpenAISIWCCapabilityVideoRead), cache.siwcMap[accNoServerVideo.ID])
+	vetoedServerOnServerReject, _ := svc.openAISIWCCapabilityVetoReason(videoServerCtx, &accNoServerVideo)
+	require.True(t, vetoedServerOnServerReject)
+	vetoedClientOnServerReject, _ := svc.openAISIWCCapabilityVetoReason(videoClientCtx, &accNoServerVideo)
+	require.False(t, vetoedClientOnServerReject, "server video_read rejection must not veto client video_read")
 
 	// 4. Issue #1230 regression: "This route does not support video_read." triggers the
-	//    exact same VideoRead-only capability recording and sticky failover.
+	//    exact same mode-scoped capability recording and sticky failover.
 	accRouteNoVideo := accNoVideo
 	accRouteNoVideo.ID = 604
 	cacheRoute := newStubSIWCRedisGatewayCache(map[string]int64{cacheKey: accRouteNoVideo.ID})
@@ -757,16 +789,16 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	}
 	routeErrBody := []byte(`{"error":{"message":"This route does not support video_read.","type":"invalid_request_error"}}`)
 	require.True(t, svcRoute.shouldFailoverOpenAIUpstreamResponse(&accRouteNoVideo, http.StatusBadRequest, "This route does not support video_read.", routeErrBody))
-	require.False(t, svcRoute.handleOpenAIAccountUpstreamError(videoCtx, &accRouteNoVideo, http.StatusBadRequest, http.Header{}, routeErrBody, "gpt-6.3-astra"))
+	require.False(t, svcRoute.handleOpenAIAccountUpstreamError(videoServerCtx, &accRouteNoVideo, http.StatusBadRequest, http.Header{}, routeErrBody, "gpt-6.3-astra"))
 	require.Equal(t, uint32(OpenAISIWCCapabilityVideoRead), cacheRoute.siwcMap[accRouteNoVideo.ID])
-	selRouteVideo, _, err := svcRoute.SelectAccountWithScheduler(videoCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	selRouteVideo, _, err := svcRoute.SelectAccountWithScheduler(videoServerCtx, &groupID, "", sessionHash, "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.Equal(t, accVideoCapable.ID, selRouteVideo.Account.ID)
 
-	// 5. When EVERY account in the group has recently confirmed VideoRead is
-	//    unsupported, selection fast-fails with ErrOpenAIVideoReadUnsupported
-	//    instead of failing open into slow upstream retries, then self-heals
-	//    once openAIVideoReadFastRejectWindow elapses.
+	// 5. When EVERY account in the group has recently confirmed VideoRead (server) or
+	//    VideoReadClient (client) is unsupported, selection fast-fails independently
+	//    with ErrOpenAIVideoReadUnsupported without blocking the other mode, then
+	//    self-heals once openAIVideoReadFastRejectWindow elapses.
 	accNoVideo2 := accNoVideo
 	accNoVideo2.ID = 605
 	accNoVideo2.Priority = 2
@@ -779,21 +811,52 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		cache:            cacheAllUnsup,
 		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
 	}
-	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
-	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo2, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoServerCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoServerCtx, &accNoVideo2, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
 
-	_, _, err = svcAllUnsup.SelectAccountWithScheduler(videoCtx, &groupID, "", "fast-fail-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	// Server video_read fast-fails, while client video_read still selects normally!
+	_, _, err = svcAllUnsup.SelectAccountWithScheduler(videoServerCtx, &groupID, "", "fast-fail-server", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
 	require.True(t, shouldContinueAlongKeyRoutes(err), "multi-group smart routing must still try next group")
+
+	selClientWhileServerBlocked, _, err := svcAllUnsup.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "client-still-ok", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, accNoVideo.ID, selClientWhileServerBlocked.Account.ID)
+
+	// Now confirm client video_read is also unsupported on all accounts -> client fast-fails too.
+	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoClientCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	require.False(t, svcAllUnsup.handleOpenAIAccountUpstreamError(videoClientCtx, &accNoVideo2, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	_, _, err = svcAllUnsup.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "fast-fail-client", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
 
 	// Non-video_read hosted tools still select normally.
 	selNonVideo, _, err := svcAllUnsup.SelectAccountWithScheduler(codeInterpCtx, &groupID, "", "fast-fail-ci", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.Equal(t, accNoVideo.ID, selNonVideo.Account.ID)
 
-	// Once the fast-reject window expires, selection fails open so upgraded upstreams self-heal.
+	// Once the fast-reject window expires for client mode, client selection fails open
+	// and heals while server mode stays fast-failing until its own window expires.
 	capCache := svcAllUnsup.getOpenAISIWCCapabilityCache()
 	staleAt := time.Now().Add(-openAIVideoReadFastRejectWindow - time.Second)
+	capCache.mu.Lock()
+	for _, id := range []int64{accNoVideo.ID, accNoVideo2.ID} {
+		e := capCache.entries[id]
+		e.videoReadClientRecordedAt = staleAt
+		capCache.entries[id] = e
+	}
+	capCache.mu.Unlock()
+	_, _, err = svcAllUnsup.SelectAccountWithScheduler(videoServerCtx, &groupID, "", "server-still-fast-fail", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
+
+	selReprobe, _, err := svcAllUnsup.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "reprobe-client-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.NotNil(t, selReprobe)
+	svcAllUnsup.ObserveOpenAISIWCCapabilitySuccess(videoClientCtx, selReprobe.Account)
+	selHealed, _, err := svcAllUnsup.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "healed-client-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NoError(t, err)
+	require.Equal(t, selReprobe.Account.ID, selHealed.Account.ID)
+
+	// Now expire server window and confirm server self-heals too.
 	capCache.mu.Lock()
 	for _, id := range []int64{accNoVideo.ID, accNoVideo2.ID} {
 		e := capCache.entries[id]
@@ -801,27 +864,28 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		capCache.entries[id] = e
 	}
 	capCache.mu.Unlock()
-	selReprobe, _, err := svcAllUnsup.SelectAccountWithScheduler(videoCtx, &groupID, "", "reprobe-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	selServerReprobe, _, err := svcAllUnsup.SelectAccountWithScheduler(videoServerCtx, &groupID, "", "reprobe-server-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
-	require.NotNil(t, selReprobe)
-	svcAllUnsup.ObserveOpenAISIWCCapabilitySuccess(videoCtx, selReprobe.Account)
-	selHealed, _, err := svcAllUnsup.SelectAccountWithScheduler(videoCtx, &groupID, "", "healed-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.NotNil(t, selServerReprobe)
+	svcAllUnsup.ObserveOpenAISIWCCapabilitySuccess(videoServerCtx, selServerReprobe.Account)
+	selServerHealed, _, err := svcAllUnsup.SelectAccountWithScheduler(videoServerCtx, &groupID, "", "healed-server-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
-	require.Equal(t, selReprobe.Account.ID, selHealed.Account.ID)
+	require.Equal(t, selServerReprobe.Account.ID, selServerHealed.Account.ID)
 
-	// An account marked HostedTools-only (never confirmed lacking VideoRead) must still fail open.
+	// An account marked HostedTools-only (never confirmed lacking VideoRead) is
+	// selected directly on Pass 1 without veto or fast-fail.
 	svcHostedOnly := &OpenAIGatewayService{
 		accountRepo: &multimodalSchedulerTestRepo{
-			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accSIWC}},
-			extraRepo:                      newMultimodalProbeTestAccountRepo(accSIWC),
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accHostedOnly}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accHostedOnly),
 		},
 		cache:            newStubSIWCRedisGatewayCache(nil),
 		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
 	}
-	svcHostedOnly.getOpenAISIWCCapabilityCache().recordUnsupported(accSIWC.ID, OpenAISIWCCapabilityHostedTools, time.Now())
-	selHostedFallback, _, err := svcHostedOnly.SelectAccountWithScheduler(videoCtx, &groupID, "", "hosted-only", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	svcHostedOnly.getOpenAISIWCCapabilityCache().recordUnsupported(accHostedOnly.ID, OpenAISIWCCapabilityHostedTools, time.Now())
+	selHostedFallback, _, err := svcHostedOnly.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "hosted-only", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
-	require.Equal(t, accSIWC.ID, selHostedFallback.Account.ID)
+	require.Equal(t, accHostedOnly.ID, selHostedFallback.Account.ID)
 
 	// When another account in the group is only transiently model-blocked, not
 	// every candidate has confirmed video_read is unsupported, so the fast-fail
@@ -840,8 +904,8 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		svcMixedPaused.recordOpenAIAccountModelTransientFailure(&accVideoPaused, "gpt-6.3-astra", time.Now())
 	}
 	require.True(t, svcMixedPaused.isOpenAIAccountModelRuntimeBlocked(&accVideoPaused, "gpt-6.3-astra"))
-	require.False(t, svcMixedPaused.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
-	selMixedPaused, _, err := svcMixedPaused.SelectAccountWithScheduler(videoCtx, &groupID, "", "mixed-paused-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.False(t, svcMixedPaused.handleOpenAIAccountUpstreamError(videoClientCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	selMixedPaused, _, err := svcMixedPaused.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "mixed-paused-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.NotNil(t, selMixedPaused)
 	require.Equal(t, accNoVideo.ID, selMixedPaused.Account.ID)
@@ -849,8 +913,8 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 	// A video_read mask reloaded from Redis has unknown age and must stay stale,
 	// so a cold replica still runs the fail-open probe instead of fast-failing.
 	cacheReloaded := newStubSIWCRedisGatewayCache(nil)
-	cacheReloaded.siwcMap[accNoVideo.ID] = uint32(OpenAISIWCCapabilityVideoRead)
-	cacheReloaded.siwcMap[accNoVideo2.ID] = uint32(OpenAISIWCCapabilityVideoRead)
+	cacheReloaded.siwcMap[accNoVideo.ID] = uint32(OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient)
+	cacheReloaded.siwcMap[accNoVideo2.ID] = uint32(OpenAISIWCCapabilityVideoRead | OpenAISIWCCapabilityVideoReadClient)
 	svcReloaded := &OpenAIGatewayService{
 		accountRepo: &multimodalSchedulerTestRepo{
 			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accNoVideo, accNoVideo2}},
@@ -859,7 +923,7 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		cache:            cacheReloaded,
 		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
 	}
-	selReloaded, _, err := svcReloaded.SelectAccountWithScheduler(videoCtx, &groupID, "", "reloaded-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	selReloaded, _, err := svcReloaded.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "reloaded-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.NoError(t, err)
 	require.NotNil(t, selReloaded)
 	require.Equal(t, accNoVideo.ID, selReloaded.Account.ID)
@@ -881,8 +945,8 @@ func TestOpenAIVideoReadUnsupportedToolTypeCapabilityFailover(t *testing.T) {
 		cache:            newStubSIWCRedisGatewayCache(nil),
 		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
 	}
-	require.False(t, svcModelMix.handleOpenAIAccountUpstreamError(videoCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
-	_, _, err = svcModelMix.SelectAccountWithScheduler(videoCtx, &groupID, "", "model-mix-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
+	require.False(t, svcModelMix.handleOpenAIAccountUpstreamError(videoClientCtx, &accNoVideo, http.StatusBadRequest, http.Header{}, errBody, "gpt-6.3-astra"))
+	_, _, err = svcModelMix.SelectAccountWithScheduler(videoClientCtx, &groupID, "", "model-mix-session", "gpt-6.3-astra", nil, OpenAIUpstreamTransportAny, false)
 	require.ErrorIs(t, err, ErrOpenAIVideoReadUnsupported)
 }
 
@@ -998,6 +1062,10 @@ func TestOpenAISIWCCapabilityAudioVideoIsolation(t *testing.T) {
 	require.Equal(t, OpenAISIWCCapabilityMask(1<<4), OpenAISIWCCapabilityMultimodal)
 	require.Equal(t, OpenAISIWCCapabilityMask(1<<5), OpenAISIWCCapabilityVideoRead)
 	require.Equal(t, OpenAISIWCCapabilityMask(1<<6), OpenAISIWCCapabilityAudioVideo)
+	require.Equal(t, OpenAISIWCCapabilityMask(1<<7), OpenAISIWCCapabilityFiles)
+	require.Equal(t, OpenAISIWCCapabilityMask(1<<8), OpenAISIWCCapabilityNativeCompaction)
+	require.Equal(t, OpenAISIWCCapabilityMask(1<<9), OpenAISIWCCapabilityVideoReadClient)
+	require.Equal(t, "video_read_client", OpenAISIWCCapabilityVideoReadClient.String())
 	require.Equal(t, "audio_video", OpenAISIWCCapabilityAudioVideo.String())
 	require.Equal(t, "unsupported_input,audio_video", (OpenAISIWCCapabilityUnsupportedInput | OpenAISIWCCapabilityAudioVideo).String())
 
@@ -1334,4 +1402,288 @@ func (c *stubVideoReadSnapshotCache) GetAccount(_ context.Context, accountID int
 		}
 	}
 	return nil, nil
+}
+
+func TestExtractOpenAISIWCRequiredCapabilities_VideoToolContinuationItems(t *testing.T) {
+	// Continuation items from video_metadata / video_read tool rounds must not be
+	// flagged as UnsupportedInput on either the fast scanner or the gjson fallback.
+	contBody := []byte(`{"model":"gpt-6.3-astra","input":[` +
+		`{"type":"video_metadata_call","id":"vmc_1","call_id":"call_m1","video_id":"clip"},` +
+		`{"type":"video_metadata_call_output","call_id":"call_m1","output":"{\"duration_sec\":12}"},` +
+		`{"type":"video_read_call","id":"vrc_1","call_id":"call_r1","execution":"client","video_id":"clip"},` +
+		`{"type":"video_read_call_output","call_id":"call_r1","execution":"client","output":"Media unavailable"}` +
+		`]}`)
+	require.Equal(t, OpenAISIWCCapabilityMask(0), ExtractOpenAISIWCRequiredCapabilities(contBody))
+	require.Equal(t, OpenAISIWCCapabilityMask(0), extractOpenAISIWCRequiredCapabilitiesGJSON(contBody))
+
+	// A video_read_call_output carrying an image frame still sets Multimodal without UnsupportedInput.
+	frameOutputBody := []byte(`{"model":"gpt-6.3-astra","input":[` +
+		`{"type":"video_read_call_output","call_id":"call_r2","output":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}` +
+		`]}`)
+	require.Equal(t, OpenAISIWCCapabilityMultimodal, ExtractOpenAISIWCRequiredCapabilities(frameOutputBody))
+	require.Equal(t, OpenAISIWCCapabilityMultimodal, extractOpenAISIWCRequiredCapabilitiesGJSON(frameOutputBody))
+
+	// An account previously marked UnsupportedInput (e.g. agent_message) must NOT
+	// veto video tool continuation turns or lose its UnsupportedInput bit when one succeeds.
+	acc := Account{ID: 751, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive}
+	cache := newStubSIWCRedisGatewayCache(nil)
+	svc := &OpenAIGatewayService{cache: cache}
+	svc.RecordOpenAISIWCAgentTaskUnavailable(context.Background(), &acc)
+	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
+
+	contCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), contBody)
+	vetoed, _ := svc.openAISIWCCapabilityVetoReason(contCtx, &acc)
+	require.False(t, vetoed)
+	svc.ObserveOpenAISIWCCapabilitySuccess(contCtx, &acc)
+	require.Equal(t, uint32(OpenAISIWCCapabilityUnsupportedInput), cache.siwcMap[acc.ID])
+}
+
+func TestOpenAIFilesCapabilityFreshFastFailAndRecovery(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	t.Cleanup(resetOpenAIAdvancedSchedulerSettingCacheForTest)
+
+	groupID := int64(239)
+	settingRepo := &openAIAdvancedSchedulerSettingRepoStub{
+		values: map[string]string{
+			openAIAdvancedSchedulerSettingKey:           "false",
+			SettingKeyOpenAICapabilityAutoDetectEnabled: "true",
+		},
+	}
+
+	accOAuth := Account{
+		ID:          810,
+		Name:        "oauth-ineligible-for-files",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeOAuth,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+	accAPI1 := Account{
+		ID:          811,
+		Name:        "relay-no-files-1",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    2,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+	accAPI2 := Account{
+		ID:          812,
+		Name:        "relay-no-files-2",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    3,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupID},
+	}
+
+	svc := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accOAuth, accAPI1, accAPI2}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accOAuth, accAPI1, accAPI2),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+
+	// Mark every API-key account in the group freshly unsupported for /v1/files.
+	// The OAuth account cannot serve /v1/files and must not block fast-fail.
+	svc.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI1)
+	svc.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI2)
+
+	filesCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityFiles)
+	_, _, err := svc.SelectAccountWithSchedulerForCapability(
+		filesCtx, &groupID, "", "files-fast-fail", "", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFiles, false, false, false, PlatformOpenAI,
+	)
+	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
+
+	// Video upload pass (OpenAIEndpointCapabilityFilesResponses + Files|VideoRead|AudioVideo)
+	// must also fast-fail with ErrOpenAIFilesUnsupported rather than failing open.
+	videoFilesCtx := WithOpenAISIWCRequiredCapabilityMask(
+		context.Background(),
+		OpenAISIWCCapabilityFiles|OpenAISIWCCapabilityVideoRead|OpenAISIWCCapabilityAudioVideo,
+	)
+	_, _, err = svc.SelectAccountWithSchedulerForCapability(
+		videoFilesCtx, &groupID, "", "video-files-fast-fail", "gpt-6.3-astra", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFilesResponses, false, false, false, PlatformOpenAI,
+	)
+	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
+
+	// End-to-end SelectAccountForOpenAIFilesAlongKeyRoutes returns ErrOpenAIFilesUnsupported
+	// for both video and non-video uploads once all eligible accounts are freshly marked.
+	gid := groupID
+	apiKey := &APIKey{
+		ID:      101,
+		UserID:  1,
+		User:    &User{ID: 1, Status: StatusActive},
+		GroupID: &gid,
+		Group: &Group{
+			ID:       groupID,
+			Platform: PlatformOpenAI,
+			Status:   StatusActive,
+			Hydrated: true,
+		},
+	}
+	_, _, _, err = svc.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), apiKey, "files-key-vid", true, nil)
+	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
+	_, _, _, err = svc.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), apiKey, "files-key-doc", false, nil)
+	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
+	require.True(t, shouldContinueAlongKeyRoutes(ErrOpenAIFilesUnsupported), "multi-group smart routing must continue to next group when primary group lacks /v1/files")
+
+	// Multi-group regression: when Group A has every eligible account freshly marked
+	// Files unsupported and Group B has a capable API-key account, SelectAccountForOpenAIFilesAlongKeyRoutes
+	// must continue past Group A's ErrOpenAIFilesUnsupported fast-fail and select Group B
+	// for both video and non-video (PDF/JSONL) uploads.
+	groupBID := int64(240)
+	groupA := &Group{ID: groupID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	groupB := &Group{ID: groupBID, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true}
+	accGroupB := Account{
+		ID:          815,
+		Name:        "official-files-group-b",
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		Priority:    1,
+		Concurrency: 10,
+		GroupIDs:    []int64{groupBID},
+	}
+	multiSnap, _ := newSmartRouteCoreSnapshot([]*Group{groupA, groupB}, &accOAuth, &accAPI1, &accAPI2, &accGroupB)
+	svcMultiGroup := &OpenAIGatewayService{
+		schedulerSnapshot: multiSnap,
+		cache:             newStubSIWCRedisGatewayCache(nil),
+		rateLimitService:  &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	svcMultiGroup.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI1)
+	svcMultiGroup.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI2)
+
+	multiGroupKey := &APIKey{
+		ID:            102,
+		UserID:        1,
+		User:          &User{ID: 1, Status: StatusActive, AllowedGroups: []int64{groupID, groupBID}},
+		GroupID:       &gid,
+		Group:         groupA,
+		RouteGroupIDs: []int64{groupID, groupBID},
+	}
+	selMultiVid, _, routedVidKey, err := svcMultiGroup.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), multiGroupKey, "files-multi-vid", true, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selMultiVid)
+	require.Equal(t, accGroupB.ID, selMultiVid.Account.ID)
+	require.NotNil(t, routedVidKey)
+	require.Equal(t, groupBID, *routedVidKey.GroupID)
+
+	selMultiDoc, _, routedDocKey, err := svcMultiGroup.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), multiGroupKey, "files-multi-doc", false, nil)
+	require.NoError(t, err)
+	require.NotNil(t, selMultiDoc)
+	require.Equal(t, accGroupB.ID, selMultiDoc.Account.ID)
+	require.NotNil(t, routedDocKey)
+	require.Equal(t, groupBID, *routedDocKey.GroupID)
+
+	// When Group B also freshly confirms /v1/files is unsupported, multi-group selection
+	// exhausts both groups and returns ErrOpenAIFilesUnsupported.
+	svcMultiGroup.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accGroupB)
+	_, _, _, err = svcMultiGroup.SelectAccountForOpenAIFilesAlongKeyRoutes(context.Background(), multiGroupKey, "files-multi-all-unsup", false, nil)
+	require.ErrorIs(t, err, ErrOpenAIFilesUnsupported)
+
+	// A server video_read /v1/responses call (OpenAIEndpointCapabilityFilesResponses
+	// WITHOUT OpenAISIWCCapabilityFiles in reqMask) must NOT trigger ErrOpenAIFilesUnsupported.
+	serverVideoCtx := WithOpenAISIWCRequiredCapabilities(context.Background(), []byte(`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"server"}],"input":"hi"}`))
+	selResp, _, err := svc.SelectAccountWithSchedulerForCapability(
+		serverVideoCtx, &groupID, "", "server-video-ok", "gpt-6.3-astra", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFilesResponses, false, false, false, PlatformOpenAI,
+	)
+	require.NoError(t, err)
+	require.Equal(t, accAPI1.ID, selResp.Account.ID)
+
+	// Once openAIFilesFastRejectWindow elapses, selection fails open so upgraded upstreams self-heal.
+	capCache := svc.getOpenAISIWCCapabilityCache()
+	staleAt := time.Now().Add(-openAIFilesFastRejectWindow - time.Second)
+	capCache.mu.Lock()
+	for _, id := range []int64{accAPI1.ID, accAPI2.ID} {
+		e := capCache.entries[id]
+		e.filesRecordedAt = staleAt
+		capCache.entries[id] = e
+	}
+	capCache.mu.Unlock()
+	selReprobe, _, err := svc.SelectAccountWithSchedulerForCapability(
+		filesCtx, &groupID, "", "files-reprobe", "", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFiles, false, false, false, PlatformOpenAI,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, selReprobe)
+	svc.ObserveOpenAIFilesCapabilitySuccess(context.Background(), selReprobe.Account)
+	selHealed, _, err := svc.SelectAccountWithSchedulerForCapability(
+		filesCtx, &groupID, "", "files-healed", "", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFiles, false, false, false, PlatformOpenAI,
+	)
+	require.NoError(t, err)
+	require.Equal(t, selReprobe.Account.ID, selHealed.Account.ID)
+
+	// A Files mask reloaded from Redis carries no local freshness timestamp -> fails open.
+	cacheReloaded := newStubSIWCRedisGatewayCache(nil)
+	cacheReloaded.siwcMap[accAPI1.ID] = uint32(OpenAISIWCCapabilityFiles)
+	cacheReloaded.siwcMap[accAPI2.ID] = uint32(OpenAISIWCCapabilityFiles)
+	svcReloaded := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accAPI1, accAPI2}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accAPI1, accAPI2),
+		},
+		cache:            cacheReloaded,
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	selReloaded, _, err := svcReloaded.SelectAccountWithSchedulerForCapability(
+		filesCtx, &groupID, "", "files-reloaded", "", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFiles, false, false, false, PlatformOpenAI,
+	)
+	require.NoError(t, err)
+	require.Equal(t, accAPI1.ID, selReloaded.Account.ID)
+
+	// A transiently rate-limited capable API-key account must NOT cause false ErrOpenAIFilesUnsupported,
+	// whereas a persistently disabled account still allows fast-fail.
+	future := time.Now().Add(5 * time.Minute)
+	accRateLimited := accAPI2
+	accRateLimited.ID = 813
+	accRateLimited.RateLimitResetAt = &future
+	svcTransient := &OpenAIGatewayService{
+		accountRepo: &multimodalSchedulerTestRepo{
+			schedulerTestOpenAIAccountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{accAPI1, accRateLimited}},
+			extraRepo:                      newMultimodalProbeTestAccountRepo(accAPI1, accRateLimited),
+		},
+		cache:            newStubSIWCRedisGatewayCache(nil),
+		rateLimitService: &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	svcTransient.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI1)
+	_, _, errTransient := svcTransient.SelectAccountWithSchedulerForCapability(
+		filesCtx, &groupID, "", "files-transient", "", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFiles, false, false, false, PlatformOpenAI,
+	)
+	require.NotErrorIs(t, errTransient, ErrOpenAIFilesUnsupported)
+
+	accDisabled := accAPI2
+	accDisabled.ID = 814
+	accDisabled.Status = StatusDisabled
+	snapCache := &stubVideoReadSnapshotCache{
+		buckets: map[SchedulerBucket][]*Account{
+			{GroupID: groupID, Platform: PlatformOpenAI, Mode: SchedulerModeSingle}: {&accOAuth, &accAPI1, &accDisabled},
+		},
+	}
+	svcSnap := &OpenAIGatewayService{
+		schedulerSnapshot: NewSchedulerSnapshotService(snapCache, nil, nil, nil, &config.Config{}),
+		cache:             newStubSIWCRedisGatewayCache(nil),
+		rateLimitService:  &RateLimitService{settingService: &SettingService{settingRepo: settingRepo}},
+	}
+	svcSnap.RecordOpenAIFilesUnsupportedCapability(context.Background(), &accAPI1)
+	_, _, errSnap := svcSnap.SelectAccountWithSchedulerForCapability(
+		filesCtx, &groupID, "", "files-snap", "", nil,
+		OpenAIUpstreamTransportHTTPSSE, OpenAIEndpointCapabilityFiles, false, false, false, PlatformOpenAI,
+	)
+	require.ErrorIs(t, errSnap, ErrOpenAIFilesUnsupported)
 }

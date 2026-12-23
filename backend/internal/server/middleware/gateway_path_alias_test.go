@@ -59,6 +59,11 @@ func newGatewayPathAliasTestRouter() (*gin.Engine, *[]gatewayPathAliasSeen) {
 	router.POST("/chat/completions", record)
 	router.GET("/models", record)
 	router.GET("/models/:model", record)
+	router.POST("/files", record)
+	router.GET("/files", record)
+	router.GET("/files/:id", record)
+	router.DELETE("/files/:id", record)
+	router.GET("/files/:id/content", record)
 	router.POST("/v1/messages", record)
 	router.POST("/v1/messages/count_tokens", record)
 	router.POST("/v1/chat/completions", record)
@@ -67,6 +72,11 @@ func newGatewayPathAliasTestRouter() (*gin.Engine, *[]gatewayPathAliasSeen) {
 	router.OPTIONS("/v1/messages", record)
 	router.GET("/v1/models", record)
 	router.GET("/v1/models/:model", record)
+	router.POST("/v1/files", record)
+	router.GET("/v1/files", record)
+	router.GET("/v1/files/:id", record)
+	router.DELETE("/v1/files/:id", record)
+	router.GET("/v1/files/:id/content", record)
 	router.DELETE("/v1/images/batches/:id", record)
 	router.GET("/v1/usage", record)
 	router.GET("/v1/sub2api/billing", record)
@@ -498,6 +508,9 @@ func TestGatewayPathAliasRouteClassification(t *testing.T) {
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/v1/messages"},
 		{http.MethodGet, "/v1/models"},
+		{http.MethodPost, "/v1/files"},
+		{http.MethodGet, "/v1/files/file-123/content"},
+		{http.MethodPost, "/files"},
 		{http.MethodGet, "/v1beta/models"},
 		{http.MethodPost, "/antigravity/v1/messages"},
 		{http.MethodGet, "/antigravity/v1beta/models"},
@@ -612,6 +625,42 @@ func TestGatewayPathAliasCodexPrefixStripsAnyVersionCount(t *testing.T) {
 			require.Equal(t, tc.wantPrefix, got.AliasPref, "path=%q", tc.path)
 			require.Equal(t, tc.wantDupes, got.AliasDupes, "path=%q", tc.path)
 			require.Equal(t, `{"model":"gpt-5"}`, got.Body, "body 必须原样保留")
+		})
+	}
+}
+
+func TestGatewayPathAliasFilesEndpointFolding(t *testing.T) {
+	cases := []struct {
+		method    string
+		path      string
+		wantPath  string
+		wantAlias bool
+		wantRule  PathAliasRule
+	}{
+		{http.MethodPost, "/v1/files", "/v1/files", false, ""},
+		{http.MethodPost, "/v1/v1/files", "/v1/files", true, PathAliasRuleDuplicateVersionPrefix},
+		{http.MethodGet, "/v1/v1/files", "/v1/files", true, PathAliasRuleDuplicateVersionPrefix},
+		{http.MethodGet, "/v1/v1/files/file-123", "/v1/files/file-123", true, PathAliasRuleDuplicateVersionPrefix},
+		{http.MethodDelete, "/v1/v1/files/file-123", "/v1/files/file-123", true, PathAliasRuleDuplicateVersionPrefix},
+		{http.MethodGet, "/v1/v1/files/file-123/content", "/v1/files/file-123/content", true, PathAliasRuleDuplicateVersionPrefix},
+		{http.MethodPost, "/files", "/v1/files", true, PathAliasRuleMissingVersionPrefix},
+		{http.MethodGet, "/files/file-123", "/v1/files/file-123", true, PathAliasRuleMissingVersionPrefix},
+		{http.MethodGet, "/files/file-123/content", "/files/file-123/content", false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method+"_"+strings.ReplaceAll(tc.path, "/", "_"), func(t *testing.T) {
+			router, seen := newGatewayPathAliasTestRouter()
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader("payload"))
+			w := httptest.NewRecorder()
+			GatewayPathAlias(router).ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code, "path=%q body=%s", tc.path, w.Body.String())
+			require.Len(t, *seen, 1, "path=%q", tc.path)
+			got := (*seen)[0]
+			require.Equal(t, tc.wantPath, got.Path)
+			require.Equal(t, tc.wantAlias, got.HasAlias)
+			require.Equal(t, tc.wantRule, got.AliasRule)
+			require.Equal(t, "payload", got.Body)
 		})
 	}
 }

@@ -46,6 +46,7 @@ var gatewayEndpointSegments = map[string]bool{
 	"completions":    true,
 	"embeddings":     true,
 	"models":         true,
+	"files":          true,
 	"images":         true,
 	"videos":         true,
 	"usage":          true,

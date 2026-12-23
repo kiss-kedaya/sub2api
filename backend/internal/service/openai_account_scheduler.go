@@ -2745,14 +2745,31 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	if !openAISIWCCapabilityGateVetoedAny(ctx) && !s.getOpenAISIWCCapabilityCache().hasAnyUnsupported(reqMask, time.Now()) {
 		return selection, decision, err
 	}
+	// When every eligible account in the group has recently confirmed it does
+	// not support /v1/files, fail fast with ErrOpenAIFilesUnsupported instead
+	// of failing open and re-uploading large payloads to known rejecters. After
+	// openAIFilesFastRejectWindow elapses, one fail-open probe runs automatically
+	// so upgraded upstreams self-heal.
+	if (requiredCapability == OpenAIEndpointCapabilityFiles || requiredCapability == OpenAIEndpointCapabilityFilesResponses) &&
+		reqMask&OpenAISIWCCapabilityFiles != 0 &&
+		openAISIWCCapabilityGateAllVetoedByFreshFiles(ctx) &&
+		s.allOpenAIConfiguredAccountsFreshFilesUnsupported(ctx, groupID, platform, requestedModel, requiredCapability) {
+		return nil, decision, ErrOpenAIFilesUnsupported
+	}
 	// When every candidate account in the group has recently confirmed it does
-	// not support native Responses video_read, fail fast with a dedicated error
-	// instead of failing open into slow upstream rejection loops behind SSE
-	// keepalive headers. After openAIVideoReadFastRejectWindow elapses, one
-	// fail-open probe runs automatically so upgraded upstreams self-heal.
+	// not support native Responses video_read (server or client execution, tracked
+	// independently), fail fast with a dedicated error instead of failing open
+	// into slow upstream rejection loops behind SSE keepalive headers. After
+	// openAIVideoReadFastRejectWindow elapses, one fail-open probe runs
+	// automatically so upgraded upstreams self-heal.
 	if reqMask&OpenAISIWCCapabilityVideoRead != 0 &&
 		openAISIWCCapabilityGateAllVetoedByFreshVideoRead(ctx) &&
-		s.allOpenAIConfiguredAccountsFreshVideoReadUnsupported(ctx, groupID, platform, requestedModel) {
+		s.allOpenAIConfiguredAccountsFreshVideoReadUnsupported(ctx, groupID, platform, requestedModel, requiredCapability) {
+		return nil, decision, ErrOpenAIVideoReadUnsupported
+	}
+	if reqMask&OpenAISIWCCapabilityVideoReadClient != 0 &&
+		openAISIWCCapabilityGateAllVetoedByFreshVideoReadClient(ctx) &&
+		s.allOpenAIConfiguredAccountsFreshVideoReadClientUnsupported(ctx, groupID, platform, requestedModel, requiredCapability) {
 		return nil, decision, ErrOpenAIVideoReadUnsupported
 	}
 	// Mirror video_read fast-fail for audio/video-only groups: once every
@@ -2762,7 +2779,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerSIWCCapabilityFallback(
 	// falling back across groups).
 	if reqMask&OpenAISIWCCapabilityAudioVideo != 0 &&
 		openAISIWCCapabilityGateAllVetoedByFreshAudioVideo(ctx) &&
-		s.allOpenAIConfiguredAccountsFreshAudioVideoUnsupported(ctx, groupID, platform, requestedModel) {
+		s.allOpenAIConfiguredAccountsFreshAudioVideoUnsupported(ctx, groupID, platform, requestedModel, requiredCapability) {
 		return nil, decision, ErrOpenAIAudioVideoUnsupported
 	}
 	s.logOpenAISIWCCapabilityFailOpen(requestedModel, reqMask)

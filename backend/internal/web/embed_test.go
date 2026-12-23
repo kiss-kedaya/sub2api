@@ -701,6 +701,9 @@ func TestEmbeddedFrontendBypassesBareVideoAPIRoutes(t *testing.T) {
 		"/videos/edits",
 		"/videos/extensions",
 		"/videos/request-123",
+		"/files",
+		"/files/file-123",
+		"/files/file-123/content",
 		"/models",
 		"/chat/completions",
 		"/messages",
@@ -709,6 +712,7 @@ func TestEmbeddedFrontendBypassesBareVideoAPIRoutes(t *testing.T) {
 	} {
 		require.True(t, shouldBypassEmbeddedFrontend(path), "path=%s", path)
 	}
+	require.False(t, shouldBypassEmbeddedFrontend("/files-manager"))
 }
 
 func TestNewFrontendServer(t *testing.T) {
@@ -812,6 +816,8 @@ func TestServeEmbeddedFrontend(t *testing.T) {
 			"/antigravity/test",
 			"/setup/init",
 			"/health",
+			"/files",
+			"/files/file-123/content",
 			"/responses",
 			"/responses/compact",
 		}
@@ -944,6 +950,11 @@ func TestSPADeployContract(t *testing.T) {
 			"/api/v1/auth/login",
 			"/v1/chat/completions",
 			"/v1/responses",
+			"/v1/files",
+			"/v1/files/file-123/content",
+			"/files",
+			"/files/file-123",
+			"/files/file-123/content",
 			"/v1/usage/me",
 			"/usage/me",
 			"/v1beta/models",
