@@ -30,6 +30,7 @@ type Pool struct {
 	client       *http.Client
 	verification *verificationPolicy
 	health       *endpointHealthTracker
+	chainProofs  *chainProofCache
 	// autoBatch enables transparent JSON-RPC 2.0 batching in scanner verification
 	// paths. Enabled by default on production NewPool; NewPoolWithHTTPClient
 	// test fixtures opt in via SetAutoBatch(true) so single-object mock servers
@@ -85,11 +86,13 @@ func (p *Pool) AutoBatchEnabled() bool {
 // In-flight work cannot combine an automatic list with a newer manual policy.
 func (p *Pool) Snapshot() *Pool {
 	health := p.healthTracker() // before the read lock: it takes the write lock
+	proofs := p.chainProofCache()
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	snapshot := NewPoolWithHTTPClient(strings.Join(p.endpoints, ","), p.client)
 	snapshot.verification = p.verification
 	snapshot.health = health
+	snapshot.chainProofs = proofs
 	snapshot.chainID.Store(p.chainID.Load())
 	snapshot.autoBatch.Store(p.autoBatch.Load())
 	return snapshot
@@ -99,16 +102,19 @@ func (p *Pool) Snapshot() *Pool {
 // original transport, including public-address validation and DNS pinning.
 func (p *Pool) WithEndpoints(endpoints string) *Pool {
 	health := p.healthTracker()
+	proofs := p.chainProofCache()
 	p.mu.RLock()
 	policy := p.verification
 	p.mu.RUnlock()
 	snapshot := NewPoolWithHTTPClient(endpoints, p.client)
 	snapshot.verification = policy // immutable policy, including for single-node verification
-	// One health record per endpoint for the life of the worker. Every scan pass
-	// derives its own pool; with a tracker per derived pool a node that just said
-	// "daily limit reached" was forgotten at the next pass (five seconds later)
-	// and asked again, and so were the span limits the pool had learned.
+	// One health record and chain-proof cache per endpoint for the life of the
+	// worker. Every scan pass derives its own pool; with a tracker per derived
+	// pool a node that just proved its chain or said "daily limit reached" was
+	// forgotten at the next pass (five seconds later) and asked again, and so
+	// were the span limits the pool had learned.
 	snapshot.health = health
+	snapshot.chainProofs = proofs
 	snapshot.chainID.Store(p.chainID.Load())
 	snapshot.autoBatch.Store(p.autoBatch.Load())
 	return snapshot
@@ -424,6 +430,24 @@ func (p *Pool) healthTracker() *endpointHealthTracker {
 		p.health = newEndpointHealthTracker()
 	}
 	return p.health
+}
+
+// chainProofCache lazily initialises the pool-scoped eth_chainId proof cache so
+// derived snapshots share proofs for the life of one pool lineage while
+// independent pools stay isolated.
+func (p *Pool) chainProofCache() *chainProofCache {
+	p.mu.RLock()
+	cache := p.chainProofs
+	p.mu.RUnlock()
+	if cache != nil {
+		return cache
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.chainProofs == nil {
+		p.chainProofs = newChainProofCache()
+	}
+	return p.chainProofs
 }
 
 // Call runs one JSON-RPC method, rotating endpoints on transport, RPC, or

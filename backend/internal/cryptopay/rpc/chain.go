@@ -5,9 +5,77 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
+
+const maxChainProofCacheEntries = 4096
+
+type chainProofEntry struct {
+	err   error
+	until time.Time
+}
+
+// chainProofCache remembers per-endpoint eth_chainId verification outcomes for
+// one Pool lineage (shared across Snapshot/WithEndpoints derivatives and
+// isolated from independent pools). Scoping proofs to the pool prevents
+// unrelated tests or temporary pools from poisoning one another when ephemeral
+// localhost ports are reused, while keeping long-lived production pools cached
+// across scan passes and endpoint reloads.
+type chainProofCache struct {
+	mu    sync.Mutex
+	byKey map[string]chainProofEntry
+}
+
+func newChainProofCache() *chainProofCache {
+	return &chainProofCache{byKey: make(map[string]chainProofEntry)}
+}
+
+func chainProofKey(chain, endpoint string) string { return chain + "|" + endpoint }
+
+// CachedChainProof returns a non-expired chain verification outcome cached on
+// this pool lineage for (chain, endpoint) at now.
+func (p *Pool) CachedChainProof(chain, endpoint string, now time.Time) (error, bool) {
+	if p == nil {
+		return nil, false
+	}
+	cache := p.chainProofCache()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	entry, ok := cache.byKey[chainProofKey(chain, endpoint)]
+	if !ok || !now.Before(entry.until) {
+		return nil, false
+	}
+	return entry.err, true
+}
+
+// StoreChainProof records a chain verification outcome for (chain, endpoint)
+// on this pool lineage for ttl starting at now.
+func (p *Pool) StoreChainProof(chain, endpoint string, err error, now time.Time, ttl time.Duration) {
+	if p == nil || ttl <= 0 {
+		return
+	}
+	cache := p.chainProofCache()
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	key := chainProofKey(chain, endpoint)
+	if _, exists := cache.byKey[key]; !exists && len(cache.byKey) >= maxChainProofCacheEntries {
+		for k, v := range cache.byKey {
+			if !now.Before(v.until) {
+				delete(cache.byKey, k)
+			}
+		}
+		if len(cache.byKey) >= maxChainProofCacheEntries {
+			cache.byKey = make(map[string]chainProofEntry)
+		}
+	}
+	cache.byKey[key] = chainProofEntry{
+		err:   err,
+		until: now.Add(ttl),
+	}
+}
 
 // ForChain verifies EACH endpoint before it may serve a money-moving job.
 // A successful probe on one rotating endpoint cannot authorize the others.

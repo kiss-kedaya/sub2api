@@ -754,42 +754,52 @@ func effectiveChainProofTTL() time.Duration {
 	return chainProofTTL
 }
 
-// proofClock is a seam for tests.
-var proofClock = time.Now
+// proofClock is a seam for tests. Guarded by proofClockMu so concurrent
+// verifiedChainPool workers and test setup/teardown stay race-free.
+var (
+	proofClockMu sync.RWMutex
+	proofClock   = time.Now
+)
+
+func nowProofClock() time.Time {
+	proofClockMu.RLock()
+	fn := proofClock
+	proofClockMu.RUnlock()
+	return fn()
+}
+
+func setProofClock(fn func() time.Time) func() time.Time {
+	proofClockMu.Lock()
+	previous := proofClock
+	proofClock = fn
+	proofClockMu.Unlock()
+	return previous
+}
 
 type chainProof struct {
-	err   error // nil: proved to serve the chain
-	until time.Time
+	err error // nil: proved to serve the chain
 }
 
-var chainProofs = struct {
-	sync.Mutex
-	byKey map[string]chainProof
-}{byKey: make(map[string]chainProof)}
-
-func chainProofKey(chain, endpoint string) string { return chain + "|" + endpoint }
-
-func cachedChainProof(chain, endpoint string) (chainProof, bool) {
-	chainProofs.Lock()
-	defer chainProofs.Unlock()
-	proof, ok := chainProofs.byKey[chainProofKey(chain, endpoint)]
-	if !ok || !proofClock().Before(proof.until) {
+// Chain proofs are cached on the rpc.Pool lineage (shared across Snapshot /
+// WithEndpoints derivatives, isolated from independent pools) rather than in a
+// process-wide map. Production workers keep one long-lived Pool per chain and
+// retain full 5m success / 10s failure caching across scan passes, while
+// unrelated tests or temporary pools cannot poison each other on reused
+// localhost ephemeral ports.
+func cachedChainProof(pool *rpc.Pool, chain, endpoint string) (chainProof, bool) {
+	err, ok := pool.CachedChainProof(chain, endpoint, nowProofClock())
+	if !ok {
 		return chainProof{}, false
 	}
-	return proof, true
+	return chainProof{err: err}, true
 }
 
-func storeChainProof(chain, endpoint string, err error) {
+func storeChainProof(pool *rpc.Pool, chain, endpoint string, err error) {
 	ttl := effectiveChainProofTTL()
 	if err != nil {
 		ttl = chainProofFailTTL
 	}
-	chainProofs.Lock()
-	defer chainProofs.Unlock()
-	if len(chainProofs.byKey) > 4096 { // endpoints come from config; this is only a backstop
-		chainProofs.byKey = make(map[string]chainProof)
-	}
-	chainProofs.byKey[chainProofKey(chain, endpoint)] = chainProof{err: err, until: proofClock().Add(ttl)}
+	pool.StoreChainProof(chain, endpoint, err, nowProofClock(), ttl)
 }
 
 // Pool.Call rotates endpoints for every request. Checking chainId on just
@@ -813,13 +823,13 @@ func verifiedChainPool(ctx context.Context, pool *rpc.Pool, chain string) (*rpc.
 				errs[index] = verifyChain(probe, pool.WithEndpoints(configured[index]), chain)
 				verified[index] = errs[index] == nil
 				if probe.Err() == nil { // an answer cut short by our own deadline proves nothing
-					storeChainProof(chain, configured[index], errs[index])
+					storeChainProof(pool, chain, configured[index], errs[index])
 				}
 			}
 		}()
 	}
 	for index := range configured {
-		if proof, ok := cachedChainProof(chain, configured[index]); ok {
+		if proof, ok := cachedChainProof(pool, chain, configured[index]); ok {
 			errs[index] = proof.err
 			verified[index] = proof.err == nil
 			continue
