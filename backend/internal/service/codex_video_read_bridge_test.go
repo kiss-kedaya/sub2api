@@ -733,3 +733,65 @@ func TestTryExecuteUpstreamVideoReadBridge_OAuthMCPEndToEndAndRuntime32001(t *te
 		require.ErrorAs(t, err, &turnErr)
 	})
 }
+
+type stubVideoOptInAccountRepo struct {
+	AccountRepository
+	calls    atomic.Int32
+	mu       sync.Mutex
+	accounts []Account
+}
+
+func (r *stubVideoOptInAccountRepo) ListModelAvailabilityCandidates(_ context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
+	r.calls.Add(1)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]Account, len(r.accounts))
+	copy(out, r.accounts)
+	return out, nil
+}
+
+func TestHasGroupUpstreamVideoReadBridgeAccount_CachesAndInvalidates(t *testing.T) {
+	gid := int64(88)
+	apiKey := &APIKey{ID: 1, GroupID: &gid}
+	cfg := &config.Config{}
+	cfg.Gateway.VideoBridgeEnabled = true
+	cfg.Gateway.VideoBridgeMode = "auto"
+
+	repo := &stubVideoOptInAccountRepo{
+		accounts: []Account{
+			{
+				ID:       101,
+				Platform: PlatformOpenAI,
+				Type:     AccountTypeAPIKey,
+				Status:   StatusActive,
+				Extra:    map[string]any{}, // API-Key without explicit opt-in is ineligible
+			},
+		},
+	}
+	svc := &OpenAIGatewayService{
+		cfg:         cfg,
+		accountRepo: repo,
+	}
+
+	require.False(t, svc.HasGroupUpstreamVideoReadBridgeAccount(context.Background(), apiKey))
+	require.False(t, svc.HasGroupUpstreamVideoReadBridgeAccount(context.Background(), apiKey))
+	require.Equal(t, int32(1), repo.calls.Load(), "second call must hit the 30s group opt-in cache")
+
+	// Opt in an API-Key account and invalidate cache.
+	repo.mu.Lock()
+	repo.accounts = append(repo.accounts, Account{
+		ID:       102,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+		Extra: map[string]any{
+			CodexVideoReadBridgeExtraKey: "force_on",
+		},
+	})
+	repo.mu.Unlock()
+	svc.InvalidateVideoOptInCache()
+
+	require.True(t, svc.HasGroupUpstreamVideoReadBridgeAccount(context.Background(), apiKey))
+	require.True(t, svc.HasGroupUpstreamVideoReadBridgeAccount(context.Background(), apiKey))
+	require.Equal(t, int32(2), repo.calls.Load(), "invalidation must reload once and cache positive result")
+}

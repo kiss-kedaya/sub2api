@@ -596,6 +596,50 @@ func (s *OpenAIGatewayService) listPersistentOpenAIVideoCandidates(ctx context.C
 	return nil, nil
 }
 
+// HasGroupUpstreamVideoReadBridgeAccount reports (via the singleflight-backed
+// 30s group opt-in cache) whether the caller's group has at least one active,
+// enabled OpenAI direct OAuth or explicitly opted-in API-key account eligible
+// for upstream video_read bridging (L3 API-Key relay / L4 OAuth MCP).
+func (s *OpenAIGatewayService) HasGroupUpstreamVideoReadBridgeAccount(ctx context.Context, apiKey *APIKey) bool {
+	if s == nil || !s.globalUpstreamVideoBridgeAllowed() || !s.hasManagedOpenAIAccountSelector() {
+		return false
+	}
+	var groupID *int64
+	if apiKey != nil {
+		groupID = apiKey.GroupID
+	}
+	key := openAIVideoOptInCacheKey{
+		sharedPool: s.cfg != nil && s.cfg.RunMode == config.RunModeSimple,
+	}
+	if groupID != nil && !key.sharedPool {
+		key.groupID = *groupID
+		key.hasGroup = true
+	}
+	return s.openaiVideoOptInCache.getOrLoad(key, func() (bool, bool) {
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(baseCtx), 5*time.Second)
+		defer cancel()
+		accounts, err := s.listPersistentOpenAIVideoCandidates(loadCtx, groupID)
+		if err != nil {
+			return false, false
+		}
+		for i := range accounts {
+			acc := &accounts[i]
+			if !acc.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
+				continue
+			}
+			if !s.IsCodexVideoReadBridgeEnabled(loadCtx, acc, apiKey) {
+				continue
+			}
+			return true, true
+		}
+		return false, true
+	})
+}
+
 // OpenAIVideoReadLacksCompatibleCredential reports whether the caller's group
 // has persistently configured OpenAI accounts, none of which is an enabled
 // direct OAuth or opted-in API key credential capable of executing upstream

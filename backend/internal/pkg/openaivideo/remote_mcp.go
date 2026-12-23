@@ -112,7 +112,7 @@ func NewSafeHTTPDoFunc(timeout time.Duration) HTTPDoFunc {
 		return http.ErrUseLastResponse
 	}
 	return func(req *http.Request) (*http.Response, error) {
-		resp, err := client.Do(req)
+		resp, err := client.Do(req) //nolint:gosec // G704: client 使用 urlvalidator.NewSafeHTTPClient（禁私网/禁 HTTP/禁重定向），且调用方已对远程 URL 做域名白名单与校验
 		if err != nil {
 			return nil, err
 		}

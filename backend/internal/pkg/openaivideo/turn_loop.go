@@ -198,10 +198,7 @@ func IsAccountNeutralError(err error) bool {
 		return true
 	}
 	var turnErr TurnError
-	if errors.As(err, &turnErr) {
-		return true
-	}
-	return false
+	return errors.As(err, &turnErr)
 }
 
 // VideoFailure normalizes errors returned from upload, frame inspection, or
@@ -934,7 +931,6 @@ func (t *Turn) Prepare(ctx context.Context, finalPayload []byte) error {
 			defer release()
 		}
 		ref, err := t.viewer.Upload(ctx, data, model.String())
-		data = nil
 		if err != nil || ref == "" {
 			return VideoFailure(ctx, err)
 		}
