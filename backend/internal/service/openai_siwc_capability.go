@@ -1186,6 +1186,18 @@ func isExplicitRouteWideAudioVideoRejection(reqMask OpenAISIWCCapabilityMask, re
 		reqMask&OpenAISIWCCapabilityUnsupportedInput == 0
 }
 
+// isExplicitAudioRejectionEvidence reports whether an upstream rejection carries
+// genuine audio/video rejection evidence (either a model/route unsupported-audio
+// error or an explicit route-wide SIWC/Codex audio/video rejection), as opposed
+// to conservatively inheriting OpenAISIWCCapabilityAudioVideo when a request was
+// rejected for an unrelated capability (e.g. tool_search or agent_message).
+func isExplicitAudioRejectionEvidence(reqMask OpenAISIWCCapabilityMask, statusCode int, responseBody []byte) bool {
+	if isOpenAIUnsupportedAudioInputError(statusCode, responseBody) {
+		return true
+	}
+	return isExplicitRouteWideAudioVideoRejection(reqMask, responseBody)
+}
+
 type openAISIWCRequiredCapabilitiesCtxKey struct{}
 type openAISIWCCapabilityBypassCtxKey struct{}
 type openAISIWCCapabilityGateCtxKey struct{}
@@ -1425,6 +1437,7 @@ type openAISIWCCapabilityEntry struct {
 	videoReadRecordedAt       time.Time
 	videoReadClientRecordedAt time.Time
 	audioVideoRecordedAt      time.Time
+	audioRejectionConfirmed   bool
 	filesRecordedAt           time.Time
 	lastTouched               time.Time
 	lastExtraSyncAt           time.Time
@@ -1527,14 +1540,49 @@ func (c *openAISIWCCapabilityCache) getWithFastRejectFreshness(accountID int64, 
 	return mask, true, freshMask
 }
 
+func (c *openAISIWCCapabilityCache) hasConfirmedAudioRejection(accountID int64, now time.Time) bool {
+	if c == nil || accountID <= 0 || c.entryCount.Load() == 0 {
+		return false
+	}
+	c.mu.RLock()
+	entry, ok := c.entries[accountID]
+	c.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	if !now.Before(entry.expiresAt) {
+		c.mu.Lock()
+		if current, exists := c.entries[accountID]; exists && !now.Before(current.expiresAt) {
+			delete(c.entries, accountID)
+			c.entryCount.Store(int32(len(c.entries)))
+		}
+		c.mu.Unlock()
+		return false
+	}
+	if entry.isMiss {
+		return false
+	}
+	return entry.mask&OpenAISIWCCapabilityAudioVideo != 0 && entry.audioRejectionConfirmed
+}
+
 func (c *openAISIWCCapabilityCache) recordUnsupported(accountID int64, mask OpenAISIWCCapabilityMask, now time.Time) OpenAISIWCCapabilityMask {
-	return c.recordUnsupportedWithFreshness(accountID, mask, mask&(OpenAISIWCCapabilityVideoRead|OpenAISIWCCapabilityVideoReadClient), now)
+	return c.recordUnsupportedWithEvidence(accountID, mask, mask&(OpenAISIWCCapabilityVideoRead|OpenAISIWCCapabilityVideoReadClient), false, now)
 }
 
 func (c *openAISIWCCapabilityCache) recordUnsupportedWithFreshness(
 	accountID int64,
 	mask OpenAISIWCCapabilityMask,
 	freshMask OpenAISIWCCapabilityMask,
+	now time.Time,
+) OpenAISIWCCapabilityMask {
+	return c.recordUnsupportedWithEvidence(accountID, mask, freshMask, freshMask&OpenAISIWCCapabilityAudioVideo != 0, now)
+}
+
+func (c *openAISIWCCapabilityCache) recordUnsupportedWithEvidence(
+	accountID int64,
+	mask OpenAISIWCCapabilityMask,
+	freshMask OpenAISIWCCapabilityMask,
+	audioRejected bool,
 	now time.Time,
 ) OpenAISIWCCapabilityMask {
 	if c == nil || accountID <= 0 || mask == 0 {
@@ -1545,6 +1593,7 @@ func (c *openAISIWCCapabilityCache) recordUnsupportedWithFreshness(
 
 	merged := mask
 	var lastExtraSyncAt, nativeExp, videoReadRecordedAt, videoReadClientRecordedAt, audioVideoRecordedAt, filesRecordedAt time.Time
+	var audioRejectionConfirmed bool
 	if existing, ok := c.entries[accountID]; ok && !existing.isMiss && now.Before(existing.expiresAt) {
 		existingMask := existing.mask
 		if existingMask&OpenAISIWCCapabilityNativeCompaction != 0 &&
@@ -1562,6 +1611,7 @@ func (c *openAISIWCCapabilityCache) recordUnsupportedWithFreshness(
 		}
 		if existingMask&OpenAISIWCCapabilityAudioVideo != 0 {
 			audioVideoRecordedAt = existing.audioVideoRecordedAt
+			audioRejectionConfirmed = existing.audioRejectionConfirmed
 		}
 		if existingMask&OpenAISIWCCapabilityFiles != 0 {
 			filesRecordedAt = existing.filesRecordedAt
@@ -1583,6 +1633,9 @@ func (c *openAISIWCCapabilityCache) recordUnsupportedWithFreshness(
 	if freshMask&OpenAISIWCCapabilityAudioVideo != 0 {
 		audioVideoRecordedAt = now
 	}
+	if audioRejected && mask&OpenAISIWCCapabilityAudioVideo != 0 {
+		audioRejectionConfirmed = true
+	}
 	if freshMask&OpenAISIWCCapabilityFiles != 0 {
 		filesRecordedAt = now
 	}
@@ -1593,6 +1646,7 @@ func (c *openAISIWCCapabilityCache) recordUnsupportedWithFreshness(
 		videoReadRecordedAt:       videoReadRecordedAt,
 		videoReadClientRecordedAt: videoReadClientRecordedAt,
 		audioVideoRecordedAt:      audioVideoRecordedAt,
+		audioRejectionConfirmed:   audioRejectionConfirmed,
 		filesRecordedAt:           filesRecordedAt,
 		lastTouched:               now,
 		lastExtraSyncAt:           lastExtraSyncAt,
@@ -1653,12 +1707,14 @@ func (c *openAISIWCCapabilityCache) recordSyntheticCompaction(
 
 	merged = OpenAISIWCCapabilityNativeCompaction
 	var lastExtraSyncAt, videoReadRecordedAt, videoReadClientRecordedAt, audioVideoRecordedAt, filesRecordedAt time.Time
+	var audioRejectionConfirmed bool
 	if validExisting {
 		merged |= existing.mask
 		lastExtraSyncAt = existing.lastExtraSyncAt
 		videoReadRecordedAt = existing.videoReadRecordedAt
 		videoReadClientRecordedAt = existing.videoReadClientRecordedAt
 		audioVideoRecordedAt = existing.audioVideoRecordedAt
+		audioRejectionConfirmed = existing.audioRejectionConfirmed
 		filesRecordedAt = existing.filesRecordedAt
 	}
 	shouldSync = !hadBit || shouldLog
@@ -1670,6 +1726,7 @@ func (c *openAISIWCCapabilityCache) recordSyntheticCompaction(
 		videoReadRecordedAt:       videoReadRecordedAt,
 		videoReadClientRecordedAt: videoReadClientRecordedAt,
 		audioVideoRecordedAt:      audioVideoRecordedAt,
+		audioRejectionConfirmed:   audioRejectionConfirmed,
 		filesRecordedAt:           filesRecordedAt,
 		lastTouched:               now,
 		lastExtraSyncAt:           lastExtraSyncAt,
@@ -1764,6 +1821,7 @@ func (c *openAISIWCCapabilityCache) clearBits(accountID int64, clearMask OpenAIS
 		}
 		if clearMask&OpenAISIWCCapabilityAudioVideo != 0 {
 			existing.audioVideoRecordedAt = time.Time{}
+			existing.audioRejectionConfirmed = false
 		}
 		if clearMask&OpenAISIWCCapabilityFiles != 0 {
 			existing.filesRecordedAt = time.Time{}
@@ -1875,7 +1933,8 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 	if detected&OpenAISIWCCapabilityAudioVideo != 0 && isExplicitRouteWideAudioVideoRejection(reqMask, responseBody) {
 		freshMask |= OpenAISIWCCapabilityAudioVideo
 	}
-	merged := cache.recordUnsupportedWithFreshness(account.ID, detected, freshMask, now)
+	audioRejected := detected&OpenAISIWCCapabilityAudioVideo != 0 && isExplicitAudioRejectionEvidence(reqMask, statusCode, responseBody)
+	merged := cache.recordUnsupportedWithEvidence(account.ID, detected, freshMask, audioRejected, now)
 	slog.Info("openai_siwc_capability_auto_detected_unsupported",
 		"account_id", account.ID,
 		"detected", detected.String(),
@@ -2213,6 +2272,122 @@ func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshVideoReadClientUn
 
 func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshAudioVideoUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string, requiredCapability OpenAIEndpointCapability) bool {
 	return s.allOpenAIConfiguredAccountsFreshCapabilityUnsupported(ctx, groupID, platform, requestedModel, requiredCapability, OpenAISIWCCapabilityAudioVideo)
+}
+
+func (s *OpenAIGatewayService) lookupAccountAudioRejectionConfirmed(accountID int64) bool {
+	if s == nil || accountID <= 0 {
+		return false
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	if cache == nil {
+		return false
+	}
+	return cache.hasConfirmedAudioRejection(accountID, time.Now())
+}
+
+// AccountHasAudioVideoUnsupported reports whether account currently has
+// confirmed audio/video rejection evidence in the local SIWC capability cache
+// (ignoring conservatively inherited AudioVideo bits from unrelated rejections
+// such as tool_search).
+func (s *OpenAIGatewayService) AccountHasAudioVideoUnsupported(ctx context.Context, account *Account) bool {
+	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
+		return false
+	}
+	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return false
+	}
+	return s.lookupAccountAudioRejectionConfirmed(account.ID)
+}
+
+// allOpenAIConfiguredAccountsAudioVideoUnsupported reports whether at least one
+// configured active schedulable OpenAI account in groupID supports the
+// requested model and capability and every such account currently carries
+// confirmed audio/video rejection evidence (ignoring conservatively inherited
+// AudioVideo bits from unrelated tool/input rejections). Used strictly by video
+// bridges to avoid repeated 400 round-trips on subsequent frames-only turns;
+// never used to reject direct non-video audio.
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsAudioVideoUnsupported(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+) bool {
+	if s == nil || !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return false
+	}
+	accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, platform)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	eligible := 0
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformOpenAI {
+			return false
+		}
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if requiredCapability != "" && !account.SupportsOpenAIEndpointCapability(requiredCapability) {
+			continue
+		}
+		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
+			continue
+		}
+		eligible++
+		if !s.lookupAccountAudioRejectionConfirmed(account.ID) {
+			return false
+		}
+	}
+	return eligible > 0
+}
+
+// HasRemainingAudioCapableAccountInGroup reports whether groupID still contains
+// at least one active, schedulable OpenAI account (outside excludedIDs) that
+// supports requestedModel + requiredCapability and does not currently have
+// confirmed audio/video rejection evidence.
+func (s *OpenAIGatewayService) HasRemainingAudioCapableAccountInGroup(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+	excludedIDs map[int64]struct{},
+) bool {
+	if s == nil {
+		return false
+	}
+	accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, platform)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	checkCap := s.isOpenAICapabilityAutoDetectEnabled(ctx)
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformOpenAI {
+			continue
+		}
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if excludedIDs != nil {
+			if _, excluded := excludedIDs[account.ID]; excluded {
+				continue
+			}
+		}
+		if requiredCapability != "" && !account.SupportsOpenAIEndpointCapability(requiredCapability) {
+			continue
+		}
+		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
+			continue
+		}
+		if checkCap && s.lookupAccountAudioRejectionConfirmed(account.ID) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshFilesUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string, requiredCapability OpenAIEndpointCapability) bool {

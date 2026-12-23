@@ -725,6 +725,19 @@ func WithMediaInputTokenFloor(ctx context.Context, floor int) context.Context {
 	return context.WithValue(ctx, mediaInputTokenFloorCtxKey{}, floor)
 }
 
+// WithReplacedMediaInputTokenFloor unconditionally sets the calibrated media
+// input token floor on ctx (including lowering or clearing it to 0 when bridged
+// audio is stripped during frames-only fallback).
+func WithReplacedMediaInputTokenFloor(ctx context.Context, floor int) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if floor < 0 {
+		floor = 0
+	}
+	return context.WithValue(ctx, mediaInputTokenFloorCtxKey{}, floor)
+}
+
 // MediaInputTokenFloorFromContext returns the calibrated media input token
 // floor attached to ctx, or 0 when absent.
 func MediaInputTokenFloorFromContext(ctx context.Context) int {

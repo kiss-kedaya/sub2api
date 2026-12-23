@@ -711,6 +711,12 @@ func BuildResourceLimitedCommand(nicePath, prlimitPath string, maxASBytes int64,
 // extracts 8-16 adaptive JPEG frames (<=768px, -q:v 5, -fps_mode vfr) and, when
 // probe.HasAudio is true, mono 16kHz 32kbps MP3 audio (capped at 600s / 8 MiB).
 func BuildFFmpegArgs(inPath, jobDir string, probe VideoProbeInfo) ([]string, int) {
+	return BuildFFmpegArgsWithOptions(inPath, jobDir, probe, true)
+}
+
+// BuildFFmpegArgsWithOptions mirrors BuildFFmpegArgs while allowing callers to
+// omit audio extraction (frames-only mode) when includeAudio is false.
+func BuildFFmpegArgsWithOptions(inPath, jobDir string, probe VideoProbeInfo, includeAudio bool) ([]string, int) {
 	videoDurSec := probe.effectiveVideoDurationSec()
 	targetFrames := AdaptiveFrameCount(videoDurSec)
 	sampleFPS := computeSampleFPS(videoDurSec, probe.AvgFPS, targetFrames)
@@ -742,7 +748,7 @@ func BuildFFmpegArgs(inPath, jobDir string, probe VideoProbeInfo) ([]string, int
 		filepath.Join(jobDir, "frame_%02d.jpg"),
 	}
 
-	if probe.HasAudio {
+	if includeAudio && probe.HasAudio {
 		args = append(args,
 			"-map", fmt.Sprintf("0:%d", probe.AudioStreamIndex),
 			"-vn",
@@ -808,6 +814,21 @@ func (b *FFmpegBridge) ExtractFromStream(
 	declaredBytes int64,
 	streamInput func(ctx context.Context, w io.Writer) error,
 ) (*ExtractedVideoArtifacts, error) {
+	return b.ExtractFromStreamWithOptions(ctx, cacheKey, declaredBytes, streamInput, true)
+}
+
+// ExtractFromStreamWithOptions mirrors ExtractFromStream while allowing callers
+// to omit audio extraction (includeAudio=false). When includeAudio is false and
+// a full artifact is already cached under cacheKey, its frames are reused with
+// zero FFmpeg work; uncached frames-only runs store under cacheKey+":noaudio"
+// so full-audio callers are never poisoned.
+func (b *FFmpegBridge) ExtractFromStreamWithOptions(
+	ctx context.Context,
+	cacheKey string,
+	declaredBytes int64,
+	streamInput func(ctx context.Context, w io.Writer) error,
+	includeAudio bool,
+) (*ExtractedVideoArtifacts, error) {
 	if b == nil || !b.Available() {
 		return nil, ErrVideoBridgeUnavailable
 	}
@@ -820,18 +841,47 @@ func (b *FFmpegBridge) ExtractFromStream(
 
 	if cacheKey != "" {
 		if cached, ok := b.cache.Get(cacheKey); ok {
-			return cached, nil
+			if includeAudio {
+				return cached, nil
+			}
+			return cloneArtifactsWithoutAudio(cached), nil
 		}
-		return b.extractSingleflight(ctx, cacheKey, declaredBytes, streamInput)
+		effectiveKey := cacheKey
+		if !includeAudio {
+			effectiveKey = cacheKey + ":noaudio"
+			if cached, ok := b.cache.Get(effectiveKey); ok {
+				return cached, nil
+			}
+		}
+		return b.extractSingleflightWithOptions(ctx, effectiveKey, declaredBytes, streamInput, includeAudio)
 	}
-	return b.extractUncached(ctx, declaredBytes, streamInput)
+	return b.extractUncachedWithOptions(ctx, declaredBytes, streamInput, includeAudio)
 }
 
-func (b *FFmpegBridge) extractSingleflight(
+func cloneArtifactsWithoutAudio(src *ExtractedVideoArtifacts) *ExtractedVideoArtifacts {
+	if src == nil {
+		return nil
+	}
+	var frameBytes int64
+	for _, f := range src.Frames {
+		frameBytes += int64(len(f.JPEG))
+	}
+	return &ExtractedVideoArtifacts{
+		Probe:            src.Probe,
+		Frames:           src.Frames,
+		HasAudio:         false,
+		AudioMP3:         nil,
+		AudioDurationSec: 0,
+		TotalMediaBytes:  frameBytes,
+	}
+}
+
+func (b *FFmpegBridge) extractSingleflightWithOptions(
 	ctx context.Context,
 	cacheKey string,
 	declaredBytes int64,
 	streamInput func(ctx context.Context, w io.Writer) error,
+	includeAudio bool,
 ) (*ExtractedVideoArtifacts, error) {
 	b.flightsMu.Lock()
 	flight, joined := b.flights[cacheKey]
@@ -865,7 +915,7 @@ func (b *FFmpegBridge) extractSingleflight(
 				b.flightsMu.Unlock()
 				close(flight.done)
 			}()
-			res, err := b.extractUncached(workCtx, declaredBytes, streamInput)
+			res, err := b.extractUncachedWithOptions(workCtx, declaredBytes, streamInput, includeAudio)
 			if err == nil && res != nil {
 				b.cache.Put(cacheKey, res)
 			}
@@ -899,10 +949,11 @@ func (b *FFmpegBridge) extractSingleflight(
 	}
 }
 
-func (b *FFmpegBridge) extractUncached(
+func (b *FFmpegBridge) extractUncachedWithOptions(
 	ctx context.Context,
 	declaredBytes int64,
 	streamInput func(ctx context.Context, w io.Writer) error,
+	includeAudio bool,
 ) (*ExtractedVideoArtifacts, error) {
 	if err := b.acquireSlot(ctx); err != nil {
 		return nil, err
@@ -943,7 +994,7 @@ func (b *FFmpegBridge) extractUncached(
 	}
 
 	// L3: single-pass ffmpeg adaptive frame + optional MP3 audio extraction (<=20s).
-	return b.runFFmpegExtract(ctx, jobDir, inPath, probe)
+	return b.runFFmpegExtractWithOptions(ctx, jobDir, inPath, probe, includeAudio)
 }
 
 func (b *FFmpegBridge) acquireSlot(ctx context.Context) error {
@@ -1375,11 +1426,11 @@ func FormatFrameTimestamp(tsSec float64) string {
 	return fmt.Sprintf("[Frame %02d:%02d.%d]", mins, remTenths/10, remTenths%10)
 }
 
-func (b *FFmpegBridge) runFFmpegExtract(ctx context.Context, jobDir, inPath string, probe VideoProbeInfo) (*ExtractedVideoArtifacts, error) {
+func (b *FFmpegBridge) runFFmpegExtractWithOptions(ctx context.Context, jobDir, inPath string, probe VideoProbeInfo, includeAudio bool) (*ExtractedVideoArtifacts, error) {
 	ffCtx, cancel := context.WithTimeout(ctx, b.cfg.FFmpegTimeout)
 	defer cancel()
 
-	args, _ := BuildFFmpegArgs(inPath, jobDir, probe)
+	args, _ := BuildFFmpegArgsWithOptions(inPath, jobDir, probe, includeAudio)
 	cmd := b.buildCommand(ffCtx, b.BwrapAvailable(), jobDir, b.cfg.FFmpegPath, args)
 
 	var stdout, stderr limitedBuffer
@@ -1456,7 +1507,7 @@ func (b *FFmpegBridge) runFFmpegExtract(ctx context.Context, jobDir, inPath stri
 	var audioMP3 []byte
 	hasAudio := false
 	audioDurSec := 0.0
-	if probe.HasAudio {
+	if includeAudio && probe.HasAudio {
 		audioPath := filepath.Join(jobDir, "audio.mp3")
 		if info, statErr := os.Stat(audioPath); statErr == nil && !info.IsDir() && info.Size() > 0 {
 			data, readErr := readBoundedFile(audioPath, b.cfg.MaxAudioBytes)

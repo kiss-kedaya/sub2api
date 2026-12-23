@@ -1427,6 +1427,14 @@ type GatewayConfig struct {
 	VideoBridgeBwrapPath      string `mapstructure:"video_bridge_bwrap_path"`
 	VideoBridgeTempDir        string `mapstructure:"video_bridge_temp_dir"`
 	VideoBridgeMaxConcurrency int    `mapstructure:"video_bridge_max_concurrency"`
+	// VideoBridgeDropAudioOnUnsupported automatically strips bridged input_audio
+	// and retries once with frames-only when upstream rejects audio input as
+	// unsupported (default true).
+	VideoBridgeDropAudioOnUnsupported bool `mapstructure:"video_bridge_drop_audio_on_unsupported"`
+	// VideoBridgeDisableAudio forces all video bridges (local FFmpeg single-pass,
+	// agentic FFmpeg, and client execution:"client") to omit input_audio and run
+	// in frames-only mode without affecting direct non-video audio requests (default false).
+	VideoBridgeDisableAudio bool `mapstructure:"video_bridge_disable_audio"`
 	// DeepSeekChatMaxBodySize limits chat-style DeepSeek requests
 	// (/v1/responses, /v1/chat/completions, /v1/messages); 0 disables the
 	// DeepSeek-specific cap so gateway.max_body_size applies instead.
@@ -3413,6 +3421,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.video_bridge_bwrap_path", "/usr/bin/bwrap")
 	viper.SetDefault("gateway.video_bridge_temp_dir", "/opt/sub2api/tmp-vbridge")
 	viper.SetDefault("gateway.video_bridge_max_concurrency", 2)
+	viper.SetDefault("gateway.video_bridge_drop_audio_on_unsupported", true)
+	viper.SetDefault("gateway.video_bridge_disable_audio", false)
 	viper.SetDefault("gateway.deepseek_chat_max_body_size", int64(128*1024*1024))
 	// Without explicit config or env, load() replaces this with a size derived
 	// from the memory limit (see autoRequestBodyMemoryBudget).

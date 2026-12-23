@@ -126,6 +126,14 @@ func (j *PreparedVideoJob) Close() error {
 // against the already-validated MP4 on disk, caches the artifacts under
 // cacheKey (when non-empty), and closes the job directory on every exit path.
 func (j *PreparedVideoJob) ExtractSinglePass(ctx context.Context, cacheKey string) (*ExtractedVideoArtifacts, error) {
+	return j.ExtractSinglePassWithOptions(ctx, cacheKey, true)
+}
+
+// ExtractSinglePassWithOptions executes the L3 single-pass extraction directly
+// against the already-validated MP4 on disk with optional audio extraction.
+// When includeAudio is false, artifacts are cached under cacheKey+":noaudio" so
+// full-audio callers are never poisoned.
+func (j *PreparedVideoJob) ExtractSinglePassWithOptions(ctx context.Context, cacheKey string, includeAudio bool) (*ExtractedVideoArtifacts, error) {
 	if j == nil {
 		return nil, ErrVideoBridgeUnavailable
 	}
@@ -142,12 +150,16 @@ func (j *PreparedVideoJob) ExtractSinglePass(ctx context.Context, cacheKey strin
 	}
 	defer j.bridge.releaseSlot()
 
-	artifacts, err := j.bridge.runFFmpegExtract(ctx, j.jobDir, j.inPath, j.probe)
+	artifacts, err := j.bridge.runFFmpegExtractWithOptions(ctx, j.jobDir, j.inPath, j.probe, includeAudio)
 	if err != nil {
 		return nil, err
 	}
 	if cacheKey != "" && artifacts != nil {
-		j.bridge.cache.Put(cacheKey, artifacts)
+		effectiveKey := cacheKey
+		if !includeAudio {
+			effectiveKey = cacheKey + ":noaudio"
+		}
+		j.bridge.cache.Put(effectiveKey, artifacts)
 	}
 	return artifacts, nil
 }

@@ -22,11 +22,12 @@ import (
 const (
 	openAIVideoAgenticToolName       = "__sub2_video_read"
 	openAIVideoAgenticMaxFrameBytes  = 16 << 20
-	openAIVideoAgenticMaxBodyBytes   = 24 << 20
 	openAIVideoAgenticMaxToolCalls   = openaivideo.AgenticMaxToolCalls
 	openAIVideoAgenticMaxTotalMedia  = openaivideo.AgenticMaxTotalMediaBytes
 	openAIVideoAgenticDurationThresh = openaivideo.DefaultAgenticVideoDurationThresholdSec
 )
+
+var openAIVideoAgenticMaxBodyBytes int64 = 24 << 20
 
 var agenticVideoToolDefinition = map[string]any{
 	"type":        "function",
@@ -75,10 +76,44 @@ type OpenAIVideoAgenticSegmentExtractor interface {
 // OpenAIVideoAgenticSession holds an already-validated staged video prepared for
 // multi-turn Agentic FFmpeg inspection along with its rewritten Round-0 body.
 type OpenAIVideoAgenticSession struct {
-	Extractor   OpenAIVideoAgenticSegmentExtractor
-	InitialBody []byte
-	OriginalRaw []byte
-	HasAudio    bool
+	Extractor       OpenAIVideoAgenticSegmentExtractor
+	InitialBody     []byte
+	OriginalRaw     []byte
+	HasAudio        bool
+	AudioDisabled   bool
+	AudioOmitNotice string
+}
+
+// DowngradeToFramesOnly rewrites a prepared agentic video session to omit audio
+// before Round 0 begins (used when all accounts in the group already reject
+// audio_video before Round 0 executes).
+func (s *OpenAIVideoAgenticSession) DowngradeToFramesOnly(notice string) error {
+	if s == nil || s.Extractor == nil {
+		return errors.New("invalid agentic video bridge session")
+	}
+	notice = resolveVideoBridgeAudioNotice(notice)
+	s.AudioDisabled = true
+	s.AudioOmitNotice = notice
+	s.HasAudio = false
+	if len(s.OriginalRaw) > 0 {
+		rec := &OpenAIFileRecord{
+			FileID:      s.Extractor.FileID(),
+			Filename:    s.Extractor.Filename(),
+			StorageMode: OpenAIFileStorageModeGatewayStaged,
+			StagedKind:  OpenAIFileStagedKindVideoMP4,
+		}
+		rewritten, err := PrepareAgenticVideoInitialRequestWithOptions(
+			s.OriginalRaw,
+			rec,
+			s.Extractor.Probe(),
+			OpenAIVideoLocalRouteOptions{OmitAudio: true, AudioOmitNotice: notice},
+		)
+		if err != nil {
+			return err
+		}
+		s.InitialBody = rewritten
+	}
+	return nil
 }
 
 // Close releases the underlying prepared job directory and temp-dir quota.
@@ -102,6 +137,12 @@ type OpenAIVideoLocalRoutePlan struct {
 // VideoBridgeMode=="agentic_ffmpeg") without re-streaming or re-probing.
 type OpenAIVideoLocalRoutePlanner interface {
 	PlanStagedVideoLocalRoute(ctx context.Context, tenant OpenAIFileTenant, pinned *OpenAIFilePinnedResolution, body []byte, mode string) (*OpenAIVideoLocalRoutePlan, bool, error)
+}
+
+// OpenAIVideoLocalRouteOptionsPlanner extends OpenAIVideoLocalRoutePlanner with
+// audio omission / frames-only policy options.
+type OpenAIVideoLocalRouteOptionsPlanner interface {
+	PlanStagedVideoLocalRouteWithOptions(ctx context.Context, tenant OpenAIFileTenant, pinned *OpenAIFilePinnedResolution, body []byte, mode string, opts OpenAIVideoLocalRouteOptions) (*OpenAIVideoLocalRoutePlan, bool, error)
 }
 
 type preparedJobSegmentExtractor struct {
@@ -178,6 +219,20 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 	body []byte,
 	mode string,
 ) (*OpenAIVideoLocalRoutePlan, bool, error) {
+	return e.PlanStagedVideoLocalRouteWithOptions(ctx, tenant, pinned, body, mode, OpenAIVideoLocalRouteOptions{})
+}
+
+// PlanStagedVideoLocalRouteWithOptions mirrors PlanStagedVideoLocalRoute while
+// honoring audio omission / frames-only options (skipping MP3 extraction when
+// opts.OmitAudio is true).
+func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRouteWithOptions(
+	ctx context.Context,
+	tenant OpenAIFileTenant,
+	pinned *OpenAIFilePinnedResolution,
+	body []byte,
+	mode string,
+	opts OpenAIVideoLocalRouteOptions,
+) (*OpenAIVideoLocalRoutePlan, bool, error) {
 	if e == nil || e.stageStore == nil || e.bridge == nil || !e.bridge.Available() {
 		return nil, false, nil
 	}
@@ -196,7 +251,7 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 
 	// Explicit single-pass local mode or multi-video requests stay on PR-3 single-pass.
 	if normMode == "local" || normMode == "local_ffmpeg" || len(recordsByID) > 1 {
-		res, handled, expandErr := e.ExpandStagedVideoRequestDetailed(ctx, tenant, pinned, body)
+		res, handled, expandErr := e.ExpandStagedVideoRequestDetailedWithOptions(ctx, tenant, pinned, body, opts)
 		if expandErr != nil || !handled {
 			return nil, handled, expandErr
 		}
@@ -222,13 +277,24 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 	cacheKey := stagedVideoArtifactCacheKey(tenant, onlyRec)
 	if normMode == "auto" {
 		if cached, ok := e.bridge.GetCachedArtifacts(cacheKey); ok && cached.Probe.DurationSec <= openAIVideoAgenticDurationThresh {
-			res, handled, expandErr := e.expandStagedVideoBodyWithLoader(recordsByID, body, func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error) {
+			res, handled, expandErr := e.expandStagedVideoBodyWithLoaderOptions(recordsByID, body, func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error) {
 				return cached, nil
-			})
+			}, opts)
 			if expandErr != nil || !handled {
 				return nil, handled, expandErr
 			}
 			return &OpenAIVideoLocalRoutePlan{SinglePass: res}, true, nil
+		}
+		if opts.OmitAudio {
+			if cached, ok := e.bridge.GetCachedArtifacts(cacheKey + ":noaudio"); ok && cached.Probe.DurationSec <= openAIVideoAgenticDurationThresh {
+				res, handled, expandErr := e.expandStagedVideoBodyWithLoaderOptions(recordsByID, body, func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error) {
+					return cached, nil
+				}, opts)
+				if expandErr != nil || !handled {
+					return nil, handled, expandErr
+				}
+				return &OpenAIVideoLocalRoutePlan{SinglePass: res}, true, nil
+			}
 		}
 	}
 
@@ -244,13 +310,13 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 	useAgentic := normMode == "agentic_ffmpeg" || (normMode == "auto" && probe.DurationSec > openAIVideoAgenticDurationThresh)
 	if !useAgentic {
 		// <=180s in auto mode: finish L3 single-pass extraction directly on this job.
-		artifacts, extractErr := job.ExtractSinglePass(ctx, cacheKey)
+		artifacts, extractErr := job.ExtractSinglePassWithOptions(ctx, cacheKey, !opts.OmitAudio)
 		if extractErr != nil {
 			return nil, false, mapVideoBridgeExtractError(onlyRec.FileID, extractErr)
 		}
-		res, handled, expandErr := e.expandStagedVideoBodyWithLoader(recordsByID, body, func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error) {
+		res, handled, expandErr := e.expandStagedVideoBodyWithLoaderOptions(recordsByID, body, func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error) {
 			return artifacts, nil
-		})
+		}, opts)
 		if expandErr != nil || !handled {
 			return nil, handled, expandErr
 		}
@@ -258,7 +324,7 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 	}
 
 	// Escalate to L2-Agentic multi-turn FFmpeg bridge; keep job open until session.Close().
-	initialBody, rewriteErr := PrepareAgenticVideoInitialRequest(body, onlyRec, probe)
+	initialBody, rewriteErr := PrepareAgenticVideoInitialRequestWithOptions(body, onlyRec, probe, opts)
 	if rewriteErr != nil {
 		_ = job.Close()
 		return nil, false, rewriteErr
@@ -270,10 +336,12 @@ func (e *LocalFFmpegVideoBridgeExpander) PlanStagedVideoLocalRoute(
 	}
 	return &OpenAIVideoLocalRoutePlan{
 		AgenticSession: &OpenAIVideoAgenticSession{
-			Extractor:   extractor,
-			InitialBody: initialBody,
-			OriginalRaw: append([]byte(nil), body...),
-			HasAudio:    probe.HasAudio,
+			Extractor:       extractor,
+			InitialBody:     initialBody,
+			OriginalRaw:     append([]byte(nil), body...),
+			HasAudio:        probe.HasAudio && !opts.OmitAudio,
+			AudioDisabled:   opts.OmitAudio,
+			AudioOmitNotice: opts.AudioOmitNotice,
 		},
 	}, true, nil
 }
@@ -396,17 +464,77 @@ func (s *OpenAIGatewayService) PlanStagedVideoLocalRoute(
 	pinned *OpenAIFilePinnedResolution,
 	body []byte,
 ) (*OpenAIVideoLocalRoutePlan, bool, error) {
+	return s.PlanStagedVideoLocalRouteWithOptions(ctx, tenant, pinned, body, OpenAIVideoLocalRouteOptions{})
+}
+
+// PlanStagedVideoLocalRouteWithOptions dispatches staged video planning while
+// enforcing optional audio omission (including clean frames-only stripping when
+// a custom expander stub does not implement OpenAIVideoLocalRouteOptionsPlanner).
+func (s *OpenAIGatewayService) PlanStagedVideoLocalRouteWithOptions(
+	ctx context.Context,
+	tenant OpenAIFileTenant,
+	pinned *OpenAIFilePinnedResolution,
+	body []byte,
+	opts OpenAIVideoLocalRouteOptions,
+) (*OpenAIVideoLocalRoutePlan, bool, error) {
 	if s == nil || !s.LocalVideoBridgeAllowed() || s.videoBridgeExpander == nil {
 		return nil, false, nil
 	}
+	if s.VideoBridgeDisableAudio() && !opts.OmitAudio {
+		opts.OmitAudio = true
+		opts.AudioOmitNotice = VideoBridgeAudioDisabledNotice
+	}
+	if planner, ok := s.videoBridgeExpander.(OpenAIVideoLocalRouteOptionsPlanner); ok {
+		return planner.PlanStagedVideoLocalRouteWithOptions(ctx, tenant, pinned, body, s.VideoBridgeMode(), opts)
+	}
+	var (
+		plan    *OpenAIVideoLocalRoutePlan
+		handled bool
+		err     error
+	)
 	if planner, ok := s.videoBridgeExpander.(OpenAIVideoLocalRoutePlanner); ok {
-		return planner.PlanStagedVideoLocalRoute(ctx, tenant, pinned, body, s.VideoBridgeMode())
+		plan, handled, err = planner.PlanStagedVideoLocalRoute(ctx, tenant, pinned, body, s.VideoBridgeMode())
+	} else {
+		var res *OpenAIVideoBridgeExpandResult
+		res, handled, err = s.ExpandStagedVideoRequestDetailed(ctx, tenant, pinned, body)
+		if err == nil && handled {
+			plan = &OpenAIVideoLocalRoutePlan{SinglePass: res}
+		}
 	}
-	res, handled, err := s.ExpandStagedVideoRequestDetailed(ctx, tenant, pinned, body)
-	if err != nil || !handled {
-		return nil, handled, err
+	if err != nil || !handled || plan == nil || !opts.OmitAudio {
+		return plan, handled, err
 	}
-	return &OpenAIVideoLocalRoutePlan{SinglePass: res}, true, nil
+	notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+	if plan.SinglePass != nil && plan.SinglePass.HasAudio {
+		stripped, strippedCount, remainingFrames, stripErr := StripVideoBridgeInputAudioFromBodyWithRefs(
+			plan.SinglePass.ExpandedBody,
+			notice,
+			plan.SinglePass.GeneratedAudioParts,
+		)
+		if stripErr != nil {
+			return nil, false, stripErr
+		}
+		if strippedCount > 0 {
+			copied := *plan.SinglePass
+			copied.ExpandedBody = stripped
+			copied.HasAudio = false
+			copied.AudioDropped = true
+			copied.AudioDurationSec = 0
+			frameCount := copied.FrameCount
+			if frameCount <= 0 {
+				frameCount = remainingFrames
+			}
+			copied.MediaInputTokenFloor = ComputeVideoBridgeMediaInputTokenFloor(frameCount, false, 0)
+			plan.SinglePass = &copied
+		}
+	}
+	if plan.AgenticSession != nil && plan.AgenticSession.HasAudio {
+		if err := plan.AgenticSession.DowngradeToFramesOnly(notice); err != nil {
+			_ = plan.AgenticSession.Close()
+			return nil, false, err
+		}
+	}
+	return plan, handled, nil
 }
 
 // PrepareAgenticVideoInitialRequest rewrites an inbound Responses request with
@@ -415,6 +543,12 @@ func (s *OpenAIGatewayService) PlanStagedVideoLocalRoute(
 // __sub2_video_read (preserving all other user tools), updates conflicting
 // tool_choice, and requests encrypted reasoning for stateless multi-turn replay.
 func PrepareAgenticVideoInitialRequest(body []byte, rec *OpenAIFileRecord, probe openaivideo.VideoProbeInfo) ([]byte, error) {
+	return PrepareAgenticVideoInitialRequestWithOptions(body, rec, probe, OpenAIVideoLocalRouteOptions{})
+}
+
+// PrepareAgenticVideoInitialRequestWithOptions mirrors
+// PrepareAgenticVideoInitialRequest while honoring audio omission options.
+func PrepareAgenticVideoInitialRequestWithOptions(body []byte, rec *OpenAIFileRecord, probe openaivideo.VideoProbeInfo, opts OpenAIVideoLocalRouteOptions) ([]byte, error) {
 	if rec == nil || !rec.IsGatewayStaged() {
 		return nil, &OpenAIFileRoutingError{
 			Status:  http.StatusBadRequest,
@@ -450,7 +584,7 @@ func PrepareAgenticVideoInitialRequest(body []byte, rec *OpenAIFileRecord, probe
 	}
 
 	recordsByID := map[string]*OpenAIFileRecord{rec.FileID: rec}
-	metaPart := buildAgenticVideoMetadataPart(rec, probe)
+	metaPart := buildAgenticVideoMetadataPartWithOptions(rec, probe, opts)
 	metaPartBytes, err := json.Marshal(metaPart)
 	if err != nil {
 		return nil, &OpenAIFileRoutingError{
@@ -562,7 +696,7 @@ func PrepareAgenticVideoInitialRequest(body []byte, rec *OpenAIFileRecord, probe
 		return nil, err
 	}
 
-	outBody, err = replaceServerVideoReadWithAgenticTool(outBody)
+	outBody, err = replaceServerVideoReadWithAgenticToolWithOptions(outBody, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -605,7 +739,7 @@ func PrepareAgenticVideoInitialRequest(body []byte, rec *OpenAIFileRecord, probe
 	return outBody, nil
 }
 
-func buildAgenticVideoMetadataPart(rec *OpenAIFileRecord, probe openaivideo.VideoProbeInfo) map[string]any {
+func buildAgenticVideoMetadataPartWithOptions(rec *OpenAIFileRecord, probe openaivideo.VideoProbeInfo, opts OpenAIVideoLocalRouteOptions) map[string]any {
 	safeName := "video.mp4"
 	if rec != nil {
 		if cleaned := SanitizeOpenAIFileDownloadName(rec.Filename); cleaned != "" && cleaned != "file" {
@@ -614,7 +748,11 @@ func buildAgenticVideoMetadataPart(rec *OpenAIFileRecord, probe openaivideo.Vide
 	}
 	audioStatus := "none"
 	if probe.HasAudio {
-		audioStatus = fmt.Sprintf("present (codec=%s, duration=%.1fs)", probe.AudioCodec, probe.AudioDurationSec)
+		if opts.OmitAudio {
+			audioStatus = fmt.Sprintf("omitted (%s)", resolveVideoBridgeAudioNotice(opts.AudioOmitNotice))
+		} else {
+			audioStatus = fmt.Sprintf("present (codec=%s, duration=%.1fs)", probe.AudioCodec, probe.AudioDurationSec)
+		}
 	}
 	text := fmt.Sprintf(
 		"[Attached video metadata] filename=%s, duration=%.2fs, resolution=%dx%d, fps=%.2f, video_codec=%s, audio=%s. "+
@@ -636,11 +774,47 @@ func buildAgenticVideoMetadataPart(rec *OpenAIFileRecord, probe openaivideo.Vide
 	}
 }
 
-func replaceServerVideoReadWithAgenticTool(body []byte) ([]byte, error) {
+func replaceServerVideoReadWithAgenticToolWithOptions(body []byte, opts OpenAIVideoLocalRouteOptions) ([]byte, error) {
 	out := body
 	root := gjson.ParseBytes(out)
 
-	toolBytes, err := json.Marshal(agenticVideoToolDefinition)
+	toolDef := agenticVideoToolDefinition
+	if opts.OmitAudio {
+		notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+		toolDef = map[string]any{
+			"type":        "function",
+			"name":        openAIVideoAgenticToolName,
+			"description": fmt.Sprintf("Inspect a time segment [start_seconds, end_seconds) of the attached video using sandboxed frames-only extraction (%s). At most 12 frames per call, at most 4 calls total.", notice),
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"start_seconds": map[string]any{
+						"type":        "number",
+						"description": "Segment start timestamp in seconds (>= 0)",
+					},
+					"end_seconds": map[string]any{
+						"type":        "number",
+						"description": "Segment end timestamp in seconds (> start_seconds and <= video duration)",
+					},
+					"fps": map[string]any{
+						"type":        "number",
+						"description": "Optional sampling rate in frames per second (clamped to <=12 frames per call)",
+					},
+					"modalities": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "string",
+							"enum": []string{"frames"},
+						},
+						"description": "Modalities to extract: [\"frames\"] (frames-only)",
+					},
+				},
+				"required":             []string{"start_seconds", "end_seconds"},
+				"additionalProperties": false,
+			},
+		}
+	}
+	toolBytes, err := json.Marshal(toolDef)
 	if err != nil {
 		return nil, err
 	}
@@ -872,9 +1046,15 @@ type agenticVideoLoopState struct {
 	callIDs                  map[string]struct{}
 	toolCallsExecuted        int
 	totalMediaBytes          int64
+	totalAudioMediaBytes     int64
 	totalMediaFloor          int
+	totalAudioMediaFloor     int
 	currentRoundMediaFloor   int
 	currentTurnInputTokens   int
+	audioDropped             bool
+	audioNotice              string
+	audioFallbackRetried     bool
+	anyAudioDelivered        bool
 	createdEmitted           bool
 	inProgressEmitted        bool
 	clientDisconnected       bool
@@ -883,20 +1063,21 @@ type agenticVideoLoopState struct {
 
 type agenticVideoRoundWriter struct {
 	gin.ResponseWriter
-	state        *agenticVideoLoopState
-	header       http.Header
-	status       int
-	size         int
-	buffer       []byte
-	err          error
-	response     []byte
-	terminal     string
-	indices      map[int]int
-	calls        []*agenticVideoToolCall
-	owned        map[string]*agenticVideoToolCall
-	ownedIndices map[int]*agenticVideoToolCall
-	canonicalIDs map[int]string
-	done         bool
+	state           *agenticVideoLoopState
+	header          http.Header
+	status          int
+	size            int
+	buffer          []byte
+	err             error
+	response        []byte
+	terminal        string
+	lastSSEErrorRaw []byte
+	indices         map[int]int
+	calls           []*agenticVideoToolCall
+	owned           map[string]*agenticVideoToolCall
+	ownedIndices    map[int]*agenticVideoToolCall
+	canonicalIDs    map[int]string
+	done            bool
 }
 
 // ForwardAgenticFFmpegVideoBridge executes the multi-turn Agentic FFmpeg video
@@ -919,7 +1100,7 @@ func (s *OpenAIGatewayService) ForwardAgenticFFmpegVideoBridge(
 	session *OpenAIVideoAgenticSession,
 	initialBody []byte,
 ) (*OpenAIForwardResult, error) {
-	return s.runAgenticFFmpegVideoBridge(ctx, c, session, initialBody, func(roundCtx context.Context, roundC *gin.Context, roundBody []byte) (*OpenAIForwardResult, error) {
+	return s.runAgenticFFmpegVideoBridgeForAccount(ctx, c, account, session, initialBody, func(roundCtx context.Context, roundC *gin.Context, roundBody []byte) (*OpenAIForwardResult, error) {
 		return s.Forward(roundCtx, roundC, account, roundBody)
 	})
 }
@@ -927,6 +1108,17 @@ func (s *OpenAIGatewayService) ForwardAgenticFFmpegVideoBridge(
 func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 	ctx context.Context,
 	c *gin.Context,
+	session *OpenAIVideoAgenticSession,
+	initialBody []byte,
+	roundForward func(ctx context.Context, roundC *gin.Context, roundBody []byte) (*OpenAIForwardResult, error),
+) (*OpenAIForwardResult, error) {
+	return s.runAgenticFFmpegVideoBridgeForAccount(ctx, c, nil, session, initialBody, roundForward)
+}
+
+func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridgeForAccount(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
 	session *OpenAIVideoAgenticSession,
 	initialBody []byte,
 	roundForward func(ctx context.Context, roundC *gin.Context, roundBody []byte) (*OpenAIForwardResult, error),
@@ -950,6 +1142,30 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 		started:          time.Now(),
 		header:           make(http.Header),
 		callIDs:          make(map[string]struct{}),
+	}
+
+	initialHasDirectAudio := ExtractOpenAISIWCRequiredCapabilities(initialBody)&OpenAISIWCCapabilityAudioVideo != 0
+	stripAudioCapabilityFromGin := func() {
+		if initialHasDirectAudio {
+			return
+		}
+		if c != nil && c.Request != nil {
+			c.Request = c.Request.WithContext(WithoutOpenAISIWCCapabilityMask(c.Request.Context(), OpenAISIWCCapabilityAudioVideo))
+		}
+	}
+	switch {
+	case session.AudioDisabled:
+		state.audioDropped = true
+		state.audioNotice = resolveVideoBridgeAudioNotice(session.AudioOmitNotice)
+		stripAudioCapabilityFromGin()
+	case s.VideoBridgeDisableAudio():
+		state.audioDropped = true
+		state.audioNotice = VideoBridgeAudioDisabledNotice
+		stripAudioCapabilityFromGin()
+	case s.VideoBridgeDropAudioOnUnsupported() && s.AccountHasAudioVideoUnsupported(ctx, account):
+		state.audioDropped = true
+		state.audioNotice = VideoBridgeAudioFallbackNotice
+		stripAudioCapabilityFromGin()
 	}
 
 	writtenAtEntry := OpenAICompactKeepaliveAdjustedWrittenSize(c)
@@ -1006,6 +1222,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 
 	probe := session.Extractor.Probe()
 	request := append([]byte(nil), initialBody...)
+	roundHasBridgedAudio := false
 
 	for round := 0; round <= openAIVideoAgenticMaxToolCalls; round++ {
 		if err := clientContextErr(); err != nil {
@@ -1013,6 +1230,8 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 		}
 		state.currentTurnInputTokens = 0
 		state.currentRoundMediaFloor = 0
+		seqBefore := state.sequence
+		outputsBefore := len(state.outputs)
 
 		shadow := c.Copy()
 		writer := &agenticVideoRoundWriter{
@@ -1025,9 +1244,16 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			owned:          make(map[string]*agenticVideoToolCall),
 		}
 		roundCtx := WithOpsGinContext(ctx, shadow)
+		if roundHasBridgedAudio || ExtractOpenAISIWCRequiredCapabilities(request)&OpenAISIWCCapabilityAudioVideo != 0 {
+			roundCtx = WithOpenAISIWCRequiredCapabilityMask(roundCtx, OpenAISIWCCapabilityAudioVideo)
+		} else {
+			roundCtx = WithoutOpenAISIWCCapabilityMask(roundCtx, OpenAISIWCCapabilityAudioVideo)
+		}
 		if state.totalMediaFloor > 0 {
-			roundCtx = WithMediaInputTokenFloor(roundCtx, state.totalMediaFloor)
+			roundCtx = WithReplacedMediaInputTokenFloor(roundCtx, state.totalMediaFloor)
 			state.currentRoundMediaFloor = state.totalMediaFloor
+		} else {
+			roundCtx = WithReplacedMediaInputTokenFloor(roundCtx, 0)
 		}
 		shadow.Request = c.Request.Clone(roundCtx)
 		shadow.Writer = writer
@@ -1050,6 +1276,51 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			partial := *roundRes
 			partial.ClientDisconnect = false
 			roundRes = &partial
+		}
+
+		// Mid-loop automatic frames-only fallback (at most once per session):
+		// if this round carried bridged input_audio, zero new downstream events
+		// were emitted during this round, and upstream explicitly rejected audio
+		// input as unsupported, remember AudioVideo unsupported on account,
+		// strip bridged input_audio + refund audio media floor, and retry this
+		// round once with frames only.
+		if roundHasBridgedAudio &&
+			!state.audioFallbackRetried &&
+			s.VideoBridgeDropAudioOnUnsupported() &&
+			!confirmedClientDisconnect &&
+			!IsBalanceHoldTopUpError(forwardErr) &&
+			state.sequence == seqBefore &&
+			len(state.outputs) == outputsBefore {
+			if errStatus, errBody, isAudioErr := detectAgenticUnsupportedAudioFailure(forwardErr, writer); isAudioErr {
+				if account != nil {
+					s.RecordOpenAISIWCUnsupportedCapability(
+						WithOpenAISIWCRequiredCapabilityMask(ctx, OpenAISIWCCapabilityAudioVideo),
+						account,
+						errStatus,
+						errBody,
+					)
+				}
+				state.audioDropped = true
+				state.audioNotice = VideoBridgeAudioFallbackNotice
+				state.audioFallbackRetried = true
+				stripAudioCapabilityFromGin()
+				if stripped, strippedCount, _, stripErr := stripAdjacentVideoBridgeInputAudioFromBody(request, state.audioNotice); stripErr == nil && strippedCount > 0 {
+					request = stripped
+					roundHasBridgedAudio = false
+					state.totalMediaFloor -= state.totalAudioMediaFloor
+					if state.totalMediaFloor < 0 {
+						state.totalMediaFloor = 0
+					}
+					state.totalAudioMediaFloor = 0
+					state.totalMediaBytes -= state.totalAudioMediaBytes
+					if state.totalMediaBytes < 0 {
+						state.totalMediaBytes = 0
+					}
+					state.totalAudioMediaBytes = 0
+					round--
+					continue
+				}
+			}
 		}
 
 		// Record per-turn usage slice for accurate 272k tiered billing.
@@ -1120,10 +1391,19 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			if writer.terminal == "response.failed" && GetOpsCyberPolicy(c) == nil {
 				state.nonBillableUpstreamError = true
 			}
+			if roundHasBridgedAudio && writer.terminal != "response.failed" {
+				state.anyAudioDelivered = true
+			}
+			if !state.anyAudioDelivered {
+				stripAudioCapabilityFromGin()
+			}
 			if writeErr := state.writeFinal(writer); writeErr != nil {
 				return fail(writeErr)
 			}
 			return state.finishResult(), nil
+		}
+		if roundHasBridgedAudio {
+			state.anyAudioDelivered = true
 		}
 
 		// If the model mixed internal __sub2_video_read calls with user-owned
@@ -1154,6 +1434,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 		// Execute internal __sub2_video_read tool calls.
 		executed := make([]agenticExecutedCall, 0, len(writer.calls))
 		budgetExhausted := false
+		nextRoundHasBridgedAudio := roundHasBridgedAudio
 
 		for _, call := range writer.calls {
 			if call.callID == "" {
@@ -1166,6 +1447,10 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 		}
 
 		projectedReqBytes := int64(len(request)) + int64(len(writer.response)) + 1024
+		prevTotalMediaBytes := state.totalMediaBytes
+		prevTotalMediaFloor := state.totalMediaFloor
+		prevTotalAudioMediaFloor := state.totalAudioMediaFloor
+		prevTotalAudioMediaBytes := state.totalAudioMediaBytes
 		for _, call := range writer.calls {
 			if err := clientContextErr(); err != nil {
 				return fail(err)
@@ -1187,13 +1472,72 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 				errPayload, _ := json.Marshal(map[string]any{
 					"error":          parseErr.Error(),
 					"video_duration": probe.DurationSec,
-					"has_audio":      probe.HasAudio,
+					"has_audio":      probe.HasAudio && !state.audioDropped,
 				})
 				executed = append(executed, agenticExecutedCall{callID: call.callID, outputJSON: string(errPayload)})
 				if err := state.completeVideoReadCall(call); err != nil {
 					return fail(err)
 				}
 				continue
+			}
+
+			callAudioDegraded := false
+			if state.audioDropped && (wantAudio || probe.HasAudio) {
+				if wantAudio {
+					callAudioDegraded = true
+					wantAudio = false
+				}
+				if !wantFrames {
+					// Model asked for audio-only while audio is disabled/degraded:
+					// automatically switch to frames for the requested interval when
+					// within the video track, or return a clear degraded response.
+					videoDur := probe.VideoDurationSec
+					if videoDur <= 0 {
+						videoDur = probe.DurationSec
+					}
+					if videoDur > 0 && startSec < videoDur {
+						wantFrames = true
+						modalities = []string{"frames"}
+						if _, _, valErr := openaivideo.ValidateSegmentRange(probe, startSec, endSec, fps, true, false); valErr != nil {
+							errPayload, _ := json.Marshal(map[string]any{
+								"status":           "ok",
+								"start_seconds":    startSec,
+								"end_seconds":      endSec,
+								"frames_extracted": 0,
+								"audio_extracted":  false,
+								"audio_degraded":   true,
+								"note":             fmt.Sprintf("%s，请改用 modalities=[\"frames\"] 读取视频画面。", resolveVideoBridgeAudioNotice(state.audioNotice)),
+							})
+							executed = append(executed, agenticExecutedCall{callID: call.callID, outputJSON: string(errPayload)})
+							if err := state.completeVideoReadCall(call); err != nil {
+								return fail(err)
+							}
+							continue
+						}
+					} else {
+						call.startSec = startSec
+						call.endSec = endSec
+						call.modalities = []string{"frames"}
+						call.hasParsedArg = true
+						call.status = "completed"
+						errPayload, _ := json.Marshal(map[string]any{
+							"status":           "ok",
+							"start_seconds":    startSec,
+							"end_seconds":      endSec,
+							"frames_extracted": 0,
+							"audio_extracted":  false,
+							"audio_degraded":   true,
+							"note":             fmt.Sprintf("%s，当前区间超出视频画面时长，请改用 modalities=[\"frames\"] 读取视频画面。", resolveVideoBridgeAudioNotice(state.audioNotice)),
+						})
+						executed = append(executed, agenticExecutedCall{callID: call.callID, outputJSON: string(errPayload)})
+						if err := state.completeVideoReadCall(call); err != nil {
+							return fail(err)
+						}
+						continue
+					}
+				} else if callAudioDegraded {
+					modalities = []string{"frames"}
+				}
 			}
 
 			call.startSec = startSec
@@ -1280,8 +1624,15 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 
 			projectedReqBytes += encodedGrowth
 			state.totalMediaBytes += seg.TotalMediaBytes
-			segFloor := ComputeVideoBridgeMediaInputTokenFloor(len(seg.Frames), seg.HasAudio, seg.AudioDurationSec)
+			framesFloor := ComputeVideoBridgeMediaInputTokenFloor(len(seg.Frames), false, 0)
+			segHasAudio := seg.HasAudio && len(seg.AudioMP3) > 0
+			segFloor := ComputeVideoBridgeMediaInputTokenFloor(len(seg.Frames), segHasAudio, seg.AudioDurationSec)
 			state.totalMediaFloor += segFloor
+			if segHasAudio {
+				state.totalAudioMediaFloor += segFloor - framesFloor
+				state.totalAudioMediaBytes += int64(len(seg.AudioMP3))
+				nextRoundHasBridgedAudio = true
+			}
 
 			call.fps = seg.FPS
 			call.status = "completed"
@@ -1289,17 +1640,29 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 			if remaining < 0 {
 				remaining = 0
 			}
+			note := "Extracted frames and optional audio follow immediately in the next user message."
+			if callAudioDegraded || (state.audioDropped && probe.HasAudio) {
+				note = fmt.Sprintf("Extracted frames follow immediately in the next user message. %s。", resolveVideoBridgeAudioNotice(state.audioNotice))
+			}
 			summaryObj := map[string]any{
 				"status":           "ok",
 				"start_seconds":    seg.StartSec,
 				"end_seconds":      seg.EndSec,
 				"frames_extracted": len(seg.Frames),
-				"audio_extracted":  seg.HasAudio && len(seg.AudioMP3) > 0,
+				"audio_extracted":  segHasAudio,
 				"remaining_calls":  remaining,
-				"note":             "Extracted frames and optional audio follow immediately in the next user message.",
+				"note":             note,
+			}
+			if callAudioDegraded || (state.audioDropped && probe.HasAudio) {
+				summaryObj["audio_degraded"] = true
 			}
 			summaryBytes, _ := json.Marshal(summaryObj)
-			mediaParts := buildAgenticSegmentMediaParts(seg)
+			mediaParts := buildAgenticSegmentMediaPartsWithNotice(seg, func() string {
+				if callAudioDegraded || (state.audioDropped && probe.HasAudio) {
+					return resolveVideoBridgeAudioNotice(state.audioNotice)
+				}
+				return ""
+			}())
 			executed = append(executed, agenticExecutedCall{
 				callID:     call.callID,
 				outputJSON: string(summaryBytes),
@@ -1315,7 +1678,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 		if nextErr != nil {
 			return fail(nextErr)
 		}
-		if len(nextReq) > openAIVideoAgenticMaxBodyBytes {
+		if int64(len(nextReq)) > openAIVideoAgenticMaxBodyBytes {
 			// Fallback wind-down: drop the heavy newly added media from this
 			// round's tool outputs and strip __sub2_video_read so the model can
 			// still conclude using already-loaded turns.
@@ -1327,14 +1690,41 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridge(
 				}
 			}
 			nextReq, nextErr = buildNextAgenticVideoRequest(request, writer.response, trimmedExec, true)
-			if nextErr != nil || len(nextReq) > openAIVideoAgenticMaxBodyBytes {
+			if nextErr != nil || int64(len(nextReq)) > openAIVideoAgenticMaxBodyBytes {
 				return fail(openaivideo.ErrVideoExpandedBodyTooLarge)
 			}
+			state.totalMediaBytes = prevTotalMediaBytes
+			state.totalMediaFloor = prevTotalMediaFloor
+			state.totalAudioMediaFloor = prevTotalAudioMediaFloor
+			state.totalAudioMediaBytes = prevTotalAudioMediaBytes
+			nextRoundHasBridgedAudio = roundHasBridgedAudio
 		}
 		request = nextReq
+		roundHasBridgedAudio = nextRoundHasBridgedAudio
 	}
 
 	return fail(errors.New("agentic video bridge exceeded maximum continuation turns"))
+}
+
+func detectAgenticUnsupportedAudioFailure(forwardErr error, writer *agenticVideoRoundWriter) (int, []byte, bool) {
+	if forwardErr != nil {
+		var failover *UpstreamFailoverError
+		if errors.As(forwardErr, &failover) && IsOpenAIVideoBridgeUnsupportedAudioError(failover.StatusCode, failover.ResponseBody) {
+			return failover.StatusCode, failover.ResponseBody, true
+		}
+	}
+	if writer != nil {
+		if writer.status >= http.StatusBadRequest && len(writer.buffer) > 0 && IsOpenAIVideoBridgeUnsupportedAudioError(writer.status, writer.buffer) {
+			return writer.status, writer.buffer, true
+		}
+		if writer.terminal == "response.failed" && len(writer.response) > 0 && IsOpenAIVideoBridgeUnsupportedAudioError(http.StatusBadRequest, writer.response) {
+			return http.StatusBadRequest, writer.response, true
+		}
+		if len(writer.lastSSEErrorRaw) > 0 && IsOpenAIVideoBridgeUnsupportedAudioError(http.StatusBadRequest, writer.lastSSEErrorRaw) {
+			return http.StatusBadRequest, writer.lastSSEErrorRaw, true
+		}
+	}
+	return 0, nil, false
 }
 
 func parseAgenticVideoCallArgs(rawArgs string, probe openaivideo.VideoProbeInfo) (
@@ -1408,7 +1798,7 @@ func estimateAgenticSegmentEncodedBytes(seg *openaivideo.ExtractedVideoSegment) 
 	return total
 }
 
-func buildAgenticSegmentMediaParts(seg *openaivideo.ExtractedVideoSegment) []map[string]any {
+func buildAgenticSegmentMediaPartsWithNotice(seg *openaivideo.ExtractedVideoSegment, audioOmitNotice string) []map[string]any {
 	if seg == nil {
 		return nil
 	}
@@ -1418,6 +1808,9 @@ func buildAgenticSegmentMediaParts(seg *openaivideo.ExtractedVideoSegment) []map
 		"text": fmt.Sprintf("[Video segment %.2fs - %.2fs] %d frames%s.", seg.StartSec, seg.EndSec, len(seg.Frames), func() string {
 			if seg.HasAudio && len(seg.AudioMP3) > 0 {
 				return fmt.Sprintf(" + %.1fs MP3 audio", seg.AudioDurationSec)
+			}
+			if audioOmitNotice != "" {
+				return fmt.Sprintf(" (%s)", audioOmitNotice)
 			}
 			return ""
 		}()),
@@ -2029,6 +2422,7 @@ func (w *agenticVideoRoundWriter) frame(frame []byte) error {
 	}
 	kind := gjson.GetBytes(raw, "type").String()
 	if kind == "error" {
+		w.lastSSEErrorRaw = append([]byte(nil), raw...)
 		// Never forward raw upstream SSE error frames downstream (breaks Round-0
 		// failover and causes duplicate terminal events with response.failed).
 		msg := strings.TrimSpace(gjson.GetBytes(raw, "error.message").String())
