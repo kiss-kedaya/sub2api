@@ -73,9 +73,32 @@ func TestResponsesIngressNonTransparentAccountKeepsLegacyConversion(t *testing.T
 	}
 	require.False(t, gjson.GetBytes(upstream.lastBody, "metadata.trace").Exists(), "free-form metadata keys are rejected by Anthropic")
 
-	// 已映射字段与白名单键保持原值；reasoning.effort 仍映射成 output_config（2.3.153 口径）。
-	require.InDelta(t, 0.3, gjson.GetBytes(upstream.lastBody, "temperature").Float(), 1e-9)
-	require.Equal(t, int64(5), gjson.GetBytes(upstream.lastBody, "top_k").Int())
+	// 已映射字段与白名单键受 Anthropic 约束：为 Claude 合成有效 thinking 时，
+	// 非默认的 temperature/top_k 会触发上游 400，必须自动剥离；不带 thinking 时保持原值。
+	require.False(t, gjson.GetBytes(upstream.lastBody, "temperature").Exists(), "non-default temperature must be omitted when Claude thinking is active")
+	require.False(t, gjson.GetBytes(upstream.lastBody, "top_k").Exists(), "non-zero top_k must be omitted when Claude thinking is active")
 	require.Equal(t, "high", gjson.GetBytes(upstream.lastBody, "output_config.effort").String())
-	require.True(t, gjson.GetBytes(upstream.lastBody, "thinking").Exists())
+	require.Equal(t, "adaptive", gjson.GetBytes(upstream.lastBody, "thinking.type").String())
+
+	// 不带 reasoning 时，temperature 与 top_k 仍保持原值透传。
+	upstream2 := responsesBridgeUpstreamRecorder()
+	svc2 := newResponsesBridgeTestService(upstream2)
+	noThinkBody := []byte(`{
+		"model":"claude-opus-5-5",
+		"instructions":"be brief",
+		"max_output_tokens":128,
+		"input":[{"role":"user","content":[{"type":"input_text","text":"hi"}]}],
+		"stream":false,
+		"temperature":0.3,
+		"top_k":5
+	}`)
+	c2, rec2 := responsesBridgeTestContext(t, "/v1/responses", apiKey)
+	parsed2 := &ParsedRequest{Body: NewRequestBodyRef(noThinkBody), Model: "claude-opus-5-5"}
+	res2, err := svc2.ForwardAsResponses(context.Background(), c2, account, noThinkBody, parsed2)
+	require.NoError(t, err)
+	require.NotNil(t, res2)
+	require.Equal(t, http.StatusOK, rec2.Code)
+	require.InDelta(t, 0.3, gjson.GetBytes(upstream2.lastBody, "temperature").Float(), 1e-9)
+	require.Equal(t, int64(5), gjson.GetBytes(upstream2.lastBody, "top_k").Int())
+	require.False(t, gjson.GetBytes(upstream2.lastBody, "thinking").Exists())
 }
