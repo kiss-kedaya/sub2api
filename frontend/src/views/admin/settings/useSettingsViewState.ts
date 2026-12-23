@@ -3178,11 +3178,11 @@ export function useSettingsViewState() {
           Number(form.invoice_min_amount_cny) || 0.01,
         ),
         invoice_auto_approve_enabled: Boolean(form.invoice_auto_approve_enabled),
-        invoice_auto_approve_max_amount_cny:
-          Number.isFinite(Number(form.invoice_auto_approve_max_amount_cny)) &&
-          Number(form.invoice_auto_approve_max_amount_cny) >= 0
-            ? Number(form.invoice_auto_approve_max_amount_cny)
-            : 0,
+        invoice_auto_approve_max_amount_cny: Number.isFinite(
+          Number(form.invoice_auto_approve_max_amount_cny),
+        )
+          ? Number(form.invoice_auto_approve_max_amount_cny)
+          : -1,
         openai_low_upstream_rate_priority_enabled:
           form.openai_low_upstream_rate_priority_enabled,
         openai_oauth_scheduling_rate_multiplier:

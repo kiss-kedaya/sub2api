@@ -235,23 +235,31 @@
           :on="true"
           :in-summary="false"
           persistent-summary
-          :summary="Number(modelValue.invoice_auto_approve_max_amount_cny) > 0
-            ? `¥${Number(modelValue.invoice_auto_approve_max_amount_cny).toFixed(2)}`
-            : t('admin.settings.invoice.autoApproveUnlimitedSummary')"
+          :summary="isAutoApproveMaxAmountInvalid
+            ? '—'
+            : (Number(modelValue.invoice_auto_approve_max_amount_cny) > 0
+              ? `¥${Number(modelValue.invoice_auto_approve_max_amount_cny).toFixed(2)}`
+              : t('admin.settings.invoice.autoApproveUnlimitedSummary'))"
           test-id="invoice-auto-approve-max-amount-row"
         >
           <template #fields>
-            <UInput
-              :model-value="modelValue.invoice_auto_approve_max_amount_cny > 0 ? modelValue.invoice_auto_approve_max_amount_cny : undefined"
-              type="number"
-              min="0"
-              step="0.01"
-              :placeholder="t('admin.settings.invoice.autoApproveMaxAmountPlaceholder')"
-              class="w-full sm:w-44"
-              :ui="{ base: 'h-10 rounded-xl tabular-nums' }"
-              data-testid="invoice-auto-approve-max-amount-input"
-              @update:model-value="handleAutoApproveMaxAmountUpdate"
-            />
+            <div class="space-y-1.5">
+              <UInput
+                :model-value="modelValue.invoice_auto_approve_max_amount_cny === 0 ? undefined : modelValue.invoice_auto_approve_max_amount_cny"
+                type="number"
+                min="0"
+                step="0.01"
+                :color="isAutoApproveMaxAmountInvalid ? 'error' : undefined"
+                :placeholder="t('admin.settings.invoice.autoApproveMaxAmountPlaceholder')"
+                class="w-full sm:w-44"
+                :ui="{ base: 'h-10 rounded-xl tabular-nums' }"
+                data-testid="invoice-auto-approve-max-amount-input"
+                @update:model-value="handleAutoApproveMaxAmountUpdate"
+              />
+              <p v-if="isAutoApproveMaxAmountInvalid" class="text-xs text-error">
+                {{ t('invoice.errors.INVALID_INVOICE_AUTO_APPROVE_MAX_AMOUNT') }}
+              </p>
+            </div>
           </template>
         </SettingRow>
 
@@ -417,13 +425,24 @@ function updateField<K extends keyof InvoiceSettingsFormModel>(key: K, value: In
   })
 }
 
+const isAutoApproveMaxAmountInvalid = computed(() => {
+  const val = Number(props.modelValue.invoice_auto_approve_max_amount_cny)
+  if (!Number.isFinite(val) || val < 0) return true
+  return Math.abs(val * 100 - Math.round(val * 100)) > 1e-6
+})
+
 function handleAutoApproveMaxAmountUpdate(value: string | number | null | undefined) {
   if (value === '' || value === null || value === undefined) {
     updateField('invoice_auto_approve_max_amount_cny', 0)
     return
   }
   const parsed = Number(value)
-  updateField('invoice_auto_approve_max_amount_cny', Number.isFinite(parsed) && parsed >= 0 ? parsed : 0)
+  if (!Number.isFinite(parsed)) {
+    return
+  }
+  // Never silently coerce negative inputs to 0 (unlimited); preserve the invalid value
+  // so inline validation highlights it and backend pre-validation rejects saving.
+  updateField('invoice_auto_approve_max_amount_cny', parsed)
 }
 
 function handleApiKeyInput(value: string) {

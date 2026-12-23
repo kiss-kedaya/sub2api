@@ -118,6 +118,8 @@ export default {
     submitSuccessAutoApproved: '开票申请已自动审核通过并提交上游开票',
     submitSuccessVerifying: '开票申请已提交，正在核实上游开票状态，请稍后刷新查看',
     submitSuccessCompleted: '发票已自动审核通过并开具完成',
+    submitRejected: '开票申请已被拒绝，服务费已退回',
+    submitCancelled: '开票申请已取消，服务费已退回',
     syncSuccess: '发票状态已刷新',
     copySuccess: '已复制到剪贴板',
   },

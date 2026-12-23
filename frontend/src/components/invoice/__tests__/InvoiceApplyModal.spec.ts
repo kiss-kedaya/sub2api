@@ -550,6 +550,35 @@ describe('InvoiceApplyModal', () => {
     await submitBtn().trigger('click')
     await flushPromises()
     expect(showSuccessMock).toHaveBeenCalledWith('invoice.messages.submitSuccessAutoApproved')
+
+    // Gross-up description before toggling include_fee matches backend I = B / (1 - r) (300 / 0.96 = 312.50, fee 12.50).
+    expect(wrapper.text()).toContain('"total":"312.50"')
+    expect(wrapper.text()).toContain('"fee":"12.50"')
+
+    // Terminal REJECTED / CANCELLED status on submit must not show false auto-approved success toast.
+    showSuccessMock.mockReset()
+    submitMock.mockResolvedValueOnce({
+      data: {
+        invoice: { id: 905, invoice_no: 'INV-905', status: 'REJECTED', reject_reason: '上游拒绝' },
+        idempotent_replay: false,
+      },
+    })
+    await submitBtn().trigger('click')
+    await flushPromises()
+    expect(showSuccessMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('上游拒绝')
+
+    showErrorMock.mockReset()
+    submitMock.mockResolvedValueOnce({
+      data: {
+        invoice: { id: 906, invoice_no: 'INV-906', status: 'CANCELLED' },
+        idempotent_replay: false,
+      },
+    })
+    await submitBtn().trigger('click')
+    await flushPromises()
+    expect(showSuccessMock).not.toHaveBeenCalled()
+    expect(showErrorMock).toHaveBeenCalledWith('invoice.messages.submitCancelled')
     wrapper.unmount()
   })
 })

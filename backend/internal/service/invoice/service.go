@@ -317,7 +317,7 @@ func isValidInvoiceTaxID(taxID string) bool {
 	}
 	for i := 0; i < n; i++ {
 		c := taxID[i]
-		if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
 			return false
 		}
 	}
@@ -1040,10 +1040,7 @@ func (s *InvoiceService) tryAutoApproveSubmittedInvoice(ctx context.Context, cre
 			if reloaded, gErr := s.repo.GetByUserAndID(persistCtx, claimed.UserID, claimed.ID); gErr == nil && reloaded != nil {
 				return reloaded
 			}
-			fallback := *claimed
-			fallback.Status = InvoiceStatusPendingReview
-			fallback.LastError = ue.Error()
-			return &fallback
+			return claimed
 		}
 
 		unk, unkErr := s.repo.MarkSubmittingUnknown(persistCtx, claimed.ID, &claimed.UpdatedAt, err.Error())
@@ -1068,10 +1065,7 @@ func (s *InvoiceService) tryAutoApproveSubmittedInvoice(ctx context.Context, cre
 		if reloaded, gErr := s.repo.GetByUserAndID(persistCtx, claimed.UserID, claimed.ID); gErr == nil && reloaded != nil {
 			return reloaded
 		}
-		fallback := *claimed
-		fallback.Status = InvoiceStatusUnknown
-		fallback.LastError = err.Error()
-		return &fallback
+		return claimed
 	}
 
 	updated, applyErr := s.applyUpstreamSnapshot(persistCtx, claimed.ID, claimed.InvoiceNo, snap, true, "", "", 0, "")

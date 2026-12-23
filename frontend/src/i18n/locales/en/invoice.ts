@@ -118,6 +118,8 @@ export default {
     submitSuccessAutoApproved: 'Invoice request auto-approved and submitted upstream',
     submitSuccessVerifying: 'Invoice request submitted; verifying upstream status—please refresh shortly',
     submitSuccessCompleted: 'Invoice auto-approved and issued',
+    submitRejected: 'Invoice request was rejected and the service fee has been refunded',
+    submitCancelled: 'Invoice request was cancelled and the service fee has been refunded',
     syncSuccess: 'Invoice status synced',
     copySuccess: 'Copied to clipboard',
   },
