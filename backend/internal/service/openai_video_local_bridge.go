@@ -135,7 +135,7 @@ func NewLocalFFmpegVideoBridgeExpander(cfg *config.Config, stageStore OpenAIVide
 	}
 	mode := strings.ToLower(strings.TrimSpace(cfg.Gateway.VideoBridgeMode))
 	switch mode {
-	case "", "auto", "local":
+	case "", "auto", "local", "local_ffmpeg", "agentic_ffmpeg":
 	default:
 		return nil
 	}
@@ -203,6 +203,22 @@ func (e *LocalFFmpegVideoBridgeExpander) Close() error {
 	return e.bridge.Close()
 }
 
+// Bridge exposes the underlying sandboxed FFmpegBridge for agentic segment extraction.
+func (e *LocalFFmpegVideoBridgeExpander) Bridge() *openaivideo.FFmpegBridge {
+	if e == nil {
+		return nil
+	}
+	return e.bridge
+}
+
+// StageStore exposes the cross-node staging store backing this expander.
+func (e *LocalFFmpegVideoBridgeExpander) StageStore() OpenAIVideoStageStore {
+	if e == nil {
+		return nil
+	}
+	return e.stageStore
+}
+
 // ExpandStagedVideoRequest satisfies OpenAIVideoBridgeExpander.
 func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequest(
 	ctx context.Context,
@@ -231,37 +247,12 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 	if e == nil || e.stageStore == nil || e.bridge == nil || !e.bridge.Available() {
 		return nil, false, nil
 	}
-	if pinned == nil || !pinned.IsGatewayStaged || len(pinned.Records) == 0 {
-		return nil, false, nil
-	}
-
-	recordsByID := make(map[string]*OpenAIFileRecord, len(pinned.Records))
-	for _, rec := range pinned.Records {
-		if rec == nil || !rec.IsGatewayStaged() {
-			continue
-		}
-		if rec.StagedKind != "" && rec.StagedKind != OpenAIFileStagedKindVideoMP4 {
-			return nil, false, &OpenAIFileRoutingError{
-				Status:  http.StatusBadRequest,
-				Code:    "invalid_request_error",
-				Message: fmt.Sprintf("Unsupported staged file kind %q for file %q", rec.StagedKind, rec.FileID),
-				Cause:   ErrOpenAIStagedFileUnsupportedEndpoint,
-			}
-		}
-		recordsByID[rec.FileID] = rec
+	recordsByID, err := collectStagedMP4Records(pinned)
+	if err != nil {
+		return nil, false, err
 	}
 	if len(recordsByID) == 0 {
 		return nil, false, nil
-	}
-
-	normalizedBody, err := normalizeVideoBridgeJSONBody(body)
-	if err != nil {
-		return nil, false, &OpenAIFileRoutingError{
-			Status:  http.StatusBadRequest,
-			Code:    "invalid_request_error",
-			Message: "Invalid JSON request body",
-			Cause:   err,
-		}
 	}
 
 	// Cache extracted artifacts within this single request so repeated references
@@ -271,7 +262,7 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 		if cached, ok := extractedByID[rec.FileID]; ok {
 			return cached, nil
 		}
-		cacheKey := fmt.Sprintf("%d:%d:%d:%s:%s", tenant.SubsiteID, tenant.TeamID, tenant.UserID, rec.FileID, rec.ContentSHA256)
+		cacheKey := stagedVideoArtifactCacheKey(tenant, rec)
 		artifacts, extractErr := e.bridge.ExtractFromStream(ctx, cacheKey, rec.Bytes, func(streamCtx context.Context, w io.Writer) error {
 			return e.stageStore.OpenToWriter(streamCtx, rec.FileID, rec.ChunkCount, w)
 		})
@@ -280,6 +271,50 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 		}
 		extractedByID[rec.FileID] = artifacts
 		return artifacts, nil
+	}
+
+	return e.expandStagedVideoBodyWithLoader(recordsByID, body, loadArtifacts)
+}
+
+func stagedVideoArtifactCacheKey(tenant OpenAIFileTenant, rec *OpenAIFileRecord) string {
+	return fmt.Sprintf("%d:%d:%d:%s:%s", tenant.SubsiteID, tenant.TeamID, tenant.UserID, rec.FileID, rec.ContentSHA256)
+}
+
+func collectStagedMP4Records(pinned *OpenAIFilePinnedResolution) (map[string]*OpenAIFileRecord, error) {
+	if pinned == nil || !pinned.IsGatewayStaged || len(pinned.Records) == 0 {
+		return nil, nil
+	}
+	recordsByID := make(map[string]*OpenAIFileRecord, len(pinned.Records))
+	for _, rec := range pinned.Records {
+		if rec == nil || !rec.IsGatewayStaged() {
+			continue
+		}
+		if rec.StagedKind != "" && rec.StagedKind != OpenAIFileStagedKindVideoMP4 {
+			return nil, &OpenAIFileRoutingError{
+				Status:  http.StatusBadRequest,
+				Code:    "invalid_request_error",
+				Message: fmt.Sprintf("Unsupported staged file kind %q for file %q", rec.StagedKind, rec.FileID),
+				Cause:   ErrOpenAIStagedFileUnsupportedEndpoint,
+			}
+		}
+		recordsByID[rec.FileID] = rec
+	}
+	return recordsByID, nil
+}
+
+func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
+	recordsByID map[string]*OpenAIFileRecord,
+	body []byte,
+	loadArtifacts func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error),
+) (*OpenAIVideoBridgeExpandResult, bool, error) {
+	normalizedBody, err := normalizeVideoBridgeJSONBody(body)
+	if err != nil {
+		return nil, false, &OpenAIFileRoutingError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_request_error",
+			Message: "Invalid JSON request body",
+			Cause:   err,
+		}
 	}
 
 	root := gjson.ParseBytes(normalizedBody)

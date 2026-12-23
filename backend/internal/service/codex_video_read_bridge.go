@@ -517,13 +517,85 @@ func (s *OpenAIGatewayService) probeOpenAIVideoToolSupportBeforeUpload(
 	return outcome.supported, outcome.err
 }
 
+// VideoBridgeMode returns the normalized global gateway.video_bridge_mode
+// ("auto", "local", "local_ffmpeg", "agentic_ffmpeg", "upstream",
+// "upstream_relay", "oauth_mcp", "disabled", "off").
+func (s *OpenAIGatewayService) VideoBridgeMode() string {
+	if s == nil || s.cfg == nil {
+		return "auto"
+	}
+	mode := strings.ToLower(strings.TrimSpace(s.cfg.Gateway.VideoBridgeMode))
+	if mode == "" {
+		return "auto"
+	}
+	return mode
+}
+
+// LocalVideoBridgeAllowed reports whether global config allows local FFmpeg
+// bridging (single-pass or agentic).
+func (s *OpenAIGatewayService) LocalVideoBridgeAllowed() bool {
+	if !s.VideoBridgeEnabled() {
+		return false
+	}
+	switch s.VideoBridgeMode() {
+	case "auto", "local", "local_ffmpeg", "agentic_ffmpeg":
+		return true
+	default:
+		return false
+	}
+}
+
+// UpstreamVideoBridgeAllowed reports whether global config allows upstream
+// video bridges (L3 API-Key relay and/or L4 direct OAuth MCP).
+func (s *OpenAIGatewayService) UpstreamVideoBridgeAllowed() bool {
+	return s.globalUpstreamVideoBridgeAllowed()
+}
+
+// ClientVideoBridgeAllowed reports whether global config allows bidirectional
+// execution:"client" protocol translation bridging (no FFmpeg / no /v1/files).
+func (s *OpenAIGatewayService) ClientVideoBridgeAllowed() bool {
+	if !s.VideoBridgeEnabled() {
+		return false
+	}
+	switch s.VideoBridgeMode() {
+	case "disabled", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+// MatchesUpstreamVideoReadReference delegates to openaivideo.Reference so
+// handlers can check L3/L4 single-video non-streaming eligibility without
+// duplicating wire-format inspection.
+func MatchesUpstreamVideoReadReference(body []byte) (string, bool, error) {
+	return openaivideo.Reference(body)
+}
+
+func openAIVideoCandidateGroupIDs(apiKey *APIKey) []*int64 {
+	if apiKey == nil {
+		return []*int64{nil}
+	}
+	if ids := apiKey.CandidateGroupIDs(); len(ids) > 0 {
+		out := make([]*int64, 0, len(ids))
+		for _, id := range ids {
+			v := id
+			out = append(out, &v)
+		}
+		return out
+	}
+	if apiKey.GroupID != nil {
+		return []*int64{apiKey.GroupID}
+	}
+	return []*int64{nil}
+}
+
 func (s *OpenAIGatewayService) globalUpstreamVideoBridgeAllowed() bool {
 	if !s.VideoBridgeEnabled() {
 		return false
 	}
-	mode := strings.ToLower(strings.TrimSpace(s.cfg.Gateway.VideoBridgeMode))
-	switch mode {
-	case "disabled", "off", "local":
+	switch s.VideoBridgeMode() {
+	case "disabled", "off", "local", "local_ffmpeg", "agentic_ffmpeg":
 		return false
 	default:
 		return true
@@ -705,6 +777,88 @@ func (s *OpenAIGatewayService) OpenAIVideoReadPlanToolUnsupported(ctx context.Co
 	return "", false
 }
 
+// HasEligibleUpstreamVideoReadAccount reports whether the caller's candidate
+// group(s) contain at least one active, schedulable OpenAI account capable of
+// executing the upstream video_read bridge (explicitly opted-in API-key relay
+// or enabled direct ChatGPT OAuth MCP) under the active global VideoBridgeMode.
+func (s *OpenAIGatewayService) HasEligibleUpstreamVideoReadAccount(ctx context.Context, apiKey *APIKey, requestedModel string) bool {
+	if s == nil || apiKey == nil || !s.globalUpstreamVideoBridgeAllowed() {
+		return false
+	}
+	requestedModel = strings.TrimSpace(requestedModel)
+	globalMode := s.VideoBridgeMode()
+	for _, gid := range openAIVideoCandidateGroupIDs(apiKey) {
+		accounts, err := s.listPersistentOpenAIVideoCandidates(ctx, gid)
+		if err != nil || len(accounts) == 0 {
+			continue
+		}
+		groupKey := apiKey
+		if gid != nil && (apiKey.GroupID == nil || *apiKey.GroupID != *gid) {
+			cloned := *apiKey
+			cloned.GroupID = gid
+			groupKey = &cloned
+		}
+		for i := range accounts {
+			acc := &accounts[i]
+			if !acc.IsActive() || !acc.Schedulable {
+				continue
+			}
+			if !acc.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityCodexVideoRead) {
+				continue
+			}
+			if globalMode == OpenAIVideoReadBridgeModeUpstreamRelay && acc.Type != AccountTypeAPIKey {
+				continue
+			}
+			if globalMode == OpenAIVideoReadBridgeModeOAuthMCP && acc.Type != AccountTypeOAuth {
+				continue
+			}
+			if !s.IsCodexVideoReadBridgeEnabled(ctx, acc, groupKey) {
+				continue
+			}
+			if requestedModel != "" {
+				if !acc.IsModelSupported(requestedModel) {
+					continue
+				}
+				if acc.Type == AccountTypeOAuth {
+					_, upstreamModel := resolveOpenAIForwardMappedModels(acc, requestedModel, false)
+					if isCodexSparkModel(upstreamModel) {
+						continue
+					}
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// ShouldPreemptivelyBridgeClientVideoRead reports whether every configured
+// active OpenAI account across the key's candidate groups has freshly confirmed
+// it does not support native video_read(execution:"client"), allowing the
+// gateway to translate client video_read immediately with zero wasted RTT.
+func (s *OpenAIGatewayService) ShouldPreemptivelyBridgeClientVideoRead(
+	ctx context.Context,
+	apiKey *APIKey,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+) bool {
+	if s == nil || apiKey == nil || !s.ClientVideoBridgeAllowed() {
+		return false
+	}
+	groupIDs := openAIVideoCandidateGroupIDs(apiKey)
+	if len(groupIDs) == 0 {
+		return false
+	}
+	checkedAny := false
+	for _, gid := range groupIDs {
+		checkedAny = true
+		if !s.allOpenAIConfiguredAccountsFreshVideoReadClientUnsupported(ctx, gid, PlatformOpenAI, requestedModel, requiredCapability) {
+			return false
+		}
+	}
+	return checkedAny
+}
+
 // ShouldRouteUpstreamVideoReadBridge reports whether an account+request should
 // execute through the upstream video_read bridge ("upstream_relay" for opted-in
 // API-key accounts or "oauth_mcp" for direct ChatGPT OAuth accounts).
@@ -726,10 +880,17 @@ func (s *OpenAIGatewayService) ShouldRouteUpstreamVideoReadBridge(
 	if !s.IsCodexVideoReadBridgeEnabled(ctx, account, apiKey) {
 		return "", false
 	}
+	globalMode := s.VideoBridgeMode()
 	switch account.Type {
 	case AccountTypeAPIKey:
+		if globalMode == OpenAIVideoReadBridgeModeOAuthMCP {
+			return "", false
+		}
 		return OpenAIVideoReadBridgeModeUpstreamRelay, true
 	case AccountTypeOAuth:
+		if globalMode == OpenAIVideoReadBridgeModeUpstreamRelay {
+			return "", false
+		}
 		return OpenAIVideoReadBridgeModeOAuthMCP, true
 	default:
 		return "", false
