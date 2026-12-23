@@ -1,13 +1,18 @@
-import { _api } from '@iconify/vue'
+import { _api, addCollection } from '@iconify/vue'
 import ui from '@nuxt/ui/vue-plugin'
+import { kubaiCollection } from '@/components/icons/kubaiCollection'
 export { useNuxtUiLocale } from './nuxtUiLocale'
 
 /**
- * Icons are embedded at build time from the installed @iconify-json/* collections
- * (`icon.clientBundle` in vite.config.ts). Turn off Iconify's runtime API so an icon that
- * is missing from the bundle renders empty instead of being fetched from api.iconify.design.
- * To add an icon set, install `@iconify-json/<set>`; `scan: true` picks up the names used.
+ * Offline icon registration:
+ * - Register the build-time single-weight `kubai` Iconify collection synchronously
+ *   so all `@nuxt/ui` built-in `i-kubai-*` icons and `<Icon>` render with zero network traffic.
+ * - Remaining legacy `i-lucide-*` icons are embedded at build time from `@iconify-json/lucide`
+ *   via `icon.clientBundle.scan` in `nuxt-ui.config.ts`.
+ * - Disable Iconify's runtime API so an unbundled icon never hits `api.iconify.design`.
  */
+addCollection(kubaiCollection)
+
 _api.setFetch((async (input: RequestInfo | URL) => {
   if (import.meta.env.DEV) {
     console.warn(`[nuxt-ui] icon not bundled, not fetching from the Iconify API: ${String(input)}`)

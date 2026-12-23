@@ -1,31 +1,43 @@
 /* Sign-in pages (AuthLayout `.auth-paper`), light mode: neutral ink primary with subtle
    top rim, hairline inputs with a studio blue focus halo, and a crisp surface card. */
 html:not(.dark) {
-  --elev-shadow-sm: 0 1px 3px rgba(10, 10, 10, 0.06), 0 1px 2px -1px rgba(10, 10, 10, 0.06);
-  --elev-shadow-md: 0 4px 6px -1px rgba(10, 10, 10, 0.07), 0 2px 4px -2px rgba(10, 10, 10, 0.06);
-  --elev-radius-sm: 6px;
-  --elev-ease: cubic-bezier(0.23, 1, 0.32, 1);
-  --elev-btn: linear-gradient(180deg, #3a4150 0%, #2a303c 100%);
-  --elev-btn-hover: linear-gradient(180deg, #434b5c 0%, #323947 100%);
+  --elev-shadow-sm: var(--app-shadow-card);
+  --elev-shadow-md: var(--app-shadow-popover);
+  --elev-radius-sm: var(--radius-chip);
+  --elev-ease: var(--motion-ease-out);
+  --elev-btn: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--ui-color-neutral-700) 90%, var(--ui-color-neutral-800)) 0%,
+    var(--ui-color-neutral-800) 100%
+  );
+  --elev-btn-hover: linear-gradient(
+    180deg,
+    var(--ui-color-neutral-700) 0%,
+    color-mix(in oklab, var(--ui-color-neutral-800) 84%, var(--ui-color-neutral-700)) 100%
+  );
 }
 
 html:not(.dark) .auth-paper .btn-primary {
-  border: 1px solid #2a303c;
+  border: 1px solid var(--ui-border-inverted);
   border-radius: var(--elev-radius-sm);
   background: var(--elev-btn);
-  color: #f7f8fa;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), var(--elev-shadow-sm);
-  transition: background-color 150ms var(--elev-ease), border-color 150ms var(--elev-ease), color 150ms var(--elev-ease), transform 150ms var(--elev-ease);
+  color: var(--ui-text-inverted);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), var(--elev-shadow-sm);
+  transition:
+    background-color var(--motion-dur-fast) var(--elev-ease),
+    border-color var(--motion-dur-fast) var(--elev-ease),
+    color var(--motion-dur-fast) var(--elev-ease),
+    transform var(--motion-dur-fast) var(--elev-ease);
 }
 
 /* Hover is a mouse affordance; the press state lives under prefers-reduced-motion below and
    belongs to both input types. */
 @media (hover: hover) and (pointer: fine) {
   html:not(.dark) .auth-paper .btn-primary:hover:not(:disabled) {
-    border-color: #323947;
+    border-color: var(--ui-color-neutral-700);
     background: var(--elev-btn-hover);
-    color: #f7f8fa;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), var(--elev-shadow-md);
+    color: var(--ui-text-inverted);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16), var(--elev-shadow-md);
   }
 }
 
@@ -36,4 +48,3 @@ html:not(.dark) .auth-paper .btn-primary {
 }
 
 /* Auth pages are styled by auth-quiet.css (Quiet variant). */
-

@@ -239,12 +239,12 @@
 }
 
 @layer base {
-  /* v3 drew rings in blue-500/50 when no ring colour was given; v4 uses currentcolor. */
+  /* Default focus ring follows the active site primary token instead of hardcoded Tailwind blue. */
   *,
   ::before,
   ::after,
   ::backdrop {
-    --tw-ring-color: rgb(59 130 246 / 0.5);
+    --tw-ring-color: color-mix(in oklab, var(--ui-primary) 50%, transparent);
   }
 
   /* v3 only cleared the background of buttons; v4 also clears inputs, selects and textareas. */
@@ -257,7 +257,7 @@
 
   input::placeholder,
   textarea::placeholder {
-    color: var(--color-gray-400);
+    color: var(--ui-text-dimmed);
   }
 
   button,

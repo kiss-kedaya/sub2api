@@ -1,0 +1,104 @@
+/*
+  Global Design Tokens — single source of truth for spacing, progressive radii,
+  concentric inset radii, motion curves, z-index layers, scrollbars, Kubai icon
+  background sync, and CJK/Latin typography switches.
+
+  Imported in src/style.css immediately after ./styles/nuxt-ui-theme.css.
+*/
+
+:root {
+  /* ---- 1. 4px spacing scale (--space-0_5 is reserved for micro-adjustments) ---- */
+  --space-0_5: 2px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* ---- 2. Progressive radius scale (derived from --ui-radius, aligned to 4px grid) ---- */
+  --radius-chip: max(4px, var(--ui-radius));
+  --radius-control: max(4px, calc(var(--ui-radius) * 2));
+  --radius-card: calc(var(--ui-radius) * 3);
+  --radius-dialog: calc(var(--ui-radius) * 4);
+  --radius-pill: 9999px;
+
+  /* Concentric inset formula: outer radius minus container padding, floored at 4px.
+     Containers can override --r-outer and --r-pad locally so nested controls stay optically parallel. */
+  --r-outer: var(--radius-card);
+  --r-pad: var(--space-4);
+  --r-inner: max(4px, calc(var(--r-outer) - var(--r-pad)));
+
+  /* ---- 3. Unified motion curves & durations ---- */
+  --motion-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --motion-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --motion-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --motion-ease-press: cubic-bezier(0.3, 0, 0.2, 1);
+  --motion-dur-fast: 140ms;
+  --motion-dur-base: 200ms;
+
+  /* Backward-compatible motion aliases (legacy --ease-*, --cb-*, --elev-* point here). */
+  --ease-out: var(--motion-ease-out);
+  --ease-in: var(--motion-ease-in);
+  --ease-in-out: var(--motion-ease-in-out);
+  --ease-drawer: var(--motion-ease-drawer);
+  --cb-ease-out: var(--motion-ease-out);
+  --cb-ease-press: var(--motion-ease-press);
+  --cb-t-fast: var(--motion-dur-fast);
+  --cb-t-base: var(--motion-dur-base);
+  --cb-press: 0.97;
+  --elev-ease: var(--motion-ease-out);
+
+  /* ---- 4. Unified Z-index scale ---- */
+  --z-sticky: 20;
+  --z-toolbar: 30;
+  --z-navbar: 40;
+  --z-modal: 50;
+  --z-popover: 60;
+  --z-tooltip: 90;
+  --z-toast: 100;
+
+  /* ---- 5. Semantic scrollbar tokens ---- */
+  --scrollbar-thumb: color-mix(in oklab, var(--ui-text) 28%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--ui-text) 46%, transparent);
+  --scrollbar-track: transparent;
+
+  /* ---- 6. Kubai Icons surface sync (prevents white wash in line-duo / solid-tint) ---- */
+  --kl-bg: var(--ui-bg);
+}
+
+.dark {
+  --scrollbar-thumb: color-mix(in oklab, var(--ui-text) 26%, transparent);
+  --scrollbar-thumb-hover: color-mix(in oklab, var(--ui-text) 44%, transparent);
+  --scrollbar-track: transparent;
+  --kl-bg: var(--ui-bg);
+}
+
+/* ---- 7. CJK & Latin typography switches (progressive, zero fallback risk) ---- */
+@layer base {
+  h1,
+  h2,
+  h3,
+  [data-slot='title'] {
+    text-wrap: balance;
+  }
+
+  p,
+  li,
+  dd,
+  [data-slot='description'] {
+    text-wrap: pretty;
+  }
+
+  :lang(zh) {
+    text-autospace: normal;
+    text-spacing-trim: trim-start;
+  }
+
+  :is(code, pre, kbd, samp, input, textarea, .font-mono) {
+    text-autospace: no-autospace;
+    text-spacing-trim: normal;
+  }
+}
