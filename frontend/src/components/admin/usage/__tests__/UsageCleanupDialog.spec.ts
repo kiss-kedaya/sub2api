@@ -19,7 +19,7 @@ const messages: Record<string, string> = {
   'usage.stream': 'Stream',
   'usage.sync': 'Sync',
   'usage.cyber': 'Cyber',
-  'usage.claudeRefusal': 'Claude policy refusal',
+  'usage.claudeRefusal': 'Policy refusal',
   'usage.upstreamZeroOutput': 'Upstream zero output',
   'usage.compactionFilter': 'Request Kind',
   'usage.compactionOnly': 'Compaction Only',

@@ -351,3 +351,41 @@ func TestRecordZeroOutputDiagnostic_UsesBackfilledBestEffortUsageLogID(t *testin
 	require.Len(t, repo.recorded, 1)
 	require.Equal(t, int64(987654321), repo.recorded[0].UsageLogID)
 }
+
+func TestResolveDiagnosticStopReason_NeutralNonClaudePolicyRefusalFallback(t *testing.T) {
+	// Upstream snapshot stop_reason always wins.
+	require.Equal(t, "content_filter", resolveDiagnosticStopReason(
+		&UsageLog{RequestType: RequestTypeClaudeRefusal},
+		&zerooutputdiag.Snapshot{StopReason: "content_filter"},
+		false, true, false,
+	))
+
+	// Explicit Claude refusal without snapshot falls back to Anthropic's "refusal".
+	require.Equal(t, claudeStopReasonRefusal, resolveDiagnosticStopReason(
+		&UsageLog{RequestType: RequestTypeClaudeRefusal},
+		nil,
+		true, true, false,
+	))
+
+	// Non-Claude policy refusal without snapshot uses neutral "policy_refusal" instead of Claude's "refusal".
+	require.Equal(t, "policy_refusal", resolveDiagnosticStopReason(
+		&UsageLog{RequestType: RequestTypeClaudeRefusal},
+		nil,
+		false, true, false,
+	))
+
+	// Already-populated usageLog.StopReason is preserved when recording diagnostics without a snapshot.
+	existing := "policy_refusal"
+	require.Equal(t, "policy_refusal", resolveDiagnosticStopReason(
+		&UsageLog{RequestType: RequestTypeClaudeRefusal, StopReason: &existing},
+		nil,
+		false, false, false,
+	))
+
+	// Cyber policy keeps "cyber_policy".
+	require.Equal(t, "cyber_policy", resolveDiagnosticStopReason(
+		&UsageLog{RequestType: RequestTypeCyberBlocked},
+		nil,
+		false, false, true,
+	))
+}

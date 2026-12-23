@@ -438,7 +438,7 @@ func populateUsageLogDiagnosticMetadata(in usageLogDiagMetadataInput) {
 		u.UpstreamStatusCode = &code
 	}
 
-	stopReason := resolveDiagnosticStopReason(u, in.Snapshot, in.ClaudeRefusal, in.CyberBlocked)
+	stopReason := resolveDiagnosticStopReason(u, in.Snapshot, in.ClaudeRefusal, in.PolicyRefusalBilled, in.CyberBlocked)
 	if stopReason != "" {
 		if len(stopReason) > 48 {
 			stopReason = stopReason[:48]
@@ -447,14 +447,22 @@ func populateUsageLogDiagnosticMetadata(in usageLogDiagMetadataInput) {
 	}
 }
 
-func resolveDiagnosticStopReason(u *UsageLog, snap *zerooutputdiag.Snapshot, claudeRefusal, cyberBlocked bool) string {
+func resolveDiagnosticStopReason(u *UsageLog, snap *zerooutputdiag.Snapshot, claudeRefusal, policyRefusalBilled, cyberBlocked bool) string {
 	if snap != nil {
 		if sr := strings.TrimSpace(snap.StopReason); sr != "" {
 			return sr
 		}
 	}
-	if claudeRefusal || (u != nil && u.RequestType == RequestTypeClaudeRefusal) {
+	if u != nil && u.StopReason != nil {
+		if sr := strings.TrimSpace(*u.StopReason); sr != "" {
+			return sr
+		}
+	}
+	if claudeRefusal {
 		return claudeStopReasonRefusal
+	}
+	if policyRefusalBilled || (u != nil && u.RequestType == RequestTypeClaudeRefusal) {
+		return "policy_refusal"
 	}
 	if cyberBlocked || (u != nil && u.RequestType == RequestTypeCyberBlocked) {
 		return "cyber_policy"
@@ -633,10 +641,7 @@ func recordZeroOutputDiagnosticWithMeta(
 	if vendorFP == "" && snap != nil {
 		vendorFP = snap.VendorFingerprint
 	}
-	stopReason := resolveDiagnosticStopReason(usageLog, snap, false, false)
-	if stopReason == "" && usageLog.StopReason != nil {
-		stopReason = strings.TrimSpace(*usageLog.StopReason)
-	}
+	stopReason := resolveDiagnosticStopReason(usageLog, snap, false, false, false)
 	preWaiveCost := 0.0
 	if zeroOutputBillingWaived && meta.PreWaiveCost > 0 {
 		preWaiveCost = meta.PreWaiveCost
