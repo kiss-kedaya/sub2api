@@ -60,10 +60,11 @@ func TestStaleChainProofFailureDoesNotPoisonALaterPoolOnTheSameAddress(t *testin
 			return
 		}
 		chainIDCalls.Add(1)
+		curChainID, _ := chainID.Load().(string)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
-			"result":  chainID.Load().(string),
+			"result":  curChainID,
 		})
 	}))
 	t.Cleanup(server.Close)
@@ -113,10 +114,11 @@ func TestChainProofClockSkewFromEarlierTestDoesNotPoisonLaterPool(t *testing.T) 
 	chainID.Store("0x1")
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		curChainID, _ := chainID.Load().(string)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
-			"result":  chainID.Load().(string),
+			"result":  curChainID,
 		})
 	}))
 	t.Cleanup(server.Close)
