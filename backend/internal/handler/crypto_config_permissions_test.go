@@ -145,6 +145,7 @@ func TestCryptoConfigSensitiveChangesVerifyBeforeNotificationAndPersistence(t *t
 		`{"credit_multiplier":7}`,
 		`{"credit_rate_mode":"okx_c2c"}`,
 		`{"okx_c2c_price_url":"https://mirror.example.test/v3/c2c/tradingOrders/books"}`,
+		`{"binance_c2c_price_url":"https://mirror.example.test/bapi/c2c/v2/friendly/c2c/adv/search"}`,
 		`{"sweep_auto":true}`,
 		`{"auto_gas_on_deposit":false}`,
 		`{"sweep_concurrency":6}`,
@@ -279,8 +280,9 @@ func TestCryptoConfigPatchRejectsUnsafeRPCProtectionValues(t *testing.T) {
 
 func TestCryptoConfigPublicViewHidesOKXC2CPriceURL(t *testing.T) {
 	const feed = "https://feed-user:feed-secret@okx-mirror.example.test/v3/c2c/books?token=feed-token"
+	const binanceFeed = "https://bn-user:bn-secret@binance-mirror.example.test/bapi/c2c/search?token=bn-token"
 	store := &cryptoConfigStore{values: map[string]string{
-		cryptopay.SettingKeyCryptoConfig: `{"credit_rate_mode":"okx_c2c","credit_multiplier":6.85,"okx_c2c_price_url":"` + feed + `"}`,
+		cryptopay.SettingKeyCryptoConfig: `{"credit_rate_mode":"okx_c2c","credit_multiplier":6.85,"okx_c2c_price_url":"` + feed + `","binance_c2c_price_url":"` + binanceFeed + `"}`,
 	}}
 	router := gin.New()
 	router.GET("/config", (&CryptoHandler{store: store}).AdminGetConfig)
@@ -292,7 +294,8 @@ func TestCryptoConfigPublicViewHidesOKXC2CPriceURL(t *testing.T) {
 	require.Equal(t, cryptopay.CreditRateModeOKXC2C, gjson.Get(public.Body.String(), "data.credit_rate_mode").String())
 	require.Equal(t, 6.85, gjson.Get(public.Body.String(), "data.credit_multiplier").Float())
 	require.Equal(t, "", gjson.Get(public.Body.String(), "data.okx_c2c_price_url").String())
-	for _, secret := range []string{"feed-user", "feed-secret", "feed-token", "okx-mirror.example.test"} {
+	require.Equal(t, "", gjson.Get(public.Body.String(), "data.binance_c2c_price_url").String())
+	for _, secret := range []string{"feed-user", "feed-secret", "feed-token", "okx-mirror.example.test", "bn-user", "bn-secret", "bn-token", "binance-mirror.example.test"} {
 		require.NotContains(t, public.Body.String(), secret)
 	}
 
@@ -300,6 +303,7 @@ func TestCryptoConfigPublicViewHidesOKXC2CPriceURL(t *testing.T) {
 	router.ServeHTTP(private, httptest.NewRequest(http.MethodGet, "/private", nil))
 	require.Equal(t, http.StatusOK, private.Code, private.Body.String())
 	require.Equal(t, feed, gjson.Get(private.Body.String(), "data.okx_c2c_price_url").String())
+	require.Equal(t, binanceFeed, gjson.Get(private.Body.String(), "data.binance_c2c_price_url").String())
 }
 
 func TestAdminGetCreditRateValidationAndCustomPreview(t *testing.T) {

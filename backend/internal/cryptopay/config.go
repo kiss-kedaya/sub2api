@@ -37,8 +37,9 @@ const (
 
 	// CreditRateModeCustom settles 1 USDT at the fixed CreditMultiplier.
 	CreditRateModeCustom = usdtrate.SourceCustom
-	// CreditRateModeOKXC2C settles 1 USDT at the lowest-10 average sell price
-	// fetched from OKX's public C2C order book and cached for 10 minutes.
+	// CreditRateModeOKXC2C settles 1 USDT at the combined Binance C2C lowest-5
+	// and OKX C2C lowest-5 average price cached for 10 minutes (keeping the
+	// "okx_c2c" identifier for backward compatibility with stored configs).
 	CreditRateModeOKXC2C = usdtrate.SourceOKXC2C
 
 	maxCreditMultiplier       = 1000
@@ -246,12 +247,15 @@ type CryptoConfig struct {
 	// both stablecoin and native-coin deposits.
 	CreditBonusPercent float64 `json:"credit_bonus_percent"`
 	// CreditRateMode selects whether deposits convert 1 USDT / 1 USD notional
-	// using the fixed CreditMultiplier ("custom", default) or the lowest-10
-	// OKX C2C sell-order average cached for 10 minutes ("okx_c2c").
+	// using the fixed CreditMultiplier ("custom", default) or the combined
+	// Binance + OKX C2C lowest-5 average cached for 10 minutes ("okx_c2c").
 	CreditRateMode string `json:"credit_rate_mode,omitempty"`
 	// OKXC2CPriceURL optionally overrides OKX's public C2C order-book URL.
 	// Empty uses usdtrate.DefaultOKXC2CURL.
 	OKXC2CPriceURL string `json:"okx_c2c_price_url,omitempty"`
+	// BinanceC2CPriceURL optionally overrides Binance's public C2C search URL.
+	// Empty uses usdtrate.DefaultBinanceC2CURL.
+	BinanceC2CPriceURL string `json:"binance_c2c_price_url,omitempty"`
 
 	// NativePriceURL is the market feed that settles native-coin (ETH/BNB)
 	// deposits. It is a ticker endpoint: the symbol is passed either as
@@ -599,10 +603,11 @@ func DefaultCryptoConfig() CryptoConfig {
 		CreditMinAmount: 0.001,
 		CreditMaxAmount: 10000,
 		// 1 USDT credits 6.7 balance units (operator-confirmed 2026-10-12).
-		CreditMultiplier: 6.7,
-		CreditRateMode:   CreditRateModeCustom,
-		OKXC2CPriceURL:   usdtrate.DefaultOKXC2CURL,
-		NativePriceURL:   nativeprice.DefaultBaseURL,
+		CreditMultiplier:   6.7,
+		CreditRateMode:     CreditRateModeCustom,
+		OKXC2CPriceURL:     usdtrate.DefaultOKXC2CURL,
+		BinanceC2CPriceURL: usdtrate.DefaultBinanceC2CURL,
+		NativePriceURL:     nativeprice.DefaultBaseURL,
 		// The block scan is the default native source. The address poll is an
 		// operator choice: it costs one request per address per interval
 		// instead of one request per block, but needs an explorer key.
@@ -1138,6 +1143,14 @@ func normalizeConfig(cfg CryptoConfig, allowLegacyHTTP bool) (CryptoConfig, erro
 		return cfg, fmt.Errorf("crypto config: %w", err)
 	}
 	cfg.OKXC2CPriceURL = normalizedOKXURL
+	if strings.TrimSpace(cfg.BinanceC2CPriceURL) == "" {
+		cfg.BinanceC2CPriceURL = def.BinanceC2CPriceURL
+	}
+	normalizedBinanceURL, err := usdtrate.NormalizeURL(cfg.BinanceC2CPriceURL)
+	if err != nil {
+		return cfg, fmt.Errorf("crypto config: %w", err)
+	}
+	cfg.BinanceC2CPriceURL = normalizedBinanceURL
 	// A stored config from before the instant-credit switch has no key; JSON
 	// leaves the pointer nil, which must mean "the shipped default", never OFF.
 	if cfg.InstantCreditEnabled == nil {
@@ -1713,6 +1726,7 @@ type CryptoConfigPatch struct {
 	CreditBonusPercent                *float64                      `json:"credit_bonus_percent"`
 	CreditRateMode                    *string                       `json:"credit_rate_mode"`
 	OKXC2CPriceURL                    *string                       `json:"okx_c2c_price_url"`
+	BinanceC2CPriceURL                *string                       `json:"binance_c2c_price_url"`
 	NativePriceURL                    *string                       `json:"native_price_url"`
 	HotIndex                          *uint32                       `json:"hot_index"`
 	SweepAuto                         *bool                         `json:"sweep_auto"`
@@ -1849,6 +1863,9 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 	}
 	if p.OKXC2CPriceURL != nil {
 		out.OKXC2CPriceURL = *p.OKXC2CPriceURL
+	}
+	if p.BinanceC2CPriceURL != nil {
+		out.BinanceC2CPriceURL = *p.BinanceC2CPriceURL
 	}
 	if p.NativePriceURL != nil {
 		out.NativePriceURL = *p.NativePriceURL

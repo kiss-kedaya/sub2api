@@ -359,11 +359,11 @@ func TestCreateCancelAndExpireSharedOrders(t *testing.T) {
 		bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "down", http.StatusBadGateway) }))
 		defer bad.Close()
 		c := cfg
-		c.CreditRateMode, c.OKXC2CPriceURL = CreditRateModeOKXC2C, bad.URL
+		c.CreditRateMode, c.OKXC2CPriceURL, c.BinanceC2CPriceURL = CreditRateModeOKXC2C, bad.URL, bad.URL
 		db, _, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
-		_, err = (&Service{db: db, config: c, usdtRate: usdtrate.New(bad.URL)}).CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
+		_, err = (&Service{db: db, config: c, usdtRate: usdtrate.NewDual(bad.URL, bad.URL)}).CreateSharedOrder(context.Background(), 99, CreateSharedOrderRequest{
 			Chain: "bsc", Token: "USDT", Amount: "50",
 		})
 		require.ErrorIs(t, err, ErrSharedRateUnavailable)

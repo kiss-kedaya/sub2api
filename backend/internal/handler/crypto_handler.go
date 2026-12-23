@@ -180,6 +180,7 @@ func (h *CryptoHandler) AdminGetConfig(c *gin.Context) {
 	// because the console saves a diff, not the whole object.
 	cfg.NativePriceURL = ""
 	cfg.OKXC2CPriceURL = ""
+	cfg.BinanceC2CPriceURL = ""
 	// The explorer key authenticates paid account-API quota: like RPC
 	// credentials it is returned only from the fresh-2FA private view. The
 	// endpoints themselves may embed a provider key in the path, so they are
@@ -216,8 +217,9 @@ func (h *CryptoHandler) AdminGetPrivateConfig(c *gin.Context) {
 }
 
 // AdminGetCreditRate returns the effective USDT/balance conversion rate and,
-// in OKX C2C mode, the sampled lowest-10 order prices and 10-minute cache
-// metadata. Supports ?mode=custom|okx_c2c and ?refresh=1 without mutating config.
+// in C2C mode ("okx_c2c"), the sampled Binance + OKX lowest-5 order prices,
+// per-exchange breakdown, and 10-minute cache metadata. Supports
+// ?mode=custom|okx_c2c and ?refresh=1 without mutating config.
 // GET /api/v1/admin/crypto/rate
 func (h *CryptoHandler) AdminGetCreditRate(c *gin.Context) {
 	cryptoNoStore(c)

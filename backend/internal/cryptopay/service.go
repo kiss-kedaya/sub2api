@@ -327,8 +327,9 @@ type Service struct {
 	// configured endpoint changes, so its 60s cache survives scan passes and
 	// manual confirmations share the same observations.
 	nativePrice *nativeprice.Provider
-	// usdtRate caches the OKX C2C lowest-10 USDT/CNY average for 10 minutes.
-	// Reused across config reloads unless okx_c2c_price_url changes.
+	// usdtRate caches the Binance + OKX C2C USDT/CNY average for 10 minutes.
+	// Reused across config reloads unless okx_c2c_price_url or
+	// binance_c2c_price_url changes.
 	usdtRate *usdtrate.Provider
 
 	// configCancel/configDone own the independent config watcher across reloads.
@@ -584,9 +585,17 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	s.mu.RLock()
 	existingUSDTRate := s.usdtRate
 	s.mu.RUnlock()
+	okxEndpoint := strings.TrimSpace(cfg.OKXC2CPriceURL)
+	if okxEndpoint == "" {
+		okxEndpoint = usdtrate.DefaultOKXC2CURL
+	}
+	binanceEndpoint := strings.TrimSpace(cfg.BinanceC2CPriceURL)
+	if binanceEndpoint == "" {
+		binanceEndpoint = usdtrate.DefaultBinanceC2CURL
+	}
 	usdtRateProvider := existingUSDTRate
-	if usdtRateProvider == nil || usdtRateProvider.Endpoint() != cfg.OKXC2CPriceURL {
-		usdtRateProvider = usdtrate.New(cfg.OKXC2CPriceURL)
+	if usdtRateProvider == nil || usdtRateProvider.Endpoint() != okxEndpoint || usdtRateProvider.BinanceEndpoint() != binanceEndpoint {
+		usdtRateProvider = usdtrate.NewDual(okxEndpoint, binanceEndpoint)
 	}
 	s.mu.Lock()
 	if s.closed {
@@ -2102,21 +2111,25 @@ const OKXC2CRateCacheTTLSeconds = int(usdtrate.CacheTTL / time.Second)
 // CreditRatePreview summarizes the active or previewed USDT conversion rate
 // for the admin panel.
 type CreditRatePreview struct {
-	Mode            string   `json:"mode"`
-	ConfiguredMode  string   `json:"configured_mode"`
-	CustomRate      float64  `json:"custom_rate"`
-	BonusPercent    float64  `json:"bonus_percent"`
-	BaseRate        *float64 `json:"base_rate,omitempty"`
-	EffectiveRate   *float64 `json:"effective_rate,omitempty"`
-	Source          string   `json:"source,omitempty"`
-	Cached          bool     `json:"cached"`
-	CacheTTLSeconds int      `json:"cache_ttl_seconds"`
-	ObservedAt      string   `json:"observed_at,omitempty"`
-	ExpiresAt       string   `json:"expires_at,omitempty"`
-	SampleCount     int      `json:"sample_count,omitempty"`
-	TotalOrders     int      `json:"total_orders,omitempty"`
-	SamplePrices    []string `json:"sample_prices,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	Mode               string   `json:"mode"`
+	ConfiguredMode     string   `json:"configured_mode"`
+	CustomRate         float64  `json:"custom_rate"`
+	BonusPercent       float64  `json:"bonus_percent"`
+	BaseRate           *float64 `json:"base_rate,omitempty"`
+	EffectiveRate      *float64 `json:"effective_rate,omitempty"`
+	OKXRate            *float64 `json:"okx_rate,omitempty"`
+	BinanceRate        *float64 `json:"binance_rate,omitempty"`
+	OKXSampleCount     int      `json:"okx_sample_count,omitempty"`
+	BinanceSampleCount int      `json:"binance_sample_count,omitempty"`
+	Source             string   `json:"source,omitempty"`
+	Cached             bool     `json:"cached"`
+	CacheTTLSeconds    int      `json:"cache_ttl_seconds"`
+	ObservedAt         string   `json:"observed_at,omitempty"`
+	ExpiresAt          string   `json:"expires_at,omitempty"`
+	SampleCount        int      `json:"sample_count,omitempty"`
+	TotalOrders        int      `json:"total_orders,omitempty"`
+	SamplePrices       []string `json:"sample_prices,omitempty"`
+	Error              string   `json:"error,omitempty"`
 }
 
 type ledgerCreditRateAdapter struct {
@@ -2172,27 +2185,35 @@ func (s *Service) liveUSDTRateProvider(cfg CryptoConfig) *usdtrate.Provider {
 	if s == nil {
 		return nil
 	}
-	endpoint := strings.TrimSpace(cfg.OKXC2CPriceURL)
-	if endpoint == "" {
-		endpoint = usdtrate.DefaultOKXC2CURL
+	okxEndpoint := strings.TrimSpace(cfg.OKXC2CPriceURL)
+	if okxEndpoint == "" {
+		okxEndpoint = usdtrate.DefaultOKXC2CURL
+	}
+	binanceEndpoint := strings.TrimSpace(cfg.BinanceC2CPriceURL)
+	if binanceEndpoint == "" {
+		binanceEndpoint = usdtrate.DefaultBinanceC2CURL
 	}
 	s.mu.RLock()
 	p := s.usdtRate
 	s.mu.RUnlock()
-	if p != nil && p.Endpoint() == endpoint {
+	if p != nil && p.Endpoint() == okxEndpoint && p.BinanceEndpoint() == binanceEndpoint {
 		return p
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.usdtRate != nil && s.usdtRate.Endpoint() == endpoint {
+	if s.usdtRate != nil && s.usdtRate.Endpoint() == okxEndpoint && s.usdtRate.BinanceEndpoint() == binanceEndpoint {
 		return s.usdtRate
 	}
-	currentEndpoint := strings.TrimSpace(s.config.OKXC2CPriceURL)
-	if currentEndpoint == "" {
-		currentEndpoint = usdtrate.DefaultOKXC2CURL
+	currentOKX := strings.TrimSpace(s.config.OKXC2CPriceURL)
+	if currentOKX == "" {
+		currentOKX = usdtrate.DefaultOKXC2CURL
 	}
-	provider := usdtrate.New(endpoint)
-	if endpoint == currentEndpoint {
+	currentBinance := strings.TrimSpace(s.config.BinanceC2CPriceURL)
+	if currentBinance == "" {
+		currentBinance = usdtrate.DefaultBinanceC2CURL
+	}
+	provider := usdtrate.NewDual(okxEndpoint, binanceEndpoint)
+	if okxEndpoint == currentOKX && binanceEndpoint == currentBinance {
 		s.usdtRate = provider
 	}
 	return provider
@@ -2274,6 +2295,18 @@ func (s *Service) CreditRatePreview(parent context.Context, modeOverride string,
 			preview.EffectiveRate = &effectiveVal
 		}
 	}
+	if quote.OKXRate != nil {
+		if v := roundDisplayRate(*quote.OKXRate); v > 0 {
+			preview.OKXRate = &v
+		}
+	}
+	if quote.BinanceRate != nil {
+		if v := roundDisplayRate(*quote.BinanceRate); v > 0 {
+			preview.BinanceRate = &v
+		}
+	}
+	preview.OKXSampleCount = quote.OKXSampleCount
+	preview.BinanceSampleCount = quote.BinanceSampleCount
 	preview.Cached = quote.Cached
 	if !quote.At.IsZero() {
 		preview.ObservedAt = quote.At.UTC().Format(time.RFC3339)
