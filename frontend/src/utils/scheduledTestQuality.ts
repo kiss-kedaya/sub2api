@@ -1,14 +1,25 @@
-import type { ChanshuiQualityConfig, ChanshuiStopCondition, ChanshuiStopRule, TextProbe } from '@/types'
+import type { ChanshuiQualityConfig, ChanshuiStopCondition, ChanshuiStopRule, ProbeReasoningEffort, TextProbe } from '@/types'
 
 export const chanshuiSections = ['fingerprint', 'injection', 'hidden', 'cache', 'tools', 'web', 'knowledge', 'thinking', 'iq'] as const
 export const probeMatchModes = ['equals', 'contains', 'regex', 'not_contains'] as const
+export const probeReasoningEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export const maxProbesPerPlan = 5
-export const maxProbeOutputTokens = 64
+export const defaultProbeOutputTokens = 16
+export const maxProbeOutputTokens = 4096
 export const minProbeWeight = 0.1
 export const maxProbeWeight = 10
 export const maxProbePromptBytes = 4096
 export const maxProbeExpectBytes = 512
 export const maxProbePromptTotalBytes = 20480
+
+export function normalizeProbeReasoningEffort(value?: string | null): ProbeReasoningEffort | '' {
+  const compact = (value?.trim().toLowerCase() ?? '').replace(/[-_\s]+/g, '')
+  if (!compact) return ''
+  if (compact === 'extrahigh') return 'xhigh'
+  return (probeReasoningEfforts as readonly string[]).includes(compact)
+    ? (compact as ProbeReasoningEffort)
+    : ''
+}
 
 function utf8ByteLength(value: string): number {
   return new TextEncoder().encode(value).length
@@ -21,7 +32,7 @@ export const defaultChanshuiConfig = (): ChanshuiQualityConfig => ({
   stop_condition: defaultChanshuiStopCondition(),
 })
 export const defaultTextProbe = (): TextProbe => ({
-  prompt: '', expect: '', match: 'equals', case_sensitive: false, max_output_tokens: 16, weight: 1, critical: true,
+  prompt: '', expect: '', match: 'equals', case_sensitive: false, max_output_tokens: defaultProbeOutputTokens, weight: 1, critical: true,
 })
 export const defaultProbeConfig = (): ChanshuiQualityConfig => ({
   base_url: 'https://chanshui.dev', protocol: 'auto', timeout: 30, sections: [],
@@ -49,16 +60,19 @@ function completeProbeStopCondition(condition?: ChanshuiStopCondition): Chanshui
 
 export function completeProbeConfig(config?: Partial<ChanshuiQualityConfig>): ChanshuiQualityConfig {
   const probes = (config?.probes?.length ? config.probes : [defaultTextProbe()]).map(probe => {
-    const { pattern, ...rest } = probe
+    const { pattern, reasoning_effort: rawEffort, ...rest } = probe
     const match = rest.match || 'equals'
     let expect = rest.expect ?? ''
     if (match === 'regex' && pattern) expect = pattern
+    const trimmedEffort = rawEffort?.trim() ?? ''
+    const canonicalEffort = normalizeProbeReasoningEffort(trimmedEffort)
     return {
       ...rest,
       match,
       expect,
       case_sensitive: rest.case_sensitive === true,
-      max_output_tokens: typeof rest.max_output_tokens === 'number' && rest.max_output_tokens > 0 ? rest.max_output_tokens : 16,
+      max_output_tokens: typeof rest.max_output_tokens === 'number' && rest.max_output_tokens > 0 ? rest.max_output_tokens : defaultProbeOutputTokens,
+      ...(trimmedEffort ? { reasoning_effort: (canonicalEffort || trimmedEffort) as TextProbe['reasoning_effort'] } : {}),
       weight: typeof rest.weight === 'number' && rest.weight > 0 ? rest.weight : 1,
       critical: rest.critical !== false,
     }
@@ -87,8 +101,10 @@ function validProbe(probe: TextProbe): boolean {
   // Regex syntax is validated by the backend (Go RE2); JS RegExp rejects valid
   // Go inline flags such as (?i). Enforce the backend's UTF-8 byte limits here.
   if (utf8ByteLength(prompt) > maxProbePromptBytes || utf8ByteLength(expect) > maxProbeExpectBytes) return false
-  const tokens = probe.max_output_tokens ?? 16
+  const tokens = probe.max_output_tokens ?? defaultProbeOutputTokens
   if (!Number.isInteger(tokens) || tokens < 1 || tokens > maxProbeOutputTokens) return false
+  const rawEffort = probe.reasoning_effort?.trim() ?? ''
+  if (rawEffort && !normalizeProbeReasoningEffort(rawEffort)) return false
   const weight = probe.weight ?? 1
   if (!Number.isFinite(weight) || weight < minProbeWeight || weight > maxProbeWeight) return false
   return true

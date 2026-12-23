@@ -82,6 +82,17 @@
               :model-value="probe.weight == null ? '1' : String(probe.weight)"
               :data-testid="`probe-weight-${index}`" @update:model-value="updateProbeWeight(index, $event)" />
           </UFormField>
+          <UFormField :label="t('admin.scheduledTests.probeReasoningEffort')" class="sm:col-span-2">
+            <Select
+              :model-value="probe.reasoning_effort ?? ''"
+              :options="reasoningEffortOptions"
+              :aria-label="t('admin.scheduledTests.probeReasoningEffort')"
+              :searchable="false"
+              :data-testid="`probe-reasoning-effort-${index}`"
+              @update:model-value="updateProbeReasoningEffort(index, $event)"
+            />
+            <p class="mt-1 text-xs text-muted">{{ t('admin.scheduledTests.probeReasoningEffortHint') }}</p>
+          </UFormField>
         </div>
         <div class="flex flex-wrap items-center gap-4">
           <UCheckbox :model-value="probe.critical !== false" :label="t('admin.scheduledTests.probeCritical')"
@@ -111,7 +122,7 @@ import Select from '@/components/common/Select.vue'
 import type { ChanshuiQualityConfig, ChanshuiStopRule, TextProbe } from '@/types'
 import {
   chanshuiSections, defaultChanshuiConfig, defaultProbeConfig, defaultTextProbe, isChanshuiPolicyValid, isProbePolicyValid,
-  maxProbeOutputTokens, maxProbesPerPlan, probeMatchModes,
+  maxProbeOutputTokens, maxProbesPerPlan, normalizeProbeReasoningEffort, probeMatchModes, probeReasoningEfforts,
 } from '@/utils/scheduledTestQuality'
 import ChanshuiStopConditions from './ChanshuiStopConditions.vue'
 
@@ -127,6 +138,10 @@ const providerOptions = computed(() => [
   { value: 'probe', label: t('admin.scheduledTests.customProbe') },
 ])
 const matchOptions = computed(() => probeMatchModes.map(value => ({ value, label: t(`admin.scheduledTests.probeMatches.${value}`) })))
+const reasoningEffortOptions = computed(() => [
+  { value: '', label: t('admin.scheduledTests.probeReasoningEffortDefault') },
+  ...probeReasoningEfforts.map(value => ({ value, label: value })),
+])
 const probes = computed<TextProbe[]>(() => props.config.probes?.length ? props.config.probes : [defaultTextProbe()])
 function updateProtocol(value: unknown) {
   if (value === 'auto' || value === 'chat' || value === 'anthropic' || value === 'openai') update('protocol', value)
@@ -160,6 +175,23 @@ function updateProbeTokens(index: number, value: unknown) {
 function updateProbeWeight(index: number, value: unknown) {
   const parsed = Number(value)
   updateProbe(index, { weight: value === '' || !Number.isFinite(parsed) ? undefined : parsed })
+}
+function updateProbeReasoningEffort(index: number, value: unknown) {
+  if (value === '' || value === null || value === undefined) {
+    emit('update:config', {
+      ...props.config,
+      probes: probes.value.map((probe, i) => {
+        if (i !== index) return probe
+        const { reasoning_effort: _ignored, ...rest } = probe
+        return rest
+      }),
+    })
+    return
+  }
+  const normalized = normalizeProbeReasoningEffort(String(value))
+  if (normalized) {
+    updateProbe(index, { reasoning_effort: normalized })
+  }
 }
 function addProbe() {
   if (probes.value.length >= maxProbesPerPlan) return

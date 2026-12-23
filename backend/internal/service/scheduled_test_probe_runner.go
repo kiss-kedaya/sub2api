@@ -12,11 +12,13 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/chanshui"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 )
 
 const (
-	maxProbeResponseBytes = 1 << 20
-	maxProbeOutputRunes   = 200
+	maxProbeResponseBytes           = 1 << 20
+	maxProbeOutputRunes             = 200
+	minAnthropicProbeThinkingBudget = 1024
 )
 
 func effectiveProbeProtocol(account *Account, configured string) string {
@@ -162,6 +164,10 @@ func (s *ScheduledTestRunnerService) runProbePlan(ctx context.Context, plan *Sch
 }
 
 func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, key, platform, modelID string, probe chanshui.Probe) (string, error) {
+	effort, err := chanshui.NormalizeProbeReasoningEffort(probe.ReasoningEffort)
+	if err != nil {
+		return "", err
+	}
 	var (
 		target string
 		body   map[string]any
@@ -174,6 +180,7 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 			"max_tokens": probe.MaxOutputTokens,
 			"messages":   []map[string]any{{"role": "user", "content": probe.Prompt}},
 		}
+		applyProbeReasoningEffortToAnthropicBody(body, modelID, effort, probe.MaxOutputTokens)
 	case "openai":
 		target = buildOpenAIResponsesURLForPlatform(platform, base)
 		body = map[string]any{
@@ -182,6 +189,9 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 			"max_output_tokens": probe.MaxOutputTokens,
 			"stream":            false,
 		}
+		if effort != "" {
+			body["reasoning"] = map[string]any{"effort": effort}
+		}
 	default:
 		target = buildOpenAIChatCompletionsURL(base)
 		body = map[string]any{
@@ -189,6 +199,9 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 			"max_tokens": probe.MaxOutputTokens,
 			"stream":     false,
 			"messages":   []map[string]any{{"role": "user", "content": probe.Prompt}},
+		}
+		if effort != "" {
+			body["reasoning_effort"] = effort
 		}
 	}
 	payload, err := json.Marshal(body)
@@ -230,10 +243,50 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 	return strings.TrimSpace(text), nil
 }
 
+func applyProbeReasoningEffortToAnthropicBody(body map[string]any, modelID, effort string, maxTokens int) {
+	if effort == "" {
+		return
+	}
+	adaptiveOnly := anthropicModelRequiresAdaptiveThinking(modelID)
+	if effort == "none" {
+		// Anthropic rejects output_config.effort="none". Adaptive-only Claude 5.5+/5.6/Fable-5
+		// models also reject thinking.type="disabled", so omitting thinking is the only valid form.
+		if !adaptiveOnly {
+			body["thinking"] = map[string]any{"type": "disabled"}
+		}
+		return
+	}
+
+	mappedEffort := clampAnthropicEffortForModel(modelID, effort)
+	if adaptiveOnly {
+		body["output_config"] = map[string]any{"effort": mappedEffort}
+		body["thinking"] = map[string]any{"type": "adaptive"}
+		return
+	}
+
+	if !isClaudeModelID(modelID) || len(claude.EffortLevelsForModel(modelID)) > 0 {
+		body["output_config"] = map[string]any{"effort": mappedEffort}
+	}
+	if maxTokens > minAnthropicProbeThinkingBudget {
+		budget := thinkingBudgetForEffort(effort)
+		if budget >= maxTokens {
+			if maxTokens > minAnthropicProbeThinkingBudget*2 {
+				budget = maxTokens - minAnthropicProbeThinkingBudget
+			} else {
+				budget = minAnthropicProbeThinkingBudget
+			}
+		}
+		body["thinking"] = map[string]any{
+			"type":          "enabled",
+			"budget_tokens": budget,
+		}
+	}
+}
+
 func extractProbeText(protocol string, data map[string]any) (string, error) {
 	switch protocol {
 	case "anthropic":
-		if stop, _ := data["stop_reason"].(string); stop == "max_tokens" || stop == "refusal" {
+		if stop, _ := data["stop_reason"].(string); stop == "max_tokens" || stop == "refusal" || stop == "model_context_window_exceeded" {
 			return "", fmt.Errorf("probe response incomplete")
 		}
 		text := extractProbeContentParts(data["content"])
@@ -288,12 +341,40 @@ func extractProbeText(protocol string, data map[string]any) (string, error) {
 	}
 }
 
+func isProbeReasoningPartType(partType string) bool {
+	switch strings.ToLower(strings.TrimSpace(partType)) {
+	case "thinking", "redacted_thinking", "reasoning", "reasoning_text", "summary_text", "thought":
+		return true
+	default:
+		return false
+	}
+}
+
+func probeStringField(o map[string]any, key string) string {
+	s, _ := o[key].(string)
+	return s
+}
+
 func extractProbeContentParts(value any) string {
 	parts, _ := value.([]any)
 	var b strings.Builder
 	for _, part := range parts {
 		o := chanshui.Object(part)
-		if text, _ := o["text"].(string); text != "" {
+		if thought, _ := o["thought"].(bool); thought {
+			continue
+		}
+		partType := strings.ToLower(strings.TrimSpace(probeStringField(o, "type")))
+		if isProbeReasoningPartType(partType) {
+			continue
+		}
+		if partType != "" && partType != "text" && partType != "output_text" {
+			continue
+		}
+		text := probeStringField(o, "text")
+		if text == "" && partType == "output_text" {
+			text = probeStringField(o, "output_text")
+		}
+		if text != "" {
 			_, _ = b.WriteString(text)
 		}
 	}
@@ -305,19 +386,33 @@ func extractProbeResponsesOutput(value any) string {
 	var b strings.Builder
 	for _, item := range items {
 		o := chanshui.Object(item)
-		if itemType, _ := o["type"].(string); itemType == "reasoning" {
+		if thought, _ := o["thought"].(bool); thought {
+			continue
+		}
+		itemType := strings.ToLower(strings.TrimSpace(probeStringField(o, "type")))
+		if isProbeReasoningPartType(itemType) {
+			continue
+		}
+		if itemType != "" && itemType != "message" && itemType != "output_text" && itemType != "text" {
 			continue
 		}
 		if content, ok := o["content"]; ok {
 			parts, _ := content.([]any)
 			for _, part := range parts {
 				p := chanshui.Object(part)
-				if partType, _ := p["type"].(string); partType == "reasoning_text" {
+				if thought, _ := p["thought"].(bool); thought {
 					continue
 				}
-				text, _ := p["text"].(string)
+				partType := strings.ToLower(strings.TrimSpace(probeStringField(p, "type")))
+				if isProbeReasoningPartType(partType) {
+					continue
+				}
+				if partType != "" && partType != "text" && partType != "output_text" {
+					continue
+				}
+				text := probeStringField(p, "text")
 				if text == "" {
-					text, _ = p["output_text"].(string)
+					text = probeStringField(p, "output_text")
 				}
 				if text != "" {
 					_, _ = b.WriteString(text)
@@ -325,7 +420,7 @@ func extractProbeResponsesOutput(value any) string {
 			}
 			continue
 		}
-		if text, _ := o["text"].(string); text != "" {
+		if text := probeStringField(o, "text"); text != "" {
 			_, _ = b.WriteString(text)
 		}
 	}

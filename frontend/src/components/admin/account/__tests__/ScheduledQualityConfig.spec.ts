@@ -2,7 +2,7 @@ import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import ScheduledQualityConfig from '../ScheduledQualityConfig.vue'
 import ChanshuiAuditReport from '../ChanshuiAuditReport.vue'
-import { completeChanshuiConfig, completeProbeConfig, defaultChanshuiConfig, defaultProbeConfig, isChanshuiPolicyValid, isProbePolicyValid, parseProbeReport } from '@/utils/scheduledTestQuality'
+import { completeChanshuiConfig, completeProbeConfig, defaultChanshuiConfig, defaultProbeConfig, isChanshuiPolicyValid, isProbePolicyValid, maxProbeOutputTokens, normalizeProbeReasoningEffort, parseProbeReport, probeReasoningEfforts } from '@/utils/scheduledTestQuality'
 import ChanshuiStopConditions from '../ChanshuiStopConditions.vue'
 import ProbeAuditReport from '../ProbeAuditReport.vue'
 import Select from '@/components/common/Select.vue'
@@ -106,13 +106,29 @@ describe('Chanshui report contract', () => {
 })
 
 describe('custom text probe configuration', () => {
-  it('renders probe rows and emits edits instead of chanshui fields', async () => {
+  it('renders probe rows, edits reasoning_effort, and emits edits instead of chanshui fields', async () => {
     const wrapper = mount(ScheduledQualityConfig, {
       props: { provider: 'probe', config: defaultProbeConfig(), model: 'gpt-test' },
       global: { stubs: { Select: true } },
     })
     expect(wrapper.find('[data-testid="probe-row-0"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chanshui-service-url"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="probe-max-output-tokens-0"]').attributes('max')).toBe(String(maxProbeOutputTokens))
+    expect(wrapper.text()).toContain('admin.scheduledTests.probeReasoningEffortHint')
+    const effortSelect = wrapper.getComponent('[data-testid="probe-reasoning-effort-0"]')
+    expect(effortSelect.props('modelValue')).toBe('')
+    expect(effortSelect.props('options')).toEqual([
+      { value: '', label: 'admin.scheduledTests.probeReasoningEffortDefault' },
+      ...probeReasoningEfforts.map(value => ({ value, label: value })),
+    ])
+    effortSelect.vm.$emit('update:modelValue', 'medium')
+    const withEffort = wrapper.emitted('update:config')!.at(-1)![0] as ReturnType<typeof defaultProbeConfig>
+    expect(withEffort.probes?.[0].reasoning_effort).toBe('medium')
+    await wrapper.setProps({ config: withEffort })
+    wrapper.getComponent('[data-testid="probe-reasoning-effort-0"]').vm.$emit('update:modelValue', '')
+    const clearedEffort = wrapper.emitted('update:config')!.at(-1)![0] as ReturnType<typeof defaultProbeConfig>
+    expect(clearedEffort.probes?.[0].reasoning_effort).toBeUndefined()
+    expect('reasoning_effort' in (clearedEffort.probes?.[0] ?? {})).toBe(false)
     await wrapper.get('[data-testid="probe-prompt-0"]').setValue('Return True')
     const emitted = wrapper.emitted('update:config')!.at(-1)![0] as ReturnType<typeof defaultProbeConfig>
     expect(emitted.probes?.[0].prompt).toBe('Return True')
@@ -122,14 +138,32 @@ describe('custom text probe configuration', () => {
     wrapper.unmount()
   })
 
-  it('validates probe prompts, match modes and stop rules', () => {
+  it('validates probe prompts, output token limits, reasoning_effort, match modes and stop rules', () => {
     const cfg = defaultProbeConfig()
     expect(isProbePolicyValid(cfg)).toBe(false)
     cfg.probes = [{ prompt: 'q', expect: 'True', match: 'equals', max_output_tokens: 16, weight: 1, critical: true }]
     expect(isProbePolicyValid(cfg)).toBe(true)
     cfg.probes[0].max_output_tokens = 65
+    expect(isProbePolicyValid(cfg)).toBe(true)
+    cfg.probes[0].max_output_tokens = maxProbeOutputTokens
+    expect(isProbePolicyValid(cfg)).toBe(true)
+    cfg.probes[0].max_output_tokens = maxProbeOutputTokens + 1
+    expect(isProbePolicyValid(cfg)).toBe(false)
+    cfg.probes[0].max_output_tokens = 0
     expect(isProbePolicyValid(cfg)).toBe(false)
     cfg.probes[0].max_output_tokens = 16
+    for (const effort of probeReasoningEfforts) {
+      cfg.probes[0].reasoning_effort = effort
+      expect(isProbePolicyValid(cfg)).toBe(true)
+    }
+    cfg.probes[0].reasoning_effort = ''
+    expect(isProbePolicyValid(cfg)).toBe(true)
+    cfg.probes[0].reasoning_effort = 'ultra' as any
+    expect(isProbePolicyValid(cfg)).toBe(false)
+    cfg.probes[0].reasoning_effort = undefined
+    expect(normalizeProbeReasoningEffort(' X-HIGH ')).toBe('xhigh')
+    expect(normalizeProbeReasoningEffort('extra_high')).toBe('xhigh')
+    expect(normalizeProbeReasoningEffort('invalid')).toBe('')
     cfg.stop_condition = { match: 'any', expected_model: '', rules: [{ type: 'probe_failed', min_failed: 2 }] }
     expect(isProbePolicyValid(cfg)).toBe(false)
     cfg.probes.push({ ...cfg.probes[0], prompt: 'q2' })
@@ -145,14 +179,20 @@ describe('custom text probe configuration', () => {
     expect(isProbePolicyValid({ ...cfg, probes: [{ prompt: '中'.repeat(1400), expect: 'True', match: 'equals' }] })).toBe(false)
   })
 
-  it('canonicalizes regex patterns and probe defaults', () => {
+  it('canonicalizes regex patterns, reasoning_effort and probe defaults', () => {
     const cfg = completeProbeConfig({ probes: [{ prompt: 'q', expect: 'regex', pattern: '(?i)tibo', match: 'regex' }] })
     expect(cfg.probes?.[0].expect).toBe('(?i)tibo')
     expect(cfg.probes?.[0].critical).toBe(true)
     expect(cfg.probes?.[0].max_output_tokens).toBe(16)
+    expect(cfg.probes?.[0].reasoning_effort).toBeUndefined()
     expect(cfg.stop_condition?.rules).toEqual([{ type: 'probe_failed', min_failed: 1 }])
-    const explicit = completeProbeConfig({ probes: [{ prompt: 'q', expect: 'True', pattern: 'tibo', match: 'regex' }] })
+    const explicit = completeProbeConfig({ probes: [{ prompt: 'q', expect: 'True', pattern: 'tibo', match: 'regex', reasoning_effort: ' X-HIGH ' as any, max_output_tokens: 1024 }] })
     expect(explicit.probes?.[0].expect).toBe('tibo')
+    expect(explicit.probes?.[0].reasoning_effort).toBe('xhigh')
+    expect(explicit.probes?.[0].max_output_tokens).toBe(1024)
+    const blankEffort = completeProbeConfig({ probes: [{ prompt: 'q', expect: 'True', match: 'equals', reasoning_effort: '' }] })
+    expect(blankEffort.probes?.[0].reasoning_effort).toBeUndefined()
+    expect('reasoning_effort' in (blankEffort.probes?.[0] ?? {})).toBe(false)
   })
 
   it('edits probe stop condition failure thresholds', async () => {

@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 )
 
 // Custom text probe match modes.
@@ -16,7 +18,7 @@ const (
 	ProbeMatchNotContains = "not_contains"
 
 	MaxProbesPerPlan         = 5
-	MaxProbeOutputTokens     = 64
+	MaxProbeOutputTokens     = 4096
 	DefaultProbeOutputTokens = 16
 
 	maxProbePromptBytes = 4096
@@ -35,8 +37,29 @@ type Probe struct {
 	Match           string  `json:"match"`
 	CaseSensitive   bool    `json:"case_sensitive"`
 	MaxOutputTokens int     `json:"max_output_tokens"`
+	ReasoningEffort string  `json:"reasoning_effort,omitempty"`
 	Weight          float64 `json:"weight"`
 	Critical        *bool   `json:"critical,omitempty"`
+}
+
+// NormalizeProbeReasoningEffort validates and canonicalizes an optional custom
+// text probe reasoning_effort value by reusing domain.NormalizeRecognizedReasoningEffort.
+// Empty/whitespace input returns ("", nil) so the field is omitted on the wire.
+func NormalizeProbeReasoningEffort(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	canonical, ok := domain.NormalizeRecognizedReasoningEffort(trimmed)
+	if !ok {
+		return "", fmt.Errorf("unsupported probe reasoning effort %q", trimmed)
+	}
+	switch canonical {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		return canonical, nil
+	default:
+		return "", fmt.Errorf("unsupported probe reasoning effort %q", trimmed)
+	}
 }
 
 // IsCritical reports whether failure of this probe can trigger the
@@ -153,8 +176,13 @@ func (c *Config) NormalizeProbe(modelID string) error {
 			p.MaxOutputTokens = DefaultProbeOutputTokens
 		}
 		if p.MaxOutputTokens < 1 || p.MaxOutputTokens > MaxProbeOutputTokens {
-			return fmt.Errorf("probe max output tokens must be between 1 and 64")
+			return fmt.Errorf("probe max output tokens must be between 1 and %d", MaxProbeOutputTokens)
 		}
+		effort, err := NormalizeProbeReasoningEffort(p.ReasoningEffort)
+		if err != nil {
+			return err
+		}
+		p.ReasoningEffort = effort
 		if p.Weight == 0 {
 			p.Weight = 1
 		}

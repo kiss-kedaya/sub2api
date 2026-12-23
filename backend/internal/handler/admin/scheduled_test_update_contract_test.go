@@ -176,3 +176,90 @@ func TestScheduledTestUpdateAllowsDisabledIncompleteProbeConfig(t *testing.T) {
 	require.False(t, plans.plan.QualityCheckEnabled)
 	require.Equal(t, service.QualityProviderProbe, plans.plan.QualityProvider)
 }
+
+func TestScheduledTestProbeReasoningEffortAndOutputTokenLimitsContract(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	plans := &scheduledUpdatePlans{plan: &service.ScheduledTestPlan{
+		ID: 1, AccountID: 22, ModelID: "gpt-6.3-astra", PromptText: "p", CronExpression: "*/5 * * * *", MaxResults: 20,
+	}}
+	h := NewScheduledTestHandler(service.NewScheduledTestService(plans, nil), scheduledUpdateAdmin{})
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 7})
+		c.Next()
+	})
+	router.POST("/plans", h.Create)
+	router.PUT("/plans/:id", h.Update)
+
+	// Create with relaxed max_output_tokens (4096) and canonicalized reasoning_effort succeeds.
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/plans", strings.NewReader(`{
+		"account_id": 22,
+		"model_id": "gpt-6.3-astra",
+		"cron_expression": "*/5 * * * *",
+		"quality_check_enabled": true,
+		"quality_provider": "probe",
+		"quality_config": {
+			"protocol": "openai",
+			"timeout": 30,
+			"probes": [{"prompt": "Return True", "expect": "True", "match": "equals", "max_output_tokens": 4096, "reasoning_effort": " X-HIGH "}]
+		}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Len(t, plans.plan.QualityConfig.Probes, 1)
+	require.Equal(t, 4096, plans.plan.QualityConfig.Probes[0].MaxOutputTokens)
+	require.Equal(t, "xhigh", plans.plan.QualityConfig.Probes[0].ReasoningEffort)
+
+	// Update clearing reasoning_effort and omitting max_output_tokens restores defaults (empty effort, 16 tokens).
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/plans/1", strings.NewReader(`{
+		"quality_check_enabled": true,
+		"quality_provider": "probe",
+		"quality_config": {
+			"protocol": "openai",
+			"timeout": 30,
+			"probes": [{"prompt": "Return True", "expect": "True", "match": "equals", "reasoning_effort": ""}]
+		}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Equal(t, 16, plans.plan.QualityConfig.Probes[0].MaxOutputTokens)
+	require.Empty(t, plans.plan.QualityConfig.Probes[0].ReasoningEffort)
+
+	// Out-of-range max_output_tokens (4097) is rejected with 400.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/plans", strings.NewReader(`{
+		"account_id": 22,
+		"model_id": "gpt-6.3-astra",
+		"cron_expression": "*/5 * * * *",
+		"quality_check_enabled": true,
+		"quality_provider": "probe",
+		"quality_config": {
+			"protocol": "openai",
+			"timeout": 30,
+			"probes": [{"prompt": "Return True", "expect": "True", "max_output_tokens": 4097}]
+		}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Contains(t, w.Body.String(), "4096")
+
+	// Invalid reasoning_effort is rejected with 400.
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/plans/1", strings.NewReader(`{
+		"quality_check_enabled": true,
+		"quality_provider": "probe",
+		"quality_config": {
+			"protocol": "openai",
+			"timeout": 30,
+			"probes": [{"prompt": "Return True", "expect": "True", "reasoning_effort": "ultra"}]
+		}
+	}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}

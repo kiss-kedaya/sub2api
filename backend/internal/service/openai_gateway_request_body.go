@@ -4722,20 +4722,16 @@ func CanonicalRequestedReasoningEffortFromReqBody(reqBody map[string]any, modelC
 }
 
 func normalizeOpenAIReasoningEffort(raw string) string {
-	value := strings.ToLower(strings.TrimSpace(raw))
-	if value == "" {
-		return ""
-	}
-
-	// Normalize separators for "x-high"/"x_high" variants.
-	value = reasoningEffortSeparatorReplacer.Replace(value)
-
-	switch value {
-	case "none", "minimal":
-		return ""
-	case "low", "medium", "high", "ultra":
-		return value
-	case "xhigh", "extrahigh", "max":
+	switch NormalizeMaxReasoningEffort(raw) {
+	case "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high":
+		return "high"
+	case "ultra":
+		return "ultra"
+	case "xhigh", "max":
 		return "xhigh"
 	default:
 		// Only store known effort levels for now to keep UI consistent.

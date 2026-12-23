@@ -1,6 +1,7 @@
 package chanshui
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -50,7 +51,11 @@ func TestNormalizeProbeDefaultsAndValidation(t *testing.T) {
 		{Prompt: "d", Expect: "d"}, {Prompt: "e", Expect: "e"}, {Prompt: "f", Expect: "f"},
 	}}
 	require.Error(t, tooMany.NormalizeProbe("gpt-test"))
-	require.Error(t, (&Config{Probes: []Probe{{Prompt: "a", Expect: "a", MaxOutputTokens: 65}}}).NormalizeProbe("gpt-test"))
+	require.NoError(t, (&Config{Probes: []Probe{{Prompt: "a", Expect: "a", MaxOutputTokens: 1}}}).NormalizeProbe("gpt-test"))
+	require.NoError(t, (&Config{Probes: []Probe{{Prompt: "a", Expect: "a", MaxOutputTokens: 65}}}).NormalizeProbe("gpt-test"))
+	require.NoError(t, (&Config{Probes: []Probe{{Prompt: "a", Expect: "a", MaxOutputTokens: MaxProbeOutputTokens}}}).NormalizeProbe("gpt-test"))
+	require.ErrorContains(t, (&Config{Probes: []Probe{{Prompt: "a", Expect: "a", MaxOutputTokens: MaxProbeOutputTokens + 1}}}).NormalizeProbe("gpt-test"), "4096")
+	require.ErrorContains(t, (&Config{Probes: []Probe{{Prompt: "a", Expect: "a", MaxOutputTokens: -1}}}).NormalizeProbe("gpt-test"), "4096")
 	require.Error(t, (&Config{Probes: []Probe{{Prompt: "a", Match: "regex"}}}).NormalizeProbe("gpt-test"))
 	require.Error(t, (&Config{Probes: []Probe{{Prompt: "a", Expect: "(", Match: "regex"}}}).NormalizeProbe("gpt-test"))
 	require.Error(t, (&Config{Probes: []Probe{{ID: "same", Prompt: "a", Expect: "a"}, {ID: "same", Prompt: "b", Expect: "b"}}}).NormalizeProbe("gpt-test"))
@@ -60,6 +65,58 @@ func TestNormalizeProbeDefaultsAndValidation(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+func TestNormalizeProbeReasoningEffortAndBackwardCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "", want: ""},
+		{raw: "   ", want: ""},
+		{raw: "none", want: "none"},
+		{raw: " NONE ", want: "none"},
+		{raw: "minimal", want: "minimal"},
+		{raw: "low", want: "low"},
+		{raw: " Medium ", want: "medium"},
+		{raw: "high", want: "high"},
+		{raw: "xhigh", want: "xhigh"},
+		{raw: "X-HIGH", want: "xhigh"},
+		{raw: "extra_high", want: "xhigh"},
+		{raw: "MAX", want: "max"},
+	} {
+		cfg := Config{Probes: []Probe{{Prompt: "Return True", Expect: "True", ReasoningEffort: tc.raw, MaxOutputTokens: 512}}}
+		require.NoError(t, cfg.NormalizeProbe("gpt-6.3-astra"), "raw=%q", tc.raw)
+		require.Equal(t, tc.want, cfg.Probes[0].ReasoningEffort, "raw=%q", tc.raw)
+	}
+
+	for _, invalid := range []string{"ultra", "persistent", "disabled", "off", "turbo", "123"} {
+		cfg := Config{Probes: []Probe{{Prompt: "Return True", Expect: "True", ReasoningEffort: invalid}}}
+		require.Error(t, cfg.NormalizeProbe("gpt-6.3-astra"), "invalid=%q", invalid)
+	}
+
+	// Legacy JSON without reasoning_effort must deserialize and omit the field on re-encode.
+	legacyJSON := `{"protocol":"openai","timeout":30,"probes":[{"id":"tibo","prompt":"Return True","expect":"True","match":"equals","case_sensitive":false,"max_output_tokens":16,"weight":1,"critical":true}]}`
+	var cfg Config
+	require.NoError(t, json.Unmarshal([]byte(legacyJSON), &cfg))
+	require.NoError(t, cfg.NormalizeProbe("gpt-6.3-astra"))
+	require.Empty(t, cfg.Probes[0].ReasoningEffort)
+	encoded, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "reasoning_effort")
+
+	// Explicit reasoning_effort and relaxed max_output_tokens round-trip cleanly.
+	cfg.Probes[0].ReasoningEffort = "medium"
+	cfg.Probes[0].MaxOutputTokens = MaxProbeOutputTokens
+	require.NoError(t, cfg.NormalizeProbe("gpt-6.3-astra"))
+	encoded, err = json.Marshal(cfg)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), `"reasoning_effort":"medium"`)
+	require.Contains(t, string(encoded), `"max_output_tokens":4096`)
+	var decoded Config
+	require.NoError(t, json.Unmarshal(encoded, &decoded))
+	require.Equal(t, "medium", decoded.Probes[0].ReasoningEffort)
+	require.Equal(t, MaxProbeOutputTokens, decoded.Probes[0].MaxOutputTokens)
+}
 
 func TestMatchProbeOutput(t *testing.T) {
 	tests := []struct {

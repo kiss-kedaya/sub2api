@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 const (
 	ReasoningEffortMatchExact  = "exact"
 	ReasoningEffortMatchPrefix = "prefix"
@@ -12,6 +14,54 @@ const (
 	// parent object when it becomes empty) from the forwarded request payload.
 	ReasoningEffortTargetRemove = "remove"
 )
+
+var reasoningEffortSeparatorReplacer = strings.NewReplacer("-", "", "_", "", " ", "")
+
+// NormalizeReasoningEffort validates and canonicalizes a recognized active
+// reasoning effort level (excluding "none"). Empty or unrecognized inputs
+// return "".
+func NormalizeReasoningEffort(raw string) string {
+	value := strings.ToLower(strings.TrimSpace(raw))
+	value = reasoningEffortSeparatorReplacer.Replace(value)
+	switch value {
+	case "":
+		return ""
+	case "minimal":
+		return "minimal"
+	case "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high":
+		return "high"
+	case "xhigh", "extrahigh":
+		return "xhigh"
+	case "max":
+		return "max"
+	case "ultra":
+		return "ultra"
+	case "persistent":
+		return "persistent"
+	default:
+		return ""
+	}
+}
+
+// NormalizeRecognizedReasoningEffort canonicalizes a recognized reasoning
+// effort enum value, including "none".
+func NormalizeRecognizedReasoningEffort(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false
+	}
+	if strings.EqualFold(trimmed, "none") {
+		return "none", true
+	}
+	if canonical := NormalizeReasoningEffort(trimmed); canonical != "" {
+		return canonical, true
+	}
+	return "", false
+}
 
 // ReasoningEffortMapping rewrites one explicit reasoning effort value before
 // the group ceiling is applied. From may be a recognized effort level, a custom

@@ -36,20 +36,9 @@ const (
 
 var openAIReasoningEffortValues = []string{"minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"}
 var anthropicReasoningEffortValues = []string{"low", "medium", "high", "xhigh", "max"}
-var reasoningEffortSeparatorReplacer = strings.NewReplacer("-", "", "_", "", " ", "")
 
 func isRecognizedReasoningEffortEnum(raw string) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", false
-	}
-	if strings.EqualFold(trimmed, "none") {
-		return "none", true
-	}
-	if canonical := NormalizeMaxReasoningEffort(trimmed); canonical != "" {
-		return canonical, true
-	}
-	return "", false
+	return domain.NormalizeRecognizedReasoningEffort(raw)
 }
 
 func isValidCustomReasoningEffortSource(value string) bool {
@@ -206,30 +195,7 @@ func IsReasoningEffortPolicyDenied(err error) bool {
 // NormalizeMaxReasoningEffort validates and canonicalizes a group policy value.
 // Empty means that the group does not impose a ceiling.
 func NormalizeMaxReasoningEffort(raw string) string {
-	value := strings.ToLower(strings.TrimSpace(raw))
-	value = reasoningEffortSeparatorReplacer.Replace(value)
-	switch value {
-	case "":
-		return ""
-	case "minimal":
-		return "minimal"
-	case "low":
-		return "low"
-	case "medium":
-		return "medium"
-	case "high":
-		return "high"
-	case "xhigh", "extrahigh":
-		return "xhigh"
-	case "max":
-		return "max"
-	case "ultra":
-		return "ultra"
-	case "persistent":
-		return "persistent"
-	default:
-		return ""
-	}
+	return domain.NormalizeReasoningEffort(raw)
 }
 
 func reasoningEffortValuesForPlatform(platform string) []string {
