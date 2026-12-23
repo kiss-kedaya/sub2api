@@ -911,16 +911,28 @@ func (r *subsiteRepository) CreateAffiliateWithdrawalRequestAtomic(
 		snapAlipayDataArg = snapAlipayData
 	}
 
-	var withdrawalID int64
-	if err := tx.QueryRowContext(ctx,
-		`INSERT INTO subsite_withdrawal_requests (
+	insertSQL := `INSERT INTO subsite_withdrawal_requests (
 			request_no, source_type, subsite_id, owner_user_id, idempotency_key, amount, payout_method,
 			snapshot_usdt_network, snapshot_usdt_address, snapshot_usdt_label,
 			snapshot_alipay_account_name, snapshot_alipay_qr_data, snapshot_alipay_qr_mime,
 			snapshot_alipay_qr_sha256, snapshot_alipay_qr_width, snapshot_alipay_qr_height,
 			owner_note, status
 		) VALUES ($1, 'affiliate', NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'pending')
-		RETURNING id`,
+		RETURNING id`
+	if input.AutoApprove {
+		insertSQL = `INSERT INTO subsite_withdrawal_requests (
+			request_no, source_type, subsite_id, owner_user_id, idempotency_key, amount, payout_method,
+			snapshot_usdt_network, snapshot_usdt_address, snapshot_usdt_label,
+			snapshot_alipay_account_name, snapshot_alipay_qr_data, snapshot_alipay_qr_mime,
+			snapshot_alipay_qr_sha256, snapshot_alipay_qr_width, snapshot_alipay_qr_height,
+			owner_note, status, reviewed_by, reviewed_at
+		) VALUES ($1, 'affiliate', NULL, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'approved', NULL, NOW())
+		RETURNING id`
+	}
+
+	var withdrawalID int64
+	if err := tx.QueryRowContext(ctx,
+		insertSQL,
 		input.RequestNo,
 		input.OwnerUserID,
 		input.IdempotencyKey,
@@ -1159,7 +1171,10 @@ func (r *subsiteRepository) refundAffiliateWithdrawalTx(
 		switch status {
 		case service.SubsiteWithdrawalStatusPending:
 		case service.SubsiteWithdrawalStatusApproved:
-			if !reviewedBy.Valid || reviewedBy.Int64 <= 0 || reviewedBy.Int64 != params.adminUserID {
+			// Allow any valid super-admin when reviewed_by IS NULL (system auto-approved
+			// or original reviewer deleted via ON DELETE SET NULL); keep 409 lock when
+			// explicitly claimed by another admin.
+			if reviewedBy.Valid && reviewedBy.Int64 != params.adminUserID {
 				return nil, service.ErrSubsiteWithdrawalClaimedByOther
 			}
 		default:

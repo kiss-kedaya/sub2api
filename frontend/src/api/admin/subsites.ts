@@ -40,6 +40,7 @@ export interface AdminSubsiteConfig {
   min_total_recharged?: number
   balance_fee?: number
   min_withdrawal_amount?: number
+  withdrawal_auto_approve?: boolean
   default_rebate_mode?: SubsiteRebateMode
   default_commission_freeze_days?: number
   wildcard_base_domains?: string[]
@@ -55,6 +56,7 @@ export interface UpdateAdminSubsiteConfigRequest {
   min_total_recharged?: number
   balance_fee?: number
   min_withdrawal_amount?: number
+  withdrawal_auto_approve?: boolean
   default_rebate_mode?: SubsiteRebateMode
   default_commission_freeze_days?: number
   wildcard_base_domains?: string[]

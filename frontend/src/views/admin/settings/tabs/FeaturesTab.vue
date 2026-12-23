@@ -430,6 +430,20 @@
                   </UInput>
                 </template>
               </SettingRow>
+              <SettingRow
+                v-if="form.affiliate_withdrawal_enabled"
+                :label="t('admin.settings.features.affiliate.withdrawalAutoApprove')"
+                :hint="t('admin.settings.features.affiliate.withdrawalAutoApproveHint')"
+                :on="Boolean(form.affiliate_withdrawal_auto_approve)"
+                :in-summary="false">
+                <template #control>
+                  <Toggle
+                    :model-value="Boolean(form.affiliate_withdrawal_auto_approve)"
+                    data-testid="settings-affiliate-withdrawal-auto-approve-toggle"
+                    @update:model-value="form.affiliate_withdrawal_auto_approve = $event"
+                  />
+                </template>
+              </SettingRow>
               <!-- 专属用户管理 -->
               <SettingRow
                 :label="t('admin.settings.features.affiliate.customUsers.title')"

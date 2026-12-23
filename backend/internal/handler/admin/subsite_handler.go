@@ -95,6 +95,7 @@ type adminSubsiteConfigDTO struct {
 	MinTotalRecharged           float64                                   `json:"min_total_recharged"`
 	BalanceFee                  float64                                   `json:"balance_fee"`
 	MinWithdrawalAmount         float64                                   `json:"min_withdrawal_amount"`
+	WithdrawalAutoApprove       bool                                      `json:"withdrawal_auto_approve"`
 	DefaultRebateMode           string                                    `json:"default_rebate_mode"`
 	DefaultCommissionFreezeDays int                                       `json:"default_commission_freeze_days"`
 	WildcardBaseDomains         []string                                  `json:"wildcard_base_domains"`
@@ -340,6 +341,7 @@ func (h *SubsiteHandler) GetConfig(c *gin.Context) {
 		MinTotalRecharged:           selfApplyCfg.MinTotalRecharged,
 		BalanceFee:                  selfApplyCfg.BalanceFee,
 		MinWithdrawalAmount:         selfApplyCfg.MinWithdrawalAmount,
+		WithdrawalAutoApprove:       selfApplyCfg.WithdrawalAutoApprove,
 		DefaultRebateMode:           selfApplyCfg.DefaultRebateMode,
 		DefaultCommissionFreezeDays: selfApplyCfg.DefaultCommissionFreezeDays,
 		WildcardBaseDomains:         wildcardCfg.BaseDomains,
@@ -362,6 +364,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		MinTotalRecharged           *float64             `json:"min_total_recharged"`
 		BalanceFee                  *float64             `json:"balance_fee"`
 		MinWithdrawalAmount         *float64             `json:"min_withdrawal_amount"`
+		WithdrawalAutoApprove       *bool                `json:"withdrawal_auto_approve"`
 		DefaultRebateMode           *string              `json:"default_rebate_mode"`
 		DefaultCommissionFreezeDays *int                 `json:"default_commission_freeze_days"`
 		WildcardBaseDomains         *[]string            `json:"wildcard_base_domains"`
@@ -374,7 +377,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 	}
 	if req.CnameTarget == nil && req.SelfApplyEnabled == nil && req.AutoApprove == nil &&
 		req.MinTotalRecharged == nil && req.BalanceFee == nil && req.MinWithdrawalAmount == nil &&
-		req.DefaultRebateMode == nil && req.DefaultCommissionFreezeDays == nil &&
+		req.WithdrawalAutoApprove == nil && req.DefaultRebateMode == nil && req.DefaultCommissionFreezeDays == nil &&
 		req.WildcardBaseDomains == nil && req.WildcardMaxPerSubsite == nil && req.WildcardReservedPrefixes == nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "At least one config field is required", "INVALID_REQUEST", nil)
 		return
@@ -385,12 +388,13 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		MinTotalRecharged:           req.MinTotalRecharged,
 		BalanceFee:                  req.BalanceFee,
 		MinWithdrawalAmount:         req.MinWithdrawalAmount,
+		WithdrawalAutoApprove:       req.WithdrawalAutoApprove,
 		DefaultRebateMode:           req.DefaultRebateMode,
 		DefaultCommissionFreezeDays: req.DefaultCommissionFreezeDays,
 	}
 	hasSelfApplyUpdate := req.SelfApplyEnabled != nil || req.AutoApprove != nil ||
 		req.MinTotalRecharged != nil || req.BalanceFee != nil || req.MinWithdrawalAmount != nil ||
-		req.DefaultRebateMode != nil || req.DefaultCommissionFreezeDays != nil
+		req.WithdrawalAutoApprove != nil || req.DefaultRebateMode != nil || req.DefaultCommissionFreezeDays != nil
 	if hasSelfApplyUpdate {
 		if err := service.ValidateSelfApplyConfigUpdate(selfApplyUpdate); err != nil {
 			response.ErrorFrom(c, err)
@@ -410,6 +414,12 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
+	middleware.SetAuditAction(c, "admin.subsite.config.update")
+	middleware.SetAuditExtra(c, map[string]any{
+		"subsite_min_withdrawal_amount":   updated.SelfApplyConfig.MinWithdrawalAmount,
+		"subsite_withdrawal_auto_approve": updated.SelfApplyConfig.WithdrawalAutoApprove,
+	})
+
 	awaitingCount, _ := subSvc.CountAwaitingDomains(ctx)
 	response.Success(c, adminSubsiteConfigDTO{
 		CnameTarget:                 updated.EffectiveCnameTarget,
@@ -422,6 +432,7 @@ func (h *SubsiteHandler) UpdateConfig(c *gin.Context) {
 		MinTotalRecharged:           updated.SelfApplyConfig.MinTotalRecharged,
 		BalanceFee:                  updated.SelfApplyConfig.BalanceFee,
 		MinWithdrawalAmount:         updated.SelfApplyConfig.MinWithdrawalAmount,
+		WithdrawalAutoApprove:       updated.SelfApplyConfig.WithdrawalAutoApprove,
 		DefaultRebateMode:           updated.SelfApplyConfig.DefaultRebateMode,
 		DefaultCommissionFreezeDays: updated.SelfApplyConfig.DefaultCommissionFreezeDays,
 		WildcardBaseDomains:         updated.WildcardBaseDomains,

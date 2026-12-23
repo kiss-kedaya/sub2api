@@ -94,13 +94,17 @@ export interface RejectAdminWithdrawalPayload {
 
 export interface AdminWithdrawalsConfig {
   affiliate_withdrawal_enabled: boolean
+  affiliate_withdrawal_auto_approve: boolean
   affiliate_min_withdrawal_amount: number
+  subsite_withdrawal_auto_approve: boolean
   subsite_min_withdrawal_amount: number
 }
 
 export interface UpdateAdminWithdrawalsConfigPayload {
   affiliate_withdrawal_enabled?: boolean
+  affiliate_withdrawal_auto_approve?: boolean
   affiliate_min_withdrawal_amount?: number
+  subsite_withdrawal_auto_approve?: boolean
   subsite_min_withdrawal_amount?: number
 }
 

@@ -394,6 +394,23 @@
               </UFormField>
             </div>
 
+            <div class="flex flex-col gap-2 rounded-xl border border-default/80 bg-elevated/40 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div class="min-w-0 space-y-0.5">
+                <p class="text-xs font-medium text-highlighted">
+                  {{ t('admin.subsites.selfApplyConfig.withdrawalAutoApproveLabel') }}
+                </p>
+                <p class="text-[11px] leading-relaxed text-muted">
+                  {{ t('admin.subsites.selfApplyConfig.withdrawalAutoApproveHint') }}
+                </p>
+              </div>
+              <USwitch
+                v-model="selfApplyForm.withdrawal_auto_approve"
+                class="shrink-0"
+                data-testid="admin-subsite-withdrawal-auto-approve-switch"
+                @update:model-value="withdrawalAutoApproveDirty = true"
+              />
+            </div>
+
             <div class="grid grid-cols-1 gap-3 border-t border-default/60 pt-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto] lg:items-end">
               <UFormField :label="t('admin.subsites.selfApplyConfig.defaultRebateModeLabel')">
                 <Select
@@ -2675,6 +2692,7 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
   min_total_recharged: 1000,
   balance_fee: 188,
   min_withdrawal_amount: 10,
+  withdrawal_auto_approve: false,
   default_rebate_mode: 'hybrid',
   default_commission_freeze_days: 7,
   wildcard_base_domains: [],
@@ -2685,6 +2703,8 @@ const cnameConfig = reactive<AdminSubsiteConfig>({
 
 const minWithdrawalInConfig = ref(false)
 const minWithdrawalDirty = ref(false)
+const withdrawalAutoApproveInConfig = ref(false)
+const withdrawalAutoApproveDirty = ref(false)
 const defaultRebateModeInConfig = ref(false)
 const defaultRebateModeDirty = ref(false)
 const defaultFreezeDaysInConfig = ref(false)
@@ -2699,6 +2719,7 @@ const selfApplyForm = reactive({
   min_total_recharged: '1000',
   balance_fee: '188',
   min_withdrawal_amount: '10',
+  withdrawal_auto_approve: false,
   default_rebate_mode: 'hybrid' as SubsiteRebateMode,
   default_commission_freeze_days: '7',
 })
@@ -2715,6 +2736,8 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
     : 188
   const hasMinWithdrawal = typeof cfg.min_withdrawal_amount === 'number' && Number.isFinite(cfg.min_withdrawal_amount)
   const minWithdrawal = hasMinWithdrawal ? cfg.min_withdrawal_amount! : 10
+  const hasWithdrawalAutoApprove = typeof cfg.withdrawal_auto_approve === 'boolean'
+  const withdrawalAutoApprove = hasWithdrawalAutoApprove ? Boolean(cfg.withdrawal_auto_approve) : false
   const hasDefaultRebateMode =
     cfg.default_rebate_mode === 'spread_only' || cfg.default_rebate_mode === 'hybrid'
   const defaultRebateMode: SubsiteRebateMode = hasDefaultRebateMode ? cfg.default_rebate_mode! : 'hybrid'
@@ -2726,6 +2749,10 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
   const defaultFreezeDays = hasDefaultFreezeDays ? cfg.default_commission_freeze_days! : 7
   minWithdrawalInConfig.value = hasMinWithdrawal
   minWithdrawalDirty.value = false
+  withdrawalAutoApproveInConfig.value = hasWithdrawalAutoApprove
+  if (!preserveDirtyDefaults) {
+    withdrawalAutoApproveDirty.value = false
+  }
   defaultRebateModeInConfig.value = hasDefaultRebateMode
   if (!preserveDirtyDefaults) {
     defaultRebateModeDirty.value = false
@@ -2739,6 +2766,7 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
   cnameConfig.min_total_recharged = minRecharged
   cnameConfig.balance_fee = fee
   cnameConfig.min_withdrawal_amount = minWithdrawal
+  cnameConfig.withdrawal_auto_approve = withdrawalAutoApprove
   cnameConfig.default_rebate_mode = defaultRebateMode
   cnameConfig.default_commission_freeze_days = defaultFreezeDays
   selfApplyForm.self_apply_enabled = enabled
@@ -2746,6 +2774,9 @@ function syncSelfApplyState(cfg: AdminSubsiteConfig, options?: { preserveDirtyDe
   selfApplyForm.min_total_recharged = String(minRecharged)
   selfApplyForm.balance_fee = String(fee)
   selfApplyForm.min_withdrawal_amount = String(minWithdrawal)
+  if (!preserveDirtyDefaults || !withdrawalAutoApproveDirty.value) {
+    selfApplyForm.withdrawal_auto_approve = withdrawalAutoApprove
+  }
   if (!preserveDirtyDefaults || !defaultRebateModeDirty.value) {
     selfApplyForm.default_rebate_mode = defaultRebateMode
   }
@@ -2984,12 +3015,17 @@ async function handleSaveSelfApplyConfig() {
   }
   savingSelfApplyConfig.value = true
   try {
+    const includeWithdrawalAutoApprove =
+      withdrawalAutoApproveInConfig.value || withdrawalAutoApproveDirty.value
     const payload: UpdateAdminSubsiteConfigRequest = {
       self_apply_enabled: selfApplyForm.self_apply_enabled,
       auto_approve: selfApplyForm.auto_approve,
       min_total_recharged: minRecharged,
       balance_fee: fee,
       ...(minWithdrawal !== undefined ? { min_withdrawal_amount: minWithdrawal } : {}),
+      ...(includeWithdrawalAutoApprove
+        ? { withdrawal_auto_approve: Boolean(selfApplyForm.withdrawal_auto_approve) }
+        : {}),
       ...(defaultRebateMode !== undefined ? { default_rebate_mode: defaultRebateMode } : {}),
       ...(defaultFreezeDays !== undefined ? { default_commission_freeze_days: defaultFreezeDays } : {}),
     }

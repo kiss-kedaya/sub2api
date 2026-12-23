@@ -254,25 +254,33 @@ func (h *SubsiteHandler) UpdateWithdrawalConfig(c *gin.Context) {
 		return
 	}
 	var req struct {
-		AffiliateWithdrawalEnabled   *bool    `json:"affiliate_withdrawal_enabled"`
-		AffiliateMinWithdrawalAmount *float64 `json:"affiliate_min_withdrawal_amount"`
-		SubsiteMinWithdrawalAmount   *float64 `json:"subsite_min_withdrawal_amount"`
+		AffiliateWithdrawalEnabled     *bool    `json:"affiliate_withdrawal_enabled"`
+		AffiliateWithdrawalAutoApprove *bool    `json:"affiliate_withdrawal_auto_approve"`
+		AffiliateMinWithdrawalAmount   *float64 `json:"affiliate_min_withdrawal_amount"`
+		SubsiteWithdrawalAutoApprove   *bool    `json:"subsite_withdrawal_auto_approve"`
+		SubsiteMinWithdrawalAmount     *float64 `json:"subsite_min_withdrawal_amount"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.ErrorWithDetails(c, http.StatusBadRequest, "Invalid request parameters", "INVALID_REQUEST", nil)
 		return
 	}
 	cfg, err := h.consoleSvc.AdminUpdateWithdrawalConfig(c.Request.Context(), service.AdminWithdrawalConfigUpdate{
-		AffiliateWithdrawalEnabled:   req.AffiliateWithdrawalEnabled,
-		AffiliateMinWithdrawalAmount: req.AffiliateMinWithdrawalAmount,
-		SubsiteMinWithdrawalAmount:   req.SubsiteMinWithdrawalAmount,
+		AffiliateWithdrawalEnabled:     req.AffiliateWithdrawalEnabled,
+		AffiliateWithdrawalAutoApprove: req.AffiliateWithdrawalAutoApprove,
+		AffiliateMinWithdrawalAmount:   req.AffiliateMinWithdrawalAmount,
+		SubsiteWithdrawalAutoApprove:   req.SubsiteWithdrawalAutoApprove,
+		SubsiteMinWithdrawalAmount:     req.SubsiteMinWithdrawalAmount,
 	})
 	if response.ErrorFrom(c, err) {
 		return
 	}
 	middleware.SetAuditAction(c, "admin.withdrawal.config.update")
 	middleware.SetAuditExtra(c, map[string]any{
-		"enabled": cfg.AffiliateWithdrawalEnabled,
+		"enabled":                           cfg.AffiliateWithdrawalEnabled,
+		"affiliate_withdrawal_auto_approve": cfg.AffiliateWithdrawalAutoApprove,
+		"subsite_withdrawal_auto_approve":   cfg.SubsiteWithdrawalAutoApprove,
+		"affiliate_min_withdrawal_amount":   cfg.AffiliateMinWithdrawalAmount,
+		"subsite_min_withdrawal_amount":     cfg.SubsiteMinWithdrawalAmount,
 	})
 	response.Success(c, cfg)
 }

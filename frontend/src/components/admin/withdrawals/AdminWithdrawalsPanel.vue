@@ -346,9 +346,20 @@
           <!-- Status -->
           <template #cell-status="{ row }">
             <div class="space-y-1">
-              <UBadge :color="withdrawalStatusColor(row.status)" variant="subtle" size="sm">
-                {{ statusLabel(row.status) }}
-              </UBadge>
+              <div class="flex flex-wrap items-center gap-1">
+                <UBadge :color="withdrawalStatusColor(row.status)" variant="subtle" size="sm">
+                  {{ statusLabel(row.status) }}
+                </UBadge>
+                <UBadge
+                  v-if="isAutoApprovedItem(row)"
+                  color="info"
+                  variant="outline"
+                  size="xs"
+                  :data-testid="`admin-withdrawal-auto-approved-tag-${row.id}`"
+                >
+                  {{ t('admin.subsites.withdrawals.modal.reviewedBySystemAuto') }}
+                </UBadge>
+              </div>
               <div v-if="row.status === 'paid' && row.paid_at" class="text-[11px] tabular-nums text-muted">
                 {{ formatPayoutDateTime(row.paid_at) }}
               </div>
@@ -468,6 +479,15 @@
                 </button>
                 <UBadge :color="withdrawalStatusColor(activeWithdrawal.status)" variant="subtle" size="sm">
                   {{ statusLabel(activeWithdrawal.status) }}
+                </UBadge>
+                <UBadge
+                  v-if="isAutoApprovedItem(activeWithdrawal)"
+                  color="info"
+                  variant="outline"
+                  size="xs"
+                  data-testid="admin-withdrawal-modal-auto-approved-badge"
+                >
+                  {{ t('admin.subsites.withdrawals.modal.reviewedBySystemAuto') }}
                 </UBadge>
               </div>
               <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
@@ -892,10 +912,13 @@
               </div>
 
               <dl class="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-                <div v-if="activeWithdrawal.reviewed_at || activeWithdrawal.reviewed_by">
+                <div v-if="activeWithdrawal.reviewed_at || activeWithdrawal.reviewed_by || activeWithdrawal.status === 'approved'">
                   <dt class="text-muted">{{ t('admin.subsites.withdrawals.modal.reviewedBy') }}</dt>
-                  <dd class="mt-0.5 font-medium text-highlighted wrap-anywhere">
-                    {{ activeWithdrawal.reviewed_by_email || (activeWithdrawal.reviewed_by ? `#${activeWithdrawal.reviewed_by}` : '—') }}
+                  <dd
+                    class="mt-0.5 font-medium text-highlighted wrap-anywhere"
+                    data-testid="admin-withdrawal-audit-reviewed-by"
+                  >
+                    {{ reviewedByDisplay }}
                   </dd>
                 </div>
                 <div v-if="activeWithdrawal.reviewed_at">
@@ -995,10 +1018,12 @@ import { useAuthStore } from '@/stores/auth'
 import { isIOSLike, writeClipboardText } from '@/composables/useClipboard'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
+  extractPayoutErrorCode,
   extractPayoutErrorMessage,
   formatExactUsd,
   formatPayoutDateTime,
   formatUsd,
+  normalizePayoutErrorCode,
   type UiBadgeColor,
 } from '@/utils/payoutFormat'
 import {
@@ -1212,10 +1237,30 @@ const canActOnActive = computed(() => {
 const showAuditTrail = computed(() => {
   const target = activeWithdrawal.value
   if (!target) return false
-  if (target.status === 'paid' || target.status === 'rejected' || target.status === 'cancelled') {
+  if (
+    target.status === 'paid' ||
+    target.status === 'rejected' ||
+    target.status === 'cancelled' ||
+    target.status === 'approved'
+  ) {
     return true
   }
   return Boolean(target.reviewed_at || target.admin_note || target.payout_reference)
+})
+
+function isAutoApprovedItem(row: AdminWithdrawalItem | null | undefined): boolean {
+  return Boolean(row && row.status === 'approved' && row.reviewed_by == null)
+}
+
+const reviewedByDisplay = computed(() => {
+  const target = activeWithdrawal.value
+  if (!target) return '—'
+  if (target.reviewed_by_email) return target.reviewed_by_email
+  if (target.reviewed_by != null && target.reviewed_by > 0) return `#${target.reviewed_by}`
+  if (target.status === 'approved' || target.reviewed_at) {
+    return t('admin.subsites.withdrawals.modal.reviewedBySystemAuto')
+  }
+  return '—'
 })
 
 const modalTitle = computed(() => {
@@ -1245,11 +1290,17 @@ const rejectWarningText = computed(() =>
 )
 
 const actionModeDescription = computed(() => {
-  const affiliate = isAffiliateItem(activeWithdrawal.value)
+  const target = activeWithdrawal.value
+  const affiliate = isAffiliateItem(target)
   if (actionMode.value === 'approve_only') {
     return affiliate
       ? t('admin.subsites.withdrawals.modal.modeApproveOnlyDescAffiliate')
       : t('admin.subsites.withdrawals.modal.modeApproveOnlyDesc')
+  }
+  if (target && target.reviewed_by == null) {
+    return affiliate
+      ? t('admin.subsites.withdrawals.modal.modePayAutoApprovedDescAffiliate')
+      : t('admin.subsites.withdrawals.modal.modePayAutoApprovedDesc')
   }
   return affiliate
     ? t('admin.subsites.withdrawals.modal.modePayApprovedDescAffiliate')
@@ -1604,7 +1655,12 @@ async function handleSubmitAction() {
     await loadWithdrawals()
   } catch (error) {
     if (isStepUpCancelled(error)) return
-    appStore.showError(extractPayoutErrorMessage(error, t('common.unknownError'), t))
+    const normalizedCode = normalizePayoutErrorCode(extractPayoutErrorCode(error))
+    if (normalizedCode === 'WITHDRAWAL_DEBT_EXISTS' && (actionMode.value === 'pay' || actionMode.value === 'approve_only')) {
+      appStore.showError(t('admin.subsites.withdrawals.modal.debtBlockedError'))
+    } else {
+      appStore.showError(extractPayoutErrorMessage(error, t('common.unknownError'), t))
+    }
     if (actionMode.value === 'pay' || actionMode.value === 'approve_only') {
       void loadWithdrawals()
     }

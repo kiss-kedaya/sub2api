@@ -195,6 +195,8 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"personal_api_key_prefix": {}, "personal_api_key_regenerated": {},
 	// 统一收款账户与提现操作审计摘要（仅标量元信息，绝不记录验证码/二维码/收款地址敏感内容）。
 	"withdrawal_id": {}, "request_no": {}, "source_type": {}, "payout_method": {}, "withdrawal_status": {},
+	"affiliate_withdrawal_auto_approve": {}, "subsite_withdrawal_auto_approve": {},
+	"affiliate_min_withdrawal_amount": {}, "subsite_min_withdrawal_amount": {},
 }
 
 // SetAuditExtra adds allowlisted, scalar details to the current audit entry.

@@ -590,6 +590,7 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 	// Affiliate (邀请返利) feature (default: disabled; strict true)
 	result.AffiliateEnabled = settings[SettingKeyAffiliateEnabled] == "true"
 	result.AffiliateWithdrawalEnabled = settings[SettingKeyAffiliateWithdrawalEnabled] == "true" || settings[SettingKeyAffiliateWithdrawalEnabled] == "1"
+	result.AffiliateWithdrawalAutoApprove = settings[SettingKeyAffiliateWithdrawalAutoApprove] == "true" || settings[SettingKeyAffiliateWithdrawalAutoApprove] == "1"
 	result.AffiliateMinWithdrawalAmount = AffiliateMinWithdrawalAmountDefault
 	if rawMin := strings.TrimSpace(settings[SettingKeyAffiliateMinWithdrawalAmount]); rawMin != "" {
 		if parsedMin, err := strconv.ParseFloat(rawMin, 64); err == nil && !math.IsNaN(parsedMin) && !math.IsInf(parsedMin, 0) {

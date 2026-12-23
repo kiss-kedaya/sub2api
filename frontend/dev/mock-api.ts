@@ -788,6 +788,7 @@ export function createMockApi(now = new Date()) {
     ...demoMaxOutputTokensCapSettings,
     ...demoRegistrationIPLimitSettings,
     affiliate_withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
+    affiliate_withdrawal_auto_approve: subsiteMock.getAffiliateWithdrawalAutoApprove(),
     affiliate_min_withdrawal_amount: subsiteMock.getAffiliateMinWithdrawalAmount(),
     billing_pricing_guard_settings: copy(demoBillingPricingGuardSettings),
   })
@@ -5188,7 +5189,9 @@ export function createMockApi(now = new Date()) {
         const hasMaxOutputCapPatch = Object.keys(body).some(k => k.startsWith('max_output_tokens_'))
         const hasRegistrationIPLimitPatch = Object.keys(body).some(k => k.startsWith('registration_ip_limit_'))
         const hasAffiliateWithdrawalPatch =
-          'affiliate_withdrawal_enabled' in body || 'affiliate_min_withdrawal_amount' in body
+          'affiliate_withdrawal_enabled' in body ||
+          'affiliate_withdrawal_auto_approve' in body ||
+          'affiliate_min_withdrawal_amount' in body
         const hasPricingGuardPatch = 'billing_pricing_guard_settings' in body
         if (!('payment_recharge_center_enabled' in body) && !hasInvoicePatch && !hasFeatureTogglePatch && !hasZeroOutputPatch && !hasMaxOutputCapPatch && !hasRegistrationIPLimitPatch && !hasAffiliateWithdrawalPatch && !hasPricingGuardPatch) throw new PreviewError(405, '演示不支持修改其他系统设置')
         if (hasAffiliateWithdrawalPatch) {
@@ -5198,6 +5201,12 @@ export function createMockApi(now = new Date()) {
             }
             subsiteMock.setAffiliateWithdrawalSettings({ enabled: body.affiliate_withdrawal_enabled })
             settings.affiliate_withdrawal_enabled = body.affiliate_withdrawal_enabled
+          }
+          if ('affiliate_withdrawal_auto_approve' in body) {
+            if (typeof body.affiliate_withdrawal_auto_approve !== 'boolean') {
+              throw new PreviewError(422, 'affiliate_withdrawal_auto_approve 必须是布尔值')
+            }
+            subsiteMock.setAffiliateWithdrawalSettings({ autoApprove: body.affiliate_withdrawal_auto_approve })
           }
           if ('affiliate_min_withdrawal_amount' in body) {
             const minAmt = Number(body.affiliate_min_withdrawal_amount)

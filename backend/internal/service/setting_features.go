@@ -325,6 +325,21 @@ func (s *SettingService) IsAffiliateWithdrawalEnabled(ctx context.Context) bool 
 	return trimmed == "true" || trimmed == "1"
 }
 
+// IsAffiliateWithdrawalAutoApprove reports whether new main-site affiliate
+// withdrawals skip manual first-gate review and enter status='approved' directly
+// while keeping funds frozen for manual payout (defaults to false; fail-closed).
+func (s *SettingService) IsAffiliateWithdrawalAutoApprove(ctx context.Context) bool {
+	if s == nil || s.settingRepo == nil {
+		return AffiliateWithdrawalAutoApproveDefault
+	}
+	value, err := s.settingRepo.GetValue(ctx, SettingKeyAffiliateWithdrawalAutoApprove)
+	if err != nil {
+		return false
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(value))
+	return trimmed == "true" || trimmed == "1"
+}
+
 // GetAffiliateMinWithdrawalAmount returns the configured minimum main-site
 // affiliate withdrawal amount, falling back to AffiliateMinWithdrawalAmountDefault (10.0).
 func (s *SettingService) GetAffiliateMinWithdrawalAmount(ctx context.Context) float64 {

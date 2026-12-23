@@ -495,6 +495,7 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	// Affiliate (邀请返利) feature switch & withdrawal config
 	updates[SettingKeyAffiliateEnabled] = strconv.FormatBool(settings.AffiliateEnabled)
 	updates[SettingKeyAffiliateWithdrawalEnabled] = strconv.FormatBool(settings.AffiliateWithdrawalEnabled)
+	updates[SettingKeyAffiliateWithdrawalAutoApprove] = strconv.FormatBool(settings.AffiliateWithdrawalAutoApprove)
 	if settings.AffiliateMinWithdrawalAmount != 0 {
 		dec, err := validateMinWithdrawalThreshold(settings.AffiliateMinWithdrawalAmount, "affiliate_min_withdrawal_amount")
 		if err != nil {
