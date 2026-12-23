@@ -305,21 +305,41 @@ func TestProbePlanReasoningEffortProtocolPassthrough(t *testing.T) {
 		require.NotContains(t, captured, "reasoning_effort")
 	})
 
-	t.Run("chat completions sends reasoning_effort", func(t *testing.T) {
-		var captured map[string]any
-		runner, _, results, plan := newProbeTestRunner(chanshuiTestTransport(func(req *http.Request) (*http.Response, error) {
-			require.Equal(t, "/v1/chat/completions", req.URL.Path)
-			require.NoError(t, json.NewDecoder(req.Body).Decode(&captured))
-			return chanshuiTestResponse(200, `{"choices":[{"message":{"content":"True"},"finish_reason":"stop"}]}`), nil
-		}))
-		plan.ModelID = "gpt-6.3-astra"
-		plan.QualityConfig.Protocol = "chat"
-		plan.QualityConfig.Probes[0] = TextProbe{ID: "p1", Prompt: "Return True", Expect: "True", Match: "equals", MaxOutputTokens: 2048, ReasoningEffort: "high"}
-		runner.runOnePlan(context.Background(), plan)
-		require.Equal(t, "audit_pass", results.results[0].Status)
-		require.EqualValues(t, 2048, captured["max_tokens"])
-		require.Equal(t, "high", captured["reasoning_effort"])
-		require.NotContains(t, captured, "reasoning")
+	t.Run("chat completions sends max_completion_tokens for OpenAI reasoning models and max_tokens for third-party models", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			model      string
+			wantCapKey string
+			omitCapKey string
+			effort     string
+		}{
+			{name: "gpt-6.3-astra uses max_completion_tokens", model: "gpt-6.3-astra", wantCapKey: "max_completion_tokens", omitCapKey: "max_tokens", effort: "high"},
+			{name: "o3-mini uses max_completion_tokens even without effort", model: "o3-mini", wantCapKey: "max_completion_tokens", omitCapKey: "max_tokens", effort: ""},
+			{name: "openai/gpt-5.4 uses max_completion_tokens", model: "openai/gpt-5.4", wantCapKey: "max_completion_tokens", omitCapKey: "max_tokens", effort: "medium"},
+			{name: "deepseek-reasoner keeps max_tokens", model: "deepseek-reasoner", wantCapKey: "max_tokens", omitCapKey: "max_completion_tokens", effort: "high"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var captured map[string]any
+				runner, _, results, plan := newProbeTestRunner(chanshuiTestTransport(func(req *http.Request) (*http.Response, error) {
+					require.Equal(t, "/v1/chat/completions", req.URL.Path)
+					require.NoError(t, json.NewDecoder(req.Body).Decode(&captured))
+					return chanshuiTestResponse(200, `{"choices":[{"message":{"content":"True"},"finish_reason":"stop"}]}`), nil
+				}))
+				plan.ModelID = tc.model
+				plan.QualityConfig.Protocol = "chat"
+				plan.QualityConfig.Probes[0] = TextProbe{ID: "p1", Prompt: "Return True", Expect: "True", Match: "equals", MaxOutputTokens: 2048, ReasoningEffort: tc.effort}
+				runner.runOnePlan(context.Background(), plan)
+				require.Equal(t, "audit_pass", results.results[0].Status)
+				require.EqualValues(t, 2048, captured[tc.wantCapKey])
+				require.NotContains(t, captured, tc.omitCapKey)
+				if tc.effort != "" {
+					require.Equal(t, tc.effort, captured["reasoning_effort"])
+				} else {
+					require.NotContains(t, captured, "reasoning_effort")
+				}
+				require.NotContains(t, captured, "reasoning")
+			})
+		}
 	})
 
 	t.Run("anthropic adaptive-only Claude 5.5/5.6 and Fable-5 never emit thinking.type=enabled or disabled", func(t *testing.T) {
@@ -433,6 +453,41 @@ func TestProbePlanReasoningEffortProtocolPassthrough(t *testing.T) {
 				}
 			})
 		}
+	})
+
+	t.Run("anthropic rejects explicit effort when neither output_config nor thinking budget can be applied", func(t *testing.T) {
+		called := false
+		runner, accounts, results, plan := newProbeTestRunner(chanshuiTestTransport(func(*http.Request) (*http.Response, error) {
+			called = true
+			return chanshuiTestResponse(200, `{"stop_reason":"end_turn","content":[{"type":"text","text":"True"}]}`), nil
+		}))
+		plan.ModelID = "claude-sonnet-4-5"
+		plan.QualityConfig.Protocol = "anthropic"
+		plan.QualityConfig.Probes[0] = TextProbe{ID: "p1", Prompt: "Return True", Expect: "True", Match: "equals", MaxOutputTokens: 16, ReasoningEffort: "high"}
+		require.ErrorContains(t, normalizeScheduledQualityProvider(plan), "requires max_output_tokens of at least 1025")
+		runner.runOnePlan(context.Background(), plan)
+		require.False(t, called, "incompatible effort + small max_output_tokens must fail before hitting upstream")
+		require.Len(t, results.results, 1)
+		require.Equal(t, "unknown", results.results[0].Status)
+		require.Contains(t, results.results[0].ErrorMessage, "requires max_output_tokens of at least 1025")
+		require.True(t, accounts.account.Schedulable)
+
+		// Runtime guard also blocks mapped target models when protocol is auto-inferred from an Anthropic account.
+		called = false
+		runner2, accounts2, results2, plan2 := newProbeTestRunner(chanshuiTestTransport(func(*http.Request) (*http.Response, error) {
+			called = true
+			return chanshuiTestResponse(200, `{"stop_reason":"end_turn","content":[{"type":"text","text":"True"}]}`), nil
+		}))
+		accounts2.account.Platform = PlatformAnthropic
+		accounts2.account.Credentials = map[string]any{"api_key": "test-key", "model_mapping": map[string]any{"custom-alias": "claude-sonnet-4-5"}}
+		plan2.ModelID = "custom-alias"
+		plan2.QualityConfig.Protocol = ""
+		plan2.QualityConfig.Probes[0] = TextProbe{ID: "p1", Prompt: "Return True", Expect: "True", Match: "equals", MaxOutputTokens: 16, ReasoningEffort: "high"}
+		runner2.runOnePlan(context.Background(), plan2)
+		require.False(t, called)
+		require.Len(t, results2.results, 1)
+		require.Equal(t, "unknown", results2.results[0].Status)
+		require.Contains(t, results2.results[0].ResponseText, "requires max_output_tokens of at least 1025")
 	})
 }
 

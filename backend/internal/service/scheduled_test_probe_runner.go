@@ -180,7 +180,9 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 			"max_tokens": probe.MaxOutputTokens,
 			"messages":   []map[string]any{{"role": "user", "content": probe.Prompt}},
 		}
-		applyProbeReasoningEffortToAnthropicBody(body, modelID, effort, probe.MaxOutputTokens)
+		if err := applyProbeReasoningEffortToAnthropicBody(body, modelID, effort, probe.MaxOutputTokens); err != nil {
+			return "", err
+		}
 	case "openai":
 		target = buildOpenAIResponsesURLForPlatform(platform, base)
 		body = map[string]any{
@@ -195,10 +197,14 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 	default:
 		target = buildOpenAIChatCompletionsURL(base)
 		body = map[string]any{
-			"model":      modelID,
-			"max_tokens": probe.MaxOutputTokens,
-			"stream":     false,
-			"messages":   []map[string]any{{"role": "user", "content": probe.Prompt}},
+			"model":    modelID,
+			"stream":   false,
+			"messages": []map[string]any{{"role": "user", "content": probe.Prompt}},
+		}
+		if chatProbeUsesMaxCompletionTokens(modelID) {
+			body["max_completion_tokens"] = probe.MaxOutputTokens
+		} else {
+			body["max_tokens"] = probe.MaxOutputTokens
 		}
 		if effort != "" {
 			body["reasoning_effort"] = effort
@@ -243,9 +249,56 @@ func executeTextProbe(ctx context.Context, client *http.Client, protocol, base, 
 	return strings.TrimSpace(text), nil
 }
 
-func applyProbeReasoningEffortToAnthropicBody(body map[string]any, modelID, effort string, maxTokens int) {
+// chatProbeUsesMaxCompletionTokens reports whether an OpenAI Chat Completions
+// model requires max_completion_tokens instead of the deprecated max_tokens.
+// Non-OpenAI OpenAI-compatible models (e.g. DeepSeek, GLM, Kimi, MiniMax, Qwen)
+// keep max_tokens because several third-party gateways silently ignore max_completion_tokens.
+func chatProbeUsesMaxCompletionTokens(modelID string) bool {
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(m, "/"); idx >= 0 {
+		m = m[idx+1:]
+	}
+	for _, exactOrPrefix := range []string{"o1", "o3", "o4", "gpt-5", "gpt-6", "codex"} {
+		if m == exactOrPrefix || strings.HasPrefix(m, exactOrPrefix+"-") || strings.HasPrefix(m, exactOrPrefix+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAnthropicProbeReasoningBudget(modelID string, cfg ChanshuiConfig) error {
+	if !strings.EqualFold(strings.TrimSpace(cfg.Protocol), "anthropic") {
+		return nil
+	}
+	for _, p := range cfg.Probes {
+		effort, err := chanshui.NormalizeProbeReasoningEffort(p.ReasoningEffort)
+		if err != nil {
+			return err
+		}
+		if effort == "" || effort == "none" {
+			continue
+		}
+		if err := checkAnthropicProbeEffortBudget(modelID, effort, p.MaxOutputTokens); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkAnthropicProbeEffortBudget(modelID, effort string, maxTokens int) error {
+	if effort == "" || effort == "none" || anthropicModelRequiresAdaptiveThinking(modelID) {
+		return nil
+	}
+	supportsOutputConfig := !isClaudeModelID(modelID) || len(claude.EffortLevelsForModel(modelID)) > 0
+	if !supportsOutputConfig && maxTokens <= minAnthropicProbeThinkingBudget {
+		return fmt.Errorf("probe reasoning_effort %q for %s requires max_output_tokens of at least %d", effort, modelID, minAnthropicProbeThinkingBudget+1)
+	}
+	return nil
+}
+
+func applyProbeReasoningEffortToAnthropicBody(body map[string]any, modelID, effort string, maxTokens int) error {
 	if effort == "" {
-		return
+		return nil
 	}
 	adaptiveOnly := anthropicModelRequiresAdaptiveThinking(modelID)
 	if effort == "none" {
@@ -254,16 +307,19 @@ func applyProbeReasoningEffortToAnthropicBody(body map[string]any, modelID, effo
 		if !adaptiveOnly {
 			body["thinking"] = map[string]any{"type": "disabled"}
 		}
-		return
+		return nil
 	}
 
 	mappedEffort := clampAnthropicEffortForModel(modelID, effort)
 	if adaptiveOnly {
 		body["output_config"] = map[string]any{"effort": mappedEffort}
 		body["thinking"] = map[string]any{"type": "adaptive"}
-		return
+		return nil
 	}
 
+	if err := checkAnthropicProbeEffortBudget(modelID, effort, maxTokens); err != nil {
+		return err
+	}
 	if !isClaudeModelID(modelID) || len(claude.EffortLevelsForModel(modelID)) > 0 {
 		body["output_config"] = map[string]any{"effort": mappedEffort}
 	}
@@ -281,6 +337,7 @@ func applyProbeReasoningEffortToAnthropicBody(body map[string]any, modelID, effo
 			"budget_tokens": budget,
 		}
 	}
+	return nil
 }
 
 func extractProbeText(protocol string, data map[string]any) (string, error) {
