@@ -18,6 +18,7 @@ var (
 	ErrInvoiceDisabled              = infraerrors.Forbidden("INVOICE_DISABLED", "invoice feature is currently disabled")
 	ErrInvoiceNotConfigured         = infraerrors.ServiceUnavailable("INVOICE_NOT_CONFIGURED", "invoice upstream service is not configured")
 	ErrInvoiceInvalidOrderRatio     = infraerrors.BadRequest("INVOICE_INVALID_ORDER_RATIO", "unable to determine balance conversion ratio for selected orders")
+	ErrInvoiceInvalidFeeRate        = infraerrors.BadRequest("INVOICE_FEE_RATE_INVALID", "invoice fee rate must be less than 100% when include_fee is enabled")
 	ErrInvoiceOrderAlreadyUsed      = infraerrors.Conflict("ORDER_ALREADY_INVOICED", "one or more selected orders are already linked to an active invoice request")
 	ErrInvoiceOrderHasActive        = infraerrors.Conflict("ORDER_HAS_ACTIVE_INVOICE", "order is linked to an active invoice request and cannot be refunded")
 	ErrInvoiceIdempConflict         = infraerrors.Conflict("INVOICE_IDEMPOTENCY_CONFLICT", "idempotency key already used with different invoice parameters")
@@ -36,6 +37,8 @@ var invoiceConfigSettingKeys = []string{
 	SettingKeyInvoiceCNYToBalanceRate,
 	SettingKeyInvoiceDefaultItem,
 	SettingKeyInvoiceMinAmountCNY,
+	SettingKeyInvoiceAutoApproveEnabled,
+	SettingKeyInvoiceAutoApproveMaxAmountCNY,
 	SettingKeyInvoiceWebhookURL,
 	SettingKeyInvoiceWebhookSecret,
 }
@@ -107,6 +110,13 @@ func parseResolvedInvoiceConfig(vals map[string]string, encryptionKey []byte, de
 		}
 	}
 
+	autoApproveMaxAmountCNY := DefaultInvoiceAutoApproveMaxAmountCNY
+	if raw := strings.TrimSpace(vals[SettingKeyInvoiceAutoApproveMaxAmountCNY]); raw != "" {
+		if parsed, pErr := strconv.ParseFloat(raw, 64); pErr == nil && !math.IsNaN(parsed) && !math.IsInf(parsed, 0) && parsed >= 0 {
+			autoApproveMaxAmountCNY = parsed
+		}
+	}
+
 	encAPIKey := strings.TrimSpace(vals[SettingKeyInvoiceAPIKey])
 	encWebhookSecret := strings.TrimSpace(vals[SettingKeyInvoiceWebhookSecret])
 
@@ -119,6 +129,8 @@ func parseResolvedInvoiceConfig(vals map[string]string, encryptionKey []byte, de
 			CNYToBalanceRate:        cnyToBalanceRate,
 			DefaultItem:             defaultItem,
 			MinAmountCNY:            minAmountCNY,
+			AutoApproveEnabled:      vals[SettingKeyInvoiceAutoApproveEnabled] == "true",
+			AutoApproveMaxAmountCNY: autoApproveMaxAmountCNY,
 			WebhookURL:              strings.TrimSpace(vals[SettingKeyInvoiceWebhookURL]),
 			WebhookSecretConfigured: encWebhookSecret != "",
 		},
@@ -596,6 +608,38 @@ func (s *InvoiceService) planConfigUpdateLocked(
 		d := decimal.NewFromFloat(v).Round(2)
 		updates[SettingKeyInvoiceMinAmountCNY] = d.StringFixed(2)
 		nextCfg.MinAmountCNY, _ = d.Float64()
+	}
+
+	if req.AutoApproveEnabled != nil {
+		if *req.AutoApproveEnabled {
+			updates[SettingKeyInvoiceAutoApproveEnabled] = "true"
+			nextCfg.AutoApproveEnabled = true
+		} else {
+			updates[SettingKeyInvoiceAutoApproveEnabled] = "false"
+			nextCfg.AutoApproveEnabled = false
+		}
+	}
+
+	if req.AutoApproveMaxAmountCNY != nil {
+		v := *req.AutoApproveMaxAmountCNY
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_AUTO_APPROVE_MAX_AMOUNT", "auto-approve max amount must be 0 (unlimited) or a positive CNY amount")
+		}
+		d := decimal.NewFromFloat(v)
+		if !d.Equal(d.Round(2)) {
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_AUTO_APPROVE_MAX_AMOUNT", "auto-approve max amount allows at most 2 decimal places")
+		}
+		maxAllowed := decimal.RequireFromString("9999999999.99")
+		if d.GreaterThan(maxAllowed) {
+			return nil, infraerrors.BadRequest("INVALID_INVOICE_AUTO_APPROVE_MAX_AMOUNT", "auto-approve max amount exceeds maximum allowed limit")
+		}
+		if d.IsZero() {
+			updates[SettingKeyInvoiceAutoApproveMaxAmountCNY] = "0"
+			nextCfg.AutoApproveMaxAmountCNY = 0
+		} else {
+			updates[SettingKeyInvoiceAutoApproveMaxAmountCNY] = d.StringFixed(2)
+			nextCfg.AutoApproveMaxAmountCNY, _ = d.Float64()
+		}
 	}
 
 	hasKeyAfter := !clearedKey && ((current.APIKeyConfigured && !originChanged) || newAPIKeyProvided)

@@ -174,4 +174,27 @@ func TestUpdateSettings_InvoiceAuditSnapshotAndWhitespaceSecrets(t *testing.T) {
 	auditBatches := capture.invoiceAuditChangedList()
 	require.Len(t, auditBatches, 1)
 	require.Equal(t, []string{"invoice_default_item"}, auditBatches[0])
+
+	// 4. Auto-approve switch and max amount round-trip + audit logging + invalid cap pre-validation.
+	capture.reset()
+	recInvalidAuto := doUpdateSettings(t, h, map[string]any{
+		"site_name":                           "MustNotSave",
+		"invoice_auto_approve_max_amount_cny": -5,
+	}, authPrepare)
+	require.Equal(t, http.StatusBadRequest, recInvalidAuto.Code)
+	require.Equal(t, "After Site", baseRepo.values[service.SettingKeySiteName])
+	require.Empty(t, capture.invoiceAuditChangedList())
+
+	recAuto := doUpdateSettings(t, h, map[string]any{
+		"invoice_auto_approve_enabled":        true,
+		"invoice_auto_approve_max_amount_cny": 500.5,
+	}, authPrepare)
+	require.Equal(t, http.StatusOK, recAuto.Code, recAuto.Body.String())
+	require.Equal(t, "true", baseRepo.values[invoice.SettingKeyInvoiceAutoApproveEnabled])
+	require.Equal(t, "500.50", baseRepo.values[invoice.SettingKeyInvoiceAutoApproveMaxAmountCNY])
+	require.Contains(t, recAuto.Body.String(), `"invoice_auto_approve_enabled":true`)
+	require.Contains(t, recAuto.Body.String(), `"invoice_auto_approve_max_amount_cny":500.5`)
+	autoAudit := capture.invoiceAuditChangedList()
+	require.Len(t, autoAudit, 1)
+	require.Equal(t, []string{"invoice_auto_approve_enabled", "invoice_auto_approve_max_amount_cny"}, autoAudit[0])
 }

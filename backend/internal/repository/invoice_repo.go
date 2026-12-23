@@ -177,7 +177,7 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 		item.PayAmount = parseInvoiceDecimal(payStr)
 		item.RefundAmount = parseInvoiceDecimal(refundStr)
 		item.OnlineClawedBack = parseInvoiceDecimal(onlineClawbackStr)
-		item.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
+		item.Currency = service.InvoiceCurrencyFromSnapshotJSONForChannel(snapshotRaw, item.PaymentType, item.ProviderKey)
 		if subsiteID.Valid && subsiteID.Int64 > 0 {
 			item.SubsiteID = subsiteID.Int64
 		}
@@ -185,6 +185,21 @@ func (r *invoiceRepository) GetOrdersForInvoicePreview(ctx context.Context, user
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	if len(out) > 0 {
+		fetchedIDs := make([]int64, len(out))
+		for i := range out {
+			fetchedIDs[i] = out[i].ID
+		}
+		blockedAuditIDs, auditErr := queryBlockedOnlineOrderRefundAuditIDs(ctx, r.db, fetchedIDs)
+		if auditErr != nil {
+			return nil, auditErr
+		}
+		for i := range out {
+			if blockedAuditIDs[out[i].ID] {
+				out[i].HasUnresolvedRefundAudit = true
+			}
+		}
 	}
 	return out, nil
 }
@@ -405,7 +420,7 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 			o.PayAmount = parseInvoiceDecimal(payStr)
 			o.RefundAmount = parseInvoiceDecimal(refundStr)
 			o.OnlineClawedBack = parseInvoiceDecimal(onlineClawbackStr)
-			o.Currency = service.InvoiceCurrencyFromSnapshotJSON(snapshotRaw)
+			o.Currency = service.InvoiceCurrencyFromSnapshotJSONForChannel(snapshotRaw, o.PaymentType, o.ProviderKey)
 			if oSubsite.Valid && oSubsite.Int64 > 0 {
 				o.SubsiteID = oSubsite.Int64
 			}
@@ -444,6 +459,20 @@ func (r *invoiceRepository) CreateInvoiceRequestAtomic(ctx context.Context, inpu
 		}
 		if o.PayAmount.Round(2).LessThan(minOneCent) {
 			return nil, 0, false, infraerrors.BadRequest("ORDER_AMOUNT_TOO_SMALL", "order payment amount must be at least 0.01 CNY")
+		}
+	}
+	// Major-2 guardrail: while holding payment_orders FOR UPDATE locks, block orders that have
+	// an unresolved gateway refund timeout (REFUND_ATTEMPT) or unconsumed REFUND_ROLLBACK_FAILED
+	// audit marker even if local status was rolled back to COMPLETED.
+	if len(orders) > 0 {
+		blockedAuditIDs, auditErr := queryBlockedOnlineOrderRefundAuditIDs(ctx, tx, sortedIDs)
+		if auditErr != nil {
+			return nil, 0, false, auditErr
+		}
+		for _, o := range orders {
+			if blockedAuditIDs[o.ID] {
+				return nil, 0, false, infraerrors.Conflict("ORDER_REFUND_PENDING", "order has an unresolved refund and is not eligible for invoicing")
+			}
 		}
 	}
 
@@ -1341,6 +1370,7 @@ func claimForApproveSubmitWithTx(ctx context.Context, tx *sql.Tx, id, adminID in
 		return nil, false, infraerrors.Conflict("INVOICE_STATUS_CONFLICT", "invoice request is not in a reviewable state or is already being submitted")
 	}
 
+	reviewedByParam := sql.NullInt64{Int64: adminID, Valid: adminID > 0}
 	req, err := scanInvoiceRequestRow(tx.QueryRowContext(ctx, `
 		UPDATE invoice_requests
 		SET status = 'SUBMITTING',
@@ -1349,7 +1379,7 @@ func claimForApproveSubmitWithTx(ctx context.Context, tx *sql.Tx, id, adminID in
 			last_error = '',
 			updated_at = clock_timestamp()
 		WHERE id = $1
-		RETURNING `+invoiceRequestSelectColumns, id, adminID))
+		RETURNING `+invoiceRequestSelectColumns, id, reviewedByParam))
 	if err != nil {
 		return nil, false, err
 	}
@@ -1367,6 +1397,7 @@ func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context,
 	req, err := scanInvoiceRequestRow(r.db.QueryRowContext(ctx, `
 		UPDATE invoice_requests
 		SET status = 'PENDING_REVIEW',
+			reviewed_at = CASE WHEN reviewed_by IS NULL THEN NULL ELSE reviewed_at END,
 			last_error = $2,
 			updated_at = NOW()
 		WHERE id = $1 AND status = 'SUBMITTING' AND updated_at = $3
@@ -1652,7 +1683,14 @@ func (r *invoiceRepository) ApplyUpstreamStateAtomic(ctx context.Context, input 
 		regressed = true
 	}
 
-	nextRedFlush := strings.ToUpper(strings.TrimSpace(input.RedFlushStatus))
+	incomingRedFlush := strings.ToUpper(strings.TrimSpace(input.RedFlushStatus))
+	if current.RedFlushStatus == service.InvoiceRedFlushCompleted && incomingRedFlush != service.InvoiceRedFlushCompleted {
+		// Minor-2 monotonic guard: once red-flushed, never let a delayed pre-red-flush
+		// COMPLETED webhook overwrite upstream_snapshot or upstream_status.
+		regressed = true
+	}
+
+	nextRedFlush := incomingRedFlush
 	if nextRedFlush == "" {
 		nextRedFlush = current.RedFlushStatus
 	}
@@ -1694,16 +1732,20 @@ func (r *invoiceRepository) ApplyUpstreamStateAtomic(ctx context.Context, input 
 	}
 	feeBalDec := parseInvoiceDecimal(feeBalStr).Truncate(8)
 
-	isRefundableTerminal := nextStatus == service.InvoiceStatusCancelled ||
-		nextStatus == service.InvoiceStatusRejected ||
-		nextRedFlush == service.InvoiceRedFlushCompleted
-	shouldReleaseOrders := isRefundableTerminal
-	shouldRefund := userActive && isRefundableTerminal && current.FeeDeducted && !current.FeeRefunded && feeBalDec.GreaterThan(decimal.Zero)
+	isCancelledOrRejected := nextStatus == service.InvoiceStatusCancelled || nextStatus == service.InvoiceStatusRejected
+	isRedFlushed := nextRedFlush == service.InvoiceRedFlushCompleted
+	effectiveUpstreamRefunded := current.UpstreamRefunded || input.UpstreamRefunded
+	shouldReleaseOrders := isCancelledOrRejected || isRedFlushed
+	// Major-4 guardrail: on red-flush completion, release linked orders/redeems so the user
+	// may re-apply, but ONLY refund the platform service fee automatically when upstream
+	// actually refunded the merchant charge (UpstreamRefunded == true).
+	shouldRefund := userActive && (isCancelledOrRejected || (isRedFlushed && effectiveUpstreamRefunded)) &&
+		current.FeeDeducted && !current.FeeRefunded && feeBalDec.GreaterThan(decimal.Zero)
 
 	refundReason := strings.TrimSpace(input.RefundReason)
 	if refundReason == "" {
 		switch {
-		case nextRedFlush == service.InvoiceRedFlushCompleted:
+		case isRedFlushed:
 			refundReason = "发票已红冲退费"
 		case nextStatus == service.InvoiceStatusCancelled:
 			refundReason = "发票已取消退费"
@@ -1714,7 +1756,7 @@ func (r *invoiceRepository) ApplyUpstreamStateAtomic(ctx context.Context, input 
 
 	upstreamChargeStr := current.UpstreamChargeCNY
 	chargeParam := decimal.NewFromFloat(upstreamChargeStr).StringFixed(2)
-	if input.UpstreamChargeCNY.GreaterThan(decimal.Zero) {
+	if !regressed && input.UpstreamChargeCNY.GreaterThan(decimal.Zero) {
 		chargeParam = input.UpstreamChargeCNY.Round(2).StringFixed(2)
 	}
 

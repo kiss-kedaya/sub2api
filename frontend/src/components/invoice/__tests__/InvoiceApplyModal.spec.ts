@@ -519,4 +519,37 @@ describe('InvoiceApplyModal', () => {
     expect(wrapper.find('[data-testid="invoice-include-fee-checkbox"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('rejects non-alphanumeric or invalid-length tax IDs and shows status-aware toast on auto-approval', async () => {
+    submitMock.mockResolvedValue({
+      data: {
+        invoice: { id: 904, invoice_no: 'INV-904', status: 'QUEUED' },
+        idempotent_replay: false,
+      },
+    })
+
+    const { wrapper } = await mountModal()
+    await wrapper.setProps({ show: true })
+    await flushPromises()
+    vi.advanceTimersByTime(220)
+    await flushPromises()
+
+    const inputs = wrapper.findAll('input')
+    const submitBtn = () =>
+      wrapper.findAll('button').find((b) => b.text().includes('invoice.applyModal.submitBtn'))!
+
+    await inputs[0].setValue('自动审核企业')
+    // Non-ASCII / Chinese tax ID must disable submit even on normal invoice.
+    await inputs[1].setValue('测试汉字')
+    expect(submitBtn().attributes('disabled')).toBeDefined()
+
+    // Valid 18-char tax ID enables submit and auto-approved QUEUED status shows auto-approved toast.
+    await inputs[1].setValue('91310000MA00000001')
+    expect(submitBtn().attributes('disabled')).toBeUndefined()
+
+    await submitBtn().trigger('click')
+    await flushPromises()
+    expect(showSuccessMock).toHaveBeenCalledWith('invoice.messages.submitSuccessAutoApproved')
+    wrapper.unmount()
+  })
 })

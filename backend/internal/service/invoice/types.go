@@ -28,23 +28,26 @@ const (
 
 // Invoice setting keys stored in the settings table.
 const (
-	SettingKeyInvoiceEnabled             = "invoice_enabled"
-	SettingKeyInvoiceAPIBaseURL          = "invoice_api_base_url"
-	SettingKeyInvoiceAPIKey              = "invoice_api_key"
-	SettingKeyInvoiceFeeSurchargePercent = "invoice_fee_surcharge_percent"
-	SettingKeyInvoiceCNYToBalanceRate    = "invoice_cny_to_balance_rate"
-	SettingKeyInvoiceDefaultItem         = "invoice_default_item"
-	SettingKeyInvoiceMinAmountCNY        = "invoice_min_amount_cny"
-	SettingKeyInvoiceWebhookURL          = "invoice_webhook_url"
-	SettingKeyInvoiceWebhookSecret       = "invoice_webhook_secret"
-	SettingKeyInvoiceWebhookSyncLease    = "invoice_webhook_sync_lease"
+	SettingKeyInvoiceEnabled                 = "invoice_enabled"
+	SettingKeyInvoiceAPIBaseURL              = "invoice_api_base_url"
+	SettingKeyInvoiceAPIKey                  = "invoice_api_key"
+	SettingKeyInvoiceFeeSurchargePercent     = "invoice_fee_surcharge_percent"
+	SettingKeyInvoiceCNYToBalanceRate        = "invoice_cny_to_balance_rate"
+	SettingKeyInvoiceDefaultItem             = "invoice_default_item"
+	SettingKeyInvoiceMinAmountCNY            = "invoice_min_amount_cny"
+	SettingKeyInvoiceAutoApproveEnabled      = "invoice_auto_approve_enabled"
+	SettingKeyInvoiceAutoApproveMaxAmountCNY = "invoice_auto_approve_max_amount_cny"
+	SettingKeyInvoiceWebhookURL              = "invoice_webhook_url"
+	SettingKeyInvoiceWebhookSecret           = "invoice_webhook_secret"
+	SettingKeyInvoiceWebhookSyncLease        = "invoice_webhook_sync_lease"
 )
 
 const (
-	DefaultInvoiceFeeSurchargePercent = 1.0
-	DefaultInvoiceItem                = "技术服务费"
-	DefaultInvoiceMinAmountCNY        = 0.01
-	MaxOrdersPerInvoiceRequest        = 100
+	DefaultInvoiceFeeSurchargePercent     = 1.0
+	DefaultInvoiceItem                    = "技术服务费"
+	DefaultInvoiceMinAmountCNY            = 0.01
+	DefaultInvoiceAutoApproveMaxAmountCNY = 0.0
+	MaxOrdersPerInvoiceRequest            = 100
 )
 
 // InvoiceConfig holds the sanitized administrator-visible invoice configuration.
@@ -57,6 +60,8 @@ type InvoiceConfig struct {
 	CNYToBalanceRate        float64 `json:"invoice_cny_to_balance_rate"`
 	DefaultItem             string  `json:"invoice_default_item"`
 	MinAmountCNY            float64 `json:"invoice_min_amount_cny"`
+	AutoApproveEnabled      bool    `json:"invoice_auto_approve_enabled"`
+	AutoApproveMaxAmountCNY float64 `json:"invoice_auto_approve_max_amount_cny"`
 	WebhookURL              string  `json:"invoice_webhook_url"`
 	WebhookSecretConfigured bool    `json:"invoice_webhook_secret_configured"`
 }
@@ -70,15 +75,17 @@ type invoiceResolvedConfig struct {
 
 // UpdateInvoiceConfigRequest patches invoice settings from the admin Settings panel.
 type UpdateInvoiceConfigRequest struct {
-	Enabled             *bool    `json:"invoice_enabled"`
-	APIBaseURL          *string  `json:"invoice_api_base_url"`
-	APIKey              *string  `json:"invoice_api_key"`
-	ClearAPIKey         *bool    `json:"invoice_clear_api_key"`
-	FeeSurchargePercent *float64 `json:"invoice_fee_surcharge_percent"`
-	CNYToBalanceRate    *float64 `json:"invoice_cny_to_balance_rate"`
-	DefaultItem         *string  `json:"invoice_default_item"`
-	MinAmountCNY        *float64 `json:"invoice_min_amount_cny"`
-	WebhookSecret       *string  `json:"invoice_webhook_secret"`
+	Enabled                 *bool    `json:"invoice_enabled"`
+	APIBaseURL              *string  `json:"invoice_api_base_url"`
+	APIKey                  *string  `json:"invoice_api_key"`
+	ClearAPIKey             *bool    `json:"invoice_clear_api_key"`
+	FeeSurchargePercent     *float64 `json:"invoice_fee_surcharge_percent"`
+	CNYToBalanceRate        *float64 `json:"invoice_cny_to_balance_rate"`
+	DefaultItem             *string  `json:"invoice_default_item"`
+	MinAmountCNY            *float64 `json:"invoice_min_amount_cny"`
+	AutoApproveEnabled      *bool    `json:"invoice_auto_approve_enabled"`
+	AutoApproveMaxAmountCNY *float64 `json:"invoice_auto_approve_max_amount_cny"`
+	WebhookSecret           *string  `json:"invoice_webhook_secret"`
 }
 
 // InvoiceRequestOrder records one payment order merged into an invoice request.
@@ -177,20 +184,21 @@ type OrderInvoiceSummary struct {
 
 // InvoiceEligibleOrder holds the authoritative payment_orders columns used for fee math and locking.
 type InvoiceEligibleOrder struct {
-	ID               int64
-	UserID           int64
-	OutTradeNo       string
-	OrderType        string
-	PaymentType      string
-	ProviderKey      string
-	Status           string
-	Amount           decimal.Decimal
-	PayAmount        decimal.Decimal
-	RefundAmount     decimal.Decimal
-	OnlineClawedBack decimal.Decimal
-	Currency         string
-	SubsiteID        int64
-	ActiveInvoiceID  int64
+	ID                       int64
+	UserID                   int64
+	OutTradeNo               string
+	OrderType                string
+	PaymentType              string
+	ProviderKey              string
+	Status                   string
+	Amount                   decimal.Decimal
+	PayAmount                decimal.Decimal
+	RefundAmount             decimal.Decimal
+	OnlineClawedBack         decimal.Decimal
+	HasUnresolvedRefundAudit bool
+	Currency                 string
+	SubsiteID                int64
+	ActiveInvoiceID          int64
 }
 
 // InvoiceEligibleRedeemCode holds the authoritative redeem_codes columns used for fee math and locking.
@@ -602,8 +610,15 @@ func ComputeInvoiceFee(
 }
 
 // ComputeInvoiceFeeWithOptions computes exact decimal invoice totals, service fee in CNY,
-// and user balance deduction without float drift. When includeFee is true and FeeAmountCNY > 0,
-// InvoiceAmountCNY = BaseAmountCNY + FeeAmountCNY; otherwise InvoiceAmountCNY = BaseAmountCNY.
+// and user balance deduction without float drift.
+//
+// When includeFee is true and userRate > 0, the face value is grossed up via the tax-inclusive
+// formula I = B / (1 - userRate/100), F = I - B, enforcing F >= I * upstreamRate / 100 so
+// upstream fees charged on the larger face value never produce a merchant loss.
+//
+// When overrideCNYToBalanceRate == 0, each balance order converts its own fee share at its own
+// credited ratio (Amount / PayAmount), while any bundled subscription order uses the highest
+// balance-order ratio in the selection to prevent diluting subscription fees via low-rate orders.
 func ComputeInvoiceFeeWithOptions(
 	orders []InvoiceEligibleOrder,
 	upstreamRate decimal.Decimal,
@@ -618,6 +633,12 @@ func ComputeInvoiceFeeWithOptions(
 	creditedTotal := decimal.Zero
 	ratePayAmountCNY := decimal.Zero
 	rateCreditedTotal := decimal.Zero
+	subPayAmountCNY := decimal.Zero
+	var (
+		hasMaxBalRate bool
+		maxBalAmt     decimal.Decimal
+		maxBalPay     decimal.Decimal
+	)
 	for _, o := range orders {
 		payCNY := o.PayAmount.Round(2)
 		baseAmountCNY = baseAmountCNY.Add(payCNY)
@@ -628,8 +649,21 @@ func ComputeInvoiceFeeWithOptions(
 		// so mixing them into the auto rate inflates balance fees by ~7.15x.
 		orderType := strings.TrimSpace(o.OrderType)
 		if orderType == payment.OrderTypeBalance || orderType == "" {
+			if overrideCNYToBalanceRate.LessThanOrEqual(decimal.Zero) &&
+				(!payCNY.GreaterThan(decimal.Zero) || !o.Amount.GreaterThan(decimal.Zero)) {
+				return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
+			}
 			ratePayAmountCNY = ratePayAmountCNY.Add(payCNY)
 			rateCreditedTotal = rateCreditedTotal.Add(o.Amount)
+			if payCNY.GreaterThan(decimal.Zero) && o.Amount.GreaterThan(decimal.Zero) {
+				if !hasMaxBalRate || o.Amount.Mul(maxBalPay).GreaterThan(maxBalAmt.Mul(payCNY)) {
+					maxBalAmt = o.Amount
+					maxBalPay = payCNY
+					hasMaxBalRate = true
+				}
+			}
+		} else {
+			subPayAmountCNY = subPayAmountCNY.Add(payCNY)
 		}
 	}
 	userRate := upstreamRate.Add(surchargeRate)
@@ -637,7 +671,34 @@ func ComputeInvoiceFeeWithOptions(
 		userRate = decimal.Zero
 	}
 	hundred := decimal.NewFromInt(100)
-	feeAmountCNY := baseAmountCNY.Mul(userRate).Div(hundred).Round(2)
+
+	var (
+		invoiceAmountCNY    decimal.Decimal
+		feeAmountCNY        decimal.Decimal
+		effectiveIncludeFee bool
+	)
+	if includeFee && userRate.GreaterThan(decimal.Zero) {
+		denom := hundred.Sub(userRate)
+		if denom.LessThanOrEqual(decimal.Zero) {
+			return InvoiceFeeCalculation{}, ErrInvoiceInvalidFeeRate
+		}
+		exactInvoice := baseAmountCNY.Mul(hundred).Div(denom)
+		invoiceAmountCNY = exactInvoice.Round(2)
+		feeAmountCNY = invoiceAmountCNY.Sub(baseAmountCNY).Round(2)
+		// Zero-loss invariant: fee collected from user MUST cover upstream's fee on the grossed-up face value.
+		if feeAmountCNY.LessThan(invoiceAmountCNY.Mul(upstreamRate).Div(hundred)) {
+			invoiceAmountCNY = exactInvoice.RoundCeil(2)
+			feeAmountCNY = invoiceAmountCNY.Sub(baseAmountCNY).Round(2)
+		}
+		effectiveIncludeFee = feeAmountCNY.GreaterThan(decimal.Zero)
+		if !effectiveIncludeFee {
+			invoiceAmountCNY = baseAmountCNY
+		}
+	} else {
+		feeAmountCNY = baseAmountCNY.Mul(userRate).Div(hundred).Round(2)
+		invoiceAmountCNY = baseAmountCNY
+		effectiveIncludeFee = false
+	}
 
 	var (
 		cnyToBalanceRate decimal.Decimal
@@ -652,24 +713,30 @@ func ComputeInvoiceFeeWithOptions(
 		}
 		feeBalanceAmount = feeAmountCNY.Mul(overrideCNYToBalanceRate).Round(8)
 	} else {
-		if baseAmountCNY.LessThanOrEqual(decimal.Zero) || ratePayAmountCNY.LessThanOrEqual(decimal.Zero) || rateCreditedTotal.LessThanOrEqual(decimal.Zero) {
+		if baseAmountCNY.LessThanOrEqual(decimal.Zero) || !hasMaxBalRate || ratePayAmountCNY.LessThanOrEqual(decimal.Zero) || rateCreditedTotal.LessThanOrEqual(decimal.Zero) {
 			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
 		}
-		cnyToBalanceRate = rateCreditedTotal.Div(ratePayAmountCNY).Round(8)
+		// Balance orders convert at their exact per-order credited ratio:
+		//   sum_i(feeCNY * (p_i / B) * (a_i / p_i)) = feeCNY * rateCreditedTotal / B.
+		// Subscription orders (no balance-unit Amount ratio of their own) use the highest
+		// balance-order ratio (maxBalAmt / maxBalPay) instead of a diluted weighted average.
+		// Keeping exact integer/decimal numerator & denominator avoids intermediate division drift:
+		//   effectiveNumerator = rateCreditedTotal * maxBalPay + subPayAmountCNY * maxBalAmt
+		//   effectiveDenom     = baseAmountCNY * maxBalPay
+		effectiveNumerator := rateCreditedTotal.Mul(maxBalPay).Add(subPayAmountCNY.Mul(maxBalAmt))
+		effectiveDenom := baseAmountCNY.Mul(maxBalPay)
+		if effectiveDenom.LessThanOrEqual(decimal.Zero) || effectiveNumerator.LessThanOrEqual(decimal.Zero) {
+			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
+		}
+		cnyToBalanceRate = effectiveNumerator.Div(effectiveDenom).Round(8)
 		if cnyToBalanceRate.LessThanOrEqual(decimal.Zero) {
 			return InvoiceFeeCalculation{}, ErrInvoiceInvalidOrderRatio
 		}
 		// Multiply before dividing so proportional ratios like 10 / 71.50 yield exact decimals.
-		feeBalanceAmount = feeAmountCNY.Mul(rateCreditedTotal).Div(ratePayAmountCNY).Round(8)
+		feeBalanceAmount = feeAmountCNY.Mul(effectiveNumerator).Div(effectiveDenom).Round(8)
 	}
 	if feeBalanceAmount.IsNegative() {
 		feeBalanceAmount = decimal.Zero
-	}
-
-	effectiveIncludeFee := includeFee && feeAmountCNY.GreaterThan(decimal.Zero)
-	invoiceAmountCNY := baseAmountCNY
-	if effectiveIncludeFee {
-		invoiceAmountCNY = baseAmountCNY.Add(feeAmountCNY).Round(2)
 	}
 
 	return InvoiceFeeCalculation{
@@ -688,19 +755,61 @@ func ComputeInvoiceFeeWithOptions(
 	}, nil
 }
 
-// InvoiceCurrencyFromSnapshotJSON extracts the payment currency from payment_orders.provider_snapshot.
-func InvoiceCurrencyFromSnapshotJSON(raw []byte) string {
-	if len(raw) == 0 {
-		return "CNY"
+func isDomesticCNYChannelToken(token string) bool {
+	switch strings.ToLower(strings.TrimSpace(token)) {
+	case payment.TypeAlipay, payment.TypeAlipayDirect, payment.TypeWxpay, payment.TypeWxpayDirect, payment.TypeEasyPay:
+		return true
+	default:
+		return false
 	}
-	var obj struct {
-		Currency string `json:"currency"`
+}
+
+// IsDomesticCNYPaymentChannel reports whether the payment channel is a domestic CNY-only channel
+// (alipay/wxpay/easypay) for which a missing legacy provider_snapshot.currency safely implies CNY.
+// Foreign/multi-currency providers (stripe, airwallex, etc.) or unknown channels return false
+// so missing currency fails closed.
+func IsDomesticCNYPaymentChannel(paymentType, providerKey string) bool {
+	if !IsInvoiceEligiblePaymentChannel(paymentType, providerKey) {
+		return false
 	}
-	if json.Unmarshal(raw, &obj) == nil {
-		cur := strings.ToUpper(strings.TrimSpace(obj.Currency))
-		if cur != "" {
-			return cur
+	pt := strings.ToLower(strings.TrimSpace(paymentType))
+	pk := strings.ToLower(strings.TrimSpace(providerKey))
+	if pt == "" && pk == "" {
+		return false
+	}
+	if pk != "" && !isDomesticCNYChannelToken(pk) {
+		return false
+	}
+	if pt != "" && !isDomesticCNYChannelToken(pt) {
+		return false
+	}
+	return true
+}
+
+// InvoiceCurrencyFromSnapshotJSONForChannel extracts the payment currency from
+// payment_orders.provider_snapshot. When currency is absent, it falls back to "CNY"
+// strictly for domestic CNY channels (alipay/wxpay/easypay) and returns "" (fail-closed)
+// for foreign or unknown channels.
+func InvoiceCurrencyFromSnapshotJSONForChannel(raw []byte, paymentType, providerKey string) string {
+	if len(raw) > 0 {
+		var obj struct {
+			Currency string `json:"currency"`
+		}
+		if json.Unmarshal(raw, &obj) == nil {
+			cur := strings.ToUpper(strings.TrimSpace(obj.Currency))
+			if cur != "" {
+				return cur
+			}
 		}
 	}
-	return "CNY"
+	if IsDomesticCNYPaymentChannel(paymentType, providerKey) {
+		return payment.DefaultPaymentCurrency
+	}
+	return ""
+}
+
+// InvoiceCurrencyFromSnapshotJSON extracts an explicit payment currency from
+// payment_orders.provider_snapshot without assuming CNY when channel context is unknown.
+func InvoiceCurrencyFromSnapshotJSON(raw []byte) string {
+	return InvoiceCurrencyFromSnapshotJSONForChannel(raw, "", "")
 }
