@@ -898,13 +898,24 @@ function accountBilled(row: { total_cost?: number | null; account_stats_cost?: n
   return Number.isNaN(result) ? 0 : result
 }
 
+function isZeroOutputWaivedRow(row: AdminUsageLog | null): boolean {
+  if (!row) return false
+  return ((row.diag_flags ?? 0) & DIAG_FLAG.ZERO_OUTPUT_WAIVED) !== 0
+}
+
 function hasDistinctAccountStatsBase(row: AdminUsageLog | null): boolean {
   if (!row || row.account_stats_cost == null) return false
+  if ((row.total_cost ?? 0) <= 0 || isZeroOutputWaivedRow(row) || isIndependentToolUsage(row)) {
+    return false
+  }
   return Math.abs(row.account_stats_cost - (row.total_cost ?? 0)) > 1e-12
 }
 
 function hasSelfOperatedOwnerCostMismatch(row: AdminUsageLog | null): boolean {
   if (!row || !row.is_self_operated || typeof row.owner_cost !== 'number' || row.account_rate_multiplier == null) {
+    return false
+  }
+  if ((row.total_cost ?? 0) <= 0 || isZeroOutputWaivedRow(row) || isIndependentToolUsage(row)) {
     return false
   }
   const expectedFromTotal = (row.total_cost ?? 0) * row.account_rate_multiplier

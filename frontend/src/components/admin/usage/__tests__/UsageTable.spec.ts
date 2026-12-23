@@ -2011,7 +2011,8 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     expect(adminMatch.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
     adminMatch.unmount()
 
-    // Subsite tooltip shows self-operated cost mismatch hint only when owner_cost diverges from total_cost * account_rate_multiplier.
+    // Subsite tooltip shows self-operated cost mismatch hint only when owner_cost diverges from total_cost * account_rate_multiplier,
+    // and never leaks admin account_stats_cost base row.
     const subsiteDiv = mount(UsageTable, {
       props: {
         data: [divergentRow] as never,
@@ -2025,6 +2026,7 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     const subsiteDivTriggers = subsiteDiv.findAll('.group.relative')
     await subsiteDivTriggers[subsiteDivTriggers.length - 1].trigger('click')
     await nextTick()
+    expect(subsiteDiv.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
     expect(subsiteDiv.find('[data-testid="usage-tooltip-owner-cost-hint"]').exists()).toBe(true)
     expect(subsiteDiv.get('[data-testid="usage-tooltip-owner-cost-hint"]').text()).toContain('usage.ownerCostStatsPricingHint')
     subsiteDiv.unmount()
@@ -2042,7 +2044,99 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     const subsiteMatchTriggers = subsiteMatch.findAll('.group.relative')
     await subsiteMatchTriggers[subsiteMatchTriggers.length - 1].trigger('click')
     await nextTick()
+    expect(subsiteMatch.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
     expect(subsiteMatch.find('[data-testid="usage-tooltip-owner-cost-hint"]').exists()).toBe(false)
     subsiteMatch.unmount()
+
+    // Non-self-operated distribution row in subsite view never renders account-stats-base or owner-cost hint.
+    const distributionRow = {
+      ...divergentRow,
+      request_id: 'issue-1395-subsite-distribution',
+      is_self_operated: false,
+      owner_cost: 0.05,
+    }
+    const subsiteDist = mount(UsageTable, {
+      props: {
+        data: [distributionRow] as never,
+        loading: false,
+        columns: [],
+        showAccountBilling: false,
+        ownerCostLabel: 'Cost',
+      },
+      global: { stubs },
+    })
+    const subsiteDistTriggers = subsiteDist.findAll('.group.relative')
+    await subsiteDistTriggers[subsiteDistTriggers.length - 1].trigger('click')
+    await nextTick()
+    expect(subsiteDist.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
+    expect(subsiteDist.find('[data-testid="usage-tooltip-owner-cost-hint"]').exists()).toBe(false)
+    subsiteDist.unmount()
+
+    // Waived zero-output rows and independent tool rows suppress both hints in admin and subsite tooltips.
+    const suppressedRows = [
+      {
+        ...divergentRow,
+        request_id: 'issue-1395-zero-total-waived',
+        total_cost: 0,
+        actual_cost: 0,
+        account_stats_cost: 0.05,
+        owner_cost: 0.075,
+      },
+      {
+        ...divergentRow,
+        request_id: 'issue-1395-diag-flag-waived',
+        total_cost: 0.012,
+        actual_cost: 0,
+        account_stats_cost: 0.05,
+        owner_cost: 0.075,
+        diag_flags: 1 << 1, // DIAG_FLAG.ZERO_OUTPUT_WAIVED
+      },
+      {
+        ...baseImageRow,
+        billing_mode: 'per_request',
+        image_count: 0,
+        request_id: 'issue-1395-independent-tool',
+        inbound_endpoint: '/v1/tools/search',
+        rate_multiplier: 1,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_creation_tokens: 0,
+        cache_read_tokens: 0,
+        total_cost: 0.01,
+        actual_cost: 0.01,
+        account_stats_cost: 0.02,
+        account_rate_multiplier: 0.5,
+        is_self_operated: true,
+        owner_cost: 0.01,
+      },
+    ]
+    for (const row of suppressedRows) {
+      const adminSuppressed = mount(UsageTable, {
+        props: { data: [row] as never, loading: false, columns: [], showAccountBilling: true },
+        global: { stubs },
+      })
+      const adminTriggers = adminSuppressed.findAll('.group.relative')
+      await adminTriggers[adminTriggers.length - 1].trigger('click')
+      await nextTick()
+      expect(adminSuppressed.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
+      adminSuppressed.unmount()
+
+      const subsiteSuppressed = mount(UsageTable, {
+        props: {
+          data: [row] as never,
+          loading: false,
+          columns: [],
+          showAccountBilling: false,
+          ownerCostLabel: 'Cost',
+        },
+        global: { stubs },
+      })
+      const subsiteTriggers = subsiteSuppressed.findAll('.group.relative')
+      await subsiteTriggers[subsiteTriggers.length - 1].trigger('click')
+      await nextTick()
+      expect(subsiteSuppressed.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
+      expect(subsiteSuppressed.find('[data-testid="usage-tooltip-owner-cost-hint"]').exists()).toBe(false)
+      subsiteSuppressed.unmount()
+    }
   })
 })

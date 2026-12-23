@@ -1820,12 +1820,18 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		if result.SearchCount == 0 && result.geminiGroundingQueryCount > 0 && configuredGeminiGroundingPrice(apiKey) != nil {
 			toolReqCount += result.geminiGroundingQueryCount
 		}
+		effectiveModel := strings.TrimSpace(result.UpstreamModel)
+		if effectiveModel == "" {
+			effectiveModel = strings.TrimSpace(result.Model)
+		}
+		standaloneTool := result.ImageCount == 0 &&
+			(effectiveModel == "" || effectiveModel == DeepSeekToolsLabelSearch || effectiveModel == DeepSeekToolsLabelFetch)
 		applyAccountStatsCostWithSurcharge(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, effGroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
 			resolveClaudeUsageBillingTokens(result.Usage, effectiveCacheTTLHint),
-			tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, accountRateMultiplier, pricingAt,
+			tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, standaloneTool, accountRateMultiplier, pricingAt,
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}

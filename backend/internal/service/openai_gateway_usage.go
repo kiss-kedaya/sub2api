@@ -893,9 +893,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 	if !nonBillableUpstreamError && (effGroupID > 0 || toolSurchargeTotal > 0) {
 		toolReqCount := result.WebSearchCalls + result.SearchCount + result.FetchCount
+		effectiveModel := strings.TrimSpace(result.UpstreamModel)
+		if effectiveModel == "" {
+			effectiveModel = strings.TrimSpace(result.Model)
+		}
+		standaloneTool := result.WebSearchCalls > 0 ||
+			(result.ImageCount == 0 && result.VideoCount == 0 &&
+				(effectiveModel == "" || effectiveModel == DeepSeekToolsLabelSearch || effectiveModel == DeepSeekToolsLabelFetch))
 		applyAccountStatsCostWithTurnsAndSurcharge(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, effGroupID, result.UpstreamModel, result.Model,
-			tokens, result.TurnUsages, tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, accountRateMultiplier, pricingAt,
+			tokens, result.TurnUsages, tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, standaloneTool, accountRateMultiplier, pricingAt,
 		)
 	}
 	if (result.Usage.Refusal || result.PolicyRefusalBilled || usageLog.RequestType == RequestTypeClaudeRefusal) &&

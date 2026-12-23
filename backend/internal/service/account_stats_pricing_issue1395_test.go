@@ -492,7 +492,7 @@ func TestAccountStatsPricing_CompositePlatform_ForcePlatform_ClaudeNorm_CNY_Vide
 				GroupIDs: []int64{groupID},
 				Pricing: []ChannelModelPricing{
 					{Platform: PlatformOpenAI, Models: []string{"shared-model"}, BillingMode: BillingModeToken, InputPrice: &oaPrice},
-					{Platform: PlatformDeepseek, Models: []string{"shared-model"}, BillingMode: BillingModeToken, InputPrice: &dsPrice},
+					{Platform: PlatformDeepseek, Models: []string{"shared-model", "deepseek-v4.1-flash"}, BillingMode: BillingModeToken, InputPrice: &dsPrice},
 				},
 			}},
 		}
@@ -505,6 +505,16 @@ func TestAccountStatsPricing_CompositePlatform_ForcePlatform_ClaudeNorm_CNY_Vide
 		preview := buildPreviewAccountStats(ch, &Group{ID: groupID, Platform: PlatformComposite}, &Account{ID: 1, Platform: PlatformDeepseek}, "shared-model", nil)
 		require.Equal(t, "custom_rule", preview.Source)
 		require.True(t, preview.Priced)
+
+		// Minor #4: composite group preview without account falls back to DetectModelPlatform.
+		previewNilAccount := buildPreviewAccountStats(ch, &Group{ID: groupID, Platform: PlatformComposite}, nil, "deepseek-v4.1-flash", nil)
+		require.Equal(t, "custom_rule", previewNilAccount.Source)
+		require.True(t, previewNilAccount.Priced)
+
+		// Ambiguous model without account still fails closed on composite platform.
+		previewAmbiguous := buildPreviewAccountStats(ch, &Group{ID: groupID, Platform: PlatformComposite}, nil, "shared-model", nil)
+		require.Equal(t, "default_multiplier", previewAmbiguous.Source)
+		require.False(t, previewAmbiguous.Priced)
 	})
 
 	t.Run("forced_platform_antigravity_matches_custom_rule", func(t *testing.T) {
@@ -530,40 +540,378 @@ func TestAccountStatsPricing_CompositePlatform_ForcePlatform_ClaudeNorm_CNY_Vide
 		require.InDelta(t, 100*agPrice, *got, 1e-12)
 	})
 
-	t.Run("cny_custom_rule_converts_to_balance_units", func(t *testing.T) {
+	t.Run("cny_custom_rule_converts_to_balance_units_across_rates_turns_and_repeat_calls", func(t *testing.T) {
 		groupID := int64(51112)
-		rate := 7.14
-		cnyIn := 7.14e-6 // 7.14 CNY / MTok => 1.0 USD / MTok
-		ch := &Channel{
-			ID:                      522,
-			Status:                  StatusActive,
-			GroupIDs:                []int64{groupID},
-			DomesticCNYExchangeRate: &rate,
+		rateDefault := 7.14
+		rateDirect := 1.0
+		ruleOverrideRate := 7.0
+
+		cases := []struct {
+			name        string
+			channelRate *float64
+			ruleRate    *float64
+			cnyIn       float64
+			wantPerMTok float64
+		}{
+			{name: "nil_channel_rate_uses_7.14_default", channelRate: nil, cnyIn: 7.14e-6, wantPerMTok: 1.0},
+			{name: "explicit_channel_rate_7.14", channelRate: &rateDefault, cnyIn: 7.14e-6, wantPerMTok: 1.0},
+			{name: "direct_rmb_rate_1.0", channelRate: &rateDirect, cnyIn: 7.14e-6, wantPerMTok: 7.14},
+			{name: "rule_override_rate_7.0_beats_channel_7.14", channelRate: &rateDefault, ruleRate: &ruleOverrideRate, cnyIn: 7.0e-6, wantPerMTok: 1.0},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cnyIn := tc.cnyIn
+				ch := Channel{
+					ID:                      522,
+					Status:                  StatusActive,
+					GroupIDs:                []int64{groupID},
+					DomesticCNYExchangeRate: tc.channelRate,
+					AccountStatsPricingRules: []AccountStatsPricingRule{{
+						ID:       1,
+						GroupIDs: []int64{groupID},
+						Pricing: []ChannelModelPricing{{
+							Platform:        PlatformDeepseek,
+							Models:          []string{"deepseek-v4.1-flash"},
+							BillingMode:     BillingModeToken,
+							PricingCurrency: PricingCurrencyCNY,
+							CNYExchangeRate: tc.ruleRate,
+							InputPrice:      &cnyIn,
+						}},
+					}},
+				}
+				cs := newTestChannelServiceFromChannels([]Channel{ch}, map[int64]string{groupID: PlatformDeepseek})
+
+				// Single-turn call twice to verify idempotency and no in-place cache mutation.
+				got1 := resolveAccountStatsCost(context.Background(), cs, nil, 1, groupID, "deepseek-v4.1-flash", UsageTokens{InputTokens: 1_000_000}, 1, 99.0, "", time.Time{})
+				got2 := resolveAccountStatsCost(context.Background(), cs, nil, 1, groupID, "deepseek-v4.1-flash", UsageTokens{InputTokens: 1_000_000}, 1, 99.0, "", time.Time{})
+				require.NotNil(t, got1)
+				require.NotNil(t, got2)
+				require.InDelta(t, tc.wantPerMTok, *got1, 1e-9)
+				require.InDelta(t, *got1, *got2, 1e-12)
+
+				// Multi-turn TurnUsages path via applyAccountStatsCostWithTurnsAndSurcharge, called twice.
+				turns := []OpenAIUsage{
+					{InputTokens: 400_000},
+					{InputTokens: 600_000},
+				}
+				log1 := &UsageLog{}
+				log2 := &UsageLog{}
+				applyAccountStatsCostWithTurnsAndSurcharge(
+					context.Background(), log1, cs, nil, 1, groupID,
+					"deepseek-v4.1-flash", "deepseek-v4.1-flash",
+					UsageTokens{InputTokens: 1_000_000}, turns, 99.0, 0, 0, false, 1.0, time.Time{},
+				)
+				applyAccountStatsCostWithTurnsAndSurcharge(
+					context.Background(), log2, cs, nil, 1, groupID,
+					"deepseek-v4.1-flash", "deepseek-v4.1-flash",
+					UsageTokens{InputTokens: 1_000_000}, turns, 99.0, 0, 0, false, 1.0, time.Time{},
+				)
+				require.NotNil(t, log1.AccountStatsCost)
+				require.NotNil(t, log2.AccountStatsCost)
+				require.InDelta(t, tc.wantPerMTok, *log1.AccountStatsCost, 1e-9)
+				require.InDelta(t, *log1.AccountStatsCost, *log2.AccountStatsCost, 1e-12)
+
+				// Original cached channel entry must retain PricingCurrency=CNY and unmutated InputPrice.
+				cached, err := cs.GetChannelForGroup(context.Background(), groupID)
+				require.NoError(t, err)
+				require.Equal(t, PricingCurrencyCNY, cached.AccountStatsPricingRules[0].Pricing[0].PricingCurrency)
+				require.InDelta(t, tc.cnyIn, *cached.AccountStatsPricingRules[0].Pricing[0].InputPrice, 1e-15)
+			})
+		}
+	})
+
+	t.Run("video_billing_mode_custom_rule_uses_usage_log_video_count_end_to_end", func(t *testing.T) {
+		groupID := int64(51113)
+		perVideo := 0.25
+		ch := Channel{
+			ID:       523,
+			Status:   StatusActive,
+			GroupIDs: []int64{groupID},
 			AccountStatsPricingRules: []AccountStatsPricingRule{{
 				ID:       1,
 				GroupIDs: []int64{groupID},
 				Pricing: []ChannelModelPricing{{
-					Platform:        PlatformDeepseek,
-					Models:          []string{"deepseek-v4.1-flash"},
-					BillingMode:     BillingModeToken,
-					PricingCurrency: PricingCurrencyCNY,
-					InputPrice:      &cnyIn,
+					Platform:        PlatformGrok,
+					Models:          []string{"grok-imagine-video"},
+					BillingMode:     BillingModeVideo,
+					PerRequestPrice: &perVideo,
 				}},
 			}},
 		}
-		cs := newTestChannelServiceFromChannels([]Channel{*ch}, map[int64]string{groupID: PlatformDeepseek})
-		got := resolveAccountStatsCost(context.Background(), cs, nil, 1, groupID, "deepseek-v4.1-flash", UsageTokens{InputTokens: 1000000}, 1, 99.0, "", time.Time{})
-		require.NotNil(t, got)
-		require.InDelta(t, 1.0, *got, 1e-9)
+		cs := newTestChannelServiceFromChannels([]Channel{ch}, map[int64]string{groupID: PlatformGrok})
+
+		usageLog := &UsageLog{VideoCount: 2, ImageCount: 0}
+		applyAccountStatsCostWithSurcharge(
+			context.Background(), usageLog, cs, nil, 1, groupID,
+			"grok-imagine-video", "grok-imagine-video",
+			UsageTokens{}, 1.0, 0, 0, false, 1.0, time.Time{},
+		)
+		require.NotNil(t, usageLog.AccountStatsCost)
+		require.InDelta(t, 0.50, *usageLog.AccountStatsCost, 1e-12)
+
+		usageLogTurns := &UsageLog{VideoCount: 2, ImageCount: 0}
+		applyAccountStatsCostWithTurnsAndSurcharge(
+			context.Background(), usageLogTurns, cs, nil, 1, groupID,
+			"grok-imagine-video", "grok-imagine-video",
+			UsageTokens{}, []OpenAIUsage{{InputTokens: 10, OutputTokens: 5}},
+			1.0, 0, 0, false, 1.0, time.Time{},
+		)
+		require.NotNil(t, usageLogTurns.AccountStatsCost)
+		require.InDelta(t, 0.50, *usageLogTurns.AccountStatsCost, 1e-12)
+	})
+}
+
+func TestAccountStatsPricing_Review1399_ZeroBaseMixedNotStandaloneTool(t *testing.T) {
+	t.Run("free_image_plus_search_uses_image_count_and_keeps_1x_surcharge", func(t *testing.T) {
+		groupID := int64(51120)
+		zeroImgPrice := 0.0
+		searchPricePer1k := 10.0 // $0.01/search
+		customImgPrice := 0.04
+
+		cases := []struct {
+			name        string
+			imageCount  int
+			searchCount int
+			accMult     float64
+			wantStats   float64
+			wantBilled  float64
+		}{
+			{
+				name:        "1_free_image_3_searches_1x",
+				imageCount:  1,
+				searchCount: 3,
+				accMult:     1.0,
+				wantStats:   0.04 + 0.03,
+				wantBilled:  0.07,
+			},
+			{
+				name:        "2_free_images_1_search_1x",
+				imageCount:  2,
+				searchCount: 1,
+				accMult:     1.0,
+				wantStats:   0.08 + 0.01,
+				wantBilled:  0.09,
+			},
+			{
+				name:        "2_free_images_1_search_0.5x",
+				imageCount:  2,
+				searchCount: 1,
+				accMult:     0.5,
+				wantStats:   0.08 + 0.01/0.5,
+				wantBilled:  0.08*0.5 + 0.01,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+				svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, &openAIUserGroupRateRepoStub{})
+				ch := Channel{
+					ID:       524,
+					Status:   StatusActive,
+					GroupIDs: []int64{groupID},
+					AccountStatsPricingRules: []AccountStatsPricingRule{{
+						ID:       1,
+						GroupIDs: []int64{groupID},
+						Pricing: []ChannelModelPricing{{
+							Platform:        PlatformOpenAI,
+							Models:          []string{"gpt-image-1"},
+							BillingMode:     BillingModeImage,
+							PerRequestPrice: &customImgPrice,
+						}},
+					}},
+				}
+				svc.channelService = newTestChannelServiceFromChannels([]Channel{ch}, map[int64]string{groupID: PlatformOpenAI})
+				svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
+
+				group := &Group{
+					ID:               groupID,
+					Platform:         PlatformOpenAI,
+					RateMultiplier:   1.0,
+					ImagePrice1K:     &zeroImgPrice,
+					SearchPricePer1k: &searchPricePer1k,
+					Hydrated:         true,
+				}
+				mult := tc.accMult
+				err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+					Result: &OpenAIForwardResult{
+						RequestID:     "review1399-free-img-" + tc.name,
+						Model:         "gpt-image-1",
+						UpstreamModel: "gpt-image-1",
+						ImageCount:    tc.imageCount,
+						ImageSize:     "1K",
+						SearchCount:   tc.searchCount,
+					},
+					APIKey:  &APIKey{ID: 77, GroupID: &groupID, Group: group},
+					User:    &User{ID: 87},
+					Account: &Account{ID: 97, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, RateMultiplier: &mult},
+				})
+				require.NoError(t, err)
+				log := usageRepo.lastLog
+				require.NotNil(t, log)
+				require.NotNil(t, log.AccountStatsCost)
+				require.InDelta(t, tc.wantStats, *log.AccountStatsCost, 1e-12)
+				require.InDelta(t, tc.wantBilled, *log.AccountStatsCost*tc.accMult, 1e-12)
+			})
+		}
 	})
 
-	t.Run("video_billing_mode_custom_rule_supported", func(t *testing.T) {
-		perReq := 0.25
-		got := calculateStatsCost(&ChannelModelPricing{
-			BillingMode:     BillingModeVideo,
-			PerRequestPrice: &perReq,
-		}, UsageTokens{}, 2)
-		require.NotNil(t, got)
-		require.InDelta(t, 0.5, *got, 1e-12)
+	t.Run("zero_token_model_with_per_request_custom_rule_and_search_surcharge", func(t *testing.T) {
+		const model = "gpt-5.6-sol"
+		groupID := int64(51121)
+		searchPricePer1k := 10.0 // $0.01/search
+		customPerReq := 0.05
+
+		for _, accMult := range []float64{1.0, 0.5} {
+			t.Run(fmt.Sprintf("openai_accMult=%g", accMult), func(t *testing.T) {
+				usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+				svc := newOpenAIRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{}, &openAIUserGroupRateRepoStub{})
+				svc.billingService = newTestBillingServiceWithPrices(map[string]*ModelPricing{
+					model: {InputPricePerToken: 0.00001, OutputPricePerToken: 0.00002},
+				})
+				ch := Channel{
+					ID:       525,
+					Status:   StatusActive,
+					GroupIDs: []int64{groupID},
+					AccountStatsPricingRules: []AccountStatsPricingRule{{
+						ID:       1,
+						GroupIDs: []int64{groupID},
+						Pricing: []ChannelModelPricing{{
+							Platform:        PlatformOpenAI,
+							Models:          []string{model},
+							BillingMode:     BillingModePerRequest,
+							PerRequestPrice: &customPerReq,
+						}},
+					}},
+				}
+				svc.channelService = newTestChannelServiceFromChannels([]Channel{ch}, map[int64]string{groupID: PlatformOpenAI})
+				svc.resolver = NewModelPricingResolver(svc.channelService, svc.billingService)
+
+				group := &Group{ID: groupID, Platform: PlatformOpenAI, RateMultiplier: 1.0, SearchPricePer1k: &searchPricePer1k, Hydrated: true}
+				mult := accMult
+				err := svc.RecordUsage(context.Background(), &OpenAIRecordUsageInput{
+					Result: &OpenAIForwardResult{
+						RequestID:     fmt.Sprintf("review1399-zerotok-oa-%g", accMult),
+						Model:         model,
+						UpstreamModel: model,
+						Usage:         OpenAIUsage{},
+						SearchCount:   3,
+					},
+					APIKey:  &APIKey{ID: 78, GroupID: &groupID, Group: group},
+					User:    &User{ID: 88},
+					Account: &Account{ID: 98, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, RateMultiplier: &mult},
+				})
+				require.NoError(t, err)
+				log := usageRepo.lastLog
+				require.NotNil(t, log)
+				require.NotNil(t, log.AccountStatsCost)
+				wantBilled := customPerReq*accMult + 0.03
+				require.InDelta(t, wantBilled, *log.AccountStatsCost*accMult, 1e-12)
+			})
+		}
+
+		// Gateway (Anthropic) path: zero-token model + per-request custom rule + SearchCount=2.
+		usageRepo := &openAIRecordUsageLogRepoStub{inserted: true}
+		gwSvc := newGatewayRecordUsageServiceForTest(usageRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+		const claudeModel = "claude-sonnet-4"
+		gwSvc.billingService = newTestBillingServiceWithPrices(map[string]*ModelPricing{
+			claudeModel: {InputPricePerToken: 0.00001, OutputPricePerToken: 0.00002},
+		})
+		ch := Channel{
+			ID:       526,
+			Status:   StatusActive,
+			GroupIDs: []int64{groupID},
+			AccountStatsPricingRules: []AccountStatsPricingRule{{
+				ID:       1,
+				GroupIDs: []int64{groupID},
+				Pricing: []ChannelModelPricing{{
+					Platform:        PlatformAnthropic,
+					Models:          []string{claudeModel},
+					BillingMode:     BillingModePerRequest,
+					PerRequestPrice: &customPerReq,
+				}},
+			}},
+		}
+		gwSvc.channelService = newTestChannelServiceFromChannels([]Channel{ch}, map[int64]string{groupID: PlatformAnthropic})
+		gwSvc.resolver = NewModelPricingResolver(gwSvc.channelService, gwSvc.billingService)
+		group := &Group{ID: groupID, Platform: PlatformAnthropic, RateMultiplier: 1.0, SearchPricePer1k: &searchPricePer1k, Hydrated: true}
+		accMult := 0.5
+		err := gwSvc.RecordUsage(context.Background(), &RecordUsageInput{
+			Result: &ForwardResult{
+				RequestID:     "review1399-zerotok-anth",
+				Model:         claudeModel,
+				UpstreamModel: claudeModel,
+				Usage:         ClaudeUsage{},
+				SearchCount:   2,
+			},
+			APIKey:  &APIKey{ID: 79, GroupID: &groupID, Group: group},
+			User:    &User{ID: 89},
+			Account: &Account{ID: 99, Platform: PlatformAnthropic, Type: AccountTypeAPIKey, RateMultiplier: &accMult},
+		})
+		require.NoError(t, err)
+		log := usageRepo.lastLog
+		require.NotNil(t, log)
+		require.NotNil(t, log.AccountStatsCost)
+		require.InDelta(t, customPerReq*accMult+0.02, *log.AccountStatsCost*accMult, 1e-12)
 	})
+}
+
+func TestAccountStatsPricing_Review1399_NegativeMultiplierAndSurchargeClamp(t *testing.T) {
+	// Direct helper clamp: negative accountRateMultiplier must not divide by negative or produce NaN/Inf/negative.
+	got := addUnscaledToolSurcharge(0.10, 0.02, -0.5)
+	require.False(t, math.IsNaN(got) || math.IsInf(got, 0))
+	require.GreaterOrEqual(t, got, 0.0)
+	require.InDelta(t, 0.12, got, 1e-12)
+
+	// Negative Account.RateMultiplier normalizes to 1.0 via BillingRateMultiplier.
+	negMult := -2.0
+	acc := &Account{ID: 100, RateMultiplier: &negMult}
+	require.InDelta(t, 1.0, acc.BillingRateMultiplier(), 1e-12)
+
+	// applyAccountStatsCostWithSurcharge & WithTurnsAndSurcharge with negative tokenBaseTotalCost
+	// (simulating totalCost < toolSurchargeTotal before/after clamp) and negative accountRateMultiplier.
+	groupID := int64(51130)
+	ch := Channel{
+		ID:                         527,
+		Status:                     StatusActive,
+		GroupIDs:                   []int64{groupID},
+		ApplyPricingToAccountStats: true,
+	}
+	cs := newTestChannelServiceFromChannels([]Channel{ch}, map[int64]string{groupID: PlatformOpenAI})
+
+	for _, standalone := range []bool{false, true} {
+		log := &UsageLog{}
+		applyAccountStatsCostWithSurcharge(
+			context.Background(), log, cs, nil, 100, groupID,
+			"gpt-5.6-sol", "gpt-5.6-sol",
+			UsageTokens{}, -0.05, 0.02, 2, standalone, -0.5, time.Time{},
+		)
+		require.NotNil(t, log.AccountStatsCost)
+		require.False(t, math.IsNaN(*log.AccountStatsCost) || math.IsInf(*log.AccountStatsCost, 0))
+		require.GreaterOrEqual(t, *log.AccountStatsCost, 0.0)
+		require.InDelta(t, 0.02, *log.AccountStatsCost, 1e-12)
+	}
+
+	// Negative surcharge clamps to 0; negative base clamps to 0.
+	logNegSurcharge := &UsageLog{}
+	applyAccountStatsCostWithSurcharge(
+		context.Background(), logNegSurcharge, cs, nil, 100, groupID,
+		"gpt-5.6-sol", "gpt-5.6-sol",
+		UsageTokens{}, -0.05, -0.02, 0, false, -0.5, time.Time{},
+	)
+	require.Nil(t, logNegSurcharge.AccountStatsCost)
+
+	// Multi-turn path with negative base and negative multiplier stays finite & non-negative.
+	logTurns := &UsageLog{}
+	applyAccountStatsCostWithTurnsAndSurcharge(
+		context.Background(), logTurns, cs, nil, 100, groupID,
+		"gpt-5.6-sol", "gpt-5.6-sol",
+		UsageTokens{InputTokens: 100}, []OpenAIUsage{{InputTokens: 100}},
+		-0.05, 0.02, 2, false, -0.5, time.Time{},
+	)
+	require.NotNil(t, logTurns.AccountStatsCost)
+	require.False(t, math.IsNaN(*logTurns.AccountStatsCost) || math.IsInf(*logTurns.AccountStatsCost, 0))
+	require.GreaterOrEqual(t, *logTurns.AccountStatsCost, 0.0)
+	require.InDelta(t, 0.02, *logTurns.AccountStatsCost, 1e-12)
 }

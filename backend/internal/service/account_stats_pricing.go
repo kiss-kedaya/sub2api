@@ -289,6 +289,21 @@ func addUnscaledToolSurcharge(tokenStatsCost, toolSurcharge, accountRateMultipli
 	return tokenStatsCost + toolSurcharge
 }
 
+// usageLogStatsRequestCount returns the billable unit count for per-request,
+// image, and video account stats custom rules.
+func usageLogStatsRequestCount(usageLog *UsageLog) int {
+	if usageLog == nil {
+		return 1
+	}
+	if usageLog.ImageCount > 0 {
+		return usageLog.ImageCount
+	}
+	if usageLog.VideoCount > 0 {
+		return usageLog.VideoCount
+	}
+	return 1
+}
+
 // applyAccountStatsCost resolves the account stats cost for a usage log entry.
 // It resolves the upstream model (falling back to the requested model) and calls
 // the 4-level priority chain via resolveAccountStatsCost.
@@ -304,7 +319,7 @@ func applyAccountStatsCost(
 ) {
 	applyAccountStatsCostWithSurcharge(
 		ctx, usageLog, cs, bs, accountID, groupID, upstreamModel, requestedModel,
-		tokens, totalCost, 0, 0, 1.0, pricingAt,
+		tokens, totalCost, 0, 0, false, 1.0, pricingAt,
 	)
 }
 
@@ -312,6 +327,13 @@ func applyAccountStatsCost(
 // 1.0x search/fetch/web_search/grounding tool surcharges cleanly separated from
 // token/base cost so that account_rate_multiplier scales only the token/base part
 // and never distorts fixed 1.0x tool surcharges (ticket #511).
+//
+// standaloneTool must be true ONLY for pure standalone tool calls (e.g.
+// WebSearchCalls > 0, /v1/tools/search, /v1/tools/fetch, or modelless tool
+// routes with no image/video units). Mixed model/image/video requests with a
+// zero base price (such as free-promo image + search or zero-token model +
+// search) must pass standaloneTool=false so custom per-request/image/video
+// rules still bill by requestCount and add the 1.0x tool surcharge separately.
 func applyAccountStatsCostWithSurcharge(
 	ctx context.Context,
 	usageLog *UsageLog,
@@ -322,6 +344,7 @@ func applyAccountStatsCostWithSurcharge(
 	tokenBaseTotalCost float64,
 	toolSurchargeCost float64,
 	toolRequestCount int,
+	standaloneTool bool,
 	accountRateMultiplier float64,
 	pricingAt time.Time,
 ) {
@@ -338,10 +361,7 @@ func applyAccountStatsCostWithSurcharge(
 	if model == "" {
 		model = requestedModel
 	}
-	requestCount := 1
-	if usageLog.ImageCount > 0 {
-		requestCount = usageLog.ImageCount
-	}
+	requestCount := usageLogStatsRequestCount(usageLog)
 	serviceTier := ""
 	reasoningEffort := ""
 	if usageLog.ServiceTier != nil {
@@ -368,10 +388,10 @@ func applyAccountStatsCostWithSurcharge(
 		return
 	}
 
-	// Standalone tool-only request (e.g. /v1/tools/search, /v1/tools/fetch, Codex alpha/search,
-	// or zero-token hosted search): allow explicit custom rule override for the tool model
-	// without double-adding toolSurchargeCost; otherwise record exact 1.0x tool surcharge.
-	if tokenBaseTotalCost <= 0 && allUsageTokensZero(tokens) {
+	// Standalone tool-only request (e.g. /v1/tools/search, /v1/tools/fetch, Codex alpha/search):
+	// allow explicit custom rule override for the tool model without double-adding
+	// toolSurchargeCost; otherwise record exact 1.0x tool surcharge.
+	if standaloneTool && tokenBaseTotalCost <= 0 && allUsageTokensZero(tokens) {
 		if channel != nil {
 			platform := channelLookupPlatform(ctx, cs.GetGroupPlatform(ctx, groupID))
 			toolCount := toolRequestCount
@@ -434,7 +454,7 @@ func applyAccountStatsCostWithTurns(
 ) {
 	applyAccountStatsCostWithTurnsAndSurcharge(
 		ctx, usageLog, cs, bs, accountID, groupID, upstreamModel, requestedModel,
-		tokens, turnUsages, totalCost, 0, 0, 1.0, pricingAt,
+		tokens, turnUsages, totalCost, 0, 0, false, 1.0, pricingAt,
 	)
 }
 
@@ -449,13 +469,14 @@ func applyAccountStatsCostWithTurnsAndSurcharge(
 	tokenBaseTotalCost float64,
 	toolSurchargeCost float64,
 	toolRequestCount int,
+	standaloneTool bool,
 	accountRateMultiplier float64,
 	pricingAt time.Time,
 ) {
 	if len(turnUsages) == 0 {
 		applyAccountStatsCostWithSurcharge(
 			ctx, usageLog, cs, bs, accountID, groupID, upstreamModel, requestedModel,
-			tokens, tokenBaseTotalCost, toolSurchargeCost, toolRequestCount, accountRateMultiplier, pricingAt,
+			tokens, tokenBaseTotalCost, toolSurchargeCost, toolRequestCount, standaloneTool, accountRateMultiplier, pricingAt,
 		)
 		return
 	}
@@ -485,10 +506,7 @@ func applyAccountStatsCostWithTurnsAndSurcharge(
 		}
 		return
 	}
-	requestCount := 1
-	if usageLog.ImageCount > 0 {
-		requestCount = usageLog.ImageCount
-	}
+	requestCount := usageLogStatsRequestCount(usageLog)
 	serviceTier := ""
 	reasoningEffort := ""
 	if usageLog.ServiceTier != nil {
