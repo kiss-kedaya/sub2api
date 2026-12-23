@@ -30,12 +30,19 @@ export type EVMForwarderChainStatusState =
   | 'unconfigured'
   | 'rpc_error'
 
+export interface EVMForwarderRetiredHub {
+  treasury: string
+  hub_addresses: Record<string, string>
+  init_code_hash: string
+}
+
 export interface EVMForwarderConfig {
   enabled: boolean
   treasury: string
   init_code_hash: string
-  hub_addresses: Record<string, string>
+  hub_addresses?: Record<string, string>
   allowed_tokens?: Record<string, string[]>
+  retired_hubs?: EVMForwarderRetiredHub[]
 }
 
 export interface EVMForwarderChainStatus {
@@ -60,6 +67,9 @@ export interface EVMForwarderStatus {
   legacy_hd_eoa_count: number
   forwarder_count: number
   chains: EVMForwarderChainStatus[]
+  env_pinned?: boolean
+  retired_hubs_count?: number
+  is_crypto_worker?: boolean
 }
 
 export interface CryptoSharedChainConfig {
@@ -836,7 +846,12 @@ export async function getEVMForwarderStatus(signal?: AbortSignal): Promise<EVMFo
     operator_address: typeof raw.operator_address === 'string' ? raw.operator_address.trim() : '',
     legacy_hd_eoa_count: Number.isFinite(Number(raw.legacy_hd_eoa_count)) ? Math.max(0, Math.trunc(Number(raw.legacy_hd_eoa_count))) : 0,
     forwarder_count: Number.isFinite(Number(raw.forwarder_count)) ? Math.max(0, Math.trunc(Number(raw.forwarder_count))) : 0,
-    chains
+    chains,
+    ...(typeof raw.env_pinned === 'boolean' ? { env_pinned: raw.env_pinned } : {}),
+    ...(raw.retired_hubs_count !== undefined && Number.isFinite(Number(raw.retired_hubs_count))
+      ? { retired_hubs_count: Math.max(0, Math.trunc(Number(raw.retired_hubs_count))) }
+      : {}),
+    ...(typeof raw.is_crypto_worker === 'boolean' ? { is_crypto_worker: raw.is_crypto_worker } : {})
   }
 }
 

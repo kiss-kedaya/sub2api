@@ -43,6 +43,13 @@ const VALID_INIT_CODE_HASH = `0x${'ab'.repeat(32)}`
 const ZERO_ADDRESS = `0x${'0'.repeat(40)}`
 const ZERO_HASH = `0x${'0'.repeat(64)}`
 const TOKEN_USDT_BSC = '0x55d398326f99059fF775485246999027B3197955'
+const TOKEN_USDC_BSC = '0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d'
+const TOKEN_USDT_ETH = '0xdAC17F958D2ee523a2206206994597C13D831ec7'
+const RETIRED_HUB_ENTRY = {
+  treasury: '0x8888888888888888888888888888888888888888',
+  hub_addresses: { bsc: '0x7777777777777777777777777777777777777777' },
+  init_code_hash: `0x${'cd'.repeat(32)}`
+}
 
 const grantCredential = 'test-payment-grant-credential-32-bytes-minimum'
 const grantResponse = () => ({
@@ -130,6 +137,14 @@ function buildActiveStatus(): EVMForwarderStatus {
 }
 
 let currentStatus: EVMForwarderStatus
+let currentConfigChains: string[] | undefined
+let currentConfigHubs: Record<string, string>
+let currentConfigAllowedTokens: Record<string, string[]> | undefined
+let currentConfigRetiredHubs: Array<{
+  treasury: string
+  hub_addresses: Record<string, string>
+  init_code_hash: string
+}> | undefined
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -141,6 +156,10 @@ beforeEach(() => {
     value: { writeText: mocks.writeText }
   })
   currentStatus = buildActiveStatus()
+  currentConfigChains = undefined
+  currentConfigHubs = { bsc: HUB_BSC }
+  currentConfigAllowedTokens = { bsc: [TOKEN_USDT_BSC] }
+  currentConfigRetiredHubs = undefined
 
   mocks.get.mockImplementation(async (path: string) => {
     if (path.endsWith('/forwarder/status')) {
@@ -153,12 +172,14 @@ beforeEach(() => {
       return {
         data: {
           data: {
+            ...(currentConfigChains !== undefined ? { chains: currentConfigChains } : {}),
             evm_forwarder: {
               enabled: currentStatus.enabled,
               treasury: currentStatus.treasury,
               init_code_hash: currentStatus.init_code_hash,
-              hub_addresses: { bsc: HUB_BSC },
-              allowed_tokens: { bsc: [TOKEN_USDT_BSC] }
+              hub_addresses: { ...currentConfigHubs },
+              ...(currentConfigAllowedTokens ? { allowed_tokens: currentConfigAllowedTokens } : {}),
+              ...(currentConfigRetiredHubs ? { retired_hubs: currentConfigRetiredHubs } : {})
             }
           }
         }
@@ -175,8 +196,9 @@ beforeEach(() => {
   mocks.put.mockResolvedValue({ data: { data: { applied: true } } })
 })
 
-function renderPanel() {
+function renderPanel(props?: { autoLoad?: boolean; enabledChains?: string[] }) {
   return mount(CryptoForwarderPanel, {
+    props,
     global: { stubs: { teleport: true } }
   })
 }
@@ -352,7 +374,8 @@ describe('CryptoForwarderPanel', () => {
     await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
     await flushPromises()
 
-    await wrapper.get('[data-testid="forwarder-config-hub-base"]').setValue(HUB_ARB)
+    // Base uses the same deterministic Hub address as BSC (case-insensitive)
+    await wrapper.get('[data-testid="forwarder-config-hub-base"]').setValue(HUB_BSC)
     await flushPromises()
 
     // Update mocked backend status so post-save refresh observes the new Base hub
@@ -362,7 +385,7 @@ describe('CryptoForwarderPanel', () => {
         item.chain === 'base'
           ? {
               ...item,
-              hub_address: HUB_ARB,
+              hub_address: HUB_BSC,
               status: 'verified',
               verified: true,
               operator_authorized: true
@@ -388,7 +411,7 @@ describe('CryptoForwarderPanel', () => {
           init_code_hash: VALID_INIT_CODE_HASH,
           hub_addresses: {
             bsc: HUB_BSC,
-            base: HUB_ARB
+            base: HUB_BSC
           },
           allowed_tokens: {
             bsc: [TOKEN_USDT_BSC]
@@ -407,10 +430,292 @@ describe('CryptoForwarderPanel', () => {
       String(path).endsWith('/forwarder/status')
     ).length
     expect(statusCallsAfter).toBe(2)
-    expect(wrapper.get('[data-testid="forwarder-chain-hub-base"]').text()).toBe(HUB_ARB)
+    expect(wrapper.get('[data-testid="forwarder-chain-hub-base"]').text()).toBe(HUB_BSC)
     expect(wrapper.get('[data-testid="forwarder-chain-status-base"]').text()).toContain(
       'admin.crypto.forwarder.statusVerified'
     )
+  })
+
+  it('rejects cross-chain hub mismatch and hub equal to treasury before save', async () => {
+    const wrapper = renderPanel()
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+
+    const saveBtn = () => wrapper.get('[data-testid="forwarder-config-save"]')
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
+
+    // Different hub address on Ethereum vs BSC -> blocked with cross-chain mismatch error
+    await wrapper.get('[data-testid="forwarder-config-hub-ethereum"]').setValue(HUB_ETH)
+    await flushPromises()
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="forwarder-config-hubs-error"]').text()).toContain(
+      'admin.crypto.forwarder.validationCrossChainHubMismatch'
+    )
+    await wrapper.get('[data-testid="forwarder-config-form"]').trigger('submit')
+    await flushPromises()
+    expect(mocks.put).not.toHaveBeenCalled()
+
+    // Case-insensitive identical deterministic hub address passes
+    const upperHub = `0x${HUB_BSC.slice(2).toUpperCase()}`
+    await wrapper.get('[data-testid="forwarder-config-hub-ethereum"]').setValue(upperHub)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="forwarder-config-hubs-error"]').exists()).toBe(false)
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
+
+    // Hub address equal to treasury (case-insensitive) -> rejected inline
+    const upperTreasury = `0x${TREASURY_ADDR.slice(2).toUpperCase()}`
+    await wrapper.get('[data-testid="forwarder-config-hub-bsc"]').setValue(upperTreasury)
+    await wrapper.get('[data-testid="forwarder-config-hub-ethereum"]').setValue(upperTreasury)
+    await flushPromises()
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+    expect(wrapper.text()).toContain('admin.crypto.forwarder.validationHubEqualsTreasury')
+  })
+
+  it('requires every enabled EVM chain to have a valid identical hub when enabled (ignoring Solana)', async () => {
+    currentConfigChains = ['bsc', 'ethereum', 'polygon', 'plasma', 'solana']
+    currentConfigHubs = { bsc: HUB_BSC }
+
+    const wrapper = renderPanel()
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+
+    const saveBtn = () => wrapper.get('[data-testid="forwarder-config-save"]')
+    expect(saveBtn().attributes('disabled')).toBeDefined()
+
+    const groupErr = wrapper.get('[data-testid="forwarder-config-hubs-error"]').text()
+    expect(groupErr).toContain('admin.crypto.forwarder.validationEnabledChainsMissingHub')
+    expect(groupErr).toContain('Ethereum (ERC20)')
+    expect(groupErr).toContain('Polygon (PoS)')
+    expect(groupErr).toContain('Plasma')
+    expect(groupErr.toLowerCase()).not.toContain('solana')
+
+    // Filling remaining enabled EVM chains with the same deterministic hub unblocks Save
+    await wrapper.get('[data-testid="forwarder-config-hub-ethereum"]').setValue(HUB_BSC)
+    await wrapper.get('[data-testid="forwarder-config-hub-polygon"]').setValue(HUB_BSC)
+    await wrapper.get('[data-testid="forwarder-config-hub-plasma"]').setValue(HUB_BSC)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="forwarder-config-hubs-error"]').exists()).toBe(false)
+    expect(saveBtn().attributes('disabled')).toBeUndefined()
+
+    // Also works when enabledChains is passed directly as a prop from parent config
+    const propWrapper = renderPanel({ enabledChains: ['bsc', 'arbitrum', 'solana'] })
+    await flushPromises()
+    await propWrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+    expect(propWrapper.get('[data-testid="forwarder-config-hubs-error"]').text()).toContain(
+      'Arbitrum One'
+    )
+    expect(propWrapper.get('[data-testid="forwarder-config-save"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('supports per-chain allowed_tokens editing, validation, deduplication, empty-array omission, and retired_hubs preservation', async () => {
+    currentConfigChains = ['bsc', 'ethereum', 'solana']
+    currentConfigHubs = { bsc: HUB_BSC, ethereum: HUB_BSC }
+    currentConfigAllowedTokens = { bsc: [TOKEN_USDT_BSC] }
+    currentConfigRetiredHubs = [RETIRED_HUB_ENTRY]
+
+    const wrapper = renderPanel()
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+
+    // Existing BSC token rendered
+    expect(wrapper.get('[data-testid="forwarder-allowed-token-item-bsc-0"]').text()).toContain(
+      TOKEN_USDT_BSC
+    )
+
+    // Invalid token rejected with localized inline error
+    await wrapper.get('[data-testid="forwarder-allowed-token-input-ethereum"]').setValue('not-an-erc20')
+    await wrapper.get('[data-testid="forwarder-allowed-token-add-ethereum"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="forwarder-allowed-token-error-ethereum"]').text()).toContain(
+      'admin.crypto.forwarder.validationAllowedTokenInvalid'
+    )
+    expect(wrapper.get('[data-testid="forwarder-config-save"]').attributes('disabled')).toBeDefined()
+
+    // Add valid token + duplicate (case-insensitive) via comma/newline list on BSC
+    await wrapper
+      .get('[data-testid="forwarder-allowed-token-input-ethereum"]')
+      .setValue(TOKEN_USDT_ETH)
+    await wrapper.get('[data-testid="forwarder-allowed-token-add-ethereum"]').trigger('click')
+    await wrapper
+      .get('[data-testid="forwarder-allowed-token-input-bsc"]')
+      .setValue(`${TOKEN_USDT_BSC.toLowerCase()}, ${TOKEN_USDC_BSC}`)
+    await wrapper.get('[data-testid="forwarder-allowed-token-add-bsc"]').trigger('click')
+    await flushPromises()
+
+    // Remove the original BSC token so only USDC remains on BSC
+    await wrapper.get('[data-testid="forwarder-allowed-token-remove-bsc-0"]').trigger('click')
+    // Remove Ethereum token completely so ethereum array becomes empty and must be omitted
+    await wrapper.get('[data-testid="forwarder-allowed-token-remove-ethereum-0"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="forwarder-config-form"]').trigger('submit')
+    await flushPromises()
+    await wrapper.get('#crypto-security-code').setValue('123456')
+    await flushPromises()
+
+    expect(mocks.put).toHaveBeenCalledTimes(1)
+    expect(mocks.put).toHaveBeenCalledWith(
+      '/admin/crypto/config',
+      {
+        evm_forwarder: {
+          enabled: true,
+          treasury: TREASURY_ADDR,
+          init_code_hash: VALID_INIT_CODE_HASH,
+          hub_addresses: {
+            bsc: HUB_BSC,
+            ethereum: HUB_BSC
+          },
+          allowed_tokens: {
+            bsc: [TOKEN_USDC_BSC]
+          },
+          retired_hubs: [RETIRED_HUB_ENTRY]
+        }
+      },
+      {
+        headers: { 'X-Crypto-Grant': grantCredential },
+        _retry: true
+      }
+    )
+
+    // Removing the last token omits allowed_tokens completely instead of sending empty arrays
+    currentConfigAllowedTokens = { bsc: [TOKEN_USDC_BSC] }
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-allowed-token-remove-bsc-0"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-config-form"]').trigger('submit')
+    await flushPromises()
+
+    const secondPutPayload = mocks.put.mock.calls[1]?.[1] as {
+      evm_forwarder: Record<string, unknown>
+    }
+    expect(secondPutPayload.evm_forwarder).not.toHaveProperty('allowed_tokens')
+  })
+
+  it('renders env_pinned lock badge/banner, retired_hubs_count summary, keeps pinned inputs read-only while allowing allowed_tokens edits', async () => {
+    currentStatus = {
+      ...buildActiveStatus(),
+      env_pinned: true,
+      retired_hubs_count: 2,
+      chains: [
+        {
+          chain: 'bsc',
+          hub_address: HUB_BSC,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true
+        }
+      ]
+    }
+    currentConfigChains = ['bsc']
+    currentConfigHubs = { bsc: HUB_BSC }
+    currentConfigAllowedTokens = { bsc: [TOKEN_USDT_BSC] }
+
+    const wrapper = renderPanel()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="forwarder-env-pinned-badge"]').text()).toContain(
+      'admin.crypto.forwarder.envPinnedBadge'
+    )
+    expect(wrapper.get('[data-testid="forwarder-env-pinned-banner"]').text()).toContain(
+      'admin.crypto.forwarder.envPinnedBannerTitle'
+    )
+    expect(wrapper.get('[data-testid="forwarder-retired-hubs-badge"]').text()).toContain(
+      '"count":2'
+    )
+    expect(wrapper.get('[data-testid="forwarder-retired-hubs-summary"]').text()).toContain(
+      '"count":2'
+    )
+
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="forwarder-config-env-pinned-note"]').exists()).toBe(true)
+
+    const treasuryInput = wrapper.get('[data-testid="forwarder-config-treasury"]')
+    const hashInput = wrapper.get('[data-testid="forwarder-config-init-code-hash"]')
+    const bscHubInput = wrapper.get('[data-testid="forwarder-config-hub-bsc"]')
+    expect(treasuryInput.attributes('readonly')).toBeDefined()
+    expect(hashInput.attributes('readonly')).toBeDefined()
+    expect(bscHubInput.attributes('readonly')).toBeDefined()
+
+    // Programmatic edit on pinned inputs cannot mutate submitted draft state
+    await treasuryInput.setValue(WRONG_TREASURY)
+    await hashInput.setValue(ZERO_HASH)
+    await bscHubInput.setValue(HUB_ETH)
+    await flushPromises()
+
+    // Non-pinned allowed_tokens editor remains editable and savable
+    const tokenInput = wrapper.get('[data-testid="forwarder-allowed-token-input-bsc"]')
+    expect(tokenInput.attributes('readonly')).toBeUndefined()
+    await tokenInput.setValue(TOKEN_USDC_BSC)
+    await wrapper.get('[data-testid="forwarder-allowed-token-add-bsc"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-testid="forwarder-config-form"]').trigger('submit')
+    await flushPromises()
+    await wrapper.get('#crypto-security-code').setValue('123456')
+    await flushPromises()
+
+    expect(mocks.put).toHaveBeenCalledTimes(1)
+    expect(mocks.put.mock.calls[0]?.[1]).toEqual({
+      evm_forwarder: {
+        enabled: true,
+        treasury: TREASURY_ADDR,
+        init_code_hash: VALID_INIT_CODE_HASH,
+        hub_addresses: { bsc: HUB_BSC },
+        allowed_tokens: { bsc: [TOKEN_USDT_BSC, TOKEN_USDC_BSC] }
+      }
+    })
+  })
+
+  it('shows calm informational non-worker note when is_crypto_worker is false and operator is not configured', async () => {
+    currentStatus = {
+      enabled: true,
+      mode: 'create2_forwarder',
+      treasury: TREASURY_ADDR,
+      init_code_hash: VALID_INIT_CODE_HASH,
+      operator_configured: false,
+      operator_address: '',
+      is_crypto_worker: false,
+      env_pinned: true,
+      retired_hubs_count: 0,
+      legacy_hd_eoa_count: 10,
+      forwarder_count: 3,
+      chains: [
+        {
+          chain: 'bsc',
+          hub_address: HUB_BSC,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: false
+        }
+      ]
+    }
+
+    const wrapper = renderPanel()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="forwarder-operator-badge"]').text()).toContain(
+      'admin.crypto.forwarder.operatorIsolatedToWorkerBadge'
+    )
+    expect(wrapper.get('[data-testid="forwarder-operator-badge"]').text()).not.toContain(
+      'admin.crypto.forwarder.operatorNotConfigured'
+    )
+    expect(wrapper.get('[data-testid="forwarder-operator-non-worker-note"]').text()).toContain(
+      'admin.crypto.forwarder.operatorNonWorkerNote'
+    )
+    expect(wrapper.get('[data-testid="forwarder-chain-operator-bsc"]').text()).toContain(
+      'admin.crypto.forwarder.operatorCheckedOnWorker'
+    )
+    expect(wrapper.find('[data-testid="forwarder-retired-hubs-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="forwarder-load-error"]').exists()).toBe(false)
   })
 
   it('preserves dirty unsaved edits during background refresh and degrades cleanly on 404 vs 500', async () => {
