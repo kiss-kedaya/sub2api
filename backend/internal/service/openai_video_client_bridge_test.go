@@ -284,7 +284,7 @@ func TestClientVideoBridgeAuditRegressionsM1AndMinors(t *testing.T) {
 
 	sseOut := rec1.Body.String()
 	require.NotContains(t, sseOut, "__sub2_", "response.failed must never leak internal tool names")
-	var addedCallID, doneCallID string
+	var addedCallID, doneCallID, terminalCallID string
 	var doneItem gjson.Result
 	for _, block := range strings.Split(sseOut, "\n\n") {
 		for _, line := range strings.Split(block, "\n") {
@@ -298,11 +298,14 @@ func TestClientVideoBridgeAuditRegressionsM1AndMinors(t *testing.T) {
 			case "response.output_item.done":
 				doneItem = gjson.Get(raw, "item")
 				doneCallID = doneItem.Get("call_id").String()
+			case "response.failed":
+				terminalCallID = gjson.Get(raw, "response.output.0.call_id").String()
 			}
 		}
 	}
 	require.NotEmpty(t, addedCallID)
 	require.Equal(t, addedCallID, doneCallID, "missing upstream call_id must stay identical across added and done events")
+	require.Equal(t, addedCallID, terminalCallID, "missing upstream call_id must also match terminal response.output")
 	require.Equal(t, "incomplete", doneItem.Get("status").String(), "truncated arguments must not fabricate completed status")
 	require.False(t, doneItem.Get("start_seconds").Exists(), "truncated arguments must not fabricate start_seconds:0")
 

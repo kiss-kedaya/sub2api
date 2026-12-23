@@ -1691,13 +1691,16 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 		respObj := gjson.GetBytes(raw, "response")
 		if respObj.IsObject() {
 			fallbackStatus := "completed"
-			if kind == "response.incomplete" {
+			switch kind {
+			case "response.incomplete":
 				fallbackStatus = "incomplete"
-			} else if kind == "response.failed" {
+			case "response.failed":
 				fallbackStatus = "failed"
 			}
+			respRaw := []byte(respObj.Raw)
 			// Flush any buffered internal tool calls if upstream skipped output_item.done,
-			// matching by either item ID or output index.
+			// matching by either item ID or output index, and propagate stabilized call_id
+			// into the terminal response payload so added/done/completed never diverge.
 			for idx, item := range respObj.Get("output").Array() {
 				var p *pendingClientVideoCall
 				if item.IsObject() {
@@ -1720,8 +1723,16 @@ func (w *ClientVideoBridgeResponseWriter) handleSSEFrame(frame []byte) error {
 						return err
 					}
 				}
+				if p != nil && p.callID != "" && item.IsObject() &&
+					item.Get("type").String() == "function_call" &&
+					isClientVideoBridgeInternalToolName(item.Get("name").String()) &&
+					strings.TrimSpace(item.Get("call_id").String()) == "" {
+					if updated, uErr := sjson.SetBytes(respRaw, fmt.Sprintf("output.%d.call_id", idx), p.callID); uErr == nil {
+						respRaw = updated
+					}
+				}
 			}
-			if cleaned, changed, err := TranslateOutboundClientVideoReadJSON([]byte(respObj.Raw), w.knownVideoIDs, w.origClientTools); err == nil && changed {
+			if cleaned, changed, err := TranslateOutboundClientVideoReadJSON(respRaw, w.knownVideoIDs, w.origClientTools); err == nil && changed {
 				if patched, pErr := sjson.SetRawBytes(raw, "response", cleaned); pErr == nil {
 					raw = patched
 				}

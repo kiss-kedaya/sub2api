@@ -359,3 +359,29 @@ func TestAgenticSegmentM5M8AuditRegressions(t *testing.T) {
 	_, statErr := os.Stat(jobDir)
 	require.True(t, os.IsNotExist(statErr))
 }
+
+func TestValidateSegmentRangeRespectsVideoDurationSec(t *testing.T) {
+	meta := VideoProbeInfo{
+		DurationSec:      240,
+		VideoDurationSec: 60,
+		AvgFPS:           30,
+		HasAudio:         true,
+		AudioDurationSec: 240,
+	}
+
+	// Frames-only starting after video stream ends must be rejected.
+	_, _, err := ValidateSegmentRange(meta, 65, 90, 1, true, false)
+	require.ErrorIs(t, err, ErrInvalidVideoSegmentRange)
+
+	// Audio-only in the tail beyond VideoDurationSec remains valid up to container DurationSec.
+	frames, fps, err := ValidateSegmentRange(meta, 65, 90, 0, false, true)
+	require.NoError(t, err)
+	require.Equal(t, 0, frames)
+	require.Equal(t, 0.0, fps)
+
+	// Combined frames+audio overlapping VideoDurationSec sizes frame budget by [55, 60] (5s), not [55, 100] (45s).
+	frames, fps, err = ValidateSegmentRange(meta, 55, 100, 0, true, true)
+	require.NoError(t, err)
+	require.Equal(t, 5, frames)
+	require.InDelta(t, 1.0, fps, 1e-6)
+}

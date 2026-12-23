@@ -788,15 +788,28 @@ func (s *OpenAIGatewayService) HasEligibleUpstreamVideoReadAccount(ctx context.C
 	requestedModel = strings.TrimSpace(requestedModel)
 	globalMode := s.VideoBridgeMode()
 	for _, gid := range openAIVideoCandidateGroupIDs(apiKey) {
-		accounts, err := s.listPersistentOpenAIVideoCandidates(ctx, gid)
-		if err != nil || len(accounts) == 0 {
-			continue
-		}
 		groupKey := apiKey
 		if gid != nil && (apiKey.GroupID == nil || *apiKey.GroupID != *gid) {
 			cloned := *apiKey
 			cloned.GroupID = gid
 			groupKey = &cloned
+		}
+		// Reuse the 30s singleflight-backed group opt-in cache so groups without
+		// direct OAuth or opted-in API-key accounts short-circuit with zero DB/snapshot scans.
+		if !s.HasGroupUpstreamVideoReadBridgeAccount(ctx, groupKey) {
+			continue
+		}
+		var (
+			accounts []Account
+			err      error
+		)
+		if s.schedulerSnapshot != nil {
+			accounts, err = s.listSchedulableAccounts(ctx, gid, PlatformOpenAI)
+		} else {
+			accounts, err = s.listPersistentOpenAIVideoCandidates(ctx, gid)
+		}
+		if err != nil || len(accounts) == 0 {
+			continue
 		}
 		for i := range accounts {
 			acc := &accounts[i]

@@ -282,34 +282,43 @@ func ValidateSegmentRange(
 		return 0, 0, fmt.Errorf("%w: video has no audio track; request frames instead", ErrInvalidVideoSegmentRange)
 	}
 
+	videoDur := meta.effectiveVideoDurationSec()
+	if wantFrames && !wantAudio && videoDur > 0 && startSec >= videoDur {
+		return 0, 0, fmt.Errorf("%w: start_seconds (%.3f) exceeds video stream duration (%.3f)", ErrInvalidVideoSegmentRange, startSec, videoDur)
+	}
+
 	span := endSec - startSec
 	if !wantFrames {
 		return 0, 0, nil
+	}
+	frameSpan := span
+	if videoDur > 0 && endSec > videoDur && videoDur > startSec {
+		frameSpan = videoDur - startSec
 	}
 
 	if math.IsNaN(fps) || math.IsInf(fps, 0) || fps < 0 {
 		return 0, 0, fmt.Errorf("%w: fps must be non-negative", ErrInvalidVideoSegmentRange)
 	}
 	if fps == 0 {
-		targetFrames = int(math.Ceil(span))
+		targetFrames = int(math.Ceil(frameSpan))
 		if targetFrames < 1 {
 			targetFrames = 1
 		}
 		if targetFrames > AgenticMaxSegmentFrames {
 			targetFrames = AgenticMaxSegmentFrames
 		}
-		effectiveFPS = float64(targetFrames) / span
+		effectiveFPS = float64(targetFrames) / frameSpan
 	} else {
 		if fps < agenticMinSegmentFPS || fps > agenticMaxSegmentFPS {
 			return 0, 0, fmt.Errorf("%w: fps %.3f outside allowed range [%.2f, %.0f]", ErrInvalidVideoSegmentRange, fps, agenticMinSegmentFPS, agenticMaxSegmentFPS)
 		}
-		est := int(math.Ceil(span*fps - 1e-9))
+		est := int(math.Ceil(frameSpan*fps - 1e-9))
 		if est < 1 {
 			est = 1
 		}
 		if est > AgenticMaxSegmentFrames {
 			targetFrames = AgenticMaxSegmentFrames
-			effectiveFPS = float64(AgenticMaxSegmentFrames) / span
+			effectiveFPS = float64(AgenticMaxSegmentFrames) / frameSpan
 		} else {
 			targetFrames = est
 			effectiveFPS = fps
@@ -535,9 +544,18 @@ func (b *FFmpegBridge) ExtractSegmentWithBudget(
 			if totalMediaBytes > effectiveBudget {
 				return nil, ErrVideoAgenticMediaBudgetExceeded
 			}
-			ts := startSec + (float64(i)+0.5)*span/float64(len(frameNames))
-			if ts > endSec {
-				ts = endSec
+			frameEndSec := endSec
+			if videoDur := meta.effectiveVideoDurationSec(); videoDur > 0 && frameEndSec > videoDur {
+				frameEndSec = videoDur
+			}
+			frameSpan := frameEndSec - startSec
+			if frameSpan <= 0 {
+				frameSpan = span
+				frameEndSec = endSec
+			}
+			ts := startSec + (float64(i)+0.5)*frameSpan/float64(len(frameNames))
+			if ts > frameEndSec {
+				ts = frameEndSec
 			}
 			frames = append(frames, ExtractedVideoFrame{
 				TimestampSec: ts,
