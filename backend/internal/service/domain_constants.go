@@ -29,20 +29,21 @@ const (
 
 // Affiliate rebate settings
 const (
-	AffiliateRebateRateDefault          = 20.0
-	AffiliateRebateRateMin              = 0.0
-	AffiliateRebateRateMax              = 100.0
-	AffiliateEnabledDefault             = false // 邀请返利总开关默认关闭
-	AffiliateRebateFreezeHoursDefault   = 0     // 0 = 不冻结（向后兼容）
-	AffiliateRebateFreezeHoursMax       = 720   // 最大 30 天
-	AffiliateRebateDurationDaysDefault  = 0     // 0 = 永久有效
-	AffiliateRebateDurationDaysMax      = 3650  // ~10 年
-	AffiliateRebatePerInviteeCapDefault = 0.0   // 0 = 无上限
-	AdminRechargeRebateEnabledDefault   = true  // 管理员加余额默认参与返利（扣余额自动扣回返利）
-	AffiliateWithdrawalEnabledDefault   = false // 邀请返利提现默认关闭（蓝绿切流后由超管开启）
-	AffiliateMinWithdrawalAmountDefault = 10.0  // 邀请返利最低提现金额默认 10
-	AffiliateMinWithdrawalAmountMin     = 1.0
-	AffiliateMinWithdrawalAmountMax     = 100000.0
+	AffiliateRebateRateDefault            = 20.0
+	AffiliateRebateRateMin                = 0.0
+	AffiliateRebateRateMax                = 100.0
+	AffiliateEnabledDefault               = false // 邀请返利总开关默认关闭
+	AffiliateRebateFreezeHoursDefault     = 0     // 0 = 不冻结（向后兼容）
+	AffiliateRebateFreezeHoursMax         = 720   // 最大 30 天
+	AffiliateRebateDurationDaysDefault    = 0     // 0 = 永久有效
+	AffiliateRebateDurationDaysMax        = 3650  // ~10 年
+	AffiliateRebatePerInviteeCapDefault   = 0.0   // 0 = 无上限
+	AdminRechargeRebateEnabledDefault     = true  // 管理员加余额默认参与返利（扣余额自动扣回返利）
+	AffiliateWithdrawalEnabledDefault     = false // 邀请返利提现默认关闭（蓝绿切流后由超管开启）
+	AffiliateWithdrawalAutoApproveDefault = false // 邀请返利提现自动审核默认关闭（仅跳第一道门，仍须人工打款后确认打款）
+	AffiliateMinWithdrawalAmountDefault   = 10.0  // 邀请返利最低提现金额默认 10
+	AffiliateMinWithdrawalAmountMin       = 1.0
+	AffiliateMinWithdrawalAmountMax       = 100000.0
 )
 
 // Platform constants
@@ -255,6 +256,7 @@ const (
 	SettingKeyAffiliateRebatePerInviteeCap        = "affiliate_rebate_per_invitee_cap"   // 单人返利上限（0=无上限）
 	SettingKeyAffiliateAdminRechargeEnabled       = "affiliate_admin_recharge_enabled"   // 管理员充值是否产生返利
 	SettingKeyAffiliateWithdrawalEnabled          = "affiliate_withdrawal_enabled"       // 邀请返利提现开关（默认关闭）
+	SettingKeyAffiliateWithdrawalAutoApprove      = "affiliate_withdrawal_auto_approve"  // 邀请返利提现自动审核通过开关（默认关闭）
 	SettingKeyAffiliateMinWithdrawalAmount        = "affiliate_min_withdrawal_amount"    // 邀请返利最低提现金额（默认 10.0）
 	SettingKeyRiskControlEnabled                  = "risk_control_enabled"               // 是否启用风控中心入口与审计链路
 	SettingKeyContentModerationConfig             = "content_moderation_config"          // 内容审计配置（JSON）
@@ -817,6 +819,7 @@ const (
 	SettingKeySubsiteApplyMinTotalRecharged      = "subsite_apply_min_total_recharged"
 	SettingKeySubsiteApplyBalanceFee             = "subsite_apply_balance_fee"
 	SettingKeySubsiteMinWithdrawalAmount         = "subsite_min_withdrawal_amount"
+	SettingKeySubsiteWithdrawalAutoApprove       = "subsite_withdrawal_auto_approve"
 	SettingKeySubsiteDefaultRebateMode           = "subsite_default_rebate_mode"
 	SettingKeySubsiteDefaultCommissionFreezeDays = "subsite_default_commission_freeze_days"
 )
@@ -827,6 +830,7 @@ const (
 	SubsiteDefaultApplyMinTotalRecharged = 1000.0
 	SubsiteDefaultApplyBalanceFee        = 188.0
 	SubsiteDefaultMinWithdrawalAmount    = 10.0
+	SubsiteDefaultWithdrawalAutoApprove  = false
 	SubsiteMinWithdrawalAmountMin        = 1.0
 	SubsiteMinWithdrawalAmountMax        = 100000.0
 	SubsiteCommissionFreezeDaysMin       = 0

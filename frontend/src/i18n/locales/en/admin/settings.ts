@@ -192,6 +192,8 @@ export default {
           withdrawalEnabledHint: 'Disabled by default. When enabled, main-site users can configure USDT or Alipay payout methods and request withdrawals (subsite end users stay isolated; active subsite owners withdraw via their unified commission wallet).',
           minWithdrawalAmount: 'Minimum Withdrawal Amount',
           minWithdrawalAmountHint: 'Minimum USD amount per main-site affiliate withdrawal request ($1–$100,000, default $10).',
+          withdrawalAutoApprove: 'Auto-Approve Withdrawals',
+          withdrawalAutoApproveHint: 'Disabled by default. When enabled, new main-site affiliate withdrawals skip manual first-gate review and enter "Approved · Pending Payout" directly (funds remain frozen; no automatic payout is triggered). Finance must still transfer manually and click Confirm Paid, with live debt checks enforced before payout.',
           openWithdrawalsReview: 'Review Withdrawals',
           customUsers: {
             title: 'Per-User Overrides',

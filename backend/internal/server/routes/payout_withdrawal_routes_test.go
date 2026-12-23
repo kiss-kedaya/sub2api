@@ -375,6 +375,20 @@ func TestAffiliatePayoutRoutes_PersonalAPIKeyForbiddenAndWhiteLabelNeutral404(t 
 	require.NotContains(t, body, `"subsite_name"`)
 }
 
+type writableRouteSettingsRepo struct {
+	stepUpRouteSettingsRepo
+}
+
+func (r *writableRouteSettingsRepo) SetMultiple(_ context.Context, settings map[string]string) error {
+	if r.values == nil {
+		r.values = make(map[string]string, len(settings))
+	}
+	for k, v := range settings {
+		r.values[k] = v
+	}
+	return nil
+}
+
 func TestAdminWithdrawals_PolicyStepUpAuditSafetyAndLedgerSourceTypeFilter(t *testing.T) {
 	// 1. Verify adminroutepolicy classification matrix for all /api/v1/admin/withdrawals* routes
 	readRoutes := []string{
@@ -424,11 +438,15 @@ func TestAdminWithdrawals_PolicyStepUpAuditSafetyAndLedgerSourceTypeFilter(t *te
 			Status:       service.WithdrawalStatusPending,
 		},
 	}
-	settingSvc := stepUpRouteSettings(map[string]string{
-		service.SettingKeyAffiliateWithdrawalEnabled:   "true",
-		service.SettingKeyAffiliateMinWithdrawalAmount: "10",
-		service.SettingKeySubsiteMinWithdrawalAmount:   "20",
-	})
+	settingSvc := service.NewSettingService(&writableRouteSettingsRepo{
+		stepUpRouteSettingsRepo: stepUpRouteSettingsRepo{
+			values: map[string]string{
+				service.SettingKeyAffiliateWithdrawalEnabled:   "true",
+				service.SettingKeyAffiliateMinWithdrawalAmount: "10",
+				service.SettingKeySubsiteMinWithdrawalAmount:   "20",
+			},
+		},
+	}, nil)
 	subSvc := service.NewSubsiteService(repo, &config.Config{}, settingSvc, nil, nil, nil)
 	consoleSvc := service.NewSubsiteConsoleService(subSvc, nil, nil, nil, nil, nil, nil, nil, nil, settingSvc)
 	adminSubsiteHandler := adminhandler.NewSubsiteHandler(consoleSvc)
@@ -472,8 +490,22 @@ func TestAdminWithdrawals_PolicyStepUpAuditSafetyAndLedgerSourceTypeFilter(t *te
 	}
 	require.NoError(t, json.Unmarshal(wCfg.Body.Bytes(), &cfgResp))
 	require.True(t, cfgResp.Data.AffiliateWithdrawalEnabled)
+	require.False(t, cfgResp.Data.AffiliateWithdrawalAutoApprove)
+	require.False(t, cfgResp.Data.SubsiteWithdrawalAutoApprove)
 	require.InDelta(t, 10.0, cfgResp.Data.AffiliateMinWithdrawalAmount, 1e-9)
 	require.InDelta(t, 20.0, cfgResp.Data.SubsiteMinWithdrawalAmount, 1e-9)
+
+	// PUT /api/v1/admin/withdrawals/config toggles both auto-approve switches and emits audit extra
+	wCfgPut := httptest.NewRecorder()
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/admin/withdrawals/config", bytes.NewBufferString(`{"affiliate_withdrawal_auto_approve":true,"subsite_withdrawal_auto_approve":true}`))
+	putReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(wCfgPut, putReq)
+	require.Equal(t, http.StatusOK, wCfgPut.Code)
+	require.NoError(t, json.Unmarshal(wCfgPut.Body.Bytes(), &cfgResp))
+	require.True(t, cfgResp.Data.AffiliateWithdrawalAutoApprove)
+	require.True(t, cfgResp.Data.SubsiteWithdrawalAutoApprove)
+	require.Equal(t, true, capturedAuditExtra["affiliate_withdrawal_auto_approve"])
+	require.Equal(t, true, capturedAuditExtra["subsite_withdrawal_auto_approve"])
 
 	// GET /api/v1/admin/subsites/5/commission-ledger?source_type=affiliate_wallet_merge
 	wLedger := httptest.NewRecorder()

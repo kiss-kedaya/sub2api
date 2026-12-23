@@ -1101,6 +1101,56 @@ describe('Admin SubsitesView', () => {
     wrapper.unmount()
   })
 
+  it('loads and toggles subsite withdrawal_auto_approve independently from self-apply auto_approve', async () => {
+    apiMock.getConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      auto_approve: false,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      withdrawal_auto_approve: false,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+    apiMock.updateConfig.mockResolvedValueOnce({
+      cname_target: 'cname.example.test',
+      db_cname_target: 'cname.example.test',
+      env_cname_target: '',
+      self_apply_enabled: true,
+      auto_approve: false,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      withdrawal_auto_approve: true,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+
+    const wrapper = mountAdminView()
+    await flushPromises()
+
+    const switchEl = wrapper.get('[data-testid="admin-subsite-withdrawal-auto-approve-switch"]')
+    await switchEl.trigger('click')
+    await wrapper.get('[data-testid="admin-subsite-apply-config-card"] form').trigger('submit')
+    await flushPromises()
+
+    expect(apiMock.updateConfig).toHaveBeenCalledWith({
+      self_apply_enabled: true,
+      auto_approve: false,
+      min_total_recharged: 1000,
+      balance_fee: 188,
+      min_withdrawal_amount: 10,
+      withdrawal_auto_approve: true,
+      default_rebate_mode: 'hybrid',
+      default_commission_freeze_days: 7,
+    })
+    expect(showSuccessMock).toHaveBeenCalledWith('admin.subsites.selfApplyConfig.saveSuccess')
+    wrapper.unmount()
+  })
+
   it('omits default policy fields on create when config has not loaded yet and preserves dirty edits on late config load', async () => {
     let resolveConfig!: (val: unknown) => void
     apiMock.getConfig.mockImplementationOnce(

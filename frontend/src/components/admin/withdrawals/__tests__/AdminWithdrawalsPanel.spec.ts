@@ -203,4 +203,76 @@ describe('AdminWithdrawalsPanel (unified subsite + affiliate workbench)', () => 
     )
     wrapper.unmount()
   })
+
+  it('labels reviewed_by=null approved items as system auto-approved, allows payout/reject, and surfaces debt 409', async () => {
+    const autoApprovedAffiliate: AdminWithdrawalItem = {
+      id: 8301,
+      request_no: 'AW202612230001',
+      source_type: 'affiliate',
+      subsite_id: 0,
+      subsite_name: '',
+      owner_user_id: 903,
+      owner_email: 'auto-aff@example.test',
+      owner_username: 'AutoAffUser',
+      owner_debt_balance: 0,
+      amount: 80,
+      payout_method: 'usdt',
+      snapshot_usdt_network: 'trc20',
+      snapshot_usdt_address: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+      has_snapshot_alipay_qr: false,
+      status: 'approved',
+      reviewed_by: null,
+      reviewed_at: '2026-12-23T04:00:00Z',
+      created_at: '2026-12-23T04:00:00Z',
+      updated_at: '2026-12-23T04:00:00Z',
+    }
+    const claimedByOther: AdminWithdrawalItem = {
+      ...autoApprovedAffiliate,
+      id: 8302,
+      request_no: 'AW202612230002',
+      reviewed_by: 99,
+      reviewed_by_email: 'other-admin@example.test',
+    }
+    apiMock.listWithdrawals.mockResolvedValue(
+      makeMixedResponse([autoApprovedAffiliate, claimedByOther]),
+    )
+    apiMock.markWithdrawalPaid.mockRejectedValueOnce({
+      response: { data: { error: { reason: 'WITHDRAWAL_DEBT_EXISTS' } } },
+    })
+
+    const wrapper = mountPanel({ defaultSourceType: '' })
+    await flushPromises()
+
+    // Table shows system auto-approved tag ONLY for reviewed_by == null approved item
+    expect(wrapper.get('[data-testid="admin-withdrawal-auto-approved-tag-8301"]').text()).toContain(
+      'admin.subsites.withdrawals.modal.reviewedBySystemAuto',
+    )
+    expect(wrapper.find('[data-testid="admin-withdrawal-auto-approved-tag-8302"]').exists()).toBe(false)
+
+    // Open review modal for system auto-approved item
+    await wrapper.get('[data-testid="admin-withdrawal-review-btn-8301"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-auto-approved-badge"]').text()).toContain(
+      'admin.subsites.withdrawals.modal.reviewedBySystemAuto',
+    )
+    expect(wrapper.get('[data-testid="admin-withdrawal-audit-reviewed-by"]').text()).toContain(
+      'admin.subsites.withdrawals.modal.reviewedBySystemAuto',
+    )
+    expect(wrapper.find('[data-testid="admin-withdrawal-claimed-other-notice"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-withdrawal-action-workspace"]').exists()).toBe(true)
+
+    // Submit mark-paid when live debt exists -> surfaces clear admin debt-blocked toast
+    await wrapper.get('#admin-withdrawal-action-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.markWithdrawalPaid).toHaveBeenCalledWith(8301, {})
+    expect(showErrorMock).toHaveBeenCalledWith('admin.subsites.withdrawals.modal.debtBlockedError')
+
+    // Claimed-by-other item stays locked read-only
+    await wrapper.get('[data-testid="admin-withdrawal-review-btn-8302"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="admin-withdrawal-claimed-other-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="admin-withdrawal-action-workspace"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

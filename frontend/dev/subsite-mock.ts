@@ -102,9 +102,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
   let minTotalRecharged = 1000
   let balanceFee = 188
   let minWithdrawalAmount = 10
+  let subsiteWithdrawalAutoApprove = false
   let defaultRebateMode: SubsiteRebateMode = 'hybrid'
   let defaultCommissionFreezeDays = 7
   let affiliateWithdrawalEnabled = true
+  let affiliateWithdrawalAutoApprove = false
   let affiliateMinWithdrawalAmount = 10
   const effectiveCnameTarget = () => dbCnameTarget || envCnameTarget
   const buildAdminConfig = (): AdminSubsiteConfig => ({
@@ -121,6 +123,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
     min_total_recharged: minTotalRecharged,
     balance_fee: balanceFee,
     min_withdrawal_amount: minWithdrawalAmount,
+    withdrawal_auto_approve: subsiteWithdrawalAutoApprove,
     default_rebate_mode: defaultRebateMode,
     default_commission_freeze_days: defaultCommissionFreezeDays,
   })
@@ -2656,7 +2659,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             snapshot_alipay_qr_mime: payoutMethod === 'alipay' ? account.alipay_qr_mime : undefined,
             snapshot_alipay_qr_sha256: payoutMethod === 'alipay' ? account.alipay_qr_sha256 : undefined,
             snapshot_alipay_qr_blob_key: payoutMethod === 'alipay' ? account.alipay_qr_blob_key : undefined,
-            owner_note: ownerNote, status: 'pending', idempotency_key: rawIdem || undefined,
+            owner_note: ownerNote,
+            status: subsiteWithdrawalAutoApprove ? 'approved' : 'pending',
+            reviewed_by: null,
+            reviewed_at: subsiteWithdrawalAutoApprove ? nowIso : null,
+            idempotency_key: rawIdem || undefined,
             created_at: nowIso, updated_at: nowIso,
           })
           withdrawals.unshift(created)
@@ -5124,6 +5131,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           const hasMinRecharged = 'min_total_recharged' in body
           const hasBalanceFee = 'balance_fee' in body
           const hasMinWithdrawal = 'min_withdrawal_amount' in body
+          const hasWithdrawalAutoApprove = 'withdrawal_auto_approve' in body
           const hasDefaultRebateMode = 'default_rebate_mode' in body
           const hasDefaultFreezeDays = 'default_commission_freeze_days' in body
           if (
@@ -5133,6 +5141,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             !hasMinRecharged &&
             !hasBalanceFee &&
             !hasMinWithdrawal &&
+            !hasWithdrawalAutoApprove &&
             !hasDefaultRebateMode &&
             !hasDefaultFreezeDays
           ) {
@@ -5144,6 +5153,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           let nextMinTotalRecharged = minTotalRecharged
           let nextBalanceFee = balanceFee
           let nextMinWithdrawalAmount = minWithdrawalAmount
+          let nextWithdrawalAutoApprove = subsiteWithdrawalAutoApprove
           let nextDefaultRebateMode = defaultRebateMode
           let nextDefaultCommissionFreezeDays = defaultCommissionFreezeDays
           if (hasCname) {
@@ -5185,6 +5195,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             }
             nextMinWithdrawalAmount = v
           }
+          if (hasWithdrawalAutoApprove) {
+            nextWithdrawalAutoApprove = Boolean(body.withdrawal_auto_approve)
+          }
           if (hasDefaultRebateMode) {
             const mode = typeof body.default_rebate_mode === 'string' ? body.default_rebate_mode.trim() : ''
             if (mode !== 'spread_only' && mode !== 'hybrid') {
@@ -5210,6 +5223,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           minTotalRecharged = nextMinTotalRecharged
           balanceFee = nextBalanceFee
           minWithdrawalAmount = nextMinWithdrawalAmount
+          subsiteWithdrawalAutoApprove = nextWithdrawalAutoApprove
           defaultRebateMode = nextDefaultRebateMode
           defaultCommissionFreezeDays = nextDefaultCommissionFreezeDays
           return buildAdminConfig()
@@ -5246,10 +5260,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         if (target.status === 'pending') throw new PreviewError(409, '请先审核通过并锁定待打款，再标记已打款', 'SUBSITE_WITHDRAWAL_APPROVE_FIRST')
         if (target.status !== 'approved') throw new PreviewError(409, '当前状态不可标记为已打款', 'WITHDRAWAL_INVALID_TRANSITION')
         if (target.reviewed_by != null && target.reviewed_by !== 1) throw new PreviewError(409, '该笔申请已由其他管理员锁定处理中', 'SUBSITE_WITHDRAWAL_CLAIMED_BY_OTHER')
+        if (resolveLiveWithdrawalDebt(target) > 0) throw new PreviewError(409, '申请人存在未结清欠款，暂不可确认打款', 'WITHDRAWAL_DEBT_EXISTS')
         const nowIso = new Date().toISOString()
         const adminNote = bodyTrim(body, 'admin_note').slice(0, 500)
         const payoutRef = bodyTrim(body, 'payout_reference').slice(0, 200)
-        if (!target.reviewed_at) Object.assign(target, { reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: nowIso })
+        if (target.reviewed_by == null) Object.assign(target, { reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: target.reviewed_at || nowIso })
         Object.assign(target, { status: 'paid' as const, paid_by: 1, paid_by_email: 'admin-preview@example.test', paid_at: nowIso, updated_at: nowIso, ...(payoutRef ? { payout_reference: payoutRef } : {}), ...(adminNote ? { admin_note: adminNote } : {}) })
         if (target.source_type === 'affiliate') {
           if (affiliateDetail && target.owner_user_id === ownerUser.id) {
@@ -5270,7 +5285,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
       if (method === 'POST' && adminRejectWithdrawal) {
         const target = findWithdrawal(Number(adminRejectWithdrawal[1]))
         if (target.status === 'approved') {
-          if (target.reviewed_by == null || target.reviewed_by !== 1) throw new PreviewError(409, '该笔申请已由其他管理员锁定处理中', 'SUBSITE_WITHDRAWAL_CLAIMED_BY_OTHER')
+          if (target.reviewed_by != null && target.reviewed_by !== 1) throw new PreviewError(409, '该笔申请已由其他管理员锁定处理中', 'SUBSITE_WITHDRAWAL_CLAIMED_BY_OTHER')
         } else if (target.status !== 'pending') {
           throw new PreviewError(409, '仅待审核或本人已锁定的提现申请可拒绝并退回', 'WITHDRAWAL_INVALID_TRANSITION')
         }
@@ -5278,7 +5293,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         if (!rejectReason) throw new PreviewError(400, '请填写拒绝原因', 'REJECT_REASON_REQUIRED')
         const nowIso = new Date().toISOString()
         const adminNote = bodyTrim(body, 'admin_note').slice(0, 500)
-        if (!target.reviewed_at) Object.assign(target, { reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: nowIso })
+        Object.assign(target, { reviewed_by: 1, reviewed_by_email: 'admin-preview@example.test', reviewed_at: nowIso })
         Object.assign(target, { status: 'rejected' as const, reject_reason: rejectReason, updated_at: nowIso, ...(adminNote ? { admin_note: adminNote } : {}) })
         if (target.source_type === 'affiliate') {
           if (affiliateDetail && target.owner_user_id === ownerUser.id) {
@@ -5800,7 +5815,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         if (method === 'GET') {
           return {
             affiliate_withdrawal_enabled: affiliateWithdrawalEnabled,
+            affiliate_withdrawal_auto_approve: affiliateWithdrawalAutoApprove,
             affiliate_min_withdrawal_amount: affiliateMinWithdrawalAmount,
+            subsite_withdrawal_auto_approve: subsiteWithdrawalAutoApprove,
             subsite_min_withdrawal_amount: minWithdrawalAmount,
           }
         }
@@ -5808,12 +5825,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           if (typeof body.affiliate_withdrawal_enabled === 'boolean') {
             affiliateWithdrawalEnabled = body.affiliate_withdrawal_enabled
           }
+          if (typeof body.affiliate_withdrawal_auto_approve === 'boolean') {
+            affiliateWithdrawalAutoApprove = body.affiliate_withdrawal_auto_approve
+          }
           if (body.affiliate_min_withdrawal_amount !== undefined) {
             const v = Number(body.affiliate_min_withdrawal_amount)
             if (!Number.isFinite(v) || v < 1 || v > 100000) {
               throw new PreviewError(400, '最低提现门槛须为 1 至 100000 之间的数字', 'INVALID_MIN_WITHDRAWAL_AMOUNT')
             }
             affiliateMinWithdrawalAmount = v
+          }
+          if (typeof body.subsite_withdrawal_auto_approve === 'boolean') {
+            subsiteWithdrawalAutoApprove = body.subsite_withdrawal_auto_approve
           }
           if (body.subsite_min_withdrawal_amount !== undefined) {
             const v = Number(body.subsite_min_withdrawal_amount)
@@ -5824,7 +5847,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           }
           return {
             affiliate_withdrawal_enabled: affiliateWithdrawalEnabled,
+            affiliate_withdrawal_auto_approve: affiliateWithdrawalAutoApprove,
             affiliate_min_withdrawal_amount: affiliateMinWithdrawalAmount,
+            subsite_withdrawal_auto_approve: subsiteWithdrawalAutoApprove,
             subsite_min_withdrawal_amount: minWithdrawalAmount,
           }
         }
@@ -6032,7 +6057,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             snapshot_alipay_qr_sha256: payoutMethod === 'alipay' ? affiliatePayoutAccount.alipay_qr_sha256 : undefined,
             snapshot_alipay_qr_blob_key: payoutMethod === 'alipay' ? affiliatePayoutAccount.alipay_qr_blob_key : undefined,
             owner_note: ownerNote,
-            status: 'pending',
+            status: affiliateWithdrawalAutoApprove ? 'approved' : 'pending',
+            reviewed_by: null,
+            reviewed_at: affiliateWithdrawalAutoApprove ? nowIso : null,
             idempotency_key: rawIdem || undefined,
             created_at: nowIso,
             updated_at: nowIso,
@@ -6112,9 +6139,11 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
     getSelfApplyEnabled: () => selfApplyEnabled,
     getAffiliateEnabled: () => affiliateEnabled,
     getAffiliateWithdrawalEnabled: () => affiliateWithdrawalEnabled,
+    getAffiliateWithdrawalAutoApprove: () => affiliateWithdrawalAutoApprove,
     getAffiliateMinWithdrawalAmount: () => affiliateMinWithdrawalAmount,
-    setAffiliateWithdrawalSettings(patch: { enabled?: boolean; minAmount?: number }) {
+    setAffiliateWithdrawalSettings(patch: { enabled?: boolean; autoApprove?: boolean; minAmount?: number }) {
       if (typeof patch.enabled === 'boolean') affiliateWithdrawalEnabled = patch.enabled
+      if (typeof patch.autoApprove === 'boolean') affiliateWithdrawalAutoApprove = patch.autoApprove
       if (typeof patch.minAmount === 'number' && Number.isFinite(patch.minAmount)) {
         affiliateMinWithdrawalAmount = Math.min(100000, Math.max(1, patch.minAmount))
       }

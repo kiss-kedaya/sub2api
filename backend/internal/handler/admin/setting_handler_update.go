@@ -391,9 +391,10 @@ type UpdateSettingsRequest struct {
 	ModelPlazaDescription *string `json:"model_plaza_description"`
 
 	// Affiliate (邀请返利) feature switch & withdrawal config
-	AffiliateEnabled             *bool    `json:"affiliate_enabled"`
-	AffiliateWithdrawalEnabled   *bool    `json:"affiliate_withdrawal_enabled"`
-	AffiliateMinWithdrawalAmount *float64 `json:"affiliate_min_withdrawal_amount"`
+	AffiliateEnabled               *bool    `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled     *bool    `json:"affiliate_withdrawal_enabled"`
+	AffiliateWithdrawalAutoApprove *bool    `json:"affiliate_withdrawal_auto_approve"`
+	AffiliateMinWithdrawalAmount   *float64 `json:"affiliate_min_withdrawal_amount"`
 
 	// 风控中心功能开关
 	RiskControlEnabled *bool `json:"risk_control_enabled"`
@@ -537,6 +538,9 @@ func omittedSettingKeys(sentFields map[string]json.RawMessage) service.OmittedSe
 	// silently revert a concurrent shutdown or minimum-threshold change.
 	if _, sent := sentFields[service.SettingKeyAffiliateWithdrawalEnabled]; !sent {
 		omitted[service.SettingKeyAffiliateWithdrawalEnabled] = struct{}{}
+	}
+	if _, sent := sentFields[service.SettingKeyAffiliateWithdrawalAutoApprove]; !sent {
+		omitted[service.SettingKeyAffiliateWithdrawalAutoApprove] = struct{}{}
 	}
 	if _, sent := sentFields[service.SettingKeyAffiliateMinWithdrawalAmount]; !sent {
 		omitted[service.SettingKeyAffiliateMinWithdrawalAmount] = struct{}{}
@@ -711,6 +715,9 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	// unrelated PUT /api/v1/admin/settings payload omits these pointer fields.
 	if req.AffiliateWithdrawalEnabled == nil {
 		omitted[service.SettingKeyAffiliateWithdrawalEnabled] = struct{}{}
+	}
+	if req.AffiliateWithdrawalAutoApprove == nil {
+		omitted[service.SettingKeyAffiliateWithdrawalAutoApprove] = struct{}{}
 	}
 	if req.AffiliateMinWithdrawalAmount == nil {
 		omitted[service.SettingKeyAffiliateMinWithdrawalAmount] = struct{}{}
@@ -2646,6 +2653,12 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 			}
 			return previousSettings.AffiliateWithdrawalEnabled
 		}(),
+		AffiliateWithdrawalAutoApprove: func() bool {
+			if req.AffiliateWithdrawalAutoApprove != nil {
+				return *req.AffiliateWithdrawalAutoApprove
+			}
+			return previousSettings.AffiliateWithdrawalAutoApprove
+		}(),
 		AffiliateMinWithdrawalAmount: func() float64 {
 			if req.AffiliateMinWithdrawalAmount != nil {
 				return *req.AffiliateMinWithdrawalAmount
@@ -3163,9 +3176,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		ModelPlazaRequireAuth: updatedSettings.ModelPlazaRequireAuth,
 		ModelPlazaDescription: updatedSettings.ModelPlazaDescription,
 
-		AffiliateEnabled:             updatedSettings.AffiliateEnabled,
-		AffiliateWithdrawalEnabled:   updatedSettings.AffiliateWithdrawalEnabled,
-		AffiliateMinWithdrawalAmount: updatedSettings.AffiliateMinWithdrawalAmount,
+		AffiliateEnabled:               updatedSettings.AffiliateEnabled,
+		AffiliateWithdrawalEnabled:     updatedSettings.AffiliateWithdrawalEnabled,
+		AffiliateWithdrawalAutoApprove: updatedSettings.AffiliateWithdrawalAutoApprove,
+		AffiliateMinWithdrawalAmount:   updatedSettings.AffiliateMinWithdrawalAmount,
 
 		RiskControlEnabled:              updatedSettings.RiskControlEnabled,
 		CyberSessionBlockEnabled:        updatedSettings.CyberSessionBlockEnabled,

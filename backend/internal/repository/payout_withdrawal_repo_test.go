@@ -737,32 +737,37 @@ func TestPayoutRepo_P0P1P2_AuditHardeningRegressions(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("P2-3_MarkPaid_fail_closed_on_null_reviewed_by_and_non_positive_admin_id", func(t *testing.T) {
+	t.Run("P2-3_MarkPaid_fail_closed_on_non_positive_admin_id_and_other_claimant", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
 		defer func() { _ = db.Close() }()
 		repo := &subsiteRepository{db: db}
 
-		// Approve & Reject immediately fail closed when adminUserID <= 0
+		// Approve, MarkPaid & Reject immediately fail closed when adminUserID <= 0
 		_, err = repo.ApproveWithdrawalRequestAtomic(ctx, 701, 0, false, "", "no admin")
+		require.ErrorIs(t, err, service.ErrSubsiteWithdrawalClaimedByOther)
+		_, err = repo.MarkWithdrawalRequestPaidAtomic(ctx, 701, 0, "tx-zero", "no admin")
 		require.ErrorIs(t, err, service.ErrSubsiteWithdrawalClaimedByOther)
 		_, err = repo.RejectWithdrawalRequestAtomicWithEffect(ctx, 701, 0, "reason", "no admin")
 		require.ErrorIs(t, err, service.ErrSubsiteWithdrawalClaimedByOther)
 
-		// MarkPaid fails closed when reviewed_by IS NULL (even with valid adminUserID)
+		// MarkPaid still rejects non-claiming admin when reviewed_by is set to another admin
 		mock.ExpectBegin()
 		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 			WithArgs(int64(701)).
 			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("affiliate", nil, int64(42)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 		mock.ExpectQuery(`SELECT aff_pending_withdrawal::text, aff_total_withdrawn::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
 			WithArgs(int64(42)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_pending_withdrawal", "aff_total_withdrawn"}).AddRow("25.00000000", "0.00000000"))
 		mock.ExpectQuery(`SELECT amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'affiliate'\s+AND subsite_id IS NULL\s+FOR UPDATE`).
 			WithArgs(int64(701)).
-			WillReturnRows(sqlmock.NewRows([]string{"amount", "status", "reviewed_by"}).AddRow("25.00000000", "approved", nil))
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "status", "reviewed_by"}).AddRow("25.00000000", "approved", int64(2)))
 		mock.ExpectRollback()
 
-		_, err = repo.MarkWithdrawalRequestPaidAtomic(ctx, 701, 1, "tx-null", "fail closed")
+		_, err = repo.MarkWithdrawalRequestPaidAtomic(ctx, 701, 1, "tx-other", "claimed by other")
 		require.ErrorIs(t, err, service.ErrSubsiteWithdrawalClaimedByOther)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
@@ -780,12 +785,18 @@ func TestPayoutRepo_MarkPaidAffiliate_MovesPendingToTotalWithdrawn(t *testing.T)
 	mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
 		WithArgs(int64(701)).
 		WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("affiliate", nil, int64(42)))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`SELECT aff_pending_withdrawal::text, aff_total_withdrawn::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
 		WithArgs(int64(42)).
 		WillReturnRows(sqlmock.NewRows([]string{"aff_pending_withdrawal", "aff_total_withdrawn"}).AddRow("35.00000000", "15.00000000"))
 	mock.ExpectQuery(`SELECT amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'affiliate'\s+AND subsite_id IS NULL\s+FOR UPDATE`).
 		WithArgs(int64(701)).
 		WillReturnRows(sqlmock.NewRows([]string{"amount", "status", "reviewed_by"}).AddRow("25.00000000", "approved", int64(1)))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+		WithArgs(int64(42)).
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("10.00000000"))
 	mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'paid'`).
 		WithArgs(int64(1), "tx-aff-001", "paid ok", int64(701)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -801,6 +812,250 @@ func TestPayoutRepo_MarkPaidAffiliate_MovesPendingToTotalWithdrawn(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, "paid", item.Status)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestPayoutRepo_AutoApproveAndSecondGateLifecycle_Affiliate(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	t.Run("auto_approve_submits_approved_with_null_reviewer_and_keeps_funds_frozen", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := &subsiteRepository{db: db}
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
+		mock.ExpectQuery(`FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"aff_quota", "aff_frozen_quota", "aff_history_quota",
+				"aff_pending_withdrawal", "aff_total_withdrawn", "updated_at",
+			}).AddRow("80.00000000", "0.00000000", "100.00000000", "5.00000000", "15.00000000", now))
+		mock.ExpectQuery(`FROM subsite_withdrawal_requests\s+WHERE owner_user_id = \$1\s+AND source_type = 'affiliate'\s+AND idempotency_key = \$2\s+FOR UPDATE`).
+			WithArgs(int64(42), "idem-aff-auto").
+			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(`FROM user_payout_accounts\s+WHERE user_id = \$1\s+FOR SHARE`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"usdt_network", "usdt_address", "usdt_label",
+				"alipay_account_name", "alipay_qr_data", "alipay_qr_mime", "alipay_qr_sha256",
+				"alipay_qr_size_bytes", "alipay_qr_width", "alipay_qr_height",
+			}).AddRow("trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main", "", nil, "", "", 0, 0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("12.00000000"))
+		// Must insert status='approved', reviewed_by=NULL, reviewed_at=NOW() without touching paid fields.
+		mock.ExpectQuery(`(?s)INSERT INTO subsite_withdrawal_requests .*owner_note, status, reviewed_by, reviewed_at.*'approved', NULL, NOW\(\)`).
+			WithArgs(
+				"AW202612230001", int64(42), "idem-aff-auto", "25.00000000", "usdt",
+				"trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main",
+				"", nil, "", "", 0, 0, "auto approve cashout",
+			).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(702)))
+		// Funds must STILL be frozen in aff_pending_withdrawal (never released or marked withdrawn).
+		mock.ExpectQuery(`UPDATE user_affiliates\s+SET aff_quota = \$1,\s+aff_pending_withdrawal = \$2`).
+			WithArgs("55.00000000", "30.00000000", int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(now))
+		mock.ExpectExec(`INSERT INTO user_affiliate_ledger`).
+			WithArgs(int64(42), service.AffiliateLedgerActionWithdrawalRequest, "25.00000000", "12.00000000", "55.00000000", "0.00000000", "100.00000000").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery(`FROM subsite_withdrawal_requests w`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows(withdrawalRowColumns).AddRow(
+				int64(702), "AW202612230001", "affiliate", nil, "", int64(42),
+				"aff@example.test", "affuser", 0.0, 25.0, "usdt",
+				"trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main",
+				"", false, "", "",
+				"auto approve cashout", "approved", nil, "", now,
+				nil, "", nil, "",
+				"", "", now, now,
+			))
+		mock.ExpectCommit()
+
+		res, err := repo.CreateAffiliateWithdrawalRequestAtomic(ctx, service.CreateAffiliateWithdrawalAtomicInput{
+			OwnerUserID:    42,
+			RequestNo:      "AW202612230001",
+			IdempotencyKey: "idem-aff-auto",
+			Amount:         decimal.NewFromInt(25),
+			MinAmount:      decimal.NewFromInt(10),
+			PayoutMethod:   service.PayoutMethodUSDT,
+			OwnerNote:      "auto approve cashout",
+			AutoApprove:    true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, service.WithdrawalStatusApproved, res.Withdrawal.Status)
+		require.Nil(t, res.Withdrawal.ReviewedBy)
+		require.NotNil(t, res.Withdrawal.ReviewedAt)
+		require.Nil(t, res.Withdrawal.PaidBy)
+		require.Nil(t, res.Withdrawal.PaidAt)
+		require.InDelta(t, 55.0, res.Wallet.AvailableCommission, 1e-9)
+		require.InDelta(t, 30.0, res.Wallet.PendingWithdrawal, 1e-9)
+		require.InDelta(t, 15.0, res.Wallet.TotalWithdrawn, 1e-9)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("mark_paid_allows_null_reviewed_by_and_records_superadmin_and_settles_frozen", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := &subsiteRepository{db: db}
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("affiliate", nil, int64(42)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`SELECT aff_pending_withdrawal::text, aff_total_withdrawn::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_pending_withdrawal", "aff_total_withdrawn"}).AddRow("30.00000000", "15.00000000"))
+		mock.ExpectQuery(`SELECT amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'affiliate'\s+AND subsite_id IS NULL\s+FOR UPDATE`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "status", "reviewed_by"}).AddRow("25.00000000", "approved", nil))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
+		mock.ExpectExec(`(?s)UPDATE subsite_withdrawal_requests\s+SET status = 'paid',\s+reviewed_by = COALESCE\(reviewed_by, \$1\)`).
+			WithArgs(int64(9), "tx-auto-paid", "paid auto", int64(702)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE user_affiliates\s+SET aff_pending_withdrawal = \$1,\s+aff_total_withdrawn = \$2`).
+			WithArgs("5.00000000", "40.00000000", int64(42)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`FROM subsite_withdrawal_requests w`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows(withdrawalRowColumns).AddRow(
+				int64(702), "AW202612230001", "affiliate", nil, "", int64(42),
+				"aff@example.test", "affuser", 0.0, 25.0, "usdt",
+				"trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main",
+				"", false, "", "",
+				"auto approve cashout", "paid", int64(9), "boss@example.test", now,
+				int64(9), "boss@example.test", now, "tx-auto-paid",
+				"paid auto", "", now, now,
+			))
+		mock.ExpectCommit()
+
+		item, err := repo.MarkWithdrawalRequestPaidAtomic(ctx, 702, 9, "tx-auto-paid", "paid auto")
+		require.NoError(t, err)
+		require.Equal(t, service.WithdrawalStatusPaid, item.Status)
+		require.NotNil(t, item.ReviewedBy)
+		require.Equal(t, int64(9), *item.ReviewedBy)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("mark_paid_gate_b_blocks_on_post_approval_debt_then_reject_null_reviewer_offsets_debt", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := &subsiteRepository{db: db}
+
+		// Step 1a: Negative users.balance accrued after auto-approve -> MarkPaid blocked with 409 WITHDRAWAL_DEBT_EXISTS
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("affiliate", nil, int64(42)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`SELECT aff_pending_withdrawal::text, aff_total_withdrawn::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_pending_withdrawal", "aff_total_withdrawn"}).AddRow("25.00000000", "0.00000000"))
+		mock.ExpectQuery(`SELECT amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'affiliate'\s+AND subsite_id IS NULL\s+FOR UPDATE`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "status", "reviewed_by"}).AddRow("25.00000000", "approved", nil))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("-10.00000000"))
+		mock.ExpectRollback()
+
+		_, err = repo.MarkWithdrawalRequestPaidAtomic(ctx, 702, 9, "tx-blocked", "should block")
+		require.ErrorIs(t, err, service.ErrWithdrawalApproveDebtExists)
+
+		// Step 1b: Closed subsite debt_balance > 0 accrued after auto-approve -> MarkPaid blocked with 409 WITHDRAWAL_DEBT_EXISTS
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("affiliate", nil, int64(42)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(18)))
+		mock.ExpectQuery(`SELECT aff_pending_withdrawal::text, aff_total_withdrawn::text\s+FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"aff_pending_withdrawal", "aff_total_withdrawn"}).AddRow("25.00000000", "0.00000000"))
+		mock.ExpectQuery(`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = ANY\(\$1\) ORDER BY subsite_id ASC FOR SHARE`).
+			WithArgs(pq.Array([]int64{18})).
+			WillReturnRows(sqlmock.NewRows([]string{"debt_balance"}).AddRow("6.50000000"))
+		mock.ExpectQuery(`SELECT amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'affiliate'\s+AND subsite_id IS NULL\s+FOR UPDATE`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"amount", "status", "reviewed_by"}).AddRow("25.00000000", "approved", nil))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("0.00000000"))
+		mock.ExpectRollback()
+
+		_, err = repo.MarkWithdrawalRequestPaidAtomic(ctx, 702, 9, "tx-blocked-closed", "should block closed debt")
+		require.ErrorIs(t, err, service.ErrWithdrawalApproveDebtExists)
+
+		// Step 2: Super-admin rejects the auto-approved (reviewed_by IS NULL) request ->
+		// unfreezes 25, offsets -10 negative users.balance, credits 15 remainder to aff_quota, records reviewed_by=9.
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT COALESCE\(source_type, 'subsite'\), subsite_id, owner_user_id\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"source_type", "subsite_id", "owner_user_id"}).AddRow("affiliate", nil, int64(42)))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, status FROM subsites WHERE owner_user_id = $1 ORDER BY id ASC FOR SHARE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"id", "status"}))
+		mock.ExpectQuery(`FROM user_affiliates\s+WHERE user_id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"aff_quota", "aff_frozen_quota", "aff_history_quota",
+				"aff_pending_withdrawal", "aff_total_withdrawn", "updated_at",
+			}).AddRow("5.00000000", "0.00000000", "100.00000000", "25.00000000", "0.00000000", now))
+		mock.ExpectQuery(`SELECT request_no, owner_user_id, amount::text, status, reviewed_by\s+FROM subsite_withdrawal_requests\s+WHERE id = \$1\s+AND source_type = 'affiliate'\s+AND subsite_id IS NULL\s+FOR UPDATE`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows([]string{"request_no", "owner_user_id", "amount", "status", "reviewed_by"}).AddRow("AW202612230001", int64(42), "25.00000000", "approved", nil))
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text FROM users WHERE id = $1 FOR UPDATE`)).
+			WithArgs(int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow("-10.00000000"))
+		mock.ExpectExec(`UPDATE users SET balance = balance \+ CAST\(\$1 AS numeric\), updated_at = \$2 WHERE id = \$3`).
+			WithArgs("10.00000000", sqlmock.AnyArg(), int64(42)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectExec(`UPDATE subsite_withdrawal_requests\s+SET status = 'rejected',\s+reviewed_by = \$1`).
+			WithArgs(int64(9), "offset debt", "debt accrued", int64(702)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`UPDATE user_affiliates\s+SET aff_quota = \$1,\s+aff_pending_withdrawal = \$2`).
+			WithArgs("20.00000000", "0.00000000", int64(42)).
+			WillReturnRows(sqlmock.NewRows([]string{"updated_at"}).AddRow(now))
+		mock.ExpectExec(`INSERT INTO user_affiliate_ledger`).
+			WithArgs(int64(42), service.AffiliateLedgerActionWithdrawalDebtOffset, "10.00000000", "0.00000000", "5.00000000", "0.00000000", "100.00000000").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec(`INSERT INTO user_affiliate_ledger`).
+			WithArgs(int64(42), service.AffiliateLedgerActionWithdrawalRefund, "15.00000000", "0.00000000", "20.00000000", "0.00000000", "100.00000000").
+			WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectQuery(`FROM subsite_withdrawal_requests w`).
+			WithArgs(int64(702)).
+			WillReturnRows(sqlmock.NewRows(withdrawalRowColumns).AddRow(
+				int64(702), "AW202612230001", "affiliate", nil, "", int64(42),
+				"aff@example.test", "affuser", 0.0, 25.0, "usdt",
+				"trc20", "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t", "Main",
+				"", false, "", "",
+				"auto approve cashout", "rejected", int64(9), "boss@example.test", now,
+				nil, "", nil, "",
+				"debt accrued", "offset debt", now, now,
+			))
+		mock.ExpectCommit()
+
+		rejRes, err := repo.RejectWithdrawalRequestAtomicWithEffect(ctx, 702, 9, "offset debt", "debt accrued")
+		require.NoError(t, err)
+		require.Equal(t, service.WithdrawalStatusRejected, rejRes.Withdrawal.Status)
+		require.InDelta(t, 10.0, rejRes.BalanceOffset, 1e-9)
+		require.NotNil(t, rejRes.Withdrawal.ReviewedBy)
+		require.Equal(t, int64(9), *rejRes.Withdrawal.ReviewedBy)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 func TestPayoutRepo_GateA_CreateAffiliateWithdrawal_IdempotentReplaySurfacesBalanceQueryError(t *testing.T) {

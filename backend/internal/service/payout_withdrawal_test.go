@@ -21,25 +21,26 @@ import (
 
 type fakePayoutWithdrawalRepo struct {
 	fakeSubsiteWithdrawalRepo
-	mu                 sync.Mutex
-	userAccounts       map[int64]*SubsitePayoutAccount
-	affiliateRequests  map[int64]*SubsiteWithdrawalRequest
-	idempotencyIndex   map[string]int64
-	preflight          *AffiliateWithdrawalPreflightState
-	snapshot           *AffiliateWithdrawalUserSnapshot
-	availQuota         decimal.Decimal
-	pendingWithdrawal  decimal.Decimal
-	nextID             int64
-	cancelBalanceOff   float64
-	cancelRoutedSubID  int64
-	rejectBalanceOff   float64
-	rejectRoutedSubID  int64
-	createCallCount    int
-	rejectCallCount    int
-	getUserSubsiteErr  error
-	summaryErr         error
-	ownedSubsite       *Subsite
-	summaryFilterCalls []SubsiteWithdrawalFilter
+	mu                    sync.Mutex
+	userAccounts          map[int64]*SubsitePayoutAccount
+	affiliateRequests     map[int64]*SubsiteWithdrawalRequest
+	idempotencyIndex      map[string]int64
+	preflight             *AffiliateWithdrawalPreflightState
+	snapshot              *AffiliateWithdrawalUserSnapshot
+	availQuota            decimal.Decimal
+	pendingWithdrawal     decimal.Decimal
+	nextID                int64
+	cancelBalanceOff      float64
+	cancelRoutedSubID     int64
+	rejectBalanceOff      float64
+	rejectRoutedSubID     int64
+	createCallCount       int
+	rejectCallCount       int
+	lastAffiliateCreateIn *CreateAffiliateWithdrawalAtomicInput
+	getUserSubsiteErr     error
+	summaryErr            error
+	ownedSubsite          *Subsite
+	summaryFilterCalls    []SubsiteWithdrawalFilter
 }
 
 func newFakePayoutWithdrawalRepo() *fakePayoutWithdrawalRepo {
@@ -189,6 +190,8 @@ func (r *fakePayoutWithdrawalRepo) CreateAffiliateWithdrawalRequestAtomic(_ cont
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.createCallCount++
+	inCopy := input
+	r.lastAffiliateCreateIn = &inCopy
 	if input.IdempotencyKey != "" {
 		if existingID, ok := r.idempotencyIndex[input.IdempotencyKey]; ok {
 			ex := r.affiliateRequests[existingID]
@@ -217,6 +220,13 @@ func (r *fakePayoutWithdrawalRepo) CreateAffiliateWithdrawalRequestAtomic(_ cont
 	r.nextID++
 	amtF, _ := input.Amount.Float64()
 	now := time.Now().UTC()
+	status := WithdrawalStatusPending
+	var reviewedAt *time.Time
+	if input.AutoApprove {
+		status = WithdrawalStatusApproved
+		ts := now
+		reviewedAt = &ts
+	}
 	req := &SubsiteWithdrawalRequest{
 		ID:                  r.nextID,
 		RequestNo:           input.RequestNo,
@@ -228,7 +238,9 @@ func (r *fakePayoutWithdrawalRepo) CreateAffiliateWithdrawalRequestAtomic(_ cont
 		SnapshotUSDTAddress: acc.USDTAddress,
 		SnapshotUSDTLabel:   acc.USDTLabel,
 		OwnerNote:           input.OwnerNote,
-		Status:              WithdrawalStatusPending,
+		Status:              status,
+		ReviewedBy:          nil,
+		ReviewedAt:          reviewedAt,
 		CreatedAt:           now,
 		UpdatedAt:           now,
 	}
@@ -867,4 +879,108 @@ func TestAffiliateWithdrawal_ReplaySurfacesSummaryErrorAndListSurvivesThawError(
 	replay, err := consoleSvc.buildAffiliateReplayResult(ctx, pRepo, &totpUserRepo.user, pRepo.affiliateRequests[1001])
 	require.Nil(t, replay)
 	require.Error(t, err)
+}
+
+func TestWithdrawalAutoApprove_ConfigDefaultsIndependenceAndPropagation(t *testing.T) {
+	ctx := context.Background()
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeyAffiliateWithdrawalEnabled: "true",
+		SettingKeyTotpEnabled:                "true",
+	}}
+	cfg := &config.Config{}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	_, totpSvc, totpUserRepo, _ := newCryptoSecurityTestServices(t, true)
+	totpUserRepo.user.ID = 88
+	totpUserRepo.user.Email = "autoapprove@example.test"
+	totpUserRepo.user.TotpEnabled = true
+	totpSvc.settingService = settingSvc
+	totpSvc.SetPasskeyRepository(&factorPolicyPasskeyRepo{})
+
+	pRepo := newFakePayoutWithdrawalRepo()
+	pRepo.userAccounts[88] = &SubsitePayoutAccount{
+		UserID:      88,
+		USDTNetwork: PayoutUSDTNetworkTRC20,
+		USDTAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+		USDTLabel:   "Primary",
+	}
+	subSvc := NewSubsiteService(pRepo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, totpUserRepo, nil, nil, nil, nil, totpSvc, nil, &payoutAuthCacheRecorder{}, settingSvc)
+
+	// 1. Both auto-approve switches default to false (including nil SettingService).
+	var nilSettingSvc *SettingService
+	require.False(t, nilSettingSvc.IsAffiliateWithdrawalAutoApprove(ctx))
+	initCfg, err := consoleSvc.AdminGetWithdrawalConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, initCfg.AffiliateWithdrawalAutoApprove)
+	require.False(t, initCfg.SubsiteWithdrawalAutoApprove)
+	subSelfCfg, err := subSvc.ResolveSelfApplyConfigStrict(ctx)
+	require.NoError(t, err)
+	require.False(t, subSelfCfg.WithdrawalAutoApprove)
+
+	// 2. Enabling ONLY affiliate_withdrawal_auto_approve affects affiliate submit but NOT subsite submit.
+	tVal, fVal := true, false
+	updatedCfg, err := consoleSvc.AdminUpdateWithdrawalConfig(ctx, AdminWithdrawalConfigUpdate{
+		AffiliateWithdrawalAutoApprove: &tVal,
+	})
+	require.NoError(t, err)
+	require.True(t, updatedCfg.AffiliateWithdrawalAutoApprove)
+	require.False(t, updatedCfg.SubsiteWithdrawalAutoApprove)
+
+	affRes, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 88, CreateAffiliateWithdrawalInput{
+		Amount:       20,
+		PayoutMethod: PayoutMethodUSDT,
+	}, func() bool { return true })
+	require.NoError(t, err)
+	require.NotNil(t, pRepo.lastAffiliateCreateIn)
+	require.True(t, pRepo.lastAffiliateCreateIn.AutoApprove)
+	require.Equal(t, WithdrawalStatusApproved, affRes.Withdrawal.Status)
+	require.Nil(t, affRes.Withdrawal.ReviewedBy)
+	require.NotNil(t, affRes.Withdrawal.ReviewedAt)
+
+	subsite := &Subsite{ID: 1, OwnerUserID: 88, Status: SubsiteStatusActive}
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:       20,
+		PayoutMethod: SubsitePayoutMethodUSDT,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, pRepo.lastCreateInput)
+	require.False(t, pRepo.lastCreateInput.AutoApprove, "subsite auto-approve must stay false when only affiliate auto-approve is true")
+
+	// 3. Flip: disable affiliate, enable subsite via AdminUpdateWithdrawalConfig -> only subsite auto-approves.
+	updatedCfg, err = consoleSvc.AdminUpdateWithdrawalConfig(ctx, AdminWithdrawalConfigUpdate{
+		AffiliateWithdrawalAutoApprove: &fVal,
+		SubsiteWithdrawalAutoApprove:   &tVal,
+	})
+	require.NoError(t, err)
+	require.False(t, updatedCfg.AffiliateWithdrawalAutoApprove)
+	require.True(t, updatedCfg.SubsiteWithdrawalAutoApprove)
+
+	subSelfCfg, err = subSvc.ResolveSelfApplyConfigStrict(ctx)
+	require.NoError(t, err)
+	require.True(t, subSelfCfg.WithdrawalAutoApprove)
+
+	affRes2, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 88, CreateAffiliateWithdrawalInput{
+		Amount:       15,
+		PayoutMethod: PayoutMethodUSDT,
+	}, func() bool { return true })
+	require.NoError(t, err)
+	require.False(t, pRepo.lastAffiliateCreateIn.AutoApprove)
+	require.Equal(t, WithdrawalStatusPending, affRes2.Withdrawal.Status)
+
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:       20,
+		PayoutMethod: SubsitePayoutMethodUSDT,
+	})
+	require.NoError(t, err)
+	require.True(t, pRepo.lastCreateInput.AutoApprove)
+
+	// 4. Updating via SubsiteService.UpdateAdminSubsiteConfig syncs with AdminGetWithdrawalConfig.
+	subCfgRes, err := subSvc.UpdateAdminSubsiteConfig(ctx, nil, SubsiteSelfApplyConfigUpdate{
+		WithdrawalAutoApprove: &fVal,
+	})
+	require.NoError(t, err)
+	require.False(t, subCfgRes.SelfApplyConfig.WithdrawalAutoApprove)
+	finalCfg, err := consoleSvc.AdminGetWithdrawalConfig(ctx)
+	require.NoError(t, err)
+	require.False(t, finalCfg.SubsiteWithdrawalAutoApprove)
 }

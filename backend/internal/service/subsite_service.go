@@ -737,6 +737,7 @@ type SubsiteSelfApplyConfig struct {
 	MinTotalRecharged           float64 `json:"min_total_recharged"`
 	BalanceFee                  float64 `json:"balance_fee"`
 	MinWithdrawalAmount         float64 `json:"min_withdrawal_amount"`
+	WithdrawalAutoApprove       bool    `json:"withdrawal_auto_approve"`
 	DefaultRebateMode           string  `json:"default_rebate_mode"`
 	DefaultCommissionFreezeDays int     `json:"default_commission_freeze_days"`
 }
@@ -747,6 +748,7 @@ type SubsiteSelfApplyConfigUpdate struct {
 	MinTotalRecharged           *float64
 	BalanceFee                  *float64
 	MinWithdrawalAmount         *float64
+	WithdrawalAutoApprove       *bool
 	DefaultRebateMode           *string
 	DefaultCommissionFreezeDays *int
 }
@@ -1340,6 +1342,23 @@ func (s *SubsiteService) ResolveMinWithdrawalAmountStrict(ctx context.Context) (
 	return parseSubsiteMinWithdrawalSetting(raw), nil
 }
 
+// ResolveWithdrawalAutoApproveStrict reads whether new subsite commission
+// withdrawal requests automatically pass first-gate review into status='approved'
+// (funds remain frozen for manual payout; defaults to false, fail-closed).
+func (s *SubsiteService) ResolveWithdrawalAutoApproveStrict(ctx context.Context) (bool, error) {
+	if s == nil || s.settingService == nil {
+		return SubsiteDefaultWithdrawalAutoApprove, nil
+	}
+	raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteWithdrawalAutoApprove)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return SubsiteDefaultWithdrawalAutoApprove, nil
+	}
+	return isTrueSettingValue(raw), nil
+}
+
 func parseSubsiteDefaultRebateModeSetting(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -1397,6 +1416,7 @@ func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (Subs
 		MinTotalRecharged:           SubsiteDefaultApplyMinTotalRecharged,
 		BalanceFee:                  SubsiteDefaultApplyBalanceFee,
 		MinWithdrawalAmount:         SubsiteDefaultMinWithdrawalAmount,
+		WithdrawalAutoApprove:       SubsiteDefaultWithdrawalAutoApprove,
 		DefaultRebateMode:           SubsiteDefaultRebateMode,
 		DefaultCommissionFreezeDays: SubsiteDefaultCommissionFreezeDay,
 	}
@@ -1427,6 +1447,11 @@ func (s *SubsiteService) ResolveSelfApplyConfigStrict(ctx context.Context) (Subs
 		return out, err
 	} else if found {
 		out.MinWithdrawalAmount = parseSubsiteMinWithdrawalSetting(raw)
+	}
+	if raw, found, err := s.readRawSubsiteSetting(ctx, SettingKeySubsiteWithdrawalAutoApprove); err != nil {
+		return out, err
+	} else if found {
+		out.WithdrawalAutoApprove = isTrueSettingValue(raw)
 	}
 	defaultRebateMode, defaultFreezeDays, err := s.ResolveNewSubsiteDefaultsStrict(ctx)
 	if err != nil {
@@ -1551,8 +1576,8 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 	var selfApplyCfg SubsiteSelfApplyConfig
 	if selfApply.SelfApplyEnabled == nil || selfApply.AutoApprove == nil ||
 		selfApply.MinTotalRecharged == nil || selfApply.BalanceFee == nil ||
-		selfApply.MinWithdrawalAmount == nil || selfApply.DefaultRebateMode == nil ||
-		selfApply.DefaultCommissionFreezeDays == nil {
+		selfApply.MinWithdrawalAmount == nil || selfApply.WithdrawalAutoApprove == nil ||
+		selfApply.DefaultRebateMode == nil || selfApply.DefaultCommissionFreezeDays == nil {
 		var err error
 		selfApplyCfg, err = s.ResolveSelfApplyConfigStrict(ctx)
 		if err != nil {
@@ -1604,6 +1629,10 @@ func (s *SubsiteService) UpdateAdminSubsiteConfigWithWildcard(
 		dec := decimal.NewFromFloat(*selfApply.MinWithdrawalAmount).Truncate(2)
 		selfApplyCfg.MinWithdrawalAmount, _ = dec.Float64()
 		updates[SettingKeySubsiteMinWithdrawalAmount] = dec.String()
+	}
+	if selfApply.WithdrawalAutoApprove != nil {
+		selfApplyCfg.WithdrawalAutoApprove = *selfApply.WithdrawalAutoApprove
+		updates[SettingKeySubsiteWithdrawalAutoApprove] = strconv.FormatBool(*selfApply.WithdrawalAutoApprove)
 	}
 	if selfApply.DefaultRebateMode != nil {
 		m := strings.TrimSpace(*selfApply.DefaultRebateMode)

@@ -207,31 +207,56 @@ func TestAdminSubsiteWithdrawalHandler_EndpointsAndConfigMinWithdrawal(t *testin
 	})
 	r.GET("/config", h.GetConfig)
 	r.PUT("/config", h.UpdateConfig)
+	r.GET("/withdrawals/config", h.GetWithdrawalConfig)
+	r.PUT("/withdrawals/config", h.UpdateWithdrawalConfig)
 	r.GET("/withdrawals", h.ListWithdrawals)
 	r.GET("/withdrawals/:id/alipay-qr", h.GetWithdrawalAlipayQR)
 	r.POST("/withdrawals/:id/approve", h.ApproveWithdrawal)
 	r.POST("/withdrawals/:id/mark-paid", h.MarkWithdrawalPaid)
 	r.POST("/withdrawals/:id/reject", h.RejectWithdrawal)
 
-	// 1. GET/PUT /config exposes & updates min_withdrawal_amount
+	// 1. GET/PUT /config exposes & updates min_withdrawal_amount and withdrawal_auto_approve
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/config", nil))
 	require.Equal(t, http.StatusOK, w.Code)
 	var cfgResp struct {
 		Data struct {
-			MinWithdrawalAmount float64 `json:"min_withdrawal_amount"`
+			MinWithdrawalAmount   float64 `json:"min_withdrawal_amount"`
+			WithdrawalAutoApprove bool    `json:"withdrawal_auto_approve"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &cfgResp))
 	require.InDelta(t, 10.0, cfgResp.Data.MinWithdrawalAmount, 1e-9)
+	require.False(t, cfgResp.Data.WithdrawalAutoApprove)
 
 	uw := httptest.NewRecorder()
-	ureq := httptest.NewRequest(http.MethodPut, "/config", bytes.NewBufferString(`{"min_withdrawal_amount":25.5}`))
+	ureq := httptest.NewRequest(http.MethodPut, "/config", bytes.NewBufferString(`{"min_withdrawal_amount":25.5,"withdrawal_auto_approve":true}`))
 	ureq.Header.Set("Content-Type", "application/json")
 	r.ServeHTTP(uw, ureq)
 	require.Equal(t, http.StatusOK, uw.Code)
 	require.NoError(t, json.Unmarshal(uw.Body.Bytes(), &cfgResp))
 	require.InDelta(t, 25.5, cfgResp.Data.MinWithdrawalAmount, 1e-9)
+	require.True(t, cfgResp.Data.WithdrawalAutoApprove)
+
+	// 1b. GET/PUT /withdrawals/config exposes & updates both auto-approve switches independently
+	wcfg := httptest.NewRecorder()
+	r.ServeHTTP(wcfg, httptest.NewRequest(http.MethodGet, "/withdrawals/config", nil))
+	require.Equal(t, http.StatusOK, wcfg.Code)
+	var wdCfgResp struct {
+		Data service.AdminWithdrawalConfig `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(wcfg.Body.Bytes(), &wdCfgResp))
+	require.False(t, wdCfgResp.Data.AffiliateWithdrawalAutoApprove)
+	require.True(t, wdCfgResp.Data.SubsiteWithdrawalAutoApprove)
+
+	wcfgPut := httptest.NewRecorder()
+	wcfgReq := httptest.NewRequest(http.MethodPut, "/withdrawals/config", bytes.NewBufferString(`{"affiliate_withdrawal_auto_approve":true,"subsite_withdrawal_auto_approve":false}`))
+	wcfgReq.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(wcfgPut, wcfgReq)
+	require.Equal(t, http.StatusOK, wcfgPut.Code)
+	require.NoError(t, json.Unmarshal(wcfgPut.Body.Bytes(), &wdCfgResp))
+	require.True(t, wdCfgResp.Data.AffiliateWithdrawalAutoApprove)
+	require.False(t, wdCfgResp.Data.SubsiteWithdrawalAutoApprove)
 
 	// 2. GET /withdrawals returns items + summary + effective clamped page_size
 	lw := httptest.NewRecorder()

@@ -500,27 +500,41 @@ func TestUpdateSettingsTicketMinBalanceAndDailyLimit(t *testing.T) {
 
 func TestUpdateSettingsAffiliateWithdrawalOmittedDoesNotClobberAndExplicitWrites(t *testing.T) {
 	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
-		service.SettingKeyAffiliateWithdrawalEnabled:   "true",
-		service.SettingKeyAffiliateMinWithdrawalAmount: "25",
+		service.SettingKeyAffiliateWithdrawalEnabled:     "true",
+		service.SettingKeyAffiliateWithdrawalAutoApprove: "true",
+		service.SettingKeyAffiliateMinWithdrawalAmount:   "25",
 	})
 
-	// 1. Unrelated PUT /api/v1/admin/settings omitting both pointer fields MUST NOT
-	// include either key in the persisted batch (never clobbers concurrent /admin/withdrawals/config writes).
+	// 1. Unrelated PUT /api/v1/admin/settings omitting all withdrawal pointer fields MUST NOT
+	// include any of them in the persisted batch (never clobbers concurrent /admin/withdrawals/config writes).
 	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Updated"}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateWithdrawalEnabled)
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateWithdrawalAutoApprove)
 	require.NotContains(t, repo.lastUpdates, service.SettingKeyAffiliateMinWithdrawalAmount)
 	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "true", repo.values[service.SettingKeyAffiliateWithdrawalAutoApprove])
 	require.Equal(t, "25", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
 
 	// 2. Explicit false and valid min amount ARE written.
 	rec = doUpdateSettings(t, h, map[string]any{
-		"affiliate_withdrawal_enabled":    false,
-		"affiliate_min_withdrawal_amount": 15.5,
+		"affiliate_withdrawal_enabled":      false,
+		"affiliate_withdrawal_auto_approve": false,
+		"affiliate_min_withdrawal_amount":   15.5,
 	}, nil)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "false", repo.lastUpdates[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "false", repo.lastUpdates[service.SettingKeyAffiliateWithdrawalAutoApprove])
 	require.Equal(t, "15.5", repo.lastUpdates[service.SettingKeyAffiliateMinWithdrawalAmount])
 	require.Equal(t, "false", repo.values[service.SettingKeyAffiliateWithdrawalEnabled])
+	require.Equal(t, "false", repo.values[service.SettingKeyAffiliateWithdrawalAutoApprove])
 	require.Equal(t, "15.5", repo.values[service.SettingKeyAffiliateMinWithdrawalAmount])
+
+	// 3. Audit diff tracks affiliate_withdrawal_auto_approve transitions.
+	changed := diffSettings(
+		&service.SystemSettings{AffiliateWithdrawalAutoApprove: false},
+		&service.SystemSettings{AffiliateWithdrawalAutoApprove: true},
+		nil, nil, UpdateSettingsRequest{},
+	)
+	require.Contains(t, changed, "affiliate_withdrawal_auto_approve")
 }

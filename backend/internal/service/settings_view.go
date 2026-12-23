@@ -179,21 +179,22 @@ type SystemSettings struct {
 	TicketMinBalance            float64 // minimum RMB balance required to create a support ticket (0 = disabled)
 	TicketDailyLimit            int     // max tickets per user per day in Asia/Shanghai (0 = unlimited)
 
-	DefaultConcurrency           int
-	DefaultBalance               float64
-	RiskControlEnabled           bool
-	CyberSessionBlockEnabled     bool
-	CyberSessionBlockTTLSeconds  int
-	AffiliateEnabled             bool
-	AffiliateWithdrawalEnabled   bool
-	AffiliateMinWithdrawalAmount float64
-	AffiliateRebateRate          float64
-	AffiliateRebateFreezeHours   int
-	AffiliateRebateDurationDays  int
-	AffiliateRebatePerInviteeCap float64
-	AdminRechargeRebateEnabled   bool
-	DefaultUserRPMLimit          int
-	DefaultSubscriptions         []DefaultSubscriptionSetting
+	DefaultConcurrency             int
+	DefaultBalance                 float64
+	RiskControlEnabled             bool
+	CyberSessionBlockEnabled       bool
+	CyberSessionBlockTTLSeconds    int
+	AffiliateEnabled               bool
+	AffiliateWithdrawalEnabled     bool
+	AffiliateWithdrawalAutoApprove bool
+	AffiliateMinWithdrawalAmount   float64
+	AffiliateRebateRate            float64
+	AffiliateRebateFreezeHours     int
+	AffiliateRebateDurationDays    int
+	AffiliateRebatePerInviteeCap   float64
+	AdminRechargeRebateEnabled     bool
+	DefaultUserRPMLimit            int
+	DefaultSubscriptions           []DefaultSubscriptionSetting
 
 	// Model fallback configuration
 	EnableModelFallback      bool   `json:"enable_model_fallback"`

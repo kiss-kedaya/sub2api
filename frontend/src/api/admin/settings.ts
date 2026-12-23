@@ -446,6 +446,7 @@ export interface SystemSettings {
   affiliate_rebate_per_invitee_cap: number;
   affiliate_admin_recharge_enabled: boolean;
   affiliate_withdrawal_enabled?: boolean;
+  affiliate_withdrawal_auto_approve?: boolean;
   affiliate_min_withdrawal_amount?: number;
   default_concurrency: number;
   default_user_rpm_limit: number;
@@ -846,6 +847,7 @@ export interface UpdateSettingsRequest {
   affiliate_rebate_per_invitee_cap?: number;
   affiliate_admin_recharge_enabled?: boolean;
   affiliate_withdrawal_enabled?: boolean;
+  affiliate_withdrawal_auto_approve?: boolean;
   affiliate_min_withdrawal_amount?: number;
   default_concurrency?: number;
   default_user_rpm_limit?: number;

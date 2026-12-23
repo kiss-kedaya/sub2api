@@ -451,9 +451,10 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ModelPlazaRequireAuth: settings.ModelPlazaRequireAuth,
 		ModelPlazaDescription: settings.ModelPlazaDescription,
 
-		AffiliateEnabled:             settings.AffiliateEnabled,
-		AffiliateWithdrawalEnabled:   settings.AffiliateWithdrawalEnabled,
-		AffiliateMinWithdrawalAmount: settings.AffiliateMinWithdrawalAmount,
+		AffiliateEnabled:               settings.AffiliateEnabled,
+		AffiliateWithdrawalEnabled:     settings.AffiliateWithdrawalEnabled,
+		AffiliateWithdrawalAutoApprove: settings.AffiliateWithdrawalAutoApprove,
+		AffiliateMinWithdrawalAmount:   settings.AffiliateMinWithdrawalAmount,
 
 		AccountSchedulingThresholds:     settings.AccountSchedulingThresholds,
 		AllowUserViewErrorRequests:      settings.AllowUserViewErrorRequests,

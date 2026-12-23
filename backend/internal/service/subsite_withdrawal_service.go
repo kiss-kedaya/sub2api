@@ -224,6 +224,7 @@ type CreateSubsiteWithdrawalAtomicInput struct {
 	PayoutMethod          string
 	OwnerNote             string
 	ExpectedPayoutVersion string
+	AutoApprove           bool
 }
 
 type CreateSubsiteWithdrawalAtomicResult struct {
@@ -818,6 +819,10 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 		return nil, err
 	}
 	minDec := decimal.NewFromFloat(minAmount).Truncate(2)
+	autoApprove, err := s.subsiteService.ResolveWithdrawalAutoApproveStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	method, err := NormalizeSubsitePayoutMethod(input.PayoutMethod)
 	if err != nil {
@@ -856,6 +861,7 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 		PayoutMethod:          method,
 		OwnerNote:             ownerNote,
 		ExpectedPayoutVersion: expectedVersion,
+		AutoApprove:           autoApprove,
 	})
 	if err != nil {
 		return nil, err
