@@ -112,9 +112,9 @@ export interface DepositInfo {
   // the client would reject deposits the backend would have credited.
   credit_min_amount?: number | null
   credit_max_amount?: number | null
-  // Stablecoin conversion rate origin ("custom" fixed rate or "okx_c2c" lowest-10 average).
+  // Stablecoin conversion rate origin ("custom" fixed rate or "okx_c2c" Binance & OKX lowest-5 avg).
   rate_source?: 'custom' | 'okx_c2c'
-  // RFC3339 timestamp when the cached OKX C2C rate was last observed.
+  // RFC3339 timestamp when the cached Binance & OKX C2C rate was last observed.
   rate_updated_at?: string
   // Optional extra bonus percentage applied on top of the base rate (e.g. 1 => +1%).
   bonus_percent?: number

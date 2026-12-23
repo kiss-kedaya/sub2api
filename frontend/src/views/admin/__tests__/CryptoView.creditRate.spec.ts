@@ -53,6 +53,7 @@ const makeConfig = () => ({
   credit_bonus_percent: 0,
   credit_rate_mode: 'custom' as 'custom' | 'okx_c2c',
   okx_c2c_price_url: '',
+  binance_c2c_price_url: '',
   native_price_url: ''
 })
 
@@ -83,6 +84,10 @@ beforeEach(() => {
             bonus_percent: bonusPercent,
             base_rate: baseRate,
             effective_rate: effectiveRate,
+            okx_rate: refresh ? 6.64 : 6.622,
+            binance_rate: refresh ? 6.63 : 6.612,
+            okx_sample_count: 5,
+            binance_sample_count: 5,
             source: 'okx_c2c',
             cached: !refresh,
             cache_ttl_seconds: 600,
@@ -197,6 +202,8 @@ describe('CryptoView credit rate configuration', () => {
       params: { mode: 'okx_c2c' }
     }))
     expect(wrapper.get('[data-testid="crypto-credit-rate-value"]').text()).toContain('"rate":"6.617"')
+    expect(wrapper.get('[data-testid="crypto-credit-rate-exchange-breakdown"]').text()).toContain('admin.crypto.creditRateBreakdownBinance{"count":5,"rate":"6.612"}')
+    expect(wrapper.get('[data-testid="crypto-credit-rate-exchange-breakdown"]').text()).toContain('admin.crypto.creditRateBreakdownOkx{"count":5,"rate":"6.622"}')
     expect(wrapper.get('[data-testid="crypto-credit-rate-samples"]').text()).toContain('#1 · 6.61')
     expect(wrapper.get('[data-testid="crypto-credit-rate-samples"]').text()).toContain('#10 · 6.62')
     expect(wrapper.find('[data-testid="crypto-credit-rate-unsaved"]').exists()).toBe(true)
@@ -238,6 +245,21 @@ describe('CryptoView credit rate configuration', () => {
     await flushPromises()
     expect(mocks.put).toHaveBeenCalledTimes(1)
 
+    // Saving binance_c2c_price_url requires 2FA and clearing it preserves stored URL
+    const binanceInput = wrapper.get('[data-testid="crypto-binance-c2c-url"]')
+    await binanceInput.setValue('https://mirror.example.com/binance/search')
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    expect(mocks.put).toHaveBeenLastCalledWith(
+      expect.any(String),
+      { binance_c2c_price_url: 'https://mirror.example.com/binance/search' },
+      expect.anything()
+    )
+    await binanceInput.setValue('   ')
+    await wrapper.get('.crypto-view__save-bar button').trigger('click')
+    await flushPromises()
+    expect(mocks.put).toHaveBeenCalledTimes(2)
+
     // Corrupting custom multiplier and switching back to okx_c2c still blocks invalid multiplier patch
     const select = wrapper.get('[data-testid="crypto-credit-rate-mode"]')
     await select.setValue('custom')
@@ -248,7 +270,7 @@ describe('CryptoView credit rate configuration', () => {
     await wrapper.get('.crypto-view__save-bar button').trigger('click')
     await flushPromises()
     expect(mocks.showError).toHaveBeenCalledWith('admin.crypto.creditRateCustomInputInvalid')
-    expect(mocks.put).toHaveBeenCalledTimes(1)
+    expect(mocks.put).toHaveBeenCalledTimes(2)
   })
 
   it('configures deposit bonus percent via preset and input, previews live for both modes, validates bounds, and requires 2FA', async () => {

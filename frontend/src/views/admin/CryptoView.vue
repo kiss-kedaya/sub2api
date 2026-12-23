@@ -268,21 +268,37 @@
                       class="w-full sm:w-40"
                     />
                   </UFormField>
-                  <UFormField
-                    v-else
-                    :label="t('admin.crypto.okxC2cPriceUrl')"
-                    :description="t('admin.crypto.okxC2cPriceUrlHint')"
-                    class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
-                    :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
-                  >
-                    <UInput
-                      v-model="config.okx_c2c_price_url"
-                      data-testid="crypto-okx-c2c-url"
-                      type="url"
-                      placeholder="https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=sell"
-                      class="w-full min-w-0 max-w-full"
-                    />
-                  </UFormField>
+                  <template v-else>
+                    <UFormField
+                      :label="t('admin.crypto.binanceC2cPriceUrl')"
+                      :description="t('admin.crypto.binanceC2cPriceUrlHint')"
+                      class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
+                      :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
+                    >
+                      <UInput
+                        v-model="config.binance_c2c_price_url"
+                        data-testid="crypto-binance-c2c-url"
+                        type="url"
+                        placeholder="https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
+                        class="w-full min-w-0 max-w-full"
+                      />
+                    </UFormField>
+                    <USeparator />
+                    <UFormField
+                      :label="t('admin.crypto.okxC2cPriceUrl')"
+                      :description="t('admin.crypto.okxC2cPriceUrlHint')"
+                      class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
+                      :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
+                    >
+                      <UInput
+                        v-model="config.okx_c2c_price_url"
+                        data-testid="crypto-okx-c2c-url"
+                        type="url"
+                        placeholder="https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=sell"
+                        class="w-full min-w-0 max-w-full"
+                      />
+                    </UFormField>
+                  </template>
                   <USeparator />
                   <UFormField
                     :label="t('admin.crypto.creditBonusPercent')"
@@ -412,6 +428,13 @@
                           data-testid="crypto-credit-rate-bonus-breakdown"
                         >
                           {{ okxBonusBreakdownText }}
+                        </p>
+                        <p
+                          v-if="exchangeBreakdownText"
+                          class="text-xs tabular-nums text-toned"
+                          data-testid="crypto-credit-rate-exchange-breakdown"
+                        >
+                          {{ exchangeBreakdownText }}
                         </p>
                         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted">
                           <span v-if="creditRatePreview?.sample_count">
@@ -2616,6 +2639,25 @@ const okxBonusBreakdownText = computed(() => {
   })
 })
 
+const exchangeBreakdownText = computed(() => {
+  const preview = creditRatePreview.value
+  if (!preview || preview.mode !== 'okx_c2c') return ''
+  const parts: string[] = []
+  if (typeof preview.binance_rate === 'number' && Number.isFinite(preview.binance_rate) && preview.binance_rate > 0) {
+    parts.push(t('admin.crypto.creditRateBreakdownBinance', {
+      count: preview.binance_sample_count ?? 5,
+      rate: formatCreditRate(preview.binance_rate)
+    }))
+  }
+  if (typeof preview.okx_rate === 'number' && Number.isFinite(preview.okx_rate) && preview.okx_rate > 0) {
+    parts.push(t('admin.crypto.creditRateBreakdownOkx', {
+      count: preview.okx_sample_count ?? 5,
+      rate: formatCreditRate(preview.okx_rate)
+    }))
+  }
+  return parts.join(' · ')
+})
+
 async function loadCreditRatePreview(options?: { mode?: CreditRateMode; refresh?: boolean }) {
   const mode = options?.mode ?? config.value?.credit_rate_mode ?? 'custom'
   const seq = ++creditRateRequestSeq
@@ -2876,6 +2918,7 @@ async function loadConfig() {
       credit_bonus_percent: loaded.credit_bonus_percent ?? 0,
       credit_rate_mode: loaded.credit_rate_mode === 'okx_c2c' ? 'okx_c2c' : 'custom',
       okx_c2c_price_url: loaded.okx_c2c_price_url ?? '',
+      binance_c2c_price_url: loaded.binance_c2c_price_url ?? '',
       native_price_url: loaded.native_price_url ?? '',
       sweep_auto: loaded.sweep_auto ?? false,
       auto_gas_on_deposit: loaded.auto_gas_on_deposit ?? true,
@@ -2940,6 +2983,7 @@ const RISKY_FIELDS: Array<{ key: keyof CryptoConfig; label: string }> = [
   { key: 'credit_multiplier', label: 'admin.crypto.creditMultiplier' },
   { key: 'credit_bonus_percent', label: 'admin.crypto.creditBonusPercent' },
   { key: 'okx_c2c_price_url', label: 'admin.crypto.okxC2cPriceUrl' },
+  { key: 'binance_c2c_price_url', label: 'admin.crypto.binanceC2cPriceUrl' },
   { key: 'native_price_url', label: 'admin.crypto.nativePriceUrl' },
   { key: 'chains', label: 'admin.crypto.chains' },
   { key: 'rpc', label: 'admin.crypto.rpc' },
@@ -2969,7 +3013,7 @@ function normalizeFieldForDiff(cfg: CryptoConfig, key: keyof CryptoConfig): unkn
   if (key === 'confirmations') return sanitizeNonNegativeIntMap(cfg[key])
   if (key === 'scan_interval_by_chain') return sanitizePositiveIntMap(cfg[key])
   if (key === 'hot_wallet_solana') return String(cfg[key] ?? '').trim()
-  if (key === 'okx_c2c_price_url') return String(cfg[key] ?? '').trim()
+  if (key === 'okx_c2c_price_url' || key === 'binance_c2c_price_url') return String(cfg[key] ?? '').trim()
   if (key === 'credit_bonus_percent' || key === 'credit_multiplier') {
     const raw = cfg[key] as unknown
     if (key === 'credit_bonus_percent' && raw === undefined) return 0
@@ -3154,8 +3198,8 @@ async function saveConfig() {
       configSaved.value = true
       // Stored, but a sweep or scan in progress delays the apply. It is not a failure.
       if (!result.applied) appStore.showInfo(t('admin.crypto.saveApplyDeferred'), 10000)
-      if (snapshot.credit_rate_mode === 'okx_c2c' && ('credit_rate_mode' in patch || 'okx_c2c_price_url' in patch || 'credit_bonus_percent' in patch)) {
-        void loadCreditRatePreview({ mode: 'okx_c2c', refresh: 'okx_c2c_price_url' in patch })
+      if (snapshot.credit_rate_mode === 'okx_c2c' && ('credit_rate_mode' in patch || 'okx_c2c_price_url' in patch || 'binance_c2c_price_url' in patch || 'credit_bonus_percent' in patch)) {
+        void loadCreditRatePreview({ mode: 'okx_c2c', refresh: 'okx_c2c_price_url' in patch || 'binance_c2c_price_url' in patch })
       }
       await loadWalletStatus()
     }
@@ -3181,7 +3225,7 @@ function buildConfigPatch(): CryptoConfigPatch {
     // configured endpoints when another setting is saved.
     if (key === 'hot_index' || key === 'rpc_configured' || (key === 'rpc' && !rpcUnlocked.value)) continue
     // A blank feed URL preserves the currently stored endpoint, matching the hint copy.
-    if (key === 'okx_c2c_price_url' && !String(after[key] ?? '').trim()) continue
+    if ((key === 'okx_c2c_price_url' || key === 'binance_c2c_price_url') && !String(after[key] ?? '').trim()) continue
     const nextVal = normalizeFieldForDiff(after, key)
     const prevVal = normalizeFieldForDiff(before, key)
     if (JSON.stringify(prevVal) !== JSON.stringify(nextVal)) {
