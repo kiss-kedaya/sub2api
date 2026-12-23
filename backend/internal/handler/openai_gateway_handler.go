@@ -742,16 +742,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	//   - L2-SinglePass: gateway_staged + <=180s PR-3 single-pass FFmpeg bridge
 	//   - Client Bridge: execution:"client" bidirectional protocol bridge (no FFmpeg)
 	var (
-		stagedVideoExpanded       bool
-		stagedVideoHasAudio       bool
-		mediaInputTokenFloor      int
-		origBodyBytes             = len(body)
-		upstreamVideoBridgeActive bool
-		stagedUpstreamRecord      *service.OpenAIFileRecord
-		agenticVideoSession       *service.OpenAIVideoAgenticSession
-		clientVideoBridgeInbound  *service.ClientVideoBridgeInboundResult
-		clientVideoBridgeActive   bool
-		canonicalPreClientBody    []byte
+		stagedVideoExpanded             bool
+		stagedVideoHasAudio             bool
+		stagedVideoFrameCount           int
+		mediaInputTokenFloor            int
+		origBodyBytes                   = len(body)
+		upstreamVideoBridgeActive       bool
+		stagedUpstreamRecord            *service.OpenAIFileRecord
+		agenticVideoSession             *service.OpenAIVideoAgenticSession
+		clientVideoBridgeInbound        *service.ClientVideoBridgeInboundResult
+		clientVideoBridgeActive         bool
+		canonicalPreClientBody          []byte
+		videoBridgeAudioFallbackApplied bool
 	)
 	defer func() {
 		if agenticVideoSession != nil {
@@ -770,7 +772,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			stagedUpstreamRecord = pinnedFile.Record
 			pinnedFile = nil
 		} else if h.gatewayService.LocalVideoBridgeAllowed() {
-			plan, handled, planErr := h.gatewayService.PlanStagedVideoLocalRoute(c.Request.Context(), tenant, pinnedFile, body)
+			localBridgeCap := openAIResponsesRequiredCapabilityForRequest(imageIntent, true, requestPlatform)
+			omitVideoAudio, videoAudioNotice := h.gatewayService.ShouldPreemptivelyDropVideoBridgeAudio(c.Request.Context(), apiKey, reqModel, localBridgeCap)
+			plan, handled, planErr := h.gatewayService.PlanStagedVideoLocalRouteWithOptions(c.Request.Context(), tenant, pinnedFile, body, service.OpenAIVideoLocalRouteOptions{
+				OmitAudio:       omitVideoAudio,
+				AudioOmitNotice: videoAudioNotice,
+			})
 			if planErr != nil {
 				if errors.Is(planErr, context.Canceled) && c.Request.Context().Err() != nil {
 					return
@@ -808,6 +815,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				pinnedFile = nil
 				stagedVideoExpanded = true
 				stagedVideoHasAudio = expandRes.HasAudio
+				stagedVideoFrameCount = expandRes.FrameCount
 				mediaInputTokenFloor = expandRes.MediaInputTokenFloor
 				if mediaInputTokenFloor > 0 {
 					c.Request = c.Request.WithContext(service.WithMediaInputTokenFloor(c.Request.Context(), mediaInputTokenFloor))
@@ -849,7 +857,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		canonicalPreClientBody = append([]byte(nil), body...)
 		clientCap := openAIResponsesRequiredCapabilityForRequest(imageIntent, true, requestPlatform)
 		if h.gatewayService.ShouldPreemptivelyBridgeClientVideoRead(c.Request.Context(), apiKey, reqModel, clientCap) {
-			inbound, transErr := service.TranslateInboundClientVideoReadRequest(body)
+			omitClientAudio, clientAudioNotice := h.gatewayService.ShouldPreemptivelyDropVideoBridgeAudio(c.Request.Context(), apiKey, reqModel, clientCap)
+			inbound, transErr := service.TranslateInboundClientVideoReadRequestWithOptions(body, service.ClientVideoBridgeTranslateOptions{
+				OmitAudio:       omitClientAudio,
+				AudioOmitNotice: clientAudioNotice,
+			})
 			if transErr != nil {
 				h.writeOpenAIFileRoutingError(c, transErr, streamStarted)
 				return
@@ -1055,7 +1067,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			service.IsResponseCommitted(c) || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) > 0 {
 			return false, false
 		}
-		inbound, transErr := service.TranslateInboundClientVideoReadRequest(canonicalPreClientBody)
+		omitClientAudio, clientAudioNotice := h.gatewayService.ShouldPreemptivelyDropVideoBridgeAudio(c.Request.Context(), apiKey, reqModel, requiredCapability)
+		inbound, transErr := service.TranslateInboundClientVideoReadRequestWithOptions(canonicalPreClientBody, service.ClientVideoBridgeTranslateOptions{
+			OmitAudio:       omitClientAudio,
+			AudioOmitNotice: clientAudioNotice,
+		})
 		if transErr != nil {
 			h.writeOpenAIFileRoutingError(c, transErr, streamStarted)
 			return false, true
@@ -1074,16 +1090,114 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if inbound.HasAudio {
 			updatedCtx = service.WithOpenAISIWCRequiredCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityAudioVideo)
 		}
-		if inbound.MediaInputTokenFloor > 0 {
-			mediaInputTokenFloor = inbound.MediaInputTokenFloor
-			updatedCtx = service.WithMediaInputTokenFloor(updatedCtx, mediaInputTokenFloor)
-		}
+		mediaInputTokenFloor = inbound.MediaInputTokenFloor
+		updatedCtx = service.WithReplacedMediaInputTokenFloor(updatedCtx, mediaInputTokenFloor)
 		c.Request = c.Request.WithContext(updatedCtx)
 		failedAccountIDs = make(map[int64]struct{})
 		sameAccountRetryCount = make(map[int64]int)
 		lastFailoverErr = nil
 		switchCount = 0
 		budget = newFailoverBudgetForBodySize(len(body))
+		return true, false
+	}
+
+	// Dynamic single-retry frames-only fallback for video bridges carrying
+	// bridged input_audio (L2-SinglePass, L2-Agentic pre-Round-0, and Client
+	// execution:"client" bridge). Strictly never touches direct non-video audio
+	// requests, never crosses groups, and runs at most once per request.
+	canVideoBridgeAudioFallback := func() bool {
+		if !h.gatewayService.VideoBridgeDropAudioOnUnsupported() || videoBridgeAudioFallbackApplied {
+			return false
+		}
+		if service.IsResponseCommitted(c) || service.OpenAICompactKeepaliveAdjustedWrittenSize(c) > 0 {
+			return false
+		}
+		if stagedVideoExpanded && stagedVideoHasAudio {
+			return true
+		}
+		if clientVideoBridgeActive && clientVideoBridgeInbound != nil && clientVideoBridgeInbound.HasAudio && len(canonicalPreClientBody) > 0 {
+			return true
+		}
+		return false
+	}
+	activateVideoBridgeAudioFallback := func() (activated bool, wroteErr bool) {
+		if !canVideoBridgeAudioFallback() {
+			return false, false
+		}
+		videoBridgeAudioFallbackApplied = true
+		switch {
+		case stagedVideoExpanded && agenticVideoSession != nil && stagedVideoHasAudio:
+			if err := agenticVideoSession.DowngradeToFramesOnly(service.VideoBridgeAudioFallbackNotice); err != nil {
+				h.writeOpenAIFileRoutingError(c, err, streamStarted)
+				return false, true
+			}
+			stagedVideoHasAudio = false
+			body = agenticVideoSession.InitialBody
+			forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+		case stagedVideoExpanded && agenticVideoSession == nil && stagedVideoHasAudio:
+			if len(body) == 0 {
+				return false, false
+			}
+			strippedBody, strippedCount, remainingFrames, stripErr := service.StripVideoBridgeInputAudioFromBody(body, service.VideoBridgeAudioFallbackNotice)
+			if stripErr != nil {
+				h.writeOpenAIFileRoutingError(c, stripErr, streamStarted)
+				return false, true
+			}
+			if strippedCount == 0 {
+				return false, false
+			}
+			stagedVideoHasAudio = false
+			body = strippedBody
+			forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+			frameCount := stagedVideoFrameCount
+			if frameCount <= 0 {
+				frameCount = remainingFrames
+			}
+			mediaInputTokenFloor = service.ComputeVideoBridgeMediaInputTokenFloor(frameCount, false, 0)
+		case clientVideoBridgeActive && clientVideoBridgeInbound != nil && clientVideoBridgeInbound.HasAudio:
+			inbound, transErr := service.TranslateInboundClientVideoReadRequestWithOptions(canonicalPreClientBody, service.ClientVideoBridgeTranslateOptions{
+				OmitAudio:       true,
+				AudioOmitNotice: service.VideoBridgeAudioFallbackNotice,
+			})
+			if transErr != nil {
+				h.writeOpenAIFileRoutingError(c, transErr, streamStarted)
+				return false, true
+			}
+			if !inbound.AudioDropped {
+				return false, false
+			}
+			clientVideoBridgeInbound = inbound
+			body = inbound.TranslatedBody
+			forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+			mediaInputTokenFloor = inbound.MediaInputTokenFloor
+		default:
+			return false, false
+		}
+
+		updatedCtx := service.WithoutOpenAISIWCCapabilityMask(c.Request.Context(), service.OpenAISIWCCapabilityAudioVideo)
+		updatedCtx = service.WithReplacedMediaInputTokenFloor(updatedCtx, mediaInputTokenFloor)
+		c.Request = c.Request.WithContext(updatedCtx)
+		// Pin the single frames-only retry strictly to the current group (never cross-group fallback).
+		if apiKey != nil && len(apiKey.RouteGroupIDs) > 0 {
+			pinned := *apiKey
+			if apiKey.GroupID != nil && *apiKey.GroupID > 0 {
+				pinned.RouteGroupIDs = []int64{*apiKey.GroupID}
+			} else {
+				pinned.RouteGroupIDs = []int64{apiKey.RouteGroupIDs[0]}
+			}
+			apiKey = &pinned
+		}
+		failedAccountIDs = make(map[int64]struct{})
+		sameAccountRetryCount = make(map[int64]int)
+		lastFailoverErr = nil
+		switchCount = 0
+		budget = newFailoverBudgetForBodySize(len(body))
+		reqLog.Info("openai.video_bridge_audio_fallback_activated",
+			zap.Bool("staged_video", stagedVideoExpanded),
+			zap.Bool("agentic_video", agenticVideoSession != nil),
+			zap.Bool("client_video_bridge", clientVideoBridgeActive),
+			zap.Int("frames_only_media_floor", mediaInputTokenFloor),
+		)
 		return true, false
 	}
 
@@ -1232,6 +1346,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					}
 				}
 				if errors.Is(err, service.ErrOpenAIAudioVideoUnsupported) {
+					if activated, wroteErr := activateVideoBridgeAudioFallback(); activated {
+						continue
+					} else if wroteErr {
+						return
+					}
 					service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 					h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error", "audio_input_not_supported", "Audio or video input is not supported on this route", streamStarted, false)
 					return
@@ -1264,6 +1383,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if lastFailoverErr != nil {
 				if service.IsOpenAIUnsupportedVideoReadToolError(lastFailoverErr.StatusCode, lastFailoverErr.ResponseBody) {
 					if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+						continue
+					} else if wroteErr {
+						return
+					}
+				}
+				if service.IsOpenAIVideoBridgeUnsupportedAudioError(lastFailoverErr.StatusCode, lastFailoverErr.ResponseBody) {
+					if activated, wroteErr := activateVideoBridgeAudioFallback(); activated {
 						continue
 					} else if wroteErr {
 						return
@@ -1412,7 +1538,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		forwardCtx := c.Request.Context()
 		if pinnedFile != nil && !account.IsPoolMode() {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
-		} else if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) && (!hasClientVideoReq || clientVideoBridgeActive) {
+		} else if !account.IsPoolMode() && !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) && (!hasClientVideoReq || clientVideoBridgeActive) && !canVideoBridgeAudioFallback() {
 			forwardCtx = service.WithPreOutputFailoverDisabled(forwardCtx)
 		}
 		service.ClearOpsUpstreamStatusCode(c)
@@ -1609,11 +1735,24 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if c.Writer.Written() {
 						streamStarted = true
 					}
+					if videoBridgeAudioFallbackApplied && service.IsOpenAIVideoBridgeUnsupportedAudioError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
+						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+						return
+					}
 					shouldRetryNext := failoverErr.ShouldRetryNextAccount()
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
 							if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
 								if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
+									continue
+								} else if wroteErr {
+									return
+								}
+							}
+							if service.IsOpenAIVideoBridgeUnsupportedAudioError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+								if activated, wroteErr := activateVideoBridgeAudioFallback(); activated {
 									continue
 								} else if wroteErr {
 									return
@@ -1683,6 +1822,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 								return
 							}
 						}
+						if service.IsOpenAIVideoBridgeUnsupportedAudioError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+							if activated, wroteErr := activateVideoBridgeAudioFallback(); activated {
+								continue
+							} else if wroteErr {
+								return
+							}
+						}
 						recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 						retainedUsage.settle(openAISettleUsage(result, submitResponsesUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
@@ -1692,6 +1838,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					failedAccountIDs[account.ID] = struct{}{}
 
 					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
+					if service.IsOpenAIVideoBridgeUnsupportedAudioError(failoverErr.StatusCode, failoverErr.ResponseBody) && canVideoBridgeAudioFallback() {
+						if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) ||
+							!h.gatewayService.HasRemainingAudioCapableAccountInGroup(c.Request.Context(), apiKey.GroupID, requestPlatform, forwardModel, requiredCapability, failedAccountIDs) {
+							if activated, wroteErr := activateVideoBridgeAudioFallback(); activated {
+								continue
+							} else if wroteErr {
+								return
+							}
+						}
+					}
 					if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
 						if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
 							if activated, wroteErr := activateClientVideoBridgeFallback(); activated {

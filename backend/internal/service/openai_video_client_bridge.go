@@ -116,6 +116,7 @@ var clientVideoReadToolDef = map[string]any{
 type ClientVideoBridgeInboundResult struct {
 	TranslatedBody       []byte
 	HasAudio             bool
+	AudioDropped         bool
 	HasFrames            bool
 	FrameCount           int
 	AudioBytes           int64
@@ -123,6 +124,13 @@ type ClientVideoBridgeInboundResult struct {
 	MediaInputTokenFloor int
 	KnownVideoIDs        []string
 	OriginalClientTools  []json.RawMessage
+}
+
+// ClientVideoBridgeTranslateOptions controls optional frames-only audio
+// omission when translating client-executed video_read payloads.
+type ClientVideoBridgeTranslateOptions struct {
+	OmitAudio       bool
+	AudioOmitNotice string
 }
 
 // HasOpenAIClientVideoReadRequest reports whether an inbound Responses JSON
@@ -221,6 +229,13 @@ func isClientVideoBridgeInternalToolName(name string) bool {
 // messages (strictly rejecting remote HTTP URLs to prevent SSRF and bounding
 // total media bytes to prevent OOM).
 func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInboundResult, error) {
+	return TranslateInboundClientVideoReadRequestWithOptions(body, ClientVideoBridgeTranslateOptions{})
+}
+
+// TranslateInboundClientVideoReadRequestWithOptions mirrors
+// TranslateInboundClientVideoReadRequest while optionally omitting bridged
+// audio from video_read_call_output items (frames-only fallback).
+func TranslateInboundClientVideoReadRequestWithOptions(body []byte, opts ClientVideoBridgeTranslateOptions) (*ClientVideoBridgeInboundResult, error) {
 	normalizedBody, err := normalizeVideoBridgeJSONBody(body)
 	if err != nil {
 		return nil, &OpenAIFileRoutingError{
@@ -257,6 +272,7 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 	var totalAudioBytes int64
 	var totalAudioDurSec float64
 	var hasAudio bool
+	var audioDropped bool
 	var hasFrames bool
 
 	// 1. Rewrite input[]
@@ -287,7 +303,7 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 						"type": "message",
 						"role": "user",
 						"content": []map[string]any{
-							buildClientVideoReferenceTextPart(videoID),
+							buildClientVideoReferenceTextPartWithOptions(videoID, opts),
 						},
 					})
 					if mErr != nil {
@@ -430,6 +446,7 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 						item.Get("output"),
 						&totalFrames,
 						&totalDecodedMediaBytes,
+						opts,
 					)
 					if parseErr != nil {
 						rewriteErr = parseErr
@@ -437,6 +454,9 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 					}
 					if stats.frameCount > 0 {
 						hasFrames = true
+					}
+					if stats.audioDropped {
+						audioDropped = true
 					}
 					if stats.hasAudio {
 						hasAudio = true
@@ -481,7 +501,7 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 						strings.EqualFold(strings.TrimSpace(part.Get("execution").String()), "client") {
 						videoID := strings.TrimSpace(part.Get("video_id").String())
 						addVideoID(videoID)
-						rawPart, mErr := json.Marshal(buildClientVideoReferenceTextPart(videoID))
+						rawPart, mErr := json.Marshal(buildClientVideoReferenceTextPartWithOptions(videoID, opts))
 						if mErr != nil {
 							rewriteErr = mErr
 							return false
@@ -530,7 +550,7 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 	}
 
 	// 2. Rewrite tools[] & tool_choice (preserve all user-owned tools!)
-	outBody, origClientTools, err := rewriteClientVideoReadToolsAndChoice(outBody)
+	outBody, origClientTools, err := rewriteClientVideoReadToolsAndChoiceWithOptions(outBody, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -545,6 +565,7 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 
 	res.TranslatedBody = outBody
 	res.HasAudio = hasAudio
+	res.AudioDropped = audioDropped
 	res.HasFrames = hasFrames
 	res.FrameCount = totalFrames
 	res.AudioBytes = totalAudioBytes
@@ -555,8 +576,27 @@ func TranslateInboundClientVideoReadRequest(body []byte) (*ClientVideoBridgeInbo
 }
 
 func buildClientVideoReferenceTextPart(videoID string) map[string]any {
+	return buildClientVideoReferenceTextPartWithOptions(videoID, ClientVideoBridgeTranslateOptions{})
+}
+
+func buildClientVideoReferenceTextPartWithOptions(videoID string, opts ClientVideoBridgeTranslateOptions) map[string]any {
 	if videoID == "" {
 		videoID = "video"
+	}
+	if opts.OmitAudio {
+		notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+		return map[string]any{
+			"type": "input_text",
+			"text": fmt.Sprintf(
+				"[Client video reference] video_id=%q. "+
+					"To inspect this video, first call `%s` with {\"video_id\":%q} to learn its duration, dimensions, and source_fps, "+
+					"then call `%s` with {\"video_id\":%q,\"start_seconds\":...,\"end_seconds\":...,\"modalities\":[\"frames\"],\"frames\":{...}} (%s).",
+				videoID,
+				openAIVideoClientMetadataToolName, videoID,
+				openAIVideoClientReadToolName, videoID,
+				notice,
+			),
+		}
 	}
 	return map[string]any{
 		"type": "input_text",
@@ -574,6 +614,7 @@ func buildClientVideoReferenceTextPart(videoID string) map[string]any {
 type clientVideoOutputMediaStats struct {
 	frameCount       int
 	hasAudio         bool
+	audioDropped     bool
 	audioBytes       int64
 	audioDurationSec float64
 }
@@ -582,6 +623,7 @@ func translateClientVideoReadCallOutput(
 	output gjson.Result,
 	totalFrames *int,
 	totalDecodedBytes *int64,
+	opts ClientVideoBridgeTranslateOptions,
 ) (string, []map[string]any, clientVideoOutputMediaStats, error) {
 	var stats clientVideoOutputMediaStats
 	if !output.Exists() || output.Type == gjson.Null {
@@ -738,7 +780,9 @@ func translateClientVideoReadCallOutput(
 		if audio := output.Get("audio"); audio.Exists() && audio.Type != gjson.Null {
 			switch {
 			case audio.Type == gjson.String && strings.TrimSpace(audio.String()) != "":
-				if err := addAudio(audio.String(), "", output.Get("duration_seconds").Float()); err != nil {
+				if opts.OmitAudio {
+					stats.audioDropped = true
+				} else if err := addAudio(audio.String(), "", output.Get("duration_seconds").Float()); err != nil {
 					return "", nil, stats, err
 				}
 			case audio.IsObject():
@@ -750,11 +794,14 @@ func translateClientVideoReadCallOutput(
 				if rawAudioURL == "" {
 					rawAudioURL = strings.TrimSpace(audio.Get("url").String())
 				}
-				if rawAudioURL != "" {
+				rawData := strings.TrimSpace(audio.Get("data").String())
+				if opts.OmitAudio && (rawAudioURL != "" || rawData != "") {
+					stats.audioDropped = true
+				} else if rawAudioURL != "" {
 					if err := addAudio(rawAudioURL, audio.Get("format").String(), dur); err != nil {
 						return "", nil, stats, err
 					}
-				} else if rawData := strings.TrimSpace(audio.Get("data").String()); rawData != "" {
+				} else if rawData != "" {
 					if err := addAudio(rawData, audio.Get("format").String(), dur); err != nil {
 						return "", nil, stats, err
 					}
@@ -763,6 +810,17 @@ func translateClientVideoReadCallOutput(
 		}
 
 		if len(mediaParts) == 0 {
+			if stats.audioDropped {
+				notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+				summaryBytes, _ := json.Marshal(map[string]any{
+					"status":         "ok",
+					"frames_count":   0,
+					"has_audio":      false,
+					"audio_degraded": true,
+					"note":           fmt.Sprintf("%s，本次未附带音频，请改用 modalities=[\"frames\"] 读取视频画面。", notice),
+				})
+				return string(summaryBytes), nil, stats, nil
+			}
 			return output.Raw, nil, stats, nil
 		}
 
@@ -790,15 +848,19 @@ func translateClientVideoReadCallOutput(
 				}
 			case "input_audio":
 				rawURL := strings.TrimSpace(elem.Get("audio_url").String())
-				if rawURL != "" {
+				ia := elem.Get("input_audio")
+				rawData := strings.TrimSpace(elem.Get("data").String())
+				if opts.OmitAudio && (rawURL != "" || ia.IsObject() || rawData != "") {
+					stats.audioDropped = true
+				} else if rawURL != "" {
 					if err := addAudio(rawURL, elem.Get("format").String(), elem.Get("duration_seconds").Float()); err != nil {
 						return "", nil, stats, err
 					}
-				} else if ia := elem.Get("input_audio"); ia.IsObject() {
+				} else if ia.IsObject() {
 					if err := addAudio(ia.Get("data").String(), ia.Get("format").String(), ia.Get("duration_seconds").Float()); err != nil {
 						return "", nil, stats, err
 					}
-				} else if rawData := strings.TrimSpace(elem.Get("data").String()); rawData != "" {
+				} else if rawData != "" {
 					if err := addAudio(rawData, elem.Get("format").String(), elem.Get("duration_seconds").Float()); err != nil {
 						return "", nil, stats, err
 					}
@@ -810,6 +872,17 @@ func translateClientVideoReadCallOutput(
 			}
 		}
 		if len(mediaParts) == 0 {
+			if stats.audioDropped {
+				notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+				summaryBytes, _ := json.Marshal(map[string]any{
+					"status":         "ok",
+					"frames_count":   0,
+					"has_audio":      false,
+					"audio_degraded": true,
+					"note":           fmt.Sprintf("%s，本次未附带音频，请改用 modalities=[\"frames\"] 读取视频画面。", notice),
+				})
+				return string(summaryBytes), nil, stats, nil
+			}
 			return output.Raw, nil, stats, nil
 		}
 		if len(textNotes) > 0 {
@@ -824,12 +897,18 @@ func translateClientVideoReadCallOutput(
 		return output.Raw, nil, stats, nil
 	}
 
-	summaryBytes, _ := json.Marshal(map[string]any{
+	summary := map[string]any{
 		"status":       "ok",
 		"frames_count": stats.frameCount,
 		"has_audio":    stats.hasAudio,
 		"note":         "Client-extracted video frames and optional audio follow immediately in the next user message.",
-	})
+	}
+	if stats.audioDropped {
+		notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+		summary["audio_degraded"] = true
+		summary["note"] = fmt.Sprintf("Client-extracted video frames follow immediately in the next user message. %s。", notice)
+	}
+	summaryBytes, _ := json.Marshal(summary)
 	return string(summaryBytes), mediaParts, stats, nil
 }
 
@@ -974,6 +1053,10 @@ func estimateAudioDurationFromDecodedBytes(decodedBytes int64, mimeType string) 
 }
 
 func rewriteClientVideoReadToolsAndChoice(body []byte) ([]byte, []json.RawMessage, error) {
+	return rewriteClientVideoReadToolsAndChoiceWithOptions(body, ClientVideoBridgeTranslateOptions{})
+}
+
+func rewriteClientVideoReadToolsAndChoiceWithOptions(body []byte, opts ClientVideoBridgeTranslateOptions) ([]byte, []json.RawMessage, error) {
 	out := body
 	root := gjson.ParseBytes(out)
 
@@ -981,7 +1064,52 @@ func rewriteClientVideoReadToolsAndChoice(body []byte) ([]byte, []json.RawMessag
 	if err != nil {
 		return nil, nil, err
 	}
-	readToolBytes, err := json.Marshal(clientVideoReadToolDef)
+	readToolDef := clientVideoReadToolDef
+	if opts.OmitAudio {
+		notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+		readToolDef = map[string]any{
+			"type":        "function",
+			"name":        openAIVideoClientReadToolName,
+			"description": fmt.Sprintf("Read sampled video frames from a client-side video over interval [start_seconds, end_seconds] (%s; request [\"frames\"] only).", notice),
+			"parameters": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"video_id": map[string]any{
+						"type":        "string",
+						"description": "Identifier of the client video",
+					},
+					"start_seconds": map[string]any{
+						"type":        "number",
+						"description": "Segment start timestamp in seconds (>= 0)",
+					},
+					"end_seconds": map[string]any{
+						"type":        "number",
+						"description": "Segment end timestamp in seconds (> start_seconds)",
+					},
+					"modalities": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "string",
+							"enum": []string{"frames"},
+						},
+						"description": "Requested modalities: [\"frames\"] (frames-only)",
+					},
+					"frames": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"fps":        map[string]any{"type": "number"},
+							"max_frames": map[string]any{"type": "integer"},
+							"count":      map[string]any{"type": "integer"},
+						},
+						"additionalProperties": true,
+					},
+				},
+				"required":             []string{"video_id", "start_seconds", "end_seconds", "modalities"},
+				"additionalProperties": false,
+			},
+		}
+	}
+	readToolBytes, err := json.Marshal(readToolDef)
 	if err != nil {
 		return nil, nil, err
 	}

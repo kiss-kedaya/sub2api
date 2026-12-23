@@ -2215,6 +2215,111 @@ func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshAudioVideoUnsuppo
 	return s.allOpenAIConfiguredAccountsFreshCapabilityUnsupported(ctx, groupID, platform, requestedModel, requiredCapability, OpenAISIWCCapabilityAudioVideo)
 }
 
+// AccountHasAudioVideoUnsupported reports whether account currently has
+// OpenAISIWCCapabilityAudioVideo marked unsupported in the local or Redis SIWC
+// capability cache (reusing the shared account capability bit rather than a
+// parallel cache).
+func (s *OpenAIGatewayService) AccountHasAudioVideoUnsupported(ctx context.Context, account *Account) bool {
+	if s == nil || account == nil || account.ID <= 0 || account.Platform != PlatformOpenAI {
+		return false
+	}
+	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return false
+	}
+	return s.lookupAccountSIWCUnsupportedMask(ctx, account.ID)&OpenAISIWCCapabilityAudioVideo != 0
+}
+
+// allOpenAIConfiguredAccountsAudioVideoUnsupported reports whether at least one
+// configured active schedulable OpenAI account in groupID supports the
+// requested model and capability and every such account currently carries
+// OpenAISIWCCapabilityAudioVideo in the SIWC capability cache (including
+// model-level "Audio input is not supported" rejections and cross-replica Redis
+// entries). Used strictly by video bridges to avoid repeated 400 round-trips on
+// subsequent frames-only turns; never used to reject direct non-video audio.
+func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsAudioVideoUnsupported(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+) bool {
+	if s == nil || !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
+		return false
+	}
+	accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, platform)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	eligible := 0
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformOpenAI {
+			return false
+		}
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if requiredCapability != "" && !account.SupportsOpenAIEndpointCapability(requiredCapability) {
+			continue
+		}
+		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
+			continue
+		}
+		eligible++
+		if s.lookupAccountSIWCUnsupportedMask(ctx, account.ID)&OpenAISIWCCapabilityAudioVideo == 0 {
+			return false
+		}
+	}
+	return eligible > 0
+}
+
+// HasRemainingAudioCapableAccountInGroup reports whether groupID still contains
+// at least one active, schedulable OpenAI account (outside excludedIDs) that
+// supports requestedModel + requiredCapability and does not currently have
+// OpenAISIWCCapabilityAudioVideo marked unsupported.
+func (s *OpenAIGatewayService) HasRemainingAudioCapableAccountInGroup(
+	ctx context.Context,
+	groupID *int64,
+	platform string,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+	excludedIDs map[int64]struct{},
+) bool {
+	if s == nil {
+		return false
+	}
+	accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, platform)
+	if err != nil || len(accounts) == 0 {
+		return false
+	}
+	checkCap := s.isOpenAICapabilityAutoDetectEnabled(ctx)
+	for i := range accounts {
+		account := &accounts[i]
+		if account.Platform != PlatformOpenAI {
+			continue
+		}
+		if !account.IsActive() || !account.Schedulable {
+			continue
+		}
+		if excludedIDs != nil {
+			if _, excluded := excludedIDs[account.ID]; excluded {
+				continue
+			}
+		}
+		if requiredCapability != "" && !account.SupportsOpenAIEndpointCapability(requiredCapability) {
+			continue
+		}
+		if requestedModel != "" && !account.isModelConfigured(requestedModel) {
+			continue
+		}
+		if checkCap && s.lookupAccountSIWCUnsupportedMask(ctx, account.ID)&OpenAISIWCCapabilityAudioVideo != 0 {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func (s *OpenAIGatewayService) allOpenAIConfiguredAccountsFreshFilesUnsupported(ctx context.Context, groupID *int64, platform, requestedModel string, requiredCapability OpenAIEndpointCapability) bool {
 	return s.allOpenAIConfiguredAccountsFreshCapabilityUnsupported(ctx, groupID, platform, requestedModel, requiredCapability, OpenAISIWCCapabilityFiles)
 }

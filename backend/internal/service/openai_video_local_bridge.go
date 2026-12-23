@@ -46,9 +46,17 @@ const (
 type OpenAIVideoBridgeExpandResult struct {
 	ExpandedBody         []byte
 	HasAudio             bool
+	AudioDropped         bool
 	FrameCount           int
 	AudioDurationSec     float64
 	MediaInputTokenFloor int
+}
+
+// OpenAIVideoLocalRouteOptions controls optional audio omission / fallback
+// policy when expanding staged MP4 videos into single-pass or agentic routes.
+type OpenAIVideoLocalRouteOptions struct {
+	OmitAudio       bool
+	AudioOmitNotice string
 }
 
 // OpenAIVideoBridgeDetailedExpander extends OpenAIVideoBridgeExpander with
@@ -244,6 +252,19 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 	pinned *OpenAIFilePinnedResolution,
 	body []byte,
 ) (*OpenAIVideoBridgeExpandResult, bool, error) {
+	return e.ExpandStagedVideoRequestDetailedWithOptions(ctx, tenant, pinned, body, OpenAIVideoLocalRouteOptions{})
+}
+
+// ExpandStagedVideoRequestDetailedWithOptions mirrors ExpandStagedVideoRequestDetailed
+// while honoring OmitAudio (skipping FFmpeg audio extraction and input_audio
+// attachment when audio is disabled or known unsupported).
+func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailedWithOptions(
+	ctx context.Context,
+	tenant OpenAIFileTenant,
+	pinned *OpenAIFilePinnedResolution,
+	body []byte,
+	opts OpenAIVideoLocalRouteOptions,
+) (*OpenAIVideoBridgeExpandResult, bool, error) {
 	if e == nil || e.stageStore == nil || e.bridge == nil || !e.bridge.Available() {
 		return nil, false, nil
 	}
@@ -255,6 +276,7 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 		return nil, false, nil
 	}
 
+	includeAudio := !opts.OmitAudio
 	// Cache extracted artifacts within this single request so repeated references
 	// to the same staged file_id reuse one extraction call.
 	extractedByID := make(map[string]*openaivideo.ExtractedVideoArtifacts, len(recordsByID))
@@ -263,9 +285,9 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 			return cached, nil
 		}
 		cacheKey := stagedVideoArtifactCacheKey(tenant, rec)
-		artifacts, extractErr := e.bridge.ExtractFromStream(ctx, cacheKey, rec.Bytes, func(streamCtx context.Context, w io.Writer) error {
+		artifacts, extractErr := e.bridge.ExtractFromStreamWithOptions(ctx, cacheKey, rec.Bytes, func(streamCtx context.Context, w io.Writer) error {
 			return e.stageStore.OpenToWriter(streamCtx, rec.FileID, rec.ChunkCount, w)
-		})
+		}, includeAudio)
 		if extractErr != nil {
 			return nil, mapVideoBridgeExtractError(rec.FileID, extractErr)
 		}
@@ -273,7 +295,7 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 		return artifacts, nil
 	}
 
-	return e.expandStagedVideoBodyWithLoader(recordsByID, body, loadArtifacts)
+	return e.expandStagedVideoBodyWithLoaderOptions(recordsByID, body, loadArtifacts, opts)
 }
 
 func stagedVideoArtifactCacheKey(tenant OpenAIFileTenant, rec *OpenAIFileRecord) string {
@@ -306,6 +328,15 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
 	recordsByID map[string]*OpenAIFileRecord,
 	body []byte,
 	loadArtifacts func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error),
+) (*OpenAIVideoBridgeExpandResult, bool, error) {
+	return e.expandStagedVideoBodyWithLoaderOptions(recordsByID, body, loadArtifacts, OpenAIVideoLocalRouteOptions{})
+}
+
+func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
+	recordsByID map[string]*OpenAIFileRecord,
+	body []byte,
+	loadArtifacts func(rec *OpenAIFileRecord) (*openaivideo.ExtractedVideoArtifacts, error),
+	opts OpenAIVideoLocalRouteOptions,
 ) (*OpenAIVideoBridgeExpandResult, bool, error) {
 	normalizedBody, err := normalizeVideoBridgeJSONBody(body)
 	if err != nil {
@@ -340,6 +371,7 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
 		newInputItems       []json.RawMessage
 		expandedRefs        int
 		hasAudio            bool
+		audioDropped        bool
 		totalFrames         int
 		totalAudioDurSec    float64
 		totalMediaFloor     int
@@ -373,7 +405,7 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
 			}
 			// Check incremental byte budget BEFORE base64 encoding / JSON marshaling (CWE-770).
 			budgetRemaining := e.maxExpandedBodyBytes - estimatedTotalBytes + int64(len(item.Raw))
-			parts, _, budgetOK := buildVideoBridgeContentPartsWithBudget(rec, artifacts, budgetRemaining)
+			parts, _, partAudioDropped, budgetOK := buildVideoBridgeContentPartsWithBudgetAndOptions(rec, artifacts, budgetRemaining, opts)
 			if !budgetOK {
 				rewriteErr = tooLargeErr()
 				return false
@@ -400,11 +432,15 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
 			newInputItems = append(newInputItems, json.RawMessage(msgBytes))
 			expandedRefs++
 			totalFrames += len(artifacts.Frames)
-			if artifacts.HasAudio {
+			if partAudioDropped {
+				audioDropped = true
+			}
+			attachedAudio := !opts.OmitAudio && artifacts.HasAudio && len(artifacts.AudioMP3) > 0
+			if attachedAudio {
 				hasAudio = true
 				totalAudioDurSec += artifacts.AudioDurationSec
 			}
-			totalMediaFloor += ComputeVideoBridgeMediaInputTokenFloor(len(artifacts.Frames), artifacts.HasAudio, artifacts.AudioDurationSec)
+			totalMediaFloor += ComputeVideoBridgeMediaInputTokenFloor(len(artifacts.Frames), attachedAudio, artifacts.AudioDurationSec)
 			return true
 		}
 
@@ -430,7 +466,7 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
 					}
 					// Check incremental byte budget BEFORE base64 encoding / JSON marshaling (CWE-770).
 					budgetRemaining := e.maxExpandedBodyBytes - estimatedTotalBytes + int64(len(part.Raw))
-					parts, _, budgetOK := buildVideoBridgeContentPartsWithBudget(rec, artifacts, budgetRemaining)
+					parts, _, partAudioDropped, budgetOK := buildVideoBridgeContentPartsWithBudgetAndOptions(rec, artifacts, budgetRemaining, opts)
 					if !budgetOK {
 						rewriteErr = tooLargeErr()
 						return false
@@ -481,11 +517,15 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
 					itemModified = true
 					expandedRefs++
 					totalFrames += len(artifacts.Frames)
-					if artifacts.HasAudio {
+					if partAudioDropped {
+						audioDropped = true
+					}
+					attachedAudio := !opts.OmitAudio && artifacts.HasAudio && len(artifacts.AudioMP3) > 0
+					if attachedAudio {
 						hasAudio = true
 						totalAudioDurSec += artifacts.AudioDurationSec
 					}
-					totalMediaFloor += ComputeVideoBridgeMediaInputTokenFloor(len(artifacts.Frames), artifacts.HasAudio, artifacts.AudioDurationSec)
+					totalMediaFloor += ComputeVideoBridgeMediaInputTokenFloor(len(artifacts.Frames), attachedAudio, artifacts.AudioDurationSec)
 					return true
 				}
 				newContentParts = append(newContentParts, json.RawMessage(part.Raw))
@@ -605,6 +645,7 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoader(
 	return &OpenAIVideoBridgeExpandResult{
 		ExpandedBody:         outBody,
 		HasAudio:             hasAudio,
+		AudioDropped:         audioDropped,
 		FrameCount:           totalFrames,
 		AudioDurationSec:     totalAudioDurSec,
 		MediaInputTokenFloor: totalMediaFloor,
@@ -651,8 +692,13 @@ func matchStagedServerVideoReference(obj gjson.Result, recordsByID map[string]*O
 }
 
 func buildVideoBridgeContentPartsWithBudget(rec *OpenAIFileRecord, artifacts *openaivideo.ExtractedVideoArtifacts, budgetBytes int64) ([]map[string]any, int64, bool) {
+	parts, est, _, ok := buildVideoBridgeContentPartsWithBudgetAndOptions(rec, artifacts, budgetBytes, OpenAIVideoLocalRouteOptions{})
+	return parts, est, ok
+}
+
+func buildVideoBridgeContentPartsWithBudgetAndOptions(rec *OpenAIFileRecord, artifacts *openaivideo.ExtractedVideoArtifacts, budgetBytes int64, opts OpenAIVideoLocalRouteOptions) ([]map[string]any, int64, bool, bool) {
 	if budgetBytes <= 0 {
-		return nil, 0, false
+		return nil, 0, false, false
 	}
 
 	safeName := "video.mp4"
@@ -661,9 +707,14 @@ func buildVideoBridgeContentPartsWithBudget(rec *OpenAIFileRecord, artifacts *op
 			safeName = cleaned
 		}
 	}
+	attachAudio := !opts.OmitAudio && artifacts.HasAudio && len(artifacts.AudioMP3) > 0
+	audioDropped := opts.OmitAudio && (artifacts.Probe.HasAudio || artifacts.HasAudio)
 	audioStatus := "none"
-	if artifacts.HasAudio && len(artifacts.AudioMP3) > 0 {
+	switch {
+	case attachAudio:
 		audioStatus = fmt.Sprintf("present (%.1fs mono 16kHz MP3 attached)", artifacts.AudioDurationSec)
+	case audioDropped:
+		audioStatus = fmt.Sprintf("omitted (%s)", resolveVideoBridgeAudioNotice(opts.AudioOmitNotice))
 	}
 	metaText := fmt.Sprintf(
 		"[Video metadata] filename=%s, duration=%.1fs, resolution=%dx%d, extracted_frames=%d, audio=%s. Sampled frames follow in chronological order with timestamps.",
@@ -683,25 +734,25 @@ func buildVideoBridgeContentPartsWithBudget(rec *OpenAIFileRecord, artifacts *op
 	)
 	estimated := int64(len(metaText)) + inputTextJSONOverhead
 	if estimated > budgetBytes {
-		return nil, estimated, false
+		return nil, estimated, audioDropped, false
 	}
 	for _, frame := range artifacts.Frames {
 		frameCost := int64(len(frame.Label)) + inputTextJSONOverhead + int64(base64.StdEncoding.EncodedLen(len(frame.JPEG))) + inputImageJSONOverhead
 		if frameCost > budgetBytes-estimated {
-			return nil, budgetBytes + 1, false
+			return nil, budgetBytes + 1, audioDropped, false
 		}
 		estimated += frameCost
 	}
-	if artifacts.HasAudio && len(artifacts.AudioMP3) > 0 {
+	if attachAudio {
 		audioCost := int64(base64.StdEncoding.EncodedLen(len(artifacts.AudioMP3))) + inputAudioJSONOverhead
 		if audioCost > budgetBytes-estimated {
-			return nil, budgetBytes + 1, false
+			return nil, budgetBytes + 1, audioDropped, false
 		}
 		estimated += audioCost
 	}
 
 	partsCap := 1 + len(artifacts.Frames)*2
-	if artifacts.HasAudio && len(artifacts.AudioMP3) > 0 {
+	if attachAudio {
 		partsCap++
 	}
 	parts := make([]map[string]any, 0, partsCap)
@@ -721,14 +772,14 @@ func buildVideoBridgeContentPartsWithBudget(rec *OpenAIFileRecord, artifacts *op
 		})
 	}
 
-	if artifacts.HasAudio && len(artifacts.AudioMP3) > 0 {
+	if attachAudio {
 		parts = append(parts, map[string]any{
 			"type":      "input_audio",
 			"audio_url": "data:audio/mpeg;base64," + base64.StdEncoding.EncodeToString(artifacts.AudioMP3),
 		})
 	}
 
-	return parts, estimated, true
+	return parts, estimated, audioDropped, true
 }
 
 func stripServerVideoReadToolsAndChoice(body []byte) ([]byte, error) {

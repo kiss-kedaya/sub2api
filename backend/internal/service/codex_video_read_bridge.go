@@ -551,6 +551,22 @@ func (s *OpenAIGatewayService) UpstreamVideoBridgeAllowed() bool {
 	return s.globalUpstreamVideoBridgeAllowed()
 }
 
+// VideoBridgeDropAudioOnUnsupported reports whether video bridges should
+// automatically strip bridged input_audio and retry once with frames-only when
+// upstream rejects audio input as unsupported (default true when cfg is nil).
+func (s *OpenAIGatewayService) VideoBridgeDropAudioOnUnsupported() bool {
+	if s == nil || s.cfg == nil {
+		return true
+	}
+	return s.cfg.Gateway.VideoBridgeDropAudioOnUnsupported
+}
+
+// VideoBridgeDisableAudio reports whether gateway.video_bridge_disable_audio
+// forces all video bridges into frames-only mode (default false).
+func (s *OpenAIGatewayService) VideoBridgeDisableAudio() bool {
+	return s != nil && s.cfg != nil && s.cfg.Gateway.VideoBridgeDisableAudio
+}
+
 // ClientVideoBridgeAllowed reports whether global config allows bidirectional
 // execution:"client" protocol translation bridging (no FFmpeg / no /v1/files).
 func (s *OpenAIGatewayService) ClientVideoBridgeAllowed() bool {
@@ -843,6 +859,44 @@ func (s *OpenAIGatewayService) HasEligibleUpstreamVideoReadAccount(ctx context.C
 		}
 	}
 	return false
+}
+
+// ShouldPreemptivelyDropVideoBridgeAudio reports whether a video bridge should
+// omit bridged input_audio upfront (either because gateway.video_bridge_disable_audio
+// is enabled, or because gateway.video_bridge_drop_audio_on_unsupported is enabled
+// and every configured active OpenAI account across the key's candidate groups
+// already has OpenAISIWCCapabilityAudioVideo marked unsupported).
+// Returns (omitAudio, notice). Never applies to direct non-video audio requests.
+func (s *OpenAIGatewayService) ShouldPreemptivelyDropVideoBridgeAudio(
+	ctx context.Context,
+	apiKey *APIKey,
+	requestedModel string,
+	requiredCapability OpenAIEndpointCapability,
+) (bool, string) {
+	if s == nil {
+		return false, ""
+	}
+	if s.VideoBridgeDisableAudio() {
+		return true, VideoBridgeAudioDisabledNotice
+	}
+	if !s.VideoBridgeDropAudioOnUnsupported() || apiKey == nil {
+		return false, ""
+	}
+	groupIDs := openAIVideoCandidateGroupIDs(apiKey)
+	if len(groupIDs) == 0 {
+		return false, ""
+	}
+	checkedAny := false
+	for _, gid := range groupIDs {
+		checkedAny = true
+		if !s.allOpenAIConfiguredAccountsAudioVideoUnsupported(ctx, gid, PlatformOpenAI, requestedModel, requiredCapability) {
+			return false, ""
+		}
+	}
+	if !checkedAny {
+		return false, ""
+	}
+	return true, VideoBridgeAudioFallbackNotice
 }
 
 // ShouldPreemptivelyBridgeClientVideoRead reports whether every configured
