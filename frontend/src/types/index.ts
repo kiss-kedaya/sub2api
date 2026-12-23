@@ -3290,6 +3290,8 @@ export interface TotpLogin2FARequest {
 
 // ==================== Scheduled Test Types ====================
 
+export type ProbeReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+
 export interface TextProbe {
   id?: string
   prompt: string
@@ -3298,6 +3300,7 @@ export interface TextProbe {
   match: 'equals' | 'contains' | 'regex' | 'not_contains'
   case_sensitive?: boolean
   max_output_tokens?: number
+  reasoning_effort?: ProbeReasoningEffort | ''
   weight?: number
   critical?: boolean
 }

@@ -43,7 +43,10 @@ func normalizeScheduledQualityProvider(plan *ScheduledTestPlan) error {
 		if !plan.QualityCheckEnabled {
 			return nil
 		}
-		return plan.QualityConfig.NormalizeProbe(plan.ModelID)
+		if err := plan.QualityConfig.NormalizeProbe(plan.ModelID); err != nil {
+			return err
+		}
+		return validateAnthropicProbeReasoningBudget(plan.ModelID, plan.QualityConfig)
 	default:
 		plan.QualityProvider = QualityProviderChanshui
 		plan.QualityCheckEnabled = false
