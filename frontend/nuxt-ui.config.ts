@@ -31,6 +31,58 @@ export const nuxtUiOptions = {
     // The site theme (useSiteTheme) owns the actual palettes through --ui-primary
     // and --ui-color-*; these aliases only keep Nuxt UI's variant generation happy.
     colors: { primary: 'neutral', neutral: 'neutral' },
+    // All 43 built-in Nuxt UI icons switched to the offline `kubai` Iconify collection
+    // registered synchronously in src/plugins/nuxtUi.ts.
+    icons: {
+      arrowDown: 'i-kubai-arrow-down',
+      arrowLeft: 'i-kubai-arrow-left',
+      arrowRight: 'i-kubai-arrow-right',
+      arrowUp: 'i-kubai-arrow-up',
+      caution: 'i-kubai-circle-alert',
+      check: 'i-kubai-check',
+      chevronDoubleLeft: 'i-kubai-chevrons-left',
+      chevronDoubleRight: 'i-kubai-chevrons-right',
+      chevronDown: 'i-kubai-chevron-down',
+      chevronLeft: 'i-kubai-chevron-left',
+      chevronRight: 'i-kubai-chevron-right',
+      chevronUp: 'i-kubai-chevron-up',
+      close: 'i-kubai-x',
+      copy: 'i-kubai-copy',
+      copyCheck: 'i-kubai-clipboard-check',
+      dark: 'i-kubai-moon',
+      drag: 'i-kubai-grip-vertical',
+      ellipsis: 'i-kubai-more-horizontal',
+      error: 'i-kubai-circle-x',
+      external: 'i-kubai-arrow-up-right',
+      eye: 'i-kubai-eye',
+      eyeOff: 'i-kubai-eye-off',
+      file: 'i-kubai-file',
+      folder: 'i-kubai-folder',
+      folderOpen: 'i-kubai-folder-open',
+      hash: 'i-kubai-hash',
+      info: 'i-kubai-info',
+      light: 'i-kubai-sun',
+      loading: 'i-kubai-loader-circle',
+      menu: 'i-kubai-menu',
+      minus: 'i-kubai-minus',
+      panelClose: 'i-kubai-panel-left-close',
+      panelOpen: 'i-kubai-panel-left-open',
+      plus: 'i-kubai-plus',
+      reload: 'i-kubai-rotate-ccw',
+      search: 'i-kubai-search',
+      stop: 'i-kubai-square',
+      star: 'i-kubai-star',
+      success: 'i-kubai-circle-check',
+      system: 'i-kubai-monitor',
+      tip: 'i-kubai-lightbulb',
+      upload: 'i-kubai-upload',
+      warning: 'i-kubai-triangle-alert',
+    },
+    button: {
+      slots: {
+        base: 'rounded-lg shadow-none cursor-pointer',
+      },
+    },
     card: {
       slots: {
         root: 'rounded-xl shadow-none',
@@ -92,6 +144,37 @@ export const nuxtUiOptions = {
     input: {
       slots: {
         base: 'rounded-lg shadow-none',
+      },
+    },
+    textarea: {
+      slots: {
+        base: 'rounded-lg shadow-none',
+      },
+    },
+    select: {
+      slots: {
+        base: 'rounded-lg shadow-none cursor-pointer',
+        content: 'rounded-xl shadow-none ring-1 ring-default',
+      },
+    },
+    selectMenu: {
+      slots: {
+        base: 'rounded-lg shadow-none cursor-pointer',
+        content: 'rounded-xl shadow-none ring-1 ring-default',
+      },
+    },
+    tabs: {
+      slots: {
+        trigger: 'cursor-pointer',
+        indicator: 'shadow-none',
+      },
+      variants: {
+        variant: {
+          pill: {
+            list: 'rounded-xl',
+            indicator: 'rounded-lg shadow-none',
+          },
+        },
       },
     },
     switch: {

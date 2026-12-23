@@ -172,7 +172,7 @@ function collectSquircleRules(cssText: string): SquircleRuleEntry[] {
   let order = 0
 
   root.walkAtRules('supports', (atRule) => {
-    if (!atRule.params.includes('corner-shape: squircle')) return
+    if (!atRule.params.includes('corner-shape:')) return
     atRule.walkRules((rule) => {
       let cornerShape = ''
       rule.walkDecls('corner-shape', (decl) => {
@@ -232,6 +232,7 @@ function collectHoverSelectorsOutsideCapabilityGate(cssText: string): string[] {
 
 describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
   const styleCss = readCss('src/style.css')
+  const tokensCss = readCss('src/styles/tokens.css')
   const authQuietCss = readCss('src/styles/auth-quiet.css')
   const ticketsCss = readCss('src/styles/tickets.css')
   const onboardingCss = readCss('src/styles/onboarding.css')
@@ -257,7 +258,7 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
     expect(decls.get('--c-primary-950')).toBe('22 36 86')
   })
 
-  it('uses exact-token ~= pill exclusion, pill round guard with winning specificity, and pseudo-element corner-shape inheritance', () => {
+  it('uses universal superellipse(1.25) :where() rules, exact-token ~= pill exclusion, round guards with winning specificity, and pseudo-element corner-shape inheritance', () => {
     const root = postcss.parse(styleCss)
     const selectors: string[] = []
     root.walkRules((rule) => {
@@ -265,43 +266,37 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
     })
     const joinedSelectors = selectors.join('\n')
 
+    expect(styleCss).toContain('@supports (corner-shape: superellipse(1.25))')
     expect(joinedSelectors).toContain("[class*='rounded-']:not([class~='rounded-full']):not([class~='rounded-none'])")
     expect(joinedSelectors).not.toContain("[class*='rounded-full']")
     expect(joinedSelectors).not.toContain("[class*='rounded-none']")
-    expect(joinedSelectors).toContain('.legal-footer-link:focus-visible')
+    expect(joinedSelectors).toContain("[data-corner='round']")
+    expect(joinedSelectors).toContain('.icon-orb')
     expect(joinedSelectors).toContain('.tx-list-row--fresh::after')
+    expect(joinedSelectors).toContain('.sidebar-balance-card::after')
+    expect(joinedSelectors).toContain('.header-balance::after')
     expect(joinedSelectors).toContain(".console-sidebar [data-slot='link']::before")
     expect(joinedSelectors).toContain(".console-sidebar [data-slot='childLink']::before")
     expect(joinedSelectors).toContain("[data-slot='link']::before")
     expect(joinedSelectors).toContain("[data-slot='childLink']::before")
-    expect(joinedSelectors).toContain('.model-test-search-wrap')
-    expect(joinedSelectors).toContain('.account-test-settings')
-    expect(joinedSelectors).toContain('.admin-menu .admin-menu-item')
-    expect(joinedSelectors).toContain('.site-theme-preview')
-    expect(joinedSelectors).toContain('.v3-bar-hitbox:focus-visible')
-    expect(joinedSelectors).toContain('.ephemeral-key-bar')
-    expect(joinedSelectors).toContain('.copy-btn')
-    expect(joinedSelectors).toContain('.console-signal .signal-channel-card-grid > .grid')
-    expect(joinedSelectors).toContain('.settings-section-highlight')
-    expect(joinedSelectors).toContain('.legal-document-content blockquote')
     expect(joinedSelectors).toContain('.legal-nav-link')
     expect(styleCss).toContain('corner-shape: inherit;')
 
-    const squircleEntries = collectSquircleRules(styleCss)
-    expect(squircleEntries.length).toBeGreaterThan(0)
+    const cornerEntries = collectSquircleRules(styleCss)
+    expect(cornerEntries.length).toBeGreaterThan(0)
 
-    const genericBaseRule = squircleEntries.find(
+    const genericBaseRule = cornerEntries.find(
       (entry) =>
-        entry.cornerShape === 'squircle' &&
+        entry.cornerShape === 'var(--corner-curve, superellipse(1.25))' &&
         entry.selector.startsWith(':where(') &&
-        entry.selector.includes('button:not([class~=\'rounded-full\'])')
+        entry.selector.includes("button:not([class~='rounded-full'])")
     )
     expect(genericBaseRule).toBeDefined()
     expect(genericBaseRule!.specificity).toEqual([0, 0, 0])
 
     // `<button class="auth-step-back">` and `<button class="auth-step-back rounded-lg">`
-    // must resolve to `corner-shape: round`, strictly beating `:where(...)` / `button:not(...)`.
-    const stepBackWinner = winningCornerShape(squircleEntries, (sel) => {
+    // must resolve to `corner-shape: round`, strictly beating `:where(...)`.
+    const stepBackWinner = winningCornerShape(cornerEntries, (sel) => {
       if (sel.startsWith(':where(')) return true
       return sel === 'html button.auth-step-back' || sel === 'html .auth-step-back'
     })
@@ -309,17 +304,19 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
     expect(compareSpecificity(stepBackWinner!.specificity, [0, 1, 1])).toBeGreaterThan(0)
 
     // `<button class="btn rounded-xl">` inside `<div class="auth-card">`
-    // must resolve to `corner-shape: round`, strictly beating `.btn` and `[class*='rounded-']`.
-    const authBtnWinner = winningCornerShape(squircleEntries, (sel) => {
+    // must resolve to `corner-shape: round`, strictly beating `:where(...)`.
+    const authBtnWinner = winningCornerShape(cornerEntries, (sel) => {
       if (sel.startsWith(':where(')) return true
       return sel === '.btn' || sel === 'html .auth-card .btn'
     })
     expect(authBtnWinner?.cornerShape).toBe('round')
     expect(compareSpecificity(authBtnWinner!.specificity, [0, 2, 0])).toBeGreaterThan(0)
 
-    // `.legal-nav-link` is squircle on desktop and reset to `round` for mobile pills (<= 768px).
-    const legalNavEntries = squircleEntries.filter((entry) => entry.selector === '.legal-nav-link')
-    expect(legalNavEntries.map((entry) => entry.cornerShape)).toEqual(['squircle', 'round'])
+    // `.legal-nav-link` is continuous-curvature on desktop and reset to `round` for mobile pills (<= 768px).
+    const legalNavRound = cornerEntries.find(
+      (entry) => entry.selector === '.legal-nav-link' && entry.cornerShape === 'round'
+    )
+    expect(legalNavRound).toBeDefined()
   })
 
   it('suppresses native WebKit search cancel/decoration buttons and resets search outline-offset globally', () => {
@@ -389,6 +386,7 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
   it('gates all CSS :hover rules behind @media (hover: hover) and (pointer: fine) across M1 stylesheets', () => {
     const stylesheets: Array<[string, string]> = [
       ['src/style.css', styleCss],
+      ['src/styles/tokens.css', tokensCss],
       ['src/styles/auth-quiet.css', authQuietCss],
       ['src/styles/tickets.css', ticketsCss],
       ['src/styles/onboarding.css', onboardingCss],

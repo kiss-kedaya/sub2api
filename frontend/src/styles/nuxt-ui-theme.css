@@ -6,11 +6,12 @@
   - Dark: calm Obsidian Graphite surfaces (#15181f canvas -> #1c2029 card -> #2e3544 accented)
     with low-halation moonlit ink (4.6:1 to 13.3:1 across every surface) and softened luminous accents.
   Nuxt UI declares its defaults in `@layer theme`; these rules are unlayered, so they win.
-  Keep `--ui-radius` at 0.25rem: Nuxt UI derives the whole `rounded-*` scale from it, and
-  0.25rem reproduces Tailwind's default radii (the Appearance radius overrides it).
+  Keep `--ui-radius` aligned with DEFAULT_SITE_THEME.theme_radius (`0.375rem` = 6px):
+  Nuxt UI derives the `rounded-*` scale and tokens.css derives `--radius-*` from it.
 */
 :root {
-  --ui-radius: 0.25rem;
+  --ui-radius: 0.375rem;
+  --kl-bg: var(--ui-bg);
   /* Fallback until useSiteTheme runs: tempered Studio Blue (5.37:1 WCAG AA on card, 5.19:1 with white text). */
   --ui-primary: #2f63cf;
 
@@ -124,6 +125,7 @@
   --app-amount-pending: #9e9ea4;
   /* WCAG 2.2 SC 1.4.11 (>= 3:1 across dark surfaces up to --ui-bg-accented #27272b). */
   --app-control-border: #75757a;
+  --kl-bg: var(--ui-bg);
 }
 
 /*
@@ -132,12 +134,12 @@
 */
 html:not(.dark) [role='checkbox'][data-state='unchecked'] {
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ui-color-neutral-400) 78%, var(--ui-color-neutral-500));
-  background-color: #ffffff;
+  background-color: var(--ui-bg);
 }
 
 .dark [role='checkbox'][data-state='unchecked'] {
-  box-shadow: inset 0 0 0 1px #75757a;
-  background-color: #121213;
+  box-shadow: inset 0 0 0 1px var(--app-control-border);
+  background-color: var(--ui-bg);
 }
 
 html:not(.dark) [role='switch'][data-state='unchecked'] {
@@ -147,8 +149,8 @@ html:not(.dark) [role='switch'][data-state='unchecked'] {
 
 /* Keep dark-theme unchecked switches at >= 3:1 non-text contrast against dark surfaces (#121213..#27272b). */
 .dark [role='switch'][data-state='unchecked'] {
-  background-color: #27272b;
-  box-shadow: inset 0 0 0 1px #75757a;
+  background-color: var(--ui-bg-accented);
+  box-shadow: inset 0 0 0 1px var(--app-control-border);
 }
 
 /*

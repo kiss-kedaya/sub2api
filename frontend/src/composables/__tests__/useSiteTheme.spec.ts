@@ -67,7 +67,10 @@ describe('useSiteTheme', () => {
     for (const token of ['--app-page-bg', '--ui-bg:', '--ui-border:']) {
       expect(dark).not.toContain(token)
     }
-    for (const token of ['--ui-radius', '--font-sans', 'font-family']) {
+    // Default radius is always emitted so CSS stays aligned with DEFAULT_SITE_THEME.theme_radius.
+    expect(light).toContain(`--ui-radius:${DEFAULT_SITE_THEME.theme_radius}rem;`)
+    expect(dark).toContain(`--ui-radius:${DEFAULT_SITE_THEME.theme_radius}rem;`)
+    for (const token of ['--font-sans', 'font-family']) {
       expect(out).not.toContain(token)
     }
     expectNoFontDownload(out)
@@ -144,16 +147,30 @@ describe('useSiteTheme', () => {
     expect(hex('--ui-primary')).toBe('#61a3f5')
     expect(buildSiteThemeCss({ ...DEFAULT_SITE_THEME, theme_primary: 'green' })).toContain(`--ui-color-primary-400:${paletteColor('green', 400)};`)
 
-    // Unchecked dark-theme switch track border must achieve >= 3:1 contrast against all dark surfaces
+    // Unchecked dark-theme switch track border must use semantic tokens and achieve >= 3:1 contrast against all dark surfaces
+    const resolveDarkToken = (tokenOrHex: string | undefined) => {
+      if (!tokenOrHex) return undefined
+      const varMatch = tokenOrHex.match(/^var\((--[\w-]+)\)$/)
+      return varMatch ? hex(varMatch[1]) : tokenOrHex
+    }
     const darkSwitchRule = block(stylesheet, ".dark [role='switch'][data-state='unchecked'] {")
-    const switchBorder = darkSwitchRule.match(/#([0-9a-f]{6})/gi)?.[1]
-    const switchBg = darkSwitchRule.match(/background-color:\s*(#[0-9a-f]{6})/i)?.[1]
+    const switchBorderRaw = darkSwitchRule.match(/inset\s+0\s+0\s+0\s+1px\s+(var\(--[\w-]+\)|#[0-9a-f]{6})/i)?.[1]
+    const switchBgRaw = darkSwitchRule.match(/background-color:\s*(var\(--[\w-]+\)|#[0-9a-f]{6})/i)?.[1]
+    expect(switchBorderRaw).toBe('var(--app-control-border)')
+    expect(switchBgRaw).toBe('var(--ui-bg-accented)')
+    const switchBorder = resolveDarkToken(switchBorderRaw)
+    const switchBg = resolveDarkToken(switchBgRaw)
     expect(switchBorder).toBeTruthy()
     expect(switchBg).toBeTruthy()
     for (const background of [...surfaces, switchBg!]) {
       const ratio = (luminance(switchBorder!) + 0.05) / (luminance(background) + 0.05)
       expect(ratio, `dark unchecked switch border ${switchBorder} on ${background}`).toBeGreaterThanOrEqual(3.0)
     }
+    // Keep default CSS radius and Kubai dark-mode background sync aligned across both modes
+    const lightRoot = block(stylesheet, ':root {')
+    expect(lightRoot).toContain('--ui-radius: 0.375rem;')
+    expect(lightRoot).toContain('--kl-bg: var(--ui-bg);')
+    expect(dark).toContain('--kl-bg: var(--ui-bg);')
   })
 
   it('applies a chromatic primary to both modes: Nuxt UI, the legacy --c-primary scale and the console tokens', () => {
@@ -171,7 +188,8 @@ describe('useSiteTheme', () => {
     expect(block(out, 'html:root.dark :is(.console-signal,')).toContain('--signal-accent:color-mix(in oklab, var(--ui-color-primary-400) 84%, var(--ui-color-neutral-400));')
   })
 
-  it('writes radius and a font stack only when they differ from the default, without downloading fonts', () => {
+  it('always writes --ui-radius and writes a font stack only when it differs from the default, without downloading fonts', () => {
+    expect(css()).toContain('--ui-radius:0.375rem;')
     applySiteTheme({ ...DEFAULT_SITE_THEME, theme_radius: 0, theme_font: 'inter' })
     expect(css()).toContain('--ui-radius:0rem;')
     expect(css()).toContain("--font-sans:'Inter', system-ui")
@@ -181,10 +199,12 @@ describe('useSiteTheme', () => {
 
     applySiteTheme({ ...DEFAULT_SITE_THEME, theme_font: 'noto-sans-sc' })
     expect(document.querySelectorAll(`#${SITE_THEME_STYLE_ID}`)).toHaveLength(1)
+    expect(css()).toContain('--ui-radius:0.375rem;')
     expect(css()).toContain("--font-sans:'Noto Sans SC', system-ui")
     expectNoFontDownload(css())
 
     applySiteTheme(DEFAULT_SITE_THEME)
+    expect(css()).toContain('--ui-radius:0.375rem;')
     expect(css()).not.toContain('--font-sans')
   })
 

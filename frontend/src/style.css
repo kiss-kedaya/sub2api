@@ -4,6 +4,7 @@
 @import '@nuxt/ui';
 @import './styles/tailwind-v3-compat.css';
 @import './styles/nuxt-ui-theme.css';
+@import './styles/tokens.css';
 
 /* Same selector and specificity as v3 `darkMode: 'class'`: descendants of `.dark`.
    Declared after @nuxt/ui, which defines `dark` as `&:where(.dark, .dark *)`. */
@@ -647,13 +648,13 @@ html[data-theme-switching]::view-transition-new(root) {
 
 @layer base {
   :root {
-    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
-    --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-    --cb-ease-out: var(--ease-out);
-    --cb-ease-press: cubic-bezier(0.3, 0, 0.2, 1);
-    --cb-t-fast: 140ms;
-    --cb-t-base: 220ms;
+    --ease-out: var(--motion-ease-out);
+    --ease-in-out: var(--motion-ease-in-out);
+    --ease-drawer: var(--motion-ease-drawer);
+    --cb-ease-out: var(--motion-ease-out);
+    --cb-ease-press: var(--motion-ease-press);
+    --cb-t-fast: var(--motion-dur-fast);
+    --cb-t-base: var(--motion-dur-base);
     --cb-press: 0.97;
     /* Default Studio Blue scale (light/dark fallback before useSiteTheme runs). */
     --c-primary-50: 239 246 255;
@@ -693,72 +694,138 @@ html[data-theme-switching]::view-transition-new(root) {
     background: var(--app-page-bg);
   }
 
-  /* 自定义滚动条 - 仅针对 Firefox，避免 Chrome 取消 webkit 的全局定制 */
-  @supports (-moz-appearance:none) {
-    * {
-      scrollbar-width: thin;
-      scrollbar-color: transparent transparent;
-    }
-
-    /* Focus reveals the thumb on every device — a touchscreen with a keyboard in use needs it,
-       and it says nothing about hovering. */
-    *:focus-within {
-      scrollbar-color: rgba(156, 163, 175, 0.5) transparent;
-    }
-
-    .dark *:focus-within {
-      scrollbar-color: rgba(75, 85, 99, 0.5) transparent;
-    }
-
-    @media (hover: hover) and (pointer: fine) {
-      *:hover {
-        scrollbar-color: rgba(156, 163, 175, 0.5) transparent;
-      }
-
-      .dark *:hover {
-        scrollbar-color: rgba(75, 85, 99, 0.5) transparent;
-      }
-    }
-
-    /* Touch has no hovering pointer to reveal the thumb, so the bar stays visible there
-       instead of leaving an invisible scrollbar. */
-    @media (hover: none) {
-      * {
-        scrollbar-color: rgba(156, 163, 175, 0.45) transparent;
-      }
-
-      .dark * {
-        scrollbar-color: rgba(75, 85, 99, 0.45) transparent;
-      }
-    }
+  /* Scoped semantic scrollbars (avoiding `*` wildcards and hardcoded rgba so OS scrollbars
+     remain intact outside dedicated scroll containers and touch devices keep thumbs visible). */
+  :is(.table-scroll-container, .table-container, .table-wrapper) {
+    scrollbar-gutter: stable;
   }
 
-  ::-webkit-scrollbar {
-    @apply h-2 w-2;
+  :is(
+    .console-scroll,
+    .table-scroll-container,
+    .table-container,
+    .table-wrapper,
+    .signal-main,
+    .tickets-list,
+    .chat-messages,
+    [data-scroll-container]
+  ) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
 
-  ::-webkit-scrollbar-track {
-    @apply bg-transparent;
+  :is(
+    .console-scroll,
+    .table-scroll-container,
+    .table-container,
+    .table-wrapper,
+    .signal-main,
+    .tickets-list,
+    .chat-messages,
+    [data-scroll-container]
+  )::-webkit-scrollbar {
+    width: var(--space-2);
+    height: var(--space-2);
   }
 
-  ::-webkit-scrollbar-corner {
-    @apply bg-transparent;
+  :is(
+    .console-scroll,
+    .table-scroll-container,
+    .table-container,
+    .table-wrapper,
+    .signal-main,
+    .tickets-list,
+    .chat-messages,
+    [data-scroll-container]
+  )::-webkit-scrollbar-track,
+  :is(
+    .console-scroll,
+    .table-scroll-container,
+    .table-container,
+    .table-wrapper,
+    .signal-main,
+    .tickets-list,
+    .chat-messages,
+    [data-scroll-container]
+  )::-webkit-scrollbar-corner {
+    background-color: var(--scrollbar-track);
   }
 
-  ::-webkit-scrollbar-thumb {
-    @apply rounded-full bg-transparent;
-    transition: background-color 0.2s ease;
+  :is(
+    .console-scroll,
+    .table-scroll-container,
+    .table-container,
+    .table-wrapper,
+    .signal-main,
+    .tickets-list,
+    .chat-messages,
+    [data-scroll-container]
+  )::-webkit-scrollbar-thumb {
+    border-radius: var(--radius-pill);
+    background-color: var(--scrollbar-thumb);
+    transition: background-color var(--motion-dur-base) var(--motion-ease-out);
   }
 
-  /* `dark:` cannot be applied inside a pseudo-element rule in v4 (it emits `::x:is(.dark *)`,
-     which browsers drop), so the dark rules are written out the way v3 compiled them. */
   @media (hover: hover) and (pointer: fine) {
-    *:hover::-webkit-scrollbar-thumb {
-      @apply bg-accented/60;
+    :is(
+      .console-scroll,
+      .table-scroll-container,
+      .table-container,
+      .table-wrapper,
+      .signal-main,
+      .tickets-list,
+      .chat-messages,
+      [data-scroll-container]
+    ):hover {
+      scrollbar-color: var(--scrollbar-thumb-hover) var(--scrollbar-track);
     }
 
-    *:hover::-webkit-scrollbar-thumb:hover {
-      background-color: var(--ui-border-accented);
+    :is(
+      .console-scroll,
+      .table-scroll-container,
+      .table-container,
+      .table-wrapper,
+      .signal-main,
+      .tickets-list,
+      .chat-messages,
+      [data-scroll-container]
+    )::-webkit-scrollbar-thumb:hover {
+      background-color: var(--scrollbar-thumb-hover);
+    }
+  }
+
+  @media (hover: none) {
+    :is(
+      .console-scroll,
+      .table-scroll-container,
+      .table-container,
+      .table-wrapper,
+      .signal-main,
+      .tickets-list,
+      .chat-messages,
+      [data-scroll-container]
+    ) {
+      scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+    }
+
+    :is(
+      .console-scroll,
+      .table-scroll-container,
+      .table-container,
+      .table-wrapper,
+      .signal-main,
+      .tickets-list,
+      .chat-messages,
+      [data-scroll-container]
+    )::-webkit-scrollbar-thumb {
+      background-color: var(--scrollbar-thumb);
+    }
+  }
+
+  @media (forced-colors: active) {
+    * {
+      scrollbar-width: auto;
+      scrollbar-color: auto;
     }
   }
 
@@ -802,221 +869,60 @@ html[data-theme-switching]::view-transition-new(root) {
 }
 
 /* ---------------------------------------------------------------------------
-   iOS-style continuous curvature.
+   Continuous-curvature corners (progressive enhancement).
 
-   `corner-shape: squircle` swaps the circular arc of border-radius for a
-   superellipse — the corner Apple actually draws — while leaving the box model
-   alone, so borders, shadows, focus rings and floating layers keep working.
-   A clip-path would break all of those. Support is progressive: browsers
-   without it keep the plain circular radii, so nothing regresses.
+   `corner-shape: superellipse(1.25)` replaces circular arcs with a smooth
+   continuous-curvature superellipse on supporting browsers (Chrome/Edge 139+)
+   while leaving Safari/Firefox untouched with standard border-radius.
+   Wrapped in `:where(...)` (0,0,0) so pills, circles, and explicit overrides
+   stay round cleanly without maintaining a hand-written selector whitelist.
 --------------------------------------------------------------------------- */
-@supports (corner-shape: squircle) {
-  /* Only surfaces that opted into rounding; `rounded-full` must stay a circle
-     so avatars, dots and pills do not turn into squares. Wrapped in `:where()`
-     (0,0,0) so explicit component overrides like `.auth-step-back` always win. */
+@supports (corner-shape: superellipse(1.25)) {
   :where(
     [class*='rounded-']:not([class~='rounded-full']):not([class~='rounded-none']),
     button:not([class~='rounded-full']),
     input:not([class~='rounded-full']),
     textarea:not([class~='rounded-full']),
-    select:not([class~='rounded-full'])
+    select:not([class~='rounded-full']),
+    [role='dialog'],
+    [role='menu'],
+    [role='listbox'],
+    [role='tab']:not([class~='rounded-full']),
+    .card,
+    .btn,
+    .input,
+    .surface-card,
+    .base-dialog-panel,
+    .header-balance-detail,
+    .v3-timeline-tooltip,
+    .legal-nav-link
   ) {
-    corner-shape: squircle;
+    corner-shape: var(--corner-curve, superellipse(1.25));
   }
 
-  /* Components that set `border-radius` in their own CSS (sidebar brand, header balance, metric tiles,
-     tables, .btn-* utilities...) carry no `rounded-*` class, so the rule above never reached them and their
-     corners stayed circular next to squircle neighbours. The selector list is the set of classes the audit
-     (real Chrome, every console page, light + dark) found still circular; add a class here when a new
-     component sets its own radius. Pills and circles are NOT listed: a squircle makes them lose their round ends. */
-  .sidebar-brand-link,
-  .sidebar-brand-title-link,
-  .sidebar-balance-card,
+  :where(
+    [class~='rounded-full'],
+    [data-corner='round'],
+    .icon-orb
+  ) {
+    corner-shape: round;
+  }
+
+  /* Pseudo-elements that paint sync rings or active indicator rails inherit their host curve. */
   .sidebar-balance-card::after,
-  .console-sidebar [data-slot='link'],
-  .console-sidebar [data-slot='childLink'],
-  .header-balance,
   .header-balance::after,
-  .header-balance-frozen,
-  .header-balance-detail,
-  .signal-metric,
-  .signal-reading,
-  .signal-count,
-  .usage-table,
-  .table-scroll-container,
-  .select-trigger,
-  .select-dropdown-portal,
-  .date-picker-trigger,
-  .date-picker-dropdown,
-  .date-picker-input,
-  .dropdown,
-  .modal-content,
-  .dialog-container,
-  .glass-card,
-  .card-glass,
-  .table-container,
-  .auth-card,
-  .profile-identity-avatar,
-  .social-auth-button,
-  .model-icon-fallback,
-  .btn,
-  .btn-primary,
-  .btn-secondary,
-  .btn-ghost,
-  .btn-danger,
-  .btn-success,
-  .btn-icon,
-  .card,
-  .surface-card,
-  .input {
-    corner-shape: squircle;
-  }
-
-  /* Second audit round (admin pages and open overlays), same method as above:
-     - the onboarding tour popover (driver.js) and its keyboard hints: own CSS radius, and a bare <kbd> has no class;
-     - Nuxt UI tab triggers: their class list carries an indicator variant (`...:after:rounded-full`), and the generic
-       rule's substring test `[class*='rounded-full']` takes that for "this element is a pill". Match the exact token
-       instead, so a trigger that really is a pill (`rounded-full` on its own) is still left round;
-     - page-level cards, tickets, and markdown surfaces that set their own radius. */
-  .driver-popover,
-  .driver-popover kbd,
-  .driver-active-element,
-  [role='tab']:not([class~='rounded-full']),
-  .usage-detail-content,
-  .setting-summary,
-  .tickets-heading-icon,
-  .tickets-status-tabs button span,
-  .tickets-search,
-  .ticket-select,
-  .ticket-composer-drop-hint,
-  .ticket-lightbox-btn,
-  .ticket-lightbox-inner img,
-  .ticket-create-form,
-  .tickets-list-skeleton span,
-  .markdown-body code,
-  .markdown-body pre,
-  .markdown-body table,
-  .markdown-body img,
-  .legal-footer-link:focus-visible,
-  /* M2–M7 custom-radius non-pill surfaces */
-  .model-test-search-wrap,
-  .model-test-button,
-  .model-test-text-btn,
-  .model-test-filter,
-  .model-test-table-wrap,
-  .model-test-status,
-  .model-test-failure,
-  .model-test-failure-badge,
-  .model-test-result-full,
-  .model-test-button.is-row,
-  .model-test-media img,
-  .model-test-result video,
-  .model-test-lightbox img,
-  .account-test-status,
-  .account-test-upload-preview,
-  .account-test-settings,
-  .admin-menu,
-  .admin-menu .admin-menu-item,
-  .account-advanced-summary:focus-visible,
-  .site-theme-preview,
-  .site-theme-preview-button,
-  .site-theme-preview-badge,
-  .v3-bar-hitbox:focus-visible,
-  .profile-bindings-panel .rounded-2xl.h-11.w-11,
-  .ephemeral-key-bar,
-  .ephemeral-key-bar__close,
-  .key-more-toggle,
-  .key-row-action,
-  .affiliate-section,
-  .affiliate-metrics,
-  .usage-tabs,
-  .usage-tab,
-  .custom-page-card,
-  .toc-close-btn,
-  .toc-item,
-  .toc-toggle-btn,
-  .custom-open-fab,
-  .copy-btn,
-  .console-signal .signal-channel-card-grid > .grid,
-  .console-signal .channel-range-switch,
-  .settings-section-highlight,
-  .legal-document-content blockquote,
-  .legal-brand,
-  .legal-nav-link,
-  /* Batch 2 / scoped-radius non-pill surfaces */
-  .pay-card,
-  .payment-method-selector__option,
-  .payment-amount-input__option,
-  .payment-status-card,
-  .payment-subscription-plan,
-  .signal-orders-tabs,
-  .signal-orders-toolbar,
-  .signal-invoice-bar,
-  .signal-order-action,
-  .payment-order-table,
-  .ticket-icon-button,
-  .ticket-button,
-  .signal-subscription-renew,
-  .signal-unlimited-quota,
-  .signal-subscriptions-empty,
-  .deposit-view__funding,
-  .deposit-view__guide,
-  .deposit-view__chain,
-  .deposit-view__asset,
-  .deposit-view__address,
-  .deposit-view__callout,
-  .deposit-view__hash-row,
-  .channel-signal-card,
-  .channel-signal-card__provider,
-  .channel-signal-card__metric,
-  .channel-signal-quality-panel,
-  /* Batch 3 / full continuous-curvature parity for dialogs, payment, deposit, subscriptions, monitor & tickets */
-  .base-dialog-panel,
-  .signal-tool-button,
-  .recharge-center-channel-btn,
-  .payment-subscription-plan__quota,
-  .payment-subscription-plan__action,
-  .signal-payment-qr__panel,
-  .signal-payment-qr__code,
-  .signal-payment-result__status-icon,
-  .signal-payment-result__details,
-  .signal-subscription-card,
-  .signal-subscriptions-empty__icon,
-  .deposit-view__qr,
-  .deposit-view__eta-notice,
-  .deposit-view__instant-rule,
-  .deposit-view__notice,
-  .deposit-view__network-notice,
-  .deposit-view__confirmation,
-  .deposit-view__pending,
-  .deposit-view__history-error,
-  .signal-account-support,
-  .tickets-quota-balance,
-  .ticket-requester-summary-toggle,
-  .ticket-create-note-warning,
-  .v3-timeline-tooltip,
-  .console-signal .channel-range-switch button,
-  .console-signal .signal-channel-mark,
-  .console-signal .signal-channel-count,
-  .console-signal .signal-channel-command,
-  .console-signal .signal-channel-metrics,
-  .console-signal .signal-monitor-surface,
-  .console-signal .signal-channel-ledger {
-    corner-shape: squircle;
-  }
-
-  @media (max-width: 768px) {
-    .legal-nav-link {
-      corner-shape: round;
-    }
-  }
-
   .tx-list-row--fresh::after,
   .console-sidebar [data-slot='link']::before,
   .console-sidebar [data-slot='childLink']::before,
   [data-slot='link']::before,
   [data-slot='childLink']::before {
     corner-shape: inherit;
+  }
+
+  @media (max-width: 768px) {
+    .legal-nav-link {
+      corner-shape: round;
+    }
   }
 
   html .auth-card .btn,

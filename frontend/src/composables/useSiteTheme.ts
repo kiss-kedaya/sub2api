@@ -69,8 +69,9 @@ function scale(prefix: string, palette: PaletteName, value: (palette: PaletteNam
 }
 
 /**
- * Builds the theme stylesheet from allowlisted settings. Default values for
- * radius and font are optional overrides. The shipped primary is Studio Blue
+ * Builds the theme stylesheet from allowlisted settings. Default font stays an
+ * optional override, while `--ui-radius` is always emitted so CSS never drifts
+ * from `DEFAULT_SITE_THEME.theme_radius`. The shipped primary is Studio Blue
  * (gently chroma-tempered via oklab color-mix so accents stay calm and ergonomic).
  * Selecting `black` keeps a refined monochrome charcoal/silver accent in light
  * and dark modes without stark pitch-black or blinding-white glare.
@@ -114,9 +115,7 @@ export function buildSiteThemeCss(input: unknown): string {
       '--ui-border-accented': 'color-mix(in oklab, var(--ui-color-neutral-700) 36%, #343438)'
     })
   }
-  if (theme.theme_radius !== DEFAULT_SITE_THEME.theme_radius) {
-    light['--ui-radius'] = dark['--ui-radius'] = `${theme.theme_radius}rem`
-  }
+  light['--ui-radius'] = dark['--ui-radius'] = `${theme.theme_radius}rem`
   const fontStack = THEME_FONT_STACKS[theme.theme_font]
   if (fontStack) light['--font-sans'] = dark['--font-sans'] = fontStack
 
