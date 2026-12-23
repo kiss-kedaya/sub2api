@@ -698,3 +698,270 @@ func TestAccountHandlerSyncUpstreamModels_MetadataEnrichmentFailureReturnsWarnin
 	require.Len(t, resp.Data.Warnings, 1)
 	require.Equal(t, "upstream_model_metadata_incomplete", resp.Data.Warnings[0].Code)
 }
+
+func TestAccountHandlerGetAvailableModels_TypeSafeUsesConfiguredModelsAndFallsBackToJevLatest(t *testing.T) {
+	t.Run("configured_models_returned_sorted", func(t *testing.T) {
+		svc := &availableModelsAdminService{
+			stubAdminService: newStubAdminService(),
+			account: service.Account{
+				ID:       35060,
+				Name:     "jev or",
+				Platform: service.PlatformTypeSafe,
+				Type:     service.AccountTypeAPIKey,
+				Status:   service.StatusActive,
+				Credentials: map[string]any{
+					"base_url": "https://openrouter.ai/api/v1",
+					"model_mapping": map[string]any{
+						"typesafe/jev-router": "typesafe/jev-router",
+						"jev-latest":          "jev-latest",
+						"typesafe/jev-1.16":   "typesafe/jev-1.16",
+					},
+				},
+			},
+		}
+		router := setupAvailableModelsRouter(svc)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/35060/models", nil)
+		router.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		ids := make([]string, 0, len(resp.Data))
+		for _, m := range resp.Data {
+			ids = append(ids, m.ID)
+		}
+		require.Equal(t, []string{"jev-latest", "typesafe/jev-1.16", "typesafe/jev-router"}, ids)
+	})
+
+	t.Run("unmapped_falls_back_to_jev_latest", func(t *testing.T) {
+		svc := &availableModelsAdminService{
+			stubAdminService: newStubAdminService(),
+			account: service.Account{
+				ID:       35061,
+				Name:     "jev default",
+				Platform: service.PlatformTypeSafe,
+				Type:     service.AccountTypeAPIKey,
+				Status:   service.StatusActive,
+			},
+		}
+		router := setupAvailableModelsRouter(svc)
+
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/35061/models", nil)
+		router.ServeHTTP(rec, req)
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		var resp struct {
+			Data []struct {
+				ID string `json:"id"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.Len(t, resp.Data, 1)
+		require.Equal(t, "jev-latest", resp.Data[0].ID)
+	})
+}
+
+func TestAccountHandlerGetAvailableModels_OpenAINeverFetchesUpstreamAndUsesConfiguredModels(t *testing.T) {
+	upstreamCalled := false
+	upstream := &countingFailUpstream{onCall: func() { upstreamCalled = true }}
+	openaiGateway := service.NewOpenAIGatewayService(
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		upstream,
+		nil, nil, nil, nil, nil, nil, nil, nil,
+	)
+	accountTestSvc := service.NewAccountTestService(nil, nil, nil, nil, nil, upstream, &config.Config{}, nil)
+	accountTestSvc.SetOpenAIGatewayService(openaiGateway)
+
+	svc := &availableModelsAdminService{
+		stubAdminService: newStubAdminService(),
+		account: service.Account{
+			ID:       49,
+			Name:     "openai-three-models",
+			Platform: service.PlatformOpenAI,
+			Type:     service.AccountTypeAPIKey,
+			Status:   service.StatusActive,
+			Credentials: map[string]any{
+				"api_key":  "test-key-value",
+				"base_url": "https://openrouter.ai/api/v1",
+				"model_mapping": map[string]any{
+					"openai/gpt-6-sol": "openai/gpt-6-sol",
+					"gpt-5.6-sol":      "gpt-5.6-sol",
+					"custom-model-3":   "custom-model-3",
+				},
+			},
+		},
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	handler := NewAccountHandler(svc, nil, nil, nil, nil, nil, nil, nil, accountTestSvc, nil, nil, nil, nil, nil)
+	router.GET("/api/v1/admin/accounts/:id/models", handler.GetAvailableModels)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/49/models", nil)
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.False(t, upstreamCalled, "GetAvailableModels must never pull models from upstream")
+	var resp struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	ids := make([]string, 0, len(resp.Data))
+	for _, m := range resp.Data {
+		ids = append(ids, m.ID)
+	}
+	require.Equal(t, []string{"custom-model-3", "gpt-5.6-sol", "openai/gpt-6-sol"}, ids)
+}
+
+func TestAccountHandlerGetAvailableModels_AntigravityUsesExplicitConfiguredModelsOnly(t *testing.T) {
+	svc := &availableModelsAdminService{
+		stubAdminService: newStubAdminService(),
+		account: service.Account{
+			ID:       50,
+			Name:     "ag-three-models",
+			Platform: service.PlatformAntigravity,
+			Type:     service.AccountTypeAPIKey,
+			Status:   service.StatusActive,
+			Credentials: map[string]any{
+				"model_mapping": map[string]any{
+					"claude-sonnet-4-5": "claude-sonnet-4-5",
+					"gemini-2.5-pro":    "gemini-2.5-pro",
+					"custom-ag-model":   "custom-ag-model",
+				},
+			},
+		},
+	}
+	router := setupAvailableModelsRouter(svc)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/50/models", nil)
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	ids := make([]string, 0, len(resp.Data))
+	for _, m := range resp.Data {
+		ids = append(ids, m.ID)
+	}
+	require.Equal(t, []string{"claude-sonnet-4-5", "custom-ag-model", "gemini-2.5-pro"}, ids)
+}
+
+func TestAccountHandlerSyncUpstreamModels_TypeSafeOpenRouterFetchesModels(t *testing.T) {
+	var captured string
+	svc := &availableModelsAdminService{
+		stubAdminService: newStubAdminService(),
+		account: service.Account{
+			ID:       35060,
+			Name:     "jev or",
+			Platform: service.PlatformTypeSafe,
+			Type:     service.AccountTypeAPIKey,
+			Status:   service.StatusActive,
+			Credentials: map[string]any{
+				"api_key":  "openrouter-test-key",
+				"base_url": "https://openrouter.ai/api/v1",
+			},
+		},
+	}
+	upstream := &syncUpstreamHTTPUpstream{responses: []*http.Response{
+		{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body: io.NopCloser(strings.NewReader(`{"data":[
+				{"id":"typesafe/jev-router","name":"TypeSafe: Jev Router","context_length":1000000,"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"top_provider":{"max_completion_tokens":65536},"supported_parameters":["reasoning","reasoning_effort"]},
+				{"id":"anthropic/claude-opus-5.6","name":"Claude Opus 5.6","context_length":1000000,"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"top_provider":{"max_completion_tokens":128000},"reasoning":{"mandatory":true,"supported_efforts":["low","medium","high","xhigh","max"],"default_effort":"medium"}}
+			]}`)),
+		},
+		{
+			StatusCode: http.StatusBadGateway,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{}`)),
+		},
+	}}
+	router := setupSyncUpstreamModelsRouter(t, svc, &capturingSyncUpstream{inner: upstream, captured: &captured})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/accounts/35060/models/sync-upstream", nil)
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "https://openrouter.ai/api/v1/models", captured)
+	var resp struct {
+		Data service.UpstreamModelCatalog `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.Equal(t, []string{"anthropic/claude-opus-5.6", "typesafe/jev-router"}, resp.Data.Models)
+	opus := resp.Data.Metadata["anthropic/claude-opus-5.6"]
+	require.NotNil(t, opus.Reasoning)
+	require.True(t, *opus.Reasoning)
+	require.Equal(t, "medium", opus.DefaultReasoningLevel)
+	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, opus.SupportedReasoningLevels)
+	require.Equal(t, int64(128000), opus.MaxOutputTokens)
+}
+
+func TestAccountHandlerSyncUpstreamModelsPreview_TypeSafeSystemOneSuffixNormalized(t *testing.T) {
+	var captured string
+	upstream := &syncUpstreamHTTPUpstream{responses: []*http.Response{
+		{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"typesafe/jev-router"}]}`)),
+		},
+		{
+			StatusCode: http.StatusBadGateway,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{}`)),
+		},
+	}}
+	router := setupSyncUpstreamModelsRouter(t, newStubAdminService(), &capturingSyncUpstream{inner: upstream, captured: &captured})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/admin/accounts/models/sync-upstream-preview",
+		strings.NewReader(`{
+			"platform":"typesafe",
+			"type":"apikey",
+			"base_url":"https://openrouter.ai/api/v1/systemone",
+			"api_key":"openrouter-test-key"
+		}`),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "https://openrouter.ai/api/v1/models", captured)
+}
+
+type countingFailUpstream struct {
+	onCall func()
+}
+
+func (u *countingFailUpstream) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	if u.onCall != nil {
+		u.onCall()
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"data":[{"id":"unexpected-upstream-model"}]}`)),
+	}, nil
+}
+
+func (u *countingFailUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
+}

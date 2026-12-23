@@ -21,7 +21,7 @@ const (
 // System One request. TypeSafe accounts never speak the Claude protocol, so
 // they must not fall through to testClaudeAccountConnection (which would send
 // the key to /v1/messages and could misclassify the account).
-func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, account *Account, prompt string) error {
+func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, account *Account, modelID string, prompt string) error {
 	ctx := c.Request.Context()
 	if account.Type != AccountTypeAPIKey {
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Unsupported account type: %s", account.Type))
@@ -35,12 +35,21 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 		return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 	}
 
+	testModelID := typesafe.JevLatestModel
+	if requested := strings.TrimSpace(modelID); requested != "" {
+		if mapped, matched := account.ResolveMappedModel(requested); matched {
+			if trimmed := strings.TrimSpace(mapped); trimmed != "" {
+				testModelID = trimmed
+			}
+		}
+	}
+
 	state := strings.TrimSpace(prompt)
 	if state == "" {
 		state = typeSafeTestDefaultState
 	}
 	payload, err := json.Marshal(map[string]any{
-		"model": typesafe.JevLatestModel,
+		"model": testModelID,
 		"state": state,
 		"questions": map[string]any{
 			typeSafeTestQuestionID: map[string]any{
@@ -59,7 +68,7 @@ func (s *AccountTestService) testTypeSafeAccountConnection(c *gin.Context, accou
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
-	s.sendEvent(c, TestEvent{Type: "test_start", Model: typesafe.JevLatestModel})
+	s.sendEvent(c, TestEvent{Type: "test_start", Model: testModelID})
 
 	req, err := typesafe.NewSystemOneRequest(ctx, baseURL, apiKey, payload)
 	if err != nil {
