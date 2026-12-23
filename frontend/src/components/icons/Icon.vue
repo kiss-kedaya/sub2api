@@ -6,6 +6,7 @@
     :size="animatedSize"
     :stroke-width="strokeWidth"
     :trigger="trigger"
+    :data-icon="resolved.iconifyName"
     color="currentColor"
     variant="outline"
     aria-hidden="true"
@@ -19,6 +20,7 @@
     :height="numericWidth"
     :customise="strokeCustomiser"
     :ssr="isLoaded"
+    :data-icon="resolved.iconifyName"
     aria-hidden="true"
   />
 </template>

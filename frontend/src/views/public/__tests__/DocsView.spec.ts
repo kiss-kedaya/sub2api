@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -116,6 +116,8 @@ async function openDocs(query = 'quick-start', options: { attachTo?: boolean } =
 }
 
 describe('public API documentation page', () => {
+  enableAutoUnmount(afterEach)
+
   beforeEach(() => {
     localStorage.clear()
     mocks.copy.mockClear()
@@ -221,11 +223,14 @@ describe('public API documentation page', () => {
     const internal = linkRow.get('a[href="/docs?page=video-generation"]')
     expect(internal.text()).toContain('Video generation')
     expect(internal.attributes('target')).toBeUndefined()
-    expect(internal.get('svg path').attributes('d')).toContain('M13.5 4.5L21 12')
+    expect(internal.get('svg').attributes('data-icon')).toBe('kubai:arrow-right')
+    expect(internal.get('svg path').attributes('d')).toBeTruthy()
     const external = linkRow.get('a[href="https://example.test/image-guide"]')
     expect(external.attributes('target')).toBe('_blank')
     expect(external.attributes('rel')).toBe('noopener noreferrer')
-    expect(external.get('svg path').attributes('d')).toContain('M10 6H6')
+    expect(external.get('svg').attributes('data-icon')).toBe('kubai:external-link')
+    expect(external.get('svg path').attributes('d')).toBeTruthy()
+    expect(internal.get('svg path').attributes('d')).not.toBe(external.get('svg path').attributes('d'))
 
     await internal.trigger('click')
     await flushPromises()
