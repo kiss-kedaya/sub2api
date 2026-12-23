@@ -45,6 +45,31 @@
     <!-- Edit-only slot: Codex hosted image_generation bridge policy -->
     <slot name="codex-image-tool" />
 
+    <!-- OpenAI 视频理解桥接（codex_video_read_bridge）三态开关 -->
+    <div v-if="showCodexVideoReadBridge">
+      <SettingRow
+        :label="t('admin.accounts.openai.codexVideoReadBridge')"
+        :hint="t('admin.accounts.openai.codexVideoReadBridgeDesc')"
+        :on="codexVideoReadBridgeMode !== 'auto'"
+        :summary="
+          codexVideoReadBridgeModeOptions.find(
+            (option) => option.value === codexVideoReadBridgeMode
+          )?.label ?? ''
+        "
+        :persistent-summary="true"
+      >
+        <template #control>
+          <div class="w-40">
+            <Select
+              v-model="codexVideoReadBridgeMode"
+              :options="codexVideoReadBridgeModeOptions"
+              :data-testid="`${mode}-codex-video-read-bridge-select`"
+            />
+          </div>
+        </template>
+      </SettingRow>
+    </div>
+
     <!-- OpenAI WS Mode 三态（off/ctx_pool/passthrough） -->
     <div
       v-if="showOpenAIWSMode"
@@ -524,7 +549,8 @@ import type {
   OpenAICompactMode,
   OpenAIEndpointCapability,
   OpenAIMultimodalMode,
-  OpenAIResponsesMode
+  OpenAIResponsesMode,
+  OpenAIVideoReadBridgeMode
 } from '@/types'
 import type {
   AccountModelMapping,
@@ -547,6 +573,7 @@ const props = withDefaults(
     showCodexCLIOnly?: boolean
     showCodexRequestCompression?: boolean
     showCodexFingerprintMode?: boolean
+    showCodexVideoReadBridge?: boolean
     showOpenAICompact?: boolean
     showOpenAIMultimodal?: boolean
     hasExtraSlots?: boolean
@@ -579,6 +606,7 @@ const props = withDefaults(
     showCodexCLIOnly: false,
     showCodexRequestCompression: false,
     showCodexFingerprintMode: false,
+    showCodexVideoReadBridge: false,
     showOpenAICompact: false,
     showOpenAIMultimodal: false,
     hasExtraSlots: false,
@@ -628,6 +656,10 @@ const codexRequestCompressionEnabled = defineModel<boolean>('codexRequestCompres
 const codexFingerprintMode = defineModel<CodexFingerprintMode>('codexFingerprintMode', {
   default: 'off'
 })
+const codexVideoReadBridgeMode = defineModel<OpenAIVideoReadBridgeMode>(
+  'codexVideoReadBridgeMode',
+  { default: 'auto' }
+)
 const openAICompactMode = defineModel<OpenAICompactMode>('openAICompactMode', { default: 'auto' })
 const openAIMultimodalMode = defineModel<OpenAIMultimodalMode>('openAIMultimodalMode', {
   default: 'auto'
@@ -659,6 +691,7 @@ const hasAnyVisible = computed(() =>
     props.showCodexCLIOnly,
     props.showCodexRequestCompression,
     props.showCodexFingerprintMode,
+    props.showCodexVideoReadBridge,
     props.showOpenAICompact,
     props.showOpenAIMultimodal,
     props.hasExtraSlots
@@ -696,6 +729,18 @@ const codexFingerprintModeOptions = computed(() => [
     label: t('admin.accounts.openai.codexFingerprintSession')
   },
   { value: 'full' as CodexFingerprintMode, label: t('admin.accounts.openai.codexFingerprintFull') }
+])
+
+const codexVideoReadBridgeModeOptions = computed(() => [
+  { value: 'auto' as OpenAIVideoReadBridgeMode, label: t('admin.accounts.openai.codexVideoReadBridgeAuto') },
+  {
+    value: 'force_on' as OpenAIVideoReadBridgeMode,
+    label: t('admin.accounts.openai.codexVideoReadBridgeForceOn')
+  },
+  {
+    value: 'force_off' as OpenAIVideoReadBridgeMode,
+    label: t('admin.accounts.openai.codexVideoReadBridgeForceOff')
+  }
 ])
 
 const openAICompactModeOptions = computed(() => [

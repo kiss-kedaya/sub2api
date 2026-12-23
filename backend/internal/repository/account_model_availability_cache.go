@@ -229,6 +229,10 @@ var modelAvailabilityCredentialsSubKeys = []string{
 	"openai_capabilities",
 	"aws_region",
 	"aws_force_global",
+	// chatgpt_account_id / plan_type：用于 OpenAIEndpointCapabilityCodexVideoRead
+	// 选号与冷回退判别，避免直连 OAuth 账号在投影态被误判为缺少 chatgpt_account_id。
+	"chatgpt_account_id",
+	"plan_type",
 }
 
 // modelAvailabilityExtraSubKeys 同理，是判别消费的 extra JSONB 子键白名单：
@@ -257,6 +261,15 @@ var modelAvailabilityExtraSubKeys = []string{
 	// openai_image_size_tiers：生图尺寸档位分流。OpenAIImageSizeTierUnsupported
 	// 用该查询判定“分组里是否有账号允许请求的档位”，缺了它受限账号会被当成不限档位。
 	"openai_image_size_tiers",
+	// openai_copilot_sdk：用于冷回退时排除 Copilot SDK 账号承接 /v1/files 与
+	// codex_video_read 能力判别（修复 PR #1390 遗漏）。
+	"openai_copilot_sdk",
+	// codex_video_read_bridge / video_read_bridge_mode：视频桥接能力判别所需账号级开关。
+	"codex_video_read_bridge",
+	"codex_video_read_bridge_enabled",
+	"video_read_bridge_mode",
+	"openai_responses_mode",
+	"openai_responses_supported",
 }
 
 func appendProjectedJSONColumns(cols []string, alias, column string, keys []string) []string {

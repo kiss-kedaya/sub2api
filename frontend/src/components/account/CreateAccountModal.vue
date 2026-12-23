@@ -1455,6 +1455,7 @@
                 :show-codex-c-l-i-only="form.platform === 'openai' && accountCategory === 'oauth-based'"
                 :show-codex-request-compression="form.platform === 'openai' && accountCategory === 'oauth-based'"
                 :show-codex-fingerprint-mode="form.platform === 'openai' && accountCategory === 'oauth-based'"
+                :show-codex-video-read-bridge="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
                 :show-open-a-i-compact="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
                 :show-open-a-i-multimodal="form.platform === 'openai' && (accountCategory === 'oauth-based' || accountCategory === 'apikey')"
                 :open-a-i-endpoint-capabilities="openAIEndpointCapabilities"
@@ -1476,6 +1477,7 @@
                 v-model:codex-c-l-i-only-app-server-enabled="codexCLIOnlyAppServerEnabled"
                 v-model:codex-request-compression-enabled="codexRequestCompressionEnabled"
                 v-model:codex-fingerprint-mode="codexFingerprintMode"
+                v-model:codex-video-read-bridge-mode="codexVideoReadBridgeMode"
                 v-model:open-a-i-compact-mode="openAICompactMode"
                 v-model:open-a-i-multimodal-mode="openAIMultimodalMode"
                 v-model:open-a-i-multimodal-auto-probe-enabled="openAIMultimodalAutoProbeEnabled"
@@ -1934,6 +1936,7 @@ import type {
   CodexSessionImportMessage,
   OpenAICompactMode,
   OpenAIMultimodalMode,
+  OpenAIVideoReadBridgeMode,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
   UpstreamBalanceAlertConfig
@@ -2617,6 +2620,7 @@ const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
+const codexVideoReadBridgeMode = ref<OpenAIVideoReadBridgeMode>('auto')
 const anthropicPassthroughEnabled = ref(false)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
 const webSearchEmulationMode = ref('default')
@@ -3412,6 +3416,7 @@ const resetForm = () => {
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
+  codexVideoReadBridgeMode.value = 'auto'
   anthropicPassthroughEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
   webSearchEmulationMode.value = 'default'
@@ -3517,6 +3522,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_multimodal_mode = openAIMultimodalMode.value
   } else {
     delete extra.openai_multimodal_mode
+  }
+  if (codexVideoReadBridgeMode.value !== 'auto') {
+    extra.codex_video_read_bridge = codexVideoReadBridgeMode.value
+  } else {
+    delete extra.codex_video_read_bridge
   }
   if (openAIMultimodalMode.value === 'auto' && !openAIMultimodalAutoProbeEnabled.value) {
     extra.openai_multimodal_auto_probe = false

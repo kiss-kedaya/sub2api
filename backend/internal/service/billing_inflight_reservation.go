@@ -56,13 +56,14 @@ type InflightBalanceFenceChecker interface {
 }
 
 const (
-	defaultInflightReservationTTL      = 15 * time.Minute
-	defaultInflightDefaultMaxTokens    = 8192
-	inflightReservationReleaseTimeout  = 2 * time.Second
-	inflightReservationReserveTimeout  = 2 * time.Second
-	inflightReservationRenewTimeout    = 2 * time.Second
-	inflightInputBytesPerTokenEstimate = 4
-	inflightUnpricedLogInterval        = time.Minute
+	defaultInflightReservationTTL          = 15 * time.Minute
+	defaultInflightDefaultMaxTokens        = 8192
+	defaultInflightMultiTurnMaxInputTokens = 200000
+	inflightReservationReleaseTimeout      = 2 * time.Second
+	inflightReservationReserveTimeout      = 2 * time.Second
+	inflightReservationRenewTimeout        = 2 * time.Second
+	inflightInputBytesPerTokenEstimate     = 4
+	inflightUnpricedLogInterval            = time.Minute
 	// inflightDefaultMinInputTokens 输入估算下限的兜底值。
 	//
 	// 上游 Codex / Responses 渠道会在客户端 body 之外注入固定上下文，实测
@@ -464,6 +465,14 @@ type InflightEstimateRequest struct {
 	BodyBytes int
 	MaxTokens int
 	Kind      InflightEstimateKind
+	// Turns 多轮服务端循环（如 video_read）的最大推理轮次数；<=1 表示普通单轮。
+	Turns int
+	// ExtraTurnBodyBytes 后续轮次（turn >= 1）附加的帧/工具上下文预算字节数。
+	ExtraTurnBodyBytes int
+	// ServiceTier 请求声明的服务层级（如 priority / fast / ultrafast），用于多轮预留估算。
+	ServiceTier string
+	// ReasoningEffort 请求声明的推理强度，用于保守计入等级倍率。
+	ReasoningEffort string
 	// Units 按次/按张数量（<=0 视为 1）。
 	Units int
 	// SearchCalls 叠加的搜索次数（按分组 search_price_per_1k 计）。
@@ -665,6 +674,36 @@ func maxPerRequestPrice(resolved *ResolvedPricing) float64 {
 	return p
 }
 
+func satAddInt(a, b int) int {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 {
+		return a
+	}
+	if a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	return a + b
+}
+
+func satMulInt(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 0
+	}
+	if a > math.MaxInt/b {
+		return math.MaxInt
+	}
+	return a * b
+}
+
+func inflightPricingAt(ctx context.Context) time.Time {
+	if ts := GatewayTokenRequestPricingAtFromContext(ctx); !ts.IsZero() {
+		return ts
+	}
+	return timezone.Now()
+}
+
 func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 // estimateOne 估算单个候选计费模型（未乘倍率的 token 部分与按次部分分开返回，便于套用不同倍率）。
@@ -685,18 +724,89 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	}
 
 	inputTokens, outputTokens := tokenCounts(cfg, req.BodyBytes, req.MaxTokens)
-	tokenCost := func() float64 {
+	effectiveTier := ""
+	switch normalizeBillingServiceTier(req.ServiceTier) {
+	case "ultrafast":
+		effectiveTier = "ultrafast"
+	case "priority", "fast":
+		if apiKey == nil || apiKey.Group == nil || !apiKey.Group.FreeOpenAIFast {
+			effectiveTier = "priority"
+		}
+	}
+	if (req.Turns > 1 || req.ExtraTurnBodyBytes > 0) && apiKey != nil && apiKey.Group != nil {
+		if effectiveTier == "" && apiKey.Group.ForceOpenAIFast && !apiKey.Group.FreeOpenAIFast {
+			effectiveTier = "priority"
+		}
+	}
+	useUnifiedTurnPricing := req.Turns > 1 || req.ExtraTurnBodyBytes > 0 || effectiveTier != "" || req.ReasoningEffort != ""
+	pricingAt := inflightPricingAt(ctx)
+	tokenCostForTurn := func(inTok, outTok int) float64 {
+		var baseCost float64
 		var pricing *ModelPricing
 		if resolved != nil && (resolved.Mode == BillingModeToken || resolved.Mode == "") && d.resolver != nil {
-			pricing = d.resolver.GetIntervalPricing(resolved, inputTokens)
+			pricing = d.resolver.GetIntervalPricing(resolved, inTok)
 		}
 		if pricing == nil && d.billing != nil {
 			pricing, _ = d.billing.GetModelPricing(model)
 		}
-		if pricing == nil {
-			return 0
+		if pricing != nil {
+			baseCost = (float64(inTok)*pricing.InputPricePerToken + float64(outTok)*pricing.OutputPricePerToken) * textRate * resolvedChannelTimeMultiplier(resolved, pricingAt)
 		}
-		return (float64(inputTokens)*pricing.InputPricePerToken + float64(outputTokens)*pricing.OutputPricePerToken) * textRate
+		if useUnifiedTurnPricing && d.billing != nil {
+			best := baseCost
+			evalEffort := func(effort string) {
+				costInput := CostInput{
+					Ctx:             ctx,
+					Model:           model,
+					Tokens:          UsageTokens{InputTokens: inTok, OutputTokens: outTok},
+					RequestCount:    1,
+					RateMultiplier:  textRate,
+					PricingAt:       pricingAt,
+					ServiceTier:     effectiveTier,
+					ReasoningEffort: effort,
+					Resolver:        d.resolver,
+					Resolved:        resolved,
+				}
+				if apiKey != nil && apiKey.Group != nil {
+					costInput.GroupID = &apiKey.Group.ID
+					costInput.Group = apiKey.Group
+				}
+				if b, err := d.billing.CalculateCostUnified(costInput); err == nil && b != nil && validCost(b.ActualCost) && b.ActualCost > best {
+					best = b.ActualCost
+				}
+			}
+			evalEffort(req.ReasoningEffort)
+			if strings.EqualFold(req.ReasoningEffort, "max") {
+				evalEffort("xhigh")
+			}
+			return best
+		}
+		return baseCost
+	}
+	tokenCost := func() float64 {
+		if req.Turns <= 1 && req.ExtraTurnBodyBytes <= 0 {
+			return tokenCostForTurn(inputTokens, outputTokens)
+		}
+		turns := req.Turns
+		if turns <= 1 {
+			turns = 1
+		}
+		extra := req.ExtraTurnBodyBytes
+		if extra < 0 {
+			extra = 0
+		}
+		extraTokens := min(extra/inflightInputBytesPerTokenEstimate, defaultInflightMultiTurnMaxInputTokens)
+		var sum float64
+		for turn := 0; turn < turns; turn++ {
+			if turn > 0 {
+				replayTokens := satMulInt(turn, outputTokens)
+				tIn := satAddInt(inputTokens, satAddInt(extraTokens, replayTokens))
+				sum += tokenCostForTurn(tIn, outputTokens)
+				continue
+			}
+			sum += tokenCostForTurn(inputTokens, outputTokens)
+		}
+		return sum
 	}
 
 	var cost float64

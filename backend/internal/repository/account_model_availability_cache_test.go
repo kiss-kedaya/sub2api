@@ -58,6 +58,7 @@ func modelAvailabilityCandidateRow() *sqlmock.Rows {
 		"id", "platform", "type", "concurrency", "priority", "status", "schedulable",
 		"model_mapping", "oauth_type", "compact_model_mapping", "openai_capabilities",
 		"aws_region", "aws_force_global",
+		"chatgpt_account_id", "plan_type",
 		"privacy_mode", "openai_passthrough", "openai_passthrough_model_filter",
 		"mixed_scheduling",
 		"openai_compact_mode", "openai_compact_supported",
@@ -66,6 +67,9 @@ func modelAvailabilityCandidateRow() *sqlmock.Rows {
 		"openai_apikey_responses_websockets_v2_enabled",
 		"responses_websockets_v2_enabled", "openai_ws_enabled",
 		"openai_image_size_tiers",
+		"openai_copilot_sdk",
+		"codex_video_read_bridge", "codex_video_read_bridge_enabled", "video_read_bridge_mode",
+		"openai_responses_mode", "openai_responses_supported",
 	})
 }
 
@@ -76,10 +80,14 @@ func addOAuthCandidateRow(rows *sqlmock.Rows) *sqlmock.Rows {
 		int64(7), "openai", "oauth", 3, 100, "active", true,
 		`{"gpt-4o":"gpt-4o","codex-mini-latest":"codex-mini-latest"}`, nil, nil,
 		`["chat_completions"]`, nil, nil,
+		`"acct-chatgpt-7"`, `"plus"`,
 		`"training_off"`, nil, nil, nil,
 		`"auto"`, nil,
 		nil, `"managed_session"`, nil,
 		nil, nil, nil, nil,
+		nil,
+		nil, nil, nil,
+		nil, nil,
 	)
 }
 
@@ -118,7 +126,7 @@ func TestListModelAvailabilityCandidates_CacheExpiresAfterTTL(t *testing.T) {
 	mock.ExpectQuery("model availability candidates").
 		WillReturnRows(addOAuthCandidateRow(modelAvailabilityCandidateRow()))
 	rows := modelAvailabilityCandidateRow()
-	rows.AddRow(int64(9), "openai", "api_key", 2, 80, "active", true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	rows.AddRow(int64(9), "openai", "api_key", 2, 80, "active", true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
 	mock.ExpectQuery("model availability candidates").WillReturnRows(rows)
 
 	groupID := int64(42)
@@ -251,11 +259,17 @@ func assertModelAvailabilityProjectionSelect(t *testing.T, normalized string) {
 	require.Contains(t, selectClause, "credentials->'oauth_type'")
 	require.Contains(t, selectClause, "credentials->'compact_model_mapping'")
 	require.Contains(t, selectClause, "credentials->'openai_capabilities'")
+	require.Contains(t, selectClause, "credentials->'chatgpt_account_id'")
+	require.Contains(t, selectClause, "credentials->'plan_type'")
 	require.Contains(t, selectClause, "extra->'privacy_mode'")
 	require.Contains(t, selectClause, "extra->'openai_passthrough'")
 	require.Contains(t, selectClause, "extra->'openai_passthrough_model_filter'")
 	// 生图尺寸档位用于 400-vs-503 判别，未投影会让受限账号被当成不限档位。
 	require.Contains(t, selectClause, "extra->'openai_image_size_tiers'")
+	// openai_copilot_sdk 用于冷回退时排除 Copilot SDK 账号承接 /v1/files 与 codex_video_read。
+	require.Contains(t, selectClause, "extra->'openai_copilot_sdk'")
+	require.Contains(t, selectClause, "extra->'codex_video_read_bridge'")
+	require.Contains(t, selectClause, "extra->'video_read_bridge_mode'")
 }
 
 // TestListModelAvailabilityCandidates_ProjectedAccountsPreserveSupportSemantics
@@ -268,16 +282,19 @@ func TestListModelAvailabilityCandidates_ProjectedAccountsPreserveSupportSemanti
 	rows := modelAvailabilityCandidateRow()
 	// OAuth：显式 model_mapping 决定支持集。
 	rows.AddRow(int64(7), "openai", "oauth", 3, 100, "active", true,
-		`{"gpt-5.4-high":"gpt-5.4-high"}`, nil, nil, nil, nil, nil,
-		`"training_off"`, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `["1K","2K"]`)
+		`{"gpt-5.4-high":"gpt-5.4-high"}`, nil, nil, nil, nil, nil, `"acct-7"`, `"plus"`,
+		`"training_off"`, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, `["1K","2K"]`,
+		nil, `"force_on"`, nil, `"oauth_mcp"`, nil, nil)
 	// APIKey：openai_passthrough=true → 任何模型都支持。
-	rows.AddRow(int64(9), "openai", "api_key", 2, 80, "active", true,
-		nil, nil, nil, nil, nil, nil,
-		nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	rows.AddRow(int64(9), "openai", service.AccountTypeAPIKey, 2, 80, "active", true,
+		nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, nil)
 	// APIKey：filter-only 透传把 model_mapping 当 allowlist，投影必须保留该开关。
-	rows.AddRow(int64(11), "openai", "api_key", 2, 80, "active", true,
-		`{"gpt-5.4":"gpt-5.4-renamed"}`, nil, nil, nil, nil, nil,
-		nil, true, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	rows.AddRow(int64(11), "openai", service.AccountTypeAPIKey, 2, 80, "active", true,
+		`{"gpt-5.4":"gpt-5.4-renamed"}`, nil, nil, nil, nil, nil, nil, nil,
+		nil, true, true, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		true, nil, nil, nil, nil, nil)
 	mock.ExpectQuery("model availability candidates").WillReturnRows(rows)
 
 	groupID := int64(42)
@@ -288,11 +305,17 @@ func TestListModelAvailabilityCandidates_ProjectedAccountsPreserveSupportSemanti
 	require.True(t, accounts[0].IsModelSupported("gpt-5.4-high"), "mapping 内模型应受支持")
 	require.False(t, accounts[0].IsModelSupported("deepseek-v4"), "mapping 外模型应不受支持")
 	require.Equal(t, []string{service.ImageBillingSize1K, service.ImageBillingSize2K}, accounts[0].OpenAIImageSizeTiers(), "尺寸档位必须随投影进入判别账号")
+	require.True(t, accounts[0].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityCodexVideoRead), "OAuth 投影必须保留 chatgpt_account_id 与 codex_video_read_bridge")
 	require.True(t, accounts[1].IsModelSupported("anything-else"), "passthrough 账号应支持任意模型")
+	require.True(t, accounts[1].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityFiles))
 	require.True(t, accounts[2].IsOpenAIPassthroughModelFilterEnabled(), "投影必须保留 openai_passthrough_model_filter")
+	require.True(t, accounts[2].IsCopilotSDKEnabled(), "投影必须保留 openai_copilot_sdk")
+	require.False(t, accounts[2].SupportsOpenAIEndpointCapability(service.OpenAIEndpointCapabilityFiles), "Copilot SDK 账号冷回退判别不得被视为支持 /v1/files")
 	require.True(t, accounts[2].IsModelSupported("gpt-5.4"), "filter-only allowlist 内模型应受支持")
 	require.False(t, accounts[2].IsModelSupported("gpt-5.6-sol"), "投影丢失 filter 开关会让白名单外模型被误判为受支持")
 	require.True(t, modelAvailabilityExtraUpdatesRelevant(map[string]any{"openai_passthrough_model_filter": true}))
+	require.True(t, modelAvailabilityExtraUpdatesRelevant(map[string]any{"openai_copilot_sdk": true}))
+	require.True(t, modelAvailabilityExtraUpdatesRelevant(map[string]any{"codex_video_read_bridge": "force_on"}))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

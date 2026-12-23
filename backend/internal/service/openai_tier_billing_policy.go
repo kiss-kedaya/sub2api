@@ -162,3 +162,105 @@ func (s *OpenAIGatewayService) applyOpenAITierBilling(
 	}
 	return nil, nil
 }
+
+// applyOpenAIMultiTurnTierBilling re-prices per-turn premium tiers (Fast / UltraFast)
+// for multi-turn OpenAI requests (e.g., server-side video_read) so each turn respects
+// its own resolved service tier and group override without double-scaling non-premium turns.
+func (s *OpenAIGatewayService) applyOpenAIMultiTurnTierBilling(
+	ctx context.Context,
+	result *OpenAIForwardResult,
+	apiKey *APIKey,
+	billingAccount *Account,
+	billingModels []string,
+	multiplier float64,
+	imageMultiplier float64,
+	videoMultiplier float64,
+	baseMultiplier float64,
+	tokens UsageTokens,
+	serviceTier string,
+	longContextBillingGate *bool,
+	pricingAt time.Time,
+	cost *CostBreakdown,
+	policy *OpenAITierBillingPolicy,
+) (*float64, error) {
+	if result == nil || len(result.TurnUsages) == 0 || cost == nil {
+		return nil, nil
+	}
+	tokenResult := result
+	tierTokens := cost
+	if result.SearchCount > 0 || result.FetchCount > 0 {
+		noSearch := *result
+		noSearch.SearchCount = 0
+		noSearch.FetchCount = 0
+		tokenResult = &noSearch
+		var err error
+		tierTokens, err = s.calculateOpenAIRecordUsageCost(ctx, tokenResult, apiKey, billingModels,
+			multiplier, imageMultiplier, videoMultiplier, baseMultiplier, tokens, serviceTier, longContextBillingGate, pricingAt)
+		if err != nil {
+			return nil, err
+		}
+	}
+	standard, err := s.calculateOpenAIRecordUsageCost(withForceOpenAIStandardTurnTier(ctx), tokenResult, apiKey, billingModels,
+		multiplier, imageMultiplier, videoMultiplier, baseMultiplier, tokens, "", longContextBillingGate, pricingAt)
+	if err != nil {
+		return nil, err
+	}
+	if standard == nil || tierTokens == nil {
+		return nil, nil
+	}
+
+	var (
+		anyOverride  bool
+		newActualSum float64
+		stdActualSum float64
+	)
+	for _, turnUsage := range result.TurnUsages {
+		turnTier := resolveTurnBillingServiceTier(turnUsage, serviceTier, false)
+		singleRes := *tokenResult
+		singleRes.TurnUsages = []OpenAIUsage{turnUsage}
+		turnTokens := turnUsage.billingUsageTokens()
+
+		override, hasOverride := policy.multiplierFor(billingAccount, turnTier)
+		if hasOverride {
+			anyOverride = true
+			turnStd, stdErr := s.calculateOpenAIRecordUsageCost(
+				withForceOpenAIStandardTurnTier(ctx), &singleRes, apiKey, billingModels,
+				multiplier, imageMultiplier, videoMultiplier, baseMultiplier, turnTokens, "", longContextBillingGate, pricingAt,
+			)
+			if stdErr != nil {
+				return nil, stdErr
+			}
+			if turnStd != nil {
+				newActualSum += turnStd.ActualCost * override
+				stdActualSum += turnStd.ActualCost
+			}
+			continue
+		}
+		turnCost, tcErr := s.calculateOpenAIRecordUsageCost(
+			ctx, &singleRes, apiKey, billingModels,
+			multiplier, imageMultiplier, videoMultiplier, baseMultiplier, turnTokens, turnTier, longContextBillingGate, pricingAt,
+		)
+		if tcErr != nil {
+			return nil, tcErr
+		}
+		if turnCost != nil {
+			newActualSum += turnCost.ActualCost
+			stdActualSum += turnCost.ActualCost
+		}
+	}
+
+	if anyOverride {
+		perCallAddOns := cost.ActualCost - tierTokens.ActualCost
+		cost.ActualCost = newActualSum + perCallAddOns
+		if stdActualSum > 0 {
+			applied := roundTierMultiplier(newActualSum / stdActualSum)
+			return &applied, nil
+		}
+		return nil, nil
+	}
+	if standardPortion := tokenCostPortion(standard); standardPortion > 0 {
+		applied := roundTierMultiplier(tokenCostPortion(tierTokens) / standardPortion)
+		return &applied, nil
+	}
+	return nil, nil
+}

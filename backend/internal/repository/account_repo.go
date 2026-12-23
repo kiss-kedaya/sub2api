@@ -4668,7 +4668,14 @@ func isSchedulerNeutralExtraKey(key string) bool {
 func modelAvailabilityExtraUpdatesRelevant(updates map[string]any) bool {
 	for key := range updates {
 		switch strings.TrimSpace(key) {
-		case "openai_passthrough", "openai_oauth_passthrough", "openai_passthrough_model_filter", "mixed_scheduling":
+		case "openai_passthrough",
+			"openai_oauth_passthrough",
+			"openai_passthrough_model_filter",
+			"mixed_scheduling",
+			"openai_copilot_sdk",
+			"codex_video_read_bridge",
+			"codex_video_read_bridge_enabled",
+			"video_read_bridge_mode":
 			return true
 		}
 	}

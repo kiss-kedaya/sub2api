@@ -972,6 +972,7 @@
             :show-codex-c-l-i-only="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
             :show-codex-request-compression="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token')"
             :show-codex-fingerprint-mode="account?.platform === 'openai' && account?.type === 'oauth'"
+            :show-codex-video-read-bridge="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
             :show-open-a-i-compact="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
             :show-open-a-i-multimodal="account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')"
             :has-extra-slots="(account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token' || account?.type === 'apikey')) || (account?.platform === 'openai' && (account?.type === 'oauth' || account?.type === 'setup-token') && codexTurnTickets.length > 0)"
@@ -1004,6 +1005,7 @@
             v-model:codex-c-l-i-only-app-server-enabled="codexCLIOnlyAppServerEnabled"
             v-model:codex-request-compression-enabled="codexRequestCompressionEnabled"
             v-model:codex-fingerprint-mode="codexFingerprintMode"
+            v-model:codex-video-read-bridge-mode="codexVideoReadBridgeMode"
             v-model:open-a-i-compact-mode="openAICompactMode"
             v-model:open-a-i-multimodal-mode="openAIMultimodalMode"
             v-model:open-a-i-multimodal-auto-probe-enabled="openAIMultimodalAutoProbeEnabled"
@@ -1305,6 +1307,7 @@ import type {
   Group,
   OpenAICompactMode,
   OpenAIMultimodalMode,
+  OpenAIVideoReadBridgeMode,
   OpenAIMultimodalProbeResult,
   OpenAIResponsesMode,
   OpenAIEndpointCapability,
@@ -2156,6 +2159,7 @@ const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
+const codexVideoReadBridgeMode = ref<OpenAIVideoReadBridgeMode>('auto')
 type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 const anthropicPassthroughEnabled = ref(false)
@@ -2779,6 +2783,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
+  codexVideoReadBridgeMode.value = 'auto'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
@@ -2798,6 +2803,17 @@ const syncFormFromAccount = (newAccount: Account | null) => {
       extra?.openai_multimodal_mode === 'force_on' || extra?.openai_multimodal_mode === 'force_off'
         ? extra.openai_multimodal_mode
         : 'auto'
+    const rawVideoReadBridge =
+      extra?.codex_video_read_bridge !== undefined
+        ? extra.codex_video_read_bridge
+        : extra?.codex_video_read_bridge_enabled
+    if (rawVideoReadBridge === true || rawVideoReadBridge === 'force_on') {
+      codexVideoReadBridgeMode.value = 'force_on'
+    } else if (rawVideoReadBridge === false || rawVideoReadBridge === 'force_off') {
+      codexVideoReadBridgeMode.value = 'force_off'
+    } else {
+      codexVideoReadBridgeMode.value = 'auto'
+    }
     openAIMultimodalAutoProbeEnabled.value = extra?.openai_multimodal_auto_probe !== false
     if (newAccount.type === 'apikey') {
       openAIResponsesMode.value = normalizeOpenAIResponsesMode(extra?.openai_responses_mode)
@@ -3999,6 +4015,12 @@ const handleSubmit = async () => {
       } else {
         newExtra.openai_multimodal_mode = openAIMultimodalMode.value
       }
+      if (codexVideoReadBridgeMode.value === 'auto') {
+        delete newExtra.codex_video_read_bridge
+      } else {
+        newExtra.codex_video_read_bridge = codexVideoReadBridgeMode.value
+      }
+      delete newExtra.codex_video_read_bridge_enabled
       if (openAIMultimodalMode.value === 'auto' && !openAIMultimodalAutoProbeEnabled.value) {
         newExtra.openai_multimodal_auto_probe = false
       } else {
