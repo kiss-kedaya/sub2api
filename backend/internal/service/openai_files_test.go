@@ -868,3 +868,62 @@ func TestResolveOpenAIRequestPinnedFileStagedAndMixedStorageConflict(t *testing.
 	require.Equal(t, http.StatusBadRequest, routeErr.Status)
 	require.ErrorIs(t, err, ErrOpenAIFileMixedStorageConflict)
 }
+
+type failingPoolAccountRepo struct {
+	openAIGatewayAccountRepoStub
+	listErr error
+}
+
+func (r *failingPoolAccountRepo) ListModelAvailabilityCandidates(_ context.Context, _ *int64, _ []string, _ bool) ([]Account, error) {
+	if r.listErr != nil {
+		return nil, r.listErr
+	}
+	return r.accounts, nil
+}
+
+func TestCanFallbackOpenAIVideoUploadToStagingFreshnessAndFailClosed(t *testing.T) {
+	ctx := context.Background()
+	gid := int64(10)
+	acc := Account{
+		ID:          77,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		GroupIDs:    []int64{gid},
+		Credentials: map[string]any{"api_key": "k-77"},
+	}
+	apiKey := &APIKey{
+		ID:      100,
+		UserID:  1,
+		GroupID: &gid,
+		Group:   &Group{ID: gid, Platform: PlatformOpenAI, Status: StatusActive, Hydrated: true},
+	}
+
+	// 1. Query error (e.g. scheduler cache not ready / DB failure) -> fail closed (false).
+	svcErr := &OpenAIGatewayService{
+		accountRepo: &failingPoolAccountRepo{listErr: ErrSchedulerCacheNotReady},
+	}
+	require.False(t, svcErr.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil))
+
+	// 2. Unmarked active native API-key -> false.
+	svc := &OpenAIGatewayService{
+		accountRepo: &failingPoolAccountRepo{openAIGatewayAccountRepoStub: openAIGatewayAccountRepoStub{accounts: []Account{acc}}},
+	}
+	require.False(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil))
+
+	// 3. Confirmed unsupported in this request -> true.
+	require.True(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, map[int64]struct{}{acc.ID: {}}))
+
+	// 4. Fresh local OpenAISIWCCapabilityFiles (<10m) -> true; once aged past 10m -> false.
+	svc.RecordOpenAIFilesUnsupportedCapability(ctx, &acc)
+	require.True(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil))
+
+	cache := svc.getOpenAISIWCCapabilityCache()
+	cache.mu.Lock()
+	entry := cache.entries[acc.ID]
+	entry.expiresAt = time.Now().Add(cache.ttl - openAIFilesStageFallbackFreshWindow - time.Minute)
+	cache.entries[acc.ID] = entry
+	cache.mu.Unlock()
+	require.False(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil), "stale (>10m) Files capability record must fail closed")
+}

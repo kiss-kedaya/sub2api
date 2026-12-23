@@ -5,6 +5,7 @@ package openaivideo
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -259,5 +260,63 @@ func TestValidateMP4RejectsSecurityVectors(t *testing.T) {
 
 		_, err = ValidateMP4(bytes.NewReader(raw), int64(len(raw)-1))
 		require.ErrorIs(t, err, ErrInvalidMP4)
+	})
+
+	t.Run("rejects_top_level_meta_and_udta_smuggling_and_dref", func(t *testing.T) {
+		base := buildValidMP4(true, nil, nil)
+		extURL := buildFullBox("url ", 0, 0, []byte("http://169.254.169.254/latest/meta-data\x00"))
+		topMeta := buildFullBox("meta", 0, 0, buildBox("dinf", buildDref(extURL)))
+		_, err := ValidateMP4(bytes.NewReader(append(append([]byte(nil), base...), topMeta...)), DefaultMaxMP4Bytes)
+		require.ErrorIs(t, err, ErrInvalidMP4)
+
+		topUdta := buildBox("udta", buildBox("rmra", buildBox("rdrf", []byte("http://evil.local"))))
+		_, err = ValidateMP4(bytes.NewReader(append(append([]byte(nil), base...), topUdta...)), DefaultMaxMP4Bytes)
+		require.ErrorIs(t, err, ErrInvalidMP4)
+
+		topDref := buildDref(buildSelfContainedURLBox())
+		_, err = ValidateMP4(bytes.NewReader(append(append([]byte(nil), base...), topDref...)), DefaultMaxMP4Bytes)
+		require.ErrorIs(t, err, ErrInvalidMP4)
+
+		// Legitimate top-level meta (e.g. iTunes hdlr + ilst) still passes.
+		goodTopMeta := buildFullBox("meta", 0, 0, append(buildHdlr("mdir"), buildBox("ilst", buildBox("free", []byte("ok")))...))
+		_, err = ValidateMP4(bytes.NewReader(append(append([]byte(nil), base...), goodTopMeta...)), DefaultMaxMP4Bytes)
+		require.NoError(t, err)
+	})
+
+	t.Run("rejects_quicktime_meta_8byte_zero_placeholder_bypass", func(t *testing.T) {
+		// QuickTime raw meta starting with an 8-byte box whose type is \x00\x00\x00\x00
+		// followed by a malicious external dref must NOT be swallowed as size32==0.
+		placeholder := make([]byte, 8)
+		binary.BigEndian.PutUint32(placeholder[0:4], 8)
+		extURL := buildFullBox("url ", 0, 0, []byte("http://169.254.169.254/latest\x00"))
+		qtMeta := buildBox("meta", append(placeholder, buildDref(extURL)...))
+		raw := buildValidMP4(true, nil, qtMeta)
+		_, err := ValidateMP4(bytes.NewReader(raw), DefaultMaxMP4Bytes)
+		require.ErrorIs(t, err, ErrInvalidMP4)
+	})
+
+	t.Run("rejects_malformed_meta_fail_closed", func(t *testing.T) {
+		for _, payload := range [][]byte{
+			[]byte("not-valid-boxes"),
+			{0, 0, 0, 0, 0xde, 0xad, 0xbe, 0xef, 0xca, 0xfe, 0xba, 0xbe},
+			{0, 0, 0, 12, 'f', 'r', 'e', 'e'}, // truncated child box
+		} {
+			badMeta := buildBox("meta", payload)
+			raw := buildValidMP4(true, nil, badMeta)
+			_, err := ValidateMP4(bytes.NewReader(raw), DefaultMaxMP4Bytes)
+			require.ErrorIs(t, err, ErrInvalidMP4)
+		}
+	})
+
+	t.Run("rejects_size64_max_int64_signed_overflow", func(t *testing.T) {
+		ftyp := buildFtyp("isom")
+		overflowMdat := make([]byte, 16)
+		binary.BigEndian.PutUint32(overflowMdat[0:4], 1)
+		copy(overflowMdat[4:8], "mdat")
+		binary.BigEndian.PutUint64(overflowMdat[8:16], uint64(math.MaxInt64))
+		raw := append(ftyp, overflowMdat...)
+		_, err := ValidateMP4(bytes.NewReader(raw), DefaultMaxMP4Bytes)
+		require.ErrorIs(t, err, ErrInvalidMP4)
+		require.ErrorContains(t, err, "exceeds file size limit")
 	})
 }

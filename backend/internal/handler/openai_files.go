@@ -176,18 +176,18 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 	var lastFailoverErr *service.UpstreamFailoverError
 	accountSlotBusySeen := false
 	canStageVideo := spooled.IsVideo && h.gatewayService.VideoStagingAvailable()
-	attemptedUpstream := false
 	sawTransientUpstreamError := false
-	sawUnsupportedEndpointError := false
+	confirmedUnsupportedIDs := make(map[int64]struct{})
 	originalGroupID := int64(0)
 	if apiKey.GroupID != nil {
 		originalGroupID = *apiKey.GroupID
 	}
-	canFallbackToVideoStaging := func() bool {
+	canFallbackToVideoStaging := func(selErr error) bool {
 		return canStageVideo &&
 			!sawTransientUpstreamError &&
 			!accountSlotBusySeen &&
-			(sawUnsupportedEndpointError || !attemptedUpstream)
+			!errors.Is(selErr, service.ErrSchedulerCacheNotReady) &&
+			h.gatewayService.CanFallbackOpenAIVideoUploadToStaging(c.Request.Context(), apiKey, confirmedUnsupportedIDs)
 	}
 
 	for {
@@ -205,7 +205,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 			if failoverClientGone(c) {
 				return
 			}
-			if canFallbackToVideoStaging() {
+			if canFallbackToVideoStaging(selErr) {
 				h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
 				return
 			}
@@ -238,7 +238,6 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 		}
 
 		service.ClearOpsUpstreamStatusCode(c)
-		attemptedUpstream = true
 		uploadRes, uploadErr := func() (*service.OpenAIFileUploadUpstreamResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -252,7 +251,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(uploadErr, &failoverErr) {
 				if service.IsOpenAIFilesEndpointUnsupportedError(failoverErr.StatusCode, failoverErr.ResponseBody) {
-					sawUnsupportedEndpointError = true
+					confirmedUnsupportedIDs[account.ID] = struct{}{}
 				} else {
 					sawTransientUpstreamError = true
 				}
@@ -280,7 +279,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
 					logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
-					if canFallbackToVideoStaging() {
+					if canFallbackToVideoStaging(nil) {
 						h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
 						return
 					}
@@ -293,7 +292,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 				failedAccountIDs[account.ID] = struct{}{}
 				recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 				if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
-					if canFallbackToVideoStaging() {
+					if canFallbackToVideoStaging(nil) {
 						h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
 						return
 					}

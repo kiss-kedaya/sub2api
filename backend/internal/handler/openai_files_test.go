@@ -1219,6 +1219,82 @@ func TestOpenAIFilesUploadNeverSilentlyDegradesOnTransient429502503AndFallsBackO
 		h.FilesUpload(c)
 		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
 	})
+
+	// 4. Native API-key account in transient 429 cooldown MUST NOT silently degrade to gateway_staged.
+	t.Run("no_degrade_when_native_apikey_in_429_cooldown", func(t *testing.T) {
+		future := time.Now().Add(5 * time.Minute)
+		coolingNative := makeOpenAIFilesTestAccount(10, service.AccountTypeAPIKey, groupID, 1, "https://native.example")
+		coolingNative.RateLimitResetAt = &future
+		stageStore := &handlerTestVideoStageStore{}
+		upstream := &filesTestUpstream{}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{coolingNative}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "cooling native API-key must fail closed, never silently stage")
+		require.Empty(t, stageStore.blobs)
+	})
+
+	// 5. Mixed group (relay 404 + native API-key in 429 cooldown) MUST NOT silently degrade to gateway_staged.
+	t.Run("no_degrade_in_mixed_group_relay_404_plus_cooling_native", func(t *testing.T) {
+		future := time.Now().Add(5 * time.Minute)
+		relayAcc := makeOpenAIFilesTestAccount(20, service.AccountTypeAPIKey, groupID, 1, "https://relay.example")
+		coolingNative := makeOpenAIFilesTestAccount(21, service.AccountTypeAPIKey, groupID, 2, "https://native.example")
+		coolingNative.RateLimitResetAt = &future
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				require.Equal(t, int64(20), call.AccountID)
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"Files API is not enabled","type":"not_found_error"}}`))),
+				}, nil
+			},
+		}
+		stageStore := &handlerTestVideoStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{relayAcc, coolingNative}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusNotFound, rec.Code, "must NOT stage while a native API-key in the group is only cooling down")
+		require.Empty(t, stageStore.blobs)
+	})
+
+	// 6. All active API-key accounts freshly marked OpenAISIWCCapabilityFiles (PR #1390 fast-fail)
+	// fall back directly to gateway_staged with 0 upstream calls.
+	t.Run("all_fresh_files_unsupported_fast_fallbacks_zero_upstream_calls", func(t *testing.T) {
+		relay1 := makeOpenAIFilesTestAccount(30, service.AccountTypeAPIKey, groupID, 1, "https://relay1.example")
+		relay2 := makeOpenAIFilesTestAccount(31, service.AccountTypeAPIKey, groupID, 2, "https://relay2.example")
+		// Simulate PR #1390 fast-fail / no-selectable-account outcome when every relay is freshly marked unsupported.
+		future := time.Now().Add(5 * time.Minute)
+		relay1.TempUnschedulableUntil = &future
+		relay2.TempUnschedulableUntil = &future
+		upstream := &filesTestUpstream{}
+		stageStore := &handlerTestVideoStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{relay1, relay2}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+		h.gatewayService.RecordOpenAIFilesUnsupportedCapability(context.Background(), &relay1)
+		h.gatewayService.RecordOpenAIFilesUnsupportedCapability(context.Background(), &relay2)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		require.True(t, h.gatewayService.CanFallbackOpenAIVideoUploadToStaging(context.Background(), userKey, nil))
+
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, strings.HasPrefix(gjson.GetBytes(rec.Body.Bytes(), "id").String(), service.OpenAIFileStagedIDPrefix))
+		require.Empty(t, upstream.snapshot(), "must stage immediately with 0 upstream calls when all configured API-keys are freshly marked Files-unsupported")
+	})
 }
 
 func TestOpenAIFilesVideoStagingSecurityAndQuotaErrorCodes(t *testing.T) {

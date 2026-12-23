@@ -195,6 +195,7 @@ func ValidateMP4(r io.Reader, maxBytes int64) (*MP4ValidationInfo, error) {
 		boxCount  int
 		sawFtyp   bool
 		moovCount int
+		metaBytes int64
 	)
 
 	for {
@@ -215,13 +216,55 @@ func ValidateMP4(r io.Reader, maxBytes int64) (*MP4ValidationInfo, error) {
 			return nil, fmt.Errorf("%w: missing leading ftyp box", ErrInvalidMP4)
 		}
 
-		if info.TotalBytes+bh.headerLen > maxBytes {
+		if bh.headerLen > maxBytes-info.TotalBytes {
 			return nil, fmt.Errorf("%w: file exceeds maximum allowed size of %d bytes", ErrInvalidMP4, maxBytes)
 		}
 		info.TotalBytes += bh.headerLen
 
 		if reason, forbidden := forbiddenMoovBoxTypes[bh.boxType]; forbidden {
 			return nil, fmt.Errorf("%w: %s", ErrInvalidMP4, reason)
+		}
+
+		readBoundedMetadata := func(boxName string) ([]byte, int64, error) {
+			if bh.headerLen > MaxMoovBytes-metaBytes {
+				return nil, 0, fmt.Errorf("%w: %s box exceeds %d byte metadata limit", ErrInvalidMP4, boxName, MaxMoovBytes)
+			}
+			remMeta := MaxMoovBytes - metaBytes - bh.headerLen
+			remFile := maxBytes - info.TotalBytes
+			if bh.openEnded {
+				maxPayload := remMeta
+				if remFile < maxPayload {
+					maxPayload = remFile
+				}
+				if maxPayload < 0 {
+					return nil, 0, fmt.Errorf("%w: %s box exceeds size limit", ErrInvalidMP4, boxName)
+				}
+				data, readErr := io.ReadAll(io.LimitReader(lr, maxPayload+1))
+				if readErr != nil {
+					return nil, 0, fmt.Errorf("%w: failed to read %s box", ErrInvalidMP4, boxName)
+				}
+				if int64(len(data)) > maxPayload {
+					return nil, 0, fmt.Errorf("%w: %s box exceeds %d byte limit", ErrInvalidMP4, boxName, MaxMoovBytes)
+				}
+				info.TotalBytes += int64(len(data))
+				boxTotal := bh.headerLen + int64(len(data))
+				metaBytes += boxTotal
+				return data, boxTotal, nil
+			}
+			if bh.payloadSize > remMeta {
+				return nil, 0, fmt.Errorf("%w: %s box exceeds %d byte limit", ErrInvalidMP4, boxName, MaxMoovBytes)
+			}
+			if bh.payloadSize > remFile {
+				return nil, 0, fmt.Errorf("%w: %s box exceeds file size limit", ErrInvalidMP4, boxName)
+			}
+			buf := make([]byte, bh.payloadSize)
+			if _, readErr := io.ReadFull(lr, buf); readErr != nil {
+				return nil, 0, fmt.Errorf("%w: truncated %s box", ErrInvalidMP4, boxName)
+			}
+			info.TotalBytes += bh.payloadSize
+			boxTotal := bh.headerLen + bh.payloadSize
+			metaBytes += boxTotal
+			return buf, boxTotal, nil
 		}
 
 		switch bh.boxType {
@@ -232,7 +275,7 @@ func ValidateMP4(r io.Reader, maxBytes int64) (*MP4ValidationInfo, error) {
 			if bh.openEnded || bh.payloadSize < 8 || bh.payloadSize > maxFtypBytes || (bh.payloadSize-8)%4 != 0 {
 				return nil, fmt.Errorf("%w: malformed ftyp box", ErrInvalidMP4)
 			}
-			if info.TotalBytes+bh.payloadSize > maxBytes {
+			if bh.payloadSize > maxBytes-info.TotalBytes {
 				return nil, fmt.Errorf("%w: ftyp box exceeds file size limit", ErrInvalidMP4)
 			}
 			buf := make([]byte, bh.payloadSize)
@@ -252,40 +295,11 @@ func ValidateMP4(r io.Reader, maxBytes int64) (*MP4ValidationInfo, error) {
 			if moovCount > 1 {
 				return nil, fmt.Errorf("%w: duplicate moov box", ErrInvalidMP4)
 			}
-			var moovPayload []byte
-			if bh.openEnded {
-				maxPayload := MaxMoovBytes - bh.headerLen
-				if rem := maxBytes - info.TotalBytes; rem < maxPayload {
-					maxPayload = rem
-				}
-				if maxPayload < 0 {
-					return nil, fmt.Errorf("%w: moov box exceeds size limit", ErrInvalidMP4)
-				}
-				data, readErr := io.ReadAll(io.LimitReader(lr, maxPayload+1))
-				if readErr != nil {
-					return nil, fmt.Errorf("%w: failed to read moov box", ErrInvalidMP4)
-				}
-				if int64(len(data)) > maxPayload {
-					return nil, fmt.Errorf("%w: moov box exceeds %d byte limit", ErrInvalidMP4, MaxMoovBytes)
-				}
-				moovPayload = data
-				info.TotalBytes += int64(len(data))
-				info.MoovBytes = bh.headerLen + int64(len(data))
-			} else {
-				totalMoov := bh.headerLen + bh.payloadSize
-				if totalMoov > MaxMoovBytes {
-					return nil, fmt.Errorf("%w: moov box exceeds %d byte limit", ErrInvalidMP4, MaxMoovBytes)
-				}
-				if info.TotalBytes+bh.payloadSize > maxBytes {
-					return nil, fmt.Errorf("%w: moov box exceeds file size limit", ErrInvalidMP4)
-				}
-				moovPayload = make([]byte, bh.payloadSize)
-				if _, err := io.ReadFull(lr, moovPayload); err != nil {
-					return nil, fmt.Errorf("%w: truncated moov box", ErrInvalidMP4)
-				}
-				info.TotalBytes += bh.payloadSize
-				info.MoovBytes = totalMoov
+			moovPayload, totalMoov, err := readBoundedMetadata("moov")
+			if err != nil {
+				return nil, err
 			}
+			info.MoovBytes = totalMoov
 
 			videoTracks, err := validateMoovPayload(moovPayload)
 			if err != nil {
@@ -297,6 +311,33 @@ func ValidateMP4(r io.Reader, maxBytes int64) (*MP4ValidationInfo, error) {
 				goto done
 			}
 
+		case "meta":
+			metaPayload, _, err := readBoundedMetadata("meta")
+			if err != nil {
+				return nil, err
+			}
+			if err := validateMetaBox(metaPayload, 1, &moovScanState{}); err != nil {
+				return nil, err
+			}
+			if bh.openEnded {
+				goto done
+			}
+
+		case "udta":
+			udtaPayload, _, err := readBoundedMetadata("udta")
+			if err != nil {
+				return nil, err
+			}
+			if err := scanMoovContainer(udtaPayload, 1, false, false, &moovScanState{}); err != nil {
+				return nil, err
+			}
+			if bh.openEnded {
+				goto done
+			}
+
+		case "dinf", "dref":
+			return nil, fmt.Errorf("%w: top-level %q box is not allowed", ErrInvalidMP4, bh.boxType)
+
 		case "mdat":
 			info.MdatCount++
 			if bh.openEnded {
@@ -304,14 +345,14 @@ func ValidateMP4(r io.Reader, maxBytes int64) (*MP4ValidationInfo, error) {
 				if copyErr != nil {
 					return nil, fmt.Errorf("%w: failed to read mdat box", ErrInvalidMP4)
 				}
-				info.TotalBytes += n
-				if info.TotalBytes > maxBytes {
+				if n > maxBytes-info.TotalBytes {
 					return nil, fmt.Errorf("%w: file exceeds maximum allowed size of %d bytes", ErrInvalidMP4, maxBytes)
 				}
+				info.TotalBytes += n
 				info.MdatBytes += n
 				goto done
 			}
-			if info.TotalBytes+bh.payloadSize > maxBytes {
+			if bh.payloadSize > maxBytes-info.TotalBytes {
 				return nil, fmt.Errorf("%w: mdat box exceeds file size limit", ErrInvalidMP4)
 			}
 			if _, copyErr := io.CopyN(io.Discard, lr, bh.payloadSize); copyErr != nil {
@@ -326,13 +367,13 @@ func ValidateMP4(r io.Reader, maxBytes int64) (*MP4ValidationInfo, error) {
 				if copyErr != nil {
 					return nil, fmt.Errorf("%w: failed to read %q box", ErrInvalidMP4, bh.boxType)
 				}
-				info.TotalBytes += n
-				if info.TotalBytes > maxBytes {
+				if n > maxBytes-info.TotalBytes {
 					return nil, fmt.Errorf("%w: file exceeds maximum allowed size of %d bytes", ErrInvalidMP4, maxBytes)
 				}
+				info.TotalBytes += n
 				goto done
 			}
-			if info.TotalBytes+bh.payloadSize > maxBytes {
+			if bh.payloadSize > maxBytes-info.TotalBytes {
 				return nil, fmt.Errorf("%w: box %q exceeds file size limit", ErrInvalidMP4, bh.boxType)
 			}
 			if _, copyErr := io.CopyN(io.Discard, lr, bh.payloadSize); copyErr != nil {
@@ -408,7 +449,7 @@ func parseSliceBoxHeader(data []byte) (boxType string, headerLen int, payloadLen
 		}
 		return boxType, 16, int(size64) - 16, nil
 	default:
-		if size32 < 8 || int(size32) > len(data) {
+		if size32 < 8 || uint64(size32) > uint64(len(data)) {
 			return "", 0, 0, fmt.Errorf("%w: child box %q exceeds parent bounds", ErrInvalidMP4, boxType)
 		}
 		return boxType, 8, int(size32) - 8, nil
@@ -454,11 +495,8 @@ func scanMoovContainer(data []byte, depth int, inTrak bool, inMdia bool, state *
 				}
 			}
 		case "meta":
-			childData, ok := extractMetaChildren(payload)
-			if ok {
-				if err := scanMoovContainer(childData, depth+1, inTrak, inMdia, state); err != nil {
-					return err
-				}
+			if err := validateMetaBox(payload, depth+1, state); err != nil {
+				return err
 			}
 		default:
 			if moovContainerBoxes[boxType] {
@@ -473,21 +511,65 @@ func scanMoovContainer(data []byte, depth int, inTrak bool, inMdia bool, state *
 	return nil
 }
 
-// extractMetaChildren handles both ISO BMFF FullBox meta (4-byte version+flags
-// prefix, regardless of version/flags values) and QuickTime-style raw container meta.
-func extractMetaChildren(payload []byte) ([]byte, bool) {
-	if len(payload) < 8 {
-		return nil, false
+// canSplitCompleteBoxSequence reports whether data partitions cleanly into one
+// or more syntactically valid ISO BMFF boxes reaching exact len(data).
+func canSplitCompleteBoxSequence(data []byte) bool {
+	if len(data) < 8 {
+		return false
 	}
-	if len(payload) >= 12 {
-		if _, _, _, err := parseSliceBoxHeader(payload[4:]); err == nil {
-			return payload[4:], true
+	offset := 0
+	boxes := 0
+	for offset < len(data) {
+		boxes++
+		if boxes > maxMoovBoxes {
+			return false
+		}
+		_, hdrLen, payloadLen, err := parseSliceBoxHeader(data[offset:])
+		if err != nil {
+			return false
+		}
+		step := hdrLen + payloadLen
+		if step <= 0 || step > len(data)-offset {
+			return false
+		}
+		offset += step
+	}
+	return offset == len(data) && boxes > 0
+}
+
+// validateMetaBox fail-closed validates both ISO BMFF FullBox meta (version 0/1,
+// flags 0) and QuickTime raw container meta. When both interpretations cleanly
+// split into child box sequences, both paths are scanned so neither parser can
+// smuggle forbidden atoms or external dref entries.
+func validateMetaBox(payload []byte, depth int, state *moovScanState) error {
+	if depth > MaxBoxNestDepth {
+		return fmt.Errorf("%w: box nesting depth exceeds %d", ErrInvalidMP4, MaxBoxNestDepth)
+	}
+	isFullBoxHeader := len(payload) >= 4 && payload[0] <= 1 && payload[1] == 0 && payload[2] == 0 && payload[3] == 0
+	if len(payload) == 0 || (len(payload) == 4 && isFullBoxHeader) {
+		return nil
+	}
+
+	fullBoxValid := isFullBoxHeader && canSplitCompleteBoxSequence(payload[4:])
+	// A QuickTime raw container meta always starts with a concrete child box
+	// size (non-zero size32); rejecting leading size32==0 prevents a malformed
+	// ISO FullBox meta (00 00 00 00 + garbage) from passing as an open-ended
+	// unknown box.
+	rawValid := len(payload) >= 8 && binary.BigEndian.Uint32(payload[0:4]) != 0 && canSplitCompleteBoxSequence(payload)
+	if !fullBoxValid && !rawValid {
+		return fmt.Errorf("%w: malformed meta box", ErrInvalidMP4)
+	}
+	if fullBoxValid {
+		if err := scanMoovContainer(payload[4:], depth, false, false, state); err != nil {
+			return err
 		}
 	}
-	if _, _, _, err := parseSliceBoxHeader(payload); err == nil {
-		return payload, true
+	if rawValid {
+		if err := scanMoovContainer(payload, depth, false, false, state); err != nil {
+			return err
+		}
 	}
-	return nil, false
+	return nil
 }
 
 // validateDrefBox strictly allows only self-contained "url " entries

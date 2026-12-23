@@ -70,6 +70,7 @@ const (
 	defaultOpenAIVideoStageTTL                = 15 * time.Minute
 	minOpenAIVideoStageTTL                    = 60 * time.Second
 	maxOpenAIVideoStageTTL                    = 24 * time.Hour
+	openAIFilesStageFallbackFreshWindow       = 10 * time.Minute
 )
 
 var (
@@ -1541,6 +1542,112 @@ func (s *OpenAIGatewayService) SelectAccountForOpenAIFilesAlongKeyRoutes(
 
 	filesCtx := WithOpenAISIWCRequiredCapabilityMask(baseCtx, OpenAISIWCCapabilityFiles)
 	return runPass(filesCtx, "", OpenAIEndpointCapabilityFiles)
+}
+
+func (s *OpenAIGatewayService) hasFreshLocalOpenAIFilesUnsupported(accountID int64, now time.Time) bool {
+	if s == nil || accountID <= 0 {
+		return false
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	if cache == nil {
+		return false
+	}
+	mask, hit := cache.get(accountID, now)
+	if !hit || mask&OpenAISIWCCapabilityFiles == 0 {
+		return false
+	}
+	cache.mu.RLock()
+	entry, ok := cache.entries[accountID]
+	ttl := cache.ttl
+	cache.mu.RUnlock()
+	if !ok || entry.isMiss || !now.Before(entry.expiresAt) {
+		return false
+	}
+	if ttl <= 0 {
+		ttl = defaultOpenAISIWCCapabilityTTL
+	}
+	age := ttl - entry.expiresAt.Sub(now)
+	return age >= 0 && age < openAIFilesStageFallbackFreshWindow
+}
+
+// CanFallbackOpenAIVideoUploadToStaging reports whether every persistently
+// configured active OpenAI /v1/files API-key account reachable by apiKey has
+// already been confirmed unsupported for /v1/files (either during this request
+// or via a fresh local OpenAISIWCCapabilityFiles record).
+//
+// If ANY active configured native /v1/files API-key account is merely cooling
+// down (429/529/overload/temp_unschedulable/circuit-open/busy) or untouched
+// (e.g. failover budget/switch limit hit early), or if pool inspection fails
+// (e.g. ErrSchedulerCacheNotReady), this returns false (fail-closed) so native
+// official API-key traffic NEVER silently degrades to gateway_staged.
+func (s *OpenAIGatewayService) CanFallbackOpenAIVideoUploadToStaging(
+	ctx context.Context,
+	apiKey *APIKey,
+	confirmedUnsupportedIDs map[int64]struct{},
+) bool {
+	if s == nil || apiKey == nil {
+		return false
+	}
+	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
+	now := time.Now()
+
+	checkPool := func(groupID *int64) bool {
+		accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, PlatformOpenAI)
+		if err != nil {
+			return false
+		}
+		for i := range accounts {
+			account := &accounts[i]
+			if !account.IsActive() || !account.Schedulable {
+				continue
+			}
+			if !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityFiles) {
+				continue
+			}
+			if _, confirmed := confirmedUnsupportedIDs[account.ID]; confirmed {
+				continue
+			}
+			if s.hasFreshLocalOpenAIFilesUnsupported(account.ID, now) {
+				continue
+			}
+			return false
+		}
+		return true
+	}
+
+	groupIDs := apiKey.CandidateGroupIDs()
+	if len(groupIDs) == 0 {
+		return checkPool(apiKey.GroupID)
+	}
+
+	for _, gid := range groupIDs {
+		group := apiKey.Group
+		if group == nil || group.ID != gid || !group.Hydrated {
+			routed, err := s.hydrateAPIKeyGroup(ctx, apiKey, gid)
+			if err != nil {
+				if errors.Is(err, ErrGroupNotFound) {
+					continue
+				}
+				return false
+			}
+			if routed != nil {
+				group = routed.Group
+			}
+		}
+		if group != nil {
+			if !IsGroupContextValid(group) || !group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
+				continue
+			}
+			if group.Platform != PlatformOpenAI && group.Platform != PlatformComposite {
+				continue
+			}
+		}
+		g := gid
+		if !checkPool(&g) {
+			return false
+		}
+	}
+	return true
 }
 
 // OpenAIFilePinnedResolution holds the validated account binding (or

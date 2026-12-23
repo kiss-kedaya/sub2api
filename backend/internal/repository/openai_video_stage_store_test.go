@@ -276,3 +276,79 @@ func TestOpenAIVideoStageStoreRollbackOnMidStreamError(t *testing.T) {
 	require.NoError(t, err, "quota must be freed after mid-stream Put rollback")
 	require.Equal(t, 2, chunks)
 }
+
+type failNthSetAfterCommitHook struct {
+	mu       sync.Mutex
+	setCount int
+	failOn   int
+	unlinked []string
+}
+
+func (h *failNthSetAfterCommitHook) DialHook(next redis.DialHook) redis.DialHook {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return next(ctx, network, addr)
+	}
+}
+
+func (h *failNthSetAfterCommitHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
+	return func(ctx context.Context, cmd redis.Cmder) error {
+		name := strings.ToUpper(cmd.Name())
+		if name == "UNLINK" {
+			h.mu.Lock()
+			for _, arg := range cmd.Args()[1:] {
+				if k, ok := arg.(string); ok {
+					h.unlinked = append(h.unlinked, k)
+				}
+			}
+			h.mu.Unlock()
+		}
+		err := next(ctx, cmd)
+		if name == "SET" {
+			h.mu.Lock()
+			h.setCount++
+			shouldFail := h.setCount == h.failOn
+			h.mu.Unlock()
+			if shouldFail {
+				// Simulate timeout AFTER server already committed the SET.
+				return errors.New("simulated post-commit write timeout")
+			}
+		}
+		return err
+	}
+}
+
+func (h *failNthSetAfterCommitHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis.ProcessPipelineHook {
+	return func(ctx context.Context, cmds []redis.Cmder) error {
+		return next(ctx, cmds)
+	}
+}
+
+func TestOpenAIVideoStageStoreRollbackUnlinksCurrentChunkOnSetError(t *testing.T) {
+	mr := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	hook := &failNthSetAfterCommitHook{failOn: 2}
+	client.AddHook(hook)
+
+	store := newOpenAIVideoStageStore(client, false, OpenAIVideoStageStoreConfig{
+		ChunkSize:         16 * 1024,
+		MaxFileBytes:      64 * 1024,
+		TenantBudgetBytes: 64 * 1024,
+		TenantMaxFiles:    1,
+		GlobalBudgetBytes: 64 * 1024,
+		TTLSeconds:        900,
+	})
+
+	ctx := context.Background()
+	tenant := service.OpenAIFileTenant{UserID: 77}
+	fileID := "file-stg-12121212121212121212121212121212"
+	payload := bytes.Repeat([]byte("Z"), 32*1024)
+
+	_, _, err := store.Put(ctx, tenant, fileID, bytes.NewReader(payload), int64(len(payload)), 15*time.Minute)
+	require.ErrorIs(t, err, service.ErrOpenAIVideoStageUnavailable)
+
+	// Both chunk 0 AND chunk 1 (committed before timeout) must be unlinked!
+	require.False(t, mr.Exists(buildVideoStageChunkKey(fileID, 0)))
+	require.False(t, mr.Exists(buildVideoStageChunkKey(fileID, 1)))
+	require.Contains(t, hook.unlinked, buildVideoStageChunkKey(fileID, 1))
+}

@@ -392,29 +392,31 @@ func (s *openAIVideoStageStore) Put(
 	chunkIdx := 0
 	var totalBytes int64
 
-	rollback := func() {
+	rollback := func(chunksToUnlink int) {
 		rbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), videoStageRollbackTimeout)
 		defer cancel()
-		_ = s.unlinkChunks(rbCtx, fileID, chunkIdx)
+		_ = s.unlinkChunks(rbCtx, fileID, chunksToUnlink)
 		_ = s.releaseQuota(rbCtx, tenant, fileID)
 	}
 
 	for {
 		n, readErr := io.ReadFull(reader, buf)
 		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			rollback()
+			rollback(chunkIdx)
 			return 0, "", fmt.Errorf("read staged video chunk: %w", readErr)
 		}
 		if n > 0 {
 			totalBytes += int64(n)
 			if totalBytes > size || (s.cfg.MaxFileBytes > 0 && totalBytes > s.cfg.MaxFileBytes) {
-				rollback()
+				rollback(chunkIdx)
 				return 0, "", fmt.Errorf("staged video stream exceeded declared size %d", size)
 			}
 			_, _ = hasher.Write(buf[:n])
 			chunkKey := buildVideoStageChunkKey(fileID, chunkIdx)
 			if setErr := s.rdb.Do(ctx, "SET", chunkKey, buf[:n], "PX", ttlMs).Err(); setErr != nil {
-				rollback()
+				// Include chunkIdx in UNLINK because a timeout/reset after server commit
+				// may have persisted the current chunk; UNLINK on a missing key is a no-op.
+				rollback(chunkIdx + 1)
 				return 0, "", fmt.Errorf("%w: %w", service.ErrOpenAIVideoStageUnavailable, setErr)
 			}
 			chunkIdx++
@@ -425,7 +427,7 @@ func (s *openAIVideoStageStore) Put(
 	}
 
 	if totalBytes != size || chunkIdx == 0 {
-		rollback()
+		rollback(chunkIdx)
 		return 0, "", fmt.Errorf("staged video stream size mismatch: got %d want %d", totalBytes, size)
 	}
 
