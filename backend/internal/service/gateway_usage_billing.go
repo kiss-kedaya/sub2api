@@ -1689,7 +1689,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	// 计算费用
-	cost, pricingCalcErr := s.calculateRecordUsageCostWithToolMultiplierErr(billingCtx, result, apiKey, billingModel, multiplier, imageMultiplier, toolMultiplier, pricingAt)
+	cost, toolSurchargeTotal, pricingCalcErr := s.calculateRecordUsageCostWithDetails(billingCtx, result, apiKey, billingModel, multiplier, imageMultiplier, toolMultiplier, pricingAt)
 	if pricingCalcErr != nil {
 		LogBillingPricingMissing("service.gateway", effGroupID, account.ID, apiKey.ID, billingModel, billingRes.PricingStatus, billingRes.FallbackReason)
 	}
@@ -1699,6 +1699,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			ActualCost:  result.ForcedBillingCost,
 			BillingMode: string(BillingModePerRequest),
 		}
+		toolSurchargeTotal = 0
 		pricingCalcErr = nil
 	}
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
@@ -1712,13 +1713,14 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		result.ImageCount > 0 || result.AudioUsage != nil || result.OCRPages > 0 || result.SearchCount > 0 || (result.geminiGroundingQueryCount > 0 && configuredGeminiGroundingPrice(apiKey) != nil) || result.FetchCount > 0 || result.CacheStorageTokenHours > 0,
 	); responseModel != "" && !strings.EqualFold(responseModel, strings.TrimSpace(billingModel)) {
 		if identified, responseChannelPriced := s.hasIdentifiedResponseModelPricing(billingCtx, responseModel, apiKey); identified {
-			responseCost := s.calculateRecordUsageCostWithToolMultiplier(billingCtx, result, apiKey, responseModel, multiplier, imageMultiplier, toolMultiplier, pricingAt)
+			responseCost, responseToolSurcharge, _ := s.calculateRecordUsageCostWithDetails(billingCtx, result, apiKey, responseModel, multiplier, imageMultiplier, toolMultiplier, pricingAt)
 			baselineChannelPriced := s.resolveChannelPricing(billingCtx, billingModel, apiKey) != nil
 			if responseModelBillingAdoptable(cost, responseCost, baselineChannelPriced, responseChannelPriced) {
 				// billingModel 到此为止只是定价查表的入参，后续流程只消费 cost，
 				// 因此这里不改写它，改由日志记录实际生效的计费基准。
 				logResponseModelBillingApplied("service.gateway", account, result.RequestID, billingModel, responseModel, cost, responseCost)
 				cost = responseCost
+				toolSurchargeTotal = responseToolSurcharge
 			}
 		}
 	}
@@ -1808,16 +1810,28 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。拒答和普通请求一样算。
 	preWaiveTotalCost := 0.0
+	tokenBaseTotalCost := 0.0
 	if cost != nil {
 		preWaiveTotalCost = math.Max(cost.TotalCost-cacheStorageCost, 0)
+		tokenBaseTotalCost = math.Max(preWaiveTotalCost-toolSurchargeTotal, 0)
 	}
-	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) && !nonBillableUpstreamError {
-		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
-			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
+	if !isCacheStorageOnlyResult(result) && !nonBillableUpstreamError && (effGroupID > 0 || toolSurchargeTotal > 0) {
+		toolReqCount := result.SearchCount + result.FetchCount
+		if result.SearchCount == 0 && result.geminiGroundingQueryCount > 0 && configuredGeminiGroundingPrice(apiKey) != nil {
+			toolReqCount += result.geminiGroundingQueryCount
+		}
+		effectiveModel := strings.TrimSpace(result.UpstreamModel)
+		if effectiveModel == "" {
+			effectiveModel = strings.TrimSpace(result.Model)
+		}
+		standaloneTool := result.ImageCount == 0 &&
+			(effectiveModel == "" || effectiveModel == DeepSeekToolsLabelSearch || effectiveModel == DeepSeekToolsLabelFetch)
+		applyAccountStatsCostWithSurcharge(ctx, usageLog, s.channelService, s.billingService,
+			account.ID, effGroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
 			resolveClaudeUsageBillingTokens(result.Usage, effectiveCacheTTLHint),
-			preWaiveTotalCost, pricingAt,
+			tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, standaloneTool, accountRateMultiplier, pricingAt,
 		)
 		addCacheStorageToAccountStatsCost(usageLog, cacheStorageCost)
 	}
@@ -2399,21 +2413,38 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
 	toolMultiplier float64,
 	pricingAt time.Time,
 ) (*CostBreakdown, error) {
+	cost, _, err := s.calculateRecordUsageCostWithDetails(
+		ctx, result, apiKey, billingModel, multiplier, imageMultiplier, toolMultiplier, pricingAt,
+	)
+	return cost, err
+}
+
+func (s *GatewayService) calculateRecordUsageCostWithDetails(
+	ctx context.Context,
+	result *ForwardResult,
+	apiKey *APIKey,
+	billingModel string,
+	multiplier float64,
+	imageMultiplier float64,
+	toolMultiplier float64,
+	pricingAt time.Time,
+) (*CostBreakdown, float64, error) {
 	// 图片生成：渠道定价为 token 计费时走 token 路径，否则走图片计费
 	if result.ImageCount > 0 {
 		if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode == BillingModeToken {
-			return s.calculateTokenCostWithErr(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+			cost, err := s.calculateTokenCostWithErr(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+			return cost, 0, err
 		}
-		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier), nil
+		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier), 0, nil
 	}
 
 	if result.OCRPages > 0 {
-		return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), DeepSeekToolsLabelOCR, float64(result.OCRPages), toolMultiplier), nil
+		return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), DeepSeekToolsLabelOCR, float64(result.OCRPages), toolMultiplier), 0, nil
 	}
 	// Voice audio (TTS / STT / realtime) when present on the forward result.
 	if result.AudioUsage != nil {
 		if result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) {
-			return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), result.Model, result.AudioUsage.DurationOrUnits, toolMultiplier), nil
+			return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), result.Model, result.AudioUsage.DurationOrUnits, toolMultiplier), 0, nil
 		}
 		if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
 			resolved.Mode == BillingModePerRequest {
@@ -2424,11 +2455,11 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
 				RateMultiplier: multiplier, Resolver: s.resolver, Resolved: resolved,
 			})
 			if err == nil {
-				return cost, nil
+				return cost, 0, nil
 			}
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
-		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier), nil
+		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, multiplier), 0, nil
 	}
 
 	// Token 计费；SearchCount/FetchCount 为叠加 surcharge（不替代 token）。
@@ -2449,6 +2480,7 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
 			searchCount = result.geminiGroundingQueryCount
 		}
 	}
+	var toolSurchargeTotal float64
 	if searchCount > 0 || result.FetchCount > 0 {
 		group := apiKeyGroup(apiKey)
 		if !isDeepSeekUnbilledNativeSearch(nil, group, result.FixedToolBilling) {
@@ -2479,12 +2511,13 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
 				}
 			}
 			if surchargeTotal > 0 || surchargeActual > 0 {
+				toolSurchargeTotal = surchargeTotal
 				if tokenCost == nil {
 					return &CostBreakdown{
 						TotalCost:   surchargeTotal,
 						ActualCost:  surchargeActual,
 						BillingMode: string(BillingModePerRequest),
-					}, tokenErr
+					}, toolSurchargeTotal, tokenErr
 				}
 				tokenCost.TotalCost += surchargeTotal
 				tokenCost.ActualCost += surchargeActual
@@ -2498,7 +2531,7 @@ func (s *GatewayService) calculateRecordUsageCostWithToolMultiplierErr(
 		tokenCost.TotalCost += storageCost
 		tokenCost.ActualCost += storageCost * multiplier
 	}
-	return tokenCost, tokenErr
+	return tokenCost, toolSurchargeTotal, tokenErr
 }
 
 // hasIdentifiedResponseModelPricing 判断上游自报的响应模型是否可以作为计费基准，

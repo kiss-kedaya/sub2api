@@ -291,6 +291,12 @@ func usageRecordContext(parent context.Context, base context.Context) context.Co
 	if snap, ok := service.SubsiteSelfOperatedSnapshotFromContext(parent); ok && snap != nil {
 		base = service.WithSubsiteSelfOperatedSnapshot(base, snap)
 	}
+	if forcePlatform, ok := parent.Value(ctxkey.ForcePlatform).(string); ok && strings.TrimSpace(forcePlatform) != "" {
+		base = context.WithValue(base, ctxkey.ForcePlatform, strings.Clone(strings.TrimSpace(forcePlatform)))
+	}
+	if resolvedPlatform, ok := service.ResolvedTargetPlatformFromContext(parent); ok {
+		base = service.WithResolvedTargetPlatform(base, strings.Clone(resolvedPlatform))
+	}
 	// 计费结算（finalizePostUsageBilling）需要在扣费落地后更新 key 配额的实时用量镜像；
 	// 把请求级预留句柄带进 worker context，Release 仍由 wrapUsageRecordTaskContext 的
 	// Acquire 引用控制（这里只传值，不改变引用计数）。

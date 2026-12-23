@@ -1116,6 +1116,13 @@ func buildPreviewAccountStats(channel *Channel, group *Group, account *Account, 
 		groupID = group.ID
 		platform = group.Platform
 	}
+	if platform == PlatformComposite {
+		if account != nil && strings.TrimSpace(account.Platform) != "" {
+			platform = strings.TrimSpace(account.Platform)
+		} else if p, ok := DetectModelPlatform(upstreamModel); ok {
+			platform = p
+		}
+	}
 	if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, UsageTokens{InputTokens: 1000, OutputTokens: 1000}, 1); cost != nil {
 		preview.Source = "custom_rule"
 		preview.Priced = true

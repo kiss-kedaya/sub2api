@@ -747,11 +747,20 @@
           </div>
           <div
             v-if="ownerCostLabel && typeof tooltipData?.owner_cost === 'number'"
-            class="flex items-center justify-between gap-6 border-t border-default pt-1.5"
+            class="border-t border-default pt-1.5"
             data-testid="usage-tooltip-owner-cost"
           >
-            <span class="text-muted">{{ ownerCostLabel }}</span>
-            <span class="font-semibold text-orange-500 dark:text-orange-400">${{ tooltipData.owner_cost.toFixed(8) }}</span>
+            <div class="flex items-center justify-between gap-6">
+              <span class="text-muted">{{ ownerCostLabel }}</span>
+              <span class="font-semibold text-orange-500 dark:text-orange-400">${{ tooltipData.owner_cost.toFixed(8) }}</span>
+            </div>
+            <div
+              v-if="hasSelfOperatedOwnerCostMismatch(tooltipData)"
+              data-testid="usage-tooltip-owner-cost-hint"
+              class="mt-0.5 text-[10px] leading-tight text-dimmed"
+            >
+              {{ t('usage.ownerCostStatsPricingHint') }}
+            </div>
           </div>
           <!-- Account billing (separated from user billing)；上游成本和账号计费一样只给管理端看（用户端传 showAccountBilling=false） -->
           <template v-if="showAccountBilling">
@@ -762,7 +771,18 @@
               </div>
               <div class="mt-0.5 text-[10px] leading-tight text-dimmed">{{ t('usage.upstreamCostHint') }}</div>
             </div>
-            <div class="flex items-center justify-between gap-6" :class="tooltipTierPricing ? '' : 'border-t border-default pt-1.5'">
+            <div
+              v-if="hasDistinctAccountStatsBase(tooltipData)"
+              data-testid="usage-account-stats-base"
+              :class="tooltipTierPricing ? '' : 'border-t border-default pt-1.5'"
+            >
+              <div class="flex items-center justify-between gap-6">
+                <span class="text-muted">{{ t('usage.accountStatsBase') }}</span>
+                <span class="font-medium text-highlighted">${{ tooltipData!.account_stats_cost!.toFixed(8) }}</span>
+              </div>
+              <div class="mt-0.5 text-[10px] leading-tight text-dimmed">{{ t('usage.accountStatsBaseHint') }}</div>
+            </div>
+            <div class="flex items-center justify-between gap-6" :class="tooltipTierPricing || hasDistinctAccountStatsBase(tooltipData) ? '' : 'border-t border-default pt-1.5'">
               <span class="text-muted">{{ t('usage.accountMultiplier') }}</span>
               <span class="font-semibold text-primary">{{ formatMultiplier(tooltipData?.account_rate_multiplier ?? 1) }}x</span>
             </div>
@@ -876,6 +896,30 @@ function accountBilled(row: { total_cost?: number | null; account_stats_cost?: n
   const base = row.account_stats_cost != null ? row.account_stats_cost : (row.total_cost ?? 0)
   const result = base * (row.account_rate_multiplier ?? 1)
   return Number.isNaN(result) ? 0 : result
+}
+
+function isZeroOutputWaivedRow(row: AdminUsageLog | null): boolean {
+  if (!row) return false
+  return ((row.diag_flags ?? 0) & DIAG_FLAG.ZERO_OUTPUT_WAIVED) !== 0
+}
+
+function hasDistinctAccountStatsBase(row: AdminUsageLog | null): boolean {
+  if (!row || row.account_stats_cost == null) return false
+  if ((row.total_cost ?? 0) <= 0 || isZeroOutputWaivedRow(row) || isIndependentToolUsage(row)) {
+    return false
+  }
+  return Math.abs(row.account_stats_cost - (row.total_cost ?? 0)) > 1e-12
+}
+
+function hasSelfOperatedOwnerCostMismatch(row: AdminUsageLog | null): boolean {
+  if (!row || !row.is_self_operated || typeof row.owner_cost !== 'number' || row.account_rate_multiplier == null) {
+    return false
+  }
+  if ((row.total_cost ?? 0) <= 0 || isZeroOutputWaivedRow(row) || isIndependentToolUsage(row)) {
+    return false
+  }
+  const expectedFromTotal = (row.total_cost ?? 0) * row.account_rate_multiplier
+  return Math.abs(row.owner_cost - expectedFromTotal) > 1e-7
 }
 
 function isIndependentToolUsage(row: AdminUsageLog | null): boolean {

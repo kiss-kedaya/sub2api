@@ -1545,4 +1545,33 @@ describe('ChannelFormDialog regressions', () => {
     expect(payload.description).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('shows accurate account stats empty-rules hint depending on apply_pricing_to_account_stats toggle', async () => {
+    const adapter = createAdapter({ allowAccountStatsRules: true })
+    const offMount = mountDialog({
+      channel: makeChannel({
+        apply_pricing_to_account_stats: false,
+        account_stats_pricing_rules: [],
+      }),
+      adapter,
+    })
+    await flushPromises()
+    expect(offMount.wrapper.get('[data-testid="account-stats-no-rules-hint"]').text()).toBe(
+      'admin.channels.form.noRulesConfiguredFallback'
+    )
+    offMount.wrapper.unmount()
+
+    const onMount = mountDialog({
+      channel: makeChannel({
+        apply_pricing_to_account_stats: true,
+        account_stats_pricing_rules: [],
+      }),
+      adapter,
+    })
+    await flushPromises()
+    expect(onMount.wrapper.get('[data-testid="account-stats-no-rules-hint"]').text()).toBe(
+      'admin.channels.form.noRulesConfigured'
+    )
+    onMount.wrapper.unmount()
+  })
 })
