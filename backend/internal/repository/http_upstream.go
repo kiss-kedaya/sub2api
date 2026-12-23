@@ -230,12 +230,28 @@ func (s *httpUpstreamService) SetUpstreamAttemptObserver(observer service.Upstre
 	s.attemptObserver.Store(&upstreamAttemptObserverBox{observer: observer})
 }
 
+func isCountTokensUpstreamPath(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	lowerPath := strings.ToLower(strings.TrimRight(strings.TrimSpace(u.Path), "/"))
+	if lowerPath == "" {
+		return false
+	}
+	return strings.HasSuffix(lowerPath, "/messages/count_tokens") ||
+		strings.HasSuffix(lowerPath, "/responses/input_tokens") ||
+		strings.HasSuffix(lowerPath, ":counttokens")
+}
+
 // observeUpstreamAttempt 在 Do / DoWithTLS 各自真正发出请求之后调用一次（DoWithTLS 在 profile 为空或
 // 明文 http 时会转调 Do，所以每次尝试只会被观察一次）。观察者拿到的是这一次尝试的结果，重试的每一次
 // 都单独算一次。观察只是旁路统计，任何情况下（含 panic）都不得影响转发主链路。
 func (s *httpUpstreamService) observeUpstreamAttempt(req *http.Request, accountID int64, resp *http.Response, err error) {
 	box := s.attemptObserver.Load()
 	if box == nil || req == nil {
+		return
+	}
+	if isCountTokensUpstreamPath(req.URL) {
 		return
 	}
 	defer func() { _ = recover() }()

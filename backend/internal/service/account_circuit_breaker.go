@@ -519,6 +519,17 @@ func attemptPlatform(ctx context.Context, accountID int64) string {
 	return ""
 }
 
+// skipAccountCircuitBreaker 报告当前上游尝试是否显式豁免断路器采样
+// （例如不计费的 count_tokens / input_tokens 探测请求）。
+// 与 accountCircuitBreakerDisabled 不同：豁免采样不得清除账号已有的熔断冷却态。
+func skipAccountCircuitBreaker(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	skip, _ := ctx.Value(ctxkey.SkipAccountCircuitBreaker).(bool)
+	return skip
+}
+
 // accountCircuitBreakerDisabled 报告当前请求所选账号是否显式关闭了账号级自动熔断。
 // 必须同时校验 ctx 里的 AccountID 与本次尝试的 accountID 一致，防止切换账号后误沿用上一个账号的开关。
 func accountCircuitBreakerDisabled(ctx context.Context, accountID int64) bool {
@@ -560,6 +571,9 @@ func (b *AccountCircuitBreaker) WantsAttemptBody(ctx context.Context, accountID 
 	if b == nil || !b.enabled || accountID <= 0 || ctx == nil {
 		return false
 	}
+	if skipAccountCircuitBreaker(ctx) {
+		return false
+	}
 	if accountCircuitBreakerDisabled(ctx, accountID) {
 		return false
 	}
@@ -580,6 +594,9 @@ func (b *AccountCircuitBreaker) ObserveUpstreamAttemptBody(ctx context.Context, 
 // in-bucket 200-header observation to failed so total is not double-counted.
 func (b *AccountCircuitBreaker) ObserveUpstreamStreamError(ctx context.Context, accountID int64, err error) {
 	if b == nil || !b.enabled || accountID <= 0 || ctx == nil || err == nil {
+		return
+	}
+	if skipAccountCircuitBreaker(ctx) {
 		return
 	}
 	if accountCircuitBreakerDisabled(ctx, accountID) {
@@ -665,6 +682,9 @@ func (b *AccountCircuitBreaker) recordStreamError(id int64, ctx context.Context)
 
 func (b *AccountCircuitBreaker) observe(ctx context.Context, accountID int64, statusCode int, err error, body []byte) {
 	if b == nil || !b.enabled || accountID <= 0 || ctx == nil {
+		return
+	}
+	if skipAccountCircuitBreaker(ctx) {
 		return
 	}
 	if accountCircuitBreakerDisabled(ctx, accountID) {

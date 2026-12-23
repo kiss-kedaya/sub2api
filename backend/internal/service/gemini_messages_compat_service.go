@@ -1557,6 +1557,10 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		upstreamAction = "streamGenerateContent"
 	}
 	forceAIStudio := action == "countTokens"
+	if action == "countTokens" {
+		// Unbilled token-counting probes must not feed failures into the account circuit breaker.
+		ctx = context.WithValue(ctx, ctxkey.SkipAccountCircuitBreaker, true)
+	}
 
 	var requestIDHeader string
 	var buildReq func(ctx context.Context) (*http.Request, string, error)
