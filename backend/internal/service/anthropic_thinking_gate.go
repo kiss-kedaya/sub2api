@@ -2,55 +2,17 @@ package service
 
 import (
 	"context"
-	"strconv"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
-// claudeAdaptiveThinkingMinMinor 是「上游只认 adaptive」的 Claude 5.x 最小次版本号。
-//
-// 上游协议错误原文：
-//
-//	claude-opus-5-5 requires adaptive thinking; omit thinking or use
-//	thinking.type=adaptive and output_config.effort
-//
-//	claude-sonnet-5-5 requires adaptive thinking or thinking.type=between_tools;
-//	omit thinking or use one of those modes
-//
-//	"thinking.type.enabled" is not supported for this model. Use
-//	"thinking.type.adaptive" and "output_config.effort" to control thinking behavior.
-const claudeAdaptiveThinkingMinMinor = 5
-
 // anthropicModelRequiresAdaptiveThinking 判断直连 Anthropic 的模型是否已经拒绝
-// thinking.type="enabled"。
-//
-// 只认有上游原文的型号族，不做「版本越大越严」的外推：
-//   - claude-fable-5 / claude-fable-5-1：enabled 直接 400，且连 disabling 都不允许
-//     （always-on adaptive）
-//   - claude-{opus,sonnet}-5.5 及以后：requires adaptive thinking
-//
-// claude-opus-5（主版本 5、次版本 0）**故意不在**其中：它的 400 是
-// ".enabled.budget_tokens: Field required"，说明 enabled 仍然可用，只是必须带预算，
-// 转成 adaptive 反而会改变客户端明确指定的行为。
+// thinking.type="enabled"。单一规则由 internal/pkg/claude.RequiresAdaptiveThinking 维护。
 func anthropicModelRequiresAdaptiveThinking(modelID string) bool {
-	if modelID == "" {
-		return false
-	}
-	lower := strings.ToLower(modelID)
-	if strings.Contains(lower, "claude-fable-5") {
-		return true
-	}
-	// claudeVersionRe 未锚定，因此 "anthropic/claude-opus-5.5" 这类带厂商前缀的
-	// 别名同样能命中。
-	matches := claudeVersionRe.FindStringSubmatch(lower)
-	if matches == nil {
-		return false
-	}
-	major, _ := strconv.Atoi(matches[1])
-	minor, _ := strconv.Atoi(matches[2])
-	return major == 5 && minor >= claudeAdaptiveThinkingMinMinor
+	return claude.RequiresAdaptiveThinking(modelID)
 }
 
 // RewriteAnthropicThinkingForModel 是所有出站 Anthropic 请求体 thinking 改写的统一入口。
