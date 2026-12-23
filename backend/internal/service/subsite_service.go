@@ -522,10 +522,11 @@ type SubsiteListFilter struct {
 }
 
 type SubsiteUserFilter struct {
-	Status          string
-	ExcludeDisabled bool
-	BalanceDisabled *bool
-	Search          string
+	Status             string
+	ExcludeDisabled    bool
+	ExcludeUnrecharged bool
+	BalanceDisabled    *bool
+	Search             string
 	pagination.PaginationParams
 }
 

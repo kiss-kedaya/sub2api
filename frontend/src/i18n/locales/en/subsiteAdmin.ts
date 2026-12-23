@@ -710,6 +710,7 @@ export default {
     statusActive: 'Active',
     statusDisabled: 'Disabled',
     hideDisabled: 'Hide Disabled',
+    hideUnrecharged: 'Hide Unrecharged',
     createButton: 'Add User',
     createTitle: 'Create Subsite User',
     createEmailLabel: 'Email',

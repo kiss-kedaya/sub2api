@@ -4398,6 +4398,43 @@ describe('SubsiteAdminView', () => {
     wrapper.unmount()
   })
 
+  it('supports hide-unrecharged toggle with persistence (#1406)', async () => {
+    apiMock.listUsers.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 20,
+      pages: 0,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ exclude_unrecharged: true }),
+    )
+
+    const toggle = wrapper.get('[data-testid="users-hide-unrecharged-toggle"]')
+    const switchBtn = toggle.find('button[role="switch"], input[type="checkbox"]')
+    expect(switchBtn.exists()).toBe(true)
+
+    await switchBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ exclude_unrecharged: true }),
+    )
+    expect(localStorage.getItem('subsite-admin-users-hide-unrecharged')).toBe('true')
+
+    await switchBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ exclude_unrecharged: true }),
+    )
+    expect(localStorage.getItem('subsite-admin-users-hide-unrecharged')).toBe('false')
+    wrapper.unmount()
+  })
+
   it('supports desktop header sort and mobile sort controls with page reset and filter preservation (#1203)', async () => {
     apiMock.listUsers.mockResolvedValue({
       items: [

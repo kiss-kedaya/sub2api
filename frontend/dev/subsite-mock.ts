@@ -3179,6 +3179,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         const search = (query.get('search') || '').trim().toLowerCase()
         const status = query.get('status') || ''
         const excludeDisabled = query.get('exclude_disabled') === 'true' || query.get('exclude_disabled') === '1'
+        const excludeUnrecharged = query.get('exclude_unrecharged') === 'true' || query.get('exclude_unrecharged') === '1'
         const bd = query.get('balance_disabled') || ''
         const sortBy = (query.get('sort_by') || 'id').trim().toLowerCase()
         const sortDir = (query.get('sort_order') || 'desc').trim().toLowerCase() === 'asc' ? 1 : -1
@@ -3192,6 +3193,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             return true
           })
           .map(enrichDownstreamUser)
+          .filter((u) => {
+            if (excludeUnrecharged && (u.funding_breakdown?.total_funded ?? u.total_recharged ?? 0) <= 0) return false
+            return true
+          })
         filtered.sort((a, b) => {
           let cmp = 0
           switch (sortBy) {

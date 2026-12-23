@@ -4984,11 +4984,14 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		args = append(args, service.StatusDisabled)
 		where = append(where, fmt.Sprintf("u.status <> $%d", len(args)))
 	}
+	if filter.ExcludeUnrecharged {
+		where = append(where, `(GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0) > 0 OR COALESCE(transfer_agg.owner_transfer_in, 0) > 0 OR COALESCE(redeem_agg.owner_redeem_in, 0) > 0)`)
+	}
 	if filter.BalanceDisabled != nil {
 		args = append(args, *filter.BalanceDisabled)
 		where = append(where, fmt.Sprintf("u.balance_disabled = $%d", len(args)))
 	}
-	joinSQL, baseOrderBy := subsiteUserListSortSQL(filter.SortBy, filter.SortOrder)
+	countJoinSQL, selectJoinSQL, baseOrderBy := subsiteUserListJoinsAndOrder(filter.SortBy, filter.SortOrder, filter.ExcludeUnrecharged)
 	orderBy := baseOrderBy
 	if search := strings.TrimSpace(filter.Search); search != "" {
 		pattern := "%" + escapeSQLLike(search) + "%"
@@ -5006,7 +5009,7 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 	whereSQL := strings.Join(where, " AND ")
 
 	var total int64
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users u WHERE `+whereSQL, args...).Scan(&total); err != nil {
+	if err := r.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM users u%s WHERE %s`, countJoinSQL, whereSQL), args...).Scan(&total); err != nil {
 		return nil, nil, err
 	}
 	args = append(args, filter.Limit(), filter.Offset())
@@ -5019,7 +5022,7 @@ func (r *subsiteRepository) ListSubsiteUsers(ctx context.Context, subsiteID int6
 		               LEFT JOIN subsite_user_notes n ON n.subsite_id = $1 AND n.user_id = u.id%s
 		              WHERE %s
 		              ORDER BY %s
-		              LIMIT $%d OFFSET $%d`, joinSQL, whereSQL, orderBy, len(args)-1, len(args)),
+		              LIMIT $%d OFFSET $%d`, selectJoinSQL, whereSQL, orderBy, len(args)-1, len(args)),
 		args...,
 	)
 	if err != nil {
@@ -5286,7 +5289,7 @@ func (r *subsiteRepository) enrichSubsiteUserSummaries(ctx context.Context, subs
 	}
 }
 
-func subsiteUserListSortSQL(sortBy, sortOrder string) (string, string) {
+func subsiteUserListJoinsAndOrder(sortBy, sortOrder string, excludeUnrecharged bool) (countJoinSQL, selectJoinSQL, orderBy string) {
 	dir := "DESC"
 	if strings.EqualFold(strings.TrimSpace(sortOrder), pagination.SortOrderAsc) {
 		dir = "ASC"
@@ -5339,30 +5342,40 @@ func subsiteUserListSortSQL(sortBy, sortOrder string) (string, string) {
 		                    GROUP BY udhu.user_id
 		               ) spend_agg ON spend_agg.user_id = u.id`
 
+	if excludeUnrecharged {
+		countJoinSQL = totalFundedJoinSQL
+	}
+
 	switch strings.ToLower(strings.TrimSpace(sortBy)) {
 	case "id":
-		return "", "u.id " + dir
+		return countJoinSQL, countJoinSQL, "u.id " + dir
 	case "email", "user":
-		return "", fmt.Sprintf("u.email %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.email %s, u.id %s", dir, dir)
 	case "username":
-		return "", fmt.Sprintf("COALESCE(u.username, '') %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("COALESCE(u.username, '') %s, u.id %s", dir, dir)
 	case "status":
-		return "", fmt.Sprintf("u.status %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.status %s, u.id %s", dir, dir)
 	case "balance":
-		return "", fmt.Sprintf("u.balance %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.balance %s, u.id %s", dir, dir)
 	case "created_at":
-		return "", fmt.Sprintf("u.created_at %s, u.id %s", dir, dir)
+		return countJoinSQL, countJoinSQL, fmt.Sprintf("u.created_at %s, u.id %s", dir, dir)
 	case "total_recharged":
 		expr := "GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0)"
-		return refundJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		if excludeUnrecharged {
+			return countJoinSQL, totalFundedJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		}
+		return "", refundJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
 	case "total_funded", "funding_breakdown":
 		expr := "(GREATEST(GREATEST(COALESCE(u.total_recharged, 0) - COALESCE(refund_agg.refunded_amount, 0), 0) - COALESCE(redeem_agg.owner_redeem_in, 0), 0) + COALESCE(transfer_agg.owner_transfer_in, 0) + COALESCE(redeem_agg.owner_redeem_in, 0))"
-		return totalFundedJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		return countJoinSQL, totalFundedJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
 	case "total_spent", "usage":
 		expr := "COALESCE(spend_agg.total_spent, 0)"
-		return totalSpentJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		if excludeUnrecharged {
+			return countJoinSQL, totalFundedJoinSQL + totalSpentJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
+		}
+		return "", totalSpentJoinSQL, fmt.Sprintf("%s %s, u.id %s", expr, dir, dir)
 	default:
-		return "", "u.id " + dir
+		return countJoinSQL, countJoinSQL, "u.id " + dir
 	}
 }
 
