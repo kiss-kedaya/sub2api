@@ -1335,24 +1335,18 @@ func (s *SubsiteConsoleService) GetOwnerGroupAvailableModelsWithChannel(ctx cont
 		candidates = append(candidates, model)
 	}
 
-	if channelSvc != nil {
-		if ch, chErr := channelSvc.GetChannelForGroup(ctx, groupID); chErr == nil && ch != nil && ch.Status == StatusActive && ch.SubsiteID == nil {
-			for _, m := range ch.SupportedModels() {
-				if platform == PlatformComposite {
-					if !isConcreteRequestPlatform(m.Platform) {
-						continue
-					}
-				} else if m.Platform != platform {
-					continue
-				}
-				add(m.Name)
-			}
-		}
-	}
-
+	var (
+		matchedAccounts  []Account
+		closedByPlatform = make(map[string][]string)
+		openPlatforms    = make(map[string]bool)
+		allClosed        bool
+		allClosedModels  []string
+	)
 	if s.accountRepo != nil {
 		if accounts, accErr := s.accountRepo.ListSchedulableByGroupID(ctx, groupID); accErr == nil {
-			for _, acc := range accounts {
+			byAccPlatform := make(map[string][]Account)
+			for i := range accounts {
+				acc := accounts[i]
 				if platform == PlatformComposite {
 					if !isConcreteRequestPlatform(acc.Platform) {
 						continue
@@ -1368,16 +1362,83 @@ func (s *SubsiteConsoleService) GetOwnerGroupAvailableModelsWithChannel(ctx cont
 				} else if acc.Platform != platform {
 					continue
 				}
-				for model := range acc.GetModelMapping() {
-					add(model)
+				matchedAccounts = append(matchedAccounts, acc)
+				byAccPlatform[acc.Platform] = append(byAccPlatform[acc.Platform], acc)
+			}
+			if len(matchedAccounts) > 0 {
+				hasOpenPlatform := false
+				for accPlat, platAccs := range byAccPlatform {
+					models, closed := modelsFromSchedulableAccountsWithState(platAccs, accPlat)
+					for _, model := range models {
+						add(model)
+					}
+					if closed {
+						closedByPlatform[accPlat] = models
+						allClosedModels = append(allClosedModels, models...)
+					} else {
+						hasOpenPlatform = true
+						openPlatforms[accPlat] = true
+					}
 				}
+				allClosed = !hasOpenPlatform
+			}
+		}
+	}
+
+	if channelSvc != nil {
+		if ch, chErr := channelSvc.GetChannelForGroup(ctx, groupID); chErr == nil && ch != nil && ch.Status == StatusActive && ch.SubsiteID == nil {
+			for _, m := range ch.SupportedModels() {
+				if platform == PlatformComposite {
+					if !isConcreteRequestPlatform(m.Platform) {
+						continue
+					}
+					if len(matchedAccounts) > 0 {
+						if closedModels, isClosed := closedByPlatform[m.Platform]; isClosed {
+							if !channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, closedModels) {
+								continue
+							}
+						} else if !openPlatforms[m.Platform] {
+							continue
+						}
+					}
+				} else {
+					if m.Platform != platform {
+						continue
+					}
+					if allClosed && !channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, allClosedModels) {
+						continue
+					}
+				}
+				add(m.Name)
 			}
 		}
 	}
 
 	switch platform {
-	case PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformTypeSafe, PlatformComposite:
+	case PlatformComposite:
+		if len(matchedAccounts) == 0 {
+			for _, model := range defaultModelsListCandidateIDs(platform) {
+				add(model)
+			}
+		} else {
+			for accPlat, closedModels := range closedByPlatform {
+				for _, model := range defaultModelsListCandidateIDs(accPlat) {
+					if modelsAdmitRequestedModel(closedModels, model) {
+						add(model)
+					}
+				}
+			}
+			for accPlat := range openPlatforms {
+				for _, model := range defaultModelsListCandidateIDs(accPlat) {
+					add(model)
+				}
+			}
+		}
+	case PlatformOpenAI, PlatformAnthropic, PlatformGemini, PlatformAntigravity, PlatformGrok, PlatformTypeSafe:
 		for _, model := range defaultModelsListCandidateIDs(platform) {
+			if allClosed && !modelsAdmitRequestedModel(allClosedModels, model) {
+				continue
+			}
 			add(model)
 		}
 	}
