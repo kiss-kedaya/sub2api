@@ -39,15 +39,50 @@ func IsOpenAIVideoBridgeUnsupportedAudioError(statusCode int, body []byte) bool 
 }
 
 // StripVideoBridgeInputAudioFromBody removes bridged input_audio / audio_url
-// parts ONLY from video-bridge media messages inside an OpenAI Responses
+// parts ONLY from video-bridge generated segments inside an OpenAI Responses
 // payload, updates video bridge metadata / tool-output notes to explain the
 // frames-only fallback, and returns (rewrittenBody, strippedAudioParts,
 // remainingVideoFrames, err).
 //
-// Standalone user audio messages outside video-bridge media containers are
-// intentionally left untouched so ordinary non-video audio requests never have
-// their audio silently swallowed.
+// Ordinary user audio messages (including image+audio messages and user-owned
+// input_audio parts merged into the same content array as an expanded video)
+// are intentionally left untouched so non-video audio is never swallowed.
 func StripVideoBridgeInputAudioFromBody(body []byte, notice string) ([]byte, int, int, error) {
+	return stripVideoBridgeInputAudioFromBody(body, notice, nil, false)
+}
+
+// StripVideoBridgeInputAudioFromBodyWithRefs mirrors
+// StripVideoBridgeInputAudioFromBody while preferring exact generatedAudioParts
+// coordinates recorded during local video expansion so user-authored
+// input_audio parts in the same content array are never misclassified.
+func StripVideoBridgeInputAudioFromBodyWithRefs(body []byte, notice string, generatedAudioParts []OpenAIVideoBridgeAudioPartRef) ([]byte, int, int, error) {
+	return stripVideoBridgeInputAudioFromBody(body, notice, generatedAudioParts, false)
+}
+
+// stripAdjacentVideoBridgeInputAudioFromBody restricts stripping strictly to
+// gateway-synthesized media messages immediately following internal video_read
+// function_call_output items (used by the multi-turn agentic FFmpeg bridge so
+// Round-0 user messages are never modified).
+func stripAdjacentVideoBridgeInputAudioFromBody(body []byte, notice string) ([]byte, int, int, error) {
+	return stripVideoBridgeInputAudioFromBody(body, notice, nil, true)
+}
+
+func videoBridgeHeaderExpectsAudio(trimmedText string) bool {
+	if strings.HasPrefix(trimmedText, "[Video metadata]") {
+		return strings.Contains(trimmedText, "audio=present")
+	}
+	if strings.HasPrefix(trimmedText, "[Video segment ") {
+		return strings.Contains(trimmedText, " MP3 audio")
+	}
+	return false
+}
+
+func stripVideoBridgeInputAudioFromBody(
+	body []byte,
+	notice string,
+	generatedAudioParts []OpenAIVideoBridgeAudioPartRef,
+	adjacentOnly bool,
+) ([]byte, int, int, error) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return body, 0, 0, nil
 	}
@@ -61,6 +96,14 @@ func StripVideoBridgeInputAudioFromBody(body []byte, notice string) ([]byte, int
 	}
 
 	notice = resolveVideoBridgeAudioNotice(notice)
+
+	var refsByInput map[int][]OpenAIVideoBridgeAudioPartRef
+	if len(generatedAudioParts) > 0 {
+		refsByInput = make(map[int][]OpenAIVideoBridgeAudioPartRef, len(generatedAudioParts))
+		for _, ref := range generatedAudioParts {
+			refsByInput[ref.InputIndex] = append(refsByInput[ref.InputIndex], ref)
+		}
+	}
 
 	// Collect call_ids belonging to internal video bridge function tools so
 	// we accurately recognize their function_call_output summaries and adjacent
@@ -88,9 +131,11 @@ func StripVideoBridgeInputAudioFromBody(body []byte, notice string) ([]byte, int
 		anyModified                    bool
 		prevWasInternalVideoReadOutput bool
 		rewriteErr                     error
+		inputIndex                     = -1
 	)
 
 	inputRes.ForEach(func(_, item gjson.Result) bool {
+		inputIndex++
 		if rewriteErr != nil {
 			return false
 		}
@@ -116,74 +161,151 @@ func StripVideoBridgeInputAudioFromBody(body []byte, notice string) ([]byte, int
 			return true
 		}
 
-		isAdjacentBridgeMedia := prevWasInternalVideoReadOutput
+		role := strings.ToLower(strings.TrimSpace(item.Get("role").String()))
+		isAdjacentBridgeMedia := prevWasInternalVideoReadOutput && (role == "" || role == "user")
 		prevWasInternalVideoReadOutput = false
 
 		content := item.Get("content")
 		if content.Exists() && content.IsArray() {
-			var (
-				hasAudioPart    bool
-				hasImagePart    bool
-				hasBridgeHeader bool
-				msgImageCount   int
-			)
-			content.ForEach(func(_, part gjson.Result) bool {
-				if !part.IsObject() {
-					return true
-				}
-				pt := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
-				switch pt {
-				case "input_audio", "audio_url":
-					hasAudioPart = true
-				case "input_image", "image_url":
-					hasImagePart = true
-					msgImageCount++
-				case "input_text", "text":
-					txt := strings.TrimSpace(part.Get("text").String())
-					if strings.HasPrefix(txt, "[Video metadata]") || strings.HasPrefix(txt, "[Video segment ") {
-						hasBridgeHeader = true
-					}
-				}
-				return true
-			})
+			parts := content.Array()
+			stripIdx := make(map[int]struct{})
+			updateHeaderIdx := make(map[int]struct{})
 
-			isBridgedVideoMsg := isAdjacentBridgeMedia || hasBridgeHeader || (hasImagePart && hasAudioPart)
-			if isBridgedVideoMsg {
-				remainingFrames += msgImageCount
-			}
-			if isBridgedVideoMsg && hasAudioPart {
-				var (
-					newParts      []json.RawMessage
-					headerUpdated bool
-				)
-				content.ForEach(func(_, part gjson.Result) bool {
+			switch {
+			case isAdjacentBridgeMedia:
+				// Entire message was synthesized by an internal video_read
+				// bridge immediately after its function_call_output.
+				for j, part := range parts {
 					if !part.IsObject() {
-						newParts = append(newParts, json.RawMessage(part.Raw))
-						return true
+						continue
 					}
 					pt := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
-					if pt == "input_audio" || pt == "audio_url" {
+					switch pt {
+					case "input_audio", "audio_url":
+						stripIdx[j] = struct{}{}
+					case "input_image", "image_url":
+						remainingFrames++
+					case "input_text", "text":
+						txt := strings.TrimSpace(part.Get("text").String())
+						if strings.HasPrefix(txt, "[Video metadata]") || strings.HasPrefix(txt, "[Video segment ") {
+							updateHeaderIdx[j] = struct{}{}
+						}
+					}
+				}
+
+			case len(refsByInput) > 0:
+				// Explicit per-part tracking from LocalFFmpegVideoBridgeExpander:
+				// strip ONLY the exact bridge-generated audio coordinates.
+				if itemRefs := refsByInput[inputIndex]; len(itemRefs) > 0 {
+					for _, ref := range itemRefs {
+						if ref.ContentIndex < 0 || ref.ContentIndex >= len(parts) {
+							continue
+						}
+						part := parts[ref.ContentIndex]
+						if !part.IsObject() {
+							continue
+						}
+						pt := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
+						if pt == "input_audio" || pt == "audio_url" {
+							stripIdx[ref.ContentIndex] = struct{}{}
+							if ref.MetadataPartIndex >= 0 && ref.MetadataPartIndex < len(parts) {
+								updateHeaderIdx[ref.MetadataPartIndex] = struct{}{}
+							}
+						}
+					}
+					for _, part := range parts {
+						if !part.IsObject() {
+							continue
+						}
+						pt := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
+						if pt == "input_image" || pt == "image_url" {
+							remainingFrames++
+						}
+					}
+				}
+
+			case !adjacentOnly:
+				// Fallback block-scoped scan (used when caller did not supply
+				// generatedAudioParts refs, e.g. custom expander stubs or direct
+				// calls). Never uses an image+audio heuristic and strips at most
+				// one audio part per audio-bearing bridge block so user-authored
+				// input_audio before, between, or after expanded blocks survives.
+				inBridgeBlock := false
+				expectingBlockAudio := false
+				blockHeaderIdx := -1
+				for j, part := range parts {
+					if !part.IsObject() {
+						inBridgeBlock = false
+						expectingBlockAudio = false
+						blockHeaderIdx = -1
+						continue
+					}
+					pt := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
+					switch pt {
+					case "input_text", "text":
+						txt := strings.TrimSpace(part.Get("text").String())
+						switch {
+						case strings.HasPrefix(txt, "[Video metadata]") || strings.HasPrefix(txt, "[Video segment "):
+							inBridgeBlock = true
+							expectingBlockAudio = videoBridgeHeaderExpectsAudio(txt)
+							blockHeaderIdx = j
+						case inBridgeBlock && strings.HasPrefix(txt, "[Frame "):
+							// Frame timestamp within current bridge block.
+						default:
+							// Ordinary user text closes any active bridge block.
+							inBridgeBlock = false
+							expectingBlockAudio = false
+							blockHeaderIdx = -1
+						}
+					case "input_image", "image_url":
+						if inBridgeBlock {
+							remainingFrames++
+						}
+					case "input_audio", "audio_url":
+						if expectingBlockAudio {
+							stripIdx[j] = struct{}{}
+							if blockHeaderIdx >= 0 {
+								updateHeaderIdx[blockHeaderIdx] = struct{}{}
+							}
+							// Close audio expectation immediately so a trailing
+							// user input_audio in the same content array is kept.
+							expectingBlockAudio = false
+							inBridgeBlock = false
+							blockHeaderIdx = -1
+						}
+					default:
+						inBridgeBlock = false
+						expectingBlockAudio = false
+						blockHeaderIdx = -1
+					}
+				}
+			}
+
+			if len(stripIdx) > 0 {
+				newParts := make([]json.RawMessage, 0, len(parts))
+				headerUpdated := false
+				for j, part := range parts {
+					if _, drop := stripIdx[j]; drop {
 						strippedCount++
 						anyModified = true
-						return true
+						continue
 					}
-					if pt == "input_text" || pt == "text" {
-						if updatedText, matched := rewriteVideoBridgeTextWithAudioFallback(part.Get("text").String(), notice); matched {
-							updatedPart, setErr := sjson.SetBytes([]byte(part.Raw), "text", updatedText)
-							if setErr != nil {
-								rewriteErr = setErr
-								return false
+					if _, updateHeader := updateHeaderIdx[j]; updateHeader && part.IsObject() {
+						pt := strings.ToLower(strings.TrimSpace(part.Get("type").String()))
+						if pt == "input_text" || pt == "text" {
+							if updatedText, matched := rewriteVideoBridgeTextWithAudioFallback(part.Get("text").String(), notice); matched {
+								updatedPart, setErr := sjson.SetBytes([]byte(part.Raw), "text", updatedText)
+								if setErr != nil {
+									rewriteErr = setErr
+									return false
+								}
+								headerUpdated = true
+								newParts = append(newParts, json.RawMessage(updatedPart))
+								continue
 							}
-							headerUpdated = true
-							newParts = append(newParts, json.RawMessage(updatedPart))
-							return true
 						}
 					}
 					newParts = append(newParts, json.RawMessage(part.Raw))
-					return true
-				})
-				if rewriteErr != nil {
-					return false
 				}
 				if !headerUpdated {
 					noticePart, mErr := json.Marshal(map[string]any{

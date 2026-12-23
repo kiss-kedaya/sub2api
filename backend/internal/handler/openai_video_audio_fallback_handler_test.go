@@ -480,6 +480,135 @@ func TestOpenAIResponsesVideoBridgeAudioFallbackMatrix(t *testing.T) {
 		// Verify gjson sanity on translated retry body.
 		require.True(t, gjson.ValidBytes(calls[1].Body))
 	})
+
+	// 7. Mixed bridged video + direct user input_audio retains OpenAISIWCCapabilityAudioVideo
+	//    on the frames-only retry context and preserves the user's direct audio part.
+	t.Run("mixed_bridged_and_direct_user_audio_retains_AudioVideo_capability_on_retry", func(t *testing.T) {
+		const groupID int64 = 610
+		acc := makeOpenAIFilesTestAccount(6101, service.AccountTypeAPIKey, groupID, 1, "https://acc6101.example")
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				if strings.Contains(string(call.Body), "QlJJREdFRF9BVURJTw==") {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(audioErrBody))),
+					}, nil
+				}
+				// Retry body must drop bridged audio while keeping user's direct input_audio.
+				require.Contains(t, string(call.Body), "VVNFUk1FTU8=")
+				require.NotContains(t, string(call.Body), "QlJJREdFRF9BVURJTw==")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(okRespBody))),
+				}, nil
+			},
+		}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{acc}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+			cfg.Gateway.VideoBridgeDropAudioOnUnsupported = true
+		})
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
+		stagedID := "file-stg-61010000111122223333444455556666"
+		makeStagedRecord(t, h, userKey, stagedID)
+
+		mixedExpanded := []byte(`{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"Compare with my voice note"},{"type":"input_audio","audio_url":"data:audio/mpeg;base64,VVNFUk1FTU8="},{"type":"input_text","text":"[Video metadata] filename=clip.mp4, audio=present (10.0s)."},{"type":"input_image","image_url":"data:image/jpeg;base64,/9j/"},{"type":"input_audio","audio_url":"data:audio/mpeg;base64,QlJJREdFRF9BVURJTw=="}]}]}`)
+		h.gatewayService.SetVideoBridgeExpander(&detailedVideoExpanderStub{
+			handled: true,
+			res: &service.OpenAIVideoBridgeExpandResult{
+				ExpandedBody:         mixedExpanded,
+				HasAudio:             true,
+				FrameCount:           1,
+				AudioDurationSec:     10,
+				MediaInputTokenFloor: service.OpenAIVideoBridgeTokensPerFrame + 10*service.OpenAIVideoBridgeAudioTokensPerSecond,
+				GeneratedAudioParts: []service.OpenAIVideoBridgeAudioPartRef{
+					{InputIndex: 0, ContentIndex: 4, MetadataPartIndex: 2},
+				},
+			},
+		})
+		reqBody := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"message","role":"user","content":[{"type":"input_audio","audio_url":"data:audio/mpeg;base64,VVNFUk1FTU8="},{"type":"input_video_reference","execution":"server","file_id":%q}]}]}`, stagedID))
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		h.Responses(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Len(t, upstream.snapshot(), 2)
+		require.NotZero(
+			t,
+			service.OpenAISIWCRequiredCapabilitiesFromContext(c.Request.Context())&service.OpenAISIWCCapabilityAudioVideo,
+			"AudioVideo capability requirement must remain set while direct user input_audio stays in body",
+		)
+	})
+
+	// 8. Audio fallback preserves the request-wide failover budget (does not reset attempts/started).
+	t.Run("audio_fallback_preserves_request_wide_failover_budget", func(t *testing.T) {
+		prevGuard := currentRetryGuard()
+		t.Cleanup(func() { activeRetryGuard.Store(&prevGuard) })
+		tightCfg := &config.Config{}
+		tightCfg.Gateway.RetryGuard = config.GatewayRetryGuardConfig{
+			MaxAttempts:          3,
+			LargeBodyMaxAttempts: 3,
+			MaxElapsedSeconds:    120,
+			BackoffBaseMs:        1,
+			BackoffMaxMs:         5,
+			RetryAfterEnabled:    false,
+		}
+		ConfigureRetryGuard(tightCfg)
+
+		const groupID int64 = 611
+		acc1 := makeOpenAIFilesTestAccount(6111, service.AccountTypeAPIKey, groupID, 1, "https://acc6111.example")
+		acc2 := makeOpenAIFilesTestAccount(6112, service.AccountTypeAPIKey, groupID, 2, "https://acc6112.example")
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				if call.AccountID == 6111 {
+					return &http.Response{
+						StatusCode: http.StatusBadGateway,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"upstream gateway timeout","type":"server_error"}}`))),
+					}, nil
+				}
+				if strings.Contains(string(call.Body), `"input_audio"`) {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(audioErrBody))),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusBadGateway,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"upstream still failing","type":"server_error"}}`))),
+				}, nil
+			},
+		}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{acc1, acc2}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+			cfg.Gateway.VideoBridgeDropAudioOnUnsupported = true
+		})
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 50.0, nil, nil)
+		stagedID := "file-stg-61110000111122223333444455556666"
+		makeStagedRecord(t, h, userKey, stagedID)
+
+		audioExpanded := []byte(`{"model":"gpt-6.3-astra","stream":false,"input":[{"role":"user","content":[{"type":"input_text","text":"[Video metadata] audio=present (10.0s)."},{"type":"input_image","image_url":"data:image/jpeg;base64,/9j/"},{"type":"input_audio","audio_url":"data:audio/mpeg;base64,SUQz"}]}]}`)
+		h.gatewayService.SetVideoBridgeExpander(&detailedVideoExpanderStub{
+			handled: true,
+			res: &service.OpenAIVideoBridgeExpandResult{
+				ExpandedBody:         audioExpanded,
+				HasAudio:             true,
+				FrameCount:           4,
+				AudioDurationSec:     10,
+				MediaInputTokenFloor: 4*service.OpenAIVideoBridgeTokensPerFrame + 10*service.OpenAIVideoBridgeAudioTokensPerSecond,
+			},
+		})
+		reqBody := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","stream":false,"input":[{"type":"input_video_reference","execution":"server","file_id":%q}]}`, stagedID))
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/responses", reqBody, "application/json", userKey, nil)
+		h.Responses(c)
+		require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+		calls := upstream.snapshot()
+		require.Len(t, calls, 3, "request-wide MaxAttempts=3 must NOT reset across audio fallback")
+		require.Contains(t, string(calls[0].Body), `"input_audio"`)
+		require.Contains(t, string(calls[1].Body), `"input_audio"`)
+		require.NotContains(t, string(calls[2].Body), `"input_audio"`, "attempt 3 must be the frames-only retry before exhausting budget")
+	})
 }
 
 type groupScopedVideoAccountRepo struct {

@@ -41,6 +41,16 @@ const (
 	DefaultOpenAIVideoBridgeMaxExpandedBodyBytes int64 = openaivideo.DefaultMaxExpandedBytes
 )
 
+// OpenAIVideoBridgeAudioPartRef identifies a single bridge-generated
+// input_audio part (and its paired metadata header part) inside an expanded
+// Responses payload so frames-only fallback removes ONLY bridge-generated audio
+// and preserves any user-authored input_audio parts in mixed or merged messages.
+type OpenAIVideoBridgeAudioPartRef struct {
+	InputIndex        int
+	ContentIndex      int
+	MetadataPartIndex int
+}
+
 // OpenAIVideoBridgeExpandResult contains the rewritten Responses JSON body and
 // routing/billing metadata produced by the local FFmpeg single-pass video bridge.
 type OpenAIVideoBridgeExpandResult struct {
@@ -50,6 +60,7 @@ type OpenAIVideoBridgeExpandResult struct {
 	FrameCount           int
 	AudioDurationSec     float64
 	MediaInputTokenFloor int
+	GeneratedAudioParts  []OpenAIVideoBridgeAudioPartRef
 }
 
 // OpenAIVideoLocalRouteOptions controls optional audio omission / fallback
@@ -367,6 +378,7 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 		totalFrames         int
 		totalAudioDurSec    float64
 		totalMediaFloor     int
+		generatedAudioParts []OpenAIVideoBridgeAudioPartRef
 		rewriteErr          error
 		estimatedTotalBytes = int64(len(normalizedBody))
 	)
@@ -421,6 +433,7 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 				rewriteErr = tooLargeErr()
 				return false
 			}
+			inputIdx := len(newInputItems)
 			newInputItems = append(newInputItems, json.RawMessage(msgBytes))
 			expandedRefs++
 			totalFrames += len(artifacts.Frames)
@@ -431,6 +444,11 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 			if attachedAudio {
 				hasAudio = true
 				totalAudioDurSec += artifacts.AudioDurationSec
+				generatedAudioParts = append(generatedAudioParts, OpenAIVideoBridgeAudioPartRef{
+					InputIndex:        inputIdx,
+					ContentIndex:      len(parts) - 1,
+					MetadataPartIndex: 0,
+				})
 			}
 			totalMediaFloor += ComputeVideoBridgeMediaInputTokenFloor(len(artifacts.Frames), attachedAudio, artifacts.AudioDurationSec)
 			return true
@@ -444,6 +462,8 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 			var (
 				newContentParts []json.RawMessage
 				extraUserMsgs   []json.RawMessage
+				inlineAudioRefs []OpenAIVideoBridgeAudioPartRef
+				extraAudioRefs  []OpenAIVideoBridgeAudioPartRef
 				itemModified    bool
 			)
 			content.ForEach(func(_, part gjson.Result) bool {
@@ -463,8 +483,10 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 						rewriteErr = tooLargeErr()
 						return false
 					}
+					attachedAudio := !opts.OmitAudio && artifacts.HasAudio && len(artifacts.AudioMP3) > 0
 					var addedBytes int64
 					if isUserRole {
+						metaIdx := len(newContentParts)
 						for _, p := range parts {
 							rawPart, marshalErr := json.Marshal(p)
 							if marshalErr != nil {
@@ -482,6 +504,13 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 								return false
 							}
 							newContentParts = append(newContentParts, json.RawMessage(rawPart))
+						}
+						if attachedAudio {
+							inlineAudioRefs = append(inlineAudioRefs, OpenAIVideoBridgeAudioPartRef{
+								InputIndex:        len(newInputItems),
+								ContentIndex:      len(newContentParts) - 1,
+								MetadataPartIndex: metaIdx,
+							})
 						}
 					} else {
 						msgBytes, marshalErr := json.Marshal(map[string]any{
@@ -503,7 +532,15 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 							rewriteErr = tooLargeErr()
 							return false
 						}
+						extraOffset := len(extraUserMsgs)
 						extraUserMsgs = append(extraUserMsgs, json.RawMessage(msgBytes))
+						if attachedAudio {
+							extraAudioRefs = append(extraAudioRefs, OpenAIVideoBridgeAudioPartRef{
+								InputIndex:        extraOffset,
+								ContentIndex:      len(parts) - 1,
+								MetadataPartIndex: 0,
+							})
+						}
 					}
 					estimatedTotalBytes += addedBytes - int64(len(part.Raw))
 					itemModified = true
@@ -512,7 +549,6 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 					if partAudioDropped {
 						audioDropped = true
 					}
-					attachedAudio := !opts.OmitAudio && artifacts.HasAudio && len(artifacts.AudioMP3) > 0
 					if attachedAudio {
 						hasAudio = true
 						totalAudioDurSec += artifacts.AudioDurationSec
@@ -550,7 +586,13 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 					}
 					newInputItems = append(newInputItems, json.RawMessage(updatedItem))
 				}
+				generatedAudioParts = append(generatedAudioParts, inlineAudioRefs...)
+				extraBaseIdx := len(newInputItems)
 				newInputItems = append(newInputItems, extraUserMsgs...)
+				for _, ref := range extraAudioRefs {
+					ref.InputIndex += extraBaseIdx
+					generatedAudioParts = append(generatedAudioParts, ref)
+				}
 				return true
 			}
 		}
@@ -641,6 +683,7 @@ func (e *LocalFFmpegVideoBridgeExpander) expandStagedVideoBodyWithLoaderOptions(
 		FrameCount:           totalFrames,
 		AudioDurationSec:     totalAudioDurSec,
 		MediaInputTokenFloor: totalMediaFloor,
+		GeneratedAudioParts:  generatedAudioParts,
 	}, true, nil
 }
 

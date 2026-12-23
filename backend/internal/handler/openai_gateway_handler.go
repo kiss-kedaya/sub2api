@@ -745,6 +745,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		stagedVideoExpanded             bool
 		stagedVideoHasAudio             bool
 		stagedVideoFrameCount           int
+		stagedVideoGeneratedAudioParts  []service.OpenAIVideoBridgeAudioPartRef
 		mediaInputTokenFloor            int
 		origBodyBytes                   = len(body)
 		upstreamVideoBridgeActive       bool
@@ -816,6 +817,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				stagedVideoExpanded = true
 				stagedVideoHasAudio = expandRes.HasAudio
 				stagedVideoFrameCount = expandRes.FrameCount
+				stagedVideoGeneratedAudioParts = expandRes.GeneratedAudioParts
 				mediaInputTokenFloor = expandRes.MediaInputTokenFloor
 				if mediaInputTokenFloor > 0 {
 					c.Request = c.Request.WithContext(service.WithMediaInputTokenFloor(c.Request.Context(), mediaInputTokenFloor))
@@ -1042,13 +1044,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if clientVideoBridgeActive {
 		siwcCtx = service.WithoutOpenAISIWCCapabilityMask(
 			siwcCtx,
-			service.OpenAISIWCCapabilityVideoReadClient|service.OpenAISIWCCapabilityAudioVideo,
+			service.OpenAISIWCCapabilityVideoReadClient,
 		)
 		if clientVideoBridgeInbound != nil && clientVideoBridgeInbound.HasFrames {
 			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityMultimodal)
 		}
-		if clientVideoBridgeInbound != nil && clientVideoBridgeInbound.HasAudio {
+		if (clientVideoBridgeInbound != nil && clientVideoBridgeInbound.HasAudio) ||
+			service.ExtractOpenAISIWCRequiredCapabilities(body)&service.OpenAISIWCCapabilityAudioVideo != 0 {
 			siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)
+		} else {
+			siwcCtx = service.WithoutOpenAISIWCCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityAudioVideo)
 		}
 	}
 	if legacyCompact || nativeV2 {
@@ -1082,13 +1087,15 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		updatedCtx := service.WithoutOpenAISIWCCapabilityMask(
 			c.Request.Context(),
-			service.OpenAISIWCCapabilityVideoReadClient|service.OpenAISIWCCapabilityAudioVideo,
+			service.OpenAISIWCCapabilityVideoReadClient,
 		)
 		if inbound.HasFrames {
 			updatedCtx = service.WithOpenAISIWCRequiredCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityMultimodal)
 		}
-		if inbound.HasAudio {
+		if inbound.HasAudio || service.ExtractOpenAISIWCRequiredCapabilities(body)&service.OpenAISIWCCapabilityAudioVideo != 0 {
 			updatedCtx = service.WithOpenAISIWCRequiredCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityAudioVideo)
+		} else {
+			updatedCtx = service.WithoutOpenAISIWCCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityAudioVideo)
 		}
 		mediaInputTokenFloor = inbound.MediaInputTokenFloor
 		updatedCtx = service.WithReplacedMediaInputTokenFloor(updatedCtx, mediaInputTokenFloor)
@@ -1138,7 +1145,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if len(body) == 0 {
 				return false, false
 			}
-			strippedBody, strippedCount, remainingFrames, stripErr := service.StripVideoBridgeInputAudioFromBody(body, service.VideoBridgeAudioFallbackNotice)
+			strippedBody, strippedCount, remainingFrames, stripErr := service.StripVideoBridgeInputAudioFromBodyWithRefs(
+				body,
+				service.VideoBridgeAudioFallbackNotice,
+				stagedVideoGeneratedAudioParts,
+			)
 			if stripErr != nil {
 				h.writeOpenAIFileRoutingError(c, stripErr, streamStarted)
 				return false, true
@@ -1147,6 +1158,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return false, false
 			}
 			stagedVideoHasAudio = false
+			stagedVideoGeneratedAudioParts = nil
 			body = strippedBody
 			forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 			frameCount := stagedVideoFrameCount
@@ -1174,7 +1186,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return false, false
 		}
 
-		updatedCtx := service.WithoutOpenAISIWCCapabilityMask(c.Request.Context(), service.OpenAISIWCCapabilityAudioVideo)
+		updatedCtx := c.Request.Context()
+		if service.ExtractOpenAISIWCRequiredCapabilities(body)&service.OpenAISIWCCapabilityAudioVideo == 0 {
+			updatedCtx = service.WithoutOpenAISIWCCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityAudioVideo)
+		} else {
+			updatedCtx = service.WithOpenAISIWCRequiredCapabilityMask(updatedCtx, service.OpenAISIWCCapabilityAudioVideo)
+		}
 		updatedCtx = service.WithReplacedMediaInputTokenFloor(updatedCtx, mediaInputTokenFloor)
 		c.Request = c.Request.WithContext(updatedCtx)
 		// Pin the single frames-only retry strictly to the current group (never cross-group fallback).
@@ -1190,8 +1207,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		failedAccountIDs = make(map[int64]struct{})
 		sameAccountRetryCount = make(map[int64]int)
 		lastFailoverErr = nil
-		switchCount = 0
-		budget = newFailoverBudgetForBodySize(len(body))
+		// Keep request-wide failover budget (attempts & elapsed) and switchCount
+		// intact across the frames-only fallback. Grant one dedicated switch
+		// allowance only if switches are already at the cap so the frames-only
+		// retry can still try an alternative audio-free account.
+		if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
+			maxAccountSwitches = fillSchedulingSwitchBudget(maxAccountSwitches) + 1
+		}
 		reqLog.Info("openai.video_bridge_audio_fallback_activated",
 			zap.Bool("staged_video", stagedVideoExpanded),
 			zap.Bool("agentic_video", agenticVideoSession != nil),

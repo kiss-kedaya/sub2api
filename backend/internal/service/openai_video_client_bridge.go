@@ -870,14 +870,23 @@ func translateClientVideoReadCallOutput(
 		if len(mediaParts) == 0 {
 			if stats.audioDropped {
 				notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
+				var preservedTextParts []map[string]any
+				summaryNote := fmt.Sprintf("%s，本次未附带音频，请改用 modalities=[\"frames\"] 读取视频画面。", notice)
+				if len(textNotes) > 0 {
+					preservedTextParts = make([]map[string]any, 0, len(textNotes))
+					for _, note := range textNotes {
+						preservedTextParts = append(preservedTextParts, map[string]any{"type": "input_text", "text": note})
+					}
+					summaryNote = fmt.Sprintf("Client-extracted video text notes follow immediately in the next user message. %s", summaryNote)
+				}
 				summaryBytes, _ := json.Marshal(map[string]any{
 					"status":         "ok",
 					"frames_count":   0,
 					"has_audio":      false,
 					"audio_degraded": true,
-					"note":           fmt.Sprintf("%s，本次未附带音频，请改用 modalities=[\"frames\"] 读取视频画面。", notice),
+					"note":           summaryNote,
 				})
-				return string(summaryBytes), nil, stats, nil
+				return string(summaryBytes), preservedTextParts, stats, nil
 			}
 			return output.Raw, nil, stats, nil
 		}

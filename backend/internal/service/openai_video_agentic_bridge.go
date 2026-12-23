@@ -22,11 +22,12 @@ import (
 const (
 	openAIVideoAgenticToolName       = "__sub2_video_read"
 	openAIVideoAgenticMaxFrameBytes  = 16 << 20
-	openAIVideoAgenticMaxBodyBytes   = 24 << 20
 	openAIVideoAgenticMaxToolCalls   = openaivideo.AgenticMaxToolCalls
 	openAIVideoAgenticMaxTotalMedia  = openaivideo.AgenticMaxTotalMediaBytes
 	openAIVideoAgenticDurationThresh = openaivideo.DefaultAgenticVideoDurationThresholdSec
 )
+
+var openAIVideoAgenticMaxBodyBytes int64 = 24 << 20
 
 var agenticVideoToolDefinition = map[string]any{
 	"type":        "function",
@@ -505,7 +506,11 @@ func (s *OpenAIGatewayService) PlanStagedVideoLocalRouteWithOptions(
 	}
 	notice := resolveVideoBridgeAudioNotice(opts.AudioOmitNotice)
 	if plan.SinglePass != nil && plan.SinglePass.HasAudio {
-		stripped, strippedCount, remainingFrames, stripErr := StripVideoBridgeInputAudioFromBody(plan.SinglePass.ExpandedBody, notice)
+		stripped, strippedCount, remainingFrames, stripErr := StripVideoBridgeInputAudioFromBodyWithRefs(
+			plan.SinglePass.ExpandedBody,
+			notice,
+			plan.SinglePass.GeneratedAudioParts,
+		)
 		if stripErr != nil {
 			return nil, false, stripErr
 		}
@@ -1139,7 +1144,11 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridgeForAccount(
 		callIDs:          make(map[string]struct{}),
 	}
 
+	initialHasDirectAudio := ExtractOpenAISIWCRequiredCapabilities(initialBody)&OpenAISIWCCapabilityAudioVideo != 0
 	stripAudioCapabilityFromGin := func() {
+		if initialHasDirectAudio {
+			return
+		}
 		if c != nil && c.Request != nil {
 			c.Request = c.Request.WithContext(WithoutOpenAISIWCCapabilityMask(c.Request.Context(), OpenAISIWCCapabilityAudioVideo))
 		}
@@ -1235,7 +1244,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridgeForAccount(
 			owned:          make(map[string]*agenticVideoToolCall),
 		}
 		roundCtx := WithOpsGinContext(ctx, shadow)
-		if roundHasBridgedAudio {
+		if roundHasBridgedAudio || ExtractOpenAISIWCRequiredCapabilities(request)&OpenAISIWCCapabilityAudioVideo != 0 {
 			roundCtx = WithOpenAISIWCRequiredCapabilityMask(roundCtx, OpenAISIWCCapabilityAudioVideo)
 		} else {
 			roundCtx = WithoutOpenAISIWCCapabilityMask(roundCtx, OpenAISIWCCapabilityAudioVideo)
@@ -1295,7 +1304,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridgeForAccount(
 				state.audioNotice = VideoBridgeAudioFallbackNotice
 				state.audioFallbackRetried = true
 				stripAudioCapabilityFromGin()
-				if stripped, strippedCount, _, stripErr := StripVideoBridgeInputAudioFromBody(request, state.audioNotice); stripErr == nil && strippedCount > 0 {
+				if stripped, strippedCount, _, stripErr := stripAdjacentVideoBridgeInputAudioFromBody(request, state.audioNotice); stripErr == nil && strippedCount > 0 {
 					request = stripped
 					roundHasBridgedAudio = false
 					state.totalMediaFloor -= state.totalAudioMediaFloor
@@ -1438,6 +1447,10 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridgeForAccount(
 		}
 
 		projectedReqBytes := int64(len(request)) + int64(len(writer.response)) + 1024
+		prevTotalMediaBytes := state.totalMediaBytes
+		prevTotalMediaFloor := state.totalMediaFloor
+		prevTotalAudioMediaFloor := state.totalAudioMediaFloor
+		prevTotalAudioMediaBytes := state.totalAudioMediaBytes
 		for _, call := range writer.calls {
 			if err := clientContextErr(); err != nil {
 				return fail(err)
@@ -1665,7 +1678,7 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridgeForAccount(
 		if nextErr != nil {
 			return fail(nextErr)
 		}
-		if len(nextReq) > openAIVideoAgenticMaxBodyBytes {
+		if int64(len(nextReq)) > openAIVideoAgenticMaxBodyBytes {
 			// Fallback wind-down: drop the heavy newly added media from this
 			// round's tool outputs and strip __sub2_video_read so the model can
 			// still conclude using already-loaded turns.
@@ -1677,9 +1690,13 @@ func (s *OpenAIGatewayService) runAgenticFFmpegVideoBridgeForAccount(
 				}
 			}
 			nextReq, nextErr = buildNextAgenticVideoRequest(request, writer.response, trimmedExec, true)
-			if nextErr != nil || len(nextReq) > openAIVideoAgenticMaxBodyBytes {
+			if nextErr != nil || int64(len(nextReq)) > openAIVideoAgenticMaxBodyBytes {
 				return fail(openaivideo.ErrVideoExpandedBodyTooLarge)
 			}
+			state.totalMediaBytes = prevTotalMediaBytes
+			state.totalMediaFloor = prevTotalMediaFloor
+			state.totalAudioMediaFloor = prevTotalAudioMediaFloor
+			state.totalAudioMediaBytes = prevTotalAudioMediaBytes
 			nextRoundHasBridgedAudio = roundHasBridgedAudio
 		}
 		request = nextReq
