@@ -210,9 +210,23 @@
             <Select
               v-model="modelAutoSyncInterval"
               id="bulk-edit-auto-sync-interval"
-              class="w-36"
+              class="w-48"
               :options="autoSyncIntervalOptions"
             />
+            <div v-if="modelAutoSyncInterval === 'custom'" class="flex items-center gap-1">
+              <UInput
+                v-model="modelAutoSyncCustomIntervalInput"
+                type="number"
+                min="1"
+                max="720"
+                step="1"
+                size="sm"
+                class="w-24"
+                :placeholder="t('admin.accounts.bulkEdit.autoSyncIntervalCustomPlaceholder')"
+                data-testid="bulk-edit-auto-sync-custom-interval"
+              />
+              <span class="text-xs text-muted">{{ t('admin.accounts.modelAutoSync.intervalUnitHours') }}</span>
+            </div>
           </div>
 
           <div class="rounded-lg border border-default p-3">
@@ -1522,12 +1536,39 @@ const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAICompactModelMappings = ref<ModelMapping[]>([])
 const rpmLimitEnabled = ref(false)
 const modelAutoSyncEnabled = ref(true)
-const modelAutoSyncInterval = ref('24')
+const modelAutoSyncInterval = ref('default')
+const modelAutoSyncCustomIntervalInput = ref('')
+const bulkGlobalAutoSyncDefaultEnabled = ref(true)
+const bulkGlobalAutoSyncDefaultHours = ref(1)
 const { state: modelSyncState, start: startSerialModelSync, reset: resetSerialModelSync } = useSerialModelWhitelistSync()
-const autoSyncIntervalOptions = computed(() => [1, 6, 12, 24, 72].map(hours => ({
-  value: String(hours),
-  label: t('admin.accounts.bulkEdit.autoSyncIntervalHours', { hours }),
-})))
+const autoSyncIntervalOptions = computed(() => [
+  {
+    value: 'default',
+    label: t('admin.accounts.bulkEdit.autoSyncIntervalDefault', { hours: bulkGlobalAutoSyncDefaultHours.value }),
+  },
+  ...[1, 6, 12, 24, 72].map(hours => ({
+    value: String(hours),
+    label: t('admin.accounts.bulkEdit.autoSyncIntervalHours', { hours }),
+  })),
+  {
+    value: 'custom',
+    label: t('admin.accounts.bulkEdit.autoSyncIntervalCustom'),
+  },
+])
+
+const hydrateBulkGlobalAutoSyncSettings = async () => {
+  if (typeof adminAPI.accounts.getModelWhitelistAutoSyncSettings !== 'function') return
+  try {
+    const settings = await adminAPI.accounts.getModelWhitelistAutoSyncSettings()
+    if (!settings) return
+    bulkGlobalAutoSyncDefaultEnabled.value = settings.default_enabled !== false
+    if (typeof settings.default_interval_hours === 'number' && settings.default_interval_hours >= 1) {
+      bulkGlobalAutoSyncDefaultHours.value = settings.default_interval_hours
+    }
+  } catch {
+    // Non-blocking global default hydration.
+  }
+}
 const modelSyncPercent = computed(() => {
   const total = modelSyncState.value.total
   return total > 0 ? Math.round((modelSyncState.value.completed / total) * 100) : 0
@@ -1862,10 +1903,27 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
     // Persisted as an account-level policy; the sync itself stays a serial read-then-write
     // job so an upstream outage can never wipe a working whitelist.
     const extra = ensureExtra()
-    extra.model_whitelist_auto_sync = {
-      enabled: modelAutoSyncEnabled.value,
-      interval_hours: Number(modelAutoSyncInterval.value) || 24,
-      mode: 'whitelist',
+    if (modelAutoSyncInterval.value === 'default') {
+      if (modelAutoSyncEnabled.value === bulkGlobalAutoSyncDefaultEnabled.value) {
+        // Matches global defaults: clear per-account override so accounts follow global defaults dynamically.
+        extra.model_whitelist_auto_sync = null
+      } else {
+        extra.model_whitelist_auto_sync = {
+          enabled: modelAutoSyncEnabled.value,
+          use_global_default_interval: true,
+          mode: 'whitelist',
+        }
+      }
+    } else {
+      const parsedHours =
+        modelAutoSyncInterval.value === 'custom'
+          ? Math.max(1, Math.min(720, Math.trunc(Number(modelAutoSyncCustomIntervalInput.value) || bulkGlobalAutoSyncDefaultHours.value)))
+          : Number(modelAutoSyncInterval.value) || bulkGlobalAutoSyncDefaultHours.value
+      extra.model_whitelist_auto_sync = {
+        enabled: modelAutoSyncEnabled.value,
+        interval_hours: parsedHours,
+        mode: 'whitelist',
+      }
     }
   }
 
@@ -2329,8 +2387,10 @@ watch(
       enableRpmLimit.value = false
       enableModelAutoSync.value = false
       modelAutoSyncEnabled.value = true
-      modelAutoSyncInterval.value = '24'
+      modelAutoSyncInterval.value = 'default'
+      modelAutoSyncCustomIntervalInput.value = ''
       resetSerialModelSync()
+      void hydrateBulkGlobalAutoSyncSettings()
 
       // Reset all values
       baseUrl.value = ''

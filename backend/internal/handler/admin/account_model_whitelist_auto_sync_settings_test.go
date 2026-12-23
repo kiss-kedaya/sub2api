@@ -36,6 +36,14 @@ func (r *stubAutoSyncSettingRepo) GetValue(_ context.Context, key string) (strin
 	return "", service.ErrSettingNotFound
 }
 
+func (r *stubAutoSyncSettingRepo) Set(_ context.Context, key, value string) error {
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	r.values[key] = value
+	return nil
+}
+
 func TestAccountHandlerModelWhitelistAutoSyncSettingsDefaultsAndValidation(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	handler := NewAccountHandler(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
@@ -107,4 +115,79 @@ func TestAccountHandlerGetModelWhitelistAutoSyncInheritsGlobalDefaultsWhenUnconf
 	require.Equal(t, 12, resp.Data.Config.IntervalHours, "unconfigured apikey account reflects global default_interval_hours")
 	require.NotNil(t, resp.Data.GlobalSettings)
 	require.Equal(t, 12, resp.Data.GlobalSettings.DefaultIntervalHours)
+}
+
+func TestAccountHandlerCreateDefaultsAndGlobalAutoSyncDefaultDisabled(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	settingRepo := &stubAutoSyncSettingRepo{
+		values: map[string]string{
+			service.SettingKeyModelWhitelistAutoSyncSettings: `{"enabled":true,"default_enabled":false,"default_interval_hours":8}`,
+		},
+	}
+	settingSvc := service.NewSettingService(settingRepo, nil)
+	autoSyncSvc := service.NewModelWhitelistAutoSyncService(nil, nil)
+	autoSyncSvc.SetSettingService(settingSvc)
+
+	adminSvc := &stubAutoSyncAdminService{
+		account: &service.Account{
+			ID:    43,
+			Type:  service.AccountTypeAPIKey,
+			Extra: map[string]any{},
+		},
+	}
+	handler := NewAccountHandler(adminSvc, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil)
+	handler.modelWhitelistAutoSync = autoSyncSvc
+	handler.SetCodexTicketSettings(settingSvc)
+
+	router := gin.New()
+	router.GET("/admin/accounts/create-defaults", handler.GetAPIKeyAccountCreateDefaults)
+	router.PUT("/admin/accounts/create-defaults", handler.UpdateAPIKeyAccountCreateDefaults)
+	router.GET("/admin/accounts/:id/model-whitelist-auto-sync", handler.GetModelWhitelistAutoSync)
+
+	// 1. Unconfigured account reflects global default_enabled=false and default_interval_hours=8.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/admin/accounts/43/model-whitelist-auto-sync", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var statusResp struct {
+		Data struct {
+			HasConfig bool                                     `json:"has_config"`
+			Config    service.ModelWhitelistAutoSyncConfigView `json:"config"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &statusResp))
+	require.False(t, statusResp.Data.HasConfig)
+	require.False(t, statusResp.Data.Config.Enabled)
+	require.True(t, statusResp.Data.Config.UseGlobalDefaultInterval)
+	require.Equal(t, 8, statusResp.Data.Config.IntervalHours)
+
+	// 2. GET /create-defaults returns built-in defaults before customization.
+	getDefRec := httptest.NewRecorder()
+	router.ServeHTTP(getDefRec, httptest.NewRequest(http.MethodGet, "/admin/accounts/create-defaults", nil))
+	require.Equal(t, http.StatusOK, getDefRec.Code)
+	var getDefResp struct {
+		Data service.APIKeyAccountCreateDefaults `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(getDefRec.Body.Bytes(), &getDefResp))
+	require.True(t, getDefResp.Data.PoolModeEnabled)
+	require.Equal(t, 10.0, getDefResp.Data.UpstreamBalanceAlertThreshold)
+
+	// 3. PUT /create-defaults persists updated defaults and validates bad payloads.
+	putBody := `{"pool_mode_enabled":false,"pool_mode_retry_count":2,"upstream_billing_probe_enabled":true,"upstream_billing_rate_sync_enabled":false,"upstream_balance_alert_enabled":true,"upstream_balance_alert_threshold":30,"upstream_balance_alert_cooldown_minutes":90,"upstream_balance_alert_notify_email":true,"upstream_balance_alert_notify_bark":false,"upstream_balance_auto_pause_enabled":false,"upstream_balance_auto_pause_confirm_count":2,"upstream_balance_auto_resume_enabled":false,"upstream_rate_guard_enabled":false,"upstream_rate_guard_mode":"selling_price","upstream_rate_guard_auto_resume":true}`
+	putReq := httptest.NewRequest(http.MethodPut, "/admin/accounts/create-defaults", bytes.NewBufferString(putBody))
+	putReq.Header.Set("Content-Type", "application/json")
+	putRec := httptest.NewRecorder()
+	router.ServeHTTP(putRec, putReq)
+	require.Equal(t, http.StatusOK, putRec.Code)
+	var putResp struct {
+		Data service.APIKeyAccountCreateDefaults `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(putRec.Body.Bytes(), &putResp))
+	require.False(t, putResp.Data.PoolModeEnabled)
+	require.Equal(t, 30.0, putResp.Data.UpstreamBalanceAlertThreshold)
+
+	badReq := httptest.NewRequest(http.MethodPut, "/admin/accounts/create-defaults", bytes.NewBufferString(`{"pool_mode_retry_count":99}`))
+	badReq.Header.Set("Content-Type", "application/json")
+	badRec := httptest.NewRecorder()
+	router.ServeHTTP(badRec, badReq)
+	require.Equal(t, http.StatusBadRequest, badRec.Code)
 }

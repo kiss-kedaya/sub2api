@@ -566,6 +566,277 @@
             </SettingPanel>
           </SettingsSection>
 
+          <!-- Custom / API-Key Account Creation Global Defaults (#1256) -->
+          <SettingsSection
+            data-testid="apikey-account-create-defaults-settings"
+            :title="t('admin.settings.apiKeyAccountCreateDefaults.title')"
+            :description="t('admin.settings.apiKeyAccountCreateDefaults.description')"
+            :loading="apiKeyAccountCreateDefaultsLoading"
+          >
+            <template #actions>
+              <UButton
+                :loading="apiKeyAccountCreateDefaultsSaving"
+                :disabled="apiKeyAccountCreateDefaultsSaving"
+                data-testid="apikey-account-create-defaults-save"
+                @click="saveAPIKeyAccountCreateDefaults"
+              >
+                {{ apiKeyAccountCreateDefaultsSaving ? t("common.saving") : t("common.save") }}
+              </UButton>
+            </template>
+            <SettingPanel hide-summary>
+              <SettingGroup flush>
+                <SettingRow
+                  :label="t('admin.settings.apiKeyAccountCreateDefaults.poolModeEnabled')"
+                  :hint="t('admin.settings.apiKeyAccountCreateDefaults.poolModeEnabledHint')"
+                  :on="apiKeyAccountCreateDefaultsForm.pool_mode_enabled"
+                >
+                  <template #control>
+                    <Toggle
+                      v-model="apiKeyAccountCreateDefaultsForm.pool_mode_enabled"
+                      :aria-label="t('admin.settings.apiKeyAccountCreateDefaults.poolModeEnabled')"
+                      data-testid="apikey-create-default-pool-mode"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="apiKeyAccountCreateDefaultsForm.pool_mode_enabled"
+                  :label="t('admin.settings.apiKeyAccountCreateDefaults.poolModeRetryCount')"
+                  :hint="t('admin.settings.apiKeyAccountCreateDefaults.poolModeRetryCountHint')"
+                  :on="true"
+                  :in-summary="false"
+                >
+                  <template #control>
+                    <UInput
+                      v-model.number="apiKeyAccountCreateDefaultsForm.pool_mode_retry_count"
+                      type="number"
+                      min="0"
+                      max="10"
+                      data-testid="apikey-create-default-pool-retry-count"
+                      class="w-28"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBillingProbeEnabled')"
+                  :hint="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBillingProbeEnabledHint')"
+                  :on="apiKeyAccountCreateDefaultsForm.upstream_billing_probe_enabled"
+                >
+                  <template #control>
+                    <Toggle
+                      :model-value="apiKeyAccountCreateDefaultsForm.upstream_billing_probe_enabled"
+                      :aria-label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBillingProbeEnabled')"
+                      data-testid="apikey-create-default-probe"
+                      @update:model-value="(val: boolean) => { apiKeyAccountCreateDefaultsForm.upstream_billing_probe_enabled = val; if (!val) apiKeyAccountCreateDefaultsForm.upstream_billing_rate_sync_enabled = false; }"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="apiKeyAccountCreateDefaultsForm.upstream_billing_probe_enabled"
+                  :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBillingRateSyncEnabled')"
+                  :hint="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBillingRateSyncEnabledHint')"
+                  :on="apiKeyAccountCreateDefaultsForm.upstream_billing_rate_sync_enabled"
+                  :in-summary="false"
+                >
+                  <template #control>
+                    <Toggle
+                      v-model="apiKeyAccountCreateDefaultsForm.upstream_billing_rate_sync_enabled"
+                      :aria-label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBillingRateSyncEnabled')"
+                      data-testid="apikey-create-default-rate-sync"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertEnabled')"
+                  :hint="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertEnabledHint')"
+                  :on="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_enabled"
+                >
+                  <template #control>
+                    <Toggle
+                      v-model="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_enabled"
+                      :aria-label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertEnabled')"
+                      data-testid="apikey-create-default-balance-alert"
+                    />
+                  </template>
+                </SettingRow>
+                <template v-if="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_enabled">
+                  <SettingRow
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertThreshold')"
+                    :hint="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertThresholdHint')"
+                    :on="true"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <UInput
+                        v-model.number="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_threshold"
+                        type="number"
+                        min="0"
+                        max="10000000"
+                        step="any"
+                        data-testid="apikey-create-default-balance-threshold"
+                        class="w-32"
+                      />
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertCooldownMinutes')"
+                    :hint="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertCooldownMinutesHint')"
+                    :on="true"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <UInput
+                        v-model.number="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_cooldown_minutes"
+                        type="number"
+                        min="5"
+                        max="10080"
+                        data-testid="apikey-create-default-balance-cooldown"
+                        class="w-32"
+                      />
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertNotifyEmail')"
+                    :on="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_notify_email"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <Toggle
+                        v-model="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_notify_email"
+                        data-testid="apikey-create-default-balance-email"
+                      />
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAlertNotifyBark')"
+                    :on="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_notify_bark"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <Toggle
+                        v-model="apiKeyAccountCreateDefaultsForm.upstream_balance_alert_notify_bark"
+                        data-testid="apikey-create-default-balance-bark"
+                      />
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAutoPauseEnabled')"
+                    :hint="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAutoPauseEnabledHint')"
+                    :on="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_enabled"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <Toggle
+                        v-model="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_enabled"
+                        data-testid="apikey-create-default-balance-auto-pause"
+                      />
+                    </template>
+                  </SettingRow>
+                  <template v-if="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_enabled">
+                    <SettingRow
+                      :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAutoPauseThreshold')"
+                      :on="true"
+                      :in-summary="false"
+                    >
+                      <template #control>
+                        <UInput
+                          v-model.number="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold"
+                          type="number"
+                          min="0"
+                          max="10000000"
+                          step="any"
+                          :placeholder="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAutoPauseThresholdPlaceholder')"
+                          data-testid="apikey-create-default-balance-auto-pause-threshold"
+                          class="w-32"
+                        />
+                      </template>
+                    </SettingRow>
+                    <SettingRow
+                      :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAutoPauseConfirmCount')"
+                      :on="true"
+                      :in-summary="false"
+                    >
+                      <template #control>
+                        <UInput
+                          v-model.number="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_confirm_count"
+                          type="number"
+                          min="1"
+                          max="10"
+                          class="w-28"
+                        />
+                      </template>
+                    </SettingRow>
+                    <SettingRow
+                      :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamBalanceAutoResumeEnabled')"
+                      :on="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_resume_enabled"
+                      :in-summary="false"
+                    >
+                      <template #control>
+                        <Toggle v-model="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_resume_enabled" />
+                      </template>
+                    </SettingRow>
+                  </template>
+                </template>
+                <SettingRow
+                  :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamRateGuardEnabled')"
+                  :hint="t('admin.settings.apiKeyAccountCreateDefaults.upstreamRateGuardEnabledHint')"
+                  :on="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_enabled"
+                >
+                  <template #control>
+                    <Toggle
+                      v-model="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_enabled"
+                      :aria-label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamRateGuardEnabled')"
+                      data-testid="apikey-create-default-rate-guard"
+                    />
+                  </template>
+                </SettingRow>
+                <template v-if="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_enabled">
+                  <SettingRow
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamRateGuardMode')"
+                    :on="true"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <Select
+                        v-model="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_mode"
+                        :options="upstreamRateGuardModeOptions"
+                        data-testid="apikey-create-default-rate-guard-mode"
+                        class="w-56"
+                      />
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    v-if="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_mode === 'custom' || apiKeyAccountCreateDefaultsForm.upstream_rate_guard_mode === 'both'"
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamRateGuardMaxRate')"
+                    :on="true"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <UInput
+                        v-model.number="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier"
+                        type="number"
+                        min="0"
+                        max="1000"
+                        step="any"
+                        :placeholder="t('admin.settings.apiKeyAccountCreateDefaults.upstreamRateGuardMaxRatePlaceholder')"
+                        data-testid="apikey-create-default-rate-guard-max"
+                        class="w-32"
+                      />
+                    </template>
+                  </SettingRow>
+                  <SettingRow
+                    :label="t('admin.settings.apiKeyAccountCreateDefaults.upstreamRateGuardAutoResume')"
+                    :on="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_auto_resume"
+                    :in-summary="false"
+                  >
+                    <template #control>
+                      <Toggle v-model="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_auto_resume" />
+                    </template>
+                  </SettingRow>
+                </template>
+              </SettingGroup>
+            </SettingPanel>
+          </SettingsSection>
+
           <!-- Upstream Billing Probe Settings -->
           <SettingsSection
             data-testid="upstream-billing-probe-settings"
@@ -574,13 +845,25 @@
             :loading="upstreamBillingProbeLoading"
           >
             <template #actions>
-              <UButton
-                :disabled="upstreamBillingProbeSaving"
-                data-testid="upstream-billing-probe-save"
-                @click="saveUpstreamBillingProbeSettings"
-              >
-                {{ upstreamBillingProbeSaving ? t("common.saving") : t("common.save") }}
-              </UButton>
+              <div class="flex flex-wrap items-center gap-2">
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  :loading="upstreamBillingProbeApplying"
+                  :disabled="upstreamBillingProbeApplying || upstreamBillingProbeSaving"
+                  data-testid="upstream-billing-probe-apply-defaults"
+                  @click="applyUpstreamBillingProbeDefaultsToExisting"
+                >
+                  {{ t("admin.settings.upstreamBillingProbe.applyToAll") }}
+                </UButton>
+                <UButton
+                  :disabled="upstreamBillingProbeSaving"
+                  data-testid="upstream-billing-probe-save"
+                  @click="saveUpstreamBillingProbeSettings"
+                >
+                  {{ upstreamBillingProbeSaving ? t("common.saving") : t("common.save") }}
+                </UButton>
+              </div>
             </template>
             <SettingPanel hide-summary>
               <SettingGroup flush>
@@ -638,7 +921,7 @@
             </SettingPanel>
           </SettingsSection>
 
-          <!-- Model Whitelist Auto-Sync Settings (#872) -->
+          <!-- Model Whitelist Auto-Sync Settings (#872, #1256) -->
           <SettingsSection
             data-testid="model-whitelist-auto-sync-settings"
             :title="t('admin.settings.modelWhitelistAutoSync.title')"
@@ -646,13 +929,25 @@
             :loading="modelWhitelistAutoSyncLoading"
           >
             <template #actions>
-              <UButton
-                :disabled="modelWhitelistAutoSyncSaving"
-                data-testid="model-whitelist-auto-sync-save"
-                @click="saveModelWhitelistAutoSyncSettings"
-              >
-                {{ modelWhitelistAutoSyncSaving ? t("common.saving") : t("common.save") }}
-              </UButton>
+              <div class="flex flex-wrap items-center gap-2">
+                <UButton
+                  color="neutral"
+                  variant="outline"
+                  :loading="modelWhitelistAutoSyncApplying"
+                  :disabled="modelWhitelistAutoSyncApplying || modelWhitelistAutoSyncSaving"
+                  data-testid="model-whitelist-auto-sync-apply-defaults"
+                  @click="applyModelWhitelistAutoSyncDefaultsToExisting"
+                >
+                  {{ t("admin.settings.modelWhitelistAutoSync.applyToAll") }}
+                </UButton>
+                <UButton
+                  :disabled="modelWhitelistAutoSyncSaving"
+                  data-testid="model-whitelist-auto-sync-save"
+                  @click="saveModelWhitelistAutoSyncSettings"
+                >
+                  {{ modelWhitelistAutoSyncSaving ? t("common.saving") : t("common.save") }}
+                </UButton>
+              </div>
             </template>
             <SettingPanel hide-summary>
               <SettingGroup flush>
@@ -665,6 +960,20 @@
                       v-model="modelWhitelistAutoSyncForm.enabled"
                       :aria-label="t('admin.settings.modelWhitelistAutoSync.enabled')"
                       data-testid="model-whitelist-auto-sync-enabled"
+                    />
+                  </template>
+                </SettingRow>
+                <SettingRow
+                  v-if="modelWhitelistAutoSyncForm.enabled"
+                  :label="t('admin.settings.modelWhitelistAutoSync.defaultEnabled')"
+                  :hint="t('admin.settings.modelWhitelistAutoSync.defaultEnabledHint')"
+                  :on="modelWhitelistAutoSyncForm.default_enabled"
+                  :in-summary="false">
+                  <template #control>
+                    <Toggle
+                      v-model="modelWhitelistAutoSyncForm.default_enabled"
+                      :aria-label="t('admin.settings.modelWhitelistAutoSync.defaultEnabled')"
+                      data-testid="model-whitelist-auto-sync-default-enabled"
                     />
                   </template>
                 </SettingRow>
@@ -2615,7 +2924,13 @@ const {
   getClaudeOAuthPresetLabel,
   hasOpenAIFastPolicyTargetModels,
   loadFailed,
+  apiKeyAccountCreateDefaultsForm,
+  apiKeyAccountCreateDefaultsLoading,
+  apiKeyAccountCreateDefaultsSaving,
+  applyModelWhitelistAutoSyncDefaultsToExisting,
+  applyUpstreamBillingProbeDefaultsToExisting,
   markClaudeOAuthSystemPromptBlockCustom,
+  modelWhitelistAutoSyncApplying,
   modelWhitelistAutoSyncForm,
   modelWhitelistAutoSyncLoading,
   modelWhitelistAutoSyncSaving,
@@ -2650,6 +2965,7 @@ const {
   removeWebSearchProvider,
   resetClaudeOAuthSystemPromptBlocks,
   resetWebSearchUsage,
+  saveAPIKeyAccountCreateDefaults,
   saveBetaPolicySettings,
   saveModelWhitelistAutoSyncSettings,
   saveOllamaCloudUsageSettings,
@@ -2666,6 +2982,7 @@ const {
   testWebSearchProvider,
   toggleClaudeOAuthSystemPromptBlock,
   toggleProviderExpand,
+  upstreamBillingProbeApplying,
   upstreamBillingProbeForm,
   upstreamBillingProbeLoading,
   upstreamBillingProbeSaving,
@@ -2697,6 +3014,12 @@ const pricingGuardFallbackPolicyOptions = computed(() => [
 const pricingGuardOverrideModeOptions = computed(() => [
   { value: "", label: t("admin.settings.gatewayForwarding.pricingGuardInheritGlobal") },
   ...pricingGuardModeOptions.value,
+]);
+
+const upstreamRateGuardModeOptions = computed(() => [
+  { value: "selling_price", label: t("admin.accounts.upstreamRateGuard.modes.sellingPrice") },
+  { value: "custom", label: t("admin.accounts.upstreamRateGuard.modes.custom") },
+  { value: "both", label: t("admin.accounts.upstreamRateGuard.modes.both") },
 ]);
 
 const pricingGuardOverrideFallbackOptions = computed(() => [

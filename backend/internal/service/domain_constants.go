@@ -578,6 +578,10 @@ const (
 	// default interval (hours) for periodic upstream model whitelist auto-sync.
 	SettingKeyModelWhitelistAutoSyncSettings = "model_whitelist_auto_sync_settings"
 
+	// SettingKeyAPIKeyAccountCreateDefaults stores the global default configuration
+	// automatically applied when creating new custom/upstream API-key accounts (#1256).
+	SettingKeyAPIKeyAccountCreateDefaults = "apikey_account_create_defaults"
+
 	// SettingKeyOllamaCloudUsageSettings stores the opt-in global runner switch and interval.
 	SettingKeyOllamaCloudUsageSettings = "ollama_cloud_usage_settings"
 

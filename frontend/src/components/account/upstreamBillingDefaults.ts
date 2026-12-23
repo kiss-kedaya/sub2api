@@ -1,9 +1,67 @@
-import type { AccountPlatform, AccountType, UpstreamBalanceAlertConfig } from '@/types'
+import type {
+  APIKeyAccountCreateDefaults,
+  AccountPlatform,
+  AccountType,
+  UpstreamBalanceAlertConfig,
+  UpstreamRateGuardConfig
+} from '@/types'
 
 export const DEFAULT_POOL_MODE_RETRY_COUNT = 3
 export const MAX_POOL_MODE_RETRY_COUNT = 10
 export const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
 export const DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD = 10
+
+export function defaultAPIKeyAccountCreateDefaults(): APIKeyAccountCreateDefaults {
+  return {
+    pool_mode_enabled: true,
+    pool_mode_retry_count: DEFAULT_POOL_MODE_RETRY_COUNT,
+    upstream_billing_probe_enabled: true,
+    upstream_billing_rate_sync_enabled: true,
+    upstream_balance_alert_enabled: true,
+    upstream_balance_alert_threshold: DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD,
+    upstream_balance_alert_cooldown_minutes: 60,
+    upstream_balance_alert_notify_email: true,
+    upstream_balance_alert_notify_bark: true,
+    upstream_balance_auto_pause_enabled: false,
+    upstream_balance_auto_pause_threshold: null,
+    upstream_balance_auto_pause_confirm_count: 2,
+    upstream_balance_auto_resume_enabled: false,
+    upstream_rate_guard_enabled: false,
+    upstream_rate_guard_mode: 'selling_price',
+    upstream_rate_guard_max_rate_multiplier: null,
+    upstream_rate_guard_auto_resume: true
+  }
+}
+
+export function balanceAlertConfigFromCreateDefaults(
+  defaults?: Partial<APIKeyAccountCreateDefaults> | null
+): UpstreamBalanceAlertConfig {
+  const merged = { ...defaultAPIKeyAccountCreateDefaults(), ...(defaults ?? {}) }
+  return {
+    enabled: merged.upstream_balance_alert_enabled,
+    threshold: merged.upstream_balance_alert_threshold,
+    cooldown_minutes: merged.upstream_balance_alert_cooldown_minutes,
+    notify_email: merged.upstream_balance_alert_notify_email,
+    notify_bark: merged.upstream_balance_alert_notify_bark,
+    custom_emails: [],
+    auto_pause_enabled: merged.upstream_balance_alert_enabled && merged.upstream_balance_auto_pause_enabled,
+    auto_pause_threshold: merged.upstream_balance_auto_pause_threshold ?? null,
+    auto_pause_confirm_count: merged.upstream_balance_auto_pause_confirm_count,
+    auto_resume_enabled: merged.upstream_balance_auto_resume_enabled
+  }
+}
+
+export function rateGuardConfigFromCreateDefaults(
+  defaults?: Partial<APIKeyAccountCreateDefaults> | null
+): UpstreamRateGuardConfig {
+  const merged = { ...defaultAPIKeyAccountCreateDefaults(), ...(defaults ?? {}) }
+  return {
+    enabled: merged.upstream_rate_guard_enabled,
+    mode: merged.upstream_rate_guard_mode,
+    max_rate_multiplier: merged.upstream_rate_guard_max_rate_multiplier ?? null,
+    auto_resume: merged.upstream_rate_guard_auto_resume
+  }
+}
 
 const UPSTREAM_BILLING_PROBE_PLATFORMS: ReadonlySet<AccountPlatform> = new Set([
   'openai',

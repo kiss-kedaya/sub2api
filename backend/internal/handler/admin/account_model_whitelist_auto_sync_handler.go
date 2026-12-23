@@ -2,6 +2,7 @@ package admin
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -47,6 +48,38 @@ func (h *AccountHandler) UpdateModelWhitelistAutoSyncSettings(c *gin.Context) {
 		return
 	}
 	response.Success(c, settings)
+}
+
+type applyModelWhitelistAutoSyncDefaultsRequest struct {
+	ResetOverrides bool `json:"reset_overrides"`
+}
+
+// ApplyModelWhitelistAutoSyncDefaults applies the current global default switch
+// and interval to existing main-site API-key accounts (optionally resetting
+// per-account custom overrides).
+// POST /api/v1/admin/accounts/model-whitelist-auto-sync/apply-defaults
+func (h *AccountHandler) ApplyModelWhitelistAutoSyncDefaults(c *gin.Context) {
+	if h.modelWhitelistAutoSync == nil {
+		response.ErrorFrom(c, service.ErrModelWhitelistAutoSyncUnavailable)
+		return
+	}
+	var req applyModelWhitelistAutoSyncDefaultsRequest
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			response.BadRequest(c, "Invalid request: "+err.Error())
+			return
+		}
+	}
+	affected, err := h.modelWhitelistAutoSync.ApplyGlobalDefaults(c.Request.Context(), req.ResetOverrides)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	settings, _ := h.modelWhitelistAutoSync.GetSettings(c.Request.Context())
+	response.Success(c, gin.H{
+		"affected": affected,
+		"settings": settings,
+	})
 }
 
 // GetModelWhitelistAutoSync returns one account's auto-sync configuration and
@@ -101,10 +134,13 @@ func (h *AccountHandler) GetModelWhitelistAutoSync(c *gin.Context) {
 		reason = service.ModelWhitelistAutoSyncSkipNotAPIKey
 	}
 	if !hasConfig {
-		config.Enabled = supported
+		config.Enabled = supported && globalSettings.IsDefaultEnabled()
+		config.UseGlobalDefaultInterval = true
 		if globalSettings != nil && globalSettings.DefaultIntervalHours > 0 {
 			config.IntervalHours = globalSettings.DefaultIntervalHours
 		}
+	} else if config.UseGlobalDefaultInterval && globalSettings != nil && globalSettings.DefaultIntervalHours > 0 {
+		config.IntervalHours = globalSettings.DefaultIntervalHours
 	}
 	response.Success(c, gin.H{
 		"account_id":       accountID,

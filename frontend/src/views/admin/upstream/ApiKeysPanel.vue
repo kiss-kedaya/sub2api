@@ -573,12 +573,12 @@ import {
 import accountsAPI from '@/api/admin/accounts'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
 import {
-  DEFAULT_POOL_MODE_RETRY_COUNT,
   DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD,
+  balanceAlertConfigFromCreateDefaults,
   buildValidatedUpstreamBalanceAlertPayload,
-  defaultCreateUpstreamBalanceAlertConfig,
+  defaultAPIKeyAccountCreateDefaults,
 } from '@/components/account/upstreamBillingDefaults'
-import type { AccountPlatform } from '@/types'
+import type { APIKeyAccountCreateDefaults, AccountPlatform } from '@/types'
 import {
   createUpstreamAPIKey,
   deleteUpstreamAPIKey,
@@ -1081,8 +1081,19 @@ async function revealAndCopy(key: UpstreamAPIKey) {
   }
 }
 
+const cachedCreateDefaults = ref<APIKeyAccountCreateDefaults>(defaultAPIKeyAccountCreateDefaults())
+
+function applyCreateDefaultsToImportForm(defaults: APIKeyAccountCreateDefaults) {
+  importForm.pool_mode = defaults.pool_mode_enabled
+  importForm.upstream_billing_probe_enabled = defaults.upstream_billing_probe_enabled
+  importForm.upstream_billing_rate_sync_enabled =
+    defaults.upstream_billing_probe_enabled && defaults.upstream_billing_rate_sync_enabled
+  importForm.balance_alert_enabled = defaults.upstream_balance_alert_enabled
+  importForm.balance_alert_threshold = String(defaults.upstream_balance_alert_threshold)
+}
+
 function openImport(key: UpstreamAPIKey) {
-  importOpSeq++
+  const openSeq = ++importOpSeq
   importing.value = false
   const ch = selectedChannel.value
   importTarget.value = key
@@ -1091,12 +1102,20 @@ function openImport(key: UpstreamAPIKey) {
   importForm.base_url = (ch?.site_url || '').replace(/\/+$/, '')
   importForm.concurrency = 5
   importForm.priority = 50
-  importForm.pool_mode = true
-  importForm.upstream_billing_probe_enabled = true
-  importForm.upstream_billing_rate_sync_enabled = true
-  importForm.balance_alert_enabled = true
-  importForm.balance_alert_threshold = String(DEFAULT_UPSTREAM_BALANCE_ALERT_THRESHOLD)
+  applyCreateDefaultsToImportForm(cachedCreateDefaults.value)
   importError.value = ''
+  if (typeof accountsAPI.getAPIKeyAccountCreateDefaults === 'function') {
+    void Promise.resolve(accountsAPI.getAPIKeyAccountCreateDefaults()).then((loaded) => {
+      if (!loaded) return
+      const merged = { ...defaultAPIKeyAccountCreateDefaults(), ...loaded }
+      cachedCreateDefaults.value = merged
+      if (openSeq === importOpSeq && importTarget.value?.id === key.id) {
+        applyCreateDefaultsToImportForm(merged)
+      }
+    }).catch(() => {
+      // Keep built-in defaults when optional create-defaults endpoint is unavailable.
+    })
+  }
 }
 
 function closeImport() {
@@ -1114,14 +1133,12 @@ async function confirmImport() {
   const parsedPriority = String(importForm.priority ?? '').trim() === '' ? NaN : Number(importForm.priority)
   const rawThreshold = String(importForm.balance_alert_threshold ?? '').trim()
   const parsedThreshold = rawThreshold === '' ? null : Number(rawThreshold)
+  const baseAlertDefaults = balanceAlertConfigFromCreateDefaults(cachedCreateDefaults.value)
   const alertValidation = buildValidatedUpstreamBalanceAlertPayload(
     {
-      ...defaultCreateUpstreamBalanceAlertConfig(),
+      ...baseAlertDefaults,
       enabled: importForm.balance_alert_enabled,
       threshold: parsedThreshold != null && Number.isFinite(parsedThreshold) ? parsedThreshold : null,
-      auto_pause_enabled: false,
-      auto_pause_threshold: null,
-      auto_resume_enabled: false,
     },
     (msg) => { importError.value = msg },
     t
@@ -1136,9 +1153,20 @@ async function confirmImport() {
     concurrency: Math.max(1, Number(importForm.concurrency) || 5),
     priority: Number.isFinite(parsedPriority) ? Math.max(0, parsedPriority) : 50,
     pool_mode: importForm.pool_mode,
+    pool_mode_retry_count: cachedCreateDefaults.value.pool_mode_retry_count,
     upstream_billing_probe_enabled: probeEnabled,
     upstream_billing_rate_sync_enabled: rateSyncEnabled,
     upstream_balance_alert: alertValidation.payload,
+    upstream_rate_guard: cachedCreateDefaults.value.upstream_rate_guard_enabled
+      ? {
+          enabled: true,
+          mode: cachedCreateDefaults.value.upstream_rate_guard_mode,
+          auto_resume: cachedCreateDefaults.value.upstream_rate_guard_auto_resume,
+          ...(cachedCreateDefaults.value.upstream_rate_guard_max_rate_multiplier != null
+            ? { max_rate_multiplier: cachedCreateDefaults.value.upstream_rate_guard_max_rate_multiplier }
+            : {}),
+        }
+      : undefined,
   }
   importing.value = true
   importError.value = ''
@@ -1154,10 +1182,11 @@ async function confirmImport() {
           api_key: revealedKey.key,
           base_url: snapshot.base_url,
           pool_mode: snapshot.pool_mode,
-          ...(snapshot.pool_mode ? { pool_mode_retry_count: DEFAULT_POOL_MODE_RETRY_COUNT } : {}),
+          ...(snapshot.pool_mode ? { pool_mode_retry_count: snapshot.pool_mode_retry_count } : {}),
         },
         extra: {
           upstream_balance_alert: snapshot.upstream_balance_alert,
+          ...(snapshot.upstream_rate_guard ? { upstream_rate_guard: snapshot.upstream_rate_guard } : {}),
         },
         concurrency: snapshot.concurrency,
         priority: snapshot.priority,

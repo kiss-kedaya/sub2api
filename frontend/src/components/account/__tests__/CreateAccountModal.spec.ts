@@ -10,6 +10,9 @@ const {
   showWarningMock,
   importCodexSessionMock,
   createOpenAICodexPATMock,
+  getAPIKeyAccountCreateDefaultsMock,
+  getUpstreamBillingProbeSettingsMock,
+  getModelWhitelistAutoSyncSettingsMock,
   authIsSimpleMode,
 } = vi.hoisted(() => ({
   createAccountMock: vi.fn(),
@@ -19,6 +22,9 @@ const {
   showWarningMock: vi.fn(),
   importCodexSessionMock: vi.fn(),
   createOpenAICodexPATMock: vi.fn(),
+  getAPIKeyAccountCreateDefaultsMock: vi.fn(),
+  getUpstreamBillingProbeSettingsMock: vi.fn(),
+  getModelWhitelistAutoSyncSettingsMock: vi.fn(),
   authIsSimpleMode: { value: true },
 }))
 
@@ -48,6 +54,9 @@ vi.mock('@/api/admin', () => ({
       checkMixedChannelRisk: vi.fn().mockResolvedValue({ has_risk: false }),
       importCodexSession: importCodexSessionMock,
       createOpenAICodexPAT: createOpenAICodexPATMock,
+      getAPIKeyAccountCreateDefaults: getAPIKeyAccountCreateDefaultsMock,
+      getUpstreamBillingProbeSettings: getUpstreamBillingProbeSettingsMock,
+      getModelWhitelistAutoSyncSettings: getModelWhitelistAutoSyncSettingsMock,
     },
     settings: {
       getWebSearchEmulationConfig: vi.fn().mockResolvedValue({ enabled: false, providers: [] }),
@@ -1305,6 +1314,86 @@ describe('CreateAccountModal step flow', () => {
       expect(showWarningMock).toHaveBeenCalledWith('admin.accounts.upstreamBilling.probeFailed')
       expect(probeUpstreamBillingMock).toHaveBeenCalledWith(90)
       expect(wrapper.emitted('created')?.[0]?.[0]).toMatchObject({ id: 90 })
+    })
+
+    it('hydrates global create defaults, probe interval hints, and model auto-sync defaults (#1256)', async () => {
+      createAccountMock.mockReset().mockResolvedValue({
+        id: 1256,
+        platform: 'openai',
+        type: 'apikey',
+        extra: {},
+      })
+      probeUpstreamBillingMock.mockReset().mockResolvedValue({})
+      getAPIKeyAccountCreateDefaultsMock.mockResolvedValueOnce({
+        pool_mode_enabled: false,
+        pool_mode_retry_count: 5,
+        upstream_billing_probe_enabled: true,
+        upstream_billing_rate_sync_enabled: false,
+        upstream_balance_alert_enabled: true,
+        upstream_balance_alert_threshold: 25,
+        upstream_balance_alert_cooldown_minutes: 90,
+        upstream_balance_alert_notify_email: true,
+        upstream_balance_alert_notify_bark: false,
+        upstream_balance_auto_pause_enabled: false,
+        upstream_balance_auto_pause_threshold: null,
+        upstream_balance_auto_pause_confirm_count: 2,
+        upstream_balance_auto_resume_enabled: false,
+        upstream_rate_guard_enabled: true,
+        upstream_rate_guard_mode: 'custom',
+        upstream_rate_guard_max_rate_multiplier: 1.8,
+        upstream_rate_guard_auto_resume: true,
+      })
+      getUpstreamBillingProbeSettingsMock.mockResolvedValueOnce({
+        enabled: true,
+        interval_minutes: 15,
+        balance_interval_minutes: 10,
+      })
+      getModelWhitelistAutoSyncSettingsMock.mockResolvedValueOnce({
+        enabled: true,
+        default_enabled: false,
+        default_interval_hours: 12,
+      })
+
+      const wrapper = mountModal()
+      await flushPromises()
+      await selectButtonByText(wrapper, 'OpenAI')
+      await selectButtonByText(wrapper, 'API Key')
+      await wrapper.get('form#create-account-form input[type="text"]').setValue('global-defaults-test')
+      await advanceToStep(wrapper, 1)
+      await wrapper.get('form#create-account-form input[type="password"]').setValue('test-api-key')
+
+      // Probe interval inputs reflect hydrated global default minutes in placeholders.
+      expect(
+        wrapper.get('[data-testid="create-upstream-billing-probe-interval-input"]').attributes('placeholder')
+      ).toBe('admin.accounts.upstreamBilling.followGlobalDefaultWithMinutes')
+      expect(
+        wrapper.get('[data-testid="create-upstream-billing-probe-balance-interval-input"]').attributes('placeholder')
+      ).toBe('admin.accounts.upstreamBilling.followGlobalDefaultWithMinutes')
+
+      await wrapper.get('form#create-account-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(createAccountMock).toHaveBeenCalledTimes(1)
+      const payload = createAccountMock.mock.calls[0]?.[0]
+      expect(payload?.credentials?.pool_mode).toBe(false)
+      expect(payload?.upstream_billing_probe_enabled).toBe(true)
+      expect(payload?.upstream_billing_rate_sync_enabled).toBe(false)
+      expect(payload?.extra?.upstream_balance_alert).toMatchObject({
+        enabled: true,
+        threshold: 25,
+        cooldown_minutes: 90,
+        notify_email: true,
+        notify_bark: false,
+      })
+      expect(payload?.extra?.upstream_rate_guard).toEqual({
+        enabled: true,
+        mode: 'custom',
+        max_rate_multiplier: 1.8,
+        auto_resume: true,
+      })
+      // Unmodified model auto-sync matches global default_enabled=false so extra omits explicit override.
+      expect(payload?.extra?.model_whitelist_auto_sync).toBeUndefined()
+      wrapper.unmount()
     })
   })
 })

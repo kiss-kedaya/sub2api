@@ -5,12 +5,14 @@ import ModelWhitelistAutoSyncPanel from '../ModelWhitelistAutoSyncPanel.vue'
 
 const {
   getModelWhitelistAutoSync,
+  getModelWhitelistAutoSyncSettings,
   runModelWhitelistAutoSync,
   showSuccess,
   showWarning,
   showError
 } = vi.hoisted(() => ({
   getModelWhitelistAutoSync: vi.fn(),
+  getModelWhitelistAutoSyncSettings: vi.fn(),
   runModelWhitelistAutoSync: vi.fn(),
   showSuccess: vi.fn(),
   showWarning: vi.fn(),
@@ -21,6 +23,7 @@ vi.mock('@/api/admin', () => ({
   adminAPI: {
     accounts: {
       getModelWhitelistAutoSync,
+      getModelWhitelistAutoSyncSettings,
       runModelWhitelistAutoSync
     }
   }
@@ -63,6 +66,12 @@ const ButtonStub = defineComponent({
   template: `<button type="button" :disabled="disabled" @click="$emit('click')"><slot /></button>`
 })
 
+const InputStub = defineComponent({
+  props: { modelValue: [String, Number] },
+  emits: ['update:modelValue'],
+  template: `<input :value="modelValue" @input="$emit('update:modelValue', $event.target.value)" />`
+})
+
 function mountPanel(props: Record<string, unknown>) {
   return mount(ModelWhitelistAutoSyncPanel, {
     props: {
@@ -78,6 +87,7 @@ function mountPanel(props: Record<string, unknown>) {
         UCheckbox: CheckboxStub,
         Select: SelectStub,
         UButton: ButtonStub,
+        UInput: InputStub,
         UBadge: { template: '<span><slot /></span>' },
         UIcon: true,
         HelpTooltip: true
@@ -223,6 +233,31 @@ describe('ModelWhitelistAutoSyncPanel', () => {
 
     expect(wrapper.emitted('synced')).toBeUndefined()
     expect(showSuccess).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('supports custom interval hours input and hydrates global default settings in create mode', async () => {
+    getModelWhitelistAutoSyncSettings.mockResolvedValueOnce({
+      enabled: true,
+      default_enabled: true,
+      default_interval_hours: 12
+    })
+
+    const wrapper = mountPanel({ accountId: null, intervalHours: null })
+    await flushPromises()
+
+    expect(getModelWhitelistAutoSyncSettings).toHaveBeenCalledTimes(1)
+    const select = wrapper.get('[data-testid="model-auto-sync-interval"]')
+    expect(select.text()).toContain('intervalDefault:{"hours":12}')
+
+    await select.setValue('custom')
+    await flushPromises()
+    const customInput = wrapper.get('[data-testid="model-auto-sync-custom-interval"]')
+    await customInput.setValue('8')
+    await flushPromises()
+
+    const emittedIntervals = wrapper.emitted('update:intervalHours') ?? []
+    expect(emittedIntervals[emittedIntervals.length - 1]).toEqual([8])
     wrapper.unmount()
   })
 })

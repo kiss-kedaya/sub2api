@@ -733,7 +733,14 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	delete(accountExtra, UpstreamBalanceAlertStateExtraKey)
 	createInput := *input
 	if !createInput.SkipCreateDefaults {
-		createInput.Credentials, accountExtra, createInput.ProbeEnabled, createInput.RateSyncEnabled = applyAPIKeyAccountCreateDefaults(
+		var createDefaults *APIKeyAccountCreateDefaults
+		if s.settingService != nil {
+			loadedDefaults, defErr := s.settingService.GetAPIKeyAccountCreateDefaults(ctx)
+			if defErr == nil && loadedDefaults != nil {
+				createDefaults = loadedDefaults
+			}
+		}
+		createInput.Credentials, accountExtra, createInput.ProbeEnabled, createInput.RateSyncEnabled = applyAPIKeyAccountCreateDefaultsWithConfig(
 			createInput.Platform,
 			createInput.Type,
 			createInput.Credentials,
@@ -741,9 +748,13 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 			createInput.ProbeEnabled,
 			createInput.RateSyncEnabled,
 			createInput.RateMultiplier,
+			createDefaults,
 		)
 	}
 	if err := ValidateUpstreamBalanceAlertExtra(accountExtra); err != nil {
+		return nil, err
+	}
+	if err := ValidateUpstreamRateGuardExtra(accountExtra); err != nil {
 		return nil, err
 	}
 	accountExtra = applyDefaultModelWhitelistAutoSyncOnCreate(createInput.Type, createInput.Credentials, accountExtra)
@@ -1499,6 +1510,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 			return nil, err
 		}
 	}
+	clearModelWhitelistAutoSync := false
+	if input.Extra != nil {
+		if raw, exists := input.Extra[ModelWhitelistAutoSyncExtraKey]; exists && raw == nil {
+			clearModelWhitelistAutoSync = true
+		}
+	}
 	if err := ValidateModelWhitelistAutoSyncExtra(input.Extra); err != nil {
 		return nil, err
 	}
@@ -1687,6 +1704,12 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		Extra:                      input.Extra,
 		ProbeEnabled:               input.ProbeEnabled,
 		EnsureCodexFingerprintSeed: ShouldEnsureCodexFingerprintSeedForExtraUpdates(input.Extra),
+	}
+	if clearModelWhitelistAutoSync {
+		if repoUpdates.Extra == nil {
+			repoUpdates.Extra = make(map[string]any)
+		}
+		repoUpdates.Extra[ModelWhitelistAutoSyncExtraKey] = nil
 	}
 	if input.ProbeEnabled != nil {
 		if repoUpdates.Extra == nil {

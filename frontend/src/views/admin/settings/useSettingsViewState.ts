@@ -55,6 +55,7 @@ import type {
   AdminUserAffiliateCodeQuota,
 } from "@/api/admin/affiliates";
 import { extractApiErrorMessage, extractI18nErrorMessage } from "@/utils/apiError";
+import { defaultAPIKeyAccountCreateDefaults } from "@/components/account/upstreamBillingDefaults";
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from "@/utils/viewCache";
 import { useDelayedLoading } from "@/composables/useDelayedLoading";
 import { parseTableDefaultPageSizeInput, parseTablePageSizeOptionsInput } from "@/utils/tablePreferences";
@@ -368,20 +369,28 @@ export function useSettingsViewState() {
   const newAdminApiKey = ref("");
   const subscriptionGroups = ref<AdminGroup[]>([]);
 
+  // Custom / API-key account creation global defaults (#1256)
+  const apiKeyAccountCreateDefaultsLoading = ref(true);
+  const apiKeyAccountCreateDefaultsSaving = ref(false);
+  const apiKeyAccountCreateDefaultsForm = reactive(defaultAPIKeyAccountCreateDefaults());
+
   // Upstream billing probe state
   const upstreamBillingProbeLoading = ref(true);
   const upstreamBillingProbeSaving = ref(false);
+  const upstreamBillingProbeApplying = ref(false);
   const upstreamBillingProbeForm = reactive({
     enabled: true,
     interval_minutes: 30,
     balance_interval_minutes: 30,
   });
 
-  // Model whitelist auto-sync global settings (#872)
+  // Model whitelist auto-sync global settings (#872, #1256)
   const modelWhitelistAutoSyncLoading = ref(true);
   const modelWhitelistAutoSyncSaving = ref(false);
+  const modelWhitelistAutoSyncApplying = ref(false);
   const modelWhitelistAutoSyncForm = reactive({
     enabled: true,
+    default_enabled: true,
     default_interval_hours: 1,
   });
 
@@ -3793,6 +3802,63 @@ export function useSettingsViewState() {
       });
   }
 
+  async function loadAPIKeyAccountCreateDefaults() {
+    apiKeyAccountCreateDefaultsLoading.value = true;
+    try {
+      if (typeof adminAPI.accounts.getAPIKeyAccountCreateDefaults === "function") {
+        const loaded = await adminAPI.accounts.getAPIKeyAccountCreateDefaults();
+        Object.assign(apiKeyAccountCreateDefaultsForm, {
+          ...defaultAPIKeyAccountCreateDefaults(),
+          ...loaded,
+        });
+      }
+    } catch (_error: unknown) {
+      // Keep built-in defaults when optional setting fails to load.
+    } finally {
+      apiKeyAccountCreateDefaultsLoading.value = false;
+    }
+  }
+
+  async function saveAPIKeyAccountCreateDefaults() {
+    apiKeyAccountCreateDefaultsSaving.value = true;
+    try {
+      const payload = {
+        ...apiKeyAccountCreateDefaultsForm,
+        upstream_billing_rate_sync_enabled:
+          apiKeyAccountCreateDefaultsForm.upstream_billing_probe_enabled &&
+          apiKeyAccountCreateDefaultsForm.upstream_billing_rate_sync_enabled,
+        upstream_balance_auto_pause_enabled:
+          apiKeyAccountCreateDefaultsForm.upstream_balance_alert_enabled &&
+          apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_enabled,
+        upstream_balance_auto_pause_threshold:
+          apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold === null ||
+          (apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold as unknown) === ""
+            ? null
+            : Number(apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold),
+        upstream_rate_guard_max_rate_multiplier:
+          apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier === null ||
+          (apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier as unknown) === ""
+            ? null
+            : Number(apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier),
+      };
+      const updated = await adminAPI.accounts.updateAPIKeyAccountCreateDefaults(payload);
+      Object.assign(apiKeyAccountCreateDefaultsForm, {
+        ...defaultAPIKeyAccountCreateDefaults(),
+        ...updated,
+      });
+      appStore.showSuccess(t("admin.settings.apiKeyAccountCreateDefaults.saved"));
+    } catch (error: unknown) {
+      appStore.showError(
+        extractApiErrorMessage(
+          error,
+          t("admin.settings.apiKeyAccountCreateDefaults.saveFailed"),
+        ),
+      );
+    } finally {
+      apiKeyAccountCreateDefaultsSaving.value = false;
+    }
+  }
+
   async function loadUpstreamBillingProbeSettings() {
     upstreamBillingProbeLoading.value = true;
     try {
@@ -3833,14 +3899,41 @@ export function useSettingsViewState() {
     }
   }
 
+  async function applyUpstreamBillingProbeDefaultsToExisting() {
+    if (upstreamBillingProbeApplying.value) return;
+    if (!(await confirm(t("admin.settings.upstreamBillingProbe.applyToAllConfirm")))) return;
+    upstreamBillingProbeApplying.value = true;
+    try {
+      const res = await adminAPI.accounts.applyUpstreamBillingProbeDefaults({
+        reset_overrides: true,
+      });
+      appStore.showSuccess(
+        t("admin.settings.upstreamBillingProbe.applyToAllSuccess", {
+          count: res?.affected ?? 0,
+        }),
+      );
+    } catch (error: unknown) {
+      appStore.showError(
+        extractApiErrorMessage(
+          error,
+          t("admin.settings.upstreamBillingProbe.applyToAllFailed"),
+        ),
+      );
+    } finally {
+      upstreamBillingProbeApplying.value = false;
+    }
+  }
+
   async function loadModelWhitelistAutoSyncSettings() {
     modelWhitelistAutoSyncLoading.value = true;
     try {
       if (typeof adminAPI.accounts.getModelWhitelistAutoSyncSettings === "function") {
-        Object.assign(
-          modelWhitelistAutoSyncForm,
-          await adminAPI.accounts.getModelWhitelistAutoSyncSettings(),
-        );
+        const loaded = await adminAPI.accounts.getModelWhitelistAutoSyncSettings();
+        Object.assign(modelWhitelistAutoSyncForm, {
+          enabled: loaded.enabled,
+          default_enabled: loaded.default_enabled !== false,
+          default_interval_hours: loaded.default_interval_hours,
+        });
       }
     } catch (_error: unknown) {
       // Keep defaults when this optional setting cannot be loaded.
@@ -3855,7 +3948,11 @@ export function useSettingsViewState() {
       const updated = await adminAPI.accounts.updateModelWhitelistAutoSyncSettings({
         ...modelWhitelistAutoSyncForm,
       });
-      Object.assign(modelWhitelistAutoSyncForm, updated);
+      Object.assign(modelWhitelistAutoSyncForm, {
+        enabled: updated.enabled,
+        default_enabled: updated.default_enabled !== false,
+        default_interval_hours: updated.default_interval_hours,
+      });
       appStore.showSuccess(t("admin.settings.modelWhitelistAutoSync.saved"));
     } catch (error: unknown) {
       appStore.showError(
@@ -3866,6 +3963,31 @@ export function useSettingsViewState() {
       );
     } finally {
       modelWhitelistAutoSyncSaving.value = false;
+    }
+  }
+
+  async function applyModelWhitelistAutoSyncDefaultsToExisting() {
+    if (modelWhitelistAutoSyncApplying.value) return;
+    if (!(await confirm(t("admin.settings.modelWhitelistAutoSync.applyToAllConfirm")))) return;
+    modelWhitelistAutoSyncApplying.value = true;
+    try {
+      const res = await adminAPI.accounts.applyModelWhitelistAutoSyncDefaults({
+        reset_overrides: true,
+      });
+      appStore.showSuccess(
+        t("admin.settings.modelWhitelistAutoSync.applyToAllSuccess", {
+          count: res?.affected ?? 0,
+        }),
+      );
+    } catch (error: unknown) {
+      appStore.showError(
+        extractApiErrorMessage(
+          error,
+          t("admin.settings.modelWhitelistAutoSync.applyToAllFailed"),
+        ),
+      );
+    } finally {
+      modelWhitelistAutoSyncApplying.value = false;
     }
   }
 
@@ -4784,6 +4906,7 @@ export function useSettingsViewState() {
     }
     loadSubscriptionGroups();
     loadAdminApiKey();
+    loadAPIKeyAccountCreateDefaults();
     loadUpstreamBillingProbeSettings();
     loadModelWhitelistAutoSyncSettings();
     loadOllamaCloudUsageSettings();
@@ -5375,7 +5498,13 @@ export function useSettingsViewState() {
     loading,
     localText,
     loginAgreementRoutePath,
+    apiKeyAccountCreateDefaultsForm,
+    apiKeyAccountCreateDefaultsLoading,
+    apiKeyAccountCreateDefaultsSaving,
+    applyModelWhitelistAutoSyncDefaultsToExisting,
+    applyUpstreamBillingProbeDefaultsToExisting,
     markClaudeOAuthSystemPromptBlockCustom,
+    modelWhitelistAutoSyncApplying,
     modelWhitelistAutoSyncForm,
     modelWhitelistAutoSyncLoading,
     modelWhitelistAutoSyncSaving,
@@ -5444,6 +5573,7 @@ export function useSettingsViewState() {
     removeWebSearchProvider,
     resetClaudeOAuthSystemPromptBlocks,
     resetWebSearchUsage,
+    saveAPIKeyAccountCreateDefaults,
     saveAdminAuthProbeSettings,
     saveBetaPolicySettings,
     saveModelWhitelistAutoSyncSettings,
@@ -5494,6 +5624,7 @@ export function useSettingsViewState() {
     toggleClaudeOAuthSystemPromptBlock,
     togglePaymentType,
     toggleProviderExpand,
+    upstreamBillingProbeApplying,
     upstreamBillingProbeForm,
     upstreamBillingProbeLoading,
     upstreamBillingProbeSaving,

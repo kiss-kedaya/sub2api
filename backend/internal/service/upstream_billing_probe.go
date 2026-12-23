@@ -333,7 +333,11 @@ func (s *SettingService) SetUpstreamBillingProbeSettings(ctx context.Context, se
 	if err != nil {
 		return fmt.Errorf("marshal upstream billing probe settings: %w", err)
 	}
-	return s.settingRepo.Set(ctx, SettingKeyUpstreamBillingProbeSettings, string(data))
+	if err := s.settingRepo.Set(ctx, SettingKeyUpstreamBillingProbeSettings, string(data)); err != nil {
+		return err
+	}
+	s.broadcastSettingsChanged(ctx)
+	return nil
 }
 
 func defaultUpstreamBillingProbeSettings() *UpstreamBillingProbeSettings {
@@ -1154,11 +1158,44 @@ func (s *UpstreamBillingProbeService) GetSettings(ctx context.Context) (*Upstrea
 	return s.getSettings(ctx)
 }
 
+type upstreamBillingProbeDefaultsApplier interface {
+	ApplyUpstreamBillingProbeGlobalIntervals(ctx context.Context, now time.Time, rateMinutes, balanceMinutes int, resetOverrides bool) (int64, error)
+}
+
 func (s *UpstreamBillingProbeService) UpdateSettings(ctx context.Context, settings *UpstreamBillingProbeSettings) error {
 	if s == nil || s.settingService == nil {
 		return ErrUpstreamBillingProbeUnavailable
 	}
-	return s.settingService.SetUpstreamBillingProbeSettings(ctx, settings)
+	if err := s.settingService.SetUpstreamBillingProbeSettings(ctx, settings); err != nil {
+		return err
+	}
+	if applier, ok := s.accountRepo.(upstreamBillingProbeDefaultsApplier); ok && settings != nil {
+		rateInterval, balanceInterval := probeIntervalsFromSettings(settings)
+		if _, applyErr := applier.ApplyUpstreamBillingProbeGlobalIntervals(ctx, s.currentTime(), rateInterval, balanceInterval, false); applyErr != nil {
+			logger.LegacyPrintf("service.upstream_billing_probe", "tighten_global_probe_deadlines_failed: err=%v", applyErr)
+		}
+	}
+	return nil
+}
+
+// ApplyGlobalDefaults applies the current global rate/balance probe intervals
+// to existing main-site API-key accounts. When resetOverrides is true,
+// per-account custom probe intervals are cleared so accounts follow the global
+// default intervals; future non-backoff deadlines are clamped in both modes.
+func (s *UpstreamBillingProbeService) ApplyGlobalDefaults(ctx context.Context, resetOverrides bool) (int64, error) {
+	if s == nil || s.accountRepo == nil {
+		return 0, ErrUpstreamBillingProbeUnavailable
+	}
+	settings, err := s.getSettings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	applier, ok := s.accountRepo.(upstreamBillingProbeDefaultsApplier)
+	if !ok {
+		return 0, ErrUpstreamBillingProbeUnavailable
+	}
+	rateInterval, balanceInterval := probeIntervalsFromSettings(settings)
+	return applier.ApplyUpstreamBillingProbeGlobalIntervals(ctx, s.currentTime(), rateInterval, balanceInterval, resetOverrides)
 }
 
 // ProbeAccount performs one manual or scheduled probe. Manual calls ignore both switches.

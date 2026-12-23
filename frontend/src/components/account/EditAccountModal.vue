@@ -483,6 +483,7 @@
                 :has-custom-mapping="modelMappings.length > 0"
                 :persisted-enabled="persistedModelAutoSyncEnabled"
                 @synced="handleModelAutoSyncCompleted"
+                @global-settings="handleEditModelAutoSyncGlobalSettings"
               />
             </template>
           </AccountModelRestrictionSection>
@@ -1103,7 +1104,7 @@
                         min="5"
                         max="1440"
                         step="1"
-                        :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                        :placeholder="editProbeRateIntervalPlaceholder"
                         data-testid="upstream-billing-probe-interval-input"
                         class="w-full"
                       />
@@ -1118,7 +1119,7 @@
                         min="5"
                         max="1440"
                         step="1"
-                        :placeholder="t('admin.accounts.upstreamBilling.followGlobalDefault')"
+                        :placeholder="editProbeBalanceIntervalPlaceholder"
                         data-testid="upstream-billing-probe-balance-interval-input"
                         class="w-full"
                       />
@@ -1315,7 +1316,9 @@ import type {
   GrokMediaEligibilityMode,
   GrokMediaEligibilityState,
   ModelWhitelistAutoSyncRunResult,
+  ModelWhitelistAutoSyncSettings,
   ModelWhitelistAutoSyncState,
+  UpstreamBillingProbeSettings,
   UpstreamRateGuardConfig,
   UpstreamRateGuardPause,
   UpstreamBalanceAlertConfig,
@@ -1380,6 +1383,7 @@ import {
 import Toggle from '@/components/common/Toggle.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import { adminAPI } from '@/api/admin'
 import ModelWhitelistAutoSyncPanel from '@/components/account/ModelWhitelistAutoSyncPanel.vue'
 import UpstreamRateGuardCard from '@/components/account/UpstreamRateGuardCard.vue'
 import UpstreamBalanceAlertCard from '@/components/account/UpstreamBalanceAlertCard.vue'
@@ -1806,6 +1810,44 @@ const modelAutoSyncIntervalHours = ref<number | null>(null)
 const initialModelAutoSyncEnabled = ref(true)
 const initialModelAutoSyncIntervalHours = ref<number | null>(null)
 const persistedModelAutoSyncEnabled = ref(true)
+const editAccountHasExplicitModelAutoSync = ref(false)
+const editGlobalModelAutoSyncSettings = ref<ModelWhitelistAutoSyncSettings | null>(null)
+const editGlobalProbeSettings = ref<UpstreamBillingProbeSettings | null>(null)
+
+const editProbeRateIntervalPlaceholder = computed(() => {
+  const mins = editGlobalProbeSettings.value?.interval_minutes
+  return typeof mins === 'number' && mins >= 5
+    ? t('admin.accounts.upstreamBilling.followGlobalDefaultWithMinutes', { minutes: mins })
+    : t('admin.accounts.upstreamBilling.followGlobalDefault')
+})
+const editProbeBalanceIntervalPlaceholder = computed(() => {
+  const mins = editGlobalProbeSettings.value?.balance_interval_minutes ?? editGlobalProbeSettings.value?.interval_minutes
+  return typeof mins === 'number' && mins >= 5
+    ? t('admin.accounts.upstreamBilling.followGlobalDefaultWithMinutes', { minutes: mins })
+    : t('admin.accounts.upstreamBilling.followGlobalDefault')
+})
+
+const handleEditModelAutoSyncGlobalSettings = (settings: ModelWhitelistAutoSyncSettings) => {
+  editGlobalModelAutoSyncSettings.value = settings
+  const defaultEnabled = settings.default_enabled !== false
+  if (
+    !editAccountHasExplicitModelAutoSync.value &&
+    modelAutoSyncEnabled.value === initialModelAutoSyncEnabled.value &&
+    modelAutoSyncIntervalHours.value === initialModelAutoSyncIntervalHours.value
+  ) {
+    modelAutoSyncEnabled.value = defaultEnabled
+    initialModelAutoSyncEnabled.value = defaultEnabled
+    persistedModelAutoSyncEnabled.value = defaultEnabled
+  }
+}
+
+const hydrateEditGlobalProbeSettings = () => {
+  if (!formCaps.value.allowModelWhitelistAutoSync) return
+  if (typeof adminAPI.accounts.getUpstreamBillingProbeSettings !== 'function') return
+  void Promise.resolve(adminAPI.accounts.getUpstreamBillingProbeSettings()).then((loaded) => {
+    if (loaded) editGlobalProbeSettings.value = loaded
+  }).catch(() => {})
+}
 const modelAutoSyncState = computed<ModelWhitelistAutoSyncState | null>(() => {
   const raw = (props.account?.extra as Record<string, unknown> | undefined)?.model_whitelist_auto_sync_state
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as ModelWhitelistAutoSyncState) : null
@@ -3062,14 +3104,18 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     // Load model mappings and detect mode
     loadModelRestrictionFromMapping(credentials.model_mapping as Record<string, unknown> | undefined)
     const autoSyncConfig = (newAccount.extra as Record<string, unknown> | undefined)?.['model_whitelist_auto_sync'] as Record<string, unknown> | undefined
-    modelAutoSyncEnabled.value = autoSyncConfig ? autoSyncConfig.enabled !== false : true
+    editAccountHasExplicitModelAutoSync.value = Boolean(autoSyncConfig)
+    const fallbackGlobalDefaultEnabled = editGlobalModelAutoSyncSettings.value?.default_enabled !== false
+    modelAutoSyncEnabled.value = autoSyncConfig ? autoSyncConfig.enabled !== false : fallbackGlobalDefaultEnabled
     persistedModelAutoSyncEnabled.value = modelAutoSyncEnabled.value
-    const savedInterval = typeof autoSyncConfig?.interval_hours === 'number' && Number.isFinite(autoSyncConfig.interval_hours) && autoSyncConfig.interval_hours >= 1
+    const useGlobalDefaultInterval = autoSyncConfig?.use_global_default_interval === true
+    const savedInterval = !useGlobalDefaultInterval && typeof autoSyncConfig?.interval_hours === 'number' && Number.isFinite(autoSyncConfig.interval_hours) && autoSyncConfig.interval_hours >= 1
       ? Math.max(1, Math.min(720, Math.trunc(autoSyncConfig.interval_hours)))
       : null
     modelAutoSyncIntervalHours.value = savedInterval
     initialModelAutoSyncEnabled.value = modelAutoSyncEnabled.value
     initialModelAutoSyncIntervalHours.value = savedInterval
+    hydrateEditGlobalProbeSettings()
 
     // Load pool mode
     poolModeEnabled.value = credentials.pool_mode === true
@@ -4216,20 +4262,28 @@ const handleSubmit = async () => {
         modelAutoSyncIntervalHours.value !== initialModelAutoSyncIntervalHours.value
       if (autoSyncDirty) {
         const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
-        if (modelAutoSyncEnabled.value && modelAutoSyncIntervalHours.value === null) {
-          // Follow global default: clear any explicit per-account override so global default_interval_hours applies.
+        const globalDefaultEnabled = editGlobalModelAutoSyncSettings.value?.default_enabled !== false
+        if (modelAutoSyncEnabled.value === globalDefaultEnabled && modelAutoSyncIntervalHours.value === null) {
+          // Matches global defaults: clear any explicit per-account override so global defaults apply dynamically.
           updatePayload.extra = {
             ...currentExtra,
             model_whitelist_auto_sync: null,
+          }
+        } else if (modelAutoSyncIntervalHours.value === null) {
+          updatePayload.extra = {
+            ...currentExtra,
+            model_whitelist_auto_sync: {
+              enabled: modelAutoSyncEnabled.value,
+              use_global_default_interval: true,
+              mode: 'whitelist',
+            },
           }
         } else {
           updatePayload.extra = {
             ...currentExtra,
             model_whitelist_auto_sync: {
               enabled: modelAutoSyncEnabled.value,
-              ...(modelAutoSyncIntervalHours.value !== null
-                ? { interval_hours: Math.max(1, Math.min(720, Math.trunc(modelAutoSyncIntervalHours.value))) }
-                : {}),
+              interval_hours: Math.max(1, Math.min(720, Math.trunc(modelAutoSyncIntervalHours.value))),
               mode: 'whitelist',
             },
           }

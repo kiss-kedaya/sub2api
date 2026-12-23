@@ -5226,13 +5226,23 @@ func (r *accountRepository) BulkUpdate(ctx context.Context, ids []int64, updates
 			delete(patchExtra, accounttimer.RateGuardPauseExtraKey)
 			delete(patchExtra, accounttimer.BalancePauseExtraKey)
 			delete(patchExtra, service.UpstreamBalanceAlertStateExtraKey)
-			payload, err := json.Marshal(patchExtra)
-			if err != nil {
-				return 0, err
+			clearModelAutoSync := false
+			if raw, exists := patchExtra[service.ModelWhitelistAutoSyncExtraKey]; exists && raw == nil {
+				clearModelAutoSync = true
+				delete(patchExtra, service.ModelWhitelistAutoSyncExtraKey)
 			}
-			extraExpression += " || $" + itoa(idx) + "::jsonb"
-			args = append(args, payload)
-			idx++
+			if len(patchExtra) > 0 {
+				payload, err := json.Marshal(patchExtra)
+				if err != nil {
+					return 0, err
+				}
+				extraExpression += " || $" + itoa(idx) + "::jsonb"
+				args = append(args, payload)
+				idx++
+			}
+			if clearModelAutoSync {
+				extraExpression = "(" + extraExpression + ") - '" + service.ModelWhitelistAutoSyncExtraKey + "'"
+			}
 			if upstreamBillingProbeExplicitlyDisabled(updates.Extra) || upstreamBillingProbeSnapshotClearRequested(updates.Extra) {
 				extraExpression = "(" + extraExpression + ") - 'upstream_billing_probe' - 'upstream_balance_alert_state'"
 			} else if service.UpstreamBalanceAlertExplicitlyDisabled(updates.Extra) {
@@ -6194,6 +6204,129 @@ func (r *accountRepository) ListDueUpstreamBillingProbeAccounts(ctx context.Cont
 		}
 	}
 	return out, nil
+}
+
+// ApplyUpstreamBillingProbeGlobalIntervals applies global rate/balance probe
+// intervals to existing main-site API-key accounts without touching unrelated
+// extra keys. When resetOverrides is true, per-account custom rate/balance
+// interval keys are cleared; in both modes, future non-backoff deadlines in
+// existing snapshots are clamped so lowered global intervals take effect
+// immediately.
+func (r *accountRepository) ApplyUpstreamBillingProbeGlobalIntervals(
+	ctx context.Context,
+	now time.Time,
+	rateMinutes, balanceMinutes int,
+	resetOverrides bool,
+) (int64, error) {
+	if r.sql == nil {
+		return 0, errors.New("account repository SQL executor not configured")
+	}
+	filterClause := `extra ? 'upstream_billing_probe'`
+	if resetOverrides {
+		filterClause = `(
+			extra ? 'upstream_billing_probe'
+			OR extra ? 'upstream_billing_probe_interval_minutes'
+			OR extra ? 'upstream_billing_probe_balance_interval_minutes'
+		)`
+	}
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT id, COALESCE(extra, '{}'::jsonb)
+		FROM accounts
+		WHERE deleted_at IS NULL
+			AND type = 'apikey'
+			AND subsite_id IS NULL
+			AND `+filterClause+`
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct {
+		id    int64
+		extra map[string]any
+	}
+	candidates := make([]candidate, 0, 64)
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if scanErr := rows.Scan(&id, &raw); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		extra := map[string]any{}
+		if len(raw) > 0 {
+			if unmarshalErr := json.Unmarshal(raw, &extra); unmarshalErr != nil {
+				continue
+			}
+		}
+		candidates = append(candidates, candidate{id: id, extra: extra})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	var affected int64
+	for _, item := range candidates {
+		_, hasRateKey := item.extra[service.UpstreamBillingProbeIntervalMinutesExtraKey]
+		_, hasBalKey := item.extra[service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey]
+		clearRateOverride := resetOverrides && hasRateKey
+		clearBalOverride := resetOverrides && hasBalKey
+
+		effRate := rateMinutes
+		if !resetOverrides {
+			if _, hasOverride := service.ExtractUpstreamBillingProbeIntervalOverride(item.extra, service.UpstreamBillingProbeIntervalMinutesExtraKey); hasOverride {
+				effRate = 0
+			}
+		}
+		effBal := balanceMinutes
+		if !resetOverrides {
+			if _, hasOverride := service.ExtractUpstreamBillingProbeIntervalOverride(item.extra, service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey); hasOverride {
+				effBal = 0
+			}
+		}
+
+		var clampedSnap any
+		snapChanged := false
+		if rawSnap := item.extra[service.UpstreamBillingProbeExtraKey]; rawSnap != nil && (effRate > 0 || effBal > 0) {
+			clampedSnap, snapChanged = service.ClampUpstreamBillingProbeSnapshotDeadlines(rawSnap, effRate, effBal, now)
+		}
+		if !clearRateOverride && !clearBalOverride && !snapChanged {
+			continue
+		}
+
+		expr := "COALESCE(extra, '{}'::jsonb)"
+		args := make([]any, 0, 2)
+		argIdx := 1
+		if clearRateOverride {
+			expr = "(" + expr + ") - '" + service.UpstreamBillingProbeIntervalMinutesExtraKey + "'"
+		}
+		if clearBalOverride {
+			expr = "(" + expr + ") - '" + service.UpstreamBillingProbeBalanceIntervalMinutesExtraKey + "'"
+		}
+		if snapChanged {
+			snapJSON, marshalErr := json.Marshal(clampedSnap)
+			if marshalErr != nil {
+				return affected, marshalErr
+			}
+			expr = fmt.Sprintf("jsonb_set(%s, '{%s}', $%d::jsonb, true)", expr, service.UpstreamBillingProbeExtraKey, argIdx)
+			args = append(args, string(snapJSON))
+			argIdx++
+		}
+		args = append(args, item.id)
+		res, execErr := r.sql.ExecContext(ctx, fmt.Sprintf(`
+			UPDATE accounts
+			SET extra = %s, updated_at = NOW()
+			WHERE id = $%d AND deleted_at IS NULL AND type = 'apikey' AND subsite_id IS NULL
+		`, expr, argIdx), args...)
+		if execErr != nil {
+			return affected, execErr
+		}
+		n, _ := res.RowsAffected()
+		affected += n
+	}
+	return affected, nil
 }
 
 // nowUTC is a SQL expression to generate a UTC RFC3339 timestamp string.
