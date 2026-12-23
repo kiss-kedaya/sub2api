@@ -645,4 +645,41 @@ describe('DataTable', () => {
     expect(wrapper.emitted('update:selectedKeys')?.at(-1)?.[0]).toEqual([11, 12])
     wrapper.unmount()
   })
+
+  it('stamps data-mobile-card/data-selected, keeps 44px mobile sort button, and collapses >5 default columns', async () => {
+    stubMobileMatchMedia()
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [
+          { key: 'c1', label: 'Col 1', sortable: true },
+          { key: 'c2', label: 'Col 2' },
+          { key: 'c3', label: 'Col 3' },
+          { key: 'c4', label: 'Col 4' },
+          { key: 'c5', label: 'Col 5' },
+          { key: 'c6', label: 'Col 6' },
+          { key: 'c7', label: 'Col 7' }
+        ],
+        data: [{ id: 1, c1: 'v1', c2: 'v2', c3: 'v3', c4: 'v4', c5: 'v5', c6: 'v6', c7: 'v7' }],
+        rowKey: 'id',
+        selectable: true,
+        selectedKeys: [1]
+      }
+    })
+    await wrapper.vm.$nextTick()
+
+    const sortDir = wrapper.get('[data-test="mobile-sort-direction"]')
+    expect(sortDir.classes()).toContain('max-md:h-11')
+    expect(sortDir.classes()).toContain('max-md:w-11')
+
+    const card = wrapper.get('[data-mobile-card]')
+    expect(card.attributes('data-selected')).toBe('true')
+    expect(card.findAll('[data-field]')).toHaveLength(5)
+    expect(card.find('[data-field="c6"]').exists()).toBe(false)
+
+    await card.get('[data-test="mobile-card-toggle-more"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(card.findAll('[data-field]')).toHaveLength(7)
+    expect(card.find('[data-field="c7"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
 })

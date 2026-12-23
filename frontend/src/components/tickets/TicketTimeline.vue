@@ -161,8 +161,12 @@ defineExpose({ scrollToBottom, capturePosition, restorePosition })
 .timeline-self .timeline-author-badge { color: var(--signal-accent); border-color: color-mix(in srgb, var(--signal-accent) 40%, var(--signal-line)); }
 .timeline-author strong { font-size: 12px; font-weight: 600; color: var(--signal-text); }
 .timeline-author span:not(.timeline-author-badge) { font-size: 11px; color: var(--signal-muted); }
-.timeline-recall-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; color: var(--signal-muted); font-size: 11px; line-height: 1.4; cursor: pointer; transition: color 140ms ease, background-color 140ms ease; }
-.timeline-recall-btn:hover, .timeline-recall-btn:focus-visible { color: var(--color-error, #dc2626); background: color-mix(in srgb, var(--color-error, #dc2626) 10%, transparent); outline: none; }
+.timeline-recall-btn { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; color: var(--signal-muted); font-size: 11px; line-height: 1.4; cursor: pointer; transition: color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.timeline-recall-btn:focus-visible,
+.timeline-recall-btn:active { color: var(--color-error, #dc2626); background: color-mix(in srgb, var(--color-error, #dc2626) 10%, transparent); outline: none; }
+@media (hover: hover) and (pointer: fine) {
+  .timeline-recall-btn:hover { color: var(--color-error, #dc2626); background: color-mix(in srgb, var(--color-error, #dc2626) 10%, transparent); }
+}
 .timeline-attachments { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 8px; }
 .timeline-entry time { display: block; margin-top: 8px; color: var(--signal-muted); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .timeline-self .timeline-message time { text-align: right; }

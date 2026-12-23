@@ -342,4 +342,34 @@ describe('DateRangePicker refreshActivePreset', () => {
     expect(wrapper.emitted('change')).toBeUndefined()
     wrapper.unmount()
   })
+
+  it('opens a mobile bottom sheet preserving date-range data-test hooks on <=639px viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+    try {
+      const wrapper = mount(DateRangePicker, {
+        attachTo: document.body,
+        props: { startDate: '2026-05-01', endDate: '2026-05-03' },
+        global: { stubs: { Icon: true } },
+      })
+      await openPicker(wrapper)
+      expect(document.body.querySelector('[data-test="date-range-panel"]')).not.toBeNull()
+      expect(bodyFindAll('[data-test="date-range-preset"]').length).toBeGreaterThan(0)
+      await applyButton().trigger('click')
+      await flushPromises()
+      expect(wrapper.emitted('change')).toHaveLength(1)
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
 })

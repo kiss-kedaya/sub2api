@@ -32,10 +32,10 @@
         data-test="mobile-list-toolbar"
       >
         <!-- 手机端卡片没有表头，补一个排序条：选字段 + 切升降序，和服务端/本地排序共用同一套状态 -->
-        <div v-if="sortableColumns.length > 0" class="flex min-w-0 items-center gap-1.5" data-test="mobile-sort-bar">
+        <div v-if="sortableColumns.length > 0" class="flex min-w-0 flex-1 items-center gap-2" data-test="mobile-sort-bar">
           <span class="shrink-0 text-xs font-medium text-muted">{{ t('common.sortBy') }}</span>
           <Select
-            class="w-36"
+            class="flex-1 min-w-0 max-w-44"
             :model-value="sortKey || ''"
             :options="mobileSortOptions"
             :placeholder="t('common.sortBy')"
@@ -45,7 +45,7 @@
             color="neutral"
             variant="outline"
             square
-            class="shrink-0 justify-center max-md:h-[38px] max-md:w-[38px]"
+            class="shrink-0 justify-center max-md:h-11 max-md:w-11"
             :icon="sortOrder === 'desc' ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-narrow-wide'"
             :disabled="!sortKey"
             :title="sortOrder === 'asc' ? t('common.sortAscending') : t('common.sortDescending')"
@@ -66,7 +66,9 @@
       <div
         v-for="(row, index) in sortedData"
         :key="resolveRowKey(row, index)"
-        class="rounded-xl bg-default p-3.5 ring ring-default transition-colors sm:rounded-lg sm:p-4"
+        data-mobile-card=""
+        :data-selected="selectable && isRowSelected(row, index) ? 'true' : undefined"
+        class="rounded-xl bg-default p-4 ring ring-default transition-colors sm:rounded-lg"
         :class="{
           'cursor-pointer': clickableRows,
           'bg-elevated/50 ring-accented': selectable && isRowSelected(row, index)
@@ -92,7 +94,7 @@
               />
             </div>
             <div
-              v-for="column in dataColumns"
+              v-for="column in visibleMobileColumns(row, index)"
               :key="column.key"
               :data-field="column.key"
               class="flex min-w-0 items-start justify-between gap-4"
@@ -105,6 +107,21 @@
                   {{ column.formatter ? column.formatter(row[column.key], row) : row[column.key] }}
                 </slot>
               </div>
+            </div>
+            <div v-if="hiddenMobileColumnCount > 0" class="pt-1">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                block
+                class="min-h-11 justify-center text-xs text-muted"
+                :trailing-icon="isMobileCardExpanded(row, index) ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+                :aria-expanded="isMobileCardExpanded(row, index) ? 'true' : 'false'"
+                data-test="mobile-card-toggle-more"
+                @click.stop="toggleMobileCardExpanded(row, index)"
+              >
+                {{ isMobileCardExpanded(row, index) ? t('common.collapse') : `${t('common.expand')} (+${hiddenMobileColumnCount})` }}
+              </UButton>
             </div>
             <div v-if="hasActionsColumn" class="border-t border-default pt-3">
               <slot name="cell-actions" :row="row" :value="row['actions']" :expanded="actionsExpanded"></slot>
@@ -658,6 +675,22 @@ const resolveStableRowKey = (row: any): string | number | undefined => {
 const resolveRowKey = (row: any, index: number) => resolveStableRowKey(row) ?? index
 
 const dataColumns = computed(() => props.columns.filter((column) => column.key !== 'actions'))
+const MOBILE_PRIMARY_COLUMN_LIMIT = 5
+const expandedMobileCardKeys = ref(new Set<string | number>())
+const hiddenMobileColumnCount = computed(() => Math.max(0, dataColumns.value.length - MOBILE_PRIMARY_COLUMN_LIMIT))
+const isMobileCardExpanded = (row: any, index: number) =>
+  expandedMobileCardKeys.value.has(resolveRowKey(row, index))
+const toggleMobileCardExpanded = (row: any, index: number) => {
+  const key = resolveRowKey(row, index)
+  const next = new Set(expandedMobileCardKeys.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expandedMobileCardKeys.value = next
+}
+const visibleMobileColumns = (row: any, index: number) =>
+  hiddenMobileColumnCount.value === 0 || isMobileCardExpanded(row, index)
+    ? dataColumns.value
+    : dataColumns.value.slice(0, MOBILE_PRIMARY_COLUMN_LIMIT)
 const columnsSignature = computed(() =>
   props.columns.map((column) => `${column.key}:${column.sortable ? '1' : '0'}`).join('|')
 )

@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createI18n } from 'vue-i18n'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 
 // The tooltip renders through a Nuxt UI popover: it is mounted only while open (closed = absent).
@@ -176,5 +177,74 @@ describe('HelpTooltip', () => {
     await flushPromises()
     expect(getTooltipElement().textContent?.trim()).toBe('named content body')
     namedWrapper.unmount()
+  })
+
+  it('defaults to auto trigger so touch/click pins it open and buffers mouse pointer hover by 300ms/200ms', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      props: { content: 'buffered details' },
+    })
+
+    // Default trigger is now 'auto': button with 44px coarse hit expansion is rendered.
+    const btn = wrapper.get('button[data-hint-trigger]')
+    expect(btn.classes()).toContain("[@media(pointer:coarse)]:after:-inset-3")
+
+    // Mouse pointer hover opens after 300ms delay.
+    const trigger = wrapper.get('.group')
+    await trigger.trigger('pointerenter', { pointerType: 'mouse' })
+    await trigger.trigger('mouseenter')
+    vi.advanceTimersByTime(299)
+    await flushPromises()
+    expect(isOpen()).toBe(false)
+
+    vi.advanceTimersByTime(1)
+    await flushPromises()
+    expect(isOpen()).toBe(true)
+
+    // Pointer leaving starts a 200ms close buffer; moving into the tooltip cancels close.
+    await trigger.trigger('pointerleave', { pointerType: 'mouse', relatedTarget: null })
+    await trigger.trigger('mouseleave', { relatedTarget: null })
+    vi.advanceTimersByTime(150)
+    await flushPromises()
+    expect(isOpen()).toBe(true)
+
+    const tooltip = getTooltipElement()
+    tooltip.dispatchEvent(new Event('pointerenter'))
+    vi.advanceTimersByTime(300)
+    await flushPromises()
+    expect(isOpen()).toBe(true)
+
+    // Leaving tooltip finally closes after 200ms.
+    tooltip.dispatchEvent(Object.assign(new MouseEvent('pointerleave', { relatedTarget: null }), { pointerType: 'mouse' }))
+    vi.advanceTimersByTime(200)
+    await flushPromises()
+    expect(isOpen()).toBe(false)
+
+    // Click still pins it open on touch devices.
+    await trigger.trigger('click')
+    await flushPromises()
+    expect(isOpen()).toBe(true)
+
+    vi.useRealTimers()
+    wrapper.unmount()
+  })
+
+  it('uses localized common.close aria-label when vue-i18n is installed', async () => {
+    const i18n = createI18n({
+      legacy: false,
+      locale: 'zh',
+      messages: { zh: { common: { close: '关闭', info: '信息' } } },
+    })
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      props: { content: '详情', trigger: 'click' },
+      global: { plugins: [i18n] },
+    })
+
+    await wrapper.get('.group').trigger('click')
+    await flushPromises()
+    expect(getTooltipElement().querySelector('button[aria-label="关闭"]')).not.toBeNull()
+    wrapper.unmount()
   })
 })

@@ -5,6 +5,7 @@
       color="neutral"
       variant="ghost"
       square
+      class="max-md:min-h-11 max-md:min-w-11"
       :aria-label="t('announcements.title')"
       @click="() => openModal()"
     >
@@ -18,7 +19,7 @@
       v-model:open="isModalOpen"
       :title="t('announcements.title')"
       :description="activeUnreadCount > 0 ? `${activeUnreadCount} ${t('announcements.unread')}` : undefined"
-      :ui="{ header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1' }"
+      :ui="{ content: 'max-w-[min(28rem,100vw)]', header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1', body: 'pb-[max(1.5rem,env(safe-area-inset-bottom))]' }"
     >
       <template #actions>
         <UButton
@@ -233,7 +234,7 @@
     <UModal
       v-model:open="detailModalOpen"
       :title="selectedAnnouncement?.title"
-      :ui="{ content: 'sm:max-w-3xl', header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1', body: 'max-h-[60dvh] overflow-y-auto', footer: 'justify-between gap-3' }"
+      :ui="{ content: 'max-w-[calc(100vw-2rem)] sm:max-w-3xl', header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1', body: 'max-h-[60dvh] overflow-y-auto', footer: 'flex-wrap justify-between gap-3 max-sm:pb-[max(0.875rem,env(safe-area-inset-bottom))]' }"
       @after:leave="onDetailClosed"
     >
       <template #description>

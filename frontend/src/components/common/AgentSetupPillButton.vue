@@ -276,9 +276,9 @@ onUnmounted(() => {
   cursor: pointer;
   white-space: nowrap;
   transition:
-    background 180ms ease,
-    border-color 180ms ease,
-    color 180ms ease,
+    background 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    border-color 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    color 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
     box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -290,14 +290,16 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-.agent-onboard-pill:hover {
-  background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
-  border-color: rgb(37 99 235 / 0.38);
-  transform: translateY(-1.5px);
-  box-shadow:
-    0 1px 0 rgb(255 255 255 / 0.95) inset,
-    0 4px 12px rgb(37 99 235 / 0.1),
-    0 10px 22px -6px rgb(15 23 42 / 0.12);
+@media (hover: hover) and (pointer: fine) {
+  .agent-onboard-pill:hover {
+    background: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
+    border-color: rgb(37 99 235 / 0.38);
+    transform: translateY(-1.5px);
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.95) inset,
+      0 4px 12px rgb(37 99 235 / 0.1),
+      0 10px 22px -6px rgb(15 23 42 / 0.12);
+  }
 }
 
 .agent-onboard-pill:active {
@@ -335,13 +337,15 @@ html.dark .agent-onboard-pill {
     0 6px 16px -4px rgb(0 0 0 / 0.36);
 }
 
-html.dark .agent-onboard-pill:hover {
-  border-color: rgb(96 165 250 / 0.48);
-  background: linear-gradient(180deg, rgb(41 48 61 / 0.98) 0%, rgb(29 34 44 / 1) 100%);
-  box-shadow:
-    0 1px 0 rgb(255 255 255 / 0.12) inset,
-    0 4px 16px rgb(59 130 246 / 0.18),
-    0 10px 24px -6px rgb(0 0 0 / 0.52);
+@media (hover: hover) and (pointer: fine) {
+  html.dark .agent-onboard-pill:hover {
+    border-color: rgb(96 165 250 / 0.48);
+    background: linear-gradient(180deg, rgb(41 48 61 / 0.98) 0%, rgb(29 34 44 / 1) 100%);
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.12) inset,
+      0 4px 16px rgb(59 130 246 / 0.18),
+      0 10px 24px -6px rgb(0 0 0 / 0.52);
+  }
 }
 
 html.dark .agent-onboard-pill:active {
@@ -401,7 +405,7 @@ html.dark .agent-onboard-pill[data-copied='1'] {
   display: block;
   transition:
     transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1),
-    opacity 180ms ease;
+    opacity 180ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
 .agent-onboard-pill__icon--opencode {
@@ -419,20 +423,22 @@ html.dark .agent-onboard-pill[data-copied='1'] {
   height: 16px;
 }
 
-.agent-onboard-pill:hover .agent-onboard-pill__icon {
-  transform: translateY(-2.5px) scale(1.06);
-}
+@media (hover: hover) and (pointer: fine) {
+  .agent-onboard-pill:hover .agent-onboard-pill__icon {
+    transform: translateY(-2.5px) scale(1.06);
+  }
 
-.agent-onboard-pill:hover .agent-onboard-pill__icon:nth-child(2) {
-  transition-delay: 38ms;
-}
+  .agent-onboard-pill:hover .agent-onboard-pill__icon:nth-child(2) {
+    transition-delay: 38ms;
+  }
 
-.agent-onboard-pill:hover .agent-onboard-pill__icon:nth-child(3) {
-  transition-delay: 76ms;
-}
+  .agent-onboard-pill:hover .agent-onboard-pill__icon:nth-child(3) {
+    transition-delay: 76ms;
+  }
 
-.agent-onboard-pill:hover .agent-onboard-pill__icon:nth-child(4) {
-  transition-delay: 114ms;
+  .agent-onboard-pill:hover .agent-onboard-pill__icon:nth-child(4) {
+    transition-delay: 114ms;
+  }
 }
 
 .agent-onboard-pill:active .agent-onboard-pill__icon {
@@ -482,7 +488,7 @@ html.dark .agent-onboard-pill[data-copied='1'] {
   opacity: 0;
   transform: translateX(var(--agent-tip-x)) translateY(var(--agent-tip-y));
   transition:
-    opacity 160ms ease,
+    opacity 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
     transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -516,15 +522,15 @@ html.dark .agent-onboard-pill__tip {
   --agent-tip-y: -4px;
 }
 
-.agent-onboard-pill:hover .agent-onboard-pill__tip,
 .agent-onboard-pill:focus-visible .agent-onboard-pill__tip {
   opacity: 1;
   --agent-tip-y: 0;
 }
 
-@media (hover: none) {
+@media (hover: hover) and (pointer: fine) {
   .agent-onboard-pill:hover .agent-onboard-pill__tip {
-    opacity: 0;
+    opacity: 1;
+    --agent-tip-y: 0;
   }
 }
 
@@ -594,11 +600,16 @@ html.dark .agent-onboard-pill__tip {
     transition: none !important;
   }
 
-  .agent-onboard-pill:hover,
   .agent-onboard-pill:active,
-  .agent-onboard-pill:hover .agent-onboard-pill__icon,
   .agent-onboard-pill:active .agent-onboard-pill__icon {
     transform: none !important;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .agent-onboard-pill:hover,
+    .agent-onboard-pill:hover .agent-onboard-pill__icon {
+      transform: none !important;
+    }
   }
 }
 </style>

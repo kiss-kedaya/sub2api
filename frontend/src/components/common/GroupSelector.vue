@@ -10,7 +10,7 @@
         :filter-fields="['label', 'searchText']"
         :placeholder="t('common.selectedCount', { count: 0 })"
         class="w-full"
-        :ui="{ base: 'min-h-10 rounded-xl py-1', content: 'z-50 min-w-72' }"
+        :ui="{ base: 'min-h-10 max-md:min-h-11 rounded-[calc(var(--ui-radius)*2.5)] py-1', content: 'z-[60] min-w-72 max-w-[calc(100vw-2rem)]' }"
         data-test="group-selector"
         @update:model-value="handleSelect"
       >

@@ -183,4 +183,51 @@ describe('BaseDialog', () => {
     expect(document.body.querySelector('[data-test="dialog-draft-notice"]')).toBeNull()
     wrapper.unmount()
   })
+
+  it('defaults to sheet mobileVariant and exposes center override plus scrolled header state', async () => {
+    const wrapper = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Mobile Sheet' },
+      slots: { default: '<div style="height: 2000px">long</div>' }
+    })
+    await flushPromises()
+
+    const overlay = document.body.querySelector<HTMLElement>('.modal-overlay')!
+    expect(overlay.getAttribute('data-mobile-variant')).toBe('sheet')
+    expect(overlay.getAttribute('data-scrolled')).toBeNull()
+
+    const body = document.body.querySelector<HTMLElement>('.base-dialog-body')!
+    body.scrollTop = 48
+    body.dispatchEvent(new Event('scroll'))
+    await flushPromises()
+    expect(overlay.getAttribute('data-scrolled')).toBe('true')
+
+    await wrapper.setProps({ mobileVariant: 'center' })
+    await flushPromises()
+    expect(overlay.getAttribute('data-mobile-variant')).toBe('center')
+    wrapper.unmount()
+  })
+
+  it('prioritizes [data-autofocus] and first body form input over the header close button', async () => {
+    const formDialog = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Edit' },
+      slots: { default: '<input id="first-field" /><button type="button">Action</button>' }
+    })
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('first-field')
+    formDialog.unmount()
+
+    const autoFocusDialog = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Confirm' },
+      slots: {
+        default: '<input id="secondary-field" />',
+        footer: '<button id="cancel-btn" data-autofocus>Cancel</button><button id="ok-btn">OK</button>'
+      }
+    })
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('cancel-btn')
+    autoFocusDialog.unmount()
+  })
 })

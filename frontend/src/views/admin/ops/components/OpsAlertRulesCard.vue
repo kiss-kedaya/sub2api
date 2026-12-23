@@ -684,7 +684,7 @@ function cancelDelete() {
     </div>
 
     <div v-else class="max-h-[520px] overflow-hidden rounded-xl border border-default">
-      <div class="max-h-[520px] overflow-y-auto overscroll-contain">
+      <div class="max-h-[520px] overflow-x-auto overflow-y-auto overscroll-contain">
         <div v-if="!isDesktopViewport" class="divide-y divide-muted">
           <div v-for="row in sortedRules" :key="row.id" class="space-y-2 p-4">
             <div class="flex items-start justify-between gap-2">

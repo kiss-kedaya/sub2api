@@ -43,4 +43,34 @@ describe('TimeWheelPicker', () => {
     await flushPromises()
     expect(panelButtons()).toHaveLength(0)
   })
+
+  it('renders a bottom sheet with 44px wheel rows on <=639px viewports', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia
+    try {
+      const wrapper = mount(TimeWheelPicker, {
+        attachTo: document.body,
+        props: { modelValue: '08:30', label: 'Start time' },
+        global: { plugins: [i18n] },
+      })
+      await wrapper.get('[data-test="time-wheel-trigger"]').trigger('click')
+      await flushPromises()
+      const hourTen = panelButtons().find((b) => b.text() === '10')
+      expect(hourTen).toBeTruthy()
+      expect(hourTen!.classes()).toContain('min-h-11')
+      await hourTen!.trigger('click')
+      expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['10:30'])
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
 })

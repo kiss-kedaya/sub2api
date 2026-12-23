@@ -1,12 +1,12 @@
 <template>
   <div v-if="!isSubsite" class="relative">
     <!-- Admin: Full version badge with dropdown -->
-    <UPopover v-if="canManageSystem" v-model:open="dropdownOpen" :content="{ align: 'start' }">
+    <UPopover v-if="canManageSystem" v-model:open="dropdownOpen" :content="{ align: 'start', collisionPadding: 8 }" :ui="{ content: 'max-w-[calc(100vw-2rem)]' }">
       <UButton
         :color="hasUpdate ? 'warning' : 'neutral'"
         variant="soft"
         size="xs"
-        class="gap-1.5 font-medium tabular-nums"
+        class="gap-1.5 font-medium tabular-nums [@media(pointer:coarse)]:min-h-11 max-sm:min-h-11"
         :title="hasUpdate ? t('version.updateAvailable') : t('version.upToDate')"
       >
         <span v-if="currentVersion">{{ displayCurrentVersion }}</span>
@@ -17,7 +17,7 @@
 
       <template #content>
         <div
-          class="whitespace-normal"
+          class="whitespace-normal max-w-[calc(100vw-2rem)]"
           :class="rollbackPanelOpen && isReleaseBuild ? 'w-80' : 'w-64'"
         >
           <!-- Header with refresh button -->
@@ -28,6 +28,7 @@
               variant="ghost"
               size="xs"
               icon="i-lucide-refresh-cw"
+              class="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 max-sm:min-h-11 max-sm:min-w-11 justify-center"
               :ui="{ leadingIcon: loading ? 'animate-spin' : '' }"
               :disabled="loading"
               :title="t('version.refresh')"

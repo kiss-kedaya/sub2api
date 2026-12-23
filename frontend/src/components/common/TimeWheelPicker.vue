@@ -1,12 +1,12 @@
 <template>
   <div class="relative">
-    <UPopover v-model:open="open" :content="{ align: 'start' }" :ui="{ content: 'z-50' }">
+    <UPopover v-if="!isMobileSheet" v-model:open="open" :content="{ align: 'start', collisionPadding: 8 }" :ui="{ content: 'z-50' }">
       <UButton
         color="neutral"
         variant="outline"
         block
         trailing-icon="i-lucide-chevron-down"
-        class="justify-between font-normal tabular-nums"
+        class="justify-between font-normal tabular-nums max-md:min-h-11"
         :class="value ? 'text-highlighted' : 'text-dimmed'"
         :disabled="disabled"
         :aria-label="label || undefined"
@@ -27,7 +27,7 @@
                 :variant="h - 1 === hour ? 'soft' : 'ghost'"
                 size="sm"
                 block
-                class="snap-center justify-center tabular-nums"
+                class="snap-center justify-center tabular-nums [@media(pointer:coarse)]:min-h-11"
                 :class="h - 1 === hour ? 'font-semibold' : 'text-muted'"
                 @click="pickHour(h - 1)"
               >
@@ -42,7 +42,7 @@
                 :variant="m === minute ? 'soft' : 'ghost'"
                 size="sm"
                 block
-                class="snap-center justify-center tabular-nums"
+                class="snap-center justify-center tabular-nums [@media(pointer:coarse)]:min-h-11"
                 :class="m === minute ? 'font-semibold' : 'text-muted'"
                 @click="pickMinute(m)"
               >
@@ -63,12 +63,88 @@
         </div>
       </template>
     </UPopover>
+
+    <!-- Mobile (<=639px) bottom sheet with 44px touch wheel rows and safe-area footer -->
+    <template v-else>
+      <UButton
+        color="neutral"
+        variant="outline"
+        block
+        trailing-icon="i-lucide-chevron-down"
+        class="min-h-11 justify-between font-normal tabular-nums"
+        :class="value ? 'text-highlighted' : 'text-dimmed'"
+        :disabled="disabled"
+        :aria-label="label || undefined"
+        data-test="time-wheel-trigger"
+        @click="!disabled && (open = !open)"
+      >
+        <span>{{ value || '--:--' }}</span>
+      </UButton>
+
+      <UDrawer
+        v-model:open="open"
+        :title="label || value || '--:--'"
+        :ui="{
+          overlay: 'z-[70]',
+          content: 'z-[70] max-h-[80dvh]',
+          body: 'p-4',
+          footer: 'border-t border-default bg-default px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+        }"
+      >
+        <template #body>
+          <div data-test="time-wheel-panel">
+            <div class="flex gap-3">
+              <div ref="hourCol" class="max-h-56 flex-1 snap-y snap-mandatory overflow-y-auto overscroll-contain">
+                <UButton
+                  v-for="h in 24"
+                  :key="h"
+                  :color="h - 1 === hour ? 'primary' : 'neutral'"
+                  :variant="h - 1 === hour ? 'soft' : 'ghost'"
+                  block
+                  class="min-h-11 snap-center justify-center text-base tabular-nums"
+                  :class="h - 1 === hour ? 'font-semibold' : 'text-muted'"
+                  @click="pickHour(h - 1)"
+                >
+                  {{ pad(h - 1) }}
+                </UButton>
+              </div>
+              <div ref="minuteCol" class="max-h-56 flex-1 snap-y snap-mandatory overflow-y-auto overscroll-contain">
+                <UButton
+                  v-for="m in minuteOptions"
+                  :key="m"
+                  :color="m === minute ? 'primary' : 'neutral'"
+                  :variant="m === minute ? 'soft' : 'ghost'"
+                  block
+                  class="min-h-11 snap-center justify-center text-base tabular-nums"
+                  :class="m === minute ? 'font-semibold' : 'text-muted'"
+                  @click="pickMinute(m)"
+                >
+                  {{ pad(m) }}
+                </UButton>
+              </div>
+            </div>
+          </div>
+        </template>
+
+        <template #footer>
+          <UButton
+            color="primary"
+            variant="solid"
+            block
+            class="min-h-11 justify-center"
+            :label="doneLabel"
+            @click="open = false"
+          />
+        </template>
+      </UDrawer>
+    </template>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useMediaQuery } from '@vueuse/core'
 
 const props = withDefaults(
   defineProps<{
@@ -82,6 +158,9 @@ const props = withDefaults(
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
 const { t } = useI18n()
+const narrowScreen = useMediaQuery('(max-width: 639px)')
+const wideScreen = useMediaQuery('(min-width: 640px)')
+const isMobileSheet = computed(() => narrowScreen.value && !wideScreen.value)
 const hourCol = ref<HTMLElement | null>(null)
 const minuteCol = ref<HTMLElement | null>(null)
 const open = ref(false)

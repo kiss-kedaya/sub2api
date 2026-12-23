@@ -311,71 +311,75 @@
       </section>
     </div>
 
-    <UModal
-      v-model:open="showRedeemResult"
+    <BaseDialog
+      :show="showRedeemResult"
       :title="t('redeem.redeemSuccess')"
       :description="t('redeem.resultDescription')"
-      :ui="{ header: 'pe-14 sm:pe-14', wrapper: 'min-w-0 flex-1' }"
-      data-testid="redeem-result-modal"
+      width="normal"
+      close-on-click-outside
+      @close="showRedeemResult = false"
     >
-      <template #body>
-        <div v-if="redeemResult" data-testid="redeem-result-modal-content" class="space-y-4">
-          <UAlert color="success" variant="subtle" icon="i-lucide-circle-check">
-            <template #description>
-              <div v-if="redeemResult.type === 'balance'" class="space-y-2">
-                <p class="font-semibold tabular-nums">
-                  {{ t(redeemResult.value >= 0 ? 'redeem.balanceChange' : 'redeem.balanceDeducted') }}:
-                  {{ formatSignedCurrency(redeemResult.value) }}
-                </p>
-                <p v-if="redeemBalanceAfter !== null" class="text-sm">
-                  {{ t('redeem.newBalance') }}:
-                  <span class="font-semibold tabular-nums">${{ redeemBalanceAfter.toFixed(2) }}</span>
-                </p>
-              </div>
-              <div v-else-if="redeemResult.type === 'concurrency'" class="space-y-2">
-                <p class="font-semibold tabular-nums">
-                  {{ t(redeemConcurrencyChange >= 0 ? 'redeem.concurrencyChange' : 'redeem.concurrencyReduced') }}:
-                  {{ formatSignedNumber(redeemConcurrencyChange) }} {{ t('redeem.concurrentRequests') }}
-                </p>
-                <p v-if="redeemConcurrencyAfter !== null" class="text-sm">
-                  {{ t('redeem.newConcurrency') }}:
-                  <span class="font-semibold tabular-nums">{{ redeemConcurrencyAfter }} {{ t('redeem.requests') }}</span>
-                </p>
-              </div>
-              <div v-else-if="redeemResult.type === 'subscription'" class="space-y-2">
-                <p class="font-semibold">
-                  {{ t(redeemResult.validity_days != null && redeemResult.validity_days < 0 ? 'redeem.subscriptionUpdated' : 'redeem.subscriptionAssigned') }}
-                </p>
-                <p v-if="redeemResult.group?.name" class="text-sm">{{ redeemResult.group.name }}</p>
-                <p v-else-if="redeemResult.group_id != null" class="text-sm text-muted">
-                  {{ t('redeem.subscriptionGroup') }} #{{ redeemResult.group_id }}
-                </p>
-                <p v-if="redeemSubscriptionDays" class="text-sm text-muted">
-                  {{ t(redeemSubscriptionDays < 0 ? 'redeem.subscriptionDaysReduced' : 'redeem.subscriptionDays', { days: Math.abs(redeemSubscriptionDays) }) }}
-                </p>
-              </div>
-              <div v-else-if="isBonusRedeemType(redeemResult.type)" class="space-y-2">
-                <p class="font-semibold tabular-nums">
-                  {{ t('redeem.bonusAdded') }}:
-                  {{ formatSignedCurrency(redeemResult.value) }}
-                </p>
-                <p v-if="redeemSubsiteBonusAfter !== null" class="text-sm">
-                  {{ t('redeem.newBonusBalance') }}:
-                  <span class="font-semibold tabular-nums">${{ redeemSubsiteBonusAfter.toFixed(2) }}</span>
-                </p>
-                <p class="text-xs text-muted">{{ t('redeem.bonusIsolationBanner') }}</p>
-              </div>
-              <p v-else class="font-medium">{{ t('redeem.resultRecorded') }}</p>
-            </template>
-          </UAlert>
-        </div>
-      </template>
+      <div v-if="redeemResult" data-testid="redeem-result-modal-content" class="space-y-4">
+        <UAlert color="success" variant="subtle" icon="i-lucide-circle-check">
+          <template #description>
+            <div v-if="redeemResult.type === 'balance'" class="space-y-2">
+              <p class="font-semibold tabular-nums">
+                {{ t(redeemResult.value >= 0 ? 'redeem.balanceChange' : 'redeem.balanceDeducted') }}:
+                {{ formatSignedCurrency(redeemResult.value) }}
+              </p>
+              <p v-if="redeemBalanceAfter !== null" class="text-sm">
+                {{ t('redeem.newBalance') }}:
+                <span class="font-semibold tabular-nums">${{ redeemBalanceAfter.toFixed(2) }}</span>
+              </p>
+            </div>
+            <div v-else-if="redeemResult.type === 'concurrency'" class="space-y-2">
+              <p class="font-semibold tabular-nums">
+                {{ t(redeemConcurrencyChange >= 0 ? 'redeem.concurrencyChange' : 'redeem.concurrencyReduced') }}:
+                {{ formatSignedNumber(redeemConcurrencyChange) }} {{ t('redeem.concurrentRequests') }}
+              </p>
+              <p v-if="redeemConcurrencyAfter !== null" class="text-sm">
+                {{ t('redeem.newConcurrency') }}:
+                <span class="font-semibold tabular-nums">{{ redeemConcurrencyAfter }} {{ t('redeem.requests') }}</span>
+              </p>
+            </div>
+            <div v-else-if="redeemResult.type === 'subscription'" class="space-y-2">
+              <p class="font-semibold">
+                {{ t(redeemResult.validity_days != null && redeemResult.validity_days < 0 ? 'redeem.subscriptionUpdated' : 'redeem.subscriptionAssigned') }}
+              </p>
+              <p v-if="redeemResult.group?.name" class="text-sm">{{ redeemResult.group.name }}</p>
+              <p v-else-if="redeemResult.group_id != null" class="text-sm text-muted">
+                {{ t('redeem.subscriptionGroup') }} #{{ redeemResult.group_id }}
+              </p>
+              <p v-if="redeemSubscriptionDays" class="text-sm text-muted">
+                {{ t(redeemSubscriptionDays < 0 ? 'redeem.subscriptionDaysReduced' : 'redeem.subscriptionDays', { days: Math.abs(redeemSubscriptionDays) }) }}
+              </p>
+            </div>
+            <div v-else-if="isBonusRedeemType(redeemResult.type)" class="space-y-2">
+              <p class="font-semibold tabular-nums">
+                {{ t('redeem.bonusAdded') }}:
+                {{ formatSignedCurrency(redeemResult.value) }}
+              </p>
+              <p v-if="redeemSubsiteBonusAfter !== null" class="text-sm">
+                {{ t('redeem.newBonusBalance') }}:
+                <span class="font-semibold tabular-nums">${{ redeemSubsiteBonusAfter.toFixed(2) }}</span>
+              </p>
+              <p class="text-xs text-muted">{{ t('redeem.bonusIsolationBanner') }}</p>
+            </div>
+            <p v-else class="font-medium">{{ t('redeem.resultRecorded') }}</p>
+          </template>
+        </UAlert>
+      </div>
       <template #footer>
-        <UButton color="neutral" variant="outline" @click="showRedeemResult = false">
+        <UButton
+          color="neutral"
+          variant="outline"
+          class="max-sm:min-h-11 max-sm:w-full max-sm:justify-center"
+          @click="showRedeemResult = false"
+        >
           {{ t('common.close') }}
         </UButton>
       </template>
-    </UModal>
+    </BaseDialog>
   </AppLayout>
 </template>
 
@@ -391,6 +395,7 @@ import { useTeamsStore } from '@/stores/teams'
 import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
 import type { RedeemCode } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'

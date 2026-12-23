@@ -1,6 +1,7 @@
 <template>
   <div class="relative">
     <UPopover
+      v-if="!isMobileSheet"
       v-model:open="isOpen"
       :content="{ align: 'start', collisionPadding: 8 }"
       :ui="{ content: 'z-50 max-w-[calc(100vw-1rem)] overflow-hidden' }"
@@ -9,7 +10,7 @@
         color="neutral"
         variant="outline"
         icon="i-lucide-calendar"
-        :class="['group w-full max-w-full data-[state=open]:bg-elevated', triggerClass]"
+        :class="['group w-full max-w-full max-md:min-h-11 data-[state=open]:bg-elevated', triggerClass]"
         data-test="date-range-trigger"
       >
         <span class="truncate font-medium tabular-nums" :title="displayValue">{{ displayValue }}</span>
@@ -91,6 +92,109 @@
         </div>
       </template>
     </UPopover>
+
+    <!-- Mobile (<=639px) bottom sheet -->
+    <template v-else>
+      <UButton
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-calendar"
+        :class="['group w-full max-w-full min-h-11', isOpen && 'bg-elevated', triggerClass]"
+        data-test="date-range-trigger"
+        @click="isOpen = !isOpen"
+      >
+        <span class="truncate font-medium tabular-nums" :title="displayValue">{{ displayValue }}</span>
+        <template #trailing>
+          <UIcon
+            name="i-lucide-chevron-down"
+            :class="['size-5 shrink-0 text-dimmed transition-transform duration-200 ease-out', isOpen && 'rotate-180']"
+          />
+        </template>
+      </UButton>
+
+      <UDrawer
+        v-model:open="isOpen"
+        :title="t('dates.selectDateRange')"
+        :ui="{
+          overlay: 'z-[70]',
+          content: 'z-[70] max-h-[90dvh]',
+          body: 'flex min-h-0 flex-1 flex-col overflow-hidden p-0',
+          footer: 'border-t border-default bg-default px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+        }"
+      >
+        <template #body>
+          <div class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain divide-y divide-default" data-test="date-range-panel">
+            <div class="grid grid-cols-2 gap-1.5 p-3">
+              <UButton
+                v-for="preset in presets"
+                :key="preset.value"
+                color="neutral"
+                variant="ghost"
+                data-test="date-range-preset"
+                :aria-pressed="isPresetActive(preset) ? 'true' : 'false'"
+                :class="['min-h-11 justify-center', isPresetActive(preset) ? 'bg-elevated font-medium text-highlighted' : 'text-muted']"
+                :label="t(preset.labelKey)"
+                truncate
+                @click="selectPreset(preset)"
+              />
+            </div>
+
+            <div class="flex min-w-0 flex-col p-2">
+              <UCalendar
+                v-model="calendarRange"
+                v-model:placeholder="calendarPlaceholder"
+                range
+                class="mx-auto p-1"
+                :number-of-months="1"
+                :max-value="calendarMax"
+              />
+            </div>
+
+            <div class="flex flex-col gap-2.5 p-3">
+              <UFormField :label="t('dates.startDate')" class="min-w-0">
+                <UInput
+                  :type="includeTime ? 'datetime-local' : 'date'"
+                  :step="includeTime ? 1 : undefined"
+                  :aria-label="t('dates.startDate')"
+                  :model-value="localStartDate"
+                  :max="localEndDate || maximumDate"
+                  class="w-full"
+                  :ui="{ base: 'min-h-11 text-base' }"
+                  @update:model-value="setStart"
+                />
+              </UFormField>
+              <UFormField :label="t('dates.endDate')" class="min-w-0">
+                <UInput
+                  :type="includeTime ? 'datetime-local' : 'date'"
+                  :step="includeTime ? 1 : undefined"
+                  :aria-label="t('dates.endDate')"
+                  :model-value="localEndDate"
+                  :min="localStartDate"
+                  :max="maximumDate"
+                  class="w-full"
+                  :ui="{ base: 'min-h-11 text-base' }"
+                  @update:model-value="setEnd"
+                />
+              </UFormField>
+            </div>
+          </div>
+        </template>
+
+        <template #footer>
+          <div class="flex items-center gap-2">
+            <UButton
+              color="primary"
+              variant="solid"
+              class="min-h-11 flex-1 justify-center"
+              :label="t('dates.apply')"
+              :disabled="!validRange"
+              data-test="date-range-apply"
+              @click="apply"
+            />
+          </div>
+        </template>
+      </UDrawer>
+    </template>
   </div>
 </template>
 <script setup lang="ts">
@@ -322,6 +426,8 @@ function sameDay(a: string, b: string) {
 
 const calendarMax = computed(() => toCalendarDate(tomorrow.value))
 const wideScreen = useMediaQuery('(min-width: 640px)')
+const narrowScreen = useMediaQuery('(max-width: 639px)')
+const isMobileSheet = computed(() => narrowScreen.value && !wideScreen.value)
 const monthsShown = computed(() => (wideScreen.value ? 2 : 1))
 // shallowRef keeps the CalendarDate class type (ref would unwrap it); dates are replaced, never mutated.
 const calendarPlaceholder = shallowRef<CalendarDate>(calendarToday(getLocalTimeZone()))

@@ -12,9 +12,9 @@
     :content="{ onCloseAutoFocus: restorePageSearch }"
     :placeholder="t('commandPalette.placeholder')"
     :ui="{
-      modal: 'console-palette rounded-2xl sm:max-w-2xl sm:h-[32rem]',
+      modal: 'console-palette rounded-2xl max-sm:top-4 max-sm:translate-y-0 max-sm:max-h-[calc(100dvh-2rem)] max-sm:w-[calc(100vw-2rem)] sm:max-w-2xl sm:h-[32rem]',
       root: 'flex-1',
-      content: 'flex-1',
+      content: 'flex-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]',
       group: 'p-2',
       label: 'px-2 py-2 text-muted font-medium',
       item: 'min-h-11 sm:min-h-10 items-center gap-3 px-2.5 before:rounded-lg',
@@ -30,7 +30,7 @@
           color="neutral"
           variant="ghost"
           icon="i-lucide-circle-x"
-          class="size-9 justify-center rounded-lg"
+          class="size-11 sm:size-9 justify-center rounded-lg"
           :aria-label="t('commandPalette.clearSearch')"
           data-test="palette-clear-input"
           @click="clearQuery"
@@ -39,7 +39,7 @@
           color="neutral"
           variant="ghost"
           icon="i-lucide-x"
-          class="size-9 justify-center rounded-lg"
+          class="size-11 sm:size-9 justify-center rounded-lg"
           :aria-label="t('common.close')"
           data-test="palette-close"
           @click="open = false"
