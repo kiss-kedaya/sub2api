@@ -222,12 +222,57 @@ describe('BaseDialog', () => {
       attachTo: document.body,
       props: { show: true, title: 'Confirm' },
       slots: {
-        default: '<input id="secondary-field" />',
+        default: '<input id="hidden-field" style="display: none" /><input id="secondary-field" />',
         footer: '<button id="cancel-btn" data-autofocus>Cancel</button><button id="ok-btn">OK</button>'
       }
     })
     await flushPromises()
     expect(document.activeElement?.id).toBe('cancel-btn')
     autoFocusDialog.unmount()
+
+    const skipHiddenDialog = mount(BaseDialog, {
+      attachTo: document.body,
+      props: { show: true, title: 'Skip hidden' },
+      slots: {
+        default: '<div hidden><input id="ancestor-hidden" /></div><input id="css-hidden" style="display: none" /><input id="visible-field" />'
+      }
+    })
+    await flushPromises()
+    expect(document.activeElement?.id).toBe('visible-field')
+    skipHiddenDialog.unmount()
+  })
+
+  it('does not dismiss mobile sheet when touch gesture is cancelled', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+    try {
+      const wrapper = mount(BaseDialog, {
+        attachTo: document.body,
+        props: { show: true, title: 'Swipe cancel' }
+      })
+      await flushPromises()
+      const header = document.body.querySelector<HTMLElement>('.base-dialog-header')!
+      const makeTouchEvent = (type: string, y: number) =>
+        Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 100, clientY: y }] })
+
+      header.dispatchEvent(makeTouchEvent('touchstart', 10))
+      header.dispatchEvent(makeTouchEvent('touchmove', 140))
+      header.dispatchEvent(new Event('touchcancel', { bubbles: true }))
+      await flushPromises()
+
+      expect(wrapper.emitted('close')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
   })
 })

@@ -247,8 +247,21 @@ const focusableSelector =
 const formFieldSelector =
   'input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])'
 
-const isVisibleFocusable = (element: HTMLElement) =>
-  !element.hidden && element.getAttribute('aria-hidden') !== 'true' && !element.hasAttribute('disabled')
+const isVisibleFocusable = (element: HTMLElement) => {
+  if (element.hidden || element.hasAttribute('disabled') || element.getAttribute('aria-hidden') === 'true') {
+    return false
+  }
+  if (element.closest('[hidden], [aria-hidden="true"], [inert]')) {
+    return false
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(element)
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false
+    }
+  }
+  return true
+}
 
 const resolveInitialFocusTarget = (panel: HTMLElement): HTMLElement | null => {
   const explicit = Array.from(panel.querySelectorAll<HTMLElement>('[data-autofocus]')).find(isVisibleFocusable)
@@ -317,12 +330,16 @@ const onSheetTouchMove = (event: TouchEvent) => {
   sheetDragY.value = Math.min(dy, 280)
 }
 
-const finishSheetTouch = () => {
-  if (touchStartY === null) return
-  const dragged = sheetDragY.value
+const cancelSheetTouch = () => {
   touchStartY = null
   touchStartX = null
   sheetDragY.value = 0
+}
+
+const finishSheetTouch = () => {
+  if (touchStartY === null) return
+  const dragged = sheetDragY.value
+  cancelSheetTouch()
   if (dragged >= SHEET_DISMISS_THRESHOLD_PX && canSwipeDismissSheet()) {
     emit('close')
   }
@@ -337,13 +354,12 @@ const detachPanelListeners = () => {
     trackedHeaderEl.removeEventListener('touchstart', onSheetTouchStart)
     trackedHeaderEl.removeEventListener('touchmove', onSheetTouchMove)
     trackedHeaderEl.removeEventListener('touchend', finishSheetTouch)
-    trackedHeaderEl.removeEventListener('touchcancel', finishSheetTouch)
+    trackedHeaderEl.removeEventListener('touchcancel', cancelSheetTouch)
+    trackedHeaderEl.removeEventListener('pointercancel', cancelSheetTouch)
     trackedHeaderEl = null
   }
   bodyScrolled.value = false
-  sheetDragY.value = 0
-  touchStartY = null
-  touchStartX = null
+  cancelSheetTouch()
 }
 
 const attachPanelListeners = (panel: HTMLElement | null) => {
@@ -359,7 +375,8 @@ const attachPanelListeners = (panel: HTMLElement | null) => {
     trackedHeaderEl.addEventListener('touchstart', onSheetTouchStart, { passive: true })
     trackedHeaderEl.addEventListener('touchmove', onSheetTouchMove, { passive: true })
     trackedHeaderEl.addEventListener('touchend', finishSheetTouch, { passive: true })
-    trackedHeaderEl.addEventListener('touchcancel', finishSheetTouch, { passive: true })
+    trackedHeaderEl.addEventListener('touchcancel', cancelSheetTouch, { passive: true })
+    trackedHeaderEl.addEventListener('pointercancel', cancelSheetTouch, { passive: true })
   }
 }
 

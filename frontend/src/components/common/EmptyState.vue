@@ -20,7 +20,7 @@
     </template>
 
     <!-- Action -->
-    <template v-if="hasActions" #actions>
+    <template v-if="actionText || $slots.action || showResetAction" #actions>
       <div class="flex flex-wrap items-center justify-center gap-2">
         <UButton
           v-if="showResetAction"
@@ -52,12 +52,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { Component } from 'vue'
 
 const { t, te } = useI18n()
-const slots = useSlots()
 
 interface Props {
   icon?: Component | string
@@ -89,7 +88,6 @@ const resolvedResetText = computed(() => {
   if (props.resetText) return props.resetText
   return typeof te === 'function' && te('keys.clearFilters') ? t('keys.clearFilters') : t('common.reset')
 })
-const hasActions = computed(() => Boolean(props.actionText || slots.action || showResetAction.value))
 
 defineEmits(['action', 'reset'])
 </script>

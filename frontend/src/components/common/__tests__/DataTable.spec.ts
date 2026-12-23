@@ -680,6 +680,13 @@ describe('DataTable', () => {
     await wrapper.vm.$nextTick()
     expect(card.findAll('[data-field]')).toHaveLength(7)
     expect(card.find('[data-field="c7"]').exists()).toBe(true)
+
+    // Replacing data with a new page drops stale expanded keys.
+    await wrapper.setProps({
+      data: [{ id: 2, c1: 'n1', c2: 'n2', c3: 'n3', c4: 'n4', c5: 'n5', c6: 'n6', c7: 'n7' }]
+    })
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('[data-mobile-card]').findAll('[data-field]')).toHaveLength(5)
     wrapper.unmount()
   })
 })

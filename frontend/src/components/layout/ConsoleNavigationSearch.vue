@@ -14,6 +14,7 @@
     :ui="{
       modal: 'console-palette rounded-2xl max-sm:top-4 max-sm:translate-y-0 max-sm:max-h-[calc(100dvh-2rem)] max-sm:w-[calc(100vw-2rem)] sm:max-w-2xl sm:h-[32rem]',
       root: 'flex-1',
+      input: '[&>input]:max-sm:pe-28',
       content: 'flex-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]',
       group: 'p-2',
       label: 'px-2 py-2 text-muted font-medium',

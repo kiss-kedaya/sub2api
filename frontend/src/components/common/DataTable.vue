@@ -676,12 +676,19 @@ const resolveRowKey = (row: any, index: number) => resolveStableRowKey(row) ?? i
 
 const dataColumns = computed(() => props.columns.filter((column) => column.key !== 'actions'))
 const MOBILE_PRIMARY_COLUMN_LIMIT = 5
-const expandedMobileCardKeys = ref(new Set<string | number>())
+type MobileExpandKey = string | number | object
+const expandedMobileCardKeys = ref(new Set<MobileExpandKey>())
 const hiddenMobileColumnCount = computed(() => Math.max(0, dataColumns.value.length - MOBILE_PRIMARY_COLUMN_LIMIT))
+const resolveMobileExpandKey = (row: any, index: number): MobileExpandKey => {
+  const stableKey = resolveStableRowKey(row)
+  if (stableKey !== undefined) return stableKey
+  if (row !== null && typeof row === 'object') return row
+  return `idx:${index}`
+}
 const isMobileCardExpanded = (row: any, index: number) =>
-  expandedMobileCardKeys.value.has(resolveRowKey(row, index))
+  expandedMobileCardKeys.value.has(resolveMobileExpandKey(row, index))
 const toggleMobileCardExpanded = (row: any, index: number) => {
-  const key = resolveRowKey(row, index)
+  const key = resolveMobileExpandKey(row, index)
   const next = new Set(expandedMobileCardKeys.value)
   if (next.has(key)) next.delete(key)
   else next.add(key)
@@ -691,6 +698,23 @@ const visibleMobileColumns = (row: any, index: number) =>
   hiddenMobileColumnCount.value === 0 || isMobileCardExpanded(row, index)
     ? dataColumns.value
     : dataColumns.value.slice(0, MOBILE_PRIMARY_COLUMN_LIMIT)
+
+// Prune stale expanded card keys when rows are replaced (e.g. pagination or filter change).
+watch(
+  () => props.data,
+  (rows) => {
+    if (expandedMobileCardKeys.value.size === 0) return
+    const activeKeys = new Set<MobileExpandKey>(
+      (rows ?? []).map((row, idx) => resolveMobileExpandKey(row, idx))
+    )
+    const next = new Set<MobileExpandKey>()
+    for (const key of expandedMobileCardKeys.value) {
+      if (typeof key === 'string' && key.startsWith('idx:')) continue
+      if (activeKeys.has(key)) next.add(key)
+    }
+    expandedMobileCardKeys.value = next
+  }
+)
 const columnsSignature = computed(() =>
   props.columns.map((column) => `${column.key}:${column.sortable ? '1' : '0'}`).join('|')
 )

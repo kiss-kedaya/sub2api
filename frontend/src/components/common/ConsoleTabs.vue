@@ -114,7 +114,7 @@ watch(
   () => {
     void scrollActiveIntoView('[role="tab"][aria-selected="true"]')
   },
-  { flush: 'post' }
+  { immediate: true, flush: 'post' }
 )
 
 watch(
