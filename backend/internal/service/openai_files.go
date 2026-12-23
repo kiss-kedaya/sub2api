@@ -3,6 +3,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -49,6 +52,25 @@ const (
 	openAIFileStoreOpTimeout                = 3 * time.Second
 	openAIFileOrphanDeleteTimeout           = 5 * time.Second
 	openAIVideoPreferredModel               = "gpt-6.3-astra"
+
+	// OpenAIFileStorageModeUpstreamPassthrough marks a file uploaded directly
+	// to an upstream OpenAI API-key account (PR #1229 default path).
+	OpenAIFileStorageModeUpstreamPassthrough = "upstream_passthrough"
+	// OpenAIFileStorageModeGatewayStaged marks a validated MP4 file staged in
+	// the gateway's dedicated persistence-free staging Redis for cross-node use.
+	OpenAIFileStorageModeGatewayStaged = "gateway_staged"
+	// OpenAIFileStagedKindVideoMP4 identifies a gateway-staged MP4 video file.
+	OpenAIFileStagedKindVideoMP4 = "video_mp4"
+	// OpenAIFileStagedIDPrefix is the deterministic prefix for gateway-staged file IDs.
+	OpenAIFileStagedIDPrefix = "file-stg-"
+	// OpenAIVideoStageChunkSize is the fixed 1 MiB chunk size for cross-node video staging.
+	OpenAIVideoStageChunkSize = 1 << 20
+
+	defaultOpenAIVideoStageMaxFileBytes int64 = 32 << 20
+	defaultOpenAIVideoStageTTL                = 15 * time.Minute
+	minOpenAIVideoStageTTL                    = 60 * time.Second
+	maxOpenAIVideoStageTTL                    = 24 * time.Hour
+	openAIFilesStageFallbackFreshWindow       = 10 * time.Minute
 )
 
 var (
@@ -72,6 +94,24 @@ var (
 	// ErrOpenAIFileMissingServerFileID indicates input_video_reference with
 	// execution:"server" did not specify a file_id.
 	ErrOpenAIFileMissingServerFileID = errors.New("input_video_reference with execution \"server\" requires a non-empty file_id")
+	// ErrOpenAIVideoStorageQuotaExceeded indicates the tenant exceeded their
+	// active staged video byte or file count quota (429 video_storage_quota_exceeded).
+	ErrOpenAIVideoStorageQuotaExceeded = errors.New("staged video storage quota exceeded for this account; delete unused files or wait for expiration")
+	// ErrOpenAIVideoStorageFull indicates the global staged video budget is
+	// saturated across all tenants (503 video_storage_full).
+	ErrOpenAIVideoStorageFull = errors.New("video staging storage is temporarily full; please retry later")
+	// ErrOpenAIVideoStageRateLimited indicates the tenant exceeded the staged
+	// video upload frequency limit within the current window (429).
+	ErrOpenAIVideoStageRateLimited = errors.New("too many staged video uploads in the current window; please retry later")
+	// ErrOpenAIVideoStageUnavailable indicates the dedicated video staging store
+	// is disabled, unconfigured, or temporarily unreachable (fail-closed 503).
+	ErrOpenAIVideoStageUnavailable = errors.New("video staging store is unavailable")
+	// ErrOpenAIFileMixedStorageConflict indicates a single request mixes
+	// upstream-passthrough files with gateway-staged files (400).
+	ErrOpenAIFileMixedStorageConflict = errors.New("cannot mix gateway-staged video files and upstream files in the same request")
+	// ErrOpenAIStagedFileUnsupportedEndpoint indicates a gateway-staged file
+	// (file-stg-*) was sent to an endpoint that does not support staged video files (400).
+	ErrOpenAIStagedFileUnsupportedEndpoint = errors.New("gateway-staged video files are not supported on this endpoint")
 )
 
 var allowedOpenAIFilePurposes = map[string]struct{}{
@@ -141,6 +181,60 @@ type OpenAIFileRecord struct {
 	Status        string `json:"status,omitempty"`
 	CreatedAt     int64  `json:"created_at"`
 	ExpiresAt     int64  `json:"expires_at,omitempty"`
+	StorageMode   string `json:"storage_mode,omitempty"`
+	StagedKind    string `json:"staged_kind,omitempty"`
+	ChunkCount    int    `json:"chunk_count,omitempty"`
+	ChunkSize     int    `json:"chunk_size,omitempty"`
+	ContentSHA256 string `json:"content_sha256,omitempty"`
+}
+
+// IsGatewayStaged reports whether the file record is stored in the gateway's
+// cross-node video staging store rather than pinned to an upstream account.
+func (r *OpenAIFileRecord) IsGatewayStaged() bool {
+	return r != nil && r.StorageMode == OpenAIFileStorageModeGatewayStaged
+}
+
+// GenerateStagedOpenAIFileID generates a cryptographically random file ID
+// matching file-stg-<32hex> that passes ValidateOpenAIFileID.
+func GenerateStagedOpenAIFileID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate staged file id: %w", err)
+	}
+	return OpenAIFileStagedIDPrefix + hex.EncodeToString(raw[:]), nil
+}
+
+// NewOpenAIStagedFileUnsupportedEndpointError builds a deterministic 400
+// invalid_request_error when a file-stg-* reference hits an unsupported endpoint.
+func NewOpenAIStagedFileUnsupportedEndpointError(endpoint string) *OpenAIFileRoutingError {
+	ep := strings.TrimSpace(endpoint)
+	msg := "Gateway-staged video files (file-stg-*) are not supported on this endpoint; use HTTP POST /v1/responses"
+	if ep != "" {
+		msg = fmt.Sprintf("Gateway-staged video files (file-stg-*) are not supported on %s; use HTTP POST /v1/responses", ep)
+	}
+	return &OpenAIFileRoutingError{
+		Status:  http.StatusBadRequest,
+		Code:    "invalid_request_error",
+		Message: msg,
+		Cause:   ErrOpenAIStagedFileUnsupportedEndpoint,
+	}
+}
+
+// OpenAIVideoStageStore provides cross-node, persistence-free chunked storage
+// with self-healing ZSET quotas for gateway-staged MP4 video uploads.
+// Implementations MUST use a dedicated staging Redis (never the main auth Redis).
+type OpenAIVideoStageStore interface {
+	Put(ctx context.Context, tenant OpenAIFileTenant, fileID string, reader io.Reader, size int64, ttl time.Duration) (chunkCount int, sha256Hex string, err error)
+	OpenToWriter(ctx context.Context, fileID string, chunkCount int, w io.Writer) error
+	Delete(ctx context.Context, tenant OpenAIFileTenant, fileID string, chunkCount int) error
+	CheckRateLimit(ctx context.Context, tenant OpenAIFileTenant) error
+}
+
+// OpenAIVideoBridgeExpander is the pre-selection hook reserved for PR-3 to
+// expand gateway-staged video references on HTTP POST /v1/responses before
+// balance preauthorization, SSE keepalive, and account selection.
+type OpenAIVideoBridgeExpander interface {
+	ExpandStagedVideoRequest(ctx context.Context, tenant OpenAIFileTenant, pinned *OpenAIFilePinnedResolution, body []byte) (expandedBody []byte, handled bool, err error)
 }
 
 // OpenAIFileAPIObject is the OpenAI-compatible wire representation returned by GET /v1/files.
@@ -331,15 +425,70 @@ type SpooledOpenAIFileUpload struct {
 	Purpose             string
 	Filename            string
 	FileBytes           int64
+	FileContentType     string
 	ExpiresAfterSeconds int64
 	IsVideo             bool
 
+	boundary      string
 	memBytes      []byte
 	tempFile      *os.File
 	tempPath      string
 	spoolBudget   *openAIFileSpoolBudget
 	reservedBytes int64
 	closed        bool
+}
+
+type multipartFilePartReadCloser struct {
+	part   *multipart.Part
+	parent io.ReadCloser
+}
+
+func (m *multipartFilePartReadCloser) Read(p []byte) (int, error) {
+	return m.part.Read(p)
+}
+
+func (m *multipartFilePartReadCloser) Close() error {
+	var firstErr error
+	if m.part != nil {
+		if err := m.part.Close(); err != nil {
+			firstErr = err
+		}
+		m.part = nil
+	}
+	if m.parent != nil {
+		if err := m.parent.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		m.parent = nil
+	}
+	return firstErr
+}
+
+// OpenFilePart opens a streaming, O(1)-RAM reader over ONLY the raw bytes of
+// the validated "file" multipart part without loading the payload into heap.
+func (u *SpooledOpenAIFileUpload) OpenFilePart() (io.ReadCloser, error) {
+	if u == nil || u.closed {
+		return nil, errors.New("spooled upload is closed")
+	}
+	if strings.TrimSpace(u.boundary) == "" {
+		return nil, errors.New("spooled upload missing multipart boundary")
+	}
+	parent, err := u.ResetForAttempt()
+	if err != nil {
+		return nil, err
+	}
+	mr := multipart.NewReader(parent, u.boundary)
+	for {
+		part, nextErr := mr.NextPart()
+		if nextErr != nil {
+			_ = parent.Close()
+			return nil, fmt.Errorf("locate multipart file part: %w", nextErr)
+		}
+		if strings.TrimSpace(part.FormName()) == "file" {
+			return &multipartFilePartReadCloser{part: part, parent: parent}, nil
+		}
+		_ = part.Close()
+	}
 }
 
 // ResetForAttempt returns a stateless, race-free non-closing reader over the
@@ -416,6 +565,7 @@ func (s *OpenAIGatewayService) SpoolOpenAIFileUpload(contentType string, body io
 	budget := s.getOpenAIFileSpoolBudget()
 	spooled := &SpooledOpenAIFileUpload{
 		ContentType: contentType,
+		boundary:    boundary,
 		spoolBudget: budget,
 	}
 	cleanupOnErr := func() {
@@ -603,6 +753,7 @@ func validateSpooledOpenAIFileMultipart(spooled *SpooledOpenAIFileUpload, bounda
 		}
 		spooled.ExpiresAfterSeconds = secs
 	}
+	spooled.FileContentType = filePartContentType
 	spooled.IsVideo = isVideoFileUpload(spooled.Purpose, spooled.Filename, filePartContentType)
 	return nil
 }
@@ -666,6 +817,222 @@ func (s *OpenAIGatewayService) FilesBindingTTL(expiresAt int64, requestedExpires
 	}
 	_ = now
 	return ttl
+}
+
+// SetVideoStageStore attaches the dedicated cross-node video staging store.
+// Passing nil keeps local video staging fail-closed.
+func (s *OpenAIGatewayService) SetVideoStageStore(store OpenAIVideoStageStore) {
+	if s == nil {
+		return
+	}
+	s.videoStageStore = store
+}
+
+// VideoStageStore returns the configured dedicated video staging store (nil when unconfigured).
+func (s *OpenAIGatewayService) VideoStageStore() OpenAIVideoStageStore {
+	if s == nil {
+		return nil
+	}
+	return s.videoStageStore
+}
+
+// CloseVideoStageStore closes the dedicated video staging Redis client if owned.
+func (s *OpenAIGatewayService) CloseVideoStageStore() error {
+	if s == nil || s.videoStageStore == nil {
+		return nil
+	}
+	if closer, ok := s.videoStageStore.(io.Closer); ok {
+		return closer.Close()
+	}
+	return nil
+}
+
+// SetVideoBridgeExpander installs the optional HTTP Responses video bridge
+// expander hook (reserved for PR-3).
+func (s *OpenAIGatewayService) SetVideoBridgeExpander(expander OpenAIVideoBridgeExpander) {
+	if s == nil {
+		return
+	}
+	s.videoBridgeExpander = expander
+}
+
+// ExpandStagedVideoRequest invokes the optional PR-3 video bridge expander hook
+// when both VideoBridgeEnabled and a bridge expander are configured.
+func (s *OpenAIGatewayService) ExpandStagedVideoRequest(
+	ctx context.Context,
+	tenant OpenAIFileTenant,
+	pinned *OpenAIFilePinnedResolution,
+	body []byte,
+) ([]byte, bool, error) {
+	if s == nil || !s.VideoBridgeEnabled() || s.videoBridgeExpander == nil {
+		return nil, false, nil
+	}
+	return s.videoBridgeExpander.ExpandStagedVideoRequest(ctx, tenant, pinned, body)
+}
+
+// VideoBridgeEnabled reports whether gateway.video_bridge_enabled is turned on.
+func (s *OpenAIGatewayService) VideoBridgeEnabled() bool {
+	return s != nil && s.cfg != nil && s.cfg.Gateway.VideoBridgeEnabled
+}
+
+// VideoStagingAvailable reports whether gateway-staged MP4 uploads are both
+// explicitly enabled and backed by a dedicated staging Redis store.
+func (s *OpenAIGatewayService) VideoStagingAvailable() bool {
+	return s.VideoBridgeEnabled() && s.videoStageStore != nil
+}
+
+// VideoStageMaxFileBytes returns the maximum allowed staged MP4 size (default 32 MiB).
+func (s *OpenAIGatewayService) VideoStageMaxFileBytes() int64 {
+	if s != nil && s.cfg != nil && s.cfg.Gateway.VideoStageMaxFileBytes > 0 {
+		return s.cfg.Gateway.VideoStageMaxFileBytes
+	}
+	return defaultOpenAIVideoStageMaxFileBytes
+}
+
+// VideoStageTTL returns the effective TTL for a gateway-staged video file,
+// bounded by the configured video_stage_ttl_seconds (default 15m).
+func (s *OpenAIGatewayService) VideoStageTTL(requestedExpiresAfterSec int64) time.Duration {
+	maxTTL := defaultOpenAIVideoStageTTL
+	if s != nil && s.cfg != nil && s.cfg.Gateway.VideoStageTTLSeconds > 0 {
+		maxTTL = time.Duration(s.cfg.Gateway.VideoStageTTLSeconds) * time.Second
+	}
+	if maxTTL < minOpenAIVideoStageTTL {
+		maxTTL = minOpenAIVideoStageTTL
+	}
+	if maxTTL > maxOpenAIVideoStageTTL {
+		maxTTL = maxOpenAIVideoStageTTL
+	}
+	ttl := maxTTL
+	if requestedExpiresAfterSec > 0 {
+		reqTTL := time.Duration(requestedExpiresAfterSec) * time.Second
+		if reqTTL < ttl {
+			ttl = reqTTL
+		}
+	}
+	if ttl < minOpenAIVideoStageTTL {
+		ttl = minOpenAIVideoStageTTL
+	}
+	return ttl
+}
+
+// StageOpenAIVideoUpload validates an MP4 upload in O(1) RAM, checks per-tenant
+// upload rate limits, streams 1 MiB chunks into the dedicated staging Redis with
+// self-healing ZSET quotas, and persists the gateway_staged OpenAIFileRecord.
+func (s *OpenAIGatewayService) StageOpenAIVideoUpload(
+	ctx context.Context,
+	apiKey *APIKey,
+	tenant OpenAIFileTenant,
+	originalGroupID int64,
+	spooled *SpooledOpenAIFileUpload,
+) (*OpenAIFileRecord, error) {
+	if !s.VideoStagingAvailable() {
+		return nil, ErrOpenAIVideoStageUnavailable
+	}
+	if spooled == nil || !spooled.IsVideo || !strings.EqualFold(spooled.Purpose, "user_data") {
+		return nil, newOpenAIFileValidationError("only MP4 video uploads with purpose \"user_data\" can be staged")
+	}
+	maxBytes := s.VideoStageMaxFileBytes()
+	if maxBytes > 0 && spooled.FileBytes > maxBytes {
+		return nil, &http.MaxBytesError{Limit: maxBytes}
+	}
+
+	// Pass 1: pure-Go ISO BMFF MP4 structural & security validation (O(1) RAM).
+	valReader, err := spooled.OpenFilePart()
+	if err != nil {
+		return nil, newOpenAIFileValidationError("failed to inspect uploaded video file")
+	}
+	_, valErr := openaivideo.ValidateMP4(valReader, maxBytes)
+	_ = valReader.Close()
+	if valErr != nil {
+		return nil, valErr
+	}
+
+	// Rate limit staged uploads per tenant (default 10 uploads / 15m).
+	if rlErr := s.videoStageStore.CheckRateLimit(ctx, tenant); rlErr != nil {
+		return nil, rlErr
+	}
+
+	fileID, err := GenerateStagedOpenAIFileID()
+	if err != nil {
+		return nil, err
+	}
+	ttl := s.VideoStageTTL(spooled.ExpiresAfterSeconds)
+
+	// Pass 2: stream 1 MiB chunks directly to dedicated staging Redis.
+	putReader, err := spooled.OpenFilePart()
+	if err != nil {
+		return nil, newOpenAIFileValidationError("failed to read uploaded video file")
+	}
+	chunkCount, sha256Hex, putErr := s.videoStageStore.Put(ctx, tenant, fileID, putReader, spooled.FileBytes, ttl)
+	_ = putReader.Close()
+	if putErr != nil {
+		return nil, putErr
+	}
+
+	routedGroupID := originalGroupID
+	if routedGroupID <= 0 && apiKey != nil {
+		if candidates := apiKey.CandidateGroupIDs(); len(candidates) > 0 {
+			routedGroupID = candidates[0]
+		}
+	}
+	var apiKeyID int64
+	if apiKey != nil {
+		apiKeyID = apiKey.ID
+	}
+	nowUnix := time.Now().Unix()
+	expiresAt := nowUnix + int64(ttl.Seconds())
+	record := &OpenAIFileRecord{
+		FileID:        fileID,
+		AccountID:     0,
+		UserID:        tenant.UserID,
+		APIKeyID:      apiKeyID,
+		TeamID:        tenant.TeamID,
+		GroupID:       originalGroupID,
+		RoutedGroupID: routedGroupID,
+		SubsiteID:     tenant.SubsiteID,
+		Filename:      spooled.Filename,
+		Bytes:         spooled.FileBytes,
+		Purpose:       spooled.Purpose,
+		Status:        "processed",
+		CreatedAt:     nowUnix,
+		ExpiresAt:     expiresAt,
+		StorageMode:   OpenAIFileStorageModeGatewayStaged,
+		StagedKind:    OpenAIFileStagedKindVideoMP4,
+		ChunkCount:    chunkCount,
+		ChunkSize:     OpenAIVideoStageChunkSize,
+		ContentSHA256: sha256Hex,
+	}
+
+	if saveErr := s.SaveOpenAIFileBinding(ctx, tenant, record, ttl); saveErr != nil {
+		s.BestEffortDeleteStagedOpenAIVideo(ctx, tenant, fileID, chunkCount)
+		return nil, saveErr
+	}
+	return record, nil
+}
+
+// DeleteStagedOpenAIVideo unlinks all chunks and releases ZSET quota for a
+// gateway-staged video file using a bounded detached context.
+func (s *OpenAIGatewayService) DeleteStagedOpenAIVideo(ctx context.Context, tenant OpenAIFileTenant, fileID string, chunkCount int) error {
+	if s == nil || s.videoStageStore == nil || !ValidateOpenAIFileID(fileID) {
+		return nil
+	}
+	delCtx, cancel := context.WithTimeout(context.WithoutCancel(nonNilContext(ctx)), openAIFileStoreOpTimeout)
+	defer cancel()
+	return s.videoStageStore.Delete(delCtx, tenant, fileID, chunkCount)
+}
+
+// BestEffortDeleteStagedOpenAIVideo triggers bounded asynchronous chunk UNLINK
+// and quota release (used for orphan cleanup if metadata persistence fails).
+func (s *OpenAIGatewayService) BestEffortDeleteStagedOpenAIVideo(ctx context.Context, tenant OpenAIFileTenant, fileID string, chunkCount int) {
+	if s == nil || s.videoStageStore == nil || !ValidateOpenAIFileID(fileID) {
+		return
+	}
+	baseCtx := context.WithoutCancel(nonNilContext(ctx))
+	go func() {
+		if err := s.DeleteStagedOpenAIVideo(baseCtx, tenant, fileID, chunkCount); err != nil {
+			slog.Warn("openai_video_stage_orphan_cleanup_failed", "file_id", fileID, "error", err)
+		}
+	}()
 }
 
 func (s *OpenAIGatewayService) getOpenAIFileSpoolBudget() *openAIFileSpoolBudget {
@@ -1108,6 +1475,9 @@ func (s *OpenAIGatewayService) AuthorizeOpenAIFileAccess(
 	if !apiKeyAllowsOpenAIFileRecord(apiKey, rec) {
 		return nil, nil, ErrOpenAIFileNotFound
 	}
+	if rec.IsGatewayStaged() {
+		return rec, nil, nil
+	}
 	account, accErr := s.getOpenAIFileBoundAccount(ctx, rec.AccountID)
 	if accErr != nil {
 		return rec, nil, accErr
@@ -1174,13 +1544,122 @@ func (s *OpenAIGatewayService) SelectAccountForOpenAIFilesAlongKeyRoutes(
 	return runPass(filesCtx, "", OpenAIEndpointCapabilityFiles)
 }
 
-// OpenAIFilePinnedResolution holds the validated account binding resolved from
-// one or more file_id references inside a Responses / Chat / WS request.
+func (s *OpenAIGatewayService) hasFreshLocalOpenAIFilesUnsupported(accountID int64, now time.Time) bool {
+	if s == nil || accountID <= 0 {
+		return false
+	}
+	cache := s.getOpenAISIWCCapabilityCache()
+	if cache == nil {
+		return false
+	}
+	mask, hit := cache.get(accountID, now)
+	if !hit || mask&OpenAISIWCCapabilityFiles == 0 {
+		return false
+	}
+	cache.mu.RLock()
+	entry, ok := cache.entries[accountID]
+	ttl := cache.ttl
+	cache.mu.RUnlock()
+	if !ok || entry.isMiss || !now.Before(entry.expiresAt) {
+		return false
+	}
+	if ttl <= 0 {
+		ttl = defaultOpenAISIWCCapabilityTTL
+	}
+	age := ttl - entry.expiresAt.Sub(now)
+	return age >= 0 && age < openAIFilesStageFallbackFreshWindow
+}
+
+// CanFallbackOpenAIVideoUploadToStaging reports whether every persistently
+// configured active OpenAI /v1/files API-key account reachable by apiKey has
+// already been confirmed unsupported for /v1/files (either during this request
+// or via a fresh local OpenAISIWCCapabilityFiles record).
+//
+// If ANY active configured native /v1/files API-key account is merely cooling
+// down (429/529/overload/temp_unschedulable/circuit-open/busy) or untouched
+// (e.g. failover budget/switch limit hit early), or if pool inspection fails
+// (e.g. ErrSchedulerCacheNotReady), this returns false (fail-closed) so native
+// official API-key traffic NEVER silently degrades to gateway_staged.
+func (s *OpenAIGatewayService) CanFallbackOpenAIVideoUploadToStaging(
+	ctx context.Context,
+	apiKey *APIKey,
+	confirmedUnsupportedIDs map[int64]struct{},
+) bool {
+	if s == nil || apiKey == nil {
+		return false
+	}
+	ctx = withSchedulerRequestMode(ctx, s.accountRepo, s.schedulerSnapshot)
+	now := time.Now()
+
+	checkPool := func(groupID *int64) bool {
+		accounts, err := s.listConfiguredPoolAccounts(ctx, groupID, PlatformOpenAI)
+		if err != nil {
+			return false
+		}
+		for i := range accounts {
+			account := &accounts[i]
+			if !account.IsActive() || !account.Schedulable {
+				continue
+			}
+			if !account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityFiles) {
+				continue
+			}
+			if _, confirmed := confirmedUnsupportedIDs[account.ID]; confirmed {
+				continue
+			}
+			if s.hasFreshLocalOpenAIFilesUnsupported(account.ID, now) {
+				continue
+			}
+			return false
+		}
+		return true
+	}
+
+	groupIDs := apiKey.CandidateGroupIDs()
+	if len(groupIDs) == 0 {
+		return checkPool(apiKey.GroupID)
+	}
+
+	for _, gid := range groupIDs {
+		group := apiKey.Group
+		if group == nil || group.ID != gid || !group.Hydrated {
+			routed, err := s.hydrateAPIKeyGroup(ctx, apiKey, gid)
+			if err != nil {
+				if errors.Is(err, ErrGroupNotFound) {
+					continue
+				}
+				return false
+			}
+			if routed != nil {
+				group = routed.Group
+			}
+		}
+		if group != nil {
+			if !IsGroupContextValid(group) || !group.IsActiveForSubsiteID(apiKey.EffectiveSubsiteID()) {
+				continue
+			}
+			if group.Platform != PlatformOpenAI && group.Platform != PlatformComposite {
+				continue
+			}
+		}
+		g := gid
+		if !checkPool(&g) {
+			return false
+		}
+	}
+	return true
+}
+
+// OpenAIFilePinnedResolution holds the validated account binding (or
+// gateway-staged marker) resolved from one or more file_id references inside a
+// Responses / Chat / WS request.
 type OpenAIFilePinnedResolution struct {
-	Record    *OpenAIFileRecord
-	Account   *Account
-	FileIDs   []string
-	AccountID int64
+	Record          *OpenAIFileRecord
+	Records         []*OpenAIFileRecord
+	Account         *Account
+	FileIDs         []string
+	AccountID       int64
+	IsGatewayStaged bool
 }
 
 // OpenAIFileRoutingError carries an exact HTTP status & safe client message for
@@ -1538,6 +2017,9 @@ func (s *OpenAIGatewayService) ResolveOpenAIRequestPinnedFile(
 	tenant := ResolveOpenAIFileTenant(apiKey, userID)
 	var firstRecord *OpenAIFileRecord
 	var firstAccount *Account
+	records := make([]*OpenAIFileRecord, 0, len(fileIDs))
+	hasStaged := false
+	hasPassthrough := false
 	for _, fileID := range fileIDs {
 		rec, account, authErr := s.AuthorizeOpenAIFileAccess(ctx, apiKey, tenant, fileID)
 		if authErr != nil {
@@ -1572,12 +2054,26 @@ func (s *OpenAIGatewayService) ResolveOpenAIRequestPinnedFile(
 				}
 			}
 		}
+		if rec.IsGatewayStaged() {
+			hasStaged = true
+		} else {
+			hasPassthrough = true
+		}
+		if hasStaged && hasPassthrough {
+			return nil, &OpenAIFileRoutingError{
+				Status:  http.StatusBadRequest,
+				Code:    "invalid_request_error",
+				Message: ErrOpenAIFileMixedStorageConflict.Error(),
+				Cause:   ErrOpenAIFileMixedStorageConflict,
+			}
+		}
+		records = append(records, rec)
 		if firstRecord == nil {
 			firstRecord = rec
 			firstAccount = account
 			continue
 		}
-		if rec.AccountID != firstRecord.AccountID {
+		if !hasStaged && rec.AccountID != firstRecord.AccountID {
 			return nil, &OpenAIFileRoutingError{
 				Status:  http.StatusBadRequest,
 				Code:    "invalid_request_error",
@@ -1585,6 +2081,17 @@ func (s *OpenAIGatewayService) ResolveOpenAIRequestPinnedFile(
 				Cause:   ErrOpenAIFileCrossAccountConflict,
 			}
 		}
+	}
+
+	if hasStaged {
+		return &OpenAIFilePinnedResolution{
+			Record:          firstRecord,
+			Records:         records,
+			Account:         nil,
+			FileIDs:         fileIDs,
+			AccountID:       0,
+			IsGatewayStaged: true,
+		}, nil
 	}
 
 	// Enforce previous_response_id <-> file_id account alignment.
@@ -1623,10 +2130,12 @@ func (s *OpenAIGatewayService) ResolveOpenAIRequestPinnedFile(
 	}
 
 	return &OpenAIFilePinnedResolution{
-		Record:    firstRecord,
-		Account:   firstAccount,
-		FileIDs:   fileIDs,
-		AccountID: firstRecord.AccountID,
+		Record:          firstRecord,
+		Records:         records,
+		Account:         firstAccount,
+		FileIDs:         fileIDs,
+		AccountID:       firstRecord.AccountID,
+		IsGatewayStaged: false,
 	}, nil
 }
 
@@ -1643,6 +2152,9 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 	requireCompact bool,
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, *APIKey, error) {
 	decision := OpenAIAccountScheduleDecision{Layer: openAIAccountScheduleLayerSessionSticky}
+	if pinned != nil && pinned.IsGatewayStaged {
+		return nil, decision, apiKey, NewOpenAIStagedFileUnsupportedEndpointError("pinned upstream account routing")
+	}
 	if s == nil || apiKey == nil || pinned == nil || pinned.Record == nil || pinned.AccountID <= 0 {
 		return nil, decision, apiKey, &OpenAIFileRoutingError{
 			Status:  http.StatusServiceUnavailable,
@@ -1883,6 +2395,14 @@ func isOpenAIFilesUpstreamFaultStatus(statusCode int) bool {
 	return statusCode == http.StatusUnauthorized ||
 		statusCode == http.StatusForbidden ||
 		statusCode >= http.StatusInternalServerError
+}
+
+// IsOpenAIFilesEndpointUnsupportedError detects explicit upstream /v1/files
+// endpoint unavailability (404/405/501 or explicit unsupported-endpoint 400).
+// It intentionally returns false for transient faults (429/502/503/504) and
+// deterministic client bad-input 400s.
+func IsOpenAIFilesEndpointUnsupportedError(statusCode int, body []byte) bool {
+	return isOpenAIFilesEndpointUnsupportedError(statusCode, body)
 }
 
 // isOpenAIFilesEndpointUnsupportedError detects explicit upstream /v1/files

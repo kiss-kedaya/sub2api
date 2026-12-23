@@ -188,6 +188,7 @@ func ProvideOpenAIGatewayService(
 	balancePreauthorization *BalancePreauthorizationService,
 	subsiteService *SubsiteService,
 	teamRepo TeamRepository,
+	videoStageStore OpenAIVideoStageStore,
 ) *OpenAIGatewayService {
 	svc := NewOpenAIGatewayService(
 		accountRepo,
@@ -215,6 +216,7 @@ func ProvideOpenAIGatewayService(
 	)
 	svc.SetBalancePreauthorizationService(balancePreauthorization)
 	svc.SetSubsiteService(subsiteService)
+	svc.SetVideoStageStore(videoStageStore)
 	if rec, ok := any(teamRepo).(TeamUsageDailyRecorder); ok {
 		svc.SetTeamUsageDailyRecorder(rec)
 	}

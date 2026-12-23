@@ -5,6 +5,9 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +25,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -929,4 +934,590 @@ func TestOpenAIFilesScrubsUpstream401403And5xxOnGetDeleteAndContent(t *testing.T
 	h.FilesList(cList)
 	require.Equal(t, http.StatusOK, recList.Code)
 	require.Equal(t, int64(1), gjson.GetBytes(recList.Body.Bytes(), "data.#").Int())
+}
+
+type handlerTestVideoStageStore struct {
+	mu           sync.Mutex
+	blobs        map[string][]byte
+	deletedIDs   []string
+	putErr       error
+	rateLimitErr error
+}
+
+func (s *handlerTestVideoStageStore) Put(_ context.Context, _ service.OpenAIFileTenant, fileID string, reader io.Reader, _ int64, _ time.Duration) (int, string, error) {
+	if s.putErr != nil {
+		return 0, "", s.putErr
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return 0, "", err
+	}
+	s.mu.Lock()
+	if s.blobs == nil {
+		s.blobs = make(map[string][]byte)
+	}
+	s.blobs[fileID] = data
+	s.mu.Unlock()
+	sum := sha256.Sum256(data)
+	return 1, hex.EncodeToString(sum[:]), nil
+}
+
+func (s *handlerTestVideoStageStore) OpenToWriter(_ context.Context, fileID string, _ int, w io.Writer) error {
+	s.mu.Lock()
+	data, ok := s.blobs[fileID]
+	s.mu.Unlock()
+	if !ok {
+		return service.ErrOpenAIFileNotFound
+	}
+	_, err := w.Write(data)
+	return err
+}
+
+func (s *handlerTestVideoStageStore) Delete(_ context.Context, _ service.OpenAIFileTenant, fileID string, _ int) error {
+	s.mu.Lock()
+	delete(s.blobs, fileID)
+	s.deletedIDs = append(s.deletedIDs, fileID)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *handlerTestVideoStageStore) CheckRateLimit(_ context.Context, _ service.OpenAIFileTenant) error {
+	return s.rateLimitErr
+}
+
+func (s *handlerTestVideoStageStore) deletedSnapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]string, len(s.deletedIDs))
+	copy(out, s.deletedIDs)
+	return out
+}
+
+type handlerTestVideoBridgeExpander struct {
+	called   bool
+	expanded []byte
+	err      error
+}
+
+func (e *handlerTestVideoBridgeExpander) ExpandStagedVideoRequest(_ context.Context, _ service.OpenAIFileTenant, _ *service.OpenAIFilePinnedResolution, _ []byte) ([]byte, bool, error) {
+	e.called = true
+	if e.err != nil {
+		return nil, false, e.err
+	}
+	return e.expanded, true, nil
+}
+
+func buildHandlerTestMP4(extraMoov []byte, drefURLFlags uint32, drefExtra []byte) []byte {
+	mkBox := func(typ string, payload []byte) []byte {
+		b := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(b[0:4], uint32(len(b)))
+		copy(b[4:8], typ)
+		copy(b[8:], payload)
+		return b
+	}
+	mkFull := func(typ string, flags uint32, payload []byte) []byte {
+		p := make([]byte, 4+len(payload))
+		p[1] = byte((flags >> 16) & 0xff)
+		p[2] = byte((flags >> 8) & 0xff)
+		p[3] = byte(flags & 0xff)
+		copy(p[4:], payload)
+		return mkBox(typ, p)
+	}
+	ftypPayload := make([]byte, 12)
+	copy(ftypPayload[0:4], "isom")
+	copy(ftypPayload[8:12], "mp41")
+	ftyp := mkBox("ftyp", ftypPayload)
+
+	urlEntry := mkFull("url ", drefURLFlags, drefExtra)
+	drefPayload := make([]byte, 4+len(urlEntry))
+	binary.BigEndian.PutUint32(drefPayload[0:4], 1)
+	copy(drefPayload[4:], urlEntry)
+	dref := mkFull("dref", 0, drefPayload)
+
+	hdlrPayload := make([]byte, 12)
+	copy(hdlrPayload[4:8], "vide")
+	hdlr := mkFull("hdlr", 0, hdlrPayload)
+
+	mdia := mkBox("mdia", append(hdlr, mkBox("minf", mkBox("dinf", dref))...))
+	moovChildren := mkBox("trak", mdia)
+	if len(extraMoov) > 0 {
+		moovChildren = append(moovChildren, extraMoov...)
+	}
+	moov := mkBox("moov", moovChildren)
+	mdat := mkBox("mdat", []byte("mp4-video-mdat-bytes"))
+	return append(append(ftyp, moov...), mdat...)
+}
+
+func TestOpenAIFilesGatewayStagedLifecycleIsolationAndZeroBalanceDelete(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 10
+	// Group has only OAuth account -> no native /v1/files API-key candidate.
+	accounts := []service.Account{
+		makeOpenAIFilesTestAccount(1, service.AccountTypeOAuth, groupID, 1, "https://chatgpt.example"),
+	}
+	upstream := &filesTestUpstream{}
+	stageStore := &handlerTestVideoStageStore{}
+	h, _, balCache := newOpenAIFilesTestHandler(t, accounts, upstream, nil, func(cfg *config.Config) {
+		cfg.Gateway.VideoBridgeEnabled = true
+		cfg.Gateway.VideoStageMaxFileBytes = 32 << 20
+		cfg.Gateway.VideoStageTTLSeconds = 900
+	})
+	h.gatewayService.SetVideoStageStore(stageStore)
+
+	user1Key := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+	user1ZeroBalKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 0.0, nil, nil)
+	user2Key := makeFilesTestAPIKey(2, 201, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+
+	// Non-video upload with purpose=user_data MUST NOT stage (keeps PR #1229 503).
+	var nonVideoBuf bytes.Buffer
+	mw := multipart.NewWriter(&nonVideoBuf)
+	require.NoError(t, mw.WriteField("purpose", "user_data"))
+	pw, err := mw.CreateFormFile("file", "notes.txt")
+	require.NoError(t, err)
+	_, err = pw.Write([]byte("hello world"))
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+	cTxt, recTxt := newFilesGinContext(http.MethodPost, "/v1/files", nonVideoBuf.Bytes(), mw.FormDataContentType(), user1Key, nil)
+	h.FilesUpload(cTxt)
+	require.Equal(t, http.StatusServiceUnavailable, recTxt.Code)
+
+	// Video upload with purpose != "user_data" MUST NOT stage (keeps PR #1229 503).
+	validMP4 := buildHandlerTestMP4(nil, 0x000001, nil)
+	ctBatch, rawBatch := makeMultipartVideoBody(t, "batch", "clip.mp4", validMP4)
+	cBatch, recBatch := newFilesGinContext(http.MethodPost, "/v1/files", rawBatch, ctBatch, user1Key, nil)
+	h.FilesUpload(cBatch)
+	require.Equal(t, http.StatusServiceUnavailable, recBatch.Code)
+
+	// Valid MP4 + purpose=user_data stages into gateway_staged with file-stg-* ID.
+	ctMP4, rawMP4 := makeMultipartVideoBody(t, "user_data", "clip.mp4", validMP4)
+	cUp, recUp := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, user1Key, nil)
+	h.FilesUpload(cUp)
+	require.Equal(t, http.StatusOK, recUp.Code, recUp.Body.String())
+	stagedID := gjson.GetBytes(recUp.Body.Bytes(), "id").String()
+	require.True(t, strings.HasPrefix(stagedID, service.OpenAIFileStagedIDPrefix))
+	require.True(t, service.ValidateOpenAIFileID(stagedID))
+	require.Equal(t, "processed", gjson.GetBytes(recUp.Body.Bytes(), "status").String())
+	require.Empty(t, upstream.snapshot(), "staged upload on OAuth-only group must not call upstream")
+
+	// Seed a native upstream file alongside the staged file to verify GET /v1/files lists both.
+	tenant1 := service.ResolveOpenAIFileTenant(user1Key, 1)
+	require.NoError(t, h.gatewayService.SaveOpenAIFileBinding(context.Background(), tenant1, &service.OpenAIFileRecord{
+		FileID: "file-native-1", AccountID: 99, UserID: 1, APIKeyID: 101, GroupID: groupID, RoutedGroupID: groupID,
+		Filename: "doc.pdf", Bytes: 10, Purpose: "user_data", CreatedAt: time.Now().Unix() - 10,
+	}, time.Hour))
+
+	cList, recList := newFilesGinContext(http.MethodGet, "/v1/files", nil, "", user1Key, nil)
+	h.FilesList(cList)
+	require.Equal(t, http.StatusOK, recList.Code)
+	require.Equal(t, int64(2), gjson.GetBytes(recList.Body.Bytes(), "data.#").Int())
+
+	// GET /v1/files/:id returns staged metadata directly (no upstream call).
+	params := gin.Params{{Key: "id", Value: stagedID}}
+	cGet, recGet := newFilesGinContext(http.MethodGet, "/v1/files/"+stagedID, nil, "", user1Key, params)
+	h.FilesGet(cGet)
+	require.Equal(t, http.StatusOK, recGet.Code)
+	require.Equal(t, stagedID, gjson.GetBytes(recGet.Body.Bytes(), "id").String())
+
+	// GET /v1/files/:id/content on gateway_staged -> deterministic 400 (anti-object-storage abuse).
+	cCont, recCont := newFilesGinContext(http.MethodGet, "/v1/files/"+stagedID+"/content", nil, "", user1Key, params)
+	h.FilesContent(cCont)
+	require.Equal(t, http.StatusBadRequest, recCont.Code)
+	require.Equal(t, "staged_file_content_unsupported", gjson.GetBytes(recCont.Body.Bytes(), "error.code").String())
+
+	// Cross-tenant IDOR -> uniform 404 on GET, DELETE, and content (no existence oracle).
+	cIDORGet, recIDORGet := newFilesGinContext(http.MethodGet, "/v1/files/"+stagedID, nil, "", user2Key, params)
+	h.FilesGet(cIDORGet)
+	require.Equal(t, http.StatusNotFound, recIDORGet.Code)
+	cIDORCont, recIDORCont := newFilesGinContext(http.MethodGet, "/v1/files/"+stagedID+"/content", nil, "", user2Key, params)
+	h.FilesContent(cIDORCont)
+	require.Equal(t, http.StatusNotFound, recIDORCont.Code)
+	cIDORDel, recIDORDel := newFilesGinContext(http.MethodDelete, "/v1/files/"+stagedID, nil, "", user2Key, params)
+	h.FilesDelete(cIDORDel)
+	require.Equal(t, http.StatusNotFound, recIDORDel.Code)
+
+	// DELETE /v1/files/:id preserves 0-balance exemption, unlinks staged chunks, and releases quota.
+	balCache.setBalance(1, 0.0)
+	cDel, recDel := newFilesGinContext(http.MethodDelete, "/v1/files/"+stagedID, nil, "", user1ZeroBalKey, params)
+	h.FilesDelete(cDel)
+	require.Equal(t, http.StatusOK, recDel.Code)
+	require.True(t, gjson.GetBytes(recDel.Body.Bytes(), "deleted").Bool())
+	require.Contains(t, stageStore.deletedSnapshot(), stagedID)
+}
+
+func TestOpenAIFilesUploadNeverSilentlyDegradesOnTransient429502503AndFallsBackOnUnsupported404(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 10
+	validMP4 := buildHandlerTestMP4(nil, 0x000001, nil)
+	ctMP4, rawMP4 := makeMultipartVideoBody(t, "user_data", "clip.mp4", validMP4)
+
+	// 1. Transient 429 / 502 / 503 on native API-Key candidate MUST NEVER silently degrade to gateway_staged!
+	for _, transientStatus := range []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(fmt.Sprintf("no_degrade_on_%d", transientStatus), func(t *testing.T) {
+			accounts := []service.Account{
+				makeOpenAIFilesTestAccount(2, service.AccountTypeAPIKey, groupID, 1, "https://native.example"),
+			}
+			upstream := &filesTestUpstream{
+				handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: transientStatus,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"temporary upstream fault"}}`))),
+					}, nil
+				},
+			}
+			stageStore := &handlerTestVideoStageStore{}
+			h, _, _ := newOpenAIFilesTestHandler(t, accounts, upstream, nil, func(cfg *config.Config) {
+				cfg.Gateway.VideoBridgeEnabled = true
+			})
+			h.gatewayService.SetVideoStageStore(stageStore)
+
+			userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+			c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+			h.FilesUpload(c)
+			require.NotEqual(t, http.StatusOK, rec.Code, "transient %d must NOT silently degrade to gateway_staged", transientStatus)
+			require.Empty(t, stageStore.blobs)
+		})
+	}
+
+	// 2. Explicit upstream unsupported (404 Files API is not enabled) cleanly falls back to gateway_staged.
+	t.Run("fallback_on_explicit_404_unsupported", func(t *testing.T) {
+		accounts := []service.Account{
+			makeOpenAIFilesTestAccount(2, service.AccountTypeAPIKey, groupID, 1, "https://relay.example"),
+		}
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"Files API is not enabled","type":"not_found_error"}}`))),
+				}, nil
+			},
+		}
+		stageStore := &handlerTestVideoStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, accounts, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, strings.HasPrefix(gjson.GetBytes(rec.Body.Bytes(), "id").String(), service.OpenAIFileStagedIDPrefix))
+	})
+
+	// 3. Fail closed when VideoBridgeEnabled=false or VideoStageStore=nil (Hard Gate A).
+	t.Run("fail_closed_when_disabled_or_nil_store", func(t *testing.T) {
+		accounts := []service.Account{
+			makeOpenAIFilesTestAccount(1, service.AccountTypeOAuth, groupID, 1, "https://chatgpt.example"),
+		}
+		h, _, _ := newOpenAIFilesTestHandler(t, accounts, &filesTestUpstream{}, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true // enabled, but no VideoStageStore attached!
+		})
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	})
+
+	// 4. Native API-key account in transient 429 cooldown MUST NOT silently degrade to gateway_staged.
+	t.Run("no_degrade_when_native_apikey_in_429_cooldown", func(t *testing.T) {
+		future := time.Now().Add(5 * time.Minute)
+		coolingNative := makeOpenAIFilesTestAccount(10, service.AccountTypeAPIKey, groupID, 1, "https://native.example")
+		coolingNative.RateLimitResetAt = &future
+		stageStore := &handlerTestVideoStageStore{}
+		upstream := &filesTestUpstream{}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{coolingNative}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusServiceUnavailable, rec.Code, "cooling native API-key must fail closed, never silently stage")
+		require.Empty(t, stageStore.blobs)
+	})
+
+	// 5. Mixed group (relay 404 + native API-key in 429 cooldown) MUST NOT silently degrade to gateway_staged.
+	t.Run("no_degrade_in_mixed_group_relay_404_plus_cooling_native", func(t *testing.T) {
+		future := time.Now().Add(5 * time.Minute)
+		relayAcc := makeOpenAIFilesTestAccount(20, service.AccountTypeAPIKey, groupID, 1, "https://relay.example")
+		coolingNative := makeOpenAIFilesTestAccount(21, service.AccountTypeAPIKey, groupID, 2, "https://native.example")
+		coolingNative.RateLimitResetAt = &future
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				require.Equal(t, int64(20), call.AccountID)
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"Files API is not enabled","type":"not_found_error"}}`))),
+				}, nil
+			},
+		}
+		stageStore := &handlerTestVideoStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{relayAcc, coolingNative}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusNotFound, rec.Code, "must NOT stage while a native API-key in the group is only cooling down")
+		require.Empty(t, stageStore.blobs)
+	})
+
+	// 6. All active API-key accounts freshly marked OpenAISIWCCapabilityFiles (PR #1390 fast-fail)
+	// fall back directly to gateway_staged with 0 upstream calls.
+	t.Run("all_fresh_files_unsupported_fast_fallbacks_zero_upstream_calls", func(t *testing.T) {
+		relay1 := makeOpenAIFilesTestAccount(30, service.AccountTypeAPIKey, groupID, 1, "https://relay1.example")
+		relay2 := makeOpenAIFilesTestAccount(31, service.AccountTypeAPIKey, groupID, 2, "https://relay2.example")
+		// Simulate PR #1390 fast-fail / no-selectable-account outcome when every relay is freshly marked unsupported.
+		future := time.Now().Add(5 * time.Minute)
+		relay1.TempUnschedulableUntil = &future
+		relay2.TempUnschedulableUntil = &future
+		upstream := &filesTestUpstream{}
+		stageStore := &handlerTestVideoStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, []service.Account{relay1, relay2}, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+		h.gatewayService.RecordOpenAIFilesUnsupportedCapability(context.Background(), &relay1)
+		h.gatewayService.RecordOpenAIFilesUnsupportedCapability(context.Background(), &relay2)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		require.True(t, h.gatewayService.CanFallbackOpenAIVideoUploadToStaging(context.Background(), userKey, nil))
+
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, strings.HasPrefix(gjson.GetBytes(rec.Body.Bytes(), "id").String(), service.OpenAIFileStagedIDPrefix))
+		require.Empty(t, upstream.snapshot(), "must stage immediately with 0 upstream calls when all configured API-keys are freshly marked Files-unsupported")
+	})
+}
+
+func TestOpenAIFilesVideoStagingSecurityAndQuotaErrorCodes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 10
+	accounts := []service.Account{
+		makeOpenAIFilesTestAccount(1, service.AccountTypeOAuth, groupID, 1, "https://chatgpt.example"),
+	}
+	stageStore := &handlerTestVideoStageStore{}
+	h, _, _ := newOpenAIFilesTestHandler(t, accounts, &filesTestUpstream{}, nil, func(cfg *config.Config) {
+		cfg.Gateway.VideoBridgeEnabled = true
+		cfg.Gateway.VideoStageMaxFileBytes = 32 << 20
+	})
+	h.gatewayService.SetVideoStageStore(stageStore)
+	userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+
+	// Malicious cmov, external dref, and M3U8 disguised as MP4 -> deterministic 400.
+	cmovBox := make([]byte, 12)
+	binary.BigEndian.PutUint32(cmovBox[0:4], 12)
+	copy(cmovBox[4:8], "cmov")
+	copy(cmovBox[8:12], "zlib")
+
+	for name, badBytes := range map[string][]byte{
+		"cmov_bomb":     buildHandlerTestMP4(cmovBox, 0x000001, nil),
+		"external_dref": buildHandlerTestMP4(nil, 0x000000, []byte("http://169.254.169.254/latest\x00")),
+		"m3u8_disguise": []byte("#EXTM3U\n#EXTINF:5,\nhttp://internal/a.ts\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			ct, raw := makeMultipartVideoBody(t, "user_data", "evil.mp4", badBytes)
+			c, rec := newFilesGinContext(http.MethodPost, "/v1/files", raw, ct, userKey, nil)
+			h.FilesUpload(c)
+			require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+			require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		})
+	}
+
+	validMP4 := buildHandlerTestMP4(nil, 0x000001, nil)
+	ctMP4, rawMP4 := makeMultipartVideoBody(t, "user_data", "clip.mp4", validMP4)
+
+	// Tenant quota exceeded -> 429 video_storage_quota_exceeded.
+	stageStore.putErr = service.ErrOpenAIVideoStorageQuotaExceeded
+	cQuota, recQuota := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+	h.FilesUpload(cQuota)
+	require.Equal(t, http.StatusTooManyRequests, recQuota.Code)
+	require.Equal(t, "video_storage_quota_exceeded", gjson.GetBytes(recQuota.Body.Bytes(), "error.code").String())
+
+	// Global budget full -> 503 video_storage_full.
+	stageStore.putErr = service.ErrOpenAIVideoStorageFull
+	cFull, recFull := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+	h.FilesUpload(cFull)
+	require.Equal(t, http.StatusServiceUnavailable, recFull.Code)
+	require.Equal(t, "video_storage_full", gjson.GetBytes(recFull.Body.Bytes(), "error.code").String())
+
+	// Rate limit exceeded -> 429 video_upload_rate_limit_exceeded.
+	stageStore.putErr = nil
+	stageStore.rateLimitErr = service.ErrOpenAIVideoStageRateLimited
+	cRL, recRL := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+	h.FilesUpload(cRL)
+	require.Equal(t, http.StatusTooManyRequests, recRL.Code)
+	require.Equal(t, "video_upload_rate_limit_exceeded", gjson.GetBytes(recRL.Body.Bytes(), "error.code").String())
+}
+
+func TestOpenAIStagedFileGuardrailsOnChatResponsesAndWebSocket(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const groupID int64 = 10
+	accounts := []service.Account{
+		makeOpenAIFilesTestAccount(1, service.AccountTypeAPIKey, groupID, 1, "https://acc1.example"),
+	}
+	upstream := &filesTestUpstream{
+		handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+			respJSON := `{"id":"resp_expanded_ok","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":50,"output_tokens":5}}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(bytes.NewReader([]byte(respJSON))),
+			}, nil
+		},
+	}
+	h, _, _ := newOpenAIFilesTestHandler(t, accounts, upstream, nil, func(cfg *config.Config) {
+		cfg.Gateway.VideoBridgeEnabled = true
+	})
+	userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+	tenant := service.ResolveOpenAIFileTenant(userKey, 1)
+
+	stagedID := "file-stg-11112222333344445555666677778888"
+	require.NoError(t, h.gatewayService.SaveOpenAIFileBinding(context.Background(), tenant, &service.OpenAIFileRecord{
+		FileID: stagedID, AccountID: 0, UserID: 1, APIKeyID: 101, GroupID: groupID, RoutedGroupID: groupID,
+		Filename: "clip.mp4", Bytes: 120, Purpose: "user_data", CreatedAt: time.Now().Unix(),
+		StorageMode: service.OpenAIFileStorageModeGatewayStaged, StagedKind: service.OpenAIFileStagedKindVideoMP4,
+		ChunkCount: 1, ChunkSize: service.OpenAIVideoStageChunkSize,
+	}, 15*time.Minute))
+	require.NoError(t, h.gatewayService.SaveOpenAIFileBinding(context.Background(), tenant, &service.OpenAIFileRecord{
+		FileID: "file-native-1", AccountID: 1, UserID: 1, APIKeyID: 101, GroupID: groupID, RoutedGroupID: groupID,
+		Filename: "doc.pdf", Bytes: 20, Purpose: "user_data", CreatedAt: time.Now().Unix(),
+	}, time.Hour))
+
+	// 1. Chat Completions receiving file-stg-* -> deterministic 400 invalid_request_error (never 503).
+	chatBody := []byte(fmt.Sprintf(`{"model":"gpt-4o","stream":false,"messages":[{"role":"user","content":[{"type":"file","file":{"file_id":%q}}]}]}`, stagedID))
+	cCC, recCC := newFilesGinContext(http.MethodPost, "/v1/chat/completions", chatBody, "application/json", userKey, nil)
+	h.ChatCompletions(cCC)
+	require.Equal(t, http.StatusBadRequest, recCC.Code, recCC.Body.String())
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(recCC.Body.Bytes(), "error.type").String())
+	require.Empty(t, upstream.snapshot())
+
+	// 2. Mixing upstream_passthrough + gateway_staged on /v1/responses -> deterministic 400.
+	mixedBody := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","stream":false,"input":[{"role":"user","content":[{"type":"input_file","file_id":"file-native-1"},{"type":"input_video_reference","execution":"server","file_id":%q}]}]}`, stagedID))
+	cMix, recMix := newFilesGinContext(http.MethodPost, "/v1/responses", mixedBody, "application/json", userKey, nil)
+	h.Responses(cMix)
+	require.Equal(t, http.StatusBadRequest, recMix.Code, recMix.Body.String())
+	require.Contains(t, recMix.Body.String(), "cannot mix gateway-staged")
+	require.Empty(t, upstream.snapshot())
+
+	// 3. HTTP /v1/responses with file-stg-* before PR-3 expander is installed -> deterministic 400 (never 503).
+	stagedRespBody := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","stream":false,"tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":%q}]}]}`, stagedID))
+	cRespNoBridge, recRespNoBridge := newFilesGinContext(http.MethodPost, "/v1/responses", stagedRespBody, "application/json", userKey, nil)
+	h.Responses(cRespNoBridge)
+	require.Equal(t, http.StatusBadRequest, recRespNoBridge.Code, recRespNoBridge.Body.String())
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(recRespNoBridge.Body.Bytes(), "error.type").String())
+	require.Empty(t, upstream.snapshot())
+
+	// 4. HTTP /v1/responses with PR-3 expander hook installed -> expands body and forwards cleanly.
+	expander := &handlerTestVideoBridgeExpander{
+		expanded: []byte(`{"model":"gpt-6.3-astra","stream":false,"input":[{"role":"user","content":[{"type":"input_text","text":"expanded-frame"}]}]}`),
+	}
+	h.gatewayService.SetVideoBridgeExpander(expander)
+	cRespExpanded, recRespExpanded := newFilesGinContext(http.MethodPost, "/v1/responses", stagedRespBody, "application/json", userKey, nil)
+	h.Responses(cRespExpanded)
+	require.Equal(t, http.StatusOK, recRespExpanded.Code, recRespExpanded.Body.String())
+	require.True(t, expander.called)
+	require.Len(t, upstream.snapshot(), 1)
+	require.Contains(t, string(upstream.snapshot()[0].Body), "expanded-frame")
+	h.gatewayService.SetVideoBridgeExpander(nil)
+
+	// 5. Responses WebSocket Turn 1 & Turn 2 guardrails for file-stg-* -> deterministic 400 error frame + StatusPolicyViolation (never 503/1013).
+	wsUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ws_t1\",\"object\":\"response\",\"model\":\"gpt-5.4\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\"}]}],\"usage\":{\"input_tokens\":5,\"output_tokens\":2}}}\n\n"))
+	}))
+	defer wsUpstream.Close()
+
+	wsAcc := makeOpenAIFilesTestAccount(11, service.AccountTypeAPIKey, groupID, 1, wsUpstream.URL+"/v1")
+	wsAcc.Extra["openai_apikey_responses_websockets_v2_mode"] = service.OpenAIWSIngressModeHTTPBridge
+	wsCfg := &config.Config{RunMode: config.RunModeSimple}
+	wsCfg.Default.RateMultiplier = 1
+	wsCfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	wsCfg.Security.URLAllowlist.AllowPrivateHosts = true
+	wsCfg.Gateway.VideoBridgeEnabled = true
+	wsCfg.Gateway.OpenAIWS.Enabled = true
+	wsCfg.Gateway.OpenAIWS.APIKeyEnabled = true
+	wsCfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	wsCfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	wsCfg.Gateway.OpenAIWS.IngressModeDefault = service.OpenAIWSIngressModeHTTPBridge
+	wsCfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 5
+	wsCfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 5
+	wsCfg.Gateway.OpenAIWS.IngressInterTurnIdleTimeoutSeconds = 5
+	wsBilling := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, wsCfg, nil)
+	t.Cleanup(wsBilling.Stop)
+	wsConc := service.NewConcurrencyService(&concurrencyCacheMock{
+		acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
+		acquireAccountSlotFn: func(context.Context, int64, int, string) (bool, error) { return true, nil },
+	})
+	wsGateway := service.NewOpenAIGatewayService(
+		&wsStickyMultiAccountRepo{accounts: []service.Account{wsAcc}},
+		&wsGoneUsageRepo{}, &wsGoneBillingRepo{}, nil, nil, nil,
+		nil, wsCfg, nil, wsConc, service.NewBillingService(wsCfg, nil), nil, wsBilling,
+		&wsGoneHTTPUpstream{client: &http.Client{}}, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
+	)
+	require.NoError(t, wsGateway.SaveOpenAIFileBinding(context.Background(), tenant, &service.OpenAIFileRecord{
+		FileID: stagedID, AccountID: 0, UserID: 1, APIKeyID: 101, GroupID: groupID, RoutedGroupID: groupID,
+		Filename: "clip.mp4", Bytes: 120, Purpose: "user_data", CreatedAt: time.Now().Unix(),
+		StorageMode: service.OpenAIFileStorageModeGatewayStaged, StagedKind: service.OpenAIFileStagedKindVideoMP4,
+		ChunkCount: 1, ChunkSize: service.OpenAIVideoStageChunkSize,
+	}, 15*time.Minute))
+	wsHandler := NewOpenAIGatewayHandler(wsGateway, wsConc, wsBilling, service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, wsCfg), nil, nil, nil, nil, wsCfg)
+
+	wsRouter := gin.New()
+	wsRouter.Use(func(c *gin.Context) {
+		c.Set(string(middleware2.ContextKeyAPIKey), userKey)
+		c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: userKey.UserID, Concurrency: 5})
+		c.Next()
+	})
+	wsRouter.GET("/openai/v1/responses", wsHandler.ResponsesWebSocket)
+	wsSrv := httptest.NewServer(wsRouter)
+	defer wsSrv.Close()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http") + "/openai/v1/responses"
+
+	// Turn 1 with file-stg-* -> structured 400 error frame + PolicyViolation close.
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel1()
+	conn1, _, err := coderws.Dial(ctx1, wsURL, nil)
+	require.NoError(t, err)
+	defer func() { _ = conn1.CloseNow() }()
+	wsTurnStaged := []byte(fmt.Sprintf(`{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":%q}]}]}`, stagedID))
+	require.NoError(t, conn1.Write(ctx1, coderws.MessageText, wsTurnStaged))
+	_, errFrame1, err := conn1.Read(ctx1)
+	require.NoError(t, err)
+	require.Equal(t, "error", gjson.GetBytes(errFrame1, "type").String())
+	require.Equal(t, int64(http.StatusBadRequest), gjson.GetBytes(errFrame1, "status").Int())
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(errFrame1, "error.type").String())
+	_, _, closeErr1 := conn1.Read(ctx1)
+	require.Equal(t, coderws.StatusPolicyViolation, coderws.CloseStatus(closeErr1))
+
+	// Turn 2 with file-stg-* after normal Turn 1 -> structured 400 error frame + PolicyViolation close (never 1013).
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel2()
+	conn2, _, err := coderws.Dial(ctx2, wsURL, nil)
+	require.NoError(t, err)
+	defer func() { _ = conn2.CloseNow() }()
+	require.NoError(t, conn2.Write(ctx2, coderws.MessageText, []byte(`{"type":"response.create","model":"gpt-5.4","input":[{"role":"user","content":"turn 1"}]}`)))
+	_, resp1, err := conn2.Read(ctx2)
+	require.NoError(t, err)
+	require.Equal(t, "response.completed", gjson.GetBytes(resp1, "type").String())
+
+	require.NoError(t, conn2.Write(ctx2, coderws.MessageText, wsTurnStaged))
+	_, errFrame2, err := conn2.Read(ctx2)
+	require.NoError(t, err)
+	require.Equal(t, "error", gjson.GetBytes(errFrame2, "type").String())
+	require.Equal(t, int64(http.StatusBadRequest), gjson.GetBytes(errFrame2, "status").Int())
+	require.Equal(t, "invalid_request_error", gjson.GetBytes(errFrame2, "error.type").String())
+	_, _, closeErr2 := conn2.Read(ctx2)
+	require.Equal(t, coderws.StatusPolicyViolation, coderws.CloseStatus(closeErr2))
+
+	// Must never attribute staged-file / mixed-storage client errors to upstream account failure.
+	require.False(t, shouldReportOpenAIWSProxyAccountFailure(service.ErrOpenAIFileMixedStorageConflict))
+	require.False(t, shouldReportOpenAIWSProxyAccountFailure(service.ErrOpenAIStagedFileUnsupportedEndpoint))
 }

@@ -558,6 +558,8 @@ type OpenAIGatewayService struct {
 	openaiFilesMemStore                 *memOpenAIFilesCache
 	openaiFilesSpoolBudgetOnce          sync.Once
 	openaiFilesSpoolBudget              *openAIFileSpoolBudget
+	videoStageStore                     OpenAIVideoStageStore
+	videoBridgeExpander                 OpenAIVideoBridgeExpander
 	modelAvailabilityDiagCache          modelAvailabilityDiagnosisCache
 	codexQuotaOverdraftOnce             sync.Once
 	codexQuotaOverdraft                 *CodexQuotaOverdraftCoordinator
