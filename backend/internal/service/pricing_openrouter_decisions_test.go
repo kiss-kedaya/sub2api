@@ -187,6 +187,86 @@ func TestPricingServiceMergesAndSyncsOpenRouterDecisionsWithOverridePrecedence(t
 	require.Nil(t, svc.GetIdentifiedModelPricing("free/model:free"))
 }
 
+func TestPricingServiceSyncsOpenRouterDecisionsWithoutDataDir(t *testing.T) {
+	remote := &openRouterDecisionsStubRemote{
+		modelsDevBody:  `{"gpt-5.4":{"input_cost_per_token":2.5e-6,"output_cost_per_token":15e-6,"litellm_provider":"openai","mode":"chat"}}`,
+		openRouterBody: `{"data":[{"id":"vendor/memory-only-decider","context_length":32768,"architecture":{"output_modalities":["decisions"]},"pricing":{"prompt":"0.00000008","completion":"0.0000004"}}]}`,
+	}
+	cfg := &config.Config{
+		Pricing: config.PricingConfig{
+			DataDir:                "",
+			RemoteURL:              "https://models.dev/api.json",
+			OpenRouterDecisionsURL: config.DefaultPricingOpenRouterDecisionsURL,
+		},
+		Security: config.SecurityConfig{
+			URLAllowlist: config.URLAllowlistConfig{
+				Enabled:      true,
+				PricingHosts: []string{"models.dev", "openrouter.ai"},
+			},
+		},
+	}
+	svc := NewPricingService(cfg, remote)
+	t.Cleanup(svc.Stop)
+	require.NoError(t, svc.loadPricingDataFromBytes([]byte(remote.modelsDevBody), ""))
+
+	svc.syncOpenRouterDecisionPricing(true)
+
+	memModel := svc.GetIdentifiedModelPricing("vendor/memory-only-decider")
+	require.NotNil(t, memModel)
+	require.InDelta(t, 0.08e-6, memModel.InputCostPerToken, 1e-15)
+	require.InDelta(t, 0.40e-6, memModel.OutputCostPerToken, 1e-15)
+}
+
+func TestGatewayHasSystemOneModelPricingRejectsUnpricedDecisionModels(t *testing.T) {
+	t.Parallel()
+
+	billing := NewBillingService(&config.Config{}, nil)
+	resolver := NewModelPricingResolver(nil, billing)
+	gw := &GatewayService{
+		billingService: billing,
+		resolver:       resolver,
+	}
+	groupID := int64(290)
+	apiKey := &APIKey{
+		ID:      1,
+		GroupID: &groupID,
+		Group: &Group{
+			ID:             groupID,
+			Platform:       PlatformTypeSafe,
+			RateMultiplier: 5.0,
+		},
+	}
+	account := &Account{
+		ID:       35060,
+		Platform: PlatformTypeSafe,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"model_mapping": map[string]any{
+				"jev-1.16":                "typesafe/jev-1.16",
+				"levanto/sage2":           "levanto/sage2",
+				"parallel/decisions-fast": "parallel/decisions-fast",
+			},
+		},
+	}
+
+	for _, priced := range []string{
+		"jev-latest",
+		"jev-1.16",
+		"jev-1.14",
+		"jev-1.13",
+		"levanto/sage2",
+		"nace-ai/drex-max-v2",
+		"liquid/d1.3",
+		"heygen/heygen-decision-1-turbo",
+	} {
+		require.True(t, gw.HasSystemOneModelPricing(context.Background(), apiKey, ChannelMappingResult{}, account, priced), priced)
+	}
+
+	// Unpriced / per-request-only models must fail closed before forwarding.
+	require.False(t, gw.HasSystemOneModelPricing(context.Background(), apiKey, ChannelMappingResult{}, account, "parallel/decisions-fast"))
+	require.False(t, gw.HasSystemOneModelPricing(context.Background(), apiKey, ChannelMappingResult{}, account, "unknown/unpriced-model"))
+}
+
 func TestModelPlazaShowsAllEightDecisionModelsWithPricing(t *testing.T) {
 	t.Parallel()
 

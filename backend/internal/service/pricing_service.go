@@ -402,6 +402,12 @@ type PricingService struct {
 	customFilesHash string
 	// openRouterDecisionsDigest 记录最近一次并入的 OpenRouter 决策模型目录指纹。
 	openRouterDecisionsDigest string
+	// openRouterDecisionCards / openRouterDecisionCardsDigest 缓存最新校验通过的远端
+	// OpenRouter 决策模型价卡，确保无 data_dir 或落盘失败时仍能直接生效。
+	openRouterDecisionCards       map[string]openRouterDecisionPriceCard
+	openRouterDecisionCardsDigest string
+	// lastPrimaryBody 缓存最近一次加载的主目录原文，供无磁盘缓存目录时叠加决策模型层重建。
+	lastPrimaryBody []byte
 	// 按 (model, candidate) 去重 OpenAI image fallback 调试日志，避免高频刷屏。
 	imageFallbackLogged      sync.Map
 	imageFallbackLoggedCount atomic.Int32
@@ -806,6 +812,9 @@ func (s *PricingService) reloadCustomPricingLayers() error {
 		s.pricingKeysSourceLen = len(data)
 		s.baseNameIndex = baseNameIndex
 		s.baseNameIndexSourceLen = len(data)
+		if s.openRouterDecisionsDigest != orDigest {
+			s.catalogGen++
+		}
 		s.customFilesHash = fingerprint
 		s.openRouterDecisionsDigest = orDigest
 		s.resetImageFallbackLogCache()
@@ -951,11 +960,6 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 			remoteHash[:min(8, len(remoteHash))], dataHashStr[:8])
 	}
 
-	data, customFilesHash, orDigest, err := s.buildPricingDataWithLayers(body)
-	if err != nil {
-		return fmt.Errorf("parse pricing data: %w", err)
-	}
-
 	// 保存到本地文件
 	pricingFile := s.getPricingFilePath()
 	bodySaved := false
@@ -984,30 +988,58 @@ func (s *PricingService) downloadPricingDataWithCondition(useETag bool) error {
 		s.saveLocalETag(remoteURL, "", "")
 	}
 
-	baseNameIndex := s.buildBaseNameIndex(data)
-	pricingKeys := buildSortedPricingKeys(data)
+	var (
+		data            map[string]*LiteLLMModelPricing
+		customFilesHash string
+		orDigest        string
+		baseNameIndex   map[string]*LiteLLMModelPricing
+		pricingKeys     []string
+		committed       bool
+	)
+	for attempt := 0; attempt < 3; attempt++ {
+		s.mu.RLock()
+		genBefore := s.catalogGen
+		s.mu.RUnlock()
 
-	// 更新内存数据
-	s.mu.Lock()
-	warnDroppedLongContextLadders(s.pricingData, data)
-	s.pricingData = data
-	s.pricingKeys = pricingKeys
-	s.pricingKeysSourceLen = len(data)
-	s.baseNameIndex = baseNameIndex
-	s.baseNameIndexSourceLen = len(data)
-	s.lastUpdated = time.Now()
-	s.localHash = syncHash
-	if bodySaved {
-		s.localETag = newETag
-	} else {
-		s.localETag = ""
+		data, customFilesHash, orDigest, err = s.buildPricingDataWithLayers(body)
+		if err != nil {
+			return fmt.Errorf("parse pricing data: %w", err)
+		}
+		baseNameIndex = s.buildBaseNameIndex(data)
+		pricingKeys = buildSortedPricingKeys(data)
+
+		// 更新内存数据：若构建期间决策模型或叠加层已提交新代次，则重建避免回滚到旧价。
+		s.mu.Lock()
+		if s.catalogGen != genBefore && attempt < 2 {
+			s.mu.Unlock()
+			continue
+		}
+		warnDroppedLongContextLadders(s.pricingData, data)
+		s.pricingData = data
+		s.pricingKeys = pricingKeys
+		s.pricingKeysSourceLen = len(data)
+		s.baseNameIndex = baseNameIndex
+		s.baseNameIndexSourceLen = len(data)
+		s.lastUpdated = time.Now()
+		s.localHash = syncHash
+		if bodySaved {
+			s.localETag = newETag
+		} else {
+			s.localETag = ""
+		}
+		s.localBodyDigest = diskDigest
+		s.lastPrimaryBody = append([]byte(nil), body...)
+		s.catalogGen++
+		s.customFilesHash = customFilesHash
+		s.openRouterDecisionsDigest = orDigest
+		s.resetImageFallbackLogCache()
+		s.mu.Unlock()
+		committed = true
+		break
 	}
-	s.localBodyDigest = diskDigest
-	s.catalogGen++
-	s.customFilesHash = customFilesHash
-	s.openRouterDecisionsDigest = orDigest
-	s.resetImageFallbackLogCache()
-	s.mu.Unlock()
+	if !committed {
+		return fmt.Errorf("pricing catalog updated concurrently during primary refresh")
+	}
 	s.catalogDegraded.Store(len(data) == 0)
 
 	logger.LegacyPrintf("service.pricing", "[Pricing] Downloaded %d models successfully", len(data))
@@ -1586,6 +1618,7 @@ func (s *PricingService) loadPricingDataFromBytes(data []byte, filePath string) 
 	s.baseNameIndexSourceLen = len(pricingData)
 	s.localHash = hashStr
 	s.localBodyDigest = diskBodyDigest
+	s.lastPrimaryBody = append([]byte(nil), data...)
 	if loadedETag != "" {
 		s.localETag = loadedETag
 	} else {

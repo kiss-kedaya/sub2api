@@ -319,6 +319,14 @@ func (s *PricingService) loadOpenRouterDecisionCards() (map[string]openRouterDec
 	if s == nil || s.cfg == nil {
 		return nil, "", false
 	}
+	s.mu.RLock()
+	memCards := s.openRouterDecisionCards
+	memDigest := s.openRouterDecisionCardsDigest
+	s.mu.RUnlock()
+	if len(memCards) > 0 && memDigest != "" {
+		return memCards, memDigest, true
+	}
+
 	cachePath := s.getOpenRouterDecisionsFilePath()
 	if cachePath != "" {
 		if body, err := os.ReadFile(cachePath); err == nil && len(body) > 0 {
@@ -407,8 +415,14 @@ func (s *PricingService) syncOpenRouterDecisionPricing(force bool) {
 					memDigest := s.openRouterDecisionsDigest
 					s.mu.RUnlock()
 					if diskDigest != memDigest {
-						if reloadErr := s.reloadCustomPricingLayers(); reloadErr != nil {
-							logger.LegacyPrintf("service.pricing", "[Pricing] Reload after shared OpenRouter decisions cache change failed: %v", reloadErr)
+						if diskCards, parseErr := parseOpenRouterDecisionCatalogCards(diskBody); parseErr == nil {
+							s.mu.Lock()
+							s.openRouterDecisionCards = diskCards
+							s.openRouterDecisionCardsDigest = diskDigest
+							s.mu.Unlock()
+							if reloadErr := s.reloadPricingWithOpenRouterDecisions(); reloadErr != nil {
+								logger.LegacyPrintf("service.pricing", "[Pricing] Reload after shared OpenRouter decisions cache change failed: %v", reloadErr)
+							}
 						}
 					}
 				}
@@ -433,7 +447,8 @@ func (s *PricingService) syncOpenRouterDecisionPricing(force bool) {
 		}
 		return
 	}
-	if _, err := parseOpenRouterDecisionCatalogCards(body); err != nil {
+	cards, err := parseOpenRouterDecisionCatalogCards(body)
+	if err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] OpenRouter decisions response invalid (keeping fallback/cache): %v", err)
 		return
 	}
@@ -441,25 +456,80 @@ func (s *PricingService) syncOpenRouterDecisionPricing(force bool) {
 	sum := sha256.Sum256(body)
 	newDigest := hex.EncodeToString(sum[:])
 
+	// Persist disk cache best-effort; failure must not block applying validated in-memory cards.
 	if cachePath != "" {
-		if err := os.MkdirAll(filepath.Dir(cachePath), 0755); err == nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
-			if err := atomicWriteFile(cachePath, body, 0644); err != nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
-				logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save OpenRouter decisions cache: %v", err)
-				return
-			}
+		if mkErr := os.MkdirAll(filepath.Dir(cachePath), 0755); mkErr != nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
+			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to create OpenRouter decisions cache dir (applying in memory): %v", mkErr)
+		} else if writeErr := atomicWriteFile(cachePath, body, 0644); writeErr != nil { //nolint:gosec // G703: 路径为配置的数据目录 + 硬编码文件名，非请求输入
+			logger.LegacyPrintf("service.pricing", "[Pricing] Failed to save OpenRouter decisions cache (applying in memory): %v", writeErr)
 		}
 	}
 
-	s.mu.RLock()
+	s.mu.Lock()
 	unchanged := s.openRouterDecisionsDigest == newDigest
-	s.mu.RUnlock()
+	s.openRouterDecisionCards = cards
+	s.openRouterDecisionCardsDigest = newDigest
+	s.mu.Unlock()
 	if unchanged {
 		return
 	}
 
-	if err := s.reloadCustomPricingLayers(); err != nil {
+	if err := s.reloadPricingWithOpenRouterDecisions(); err != nil {
 		logger.LegacyPrintf("service.pricing", "[Pricing] Reload after OpenRouter decisions update failed: %v", err)
 	}
+}
+
+// reloadPricingWithOpenRouterDecisions rebuilds pricing layers after an
+// OpenRouter decision catalog update, working both with a disk-backed primary
+// catalog and with in-memory/data-dir-less configurations.
+func (s *PricingService) reloadPricingWithOpenRouterDecisions() error {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.Pricing.DataDir) != "" {
+		if _, err := os.Stat(s.getPricingFilePath()); err == nil {
+			return s.reloadCustomPricingLayers()
+		}
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		s.mu.RLock()
+		genBefore := s.catalogGen
+		primaryBody := append([]byte(nil), s.lastPrimaryBody...)
+		s.mu.RUnlock()
+		if len(primaryBody) == 0 {
+			fallbackPath := ""
+			if s.cfg != nil {
+				fallbackPath = strings.TrimSpace(s.cfg.Pricing.FallbackFile)
+			}
+			var err error
+			primaryBody, _, err = readDefaultOrDiskFallbackPricing(fallbackPath)
+			if err != nil {
+				return fmt.Errorf("read fallback pricing for openrouter decision reload: %w", err)
+			}
+		}
+		data, fingerprint, orDigest, err := s.buildPricingDataWithLayers(primaryBody)
+		if err != nil {
+			return fmt.Errorf("rebuild pricing with openrouter decisions: %w", err)
+		}
+		baseNameIndex := s.buildBaseNameIndex(data)
+		pricingKeys := buildSortedPricingKeys(data)
+
+		s.mu.Lock()
+		if s.catalogGen != genBefore {
+			s.mu.Unlock()
+			continue
+		}
+		warnDroppedLongContextLadders(s.pricingData, data)
+		s.pricingData = data
+		s.pricingKeys = pricingKeys
+		s.pricingKeysSourceLen = len(data)
+		s.baseNameIndex = baseNameIndex
+		s.baseNameIndexSourceLen = len(data)
+		s.customFilesHash = fingerprint
+		s.openRouterDecisionsDigest = orDigest
+		s.catalogGen++
+		s.resetImageFallbackLogCache()
+		s.mu.Unlock()
+		return nil
+	}
+	return fmt.Errorf("pricing catalog updated concurrently during openrouter decisions reload")
 }
 
 func (s *PricingService) maybeStartOpenRouterDecisionStartupSync() {
