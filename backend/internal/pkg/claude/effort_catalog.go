@@ -1,9 +1,40 @@
 package claude
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
+
+const adaptiveThinkingMinMinor = 5
+
+var adaptiveThinkingVersionRe = regexp.MustCompile(`claude-(?:haiku|sonnet|opus)-(\d+)(?:[-.](\d+))?`)
+
+// RequiresAdaptiveThinking reports whether an Anthropic model ID rejects
+// thinking.type="enabled" (and "disabled") and requires adaptive thinking or
+// omitting thinking instead:
+//   - claude-fable-5* (always-on adaptive)
+//   - claude-{haiku,sonnet,opus}-5.5+ / 5-5+ / 5-6+
+//
+// claude-opus-5 / claude-sonnet-5 (minor 0) intentionally return false because
+// upstream still accepts thinking.type="enabled" with budget_tokens.
+func RequiresAdaptiveThinking(modelID string) bool {
+	if modelID == "" {
+		return false
+	}
+	lower := strings.ToLower(modelID)
+	if strings.Contains(lower, "claude-fable-5") {
+		return true
+	}
+	matches := adaptiveThinkingVersionRe.FindStringSubmatch(lower)
+	if matches == nil {
+		return false
+	}
+	major, _ := strconv.Atoi(matches[1])
+	minor, _ := strconv.Atoi(matches[2])
+	return major == 5 && minor >= adaptiveThinkingMinMinor
+}
 
 var (
 	effortLowMediumHigh         = []string{"low", "medium", "high"}

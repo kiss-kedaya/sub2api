@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 )
 
 // ResponsesToAnthropicOptions gates provider-specific conversion behavior.
@@ -119,23 +121,35 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 	// thinking/output_config：用户参数必须原样到达上游，不在网关层被改写。
 	if (opts == nil || !opts.PassthroughReasoning) && req.Reasoning != nil && req.Reasoning.Effort != "" {
 		effort := mapResponsesEffortToAnthropic(req.Reasoning.Effort)
+		thinkingModel := strings.TrimSpace(req.Model)
+		if opts != nil && strings.TrimSpace(opts.TargetModel) != "" {
+			thinkingModel = strings.TrimSpace(opts.TargetModel)
+		}
+		adaptiveOnly := claude.RequiresAdaptiveThinking(thinkingModel)
 		switch effort {
 		case "none", "off", "disabled":
 			// Do not send output_config.effort=none: Anthropic does not accept it.
-			out.Thinking = &AnthropicThinking{Type: "disabled"}
+			// Adaptive-only Claude 5.5+/5.6/Fable-5 models also reject thinking.type="disabled";
+			// omitting thinking is the only valid non-thinking form for them.
+			if !adaptiveOnly {
+				out.Thinking = &AnthropicThinking{Type: "disabled"}
+			}
 		case "low":
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
 		default:
 			out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
-			// Anthropic Messages API requires 1024 <= thinking.budget_tokens < max_tokens
-			// whenever thinking.type == "enabled". Preserve max_tokens unchanged (both
-			// explicit client limits and synthesized defaults): when max_tokens > 1024,
-			// clamp synthesized budget below max_tokens while keeping it >= 1024 and
-			// reserving visible output headroom; when max_tokens <= 1024 no valid
-			// enabled budget exists, so emit thinking.type = "disabled" (accepted by
-			// Anthropic/DeepSeek Messages APIs and stripped for adaptive-only models
-			// when thinking rewrite is enabled).
-			if out.MaxTokens > minAnthropicThinkingBudget {
+			if adaptiveOnly {
+				// Adaptive-only models reject thinking.type="enabled" and do not take
+				// budget_tokens; synthesize {"type":"adaptive"} directly so OpenAI
+				// Chat Completions / Responses callers work even with rectifier off.
+				out.Thinking = &AnthropicThinking{Type: "adaptive"}
+			} else if out.MaxTokens > minAnthropicThinkingBudget {
+				// Anthropic Messages API requires 1024 <= thinking.budget_tokens < max_tokens
+				// whenever thinking.type == "enabled". Preserve max_tokens unchanged (both
+				// explicit client limits and synthesized defaults): when max_tokens > 1024,
+				// clamp synthesized budget below max_tokens while keeping it >= 1024 and
+				// reserving visible output headroom; when max_tokens <= 1024 no valid
+				// enabled budget exists, so emit thinking.type = "disabled".
 				budget := defaultThinkingBudget(effort)
 				if budget >= out.MaxTokens {
 					budget = max(minAnthropicThinkingBudget, out.MaxTokens-defaultThinkingOutputHeadroom)
