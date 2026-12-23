@@ -411,8 +411,8 @@ async function resetToForm(): Promise<void> {
 
 .fade-leave-active {
   transition:
-    opacity 140ms var(--ease-in, cubic-bezier(0.4, 0, 1, 1)),
-    transform 140ms var(--ease-in, cubic-bezier(0.4, 0, 1, 1));
+    opacity 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    transform 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
 }
 
 .fade-enter-from,
