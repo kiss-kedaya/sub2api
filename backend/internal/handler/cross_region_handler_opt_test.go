@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -139,4 +140,23 @@ func TestUsageRecordContext_PreservesUserPlatformQuotaLimitState(t *testing.T) {
 	detached := usageRecordContext(reqCtx, context.Background())
 	require.False(t, billingSvc.HasUserPlatformQuotaLimit(detached, 7, "openai"))
 	require.Equal(t, 1, cache.calls(), "HasUserPlatformQuotaLimit must reuse propagated admission decision with 0 extra Redis reads")
+}
+
+func TestUsageRecordContext_PreservesForcePlatformAndResolvedTargetPlatform(t *testing.T) {
+	parent := context.WithValue(context.Background(), ctxkey.ForcePlatform, service.PlatformAntigravity)
+	parent = service.WithResolvedTargetPlatform(parent, service.PlatformDeepseek)
+
+	detached := usageRecordContext(parent, context.Background())
+	gotForce, _ := detached.Value(ctxkey.ForcePlatform).(string)
+	require.Equal(t, service.PlatformAntigravity, gotForce)
+	gotResolved, ok := service.ResolvedTargetPlatformFromContext(detached)
+	require.True(t, ok)
+	require.Equal(t, service.PlatformDeepseek, gotResolved)
+
+	// Blank / unset values must not be propagated.
+	emptyDetached := usageRecordContext(context.WithValue(context.Background(), ctxkey.ForcePlatform, "   "), context.Background())
+	_, hasForce := emptyDetached.Value(ctxkey.ForcePlatform).(string)
+	require.False(t, hasForce)
+	_, hasResolved := service.ResolvedTargetPlatformFromContext(emptyDetached)
+	require.False(t, hasResolved)
 }

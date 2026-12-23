@@ -566,8 +566,16 @@
               </div>
 
               <!-- Filter rules for this platform's groups -->
-              <p v-if="section.account_stats_pricing_rules.length === 0" class="text-xs text-muted">
-                {{ t('admin.channels.form.noRulesConfigured') }}
+              <p
+                v-if="section.account_stats_pricing_rules.length === 0"
+                data-testid="account-stats-no-rules-hint"
+                class="text-xs text-muted"
+              >
+                {{
+                  form.apply_pricing_to_account_stats
+                    ? t('admin.channels.form.noRulesConfigured')
+                    : t('admin.channels.form.noRulesConfiguredFallback')
+                }}
               </p>
 
               <div

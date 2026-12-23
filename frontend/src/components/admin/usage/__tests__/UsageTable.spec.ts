@@ -1965,4 +1965,84 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     expect(groupLabel.text()).toBe('DeepSeek · 演示')
     wrapper.unmount()
   })
+
+  it('explains divergent account_stats_cost in admin tooltip and divergent self-operated owner_cost in subsite tooltip', async () => {
+    const stubs = { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true }
+    const divergentRow = {
+      ...baseImageRow,
+      billing_mode: 'token',
+      image_count: 0,
+      request_id: 'issue-1395-divergent',
+      total_cost: 0.0706355,
+      actual_cost: 0.1271439,
+      account_stats_cost: 0.00116085,
+      account_rate_multiplier: 1.5,
+      is_self_operated: true,
+      owner_cost: 0.00174127,
+    }
+    const matchingRow = {
+      ...divergentRow,
+      request_id: 'issue-1395-matching',
+      account_stats_cost: 0.0706355,
+      owner_cost: 0.0706355 * 1.5,
+    }
+
+    // Admin tooltip shows account stats base row + hint only when account_stats_cost differs from total_cost.
+    const adminDiv = mount(UsageTable, {
+      props: { data: [divergentRow] as never, loading: false, columns: [], showAccountBilling: true },
+      global: { stubs },
+    })
+    const adminDivTriggers = adminDiv.findAll('.group.relative')
+    await adminDivTriggers[adminDivTriggers.length - 1].trigger('click')
+    await nextTick()
+    const baseRow = adminDiv.find('[data-testid="usage-account-stats-base"]')
+    expect(baseRow.exists()).toBe(true)
+    expect(baseRow.text()).toContain('$0.00116085')
+    expect(baseRow.text()).toContain('usage.accountStatsBaseHint')
+    adminDiv.unmount()
+
+    const adminMatch = mount(UsageTable, {
+      props: { data: [matchingRow] as never, loading: false, columns: [], showAccountBilling: true },
+      global: { stubs },
+    })
+    const adminMatchTriggers = adminMatch.findAll('.group.relative')
+    await adminMatchTriggers[adminMatchTriggers.length - 1].trigger('click')
+    await nextTick()
+    expect(adminMatch.find('[data-testid="usage-account-stats-base"]').exists()).toBe(false)
+    adminMatch.unmount()
+
+    // Subsite tooltip shows self-operated cost mismatch hint only when owner_cost diverges from total_cost * account_rate_multiplier.
+    const subsiteDiv = mount(UsageTable, {
+      props: {
+        data: [divergentRow] as never,
+        loading: false,
+        columns: [],
+        showAccountBilling: false,
+        ownerCostLabel: 'Cost',
+      },
+      global: { stubs },
+    })
+    const subsiteDivTriggers = subsiteDiv.findAll('.group.relative')
+    await subsiteDivTriggers[subsiteDivTriggers.length - 1].trigger('click')
+    await nextTick()
+    expect(subsiteDiv.find('[data-testid="usage-tooltip-owner-cost-hint"]').exists()).toBe(true)
+    expect(subsiteDiv.get('[data-testid="usage-tooltip-owner-cost-hint"]').text()).toContain('usage.ownerCostStatsPricingHint')
+    subsiteDiv.unmount()
+
+    const subsiteMatch = mount(UsageTable, {
+      props: {
+        data: [matchingRow] as never,
+        loading: false,
+        columns: [],
+        showAccountBilling: false,
+        ownerCostLabel: 'Cost',
+      },
+      global: { stubs },
+    })
+    const subsiteMatchTriggers = subsiteMatch.findAll('.group.relative')
+    await subsiteMatchTriggers[subsiteMatchTriggers.length - 1].trigger('click')
+    await nextTick()
+    expect(subsiteMatch.find('[data-testid="usage-tooltip-owner-cost-hint"]').exists()).toBe(false)
+    subsiteMatch.unmount()
+  })
 })

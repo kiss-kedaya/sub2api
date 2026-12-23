@@ -512,8 +512,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		}
 	}
 	var isPerImageCharge bool
+	var toolSurchargeTotal float64
 	var pricingCalcErr error
-	cost, isPerImageCharge, err = s.calculateOpenAIRecordUsageCostWithBranch(
+	cost, isPerImageCharge, toolSurchargeTotal, err = s.calculateOpenAIRecordUsageCostWithBranch(
 		billingCtx,
 		result,
 		apiKey,
@@ -547,6 +548,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		).Warn("openai_usage.pricing_missing_record_zero_cost", zap.Error(err))
 		cost = &CostBreakdown{BillingMode: string(BillingModeToken)}
 		isPerImageCharge = false
+		toolSurchargeTotal = 0
 	}
 	// response_model：按上游成功响应自报的模型计费（渠道显式开启才生效）。
 	// 采纳条件见 responseModelBillingDeclaration + hasIdentifiedOpenAIResponsePricing
@@ -562,7 +564,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	); responseModel != "" && !strings.EqualFold(responseModel, baselineBillingModel) {
 		if identified, responseChannelPriced := s.hasIdentifiedOpenAIResponsePricing(billingCtx, responseModel, apiKey); identified {
 			responseModels := s.filterCNProviderBillingModelCandidates(billingCtx, account, apiKey, usageBillingModelCandidates(responseModel))
-			responseCost, responseIsPerImage, responseErr := s.calculateOpenAIRecordUsageCostWithBranch(
+			responseCost, responseIsPerImage, responseToolSurcharge, responseErr := s.calculateOpenAIRecordUsageCostWithBranch(
 				billingCtx, result, apiKey, responseModels, billingMultiplier, imageMultiplier,
 				videoMultiplier, billingBaseMultiplier, tokens, serviceTier, longContextBillingGate, pricingAt,
 			)
@@ -576,6 +578,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 				billingModels = responseModels
 				cost = responseCost
 				isPerImageCharge = responseIsPerImage
+				toolSurchargeTotal = responseToolSurcharge
 			}
 		}
 	}
@@ -617,6 +620,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			BillingMode: string(BillingModePerRequest),
 		}
 		isPerImageCharge = false
+		toolSurchargeTotal = 0
 		pricingCalcErr = nil
 	}
 
@@ -882,13 +886,16 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）
 	preWaiveTotalCost := 0.0
+	tokenBaseTotalCost := 0.0
 	if cost != nil {
 		preWaiveTotalCost = cost.TotalCost
+		tokenBaseTotalCost = math.Max(cost.TotalCost-toolSurchargeTotal, 0)
 	}
-	if apiKey.GroupID != nil && !nonBillableUpstreamError {
-		applyAccountStatsCostWithTurns(ctx, usageLog, s.channelService, s.billingService,
-			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
-			tokens, result.TurnUsages, preWaiveTotalCost, pricingAt,
+	if !nonBillableUpstreamError && (effGroupID > 0 || toolSurchargeTotal > 0) {
+		toolReqCount := result.WebSearchCalls + result.SearchCount + result.FetchCount
+		applyAccountStatsCostWithTurnsAndSurcharge(ctx, usageLog, s.channelService, s.billingService,
+			account.ID, effGroupID, result.UpstreamModel, result.Model,
+			tokens, result.TurnUsages, tokenBaseTotalCost, toolSurchargeTotal, toolReqCount, accountRateMultiplier, pricingAt,
 		)
 	}
 	if (result.Usage.Refusal || result.PolicyRefusalBilled || usageLog.RequestType == RequestTypeClaudeRefusal) &&
@@ -1092,7 +1099,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	longContextBillingGate *bool,
 	pricingAt time.Time,
 ) (*CostBreakdown, error) {
-	cost, _, err := s.calculateOpenAIRecordUsageCostWithBranch(
+	cost, _, _, err := s.calculateOpenAIRecordUsageCostWithBranch(
 		ctx, result, apiKey, billingModels,
 		multiplier, imageMultiplier, videoMultiplier, webSearchMultiplier,
 		tokens, serviceTier, longContextBillingGate, pricingAt,
@@ -1113,43 +1120,49 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithBranch(
 	serviceTier string,
 	longContextBillingGate *bool,
 	pricingAt time.Time,
-) (*CostBreakdown, bool, error) {
+) (*CostBreakdown, bool, float64, error) {
 	billingModel := firstUsageBillingModel(billingModels)
 	toolMultiplier := resolveToolRateMultiplier(apiKey, webSearchMultiplier)
 	if result != nil && result.WebSearchCalls > 0 {
+		var cost *CostBreakdown
 		if isDeepSeekStandaloneSearchOrFetch(result, apiKey) {
 			toolModel := DeepSeekToolsLabelSearch
 			if result.Model == DeepSeekToolsLabelFetch {
 				toolModel = DeepSeekToolsLabelFetch
 			}
-			return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), toolModel, float64(result.WebSearchCalls), toolMultiplier), false, nil
+			cost = CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), toolModel, float64(result.WebSearchCalls), toolMultiplier)
+		} else if per1k := groupSearchPricePer1kFromAPIKey(apiKey); per1k != nil {
+			// Codex alpha/search 网页搜索按次计费：上游不返回 usage/token 字段，单价只取
+			// 分组覆盖价（nil 时默认 0.01 = 官方 $10/1000 次），不参与渠道级模型定价。
+			// 倍率与 image/video 按次口径一致：使用不含高峰因子的基础倍率
+			//（用户专属 > 分组 rate_multiplier > 系统默认），与分组表单的价格预览承诺一致。
+			//
+			// 分组填写了「每千次搜索价格」时，按 callCount/1000 * 每千次价 计费，
+			// 这样每一次搜索都会真实扣费；未填写时回落到按次单价。
+			cost = s.billingService.CalculateSearchCost(result.WebSearchCalls, per1k, toolMultiplier)
+		} else {
+			cost = s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), toolMultiplier)
 		}
-		// Codex alpha/search 网页搜索按次计费：上游不返回 usage/token 字段，单价只取
-		// 分组覆盖价（nil 时默认 0.01 = 官方 $10/1000 次），不参与渠道级模型定价。
-		// 倍率与 image/video 按次口径一致：使用不含高峰因子的基础倍率
-		//（用户专属 > 分组 rate_multiplier > 系统默认），与分组表单的价格预览承诺一致。
-		//
-		// 分组填写了「每千次搜索价格」时，按 callCount/1000 * 每千次价 计费，
-		// 这样每一次搜索都会真实扣费；未填写时回落到按次单价。
-		if per1k := groupSearchPricePer1kFromAPIKey(apiKey); per1k != nil {
-			return s.billingService.CalculateSearchCost(result.WebSearchCalls, per1k, toolMultiplier), false, nil
+		var surcharge float64
+		if cost != nil {
+			surcharge = cost.TotalCost
 		}
-		return s.billingService.CalculateWebSearchCost(result.WebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), toolMultiplier), false, nil
+		return cost, false, surcharge, nil
 	}
 	if result != nil && result.MiniMaxH3BaseCost != nil && result.VideoCount > 0 {
-		return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), false, nil
+		return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), false, 0, nil
 	}
 	if isGrokVideoUsageResult(result, billingModels) {
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
-			return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), false, nil
+			return s.calculateOpenAIVideoCost(ctx, billingModel, apiKey, result, videoMultiplier), false, 0, nil
 		}
 	}
 	if result != nil && result.OCRPages > 0 {
-		return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), DeepSeekToolsLabelOCR, float64(result.OCRPages), toolMultiplier), false, nil
+		return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), DeepSeekToolsLabelOCR, float64(result.OCRPages), toolMultiplier), false, 0, nil
 	}
 	if result != nil && result.AudioUsage != nil {
 		if result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) {
-			return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), result.Model, result.AudioUsage.DurationOrUnits, toolMultiplier), false, nil
+			return CalculateDeepSeekToolCost(ctx, s.resolver, apiKeyGroup(apiKey), result.Model, result.AudioUsage.DurationOrUnits, toolMultiplier), false, 0, nil
 		}
 		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved != nil &&
 			(resolved.Mode == BillingModePerRequest) {
@@ -1159,10 +1172,10 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithBranch(
 				UsageUnits: result.AudioUsage.DurationOrUnits, SizeTier: result.AudioUsage.Mode,
 				RateMultiplier: webSearchMultiplier, Resolver: s.resolver, Resolved: resolved,
 			})
-			return cost, false, err
+			return cost, false, 0, err
 		}
 		cfg := groupAudioPriceConfigFromAPIKey(apiKey)
-		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, webSearchMultiplier), false, nil
+		return s.billingService.CalculateAudioCost(result.AudioUsage.Mode, result.AudioUsage.DurationOrUnits, cfg, webSearchMultiplier), false, 0, nil
 	}
 
 	if result != nil && result.ImageCount > 0 {
@@ -1171,7 +1184,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithBranch(
 			// 同一次响应里既有生成图片又有内置检索时，图片计费会在这条早返回里
 			// 结束；检索按次费用必须叠加，否则 image_generation + web_search 的
 			// 组合请求会整笔漏收检索费（issue #491 边际审查项）。
-			return s.addOpenAISearchSurchargeWithContext(ctx, result, apiKey, billingModel, toolMultiplier, s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier)), true, nil
+			base := s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier)
+			combined, surcharge := s.addOpenAISearchSurchargeWithTotal(ctx, result, apiKey, billingModel, toolMultiplier, base)
+			return combined, true, surcharge, nil
 		}
 	}
 
@@ -1213,11 +1228,11 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithBranch(
 			if lastErr == nil {
 				lastErr = fmt.Errorf("%w: no non-empty billing model candidates", ErrModelPricingUnavailable)
 			}
-			return nil, false, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
+			return nil, false, 0, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
 		}
 		// Search-only (no model / pure tool path): allow search billing alone.
 		if searchCost != nil {
-			return searchCost, false, nil
+			return searchCost, false, searchCost.TotalCost, nil
 		}
 		// 空候选按「无价可循」处理并携带 ErrModelPricingUnavailable：上层据此走
 		// 零成本+告警落账，而不是丢弃整条 usage 记录。CN 账号的 claude-* 候选被
@@ -1225,15 +1240,15 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithBranch(
 		if lastErr == nil {
 			lastErr = fmt.Errorf("%w: openai usage billing model is empty", ErrModelPricingUnavailable)
 		}
-		return nil, false, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
+		return nil, false, 0, fmt.Errorf("calculate OpenAI usage cost failed for billing models %s: %w", strings.Join(billingModels, ","), lastErr)
 	}
 	if searchCost == nil || (searchCost.TotalCost == 0 && searchCost.ActualCost == 0) {
-		return tokenCost, false, nil
+		return tokenCost, false, 0, nil
 	}
 	// Additive: tokens + search/fetch surcharge.
 	tokenCost.TotalCost += searchCost.TotalCost
 	tokenCost.ActualCost += searchCost.ActualCost
-	return tokenCost, false, nil
+	return tokenCost, false, searchCost.TotalCost, nil
 }
 
 func (s *OpenAIGatewayService) calculateOpenAIHostedToolSurcharge(
@@ -1297,19 +1312,24 @@ func (s *OpenAIGatewayService) calculateOpenAIHostedToolSurcharge(
 // 叠加检索费（见 calculateOpenAIRecordUsageCost），这些早返回分支不会，导致一次
 // 响应里同时含 image_generation 与 web_search 时整笔检索费漏收（issue #491）。
 func (s *OpenAIGatewayService) addOpenAISearchSurchargeWithContext(ctx context.Context, result *OpenAIForwardResult, apiKey *APIKey, billingModel string, toolMultiplier float64, base *CostBreakdown) *CostBreakdown {
+	combined, _ := s.addOpenAISearchSurchargeWithTotal(ctx, result, apiKey, billingModel, toolMultiplier, base)
+	return combined
+}
+
+func (s *OpenAIGatewayService) addOpenAISearchSurchargeWithTotal(ctx context.Context, result *OpenAIForwardResult, apiKey *APIKey, billingModel string, toolMultiplier float64, base *CostBreakdown) (*CostBreakdown, float64) {
 	if result == nil || (result.SearchCount <= 0 && result.FetchCount <= 0) {
-		return base
+		return base, 0
 	}
 	cost := s.calculateOpenAIHostedToolSurcharge(ctx, result, apiKey, billingModel, toolMultiplier)
 	if cost == nil || (cost.TotalCost == 0 && cost.ActualCost == 0) {
-		return base
+		return base, 0
 	}
 	if base == nil {
-		return cost
+		return cost, cost.TotalCost
 	}
 	base.TotalCost += cost.TotalCost
 	base.ActualCost += cost.ActualCost
-	return base
+	return base, cost.TotalCost
 }
 
 func isGrokVideoBillingModel(model string) bool {

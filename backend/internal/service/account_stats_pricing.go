@@ -46,7 +46,7 @@ func resolveAccountStatsCost(
 		return nil
 	}
 
-	platform := channelService.GetGroupPlatform(ctx, groupID)
+	platform := channelLookupPlatform(ctx, channelService.GetGroupPlatform(ctx, groupID))
 
 	// 优先级 1：自定义规则（始终尝试）
 	if cost := tryCustomRules(channel, accountID, groupID, platform, upstreamModel, tokens, requestCount, reasoningEffort); cost != nil {
@@ -111,7 +111,7 @@ func tryCustomRules(
 	if len(reasoningEfforts) > 0 {
 		reasoningEffort = reasoningEfforts[0]
 	}
-	modelLower := strings.ToLower(NormalizeModelNameDashes(model))
+	modelLower := normalizeChannelPricingModelName(model)
 	for _, rule := range channel.AccountStatsPricingRules {
 		if !matchAccountStatsRule(&rule, accountID, groupID) {
 			continue
@@ -120,6 +120,7 @@ func tryCustomRules(
 		if pricing == nil {
 			continue // 规则匹配但模型不在规则定价中，继续下一条
 		}
+		pricing = ConvertChannelPricingToBalanceUnits(pricing, channel.DomesticCNYExchangeRate)
 		cost := calculateStatsCost(pricing, tokens, requestCount)
 		if cost != nil && pricing.MaxReasoningEffortMultiplier != nil {
 			*cost *= reasoningEffortBillingMultiplier(reasoningEffort, map[string]float64{"max": *pricing.MaxReasoningEffortMultiplier})
@@ -152,7 +153,7 @@ func matchAccountStatsRule(rule *AccountStatsPricingRule, accountID, groupID int
 // findPricingForModel 在定价列表中查找匹配的模型定价。
 // 先精确匹配，再通配符匹配（按配置顺序，先匹配先使用）。
 func findPricingForModel(pricingList []ChannelModelPricing, platform, modelLower string) *ChannelModelPricing {
-	modelLower = strings.ToLower(NormalizeModelNameDashes(modelLower))
+	modelLower = normalizeChannelPricingModelName(modelLower)
 	// 精确匹配优先
 	for i := range pricingList {
 		p := &pricingList[i]
@@ -160,7 +161,7 @@ func findPricingForModel(pricingList []ChannelModelPricing, platform, modelLower
 			continue
 		}
 		for _, m := range p.Models {
-			if strings.ToLower(NormalizeModelNameDashes(m)) == modelLower {
+			if normalizeChannelPricingModelName(m) == modelLower {
 				return p
 			}
 		}
@@ -172,7 +173,7 @@ func findPricingForModel(pricingList []ChannelModelPricing, platform, modelLower
 			continue
 		}
 		for _, m := range p.Models {
-			ml := strings.ToLower(NormalizeModelNameDashes(m))
+			ml := normalizeChannelPricingModelName(m)
 			if !strings.HasSuffix(ml, "*") {
 				continue
 			}
@@ -199,7 +200,7 @@ func calculateStatsCost(pricing *ChannelModelPricing, tokens UsageTokens, reques
 		return nil
 	}
 	switch pricing.BillingMode {
-	case BillingModePerRequest, BillingModeImage:
+	case BillingModePerRequest, BillingModeImage, BillingModeVideo:
 		return calculatePerRequestStatsCost(pricing, requestCount)
 	default:
 		return calculateTokenStatsCost(pricing, tokens)
@@ -263,6 +264,31 @@ func calculateTokenStatsCost(pricing *ChannelModelPricing, tokens UsageTokens) *
 	return &cost
 }
 
+func allUsageTokensZero(tokens UsageTokens) bool {
+	return tokens.InputTokens == 0 &&
+		tokens.ImageInputTokens == 0 &&
+		tokens.OutputTokens == 0 &&
+		tokens.CacheCreationTokens == 0 &&
+		tokens.CacheReadTokens == 0 &&
+		tokens.ImageOutputTokens == 0
+}
+
+// addUnscaledToolSurcharge combines a multiplier-scaled token/base stats cost
+// with a 1.0x fixed tool surcharge (search/fetch/web_search/grounding) so that
+// downstream evaluation `account_stats_cost * account_rate_multiplier` produces
+// `tokenStatsCost * accountRateMultiplier + toolSurcharge * 1.0`.
+// When accountRateMultiplier <= 0 (explicit 0x account), downstream multiplies
+// by 0 anyway; avoid division by zero and return tokenStatsCost + toolSurcharge.
+func addUnscaledToolSurcharge(tokenStatsCost, toolSurcharge, accountRateMultiplier float64) float64 {
+	if toolSurcharge <= 0 {
+		return tokenStatsCost
+	}
+	if accountRateMultiplier > 0 {
+		return tokenStatsCost + toolSurcharge/accountRateMultiplier
+	}
+	return tokenStatsCost + toolSurcharge
+}
+
 // applyAccountStatsCost resolves the account stats cost for a usage log entry.
 // It resolves the upstream model (falling back to the requested model) and calls
 // the 4-level priority chain via resolveAccountStatsCost.
@@ -276,25 +302,119 @@ func applyAccountStatsCost(
 	totalCost float64,
 	pricingAt time.Time,
 ) {
+	applyAccountStatsCostWithSurcharge(
+		ctx, usageLog, cs, bs, accountID, groupID, upstreamModel, requestedModel,
+		tokens, totalCost, 0, 0, 1.0, pricingAt,
+	)
+}
+
+// applyAccountStatsCostWithSurcharge resolves account stats cost while keeping
+// 1.0x search/fetch/web_search/grounding tool surcharges cleanly separated from
+// token/base cost so that account_rate_multiplier scales only the token/base part
+// and never distorts fixed 1.0x tool surcharges (ticket #511).
+func applyAccountStatsCostWithSurcharge(
+	ctx context.Context,
+	usageLog *UsageLog,
+	cs *ChannelService, bs *BillingService,
+	accountID int64, groupID int64,
+	upstreamModel, requestedModel string,
+	tokens UsageTokens,
+	tokenBaseTotalCost float64,
+	toolSurchargeCost float64,
+	toolRequestCount int,
+	accountRateMultiplier float64,
+	pricingAt time.Time,
+) {
+	if usageLog == nil {
+		return
+	}
+	if tokenBaseTotalCost < 0 {
+		tokenBaseTotalCost = 0
+	}
+	if toolSurchargeCost < 0 {
+		toolSurchargeCost = 0
+	}
 	model := upstreamModel
 	if model == "" {
 		model = requestedModel
 	}
 	requestCount := 1
-	if usageLog != nil && usageLog.ImageCount > 0 {
+	if usageLog.ImageCount > 0 {
 		requestCount = usageLog.ImageCount
 	}
 	serviceTier := ""
 	reasoningEffort := ""
-	if usageLog != nil && usageLog.ServiceTier != nil {
+	if usageLog.ServiceTier != nil {
 		serviceTier = *usageLog.ServiceTier
 	}
-	if usageLog != nil && usageLog.ReasoningEffort != nil {
+	if usageLog.ReasoningEffort != nil {
 		reasoningEffort = *usageLog.ReasoningEffort
 	}
-	usageLog.AccountStatsCost = resolveAccountStatsCost(
-		ctx, cs, bs, accountID, groupID, model, tokens, requestCount, totalCost, serviceTier, pricingAt, reasoningEffort,
+
+	var channel *Channel
+	if cs != nil && groupID > 0 && model != "" {
+		if ch, err := cs.GetChannelForGroup(ctx, groupID); err == nil {
+			channel = ch
+		}
+	}
+
+	if toolSurchargeCost <= 0 {
+		if channel == nil {
+			return
+		}
+		usageLog.AccountStatsCost = resolveAccountStatsCost(
+			ctx, cs, bs, accountID, groupID, model, tokens, requestCount, tokenBaseTotalCost, serviceTier, pricingAt, reasoningEffort,
+		)
+		return
+	}
+
+	// Standalone tool-only request (e.g. /v1/tools/search, /v1/tools/fetch, Codex alpha/search,
+	// or zero-token hosted search): allow explicit custom rule override for the tool model
+	// without double-adding toolSurchargeCost; otherwise record exact 1.0x tool surcharge.
+	if tokenBaseTotalCost <= 0 && allUsageTokensZero(tokens) {
+		if channel != nil {
+			platform := channelLookupPlatform(ctx, cs.GetGroupPlatform(ctx, groupID))
+			toolCount := toolRequestCount
+			if toolCount <= 0 {
+				toolCount = 1
+			}
+			if customCost := tryCustomRules(channel, accountID, groupID, platform, model, tokens, toolCount, reasoningEffort); customCost != nil {
+				usageLog.AccountStatsCost = customCost
+				return
+			}
+		} else if accountRateMultiplier == 1.0 || accountRateMultiplier <= 0 {
+			return
+		}
+		cost := addUnscaledToolSurcharge(0, toolSurchargeCost, accountRateMultiplier)
+		usageLog.AccountStatsCost = &cost
+		return
+	}
+
+	// Mixed request (tokens/media + 1.0x tool surcharge):
+	// Resolve token/base stats cost independently from tokenBaseTotalCost (excluding surcharge),
+	// then combine with the unscaled 1.0x tool surcharge.
+	if channel == nil {
+		if accountRateMultiplier > 0 && accountRateMultiplier != 1.0 {
+			cost := addUnscaledToolSurcharge(tokenBaseTotalCost, toolSurchargeCost, accountRateMultiplier)
+			usageLog.AccountStatsCost = &cost
+		}
+		return
+	}
+
+	tokenStatsCostPtr := resolveAccountStatsCost(
+		ctx, cs, bs, accountID, groupID, model, tokens, requestCount, tokenBaseTotalCost, serviceTier, pricingAt, reasoningEffort,
 	)
+	if tokenStatsCostPtr == nil && !channel.ApplyPricingToAccountStats && (accountRateMultiplier == 1.0 || accountRateMultiplier <= 0) {
+		// All rules missed and multiplier is 1x/0x: nil fallback to total_cost already equals
+		// tokenBaseTotalCost + toolSurchargeCost.
+		return
+	}
+	tokenStatsCost := tokenBaseTotalCost
+	if tokenStatsCostPtr != nil {
+		tokenStatsCost = *tokenStatsCostPtr
+	}
+	cost := addUnscaledToolSurcharge(tokenStatsCost, toolSurchargeCost, accountRateMultiplier)
+	usageLog.AccountStatsCost = &cost
 }
 
 // applyAccountStatsCostWithTurns evaluates account stats cost per turn when a
@@ -312,38 +432,89 @@ func applyAccountStatsCostWithTurns(
 	totalCost float64,
 	pricingAt time.Time,
 ) {
+	applyAccountStatsCostWithTurnsAndSurcharge(
+		ctx, usageLog, cs, bs, accountID, groupID, upstreamModel, requestedModel,
+		tokens, turnUsages, totalCost, 0, 0, 1.0, pricingAt,
+	)
+}
+
+func applyAccountStatsCostWithTurnsAndSurcharge(
+	ctx context.Context,
+	usageLog *UsageLog,
+	cs *ChannelService, bs *BillingService,
+	accountID int64, groupID int64,
+	upstreamModel, requestedModel string,
+	tokens UsageTokens,
+	turnUsages []OpenAIUsage,
+	tokenBaseTotalCost float64,
+	toolSurchargeCost float64,
+	toolRequestCount int,
+	accountRateMultiplier float64,
+	pricingAt time.Time,
+) {
 	if len(turnUsages) == 0 {
-		applyAccountStatsCost(
+		applyAccountStatsCostWithSurcharge(
 			ctx, usageLog, cs, bs, accountID, groupID, upstreamModel, requestedModel,
-			tokens, totalCost, pricingAt,
+			tokens, tokenBaseTotalCost, toolSurchargeCost, toolRequestCount, accountRateMultiplier, pricingAt,
 		)
 		return
+	}
+	if usageLog == nil {
+		return
+	}
+	if tokenBaseTotalCost < 0 {
+		tokenBaseTotalCost = 0
+	}
+	if toolSurchargeCost < 0 {
+		toolSurchargeCost = 0
 	}
 	model := upstreamModel
 	if model == "" {
 		model = requestedModel
 	}
-	if cs == nil || model == "" {
-		return
+	var channel *Channel
+	if cs != nil && groupID > 0 && model != "" {
+		if ch, err := cs.GetChannelForGroup(ctx, groupID); err == nil {
+			channel = ch
+		}
 	}
-	channel, err := cs.GetChannelForGroup(ctx, groupID)
-	if err != nil || channel == nil {
+	if channel == nil {
+		if toolSurchargeCost > 0 && accountRateMultiplier > 0 && accountRateMultiplier != 1.0 {
+			cost := addUnscaledToolSurcharge(tokenBaseTotalCost, toolSurchargeCost, accountRateMultiplier)
+			usageLog.AccountStatsCost = &cost
+		}
 		return
 	}
 	requestCount := 1
-	if usageLog != nil && usageLog.ImageCount > 0 {
+	if usageLog.ImageCount > 0 {
 		requestCount = usageLog.ImageCount
 	}
 	serviceTier := ""
 	reasoningEffort := ""
-	if usageLog != nil && usageLog.ServiceTier != nil {
+	if usageLog.ServiceTier != nil {
 		serviceTier = *usageLog.ServiceTier
 	}
-	if usageLog != nil && usageLog.ReasoningEffort != nil {
+	if usageLog.ReasoningEffort != nil {
 		reasoningEffort = *usageLog.ReasoningEffort
 	}
-	platform := cs.GetGroupPlatform(ctx, groupID)
-	modelLower := strings.ToLower(NormalizeModelNameDashes(model))
+	platform := channelLookupPlatform(ctx, cs.GetGroupPlatform(ctx, groupID))
+	modelLower := normalizeChannelPricingModelName(model)
+
+	finalize := func(tokenStats *float64, fromApplyPricing bool) {
+		if toolSurchargeCost <= 0 {
+			usageLog.AccountStatsCost = tokenStats
+			return
+		}
+		if tokenStats == nil && !fromApplyPricing && (accountRateMultiplier == 1.0 || accountRateMultiplier <= 0) {
+			return
+		}
+		base := tokenBaseTotalCost
+		if tokenStats != nil {
+			base = *tokenStats
+		}
+		cost := addUnscaledToolSurcharge(base, toolSurchargeCost, accountRateMultiplier)
+		usageLog.AccountStatsCost = &cost
+	}
 
 	for _, rule := range channel.AccountStatsPricingRules {
 		if !matchAccountStatsRule(&rule, accountID, groupID) {
@@ -353,6 +524,7 @@ func applyAccountStatsCostWithTurns(
 		if pricing == nil {
 			continue
 		}
+		pricing = ConvertChannelPricingToBalanceUnits(pricing, channel.DomesticCNYExchangeRate)
 		effortMult := 1.0
 		if pricing.MaxReasoningEffortMultiplier != nil {
 			effortMult = reasoningEffortBillingMultiplier(reasoningEffort, map[string]float64{"max": *pricing.MaxReasoningEffortMultiplier})
@@ -362,7 +534,7 @@ func applyAccountStatsCostWithTurns(
 			cost := calculatePerRequestStatsCost(pricing, requestCount)
 			if cost != nil {
 				*cost *= effortMult
-				usageLog.AccountStatsCost = cost
+				finalize(cost, false)
 				return
 			}
 		default:
@@ -375,7 +547,7 @@ func applyAccountStatsCostWithTurns(
 				}
 			}
 			if anyMatched {
-				usageLog.AccountStatsCost = &sum
+				finalize(&sum, false)
 				return
 			}
 		}
@@ -383,9 +555,12 @@ func applyAccountStatsCostWithTurns(
 	}
 
 	if channel.ApplyPricingToAccountStats {
-		if totalCost > 0 {
-			cost := totalCost
-			usageLog.AccountStatsCost = &cost
+		if tokenBaseTotalCost > 0 {
+			cost := tokenBaseTotalCost
+			finalize(&cost, true)
+		} else if toolSurchargeCost > 0 {
+			zero := 0.0
+			finalize(&zero, true)
 		}
 		return
 	}
@@ -404,7 +579,10 @@ func applyAccountStatsCostWithTurns(
 			}
 		}
 		if anyMatched {
-			usageLog.AccountStatsCost = &sum
+			finalize(&sum, false)
+			return
 		}
 	}
+
+	finalize(nil, false)
 }
