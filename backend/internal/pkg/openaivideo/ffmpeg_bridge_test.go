@@ -39,9 +39,9 @@ func buildMinimalValidBridgeMP4() []byte {
 	mdat := makeBridgeTestBox("mdat", []byte("0123456789abcdef"))
 
 	var out bytes.Buffer
-	out.Write(ftyp)
-	out.Write(moov)
-	out.Write(mdat)
+	_, _ = out.Write(ftyp)
+	_, _ = out.Write(moov)
+	_, _ = out.Write(mdat)
 	return out.Bytes()
 }
 
@@ -435,7 +435,7 @@ func TestFFmpegBridgeRejectsOversizedFFprobeStdout(t *testing.T) {
 }
 
 func TestFFmpegBridgeConcurrencyQueueTimeoutReturnsBusy503(t *testing.T) {
-	started := make(chan struct{})
+	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 
 	b := NewFFmpegBridge(FFmpegBridgeConfig{
@@ -613,6 +613,7 @@ func TestFFmpegBridgeRealToolchainEndToEndIfInstalled(t *testing.T) {
 		FFmpegPath:           ffmpegPath,
 		FFprobePath:          ffprobePath,
 		BwrapPath:            "",
+		DisableBwrap:         true,
 		TempDir:              workTempDir,
 		MaxConcurrency:       2,
 		DisableOrphanSweeper: true,
@@ -632,4 +633,55 @@ func TestFFmpegBridgeRealToolchainEndToEndIfInstalled(t *testing.T) {
 	require.GreaterOrEqual(t, art.Probe.DurationSec, 1.0)
 	require.Equal(t, 320, art.Probe.Width)
 	require.Equal(t, 240, art.Probe.Height)
+}
+
+func TestFFmpegBridgeVideoDurationTimestampsAndLargeReserveScaling(t *testing.T) {
+	// Short 10s video stream paired with 120s audio track: frame timestamps must
+	// follow VideoDurationSec (10s), never stretched to format duration (120s).
+	b := NewFFmpegBridge(FFmpegBridgeConfig{
+		TempDir:              t.TempDir(),
+		MaxInputBytes:        80 << 20,
+		TempDirQuotaBytes:    128 << 20,
+		PerJobReserveBytes:   48 << 20,
+		SkipStartupProbe:     true,
+		DisableOrphanSweeper: true,
+		CommandRunner: func(_ context.Context, cmd *exec.Cmd) error {
+			joined := strings.Join(cmd.Args, " ")
+			if strings.Contains(joined, "ffprobe") {
+				_, _ = cmd.Stdout.Write([]byte(`{
+					"format":{"duration":"120.0","nb_streams":2},
+					"streams":[
+						{"index":0,"codec_type":"video","codec_name":"h264","width":1280,"height":720,"avg_frame_rate":"30/1","duration":"10.0"},
+						{"index":1,"codec_type":"audio","codec_name":"aac","duration":"120.0"}
+					]
+				}`))
+				return nil
+			}
+			for i := 1; i <= 8; i++ {
+				name := filepath.Join(cmd.Dir, "frame_0"+string(rune('0'+i))+".jpg")
+				if err := os.WriteFile(name, fakeJPEGBytes(128), 0o600); err != nil {
+					return err
+				}
+			}
+			return os.WriteFile(filepath.Join(cmd.Dir, "audio.mp3"), []byte("ID3fake"), 0o600)
+		},
+	})
+	defer func() { _ = b.Close() }()
+
+	// Large admitted input (64 MiB) must reserve 64 MiB + 16 MiB headroom = 80 MiB
+	// rather than being silently capped down to 48 MiB.
+	require.Equal(t, int64(80<<20), b.computeJobReserveBytes(64<<20))
+
+	mp4 := buildMinimalValidBridgeMP4()
+	art, err := b.ExtractFromStream(context.Background(), "short-vid-long-audio", int64(len(mp4)), func(_ context.Context, w io.Writer) error {
+		_, writeErr := w.Write(mp4)
+		return writeErr
+	})
+	require.NoError(t, err)
+	require.Equal(t, 120.0, art.Probe.DurationSec)
+	require.Equal(t, 10.0, art.Probe.VideoDurationSec)
+	require.Equal(t, 120.0, art.AudioDurationSec)
+	require.Len(t, art.Frames, 8)
+	require.LessOrEqual(t, art.Frames[len(art.Frames)-1].TimestampSec, 10.0)
+	require.Equal(t, "[Frame 00:09.4]", art.Frames[len(art.Frames)-1].Label)
 }

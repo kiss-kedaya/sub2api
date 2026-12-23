@@ -302,14 +302,23 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 	}
 
 	var (
-		newInputItems    []json.RawMessage
-		expandedRefs     int
-		hasAudio         bool
-		totalFrames      int
-		totalAudioDurSec float64
-		totalMediaFloor  int
-		rewriteErr       error
+		newInputItems       []json.RawMessage
+		expandedRefs        int
+		hasAudio            bool
+		totalFrames         int
+		totalAudioDurSec    float64
+		totalMediaFloor     int
+		rewriteErr          error
+		estimatedTotalBytes = int64(len(normalizedBody))
 	)
+	tooLargeErr := func() *OpenAIFileRoutingError {
+		return &OpenAIFileRoutingError{
+			Status:  http.StatusBadRequest,
+			Code:    "invalid_request_error",
+			Message: fmt.Sprintf("Expanded video request exceeds maximum allowed size of %d MiB", e.maxExpandedBodyBytes>>20),
+			Cause:   openaivideo.ErrVideoExpandedBodyTooLarge,
+		}
+	}
 
 	inputRes.ForEach(func(_, item gjson.Result) bool {
 		if rewriteErr != nil {
@@ -327,7 +336,13 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 				rewriteErr = loadErr
 				return false
 			}
-			parts := buildVideoBridgeContentParts(rec, artifacts)
+			// Check incremental byte budget BEFORE base64 encoding / JSON marshaling (CWE-770).
+			budgetRemaining := e.maxExpandedBodyBytes - estimatedTotalBytes + int64(len(item.Raw))
+			parts, _, budgetOK := buildVideoBridgeContentPartsWithBudget(rec, artifacts, budgetRemaining)
+			if !budgetOK {
+				rewriteErr = tooLargeErr()
+				return false
+			}
 			msgBytes, marshalErr := json.Marshal(map[string]any{
 				"type":    "message",
 				"role":    "user",
@@ -340,6 +355,11 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 					Message: "Failed to serialize expanded video message",
 					Cause:   marshalErr,
 				}
+				return false
+			}
+			estimatedTotalBytes += int64(len(msgBytes)) - int64(len(item.Raw))
+			if estimatedTotalBytes > e.maxExpandedBodyBytes {
+				rewriteErr = tooLargeErr()
 				return false
 			}
 			newInputItems = append(newInputItems, json.RawMessage(msgBytes))
@@ -373,7 +393,14 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 						rewriteErr = loadErr
 						return false
 					}
-					parts := buildVideoBridgeContentParts(rec, artifacts)
+					// Check incremental byte budget BEFORE base64 encoding / JSON marshaling (CWE-770).
+					budgetRemaining := e.maxExpandedBodyBytes - estimatedTotalBytes + int64(len(part.Raw))
+					parts, _, budgetOK := buildVideoBridgeContentPartsWithBudget(rec, artifacts, budgetRemaining)
+					if !budgetOK {
+						rewriteErr = tooLargeErr()
+						return false
+					}
+					var addedBytes int64
 					if isUserRole {
 						for _, p := range parts {
 							rawPart, marshalErr := json.Marshal(p)
@@ -384,6 +411,11 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 									Message: "Failed to serialize expanded video content part",
 									Cause:   marshalErr,
 								}
+								return false
+							}
+							addedBytes += int64(len(rawPart)) + 1
+							if estimatedTotalBytes+addedBytes-int64(len(part.Raw)) > e.maxExpandedBodyBytes {
+								rewriteErr = tooLargeErr()
 								return false
 							}
 							newContentParts = append(newContentParts, json.RawMessage(rawPart))
@@ -403,8 +435,14 @@ func (e *LocalFFmpegVideoBridgeExpander) ExpandStagedVideoRequestDetailed(
 							}
 							return false
 						}
+						addedBytes += int64(len(msgBytes)) + 1
+						if estimatedTotalBytes+addedBytes-int64(len(part.Raw)) > e.maxExpandedBodyBytes {
+							rewriteErr = tooLargeErr()
+							return false
+						}
 						extraUserMsgs = append(extraUserMsgs, json.RawMessage(msgBytes))
 					}
+					estimatedTotalBytes += addedBytes - int64(len(part.Raw))
 					itemModified = true
 					expandedRefs++
 					totalFrames += len(artifacts.Frames)
@@ -577,12 +615,10 @@ func matchStagedServerVideoReference(obj gjson.Result, recordsByID map[string]*O
 	return rec, ok
 }
 
-func buildVideoBridgeContentParts(rec *OpenAIFileRecord, artifacts *openaivideo.ExtractedVideoArtifacts) []map[string]any {
-	partsCap := 1 + len(artifacts.Frames)*2
-	if artifacts.HasAudio && len(artifacts.AudioMP3) > 0 {
-		partsCap++
+func buildVideoBridgeContentPartsWithBudget(rec *OpenAIFileRecord, artifacts *openaivideo.ExtractedVideoArtifacts, budgetBytes int64) ([]map[string]any, int64, bool) {
+	if budgetBytes <= 0 {
+		return nil, 0, false
 	}
-	parts := make([]map[string]any, 0, partsCap)
 
 	safeName := "video.mp4"
 	if rec != nil {
@@ -603,6 +639,37 @@ func buildVideoBridgeContentParts(rec *OpenAIFileRecord, artifacts *openaivideo.
 		len(artifacts.Frames),
 		audioStatus,
 	)
+
+	// Pre-flight size check BEFORE allocating base64 strings (CWE-770).
+	const (
+		inputTextJSONOverhead  = int64(36)
+		inputImageJSONOverhead = int64(68)
+		inputAudioJSONOverhead = int64(68)
+	)
+	estimated := int64(len(metaText)) + inputTextJSONOverhead
+	if estimated > budgetBytes {
+		return nil, estimated, false
+	}
+	for _, frame := range artifacts.Frames {
+		frameCost := int64(len(frame.Label)) + inputTextJSONOverhead + int64(base64.StdEncoding.EncodedLen(len(frame.JPEG))) + inputImageJSONOverhead
+		if frameCost > budgetBytes-estimated {
+			return nil, budgetBytes + 1, false
+		}
+		estimated += frameCost
+	}
+	if artifacts.HasAudio && len(artifacts.AudioMP3) > 0 {
+		audioCost := int64(base64.StdEncoding.EncodedLen(len(artifacts.AudioMP3))) + inputAudioJSONOverhead
+		if audioCost > budgetBytes-estimated {
+			return nil, budgetBytes + 1, false
+		}
+		estimated += audioCost
+	}
+
+	partsCap := 1 + len(artifacts.Frames)*2
+	if artifacts.HasAudio && len(artifacts.AudioMP3) > 0 {
+		partsCap++
+	}
+	parts := make([]map[string]any, 0, partsCap)
 	parts = append(parts, map[string]any{
 		"type": "input_text",
 		"text": metaText,
@@ -626,7 +693,7 @@ func buildVideoBridgeContentParts(rec *OpenAIFileRecord, artifacts *openaivideo.
 		})
 	}
 
-	return parts
+	return parts, estimated, true
 }
 
 func stripServerVideoReadToolsAndChoice(body []byte) ([]byte, error) {
@@ -683,7 +750,8 @@ func stripServerVideoReadToolsAndChoice(body []byte) ([]byte, error) {
 
 	case toolChoice.IsObject():
 		choiceType := strings.ToLower(strings.TrimSpace(toolChoice.Get("type").String()))
-		if choiceType == "video_read" {
+		switch choiceType {
+		case "video_read":
 			var err error
 			if remainingToolsCount == 0 {
 				out, err = sjson.DeleteBytes(out, "tool_choice")
@@ -693,7 +761,7 @@ func stripServerVideoReadToolsAndChoice(body []byte) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-		} else if choiceType == "allowed_tools" {
+		case "allowed_tools":
 			allowed := toolChoice.Get("tools")
 			if allowed.Exists() && allowed.IsArray() {
 				filtered := make([]json.RawMessage, 0)

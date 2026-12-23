@@ -334,6 +334,14 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			applyIncompleteOpenAIStreamUsageWithCapForContext(ctx, account, streamResult, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, upstreamModel, err)
 			return preserveOpenAIStreamingResultOnError(buildForwardResult(), err)
 		}
+		if !nonBillableUpstreamError && usage != nil {
+			reqMaxOut := requestedMaxOutputTokens
+			if reqMaxOut <= 0 && len(patchedBody) > 0 {
+				reqMaxOut = extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses)
+			}
+			outputCap := resolveIncompleteOutputTokenCap(reqMaxOut, resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
+			fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
+		}
 	} else {
 		// The buffered body is closed the moment the client leaves.
 		resp.Body = s.openAIBufferedBodyWithCancel(clientCtx, resp.Body)
@@ -371,6 +379,10 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		searchCount = nonStreamResult.searchCount
 		imageCount = nonStreamResult.imageCount
 		imageOutputSizes = nonStreamResult.imageOutputSizes
+		if !nonBillableUpstreamError && usage != nil {
+			outputCap := resolveIncompleteOutputTokenCap(extractRequestedMaxOutputTokensForProtocol(patchedBody, incompleteProtocolOpenAIResponses), resolveModelMaxOutputTokens(s.billingService, account, upstreamModel, originalModel))
+			fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
+		}
 	}
 
 	return buildForwardResult(), nil

@@ -177,6 +177,7 @@ type FFmpegBridgeConfig struct {
 // VideoProbeInfo holds validated L2 ffprobe metadata.
 type VideoProbeInfo struct {
 	DurationSec      float64
+	VideoDurationSec float64
 	Width            int
 	Height           int
 	AvgFPS           float64
@@ -187,6 +188,13 @@ type VideoProbeInfo struct {
 	AudioCodec       string
 	AudioStreamIndex int
 	AudioDurationSec float64
+}
+
+func (p VideoProbeInfo) effectiveVideoDurationSec() float64 {
+	if p.VideoDurationSec > 0 && !math.IsNaN(p.VideoDurationSec) && !math.IsInf(p.VideoDurationSec, 0) {
+		return p.VideoDurationSec
+	}
+	return p.DurationSec
 }
 
 // ExtractedVideoFrame holds one sampled JPEG frame and its formatted timestamp label.
@@ -662,8 +670,9 @@ func BuildResourceLimitedCommand(nicePath, prlimitPath string, maxASBytes int64,
 // extracts 8-16 adaptive JPEG frames (<=768px, -q:v 5, -fps_mode vfr) and, when
 // probe.HasAudio is true, mono 16kHz 32kbps MP3 audio (capped at 600s / 8 MiB).
 func BuildFFmpegArgs(inPath, jobDir string, probe VideoProbeInfo) ([]string, int) {
-	targetFrames := AdaptiveFrameCount(probe.DurationSec)
-	sampleFPS := computeSampleFPS(probe.DurationSec, probe.AvgFPS, targetFrames)
+	videoDurSec := probe.effectiveVideoDurationSec()
+	targetFrames := AdaptiveFrameCount(videoDurSec)
+	sampleFPS := computeSampleFPS(videoDurSec, probe.AvgFPS, targetFrames)
 
 	args := []string{
 		"-nostdin",
@@ -806,13 +815,14 @@ func (b *FFmpegBridge) extractSingleflight(
 					flight.err = fmt.Errorf("%w: internal extraction panic: %v", ErrVideoExtractFailed, r)
 				}
 				cancel()
-				close(flight.done)
-
+				// Remove from active flights map BEFORE unblocking waiters so an
+				// immediate retry after a failed flight cannot join the stale entry.
 				b.flightsMu.Lock()
 				if b.flights[cacheKey] == flight {
 					delete(b.flights, cacheKey)
 				}
 				b.flightsMu.Unlock()
+				close(flight.done)
 			}()
 			res, err := b.extractUncached(workCtx, declaredBytes, streamInput)
 			if err == nil && res != nil {
@@ -919,18 +929,27 @@ func (b *FFmpegBridge) releaseSlot() {
 }
 
 func (b *FFmpegBridge) computeJobReserveBytes(declaredBytes int64) int64 {
-	reserve := b.cfg.PerJobReserveBytes
 	if declaredBytes > 0 {
-		candidate := declaredBytes + jobOutputHeadroomBytes
-		if candidate < minBridgePerJobReserveBytes {
-			candidate = minBridgePerJobReserveBytes
+		inBytes := declaredBytes
+		if b.cfg.MaxInputBytes > 0 && inBytes > b.cfg.MaxInputBytes {
+			inBytes = b.cfg.MaxInputBytes
 		}
-		if candidate < reserve {
-			reserve = candidate
+		var reserve int64
+		if inBytes > math.MaxInt64-jobOutputHeadroomBytes {
+			reserve = math.MaxInt64
+		} else {
+			reserve = inBytes + jobOutputHeadroomBytes
 		}
+		if reserve < minBridgePerJobReserveBytes {
+			reserve = minBridgePerJobReserveBytes
+		}
+		return reserve
 	}
-	if reserve > b.cfg.PerJobReserveBytes {
-		reserve = b.cfg.PerJobReserveBytes
+	reserve := b.cfg.PerJobReserveBytes
+	if b.cfg.MaxInputBytes > 0 && b.cfg.MaxInputBytes <= math.MaxInt64-jobOutputHeadroomBytes {
+		if admitted := b.cfg.MaxInputBytes + jobOutputHeadroomBytes; admitted > reserve {
+			reserve = admitted
+		}
 	}
 	if reserve <= 0 {
 		reserve = minBridgePerJobReserveBytes
@@ -1173,6 +1192,13 @@ func ParseAndValidateFFprobeJSON(raw []byte) (VideoProbeInfo, error) {
 		return VideoProbeInfo{}, fmt.Errorf("%w: video duration %.3fs outside allowed range [%.1fs, %.0fs]", ErrVideoProbeRejected, durSec, MinVideoDurationSec, MaxVideoDurationSec)
 	}
 
+	if videoDurSec <= 0 || videoDurSec > durSec {
+		videoDurSec = durSec
+	}
+	if videoDurSec > MaxVideoDurationSec {
+		videoDurSec = MaxVideoDurationSec
+	}
+
 	if hasAudio {
 		if audioDurSec <= 0 || audioDurSec > durSec {
 			audioDurSec = durSec
@@ -1184,6 +1210,7 @@ func ParseAndValidateFFprobeJSON(raw []byte) (VideoProbeInfo, error) {
 
 	return VideoProbeInfo{
 		DurationSec:      durSec,
+		VideoDurationSec: videoDurSec,
 		Width:            videoWidth,
 		Height:           videoHeight,
 		AvgFPS:           videoAvgFPS,
@@ -1354,6 +1381,7 @@ func (b *FFmpegBridge) runFFmpegExtract(ctx context.Context, jobDir, inPath stri
 	frames := make([]ExtractedVideoFrame, 0, len(frameNames))
 	var totalMediaBytes int64
 	frameCount := len(frameNames)
+	videoDurSec := probe.effectiveVideoDurationSec()
 	for i, name := range frameNames {
 		data, readErr := readBoundedFile(filepath.Join(jobDir, name), b.cfg.MaxFrameBytes)
 		if readErr != nil {
@@ -1369,9 +1397,9 @@ func (b *FFmpegBridge) runFFmpegExtract(ctx context.Context, jobDir, inPath stri
 		if totalMediaBytes > maxRawMediaBytes {
 			return nil, fmt.Errorf("%w: extracted video frames exceed request size budget", ErrVideoExpandedBodyTooLarge)
 		}
-		ts := (float64(i) + 0.5) * probe.DurationSec / float64(frameCount)
-		if ts > probe.DurationSec {
-			ts = probe.DurationSec
+		ts := (float64(i) + 0.5) * videoDurSec / float64(frameCount)
+		if ts > videoDurSec {
+			ts = videoDurSec
 		}
 		frames = append(frames, ExtractedVideoFrame{
 			TimestampSec: ts,
@@ -1530,7 +1558,12 @@ func (c *artifactLRUCache) Get(key string) (*ExtractedVideoArtifacts, bool) {
 	if !ok {
 		return nil, false
 	}
-	item := elem.Value.(*artifactCacheItem)
+	item, ok := elem.Value.(*artifactCacheItem)
+	if !ok || item == nil {
+		delete(c.entries, key)
+		c.ll.Remove(elem)
+		return nil, false
+	}
 	if !c.now().Before(item.expiresAt) {
 		c.removeElementLocked(elem)
 		return nil, false
@@ -1583,8 +1616,8 @@ func (c *artifactLRUCache) Put(key string, val *ExtractedVideoArtifacts) {
 func (c *artifactLRUCache) pruneExpiredLocked(now time.Time) {
 	for elem := c.ll.Back(); elem != nil; {
 		prev := elem.Prev()
-		item := elem.Value.(*artifactCacheItem)
-		if !now.Before(item.expiresAt) {
+		item, ok := elem.Value.(*artifactCacheItem)
+		if !ok || item == nil || !now.Before(item.expiresAt) {
 			c.removeElementLocked(elem)
 		}
 		elem = prev
@@ -1592,7 +1625,11 @@ func (c *artifactLRUCache) pruneExpiredLocked(now time.Time) {
 }
 
 func (c *artifactLRUCache) removeElementLocked(elem *list.Element) {
-	item := elem.Value.(*artifactCacheItem)
+	item, ok := elem.Value.(*artifactCacheItem)
+	if !ok || item == nil {
+		c.ll.Remove(elem)
+		return
+	}
 	delete(c.entries, item.key)
 	c.ll.Remove(elem)
 	c.totalBytes -= item.bytes

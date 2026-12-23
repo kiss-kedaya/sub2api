@@ -20,6 +20,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -75,9 +76,9 @@ func makeServiceTestMP4() []byte {
 	mdat := makeBox("mdat", []byte("0123456789abcdef"))
 
 	var buf bytes.Buffer
-	buf.Write(ftyp)
-	buf.Write(moov)
-	buf.Write(mdat)
+	_, _ = buf.Write(ftyp)
+	_, _ = buf.Write(moov)
+	_, _ = buf.Write(mdat)
 	return buf.Bytes()
 }
 
@@ -312,10 +313,28 @@ func TestLocalFFmpegVideoBridgeExpanderRejectionsAndErrorMapping(t *testing.T) {
 	require.ErrorAs(t, err, &routeErr)
 	require.Equal(t, http.StatusBadRequest, routeErr.Status)
 
-	// 2. Expanded body exceeds max cap -> deterministic 400.
+	// 2. Expanded body exceeds max cap -> deterministic 400 before full allocation (CWE-770).
 	expSmallCap := newTestVideoExpander(t, &stubVideoStageStore{blobs: map[string][]byte{fileID: mp4}}, 8, 5.0, false, 512, 1024)
 	validBody := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","input":[{"type":"input_video_reference","execution":"server","file_id":%q}]}`, fileID))
 	_, _, err = expSmallCap.ExpandStagedVideoRequestDetailed(context.Background(), tenant, pinned, validBody)
+	require.ErrorAs(t, err, &routeErr)
+	require.Equal(t, http.StatusBadRequest, routeErr.Status)
+	require.ErrorIs(t, err, openaivideo.ErrVideoExpandedBodyTooLarge)
+
+	// 2b. Repeated nested references whose single expansion fits under cap, but combined expansion exceeds cap.
+	expMultiCap := newTestVideoExpander(t, &stubVideoStageStore{blobs: map[string][]byte{fileID: mp4}}, 8, 5.0, false, 512, 9500)
+	singleNested := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":%q}]}]}`, fileID))
+	singleRes, singleOK, singleErr := expMultiCap.ExpandStagedVideoRequestDetailed(context.Background(), tenant, pinned, singleNested)
+	require.NoError(t, singleErr)
+	require.True(t, singleOK)
+	require.LessOrEqual(t, int64(len(singleRes.ExpandedBody)), int64(9500))
+
+	tripleNested := []byte(fmt.Sprintf(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[`+
+		`{"type":"input_video_reference","execution":"server","file_id":%q},`+
+		`{"type":"input_video_reference","execution":"server","file_id":%q},`+
+		`{"type":"input_video_reference","execution":"server","file_id":%q}`+
+		`]}]}`, fileID, fileID, fileID))
+	_, _, err = expMultiCap.ExpandStagedVideoRequestDetailed(context.Background(), tenant, pinned, tripleNested)
 	require.ErrorAs(t, err, &routeErr)
 	require.Equal(t, http.StatusBadRequest, routeErr.Status)
 	require.ErrorIs(t, err, openaivideo.ErrVideoExpandedBodyTooLarge)
@@ -452,4 +471,72 @@ func TestMediaInputTokenFloorPreauthAndIncompleteBillingZeroUnderbilling(t *test
 	zeroInUsage := &OpenAIUsage{OutputTokens: 25}
 	fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, zeroInUsage, 0, expandedBody, 0, false, 4096, incompleteProtocolOpenAIResponses, "gpt-6.3-astra")
 	require.GreaterOrEqual(t, zeroInUsage.InputTokens, mediaFloor+baselineTokens)
+}
+
+func TestForwardGrokResponsesSuccessZeroInputAppliesMediaInputTokenFloor(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	largeB64 := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0xCD}, 16384))
+	const mediaFloor = 14000
+
+	for _, stream := range []bool{true, false} {
+		name := "non_stream"
+		if stream {
+			name = "stream"
+		}
+		t.Run(name, func(t *testing.T) {
+			reqBody := []byte(fmt.Sprintf(`{"model":"grok-4","stream":%t,"input":[{"role":"user","content":[{"type":"input_text","text":"[Video metadata]"},{"type":"input_image","image_url":"data:image/jpeg;base64,%s"}]}]}`, stream, largeB64))
+			upstream := &grokResponsesZeroInputUpstream{stream: stream}
+			cfg := &config.Config{RunMode: config.RunModeStandard}
+			svc := NewOpenAIGatewayService(nil, nil, nil, nil, nil, nil, nil, cfg, nil, nil, NewBillingService(cfg, nil), nil, nil, upstream, nil, nil, nil, nil, nil, nil, nil, nil)
+			account := &Account{
+				ID:          88,
+				Name:        "grok-test",
+				Platform:    PlatformGrok,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Schedulable: true,
+				Credentials: map[string]any{
+					"api_key":  "test-grok-cred",
+					"base_url": "https://api.x.ai",
+				},
+			}
+
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			ctx := WithMediaInputTokenFloor(context.Background(), mediaFloor)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(reqBody)).WithContext(ctx)
+
+			res, err := svc.forwardGrokResponses(ctx, c, account, reqBody, "grok-4", stream, time.Now())
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			require.Equal(t, 18, res.Usage.OutputTokens)
+			require.GreaterOrEqual(t, res.Usage.InputTokens, mediaFloor, "Grok %s success with input_tokens=0 must apply MediaInputTokenFloor", name)
+		})
+	}
+}
+
+type grokResponsesZeroInputUpstream struct {
+	stream bool
+}
+
+func (u *grokResponsesZeroInputUpstream) Do(_ *http.Request, _ string, _ int64, _ int) (*http.Response, error) {
+	if u.stream {
+		sse := "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"video summary\"}\n\n" +
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_grok_stream\",\"object\":\"response\",\"model\":\"grok-4\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"video summary\"}]}],\"usage\":{\"input_tokens\":0,\"output_tokens\":18}}}\n\n"
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}, nil
+	}
+	jsonResp := `{"id":"resp_grok_sync","object":"response","model":"grok-4","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"video summary"}]}],"usage":{"input_tokens":0,"output_tokens":18}}`
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(jsonResp)),
+	}, nil
+}
+
+func (u *grokResponsesZeroInputUpstream) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, _ *tlsfingerprint.Profile) (*http.Response, error) {
+	return u.Do(req, proxyURL, accountID, accountConcurrency)
 }

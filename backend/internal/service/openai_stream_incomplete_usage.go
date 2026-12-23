@@ -70,7 +70,7 @@ func fillIncompleteStreamUsageWithCap(usage *OpenAIUsage, outputEstimate int, re
 }
 
 func fillIncompleteStreamUsageWithCapForProtocol(usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
-	return fillIncompleteStreamUsageWithCapForContext(nil, usage, outputEstimate, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, protocol, models...)
+	return fillIncompleteStreamUsageWithCapForContext(context.Background(), usage, outputEstimate, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, hasFinalOutput, protocol, models...)
 }
 
 func fillIncompleteStreamUsageWithCapForContext(ctx context.Context, usage *OpenAIUsage, outputEstimate int, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, hasFinalOutput bool, protocol incompleteRequestProtocol, models ...string) (filledOutput, rawOutput, effectiveCap, filledInput int) {
@@ -133,7 +133,7 @@ func fillIncompleteStreamUsageWithCapForContext(ctx context.Context, usage *Open
 // closed the stream without a terminal frame, so it may already have billed it, and
 // the handler bills the estimate only if no retry succeeds (issue #456).
 func applyIncompleteOpenAIStreamUsageWithCap(account *Account, result *openaiStreamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
-	applyIncompleteOpenAIStreamUsageWithCapForContext(nil, account, result, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, model, streamErr)
+	applyIncompleteOpenAIStreamUsageWithCapForContext(context.Background(), account, result, requestBody, precomputedInputTokens, hasPrecomputed, outputCap, model, streamErr)
 }
 
 func applyIncompleteOpenAIStreamUsageWithCapForContext(ctx context.Context, account *Account, result *openaiStreamingResult, requestBody []byte, precomputedInputTokens int, hasPrecomputed bool, outputCap int, model string, streamErr error) {
@@ -387,7 +387,7 @@ func fillDeliveredOpenAIOutputAndZeroInputUsage(
 	models ...string,
 ) (filledOutput, filledInput int) {
 	return fillDeliveredOpenAIOutputAndZeroInputUsageForContext(
-		nil,
+		context.Background(),
 		usage,
 		deliveredOutputTokens,
 		requestBody,
