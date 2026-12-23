@@ -511,6 +511,12 @@ func provideCleanup(
 		}
 
 		infraSteps := []cleanupStep{
+			{"OpenAIVideoStageStore", func() error {
+				if openAIGateway == nil {
+					return nil
+				}
+				return openAIGateway.CloseVideoStageStore()
+			}},
 			{"Redis", func() error {
 				if rdb == nil {
 					return nil

@@ -85,6 +85,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		h.writeOpenAIFileRoutingError(c, pinnedFileErr, streamStarted)
 		return
 	}
+	if pinnedFile != nil && pinnedFile.IsGatewayStaged {
+		h.writeOpenAIFileRoutingError(c, service.NewOpenAIStagedFileUnsupportedEndpointError("Chat Completions API"), streamStarted)
+		return
+	}
 
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 

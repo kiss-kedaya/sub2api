@@ -5,6 +5,10 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -13,8 +17,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -608,4 +614,257 @@ func TestGPT63AstraVideoReadUsageExtractionAndBillingAccuracy(t *testing.T) {
 	require.InDelta(t, 0.08, bdLong.CacheReadCost, 1e-9)
 	require.InDelta(t, 0.60, bdLong.OutputCost, 1e-9)
 	require.InDelta(t, 3.88, bdLong.TotalCost, 1e-9)
+}
+
+type mockServiceVideoStageStore struct {
+	mu           sync.Mutex
+	blobs        map[string][]byte
+	deletedIDs   []string
+	deleteCh     chan string
+	rateLimitErr error
+	putErr       error
+}
+
+func (m *mockServiceVideoStageStore) Put(_ context.Context, _ OpenAIFileTenant, fileID string, reader io.Reader, _ int64, _ time.Duration) (int, string, error) {
+	if m.putErr != nil {
+		return 0, "", m.putErr
+	}
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return 0, "", err
+	}
+	m.mu.Lock()
+	if m.blobs == nil {
+		m.blobs = make(map[string][]byte)
+	}
+	m.blobs[fileID] = data
+	m.mu.Unlock()
+	sum := sha256.Sum256(data)
+	chunks := (len(data) + OpenAIVideoStageChunkSize - 1) / OpenAIVideoStageChunkSize
+	if chunks == 0 {
+		chunks = 1
+	}
+	return chunks, hex.EncodeToString(sum[:]), nil
+}
+
+func (m *mockServiceVideoStageStore) OpenToWriter(_ context.Context, fileID string, _ int, w io.Writer) error {
+	m.mu.Lock()
+	data, ok := m.blobs[fileID]
+	m.mu.Unlock()
+	if !ok {
+		return ErrOpenAIFileNotFound
+	}
+	_, err := w.Write(data)
+	return err
+}
+
+func (m *mockServiceVideoStageStore) Delete(_ context.Context, _ OpenAIFileTenant, fileID string, _ int) error {
+	m.mu.Lock()
+	delete(m.blobs, fileID)
+	m.deletedIDs = append(m.deletedIDs, fileID)
+	ch := m.deleteCh
+	m.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- fileID:
+		default:
+		}
+	}
+	return nil
+}
+
+func (m *mockServiceVideoStageStore) CheckRateLimit(_ context.Context, _ OpenAIFileTenant) error {
+	return m.rateLimitErr
+}
+
+type failingSaveOpenAIFilesCache struct {
+	GatewayCache
+}
+
+func (f *failingSaveOpenAIFilesCache) PingOpenAIFilesStore(context.Context) error { return nil }
+func (f *failingSaveOpenAIFilesCache) SaveOpenAIFile(context.Context, OpenAIFileTenant, *OpenAIFileRecord, time.Duration) error {
+	return errors.New("simulated metadata write failure")
+}
+func (f *failingSaveOpenAIFilesCache) GetOpenAIFile(context.Context, OpenAIFileTenant, string) (*OpenAIFileRecord, error) {
+	return nil, ErrOpenAIFileNotFound
+}
+func (f *failingSaveOpenAIFilesCache) DeleteOpenAIFile(context.Context, OpenAIFileTenant, string) error {
+	return nil
+}
+func (f *failingSaveOpenAIFilesCache) ListOpenAIFiles(context.Context, OpenAIFileTenant) ([]*OpenAIFileRecord, error) {
+	return nil, nil
+}
+func (f *failingSaveOpenAIFilesCache) CountActiveOpenAIFiles(context.Context, OpenAIFileTenant) (int, error) {
+	return 0, nil
+}
+
+func buildMinimalValidTestMP4() []byte {
+	mkBox := func(typ string, payload []byte) []byte {
+		b := make([]byte, 8+len(payload))
+		binary.BigEndian.PutUint32(b[0:4], uint32(len(b)))
+		copy(b[4:8], typ)
+		copy(b[8:], payload)
+		return b
+	}
+	mkFull := func(typ string, flags uint32, payload []byte) []byte {
+		p := make([]byte, 4+len(payload))
+		p[1] = byte((flags >> 16) & 0xff)
+		p[2] = byte((flags >> 8) & 0xff)
+		p[3] = byte(flags & 0xff)
+		copy(p[4:], payload)
+		return mkBox(typ, p)
+	}
+	ftypPayload := make([]byte, 12)
+	copy(ftypPayload[0:4], "isom")
+	copy(ftypPayload[8:12], "mp41")
+	ftyp := mkBox("ftyp", ftypPayload)
+
+	urlEntry := mkFull("url ", 0x000001, nil)
+	drefPayload := make([]byte, 4+len(urlEntry))
+	binary.BigEndian.PutUint32(drefPayload[0:4], 1)
+	copy(drefPayload[4:], urlEntry)
+	dref := mkFull("dref", 0, drefPayload)
+
+	hdlrPayload := make([]byte, 12)
+	copy(hdlrPayload[4:8], "vide")
+	hdlr := mkFull("hdlr", 0, hdlrPayload)
+
+	mdia := mkBox("mdia", append(hdlr, mkBox("minf", mkBox("dinf", dref))...))
+	moov := mkBox("moov", mkBox("trak", mdia))
+	mdat := mkBox("mdat", []byte("sample-mp4-video-frame"))
+	return append(append(ftyp, moov...), mdat...)
+}
+
+func TestStageOpenAIVideoUploadFailClosedValidationAndOrphanCleanup(t *testing.T) {
+	ctx := context.Background()
+	gid := int64(10)
+	apiKey := &APIKey{ID: 50, UserID: 7, GroupID: &gid}
+	tenant := ResolveOpenAIFileTenant(apiKey, 7)
+
+	validMP4 := buildMinimalValidTestMP4()
+	ct, raw := buildTestMultipartUpload(t, []struct {
+		field, filename, contentType string
+		content                      []byte
+	}{
+		{field: "purpose", content: []byte("user_data")},
+		{field: "file", filename: "clip.mp4", contentType: "video/mp4", content: validMP4},
+	})
+
+	// 1. Default disabled -> fail closed.
+	cfgOff := &config.Config{}
+	svcOff := &OpenAIGatewayService{cfg: cfgOff}
+	spooledOff, err := svcOff.SpoolOpenAIFileUpload(ct, bytes.NewReader(raw))
+	require.NoError(t, err)
+	defer func() { _ = spooledOff.Close() }()
+	_, err = svcOff.StageOpenAIVideoUpload(ctx, apiKey, tenant, gid, spooledOff)
+	require.ErrorIs(t, err, ErrOpenAIVideoStageUnavailable)
+
+	// 2. Enabled but nil dedicated stage store (Hard Gate A) -> fail closed.
+	cfgNoStore := &config.Config{}
+	cfgNoStore.Gateway.VideoBridgeEnabled = true
+	svcNoStore := &OpenAIGatewayService{cfg: cfgNoStore}
+	_, err = svcNoStore.StageOpenAIVideoUpload(ctx, apiKey, tenant, gid, spooledOff)
+	require.ErrorIs(t, err, ErrOpenAIVideoStageUnavailable)
+
+	// 3. OpenFilePart streams exact MP4 bytes cleanly.
+	pr, err := spooledOff.OpenFilePart()
+	require.NoError(t, err)
+	extracted, err := io.ReadAll(pr)
+	require.NoError(t, err)
+	require.NoError(t, pr.Close())
+	require.Equal(t, validMP4, extracted)
+
+	// 4. Invalid M3U8 disguised as .mp4 -> ErrInvalidMP4 before touching stage store.
+	store := &mockServiceVideoStageStore{deleteCh: make(chan string, 1)}
+	svc := &OpenAIGatewayService{cfg: cfgNoStore}
+	svc.SetVideoStageStore(store)
+	badCT, badRaw := buildTestMultipartUpload(t, []struct {
+		field, filename, contentType string
+		content                      []byte
+	}{
+		{field: "purpose", content: []byte("user_data")},
+		{field: "file", filename: "fake.mp4", contentType: "video/mp4", content: []byte("#EXTM3U\nhttp://169.254.169.254/latest\n")},
+	})
+	badSpooled, err := svc.SpoolOpenAIFileUpload(badCT, bytes.NewReader(badRaw))
+	require.NoError(t, err)
+	defer func() { _ = badSpooled.Close() }()
+	_, err = svc.StageOpenAIVideoUpload(ctx, apiKey, tenant, gid, badSpooled)
+	require.ErrorIs(t, err, openaivideo.ErrInvalidMP4)
+
+	// 5. Valid MP4 succeeds and persists gateway_staged record with file-stg-* ID & AccountID=0.
+	rec, err := svc.StageOpenAIVideoUpload(ctx, apiKey, tenant, gid, spooledOff)
+	require.NoError(t, err)
+	require.True(t, strings.HasPrefix(rec.FileID, OpenAIFileStagedIDPrefix))
+	require.True(t, ValidateOpenAIFileID(rec.FileID))
+	require.True(t, rec.IsGatewayStaged())
+	require.Equal(t, int64(0), rec.AccountID)
+	require.Equal(t, OpenAIFileStorageModeGatewayStaged, rec.StorageMode)
+	require.Equal(t, OpenAIFileStagedKindVideoMP4, rec.StagedKind)
+	require.Equal(t, 1, rec.ChunkCount)
+	require.Equal(t, OpenAIVideoStageChunkSize, rec.ChunkSize)
+	require.NotEmpty(t, rec.ContentSHA256)
+
+	// 6. Metadata save failure triggers asynchronous staged chunk orphan cleanup.
+	svcFailMeta := &OpenAIGatewayService{cfg: cfgNoStore, cache: &failingSaveOpenAIFilesCache{}}
+	svcFailMeta.SetVideoStageStore(store)
+	_, err = svcFailMeta.StageOpenAIVideoUpload(ctx, apiKey, tenant, gid, spooledOff)
+	require.ErrorIs(t, err, ErrOpenAIFilesStoreUnavailable)
+	select {
+	case deletedID := <-store.deleteCh:
+		require.True(t, strings.HasPrefix(deletedID, OpenAIFileStagedIDPrefix))
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected async orphan staged video cleanup after metadata save failure")
+	}
+}
+
+func TestResolveOpenAIRequestPinnedFileStagedAndMixedStorageConflict(t *testing.T) {
+	ctx := context.Background()
+	gid := int64(10)
+	acc := Account{
+		ID:          5,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		GroupIDs:    []int64{gid},
+		Credentials: map[string]any{"api_key": "k-5"},
+	}
+	svc := &OpenAIGatewayService{
+		accountRepo: &openAIGatewayAccountRepoStub{accounts: []Account{acc}},
+	}
+	apiKey := &APIKey{ID: 100, UserID: 1, GroupID: &gid}
+	tenant := ResolveOpenAIFileTenant(apiKey, 1)
+
+	require.NoError(t, svc.SaveOpenAIFileBinding(ctx, tenant, &OpenAIFileRecord{
+		FileID: "file-upstream-1", AccountID: 5, UserID: 1, APIKeyID: 100, GroupID: gid, RoutedGroupID: gid,
+		Filename: "doc.pdf", Bytes: 12, Purpose: "user_data", CreatedAt: time.Now().Unix(),
+	}, time.Hour))
+	require.NoError(t, svc.SaveOpenAIFileBinding(ctx, tenant, &OpenAIFileRecord{
+		FileID: "file-stg-0123456789abcdef0123456789abcdef", AccountID: 0, UserID: 1, APIKeyID: 100, GroupID: gid, RoutedGroupID: gid,
+		Filename: "clip.mp4", Bytes: 100, Purpose: "user_data", CreatedAt: time.Now().Unix(),
+		StorageMode: OpenAIFileStorageModeGatewayStaged, StagedKind: OpenAIFileStagedKindVideoMP4, ChunkCount: 1, ChunkSize: OpenAIVideoStageChunkSize,
+	}, 15*time.Minute))
+
+	// Pure gateway_staged resolves with IsGatewayStaged=true and AccountID=0.
+	stagedBody := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-stg-0123456789abcdef0123456789abcdef"}]}]}`)
+	res, err := svc.ResolveOpenAIRequestPinnedFile(ctx, apiKey, 1, stagedBody, false, "")
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.True(t, res.IsGatewayStaged)
+	require.Equal(t, int64(0), res.AccountID)
+	require.Nil(t, res.Account)
+
+	// SelectPinnedOpenAIFileAccount must deterministically reject IsGatewayStaged with 400 (never 503).
+	_, _, _, selErr := svc.SelectPinnedOpenAIFileAccount(ctx, apiKey, res, "gpt-6.3-astra", OpenAIUpstreamTransportAny, OpenAIEndpointCapabilityResponses, false)
+	var routeErr *OpenAIFileRoutingError
+	require.ErrorAs(t, selErr, &routeErr)
+	require.Equal(t, http.StatusBadRequest, routeErr.Status)
+	require.ErrorIs(t, selErr, ErrOpenAIStagedFileUnsupportedEndpoint)
+
+	// Mixing upstream_passthrough + gateway_staged in one request -> deterministic 400.
+	mixedBody := []byte(`{"model":"gpt-6.3-astra","input":[{"role":"user","content":[{"type":"input_file","file_id":"file-upstream-1"},{"type":"input_video_reference","execution":"server","file_id":"file-stg-0123456789abcdef0123456789abcdef"}]}]}`)
+	_, err = svc.ResolveOpenAIRequestPinnedFile(ctx, apiKey, 1, mixedBody, false, "")
+	require.ErrorAs(t, err, &routeErr)
+	require.Equal(t, http.StatusBadRequest, routeErr.Status)
+	require.ErrorIs(t, err, ErrOpenAIFileMixedStorageConflict)
 }

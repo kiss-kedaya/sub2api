@@ -95,7 +95,9 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 		!errors.Is(err, service.ErrOpenAIFileNotFound) &&
 		!errors.Is(err, service.ErrOpenAIFileInvalidID) &&
 		!errors.Is(err, service.ErrOpenAIFileCrossAccountConflict) &&
-		!errors.Is(err, service.ErrOpenAIFileMissingServerFileID)
+		!errors.Is(err, service.ErrOpenAIFileMissingServerFileID) &&
+		!errors.Is(err, service.ErrOpenAIFileMixedStorageConflict) &&
+		!errors.Is(err, service.ErrOpenAIStagedFileUnsupportedEndpoint)
 }
 
 // openAIWSIngressEndedByClient reports whether a finished ingress WebSocket turn
@@ -726,6 +728,30 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	deferResponsesPricingGuard := responsesPricingGuard.DeferToPostSelection
+
+	// Pre-selection hook reserved for PR-3 local FFmpeg video bridge expansion.
+	// Runs AFTER auth, user concurrency slot, and billing eligibility checks,
+	// and BEFORE inflight balance estimation, preauthorization, SSE keepalive,
+	// and account selection.
+	if pinnedFile != nil && pinnedFile.IsGatewayStaged {
+		tenant := service.ResolveOpenAIFileTenant(apiKey, subject.UserID)
+		expandedBody, handled, expandErr := h.gatewayService.ExpandStagedVideoRequest(c.Request.Context(), tenant, pinnedFile, body)
+		if expandErr != nil {
+			h.writeOpenAIFileRoutingError(c, expandErr, streamStarted)
+			return
+		}
+		if !handled {
+			h.writeOpenAIFileRoutingError(
+				c,
+				service.NewOpenAIStagedFileUnsupportedEndpointError("HTTP /v1/responses (video bridge executor not enabled)"),
+				streamStarted,
+			)
+			return
+		}
+		body = expandedBody
+		forwardBody = openAIModelMappedBody(body, channelMapping.Mapped, channelMapping.MappedModel, h.gatewayService.ReplaceModelInBody)
+		pinnedFile = nil
+	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
 	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, tokenInflightEstimate(c, reqModel, body))
@@ -3678,6 +3704,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		closeOpenAIClientWS(wsConn, closeStatus, wsPinnedFileErr.Error())
 		return
 	}
+	if wsPinnedFile != nil && wsPinnedFile.IsGatewayStaged {
+		stagedErr := service.NewOpenAIStagedFileUnsupportedEndpointError("Responses WebSocket API")
+		writeOpenAIWSInvalidRequestError(ctx, wsConn, stagedErr.Code, stagedErr.Message)
+		closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, stagedErr.Message)
+		return
+	}
 	firstMessageToolCoverage := service.AnalyzeToolCallOutputContextCoverageBytes(firstMessage)
 	previousResponseCanMove := !firstMessageToolCoverage.HasFunctionCallOutput || firstMessageToolCoverage.ContextCoversAllCallIDs
 	reqLog = reqLog.With(
@@ -4422,6 +4454,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						closeStatus = coderws.StatusTryAgainLater
 					}
 					return nil, service.NewOpenAIWSClientCloseError(closeStatus, turnPinnedErr.Error(), turnPinnedErr)
+				}
+				if turnPinnedFile != nil && turnPinnedFile.IsGatewayStaged {
+					stagedErr := service.NewOpenAIStagedFileUnsupportedEndpointError("Responses WebSocket API")
+					writeOpenAIWSInvalidRequestError(ctx, wsConn, stagedErr.Code, stagedErr.Message)
+					return nil, service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, stagedErr.Message, stagedErr)
 				}
 				if turnPinnedFile != nil && turnPinnedFile.AccountID != account.ID {
 					return nil, service.NewOpenAIWSClientCloseError(
@@ -6175,6 +6212,35 @@ func writeCyberSessionBlockedWSError(ctx context.Context, conn service.GatewayCl
 	})
 	if err != nil {
 		payload = []byte(`{"event_id":"evt_cyber_session_blocked","type":"error","error":{"type":"permission_error","code":"session_blocked_by_cyber_policy","message":"This session is blocked by cyber-security policy, please start a new session"}}`)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = service.WriteCapturedWSClient(writeCtx, conn, coderws.MessageText, payload)
+}
+
+// writeOpenAIWSInvalidRequestError emits a deterministic 400
+// invalid_request_error event frame on Responses WebSocket before closing.
+func writeOpenAIWSInvalidRequestError(ctx context.Context, conn service.GatewayClientWebSocket, code, message string) {
+	if conn == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	errObj := gin.H{
+		"type":    "invalid_request_error",
+		"message": message,
+	}
+	if strings.TrimSpace(code) != "" {
+		errObj["code"] = code
+	}
+	payload, err := json.Marshal(gin.H{
+		"type":   "error",
+		"status": http.StatusBadRequest,
+		"error":  errObj,
+	})
+	if err != nil {
+		payload = []byte(`{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"invalid request"}}`)
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

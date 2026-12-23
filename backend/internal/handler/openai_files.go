@@ -9,6 +9,7 @@ import (
 	"time"
 
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -42,7 +43,9 @@ func (h *OpenAIGatewayHandler) writeOpenAIFileRoutingError(c *gin.Context, err e
 	switch {
 	case errors.Is(err, service.ErrOpenAIFileInvalidID),
 		errors.Is(err, service.ErrOpenAIFileCrossAccountConflict),
-		errors.Is(err, service.ErrOpenAIFileMissingServerFileID):
+		errors.Is(err, service.ErrOpenAIFileMissingServerFileID),
+		errors.Is(err, service.ErrOpenAIFileMixedStorageConflict),
+		errors.Is(err, service.ErrOpenAIStagedFileUnsupportedEndpoint):
 		h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", err.Error(), streamStarted)
 	case errors.Is(err, service.ErrOpenAIFileNotFound):
 		h.handleStreamingAwareError(c, http.StatusNotFound, "file_not_found", "File not found or not accessible", streamStarted)
@@ -172,9 +175,19 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 	budget := newFailoverBudgetForBodySize(int(min(spooled.Size, int64(2*1024*1024))))
 	var lastFailoverErr *service.UpstreamFailoverError
 	accountSlotBusySeen := false
+	canStageVideo := spooled.IsVideo && h.gatewayService.VideoStagingAvailable()
+	attemptedUpstream := false
+	sawTransientUpstreamError := false
+	sawUnsupportedEndpointError := false
 	originalGroupID := int64(0)
 	if apiKey.GroupID != nil {
 		originalGroupID = *apiKey.GroupID
+	}
+	canFallbackToVideoStaging := func() bool {
+		return canStageVideo &&
+			!sawTransientUpstreamError &&
+			!accountSlotBusySeen &&
+			(sawUnsupportedEndpointError || !attemptedUpstream)
 	}
 
 	for {
@@ -190,6 +203,10 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 		)
 		if selErr != nil || selection == nil || selection.Account == nil {
 			if failoverClientGone(c) {
+				return
+			}
+			if canFallbackToVideoStaging() {
+				h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
 				return
 			}
 			if lastFailoverErr != nil {
@@ -221,6 +238,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 		}
 
 		service.ClearOpsUpstreamStatusCode(c)
+		attemptedUpstream = true
 		uploadRes, uploadErr := func() (*service.OpenAIFileUploadUpstreamResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -233,6 +251,11 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 		if uploadErr != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(uploadErr, &failoverErr) {
+				if service.IsOpenAIFilesEndpointUnsupportedError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+					sawUnsupportedEndpointError = true
+				} else {
+					sawTransientUpstreamError = true
+				}
 				if failoverErr.ShouldReportAccountScheduleFailure() {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, "", false, nil, failoverErr)
 				}
@@ -257,6 +280,10 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
 					logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)
+					if canFallbackToVideoStaging() {
+						h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
+						return
+					}
 					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 					markFailoverBudgetExhausted(lastFailoverErr)
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
@@ -266,6 +293,10 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 				failedAccountIDs[account.ID] = struct{}{}
 				recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
 				if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
+					if canFallbackToVideoStaging() {
+						h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
+						return
+					}
 					h.handleFailoverExhausted(c, lastFailoverErr, false)
 					return
 				}
@@ -388,9 +419,15 @@ func (h *OpenAIGatewayHandler) FilesGet(c *gin.Context) {
 	}
 
 	tenant := service.ResolveOpenAIFileTenant(apiKey, subject.UserID)
-	_, account, authErr := h.gatewayService.AuthorizeOpenAIFileAccess(c.Request.Context(), apiKey, tenant, fileID)
+	rec, account, authErr := h.gatewayService.AuthorizeOpenAIFileAccess(c.Request.Context(), apiKey, tenant, fileID)
 	if authErr != nil {
 		h.writeOpenAIFileRoutingError(c, authErr, false)
+		return
+	}
+	if rec.IsGatewayStaged() {
+		c.Header("Cache-Control", "private, no-store")
+		c.Header("Vary", "Authorization, Cookie")
+		c.JSON(http.StatusOK, rec.ToAPIObject())
 		return
 	}
 
@@ -441,6 +478,20 @@ func (h *OpenAIGatewayHandler) FilesDelete(c *gin.Context) {
 		h.writeOpenAIFileRoutingError(c, authErr, false)
 		return
 	}
+	if rec.IsGatewayStaged() {
+		if delErr := h.gatewayService.DeleteOpenAIFileBinding(c.Request.Context(), tenant, fileID); delErr != nil {
+			reqLog.Warn("openai_files.delete_staged_binding_failed", zap.String("file_id", fileID), zap.Error(delErr))
+			h.errorResponse(c, http.StatusServiceUnavailable, "server_error", "File metadata store is temporarily unavailable")
+			return
+		}
+		if stageDelErr := h.gatewayService.DeleteStagedOpenAIVideo(c.Request.Context(), tenant, fileID, rec.ChunkCount); stageDelErr != nil {
+			reqLog.Warn("openai_files.delete_staged_chunks_failed", zap.String("file_id", fileID), zap.Error(stageDelErr))
+		}
+		c.Header("Cache-Control", "private, no-store")
+		c.Header("Vary", "Authorization, Cookie")
+		c.JSON(http.StatusOK, gin.H{"id": fileID, "object": "file", "deleted": true})
+		return
+	}
 
 	setOpsSelectedAccountModel(c, account)
 	statusCode, body, headers, err := h.gatewayService.ForwardOpenAIFileMetadata(c.Request.Context(), c, account, http.MethodDelete, fileID)
@@ -487,6 +538,18 @@ func (h *OpenAIGatewayHandler) FilesContent(c *gin.Context) {
 		h.writeOpenAIFileRoutingError(c, authErr, false)
 		return
 	}
+	if rec.IsGatewayStaged() {
+		h.handleStreamingAwareErrorWithCode(
+			c,
+			http.StatusBadRequest,
+			"invalid_request_error",
+			"staged_file_content_unsupported",
+			"Downloading content for gateway-staged video files is not supported",
+			false,
+			false,
+		)
+		return
+	}
 
 	// Block 0-balance / quota-exhausted bandwidth abuse on binary content downloads.
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
@@ -511,4 +574,41 @@ func (h *OpenAIGatewayHandler) FilesContent(c *gin.Context) {
 			h.errorResponse(c, http.StatusBadGateway, "upstream_error", "Failed to download file content from upstream")
 		}
 	}
+}
+
+func (h *OpenAIGatewayHandler) stageOpenAIVideoUploadResponse(
+	c *gin.Context,
+	apiKey *service.APIKey,
+	tenant service.OpenAIFileTenant,
+	originalGroupID int64,
+	spooled *service.SpooledOpenAIFileUpload,
+	reqLog *zap.Logger,
+) {
+	record, err := h.gatewayService.StageOpenAIVideoUpload(c.Request.Context(), apiKey, tenant, originalGroupID, spooled)
+	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		var valErr *service.OpenAIFileValidationError
+		switch {
+		case errors.As(err, &maxBytesErr):
+			h.errorResponse(c, http.StatusRequestEntityTooLarge, "invalid_request_error", fmt.Sprintf("Staged video upload exceeds maximum allowed size of %d bytes", maxBytesErr.Limit))
+		case errors.Is(err, openaivideo.ErrInvalidMP4):
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		case errors.As(err, &valErr):
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", valErr.Message)
+		case errors.Is(err, service.ErrOpenAIVideoStorageQuotaExceeded):
+			h.handleStreamingAwareErrorWithCode(c, http.StatusTooManyRequests, "rate_limit_error", "video_storage_quota_exceeded", err.Error(), false, false)
+		case errors.Is(err, service.ErrOpenAIVideoStageRateLimited):
+			h.handleStreamingAwareErrorWithCode(c, http.StatusTooManyRequests, "rate_limit_error", "video_upload_rate_limit_exceeded", err.Error(), false, false)
+		case errors.Is(err, service.ErrOpenAIVideoStorageFull):
+			c.Header("Retry-After", "5")
+			h.handleStreamingAwareErrorWithCode(c, http.StatusServiceUnavailable, "service_unavailable", "video_storage_full", err.Error(), false, false)
+		default:
+			reqLog.Warn("openai_files.video_stage_failed", zap.Error(err))
+			h.handleStreamingAwareErrorWithCode(c, http.StatusServiceUnavailable, "service_unavailable", "video_storage_unavailable", "Video staging storage is temporarily unavailable", false, false)
+		}
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Vary", "Authorization, Cookie")
+	c.JSON(http.StatusOK, record.ToAPIObject())
 }
