@@ -30,9 +30,12 @@ import type {
   UpstreamBillingProbeResult,
   OpenAIMultimodalProbeResult,
   UpstreamBillingProbeSettings,
+  UpstreamBillingProbeApplyDefaultsResponse,
+  APIKeyAccountCreateDefaults,
   UpstreamBillingRatesResponse,
   AccountUpstreamHostsResponse,
   ModelWhitelistAutoSyncSettings,
+  ModelWhitelistAutoSyncApplyDefaultsResponse,
   ModelWhitelistAutoSyncStatusResponse,
   ModelWhitelistAutoSyncRunResult,
   OllamaCloudUsageSettings,
@@ -1260,6 +1263,34 @@ export async function probeUpstreamBillingBatch(accountIds: number[]): Promise<U
   return data.results
 }
 
+export async function getAPIKeyAccountCreateDefaults(): Promise<APIKeyAccountCreateDefaults> {
+  const { data } = await apiClient.get<APIKeyAccountCreateDefaults>(
+    '/admin/accounts/create-defaults',
+    SILENT_STEP_UP
+  )
+  return data
+}
+
+export async function updateAPIKeyAccountCreateDefaults(
+  settings: APIKeyAccountCreateDefaults
+): Promise<APIKeyAccountCreateDefaults> {
+  const { data } = await apiClient.put<APIKeyAccountCreateDefaults>(
+    '/admin/accounts/create-defaults',
+    settings
+  )
+  return data
+}
+
+export async function applyUpstreamBillingProbeDefaults(
+  payload: { reset_overrides?: boolean } = { reset_overrides: true }
+): Promise<UpstreamBillingProbeApplyDefaultsResponse> {
+  const { data } = await apiClient.post<UpstreamBillingProbeApplyDefaultsResponse>(
+    '/admin/accounts/upstream-billing-probe/apply-defaults',
+    payload
+  )
+  return data
+}
+
 export async function getModelWhitelistAutoSyncSettings(): Promise<ModelWhitelistAutoSyncSettings> {
   const { data } = await apiClient.get<ModelWhitelistAutoSyncSettings>(
     '/admin/accounts/model-whitelist-auto-sync/settings',
@@ -1274,6 +1305,16 @@ export async function updateModelWhitelistAutoSyncSettings(
   const { data } = await apiClient.put<ModelWhitelistAutoSyncSettings>(
     '/admin/accounts/model-whitelist-auto-sync/settings',
     settings
+  )
+  return data
+}
+
+export async function applyModelWhitelistAutoSyncDefaults(
+  payload: { reset_overrides?: boolean } = { reset_overrides: true }
+): Promise<ModelWhitelistAutoSyncApplyDefaultsResponse> {
+  const { data } = await apiClient.post<ModelWhitelistAutoSyncApplyDefaultsResponse>(
+    '/admin/accounts/model-whitelist-auto-sync/apply-defaults',
+    payload
   )
   return data
 }
@@ -1420,14 +1461,18 @@ export const accountsAPI = {
   refreshOpenAIQuota,
   resetOpenAIQuota,
   createSparkShadow,
+  getAPIKeyAccountCreateDefaults,
+  updateAPIKeyAccountCreateDefaults,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,
+  applyUpstreamBillingProbeDefaults,
   setUpstreamBillingProbeEnabled,
   probeUpstreamBilling,
   probeOpenAIMultimodal,
   probeUpstreamBillingBatch,
   getModelWhitelistAutoSyncSettings,
   updateModelWhitelistAutoSyncSettings,
+  applyModelWhitelistAutoSyncDefaults,
   getModelWhitelistAutoSync,
   runModelWhitelistAutoSync,
   runModelWhitelistAutoSyncBatch,

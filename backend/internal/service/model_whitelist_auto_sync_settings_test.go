@@ -169,3 +169,172 @@ func TestModelWhitelistAutoSyncRunNowAppliesWithNonOneHourGlobalDefault(t *testi
 	require.NotNil(t, res.State.NextRunAt)
 	require.Equal(t, now.Add(24*time.Hour), *res.State.NextRunAt)
 }
+
+type stubAutoSyncDefaultsApplierRepo struct {
+	stubAutoSyncEndToEndRepo
+	applyCalls        int
+	lastDefaultHours  int
+	lastResetOverride bool
+	returnAffected    int64
+}
+
+func (r *stubAutoSyncDefaultsApplierRepo) ApplyModelWhitelistAutoSyncGlobalDefaults(_ context.Context, _ time.Time, defaultHours int, resetOverrides bool) (int64, error) {
+	r.applyCalls++
+	r.lastDefaultHours = defaultHours
+	r.lastResetOverride = resetOverrides
+	return r.returnAffected, nil
+}
+
+type stubProbeDefaultsApplierRepo struct {
+	AccountRepository
+	applyCalls        int
+	lastRateMinutes   int
+	lastBalMinutes    int
+	lastResetOverride bool
+	returnAffected    int64
+}
+
+func (r *stubProbeDefaultsApplierRepo) ApplyUpstreamBillingProbeGlobalIntervals(_ context.Context, _ time.Time, rateMinutes, balanceMinutes int, resetOverrides bool) (int64, error) {
+	r.applyCalls++
+	r.lastRateMinutes = rateMinutes
+	r.lastBalMinutes = balanceMinutes
+	r.lastResetOverride = resetOverrides
+	return r.returnAffected, nil
+}
+
+func TestModelWhitelistAutoSyncDefaultEnabledAndGlobalIntervalFollow(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	bus := &stubCreateDefaultsInvalidationBus{}
+	settingRepo := &stubModelWhitelistAutoSyncSettingRepo{values: map[string]string{}}
+	settingSvc := NewSettingService(settingRepo, nil)
+	settingSvc.SetSettingsCacheInvalidationBus(bus)
+
+	// Persist default_enabled=false, default_interval_hours=6 and check Redis broadcast + auto-tighten.
+	applierRepo := &stubAutoSyncDefaultsApplierRepo{
+		stubAutoSyncEndToEndRepo: stubAutoSyncEndToEndRepo{
+			account: &Account{
+				ID:          70,
+				Type:        AccountTypeAPIKey,
+				Status:      StatusActive,
+				Credentials: map[string]any{"base_url": "https://upstream.example.test"},
+				Extra:       map[string]any{},
+			},
+		},
+		returnAffected: 3,
+	}
+	svc := NewModelWhitelistAutoSyncService(applierRepo, &stubAutoSyncFetcher{models: []string{"gpt-5"}})
+	svc.SetSettingService(settingSvc)
+	svc.now = func() time.Time { return now }
+
+	disabled := false
+	require.NoError(t, svc.UpdateSettings(context.Background(), &ModelWhitelistAutoSyncSettings{
+		Enabled:              true,
+		DefaultEnabled:       &disabled,
+		DefaultIntervalHours: 6,
+	}))
+	require.Equal(t, 1, bus.published, "SetModelWhitelistAutoSyncSettings must broadcast settings:changed")
+	require.Equal(t, 1, applierRepo.applyCalls)
+	require.Equal(t, 6, applierRepo.lastDefaultHours)
+	require.False(t, applierRepo.lastResetOverride)
+
+	// Unconfigured account skips when default_enabled=false.
+	resSkipped, err := svc.RunNow(context.Background(), 70)
+	require.NoError(t, err)
+	require.False(t, resSkipped.Applied)
+	require.Equal(t, ModelWhitelistAutoSyncSkipDisabled, resSkipped.SkippedReason)
+
+	// Explicit enabled=true + use_global_default_interval=true runs and follows global default_interval_hours (6h).
+	applierRepo.account.Extra = map[string]any{
+		ModelWhitelistAutoSyncExtraKey: map[string]any{
+			"enabled":                     true,
+			"use_global_default_interval": true,
+			"mode":                        "whitelist",
+		},
+	}
+	resFollow, err := svc.RunNow(context.Background(), 70)
+	require.NoError(t, err)
+	require.True(t, resFollow.Applied)
+	require.NotNil(t, resFollow.State)
+	require.NotNil(t, resFollow.State.NextRunAt)
+	require.Equal(t, now.Add(6*time.Hour), *resFollow.State.NextRunAt)
+
+	// Explicit per-account interval_hours=18 stays independent of global default_interval_hours.
+	applierRepo.account.Extra = map[string]any{
+		ModelWhitelistAutoSyncExtraKey: map[string]any{
+			"enabled":        true,
+			"interval_hours": 18,
+			"mode":           "whitelist",
+		},
+	}
+	resOverride, err := svc.RunNow(context.Background(), 70)
+	require.NoError(t, err)
+	require.True(t, resOverride.Applied)
+	require.Equal(t, now.Add(18*time.Hour), *resOverride.State.NextRunAt)
+
+	// Explicit ApplyGlobalDefaults(resetOverrides=true) delegates and returns affected count.
+	affected, err := svc.ApplyGlobalDefaults(context.Background(), true)
+	require.NoError(t, err)
+	require.Equal(t, int64(3), affected)
+	require.True(t, applierRepo.lastResetOverride)
+}
+
+func TestClampModelWhitelistAutoSyncStateNextRunAt(t *testing.T) {
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	// Tightens far-future next_run_at when global interval decreases from 24h to 2h.
+	clamped, changed := ClampModelWhitelistAutoSyncStateNextRunAt(map[string]any{
+		"last_run_at": now.Add(-1 * time.Hour).Format(time.RFC3339),
+		"next_run_at": now.Add(23 * time.Hour).Format(time.RFC3339),
+	}, 2, now)
+	require.True(t, changed)
+	require.Equal(t, now.Add(1*time.Hour).Format(time.RFC3339), clamped["next_run_at"])
+
+	// Clamps to now if last_run_at + newInterval already passed.
+	clampedNow, changedNow := ClampModelWhitelistAutoSyncStateNextRunAt(map[string]any{
+		"last_run_at": now.Add(-5 * time.Hour).Format(time.RFC3339),
+		"next_run_at": now.Add(19 * time.Hour).Format(time.RFC3339),
+	}, 2, now)
+	require.True(t, changedNow)
+	require.Equal(t, now.Format(time.RFC3339), clampedNow["next_run_at"])
+
+	// Active failure backoff is preserved untouched.
+	_, changedBackoff := ClampModelWhitelistAutoSyncStateNextRunAt(map[string]any{
+		"last_run_at":          now.Add(-10 * time.Minute).Format(time.RFC3339),
+		"next_run_at":          now.Add(6 * time.Hour).Format(time.RFC3339),
+		"consecutive_failures": 3,
+	}, 1, now)
+	require.False(t, changedBackoff)
+
+	// Does not lengthen next_run_at when global interval increases.
+	_, changedLonger := ClampModelWhitelistAutoSyncStateNextRunAt(map[string]any{
+		"last_run_at": now.Add(-10 * time.Minute).Format(time.RFC3339),
+		"next_run_at": now.Add(50 * time.Minute).Format(time.RFC3339),
+	}, 12, now)
+	require.False(t, changedLonger)
+}
+
+func TestUpstreamBillingProbeUpdateSettingsBroadcastsAndAppliesDefaults(t *testing.T) {
+	bus := &stubCreateDefaultsInvalidationBus{}
+	settingRepo := &stubModelWhitelistAutoSyncSettingRepo{values: map[string]string{}}
+	settingSvc := NewSettingService(settingRepo, nil)
+	settingSvc.SetSettingsCacheInvalidationBus(bus)
+
+	probeRepo := &stubProbeDefaultsApplierRepo{returnAffected: 4}
+	probeSvc := NewUpstreamBillingProbeService(probeRepo, nil, settingSvc)
+
+	require.NoError(t, probeSvc.UpdateSettings(context.Background(), &UpstreamBillingProbeSettings{
+		Enabled:                true,
+		IntervalMinutes:        15,
+		BalanceIntervalMinutes: 10,
+	}))
+	require.Equal(t, 1, bus.published, "SetUpstreamBillingProbeSettings must broadcast settings:changed")
+	require.Equal(t, 1, probeRepo.applyCalls)
+	require.Equal(t, 15, probeRepo.lastRateMinutes)
+	require.Equal(t, 10, probeRepo.lastBalMinutes)
+	require.False(t, probeRepo.lastResetOverride)
+
+	affected, err := probeSvc.ApplyGlobalDefaults(context.Background(), true)
+	require.NoError(t, err)
+	require.Equal(t, int64(4), affected)
+	require.True(t, probeRepo.lastResetOverride)
+}

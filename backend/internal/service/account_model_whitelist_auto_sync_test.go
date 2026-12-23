@@ -125,3 +125,43 @@ func TestPreserveManagedAccountExtraHonorsExplicitAutoSyncConfig(t *testing.T) {
 func TestManagedAccountExtraKeysIncludeAutoSync(t *testing.T) {
 	require.Contains(t, managedAccountExtraKeysPreservedOnUpdate(), ModelWhitelistAutoSyncExtraKey)
 }
+
+func TestValidateModelWhitelistAutoSyncExtraSupportsUseGlobalDefaultInterval(t *testing.T) {
+	extra := map[string]any{
+		ModelWhitelistAutoSyncExtraKey: map[string]any{
+			"enabled":                     true,
+			"use_global_default_interval": true,
+			"mode":                        "whitelist",
+		},
+	}
+	require.NoError(t, ValidateModelWhitelistAutoSyncExtra(extra))
+
+	config, ok := extra[ModelWhitelistAutoSyncExtraKey].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, true, config["enabled"])
+	require.Equal(t, true, config["use_global_default_interval"])
+	require.NotContains(t, config, "interval_hours")
+
+	view, hasCfg := ModelWhitelistAutoSyncConfigFromExtra(extra)
+	require.True(t, hasCfg)
+	require.True(t, view.Enabled)
+	require.True(t, view.UseGlobalDefaultInterval)
+
+	// Combining use_global_default_interval=true with explicit interval_hours is rejected.
+	bad := map[string]any{
+		ModelWhitelistAutoSyncExtraKey: map[string]any{
+			"enabled":                     true,
+			"use_global_default_interval": true,
+			"interval_hours":              12,
+		},
+	}
+	require.Error(t, ValidateModelWhitelistAutoSyncExtra(bad))
+
+	badType := map[string]any{
+		ModelWhitelistAutoSyncExtraKey: map[string]any{
+			"enabled":                     true,
+			"use_global_default_interval": "yes",
+		},
+	}
+	require.Error(t, ValidateModelWhitelistAutoSyncExtra(badType))
+}

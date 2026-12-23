@@ -89,21 +89,36 @@ type ModelWhitelistAutoSyncResult struct {
 	State         *ModelWhitelistAutoSyncState `json:"state,omitempty"`
 }
 
-// ModelWhitelistAutoSyncSettings controls the global periodic runner switch and
+// ModelWhitelistAutoSyncSettings controls the global periodic runner switch,
+// default per-account enabled state (for new and unconfigured accounts), and
 // default sync interval (hours) for accounts without an explicit interval.
 type ModelWhitelistAutoSyncSettings struct {
-	Enabled              bool `json:"enabled"`
-	DefaultIntervalHours int  `json:"default_interval_hours"`
+	Enabled              bool  `json:"enabled"`
+	DefaultEnabled       *bool `json:"default_enabled,omitempty"`
+	DefaultIntervalHours int   `json:"default_interval_hours"`
+}
+
+// IsDefaultEnabled returns whether unconfigured API-key accounts participate in
+// model whitelist auto-sync by default (defaults to true when omitted).
+func (s *ModelWhitelistAutoSyncSettings) IsDefaultEnabled() bool {
+	if s == nil || s.DefaultEnabled == nil {
+		return true
+	}
+	return *s.DefaultEnabled
 }
 
 func defaultModelWhitelistAutoSyncSettings() *ModelWhitelistAutoSyncSettings {
 	return &ModelWhitelistAutoSyncSettings{
 		Enabled:              true,
+		DefaultEnabled:       boolPtr(true),
 		DefaultIntervalHours: modelWhitelistAutoSyncDefaultIntervalHours,
 	}
 }
 
 func normalizeModelWhitelistAutoSyncSettings(settings *ModelWhitelistAutoSyncSettings) {
+	if settings.DefaultEnabled == nil {
+		settings.DefaultEnabled = boolPtr(true)
+	}
 	if settings.DefaultIntervalHours < modelWhitelistAutoSyncMinIntervalHours {
 		settings.DefaultIntervalHours = modelWhitelistAutoSyncMinIntervalHours
 	}
@@ -129,6 +144,7 @@ func (s *SettingService) GetModelWhitelistAutoSyncSettings(ctx context.Context) 
 		return defaults, nil
 	}
 	settings := *defaults
+	settings.DefaultEnabled = nil
 	if err := json.Unmarshal([]byte(value), &settings); err != nil {
 		return nil, fmt.Errorf("parse model whitelist auto sync settings: %w", err)
 	}
@@ -139,7 +155,7 @@ func (s *SettingService) GetModelWhitelistAutoSyncSettings(ctx context.Context) 
 	return &settings, nil
 }
 
-// SetModelWhitelistAutoSyncSettings validates and persists the global auto-sync settings.
+// SetModelWhitelistAutoSyncSettings validates, persists, and broadcasts the global auto-sync settings.
 func (s *SettingService) SetModelWhitelistAutoSyncSettings(ctx context.Context, settings *ModelWhitelistAutoSyncSettings) error {
 	if s == nil || s.settingRepo == nil {
 		return fmt.Errorf("setting repository is unavailable")
@@ -158,7 +174,11 @@ func (s *SettingService) SetModelWhitelistAutoSyncSettings(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("marshal model whitelist auto sync settings: %w", err)
 	}
-	return s.settingRepo.Set(ctx, SettingKeyModelWhitelistAutoSyncSettings, string(data))
+	if err := s.settingRepo.Set(ctx, SettingKeyModelWhitelistAutoSyncSettings, string(data)); err != nil {
+		return err
+	}
+	s.broadcastSettingsChanged(ctx)
+	return nil
 }
 
 // ModelWhitelistAutoSyncService runs the periodic, strictly serial
@@ -215,6 +235,14 @@ type modelWhitelistAutoSyncDueLister interface {
 	ListDueModelWhitelistAutoSyncAccounts(context.Context, time.Time, int) ([]Account, error)
 }
 
+type modelWhitelistAutoSyncDueListerWithDefault interface {
+	ListDueModelWhitelistAutoSyncAccountsWithDefault(context.Context, time.Time, int, bool) ([]Account, error)
+}
+
+type modelWhitelistAutoSyncDefaultsApplier interface {
+	ApplyModelWhitelistAutoSyncGlobalDefaults(ctx context.Context, now time.Time, defaultHours int, resetOverrides bool) (int64, error)
+}
+
 type modelWhitelistAutoSyncMappingWriter interface {
 	UpdateAccountModelMappingCAS(ctx context.Context, account *Account, expected, next map[string]string, expectedConfig map[string]any) (bool, error)
 }
@@ -261,12 +289,42 @@ func (s *ModelWhitelistAutoSyncService) GetSettings(ctx context.Context) (*Model
 	return s.getSettings(ctx)
 }
 
-// UpdateSettings validates and persists the global auto-sync settings.
+// UpdateSettings validates and persists the global auto-sync settings, then
+// automatically tightens next_run_at on existing accounts that follow the
+// global default interval so lowered intervals take effect immediately.
 func (s *ModelWhitelistAutoSyncService) UpdateSettings(ctx context.Context, settings *ModelWhitelistAutoSyncSettings) error {
 	if s == nil || s.settingService == nil {
 		return ErrModelWhitelistAutoSyncUnavailable
 	}
-	return s.settingService.SetModelWhitelistAutoSyncSettings(ctx, settings)
+	if err := s.settingService.SetModelWhitelistAutoSyncSettings(ctx, settings); err != nil {
+		return err
+	}
+	if applier, ok := s.accountRepo.(modelWhitelistAutoSyncDefaultsApplier); ok && settings != nil {
+		if _, applyErr := applier.ApplyModelWhitelistAutoSyncGlobalDefaults(ctx, s.currentTime(), settings.DefaultIntervalHours, false); applyErr != nil {
+			logger.LegacyPrintf("service.model_whitelist_auto_sync", "tighten_global_default_deadlines_failed: err=%v", applyErr)
+		}
+	}
+	return nil
+}
+
+// ApplyGlobalDefaults applies the current global auto-sync defaults to existing
+// main-site API-key accounts. When resetOverrides is true, per-account
+// model_whitelist_auto_sync overrides are cleared so every account follows the
+// global default switch and interval; when false, only accounts already
+// following the global default interval have future deadlines tightened.
+func (s *ModelWhitelistAutoSyncService) ApplyGlobalDefaults(ctx context.Context, resetOverrides bool) (int64, error) {
+	if s == nil || s.accountRepo == nil {
+		return 0, ErrModelWhitelistAutoSyncUnavailable
+	}
+	settings, err := s.getSettings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	applier, ok := s.accountRepo.(modelWhitelistAutoSyncDefaultsApplier)
+	if !ok {
+		return 0, ErrModelWhitelistAutoSyncUnavailable
+	}
+	return applier.ApplyModelWhitelistAutoSyncGlobalDefaults(ctx, s.currentTime(), settings.DefaultIntervalHours, resetOverrides)
 }
 
 // SetChannelService wires ChannelService for best-effort auto-appending newly
@@ -374,11 +432,15 @@ func (s *ModelWhitelistAutoSyncService) RunDue(ctx context.Context) error {
 	release = releaseOnce(release)
 	defer release()
 
-	lister, ok := s.accountRepo.(modelWhitelistAutoSyncDueLister)
-	if !ok {
+	defaultEnabled := settings.IsDefaultEnabled()
+	var accounts []Account
+	if listerWithDefault, ok := s.accountRepo.(modelWhitelistAutoSyncDueListerWithDefault); ok {
+		accounts, err = listerWithDefault.ListDueModelWhitelistAutoSyncAccountsWithDefault(cycleCtx, now, modelWhitelistAutoSyncDueScanLimit, defaultEnabled)
+	} else if lister, ok := s.accountRepo.(modelWhitelistAutoSyncDueLister); ok {
+		accounts, err = lister.ListDueModelWhitelistAutoSyncAccounts(cycleCtx, now, modelWhitelistAutoSyncDueScanLimit)
+	} else {
 		return fmt.Errorf("account repository does not support model whitelist auto sync listing")
 	}
-	accounts, err := lister.ListDueModelWhitelistAutoSyncAccounts(cycleCtx, now, modelWhitelistAutoSyncDueScanLimit)
 	if err != nil {
 		return fmt.Errorf("list due model whitelist auto sync accounts: %w", err)
 	}
@@ -400,7 +462,7 @@ func (s *ModelWhitelistAutoSyncService) RunDue(ctx context.Context) error {
 		if isSubsiteOwnedAccountForModelSync(account) {
 			continue
 		}
-		enabled, interval, ok := modelWhitelistAutoSyncConfigWithDefault(account.Extra, settings.DefaultIntervalHours)
+		enabled, interval, ok := modelWhitelistAutoSyncConfigWithDefaults(account.Extra, defaultEnabled, settings.DefaultIntervalHours)
 		if !ok || !enabled || !account.IsActive() {
 			continue
 		}
@@ -414,7 +476,7 @@ func (s *ModelWhitelistAutoSyncService) RunDue(ctx context.Context) error {
 		func() {
 			accountCtx, cancel := context.WithTimeout(cycleCtx, modelWhitelistAutoSyncRequestTimeout)
 			defer cancel()
-			_, runErr := s.syncAccountWithDefault(accountCtx, account, interval, settings.DefaultIntervalHours)
+			_, runErr := s.syncAccountWithDefaults(accountCtx, account, interval, defaultEnabled, settings.DefaultIntervalHours)
 			if runErr != nil {
 				logger.LegacyPrintf("service.model_whitelist_auto_sync",
 					"account_id=%d sync_failed: %s", account.ID, safeModelWhitelistError(runErr))
@@ -462,17 +524,21 @@ func (s *ModelWhitelistAutoSyncService) runNowUnderGlobalLease(ctx context.Conte
 	if !account.IsActive() {
 		return ModelWhitelistAutoSyncResult{AccountID: accountID, SkippedReason: ModelWhitelistAutoSyncSkipDisabled, State: decodeModelWhitelistAutoSyncState(account.Extra)}, nil
 	}
+	defaultEnabled := true
 	defaultHours := modelWhitelistAutoSyncDefaultIntervalHours
-	if settings, err := s.getSettings(ctx); err == nil && settings != nil && settings.DefaultIntervalHours > 0 {
-		defaultHours = settings.DefaultIntervalHours
+	if settings, err := s.getSettings(ctx); err == nil && settings != nil {
+		defaultEnabled = settings.IsDefaultEnabled()
+		if settings.DefaultIntervalHours > 0 {
+			defaultHours = settings.DefaultIntervalHours
+		}
 	}
-	enabled, interval, ok := modelWhitelistAutoSyncConfigWithDefault(account.Extra, defaultHours)
+	enabled, interval, ok := modelWhitelistAutoSyncConfigWithDefaults(account.Extra, defaultEnabled, defaultHours)
 	if !ok || !enabled {
 		return ModelWhitelistAutoSyncResult{AccountID: accountID, SkippedReason: ModelWhitelistAutoSyncSkipDisabled, State: decodeModelWhitelistAutoSyncState(account.Extra)}, nil
 	}
 	runCtx, runCancel := context.WithTimeout(ctx, modelWhitelistAutoSyncRequestTimeout)
 	defer runCancel()
-	return s.syncAccountWithDefault(runCtx, account, interval, defaultHours)
+	return s.syncAccountWithDefaults(runCtx, account, interval, defaultEnabled, defaultHours)
 }
 
 // RunManyNow processes an explicitly selected account set serially. It is used
@@ -537,7 +603,7 @@ func releaseOnce(release func()) func() {
 // compare-and-set on credentials.model_mapping so a concurrent credential edit
 // is never overwritten.
 func (s *ModelWhitelistAutoSyncService) syncAccount(ctx context.Context, account *Account, interval time.Duration) (ModelWhitelistAutoSyncResult, error) {
-	return s.syncAccountWithDefault(ctx, account, interval, modelWhitelistAutoSyncDefaultIntervalHours)
+	return s.syncAccountWithDefaults(ctx, account, interval, true, modelWhitelistAutoSyncDefaultIntervalHours)
 }
 
 func isSubsiteOwnedAccountForModelSync(account *Account) bool {
@@ -545,6 +611,10 @@ func isSubsiteOwnedAccountForModelSync(account *Account) bool {
 }
 
 func (s *ModelWhitelistAutoSyncService) syncAccountWithDefault(ctx context.Context, account *Account, interval time.Duration, defaultHours int) (ModelWhitelistAutoSyncResult, error) {
+	return s.syncAccountWithDefaults(ctx, account, interval, true, defaultHours)
+}
+
+func (s *ModelWhitelistAutoSyncService) syncAccountWithDefaults(ctx context.Context, account *Account, interval time.Duration, defaultEnabled bool, defaultHours int) (ModelWhitelistAutoSyncResult, error) {
 	result := ModelWhitelistAutoSyncResult{AccountID: account.ID}
 	if isSubsiteOwnedAccountForModelSync(account) {
 		result.SkippedReason = ModelWhitelistAutoSyncSkipSubsiteAccount
@@ -613,7 +683,7 @@ func (s *ModelWhitelistAutoSyncService) syncAccountWithDefault(ctx context.Conte
 	if err != nil {
 		return s.finishWithError(ctx, account, interval, now, result, err)
 	}
-	currentEnabled, currentInterval, configOK := modelWhitelistAutoSyncConfigWithDefault(current.Extra, defaultHours)
+	currentEnabled, currentInterval, configOK := modelWhitelistAutoSyncConfigWithDefaults(current.Extra, defaultEnabled, defaultHours)
 	if current.Type != AccountTypeAPIKey || !current.IsActive() || !configOK || !currentEnabled || currentInterval != interval ||
 		!reflect.DeepEqual(baselineConfig, autoSyncConfigSnapshot(current.Extra)) ||
 		!reflect.DeepEqual(baselineCredentials, cloneMap(current.Credentials)) {
@@ -882,20 +952,24 @@ func modelWhitelistAutoSyncConfig(extra map[string]any) (enabled bool, interval 
 }
 
 func modelWhitelistAutoSyncConfigWithDefault(extra map[string]any, defaultHours int) (enabled bool, interval time.Duration, ok bool) {
+	return modelWhitelistAutoSyncConfigWithDefaults(extra, true, defaultHours)
+}
+
+func modelWhitelistAutoSyncConfigWithDefaults(extra map[string]any, defaultEnabled bool, defaultHours int) (enabled bool, interval time.Duration, ok bool) {
 	if defaultHours < modelWhitelistAutoSyncMinIntervalHours {
 		defaultHours = modelWhitelistAutoSyncDefaultIntervalHours
 	}
 	if defaultHours > modelWhitelistAutoSyncMaxIntervalHours {
 		defaultHours = modelWhitelistAutoSyncMaxIntervalHours
 	}
-	// Default-on: an account without an explicit config participates in the
-	// automatic upstream model sync. Only {"enabled": false} opts out.
+	// An account without an explicit config inherits global default_enabled and
+	// default_interval_hours.
 	if extra == nil {
-		return true, time.Duration(defaultHours) * time.Hour, true
+		return defaultEnabled, time.Duration(defaultHours) * time.Hour, true
 	}
 	raw, exists := extra[ModelWhitelistAutoSyncExtraKey]
 	if !exists || raw == nil {
-		return true, time.Duration(defaultHours) * time.Hour, true
+		return defaultEnabled, time.Duration(defaultHours) * time.Hour, true
 	}
 	config, isMap := raw.(map[string]any)
 	if !isMap {
@@ -903,9 +977,12 @@ func modelWhitelistAutoSyncConfigWithDefault(extra map[string]any, defaultHours 
 	}
 	enabled, _ = config["enabled"].(bool)
 	hours := defaultHours
-	if value, present := config["interval_hours"]; present && value != nil {
-		if parsed, valid := modelWhitelistAutoSyncHours(value); valid && parsed > 0 {
-			hours = parsed
+	useGlobalInterval, _ := config["use_global_default_interval"].(bool)
+	if !useGlobalInterval {
+		if value, present := config["interval_hours"]; present && value != nil {
+			if parsed, valid := modelWhitelistAutoSyncHours(value); valid && parsed > 0 {
+				hours = parsed
+			}
 		}
 	}
 	if hours < modelWhitelistAutoSyncMinIntervalHours {
@@ -1039,8 +1116,11 @@ func decodeModelWhitelistAutoSyncState(extra map[string]any) *ModelWhitelistAuto
 	if extra == nil {
 		return nil
 	}
-	raw, exists := extra[ModelWhitelistAutoSyncStateExtraKey]
-	if !exists || raw == nil {
+	return decodeModelWhitelistAutoSyncStateRaw(extra[ModelWhitelistAutoSyncStateExtraKey])
+}
+
+func decodeModelWhitelistAutoSyncStateRaw(raw any) *ModelWhitelistAutoSyncState {
+	if raw == nil {
 		return nil
 	}
 	decoded, ok := raw.(map[string]any)
@@ -1067,6 +1147,37 @@ func decodeModelWhitelistAutoSyncState(extra map[string]any) *ModelWhitelistAuto
 	state.ConsecutiveFailures = modelWhitelistIntValue(decoded["consecutive_failures"])
 	state.LastAppliedModels = modelWhitelistIntValue(decoded["last_applied_models"])
 	return state
+}
+
+// ClampModelWhitelistAutoSyncStateNextRunAt tightens a future non-backoff
+// next_run_at when the effective sync interval is lowered so the shorter global
+// default cadence takes effect immediately. Active failure backoff windows are
+// preserved untouched.
+func ClampModelWhitelistAutoSyncStateNextRunAt(rawState any, intervalHours int, now time.Time) (map[string]any, bool) {
+	if rawState == nil || intervalHours < modelWhitelistAutoSyncMinIntervalHours {
+		return nil, false
+	}
+	if intervalHours > modelWhitelistAutoSyncMaxIntervalHours {
+		intervalHours = modelWhitelistAutoSyncMaxIntervalHours
+	}
+	state := decodeModelWhitelistAutoSyncStateRaw(rawState)
+	if state == nil || state.NextRunAt == nil || state.ConsecutiveFailures > 0 {
+		return nil, false
+	}
+	nowUTC := now.UTC()
+	base := nowUTC
+	if state.LastRunAt != nil && !state.LastRunAt.IsZero() {
+		base = state.LastRunAt.UTC()
+	}
+	target := base.Add(time.Duration(intervalHours) * time.Hour)
+	if target.Before(nowUTC) {
+		target = nowUTC
+	}
+	if !state.NextRunAt.After(target) {
+		return nil, false
+	}
+	state.NextRunAt = modelWhitelistTimePtr(target)
+	return state.toMap(), true
 }
 
 func modelWhitelistIntValue(raw any) int {

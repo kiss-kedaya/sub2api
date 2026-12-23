@@ -428,3 +428,166 @@ func TestCreateOwnerSelfOperatedAccount_APIKeyDefaultsMatrixAndOptOuts(t *testin
 		require.Equal(t, 1.75, *subCreated.RateMultiplier)
 	})
 }
+
+type stubCreateDefaultsInvalidationBus struct {
+	published int
+}
+
+func (b *stubCreateDefaultsInvalidationBus) PublishSettingsChanged(_ context.Context) error {
+	b.published++
+	return nil
+}
+
+func (b *stubCreateDefaultsInvalidationBus) SubscribeSettingsChanged(_ context.Context, _ func()) error {
+	return nil
+}
+
+func TestAPIKeyAccountCreateDefaults_SettingsPersistenceValidationAndAutoApply(t *testing.T) {
+	settingRepo := &stubModelWhitelistAutoSyncSettingRepo{values: map[string]string{}}
+	bus := &stubCreateDefaultsInvalidationBus{}
+	settingSvc := NewSettingService(settingRepo, nil)
+	settingSvc.SetSettingsCacheInvalidationBus(bus)
+
+	// Absent setting returns #1257-compatible defaults.
+	loaded, err := settingSvc.GetAPIKeyAccountCreateDefaults(context.Background())
+	require.NoError(t, err)
+	require.True(t, loaded.PoolModeEnabled)
+	require.Equal(t, 3, loaded.PoolModeRetryCount)
+	require.True(t, loaded.UpstreamBillingProbeEnabled)
+	require.True(t, loaded.UpstreamBillingRateSyncEnabled)
+	require.True(t, loaded.UpstreamBalanceAlertEnabled)
+	require.Equal(t, 10.0, loaded.UpstreamBalanceAlertThreshold)
+	require.False(t, loaded.UpstreamRateGuardEnabled)
+
+	// Boundary validation rejects invalid configurations.
+	badCases := []*APIKeyAccountCreateDefaults{
+		func() *APIKeyAccountCreateDefaults {
+			d := DefaultAPIKeyAccountCreateDefaults()
+			d.PoolModeRetryCount = 11
+			return d
+		}(),
+		func() *APIKeyAccountCreateDefaults {
+			d := DefaultAPIKeyAccountCreateDefaults()
+			d.PoolModeRetryCount = -1
+			return d
+		}(),
+		func() *APIKeyAccountCreateDefaults {
+			d := DefaultAPIKeyAccountCreateDefaults()
+			d.UpstreamBillingProbeEnabled = false
+			d.UpstreamBillingRateSyncEnabled = true
+			return d
+		}(),
+		func() *APIKeyAccountCreateDefaults {
+			d := DefaultAPIKeyAccountCreateDefaults()
+			d.UpstreamBalanceAlertThreshold = -1
+			return d
+		}(),
+		func() *APIKeyAccountCreateDefaults {
+			d := DefaultAPIKeyAccountCreateDefaults()
+			d.UpstreamBalanceAlertNotifyEmail = false
+			d.UpstreamBalanceAlertNotifyBark = false
+			return d
+		}(),
+		func() *APIKeyAccountCreateDefaults {
+			d := DefaultAPIKeyAccountCreateDefaults()
+			d.UpstreamBalanceAutoPauseEnabled = true
+			d.UpstreamBalanceAutoPauseThreshold = nil
+			return d
+		}(),
+		func() *APIKeyAccountCreateDefaults {
+			d := DefaultAPIKeyAccountCreateDefaults()
+			d.UpstreamRateGuardEnabled = true
+			d.UpstreamRateGuardMode = UpstreamRateGuardModeCustom
+			d.UpstreamRateGuardMaxRateMultiplier = nil
+			return d
+		}(),
+	}
+	for i, tc := range badCases {
+		_, vErr := settingSvc.SetAPIKeyAccountCreateDefaults(context.Background(), tc)
+		require.Error(t, vErr, "validation case %d must fail", i)
+	}
+	require.Equal(t, 0, bus.published)
+
+	// Persist customized global defaults and verify Redis settings:changed broadcast.
+	autoPauseThreshold := 5.0
+	maxGuardRate := 1.6
+	custom := &APIKeyAccountCreateDefaults{
+		PoolModeEnabled:                      true,
+		PoolModeRetryCount:                   5,
+		UpstreamBillingProbeEnabled:          true,
+		UpstreamBillingRateSyncEnabled:       false,
+		UpstreamBalanceAlertEnabled:          true,
+		UpstreamBalanceAlertThreshold:        25.5,
+		UpstreamBalanceAlertCooldownMinutes:  120,
+		UpstreamBalanceAlertNotifyEmail:      true,
+		UpstreamBalanceAlertNotifyBark:       false,
+		UpstreamBalanceAutoPauseEnabled:      true,
+		UpstreamBalanceAutoPauseThreshold:    &autoPauseThreshold,
+		UpstreamBalanceAutoPauseConfirmCount: 3,
+		UpstreamBalanceAutoResumeEnabled:     true,
+		UpstreamRateGuardEnabled:             true,
+		UpstreamRateGuardMode:                UpstreamRateGuardModeBoth,
+		UpstreamRateGuardMaxRateMultiplier:   &maxGuardRate,
+		UpstreamRateGuardAutoResume:          true,
+	}
+	saved, err := settingSvc.SetAPIKeyAccountCreateDefaults(context.Background(), custom)
+	require.NoError(t, err)
+	require.Equal(t, 1, bus.published, "SetAPIKeyAccountCreateDefaults must broadcast settings:changed")
+	require.Equal(t, 5, saved.PoolModeRetryCount)
+	require.Equal(t, 25.5, saved.UpstreamBalanceAlertThreshold)
+
+	// CreateAccount automatically inherits global defaults from SettingService.
+	accRepo := &upstreamBillingProbeAccountRepo{}
+	adminSvc := &adminServiceImpl{accountRepo: accRepo, settingService: settingSvc}
+	created, err := adminSvc.CreateAccount(context.Background(), &CreateAccountInput{
+		Name:                 "custom-global-inherit",
+		Platform:             PlatformOpenAI,
+		Type:                 AccountTypeAPIKey,
+		Credentials:          map[string]any{"api_key": "local-test-val", "base_url": "https://relay.example.com/v1"},
+		SkipDefaultGroupBind: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, true, created.Credentials["pool_mode"])
+	require.Equal(t, 5, created.Credentials["pool_mode_retry_count"])
+	require.Equal(t, true, created.Extra[UpstreamBillingProbeEnabledExtraKey])
+	require.Equal(t, false, created.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+
+	alertCfg, ok := UpstreamBalanceAlertConfigFromExtra(created.Extra)
+	require.True(t, ok)
+	require.True(t, alertCfg.Enabled)
+	require.NotNil(t, alertCfg.Threshold)
+	require.Equal(t, 25.5, *alertCfg.Threshold)
+	require.Equal(t, 120, alertCfg.CooldownMinutes)
+	require.True(t, alertCfg.NotifyEmail)
+	require.False(t, alertCfg.NotifyBark)
+	require.True(t, alertCfg.AutoPauseEnabled)
+	require.NotNil(t, alertCfg.AutoPauseThreshold)
+	require.Equal(t, 5.0, *alertCfg.AutoPauseThreshold)
+	require.Equal(t, 3, alertCfg.AutoPauseConfirmCount)
+	require.True(t, alertCfg.AutoResumeEnabled)
+
+	guardCfg, ok := UpstreamRateGuardConfigFromExtra(created.Extra)
+	require.True(t, ok)
+	require.True(t, guardCfg.Enabled)
+	require.Equal(t, UpstreamRateGuardModeBoth, guardCfg.Mode)
+	require.NotNil(t, guardCfg.MaxRateMultiplier)
+	require.Equal(t, 1.6, *guardCfg.MaxRateMultiplier)
+
+	// Explicit caller overrides still win over global defaults.
+	explicitRateSync := true
+	overridden, err := adminSvc.CreateAccount(context.Background(), &CreateAccountInput{
+		Name:                 "custom-global-override",
+		Platform:             PlatformOpenAI,
+		Type:                 AccountTypeAPIKey,
+		Credentials:          map[string]any{"api_key": "local-test-val", "pool_mode": false},
+		RateSyncEnabled:      &explicitRateSync,
+		Extra:                map[string]any{UpstreamRateGuardExtraKey: map[string]any{"enabled": false}},
+		SkipDefaultGroupBind: true,
+	})
+	require.NoError(t, err)
+	require.Equal(t, false, overridden.Credentials["pool_mode"])
+	require.Equal(t, true, overridden.Extra[UpstreamBillingRateSyncEnabledExtraKey])
+	overriddenGuard, ok := UpstreamRateGuardConfigFromExtra(overridden.Extra)
+	require.True(t, ok)
+	require.False(t, overriddenGuard.Enabled)
+}

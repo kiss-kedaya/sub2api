@@ -33,8 +33,13 @@ const {
   getBetaPolicySettings,
   getUpstreamBillingProbeSettings,
   updateUpstreamBillingProbeSettings,
+  applyUpstreamBillingProbeDefaults,
   getModelWhitelistAutoSyncSettings,
   updateModelWhitelistAutoSyncSettings,
+  applyModelWhitelistAutoSyncDefaults,
+  getAPIKeyAccountCreateDefaults,
+  updateAPIKeyAccountCreateDefaults,
+  confirmMock,
   getOllamaCloudUsageSettings,
   updateOllamaCloudUsageSettings,
   getGroups,
@@ -77,11 +82,35 @@ const {
     interval_minutes: 30,
   }),
   updateUpstreamBillingProbeSettings: vi.fn().mockImplementation(async (payload) => payload),
+  applyUpstreamBillingProbeDefaults: vi.fn().mockResolvedValue({ affected: 5 }),
   getModelWhitelistAutoSyncSettings: vi.fn().mockResolvedValue({
     enabled: true,
+    default_enabled: true,
     default_interval_hours: 1,
   }),
   updateModelWhitelistAutoSyncSettings: vi.fn().mockImplementation(async (payload) => payload),
+  applyModelWhitelistAutoSyncDefaults: vi.fn().mockResolvedValue({ affected: 4 }),
+  getAPIKeyAccountCreateDefaults: vi.fn().mockResolvedValue({
+    pool_mode_enabled: true,
+    pool_mode_retry_count: 3,
+    upstream_billing_probe_enabled: true,
+    upstream_billing_rate_sync_enabled: true,
+    upstream_balance_alert_enabled: true,
+    upstream_balance_alert_threshold: 10,
+    upstream_balance_alert_cooldown_minutes: 60,
+    upstream_balance_alert_notify_email: true,
+    upstream_balance_alert_notify_bark: true,
+    upstream_balance_auto_pause_enabled: false,
+    upstream_balance_auto_pause_threshold: null,
+    upstream_balance_auto_pause_confirm_count: 2,
+    upstream_balance_auto_resume_enabled: false,
+    upstream_rate_guard_enabled: false,
+    upstream_rate_guard_mode: "selling_price",
+    upstream_rate_guard_max_rate_multiplier: null,
+    upstream_rate_guard_auto_resume: true,
+  }),
+  updateAPIKeyAccountCreateDefaults: vi.fn().mockImplementation(async (payload) => payload),
+  confirmMock: vi.fn().mockResolvedValue(true),
   getOllamaCloudUsageSettings: vi.fn().mockResolvedValue({
     enabled: false,
     interval_minutes: 60,
@@ -131,10 +160,14 @@ vi.mock("@/api/admin", () => ({
       getRegistrationEmailBlacklist: vi.fn().mockResolvedValue({ emails: [], max: 20000 }),
     },
     accounts: {
+      getAPIKeyAccountCreateDefaults,
+      updateAPIKeyAccountCreateDefaults,
       getUpstreamBillingProbeSettings,
       updateUpstreamBillingProbeSettings,
+      applyUpstreamBillingProbeDefaults,
       getModelWhitelistAutoSyncSettings,
       updateModelWhitelistAutoSyncSettings,
+      applyModelWhitelistAutoSyncDefaults,
       getOllamaCloudUsageSettings,
       updateOllamaCloudUsageSettings,
     },
@@ -184,6 +217,10 @@ vi.mock("@/composables/useClipboard", () => ({
   useClipboard: () => ({
     copyToClipboard: vi.fn(),
   }),
+}));
+
+vi.mock("@/composables/useConfirmation", () => ({
+  confirm: (...args: unknown[]) => confirmMock(...args),
 }));
 
 vi.mock("@/utils/apiError", () => ({
@@ -278,14 +315,24 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.upstreamBillingProbe.intervalHint": "范围 5–1440 分钟。",
     "admin.settings.upstreamBillingProbe.balanceIntervalMinutes": "余额读取间隔（分钟）",
     "admin.settings.upstreamBillingProbe.balanceIntervalHint": "范围 5–1440 分钟。",
+    "admin.settings.apiKeyAccountCreateDefaults.title": "自定义上游账号全局默认配置",
+    "admin.settings.apiKeyAccountCreateDefaults.saved": "自定义上游账号全局默认配置已保存",
+    "admin.settings.apiKeyAccountCreateDefaults.saveFailed": "保存自定义上游账号全局默认配置失败",
+    "admin.settings.upstreamBillingProbe.applyToAll": "应用到已有账号",
+    "admin.settings.upstreamBillingProbe.applyToAllConfirm": "确认应用全局探测间隔",
+    "admin.settings.upstreamBillingProbe.applyToAllSuccess": "已将全局探测间隔应用到 {count} 个已有账号",
     "admin.settings.upstreamBillingProbe.saved": "上游倍率与余额自动探测设置已保存",
     "admin.settings.upstreamBillingProbe.saveFailed": "保存上游倍率与余额自动探测设置失败",
     "admin.settings.modelWhitelistAutoSync.title": "上游模型自动同步",
     "admin.settings.modelWhitelistAutoSync.description": "按全局开关与默认周期定时拉取并更新已开启账号的上游模型白名单。",
     "admin.settings.modelWhitelistAutoSync.enabled": "启用全局自动同步",
     "admin.settings.modelWhitelistAutoSync.enabledHint": "关闭后后台定时任务将暂停自动同步；单账号仍可手动点击“立即同步”。",
+    "admin.settings.modelWhitelistAutoSync.defaultEnabled": "新账号与未覆写账号默认开启",
     "admin.settings.modelWhitelistAutoSync.defaultIntervalHours": "默认同步周期（小时）",
     "admin.settings.modelWhitelistAutoSync.defaultIntervalHint": "范围 1–720 小时，作用于未单独指定周期的账号。",
+    "admin.settings.modelWhitelistAutoSync.applyToAll": "应用到已有账号",
+    "admin.settings.modelWhitelistAutoSync.applyToAllConfirm": "确认应用全局模型自动同步默认配置",
+    "admin.settings.modelWhitelistAutoSync.applyToAllSuccess": "已将全局模型自动同步默认配置应用到 {count} 个已有账号",
     "admin.settings.modelWhitelistAutoSync.saved": "上游模型自动同步设置已保存",
     "admin.settings.modelWhitelistAutoSync.saveFailed": "保存上游模型自动同步设置失败",
     "admin.settings.openaiFastPolicy.summaryTargetModels": "目标模型",
@@ -1885,15 +1932,53 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(card.find('[data-testid="model-whitelist-auto-sync-interval"]').exists()).toBe(false);
 
     await card.get('[data-testid="model-whitelist-auto-sync-enabled"]').setValue(true);
+    await card.get('[data-testid="model-whitelist-auto-sync-default-enabled"]').setValue(false);
     await card.get('[data-testid="model-whitelist-auto-sync-interval"]').setValue(12);
     await card.get('[data-testid="model-whitelist-auto-sync-save"]').trigger("click");
     await flushPromises();
 
     expect(updateModelWhitelistAutoSyncSettings).toHaveBeenCalledWith({
       enabled: true,
+      default_enabled: false,
       default_interval_hours: 12,
     });
     expect(showSuccess).toHaveBeenCalledWith("上游模型自动同步设置已保存");
+
+    // One-click apply global model auto-sync defaults to existing accounts.
+    confirmMock.mockResolvedValueOnce(true);
+    await card.get('[data-testid="model-whitelist-auto-sync-apply-defaults"]').trigger("click");
+    await flushPromises();
+    expect(applyModelWhitelistAutoSyncDefaults).toHaveBeenCalledWith({ reset_overrides: true });
+  });
+
+  it("loads and saves custom API-key account global create defaults and applies probe defaults (#1256)", async () => {
+    const wrapper = mountView();
+
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    const createDefaultsCard = wrapper.get('[data-testid="apikey-account-create-defaults-settings"]');
+    expect(createDefaultsCard.isVisible()).toBe(true);
+    expect(createDefaultsCard.text()).toContain("自定义上游账号全局默认配置");
+
+    await createDefaultsCard.get('[data-testid="apikey-create-default-pool-mode"]').setValue(false);
+    await createDefaultsCard.get('[data-testid="apikey-create-default-balance-threshold"]').setValue(25);
+    await createDefaultsCard.get('[data-testid="apikey-account-create-defaults-save"]').trigger("click");
+    await flushPromises();
+
+    expect(updateAPIKeyAccountCreateDefaults).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pool_mode_enabled: false,
+        upstream_balance_alert_threshold: 25,
+      }),
+    );
+    expect(showSuccess).toHaveBeenCalledWith("自定义上游账号全局默认配置已保存");
+
+    const probeCard = wrapper.get('[data-testid="upstream-billing-probe-settings"]');
+    confirmMock.mockResolvedValueOnce(true);
+    await probeCard.get('[data-testid="upstream-billing-probe-apply-defaults"]').trigger("click");
+    await flushPromises();
+    expect(applyUpstreamBillingProbeDefaults).toHaveBeenCalledWith({ reset_overrides: true });
   });
 
   it("loads and saves configurable Grok cross-client model mapping", async () => {

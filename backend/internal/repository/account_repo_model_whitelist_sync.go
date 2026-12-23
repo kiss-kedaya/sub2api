@@ -21,11 +21,23 @@ import (
 // The SQL only filters candidates; run-state parsing stays in Go so a malformed
 // value cannot break the whole scan (the runner treats it as "never ran").
 func (r *accountRepository) ListDueModelWhitelistAutoSyncAccounts(ctx context.Context, now time.Time, limit int) ([]service.Account, error) {
+	return r.ListDueModelWhitelistAutoSyncAccountsWithDefault(ctx, now, limit, true)
+}
+
+// ListDueModelWhitelistAutoSyncAccountsWithDefault returns active main-site
+// API-key accounts that are due for model whitelist auto-sync, honoring the
+// global default_enabled switch for accounts without an explicit override.
+func (r *accountRepository) ListDueModelWhitelistAutoSyncAccountsWithDefault(ctx context.Context, now time.Time, limit int, defaultEnabled bool) ([]service.Account, error) {
 	if limit <= 0 {
 		return []service.Account{}, nil
 	}
 	if r.sql == nil {
 		return nil, errors.New("account repository SQL executor not configured")
+	}
+
+	enabledClause := "COALESCE(extra #>> '{model_whitelist_auto_sync,enabled}', 'true') <> 'false'"
+	if !defaultEnabled {
+		enabledClause = "extra #>> '{model_whitelist_auto_sync,enabled}' = 'true'"
 	}
 
 	rows, err := r.sql.QueryContext(ctx, `
@@ -35,7 +47,7 @@ func (r *accountRepository) ListDueModelWhitelistAutoSyncAccounts(ctx context.Co
 			AND status = 'active'
 			AND type = 'apikey'
 			AND subsite_id IS NULL
-			AND COALESCE(extra #>> '{model_whitelist_auto_sync,enabled}', 'true') <> 'false' 
+			AND `+enabledClause+`
 			AND (
 				extra #>> '{model_whitelist_auto_sync_state,next_run_at}' IS NULL
 				OR extra #>> '{model_whitelist_auto_sync_state,next_run_at}' = ''
@@ -200,4 +212,107 @@ func (r *accountRepository) UpdateAccountModelMappingCAS(ctx context.Context, ac
 		r.syncSchedulerAccountSnapshot(ctx, id)
 	}
 	return true, nil
+}
+
+// ApplyModelWhitelistAutoSyncGlobalDefaults applies the global model whitelist
+// auto-sync defaults to existing main-site API-key accounts without altering
+// any unrelated JSONB keys. When resetOverrides is true, per-account
+// model_whitelist_auto_sync overrides are removed so accounts follow global
+// default_enabled and default_interval_hours; in both modes, future non-backoff
+// next_run_at deadlines exceeding the new global interval are tightened.
+func (r *accountRepository) ApplyModelWhitelistAutoSyncGlobalDefaults(ctx context.Context, now time.Time, defaultHours int, resetOverrides bool) (int64, error) {
+	if r.sql == nil {
+		return 0, errors.New("account repository SQL executor not configured")
+	}
+	filterClause := `
+		extra ? 'model_whitelist_auto_sync_state'
+		AND (
+			extra -> 'model_whitelist_auto_sync' IS NULL
+			OR extra -> 'model_whitelist_auto_sync' = 'null'::jsonb
+			OR COALESCE(extra #>> '{model_whitelist_auto_sync,use_global_default_interval}', 'false') = 'true'
+		)
+	`
+	if resetOverrides {
+		filterClause = `(extra ? 'model_whitelist_auto_sync' OR extra ? 'model_whitelist_auto_sync_state')`
+	}
+
+	rows, err := r.sql.QueryContext(ctx, `
+		SELECT id, COALESCE(extra, '{}'::jsonb)
+		FROM accounts
+		WHERE deleted_at IS NULL
+			AND type = 'apikey'
+			AND subsite_id IS NULL
+			AND `+filterClause+`
+		ORDER BY id ASC
+	`)
+	if err != nil {
+		return 0, err
+	}
+	type candidate struct {
+		id    int64
+		extra map[string]any
+	}
+	candidates := make([]candidate, 0, 64)
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if scanErr := rows.Scan(&id, &raw); scanErr != nil {
+			_ = rows.Close()
+			return 0, scanErr
+		}
+		extra := map[string]any{}
+		if len(raw) > 0 {
+			if unmarshalErr := json.Unmarshal(raw, &extra); unmarshalErr != nil {
+				continue
+			}
+		}
+		candidates = append(candidates, candidate{id: id, extra: extra})
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	var affected int64
+	for _, item := range candidates {
+		_, hasOverride := item.extra[service.ModelWhitelistAutoSyncExtraKey]
+		removeOverride := resetOverrides && hasOverride
+		clampedState, stateChanged := service.ClampModelWhitelistAutoSyncStateNextRunAt(
+			item.extra[service.ModelWhitelistAutoSyncStateExtraKey],
+			defaultHours,
+			now,
+		)
+		if !removeOverride && !stateChanged {
+			continue
+		}
+
+		expr := "COALESCE(extra, '{}'::jsonb)"
+		args := make([]any, 0, 2)
+		argIdx := 1
+		if removeOverride {
+			expr = "(" + expr + ") - '" + service.ModelWhitelistAutoSyncExtraKey + "'"
+		}
+		if stateChanged {
+			stateJSON, marshalErr := json.Marshal(clampedState)
+			if marshalErr != nil {
+				return affected, marshalErr
+			}
+			expr = fmt.Sprintf("jsonb_set(%s, '{%s}', $%d::jsonb, true)", expr, service.ModelWhitelistAutoSyncStateExtraKey, argIdx)
+			args = append(args, string(stateJSON))
+			argIdx++
+		}
+		args = append(args, item.id)
+		res, execErr := r.sql.ExecContext(ctx, fmt.Sprintf(`
+			UPDATE accounts
+			SET extra = %s, updated_at = NOW()
+			WHERE id = $%d AND deleted_at IS NULL AND type = 'apikey' AND subsite_id IS NULL
+		`, expr, argIdx), args...)
+		if execErr != nil {
+			return affected, execErr
+		}
+		n, _ := res.RowsAffected()
+		affected += n
+	}
+	return affected, nil
 }

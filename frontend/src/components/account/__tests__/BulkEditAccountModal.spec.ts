@@ -1131,7 +1131,7 @@ describe('BulkEditAccountModal', () => {
       }
     })
   })
-  it('勾选上游模型自动同步时把策略写进 extra', async () => {
+  it('勾选上游模型自动同步默认跟随全局默认并支持自定义同步间隔', async () => {
     const wrapper = mountModal()
 
     await setChecked(wrapper.get('#bulk-edit-auto-sync-enabled'), true)
@@ -1140,16 +1140,29 @@ describe('BulkEditAccountModal', () => {
 
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
       extra: {
+        model_whitelist_auto_sync: null
+      }
+    })
+
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    await wrapper.get('#bulk-edit-auto-sync-interval').setValue('custom')
+    await flushPromises()
+    await wrapper.get('[data-testid="bulk-edit-auto-sync-custom-interval"]').setValue('8')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
         model_whitelist_auto_sync: {
           enabled: true,
-          interval_hours: 24,
+          interval_hours: 8,
           mode: 'whitelist'
         }
       }
     })
   })
 
-  it('关闭自动同步开关时策略按禁用保存', async () => {
+  it('关闭自动同步开关且跟随全局默认周期时保留 use_global_default_interval', async () => {
     const wrapper = mountModal()
 
     await setChecked(wrapper.get('#bulk-edit-auto-sync-enabled'), true)
@@ -1161,7 +1174,7 @@ describe('BulkEditAccountModal', () => {
       extra: {
         model_whitelist_auto_sync: {
           enabled: false,
-          interval_hours: 24,
+          use_global_default_interval: true,
           mode: 'whitelist'
         }
       }

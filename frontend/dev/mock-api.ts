@@ -313,7 +313,26 @@ export function createMockApi(now = new Date()) {
   const upstreamMonitorMock = createUpstreamMonitorMock(now)
   const customUsageConfigs = new Map<number, CustomUsageConfig>()
   const customUsageCache = new Map<number, CustomUsageResult>()
-  let demoModelWhitelistAutoSyncSettings = { enabled: true, default_interval_hours: 6 }
+  let demoModelWhitelistAutoSyncSettings = { enabled: true, default_enabled: true, default_interval_hours: 6 }
+  let demoAPIKeyAccountCreateDefaults = {
+    pool_mode_enabled: true,
+    pool_mode_retry_count: 3,
+    upstream_billing_probe_enabled: true,
+    upstream_billing_rate_sync_enabled: true,
+    upstream_balance_alert_enabled: true,
+    upstream_balance_alert_threshold: 10,
+    upstream_balance_alert_cooldown_minutes: 60,
+    upstream_balance_alert_notify_email: true,
+    upstream_balance_alert_notify_bark: true,
+    upstream_balance_auto_pause_enabled: false,
+    upstream_balance_auto_pause_threshold: null as number | null,
+    upstream_balance_auto_pause_confirm_count: 2,
+    upstream_balance_auto_resume_enabled: false,
+    upstream_rate_guard_enabled: false,
+    upstream_rate_guard_mode: 'selling_price' as 'selling_price' | 'custom' | 'both',
+    upstream_rate_guard_max_rate_multiplier: null as number | null,
+    upstream_rate_guard_auto_resume: true,
+  }
   const demoAdminAnnouncements: Array<{
     id: number
     title: string
@@ -2139,17 +2158,61 @@ export function createMockApi(now = new Date()) {
           return [String(id), copy(customUsageCache.get(id) ?? { enabled: config.enabled, configured: !!config.configured, interval_minutes: config.interval_minutes, unit: '' })]
         })) }
       }
+      if (path === '/api/v1/admin/accounts/create-defaults') {
+        if (method === 'GET') return copy(demoAPIKeyAccountCreateDefaults)
+        if (method === 'PUT') {
+          demoAPIKeyAccountCreateDefaults = {
+            ...demoAPIKeyAccountCreateDefaults,
+            ...(body as Record<string, unknown>),
+          } as typeof demoAPIKeyAccountCreateDefaults
+          return copy(demoAPIKeyAccountCreateDefaults)
+        }
+      }
+      if (path === '/api/v1/admin/accounts/upstream-billing-probe/apply-defaults' && method === 'POST') {
+        const resetOverrides = body.reset_overrides === true
+        let affected = 0
+        for (const acc of data.adminAccounts) {
+          if (acc.type !== 'apikey') continue
+          if (resetOverrides && acc.extra) {
+            const extra = acc.extra as Record<string, unknown>
+            if ('upstream_billing_probe_interval_minutes' in extra || 'upstream_billing_probe_balance_interval_minutes' in extra) {
+              delete extra.upstream_billing_probe_interval_minutes
+              delete extra.upstream_billing_probe_balance_interval_minutes
+              affected++
+            }
+          }
+        }
+        return { affected }
+      }
       if (path === '/api/v1/admin/accounts/model-whitelist-auto-sync/settings') {
         if (method === 'GET') return copy(demoModelWhitelistAutoSyncSettings)
         if (method === 'PUT') {
           const enabled = typeof body.enabled === 'boolean' ? body.enabled : demoModelWhitelistAutoSyncSettings.enabled
+          const defaultEnabled =
+            typeof body.default_enabled === 'boolean' ? body.default_enabled : demoModelWhitelistAutoSyncSettings.default_enabled
           const rawHours = Number(body.default_interval_hours)
           if (!Number.isInteger(rawHours) || rawHours < 1 || rawHours > 720) {
             throw new PreviewError(400, 'default_interval_hours must be between 1 and 720')
           }
-          demoModelWhitelistAutoSyncSettings = { enabled, default_interval_hours: rawHours }
+          demoModelWhitelistAutoSyncSettings = {
+            enabled,
+            default_enabled: defaultEnabled,
+            default_interval_hours: rawHours,
+          }
           return copy(demoModelWhitelistAutoSyncSettings)
         }
+      }
+      if (path === '/api/v1/admin/accounts/model-whitelist-auto-sync/apply-defaults' && method === 'POST') {
+        const resetOverrides = body.reset_overrides === true
+        let affected = 0
+        for (const acc of data.adminAccounts) {
+          if (acc.type !== 'apikey') continue
+          if (resetOverrides && acc.extra && 'model_whitelist_auto_sync' in (acc.extra as Record<string, unknown>)) {
+            delete (acc.extra as Record<string, unknown>).model_whitelist_auto_sync
+            affected++
+          }
+        }
+        return { affected, settings: copy(demoModelWhitelistAutoSyncSettings) }
       }
       const autoSyncStatusMatch = path.match(/^\/api\/v1\/admin\/accounts\/(\d+)\/model-whitelist-auto-sync$/)
       if (autoSyncStatusMatch && method === 'GET') {
