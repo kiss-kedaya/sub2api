@@ -244,12 +244,13 @@ Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the perma
 
 ### v2 Governance & Security Invariants
 
-1. **Zero un-timelocked sensitive setters**: No `upgradeToAndCall` or `setTreasury` exists. Treasury rotations (`scheduleTreasuryChange` -> `executeTreasuryChange`), UUPS upgrades pinned by `keccak256(initData)` (`scheduleUpgrade` -> `executeUpgrade`), and governance delay changes (`scheduleGovernanceDelay` -> `executeGovernanceDelay`) all enforce the full `governanceDelay()` timelock (`<= 30 days`, default `48 hours`).
+1. **Zero un-timelocked sensitive setters**: No `upgradeToAndCall` or `setTreasury` exists. Treasury rotations (`scheduleTreasuryChange` -> `executeTreasuryChange`), UUPS upgrades pinned by `keccak256(initData)` (`scheduleUpgrade` -> `executeUpgrade`), governance delay changes (`scheduleGovernanceDelay` -> `executeGovernanceDelay`), and two-step ownership transfers (`transferOwnership` -> `acceptOwnership`, rejecting `address(0)` and the current `owner`) all enforce the full `governanceDelay()` timelock (`<= 30 days`, default `48 hours`). During initial bootstrap with `governanceDelay() == 0`, `ownershipEffectiveAt()` equals `block.timestamp`, so `transferOwnership` -> `acceptOwnership` still works in the same block before ratcheting up the delay.
 2. **One-way bootstrap ratchet**: `increaseGovernanceDelay(newDelay)` raises `governanceDelay` immediately (`newDelay > currentDelay && newDelay <= 30 days`) and clears any stale pending delay reduction.
-3. **Cold-treasury emergency veto**: Active `treasury` (in addition to `owner`) can immediately call `cancelTreasuryChange()`, `cancelUpgrade()`, and `cancelGovernanceDelay()` — as well as all 4 `rescue*` functions — even while the hub is paused, without gaining any `onlyOwner` or `onlyOperator` privilege.
+3. **Cold-treasury emergency veto**: Active `treasury` (in addition to `owner`) can immediately call `cancelTreasuryChange()`, `cancelUpgrade()`, `cancelGovernanceDelay()`, and `cancelOwnershipTransfer()` — as well as all 4 `rescue*` functions — even while the hub is paused, without gaining any `onlyOwner` or `onlyOperator` privilege.
 4. **Storage isolation**:
    - EIP-1967 implementation slot: `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`
    - ERC-7201 V2 storage root (`kedaya.storage.DepositHubV2`): `0x8724ca3c3f506297f6b5ad45d92eb1506100d960834ba1bce4b27b69cd3e5600`
+5. **V3+ upgrade hook `nonReentrant` rule**: `executeUpgrade(bytes)` holds `nonReentrant` across `delegatecall(initData)`. Future V3 `reinitializer(2)` (and later) migration hooks MUST NOT apply `nonReentrant`, or `executeUpgrade` will revert with `Reentrancy()`.
 
 ### Additional v2 View & Governance Selectors
 
@@ -258,6 +259,7 @@ Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the perma
 | `hubVersion()` | `0x22bc6087` | `pure` (`2`) |
 | `implementation()` | `0x5c60da1b` | `view` |
 | `governanceDelay()` | `0xbba32939` | `view` |
+| `ownershipEffectiveAt()` | `0x41cd87cf` | `view` |
 | `pendingTreasury()` | `0x2ed6b75d` | `view` |
 | `treasuryEffectiveAt()` | `0x4a1fbd12` | `view` |
 | `pendingImplementation()` | `0x396f7b23` | `view` |
@@ -267,7 +269,7 @@ Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the perma
 | `governanceDelayPending()` | `0x3a1cd85d` | `view` |
 | `governanceDelayEffectiveAt()` | `0xd80329b2` | `view` |
 | `proxiableUUID()` | `0x52d1902d` | `view` (`onlyNotDelegated`) |
-| `cancelOwnershipTransfer()` | `0x23452b9c` | `onlyOwner` |
+| `cancelOwnershipTransfer()` | `0x23452b9c` | `onlyOwnerOrTreasury` (works while paused) |
 | `scheduleTreasuryChange(address)` | `0xaff2e442` | `onlyOwner` |
 | `cancelTreasuryChange()` | `0xb3165ed2` | `onlyOwnerOrTreasury` |
 | `executeTreasuryChange()` | `0x9e5a5906` | `onlyOwner` (`nonReentrant`) |

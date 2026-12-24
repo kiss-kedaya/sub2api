@@ -433,7 +433,7 @@ contract KedayaDepositHubV2AdversarialTest {
         vm.expectRevert(KedayaDepositHubV2.OnlyOwner.selector);
         hub.transferOwnership(ATTACKER);
 
-        vm.expectRevert(KedayaDepositHubV2.OnlyOwner.selector);
+        vm.expectRevert(KedayaDepositHubV2.OnlyOwnerOrTreasury.selector);
         hub.cancelOwnershipTransfer();
 
         vm.expectRevert(KedayaDepositHubV2.NotPendingOwner.selector);
@@ -478,7 +478,7 @@ contract KedayaDepositHubV2AdversarialTest {
         assertEq(ATTACKER.balance, 0);
     }
 
-    // 3. Timelock 1-second-early bypass attempt across ALL 3 timelocked operations
+    // 3. Timelock 1-second-early bypass attempt across ALL 4 timelocked operations
     function test_Exploit_TimelockOneSecondEarlyBypassBlocked() public {
         AdvV3StorageCheckImpl v3 = new AdvV3StorageCheckImpl();
         uint64 expectedEffective = uint64(block.timestamp) + DELAY_48H;
@@ -487,8 +487,9 @@ contract KedayaDepositHubV2AdversarialTest {
         hub.scheduleTreasuryChange(TREASURY_2);
         hub.scheduleUpgrade(address(v3), hub.EMPTY_INIT_CALL_HASH());
         hub.scheduleGovernanceDelay(12 hours);
+        hub.transferOwnership(ATTACKER);
 
-        // At t = effectiveAt - 1: ALL 3 revert with TimelockNotExpired.
+        // At t = effectiveAt - 1: ALL 4 revert with TimelockNotExpired.
         vm.warp(expectedEffective - 1);
 
         vm.expectRevert(
@@ -517,9 +518,22 @@ contract KedayaDepositHubV2AdversarialTest {
             )
         );
         hub.executeGovernanceDelay();
+        vm.stopPrank();
 
-        // At exact maturity t = effectiveAt: all 3 succeed once, and replay immediately reverts.
+        vm.prank(ATTACKER);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                KedayaDepositHubV2.TimelockNotExpired.selector,
+                expectedEffective,
+                expectedEffective - 1
+            )
+        );
+        hub.acceptOwnership();
+        assertEq(hub.owner(), OWNER);
+
+        // At exact maturity t = effectiveAt: all 4 succeed once, and replay immediately reverts.
         vm.warp(expectedEffective);
+        vm.startPrank(OWNER);
         hub.executeTreasuryChange();
         vm.expectRevert(KedayaDepositHubV2.NoPendingTreasuryChange.selector);
         hub.executeTreasuryChange();
@@ -531,7 +545,15 @@ contract KedayaDepositHubV2AdversarialTest {
         hub.executeUpgrade("");
         vm.expectRevert(KedayaDepositHubV2.NoPendingUpgrade.selector);
         hub.executeUpgrade("");
+        vm.stopPrank();
 
+        vm.startPrank(ATTACKER);
+        hub.acceptOwnership();
+        assertEq(hub.owner(), ATTACKER);
+        assertEq(hub.pendingOwner(), address(0));
+        assertEq(hub.ownershipEffectiveAt(), 0);
+        vm.expectRevert(KedayaDepositHubV2.NotPendingOwner.selector);
+        hub.acceptOwnership();
         vm.stopPrank();
     }
 
@@ -683,28 +705,35 @@ contract KedayaDepositHubV2AdversarialTest {
         usdc.mint(dep, 5_000e6);
         vm.deal(dep, 2 ether);
 
-        // Compromised owner schedules all 3 attacks and pauses hub.
+        // Compromised owner schedules all 4 attacks and pauses hub.
         vm.startPrank(OWNER);
         hub.scheduleTreasuryChange(ATTACKER);
         hub.scheduleUpgrade(address(rogueImpl), hub.EMPTY_INIT_CALL_HASH());
         hub.scheduleGovernanceDelay(0);
+        hub.transferOwnership(ATTACKER);
         hub.pause();
         vm.stopPrank();
 
-        // Attacker / operator cannot cancel.
-        vm.prank(ATTACKER);
+        // Attacker / operator cannot cancel any pending queue.
+        vm.startPrank(ATTACKER);
         vm.expectRevert(KedayaDepositHubV2.OnlyOwnerOrTreasury.selector);
         hub.cancelTreasuryChange();
+        vm.expectRevert(KedayaDepositHubV2.OnlyOwnerOrTreasury.selector);
+        hub.cancelOwnershipTransfer();
+        vm.stopPrank();
 
-        // Cold TREASURY_1 vetoes ALL 3 pending attacks immediately even while paused!
+        // Cold TREASURY_1 vetoes ALL 4 pending attacks immediately even while paused!
         vm.startPrank(TREASURY_1);
         hub.cancelTreasuryChange();
         hub.cancelUpgrade();
         hub.cancelGovernanceDelay();
+        hub.cancelOwnershipTransfer();
 
         assertEq(hub.pendingTreasury(), address(0));
         assertEq(hub.pendingImplementation(), address(0));
         assertFalse(hub.governanceDelayPending());
+        assertEq(hub.pendingOwner(), address(0));
+        assertEq(hub.ownershipEffectiveAt(), 0);
 
         // TREASURY_1 evacuates user funds safely to itself despite rogue pause.
         assertEq(hub.rescueERC20(salt, address(usdc)), 5_000e6);
@@ -716,6 +745,13 @@ contract KedayaDepositHubV2AdversarialTest {
         vm.expectRevert(KedayaDepositHubV2.OnlyOwner.selector);
         hub.transferOwnership(TREASURY_1);
         vm.stopPrank();
+
+        // Even after 48h passes, cancelled ownership transfer cannot be accepted by ATTACKER.
+        vm.warp(block.timestamp + DELAY_48H);
+        vm.prank(ATTACKER);
+        vm.expectRevert(KedayaDepositHubV2.NotPendingOwner.selector);
+        hub.acceptOwnership();
+        assertEq(hub.owner(), OWNER);
 
         assertEq(usdc.balanceOf(TREASURY_1), 5_000e6);
         assertEq(TREASURY_1.balance, 2 ether);
@@ -962,6 +998,20 @@ contract KedayaDepositHubV2AdversarialTest {
         assertEq(sA, type(uint256).max - 7);
         assertEq(sB, 0x123456789abcdef);
         assertEq(sX, (type(uint256).max - 7) ^ 0x123456789abcdef);
+
+        // Verify ERC-7201 slot packing: `pendingOwner` + `ownershipEffectiveAt` share slot+3
+        // (20 + 8 <= 32 B -> 0 extra slots), while `pendingTreasury` + `treasuryEffectiveAt`
+        // remain at slot+4 (`uint256[40] __gap` unchanged).
+        vm.startPrank(OWNER);
+        hub.transferOwnership(ATTACKER);
+        hub.scheduleTreasuryChange(TREASURY_2);
+        vm.stopPrank();
+        uint256 packedOwnerSlot = uint256(vm.load(address(hub), bytes32(uint256(slotV2) + 3)));
+        assertEq(address(uint160(packedOwnerSlot)), ATTACKER);
+        assertEq(uint64(packedOwnerSlot >> 160), hub.ownershipEffectiveAt());
+        uint256 packedTreasurySlot = uint256(vm.load(address(hub), bytes32(uint256(slotV2) + 4)));
+        assertEq(address(uint160(packedTreasurySlot)), TREASURY_2);
+        assertEq(uint64(packedTreasurySlot >> 160), hub.treasuryEffectiveAt());
     }
 }
 
@@ -1161,6 +1211,35 @@ contract HubV2InvariantHandler {
         }
     }
 
+    function proposeAndVetoOwnership(uint32 warpSeed, bool vetoImmediately) external {
+        address currentTreasury = hub.treasury();
+
+        vm.prank(owner);
+        hub.transferOwnership(attacker);
+
+        if (vetoImmediately) {
+            vm.prank(currentTreasury);
+            hub.cancelOwnershipTransfer();
+            return;
+        }
+
+        uint64 delay = hub.governanceDelay();
+        uint256 dt = delay > 0 ? uint256(warpSeed) % uint256(delay) : 0;
+        uint256 nextTs = block.timestamp + dt;
+        vm.warp(nextTs);
+
+        uint64 effectiveAt = hub.ownershipEffectiveAt();
+        if (nextTs < effectiveAt) {
+            vm.prank(attacker);
+            try hub.acceptOwnership() {
+                revert("early acceptOwnership must fail");
+            } catch {}
+        }
+
+        vm.prank(currentTreasury);
+        hub.cancelOwnershipTransfer();
+    }
+
     function attackerAndRogueOperatorProbes(uint8 actionSeed, uint8 slotSeed) external {
         uint256 idx = uint256(slotSeed) % NUM_SLOTS;
         uint256 act = uint256(actionSeed) % 6;
@@ -1272,6 +1351,9 @@ contract KedayaDepositHubV2InvariantTest {
         require(t != address(0), "zero treasury");
         require(t != address(hub), "treasury == hub");
         require(handler.isKnownTreasury(t), "unknown treasury");
+        require(hub.owner() == OWNER, "owner hijacked");
+        require(hub.pendingOwner() == address(0), "dangling pendingOwner");
+        require(hub.ownershipEffectiveAt() == 0, "dangling ownershipEffectiveAt");
     }
 
     function invariant_depositAddressPermanent() public view {

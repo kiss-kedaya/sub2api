@@ -231,7 +231,12 @@ contract KedayaDepositHubV2Test {
     event GovernanceDelayScheduled(uint64 newDelay, uint64 effectiveAt);
     event GovernanceDelayCancelled(uint64 cancelledDelay, address indexed cancelledBy);
     event GovernanceDelayUpdated(uint64 previousDelay, uint64 newDelay);
-    event OwnershipTransferCancelled(address indexed cancelledPendingOwner);
+    event OwnershipTransferStarted(
+        address indexed previousOwner, address indexed newOwner, uint64 effectiveAt
+    );
+    event OwnershipTransferCancelled(
+        address indexed cancelledPendingOwner, address indexed cancelledBy
+    );
 
     function setUp() public {
         vm.warp(1_700_000_000);
@@ -371,6 +376,7 @@ contract KedayaDepositHubV2Test {
         assertEq(hub.factory(), address(hub));
         assertEq(hub.owner(), OWNER);
         assertEq(hub.pendingOwner(), address(0));
+        assertEq(hub.ownershipEffectiveAt(), 0);
         assertFalse(hub.paused());
         assertTrue(hub.isOperator(OPERATOR));
         assertFalse(hub.isOperator(ATTACKER));
@@ -433,6 +439,8 @@ contract KedayaDepositHubV2Test {
         assertEqBytes4(hub.hubVersion.selector, bytes4(0x22bc6087));
         assertEqBytes4(hub.implementation.selector, bytes4(0x5c60da1b));
         assertEqBytes4(hub.governanceDelay.selector, bytes4(0xbba32939));
+        assertEqBytes4(hub.ownershipEffectiveAt.selector, bytes4(0x41cd87cf));
+        assertEqBytes4(hub.cancelOwnershipTransfer.selector, bytes4(0x23452b9c));
         assertEqBytes4(hub.pendingTreasury.selector, bytes4(0x2ed6b75d));
         assertEqBytes4(hub.treasuryEffectiveAt.selector, bytes4(0x4a1fbd12));
         assertEqBytes4(hub.pendingImplementation.selector, bytes4(0x396f7b23));
@@ -909,13 +917,24 @@ contract KedayaDepositHubV2Test {
         vm.expectRevert(KedayaDepositHubV2.NoPendingOwnershipTransfer.selector);
         hub.cancelOwnershipTransfer();
 
+        vm.expectRevert(KedayaDepositHubV2.ZeroAddress.selector);
+        hub.transferOwnership(address(0));
+
+        vm.expectRevert(KedayaDepositHubV2.SameOwner.selector);
+        hub.transferOwnership(OWNER);
+
+        uint64 expectedEffective = uint64(block.timestamp) + DELAY_48H;
+        vm.expectEmit(true, true, false, true, address(hub));
+        emit OwnershipTransferStarted(OWNER, NEW_OWNER, expectedEffective);
         hub.transferOwnership(NEW_OWNER);
         assertEq(hub.pendingOwner(), NEW_OWNER);
+        assertEq(hub.ownershipEffectiveAt(), expectedEffective);
 
-        vm.expectEmit(true, false, false, false, address(hub));
-        emit OwnershipTransferCancelled(NEW_OWNER);
+        vm.expectEmit(true, true, false, false, address(hub));
+        emit OwnershipTransferCancelled(NEW_OWNER, OWNER);
         hub.cancelOwnershipTransfer();
         assertEq(hub.pendingOwner(), address(0));
+        assertEq(hub.ownershipEffectiveAt(), 0);
         vm.stopPrank();
 
         // Cancelled pendingOwner can no longer accept.
@@ -923,13 +942,31 @@ contract KedayaDepositHubV2Test {
         vm.expectRevert(KedayaDepositHubV2.NotPendingOwner.selector);
         hub.acceptOwnership();
 
-        // Complete valid two-step transfer.
+        // Schedule valid two-step timelocked transfer: 1s early reverts, maturity succeeds.
+        expectedEffective = uint64(block.timestamp) + DELAY_48H;
         vm.prank(OWNER);
         hub.transferOwnership(NEW_OWNER);
+        assertEq(hub.pendingOwner(), NEW_OWNER);
+        assertEq(hub.ownershipEffectiveAt(), expectedEffective);
+
+        vm.warp(expectedEffective - 1);
+        vm.prank(NEW_OWNER);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                KedayaDepositHubV2.TimelockNotExpired.selector,
+                expectedEffective,
+                expectedEffective - 1
+            )
+        );
+        hub.acceptOwnership();
+        assertEq(hub.owner(), OWNER);
+
+        vm.warp(expectedEffective);
         vm.prank(NEW_OWNER);
         hub.acceptOwnership();
         assertEq(hub.owner(), NEW_OWNER);
         assertEq(hub.pendingOwner(), address(0));
+        assertEq(hub.ownershipEffectiveAt(), 0);
 
         // Pause blocks operator sweeps, but BOTH owner and treasury can rescue all 4 paths.
         bytes32 salt = hub.computeSalt(77);
@@ -978,6 +1015,51 @@ contract KedayaDepositHubV2Test {
         vm.prank(OPERATOR);
         assertEq(hub.sweepERC20(salt, address(usdc)), 25e6);
         assertEq(usdc.balanceOf(TREASURY_1), 25e6);
+    }
+
+    function test_BootstrapZeroDelay_SameBlockOwnershipTransferAndTreasuryVetoWhilePaused() public {
+        KedayaDepositHubV2 bootHub = KedayaDepositHubV2(
+            address(
+                new KedayaDepositHubProxy(
+                    address(impl),
+                    abi.encodeCall(KedayaDepositHubV2.initialize, (TREASURY_1, OWNER, 0))
+                )
+            )
+        );
+        uint256 startTs = block.timestamp;
+
+        // With governanceDelay == 0 (initial bootstrap), transferOwnership -> acceptOwnership works same-block.
+        vm.expectEmit(true, true, false, true, address(bootHub));
+        emit OwnershipTransferStarted(OWNER, NEW_OWNER, uint64(startTs));
+        vm.prank(OWNER);
+        bootHub.transferOwnership(NEW_OWNER);
+        assertEq(bootHub.pendingOwner(), NEW_OWNER);
+        assertEq(bootHub.ownershipEffectiveAt(), startTs);
+
+        vm.prank(NEW_OWNER);
+        bootHub.acceptOwnership();
+        assertEq(bootHub.owner(), NEW_OWNER);
+        assertEq(bootHub.pendingOwner(), address(0));
+        assertEq(bootHub.ownershipEffectiveAt(), 0);
+        assertEq(block.timestamp, startTs);
+
+        // Ratchet delay to 48h, simulate rogue owner scheduling transferOwnership(ATTACKER) + pause().
+        vm.startPrank(NEW_OWNER);
+        bootHub.increaseGovernanceDelay(DELAY_48H);
+        bootHub.transferOwnership(ATTACKER);
+        bootHub.pause();
+        vm.stopPrank();
+        assertEq(bootHub.pendingOwner(), ATTACKER);
+        assertEq(bootHub.ownershipEffectiveAt(), startTs + DELAY_48H);
+
+        // Cold TREASURY_1 immediately cancels ownership transfer even while paused.
+        vm.expectEmit(true, true, false, false, address(bootHub));
+        emit OwnershipTransferCancelled(ATTACKER, TREASURY_1);
+        vm.prank(TREASURY_1);
+        bootHub.cancelOwnershipTransfer();
+        assertEq(bootHub.pendingOwner(), address(0));
+        assertEq(bootHub.ownershipEffectiveAt(), 0);
+        assertEq(bootHub.owner(), NEW_OWNER);
     }
 
     // -------------------------------------------------------------------------
@@ -1043,6 +1125,7 @@ contract KedayaDepositHubV2Test {
             KedayaDepositHubV2 dHub = KedayaDepositHubV2(address(deployedProxy));
             vm.prank(OWNER);
             dHub.transferOwnership(NEW_OWNER);
+            vm.warp(block.timestamp + DELAY_48H);
             vm.prank(NEW_OWNER);
             dHub.acceptOwnership();
 

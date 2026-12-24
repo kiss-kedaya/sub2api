@@ -17,8 +17,9 @@ import {IKedayaUUPS} from "./KedayaDepositHubProxy.sol";
 ///         so the bare implementation can NEVER be initialized or taken over.
 ///      4. Strict two-step timelocked governance: NO un-timelocked `upgradeToAndCall` or
 ///         `setTreasury` exists. Treasury rotations, UUPS upgrades (pinned by `keccak256(initData)`),
-///         and governance-delay reductions MUST wait the full `governanceDelay` window and can be
-///         vetoed immediately by EITHER `owner` OR current active `treasury` (`onlyOwnerOrTreasury`).
+///         governance-delay reductions, and two-step ownership transfers MUST wait the full
+///         `governanceDelay` window and can be vetoed immediately by EITHER `owner` OR current
+///         active `treasury` (`onlyOwnerOrTreasury`), even while paused.
 ///      5. Strict role separation: `operator` (gas-only hot key) can ONLY invoke `sweep*` while
 ///         unpaused and can NEVER touch treasury, upgrades, ownership, delay, pause, or rescues.
 ///      6. Full v1 ABI parity for sweeps, views, events, and salt domain (`"kedaya:deposit:v1:"`).
@@ -60,6 +61,7 @@ contract KedayaDepositHubV2 is IKedayaUUPS {
         address treasury;
         address owner;
         address pendingOwner;
+        uint64 ownershipEffectiveAt;
         address pendingTreasury;
         uint64 treasuryEffectiveAt;
         address pendingImplementation;
@@ -84,6 +86,7 @@ contract KedayaDepositHubV2 is IKedayaUUPS {
     error OnlyOwnerOrTreasury();
     error NotPendingOwner();
     error NoPendingOwnershipTransfer();
+    error SameOwner();
     error OnlyOperator();
     error OnlySelf();
     error ContractPaused();
@@ -147,9 +150,13 @@ contract KedayaDepositHubV2 is IKedayaUUPS {
         address treasury,
         uint256 amount
     );
-    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
+    event OwnershipTransferStarted(
+        address indexed previousOwner, address indexed newOwner, uint64 effectiveAt
+    );
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
-    event OwnershipTransferCancelled(address indexed cancelledPendingOwner);
+    event OwnershipTransferCancelled(
+        address indexed cancelledPendingOwner, address indexed cancelledBy
+    );
 
     event TreasuryChangeScheduled(address indexed newTreasury, uint64 effectiveAt);
     event TreasuryChangeCancelled(address indexed cancelledTreasury, address indexed cancelledBy);
@@ -276,9 +283,14 @@ contract KedayaDepositHubV2 is IKedayaUUPS {
         return _getStorage().owner;
     }
 
-    /// @notice Returns the pending owner for two-step ownership handoff.
+    /// @notice Returns the pending owner for two-step timelocked ownership handoff (`address(0)` if none).
     function pendingOwner() external view returns (address) {
         return _getStorage().pendingOwner;
+    }
+
+    /// @notice Returns the UNIX timestamp when `pendingOwner` may accept ownership (`0` if none).
+    function ownershipEffectiveAt() external view returns (uint64) {
+        return _getStorage().ownershipEffectiveAt;
     }
 
     /// @notice Returns true if operator sweeps are currently paused.
@@ -503,31 +515,52 @@ contract KedayaDepositHubV2 is IKedayaUUPS {
         emit Unpaused(msg.sender);
     }
 
-    /// @notice Start two-step ownership transfer. Cannot target `address(0)`.
+    /// @notice Start two-step timelocked ownership transfer subject to `governanceDelay()`.
+    /// @dev Rejects `address(0)` and the current `owner`. When `governanceDelay == 0` (initial
+    ///      bootstrap), `ownershipEffectiveAt` equals `block.timestamp` so same-block handoff works.
     function transferOwnership(address newOwner) external onlyOwner {
         if (newOwner == address(0)) revert ZeroAddress();
         HubStorage storage $ = _getStorage();
+        address currentOwner = $.owner;
+        if (newOwner == currentOwner) revert SameOwner();
+
+        uint64 effectiveAt = _computeEffectiveAt($.governanceDelay);
         $.pendingOwner = newOwner;
-        emit OwnershipTransferStarted($.owner, newOwner);
+        $.ownershipEffectiveAt = effectiveAt;
+
+        emit OwnershipTransferStarted(currentOwner, newOwner, effectiveAt);
     }
 
-    /// @notice Complete two-step ownership transfer as `pendingOwner`.
+    /// @notice Complete a matured two-step ownership transfer as `pendingOwner`.
     function acceptOwnership() external {
         HubStorage storage $ = _getStorage();
-        if (msg.sender != $.pendingOwner) revert NotPendingOwner();
+        address newOwner = $.pendingOwner;
+        if (newOwner == address(0) || msg.sender != newOwner) revert NotPendingOwner();
+
+        uint64 effectiveAt = $.ownershipEffectiveAt;
+        if (block.timestamp < effectiveAt) {
+            revert TimelockNotExpired(effectiveAt, block.timestamp);
+        }
+
         address previousOwner = $.owner;
-        $.owner = msg.sender;
+        $.owner = newOwner;
         $.pendingOwner = address(0);
-        emit OwnershipTransferred(previousOwner, msg.sender);
+        $.ownershipEffectiveAt = 0;
+
+        emit OwnershipTransferred(previousOwner, newOwner);
     }
 
-    /// @notice Cancel an in-flight two-step ownership transfer.
-    function cancelOwnershipTransfer() external onlyOwner {
+    /// @notice Immediately veto an in-flight two-step ownership transfer.
+    ///         Callable by `owner` or active `treasury`, even while paused.
+    function cancelOwnershipTransfer() external onlyOwnerOrTreasury {
         HubStorage storage $ = _getStorage();
         address cancelled = $.pendingOwner;
         if (cancelled == address(0)) revert NoPendingOwnershipTransfer();
+
         $.pendingOwner = address(0);
-        emit OwnershipTransferCancelled(cancelled);
+        $.ownershipEffectiveAt = 0;
+
+        emit OwnershipTransferCancelled(cancelled, msg.sender);
     }
 
     /// @notice Rescue any ERC-20 from a deposit address strictly to `treasury()`.
@@ -680,6 +713,9 @@ contract KedayaDepositHubV2 is IKedayaUUPS {
 
     /// @notice Execute a matured UUPS upgrade after verifying `keccak256(initData)` and `proxiableUUID()`.
     /// @dev Clears all pending upgrade state BEFORE writing the EIP-1967 implementation slot (CEI).
+    ///      IMPORTANT (V3+ upgrade hooks): `executeUpgrade` holds `nonReentrant` across
+    ///      `delegatecall(initData)`, so future V3 `reinitializer(2)` hooks MUST NOT use
+    ///      `nonReentrant` (otherwise the upgrade reverts with `Reentrancy()`).
     function executeUpgrade(bytes calldata initData) external nonReentrant onlyOwner onlyProxy {
         HubStorage storage $ = _getStorage();
         address newImplementation = $.pendingImplementation;

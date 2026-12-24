@@ -12,12 +12,16 @@ interface IVmScriptV2 {
     function envOr(string calldata name, address defaultValue) external view returns (address value);
     function envOr(string calldata name, bytes32 defaultValue) external view returns (bytes32 value);
     function envOr(string calldata name, uint256 defaultValue) external view returns (uint256 value);
+    function getCode(string calldata artifactPath)
+        external
+        view
+        returns (bytes memory creationBytecode);
 }
 
 /// @title HubV2DeployVerifier
 /// @notice Pure CREATE2 prediction and fail-closed post-deploy verifier for Mode 3 v2.
-/// @dev Kept separate from `DeployKedayaDepositHubV2` so neither contract embeds excess
-///      runtime bytecode and both stay comfortably under EIP-170 (24,576 bytes).
+/// @dev Shared base for `DeployKedayaDepositHubV2` and standalone unit tests so verification
+///      logic is never duplicated and every contract stays comfortably under EIP-170 (24,576 B).
 contract HubV2DeployVerifier {
     error HubV2VerificationFailed(bytes32 reason);
 
@@ -111,6 +115,8 @@ contract HubV2DeployVerifier {
             _check(hub.owner() == params.initialOwner, "owner mismatch");
             _check(hub.governanceDelay() == params.initialDelay, "governance delay mismatch");
             _check(hub.enforceTokenAllowlist(), "token allowlist not enforced");
+            _check(hub.pendingOwner() == address(0), "unexpected pending owner");
+            _check(hub.ownershipEffectiveAt() == 0, "unexpected ownership effective");
             _check(hub.pendingTreasury() == address(0), "unexpected pending treasury");
             _check(hub.pendingImplementation() == address(0), "unexpected pending impl");
             _check(!hub.governanceDelayPending(), "unexpected pending delay");
@@ -165,7 +171,10 @@ contract HubV2DeployVerifier {
 ///      - `CREATE2_DEPLOYER`: Default Arachnid `0x4e59b44847b379578588920cA78FbF26c0B4956C`.
 ///      - `EXPECTED_IMPL_ADDRESS` / `EXPECTED_HUB_ADDRESS`: Optional fail-closed pins.
 ///      - `INITIAL_OPERATOR` / `INITIAL_ALLOWED_TOKEN`: Optional post-deploy setup if broadcaster is owner.
-contract DeployKedayaDepositHubV2 {
+///      Inherits `HubV2DeployVerifier` and loads `KedayaDepositHubV2` creation bytecode via
+///      `vm.getCode(...)` to avoid embedding the ~18 KB implementation bytecode inside the script
+///      and keep every contract comfortably below the EIP-170 24,576-byte runtime limit.
+contract DeployKedayaDepositHubV2 is HubV2DeployVerifier {
     IVmScriptV2 private constant vm =
         IVmScriptV2(address(uint160(uint256(keccak256("hevm cheat code")))));
 
@@ -173,8 +182,7 @@ contract DeployKedayaDepositHubV2 {
     bytes32 private constant _DEFAULT_IMPL_SALT = keccak256("kedaya:deposit-hub-impl:v2");
     bytes32 private constant _DEFAULT_PROXY_SALT = keccak256("kedaya:deposit-hub-proxy:v2");
     uint64 private constant _DEFAULT_GOVERNANCE_DELAY = 48 hours;
-
-    error HubV2VerificationFailed(bytes32 reason);
+    string private constant _HUB_V2_ARTIFACT = "KedayaDepositHubV2.sol:KedayaDepositHubV2";
 
     event HubV2Deployed(
         address indexed proxy,
@@ -190,11 +198,14 @@ contract DeployKedayaDepositHubV2 {
         address treasury;
         address initialOwner;
         uint64 initialDelay;
+        address initialOperator;
+        address initialAllowedToken;
         bytes32 implSalt;
         bytes32 proxySalt;
         address expectedImpl;
         address expectedProxy;
         bool proxyExisted;
+        bytes implInitCode;
         bytes initData;
     }
 
@@ -212,7 +223,7 @@ contract DeployKedayaDepositHubV2 {
 
         vm.startBroadcast();
         impl = cfg.expectedImpl.code.length == 0
-            ? new KedayaDepositHubV2{salt: cfg.implSalt}()
+            ? KedayaDepositHubV2(_deployCreate2(cfg.implInitCode, cfg.implSalt))
             : KedayaDepositHubV2(cfg.expectedImpl);
 
         hub = !cfg.proxyExisted
@@ -221,10 +232,23 @@ contract DeployKedayaDepositHubV2 {
             )
             : KedayaDepositHubV2(cfg.expectedProxy);
 
-        _optionalPostSetup(hub);
+        _optionalPostSetup(hub, cfg.initialOperator, cfg.initialAllowedToken);
         vm.stopBroadcast();
 
-        (receiverInitCodeHash, deposit0) = _verifyPostDeploy(hub, impl, cfg);
+        (receiverInitCodeHash, deposit0) = verifyDeployedHubV2(
+            VerifyParamsV2({
+                proxy: address(hub),
+                expectedProxy: cfg.expectedProxy,
+                implementation: address(impl),
+                expectedImplementation: cfg.expectedImpl,
+                treasury: cfg.treasury,
+                initialOwner: cfg.initialOwner,
+                initialDelay: cfg.initialDelay,
+                initialOperator: cfg.initialOperator,
+                initialAllowedToken: cfg.initialAllowedToken,
+                proxyExistedBefore: cfg.proxyExisted
+            })
+        );
 
         emit HubV2Deployed(
             address(hub),
@@ -241,121 +265,61 @@ contract DeployKedayaDepositHubV2 {
         cfg.treasury = vm.envAddress("TREASURY_ADDRESS");
         cfg.initialOwner = vm.envAddress("INITIAL_OWNER");
         uint256 rawDelay = vm.envOr("INITIAL_GOVERNANCE_DELAY", uint256(_DEFAULT_GOVERNANCE_DELAY));
-        _req(
+        _check(
             cfg.treasury != address(0) && cfg.initialOwner != address(0) && rawDelay <= 30 days,
             "invalid deploy params"
         );
         cfg.initialDelay = uint64(rawDelay);
+        cfg.initialOperator = vm.envOr("INITIAL_OPERATOR", address(0));
+        cfg.initialAllowedToken = vm.envOr("INITIAL_ALLOWED_TOKEN", address(0));
 
         address deployer = vm.envOr("CREATE2_DEPLOYER", _DEFAULT_CREATE2_DEPLOYER);
-        _req(deployer.code.length > 0, "create2 deployer has no code");
+        _check(deployer.code.length > 0, "create2 deployer has no code");
 
         cfg.implSalt = vm.envOr("DEPLOY_IMPL_SALT", _DEFAULT_IMPL_SALT);
         cfg.proxySalt = vm.envOr("DEPLOY_PROXY_SALT", _DEFAULT_PROXY_SALT);
 
-        cfg.expectedImpl =
-            _create2(deployer, cfg.implSalt, keccak256(type(KedayaDepositHubV2).creationCode));
-        address pinnedImpl = _envAddr("EXPECTED_IMPL_ADDRESS");
-        _req(pinnedImpl == address(0) || cfg.expectedImpl == pinnedImpl, "expected impl");
+        cfg.implInitCode = vm.getCode(_HUB_V2_ARTIFACT);
+        _check(cfg.implInitCode.length > 0, "empty impl artifact");
 
-        cfg.initData = abi.encodeCall(
-            KedayaDepositHubV2.initialize, (cfg.treasury, cfg.initialOwner, cfg.initialDelay)
+        cfg.expectedImpl =
+            computeCreate2Address(deployer, cfg.implSalt, keccak256(cfg.implInitCode));
+        checkExpectedAddress(
+            cfg.expectedImpl, vm.envOr("EXPECTED_IMPL_ADDRESS", address(0)), "expected impl"
         );
-        cfg.expectedProxy = _create2(
-            deployer,
+
+        cfg.initData = buildInitData(cfg.treasury, cfg.initialOwner, cfg.initialDelay);
+        cfg.expectedProxy = predictProxyAddress(
+            cfg.expectedImpl,
+            cfg.treasury,
+            cfg.initialOwner,
+            cfg.initialDelay,
             cfg.proxySalt,
-            keccak256(
-                abi.encodePacked(
-                    type(KedayaDepositHubProxy).creationCode,
-                    abi.encode(cfg.expectedImpl, cfg.initData)
-                )
-            )
+            deployer
         );
-        address pinnedProxy = _envAddr("EXPECTED_HUB_ADDRESS");
-        _req(pinnedProxy == address(0) || cfg.expectedProxy == pinnedProxy, "expected proxy");
+        checkExpectedAddress(
+            cfg.expectedProxy, vm.envOr("EXPECTED_HUB_ADDRESS", address(0)), "expected proxy"
+        );
 
         cfg.proxyExisted = cfg.expectedProxy.code.length != 0;
     }
 
-    function _optionalPostSetup(KedayaDepositHubV2 hub) private {
-        address op = _envAddr("INITIAL_OPERATOR");
+    function _deployCreate2(bytes memory initCode, bytes32 salt)
+        private
+        returns (address deployed)
+    {
+        assembly {
+            deployed := create2(0, add(initCode, 32), mload(initCode), salt)
+        }
+        _check(deployed != address(0), "create2 deploy failed");
+    }
+
+    function _optionalPostSetup(KedayaDepositHubV2 hub, address op, address tok) private {
         if (op != address(0) && !hub.isOperator(op)) {
             hub.setOperator(op, true);
         }
-        address tok = _envAddr("INITIAL_ALLOWED_TOKEN");
         if (tok != address(0) && !hub.isTokenAllowed(tok)) {
             hub.setTokenAllowed(tok, true);
         }
-    }
-
-    function _envAddr(string memory key) private view returns (address) {
-        return vm.envOr(key, address(0));
-    }
-
-    function _verifyPostDeploy(
-        KedayaDepositHubV2 hub,
-        KedayaDepositHubV2 impl,
-        _DeployCfg memory cfg
-    ) private view returns (bytes32 receiverInitCodeHash, address deposit0) {
-        _req(
-            address(hub) == cfg.expectedProxy && address(hub).code.length > 0
-                && address(impl) == cfg.expectedImpl && address(impl).code.length > 0
-                && hub.factory() == address(hub) && !hub.paused(),
-            "address/factory/paused"
-        );
-
-        uint256 ver = hub.hubVersion();
-        address liveImpl = hub.implementation();
-        address liveTreasury = hub.treasury();
-        address liveOwner = hub.owner();
-
-        if (!cfg.proxyExisted) {
-            _req(
-                ver == 2 && liveImpl == address(impl) && liveTreasury == cfg.treasury
-                    && liveOwner == cfg.initialOwner && hub.governanceDelay() == cfg.initialDelay
-                    && hub.enforceTokenAllowlist(),
-                "fresh deploy state"
-            );
-        } else {
-            _req(
-                ver >= 2 && liveOwner != address(0) && liveTreasury != address(0)
-                    && liveImpl.code.length > 0,
-                "rerun live state"
-            );
-        }
-
-        receiverInitCodeHash = hub.initCodeHash();
-        bytes32 salt0 = hub.computeSalt(0);
-        deposit0 = hub.predictDepositAddress(salt0);
-        _req(
-            receiverInitCodeHash != bytes32(0) && receiverInitCodeHash == impl.initCodeHash()
-                && deposit0 != address(0)
-                && deposit0 == _create2(address(hub), salt0, receiverInitCodeHash),
-            "initCodeHash/deposit0"
-        );
-    }
-
-    function _create2(address deployer, bytes32 salt, bytes32 initCodeHash_)
-        private
-        pure
-        returns (address predicted)
-    {
-        assembly {
-            let ptr := mload(0x40)
-            mstore(
-                ptr,
-                or(
-                    shl(248, 0xff),
-                    shl(88, and(deployer, 0xffffffffffffffffffffffffffffffffffffffff))
-                )
-            )
-            mstore(add(ptr, 21), salt)
-            mstore(add(ptr, 53), initCodeHash_)
-            predicted := and(keccak256(ptr, 85), 0xffffffffffffffffffffffffffffffffffffffff)
-        }
-    }
-
-    function _req(bool ok, bytes32 reason) private pure {
-        if (!ok) revert HubV2VerificationFailed(reason);
     }
 }
