@@ -110,7 +110,7 @@ func initializeApplication(buildInfo handler.BuildInfo) (*Application, error) {
 	userService := service.ProvideUserService(userRepository, settingRepository, apiKeyAuthCacheInvalidator, billingCache)
 	redeemCache := repository.NewRedeemCache(redisClient)
 	redeemService := service.ProvideRedeemService(redeemCodeRepository, userRepository, subscriptionService, redeemCache, billingCacheService, client, apiKeyAuthCacheInvalidator, affiliateService, subsiteBonusRepository)
-	totpCache := repository.NewTotpCache(redisClient)
+	totpCache := repository.ProvideTotpCache(redisClient, configConfig)
 	passkeyRepository := repository.NewPasskeyRepository(db)
 	totpService := service.ProvideTotpService(userRepository, secretEncryptor, totpCache, settingService, emailService, emailQueueService, passkeyRepository)
 	userAttributeDefinitionRepository := repository.NewUserAttributeDefinitionRepository(client)

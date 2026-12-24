@@ -280,7 +280,8 @@
                   :src="rechargeCenterUrl"
                   :title="t('payment.rechargeCenterTitle')"
                   class="h-[clamp(520px,calc(100dvh-210px),1080px)] min-h-[480px] w-full rounded-md border border-default bg-default sm:min-h-[640px]"
-                  allow="payment *; clipboard-write"
+                  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+                  allow="payment *"
                   allowfullscreen
                   @load="onRechargeCenterLoad"
                   @error="onRechargeCenterError"

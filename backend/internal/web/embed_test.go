@@ -478,10 +478,9 @@ func TestOverrideFilesNeverReceiveImmutableCacheHeaders(t *testing.T) {
 	t.Parallel()
 
 	overrideDir := t.TempDir()
-	cleanPath := "assets/index-AbCd1234.js"
+	cleanPath := "logo.svg"
 	filePath := filepath.Join(overrideDir, cleanPath)
-	require.NoError(t, os.MkdirAll(filepath.Dir(filePath), 0o755))
-	require.NoError(t, os.WriteFile(filePath, []byte("override"), 0o644))
+	require.NoError(t, os.WriteFile(filePath, []byte("<svg></svg>"), 0o644))
 
 	t.Run("frontend_server_override", func(t *testing.T) {
 		t.Parallel()

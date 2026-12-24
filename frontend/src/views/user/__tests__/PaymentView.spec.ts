@@ -492,7 +492,14 @@ describe('PaymentView recharge center visibility', () => {
     const tabs = wrapper.getComponent(ConsoleTabs)
     expect(tabs.props('items').map((item: { key: string }) => item.key)).toEqual(['rechargeCenter', 'recharge'])
     expect(tabs.props('modelValue')).toBe('rechargeCenter')
-    expect(wrapper.get('iframe').attributes('src')).toContain('https://payment.example.test/recharge')
+    const iframe = wrapper.get('iframe')
+    expect(iframe.attributes('src')).toContain('https://payment.example.test/recharge')
+    expect(iframe.attributes('sandbox')).toBe(
+      'allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+    )
+    expect(iframe.attributes('sandbox')).not.toContain('allow-top-navigation')
+    expect(iframe.attributes('allow')).toBe('payment *')
+    expect(iframe.attributes('allow')).not.toContain('clipboard-write')
     expect(zh.payment.tabRechargeCenter).toBe('支付宝 / 微信')
     expect(zh.payment.rechargeCenterTitle).toBe('支付宝 / 微信')
     expect(createOrder).not.toHaveBeenCalled()

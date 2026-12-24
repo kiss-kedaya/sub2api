@@ -531,7 +531,7 @@ func TestEnsureBootstrapSecretsRejectInvalidStoredSecret(t *testing.T) {
 	require.Contains(t, err.Error(), "at least 32 bytes")
 }
 
-func TestEnsureBootstrapSecretsPersistConfiguredJWTSecret(t *testing.T) {
+func TestEnsureBootstrapSecretsConfiguredJWTSecretIsAuthoritativeAndNeverPersisted(t *testing.T) {
 	client := newSecuritySecretTestClient(t)
 	cfg := &config.Config{
 		JWT: config.JWTConfig{Secret: "configured-jwt-secret-32bytes-long!!"},
@@ -539,8 +539,9 @@ func TestEnsureBootstrapSecretsPersistConfiguredJWTSecret(t *testing.T) {
 
 	err := ensureBootstrapSecrets(context.Background(), client, cfg)
 	require.NoError(t, err)
-
-	require.Equal(t, "configured-jwt-secret-32bytes-long!!", mustLoadTestSecuritySecretValue(t, context.Background(), client, securitySecretKeyJWT))
+	require.Equal(t, "configured-jwt-secret-32bytes-long!!", cfg.JWT.Secret)
+	require.False(t, testSecuritySecretExists(t, context.Background(), client, securitySecretKeyJWT),
+		"explicitly configured JWT_SECRET must never be persisted into security_secrets")
 }
 
 func TestEnsureBootstrapSecretsConfiguredSecretTooShort(t *testing.T) {
@@ -550,18 +551,47 @@ func TestEnsureBootstrapSecretsConfiguredSecretTooShort(t *testing.T) {
 	err := ensureBootstrapSecrets(context.Background(), client, cfg)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "at least 32 bytes")
+	require.False(t, testSecuritySecretExists(t, context.Background(), client, securitySecretKeyJWT))
 }
 
-func TestEnsureBootstrapSecretsConfiguredSecretDuplicateIgnored(t *testing.T) {
-	client := newSecuritySecretTestClient(t)
-	mustInsertTestSecuritySecret(t, context.Background(), client, securitySecretKeyJWT, "existing-jwt-secret-32bytes-long!!!!")
+func TestEnsureBootstrapSecretsRejectsPlaceholderJWTSecret(t *testing.T) {
+	for _, placeholder := range []string{
+		"change-me-in-production",
+		"CHANGE-ME-IN-PRODUCTION",
+		"00000000000000000000000000000000",
+	} {
+		t.Run(placeholder, func(t *testing.T) {
+			client := newSecuritySecretTestClient(t)
+			cfg := &config.Config{JWT: config.JWTConfig{Secret: placeholder}}
+			err := ensureBootstrapSecrets(context.Background(), client, cfg)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "placeholder")
+			require.False(t, testSecuritySecretExists(t, context.Background(), client, securitySecretKeyJWT))
+		})
+	}
+}
 
-	cfg := &config.Config{JWT: config.JWTConfig{Secret: "another-configured-jwt-secret-32!!!!"}}
+func TestEnsureBootstrapSecretsConfiguredJWTSecretNeverOverwrittenByDatabaseRow(t *testing.T) {
+	client := newSecuritySecretTestClient(t)
+	const dbSecret = "existing-jwt-secret-32bytes-long!!!!"
+	const envSecret = "another-configured-jwt-secret-32!!!!"
+	mustInsertTestSecuritySecret(t, context.Background(), client, securitySecretKeyJWT, dbSecret)
+
+	var captured bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&captured)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: envSecret}}
 	err := ensureBootstrapSecrets(context.Background(), client, cfg)
 	require.NoError(t, err)
 
-	require.Equal(t, "existing-jwt-secret-32bytes-long!!!!", mustLoadTestSecuritySecretValue(t, context.Background(), client, securitySecretKeyJWT))
-	require.Equal(t, "existing-jwt-secret-32bytes-long!!!!", cfg.JWT.Secret)
+	require.Equal(t, envSecret, cfg.JWT.Secret, "environment JWT_SECRET must remain authoritative over DB row")
+	require.Equal(t, dbSecret, mustLoadTestSecuritySecretValue(t, context.Background(), client, securitySecretKeyJWT),
+		"existing legacy DB row must not be overwritten with env JWT_SECRET")
+	require.Contains(t, captured.String(), "using the environment secret and ignoring the database row")
+	require.NotContains(t, captured.String(), envSecret, "JWT_SECRET must never leak into logs")
+	require.NotContains(t, captured.String(), dbSecret, "legacy DB secret must never leak into logs")
 }
 
 func TestGetOrCreateGeneratedSecuritySecretTrimmedExistingValue(t *testing.T) {
@@ -642,43 +672,6 @@ func TestGetOrCreateGeneratedSecuritySecretGenerateError(t *testing.T) {
 	_, _, err := getOrCreateGeneratedSecuritySecret(context.Background(), client, "gen_error_key", 32)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "boom")
-}
-
-func TestCreateSecuritySecretIfAbsent(t *testing.T) {
-	client := newSecuritySecretTestClient(t)
-
-	_, err := createSecuritySecretIfAbsent(context.Background(), client, "abc", "short")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "at least 32 bytes")
-
-	stored, err := createSecuritySecretIfAbsent(context.Background(), client, "abc", "valid-jwt-secret-value-32bytes-long")
-	require.NoError(t, err)
-	require.Equal(t, "valid-jwt-secret-value-32bytes-long", stored)
-
-	stored, err = createSecuritySecretIfAbsent(context.Background(), client, "abc", "another-valid-secret-value-32bytes")
-	require.NoError(t, err)
-	require.Equal(t, "valid-jwt-secret-value-32bytes-long", stored)
-
-	require.Equal(t, 1, testSecuritySecretCount(t, context.Background(), client, "abc"))
-}
-
-func TestCreateSecuritySecretIfAbsentValidationError(t *testing.T) {
-	client := newSecuritySecretTestClient(t)
-	_, err := createSecuritySecretIfAbsent(
-		context.Background(),
-		client,
-		strings.Repeat("k", 101),
-		"valid-jwt-secret-value-32bytes-long",
-	)
-	require.Error(t, err)
-}
-
-func TestCreateSecuritySecretIfAbsentExecError(t *testing.T) {
-	client := newSecuritySecretTestClient(t)
-	require.NoError(t, client.Close())
-
-	_, err := createSecuritySecretIfAbsent(context.Background(), client, "closed-client-key", "valid-jwt-secret-value-32bytes-long")
-	require.Error(t, err)
 }
 
 func TestQuerySecuritySecretWithRetrySuccess(t *testing.T) {

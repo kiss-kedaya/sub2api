@@ -250,20 +250,34 @@ func (s *FrontendServer) settingsInjectionVersion() uint64 {
 	return 0
 }
 
-// tryServeOverride checks if a local override file exists and serves it.
-// Files in overrideDir take precedence over embedded files.
+// allowedOverrideFiles restricts local disk overrides under data/public/ to
+// brand-icon and web-manifest assets only. Executable code, HTML documents,
+// stylesheets, and build metadata (index.html, assets/*, *.js, *.mjs, *.css,
+// frontend-build.json) must never be overridden from disk.
+var allowedOverrideFiles = map[string]struct{}{
+	"logo.svg":             {},
+	"favicon.ico":          {},
+	"favicon.png":          {},
+	"apple-touch-icon.png": {},
+	"site.webmanifest":     {},
+}
+
+func isAllowedOverridePath(cleanPath string) (string, bool) {
+	trimmed := strings.TrimPrefix(cleanPath, "/")
+	if trimmed == "" || strings.ContainsAny(trimmed, "/\\") {
+		return "", false
+	}
+	if _, ok := allowedOverrideFiles[trimmed]; !ok {
+		return "", false
+	}
+	return trimmed, true
+}
+
+// tryServeOverride checks if an allowlisted local brand-icon override exists
+// and serves it. Only exact brand-icon/manifest files in allowedOverrideFiles
+// may override embedded files.
 func (s *FrontendServer) tryServeOverride(c *gin.Context, cleanPath string) bool {
-	if s.overrideDir == "" {
-		return false
-	}
-	filePath := filepath.Join(s.overrideDir, filepath.Clean("/"+cleanPath))
-	info, err := os.Stat(filePath)
-	if err != nil || info.IsDir() {
-		return false
-	}
-	c.File(filePath)
-	c.Abort()
-	return true
+	return tryServeOverrideFile(c, s.overrideDir, cleanPath)
 }
 
 func activeSubsiteTenant(ctx context.Context) (*service.SubsiteTenant, bool) {
@@ -898,13 +912,18 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 }
 
 // tryServeOverrideFile is a standalone version of tryServeOverride for legacy usage.
+// Only regular files whose exact basename is in allowedOverrideFiles are served.
 func tryServeOverrideFile(c *gin.Context, overrideDir, cleanPath string) bool {
 	if overrideDir == "" {
 		return false
 	}
-	filePath := filepath.Join(overrideDir, filepath.Clean("/"+cleanPath))
-	info, err := os.Stat(filePath)
-	if err != nil || info.IsDir() {
+	allowedName, ok := isAllowedOverridePath(cleanPath)
+	if !ok {
+		return false
+	}
+	filePath := filepath.Join(overrideDir, allowedName)
+	info, err := os.Lstat(filePath)
+	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	c.File(filePath)
