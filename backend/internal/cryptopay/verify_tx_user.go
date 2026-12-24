@@ -808,7 +808,7 @@ func (s *Service) loadUserActiveEVMAddresses(ctx context.Context, userID int64) 
 	}
 	out := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
-		if row.Family == addresses.FamilyEVM && row.Status == "active" && strings.TrimSpace(row.Address) != "" {
+		if row.Family == addresses.FamilyEVM && addresses.IsCreditableStatus(row.Status) && strings.TrimSpace(row.Address) != "" {
 			out[strings.ToLower(strings.TrimSpace(row.Address))] = struct{}{}
 		}
 	}
@@ -822,7 +822,7 @@ func (s *Service) loadUserActiveSolanaAddresses(ctx context.Context, userID int6
 	}
 	out := make(map[string]struct{}, len(rows))
 	for _, row := range rows {
-		if row.Family == addresses.FamilySolana && row.Status == "active" && strings.TrimSpace(row.Address) != "" {
+		if row.Family == addresses.FamilySolana && addresses.IsCreditableStatus(row.Status) && strings.TrimSpace(row.Address) != "" {
 			out[strings.TrimSpace(row.Address)] = struct{}{}
 		}
 	}

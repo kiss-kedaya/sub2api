@@ -600,6 +600,7 @@ var safeBusinessPrefixes = []string{
 	// canonical chain. Keep in step with sweeper.sweptRollbackPrefix.
 	"swept rollback released:",
 	"sweep refused:",
+	"forwarder sweep deferred:",
 	"confirmed gas top-up is insufficient",
 	"RPC gas quote exceeds",
 	// Gas funding waits written by the sweeper. They are fixed sentences (no

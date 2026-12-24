@@ -38,6 +38,7 @@ export interface EVMForwarderRetiredHub {
 
 export interface EVMForwarderConfig {
   enabled: boolean
+  auto_rotate_legacy?: boolean
   treasury: string
   init_code_hash: string
   hub_addresses?: Record<string, string>
@@ -183,6 +184,7 @@ export interface DepositAddress {
   family: string
   address: string
   status: string
+  has_active_sibling?: boolean
   credited_total: number
   swept_total: number
   deposit_count: number

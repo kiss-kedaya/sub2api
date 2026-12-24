@@ -24,7 +24,19 @@ const (
 
 	AddressKindHDEOA            = "hd_eoa"
 	AddressKindCreate2Forwarder = "create2_forwarder"
+
+	AddressStatusActive   = "active"
+	AddressStatusLegacy   = "legacy"
+	AddressStatusDisabled = "disabled"
 )
+
+// IsCreditableStatus reports whether deposits sent to an assignment row with
+// status should automatically credit the owning user. Both current active rows
+// and retired Mode 1 legacy rows remain auto-creditable forever; admin-disabled
+// rows stay non-creditable and route to manual reconciliation.
+func IsCreditableStatus(status string) bool {
+	return status == AddressStatusActive || status == AddressStatusLegacy
+}
 
 // ForwarderPoolEntry is one precomputed CREATE2 forwarder pool row.
 type ForwarderPoolEntry struct {
@@ -38,8 +50,9 @@ type ForwarderPoolEntry struct {
 // ForwarderPoolSpec identifies the active CREATE2 forwarder parameters used
 // for newly allocated EVM deposit addresses.
 type ForwarderPoolSpec struct {
-	Hub          string
-	InitCodeHash string
+	Hub              string
+	InitCodeHash     string
+	AutoRotateLegacy bool
 }
 
 // FamilyForChain maps a chain id to its family.
@@ -444,6 +457,110 @@ func (r *Repo) AssignForwarderFromPool(ctx context.Context, userID int64, hub, i
 	}, nil
 }
 
+// RotateHDEOAAssignmentToForwarder atomically upgrades an existing active
+// Mode 1 (hd_eoa) EVM assignment to a Mode 3 (create2_forwarder) assignment
+// while demoting the historical hd_eoa row to status='legacy' so deposits sent
+// to the old address continue to be scanned and automatically credited forever.
+// Admin-disabled rows are never re-enabled or replaced; existing forwarder rows
+// are returned untouched. Returns (nil, nil) when no free forwarder pool row
+// matches (hub, initCodeHash) so the caller can top up and retry.
+func (r *Repo) RotateHDEOAAssignmentToForwarder(ctx context.Context, userID int64, hub, initCodeHash string) (*Assignment, error) {
+	if err := mode.CheckWritable(); err != nil {
+		return nil, err
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin rotate forwarder tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`SELECT pg_advisory_xact_lock(hashtextextended('crypto.deposit_assignment:' || $1::bigint::text || ':' || $2::text, 0))`,
+		userID, FamilyEVM); err != nil {
+		return nil, fmt.Errorf("lock deposit assignment: %w", err)
+	}
+	existing, err := lookupAssignment(ctx, tx, userID, FamilyEVM)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		if existing.Status != AddressStatusActive || existing.AddressKind == AddressKindCreate2Forwarder {
+			return existing, nil
+		}
+	}
+
+	var poolID, index int64
+	var address, salt, storedHub, storedInitHash string
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, derivation_index, address, forwarder_salt, forwarder_hub, forwarder_init_code_hash
+		   FROM crypto_address_pool
+		  WHERE chain_family = 'evm'
+		    AND status = 'free'
+		    AND address_kind = 'create2_forwarder'
+		    AND lower(forwarder_hub) = lower($1)
+		    AND lower(forwarder_init_code_hash) = lower($2)
+		  ORDER BY derivation_index
+		  FOR UPDATE SKIP LOCKED
+		  LIMIT 1`, hub, initCodeHash).Scan(&poolID, &index, &address, &salt, &storedHub, &storedInitHash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("select free forwarder address for rotation: %w", err)
+	}
+
+	if existing != nil {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE deposit_addresses
+			    SET status = $1
+			  WHERE id = $2 AND status = $3`,
+			AddressStatusLegacy, existing.ID, AddressStatusActive)
+		if err != nil {
+			return nil, fmt.Errorf("mark legacy hd_eoa assignment: %w", err)
+		}
+		changed, err := res.RowsAffected()
+		if err != nil || changed != 1 {
+			return nil, fmt.Errorf("mark legacy hd_eoa assignment: unexpected rows affected %d", changed)
+		}
+	}
+
+	var assignmentID int64
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO deposit_addresses (user_id, chain, address, derivation_index, status)
+		 VALUES ($1, $2, $3, $4, 'active')
+		 ON CONFLICT (user_id, chain) WHERE status = 'active' DO NOTHING
+		 RETURNING id`, userID, FamilyEVM, address, index).Scan(&assignmentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
+		return r.ExistingAssignment(ctx, userID, FamilyEVM)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("insert rotated forwarder assignment: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE crypto_address_pool
+		    SET status = 'assigned', assigned_user_id = $1, assigned_at = NOW()
+		  WHERE id = $2`, userID, poolID); err != nil {
+		return nil, fmt.Errorf("mark rotated forwarder pool assigned: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit rotate forwarder tx: %w", err)
+	}
+	return &Assignment{
+		ID:                    assignmentID,
+		UserID:                userID,
+		Family:                FamilyEVM,
+		Address:               address,
+		DerivationIndex:       index,
+		Status:                AddressStatusActive,
+		AddressKind:           AddressKindCreate2Forwarder,
+		ForwarderSalt:         salt,
+		ForwarderHub:          storedHub,
+		ForwarderInitCodeHash: storedInitHash,
+	}, nil
+}
+
 // ListByUser returns all assignments for a user.
 func (r *Repo) ListByUser(ctx context.Context, userID int64) ([]Assignment, error) {
 	rows, err := r.db.QueryContext(ctx,
@@ -499,7 +616,7 @@ func (r *Repo) LookupByAddress(ctx context.Context, chain, address string) (*Ass
 // The ledger decides whether to credit or record for manual reconciliation.
 func (r *Repo) ActiveAddresses(ctx context.Context, family string) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT address FROM deposit_addresses WHERE chain = $1 AND status IN ('active', 'disabled')`, family)
+		`SELECT address FROM deposit_addresses WHERE chain = $1 AND status IN ('active', 'legacy', 'disabled')`, family)
 	if err != nil {
 		return nil, fmt.Errorf("list active addresses: %w", err)
 	}
@@ -515,17 +632,20 @@ func (r *Repo) ActiveAddresses(ctx context.Context, family string) ([]string, er
 	return out, rows.Err()
 }
 
-// SetStatus updates an assignment's status (active/disabled).
+// SetStatus updates an assignment's status (active/legacy/disabled).
 func (r *Repo) SetStatus(ctx context.Context, id int64, status string) error {
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
-	if status != "active" && status != "disabled" {
+	if status != AddressStatusActive && status != AddressStatusLegacy && status != AddressStatusDisabled {
 		return fmt.Errorf("invalid status %q", status)
 	}
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE deposit_addresses SET status = $1 WHERE id = $2`, status, id)
 	if err != nil {
+		if status == AddressStatusActive && strings.Contains(err.Error(), "uq_deposit_addr_user_chain_active") {
+			return fmt.Errorf("another active deposit address already exists for this user; restore as 'legacy' to resume crediting")
+		}
 		return fmt.Errorf("set assignment status: %w", err)
 	}
 	return nil
@@ -592,14 +712,15 @@ func (r *Repo) LookupByFamily(ctx context.Context, family, address string) (*Ass
 
 // AdminRow is one address with its aggregated activity, for the admin list.
 type AdminRow struct {
-	ID            int64   `json:"id"`
-	UserID        int64   `json:"user_id"`
-	Family        string  `json:"family"`
-	Address       string  `json:"address"`
-	Status        string  `json:"status"`
-	CreditedTotal float64 `json:"credited_total"`
-	SweptTotal    float64 `json:"swept_total"`
-	DepositCount  int64   `json:"deposit_count"`
+	ID               int64   `json:"id"`
+	UserID           int64   `json:"user_id"`
+	Family           string  `json:"family"`
+	Address          string  `json:"address"`
+	Status           string  `json:"status"`
+	HasActiveSibling bool    `json:"has_active_sibling,omitempty"`
+	CreditedTotal    float64 `json:"credited_total"`
+	SweptTotal       float64 `json:"swept_total"`
+	DepositCount     int64   `json:"deposit_count"`
 }
 
 // AdminList returns a page of addresses with aggregated credited/swept
@@ -648,6 +769,13 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 	// tables hold concrete chains, so the aggregation joins on address only.
 	query := `
 		SELECT a.id, a.user_id, a.chain, a.address, a.status,
+		       EXISTS (
+		         SELECT 1 FROM deposit_addresses a2
+		          WHERE a2.user_id = a.user_id
+		            AND a2.chain = a.chain
+		            AND a2.status = 'active'
+		            AND a2.id <> a.id
+		       ) AS has_active_sibling,
 		       COALESCE(d.credited, 0), COALESCE(s.swept, 0), COALESCE(d.cnt, 0)
 		  FROM deposit_addresses a
 		  LEFT JOIN (
@@ -675,7 +803,7 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 	for rows.Next() {
 		var row AdminRow
 		if err := rows.Scan(&row.ID, &row.UserID, &row.Family, &row.Address,
-			&row.Status, &row.CreditedTotal, &row.SweptTotal, &row.DepositCount); err != nil {
+			&row.Status, &row.HasActiveSibling, &row.CreditedTotal, &row.SweptTotal, &row.DepositCount); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, row)

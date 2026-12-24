@@ -36,7 +36,7 @@ func (r *addressResolver) ResolveDeposit(ctx context.Context, chain, address str
 	if assignment == nil {
 		return 0, false, nil
 	}
-	if assignment.Status != "active" {
+	if !addresses.IsCreditableStatus(assignment.Status) {
 		return 0, true, nil
 	}
 	return assignment.UserID, true, nil

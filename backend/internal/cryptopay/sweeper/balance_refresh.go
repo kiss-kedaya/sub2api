@@ -44,7 +44,11 @@ func (e *Executor) refreshUnsignedAmount(ctx context.Context, job *sweepJob) err
 		}
 		usdValue *= price
 	}
-	if usdValue < e.config.MinPerAddress[job.Chain] {
+	minPerAddr := e.config.MinPerAddress[job.Chain]
+	if job.AddressKind == "create2_forwarder" {
+		minPerAddr = effectiveForwarderMinUSD(e.config, job.Chain)
+	}
+	if usdValue < minPerAddr {
 		return fmt.Errorf("%w: current credited balance is below the per-address sweep minimum", errStaleSweepPlan)
 	}
 	if balance.Raw.Cmp(job.RawAmount) == 0 {

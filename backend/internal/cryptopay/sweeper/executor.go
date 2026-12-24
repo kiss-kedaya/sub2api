@@ -216,6 +216,10 @@ type SweepEntry struct {
 	// job stopped and what kind of problem it was. Empty for a job that did not fail.
 	Step     string `json:"step,omitempty"`
 	Category string `json:"category,omitempty"`
+	// UnsignedDeferred marks an unsigned Mode 3 job cleanly released by preflight
+	// anti-gas-burn checks (profitability / estimateGas) so sibling tokens on the
+	// same deposit address are not blocked in the same run.
+	UnsignedDeferred bool `json:"-"`
 }
 
 // Add counts one outcome the way Run does. The manual drain uses it to rebuild
@@ -499,7 +503,7 @@ func (e *Executor) Run(ctx context.Context, dryRun bool) (summary *Summary, err 
 			"amount", out.Amount, "status", out.Status,
 			"gas_tx", out.GasTxHash, "sweep_tx", out.SweepTxHash,
 			"error", out.Error)
-		if !dryRun && out.Status != "swept" {
+		if !dryRun && out.Status != "swept" && !out.UnsignedDeferred {
 			blocked[key] = true
 		}
 		summary.add(out)
@@ -707,7 +711,7 @@ func (e *Executor) runConcurrent(ctx context.Context, summary *Summary, jobs []*
 								"amount", out.Amount, "status", out.Status,
 								"gas_tx", out.GasTxHash, "sweep_tx", out.SweepTxHash,
 								"error", out.Error)
-							if out.Status != "swept" {
+							if out.Status != "swept" && !out.UnsignedDeferred {
 								addrBlocked = true
 							}
 							adv := !hasStorageFailure(sweepErr) && (out.Status == "swept" || out.GasTxHash != "" || out.SweepTxHash != "")

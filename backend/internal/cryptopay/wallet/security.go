@@ -436,7 +436,10 @@ func unavailableSecurityStatus(reason string) SecurityStatus {
 	return SecurityStatus{Enabled: true, Locked: true, DepositsPaused: true, Reason: reason, AlertPending: true}
 }
 
-func snapshotKey(userID int64, family string) string    { return fmt.Sprintf("%d:%s", userID, family) }
+func snapshotKey(userID int64, family string) string { return fmt.Sprintf("%d:%s", userID, family) }
+func rotatedSnapshotKey(userID int64, family string, id int64) string {
+	return fmt.Sprintf("%d:%s:%d", userID, family, id)
+}
 func poolSnapshotKey(index int64, family string) string { return fmt.Sprintf("%s:%d", family, index) }
 
 func (m *Manager) validateForwarderSnapshotAddress(row addressSnapshot) error {
@@ -510,8 +513,13 @@ func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapsh
 		forwarderAssign: map[string]bool{},
 		forwarderPool:   map[string]bool{},
 	}
+	type rawAssignRow struct {
+		row   addressSnapshot
+		isFwd bool
+	}
+	var rawAssigns []rawAssignRow
 	for rows.Next() {
-		if len(loaded.assignments)+len(loaded.pool) > 100000 {
+		if len(rawAssigns)+len(loaded.pool) > 100000 {
 			return nil, ErrVaultUnavailable
 		}
 		var kind, addressKind string
@@ -536,18 +544,39 @@ func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapsh
 				loaded.forwarderPool[key] = true
 			}
 		} else {
-			key := snapshotKey(row.UserID, row.Family)
-			if _, exists := loaded.assignments[key]; exists {
-				return nil, ErrDepositSeedMismatch
-			}
-			loaded.assignments[key] = row
-			if isFwd {
-				loaded.forwarderAssign[key] = true
-			}
+			rawAssigns = append(rawAssigns, rawAssignRow{row: row, isFwd: isFwd})
 		}
 	}
 	if rows.Err() != nil {
 		return nil, ErrVaultUnavailable
+	}
+	// Deterministic ordering by row.ID ASC preserves the canonical legacy key
+	// ("<userID>:<family>") for each user's earliest row (matching existing
+	// production HMAC snapshots byte-for-byte) while giving rotated rows
+	// (e.g. Mode 1 -> Mode 3 upgrades) stable "<userID>:<family>:<id>" keys.
+	slices.SortFunc(rawAssigns, func(a, b rawAssignRow) int {
+		return cmp.Compare(a.row.ID, b.row.ID)
+	})
+	for _, item := range rawAssigns {
+		row := item.row
+		key := snapshotKey(row.UserID, row.Family)
+		if _, exists := loaded.assignments[key]; exists {
+			// Only EVM CREATE2 forwarder rotations (Mode 1 hd_eoa -> Mode 3
+			// create2_forwarder, or Hub v1 -> v2 rotation) may add a second
+			// row for the same (userID, family). Duplicate hd_eoa rows remain
+			// forbidden so forged normalized chain rows can never hide mutation.
+			if row.Family != addresses.FamilyEVM || !item.isFwd {
+				return nil, ErrDepositSeedMismatch
+			}
+			key = rotatedSnapshotKey(row.UserID, row.Family, row.ID)
+			if _, dup := loaded.assignments[key]; dup {
+				return nil, ErrDepositSeedMismatch
+			}
+		}
+		loaded.assignments[key] = row
+		if item.isFwd {
+			loaded.forwarderAssign[key] = true
+		}
 	}
 	return loaded, nil
 }
@@ -959,7 +988,11 @@ func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignme
 			address = strings.ToLower(address)
 		}
 		actual := addressSnapshot{ID: row.ID, UserID: row.UserID, Family: row.Family, Index: row.DerivationIndex, Address: address}
-		if previous, ok := state.Assignments[snapshotKey(row.UserID, row.Family)]; !ok || previous != actual {
+		previous, ok := state.Assignments[rotatedSnapshotKey(row.UserID, row.Family, row.ID)]
+		if !ok {
+			previous, ok = state.Assignments[snapshotKey(row.UserID, row.Family)]
+		}
+		if !ok || previous != actual {
 			reason = "deposit_address_changed"
 		}
 		if reason == "" {

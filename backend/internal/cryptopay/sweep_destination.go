@@ -489,6 +489,10 @@ func UpdateSweepDestination(ctx context.Context, store SettingStore, update Swee
 		if fwd.AllowedTokens == nil && existing.EVMForwarder != nil && len(existing.EVMForwarder.AllowedTokens) > 0 {
 			fwd.AllowedTokens = cloneEVMForwarderConfig(existing.EVMForwarder).AllowedTokens
 		}
+		if fwd.AutoRotateLegacy == nil && existing.EVMForwarder != nil && existing.EVMForwarder.AutoRotateLegacy != nil {
+			v := *existing.EVMForwarder.AutoRotateLegacy
+			fwd.AutoRotateLegacy = &v
+		}
 		next.EVMForwarder = fwd
 		next, err = NormalizeConfig(next)
 		if err != nil {
