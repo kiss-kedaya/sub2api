@@ -40,8 +40,8 @@ const (
 
 	// CreditRateModeCustom settles 1 USDT at the fixed CreditMultiplier.
 	CreditRateModeCustom = usdtrate.SourceCustom
-	// CreditRateModeOKXC2C settles 1 USDT at the combined Binance C2C lowest-5
-	// and OKX C2C lowest-5 average price cached for 10 minutes (keeping the
+	// CreditRateModeOKXC2C settles 1 USDT at the combined Binance + OKX C2C
+	// sell-USDT top-5 trimmed average price cached for 10 minutes (keeping the
 	// "okx_c2c" identifier for backward compatibility with stored configs).
 	CreditRateModeOKXC2C = usdtrate.SourceOKXC2C
 
@@ -251,7 +251,7 @@ type CryptoConfig struct {
 	CreditBonusPercent float64 `json:"credit_bonus_percent"`
 	// CreditRateMode selects whether deposits convert 1 USDT / 1 USD notional
 	// using the fixed CreditMultiplier ("custom", default) or the combined
-	// Binance + OKX C2C lowest-5 average cached for 10 minutes ("okx_c2c").
+	// Binance + OKX C2C sell-USDT top-5 trimmed average cached for 10 minutes ("okx_c2c").
 	CreditRateMode string `json:"credit_rate_mode,omitempty"`
 	// OKXC2CPriceURL optionally overrides OKX's public C2C order-book URL.
 	// Empty uses usdtrate.DefaultOKXC2CURL.
@@ -1224,7 +1224,7 @@ func normalizeConfig(cfg CryptoConfig, allowLegacyHTTP bool) (CryptoConfig, erro
 	default:
 		return cfg, fmt.Errorf("crypto config: credit_rate_mode must be %q or %q", CreditRateModeCustom, CreditRateModeOKXC2C)
 	}
-	if strings.TrimSpace(cfg.OKXC2CPriceURL) == "" {
+	if trimmedOKXURL := strings.TrimSpace(cfg.OKXC2CPriceURL); trimmedOKXURL == "" || trimmedOKXURL == usdtrate.LegacyDefaultOKXC2CURL {
 		cfg.OKXC2CPriceURL = def.OKXC2CPriceURL
 	}
 	normalizedOKXURL, err := usdtrate.NormalizeURL(cfg.OKXC2CPriceURL)

@@ -1,13 +1,19 @@
 // Package usdtrate resolves the USDT/CNY credit conversion rate from Binance
-// and OKX public C2C order books and caches the combined lowest-5+lowest-5
-// average for 10 minutes.
+// and OKX public C2C sell-USDT order books and caches the combined top-5
+// trimmed average for 10 minutes.
+//
+// For each exchange independently, valid tradable sell-USDT quotes are sorted
+// descending (highest CNY/USDT first), the top 5 quotes are taken, and when at
+// least 3 quotes are present the single highest and single lowest extremes are
+// dropped before averaging the middle quotes (5 -> middle 3, 4 -> middle 2,
+// 3 -> middle 1; 1 or 2 -> keep all).
 //
 // Like nativeprice, the provider is fail-closed: when all configured exchanges
 // are unreachable or return malformed data, Quote returns ErrUnavailable
 // instead of inventing a rate or falling back to an expired cache entry,
 // leaving pending deposits intact for the next scan pass. When both exchanges
 // are configured and one experiences a transient failure, the provider degrades
-// gracefully to the healthy exchange's 5-tier average.
+// gracefully to the healthy exchange's top-5 trimmed average.
 package usdtrate
 
 import (
@@ -34,23 +40,26 @@ import (
 )
 
 const (
-	// DefaultOKXC2CURL is OKX's public C2C USDT/CNY sell-side order book
-	// (merchants selling USDT to buyers paying CNY).
-	DefaultOKXC2CURL = "https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=sell&paymentMethod=all&userType=all&showTrade=false&receivingAds=false&showFollow=false&showAlreadyTraded=false&isAbleFilter=false"
+	// DefaultOKXC2CURL is OKX's public C2C USDT/CNY sell-USDT order book
+	// (side=buy returns merchant buy ads, corresponding to OKX's "Sell USDT / 卖出"
+	// tab, under JSON path data.buy).
+	DefaultOKXC2CURL = "https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=buy&paymentMethod=all&userType=all&showTrade=false&receivingAds=false&showFollow=false&showAlreadyTraded=false&isAbleFilter=false"
+
+	// LegacyDefaultOKXC2CURL is the previous default OKX C2C buy-USDT URL
+	// (side=sell). Stored configs persisted this exact default string under older
+	// releases; config normalization and Provider constructors transparently
+	// upgrade it to DefaultOKXC2CURL without requiring a DB migration.
+	LegacyDefaultOKXC2CURL = "https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=sell&paymentMethod=all&userType=all&showTrade=false&receivingAds=false&showFollow=false&showAlreadyTraded=false&isAbleFilter=false"
 
 	// DefaultBinanceC2CURL is Binance's public C2C USDT/CNY order-book search
-	// endpoint (tradeType=BUY: takers buying USDT from merchants for CNY).
+	// endpoint (tradeType=SELL: takers selling USDT to merchants for CNY).
 	DefaultBinanceC2CURL = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
 
 	// CacheTTL caches each C2C average quote for 10 minutes.
 	CacheTTL = 10 * time.Minute
 
-	// LowestOrderCount is the number of lowest-priced C2C orders averaged in
-	// single-exchange mode (and the combined sample target in dual mode).
-	LowestOrderCount = 10
-
-	// PerExchangeOrderCount is the number of lowest-priced C2C orders averaged
-	// per exchange when dual-exchange (Binance + OKX) mode is active.
+	// PerExchangeOrderCount is the number of highest-priced sell-USDT C2C orders
+	// selected per exchange before dropping 1 highest and 1 lowest extreme.
 	PerExchangeOrderCount = 5
 
 	// SourceCustom and SourceOKXC2C identify the credit rate origin in order
@@ -75,13 +84,23 @@ var (
 	// errRedirectNotAllowed marks a 3xx redirect rejected by CheckRedirect.
 	errRedirectNotAllowed = errors.New("redirects are not allowed")
 
-	// binanceC2CRequestBody queries Binance C2C for the first 20 CNY->USDT
-	// buy offers (merchants selling USDT to buyers paying CNY).
-	binanceC2CRequestBody = []byte(`{"fiat":"CNY","page":1,"rows":20,"tradeType":"BUY","asset":"USDT","countries":[],"proMerchantAds":false,"shieldMerchantAds":false,"publisherType":null,"payTypes":[]}`)
+	// binanceC2CRequestBody queries Binance C2C for the first 20 USDT->CNY
+	// sell-USDT ads (tradeType=SELL returns merchant buy ads, i.e. Binance's
+	// "Sell USDT / 卖币" tab). Requesting 20 rows ensures promoted or untradable
+	// ads never starve the top-5 highest-priced tradable offers.
+	binanceC2CRequestBody = []byte(`{"fiat":"CNY","page":1,"rows":20,"tradeType":"SELL","asset":"USDT","countries":[],"proMerchantAds":false,"shieldMerchantAds":false,"publisherType":null,"payTypes":[]}`)
 )
 
-// Quote is one USDT/CNY credit rate observation averaged from Binance and OKX
-// C2C sell orders (or a single exchange when only one is configured or healthy).
+// Quote is one USDT/CNY credit rate observation computed from Binance and OKX
+// C2C sell-USDT order books (or a single exchange when only one is configured
+// or healthy).
+//
+// SamplePrices, SampleCount, OKXSampleCount, and BinanceSampleCount report the
+// exact trimmed quotes that entered the mean (up to 3 per exchange / 6 combined
+// after taking top 5 descending and dropping 1 highest + 1 lowest extreme when
+// >= 3 quotes exist), sorted descending from highest to lowest price.
+// TotalOrders reports the total number of valid tradable orders parsed across
+// exchanges.
 type Quote struct {
 	Rate               decimal.Decimal
 	OKXRate            *decimal.Decimal
@@ -174,7 +193,7 @@ func WithBinanceEndpoint(endpoint string) Option {
 
 // WithDualPeerGrace bounds how long dual-exchange fetches wait for the slower
 // peer after the first exchange succeeds before cancelling the slow peer and
-// degrading to the healthy exchange's 5-tier average.
+// degrading to the healthy exchange's top-5 trimmed average.
 func WithDualPeerGrace(d time.Duration) Option {
 	return func(p *Provider) {
 		if d > 0 {
@@ -246,15 +265,16 @@ func defaultHTTPClient() *http.Client {
 	}
 }
 
-// New builds a Provider. When endpoint is empty or equals DefaultOKXC2CURL,
-// Binance C2C is also enabled with DefaultBinanceC2CURL (dual-exchange mode).
+// New builds a Provider. When endpoint is empty, DefaultOKXC2CURL, or
+// LegacyDefaultOKXC2CURL, Binance C2C is also enabled with DefaultBinanceC2CURL
+// (dual-exchange mode) and legacy default URLs are upgraded to DefaultOKXC2CURL.
 // When a custom non-default OKX endpoint is passed without WithBinanceEndpoint,
 // binanceEndpoint stays empty (single-source OKX mode) so existing local
 // httptest suites never dial live Binance.
 func New(endpoint string, opts ...Option) *Provider {
 	endpoint = strings.TrimSpace(endpoint)
 	binanceEndpoint := ""
-	if endpoint == "" || endpoint == DefaultOKXC2CURL {
+	if endpoint == "" || endpoint == DefaultOKXC2CURL || endpoint == LegacyDefaultOKXC2CURL {
 		endpoint = DefaultOKXC2CURL
 		binanceEndpoint = DefaultBinanceC2CURL
 	}
@@ -274,11 +294,11 @@ func New(endpoint string, opts ...Option) *Provider {
 }
 
 // NewDual builds a dual-exchange Provider backed by both OKX and Binance C2C
-// order books. Empty endpoints default to DefaultOKXC2CURL and
-// DefaultBinanceC2CURL respectively.
+// order books. Empty endpoints (or LegacyDefaultOKXC2CURL) default to
+// DefaultOKXC2CURL and DefaultBinanceC2CURL respectively.
 func NewDual(okxEndpoint, binanceEndpoint string, opts ...Option) *Provider {
 	okxEndpoint = strings.TrimSpace(okxEndpoint)
-	if okxEndpoint == "" {
+	if okxEndpoint == "" || okxEndpoint == LegacyDefaultOKXC2CURL {
 		okxEndpoint = DefaultOKXC2CURL
 	}
 	binanceEndpoint = strings.TrimSpace(binanceEndpoint)
@@ -394,7 +414,7 @@ func (p *Provider) fetchQuote(ctx context.Context) (Quote, error) {
 	}
 
 	if hasOKX && !hasBinance {
-		res, err := p.fetchExchangeWithRetry(ctx, p.endpoint, LowestOrderCount, p.fetchOKX)
+		res, err := p.fetchExchangeWithRetry(ctx, p.endpoint, PerExchangeOrderCount, p.fetchOKX)
 		if err != nil {
 			return Quote{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 		}
@@ -409,10 +429,11 @@ func (p *Provider) fetchQuote(ctx context.Context) (Quote, error) {
 		return p.buildSingleExchangeQuote(res, false), nil
 	}
 
-	// Dual-exchange mode: fetch OKX (lowest 5) and Binance (lowest 5) in parallel
-	// under independent cancellable child contexts. Once either exchange succeeds,
-	// give the slower peer at most dualPeerGrace before cancelling it so a single
-	// hanging/packet-dropping exchange never stalls callers past their deadline.
+	// Dual-exchange mode: fetch OKX (top 5 trimmed) and Binance (top 5 trimmed)
+	// in parallel under independent cancellable child contexts. Once either
+	// exchange succeeds, give the slower peer at most dualPeerGrace before
+	// cancelling it so a single hanging/packet-dropping exchange never stalls
+	// callers past their deadline.
 	okxCtx, cancelOKX := context.WithCancel(ctx)
 	defer cancelOKX()
 	binanceCtx, cancelBinance := context.WithCancel(ctx)
@@ -495,7 +516,7 @@ func (p *Provider) fetchQuote(ctx context.Context) (Quote, error) {
 		combined = append(combined, okxRes.samplePrices...)
 		combined = append(combined, binanceRes.samplePrices...)
 		slices.SortFunc(combined, func(a, b decimal.Decimal) int {
-			return a.Cmp(b)
+			return b.Cmp(a)
 		})
 		samplePrices := make([]string, 0, len(combined))
 		for _, price := range combined {
@@ -691,13 +712,16 @@ func isBinanceSuccessCode(code apiCode) bool {
 	return s == "000000" || s == "0"
 }
 
+type okxC2COrder struct {
+	Price string `json:"price"`
+}
+
 type okxC2CResponse struct {
 	Code apiCode `json:"code"`
 	Msg  string  `json:"msg"`
 	Data struct {
-		Sell []struct {
-			Price string `json:"price"`
-		} `json:"sell"`
+		Buy  []okxC2COrder `json:"buy"`
+		Sell []okxC2COrder `json:"sell"`
 	} `json:"data"`
 }
 
@@ -837,30 +861,41 @@ func (p *Provider) doRequest(ctx context.Context, method, endpoint string, body 
 	return rawBody, nil
 }
 
-func averageLowestPrices(prices []decimal.Decimal, sampleLimit int) (exchangeQuote, error) {
+// averageTopTrimmedPrices sorts all valid prices descending (highest first),
+// selects the top min(len(prices), topLimit) quotes, drops one highest and one
+// lowest extreme when at least 3 quotes are present (5 -> middle 3, 4 ->
+// middle 2, 3 -> middle 1; 1 or 2 -> keep all), and returns their pure-decimal
+// arithmetic mean rounded to 4 decimal places.
+func averageTopTrimmedPrices(prices []decimal.Decimal, topLimit int) (exchangeQuote, error) {
 	if len(prices) == 0 {
 		return exchangeQuote{}, fmt.Errorf("no valid prices")
 	}
-	if sampleLimit <= 0 {
-		sampleLimit = LowestOrderCount
+	if topLimit <= 0 {
+		topLimit = PerExchangeOrderCount
 	}
 	slices.SortFunc(prices, func(a, b decimal.Decimal) int {
-		return a.Cmp(b)
+		return b.Cmp(a)
 	})
-	sampleCount := min(sampleLimit, len(prices))
-	lowest := slices.Clone(prices[:sampleCount])
+	topCount := min(topLimit, len(prices))
+	top := prices[:topCount]
+	var used []decimal.Decimal
+	if len(top) >= 3 {
+		used = slices.Clone(top[1 : len(top)-1])
+	} else {
+		used = slices.Clone(top)
+	}
 
 	sum := decimal.Zero
-	for _, price := range lowest {
+	for _, price := range used {
 		sum = sum.Add(price)
 	}
-	avg := sum.Div(decimal.NewFromInt(int64(sampleCount))).Round(4)
+	avg := sum.Div(decimal.NewFromInt(int64(len(used)))).Round(4)
 	if avg.Sign() <= 0 {
 		return exchangeQuote{}, fmt.Errorf("computed average rate is non-positive")
 	}
 	return exchangeQuote{
 		avg:          avg,
-		samplePrices: lowest,
+		samplePrices: used,
 		totalOrders:  len(prices),
 	}, nil
 }
@@ -877,9 +912,15 @@ func (p *Provider) fetchOKX(ctx context.Context, endpoint string, sampleLimit in
 	if !isOKXSuccessCode(decoded.Code) {
 		return exchangeQuote{}, fmt.Errorf("okx c2c api returned code %q", strings.TrimSpace(string(decoded.Code)))
 	}
+	// Primary: data.buy (OKX side=buy -> merchant buy ads = user "Sell USDT" tab).
+	// Fallback: data.sell when a custom mirror/override only populates data.sell.
+	orders := decoded.Data.Buy
+	if len(orders) == 0 {
+		orders = decoded.Data.Sell
+	}
 	maxRate := decimal.NewFromInt(maxValidRate)
-	prices := make([]decimal.Decimal, 0, len(decoded.Data.Sell))
-	for _, entry := range decoded.Data.Sell {
+	prices := make([]decimal.Decimal, 0, len(orders))
+	for _, entry := range orders {
 		parsedPrice, ok := parseBoundedPrice(entry.Price, maxRate)
 		if !ok {
 			continue
@@ -887,9 +928,9 @@ func (p *Provider) fetchOKX(ctx context.Context, endpoint string, sampleLimit in
 		prices = append(prices, parsedPrice)
 	}
 	if len(prices) == 0 {
-		return exchangeQuote{}, fmt.Errorf("okx c2c response contained no valid sell prices")
+		return exchangeQuote{}, fmt.Errorf("okx c2c response contained no valid prices")
 	}
-	res, err := averageLowestPrices(prices, sampleLimit)
+	res, err := averageTopTrimmedPrices(prices, sampleLimit)
 	if err != nil {
 		return exchangeQuote{}, err
 	}
@@ -922,9 +963,9 @@ func (p *Provider) fetchBinance(ctx context.Context, endpoint string, sampleLimi
 		prices = append(prices, parsedPrice)
 	}
 	if len(prices) == 0 {
-		return exchangeQuote{}, fmt.Errorf("binance c2c response contained no valid buy prices")
+		return exchangeQuote{}, fmt.Errorf("binance c2c response contained no valid sell prices")
 	}
-	res, err := averageLowestPrices(prices, sampleLimit)
+	res, err := averageTopTrimmedPrices(prices, sampleLimit)
 	if err != nil {
 		return exchangeQuote{}, err
 	}

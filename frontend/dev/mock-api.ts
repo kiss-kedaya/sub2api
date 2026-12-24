@@ -2738,16 +2738,16 @@ export function createMockApi(now = new Date()) {
                 effective_rate: 6.68317,
                 okx_rate: 6.622,
                 binance_rate: 6.612,
-                okx_sample_count: 5,
-                binance_sample_count: 5,
+                okx_sample_count: 3,
+                binance_sample_count: 3,
                 source: 'okx_c2c',
                 cached: !refresh,
                 cache_ttl_seconds: 600,
                 observed_at: new Date(observedMs).toISOString(),
                 expires_at: new Date(observedMs + 10 * 60_000).toISOString(),
-                sample_count: 10,
-                total_orders: 190,
-                sample_prices: ['6.61', '6.61', '6.61', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62'],
+                sample_count: 6,
+                total_orders: 40,
+                sample_prices: ['6.63', '6.62', '6.62', '6.616', '6.61', '6.606'],
               }
           return { data: preview }
         }

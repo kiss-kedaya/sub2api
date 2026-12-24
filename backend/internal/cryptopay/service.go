@@ -624,7 +624,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	existingUSDTRate := s.usdtRate
 	s.mu.RUnlock()
 	okxEndpoint := strings.TrimSpace(cfg.OKXC2CPriceURL)
-	if okxEndpoint == "" {
+	if okxEndpoint == "" || okxEndpoint == usdtrate.LegacyDefaultOKXC2CURL {
 		okxEndpoint = usdtrate.DefaultOKXC2CURL
 	}
 	binanceEndpoint := strings.TrimSpace(cfg.BinanceC2CPriceURL)
@@ -2366,7 +2366,7 @@ func (s *Service) liveUSDTRateProvider(cfg CryptoConfig) *usdtrate.Provider {
 		return nil
 	}
 	okxEndpoint := strings.TrimSpace(cfg.OKXC2CPriceURL)
-	if okxEndpoint == "" {
+	if okxEndpoint == "" || okxEndpoint == usdtrate.LegacyDefaultOKXC2CURL {
 		okxEndpoint = usdtrate.DefaultOKXC2CURL
 	}
 	binanceEndpoint := strings.TrimSpace(cfg.BinanceC2CPriceURL)
@@ -2385,7 +2385,7 @@ func (s *Service) liveUSDTRateProvider(cfg CryptoConfig) *usdtrate.Provider {
 		return s.usdtRate
 	}
 	currentOKX := strings.TrimSpace(s.config.OKXC2CPriceURL)
-	if currentOKX == "" {
+	if currentOKX == "" || currentOKX == usdtrate.LegacyDefaultOKXC2CURL {
 		currentOKX = usdtrate.DefaultOKXC2CURL
 	}
 	currentBinance := strings.TrimSpace(s.config.BinanceC2CPriceURL)

@@ -86,16 +86,16 @@ beforeEach(() => {
             effective_rate: effectiveRate,
             okx_rate: refresh ? 6.64 : 6.622,
             binance_rate: refresh ? 6.63 : 6.612,
-            okx_sample_count: 5,
-            binance_sample_count: 5,
+            okx_sample_count: 3,
+            binance_sample_count: 3,
             source: 'okx_c2c',
             cached: !refresh,
             cache_ttl_seconds: 600,
             observed_at: '2026-12-02T12:00:00Z',
             expires_at: '2026-12-02T12:10:00Z',
-            sample_count: 10,
-            total_orders: 190,
-            sample_prices: ['6.61', '6.61', '6.61', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62', '6.62']
+            sample_count: 6,
+            total_orders: 40,
+            sample_prices: ['6.63', '6.62', '6.62', '6.616', '6.61', '6.606']
           }
         },
         status: 200
@@ -192,7 +192,7 @@ describe('CryptoView credit rate configuration', () => {
     expect(mocks.put).not.toHaveBeenCalled()
   })
 
-  it('switches to OKX C2C mode, fetches lowest-10 preview, supports force refresh, and saves with 2FA', async () => {
+  it('switches to OKX C2C mode, fetches sell-USDT top-5 trimmed preview, supports force refresh, and saves with 2FA', async () => {
     const wrapper = await mountConfigTab()
     const select = wrapper.get('[data-testid="crypto-credit-rate-mode"]')
     await select.setValue('okx_c2c')
@@ -202,10 +202,10 @@ describe('CryptoView credit rate configuration', () => {
       params: { mode: 'okx_c2c' }
     }))
     expect(wrapper.get('[data-testid="crypto-credit-rate-value"]').text()).toContain('"rate":"6.617"')
-    expect(wrapper.get('[data-testid="crypto-credit-rate-exchange-breakdown"]').text()).toContain('admin.crypto.creditRateBreakdownBinance{"count":5,"rate":"6.612"}')
-    expect(wrapper.get('[data-testid="crypto-credit-rate-exchange-breakdown"]').text()).toContain('admin.crypto.creditRateBreakdownOkx{"count":5,"rate":"6.622"}')
-    expect(wrapper.get('[data-testid="crypto-credit-rate-samples"]').text()).toContain('#1 · 6.61')
-    expect(wrapper.get('[data-testid="crypto-credit-rate-samples"]').text()).toContain('#10 · 6.62')
+    expect(wrapper.get('[data-testid="crypto-credit-rate-exchange-breakdown"]').text()).toContain('admin.crypto.creditRateBreakdownBinance{"count":3,"rate":"6.612"}')
+    expect(wrapper.get('[data-testid="crypto-credit-rate-exchange-breakdown"]').text()).toContain('admin.crypto.creditRateBreakdownOkx{"count":3,"rate":"6.622"}')
+    expect(wrapper.get('[data-testid="crypto-credit-rate-samples"]').text()).toContain('#1 · 6.63')
+    expect(wrapper.get('[data-testid="crypto-credit-rate-samples"]').text()).toContain('#6 · 6.606')
     expect(wrapper.find('[data-testid="crypto-credit-rate-unsaved"]').exists()).toBe(true)
 
     await wrapper.get('[data-testid="crypto-credit-rate-refresh"]').trigger('click')
