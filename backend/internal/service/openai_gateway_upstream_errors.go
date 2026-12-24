@@ -620,17 +620,75 @@ func isOpenAICompatibleModelNotFound400(respBody []byte) bool {
 func isOpenAICompatibleModelNotFoundBody(respBody []byte) bool {
 	code := strings.TrimSpace(extractUpstreamErrorCode(respBody))
 	if code != "" {
-		return strings.EqualFold(code, "model_not_found")
+		return strings.EqualFold(code, "model_not_found") ||
+			strings.EqualFold(code, "model_not_available") ||
+			strings.EqualFold(code, "deploymentnotfound") ||
+			strings.EqualFold(code, "deployment_not_found")
 	}
 
 	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 	if msg == "" && !gjson.ValidBytes(respBody) {
 		msg = strings.ToLower(strings.TrimSpace(string(respBody)))
 	}
-	return strings.Contains(msg, "unknown provider for model") ||
-		strings.Contains(msg, "unknown model") ||
-		strings.Contains(msg, "model not found") ||
-		strings.Contains(msg, "model is not supported")
+	return isOpenAIModelAvailabilityOrMissingMessage(msg)
+}
+
+func isOpenAIModelAvailabilityOrMissingMessage(lower string) bool {
+	if lower == "" {
+		return false
+	}
+	for _, phrase := range []string{
+		"unknown provider for model",
+		"unknown model",
+		"model not found",
+		"model does not exist",
+		"model is unavailable",
+		"model is not available",
+		"model is unsupported",
+		"model is not supported",
+		"unsupported model",
+		"is not supported by any configured account",
+		"no available channel for model",
+		"no available channels for model",
+		"no available account for model",
+		"no available accounts for model",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "无可用渠道") && (strings.Contains(lower, "模型") || strings.Contains(lower, "model")) {
+		return true
+	}
+	if subject, ok := trimLeadingModelSubject(lower); ok {
+		if strings.Contains(subject, " does not exist") ||
+			strings.Contains(subject, " was not found") ||
+			strings.Contains(subject, " not found") ||
+			strings.Contains(subject, " is unavailable") ||
+			strings.Contains(subject, " is not available") {
+			return true
+		}
+		if (strings.HasPrefix(subject, `"`) || strings.HasPrefix(subject, `'`) || strings.HasPrefix(subject, "`")) &&
+			(strings.Contains(subject, " is not supported") || strings.Contains(subject, " is unsupported")) {
+			return true
+		}
+	}
+	return false
+}
+
+func trimLeadingModelSubject(lower string) (string, bool) {
+	switch {
+	case strings.HasPrefix(lower, "the requested model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "the requested model ")), true
+	case strings.HasPrefix(lower, "requested model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "requested model ")), true
+	case strings.HasPrefix(lower, "the model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "the model ")), true
+	case strings.HasPrefix(lower, "model "):
+		return strings.TrimSpace(strings.TrimPrefix(lower, "model ")), true
+	default:
+		return "", false
+	}
 }
 
 // IsOpenAICompatibleModelNotFound400 reports whether an OpenAI-compatible 400

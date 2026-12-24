@@ -297,17 +297,180 @@ func isResponsesEndpointSupportedByStatus(status int) bool {
 	return true
 }
 
+// isResponsesEndpointUnsupportedHTTPResponse reports whether an upstream HTTP
+// error indicates that the /v1/responses endpoint itself is missing or
+// disallowed on the upstream (as opposed to an existing /v1/responses handler
+// returning 404 for a missing/unsupported model, unavailable group/channel, or
+// missing Responses resource ID).
+func isResponsesEndpointUnsupportedHTTPResponse(status int, upstreamMsg string, respBody []byte) bool {
+	if isResponsesEndpointSupportedByStatus(status) {
+		return false
+	}
+	if status == http.StatusMethodNotAllowed {
+		return true
+	}
+	return !isOpenAIResponsesModelOrResourceNotFound404(upstreamMsg, respBody)
+}
+
+func isOpenAIResponsesModelOrResourceNotFound404(upstreamMsg string, respBody []byte) bool {
+	if isOpenAICompatibleModelNotFoundBody(respBody) {
+		return true
+	}
+	if len(respBody) > 0 && gjson.ValidBytes(respBody) {
+		errCode := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(respBody)))
+		switch errCode {
+		case "invalid_url", "unknown_url", "route_not_found", "endpoint_not_found", "path_not_found", "unknown_endpoint", "unsupported_endpoint":
+			return false
+		case "model_not_found",
+			"model_not_available",
+			"model_not_found_error",
+			"deploymentnotfound",
+			"deployment_not_found",
+			"no_available_channel",
+			"channel_not_found",
+			"no_available_account",
+			"account_not_found",
+			"previous_response_not_found",
+			"response_not_found",
+			"item_not_found",
+			"conversation_not_found",
+			"file_not_found",
+			"container_not_found",
+			"prompt_not_found",
+			"vector_store_not_found",
+			"assistant_not_found",
+			"thread_not_found",
+			"batch_not_found":
+			return true
+		}
+		errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(respBody)))
+		if errType == "model_not_found" || errType == "model_not_found_error" {
+			return true
+		}
+		errParam := strings.ToLower(strings.TrimSpace(openAISIWCFirstJSONString(respBody, "error.param", "response.error.param", "detail.param", "param")))
+		switch errParam {
+		case "", "url", "path", "endpoint", "route":
+		default:
+			return true
+		}
+	}
+
+	candidates := make([]string, 0, 2)
+	if len(respBody) > 0 {
+		if extracted := strings.TrimSpace(extractUpstreamErrorMessage(respBody)); extracted != "" {
+			candidates = append(candidates, extracted)
+		} else if !gjson.ValidBytes(respBody) {
+			candidates = append(candidates, string(respBody))
+		}
+	}
+	if msg := strings.TrimSpace(upstreamMsg); msg != "" {
+		candidates = append(candidates, msg)
+	}
+	for _, candidate := range candidates {
+		if isExplicitEndpointNotFoundMessage(candidate) {
+			return false
+		}
+		if isOpenAIModelOrResourceNotFoundMessage(candidate) {
+			return true
+		}
+	}
+	return isUpstreamModelNotFoundError(http.StatusNotFound, respBody)
+}
+
+func isExplicitEndpointNotFoundMessage(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	for _, phrase := range []string{
+		"invalid url",
+		"unknown request url",
+		"endpoint not found",
+		"route not found",
+		"path not found",
+		"page not found",
+		"cannot post ",
+		"no route",
+		"unsupported endpoint",
+		"unknown endpoint",
+		"unknown path",
+		"not found: /",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOpenAIModelOrResourceNotFoundMessage(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	if isOpenAIModelAvailabilityOrMissingMessage(lower) {
+		return true
+	}
+	if strings.HasPrefix(lower, "model:") {
+		return true
+	}
+	for _, phrase := range []string{
+		"no available channel",
+		"no available account",
+		"no configured account",
+		"无可用渠道",
+		"无可用账号",
+		"模型不存在",
+		"不支持该模型",
+		"不支持此模型",
+		"未找到模型",
+		"找不到模型",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	if (strings.Contains(lower, "previous response") || strings.Contains(lower, "previous_response_id")) &&
+		(strings.Contains(lower, "not found") || strings.Contains(lower, "does not exist")) {
+		return true
+	}
+	for _, prefix := range []string{
+		"response ",
+		"the response ",
+		"item ",
+		"the item ",
+		"conversation ",
+		"the conversation ",
+		"file ",
+		"the file ",
+		"container ",
+		"the container ",
+		"prompt ",
+		"the prompt ",
+		"vector store ",
+		"the vector store ",
+		"deployment ",
+		"the deployment ",
+	} {
+		if strings.HasPrefix(lower, prefix) &&
+			(strings.Contains(lower, "not found") || strings.Contains(lower, "does not exist")) {
+			return true
+		}
+	}
+	return false
+}
+
 // decideResponsesProbeSupport 依据探测响应判定上游 /v1/responses 是否真正可用于
 // 携带工具的请求。
 //
-//   - 404 / 405：端点不存在 → false
-//   - 其他非 2xx（401/403/422/5xx 等）：端点存在,但本次无法判定工具能力
-//     （鉴权/校验/瞬时故障）→ 保守按 true,保持既有"端点存在即支持"行为
+//   - 404 / 405（端点不存在；不含已有 /v1/responses 端点返回的模型/资源 404）→ false
+//   - 其他非 2xx（401/403/422/5xx 及模型不存在 404 等）：端点存在,但本次无法判定工具能力
+//     （鉴权/校验/瞬时故障/模型缺失）→ 保守按 true,保持既有"端点存在即支持"行为
 //   - 2xx：探测以 tool_choice=required 强制工具调用,响应必须含 function_call
 //     输出项才算真正可用;否则(如火山方舟 coding/v3 × kimi-k2.6 仅回 reasoning)
 //     判为 false,使网关改走 /v1/chat/completions 直转路径。
 func decideResponsesProbeSupport(status int, body []byte) bool {
-	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+	if isResponsesEndpointUnsupportedHTTPResponse(status, "", body) {
 		return false
 	}
 	if status < 200 || status >= 300 {
