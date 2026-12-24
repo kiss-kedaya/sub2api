@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -168,6 +169,9 @@ type endpointHealthTracker struct {
 	bestHeadAt time.Time
 	tagStates  map[string]map[string]*tagHeadState
 	bestTags   map[string]bestTagState
+	// fallbackCursor rotates the starting point of bounded observation windows
+	// so a fixed-size prefix of a stable latency order cannot starve later peers.
+	fallbackCursor atomic.Uint64
 }
 
 func newEndpointHealthTracker() *endpointHealthTracker {

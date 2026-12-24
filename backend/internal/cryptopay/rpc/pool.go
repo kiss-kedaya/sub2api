@@ -183,6 +183,18 @@ func (p *Pool) OrderedEndpoints() ([]string, error) {
 	return health.orderByLatency(candidates), nil
 }
 
+// NextFallbackRotation returns a rotating offset in [0,n) shared by every
+// snapshot of this pool. Bounded observation searches (receipt/block header
+// lookups) use it to vary the fixed-size window of fallback peers they try, so
+// a healthy peer behind persistently failing ones is reached on a later poll
+// instead of being starved by the same prefix every time.
+func (p *Pool) NextFallbackRotation(n int) int {
+	if p == nil || n <= 1 {
+		return 0
+	}
+	return int((p.healthTracker().fallbackCursor.Add(1) - 1) % uint64(n))
+}
+
 // PrimaryEndpoint returns the current fastest healthy endpoint without
 // mutating cooldown or probe state (falling back to the first configured
 // endpoint when all endpoints are cooling, or "" when unconfigured).

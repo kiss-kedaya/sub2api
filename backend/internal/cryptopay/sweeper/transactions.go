@@ -425,6 +425,31 @@ func observationAttempts(pool *rpc.Pool) int {
 	return n
 }
 
+// rotateFallbackPeers returns the fallback peers of ordered (excluding first)
+// starting at a rotating offset shared across observations. A fixed-size window
+// of a stable latency order would otherwise keep asking the same failing peers
+// and never reach a healthy peer later in the list. The first observation keeps
+// the latency order; later ones advance the start by one peer.
+func rotateFallbackPeers(ordered []string, first string, pool *rpc.Pool) []string {
+	peers := make([]string, 0, len(ordered))
+	for _, ep := range ordered {
+		if ep != first {
+			peers = append(peers, ep)
+		}
+	}
+	if len(peers) <= 1 {
+		return peers
+	}
+	offset := pool.NextFallbackRotation(len(peers))
+	if offset <= 0 {
+		return peers
+	}
+	out := make([]string, 0, len(peers))
+	out = append(out, peers[offset:]...)
+	out = append(out, peers[:offset]...)
+	return out
+}
+
 // Durable phrases for an observation that is not (yet) a confirmation. Both are
 // recognised by rpc.SafeRecordedError, so a payment record keeps the reason
 // instead of collapsing it into the generic operation sentence.
@@ -492,12 +517,11 @@ func readReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string) (recei
 	// tried bounds the DISTINCT endpoints asked, counting the initial
 	// CallEndpoint and every peer that errored: otherwise an all-failing pool is
 	// scanned end to end on every poll instead of stopping at maxObservationAttempts.
+	// The window rotates across observations so a healthy peer behind
+	// persistently failing ones is still reached on a later poll.
 	tried := 1
 	var lastErr error
-	for _, ep := range ordered {
-		if ep == firstEP {
-			continue
-		}
+	for _, ep := range rotateFallbackPeers(ordered, firstEP, pool) {
 		if tried >= attempts {
 			break
 		}
@@ -566,14 +590,13 @@ func canonicalBlock(ctx context.Context, pool *rpc.Pool, chain, hash string, rec
 	}
 	// tried bounds the DISTINCT endpoints asked, counting the initial
 	// CallEndpoint and every peer that errored, so an all-failing pool stops at
-	// maxObservationAttempts instead of being scanned end to end.
+	// maxObservationAttempts instead of being scanned end to end. The window
+	// rotates across observations so a healthy peer behind persistently failing
+	// ones is still reached on a later poll.
 	tried := 1
 	var lastErr error
 	var mismatchRaw []byte
-	for _, ep := range ordered {
-		if ep == firstEP {
-			continue
-		}
+	for _, ep := range rotateFallbackPeers(ordered, firstEP, pool) {
 		if tried >= attempts {
 			break
 		}

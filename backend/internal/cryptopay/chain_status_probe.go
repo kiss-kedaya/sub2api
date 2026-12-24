@@ -340,6 +340,43 @@ func (m *chainMonitor) probeAdaptive(
 		failoverWG.Wait()
 	}
 
+	// Foreground requests: a cached backup probe (up to backupProbeTTL old) may
+	// claim a higher head than the live primary. Re-probe those backups live and
+	// use the fresh observation instead of letting the stale number either
+	// inflate the reported chain head or, once excluded, hide a real backlog.
+	if !backgroundTick {
+		var liveBest uint64
+		haveLiveBest := false
+		for i, p := range probes {
+			if fresh[i] && !p.CachedBehind && p.HasHead && !p.WrongChain {
+				if !haveLiveBest || p.Head > liveBest {
+					liveBest, haveLiveBest = p.Head, true
+				}
+			}
+		}
+		if haveLiveBest {
+			var ahead []int
+			for i, p := range probes {
+				if !fresh[i] && p.CachedBehind && p.HasHead && !p.WrongChain && p.Head > liveBest {
+					ahead = append(ahead, i)
+				}
+			}
+			if len(ahead) > 0 {
+				var aheadWG sync.WaitGroup
+				for _, idx := range ahead {
+					aheadWG.Add(1)
+					go func(i int) {
+						defer aheadWG.Done()
+						probes[i] = m.probeNodeForChainOpts(chain, endpoints[i], wantChainID, false)
+						fresh[i] = true
+						chainProbed[i] = true
+					}(idx)
+				}
+				aheadWG.Wait()
+			}
+		}
+	}
+
 	// Compute the fresh best head so newly probed nodes record their real
 	// ObservedBehind for future lazy-backup reuse.
 	var freshBest uint64
