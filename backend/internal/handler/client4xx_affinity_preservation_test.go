@@ -647,9 +647,9 @@ func TestOpenAIResponses_ModelNotFoundRetryPreservesMainSessionBinding(t *testin
 				h.Responses,
 			)
 			require.Equal(t, http.StatusOK, recMissing.Code, recMissing.Body.String())
-			// A /v1/responses 404 first falls back to Chat Completions on A, then
-			// the model-missing failover retries the current request on B.
-			require.Equal(t, []int64{1001, 1001, 1001, 1002}, upstream.recordedAccounts(),
+			// A /v1/responses 404 model_not_found skips bogus Chat Completions fallback on A
+			// and immediately fails over the current request to B.
+			require.Equal(t, []int64{1001, 1001, 1002}, upstream.recordedAccounts(),
 				"current request must still retry the missing-model account on the next account")
 			require.Zero(t, cache.invalidationCount(), "model_not_found must not invalidate session affinity")
 			require.Empty(t, cache.failedForUser(groupID, key.UserID), "model_not_found must not write upstream_failed_user")
@@ -672,7 +672,7 @@ func TestOpenAIResponses_ModelNotFoundRetryPreservesMainSessionBinding(t *testin
 				h.Responses,
 			)
 			require.Equal(t, http.StatusOK, recMainAgain.Code)
-			require.Equal(t, []int64{1001, 1001, 1001, 1002, 1001}, upstream.recordedAccounts())
+			require.Equal(t, []int64{1001, 1001, 1002, 1001}, upstream.recordedAccounts())
 			require.Equal(t, slotCache.accountAcquired.Load(), slotCache.accountReleased.Load())
 		})
 	}
