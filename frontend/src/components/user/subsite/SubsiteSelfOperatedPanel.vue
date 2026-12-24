@@ -223,6 +223,17 @@
                 </UBadge>
               </div>
               <p v-if="row.description" class="mt-0.5 text-xs text-muted">{{ row.description }}</p>
+              <div v-if="row.ccs_preferred_model" class="mt-1">
+                <UBadge
+                  color="primary"
+                  variant="subtle"
+                  size="xs"
+                  class="max-w-full font-mono"
+                  :data-testid="`self-operated-group-ccs-preferred-model-badge-${row.id}`"
+                >
+                  {{ t('subsiteAdmin.pricing.ccsPreferredModelBadge', { model: row.ccs_preferred_model }) }}
+                </UBadge>
+              </div>
             </div>
           </template>
 
@@ -598,13 +609,53 @@
           :label="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelLabel')"
           :description="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelHint')"
         >
-          <UInput
-            v-model="groupForm.ccs_preferred_model"
-            class="w-full font-mono"
-            maxlength="128"
-            data-testid="self-operated-group-ccs-preferred-model-input"
-            :placeholder="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelPlaceholder')"
-          />
+          <div class="space-y-2">
+            <div class="flex items-center gap-2">
+              <UInput
+                v-model="groupForm.ccs_preferred_model"
+                class="min-w-0 flex-1 font-mono"
+                maxlength="128"
+                data-testid="self-operated-group-ccs-preferred-model-input"
+                :placeholder="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelPlaceholder')"
+              />
+              <UButton
+                v-if="editingGroup && groupForm.ccs_preferred_model.trim()"
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="subtle"
+                :label="t('subsiteAdmin.pricing.ccsPreferredModelClear')"
+                data-testid="self-operated-group-ccs-preferred-model-clear"
+                @click="groupForm.ccs_preferred_model = ''"
+              />
+            </div>
+            <div
+              v-if="editingGroup && ccsModelCandidates.length > 0"
+              class="space-y-1.5 rounded-lg border border-default bg-default/70 p-2.5"
+              data-testid="self-operated-group-ccs-preferred-model-picker"
+            >
+              <span class="block text-[11px] font-medium text-muted">
+                {{ t('subsiteAdmin.pricing.ccsPreferredModelQuickPickLabel') }}
+              </span>
+              <div class="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                <button
+                  v-for="candidate in ccsModelCandidates"
+                  :key="candidate"
+                  type="button"
+                  class="inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs transition-colors"
+                  :class="
+                    groupForm.ccs_preferred_model.trim() === candidate
+                      ? 'border-primary/50 bg-primary/15 text-primary'
+                      : 'border-default bg-elevated/60 text-default hover:border-primary/40 hover:text-highlighted'
+                  "
+                  :data-testid="`self-operated-pick-ccs-preferred-model-${candidate}`"
+                  @click="groupForm.ccs_preferred_model = candidate"
+                >
+                  {{ candidate }}
+                </button>
+              </div>
+            </div>
+          </div>
         </UFormField>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1191,6 +1242,50 @@ const sortModalOpen = ref(false)
 const editingGroup = ref<SubsiteSelfOperatedGroup | null>(null)
 const editingGroupHasSortOrder = ref(false)
 const initialGroupSortOrderInput = ref('0')
+const ccsModelCandidates = ref<string[]>([])
+let ccsModelCandidatesSeq = 0
+
+function normalizeModelCandidates(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    const trimmed = String(item ?? '').trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function resetCcsModelCandidates() {
+  ccsModelCandidatesSeq++
+  ccsModelCandidates.value = []
+}
+
+async function loadCcsModelCandidates(groupId: number) {
+  const reqSeq = ++ccsModelCandidatesSeq
+  ccsModelCandidates.value = []
+  if (typeof subsiteAdminAPI.listGroupModels !== 'function') {
+    return
+  }
+  try {
+    const res = await subsiteAdminAPI.listGroupModels(groupId)
+    if (reqSeq !== ccsModelCandidatesSeq) return
+    ccsModelCandidates.value = normalizeModelCandidates(res?.models)
+  } catch {
+    if (reqSeq !== ccsModelCandidatesSeq) return
+    ccsModelCandidates.value = []
+  }
+}
+
+watch(groupDialogOpen, (open) => {
+  if (!open) {
+    resetCcsModelCandidates()
+  }
+})
 const groupForm = reactive({
   name: '',
   description: '',
@@ -1599,6 +1694,7 @@ function openSortModal() {
 
 function openCreateGroupDialog() {
   editingGroup.value = null
+  resetCcsModelCandidates()
   groupForm.name = ''
   groupForm.description = ''
   groupForm.ccs_preferred_model = ''
@@ -1639,6 +1735,7 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.allow_messages_dispatch = Boolean(group.allow_messages_dispatch)
   groupForm.media_pricing = groupToMediaPricingForm(group)
   groupDialogOpen.value = true
+  void loadCcsModelCandidates(group.id)
 }
 
 async function handleSaveGroup() {
@@ -2048,6 +2145,7 @@ async function confirmBatchOperation() {
 
 onUnmounted(() => {
   bindDialogRequestToken++
+  ccsModelCandidatesSeq++
   if (groupsSearchTimer) {
     clearTimeout(groupsSearchTimer)
     groupsSearchTimer = null

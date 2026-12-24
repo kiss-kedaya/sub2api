@@ -122,13 +122,23 @@
             :class="{ 'settings-tab-hidden': activeTab !== 'email' }"
           />
 
-          <!-- Tab: Backup -->
-          <div v-if="activeTab === 'backup'" id="settings-backup">
+          <!-- Tab: Backup (kept mounted once visited so BackupSettings preserves drafts & avoids re-fetching 5 APIs) -->
+          <div
+            v-if="visitedTabs.has('backup')"
+            v-show="activeTab === 'backup'"
+            id="settings-backup"
+            :class="{ 'settings-tab-hidden': activeTab !== 'backup' }"
+          >
             <BackupSettings />
           </div>
 
-          <!-- Tab: Appearance (site theme; the panel loads and saves on its own) -->
-          <div v-if="activeTab === 'appearance'" data-testid="settings-appearance">
+          <!-- Tab: Appearance (kept mounted once visited so ThemeCustomizer preserves live preview & unsaved drafts) -->
+          <div
+            v-if="visitedTabs.has('appearance')"
+            v-show="activeTab === 'appearance'"
+            data-testid="settings-appearance"
+            :class="{ 'settings-tab-hidden': activeTab !== 'appearance' }"
+          >
             <ThemeCustomizer />
           </div>
         </div>

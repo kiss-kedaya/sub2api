@@ -21,8 +21,8 @@
               class="w-56 sm:w-64"
               @update:model-value="handleSearch"
             />
-            <Select v-model="filters.type" :options="filterTypeOptions" class="w-36" @change="loadCodes" />
-            <Select v-model="filters.status" :options="filterStatusOptions" class="w-36" @change="loadCodes" />
+            <Select v-model="filters.type" :options="filterTypeOptions" class="w-36" @change="handleFilterChange" />
+            <Select v-model="filters.status" :options="filterStatusOptions" class="w-36" @change="handleFilterChange" />
           </template>
           <template #right>
             <UButton
@@ -777,6 +777,10 @@ const fetchCodes = async (silent = false) => {
   const currentController = new AbortController()
   abortController = currentController
   const cacheGen = getViewCacheGeneration()
+  const wasDefaultQuery = isDefaultRedeemQuery()
+  const requestedPageSize = pagination.page_size
+  const requestedSortBy = sortState.sort_by
+  const requestedSortOrder = sortState.sort_order
   const isSilent = silent === true && hasLoadedOnce.value
   if (!isSilent) {
     loading.value = true
@@ -793,21 +797,26 @@ const fetchCodes = async (silent = false) => {
         }
       )
     )
-    if (!response || currentController.signal.aborted || !isViewCacheGenerationCurrent(cacheGen)) {
+    if (
+      !response ||
+      currentController.signal.aborted ||
+      abortController !== currentController ||
+      !isViewCacheGenerationCurrent(cacheGen)
+    ) {
       return
     }
     codes.value = response.items
     pagination.total = response.total
     pagination.pages = response.pages
     hasLoadedOnce.value = true
-    if (isDefaultRedeemQuery()) {
+    if (wasDefaultQuery) {
       setViewCache<AdminRedeemInitCache>(REDEEM_CACHE_KEY, {
         items: response.items,
         total: response.total,
         pages: response.pages,
-        pageSize: pagination.page_size,
-        sortBy: sortState.sort_by,
-        sortOrder: sortState.sort_order
+        pageSize: requestedPageSize,
+        sortBy: requestedSortBy,
+        sortOrder: requestedSortOrder
       }, { generation: cacheGen })
     }
   } catch (error: any) {
@@ -831,6 +840,11 @@ const fetchCodes = async (silent = false) => {
 }
 
 const loadCodes = () => fetchCodes(false)
+
+const handleFilterChange = () => {
+  pagination.page = 1
+  loadCodes()
+}
 
 let searchTimeout: ReturnType<typeof setTimeout>
 const handleSearch = () => {

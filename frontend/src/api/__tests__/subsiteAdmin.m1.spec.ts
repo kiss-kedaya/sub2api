@@ -3,6 +3,7 @@ import {
   batchUpdateAnnouncements,
   duplicateSelfOperatedAccount,
   duplicateSelfOperatedGroup,
+  getOverview,
   searchUsageApiKeys,
   searchUsageUsers,
   type BatchSubsiteAnnouncementsRequest,
@@ -97,5 +98,29 @@ describe('subsiteAdmin M1 API contracts', () => {
       'Idempotency-Key'
     ]
     expect(groupKey).toContain('self-operated-group-duplicate-81-')
+  })
+
+  it('defaults getOverview timezone to browser IANA timezone, supports override, and omits blank timezone', async () => {
+    const resolvedTz = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim()
+    getMock.mockResolvedValueOnce({ data: { subsite: { id: 1 } } })
+    await getOverview()
+    expect(getMock).toHaveBeenLastCalledWith('/subsite-admin/overview', {
+      params: resolvedTz ? { timezone: resolvedTz } : undefined,
+      silentStepUp: undefined,
+    })
+
+    getMock.mockResolvedValueOnce({ data: { subsite: { id: 1 } } })
+    await getOverview({ silentStepUp: true, timezone: 'America/New_York' })
+    expect(getMock).toHaveBeenLastCalledWith('/subsite-admin/overview', {
+      params: { timezone: 'America/New_York' },
+      silentStepUp: true,
+    })
+
+    getMock.mockResolvedValueOnce({ data: { subsite: { id: 1 } } })
+    await getOverview({ timezone: '   ' })
+    expect(getMock).toHaveBeenLastCalledWith('/subsite-admin/overview', {
+      params: undefined,
+      silentStepUp: undefined,
+    })
   })
 })
