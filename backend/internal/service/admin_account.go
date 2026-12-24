@@ -729,6 +729,9 @@ func (s *adminServiceImpl) CreateAccount(ctx context.Context, input *CreateAccou
 	if err := ValidateAccountCircuitBreakerExtra(accountExtra); err != nil {
 		return nil, err
 	}
+	if err := ValidateCountTokensRateLimitFallbackExtra(accountExtra); err != nil {
+		return nil, err
+	}
 	delete(accountExtra, UpstreamBalancePauseExtraKey)
 	delete(accountExtra, UpstreamBalanceAlertStateExtraKey)
 	createInput := *input
@@ -912,6 +915,9 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 			return nil, err
 		}
 		if err := ValidateAccountCircuitBreakerExtra(normalizedExtra); err != nil {
+			return nil, err
+		}
+		if err := ValidateCountTokensRateLimitFallbackExtra(normalizedExtra); err != nil {
 			return nil, err
 		}
 		delete(normalizedExtra, UpstreamBalanceAlertStateExtraKey)
@@ -1450,6 +1456,9 @@ func (s *adminServiceImpl) UpdateAccountExtra(ctx context.Context, id int64, upd
 	if err := ValidateAccountCircuitBreakerExtra(updates); err != nil {
 		return err
 	}
+	if err := ValidateCountTokensRateLimitFallbackExtra(updates); err != nil {
+		return err
+	}
 	if err := ValidateUpstreamBalanceAlertExtra(updates); err != nil {
 		return err
 	}
@@ -1523,6 +1532,9 @@ func (s *adminServiceImpl) BulkUpdateAccounts(ctx context.Context, input *BulkUp
 		return nil, err
 	}
 	if err := ValidateAccountCircuitBreakerExtra(input.Extra); err != nil {
+		return nil, err
+	}
+	if err := ValidateCountTokensRateLimitFallbackExtra(input.Extra); err != nil {
 		return nil, err
 	}
 	if err := ValidateUpstreamBalanceAlertExtra(input.Extra); err != nil {

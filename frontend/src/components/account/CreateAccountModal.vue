@@ -1486,6 +1486,7 @@
                 v-model:open-a-i-image-size-tiers="openAIImageSizeTiers"
                 v-model:anthropic-passthrough-enabled="anthropicPassthroughEnabled"
                 v-model:anthropic-a-p-i-key-auth-scheme="anthropicAPIKeyAuthScheme"
+                v-model:anthropic-count-tokens-fallback-mode="anthropicCountTokensFallbackMode"
                 v-model:web-search-emulation-mode="webSearchEmulationMode"
                 v-model:codex-c-l-i-only-enabled="codexCLIOnlyEnabled"
                 v-model:codex-c-l-i-only-app-server-enabled="codexCLIOnlyAppServerEnabled"
@@ -1926,6 +1927,7 @@ import {
   useOpenAIEndpointCapabilities,
   useTempUnschedForm,
   type AnthropicAPIKeyAuthScheme,
+  type AnthropicCountTokensFallbackMode,
   type CodexFingerprintMode
 } from '@/components/account/sections/useAccountFormPayload'
 import { adminAPI } from '@/api/admin'
@@ -2736,6 +2738,7 @@ const codexFingerprintMode = ref<CodexFingerprintMode>('off')
 const codexVideoReadBridgeMode = ref<OpenAIVideoReadBridgeMode>('auto')
 const anthropicPassthroughEnabled = ref(false)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
+const anthropicCountTokensFallbackMode = ref<AnthropicCountTokensFallbackMode>('off')
 const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
 
@@ -3195,6 +3198,7 @@ watch(
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
       anthropicAPIKeyAuthScheme.value = 'x_api_key'
+      anthropicCountTokensFallbackMode.value = 'off'
       webSearchEmulationMode.value = 'default'
     }
     // 请求头覆写为平台相关配置（常用头集合不同），切换平台时清空，
@@ -3227,6 +3231,7 @@ watch(
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
       anthropicAPIKeyAuthScheme.value = 'x_api_key'
+      anthropicCountTokensFallbackMode.value = 'off'
       webSearchEmulationMode.value = 'default'
     }
   }
@@ -3545,6 +3550,7 @@ const resetForm = () => {
   codexVideoReadBridgeMode.value = 'auto'
   anthropicPassthroughEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
+  anthropicCountTokensFallbackMode.value = 'off'
   webSearchEmulationMode.value = 'default'
   // Reset quota control state
   resetAnthropicOAuthQuotaState(oauthQuota)
@@ -3711,6 +3717,11 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
     extra.anthropic_apikey_auth_scheme = 'authorization_bearer'
   } else {
     delete extra.anthropic_apikey_auth_scheme
+  }
+  if (anthropicCountTokensFallbackMode.value === 'off') {
+    delete extra.count_tokens_rate_limit_fallback
+  } else {
+    extra.count_tokens_rate_limit_fallback = anthropicCountTokensFallbackMode.value
   }
   if (webSearchEmulationMode.value === 'default') {
     delete extra.web_search_emulation

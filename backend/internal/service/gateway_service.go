@@ -975,6 +975,10 @@ type GatewayService struct {
 	// asyncSessionWrites offloads best-effort sticky session bindings/TTL
 	// refreshes and failed-affinity writes in production Wire bootstrap.
 	asyncSessionWrites gatewayAsyncWritePool
+
+	// countTokensRateLimit tracks short per-account cooldowns exclusively for
+	// /v1/messages/count_tokens 429 fallback modes; never affects /v1/messages.
+	countTokensRateLimit countTokensRateLimitGuard
 }
 
 // EnableAsyncSessionWrites starts the bounded background pool for best-effort

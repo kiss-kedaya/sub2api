@@ -1001,6 +1001,7 @@
             v-model:open-a-i-image-size-tiers="openAIImageSizeTiers"
             v-model:anthropic-passthrough-enabled="anthropicPassthroughEnabled"
             v-model:anthropic-a-p-i-key-auth-scheme="anthropicAPIKeyAuthScheme"
+            v-model:anthropic-count-tokens-fallback-mode="anthropicCountTokensFallbackMode"
             v-model:web-search-emulation-mode="webSearchEmulationMode"
             v-model:codex-c-l-i-only-enabled="codexCLIOnlyEnabled"
             v-model:codex-c-l-i-only-app-server-enabled="codexCLIOnlyAppServerEnabled"
@@ -1352,6 +1353,7 @@ import {
   useOpenAIEndpointCapabilities,
   useTempUnschedForm,
   type AnthropicAPIKeyAuthScheme,
+  type AnthropicCountTokensFallbackMode,
   type CodexFingerprintMode
 } from '@/components/account/sections/useAccountFormPayload'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -2208,6 +2210,7 @@ type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 const anthropicPassthroughEnabled = ref(false)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
+const anthropicCountTokensFallbackMode = ref<AnthropicCountTokensFallbackMode>('off')
 const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
 const {
@@ -2900,6 +2903,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
+  anthropicCountTokensFallbackMode.value = 'off'
   webSearchEmulationMode.value = 'default'
   if (newAccount.platform === 'openai' && (newAccount.type === 'oauth' || newAccount.type === 'setup-token' || newAccount.type === 'apikey')) {
     openaiPassthroughEnabled.value = extra?.openai_passthrough === true || extra?.openai_oauth_passthrough === true
@@ -2999,6 +3003,11 @@ const syncFormFromAccount = (newAccount: Account | null) => {
     anthropicAPIKeyAuthScheme.value = extra?.anthropic_apikey_auth_scheme === 'authorization_bearer'
       ? 'authorization_bearer'
       : 'x_api_key'
+    const ctFallback = extra?.count_tokens_rate_limit_fallback
+    anthropicCountTokensFallbackMode.value =
+      ctFallback === 'local_estimate' || ctFallback === 'return_404' || ctFallback === 'local_only'
+        ? ctFallback
+        : 'off'
     // 三态：string "default"/"enabled"/"disabled"，向后兼容旧 bool
     const wsVal = extra?.web_search_emulation
     if (wsVal === 'enabled' || wsVal === 'disabled') {
@@ -4097,6 +4106,11 @@ const handleSubmit = async () => {
         newExtra.anthropic_apikey_auth_scheme = 'authorization_bearer'
       } else {
         delete newExtra.anthropic_apikey_auth_scheme
+      }
+      if (anthropicCountTokensFallbackMode.value === 'off') {
+        delete newExtra.count_tokens_rate_limit_fallback
+      } else {
+        newExtra.count_tokens_rate_limit_fallback = anthropicCountTokensFallbackMode.value
       }
       if (webSearchEmulationMode.value === 'default') {
         delete newExtra.web_search_emulation
