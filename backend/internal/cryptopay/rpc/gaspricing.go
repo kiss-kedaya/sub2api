@@ -193,3 +193,113 @@ func (p *Pool) clearGasPriceCache() {
 	defer p.gasMu.Unlock()
 	p.gasAt, p.gasValue = time.Time{}, nil
 }
+
+// EIP1559FeeQuote holds split EIP-1559 fee parameters.
+// When BaseFee > 0 (EIP-1559 chains such as Ethereum, Polygon, Plasma, L2s),
+// TipCap is the bounded priority fee and FeeCap = max(2*BaseFee + TipCap, floor).
+// When BaseFee == 0 (legacy gasPrice chains such as BSC), TipCap == FeeCap == gasPrice.
+type EIP1559FeeQuote struct {
+	BaseFee *big.Int
+	TipCap  *big.Int
+	FeeCap  *big.Int
+}
+
+func priorityFeeBounds(chainID uint64) (minTip, maxTip *big.Int) {
+	switch chainID {
+	case 1: // Ethereum mainnet
+		return big.NewInt(100_000_000), big.NewInt(10 * weiPerGwei) // 0.1 .. 10 gwei
+	case 137: // Polygon PoS (bor requires >= 25-30 gwei tip)
+		return big.NewInt(25 * weiPerGwei), big.NewInt(200 * weiPerGwei)
+	case 9745: // Plasma
+		return big.NewInt(100_000_000), big.NewInt(10 * weiPerGwei)
+	case 42161, 8453, 196: // Arbitrum, Base, X Layer
+		return big.NewInt(1_000_000), big.NewInt(5 * weiPerGwei) // 0.001 .. 5 gwei
+	default:
+		return big.NewInt(100_000_000), big.NewInt(10 * weiPerGwei)
+	}
+}
+
+func decodeNonNegativeQuantity(result json.RawMessage) (*big.Int, error) {
+	var raw string
+	if err := json.Unmarshal(result, &raw); err != nil {
+		return nil, &Failure{Kind: "response"}
+	}
+	if raw == "" || strings.HasPrefix(raw, "-") {
+		return nil, &Failure{Kind: "response"}
+	}
+	value, err := hexutil.DecodeBig(raw)
+	if err != nil || value.Sign() < 0 {
+		return nil, &Failure{Kind: "response"}
+	}
+	return value, nil
+}
+
+func (p *Pool) latestBaseFee(ctx context.Context) (*big.Int, bool, error) {
+	result, err := p.Call(ctx, "eth_getBlockByNumber", []any{"latest", false})
+	if err != nil {
+		return nil, false, err
+	}
+	var header struct {
+		BaseFeePerGas string `json:"baseFeePerGas"`
+	}
+	if err := json.Unmarshal(result, &header); err != nil {
+		return nil, false, &Failure{Kind: "response"}
+	}
+	raw := strings.TrimSpace(header.BaseFeePerGas)
+	if raw == "" {
+		return big.NewInt(0), false, nil
+	}
+	val, err := hexutil.DecodeBig(raw)
+	if err != nil || val.Sign() < 0 {
+		return nil, false, &Failure{Kind: "response"}
+	}
+	return val, val.Sign() > 0, nil
+}
+
+// EIP1559FeeQuote computes split EIP-1559 fees using latest block baseFeePerGas
+// and eth_maxPriorityFeePerGas (clamped to safe per-chain bounds). On chains
+// with baseFee == 0 (such as BSC), it falls back to GasPrice for both TipCap
+// and FeeCap so no unnecessary overpayment occurs.
+func (p *Pool) EIP1559FeeQuote(ctx context.Context) (EIP1559FeeQuote, error) {
+	chainID := p.chainID.Load()
+	floor := GasPriceFloor(chainID)
+	baseFee, hasEIP1559, baseErr := p.latestBaseFee(ctx)
+	if baseErr == nil && hasEIP1559 {
+		minTip, maxTip := priorityFeeBounds(chainID)
+		tip := new(big.Int).Set(minTip)
+		if rawTip, tipErr := p.Call(ctx, "eth_maxPriorityFeePerGas", nil); tipErr == nil {
+			if decoded, decErr := decodeNonNegativeQuantity(rawTip); decErr == nil {
+				tip = decoded
+			}
+		}
+		if tip.Cmp(minTip) < 0 {
+			tip = new(big.Int).Set(minTip)
+		}
+		if tip.Cmp(maxTip) > 0 {
+			tip = new(big.Int).Set(maxTip)
+		}
+		feeCap := new(big.Int).Add(new(big.Int).Mul(baseFee, big.NewInt(2)), tip)
+		if feeCap.Cmp(floor) < 0 {
+			feeCap = new(big.Int).Set(floor)
+		}
+		if feeCap.Cmp(tip) < 0 {
+			feeCap = new(big.Int).Set(tip)
+		}
+		if baseFee.BitLen() <= 250 && tip.BitLen() <= 256 && feeCap.BitLen() <= 256 {
+			return EIP1559FeeQuote{
+				BaseFee: new(big.Int).Set(baseFee),
+				TipCap:  tip,
+				FeeCap:  feeCap,
+			}, nil
+		}
+	}
+	gasPrice, err := p.GasPrice(ctx)
+	if err != nil {
+		return EIP1559FeeQuote{}, err
+	}
+	return EIP1559FeeQuote{
+		BaseFee: big.NewInt(0),
+		TipCap:  new(big.Int).Set(gasPrice),
+		FeeCap:  new(big.Int).Set(gasPrice),
+	}, nil
+}

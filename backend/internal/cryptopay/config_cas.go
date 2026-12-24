@@ -29,6 +29,10 @@ func LoadConfigForUpdate(ctx context.Context, store SettingStore) (cfg CryptoCon
 	}
 	raw, err := atomicStore.GetCryptoSettingUncached(ctx, SettingKeyCryptoConfig)
 	if errors.Is(err, ErrSettingNotFound) {
+		if ForwarderEnvPinned() {
+			cfg, err = normalizeConfig(DefaultCryptoConfig(), true)
+			return cfg, nil, err
+		}
 		return DefaultCryptoConfig(), nil, nil
 	}
 	if err != nil {

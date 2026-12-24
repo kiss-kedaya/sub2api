@@ -23,5 +23,9 @@ func (s *Service) ImportHotMnemonic(ctx context.Context, mnemonic string) error 
 	if wallet == nil {
 		return errors.New("wallet unavailable")
 	}
+	// Always recheck on return (including post-commit refreshContents or
+	// ambiguous-commit errors) so a conflicting or unverifiable hot wallet
+	// immediately revokes the Mode 3 operator signer.
+	defer s.recheckForwarderHotWalletConflict()
 	return wallet.ImportHotMnemonic(ctx, mnemonic)
 }

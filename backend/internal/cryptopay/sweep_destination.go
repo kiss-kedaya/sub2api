@@ -22,10 +22,26 @@ import (
 // settings database read-only; it makes the substitution loud and refuse to
 // persist through the normal config API.
 type SweepDestinationLock struct {
-	EVM            string    `json:"evm,omitempty"`
-	Solana         string    `json:"solana,omitempty"`
-	LockedAt       time.Time `json:"locked_at"`
-	LockedByUserID int64     `json:"locked_by_user_id,omitempty"`
+	EVM                   string                `json:"evm,omitempty"`
+	Solana                string                `json:"solana,omitempty"`
+	ForwarderEnabled      *bool                 `json:"forwarder_enabled,omitempty"`
+	ForwarderTreasury     string                `json:"forwarder_treasury,omitempty"`
+	ForwarderHubAddresses map[string]string     `json:"forwarder_hub_addresses,omitempty"`
+	ForwarderInitCodeHash string                `json:"forwarder_init_code_hash,omitempty"`
+	ForwarderRetiredHubs  []RetiredForwarderHub `json:"forwarder_retired_hubs,omitempty"`
+	LockedAt              time.Time             `json:"locked_at"`
+	LockedByUserID        int64                 `json:"locked_by_user_id,omitempty"`
+}
+
+func (l *SweepDestinationLock) hasForwarderPin() bool {
+	if l == nil {
+		return false
+	}
+	return l.ForwarderEnabled != nil ||
+		strings.TrimSpace(l.ForwarderTreasury) != "" ||
+		len(l.ForwarderHubAddresses) > 0 ||
+		strings.TrimSpace(l.ForwarderInitCodeHash) != "" ||
+		len(l.ForwarderRetiredHubs) > 0
 }
 
 // SweepDestination is the pair of destination addresses currently in force.
@@ -58,7 +74,7 @@ func (l *SweepDestinationLock) Destination() SweepDestination {
 // Active reports whether the lock pins anything. A config saved before this
 // field existed, or before a destination was set, has no lock.
 func (l *SweepDestinationLock) Active() bool {
-	return l != nil && !l.Destination().Empty()
+	return l != nil && (!l.Destination().Empty() || l.hasForwarderPin())
 }
 
 // SweepDestination returns the destination currently configured for sweeps.
@@ -92,16 +108,131 @@ var errSweepDestinationInvalid = errors.BadRequest(
 	"归集目标地址格式无效",
 )
 
+// EVMForwarderProtectedFieldsEqual reports whether two EVMForwarderConfig
+// snapshots agree on the sweep-destination-critical fields: Enabled, Treasury,
+// HubAddresses, InitCodeHash, and RetiredHubs.
+func EVMForwarderProtectedFieldsEqual(a, b *EVMForwarderConfig) bool {
+	var aEnabled, bEnabled bool
+	var aTreasury, bTreasury string
+	var aInitHash, bInitHash string
+	var aHubs, bHubs map[string]string
+	var aRetired, bRetired []RetiredForwarderHub
+	if a != nil {
+		aEnabled = a.Enabled
+		aTreasury = strings.ToLower(strings.TrimSpace(a.Treasury))
+		aInitHash = strings.ToLower(strings.TrimSpace(a.InitCodeHash))
+		aHubs = a.HubAddresses
+		aRetired = a.RetiredHubs
+	}
+	if b != nil {
+		bEnabled = b.Enabled
+		bTreasury = strings.ToLower(strings.TrimSpace(b.Treasury))
+		bInitHash = strings.ToLower(strings.TrimSpace(b.InitCodeHash))
+		bHubs = b.HubAddresses
+		bRetired = b.RetiredHubs
+	}
+	return aEnabled == bEnabled &&
+		aTreasury == bTreasury &&
+		aInitHash == bInitHash &&
+		evmAddressMapEqual(aHubs, bHubs) &&
+		retiredForwarderHubsEqual(aRetired, bRetired)
+}
+
+func evmAllowedTokensEqual(a, b *EVMForwarderConfig) bool {
+	var ma, mb map[string][]string
+	if a != nil {
+		ma = a.AllowedTokens
+	}
+	if b != nil {
+		mb = b.AllowedTokens
+	}
+	norm := func(src map[string][]string) map[string]map[string]struct{} {
+		out := make(map[string]map[string]struct{}, len(src))
+		for k, list := range src {
+			chain := strings.ToLower(strings.TrimSpace(k))
+			set := make(map[string]struct{}, len(list))
+			for _, raw := range list {
+				if addr := strings.ToLower(strings.TrimSpace(raw)); addr != "" {
+					set[addr] = struct{}{}
+				}
+			}
+			if len(set) > 0 {
+				out[chain] = set
+			}
+		}
+		return out
+	}
+	na, nb := norm(ma), norm(mb)
+	if len(na) != len(nb) {
+		return false
+	}
+	for chain, setA := range na {
+		setB, ok := nb[chain]
+		if !ok || len(setA) != len(setB) {
+			return false
+		}
+		for addr := range setA {
+			if _, exists := setB[addr]; !exists {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // EnforceSweepDestinationLock reports ErrSweepDestinationLocked when cfg would
-// not persist the pinned destination. It is called on the normal config save
-// path only; the dedicated endpoint is the documented way to move it.
+// not persist the pinned destination (or pinned Mode 3 EVMForwarder fields).
+// It is called on the normal config save path and at sweep execution time.
+//
+// When process-level CRYPTO_FORWARDER_PIN_* env vars are active, the server
+// environment is strictly more authoritative than the DB SweepDestinationLock
+// for Mode 3 forwarder parameters (Treasury/HubAddresses/InitCodeHash/RetiredHubs),
+// so DB lock mismatches on those fields never deadlock env-driven rotation or
+// sweeps while Mode 1 hot_wallet_* remains strictly locked.
 func (cfg CryptoConfig) EnforceSweepDestinationLock() error {
 	lock := cfg.SweepDestinationLock
 	if !lock.Active() {
 		return nil
 	}
-	if !lock.Destination().Equal(cfg.SweepDestination()) {
+	if !lock.Destination().Empty() && !lock.Destination().Equal(cfg.SweepDestination()) {
 		return ErrSweepDestinationLocked
+	}
+	if lock.hasForwarderPin() && !ForwarderEnvPinned() {
+		pinned := &EVMForwarderConfig{
+			Treasury:     lock.ForwarderTreasury,
+			HubAddresses: lock.ForwarderHubAddresses,
+			InitCodeHash: lock.ForwarderInitCodeHash,
+			RetiredHubs:  lock.ForwarderRetiredHubs,
+		}
+		if lock.ForwarderEnabled != nil {
+			pinned.Enabled = *lock.ForwarderEnabled
+		}
+		if !EVMForwarderProtectedFieldsEqual(pinned, cfg.EVMForwarder) {
+			return ErrSweepDestinationLocked
+		}
+	}
+	return nil
+}
+
+// EnforceSweepDestinationLockForUpdate enforces the destination lock across a
+// config transition (existing -> merged) on the generic AdminUpdateConfig API.
+// Even when an existing lock pre-dates Mode 3 forwarder fields, mutating
+// EVMForwarder (Enabled, Treasury, HubAddresses, InitCodeHash, RetiredHubs)
+// while SweepDestinationLock is active is refused fail-closed UNLESS
+// CRYPTO_FORWARDER_PIN_* env pinning is active (in which case ValidateForwarderEnvPinMutation
+// already pins Treasury/HubAddresses/InitCodeHash/RetiredHubs at the process
+// layer while allowing 2FA-verified enabled/allowed_tokens switches).
+func EnforceSweepDestinationLockForUpdate(existing, merged CryptoConfig) error {
+	if err := merged.EnforceSweepDestinationLock(); err != nil {
+		return err
+	}
+	if ForwarderEnvPinned() {
+		return nil
+	}
+	if existing.SweepDestinationLock.Active() || merged.SweepDestinationLock.Active() {
+		if !EVMForwarderProtectedFieldsEqual(existing.EVMForwarder, merged.EVMForwarder) {
+			return ErrSweepDestinationLocked
+		}
 	}
 	return nil
 }
@@ -116,7 +247,37 @@ func normalizeSweepDestinationLock(cfg *CryptoConfig) error {
 	lock := *cfg.SweepDestinationLock
 	lock.EVM = strings.TrimSpace(lock.EVM)
 	lock.Solana = strings.TrimSpace(lock.Solana)
-	if lock.EVM == "" && lock.Solana == "" {
+	lock.ForwarderTreasury = strings.ToLower(strings.TrimSpace(lock.ForwarderTreasury))
+	lock.ForwarderInitCodeHash = strings.ToLower(strings.TrimSpace(lock.ForwarderInitCodeHash))
+	if lock.ForwarderEnabled != nil {
+		lock.ForwarderEnabled = boolPtr(*lock.ForwarderEnabled)
+	}
+	if len(lock.ForwarderHubAddresses) > 0 {
+		hubs := make(map[string]string, len(lock.ForwarderHubAddresses))
+		for rawChain, rawAddr := range lock.ForwarderHubAddresses {
+			chain := strings.ToLower(strings.TrimSpace(rawChain))
+			addr := strings.ToLower(strings.TrimSpace(rawAddr))
+			if addr == "" {
+				continue
+			}
+			if !IsEVMChain(chain) || !validEVMAddress(addr) {
+				return fmt.Errorf("crypto config: sweep_destination_lock.forwarder_hub_addresses[%q] is invalid", rawChain)
+			}
+			hubs[chain] = addr
+		}
+		if len(hubs) == 0 {
+			hubs = nil
+		}
+		lock.ForwarderHubAddresses = hubs
+	}
+	if len(lock.ForwarderRetiredHubs) > 0 {
+		normRetired, err := normalizeRetiredForwarderHubs(lock.ForwarderRetiredHubs, lock.ForwarderHubAddresses)
+		if err != nil {
+			return fmt.Errorf("crypto config: sweep_destination_lock.forwarder_retired_hubs invalid: %w", err)
+		}
+		lock.ForwarderRetiredHubs = normRetired
+	}
+	if lock.EVM == "" && lock.Solana == "" && !lock.hasForwarderPin() {
 		return fmt.Errorf("crypto config: sweep_destination_lock must pin at least one destination")
 	}
 	if lock.EVM != "" && !validEVMAddress(lock.EVM) {
@@ -124,6 +285,12 @@ func normalizeSweepDestinationLock(cfg *CryptoConfig) error {
 	}
 	if lock.Solana != "" && !validSolanaAddress(lock.Solana) {
 		return fmt.Errorf("crypto config: sweep_destination_lock.solana is not a valid Solana address")
+	}
+	if lock.ForwarderTreasury != "" && !validEVMAddress(lock.ForwarderTreasury) {
+		return fmt.Errorf("crypto config: sweep_destination_lock.forwarder_treasury is not a valid EVM address")
+	}
+	if lock.ForwarderInitCodeHash != "" && !validBytes32Hex(lock.ForwarderInitCodeHash) {
+		return fmt.Errorf("crypto config: sweep_destination_lock.forwarder_init_code_hash is not a valid 32-byte hex string")
 	}
 	if lock.LockedAt.IsZero() {
 		return fmt.Errorf("crypto config: sweep_destination_lock.locked_at must be set")
@@ -225,10 +392,12 @@ func ValidateSweepDestinationInput(destination SweepDestination) error {
 }
 
 // SweepDestinationUpdate is one verified operator request to change (or confirm)
-// the sweep destination. A nil field keeps the currently stored value.
+// the sweep destination (and optionally Mode 3 EVMForwarder parameters). A nil
+// field keeps the currently stored value.
 type SweepDestinationUpdate struct {
 	HotWalletEVM    *string
 	HotWalletSolana *string
+	EVMForwarder    *EVMForwarderConfig
 	ActorUserID     int64
 	Now             time.Time
 }
@@ -294,7 +463,7 @@ func UpdateSweepDestination(ctx context.Context, store SettingStore, update Swee
 	if store == nil {
 		return nil, fmt.Errorf("crypto config store is unavailable")
 	}
-	if update.HotWalletEVM == nil && update.HotWalletSolana == nil {
+	if update.HotWalletEVM == nil && update.HotWalletSolana == nil && update.EVMForwarder == nil {
 		return nil, errSweepDestinationRequired
 	}
 	if update.Now.IsZero() {
@@ -312,30 +481,66 @@ func UpdateSweepDestination(ctx context.Context, store SettingStore, update Swee
 	if update.HotWalletSolana != nil {
 		next.HotWalletSolana = strings.TrimSpace(*update.HotWalletSolana)
 	}
+	if update.EVMForwarder != nil {
+		if err := ValidateForwarderEnvPinMutation(existing.EVMForwarder, update.EVMForwarder, existing.Chains); err != nil {
+			return nil, err
+		}
+		fwd := cloneEVMForwarderConfig(update.EVMForwarder)
+		if fwd.AllowedTokens == nil && existing.EVMForwarder != nil && len(existing.EVMForwarder.AllowedTokens) > 0 {
+			fwd.AllowedTokens = cloneEVMForwarderConfig(existing.EVMForwarder).AllowedTokens
+		}
+		next.EVMForwarder = fwd
+		next, err = NormalizeConfig(next)
+		if err != nil {
+			return nil, errors.BadRequest("CRYPTO_CONFIG_INVALID", SanitizeConfigError(err))
+		}
+	}
 	current := next.SweepDestination()
-	if err := ValidateSweepDestinationInput(current); err != nil {
-		return nil, err
+	if update.HotWalletEVM != nil || update.HotWalletSolana != nil || !current.Empty() {
+		if err := ValidateSweepDestinationInput(current); err != nil {
+			return nil, err
+		}
 	}
 	previous := existing.SweepDestination()
 	lock := existing.SweepDestinationLock
-	lockMatches := lock.Active() && lock.Destination().Equal(current)
+	destMatchesLock := lock.Active() && lock.Destination().Equal(current)
+	fwdChanged := !EVMForwarderProtectedFieldsEqual(existing.EVMForwarder, next.EVMForwarder)
+	fwdTokensChanged := !evmAllowedTokensEqual(existing.EVMForwarder, next.EVMForwarder)
+	anyChanged := !previous.Equal(current) || fwdChanged || fwdTokensChanged
+	fwdMatchesLock := true
+	if update.EVMForwarder != nil {
+		if lock == nil || !lock.hasForwarderPin() {
+			fwdMatchesLock = false
+		} else {
+			pinned := &EVMForwarderConfig{
+				Treasury:     lock.ForwarderTreasury,
+				HubAddresses: lock.ForwarderHubAddresses,
+				InitCodeHash: lock.ForwarderInitCodeHash,
+				RetiredHubs:  lock.ForwarderRetiredHubs,
+			}
+			if lock.ForwarderEnabled != nil {
+				pinned.Enabled = *lock.ForwarderEnabled
+			}
+			fwdMatchesLock = EVMForwarderProtectedFieldsEqual(pinned, next.EVMForwarder)
+		}
+	}
+	lockMatches := destMatchesLock && fwdMatchesLock
 
-	// Re-submitting the currently pinned destination must be a no-op: the
+	// Re-submitting the currently pinned destination/forwarder must be a no-op:
 	// console retries and double-clicks must not move the audit timestamp.
-	if lockMatches && previous.Equal(current) {
+	if lockMatches && !anyChanged {
 		return &SweepDestinationChange{Previous: previous, Current: current, Lock: lock}, nil
 	}
 
-	// The destination did not move, but the settings row drifted from the lock
-	// (only possible through a direct database edit): repair the row and keep
-	// the original lock timestamp/owner.
+	// Protected fields still match the lock (e.g. token-only update or repairing
+	// a DB drift): persist the row without moving the lock timestamp/owner.
 	if lockMatches {
 		next.SweepDestinationLock = lock
 		if err := SaveConfigIfUnchanged(ctx, store, next, expected); err != nil {
 			return nil, err
 		}
 		return &SweepDestinationChange{
-			Changed: !previous.Equal(current), Previous: previous, Current: current, Lock: lock,
+			Changed: anyChanged, Previous: previous, Current: current, Lock: lock,
 		}, nil
 	}
 
@@ -345,12 +550,27 @@ func UpdateSweepDestination(ctx context.Context, store SettingStore, update Swee
 		LockedAt:       update.Now.UTC(),
 		LockedByUserID: update.ActorUserID,
 	}
+	if update.EVMForwarder != nil && next.EVMForwarder != nil {
+		newLock.ForwarderEnabled = boolPtr(next.EVMForwarder.Enabled)
+		newLock.ForwarderTreasury = next.EVMForwarder.Treasury
+		newLock.ForwarderHubAddresses = cloneEVMForwarderConfig(next.EVMForwarder).HubAddresses
+		newLock.ForwarderInitCodeHash = next.EVMForwarder.InitCodeHash
+		newLock.ForwarderRetiredHubs = cloneRetiredForwarderHubs(next.EVMForwarder.RetiredHubs)
+	} else if lock != nil && lock.hasForwarderPin() {
+		if lock.ForwarderEnabled != nil {
+			newLock.ForwarderEnabled = boolPtr(*lock.ForwarderEnabled)
+		}
+		newLock.ForwarderTreasury = lock.ForwarderTreasury
+		newLock.ForwarderHubAddresses = cloneEVMForwarderConfig(&EVMForwarderConfig{HubAddresses: lock.ForwarderHubAddresses}).HubAddresses
+		newLock.ForwarderInitCodeHash = lock.ForwarderInitCodeHash
+		newLock.ForwarderRetiredHubs = cloneRetiredForwarderHubs(lock.ForwarderRetiredHubs)
+	}
 	next.SweepDestinationLock = newLock
 	if err := SaveConfigIfUnchanged(ctx, store, next, expected); err != nil {
 		return nil, err
 	}
 	return &SweepDestinationChange{
-		Changed:     !previous.Equal(current),
+		Changed:     anyChanged,
 		Locked:      true,
 		LockCreated: !lock.Active(),
 		Previous:    previous,
@@ -392,7 +612,7 @@ func PinSweepDestinationLock(ctx context.Context, store SettingStore, actorUserI
 			}
 			nextLock = &copied
 		} else {
-			if destination.Empty() {
+			if destination.Empty() && cfg.EVMForwarder == nil {
 				return false, false, nil
 			}
 			nextLock = &SweepDestinationLock{
@@ -400,6 +620,15 @@ func PinSweepDestinationLock(ctx context.Context, store SettingStore, actorUserI
 				Solana:         destination.Solana,
 				LockedAt:       now.UTC(),
 				LockedByUserID: actorUserID,
+			}
+			if fc := cfg.EVMForwarder; fc != nil && (fc.Enabled || fc.Treasury != "" || len(fc.HubAddresses) > 0 || fc.InitCodeHash != "" || len(fc.RetiredHubs) > 0) {
+				nextLock.ForwarderEnabled = boolPtr(fc.Enabled)
+				nextLock.ForwarderTreasury = fc.Treasury
+				nextLock.ForwarderHubAddresses = cloneEVMForwarderConfig(fc).HubAddresses
+				nextLock.ForwarderInitCodeHash = fc.InitCodeHash
+				nextLock.ForwarderRetiredHubs = cloneRetiredForwarderHubs(fc.RetiredHubs)
+			} else if destination.Empty() {
+				return false, false, nil
 			}
 			created = true
 		}

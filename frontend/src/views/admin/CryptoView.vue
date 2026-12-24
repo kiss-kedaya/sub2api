@@ -36,7 +36,7 @@
         @segment-action="onOverviewSegmentAction"
       />
 
-      <CryptoWalletSecurityPanel ref="walletSecurityPanel" v-show="!routed || section === 'overview'" class="crypto-view__security" @change="updateWalletSecurityState" @recovered="onWalletSecurityRecovered" />
+      <CryptoWalletSecurityPanel ref="walletSecurityPanel" v-show="!routed || section === 'overview'" class="crypto-view__security" :enabled-chains="loadedSnapshot?.chains" @change="updateWalletSecurityState" @recovered="onWalletSecurityRecovered" />
       <SignerShardsPanel
         ref="signerShardsPanel"
         v-show="!routed || section === 'overview'"

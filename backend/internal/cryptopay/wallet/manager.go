@@ -74,6 +74,12 @@ type Manager struct {
 	// forwarder EVM addresses during security snapshot & assignment checks so
 	// forwarder rows are cryptographically verified without false-locking HD checks.
 	forwarderAddressValidator func(index int64, address string) bool
+
+	// forwarderOutflowAuthorizer optionally verifies whether an observed outgoing
+	// token transfer from a create2_forwarder address is an authorized forwarder
+	// sweep or rescue to a verified Hub's configured Treasury. Returns
+	// (isForwarder, authorized, err) and is ALWAYS invoked AFTER releasing m.mu.
+	forwarderOutflowAuthorizer func(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, bool, error)
 }
 
 // SetForwarderAddressValidator registers a callback that verifies whether an
@@ -85,6 +91,73 @@ func (m *Manager) SetForwarderAddressValidator(fn func(index int64, address stri
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.forwarderAddressValidator = fn
+}
+
+// SetForwarderOutflowAuthorizer registers a callback used by
+// AuthorizedTokenTransfer when no Mode 1 sign_evm audit row exists (or while
+// sealed in v3 seedless steady state), verifying whether an outgoing transfer
+// from a create2_forwarder receiver went to a verified Hub's configured
+// Treasury. Called without holding m.mu.
+func (m *Manager) SetForwarderOutflowAuthorizer(fn func(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, bool, error)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forwarderOutflowAuthorizer = fn
+}
+
+// PeekHotEVMAddress returns the vault's active or persisted public Mode 1 hot
+// gas EVM address without writing an audit record or requiring write mode.
+// Returns ("", nil) only when the wallet is genuinely unconfigured; returns a
+// non-nil error when the vault or cached hot-address metadata cannot be read
+// so callers fail closed instead of assuming no hot wallet exists.
+func (m *Manager) PeekHotEVMAddress(ctx context.Context) (string, error) {
+	if m == nil {
+		return "", ErrVaultUnavailable
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hot != nil {
+		_, evm, err := m.hot.EVMKey(0)
+		if err != nil {
+			return "", err
+		}
+		if evm == (common.Address{}) {
+			return "", ErrVaultUnavailable
+		}
+		return evm.Hex(), nil
+	}
+	if m.db == nil {
+		return "", ErrVaultUnavailable
+	}
+	if cached, ok := m.cachedHotAddresses(ctx); ok && strings.TrimSpace(cached.EVM) != "" {
+		return strings.TrimSpace(cached.EVM), nil
+	}
+	raw, err := readVault(ctx, m.db, false)
+	if errors.Is(err, ErrWalletNotConfigured) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	if err := m.refreshContents(raw); err != nil {
+		return "", err
+	}
+	if m.hot == nil {
+		return "", ErrVaultUnavailable
+	}
+	_, evm, err := m.hot.EVMKey(0)
+	if err != nil {
+		return "", err
+	}
+	if evm == (common.Address{}) {
+		return "", ErrVaultUnavailable
+	}
+	return evm.Hex(), nil
 }
 
 // New uses only the supplied persistent installation key. A missing or invalid

@@ -20,3 +20,6 @@ backend/migrations/*.sql text eol=lf
 
 # Dockerfile
 Dockerfile text eol=lf
+
+# Solidity 智能合约文件（确保跨平台编译字节码与 Sourcify 元数据哈希一致）
+*.sol text eol=lf

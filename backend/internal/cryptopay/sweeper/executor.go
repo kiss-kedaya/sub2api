@@ -826,11 +826,11 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 	}
 	dest := e.destinationForChain(entry.Chain)
 	if isForwarder {
-		if e.forwarder == nil || e.forwarder.Treasury == (common.Address{}) ||
-			strings.EqualFold(e.forwarder.Treasury.Hex(), entry.Address) {
+		if fwdMeta == nil || fwdMeta.Treasury == (common.Address{}) ||
+			strings.EqualFold(fwdMeta.Treasury.Hex(), entry.Address) {
 			return refuse(StepValidate, fmt.Errorf("sweep refused: invalid forwarder treasury address"))
 		}
-		dest = e.forwarder.Treasury.Hex()
+		dest = fwdMeta.Treasury.Hex()
 		entry.AddressKind = "create2_forwarder"
 	} else if isSolanaChain(entry.Chain) {
 		dest = strings.TrimSpace(e.config.HotWalletSolana)
@@ -1126,8 +1126,8 @@ func (e *Executor) resume(ctx context.Context, job *sweepJob) (SweepEntry, error
 		var fwdErr error
 		if !isForwarder {
 			meta, isForwarder, fwdErr = e.resolveForwarderMeta(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind)
-		} else if e.forwarder == nil || !e.forwarder.Enabled || e.forwarder.Signer == nil {
-			fwdErr = verifyForwarderMetaForChain(e.forwarder, job.Chain, job.DerivationIndex, job.Address, true, meta)
+		} else if e.forwarder == nil || !e.forwarder.Enabled || e.forwarder.Signer == nil || meta.Treasury == (common.Address{}) {
+			_, fwdErr = verifyForwarderMetaForChain(e.forwarder, job.Chain, job.DerivationIndex, job.Address, true, meta)
 		}
 		if fwdErr != nil {
 			return e.jobError(ctx, job, atStep(StepValidate, fwdErr))

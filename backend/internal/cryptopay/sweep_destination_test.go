@@ -372,3 +372,162 @@ func TestErrSweepDestinationLockedMentionsDedicatedFlow(t *testing.T) {
 	require.Contains(t, ErrSweepDestinationLocked.Error(), "2FA")
 	require.True(t, errors.Is(ErrSweepDestinationLocked, ErrSweepDestinationLocked))
 }
+
+func TestSweepDestinationLockProtectsEVMForwarderFields(t *testing.T) {
+	const (
+		hubV1      = "0x3333333333333333333333333333333333333333"
+		hubV2      = "0x4444444444444444444444444444444444444444"
+		treasuryV1 = "0x5555555555555555555555555555555555555555"
+		treasuryV2 = "0x6666666666666666666666666666666666666666"
+		initHash1  = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		initHash2  = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		token      = "0x55d398326f99059ff775485246999027b3197955"
+	)
+
+	lock := &SweepDestinationLock{
+		EVM:            sweepTestEVMOriginal,
+		LockedAt:       time.Unix(100, 0).UTC(),
+		LockedByUserID: 41,
+	}
+	base := CryptoConfig{
+		HotWalletEVM:         sweepTestEVMOriginal,
+		SweepDestinationLock: lock,
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     treasuryV1,
+			InitCodeHash: initHash1,
+			HubAddresses: map[string]string{ChainBSC: hubV1},
+		},
+	}
+
+	// Unchanged forwarder fields + allowed_tokens change passes.
+	same := base
+	same.EVMForwarder = cloneEVMForwarderConfig(base.EVMForwarder)
+	same.EVMForwarder.AllowedTokens = map[string][]string{ChainBSC: {token}}
+	require.NoError(t, EnforceSweepDestinationLockForUpdate(base, same))
+
+	// Mutating any protected forwarder field (Enabled, Treasury, HubAddresses, InitCodeHash, RetiredHubs) is rejected!
+	mutations := []struct {
+		name   string
+		mutate func(*EVMForwarderConfig)
+	}{
+		{"enabled", func(fc *EVMForwarderConfig) { fc.Enabled = false }},
+		{"treasury", func(fc *EVMForwarderConfig) { fc.Treasury = treasuryV2 }},
+		{"hub_addresses", func(fc *EVMForwarderConfig) { fc.HubAddresses[ChainBSC] = hubV2 }},
+		{"init_code_hash", func(fc *EVMForwarderConfig) { fc.InitCodeHash = initHash2 }},
+		{"retired_hubs", func(fc *EVMForwarderConfig) {
+			fc.RetiredHubs = []RetiredForwarderHub{{Treasury: treasuryV2, InitCodeHash: initHash2, HubAddresses: map[string]string{ChainBSC: hubV2}}}
+		}},
+	}
+	for _, tc := range mutations {
+		t.Run("update rejects "+tc.name, func(t *testing.T) {
+			next := base
+			next.EVMForwarder = cloneEVMForwarderConfig(base.EVMForwarder)
+			tc.mutate(next.EVMForwarder)
+			require.ErrorIs(t, EnforceSweepDestinationLockForUpdate(base, next), ErrSweepDestinationLocked)
+		})
+	}
+
+	// PinSweepDestinationLock captures forwarder fields and EnforceSweepDestinationLock catches direct DB drift.
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	store := newSweepDestinationStore(t, CryptoConfig{
+		Enabled:      true,
+		Chains:       []string{ChainBSC},
+		HotWalletEVM: sweepTestEVMOriginal,
+		EVMForwarder: base.EVMForwarder,
+	})
+	created, active, err := PinSweepDestinationLock(t.Context(), store, 41, time.Unix(200, 0).UTC())
+	require.NoError(t, err)
+	require.True(t, created)
+	require.True(t, active)
+
+	pinned := store.config(t)
+	require.NotNil(t, pinned.SweepDestinationLock)
+	require.Equal(t, treasuryV1, pinned.SweepDestinationLock.ForwarderTreasury)
+	require.NoError(t, pinned.EnforceSweepDestinationLock())
+
+	drifted := pinned
+	drifted.EVMForwarder = cloneEVMForwarderConfig(pinned.EVMForwarder)
+	drifted.EVMForwarder.Treasury = treasuryV2
+	require.ErrorIs(t, drifted.EnforceSweepDestinationLock(), ErrSweepDestinationLocked)
+	require.ErrorIs(t, drifted.ValidateSweepReady(), ErrSweepDestinationLocked)
+
+	// Dedicated UpdateSweepDestination path cleanly updates and re-pins EVMForwarder while keeping Mode 1 hot wallet locked.
+	change, err := UpdateSweepDestination(t.Context(), store, SweepDestinationUpdate{
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     treasuryV2,
+			InitCodeHash: initHash2,
+			HubAddresses: map[string]string{ChainBSC: hubV2},
+		},
+		ActorUserID: 42,
+		Now:         time.Unix(300, 0).UTC(),
+	})
+	require.NoError(t, err)
+	require.True(t, change.Changed)
+	require.True(t, change.Locked)
+	require.Equal(t, treasuryV2, change.Lock.ForwarderTreasury)
+	require.NoError(t, store.config(t).EnforceSweepDestinationLock())
+
+	// When process env pinning CRYPTO_FORWARDER_PIN_* is active, server env overrides DB lock
+	// so env-driven hub rotation and 2FA-verified enabled toggles are never deadlocked by stale DB locks.
+	t.Setenv(EnvForwarderPinTreasury, treasuryV1)
+	t.Setenv(EnvForwarderPinHub, hubV1)
+	t.Setenv(EnvForwarderPinInitCodeHash, initHash1)
+	envDriven := store.config(t)
+	envDriven.EVMForwarder = &EVMForwarderConfig{
+		Enabled:      false,
+		Treasury:     treasuryV1,
+		InitCodeHash: initHash1,
+		HubAddresses: map[string]string{ChainBSC: hubV1},
+	}
+	require.NoError(t, envDriven.EnforceSweepDestinationLock())
+	require.NoError(t, EnforceSweepDestinationLockForUpdate(store.config(t), envDriven))
+}
+
+func TestUpdateSweepDestinationAllowedTokensOnlyPersistsWithoutMovingLock(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	const (
+		treasury = "0x1111111111111111111111111111111111111111"
+		hub      = "0x2222222222222222222222222222222222222222"
+		initHash = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		usdt     = "0x55d398326f99059ff775485246999027b3197955"
+		usdc     = "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"
+	)
+	lockedAt := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	store := newSweepDestinationStore(t, CryptoConfig{
+		Enabled:      true,
+		Chains:       []string{ChainBSC},
+		HotWalletEVM: treasury,
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:       true,
+			Treasury:      treasury,
+			InitCodeHash:  initHash,
+			HubAddresses:  map[string]string{ChainBSC: hub},
+			AllowedTokens: map[string][]string{ChainBSC: {usdt}},
+		},
+	})
+	_, _, err := PinSweepDestinationLock(t.Context(), store, 41, lockedAt)
+	require.NoError(t, err)
+	writesBefore := store.writes
+
+	// Changing only AllowedTokens while protected fields match the lock MUST persist
+	// and report Changed=true without moving LockedAt.
+	change, err := UpdateSweepDestination(t.Context(), store, SweepDestinationUpdate{
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:       true,
+			Treasury:      treasury,
+			InitCodeHash:  initHash,
+			HubAddresses:  map[string]string{ChainBSC: hub},
+			AllowedTokens: map[string][]string{ChainBSC: {usdt, usdc}},
+		},
+		ActorUserID: 42,
+		Now:         lockedAt.Add(3 * time.Hour),
+	})
+	require.NoError(t, err)
+	require.True(t, change.Changed)
+	require.Equal(t, writesBefore+1, store.writes)
+	stored := store.config(t)
+	require.Equal(t, []string{usdt, usdc}, stored.EVMForwarder.AllowedTokens[ChainBSC])
+	require.Equal(t, lockedAt, stored.SweepDestinationLock.LockedAt)
+}

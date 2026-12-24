@@ -32,7 +32,7 @@
         </UAlert>
       </template>
     </UPageCard>
-    <CryptoForwarderPanel ref="forwarderPanel" :auto-load="false" />
+    <CryptoForwarderPanel ref="forwarderPanel" :auto-load="false" :enabled-chains="props.enabledChains" />
     <BaseDialog :show="confirmOpen" :title="t('admin.crypto.walletSecurityRecoveryTitle')" @close="closeConfirmation">
       <form id="wallet-security-recover-form" class="space-y-4 text-sm" @submit.prevent="confirmRecovery">
         <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.walletSecurityRecoveryWarning')" />
@@ -61,6 +61,10 @@ import CryptoSecurityDialog from '@/components/crypto/CryptoSecurityDialog.vue'
 import { getWalletSecurity, recoverWalletSecurity, type WalletSecurityStatus } from '@/api/admin/crypto'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
+
+const props = defineProps<{
+  enabledChains?: string[]
+}>()
 
 const emit = defineEmits<{
   (event: 'change', value: WalletSecurityStatus): void

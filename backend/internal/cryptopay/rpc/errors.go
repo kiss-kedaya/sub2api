@@ -156,9 +156,36 @@ func IsTransient(err error) bool {
 	return errors.As(err, &failure) && failure.IsTransient()
 }
 
+// AmbiguousError wraps a multi-endpoint RPC failure when at least one
+// attempted endpoint returned a non-deterministic error (timeout, transport
+// drop, 5xx, rate limit, etc.), so a later endpoint's deterministic rejection
+// cannot be treated as proof that no endpoint accepted the transaction.
+type AmbiguousError struct {
+	Err error
+}
+
+func (e *AmbiguousError) Error() string {
+	if e == nil || e.Err == nil {
+		return "ambiguous rpc failure"
+	}
+	return e.Err.Error()
+}
+
+func (e *AmbiguousError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 // IsRejectedKnown reports a deterministic node rejection (nonce too low,
-// already known, underpriced, insufficient funds, ...).
+// already known, underpriced, insufficient funds, ...) with no ambiguous
+// attempts in the same broadcast pool call.
 func IsRejectedKnown(err error) bool {
+	var amb *AmbiguousError
+	if errors.As(err, &amb) {
+		return false
+	}
 	return CategoryOf(err) == CategoryRejectedKnown
 }
 

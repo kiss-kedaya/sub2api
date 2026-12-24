@@ -12,10 +12,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -25,6 +27,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/usdtrate"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
 	"github.com/gagliardetto/solana-go"
 	"github.com/shopspring/decimal"
@@ -324,14 +327,68 @@ type CryptoConfig struct {
 	EVMForwarder *EVMForwarderConfig `json:"evm_forwarder,omitempty"`
 }
 
+// Read-only process environment variables for hard-pinning Mode 3 CREATE2
+// forwarder contract parameters. When ANY of these is set, TREASURY, HUB, and
+// INIT_CODE_HASH are all required and strictly validated fail-closed, and they
+// overlay settings.crypto.config on every load/normalize/poll so DB mutations
+// cannot redirect sweeps or forge forwarder trust anchors.
+const (
+	EnvForwarderPinTreasury     = "CRYPTO_FORWARDER_PIN_TREASURY"
+	EnvForwarderPinHub          = "CRYPTO_FORWARDER_PIN_HUB"
+	EnvForwarderPinInitCodeHash = "CRYPTO_FORWARDER_PIN_INIT_CODE_HASH"
+	EnvForwarderPinRetiredHubs  = "CRYPTO_FORWARDER_PIN_RETIRED_HUBS"
+)
+
+// ErrForwarderEnvPinned is returned when the admin config API tries to modify
+// CREATE2 forwarder parameters that are hard-pinned by process environment vars.
+var ErrForwarderEnvPinned = infraerrors.Conflict(
+	"FORWARDER_ENV_PINNED",
+	"CREATE2 归集合约参数已通过服务端环境变量锁定（CRYPTO_FORWARDER_PIN_*），禁止通过后台配置修改 treasury / hub_addresses / init_code_hash / retired_hubs",
+)
+
+// ForwarderEnvPinned reports whether any CRYPTO_FORWARDER_PIN_* process
+// environment variable is configured.
+func ForwarderEnvPinned() bool {
+	return strings.TrimSpace(os.Getenv(EnvForwarderPinTreasury)) != "" ||
+		strings.TrimSpace(os.Getenv(EnvForwarderPinHub)) != "" ||
+		strings.TrimSpace(os.Getenv(EnvForwarderPinInitCodeHash)) != "" ||
+		strings.TrimSpace(os.Getenv(EnvForwarderPinRetiredHubs)) != ""
+}
+
+// RetiredForwarderHub records a previously deployed KedayaDepositHub + Treasury
+// pair kept for sweeping residual deposits and validating historical CREATE2
+// forwarder addresses during/after a Hub or Treasury rotation. New deposit
+// address allocations strictly use ONLY the active Hub.
+type RetiredForwarderHub struct {
+	Treasury     string            `json:"treasury"`
+	HubAddresses map[string]string `json:"hub_addresses"`
+	InitCodeHash string            `json:"init_code_hash"`
+}
+
 // EVMForwarderConfig holds non-secret on-chain CREATE2 forwarder settings.
 // Only the 7 supported EVM chains are allowed (never Solana, never private keys).
 type EVMForwarderConfig struct {
-	Enabled       bool                `json:"enabled"`
-	Treasury      string              `json:"treasury"`
-	HubAddresses  map[string]string   `json:"hub_addresses,omitempty"`
-	InitCodeHash  string              `json:"init_code_hash"`
-	AllowedTokens map[string][]string `json:"allowed_tokens,omitempty"`
+	Enabled       bool                  `json:"enabled"`
+	Treasury      string                `json:"treasury"`
+	HubAddresses  map[string]string     `json:"hub_addresses,omitempty"`
+	InitCodeHash  string                `json:"init_code_hash"`
+	AllowedTokens map[string][]string   `json:"allowed_tokens,omitempty"`
+	RetiredHubs   []RetiredForwarderHub `json:"retired_hubs,omitempty"`
+}
+
+func cloneRetiredForwarderHubs(src []RetiredForwarderHub) []RetiredForwarderHub {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]RetiredForwarderHub, len(src))
+	for i, rh := range src {
+		out[i] = RetiredForwarderHub{
+			Treasury:     rh.Treasury,
+			InitCodeHash: rh.InitCodeHash,
+			HubAddresses: maps.Clone(rh.HubAddresses),
+		}
+	}
+	return out
 }
 
 func cloneEVMForwarderConfig(src *EVMForwarderConfig) *EVMForwarderConfig {
@@ -348,6 +405,7 @@ func cloneEVMForwarderConfig(src *EVMForwarderConfig) *EVMForwarderConfig {
 			cp.AllowedTokens[chain] = slices.Clone(tokens)
 		}
 	}
+	cp.RetiredHubs = cloneRetiredForwarderHubs(src.RetiredHubs)
 	return &cp
 }
 
@@ -1015,6 +1073,25 @@ func validRPCURL(endpoint string) bool {
 	return validPublicOutboundURL(endpoint, false)
 }
 
+// SanitizeConfigError formats a NormalizeConfig / LoadConfig validation error
+// into a safe, actionable operator message without ever echoing URLs, API keys,
+// credentials, or raw hex secrets.
+func SanitizeConfigError(err error) string {
+	if err == nil {
+		return "Invalid crypto configuration"
+	}
+	msg := strings.TrimSpace(err.Error())
+	rest, ok := strings.CutPrefix(msg, "crypto config:")
+	if !ok {
+		return "Invalid crypto configuration"
+	}
+	sanitized := rpc.SanitizeNodeMessage(strings.TrimSpace(rest))
+	if sanitized == "" {
+		return "Invalid crypto configuration"
+	}
+	return "Invalid crypto configuration: " + sanitized
+}
+
 // NormalizeConfig fills defaults for zero values and strictly validates
 // configuration for writes (enforcing HTTPS-only explorer and notify URLs).
 func NormalizeConfig(cfg CryptoConfig) (CryptoConfig, error) {
@@ -1246,7 +1323,260 @@ func validBytes32Hex(raw string) bool {
 	return false
 }
 
+type forwarderEnvPin struct {
+	Treasury     string
+	Hub          string
+	InitCodeHash string
+	RetiredHubs  []RetiredForwarderHub
+}
+
+func loadForwarderEnvPin() (*forwarderEnvPin, error) {
+	treasuryRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinTreasury))
+	hubRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinHub))
+	initHashRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinInitCodeHash))
+	retiredRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinRetiredHubs))
+	if treasuryRaw == "" && hubRaw == "" && initHashRaw == "" && retiredRaw == "" {
+		return nil, nil
+	}
+	treasury := strings.ToLower(treasuryRaw)
+	if !validEVMAddress(treasury) {
+		return nil, fmt.Errorf("crypto config: %s must be a valid non-zero EVM address when forwarder env pinning is set", EnvForwarderPinTreasury)
+	}
+	hub := strings.ToLower(hubRaw)
+	if !validEVMAddress(hub) {
+		return nil, fmt.Errorf("crypto config: %s must be a valid non-zero EVM address when forwarder env pinning is set", EnvForwarderPinHub)
+	}
+	if strings.EqualFold(hub, treasury) {
+		return nil, fmt.Errorf("crypto config: %s must not equal %s", EnvForwarderPinHub, EnvForwarderPinTreasury)
+	}
+	initHash := strings.ToLower(initHashRaw)
+	if !validBytes32Hex(initHash) {
+		return nil, fmt.Errorf("crypto config: %s must be a valid non-zero 32-byte 0x hex string when forwarder env pinning is set", EnvForwarderPinInitCodeHash)
+	}
+	var retired []RetiredForwarderHub
+	if retiredRaw != "" {
+		dec := json.NewDecoder(strings.NewReader(retiredRaw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&retired); err != nil {
+			return nil, fmt.Errorf("crypto config: %s must be a valid JSON array of retired hubs", EnvForwarderPinRetiredHubs)
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			return nil, fmt.Errorf("crypto config: %s must contain a single JSON array", EnvForwarderPinRetiredHubs)
+		}
+		activeByChain := make(map[string]string, len(evmChains))
+		for _, chain := range evmChains {
+			activeByChain[chain] = hub
+		}
+		var err error
+		retired, err = normalizeRetiredForwarderHubs(retired, activeByChain)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &forwarderEnvPin{
+		Treasury:     treasury,
+		Hub:          hub,
+		InitCodeHash: initHash,
+		RetiredHubs:  retired,
+	}, nil
+}
+
+func normalizeRetiredForwarderHubs(raw []RetiredForwarderHub, activeHubs map[string]string) ([]RetiredForwarderHub, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	seenChainHub := make(map[string]struct{}, len(activeHubs)+len(raw)*2)
+	for chain, addr := range activeHubs {
+		if addr != "" {
+			seenChainHub[chain+":"+strings.ToLower(addr)] = struct{}{}
+		}
+	}
+	out := make([]RetiredForwarderHub, 0, len(raw))
+	for i, rh := range raw {
+		treasury := strings.ToLower(strings.TrimSpace(rh.Treasury))
+		if !validEVMAddress(treasury) {
+			return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].treasury must be a valid non-zero EVM address", i)
+		}
+		initHash := strings.ToLower(strings.TrimSpace(rh.InitCodeHash))
+		if !validBytes32Hex(initHash) {
+			return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].init_code_hash must be a valid non-zero 32-byte 0x hex string", i)
+		}
+		if len(rh.HubAddresses) == 0 {
+			return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].hub_addresses requires at least one EVM chain", i)
+		}
+		keys := make([]string, 0, len(rh.HubAddresses))
+		for chain := range rh.HubAddresses {
+			keys = append(keys, chain)
+		}
+		slices.Sort(keys)
+		normHubs := make(map[string]string, len(rh.HubAddresses))
+		for _, rawChain := range keys {
+			chain := strings.ToLower(strings.TrimSpace(rawChain))
+			if !IsEVMChain(chain) {
+				return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].hub_addresses chain %q is not a supported EVM chain", i, rawChain)
+			}
+			if _, dup := normHubs[chain]; dup {
+				return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].hub_addresses duplicate chain %q", i, chain)
+			}
+			addr := strings.ToLower(strings.TrimSpace(rh.HubAddresses[rawChain]))
+			if addr == "" {
+				continue
+			}
+			if !validEVMAddress(addr) {
+				return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].hub_addresses[%q] must be a valid non-zero EVM address", i, chain)
+			}
+			if strings.EqualFold(addr, treasury) {
+				return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].hub_addresses[%q] must not equal treasury", i, chain)
+			}
+			chainHubKey := chain + ":" + addr
+			if _, dup := seenChainHub[chainHubKey]; dup {
+				return nil, fmt.Errorf("crypto config: evm_forwarder duplicate hub on chain %q across active and retired hubs", chain)
+			}
+			seenChainHub[chainHubKey] = struct{}{}
+			normHubs[chain] = addr
+		}
+		if len(normHubs) == 0 {
+			return nil, fmt.Errorf("crypto config: evm_forwarder.retired_hubs[%d].hub_addresses requires at least one EVM chain", i)
+		}
+		out = append(out, RetiredForwarderHub{
+			Treasury:     treasury,
+			HubAddresses: normHubs,
+			InitCodeHash: initHash,
+		})
+	}
+	return out, nil
+}
+
+func retiredForwarderHubsEqual(a, b []RetiredForwarderHub) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !strings.EqualFold(strings.TrimSpace(a[i].Treasury), strings.TrimSpace(b[i].Treasury)) ||
+			!strings.EqualFold(strings.TrimSpace(a[i].InitCodeHash), strings.TrimSpace(b[i].InitCodeHash)) ||
+			!evmAddressMapEqual(a[i].HubAddresses, b[i].HubAddresses) {
+			return false
+		}
+	}
+	return true
+}
+
+func evmAddressMapEqual(a, b map[string]string) bool {
+	norm := func(src map[string]string) map[string]string {
+		out := make(map[string]string, len(src))
+		for k, v := range src {
+			ck := strings.ToLower(strings.TrimSpace(k))
+			cv := strings.ToLower(strings.TrimSpace(v))
+			if ck != "" && cv != "" {
+				out[ck] = cv
+			}
+		}
+		return out
+	}
+	return maps.Equal(norm(a), norm(b))
+}
+
+// ValidateForwarderEnvPinMutation rejects admin config mutations that try to
+// alter treasury, hub_addresses, init_code_hash, or retired_hubs while
+// CRYPTO_FORWARDER_PIN_* is active. Toggling enabled or editing allowed_tokens
+// remains allowed unless blocked by SweepDestinationLock.
+func ValidateForwarderEnvPinMutation(existing, requested *EVMForwarderConfig, chains []string) error {
+	if !ForwarderEnvPinned() {
+		return nil
+	}
+	pin, err := loadForwarderEnvPin()
+	if err != nil {
+		return err
+	}
+	if pin == nil || requested == nil {
+		return nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(requested.Treasury), pin.Treasury) {
+		return ErrForwarderEnvPinned
+	}
+	if !strings.EqualFold(strings.TrimSpace(requested.InitCodeHash), pin.InitCodeHash) {
+		return ErrForwarderEnvPinned
+	}
+	reqHubs := make(map[string]string, len(requested.HubAddresses))
+	for rawChain, rawAddr := range requested.HubAddresses {
+		chain := strings.ToLower(strings.TrimSpace(rawChain))
+		addr := strings.ToLower(strings.TrimSpace(rawAddr))
+		if addr == "" {
+			continue
+		}
+		if !IsEVMChain(chain) || addr != pin.Hub {
+			return ErrForwarderEnvPinned
+		}
+		reqHubs[chain] = addr
+	}
+	if existing != nil {
+		for rawChain, rawAddr := range existing.HubAddresses {
+			chain := strings.ToLower(strings.TrimSpace(rawChain))
+			if strings.TrimSpace(rawAddr) == "" || !IsEVMChain(chain) {
+				continue
+			}
+			if slices.Contains(chains, chain) && reqHubs[chain] != pin.Hub {
+				return ErrForwarderEnvPinned
+			}
+		}
+	}
+	activeByChain := make(map[string]string, len(evmChains))
+	for _, chain := range evmChains {
+		activeByChain[chain] = pin.Hub
+	}
+	normRetired, err := normalizeRetiredForwarderHubs(requested.RetiredHubs, activeByChain)
+	if err != nil {
+		return ErrForwarderEnvPinned
+	}
+	if !retiredForwarderHubsEqual(normRetired, pin.RetiredHubs) {
+		return ErrForwarderEnvPinned
+	}
+	return nil
+}
+
+func applyForwarderEnvPin(cfg *CryptoConfig) error {
+	pin, err := loadForwarderEnvPin()
+	if err != nil {
+		return err
+	}
+	if pin == nil {
+		return nil
+	}
+	var fc *EVMForwarderConfig
+	if cfg.EVMForwarder != nil {
+		fc = cloneEVMForwarderConfig(cfg.EVMForwarder)
+	} else {
+		fc = &EVMForwarderConfig{}
+	}
+	fc.Treasury = pin.Treasury
+	fc.InitCodeHash = pin.InitCodeHash
+	pinnedHubs := make(map[string]string, len(evmChains))
+	for _, chain := range cfg.Chains {
+		if IsEVMChain(chain) {
+			pinnedHubs[chain] = pin.Hub
+		}
+	}
+	for rawChain, rawAddr := range fc.HubAddresses {
+		chain := strings.ToLower(strings.TrimSpace(rawChain))
+		if IsEVMChain(chain) && strings.TrimSpace(rawAddr) != "" {
+			pinnedHubs[chain] = pin.Hub
+		}
+	}
+	if len(pinnedHubs) == 0 {
+		fc.HubAddresses = nil
+	} else {
+		fc.HubAddresses = pinnedHubs
+	}
+	fc.RetiredHubs = cloneRetiredForwarderHubs(pin.RetiredHubs)
+	cfg.EVMForwarder = fc
+	return nil
+}
+
 func normalizeEVMForwarderConfig(cfg *CryptoConfig) error {
+	if err := applyForwarderEnvPin(cfg); err != nil {
+		return err
+	}
 	if cfg.EVMForwarder == nil {
 		return nil
 	}
@@ -1293,6 +1623,12 @@ func normalizeEVMForwarderConfig(cfg *CryptoConfig) error {
 		}
 	}
 	fc.HubAddresses = normalizedHubs
+
+	var err error
+	fc.RetiredHubs, err = normalizeRetiredForwarderHubs(fc.RetiredHubs, fc.HubAddresses)
+	if err != nil {
+		return err
+	}
 
 	var normalizedAllowed map[string][]string
 	if len(fc.AllowedTokens) > 0 {
@@ -1647,12 +1983,19 @@ type SettingStore interface {
 // LoadConfig reads and normalizes the config from settings.
 func LoadConfig(ctx context.Context, store SettingStore) (CryptoConfig, error) {
 	if store == nil {
+		if ForwarderEnvPinned() {
+			return normalizeConfig(DefaultCryptoConfig(), true)
+		}
 		return DefaultCryptoConfig(), nil
 	}
 	raw, err := store.GetCryptoSetting(ctx, SettingKeyCryptoConfig)
 	if err != nil {
-		// A never-saved key is the normal first-run state: return defaults.
+		// A never-saved key is the normal first-run state: return defaults
+		// (still enforcing CRYPTO_FORWARDER_PIN_* when configured).
 		if errors.Is(err, ErrSettingNotFound) {
+			if ForwarderEnvPinned() {
+				return normalizeConfig(DefaultCryptoConfig(), true)
+			}
 			return DefaultCryptoConfig(), nil
 		}
 		return DefaultCryptoConfig(), err

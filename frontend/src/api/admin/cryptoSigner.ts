@@ -1,5 +1,5 @@
 import { apiClient } from '@/api/client'
-import type { CryptoVerification } from '@/api/admin/crypto'
+import type { CryptoVerification, EVMForwarderConfig } from '@/api/admin/crypto'
 
 /**
  * Wallet signer shard endpoints (backend contract from PR #519).
@@ -132,6 +132,33 @@ export async function setSignerAutoSweep(payload: SignerAutoSweepPayload): Promi
     timeout: 60_000
   })
   return unwrap<SignerShardStatus>(data)
+}
+
+export interface SweepDestinationUpdatePayload {
+  hot_wallet_evm?: string
+  hot_wallet_solana?: string
+  evm_forwarder?: EVMForwarderConfig
+  totp_code: string
+  risk_phrase: string
+  acknowledge_risk: boolean
+}
+
+export interface SweepDestinationUpdateResult {
+  saved: boolean
+  applied: boolean
+  changed: boolean
+  locked: boolean
+  lock_created: boolean
+}
+
+export async function updateSweepDestination(
+  payload: SweepDestinationUpdatePayload
+): Promise<SweepDestinationUpdateResult> {
+  const { data } = await apiClient.post('/admin/crypto/signer/sweep-destination', payload, {
+    headers: { ...NO_STORE_HEADERS },
+    timeout: 30_000
+  })
+  return unwrap<SweepDestinationUpdateResult>(data)
 }
 
 /** Header proof for endpoints that accept the shared crypto grant. */

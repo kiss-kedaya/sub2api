@@ -252,13 +252,19 @@ func (s *Service) DisableAutoSweep(ctx context.Context) (*wallet.ShardStatus, er
 
 // prewarmAddressPool derives deposit addresses while the data key is resident.
 // Failures are logged, not returned: the shard setup already committed and the
-// pool is retried on the next unlocked operation.
+// pool is retried on the next unlocked operation. Newly derived pool rows are
+// authenticated into the wallet security snapshot BEFORE Unseal reseals the
+// vault so subsequent seedless security checks never misclassify them.
 func (s *Service) prewarmAddressPool(ctx context.Context, manager *wallet.Manager, share string) {
 	if s.addresses == nil || strings.TrimSpace(share) == "" {
 		return
 	}
 	err := manager.Unseal(ctx, share, func(unsealed context.Context) error {
-		return s.addresses.TopUpTo(unsealed, signerPoolTarget)
+		topUpErr := s.addresses.TopUpTo(unsealed, signerPoolTarget)
+		if _, secErr := manager.CheckSecurity(unsealed); secErr != nil && topUpErr == nil {
+			return secErr
+		}
+		return topUpErr
 	})
 	if err != nil {
 		slog.Warn("[cryptopay] deposit address pool prewarm failed", "error", err)
@@ -294,6 +300,10 @@ func (s *Service) ImportHotMnemonicWithShare(ctx context.Context, mnemonic, shar
 		return err
 	}
 	defer s.sweepMu.Unlock()
+	// Always recheck on return (including post-commit refreshContents or
+	// ambiguous-commit errors) so a conflicting or unverifiable hot wallet
+	// immediately revokes the Mode 3 operator signer.
+	defer s.recheckForwarderHotWalletConflict()
 	if strings.TrimSpace(share) == "" {
 		return manager.ImportHotMnemonic(ctx, mnemonic)
 	}

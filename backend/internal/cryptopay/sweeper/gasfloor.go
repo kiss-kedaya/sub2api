@@ -166,19 +166,108 @@ func GasWalletRequirementForChain(chain string, gasPrice *big.Int) *big.Int {
 	return new(big.Int).Add(child, payerFee)
 }
 
+// defaultForwarderGasBudget returns the baseline safe per-tx native gas budget
+// for Mode 3 CREATE2 forwarder sweeps (which deploy + sweep in one hub call up
+// to ~300k-450k gas and would otherwise be artificially choked by Mode 1's small
+// GasTopUp on Ethereum).
+func defaultForwarderGasBudget(chain string) *big.Int {
+	switch chain {
+	case "ethereum":
+		return decimalToRawUnits(0.03, 18) // 0.03 ETH
+	case "bsc":
+		return decimalToRawUnits(0.01, 18) // 0.01 BNB
+	case "polygon":
+		return decimalToRawUnits(2.0, 18) // 2.0 POL
+	case "plasma":
+		return decimalToRawUnits(0.02, 18) // 0.02 XPL
+	case "arbitrum":
+		return decimalToRawUnits(0.005, 18) // 0.005 ETH
+	case "base":
+		return decimalToRawUnits(0.005, 18) // 0.005 ETH
+	case "xlayer":
+		return decimalToRawUnits(0.01, 18) // 0.01 OKB
+	default:
+		return decimalToRawUnits(0.01, 18)
+	}
+}
+
+// maxForwarderGasBudget hard-caps per-tx Mode 3 gas spend so an oversized
+// gas_topup configuration or extreme fee spike cannot burn unbounded native coin.
+func maxForwarderGasBudget(chain string) *big.Int {
+	switch chain {
+	case "ethereum":
+		return decimalToRawUnits(0.15, 18)
+	case "bsc":
+		return decimalToRawUnits(0.05, 18)
+	case "polygon":
+		return decimalToRawUnits(10.0, 18)
+	case "plasma":
+		return decimalToRawUnits(0.1, 18)
+	case "arbitrum":
+		return decimalToRawUnits(0.02, 18)
+	case "base":
+		return decimalToRawUnits(0.02, 18)
+	case "xlayer":
+		return decimalToRawUnits(0.05, 18)
+	default:
+		return decimalToRawUnits(0.05, 18)
+	}
+}
+
+// ForwarderEffectiveGasBudget computes the per-tx native gas ceiling for Mode 3
+// CREATE2 forwarder sweeps: max(GasTopUp*4, defaultForwarderGasBudget(chain)),
+// clamped to maxForwarderGasBudget(chain). Returns 0 when GasTopUp is unset/0
+// and ForwarderEnabled is false.
+func ForwarderEffectiveGasBudget(config Config, chain string) *big.Int {
+	configured := configuredGasBudget(config, chain)
+	if configured.Sign() <= 0 {
+		if !config.ForwarderEnabled {
+			return new(big.Int)
+		}
+		return defaultForwarderGasBudget(chain)
+	}
+	scaled := new(big.Int).Mul(configured, big.NewInt(4))
+	budget := defaultForwarderGasBudget(chain)
+	if scaled.Cmp(budget) > 0 {
+		budget = scaled
+	}
+	if capWei := maxForwarderGasBudget(chain); budget.Cmp(capWei) > 0 {
+		budget = capWei
+	}
+	return budget
+}
+
+func forwarderFloorGasBudgetForChain(chain string, gasPrice *big.Int) *big.Int {
+	if gasPrice == nil || gasPrice.Sign() <= 0 {
+		return new(big.Int)
+	}
+	need := new(big.Int).Mul(gasPrice, new(big.Int).SetUint64(forwarderDefaultGasLimit))
+	if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+		need.Add(need, l1)
+	}
+	return need
+}
+
 // GasBudgetCoversGasFloor reports the configuration defect the fee floor can
 // expose: a per-chain native budget (gas_topup) that cannot pay for a single
-// transfer at that chain's minimum gas price. A high quote is temporary and
-// clears up; this never does. Without an early, explicit report every run
-// defers the job with "gas quote above the configured budget" and nothing
-// says the budget itself is the problem.
-//
-// A missing budget is a different, already-handled state: it is not a defect
-// of the floor, so it is not reported here.
-//
-// It is exported because the operator configuration is validated where it is
-// loaded, not only where a sweep happens to run.
+// transfer at that chain's minimum gas price. When Mode 3 forwarder mode is
+// enabled on config, it checks ForwarderEffectiveGasBudget against a Mode 3
+// CREATE2 hub sweep at the chain's gas price floor instead of choking on Mode 1's
+// smaller child top-up budget.
 func GasBudgetCoversGasFloor(config Config, chain string) error {
+	if config.ForwarderEnabled {
+		fwdBudget := ForwarderEffectiveGasBudget(config, chain)
+		if fwdBudget.Sign() <= 0 {
+			return nil
+		}
+		floor := chainGasPriceFloor(chain)
+		need := forwarderFloorGasBudgetForChain(chain, floor)
+		if need.Cmp(fwdBudget) <= 0 {
+			return nil
+		}
+		return fmt.Errorf("forwarder gas budget %s wei on %s cannot pay one forwarder sweep at the chain's minimum gas price %s wei (%s wei needed): raise gas_topup for %s",
+			fwdBudget.String(), chain, floor.String(), need.String(), chain)
+	}
 	budget := configuredGasBudget(config, chain)
 	if budget.Sign() <= 0 {
 		return nil

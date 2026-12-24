@@ -21,6 +21,7 @@ const (
 	EventSignerUnlock            = "signer.unlock"
 	EventSignerLock              = "signer.lock"
 	EventSweepDestinationChanged = "sweep.destination_changed"
+	EventForwarderConfigChanged  = "forwarder.config_changed"
 	EventSweepExecuted           = "sweep.executed"
 )
 

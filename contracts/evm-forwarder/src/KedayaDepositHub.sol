@@ -107,8 +107,9 @@ contract KedayaDepositReceiver {
 ///      3. `operator` (gas-only hot relayer key) can ONLY trigger sweeps strictly to `TREASURY`
 ///         while unpaused, gated by an optional token allowlist (enabled by default).
 ///      4. `owner` (cold/multisig admin, two-step transfer) controls ONLY operator membership,
-///         token allowlist configuration, emergency pause/unpause, and emergency rescues (which
-///         still forward 100% strictly to `TREASURY`).
+///         token allowlist configuration, emergency pause/unpause, and emergency rescues.
+///         Both `owner` and immutable `TREASURY` may trigger emergency rescues (even while
+///         paused), and 100% of rescued funds still forward strictly to `TREASURY`.
 ///      5. Constructor takes only chain-invariant arguments (`treasury_`, `initialOwner_`) so
 ///         deterministic CREATE2 deployment yields identical hub and deposit addresses across
 ///         all target EVM chains.
@@ -138,6 +139,7 @@ contract KedayaDepositHub {
     error ZeroAddress();
     error InvalidTreasury();
     error OnlyOwner();
+    error OnlyOwnerOrTreasury();
     error NotPendingOwner();
     error OnlyOperator();
     error OnlySelf();
@@ -184,6 +186,11 @@ contract KedayaDepositHub {
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert OnlyOwner();
+        _;
+    }
+
+    modifier onlyOwnerOrTreasury() {
+        if (msg.sender != owner && msg.sender != TREASURY) revert OnlyOwnerOrTreasury();
         _;
     }
 
@@ -379,7 +386,7 @@ contract KedayaDepositHub {
         emit TokenAllowlistEnforcedUpdated(enabled);
     }
 
-    /// @notice Pause operator sweeps. Does not block owner emergency rescues to `TREASURY`.
+    /// @notice Pause operator sweeps. Does not block `owner` or `TREASURY` emergency rescues to `TREASURY`.
     function pause() external onlyOwner {
         if (_paused) revert AlreadyPaused();
         _paused = true;
@@ -410,26 +417,27 @@ contract KedayaDepositHub {
     }
 
     /// @notice Rescue any ERC-20 (including unlisted/wrong tokens) from a deposit address
-    ///         strictly to immutable `TREASURY`. Works even while paused.
+    ///         strictly to immutable `TREASURY`. Callable by `owner` or `TREASURY`, even while paused.
     function rescueERC20(
         bytes32 salt,
         address token
-    ) external onlyOwner nonReentrant returns (uint256 rescued) {
+    ) external onlyOwnerOrTreasury nonReentrant returns (uint256 rescued) {
         return _sweepERC20(salt, token, true);
     }
 
     /// @notice Rescue native coins from a deposit address strictly to immutable `TREASURY`.
-    ///         Works even while paused.
+    ///         Callable by `owner` or `TREASURY`, even while paused.
     function rescueNative(
         bytes32 salt
-    ) external onlyOwner nonReentrant returns (uint256 rescued) {
+    ) external onlyOwnerOrTreasury nonReentrant returns (uint256 rescued) {
         return _sweepNative(salt, true);
     }
 
     /// @notice Rescue any ERC-20 accidentally sent directly to this Hub strictly to `TREASURY`.
+    ///         Callable by `owner` or `TREASURY`, even while paused.
     function rescueHubERC20(
         address token
-    ) external onlyOwner nonReentrant returns (uint256 rescued) {
+    ) external onlyOwnerOrTreasury nonReentrant returns (uint256 rescued) {
         if (token == address(0)) revert ZeroAddress();
         if (token.code.length == 0) revert TokenNotContract(token);
 
@@ -446,7 +454,8 @@ contract KedayaDepositHub {
     }
 
     /// @notice Rescue native coins forced onto this Hub (e.g., via selfdestruct) strictly to `TREASURY`.
-    function rescueHubNative() external onlyOwner nonReentrant returns (uint256 rescued) {
+    ///         Callable by `owner` or `TREASURY`, even while paused.
+    function rescueHubNative() external onlyOwnerOrTreasury nonReentrant returns (uint256 rescued) {
         rescued = address(this).balance;
         if (rescued == 0) return 0;
 

@@ -21,6 +21,24 @@
             >
               {{ t(status.mode === 'create2_forwarder' ? 'admin.crypto.forwarder.modeCreate2' : 'admin.crypto.forwarder.modeHdEoa') }}
             </UBadge>
+            <UBadge
+              v-if="isEnvPinned"
+              color="primary"
+              variant="subtle"
+              icon="i-kubai-lock"
+              data-testid="forwarder-env-pinned-badge"
+            >
+              {{ t('admin.crypto.forwarder.envPinnedBadge') }}
+            </UBadge>
+            <UBadge
+              v-if="retiredHubsCount > 0"
+              color="neutral"
+              variant="subtle"
+              icon="i-kubai-archive"
+              data-testid="forwarder-retired-hubs-badge"
+            >
+              {{ t('admin.crypto.forwarder.retiredHubsBadge', { count: retiredHubsCount }) }}
+            </UBadge>
           </div>
           <p class="mt-1 text-sm leading-relaxed text-muted">
             {{ t('admin.crypto.forwarder.description') }}
@@ -57,6 +75,27 @@
       />
 
       <template v-if="status">
+        <UAlert
+          v-if="isEnvPinned"
+          color="info"
+          variant="subtle"
+          icon="i-kubai-shield-check"
+          :title="t('admin.crypto.forwarder.envPinnedBannerTitle')"
+          :description="t('admin.crypto.forwarder.envPinnedBannerDesc')"
+          data-testid="forwarder-env-pinned-banner"
+        />
+
+        <div
+          v-if="retiredHubsCount > 0"
+          class="flex min-w-0 items-start gap-2.5 rounded-xl border border-default bg-elevated/50 px-3.5 py-2.5 text-xs"
+          data-testid="forwarder-retired-hubs-summary"
+        >
+          <UIcon name="i-kubai-archive" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+          <p class="min-w-0 flex-1 leading-relaxed text-muted">
+            {{ t('admin.crypto.forwarder.retiredHubsSummary', { count: retiredHubsCount }) }}
+          </p>
+        </div>
+
         <div class="grid min-w-0 gap-3 md:grid-cols-2">
           <!-- Immutable Treasury (cold/multisig wallet) -->
           <div
@@ -137,13 +176,13 @@
                 {{ t('admin.crypto.forwarder.operatorLabel') }}
               </span>
               <UBadge
-                :color="status.operator_configured ? 'success' : 'warning'"
+                :color="operatorBadge.color"
                 variant="subtle"
                 size="xs"
-                :icon="status.operator_configured ? 'i-kubai-circle-check' : 'i-kubai-circle-alert'"
+                :icon="operatorBadge.icon"
                 data-testid="forwarder-operator-badge"
               >
-                {{ t(status.operator_configured ? 'admin.crypto.forwarder.operatorConfigured' : 'admin.crypto.forwarder.operatorNotConfigured') }}
+                {{ t(operatorBadge.labelKey) }}
               </UBadge>
             </div>
 
@@ -153,6 +192,14 @@
                 class="min-w-0 flex-1 select-all break-all font-mono text-xs leading-relaxed text-highlighted"
                 data-testid="forwarder-operator-address"
               >{{ status.operator_address }}</code>
+              <div
+                v-else-if="isNonWorkerWithoutOperator"
+                class="flex min-w-0 flex-1 items-start gap-2 rounded-xl border border-default bg-elevated/50 px-3 py-2 text-xs leading-relaxed text-default"
+                data-testid="forwarder-operator-non-worker-note"
+              >
+                <UIcon name="i-kubai-info" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
+                <span class="min-w-0 flex-1">{{ t('admin.crypto.forwarder.operatorNonWorkerNote') }}</span>
+              </div>
               <span v-else class="text-xs text-muted" data-testid="forwarder-operator-address">
                 {{ t('admin.crypto.forwarder.operatorNotConfiguredValue') }}
               </span>
@@ -217,13 +264,13 @@
                   </UBadge>
                   <UBadge
                     v-if="item.status !== 'unconfigured'"
-                    :color="item.operator_authorized ? 'success' : 'warning'"
+                    :color="chainOperatorMeta(item).color"
                     variant="subtle"
                     size="xs"
-                    :icon="item.operator_authorized ? 'i-kubai-user-check' : 'i-kubai-user-x'"
+                    :icon="chainOperatorMeta(item).icon"
                     :data-testid="`forwarder-chain-operator-${item.chain}`"
                   >
-                    {{ t(item.operator_authorized ? 'admin.crypto.forwarder.operatorAuthorized' : 'admin.crypto.forwarder.operatorUnauthorized') }}
+                    {{ t(chainOperatorMeta(item).labelKey) }}
                   </UBadge>
                 </div>
 
@@ -311,6 +358,33 @@
                   </p>
                 </div>
 
+                <UAlert
+                  v-if="isEnvPinned"
+                  color="info"
+                  variant="subtle"
+                  icon="i-kubai-lock"
+                  :description="t('admin.crypto.forwarder.configEnvPinnedNote')"
+                  data-testid="forwarder-config-env-pinned-note"
+                />
+
+                <UAlert
+                  v-else-if="persistedDestinationLocked"
+                  color="warning"
+                  variant="subtle"
+                  icon="i-kubai-shield-check"
+                  :description="t('admin.crypto.forwarder.configDestinationLockedNote')"
+                  data-testid="forwarder-config-destination-locked-note"
+                />
+
+                <p
+                  v-if="configLoading && !configLoaded"
+                  role="status"
+                  class="text-xs text-muted"
+                  data-testid="forwarder-config-loading-draft"
+                >
+                  {{ t('admin.crypto.forwarder.configLoadingDraft') }}
+                </p>
+
                 <UFormField
                   :label="t('admin.crypto.forwarder.configEnabledLabel')"
                   :description="t('admin.crypto.forwarder.configEnabledHint')"
@@ -318,7 +392,7 @@
                 >
                   <USwitch
                     :model-value="draft.enabled"
-                    :disabled="saving"
+                    :disabled="formInputsDisabled"
                     data-testid="forwarder-config-enabled"
                     :aria-label="t('admin.crypto.forwarder.configEnabledLabel')"
                     :ui="{ base: 'cursor-pointer' }"
@@ -334,12 +408,14 @@
                   >
                     <UInput
                       :model-value="draft.treasury"
-                      :disabled="saving"
+                      :disabled="formInputsDisabled"
+                      :readonly="isEnvPinned"
+                      :aria-readonly="isEnvPinned ? 'true' : undefined"
                       placeholder="0x..."
                       autocomplete="off"
                       spellcheck="false"
                       class="mt-1 w-full"
-                      :ui="{ base: 'font-mono text-xs' }"
+                      :ui="{ base: isEnvPinned ? 'font-mono text-xs bg-elevated/60 text-muted' : 'font-mono text-xs' }"
                       data-testid="forwarder-config-treasury"
                       @update:model-value="(val: string | number) => setTreasury(String(val))"
                     />
@@ -352,12 +428,14 @@
                   >
                     <UInput
                       :model-value="draft.init_code_hash"
-                      :disabled="saving"
+                      :disabled="formInputsDisabled"
+                      :readonly="isEnvPinned"
+                      :aria-readonly="isEnvPinned ? 'true' : undefined"
                       placeholder="0x..."
                       autocomplete="off"
                       spellcheck="false"
                       class="mt-1 w-full"
-                      :ui="{ base: 'font-mono text-xs' }"
+                      :ui="{ base: isEnvPinned ? 'font-mono text-xs bg-elevated/60 text-muted' : 'font-mono text-xs' }"
                       data-testid="forwarder-config-init-code-hash"
                       @update:model-value="(val: string | number) => setInitCodeHash(String(val))"
                     />
@@ -369,34 +447,144 @@
                     <p class="text-sm font-medium text-highlighted">
                       {{ t('admin.crypto.forwarder.configHubsLabel') }}
                     </p>
-                    <p class="text-xs text-muted">
+                    <p class="text-xs leading-relaxed text-muted">
                       {{ t('admin.crypto.forwarder.configHubsHint') }}
                     </p>
                   </div>
 
-                  <p v-if="hubsGroupError" class="text-xs text-error" data-testid="forwarder-config-hubs-error">
-                    {{ hubsGroupError }}
-                  </p>
+                  <div
+                    v-if="hubsGroupErrors.length > 0"
+                    class="space-y-1 rounded-xl border border-error/30 bg-error/5 px-3 py-2 text-xs text-error"
+                    role="alert"
+                    data-testid="forwarder-config-hubs-error"
+                  >
+                    <p v-for="(msg, idx) in hubsGroupErrors" :key="idx">{{ msg }}</p>
+                  </div>
 
                   <div class="grid min-w-0 gap-3 sm:grid-cols-2">
                     <UFormField
                       v-for="chain in EVM_FORWARDER_CHAINS"
                       :key="chain"
                       :label="sharedChainLabel(chain)"
+                      :hint="enabledEvmChainSet.has(chain) ? t('admin.crypto.forwarder.chainEnabledTag') : undefined"
                       :error="hubAddressError(chain) || false"
                     >
                       <UInput
                         :model-value="draft.hub_addresses[chain]"
-                        :disabled="saving"
+                        :disabled="formInputsDisabled"
+                        :readonly="isEnvPinned"
+                        :aria-readonly="isEnvPinned ? 'true' : undefined"
                         placeholder="0x..."
                         autocomplete="off"
                         spellcheck="false"
                         class="mt-1 w-full"
-                        :ui="{ base: 'font-mono text-xs' }"
+                        :ui="{ base: isEnvPinned ? 'font-mono text-xs bg-elevated/60 text-muted' : 'font-mono text-xs' }"
                         :data-testid="`forwarder-config-hub-${chain}`"
                         @update:model-value="(val: string | number) => setHubAddress(chain, String(val))"
                       />
                     </UFormField>
+                  </div>
+                </div>
+
+                <!-- Per-chain allowed ERC-20 tokens editor (always editable even when env_pinned) -->
+                <div class="space-y-2.5" data-testid="forwarder-allowed-tokens-section">
+                  <div>
+                    <p class="text-sm font-medium text-highlighted">
+                      {{ t('admin.crypto.forwarder.configAllowedTokensLabel') }}
+                    </p>
+                    <p class="text-xs leading-relaxed text-muted">
+                      {{ t('admin.crypto.forwarder.configAllowedTokensHint') }}
+                    </p>
+                  </div>
+
+                  <div class="grid min-w-0 gap-3">
+                    <div
+                      v-for="chain in allowedTokenChains"
+                      :key="`tokens-${chain}`"
+                      class="min-w-0 space-y-2 rounded-xl border border-default bg-elevated/30 p-3"
+                      :data-testid="`forwarder-allowed-tokens-${chain}`"
+                    >
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-xs font-semibold text-highlighted">
+                          {{ sharedChainLabel(chain) }}
+                        </span>
+                        <UBadge
+                          color="neutral"
+                          variant="subtle"
+                          size="xs"
+                          class="tabular-nums"
+                          :data-testid="`forwarder-allowed-tokens-count-${chain}`"
+                        >
+                          {{
+                            draft.allowed_tokens[chain].length > 0
+                              ? t('admin.crypto.forwarder.configAllowedTokensCount', { count: draft.allowed_tokens[chain].length })
+                              : t('admin.crypto.forwarder.configAllowedTokensDefault')
+                          }}
+                        </UBadge>
+                      </div>
+
+                      <div
+                        v-if="draft.allowed_tokens[chain].length > 0"
+                        class="flex flex-wrap gap-1.5"
+                        :data-testid="`forwarder-allowed-tokens-list-${chain}`"
+                      >
+                        <div
+                          v-for="(token, idx) in draft.allowed_tokens[chain]"
+                          :key="`${chain}-${token.toLowerCase()}`"
+                          class="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border border-default bg-default px-2 py-1 text-xs"
+                          :data-testid="`forwarder-allowed-token-item-${chain}-${idx}`"
+                        >
+                          <code class="min-w-0 break-all font-mono text-[11px] text-default">{{ token }}</code>
+                          <UButton
+                            color="neutral"
+                            variant="ghost"
+                            size="xs"
+                            icon="i-kubai-x"
+                            class="shrink-0"
+                            :disabled="formInputsDisabled"
+                            :aria-label="t('admin.crypto.forwarder.configAllowedTokensRemoveAria', { address: token })"
+                            :data-testid="`forwarder-allowed-token-remove-${chain}-${idx}`"
+                            @click="removeAllowedToken(chain, idx)"
+                          />
+                        </div>
+                      </div>
+
+                      <div class="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start">
+                        <UInput
+                          :model-value="tokenInputs[chain]"
+                          :disabled="formInputsDisabled"
+                          :placeholder="t('admin.crypto.forwarder.configAllowedTokensPlaceholder')"
+                          autocomplete="off"
+                          spellcheck="false"
+                          class="min-w-0 flex-1"
+                          :ui="{ base: 'font-mono text-xs' }"
+                          :data-testid="`forwarder-allowed-token-input-${chain}`"
+                          @update:model-value="(val: string | number) => onTokenInputChange(chain, String(val))"
+                          @keydown.enter.prevent="addAllowedTokens(chain)"
+                        />
+                        <UButton
+                          color="neutral"
+                          variant="outline"
+                          size="sm"
+                          icon="i-kubai-plus"
+                          class="shrink-0 self-start sm:self-auto"
+                          :disabled="formInputsDisabled || !tokenInputs[chain].trim()"
+                          :data-testid="`forwarder-allowed-token-add-${chain}`"
+                          @click="addAllowedTokens(chain)"
+                        >
+                          {{ t('admin.crypto.forwarder.configAllowedTokensAdd') }}
+                        </UButton>
+                      </div>
+
+                      <p
+                        v-if="allowedTokenChainError(chain)"
+                        class="text-xs text-error"
+                        role="alert"
+                        :data-testid="`forwarder-allowed-token-error-${chain}`"
+                      >
+                        {{ allowedTokenChainError(chain) }}
+                      </p>
+                    </div>
                   </div>
                 </div>
 
@@ -462,24 +650,146 @@
     </UPageCard>
 
     <CryptoSecurityDialog ref="securityDialog" />
+
+    <BaseDialog
+      :show="sweepLockDialogOpen"
+      :title="t('admin.crypto.forwarder.sweepLockDialogTitle')"
+      :close-on-escape="!sweepLockSubmitting"
+      :show-close-button="!sweepLockSubmitting"
+      @close="closeSweepLockDialog"
+    >
+      <form
+        id="forwarder-sweep-lock-form"
+        class="space-y-4 text-sm"
+        autocomplete="off"
+        data-testid="forwarder-sweep-lock-form"
+        @submit.prevent="submitSweepLockSave"
+      >
+        <p class="text-xs leading-relaxed text-muted">
+          {{ t('admin.crypto.forwarder.sweepLockDialogDesc') }}
+        </p>
+
+        <p v-if="sweepLockNoticeLoading" role="status" class="text-xs text-muted">
+          {{ t('common.loading') }}
+        </p>
+
+        <template v-else-if="sweepLockExpectedPhrase">
+          <div class="space-y-2 rounded-xl border border-warning/30 bg-warning/5 p-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-highlighted">
+                {{ t('admin.crypto.forwarder.sweepLockPhraseHint') }}
+              </span>
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :icon="copiedKey === 'sweep-lock-phrase' ? 'i-kubai-check' : 'i-kubai-copy'"
+                @click="copy('sweep-lock-phrase', sweepLockExpectedPhrase)"
+              >
+                {{ t(copiedKey === 'sweep-lock-phrase' ? 'admin.crypto.forwarder.copied' : 'admin.crypto.forwarder.copyAddress') }}
+              </UButton>
+            </div>
+            <p
+              class="select-all rounded-lg bg-default px-2.5 py-2 font-mono text-xs text-highlighted"
+              data-testid="forwarder-sweep-lock-expected-phrase"
+            >
+              {{ sweepLockExpectedPhrase }}
+            </p>
+          </div>
+
+          <UFormField :label="t('admin.crypto.forwarder.sweepLockPhraseLabel')">
+            <UInput
+              v-model="sweepLockRiskPhrase"
+              :disabled="sweepLockSubmitting"
+              :placeholder="t('admin.crypto.forwarder.sweepLockPhrasePlaceholder')"
+              autocomplete="off"
+              spellcheck="false"
+              class="w-full"
+              data-testid="forwarder-sweep-lock-phrase-input"
+            />
+          </UFormField>
+
+          <UCheckbox
+            v-model="sweepLockAcknowledge"
+            :disabled="sweepLockSubmitting"
+            :label="t('admin.crypto.forwarder.sweepLockAcknowledge')"
+            data-testid="forwarder-sweep-lock-ack"
+          />
+
+          <div class="space-y-2">
+            <label for="forwarder-sweep-lock-totp" class="block text-sm font-medium text-default">
+              {{ t('admin.crypto.forwarder.sweepLockCodeLabel') }}
+            </label>
+            <TotpCodeInput
+              id="forwarder-sweep-lock-totp"
+              v-model="sweepLockTotpCode"
+              :label="t('admin.crypto.forwarder.sweepLockCodeLabel')"
+              :invalid="!!sweepLockError"
+              :disabled="sweepLockSubmitting"
+              :autofocus="false"
+              required
+            />
+          </div>
+        </template>
+
+        <UAlert
+          v-if="sweepLockError"
+          role="alert"
+          color="error"
+          variant="subtle"
+          icon="i-kubai-circle-alert"
+          :title="sweepLockError"
+          data-testid="forwarder-sweep-lock-error"
+        />
+      </form>
+
+      <template #footer>
+        <div class="flex justify-end gap-2">
+          <UButton
+            color="neutral"
+            variant="subtle"
+            :disabled="sweepLockSubmitting"
+            data-testid="forwarder-sweep-lock-cancel"
+            @click="closeSweepLockDialog"
+          >
+            {{ t('common.cancel') }}
+          </UButton>
+          <UButton
+            form="forwarder-sweep-lock-form"
+            type="submit"
+            color="error"
+            :loading="sweepLockSubmitting"
+            :disabled="!canSubmitSweepLock"
+            data-testid="forwarder-sweep-lock-submit"
+          >
+            {{ t('admin.crypto.forwarder.sweepLockSubmit') }}
+          </UButton>
+        </div>
+      </template>
+    </BaseDialog>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
 import CryptoSecurityDialog from '@/components/crypto/CryptoSecurityDialog.vue'
 import {
   EVM_FORWARDER_CHAINS,
   getCryptoConfig,
   getEVMForwarderStatus,
+  reportWalletOperationIntent,
   updateCryptoConfig,
   type EVMForwarderChain,
   type EVMForwarderChainStatus,
   type EVMForwarderChainStatusState,
   type EVMForwarderConfig,
+  type EVMForwarderRetiredHub,
   type EVMForwarderStatus
 } from '@/api/admin/crypto'
+import { getSignerRiskNotice, updateSweepDestination } from '@/api/admin/cryptoSigner'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { isValidEvmAddress, isValidEvmTxHash } from '@/utils/cryptoValidation'
@@ -487,9 +797,24 @@ import { isValidEvmAddress, isValidEvmTxHash } from '@/utils/cryptoValidation'
 const props = withDefaults(
   defineProps<{
     autoLoad?: boolean
+    enabledChains?: string[]
   }>(),
   { autoLoad: true }
 )
+
+const EVM_CHAIN_SET = new Set<string>(EVM_FORWARDER_CHAINS)
+
+function normalizeEnabledEvmChains(chains: readonly string[] | undefined): EVMForwarderChain[] {
+  if (!Array.isArray(chains)) return []
+  const seen = new Set<EVMForwarderChain>()
+  for (const raw of chains) {
+    const normalized = String(raw ?? '').trim().toLowerCase()
+    if (EVM_CHAIN_SET.has(normalized)) {
+      seen.add(normalized as EVMForwarderChain)
+    }
+  }
+  return EVM_FORWARDER_CHAINS.filter((chain) => seen.has(chain))
+}
 
 const emit = defineEmits<{
   (event: 'change', value: EVMForwarderStatus): void
@@ -510,7 +835,7 @@ function sharedChainLabel(chain: string): string {
   return EVM_CHAIN_LABELS[chain as EVMForwarderChain] ?? chain
 }
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const appStore = useAppStore()
 const copiedKey = ref('')
 let copyTimer: ReturnType<typeof setTimeout> | null = null
@@ -564,8 +889,37 @@ const configLoadError = ref('')
 const saving = ref(false)
 const saveError = ref('')
 const dirty = ref(false)
-const preservedAllowedTokens = ref<Record<string, string[]> | undefined>(undefined)
+const persistedEnabledChains = ref<EVMForwarderChain[] | null>(null)
+const persistedDestinationLocked = ref(false)
+const persistedForwarder = ref<EVMForwarderConfig | null>(null)
+const preservedRetiredHubs = ref<EVMForwarderRetiredHub[] | undefined>(undefined)
 const securityDialog = ref<InstanceType<typeof CryptoSecurityDialog> | null>(null)
+
+const sweepLockDialogOpen = ref(false)
+const sweepLockNoticeLoading = ref(false)
+const sweepLockSubmitting = ref(false)
+const sweepLockExpectedPhrase = ref('')
+const sweepLockRiskPhrase = ref('')
+const sweepLockAcknowledge = ref(false)
+const sweepLockTotpCode = ref('')
+const sweepLockError = ref('')
+let pendingSweepLockPayload: EVMForwarderConfig | null = null
+
+const formInputsDisabled = computed(() => saving.value || configLoading.value || !configLoaded.value)
+
+function normalizePhraseForMatch(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ')
+}
+
+const canSubmitSweepLock = computed(
+  () =>
+    !sweepLockSubmitting.value &&
+    !sweepLockNoticeLoading.value &&
+    Boolean(sweepLockExpectedPhrase.value) &&
+    sweepLockAcknowledge.value &&
+    normalizePhraseForMatch(sweepLockRiskPhrase.value) === normalizePhraseForMatch(sweepLockExpectedPhrase.value) &&
+    /^[0-9]{6}$/.test(sweepLockTotpCode.value)
+)
 
 function createEmptyHubMap(): Record<EVMForwarderChain, string> {
   return {
@@ -579,20 +933,124 @@ function createEmptyHubMap(): Record<EVMForwarderChain, string> {
   }
 }
 
+function createEmptyTokenMap(): Record<EVMForwarderChain, string[]> {
+  return {
+    bsc: [],
+    ethereum: [],
+    polygon: [],
+    plasma: [],
+    arbitrum: [],
+    base: [],
+    xlayer: []
+  }
+}
+
 const draft = reactive<{
   enabled: boolean
   treasury: string
   init_code_hash: string
   hub_addresses: Record<EVMForwarderChain, string>
+  allowed_tokens: Record<EVMForwarderChain, string[]>
 }>({
   enabled: false,
   treasury: '',
   init_code_hash: '',
-  hub_addresses: createEmptyHubMap()
+  hub_addresses: createEmptyHubMap(),
+  allowed_tokens: createEmptyTokenMap()
 })
+
+const tokenInputs = reactive<Record<EVMForwarderChain, string>>(createEmptyHubMap())
+const tokenInputErrors = reactive<Record<EVMForwarderChain, string>>(createEmptyHubMap())
 
 let disposed = false
 let abortController: AbortController | null = null
+
+const isEnvPinned = computed(() => status.value?.env_pinned === true)
+
+const retiredHubsCount = computed(() => {
+  const count = status.value?.retired_hubs_count
+  return typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.trunc(count) : 0
+})
+
+const isNonWorkerWithoutOperator = computed(
+  () => status.value?.is_crypto_worker === false && status.value?.operator_configured === false
+)
+
+const operatorBadge = computed<{
+  color: 'success' | 'info' | 'warning'
+  icon: string
+  labelKey: string
+}>(() => {
+  if (status.value?.operator_configured) {
+    return {
+      color: 'success',
+      icon: 'i-kubai-circle-check',
+      labelKey: 'admin.crypto.forwarder.operatorConfigured'
+    }
+  }
+  if (isNonWorkerWithoutOperator.value) {
+    return {
+      color: 'info',
+      icon: 'i-kubai-server',
+      labelKey: 'admin.crypto.forwarder.operatorIsolatedToWorkerBadge'
+    }
+  }
+  return {
+    color: 'warning',
+    icon: 'i-kubai-circle-alert',
+    labelKey: 'admin.crypto.forwarder.operatorNotConfigured'
+  }
+})
+
+function chainOperatorMeta(item: EVMForwarderChainStatus): {
+  color: 'success' | 'neutral' | 'warning'
+  icon: string
+  labelKey: string
+} {
+  if (item.operator_authorized) {
+    return {
+      color: 'success',
+      icon: 'i-kubai-user-check',
+      labelKey: 'admin.crypto.forwarder.operatorAuthorized'
+    }
+  }
+  if (isNonWorkerWithoutOperator.value) {
+    return {
+      color: 'neutral',
+      icon: 'i-kubai-server',
+      labelKey: 'admin.crypto.forwarder.operatorCheckedOnWorker'
+    }
+  }
+  return {
+    color: 'warning',
+    icon: 'i-kubai-user-x',
+    labelKey: 'admin.crypto.forwarder.operatorUnauthorized'
+  }
+}
+
+const enabledEvmChains = computed<EVMForwarderChain[]>(() => {
+  if (persistedEnabledChains.value !== null) {
+    return persistedEnabledChains.value
+  }
+  if (props.enabledChains !== undefined) {
+    return normalizeEnabledEvmChains(props.enabledChains)
+  }
+  return []
+})
+
+const enabledEvmChainSet = computed(() => new Set<EVMForwarderChain>(enabledEvmChains.value))
+
+const allowedTokenChains = computed<EVMForwarderChain[]>(() => {
+  if (enabledEvmChains.value.length === 0) {
+    return [...EVM_FORWARDER_CHAINS]
+  }
+  return EVM_FORWARDER_CHAINS.filter(
+    (chain) =>
+      enabledEvmChainSet.value.has(chain) ||
+      draft.allowed_tokens[chain].length > 0 ||
+      draft.hub_addresses[chain].trim().length > 0
+  )
+})
 
 const chainRows = computed<EVMForwarderChainStatus[]>(() => {
   const byChain = new Map<string, EVMForwarderChainStatus>()
@@ -687,6 +1145,36 @@ function chainStatusMeta(state: EVMForwarderChainStatusState): {
   }
 }
 
+function resetTokenInputs() {
+  for (const chain of EVM_FORWARDER_CHAINS) {
+    tokenInputs[chain] = ''
+    tokenInputErrors[chain] = ''
+  }
+}
+
+function dedupeTokenAddresses(rawList: readonly string[] | undefined): string[] {
+  if (!Array.isArray(rawList)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const lower = trimmed.toLowerCase()
+    if (seen.has(lower)) continue
+    seen.add(lower)
+    out.push(trimmed)
+  }
+  return out
+}
+
+function parseTokenCandidates(raw: string): string[] {
+  return raw
+    .split(/[\s,;]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+}
+
 function syncDraftFromStatus(source: EVMForwarderStatus) {
   draft.enabled = source.enabled
   draft.treasury = source.treasury
@@ -700,49 +1188,131 @@ function syncDraftFromStatus(source: EVMForwarderStatus) {
   }
   for (const chain of EVM_FORWARDER_CHAINS) {
     draft.hub_addresses[chain] = nextHubs[chain]
+    draft.allowed_tokens[chain] = []
   }
+  preservedRetiredHubs.value = undefined
+  resetTokenInputs()
   dirty.value = false
   saveError.value = ''
 }
 
 function syncDraftFromConfig(cfg: EVMForwarderConfig) {
+  const pinnedStatus = status.value?.env_pinned === true ? status.value : null
+  const pinnedHubs = createEmptyHubMap()
+  if (pinnedStatus) {
+    for (const item of pinnedStatus.chains) {
+      const key = item.chain.toLowerCase() as EVMForwarderChain
+      if (key in pinnedHubs) {
+        pinnedHubs[key] = item.hub_address.trim()
+      }
+    }
+  }
+
   draft.enabled = cfg.enabled === true
-  draft.treasury = typeof cfg.treasury === 'string' ? cfg.treasury.trim() : ''
-  draft.init_code_hash = typeof cfg.init_code_hash === 'string' ? cfg.init_code_hash.trim() : ''
-  const nextHubs = createEmptyHubMap()
+  const cfgTreasury = typeof cfg.treasury === 'string' ? cfg.treasury.trim() : ''
+  const cfgInitCodeHash = typeof cfg.init_code_hash === 'string' ? cfg.init_code_hash.trim() : ''
+  draft.treasury = pinnedStatus?.treasury || cfgTreasury
+  draft.init_code_hash = pinnedStatus?.init_code_hash || cfgInitCodeHash
+
   const rawHubs = cfg.hub_addresses ?? {}
+  const rawAllowed = cfg.allowed_tokens ?? {}
   for (const chain of EVM_FORWARDER_CHAINS) {
     const val = rawHubs[chain]
-    nextHubs[chain] = typeof val === 'string' ? val.trim() : ''
-    draft.hub_addresses[chain] = nextHubs[chain]
+    const cfgHub = typeof val === 'string' ? val.trim() : ''
+    draft.hub_addresses[chain] = pinnedHubs[chain] || cfgHub
+    draft.allowed_tokens[chain] = dedupeTokenAddresses(rawAllowed[chain])
   }
-  preservedAllowedTokens.value = cfg.allowed_tokens
+  preservedRetiredHubs.value =
+    Array.isArray(cfg.retired_hubs) && cfg.retired_hubs.length > 0 ? cfg.retired_hubs : undefined
+  resetTokenInputs()
   dirty.value = false
   saveError.value = ''
 }
 
 function onToggleEnabled(val: boolean) {
+  if (formInputsDisabled.value) return
   draft.enabled = val === true
   dirty.value = true
   saveError.value = ''
 }
 
 function setTreasury(val: string) {
+  if (formInputsDisabled.value || isEnvPinned.value) return
   draft.treasury = val
   dirty.value = true
   saveError.value = ''
 }
 
 function setInitCodeHash(val: string) {
+  if (formInputsDisabled.value || isEnvPinned.value) return
   draft.init_code_hash = val
   dirty.value = true
   saveError.value = ''
 }
 
 function setHubAddress(chain: EVMForwarderChain, val: string) {
+  if (formInputsDisabled.value || isEnvPinned.value) return
   draft.hub_addresses[chain] = val
   dirty.value = true
   saveError.value = ''
+}
+
+function onTokenInputChange(chain: EVMForwarderChain, val: string) {
+  if (formInputsDisabled.value) return
+  tokenInputs[chain] = val
+  saveError.value = ''
+  const candidates = parseTokenCandidates(val)
+  if (candidates.length === 0) {
+    tokenInputErrors[chain] = ''
+  } else if (tokenInputErrors[chain] && candidates.every((addr) => isValidEvmAddress(addr))) {
+    tokenInputErrors[chain] = ''
+  }
+}
+
+function addAllowedTokens(chain: EVMForwarderChain): boolean {
+  if (formInputsDisabled.value) return false
+  const candidates = parseTokenCandidates(tokenInputs[chain])
+  if (candidates.length === 0) {
+    tokenInputErrors[chain] = ''
+    return true
+  }
+  if (candidates.some((addr) => !isValidEvmAddress(addr))) {
+    tokenInputErrors[chain] = t('admin.crypto.forwarder.validationAllowedTokenInvalid')
+    return false
+  }
+  const existingLower = new Set(draft.allowed_tokens[chain].map((addr) => addr.toLowerCase()))
+  let changed = false
+  for (const addr of candidates) {
+    const lower = addr.toLowerCase()
+    if (!existingLower.has(lower)) {
+      existingLower.add(lower)
+      draft.allowed_tokens[chain].push(addr)
+      changed = true
+    }
+  }
+  tokenInputs[chain] = ''
+  tokenInputErrors[chain] = ''
+  if (changed) {
+    dirty.value = true
+  }
+  saveError.value = ''
+  return true
+}
+
+function removeAllowedToken(chain: EVMForwarderChain, idx: number) {
+  if (formInputsDisabled.value) return
+  if (idx < 0 || idx >= draft.allowed_tokens[chain].length) return
+  draft.allowed_tokens[chain].splice(idx, 1)
+  dirty.value = true
+  saveError.value = ''
+}
+
+function allowedTokenChainError(chain: EVMForwarderChain): string {
+  if (tokenInputErrors[chain]) return tokenInputErrors[chain]
+  if (draft.allowed_tokens[chain].some((addr) => !isValidEvmAddress(addr))) {
+    return t('admin.crypto.forwarder.validationAllowedTokenInvalid')
+  }
+  return ''
 }
 
 const treasuryError = computed(() => {
@@ -751,6 +1321,11 @@ const treasuryError = computed(() => {
     return draft.enabled ? t('admin.crypto.forwarder.validationTreasuryRequired') : ''
   }
   return isValidEvmAddress(trimmed) ? '' : t('admin.crypto.forwarder.validationAddressInvalid')
+})
+
+const validTreasuryLower = computed(() => {
+  const trimmed = draft.treasury.trim()
+  return isValidEvmAddress(trimmed) ? trimmed.toLowerCase() : ''
 })
 
 const initCodeHashError = computed(() => {
@@ -763,29 +1338,66 @@ const initCodeHashError = computed(() => {
 
 function hubAddressError(chain: EVMForwarderChain): string {
   const trimmed = draft.hub_addresses[chain].trim()
-  if (!trimmed) return ''
-  return isValidEvmAddress(trimmed) ? '' : t('admin.crypto.forwarder.validationAddressInvalid')
+  if (!trimmed) {
+    if (draft.enabled && enabledEvmChainSet.value.has(chain)) {
+      return t('admin.crypto.forwarder.validationHubRequiredForEnabledChain', {
+        chain: sharedChainLabel(chain)
+      })
+    }
+    return ''
+  }
+  if (!isValidEvmAddress(trimmed)) {
+    return t('admin.crypto.forwarder.validationAddressInvalid')
+  }
+  if (validTreasuryLower.value && trimmed.toLowerCase() === validTreasuryLower.value) {
+    return t('admin.crypto.forwarder.validationHubEqualsTreasury')
+  }
+  return ''
 }
 
-const configuredHubCount = computed(() =>
-  EVM_FORWARDER_CHAINS.filter((chain) => {
-    const trimmed = draft.hub_addresses[chain].trim()
-    return trimmed.length > 0 && isValidEvmAddress(trimmed)
-  }).length
+const configuredValidHubAddresses = computed(() =>
+  EVM_FORWARDER_CHAINS.map((chain) => draft.hub_addresses[chain].trim()).filter(
+    (addr) => addr.length > 0 && isValidEvmAddress(addr)
+  )
 )
 
-const hubsGroupError = computed(() =>
-  draft.enabled && configuredHubCount.value === 0
-    ? t('admin.crypto.forwarder.validationAtLeastOneHub')
-    : ''
-)
+const hasCrossChainHubMismatch = computed(() => {
+  const uniqueLower = new Set(configuredValidHubAddresses.value.map((addr) => addr.toLowerCase()))
+  return uniqueLower.size > 1
+})
+
+const missingEnabledHubChains = computed<EVMForwarderChain[]>(() => {
+  if (!draft.enabled) return []
+  return enabledEvmChains.value.filter((chain) => {
+    const trimmed = draft.hub_addresses[chain].trim()
+    return !trimmed || !isValidEvmAddress(trimmed)
+  })
+})
+
+const hubsGroupErrors = computed<string[]>(() => {
+  if (!draft.enabled) return []
+  const errors: string[] = []
+  if (missingEnabledHubChains.value.length > 0) {
+    errors.push(
+      t('admin.crypto.forwarder.validationEnabledChainsMissingHub', {
+        chains: missingEnabledHubChains.value.map(sharedChainLabel).join(' / ')
+      })
+    )
+  } else if (enabledEvmChains.value.length === 0 && configuredValidHubAddresses.value.length === 0) {
+    errors.push(t('admin.crypto.forwarder.validationAtLeastOneHub'))
+  }
+  if (hasCrossChainHubMismatch.value) {
+    errors.push(t('admin.crypto.forwarder.validationCrossChainHubMismatch'))
+  }
+  return errors
+})
 
 const isFormValid = computed(
   () =>
     !treasuryError.value &&
     !initCodeHashError.value &&
-    !hubsGroupError.value &&
-    EVM_FORWARDER_CHAINS.every((chain) => !hubAddressError(chain))
+    hubsGroupErrors.value.length === 0 &&
+    EVM_FORWARDER_CHAINS.every((chain) => !hubAddressError(chain) && !allowedTokenChainError(chain))
 )
 
 function isNotFoundError(err: unknown): boolean {
@@ -830,18 +1442,19 @@ async function refresh() {
 async function loadPersistedConfig() {
   if (configLoading.value) return
   configLoading.value = true
+  configLoaded.value = false
   configLoadError.value = ''
   try {
     const cfg = await getCryptoConfig()
     if (disposed) return
+    if (Array.isArray(cfg?.chains)) {
+      persistedEnabledChains.value = normalizeEnabledEvmChains(cfg.chains)
+    }
+    persistedDestinationLocked.value = Boolean(cfg?.sweep_destination_lock)
+    persistedForwarder.value = cfg?.evm_forwarder ?? null
     if (cfg?.evm_forwarder) {
-      if (!dirty.value) {
-        syncDraftFromConfig(cfg.evm_forwarder)
-      } else {
-        preservedAllowedTokens.value = cfg.evm_forwarder.allowed_tokens
-      }
-    } else if (!dirty.value && status.value) {
-      preservedAllowedTokens.value = undefined
+      syncDraftFromConfig(cfg.evm_forwarder)
+    } else if (status.value) {
       syncDraftFromStatus(status.value)
     }
     configLoaded.value = true
@@ -851,6 +1464,134 @@ async function loadPersistedConfig() {
     configLoadError.value = extractApiErrorMessage(err, t('admin.crypto.forwarder.loadFailed'))
   } finally {
     configLoading.value = false
+  }
+}
+
+function protectedForwarderFieldsChanged(next: EVMForwarderConfig): boolean {
+  const prev = persistedForwarder.value
+  const prevEnabled = prev?.enabled === true
+  const prevTreasury = (prev?.treasury ?? '').trim().toLowerCase()
+  const prevInitHash = (prev?.init_code_hash ?? '').trim().toLowerCase()
+  if (
+    prevEnabled !== (next.enabled === true) ||
+    prevTreasury !== next.treasury.trim().toLowerCase() ||
+    prevInitHash !== next.init_code_hash.trim().toLowerCase()
+  ) {
+    return true
+  }
+  const prevHubs = prev?.hub_addresses ?? {}
+  const nextHubs = next.hub_addresses ?? {}
+  for (const chain of EVM_FORWARDER_CHAINS) {
+    const a = (prevHubs[chain] ?? '').trim().toLowerCase()
+    const b = (nextHubs[chain] ?? '').trim().toLowerCase()
+    if (a !== b) return true
+  }
+  return false
+}
+
+function isSweepDestinationLockedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const candidate = err as {
+    reason?: unknown
+    code?: unknown
+    message?: unknown
+    response?: { status?: unknown; data?: { reason?: unknown; code?: unknown; message?: unknown } }
+  }
+  const reason = String(candidate.reason ?? candidate.response?.data?.reason ?? '')
+  const code = String(candidate.code ?? candidate.response?.data?.code ?? '')
+  const msg = String(candidate.message ?? candidate.response?.data?.message ?? '')
+  return (
+    reason === 'SWEEP_DESTINATION_LOCKED' ||
+    code === 'SWEEP_DESTINATION_LOCKED' ||
+    msg.includes('SWEEP_DESTINATION_LOCKED')
+  )
+}
+
+function closeSweepLockDialog() {
+  if (sweepLockSubmitting.value) return
+  sweepLockDialogOpen.value = false
+  sweepLockRiskPhrase.value = ''
+  sweepLockAcknowledge.value = false
+  sweepLockTotpCode.value = ''
+  sweepLockError.value = ''
+  pendingSweepLockPayload = null
+}
+
+async function openSweepLockDialog(payload: EVMForwarderConfig) {
+  pendingSweepLockPayload = payload
+  sweepLockRiskPhrase.value = ''
+  sweepLockAcknowledge.value = false
+  sweepLockTotpCode.value = ''
+  sweepLockError.value = ''
+  sweepLockExpectedPhrase.value = ''
+  sweepLockDialogOpen.value = true
+  sweepLockNoticeLoading.value = true
+  try {
+    const notice = await getSignerRiskNotice()
+    if (disposed || !sweepLockDialogOpen.value) return
+    const useEn = String(locale?.value ?? '').toLowerCase().startsWith('en')
+    sweepLockExpectedPhrase.value = useEn
+      ? notice.phrases?.en || notice.phrases?.zh || ''
+      : notice.phrases?.zh || notice.phrases?.en || ''
+    if (!sweepLockExpectedPhrase.value) {
+      sweepLockError.value = t('admin.crypto.forwarder.sweepLockNoticeLoadFailed')
+    }
+  } catch (err) {
+    if (!disposed) {
+      sweepLockError.value = extractApiErrorMessage(
+        err,
+        t('admin.crypto.forwarder.sweepLockNoticeLoadFailed')
+      )
+    }
+  } finally {
+    if (!disposed) {
+      sweepLockNoticeLoading.value = false
+    }
+  }
+}
+
+async function submitSweepLockSave() {
+  if (!canSubmitSweepLock.value || !pendingSweepLockPayload) return
+  sweepLockSubmitting.value = true
+  sweepLockError.value = ''
+  let code = sweepLockTotpCode.value
+  sweepLockTotpCode.value = ''
+  let shouldRefresh = false
+  try {
+    await reportWalletOperationIntent('forwarder_config_change')
+    const result = await updateSweepDestination({
+      evm_forwarder: pendingSweepLockPayload,
+      totp_code: code,
+      risk_phrase: sweepLockRiskPhrase.value.trim(),
+      acknowledge_risk: sweepLockAcknowledge.value
+    })
+    if (!disposed) {
+      sweepLockDialogOpen.value = false
+      pendingSweepLockPayload = null
+      sweepLockRiskPhrase.value = ''
+      sweepLockAcknowledge.value = false
+      dirty.value = false
+      configLoaded.value = false
+      configOpen.value = false
+      appStore.showSuccess(
+        t(result.applied ? 'admin.crypto.forwarder.configSaved' : 'admin.crypto.forwarder.configSavedPending')
+      )
+      emit('updated')
+      shouldRefresh = true
+    }
+  } catch (err) {
+    if (!disposed) {
+      sweepLockError.value = extractApiErrorMessage(err, t('admin.crypto.forwarder.configSaveFailed'))
+    }
+  } finally {
+    code = ''
+    sweepLockTotpCode.value = ''
+    if (!disposed) {
+      sweepLockSubmitting.value = false
+    }
+  }
+  if (shouldRefresh && !disposed) {
+    await refresh()
   }
 }
 
@@ -865,15 +1606,21 @@ function resetDraft() {
   saveError.value = ''
   configLoadError.value = ''
   configLoaded.value = false
+  resetTokenInputs()
   configOpen.value = false
 }
 
 function buildConfigPayload(): EVMForwarderConfig {
   const hubAddresses: Record<string, string> = {}
+  const allowedTokens: Record<string, string[]> = {}
   for (const chain of EVM_FORWARDER_CHAINS) {
     const trimmed = draft.hub_addresses[chain].trim()
     if (trimmed) {
       hubAddresses[chain] = trimmed
+    }
+    const tokens = dedupeTokenAddresses(draft.allowed_tokens[chain])
+    if (tokens.length > 0) {
+      allowedTokens[chain] = tokens
     }
   }
   const payload: EVMForwarderConfig = {
@@ -882,27 +1629,56 @@ function buildConfigPayload(): EVMForwarderConfig {
     init_code_hash: draft.init_code_hash.trim(),
     hub_addresses: hubAddresses
   }
-  if (preservedAllowedTokens.value) {
-    payload.allowed_tokens = preservedAllowedTokens.value
+  if (Object.keys(allowedTokens).length > 0) {
+    payload.allowed_tokens = allowedTokens
+  }
+  if (preservedRetiredHubs.value && preservedRetiredHubs.value.length > 0) {
+    payload.retired_hubs = preservedRetiredHubs.value
   }
   return payload
 }
 
 async function requestSaveConfig() {
-  if (saving.value || configLoading.value || !configLoaded.value || !isFormValid.value) return
+  if (saving.value || configLoading.value || !configLoaded.value) return
+  for (const chain of EVM_FORWARDER_CHAINS) {
+    if (tokenInputs[chain].trim() && !addAllowedTokens(chain)) {
+      return
+    }
+  }
+  if (!isFormValid.value) return
   saveError.value = ''
+  const payload = buildConfigPayload()
+  if (!isEnvPinned.value && persistedDestinationLocked.value && protectedForwarderFieldsChanged(payload)) {
+    await openSweepLockDialog(payload)
+    return
+  }
   saving.value = true
   let shouldRefresh = false
+  let redirectedToLockDialog = false
   try {
-    const payload = buildConfigPayload()
+    await reportWalletOperationIntent('forwarder_config_change')
     let applied = true
     const completed = await securityDialog.value?.verify(
       t('admin.crypto.forwarder.configVerifyPrompt'),
       async (verification) => {
-        const result = await updateCryptoConfig({ evm_forwarder: payload }, verification)
-        applied = result.applied
+        try {
+          const result = await updateCryptoConfig({ evm_forwarder: payload }, verification)
+          applied = result.applied
+        } catch (err) {
+          if (isSweepDestinationLockedError(err)) {
+            redirectedToLockDialog = true
+            persistedDestinationLocked.value = true
+            return
+          }
+          throw err
+        }
       }
     )
+    if (redirectedToLockDialog && !disposed) {
+      saving.value = false
+      await openSweepLockDialog(payload)
+      return
+    }
     if (completed && !disposed) {
       dirty.value = false
       configLoaded.value = false
@@ -939,6 +1715,8 @@ onUnmounted(() => {
   }
   abortController?.abort()
   abortController = null
+  pendingSweepLockPayload = null
+  sweepLockTotpCode.value = ''
   securityDialog.value?.forceClose()
 })
 

@@ -49,6 +49,7 @@ type Service struct {
 	guardMu            sync.RWMutex
 	beforeAssign       func(context.Context) error
 	validateAssignment func(context.Context, Assignment) error
+	afterPoolTopUp     func(context.Context) error
 	forwarderProvider  func() (*ForwarderPoolSpec, error)
 	repo               PoolStore
 	deriver            Deriver
@@ -65,6 +66,15 @@ func (s *Service) SetForwarderProvider(fn func() (*ForwarderPoolSpec, error)) {
 	s.guardMu.Lock()
 	defer s.guardMu.Unlock()
 	s.forwarderProvider = fn
+}
+
+// SetAfterPoolTopUp configures a callback invoked after HD pool rows are
+// derived and persisted (with poolMu released) so the wallet security snapshot
+// authenticates newly derived rows while the data key is still resident.
+func (s *Service) SetAfterPoolTopUp(fn func(context.Context) error) {
+	s.guardMu.Lock()
+	defer s.guardMu.Unlock()
+	s.afterPoolTopUp = fn
 }
 
 func (s *Service) activeForwarderSpec() (*ForwarderPoolSpec, error) {
@@ -263,22 +273,39 @@ func (s *Service) topUp(ctx context.Context) error {
 
 // topUpCount derives exactly count addresses (1..maxTopUpBatch) starting after
 // the current maximum index and stores them for both families in a single
-// derivation call.
+// derivation call, then runs afterPoolTopUp (if wired) after releasing poolMu
+// so newly derived rows are authenticated into the wallet security snapshot
+// before any surrounding Unseal reseals the vault.
 func (s *Service) topUpCount(ctx context.Context, count int) error {
+	inserted, err := s.topUpCountLocked(ctx, count)
+	if inserted {
+		s.guardMu.RLock()
+		after := s.afterPoolTopUp
+		s.guardMu.RUnlock()
+		if after != nil {
+			if syncErr := after(ctx); syncErr != nil && err == nil {
+				return syncErr
+			}
+		}
+	}
+	return err
+}
+
+func (s *Service) topUpCountLocked(ctx context.Context, count int) (bool, error) {
 	if err := mode.CheckWritable(); err != nil {
-		return err
+		return false, err
 	}
 	if count <= 0 || count > maxTopUpBatch {
-		return fmt.Errorf("invalid pool top-up count %d", count)
+		return false, fmt.Errorf("invalid pool top-up count %d", count)
 	}
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
 	if s.deriver == nil {
-		return fmt.Errorf("wallet is not initialized")
+		return false, fmt.Errorf("wallet is not initialized")
 	}
 	maxIndex, err := s.repo.MaxDerivationIndex(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	start := uint32(maxIndex + 1)
 	// Index 0 is the hot/gas wallet and must never be handed to a user:
@@ -289,24 +316,27 @@ func (s *Service) topUpCount(ctx context.Context, count int) error {
 	}
 	derived, err := s.deriver.Derive(ctx, start, uint32(count))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(derived) != count {
-		return fmt.Errorf("deriver returned %d addresses, expected %d", len(derived), count)
+		return false, fmt.Errorf("deriver returned %d addresses, expected %d", len(derived), count)
 	}
 	evm := make([]string, 0, len(derived))
 	solana := make([]string, 0, len(derived))
 	for i, d := range derived {
 		if d.Index != int64(start)+int64(i) || strings.TrimSpace(d.EVM) == "" || strings.TrimSpace(d.Solana) == "" {
-			return fmt.Errorf("deriver returned an invalid address/index at offset %d", i)
+			return false, fmt.Errorf("deriver returned an invalid address/index at offset %d", i)
 		}
 		evm = append(evm, d.EVM)
 		solana = append(solana, d.Solana)
 	}
 	if err := s.repo.InsertPoolBatch(ctx, FamilyEVM, int64(start), evm); err != nil {
-		return err
+		return false, err
 	}
-	return s.repo.InsertPoolBatch(ctx, FamilySolana, int64(start), solana)
+	if err := s.repo.InsertPoolBatch(ctx, FamilySolana, int64(start), solana); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // topUpForwarderEVM deterministically computes count new CREATE2 forwarder EVM
@@ -463,7 +493,21 @@ type PoolStatus struct {
 
 func (s *Service) PoolStatus(ctx context.Context) (*PoolStatus, error) {
 	out := &PoolStatus{Free: map[string]int64{}, LowWatermark: s.lowWatermark}
+	spec, specErr := s.activeForwarderSpec()
+	if specErr != nil {
+		return nil, specErr
+	}
 	for _, family := range []string{FamilyEVM, FamilySolana} {
+		if family == FamilyEVM && spec != nil {
+			if fs, ok := s.repo.(ForwarderPoolStore); ok {
+				count, err := fs.FreeForwarderPoolCount(ctx, spec.Hub, spec.InitCodeHash)
+				if err != nil {
+					return nil, err
+				}
+				out.Free[family] = count
+				continue
+			}
+		}
 		count, err := s.repo.FreePoolCount(ctx, family)
 		if err != nil {
 			return nil, err
