@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
@@ -571,4 +574,403 @@ func TestForwarderStatusNonWorkerAndMetadataFields(t *testing.T) {
 	require.True(t, st.EnvPinned)
 	require.False(t, st.IsCryptoWorker)
 	require.Equal(t, 1, st.RetiredHubsCount)
+}
+
+func testForwarderStatusConfig(t *testing.T, hubBSC, hubBase, rpcBSC, rpcBase string) CryptoConfig {
+	t.Helper()
+	hubs := map[string]string{}
+	rpcs := map[string]string{}
+	chains := []string{}
+	if hubBSC != "" {
+		hubs[ChainBSC] = hubBSC
+		chains = append(chains, ChainBSC)
+	}
+	if rpcBSC != "" {
+		rpcs[ChainBSC] = rpcBSC
+	}
+	if hubBase != "" {
+		hubs[ChainBase] = hubBase
+		chains = append(chains, ChainBase)
+	}
+	if rpcBase != "" {
+		rpcs[ChainBase] = rpcBase
+	}
+	if len(chains) == 0 {
+		chains = []string{ChainBSC}
+	}
+	cfg, err := NormalizeConfig(CryptoConfig{
+		Chains: chains,
+		RPC:    rpcs,
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     "0x2222222222222222222222222222222222222222",
+			InitCodeHash: crypto.Keccak256Hash([]byte("kedaya-cp7-v1")).Hex(),
+			HubAddresses: hubs,
+		},
+	})
+	require.NoError(t, err)
+	return cfg
+}
+
+func TestForwarderStatusCacheTTLAndSingleflightDecoupledCancel(t *testing.T) {
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+	t.Setenv(forwarder.EnvOperatorKey, "")
+
+	const hub = "0x1111111111111111111111111111111111111111"
+	cfg := testForwarderStatusConfig(t, hub, hub, "https://bsc-a.example", "https://base-a.example")
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	type testCtxKey struct{}
+	var probeCalls atomic.Int32
+	gateEntered := make(chan struct{}, 4)
+	releaseGate := make(chan struct{})
+	var gateActive atomic.Bool
+	var sawCtxValue atomic.Bool
+
+	svc := &Service{config: cfg}
+	svc.forwarderStatus.now = getNow
+	svc.forwarderStatus.probeChainFn = func(
+		ctx context.Context,
+		chain string,
+		hubAddr common.Address,
+		_ forwarder.ChainCaller,
+		_ common.Address,
+		_ common.Hash,
+		_ common.Address,
+		_ bool,
+		_ bool,
+	) ForwarderChainStatus {
+		probeCalls.Add(1)
+		if ctx.Value(testCtxKey{}) == "preserved" {
+			sawCtxValue.Store(true)
+		}
+		if gateActive.Load() {
+			gateEntered <- struct{}{}
+			select {
+			case <-releaseGate:
+			case <-ctx.Done():
+				return ForwarderChainStatus{Chain: chain, HubAddress: strings.ToLower(hubAddr.Hex()), Status: ForwarderChainStateRPCError, Error: ctx.Err().Error()}
+			}
+		}
+		return ForwarderChainStatus{
+			Chain:      chain,
+			HubAddress: strings.ToLower(hubAddr.Hex()),
+			Status:     ForwarderChainStateVerified,
+			Verified:   true,
+		}
+	}
+
+	// 1. First call populates cache (2 configured hubs probed).
+	st1, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(2), probeCalls.Load())
+	// Mutate returned DTO to confirm cache defensively clones.
+	st1.Chains[0].Status = "mutated-by-caller"
+
+	// 2. Second call within 30s TTL hits cache with zero extra probes.
+	advance(29 * time.Second)
+	st2, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(2), probeCalls.Load())
+	require.NotEqual(t, "mutated-by-caller", st2.Chains[0].Status)
+
+	// 3. After 30s expiry, singleflight coalesces concurrent callers and
+	//    decouples first caller cancellation via context.WithoutCancel.
+	advance(2 * time.Second)
+	gateActive.Store(true)
+
+	ctxA, cancelA := context.WithCancel(context.WithValue(context.Background(), testCtxKey{}, "preserved"))
+	errChA := make(chan error, 1)
+	go func() {
+		_, callErr := svc.ForwarderStatus(ctxA)
+		errChA <- callErr
+	}()
+
+	// Wait until both chain probes enter the gate for Caller A's flight.
+	<-gateEntered
+	<-gateEntered
+
+	type statusRes struct {
+		st  *ForwarderStatus
+		err error
+	}
+	resChB := make(chan statusRes, 1)
+	go func() {
+		st, callErr := svc.ForwarderStatus(context.Background())
+		resChB <- statusRes{st: st, err: callErr}
+	}()
+
+	// Wait briefly for Caller B to join the in-flight singleflight before canceling A.
+	require.Eventually(t, func() bool {
+		return probeCalls.Load() == 4
+	}, time.Second, 5*time.Millisecond)
+	time.Sleep(15 * time.Millisecond)
+
+	cancelA()
+	require.ErrorIs(t, <-errChA, context.Canceled, "canceled caller A must unblock promptly")
+
+	close(releaseGate)
+	resB := <-resChB
+	require.NoError(t, resB.err, "coalesced caller B must still succeed after caller A cancels")
+	require.NotNil(t, resB.st)
+	require.Equal(t, int32(4), probeCalls.Load(), "singleflight must coalesce A and B into one 2-chain probe")
+	require.True(t, sawCtxValue.Load(), "detached singleflight context must use context.WithoutCancel and preserve values")
+	for _, ch := range resB.st.Chains {
+		if ch.Chain == ChainBSC || ch.Chain == ChainBase {
+			require.Equal(t, ForwarderChainStateVerified, ch.Status)
+			require.True(t, ch.Verified)
+		}
+	}
+
+	// 4. Subsequent call immediately hits cache filled by the coalesced flight.
+	gateActive.Store(false)
+	stAfter, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, stAfter)
+	require.Equal(t, int32(4), probeCalls.Load())
+}
+
+func TestForwarderStatusRPCErrorNeverCached(t *testing.T) {
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+	t.Setenv(forwarder.EnvOperatorKey, "")
+
+	const hub = "0x1111111111111111111111111111111111111111"
+	cfg := testForwarderStatusConfig(t, hub, "", "https://bsc-rpc.example", "")
+
+	var probeCalls atomic.Int32
+	var returnErr atomic.Bool
+	returnErr.Store(true)
+
+	svc := &Service{config: cfg}
+	svc.forwarderStatus.probeChainFn = func(
+		_ context.Context,
+		chain string,
+		hubAddr common.Address,
+		_ forwarder.ChainCaller,
+		_ common.Address,
+		_ common.Hash,
+		_ common.Address,
+		_ bool,
+		_ bool,
+	) ForwarderChainStatus {
+		probeCalls.Add(1)
+		if returnErr.Load() {
+			return ForwarderChainStatus{
+				Chain:      chain,
+				HubAddress: strings.ToLower(hubAddr.Hex()),
+				Status:     ForwarderChainStateRPCError,
+				Error:      "transient rpc failure",
+			}
+		}
+		return ForwarderChainStatus{
+			Chain:      chain,
+			HubAddress: strings.ToLower(hubAddr.Hex()),
+			Status:     ForwarderChainStateVerified,
+			Verified:   true,
+		}
+	}
+
+	// First call returns rpc_error -> MUST NOT be cached.
+	st1, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(1), probeCalls.Load())
+	require.True(t, hasForwarderStatusRPCError(st1))
+
+	// Immediate second call after RPC recovers MUST re-probe and return verified.
+	returnErr.Store(false)
+	st2, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(2), probeCalls.Load())
+	require.False(t, hasForwarderStatusRPCError(st2))
+
+	// Third call now hits the 30s cache because st2 had no rpc_error.
+	st3, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(2), probeCalls.Load())
+	require.False(t, hasForwarderStatusRPCError(st3))
+}
+
+func TestForwarderStatusCacheKeyInvalidationAndForceRefresh(t *testing.T) {
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+	t.Setenv(forwarder.EnvOperatorKey, "")
+
+	const hub = "0x1111111111111111111111111111111111111111"
+	cfg := testForwarderStatusConfig(t, hub, "", "https://bsc-a.example", "")
+	fp, err := configFingerprint(cfg)
+	require.NoError(t, err)
+
+	var probeCalls atomic.Int32
+	var desiredState atomic.Value
+	desiredState.Store(ForwarderChainStateVerified)
+
+	svc := &Service{pools: map[string]*rpc.Pool{}}
+	svc.forwarderStatus.probeChainFn = func(
+		_ context.Context,
+		chain string,
+		hubAddr common.Address,
+		_ forwarder.ChainCaller,
+		_ common.Address,
+		_ common.Hash,
+		_ common.Address,
+		_ bool,
+		_ bool,
+	) ForwarderChainStatus {
+		probeCalls.Add(1)
+		state, _ := desiredState.Load().(string)
+		return ForwarderChainStatus{
+			Chain:      chain,
+			HubAddress: strings.ToLower(hubAddr.Hex()),
+			Status:     state,
+			Verified:   state == ForwarderChainStateVerified,
+			Paused:     state == ForwarderChainStatePaused,
+		}
+	}
+	require.NoError(t, svc.applyConfigLocked(t.Context(), cfg, fp))
+
+	// Populate cache.
+	st1, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(1), probeCalls.Load())
+	require.Equal(t, ForwarderChainStateVerified, st1.Chains[0].Status)
+
+	// Force-refresh bypasses 30s cache and refreshes stored state.
+	desiredState.Store(ForwarderChainStatePaused)
+	stCached, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(1), probeCalls.Load())
+	require.Equal(t, ForwarderChainStateVerified, stCached.Chains[0].Status)
+
+	stForced, err := svc.ForwarderStatusWithRefresh(t.Context(), true)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), probeCalls.Load())
+	require.Equal(t, ForwarderChainStatePaused, stForced.Chains[0].Status)
+
+	// Subsequent normal call sees newly refreshed paused state without re-probing.
+	stAfterForce, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(2), probeCalls.Load())
+	require.Equal(t, ForwarderChainStatePaused, stAfterForce.Chains[0].Status)
+
+	// Force-refresh hitting rpc_error must NOT cache error and must evict stale entry.
+	desiredState.Store(ForwarderChainStateRPCError)
+	stForcedErr, err := svc.ForwarderStatusWithRefresh(t.Context(), true)
+	require.NoError(t, err)
+	require.Equal(t, int32(3), probeCalls.Load())
+	require.Equal(t, ForwarderChainStateRPCError, stForcedErr.Chains[0].Status)
+
+	desiredState.Store(ForwarderChainStateVerified)
+	stRecovered, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(4), probeCalls.Load())
+	require.Equal(t, ForwarderChainStateVerified, stRecovered.Chains[0].Status)
+
+	// Changing operator address changes cache key -> re-probes.
+	t.Setenv(forwarder.EnvOperatorKey, statusTestOpKey)
+	stWithOp, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(5), probeCalls.Load())
+	require.True(t, stWithOp.OperatorConfigured)
+
+	// applyConfigLocked invalidates cache even when config fingerprint is unchanged.
+	require.NoError(t, svc.applyConfigLocked(t.Context(), cfg, fp))
+	_, err = svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, int32(6), probeCalls.Load())
+}
+
+func TestForwarderStatusProbePoolReuseAndPruning(t *testing.T) {
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+	t.Setenv(forwarder.EnvOperatorKey, "")
+
+	const hub = "0x1111111111111111111111111111111111111111"
+	cfg1 := testForwarderStatusConfig(t, hub, hub, "https://bsc-1.example", "https://base-1.example")
+	fp1, err := configFingerprint(cfg1)
+	require.NoError(t, err)
+
+	var createdRPCs []string
+	var createdMu sync.Mutex
+	var seenPoolsMu sync.Mutex
+	seenPools := map[string][]*rpc.Pool{}
+
+	svc := &Service{pools: map[string]*rpc.Pool{}}
+	svc.forwarderStatus.newPoolFn = func(rawRPC string) *rpc.Pool {
+		createdMu.Lock()
+		createdRPCs = append(createdRPCs, rawRPC)
+		createdMu.Unlock()
+		return rpc.NewPool(rawRPC)
+	}
+	svc.forwarderStatus.probeChainFn = func(
+		_ context.Context,
+		chain string,
+		hubAddr common.Address,
+		pool forwarder.ChainCaller,
+		_ common.Address,
+		_ common.Hash,
+		_ common.Address,
+		_ bool,
+		_ bool,
+	) ForwarderChainStatus {
+		if p, ok := pool.(*rpc.Pool); ok {
+			seenPoolsMu.Lock()
+			seenPools[chain] = append(seenPools[chain], p)
+			seenPoolsMu.Unlock()
+		}
+		return ForwarderChainStatus{
+			Chain:      chain,
+			HubAddress: strings.ToLower(hubAddr.Hex()),
+			Status:     ForwarderChainStateVerified,
+			Verified:   true,
+		}
+	}
+
+	require.NoError(t, svc.applyConfigLocked(t.Context(), cfg1, fp1))
+	_, err = svc.ForwarderStatusWithRefresh(t.Context(), true)
+	require.NoError(t, err)
+	_, err = svc.ForwarderStatusWithRefresh(t.Context(), true)
+	require.NoError(t, err)
+
+	// Non-worker repeated calls must reuse the exact same *rpc.Pool per (chain, rawRPC).
+	createdMu.Lock()
+	require.Len(t, createdRPCs, 2, "must create only one probe pool per chain across repeated probes")
+	createdMu.Unlock()
+	seenPoolsMu.Lock()
+	require.Len(t, seenPools[ChainBSC], 2)
+	require.Same(t, seenPools[ChainBSC][0], seenPools[ChainBSC][1])
+	require.Len(t, seenPools[ChainBase], 2)
+	require.Same(t, seenPools[ChainBase][0], seenPools[ChainBase][1])
+	seenPoolsMu.Unlock()
+
+	// Config reload changing BSC RPC and removing Base hub prunes both stale probe pools.
+	cfg2 := testForwarderStatusConfig(t, hub, "", "https://bsc-2.example", "")
+	fp2, err := configFingerprint(cfg2)
+	require.NoError(t, err)
+	require.NoError(t, svc.applyConfigLocked(t.Context(), cfg2, fp2))
+
+	svc.forwarderStatus.mu.Lock()
+	require.Empty(t, svc.forwarderStatus.probePools, "stale probe pools must be pruned on config change")
+	svc.forwarderStatus.mu.Unlock()
+
+	_, err = svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	createdMu.Lock()
+	require.Len(t, createdRPCs, 3)
+	require.Equal(t, "https://bsc-2.example", createdRPCs[2])
+	createdMu.Unlock()
+
+	svc.forwarderStatus.mu.Lock()
+	require.Len(t, svc.forwarderStatus.probePools, 1)
+	require.Contains(t, svc.forwarderStatus.probePools, ChainBSC)
+	svc.forwarderStatus.mu.Unlock()
 }

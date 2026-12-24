@@ -99,7 +99,16 @@ func buildStreamingStageVideoMultipartBody(
 	contentLength = int64(len(prefixBytes)) + record.Bytes + int64(len(suffixBytes))
 	openBody = func() io.ReadCloser {
 		pr, pw := io.Pipe()
+		var stop func() bool
+		if ctx != nil {
+			stop = context.AfterFunc(ctx, func() {
+				_ = pw.CloseWithError(ctx.Err())
+			})
+		}
 		go func() {
+			if stop != nil {
+				defer stop()
+			}
 			if _, err := pw.Write(prefixBytes); err != nil {
 				_ = pw.CloseWithError(err)
 				return
@@ -251,8 +260,10 @@ func (s *OpenAIGatewayService) uploadOpenAIAPIKeyVideoFile(
 		contentType, contentLength, openBody = buildZeroCopyVideoMultipartBody(filename, videoData)
 	}
 
-	req, err := http.NewRequestWithContext(uploadCtx, http.MethodPost, filesURL, openBody())
+	body := openBody()
+	req, err := http.NewRequestWithContext(uploadCtx, http.MethodPost, filesURL, body)
 	if err != nil {
+		_ = body.Close()
 		return "", fmt.Errorf("build upstream video file upload request: %w", err)
 	}
 	req.ContentLength = contentLength
@@ -260,11 +271,13 @@ func (s *OpenAIGatewayService) uploadOpenAIAPIKeyVideoFile(
 		return openBody(), nil
 	}
 	if err := s.applyOpenAIAPIKeyVideoFileHeaders(uploadCtx, req, account, token, contentType); err != nil {
+		_ = body.Close()
 		return "", err
 	}
 
 	resp, doErr := s.doOpenAIVideoDirectHTTP(req, proxyURL, account, false)
 	if doErr != nil {
+		_ = body.Close()
 		if resp != nil && resp.Body != nil {
 			_ = resp.Body.Close()
 		}
