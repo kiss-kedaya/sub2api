@@ -292,4 +292,47 @@ describe('ScheduledTestsPanel quality results', () => {
     expect(wrapper.find('iframe').exists()).toBe(false)
   })
 
+  it('extracts fenced HTML for preview and edits drafts without mutating results', async () => {
+    const plan = { id: 1, account_id: 2, model_id: 'html-model', cron_expression: '*/5 * * * *', enabled: true, max_results: 20, auto_recover: false, quality_check_enabled: false }
+    const responseA = '说明文字\n```html\n<!DOCTYPE html>\n<html><body>A</body></html>\n```\n尾部说明'
+    const responseB = 'not html at all'
+    listByAccount.mockReset().mockResolvedValue([plan])
+    listResults.mockReset().mockResolvedValue([
+      { id: 7, plan_id: 1, status: 'success', response_text: responseA },
+      { id: 6, plan_id: 1, status: 'success', response_text: responseB },
+    ])
+    const wrapper = mount(ScheduledTestsPanel, {
+      props: { show: false, accountId: 2, modelOptions: [] },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, ConfirmDialog: true } },
+    })
+    await wrapper.setProps({ show: true }); await flushPromises()
+    await wrapper.findAll('div').find(el => el.classes().includes('cursor-pointer') && el.text().includes('html-model'))!.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('iframe').attributes('srcdoc')).toBe('<!DOCTYPE html>\n<html><body>A</body></html>')
+    expect(wrapper.get('iframe').attributes('sandbox')).toBe('')
+    expect(wrapper.get('iframe').attributes('referrerpolicy')).toBe('no-referrer')
+
+    await wrapper.findAll('button').find(b => b.text() === 'admin.scheduledTests.source')!.trigger('click')
+    const editor = wrapper.get('[data-testid="scheduled-test-source-editor"]')
+    expect((editor.element as HTMLTextAreaElement).value).toBe(responseA)
+    await editor.setValue('固定后的源码')
+    await wrapper.findAll('button').find(b => b.text() === 'admin.scheduledTests.preview')!.trigger('click')
+    expect(wrapper.find('[data-testid="scheduled-test-preview-unavailable"]').exists()).toBe(true)
+    await wrapper.findAll('button').find(b => b.text() === 'admin.scheduledTests.editSource')!.trigger('click')
+    expect((wrapper.get('[data-testid="scheduled-test-source-editor"]').element as HTMLTextAreaElement).value).toBe('固定后的源码')
+
+    await wrapper.find('[data-testid="scheduled-test-restore-original"]').trigger('click')
+    expect((wrapper.get('[data-testid="scheduled-test-source-editor"]').element as HTMLTextAreaElement).value).toBe(responseA)
+    await wrapper.findAll('button').find(b => b.text() === 'admin.scheduledTests.preview')!.trigger('click')
+    expect(wrapper.get('iframe').attributes('srcdoc')).toBe('<!DOCTYPE html>\n<html><body>A</body></html>')
+
+    // Switching to another result must use its own response, not the previous draft.
+    const resultButtons = wrapper.findAll('button').filter(b => b.text().includes('#6'))
+    await resultButtons[0].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="scheduled-test-preview-unavailable"]').exists()).toBe(true)
+    await wrapper.findAll('button').find(b => b.text() === 'admin.scheduledTests.source')!.trigger('click')
+    expect((wrapper.get('[data-testid="scheduled-test-source-editor"]').element as HTMLTextAreaElement).value).toBe(responseB)
+  })
+
 })

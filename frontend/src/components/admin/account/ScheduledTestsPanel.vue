@@ -486,9 +486,20 @@
                       <span v-if="selectedResult.finished_at"> · {{ formatDateTime(selectedResult.finished_at) }}</span>
                     </div>
                   </div>
-                  <div v-if="!selectedReport" class="flex items-center gap-1 rounded-lg bg-muted p-1">
-                    <UButton color="neutral" :variant="previewMode === 'preview' ? 'outline' : 'ghost'" size="xs" :label="t('admin.scheduledTests.preview')" @click="previewMode = 'preview'" />
-                    <UButton color="neutral" :variant="previewMode === 'source' ? 'outline' : 'ghost'" size="xs" :label="t('admin.scheduledTests.source')" @click="previewMode = 'source'" />
+                  <div v-if="!selectedReport" class="flex flex-wrap items-center justify-end gap-2">
+                    <UButton
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      :label="t('admin.scheduledTests.restoreOriginal')"
+                      :disabled="!hasDraft"
+                      data-testid="scheduled-test-restore-original"
+                      @click="restoreOriginal"
+                    />
+                    <div class="flex items-center gap-1 rounded-lg bg-muted p-1">
+                      <UButton color="neutral" :variant="previewMode === 'preview' ? 'outline' : 'ghost'" size="xs" :label="t('admin.scheduledTests.preview')" @click="previewMode = 'preview'" />
+                      <UButton color="neutral" :variant="previewMode === 'source' ? 'outline' : 'ghost'" size="xs" :label="t('admin.scheduledTests.source')" @click="previewMode = 'source'" />
+                    </div>
                   </div>
                 </div>
 
@@ -505,19 +516,30 @@
 
                 <ChanshuiAuditReport v-if="selectedChanshuiReport" :report="selectedChanshuiReport" />
                 <ProbeAuditReport v-else-if="selectedProbeReport" :report="selectedProbeReport" />
-                <div v-else-if="previewMode === 'preview' && isPreviewable(selectedResult.response_text)" class="overflow-hidden rounded-b-xl bg-muted">
+                <div v-else-if="previewMode === 'preview'" class="overflow-hidden rounded-b-xl bg-muted">
                   <iframe
-                    :srcdoc="selectedResult.response_text"
+                    v-if="previewHtml"
+                    :srcdoc="previewHtml"
                     class="h-104 w-full border-0 bg-white"
                     sandbox=""
                     referrerpolicy="no-referrer"
                     :title="t('admin.scheduledTests.preview')"
                   />
+                  <div v-else class="flex min-h-64 flex-col items-center justify-center gap-3 p-6 text-center" data-testid="scheduled-test-preview-unavailable">
+                    <p class="text-xs text-muted">{{ t('admin.scheduledTests.previewUnavailable') }}</p>
+                    <UButton color="neutral" variant="subtle" size="xs" :label="t('admin.scheduledTests.editSource')" @click="previewMode = 'source'" />
+                  </div>
                 </div>
-                <pre
-                  v-else
-                  class="max-h-112 min-h-64 overflow-auto whitespace-pre-wrap wrap-break-word rounded-b-xl bg-neutral-950 p-4 text-xs leading-5 text-neutral-200"
-                >{{ selectedResult.response_text || selectedResult.error_message || t('admin.scheduledTests.noResponse') }}</pre>
+                <div v-else class="max-h-112 min-h-64 overflow-auto rounded-b-xl bg-neutral-950 p-4">
+                  <textarea
+                    v-model="sourceText"
+                    class="min-h-56 w-full resize-y whitespace-pre-wrap break-words bg-transparent font-mono text-xs leading-5 text-neutral-200 outline-none"
+                    :aria-label="t('admin.scheduledTests.source')"
+                    :placeholder="t('admin.scheduledTests.noResponse')"
+                    spellcheck="false"
+                    data-testid="scheduled-test-source-editor"
+                  />
+                </div>
               </div>
             </div>
           </div>
@@ -551,6 +573,7 @@ import { Icon } from '@/components/icons'
 import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime } from '@/utils/format'
+import { extractPreviewableHtml } from '@/utils/scheduledTestHtml'
 import type { ChanshuiQualityConfig, ScheduledTestPlan, ScheduledTestResult } from '@/types'
 
 import ScheduledQualityConfig from './ScheduledQualityConfig.vue'
@@ -596,6 +619,8 @@ const results = ref<ScheduledTestResult[]>([])
 const expandedPlanId = ref<number | null>(null)
 const selectedResultId = ref<number | null>(null)
 const previewMode = ref<'preview' | 'source'>('preview')
+// Frontend-only drafts keyed by result id; never written back to the backend.
+const drafts = reactive(new Map<number, string>())
 type QualityReport = NonNullable<ReturnType<typeof parseChanshuiReport>> | NonNullable<ReturnType<typeof parseProbeReport>>
 // Cache parsed evidence by immutable result object, not repeatedly in render/filter.
 const reportCache = new WeakMap<ScheduledTestResult, QualityReport | null>()
@@ -743,6 +768,7 @@ watch(
     expandedPlanId.value = null
     selectedResultId.value = null
     resultsRevision = null
+    drafts.clear()
     if (visible && accountId && (!wasVisible || accountId !== previousAccountId)) {
       await loadPlans(() => active)
       if (!active) return
@@ -957,8 +983,24 @@ const resultStatusLabel = (status: string) => {
   return t('admin.scheduledTests.failed')
 }
 
-const isPreviewable = (response: string) => {
-  const content = response.trim().toLowerCase()
-  return content.startsWith('<!doctype html') || content.startsWith('<html')
+const hasDraft = computed(() => selectedResult.value ? drafts.has(selectedResult.value.id) : false)
+const sourceText = computed<string>({
+  get: () => {
+    const result = selectedResult.value
+    if (!result) return ''
+    return drafts.has(result.id) ? drafts.get(result.id)! : (result.response_text ?? '')
+  },
+  set: (value: string) => {
+    if (selectedResult.value) drafts.set(selectedResult.value.id, value)
+  }
+})
+const previewHtml = computed(() => {
+  const result = selectedResult.value
+  if (!result) return null
+  const raw = drafts.has(result.id) ? drafts.get(result.id)! : (result.response_text ?? '')
+  return extractPreviewableHtml(raw)
+})
+const restoreOriginal = () => {
+  if (selectedResult.value) drafts.delete(selectedResult.value.id)
 }
 </script>
