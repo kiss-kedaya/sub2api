@@ -2226,4 +2226,30 @@ describe('compact shared-address EVM rail and single-line rate source note', () 
     expect(wrapper.find('[data-testid="deposit-shared-address-note"]').exists()).toBe(false)
     expect(wrapper.findAll('.deposit-view__chain--standalone')).toHaveLength(2)
   })
+
+  it('strictly renders only the single active EVM address from deposit-info and never surfaces legacy addresses', async () => {
+    const activeV2Addr = '0x' + '22'.repeat(20)
+    const legacyMode1Addr = '0x' + '11'.repeat(20)
+    const legacyV1Addr = '0x' + '99'.repeat(20)
+    mocks.getDepositInfo.mockResolvedValueOnce({
+      enabled: true,
+      chains: [
+        { chain: 'bsc', address: activeV2Addr, tokens: ['USDT'] },
+        { chain: 'ethereum', address: activeV2Addr, tokens: ['USDT'] },
+        { chain: 'polygon', address: activeV2Addr, tokens: ['USDT'] },
+        { chain: 'plasma', address: activeV2Addr, tokens: ['USDT'] }
+      ],
+      rate: 6.7,
+      min_amount: 1,
+      max_amount: 0
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.findAll('.deposit-view__address')).toHaveLength(1)
+    expect(wrapper.get('.deposit-view__address').text()).toBe(activeV2Addr)
+    expect(wrapper.text()).not.toContain(legacyMode1Addr)
+    expect(wrapper.text()).not.toContain(legacyV1Addr)
+    expect(mocks.apiGet).not.toHaveBeenCalledWith(expect.stringContaining('/admin/crypto/addresses'))
+  })
 })

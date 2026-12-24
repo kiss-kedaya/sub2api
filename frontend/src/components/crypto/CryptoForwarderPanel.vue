@@ -76,6 +76,73 @@
 
       <template v-if="status">
         <UAlert
+          v-if="hasAnyTimelockPending"
+          role="alert"
+          :color="hasExecutableTimelock ? 'error' : 'warning'"
+          variant="subtle"
+          icon="i-kubai-triangle-alert"
+          :title="t(hasExecutableTimelock ? 'admin.crypto.forwarder.timelockAlertExecutableTitle' : 'admin.crypto.forwarder.timelockAlertTitle', { count: timelockPendingChains.length })"
+          data-testid="forwarder-timelock-alert"
+        >
+          <template #description>
+            <div class="mt-1 space-y-2 text-xs leading-relaxed">
+              <p data-testid="forwarder-timelock-alert-desc">
+                {{ t('admin.crypto.forwarder.timelockAlertDesc') }}
+              </p>
+              <ul class="space-y-1.5" data-testid="forwarder-timelock-alert-list">
+                <li
+                  v-for="entry in timelockAlertEntries"
+                  :key="entry.key"
+                  class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-default/70 bg-default/85 px-2.5 py-1.5"
+                  :data-testid="`forwarder-timelock-entry-${entry.chain}-${entry.kind}`"
+                >
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <UBadge color="neutral" variant="subtle" size="xs">
+                      {{ sharedChainLabel(entry.chain) }}
+                    </UBadge>
+                    <span class="font-medium text-highlighted">
+                      {{ t(entry.kind === 'treasury' ? 'admin.crypto.forwarder.pendingTreasuryTitle' : 'admin.crypto.forwarder.pendingUpgradeTitle') }}
+                    </span>
+                    <code
+                      class="select-all font-mono text-[11px] text-default"
+                      :title="entry.target"
+                    >{{ shortEvmAddress(entry.target) }}</code>
+                    <UButton
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      class="shrink-0"
+                      :icon="copiedKey === `alert-${entry.key}` ? 'i-kubai-check' : 'i-kubai-copy'"
+                      :aria-label="t('admin.crypto.forwarder.copyAddress')"
+                      :data-testid="`forwarder-copy-pending-${entry.chain}-${entry.kind}`"
+                      @click="copy(`alert-${entry.key}`, entry.target)"
+                    />
+                  </div>
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5 tabular-nums">
+                    <span v-if="entry.timestamp" class="text-[11px] text-muted">
+                      {{ t('admin.crypto.forwarder.timelockEffectiveAt', { utc: entry.timestamp.utc }) }}
+                      <template v-if="!entry.timestamp.sameWallClock">
+                        · {{ t('admin.crypto.forwarder.timelockEffectiveLocal', { local: entry.timestamp.local }) }}
+                      </template>
+                    </span>
+                    <UBadge
+                      v-if="entry.countdown"
+                      :color="entry.countdown.ready ? 'error' : 'warning'"
+                      variant="subtle"
+                      size="xs"
+                    >
+                      {{ entry.countdown.ready
+                        ? t('admin.crypto.forwarder.timelockCountdownReady')
+                        : t('admin.crypto.forwarder.timelockCountdownRemaining', { remaining: entry.countdown.text }) }}
+                    </UBadge>
+                  </div>
+                </li>
+              </ul>
+            </div>
+          </template>
+        </UAlert>
+
+        <UAlert
           v-if="isEnvPinned"
           color="info"
           variant="subtle"
@@ -105,7 +172,7 @@
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="inline-flex items-center gap-1.5 text-xs font-semibold text-highlighted">
                 <UIcon name="i-kubai-vault" class="size-4 shrink-0 text-primary" aria-hidden="true" />
-                {{ t('admin.crypto.forwarder.treasuryLabel') }}
+                {{ t(hasV2Hub ? 'admin.crypto.forwarder.treasuryLabelV2' : 'admin.crypto.forwarder.treasuryLabel') }}
               </span>
               <UBadge
                 :color="treasuryBadge.color"
@@ -272,6 +339,26 @@
                   >
                     {{ t(chainOperatorMeta(item).labelKey) }}
                   </UBadge>
+                  <UBadge
+                    v-if="chainVersionMeta(item)"
+                    :color="chainVersionMeta(item)!.color"
+                    variant="subtle"
+                    size="xs"
+                    :icon="chainVersionMeta(item)!.icon"
+                    :data-testid="`forwarder-chain-version-${item.chain}`"
+                  >
+                    {{ chainVersionMeta(item)!.label }}
+                  </UBadge>
+                  <UBadge
+                    v-if="hasPendingTimelock(item)"
+                    :color="isChainTimelockExecutable(item) ? 'error' : 'warning'"
+                    variant="subtle"
+                    size="xs"
+                    icon="i-kubai-clock-alert"
+                    :data-testid="`forwarder-chain-timelock-badge-${item.chain}`"
+                  >
+                    {{ t(isChainTimelockExecutable(item) ? 'admin.crypto.forwarder.timelockExecutableBadge' : 'admin.crypto.forwarder.timelockPendingBadge') }}
+                  </UBadge>
                 </div>
 
                 <UButton
@@ -296,6 +383,184 @@
               <p v-else class="mt-1 text-xs text-muted">
                 {{ t('admin.crypto.forwarder.hubNotConfigured') }}
               </p>
+
+              <!-- Mode 3 v2 UUPS implementation & governance delay metadata -->
+              <div
+                v-if="(effectiveHubVersion(item) ?? 0) >= 2"
+                class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-default/70 bg-elevated/45 px-2.5 py-1.5 text-xs"
+                :data-testid="`forwarder-chain-v2-meta-${item.chain}`"
+              >
+                <div v-if="item.implementation" class="flex min-w-0 items-center gap-1.5">
+                  <UIcon name="i-kubai-code" class="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                  <span class="shrink-0 text-muted">{{ t('admin.crypto.forwarder.implementationLabel') }}</span>
+                  <code
+                    class="select-all font-mono text-xs text-highlighted"
+                    :title="item.implementation"
+                    :data-testid="`forwarder-chain-impl-${item.chain}`"
+                  >{{ shortEvmAddress(item.implementation) }}</code>
+                  <UButton
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    class="shrink-0"
+                    :icon="copiedKey === `impl-${item.chain}` ? 'i-kubai-check' : 'i-kubai-copy'"
+                    :aria-label="t('admin.crypto.forwarder.copyAddress')"
+                    :data-testid="`forwarder-copy-impl-${item.chain}`"
+                    @click="copy(`impl-${item.chain}`, item.implementation)"
+                  />
+                </div>
+
+                <div
+                  class="flex min-w-0 items-center gap-1.5 tabular-nums"
+                  :data-testid="`forwarder-chain-delay-${item.chain}`"
+                >
+                  <UIcon
+                    name="i-kubai-clock"
+                    class="size-3.5 shrink-0"
+                    :class="(item.governance_delay_seconds ?? 0) === 0 ? 'text-warning' : 'text-primary'"
+                    aria-hidden="true"
+                  />
+                  <span class="shrink-0 text-muted">{{ t('admin.crypto.forwarder.governanceDelayLabel') }}</span>
+                  <span
+                    class="font-medium"
+                    :class="(item.governance_delay_seconds ?? 0) === 0 ? 'text-warning' : 'text-highlighted'"
+                  >
+                    {{ (item.governance_delay_seconds ?? 0) === 0
+                      ? t('admin.crypto.forwarder.governanceDelayZero')
+                      : formatGovernanceDelay(item.governance_delay_seconds ?? 0) }}
+                  </span>
+                </div>
+              </div>
+
+              <!-- High-visibility per-chain timelock pending callout -->
+              <div
+                v-if="hasPendingTimelock(item)"
+                role="alert"
+                class="mt-2 space-y-2 rounded-lg border px-3 py-2 text-xs leading-relaxed"
+                :class="isChainTimelockExecutable(item) ? 'border-error/40 bg-error/10' : 'border-warning/40 bg-warning/10'"
+                :data-testid="`forwarder-chain-timelock-${item.chain}`"
+              >
+                <div
+                  v-if="item.pending_treasury"
+                  class="space-y-1"
+                  :data-testid="`forwarder-chain-pending-treasury-${item.chain}`"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="inline-flex items-center gap-1.5 font-semibold text-highlighted">
+                      <UIcon
+                        name="i-kubai-triangle-alert"
+                        class="size-3.5 shrink-0"
+                        :class="isTimestampExecutable(item.treasury_effective_at) ? 'text-error' : 'text-warning'"
+                        aria-hidden="true"
+                      />
+                      {{ t('admin.crypto.forwarder.pendingTreasuryTitle') }}
+                    </span>
+                    <UBadge
+                      v-if="timelockCountdown(item.treasury_effective_at)"
+                      :color="timelockCountdown(item.treasury_effective_at)!.ready ? 'error' : 'warning'"
+                      variant="subtle"
+                      size="xs"
+                      class="tabular-nums"
+                      :data-testid="`forwarder-chain-treasury-countdown-${item.chain}`"
+                    >
+                      {{ timelockCountdown(item.treasury_effective_at)!.ready
+                        ? t('admin.crypto.forwarder.timelockCountdownReady')
+                        : t('admin.crypto.forwarder.timelockCountdownRemaining', { remaining: timelockCountdown(item.treasury_effective_at)!.text }) }}
+                    </UBadge>
+                  </div>
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span class="shrink-0 text-muted">{{ t('admin.crypto.forwarder.timelockTargetLabel') }}:</span>
+                    <code
+                      class="min-w-0 select-all break-all font-mono text-[11px] text-highlighted"
+                      :title="item.pending_treasury"
+                    >{{ item.pending_treasury }}</code>
+                    <UButton
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      class="shrink-0"
+                      :icon="copiedKey === `pending-treasury-${item.chain}` ? 'i-kubai-check' : 'i-kubai-copy'"
+                      :aria-label="t('admin.crypto.forwarder.copyAddress')"
+                      :data-testid="`forwarder-copy-chain-pending-treasury-${item.chain}`"
+                      @click="copy(`pending-treasury-${item.chain}`, item.pending_treasury)"
+                    />
+                  </div>
+                  <p
+                    v-if="formatTimelockTimestamp(item.treasury_effective_at)"
+                    class="tabular-nums text-[11px] text-default"
+                    :data-testid="`forwarder-chain-treasury-eta-${item.chain}`"
+                  >
+                    {{ t('admin.crypto.forwarder.timelockEffectiveAt', { utc: formatTimelockTimestamp(item.treasury_effective_at)!.utc }) }}
+                    <template v-if="!formatTimelockTimestamp(item.treasury_effective_at)!.sameWallClock">
+                      · {{ t('admin.crypto.forwarder.timelockEffectiveLocal', { local: formatTimelockTimestamp(item.treasury_effective_at)!.local }) }}
+                    </template>
+                  </p>
+                  <p class="text-[11px] text-toned">
+                    {{ t('admin.crypto.forwarder.pendingTreasuryCancelHint') }}
+                  </p>
+                </div>
+
+                <div
+                  v-if="item.pending_implementation"
+                  class="space-y-1"
+                  :class="item.pending_treasury ? 'border-t border-default/60 pt-2' : ''"
+                  :data-testid="`forwarder-chain-pending-impl-${item.chain}`"
+                >
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="inline-flex items-center gap-1.5 font-semibold text-highlighted">
+                      <UIcon
+                        name="i-kubai-triangle-alert"
+                        class="size-3.5 shrink-0"
+                        :class="isTimestampExecutable(item.upgrade_effective_at) ? 'text-error' : 'text-warning'"
+                        aria-hidden="true"
+                      />
+                      {{ t('admin.crypto.forwarder.pendingUpgradeTitle') }}
+                    </span>
+                    <UBadge
+                      v-if="timelockCountdown(item.upgrade_effective_at)"
+                      :color="timelockCountdown(item.upgrade_effective_at)!.ready ? 'error' : 'warning'"
+                      variant="subtle"
+                      size="xs"
+                      class="tabular-nums"
+                      :data-testid="`forwarder-chain-upgrade-countdown-${item.chain}`"
+                    >
+                      {{ timelockCountdown(item.upgrade_effective_at)!.ready
+                        ? t('admin.crypto.forwarder.timelockCountdownReady')
+                        : t('admin.crypto.forwarder.timelockCountdownRemaining', { remaining: timelockCountdown(item.upgrade_effective_at)!.text }) }}
+                    </UBadge>
+                  </div>
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span class="shrink-0 text-muted">{{ t('admin.crypto.forwarder.timelockTargetLabel') }}:</span>
+                    <code
+                      class="min-w-0 select-all break-all font-mono text-[11px] text-highlighted"
+                      :title="item.pending_implementation"
+                    >{{ item.pending_implementation }}</code>
+                    <UButton
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      class="shrink-0"
+                      :icon="copiedKey === `pending-impl-${item.chain}` ? 'i-kubai-check' : 'i-kubai-copy'"
+                      :aria-label="t('admin.crypto.forwarder.copyAddress')"
+                      :data-testid="`forwarder-copy-chain-pending-impl-${item.chain}`"
+                      @click="copy(`pending-impl-${item.chain}`, item.pending_implementation)"
+                    />
+                  </div>
+                  <p
+                    v-if="formatTimelockTimestamp(item.upgrade_effective_at)"
+                    class="tabular-nums text-[11px] text-default"
+                    :data-testid="`forwarder-chain-upgrade-eta-${item.chain}`"
+                  >
+                    {{ t('admin.crypto.forwarder.timelockEffectiveAt', { utc: formatTimelockTimestamp(item.upgrade_effective_at)!.utc }) }}
+                    <template v-if="!formatTimelockTimestamp(item.upgrade_effective_at)!.sameWallClock">
+                      · {{ t('admin.crypto.forwarder.timelockEffectiveLocal', { local: formatTimelockTimestamp(item.upgrade_effective_at)!.local }) }}
+                    </template>
+                  </p>
+                  <p class="text-[11px] text-toned">
+                    {{ t('admin.crypto.forwarder.pendingUpgradeCancelHint') }}
+                  </p>
+                </div>
+              </div>
 
               <div
                 v-if="item.error || (item.status === 'mismatch' && (item.on_chain_treasury || item.on_chain_init_code_hash))"
@@ -771,7 +1036,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
@@ -792,6 +1057,16 @@ import {
 import { getSignerRiskNotice, updateSweepDestination } from '@/api/admin/cryptoSigner'
 import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage } from '@/utils/apiError'
+import {
+  effectiveHubVersion,
+  formatGovernanceDelay,
+  formatTimelockCountdown,
+  formatTimelockTimestamp,
+  hasPendingTimelock,
+  shortEvmAddress,
+  type FormattedTimelockTimestamp,
+  type TimelockCountdown
+} from '@/utils/cryptoForwarder'
 import { isValidEvmAddress, isValidEvmTxHash } from '@/utils/cryptoValidation'
 
 const props = withDefaults(
@@ -964,6 +1239,8 @@ const tokenInputErrors = reactive<Record<EVMForwarderChain, string>>(createEmpty
 
 let disposed = false
 let abortController: AbortController | null = null
+const nowEpochSec = ref(Math.floor(Date.now() / 1000))
+let timelockTickTimer: ReturnType<typeof setInterval> | null = null
 
 const isEnvPinned = computed(() => status.value?.env_pinned === true)
 
@@ -1070,6 +1347,105 @@ const chainRows = computed<EVMForwarderChainStatus[]>(() => {
     }
   })
 })
+
+const hasV2Hub = computed(() => chainRows.value.some((item) => (effectiveHubVersion(item) ?? 0) >= 2))
+
+const timelockPendingChains = computed(() => chainRows.value.filter(hasPendingTimelock))
+
+const hasAnyTimelockPending = computed(() => timelockPendingChains.value.length > 0)
+
+function timelockCountdown(effectiveAt?: number): TimelockCountdown | null {
+  return formatTimelockCountdown(effectiveAt, nowEpochSec.value)
+}
+
+function isTimestampExecutable(effectiveAt?: number): boolean {
+  return timelockCountdown(effectiveAt)?.ready === true
+}
+
+function isChainTimelockExecutable(item: EVMForwarderChainStatus): boolean {
+  return (
+    (Boolean(item.pending_treasury) && isTimestampExecutable(item.treasury_effective_at)) ||
+    (Boolean(item.pending_implementation) && isTimestampExecutable(item.upgrade_effective_at))
+  )
+}
+
+const hasExecutableTimelock = computed(() =>
+  timelockPendingChains.value.some((item) => isChainTimelockExecutable(item))
+)
+
+interface TimelockAlertEntry {
+  key: string
+  chain: string
+  kind: 'treasury' | 'upgrade'
+  target: string
+  timestamp: FormattedTimelockTimestamp | null
+  countdown: TimelockCountdown | null
+}
+
+const timelockAlertEntries = computed<TimelockAlertEntry[]>(() => {
+  const entries: TimelockAlertEntry[] = []
+  for (const item of timelockPendingChains.value) {
+    if (item.pending_treasury) {
+      entries.push({
+        key: `${item.chain}-treasury`,
+        chain: item.chain,
+        kind: 'treasury',
+        target: item.pending_treasury,
+        timestamp: formatTimelockTimestamp(item.treasury_effective_at),
+        countdown: timelockCountdown(item.treasury_effective_at)
+      })
+    }
+    if (item.pending_implementation) {
+      entries.push({
+        key: `${item.chain}-upgrade`,
+        chain: item.chain,
+        kind: 'upgrade',
+        target: item.pending_implementation,
+        timestamp: formatTimelockTimestamp(item.upgrade_effective_at),
+        countdown: timelockCountdown(item.upgrade_effective_at)
+      })
+    }
+  }
+  return entries
+})
+
+function chainVersionMeta(item: EVMForwarderChainStatus): {
+  color: 'primary' | 'neutral'
+  icon: string
+  label: string
+} | null {
+  const version = effectiveHubVersion(item)
+  if (version === null) return null
+  if (version >= 2) {
+    return {
+      color: 'primary',
+      icon: 'i-kubai-layers',
+      label: t('admin.crypto.forwarder.hubVersionV2', { version })
+    }
+  }
+  return {
+    color: 'neutral',
+    icon: 'i-kubai-lock',
+    label: t('admin.crypto.forwarder.hubVersionV1')
+  }
+}
+
+watch(
+  hasAnyTimelockPending,
+  (active) => {
+    if (timelockTickTimer) {
+      clearInterval(timelockTickTimer)
+      timelockTickTimer = null
+    }
+    if (active) {
+      nowEpochSec.value = Math.floor(Date.now() / 1000)
+      timelockTickTimer = setInterval(() => {
+        nowEpochSec.value = Math.floor(Date.now() / 1000)
+      }, 30_000)
+    }
+  },
+  { immediate: true }
+)
 
 const treasuryBadge = computed<{
   color: 'success' | 'error' | 'warning' | 'neutral'
@@ -1712,6 +2088,10 @@ onUnmounted(() => {
   if (copyTimer) {
     clearTimeout(copyTimer)
     copyTimer = null
+  }
+  if (timelockTickTimer) {
+    clearInterval(timelockTickTimer)
+    timelockTickTimer = null
   }
   abortController?.abort()
   abortController = null

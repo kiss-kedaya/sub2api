@@ -7,6 +7,7 @@ import {
   SWEEP_STATUS_GROUPS,
   SWEEP_STATUS_LABEL_KEYS,
   formatSweepFullTime,
+  formatSweepPlanAmount,
   formatSweepTime,
   redactSweepError,
   shortValue,
@@ -155,5 +156,30 @@ describe('shortValue', () => {
     expect(shortValue('short')).toBe('short')
     expect(shortValue('')).toBe('—')
     expect(shortValue(undefined)).toBe('—')
+  })
+})
+
+describe('formatSweepPlanAmount', () => {
+  it('formats stablecoins and whole amounts to 2 decimals while preserving small native ETH/BNB/SOL precision', () => {
+    expect(formatSweepPlanAmount(0, 'USDT')).toBe('0.00')
+    expect(formatSweepPlanAmount(100, 'USDT')).toBe('100.00')
+    expect(formatSweepPlanAmount(12.345, 'USDT')).toBe('12.35')
+    expect(formatSweepPlanAmount(50, 'USDC')).toBe('50.00')
+    expect(formatSweepPlanAmount(0.5, 'USDT')).toBe('0.50')
+
+    // Small native gas-residual amounts must never collapse to "0.00"
+    expect(formatSweepPlanAmount(0.0001184, 'ETH')).toBe('0.0001184')
+    expect(formatSweepPlanAmount(0.000118, 'ETH')).toBe('0.000118')
+    expect(formatSweepPlanAmount(0.0025, 'BNB')).toBe('0.0025')
+    expect(formatSweepPlanAmount(0.00000001, 'SOL')).toBe('0.00000001')
+    expect(formatSweepPlanAmount(1e-10, 'ETH')).toBe('<0.00000001')
+
+    // Larger native amounts keep at least 2 decimals and preserve trimmed fractional precision
+    expect(formatSweepPlanAmount(1.5, 'ETH')).toBe('1.50')
+    expect(formatSweepPlanAmount(1.2534, 'ETH')).toBe('1.2534')
+
+    // Non-finite inputs degrade safely
+    expect(formatSweepPlanAmount(Number.NaN, 'ETH')).toBe('0.00')
+    expect(formatSweepPlanAmount(undefined, 'ETH')).toBe('0.00')
   })
 })

@@ -887,4 +887,177 @@ describe('CryptoForwarderPanel', () => {
       expect.any(Object)
     )
   })
+
+  it('renders v1 immutable vs v2 UUPS hub badges, copyable implementation address, and humanized governance delay', async () => {
+    const V2_IMPL = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    currentStatus = {
+      ...buildActiveStatus(),
+      chains: [
+        {
+          chain: 'bsc',
+          hub_address: HUB_BSC,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true,
+          hub_version: 2,
+          implementation: V2_IMPL,
+          governance_delay_seconds: 172800
+        },
+        {
+          chain: 'ethereum',
+          hub_address: HUB_ETH,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true,
+          hub_version: 2,
+          implementation: V2_IMPL
+          // omitted governance_delay_seconds on v2 normalizes to 0
+        },
+        {
+          chain: 'polygon',
+          hub_address: HUB_POLYGON,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true,
+          hub_version: 1
+        },
+        {
+          chain: 'plasma',
+          hub_address: '',
+          status: 'unconfigured',
+          verified: false,
+          paused: false,
+          operator_authorized: false
+        }
+      ]
+    }
+
+    const wrapper = renderPanel()
+    await flushPromises()
+
+    // Treasury card switches to timelock-controlled v2 label when any v2 hub is present
+    expect(wrapper.get('[data-testid="forwarder-treasury-card"]').text()).toContain(
+      'admin.crypto.forwarder.treasuryLabelV2'
+    )
+    expect(wrapper.find('[data-testid="forwarder-timelock-alert"]').exists()).toBe(false)
+
+    // BSC: v2 UUPS + truncated copyable implementation + 48h delay
+    expect(wrapper.get('[data-testid="forwarder-chain-version-bsc"]').text()).toContain(
+      'admin.crypto.forwarder.hubVersionV2:{"version":2}'
+    )
+    expect(wrapper.get('[data-testid="forwarder-chain-impl-bsc"]').text()).toBe('0xaaaaaa…aaaaaa')
+    expect(wrapper.get('[data-testid="forwarder-chain-impl-bsc"]').attributes('title')).toBe(V2_IMPL)
+    expect(wrapper.get('[data-testid="forwarder-chain-delay-bsc"]').text()).toContain('48h')
+    await wrapper.get('[data-testid="forwarder-copy-impl-bsc"]').trigger('click')
+    expect(mocks.writeText).toHaveBeenCalledWith(V2_IMPL)
+
+    // Ethereum: v2 with omitted delay displays explicit zero-timelock warning text
+    expect(wrapper.get('[data-testid="forwarder-chain-delay-ethereum"]').text()).toContain(
+      'admin.crypto.forwarder.governanceDelayZero'
+    )
+
+    // Polygon: v1 immutable badge and no v2 metadata strip
+    expect(wrapper.get('[data-testid="forwarder-chain-version-polygon"]').text()).toContain(
+      'admin.crypto.forwarder.hubVersionV1'
+    )
+    expect(wrapper.find('[data-testid="forwarder-chain-v2-meta-polygon"]').exists()).toBe(false)
+
+    // Plasma: unconfigured shows neither version badge nor v2 metadata
+    expect(wrapper.find('[data-testid="forwarder-chain-version-plasma"]').exists()).toBe(false)
+  })
+
+  it('displays high-visibility timelock alert banner & per-chain callout for pending treasury and UUPS upgrade, and ignores zero addresses', async () => {
+    const V2_IMPL = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const PENDING_TREASURY = '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const PENDING_IMPL = '0xcccccccccccccccccccccccccccccccccccccccc'
+    const nowSec = Math.floor(Date.now() / 1000)
+    const futureEta = nowSec + 172800
+    const pastEta = nowSec - 120
+
+    currentStatus = {
+      ...buildActiveStatus(),
+      chains: [
+        {
+          chain: 'bsc',
+          hub_address: HUB_BSC,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true,
+          hub_version: 2,
+          implementation: V2_IMPL,
+          governance_delay_seconds: 172800,
+          pending_treasury: PENDING_TREASURY,
+          treasury_effective_at: futureEta
+        },
+        {
+          chain: 'ethereum',
+          hub_address: HUB_ETH,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true,
+          hub_version: 2,
+          implementation: V2_IMPL,
+          governance_delay_seconds: 172800,
+          pending_implementation: PENDING_IMPL,
+          upgrade_effective_at: pastEta
+        },
+        {
+          chain: 'polygon',
+          hub_address: HUB_POLYGON,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true,
+          hub_version: 2,
+          implementation: V2_IMPL,
+          governance_delay_seconds: 172800,
+          // Zero addresses must be sanitized out and never raise a false timelock alert
+          pending_treasury: ZERO_ADDRESS,
+          pending_implementation: ZERO_ADDRESS
+        }
+      ]
+    }
+
+    const wrapper = renderPanel()
+    await flushPromises()
+
+    // Top-level high-visibility timelock banner escalates because ethereum upgrade ETA elapsed
+    const alert = wrapper.get('[data-testid="forwarder-timelock-alert"]')
+    expect(alert.text()).toContain('admin.crypto.forwarder.timelockAlertExecutableTitle:{"count":2}')
+    expect(alert.text()).toContain('admin.crypto.forwarder.timelockAlertDesc')
+    expect(wrapper.find('[data-testid="forwarder-timelock-entry-bsc-treasury"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="forwarder-timelock-entry-ethereum-upgrade"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="forwarder-timelock-entry-polygon-treasury"]').exists()).toBe(false)
+
+    // BSC per-chain pending treasury callout shows target, countdown, UTC ETA, and cancel hint
+    const bscTimelock = wrapper.get('[data-testid="forwarder-chain-timelock-bsc"]')
+    expect(bscTimelock.text()).toContain(PENDING_TREASURY)
+    expect(bscTimelock.text()).toContain('admin.crypto.forwarder.pendingTreasuryCancelHint')
+    expect(wrapper.get('[data-testid="forwarder-chain-treasury-countdown-bsc"]').text()).toContain(
+      'admin.crypto.forwarder.timelockCountdownRemaining'
+    )
+    expect(wrapper.get('[data-testid="forwarder-chain-treasury-eta-bsc"]').text()).toContain('UTC')
+    await wrapper.get('[data-testid="forwarder-copy-chain-pending-treasury-bsc"]').trigger('click')
+    expect(mocks.writeText).toHaveBeenCalledWith(PENDING_TREASURY)
+
+    // Ethereum per-chain pending UUPS upgrade shows executable-now badge and cancel hint
+    const ethTimelock = wrapper.get('[data-testid="forwarder-chain-timelock-ethereum"]')
+    expect(ethTimelock.text()).toContain(PENDING_IMPL)
+    expect(ethTimelock.text()).toContain('admin.crypto.forwarder.pendingUpgradeCancelHint')
+    expect(wrapper.get('[data-testid="forwarder-chain-upgrade-countdown-ethereum"]').text()).toContain(
+      'admin.crypto.forwarder.timelockCountdownReady'
+    )
+    expect(wrapper.get('[data-testid="forwarder-chain-timelock-badge-ethereum"]').text()).toContain(
+      'admin.crypto.forwarder.timelockExecutableBadge'
+    )
+
+    // Polygon zero-address fields produce no false timelock badge or callout
+    expect(wrapper.find('[data-testid="forwarder-chain-timelock-polygon"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="forwarder-chain-timelock-badge-polygon"]').exists()).toBe(false)
+  })
 })

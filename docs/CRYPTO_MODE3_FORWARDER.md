@@ -2,16 +2,22 @@
 
 > [中文实战手册](CRYPTO_MODE3_FORWARDER_CN.md) | [Contract Spec & ABI Reference](../contracts/evm-forwarder/README.md) | [Payment Guide](PAYMENT.md)
 
-Mode 3 (`create2_forwarder`) is Sub2API's **optional** EVM on-chain deposit and auto-sweep architecture (default OFF). It replaces per-user HD EOA private-key addresses with deterministic, keyless, zero-storage minimalist forwarder contracts — enabling **24/7 automated sweeping** while hardcoding the sole payout destination (`immutable TREASURY`) into bytecode so that **even a full server, database, and operator key compromise cannot steal funds**.
+Mode 3 (`create2_forwarder`) is Sub2API's **optional** EVM on-chain deposit and auto-sweep architecture (default OFF). It replaces per-user HD EOA private-key addresses with deterministic, keyless, zero-storage minimalist forwarder contracts — enabling **24/7 automated sweeping** in both a **v1 immutable** edition (`immutable TREASURY` hardcoded in bytecode) and a **v2 UUPS upgradeable + 48h timelock** edition (keeping user deposit addresses **permanent forever** across future Hub upgrades and cold-treasury rotations) so that **even a full server, database, and operator key compromise cannot steal funds**.
 
 ---
 
 ## Table of Contents
 
 - [One-Line Comparison of the Three Modes](#one-line-comparison-of-the-three-modes)
+- [Mode 3 v2 (UUPS Upgradeable + Permanent Addresses)](#mode-3-v2-uups-upgradeable--permanent-addresses)
+  - [v1 Immutable vs v2 UUPS + Timelock Comparison](#v1-immutable-vs-v2-uups--timelock-comparison)
+  - [Why Zero Constructor Args on `KedayaDepositReceiverV2` Keep User Addresses Permanent Forever](#why-zero-constructor-args-on-kedayadepositreceiverv2-keep-user-addresses-permanent-forever)
+  - [How the 48h Timelock + `onlyOwnerOrTreasury` Cancel Prevents Both Server Compromise and Rogue-Owner Drain](#how-the-48h-timelock--onlyownerortreasury-cancel-prevents-both-server-compromise-and-rogue-owner-drain)
+  - [Zero-Downtime Migration: Mode 1 + Mode 3 v1 -> Mode 3 v2](#zero-downtime-migration-mode-1--mode-3-v1---mode-3-v2)
+  - [Cold-Wallet Operational Runbook (Treasury Rotation / UUPS Upgrades / Timelock)](#cold-wallet-operational-runbook-treasury-rotation--uups-upgrades--timelock)
 - [Core Roles & Fund Flow](#core-roles--fund-flow)
 - [Frequently Asked Questions (Must Read)](#frequently-asked-questions-must-read)
-- [Step-by-Step Deployment Guide](#step-by-step-deployment-guide)
+- [Step-by-Step Deployment Guide (v1 Baseline)](#step-by-step-deployment-guide-v1-baseline)
   - [Step 1: Prepare 3 Separated Wallets & Verify the CREATE2 Proxy](#step-1-prepare-3-separated-wallets--verify-the-create2-proxy)
   - [Step 2: Install Foundry, Lock a Git Tag, Build & Test](#step-2-install-foundry-lock-a-git-tag-build--test)
   - [Step 3: Multi-Chain Same-Address Deployment of KedayaDepositHub](#step-3-multi-chain-same-address-deployment-of-kedayadeposithub)
@@ -34,7 +40,191 @@ Mode 3 (`create2_forwarder`) is Sub2API's **optional** EVM on-chain deposit and 
 **Coexistence & Backward Compatibility:**
 
 - **Solana remains unchanged**: Mode 3 applies only to EVM chains (primary 4 chains: `bsc`, `ethereum`, `polygon`, `plasma`; contracts and backend also support optional L2s `arbitrum`, `base`, `xlayer`). Solana stays on its existing Vault / multisig path.
-- **Legacy Mode 1 addresses stay creditable forever**: Turning on Mode 3 never deletes or disables historical Mode 1 HD EOA addresses. Even if you enable `auto_rotate_legacy` to migrate existing users to new Mode 3 addresses, their old HD EOA addresses remain watched in `legacy` status and continue to auto-credit deposits indefinitely.
+- **Legacy Mode 1 & v1 addresses stay creditable forever**: Turning on Mode 3 (or upgrading from v1 to v2) never deletes or disables historical addresses. Even when `auto_rotate_legacy` rotates existing users to new addresses, their prior Mode 1 HD EOA and Mode 3 v1 forwarder addresses stay permanently watched in `legacy` status so transfers to old addresses continue to auto-credit and auto-sweep with zero lost funds.
+
+---
+
+## Mode 3 v2 (UUPS Upgradeable + Permanent Addresses)
+
+Mode 3 v2 preserves every core safety and compatibility property of v1 (keyless child contracts, zero `delegatecall`, `~60 gas` `receive()`, gas-only 24/7 `Operator` sweeping) while solving long-term production evolution via **`KedayaDepositHubProxy` (minimal self-contained ERC-1967 proxy) + `KedayaDepositHubV2` (UUPS + ERC-7201 namespaced storage) + `KedayaDepositReceiverV2` (zero-constructor-arg child contract)**: **future Hub upgrades and cold-treasury wallet rotations never change user deposit addresses**.
+
+### v1 Immutable vs v2 UUPS + Timelock Comparison
+
+| Dimension | Mode 3 v1 (Immutable) | Mode 3 v2 (UUPS + Timelock) |
+| --- | --- | --- |
+| **Hub contract architecture** | Single immutable `KedayaDepositHub` | `KedayaDepositHubProxy` (minimal ERC-1967 proxy, zero external deps, no public admin selectors) + `KedayaDepositHubV2` (UUPS + ERC-7201 namespaced storage + `__gap`) |
+| **Child receiver constructor** | `KedayaDepositReceiver(address treasury_)` (bakes `immutable TREASURY`) | `KedayaDepositReceiverV2()` (**zero constructor arguments**; only `immutable HUB = msg.sender`) |
+| **Cold-treasury rotation** | Immutable; requires deploying a new Hub, draining the old Hub via `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`, and rotating user addresses | **User addresses stay unchanged**: `OWNER` calls `scheduleTreasuryChange` -> waits 48h timelock -> `executeTreasuryChange`; both counterfactual and already-deployed receivers sweep to the new treasury |
+| **Future Hub logic upgrades** | Not supported | **User addresses stay unchanged**: `OWNER` calls `scheduleUpgrade(newImpl, keccak256(initData))` -> waits 48h timelock -> `executeUpgrade(initData)` |
+| **Protection against rogue `OWNER`** | No treasury-setter exists in bytecode | **Zero un-timelocked sensitive setters**: treasury change, UUPS upgrade, and delay reduction all wait `governanceDelay` (recommended `48h`, max 30 days), and either `OWNER` or the separate cold **`TREASURY`** can abort immediately via `cancel*()` (`onlyOwnerOrTreasury`) |
+| **Child `receive()` & token handling** | `~60 gas`, zero `delegatecall`, zero storage, 2,300-gas safe | Identical: `~60 gas`, zero `delegatecall`, zero storage, 2,300-gas safe, handles void-return ERC-20 (ETH USDT) and asserts `balanceOf(to)` delta > 0 |
+| **Backend & Admin UI parity** | Full support; UI badge `v1 · Immutable` | 100% v1 ABI parity (same `"kedaya:deposit:v1:"` salt domain); Admin UI auto-detects `v2 UUPS`, displays implementation + delay, and raises a high-visibility Timelock Alert Banner whenever a change is queued |
+| **Best fit** | Teams requiring strict zero-proxy immutability | **Recommended for long-lived deployments**: permanent EVM deposit addresses across cold-wallet rotations and logic upgrades with 48h dual-cold-wallet defense |
+
+### Why Zero Constructor Args on `KedayaDepositReceiverV2` Keep User Addresses Permanent Forever
+
+Under EVM `CREATE2`, every user deposit address is derived strictly from three inputs:
+
+```text
+address = keccak256(0xff || factory_hub_address || user_salt || initCodeHash)[12:]
+```
+
+- In **v1**, `KedayaDepositReceiver` takes `treasury_` as a constructor argument, which embeds `TREASURY` inside `initCodeHash`. Rotating to a new cold wallet or deploying a new Hub changes `factory_hub_address` or `initCodeHash`, producing new user addresses.
+- In **v2**:
+  1. **`factory_hub_address` is permanent**: it always points to `KedayaDepositHubProxy` (deployed at the exact same deterministic address across enabled EVM chains). Future upgrades only swap the EIP-1967 implementation slot behind the proxy.
+  2. **`initCodeHash` is permanent**: `KedayaDepositReceiverV2` takes **zero constructor arguments** (`initCodeHash = keccak256(type(KedayaDepositReceiverV2).creationCode)` never changes) and binds only `address public immutable HUB = msg.sender;` (the permanent proxy address).
+  3. **Dynamic treasury lookup on flush**: whenever `HUB` invokes `flushERC20(token)` or `flushNative()`, the receiver queries `address to = IKedayaTreasurySource(HUB).treasury()`, validates `to != address(0) && to != address(this) && to != HUB`, and transfers 100% strictly to `to` (handling void-return USDT and asserting `balanceOf(to)` delta > 0).
+  4. **Direct receiver bytecode (no EIP-1167 proxy)**: the child receiver itself uses zero storage slots and zero `delegatecall`, so `receive()` stays at **~60 gas** and repeat 2,300-gas `.transfer()` / `.send()` deposits never revert.
+
+Result: **both counterfactual (not yet deployed) and already-deployed user deposit addresses stay identical forever across unlimited Hub logic upgrades and cold-treasury rotations.**
+
+### How the 48h Timelock + `onlyOwnerOrTreasury` Cancel Prevents Both Server Compromise and Rogue-Owner Drain
+
+Mode 3 v2 closes both high-severity threat models independently:
+
+1. **Full server + PostgreSQL + `Operator` key compromise**:
+   - `Operator` is strictly restricted to the 4 `sweep*` selectors and cannot touch treasury, upgrades, timelock delay, ownership, or pause state.
+   - Deposit receivers have zero private keys, and process-level `CRYPTO_FORWARDER_PIN_*` pinning overlays `settings.crypto.config` so DB/admin takeover cannot redirect user allocation to an attacker Hub.
+   - Blast radius stays strictly capped to the tiny native gas balance on `Operator`.
+2. **Compromised or rogue `OWNER` key (anti-instant-drain defense)**:
+   - There is **no** un-timelocked `setTreasury()` or `upgradeToAndCall()` function anywhere in `KedayaDepositHubV2`.
+   - `scheduleTreasuryChange`, `scheduleUpgrade`, and `scheduleGovernanceDelay` all enforce the full on-chain `governanceDelay` (recommended **48 hours = `172800` seconds**, capped at 30 days).
+   - **No delay-drop bypass**: reducing `governanceDelay` itself obeys the **current** `governanceDelay` (only increasing the delay via `increaseGovernanceDelay` takes effect immediately as a one-way bootstrap ratchet, e.g. `0 -> 48h`).
+   - **Anti-takeover & initData integrity**: the bare implementation constructor calls `_disableInitializers()`, preventing direct takeover; `executeUpgrade(initData)` enforces `keccak256(initData) == pendingUpgradeCallHash` and re-verifies `proxiableUUID() == EIP1967_IMPLEMENTATION_SLOT`.
+   - **Dual cold-wallet veto + Admin UI alerting**: the moment `pendingTreasury` or `pendingImplementation` becomes non-zero on-chain, the Admin Crypto Forwarder panel displays a **high-visibility Timelock Alert Banner** (pending target address, UTC/local effective timestamp, live countdown). The physically separated **`TREASURY`** cold wallet can immediately call `cancelTreasuryChange()`, `cancelUpgrade()`, or `cancelGovernanceDelay()` (`onlyOwnerOrTreasury`) at any time during the 48h window to abort an unexpected change!
+
+### Zero-Downtime Migration: Mode 1 + Mode 3 v1 -> Mode 3 v2
+
+> Requires **zero database DDL migrations**, **zero downtime**, and preserves **zero lost funds** across all three address generations. All `0xYour...` addresses below are neutral placeholders — never commit real production addresses or keys.
+
+**Step 1: Deploy v2 identically across all enabled EVM chains (`KedayaDepositHubV2` + `KedayaDepositHubProxy`)**
+
+Use a disposable deployer EOA with identical `TREASURY_ADDRESS`, `INITIAL_OWNER`, initial delay, and salt on every chain via `contracts/evm-forwarder/script/DeployV2.s.sol`:
+
+```bash
+cd contracts/evm-forwarder
+forge build && forge test -vvv
+
+# Dry-run on Chain 1 first, then add --broadcast; pin the expected proxy address on Chains 2..N
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+GOVERNANCE_DELAY=172800 \
+forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
+  --rpc-url https://rpc.example.com \
+  --broadcast \
+  --keystore /path/to/disposable-deployer.json
+```
+
+Verify on-chain invariants on every deployed chain:
+
+```bash
+cast call 0xYourV2HubProxy... "hubVersion()(uint256)" --rpc-url https://rpc.example.com         # == 2
+cast call 0xYourV2HubProxy... "implementation()(address)" --rpc-url https://rpc.example.com     # == 0xYourV2HubImpl...
+cast call 0xYourV2HubProxy... "treasury()(address)" --rpc-url https://rpc.example.com           # == 0xYourColdTreasury...
+cast call 0xYourV2HubProxy... "owner()(address)" --rpc-url https://rpc.example.com              # == 0xYourColdOwner...
+cast call 0xYourV2HubProxy... "governanceDelay()(uint64)" --rpc-url https://rpc.example.com     # == 172800 (48h)
+cast call 0xYourV2HubProxy... "initCodeHash()(bytes32)" --rpc-url https://rpc.example.com       # identical on all chains
+```
+
+**Step 2: Authorize `Operator` and supported stablecoins on the v2 Proxy from cold `OWNER`**
+
+```bash
+cast send 0xYourV2HubProxy... "setOperator(address,bool)" 0xYourOperatorRelayer... true \
+  --rpc-url https://rpc.example.com --ledger
+cast send 0xYourV2HubProxy... "setTokenAllowed(address,bool)" 0xYourChainUSDT... true \
+  --rpc-url https://rpc.example.com --ledger
+```
+
+**Step 3: Move the retired v1 Hub into `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` and pin the v2 Proxy**
+
+Update environment variables on **all nodes** (public API gateways + isolated crypto worker) and roll cleanly:
+
+```bash
+# Active Mode 3 v2 anchors: v2 Proxy + KedayaDepositReceiverV2 initCodeHash
+CRYPTO_FORWARDER_PIN_TREASURY=0xYourColdTreasury...
+CRYPTO_FORWARDER_PIN_HUB=0xYourV2HubProxy...
+CRYPTO_FORWARDER_PIN_INIT_CODE_HASH=0xYourV2InitCodeHash...
+
+# Retired Mode 3 v1 Hub: keeps historical v1 addresses auto-crediting and auto-sweeping to the v1 treasury
+CRYPTO_FORWARDER_PIN_RETIRED_HUBS='[{"treasury":"0xYourV1ColdTreasury...","hub_addresses":{"bsc":"0xYourV1RetiredHub...","ethereum":"0xYourV1RetiredHub...","polygon":"0xYourV1RetiredHub...","plasma":"0xYourV1RetiredHub..."},"init_code_hash":"0xYourV1InitCodeHash..."}]'
+```
+
+**Step 4: Enable `auto_rotate_legacy = true` and verify tri-generation coexistence**
+
+1. Check **`GET /api/v1/admin/crypto/forwarder/status`** (or the Admin Crypto Forwarder panel):
+   - Every enabled EVM chain shows **`v2 UUPS · Upgradeable`**, the expected `Implementation` address, `Timelock: 48h`, and zero pending timelock alerts.
+   - Header shows `Retired Hubs Draining · 1`.
+2. Ensure `evm_forwarder.enabled = true` and **`evm_forwarder.auto_rotate_legacy = true`**.
+3. Verify tri-generation coexistence for existing users:
+   - **User Deposit Page (`/api/v1/crypto/deposit-info` & `/api/v1/crypto/deposit-addresses`)**: returns and renders **ONLY** the single active Mode 3 v2 EVM address (never surfaces legacy Mode 1 or Mode 3 v1 addresses). Existing Mode 1 and Mode 3 v1 users lazily receive a fresh v2 address on their next visit while prior rows atomically demote to `status = 'legacy'` (never `disabled`).
+   - **Legacy Mode 1 (`hd_eoa`, `legacy`)**: permanently retained in the scanner for automatic deposit crediting and Mode 1 sweeping.
+   - **Legacy Mode 3 v1 (`create2_forwarder` on retired Hub, `legacy`)**: permanently retained for automatic crediting AND 24/7 gas-only operator sweeping through `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` (under the same `$1.00` dust floor, 25% gas ratio, and daily tx caps — no Shamir unlock required).
+   - **Admin Deposit Addresses Table**: clearly labels each row's **Address Type** (`HD EOA` vs `CREATE2 Forwarder` with its Hub prefix) alongside **Status** (`Legacy (Crediting)` vs `Active`) and automatically hides the private-key export button on keyless `CREATE2 Forwarder` rows.
+
+### Cold-Wallet Operational Runbook (Treasury Rotation / UUPS Upgrades / Timelock)
+
+> Sign all write operations from the cold **`OWNER`** wallet (hardware wallet `--ledger` / `--trezor` or Safe Transaction Builder) against `0xYourV2HubProxy...` on **every enabled EVM chain**. Emergency `cancel*()` calls may be signed by either `OWNER` **or** the current `TREASURY`.
+
+#### 1. Inspect On-Chain Timelock State (Read-Only)
+
+```bash
+cast call 0xYourV2HubProxy... "pendingTreasury()(address)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "treasuryEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "pendingImplementation()(address)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "upgradeEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "governanceDelay()(uint64)" --rpc-url https://rpc.example.com
+```
+
+#### 2. Cold-Treasury Rotation (Zero User Address Changes)
+
+```bash
+# Step A (T+0): OWNER schedules new cold treasury (triggers the Admin UI Timelock Alert Banner immediately)
+cast send 0xYourV2HubProxy... "scheduleTreasuryChange(address)" 0xYourNewColdTreasury... \
+  --rpc-url https://rpc.example.com --ledger
+
+# [Emergency abort at any time before execution — callable by OWNER or current TREASURY]
+cast send 0xYourV2HubProxy... "cancelTreasuryChange()" \
+  --rpc-url https://rpc.example.com --ledger
+
+# Step B (after T + governanceDelay): OWNER executes the treasury change
+cast send 0xYourV2HubProxy... "executeTreasuryChange()" \
+  --rpc-url https://rpc.example.com --ledger
+```
+
+**Post-execution backend update**: once `treasury()` returns `0xYourNewColdTreasury...` on every enabled chain, update `CRYPTO_FORWARDER_PIN_TREASURY=0xYourNewColdTreasury...` on all nodes and rolling-restart (`CRYPTO_FORWARDER_PIN_HUB` and `CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` stay **unchanged**, and user addresses never move!).
+
+#### 3. UUPS Logic Upgrade (v2 -> v3, Zero User Address Changes)
+
+```bash
+# For upgrades with empty initData (0x), initCallHash is keccak256(""):
+EMPTY_CALL_HASH=0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
+
+# Step A (T+0): Deploy and audit new implementation 0xYourV3HubImpl..., then OWNER schedules upgrade
+cast send 0xYourV2HubProxy... "scheduleUpgrade(address,bytes32)" \
+  0xYourV3HubImpl... "$EMPTY_CALL_HASH" \
+  --rpc-url https://rpc.example.com --ledger
+
+# [Emergency abort at any time before execution — callable by OWNER or current TREASURY]
+cast send 0xYourV2HubProxy... "cancelUpgrade()" \
+  --rpc-url https://rpc.example.com --ledger
+
+# Step B (after T + governanceDelay): OWNER executes with exact initData matching initCallHash
+cast send 0xYourV2HubProxy... "executeUpgrade(bytes)" 0x \
+  --rpc-url https://rpc.example.com --ledger
+```
+
+#### 4. Governance Delay Adjustments
+
+```bash
+# Increase delay immediately (one-way bootstrap ratchet, e.g. 0 -> 48h):
+cast send 0xYourV2HubProxy... "increaseGovernanceDelay(uint64)" 172800 \
+  --rpc-url https://rpc.example.com --ledger
+
+# Reduce delay (subject to CURRENT governanceDelay): schedule -> wait -> execute (or cancel via OWNER/TREASURY)
+cast send 0xYourV2HubProxy... "scheduleGovernanceDelay(uint64)" 86400 --rpc-url https://rpc.example.com --ledger
+cast send 0xYourV2HubProxy... "cancelGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+cast send 0xYourV2HubProxy... "executeGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+```
 
 ---
 
@@ -93,21 +283,20 @@ When inspecting a swept user deposit address `0x<USER_DEPOSIT_ADDRESS>` on BscSc
 - The actual factory contract that executed `CREATE2` and bound `HUB = msg.sender` and `immutable TREASURY` into the child bytecode is **`KedayaDepositHub` (`0x<HUB_ADDRESS>`)**. Checking the creation transaction's **Internal Transactions** tab confirms `CREATE2` originated from `0x<HUB_ADDRESS>`.
 - `KedayaDepositReceiver` checks `msg.sender == HUB` and transfers exclusively to `TREASURY`. `Operator` is neither `HUB` nor `TREASURY` — it has **zero custody or control over the receiver contract** and cannot move a cent to any other address.
 
-### 2. Why is it NOT an upgradeable proxy? How do we retire or rotate the cold treasury later?
+### 2. How do we choose between v1 (Immutable) and v2 (UUPS + Timelock), and why are child receivers never proxies?
 
-**Why non-upgradeable by design:**
+**First, user deposit receivers (`KedayaDepositReceiver` and `KedayaDepositReceiverV2`) are NEVER proxies in either version:**
 
-- Any proxy pattern (Transparent, UUPS, or Beacon) turns the upgrade admin into a single point of catastrophic failure: a compromised upgrade key can swap the implementation and drain all future deposits to an attacker.
-- In addition, EIP-1167 minimal clones rely on `DELEGATECALL`. Post-EIP-2929, a cold `DELEGATECALL` costs 2,600 gas — causing repeat native deposits sent via Solidity `.transfer()` / `.send()` (2,300 gas stipend) to **revert** once deployed.
-- Mode 3 compiles a tiny direct contract with **no proxy, no `delegatecall`, zero storage slots, and `immutable TREASURY`**. One audit holds permanently, and `receive()` costs only ~60 gas.
+- EIP-1167 minimal clones rely on `DELEGATECALL`. Post-EIP-2929, a cold `DELEGATECALL` costs 2,600 gas — causing repeat native deposits sent via Solidity `.transfer()` / `.send()` (2,300 gas stipend) to **revert** once deployed.
+- Both v1 and v2 compile minimalist direct child receivers with **no proxy, no `delegatecall`, and zero storage slots**, keeping `receive()` at **~60 gas**.
 
-**How to rotate to a new cold treasury or retire an old Hub with zero lost funds:**
+**Second, pick the Hub edition that fits your governance preference:**
 
-1. Deploy a fresh `KedayaDepositHub` (`0x<NEW_HUB_ADDRESS>`) across all enabled EVM chains using `0x<NEW_TREASURY_ADDRESS>` (and `0x<OWNER_ADDRESS>`), and record the new `initCodeHash()`.
-2. Move the previous Hub tuple (`treasury`, `hub_addresses`, `init_code_hash`) into **`CRYPTO_FORWARDER_PIN_RETIRED_HUBS`** (JSON array), update `CRYPTO_FORWARDER_PIN_TREASURY`, `CRYPTO_FORWARDER_PIN_HUB`, and `CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` to the new Hub across all nodes, and perform a rolling restart.
-3. After cutover:
-   - **All newly allocated user addresses** strictly use the new Hub and sweep to the new cold treasury.
-   - **All previously issued Mode 3 addresses** remain monitored and continue sweeping cleanly through the retired Hub to the old cold treasury with zero downtime or lost funds. Once tail deposits stop arriving, revoke the old Hub's operator permission from `OWNER`.
+- **Choose v1 (`KedayaDepositHub`, immutable)**: if your policy forbids any Hub upgrade path so a single audit remains frozen forever. To rotate cold wallets on v1 without losing funds:
+  1. Deploy a fresh `KedayaDepositHub` across all enabled EVM chains using `0xYourNewColdTreasury...` and record the new `initCodeHash()`.
+  2. Move the previous Hub tuple into **`CRYPTO_FORWARDER_PIN_RETIRED_HUBS`**, update `CRYPTO_FORWARDER_PIN_*` to the new Hub, and perform a rolling restart.
+  3. New allocations use the new Hub while historical v1 addresses keep crediting and sweeping cleanly through the retired Hub until drained.
+- **Choose v2 (`KedayaDepositHubProxy` + `KedayaDepositHubV2`, UUPS + 48h timelock)**: recommended when you want **permanent user EVM deposit addresses** across cold-treasury rotations and future Hub logic upgrades. Mode 3 v2 neutralizes traditional proxy single-key takeover risk with **zero un-timelocked sensitive setters**, a **48h on-chain timelock**, independent **`onlyOwnerOrTreasury` emergency cancellation**, and live **Admin UI timelock alerting** — see [Mode 3 v2](#mode-3-v2-uups-upgradeable--permanent-addresses) above.
 
 ### 3. Why can't an attacker steal funds even after compromising the server and database?
 
@@ -125,7 +314,7 @@ Mode 3 enforces **5 independent layers of defense in depth**:
 
 ---
 
-## Step-by-Step Deployment Guide
+## Step-by-Step Deployment Guide (v1 Baseline)
 
 > Always use trusted RPC endpoints and never paste real private keys into repositories, docs, or chat logs. Replace every `0x<...>` placeholder below with your own values.
 

@@ -162,3 +162,38 @@ export function shortValue(value: string | null | undefined): string {
   if (!value) return '—'
   return value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
 }
+
+const SWEEP_PLAN_STABLECOINS = new Set(['USDT', 'USDC', 'USDC.E'])
+
+function trimDecimalTrailingZeros(fixed: string, minDecimals = 2): string {
+  const trimmed = fixed.replace(/(\.\d*?[1-9])0+$/, '$1').replace(/\.0+$/, '.00')
+  const dotIdx = trimmed.indexOf('.')
+  if (dotIdx === -1) return minDecimals > 0 ? `${trimmed}.${'0'.repeat(minDecimals)}` : trimmed
+  const decimals = trimmed.length - dotIdx - 1
+  return decimals < minDecimals ? `${trimmed}${'0'.repeat(minDecimals - decimals)}` : trimmed
+}
+
+/**
+ * Formats sweep-plan `AmountDecimal` with dynamic precision so small native
+ * balances (e.g. `0.0001184 ETH`) never collapse to `"0.00"` while stablecoins
+ * and whole amounts stay readable at 2 decimals.
+ */
+export function formatSweepPlanAmount(value: number | null | undefined, token?: string): string {
+  const n = Number(value ?? 0)
+  if (!Number.isFinite(n) || n === 0) return '0.00'
+  const abs = Math.abs(n)
+  const symbol = String(token ?? '').trim().toUpperCase()
+  const isStable = symbol !== '' && SWEEP_PLAN_STABLECOINS.has(symbol)
+
+  if (abs >= 1) {
+    if (isStable || symbol === '') {
+      return n.toFixed(2)
+    }
+    return trimDecimalTrailingZeros(n.toFixed(6), 2)
+  }
+
+  if (abs < 1e-8) {
+    return n > 0 ? '<0.00000001' : '>-0.00000001'
+  }
+  return trimDecimalTrailingZeros(n.toFixed(8), 2)
+}

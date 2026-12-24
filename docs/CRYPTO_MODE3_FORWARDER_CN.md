@@ -2,16 +2,22 @@
 
 > [English Version](CRYPTO_MODE3_FORWARDER.md) | [合约源码与 ABI 参考](../contracts/evm-forwarder/README.md) | [支付系统总览](PAYMENT_CN.md)
 
-模式 3（`create2_forwarder`）是 Sub2API 面向 EVM 链提供的**可选**链上充值与归集架构（默认关闭）。它用确定性部署的无私钥极简转发合约替代传统每用户 EOA 私钥地址，实现 **7×24 全自动归集**，同时把收款终点在字节码层永久锁死到离线冷钱包/多签金库（`immutable TREASURY`）——**即使生产服务器、PostgreSQL 数据库和 Operator 热钱包同时被攻破，攻击者也偷不走一分钱**。
+模式 3（`create2_forwarder`）是 Sub2API 面向 EVM 链提供的**可选**链上充值与归集架构（默认关闭）。它用确定性部署的无私钥极简转发合约替代传统每用户 EOA 私钥地址，实现 **7×24 全自动归集**，同时提供 **v1 不可变极简版**（`immutable TREASURY` 字节码永久锁死）与 **v2 UUPS 可升级 + 48 小时时间锁版**（用户充值地址跨逻辑升级与冷钱包轮换**永久不变**）——**即使生产服务器、PostgreSQL 数据库和 Operator 热钱包同时被攻破，攻击者也偷不走一分钱**。
 
 ---
 
 ## 目录
 
 - [三种链上充值模式一句话对比](#三种链上充值模式一句话对比)
+- [Mode 3 v2（UUPS 可升级 + 用户地址永久不变）](#mode-3-v2uups-可升级--用户地址永久不变)
+  - [v1 不可变版 vs v2 UUPS 时间锁版对比](#v1-不可变版-vs-v2-uups-时间锁版对比)
+  - [为什么 `KedayaDepositReceiverV2` 零构造参数能让用户地址永久不变](#为什么-kedayadepositreceiverv2-零构造参数能让用户地址永久不变)
+  - [48 小时时间锁 + `onlyOwnerOrTreasury` 紧急取消如何防双端失守](#48-小时时间锁--onlyownerortreasury-紧急取消如何防双端失守)
+  - [零停机迁移指南：Mode 1 + Mode 3 v1 → Mode 3 v2](#零停机迁移指南mode-1--mode-3-v1--mode-3-v2)
+  - [冷钱包治理操作手册（金库轮换 / UUPS 升级 / 时间锁调整）](#冷钱包治理操作手册金库轮换--uups-升级--时间锁调整)
 - [核心角色与资金流向](#核心角色与资金流向)
 - [常见疑问直解（必读）](#常见疑问直解必读)
-- [手把手从零部署教程](#手把手从零部署教程)
+- [手把手从零部署教程（v1 基准流程）](#手把手从零部署教程v1-基准流程)
   - [Step 1：准备 3 个职责分离的钱包并检查 CREATE2 工厂](#step-1准备-3-个职责分离的钱包并检查-create2-工厂)
   - [Step 2：安装 Foundry、锁定 Git Tag 并通过编译与单测](#step-2安装-foundry锁定-git-tag-并通过编译与单测)
   - [Step 3：多链同址部署 KedayaDepositHub](#step-3多链同址部署-kedayadeposithub)
@@ -34,7 +40,191 @@
 **兼容与共存边界：**
 
 - **Solana 保持原路径**：模式 3 仅作用于 EVM 链（主力四链 `bsc` / `ethereum` / `polygon` / `plasma`，合约与后端同时兼容可选 L2 `arbitrum` / `base` / `xlayer`）。Solana 继续沿用原有 Vault / 多签路径，不受模式 3 开关影响。
-- **旧 Mode 1 地址永久留存**：开启模式 3 不会删除或停用任何历史 Mode 1 HD EOA 地址。即便开启 `auto_rotate_legacy` 把老用户切换为模式 3 新地址，旧 HD EOA 也会以 `legacy` 状态永久保留在扫链监听列表中，用户继续向旧地址转账仍会自动入账、不丢币。
+- **旧 Mode 1 / v1 地址永久留存**：开启模式 3（或从 v1 升级到 v2）不会删除或停用任何历史地址。即便开启 `auto_rotate_legacy` 把老用户切换为新地址，旧 Mode 1 HD EOA 与旧 Mode 3 v1 转发地址都会以 `legacy`（旧址留存）状态永久保留在扫链与归集清单中，用户继续向旧地址转账仍会自动入账、不丢币。
+
+---
+
+## Mode 3 v2（UUPS 可升级 + 用户地址永久不变）
+
+v2 在保留 v1「无私钥子合约、零 `delegatecall`、`~60 gas` `receive()`、纯 Gas `Operator` 24/7 归集」全部安全与兼容特性的前提下，通过 **`KedayaDepositHubProxy`（极简自包含 ERC-1967 代理）+ `KedayaDepositHubV2`（UUPS + ERC-7201 命名空间存储）+ `KedayaDepositReceiverV2`（零构造参数转发子合约）** 解决了生产环境最现实的长期演进痛点：**未来无论升级 Hub 逻辑还是轮换冷钱包金库，都无需再让用户更换充值地址**。
+
+### v1 不可变版 vs v2 UUPS 时间锁版对比
+
+| 维度 | Mode 3 v1（不可变极简版） | Mode 3 v2（UUPS 可升级 + 时间锁版） |
+| --- | --- | --- |
+| **总控合约架构** | 单合约 `KedayaDepositHub`（不可升级） | `KedayaDepositHubProxy`（极简 ERC-1967 代理，无外部依赖、无公开管理选择器）+ `KedayaDepositHubV2`（UUPS + ERC-7201 命名空间存储 + `__gap`） |
+| **子合约构造参数** | `KedayaDepositReceiver(address treasury_)`（含 `immutable TREASURY`） | `KedayaDepositReceiverV2()`（**零构造参数**，仅固化 `immutable HUB = msg.sender`） |
+| **更换冷钱包金库** | 无法修改；需部署新 Hub 并通过 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 排空旧 Hub、轮换新用户地址 | **不换用户地址**：`OWNER` 发起 `scheduleTreasuryChange` → 等待 48h 时间锁 → `executeTreasuryChange`，已部署与未部署子合约自动转向新冷钱包 |
+| **后续 Hub 逻辑升级** | 不支持 | **不换用户地址**：`OWNER` 发起 `scheduleUpgrade(newImpl, keccak256(initData))` → 等待 48h 时间锁 → `executeUpgrade(initData)` |
+| **防 `OWNER` 被盗瞬时盗币** | 字节码无改金库接口（天然免疫） | **无无延迟修改接口**；所有敏感治理强制经过 `governanceDelay`（建议 `48h`，上限 30 天），期间 `OWNER` 或独立冷钱包 **`TREASURY`** 均可调用 `cancel*()` 立即取消 |
+| **子合约 `receive()` 与兼容性** | `~60 gas`，零 `delegatecall`，零存储槽，兼容 2,300 gas `.transfer()` | 完全一致：`~60 gas`，零 `delegatecall`，零存储槽，兼容 2,300 gas `.transfer()` 与无返回值 USDT（断言 `balanceOf(to)` 增量 > 0） |
+| **后端与管理端兼容** | 完整支持；管理端标识 `v1 · 不可变` | 100% 保持 v1 ABI 兼容（含同域 `kedaya:deposit:v1:` salt）；管理端自动识别 `v2 UUPS`、展示实现合约地址与治理时间锁，待生效提案触发高危倒计时告警 |
+| **适用场景** | 追求极致最小代码量、完全拒绝任何代理升级路径的部署 | **长期运营推荐**：希望用户 EVM 充值地址终身不变，同时具备冷钱包轮换、逻辑迭代与 48h 联防缓冲期 |
+
+### 为什么 `KedayaDepositReceiverV2` 零构造参数能让用户地址永久不变
+
+在 EVM 中，`CREATE2` 计算出的用户充值地址仅由三个输入唯一决定：
+
+```text
+address = keccak256(0xff || factory_hub_address || user_salt || initCodeHash)[12:]
+```
+
+- 在 **v1** 中，`KedayaDepositReceiver` 把 `TREASURY` 写进了构造函数参数，导致 `initCodeHash` 与特定冷钱包地址强绑定；只要想换冷钱包或升级 Hub 合约，`factory_hub_address` 或 `initCodeHash` 就会变化，从而改变用户充值地址。
+- 在 **v2** 中：
+  1. **`factory_hub_address` 永久固定**：始终指向 `KedayaDepositHubProxy` 的固定地址（所有启用 EVM 链同址部署）。未来升级只替换代理的 EIP-1967 实现槽位，代理地址永不改变。
+  2. **`initCodeHash` 永久固定**：`KedayaDepositReceiverV2` **没有任何构造函数参数**（`initCodeHash = keccak256(type(KedayaDepositReceiverV2).creationCode)` 恒定不变），字节码内只把 `HUB = msg.sender`（即 `KedayaDepositHubProxy` 地址）固化为 `immutable`。
+  3. **归集时动态向 Hub 取当前金库**：当 `HUB` 调用 `flushERC20(token)` 或 `flushNative()` 时，子合约实时读取 `address to = IKedayaTreasurySource(HUB).treasury()`，校验 `to != address(0) && to != address(this) && to != HUB` 后，将 100% 余额直转至 `to`（对 ETH 主网 USDT 等无返回值 ERC-20 兼容处理，并断言目标 `balanceOf(to)` 增量严格大于 0）。
+  4. **零代理开销、零存储槽**：子合约本身仍然是纯直出合约（不是 EIP-1167 代理、无 `delegatecall`），因此 `receive()` 依旧仅耗 **~60 gas**，重复接收 2,300 gas 限额原生币转账永不 revert。
+
+结论：**无论是尚未首次归集的预计算地址（Counterfactual），还是已经在链上部署过字节码的老地址，在未来的 UUPS 升级与冷钱包金库轮换后，地址保持 100% 不变，资金自动归集至最新金库。**
+
+### 48 小时时间锁 + `onlyOwnerOrTreasury` 紧急取消如何防双端失守
+
+v2 在设计上彻底堵死了两条最致命的攻击路径：
+
+1. **生产服务器 + 数据库 + `Operator` 热钱包同时被攻破**：
+   - `Operator` 权限严格隔离，链上只能调用 4 个 `sweep*` 方法，完全无权触碰 `treasury`、升级、时间锁、`owner` 或 `pause`；
+   - 用户子合约零私钥，且全节点通过 `CRYPTO_FORWARDER_PIN_*` 环境变量硬钉 `Proxy` 地址、`Treasury` 与 `InitCodeHash`，数据库被篡改也无法把新用户指向假 Hub；
+   - 极端情况下最大损失上限仍是 `Operator` 里的极少量主网 Gas 币。
+2. **`OWNER` 管理员私钥泄露或遭遇恶意提权（防瞬时盗币）**：
+   - 合约**不存在**任何无延迟的 `setTreasury()` 或 `upgradeToAndCall()` 接口；
+   - `scheduleTreasuryChange(newTreasury)`、`scheduleUpgrade(newImpl, initCallHash)` 与 `scheduleGovernanceDelay(newDelay)` 全部必须等待完整 `governanceDelay`（生产建议 **48 小时 = `172800` 秒**，最大 30 天）后才能执行；
+   - **防降延迟绕过**：调低 `governanceDelay` 本身也必须服从**当前** `governanceDelay`，攻击者无法先将延迟清零再秒切金库（仅调高延迟允许通过 `increaseGovernanceDelay` 立即单向棘轮生效，方便上线前将 `0 → 48h` 一步锁死）；
+   - **初始化防接管**：裸实现合约构造时立即执行 `_disableInitializers()`，杜绝未初始化实现合约被外部抢注接管；`executeUpgrade(initData)` 还会复验 `keccak256(initData) == pendingUpgradeCallHash` 与 `proxiableUUID() == EIP1967_IMPLEMENTATION_SLOT`；
+   - **双冷钱包联防 + 48 小时紧急刹车**：只要 `pendingTreasury` 或 `pendingImplementation` 在链上非零，Sub2API 管理后台状态面板就会立即拉起**高危时间锁告警横幅**（显示目标地址、UTC/本地生效时间与实时倒计时）；与 `OWNER` 物理隔离的冷钱包 **`TREASURY`** 无需等待任何延迟，可直接调用 `cancelTreasuryChange()`、`cancelUpgrade()` 或 `cancelGovernanceDelay()`（`onlyOwnerOrTreasury`）瞬间作废恶意提案！
+
+### 零停机迁移指南：Mode 1 + Mode 3 v1 → Mode 3 v2
+
+> 全程**零数据库 DDL 迁移**、**零停机**、**零丢币**。以下命令中的 `0xYour...` 均为公开示例占位符，请替换为你的真实部署值，切勿将真实地址或私钥提交到仓库。
+
+**Step 1：全启用 EVM 链同址部署 v2（实现合约 + ERC-1967 代理）**
+
+使用临时一次性部署钱包在所有启用 EVM 链上执行 `contracts/evm-forwarder/script/DeployV2.s.sol`（确保所有链传入完全一致的 `TREASURY_ADDRESS`、`INITIAL_OWNER`、初始延迟与盐值，得到全链同址的 `0xYourV2HubProxy...` 与完全一致的 `initCodeHash`）：
+
+```bash
+cd contracts/evm-forwarder
+forge build && forge test -vvv
+
+# 在第一条链先干跑模拟，确认后加 --broadcast 广播，后续链固定校验预期 Proxy 地址防漂移
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+GOVERNANCE_DELAY=172800 \
+forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
+  --rpc-url https://rpc.example.com \
+  --broadcast \
+  --keystore /path/to/disposable-deployer.json
+```
+
+部署完成后在每条链核验链上不变量：
+
+```bash
+cast call 0xYourV2HubProxy... "hubVersion()(uint256)" --rpc-url https://rpc.example.com         # == 2
+cast call 0xYourV2HubProxy... "implementation()(address)" --rpc-url https://rpc.example.com     # == 0xYourV2HubImpl...
+cast call 0xYourV2HubProxy... "treasury()(address)" --rpc-url https://rpc.example.com           # == 0xYourColdTreasury...
+cast call 0xYourV2HubProxy... "owner()(address)" --rpc-url https://rpc.example.com              # == 0xYourColdOwner...
+cast call 0xYourV2HubProxy... "governanceDelay()(uint64)" --rpc-url https://rpc.example.com     # == 172800 (48h)
+cast call 0xYourV2HubProxy... "initCodeHash()(bytes32)" --rpc-url https://rpc.example.com       # 全链完全一致
+```
+
+**Step 2：冷钱包 `OWNER` 在每条链的 v2 Proxy 上授权 `Operator` 与代币白名单**
+
+```bash
+cast send 0xYourV2HubProxy... "setOperator(address,bool)" 0xYourOperatorRelayer... true \
+  --rpc-url https://rpc.example.com --ledger
+cast send 0xYourV2HubProxy... "setTokenAllowed(address,bool)" 0xYourChainUSDT... true \
+  --rpc-url https://rpc.example.com --ledger
+```
+
+**Step 3：将旧 v1 Hub 移入 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`，主硬钉切向 v2 Proxy**
+
+在**所有节点**（公网 API 网关 + 独立 crypto worker）更新环境变量并执行零断流滚动发布：
+
+```bash
+# 主激活锚点：指向全新 v2 Proxy 与 KedayaDepositReceiverV2 的 initCodeHash
+CRYPTO_FORWARDER_PIN_TREASURY=0xYourColdTreasury...
+CRYPTO_FORWARDER_PIN_HUB=0xYourV2HubProxy...
+CRYPTO_FORWARDER_PIN_INIT_CODE_HASH=0xYourV2InitCodeHash...
+
+# 保留已退役的 v1 Hub：存量 v1 地址继续自动扫描入账 + Operator 自动归集至原 v1 金库
+CRYPTO_FORWARDER_PIN_RETIRED_HUBS='[{"treasury":"0xYourV1ColdTreasury...","hub_addresses":{"bsc":"0xYourV1RetiredHub...","ethereum":"0xYourV1RetiredHub...","polygon":"0xYourV1RetiredHub...","plasma":"0xYourV1RetiredHub..."},"init_code_hash":"0xYourV1InitCodeHash..."}]'
+```
+
+**Step 4：开启 `auto_rotate_legacy = true` 并核验三代地址共存状态**
+
+1. 在管理后台 → 链上充值状态面板检查 **`GET /api/v1/admin/crypto/forwarder/status`**：
+   - 每条启用链均显示 **`v2 UUPS · 可升级`** 徽标、正确的 `实现合约` 地址、治理时间锁（如 `48h`）且**无任何待生效时间锁告警**；
+   - 顶部显示 `退位 Hub 排空中 · 1`。
+2. 保持/开启 `evm_forwarder.enabled = true` 与 **`evm_forwarder.auto_rotate_legacy = true`**。
+3. 核验三代地址并存行为（同一用户最多同时保留 3 条 EVM 记录，互不冲突）：
+   - **用户充值页（`/api/v1/crypto/deposit-info` / `/api/v1/crypto/deposit-addresses`）**：严格只返回**唯一一条激活的 Mode 3 v2 地址**，前台绝不展示旧 Mode 1 或旧 Mode 3 v1 地址；老用户下次打开充值页时自动平滑分配 v2 地址，原 Mode 1 / v1 地址原子降级为 `legacy`（绝不设为 `disabled`）。
+   - **旧 Mode 1 地址（`hd_eoa` · `legacy`）**：永久保留在扫链与入账清单中，老用户误充仍自动入账并按原 Mode 1 归集流程处理。
+   - **旧 Mode 3 v1 地址（`create2_forwarder` · `legacy`）**：永久保留在扫链清单中，并由 crypto worker 自动匹配 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 使用 `Operator` 7×24 自动归集（同样受 `$1.00` 硬下限、25% Gas 占比与每日上限保护，无需解锁 Shamir 分片）。
+   - **管理后台「地址」列表**：清晰并列展示每条地址的**地址类型**（`HD EOA` vs `CREATE2 转发合约` 及所属 `Hub` 前缀）与**状态**（`旧址留存` vs `使用中`），并对无私钥的 `CREATE2 转发合约` 自动隐藏「导出私钥」按钮。
+
+### 冷钱包治理操作手册（金库轮换 / UUPS 升级 / 时间锁调整）
+
+> 以下所有写操作均需通过冷钱包 `OWNER`（硬件钱包 `--ledger` / `--trezor` 或 Safe 多签）在**每一条已启用 EVM 链**的 `0xYourV2HubProxy...` 上执行；紧急取消操作可由 `OWNER` **或**当前 `TREASURY` 任意一方执行。
+
+#### 1. 随时查看链上时间锁状态（只读）
+
+```bash
+cast call 0xYourV2HubProxy... "pendingTreasury()(address)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "treasuryEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "pendingImplementation()(address)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "upgradeEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "governanceDelay()(uint64)" --rpc-url https://rpc.example.com
+```
+
+#### 2. 冷钱包金库轮换（用户充值地址保持不变）
+
+```bash
+# Step A（T+0）：OWNER 预约新金库（提交后管理后台会立即弹出 48h 倒计时告警横幅）
+cast send 0xYourV2HubProxy... "scheduleTreasuryChange(address)" 0xYourNewColdTreasury... \
+  --rpc-url https://rpc.example.com --ledger
+
+# [若发现非预期提案，随时紧急取消 — OWNER 或当前 TREASURY 均可调用]
+cast send 0xYourV2HubProxy... "cancelTreasuryChange()" \
+  --rpc-url https://rpc.example.com --ledger
+
+# Step B（T + governanceDelay 后）：OWNER 正式生效新金库
+cast send 0xYourV2HubProxy... "executeTreasuryChange()" \
+  --rpc-url https://rpc.example.com --ledger
+```
+
+**生效后同步后端硬钉**：确认所有启用链的 `treasury()` 均已变为 `0xYourNewColdTreasury...` 后，立即把所有节点的 `CRYPTO_FORWARDER_PIN_TREASURY` 更新为 `0xYourNewColdTreasury...` 并滚动重启（`CRYPTO_FORWARDER_PIN_HUB` 与 `CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` **无需改动**，用户地址零变化！）。
+
+#### 3. UUPS 合约逻辑升级（v2 → v3，用户充值地址保持不变）
+
+```bash
+# 无迁移初始化数据时，initData 为空字节，其 keccak256("") 恒为：
+EMPTY_CALL_HASH=0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
+
+# Step A（T+0）：先在各链部署并验证新实现合约 0xYourV3HubImpl...，再由 OWNER 预约升级
+cast send 0xYourV2HubProxy... "scheduleUpgrade(address,bytes32)" \
+  0xYourV3HubImpl... "$EMPTY_CALL_HASH" \
+  --rpc-url https://rpc.example.com --ledger
+
+# [若发现非预期升级，随时紧急取消 — OWNER 或当前 TREASURY 均可调用]
+cast send 0xYourV2HubProxy... "cancelUpgrade()" \
+  --rpc-url https://rpc.example.com --ledger
+
+# Step B（T + governanceDelay 后）：OWNER 提交与 initCallHash 严格匹配的 initData 执行升级
+cast send 0xYourV2HubProxy... "executeUpgrade(bytes)" 0x \
+  --rpc-url https://rpc.example.com --ledger
+```
+
+#### 4. 治理时间锁时长调整
+
+```bash
+# 单向调高延迟（例如冷启动 0 -> 48h）：立即生效，无需等待
+cast send 0xYourV2HubProxy... "increaseGovernanceDelay(uint64)" 172800 \
+  --rpc-url https://rpc.example.com --ledger
+
+# 调低延迟（受当前时间锁约束，防绕过）：预约 -> 等待当前延迟 -> 执行（或由 OWNER/TREASURY 取消）
+cast send 0xYourV2HubProxy... "scheduleGovernanceDelay(uint64)" 86400 --rpc-url https://rpc.example.com --ledger
+cast send 0xYourV2HubProxy... "cancelGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+cast send 0xYourV2HubProxy... "executeGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+```
 
 ---
 
@@ -91,23 +281,20 @@
 - 真正通过 `CREATE2` 创建该子合约、并将 `HUB = msg.sender` 和 `TREASURY` 写死进字节码的工厂合约是 **`KedayaDepositHub`（`0x<HUB_ADDRESS>`）**。打开该创建交易的 **Internal Transactions（内部交易）** 页签即可清楚看到 `CREATE2` 的调用来源是 `0x<HUB_ADDRESS>`。
 - 在 `KedayaDepositReceiver` 字节码里，只认 `msg.sender == HUB` 且只往 `TREASURY` 转账；`Operator` 既不是 `HUB` 也不是 `TREASURY`，**对子合约零控制权，一分钱也转不走**。
 
-### 2. 为什么不做成可升级代理（Proxy）？以后想弃用或更换冷钱包怎么办？
+### 2. v1 不可变版和 v2 可升级版怎么选？为什么子合约本身绝不做成代理？
 
-**为什么拒绝可升级代理：**
+**首先，无论 v1 还是 v2，用户充值子合约（`KedayaDepositReceiver` / `KedayaDepositReceiverV2`）本身都坚决不做成代理：**
 
-- 任何代理模式（Transparent / UUPS / Beacon Proxy）都必须引入「升级管理员」权限。一旦升级密钥泄露、被社工或遭恶意替换，攻击者就能把实现合约升级为把所有用户充值转入自己地址的恶意代码。
-- 同时，传统 EIP-1167 最小代理依赖 `DELEGATECALL`；在 EIP-2929 之后，冷访问 `DELEGATECALL` 消耗 2,600 gas，会导致已部署地址再次收到通过 Solidity `.transfer()` / `.send()`（2,300 gas 限额）发送的原生币时直接 **revert**。
-- 模式 3 采用**不可升级 + 无 `delegatecall` + 无存储槽 + `immutable TREASURY`** 的极简直出合约：一次审计结论永久有效，彻底消除「提权改道」攻击面，且 `receive()` 仅 ~60 gas，完美兼容 2,300 gas 限额转账。
+- 传统 EIP-1167 最小代理依赖 `DELEGATECALL`；在 EIP-2929 之后，冷访问 `DELEGATECALL` 消耗 2,600 gas，会导致已部署地址再次收到通过 Solidity `.transfer()` / `.send()`（2,300 gas 限额）发送的原生币时直接 **revert**。
+- 因此 v1 与 v2 的子合约均采用**无代理、无 `delegatecall`、零存储槽**的极简直出字节码，`receive()` 仅耗 **~60 gas**，100% 兼容 2,300 gas 限额转账。
 
-**如果以后要更换冷钱包（或弃用旧 Hub）怎么办？**
+**其次，总控 Hub 的两个版本对应不同的治理权衡：**
 
-无需升级合约，按以下 3 步即可实现**零停机、零丢币**平滑轮换：
-
-1. 使用新冷钱包 `0x<NEW_TREASURY_ADDRESS>` 在所有启用 EVM 链上同址部署一套全新 `KedayaDepositHub`（`0x<NEW_HUB_ADDRESS>`），记下新合约的 `initCodeHash()`。
-2. 将老 Hub 信息加入环境变量 **`CRYPTO_FORWARDER_PIN_RETIRED_HUBS`**（JSON 数组，含旧 `treasury`、`hub_addresses`、`init_code_hash`），同时把主环境变量 `CRYPTO_FORWARDER_PIN_TREASURY`、`CRYPTO_FORWARDER_PIN_HUB`、`CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` 更新为新 Hub 套装并滚动重启。
-3. 切换完成后：
-   - **所有新分配的用户充值地址**严格只走新 Hub，资金归集至新冷钱包；
-   - **所有历史已分配的旧模式 3 地址**依然保持扫描入账，并按老 Hub 元数据自动归集到旧冷钱包，不会丢币；待旧地址不再有尾款入账后，再用 `OWNER` 撤销老 Hub 的 Operator 授权即可。
+- **选择 v1（完全不可变 `KedayaDepositHub`）**：如果团队完全拒绝任何代理升级路径、希望单次审计结论永久冻结，使用 v1。以后若需更换冷钱包，无需升级合约，按以下 3 步实现零停机轮换：
+  1. 使用新冷钱包 `0xYourNewColdTreasury...` 在所有启用 EVM 链上同址部署一套全新 Hub，记下新 `initCodeHash()`。
+  2. 将老 Hub 信息加入环境变量 **`CRYPTO_FORWARDER_PIN_RETIRED_HUBS`**，把主 `CRYPTO_FORWARDER_PIN_*` 指向新 Hub 并滚动重启。
+  3. 新地址走新 Hub，历史旧地址继续通过 `retired_hubs` 扫描入账并自动归集至旧冷钱包；尾款排空后撤销老 Hub 的 Operator 授权即可。
+- **选择 v2（UUPS 时间锁代理 `KedayaDepositHubProxy` + `KedayaDepositHubV2`）**：如果希望**用户 EVM 充值地址永久不变**、且未来需要平滑更换冷钱包或迭代 Hub 逻辑，优先使用 v2。v2 通过**零无延迟接口 + 48 小时链上时间锁 + `TREASURY` 独立紧急取消权（`onlyOwnerOrTreasury`）+ 管理端高危倒计时告警**化解普通代理的单点提权风险；详看上文 [Mode 3 v2 章节](#mode-3-v2uups-可升级--用户地址永久不变)。
 
 ### 3. 为什么服务器和数据库被彻底攻破也动不了钱？
 
@@ -125,7 +312,7 @@
 
 ---
 
-## 手把手从零部署教程
+## 手把手从零部署教程（v1 基准流程）
 
 > 全程请始终使用**独立验证过的 RPC 节点**，不要在任何代码仓库、文档或聊天记录中粘贴真实私钥。下列命令中的 `0x<...>` 均为占位符，请替换为你自己的实际值。
 
