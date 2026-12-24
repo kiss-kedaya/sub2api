@@ -4,7 +4,16 @@ vi.mock('@/api/admin/accounts', () => ({
   getAntigravityDefaultModelMapping: vi.fn()
 }))
 
-import { buildModelMappingObject, dropMappingsShadowedByWhitelist, getModelsByPlatform, getPresetMappingsByPlatform, mergeUpstreamIdentityMappings, splitModelMappingObject } from '../useModelWhitelist'
+import {
+  buildModelMappingObject,
+  dropMappingsShadowedByWhitelist,
+  getModelsByPlatform,
+  getPresetMappingsByPlatform,
+  mergeUpstreamIdentityMappings,
+  reconcileCombinedModelRestrictions,
+  splitModelMappingObject,
+  type ModelRestrictionConflictWinner
+} from '../useModelWhitelist'
 
 describe('useModelWhitelist', () => {
   it('Kimi Coding Plan model options include exact K3.1 IDs', () => {
@@ -228,5 +237,61 @@ describe('dropMappingsShadowedByWhitelist', () => {
   it('returns the mappings untouched when the whitelist is empty', () => {
     const mappings = [{ from: 'claude-opus-4-5', to: 'claude-opus-4-5-20251101' }]
     expect(dropMappingsShadowedByWhitelist([], mappings)).toBe(mappings)
+  })
+})
+
+describe('reconcileCombinedModelRestrictions', () => {
+  it('lets a newly added mapping override a same-name whitelist entry (Issue #1417)', () => {
+    const winners = new Map<string, ModelRestrictionConflictWinner>([
+      ['deepseek-flash', 'mapping']
+    ])
+    const reconciled = reconcileCombinedModelRestrictions(
+      ['DeepSeek-v4.1-flash1214', 'deepseek-flash'],
+      [{ from: 'deepseek-flash', to: 'DeepSeek-v4.1-flash1214' }],
+      winners,
+      'whitelist'
+    )
+    expect(reconciled).toEqual({
+      allowedModels: ['DeepSeek-v4.1-flash1214'],
+      mappings: [{ from: 'deepseek-flash', to: 'DeepSeek-v4.1-flash1214' }]
+    })
+    expect(
+      buildModelMappingObject('combined', reconciled.allowedModels, reconciled.mappings)
+    ).toEqual({
+      'DeepSeek-v4.1-flash1214': 'DeepSeek-v4.1-flash1214',
+      'deepseek-flash': 'DeepSeek-v4.1-flash1214'
+    })
+  })
+
+  it('keeps a freshly whitelisted model authoritative over a stale mapping while preserving other mappings', () => {
+    const winners = new Map<string, ModelRestrictionConflictWinner>([
+      ['claude-opus-4-5', 'whitelist']
+    ])
+    const reconciled = reconcileCombinedModelRestrictions(
+      ['claude-opus-4-5'],
+      [
+        { from: 'claude-opus-4-5', to: 'claude-opus-4-5-20251101' },
+        { from: 'claude-sonnet-4-6', to: 'claude-sonnet-5' }
+      ],
+      winners,
+      'mapping'
+    )
+    expect(reconciled).toEqual({
+      allowedModels: ['claude-opus-4-5'],
+      mappings: [{ from: 'claude-sonnet-4-6', to: 'claude-sonnet-5' }]
+    })
+  })
+
+  it('ignores invalid mappings so an incomplete/wildcard target never drops a valid whitelist entry', () => {
+    const winners = new Map<string, ModelRestrictionConflictWinner>([
+      ['deepseek-flash', 'mapping']
+    ])
+    const reconciled = reconcileCombinedModelRestrictions(
+      ['deepseek-flash'],
+      [{ from: 'deepseek-flash', to: 'bad-*' }],
+      winners,
+      'mapping'
+    )
+    expect(reconciled.allowedModels).toEqual(['deepseek-flash'])
   })
 })

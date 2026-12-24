@@ -589,6 +589,73 @@ export function dropMappingsShadowedByWhitelist(
   return mappings.filter((entry) => !whitelisted.has(entry.from.trim()))
 }
 
+export type ModelRestrictionConflictWinner = 'whitelist' | 'mapping'
+
+// reconcileCombinedModelRestrictions resolves same-key collisions between
+// whitelist identity entries (`allowedModels`) and redirect entries (`mappings`)
+// when saving in combined mode:
+//   - Only keys present in BOTH valid whitelist entries (non-wildcard) AND valid
+//     mapping entries (`from` + `to` passing wildcard checks) are in conflict.
+//   - Each colliding key is resolved by `keyWinners.get(key)` (last-edited side
+//     wins), falling back to `defaultWinner` when no explicit edit order exists.
+//   - Non-colliding entries on both sides are preserved untouched.
+export function reconcileCombinedModelRestrictions(
+  allowedModels: string[],
+  mappings: ModelMappingEntry[],
+  keyWinners?: ReadonlyMap<string, ModelRestrictionConflictWinner>,
+  defaultWinner: ModelRestrictionConflictWinner = 'whitelist'
+): { allowedModels: string[]; mappings: ModelMappingEntry[] } {
+  if (allowedModels.length === 0 || mappings.length === 0) {
+    return { allowedModels, mappings }
+  }
+
+  const validWhitelistKeys = new Set<string>()
+  for (const model of allowedModels) {
+    const normalized = model.trim()
+    if (normalized && !normalized.includes('*')) {
+      validWhitelistKeys.add(normalized)
+    }
+  }
+  if (validWhitelistKeys.size === 0) {
+    return { allowedModels, mappings }
+  }
+
+  const validMappingKeys = new Set<string>()
+  for (const entry of mappings) {
+    const from = entry.from.trim()
+    const to = entry.to.trim()
+    if (!from || !to) continue
+    if (!isValidWildcardPattern(from) || to.includes('*')) continue
+    validMappingKeys.add(from)
+  }
+  if (validMappingKeys.size === 0) {
+    return { allowedModels, mappings }
+  }
+
+  const dropFromWhitelist = new Set<string>()
+  const dropFromMappings = new Set<string>()
+  for (const key of validWhitelistKeys) {
+    if (!validMappingKeys.has(key)) continue
+    const winner = keyWinners?.get(key) ?? defaultWinner
+    if (winner === 'mapping') {
+      dropFromWhitelist.add(key)
+    } else {
+      dropFromMappings.add(key)
+    }
+  }
+
+  return {
+    allowedModels:
+      dropFromWhitelist.size > 0
+        ? allowedModels.filter((model) => !dropFromWhitelist.has(model.trim()))
+        : allowedModels,
+    mappings:
+      dropFromMappings.size > 0
+        ? mappings.filter((entry) => !dropFromMappings.has(entry.from.trim()))
+        : mappings
+  }
+}
+
 export function mergeUpstreamIdentityMappings(
   existing: ModelMappingEntry[],
   upstreamModels: string[]
