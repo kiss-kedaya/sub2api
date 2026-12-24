@@ -2627,4 +2627,39 @@ describe('EditAccountModal section nav', () => {
     wrapper.unmount()
   })
 
+  it('normalizes legacy load_factor=0 to blank and preserves newly typed positive values', async () => {
+    const account = {
+      ...buildAccount(),
+      id: 44,
+      concurrency: 6,
+      load_factor: 0
+    }
+    updateAccountMock.mockReset().mockResolvedValue({ ...account, load_factor: 25 })
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+
+    const wrapper = mountModal(account)
+    await flushPromises()
+
+    const lfInput = wrapper.get<HTMLInputElement>('[data-testid="account-load-factor-input"]')
+    expect(lfInput.element.value).toBe('')
+    expect(lfInput.attributes('placeholder')).toBe('6')
+
+    // Typing a positive value from blank must not be wiped and submits that number.
+    await lfInput.setValue('25')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.load_factor).toBe(25)
+
+    // Clearing load_factor sends 0 (backend clear sentinel -> NULL).
+    await lfInput.setValue('')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+
+    expect(updateAccountMock).toHaveBeenCalledTimes(2)
+    expect(updateAccountMock.mock.calls[1]?.[1]?.load_factor).toBe(0)
+    wrapper.unmount()
+  })
+
 })

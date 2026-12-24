@@ -1429,6 +1429,7 @@ import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
 import { supportsAccountQuota } from '@/utils/accountQuota'
 import { allSelectedGroupsEnableLongContextPricing } from '@/components/account/longContextBilling'
 import { ensureSubmittableAccountConcurrency } from '@/components/account/accountConcurrency'
+import { normalizeAccountLoadFactor } from '@/components/account/accountLoadFactor'
 import {
   OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY,
   isCustomOpenAIBaseUrl
@@ -2764,7 +2765,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   form.notes = newAccount.notes || ''
   form.proxy_id = newAccount.proxy_id
   form.concurrency = newAccount.concurrency
-  form.load_factor = newAccount.load_factor ?? null
+  form.load_factor = normalizeAccountLoadFactor(newAccount.load_factor)
   form.priority = newAccount.priority
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
   rateMultiplierInput.value = String(newAccount.rate_multiplier ?? 1)

@@ -285,7 +285,17 @@
         </template>
         <template #title><span id="bulk-edit-load-factor-label" class="setting-row__label-text">{{ t('admin.accounts.loadFactor') }}</span></template>
         <template #control>
-          <UInput v-model.number="loadFactor" id="bulk-edit-load-factor" type="number" min="1" :disabled="!enableLoadFactor" aria-labelledby="bulk-edit-load-factor-label" @input="loadFactor = (loadFactor &amp;&amp; loadFactor >= 1) ? loadFactor : null" class="w-28" />
+          <UInput
+            ref="loadFactorInputEl"
+            :model-value="loadFactor"
+            id="bulk-edit-load-factor"
+            type="number"
+            min="1"
+            :disabled="!enableLoadFactor"
+            aria-labelledby="bulk-edit-load-factor-label"
+            class="w-28"
+            @update:model-value="handleLoadFactorUpdate"
+          />
         </template>
       </SettingRow>
       <SettingRow :label="t('admin.accounts.priority')" :on="enablePriority" test-id="bulk-edit-row-priority">
@@ -1248,6 +1258,7 @@
 import '@/components/admin/page/admin-page.css'
 import { ref, watch, computed } from 'vue'
 import { ensureSubmittableAccountConcurrency, type ConcurrencyInputLike } from '@/components/account/accountConcurrency'
+import { applyAccountLoadFactorInputUpdate } from '@/components/account/accountLoadFactor'
 import { OPENAI_IGNORE_DEFAULT_SERVICE_TIER_DOWNGRADE_EXTRA_KEY } from '@/components/account/openaiServiceTierBilling'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
@@ -1501,6 +1512,10 @@ const proxyId = ref<number | null>(null)
 const concurrency = ref(1)
 const concurrencyInputEl = ref<ConcurrencyInputLike>(null)
 const loadFactor = ref<number | null>(null)
+const loadFactorInputEl = ref<ConcurrencyInputLike>(null)
+function handleLoadFactorUpdate(value: unknown) {
+  loadFactor.value = applyAccountLoadFactorInputUpdate(value, loadFactorInputEl.value)
+}
 const priority = ref(1)
 const rateMultiplier = ref(1)
 const status = ref<'active' | 'inactive'>('active')

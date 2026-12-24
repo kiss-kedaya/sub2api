@@ -4,7 +4,7 @@ export type ConcurrencyInputLike =
   | null
   | undefined
 
-function resolveInputElement(target: ConcurrencyInputLike): HTMLInputElement | null {
+export function resolveInputElement(target: ConcurrencyInputLike): HTMLInputElement | null {
   if (!target) return null
   if (typeof HTMLInputElement !== 'undefined' && target instanceof HTMLInputElement) return target
   const candidate = target as { inputRef?: unknown; $el?: unknown }

@@ -14,6 +14,7 @@ import {
   type UpdateSubsiteSelfOperatedAccountRequest,
 } from '@/api/subsiteAdmin'
 import type { Account, CreateAccountRequest, Group, GroupPlatform, Proxy } from '@/types'
+import { normalizeAccountLoadFactor } from '@/components/account/accountLoadFactor'
 import { extractSubsiteErrorMessage, toGroupPlatform } from '@/utils/subsiteFormat'
 
 export const SUBSITE_ADMIN_ONLY_EXTRA_KEYS: ReadonlySet<string> = new Set([
@@ -237,10 +238,7 @@ export function normalizeSubsiteAccountToAccount(raw: SubsiteSelfOperatedAccount
           }
         : undefined,
     concurrency: raw.concurrency ?? 0,
-    load_factor:
-      typeof raw.load_factor === 'number' && Number.isFinite(raw.load_factor)
-        ? raw.load_factor
-        : null,
+    load_factor: normalizeAccountLoadFactor(raw.load_factor),
     current_concurrency:
       typeof raw.current_concurrency === 'number' && Number.isFinite(raw.current_concurrency)
         ? raw.current_concurrency
@@ -320,7 +318,8 @@ function normalizeCreatePayload(payload: CreateAccountRequest): CreateSubsiteSel
   if (payload.concurrency !== undefined) out.concurrency = payload.concurrency
   if (payload.priority !== undefined) out.priority = payload.priority
   if (payload.rate_multiplier !== undefined) out.rate_multiplier = payload.rate_multiplier
-  if (payload.load_factor !== undefined) out.load_factor = payload.load_factor
+  const normalizedLoadFactor = normalizeAccountLoadFactor(payload.load_factor)
+  if (normalizedLoadFactor !== null) out.load_factor = normalizedLoadFactor
   if (
     typeof payload.proxy_id === 'number' &&
     Number.isInteger(payload.proxy_id) &&
