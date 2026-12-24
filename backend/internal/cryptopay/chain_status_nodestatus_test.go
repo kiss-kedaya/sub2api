@@ -104,3 +104,17 @@ func TestDominantNodeError(t *testing.T) {
 	require.Empty(t, dominantNodeError([]nodeProbe{okProbe(1, 0)}))
 	require.Empty(t, dominantNodeError(nil))
 }
+
+// A lazily cached backup probe (up to backupProbeTTL old) must not be reported
+// as the chain's current head: only live/fresh probes set bestProbeHead.
+func TestBestProbeHeadIgnoresCachedBackupProbes(t *testing.T) {
+	cached := nodeProbe{Answered: true, HasHead: true, Head: 2000, CachedBehind: true, ObservedBehind: 0}
+	live := nodeProbe{Answered: true, HasHead: true, Head: 1500}
+	best, ok := bestProbeHead([]nodeProbe{cached, live})
+	require.True(t, ok)
+	require.Equal(t, uint64(1500), best, "cached backup head must not override the live primary head")
+
+	best, ok = bestProbeHead([]nodeProbe{cached})
+	require.False(t, ok, "a cached-only probe set has no current head")
+	require.Equal(t, uint64(0), best)
+}

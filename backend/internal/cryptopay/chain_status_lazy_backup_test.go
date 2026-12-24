@@ -375,3 +375,44 @@ func TestChainMonitorPassiveTelemetryDoesNotSelfRenewChainAt(t *testing.T) {
 	require.True(t, probes[0].HasHead)
 	require.EqualValues(t, 2, liveSrv.chainCalls.Load(), "expired chainAt must trigger fresh wire eth_chainId probe")
 }
+
+// A cached backup probe claiming a higher head than the live primary must be
+// re-probed live on a foreground status request instead of hiding real backlog
+// or inflating the reported head with a stale number.
+func TestChainStatusReProbesCachedBackupAboveLiveHead(t *testing.T) {
+	primary := newFakeNode(t, fakeNodeOpts{chainID: 1, head: 2000})
+	backup := newFakeNode(t, fakeNodeOpts{chainID: 1, head: 2000})
+	epPrimary := "https://eth-primary.example.test/key"
+	epBackup := "https://eth-backup.example.test/key"
+
+	cfg := DefaultCryptoConfig()
+	cfg.Chains = []string{ChainEthereum}
+	cfg.RPC = map[string]string{ChainEthereum: epPrimary + "," + epBackup}
+	livePool := poolOf(epPrimary, epBackup)
+	h := newStatusHarness(t, cfg, map[string]*rpc.Pool{ChainEthereum: livePool},
+		map[string]*fakeNode{epPrimary: primary, epBackup: backup})
+
+	// Initial page load probes both endpoints once.
+	h.expectCursors(cursorRow{ChainEthereum, 1497, h.clock.Now()})
+	h.expectPending(nil)
+	rep, err := h.svc.ChainStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, uint64(2000), *byChain(rep)[ChainEthereum].Head)
+	require.EqualValues(t, 1, backup.blockCalls.Load())
+
+	// Within backupProbeTTL the primary falls behind to 1500 while the cached
+	// backup probe still claims 2000. Excluding the cache alone would report
+	// 1500 and read as synced; the higher cached backup must be re-probed live.
+	h.clock.Advance(time.Minute)
+	primary.head.Store(1500)
+	before := backup.blockCalls.Load()
+	h.expectCursors(cursorRow{ChainEthereum, 1497, h.clock.Now()})
+	h.expectPending(nil)
+	rep, err = h.svc.ChainStatus(context.Background())
+	require.NoError(t, err)
+	eth := byChain(rep)[ChainEthereum]
+	require.Equal(t, uint64(2000), *eth.Head, "higher cached backup must be re-probed and reported live")
+	require.Greater(t, backup.blockCalls.Load(), before, "higher cached backup must be re-probed live")
+	require.NotEqual(t, ChainStateSynced, eth.State, "real backlog of the caught-up backup must not read as synced")
+	require.NoError(t, h.mock.ExpectationsWereMet())
+}
