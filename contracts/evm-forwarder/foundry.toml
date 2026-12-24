@@ -22,3 +22,8 @@ cbor_metadata = true
 line_length = 100
 tab_width = 4
 bracket_spacing = false
+
+[invariant]
+runs = 128
+depth = 48
+fail_on_revert = true

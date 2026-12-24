@@ -33,10 +33,13 @@ jobs:
           solc --version || true
       - name: Build contracts (evm_version=paris, optimizer=200)
         run: forge build --sizes
-      - name: Run Foundry unit tests
+      - name: Run Foundry unit, adversarial, and invariant tests (v1 + v2)
         run: forge test -vvv
-      - name: Print receiver creation bytecode hash metadata
+      - name: Print receiver creation bytecode hash metadata (v1 + v2)
         run: |
-          BYTECODE="$(forge inspect src/KedayaDepositHub.sol:KedayaDepositReceiver bytecode)"
-          echo "KedayaDepositReceiver creation bytecode bytes: $(( (${#BYTECODE} - 2) / 2 ))"
-          echo "KedayaDepositReceiver creationCode hash (without constructor treasury arg): $(cast keccak "$BYTECODE")"
+          BYTECODE_V1="$(forge inspect src/KedayaDepositHub.sol:KedayaDepositReceiver bytecode)"
+          echo "KedayaDepositReceiver (v1) creation bytecode bytes: $(( (${#BYTECODE_V1} - 2) / 2 ))"
+          echo "KedayaDepositReceiver (v1) creationCode hash (without constructor treasury arg): $(cast keccak "$BYTECODE_V1")"
+          BYTECODE_V2="$(forge inspect src/KedayaDepositReceiverV2.sol:KedayaDepositReceiverV2 bytecode)"
+          echo "KedayaDepositReceiverV2 (v2) creation bytecode bytes: $(( (${#BYTECODE_V2} - 2) / 2 ))"
+          echo "KedayaDepositReceiverV2 (v2) canonical initCodeHash (zero constructor args): $(cast keccak "$BYTECODE_V2")"
