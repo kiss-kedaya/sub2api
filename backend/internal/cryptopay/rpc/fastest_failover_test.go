@@ -402,9 +402,10 @@ func TestGasPriceSingleCallOnNormalQuoteAndBoundedCorroborationOnOutlier(t *test
 		urls := make([]string, 8)
 		for i := range nodes {
 			gp := big.NewInt(25 * weiPerGwei)
-			if i == 0 {
+			switch i {
+			case 0:
 				gp = big.NewInt(5000 * weiPerGwei) // extreme rogue outlier
-			} else if i == 1 {
+			case 1:
 				gp = big.NewInt(20 * weiPerGwei)
 			}
 			nodes[i] = newQuotaNode(t, "0x1", 100, 90, hexutil.EncodeBig(gp), 0)
