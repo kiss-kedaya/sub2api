@@ -828,7 +828,7 @@ func TestForwarderStatusCacheKeyInvalidationAndForceRefresh(t *testing.T) {
 		_ bool,
 	) ForwarderChainStatus {
 		probeCalls.Add(1)
-		state := desiredState.Load().(string)
+		state, _ := desiredState.Load().(string)
 		return ForwarderChainStatus{
 			Chain:      chain,
 			HubAddress: strings.ToLower(hubAddr.Hex()),
