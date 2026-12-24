@@ -364,13 +364,26 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 					continue
 				}
 			}
-			if gasPrice != nil && p.config.NativePriceUSD != nil {
+			if gasPrice != nil {
 				// Use the same 1.25x buffered gas limit the executor uses so the
 				// planner does not create planned jobs that execution immediately defers.
 				estFee := forwarderBufferedFeeEstimate(chain, gasPrice)
-				nativeUSD, priceErr := lookupNativeUSD()
-				if priceErr != nil || !forwarderFeeProfitable(estFee, nativeUSD, usdValue) {
+				budgetCfg := p.config
+				if p.forwarder != nil && p.forwarder.Enabled {
+					budgetCfg.ForwarderEnabled = true
+				}
+				if budget := ForwarderEffectiveGasBudget(budgetCfg, chain); budget.Sign() <= 0 || estFee.Cmp(budget) > 0 {
 					continue
+				}
+				if p.config.NativePriceUSD != nil {
+					nativeUSD, priceErr := lookupNativeUSD()
+					if priceErr != nil {
+						if !canSkipForwarderGasProfitability(chain, priceErr) {
+							continue
+						}
+					} else if !forwarderFeeProfitable(estFee, nativeUSD, usdValue) {
+						continue
+					}
 				}
 			}
 		}

@@ -730,16 +730,21 @@ func (s *Service) VerifyUserDepositTx(ctx context.Context, userID int64, req Use
 	return result, nil
 }
 
-// userVerifySecurityGate enforces BOTH in-memory/wallet security status AND a
-// direct PostgreSQL read of crypto.wallet.security.v1. On sealed v3 shard
-// vaults (where wallet.Status reports Ready=false and skips reading the
-// security snapshot), this guarantees a persisted security lock is NEVER bypassed.
+// userVerifySecurityGate enforces BOTH in-memory/wallet security status AND
+// persisted PostgreSQL crypto.wallet.security.v1 lock state. When the managed
+// wallet has security monitoring active, depositConfirmGate -> WalletSecurity ->
+// wallet.Status authoritatively verifies crypto.wallet.security.v1 (including
+// sealed v3 vaults via the lightweight updated_at:xmin cache probe). When the
+// wallet is nil or lacks a security key, checkPersistedWalletSecurityLock
+// provides direct fail-closed fallback protection.
 func (s *Service) userVerifySecurityGate(ctx context.Context) error {
 	if s.securityPaused.Load() {
 		return ErrUserTxVerifySecurityLocked
 	}
-	if err := s.checkPersistedWalletSecurityLock(ctx); err != nil {
-		return err
+	if s.wallet == nil || !s.wallet.SecurityMonitoringActive() {
+		if err := s.checkPersistedWalletSecurityLock(ctx); err != nil {
+			return err
+		}
 	}
 	if err := s.depositConfirmGate(ctx); err != nil {
 		if errors.Is(err, ErrDepositConfirmSecurityLocked) {

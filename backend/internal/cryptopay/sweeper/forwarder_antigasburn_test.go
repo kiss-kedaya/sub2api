@@ -14,6 +14,7 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -288,4 +289,194 @@ func TestPlannerMode3ForwarderBypassesGlobalThresholdWhileMode1RespectsIt(t *tes
 	require.Len(t, plan.Entries, 1, "Mode 3 >= $1 entry must survive even when total < GlobalThreshold, while Mode 1 waits")
 	require.Equal(t, fwdAddr, plan.Entries[0].Address)
 	require.Equal(t, "create2_forwarder", plan.Entries[0].AddressKind)
+}
+
+func TestMode3GasProfitabilityAcrossAllEVMChains(t *testing.T) {
+	hub := common.HexToAddress("0x5B5EeCC35819521A34958c7E44f36430e86FF774")
+	initHash := crypto.Keccak256Hash([]byte("cp1-multichain-forwarder"))
+	salt := forwarder.SaltFromIndex(77)
+	child := forwarder.PredictDepositAddress(hub, salt, initHash)
+	usdt := "0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb"
+
+	newGasPool := func(t *testing.T, gasPriceHex string) *rpc.Pool {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req struct {
+				ID     any    `json:"id"`
+				Method string `json:"method"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			w.Header().Set("Content-Type", "application/json")
+			reply := func(res any) {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+			}
+			switch req.Method {
+			case "eth_gasPrice":
+				reply(gasPriceHex)
+			case "eth_estimateGas":
+				reply("0x493e0") // 300,000
+			default:
+				reply("0x1")
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+	}
+
+	lookupForwarder := &ForwarderRuntime{
+		Enabled: true,
+		Lookup: func(_ context.Context, index uint32, _ string) (string, *ForwarderMeta, error) {
+			return forwarder.AddressKindCreate2Forwarder, &ForwarderMeta{
+				Salt:         forwarder.SaltFromIndex(uint64(index)),
+				Hub:          hub,
+				InitCodeHash: initHash,
+			}, nil
+		},
+	}
+
+	t.Run("plasma $6000 and xlayer Mode 3 sweeps succeed with ErrNoMarketForChain while enforcing gas budget cap", func(t *testing.T) {
+		for _, tc := range []struct {
+			chain  string
+			amount int64 // 6-decimal USDT
+		}{
+			{chain: "plasma", amount: 6_000_000_000}, // $6,000
+			{chain: "xlayer", amount: 50_000_000},    // $50
+		} {
+			t.Run(tc.chain, func(t *testing.T) {
+				normalPool := newGasPool(t, "0x3b9aca00") // 1 gwei -> 375k * 1e9 = 0.000375 native <= default cap
+				reader := &stubForwarderBalanceReader{
+					balances: []AddressBalance{{
+						Chain: tc.chain, Address: child.Hex(), DerivationIndex: 77,
+						Token: usdt, Raw: big.NewInt(tc.amount), Decimals: 6,
+					}},
+				}
+				p := NewPlanner(nil, reader, Config{
+					GlobalThreshold:  10000,
+					MinPerAddress:    map[string]float64{tc.chain: 1},
+					ForwarderEnabled: true,
+					NativePriceUSD: func(_ context.Context, ch string) (float64, error) {
+						return 0, nativeprice.ErrNoMarketForChain
+					},
+				}, map[string]*rpc.Pool{tc.chain: normalPool})
+				p.SetForwarder(lookupForwarder)
+
+				plan, err := p.BuildPlan(context.Background())
+				require.NoError(t, err)
+				require.Len(t, plan.Entries, 1, "%s Mode 3 stablecoin sweep must plan even without Binance ticker", tc.chain)
+				require.Equal(t, tc.chain, plan.Entries[0].Chain)
+
+				// Executor profitability check also passes for ErrNoMarketForChain on plasma/xlayer.
+				exec := NewExecutor(nil, nil, lockedWalletPanicStub{}, Config{
+					ForwarderEnabled: true,
+					NativePriceUSD: func(context.Context, string) (float64, error) {
+						return 0, nativeprice.ErrNoMarketForChain
+					},
+				}, nil, nil, 0)
+				feeWei := forwarderBufferedFeeEstimate(tc.chain, big.NewInt(1_000_000_000))
+				require.NoError(t, exec.checkForwarderGasProfitability(context.Background(), tc.chain, feeWei, float64(tc.amount)/1e6))
+
+				// Huge gas price exceeding ForwarderEffectiveGasBudget MUST still be rejected!
+				extremePool := newGasPool(t, "0x746a528800") // 500 gwei -> 0.1875 native > max cap (0.1 XPL / 0.05 OKB)
+				pHighGas := NewPlanner(nil, reader, Config{
+					GlobalThreshold:  0,
+					MinPerAddress:    map[string]float64{tc.chain: 1},
+					ForwarderEnabled: true,
+					NativePriceUSD: func(context.Context, string) (float64, error) {
+						return 0, nativeprice.ErrNoMarketForChain
+					},
+				}, map[string]*rpc.Pool{tc.chain: extremePool})
+				pHighGas.SetForwarder(lookupForwarder)
+
+				blockedPlan, err := pHighGas.BuildPlan(context.Background())
+				require.NoError(t, err)
+				require.Empty(t, blockedPlan.Entries, "%s sweep exceeding ForwarderEffectiveGasBudget must be rejected", tc.chain)
+
+				// Hypothetical native balance on plasma/xlayer still fails closed (never valued at $1).
+				nativeReader := &stubForwarderBalanceReader{
+					balances: []AddressBalance{{
+						Chain: tc.chain, Address: child.Hex(), DerivationIndex: 77,
+						Token: "native", Raw: new(big.Int).Mul(big.NewInt(100), big.NewInt(1e18)), Decimals: 18,
+					}},
+				}
+				pNative := NewPlanner(nil, nativeReader, Config{
+					GlobalThreshold:  0,
+					MinPerAddress:    map[string]float64{tc.chain: 1},
+					ForwarderEnabled: true,
+					NativePriceUSD: func(context.Context, string) (float64, error) {
+						return 0, nativeprice.ErrNoMarketForChain
+					},
+				}, map[string]*rpc.Pool{tc.chain: normalPool})
+				pNative.SetForwarder(lookupForwarder)
+				nativePlan, err := pNative.BuildPlan(context.Background())
+				require.NoError(t, err)
+				require.Empty(t, nativePlan.Entries, "%s native balance without USD market must stay fail-closed", tc.chain)
+			})
+		}
+	})
+
+	t.Run("polygon arbitrum base succeed with live quotes and fail closed on transient ErrUnavailable", func(t *testing.T) {
+		prices := map[string]float64{
+			"ethereum": 3000.0,
+			"bsc":      600.0,
+			"polygon":  0.45,
+			"arbitrum": 3000.0,
+			"base":     3000.0,
+		}
+		for chain, price := range prices {
+			t.Run(chain, func(t *testing.T) {
+				pool := newGasPool(t, "0x3b9aca00") // 1 gwei
+				reader := &stubForwarderBalanceReader{
+					balances: []AddressBalance{{
+						Chain: chain, Address: child.Hex(), DerivationIndex: 77,
+						Token: usdt, Raw: big.NewInt(100_000_000), Decimals: 6, // $100
+					}},
+				}
+				pOK := NewPlanner(nil, reader, Config{
+					GlobalThreshold:  0,
+					MinPerAddress:    map[string]float64{chain: 1},
+					ForwarderEnabled: true,
+					NativePriceUSD: func(_ context.Context, ch string) (float64, error) {
+						require.Equal(t, chain, ch)
+						return price, nil
+					},
+				}, map[string]*rpc.Pool{chain: pool})
+				pOK.SetForwarder(lookupForwarder)
+				planOK, err := pOK.BuildPlan(context.Background())
+				require.NoError(t, err)
+				require.Len(t, planOK.Entries, 1, "%s should plan with live quote", chain)
+
+				// Transient ErrUnavailable MUST fail closed in both Planner and Executor!
+				pFail := NewPlanner(nil, reader, Config{
+					GlobalThreshold:  0,
+					MinPerAddress:    map[string]float64{chain: 1},
+					ForwarderEnabled: true,
+					NativePriceUSD: func(context.Context, string) (float64, error) {
+						return 0, nativeprice.ErrUnavailable
+					},
+				}, map[string]*rpc.Pool{chain: pool})
+				pFail.SetForwarder(lookupForwarder)
+				planFail, err := pFail.BuildPlan(context.Background())
+				require.NoError(t, err)
+				require.Empty(t, planFail.Entries, "%s must fail closed on ErrUnavailable", chain)
+
+				execFail := NewExecutor(nil, nil, lockedWalletPanicStub{}, Config{
+					ForwarderEnabled: true,
+					NativePriceUSD: func(context.Context, string) (float64, error) {
+						return 0, nativeprice.ErrUnavailable
+					},
+				}, nil, nil, 0)
+				feeWei := forwarderBufferedFeeEstimate(chain, big.NewInt(1_000_000_000))
+				require.ErrorIs(t, execFail.checkForwarderGasProfitability(context.Background(), chain, feeWei, 100), errForwarderGasUnprofitable)
+
+				// Even ErrNoMarketForChain on a priced chain MUST still fail closed!
+				execNoMarket := NewExecutor(nil, nil, lockedWalletPanicStub{}, Config{
+					ForwarderEnabled: true,
+					NativePriceUSD: func(context.Context, string) (float64, error) {
+						return 0, nativeprice.ErrNoMarketForChain
+					},
+				}, nil, nil, 0)
+				require.ErrorIs(t, execNoMarket.checkForwarderGasProfitability(context.Background(), chain, feeWei, 100), errForwarderGasUnprofitable)
+			})
+		}
+	})
 }

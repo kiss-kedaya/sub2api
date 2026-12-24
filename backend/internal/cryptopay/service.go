@@ -490,6 +490,7 @@ func NewService(
 		s.depositNetworkStatus = newDepositNetworkMonitor(redisNetworkStatusStore{rdb: opt.StatusRedis.WithTimeout(depositNetworkIOTimeout)}, time.Now)
 	}
 	s.wallet.EnableSecurityMonitoring()
+	s.wallet.SetSecurityObserverOnly(!mode.InstanceEnabled())
 	s.wallet.SetForwarderAddressValidator(s.validateForwarderAddress)
 	s.wallet.SetForwarderOutflowAuthorizer(s.authorizeForwarderOutflow)
 	s.hotResolver = &hotAddressResolver{svc: s}
@@ -582,6 +583,9 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	//                    local work so a shared database is not scanned twice.
 	// A host that delegates scanning still answers deposit-address and history
 	// requests, so the deployment gate must not be folded into cfg.Enabled.
+	if s.wallet != nil {
+		s.wallet.SetSecurityObserverOnly(!mode.InstanceEnabled())
+	}
 	hdEnabled := cfg.Enabled
 	if hdEnabled && !mode.ReadOnly() {
 		guardCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -590,6 +594,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		if guardErr != nil {
 			hdEnabled = false
 			slog.Error("[cryptopay] channel paused by wallet security guard",
+				"observer_only", s.isSecurityObserverOnly(),
 				"error", rpc.SanitizeNodeMessage(guardErr.Error()))
 		}
 	}
@@ -716,6 +721,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		if err := s.wallet.SetSolanaDestination(cfg.HotWalletSolana); err != nil {
 			slog.Error("[cryptopay] invalid solana wallet destination", "error", err)
 		}
+		s.wallet.SetForwarderEnabled(cfg.EVMForwarderEnabled() && validEVMAddress(cfg.EVMForwarder.Treasury))
 		// Disabling proactive jobs must not disable an authenticated manual sweep.
 		// Read-only deployments still refuse both signing and wallet mutations.
 		s.wallet.SetEnabled(hdScanEnabled && !mode.ReadOnly())
@@ -973,7 +979,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	var nativePriceLookup sweeper.NativePriceLookup
 	if priceProvider != nil {
 		nativePriceLookup = func(ctx context.Context, chain string) (float64, error) {
-			q, qErr := priceProvider.Quote(ctx, chain)
+			q, qErr := priceProvider.QuoteGas(ctx, chain)
 			if qErr != nil {
 				return 0, qErr
 			}

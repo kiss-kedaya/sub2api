@@ -28,6 +28,7 @@ type Manager struct {
 	deposit, hot       *Deriver
 	destination        string
 	solanaDestination  string
+	forwarderEnabled   bool
 	enabled            bool
 	vaultFingerprint   [32]byte
 	securityKey        []byte
@@ -35,10 +36,17 @@ type Manager struct {
 	securityRegistered bool
 	securityStatus     SecurityStatus
 	securityIncident   *securityIncident
-	signingAuthority   []byte
-	signingGrants      map[[32]byte]bool
-	cipher             cipher.AEAD
-	configured         bool
+	// localIncompatibleReason records a process-local schema/address_kind
+	// incompatibility (newer canary wrote an unrecognized version/kind). It
+	// fails closed locally without ever triggering persistIncident on PG.
+	localIncompatibleReason string
+	// securityObserverOnly disables all write-side security mutations
+	// (persistIncident, FOR UPDATE, DeliverSecurityAlert) on non-worker nodes.
+	securityObserverOnly atomic.Bool
+	signingAuthority     []byte
+	signingGrants        map[[32]byte]bool
+	cipher               cipher.AEAD
+	configured           bool
 	// masterKey is the installation key used to seal server-held shard A and
 	// the optional automatic-sweep share. It is never a data key and is
 	// zeroed on Close.
@@ -60,6 +68,11 @@ type Manager struct {
 	// steady-state calls can verify unchanged settings & address summaries with a
 	// lock-free read-only query instead of SELECT ... FOR UPDATE + full scan.
 	securityFastCache atomic.Pointer[securityFastCacheEntry]
+
+	// securityStatusCache caches the authenticated SecurityStatus keyed by the
+	// settings row's updated_at:xmin so Status()/WalletSecurity()/SweepGate()
+	// avoid pulling the ~2.66MB TOAST row or stalling m.mu on steady-state reads.
+	securityStatusCache atomic.Pointer[securityStatusCacheEntry]
 
 	// decodedSecurityHash/State cache the latest HMAC-verified read-only
 	// securityState keyed by SHA-256 of the raw JSON envelope (guarded by mu),
@@ -233,6 +246,48 @@ func (m *Manager) SetEnabled(enabled bool) {
 	}
 }
 
+// SetForwarderEnabled records whether Mode 3 CREATE2 forwarder sweeping has a
+// valid treasury destination configured. It is strictly separate from Mode 1's
+// m.destination so SignEVM never treats a forwarder treasury as a Mode 1 target,
+// while pure Mode 3 deployments (empty HotWalletEVM) still report Enabled=true.
+func (m *Manager) SetForwarderEnabled(enabled bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forwarderEnabled = enabled
+}
+
+// SetSecurityObserverOnly configures whether this Manager runs in read-only
+// security observation mode (used by non-worker web gateways where
+// !mode.InstanceEnabled()). Observer nodes fail closed locally on incidents or
+// verification mismatches without writing crypto.wallet.security.v1 in PG.
+func (m *Manager) SetSecurityObserverOnly(observerOnly bool) {
+	if m == nil {
+		return
+	}
+	m.securityObserverOnly.Store(observerOnly)
+}
+
+// SecurityObserverOnly reports whether write-side security persistence is
+// disabled on this Manager.
+func (m *Manager) SecurityObserverOnly() bool {
+	return m != nil && m.securityObserverOnly.Load()
+}
+
+// SecurityMonitoringActive reports whether security monitoring is enabled with
+// a valid 32-byte HMAC key (so Status() authoritatively verifies persisted
+// crypto.wallet.security.v1 even when a v3 vault is sealed).
+func (m *Manager) SecurityMonitoringActive() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.securityEnabled && len(m.securityKey) == 32
+}
+
 // Close erases resident key material during service teardown. It is not a
 // user-visible wallet lock; subsequent operations reload the persisted seeds.
 func (m *Manager) Close() {
@@ -249,6 +304,7 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) clearSeeds() {
+	hadSeeds := m.deposit != nil || m.hot != nil || m.vaultFingerprint != [32]byte{}
 	if m.deposit != nil {
 		clear(m.deposit.seed)
 	}
@@ -257,7 +313,9 @@ func (m *Manager) clearSeeds() {
 	}
 	m.deposit, m.hot = nil, nil
 	m.vaultFingerprint = [32]byte{}
-	m.securityFastCache.Store(nil)
+	if hadSeeds {
+		m.securityFastCache.Store(nil)
+	}
 }
 
 // clearDataKey 清除内存中的数据密钥。调用方必须持有 m.mu 或独占管理器的
@@ -277,18 +335,22 @@ func (m *Manager) ready() bool { return m.deposit != nil && m.hot != nil }
 // Status reads current ciphertext and automatically refreshes resident seeds.
 // Polling never writes or performs blockchain operations.
 func (m *Manager) Status(ctx context.Context) (*Status, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	st := &Status{OK: m.db != nil && m.cipher != nil, Enabled: m.enabled && (m.destination != "" || m.solanaDestination != "")}
-	if m.db == nil {
+	m.mu.Lock()
+	hasDestination := m.destination != "" || m.solanaDestination != "" || m.forwarderEnabled
+	st := &Status{OK: m.db != nil && m.cipher != nil, Enabled: m.enabled && hasDestination}
+	db := m.db
+	if db == nil {
+		m.mu.Unlock()
 		return st, nil
 	}
-	raw, err := readVault(ctx, m.db, false)
+	raw, err := readVault(ctx, db, false)
 	if err != nil {
 		m.clearSeeds()
+		m.securityFastCache.Store(nil)
+		m.mu.Unlock()
 		return nil, err
 	}
 	m.configured = raw != ""
@@ -311,31 +373,119 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 		}
 	} else {
 		m.clearSeeds()
+		m.securityFastCache.Store(nil)
 		m.vaultVersion = 0
 	}
-	if m.securityEnabled {
-		status := m.securityStatus
-		if raw != "" && !st.Ready && !st.Locked {
-			status = unavailableSecurityStatus("vault_unavailable")
+	if !m.securityEnabled {
+		m.mu.Unlock()
+		return st, nil
+	}
+	status := m.securityStatus
+	hasIncident := m.securityIncident != nil
+	canReadPersisted := (st.Ready || st.Locked) && len(m.securityKey) == 32
+	if raw != "" && !st.Ready && !st.Locked {
+		status = unavailableSecurityStatus("vault_unavailable")
+	}
+	var cachedVer string
+	var cachedStatus SecurityStatus
+	if canReadPersisted && !hasIncident {
+		if entry := m.securityStatusCache.Load(); entry != nil && entry.version != "" {
+			cachedVer, cachedStatus = entry.version, entry.status
+		} else if fast := m.securityFastCache.Load(); fast != nil && fast.metadata.securityVersion != "" {
+			cachedVer, cachedStatus = fast.metadata.securityVersion, fast.status
 		}
-		if m.db != nil && st.Ready {
+	}
+	m.mu.Unlock()
+
+	if canReadPersisted && !hasIncident {
+		var (
+			persistedRead bool
+			rowMissing    bool
+			probedVer     string
+			probedOK      bool
+		)
+		if cachedVer != "" {
+			var ver string
+			verErr := db.QueryRowContext(ctx, securityRowVersionQuery, settingSecurity).Scan(&ver)
+			switch {
+			case verErr == nil && ver != "" && ver == cachedVer:
+				status = cachedStatus
+				persistedRead = true
+			case errors.Is(verErr, sql.ErrNoRows):
+				m.securityStatusCache.Store(nil)
+				rowMissing = true
+			default:
+				if verErr == nil && ver != "" {
+					probedVer = ver
+					probedOK = true
+				}
+			}
+		}
+		if !persistedRead && !rowMissing {
 			var securityRaw string
-			if err := m.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, settingSecurity).Scan(&securityRaw); err == nil {
-				if state, err := m.decodeSecurityReadOnly(securityRaw); err == nil {
+			readErr := db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, settingSecurity).Scan(&securityRaw)
+			switch {
+			case readErr == nil:
+				m.mu.Lock()
+				state, decErr := m.decodeSecurityReadOnly(securityRaw)
+				m.mu.Unlock()
+				switch {
+				case decErr == nil:
 					status = securityView(state)
-				} else {
+					persistedRead = true
+					if probedOK {
+						m.securityStatusCache.Store(&securityStatusCacheEntry{version: probedVer, status: status})
+					}
+				case errors.Is(decErr, ErrIncompatibleSecuritySchema):
+					m.securityStatusCache.Store(nil)
+					status = unavailableSecurityStatus("security_schema_incompatible")
+				default:
+					m.securityStatusCache.Store(nil)
 					status = unavailableSecurityStatus("security_snapshot_authentication_failed")
 				}
-			} else {
+			case errors.Is(readErr, sql.ErrNoRows):
+				m.securityStatusCache.Store(nil)
+				rowMissing = true
+			default:
+				m.securityStatusCache.Store(nil)
+				status = unavailableSecurityStatus("security_unavailable")
+			}
+		}
+
+		m.mu.Lock()
+		if rowMissing {
+			if st.Ready || m.securityRegistered || m.securityStatus.Initialized {
 				status = unavailableSecurityStatus("security_snapshot_missing")
+			} else {
+				// Brand-new uninitialized v3 sealed vault before the first
+				// worker CheckSecurity writes crypto.wallet.security.v1.
+				status = SecurityStatus{Enabled: true}
 			}
 		}
 		if m.securityIncident != nil {
 			status = m.securityStatus
+		} else if !status.Locked && m.localIncompatibleReason != "" {
+			status = unavailableSecurityStatus(m.localIncompatibleReason)
+		} else if persistedRead {
+			m.securityStatus = status
 		}
+		baseEnabled := m.enabled && (m.destination != "" || m.solanaDestination != "" || m.forwarderEnabled)
 		st.Security = &status
-		st.Enabled = st.Enabled && status.Initialized && !status.Locked
+		st.Enabled = baseEnabled && status.Initialized && !status.Locked
+		m.mu.Unlock()
+		return st, nil
 	}
+
+	m.mu.Lock()
+	if m.securityIncident != nil {
+		status = m.securityStatus
+	} else if !status.Locked && m.localIncompatibleReason != "" {
+		status = unavailableSecurityStatus(m.localIncompatibleReason)
+	}
+	baseEnabled := m.enabled && (m.destination != "" || m.solanaDestination != "" || m.forwarderEnabled)
+	st.Security = &status
+	st.Enabled = baseEnabled && status.Initialized && !status.Locked
+	m.mu.Unlock()
 	return st, nil
 }
 

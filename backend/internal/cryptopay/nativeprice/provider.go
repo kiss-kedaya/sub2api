@@ -51,6 +51,9 @@ var (
 	// ErrUnavailable means no trustworthy price could be obtained. Callers
 	// must not credit; the deposit stays pending.
 	ErrUnavailable = errors.New("native price unavailable")
+	// ErrNoMarketForChain means the chain's native gas coin has no public
+	// Binance USD ticker pair (distinct from transient HTTP/network ErrUnavailable).
+	ErrNoMarketForChain = errors.New("no public native price market for chain")
 	// ErrStale means a quote exists but is older than MaxQuoteAge.
 	ErrStale = errors.New("native price quote is stale")
 	// errRedirectNotAllowed marks a 3xx redirect rejected by CheckRedirect.
@@ -80,8 +83,8 @@ func (q Quote) Usable(now time.Time) bool {
 	return q.USD.Sign() > 0 && !q.At.IsZero() && q.Age(now) <= MaxQuoteAge
 }
 
-// SymbolForChain maps a supported chain to its exchange symbol. Chains whose
-// native coin has no configured market return ok=false and never get a price.
+// SymbolForChain maps a supported chain to its exchange symbol for native
+// deposit crediting. Chains whose native coin is not credited return ok=false.
 func SymbolForChain(chain string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(chain)) {
 	case "ethereum":
@@ -90,6 +93,27 @@ func SymbolForChain(chain string) (string, bool) {
 		return "BNBUSDT", true
 	case "solana":
 		return "SOLUSDT", true
+	}
+	return "", false
+}
+
+// GasSymbolForChain maps a chain to the exchange symbol for its native gas
+// coin, used strictly for sweep gas-profitability estimates (NOT native deposit
+// crediting — see SymbolForChain).
+//
+// Chains without a reliable public Binance USD pair (e.g. plasma/XPL,
+// xlayer/OKB) return ok=false so callers can distinguish missing market
+// coverage from transient ErrUnavailable quote failures.
+func GasSymbolForChain(chain string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(chain)) {
+	case "ethereum", "arbitrum", "base":
+		return "ETHUSDT", true
+	case "bsc":
+		return "BNBUSDT", true
+	case "solana":
+		return "SOLUSDT", true
+	case "polygon":
+		return "POLUSDT", true
 	}
 	return "", false
 }
@@ -203,6 +227,23 @@ func (p *Provider) Quote(ctx context.Context, chain string) (Quote, error) {
 	if !ok {
 		return Quote{}, fmt.Errorf("%w: no market symbol for chain %q", ErrUnavailable, chain)
 	}
+	return p.quoteSymbol(ctx, symbol)
+}
+
+// QuoteGas returns a usable USD quote for chain's native gas coin (used by
+// sweep gas-profitability checks). Unlike Quote, QuoteGas resolves L2 and
+// sidechain gas tokens with public markets (arbitrum/base -> ETHUSDT,
+// polygon -> POLUSDT) and returns ErrNoMarketForChain (distinct from transient
+// ErrUnavailable) for chains without a public Binance USD pair.
+func (p *Provider) QuoteGas(ctx context.Context, chain string) (Quote, error) {
+	symbol, ok := GasSymbolForChain(chain)
+	if !ok {
+		return Quote{}, fmt.Errorf("%w: chain %q", ErrNoMarketForChain, chain)
+	}
+	return p.quoteSymbol(ctx, symbol)
+}
+
+func (p *Provider) quoteSymbol(ctx context.Context, symbol string) (Quote, error) {
 	now := p.now()
 	if quote, ok := p.cached(symbol, now); ok {
 		return quote, nil

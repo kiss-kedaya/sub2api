@@ -21,6 +21,15 @@ import (
 
 const settingSecurity = "crypto.wallet.security.v1"
 
+// securityRowVersionQuery probes only the heap tuple metadata of
+// crypto.wallet.security.v1 without decompressing the ~2.66MB TOAST payload.
+const securityRowVersionQuery = `SELECT COALESCE(updated_at::text || ':' || xmin::text, '') FROM settings WHERE key = $1`
+
+type securityStatusCacheEntry struct {
+	version string
+	status  SecurityStatus
+}
+
 // securityDigestVerifyInterval bounds how long CheckSecurity may rely on the
 // lightweight metadata probe before forcing a full canonical SHA-256 digest
 // query (catching rare in-place row tampering that keeps COUNT/MAX(id) and
@@ -232,12 +241,25 @@ func (m *Manager) now() time.Time {
 
 func (m *Manager) invalidateSecurityCacheLocked() {
 	m.securityFastCache.Store(nil)
+	m.securityStatusCache.Store(nil)
 	m.decodedSecurityHash = [32]byte{}
 	m.decodedSecurityState = nil
 }
 
+func (m *Manager) failClosedIncompatibleLocked() {
+	m.invalidateSecurityCacheLocked()
+	m.revokeSigningGrants()
+	m.localIncompatibleReason = "security_schema_incompatible"
+	m.securityStatus = unavailableSecurityStatus("security_schema_incompatible")
+}
+
 // ErrSecurityLocked means both signing and new deposit addresses are suspended.
 var ErrSecurityLocked = errors.New("wallet security lock is active; operator review is required")
+
+// ErrIncompatibleSecuritySchema means shared PostgreSQL holds a newer security
+// snapshot version or address_kind that this binary does not recognize.
+// Callers must fail closed locally without poisoning shared PostgreSQL state.
+var ErrIncompatibleSecuritySchema = errors.New("wallet security schema or address_kind requires a newer binary")
 
 // SecurityStatus describes the persistent incident gate without revealing keys.
 type SecurityStatus struct {
@@ -347,7 +369,15 @@ func (m *Manager) decodeSecurity(raw string) (*securityState, error) {
 		return nil, ErrSecurityLocked
 	}
 	var state securityState
-	if json.Unmarshal(envelope.Payload, &state) != nil || state.Version != 1 || state.Assignments == nil || state.Pool == nil {
+	if json.Unmarshal(envelope.Payload, &state) != nil {
+		return nil, ErrSecurityLocked
+	}
+	if state.Version > 1 {
+		// HMAC already passed with our installation masterKey, so a higher
+		// schema version was written by a newer binary rather than tampered.
+		return nil, fmt.Errorf("%w: snapshot version %d", ErrIncompatibleSecuritySchema, state.Version)
+	}
+	if state.Version != 1 || state.Assignments == nil || state.Pool == nil {
 		return nil, ErrSecurityLocked
 	}
 	if state.Acknowledged == nil {
@@ -528,7 +558,7 @@ func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapsh
 			return nil, ErrVaultUnavailable
 		}
 		if addressKind != "" && addressKind != addresses.AddressKindHDEOA && addressKind != addresses.AddressKindCreate2Forwarder {
-			return nil, ErrDepositSeedMismatch
+			return nil, fmt.Errorf("%w: unknown address_kind %q", ErrIncompatibleSecuritySchema, addressKind)
 		}
 		isFwd := addressKind == addresses.AddressKindCreate2Forwarder
 		if row.Family == addresses.FamilyEVM {
@@ -650,6 +680,9 @@ func (m *Manager) compareAddressSnapshot(state *securityState, loaded *loadedAdd
 
 func (m *Manager) persistIncident(ctx context.Context, tx *sql.Tx, state *securityState, reason, chain, txHash string) error {
 	m.localIncident(reason, chain, txHash)
+	if m.SecurityObserverOnly() {
+		return ErrSecurityLocked
+	}
 	if state == nil {
 		state = emptySecurityState()
 	}
@@ -712,22 +745,12 @@ func (m *Manager) localIncident(reason, chain, txHash string) {
 	}
 }
 
-// CheckSecurity validates persistent snapshots. It runs on a five-second
-// scanner/background cadence, not on AI request hot paths. New rows are accepted
-// only after deterministic derivation; changing/deleting an old row locks.
-//
-// Steady-state fast path: after a full FOR UPDATE verification succeeds, we
-// cache the verified metadata (settings updated_at:xmin + address table
-// count/max id) and SHA-256 digests in-process. Within
-// securityDigestVerifyInterval, calls run only the lightweight metadata probe
-// (no TOAST read, no string_agg/sha256). Metadata changes or periodic
-// digest expiry run securityDigestQuery; any digest mismatch, error, local
-// incident, or full-interval expiry falls through to the authoritative full
-// FOR UPDATE check (fail-closed).
-func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
-	if err := mode.CheckWritable(); err != nil {
-		return SecurityStatus{}, err
-	}
+// ObserveSecurityLock verifies persisted security state and local derivation
+// invariants strictly read-only. It never acquires FOR UPDATE locks and never
+// writes crypto.wallet.security.v1 or crypto_signer_audit. Any remote lock,
+// local derivation mismatch, missing pin, or unrecognized schema/address_kind
+// fails closed locally only.
+func (m *Manager) ObserveSecurityLock(ctx context.Context) (SecurityStatus, error) {
 	m.mu.Lock()
 	if !m.securityEnabled {
 		m.mu.Unlock()
@@ -742,6 +765,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	now := m.now()
 	currentSeedless := m.vaultVersion == 3 && !m.dataKeyUsable()
 	canFastPath := m.securityIncident == nil &&
+		m.localIncompatibleReason == "" &&
 		!m.securityStatus.Locked &&
 		m.securityStatus.Initialized &&
 		cached != nil &&
@@ -768,6 +792,191 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 				next.metadata = meta
 				next.digestVerifiedAt = now
 				if m.securityFastCache.CompareAndSwap(cached, &next) {
+					if meta.securityVersion != "" {
+						m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: next.status})
+					}
+					return next.status, nil
+				}
+			} else if digestErr != nil {
+				m.securityFastCache.CompareAndSwap(cached, nil)
+			}
+			if ctx.Err() != nil {
+				return SecurityStatus{}, ErrVaultUnavailable
+			}
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.securityEnabled {
+		return SecurityStatus{}, nil
+	}
+	if m.db == nil || len(m.securityKey) != 32 {
+		return unavailableSecurityStatus("security_unavailable"), ErrVaultUnavailable
+	}
+	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return SecurityStatus{}, ErrVaultUnavailable
+	}
+	defer func() { _ = tx.Rollback() }()
+	var raw string
+	err = tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, settingVault).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		m.invalidateSecurityCacheLocked()
+		return SecurityStatus{Enabled: true}, ErrWalletNotConfigured
+	}
+	if err != nil {
+		return SecurityStatus{}, ErrVaultUnavailable
+	}
+	seedless := false
+	if err = m.refreshContents(raw); err != nil {
+		if !errors.Is(err, ErrSignerShareRequired) {
+			m.invalidateSecurityCacheLocked()
+			return unavailableSecurityStatus("vault_unavailable"), err
+		}
+		seedless = true
+	}
+	state, securityRaw, found, err := m.loadSecurityRaw(ctx, tx, "")
+	if err != nil {
+		if errors.Is(err, ErrIncompatibleSecuritySchema) {
+			m.failClosedIncompatibleLocked()
+			return m.securityStatus, err
+		}
+		if errors.Is(err, ErrSecurityLocked) {
+			m.localIncident("security_snapshot_authentication_failed", "", "")
+			return m.securityStatus, ErrSecurityLocked
+		}
+		return SecurityStatus{}, err
+	}
+	if found && state.Locked {
+		m.invalidateSecurityCacheLocked()
+		m.revokeSigningGrants()
+		m.securityStatus = securityView(state)
+		return m.securityStatus, ErrSecurityLocked
+	}
+	if m.securityIncident != nil {
+		return m.securityStatus, ErrSecurityLocked
+	}
+	if !found {
+		if m.securityRegistered {
+			m.localIncident("security_snapshot_missing", "", "")
+			return m.securityStatus, ErrSecurityLocked
+		}
+		m.invalidateSecurityCacheLocked()
+		return SecurityStatus{Enabled: true}, ErrVaultUnavailable
+	}
+	loaded, err := loadAddressSnapshots(ctx, tx)
+	if err != nil {
+		if errors.Is(err, ErrIncompatibleSecuritySchema) {
+			m.failClosedIncompatibleLocked()
+			return m.securityStatus, err
+		}
+		if errors.Is(err, ErrDepositSeedMismatch) {
+			m.localIncident("deposit_address_derivation_mismatch", "", "")
+			return m.securityStatus, ErrSecurityLocked
+		}
+		return SecurityStatus{}, err
+	}
+	if cmpErr := m.compareAddressSnapshot(state, loaded, !seedless); cmpErr != nil {
+		m.localIncident(cmpErr.Error(), "", "")
+		return m.securityStatus, ErrSecurityLocked
+	}
+	var meta securityMetadata
+	if securityRaw != "" {
+		var metaErr error
+		meta, metaErr = querySnapshotMetadata(ctx, tx, loaded.assignments, loaded.pool)
+		if metaErr != nil {
+			return SecurityStatus{}, ErrVaultUnavailable
+		}
+	}
+	m.localIncompatibleReason = ""
+	m.securityStatus = securityView(state)
+	if securityRaw != "" {
+		verifiedAt := m.now()
+		m.decodedSecurityHash = sha256.Sum256([]byte(securityRaw))
+		m.decodedSecurityState = state
+		m.securityFastCache.Store(&securityFastCacheEntry{
+			metadata: meta,
+			digest: securityFullDigest{
+				vaultSHA256:    sha256Hex(raw),
+				securitySHA256: sha256Hex(securityRaw),
+				addresses:      computeAddressDigest(loaded.assignments, loaded.pool),
+			},
+			status:           m.securityStatus,
+			seedless:         seedless,
+			digestVerifiedAt: verifiedAt,
+			fullVerifiedAt:   verifiedAt,
+		})
+		if meta.securityVersion != "" {
+			m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: m.securityStatus})
+		}
+	}
+	return m.securityStatus, nil
+}
+
+// CheckSecurity validates persistent snapshots. It runs on a five-second
+// scanner/background cadence, not on AI request hot paths. New rows are accepted
+// only after deterministic derivation; changing/deleting an old row locks.
+//
+// Steady-state fast path: after a full FOR UPDATE verification succeeds, we
+// cache the verified metadata (settings updated_at:xmin + address table
+// count/max id) and SHA-256 digests in-process. Within
+// securityDigestVerifyInterval, calls run only the lightweight metadata probe
+// (no TOAST read, no string_agg/sha256). Metadata changes or periodic
+// digest expiry run securityDigestQuery; any digest mismatch, error, local
+// incident, or full-interval expiry falls through to the authoritative full
+// FOR UPDATE check (fail-closed).
+func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
+	if m.SecurityObserverOnly() {
+		return m.ObserveSecurityLock(ctx)
+	}
+	if err := mode.CheckWritable(); err != nil {
+		return SecurityStatus{}, err
+	}
+	m.mu.Lock()
+	if !m.securityEnabled {
+		m.mu.Unlock()
+		return SecurityStatus{}, nil
+	}
+	if m.db == nil || len(m.securityKey) != 32 {
+		m.mu.Unlock()
+		return unavailableSecurityStatus("security_unavailable"), ErrVaultUnavailable
+	}
+	db := m.db
+	cached := m.securityFastCache.Load()
+	now := m.now()
+	currentSeedless := m.vaultVersion == 3 && !m.dataKeyUsable()
+	canFastPath := m.securityIncident == nil &&
+		m.localIncompatibleReason == "" &&
+		!m.securityStatus.Locked &&
+		m.securityStatus.Initialized &&
+		cached != nil &&
+		!cached.status.Locked &&
+		cached.seedless == currentSeedless &&
+		now.Sub(cached.fullVerifiedAt) < securityFullVerifyInterval
+	m.mu.Unlock()
+
+	if canFastPath {
+		meta, metaErr := querySecurityMetadata(ctx, db)
+		if metaErr != nil {
+			m.securityFastCache.CompareAndSwap(cached, nil)
+			if ctx.Err() != nil {
+				return SecurityStatus{}, ErrVaultUnavailable
+			}
+		} else if now.Sub(cached.digestVerifiedAt) < securityDigestVerifyInterval &&
+			meta == cached.metadata &&
+			m.securityFastCache.Load() == cached {
+			return cached.status, nil
+		} else {
+			digest, digestErr := querySecurityDigest(ctx, db)
+			if digestErr == nil && digest == cached.digest && m.securityFastCache.Load() == cached {
+				next := *cached
+				next.metadata = meta
+				next.digestVerifiedAt = now
+				if m.securityFastCache.CompareAndSwap(cached, &next) {
+					if meta.securityVersion != "" {
+						m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: next.status})
+					}
 					return next.status, nil
 				}
 			} else if digestErr != nil {
@@ -813,6 +1022,10 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	}
 	state, securityRaw, found, err := m.loadSecurityRaw(ctx, tx, "FOR UPDATE")
 	if err != nil {
+		if errors.Is(err, ErrIncompatibleSecuritySchema) {
+			m.failClosedIncompatibleLocked()
+			return m.securityStatus, err
+		}
 		if !errors.Is(err, ErrSecurityLocked) {
 			return SecurityStatus{}, err
 		}
@@ -838,6 +1051,10 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	}
 	loaded, err := loadAddressSnapshots(ctx, tx)
 	if err != nil {
+		if errors.Is(err, ErrIncompatibleSecuritySchema) {
+			m.failClosedIncompatibleLocked()
+			return m.securityStatus, err
+		}
 		if errors.Is(err, ErrDepositSeedMismatch) {
 			err = m.persistIncident(ctx, tx, state, "deposit_address_derivation_mismatch", "", "")
 			return m.securityStatus, err
@@ -907,6 +1124,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 			return SecurityStatus{}, ErrVaultUnavailable
 		}
 	}
+	m.localIncompatibleReason = ""
 	m.securityStatus = securityView(state)
 	if finalSecurityRaw != "" {
 		verifiedAt := m.now()
@@ -924,6 +1142,9 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 			digestVerifiedAt: verifiedAt,
 			fullVerifiedAt:   verifiedAt,
 		})
+		if meta.securityVersion != "" {
+			m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: m.securityStatus})
+		}
 	}
 	return m.securityStatus, nil
 }
@@ -960,27 +1181,56 @@ func (m *Manager) SecurityLocked() bool {
 // It reads only one authenticated setting and checks the requested assignment;
 // full deletion/change detection remains in the periodic snapshot pass.
 func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignment) error {
+	if row.AddressKind != "" && row.AddressKind != addresses.AddressKindHDEOA && row.AddressKind != addresses.AddressKindCreate2Forwarder {
+		m.mu.Lock()
+		if m.securityEnabled {
+			m.failClosedIncompatibleLocked()
+		}
+		m.mu.Unlock()
+		return fmt.Errorf("%w: unknown address_kind %q", ErrIncompatibleSecuritySchema, row.AddressKind)
+	}
 	if _, err := m.CheckSecurity(ctx); err != nil {
 		return err
 	}
+	observerOnly := m.SecurityObserverOnly()
 	m.mu.Lock()
 	if !m.securityEnabled {
 		m.mu.Unlock()
 		return nil
 	}
-	tx, err := m.currentVaultTx(ctx)
-	locked := errors.Is(err, ErrSignerShareRequired)
-	if locked {
-		// The vault is sealed with a data key that is not resident. Keep the
-		// durable snapshot check (which needs no seed) so deposits continue,
-		// but skip seed re-derivation until the next unlocked operation.
-		tx, err = m.db.BeginTx(ctx, nil)
+	var (
+		tx     *sql.Tx
+		err    error
+		locked bool
+	)
+	if observerOnly {
+		locked = m.vaultVersion == 3 && !m.dataKeyUsable()
+		tx, err = m.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	} else {
+		tx, err = m.currentVaultTx(ctx)
+		locked = errors.Is(err, ErrSignerShareRequired)
+		if locked {
+			// The vault is sealed with a data key that is not resident. Keep the
+			// durable snapshot check (which needs no seed) so deposits continue,
+			// but skip seed re-derivation until the next unlocked operation.
+			tx, err = m.db.BeginTx(ctx, nil)
+		}
 	}
 	if err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	state, found, err := m.loadSecurityReadOnly(ctx, tx, "FOR SHARE")
+	lockClause := "FOR SHARE"
+	if observerOnly {
+		lockClause = ""
+	}
+	state, found, err := m.loadSecurityReadOnly(ctx, tx, lockClause)
+	if errors.Is(err, ErrIncompatibleSecuritySchema) {
+		m.failClosedIncompatibleLocked()
+		_ = tx.Rollback()
+		m.mu.Unlock()
+		return err
+	}
 	reason := ""
 	if err == nil && found && !state.Locked && m.securityIncident == nil {
 		address := row.Address
@@ -992,11 +1242,50 @@ func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignme
 		if !ok {
 			previous, ok = state.Assignments[snapshotKey(row.UserID, row.Family)]
 		}
-		if !ok || previous != actual {
+		isForwarder := row.AddressKind == addresses.AddressKindCreate2Forwarder
+		if ok {
+			if previous != actual {
+				if observerOnly && previous.ID != actual.ID && row.Family == addresses.FamilyEVM && isForwarder {
+					// Observer node rotated an EVM user to a fresh Mode 3
+					// create2_forwarder row before the worker's periodic
+					// CheckSecurity signs the rotated key into PG.
+					ok = false
+				} else {
+					reason = "deposit_address_changed"
+				}
+			}
+		} else if !observerOnly {
 			reason = "deposit_address_changed"
 		}
-		if reason == "" {
-			isForwarder := row.AddressKind == addresses.AddressKindCreate2Forwarder
+		if reason == "" && !ok && observerOnly {
+			// Observer node allocated a fresh deposit_addresses row without
+			// writing shared crypto.wallet.security.v1. Enforce owner
+			// uniqueness and cryptographic / authenticated-pool provenance
+			// matching compareAddressSnapshot before serving to the customer.
+			for _, existing := range state.Assignments {
+				if existing.Family == actual.Family && existing.Address == actual.Address && existing.UserID != actual.UserID {
+					reason = "deposit_address_changed"
+					break
+				}
+			}
+			if reason == "" {
+				if isForwarder {
+					if m.validateForwarderSnapshotAddress(actual) != nil {
+						reason = "deposit_address_derivation_mismatch"
+					}
+				} else if !locked {
+					if m.validateSnapshotAddress(actual, false) != nil {
+						reason = "deposit_address_derivation_mismatch"
+					}
+				} else {
+					poolRow, inAuthPool := state.Pool[poolSnapshotKey(actual.Index, actual.Family)]
+					if !inAuthPool || poolRow.Family != actual.Family || poolRow.Index != actual.Index || poolRow.Address != actual.Address {
+						reason = "deposit_address_derivation_mismatch"
+					}
+				}
+			}
+		}
+		if reason == "" && ok {
 			if isForwarder {
 				if m.validateForwarderSnapshotAddress(actual) != nil {
 					reason = "deposit_address_derivation_mismatch"
@@ -1017,7 +1306,17 @@ func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignme
 }
 
 // LockSecurity persists an observed incident before the caller alerts anyone.
+// In observer-only mode, it fails closed locally without touching PostgreSQL.
 func (m *Manager) LockSecurity(ctx context.Context, reason, chain, txHash string) error {
+	if m.SecurityObserverOnly() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if !m.securityEnabled {
+			return ErrSecurityLocked
+		}
+		m.localIncident(reason, chain, txHash)
+		return ErrSecurityLocked
+	}
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
@@ -1050,6 +1349,9 @@ func (m *Manager) LockSecurity(ctx context.Context, reason, chain, txHash string
 // the incident row. Delivery failure leaves the durable pending flag intact.
 // The callback must not call back into Manager.
 func (m *Manager) DeliverSecurityAlert(ctx context.Context, deliver func(SecurityStatus) error) error {
+	if m.SecurityObserverOnly() {
+		return nil
+	}
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
@@ -1144,6 +1446,7 @@ func (m *Manager) RecoverSecurity(ctx context.Context) error {
 	if err = tx.Commit(); err != nil {
 		return ErrVaultUnavailable
 	}
+	m.localIncompatibleReason = ""
 	m.securityStatus = securityView(next)
 	m.securityIncident = nil
 	return nil
