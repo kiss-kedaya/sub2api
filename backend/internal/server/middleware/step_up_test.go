@@ -199,3 +199,39 @@ func TestEnforceStepUpTypedNilSettingServiceFailsClosed(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
 }
+
+func TestEnforceStepUpForceEnabledEnvOverridesDisabledDBSetting(t *testing.T) {
+	t.Setenv(StepUpForceEnabledEnv, "true")
+	disabled := stubStepUpSettingReader{enabled: false}
+
+	t.Run("requires_step_up_grant_even_when_db_setting_false", func(t *testing.T) {
+		c, rec := newStepUpTestContext(t)
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 7})
+
+		ok := enforceStepUp(c, stubStepUpGrantChecker{granted: false}, stubStepUpUserReader{user: &service.User{ID: 7, TotpEnabled: true}}, disabled)
+		require.False(t, ok)
+		require.True(t, c.IsAborted())
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Contains(t, rec.Body.String(), "STEP_UP_REQUIRED")
+	})
+
+	t.Run("blocks_admin_api_key_even_when_db_setting_false", func(t *testing.T) {
+		c, rec := newStepUpTestContext(t)
+		c.Set("auth_method", service.AuditAuthMethodAdminAPIKey)
+
+		ok := enforceStepUp(c, stubStepUpGrantChecker{granted: true}, stubStepUpUserReader{user: &service.User{ID: 7, TotpEnabled: true}}, disabled)
+		require.False(t, ok)
+		require.True(t, c.IsAborted())
+		require.Equal(t, http.StatusForbidden, rec.Code)
+		require.Contains(t, rec.Body.String(), "STEP_UP_ADMIN_API_KEY_FORBIDDEN")
+	})
+
+	t.Run("allows_valid_grant_when_force_enabled", func(t *testing.T) {
+		c, _ := newStepUpTestContext(t)
+		c.Set(string(ContextKeyUser), AuthSubject{UserID: 7})
+
+		ok := enforceStepUp(c, stubStepUpGrantChecker{granted: true}, stubStepUpUserReader{user: &service.User{ID: 7, TotpEnabled: true}}, disabled)
+		require.True(t, ok)
+		require.False(t, c.IsAborted())
+	})
+}

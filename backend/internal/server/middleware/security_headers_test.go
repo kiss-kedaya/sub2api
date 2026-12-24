@@ -719,6 +719,89 @@ func TestSecurityHeaders_SkipsMainSiteFrameSrcOriginsOnSubsites(t *testing.T) {
 	require.NotContains(t, subCSP, "https://docs.main-site.test")
 }
 
+func TestSecurityHeaders_FrameSrcEnvAllowlist(t *testing.T) {
+	cfg := config.CSPConfig{
+		Enabled: true,
+		Policy:  "default-src 'self'; script-src 'self' __CSP_NONCE__; frame-src 'self'",
+	}
+	dbOrigins := func() []string {
+		return []string{
+			"https://pay.main-site.test",
+			"https://docs.main-site.test",
+			"https://evil.attacker.test",
+		}
+	}
+
+	t.Run("none_blocks_all_dynamic_db_origins", func(t *testing.T) {
+		t.Setenv(CSPAllowedFrameOriginsEnv, "none")
+		called := false
+		mw := SecurityHeaders(cfg, func() []string {
+			called = true
+			return dbOrigins()
+		})
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		mw(c)
+
+		csp := w.Header().Get("Content-Security-Policy")
+		require.False(t, called, "provider should not be invoked when CSP_ALLOWED_FRAME_ORIGINS=none")
+		require.NotContains(t, csp, "https://pay.main-site.test")
+		require.NotContains(t, csp, "https://docs.main-site.test")
+		require.NotContains(t, csp, "https://evil.attacker.test")
+		// Static baseline frame-src entries remain intact.
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-src", "'self'"))
+	})
+
+	t.Run("allowlist_permits_only_exact_origins", func(t *testing.T) {
+		t.Setenv(CSPAllowedFrameOriginsEnv, "https://pay.main-site.test:443, https://other.allowed.test")
+		mw := SecurityHeaders(cfg, dbOrigins)
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		mw(c)
+
+		csp := w.Header().Get("Content-Security-Policy")
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-src", "https://pay.main-site.test"))
+		require.NotContains(t, csp, "https://docs.main-site.test")
+		require.NotContains(t, csp, "https://evil.attacker.test")
+	})
+
+	t.Run("wildcard_or_malformed_allowlist_fails_closed", func(t *testing.T) {
+		t.Setenv(CSPAllowedFrameOriginsEnv, "https://*.main-site.test, *")
+		mw := SecurityHeaders(cfg, dbOrigins)
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		mw(c)
+
+		csp := w.Header().Get("Content-Security-Policy")
+		require.NotContains(t, csp, "https://pay.main-site.test")
+		require.NotContains(t, csp, "https://docs.main-site.test")
+		require.NotContains(t, csp, "https://evil.attacker.test")
+	})
+
+	t.Run("rejects_csp_injection_characters_even_when_env_unset", func(t *testing.T) {
+		t.Setenv(CSPAllowedFrameOriginsEnv, "")
+		mw := SecurityHeaders(cfg, func() []string {
+			return []string{"https://ok.example.test", "https://bad.test; script-src 'unsafe-inline'"}
+		})
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+		mw(c)
+
+		csp := w.Header().Get("Content-Security-Policy")
+		require.Equal(t, 1, countDirectiveValue(csp, "frame-src", "https://ok.example.test"))
+		require.NotContains(t, csp, "bad.test")
+		require.NotContains(t, csp, "'unsafe-inline';")
+	})
+}
+
 func TestSecurityHeaders_CanvasEmbedAllowedOnSubsiteAndDeniedWhenAIToolsDisabled(t *testing.T) {
 	cfg := config.CSPConfig{Enabled: true, Policy: ""}
 

@@ -1,12 +1,21 @@
 package repository
 
 import (
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -15,6 +24,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/atrest"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/cespare/xxhash/v2"
@@ -1265,13 +1275,195 @@ const (
 	decodedAccountCachePerShard = 64
 	decodedAccountCacheTTL      = 3 * time.Second
 	decodedAccountCacheMaxBytes = 64 << 10
+
+	// SchedulerCacheEncryptCredentialsEnv gates writing AES-256-GCM encrypted
+	// Credentials envelopes into Redis sched:acc:{id} / sched:meta:{id}.
+	// Default false for zero-downtime 2-phase blue-green rollout.
+	SchedulerCacheEncryptCredentialsEnv = "SCHEDULER_CACHE_ENCRYPT_CREDENTIALS"
+	// SchedulerCacheKeyEnv overrides SUB2API_ATREST_KEY as the key material source
+	// for scheduler cache credential encryption.
+	SchedulerCacheKeyEnv = "SCHEDULER_CACHE_KEY"
+
+	schedulerCacheCredsEncFieldKey = "_enc"
+	schedulerCacheCredsEncPrefix   = "enc:v1:"
+	schedulerCacheCredsHKDFInfo    = "sub2api/scheduler-cache/credentials/v1"
 )
 
+var (
+	errSchedulerCacheCredsNoKey   = errors.New("scheduler cache: encrypted credentials require SCHEDULER_CACHE_KEY or SUB2API_ATREST_KEY")
+	errSchedulerCacheCredsDecrypt = errors.New("scheduler cache: encrypted credentials cannot be decrypted")
+)
+
+type schedulerCredentialCipher struct {
+	aead        cipher.AEAD
+	fingerprint string
+}
+
+type cachedSchedulerCredentialCipher struct {
+	cacheKey string
+	cipher   *schedulerCredentialCipher
+	err      error
+}
+
+var schedulerCredCipherCache atomic.Pointer[cachedSchedulerCredentialCipher]
+
+func schedulerCacheEncryptCredentialsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(SchedulerCacheEncryptCredentialsEnv))) {
+	case "true", "1":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveSchedulerCredentialCipher() (*schedulerCredentialCipher, error) {
+	sourceTag := "sched"
+	raw := strings.TrimSpace(os.Getenv(SchedulerCacheKeyEnv))
+	if raw == "" {
+		sourceTag = "atrest"
+		raw = strings.TrimSpace(os.Getenv(atrest.KeyEnv))
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	cacheKey := sourceTag + "\x00" + raw
+	if cached := schedulerCredCipherCache.Load(); cached != nil && cached.cacheKey == cacheKey {
+		return cached.cipher, cached.err
+	}
+	ikm, err := atrest.ParseKey(raw)
+	if err != nil {
+		res := &cachedSchedulerCredentialCipher{cacheKey: cacheKey, err: fmt.Errorf("scheduler cache credential key: %w", err)}
+		schedulerCredCipherCache.Store(res)
+		return nil, res.err
+	}
+	derived, err := hkdf.Key(sha256.New, ikm, nil, schedulerCacheCredsHKDFInfo, 32)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler cache derive credential key: %w", err)
+	}
+	block, err := aes.NewCipher(derived)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler cache create aes cipher: %w", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("scheduler cache create gcm: %w", err)
+	}
+	sum := sha256.Sum256(derived)
+	credCipher := &schedulerCredentialCipher{
+		aead:        aead,
+		fingerprint: hex.EncodeToString(sum[:8]),
+	}
+	schedulerCredCipherCache.Store(&cachedSchedulerCredentialCipher{
+		cacheKey: cacheKey,
+		cipher:   credCipher,
+	})
+	return credCipher, nil
+}
+
+func currentSchedulerCredentialKeyFingerprint() string {
+	credCipher, err := resolveSchedulerCredentialCipher()
+	if err != nil || credCipher == nil {
+		return ""
+	}
+	return credCipher.fingerprint
+}
+
+func schedulerCredentialsAAD(accountID int64) []byte {
+	return []byte("sched-cred:v1:" + strconv.FormatInt(accountID, 10))
+}
+
+func (c *schedulerCredentialCipher) encryptCredentials(accountID int64, creds map[string]any) (map[string]any, error) {
+	if len(creds) == 0 {
+		return creds, nil
+	}
+	if c == nil || c.aead == nil {
+		return nil, errSchedulerCacheCredsNoKey
+	}
+	plain, err := json.Marshal(creds)
+	if err != nil {
+		return nil, fmt.Errorf("marshal scheduler credentials: %w", err)
+	}
+	nonce := make([]byte, c.aead.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, fmt.Errorf("generate scheduler credentials nonce: %w", err)
+	}
+	sealed := c.aead.Seal(nil, nonce, plain, schedulerCredentialsAAD(accountID))
+	payload := make([]byte, 0, len(nonce)+len(sealed))
+	payload = append(payload, nonce...)
+	payload = append(payload, sealed...)
+	return map[string]any{
+		schedulerCacheCredsEncFieldKey: schedulerCacheCredsEncPrefix + base64.StdEncoding.EncodeToString(payload),
+	}, nil
+}
+
+// decryptSchedulerAccountCredentials decrypts account.Credentials in-place when
+// it carries an enc:v1: envelope. Fails closed on missing key, malformed wrapper,
+// wrong account AAD, or authentication error, and clears account.Credentials so
+// ciphertext can never be exposed as a raw api_key.
+func decryptSchedulerAccountCredentials(account *service.Account) (bool, string, error) {
+	if account == nil || len(account.Credentials) == 0 {
+		return false, "", nil
+	}
+	rawEnc, hasEncKey := account.Credentials[schedulerCacheCredsEncFieldKey]
+	if !hasEncKey {
+		for _, val := range account.Credentials {
+			if s, ok := val.(string); ok && strings.HasPrefix(s, schedulerCacheCredsEncPrefix) {
+				account.Credentials = nil
+				return true, "", errSchedulerCacheCredsDecrypt
+			}
+		}
+		return false, "", nil
+	}
+	if len(account.Credentials) != 1 {
+		account.Credentials = nil
+		return true, "", fmt.Errorf("%w: mixed keys with encrypted credentials", errSchedulerCacheCredsDecrypt)
+	}
+	encStr, ok := rawEnc.(string)
+	if !ok || !strings.HasPrefix(encStr, schedulerCacheCredsEncPrefix) {
+		account.Credentials = nil
+		return true, "", fmt.Errorf("%w: invalid encrypted credentials envelope", errSchedulerCacheCredsDecrypt)
+	}
+	credCipher, err := resolveSchedulerCredentialCipher()
+	if err != nil {
+		account.Credentials = nil
+		return true, "", fmt.Errorf("%w: %v", errSchedulerCacheCredsDecrypt, err)
+	}
+	if credCipher == nil {
+		account.Credentials = nil
+		return true, "", errSchedulerCacheCredsNoKey
+	}
+	payload, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(encStr, schedulerCacheCredsEncPrefix))
+	if err != nil {
+		account.Credentials = nil
+		return true, "", fmt.Errorf("%w: invalid base64 payload", errSchedulerCacheCredsDecrypt)
+	}
+	nonceSize := credCipher.aead.NonceSize()
+	if len(payload) < nonceSize+credCipher.aead.Overhead() {
+		account.Credentials = nil
+		return true, "", fmt.Errorf("%w: payload too short", errSchedulerCacheCredsDecrypt)
+	}
+	nonce, ciphertext := payload[:nonceSize], payload[nonceSize:]
+	plain, err := credCipher.aead.Open(nil, nonce, ciphertext, schedulerCredentialsAAD(account.ID))
+	if err != nil {
+		account.Credentials = nil
+		return true, "", fmt.Errorf("%w: authentication failed", errSchedulerCacheCredsDecrypt)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(plain, &decoded); err != nil {
+		account.Credentials = nil
+		return true, "", fmt.Errorf("%w: invalid decrypted credentials json", errSchedulerCacheCredsDecrypt)
+	}
+	account.Credentials = decoded
+	return true, credCipher.fingerprint, nil
+}
+
 type decodedAccountCacheEntry struct {
-	hash      uint64
-	raw       string
-	account   *service.Account
-	expiresAt int64
+	hash           uint64
+	raw            string
+	account        *service.Account
+	expiresAt      int64
+	encrypted      bool
+	keyFingerprint string
 }
 
 type decodedAccountCacheShard struct {
@@ -1287,47 +1479,72 @@ type decodedAccountSnapshotCache struct {
 
 var globalDecodedAccountCache decodedAccountSnapshotCache
 
-func (c *decodedAccountSnapshotCache) getString(h uint64, raw string, now int64) *service.Account {
+func (c *decodedAccountSnapshotCache) getString(h uint64, raw string, now int64) (*service.Account, bool) {
 	s := &c.shards[h&(decodedAccountCacheShards-1)]
 	s.mu.RLock()
-	var tmpl *service.Account
+	var (
+		tmpl      *service.Account
+		encrypted bool
+		entryFP   string
+	)
 	if idx, ok := s.byHash[h]; ok {
 		e := &s.slots[idx]
 		if now < e.expiresAt && e.hash == h && e.raw == raw {
 			tmpl = e.account
+			encrypted = e.encrypted
+			entryFP = e.keyFingerprint
 		}
 	}
 	s.mu.RUnlock()
-	return tmpl
+	if tmpl != nil && encrypted {
+		if fp := currentSchedulerCredentialKeyFingerprint(); fp == "" || fp != entryFP {
+			return nil, false
+		}
+	}
+	return tmpl, encrypted
 }
 
-func (c *decodedAccountSnapshotCache) getBytes(h uint64, payload []byte, now int64) *service.Account {
+func (c *decodedAccountSnapshotCache) getBytes(h uint64, payload []byte, now int64) (*service.Account, bool) {
 	s := &c.shards[h&(decodedAccountCacheShards-1)]
 	s.mu.RLock()
-	var tmpl *service.Account
+	var (
+		tmpl      *service.Account
+		encrypted bool
+		entryFP   string
+	)
 	if idx, ok := s.byHash[h]; ok {
 		e := &s.slots[idx]
 		if now < e.expiresAt && e.hash == h && len(e.raw) == len(payload) && e.raw == string(payload) {
 			tmpl = e.account
+			encrypted = e.encrypted
+			entryFP = e.keyFingerprint
 		}
 	}
 	s.mu.RUnlock()
-	return tmpl
+	if tmpl != nil && encrypted {
+		if fp := currentSchedulerCredentialKeyFingerprint(); fp == "" || fp != entryFP {
+			return nil, false
+		}
+	}
+	return tmpl, encrypted
 }
 
-func (c *decodedAccountSnapshotCache) put(h uint64, rawCopy string, tmpl *service.Account, expiresAt int64) {
+func (c *decodedAccountSnapshotCache) put(h uint64, rawCopy string, tmpl *service.Account, expiresAt int64, encrypted bool, keyFingerprint string) {
 	s := &c.shards[h&(decodedAccountCacheShards-1)]
 	s.mu.Lock()
 	if s.byHash == nil {
 		s.byHash = make(map[uint64]int, decodedAccountCachePerShard)
 	}
+	entry := decodedAccountCacheEntry{
+		hash:           h,
+		raw:            rawCopy,
+		account:        tmpl,
+		expiresAt:      expiresAt,
+		encrypted:      encrypted,
+		keyFingerprint: keyFingerprint,
+	}
 	if idx, ok := s.byHash[h]; ok {
-		s.slots[idx] = decodedAccountCacheEntry{
-			hash:      h,
-			raw:       rawCopy,
-			account:   tmpl,
-			expiresAt: expiresAt,
-		}
+		s.slots[idx] = entry
 		s.mu.Unlock()
 		return
 	}
@@ -1338,12 +1555,7 @@ func (c *decodedAccountSnapshotCache) put(h uint64, rawCopy string, tmpl *servic
 			delete(s.byHash, old.hash)
 		}
 	}
-	s.slots[idx] = decodedAccountCacheEntry{
-		hash:      h,
-		raw:       rawCopy,
-		account:   tmpl,
-		expiresAt: expiresAt,
-	}
+	s.slots[idx] = entry
 	s.byHash[h] = idx
 	s.mu.Unlock()
 }
@@ -1441,61 +1653,86 @@ func cloneDecodedCachedAccount(src *service.Account) *service.Account {
 }
 
 func decodeCachedAccount(val any) (*service.Account, error) {
+	account, _, err := decodeCachedAccountWithMeta(val)
+	return account, err
+}
+
+func decodeCachedAccountWithMeta(val any) (*service.Account, bool, error) {
 	switch raw := val.(type) {
 	case string:
 		if len(raw) <= decodedAccountCacheMaxBytes {
 			h := xxhash.Sum64String(raw)
 			now := time.Now().UnixNano()
-			if tmpl := globalDecodedAccountCache.getString(h, raw, now); tmpl != nil {
-				return cloneDecodedCachedAccount(tmpl), nil
+			if tmpl, encrypted := globalDecodedAccountCache.getString(h, raw, now); tmpl != nil {
+				return cloneDecodedCachedAccount(tmpl), encrypted, nil
 			}
 			var account service.Account
 			if err := json.Unmarshal([]byte(raw), &account); err != nil {
-				return nil, err
+				return nil, false, err
+			}
+			encrypted, keyFP, err := decryptSchedulerAccountCredentials(&account)
+			if err != nil {
+				return nil, false, err
 			}
 			if canCacheDecodedAccount(&account) {
-				globalDecodedAccountCache.put(h, strings.Clone(raw), &account, now+int64(decodedAccountCacheTTL))
-				return cloneDecodedCachedAccount(&account), nil
+				globalDecodedAccountCache.put(h, strings.Clone(raw), &account, now+int64(decodedAccountCacheTTL), encrypted, keyFP)
+				return cloneDecodedCachedAccount(&account), encrypted, nil
 			}
-			return &account, nil
+			return &account, encrypted, nil
 		}
 		var account service.Account
 		if err := json.Unmarshal([]byte(raw), &account); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &account, nil
+		encrypted, _, err := decryptSchedulerAccountCredentials(&account)
+		if err != nil {
+			return nil, false, err
+		}
+		return &account, encrypted, nil
 	case []byte:
 		if len(raw) <= decodedAccountCacheMaxBytes {
 			h := xxhash.Sum64(raw)
 			now := time.Now().UnixNano()
-			if tmpl := globalDecodedAccountCache.getBytes(h, raw, now); tmpl != nil {
-				return cloneDecodedCachedAccount(tmpl), nil
+			if tmpl, encrypted := globalDecodedAccountCache.getBytes(h, raw, now); tmpl != nil {
+				return cloneDecodedCachedAccount(tmpl), encrypted, nil
 			}
 			var account service.Account
 			if err := json.Unmarshal(raw, &account); err != nil {
-				return nil, err
+				return nil, false, err
+			}
+			encrypted, keyFP, err := decryptSchedulerAccountCredentials(&account)
+			if err != nil {
+				return nil, false, err
 			}
 			if canCacheDecodedAccount(&account) {
-				globalDecodedAccountCache.put(h, string(raw), &account, now+int64(decodedAccountCacheTTL))
-				return cloneDecodedCachedAccount(&account), nil
+				globalDecodedAccountCache.put(h, string(raw), &account, now+int64(decodedAccountCacheTTL), encrypted, keyFP)
+				return cloneDecodedCachedAccount(&account), encrypted, nil
 			}
-			return &account, nil
+			return &account, encrypted, nil
 		}
 		var account service.Account
 		if err := json.Unmarshal(raw, &account); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return &account, nil
+		encrypted, _, err := decryptSchedulerAccountCredentials(&account)
+		if err != nil {
+			return nil, false, err
+		}
+		return &account, encrypted, nil
 	default:
-		return nil, fmt.Errorf("unexpected account cache type: %T", val)
+		return nil, false, fmt.Errorf("unexpected account cache type: %T", val)
 	}
 }
 
 // schedulerAccountCacheWrite 是一个已编码、待写入的账号载荷。
 type schedulerAccountCacheWrite struct {
-	keyID       string
-	fullPayload []byte
-	metaPayload []byte
+	keyID            string
+	fullPlainAccount service.Account
+	metaPlainAccount service.Account
+	fullPlainPayload []byte
+	metaPlainPayload []byte
+	fullHasCreds     bool
+	metaHasCreds     bool
 }
 
 // schedulerCachedAccountPayload 是写前从 Redis 读回的旧载荷；present 为 false 表示键不存在。
@@ -1522,6 +1759,19 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 		return nil, nil
 	}
 
+	encrypt := schedulerCacheEncryptCredentialsEnabled()
+	var credCipher *schedulerCredentialCipher
+	if encrypt {
+		var err error
+		credCipher, err = resolveSchedulerCredentialCipher()
+		if err != nil {
+			return nil, err
+		}
+		if credCipher == nil {
+			return nil, errSchedulerCacheCredsNoKey
+		}
+	}
+
 	chunkSize := c.writeChunkSize
 	if chunkSize <= 0 {
 		chunkSize = defaultSchedulerSnapshotWriteChunkSize
@@ -1530,7 +1780,7 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 	writes := make([]schedulerAccountCacheWrite, 0, len(accounts))
 	accountIDs := make([]int64, 0, len(accounts))
 	for _, account := range accounts {
-		fullPayload, metaPayload, err := marshalSchedulerCacheAccount(account)
+		fullAccount, metaAccount, fullPlain, metaPlain, err := marshalSchedulerCacheAccountPlain(account)
 		if err != nil {
 			slog.Warn("scheduler cache skips account with unencodable payload",
 				"account_id", account.ID,
@@ -1539,9 +1789,13 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 			continue
 		}
 		writes = append(writes, schedulerAccountCacheWrite{
-			keyID:       strconv.FormatInt(account.ID, 10),
-			fullPayload: fullPayload,
-			metaPayload: metaPayload,
+			keyID:            strconv.FormatInt(account.ID, 10),
+			fullPlainAccount: fullAccount,
+			metaPlainAccount: metaAccount,
+			fullPlainPayload: fullPlain,
+			metaPlainPayload: metaPlain,
+			fullHasCreds:     len(fullAccount.Credentials) > 0,
+			metaHasCreds:     len(metaAccount.Credentials) > 0,
 		})
 		// Keep the hot LastUsedAt side key untouched: a lagging snapshot rebuild
 		// must not overwrite a newer scheduler update.
@@ -1551,7 +1805,7 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 		return accountIDs, nil
 	}
 
-	changes, hasChanges := c.planSchedulerAccountWrites(ctx, writes, chunkSize)
+	changes, hasChanges := c.planSchedulerAccountWrites(ctx, writes, chunkSize, encrypt)
 	if !hasChanges {
 		return accountIDs, nil
 	}
@@ -1568,11 +1822,27 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 			}
 			write := chunk[offset]
 			if change.fullChanged {
-				pipe.Set(ctx, schedulerAccountKey(write.keyID), write.fullPayload, 0)
+				payload := write.fullPlainPayload
+				if encrypt && write.fullHasCreds {
+					var err error
+					payload, err = marshalAccountWithEncryptedCredentials(write.fullPlainAccount, credCipher)
+					if err != nil {
+						return nil, err
+					}
+				}
+				pipe.Set(ctx, schedulerAccountKey(write.keyID), payload, 0)
 				queued++
 			}
 			if change.metaChanged {
-				pipe.Set(ctx, schedulerAccountMetaKey(write.keyID), write.metaPayload, 0)
+				payload := write.metaPlainPayload
+				if encrypt && write.metaHasCreds {
+					var err error
+					payload, err = marshalAccountWithEncryptedCredentials(write.metaPlainAccount, credCipher)
+					if err != nil {
+						return nil, err
+					}
+				}
+				pipe.Set(ctx, schedulerAccountMetaKey(write.keyID), payload, 0)
 				queued++
 			}
 		}
@@ -1588,7 +1858,7 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 
 // planSchedulerAccountWrites 按块读回旧载荷并标记需要写入的账号。
 // 读取失败时把剩余块标记为全量写（fail-open），确保不漏写。
-func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes []schedulerAccountCacheWrite, chunkSize int) ([]schedulerAccountCacheChange, bool) {
+func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes []schedulerAccountCacheWrite, chunkSize int, encrypt bool) ([]schedulerAccountCacheChange, bool) {
 	changes := make([]schedulerAccountCacheChange, len(writes))
 	unconditional := false
 	hasChanges := false
@@ -1610,8 +1880,9 @@ func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes 
 			change := schedulerAccountCacheChange{fullChanged: true, metaChanged: true}
 			if !unconditional {
 				cached := previous[offset]
-				change.fullChanged = !cached.fullPresent || cached.full != string(chunk[offset].fullPayload)
-				change.metaChanged = !cached.metaPresent || cached.meta != string(chunk[offset].metaPayload)
+				w := chunk[offset]
+				change.fullChanged = schedulerCachedPayloadChanged(cached.fullPresent, cached.full, w.fullPlainPayload, encrypt && w.fullHasCreds)
+				change.metaChanged = schedulerCachedPayloadChanged(cached.metaPresent, cached.meta, w.metaPlainPayload, encrypt && w.metaHasCreds)
 			}
 			changes[start+offset] = change
 			if change.fullChanged || change.metaChanged {
@@ -1620,6 +1891,25 @@ func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes 
 		}
 	}
 	return changes, hasChanges
+}
+
+func schedulerCachedPayloadChanged(present bool, cachedRaw string, wantPlain []byte, wantEncrypted bool) bool {
+	if !present {
+		return true
+	}
+	if !wantEncrypted {
+		return cachedRaw != string(wantPlain)
+	}
+	decoded, wasEncrypted, err := decodeCachedAccountWithMeta(cachedRaw)
+	if err != nil || !wasEncrypted || decoded == nil {
+		// Upgrade legacy plaintext or heal undecryptable/rotated ciphertext.
+		return true
+	}
+	canonical, err := json.Marshal(decoded)
+	if err != nil {
+		return true
+	}
+	return !bytes.Equal(canonical, wantPlain)
 }
 
 // readSchedulerAccountPayloads 读回一批账号的完整与精简记录旧值，键顺序与 writes 一致。
@@ -1657,18 +1947,64 @@ func (c *schedulerCache) readSchedulerAccountPayloads(ctx context.Context, write
 	return cached, nil
 }
 
-func marshalSchedulerCacheAccount(account service.Account) ([]byte, []byte, error) {
+func marshalSchedulerCacheAccountPlain(account service.Account) (service.Account, service.Account, []byte, []byte, error) {
 	// Hydration needs account configuration and group membership, not expanded
 	// group objects (also repeated in AccountGroups). Keep the caller's graph intact.
 	account.Groups = nil
 	account.AccountGroups = filterSchedulerAccountGroups(account.AccountGroups)
 	fullPayload, err := json.Marshal(account)
 	if err != nil {
-		return nil, nil, fmt.Errorf("marshal account: %w", err)
+		return service.Account{}, service.Account{}, nil, nil, fmt.Errorf("marshal account: %w", err)
 	}
-	metaPayload, err := json.Marshal(buildSchedulerMetadataAccount(account))
+	metaAccount := buildSchedulerMetadataAccount(account)
+	metaPayload, err := json.Marshal(metaAccount)
 	if err != nil {
-		return nil, nil, fmt.Errorf("marshal account metadata: %w", err)
+		return service.Account{}, service.Account{}, nil, nil, fmt.Errorf("marshal account metadata: %w", err)
+	}
+	return account, metaAccount, fullPayload, metaPayload, nil
+}
+
+func marshalAccountWithEncryptedCredentials(account service.Account, credCipher *schedulerCredentialCipher) ([]byte, error) {
+	if len(account.Credentials) > 0 {
+		encCreds, err := credCipher.encryptCredentials(account.ID, account.Credentials)
+		if err != nil {
+			return nil, err
+		}
+		account.Credentials = encCreds
+	}
+	payload, err := json.Marshal(account)
+	if err != nil {
+		return nil, fmt.Errorf("marshal encrypted account: %w", err)
+	}
+	return payload, nil
+}
+
+func marshalSchedulerCacheAccount(account service.Account) ([]byte, []byte, error) {
+	fullAccount, metaAccount, fullPayload, metaPayload, err := marshalSchedulerCacheAccountPlain(account)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !schedulerCacheEncryptCredentialsEnabled() {
+		return fullPayload, metaPayload, nil
+	}
+	credCipher, err := resolveSchedulerCredentialCipher()
+	if err != nil {
+		return nil, nil, err
+	}
+	if credCipher == nil {
+		return nil, nil, errSchedulerCacheCredsNoKey
+	}
+	if len(fullAccount.Credentials) > 0 {
+		fullPayload, err = marshalAccountWithEncryptedCredentials(fullAccount, credCipher)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(metaAccount.Credentials) > 0 {
+		metaPayload, err = marshalAccountWithEncryptedCredentials(metaAccount, credCipher)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	return fullPayload, metaPayload, nil
 }

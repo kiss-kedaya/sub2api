@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -51,7 +53,103 @@ const (
 	AirwallexDemoStaticDomain = "https://static-demo.airwallex.com"
 	// AirwallexDemoCheckoutDomain 是 Airwallex 沙箱环境收银台元素和 iframe 域名（不默认注入生产 CSP，仅按需手动配置）。
 	AirwallexDemoCheckoutDomain = "https://checkout-demo.airwallex.com"
+	// CSPAllowedFrameOriginsEnv constrains dynamic/DB-driven frame-src origins
+	// injected by SecurityHeaders. Set to "none" to block all dynamic origins.
+	CSPAllowedFrameOriginsEnv = "CSP_ALLOWED_FRAME_ORIGINS"
 )
+
+type cspFrameOriginAllowlist struct {
+	configured bool
+	allowed    map[string]struct{}
+}
+
+func parseCSPAllowedFrameOriginsFromEnv() cspFrameOriginAllowlist {
+	raw := strings.TrimSpace(os.Getenv(CSPAllowedFrameOriginsEnv))
+	if raw == "" {
+		return cspFrameOriginAllowlist{}
+	}
+	allowed := make(map[string]struct{})
+	for _, token := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(token)
+		if entry == "" {
+			continue
+		}
+		lower := strings.ToLower(entry)
+		if lower == "none" || lower == "'none'" {
+			return cspFrameOriginAllowlist{configured: true, allowed: map[string]struct{}{}}
+		}
+		if canonical := canonicalizeCSPOrigin(entry); canonical != "" {
+			allowed[canonical] = struct{}{}
+		}
+	}
+	return cspFrameOriginAllowlist{configured: true, allowed: allowed}
+}
+
+func canonicalizeCSPOrigin(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, " \t\r\n;,*") {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" || u.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return ""
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return scheme + "://" + host + ":" + port
+	}
+	return scheme + "://" + host
+}
+
+func (a cspFrameOriginAllowlist) blocksAll() bool {
+	return a.configured && len(a.allowed) == 0
+}
+
+func (a cspFrameOriginAllowlist) filter(origins []string) []string {
+	if len(origins) == 0 || a.blocksAll() {
+		return nil
+	}
+	var filtered []string
+	var seen map[string]struct{}
+	for _, raw := range origins {
+		origin := strings.TrimSpace(raw)
+		if origin == "" || strings.ContainsAny(origin, " \t\r\n;,*") {
+			continue
+		}
+		if a.configured {
+			canonical := canonicalizeCSPOrigin(origin)
+			if canonical == "" {
+				continue
+			}
+			if _, ok := a.allowed[canonical]; !ok {
+				continue
+			}
+		}
+		if seen == nil {
+			seen = make(map[string]struct{}, len(origins))
+		}
+		if _, dup := seen[origin]; dup {
+			continue
+		}
+		seen[origin] = struct{}{}
+		filtered = append(filtered, origin)
+	}
+	return filtered
+}
 
 var requiredCSPDirectiveValues = []struct {
 	directive string
@@ -263,6 +361,7 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string, o
 	// Enhance policy with required directives (nonce placeholder and Cloudflare Insights)
 	policy = enhanceCSPPolicy(policy)
 	baseTemplate := newCSPPolicyTemplate(policy)
+	frameOriginAllowlist := parseCSPAllowedFrameOriginsFromEnv()
 	var dynamicCache atomic.Pointer[cachedDynamicCSPPolicy]
 
 	return func(c *gin.Context) {
@@ -296,9 +395,9 @@ func SecurityHeaders(cfg config.CSPConfig, getFrameSrcOrigins func() []string, o
 			// custom_menu_items) belong exclusively to the main site and are cleared on
 			// subsites; skip injecting them on active subsite requests so main-site
 			// domains never leak into subsite CSP headers.
-			if getFrameSrcOrigins != nil {
+			if getFrameSrcOrigins != nil && !frameOriginAllowlist.blocksAll() {
 				if _, isSubsite := GetSubsiteTenantFromContext(c); !isSubsite {
-					if origins := getFrameSrcOrigins(); len(origins) > 0 {
+					if origins := frameOriginAllowlist.filter(getFrameSrcOrigins()); len(origins) > 0 {
 						tmpl = resolveDynamicCSPTemplate(&dynamicCache, policy, origins)
 					}
 				}

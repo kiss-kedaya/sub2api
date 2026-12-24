@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,19 @@ const (
 	// StepUpFactorsHeader 回传本次满足 step-up 的因子列表（逗号分隔，如 totp 或 totp,passkey）：
 	// 即持有有效授权的已绑定因子。任选其一即可放行，所以可能只有其中一个。
 	StepUpFactorsHeader = "X-StepUp-Factors"
+	// StepUpForceEnabledEnv 为 "true"/"1" 时无视数据库 settings['step_up_enabled']，
+	// 强制启用 step-up 2FA 门控，防止单点改库绕过管理员二次验证。
+	StepUpForceEnabledEnv = "SECURITY_STEP_UP_FORCE_ENABLED"
 )
+
+func isStepUpForceEnabledFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(StepUpForceEnabledEnv))) {
+	case "true", "1":
+		return true
+	default:
+		return false
+	}
+}
 
 // stepUpGrantChecker 抽象按因子校验 step-up 授权的能力（由 TotpService 实现）。
 type stepUpGrantChecker interface {
@@ -186,9 +199,10 @@ func enforceStepUp(c *gin.Context, grantChecker stepUpGrantChecker, userReader s
 // （所有既有路由的语义）；maxAge > 0 时还要求授权已存在的时间不超过 maxAge。
 func enforceStepUpWithin(c *gin.Context, grantChecker stepUpGrantChecker, userReader stepUpUserReader, settings stepUpSettingReader, maxAge time.Duration) bool {
 	// 功能开关关闭时直接放行（含 admin API key），恢复门控引入前的行为。
+	// SECURITY_STEP_UP_FORCE_ENABLED=true 时无视 DB 开关强制执行门控。
 	// settings 为 nil 时保持门控（fail-closed）：正常装配不会出现 nil。
 	// 开关读取失败同样 fail-closed：不能因为存储抖动把安全门控静默关掉。
-	if settings != nil {
+	if !isStepUpForceEnabledFromEnv() && settings != nil {
 		enabled, err := settings.IsStepUpEnabledStrict(c.Request.Context())
 		if err != nil {
 			AbortWithError(c, 503, "STEP_UP_UNAVAILABLE", "Step-up verification service unavailable")

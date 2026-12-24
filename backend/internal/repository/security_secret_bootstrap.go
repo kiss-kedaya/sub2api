@@ -45,14 +45,23 @@ func ensureBootstrapSecrets(ctx context.Context, client *ent.Client, cfg *config
 
 	cfg.JWT.Secret = strings.TrimSpace(cfg.JWT.Secret)
 	if cfg.JWT.Secret != "" {
-		storedSecret, err := createSecuritySecretIfAbsent(ctx, client, securitySecretKeyJWT, cfg.JWT.Secret)
-		if err != nil {
-			return fmt.Errorf("persist jwt secret: %w", err)
+		if isPlaceholderJWTSecret(cfg.JWT.Secret) {
+			return fmt.Errorf("configured jwt secret must not be a default placeholder; provide a unique secret of at least 32 bytes")
 		}
-		if storedSecret != cfg.JWT.Secret {
-			log.Println("Warning: configured JWT secret mismatches persisted value; using persisted secret for cross-instance consistency.")
+		if len([]byte(cfg.JWT.Secret)) < 32 {
+			return fmt.Errorf("secret %q must be at least 32 bytes", securitySecretKeyJWT)
 		}
-		cfg.JWT.Secret = storedSecret
+		// Environment/config JWT_SECRET is authoritative: never write it into
+		// security_secrets and never let a database row overwrite it.
+		if storedSecret, err := querySecuritySecretValue(ctx, client, securitySecretKeyJWT); err == nil {
+			if strings.TrimSpace(storedSecret) != cfg.JWT.Secret {
+				log.Println("Warning: JWT_SECRET from the deployment environment differs from the legacy jwt_secret row in security_secrets; using the environment secret and ignoring the database row. Delete the stale security_secrets.jwt_secret row.")
+			} else {
+				log.Println("Warning: legacy jwt_secret row still exists in security_secrets while JWT_SECRET is configured via environment; using the environment secret. Delete the stale security_secrets.jwt_secret row.")
+			}
+		} else if !isSecretNotFoundError(err) {
+			log.Printf("Warning: unable to check legacy jwt_secret row in security_secrets: %v", err)
+		}
 		return ensureTOTPInstallationKey(ctx, client, cfg, false)
 	}
 
@@ -383,27 +392,21 @@ func getOrCreateGeneratedSecuritySecret(ctx context.Context, client *ent.Client,
 	return value, value == generated, nil
 }
 
-func createSecuritySecretIfAbsent(ctx context.Context, client *ent.Client, key, value string) (string, error) {
-	value = strings.TrimSpace(value)
-	if len([]byte(value)) < 32 {
-		return "", fmt.Errorf("secret %q must be at least 32 bytes", key)
+func isPlaceholderJWTSecret(secret string) bool {
+	switch strings.ToLower(strings.TrimSpace(secret)) {
+	case "change-me-in-production",
+		"changeme",
+		"secret",
+		"password",
+		"123456",
+		"12345678",
+		"admin",
+		"jwt-secret",
+		"00000000000000000000000000000000":
+		return true
+	default:
+		return false
 	}
-
-	if err := insertSecuritySecretIfAbsent(ctx, client, key, value); err != nil {
-		if !isSQLNoRowsError(err) {
-			return "", err
-		}
-	}
-
-	stored, err := querySecuritySecretWithRetry(ctx, client, key)
-	if err != nil {
-		return "", err
-	}
-	storedValue := strings.TrimSpace(stored)
-	if len([]byte(storedValue)) < 32 {
-		return "", fmt.Errorf("stored secret %q must be at least 32 bytes", key)
-	}
-	return storedValue, nil
 }
 
 func querySecuritySecretValue(ctx context.Context, client *ent.Client, key string) (string, error) {
