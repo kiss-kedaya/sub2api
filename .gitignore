@@ -197,6 +197,8 @@ docs/*
 !docs/stepup-backend-coverage-matrix.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md
+!docs/CRYPTO_MODE3_FORWARDER.md
+!docs/CRYPTO_MODE3_FORWARDER_CN.md
 !docs/ADMIN_PAYMENT_INTEGRATION_API.md
 !docs/ASYNC_IMAGE_TASKS.md
 !docs/BATCH_IMAGE_MVP.md

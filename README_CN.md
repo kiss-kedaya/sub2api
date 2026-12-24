@@ -24,7 +24,7 @@
 相对上游，这里围绕生产级网关调度、计费、支付与安全能力持续维护：
 
 - **API Key 智能路由**：一把钥匙可绑定多个分组，按可用率、缓存命中、首字延迟、倍率与分组顺序综合评分选组并 1 小时粘性绑定；协议不匹配的账号自动跳过，不跨协议硬打。
-- **内置法币支付、电子发票与链上充值钱包**：支持 EasyPay（含相对 `payurl`/`qrcode`）、支付宝官方、微信支付官方（APIv3）、Stripe、Airwallex、EPUSDT、电子发票与多笔部分退款/返利原子回冲，以及主进程内置的链上加密货币充值与归集钱包（HD 充值地址 + 独立 Gas 钱包，AES-256-GCM 密文 Vault、可选 SLIP-39 / Shamir 2-of-3 签名分片保护、自动扫链与归集对账、渠道手续费与倍率配置）。见 [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md)。
+- **内置法币支付、电子发票与链上充值钱包**：支持 EasyPay（含相对 `payurl`/`qrcode`）、支付宝官方、微信支付官方（APIv3）、Stripe、Airwallex、EPUSDT、电子发票与多笔部分退款/返利原子回冲，以及主进程内置的链上加密货币充值与归集钱包（Mode 1 HD EOA + AES-256-GCM 密文 Vault / 可选 SLIP-39 Shamir 2-of-3 分片、Mode 2 共享地址订单制，以及可选的 **Mode 3 EVM CREATE2 无私钥自动归集合约**——纯 Gas 7×24 自动归集且资金在字节码层永久锁死至冷钱包 `immutable TREASURY`）。见 [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md)、[Mode 3 实战手册](docs/CRYPTO_MODE3_FORWARDER_CN.md) 与 [contracts/evm-forwarder/](contracts/evm-forwarder/)。
 - **多租户白标分站与团队协作**：支持自定义域名 CNAME 接入与零痕迹白标隔离、分站自营账号/分组、独立定价与分组自定义排序、赠金钱包、分站发票及站长提现（USDT / 支付宝），并支持团队共享钱包与团队 API Key。
 - **多平台计费与模型广场**：覆盖 Anthropic（OAuth / Setup Token / API Key）、OpenAI（API Key / OAuth、Fast/UltraFast 档位倍率与长上下文阶梯价）、Gemini、Antigravity、Grok、DeepSeek（含 `/v1/tools/{search,fetch,ocr,asr,tts}` 按次工具计费与独立工具倍率），支持按次/按秒视频定价、零输出上游计费诊断与按账号可配撤单策略（`bill_after_accepted` / `waive_always` / `bill_always`），以及模型广场比价展示。
 - **安全与权限体系**：支持 TOTP 与 Passkey（WebAuthn）双因素认证、5 分钟 2FA 授权、敏感管理路由 step-up 二次验证、受限管理员密钥（`adm_sc_`，见 [docs/admin-api-keys.md](docs/admin-api-keys.md)）、个人 API 密钥（`uak_`）、凭据静态落库 AES-256-GCM 加密、上游报错推广/联系方式零分配自动脱敏、用户可配的创建 Key 身份验证开关与浏览器端密文封存、14 天滑动续期会话、操作审计日志、IP 风控，以及 `GET /v1/sub2api/account` Key 查余额与当日用量接口。
@@ -74,6 +74,7 @@ sub2api/
 ├── frontend/                # 使用 Nuxt UI 组件的 Vite SPA
 │   ├── src/                 # Vue 视图、store、路由与 API 客户端
 │   └── scripts/             # 前端清单与产物校验工具
+├── contracts/evm-forwarder/ # EVM 模式 3 CREATE2 无私钥归集合约、部署脚本与单测
 ├── deploy/                  # systemd、Docker、安装与 SPA 反代模板
 └── docs/                    # 支付、复合分组、运维、发版说明
 ```
@@ -189,6 +190,23 @@ underscores_in_headers on;
 ## 简单模式
 
 `RUN_MODE=simple` 会藏掉 SaaS 计费界面。生产环境还要设 `SIMPLE_MODE_CONFIRM=true`。
+
+## 链上充值模式 3（CREATE2 无私钥自动归集）
+
+面向 EVM 链的可选归集架构（默认关闭，不替代 Mode 1 HD EOA、Mode 2 共享地址或 Solana 路径）：每个用户获得一个无私钥、零存储槽的确定性 `CREATE2` 极简转发子合约（全启用 EVM 链同址），由纯 Gas `Operator` 7×24 自动归集，**即使服务器与数据库同时被攻破也偷不走资金**。
+
+- **核心角色与权限隔离**：
+  - **`TREASURY`（冷钱包 / 多签金库）**：唯一收款终点，以 `immutable` 永久写死在 Hub 与每个子合约字节码中，且保有独立的暂停期自救权（`onlyOwnerOrTreasury`）。
+  - **`OWNER`（管理员冷钱包，建议与 `TREASURY` 分离）**：只管 `setOperator`、`setTokenAllowed`、`pause`、两步移交与应急救援，无法修改收款终点。
+  - **`KedayaDepositHub`（总控枢纽合约）**：全 EVM 链同址部署，校验白名单与 Operator 权限，并在首次归集时原地 `CREATE2` 部署用户子合约 `KedayaDepositReceiver`（无 `delegatecall`、`~60 gas` `receive()`、`flush*` 无收款人参数）。
+  - **`Operator`（纯 Gas 跑腿热钱包 `CRYPTO_FORWARDER_OPERATOR_KEY`）**：仅放独立 crypto worker 进程并只存少量主网 Gas 币，零资金控制权。
+- **纵深防线**：无私钥子合约 + `immutable TREASURY` + 全节点环境变量硬钉 `CRYPTO_FORWARDER_PIN_*`（防 DB 篡改）+ `$1.00` 归集硬下限与 Gas 占比/每日笔数熔断。
+- **快速部署流程**：准备冷 `TREASURY` / 冷 `OWNER` / 热 `Operator` → `forge build && forge test -vvv` → 多链同址执行 `script/Deploy.s.sol`（Chains 2..N 钉死 `EXPECTED_HUB_ADDRESS`）→ `OWNER` 执行 `setOperator` & `setTokenAllowed` → 写入 `CRYPTO_FORWARDER_PIN_*` 与 worker 专属 `CRYPTO_FORWARDER_OPERATOR_KEY` → 后台开启 Mode 3 并做独立 smoke salt 冒烟与 Sourcify 开源验证。
+
+完整部署手册、常见疑问直解（含区块浏览器 Creator 显示说明与冷钱包轮换方案）与源码参考：
+- 中文实战手册：[docs/CRYPTO_MODE3_FORWARDER_CN.md](docs/CRYPTO_MODE3_FORWARDER_CN.md)
+- English Guide：[docs/CRYPTO_MODE3_FORWARDER.md](docs/CRYPTO_MODE3_FORWARDER.md)
+- 合约源码与 ABI：[contracts/evm-forwarder/](contracts/evm-forwarder/)（[contracts/evm-forwarder/README.md](contracts/evm-forwarder/README.md)）
 
 ## 许可证
 
