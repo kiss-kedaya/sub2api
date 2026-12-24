@@ -301,10 +301,17 @@ func TestForwarderEnvPinningFailClosedAndOverlay(t *testing.T) {
 		badRetired.RetiredHubs = nil
 		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, badRetired, norm.Chains), ErrForwarderEnvPinned)
 
-		// Toggling enabled and editing allowed_tokens while keeping pinned fields is allowed.
+		// Toggling enabled, auto_rotate_legacy, and editing allowed_tokens while keeping pinned fields is allowed.
 		okToggle := cloneEVMForwarderConfig(norm.EVMForwarder)
 		okToggle.Enabled = false
+		autoRot := true
+		okToggle.AutoRotateLegacy = &autoRot
 		okToggle.AllowedTokens = nil
 		require.NoError(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, okToggle, norm.Chains))
+
+		// Mutating init_code_hash via API must also be rejected with ErrForwarderEnvPinned.
+		badInitHash := cloneEVMForwarderConfig(norm.EVMForwarder)
+		badInitHash.InitCodeHash = "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, badInitHash, norm.Chains), ErrForwarderEnvPinned)
 	})
 }

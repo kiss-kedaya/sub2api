@@ -38,15 +38,23 @@ const (
 // ForwarderChainStatus reports per-EVM-chain on-chain Hub verification state.
 // Contains strictly public on-chain contract metadata (zero secrets).
 type ForwarderChainStatus struct {
-	Chain               string `json:"chain"`
-	HubAddress          string `json:"hub_address"`
-	Status              string `json:"status"`
-	Verified            bool   `json:"verified"`
-	Paused              bool   `json:"paused"`
-	OperatorAuthorized  bool   `json:"operator_authorized"`
-	OnChainTreasury     string `json:"on_chain_treasury,omitempty"`
-	OnChainInitCodeHash string `json:"on_chain_init_code_hash,omitempty"`
-	Error               string `json:"error,omitempty"`
+	Chain                  string `json:"chain"`
+	HubAddress             string `json:"hub_address"`
+	Status                 string `json:"status"`
+	Verified               bool   `json:"verified"`
+	Paused                 bool   `json:"paused"`
+	OperatorAuthorized     bool   `json:"operator_authorized"`
+	OnChainTreasury        string `json:"on_chain_treasury,omitempty"`
+	OnChainInitCodeHash    string `json:"on_chain_init_code_hash,omitempty"`
+	HubVersion             int    `json:"hub_version,omitempty"`
+	Implementation         string `json:"implementation,omitempty"`
+	GovernanceDelaySeconds uint64 `json:"governance_delay_seconds,omitempty"`
+	PendingTreasury        string `json:"pending_treasury,omitempty"`
+	TreasuryEffectiveAt    uint64 `json:"treasury_effective_at,omitempty"`
+	PendingImplementation  string `json:"pending_implementation,omitempty"`
+	UpgradeEffectiveAt     uint64 `json:"upgrade_effective_at,omitempty"`
+	TimelockWarning        string `json:"timelock_warning,omitempty"`
+	Error                  string `json:"error,omitempty"`
 }
 
 // ForwarderStatus is the read-only admin status DTO for CREATE2 forwarder mode.
@@ -975,6 +983,27 @@ func probeForwarderChainStatus(
 	}
 	if info.InitCodeHash != (common.Hash{}) {
 		st.OnChainInitCodeHash = strings.ToLower(info.InitCodeHash.Hex())
+	}
+	st.HubVersion = info.HubVersion
+	if info.HubVersion >= 2 {
+		if info.Implementation != (common.Address{}) {
+			st.Implementation = strings.ToLower(info.Implementation.Hex())
+		}
+		st.GovernanceDelaySeconds = info.GovernanceDelaySeconds
+		var warnings []string
+		if info.PendingTreasury != (common.Address{}) {
+			st.PendingTreasury = strings.ToLower(info.PendingTreasury.Hex())
+			st.TreasuryEffectiveAt = info.TreasuryEffectiveAt
+			warnings = append(warnings, fmt.Sprintf("pending treasury change to %s (effective_at=%d)", st.PendingTreasury, st.TreasuryEffectiveAt))
+		}
+		if info.PendingImplementation != (common.Address{}) {
+			st.PendingImplementation = strings.ToLower(info.PendingImplementation.Hex())
+			st.UpgradeEffectiveAt = info.UpgradeEffectiveAt
+			warnings = append(warnings, fmt.Sprintf("pending UUPS implementation upgrade to %s (effective_at=%d)", st.PendingImplementation, st.UpgradeEffectiveAt))
+		}
+		if len(warnings) > 0 {
+			st.TimelockWarning = strings.Join(warnings, "; ")
+		}
 	}
 	st.Paused = info.Paused
 	st.OperatorAuthorized = operatorConfigured && info.OperatorAuthorized

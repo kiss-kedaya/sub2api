@@ -3,6 +3,7 @@ package cryptopay
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,16 @@ type stubChainCaller struct {
 	operatorAllowed bool
 	initHash        common.Hash
 	err             error
+
+	// Optional v2 UUPS + Timelock simulation fields.
+	hubVersion            uint64
+	hubVersionRevert      bool
+	implementation        common.Address
+	governanceDelay       uint64
+	pendingTreasury       common.Address
+	treasuryEffectiveAt   uint64
+	pendingImplementation common.Address
+	upgradeEffectiveAt    uint64
 }
 
 func (s *stubChainCaller) Call(_ context.Context, method string, params any) (json.RawMessage, error) {
@@ -75,6 +86,23 @@ func (s *stubChainCaller) Call(_ context.Context, method string, params any) (js
 	case forwarder.SelectorPredictDepositAddress:
 		pred := forwarder.PredictDepositAddress(s.factory, common.BytesToHash(raw[4:36]), s.initHash)
 		copy(word[12:], pred.Bytes())
+	case forwarder.SelectorHubVersion:
+		if s.hubVersionRevert {
+			return nil, errors.New("execution reverted")
+		}
+		binary.BigEndian.PutUint64(word[24:], s.hubVersion)
+	case forwarder.SelectorImplementation:
+		copy(word[12:], s.implementation.Bytes())
+	case forwarder.SelectorGovernanceDelay:
+		binary.BigEndian.PutUint64(word[24:], s.governanceDelay)
+	case forwarder.SelectorPendingTreasury:
+		copy(word[12:], s.pendingTreasury.Bytes())
+	case forwarder.SelectorTreasuryEffectiveAt:
+		binary.BigEndian.PutUint64(word[24:], s.treasuryEffectiveAt)
+	case forwarder.SelectorPendingImplementation:
+		copy(word[12:], s.pendingImplementation.Bytes())
+	case forwarder.SelectorUpgradeEffectiveAt:
+		binary.BigEndian.PutUint64(word[24:], s.upgradeEffectiveAt)
 	}
 	b, _ := json.Marshal("0x" + hex.EncodeToString(word[:]))
 	return b, nil
@@ -973,4 +1001,86 @@ func TestForwarderStatusProbePoolReuseAndPruning(t *testing.T) {
 	require.Len(t, svc.forwarderStatus.probePools, 1)
 	require.Contains(t, svc.forwarderStatus.probePools, ChainBSC)
 	svc.forwarderStatus.mu.Unlock()
+}
+
+func TestProbeForwarderChainStatusV1FallbackAndV2TimelockWarning(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	op := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	impl := common.HexToAddress("0x4444444444444444444444444444444444444444")
+	pendingTreas := common.HexToAddress("0x5555555555555555555555555555555555555555")
+	pendingImpl := common.HexToAddress("0x6666666666666666666666666666666666666666")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-status-v2"))
+
+	// 1. v1 Hub (reverts on hubVersion()): hub_version=1, v2 fields omitted in JSON.
+	v1Stub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersionRevert: true,
+	}
+	stV1 := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v1Stub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, stV1.Status)
+	require.True(t, stV1.Verified)
+	require.Equal(t, 1, stV1.HubVersion)
+	require.Empty(t, stV1.Implementation)
+	require.Empty(t, stV1.TimelockWarning)
+	rawV1, err := json.Marshal(stV1)
+	require.NoError(t, err)
+	require.Contains(t, string(rawV1), `"hub_version":1`)
+	require.NotContains(t, string(rawV1), `"implementation"`)
+	require.NotContains(t, string(rawV1), `"pending_treasury"`)
+	require.NotContains(t, string(rawV1), `"pending_implementation"`)
+	require.NotContains(t, string(rawV1), `"timelock_warning"`)
+
+	// 2. Clean v2 Hub (no pending timelocks): populates implementation + governance_delay_seconds, omits pending fields.
+	v2CleanStub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersion: 2, implementation: impl, governanceDelay: 86400,
+	}
+	stV2 := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2CleanStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, stV2.Status)
+	require.True(t, stV2.Verified)
+	require.Equal(t, 2, stV2.HubVersion)
+	require.Equal(t, strings.ToLower(impl.Hex()), stV2.Implementation)
+	require.Equal(t, uint64(86400), stV2.GovernanceDelaySeconds)
+	require.Empty(t, stV2.PendingTreasury)
+	require.Empty(t, stV2.PendingImplementation)
+	require.Empty(t, stV2.TimelockWarning)
+	rawV2, err := json.Marshal(stV2)
+	require.NoError(t, err)
+	require.Contains(t, string(rawV2), `"hub_version":2`)
+	require.Contains(t, string(rawV2), `"implementation":"`+strings.ToLower(impl.Hex())+`"`)
+	require.Contains(t, string(rawV2), `"governance_delay_seconds":86400`)
+	require.NotContains(t, string(rawV2), `"pending_treasury"`)
+	require.NotContains(t, string(rawV2), `"timelock_warning"`)
+
+	// 3. v2 Hub with pending treasury & implementation upgrade:
+	//    non-fatal timelock_warning surfaced while status stays "verified" / verified=true.
+	v2PendingStub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersion: 2, implementation: impl, governanceDelay: 86400,
+		pendingTreasury: pendingTreas, treasuryEffectiveAt: 1800000000,
+		pendingImplementation: pendingImpl, upgradeEffectiveAt: 1800086400,
+	}
+	stPending := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2PendingStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, stPending.Status)
+	require.True(t, stPending.Verified)
+	require.Empty(t, stPending.Error)
+	require.Equal(t, 2, stPending.HubVersion)
+	require.Equal(t, strings.ToLower(pendingTreas.Hex()), stPending.PendingTreasury)
+	require.Equal(t, uint64(1800000000), stPending.TreasuryEffectiveAt)
+	require.Equal(t, strings.ToLower(pendingImpl.Hex()), stPending.PendingImplementation)
+	require.Equal(t, uint64(1800086400), stPending.UpgradeEffectiveAt)
+	require.Contains(t, stPending.TimelockWarning, strings.ToLower(pendingTreas.Hex()))
+	require.Contains(t, stPending.TimelockWarning, strings.ToLower(pendingImpl.Hex()))
+
+	// 4. v2 Hub whose active treasury actually switched to an unpinned address -> mismatch (fail closed).
+	v2PendingStub.treasury = pendingTreas
+	stMismatch := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2PendingStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateMismatch, stMismatch.Status)
+	require.False(t, stMismatch.Verified)
+	require.Contains(t, stMismatch.Error, "treasury")
+	require.Equal(t, 2, stMismatch.HubVersion)
 }

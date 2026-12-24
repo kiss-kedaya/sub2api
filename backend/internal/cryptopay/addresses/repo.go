@@ -457,16 +457,40 @@ func (r *Repo) AssignForwarderFromPool(ctx context.Context, userID int64, hub, i
 	}, nil
 }
 
-// RotateHDEOAAssignmentToForwarder atomically upgrades an existing active
-// Mode 1 (hd_eoa) EVM assignment to a Mode 3 (create2_forwarder) assignment
-// while demoting the historical hd_eoa row to status='legacy' so deposits sent
-// to the old address continue to be scanned and automatically credited forever.
-// Admin-disabled rows are never re-enabled or replaced; existing forwarder rows
-// are returned untouched. Returns (nil, nil) when no free forwarder pool row
-// matches (hub, initCodeHash) so the caller can top up and retry.
+// assignmentMatchesForwarder reports whether a is already an active or historical
+// create2_forwarder assignment bound to the exact target (hub, initCodeHash).
+func assignmentMatchesForwarder(a *Assignment, hub, initCodeHash string) bool {
+	if a == nil || a.AddressKind != AddressKindCreate2Forwarder {
+		return false
+	}
+	wantHub := strings.TrimSpace(hub)
+	wantHash := strings.TrimSpace(initCodeHash)
+	if wantHub == "" || wantHash == "" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(a.ForwarderHub), wantHub) &&
+		strings.EqualFold(strings.TrimSpace(a.ForwarderInitCodeHash), wantHash)
+}
+
+// RotateHDEOAAssignmentToForwarder atomically upgrades an existing active EVM
+// assignment — either Mode 1 (hd_eoa) or a retired Mode 3 create2_forwarder
+// bound to a different (hub, initCodeHash) — to a fresh active Mode 3
+// (create2_forwarder) assignment matching (hub, initCodeHash). The previous
+// active row is demoted to status='legacy' (NEVER 'disabled') so deposits sent
+// to historical Mode 1 and Mode 3 v1 addresses continue to be scanned,
+// automatically credited, and auto-swept forever. Admin-disabled rows are never
+// re-enabled or replaced; active forwarder rows already matching (hub,
+// initCodeHash) are returned untouched (idempotent). Returns (nil, nil) when no
+// free forwarder pool row matches (hub, initCodeHash) so the caller can top up
+// and retry.
 func (r *Repo) RotateHDEOAAssignmentToForwarder(ctx context.Context, userID int64, hub, initCodeHash string) (*Assignment, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
+	}
+	hub = strings.TrimSpace(hub)
+	initCodeHash = strings.TrimSpace(initCodeHash)
+	if hub == "" || initCodeHash == "" {
+		return nil, fmt.Errorf("rotate forwarder assignment: hub and init_code_hash are required")
 	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -484,7 +508,7 @@ func (r *Repo) RotateHDEOAAssignmentToForwarder(ctx context.Context, userID int6
 		return nil, err
 	}
 	if existing != nil {
-		if existing.Status != AddressStatusActive || existing.AddressKind == AddressKindCreate2Forwarder {
+		if existing.Status != AddressStatusActive || assignmentMatchesForwarder(existing, hub, initCodeHash) {
 			return existing, nil
 		}
 	}
@@ -516,11 +540,11 @@ func (r *Repo) RotateHDEOAAssignmentToForwarder(ctx context.Context, userID int6
 			  WHERE id = $2 AND status = $3`,
 			AddressStatusLegacy, existing.ID, AddressStatusActive)
 		if err != nil {
-			return nil, fmt.Errorf("mark legacy hd_eoa assignment: %w", err)
+			return nil, fmt.Errorf("mark legacy evm assignment: %w", err)
 		}
 		changed, err := res.RowsAffected()
 		if err != nil || changed != 1 {
-			return nil, fmt.Errorf("mark legacy hd_eoa assignment: unexpected rows affected %d", changed)
+			return nil, fmt.Errorf("mark legacy evm assignment: unexpected rows affected %d", changed)
 		}
 	}
 
@@ -717,6 +741,8 @@ type AdminRow struct {
 	Family           string  `json:"family"`
 	Address          string  `json:"address"`
 	Status           string  `json:"status"`
+	AddressKind      string  `json:"address_kind,omitempty"`
+	ForwarderHub     string  `json:"forwarder_hub,omitempty"`
 	HasActiveSibling bool    `json:"has_active_sibling,omitempty"`
 	CreditedTotal    float64 `json:"credited_total"`
 	SweptTotal       float64 `json:"swept_total"`
@@ -769,6 +795,8 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 	// tables hold concrete chains, so the aggregation joins on address only.
 	query := `
 		SELECT a.id, a.user_id, a.chain, a.address, a.status,
+		       COALESCE(p.address_kind, 'hd_eoa'),
+		       LOWER(COALESCE(p.forwarder_hub, '')),
 		       EXISTS (
 		         SELECT 1 FROM deposit_addresses a2
 		          WHERE a2.user_id = a.user_id
@@ -778,6 +806,8 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 		       ) AS has_active_sibling,
 		       COALESCE(d.credited, 0), COALESCE(s.swept, 0), COALESCE(d.cnt, 0)
 		  FROM deposit_addresses a
+		  LEFT JOIN crypto_address_pool p
+		    ON p.chain_family = a.chain AND p.derivation_index = a.derivation_index
 		  LEFT JOIN (
 		        SELECT to_address, SUM(amount) AS credited, COUNT(*) AS cnt
 		          FROM deposit_transactions WHERE status = 'credited'
@@ -803,7 +833,8 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 	for rows.Next() {
 		var row AdminRow
 		if err := rows.Scan(&row.ID, &row.UserID, &row.Family, &row.Address,
-			&row.Status, &row.HasActiveSibling, &row.CreditedTotal, &row.SweptTotal, &row.DepositCount); err != nil {
+			&row.Status, &row.AddressKind, &row.ForwarderHub,
+			&row.HasActiveSibling, &row.CreditedTotal, &row.SweptTotal, &row.DepositCount); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, row)

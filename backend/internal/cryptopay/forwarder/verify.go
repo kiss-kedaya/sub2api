@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"math/big"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -28,17 +30,25 @@ var (
 	ErrHubPredictionMismatch   = errors.New("forwarder: on-chain predictDepositAddress disagrees with local CREATE2")
 )
 
-// HubVerification captures the observed on-chain state of a KedayaDepositHub.
+// HubVerification captures the observed on-chain state of a KedayaDepositHub
+// (both v1 immutable hubs and v2 UUPS/timelocked hubs).
 type HubVerification struct {
-	Hub                   common.Address
-	HasCode               bool
-	Treasury              common.Address
-	Factory               common.Address
-	InitCodeHash          common.Hash
-	Paused                bool
-	OperatorAuthorized    bool
-	EnforceTokenAllowlist bool
-	PredictionMatches     bool
+	Hub                    common.Address
+	HasCode                bool
+	Treasury               common.Address
+	Factory                common.Address
+	InitCodeHash           common.Hash
+	Paused                 bool
+	OperatorAuthorized     bool
+	EnforceTokenAllowlist  bool
+	PredictionMatches      bool
+	HubVersion             int
+	Implementation         common.Address
+	GovernanceDelaySeconds uint64
+	PendingTreasury        common.Address
+	TreasuryEffectiveAt    uint64
+	PendingImplementation  common.Address
+	UpgradeEffectiveAt     uint64
 }
 
 // InspectHubOnChain queries all public security invariants of hub on-chain
@@ -142,6 +152,92 @@ func InspectHubOnChain(
 		localPred := PredictDepositAddress(hub, probeSalt, initHash)
 		res.PredictionMatches = onChainPred == localPred
 	}
+
+	// Probe optional v2 UUPS + Timelock views gracefully. Standard v1 hubs do
+	// not implement hubVersion() and either revert or return empty/zero bytes;
+	// keep HubVersion=1 and never fail v1 inspection.
+	res.HubVersion = 1
+	verRaw, verErr := ethCallBytes(ctx, caller, hub, EncodeHubVersionCall())
+	if verErr != nil {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		return res, nil
+	}
+	if len(verRaw) == 0 {
+		return res, nil
+	}
+	verBig, err := DecodeUint256(verRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode hubVersion(): %w", err)
+	}
+	if verBig.Sign() <= 0 || verBig.Cmp(big.NewInt(1)) == 0 {
+		return res, nil
+	}
+	if !verBig.IsInt64() || verBig.Int64() > math.MaxInt32 {
+		return res, fmt.Errorf("forwarder: decode hubVersion(): %w", ErrInvalidABIReturn)
+	}
+	res.HubVersion = int(verBig.Int64())
+
+	implRaw, err := ethCallBytes(ctx, caller, hub, EncodeImplementationCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: implementation() call failed: %w", err)
+	}
+	impl, err := DecodeAddress(implRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode implementation(): %w", err)
+	}
+	res.Implementation = impl
+
+	delayRaw, err := ethCallBytes(ctx, caller, hub, EncodeGovernanceDelayCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: governanceDelay() call failed: %w", err)
+	}
+	delay, err := DecodeUint64(delayRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode governanceDelay(): %w", err)
+	}
+	res.GovernanceDelaySeconds = delay
+
+	pendingTreasuryRaw, err := ethCallBytes(ctx, caller, hub, EncodePendingTreasuryCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: pendingTreasury() call failed: %w", err)
+	}
+	pendingTreasury, err := DecodeAddress(pendingTreasuryRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode pendingTreasury(): %w", err)
+	}
+	res.PendingTreasury = pendingTreasury
+
+	treasuryEffRaw, err := ethCallBytes(ctx, caller, hub, EncodeTreasuryEffectiveAtCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: treasuryEffectiveAt() call failed: %w", err)
+	}
+	treasuryEff, err := DecodeUint64(treasuryEffRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode treasuryEffectiveAt(): %w", err)
+	}
+	res.TreasuryEffectiveAt = treasuryEff
+
+	pendingImplRaw, err := ethCallBytes(ctx, caller, hub, EncodePendingImplementationCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: pendingImplementation() call failed: %w", err)
+	}
+	pendingImpl, err := DecodeAddress(pendingImplRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode pendingImplementation(): %w", err)
+	}
+	res.PendingImplementation = pendingImpl
+
+	upgradeEffRaw, err := ethCallBytes(ctx, caller, hub, EncodeUpgradeEffectiveAtCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: upgradeEffectiveAt() call failed: %w", err)
+	}
+	upgradeEff, err := DecodeUint64(upgradeEffRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode upgradeEffectiveAt(): %w", err)
+	}
+	res.UpgradeEffectiveAt = upgradeEff
 
 	return res, nil
 }
