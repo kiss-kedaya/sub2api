@@ -185,6 +185,86 @@ func TestDomesticDefaultPricing_OptInIsolationAndOverrides(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.InDelta(t, 18.0, weekendCost.TotalCost, 1e-9)
+
+		// Issue #1422 regression guard: DeepSeek Flash uses off-peak base ¥1 / ¥4 / ¥0.02
+		// and 2.0x weekday peak -> ¥2 / ¥8 / ¥0.04 (never double-multiplied to ¥4 / ¥16 / ¥0.08).
+		issue1422Tokens := UsageTokens{
+			InputTokens:     3801,
+			OutputTokens:    335,
+			CacheReadTokens: 209408,
+		}
+		for _, flashModel := range []string{
+			"deepseek-flash",
+			"deepseek-v4-flash",
+			"deepseek-v4.1-flash-1214",
+			"deepseek-v4-flash-0731",
+			"deepseek-v4-flash-vision",
+		} {
+			flashOffPeak, err := bs.CalculateCostUnified(CostInput{
+				Ctx:            ctx,
+				Model:          flashModel,
+				GroupID:        &gid,
+				Tokens:         issue1422Tokens,
+				RateMultiplier: 0.40,
+				PricingAt:      weekdayOffPeak,
+				Resolver:       resolver,
+			})
+			require.NoError(t, err, flashModel)
+			// Off-peak: 3801*1e-6 + 335*4e-6 + 209408*0.02e-6 = 0.00932916; *0.40 = 0.003731664
+			require.InDelta(t, 0.00932916, flashOffPeak.TotalCost, 1e-12, flashModel)
+			require.InDelta(t, 0.003731664, flashOffPeak.ActualCost, 1e-12, flashModel)
+
+			flashPeak, err := bs.CalculateCostUnified(CostInput{
+				Ctx:            ctx,
+				Model:          flashModel,
+				GroupID:        &gid,
+				Tokens:         issue1422Tokens,
+				RateMultiplier: 0.40,
+				PricingAt:      weekdayPeak,
+				Resolver:       resolver,
+			})
+			require.NoError(t, err, flashModel)
+			// Peak (2.0x): 3801*2e-6 + 335*8e-6 + 209408*0.04e-6 = 0.01865832; *0.40 = 0.007463328
+			require.InDelta(t, 0.01865832, flashPeak.TotalCost, 1e-12, flashModel)
+			require.InDelta(t, 0.007463328, flashPeak.ActualCost, 1e-12, flashModel)
+
+			flashWeekend, err := bs.CalculateCostUnified(CostInput{
+				Ctx:            ctx,
+				Model:          flashModel,
+				GroupID:        &gid,
+				Tokens:         issue1422Tokens,
+				RateMultiplier: 0.40,
+				PricingAt:      weekendMorning,
+				Resolver:       resolver,
+			})
+			require.NoError(t, err, flashModel)
+			require.InDelta(t, 0.00932916, flashWeekend.TotalCost, 1e-12, flashModel)
+		}
+
+		// deepseek-v4-pro-0813 routes to Pro pricing (¥4.5 / ¥13.5 / ¥0.15 off-peak, 2.0x peak).
+		pro0813OffPeak, err := bs.CalculateCostUnified(CostInput{
+			Ctx:            ctx,
+			Model:          "deepseek-v4-pro-0813",
+			GroupID:        &gid,
+			Tokens:         tokens,
+			RateMultiplier: 1.0,
+			PricingAt:      weekdayOffPeak,
+			Resolver:       resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 18.0, pro0813OffPeak.TotalCost, 1e-9)
+
+		pro0813Peak, err := bs.CalculateCostUnified(CostInput{
+			Ctx:            ctx,
+			Model:          "deepseek-v4-pro-0813",
+			GroupID:        &gid,
+			Tokens:         tokens,
+			RateMultiplier: 1.0,
+			PricingAt:      weekdayPeak,
+			Resolver:       resolver,
+		})
+		require.NoError(t, err)
+		require.InDelta(t, 36.0, pro0813Peak.TotalCost, 1e-9)
 	})
 
 	t.Run("explicit special-case rule overrides domestic default while inheriting official peak when time_pricing omitted", func(t *testing.T) {
@@ -543,7 +623,17 @@ func TestValidateAccountStatsPricingRules_RejectsCNYAndVideoPricing(t *testing.T
 
 func TestLookupDomesticOfficialPricing_DeepSeekHyphenAndPrefixedVariants(t *testing.T) {
 	for _, model := range []string{
+		"deepseek-flash",
+		"deepseek/deepseek-flash",
+		"workbuddy/deepseek-flash",
+		"deepseek-v4-flash",
+		"deepseek/deepseek-v4-flash",
+		"workbuddy/deepseek-v4-flash",
+		"deepseek-v4-flash-0731",
+		"deepseek-v4-flash-vision",
+		"deepseek-v4-flash-vision-exp",
 		"deepseek-v4.1-flash",
+		"deepseek-v4.1-flash-1214",
 		"deepseek-v4-1-flash",
 		"deepseek-v4-1-flash-1017",
 		"workbuddy/deepseek-v4.1-flash",
@@ -551,19 +641,40 @@ func TestLookupDomesticOfficialPricing_DeepSeekHyphenAndPrefixedVariants(t *test
 	} {
 		spec, ok := LookupDomesticOfficialPricing(model)
 		require.True(t, ok, "expected domestic spec for %q", model)
-		require.Equal(t, PlatformDeepseek, spec.Vendor)
-		require.NotNil(t, spec.InputPrice)
-		require.InDelta(t, 2.0e-6, *spec.InputPrice, 1e-12, "model=%q", model)
-		require.NotNil(t, spec.OutputPrice)
-		require.InDelta(t, 8.0e-6, *spec.OutputPrice, 1e-12, "model=%q", model)
+		require.Equal(t, PlatformDeepseek, spec.Vendor, "model=%q", model)
+		require.NotNil(t, spec.InputPrice, "model=%q", model)
+		require.InDelta(t, 1.0e-6, *spec.InputPrice, 1e-12, "model=%q", model)
+		require.NotNil(t, spec.OutputPrice, "model=%q", model)
+		require.InDelta(t, 4.0e-6, *spec.OutputPrice, 1e-12, "model=%q", model)
+		require.NotNil(t, spec.CacheReadPrice, "model=%q", model)
+		require.InDelta(t, 0.02e-6, *spec.CacheReadPrice, 1e-12, "model=%q", model)
+		require.Nil(t, spec.CacheWritePrice, "model=%q", model)
+		require.NotNil(t, spec.OfficialTimePricing, "official time pricing for %q", model)
+		require.Equal(t, "Asia/Shanghai", spec.OfficialTimePricing.Timezone, "model=%q", model)
+		require.True(t, spec.OfficialTimePricing.WeekdaysOnly, "model=%q", model)
+		require.Len(t, spec.OfficialTimePricing.Periods, 2, "model=%q", model)
 		require.NotNil(t, LookupDomesticOfficialTimePricing(model, PlatformDeepseek), "time pricing for %q", model)
 	}
 
-	proSpec, ok := LookupDomesticOfficialPricing("workbuddy/deepseek-v4-pro")
-	require.True(t, ok)
-	require.Equal(t, PlatformDeepseek, proSpec.Vendor)
-	require.InDelta(t, 4.5e-6, *proSpec.InputPrice, 1e-12)
-	require.NotNil(t, LookupDomesticOfficialTimePricing("workbuddy/deepseek-v4-pro", PlatformDeepseek))
+	for _, proModel := range []string{
+		"deepseek-v4-pro",
+		"deepseek-v4-pro-0813",
+		"workbuddy/deepseek-v4-pro",
+		"workbuddy/deepseek-v4-pro-0813",
+	} {
+		proSpec, ok := LookupDomesticOfficialPricing(proModel)
+		require.True(t, ok, "model=%q", proModel)
+		require.Equal(t, PlatformDeepseek, proSpec.Vendor, "model=%q", proModel)
+		require.NotNil(t, proSpec.InputPrice, "model=%q", proModel)
+		require.InDelta(t, 4.5e-6, *proSpec.InputPrice, 1e-12, "model=%q", proModel)
+		require.NotNil(t, proSpec.OutputPrice, "model=%q", proModel)
+		require.InDelta(t, 13.5e-6, *proSpec.OutputPrice, 1e-12, "model=%q", proModel)
+		require.NotNil(t, proSpec.CacheReadPrice, "model=%q", proModel)
+		require.InDelta(t, 0.15e-6, *proSpec.CacheReadPrice, 1e-12, "model=%q", proModel)
+		require.Nil(t, proSpec.CacheWritePrice, "model=%q", proModel)
+		require.NotNil(t, proSpec.OfficialTimePricing, "model=%q", proModel)
+		require.NotNil(t, LookupDomesticOfficialTimePricing(proModel, PlatformDeepseek), "model=%q", proModel)
+	}
 }
 
 func TestCheckRestricted_DomesticDefaultPricingFallback(t *testing.T) {
@@ -736,7 +847,11 @@ func TestFillChannelGlobalPricingFallback_PrefersDomesticDefault(t *testing.T) {
 	fillChannelGlobalPricingFallback(ch, nil, models)
 	require.NotNil(t, models[0].Pricing)
 	require.NotNil(t, models[0].Pricing.InputPrice)
-	require.InDelta(t, 2.0e-6, *models[0].Pricing.InputPrice, 1e-12)
+	require.InDelta(t, 1.0e-6, *models[0].Pricing.InputPrice, 1e-12)
+	require.NotNil(t, models[0].Pricing.OutputPrice)
+	require.InDelta(t, 4.0e-6, *models[0].Pricing.OutputPrice, 1e-12)
+	require.NotNil(t, models[0].Pricing.CacheReadPrice)
+	require.InDelta(t, 0.02e-6, *models[0].Pricing.CacheReadPrice, 1e-12)
 	require.NotNil(t, models[0].Pricing.TimePricing)
 	require.Equal(t, PricingCurrencyCNY, models[0].Pricing.DisplayPricingCurrency())
 }
@@ -861,11 +976,11 @@ func TestCreateChannel_DomesticDefaultCNYExchangeRateOneAndLegacyCompat(t *testi
 	require.NoError(t, chRepo.Create(ctx, legacyCh))
 	require.Nil(t, legacyCh.DomesticCNYExchangeRate)
 
-	// Legacy lookup divides ¥2/M by 7.14 instead of 1.0.
+	// Legacy lookup divides ¥1/M by 7.14 instead of 1.0.
 	_, legacyCS, _, legacyGID := newDomesticPricingTestHarness(t, *legacyCh, PlatformDeepseek)
 	legacyPricing := legacyCS.GetChannelModelPricing(ctx, legacyGID, "deepseek-v4.1-flash")
 	require.NotNil(t, legacyPricing)
-	require.InDelta(t, ConvertCNYAmountToBalance(2.0e-6, DefaultDomesticCNYExchangeRate), *legacyPricing.InputPrice, 1e-12)
+	require.InDelta(t, ConvertCNYAmountToBalance(1.0e-6, DefaultDomesticCNYExchangeRate), *legacyPricing.InputPrice, 1e-12)
 	require.Equal(t, PricingCurrencyUSD, legacyPricing.DisplayPricingCurrency())
 
 	// Partial update of legacy channel preserves NULL rate.

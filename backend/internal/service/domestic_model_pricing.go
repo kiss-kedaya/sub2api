@@ -461,6 +461,27 @@ func LookupDomesticOfficialTimePricing(model, platform string) *ChannelTimePrici
 	}
 }
 
+func isDomesticDeepSeekFlashModel(m string) bool {
+	seg := m
+	if idx := strings.LastIndex(seg, "/"); idx >= 0 {
+		seg = seg[idx+1:]
+	}
+	for _, prefix := range []string{
+		"deepseek-v4.1-flash",
+		"deepseek-v4-1-flash",
+		"deepseek-v4-flash",
+		"deepseek-flash",
+	} {
+		if seg == prefix ||
+			strings.HasPrefix(seg, prefix+"-") ||
+			strings.HasPrefix(seg, prefix+":") ||
+			strings.HasPrefix(seg, prefix+"_") {
+			return true
+		}
+	}
+	return false
+}
+
 // LookupDomesticOfficialPricing returns canonical CNY pricing and official peak/valley rules
 // for mainstream domestic models (text, image, and video).
 // Returns (nil, false) for non-domestic or unrecognized models.
@@ -472,18 +493,14 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 
 	switch {
 	// ---- DeepSeek ----
-	case strings.Contains(m, "deepseek-v4.1-flash") ||
-		strings.Contains(m, "deepseek-v4-1-flash") ||
-		strings.Contains(m, "deepseek-v4-pro-0813") ||
-		strings.Contains(m, "deepseek-v4-flash-0731") ||
-		strings.Contains(m, "deepseek-v4-flash-vision"):
+	case isDomesticDeepSeekFlashModel(m):
 		return &DomesticOfficialPricingSpec{
 			Vendor:              "deepseek",
 			BillingMode:         BillingModeToken,
 			Currency:            PricingCurrencyCNY,
-			InputPrice:          domesticFloatPtr(2.0e-6),  // ¥2.0 / MTok
-			OutputPrice:         domesticFloatPtr(8.0e-6),  // ¥8.0 / MTok
-			CacheReadPrice:      domesticFloatPtr(0.04e-6), // ¥0.04 / MTok
+			InputPrice:          domesticFloatPtr(1.0e-6),  // ¥1.0 / MTok (off-peak base; 2x peak = ¥2.0)
+			OutputPrice:         domesticFloatPtr(4.0e-6),  // ¥4.0 / MTok (off-peak base; 2x peak = ¥8.0)
+			CacheReadPrice:      domesticFloatPtr(0.02e-6), // ¥0.02 / MTok (off-peak base; 2x peak = ¥0.04)
 			OfficialTimePricing: officialDeepSeekTimePricing(),
 		}, true
 	case strings.Contains(m, "deepseek-v4-pro"):
@@ -517,7 +534,7 @@ func LookupDomesticOfficialPricing(model string) (*DomesticOfficialPricingSpec, 
 			OfficialTimePricing: officialDeepSeekTimePricing(),
 		}, true
 	case strings.HasPrefix(m, "deepseek-") || strings.Contains(m, "/deepseek-"):
-		// deepseek-v4-flash and remaining deepseek-* variants
+		// Remaining deepseek-* variants
 		return &DomesticOfficialPricingSpec{
 			Vendor:              "deepseek",
 			BillingMode:         BillingModeToken,

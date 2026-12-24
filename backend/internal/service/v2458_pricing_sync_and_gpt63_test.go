@@ -172,12 +172,22 @@ func TestIssue1056_DomesticOfficialPricingOrderingAndRates(t *testing.T) {
 		{model: "minimax-m3", vendor: "minimax", inMTok: 4.2, outMTok: 16.8, cacheMTok: 0.84},
 		{model: "minimax-m2.7-highspeed", vendor: "minimax", inMTok: 4.2, outMTok: 16.8, cacheMTok: 0.84},
 		{model: "minimax-m2.5", vendor: "minimax", inMTok: 2.1, outMTok: 8.4, cacheMTok: 0.42},
-		// DeepSeek
-		{model: "deepseek-v4.1-flash", vendor: "deepseek", inMTok: 2.0, outMTok: 8.0, cacheMTok: 0.04},
-		{model: "deepseek-v4-pro-0813", vendor: "deepseek", inMTok: 2.0, outMTok: 8.0, cacheMTok: 0.04},
-		{model: "deepseek-v4-flash-0731", vendor: "deepseek", inMTok: 2.0, outMTok: 8.0, cacheMTok: 0.04},
+		// DeepSeek Flash (off-peak CNY base: ¥1.0 / ¥4.0 / ¥0.02 + 2.0x weekday peak -> ¥2.0 / ¥8.0 / ¥0.04)
+		{model: "deepseek-flash", vendor: "deepseek", inMTok: 1.0, outMTok: 4.0, cacheMTok: 0.02},
+		{model: "deepseek-v4-flash", vendor: "deepseek", inMTok: 1.0, outMTok: 4.0, cacheMTok: 0.02},
+		{model: "deepseek-v4.1-flash", vendor: "deepseek", inMTok: 1.0, outMTok: 4.0, cacheMTok: 0.02},
+		{model: "deepseek-v4.1-flash-1214", vendor: "deepseek", inMTok: 1.0, outMTok: 4.0, cacheMTok: 0.02},
+		{model: "deepseek-v4-flash-0731", vendor: "deepseek", inMTok: 1.0, outMTok: 4.0, cacheMTok: 0.02},
+		{model: "deepseek-v4-flash-vision", vendor: "deepseek", inMTok: 1.0, outMTok: 4.0, cacheMTok: 0.02},
+		// DeepSeek Pro (off-peak CNY base: ¥4.5 / ¥13.5 / ¥0.15 + 2.0x weekday peak)
 		{model: "deepseek-v4-pro", vendor: "deepseek", inMTok: 4.5, outMTok: 13.5, cacheMTok: 0.15},
-		{model: "deepseek-v4-flash", vendor: "deepseek", inMTok: 1.5, outMTok: 4.5, cacheMTok: 0.05},
+		{model: "deepseek-v4-pro-0813", vendor: "deepseek", inMTok: 4.5, outMTok: 13.5, cacheMTok: 0.15},
+		// DeepSeek non-Flash legacy/other branches remain unchanged
+		{model: "deepseek-reasoner", vendor: "deepseek", inMTok: 4.0, outMTok: 16.0, cacheMTok: 1.0},
+		{model: "deepseek-r1", vendor: "deepseek", inMTok: 4.0, outMTok: 16.0, cacheMTok: 1.0},
+		{model: "deepseek-chat", vendor: "deepseek", inMTok: 2.0, outMTok: 8.0, cacheMTok: 0.2},
+		{model: "deepseek-v3", vendor: "deepseek", inMTok: 2.0, outMTok: 8.0, cacheMTok: 0.2},
+		{model: "deepseek-coder", vendor: "deepseek", inMTok: 1.5, outMTok: 4.5, cacheMTok: 0.05},
 	}
 
 	for _, tc := range cases {
@@ -189,14 +199,32 @@ func TestIssue1056_DomesticOfficialPricingOrderingAndRates(t *testing.T) {
 		require.NotNil(t, spec.InputPrice, tc.model)
 		require.NotNil(t, spec.OutputPrice, tc.model)
 		require.NotNil(t, spec.CacheReadPrice, tc.model)
+		require.Nil(t, spec.CacheWritePrice, tc.model)
 		require.InDelta(t, tc.inMTok*1e-6, *spec.InputPrice, 1e-12, tc.model)
 		require.InDelta(t, tc.outMTok*1e-6, *spec.OutputPrice, 1e-12, tc.model)
 		require.InDelta(t, tc.cacheMTok*1e-6, *spec.CacheReadPrice, 1e-12, tc.model)
+		if tc.vendor == PlatformDeepseek {
+			require.NotNil(t, spec.OfficialTimePricing, tc.model)
+			require.Equal(t, "Asia/Shanghai", spec.OfficialTimePricing.Timezone, tc.model)
+			require.True(t, spec.OfficialTimePricing.WeekdaysOnly, tc.model)
+			require.Len(t, spec.OfficialTimePricing.Periods, 2, tc.model)
+			for _, period := range spec.OfficialTimePricing.Periods {
+				require.InDelta(t, 2.0, period.Multiplier, 1e-12, tc.model)
+			}
+		}
 	}
 
 	// k3.1-pro* is USD-priced and must NOT be in the CNY catalog.
 	_, ok := LookupDomesticOfficialPricing("k3.1-pro")
 	require.False(t, ok)
+
+	// Unrelated models containing "deepseek-flash" without a slash boundary must not match.
+	_, ok = LookupDomesticOfficialPricing("not-deepseek-flash")
+	require.False(t, ok)
+	// Non-Flash deepseek-* names sharing a prefix without delimiter must not be captured by Flash.
+	flashXSpec, ok := LookupDomesticOfficialPricing("deepseek-flashx")
+	require.True(t, ok)
+	require.InDelta(t, 1.5e-6, *flashXSpec.InputPrice, 1e-12)
 }
 
 func TestIssue1056_ChannelSupportedModelsConvertsCNYToBalanceUnits(t *testing.T) {
