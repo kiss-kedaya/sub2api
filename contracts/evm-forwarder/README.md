@@ -221,3 +221,82 @@ forge verify-contract \
    - Send a tiny amount of USDT and native gas to `dep`.
    - Trigger `sweepERC20(salt, usdt)` and `sweepNative(salt)` from `operator` and confirm 100% arrives at `TREASURY_ADDRESS`.
 10. **Verify contracts on Sourcify** before enabling `EVMForwarderConfig` in production backend settings.
+
+---
+
+## Mode 3 v2: Full Upgradeable Edition (Permanent Deposit Addresses)
+
+> **v1 (`src/KedayaDepositHub.sol`) is frozen and live in production — NEVER modify v1.** Mode 3 v2 lives in dedicated files alongside v1:
+> - `src/KedayaDepositReceiverV2.sol` — zero-storage, zero-`delegatecall`, **zero-constructor-arg** receiver (`HUB = msg.sender` bound to the permanent proxy; dynamically reads `IKedayaTreasurySource(HUB).treasury()` on every flush).
+> - `src/KedayaDepositHubProxy.sol` — minimal self-contained EIP-1967 proxy (185 B runtime, zero public admin functions, zero external deps).
+> - `src/KedayaDepositHubV2.sol` — hardened UUPS implementation using ERC-7201 namespaced storage (`kedaya.storage.DepositHubV2`, `uint256[40] __gap`), constructor `_disableInitializers()`, full v1 sweep/view/event/salt ABI parity, and strict two-step timelocked governance.
+> - `script/DeployV2.s.sol` — deterministic CREATE2 multi-chain deployment + fail-closed post-deploy verifier (`DeployKedayaDepositHubV2` + `HubV2DeployVerifier`).
+
+### Why Deposit Addresses Are Permanent Forever in v2
+
+```text
+initCode     = KedayaDepositReceiverV2.creationCode        // ZERO constructor args!
+initCodeHash = keccak256(initCode)                         // constant across all upgrades & treasuries
+depositAddr  = keccak256(0xff || hubProxy || salt || initCodeHash)[12:]
+```
+
+Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the permanent `KedayaDepositHubProxy` address, user deposit addresses (both counterfactual and already-deployed) **never change** across unlimited UUPS logic upgrades (`v2 -> v3 -> ...`) or cold-wallet treasury rotations.
+
+### v2 Governance & Security Invariants
+
+1. **Zero un-timelocked sensitive setters**: No `upgradeToAndCall` or `setTreasury` exists. Treasury rotations (`scheduleTreasuryChange` -> `executeTreasuryChange`), UUPS upgrades pinned by `keccak256(initData)` (`scheduleUpgrade` -> `executeUpgrade`), and governance delay changes (`scheduleGovernanceDelay` -> `executeGovernanceDelay`) all enforce the full `governanceDelay()` timelock (`<= 30 days`, default `48 hours`).
+2. **One-way bootstrap ratchet**: `increaseGovernanceDelay(newDelay)` raises `governanceDelay` immediately (`newDelay > currentDelay && newDelay <= 30 days`) and clears any stale pending delay reduction.
+3. **Cold-treasury emergency veto**: Active `treasury` (in addition to `owner`) can immediately call `cancelTreasuryChange()`, `cancelUpgrade()`, and `cancelGovernanceDelay()` — as well as all 4 `rescue*` functions — even while the hub is paused, without gaining any `onlyOwner` or `onlyOperator` privilege.
+4. **Storage isolation**:
+   - EIP-1967 implementation slot: `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`
+   - ERC-7201 V2 storage root (`kedaya.storage.DepositHubV2`): `0x8724ca3c3f506297f6b5ad45d92eb1506100d960834ba1bce4b27b69cd3e5600`
+
+### Additional v2 View & Governance Selectors
+
+| Function | 4-Byte Selector | Access |
+| --- | --- | --- |
+| `hubVersion()` | `0x22bc6087` | `pure` (`2`) |
+| `implementation()` | `0x5c60da1b` | `view` |
+| `governanceDelay()` | `0xbba32939` | `view` |
+| `pendingTreasury()` | `0x2ed6b75d` | `view` |
+| `treasuryEffectiveAt()` | `0x4a1fbd12` | `view` |
+| `pendingImplementation()` | `0x396f7b23` | `view` |
+| `pendingUpgradeCallHash()` | `0xd7086fbc` | `view` |
+| `upgradeEffectiveAt()` | `0xfd4728af` | `view` |
+| `pendingGovernanceDelay()` | `0x371f4fb6` | `view` |
+| `governanceDelayPending()` | `0x3a1cd85d` | `view` |
+| `governanceDelayEffectiveAt()` | `0xd80329b2` | `view` |
+| `proxiableUUID()` | `0x52d1902d` | `view` (`onlyNotDelegated`) |
+| `cancelOwnershipTransfer()` | `0x23452b9c` | `onlyOwner` |
+| `scheduleTreasuryChange(address)` | `0xaff2e442` | `onlyOwner` |
+| `cancelTreasuryChange()` | `0xb3165ed2` | `onlyOwnerOrTreasury` |
+| `executeTreasuryChange()` | `0x9e5a5906` | `onlyOwner` (`nonReentrant`) |
+| `scheduleUpgrade(address,bytes32)` | `0x506cd1a5` | `onlyOwner` (`onlyProxy`) |
+| `cancelUpgrade()` | `0x55f29166` | `onlyOwnerOrTreasury` (`onlyProxy`) |
+| `executeUpgrade(bytes)` | `0xb9ff0a39` | `onlyOwner` (`onlyProxy`, `nonReentrant`) |
+| `scheduleGovernanceDelay(uint64)` | `0xe9ab944e` | `onlyOwner` |
+| `cancelGovernanceDelay()` | `0x899e9c4c` | `onlyOwnerOrTreasury` |
+| `executeGovernanceDelay()` | `0x920ddc96` | `onlyOwner` (`nonReentrant`) |
+| `increaseGovernanceDelay(uint64)` | `0x0cd3ecbc` | `onlyOwner` |
+
+### Deploying Mode 3 v2 Deterministically
+
+```bash
+cd contracts/evm-forwarder
+
+# Chain 1 (dry-run without --broadcast first):
+TREASURY_ADDRESS=0xYourColdTreasuryAddress \
+INITIAL_OWNER=0xYourColdOwnerAddress \
+INITIAL_GOVERNANCE_DELAY=172800 \
+forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
+  --rpc-url <RPC_URL> --broadcast --keystore <DISPOSABLE_DEPLOYER_KEYSTORE>
+
+# Chains 2..N (pin both impl and proxy addresses to Chain 1):
+TREASURY_ADDRESS=0xYourColdTreasuryAddress \
+INITIAL_OWNER=0xYourColdOwnerAddress \
+INITIAL_GOVERNANCE_DELAY=172800 \
+EXPECTED_IMPL_ADDRESS=<CHAIN1_IMPL_ADDRESS> \
+EXPECTED_HUB_ADDRESS=<CHAIN1_PROXY_ADDRESS> \
+forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
+  --rpc-url <RPC_URL> --broadcast --keystore <DISPOSABLE_DEPLOYER_KEYSTORE>
+```
