@@ -19,7 +19,7 @@ func TestToSubsiteSelfOperatedAccountDTO_NormalizesNonPositiveLoadFactor(t *test
 		LoadFactor:  &zero,
 	}, nil, false)
 	require.NotNil(t, zeroDTO.Account)
-	require.Nil(t, zeroDTO.Account.LoadFactor)
+	require.Nil(t, zeroDTO.LoadFactor)
 
 	negDTO := toSubsiteSelfOperatedAccountDTO(&service.Account{
 		ID:          2,
@@ -28,7 +28,7 @@ func TestToSubsiteSelfOperatedAccountDTO_NormalizesNonPositiveLoadFactor(t *test
 		LoadFactor:  &neg,
 	}, nil, false)
 	require.NotNil(t, negDTO.Account)
-	require.Nil(t, negDTO.Account.LoadFactor)
+	require.Nil(t, negDTO.LoadFactor)
 
 	posDTO := toSubsiteSelfOperatedAccountDTO(&service.Account{
 		ID:          3,
@@ -37,6 +37,6 @@ func TestToSubsiteSelfOperatedAccountDTO_NormalizesNonPositiveLoadFactor(t *test
 		LoadFactor:  &pos,
 	}, nil, false)
 	require.NotNil(t, posDTO.Account)
-	require.NotNil(t, posDTO.Account.LoadFactor)
-	require.Equal(t, 18, *posDTO.Account.LoadFactor)
+	require.NotNil(t, posDTO.LoadFactor)
+	require.Equal(t, 18, *posDTO.LoadFactor)
 }
