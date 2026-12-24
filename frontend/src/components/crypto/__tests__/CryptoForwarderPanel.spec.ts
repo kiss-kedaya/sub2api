@@ -22,6 +22,7 @@ vi.mock('@/stores/app', () => ({
 }))
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
+    locale: { value: 'zh' },
     t: (key: string, params?: Record<string, unknown>) =>
       params ? `${key}:${JSON.stringify(params)}` : key
   })
@@ -140,6 +141,7 @@ let currentStatus: EVMForwarderStatus
 let currentConfigChains: string[] | undefined
 let currentConfigHubs: Record<string, string>
 let currentConfigAllowedTokens: Record<string, string[]> | undefined
+let currentConfigDestinationLock: Record<string, unknown> | undefined
 let currentConfigRetiredHubs: Array<{
   treasury: string
   hub_addresses: Record<string, string>
@@ -159,6 +161,7 @@ beforeEach(() => {
   currentConfigChains = undefined
   currentConfigHubs = { bsc: HUB_BSC }
   currentConfigAllowedTokens = { bsc: [TOKEN_USDT_BSC] }
+  currentConfigDestinationLock = undefined
   currentConfigRetiredHubs = undefined
 
   mocks.get.mockImplementation(async (path: string) => {
@@ -168,11 +171,24 @@ beforeEach(() => {
     if (path.endsWith('/security/status')) {
       return { data: { enabled: true, feature_enabled: true, can_setup: true, read_only: false } }
     }
+    if (path.endsWith('/signer/risk-notice')) {
+      return {
+        data: {
+          data: {
+            points: { zh: ['risk-1'], en: ['risk-1'] },
+            phrases: { zh: '我已核对并确认风险', en: 'I verified and accept the risk' },
+            display_once: true,
+            schemes: []
+          }
+        }
+      }
+    }
     if (path.endsWith('/admin/crypto/config')) {
       return {
         data: {
           data: {
             ...(currentConfigChains !== undefined ? { chains: currentConfigChains } : {}),
+            ...(currentConfigDestinationLock ? { sweep_destination_lock: currentConfigDestinationLock } : {}),
             evm_forwarder: {
               enabled: currentStatus.enabled,
               treasury: currentStatus.treasury,
@@ -191,6 +207,9 @@ beforeEach(() => {
   mocks.post.mockImplementation(async (path: string) => {
     if (path.endsWith('/security/verify')) return grantResponse()
     if (path.endsWith('/security/operation-intent')) return { data: { accepted: true } }
+    if (path.endsWith('/signer/sweep-destination')) {
+      return { data: { data: { saved: true, applied: true, changed: true, locked: true, lock_created: false } } }
+    }
     return { data: {} }
   })
 
@@ -500,7 +519,8 @@ describe('CryptoForwarderPanel', () => {
     expect(wrapper.find('[data-testid="forwarder-config-hubs-error"]').exists()).toBe(false)
     expect(saveBtn().attributes('disabled')).toBeUndefined()
 
-    // Also works when enabledChains is passed directly as a prop from parent config
+    // Also works when enabledChains is passed directly as a prop and persisted config omits chains
+    currentConfigChains = undefined
     const propWrapper = renderPanel({ enabledChains: ['bsc', 'arbitrum', 'solana'] })
     await flushPromises()
     await propWrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
@@ -745,5 +765,126 @@ describe('CryptoForwarderPanel', () => {
     await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
     await flushPromises()
     expect(wrapper.find('[data-testid="crypto-forwarder-panel"]').exists()).toBe(false)
+  })
+
+  it('disables draft inputs until initial config read resolves so allowed_tokens cannot be wiped by early edits', async () => {
+    let resolveConfig!: (val: unknown) => void
+    const pendingConfig = new Promise((resolve) => {
+      resolveConfig = resolve
+    })
+    mocks.get.mockImplementation(async (path: string) => {
+      if (path.endsWith('/forwarder/status')) return { data: { data: currentStatus } }
+      if (path.endsWith('/admin/crypto/config')) return pendingConfig
+      return { data: {} }
+    })
+
+    const wrapper = renderPanel({ enabledChains: ['bsc'] })
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+
+    // While configLoading is in flight, form inputs are disabled and edits are ignored.
+    expect(wrapper.find('[data-testid="forwarder-config-loading-draft"]').exists()).toBe(true)
+    expect((wrapper.get('[data-testid="forwarder-config-treasury"]').element as HTMLInputElement).disabled).toBe(true)
+    expect((wrapper.get('[data-testid="forwarder-config-save"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    resolveConfig({
+      data: {
+        data: {
+          chains: ['bsc'],
+          evm_forwarder: {
+            enabled: true,
+            treasury: TREASURY_ADDR,
+            init_code_hash: VALID_INIT_CODE_HASH,
+            hub_addresses: { bsc: HUB_BSC },
+            allowed_tokens: { bsc: [TOKEN_USDT_BSC, TOKEN_USDC_BSC] }
+          }
+        }
+      }
+    })
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="forwarder-config-treasury"]').element as HTMLInputElement).disabled).toBe(false)
+    expect(wrapper.get('[data-testid="forwarder-allowed-tokens-list-bsc"]').text()).toContain(TOKEN_USDT_BSC)
+    expect(wrapper.get('[data-testid="forwarder-allowed-tokens-list-bsc"]').text()).toContain(TOKEN_USDC_BSC)
+  })
+
+  it('prefers freshly loaded persisted chains over stale parent enabledChains prop for validation', async () => {
+    currentConfigChains = ['bsc']
+    currentConfigHubs = { bsc: HUB_BSC }
+
+    // Parent prop still lists polygon, but persisted config loaded only bsc -> Save must stay valid.
+    const wrapper = renderPanel({ enabledChains: ['bsc', 'polygon'] })
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="forwarder-config-hubs-error"]').exists()).toBe(false)
+    expect((wrapper.get('[data-testid="forwarder-config-save"]').element as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('routes protected forwarder updates through dedicated /signer/sweep-destination dialog when sweep_destination_lock is active', async () => {
+    currentConfigChains = ['bsc']
+    currentConfigHubs = { bsc: HUB_BSC }
+    currentConfigDestinationLock = { evm: TREASURY_ADDR, locked_at: '2026-12-01T00:00:00Z' }
+
+    const wrapper = renderPanel({ enabledChains: ['bsc'] })
+    await flushPromises()
+    await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="forwarder-config-destination-locked-note"]').exists()).toBe(true)
+
+    const newTreasury = '0x7777777777777777777777777777777777777777'
+    await wrapper.get('[data-testid="forwarder-config-treasury"]').setValue(newTreasury)
+    await wrapper.get('[data-testid="forwarder-config-form"]').trigger('submit')
+    await flushPromises()
+
+    // Dedicated sweep-destination dialog opens with verbatim risk phrase from backend.
+    expect(wrapper.find('[data-testid="forwarder-sweep-lock-form"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="forwarder-sweep-lock-expected-phrase"]').text()).toBe('我已核对并确认风险')
+
+    // Fill risk phrase, check acknowledge, enter 6-digit TOTP, submit.
+    await wrapper.get('[data-testid="forwarder-sweep-lock-phrase-input"]').setValue('我已核对并确认风险')
+    const ackEl = wrapper.get('[data-testid="forwarder-sweep-lock-ack"]')
+    await ackEl.trigger('click')
+    // Ensure checkbox v-model updates across Nuxt UI stub/input variants
+    const checkboxInput = ackEl.find('input[type="checkbox"]')
+    if (checkboxInput.exists() && !(checkboxInput.element as HTMLInputElement).checked) {
+      await checkboxInput.setValue(true)
+    }
+    const totpInputs = wrapper.findAll('#forwarder-sweep-lock-totp input, [id^="forwarder-sweep-lock-totp"] input')
+    if (totpInputs.length === 6) {
+      for (let i = 0; i < 6; i++) {
+        await totpInputs[i].setValue(String(i + 1))
+      }
+    } else {
+      await wrapper.get('#forwarder-sweep-lock-totp').setValue('123456')
+    }
+    await flushPromises()
+
+    await wrapper.get('[data-testid="forwarder-sweep-lock-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(mocks.put).not.toHaveBeenCalled()
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/admin/crypto/security/operation-intent',
+      { action: 'forwarder_config_change' },
+      expect.any(Object)
+    )
+    expect(mocks.post).toHaveBeenCalledWith(
+      '/admin/crypto/signer/sweep-destination',
+      expect.objectContaining({
+        totp_code: '123456',
+        risk_phrase: '我已核对并确认风险',
+        acknowledge_risk: true,
+        evm_forwarder: expect.objectContaining({
+          enabled: true,
+          treasury: newTreasury,
+          init_code_hash: VALID_INIT_CODE_HASH,
+          hub_addresses: { bsc: HUB_BSC }
+        })
+      }),
+      expect.any(Object)
+    )
   })
 })

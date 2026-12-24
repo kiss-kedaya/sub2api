@@ -69,6 +69,28 @@ type ForwarderRuntime struct {
 	lastNonce    map[string]uint64
 	hasLastNonce map[string]bool
 	inFlightFees map[string]map[uint64]*big.Int // chain -> nonce -> reserved fee wei
+	hydrated     map[string]bool                // chain -> persisted sweep_pending reservations hydrated
+}
+
+func (r *ForwarderRuntime) isHydrated(chain string) bool {
+	if r == nil {
+		return true
+	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	return r.hydrated[chain]
+}
+
+func (r *ForwarderRuntime) markHydrated(chain string) {
+	if r == nil {
+		return
+	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if r.hydrated == nil {
+		r.hydrated = make(map[string]bool)
+	}
+	r.hydrated[chain] = true
 }
 
 func (r *ForwarderRuntime) maxInFlight() int {
@@ -612,11 +634,18 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 			// Skip releaseStaleTransaction on the turn a replacement hash was
 			// just signed so a freshly bumped tx is broadcast/observed first.
 			if job.Status == "sweep_pending" && job.SweepHash == beforeHash {
+				staleNonce, hasStaleNonce := uint64(0), false
+				if parsed, parseErr := strconv.ParseUint(job.SweepNonce, 10, 64); parseErr == nil {
+					staleNonce, hasStaleNonce = parsed, true
+				}
 				released, err := e.releaseStaleTransaction(ctx, pool, job, false, true)
 				if err != nil {
 					return pendingError(job, atStep(StepReceipt, err))
 				}
 				if released {
+					if hasStaleNonce {
+						e.forwarder.releaseInFlight(job.Chain, staleNonce)
+					}
 					return job.outcome(), nil
 				}
 			}
@@ -759,6 +788,9 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 	confirmed, err := pool.ConfirmedNonce(ctx, opAddr.Hex())
 	if err != nil {
 		return false, atStep(StepNonce, err)
+	}
+	if err := e.hydrateForwarderInFlightLocked(ctx, job.Chain, opAddr, confirmed); err != nil {
+		return false, atStep(StepPersist, err)
 	}
 	inFlightCount, reservedFees := e.forwarder.pruneAndCountInFlightLocked(job.Chain, confirmed)
 	if inFlightCount >= e.forwarder.maxInFlight() {
@@ -1066,6 +1098,14 @@ func (e *Executor) refreshUnderpricedForwarderSweep(
 	if err != nil || confirmed > nonce {
 		return nil
 	}
+	if err := e.hydrateForwarderInFlightLocked(ctx, j.Chain, opAddr, confirmed); err != nil {
+		return err
+	}
+	e.forwarder.pruneAndCountInFlightLocked(j.Chain, confirmed)
+	e.forwarder.recordNonceLocked(j.Chain, nonce)
+	if existingFee := signedForwarderMaxFee(j.Chain, j.SweepRaw, ForwarderEffectiveGasBudget(e.config, j.Chain)); existingFee != nil && existingFee.Sign() > 0 {
+		e.forwarder.reserveInFlightLocked(j.Chain, nonce, existingFee)
+	}
 	quote, err := pool.EIP1559FeeQuote(ctx)
 	if err != nil {
 		return nil
@@ -1226,6 +1266,72 @@ func (e *Executor) verifyForwarderReceiptLogs(
 		return nil, false, "", errNotCanonical
 	}
 	return e.verifyForwarderParsedLogs(e.isNativeSweep(job.Chain, job.Token), receipt.Logs, job, meta)
+}
+
+// signedForwarderMaxFee computes the worst-case native fee wei (feeCap * gasLimit + L1 reserve)
+// encoded in a persisted signed forwarder transaction, falling back conservatively when unreadable.
+func signedForwarderMaxFee(chain, raw string, fallback *big.Int) *big.Int {
+	encoded, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(raw), "0x"))
+	if err == nil && len(encoded) > 0 {
+		var tx types.Transaction
+		if err := tx.UnmarshalBinary(encoded); err == nil && tx.Gas() > 0 && tx.GasFeeCap() != nil && tx.GasFeeCap().Sign() > 0 {
+			fee := new(big.Int).Mul(tx.GasFeeCap(), new(big.Int).SetUint64(tx.Gas()))
+			if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+				fee.Add(fee, l1)
+			}
+			return fee
+		}
+	}
+	if fallback != nil && fallback.Sign() > 0 {
+		return new(big.Int).Set(fallback)
+	}
+	return new(big.Int)
+}
+
+// hydrateForwarderInFlightLocked restores unconfirmed operator sweep_pending
+// nonces and fee reservations from sweep_records after a restart or config
+// reload so MaxInFlight and operator balance guards stay accurate immediately.
+// Caller must hold e.forwarder.lockChain(chain).
+func (e *Executor) hydrateForwarderInFlightLocked(ctx context.Context, chain string, opAddr common.Address, confirmed uint64) error {
+	if e == nil || e.forwarder == nil || e.forwarder.isHydrated(chain) {
+		return nil
+	}
+	if q := e.queries(); q != nil {
+		rows, err := q.QueryContext(ctx,
+			`SELECT sweep_nonce, COALESCE(sweep_raw_tx, '')
+			   FROM sweep_records
+			  WHERE chain = $1
+			    AND job_version = 1
+			    AND status = 'sweep_pending'
+			    AND lower(gas_payer) = lower($2)
+			    AND sweep_nonce ~ '^[0-9]+$'`,
+			chain, opAddr.Hex())
+		if err != nil {
+			return &persistenceError{err}
+		}
+		defer func() { _ = rows.Close() }()
+		fallbackFee := ForwarderEffectiveGasBudget(e.config, chain)
+		for rows.Next() {
+			var nonceStr, rawTx string
+			if err := rows.Scan(&nonceStr, &rawTx); err != nil {
+				return &persistenceError{err}
+			}
+			nonce, err := strconv.ParseUint(nonceStr, 10, 64)
+			if err != nil || nonce < confirmed {
+				continue
+			}
+			e.forwarder.recordNonceLocked(chain, nonce)
+			fee := signedForwarderMaxFee(chain, rawTx, fallbackFee)
+			if fee.Sign() > 0 {
+				e.forwarder.reserveInFlightLocked(chain, nonce, fee)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return &persistenceError{err}
+		}
+	}
+	e.forwarder.markHydrated(chain)
+	return nil
 }
 
 // nextForwarderOperatorNonceLocked computes the collision-free operator nonce as

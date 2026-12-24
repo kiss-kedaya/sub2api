@@ -138,6 +138,48 @@ func EVMForwarderProtectedFieldsEqual(a, b *EVMForwarderConfig) bool {
 		retiredForwarderHubsEqual(aRetired, bRetired)
 }
 
+func evmAllowedTokensEqual(a, b *EVMForwarderConfig) bool {
+	var ma, mb map[string][]string
+	if a != nil {
+		ma = a.AllowedTokens
+	}
+	if b != nil {
+		mb = b.AllowedTokens
+	}
+	norm := func(src map[string][]string) map[string]map[string]struct{} {
+		out := make(map[string]map[string]struct{}, len(src))
+		for k, list := range src {
+			chain := strings.ToLower(strings.TrimSpace(k))
+			set := make(map[string]struct{}, len(list))
+			for _, raw := range list {
+				if addr := strings.ToLower(strings.TrimSpace(raw)); addr != "" {
+					set[addr] = struct{}{}
+				}
+			}
+			if len(set) > 0 {
+				out[chain] = set
+			}
+		}
+		return out
+	}
+	na, nb := norm(ma), norm(mb)
+	if len(na) != len(nb) {
+		return false
+	}
+	for chain, setA := range na {
+		setB, ok := nb[chain]
+		if !ok || len(setA) != len(setB) {
+			return false
+		}
+		for addr := range setA {
+			if _, exists := setB[addr]; !exists {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // EnforceSweepDestinationLock reports ErrSweepDestinationLocked when cfg would
 // not persist the pinned destination (or pinned Mode 3 EVMForwarder fields).
 // It is called on the normal config save path and at sweep execution time.
@@ -463,6 +505,8 @@ func UpdateSweepDestination(ctx context.Context, store SettingStore, update Swee
 	lock := existing.SweepDestinationLock
 	destMatchesLock := lock.Active() && lock.Destination().Equal(current)
 	fwdChanged := !EVMForwarderProtectedFieldsEqual(existing.EVMForwarder, next.EVMForwarder)
+	fwdTokensChanged := !evmAllowedTokensEqual(existing.EVMForwarder, next.EVMForwarder)
+	anyChanged := !previous.Equal(current) || fwdChanged || fwdTokensChanged
 	fwdMatchesLock := true
 	if update.EVMForwarder != nil {
 		if lock == nil || !lock.hasForwarderPin() {
@@ -484,20 +528,19 @@ func UpdateSweepDestination(ctx context.Context, store SettingStore, update Swee
 
 	// Re-submitting the currently pinned destination/forwarder must be a no-op:
 	// console retries and double-clicks must not move the audit timestamp.
-	if lockMatches && previous.Equal(current) && !fwdChanged {
+	if lockMatches && !anyChanged {
 		return &SweepDestinationChange{Previous: previous, Current: current, Lock: lock}, nil
 	}
 
-	// The destination did not move, but the settings row drifted from the lock
-	// (only possible through a direct database edit): repair the row and keep
-	// the original lock timestamp/owner.
+	// Protected fields still match the lock (e.g. token-only update or repairing
+	// a DB drift): persist the row without moving the lock timestamp/owner.
 	if lockMatches {
 		next.SweepDestinationLock = lock
 		if err := SaveConfigIfUnchanged(ctx, store, next, expected); err != nil {
 			return nil, err
 		}
 		return &SweepDestinationChange{
-			Changed: !previous.Equal(current) || fwdChanged, Previous: previous, Current: current, Lock: lock,
+			Changed: anyChanged, Previous: previous, Current: current, Lock: lock,
 		}, nil
 	}
 
@@ -527,7 +570,7 @@ func UpdateSweepDestination(ctx context.Context, store SettingStore, update Swee
 		return nil, err
 	}
 	return &SweepDestinationChange{
-		Changed:     !previous.Equal(current) || fwdChanged,
+		Changed:     anyChanged,
 		Locked:      true,
 		LockCreated: !lock.Active(),
 		Previous:    previous,

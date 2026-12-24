@@ -484,3 +484,50 @@ func TestSweepDestinationLockProtectsEVMForwarderFields(t *testing.T) {
 	require.NoError(t, envDriven.EnforceSweepDestinationLock())
 	require.NoError(t, EnforceSweepDestinationLockForUpdate(store.config(t), envDriven))
 }
+
+func TestUpdateSweepDestinationAllowedTokensOnlyPersistsWithoutMovingLock(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	const (
+		treasury = "0x1111111111111111111111111111111111111111"
+		hub      = "0x2222222222222222222222222222222222222222"
+		initHash = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		usdt     = "0x55d398326f99059ff775485246999027b3197955"
+		usdc     = "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d"
+	)
+	lockedAt := time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)
+	store := newSweepDestinationStore(t, CryptoConfig{
+		Enabled:      true,
+		Chains:       []string{ChainBSC},
+		HotWalletEVM: treasury,
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:       true,
+			Treasury:      treasury,
+			InitCodeHash:  initHash,
+			HubAddresses:  map[string]string{ChainBSC: hub},
+			AllowedTokens: map[string][]string{ChainBSC: {usdt}},
+		},
+	})
+	_, _, err := PinSweepDestinationLock(t.Context(), store, 41, lockedAt)
+	require.NoError(t, err)
+	writesBefore := store.writes
+
+	// Changing only AllowedTokens while protected fields match the lock MUST persist
+	// and report Changed=true without moving LockedAt.
+	change, err := UpdateSweepDestination(t.Context(), store, SweepDestinationUpdate{
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:       true,
+			Treasury:      treasury,
+			InitCodeHash:  initHash,
+			HubAddresses:  map[string]string{ChainBSC: hub},
+			AllowedTokens: map[string][]string{ChainBSC: {usdt, usdc}},
+		},
+		ActorUserID: 42,
+		Now:         lockedAt.Add(3 * time.Hour),
+	})
+	require.NoError(t, err)
+	require.True(t, change.Changed)
+	require.Equal(t, writesBefore+1, store.writes)
+	stored := store.config(t)
+	require.Equal(t, []string{usdt, usdc}, stored.EVMForwarder.AllowedTokens[ChainBSC])
+	require.Equal(t, lockedAt, stored.SweepDestinationLock.LockedAt)
+}

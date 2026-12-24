@@ -67,6 +67,9 @@ func (h *CryptoHandler) AdminUpdateSweepDestination(c *gin.Context) {
 		response.Error(c, http.StatusServiceUnavailable, "crypto configuration unavailable")
 		return
 	}
+	if request.EVMForwarder != nil && !h.notifyWalletAction(c, "forwarder_config_change", "verified") {
+		return
+	}
 	change, err := cryptopay.UpdateSweepDestination(c.Request.Context(), h.store, cryptopay.SweepDestinationUpdate{
 		HotWalletEVM:    request.HotWalletEVM,
 		HotWalletSolana: request.HotWalletSolana,

@@ -318,6 +318,8 @@ func TestForwarderERC20SweepSkipsShareBAndGasTopUpAndVerifiesLogs(t *testing.T) 
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(77)))
 	mock.ExpectQuery(`SELECT EXISTS`).
 		WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}))
 	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).
 		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).
@@ -392,6 +394,7 @@ func TestForwarderRefusesMarkSweptWhenTransferLogMissing(t *testing.T) {
 
 	mock.ExpectQuery(`INSERT INTO sweep_records`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(88)))
 	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}))
 	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -462,6 +465,7 @@ func TestForwarderNativeSweepVerifiesDepositSweptNativeEvent(t *testing.T) {
 
 	mock.ExpectQuery(`INSERT INTO sweep_records`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(99)))
 	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}))
 	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -925,6 +929,7 @@ func TestForwarderRetiredHubSweepRoutesToRetiredTreasury(t *testing.T) {
 		WithArgs("bsc", childV1.Hex(), treasuryV1.Hex(), strings.ToLower(token.Hex()), "5", amount.String(), 6, int64(idx), "3").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(201)))
 	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}))
 	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1069,6 +1074,7 @@ func TestForwarderEIP1559EthereumGasBudgetAndFeeSplit(t *testing.T) {
 
 	mock.ExpectQuery(`INSERT INTO sweep_records`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(301)))
 	mock.ExpectQuery(`SELECT EXISTS`).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	mock.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}))
 	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1))
@@ -1177,6 +1183,7 @@ func TestForwarderInFlightCapFeeReservationAndPreBroadcastRollback(t *testing.T)
 		PlanEntry: PlanEntry{Chain: "bsc", Address: child.Hex(), DerivationIndex: 1, Token: token.Hex(), RawAmount: big.NewInt(1000)},
 		ID:        401, Version: 1, Status: "planned", Destination: treasury.Hex(), Confirmations: 3,
 	}
+	mock.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}))
 	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1)) // persist sweep_pending
 	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1)) // rollback to planned!
@@ -1223,5 +1230,221 @@ func TestForwarderInFlightCapFeeReservationAndPreBroadcastRollback(t *testing.T)
 	_, prepErr = exec.prepareAndBroadcastForwarderSweep(t.Context(), pool, job3, meta, opSigner.Address(), calldata)
 	require.ErrorIs(t, prepErr, errGasPayerUnderfunded)
 
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestForwarderRestartHydratesPendingInFlightCapAndFeeReservations(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	token := common.HexToAddress("0x55d398326f99059ff775485246999027b3197955")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-receiver-hydrate-v1"))
+	salt := forwarder.SaltFromIndex(1)
+	child := forwarder.PredictDepositAddress(hub, salt, initHash)
+
+	opSigner, err := forwarder.NewOperatorSignerFromHex(fwdTestOperatorKey, map[int64][]common.Address{56: {hub}})
+	require.NoError(t, err)
+	defer opSigner.Close()
+
+	calldata, err := forwarder.EncodeSweepERC20(salt, token)
+	require.NoError(t, err)
+	meta := &ForwarderMeta{Salt: salt, Hub: hub, InitCodeHash: initHash, Treasury: treasury}
+
+	// Build two persisted signed transactions (nonces 5 and 6) costing 0.00025 BNB each.
+	feeCap := big.NewInt(1_000_000_000) // 1 gwei * 250,000 = 0.00025 BNB
+	raw5, _, err := opSigner.SignHubCall(forwarder.HubCallRequest{
+		ChainID: 56, To: hub, Data: calldata, Nonce: 5, GasLimit: 250_000, GasTipCap: feeCap, GasFeeCap: feeCap,
+	})
+	require.NoError(t, err)
+	raw6, _, err := opSigner.SignHubCall(forwarder.HubCallRequest{
+		ChainID: 56, To: hub, Data: calldata, Nonce: 6, GasLimit: 250_000, GasTipCap: feeCap, GasFeeCap: feeCap,
+	})
+	require.NoError(t, err)
+
+	operatorBal := big.NewInt(500_000_000_000_000) // 0.0005 BNB
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var res any
+		switch req.Method {
+		case "eth_chainId":
+			res = "0x38"
+		case "eth_getBlockByNumber":
+			res = map[string]any{"number": "0x200", "baseFeePerGas": "0x1dcd6500"}
+		case "eth_maxPriorityFeePerGas", "eth_gasPrice":
+			res = "0x3b9aca00"
+		case "eth_estimateGas":
+			res = "0x30d40" // 200,000 -> +25% = 250,000
+		case "eth_getBalance":
+			res = "0x" + operatorBal.Text(16)
+		case "eth_getTransactionCount":
+			res = "0x5"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+	}))
+	defer srv.Close()
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client()).WithChainID(56)
+
+	// Case 1: Fresh ForwarderRuntime (after restart/reload) with MaxInFlight=2 MUST
+	// hydrate nonces 5 & 6 from sweep_records and reject new work with errGasPayerPending.
+	db1, mock1, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db1.Close() }()
+	rt1 := &ForwarderRuntime{
+		Enabled: true, Signer: opSigner, Treasury: treasury,
+		Hubs: map[string]common.Address{"bsc": hub}, InitCodeHash: initHash, MaxInFlight: 2,
+	}
+	exec1 := NewExecutor(db1, map[string]*rpc.Pool{"bsc": pool}, lockedWalletPanicStub{}, Config{
+		Confirmations: map[string]uint64{"bsc": 3}, GasTopUp: map[string]float64{"bsc": 0.002}, ForwarderEnabled: true,
+	}, nil, nil, 0)
+	exec1.SetForwarder(rt1)
+	exec1.store = db1
+	mock1.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}).AddRow("5", raw5).AddRow("6", raw6))
+
+	job := &sweepJob{
+		PlanEntry: PlanEntry{Chain: "bsc", Address: child.Hex(), DerivationIndex: 1, Token: token.Hex(), RawAmount: big.NewInt(1000)},
+		ID:        501, Version: 1, Status: "planned", Destination: treasury.Hex(), Confirmations: 3,
+	}
+	_, err = exec1.prepareAndBroadcastForwarderSweep(t.Context(), pool, job, meta, opSigner.Address(), calldata)
+	require.ErrorIs(t, err, errGasPayerPending, "restarted runtime must enforce MaxInFlight from persisted pending rows")
+	require.NoError(t, mock1.ExpectationsWereMet())
+
+	// Case 2: Fresh ForwarderRuntime with MaxInFlight=8 and 0.0005 BNB balance MUST
+	// count persisted 0.00025 + 0.00025 BNB reservations and fail with errGasPayerUnderfunded.
+	db2, mock2, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db2.Close() }()
+	rt2 := &ForwarderRuntime{
+		Enabled: true, Signer: opSigner, Treasury: treasury,
+		Hubs: map[string]common.Address{"bsc": hub}, InitCodeHash: initHash, MaxInFlight: 8,
+	}
+	exec2 := NewExecutor(db2, map[string]*rpc.Pool{"bsc": pool}, lockedWalletPanicStub{}, Config{
+		Confirmations: map[string]uint64{"bsc": 3}, GasTopUp: map[string]float64{"bsc": 0.002}, ForwarderEnabled: true,
+	}, nil, nil, 0)
+	exec2.SetForwarder(rt2)
+	exec2.store = db2
+	mock2.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).
+		WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}).AddRow("5", raw5).AddRow("6", raw6))
+
+	_, err = exec2.prepareAndBroadcastForwarderSweep(t.Context(), pool, job, meta, opSigner.Address(), calldata)
+	require.ErrorIs(t, err, errGasPayerUnderfunded, "restarted runtime must enforce reserved fee balance from persisted pending rows")
+	require.NoError(t, mock2.ExpectationsWereMet())
+}
+
+func TestForwarderAmbiguousPoolFailureDoesNotRollbackSignedState(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	token := common.HexToAddress("0x55d398326f99059ff775485246999027b3197955")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-receiver-ambig-v1"))
+	salt := forwarder.SaltFromIndex(2)
+	child := forwarder.PredictDepositAddress(hub, salt, initHash)
+
+	opSigner, err := forwarder.NewOperatorSignerFromHex(fwdTestOperatorKey, map[int64][]common.Address{56: {hub}})
+	require.NoError(t, err)
+	defer opSigner.Close()
+
+	baseRPC := func(w http.ResponseWriter, req struct {
+		ID     any               `json:"id"`
+		Method string            `json:"method"`
+		Params []json.RawMessage `json:"params"`
+	}) bool {
+		var res any
+		switch req.Method {
+		case "eth_chainId":
+			res = "0x38"
+		case "eth_getBlockByNumber":
+			res = map[string]any{"number": "0x200", "baseFeePerGas": "0x1dcd6500"}
+		case "eth_maxPriorityFeePerGas", "eth_gasPrice":
+			res = "0x3b9aca00"
+		case "eth_estimateGas":
+			res = "0x30d40"
+		case "eth_getBalance":
+			res = "0xde0b6b3a7640000"
+		case "eth_getTransactionCount":
+			res = "0x7"
+		default:
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		return true
+	}
+
+	// Endpoint A fails with HTTP 502 on eth_sendRawTransaction (ambiguous: may have accepted tx!).
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if baseRPC(w, req) {
+			return
+		}
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer srvA.Close()
+
+	// Endpoint B rejects eth_sendRawTransaction with "transaction pool is full" (CategoryRejectedKnown).
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     any               `json:"id"`
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if baseRPC(w, req) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0", "id": req.ID,
+			"error": map[string]any{"code": -32000, "message": "txpool is full"},
+		})
+	}))
+	defer srvB.Close()
+
+	pool := rpc.NewPoolWithHTTPClient(srvA.URL+","+srvB.URL, srvA.Client()).WithChainID(56)
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	rt := &ForwarderRuntime{
+		Enabled: true, Signer: opSigner, Treasury: treasury,
+		Hubs: map[string]common.Address{"bsc": hub}, InitCodeHash: initHash, MaxInFlight: 4,
+	}
+	exec := NewExecutor(db, map[string]*rpc.Pool{"bsc": pool}, lockedWalletPanicStub{}, Config{
+		Confirmations: map[string]uint64{"bsc": 3}, GasTopUp: map[string]float64{"bsc": 0.002}, ForwarderEnabled: true,
+	}, nil, nil, 0)
+	exec.SetForwarder(rt)
+	exec.store = db
+
+	calldata, err := forwarder.EncodeSweepERC20(salt, token)
+	require.NoError(t, err)
+	meta := &ForwarderMeta{Salt: salt, Hub: hub, InitCodeHash: initHash, Treasury: treasury}
+	job := &sweepJob{
+		PlanEntry: PlanEntry{Chain: "bsc", Address: child.Hex(), DerivationIndex: 2, Token: token.Hex(), RawAmount: big.NewInt(1000)},
+		ID:        601, Version: 1, Status: "planned", Destination: treasury.Hex(), Confirmations: 3,
+	}
+
+	mock.ExpectQuery(`SELECT sweep_nonce, COALESCE\(sweep_raw_tx, ''\)`).WillReturnRows(sqlmock.NewRows([]string{"sweep_nonce", "sweep_raw_tx"}))
+	mock.ExpectQuery(`SELECT MAX\(sweep_nonce::bigint\)`).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(nil))
+	mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1)) // ONLY sweep_pending persist; NO rollback UPDATE!
+
+	justBroadcast, prepErr := exec.prepareAndBroadcastForwarderSweep(t.Context(), pool, job, meta, opSigner.Address(), calldata)
+	require.NoError(t, prepErr)
+	require.False(t, justBroadcast)
+	require.Equal(t, "sweep_pending", job.Status, "ambiguous multi-endpoint broadcast MUST retain sweep_pending state")
+	require.NotEmpty(t, job.SweepRaw)
+	require.NotEmpty(t, job.SweepHash)
+	require.Equal(t, "7", job.SweepNonce)
+	nextMin, hasMem := rt.nextMinNonceLocked("bsc")
+	require.True(t, hasMem)
+	require.Equal(t, uint64(8), nextMin, "ambiguous broadcast must advance in-memory nonce watermark")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

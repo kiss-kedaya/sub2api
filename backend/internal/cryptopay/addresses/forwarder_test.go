@@ -212,3 +212,20 @@ func TestPoolStatusReportsForwarderFreeCountWhenActive(t *testing.T) {
 	require.Equal(t, int64(49), stAfterAssign.Free[FamilyEVM])
 	require.Equal(t, int64(50), stAfterAssign.Free[FamilySolana])
 }
+
+func TestTopUpCountInvokesAfterPoolTopUpAfterRelease(t *testing.T) {
+	store := newFakeForwarderStore()
+	svc := NewService(store, &fakeDeriver{})
+	afterCalls := 0
+	svc.SetAfterPoolTopUp(func(ctx context.Context) error {
+		afterCalls++
+		// Must not hold poolMu (calling PoolStatus / re-entering service works cleanly).
+		st, err := svc.PoolStatus(ctx)
+		require.NoError(t, err)
+		require.Equal(t, int64(5), st.Free[FamilyEVM])
+		require.Equal(t, int64(5), st.Free[FamilySolana])
+		return nil
+	})
+	require.NoError(t, svc.TopUpBy(context.Background(), 5))
+	require.Equal(t, 1, afterCalls)
+}

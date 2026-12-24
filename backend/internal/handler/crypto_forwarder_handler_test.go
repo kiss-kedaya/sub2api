@@ -180,4 +180,46 @@ func TestAdminUpdateConfigForwarderEnvPinLockNotifyAndSanitizedErrors(t *testing
 		require.Equal(t, "verified", gotPhase)
 		require.Len(t, store.writes, 1)
 	})
+
+	// 5. Dedicated /sweep-destination endpoint with evm_forwarder also enforces
+	// verified forwarder_config_change notification before persisting.
+	t.Run("dedicated sweep-destination forwarder update requires verified notification before write", func(t *testing.T) {
+		lockedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+		store := &cryptoConfigStore{values: map[string]string{
+			cryptopay.SettingKeyCryptoConfig: `{"chains":["bsc"],"hot_wallet_evm":"` + treasury +
+				`","sweep_destination_lock":{"evm":"` + treasury + `","locked_at":"` + lockedAt + `","locked_by_user_id":1}}`,
+		}}
+		postDest := func(h *CryptoHandler, body string) *httptest.ResponseRecorder {
+			router := gin.New()
+			router.Use(cryptoConfigTestIdentity)
+			router.POST("/sweep-destination", h.AdminUpdateSweepDestination)
+			req := httptest.NewRequest(http.MethodPost, "/sweep-destination", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			return w
+		}
+		body := `{"evm_forwarder":{"enabled":true,"treasury":"` + treasury + `","init_code_hash":"` + initHash + `","hub_addresses":{"bsc":"` + hub + `"}},"totp_code":"123456","risk_phrase":"` + SignerRiskPhraseZH + `","acknowledge_risk":true}`
+
+		hNoNotify := &CryptoHandler{store: store, security: &cryptoConfigTestSecurity{}}
+		wFail := postDest(hNoNotify, body)
+		require.Equal(t, http.StatusServiceUnavailable, wFail.Code, wFail.Body.String())
+		require.Contains(t, wFail.Body.String(), "CRYPTO_NOTIFICATION_UNAVAILABLE")
+		require.Empty(t, store.writes)
+
+		var gotAction, gotPhase string
+		hOK := &CryptoHandler{
+			store:    store,
+			security: &cryptoConfigTestSecurity{},
+			operationNotifier: operationNotificationFunc(func(_ context.Context, action, phase string) error {
+				gotAction, gotPhase = action, phase
+				return nil
+			}),
+		}
+		wOK := postDest(hOK, body)
+		require.Equal(t, http.StatusOK, wOK.Code, wOK.Body.String())
+		require.Equal(t, "forwarder_config_change", gotAction)
+		require.Equal(t, "verified", gotPhase)
+		require.Len(t, store.writes, 1)
+	})
 }

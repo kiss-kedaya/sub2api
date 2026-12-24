@@ -464,6 +464,7 @@ func NewService(
 	s.hotResolver = &hotAddressResolver{svc: s}
 	if addressSvc != nil {
 		addressSvc.SetSecurityGuards(s.checkWalletActivity, s.validateWalletAssignment)
+		addressSvc.SetAfterPoolTopUp(s.checkWalletSecurity)
 		addressSvc.SetForwarderProvider(s.forwarderPoolSpec)
 	}
 	s.reload(context.Background())
@@ -1460,10 +1461,10 @@ func (s *Service) InitializeWallet(ctx context.Context, depositMnemonic, hotMnem
 	if wallet == nil {
 		return fmt.Errorf("cryptopay is disabled")
 	}
+	defer s.recheckForwarderHotWalletConflict()
 	if err := wallet.Initialize(ctx, depositMnemonic, hotMnemonic); err != nil {
 		return err
 	}
-	s.recheckForwarderHotWalletConflict()
 	return s.checkWalletSecurity(ctx)
 }
 

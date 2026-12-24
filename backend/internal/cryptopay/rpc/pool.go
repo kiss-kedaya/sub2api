@@ -485,9 +485,24 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 	// lastHardErr is the last failure that is not a range/topic rejection: an outage,
 	// a rate limit, a quota. It is what the caller must see when the call fails, so
 	// a node's "range too wide" can never mask the real reason nobody answered.
-	var lastErr, lastHardErr error
+	var lastErr, lastHardErr, alreadyKnownErr error
 	sawRangeLimit := false
 	sawTopicLimit := false
+	readOnly := isReadOnlyMethod(method)
+	attempts := 0
+	sawNonDefiniteRejection := false
+	wrapWriteErr := func(err error) error {
+		if readOnly {
+			return err
+		}
+		if alreadyKnownErr != nil {
+			return alreadyKnownErr
+		}
+		if sawNonDefiniteRejection || attempts == 0 {
+			return &AmbiguousError{Err: err}
+		}
+		return err
+	}
 	for round := 0; round < maxCallRounds; round++ {
 		candidates, splitLimit, splitTopicLimit, splitReason, splitRequired := health.candidatesForCallFiltered(endpoints, method, span, hasSpan, topicCount, hasTopics)
 		if splitRequired {
@@ -497,10 +512,21 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", rangeLimitFailure(splitLimit))
 		}
 		if len(candidates) == 0 {
-			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
+			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", wrapWriteErr(health.cooldownFailure(endpoints)))
 		}
 		ordered := health.orderByLatency(candidates, p.next.Add(1)-1)
 		recordFailure := func(endpoint string, err error) {
+			attempts++
+			if !readOnly {
+				if IsAlreadyKnown(err) {
+					if alreadyKnownErr == nil {
+						alreadyKnownErr = err
+					}
+					sawNonDefiniteRejection = true
+				} else if !IsRejectedKnown(err) {
+					sawNonDefiniteRejection = true
+				}
+			}
 			health.fail(endpoint, err)
 			health.noteMethodFailure(endpoint, method, err)
 			switch {
@@ -533,7 +559,7 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 				recordFailure(f.endpoint, f.err)
 			}
 			if ctx.Err() != nil {
-				return nil, "", fmt.Errorf("all rpc endpoints failed: %w", lastErr)
+				return nil, "", fmt.Errorf("all rpc endpoints failed: %w", wrapWriteErr(lastErr))
 			}
 			// If only primary failed before hedge launched, fall through starting at ordered[1].
 			// If both primary and secondary failed during the race, continue at ordered[2].
@@ -561,7 +587,7 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 			}
 			recordFailure(endpoint, err)
 			if ctx.Err() != nil {
-				return nil, "", fmt.Errorf("all rpc endpoints failed: %w", lastErr)
+				return nil, "", fmt.Errorf("all rpc endpoints failed: %w", wrapWriteErr(lastErr))
 			}
 		}
 		if !isRetryableWithoutResponse(lastErr) || round == maxCallRounds-1 {
@@ -570,6 +596,16 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 		if err := sleepWithContext(ctx, callRetryDelay(round)); err != nil {
 			break
 		}
+	}
+	if !readOnly {
+		if alreadyKnownErr != nil {
+			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", alreadyKnownErr)
+		}
+		finalErr := lastErr
+		if lastHardErr != nil {
+			finalErr = lastHardErr
+		}
+		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", wrapWriteErr(finalErr))
 	}
 	switch {
 	case lastHardErr != nil:

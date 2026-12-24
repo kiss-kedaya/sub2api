@@ -101,21 +101,32 @@ func allowedHubsByChainID(cfg CryptoConfig) map[int64][]common.Address {
 	return out
 }
 
-func (s *Service) peekVaultHotEVMAddress(ctx context.Context) string {
+func (s *Service) peekVaultHotEVMAddress(ctx context.Context) (string, error) {
 	if s == nil || s.wallet == nil {
-		return ""
+		return "", nil
 	}
 	peekCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return strings.TrimSpace(s.wallet.PeekHotEVMAddress(peekCtx))
+	addr, err := s.wallet.PeekHotEVMAddress(peekCtx)
+	return strings.TrimSpace(addr), err
 }
 
 // initForwarderSignerLocked initializes or updates the gas-only OperatorSigner
 // from CRYPTO_FORWARDER_OPERATOR_KEY. Fails closed if the operator key reuses
-// the Mode 1 vault hot gas wallet address. Caller holds s.mu.
+// the Mode 1 vault hot gas wallet address or if the vault hot wallet identity
+// cannot be verified. Caller holds s.mu.
 func (s *Service) initForwarderSignerLocked(cfg CryptoConfig) {
 	allowed := allowedHubsByChainID(cfg)
-	hotEVM := s.peekVaultHotEVMAddress(context.Background())
+	hotEVM, peekErr := s.peekVaultHotEVMAddress(context.Background())
+	if peekErr != nil {
+		slog.Error("[cryptopay] forwarder operator key refused: unable to verify Mode 1 vault hot gas wallet identity",
+			"error", peekErr.Error())
+		if s.forwarderSigner != nil {
+			s.forwarderSigner.Close()
+			s.forwarderSigner = nil
+		}
+		return
+	}
 	if s.forwarderSigner != nil {
 		if hotEVM != "" && strings.EqualFold(s.forwarderSigner.Address().Hex(), hotEVM) {
 			slog.Error("[cryptopay] forwarder operator key refused: matches Mode 1 vault hot gas wallet; configure an independent gas-only operator key",
@@ -497,8 +508,11 @@ func (s *Service) ForwarderStatus(ctx context.Context) (*ForwarderStatus, error)
 	addrSvc := s.addresses
 	s.mu.RUnlock()
 
-	hotEVM := s.peekVaultHotEVMAddress(ctx)
-	if signer != nil {
+	hotEVM, peekErr := s.peekVaultHotEVMAddress(ctx)
+	if peekErr != nil {
+		slog.Error("[cryptopay] forwarder status refused operator key: unable to verify Mode 1 vault hot gas wallet identity",
+			"error", peekErr.Error())
+	} else if signer != nil {
 		addr := signer.Address()
 		if hotEVM != "" && strings.EqualFold(addr.Hex(), hotEVM) {
 			slog.Error("[cryptopay] forwarder status refused operator key matching Mode 1 vault hot gas wallet",

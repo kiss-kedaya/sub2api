@@ -478,6 +478,47 @@ func TestInitForwarderSignerRefusesMode1HotGasWalletReuse(t *testing.T) {
 	svc.mu.Unlock()
 	require.NotNil(t, svc.forwarderSigner)
 	svc.forwarderSigner.Close()
+	svc.forwarderSigner = nil
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Unavailable cached hot address on a sealed v3 vault MUST fail closed (refuse operator key)
+	// rather than treating unknown hot-wallet identity as absent.
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs("crypto.signer.hot.addresses").
+		WillReturnError(errors.New("db read error"))
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs("crypto.signer.vault").
+		WillReturnError(errors.New("db read error"))
+	svc.mu.Lock()
+	svc.initForwarderSignerLocked(svc.config)
+	svc.mu.Unlock()
+	require.Nil(t, svc.forwarderSigner, "unavailable vault hot-wallet identity MUST refuse operator signer fail-closed")
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs("crypto.signer.hot.addresses").
+		WillReturnError(errors.New("db read error"))
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs("crypto.signer.vault").
+		WillReturnError(errors.New("db read error"))
+	stErrCase, err := svc.ForwarderStatus(t.Context())
+	require.NoError(t, err)
+	require.False(t, stErrCase.OperatorConfigured)
+	require.Empty(t, stErrCase.OperatorAddress)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Genuinely unconfigured vault (no vault row in settings) still allows the operator key.
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs("crypto.signer.hot.addresses").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).
+		WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	svc.mu.Lock()
+	svc.initForwarderSignerLocked(svc.config)
+	svc.mu.Unlock()
+	require.NotNil(t, svc.forwarderSigner, "genuinely unconfigured Mode 1 vault should still accept operator key")
+	svc.forwarderSigner.Close()
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

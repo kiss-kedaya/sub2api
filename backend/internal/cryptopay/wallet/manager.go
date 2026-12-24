@@ -109,34 +109,55 @@ func (m *Manager) SetForwarderOutflowAuthorizer(fn func(ctx context.Context, cha
 
 // PeekHotEVMAddress returns the vault's active or persisted public Mode 1 hot
 // gas EVM address without writing an audit record or requiring write mode.
-// Returns "" when the wallet is unconfigured or unavailable.
-func (m *Manager) PeekHotEVMAddress(ctx context.Context) string {
+// Returns ("", nil) only when the wallet is genuinely unconfigured; returns a
+// non-nil error when the vault or cached hot-address metadata cannot be read
+// so callers fail closed instead of assuming no hot wallet exists.
+func (m *Manager) PeekHotEVMAddress(ctx context.Context) (string, error) {
 	if m == nil {
-		return ""
+		return "", ErrVaultUnavailable
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.hot != nil {
-		if _, evm, err := m.hot.EVMKey(0); err == nil && evm != (common.Address{}) {
-			return evm.Hex()
+		_, evm, err := m.hot.EVMKey(0)
+		if err != nil {
+			return "", err
 		}
+		if evm == (common.Address{}) {
+			return "", ErrVaultUnavailable
+		}
+		return evm.Hex(), nil
 	}
 	if m.db == nil {
-		return ""
+		return "", ErrVaultUnavailable
 	}
 	if cached, ok := m.cachedHotAddresses(ctx); ok && strings.TrimSpace(cached.EVM) != "" {
-		return cached.EVM
+		return strings.TrimSpace(cached.EVM), nil
 	}
 	raw, err := readVault(ctx, m.db, false)
-	if err != nil || raw == "" {
-		return ""
+	if errors.Is(err, ErrWalletNotConfigured) {
+		return "", nil
 	}
-	if err := m.refreshContents(raw); err == nil && m.hot != nil {
-		if _, evm, err := m.hot.EVMKey(0); err == nil && evm != (common.Address{}) {
-			return evm.Hex()
-		}
+	if err != nil {
+		return "", err
 	}
-	return ""
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	if err := m.refreshContents(raw); err != nil {
+		return "", err
+	}
+	if m.hot == nil {
+		return "", ErrVaultUnavailable
+	}
+	_, evm, err := m.hot.EVMKey(0)
+	if err != nil {
+		return "", err
+	}
+	if evm == (common.Address{}) {
+		return "", ErrVaultUnavailable
+	}
+	return evm.Hex(), nil
 }
 
 // New uses only the supplied persistent installation key. A missing or invalid

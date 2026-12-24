@@ -162,6 +162,17 @@ export interface CryptoConfig {
   shared_address?: CryptoSharedAddressConfig
   // Optional CREATE2 forwarder auto-sweep mode for EVM deposit addresses.
   evm_forwarder?: EVMForwarderConfig
+  // Present when signer shards have pinned the sweep destination / forwarder config.
+  sweep_destination_lock?: {
+    evm?: string
+    solana?: string
+    forwarder_enabled?: boolean
+    forwarder_treasury?: string
+    forwarder_hub_addresses?: Record<string, string>
+    forwarder_init_code_hash?: string
+    locked_at?: string
+    locked_by_user_id?: number
+  } | null
 }
 
 export type CryptoConfigPatch = Partial<Omit<CryptoConfig, 'hot_index' | 'rpc_configured'>>
