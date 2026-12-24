@@ -2,6 +2,7 @@ package cryptopay
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/sweeper"
 	"github.com/ethereum/go-ethereum/common"
@@ -50,6 +52,9 @@ type ForwarderStatus struct {
 	Mode               string                 `json:"mode"`
 	Treasury           string                 `json:"treasury"`
 	InitCodeHash       string                 `json:"init_code_hash"`
+	EnvPinned          bool                   `json:"env_pinned"`
+	RetiredHubsCount   int                    `json:"retired_hubs_count"`
+	IsCryptoWorker     bool                   `json:"is_crypto_worker"`
 	OperatorConfigured bool                   `json:"operator_configured"`
 	OperatorAddress    string                 `json:"operator_address"`
 	LegacyHDEOACount   int64                  `json:"legacy_hd_eoa_count"`
@@ -57,27 +62,68 @@ type ForwarderStatus struct {
 	Chains             []ForwarderChainStatus `json:"chains"`
 }
 
-func allowedHubsByChainID(cfg CryptoConfig) map[int64]common.Address {
-	if cfg.EVMForwarder == nil || len(cfg.EVMForwarder.HubAddresses) == 0 {
+func allowedHubsByChainID(cfg CryptoConfig) map[int64][]common.Address {
+	if cfg.EVMForwarder == nil {
 		return nil
 	}
-	out := make(map[int64]common.Address, len(cfg.EVMForwarder.HubAddresses))
-	for chain, rawHub := range cfg.EVMForwarder.HubAddresses {
+	out := make(map[int64][]common.Address, len(evmChains))
+	addHub := func(chain, rawHub string) {
 		if !IsEVMChain(chain) || !validEVMAddress(rawHub) {
-			continue
+			return
 		}
-		if chainID := sweeper.ChainIDs[chain]; chainID > 0 {
-			out[chainID] = common.HexToAddress(rawHub)
+		chainID := sweeper.ChainIDs[chain]
+		if chainID <= 0 {
+			return
 		}
+		addr := common.HexToAddress(rawHub)
+		for _, existing := range out[chainID] {
+			if existing == addr {
+				return
+			}
+		}
+		out[chainID] = append(out[chainID], addr)
+	}
+	for _, chain := range evmChains {
+		if rawHub := cfg.EVMForwarder.HubAddresses[chain]; rawHub != "" {
+			addHub(chain, rawHub)
+		}
+	}
+	for _, rh := range cfg.EVMForwarder.RetiredHubs {
+		for _, chain := range evmChains {
+			if rawHub := rh.HubAddresses[chain]; rawHub != "" {
+				addHub(chain, rawHub)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }
 
+func (s *Service) peekVaultHotEVMAddress(ctx context.Context) string {
+	if s == nil || s.wallet == nil {
+		return ""
+	}
+	peekCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return strings.TrimSpace(s.wallet.PeekHotEVMAddress(peekCtx))
+}
+
 // initForwarderSignerLocked initializes or updates the gas-only OperatorSigner
-// from CRYPTO_FORWARDER_OPERATOR_KEY. Caller holds s.mu.
+// from CRYPTO_FORWARDER_OPERATOR_KEY. Fails closed if the operator key reuses
+// the Mode 1 vault hot gas wallet address. Caller holds s.mu.
 func (s *Service) initForwarderSignerLocked(cfg CryptoConfig) {
 	allowed := allowedHubsByChainID(cfg)
+	hotEVM := s.peekVaultHotEVMAddress(context.Background())
 	if s.forwarderSigner != nil {
+		if hotEVM != "" && strings.EqualFold(s.forwarderSigner.Address().Hex(), hotEVM) {
+			slog.Error("[cryptopay] forwarder operator key refused: matches Mode 1 vault hot gas wallet; configure an independent gas-only operator key",
+				"address", s.forwarderSigner.Address().Hex())
+			s.forwarderSigner.Close()
+			s.forwarderSigner = nil
+			return
+		}
 		s.forwarderSigner.SetAllowedHubs(allowed)
 		return
 	}
@@ -86,45 +132,88 @@ func (s *Service) initForwarderSignerLocked(cfg CryptoConfig) {
 		slog.Warn("[cryptopay] forwarder operator key invalid; forwarder sweeping disabled", "error", err.Error())
 		return
 	}
+	if signer == nil {
+		return
+	}
+	if hotEVM != "" && strings.EqualFold(signer.Address().Hex(), hotEVM) {
+		slog.Error("[cryptopay] forwarder operator key refused: matches Mode 1 vault hot gas wallet; configure an independent gas-only operator key",
+			"address", signer.Address().Hex())
+		signer.Close()
+		s.forwarderSigner = nil
+		return
+	}
 	s.forwarderSigner = signer
 }
 
-// buildForwarderRuntimeLocked always returns a non-nil ForwarderRuntime so
-// Planner, Executor, Reconcile, Recovery, and SweptAudit ALWAYS inspect
-// crypto_address_pool.address_kind and fail closed on create2_forwarder rows
-// even when evm_forwarder is disabled or CRYPTO_FORWARDER_OPERATOR_KEY is unset.
-// Caller holds s.mu.
-// forwarderValidatorSnapshot is an immutable, lock-free view of the configured
-// CREATE2 hub addresses and initCodeHash used by wallet.Manager callbacks
-// while holding wallet.Manager.mu (calling Service.Config() there would
-// re-enter wallet.SecurityLocked() and deadlock on m.mu).
-type forwarderValidatorSnapshot struct {
+type forwarderValidatorEntry struct {
+	chainID  int64
+	hub      common.Address
 	initHash common.Hash
-	hubs     []common.Address
+	treasury common.Address
+}
+
+// forwarderValidatorSnapshot is an immutable, lock-free view of all configured
+// CREATE2 active + retired hubs, initCodeHashes, and treasuries used by
+// wallet.Manager callbacks without re-entering Service.Config() / m.mu.
+type forwarderValidatorSnapshot struct {
+	entries []forwarderValidatorEntry
 }
 
 func snapshotForwarderValidator(cfg CryptoConfig) *forwarderValidatorSnapshot {
-	if cfg.EVMForwarder == nil || !validBytes32Hex(cfg.EVMForwarder.InitCodeHash) {
+	if cfg.EVMForwarder == nil {
 		return nil
 	}
-	hubs := make([]common.Address, 0, len(cfg.EVMForwarder.HubAddresses))
-	for chain, rawHub := range cfg.EVMForwarder.HubAddresses {
-		if !IsEVMChain(chain) || !validEVMAddress(rawHub) {
-			continue
+	var entries []forwarderValidatorEntry
+	seen := make(map[forwarderValidatorEntry]struct{})
+	addSet := func(hubs map[string]string, initHashHex, treasuryHex string) {
+		if !validBytes32Hex(initHashHex) || len(hubs) == 0 {
+			return
 		}
-		hubs = append(hubs, common.HexToAddress(rawHub))
+		initHash := common.HexToHash(initHashHex)
+		var treasury common.Address
+		if validEVMAddress(treasuryHex) {
+			treasury = common.HexToAddress(treasuryHex)
+		}
+		for _, chain := range evmChains {
+			rawHub := strings.TrimSpace(hubs[chain])
+			if !validEVMAddress(rawHub) {
+				continue
+			}
+			entry := forwarderValidatorEntry{
+				chainID:  sweeper.ChainIDs[chain],
+				hub:      common.HexToAddress(rawHub),
+				initHash: initHash,
+				treasury: treasury,
+			}
+			if _, dup := seen[entry]; dup {
+				continue
+			}
+			seen[entry] = struct{}{}
+			entries = append(entries, entry)
+		}
 	}
-	if len(hubs) == 0 {
+	addSet(cfg.EVMForwarder.HubAddresses, cfg.EVMForwarder.InitCodeHash, cfg.EVMForwarder.Treasury)
+	for _, rh := range cfg.EVMForwarder.RetiredHubs {
+		addSet(rh.HubAddresses, rh.InitCodeHash, rh.Treasury)
+	}
+	if len(entries) == 0 {
 		return nil
 	}
-	return &forwarderValidatorSnapshot{
-		initHash: common.HexToHash(cfg.EVMForwarder.InitCodeHash),
-		hubs:     hubs,
+	return &forwarderValidatorSnapshot{entries: entries}
+}
+
+// refreshForwarderValidator publishes an immutable CREATE2 validator snapshot
+// covering active + retired (including env-pinned) hubs. Safe to call without
+// holding s.mu or wallet.Manager.mu.
+func (s *Service) refreshForwarderValidator(cfg CryptoConfig) {
+	if s == nil {
+		return
 	}
+	s.forwarderValidator.Store(snapshotForwarderValidator(cfg))
 }
 
 func (s *Service) buildForwarderRuntimeLocked(cfg CryptoConfig) *sweeper.ForwarderRuntime {
-	s.forwarderValidator.Store(snapshotForwarderValidator(cfg))
+	s.refreshForwarderValidator(cfg)
 	rt := &sweeper.ForwarderRuntime{
 		Enabled: cfg.EVMForwarderEnabled(),
 		Signer:  s.forwarderSigner,
@@ -148,6 +237,31 @@ func (s *Service) buildForwarderRuntimeLocked(cfg CryptoConfig) *sweeper.Forward
 		}
 		if len(hubs) > 0 {
 			rt.Hubs = hubs
+		}
+	}
+	if len(fc.RetiredHubs) > 0 {
+		retired := make([]sweeper.ForwarderHubSpec, 0, len(fc.RetiredHubs))
+		for _, rh := range fc.RetiredHubs {
+			if !validEVMAddress(rh.Treasury) || !validBytes32Hex(rh.InitCodeHash) || len(rh.HubAddresses) == 0 {
+				continue
+			}
+			hubs := make(map[string]common.Address, len(rh.HubAddresses))
+			for chain, rawHub := range rh.HubAddresses {
+				if IsEVMChain(chain) && validEVMAddress(rawHub) {
+					hubs[chain] = common.HexToAddress(rawHub)
+				}
+			}
+			if len(hubs) == 0 {
+				continue
+			}
+			retired = append(retired, sweeper.ForwarderHubSpec{
+				Treasury:     common.HexToAddress(rh.Treasury),
+				Hubs:         hubs,
+				InitCodeHash: common.HexToHash(rh.InitCodeHash),
+			})
+		}
+		if len(retired) > 0 {
+			rt.RetiredHubs = retired
 		}
 	}
 	if len(fc.AllowedTokens) > 0 {
@@ -208,9 +322,10 @@ func (s *Service) forwarderPoolSpec() (*addresses.ForwarderPoolSpec, error) {
 }
 
 // validateForwarderAddress checks whether an EVM (index, address) pair matches
-// the cryptographic CREATE2 prediction for any configured Hub and InitCodeHash.
-// Used by wallet.Manager security snapshot & assignment checks so valid
-// forwarder rows never trigger false tampering locks while rogue DB edits still fail closed.
+// the cryptographic CREATE2 prediction for any configured active or retired Hub
+// and InitCodeHash. Used by wallet.Manager security snapshot & assignment checks
+// so valid forwarder rows never trigger false tampering locks while rogue DB edits
+// still fail closed.
 func (s *Service) validateForwarderAddress(index int64, address string) bool {
 	if s == nil || index < 0 || !common.IsHexAddress(address) {
 		return false
@@ -221,12 +336,96 @@ func (s *Service) validateForwarderAddress(index int64, address string) bool {
 	}
 	salt := forwarder.SaltFromIndex(uint64(index))
 	want := common.HexToAddress(address)
-	for _, hub := range snap.hubs {
-		if forwarder.PredictDepositAddress(hub, salt, snap.initHash) == want {
+	type hubInitKey struct {
+		hub      common.Address
+		initHash common.Hash
+	}
+	checked := make(map[hubInitKey]struct{}, len(snap.entries))
+	for _, entry := range snap.entries {
+		key := hubInitKey{hub: entry.hub, initHash: entry.initHash}
+		if _, dup := checked[key]; dup {
+			continue
+		}
+		checked[key] = struct{}{}
+		if forwarder.PredictDepositAddress(entry.hub, salt, entry.initHash) == want {
 			return true
 		}
 	}
 	return false
+}
+
+// authorizeForwarderOutflow is the fail-closed wallet.Manager callback invoked
+// (after m.mu is released) when an observed EVM token outflow has no Mode 1
+// crypto_signer_audit(op='sign_evm') row. It returns true ONLY when:
+//  1. `from` is a `create2_forwarder` row in `crypto_address_pool` whose
+//     (derivation_index, address, forwarder_hub, forwarder_init_code_hash)
+//     cryptographically matches PredictDepositAddress(hub, SaltFromIndex(index), initCodeHash)
+//     AND (hub, initCodeHash) matches a configured active or retired Hub for chainID;
+//  2. `to` equals that verified Hub's configured Treasury (case-insensitive);
+//  3. `from`, `to`, `token`, `txHash` are valid non-empty inputs (and Mode 1
+//     hd_eoa rows ALWAYS return false).
+func (s *Service) authorizeForwarderOutflow(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, error) {
+	if s == nil || s.db == nil || chainID <= 0 {
+		return false, nil
+	}
+	if !validEVMAddress(from) || !validEVMAddress(to) || strings.EqualFold(strings.TrimSpace(from), strings.TrimSpace(to)) {
+		return false, nil
+	}
+	if strings.TrimSpace(token) == "" || strings.TrimSpace(txHash) == "" {
+		return false, nil
+	}
+	snap := s.forwarderValidator.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return false, nil
+	}
+	var (
+		derivationIndex int64
+		addressKind     string
+		saltHex         string
+		hubHex          string
+		initHashHex     string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT derivation_index,
+		        COALESCE(address_kind, 'hd_eoa'),
+		        COALESCE(forwarder_salt, ''),
+		        COALESCE(forwarder_hub, ''),
+		        COALESCE(forwarder_init_code_hash, '')
+		   FROM crypto_address_pool
+		  WHERE chain_family = 'evm'
+		    AND lower(address) = lower($1)
+		  LIMIT 1`,
+		strings.TrimSpace(from)).Scan(&derivationIndex, &addressKind, &saltHex, &hubHex, &initHashHex)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Mode 1 hd_eoa rows MUST strictly require crypto_signer_audit(op='sign_evm').
+	if addressKind != addresses.AddressKindCreate2Forwarder {
+		return false, nil
+	}
+	if derivationIndex < 0 || !validEVMAddress(hubHex) || !validBytes32Hex(initHashHex) {
+		return false, nil
+	}
+	salt := forwarder.SaltFromIndex(uint64(derivationIndex))
+	if trimmedSalt := strings.TrimSpace(saltHex); trimmedSalt != "" && !strings.EqualFold(trimmedSalt, salt.Hex()) {
+		return false, nil
+	}
+	hub := common.HexToAddress(hubHex)
+	initHash := common.HexToHash(initHashHex)
+	if forwarder.PredictDepositAddress(hub, salt, initHash) != common.HexToAddress(from) {
+		return false, nil
+	}
+	toAddr := common.HexToAddress(to)
+	for _, entry := range snap.entries {
+		if entry.chainID == chainID && entry.hub == hub && entry.initHash == initHash &&
+			entry.treasury != (common.Address{}) && entry.treasury == toAddr {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // ForwarderStatus returns the read-only CREATE2 forwarder status across all 7
@@ -234,10 +433,13 @@ func (s *Service) validateForwarderAddress(index int64, address string) bool {
 // exposes ONLY public addresses and verification booleans (zero private keys).
 func (s *Service) ForwarderStatus(ctx context.Context) (*ForwarderStatus, error) {
 	cfg := s.Config()
+	isCryptoWorker := mode.InstanceEnabled()
 	out := &ForwarderStatus{
-		Enabled: cfg.EVMForwarderEnabled(),
-		Mode:    ForwarderModeHDEOA,
-		Chains:  make([]ForwarderChainStatus, len(evmChains)),
+		Enabled:        cfg.EVMForwarderEnabled(),
+		Mode:           ForwarderModeHDEOA,
+		EnvPinned:      ForwarderEnvPinned(),
+		IsCryptoWorker: isCryptoWorker,
+		Chains:         make([]ForwarderChainStatus, len(evmChains)),
 	}
 	if out.Enabled {
 		out.Mode = ForwarderModeCreate2Forwarder
@@ -245,6 +447,7 @@ func (s *Service) ForwarderStatus(ctx context.Context) (*ForwarderStatus, error)
 	if cfg.EVMForwarder != nil {
 		out.Treasury = cfg.EVMForwarder.Treasury
 		out.InitCodeHash = cfg.EVMForwarder.InitCodeHash
+		out.RetiredHubsCount = len(cfg.EVMForwarder.RetiredHubs)
 	}
 
 	var operatorAddr common.Address
@@ -257,17 +460,26 @@ func (s *Service) ForwarderStatus(ctx context.Context) (*ForwarderStatus, error)
 	addrSvc := s.addresses
 	s.mu.RUnlock()
 
+	hotEVM := s.peekVaultHotEVMAddress(ctx)
 	if signer != nil {
-		operatorAddr = signer.Address()
-		out.OperatorConfigured = operatorAddr != (common.Address{})
-		if out.OperatorConfigured {
+		addr := signer.Address()
+		if hotEVM != "" && strings.EqualFold(addr.Hex(), hotEVM) {
+			slog.Error("[cryptopay] forwarder status refused operator key matching Mode 1 vault hot gas wallet",
+				"address", addr.Hex())
+		} else if addr != (common.Address{}) {
+			operatorAddr = addr
+			out.OperatorConfigured = true
 			out.OperatorAddress = operatorAddr.Hex()
 		}
 	} else if probeSigner, err := forwarder.NewOperatorSignerFromEnv(nil); err == nil && probeSigner != nil {
-		operatorAddr = probeSigner.Address()
+		addr := probeSigner.Address()
 		probeSigner.Close()
-		out.OperatorConfigured = operatorAddr != (common.Address{})
-		if out.OperatorConfigured {
+		if hotEVM != "" && strings.EqualFold(addr.Hex(), hotEVM) {
+			slog.Error("[cryptopay] forwarder status refused operator key matching Mode 1 vault hot gas wallet",
+				"address", addr.Hex())
+		} else if addr != (common.Address{}) {
+			operatorAddr = addr
+			out.OperatorConfigured = true
 			out.OperatorAddress = operatorAddr.Hex()
 		}
 	}
@@ -324,7 +536,7 @@ func (s *Service) ForwarderStatus(ctx context.Context) (*ForwarderStatus, error)
 			defer wg.Done()
 			probeCtx, cancel := context.WithTimeout(ctx, forwarderStatusProbeTimeout)
 			defer cancel()
-			out.Chains[idx] = probeForwarderChainStatus(probeCtx, ch, hub, p, expectedTreasury, expectedInitHash, operatorAddr, out.OperatorConfigured)
+			out.Chains[idx] = probeForwarderChainStatus(probeCtx, ch, hub, p, expectedTreasury, expectedInitHash, operatorAddr, out.OperatorConfigured, isCryptoWorker)
 		}(i, chain, hubAddr, pool)
 	}
 	wg.Wait()
@@ -340,6 +552,7 @@ func probeForwarderChainStatus(
 	expectedInitHash common.Hash,
 	operatorAddr common.Address,
 	operatorConfigured bool,
+	isCryptoWorker bool,
 ) ForwarderChainStatus {
 	st := ForwarderChainStatus{
 		Chain:      chain,
@@ -382,8 +595,15 @@ func probeForwarderChainStatus(
 		st.Status = ForwarderChainStatePaused
 		st.Error = "hub contract is paused on chain"
 	case !operatorConfigured:
-		st.Status = ForwarderChainStateMismatch
-		st.Error = "operator key is not configured on server"
+		if !isCryptoWorker {
+			// Non-worker web/API gateway does not hold CRYPTO_FORWARDER_OPERATOR_KEY;
+			// all public on-chain Hub invariants above have been verified.
+			st.Status = ForwarderChainStateVerified
+			st.Verified = true
+		} else {
+			st.Status = ForwarderChainStateMismatch
+			st.Error = "operator key is not configured on server"
+		}
 	case !info.OperatorAuthorized:
 		st.Status = ForwarderChainStateMismatch
 		st.Error = "configured operator address is not authorized on hub"

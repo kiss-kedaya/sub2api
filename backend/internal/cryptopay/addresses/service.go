@@ -463,7 +463,21 @@ type PoolStatus struct {
 
 func (s *Service) PoolStatus(ctx context.Context) (*PoolStatus, error) {
 	out := &PoolStatus{Free: map[string]int64{}, LowWatermark: s.lowWatermark}
+	spec, specErr := s.activeForwarderSpec()
+	if specErr != nil {
+		return nil, specErr
+	}
 	for _, family := range []string{FamilyEVM, FamilySolana} {
+		if family == FamilyEVM && spec != nil {
+			if fs, ok := s.repo.(ForwarderPoolStore); ok {
+				count, err := fs.FreeForwarderPoolCount(ctx, spec.Hub, spec.InitCodeHash)
+				if err != nil {
+					return nil, err
+				}
+				out.Free[family] = count
+				continue
+			}
+		}
 		count, err := s.repo.FreePoolCount(ctx, family)
 		if err != nil {
 			return nil, err

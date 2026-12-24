@@ -439,9 +439,22 @@ func unavailableSecurityStatus(reason string) SecurityStatus {
 func snapshotKey(userID int64, family string) string    { return fmt.Sprintf("%d:%s", userID, family) }
 func poolSnapshotKey(index int64, family string) string { return fmt.Sprintf("%s:%d", family, index) }
 
-func (m *Manager) validateSnapshotAddress(row addressSnapshot) error {
+func (m *Manager) validateForwarderSnapshotAddress(row addressSnapshot) error {
+	if row.ID <= 0 || row.Index < 0 || row.Index >= 1<<31 || row.Family != addresses.FamilyEVM {
+		return ErrDepositSeedMismatch
+	}
+	if m.forwarderAddressValidator != nil && m.forwarderAddressValidator(row.Index, row.Address) {
+		return nil
+	}
+	return ErrDepositSeedMismatch
+}
+
+func (m *Manager) validateSnapshotAddress(row addressSnapshot, isForwarder bool) error {
 	if row.ID <= 0 || row.Index < 0 || row.Index >= 1<<31 {
 		return ErrDepositSeedMismatch
+	}
+	if isForwarder {
+		return m.validateForwarderSnapshotAddress(row)
 	}
 	switch row.Family {
 	case addresses.FamilyEVM:
@@ -456,6 +469,9 @@ func (m *Manager) validateSnapshotAddress(row addressSnapshot) error {
 		}
 		return ErrDepositSeedMismatch
 	case addresses.FamilySolana:
+		if m.deposit == nil {
+			return ErrDepositSeedMismatch
+		}
 		key, address, err := m.deposit.SolanaKey(uint32(row.Index))
 		clear(key)
 		if err != nil || address.String() != row.Address {
@@ -467,47 +483,77 @@ func (m *Manager) validateSnapshotAddress(row addressSnapshot) error {
 	return nil
 }
 
-func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (map[string]addressSnapshot, map[string]addressSnapshot, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT 'pool', id, 0, chain_family, derivation_index, address FROM crypto_address_pool
-		UNION ALL SELECT 'assignment',id,user_id,CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE chain END,derivation_index,address FROM deposit_addresses`)
+type loadedAddressSnapshots struct {
+	assignments     map[string]addressSnapshot
+	pool            map[string]addressSnapshot
+	forwarderAssign map[string]bool
+	forwarderPool   map[string]bool
+}
+
+func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapshots, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT 'pool', id, 0, chain_family, derivation_index, address, COALESCE(address_kind, 'hd_eoa') FROM crypto_address_pool
+		UNION ALL SELECT 'assignment', d.id, d.user_id,
+			CASE WHEN d.chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE d.chain END,
+			d.derivation_index, d.address,
+			COALESCE(p.address_kind, 'hd_eoa')
+		FROM deposit_addresses d
+		LEFT JOIN crypto_address_pool p
+			ON p.chain_family = CASE WHEN d.chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE d.chain END
+			AND p.derivation_index = d.derivation_index`)
 	if err != nil {
-		return nil, nil, ErrVaultUnavailable
+		return nil, ErrVaultUnavailable
 	}
 	defer func() { _ = rows.Close() }()
-	assignments, pool := map[string]addressSnapshot{}, map[string]addressSnapshot{}
+	loaded := &loadedAddressSnapshots{
+		assignments:     map[string]addressSnapshot{},
+		pool:            map[string]addressSnapshot{},
+		forwarderAssign: map[string]bool{},
+		forwarderPool:   map[string]bool{},
+	}
 	for rows.Next() {
-		if len(assignments)+len(pool) > 100000 {
-			return nil, nil, ErrVaultUnavailable
+		if len(loaded.assignments)+len(loaded.pool) > 100000 {
+			return nil, ErrVaultUnavailable
 		}
-		var kind string
+		var kind, addressKind string
 		var row addressSnapshot
-		if rows.Scan(&kind, &row.ID, &row.UserID, &row.Family, &row.Index, &row.Address) != nil {
-			return nil, nil, ErrVaultUnavailable
+		if rows.Scan(&kind, &row.ID, &row.UserID, &row.Family, &row.Index, &row.Address, &addressKind) != nil {
+			return nil, ErrVaultUnavailable
 		}
+		if addressKind != "" && addressKind != addresses.AddressKindHDEOA && addressKind != addresses.AddressKindCreate2Forwarder {
+			return nil, ErrDepositSeedMismatch
+		}
+		isFwd := addressKind == addresses.AddressKindCreate2Forwarder
 		if row.Family == addresses.FamilyEVM {
 			row.Address = strings.ToLower(row.Address)
 		}
 		if kind == "pool" {
 			key := poolSnapshotKey(row.Index, row.Family)
-			if _, exists := pool[key]; exists {
-				return nil, nil, ErrDepositSeedMismatch
+			if _, exists := loaded.pool[key]; exists {
+				return nil, ErrDepositSeedMismatch
 			}
-			pool[key] = row
+			loaded.pool[key] = row
+			if isFwd {
+				loaded.forwarderPool[key] = true
+			}
 		} else {
 			key := snapshotKey(row.UserID, row.Family)
-			if _, exists := assignments[key]; exists {
-				return nil, nil, ErrDepositSeedMismatch
+			if _, exists := loaded.assignments[key]; exists {
+				return nil, ErrDepositSeedMismatch
 			}
-			assignments[key] = row
+			loaded.assignments[key] = row
+			if isFwd {
+				loaded.forwarderAssign[key] = true
+			}
 		}
 	}
 	if rows.Err() != nil {
-		return nil, nil, ErrVaultUnavailable
+		return nil, ErrVaultUnavailable
 	}
-	return assignments, pool, nil
+	return loaded, nil
 }
 
-func (m *Manager) compareAddressSnapshot(state *securityState, assignments, pool map[string]addressSnapshot, verifyDerivation bool) error {
+func (m *Manager) compareAddressSnapshot(state *securityState, loaded *loadedAddressSnapshots, verifyDerivation bool) error {
+	assignments, pool := loaded.assignments, loaded.pool
 	for key, old := range state.Assignments {
 		if now, ok := assignments[key]; !ok || now != old {
 			return errors.New("deposit_address_changed")
@@ -528,16 +574,32 @@ func (m *Manager) compareAddressSnapshot(state *securityState, assignments, pool
 		if row.UserID <= 0 {
 			return errors.New("deposit_address_derivation_mismatch")
 		}
-		if _, ok := state.Assignments[key]; !ok && verifyDerivation {
-			if err := m.validateSnapshotAddress(row); err != nil {
-				return errors.New("deposit_address_derivation_mismatch")
+		if _, ok := state.Assignments[key]; !ok {
+			isFwd := loaded.forwarderAssign[key] || loaded.forwarderPool[poolSnapshotKey(row.Index, row.Family)]
+			if isFwd {
+				// CREATE2 forwarder verification needs NO Shamir seed — always
+				// verify cryptographically even in seedless (locked v3) mode!
+				if err := m.validateForwarderSnapshotAddress(row); err != nil {
+					return errors.New("deposit_address_derivation_mismatch")
+				}
+			} else if verifyDerivation {
+				if err := m.validateSnapshotAddress(row, false); err != nil {
+					return errors.New("deposit_address_derivation_mismatch")
+				}
 			}
 		}
 	}
-	if verifyDerivation {
-		for key, row := range pool {
-			if _, ok := state.Pool[key]; !ok {
-				if err := m.validateSnapshotAddress(row); err != nil {
+	for key, row := range pool {
+		if _, ok := state.Pool[key]; !ok {
+			isFwd := loaded.forwarderPool[key]
+			if isFwd {
+				// Always verify create2_forwarder pool rows before signing into
+				// the HMAC snapshot, even when the Shamir vault is locked.
+				if err := m.validateForwarderSnapshotAddress(row); err != nil {
+					return errors.New("deposit_pool_derivation_mismatch")
+				}
+			} else if verifyDerivation {
+				if err := m.validateSnapshotAddress(row, false); err != nil {
 					return errors.New("deposit_pool_derivation_mismatch")
 				}
 			}
@@ -566,7 +628,7 @@ func (m *Manager) persistIncident(ctx context.Context, tx *sql.Tx, state *securi
 		return err
 	}
 	registeredRaw := ""
-	if !m.securityRegistered {
+	if !m.securityRegistered && !(m.vaultVersion == 3 && !m.dataKeyUsable()) {
 		var raw string
 		if tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, settingVault).Scan(&raw) != nil {
 			return ErrVaultUnavailable
@@ -734,7 +796,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		m.securityStatus = securityView(state)
 		return m.securityStatus, ErrSecurityLocked
 	}
-	assignments, pool, err := loadAddressSnapshots(ctx, tx)
+	loaded, err := loadAddressSnapshots(ctx, tx)
 	if err != nil {
 		if errors.Is(err, ErrDepositSeedMismatch) {
 			err = m.persistIncident(ctx, tx, state, "deposit_address_derivation_mismatch", "", "")
@@ -742,10 +804,11 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 		}
 		return SecurityStatus{}, err
 	}
-	if err = m.compareAddressSnapshot(state, assignments, pool, !seedless); err != nil {
+	if err = m.compareAddressSnapshot(state, loaded, !seedless); err != nil {
 		err = m.persistIncident(ctx, tx, state, err.Error(), "", "")
 		return m.securityStatus, err
 	}
+	assignments, pool := loaded.assignments, loaded.pool
 	changed := !found || len(assignments) != len(state.Assignments) || len(pool) != len(state.Pool)
 	state.Assignments, state.Pool = assignments, pool
 	if !found {
@@ -888,8 +951,15 @@ func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignme
 		if previous, ok := state.Assignments[snapshotKey(row.UserID, row.Family)]; !ok || previous != actual {
 			reason = "deposit_address_changed"
 		}
-		if !locked && m.validateSnapshotAddress(actual) != nil {
-			reason = "deposit_address_derivation_mismatch"
+		if reason == "" {
+			isForwarder := row.AddressKind == addresses.AddressKindCreate2Forwarder
+			if isForwarder {
+				if m.validateForwarderSnapshotAddress(actual) != nil {
+					reason = "deposit_address_derivation_mismatch"
+				}
+			} else if !locked && m.validateSnapshotAddress(actual, false) != nil {
+				reason = "deposit_address_derivation_mismatch"
+			}
 		}
 	} else if err == nil {
 		err = ErrSecurityLocked
@@ -1003,15 +1073,15 @@ func (m *Manager) RecoverSecurity(ctx context.Context) error {
 	if !found || !old.Locked {
 		return errors.New("wallet has no persistent incident to recover")
 	}
-	assignments, pool, err := loadAddressSnapshots(ctx, tx)
+	loaded, err := loadAddressSnapshots(ctx, tx)
 	if err != nil {
 		return err
 	}
 	next := emptySecurityState()
-	if err = m.compareAddressSnapshot(next, assignments, pool, true); err != nil {
+	if err = m.compareAddressSnapshot(next, loaded, true); err != nil {
 		return err
 	}
-	next.Assignments, next.Pool = assignments, pool
+	next.Assignments, next.Pool = loaded.assignments, loaded.pool
 	next.Acknowledged = old.Acknowledged
 	next.Legacy = old.Legacy
 	if old.IncidentChain != "" && old.IncidentTx != "" {

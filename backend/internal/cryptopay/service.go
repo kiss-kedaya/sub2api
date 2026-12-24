@@ -460,6 +460,7 @@ func NewService(
 	}
 	s.wallet.EnableSecurityMonitoring()
 	s.wallet.SetForwarderAddressValidator(s.validateForwarderAddress)
+	s.wallet.SetForwarderOutflowAuthorizer(s.authorizeForwarderOutflow)
 	s.hotResolver = &hotAddressResolver{svc: s}
 	if addressSvc != nil {
 		addressSvc.SetSecurityGuards(s.checkWalletActivity, s.validateWalletAssignment)
@@ -536,6 +537,11 @@ func (s *Service) reloadLocked(ctx context.Context) error {
 // applyConfigLocked applies the already normalized snapshot with sweepMu held,
 // never mu. Stop still completes before the replacement config is published.
 func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, fingerprint string) error {
+	// Populate the lock-free CREATE2 validator snapshot UNCONDITIONALLY BEFORE
+	// startup checkWalletSecurity and BEFORE any !scanEnabled / !hdEnabled early
+	// returns so non-worker web gateways, disabled startups, and vault recovery
+	// always recognize active + retired + env-pinned create2_forwarder rows.
+	s.refreshForwarderValidator(cfg)
 	var guardErr error
 	// Two independent decisions share one stored row:
 	//   channelEnabled - the admin switch customers see and the user API serves.
@@ -952,6 +958,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		SweepConcurrency: sweepConc,
 		MaxInFlightGas:   4,
 		NativePriceUSD:   nativePriceLookup,
+		ForwarderEnabled: cfg.EVMForwarderEnabled(),
 	}, pools)
 	sweepTokens := sweepTokenSpecs()
 	s.executor = sweeper.NewExecutor(s.db, pools, s.wallet, sweeper.Config{
@@ -964,6 +971,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 		SweepConcurrency: sweepConc,
 		MaxInFlightGas:   4,
 		NativePriceUSD:   nativePriceLookup,
+		ForwarderEnabled: cfg.EVMForwarderEnabled(),
 	}, sweepTokens, newBalanceReader(s.db, sweepDecimals), cfg.HotIndex)
 	if s.gasSequencer == nil {
 		s.gasSequencer = sweeper.NewGasSequencer(4)

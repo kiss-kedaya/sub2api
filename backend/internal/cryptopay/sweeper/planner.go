@@ -50,6 +50,10 @@ type Config struct {
 	// (SOL/ETH/BNB/POL/XPL/OKB) so min_per_address and plan.TotalUSD evaluate
 	// native balances in USD instead of 1 coin == $1. Fails closed when absent.
 	NativePriceUSD NativePriceLookup
+	// ForwarderEnabled reports whether Mode 3 CREATE2 forwarder sweeping is active,
+	// allowing GasBudgetCoversGasFloor and Mode 3 gas budget sizing to account for
+	// CREATE2 hub deployment + sweep gas costs.
+	ForwarderEnabled bool
 }
 
 // NativePriceLookup returns the USD price of chain's native coin.

@@ -349,9 +349,9 @@ func TestOperatorSignerAllowlistAndZeroKeyLeak(t *testing.T) {
 	token := common.HexToAddress("0x55d398326f99059ff775485246999027b3197955")
 
 	t.Setenv(EnvOperatorKey, "0x"+testOperatorKeyHex)
-	signer, err := NewOperatorSignerFromEnv(map[int64]common.Address{
-		56: hubBSC,
-		1:  hubETH,
+	signer, err := NewOperatorSignerFromEnv(map[int64][]common.Address{
+		56: {hubBSC},
+		1:  {hubETH},
 	})
 	require.NoError(t, err)
 	require.NotNil(t, signer)
@@ -539,4 +539,56 @@ func TestReceiptLogVerification(t *testing.T) {
 	require.False(t, ok)
 	_, ok = VerifyNativeSweepLogs(nativeLogs, hub, child, treasury, SaltFromIndex(99), big.NewInt(1))
 	require.False(t, ok)
+}
+
+func TestOperatorSignerSupportsActiveAndRetiredHubsPerChain(t *testing.T) {
+	hubV2 := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	hubV1 := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	unknown := common.HexToAddress("0x9999999999999999999999999999999999999999")
+	token := common.HexToAddress("0x55d398326f99059ff775485246999027b3197955")
+
+	signer, err := NewOperatorSignerFromHex(testOperatorKeyHex, map[int64][]common.Address{
+		56: {hubV2, hubV1, hubV2}, // duplicate deduplicated
+	})
+	require.NoError(t, err)
+	defer signer.Close()
+
+	primary, ok := signer.AllowedHub(56)
+	require.True(t, ok)
+	require.Equal(t, hubV2, primary)
+	require.Equal(t, []common.Address{hubV2, hubV1}, signer.AllowedHubs(56))
+	require.True(t, signer.IsHubAllowed(56, hubV2))
+	require.True(t, signer.IsHubAllowed(56, hubV1))
+	require.False(t, signer.IsHubAllowed(56, unknown))
+	require.False(t, signer.IsHubAllowed(1, hubV2))
+
+	data, err := EncodeSweepERC20(SaltFromIndex(3), token)
+	require.NoError(t, err)
+
+	// Both active HubV2 and retired HubV1 sign cleanly on chain 56.
+	for i, target := range []common.Address{hubV2, hubV1} {
+		raw, _, signErr := signer.SignHubCall(HubCallRequest{
+			ChainID:   56,
+			To:        target,
+			Data:      data,
+			Nonce:     uint64(i + 1),
+			GasLimit:  250_000,
+			GasTipCap: big.NewInt(1e9),
+			GasFeeCap: big.NewInt(2e9),
+		})
+		require.NoError(t, signErr)
+		require.NotEmpty(t, raw)
+	}
+
+	// Unknown hub or wrong chain still fail closed.
+	_, _, err = signer.SignHubCall(HubCallRequest{
+		ChainID: 56, To: unknown, Data: data, Nonce: 10,
+		GasLimit: 250_000, GasTipCap: big.NewInt(1e9), GasFeeCap: big.NewInt(2e9),
+	})
+	require.ErrorIs(t, err, ErrHubNotAllowed)
+	_, _, err = signer.SignHubCall(HubCallRequest{
+		ChainID: 1, To: hubV1, Data: data, Nonce: 10,
+		GasLimit: 250_000, GasTipCap: big.NewInt(1e9), GasFeeCap: big.NewInt(2e9),
+	})
+	require.ErrorIs(t, err, ErrHubNotAllowed)
 }

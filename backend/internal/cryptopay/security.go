@@ -935,6 +935,21 @@ func (s *Service) RecoverWalletSecurity(ctx context.Context) (wallet.SecuritySta
 	if s == nil || s.wallet == nil {
 		return wallet.SecurityStatus{}, wallet.ErrVaultUnavailable
 	}
+	// Refresh the lock-free CREATE2 validator snapshot BEFORE wallet.RecoverSecurity
+	// runs compareAddressSnapshot across all pool & assignment rows, preventing a
+	// permanent recovery deadlock when the process started in locked/disabled state.
+	if s.settings != nil {
+		cfg, err := LoadConfig(ctx, s.settings)
+		if err != nil {
+			return wallet.SecurityStatus{}, err
+		}
+		s.refreshForwarderValidator(cfg)
+	} else {
+		s.mu.RLock()
+		cfg := s.config
+		s.mu.RUnlock()
+		s.refreshForwarderValidator(cfg)
+	}
 	if err := s.pauseCryptoForSecurity(ctx); err != nil {
 		return wallet.SecurityStatus{}, err
 	}

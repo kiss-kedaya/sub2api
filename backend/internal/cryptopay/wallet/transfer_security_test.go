@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"math/big"
@@ -150,5 +151,67 @@ func TestSecurityInitializationRegistersVaultAndCapturesAuditedLegacyRawTransact
 	proof, exists := state.Legacy["bsc:"+strings.ToLower(signed.Hash().Hex())]
 	if !exists || !proof.matches(req.ChainID, from.Hex(), req.To, to, req.Amount) {
 		t.Fatal("legacy raw transaction was not tied to its successful audit")
+	}
+}
+
+func TestAuthorizedTokenTransferInvokesForwarderAuthorizerWithoutDeadlock(t *testing.T) {
+	m, mock, raw := guardedManager(t)
+	state := emptySecurityState()
+	m.securityStatus = securityView(state)
+
+	const (
+		chainID int64 = 56
+		txHash        = "0x1111111111111111111111111111111111111111111111111111111111111111"
+		from          = "0x4444444444444444444444444444444444444444"
+		to            = "0x2222222222222222222222222222222222222222"
+		token         = "0x55d398326f99059ff775485246999027b3197955"
+		amount        = "1000000"
+	)
+
+	expectAuditMiss := func() {
+		mock.ExpectBegin()
+		expectRead(mock, raw, " FOR SHARE")
+		securityRead(t, m, mock, state, "FOR SHARE")
+		mock.ExpectQuery("SELECT derivation_index,kind FROM crypto_signer_audit").
+			WithArgs(chainID, m.signatureAuthorizationReason(chainID, txHash), to, token, amount).
+			WillReturnRows(sqlmock.NewRows([]string{"index", "kind"}))
+		mock.ExpectRollback()
+	}
+
+	// 1. Authorized Mode 3 forwarder sweep: callback may safely re-enter m.SecurityLocked() without deadlocking m.mu.
+	called := false
+	m.SetForwarderOutflowAuthorizer(func(_ context.Context, gotChain int64, gotFrom, gotTo, gotToken, gotHash string) (bool, error) {
+		called = true
+		_ = m.SecurityLocked() // Would deadlock if m.mu were still held!
+		if gotChain != chainID || gotFrom != from || gotTo != to || gotToken != token || gotHash != txHash {
+			t.Fatalf("unexpected callback args: chain=%d from=%s to=%s token=%s hash=%s", gotChain, gotFrom, gotTo, gotToken, gotHash)
+		}
+		return true, nil
+	})
+	expectAuditMiss()
+	ok, err := m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
+	if err != nil || !ok || !called {
+		t.Fatalf("expected forwarder authorizer to authorize transfer: ok=%v called=%v err=%v", ok, called, err)
+	}
+
+	// 2. Rejected transfer (e.g. Mode 1 hd_eoa or non-treasury destination) stays unauthorized.
+	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, error) {
+		return false, nil
+	})
+	expectAuditMiss()
+	ok, err = m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
+	if err != nil || ok {
+		t.Fatalf("expected unauthorized transfer when authorizer returns false: ok=%v err=%v", ok, err)
+	}
+
+	// 3. Authorizer DB error propagates fail-closed.
+	wantErr := errors.New("db unavailable")
+	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, error) {
+		return false, wantErr
+	})
+	expectAuditMiss()
+	ok, err = m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
+	if !errors.Is(err, wantErr) || ok {
+		t.Fatalf("expected authorizer error to propagate fail-closed: ok=%v err=%v", ok, err)
 	}
 }

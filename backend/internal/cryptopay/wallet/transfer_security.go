@@ -39,30 +39,47 @@ func (a transferAuthorization) matches(chainID int64, from, to, token, amount st
 // AuthorizedTokenTransfer verifies an exact transaction hash MAC written in
 // the signature/audit transaction and all observed ERC20 fields. The audit
 // cannot be manufactured through a database-only change without the MAC key.
+//
+// When no Mode 1 sign_evm audit row matches, m.mu is released before invoking
+// the optional forwarderOutflowAuthorizer callback (fail-closed) so Mode 3
+// CREATE2 forwarder sweeps to a verified Hub's Treasury do not trigger a false
+// unauthorized_token_outflow lock while Mode 1 hd_eoa rows remain strictly
+// gated by crypto_signer_audit.
 func (m *Manager) AuthorizedTokenTransfer(ctx context.Context, chain string, chainID int64, txHash, from, to, token, amount string) (bool, error) {
+	authorized, authFn, err := m.authorizedSignedTokenTransfer(ctx, chain, chainID, txHash, from, to, token, amount)
+	if err != nil || authorized {
+		return authorized, err
+	}
+	if authFn != nil {
+		return authFn(ctx, chainID, from, to, token, txHash)
+	}
+	return false, nil
+}
+
+func (m *Manager) authorizedSignedTokenTransfer(ctx context.Context, chain string, chainID int64, txHash, from, to, token, amount string) (bool, func(context.Context, int64, string, string, string, string) (bool, error), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.securityEnabled {
-		return false, ErrSecurityLocked
+		return false, nil, ErrSecurityLocked
 	}
 	tx, err := m.currentVaultTx(ctx)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	state, found, err := m.loadSecurityReadOnly(ctx, tx, "FOR SHARE")
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if !found || state.Locked || m.securityIncident != nil {
-		return false, ErrSecurityLocked
+		return false, nil, ErrSecurityLocked
 	}
 	key := chain + ":" + strings.ToLower(txHash)
 	if state.Acknowledged[key] {
-		return true, nil
+		return true, nil, nil
 	}
 	if legacy, exists := state.Legacy[key]; exists && legacy.matches(chainID, from, to, token, amount) {
-		return true, nil
+		return true, nil, nil
 	}
 	var index int64
 	var kind string
@@ -71,16 +88,16 @@ func (m *Manager) AuthorizedTokenTransfer(ctx context.Context, chain string, cha
 		AND lower(to_address)=lower($3) AND lower(token)=lower($4) AND amount=$5
 		ORDER BY occurred_at DESC LIMIT 1`, chainID, m.signatureAuthorizationReason(chainID, txHash), to, token, amount).Scan(&index, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, m.forwarderOutflowAuthorizer, nil
 	}
 	if err != nil {
-		return false, ErrAuditUnavailable
+		return false, nil, ErrAuditUnavailable
 	}
 	if index < 0 || index >= 1<<31 || (kind != "" && kind != "sweep") {
-		return false, nil
+		return false, nil, nil
 	}
 	_, address, err := m.deposit.EVMKey(uint32(index))
-	return err == nil && strings.EqualFold(address.Hex(), from), err
+	return err == nil && strings.EqualFold(address.Hex(), from), nil, err
 }
 
 // SecurityWatchEVMAddresses includes allocated, disabled and unassigned child

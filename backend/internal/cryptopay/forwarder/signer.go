@@ -66,12 +66,12 @@ type OperatorSigner struct {
 	mu          sync.RWMutex
 	key         *ecdsa.PrivateKey
 	address     common.Address
-	allowedHubs map[int64]common.Address
+	allowedHubs map[int64][]common.Address
 }
 
 // NewOperatorSignerFromEnv loads CRYPTO_FORWARDER_OPERATOR_KEY if set.
 // Returns (nil, nil) when the environment variable is unset or whitespace-only.
-func NewOperatorSignerFromEnv(allowedHubs map[int64]common.Address) (*OperatorSigner, error) {
+func NewOperatorSignerFromEnv(allowedHubs map[int64][]common.Address) (*OperatorSigner, error) {
 	raw := strings.TrimSpace(os.Getenv(EnvOperatorKey))
 	if raw == "" {
 		return nil, nil
@@ -81,7 +81,7 @@ func NewOperatorSignerFromEnv(allowedHubs map[int64]common.Address) (*OperatorSi
 
 // NewOperatorSignerFromHex constructs an OperatorSigner from a 32-byte hex
 // private key (optional 0x prefix). Never echoes input material in errors.
-func NewOperatorSignerFromHex(hexKey string, allowedHubs map[int64]common.Address) (*OperatorSigner, error) {
+func NewOperatorSignerFromHex(hexKey string, allowedHubs map[int64][]common.Address) (*OperatorSigner, error) {
 	trimmed := strings.TrimSpace(hexKey)
 	trimmed = strings.TrimPrefix(trimmed, "0x")
 	trimmed = strings.TrimPrefix(trimmed, "0X")
@@ -112,11 +112,26 @@ func NewOperatorSignerFromHex(hexKey string, allowedHubs map[int64]common.Addres
 	return s, nil
 }
 
-func sanitizeAllowedHubs(src map[int64]common.Address) map[int64]common.Address {
-	out := make(map[int64]common.Address, len(src))
-	for chainID, hub := range src {
-		if SupportedChainID(chainID) && hub != (common.Address{}) {
-			out[chainID] = hub
+func sanitizeAllowedHubs(src map[int64][]common.Address) map[int64][]common.Address {
+	out := make(map[int64][]common.Address, len(src))
+	for chainID, hubs := range src {
+		if !SupportedChainID(chainID) || len(hubs) == 0 {
+			continue
+		}
+		seen := make(map[common.Address]struct{}, len(hubs))
+		clean := make([]common.Address, 0, len(hubs))
+		for _, hub := range hubs {
+			if hub == (common.Address{}) {
+				continue
+			}
+			if _, dup := seen[hub]; dup {
+				continue
+			}
+			seen[hub] = struct{}{}
+			clean = append(clean, hub)
+		}
+		if len(clean) > 0 {
+			out[chainID] = clean
 		}
 	}
 	return out
@@ -132,19 +147,53 @@ func (s *OperatorSigner) Address() common.Address {
 	return s.address
 }
 
-// AllowedHub returns the configured allowlisted hub for chainID, if any.
+// AllowedHub returns the primary (first) configured allowlisted hub for chainID, if any.
 func (s *OperatorSigner) AllowedHub(chainID int64) (common.Address, bool) {
 	if s == nil {
 		return common.Address{}, false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	hub, ok := s.allowedHubs[chainID]
-	return hub, ok && hub != (common.Address{})
+	hubs := s.allowedHubs[chainID]
+	if len(hubs) == 0 || hubs[0] == (common.Address{}) {
+		return common.Address{}, false
+	}
+	return hubs[0], true
 }
 
-// SetAllowedHubs atomically replaces the chainID -> hub allowlist.
-func (s *OperatorSigner) SetAllowedHubs(allowedHubs map[int64]common.Address) {
+// AllowedHubs returns a copy of all allowlisted hubs (active + retired) for chainID.
+func (s *OperatorSigner) AllowedHubs(chainID int64) []common.Address {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	hubs := s.allowedHubs[chainID]
+	if len(hubs) == 0 {
+		return nil
+	}
+	out := make([]common.Address, len(hubs))
+	copy(out, hubs)
+	return out
+}
+
+// IsHubAllowed reports whether hub is in the allowlist for chainID.
+func (s *OperatorSigner) IsHubAllowed(chainID int64, hub common.Address) bool {
+	if s == nil || hub == (common.Address{}) {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, allowed := range s.allowedHubs[chainID] {
+		if allowed == hub {
+			return true
+		}
+	}
+	return false
+}
+
+// SetAllowedHubs atomically replaces the chainID -> hubs allowlist (active + retired).
+func (s *OperatorSigner) SetAllowedHubs(allowedHubs map[int64][]common.Address) {
 	if s == nil {
 		return
 	}
@@ -222,8 +271,16 @@ func (s *OperatorSigner) SignHubCall(req HubCallRequest) (string, common.Hash, e
 	if s.key == nil {
 		return "", common.Hash{}, ErrSignerClosed
 	}
-	allowedHub, ok := s.allowedHubs[req.ChainID]
-	if !ok || allowedHub == (common.Address{}) || req.To == (common.Address{}) || req.To != allowedHub {
+	hubAllowed := false
+	if req.To != (common.Address{}) {
+		for _, allowedHub := range s.allowedHubs[req.ChainID] {
+			if allowedHub == req.To {
+				hubAllowed = true
+				break
+			}
+		}
+	}
+	if !hubAllowed {
 		return "", common.Hash{}, ErrHubNotAllowed
 	}
 

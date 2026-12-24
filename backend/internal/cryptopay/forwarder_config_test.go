@@ -145,3 +145,166 @@ func TestNormalizeConfigEVMForwarderValidation(t *testing.T) {
 	applied.EVMForwarder.HubAddresses[ChainBSC] = "0x9999999999999999999999999999999999999999"
 	require.Equal(t, validHub, cfg.EVMForwarder.HubAddresses[ChainBSC])
 }
+
+func TestForwarderRetiredHubsValidationAndAllocationIsolation(t *testing.T) {
+	const (
+		activeTreasury  = "0x2222222222222222222222222222222222222222"
+		activeHub       = "0x1111111111111111111111111111111111111111"
+		activeInitHash  = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		retiredTreasury = "0x4444444444444444444444444444444444444444"
+		retiredHub      = "0x3333333333333333333333333333333333333333"
+		retiredInitHash = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	)
+
+	cfg, err := NormalizeConfig(CryptoConfig{
+		Chains: []string{ChainBSC, ChainEthereum},
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     activeTreasury,
+			InitCodeHash: activeInitHash,
+			HubAddresses: map[string]string{ChainBSC: activeHub, ChainEthereum: activeHub},
+			RetiredHubs: []RetiredForwarderHub{
+				{
+					Treasury:     " " + retiredTreasury + " ",
+					InitCodeHash: " 0xBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB ",
+					HubAddresses: map[string]string{"BSC": retiredHub, "ethereum": retiredHub},
+				},
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, cfg.EVMForwarder.RetiredHubs, 1)
+	require.Equal(t, retiredTreasury, cfg.EVMForwarder.RetiredHubs[0].Treasury)
+	require.Equal(t, retiredInitHash, cfg.EVMForwarder.RetiredHubs[0].InitCodeHash)
+	require.Equal(t, map[string]string{ChainBSC: retiredHub, ChainEthereum: retiredHub}, cfg.EVMForwarder.RetiredHubs[0].HubAddresses)
+
+	// New user allocations strictly use ONLY the active hub.
+	allocHub, err := cfg.ForwarderAllocationHub()
+	require.NoError(t, err)
+	require.Equal(t, activeHub, allocHub)
+
+	// Duplicate (chain, hub) across active and retired MUST be rejected.
+	_, err = NormalizeConfig(CryptoConfig{
+		Chains: []string{ChainBSC},
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     activeTreasury,
+			InitCodeHash: activeInitHash,
+			HubAddresses: map[string]string{ChainBSC: activeHub},
+			RetiredHubs: []RetiredForwarderHub{
+				{Treasury: retiredTreasury, InitCodeHash: retiredInitHash, HubAddresses: map[string]string{ChainBSC: activeHub}},
+			},
+		},
+	})
+	require.Error(t, err)
+
+	// Hub == Treasury in retired hub rejected.
+	_, err = NormalizeConfig(CryptoConfig{
+		Chains: []string{ChainBSC},
+		EVMForwarder: &EVMForwarderConfig{
+			RetiredHubs: []RetiredForwarderHub{
+				{Treasury: retiredTreasury, InitCodeHash: retiredInitHash, HubAddresses: map[string]string{ChainBSC: retiredTreasury}},
+			},
+		},
+	})
+	require.Error(t, err)
+
+	// Solana in retired hub rejected.
+	_, err = NormalizeConfig(CryptoConfig{
+		EVMForwarder: &EVMForwarderConfig{
+			RetiredHubs: []RetiredForwarderHub{
+				{Treasury: retiredTreasury, InitCodeHash: retiredInitHash, HubAddresses: map[string]string{ChainSolana: retiredHub}},
+			},
+		},
+	})
+	require.Error(t, err)
+}
+
+func TestForwarderEnvPinningFailClosedAndOverlay(t *testing.T) {
+	const (
+		pinTreasury     = "0x2222222222222222222222222222222222222222"
+		pinHub          = "0x1111111111111111111111111111111111111111"
+		pinInitHash     = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		retiredTreasury = "0x4444444444444444444444444444444444444444"
+		retiredHub      = "0x3333333333333333333333333333333333333333"
+		retiredInitHash = "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		attacker        = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+		token           = "0x55d398326f99059ff775485246999027b3197955"
+	)
+
+	require.False(t, ForwarderEnvPinned())
+
+	// Partial env MUST fail closed.
+	t.Run("partial env fails closed", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinTreasury, pinTreasury)
+		require.True(t, ForwarderEnvPinned())
+		_, err := NormalizeConfig(DefaultCryptoConfig())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), EnvForwarderPinHub)
+		_, err = LoadConfig(t.Context(), nil)
+		require.Error(t, err)
+	})
+
+	// Malformed retired_hubs JSON fails closed.
+	t.Run("malformed retired_hubs env fails closed", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinTreasury, pinTreasury)
+		t.Setenv(EnvForwarderPinHub, pinHub)
+		t.Setenv(EnvForwarderPinInitCodeHash, pinInitHash)
+		t.Setenv(EnvForwarderPinRetiredHubs, `[{"treasury":"bad"}]`)
+		_, err := NormalizeConfig(DefaultCryptoConfig())
+		require.Error(t, err)
+	})
+
+	// Valid env pins overlay DB mutations while keeping enabled & allowed_tokens toggleable.
+	t.Run("valid env pins overlay DB tamper and reject API mutation", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinTreasury, pinTreasury)
+		t.Setenv(EnvForwarderPinHub, pinHub)
+		t.Setenv(EnvForwarderPinInitCodeHash, pinInitHash)
+		t.Setenv(EnvForwarderPinRetiredHubs, `[{"treasury":"`+retiredTreasury+`","init_code_hash":"`+retiredInitHash+`","hub_addresses":{"bsc":"`+retiredHub+`"}}]`)
+		require.True(t, ForwarderEnvPinned())
+
+		tamperedDB := CryptoConfig{
+			Chains: []string{ChainBSC, ChainEthereum},
+			EVMForwarder: &EVMForwarderConfig{
+				Enabled:       true,
+				Treasury:      attacker,
+				InitCodeHash:  "0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+				HubAddresses:  map[string]string{ChainBSC: attacker, ChainBase: attacker},
+				AllowedTokens: map[string][]string{ChainBSC: {token}},
+				RetiredHubs: []RetiredForwarderHub{
+					{Treasury: attacker, InitCodeHash: retiredInitHash, HubAddresses: map[string]string{ChainBSC: "0x9999999999999999999999999999999999999999"}},
+				},
+			},
+		}
+		norm, err := NormalizeConfig(tamperedDB)
+		require.NoError(t, err)
+		require.True(t, norm.EVMForwarder.Enabled)
+		require.Equal(t, pinTreasury, norm.EVMForwarder.Treasury)
+		require.Equal(t, pinInitHash, norm.EVMForwarder.InitCodeHash)
+		require.Equal(t, pinHub, norm.EVMForwarder.HubAddresses[ChainBSC])
+		require.Equal(t, pinHub, norm.EVMForwarder.HubAddresses[ChainEthereum])
+		require.Equal(t, pinHub, norm.EVMForwarder.HubAddresses[ChainBase])
+		require.Equal(t, map[string][]string{ChainBSC: {token}}, norm.EVMForwarder.AllowedTokens)
+		require.Len(t, norm.EVMForwarder.RetiredHubs, 1)
+		require.Equal(t, retiredTreasury, norm.EVMForwarder.RetiredHubs[0].Treasury)
+
+		// Mutating treasury/hub/initCodeHash/retired_hubs via API must return ErrForwarderEnvPinned.
+		badTreasury := cloneEVMForwarderConfig(norm.EVMForwarder)
+		badTreasury.Treasury = attacker
+		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, badTreasury, norm.Chains), ErrForwarderEnvPinned)
+
+		badHub := cloneEVMForwarderConfig(norm.EVMForwarder)
+		badHub.HubAddresses[ChainBSC] = attacker
+		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, badHub, norm.Chains), ErrForwarderEnvPinned)
+
+		badRetired := cloneEVMForwarderConfig(norm.EVMForwarder)
+		badRetired.RetiredHubs = nil
+		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, badRetired, norm.Chains), ErrForwarderEnvPinned)
+
+		// Toggling enabled and editing allowed_tokens while keeping pinned fields is allowed.
+		okToggle := cloneEVMForwarderConfig(norm.EVMForwarder)
+		okToggle.Enabled = false
+		okToggle.AllowedTokens = nil
+		require.NoError(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, okToggle, norm.Chains))
+	})
+}

@@ -137,3 +137,104 @@ func TestGasPriceFloorIsNeverZero(t *testing.T) {
 		}
 	}
 }
+
+func eip1559Node(t *testing.T, chainID uint64, baseFeeHex, tipHex, gasPriceHex string) *httptest.Server {
+	t.Helper()
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var result any
+		switch req.Method {
+		case "eth_chainId":
+			result = hexutil.EncodeUint64(chainID)
+		case "eth_getBlockByNumber":
+			block := map[string]any{"number": "0x100"}
+			if baseFeeHex != "" {
+				block["baseFeePerGas"] = baseFeeHex
+			}
+			result = block
+		case "eth_maxPriorityFeePerGas":
+			if tipHex == "ERR" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]any{"code": -32601, "message": "method not found"}})
+				return
+			}
+			result = tipHex
+		case "eth_gasPrice":
+			result = gasPriceHex
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func TestEIP1559FeeQuoteSplitsBaseFeeAndPriorityFee(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("ethereum splits tip and 2*baseFee+tip instead of overpaying gasPrice", func(t *testing.T) {
+		baseFee := big.NewInt(20 * weiPerGwei)
+		tip := big.NewInt(1_500_000_000) // 1.5 gwei
+		srv := eip1559Node(t, 1, hexutil.EncodeBig(baseFee), hexutil.EncodeBig(tip), hexutil.EncodeBig(big.NewInt(25*weiPerGwei)))
+		pool := NewPoolWithHTTPClient(srv.URL, srv.Client()).WithChainID(1)
+		q, err := pool.EIP1559FeeQuote(ctx)
+		if err != nil {
+			t.Fatalf("EIP1559FeeQuote: %v", err)
+		}
+		if q.TipCap.Cmp(tip) != 0 {
+			t.Fatalf("TipCap = %s, want %s", q.TipCap, tip)
+		}
+		wantFeeCap := big.NewInt(41_500_000_000) // 2*20 + 1.5 gwei
+		if q.FeeCap.Cmp(wantFeeCap) != 0 {
+			t.Fatalf("FeeCap = %s, want %s", q.FeeCap, wantFeeCap)
+		}
+	})
+
+	t.Run("ethereum clamps extreme tip outlier and zero tip", func(t *testing.T) {
+		baseFee := big.NewInt(10 * weiPerGwei)
+		highSrv := eip1559Node(t, 1, hexutil.EncodeBig(baseFee), hexutil.EncodeBig(big.NewInt(500*weiPerGwei)), "0x3b9aca00")
+		qHigh, err := NewPoolWithHTTPClient(highSrv.URL, highSrv.Client()).WithChainID(1).EIP1559FeeQuote(ctx)
+		if err != nil {
+			t.Fatalf("high tip quote: %v", err)
+		}
+		if wantMaxTip := big.NewInt(10 * weiPerGwei); qHigh.TipCap.Cmp(wantMaxTip) != 0 {
+			t.Fatalf("high TipCap = %s, want clamped %s", qHigh.TipCap, wantMaxTip)
+		}
+
+		zeroSrv := eip1559Node(t, 1, hexutil.EncodeBig(baseFee), "0x0", "0x3b9aca00")
+		qZero, err := NewPoolWithHTTPClient(zeroSrv.URL, zeroSrv.Client()).WithChainID(1).EIP1559FeeQuote(ctx)
+		if err != nil {
+			t.Fatalf("zero tip quote: %v", err)
+		}
+		if wantMinTip := big.NewInt(100_000_000); qZero.TipCap.Cmp(wantMinTip) != 0 {
+			t.Fatalf("zero TipCap = %s, want clamped %s", qZero.TipCap, wantMinTip)
+		}
+	})
+
+	t.Run("polygon respects 30 gwei chain floor", func(t *testing.T) {
+		srv := eip1559Node(t, 137, "0x64", hexutil.EncodeBig(big.NewInt(25*weiPerGwei)), hexutil.EncodeBig(big.NewInt(30*weiPerGwei)))
+		q, err := NewPoolWithHTTPClient(srv.URL, srv.Client()).WithChainID(137).EIP1559FeeQuote(ctx)
+		if err != nil {
+			t.Fatalf("polygon quote: %v", err)
+		}
+		if wantFloor := big.NewInt(30 * weiPerGwei); q.FeeCap.Cmp(wantFloor) < 0 {
+			t.Fatalf("polygon FeeCap = %s below floor %s", q.FeeCap, wantFloor)
+		}
+	})
+
+	t.Run("bsc with zero baseFee keeps TipCap == FeeCap == gasPrice", func(t *testing.T) {
+		gasPrice := big.NewInt(1 * weiPerGwei)
+		srv := eip1559Node(t, 56, "0x0", "ERR", hexutil.EncodeBig(gasPrice))
+		q, err := NewPoolWithHTTPClient(srv.URL, srv.Client()).WithChainID(56).EIP1559FeeQuote(ctx)
+		if err != nil {
+			t.Fatalf("bsc quote: %v", err)
+		}
+		if q.BaseFee.Sign() != 0 || q.TipCap.Cmp(gasPrice) != 0 || q.FeeCap.Cmp(gasPrice) != 0 {
+			t.Fatalf("bsc quote = %+v, want baseFee=0 tip=fee=%s", q, gasPrice)
+		}
+	})
+}

@@ -180,3 +180,35 @@ func TestRepoFreePoolCountFiltersHDEOAOnly(t *testing.T) {
 	require.Equal(t, int64(7), got)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestPoolStatusReportsForwarderFreeCountWhenActive(t *testing.T) {
+	store := newFakeForwarderStore()
+	deriver := &fakeDeriver{}
+	svc := NewService(store, deriver)
+
+	// Populate legacy HD EOA pool (50 EVM + 50 Solana).
+	require.NoError(t, svc.EnsurePool(context.Background()))
+	stHD, err := svc.PoolStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(50), stHD.Free[FamilyEVM])
+	require.Equal(t, int64(50), stHD.Free[FamilySolana])
+
+	// Enable CREATE2 forwarder mode: PoolStatus for EVM MUST report forwarder free count (initially 0), not 50 HD EOA!
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-receiver-pool-status"))
+	svc.SetForwarderProvider(func() (*ForwarderPoolSpec, error) {
+		return &ForwarderPoolSpec{Hub: hub.Hex(), InitCodeHash: initHash.Hex()}, nil
+	})
+	stBeforeTopUp, err := svc.PoolStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(0), stBeforeTopUp.Free[FamilyEVM])
+	require.Equal(t, int64(50), stBeforeTopUp.Free[FamilySolana])
+
+	// Assign one forwarder user -> tops up 50 forwarder rows, assigns 1 -> 49 free forwarder EVM rows.
+	_, err = svc.GetOrAssign(context.Background(), 99, FamilyEVM)
+	require.NoError(t, err)
+	stAfterAssign, err := svc.PoolStatus(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, int64(49), stAfterAssign.Free[FamilyEVM])
+	require.Equal(t, int64(50), stAfterAssign.Free[FamilySolana])
+}

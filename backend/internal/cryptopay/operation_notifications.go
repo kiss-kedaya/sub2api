@@ -16,11 +16,12 @@ func (s *Service) NotifyWalletOperation(ctx context.Context, action, phase strin
 		return err
 	}
 	labels := map[string]string{
-		"sweep":                 "执行钱包归集",
-		"destination_change":    "修改归集地址",
-		"shared_address_change": "修改共享收款地址",
-		"export_mnemonics":      "导出钱包助记词",
-		"export_private_key":    "导出单地址私钥",
+		"sweep":                   "执行钱包归集",
+		"destination_change":      "修改归集地址",
+		"shared_address_change":   "修改共享收款地址",
+		"forwarder_config_change": "修改 CREATE2 归集配置",
+		"export_mnemonics":        "导出钱包助记词",
+		"export_private_key":      "导出单地址私钥",
 	}
 	label, ok := labels[action]
 	if !ok {

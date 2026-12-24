@@ -27,6 +27,7 @@ var readOnlyMethods = map[string]struct{}{
 	"eth_chainId":               {},
 	"eth_blockNumber":           {},
 	"eth_gasPrice":              {},
+	"eth_maxPriorityFeePerGas":  {},
 	"eth_getBalance":            {},
 	"eth_getTransactionCount":   {},
 	"eth_getBlockByNumber":      {},
