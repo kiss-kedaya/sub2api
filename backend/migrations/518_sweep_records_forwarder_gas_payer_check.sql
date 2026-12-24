@@ -17,4 +17,5 @@ ALTER TABLE sweep_records ADD CONSTRAINT sweep_job_payload_check CHECK
        OR (status = 'planned' AND gas_raw_tx = '' AND sweep_raw_tx = '')
        OR (status = 'gas_pending' AND gas_raw_tx <> '' AND NOT gas_confirmed AND sweep_raw_tx = '')
        OR (status = 'gas_confirmed' AND gas_confirmed AND gas_raw_tx <> '' AND sweep_raw_tx = '')
-       OR (status IN ('sweep_pending', 'swept') AND sweep_raw_tx <> ''))));
+       OR (status IN ('sweep_pending', 'swept') AND sweep_raw_tx <> '')))) NOT VALID;
+ALTER TABLE sweep_records VALIDATE CONSTRAINT sweep_job_payload_check;

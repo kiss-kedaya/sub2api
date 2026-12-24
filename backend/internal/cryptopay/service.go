@@ -1135,34 +1135,20 @@ func (s *Service) maintenance(ctx context.Context) {
 	// enables it never sees more than one automatic run per sweep cycle.
 	sweepTicker := time.NewTicker(time.Hour)
 	defer sweepTicker.Stop()
-	// Mode 3 CREATE2 forwarder deposits auto-sweep via the gas-only operator EOA
-	// without Shamir Share B. Trigger promptly after credited deposits (debounced)
-	// and reconcile every 2 minutes with a zero-RPC DB pre-check when idle.
-	forwarderSweepTicker := time.NewTicker(forwarderAutoSweepInterval)
-	defer forwarderSweepTicker.Stop()
-	var forwarderDebounceTimer *time.Timer
-	var forwarderDebounceCh <-chan time.Time
-	forwarderSigCh := s.forwarderSweepSignal()
-	defer func() {
-		if forwarderDebounceTimer != nil {
-			forwarderDebounceTimer.Stop()
-		}
+	// Run Mode 3 forwarder auto-sweeps in a dedicated lifecycle-managed worker
+	// so confirmation waits (up to 90s–5m) never block shared-order expiry,
+	// gas top-up reconciliation, or pool maintenance tickers.
+	var fwdWG sync.WaitGroup
+	fwdWG.Add(1)
+	go func() {
+		defer fwdWG.Done()
+		s.forwarderSweepLoop(ctx)
 	}()
+	defer fwdWG.Wait()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-forwarderSigCh:
-			if forwarderDebounceTimer == nil {
-				forwarderDebounceTimer = time.NewTimer(forwarderAutoSweepDebounce)
-				forwarderDebounceCh = forwarderDebounceTimer.C
-			}
-		case <-forwarderDebounceCh:
-			forwarderDebounceTimer = nil
-			forwarderDebounceCh = nil
-			s.maybeRunForwarderAutoSweep(ctx)
-		case <-forwarderSweepTicker.C:
-			s.maybeRunForwarderAutoSweep(ctx)
 		case <-sharedExpireTicker.C:
 			if s.Config().SharedAddressEnabled() || s.hasDrainingSharedOrders() {
 				expireCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -1245,6 +1231,40 @@ func (s *Service) runScheduledSweep(ctx context.Context) (summary *sweeper.Summa
 	return summary, err, false
 }
 
+// forwarderSweepLoop handles Mode 3 CREATE2 forwarder auto-sweeps outside the
+// maintenance select loop. Deposits trigger a debounced run shortly after credit,
+// and a 2-minute reconciler catches missed signals or retryable jobs with a
+// zero-RPC DB pre-check when idle.
+func (s *Service) forwarderSweepLoop(ctx context.Context) {
+	forwarderSweepTicker := time.NewTicker(forwarderAutoSweepInterval)
+	defer forwarderSweepTicker.Stop()
+	var forwarderDebounceTimer *time.Timer
+	var forwarderDebounceCh <-chan time.Time
+	forwarderSigCh := s.forwarderSweepSignal()
+	defer func() {
+		if forwarderDebounceTimer != nil {
+			forwarderDebounceTimer.Stop()
+		}
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-forwarderSigCh:
+			if forwarderDebounceTimer == nil {
+				forwarderDebounceTimer = time.NewTimer(forwarderAutoSweepDebounce)
+				forwarderDebounceCh = forwarderDebounceTimer.C
+			}
+		case <-forwarderDebounceCh:
+			forwarderDebounceTimer = nil
+			forwarderDebounceCh = nil
+			s.maybeRunForwarderAutoSweep(ctx)
+		case <-forwarderSweepTicker.C:
+			s.maybeRunForwarderAutoSweep(ctx)
+		}
+	}
+}
+
 // hasPendingForwarderSweepWork performs a fast DB-only pre-check so idle Mode 3
 // sweep ticks issue zero RPC requests and never acquire sweepMu unnecessarily.
 func (s *Service) hasPendingForwarderSweepWork(ctx context.Context) bool {
@@ -1263,7 +1283,8 @@ func (s *Service) hasPendingForwarderSweepWork(ctx context.Context) bool {
 			   AND lower(p.address) = lower(sr.from_address)
 			   AND p.address_kind = 'create2_forwarder'
 			 WHERE sr.job_version = 1
-			   AND sr.status NOT IN ('swept', 'failed')
+			   AND (sr.status NOT IN ('swept', 'failed', 'manual_review')
+			        OR (sr.status = 'manual_review' AND sr.error LIKE '%confirmed transaction reverted%'))
 		) OR EXISTS (
 			SELECT 1
 			  FROM (
@@ -1285,6 +1306,19 @@ func (s *Service) hasPendingForwarderSweepWork(ctx context.Context) bool {
 				 GROUP BY s2.chain, lower(s2.from_address), lower(s2.token)
 			  ) swp ON swp.chain = dep.chain AND swp.addr_l = dep.addr_l AND swp.tok_l = dep.tok_l
 			 WHERE dep.credited - COALESCE(swp.swept, 0) > 0
+			   AND NOT EXISTS (
+				SELECT 1
+				  FROM sweep_records pending
+				 WHERE pending.chain = dep.chain
+				   AND lower(pending.from_address) = dep.addr_l
+				   AND lower(pending.token) = dep.tok_l
+				   AND ((pending.job_version = 1 AND pending.status NOT IN ('swept', 'failed')
+				         AND (pending.sweep_raw_tx <> '' OR pending.sweep_tx_hash <> ''
+				              OR pending.status = 'manual_review'))
+				        OR (pending.job_version = 0 AND pending.status <> 'swept'
+				            AND (pending.status IN ('manual_review', 'gas_sent')
+				                 OR pending.gas_tx_hash <> '' OR pending.sweep_tx_hash <> '')))
+			   )
 		)`).Scan(&hasWork)
 	if err != nil {
 		slog.Warn("[cryptopay] forwarder sweep pre-check failed", "error", rpc.SafeError(err))
@@ -1710,7 +1744,7 @@ func (s *Service) runSweepLockedWithMode(ctx context.Context, dryRun, manual boo
 		// A single click must clear the whole queue, and one failing job must not
 		// keep the rest of it waiting (see drainManualSweep).
 		return drainSweepWithProgress(ctx, exec, defaultSweepDrain, func(p SweepRunProgress) {
-			if s.wallet != nil {
+			if s.wallet != nil && !forwarderOnly {
 				s.wallet.ExtendSignerLease()
 			}
 			if onProgress != nil {
@@ -1723,7 +1757,7 @@ func (s *Service) runSweepLockedWithMode(ctx context.Context, dryRun, manual boo
 	}
 	if !dryRun {
 		return drainSweepWithProgress(ctx, scheduledPassRunner{exec: exec}, scheduledSweepDrain, func(_ SweepRunProgress) {
-			if s.wallet != nil {
+			if s.wallet != nil && !forwarderOnly {
 				s.wallet.ExtendSignerLease()
 			}
 		})
