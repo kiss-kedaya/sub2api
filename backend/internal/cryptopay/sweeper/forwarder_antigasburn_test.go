@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -252,4 +253,39 @@ func TestForwarderCopyProtectionStatePreservesCooldownAndDailyCap(t *testing.T) 
 	next.CopyProtectionStateFrom(prev)
 	require.True(t, next.inAddressCooldown("bsc", "0x1111111111111111111111111111111111111111"))
 	require.True(t, next.dailyCapReached("bsc"))
+}
+
+func TestPlannerMode3ForwarderBypassesGlobalThresholdWhileMode1RespectsIt(t *testing.T) {
+	const (
+		fwdAddr = "0x2222222222222222222222222222222222222222"
+		eoaAddr = "0x1111111111111111111111111111111111111111"
+		usdt    = "0x55d398326f99059ff775485246999027b3197955"
+	)
+	ten := new(big.Int).Mul(big.NewInt(10), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+	reader := &staticPlannerReader{
+		balances: []AddressBalance{
+			{Chain: "bsc", Address: fwdAddr, DerivationIndex: 5945, Token: usdt, Raw: ten, Decimals: 18},
+			{Chain: "bsc", Address: eoaAddr, DerivationIndex: 10, Token: usdt, Raw: ten, Decimals: 18},
+		},
+	}
+	p := NewPlanner(nil, reader, Config{
+		GlobalThreshold:  1000,
+		MinPerAddress:    map[string]float64{"bsc": 0.1},
+		GasTopUp:         map[string]float64{"bsc": 0.0001},
+		ForwarderEnabled: true,
+	}, nil)
+	p.SetForwarder(&ForwarderRuntime{
+		Enabled: true,
+		Lookup: func(_ context.Context, _ uint32, address string) (string, *ForwarderMeta, error) {
+			if strings.EqualFold(address, fwdAddr) {
+				return "create2_forwarder", &ForwarderMeta{}, nil
+			}
+			return "hd_eoa", nil, nil
+		},
+	})
+	plan, err := p.BuildPlan(context.Background())
+	require.NoError(t, err)
+	require.Len(t, plan.Entries, 1, "Mode 3 >= $1 entry must survive even when total < GlobalThreshold, while Mode 1 waits")
+	require.Equal(t, fwdAddr, plan.Entries[0].Address)
+	require.Equal(t, "create2_forwarder", plan.Entries[0].AddressKind)
 }

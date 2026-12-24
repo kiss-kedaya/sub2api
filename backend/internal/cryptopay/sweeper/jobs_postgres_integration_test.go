@@ -62,6 +62,7 @@ func isolatedSweepPostgres(t *testing.T) *sql.DB {
 	applySweepMigration(t, db, "261_crypto_deposit.sql")
 	applySweepMigration(t, db, "266_crypto_sweep_jobs.sql")
 	applySweepMigration(t, db, "266_crypto_sweep_jobs.sql")
+	applySweepMigration(t, db, "518_sweep_records_forwarder_gas_payer_check.sql")
 	return db
 }
 
@@ -323,5 +324,43 @@ func TestPostgresAmountRefreshCannotOverwriteAConcurrentTokenSignature(t *testin
 	}
 	if raw != "10000000" || signedRaw != signed.SweepRaw || len(chain.signs) != 0 || len(chain.raws) != 0 {
 		t.Fatal("amount refresh modified signed intent or sent a transaction")
+	}
+}
+
+func TestPostgresForwarderSweepPersistsOperatorGasPayerWithoutGasTopUp(t *testing.T) {
+	db := isolatedSweepPostgres(t)
+	e, _, chain, entry := setupExecutor(t)
+	e.db = db
+	entry.AddressKind = "create2_forwarder"
+	job, err := e.createJob(t.Context(), entry)
+	if err != nil {
+		t.Fatalf("create forwarder planned job: %v", err)
+	}
+
+	const testOperatorAddr = "0x2222222222222222222222222222222222222222"
+	signed := signedJob(chain, entry, false)
+	job.GasPayer = testOperatorAddr
+	job.SweepNonce = signed.SweepNonce
+	job.SweepRaw = signed.SweepRaw
+	job.SweepHash = signed.SweepHash
+	job.Status = "sweep_pending"
+	if err := e.saveJob(t.Context(), job); err != nil {
+		t.Fatalf("saveJob for Mode 3 sweep_pending must satisfy sweep_job_payload_check: %v", err)
+	}
+
+	job.Status = "swept"
+	if err := e.saveJob(t.Context(), job); err != nil {
+		t.Fatalf("saveJob for Mode 3 swept must satisfy sweep_job_payload_check: %v", err)
+	}
+
+	var status, gasPayer, gasRaw, sweepRaw string
+	if err := db.QueryRowContext(t.Context(),
+		`SELECT status, gas_payer, gas_raw_tx, sweep_raw_tx FROM sweep_records WHERE id=$1`, job.ID).
+		Scan(&status, &gasPayer, &gasRaw, &sweepRaw); err != nil {
+		t.Fatal(err)
+	}
+	if status != "swept" || gasPayer != testOperatorAddr || gasRaw != "" || sweepRaw == "" {
+		t.Fatalf("unexpected persisted forwarder row: status=%s gas_payer=%s gas_raw=%q sweep_raw_len=%d",
+			status, gasPayer, gasRaw, len(sweepRaw))
 	}
 }
