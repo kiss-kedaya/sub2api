@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -2387,11 +2387,18 @@ describe('SubsiteAdminView', () => {
     expect(wrapper.find('#subsite-group-form').exists()).toBe(true)
     expect(wrapper.find('[data-testid="edit-group-unconfigured-hint"]').exists()).toBe(true)
 
-    // Reset filter and search by display_name
+    // Reset filter and search by display_name (debounced 150ms for filteredGroups)
     await wrapper.get('[data-testid="owner-pricing-filter-reset"]').trigger('click')
-    await wrapper.get('[data-testid="owner-pricing-search"]').setValue('Gemini')
-    expect(wrapper.find('[data-testid="edit-group-12"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(false)
+    vi.useFakeTimers()
+    try {
+      await wrapper.get('[data-testid="owner-pricing-search"]').setValue('Gemini')
+      vi.advanceTimersByTime(150)
+      await nextTick()
+      expect(wrapper.find('[data-testid="edit-group-12"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
 
     // Configured hidden group with markup > floor publishes directly on one-click toggle
     await wrapper.get('[data-testid="toggle-group-visibility-12"]').trigger('click')
@@ -4791,6 +4798,71 @@ describe('SubsiteAdminView', () => {
     expect(scrollWrap.exists()).toBe(true)
     const tabsRoot = scrollWrap.find('[role="tablist"]').element.parentElement
     expect(tabsRoot?.classList.contains('-mx-1')).toBe(false)
+
+    wrapper.unmount()
+  })
+
+  it('mounts non-overview tabs lazily on first visit and debounces ownerPricingSearch by 150ms', async () => {
+    apiMock.listGroups.mockResolvedValue({
+      items: [
+        {
+          group_id: 10,
+          group_name: 'Claude Pro',
+          display_name: 'Claude Pro',
+          platform: 'anthropic',
+          enabled: true,
+          floor_rate_multiplier: 1.0,
+          rate_multiplier: 1.5,
+          sort_order: 1,
+        },
+        {
+          group_id: 12,
+          group_name: 'Gemini Ultra',
+          display_name: 'Gemini Ultra',
+          platform: 'gemini',
+          enabled: true,
+          floor_rate_multiplier: 1.0,
+          rate_multiplier: 1.2,
+          sort_order: 2,
+        },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    // On initial Overview load, heavy sibling tabs remain unmounted until first visit.
+    expect(wrapper.find('[data-testid="subsite-panel-overview"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="subsite-panel-domains"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-panel-brand"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-panel-pricing"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="subsite-panel-users"]').exists()).toBe(false)
+
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+    expect(wrapper.find('[data-testid="subsite-panel-pricing"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="edit-group-12"]').exists()).toBe(true)
+
+    vi.useFakeTimers()
+    try {
+      const searchInput = wrapper.get('[data-testid="owner-pricing-search"]')
+      await searchInput.setValue('Gemini')
+      // Input value echoes immediately while filteredGroups waits 150ms.
+      expect((searchInput.element as HTMLInputElement).value).toBe('Gemini')
+      expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(true)
+
+      vi.advanceTimersByTime(150)
+      await nextTick()
+      expect(wrapper.find('[data-testid="edit-group-12"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(false)
+
+      // Clearing search restores the full list immediately.
+      await searchInput.setValue('')
+      await nextTick()
+      expect(wrapper.find('[data-testid="edit-group-10"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="edit-group-12"]').exists()).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
 
     wrapper.unmount()
   })

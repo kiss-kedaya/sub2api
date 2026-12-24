@@ -32,26 +32,17 @@
               @refresh="handleManualRefresh"
             >
               <template #after>
-                <!-- Auto refresh -->
-                <UDropdownMenu
-                  v-model:open="showAutoRefreshDropdown"
-                  :items="autoRefreshMenuItems"
-                  :content="{ align: 'end' }"
-                  :ui="{ content: 'w-56' }"
-                >
-                  <UButton
-                    color="neutral"
-                    :variant="autoRefreshEnabled ? 'soft' : 'outline'"
-                    icon="i-kubai-timer"
-                    :square="!autoRefreshEnabled"
-                    :title="t('admin.accounts.autoRefresh')"
-                    :aria-label="t('admin.accounts.autoRefresh')"
-                  >
-                    <span v-if="autoRefreshEnabled" class="tabular-nums">
-                      {{ t('admin.accounts.autoRefreshCountdown', { seconds: autoRefreshCountdown }) }}
-                    </span>
-                  </UButton>
-                </UDropdownMenu>
+                <!-- Auto refresh (isolated child so 1s countdown ticks never re-render AccountsView) -->
+                <AccountAutoRefreshButton
+                  :open="showAutoRefreshDropdown"
+                  :enabled="autoRefreshEnabled"
+                  :interval-seconds="autoRefreshIntervalSeconds"
+                  :intervals="autoRefreshIntervals"
+                  :get-countdown="getAutoRefreshCountdown"
+                  @update:open="showAutoRefreshDropdown = $event"
+                  @update:enabled="setAutoRefreshEnabled"
+                  @update:interval="setAutoRefreshInterval"
+                />
 
                 <!-- Group by upstream view toggle (#942) -->
                 <UButton
@@ -153,8 +144,8 @@
           default-sort-order="asc"
           :sort-storage-key="ACCOUNT_SORT_STORAGE_KEY"
           :estimate-row-height="156"
-          :overscan="5"
-          :virtualize-threshold="embedded ? 1000 : 20"
+          :overscan="4"
+          :virtualize-threshold="embedded ? 30 : 12"
         >
           <template #header-select>
             <UCheckbox
@@ -177,14 +168,14 @@
           <template #cell-name="{ row, value }">
             <div class="flex min-w-0 max-w-[168px] flex-col">
               <HelpTooltip
-                v-if="accountHomepageUrl(row)"
-                :content="accountHomepageUrl(row)"
+                v-if="getAccountRowMeta(row).homepageUrl"
+                :content="getAccountRowMeta(row).homepageUrl"
                 width-class="w-max max-w-sm wrap-anywhere"
                 class="ml-0! min-w-0 max-w-[168px] self-start"
               >
                 <template #trigger>
                   <a
-                    :href="accountHomepageUrl(row)"
+                    :href="getAccountRowMeta(row).homepageUrl"
                     target="_blank"
                     rel="noopener noreferrer"
                     class="inline-flex min-w-0 max-w-[168px] items-center gap-1 overflow-hidden border-b border-dotted border-accented/60 font-medium text-highlighted transition-colors hover:border-primary/70 hover:text-primary"
@@ -195,13 +186,13 @@
               </HelpTooltip>
               <span v-else class="truncate font-medium text-highlighted" :title="value">{{ value }}</span>
               <span
-                v-if="accountDisplayEmail(row) || hiddenColumns.has('id')"
+                v-if="getAccountRowMeta(row).displayEmail || hiddenColumns.has('id')"
                 class="max-w-[168px] truncate text-xs text-muted"
-                :title="accountDisplayEmail(row) + (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : '')"
+                :title="getAccountRowMeta(row).emailTitle"
               >
                 <span v-if="hiddenColumns.has('id')" class="font-mono">#{{ row.id }}</span>
-                <template v-if="hiddenColumns.has('id') && accountDisplayEmail(row)"> · </template>
-                {{ accountDisplayEmail(row) }}
+                <template v-if="hiddenColumns.has('id') && getAccountRowMeta(row).displayEmail"> · </template>
+                {{ getAccountRowMeta(row).displayEmail }}
               </span>
             </div>
           </template>
@@ -212,48 +203,48 @@
           <template #cell-platform_type="{ row }">
             <div class="flex min-w-0 flex-col items-start gap-1">
               <PlatformTypeBadge :platform="row.platform" :type="row.type"
-                :auth-mode="getOpenAIAuthMode(row)"
-                :plan-type="getAccountPlanType(row)"
+                :auth-mode="getAccountRowMeta(row).openAIAuthMode"
+                :plan-type="getAccountRowMeta(row).planType"
                 :privacy-mode="row.extra?.privacy_mode || row.parent_privacy_mode"
                 :subscription-expires-at="row.credentials?.subscription_expires_at || row.parent_subscription_expires_at" />
               <div
-                v-if="upstreamKindOf(row) || getAntigravityTierLabel(row) || getVendorFingerprintBadge(row) || getZeroOutputPolicyBadge(row)"
+                v-if="getAccountRowMeta(row).hasPlatformSubBadges"
                 class="flex flex-wrap items-center gap-1"
               >
-                <UpstreamKindBadge v-if="upstreamKindOf(row)" :kind="upstreamKindOf(row)!" />
+                <UpstreamKindBadge v-if="getAccountRowMeta(row).upstreamKind" :kind="getAccountRowMeta(row).upstreamKind!" />
                 <UBadge
-                  v-if="getAntigravityTierLabel(row)"
-                  :color="getAntigravityTierColor(row)"
+                  v-if="getAccountRowMeta(row).antigravityTierLabel"
+                  :color="getAccountRowMeta(row).antigravityTierColor"
                   variant="subtle"
                   size="sm"
                   class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4"
                 >
-                  {{ getAntigravityTierLabel(row) }}
+                  {{ getAccountRowMeta(row).antigravityTierLabel }}
                 </UBadge>
                 <span
-                  v-if="getVendorFingerprintBadge(row)"
+                  v-if="getAccountRowMeta(row).vendorFingerprintBadge"
                   data-testid="account-vendor-fingerprint-badge"
                   class="inline-flex h-[22px] items-center whitespace-nowrap rounded-md bg-elevated px-1.5 py-0.5 font-mono text-[10px] font-medium leading-4 text-toned ring-1 ring-inset ring-default"
                   :title="t('admin.accounts.zeroOutputBilling.vendorFingerprintLabel')"
                 >
-                  {{ getVendorFingerprintBadge(row) }}
+                  {{ getAccountRowMeta(row).vendorFingerprintBadge }}
                 </span>
                 <span
-                  v-if="getZeroOutputPolicyBadge(row)"
+                  v-if="getAccountRowMeta(row).zeroOutputPolicyBadge"
                   data-testid="account-zero-output-policy-badge"
-                  :class="['inline-flex h-[22px] items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-4 ring-1 ring-inset', getZeroOutputPolicyBadge(row)!.className]"
+                  :class="['inline-flex h-[22px] items-center whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-4 ring-1 ring-inset', getAccountRowMeta(row).zeroOutputPolicyBadge!.className]"
                   :title="t('admin.accounts.zeroOutputBilling.policyLabel')"
                 >
-                  {{ getZeroOutputPolicyBadge(row)!.label }}
+                  {{ getAccountRowMeta(row).zeroOutputPolicyBadge!.label }}
                 </span>
               </div>
               <div
-                v-if="getOpenAICompactMeta(row)"
-                :class="['inline-flex items-center gap-1.5 pl-0.5 text-[11px] font-medium leading-4', getOpenAICompactMeta(row)?.className]"
-                :title="getOpenAICompactTitle(row)"
+                v-if="getAccountRowMeta(row).openAICompactMeta"
+                :class="['inline-flex items-center gap-1.5 pl-0.5 text-[11px] font-medium leading-4', getAccountRowMeta(row).openAICompactMeta!.className]"
+                :title="getAccountRowMeta(row).openAICompactTitle"
               >
-                <span :class="['size-1.5 shrink-0 rounded-full', getOpenAICompactMeta(row)?.dotClass]" />
-                <span class="whitespace-nowrap">{{ getOpenAICompactMeta(row)?.label }}</span>
+                <span :class="['size-1.5 shrink-0 rounded-full', getAccountRowMeta(row).openAICompactMeta!.dotClass]" />
+                <span class="whitespace-nowrap">{{ getAccountRowMeta(row).openAICompactMeta!.label }}</span>
               </div>
             </div>
           </template>
@@ -274,7 +265,7 @@
                 @update:model-value="handleToggleSchedulable(row)"
               />
               <UBadge
-                v-if="isManualSchedulingOff(row)"
+                v-if="getAccountRowMeta(row).manualSchedulingOff"
                 color="warning"
                 variant="subtle"
                 size="sm"
@@ -287,15 +278,15 @@
                 {{ t('admin.accounts.schedulableManualOff') }}
               </UBadge>
               <UBadge
-                v-if="getRateGuardPause(row)"
+                v-if="getAccountRowMeta(row).rateGuardPauseHint"
                 color="error"
                 variant="subtle"
                 size="sm"
                 icon="i-kubai-shield-alert"
                 class="cursor-help"
                 data-testid="schedulable-rate-guard-pause"
-                :title="formatRateGuardPauseHint(getRateGuardPause(row)!)"
-                :aria-label="formatRateGuardPauseHint(getRateGuardPause(row)!)"
+                :title="getAccountRowMeta(row).rateGuardPauseHint!"
+                :aria-label="getAccountRowMeta(row).rateGuardPauseHint!"
               >
                 {{ t('admin.accounts.schedulableRateGuardPause') }}
               </UBadge>
@@ -322,7 +313,7 @@
             />
           </template>
           <template #cell-groups="{ row }">
-            <AccountGroupsCell :groups="accountGroupsForRow(row)" :max-display="3" />
+            <AccountGroupsCell :groups="getAccountRowMeta(row).groups" :max-display="3" />
           </template>
           <template #header-cache_rate>
             <div class="flex min-w-[116px] items-center gap-1 whitespace-nowrap">
@@ -382,11 +373,11 @@
               </div>
               <span v-else class="text-sm text-dimmed">-</span>
               <div v-if="row.proxy && row.proxy.expires_at" class="flex items-center gap-1.5 text-xs">
-                <span class="text-muted">{{ formatDateTime(row.proxy.expires_at) }}</span>
-                <UBadge v-if="proxyExpiryColor(row.proxy) !== 'neutral'" :color="proxyExpiryColor(row.proxy)" variant="subtle" size="sm">
-                  {{ proxyExpiryText(row.proxy) }}
+                <span class="text-muted">{{ getAccountRowMeta(row).proxyExpiresAtFormatted }}</span>
+                <UBadge v-if="getAccountRowMeta(row).proxyExpiryColor && getAccountRowMeta(row).proxyExpiryColor !== 'neutral'" :color="getAccountRowMeta(row).proxyExpiryColor!" variant="subtle" size="sm">
+                  {{ getAccountRowMeta(row).proxyExpiryText }}
                 </UBadge>
-                <span v-else class="text-muted">{{ proxyExpiryText(row.proxy) }}</span>
+                <span v-else class="text-muted">{{ getAccountRowMeta(row).proxyExpiryText }}</span>
               </div>
               <div v-if="row.proxy_fallback_origin_id" class="flex items-center gap-1">
                 <UBadge color="warning" variant="subtle" size="sm" :title="t('admin.accounts.fallbackActiveTip', { origin: row.proxy_fallback_origin_name })">
@@ -398,7 +389,7 @@
           </template>
           <template #cell-rate_multiplier="{ row }">
             <span class="inline-flex items-center gap-1.5 whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted">
-              <span>{{ formatMultiplier(row.rate_multiplier ?? 1) }}x</span>
+              <span>{{ getAccountRowMeta(row).rateMultiplierFormatted }}x</span>
               <span
                 v-if="row.extra?.upstream_billing_rate_sync_enabled === true"
                 class="inline-flex cursor-help items-center justify-center rounded bg-emerald-500/12 p-0.5 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400"
@@ -457,18 +448,18 @@
             </div>
           </template>
           <template #cell-scheduler_score="{ row }">
-            <div v-if="getSchedulerScoreRows(row).length" class="flex min-w-28 flex-col gap-0.5 font-mono text-xs leading-4">
+            <div v-if="getAccountRowMeta(row).schedulerScoreRows.length" class="flex min-w-28 flex-col gap-0.5 font-mono text-xs leading-4">
               <div
-                v-for="score in getSchedulerScoreRows(row)"
-                :key="String(score.group_id)"
+                v-for="score in getAccountRowMeta(row).schedulerScoreRows"
+                :key="score.key"
                 class="flex items-center gap-1 whitespace-nowrap text-default"
-                :title="`${formatSchedulerScoreGroup(score)} / ${formatSchedulerScore(score.base_score)} / ${formatStickySchedulerScore(score)}`"
+                :title="score.title"
               >
-                <span class="max-w-19 truncate text-muted">{{ formatSchedulerScoreGroup(score) }}</span>
+                <span class="max-w-19 truncate text-muted">{{ score.groupLabel }}</span>
                 <span class="text-dimmed">/</span>
-                <span>{{ formatSchedulerScore(score.base_score) }}</span>
+                <span>{{ score.baseLabel }}</span>
                 <span class="text-dimmed">/</span>
-                <span class="text-highlighted">{{ formatStickySchedulerScore(score) }}</span>
+                <span class="text-highlighted">{{ score.stickyLabel }}</span>
               </div>
             </div>
             <span v-else class="text-sm text-dimmed">-</span>
@@ -476,14 +467,14 @@
           <template #cell-last_used_at="{ value }">
             <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ formatRelativeTime(value) }}</span>
           </template>
-          <template #cell-created_at="{ value }">
-            <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ formatDateTime(value) }}</span>
+          <template #cell-created_at="{ row, value }">
+            <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ row ? getAccountRowMeta(row).createdAtFormatted : formatDateTime(value) }}</span>
           </template>
           <template #cell-expires_at="{ row, value }">
             <div class="flex flex-col items-start gap-1">
-              <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ formatExpiresAt(value) }}</span>
-              <div v-if="isExpired(value) || (row.auto_pause_on_expired && value)" class="flex items-center gap-1">
-                <UBadge v-if="isExpired(value)" color="warning" variant="subtle" size="sm" class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4">
+              <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ row ? getAccountRowMeta(row).expiresAtFormatted : formatExpiresAt(value) }}</span>
+              <div v-if="(row ? getAccountRowMeta(row).expired : isExpired(value)) || (row.auto_pause_on_expired && value)" class="flex items-center gap-1">
+                <UBadge v-if="row ? getAccountRowMeta(row).expired : isExpired(value)" color="warning" variant="subtle" size="sm" class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4">
                   {{ t('admin.accounts.expired') }}
                 </UBadge>
                 <UBadge v-if="row.auto_pause_on_expired && value" color="neutral" variant="subtle" size="sm" class="h-[22px] whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium leading-4">
@@ -775,7 +766,11 @@
                 </div>
               </header>
 
-              <div v-if="!collapsedUpstreamGroups.has(group.key)" class="accounts-upstream-group-body">
+              <div
+                v-if="!collapsedUpstreamGroups.has(group.key)"
+                class="accounts-upstream-group-body"
+                :class="{ 'accounts-upstream-group-body--virtualized': group.accounts.length > 30 }"
+              >
                 <ReuseAccountTable :rows="group.accounts" :embedded="true" />
               </div>
             </section>
@@ -921,6 +916,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'
+import AccountAutoRefreshButton from '@/components/admin/account/AccountAutoRefreshButton.vue'
 import AccountTableActions from '@/components/admin/account/AccountTableActions.vue'
 import AccountTableFilters from '@/components/admin/account/AccountTableFilters.vue'
 import AccountBulkActionsBar from '@/components/admin/account/AccountBulkActionsBar.vue'
@@ -1725,14 +1721,6 @@ const handleSelectCacheSummaryAccount = (accountId: number) => {
   handleImmediateSearch(`#${accountId}`)
 }
 
-const autoRefreshIntervalLabel = (sec: number) => {
-  if (sec === 5) return t('admin.accounts.refreshInterval5s')
-  if (sec === 10) return t('admin.accounts.refreshInterval10s')
-  if (sec === 15) return t('admin.accounts.refreshInterval15s')
-  if (sec === 30) return t('admin.accounts.refreshInterval30s')
-  return `${sec}s`
-}
-
 const formatSchedulerScore = (value: unknown): string => {
   const num = Number(value)
   if (!Number.isFinite(num)) return '-'
@@ -1846,8 +1834,11 @@ const setAutoRefreshEnabled = (enabled: boolean) => {
   }
 }
 
-const setAutoRefreshInterval = (seconds: (typeof autoRefreshIntervals)[number]) => {
-  autoRefreshIntervalSeconds.value = seconds
+const getAutoRefreshCountdown = () => autoRefreshCountdown.value
+
+const setAutoRefreshInterval = (seconds: number) => {
+  if (!autoRefreshIntervals.includes(seconds as (typeof autoRefreshIntervals)[number])) return
+  autoRefreshIntervalSeconds.value = seconds as (typeof autoRefreshIntervals)[number]
   saveAutoRefreshToStorage()
   if (autoRefreshEnabled.value) {
     autoRefreshCountdown.value = seconds
@@ -3034,22 +3025,6 @@ const toggleableColumns = computed(() =>
 // Toolbar menus: the same actions as before, as Nuxt UI dropdown items.
 // Toggles keep the menu open (the old popovers did too); actions close it.
 const keepMenuOpen = (event: Event) => event.preventDefault()
-const autoRefreshMenuItems = computed<DropdownMenuItem[][]>(() => [
-  [{
-    type: 'checkbox',
-    label: t('admin.accounts.enableAutoRefresh'),
-    checked: autoRefreshEnabled.value,
-    onUpdateChecked: () => setAutoRefreshEnabled(!autoRefreshEnabled.value),
-    onSelect: keepMenuOpen
-  }],
-  autoRefreshIntervals.map((sec) => ({
-    type: 'checkbox' as const,
-    label: autoRefreshIntervalLabel(sec),
-    checked: autoRefreshIntervalSeconds.value === sec,
-    onUpdateChecked: () => setAutoRefreshInterval(sec),
-    onSelect: keepMenuOpen
-  }))
-])
 const accountToolsMenuItems = computed<DropdownMenuItem[][]>(() => [
   [
     { type: 'label', label: t('admin.accounts.dataActions') },
@@ -4576,6 +4551,105 @@ const proxyExpiryText = (p: AccountProxy): string => {
   return params ? t(key, params) : t(key)
 }
 
+interface AccountSchedulerScoreDisplayRow {
+  key: string
+  groupLabel: string
+  baseLabel: string
+  stickyLabel: string
+  title: string
+}
+
+interface AccountRowViewMeta {
+  homepageUrl: string
+  displayEmail: string
+  emailTitle: string
+  openAIAuthMode: string | undefined
+  planType: string | undefined
+  upstreamKind: ReturnType<typeof upstreamKindOf>
+  antigravityTierLabel: string | null
+  antigravityTierColor: BadgeProps['color']
+  vendorFingerprintBadge: string
+  zeroOutputPolicyBadge: { label: string; className: string } | null
+  hasPlatformSubBadges: boolean
+  openAICompactMeta: { label: string; className: string; dotClass: string } | null
+  openAICompactTitle: string
+  manualSchedulingOff: boolean
+  rateGuardPauseHint: string | null
+  groups: AdminGroup[]
+  proxyExpiryColor: 'error' | 'warning' | 'neutral' | null
+  proxyExpiryText: string
+  proxyExpiresAtFormatted: string
+  rateMultiplierFormatted: string
+  schedulerScoreRows: AccountSchedulerScoreDisplayRow[]
+  createdAtFormatted: string
+  expiresAtFormatted: string
+  expired: boolean
+}
+
+const buildAccountRowMeta = (row: AccountListItem, nowMs: number): AccountRowViewMeta => {
+  const displayEmail = accountDisplayEmail(row)
+  const upstreamKind = upstreamKindOf(row as Account)
+  const antigravityTierLabel = getAntigravityTierLabel(row)
+  const vendorFingerprintBadge = getVendorFingerprintBadge(row)
+  const zeroOutputPolicyBadge = getZeroOutputPolicyBadge(row)
+  const openAICompactMeta = getOpenAICompactMeta(row)
+  const rateGuardPause = getRateGuardPause(row as Account)
+  const proxy = row.proxy
+  const scoreRows = getSchedulerScoreRows(row as Account).map((score) => {
+    const groupLabel = formatSchedulerScoreGroup(score)
+    const baseLabel = formatSchedulerScore(score.base_score)
+    const stickyLabel = formatStickySchedulerScore(score)
+    return {
+      key: String(score.group_id),
+      groupLabel,
+      baseLabel,
+      stickyLabel,
+      title: `${groupLabel} / ${baseLabel} / ${stickyLabel}`
+    }
+  })
+  const expiresAt = row.expires_at ?? null
+  return {
+    homepageUrl: accountHomepageUrl(row as Account),
+    displayEmail,
+    emailTitle: displayEmail + (row.parent_chatgpt_account_id ? ' · ' + row.parent_chatgpt_account_id : ''),
+    openAIAuthMode: getOpenAIAuthMode(row),
+    planType: getAccountPlanType(row),
+    upstreamKind,
+    antigravityTierLabel,
+    antigravityTierColor: antigravityTierLabel ? getAntigravityTierColor(row) : 'neutral',
+    vendorFingerprintBadge,
+    zeroOutputPolicyBadge,
+    hasPlatformSubBadges: Boolean(
+      upstreamKind || antigravityTierLabel || vendorFingerprintBadge || zeroOutputPolicyBadge
+    ),
+    openAICompactMeta,
+    openAICompactTitle: openAICompactMeta ? getOpenAICompactTitle(row) : '',
+    manualSchedulingOff: isManualSchedulingOff(row as Account),
+    rateGuardPauseHint: rateGuardPause ? formatRateGuardPauseHint(rateGuardPause) : null,
+    groups: accountGroupsForRow(row),
+    proxyExpiryColor: proxy && proxy.expires_at ? proxyExpiryColor(proxy) : null,
+    proxyExpiryText: proxy && proxy.expires_at ? proxyExpiryText(proxy) : '',
+    proxyExpiresAtFormatted: proxy && proxy.expires_at ? formatDateTime(proxy.expires_at) : '',
+    rateMultiplierFormatted: formatMultiplier(row.rate_multiplier ?? 1),
+    schedulerScoreRows: scoreRows,
+    createdAtFormatted: formatDateTime(row.created_at),
+    expiresAtFormatted: formatExpiresAt(expiresAt),
+    expired: Boolean(expiresAt && expiresAt * 1000 <= nowMs)
+  }
+}
+
+const accountRowMetaMap = computed(() => {
+  const nowMs = upstreamBillingNow.value
+  const map = new WeakMap<AccountListItem, AccountRowViewMeta>()
+  for (const row of accounts.value) {
+    map.set(toRaw(row), buildAccountRowMeta(row, nowMs))
+  }
+  return map
+})
+
+const getAccountRowMeta = (row: AccountListItem): AccountRowViewMeta =>
+  accountRowMetaMap.value.get(toRaw(row)) ?? buildAccountRowMeta(row, upstreamBillingNow.value)
+
 // 表格滚动时关闭行操作菜单（顶部工具菜单由 UDropdownMenu 自己定位和关闭）。
 const handleScroll = (event: Event) => {
   // Capturing window scroll also sees the table's own scroll container, which fires on
@@ -4851,6 +4925,8 @@ onUnmounted(() => {
   border-radius: 12px;
   border: 1px solid var(--ui-border);
   background: var(--ui-bg);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 480px;
 }
 
 .accounts-upstream-group-header {
@@ -4867,6 +4943,11 @@ onUnmounted(() => {
 .accounts-upstream-group-body {
   min-width: 0;
   overflow-x: auto;
+}
+
+.accounts-upstream-group-body--virtualized :deep([data-data-table]) {
+  max-height: min(68vh, 720px);
+  overflow-y: auto;
 }
 
 @media (max-width: 767px) {

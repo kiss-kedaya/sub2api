@@ -9,7 +9,7 @@
       <!-- Horizontal tab groups matching Admin SettingsView -->
       <div
         data-testid="profile-tabs-toolbar"
-        class="profile-tabs-toolbar sticky top-0 z-20 flex min-h-12 items-center border-b border-default bg-(--app-page-bg)/90 px-1 backdrop-blur-md [@media(prefers-reduced-transparency:reduce)]:bg-(--app-page-bg) [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
+        class="profile-tabs-toolbar sticky top-0 z-20 flex min-h-12 items-center border-b border-default bg-(--app-page-bg)/98 px-1"
       >
         <div
           ref="tabsScrollRef"

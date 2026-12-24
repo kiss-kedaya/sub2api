@@ -108,7 +108,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, ref, watch } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
@@ -143,6 +143,31 @@ const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
 const searchQuery = ref('')
+const debouncedSearchQuery = ref('')
+
+const SEARCH_DEBOUNCE_MS = 120
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearSearchDebounceTimer() {
+  if (searchDebounceTimer !== null) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
+}
+
+watch(searchQuery, (value) => {
+  clearSearchDebounceTimer()
+  if (value.trim() === '') {
+    debouncedSearchQuery.value = ''
+    return
+  }
+  searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null
+    debouncedSearchQuery.value = value
+  }, SEARCH_DEBOUNCE_MS)
+})
+
+onBeforeUnmount(clearSearchDebounceTimer)
 
 const hasActiveFilters = computed(
   () =>
@@ -153,10 +178,12 @@ const hasActiveFilters = computed(
 )
 
 function resetFilters() {
+  clearSearchDebounceTimer()
   selectedPlatform.value = 'all'
   selectedGroupId.value = 'all'
   selectedRate.value = 'all'
   searchQuery.value = ''
+  debouncedSearchQuery.value = ''
 }
 
 function handleRetry() {
@@ -222,7 +249,7 @@ const filteredGroups = computed(() => {
     groups = groups.filter((g) => effectiveRate(g) === selectedRate.value)
   }
   // 模型名搜索:分组内只留命中的模型,整组无命中则隐藏该分组。
-  const q = searchQuery.value.trim().toLowerCase()
+  const q = debouncedSearchQuery.value.trim().toLowerCase()
   if (q) {
     groups = groups
       .map((g) => ({
@@ -251,6 +278,11 @@ const filteredGroups = computed(() => {
 .model-plaza-content {
   min-width: 0;
   color: var(--signal-text, #1c1c1e);
+}
+
+.model-plaza-content :deep(.plaza-group) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
 }
 
 .plaza-hint {

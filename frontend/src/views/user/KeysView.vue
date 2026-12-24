@@ -430,23 +430,23 @@
               <div v-if="isColumnVisible('group')" class="flex flex-wrap items-center gap-1.5">
                 <div v-if="isTeamScope" data-group-cell class="flex min-w-0 flex-wrap items-center gap-1.5">
                   <GroupBadge
-                    v-if="groupForKey(row, primaryGroupId(row))"
-                    :name="groupForKey(row, primaryGroupId(row))!.name"
-                    :platform="groupForKey(row, primaryGroupId(row))!.platform"
-                    :subscription-type="groupForKey(row, primaryGroupId(row))!.subscription_type"
-                    :rate-multiplier="groupForKey(row, primaryGroupId(row))!.rate_multiplier"
-                    :user-rate-multiplier="userGroupRates[primaryGroupId(row)!]"
-                    :peak-rate-enabled="groupForKey(row, primaryGroupId(row))!.peak_rate_enabled"
-                    :peak-start="groupForKey(row, primaryGroupId(row))!.peak_start"
-                    :peak-end="groupForKey(row, primaryGroupId(row))!.peak_end"
-                    :peak-rate-multiplier="groupForKey(row, primaryGroupId(row))!.peak_rate_multiplier"
+                    v-if="getKeyRowMeta(row).primaryGroup"
+                    :name="getKeyRowMeta(row).primaryGroup!.name"
+                    :platform="getKeyRowMeta(row).primaryGroup!.platform"
+                    :subscription-type="getKeyRowMeta(row).primaryGroup!.subscription_type"
+                    :rate-multiplier="getKeyRowMeta(row).primaryGroup!.rate_multiplier"
+                    :user-rate-multiplier="getKeyRowMeta(row).userRateMultiplier"
+                    :peak-rate-enabled="getKeyRowMeta(row).primaryGroup!.peak_rate_enabled"
+                    :peak-start="getKeyRowMeta(row).primaryGroup!.peak_start"
+                    :peak-end="getKeyRowMeta(row).primaryGroup!.peak_end"
+                    :peak-rate-multiplier="getKeyRowMeta(row).primaryGroup!.peak_rate_multiplier"
                     data-test="key-bound-group"
-                    :data-group-id="primaryGroupId(row)"
+                    :data-group-id="getKeyRowMeta(row).primaryGroupId"
                   />
-                  <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
+                  <UBadge v-else-if="getKeyRowMeta(row).primaryGroupId != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="getKeyRowMeta(row).primaryGroupId">#{{ getKeyRowMeta(row).primaryGroupId }}</UBadge>
                   <span v-else class="text-xs text-dimmed">{{ t('keys.noGroup') }}</span>
                   <UBadge
-                    v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
+                    v-if="getKeyRowMeta(row).isBonusOnly"
                     color="success"
                     variant="subtle"
                     size="xs"
@@ -454,9 +454,9 @@
                   >
                     {{ t('keys.fundingModeBonusOnly') }}
                   </UBadge>
-                  <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
+                  <UBadge v-if="getKeyRowMeta(row).isSmartRouting" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                     {{ t('keys.smartRouting') }}
-                    {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
+                    {{ t('keys.smartRoutingMore', { count: getKeyRowMeta(row).smartRoutingExtraCount }) }}
                   </UBadge>
                 </div>
                 <div
@@ -469,31 +469,31 @@
                   <button
                     type="button"
                     class="flex items-center gap-1.5 text-left"
-                    :title="isSmartRoutingKey(row) ? t('keys.smartRoutingChangeInEditor') : t('keys.clickToChangeGroup')"
+                    :title="getKeyRowMeta(row).isSmartRouting ? t('keys.smartRoutingChangeInEditor') : t('keys.clickToChangeGroup')"
                   >
                     <GroupBadge
-                      v-if="groupForKey(row, primaryGroupId(row))"
-                      :name="groupForKey(row, primaryGroupId(row))!.name"
-                      :platform="groupForKey(row, primaryGroupId(row))!.platform"
-                      :subscription-type="groupForKey(row, primaryGroupId(row))!.subscription_type"
-                      :rate-multiplier="groupForKey(row, primaryGroupId(row))!.rate_multiplier"
-                      :user-rate-multiplier="userGroupRates[primaryGroupId(row)!]"
-                      :peak-rate-enabled="groupForKey(row, primaryGroupId(row))!.peak_rate_enabled"
-                      :peak-start="groupForKey(row, primaryGroupId(row))!.peak_start"
-                      :peak-end="groupForKey(row, primaryGroupId(row))!.peak_end"
-                      :peak-rate-multiplier="groupForKey(row, primaryGroupId(row))!.peak_rate_multiplier"
+                      v-if="getKeyRowMeta(row).primaryGroup"
+                      :name="getKeyRowMeta(row).primaryGroup!.name"
+                      :platform="getKeyRowMeta(row).primaryGroup!.platform"
+                      :subscription-type="getKeyRowMeta(row).primaryGroup!.subscription_type"
+                      :rate-multiplier="getKeyRowMeta(row).primaryGroup!.rate_multiplier"
+                      :user-rate-multiplier="getKeyRowMeta(row).userRateMultiplier"
+                      :peak-rate-enabled="getKeyRowMeta(row).primaryGroup!.peak_rate_enabled"
+                      :peak-start="getKeyRowMeta(row).primaryGroup!.peak_start"
+                      :peak-end="getKeyRowMeta(row).primaryGroup!.peak_end"
+                      :peak-rate-multiplier="getKeyRowMeta(row).primaryGroup!.peak_rate_multiplier"
                       data-test="key-bound-group"
-                      :data-group-id="primaryGroupId(row)"
+                      :data-group-id="getKeyRowMeta(row).primaryGroupId"
                     />
-                    <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
+                    <UBadge v-else-if="getKeyRowMeta(row).primaryGroupId != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="getKeyRowMeta(row).primaryGroupId">#{{ getKeyRowMeta(row).primaryGroupId }}</UBadge>
                     <span v-else class="text-xs text-dimmed">{{ t('keys.noGroup') }}</span>
                   </button>
                   <GroupRateSignals
-                    :signals="availableGroupsById.get(primaryGroupId(row) ?? -1)"
-                    :show-rate-change="showRateChangeFor(groupForKey(row, primaryGroupId(row)))"
+                    :signals="getKeyRowMeta(row).primaryGroupSignals"
+                    :show-rate-change="getKeyRowMeta(row).showRateChange"
                   />
                   <UBadge
-                    v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
+                    v-if="getKeyRowMeta(row).isBonusOnly"
                     color="success"
                     variant="subtle"
                     size="xs"
@@ -501,9 +501,9 @@
                   >
                     {{ t('keys.fundingModeBonusOnly') }}
                   </UBadge>
-                  <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
+                  <UBadge v-if="getKeyRowMeta(row).isSmartRouting" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                     {{ t('keys.smartRouting') }}
-                    {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
+                    {{ t('keys.smartRoutingMore', { count: getKeyRowMeta(row).smartRoutingExtraCount }) }}
                   </UBadge>
                   <svg
                     class="h-3.5 w-3.5 shrink-0 text-dimmed opacity-70"
@@ -528,7 +528,7 @@
                   isColumnVisible('last_used_at') ||
                   isColumnVisible('last_used_ip') ||
                   isColumnVisible('created_at') ||
-                  (isColumnVisible('rate_limit') && rateLimitWindows(row).length > 0)
+                  (isColumnVisible('rate_limit') && getKeyRowMeta(row).rateLimitWindows.length > 0)
                 "
                 class="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg bg-elevated/45 px-2.5 py-2 text-xs ring-1 ring-inset ring-default/60"
               >
@@ -586,15 +586,15 @@
                   <span class="text-muted">
                     {{ t('keys.overview.calls24h') }}:
                     <strong class="font-mono font-medium tabular-nums text-highlighted" data-test="key-overview-calls">
-                      {{ isTeamScope && keyOverview[row.id] === undefined ? '—' : overviewFor(row).requests_24h.toLocaleString() }}
+                      {{ isTeamScope && keyOverview[row.id] === undefined ? '—' : getKeyRowMeta(row).overview.requests_24h.toLocaleString() }}
                     </strong>
                     <span class="mx-1 text-dimmed">/</span>
                     <strong class="font-mono font-medium tabular-nums text-highlighted" data-test="key-overview-cost">
-                      {{ isTeamScope && keyOverview[row.id] === undefined ? '—' : `$${overviewFor(row).cost_24h.toFixed(4)}` }}
+                      {{ isTeamScope && keyOverview[row.id] === undefined ? '—' : `$${getKeyRowMeta(row).overview.cost_24h.toFixed(4)}` }}
                     </strong>
                   </span>
-                  <span class="text-[11px]" :class="overviewIPStatus(row).tone" data-test="key-overview-ip">
-                    {{ overviewIPStatus(row).text }}
+                  <span class="text-[11px]" :class="getKeyRowMeta(row).overviewIP.tone" data-test="key-overview-ip">
+                    {{ getKeyRowMeta(row).overviewIP.text }}
                   </span>
                 </div>
 
@@ -612,15 +612,15 @@
                   <div class="text-[11px] text-dimmed">{{ t('keys.expiresAt') }}</div>
                   <div
                     class="mt-0.5 truncate tabular-nums"
-                    :class="row.expires_at && new Date(row.expires_at) < new Date() ? 'text-error' : 'text-muted'"
+                    :class="getKeyRowMeta(row).isExpired ? 'text-error' : 'text-muted'"
                   >
-                    {{ row.expires_at ? formatDateTime(row.expires_at) : t('keys.noExpiration') }}
+                    {{ getKeyRowMeta(row).expiresAtFormatted || t('keys.noExpiration') }}
                   </div>
                 </div>
 
                 <div v-if="isColumnVisible('last_used_at')" class="min-w-0">
                   <div class="text-[11px] text-dimmed">{{ t('keys.lastUsedAt') }}</div>
-                  <div class="mt-0.5 truncate tabular-nums text-muted">{{ row.last_used_at ? formatDateTime(row.last_used_at) : '-' }}</div>
+                  <div class="mt-0.5 truncate tabular-nums text-muted">{{ getKeyRowMeta(row).lastUsedAtFormatted || '-' }}</div>
                 </div>
 
                 <div v-if="isColumnVisible('last_used_ip')" class="min-w-0">
@@ -630,11 +630,11 @@
 
                 <div v-if="isColumnVisible('created_at')" class="min-w-0">
                   <div class="text-[11px] text-dimmed">{{ t('keys.created') }}</div>
-                  <div class="mt-0.5 truncate tabular-nums text-muted">{{ formatDateTime(row.created_at) }}</div>
+                  <div class="mt-0.5 truncate tabular-nums text-muted">{{ getKeyRowMeta(row).createdAtFormatted }}</div>
                 </div>
 
-                <div v-if="isColumnVisible('rate_limit') && rateLimitWindows(row).length" class="col-span-2 space-y-1.5 border-t border-default/50 pt-1.5">
-                  <div v-for="w in rateLimitWindows(row)" :key="w.label">
+                <div v-if="isColumnVisible('rate_limit') && getKeyRowMeta(row).rateLimitWindows.length" class="col-span-2 space-y-1.5 border-t border-default/50 pt-1.5">
+                  <div v-for="w in getKeyRowMeta(row).rateLimitWindows" :key="w.label">
                     <div class="flex items-center justify-between text-[11px]">
                       <span class="text-muted">{{ w.label }}</span>
                       <span :class="['font-mono font-medium tabular-nums', RATE_LIMIT_TEXT_CLASS[w.tone]]">
@@ -647,8 +647,8 @@
                         :style="{ transform: `scaleX(${Math.min(Math.max(w.percent / 100, 0), 1)})` }"
                       />
                     </div>
-                    <div v-if="w.resetAt && formatResetTime(w.resetAt)" class="mt-0.5 text-[10px] tabular-nums text-dimmed">
-                      ⟳ {{ formatResetTime(w.resetAt) }}
+                    <div v-if="w.resetLabel" class="mt-0.5 text-[10px] tabular-nums text-dimmed">
+                      ⟳ {{ w.resetLabel }}
                     </div>
                   </div>
                 </div>
@@ -813,23 +813,23 @@
                  beside the rate and are separate controls, so they cannot live inside that button. -->
             <div v-if="isTeamScope" data-group-cell class="flex w-fit max-w-full items-center gap-2">
               <GroupBadge
-                v-if="groupForKey(row, primaryGroupId(row))"
-                :name="groupForKey(row, primaryGroupId(row))!.name"
-                :platform="groupForKey(row, primaryGroupId(row))!.platform"
-                :subscription-type="groupForKey(row, primaryGroupId(row))!.subscription_type"
-                :rate-multiplier="groupForKey(row, primaryGroupId(row))!.rate_multiplier"
-                :user-rate-multiplier="userGroupRates[primaryGroupId(row)!]"
-                :peak-rate-enabled="groupForKey(row, primaryGroupId(row))!.peak_rate_enabled"
-                :peak-start="groupForKey(row, primaryGroupId(row))!.peak_start"
-                :peak-end="groupForKey(row, primaryGroupId(row))!.peak_end"
-                :peak-rate-multiplier="groupForKey(row, primaryGroupId(row))!.peak_rate_multiplier"
+                v-if="getKeyRowMeta(row).primaryGroup"
+                :name="getKeyRowMeta(row).primaryGroup!.name"
+                :platform="getKeyRowMeta(row).primaryGroup!.platform"
+                :subscription-type="getKeyRowMeta(row).primaryGroup!.subscription_type"
+                :rate-multiplier="getKeyRowMeta(row).primaryGroup!.rate_multiplier"
+                :user-rate-multiplier="getKeyRowMeta(row).userRateMultiplier"
+                :peak-rate-enabled="getKeyRowMeta(row).primaryGroup!.peak_rate_enabled"
+                :peak-start="getKeyRowMeta(row).primaryGroup!.peak_start"
+                :peak-end="getKeyRowMeta(row).primaryGroup!.peak_end"
+                :peak-rate-multiplier="getKeyRowMeta(row).primaryGroup!.peak_rate_multiplier"
                 data-test="key-bound-group"
-                :data-group-id="primaryGroupId(row)"
+                :data-group-id="getKeyRowMeta(row).primaryGroupId"
               />
-              <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
+              <UBadge v-else-if="getKeyRowMeta(row).primaryGroupId != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="getKeyRowMeta(row).primaryGroupId">#{{ getKeyRowMeta(row).primaryGroupId }}</UBadge>
               <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
               <UBadge
-                v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
+                v-if="getKeyRowMeta(row).isBonusOnly"
                 color="success"
                 variant="subtle"
                 size="xs"
@@ -837,9 +837,9 @@
               >
                 {{ t('keys.fundingModeBonusOnly') }}
               </UBadge>
-              <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
+              <UBadge v-if="getKeyRowMeta(row).isSmartRouting" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                 {{ t('keys.smartRouting') }}
-                {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
+                {{ t('keys.smartRoutingMore', { count: getKeyRowMeta(row).smartRoutingExtraCount }) }}
               </UBadge>
             </div>
             <div
@@ -852,31 +852,31 @@
               <button
                 type="button"
                 class="flex items-center gap-2 text-left"
-                :title="isSmartRoutingKey(row) ? t('keys.smartRoutingChangeInEditor') : t('keys.clickToChangeGroup')"
+                :title="getKeyRowMeta(row).isSmartRouting ? t('keys.smartRoutingChangeInEditor') : t('keys.clickToChangeGroup')"
               >
                 <GroupBadge
-                  v-if="groupForKey(row, primaryGroupId(row))"
-                  :name="groupForKey(row, primaryGroupId(row))!.name"
-                  :platform="groupForKey(row, primaryGroupId(row))!.platform"
-                  :subscription-type="groupForKey(row, primaryGroupId(row))!.subscription_type"
-                  :rate-multiplier="groupForKey(row, primaryGroupId(row))!.rate_multiplier"
-                  :user-rate-multiplier="userGroupRates[primaryGroupId(row)!]"
-                  :peak-rate-enabled="groupForKey(row, primaryGroupId(row))!.peak_rate_enabled"
-                  :peak-start="groupForKey(row, primaryGroupId(row))!.peak_start"
-                  :peak-end="groupForKey(row, primaryGroupId(row))!.peak_end"
-                  :peak-rate-multiplier="groupForKey(row, primaryGroupId(row))!.peak_rate_multiplier"
+                  v-if="getKeyRowMeta(row).primaryGroup"
+                  :name="getKeyRowMeta(row).primaryGroup!.name"
+                  :platform="getKeyRowMeta(row).primaryGroup!.platform"
+                  :subscription-type="getKeyRowMeta(row).primaryGroup!.subscription_type"
+                  :rate-multiplier="getKeyRowMeta(row).primaryGroup!.rate_multiplier"
+                  :user-rate-multiplier="getKeyRowMeta(row).userRateMultiplier"
+                  :peak-rate-enabled="getKeyRowMeta(row).primaryGroup!.peak_rate_enabled"
+                  :peak-start="getKeyRowMeta(row).primaryGroup!.peak_start"
+                  :peak-end="getKeyRowMeta(row).primaryGroup!.peak_end"
+                  :peak-rate-multiplier="getKeyRowMeta(row).primaryGroup!.peak_rate_multiplier"
                   data-test="key-bound-group"
-                  :data-group-id="primaryGroupId(row)"
+                  :data-group-id="getKeyRowMeta(row).primaryGroupId"
                 />
-                <UBadge v-else-if="primaryGroupId(row) != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="primaryGroupId(row)">#{{ primaryGroupId(row) }}</UBadge>
+                <UBadge v-else-if="getKeyRowMeta(row).primaryGroupId != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="getKeyRowMeta(row).primaryGroupId">#{{ getKeyRowMeta(row).primaryGroupId }}</UBadge>
                 <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
               </button>
               <GroupRateSignals
-                :signals="availableGroupsById.get(primaryGroupId(row) ?? -1)"
-                :show-rate-change="showRateChangeFor(groupForKey(row, primaryGroupId(row)))"
+                :signals="getKeyRowMeta(row).primaryGroupSignals"
+                :show-rate-change="getKeyRowMeta(row).showRateChange"
               />
               <UBadge
-                v-if="(groupForKey(row, primaryGroupId(row))?.wallet_mode ?? groupForKey(row, primaryGroupId(row))?.self_operated_funding_mode) === 'bonus_only'"
+                v-if="getKeyRowMeta(row).isBonusOnly"
                 color="success"
                 variant="subtle"
                 size="xs"
@@ -884,9 +884,9 @@
               >
                 {{ t('keys.fundingModeBonusOnly') }}
               </UBadge>
-              <UBadge v-if="isSmartRoutingKey(row)" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
+              <UBadge v-if="getKeyRowMeta(row).isSmartRouting" color="primary" variant="subtle" size="sm" data-test="key-smart-routing-count">
                 {{ t('keys.smartRouting') }}
-                {{ t('keys.smartRoutingMore', { count: keyGroupIds(row).length - 1 }) }}
+                {{ t('keys.smartRoutingMore', { count: getKeyRowMeta(row).smartRoutingExtraCount }) }}
               </UBadge>
               <svg
                 class="h-3.5 w-3.5 text-dimmed opacity-60 transition-opacity [@media(hover:hover)_and_(pointer:fine)]:group-hover/dropdown:opacity-100"
@@ -913,8 +913,8 @@
                   ? 'bg-success/10 text-success ring-1 ring-success/30'
                   : 'bg-elevated text-muted'
               ]"
-              :title="concurrencyHint(row)"
-              :aria-label="concurrencyHint(row)"
+              :title="getKeyRowMeta(row).concurrencyHint"
+              :aria-label="getKeyRowMeta(row).concurrencyHint"
               tabindex="0"
             >
               {{ value ?? 0 }}<span v-if="row.concurrency_limit" class="ml-1 opacity-70">/ {{ row.concurrency_limit }}</span>
@@ -991,7 +991,7 @@
                   {{
                     isTeamScope && keyOverview[row.id] === undefined
                       ? '—'
-                      : overviewFor(row).requests_24h.toLocaleString()
+                      : getKeyRowMeta(row).overview.requests_24h.toLocaleString()
                   }}
                 </span>
                 <span class="text-dimmed">/</span>
@@ -999,28 +999,28 @@
                   {{
                     isTeamScope && keyOverview[row.id] === undefined
                       ? '—'
-                      : `$${overviewFor(row).cost_24h.toFixed(4)}`
+                      : `$${getKeyRowMeta(row).overview.cost_24h.toFixed(4)}`
                   }}
                 </span>
               </div>
-              <div class="text-xs" :class="overviewIPStatus(row).tone" data-test="key-overview-ip">
-                {{ overviewIPStatus(row).text }}
+              <div class="text-xs" :class="getKeyRowMeta(row).overviewIP.tone" data-test="key-overview-ip">
+                {{ getKeyRowMeta(row).overviewIP.text }}
               </div>
               <div
                 class="text-xs tabular-nums"
-                :class="row.expires_at && new Date(row.expires_at) < new Date() ? 'text-error' : 'text-dimmed'"
+                :class="getKeyRowMeta(row).isExpired ? 'text-error' : 'text-dimmed'"
                 data-test="key-overview-expiry"
               >
-                {{ row.expires_at
-                  ? t('keys.overview.expiresAt', { date: formatDateTime(row.expires_at) })
+                {{ getKeyRowMeta(row).expiresAtFormatted
+                  ? t('keys.overview.expiresAt', { date: getKeyRowMeta(row).expiresAtFormatted })
                   : t('keys.overview.neverExpires') }}
               </div>
             </div>
           </template>
 
           <template #cell-rate_limit="{ row }">
-            <div v-if="rateLimitWindows(row).length" class="space-y-1.5 min-w-[140px]">
-              <div v-for="w in rateLimitWindows(row)" :key="w.label">
+            <div v-if="getKeyRowMeta(row).rateLimitWindows.length" class="space-y-1.5 min-w-[140px]">
+              <div v-for="w in getKeyRowMeta(row).rateLimitWindows" :key="w.label">
                 <div class="flex items-center justify-between text-xs">
                   <span class="text-muted">{{ w.label }}</span>
                   <span :class="['font-medium tabular-nums', RATE_LIMIT_TEXT_CLASS[w.tone]]">
@@ -1033,8 +1033,8 @@
                     :style="{ transform: `scaleX(${Math.min(Math.max(w.percent / 100, 0), 1)})` }"
                   />
                 </div>
-                <div v-if="w.resetAt && formatResetTime(w.resetAt)" class="text-[10px] tabular-nums text-dimmed">
-                  ⟳ {{ formatResetTime(w.resetAt) }}
+                <div v-if="w.resetLabel" class="text-[10px] tabular-nums text-dimmed">
+                  ⟳ {{ w.resetLabel }}
                 </div>
               </div>
               <!-- Reset button -->
@@ -1051,12 +1051,12 @@
             <span v-else class="text-sm text-dimmed">-</span>
           </template>
 
-          <template #cell-expires_at="{ value }">
+          <template #cell-expires_at="{ row, value }">
             <span v-if="value" :class="[
               'whitespace-nowrap text-sm tabular-nums',
-              new Date(value) < new Date() ? 'text-error' : 'text-muted'
+              (row ? getKeyRowMeta(row).isExpired : Date.parse(value) < now.getTime()) ? 'text-error' : 'text-muted'
             ]">
-              {{ formatDateTime(value) }}
+              {{ row ? getKeyRowMeta(row).expiresAtFormatted : formatDateTime(value) }}
             </span>
             <span v-else class="whitespace-nowrap text-sm text-dimmed">{{ t('keys.noExpiration') }}</span>
           </template>
@@ -1073,9 +1073,9 @@
             </span>
           </template>
 
-          <template #cell-last_used_at="{ value }">
+          <template #cell-last_used_at="{ row, value }">
             <span v-if="value" class="whitespace-nowrap text-sm tabular-nums text-muted">
-              {{ formatDateTime(value) }}
+              {{ row ? getKeyRowMeta(row).lastUsedAtFormatted : formatDateTime(value) }}
             </span>
             <span v-else class="text-sm text-dimmed">-</span>
           </template>
@@ -1087,8 +1087,8 @@
             <span v-else class="text-sm text-dimmed">-</span>
           </template>
 
-          <template #cell-created_at="{ value }">
-            <span class="whitespace-nowrap text-sm tabular-nums text-muted">{{ formatDateTime(value) }}</span>
+          <template #cell-created_at="{ row, value }">
+            <span class="whitespace-nowrap text-sm tabular-nums text-muted">{{ row ? getKeyRowMeta(row).createdAtFormatted : formatDateTime(value) }}</span>
           </template>
 
           <template #cell-actions="{ row }">
@@ -1438,7 +1438,7 @@
 
 <script setup lang="ts">
 import '@/styles/console-workspace.css'
-	import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, inject, type ComponentPublicInstance } from 'vue'
+	import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, inject, toRaw, type ComponentPublicInstance } from 'vue'
 	import { routeLocationKey, routerKey } from 'vue-router'
 	import { useI18n } from 'vue-i18n'
 import { getActivePinia } from 'pinia'
@@ -4003,6 +4003,75 @@ function formatResetTime(resetAt: string | null): string {
   if (hours > 0) return `${hours}h ${mins}m`
   return `${mins}m`
 }
+
+type KeyRowRateLimitWindow = ReturnType<typeof rateLimitWindows>[number] & {
+  resetLabel: string
+}
+
+interface KeyRowDisplayMeta {
+  groupIds: number[]
+  primaryGroupId: number | null
+  primaryGroup: Group | undefined
+  primaryGroupSignals: Group | undefined
+  userRateMultiplier: number | undefined
+  showRateChange: boolean
+  isBonusOnly: boolean
+  isSmartRouting: boolean
+  smartRoutingExtraCount: number
+  rateLimitWindows: KeyRowRateLimitWindow[]
+  overview: ApiKeyOverview24h
+  overviewIP: { text: string; tone: string }
+  isExpired: boolean
+  expiresAtFormatted: string
+  lastUsedAtFormatted: string
+  createdAtFormatted: string
+  concurrencyHint: string
+}
+
+const buildKeyRowDisplayMeta = (row: ApiKey, nowMs: number): KeyRowDisplayMeta => {
+  const groupIds = keyGroupIds(row)
+  const primaryId = groupIds[0] ?? null
+  const primaryGroup = groupForKey(row, primaryId)
+  const primaryGroupSignals = primaryId != null ? availableGroupsById.value.get(primaryId) : undefined
+  const isSmartRouting = (row.group_ids?.length ?? 0) > 1
+  const windows = rateLimitWindows(row).map((w) => ({
+    ...w,
+    resetLabel: w.resetAt ? formatResetTime(w.resetAt) : ''
+  }))
+  const expiresAtMs = row.expires_at ? Date.parse(row.expires_at) : Number.NaN
+  return {
+    groupIds,
+    primaryGroupId: primaryId,
+    primaryGroup,
+    primaryGroupSignals,
+    userRateMultiplier: primaryId != null ? userGroupRates.value[primaryId] : undefined,
+    showRateChange: showRateChangeFor(primaryGroup),
+    isBonusOnly:
+      (primaryGroup?.wallet_mode ?? primaryGroup?.self_operated_funding_mode) === 'bonus_only',
+    isSmartRouting,
+    smartRoutingExtraCount: Math.max(0, groupIds.length - 1),
+    rateLimitWindows: windows,
+    overview: overviewFor(row),
+    overviewIP: overviewIPStatus(row),
+    isExpired: Number.isFinite(expiresAtMs) && expiresAtMs < nowMs,
+    expiresAtFormatted: row.expires_at ? formatDateTime(row.expires_at) : '',
+    lastUsedAtFormatted: row.last_used_at ? formatDateTime(row.last_used_at) : '',
+    createdAtFormatted: formatDateTime(row.created_at),
+    concurrencyHint: concurrencyHint(row)
+  }
+}
+
+const keyRowMetaMap = computed(() => {
+  const nowMs = now.value.getTime()
+  const map = new WeakMap<ApiKey, KeyRowDisplayMeta>()
+  for (const row of tableRows.value) {
+    map.set(toRaw(row), buildKeyRowDisplayMeta(row, nowMs))
+  }
+  return map
+})
+
+const getKeyRowMeta = (row: ApiKey): KeyRowDisplayMeta =>
+  keyRowMetaMap.value.get(toRaw(row)) ?? buildKeyRowDisplayMeta(row, now.value.getTime())
 
 const mobileSecondaryActionItems = computed(() => [
   [

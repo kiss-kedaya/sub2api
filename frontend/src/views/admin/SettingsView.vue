@@ -9,8 +9,8 @@
 
       <!-- Settings Form -->
       <UForm v-else :state="form" :disabled="saving" class="space-y-6" novalidate @submit="saveSettings">
-        <!-- Toolbar: sticky translucent tab bar on the left, desktop save action on the right -->
-        <div class="settings-toolbar sticky top-0 z-20 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-default bg-(--ui-bg)/90 px-1 py-1.5 backdrop-blur-md sm:min-h-14 sm:py-1">
+        <!-- Toolbar: sticky matte tab bar on the left, desktop save action on the right -->
+        <div class="settings-toolbar sticky top-0 z-20 flex min-h-12 flex-wrap items-center gap-x-3 gap-y-2 border-b border-default bg-(--ui-bg)/98 px-1 py-1.5 sm:min-h-14 sm:py-1">
           <div
             ref="tabsScrollWrapRef"
             v-bind="tabsFadeAttrs"
@@ -86,37 +86,49 @@
         </div>
 
         <div class="settings-tabs-root mx-auto flex w-full max-w-3xl flex-col gap-4 sm:gap-6 lg:gap-12">
-          <!-- Tab: Security -->
-          <SecurityTab v-if="visitedTabs.has('security')" v-show="activeTab === 'security'" />
+          <!-- Tab: Security (kept mounted once visited for child drafts/API state; skipped by layout/style when hidden) -->
+          <SecurityTab
+            v-if="visitedTabs.has('security')"
+            v-show="activeTab === 'security'"
+            :class="{ 'settings-tab-hidden': activeTab !== 'security' }"
+          />
 
-          <!-- Tab: Gateway -->
-          <GatewayTab v-if="visitedTabs.has('gateway')" v-show="activeTab === 'gateway'" />
+          <!-- Tab: Gateway (state lives in useSettingsViewState; unmounted when inactive to prevent ~1.7k DOM bloat) -->
+          <GatewayTab v-if="activeTab === 'gateway'" />
 
           <!-- Tab: Users -->
-          <UsersTab v-if="visitedTabs.has('users')" v-show="activeTab === 'users'" />
+          <UsersTab v-if="activeTab === 'users'" />
 
-          <!-- Tab: General -->
-          <GeneralTab v-if="visitedTabs.has('general')" v-show="activeTab === 'general'" />
+          <!-- Tab: General (kept mounted once visited; skipped by layout/style when hidden) -->
+          <GeneralTab
+            v-if="visitedTabs.has('general')"
+            v-show="activeTab === 'general'"
+            :class="{ 'settings-tab-hidden': activeTab !== 'general' }"
+          />
 
           <!-- Tab: Login Agreement -->
-          <AgreementTab v-if="visitedTabs.has('agreement')" v-show="activeTab === 'agreement'" />
+          <AgreementTab v-if="activeTab === 'agreement'" />
 
           <!-- Tab: Features -->
-          <FeaturesTab v-if="visitedTabs.has('features')" v-show="activeTab === 'features'" />
+          <FeaturesTab v-if="activeTab === 'features'" />
 
           <!-- Tab: Payment -->
-          <PaymentTab v-if="visitedTabs.has('payment')" v-show="activeTab === 'payment'" />
+          <PaymentTab v-if="activeTab === 'payment'" />
 
-          <!-- Tab: Email -->
-          <EmailTab v-if="visitedTabs.has('email')" v-show="activeTab === 'email'" />
+          <!-- Tab: Email (kept mounted once visited so EmailTemplateEditor preserves loaded templates & drafts) -->
+          <EmailTab
+            v-if="visitedTabs.has('email')"
+            v-show="activeTab === 'email'"
+            :class="{ 'settings-tab-hidden': activeTab !== 'email' }"
+          />
 
           <!-- Tab: Backup -->
-          <div v-if="visitedTabs.has('backup')" v-show="activeTab === 'backup'" id="settings-backup">
+          <div v-if="activeTab === 'backup'" id="settings-backup">
             <BackupSettings />
           </div>
 
           <!-- Tab: Appearance (site theme; the panel loads and saves on its own) -->
-          <div v-if="visitedTabs.has('appearance')" v-show="activeTab === 'appearance'" data-testid="settings-appearance">
+          <div v-if="activeTab === 'appearance'" data-testid="settings-appearance">
             <ThemeCustomizer />
           </div>
         </div>
@@ -125,7 +137,7 @@
         <div
           v-if="hasUnsavedChanges || (activeTab !== 'backup' && activeTab !== 'appearance')"
           data-testid="settings-mobile-save-bar"
-          class="settings-mobile-save-bar sticky bottom-0 z-20 -mx-4 flex items-center gap-2 border-t border-default bg-(--ui-bg)/95 px-4 pt-3 backdrop-blur-md sm:hidden"
+          class="settings-mobile-save-bar sticky bottom-0 z-20 -mx-4 flex items-center gap-2 border-t border-default bg-(--ui-bg)/98 px-4 pt-3 sm:hidden"
         >
           <UButton
             v-if="hasUnsavedChanges"
@@ -409,6 +421,11 @@ onBeforeUnmount(() => {
 
 .settings-tabs-root :deep(.default-sub-delete-btn) {
   @apply h-[42px];
+}
+
+.settings-tabs-root :deep(.settings-tab-hidden) {
+  content-visibility: hidden;
+  contain: layout style;
 }
 
 .settings-toolbar {
