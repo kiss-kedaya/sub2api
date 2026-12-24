@@ -123,12 +123,14 @@ func nodeHealth(behind uint64, latency, slowAfter time.Duration) string {
 }
 
 // bestProbeHead is the highest head among nodes that answered for the right chain.
-// A node on the wrong chain must not set the bar everyone else is measured against.
+// A node on the wrong chain must not set the bar everyone else is measured against,
+// and a cached backup probe (up to 10m old) must not report a stale higher head as
+// the chain's current head or feed it into progress sampling.
 func bestProbeHead(probes []nodeProbe) (uint64, bool) {
 	var best uint64
 	found := false
 	for _, p := range probes {
-		if p.WrongChain || !p.HasHead {
+		if p.WrongChain || !p.HasHead || p.CachedBehind {
 			continue
 		}
 		if !found || p.Head > best {

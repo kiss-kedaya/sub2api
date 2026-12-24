@@ -489,12 +489,19 @@ func readReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string) (recei
 	if ordErr != nil {
 		return receiptFields{}, false, false, ordErr
 	}
-	answered := 1
+	// tried bounds the DISTINCT endpoints asked, counting the initial
+	// CallEndpoint and every peer that errored: otherwise an all-failing pool is
+	// scanned end to end on every poll instead of stopping at maxObservationAttempts.
+	tried := 1
 	var lastErr error
 	for _, ep := range ordered {
 		if ep == firstEP {
 			continue
 		}
+		if tried >= attempts {
+			break
+		}
+		tried++
 		res, callErr := pool.CallEndpointOnce(ctx, ep, "eth_getTransactionReceipt", []any{hash})
 		if callErr != nil {
 			lastErr = callErr
@@ -503,16 +510,12 @@ func readReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string) (recei
 			}
 			continue
 		}
-		answered++
 		peerFields, peerOK, nullResp := parseReceipt(res)
 		if peerOK {
 			return peerFields, true, false, nil
 		}
 		if nullResp {
 			absent = true
-		}
-		if answered >= attempts {
-			break
 		}
 	}
 	if lastErr != nil {
@@ -561,12 +564,20 @@ func canonicalBlock(ctx context.Context, pool *rpc.Pool, chain, hash string, rec
 	if ordErr != nil {
 		return false, ordErr
 	}
-	answered := 1
+	// tried bounds the DISTINCT endpoints asked, counting the initial
+	// CallEndpoint and every peer that errored, so an all-failing pool stops at
+	// maxObservationAttempts instead of being scanned end to end.
+	tried := 1
 	var lastErr error
+	var mismatchRaw []byte
 	for _, ep := range ordered {
 		if ep == firstEP {
 			continue
 		}
+		if tried >= attempts {
+			break
+		}
+		tried++
 		raw, callErr := pool.CallEndpointOnce(ctx, ep, "eth_getBlockByNumber", []any{receipt.BlockNumber, false})
 		if callErr != nil {
 			lastErr = callErr
@@ -575,16 +586,16 @@ func canonicalBlock(ctx context.Context, pool *rpc.Pool, chain, hash string, rec
 			}
 			continue
 		}
-		answered++
-		if checkHeader(raw, answered >= attempts) {
+		if checkHeader(raw, false) {
 			return true, nil
 		}
-		if answered >= attempts {
-			break
-		}
+		mismatchRaw = raw
 	}
 	if lastErr != nil {
 		return false, lastErr
+	}
+	if len(mismatchRaw) > 0 {
+		checkHeader(mismatchRaw, true)
 	}
 	return false, errNotCanonical
 }
