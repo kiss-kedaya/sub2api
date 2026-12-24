@@ -583,3 +583,383 @@ func TestForwardResponses_ChatFallbackRestoresReasoningFromCache(t *testing.T) {
 	require.Equal(t, 12*time.Hour, cache.ttls["item_plain"])
 	cache.mu.Unlock()
 }
+
+func TestShouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(t *testing.T) {
+	t.Parallel()
+	gin.SetMode(gin.TestMode)
+
+	newCtx := func(path string) *gin.Context {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+		return c
+	}
+
+	unknownAcc := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	probeFalseAcc := &Account{
+		ID: 2, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Extra: map[string]any{openai_compat.ExtraKeyResponsesSupported: false},
+	}
+	probeTrueAcc := &Account{
+		ID: 3, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Extra: map[string]any{openai_compat.ExtraKeyResponsesSupported: true},
+	}
+	forceResponsesAcc := &Account{
+		ID: 4, Platform: PlatformOpenAI, Type: AccountTypeAPIKey,
+		Extra: map[string]any{
+			openai_compat.ExtraKeyResponsesMode:      string(openai_compat.ResponsesSupportModeForceResponses),
+			openai_compat.ExtraKeyResponsesSupported: false,
+		},
+	}
+
+	tests := []struct {
+		name        string
+		account     *Account
+		path        string
+		status      int
+		upstreamMsg string
+		body        string
+		want        bool
+	}{
+		{
+			name:    "unknown account plain 404 page not found falls back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			body: `404 page not found`, want: true,
+		},
+		{
+			name:    "unknown account invalid url 404 falls back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `Invalid URL (POST /v1/responses)`,
+			body:        `{"error":{"message":"Invalid URL (POST /v1/responses)","type":"invalid_request_error","param":null,"code":null}}`,
+			want:        true,
+		},
+		{
+			name:    "unknown account endpoint not found 404 falls back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `endpoint not found`,
+			body:        `{"error":{"message":"endpoint not found"}}`,
+			want:        true,
+		},
+		{
+			name:    "unknown account route not found 404 falls back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `route not found`,
+			body:        `{"error":{"message":"route not found"}}`,
+			want:        true,
+		},
+		{
+			name:    "probe false generic not found 404 falls back",
+			account: probeFalseAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `not found`,
+			body:        `{"error":{"message":"not found"}}`,
+			want:        true,
+		},
+		{
+			name:    "unknown account 405 method not allowed falls back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusMethodNotAllowed,
+			body: `405 Method Not Allowed`, want: true,
+		},
+		{
+			name:    "relay configured-account model 404 does not fall back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `Model "gpt-6.3-astra" is not supported by any configured account in this group`,
+			body:        `{"error":{"message":"Model \"gpt-6.3-astra\" is not supported by any configured account in this group","type":"not_found_error"}}`,
+			want:        false,
+		},
+		{
+			name:    "probe false relay configured-account model 404 does not fall back",
+			account: probeFalseAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `Model "gpt-6.3-astra" is not supported by any configured account in this group`,
+			body:        `{"error":{"message":"Model \"gpt-6.3-astra\" is not supported by any configured account in this group","type":"not_found_error"}}`,
+			want:        false,
+		},
+		{
+			name:    "structured model_not_found 404 does not fall back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: "The model `gpt-6.3-astra` does not exist or you do not have access to it.",
+			body:        `{"error":{"message":"The model ` + "`gpt-6.3-astra`" + ` does not exist or you do not have access to it.","type":"invalid_request_error","param":null,"code":"model_not_found"}}`,
+			want:        false,
+		},
+		{
+			name:    "sub2api MODEL_NOT_AVAILABLE 404 does not fall back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `Model "gpt-6.3-astra" is not available.`,
+			body:        `{"error":{"message":"Model \"gpt-6.3-astra\" is not available.","type":"model_not_found","code":"MODEL_NOT_AVAILABLE"}}`,
+			want:        false,
+		},
+		{
+			name:    "new-api no available channel 404 does not fall back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `当前分组 default 下对于模型 gpt-6.3-astra 无可用渠道`,
+			body:        `{"error":{"message":"当前分组 default 下对于模型 gpt-6.3-astra 无可用渠道","type":"new_api_error"}}`,
+			want:        false,
+		},
+		{
+			name:    "previous response not found 404 does not fall back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `Previous response with id 'resp_123' not found.`,
+			body:        `{"error":{"message":"Previous response with id 'resp_123' not found.","type":"invalid_request_error","param":"previous_response_id","code":"previous_response_not_found"}}`,
+			want:        false,
+		},
+		{
+			name:    "response resource not found 404 does not fall back",
+			account: unknownAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `Response resp_123 not found`,
+			body:        `{"error":{"type":"not_found_error","message":"Response resp_123 not found"}}`,
+			want:        false,
+		},
+		{
+			name:    "explicit openai_responses_supported true blocks transient 404 fallback",
+			account: probeTrueAcc, path: "/v1/responses", status: http.StatusNotFound,
+			upstreamMsg: `not found`,
+			body:        `404 page not found`,
+			want:        false,
+		},
+		{
+			name:    "explicit openai_responses_supported true blocks transient 405 fallback",
+			account: probeTrueAcc, path: "/v1/responses", status: http.StatusMethodNotAllowed,
+			body: `405 Method Not Allowed`,
+			want: false,
+		},
+		{
+			name:    "force_responses blocks 404 fallback even when probe was false",
+			account: forceResponsesAcc, path: "/v1/responses", status: http.StatusNotFound,
+			body: `404 page not found`,
+			want: false,
+		},
+		{
+			name:    "compact path never falls back",
+			account: unknownAcc, path: "/v1/responses/compact", status: http.StatusNotFound,
+			body: `404 page not found`,
+			want: false,
+		},
+		{
+			name:    "oauth account never falls back",
+			account: &Account{ID: 5, Platform: PlatformOpenAI, Type: AccountTypeOAuth}, path: "/v1/responses", status: http.StatusNotFound,
+			body: `404 page not found`,
+			want: false,
+		},
+	}
+
+	for _, tc := range tests {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(
+				tc.account,
+				newCtx(tc.path),
+				tc.status,
+				tc.upstreamMsg,
+				[]byte(tc.body),
+			)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestForwardResponses_ModelNotSupported404DoesNotFallbackToChatOrEmitChatOnly400(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const relayModel404 = `{"error":{"message":"Model \"gpt-6.3-astra\" is not supported by any configured account in this group","type":"not_found_error"}}`
+	const reqBody = `{"model":"gpt-6.3-astra","input":"hello","stream":false,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`
+
+	t.Run("managed gateway fails over cleanly on unknown and pool-mode and supported accounts", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			poolMode bool
+			extra    map[string]any
+		}{
+			{name: "unknown_standard", poolMode: false, extra: nil},
+			{name: "unknown_pool_mode", poolMode: true, extra: nil},
+			{name: "supported_true_pool_mode", poolMode: true, extra: map[string]any{openai_compat.ExtraKeyResponsesSupported: true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(reqBody))
+				c.Request.Header.Set("Content-Type", "application/json")
+
+				upstream := &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(relayModel404)),
+				}}
+				svc := &OpenAIGatewayService{
+					cfg:          rawChatCompletionsTestConfig(),
+					accountRepo:  &accountRepoStub{},
+					httpUpstream: upstream,
+				}
+				account := rawChatCompletionsTestAccount()
+				account.Extra = tc.extra
+				if tc.poolMode {
+					account.Credentials["pool_mode"] = true
+				}
+				SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
+
+				result, err := svc.Forward(context.Background(), c, account, []byte(reqBody))
+				require.Nil(t, result)
+				var failoverErr *UpstreamFailoverError
+				require.ErrorAs(t, err, &failoverErr)
+				require.Equal(t, http.StatusNotFound, failoverErr.StatusCode)
+				require.True(t, failoverErr.ShouldRetryNextAccount())
+				require.False(t, failoverErr.RetryableOnSameAccount)
+				require.Equal(t, GatewayFailureStageRequestCompatibility, failoverErr.Stage)
+				require.Equal(t, GatewayFailureScopeRequest, failoverErr.Scope)
+				require.NotEqual(t, OpenAIResponsesToolsUnsupportedReason, failoverErr.Reason)
+				require.NotContains(t, failoverErr.ClientMessage, "only supports Chat Completions")
+				require.False(t, c.Writer.Written(), "must remain uncommitted for failover to next healthy account")
+				require.Len(t, upstream.requests, 1)
+				require.Equal(t, "http://upstream.example/v1/responses", upstream.requests[0].URL.String())
+				require.Equal(t, "/v1/responses", GetActualOpenAIUpstreamEndpoint(c))
+			})
+		}
+	})
+
+	t.Run("bare single-account caller returns genuine upstream 404", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(reqBody))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusNotFound,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(relayModel404)),
+		}}
+		svc := &OpenAIGatewayService{
+			cfg:          rawChatCompletionsTestConfig(),
+			httpUpstream: upstream,
+		}
+		account := rawChatCompletionsTestAccount()
+		SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
+
+		result, err := svc.Forward(context.Background(), c, account, []byte(reqBody))
+		require.Nil(t, result)
+		require.Error(t, err)
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.Contains(t, rec.Body.String(), "is not supported by any configured account in this group")
+		require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
+		require.Len(t, upstream.requests, 1)
+		require.Equal(t, "http://upstream.example/v1/responses", upstream.requests[0].URL.String())
+		require.Equal(t, "/v1/responses", GetActualOpenAIUpstreamEndpoint(c))
+	})
+}
+
+func TestForwardResponses_GenuineEndpoint404And405StillFallBackToChat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cases := []struct {
+		name   string
+		status int
+		ct     string
+		body   string
+	}{
+		{name: "404_page_not_found", status: http.StatusNotFound, ct: "text/plain", body: "404 page not found"},
+		{name: "404_invalid_url", status: http.StatusNotFound, ct: "application/json", body: `{"error":{"message":"Invalid URL (POST /v1/responses)","type":"invalid_request_error","param":null,"code":null}}`},
+		{name: "405_method_not_allowed", status: http.StatusMethodNotAllowed, ct: "text/plain", body: "405 Method Not Allowed"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"gpt-5.4","input":"hello","stream":false}`)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{
+				{
+					StatusCode: tc.status,
+					Header:     http.Header{"Content-Type": []string{tc.ct}},
+					Body:       io.NopCloser(strings.NewReader(tc.body)),
+				},
+				{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body: io.NopCloser(strings.NewReader(
+						`{"id":"chatcmpl_fb","object":"chat.completion","model":"gpt-5.4","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`,
+					)),
+				},
+			}}
+			svc := &OpenAIGatewayService{
+				cfg:          rawChatCompletionsTestConfig(),
+				httpUpstream: upstream,
+			}
+			account := rawChatCompletionsTestAccount()
+
+			result, err := svc.Forward(context.Background(), c, account, body)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Len(t, upstream.requests, 2)
+			require.Equal(t, "http://upstream.example/v1/responses", upstream.requests[0].URL.String())
+			require.Equal(t, "http://upstream.example/v1/chat/completions", upstream.requests[1].URL.String())
+			require.Equal(t, "/v1/chat/completions", GetActualOpenAIUpstreamEndpoint(c))
+			require.Equal(t, "ok", gjson.Get(rec.Body.String(), "output.0.content.0.text").String())
+		})
+	}
+}
+
+func TestForwardResponses_ExplicitSupportedAccountPreservesResponsesOnTransient404(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"gpt-6.3-astra","input":"hello","stream":false,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusNotFound,
+		Header:     http.Header{"Content-Type": []string{"text/plain"}},
+		Body:       io.NopCloser(strings.NewReader("404 page not found")),
+	}}
+	svc := &OpenAIGatewayService{
+		cfg:          rawChatCompletionsTestConfig(),
+		httpUpstream: upstream,
+	}
+	account := rawChatCompletionsTestAccount()
+	account.Extra = map[string]any{openai_compat.ExtraKeyResponsesSupported: true}
+	SetActualOpenAIUpstreamEndpoint(c, "/v1/responses")
+
+	result, err := svc.Forward(context.Background(), c, account, body)
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, "http://upstream.example/v1/responses", upstream.requests[0].URL.String())
+	require.Equal(t, "/v1/responses", GetActualOpenAIUpstreamEndpoint(c))
+	require.Equal(t, http.StatusNotFound, rec.Code)
+	require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
+}
+
+func TestForwardAsChatCompletions_ModelNotSupported404DoesNotFallbackToRawChat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	const relayModel404 = `{"error":{"message":"Model \"gpt-6.3-astra\" is not supported by any configured account in this group","type":"not_found_error"}}`
+	body := []byte(`{"model":"gpt-6.3-astra","messages":[{"role":"user","content":"hello"}],"stream":false}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusNotFound,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(relayModel404)),
+	}}
+	svc := &OpenAIGatewayService{
+		cfg:          rawChatCompletionsTestConfig(),
+		accountRepo:  &accountRepoStub{},
+		httpUpstream: upstream,
+	}
+	account := rawChatCompletionsTestAccount()
+
+	result, err := svc.ForwardAsChatCompletions(context.Background(), c, account, body, "", "")
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusNotFound, failoverErr.StatusCode)
+	require.True(t, failoverErr.ShouldRetryNextAccount())
+	require.False(t, c.Writer.Written())
+	require.Len(t, upstream.requests, 1)
+	require.Equal(t, "http://upstream.example/v1/responses", upstream.requests[0].URL.String())
+}

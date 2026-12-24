@@ -1536,7 +1536,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				continue
 			}
-			if shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account, c, resp.StatusCode) {
+			if shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account, c, resp.StatusCode, upstreamMsg, respBody) {
 				logger.LegacyPrintf(
 					"service.openai_gateway",
 					"[OpenAI] /v1/responses unsupported, falling back to /v1/chat/completions (account: %s, status: %d)",
@@ -1951,8 +1951,8 @@ func openAIStickyYieldsToNativeResponses(ctx context.Context, account *Account) 
 	return openAIPreferNativeResponses(ctx) && !openAIAccountServesInboundResponsesNatively(account)
 }
 
-func shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account *Account, c *gin.Context, status int) bool {
-	if isResponsesEndpointSupportedByStatus(status) {
+func shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account *Account, c *gin.Context, status int, upstreamMsg string, respBody []byte) bool {
+	if !isResponsesEndpointUnsupportedHTTPResponse(status, upstreamMsg, respBody) {
 		return false
 	}
 	if account == nil || account.Type != AccountTypeAPIKey {
@@ -1962,6 +1962,9 @@ func shouldFallbackOpenAIResponsesToChatOnUnsupportedEndpoint(account *Account, 
 		return false
 	}
 	if shouldPreemptivelyConvertInboundResponsesToChat(account) {
+		return false
+	}
+	if openai_compat.ResolveResponsesSupport(account.Extra) == openai_compat.ResponsesSupportYes {
 		return false
 	}
 	return true

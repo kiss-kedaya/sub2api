@@ -212,3 +212,83 @@ func newSolToolsFailoverHandler(t *testing.T, accounts []service.Account, upstre
 	h.maxAccountSwitches = 10
 	return h, repo
 }
+
+// Regression test for Ticket #528: when an upstream relay returns 404
+// `Model "gpt-6.3-astra" is not supported by any configured account in this group`,
+// the gateway must NOT falsely downgrade /v1/responses to /v1/chat/completions
+// (which emits bogus 400 "only supports Chat Completions"); it must fail over to
+// another healthy Responses account in the group, or return the genuine 404 when
+// all accounts fail.
+func TestResponsesUpstreamRelayModel404FailsOverInsteadOfFalseChatFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const relayModel404 = `{"error":{"message":"Model \"gpt-6.3-astra\" is not supported by any configured account in this group","type":"not_found_error"}}`
+	const astraOK = `{"id":"resp_astra_ok","object":"response","model":"gpt-6.3-astra","status":"completed","output":[{"id":"fc_lookup","type":"function_call","call_id":"call_lookup","name":"lookup","arguments":"{}","status":"completed"}],"usage":{"input_tokens":1,"output_tokens":1}}`
+	const reqBody = `{"model":"gpt-6.3-astra","input":"hello","stream":false,"tools":[{"type":"function","name":"lookup","parameters":{"type":"object"}}]}`
+
+	makeAccounts := func() []service.Account {
+		return []service.Account{
+			{
+				ID: 1, Name: "relay-1", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true, Priority: 0,
+				Credentials: map[string]any{"api_key": "test-key-1", "base_url": "https://upstream.example"},
+			},
+			{
+				ID: 2, Name: "relay-2", Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true, Priority: 1,
+				Credentials: map[string]any{"api_key": "test-key-2", "base_url": "https://upstream.example"},
+			},
+		}
+	}
+
+	t.Run("rotates to healthy account and succeeds", func(t *testing.T) {
+		upstream := newAstraProCapturedUpstream(
+			&http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(relayModel404)),
+			},
+			&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(astraOK)),
+			},
+		)
+		h, _ := newSolToolsFailoverHandler(t, makeAccounts(), upstream)
+		c, rec := newAstraProFailoverContext(t, reqBody)
+
+		h.Responses(c)
+
+		urls, accountIDs, _ := upstream.snapshot()
+		require.Equal(t, []int64{1, 2}, accountIDs)
+		require.Equal(t, []string{"https://upstream.example/v1/responses", "https://upstream.example/v1/responses"}, urls)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "function_call")
+		require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
+	})
+
+	t.Run("exhausted returns genuine upstream 404 never chat-only 400", func(t *testing.T) {
+		upstream := newAstraProCapturedUpstream(
+			&http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(relayModel404)),
+			},
+			&http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(relayModel404)),
+			},
+		)
+		h, _ := newSolToolsFailoverHandler(t, makeAccounts(), upstream)
+		c, rec := newAstraProFailoverContext(t, reqBody)
+
+		h.Responses(c)
+
+		urls, accountIDs, _ := upstream.snapshot()
+		require.Equal(t, []int64{1, 2}, accountIDs)
+		require.Equal(t, []string{"https://upstream.example/v1/responses", "https://upstream.example/v1/responses"}, urls)
+		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.Contains(t, rec.Body.String(), "is not supported by any configured account in this group")
+		require.NotContains(t, rec.Body.String(), "only supports Chat Completions")
+	})
+}
