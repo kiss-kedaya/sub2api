@@ -122,7 +122,7 @@ const (
 	DefaultChainProofTTLSeconds          = 300
 	minChainProofTTLSeconds              = 10
 	maxChainProofTTLSeconds              = 86400
-	DefaultNodeStatusTickSeconds         = 15
+	DefaultNodeStatusTickSeconds         = 60
 	minNodeStatusTickSeconds             = 5
 	maxNodeStatusTickSeconds             = 3600
 	DefaultNodeStatusCacheTTLSeconds     = 5

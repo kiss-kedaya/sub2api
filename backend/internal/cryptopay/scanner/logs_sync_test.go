@@ -157,21 +157,25 @@ func TestSyncWitnessProbesAnEndpointOncePerScanRange(t *testing.T) {
 func TestCursorDoesNotAdvancePastAnUntrustedEmptyRange(t *testing.T) {
 	tr := testTransfer()
 	behind := newSyncNode(t, 100, nil)
-	syncedHead := newSyncNode(t, 0x6e, nil) // head 110, 5 confirmations: [101,105]
 
 	fixture := newRPCFixture(tr)
 	w, mock, _ := workerFixture(t, fixture)
-	w.pools["bsc"] = nodePool(syncedHead, behind) // head call first, getLogs second
+	w.pools["bsc"] = nodePool(behind)
 	mock.ExpectQuery(`SELECT last_block`).WithArgs("bsc").
 		WillReturnRows(sqlmock.NewRows([]string{"last_block"}).AddRow(100))
 
-	err := w.scanChainFromSnapshot(t.Context(), w.chains[0], 0, &chainHeadSnapshot{pool: w.pools["bsc"]})
+	// Pass-start head was observed as 110 (5 confirmations -> [101,105]), while
+	// the node answering eth_getLogs is behind at block 100.
+	err := w.scanChainFromSnapshot(t.Context(), w.chains[0], 0, &chainHeadSnapshot{
+		pool:    w.pools["bsc"],
+		head:    0x6e,
+		hasHead: true,
+	})
 	if err == nil || !strings.Contains(err.Error(), "behind") {
 		t.Fatalf("untrusted empty range must fail the pass, got %v", err)
 	}
-	if behind.logCalls.Load() != 1 || syncedHead.logCalls.Load() != 0 {
-		t.Fatalf("expected the behind node to serve getLogs: behind=%d synced=%d",
-			behind.logCalls.Load(), syncedHead.logCalls.Load())
+	if behind.logCalls.Load() != 1 {
+		t.Fatalf("expected the behind node to serve getLogs: behind=%d", behind.logCalls.Load())
 	}
 }
 

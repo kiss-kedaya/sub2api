@@ -52,19 +52,27 @@ func logsFilter() []any {
 	return []any{map[string]any{"fromBlock": "0x1", "toBlock": "0x10"}}
 }
 
-// A node that refuses every log query is left out of log queries after a few
-// refusals in a row, keeps serving blocks, and is asked again after the cooldown.
+// A fastest-primary node that refuses every log query is left out of log queries
+// after a few refusals in a row, keeps serving blocks as primary, and is asked
+// again once after the cooldown.
 func TestNodeThatRefusesLogsIsLeftOutOfLogsButStillServesBlocks(t *testing.T) {
 	clock := useFakeClock(t)
 	seed := newMethodNode(t, true)
 	good := newMethodNode(t, false)
 	pool := NewPoolWithHTTPClient(seed.srv.URL+","+good.srv.URL, seed.srv.Client())
+	// Make seed the measured fastest primary (like fast BNB public seeds that
+	// answer blocks in 10ms but reject eth_getLogs with -32005).
+	pool.RecordEndpointSuccess(seed.srv.URL, 5*time.Millisecond)
+	pool.RecordEndpointSuccess(good.srv.URL, 50*time.Millisecond)
 
 	for i := 0; i < 20; i++ {
 		clock.Advance(methodRefusalEventWindow + time.Second) // one refusal per event: a window apart
 		if _, err := pool.Call(t.Context(), "eth_getLogs", logsFilter()); err != nil {
 			t.Fatalf("log query %d failed although a node answers them: %v", i, err)
 		}
+		// Keep good slower than seed in EWMA so seed remains the primary candidate.
+		pool.RecordEndpointSuccess(seed.srv.URL, 5*time.Millisecond)
+		pool.RecordEndpointSuccess(good.srv.URL, 50*time.Millisecond)
 	}
 	if got := seed.hitsOf("eth_getLogs"); got != methodRefusalThreshold {
 		t.Fatalf("the refusing node was asked %d log queries, want %d and then none", got, methodRefusalThreshold)
@@ -74,8 +82,8 @@ func TestNodeThatRefusesLogsIsLeftOutOfLogsButStillServesBlocks(t *testing.T) {
 			t.Fatalf("block read %d: %v", i, err)
 		}
 	}
-	if got := seed.hitsOf("eth_getBlockByNumber"); got < 5 {
-		t.Fatalf("the node that refuses logs served %d of 20 block reads: it must keep serving blocks", got)
+	if got := seed.hitsOf("eth_getBlockByNumber"); got != 20 {
+		t.Fatalf("the fastest node that refuses logs served %d of 20 block reads: it must keep serving blocks", got)
 	}
 
 	clock.Advance(7 * time.Minute) // (the learning above took about a minute of the ten)
@@ -86,6 +94,8 @@ func TestNodeThatRefusesLogsIsLeftOutOfLogsButStillServesBlocks(t *testing.T) {
 		t.Fatalf("asked again 8 minutes after it was left out (%d log queries)", got)
 	}
 	clock.Advance(4 * time.Minute)
+	pool.RecordEndpointSuccess(seed.srv.URL, 5*time.Millisecond)
+	pool.RecordEndpointSuccess(good.srv.URL, 50*time.Millisecond)
 	for i := 0; i < 4; i++ {
 		_, _ = pool.Call(t.Context(), "eth_getLogs", logsFilter())
 	}
@@ -190,6 +200,9 @@ func TestLogQueryGoesToTheOnlyLogServingNodeWhileItCoolsDown(t *testing.T) {
 	t.Cleanup(good.Close)
 	pool := NewPoolWithHTTPClient(seed.srv.URL+","+good.URL, good.Client())
 	for i := 0; i < 12 && seed.hitsOf("eth_getLogs") < methodRefusalThreshold; i++ {
+		// Keep seed fastest so it is selected first until excluded by methodRefusalThreshold.
+		pool.RecordEndpointSuccess(seed.srv.URL, 5*time.Millisecond)
+		pool.RecordEndpointSuccess(good.URL, 50*time.Millisecond)
 		clock.Advance(methodRefusalEventWindow + time.Second)
 		if _, err := pool.Call(t.Context(), "eth_getLogs", logsFilter()); err != nil {
 			t.Fatalf("setup: %v", err)

@@ -98,10 +98,35 @@ func decodeGasPrice(result json.RawMessage) (*big.Int, error) {
 	return value, nil
 }
 
-// robustGasPrice samples every endpoint that is not cooling down and returns
-// the median of the usable answers. Median, not maximum: a single endpoint
-// reporting 5000 gwei while its peers report 20 and 50 must not set the fee,
-// and a single endpoint reporting 1 wei must not set it either.
+// singleQuoteGasPriceCeiling returns the upper bound of a routine gas price on
+// chainID. Quotes inside [GasPriceFloor(chainID), ceiling] from the fastest
+// healthy primary are accepted in 1 RPC call without fanning out to backups;
+// anomalous outliers outside that band (e.g. 1 wei or 5000 gwei) are
+// corroborated against up to 2 backup peers (max 3 total) and settled by median.
+func singleQuoteGasPriceCeiling(chainID uint64) *big.Int {
+	switch chainID {
+	case 1: // Ethereum mainnet
+		return big.NewInt(100 * weiPerGwei)
+	case 56: // BSC
+		return big.NewInt(10 * weiPerGwei)
+	case 137: // Polygon PoS
+		return big.NewInt(500 * weiPerGwei)
+	case 42161, 8453, 196: // Arbitrum, Base, X Layer
+		return big.NewInt(5 * weiPerGwei)
+	case 9745: // Plasma
+		return big.NewInt(100 * weiPerGwei)
+	default:
+		return big.NewInt(100 * weiPerGwei)
+	}
+}
+
+const maxGasCorroborationSamples = 3
+
+// robustGasPrice queries ONLY the fastest healthy primary in steady state
+// (1 RPC call instead of fanning out across all N configured endpoints).
+// It fails over sequentially on error/0x0/malformed answers, and ONLY queries
+// up to 2 backup peers (max 3 total, taking the median) when the primary quote
+// looks anomalous (below the chain floor or above singleQuoteGasPriceCeiling).
 func (p *Pool) robustGasPrice(ctx context.Context) (*big.Int, error) {
 	p.mu.RLock()
 	endpoints := append([]string(nil), p.endpoints...)
@@ -114,22 +139,51 @@ func (p *Pool) robustGasPrice(ctx context.Context) (*big.Int, error) {
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
 	}
-	samples := make([]*big.Int, 0, len(candidates))
+	ordered := health.orderByLatency(candidates)
+	chainID := p.chainID.Load()
+	floor := GasPriceFloor(chainID)
+	ceiling := singleQuoteGasPriceCeiling(chainID)
+
+	samples := make([]*big.Int, 0, min(len(ordered), maxGasCorroborationSamples))
 	var lastErr error
-	for _, endpoint := range candidates {
-		result, err := p.callOne(ctx, endpoint, "eth_gasPrice", nil)
+	corroborating := false
+
+	for i, endpoint := range ordered {
+		if ctx.Err() != nil {
+			lastErr = NewTransportFailure(ctx.Err())
+			break
+		}
+		var maxWait time.Duration
+		if i < len(ordered)-1 {
+			maxWait = rotationMaxWait
+		}
+		started := time.Now()
+		result, err := p.callOneBounded(ctx, endpoint, "eth_gasPrice", nil, maxWait)
 		var value *big.Int
 		if err == nil {
 			value, err = decodeGasPrice(result)
 		}
 		if err == nil {
 			health.succeed(endpoint)
+			health.recordLatency(endpoint, time.Since(started))
 			samples = append(samples, value)
+			if len(samples) == 1 {
+				// Normal quote within sane per-chain bounds: trust fastest primary in 1 RPC call.
+				if value.Cmp(floor) >= 0 && value.Cmp(ceiling) <= 0 {
+					return value, nil
+				}
+				// Suspiciously low (< floor) or extreme outlier (> ceiling): corroborate
+				// with up to 2 backup peers so a single rogue node cannot misprice gas.
+				corroborating = true
+			}
+			if corroborating && len(samples) >= maxGasCorroborationSamples {
+				break
+			}
 			continue
 		}
 		// A well-formed but unusable answer (0x0) is a response failure for this
-		// sample only: it must not authorize a price, and it must not stop the
-		// other endpoints from being asked.
+		// sample only: it must not authorize a price, and it must fail over to
+		// the next healthy endpoint.
 		health.fail(endpoint, err)
 		lastErr = err
 		if ctx.Err() != nil {

@@ -2,12 +2,14 @@ package sweeper
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -264,5 +266,120 @@ func TestMinedSweepRecoveryWriteIsConditional(t *testing.T) {
 	recovered, err := e.recoverMinedSweeps(t.Context())
 	if err != nil || recovered != 0 {
 		t.Fatalf("a conditional write that matched nothing must not count: recovered=%d err=%v", recovered, err)
+	}
+}
+
+// Major #4a: when the primary answers null/mismatched and the second peer
+// returns HTTP 503, readReceipt and canonicalBlock use single-attempt
+// CallEndpointOnce on distinct peers (1 call to the failing peer, NOT 3 rounds
+// of WithEndpoints(ep).Call retries) and recover cleanly from peer #3.
+func TestReadReceiptAndCanonicalBlockSingleAttemptFallbackAcrossDistinctPeers(t *testing.T) {
+	e, _, chain, _ := setupExecutor(t)
+	chain.mined = true
+	chain.head = 110
+	chain.canonical = testBlockHash
+	chain.txs = map[string]bool{stuckFixtureHash: true}
+	chain.blocks = map[string]uint64{stuckFixtureHash: 100}
+	healthyURL := e.pools["bsc"].Endpoints()[0]
+
+	blind := blindRPCServer(t, "0x38")
+	var failingReceiptCalls, failingBlockCalls atomic.Int64
+	failing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Method string `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "eth_chainId":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": "0x38"})
+		case "eth_getTransactionReceipt":
+			failingReceiptCalls.Add(1)
+			http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+		case "eth_getBlockByNumber":
+			failingBlockCalls.Add(1)
+			http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+		default:
+			http.Error(w, "unexpected", http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(failing.Close)
+
+	pool := rpc.NewPoolWithHTTPClient(blind.URL+","+failing.URL+","+healthyURL, failing.Client())
+	pool.SeedEndpointLatency(blind.URL, 5*time.Millisecond)
+	pool.SeedEndpointLatency(failing.URL, 10*time.Millisecond)
+	pool.SeedEndpointLatency(healthyURL, 20*time.Millisecond)
+
+	receipt, found, absent, err := readReceipt(t.Context(), pool, "bsc", stuckFixtureHash)
+	if err != nil || !found || absent {
+		t.Fatalf("readReceipt = (%+v, found=%t, absent=%t, err=%v), want found", receipt, found, absent, err)
+	}
+	if got := failingReceiptCalls.Load(); got != 1 {
+		t.Fatalf("failing peer receipt calls = %d, want 1 (CallEndpointOnce must not retry 3 rounds)", got)
+	}
+
+	// Use a fresh pool so failing is healthy again for the canonicalBlock check.
+	pool2 := rpc.NewPoolWithHTTPClient(blind.URL+","+failing.URL+","+healthyURL, failing.Client())
+	pool2.SeedEndpointLatency(blind.URL, 5*time.Millisecond)
+	pool2.SeedEndpointLatency(failing.URL, 10*time.Millisecond)
+	pool2.SeedEndpointLatency(healthyURL, 20*time.Millisecond)
+
+	agreed, err := canonicalBlock(t.Context(), pool2, "bsc", stuckFixtureHash, receipt, 100)
+	if err != nil || !agreed {
+		t.Fatalf("canonicalBlock = (%t, %v), want (true, nil)", agreed, err)
+	}
+	if got := failingBlockCalls.Load(); got != 1 {
+		t.Fatalf("failing peer block calls = %d, want 1 (CallEndpointOnce must not retry 3 rounds)", got)
+	}
+}
+
+// Major #4b: a blackhole primary in [blackhole, healthy] must escape via
+// full-pool CallEndpoint hedged failover (~3s) instead of stalling for 3x15s
+// (45s) on a single-endpoint WithEndpoints(ep).Call wrapper.
+func TestReadReceiptEscapesBlackholePrimaryViaFullPoolHedge(t *testing.T) {
+	e, _, chain, _ := setupExecutor(t)
+	chain.mined = true
+	chain.head = 110
+	chain.canonical = testBlockHash
+	chain.txs = map[string]bool{stuckFixtureHash: true}
+	chain.blocks = map[string]uint64{stuckFixtureHash: 100}
+	healthyURL := e.pools["bsc"].Endpoints()[0]
+
+	var blackholeHits atomic.Int64
+	releaseBlackhole := make(chan struct{})
+	blackhole := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blackholeHits.Add(1)
+		select {
+		case <-r.Context().Done():
+		case <-releaseBlackhole:
+		}
+	}))
+	t.Cleanup(func() {
+		close(releaseBlackhole)
+		blackhole.Close()
+	})
+
+	pool := rpc.NewPoolWithHTTPClient(blackhole.URL+","+healthyURL, blackhole.Client())
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+
+	started := time.Now()
+	receipt, found, absent, err := readReceipt(ctx, pool, "bsc", stuckFixtureHash)
+	elapsed := time.Since(started)
+	if err != nil || !found || absent {
+		t.Fatalf("readReceipt against [blackhole, healthy] failed after %v: (%+v, found=%t, absent=%t, err=%v)",
+			elapsed, receipt, found, absent, err)
+	}
+	if elapsed >= 5*time.Second {
+		t.Fatalf("readReceipt took %v; expected ~3s hedge escape rather than 15s/45s blackhole stall", elapsed)
+	}
+	if got := blackholeHits.Load(); got != 1 {
+		t.Fatalf("blackhole hit count = %d, want 1", got)
+	}
+
+	// Follow-up canonicalBlock hits the already-known healthy endpoint immediately.
+	agreed, err := canonicalBlock(ctx, pool, "bsc", stuckFixtureHash, receipt, 100)
+	if err != nil || !agreed {
+		t.Fatalf("canonicalBlock = (%t, %v), want (true, nil)", agreed, err)
 	}
 }

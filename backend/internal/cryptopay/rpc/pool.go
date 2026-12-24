@@ -22,15 +22,17 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
-// Pool rotates through a chain's endpoints, preferring the last healthy one.
+// Pool routes JSON-RPC requests to the fastest healthy endpoint, failing over
+// sequentially to backup endpoints only on error, rate limit, stall, or lag.
 type Pool struct {
-	mu           sync.RWMutex
-	endpoints    []string
-	next         atomic.Uint64
-	client       *http.Client
-	verification *verificationPolicy
-	health       *endpointHealthTracker
-	chainProofs  *chainProofCache
+	mu               sync.RWMutex
+	endpoints        []string
+	client           *http.Client
+	verification     *verificationPolicy
+	health           *endpointHealthTracker
+	chainProofs      *chainProofCache
+	enforcedChainKey string
+	proofClock       func() time.Time
 	// autoBatch enables transparent JSON-RPC 2.0 batching in scanner verification
 	// paths. Enabled by default on production NewPool; NewPoolWithHTTPClient
 	// test fixtures opt in via SetAutoBatch(true) so single-object mock servers
@@ -39,6 +41,10 @@ type Pool struct {
 	// chainID is the EIP-155 chain this pool proved it serves, 0 when no caller
 	// ever verified it. GasPrice uses it to apply that chain's gas price floor.
 	chainID atomic.Uint64
+	// enforcedChainID, when non-zero, requires every endpoint touched by this
+	// pool (including untried failover backups) to hold a fresh eth_chainId
+	// proof matching enforcedChainID before any non-eth_chainId RPC is sent.
+	enforcedChainID atomic.Uint64
 	// gasMu guards a short-lived quote cache. A sweep run asks for the same
 	// chain price once per address; sampling the whole pool for every job would
 	// multiply provider quota for one number that does not move within a block.
@@ -94,6 +100,9 @@ func (p *Pool) Snapshot() *Pool {
 	snapshot.health = health
 	snapshot.chainProofs = proofs
 	snapshot.chainID.Store(p.chainID.Load())
+	snapshot.enforcedChainID.Store(p.enforcedChainID.Load())
+	snapshot.enforcedChainKey = p.enforcedChainKey
+	snapshot.proofClock = p.proofClock
 	snapshot.autoBatch.Store(p.autoBatch.Load())
 	return snapshot
 }
@@ -105,6 +114,8 @@ func (p *Pool) WithEndpoints(endpoints string) *Pool {
 	proofs := p.chainProofCache()
 	p.mu.RLock()
 	policy := p.verification
+	enforcedKey := p.enforcedChainKey
+	proofClock := p.proofClock
 	p.mu.RUnlock()
 	snapshot := NewPoolWithHTTPClient(endpoints, p.client)
 	snapshot.verification = policy // immutable policy, including for single-node verification
@@ -116,6 +127,9 @@ func (p *Pool) WithEndpoints(endpoints string) *Pool {
 	snapshot.health = health
 	snapshot.chainProofs = proofs
 	snapshot.chainID.Store(p.chainID.Load())
+	snapshot.enforcedChainID.Store(p.enforcedChainID.Load())
+	snapshot.enforcedChainKey = enforcedKey
+	snapshot.proofClock = proofClock
 	snapshot.autoBatch.Store(p.autoBatch.Load())
 	return snapshot
 }
@@ -150,9 +164,10 @@ func (p *Pool) Endpoints() []string {
 	return append([]string(nil), p.endpoints...)
 }
 
-// OrderedEndpoints returns eligible endpoints sorted by EWMA latency while
-// respecting cooldown windows. Returns an error if no endpoints are configured
-// or all endpoints are currently in hard cooldown.
+// OrderedEndpoints returns eligible endpoints sorted strictly by EWMA latency
+// (fastest healthy primary first, ties broken deterministically by configured
+// order) while respecting cooldown windows. Returns an error if no endpoints
+// are configured or all endpoints are currently in hard cooldown.
 func (p *Pool) OrderedEndpoints() ([]string, error) {
 	p.mu.RLock()
 	endpoints := append([]string(nil), p.endpoints...)
@@ -165,7 +180,56 @@ func (p *Pool) OrderedEndpoints() ([]string, error) {
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
 	}
-	return health.orderByLatency(candidates, p.next.Add(1)-1), nil
+	return health.orderByLatency(candidates), nil
+}
+
+// PrimaryEndpoint returns the current fastest healthy endpoint without
+// mutating cooldown or probe state (falling back to the first configured
+// endpoint when all endpoints are cooling, or "" when unconfigured).
+func (p *Pool) PrimaryEndpoint() string {
+	if p == nil {
+		return ""
+	}
+	p.mu.RLock()
+	endpoints := append([]string(nil), p.endpoints...)
+	p.mu.RUnlock()
+	if len(endpoints) == 0 {
+		return ""
+	}
+	health := p.healthTracker()
+	now := nowFunc()
+	health.mu.Lock()
+	active := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		state := health.states[ep]
+		if state == nil || !now.Before(state.until) {
+			active = append(active, ep)
+		}
+	}
+	health.mu.Unlock()
+	if len(active) == 0 {
+		return endpoints[0]
+	}
+	ordered := health.orderByLatency(active)
+	return ordered[0]
+}
+
+// SeedEndpointLatency seeds an initial latency sample for endpoint ONLY when
+// no fresh real-traffic EWMA latency is recorded yet.
+func (p *Pool) SeedEndpointLatency(endpoint string, latency time.Duration) {
+	if p == nil {
+		return
+	}
+	p.healthTracker().seedLatency(endpoint, latency)
+}
+
+// EndpointTelemetry returns the recent passive head and EWMA latency recorded
+// on this pool's shared health tracker for endpoint.
+func (p *Pool) EndpointTelemetry(endpoint string) (EndpointTelemetrySnapshot, bool) {
+	if p == nil {
+		return EndpointTelemetrySnapshot{}, false
+	}
+	return p.healthTracker().telemetry(endpoint)
 }
 
 // CallSingle executes one JSON-RPC call against a specific endpoint using the
@@ -174,6 +238,32 @@ func (p *Pool) OrderedEndpoints() ([]string, error) {
 // adaptive Solana getMultipleAccounts batch sizing).
 func (p *Pool) CallSingle(ctx context.Context, endpoint, method string, params any) (json.RawMessage, error) {
 	return p.callOne(ctx, endpoint, method, params)
+}
+
+// CallEndpointOnce runs a single non-retrying JSON-RPC call against one exact
+// endpoint while preserving enforcedChainID lazy verification, independent
+// reference verification (verificationPolicy), and endpoint health/latency
+// tracking. Used by sweeper positive-evidence follow-ups on distinct peers
+// without incurring maxCallRounds retries on a stalled endpoint.
+func (p *Pool) CallEndpointOnce(ctx context.Context, endpoint, method string, params any) (json.RawMessage, error) {
+	p.mu.RLock()
+	policy := p.verification
+	p.mu.RUnlock()
+	health := p.healthTracker()
+	started := time.Now()
+	result, err := p.callOneBounded(ctx, endpoint, method, params, rotationMaxWait)
+	if err == nil && policy != nil && needsIndependentEvidence(method) {
+		result, err = p.verifyIndependentEvidence(ctx, policy, endpoint, method, params, result)
+	}
+	if err != nil {
+		health.fail(endpoint, err)
+		health.noteMethodFailure(endpoint, method, err)
+		return nil, err
+	}
+	health.succeed(endpoint)
+	health.noteMethodSuccess(endpoint, method)
+	health.recordLatency(endpoint, time.Since(started))
+	return result, nil
 }
 
 // RecordEndpointSuccess marks endpoint healthy with the observed latency.
@@ -188,9 +278,16 @@ func (p *Pool) RecordEndpointFailure(endpoint string, err error) {
 	p.healthTracker().fail(endpoint, err)
 }
 
-// MaxBlockNumber returns the highest head reported by any configured
-// endpoint. Confirmation checks must not stall because one node in the pool
-// lags behind the chain tip. Candidates are queried concurrently (bounded).
+// maxLagCorroborationPeers caps how many backup peers MaxBlockNumber /
+// MaxBlockTagHeight may probe when the primary (and potentially the first
+// backup) looks visibly stalled/behind/zero, keeping worst-case calls bounded
+// at 3 even on an 8-RPC pool.
+const maxLagCorroborationPeers = 2
+
+// MaxBlockNumber returns the chain head using ONLY the fastest healthy primary
+// (1 RPC call in steady state). It fails over sequentially to the next healthy
+// peer ONLY when the primary errors, returns invalid/zero data, lags behind the
+// pool's recent high-water mark, or has not advanced past headStallFailoverWindow.
 func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 	p.mu.RLock()
 	endpoints := append([]string(nil), p.endpoints...)
@@ -203,116 +300,124 @@ func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 	if len(candidates) == 0 {
 		return 0, fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
 	}
-	type headOutcome struct {
-		head uint64
-		ok   bool
-		err  error
+	ordered := health.orderByLatency(candidates)
+
+	type headSample struct {
+		endpoint string
+		head     uint64
+		elapsed  time.Duration
+		lagging  bool
 	}
-	outcomes := make([]headOutcome, len(candidates))
-	workers := min(len(candidates), 8)
-	if workers <= 1 {
-		for idx, endpoint := range candidates {
-			if ctx.Err() != nil {
-				return 0, ctx.Err()
+	var (
+		samples []headSample
+		lastErr error
+	)
+
+	for i, endpoint := range ordered {
+		if ctx.Err() != nil {
+			if len(samples) > 0 {
+				break
 			}
-			started := time.Now()
-			result, err := p.callOne(ctx, endpoint, "eth_blockNumber", nil)
-			if err != nil {
-				health.fail(endpoint, err)
-				outcomes[idx].err = err
-				continue
-			}
-			var raw string
-			if err := json.Unmarshal(result, &raw); err != nil {
-				outcomes[idx].err = err
-				continue
-			}
-			head, err := hexutil.DecodeUint64(raw)
-			if err != nil {
-				outcomes[idx].err = err
-				continue
-			}
+			return 0, ctx.Err()
+		}
+		var maxWait time.Duration
+		if i < len(ordered)-1 {
+			maxWait = rotationMaxWait
+		}
+		started := time.Now()
+		result, err := p.callOneBounded(ctx, endpoint, "eth_blockNumber", nil, maxWait)
+		if err != nil {
+			health.fail(endpoint, err)
+			lastErr = err
+			continue
+		}
+		var raw string
+		if err := json.Unmarshal(result, &raw); err != nil {
+			respErr := &Failure{Kind: "response", Host: endpointHost(endpoint)}
+			health.fail(endpoint, respErr)
+			lastErr = respErr
+			continue
+		}
+		head, err := hexutil.DecodeUint64(raw)
+		if err != nil {
+			respErr := &Failure{Kind: "response", Host: endpointHost(endpoint)}
+			health.fail(endpoint, respErr)
+			lastErr = respErr
+			continue
+		}
+		elapsed := time.Since(started)
+		// Check lag BEFORE health.succeed so a persistently lagging primary
+		// cannot reset its failure streak to 0 and get trapped in a 3s loop.
+		laggingOrStalled := health.observeHeadAndCheckLag(endpoint, head)
+		if len(samples) == 0 && !laggingOrStalled {
 			health.succeed(endpoint)
-			health.recordLatency(endpoint, time.Since(started))
-			health.noteHead(endpoint, head)
-			outcomes[idx] = headOutcome{head: head, ok: true}
+			health.recordLatency(endpoint, elapsed)
+			return head, nil
 		}
-	} else {
-		jobs := make(chan int, len(candidates))
-		for i := range candidates {
-			jobs <- i
+		samples = append(samples, headSample{
+			endpoint: endpoint,
+			head:     head,
+			elapsed:  elapsed,
+			lagging:  laggingOrStalled,
+		})
+		// Stop corroborating as soon as a peer answers cleanly without lag, OR
+		// once we have checked up to maxLagCorroborationPeers backups.
+		if len(samples) >= 2 && (!laggingOrStalled || len(samples) >= 1+maxLagCorroborationPeers) {
+			break
 		}
-		close(jobs)
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobs {
-					if ctx.Err() != nil {
-						outcomes[idx].err = ctx.Err()
-						continue
-					}
-					endpoint := candidates[idx]
-					started := time.Now()
-					result, err := p.callOne(ctx, endpoint, "eth_blockNumber", nil)
-					if err != nil {
-						health.fail(endpoint, err)
-						outcomes[idx].err = err
-						continue
-					}
-					var raw string
-					if err := json.Unmarshal(result, &raw); err != nil {
-						outcomes[idx].err = err
-						continue
-					}
-					head, err := hexutil.DecodeUint64(raw)
-					if err != nil {
-						outcomes[idx].err = err
-						continue
-					}
-					health.succeed(endpoint)
-					health.recordLatency(endpoint, time.Since(started))
-					health.noteHead(endpoint, head)
-					outcomes[idx] = headOutcome{head: head, ok: true}
+	}
+
+	if len(samples) == 0 {
+		if lastErr != nil {
+			return 0, lastErr
+		}
+		return 0, fmt.Errorf("all rpc endpoints failed")
+	}
+
+	bestIdx := 0
+	for i := 1; i < len(samples); i++ {
+		if samples[i].head > samples[bestIdx].head {
+			bestIdx = i
+		}
+	}
+	best := samples[bestIdx]
+	for i, s := range samples {
+		if i == bestIdx {
+			if s.head == 0 {
+				health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+			} else if !s.lagging || len(samples) > 1 {
+				health.succeed(s.endpoint)
+				health.recordLatency(s.endpoint, s.elapsed)
+				if s.lagging {
+					// Corroboration peer(s) did not exceed this height: chain is quiet,
+					// so refresh stall anchor to avoid re-probing backups every tick.
+					health.refreshHeadAdvancedAt(s.endpoint)
 				}
-			}()
-		}
-		wg.Wait()
-	}
-	var best uint64
-	var anyOK bool
-	var lastErr error
-	for _, out := range outcomes {
-		if out.ok {
-			anyOK = true
-			if out.head > best {
-				best = out.head
 			}
-		} else if out.err != nil {
-			lastErr = out.err
+			continue
+		}
+		if s.head < best.head || s.head == 0 {
+			health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+		} else {
+			health.succeed(s.endpoint)
+			health.recordLatency(s.endpoint, s.elapsed)
+			health.refreshHeadAdvancedAt(s.endpoint)
 		}
 	}
-	if !anyOK && lastErr != nil {
-		return 0, lastErr
-	}
-	return best, nil
+	return best.head, nil
 }
 
-// MaxBlockTagHeight returns the highest height any endpoint reports for a
-// finality tag. A single lagging node must not keep an old transaction
-// unconfirmed forever, which is what rotating Call would do.
+// MaxBlockTagHeight returns the height for a finality tag ("finalized"/"safe")
+// using ONLY the fastest healthy tag-capable primary (1 RPC call in steady
+// state). It fails over sequentially ONLY when the primary errors, returns
+// null/malformed data, lags behind the pool's recent tag high-water mark, or
+// stalls past tagStallFailoverWindow. When every eligible endpoint is currently
+// remembered as returning null for tag within tagUnsupportedTTL, it returns
+// (0, false, nil) immediately with 0 RPC calls.
 //
 // The boolean is false when no configured endpoint serves the tag at all: JSON
 // null, an explicit rejection, an HTTP error, or an answer that is not a block
-// header. That is "this node does not expose the tag", not a reason to fail the
-// caller's confirmation check, so the caller keeps the depth rule that governed
-// confirmation before the tag existed.
-//
-// A returned error is always a *Failure. A provider that answers the tag with
-// something that does not decode used to surface its raw JSON/quantity error,
-// which no durable-record boundary recognises; that error was then rewritten to
-// the generic "Payment operation failed" sentence and the real cause was lost.
+// header. A returned error is always a *Failure.
 func (p *Pool) MaxBlockTagHeight(ctx context.Context, tag string) (uint64, bool, error) {
 	p.mu.RLock()
 	endpoints := append([]string(nil), p.endpoints...)
@@ -325,98 +430,131 @@ func (p *Pool) MaxBlockTagHeight(ctx context.Context, tag string) (uint64, bool,
 	if len(candidates) == 0 {
 		return 0, false, health.cooldownFailure(endpoints)
 	}
-	type tagOutcome struct {
-		height   uint64
-		answered bool
-		failure  *Failure
-		ctxErr   error
-	}
-	outcomes := make([]tagOutcome, len(candidates))
-	queryTag := func(idx int) {
-		if ctx.Err() != nil {
-			outcomes[idx].ctxErr = ctx.Err()
-			return
+	ordered := health.orderByLatency(candidates)
+	supported := make([]string, 0, len(ordered))
+	for _, ep := range ordered {
+		if health.supportsTag(ep, tag) {
+			supported = append(supported, ep)
 		}
-		endpoint := candidates[idx]
+	}
+	if len(supported) == 0 {
+		// Every eligible endpoint already returned null for this tag within
+		// tagUnsupportedTTL: do not fan out across all N nodes on every check.
+		return 0, false, nil
+	}
+	ordered = supported
+
+	type tagSample struct {
+		endpoint string
+		height   uint64
+		elapsed  time.Duration
+		lagging  bool
+	}
+	var (
+		samples      []tagSample
+		firstFailure *Failure
+	)
+
+	for i, endpoint := range ordered {
+		if ctx.Err() != nil {
+			if len(samples) > 0 {
+				break
+			}
+			return 0, false, NewTransportFailure(ctx.Err())
+		}
+		var maxWait time.Duration
+		if i < len(ordered)-1 {
+			maxWait = rotationMaxWait
+		}
 		started := time.Now()
-		result, err := p.callOne(ctx, endpoint, "eth_getBlockByNumber", []any{tag, false})
+		result, err := p.callOneBounded(ctx, endpoint, "eth_getBlockByNumber", []any{tag, false}, maxWait)
 		if err != nil {
 			health.fail(endpoint, err)
-			var observed *Failure
-			if errors.As(err, &observed) {
-				outcomes[idx].failure = observed
-			} else {
-				outcomes[idx].failure = &Failure{Kind: "response", Host: endpointHost(endpoint)}
+			if firstFailure == nil {
+				var observed *Failure
+				if errors.As(err, &observed) {
+					firstFailure = observed
+				} else {
+					firstFailure = &Failure{Kind: "response", Host: endpointHost(endpoint)}
+				}
 			}
-			return
+			continue
 		}
 		trimmed := bytes.TrimSpace(result)
 		if len(trimmed) == 0 || string(trimmed) == "null" {
-			return
+			health.noteTagUnsupported(endpoint, tag)
+			continue
 		}
 		var header struct {
 			Number string `json:"number"`
 		}
 		if err := json.Unmarshal(trimmed, &header); err != nil || header.Number == "" {
-			outcomes[idx].failure = &Failure{Kind: "response", Host: endpointHost(endpoint)}
-			return
+			if firstFailure == nil {
+				firstFailure = &Failure{Kind: "response", Host: endpointHost(endpoint)}
+			}
+			continue
 		}
 		height, err := hexutil.DecodeUint64(header.Number)
 		if err != nil {
-			outcomes[idx].failure = &Failure{Kind: "response", Host: endpointHost(endpoint)}
-			return
+			if firstFailure == nil {
+				firstFailure = &Failure{Kind: "response", Host: endpointHost(endpoint)}
+			}
+			continue
 		}
-		health.succeed(endpoint)
-		health.recordLatency(endpoint, time.Since(started))
-		outcomes[idx] = tagOutcome{height: height, answered: true}
+		elapsed := time.Since(started)
+		laggingOrStalled := health.observeTagAndCheckLag(endpoint, tag, height)
+		if len(samples) == 0 && !laggingOrStalled {
+			health.succeed(endpoint)
+			health.recordLatency(endpoint, elapsed)
+			return height, true, nil
+		}
+		samples = append(samples, tagSample{
+			endpoint: endpoint,
+			height:   height,
+			elapsed:  elapsed,
+			lagging:  laggingOrStalled,
+		})
+		if len(samples) >= 2 && (!laggingOrStalled || len(samples) >= 1+maxLagCorroborationPeers) {
+			break
+		}
 	}
-	workers := min(len(candidates), 8)
-	if workers <= 1 {
-		for idx := range candidates {
-			queryTag(idx)
-			if outcomes[idx].ctxErr != nil {
-				return 0, false, NewTransportFailure(outcomes[idx].ctxErr)
+
+	if len(samples) > 0 {
+		bestIdx := 0
+		for i := 1; i < len(samples); i++ {
+			if samples[i].height > samples[bestIdx].height {
+				bestIdx = i
 			}
 		}
-	} else {
-		jobs := make(chan int, len(candidates))
-		for i := range candidates {
-			jobs <- i
-		}
-		close(jobs)
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobs {
-					queryTag(idx)
+		best := samples[bestIdx]
+		for i, s := range samples {
+			if i == bestIdx {
+				if s.height == 0 {
+					health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+				} else if !s.lagging || len(samples) > 1 {
+					health.succeed(s.endpoint)
+					health.recordLatency(s.endpoint, s.elapsed)
+					if s.lagging {
+						health.refreshTagAdvancedAt(s.endpoint, tag)
+					}
 				}
-			}()
-		}
-		wg.Wait()
-	}
-	var best uint64
-	var answered bool
-	var failure *Failure
-	for _, out := range outcomes {
-		if out.answered {
-			answered = true
-			if out.height > best {
-				best = out.height
+				continue
 			}
-		} else if out.failure != nil && failure == nil {
-			failure = out.failure
+			if s.height < best.height || s.height == 0 {
+				health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+			} else {
+				health.succeed(s.endpoint)
+				health.recordLatency(s.endpoint, s.elapsed)
+				health.refreshTagAdvancedAt(s.endpoint, tag)
+			}
 		}
-	}
-	if answered {
-		return best, true, nil
+		return best.height, true, nil
 	}
 	if ctx.Err() != nil {
 		return 0, false, NewTransportFailure(ctx.Err())
 	}
-	if failure != nil {
-		return 0, false, failure
+	if firstFailure != nil {
+		return 0, false, firstFailure
 	}
 	return 0, false, nil
 }
@@ -514,7 +652,7 @@ func (p *Pool) CallEndpoint(ctx context.Context, method string, params any) (jso
 		if len(candidates) == 0 {
 			return nil, "", fmt.Errorf("all rpc endpoints failed: %w", wrapWriteErr(health.cooldownFailure(endpoints)))
 		}
-		ordered := health.orderByLatency(candidates, p.next.Add(1)-1)
+		ordered := health.orderByLatency(candidates)
 		recordFailure := func(endpoint string, err error) {
 			attempts++
 			if !readOnly {
@@ -804,8 +942,21 @@ func (p *Pool) callOne(ctx context.Context, endpoint, method string, params any)
 }
 
 // callOneBounded is callOne with a limit on how long the endpoint's pacing may hold
-// the call (zero: the default, limiterMaxWait).
+// the call (zero: the default, limiterMaxWait). When enforcedChainID is set,
+// every non-eth_chainId call lazily verifies endpoint's chain ID first.
 func (p *Pool) callOneBounded(ctx context.Context, endpoint, method string, params any, maxWait time.Duration) (json.RawMessage, error) {
+	if method != "eth_chainId" {
+		if err := p.ensureEndpointChainVerified(ctx, endpoint, maxWait); err != nil {
+			return nil, err
+		}
+	}
+	return p.callOneDirect(ctx, endpoint, method, params, maxWait)
+}
+
+// callOneDirect executes one bounded JSON-RPC request against endpoint without
+// running the lazy enforcedChainID gate (used by eth_chainId probing itself and
+// independent reference anchors that already verify chain ID per anchor).
+func (p *Pool) callOneDirect(ctx context.Context, endpoint, method string, params any, maxWait time.Duration) (json.RawMessage, error) {
 	// Every caller (rotation, EndpointHead, ConfirmedNonce, GasPrice, receipts)
 	// must be bounded: a node that accepts the connection but never answers
 	// otherwise holds the sweep and its advisory lock for the whole run budget.

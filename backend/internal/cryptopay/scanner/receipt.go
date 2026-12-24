@@ -682,46 +682,6 @@ func transactionIsFinalForChainCached(ctx context.Context, pool *rpc.Pool, chain
 	return head >= blockNumber && head-blockNumber >= confirmations, nil
 }
 
-// Bind a pool to the configured EIP-155 chain. A valid receipt from another
-// EVM chain must never resolve a pending deposit.
-func verifyChain(ctx context.Context, pool *rpc.Pool, chain string) error {
-	var want uint64
-	switch chain {
-	case "ethereum":
-		want = 1
-	case "bsc":
-		want = 56
-	case "polygon":
-		want = 137
-	case "plasma":
-		want = 9745
-	case "arbitrum":
-		want = 42161
-	case "base":
-		want = 8453
-	case "xlayer":
-		want = 196
-	default:
-		return fmt.Errorf("unsupported scan chain %q", chain)
-	}
-	raw, err := pool.Call(ctx, "eth_chainId", nil)
-	if err != nil {
-		return err
-	}
-	var quantity string
-	if err := json.Unmarshal(raw, &quantity); err != nil {
-		return err
-	}
-	got, err := hexQuantity(quantity)
-	if err != nil {
-		return err
-	}
-	if got != want {
-		return fmt.Errorf("RPC chain mismatch for %s: got %d, want %d", chain, got, want)
-	}
-	return nil
-}
-
 // An endpoint's proof that it serves the configured chain is remembered for a
 // few minutes. verifiedChainPool runs on every scan pass (every five seconds,
 // several times per chain), and without this each run probed every configured
@@ -740,6 +700,7 @@ var configuredChainProofTTL atomic.Int64 // nanoseconds; 0 uses chainProofTTL
 // SetChainProofTTL overrides the cache TTL of successful eth_chainId proofs.
 // Zero or negative restores the default (5 minutes).
 func SetChainProofTTL(ttl time.Duration) {
+	rpc.SetChainProofTTL(ttl)
 	if ttl <= 0 {
 		configuredChainProofTTL.Store(0)
 		return
@@ -776,24 +737,12 @@ func setProofClock(fn func() time.Time) func() time.Time {
 	return previous
 }
 
-type chainProof struct {
-	err error // nil: proved to serve the chain
-}
-
 // Chain proofs are cached on the rpc.Pool lineage (shared across Snapshot /
 // WithEndpoints derivatives, isolated from independent pools) rather than in a
 // process-wide map. Production workers keep one long-lived Pool per chain and
 // retain full 5m success / 10s failure caching across scan passes, while
 // unrelated tests or temporary pools cannot poison each other on reused
 // localhost ephemeral ports.
-func cachedChainProof(pool *rpc.Pool, chain, endpoint string) (chainProof, bool) {
-	err, ok := pool.CachedChainProof(chain, endpoint, nowProofClock())
-	if !ok {
-		return chainProof{}, false
-	}
-	return chainProof{err: err}, true
-}
-
 func storeChainProof(pool *rpc.Pool, chain, endpoint string, err error) {
 	ttl := effectiveChainProofTTL()
 	if err != nil {
@@ -802,59 +751,42 @@ func storeChainProof(pool *rpc.Pool, chain, endpoint string, err error) {
 	pool.StoreChainProof(chain, endpoint, err, nowProofClock(), ttl)
 }
 
-// Pool.Call rotates endpoints for every request. Checking chainId on just
-// one request cannot authenticate a receipt fetched from another endpoint.
-// Build an isolated pool containing only endpoints verified for this chain;
-// never mutate the shared configured pool.
+func expectedChainID(chain string) (uint64, error) {
+	switch chain {
+	case "ethereum":
+		return 1, nil
+	case "bsc":
+		return 56, nil
+	case "polygon":
+		return 137, nil
+	case "plasma":
+		return 9745, nil
+	case "arbitrum":
+		return 42161, nil
+	case "base":
+		return 8453, nil
+	case "xlayer":
+		return 196, nil
+	default:
+		return 0, fmt.Errorf("unsupported scan chain %q", chain)
+	}
+}
+
+// verifiedChainPool binds a pool to the configured EIP-155 chain lazily in
+// fastest-healthy order: it verifies only the active primary (0 RPCs when
+// cached within chainProofTTL, 1 eth_chainId on cold start) and protects all
+// untried failover backups with rpc.Pool's enforcedChainID gate so NO backup
+// can ever answer a scan or receipt request before proving its chain ID.
+// Never mutates the shared configured pool.
 func verifiedChainPool(ctx context.Context, pool *rpc.Pool, chain string) (*rpc.Pool, error) {
-	pool = pool.Snapshot()
-	configured := pool.Endpoints()
-	verified := make([]bool, len(configured))
-	errs := make([]error, len(configured))
-	probe, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	var checks sync.WaitGroup
-	jobs := make(chan int)
-	for range min(4, len(configured)) {
-		checks.Add(1)
-		go func() {
-			defer checks.Done()
-			for index := range jobs {
-				errs[index] = verifyChain(probe, pool.WithEndpoints(configured[index]), chain)
-				verified[index] = errs[index] == nil
-				if probe.Err() == nil { // an answer cut short by our own deadline proves nothing
-					storeChainProof(pool, chain, configured[index], errs[index])
-				}
-			}
-		}()
-	}
-	for index := range configured {
-		if proof, ok := cachedChainProof(pool, chain, configured[index]); ok {
-			errs[index] = proof.err
-			verified[index] = proof.err == nil
-			continue
-		}
-		select {
-		case jobs <- index:
-		case <-probe.Done():
-			errs[index] = probe.Err()
-		}
-	}
-	close(jobs)
-	checks.Wait()
-	if err := ctx.Err(); err != nil {
+	want, err := expectedChainID(chain)
+	if err != nil {
 		return nil, err
 	}
-	var endpoints []string
-	for index, endpoint := range configured {
-		if verified[index] {
-			endpoints = append(endpoints, endpoint)
-		}
+	if pool == nil {
+		return nil, fmt.Errorf("no verified RPC endpoints for %s: nil pool", chain)
 	}
-	if len(endpoints) == 0 {
-		return nil, fmt.Errorf("no verified RPC endpoints for %s: %w", chain, errors.Join(append(errs, errors.New("chain verification failed"))...))
-	}
-	return pool.WithEndpoints(strings.Join(endpoints, ",")), nil
+	return pool.ForChainNamed(ctx, chain, want, nowProofClock)
 }
 
 type canonicalBlockHeader struct {

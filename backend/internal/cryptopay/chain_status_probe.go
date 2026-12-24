@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
 
@@ -21,6 +22,10 @@ func chainSignature(chain string, endpoints []string) string {
 		_, _ = h.Write([]byte(endpoint))
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+func nodeCacheKey(chain, endpoint string) string {
+	return chain + "|" + endpoint
 }
 
 func (m *chainMonitor) cached(chain, signature string) ([]nodeProbe, bool) {
@@ -37,12 +42,29 @@ func (m *chainMonitor) cached(chain, signature string) ([]nodeProbe, bool) {
 	return entry.probes, true
 }
 
-// probe returns the health of a chain's nodes. Results are cached for cacheTTL
-// and concurrent callers share one in-flight probe, so any number of open pages
-// cost each node one eth_chainId + eth_blockNumber pair per interval. The shared
-// work is detached from the caller's context: a closed tab must not cancel what
-// other waiters are about to read. The returned slice is shared and read-only.
+// probe returns the health of a chain's nodes for explicit manual/on-demand
+// status inspection without a live pool context.
 func (m *chainMonitor) probe(ctx context.Context, chain string, wantChainID uint64, endpoints []string) ([]nodeProbe, error) {
+	return m.probeWithPool(ctx, chain, wantChainID, endpoints, nil, false)
+}
+
+// probeWithPool returns the health of a chain's nodes while minimizing RPC
+// quota consumption on idle backups:
+//   - Results are cached for cacheTTL and deduplicated across concurrent viewers.
+//   - Active primary telemetry from real scanner traffic on livePool is reused
+//     passively with 0 extra RPCs whenever fresh (< cacheTTL) and chain-proven.
+//   - Idle backup endpoints are NEVER polled on every background tick: once
+//     probed on initial page load or config edit, backups reuse their cached
+//     probe for backupProbeTTL (10m) and are skipped completely on background
+//     ticks unless the active primary fails (triggering immediate failover).
+func (m *chainMonitor) probeWithPool(
+	ctx context.Context,
+	chain string,
+	wantChainID uint64,
+	endpoints []string,
+	livePool *rpc.Pool,
+	backgroundTick bool,
+) ([]nodeProbe, error) {
 	m.init()
 	if len(endpoints) == 0 {
 		return nil, nil
@@ -51,15 +73,28 @@ func (m *chainMonitor) probe(ctx context.Context, chain string, wantChainID uint
 	if probes, ok := m.cached(chain, signature); ok {
 		return probes, nil
 	}
-	waiting := m.flights.DoChan(chain+"|"+signature, func() (any, error) {
+	flightKey := chain + "|" + signature
+	if backgroundTick {
+		flightKey += "|bg"
+	}
+	waiting := m.flights.DoChan(flightKey, func() (any, error) {
 		if probes, ok := m.cached(chain, signature); ok {
 			return probes, nil
 		}
-		probes := m.probeAll(chain, wantChainID, endpoints)
-		at := m.now()
-		m.mu.Lock()
-		m.cache[chain] = chainProbeEntry{signature: signature, at: at, probes: probes}
-		m.mu.Unlock()
+		probes := m.probeAdaptive(chain, wantChainID, endpoints, livePool, signature, backgroundTick)
+		allKnown := true
+		for _, p := range probes {
+			if !p.Answered && p.ErrorKind == "" && !p.HasHead {
+				allKnown = false
+				break
+			}
+		}
+		if allKnown {
+			at := m.now()
+			m.mu.Lock()
+			m.cache[chain] = chainProbeEntry{signature: signature, at: at, probes: probes}
+			m.mu.Unlock()
+		}
 		return probes, nil
 	})
 	select {
@@ -74,17 +109,295 @@ func (m *chainMonitor) probe(ctx context.Context, chain string, wantChainID uint
 	}
 }
 
-func (m *chainMonitor) probeAll(chain string, wantChainID uint64, endpoints []string) []nodeProbe {
+// probeHeadOnly returns the best usable head using ONLY passive telemetry or
+// the fastest healthy primary (failing over sequentially ONLY on error).
+// Used by Service.ChainProgress so reading scan progress never blasts backups.
+func (m *chainMonitor) probeHeadOnly(
+	ctx context.Context,
+	chain string,
+	wantChainID uint64,
+	endpoints []string,
+	livePool *rpc.Pool,
+) (uint64, bool, error) {
+	m.init()
+	if len(endpoints) == 0 {
+		return 0, false, nil
+	}
+	signature := chainSignature(chain, endpoints)
+	if probes, ok := m.cached(chain, signature); ok {
+		head, found := bestProbeHead(probes)
+		return head, found, nil
+	}
+	now := m.now()
+	primary := activePrimaryEndpoint(endpoints, livePool)
+	if livePool != nil && primary != "" {
+		if probe, ok := m.passiveProbeFromPool(chain, primary, wantChainID, livePool, now); ok {
+			return probe.Head, true, nil
+		}
+	}
+	ordered := make([]string, 0, len(endpoints))
+	if primary != "" {
+		ordered = append(ordered, primary)
+	}
+	for _, ep := range endpoints {
+		if ep != primary {
+			ordered = append(ordered, ep)
+		}
+	}
+	for _, ep := range ordered {
+		if err := ctx.Err(); err != nil {
+			return 0, false, err
+		}
+		skipChainID := false
+		if wantChainID != 0 {
+			m.mu.Lock()
+			entry, ok := m.nodeCache[nodeCacheKey(chain, ep)]
+			backupTTL := m.backupProbeTTL
+			m.mu.Unlock()
+			if ok && entry.chainVerified && now.Sub(entry.chainAt) < backupTTL {
+				skipChainID = true
+			}
+		}
+		probe := m.probeNodeForChainOpts(chain, ep, wantChainID, skipChainID)
+		if probe.HasHead && !probe.WrongChain {
+			if livePool != nil && probe.HasLatency {
+				livePool.SeedEndpointLatency(ep, probe.Latency)
+			}
+			return probe.Head, true, nil
+		}
+	}
+	return 0, false, nil
+}
+
+func activePrimaryEndpoint(endpoints []string, livePool *rpc.Pool) string {
+	if len(endpoints) == 0 {
+		return ""
+	}
+	if livePool != nil {
+		if primary := livePool.PrimaryEndpoint(); primary != "" {
+			for _, ep := range endpoints {
+				if ep == primary {
+					return primary
+				}
+			}
+		}
+	}
+	return endpoints[0]
+}
+
+func (m *chainMonitor) passiveProbeFromPool(chain, endpoint string, wantChainID uint64, livePool *rpc.Pool, now time.Time) (nodeProbe, bool) {
+	if livePool == nil || endpoint == "" {
+		return nodeProbe{}, false
+	}
+	tel, ok := livePool.EndpointTelemetry(endpoint)
+	if !ok || !tel.HasHead || tel.Cooling {
+		return nodeProbe{}, false
+	}
+	m.mu.Lock()
+	cacheTTL := m.cacheTTL
+	backupTTL := m.backupProbeTTL
+	entry, hasEntry := m.nodeCache[nodeCacheKey(chain, endpoint)]
+	m.mu.Unlock()
+	if age := now.Sub(tel.HeadAt); age < 0 || age >= cacheTTL {
+		return nodeProbe{}, false
+	}
+	if chain != ChainSolana && wantChainID != 0 {
+		chainProven := hasEntry && entry.chainVerified && now.Sub(entry.chainAt) < backupTTL
+		if !chainProven {
+			if cachedErr, ok := livePool.CachedChainProof(chain, endpoint, now); ok && cachedErr == nil {
+				chainProven = true
+			}
+		}
+		if !chainProven {
+			return nodeProbe{}, false
+		}
+	}
+	return nodeProbe{
+		Answered:   true,
+		HasHead:    true,
+		Head:       tel.Head,
+		HasLatency: tel.HasLatency,
+		Latency:    tel.Latency,
+	}, true
+}
+
+func (m *chainMonitor) probeAdaptive(
+	chain string,
+	wantChainID uint64,
+	endpoints []string,
+	livePool *rpc.Pool,
+	signature string,
+	backgroundTick bool,
+) []nodeProbe {
+	now := m.now()
+	primary := activePrimaryEndpoint(endpoints, livePool)
+
+	m.mu.Lock()
+	listChanged := m.lastListSig[chain] != "" && m.lastListSig[chain] != signature
+	if !backgroundTick {
+		m.lastListSig[chain] = signature
+	}
+	backupTTL := m.backupProbeTTL
+	cachedEntries := make([]nodeProbeCacheEntry, len(endpoints))
+	hasCached := make([]bool, len(endpoints))
+	for i, ep := range endpoints {
+		if entry, ok := m.nodeCache[nodeCacheKey(chain, ep)]; ok {
+			cachedEntries[i] = entry
+			hasCached[i] = true
+		}
+	}
+	m.mu.Unlock()
+
 	probes := make([]nodeProbe, len(endpoints))
+	fresh := make([]bool, len(endpoints))
+	chainProbed := make([]bool, len(endpoints))
+	needProbe := make([]bool, len(endpoints))
+	skipChainID := make([]bool, len(endpoints))
+
+	primaryIdx := 0
+	for i, ep := range endpoints {
+		if ep == primary {
+			primaryIdx = i
+			break
+		}
+	}
+
+	for i, ep := range endpoints {
+		isPrimary := i == primaryIdx
+		// 1. Passive real-traffic telemetry from the live RPC pool costs 0 RPCs!
+		if !listChanged {
+			if passive, ok := m.passiveProbeFromPool(chain, ep, wantChainID, livePool, now); ok {
+				probes[i] = passive
+				fresh[i] = true
+				continue
+			}
+		}
+		if isPrimary {
+			needProbe[i] = true
+			// On background ticks, skip redundant eth_chainId on an already
+			// chain-verified primary (1 eth_blockNumber instead of 2 calls).
+			if backgroundTick && !listChanged && hasCached[i] && cachedEntries[i].chainVerified &&
+				now.Sub(cachedEntries[i].chainAt) < backupTTL {
+				skipChainID[i] = true
+			}
+			continue
+		}
+		// 2. Idle backup endpoint: NEVER poll on every 15s/60s tick!
+		// Reuse cached probe within backupProbeTTL (10m) — and on background
+		// ticks always reuse last cached probe unless primary fails.
+		if !listChanged && hasCached[i] {
+			age := now.Sub(cachedEntries[i].at)
+			if backgroundTick || (age >= 0 && age < backupTTL) {
+				p := cachedEntries[i].probe
+				if p.HasHead && !p.WrongChain {
+					p.CachedBehind = true
+				}
+				probes[i] = p
+				continue
+			}
+		}
+		// Never probed yet (initial page load), config changed, or backupProbeTTL elapsed:
+		if !backgroundTick {
+			needProbe[i] = true
+		}
+	}
+
+	// Execute all due probes concurrently.
 	var wg sync.WaitGroup
-	for i, endpoint := range endpoints {
+	for i, ep := range endpoints {
+		if !needProbe[i] {
+			continue
+		}
 		wg.Add(1)
-		go func() {
+		go func(idx int, endpoint string, skipChain bool) {
 			defer wg.Done()
-			probes[i] = m.probeNodeForChain(chain, endpoint, wantChainID)
-		}()
+			probes[idx] = m.probeNodeForChainOpts(chain, endpoint, wantChainID, skipChain)
+			fresh[idx] = true
+			if !skipChain {
+				chainProbed[idx] = true
+			}
+		}(i, ep, skipChainID[i])
 	}
 	wg.Wait()
+
+	// If the active primary failed (or is wrong-chain), fail over and probe
+	// cached/skipped backups live so a real outage is never hidden behind stale
+	// backup cache and the chain still gets a fresh head from the next backup.
+	if primaryIdx < len(probes) && (!probes[primaryIdx].HasHead || probes[primaryIdx].WrongChain) {
+		var failoverWG sync.WaitGroup
+		for i, ep := range endpoints {
+			if i == primaryIdx || fresh[i] {
+				continue
+			}
+			failoverWG.Add(1)
+			go func(idx int, endpoint string) {
+				defer failoverWG.Done()
+				probes[idx] = m.probeNodeForChainOpts(chain, endpoint, wantChainID, false)
+				fresh[idx] = true
+				chainProbed[idx] = true
+			}(i, ep)
+		}
+		failoverWG.Wait()
+	}
+
+	// Compute the fresh best head so newly probed nodes record their real
+	// ObservedBehind for future lazy-backup reuse.
+	var freshBest uint64
+	hasFreshBest := false
+	for i, p := range probes {
+		if fresh[i] && p.HasHead && !p.WrongChain {
+			if !hasFreshBest || p.Head > freshBest {
+				freshBest, hasFreshBest = p.Head, true
+			}
+		}
+	}
+
+	at := m.now()
+	m.mu.Lock()
+	for i, ep := range endpoints {
+		if !fresh[i] {
+			continue
+		}
+		stored := probes[i]
+		if hasFreshBest && stored.HasHead && !stored.WrongChain {
+			if freshBest > stored.Head {
+				stored.ObservedBehind = freshBest - stored.Head
+			} else {
+				stored.ObservedBehind = 0
+			}
+		}
+		prev := m.nodeCache[nodeCacheKey(chain, ep)]
+		chainVerified := prev.chainVerified
+		chainAt := prev.chainAt
+		if stored.WrongChain {
+			chainVerified = false
+			chainAt = time.Time{}
+		} else if stored.Answered && chainProbed[i] {
+			// Only an actual wire eth_chainId / getSlot probe may renew chainAt;
+			// passive telemetry reuse must never infinitely self-renew chainAt.
+			chainVerified = true
+			chainAt = at
+		}
+		m.nodeCache[nodeCacheKey(chain, ep)] = nodeProbeCacheEntry{
+			probe:         stored,
+			at:            at,
+			chainVerified: chainVerified,
+			chainAt:       chainAt,
+		}
+	}
+	m.mu.Unlock()
+
+	// Seed measured latencies of healthy right-chain nodes into the live pool
+	// (only when no fresh real-traffic EWMA exists) so the pool automatically
+	// learns which configured endpoint is fastest.
+	if livePool != nil {
+		for i, ep := range endpoints {
+			if fresh[i] && probes[i].HasHead && !probes[i].WrongChain && probes[i].HasLatency {
+				livePool.SeedEndpointLatency(ep, probes[i].Latency)
+			}
+		}
+	}
+
 	return probes
 }
 
@@ -96,6 +409,10 @@ func (m *chainMonitor) probeNode(endpoint string, wantChainID uint64) nodeProbe 
 // that node, so the existing per-endpoint throttle paces it with scanner traffic.
 // EVM chains check eth_chainId + eth_blockNumber; Solana checks getSlot (finalized).
 func (m *chainMonitor) probeNodeForChain(chain, endpoint string, wantChainID uint64) nodeProbe {
+	return m.probeNodeForChainOpts(chain, endpoint, wantChainID, false)
+}
+
+func (m *chainMonitor) probeNodeForChainOpts(chain, endpoint string, wantChainID uint64, skipChainID bool) nodeProbe {
 	m.init()
 	ctx, cancel := context.WithTimeout(context.Background(), m.probeTimeout)
 	defer cancel()
@@ -120,31 +437,35 @@ func (m *chainMonitor) probeNodeForChain(chain, endpoint string, wantChainID uin
 		return out
 	}
 
-	start := time.Now()
-	raw, err := pool.Call(ctx, "eth_chainId", nil)
-	first := time.Since(start)
-	if err != nil {
-		out.ErrorKind = classifyNodeError(err)
-		return out
-	}
-	var chainHex string
-	if json.Unmarshal(raw, &chainHex) != nil {
-		out.ErrorKind = NodeErrBadResp
-		return out
-	}
-	chainID, err := hexutil.DecodeUint64(chainHex)
-	if err != nil {
-		out.ErrorKind = NodeErrBadResp
-		return out
-	}
-	out.Answered, out.HasLatency, out.Latency = true, true, first
-	if wantChainID != 0 && chainID != wantChainID {
-		out.WrongChain = true
-		out.ErrorKind = NodeErrWrongChain
-		return out
+	if !skipChainID {
+		start := time.Now()
+		raw, err := pool.Call(ctx, "eth_chainId", nil)
+		first := time.Since(start)
+		if err != nil {
+			out.ErrorKind = classifyNodeError(err)
+			return out
+		}
+		var chainHex string
+		if json.Unmarshal(raw, &chainHex) != nil {
+			out.ErrorKind = NodeErrBadResp
+			return out
+		}
+		chainID, err := hexutil.DecodeUint64(chainHex)
+		if err != nil {
+			out.ErrorKind = NodeErrBadResp
+			return out
+		}
+		out.Answered, out.HasLatency, out.Latency = true, true, first
+		if wantChainID != 0 && chainID != wantChainID {
+			out.WrongChain = true
+			out.ErrorKind = NodeErrWrongChain
+			return out
+		}
+	} else {
+		out.Answered = true
 	}
 
-	start = time.Now()
+	start := time.Now()
 	head, err := pool.BlockNumber(ctx)
 	second := time.Since(start)
 	if err != nil {
@@ -155,8 +476,8 @@ func (m *chainMonitor) probeNodeForChain(chain, endpoint string, wantChainID uin
 		return out
 	}
 	out.HasHead, out.Head = true, head
-	if second > out.Latency {
-		out.Latency = second
+	if !out.HasLatency || second > out.Latency {
+		out.HasLatency, out.Latency = true, second
 	}
 	return out
 }

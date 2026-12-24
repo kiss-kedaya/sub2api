@@ -987,14 +987,17 @@ func TestSyncWitnessReusesDeepHeadAndProbesNearTipLiveBeforeCursorSave(t *testin
 		t.Fatalf("expected live RequireSyncedTo probe after pass-start head, got %d eth_blockNumber calls", regressedHeadCalls.Load())
 	}
 
-	// Part 3: Behind peer endpoint in a multi-node pool is still rejected on empty logs.
+	// Part 3: Behind peer endpoint reached via failover in a multi-node pool is
+	// still rejected on empty logs (primary's cached head must not vouch for it).
 	synced := newSyncNode(t, 500, nil)
 	behind := newSyncNode(t, 100, nil)
 	twoPool := nodePool(synced, behind)
 	if _, _, err := twoPool.BlockNumberEndpoint(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	// Next eth_getLogs rotates to behind (index 1); witness must probe behind and reject it!
+	// Simulate primary cooling down so eth_getLogs fails over to behind (index 1);
+	// witness must probe behind live and reject it instead of reusing synced's head.
+	twoPool.RecordEndpointFailure(synced.server.URL, &rpc.Failure{Kind: "http", HTTPStatus: http.StatusServiceUnavailable})
 	if _, err := NewEVMScanner(twoPool).ScanRange(t.Context(), "bsc", 490, 500, []string{splitToken}, syncRecipients(1)); err == nil {
 		t.Fatal("scanner failed to reject a behind peer endpoint")
 	}

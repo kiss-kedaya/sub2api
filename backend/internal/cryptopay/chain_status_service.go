@@ -12,26 +12,30 @@ import (
 // ChainStatus reports every chain's scan position and node health for the admin
 // "node status" page. It is strictly read-only: it never writes the database or
 // the configuration, never triggers a scan and never touches a cursor. Each call
-// also marks the page as being watched, which keeps the 15 s sampling ticker
-// alive for the next chainWatchWindow.
+// also marks the page as being watched, which keeps the sampling ticker alive
+// for the next chainWatchWindow.
 func (s *Service) ChainStatus(ctx context.Context) (*ChainStatusReport, error) {
 	if s == nil {
 		return nil, errors.New("crypto service unavailable")
 	}
 	s.monitor().touch(s.chainStatusTick)
-	return s.buildChainStatus(ctx)
+	return s.buildChainStatus(ctx, false)
 }
 
 // chainStatusTick is the ticker body: build the report only for its sampling side
-// effect (probe cache and sample window), without counting as page activity.
+// effect (primary head & sample window), without counting as page activity and
+// without probing idle backup endpoints.
 func (s *Service) chainStatusTick(ctx context.Context) {
-	_, _ = s.buildChainStatus(ctx)
+	_, _ = s.buildChainStatus(ctx, true)
 }
 
-func (s *Service) buildChainStatus(ctx context.Context) (*ChainStatusReport, error) {
+func (s *Service) buildChainStatus(ctx context.Context, backgroundTick bool) (*ChainStatusReport, error) {
 	mon := s.monitor()
 	mon.init()
 	plans := s.chainPlans()
+	s.mu.RLock()
+	pools := s.pools
+	s.mu.RUnlock()
 
 	var (
 		cursors    map[string]chainCursor
@@ -56,7 +60,7 @@ func (s *Service) buildChainStatus(ctx context.Context) (*ChainStatusReport, err
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			chains[i], errs[i] = s.chainStatusFor(ctx, plan, chainGens[plan.Chain], cursors, cursorErr != nil, pending, pendingErr != nil, now)
+			chains[i], errs[i] = s.chainStatusFor(ctx, plan, pools[plan.Chain], backgroundTick, chainGens[plan.Chain], cursors, cursorErr != nil, pending, pendingErr != nil, now)
 		}()
 	}
 	wg.Wait()
@@ -74,12 +78,12 @@ func (s *Service) buildChainStatus(ctx context.Context) (*ChainStatusReport, err
 }
 
 func (s *Service) chainStatusFor(
-	ctx context.Context, plan chainPlan, gen uint64,
+	ctx context.Context, plan chainPlan, livePool *rpc.Pool, backgroundTick bool, gen uint64,
 	cursors map[string]chainCursor, cursorFailed bool,
 	pending map[string]int64, pendingFailed bool, now time.Time,
 ) (ChainStatus, error) {
 	mon := s.monitor()
-	probes, err := mon.probe(ctx, plan.Chain, uint64(chainlistIDs[plan.Chain]), plan.Endpoints)
+	probes, err := mon.probeWithPool(ctx, plan.Chain, uint64(chainlistIDs[plan.Chain]), plan.Endpoints, livePool, backgroundTick)
 	if err != nil {
 		return ChainStatus{}, err
 	}
@@ -119,8 +123,9 @@ func (s *Service) chainStatusFor(
 // ChainProgress reports one chain's scan position: the best node head, the
 // confirmed height and how many confirmed blocks the cursor has not covered. The
 // backfill job reports the same numbers through this method rather than keeping
-// a second copy. Read-only; it shares the page's probe cache, so calling it per
-// chain does not multiply RPC traffic.
+// a second copy. Read-only; it reuses passive live-pool telemetry or queries
+// only the fastest healthy primary (failing over only on error) instead of
+// probing all backup nodes.
 func (s *Service) ChainProgress(ctx context.Context, chain string) (*ChainProgress, error) {
 	if s == nil {
 		return nil, ErrChainNotConfigured
@@ -135,11 +140,13 @@ func (s *Service) ChainProgress(ctx context.Context, chain string) (*ChainProgre
 	if plan == nil || len(plan.Endpoints) == 0 {
 		return nil, ErrChainNotConfigured
 	}
-	probes, err := s.monitor().probe(ctx, chain, uint64(chainlistIDs[chain]), plan.Endpoints)
+	s.mu.RLock()
+	livePool := s.pools[chain]
+	s.mu.RUnlock()
+	head, ok, err := s.monitor().probeHeadOnly(ctx, chain, uint64(chainlistIDs[chain]), plan.Endpoints, livePool)
 	if err != nil {
 		return nil, err
 	}
-	head, ok := bestProbeHead(probes)
 	if !ok {
 		return nil, ErrChainHeadUnavailable
 	}

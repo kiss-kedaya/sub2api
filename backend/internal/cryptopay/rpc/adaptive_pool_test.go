@@ -157,13 +157,12 @@ func TestRetryAfterBeyondTheBoundIsRefusedLocallyAndRotates(t *testing.T) {
 	if traffic := trafficOf(t, client, a.url()); traffic.Throttled == 0 {
 		t.Fatalf("traffic = %+v, want the local refusals counted", traffic)
 	}
-	// After the Retry-After the node is asked again.
+	// After the Retry-After the node is unblocked and can serve again (either
+	// directly, when it is faster than peers, or when the current primary fails).
 	aOpen.Store(true)
 	clock.Advance(40 * time.Second)
-	for i := 0; i < 4 && aHits.Load() < 2; i++ {
-		if _, err := pool.Call(context.Background(), "eth_blockNumber", nil); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := pool.callOne(context.Background(), a.url(), "eth_blockNumber", nil); err != nil {
+		t.Fatalf("endpoint A did not recover after its Retry-After ended: %v", err)
 	}
 	if aHits.Load() < 2 {
 		t.Fatal("endpoint A was never asked again after its Retry-After ended")
@@ -219,10 +218,22 @@ func TestPaymentRequiredCoolsTheEndpointForFifteenMinutes(t *testing.T) {
 			if aHits.Load() != 1 {
 				t.Fatalf("asked again after 14 minutes (%d)", aHits.Load())
 			}
+			if elig := pool.healthTracker().eligible([]string{a.url(), b.url()}); len(elig) != 1 || elig[0] != b.url() {
+				t.Fatalf("at 14 minutes exhausted endpoint must still be excluded from eligible(): %v", elig)
+			}
 			clock.Advance(90 * time.Second)
+			if elig := pool.healthTracker().eligible([]string{a.url(), b.url()}); len(elig) != 2 {
+				t.Fatalf("after 15 minute cooldown exhausted endpoint must become eligible again: %v", elig)
+			}
+			// Healthy primary B keeps serving without needlessly poking A while B is up;
+			// A is probed again once it is tried directly or on failover.
 			for i := 0; i < 5; i++ {
 				_, _ = pool.Call(context.Background(), "eth_blockNumber", nil)
 			}
+			if aHits.Load() != 1 {
+				t.Fatalf("healthy primary B should not waste quota probing backup A: aHits=%d", aHits.Load())
+			}
+			_, _ = pool.WithEndpoints(a.url()).Call(context.Background(), "eth_blockNumber", nil)
 			if aHits.Load() != 2 {
 				t.Fatalf("after the 15 minute cooldown the endpoint was asked %d times in total, want 2", aHits.Load())
 			}

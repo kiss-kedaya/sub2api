@@ -57,10 +57,9 @@ func isReadOnlyMethod(method string) bool {
 }
 
 // hedgeSafeMethods is the explicit subset of read-only JSON-RPC methods allowed
-// to issue a hedged secondary request when at least two healthy endpoints exist.
-// Lightweight single-item lookups hedge quickly (hedgedRaceDelay=250ms), while
-// heavier eth_getLogs scans use a higher threshold (hedgedGetLogsRaceDelay=900ms)
-// so normal log responses do not double-spend RPC quota.
+// to issue a stall-escape secondary request when the primary stalls past its
+// stall threshold (3s for point reads, 5s for eth_getLogs). Normal healthy
+// reads always spend strictly 1 upstream request.
 var hedgeSafeMethods = map[string]struct{}{
 	"eth_blockNumber":           {},
 	"eth_getLogs":               {},
@@ -81,13 +80,13 @@ func hedgeDelayForMethod(method string) (time.Duration, bool) {
 	if method == "eth_getLogs" {
 		delay := hedgedGetLogsRaceDelay
 		if delay <= 0 {
-			delay = 900 * time.Millisecond
+			delay = 5 * time.Second
 		}
 		return delay, true
 	}
 	delay := hedgedRaceDelay
 	if delay <= 0 {
-		delay = 250 * time.Millisecond
+		delay = 3 * time.Second
 	}
 	return delay, true
 }
