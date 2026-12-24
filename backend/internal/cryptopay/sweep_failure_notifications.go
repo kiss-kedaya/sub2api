@@ -208,7 +208,8 @@ func (s *Service) queueSweepFailureAlerts(ctx context.Context, events []sweepFai
 		value=jsonb_set(EXCLUDED.value::jsonb,'{last_sent_at}',COALESCE(settings.value::jsonb->'last_sent_at','0'::jsonb))::text,
 		updated_at=NOW()
 		WHERE COALESCE((settings.value::jsonb->>'version')::int,0)<>1
-		OR settings.value::jsonb->>'fingerprint' IS DISTINCT FROM EXCLUDED.value::jsonb->>'fingerprint'
+		OR (settings.value::jsonb->>'fingerprint' IS DISTINCT FROM EXCLUDED.value::jsonb->>'fingerprint'
+		AND COALESCE((EXCLUDED.value::jsonb->>'cooldown_seconds')::bigint,0)=0)
 		OR (COALESCE((settings.value::jsonb->>'pending')::boolean,false)=false
 		AND COALESCE((settings.value::jsonb->>'last_sent_at')::bigint,0)<=($2-GREATEST(COALESCE(NULLIF((EXCLUDED.value::jsonb->>'cooldown_seconds')::bigint,0),$3),$3)))`,
 		string(encoded), now.Unix(), int64(sweepAlertCooldown/time.Second))
