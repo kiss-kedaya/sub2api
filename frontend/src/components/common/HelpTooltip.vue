@@ -1,17 +1,67 @@
 <script lang="ts">
-// Shared across every HelpTooltip on the page: only one help bubble should be held open at a time, otherwise a
-// touch user ends up with two pinned bubbles after tapping two icons.
-const autoHintClosers = new Set<() => void>()
+// Shared across every HelpTooltip on the page:
+// 1. Only one help bubble stays open at a time (so touch users never stack two pinned bubbles).
+// 2. A single module-level document click/keydown listener is attached ONLY while >=1 tooltip is
+//    open (0 global listeners when closed, instead of 2 per mounted table-row tooltip).
+interface ActiveTooltipEntry {
+  close: () => void
+  isInside: (target: Node) => boolean
+  handlesDocumentDismiss: () => boolean
+}
 
-function closeOtherAutoHints(self: () => void) {
-  for (const close of [...autoHintClosers]) {
-    if (close !== self) close()
+const activeTooltips = new Set<ActiveTooltipEntry>()
+let documentListenersAttached = false
+
+function handleSharedDocumentClick(event: MouseEvent) {
+  const target = event.target as Node | null
+  if (!target) return
+  for (const entry of [...activeTooltips]) {
+    if (!entry.handlesDocumentDismiss()) continue
+    if (!entry.isInside(target)) entry.close()
+  }
+}
+
+function handleSharedDocumentKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  for (const entry of [...activeTooltips]) {
+    if (entry.handlesDocumentDismiss()) entry.close()
+  }
+}
+
+function syncDocumentListeners() {
+  if (typeof document === 'undefined') return
+  const shouldAttach = activeTooltips.size > 0
+  if (shouldAttach && !documentListenersAttached) {
+    document.addEventListener('click', handleSharedDocumentClick, true)
+    document.addEventListener('keydown', handleSharedDocumentKeydown)
+    documentListenersAttached = true
+  } else if (!shouldAttach && documentListenersAttached) {
+    document.removeEventListener('click', handleSharedDocumentClick, true)
+    document.removeEventListener('keydown', handleSharedDocumentKeydown)
+    documentListenersAttached = false
+  }
+}
+
+function registerActiveTooltip(entry: ActiveTooltipEntry) {
+  activeTooltips.add(entry)
+  syncDocumentListeners()
+}
+
+function unregisterActiveTooltip(entry: ActiveTooltipEntry) {
+  if (activeTooltips.delete(entry)) {
+    syncDocumentListeners()
+  }
+}
+
+function closeOtherActiveTooltips(self: ActiveTooltipEntry) {
+  for (const entry of [...activeTooltips]) {
+    if (entry !== self) entry.close()
   }
 }
 </script>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue'
+import { computed, onBeforeUnmount, ref, useTemplateRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 function tryUseI18nT(): ((key: string) => string) | null {
@@ -48,6 +98,9 @@ const closeLabel = computed(() => (safeT ? safeT('common.close') : 'Close'))
 const triggerAriaLabel = computed(() => props.ariaLabel || (safeT ? safeT('common.info') : 'Info'))
 
 const show = ref(false)
+// Lazy-mount <UPopover> on first interaction so table rows with multiple HelpTooltips only
+// render a lightweight trigger button until actually hovered/focused/clicked.
+const popoverMounted = ref(false)
 // 'auto' only: true once the user tapped / clicked / pressed the trigger, so moving the pointer away keeps it
 // open. That is what makes the bubble usable on touch, where there is no hover to hold it.
 const pinned = ref(false)
@@ -78,20 +131,29 @@ function clearTimers() {
   clearCloseTimer()
 }
 
+const tooltipEntry: ActiveTooltipEntry = {
+  close: closeTooltip,
+  isInside: (target: Node) => Boolean(triggerRef.value?.contains(target) || tooltipRef.value?.contains(target)),
+  handlesDocumentDismiss: () => props.trigger !== 'hover' && show.value,
+}
+
 function openTooltip() {
   clearCloseTimer()
+  if (!popoverMounted.value) popoverMounted.value = true
   show.value = true
+  registerActiveTooltip(tooltipEntry)
 }
 
 function closeTooltip() {
   clearTimers()
   show.value = false
   pinned.value = false
+  unregisterActiveTooltip(tooltipEntry)
 }
 
 // 'auto' opens are exclusive: another bubble closing is not a reason for this one to stay open.
 function openAutoTooltip() {
-  closeOtherAutoHints(closeTooltip)
+  closeOtherActiveTooltips(tooltipEntry)
   openTooltip()
 }
 
@@ -249,21 +311,6 @@ function onClick(event: MouseEvent) {
   openTooltip()
 }
 
-function onDocumentClick(event: MouseEvent) {
-  if (props.trigger === 'hover' || !show.value) return
-  const target = event.target as Node | null
-  if (!target) return
-  if (triggerRef.value?.contains(target) || tooltipRef.value?.contains(target)) return
-  closeTooltip()
-}
-
-function onDocumentKeydown(event: KeyboardEvent) {
-  if (props.trigger === 'hover' || !show.value) return
-  if (event.key === 'Escape') {
-    closeTooltip()
-  }
-}
-
 // The popover closes itself on outside pointerdown / Escape; the trigger toggles on its own click.
 function onOpenChange(open: boolean) {
   if (!open) closeTooltip()
@@ -291,17 +338,9 @@ const popoverContent = {
   },
 }
 
-onMounted(() => {
-  autoHintClosers.add(closeTooltip)
-  document.addEventListener('click', onDocumentClick, true)
-  document.addEventListener('keydown', onDocumentKeydown)
-})
-
 onBeforeUnmount(() => {
   clearTimers()
-  autoHintClosers.delete(closeTooltip)
-  document.removeEventListener('click', onDocumentClick, true)
-  document.removeEventListener('keydown', onDocumentKeydown)
+  unregisterActiveTooltip(tooltipEntry)
 })
 </script>
 
@@ -317,35 +356,35 @@ onBeforeUnmount(() => {
     @focusout="onFocusOut"
     @click="onClick"
   >
+    <span class="inline-flex items-center">
+      <!-- Trigger Icon -->
+      <slot name="trigger">
+        <button
+          v-if="props.trigger === 'auto' || props.trigger === 'click'"
+          type="button"
+          :data-hint-trigger="props.trigger === 'auto' ? '' : undefined"
+          class="relative inline-flex size-5 cursor-help items-center justify-center rounded-full text-dimmed transition-colors hover:text-highlighted focus-visible:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary max-sm:after:absolute max-sm:after:-inset-3 max-sm:after:content-[''] [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3 [@media(pointer:coarse)]:after:content-['']"
+          :aria-label="triggerAriaLabel"
+          :aria-expanded="show"
+        >
+          <UIcon name="i-kubai-info" class="size-4" />
+        </button>
+        <UIcon
+          v-else
+          name="i-kubai-info"
+          class="size-4 cursor-help text-dimmed transition-colors hover:text-highlighted"
+        />
+      </slot>
+    </span>
+
     <UPopover
+      v-if="popoverMounted"
       :open="show"
+      :reference="triggerRef ?? undefined"
       :content="popoverContent"
       :ui="{ content: 'z-[90] max-w-[calc(100vw-1rem)]' }"
       @update:open="onOpenChange"
     >
-      <template #anchor>
-        <span class="inline-flex items-center">
-          <!-- Trigger Icon -->
-          <slot name="trigger">
-            <button
-              v-if="props.trigger === 'auto' || props.trigger === 'click'"
-              type="button"
-              :data-hint-trigger="props.trigger === 'auto' ? '' : undefined"
-              class="relative inline-flex size-5 cursor-help items-center justify-center rounded-full text-dimmed transition-colors hover:text-highlighted focus-visible:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary max-sm:after:absolute max-sm:after:-inset-3 max-sm:after:content-[''] [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-3 [@media(pointer:coarse)]:after:content-['']"
-              :aria-label="triggerAriaLabel"
-              :aria-expanded="show"
-            >
-              <UIcon name="i-kubai-info" class="size-4" />
-            </button>
-            <UIcon
-              v-else
-              name="i-kubai-info"
-              class="size-4 cursor-help text-dimmed transition-colors hover:text-highlighted"
-            />
-          </slot>
-        </span>
-      </template>
-
       <template #content>
         <!-- before/after: 双向延伸透明桥接，覆盖上下任意翻转方向下触发器与浮层间的空隙。 -->
         <div

@@ -331,6 +331,7 @@
 </template>
 
 <script lang="ts">
+import { ref as moduleRef } from 'vue'
 import type { GroupPlatform } from '@/types'
 
 export type SelectValue = string | number | boolean | null
@@ -343,6 +344,51 @@ export interface SelectOption {
   platformIcon?: GroupPlatform
   disabled?: boolean
   [key: string]: unknown
+}
+
+// Module-level shared matchMedia singleton (ref-counted so 20+ <Select> instances on
+// heavy settings tabs share 2 MediaQueryLists instead of 40+, while rebinding cleanly
+// when all instances unmount or when tests replace window.matchMedia).
+const sharedIsMobileSheet = moduleRef(false)
+let mobileSheetSubscribers = 0
+let sharedMaxQuery: MediaQueryList | null = null
+let sharedMinQuery: MediaQueryList | null = null
+let sharedMatchMediaFn: typeof window.matchMedia | null = null
+
+function syncSharedMobileSheet() {
+  sharedIsMobileSheet.value = Boolean(sharedMaxQuery?.matches && !sharedMinQuery?.matches)
+}
+
+function detachSharedMobileSheet() {
+  sharedMaxQuery?.removeEventListener?.('change', syncSharedMobileSheet)
+  sharedMinQuery?.removeEventListener?.('change', syncSharedMobileSheet)
+  sharedMaxQuery = null
+  sharedMinQuery = null
+  sharedMatchMediaFn = null
+}
+
+function subscribeMobileSheet(): () => void {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    if (mobileSheetSubscribers === 0 || sharedMatchMediaFn !== window.matchMedia) {
+      detachSharedMobileSheet()
+      sharedMatchMediaFn = window.matchMedia
+      sharedMaxQuery = window.matchMedia('(max-width: 639px)')
+      sharedMinQuery = window.matchMedia('(min-width: 640px)')
+      syncSharedMobileSheet()
+      sharedMaxQuery.addEventListener?.('change', syncSharedMobileSheet)
+      sharedMinQuery.addEventListener?.('change', syncSharedMobileSheet)
+    }
+  }
+  mobileSheetSubscribers++
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    mobileSheetSubscribers = Math.max(0, mobileSheetSubscribers - 1)
+    if (mobileSheetSubscribers === 0) {
+      detachSharedMobileSheet()
+    }
+  }
 }
 </script>
 
@@ -434,31 +480,24 @@ interface MenuItem {
 const maxTriggerBadges = 3
 const isOpen = ref(false)
 const searchTerm = ref('')
+const localSearchQuery = ref('')
 
 // Only switch to the mobile Bottom Sheet when the browser genuinely matches <=639px
 // (and does NOT match >=640px — jsdom's default matchMedia mock returns true for every query).
-const isMobileSheet = ref(false)
-let mobileMaxQuery: MediaQueryList | null = null
-let mobileMinQuery: MediaQueryList | null = null
-const syncMobileSheet = () => {
-  isMobileSheet.value = Boolean(mobileMaxQuery?.matches && !mobileMinQuery?.matches)
-}
-if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-  mobileMaxQuery = window.matchMedia('(max-width: 639px)')
-  mobileMinQuery = window.matchMedia('(min-width: 640px)')
-  syncMobileSheet()
-  mobileMaxQuery.addEventListener?.('change', syncMobileSheet)
-  mobileMinQuery.addEventListener?.('change', syncMobileSheet)
-}
+const isMobileSheet = sharedIsMobileSheet
+const unsubscribeMobileSheet = subscribeMobileSheet()
 
 // i18n placeholders
 const placeholderText = computed(() => props.placeholder ?? t('common.selectOption'))
 const searchPlaceholderText = computed(() => props.searchPlaceholder ?? t('common.searchPlaceholder'))
 const emptyTextDisplay = computed(() => props.emptyText ?? t('common.noOptionsFound'))
 
-// 远程搜索的防抖间隔（对齐 OpenAIFastPolicyUserSelector 的 300ms 惯例）。
+// 远程搜索防抖（300ms）；长列表（>50 项）本地搜索防抖（100ms）。
 const REMOTE_SEARCH_DEBOUNCE_MS = 300
+const LOCAL_SEARCH_DEBOUNCE_MS = 100
+const LOCAL_SEARCH_DEBOUNCE_THRESHOLD = 50
 let remoteSearchTimer: ReturnType<typeof setTimeout> | null = null
+let localSearchTimer: ReturnType<typeof setTimeout> | null = null
 
 const isSearchable = computed(() => {
   // 远程搜索模式始终显示搜索框（选项只是服务端结果的一页）。
@@ -579,7 +618,7 @@ watch(
 
 const selectedOption = computed(() => {
   if (props.multiple) return null
-  return (props.options as any[]).find((opt) => getOptionValue(opt) === props.modelValue) || null
+  return optionByKey.value.get(keyOf(props.modelValue)) ?? null
 })
 
 const selectedLabel = computed(() => {
@@ -627,14 +666,15 @@ const hasValue = computed(() => {
 const selectedKey = computed(() => (selectedOption.value ? keyOf(props.modelValue) : '__none__'))
 
 const filteredOptions = computed(() => {
+  if (!isOpen.value) return []
   let opts = props.options as any[]
   // 远程搜索模式不在本地过滤（选项即服务端搜索结果的一页）。
-  if (isSearchable.value && searchTerm.value && !props.remote) {
+  if (isSearchable.value && localSearchQuery.value && !props.remote) {
     if (props.filterOption) {
-      const rawQuery = searchTerm.value
+      const rawQuery = localSearchQuery.value
       opts = opts.filter((opt) => props.filterOption!(opt, rawQuery))
     } else {
-      const query = searchTerm.value.toLowerCase()
+      const query = localSearchQuery.value.toLowerCase()
       opts = opts.filter((opt) => {
         // Match label
         if (getOptionLabel(opt).toLowerCase().includes(query)) return true
@@ -659,18 +699,26 @@ const creatableItem = computed<MenuItem | null>(() => {
 
 const hasCreatableItem = computed(() => !!creatableItem.value)
 
+const toMenuItem = (option: any): MenuItem => {
+  if (isGroupHeaderOption(option)) {
+    return { value: `group:${getOptionLabel(option)}`, label: getOptionLabel(option), type: 'label', option }
+  }
+  return {
+    value: keyOf(getOptionValue(option)),
+    label: getOptionLabel(option),
+    disabled: isOptionDisabled(option),
+    option
+  }
+}
+
 const menuItems = computed<MenuItem[]>(() => {
-  const items: MenuItem[] = filteredOptions.value.map((option) => {
-    if (isGroupHeaderOption(option)) {
-      return { value: `group:${getOptionLabel(option)}`, label: getOptionLabel(option), type: 'label', option }
-    }
-    return {
-      value: keyOf(getOptionValue(option)),
-      label: getOptionLabel(option),
-      disabled: isOptionDisabled(option),
-      option
-    }
-  })
+  // While closed, hand USelectMenu only the currently selected item(s) so mounting 20+
+  // <Select> instances does not eagerly map/diff every option list until opened.
+  if (!isOpen.value) {
+    if (props.multiple) return selectedOptions.value.map(toMenuItem)
+    return selectedOption.value ? [toMenuItem(selectedOption.value)] : []
+  }
+  const items: MenuItem[] = filteredOptions.value.map(toMenuItem)
   return creatableItem.value ? [creatableItem.value, ...items] : items
 })
 
@@ -682,8 +730,8 @@ const itemByKey = computed(() => {
   return map
 })
 
-const selectableCount = computed(
-  () => filteredOptions.value.filter((option) => !isGroupHeaderOption(option)).length
+const selectableCount = computed(() =>
+  isOpen.value ? filteredOptions.value.filter((option) => !isGroupHeaderOption(option)).length : 0
 )
 
 const optionOf = (item: unknown): any =>
@@ -759,11 +807,16 @@ const onPick = (picked: unknown) => {
     emit('change', values as SelectEmitValue<M>, matchedOptions as SelectChangeOption<M>)
     return
   }
-  const item = typeof picked === 'string' ? itemByKey.value.get(picked) : undefined
-  if (!item) return
-  const value = (getOptionValue(item.option) ?? null) as SelectValue
+  const matchedOption =
+    typeof picked === 'string'
+      ? (itemByKey.value.get(picked)?.option ??
+          (creatableItem.value?.value === picked ? creatableItem.value.option : undefined) ??
+          optionByKey.value.get(picked))
+      : undefined
+  if (!matchedOption) return
+  const value = (getOptionValue(matchedOption) ?? null) as SelectValue
   emit('update:modelValue', value as SelectEmitValue<M>)
-  emit('change', value as SelectEmitValue<M>, item.option as SelectChangeOption<M>)
+  emit('change', value as SelectEmitValue<M>, matchedOption as SelectChangeOption<M>)
 }
 
 const clearSelection = () => {
@@ -785,6 +838,13 @@ const cancelRemoteSearch = () => {
   }
 }
 
+const cancelLocalSearch = () => {
+  if (localSearchTimer) {
+    clearTimeout(localSearchTimer)
+    localSearchTimer = null
+  }
+}
+
 const onMobileOptionClick = (item: MenuItem) => {
   if (item.disabled || item.type === 'label') return
   if (props.multiple) {
@@ -801,26 +861,44 @@ const onMobileOptionClick = (item: MenuItem) => {
 
 const onOpenChange = (open: boolean) => {
   isOpen.value = open
-  // 关闭时取消仍在排队的远程搜索（避免关闭后尾随 emit 一次 search(''))。
+  // 关闭时取消仍在排队的搜索定时器（避免关闭后尾随 emit 一次 search('')）。
   if (!open) {
     cancelRemoteSearch()
-    if (isMobileSheet.value) searchTerm.value = ''
+    cancelLocalSearch()
+    if (isMobileSheet.value) {
+      searchTerm.value = ''
+      localSearchQuery.value = ''
+    }
+  } else if (!props.remote) {
+    localSearchQuery.value = searchTerm.value
   }
 }
 
-// 远程搜索：输入防抖后交给父组件请求（!isOpen 抑制关闭重置 searchTerm 触发的空 query）。
+// 远程搜索：输入 300ms 防抖交给父组件请求；本地长列表（>50 项）100ms 防抖过滤。
 watch(searchTerm, (query) => {
-  if (!props.remote || !isOpen.value) return
-  cancelRemoteSearch()
-  remoteSearchTimer = setTimeout(() => {
-    remoteSearchTimer = null
-    emit('search', query.trim())
-  }, REMOTE_SEARCH_DEBOUNCE_MS)
+  if (props.remote) {
+    if (!isOpen.value) return
+    cancelRemoteSearch()
+    remoteSearchTimer = setTimeout(() => {
+      remoteSearchTimer = null
+      emit('search', query.trim())
+    }, REMOTE_SEARCH_DEBOUNCE_MS)
+    return
+  }
+  cancelLocalSearch()
+  if (!query || props.options.length <= LOCAL_SEARCH_DEBOUNCE_THRESHOLD) {
+    localSearchQuery.value = query
+    return
+  }
+  localSearchTimer = setTimeout(() => {
+    localSearchTimer = null
+    localSearchQuery.value = query
+  }, LOCAL_SEARCH_DEBOUNCE_MS)
 })
 
 onUnmounted(() => {
   cancelRemoteSearch()
-  mobileMaxQuery?.removeEventListener?.('change', syncMobileSheet)
-  mobileMinQuery?.removeEventListener?.('change', syncMobileSheet)
+  cancelLocalSearch()
+  unsubscribeMobileSheet()
 })
 </script>

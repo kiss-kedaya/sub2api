@@ -130,9 +130,13 @@ describe('console frame (Nuxt UI dashboard)', () => {
     expect(frame().classes()).toContain('console-signal')
     expect(frame().classes()).toContain('signal-admin')
     expect(document.body.classList.contains('console-signal')).toBe(false)
+    expect(document.body.classList.contains('has-console-signal')).toBe(true)
     await router.push('/usage')
     expect(frame().classes()).toContain('console-signal')
     expect(frame().classes()).not.toContain('signal-admin')
+    wrapper!.unmount()
+    wrapper = undefined
+    expect(document.body.classList.contains('has-console-signal')).toBe(false)
   })
 
   it.each(['/model-plaza?embedded=1', '/infinite-canvas', '/batch-image', '/custom/demo'])('returns administrators to their dashboard from %s', async (path) => {

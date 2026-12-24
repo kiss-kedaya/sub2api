@@ -4,7 +4,7 @@
        header component or <PageNavbar> / <PageToolbar> (see dashboardFrame.ts). -->
   <UDashboardNavbar
     as="header"
-    class="console-navbar signal-header relative z-40 bg-(--app-page-bg)/90 backdrop-blur-md"
+    class="console-navbar signal-header relative z-40 bg-(--app-page-bg)/98"
     :ui="{ right: 'gap-1.5 sm:gap-2', left: 'min-w-0 flex-1' }"
   >
     <!-- Phones: opens the sidebar drawer (UDashboardSidebarToggle). -->
@@ -610,7 +610,7 @@ function formatHeaderMoney(value: number) {
   box-shadow:
     inset 0 0 0 1px var(--balance-live),
     0 0 10px 0 color-mix(in oklab, var(--balance-live) 45%, transparent);
-  animation: balance-sync-breathe 3.6s ease-in-out infinite;
+  animation: balance-sync-breathe 3.6s ease-in-out 2 forwards;
 }
 
 /* One flash cycle starts and ends at its quietest; the breathing starts there too, so the hand-over has no jump. */

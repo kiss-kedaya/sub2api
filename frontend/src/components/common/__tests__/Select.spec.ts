@@ -543,4 +543,49 @@ describe('Select mobile bottom sheet (<=639px)', () => {
     await nextTick()
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual([[]])
   })
+
+  it('shares one matchMedia pair across multiple mounted Select instances and debounces local search on >50 options', async () => {
+    vi.useFakeTimers()
+    const matchMediaSpy = vi.fn((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }))
+    window.matchMedia = matchMediaSpy as unknown as typeof window.matchMedia
+
+    const manyOptions = Array.from({ length: 60 }, (_, i) => ({
+      value: `opt-${i}`,
+      label: `Model Option ${i}`,
+    }))
+    const w1 = mount(Select, { props: { modelValue: 'opt-5', options: manyOptions, searchable: true } })
+    const w2 = mount(Select, { props: { modelValue: 'opt-10', options: manyOptions, searchable: true } })
+    const w3 = mount(Select, { props: { modelValue: 'opt-20', options: manyOptions, searchable: true } })
+
+    // 3 mounted Select instances share a single pair of matchMedia queries (2 calls total, not 6).
+    expect(matchMediaSpy).toHaveBeenCalledTimes(2)
+    expect(w1.get('button').text()).toContain('Model Option 5')
+
+    await w1.get('button').trigger('click')
+    await nextTick()
+    const dropdown = document.body.querySelector<HTMLElement>('.select-dropdown-portal')!
+    const input = dropdown.querySelector<HTMLInputElement>('.select-search-input')!
+    input.value = 'Model Option 42'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+
+    // Within the 100ms debounce window, the full list is not synchronously re-filtered yet.
+    expect(optionLabels(dropdown)).toHaveLength(60)
+    await vi.advanceTimersByTimeAsync(100)
+    await nextTick()
+    expect(optionLabels(dropdown)).toEqual(['Model Option 42'])
+
+    w1.unmount()
+    w2.unmount()
+    w3.unmount()
+  })
 })

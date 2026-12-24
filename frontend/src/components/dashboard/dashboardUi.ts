@@ -1,5 +1,5 @@
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useSiteTheme } from '@/composables/useSiteTheme'
+import { computed } from 'vue'
+import { useChartTheme, type ChartTheme } from '@/components/charts/chartTheme'
 
 /**
  * Shared look for the admin and user dashboards, after the Nuxt UI dashboard template
@@ -117,35 +117,42 @@ export function cssColorToHex(color: string): string | null {
   return modernColorToHex(value)
 }
 
+type ScalarChartThemeKey = Exclude<keyof ChartTheme, 'categorical'>
+
+const CHART_THEME_VAR_MAP: Readonly<Record<string, ScalarChartThemeKey>> = {
+  '--ui-primary': 'primary',
+  '--ui-info': 'input',
+  '--ui-success': 'output',
+  '--ui-warning': 'cacheCreation',
+  '--ui-bg': 'surface',
+  '--ui-text-muted': 'text',
+  '--ui-text-highlighted': 'tooltipTitle',
+  '--ui-text-dimmed': 'other',
+  '--ui-border': 'tooltipBorder',
+  '--ui-border-muted': 'grid',
+}
+
 function readCssColor(variable: string): string | null {
-  if (typeof document === 'undefined' || !document.body) return null
+  if (typeof document === 'undefined' || !document.documentElement) return null
   const probe = document.createElement('span')
-  probe.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;color:var(${variable})`
-  document.body.appendChild(probe)
+  probe.style.cssText = `display:none;color:color-mix(in srgb, var(${variable}) 100%, transparent)`
+  if (!probe.style.color) probe.style.color = `var(${variable})`
+  document.documentElement.appendChild(probe)
   const color = getComputedStyle(probe).color
   probe.remove()
   return color ? cssColorToHex(color) : null
 }
 
 /**
- * A theme token (e.g. --ui-primary) as a hex color for Chart.js. Follows light/dark
- * switches and the admin's Appearance settings; `fallback` when it cannot be read.
+ * A theme token (e.g. --ui-primary) as a hex color for Chart.js. Reuses the shared
+ * chartTheme singleton so dashboard charts share one observer and zero duplicate probes.
  */
 export function useThemeColor(variable: string, fallback: string) {
-  const color = ref(fallback)
-  const { theme } = useSiteTheme()
-  let observer: MutationObserver | undefined
-  const refresh = () => {
-    color.value = readCssColor(variable) ?? fallback
-  }
-  onMounted(() => {
-    refresh()
-    if (typeof MutationObserver === 'function') {
-      observer = new MutationObserver(refresh)
-      observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
-    }
+  const chartTheme = useChartTheme()
+  return computed(() => {
+    const mapped = CHART_THEME_VAR_MAP[variable]
+    if (mapped) return chartTheme.value[mapped] || fallback
+    void chartTheme.value
+    return readCssColor(variable) ?? fallback
   })
-  watch(theme, refresh)
-  onBeforeUnmount(() => observer?.disconnect())
-  return color
 }

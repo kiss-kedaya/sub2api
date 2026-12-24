@@ -66,60 +66,130 @@ const toHex = (r: number, g: number, b: number, a = 1) => {
   return `#${part(r)}${part(g)}${part(b)}${a >= 0.999 ? '' : part(a * 255)}`
 }
 
-function createReader(dark: boolean) {
-  if (!isRenderingEngine()) {
-    return { read: (t: Token) => (dark ? t.dark : t.light), dispose: () => {} }
+const UNIQUE_CSS = Array.from(
+  new Set<string>([
+    ...Object.values(TOKENS).map((t) => t.css),
+    ...CATEGORICAL.map((t) => t.css)
+  ])
+)
+
+let probeHost: HTMLSpanElement | null = null
+let probeNodes: Map<string, HTMLSpanElement> | null = null
+let fallbackCtx: CanvasRenderingContext2D | null | undefined
+
+function ensureProbes(): Map<string, HTMLSpanElement> {
+  if (probeHost && probeNodes && probeHost.isConnected) return probeNodes
+  const host = document.createElement('span')
+  host.setAttribute('data-chart-theme-probe', '')
+  host.setAttribute('aria-hidden', 'true')
+  host.style.display = 'none'
+  const nodes = new Map<string, HTMLSpanElement>()
+  for (const css of UNIQUE_CSS) {
+    const span = document.createElement('span')
+    // Ask the style engine to convert oklab()/oklch() chains straight to sRGB via color-mix,
+    // completely avoiding canvas.getImageData() GPU readbacks.
+    span.style.color = `color-mix(in srgb, ${css} 100%, transparent)`
+    if (!span.style.color) span.style.color = css
+    host.appendChild(span)
+    nodes.set(css, span)
   }
-  // A hidden probe resolves var() / color-mix() chains; a 1px canvas turns any colour space into sRGB.
-  const probe = document.createElement('span')
-  probe.style.display = 'none'
-  document.body.appendChild(probe)
+  document.documentElement.appendChild(host)
+  probeHost = host
+  probeNodes = nodes
+  return nodes
+}
+
+function disposeProbes(): void {
+  probeHost?.remove()
+  probeHost = null
+  probeNodes = null
+}
+
+function getFallbackCanvasContext(): CanvasRenderingContext2D | null {
+  if (fallbackCtx !== undefined) return fallbackCtx
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 1
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })
-
-  const normalize = (color: string, fallback: string) => {
-    const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/i.exec(color)
-    if (rgb) {
-      const alpha = rgb[4] === undefined ? 1 : Number(rgb[4]) / (rgb[5] ? 100 : 1)
-      return toHex(Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), alpha)
-    }
-    if (!ctx) return fallback
-    ctx.clearRect(0, 0, 1, 1)
-    ctx.fillStyle = fallback
-    ctx.fillStyle = color
-    ctx.fillRect(0, 0, 1, 1)
-    const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
-    return toHex(r, g, b, a / 255)
-  }
-
-  return {
-    read: (t: Token) => {
-      const fallback = dark ? t.dark : t.light
-      probe.style.color = ''
-      probe.style.color = t.css
-      const computed = getComputedStyle(probe).color
-      return computed ? normalize(computed, fallback) : fallback
-    },
-    dispose: () => probe.remove()
-  }
+  fallbackCtx = canvas.getContext('2d', { willReadFrequently: true })
+  return fallbackCtx
 }
 
-function resolveTheme(): ChartTheme {
-  const dark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
-  const { read, dispose } = createReader(dark)
-  try {
-    const entries = Object.entries(TOKENS).map(([key, t]) => [key, read(t)])
-    return { ...(Object.fromEntries(entries) as { [K in keyof typeof TOKENS]: string }), categorical: CATEGORICAL.map(read) }
-  } finally {
-    dispose()
+function normalizeColor(color: string, fallback: string): string {
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/i.exec(color)
+  if (rgb) {
+    const alpha = rgb[4] === undefined ? 1 : Number(rgb[4]) / (rgb[5] ? 100 : 1)
+    return toHex(Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), alpha)
   }
+  const srgb = /^color\(\s*srgb\s+(-?[\d.]+)\s+(-?[\d.]+)\s+(-?[\d.]+)(?:\s*\/\s*([\d.]+)(%?))?\s*\)$/i.exec(color)
+  if (srgb) {
+    const alpha = srgb[4] === undefined ? 1 : Number(srgb[4]) / (srgb[5] ? 100 : 1)
+    return toHex(Number(srgb[1]) * 255, Number(srgb[2]) * 255, Number(srgb[3]) * 255, alpha)
+  }
+  const ctx = getFallbackCanvasContext()
+  if (!ctx) return fallback
+  ctx.clearRect(0, 0, 1, 1)
+  ctx.fillStyle = fallback
+  ctx.fillStyle = color
+  ctx.fillRect(0, 0, 1, 1)
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data
+  return toHex(r, g, b, a / 255)
 }
 
-// One observer for all mounted charts: dark-mode toggles and Appearance changes bump the version.
+function readSiteThemeCss(): string {
+  if (typeof document === 'undefined') return ''
+  return document.getElementById(SITE_THEME_STYLE_ID)?.textContent ?? ''
+}
+
+// One observer & one shared computed theme for all mounted charts: dark-mode toggles and
+// Appearance changes bump the version only when `.dark` or `#site-theme-vars` actually changes.
 const themeVersion = ref(0)
 let users = 0
 let observer: MutationObserver | null = null
+let lastDark: boolean | null = null
+let lastThemeCss: string | null = null
+
+function resolveTheme(): ChartTheme {
+  const dark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  lastDark = dark
+  lastThemeCss = readSiteThemeCss()
+
+  if (!isRenderingEngine()) {
+    const read = (t: Token) => (dark ? t.dark : t.light)
+    const entries = Object.entries(TOKENS).map(([key, t]) => [key, read(t)])
+    return { ...(Object.fromEntries(entries) as { [K in keyof typeof TOKENS]: string }), categorical: CATEGORICAL.map(read) }
+  }
+
+  const probes = ensureProbes()
+  // Pure read batch with zero interleaved style writes: Blink performs at most one style recalc.
+  const computedByCss = new Map<string, string>()
+  for (const [css, span] of probes) {
+    computedByCss.set(css, getComputedStyle(span).color)
+  }
+
+  const read = (t: Token) => {
+    const fallback = dark ? t.dark : t.light
+    const computedColor = computedByCss.get(t.css)
+    return computedColor ? normalizeColor(computedColor, fallback) : fallback
+  }
+
+  const entries = Object.entries(TOKENS).map(([key, t]) => [key, read(t)])
+  return { ...(Object.fromEntries(entries) as { [K in keyof typeof TOKENS]: string }), categorical: CATEGORICAL.map(read) }
+}
+
+const sharedChartTheme: ComputedRef<ChartTheme> = computed(() => {
+  void themeVersion.value
+  return resolveTheme()
+})
+
+function syncThemeVersion(): void {
+  if (typeof document === 'undefined') return
+  const dark = document.documentElement.classList.contains('dark')
+  const css = readSiteThemeCss()
+  if (dark !== lastDark || css !== lastThemeCss) {
+    lastDark = dark
+    lastThemeCss = css
+    themeVersion.value++
+  }
+}
 
 const isThemeNode = (node: Node | null) =>
   node instanceof Element
@@ -128,13 +198,17 @@ const isThemeNode = (node: Node | null) =>
 
 function startObserving() {
   if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return
+  if (lastDark === null) {
+    lastDark = document.documentElement.classList.contains('dark')
+    lastThemeCss = readSiteThemeCss()
+  }
   observer = new MutationObserver((records) => {
-    const changed = records.some((record) =>
+    const relevant = records.some((record) =>
       record.type === 'attributes' ||
       isThemeNode(record.target) ||
       [...record.addedNodes, ...record.removedNodes].some(isThemeNode)
     )
-    if (changed) themeVersion.value++
+    if (relevant) syncThemeVersion()
   })
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   observer.observe(document.head, { childList: true, subtree: true, characterData: true })
@@ -166,21 +240,23 @@ export const themeSwitchNoReplay: Plugin = {
 // Global on purpose: every chart that is on screen when the visitor flips the mode gets it, wherever it was built.
 ChartJS.register(themeSwitchNoReplay)
 
-/** Reactive chart colours for the calling component. */
+/** Reactive chart colours for the calling component (shared module-level singleton). */
 export function useChartTheme(): ComputedRef<ChartTheme> {
+  if (users === 0 && lastDark !== null) syncThemeVersion()
   onMounted(() => {
-    if (users++ === 0) startObserving()
+    if (users++ === 0) {
+      if (lastDark !== null) syncThemeVersion()
+      startObserving()
+    }
   })
   onBeforeUnmount(() => {
     if (--users === 0) {
       observer?.disconnect()
       observer = null
+      disposeProbes()
     }
   })
-  return computed(() => {
-    void themeVersion.value
-    return resolveTheme()
-  })
+  return sharedChartTheme
 }
 
 /** Quiet segmented toggle for chart headers: neutral track, raised segment for the active item. */

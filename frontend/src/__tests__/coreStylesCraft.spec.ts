@@ -492,4 +492,30 @@ describe('M1 Core CSS & Stylesheet Craft Invariants', () => {
     expect(styleCss).toContain('--animate-scale-in: scale-in 0.2s ease-out;')
     expect(studioCss).toContain(".console-signal [data-slot='root']:is(.rounded-lg, .rounded-xl).ring.bg-default")
   })
+
+  it('enforces theme-switch and shell CSS performance invariants (no theme-transitioning, no body:has(.console-signal), scoped typography, finite balance breathe)', () => {
+    expect(styleCss).not.toContain('theme-transitioning')
+    expect(styleCss).toContain('theme-switch-fade-in 180ms')
+    expect(styleCss).toContain("html[data-theme-switching] [data-slot='content']")
+
+    expect(studioCss).not.toContain('body:has(.console-signal)')
+    expect(signalCss).not.toContain('body:has(.console-signal)')
+    expect(studioCss).not.toContain('tr:has(')
+    expect(signalCss).not.toContain('tr:has(')
+    expect(studioCss).toContain('body.has-console-signal')
+    expect(signalCss).toContain('body.has-console-signal')
+
+    expect(tokensCss).toContain('.plaza-description')
+    expect(tokensCss).toContain('.announcement-markdown')
+    expect(tokensCss).toContain('.legal-doc')
+    expect(tokensCss).toContain('td, th, [data-data-table], .tabular-nums')
+
+    const headerSrc = readCss('src/components/layout/AppHeader.vue')
+    const sidebarSrc = readCss('src/components/layout/AppSidebar.vue')
+    const tabsSrc = readCss('src/components/common/ConsoleTabs.vue')
+    expect(headerSrc).not.toContain('backdrop-blur')
+    expect(tabsSrc).not.toContain('backdrop-blur')
+    expect(headerSrc).not.toMatch(/balance-sync-breathe[^;]*infinite/)
+    expect(sidebarSrc).not.toMatch(/sidebar-balance-breathe[^;]*infinite/)
+  })
 })

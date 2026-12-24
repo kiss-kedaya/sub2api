@@ -126,7 +126,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import type { CommandPaletteGroup, CommandPaletteItem } from '@nuxt/ui'
@@ -449,7 +449,10 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
       description: t('commandPalette.actions.toggleThemeDesc'),
       icon: colorMode.isDark.value ? 'i-kubai-sun' : 'i-kubai-moon',
       kbds: ['D'],
-      onSelect: () => colorMode.toggle()
+      onSelect: () => {
+        open.value = false
+        void nextTick(() => colorMode.toggle())
+      }
     },
     ...(hasPageSearchInput.value
       ? [{
@@ -470,6 +473,7 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
     items: quickActionItems
   }
   // Our own theme group: Nuxt UI's colorMode is off, the site keeps its own light / dark state.
+  // Close the palette before flipping the theme so modal exit animations do not clash with VT.
   const theme: CommandPaletteGroup<CommandPaletteItem> = {
     id: 'theme',
     label: uiT('dashboardSearch.theme'),
@@ -477,7 +481,10 @@ const groups = computed((): CommandPaletteGroup<CommandPaletteItem>[] => {
       label: t(`admin.settings.siteTheme.modes.${mode}`),
       icon: MODE_ICONS[mode],
       active: colorMode.preference.value === mode,
-      onSelect: () => colorMode.setPreference(mode)
+      onSelect: () => {
+        open.value = false
+        void nextTick(() => colorMode.setPreference(mode))
+      }
     }))
   }
   return [...navigation, quickActions, theme]

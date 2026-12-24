@@ -174,6 +174,7 @@ describe('SettingRow', () => {
     })
     const wrapper = mount(Host, { attachTo: document.body })
     const leading = wrapper.get('.setting-row__leading')
+    expect(wrapper.get('.setting-row').attributes('data-has-leading')).toBe('true')
     // The checkbox sits before the name, outside the expand button.
     expect(leading.element.compareDocumentPosition(wrapper.get('.setting-row__button').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(wrapper.get('.setting-row__button').find('[data-test="tick"]').exists()).toBe(false)

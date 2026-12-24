@@ -125,7 +125,7 @@ export function useScrollFadeMask(
   const detach = () => {
     cancelScheduled()
     if (currentEl) {
-      currentEl.removeEventListener('scroll', update)
+      currentEl.removeEventListener('scroll', scheduleUpdate)
       currentEl = null
     }
     resizeObserver?.disconnect()
@@ -146,7 +146,7 @@ export function useScrollFadeMask(
         return
       }
       currentEl = el
-      el.addEventListener('scroll', update, { passive: true })
+      el.addEventListener('scroll', scheduleUpdate, { passive: true })
       if (typeof ResizeObserver !== 'undefined') {
         resizeObserver = new ResizeObserver(scheduleUpdate)
         resizeObserver.observe(el)

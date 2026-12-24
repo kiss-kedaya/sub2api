@@ -689,4 +689,80 @@ describe('DataTable', () => {
     expect(wrapper.get('[data-mobile-card]').findAll('[data-field]')).toHaveLength(5)
     wrapper.unmount()
   })
+
+  it('skips scroll edge work on vertical-only scrolling and coalesces horizontal scroll updates via rAF', async () => {
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const flushRaf = async () => {
+      const pending = rafQueue.splice(0, rafQueue.length)
+      for (const cb of pending) cb(16)
+      await wrapper.vm.$nextTick()
+    }
+    const wrapper = mount(DataTable, {
+      props: {
+        columns: [
+          { key: 'name', label: 'Name' },
+          { key: 'notes', label: 'Notes' },
+          { key: 'actions', label: 'Actions' }
+        ],
+        data: [{ id: 1, name: 'One', notes: 'n' }],
+        rowKey: 'id'
+      }
+    })
+    try {
+      // Wait for post-flush desktop tracking watch to attach scroll listener.
+      await wrapper.vm.$nextTick()
+      await wrapper.vm.$nextTick()
+      await flushRaf()
+
+      const el = wrapper.get('[data-data-table]').element as HTMLElement
+      let scrollLeft = 0
+      let scrollWidthReads = 0
+      Object.defineProperties(el, {
+        scrollLeft: { configurable: true, get: () => scrollLeft, set: (v: number) => { scrollLeft = v } },
+        clientWidth: { configurable: true, get: () => 200 },
+        scrollWidth: {
+          configurable: true,
+          get: () => {
+            scrollWidthReads += 1
+            return 500
+          }
+        }
+      })
+
+      // Horizontal scroll updates edges in rAF.
+      scrollLeft = 10
+      el.dispatchEvent(new Event('scroll'))
+      expect(rafQueue).toHaveLength(1)
+      await flushRaf()
+      const baselineReads = scrollWidthReads
+      expect(wrapper.get('[data-data-table]').attributes('data-hidden-start')).toBe('true')
+      expect(wrapper.get('[data-data-table]').attributes('data-hidden-end')).toBe('true')
+
+      // Vertical-only scroll leaves scrollLeft unchanged -> early return without scheduling rAF or reading scrollWidth.
+      el.dispatchEvent(new Event('scroll'))
+      el.dispatchEvent(new Event('scroll'))
+      expect(rafQueue).toHaveLength(0)
+      expect(scrollWidthReads).toBe(baselineReads)
+
+      // Burst horizontal scroll coalesces to a single rAF edge read.
+      scrollLeft = 120
+      el.dispatchEvent(new Event('scroll'))
+      scrollLeft = 300
+      el.dispatchEvent(new Event('scroll'))
+      expect(rafQueue).toHaveLength(1)
+      await flushRaf()
+      expect(wrapper.get('[data-data-table]').attributes('data-hidden-start')).toBe('true')
+      expect(wrapper.get('[data-data-table]').attributes('data-hidden-end')).toBeUndefined()
+      expect(scrollWidthReads - baselineReads).toBe(1)
+    } finally {
+      wrapper.unmount()
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
+  })
 })

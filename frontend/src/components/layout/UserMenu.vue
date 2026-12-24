@@ -31,6 +31,23 @@
       </span>
     </template>
 
+    <template #theme-trigger-leading="{ ui }">
+      <UIcon
+        :name="MODE_ICONS[colorMode.preference.value]"
+        data-slot="itemLeadingIcon"
+        :class="ui.itemLeadingIcon()"
+      />
+    </template>
+
+    <template #theme-mode-trailing="{ item, ui }">
+      <UIcon
+        v-if="colorMode.preference.value === item.themeMode"
+        name="i-kubai-check"
+        data-slot="itemTrailingIcon"
+        :class="ui.itemTrailingIcon()"
+      />
+    </template>
+
     <template #contact-label>
       <span class="flex min-w-0 items-center gap-1.5 text-xs font-normal text-muted">
         <UIcon name="i-kubai-headset" class="size-3.5 shrink-0" />
@@ -313,48 +330,53 @@ const menuContent = computed(() => {
     : { align: 'center' as const, collisionPadding: 12 }
 })
 
-const items = computed<DropdownMenuItem[][]>(() => {
+const accountGroup = computed<DropdownMenuItem[]>(() => {
   const account: DropdownMenuItem[] = [{ type: 'label', label: displayName.value, slot: 'account' }]
   // Phones have no balance chip in the navbar, so the navbar menu shows it.
   if (props.variant === 'header') account.push({ type: 'label', slot: 'account-balance', class: 'sm:hidden' })
+  return account
+})
 
-  const links: DropdownMenuItem[] = [
-    { label: t('nav.profile'), icon: 'i-kubai-user', to: '/profile' },
-    { label: t('nav.apiKeys'), icon: 'i-kubai-key-round', to: '/keys' },
-    ...(appStore.subsiteEnabled && ownsSubsite.value && !authStore.isSimpleMode && !isSubsite.value && !authStore.isSubsiteUser
-      ? [{ label: t('nav.subsiteAdmin'), icon: 'i-kubai-store', to: '/subsite-admin' }]
-      : [])
-  ]
+const linksGroup = computed<DropdownMenuItem[]>(() => [
+  { label: t('nav.profile'), icon: 'i-kubai-user', to: '/profile' },
+  { label: t('nav.apiKeys'), icon: 'i-kubai-key-round', to: '/keys' },
+  ...(appStore.subsiteEnabled && ownsSubsite.value && !authStore.isSimpleMode && !isSubsite.value && !authStore.isSubsiteUser
+    ? [{ label: t('nav.subsiteAdmin'), icon: 'i-kubai-store', to: '/subsite-admin' }]
+    : [])
+])
 
-  const preferences: DropdownMenuItem[] = [
-    {
-      label: uiT('dashboardSearch.theme'),
-      icon: MODE_ICONS[colorMode.preference.value],
-      children: THEME_MODE_OPTIONS.map((mode) => ({
-        type: 'checkbox' as const,
-        label: t(`admin.settings.siteTheme.modes.${mode}`),
-        icon: MODE_ICONS[mode],
-        checked: colorMode.preference.value === mode,
-        onSelect: (event: Event) => {
-          event.preventDefault()
-          colorMode.setPreference(mode)
-        }
-      }))
-    },
-    {
-      label: t('nav.language'),
-      icon: 'i-kubai-languages',
-      children: availableLocales.map((option) => ({
-        type: 'checkbox' as const,
-        label: option.name,
-        checked: locale.value === option.code,
-        onSelect: () => {
-          if (locale.value !== option.code) void setLocale(option.code)
-        }
-      }))
-    }
-  ]
+// Theme icon and active checkmark live in `#theme-trigger-leading` / `#theme-mode-trailing` slots,
+// so switching Light/Dark/System inside the menu never rebuilds the 5-group `items` tree.
+const preferencesGroup = computed<DropdownMenuItem[]>(() => [
+  {
+    label: uiT('dashboardSearch.theme'),
+    slot: 'theme-trigger' as const,
+    children: THEME_MODE_OPTIONS.map((mode) => ({
+      label: t(`admin.settings.siteTheme.modes.${mode}`),
+      icon: MODE_ICONS[mode],
+      slot: 'theme-mode' as const,
+      themeMode: mode,
+      onSelect: (event: Event) => {
+        event.preventDefault()
+        colorMode.setPreference(mode)
+      }
+    }))
+  },
+  {
+    label: t('nav.language'),
+    icon: 'i-kubai-languages',
+    children: availableLocales.map((option) => ({
+      type: 'checkbox' as const,
+      label: option.name,
+      checked: locale.value === option.code,
+      onSelect: () => {
+        if (locale.value !== option.code) void setLocale(option.code)
+      }
+    }))
+  }
+])
 
+const extrasGroup = computed<DropdownMenuItem[]>(() => {
   const extras: DropdownMenuItem[] = [
     {
       label: t('appUpdate.whatsNew'),
@@ -377,15 +399,20 @@ const items = computed<DropdownMenuItem[][]>(() => {
   if (showOnboardingButton.value) {
     extras.push({ label: t('onboarding.restartTour'), icon: 'i-kubai-circle-help', onSelect: () => onboardingStore.replay() })
   }
-
-  return [
-    account,
-    links,
-    preferences,
-    ...(extras.length ? [extras] : []),
-    [{ label: t('nav.logout'), icon: 'i-kubai-log-out', color: 'error', onSelect: handleLogout }]
-  ]
+  return extras
 })
+
+const logoutGroup = computed<DropdownMenuItem[]>(() => [
+  { label: t('nav.logout'), icon: 'i-kubai-log-out', color: 'error', onSelect: handleLogout }
+])
+
+const items = computed<DropdownMenuItem[][]>(() => [
+  accountGroup.value,
+  linksGroup.value,
+  preferencesGroup.value,
+  ...(extrasGroup.value.length ? [extrasGroup.value] : []),
+  logoutGroup.value
+])
 
 const mobileLinks = computed(() => [
   { label: t('nav.profile'), icon: 'i-kubai-user', to: '/profile' },
