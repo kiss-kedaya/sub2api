@@ -1,14 +1,17 @@
 package cryptopay
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/ledger"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/scanner"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/wallet"
@@ -270,4 +273,153 @@ func TestHasResidualChainExposureIgnoresBelowMinDust(t *testing.T) {
 			require.Equal(t, tc.want, got)
 		})
 	}
+}
+
+func TestObserverServiceFailsClosedLocallyWithoutPoisoningPG(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+
+	masterHex := strings.Repeat("66", 32)
+	v3VaultRaw := "sub2api-wallet:v3:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x33}, 48))
+
+	t.Run("non-worker observer applyConfigLocked and validateWalletAssignment never mutate PG on mismatch or unknown address_kind", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		w := wallet.New(db, masterHex)
+		w.EnableSecurityMonitoring()
+		w.SetSecurityObserverOnly(true)
+		svc := &Service{db: db, wallet: w, config: CryptoConfig{Enabled: true}}
+
+		unlockedEnvelope := testSignedSecurityEnvelope(t, masterHex, false, "")
+		// Observer applyConfigLocked runs ObserveSecurityLock (plain read-only SELECTs, NO FOR UPDATE, NO writes)
+		// and hits a forwarder derivation mismatch (missing pin / validator returns false).
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1`).WithArgs("crypto.signer.vault").
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1`).WithArgs(walletSecuritySettingKey).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(unlockedEnvelope))
+		mock.ExpectQuery(`SELECT 'pool'.*UNION ALL SELECT 'assignment'`).
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind"}).
+				AddRow("pool", int64(1), int64(0), "evm", int64(7), "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", addresses.AddressKindCreate2Forwarder))
+		mock.ExpectRollback()
+
+		cfg := DefaultCryptoConfig()
+		cfg.Enabled = true
+		err = svc.applyConfigLocked(t.Context(), cfg, "fp-observer-mismatch")
+		require.ErrorIs(t, err, wallet.ErrSecurityLocked)
+		require.False(t, svc.Config().Enabled, "observer must disable local HD serving on security guard failure")
+		require.True(t, svc.securityPaused.Load())
+
+		// Calling handleSecurityIncident directly on observer must also NOT write crypto.config.enabled=false or pause marker!
+		require.NoError(t, svc.handleSecurityIncident(t.Context(), wallet.SecurityStatus{
+			Enabled: true, Initialized: true, Locked: true, DepositsPaused: true, Reason: "deposit_pool_derivation_mismatch",
+		}))
+
+		// validateWalletAssignment with unknown future address_kind fails closed locally with zero DB writes.
+		valErr := svc.validateWalletAssignment(t.Context(), addresses.Assignment{
+			ID: 50, UserID: 10, Family: addresses.FamilyEVM, DerivationIndex: 5,
+			Address: "0x1111111111111111111111111111111111111111", AddressKind: "future_kind_v2",
+		})
+		require.ErrorIs(t, valErr, wallet.ErrIncompatibleSecuritySchema)
+
+		require.NoError(t, mock.ExpectationsWereMet(), "observer must NEVER write crypto.wallet.security.v1 or crypto.config.enabled")
+	})
+
+	t.Run("worker hitting unknown future address_kind fails closed locally without poisoning crypto.config.enabled", func(t *testing.T) {
+		t.Setenv("CRYPTO_INSTANCE_ENABLED", "true")
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		w := wallet.New(db, masterHex)
+		w.EnableSecurityMonitoring()
+		svc := &Service{db: db, wallet: w, config: CryptoConfig{Enabled: true}}
+
+		unlockedEnvelope := testSignedSecurityEnvelope(t, masterHex, false, "")
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key.*FOR UPDATE`).WithArgs("crypto.signer.vault").
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key.*FOR UPDATE`).WithArgs(walletSecuritySettingKey).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(unlockedEnvelope))
+		mock.ExpectQuery(`SELECT 'pool'.*UNION ALL SELECT 'assignment'`).
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind"}).
+				AddRow("pool", int64(2), int64(0), "evm", int64(9), "0x2222222222222222222222222222222222222222", "future_kind_v2"))
+		mock.ExpectRollback()
+
+		checkErr := svc.checkWalletSecurity(t.Context())
+		require.ErrorIs(t, checkErr, wallet.ErrIncompatibleSecuritySchema)
+		require.True(t, svc.securityPaused.Load())
+		require.NoError(t, mock.ExpectationsWereMet(), "worker must NOT write persistIncident or crypto.config.enabled=false on unknown future address_kind")
+	})
+}
+
+func TestV3SealedVaultPersistedSecurityLockBlocksWalletSecurityAndUserVerifyGate(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	masterHex := strings.Repeat("77", 32)
+	v3VaultRaw := "sub2api-wallet:v3:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x44}, 48))
+	lockedEnvelope := testSignedSecurityEnvelope(t, masterHex, true, "unauthorized_token_outflow")
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	w := wallet.New(db, masterHex)
+	w.EnableSecurityMonitoring()
+	svc := &Service{db: db, wallet: w, config: CryptoConfig{Enabled: true}}
+
+	expectV3Prelude := func() {
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault.shards").
+			WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	}
+
+	// 1) WalletSecurity (used by AdminUpdateConfig.walletSecurityLock) observes persisted lock on sealed v3 vault
+	//    and caches its updated_at:xmin version.
+	expectV3Prelude()
+	mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(lockedEnvelope, "2026-12-24 16:35:00+00:701"))
+
+	sec, err := svc.WalletSecurity(t.Context())
+	require.NoError(t, err)
+	require.True(t, sec.Locked)
+	require.Equal(t, "unauthorized_token_outflow", sec.Reason)
+
+	// 2) userVerifySecurityGate reuses cached locked status via lightweight probe (ZERO TOAST read) and blocks!
+	expectV3Prelude()
+	mock.ExpectQuery(`SELECT COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"ver"}).AddRow("2026-12-24 16:35:00+00:701"))
+
+	require.ErrorIs(t, svc.userVerifySecurityGate(t.Context()), ErrUserTxVerifySecurityLocked)
+
+	// 3) Even when crypto.signer.vault row is missing/deleted, persisted locked crypto.wallet.security.v1 STILL blocks!
+	db2, mock2, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db2.Close() }()
+	w2 := wallet.New(db2, masterHex)
+	w2.EnableSecurityMonitoring()
+	svc2 := &Service{db: db2, wallet: w2, config: CryptoConfig{Enabled: true}}
+
+	mock2.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	mock2.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(lockedEnvelope, "2026-12-24 16:35:00+00:702"))
+	require.ErrorIs(t, svc2.userVerifySecurityGate(t.Context()), ErrUserTxVerifySecurityLocked)
+
+	mock2.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	mock2.ExpectQuery(`SELECT COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"ver"}).AddRow("2026-12-24 16:35:00+00:702"))
+	require.ErrorIs(t, svc2.depositConfirmGate(t.Context()), ErrDepositConfirmSecurityLocked)
+
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.NoError(t, mock2.ExpectationsWereMet())
 }

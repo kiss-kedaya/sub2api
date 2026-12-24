@@ -621,7 +621,20 @@ func securityLockEpisode(status wallet.SecurityStatus) string {
 // Signing and deposit-address issuance stay hard-blocked by the wallet lock
 // itself (checkSecurityInTx / ValidateAssignment), so this does not reopen fund
 // movement when an operator re-enables the channel control plane.
+// isSecurityObserverOnly reports whether this service instance must observe
+// security locks strictly read-only without mutating shared PostgreSQL
+// crypto.wallet.security.v1 or crypto.config.enabled.
+func (s *Service) isSecurityObserverOnly() bool {
+	if !mode.InstanceEnabled() {
+		return true
+	}
+	return s != nil && s.wallet != nil && s.wallet.SecurityObserverOnly()
+}
+
 func (s *Service) pauseCryptoForSecurityOnce(ctx context.Context, status wallet.SecurityStatus) error {
+	if s.isSecurityObserverOnly() {
+		return nil
+	}
 	if err := mode.CheckWritable(); err != nil {
 		return err
 	}
@@ -660,6 +673,9 @@ func (s *Service) handleSecurityIncident(ctx context.Context, status wallet.Secu
 	}
 	s.securityPaused.Store(true)
 	s.wallet.SetEnabled(false)
+	if s.isSecurityObserverOnly() {
+		return nil
+	}
 	pauseErr := s.pauseCryptoForSecurityOnce(ctx, status)
 	if push := s.getPushNotifier(); push != nil && status.AlertPending {
 		if err := s.wallet.DeliverSecurityAlert(ctx, func(current wallet.SecurityStatus) error {
@@ -677,7 +693,24 @@ func (s *Service) checkWalletSecurity(ctx context.Context) error {
 		return wallet.ErrVaultUnavailable
 	}
 	s.syncForwarderValidatorFromStore(ctx)
+	if s.isSecurityObserverOnly() {
+		status, err := s.wallet.ObserveSecurityLock(ctx)
+		if status.Locked {
+			s.securityPaused.Store(true)
+			s.wallet.SetEnabled(false)
+			if err != nil {
+				return err
+			}
+			return wallet.ErrSecurityLocked
+		}
+		return err
+	}
 	status, err := s.wallet.CheckSecurity(ctx)
+	if errors.Is(err, wallet.ErrIncompatibleSecuritySchema) {
+		s.securityPaused.Store(true)
+		s.wallet.SetEnabled(false)
+		return err
+	}
 	if status.Locked {
 		if handleErr := s.handleSecurityIncident(ctx, status); handleErr != nil {
 			return errors.Join(err, handleErr)
@@ -750,9 +783,21 @@ func (s *Service) checkWalletActivity(ctx context.Context) error {
 func (s *Service) validateWalletAssignment(ctx context.Context, row addresses.Assignment) error {
 	s.syncForwarderValidatorFromStore(ctx)
 	err := s.wallet.ValidateAssignment(ctx, row)
-	if err != nil && s.wallet.SecurityLocked() {
-		status, _ := s.WalletSecurity(ctx)
-		_ = s.handleSecurityIncident(ctx, status)
+	if err != nil {
+		if errors.Is(err, wallet.ErrIncompatibleSecuritySchema) {
+			s.securityPaused.Store(true)
+			s.wallet.SetEnabled(false)
+			return err
+		}
+		if s.wallet.SecurityLocked() {
+			if s.isSecurityObserverOnly() {
+				s.securityPaused.Store(true)
+				s.wallet.SetEnabled(false)
+			} else {
+				status, _ := s.WalletSecurity(ctx)
+				_ = s.handleSecurityIncident(ctx, status)
+			}
+		}
 	}
 	return err
 }

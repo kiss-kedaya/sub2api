@@ -3,12 +3,20 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/gin-gonic/gin"
@@ -161,4 +169,69 @@ func TestCryptoDepositCSVRejectsInvalidOrRepeatingCursor(t *testing.T) {
 		})
 		require.ErrorContains(t, err, "cursor did not advance")
 	}
+}
+
+func TestAdminUpdateConfigBlocksReenableWhenV3SealedVaultHasPersistedSecurityLock(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	t.Setenv("SUB2API_DISABLE_BACKGROUND_JOBS", "true")
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+
+	masterHex := strings.Repeat("88", 32)
+	masterBytes, err := hex.DecodeString(masterHex)
+	require.NoError(t, err)
+	secKey, err := hkdf.Key(sha256.New, masterBytes, nil, "sub2api/crypto-wallet/security-snapshot/v1", 32)
+	require.NoError(t, err)
+	payload, err := json.Marshal(map[string]any{
+		"version":     1,
+		"assignments": map[string]any{},
+		"pool":        map[string]any{},
+		"locked":      true,
+		"reason":      "unauthorized_token_outflow",
+		"locked_at":   "2026-12-24T16:35:00Z",
+	})
+	require.NoError(t, err)
+	mac := hmac.New(sha256.New, secKey)
+	_, err = mac.Write(payload)
+	require.NoError(t, err)
+	lockedEnvelope, err := json.Marshal(map[string]any{
+		"payload": json.RawMessage(payload),
+		"mac":     hex.EncodeToString(mac.Sum(nil)),
+	})
+	require.NoError(t, err)
+
+	v3VaultRaw := "sub2api-wallet:v3:" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x44}, 48))
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	store := &cryptoConfigStore{values: map[string]string{
+		cryptopay.SettingKeyCryptoConfig: `{"enabled":false}`,
+	}}
+	svc := cryptopay.NewService(db, store, nil, nil, cryptopay.ServiceOptions{MasterKey: masterHex})
+	defer svc.Close()
+
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault.shards").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs("crypto.wallet.security.v1").
+		WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(string(lockedEnvelope), "2026-12-24 16:35:00+00:501"))
+
+	h := &CryptoHandler{store: store, service: svc, security: &cryptoConfigTestSecurity{}}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPut, "/api/v1/admin/crypto/config", strings.NewReader(`{"enabled":true}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Request.Header.Set("X-Crypto-TOTP", "123456")
+	c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 1})
+
+	h.AdminUpdateConfig(c)
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), "CRYPTO_WALLET_SECURITY_LOCKED")
+	require.Empty(t, store.writes, "config must not be re-enabled while sealed v3 vault has persisted PG lock")
+	require.NoError(t, mock.ExpectationsWereMet())
 }

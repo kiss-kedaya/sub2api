@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/nativeprice"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -95,6 +96,24 @@ func forwarderExpectedFeeWei(chain string, quote rpc.EIP1559FeeQuote, gasLimit u
 		need.Add(need, l1)
 	}
 	return need
+}
+
+// isNoPublicGasMarketForwarderChain reports whether chain is an explicitly
+// recognized low-gas Mode 3 EVM chain whose native gas coin has no reliable
+// public Binance USD ticker pair. Only these chains may skip the USD-ratio
+// profitability check when NativePriceUSD returns ErrNoMarketForChain; hard
+// native gas caps (ForwarderEffectiveGasBudget) and MinForwarderSweepUSD always
+// remain strictly enforced.
+func isNoPublicGasMarketForwarderChain(chain string) bool {
+	switch strings.ToLower(strings.TrimSpace(chain)) {
+	case "plasma", "xlayer":
+		return true
+	}
+	return false
+}
+
+func canSkipForwarderGasProfitability(chain string, err error) bool {
+	return errors.Is(err, nativeprice.ErrNoMarketForChain) && isNoPublicGasMarketForwarderChain(chain)
 }
 
 // forwarderFeeProfitable reports whether paying feeWei of chain's native coin
@@ -1047,7 +1066,15 @@ func (e *Executor) checkForwarderGasProfitability(ctx context.Context, chain str
 	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	nativeUSD, err := e.config.NativePriceUSD(qCtx, chain)
-	if err != nil || nativeUSD <= 0 || math.IsNaN(nativeUSD) || math.IsInf(nativeUSD, 0) {
+	if err != nil {
+		if canSkipForwarderGasProfitability(chain, err) {
+			return nil
+		}
+		slog.Warn("[cryptopay] forwarder sweep deferred: native USD price unavailable for profitability check",
+			"chain", chain)
+		return errForwarderGasUnprofitable
+	}
+	if nativeUSD <= 0 || math.IsNaN(nativeUSD) || math.IsInf(nativeUSD, 0) {
 		slog.Warn("[cryptopay] forwarder sweep deferred: native USD price unavailable for profitability check",
 			"chain", chain)
 		return errForwarderGasUnprofitable

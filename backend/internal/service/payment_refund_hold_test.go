@@ -1021,6 +1021,105 @@ func TestRefundHold_BlocksProvisionalDepositAsyncBillingAndSubsiteCryptoOrDisabl
 		require.InDelta(t, 0.0, uAfter.FrozenBalance, 1e-9)
 	})
 
+	t.Run("provisional deposit with NULL order_id blocks via family-aware EVM case-insensitive and Solana exact-case deposit_addresses join", func(t *testing.T) {
+		createDepositTables := func(t *testing.T, h *refundHoldTestHarness) {
+			t.Helper()
+			_, err := h.client.ExecContext(ctx, `
+				CREATE TABLE IF NOT EXISTS deposit_transactions (
+					id INTEGER PRIMARY KEY AUTOINCREMENT,
+					order_id INTEGER NULL,
+					chain TEXT NOT NULL DEFAULT 'bsc',
+					to_address TEXT NOT NULL DEFAULT '',
+					provisional BOOLEAN NOT NULL DEFAULT FALSE,
+					status TEXT NOT NULL DEFAULT 'credited',
+					revoked_at TIMESTAMP NULL
+				);
+				CREATE TABLE IF NOT EXISTS deposit_addresses (
+					id INTEGER PRIMARY KEY AUTOINCREMENT,
+					user_id INTEGER NOT NULL,
+					chain TEXT NOT NULL,
+					address TEXT NOT NULL
+				);
+			`)
+			require.NoError(t, err)
+		}
+
+		const (
+			evmChecksum = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01"
+			evmLower    = "0xabcdef0123456789abcdef0123456789abcdef01"
+			solExact    = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+			solWrong    = "7xkxtg2cw87d97txjsdpbd5jbkhetqa83tzrujosgasu"
+		)
+
+		for _, evmChain := range []string{"bsc", "ethereum", "plasma"} {
+			t.Run("evm_"+evmChain+"_eip55_vs_lowercase", func(t *testing.T) {
+				h := newRefundHoldTestHarness(t)
+				createDepositTables(t, h)
+				user := h.createUser(t, "prov-evm-"+evmChain+"@example.com", 100, &subID)
+				order := h.createOrder(t, user, payment.OrderTypeBalance, "ord_prov_evm_"+evmChain, 40, &subID)
+
+				_, err := h.client.ExecContext(ctx, `
+					INSERT INTO deposit_addresses (user_id, chain, address)
+					VALUES ($1, 'evm', $2)
+				`, user.ID, evmChecksum)
+				require.NoError(t, err)
+				_, err = h.client.ExecContext(ctx, `
+					INSERT INTO deposit_transactions (order_id, chain, to_address, provisional, status, revoked_at)
+					VALUES (NULL, $1, $2, TRUE, 'credited', NULL)
+				`, evmChain, evmLower)
+				require.NoError(t, err)
+
+				err = h.svc.RequestRefund(ctx, order.ID, user.ID, "evm null order provisional")
+				require.ErrorIs(t, err, ErrSubsiteProvisionalDepositPending)
+				_, err = h.svc.SubmitSubsiteRefundRequest(ctx, subID, 10, order.ID, 40, "evm null order provisional", "key-prov-evm-"+evmChain)
+				require.ErrorIs(t, err, ErrSubsiteProvisionalDepositPending)
+			})
+		}
+
+		t.Run("solana_exact_case_blocks", func(t *testing.T) {
+			h := newRefundHoldTestHarness(t)
+			createDepositTables(t, h)
+			userBlocked := h.createUser(t, "prov-sol-exact@example.com", 100, &subID)
+			orderBlocked := h.createOrder(t, userBlocked, payment.OrderTypeBalance, "ord_prov_sol_exact", 40, &subID)
+
+			_, err := h.client.ExecContext(ctx, `
+				INSERT INTO deposit_addresses (user_id, chain, address)
+				VALUES ($1, 'solana', $2)
+			`, userBlocked.ID, solExact)
+			require.NoError(t, err)
+			_, err = h.client.ExecContext(ctx, `
+				INSERT INTO deposit_transactions (order_id, chain, to_address, provisional, status, revoked_at)
+				VALUES (NULL, 'solana', $1, TRUE, 'credited', NULL)
+			`, solExact)
+			require.NoError(t, err)
+
+			err = h.svc.RequestRefund(ctx, orderBlocked.ID, userBlocked.ID, "sol exact match")
+			require.ErrorIs(t, err, ErrSubsiteProvisionalDepositPending)
+		})
+
+		t.Run("solana_wrong_case_and_evm_chain_do_not_match", func(t *testing.T) {
+			// Wrong case on Solana must NOT falsely match (Base58 is case-sensitive),
+			// and an EVM deposit_addresses row must NOT match a Solana deposit.
+			hMismatch := newRefundHoldTestHarness(t)
+			createDepositTables(t, hMismatch)
+			userAllowed := hMismatch.createUser(t, "prov-sol-mismatch@example.com", 100, &subID)
+			orderAllowed := hMismatch.createOrder(t, userAllowed, payment.OrderTypeBalance, "ord_prov_sol_mismatch", 40, &subID)
+			_, err := hMismatch.client.ExecContext(ctx, `
+				INSERT INTO deposit_addresses (user_id, chain, address)
+				VALUES ($1, 'solana', $2), ($1, 'evm', $3)
+			`, userAllowed.ID, solExact, solWrong)
+			require.NoError(t, err)
+			_, err = hMismatch.client.ExecContext(ctx, `
+				INSERT INTO deposit_transactions (order_id, chain, to_address, provisional, status, revoked_at)
+				VALUES (NULL, 'solana', $1, TRUE, 'credited', NULL)
+			`, solWrong)
+			require.NoError(t, err)
+
+			err = hMismatch.svc.RequestRefund(ctx, orderAllowed.ID, userAllowed.ID, "sol case mismatch allowed")
+			require.NoError(t, err)
+		})
+	})
+
 	t.Run("unsettled batch_image_jobs blocks refund freeze", func(t *testing.T) {
 		h := newRefundHoldTestHarness(t)
 		_, err := h.client.ExecContext(ctx, `

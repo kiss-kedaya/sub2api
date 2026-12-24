@@ -247,3 +247,85 @@ func TestQuoteRejectsMismatchedSymbolAndOutOfBoundsPrice(t *testing.T) {
 		}
 	})
 }
+
+func TestGasSymbolForChainAndQuoteGasSeparation(t *testing.T) {
+	t.Run("SymbolForChain stays restricted to native-crediting chains while GasSymbolForChain covers L2 and polygon", func(t *testing.T) {
+		for _, chain := range []string{"polygon", "arbitrum", "base", "plasma", "xlayer"} {
+			_, ok := SymbolForChain(chain)
+			require.False(t, ok, "SymbolForChain(%q) must remain false so native deposit crediting surface does not expand", chain)
+		}
+		expectedGas := map[string]string{
+			"ethereum": "ETHUSDT",
+			"arbitrum": "ETHUSDT",
+			"base":     "ETHUSDT",
+			"bsc":      "BNBUSDT",
+			"solana":   "SOLUSDT",
+			"polygon":  "POLUSDT",
+		}
+		for chain, want := range expectedGas {
+			got, ok := GasSymbolForChain(chain)
+			require.True(t, ok, "GasSymbolForChain(%q) should resolve", chain)
+			require.Equal(t, want, got)
+		}
+		for _, noMarket := range []string{"plasma", "xlayer", "unknown"} {
+			_, ok := GasSymbolForChain(noMarket)
+			require.False(t, ok, "GasSymbolForChain(%q) must return ok=false", noMarket)
+		}
+	})
+
+	t.Run("QuoteGas resolves polygon and shares ETHUSDT cache across ethereum arbitrum base", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			sym := r.URL.Query().Get("symbol")
+			prices := map[string]string{"ETHUSDT": "3100.25", "POLUSDT": "0.42"}
+			price, ok := prices[sym]
+			if !ok {
+				http.Error(w, "unknown symbol", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"symbol":"` + sym + `","price":"` + price + `"}`))
+		}))
+		defer srv.Close()
+		p := testProvider(t, srv, time.Now)
+
+		for _, ch := range []string{"ethereum", "arbitrum", "base"} {
+			q, err := p.QuoteGas(t.Context(), ch)
+			require.NoError(t, err)
+			require.Equal(t, "3100.25", q.USD.String())
+		}
+		require.EqualValues(t, 1, hits.Load(), "ethereum/arbitrum/base must share one ETHUSDT quote cache entry")
+
+		polQ, err := p.QuoteGas(t.Context(), "polygon")
+		require.NoError(t, err)
+		require.Equal(t, "0.42", polQ.USD.String())
+		require.EqualValues(t, 2, hits.Load())
+
+		// Native deposit Quote still refuses polygon.
+		_, err = p.Quote(t.Context(), "polygon")
+		require.ErrorIs(t, err, ErrUnavailable)
+		require.False(t, errors.Is(err, ErrNoMarketForChain))
+	})
+
+	t.Run("QuoteGas returns distinct ErrNoMarketForChain for plasma and xlayer without HTTP requests", func(t *testing.T) {
+		srv, hits := tickerServer(t, "1.00", 0)
+		p := testProvider(t, srv, time.Now)
+		for _, ch := range []string{"plasma", "xlayer"} {
+			_, err := p.QuoteGas(t.Context(), ch)
+			require.ErrorIs(t, err, ErrNoMarketForChain)
+			require.False(t, errors.Is(err, ErrUnavailable), "missing market sentinel must stay distinct from transient ErrUnavailable")
+		}
+		require.Zero(t, hits.Load())
+	})
+
+	t.Run("QuoteGas still returns ErrUnavailable on transient failures for priced chains", func(t *testing.T) {
+		srv, _ := tickerServer(t, "1.00", 100)
+		p := testProvider(t, srv, time.Now)
+		for _, ch := range []string{"ethereum", "bsc", "polygon", "arbitrum", "base"} {
+			_, err := p.QuoteGas(t.Context(), ch)
+			require.ErrorIs(t, err, ErrUnavailable)
+			require.False(t, errors.Is(err, ErrNoMarketForChain))
+		}
+	})
+}
