@@ -84,12 +84,14 @@ func sanitizeValidationFieldName(raw string) string {
 //     - max_tokens (when present): finite integer >= 1
 //     - top_p (when present and non-null): finite number in (0, 1]
 //     - thinking (when present and non-null): object with thinking.type in
-//     {"adaptive", "enabled", "disabled"}
+//     {"adaptive", "enabled", "disabled"} for MiniMax-M4, or also
+//     "between_tools" for non-MiniMax-M4 models
 //  2. Strict unknown top-level field rejection (active only when strictGroup is
 //     enabled on the effective group, preventing regressions for general
 //     clients/SDKs sending extension fields).
 func ValidateStrictMessagesRequest(reqModel, mappedModel string, body []byte, strictGroup bool) (string, bool) {
-	if !strictGroup && !isMiniMaxM4Model(reqModel) && !isMiniMaxM4Model(mappedModel) {
+	isMiniMaxM4 := isMiniMaxM4Model(reqModel) || isMiniMaxM4Model(mappedModel)
+	if !strictGroup && !isMiniMaxM4 {
 		return "", true
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
@@ -167,22 +169,32 @@ func ValidateStrictMessagesRequest(reqModel, mappedModel string, body []byte, st
 			}
 			hasType := false
 			var thinkingErr string
+			allowedThinkingTypes := "adaptive, enabled, disabled"
+			if !isMiniMaxM4 {
+				allowedThinkingTypes = "adaptive, enabled, disabled, between_tools"
+			}
 			val.ForEach(func(tk, tv gjson.Result) bool {
 				if tk.String() != "type" {
 					return true
 				}
 				hasType = true
 				if tv.Type != gjson.String {
-					thinkingErr = "thinking.type: must be one of adaptive, enabled, disabled"
+					thinkingErr = fmt.Sprintf("thinking.type: must be one of %s", allowedThinkingTypes)
 					return false
 				}
 				switch tv.String() {
 				case "adaptive", "enabled", "disabled":
 					return true
+				case "between_tools":
+					if !isMiniMaxM4 {
+						return true
+					}
+					fallthrough
 				default:
 					thinkingErr = fmt.Sprintf(
-						"thinking.type: invalid value %s (allowed: adaptive, enabled, disabled)",
+						"thinking.type: invalid value %s (allowed: %s)",
 						strconv.Quote(sanitizeValidationFieldName(tv.String())),
+						allowedThinkingTypes,
 					)
 					return false
 				}
@@ -192,7 +204,7 @@ func ValidateStrictMessagesRequest(reqModel, mappedModel string, body []byte, st
 				return false
 			}
 			if !hasType {
-				errMsg = "thinking.type: Field required (allowed: adaptive, enabled, disabled)"
+				errMsg = fmt.Sprintf("thinking.type: Field required (allowed: %s)", allowedThinkingTypes)
 				return false
 			}
 		}

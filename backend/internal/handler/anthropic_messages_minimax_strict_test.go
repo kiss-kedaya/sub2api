@@ -190,6 +190,38 @@ func TestValidateStrictMessagesRequest_MiniMaxM4AndStrictGroup(t *testing.T) {
 		}
 	})
 
+	t.Run("thinking.type=between_tools allowed for non-MiniMax-M4 strict groups and rejected for MiniMax-M4", func(t *testing.T) {
+		sonnetBody := `{"model":"claude-sonnet-5-5","max_tokens":64,"thinking":{"type":"between_tools"},"messages":[{"role":"user","content":"OK"}]}`
+		msg, ok := ValidateStrictMessagesRequest("claude-sonnet-5-5", "", []byte(sonnetBody), true)
+		require.True(t, ok, "Sonnet 5.5 must allow between_tools under strictGroup=true, got: %s", msg)
+
+		msgMapped, okMapped := ValidateStrictMessagesRequest("claude-sonnet-5-5", "claude-sonnet-5-5", []byte(sonnetBody), true)
+		require.True(t, okMapped, msgMapped)
+
+		// Pre-selection alias (mappedModel empty) passes stage 1; stage 2 rejects if mapped to MiniMax-M4.
+		aliasBody := `{"model":"custom-alias","max_tokens":64,"thinking":{"type":"between_tools"},"messages":[{"role":"user","content":"OK"}]}`
+		msgStage1, okStage1 := ValidateStrictMessagesRequest("custom-alias", "", []byte(aliasBody), true)
+		require.True(t, okStage1, msgStage1)
+
+		msgStage2, okStage2 := ValidateStrictMessagesRequest("custom-alias", "minimax/MiniMax-M4", []byte(aliasBody), true)
+		require.False(t, okStage2)
+		require.Equal(t, `thinking.type: invalid value "between_tools" (allowed: adaptive, enabled, disabled)`, msgStage2)
+
+		// Direct MiniMax-M4 rejects between_tools with exact existing error copy whether strictGroup is on or off.
+		m4Body := `{"model":"MiniMax-M4","max_tokens":64,"thinking":{"type":"between_tools"},"messages":[{"role":"user","content":"OK"}]}`
+		for _, strict := range []bool{false, true} {
+			msgM4, okM4 := ValidateStrictMessagesRequest("MiniMax-M4", "", []byte(m4Body), strict)
+			require.False(t, okM4)
+			require.Equal(t, `thinking.type: invalid value "between_tools" (allowed: adaptive, enabled, disabled)`, msgM4)
+		}
+
+		// Invalid thinking.type and duplicate key smuggling remain rejected on Sonnet 5.5.
+		bogusBody := `{"model":"claude-sonnet-5-5","max_tokens":64,"thinking":{"type":"between_tools","type":"bogus"},"messages":[{"role":"user","content":"OK"}]}`
+		msgBogus, okBogus := ValidateStrictMessagesRequest("claude-sonnet-5-5", "", []byte(bogusBody), true)
+		require.False(t, okBogus)
+		require.Equal(t, `thinking.type: invalid value "bogus" (allowed: adaptive, enabled, disabled, between_tools)`, msgBogus)
+	})
+
 	t.Run("non-MiniMax-M4 model skipped when strictGroup is false, validated when strictGroup is true", func(t *testing.T) {
 		body := `{"model":"claude-sonnet-4-6","max_tokens":0,"unknown_field":"x","messages":[{"role":"user","content":"OK"}]}`
 		msgOff, okOff := ValidateStrictMessagesRequest("claude-sonnet-4-6", "", []byte(body), false)

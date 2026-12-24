@@ -389,6 +389,7 @@ type Service struct {
 	// loaded strictly from CRYPTO_FORWARDER_OPERATOR_KEY (independent of Shamir vault).
 	forwarderSigner    *forwarder.OperatorSigner
 	forwarderRuntime   *sweeper.ForwarderRuntime
+	forwarderStatus    forwarderStatusCache
 	forwarderSweepOnce sync.Once
 	forwarderSweepCh   chan struct{}
 }
@@ -738,6 +739,7 @@ func (s *Service) applyConfigLocked(ctx context.Context, cfg CryptoConfig, finge
 	} else {
 		s.pools = map[string]*rpc.Pool{}
 	}
+	s.forwarderStatus.invalidateForConfig(cfg, s.pools)
 
 	if !scanEnabled {
 		s.executor = nil

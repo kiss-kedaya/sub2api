@@ -87,6 +87,40 @@ func TestAdminForwarderStatusUnavailableReturns503(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, w.Code)
 }
 
+type recordingForwarderStatusRefresher struct {
+	stubForwarderStatusReader
+	calls []bool
+}
+
+func (r *recordingForwarderStatusRefresher) ForwarderStatusWithRefresh(_ context.Context, forceRefresh bool) (*cryptopay.ForwarderStatus, error) {
+	r.calls = append(r.calls, forceRefresh)
+	return r.status, r.err
+}
+
+func TestAdminForwarderStatusRefreshQueryBypass(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := &recordingForwarderStatusRefresher{
+		stubForwarderStatusReader: stubForwarderStatusReader{
+			status: &cryptopay.ForwarderStatus{Mode: cryptopay.ForwarderModeHDEOA},
+		},
+	}
+	h := &CryptoHandler{forwarderStatus: rec}
+	router := gin.New()
+	router.GET("/forwarder/status", h.AdminForwarderStatus)
+
+	for _, rawURL := range []string{
+		"/forwarder/status",
+		"/forwarder/status?refresh=1",
+		"/forwarder/status?refresh=true",
+		"/forwarder/status?refresh=0",
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, rawURL, nil))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	}
+	require.Equal(t, []bool{false, true, true, false}, rec.calls)
+}
+
 func TestAdminUpdateConfigForwarderEnvPinLockNotifyAndSanitizedErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	const (
