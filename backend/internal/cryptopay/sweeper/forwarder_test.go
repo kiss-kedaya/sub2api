@@ -170,6 +170,9 @@ func (m *forwarderMockRPC) handle(method string, params []json.RawMessage) (any,
 			saltBytes, _ := hex.DecodeString(dataHex[8:72])
 			pred := forwarder.PredictDepositAddress(m.hub, common.BytesToHash(saltBytes), m.initCodeHash)
 			return padWordAddr(pred), nil
+		case hex.EncodeToString(forwarder.SelectorHubVersion[:]):
+			// Standard v1 Hub deterministically reverts on hubVersion().
+			return nil, errors.New("execution reverted")
 		default:
 			return nil, fmt.Errorf("unexpected eth_call selector %s", dataHex[:8])
 		}
@@ -1019,6 +1022,9 @@ func TestForwarderEIP1559EthereumGasBudgetAndFeeSplit(t *testing.T) {
 			case d[:8] == hex.EncodeToString(forwarder.SelectorPredictDepositAddress[:]):
 				saltBytes, _ := hex.DecodeString(d[8:72])
 				res = padWordAddr(forwarder.PredictDepositAddress(hub, common.BytesToHash(saltBytes), initHash))
+			case d[:8] == hex.EncodeToString(forwarder.SelectorHubVersion[:]):
+				// Standard v1 Hub returns empty bytes or reverts on hubVersion().
+				res = "0x"
 			}
 		case "eth_sendRawTransaction":
 			var raw string

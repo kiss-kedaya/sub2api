@@ -3,6 +3,7 @@ package cryptopay
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,23 @@ type stubChainCaller struct {
 	operatorAllowed bool
 	initHash        common.Hash
 	err             error
+
+	// Optional v2 UUPS + Timelock simulation fields.
+	hubVersion                 uint64
+	hubVersionRevert           bool
+	hubVersionErr              error
+	implementation             common.Address
+	governanceDelay            uint64
+	pendingTreasury            common.Address
+	treasuryEffectiveAt        uint64
+	pendingImplementation      common.Address
+	upgradeEffectiveAt         uint64
+	governanceDelayPending     bool
+	pendingGovernanceDelay     uint64
+	governanceDelayEffectiveAt uint64
+	pendingOwner               common.Address
+	ownershipEffectiveAt       uint64
+	ownershipEffectiveAtErr    error
 }
 
 func (s *stubChainCaller) Call(_ context.Context, method string, params any) (json.RawMessage, error) {
@@ -75,6 +93,41 @@ func (s *stubChainCaller) Call(_ context.Context, method string, params any) (js
 	case forwarder.SelectorPredictDepositAddress:
 		pred := forwarder.PredictDepositAddress(s.factory, common.BytesToHash(raw[4:36]), s.initHash)
 		copy(word[12:], pred.Bytes())
+	case forwarder.SelectorHubVersion:
+		if s.hubVersionErr != nil {
+			return nil, s.hubVersionErr
+		}
+		if s.hubVersionRevert {
+			return nil, errors.New("execution reverted")
+		}
+		binary.BigEndian.PutUint64(word[24:], s.hubVersion)
+	case forwarder.SelectorImplementation:
+		copy(word[12:], s.implementation.Bytes())
+	case forwarder.SelectorGovernanceDelay:
+		binary.BigEndian.PutUint64(word[24:], s.governanceDelay)
+	case forwarder.SelectorPendingTreasury:
+		copy(word[12:], s.pendingTreasury.Bytes())
+	case forwarder.SelectorTreasuryEffectiveAt:
+		binary.BigEndian.PutUint64(word[24:], s.treasuryEffectiveAt)
+	case forwarder.SelectorPendingImplementation:
+		copy(word[12:], s.pendingImplementation.Bytes())
+	case forwarder.SelectorUpgradeEffectiveAt:
+		binary.BigEndian.PutUint64(word[24:], s.upgradeEffectiveAt)
+	case forwarder.SelectorGovernanceDelayPending:
+		if s.governanceDelayPending {
+			word[31] = 1
+		}
+	case forwarder.SelectorPendingGovernanceDelay:
+		binary.BigEndian.PutUint64(word[24:], s.pendingGovernanceDelay)
+	case forwarder.SelectorGovernanceDelayEffectiveAt:
+		binary.BigEndian.PutUint64(word[24:], s.governanceDelayEffectiveAt)
+	case forwarder.SelectorPendingOwner:
+		copy(word[12:], s.pendingOwner.Bytes())
+	case forwarder.SelectorOwnershipEffectiveAt:
+		if s.ownershipEffectiveAtErr != nil {
+			return nil, s.ownershipEffectiveAtErr
+		}
+		binary.BigEndian.PutUint64(word[24:], s.ownershipEffectiveAt)
 	}
 	b, _ := json.Marshal("0x" + hex.EncodeToString(word[:]))
 	return b, nil
@@ -973,4 +1026,296 @@ func TestForwarderStatusProbePoolReuseAndPruning(t *testing.T) {
 	require.Len(t, svc.forwarderStatus.probePools, 1)
 	require.Contains(t, svc.forwarderStatus.probePools, ChainBSC)
 	svc.forwarderStatus.mu.Unlock()
+}
+
+func TestProbeForwarderChainStatusV1FallbackAndV2TimelockWarning(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	op := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	impl := common.HexToAddress("0x4444444444444444444444444444444444444444")
+	pendingTreas := common.HexToAddress("0x5555555555555555555555555555555555555555")
+	pendingImpl := common.HexToAddress("0x6666666666666666666666666666666666666666")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-status-v2"))
+
+	// 1. v1 Hub (reverts on hubVersion()): hub_version=1, v2 fields (including governance_delay_seconds) omitted in JSON.
+	v1Stub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersionRevert: true,
+	}
+	stV1 := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v1Stub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, stV1.Status)
+	require.True(t, stV1.Verified)
+	require.Equal(t, 1, stV1.HubVersion)
+	require.Nil(t, stV1.GovernanceDelaySeconds)
+	require.Nil(t, stV1.PendingGovernanceDelaySeconds)
+	require.Empty(t, stV1.Implementation)
+	require.Empty(t, stV1.TimelockWarning)
+	rawV1, err := json.Marshal(stV1)
+	require.NoError(t, err)
+	require.Contains(t, string(rawV1), `"hub_version":1`)
+	require.NotContains(t, string(rawV1), `"implementation"`)
+	require.NotContains(t, string(rawV1), `"governance_delay_seconds"`)
+	require.NotContains(t, string(rawV1), `"governance_delay_pending"`)
+	require.NotContains(t, string(rawV1), `"pending_governance_delay_seconds"`)
+	require.NotContains(t, string(rawV1), `"pending_owner"`)
+	require.NotContains(t, string(rawV1), `"pending_treasury"`)
+	require.NotContains(t, string(rawV1), `"pending_implementation"`)
+	require.NotContains(t, string(rawV1), `"timelock_warning"`)
+
+	// 2. Clean v2 Hub with governanceDelay=0 emits "governance_delay_seconds":0 explicitly (pointer, not omitted!).
+	v2ZeroDelayStub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersion: 2, implementation: impl, governanceDelay: 0,
+	}
+	stV2Zero := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2ZeroDelayStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, stV2Zero.Status)
+	require.NotNil(t, stV2Zero.GovernanceDelaySeconds)
+	require.Equal(t, uint64(0), *stV2Zero.GovernanceDelaySeconds)
+	require.False(t, stV2Zero.GovernanceDelayPending)
+	require.Nil(t, stV2Zero.PendingGovernanceDelaySeconds)
+	rawV2Zero, err := json.Marshal(stV2Zero)
+	require.NoError(t, err)
+	require.Contains(t, string(rawV2Zero), `"governance_delay_seconds":0`)
+	require.NotContains(t, string(rawV2Zero), `"pending_governance_delay_seconds"`)
+
+	// 3. Clean v2 Hub (no pending timelocks): populates implementation + governance_delay_seconds, omits pending fields.
+	v2CleanStub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersion: 2, implementation: impl, governanceDelay: 86400,
+	}
+	stV2 := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2CleanStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, stV2.Status)
+	require.True(t, stV2.Verified)
+	require.Equal(t, 2, stV2.HubVersion)
+	require.Equal(t, strings.ToLower(impl.Hex()), stV2.Implementation)
+	require.NotNil(t, stV2.GovernanceDelaySeconds)
+	require.Equal(t, uint64(86400), *stV2.GovernanceDelaySeconds)
+	require.Empty(t, stV2.PendingTreasury)
+	require.Empty(t, stV2.PendingImplementation)
+	require.Empty(t, stV2.PendingOwner)
+	require.False(t, stV2.GovernanceDelayPending)
+	require.Empty(t, stV2.TimelockWarning)
+	rawV2, err := json.Marshal(stV2)
+	require.NoError(t, err)
+	require.Contains(t, string(rawV2), `"hub_version":2`)
+	require.Contains(t, string(rawV2), `"implementation":"`+strings.ToLower(impl.Hex())+`"`)
+	require.Contains(t, string(rawV2), `"governance_delay_seconds":86400`)
+	require.NotContains(t, string(rawV2), `"pending_treasury"`)
+	require.NotContains(t, string(rawV2), `"timelock_warning"`)
+
+	// 4. v2 Hub with ALL 4 timelock queues active (treasury, implementation, governance_delay->0s, ownership transfer):
+	//    non-fatal timelock_warning surfaced across all 4 queues while status stays "verified" / verified=true.
+	pendingOwner := common.HexToAddress("0x7777777777777777777777777777777777777777")
+	v2PendingStub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersion: 2, implementation: impl, governanceDelay: 172800,
+		pendingTreasury: pendingTreas, treasuryEffectiveAt: 1800000000,
+		pendingImplementation: pendingImpl, upgradeEffectiveAt: 1800086400,
+		governanceDelayPending: true, pendingGovernanceDelay: 0, governanceDelayEffectiveAt: 1800172800,
+		pendingOwner: pendingOwner, ownershipEffectiveAt: 1800259200,
+	}
+	stPending := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2PendingStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, stPending.Status)
+	require.True(t, stPending.Verified)
+	require.Empty(t, stPending.Error)
+	require.Equal(t, 2, stPending.HubVersion)
+	require.Equal(t, strings.ToLower(pendingTreas.Hex()), stPending.PendingTreasury)
+	require.Equal(t, uint64(1800000000), stPending.TreasuryEffectiveAt)
+	require.Equal(t, strings.ToLower(pendingImpl.Hex()), stPending.PendingImplementation)
+	require.Equal(t, uint64(1800086400), stPending.UpgradeEffectiveAt)
+	require.True(t, stPending.GovernanceDelayPending)
+	require.NotNil(t, stPending.PendingGovernanceDelaySeconds)
+	require.Equal(t, uint64(0), *stPending.PendingGovernanceDelaySeconds)
+	require.Equal(t, uint64(1800172800), stPending.GovernanceDelayEffectiveAt)
+	require.Equal(t, strings.ToLower(pendingOwner.Hex()), stPending.PendingOwner)
+	require.Equal(t, uint64(1800259200), stPending.OwnershipEffectiveAt)
+	require.Contains(t, stPending.TimelockWarning, strings.ToLower(pendingTreas.Hex()))
+	require.Contains(t, stPending.TimelockWarning, strings.ToLower(pendingImpl.Hex()))
+	require.Contains(t, stPending.TimelockWarning, "pending governance delay change to 0s")
+	require.Contains(t, stPending.TimelockWarning, strings.ToLower(pendingOwner.Hex()))
+	rawPending, err := json.Marshal(stPending)
+	require.NoError(t, err)
+	require.Contains(t, string(rawPending), `"governance_delay_pending":true`)
+	require.Contains(t, string(rawPending), `"pending_governance_delay_seconds":0`)
+	require.Contains(t, string(rawPending), `"governance_delay_effective_at":1800172800`)
+	require.Contains(t, string(rawPending), `"pending_owner":"`+strings.ToLower(pendingOwner.Hex())+`"`)
+	require.Contains(t, string(rawPending), `"ownership_effective_at":1800259200`)
+
+	// 5. Transient HTTP 429 on hubVersion() MUST return rpc_error (NEVER downgrade v2 to v1!).
+	v2TransientStub := &stubChainCaller{
+		code: "0x60806040", treasury: treasury, factory: hub,
+		operator: op, operatorAllowed: true, initHash: initHash,
+		hubVersionErr: &rpc.Failure{Kind: "http", HTTPStatus: 429},
+	}
+	stTransient := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2TransientStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateRPCError, stTransient.Status)
+	require.False(t, stTransient.Verified)
+	require.Contains(t, stTransient.Error, "429")
+
+	// 6. v2 Hub whose active treasury actually switched to an unpinned address -> mismatch (fail closed).
+	v2PendingStub.treasury = pendingTreas
+	stMismatch := probeForwarderChainStatus(t.Context(), ChainBSC, hub, v2PendingStub, treasury, initHash, op, true, true)
+	require.Equal(t, ForwarderChainStateMismatch, stMismatch.Status)
+	require.False(t, stMismatch.Verified)
+	require.Contains(t, stMismatch.Error, "treasury")
+	require.Equal(t, 2, stMismatch.HubVersion)
+}
+
+func TestColdTreasuryRotationRecentReplayOutflowNoWalletLock(t *testing.T) {
+	hubV2 := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	hubV1 := common.HexToAddress("0x5555555555555555555555555555555555555555")
+	treasuryA := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	treasuryB := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	treasuryV1 := common.HexToAddress("0x6666666666666666666666666666666666666666")
+	treasuryC := common.HexToAddress("0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+	initHashV2 := crypto.Keccak256Hash([]byte("kedaya-c2-rotation-v2"))
+	initHashV1 := crypto.Keccak256Hash([]byte("kedaya-c2-rotation-v1"))
+	token := "0x55d398326f99059ff775485246999027b3197955"
+	txPreRotation := "0x" + strings.Repeat("11", 32)
+	txPostRotation := "0x" + strings.Repeat("22", 32)
+	txRogue := "0x" + strings.Repeat("33", 32)
+
+	saltV2 := forwarder.SaltFromIndex(42)
+	userV2Addr := forwarder.PredictDepositAddress(hubV2, saltV2, initHashV2)
+	saltV1 := forwarder.SaltFromIndex(11)
+	userV1Addr := forwarder.PredictDepositAddress(hubV1, saltV1, initHashV1)
+
+	// Operator rotated v2 Hub cold treasury A -> B using env pins:
+	// CRYPTO_FORWARDER_PIN_TREASURY=B, CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=A.
+	t.Setenv(EnvForwarderPinTreasury, treasuryB.Hex())
+	t.Setenv(EnvForwarderPinHub, hubV2.Hex())
+	t.Setenv(EnvForwarderPinInitCodeHash, initHashV2.Hex())
+	t.Setenv(EnvForwarderPinRetiredTreasuries, treasuryA.Hex())
+	t.Setenv(EnvForwarderPinRetiredHubs, `[{"treasury":"`+treasuryV1.Hex()+`","init_code_hash":"`+initHashV1.Hex()+`","hub_addresses":{"bsc":"`+hubV1.Hex()+`"}}]`)
+
+	cfg, err := NormalizeConfig(CryptoConfig{
+		Enabled: true,
+		Chains:  []string{ChainBSC},
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled: true,
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, strings.ToLower(treasuryB.Hex()), cfg.EVMForwarder.Treasury)
+	require.Equal(t, []string{strings.ToLower(treasuryA.Hex())}, cfg.EVMForwarder.RetiredTreasuries)
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	masterHex := strings.Repeat("44", 32)
+	w := wallet.New(db, masterHex)
+	w.EnableSecurityMonitoring()
+
+	svc := &Service{
+		db:     db,
+		wallet: w,
+		config: cfg,
+	}
+	w.SetForwarderOutflowAuthorizer(svc.authorizeForwarderOutflow)
+
+	// Verify sweeper runtime stays 100% bound to active Treasury B (retired Treasury A is NEVER a sweep target!).
+	svc.mu.Lock()
+	rt := svc.buildForwarderRuntimeLocked(cfg)
+	svc.mu.Unlock()
+	require.Equal(t, treasuryB, rt.Treasury, "new sweeps MUST remain 100% bound to active Treasury B")
+	require.Len(t, rt.RetiredHubs, 1, "RetiredTreasuries MUST NOT pollute rt.RetiredHubs")
+	require.Equal(t, treasuryV1, rt.RetiredHubs[0].Treasury)
+
+	// Wire sealed v3 vault & unlocked security envelope in sqlmock to exercise the exact
+	// wallet.Manager.AuthorizedTokenTransfer path used by recent_replay -> scanWalletOutflows.
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	v3VaultRaw := "sub2api-wallet:v3:c2VhbGVkLXYzLXBheWxvYWQtZm9yLWMyLXRlc3QtMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="
+	unlockedSecurityRaw := testSignedSecurityEnvelope(t, masterHex, false, "")
+
+	// Initialize wallet security baseline (seedless locked v3 mode) so w.SecurityLocked() starts false.
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key.*FOR UPDATE`).
+		WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key.*FOR UPDATE`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(unlockedSecurityRaw))
+	mock.ExpectQuery(`SELECT 'pool'.*UNION ALL SELECT 'assignment'`).
+		WillReturnRows(sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind", "forwarder_salt", "forwarder_hub", "forwarder_init_code_hash"}))
+	mock.ExpectQuery(`SELECT\s+COALESCE\(\(SELECT updated_at::text \|\| ':' \|\| xmin::text FROM settings WHERE key = \$1\)`).
+		WithArgs("crypto.signer.vault", walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"v", "s", "pc", "pm", "ac", "am"}).AddRow("v3:1", "s:1", int64(0), int64(0), int64(0), int64(0)))
+	mock.ExpectCommit()
+	initSec, err := w.CheckSecurity(t.Context())
+	require.NoError(t, err)
+	require.False(t, initSec.Locked)
+	require.False(t, w.SecurityLocked())
+
+	expectAuthPrelude := func(addr string, idx int64, kind, salt, hub, initHash string) {
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1 FOR SHARE`).
+			WithArgs("crypto.signer.vault").
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+		mock.ExpectRollback()
+		mock.ExpectBegin()
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1 FOR SHARE`).
+			WithArgs(walletSecuritySettingKey).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(unlockedSecurityRaw))
+		mock.ExpectRollback()
+		mock.ExpectQuery(`FROM crypto_address_pool`).
+			WithArgs(addr).
+			WillReturnRows(sqlmock.NewRows([]string{"idx", "kind", "salt", "hub", "init"}).
+				AddRow(idx, kind, salt, hub, initHash))
+	}
+
+	// 1. recent_replay re-observes pre-rotation sweep (userV2Addr -> Treasury A):
+	//    MUST be authorized with ZERO wallet lock!
+	expectAuthPrelude(userV2Addr.Hex(), 42, addresses.AddressKindCreate2Forwarder, saltV2.Hex(), hubV2.Hex(), initHashV2.Hex())
+	okPre, err := w.AuthorizedTokenTransfer(t.Context(), ChainBSC, 56, txPreRotation, userV2Addr.Hex(), treasuryA.Hex(), token, "100000000")
+	require.NoError(t, err)
+	require.True(t, okPre, "pre-rotation sweep to retired Treasury A must pass AuthorizedTokenTransfer without wallet lock")
+	require.False(t, w.SecurityLocked())
+
+	// 2. Post-rotation sweep (userV2Addr -> active Treasury B): AUTHORIZED with ZERO wallet lock.
+	expectAuthPrelude(userV2Addr.Hex(), 42, addresses.AddressKindCreate2Forwarder, saltV2.Hex(), hubV2.Hex(), initHashV2.Hex())
+	okPost, err := w.AuthorizedTokenTransfer(t.Context(), ChainBSC, 56, txPostRotation, userV2Addr.Hex(), treasuryB.Hex(), token, "200000000")
+	require.NoError(t, err)
+	require.True(t, okPost, "post-rotation sweep to active Treasury B must pass")
+	require.False(t, w.SecurityLocked())
+
+	// 3. Cross-hub isolation: retired Hub V1 child -> active Hub's retired Treasury A MUST be denied!
+	expectAuthPrelude(userV1Addr.Hex(), 11, addresses.AddressKindCreate2Forwarder, saltV1.Hex(), hubV1.Hex(), initHashV1.Hex())
+	okCrossHub, err := w.AuthorizedTokenTransfer(t.Context(), ChainBSC, 56, txPreRotation, userV1Addr.Hex(), treasuryA.Hex(), token, "50000000")
+	require.NoError(t, err)
+	require.False(t, okCrossHub, "retired Hub V1 must not inherit active Hub V2's retired_treasuries")
+
+	// 4. Mode 1 hd_eoa row -> retired Treasury A MUST NOT be treated as authorized forwarder outflow!
+	expectAuthPrelude(userV2Addr.Hex(), 42, addresses.AddressKindHDEOA, "", "", "")
+	okHD, err := w.AuthorizedTokenTransfer(t.Context(), ChainBSC, 56, txPreRotation, userV2Addr.Hex(), treasuryA.Hex(), token, "50000000")
+	require.ErrorIs(t, err, wallet.ErrSignerShareRequired)
+	require.False(t, okHD)
+
+	// 5. Rogue sweep to unknown Treasury C (userV2Addr -> Treasury C):
+	//    MUST return authorized=false and trigger unauthorized_token_outflow wallet lock!
+	expectAuthPrelude(userV2Addr.Hex(), 42, addresses.AddressKindCreate2Forwarder, saltV2.Hex(), hubV2.Hex(), initHashV2.Hex())
+	okRogue, err := w.AuthorizedTokenTransfer(t.Context(), ChainBSC, 56, txRogue, userV2Addr.Hex(), treasuryC.Hex(), token, "300000000")
+	require.NoError(t, err)
+	require.False(t, okRogue, "outflow to unknown Treasury C MUST remain unauthorized and trigger lock")
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key.*FOR UPDATE`).
+		WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
+	mock.ExpectQuery(`SELECT value FROM settings WHERE key.*FOR UPDATE`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(unlockedSecurityRaw))
+	mock.ExpectExec(`INSERT INTO settings`).WithArgs(walletSecuritySettingKey, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(`INSERT INTO crypto_signer_audit`).WithArgs("security_lock", "", 0, 0, "", "", "", "locked", "unauthorized_token_outflow",
+		nil, nil, nil, nil, nil, nil).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+	lockErr := w.LockSecurity(t.Context(), "unauthorized_token_outflow", ChainBSC, txRogue)
+	require.ErrorIs(t, lockErr, wallet.ErrSecurityLocked)
+	require.True(t, w.SecurityLocked(), "unknown Treasury C outflow must lock wallet")
+
+	require.NoError(t, mock.ExpectationsWereMet())
 }

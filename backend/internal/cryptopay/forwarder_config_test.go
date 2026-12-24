@@ -301,10 +301,138 @@ func TestForwarderEnvPinningFailClosedAndOverlay(t *testing.T) {
 		badRetired.RetiredHubs = nil
 		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, badRetired, norm.Chains), ErrForwarderEnvPinned)
 
-		// Toggling enabled and editing allowed_tokens while keeping pinned fields is allowed.
+		// Toggling enabled, auto_rotate_legacy, and editing allowed_tokens while keeping pinned fields is allowed.
 		okToggle := cloneEVMForwarderConfig(norm.EVMForwarder)
 		okToggle.Enabled = false
+		autoRot := true
+		okToggle.AutoRotateLegacy = &autoRot
 		okToggle.AllowedTokens = nil
 		require.NoError(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, okToggle, norm.Chains))
+
+		// Mutating init_code_hash via API must also be rejected with ErrForwarderEnvPinned.
+		badInitHash := cloneEVMForwarderConfig(norm.EVMForwarder)
+		badInitHash.InitCodeHash = "0xdddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, badInitHash, norm.Chains), ErrForwarderEnvPinned)
+	})
+}
+
+func TestForwarderRetiredTreasuriesConfigAndEnvPinning(t *testing.T) {
+	const (
+		hubV2          = "0x1111111111111111111111111111111111111111"
+		treasuryB      = "0x2222222222222222222222222222222222222222"
+		treasuryA      = "0x3333333333333333333333333333333333333333"
+		treasuryOld    = "0x4444444444444444444444444444444444444444"
+		attacker       = "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+		initHash       = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		treasuryAUpper = "0x3333333333333333333333333333333333333333"
+	)
+
+	// 1. NormalizeConfig: lowercases, dedupes, preserves valid non-zero EVM addresses.
+	cfg, err := NormalizeConfig(CryptoConfig{
+		Chains: []string{ChainBSC},
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     treasuryB,
+			InitCodeHash: initHash,
+			HubAddresses: map[string]string{ChainBSC: hubV2},
+			RetiredTreasuries: []string{
+				"  " + treasuryAUpper + " ",
+				"0x4444444444444444444444444444444444444444",
+				treasuryA,
+				"   ",
+			},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{treasuryA, treasuryOld}, cfg.EVMForwarder.RetiredTreasuries)
+
+	// 2. Reject invalid / zero / active-treasury collision / hub collision.
+	for _, tc := range []struct {
+		name string
+		list []string
+	}{
+		{"zero address", []string{"0x0000000000000000000000000000000000000000"}},
+		{"malformed address", []string{"0x1234"}},
+		{"collides with active treasury", []string{treasuryB}},
+		{"collides with active hub", []string{hubV2}},
+	} {
+		t.Run("reject "+tc.name, func(t *testing.T) {
+			_, normErr := NormalizeConfig(CryptoConfig{
+				Chains: []string{ChainBSC},
+				EVMForwarder: &EVMForwarderConfig{
+					Enabled:           true,
+					Treasury:          treasuryB,
+					InitCodeHash:      initHash,
+					HubAddresses:      map[string]string{ChainBSC: hubV2},
+					RetiredTreasuries: tc.list,
+				},
+			})
+			require.Error(t, normErr)
+		})
+	}
+
+	// 3. Env pin CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES alone fails closed (requires active pins).
+	t.Run("retired treasuries env alone fails closed", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinRetiredTreasuries, treasuryA)
+		require.True(t, ForwarderEnvPinned())
+		_, pinErr := NormalizeConfig(DefaultCryptoConfig())
+		require.Error(t, pinErr)
+		require.Contains(t, pinErr.Error(), EnvForwarderPinTreasury)
+	})
+
+	// 4. Malformed / empty-comma / active-collision env var fails closed.
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"commas only", " , , "},
+		{"bad address", treasuryA + ",0xnotvalid"},
+		{"active treasury collision", treasuryA + "," + treasuryB},
+	} {
+		t.Run("env reject "+tc.name, func(t *testing.T) {
+			t.Setenv(EnvForwarderPinTreasury, treasuryB)
+			t.Setenv(EnvForwarderPinHub, hubV2)
+			t.Setenv(EnvForwarderPinInitCodeHash, initHash)
+			t.Setenv(EnvForwarderPinRetiredTreasuries, tc.raw)
+			_, pinErr := NormalizeConfig(DefaultCryptoConfig())
+			require.Error(t, pinErr)
+		})
+	}
+
+	// 5. Valid env pin overlays DB tamper and enforces ValidateForwarderEnvPinMutation.
+	t.Run("valid env pin overlays DB and enforces mutation guard", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinTreasury, treasuryB)
+		t.Setenv(EnvForwarderPinHub, hubV2)
+		t.Setenv(EnvForwarderPinInitCodeHash, initHash)
+		t.Setenv(EnvForwarderPinRetiredTreasuries, " "+treasuryA+", "+treasuryOld+", "+treasuryA+" ")
+		require.True(t, ForwarderEnvPinned())
+
+		norm, pinErr := NormalizeConfig(CryptoConfig{
+			Chains: []string{ChainBSC},
+			EVMForwarder: &EVMForwarderConfig{
+				Enabled:           true,
+				Treasury:          attacker,
+				InitCodeHash:      initHash,
+				HubAddresses:      map[string]string{ChainBSC: hubV2},
+				RetiredTreasuries: []string{attacker},
+			},
+		})
+		require.NoError(t, pinErr)
+		require.Equal(t, treasuryB, norm.EVMForwarder.Treasury)
+		require.Equal(t, []string{treasuryA, treasuryOld}, norm.EVMForwarder.RetiredTreasuries)
+
+		// Same set in reversed order passes mutation check.
+		reordered := cloneEVMForwarderConfig(norm.EVMForwarder)
+		reordered.RetiredTreasuries = []string{treasuryOld, treasuryA}
+		require.NoError(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, reordered, norm.Chains))
+
+		// Mutating or clearing retired_treasuries while env-pinned is rejected with ErrForwarderEnvPinned.
+		cleared := cloneEVMForwarderConfig(norm.EVMForwarder)
+		cleared.RetiredTreasuries = nil
+		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, cleared, norm.Chains), ErrForwarderEnvPinned)
+
+		tampered := cloneEVMForwarderConfig(norm.EVMForwarder)
+		tampered.RetiredTreasuries = []string{attacker}
+		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, tampered, norm.Chains), ErrForwarderEnvPinned)
 	})
 }

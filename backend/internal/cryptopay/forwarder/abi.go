@@ -53,6 +53,20 @@ var (
 	SelectorIsTokenAllowed        = [4]byte{0xf9, 0xea, 0xee, 0x0d} // isTokenAllowed(address)
 	SelectorEnforceTokenAllowlist = [4]byte{0xb6, 0xab, 0x6a, 0xa8} // enforceTokenAllowlist()
 	SelectorComputeSalt           = [4]byte{0x2c, 0xfa, 0xf7, 0x1d} // computeSalt(uint64)
+
+	// Optional v2 UUPS + Timelock view selectors (KedayaDepositHubV2.sol).
+	SelectorHubVersion                 = [4]byte{0x22, 0xbc, 0x60, 0x87} // hubVersion()
+	SelectorImplementation             = [4]byte{0x5c, 0x60, 0xda, 0x1b} // implementation()
+	SelectorGovernanceDelay            = [4]byte{0xbb, 0xa3, 0x29, 0x39} // governanceDelay()
+	SelectorPendingTreasury            = [4]byte{0x2e, 0xd6, 0xb7, 0x5d} // pendingTreasury()
+	SelectorTreasuryEffectiveAt        = [4]byte{0x4a, 0x1f, 0xbd, 0x12} // treasuryEffectiveAt()
+	SelectorPendingImplementation      = [4]byte{0x39, 0x6f, 0x7b, 0x23} // pendingImplementation()
+	SelectorUpgradeEffectiveAt         = [4]byte{0xfd, 0x47, 0x28, 0xaf} // upgradeEffectiveAt()
+	SelectorGovernanceDelayPending     = [4]byte{0x3a, 0x1c, 0xd8, 0x5d} // governanceDelayPending()
+	SelectorPendingGovernanceDelay     = [4]byte{0x37, 0x1f, 0x4f, 0xb6} // pendingGovernanceDelay()
+	SelectorGovernanceDelayEffectiveAt = [4]byte{0xd8, 0x03, 0x29, 0xb2} // governanceDelayEffectiveAt()
+	SelectorPendingOwner               = [4]byte{0xe3, 0x0c, 0x39, 0x78} // pendingOwner()
+	SelectorOwnershipEffectiveAt       = [4]byte{0x41, 0xcd, 0x87, 0xcf} // ownershipEffectiveAt()
 )
 
 // Exact event Topic0 hashes matching KedayaDepositHub.sol and ERC-20 standard.
@@ -263,6 +277,80 @@ func EncodeComputeSaltCall(index uint64) []byte {
 	return out
 }
 
+// v2 UUPS + Timelock view call encoders.
+
+func EncodeHubVersionCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorHubVersion[:])
+	return out
+}
+
+func EncodeImplementationCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorImplementation[:])
+	return out
+}
+
+func EncodeGovernanceDelayCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorGovernanceDelay[:])
+	return out
+}
+
+func EncodePendingTreasuryCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorPendingTreasury[:])
+	return out
+}
+
+func EncodeTreasuryEffectiveAtCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorTreasuryEffectiveAt[:])
+	return out
+}
+
+func EncodePendingImplementationCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorPendingImplementation[:])
+	return out
+}
+
+func EncodeUpgradeEffectiveAtCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorUpgradeEffectiveAt[:])
+	return out
+}
+
+func EncodeGovernanceDelayPendingCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorGovernanceDelayPending[:])
+	return out
+}
+
+func EncodePendingGovernanceDelayCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorPendingGovernanceDelay[:])
+	return out
+}
+
+func EncodeGovernanceDelayEffectiveAtCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorGovernanceDelayEffectiveAt[:])
+	return out
+}
+
+func EncodePendingOwnerCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorPendingOwner[:])
+	return out
+}
+
+func EncodeOwnershipEffectiveAtCall() []byte {
+	out := make([]byte, 4)
+	copy(out, SelectorOwnershipEffectiveAt[:])
+	return out
+}
+
 // Strict ABI decoders (reject non-canonical padding or trailing bytes).
 
 func DecodeAddress(raw []byte) (common.Address, error) {
@@ -308,6 +396,11 @@ func DecodeUint256(raw []byte) (*big.Int, error) {
 		return nil, fmt.Errorf("%w: uint256 expects 32 bytes, got %d", ErrInvalidABIReturn, len(raw))
 	}
 	return new(big.Int).SetBytes(raw), nil
+}
+
+// DecodeUint64 decodes a canonical ABI-encoded uint64 word (24 zero bytes + big-endian uint64).
+func DecodeUint64(raw []byte) (uint64, error) {
+	return decodeUint64Word(raw)
 }
 
 func decodeUint64Word(word []byte) (uint64, error) {
