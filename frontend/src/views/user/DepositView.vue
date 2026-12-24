@@ -146,10 +146,12 @@
                     <UIcon name="i-kubai-layers" class="deposit-view__chain-rail-icon" aria-hidden="true" />
                     <span>{{ group.isEvm ? t('deposit.sharedAddressRailEvm') : t('deposit.sharedAddressRailCount', { n: group.chains.length }) }}</span>
                   </span>
-                  <button
+                  <UButton
                     v-for="c in group.chains"
                     :key="c.chain"
                     type="button"
+                    color="neutral"
+                    variant="ghost"
                     class="deposit-view__chain deposit-view__chain--in-rail"
                     :class="{ 'deposit-view__chain--active': selectedChain === c.chain }"
                     :aria-pressed="selectedChain === c.chain"
@@ -166,13 +168,15 @@
                       :class="'deposit-view__chip-alert--' + c.chipAlert.tone"
                       data-testid="deposit-chain-chip-alert"
                     >{{ c.chipAlert.text }}</span>
-                  </button>
+                  </UButton>
                 </div>
                 <template v-else>
-                  <button
+                  <UButton
                     v-for="c in group.chains"
                     :key="c.chain"
                     type="button"
+                    color="neutral"
+                    variant="ghost"
                     class="deposit-view__chain deposit-view__chain--standalone"
                     :class="{ 'deposit-view__chain--active': selectedChain === c.chain }"
                     :aria-pressed="selectedChain === c.chain"
@@ -189,7 +193,7 @@
                       :class="'deposit-view__chip-alert--' + c.chipAlert.tone"
                       data-testid="deposit-chain-chip-alert"
                     >{{ c.chipAlert.text }}</span>
-                  </button>
+                  </UButton>
                 </template>
               </template>
             </div>
