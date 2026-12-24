@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import ModelPlazaContent from '../ModelPlazaContent.vue'
@@ -16,6 +17,10 @@ vi.mock('vue-i18n', async (importOriginal) => {
 describe('ModelPlazaContent', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('renders custom subsite Markdown pricing notes and strips external images and scripts', () => {
@@ -142,12 +147,28 @@ describe('ModelPlazaContent', () => {
       },
     })
 
-    for (const q of ['/v1/tools/tts', 'deepseek-tts', '语音合成', 'Speech TTS']) {
-      await wrapper.find('[data-testid="search"]').setValue(q)
+    vi.useFakeTimers()
+    try {
+      for (const q of ['/v1/tools/tts', 'deepseek-tts', '语音合成', 'Speech TTS']) {
+        await wrapper.find('[data-testid="search"]').setValue(q)
+        vi.advanceTimersByTime(120)
+        await nextTick()
+        expect(wrapper.find('[data-testid="group"]').text()).toBe('deepseek-tools-tts')
+      }
+      await wrapper.find('[data-testid="search"]').setValue('nonexistent-xyz')
+      // Before the 120ms debounce expires, the previous match remains rendered while input echoes immediately.
+      expect(wrapper.find('[data-testid="group"]').exists()).toBe(true)
+      vi.advanceTimersByTime(120)
+      await nextTick()
+      expect(wrapper.find('[data-testid="group"]').exists()).toBe(false)
+
+      // Clearing search to empty string restores results immediately without waiting for debounce.
+      await wrapper.find('[data-testid="search"]').setValue('')
+      await nextTick()
       expect(wrapper.find('[data-testid="group"]').text()).toBe('deepseek-tools-tts')
+    } finally {
+      vi.useRealTimers()
     }
-    await wrapper.find('[data-testid="search"]').setValue('nonexistent-xyz')
-    expect(wrapper.find('[data-testid="group"]').exists()).toBe(false)
   })
 
   it('orders groups by custom sort_order when provided and falls back to effective rate ascending when omitted', () => {

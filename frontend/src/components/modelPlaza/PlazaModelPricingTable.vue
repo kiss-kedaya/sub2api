@@ -16,19 +16,19 @@
         <div class="flex items-start justify-between gap-2.5">
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-1.5">
-              <template v-if="toolSpec(row.model)">
+              <template v-if="row.toolSpec">
                 <span
                   class="inline-flex items-center rounded bg-sky-500/12 px-1.5 py-0.5 font-mono text-xs font-semibold tracking-wide text-sky-700 ring-1 ring-inset ring-sky-500/20 dark:bg-sky-400/15 dark:text-sky-300 dark:ring-sky-400/25"
                 >
-                  {{ toolSpec(row.model)!.method }}
+                  {{ row.toolSpec.method }}
                 </span>
                 <span class="wrap-anywhere font-mono text-sm font-semibold text-highlighted">
-                  {{ toolSpec(row.model)!.path }}
+                  {{ row.toolSpec.path }}
                 </span>
                 <span
                   class="rounded-md bg-elevated px-1.5 py-0.5 text-xs font-medium text-default"
                 >
-                  {{ t(toolSpec(row.model)!.titleKey) }}
+                  {{ t(row.toolSpec.titleKey) }}
                 </span>
               </template>
               <span v-else class="wrap-anywhere text-sm font-semibold text-highlighted">{{ row.model.name }}</span>
@@ -42,10 +42,10 @@
                 {{ platformLabel(row.model.platform) }}
               </span>
               <span
-                v-if="billingMode(row.model) !== BILLING_MODE_TOKEN"
+                v-if="row.billingMode !== BILLING_MODE_TOKEN"
                 class="rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-muted"
               >
-                {{ billingModeLabel(row.model) }}
+                {{ row.billingModeLabel }}
               </span>
               <span
                 v-if="row.model.official_pricing?.custom"
@@ -70,7 +70,7 @@
               </span>
             </div>
             <div
-              v-if="toolSpec(row.model)"
+              v-if="row.toolSpec"
               class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4 text-dimmed"
               data-testid="plaza-tool-billing-label"
             >
@@ -80,7 +80,7 @@
 
             <!-- 元数据与能力芯片 -->
             <div
-              v-if="hasModelMetadata(row.model)"
+              v-if="row.hasModelMetadata"
               class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] leading-4 text-muted"
             >
               <span v-if="row.model.context_window" class="whitespace-nowrap" :title="t('modelPlaza.table.contextHint')">
@@ -92,7 +92,7 @@
                 <span class="font-mono font-medium text-default">{{ formatContextSize(row.model.max_output_tokens) }}</span>
               </span>
               <span
-                v-for="chip in capabilityChips(row.model)"
+                v-for="chip in row.capabilityChips"
                 :key="chip.key"
                 class="inline-flex whitespace-nowrap items-center rounded-md bg-muted px-1.5 py-0.5 text-xs font-medium text-muted"
               >
@@ -116,7 +116,7 @@
 
           <!-- 右上角倍率 -->
           <div class="shrink-0 whitespace-nowrap rounded-md bg-elevated px-2 py-0.5 text-right font-mono text-xs" data-testid="plaza-mobile-rate">
-            <span v-if="usesIndependentMediaRate(row.model)" class="font-bold text-default">{{ requestRate(row.model) }}x</span>
+            <span v-if="row.usesIndependentMediaRate" class="font-bold text-default">{{ row.requestRate }}x</span>
             <template v-else-if="hasCustomRate">
               <span class="mr-1 text-dimmed line-through">{{ rateMultiplier }}x</span>
               <span class="font-bold text-primary-600 dark:text-primary-400">{{ effectiveRate }}x</span>
@@ -126,9 +126,9 @@
         </div>
 
         <!-- 分时倍率芯片 -->
-        <div v-if="timeGroups(row.model).length" class="flex flex-wrap gap-1">
+        <div v-if="row.timeGroups.length" class="flex flex-wrap gap-1">
           <span
-            v-for="g in timeGroups(row.model)"
+            v-for="g in row.timeGroups"
             :key="g.multiplier"
             :class="[
               'inline-flex flex-wrap items-center gap-x-1 rounded-md px-1.5 py-0.5 text-xs font-medium leading-4',
@@ -148,12 +148,12 @@
         <div class="pz-bg rounded-xl px-3 py-2.5 space-y-2">
           <div class="flex items-baseline justify-between gap-2">
             <span class="pz-title text-xs font-semibold">{{ t('modelPlaza.table.paidPrice') }}</span>
-            <span v-if="billingMode(row.model) === BILLING_MODE_TOKEN" class="pz-unit text-[11px]">
-              {{ unitPerMillionLabel(paidCurrency(row.model)) }}
+            <span v-if="row.billingMode === BILLING_MODE_TOKEN" class="pz-unit text-[11px]">
+              {{ unitPerMillionLabel(row.paidCurrency) }}
             </span>
           </div>
 
-          <template v-if="billingMode(row.model) === BILLING_MODE_TOKEN">
+          <template v-if="row.billingMode === BILLING_MODE_TOKEN">
             <!-- 阶梯价 -->
             <div v-if="row.paidIntervals.length" class="space-y-1.5">
               <div
@@ -162,7 +162,7 @@
                 class="rounded-lg bg-default/70 px-2.5 py-1.5 text-xs"
               >
                 <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
-                  <span class="font-medium text-dimmed" :title="tierHint(row.model)">{{ tierLabel(iv) }}</span>
+                  <span class="font-medium text-dimmed" :title="row.tierHint">{{ tierLabel(iv) }}</span>
                   <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono font-semibold text-highlighted">
                     <span class="whitespace-nowrap">
                       <span class="mr-1 font-sans text-[11px] font-normal text-dimmed">{{ t('modelPlaza.table.input') }}</span>
@@ -195,7 +195,7 @@
                 </div>
               </div>
               <div
-                v-if="!row.hasPaidTierCache && hasCachePricing(row.model)"
+                v-if="!row.hasPaidTierCache && row.hasCachePricing"
                 class="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg bg-default/55 px-2.5 py-1.5 font-mono text-xs text-default"
               >
                 <span class="font-sans text-[11px] text-dimmed">{{ t('modelPlaza.table.cache') }}:</span>
@@ -233,7 +233,7 @@
                 </div>
               </div>
               <div
-                v-if="hasCachePricing(row.model)"
+                v-if="row.hasCachePricing"
                 class="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg bg-default/55 px-2.5 py-1.5 font-mono text-xs text-default"
               >
                 <span class="font-sans text-[11px] text-dimmed">{{ t('modelPlaza.table.cache') }}:</span>
@@ -257,21 +257,21 @@
 
           <!-- 按次 / 按图 / 按秒模式 -->
           <template v-else>
-            <div v-if="requestIntervals(row.model).length" class="flex flex-wrap items-center gap-1.5">
+            <div v-if="row.requestIntervals.length" class="flex flex-wrap items-center gap-1.5">
               <span
-                v-for="(iv, idx) in requestIntervals(row.model)"
+                v-for="(iv, idx) in row.requestIntervals"
                 :key="idx"
                 class="inline-flex items-center gap-1 rounded-md bg-default/80 px-2 py-0.5 font-mono text-xs text-highlighted"
               >
                 <span class="font-sans text-dimmed">{{ tierLabel(iv) }}</span>
-                {{ paidRequestPrice(row.model, iv.per_request_price) }}<span class="font-sans text-dimmed">{{ perUnitSuffix(row.model) }}</span>
+                {{ paidRequestPrice(row.model, iv.per_request_price) }}<span class="font-sans text-dimmed">{{ row.perUnitSuffix }}</span>
               </span>
             </div>
             <div v-else-if="row.model.pricing?.per_request_price != null" class="flex items-baseline gap-1">
               <span class="font-mono text-sm font-semibold text-highlighted">
                 {{ paidRequestPrice(row.model, row.model.pricing.per_request_price) }}
               </span>
-              <span class="text-xs text-dimmed">{{ perUnitSuffix(row.model) }}</span>
+              <span class="text-xs text-dimmed">{{ row.perUnitSuffix }}</span>
             </div>
             <span v-else class="text-xs text-dimmed">-</span>
           </template>
@@ -279,16 +279,16 @@
 
         <!-- 官方参考价区（仅在有同口径官方价时展示） -->
         <div
-          v-if="hasMobileOfficialPricing(row.model)"
+          v-if="row.hasMobileOfficialPricing"
           class="rounded-xl bg-elevated/55 px-3 py-2 text-xs text-muted space-y-1.5"
           data-testid="plaza-mobile-official"
         >
           <div class="flex items-baseline justify-between gap-2 text-[11px] text-dimmed">
             <span class="font-medium">{{ t('modelPlaza.table.officialPrice') }}</span>
-            <span v-if="billingMode(row.model) === BILLING_MODE_TOKEN">{{ unitPerMillionLabel(officialCurrency(row.model)) }}</span>
+            <span v-if="row.billingMode === BILLING_MODE_TOKEN">{{ unitPerMillionLabel(row.officialCurrency) }}</span>
           </div>
 
-          <template v-if="billingMode(row.model) === BILLING_MODE_TOKEN && row.model.official_pricing">
+          <template v-if="row.billingMode === BILLING_MODE_TOKEN && row.model.official_pricing">
             <div v-if="row.officialIntervals.length" class="space-y-1.5">
               <div
                 v-for="(iv, idx) in row.officialIntervals"
@@ -323,7 +323,7 @@
                 </div>
               </div>
               <div
-                v-if="!row.hasOfficialTierCache && hasOfficialCache(row.model.official_pricing)"
+                v-if="!row.hasOfficialTierCache && row.hasOfficialCache"
                 class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-0.5 font-mono text-[11px]"
               >
                 <span class="whitespace-nowrap">
@@ -344,7 +344,7 @@
             <div v-else class="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs">
               <span class="whitespace-nowrap"><span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.input') }}</span>{{ official(row.model, row.model.official_pricing.input_price) }}</span>
               <span class="whitespace-nowrap"><span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.output') }}</span>{{ official(row.model, row.model.official_pricing.output_price) }}</span>
-              <template v-if="hasOfficialCache(row.model.official_pricing)">
+              <template v-if="row.hasOfficialCache">
                 <span class="whitespace-nowrap">
                   <span class="mr-1 font-sans text-dimmed">{{ t('modelPlaza.table.cacheWrite') }}</span>{{ official(row.model, row.model.official_pricing.cache_write_price) }}
                 </span>
@@ -365,7 +365,7 @@
             <span class="font-mono text-xs font-medium text-default">
               {{ officialRequestPrice(row.model, row.model.official_pricing.per_request_price) }}
             </span>
-            <span class="text-[11px] text-dimmed">{{ perUnitSuffix(row.model) }}</span>
+            <span class="text-[11px] text-dimmed">{{ row.perUnitSuffix }}</span>
           </div>
         </div>
       </article>
@@ -437,19 +437,19 @@
           <td class="border-r border-muted py-3 pl-5 pr-4 align-middle">
             <div class="min-w-[228px] max-w-[320px]">
               <div class="flex flex-wrap items-center gap-1.5">
-                <template v-if="toolSpec(row.model)">
+                <template v-if="row.toolSpec">
                   <span
                     class="inline-flex items-center rounded bg-sky-500/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-sky-700 ring-1 ring-inset ring-sky-500/20 dark:bg-sky-400/15 dark:text-sky-300 dark:ring-sky-400/25"
                   >
-                    {{ toolSpec(row.model)!.method }}
+                    {{ row.toolSpec.method }}
                   </span>
                   <span class="font-mono text-[13px] font-semibold text-highlighted">
-                    {{ toolSpec(row.model)!.path }}
+                    {{ row.toolSpec.path }}
                   </span>
                   <span
                     class="rounded-md bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-default"
                   >
-                    {{ t(toolSpec(row.model)!.titleKey) }}
+                    {{ t(row.toolSpec.titleKey) }}
                   </span>
                 </template>
                 <span v-else class="wrap-anywhere font-medium leading-5 text-highlighted">{{ row.model.name }}</span>
@@ -463,10 +463,10 @@
                   {{ platformLabel(row.model.platform) }}
                 </span>
                 <span
-                  v-if="billingMode(row.model) !== BILLING_MODE_TOKEN"
+                  v-if="row.billingMode !== BILLING_MODE_TOKEN"
                   class="whitespace-nowrap rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted"
                 >
-                  {{ billingModeLabel(row.model) }}
+                  {{ row.billingModeLabel }}
                 </span>
                 <span
                   v-if="row.model.official_pricing?.custom"
@@ -491,7 +491,7 @@
                 </span>
               </div>
               <div
-                v-if="toolSpec(row.model)"
+                v-if="row.toolSpec"
                 class="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4 text-dimmed"
                 data-testid="plaza-tool-billing-label"
               >
@@ -500,7 +500,7 @@
               </div>
               <!-- 元数据:规格参数与能力芯片分节排布，单行紧凑无折断 -->
               <div
-                v-if="hasModelMetadata(row.model)"
+                v-if="row.hasModelMetadata"
                 class="mt-1.5 space-y-1 text-[11px] leading-4 text-muted"
               >
                 <div
@@ -517,11 +517,11 @@
                   </span>
                 </div>
                 <div
-                  v-if="capabilityChips(row.model).length || row.model.description"
+                  v-if="row.capabilityChips.length || row.model.description"
                   class="flex flex-wrap items-center gap-1.5"
                 >
                   <span
-                    v-for="chip in capabilityChips(row.model)"
+                    v-for="chip in row.capabilityChips"
                     :key="chip.key"
                     class="inline-flex whitespace-nowrap items-center rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted"
                   >
@@ -543,9 +543,9 @@
                 {{ row.model.description }}
               </p>
               <!-- 分时倍率:相同倍率的时段合并成一个芯片,价格列只展示标准价;高于标准价用玫红,低于用翠绿 -->
-              <div v-if="timeGroups(row.model).length" class="mt-1.5 flex flex-wrap gap-1">
+              <div v-if="row.timeGroups.length" class="mt-1.5 flex flex-wrap gap-1">
                 <span
-                  v-for="g in timeGroups(row.model)"
+                  v-for="g in row.timeGroups"
                   :key="g.multiplier"
                   :class="[
                     'inline-flex flex-wrap items-center gap-x-1 rounded-md px-1.5 py-0.5 text-xs font-medium leading-4',
@@ -564,7 +564,7 @@
           </td>
 
           <!-- token 计费:输入 / 输出 / 缓存(写/读),有阶梯时每档一行;长 TTL 缓存折到次行并与输入/输出等高对齐 -->
-          <template v-if="billingMode(row.model) === BILLING_MODE_TOKEN">
+          <template v-if="row.billingMode === BILLING_MODE_TOKEN">
             <td class="pz-cell px-3 py-3 align-middle font-mono font-semibold text-highlighted">
               <template v-if="row.paidIntervals.length">
                 <div
@@ -572,7 +572,7 @@
                   :key="idx"
                   :class="tierRowClass(row, idx, 'whitespace-nowrap text-xs leading-5')"
                 >
-                  <span class="mr-1.5 inline-block min-w-[3.25rem] font-sans font-normal text-dimmed" :title="tierHint(row.model)">{{ tierLabel(iv) }}</span>
+                  <span class="mr-1.5 inline-block min-w-[3.25rem] font-sans font-normal text-dimmed" :title="row.tierHint">{{ tierLabel(iv) }}</span>
                   {{ paidPerMillion(row.model, iv.input_price) }}
                 </div>
               </template>
@@ -584,7 +584,7 @@
                   v-for="(iv, idx) in row.paidIntervals"
                   :key="idx"
                   :class="tierRowClass(row, idx, 'whitespace-nowrap text-xs leading-5')"
-                  :title="tierHint(row.model)"
+                  :title="row.tierHint"
                 >
                   {{ paidPerMillion(row.model, iv.output_price) }}
                 </div>
@@ -597,7 +597,7 @@
                   v-for="(iv, idx) in row.paidIntervals"
                   :key="idx"
                   :class="tierRowClass(row, idx, 'font-mono text-xs leading-5 text-default')"
-                  :title="tierHint(row.model)"
+                  :title="row.tierHint"
                 >
                   <template v-if="hasIntervalCache(iv)">
                     <div class="whitespace-nowrap">
@@ -625,7 +625,7 @@
                 </div>
               </template>
               <div
-                v-else-if="hasCachePricing(row.model)"
+                v-else-if="row.hasCachePricing"
                 class="space-y-0.5 font-mono text-xs text-default"
               >
                 <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
@@ -653,31 +653,31 @@
           <template v-else>
             <td colspan="3" class="pz-cell px-3 py-3 align-middle">
               <div
-                v-if="requestIntervals(row.model).length"
+                v-if="row.requestIntervals.length"
                 class="flex flex-wrap items-center gap-1.5"
               >
                 <span
-                  v-for="(iv, idx) in requestIntervals(row.model)"
+                  v-for="(iv, idx) in row.requestIntervals"
                   :key="idx"
                   class="inline-flex items-center gap-1 rounded-md bg-muted px-2 py-0.5 font-mono text-xs text-default"
                 >
                   <span class="font-sans text-dimmed">{{ tierLabel(iv) }}</span>
                   {{ paidRequestPrice(row.model, iv.per_request_price)
-                  }}<span class="font-sans text-dimmed">{{ perUnitSuffix(row.model) }}</span>
+                  }}<span class="font-sans text-dimmed">{{ row.perUnitSuffix }}</span>
                 </span>
               </div>
               <template v-else-if="row.model.pricing?.per_request_price != null">
                 <span class="font-mono font-semibold text-highlighted">
                   {{ paidRequestPrice(row.model, row.model.pricing.per_request_price) }}
                 </span>
-                <span class="ml-1 text-xs text-dimmed">{{ perUnitSuffix(row.model) }}</span>
+                <span class="ml-1 text-xs text-dimmed">{{ row.perUnitSuffix }}</span>
               </template>
               <span v-else class="text-dimmed">-</span>
             </td>
           </template>
 
           <!-- 官方价格(参考价,不乘倍率;token 行拆三列,非 token 行合并一格展示同单位官方价或单个 -) -->
-          <template v-if="billingMode(row.model) === BILLING_MODE_TOKEN">
+          <template v-if="row.billingMode === BILLING_MODE_TOKEN">
             <td
               class="border-l border-muted px-3 py-3 align-middle font-mono text-xs text-muted"
             >
@@ -740,7 +740,7 @@
                 </div>
               </template>
               <div
-                v-else-if="row.model.official_pricing && hasOfficialCache(row.model.official_pricing)"
+                v-else-if="row.model.official_pricing && row.hasOfficialCache"
                 class="space-y-0.5 font-mono text-xs text-muted"
               >
                 <div class="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
@@ -773,7 +773,7 @@
                 <span class="font-mono text-xs font-medium text-muted">
                   {{ officialRequestPrice(row.model, row.model.official_pricing.per_request_price) }}
                 </span>
-                <span class="ml-1 text-xs text-dimmed">{{ perUnitSuffix(row.model) }}</span>
+                <span class="ml-1 text-xs text-dimmed">{{ row.perUnitSuffix }}</span>
               </template>
               <span v-else class="font-mono text-xs text-dimmed">-</span>
             </td>
@@ -784,9 +784,9 @@
             class="whitespace-nowrap border-l border-muted py-3 pl-3 pr-5 text-right align-middle font-mono text-xs"
           >
             <span
-              v-if="usesIndependentMediaRate(row.model)"
+              v-if="row.usesIndependentMediaRate"
               class="font-bold text-default"
-              >{{ requestRate(row.model) }}x</span
+              >{{ row.requestRate }}x</span
             >
             <template v-else-if="hasCustomRate">
               <span class="mr-1 text-dimmed line-through">{{ rateMultiplier }}x</span>
@@ -1080,10 +1080,6 @@ function officialRequestPrice(m: PlazaModel, value: number | null | undefined): 
   return formatScaled(value, 1, MIN_DECIMALS, officialCurrency(m))
 }
 
-function toolSpec(m: PlazaModel) {
-  return getDeepSeekToolSpec(m.name)
-}
-
 function hasMobileOfficialPricing(m: PlazaModel): boolean {
   if (!m.official_pricing) return false
   if (billingMode(m) === BILLING_MODE_TOKEN) return true
@@ -1190,6 +1186,22 @@ function hasTierCachePricing(intervals: UserPricingInterval[]): boolean {
 interface PlazaModelRow {
   key: string
   model: PlazaModel
+  toolSpec: ReturnType<typeof getDeepSeekToolSpec>
+  billingMode: BillingMode
+  billingModeLabel: string
+  hasModelMetadata: boolean
+  capabilityChips: CapabilityChip[]
+  timeGroups: TimeGroup[]
+  paidCurrency: 'CNY' | 'USD'
+  officialCurrency: 'CNY' | 'USD'
+  hasCachePricing: boolean
+  hasOfficialCache: boolean
+  hasMobileOfficialPricing: boolean
+  usesIndependentMediaRate: boolean
+  requestRate: number
+  perUnitSuffix: string
+  tierHint: string
+  requestIntervals: UserPricingInterval[]
   paidIntervals: UserPricingInterval[]
   officialIntervals: UserPricingInterval[]
   hasPaidTierCache: boolean
@@ -1200,6 +1212,8 @@ interface PlazaModelRow {
 
 const sortedRows = computed<PlazaModelRow[]>(() =>
   sortedModels.value.map((model) => {
+    const spec = getDeepSeekToolSpec(model.name)
+    const mode = billingMode(model)
     const paidIvs = tokenIntervals(model)
     const offIvs = officialIntervals(model)
     const hasPaidTier = hasTierCachePricing(paidIvs)
@@ -1215,6 +1229,22 @@ const sortedRows = computed<PlazaModelRow[]>(() =>
     return {
       key: modelRowKey(model),
       model,
+      toolSpec: spec,
+      billingMode: mode,
+      billingModeLabel: billingModeLabel(model),
+      hasModelMetadata: hasModelMetadata(model),
+      capabilityChips: capabilityChips(model),
+      timeGroups: timeGroups(model),
+      paidCurrency: paidCurrency(model),
+      officialCurrency: officialCurrency(model),
+      hasCachePricing: hasCachePricing(model),
+      hasOfficialCache: Boolean(model.official_pricing && hasOfficialCache(model.official_pricing)),
+      hasMobileOfficialPricing: hasMobileOfficialPricing(model),
+      usesIndependentMediaRate: usesIndependentMediaRate(model),
+      requestRate: requestRate(model),
+      perUnitSuffix: perUnitSuffix(model),
+      tierHint: tierHint(model),
+      requestIntervals: requestIntervals(model),
       paidIntervals: paidIvs,
       officialIntervals: offIvs,
       hasPaidTierCache: hasPaidTier,

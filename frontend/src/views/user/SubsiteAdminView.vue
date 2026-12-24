@@ -198,7 +198,7 @@
         </PageToolbar>
 
         <!-- ==================== TAB 1: OVERVIEW & WALLET ==================== -->
-        <section v-show="activeTab === 'overview'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-overview">
+        <section v-if="mountedTabs.overview" v-show="activeTab === 'overview'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-overview">
           <!-- Actionable Domain Error Alert on Overview (available on initial load via overview.errored_domains_count) -->
           <UAlert
             v-if="effectiveErroredDomainsCount > 0"
@@ -560,7 +560,7 @@
         </section>
 
         <!-- ==================== TAB 2: DOMAINS & HTTPS ==================== -->
-        <section v-show="activeTab === 'domains'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-domains">
+        <section v-if="mountedTabs.domains" v-show="activeTab === 'domains'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-domains">
           <!-- Compact Domain Health Summary Strip -->
           <div
             v-if="domains.length > 0"
@@ -1926,7 +1926,7 @@
         </section>
 
         <!-- ==================== TAB 3: BRAND & ANNOUNCEMENTS ==================== -->
-        <section v-show="activeTab === 'brand'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-brand">
+        <section v-if="mountedTabs.brand" v-show="activeTab === 'brand'" class="space-y-4 sm:space-y-5" data-testid="subsite-panel-brand">
           <div class="surface-card space-y-4 p-4 sm:p-5">
             <div>
               <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.brand.title') }}</h2>
@@ -2129,7 +2129,7 @@
         </section>
 
         <!-- ==================== TAB 4: GROUP PRICING ==================== -->
-        <section v-show="activeTab === 'pricing'" class="space-y-5" data-testid="subsite-panel-pricing">
+        <section v-if="mountedTabs.pricing" v-show="activeTab === 'pricing'" class="space-y-5" data-testid="subsite-panel-pricing">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <UAlert
               class="min-w-0 flex-1"
@@ -2851,7 +2851,7 @@
         </section>
 
         <!-- ==================== TAB 5: DOWNSTREAM USERS ==================== -->
-        <section v-show="activeTab === 'users'" class="space-y-4" data-testid="subsite-panel-users">
+        <section v-if="mountedTabs.users" v-show="activeTab === 'users'" class="space-y-4" data-testid="subsite-panel-users">
           <div class="surface-card overflow-hidden">
             <div class="flex flex-col gap-2.5 border-b border-default p-4 sm:flex-row sm:flex-wrap sm:items-center">
               <SearchInput
@@ -6327,6 +6327,28 @@ const inlineDescHide = ref(false)
 const savingInlineDesc = ref(false)
 const ownerPricingStatusFilter = ref<OwnerPricingStatusFilter>('all')
 const ownerPricingSearch = ref('')
+const debouncedOwnerPricingSearch = ref('')
+const OWNER_PRICING_SEARCH_DEBOUNCE_MS = 150
+let ownerPricingSearchTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearOwnerPricingSearchTimer() {
+  if (ownerPricingSearchTimer !== null) {
+    clearTimeout(ownerPricingSearchTimer)
+    ownerPricingSearchTimer = null
+  }
+}
+
+watch(ownerPricingSearch, (val) => {
+  clearOwnerPricingSearchTimer()
+  if (val.trim() === '') {
+    debouncedOwnerPricingSearch.value = ''
+    return
+  }
+  ownerPricingSearchTimer = setTimeout(() => {
+    ownerPricingSearchTimer = null
+    debouncedOwnerPricingSearch.value = val
+  }, OWNER_PRICING_SEARCH_DEBOUNCE_MS)
+})
 const ownerPricingPlatformFilter = ref('')
 const ownerPricingSort = ref<OwnerPricingSortMode>('visible_first')
 const groupForm = reactive({
@@ -6528,7 +6550,7 @@ const hasActiveOwnerPricingFilter = computed(
 )
 
 const filteredGroups = computed(() => {
-  const q = ownerPricingSearch.value.trim().toLowerCase()
+  const q = debouncedOwnerPricingSearch.value.trim().toLowerCase()
   const platform = ownerPricingPlatformFilter.value
   const status = ownerPricingStatusFilter.value
 
@@ -6581,8 +6603,10 @@ const filteredGroups = computed(() => {
 })
 
 function resetOwnerPricingFilters() {
+  clearOwnerPricingSearchTimer()
   ownerPricingStatusFilter.value = 'all'
   ownerPricingSearch.value = ''
+  debouncedOwnerPricingSearch.value = ''
   ownerPricingPlatformFilter.value = ''
 }
 
@@ -8828,6 +8852,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   idleSubsiteUserModalsPrewarm.cancel()
+  clearOwnerPricingSearchTimer()
   if (copiedFieldTimer) {
     clearTimeout(copiedFieldTimer)
     copiedFieldTimer = null
