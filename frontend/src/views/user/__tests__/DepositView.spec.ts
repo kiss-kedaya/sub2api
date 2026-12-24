@@ -182,7 +182,7 @@ describe('user deposit network status', () => {
   const bscAddress = '0x' + '12'.repeat(20)
   const baseAddress = '0x' + '34'.repeat(20)
   const readStatus = (wrapper: ReturnType<typeof render>) =>
-    wrapper.get('.deposit-view__chain[aria-pressed="true"] .deposit-view__network-status').text()
+    wrapper.get('[data-testid="deposit-selected-network-status"] .deposit-view__network-status').text()
 
   function expectTransferActions(wrapper: ReturnType<typeof render>, address: string) {
     expect(wrapper.get('.deposit-view__address').text()).toBe(address)
@@ -264,16 +264,19 @@ describe('user deposit network status', () => {
     const wrapper = render()
     await flushPromises()
 
-    expect(wrapper.findAll('.deposit-view__network-status').map(badge => badge.text())).toEqual([
-      'deposit.networkStatus.available', 'deposit.networkStatus.paused',
-      'deposit.networkStatus.delayed', 'deposit.networkStatus.stalled',
-      'deposit.networkStatus.slow',
-    ])
-    expectTransferActions(wrapper, bscAddress)
+    expect(readStatus(wrapper)).toBe('deposit.networkStatus.available')
     const chains = wrapper.findAll('.deposit-view__chain')
+    // Healthy network chip stays clean (no repetitive badge); unhealthy chips surface concise micro-alerts.
+    expect(chains[0].find('[data-testid="deposit-chain-chip-alert"]').exists()).toBe(false)
+    expect(chains[1].get('[data-testid="deposit-chain-chip-alert"]').text()).toBe('deposit.networkChipAlert.paused')
+    expect(chains[2].get('[data-testid="deposit-chain-chip-alert"]').text()).toBe('deposit.networkChipAlert.delayed')
+    expect(chains[3].get('[data-testid="deposit-chain-chip-alert"]').text()).toBe('deposit.networkChipAlert.stalled')
+    expect(chains[4].get('[data-testid="deposit-chain-chip-alert"]').text()).toBe('deposit.networkChipAlert.slow')
+    expectTransferActions(wrapper, bscAddress)
     for (const [index, state] of [[1, 'paused'], [3, 'stalled']] as const) {
       await chains[index].trigger('click')
       expect(chains[index].attributes('aria-pressed')).toBe('true')
+      expect(readStatus(wrapper)).toBe('deposit.networkStatus.' + state)
       expect(wrapper.get('.deposit-view__network-notice').text()).toContain('deposit.networkStatusHint.' + state)
       expect(wrapper.find('.deposit-view__address').exists()).toBe(false)
       expect(wrapper.find('.deposit-view__copy').exists()).toBe(false)
@@ -287,11 +290,13 @@ describe('user deposit network status', () => {
     expect(chains[3].attributes('aria-pressed')).toBe('true')
 
     await chains[2].trigger('click')
+    expect(readStatus(wrapper)).toBe('deposit.networkStatus.delayed')
     expect(wrapper.get('.deposit-view__network-notice').text()).toContain('deposit.networkStatusHint.delayed')
     expectTransferActions(wrapper, '0x' + '56'.repeat(20))
 
     // A slow network is a calm notice, not a blocked deposit.
     await chains[4].trigger('click')
+    expect(readStatus(wrapper)).toBe('deposit.networkStatus.slow')
     expect(wrapper.get('.deposit-view__network-notice').text()).toContain('deposit.networkStatusHint.slow')
     expectTransferActions(wrapper, '0x' + '90'.repeat(20))
   })
@@ -390,7 +395,7 @@ describe('user deposit network status', () => {
     expect(wrapper.find('.deposit-view__address-block').exists()).toBe(state === 'unknown')
   })
 
-  it('shows the arrival estimate on the badge, under each network card and in the top notice', async () => {
+  it('shows the arrival estimate once on the selected-network status strip and in the top notice', async () => {
     mocks.getDepositInfo.mockResolvedValueOnce({
       enabled: true,
       chains: [
@@ -406,15 +411,26 @@ describe('user deposit network status', () => {
     const wrapper = render()
     await flushPromises()
 
-    const [bscCard, baseCard] = wrapper.findAll('.deposit-view__chain')
-    // 正常网络：徽标给「约 35 秒到账」，绝不出现「延迟」。
-    expect(bscCard.get('.deposit-view__network-status').text()).toContain('deposit.networkStatusDetail.availableEta')
-    expect(bscCard.get('.deposit-view__network-status').text()).toContain('deposit.eta.seconds')
-    expect(bscCard.get('.deposit-view__chain-eta').text()).toContain('deposit.eta.card')
-    expect(baseCard.get('.deposit-view__network-status').text()).toContain('deposit.networkStatusDetail.slowEta')
-    expect(baseCard.get('.deposit-view__chain-eta').text()).toContain('deposit.eta.card')
+    const [bscChip, baseChip] = wrapper.findAll('.deposit-view__chain')
+    // 正常网络芯片不重复铺「可充值/到账时间」，只在下方当前网络状态条展示一次。
+    expect(bscChip.find('[data-testid="deposit-chain-chip-alert"]').exists()).toBe(false)
+    expect(baseChip.get('[data-testid="deposit-chain-chip-alert"]').text()).toBe('deposit.networkChipAlert.slow')
+    expect(wrapper.findAll('.deposit-view__network-status')).toHaveLength(1)
+    expect(readStatus(wrapper)).toContain('deposit.networkStatusDetail.availableEta')
+    expect(readStatus(wrapper)).toContain('deposit.eta.seconds')
     expect(wrapper.get('.deposit-view__eta-notice').text()).toContain('deposit.eta.notice')
     expect(wrapper.find('.deposit-view__network-notice').exists()).toBe(false)
+
+    // 切换到较慢网络后，状态条切换为 slowEta 且仅保留网络较慢提示。
+    mocks.getDepositNetworkStatus.mockResolvedValueOnce([
+      { chain: 'bsc', status: 'available', eta_seconds: 35, expires_at: expiresSoon() },
+      { chain: 'base', status: 'slow', eta_seconds: 200, expires_at: expiresSoon() },
+    ])
+    await baseChip.trigger('click')
+    await flushPromises()
+    expect(readStatus(wrapper)).toContain('deposit.networkStatusDetail.slowEta')
+    expect(wrapper.find('.deposit-view__eta-notice').exists()).toBe(false)
+    expect(wrapper.get('.deposit-view__network-notice').text()).toContain('deposit.networkStatusHint.slow')
   })
 
   it('switches the copy to instant credit for an instant-credit network without stacking contradictory confirmation copy', async () => {
@@ -433,9 +449,9 @@ describe('user deposit network status', () => {
     const wrapper = render()
     await flushPromises()
 
-    const [bscCard, baseCard] = wrapper.findAll('.deposit-view__chain')
-    expect(bscCard.get('.deposit-view__network-status').text()).toContain('deposit.networkStatusDetail.availableInstant')
-    expect(bscCard.get('.deposit-view__chain-eta').text()).toContain('deposit.eta.cardInstant')
+    const [bscChip, baseChip] = wrapper.findAll('.deposit-view__chain')
+    expect(bscChip.find('[data-testid="deposit-chain-chip-alert"]').exists()).toBe(false)
+    expect(readStatus(wrapper)).toContain('deposit.networkStatusDetail.availableInstant')
     // 即时入账必须说清「失败会回滚」，且右侧到账说明只渲染唯一一条即时入账提示，绝不堆叠矛盾的「链上确认后自动入账」。
     expect(wrapper.get('.deposit-view__eta-notice').text()).toContain('deposit.instantCreditNotice')
     const instantCallout = wrapper.get('[data-testid="deposit-instant-credit-rule"]')
@@ -447,7 +463,7 @@ describe('user deposit network status', () => {
     expect(guideTextInstant).not.toContain('deposit.confirmationHint')
 
     // 切换到非即时入账网络后，只展示「链上确认后自动入账」并隐藏即时入账说明。
-    await baseCard.trigger('click')
+    await baseChip.trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="deposit-instant-credit-rule"]').exists()).toBe(false)
     const confirmCallout = wrapper.get('[data-testid="deposit-confirmation-rule"]')
@@ -472,7 +488,7 @@ describe('user deposit network status', () => {
 
     expect(readStatus(wrapper)).toBe('deposit.networkStatus.unknown')
     // deposit-info 里还有 eta/instant_credit，但状态过期就不能拿来当结论。
-    expect(wrapper.find('.deposit-view__chain-eta').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="deposit-chain-chip-alert"]').exists()).toBe(false)
     expect(wrapper.find('.deposit-view__eta-notice').exists()).toBe(false)
     expect(wrapper.find('.deposit-view__network-notice').exists()).toBe(false)
     expectTransferActions(wrapper, bscAddress)
@@ -2112,5 +2128,102 @@ describe('user deposit instant balance refresh, adaptive polling and self-servic
     // History row links directly to Solscan with preserved Base58 signature and does not double-toast
     expect(wrapper.get('a.deposit-view__hash').attributes('href')).toBe(`https://solscan.io/tx/${solanaSig}`)
     expect(mocks.showSuccess).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('compact shared-address EVM rail and single-line rate source note', () => {
+  const sharedEvm = '0x' + 'ab'.repeat(20)
+  const solanaAddr = 'So1anaDemoDepositAddr11111111111111111111111'
+  const expiresSoon = () => new Date(Date.now() + 60_000).toISOString()
+
+  it('groups 4 shared-address EVM chains into one compact rail separated from Solana and annotates Section 02', async () => {
+    mocks.getDepositInfo.mockResolvedValueOnce({
+      enabled: true,
+      chains: [
+        { chain: 'bsc', address: sharedEvm, tokens: ['USDT', 'USDC', 'BNB'], instant_credit: true },
+        { chain: 'ethereum', address: sharedEvm.toUpperCase().replace('0X', '0x'), tokens: ['USDT', 'USDC', 'ETH'], instant_credit: true },
+        { chain: 'polygon', address: sharedEvm, tokens: ['USDT', 'USDC'], instant_credit: true },
+        { chain: 'plasma', address: sharedEvm, tokens: ['USDT'], instant_credit: true },
+        { chain: 'solana', address: solanaAddr, tokens: ['USDT', 'USDC', 'SOL'], instant_credit: true },
+      ],
+      rate: 6.62,
+      min_amount: 1,
+      max_amount: 10000,
+      rate_source: 'okx_c2c',
+      rate_updated_at: '2026-12-24T08:12:00Z',
+    })
+    mocks.getDepositNetworkStatus.mockResolvedValue([
+      { chain: 'bsc', status: 'available', eta_seconds: 15, expires_at: expiresSoon() },
+      { chain: 'ethereum', status: 'available', eta_seconds: 35, expires_at: expiresSoon() },
+      { chain: 'polygon', status: 'available', eta_seconds: 20, expires_at: expiresSoon() },
+      { chain: 'plasma', status: 'available', eta_seconds: 10, expires_at: expiresSoon() },
+      { chain: 'solana', status: 'available', eta_seconds: 10, expires_at: expiresSoon() },
+    ])
+
+    const wrapper = render()
+    await flushPromises()
+
+    // One cohesive shared EVM pill rail with 4 compact chips, plus standalone Solana chip outside
+    const rails = wrapper.findAll('[data-testid="deposit-shared-address-rail"]')
+    expect(rails).toHaveLength(1)
+    expect(rails[0].attributes('data-shared-evm')).toBe('true')
+    expect(rails[0].get('[data-testid="deposit-shared-rail-tag"]').text()).toContain('deposit.sharedAddressRailEvm')
+    expect(rails[0].findAll('.deposit-view__chain').map(c => c.text())).toEqual(['BSC', 'Ethereum', 'Polygon', 'Plasma'])
+
+    const allChips = wrapper.findAll('.deposit-view__chain')
+    expect(allChips.map(c => c.text())).toEqual(['BSC', 'Ethereum', 'Polygon', 'Plasma', 'Solana'])
+    expect(allChips[4].classes()).toContain('deposit-view__chain--standalone')
+    // Healthy chains never show redundant status badges on individual chips
+    expect(wrapper.findAll('[data-testid="deposit-chain-chip-alert"]')).toHaveLength(0)
+
+    // Selected-network full status badge renders exactly once below the rail
+    expect(wrapper.findAll('.deposit-view__network-status')).toHaveLength(1)
+    const statusStrip = wrapper.get('[data-testid="deposit-selected-network-status"]')
+    expect(statusStrip.text()).toContain('BSC (BEP20)')
+    expect(statusStrip.text()).toContain('deposit.networkStatusDetail.availableInstant')
+
+    // Section 02 shows which chains share this EVM address
+    const sharedNote = wrapper.get('[data-testid="deposit-shared-address-note"]')
+    expect(sharedNote.text()).toContain('deposit.sharedAddressNote')
+    expect(sharedNote.text()).toContain('BSC · Ethereum · Polygon · Plasma')
+
+    // Switching within EVM keeps shared note while updating explorer link and selected label
+    await allChips[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="deposit-selected-network-status"]').text()).toContain('Ethereum (ERC20)')
+    expect(wrapper.get('[data-testid="deposit-shared-address-note"]').text()).toContain('BSC · Ethereum · Polygon · Plasma')
+    expect(wrapper.get('[data-testid="deposit-address-explorer-link"]').attributes('href')).toContain('etherscan.io')
+
+    // Switching to distinct-address Solana hides the shared-address helper and shows Solana's address
+    await allChips[4].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="deposit-shared-address-note"]').exists()).toBe(false)
+    expect(wrapper.get('.deposit-view__address').text()).toBe(solanaAddr)
+    expect(wrapper.get('[data-testid="deposit-selected-network-status"]').text()).toContain('Solana')
+
+    // Rate source caption uses single-line nowrap class and NBSP timestamp to prevent orphan HH:mm wrap
+    const rateNote = wrapper.get('[data-testid="deposit-rate-source-note"]')
+    expect(rateNote.classes()).toContain('deposit-view__reference--nowrap')
+    expect(rateNote.text()).toContain('deposit.rateSourceOkxUpdated')
+    expect(rateNote.text()).toContain('\u00A0')
+  })
+
+  it('omits shared-address rail and Section 02 shared note when every network has a distinct address', async () => {
+    mocks.getDepositInfo.mockResolvedValueOnce({
+      enabled: true,
+      chains: [
+        { chain: 'bsc', address: '0x' + '11'.repeat(20), tokens: ['USDT'] },
+        { chain: 'solana', address: solanaAddr, tokens: ['USDT'] },
+      ],
+      rate: 6.7,
+      min_amount: 1,
+      max_amount: 0,
+    })
+    const wrapper = render()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="deposit-shared-address-rail"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="deposit-shared-address-note"]').exists()).toBe(false)
+    expect(wrapper.findAll('.deposit-view__chain--standalone')).toHaveLength(2)
   })
 })

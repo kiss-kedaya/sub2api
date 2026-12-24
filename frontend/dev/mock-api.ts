@@ -416,6 +416,7 @@ export function createMockApi(now = new Date()) {
     bsc: { USDT: '0x55d398326f99059ff775485246999027b3197955', USDC: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d' },
     ethereum: { USDT: '0xdac17f958d2ee523a2206206994597c13d831ec7', USDC: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
     polygon: { USDT: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', USDC: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359' },
+    plasma: { USDT: '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', USDC: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
     base: { USDC: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
   }
   const sharedMeta: Record<string, { conf: number; eta: number }> = {
@@ -423,12 +424,12 @@ export function createMockApi(now = new Date()) {
     plasma: { conf: 5, eta: 45 }, arbitrum: { conf: 5, eta: 40 }, base: { conf: 5, eta: 40 }, xlayer: { conf: 5, eta: 45 },
   }
   const demoCryptoConfig: CryptoConfig = {
-    enabled: true, chains: ['ethereum', 'bsc', 'polygon', 'solana'], rpc: {}, rpc_configured: ['ethereum', 'bsc', 'polygon', 'solana'],
-    sweep_global_threshold: 50, sweep_min_per_address: { ethereum: 10, bsc: 5, polygon: 5, solana: 5 },
-    gas_topup: { ethereum: 0.008, bsc: 0.002, polygon: 0.5 }, hot_wallet_evm: demoDepositAddress, hot_wallet_solana: demoSolanaHotAddress,
+    enabled: true, chains: ['bsc', 'ethereum', 'polygon', 'plasma', 'solana'], rpc: {}, rpc_configured: ['bsc', 'ethereum', 'polygon', 'plasma', 'solana'],
+    sweep_global_threshold: 50, sweep_min_per_address: { bsc: 5, ethereum: 10, polygon: 5, plasma: 5, solana: 5 },
+    gas_topup: { bsc: 0.002, ethereum: 0.008, polygon: 0.5, plasma: 0.01 }, hot_wallet_evm: demoDepositAddress, hot_wallet_solana: demoSolanaHotAddress,
     hot_index: 0, sweep_auto: false, auto_gas_on_deposit: true, sweep_concurrency: 4,
-    confirmations: { ethereum: 12, bsc: 3, polygon: 30, solana: 1 }, scan_range: { ethereum: 500, bsc: 1000, polygon: 1000 },
-    scan_concurrency: { ethereum: 2, bsc: 2, polygon: 2, solana: 2 }, scan_interval_seconds: 5, scan_interval_by_chain: { ethereum: 12 },
+    confirmations: { bsc: 3, ethereum: 12, polygon: 30, plasma: 5, solana: 1 }, scan_range: { bsc: 1000, ethereum: 500, polygon: 1000, plasma: 1000 },
+    scan_concurrency: { bsc: 2, ethereum: 2, polygon: 2, plasma: 2, solana: 2 }, scan_interval_seconds: 5, scan_interval_by_chain: { ethereum: 12 },
     observe_head_enabled: true, observe_head_interval_seconds: 5, recent_replay_interval_seconds: 20,
     recent_replay_window: 2000, recent_replay_batch_blocks: 500, get_logs_address_batch_size: 200,
     credited_recheck_interval_seconds: 60, provisional_recheck_interval_seconds: 10, credited_recheck_window_minutes: 60,
@@ -437,7 +438,7 @@ export function createMockApi(now = new Date()) {
     credit_rate_mode: 'okx_c2c', okx_c2c_price_url: '', binance_c2c_price_url: '', native_price_url: '',
     shared_address: {
       enabled: true,
-      chains: Object.fromEntries(['bsc', 'ethereum', 'polygon'].map(c => [c, { enabled: true, receive_address: demoSharedReceiveAddress, tokens: ['USDT', 'USDC'] }])),
+      chains: Object.fromEntries(['bsc', 'ethereum', 'polygon', 'plasma'].map(c => [c, { enabled: true, receive_address: demoSharedReceiveAddress, tokens: ['USDT', 'USDC'] }])),
       min_amount: 10, max_amount: 5000, order_ttl_minutes: 15, amount_step: '0.01',
       max_active_orders_per_user: 1, user_cooldown_seconds: 60, slot_reuse_cooldown_minutes: 15,
     },
@@ -2677,14 +2678,15 @@ export function createMockApi(now = new Date()) {
         // while legacy crypto endpoints return `{ data: ... }` because `admin/crypto.ts` reads `data.data`.
         if (path === '/api/v1/admin/crypto/chains/status') {
           const specs = [
-            { chain: 'ethereum', state: 'synced' as const, conf: 12, scanRange: 500, head: 21_480_120, cursor: 21_480_108, unscanned: 0, pct: 100, scanBpm: 18, headBpm: 5, eta: 0, stalled: 4, pending: 0, label: 'eth-primary#1', host: 'rpc-eth.example.test', latency: 42 },
             { chain: 'bsc', state: 'synced' as const, conf: 3, scanRange: 1000, head: 49_812_010, cursor: 49_812_007, unscanned: 0, pct: 100, scanBpm: 45, headBpm: 20, eta: 0, stalled: 2, pending: 1, label: 'bsc-primary#1', host: 'rpc-bsc.example.test', latency: 28 },
+            { chain: 'ethereum', state: 'synced' as const, conf: 12, scanRange: 500, head: 21_480_120, cursor: 21_480_108, unscanned: 0, pct: 100, scanBpm: 18, headBpm: 5, eta: 0, stalled: 4, pending: 0, label: 'eth-primary#1', host: 'rpc-eth.example.test', latency: 42 },
             { chain: 'polygon', state: 'catching_up' as const, conf: 30, scanRange: 1000, head: 64_120_500, cursor: 64_120_350, unscanned: 120, pct: 99.2, scanBpm: 60, headBpm: 30, eta: 180, stalled: 6, pending: 0, label: 'polygon-primary#1', host: 'rpc-polygon.example.test', latency: 65 },
+            { chain: 'plasma', state: 'synced' as const, conf: 5, scanRange: 1000, head: 18_340_900, cursor: 18_340_895, unscanned: 0, pct: 100, scanBpm: 80, headBpm: 60, eta: 0, stalled: 2, pending: 0, label: 'plasma-primary#1', host: 'rpc-plasma.example.test', latency: 31 },
             { chain: 'solana', state: 'synced' as const, conf: 1, scanRange: 0, head: 320_450_120, cursor: 320_450_119, unscanned: 0, pct: 100, scanBpm: 150, headBpm: 150, eta: 0, stalled: 3, pending: 0, label: 'solana-primary#1', host: 'rpc-solana.example.test', latency: 54 },
           ]
           const report: ChainStatusReport = {
             generated_at: data.now,
-            summary: { enabled: 4, lagging: 0, stalled: 0, error: 0 },
+            summary: { enabled: 5, lagging: 0, stalled: 0, error: 0 },
             chains: specs.map((s) => ({
               chain: s.chain, enabled: true, state: s.state, confirmations: s.conf, scan_range: s.scanRange,
               head: s.head, confirmed_head: s.head - s.conf, cursor: s.cursor, unscanned: s.unscanned,
@@ -3588,9 +3590,10 @@ export function createMockApi(now = new Date()) {
           return { data: {
             enabled: hdActive || sharedActive, hd_enabled: hdActive,
             chains: hdActive ? [
-              { chain: 'ethereum', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'ETH'], assets: [{ symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3210.12' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'bsc', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'BNB'], instant_credit: true, assets: [{ symbol: 'BNB', native: true, market_priced: true, rate: null, reference_price_usd: '640.5' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
+              { chain: 'ethereum', address: demoDepositAddress, tokens: ['USDT', 'USDC', 'ETH'], assets: [{ symbol: 'ETH', native: true, market_priced: true, rate: null, reference_price_usd: '3210.12' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'polygon', address: demoDepositAddress, tokens: ['USDT', 'USDC'], assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
+              { chain: 'plasma', address: demoDepositAddress, tokens: ['USDT', 'USDC'], instant_credit: true, assets: [{ symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] },
               { chain: 'solana', address: demoSolanaDepositAddress, tokens: ['USDT', 'USDC', 'SOL'], assets: [{ symbol: 'SOL', native: true, market_priced: true, rate: null, reference_price_usd: '185.40' }, { symbol: 'USDT', native: false, ...stable }, { symbol: 'USDC', native: false, ...stable }] }
             ] : [],
             shared_address: {
@@ -3628,7 +3631,7 @@ export function createMockApi(now = new Date()) {
           const observed_at = new Date(baseMs - 30_000).toISOString()
           const expires_at = new Date(baseMs + 5 * MIN_MS).toISOString()
           const networks: DepositNetworkStatus[] = (
-            [['ethereum', 'available', 90, 12, 12], ['bsc', 'available', 35, 3, 3], ['polygon', 'slow', 180, 48, 30], ['solana', 'available', 15, 2, 1]] as const
+            [['bsc', 'available', 35, 3, 3], ['ethereum', 'available', 90, 12, 12], ['polygon', 'slow', 180, 48, 30], ['plasma', 'available', 15, 2, 5], ['solana', 'available', 15, 2, 1]] as const
           ).map(([chain, status, eta_seconds, backlog_seconds, required_confirmations]) => ({
             chain, status, observed_at, expires_at, eta_seconds, backlog_seconds, required_confirmations,
           }))

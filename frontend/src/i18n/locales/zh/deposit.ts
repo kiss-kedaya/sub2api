@@ -16,6 +16,16 @@ export default {
       // 没有新鲜证据不等于出问题：只说明还在检测，不吓用户。
       unknown: '状态检测中',
     },
+    // 紧凑网络胶囊仅在降级/异常时显示短提示，正常网络只留状态圆点避免满屏重复。
+    networkChipAlert: {
+      slow: '较慢',
+      delayed: '延迟',
+      paused: '暂停',
+      stalled: '异常',
+    },
+    sharedAddressRailEvm: 'EVM 同址',
+    sharedAddressRailCount: '{n} 链同址',
+    sharedAddressNote: '{chains} 通用此地址',
     // 徽标上的到账时间。有预估时间时把时间拼进来，别让用户再去别处找。
     networkStatusDetail: {
       availableEta: '可充值 · 约 {time}到账',
@@ -57,8 +67,8 @@ export default {
     rateLabel: '入账汇率',
     rateBonusBadge: '含 +{percent}% 赠送',
     settlementBonusBadge: '充值加赠 +{percent}%',
-    rateSourceOkx: '币安 + 欧易 C2C 参考均价 · 每 10 分钟更新',
-    rateSourceOkxUpdated: '币安 + 欧易 C2C 参考均价 · 更新于 {time}',
+    rateSourceOkx: '币安/欧易 C2C 均价 · 10 分钟更新',
+    rateSourceOkxUpdated: '币安/欧易 C2C 均价 · {time} 更新',
     settlementOkxPending: '按入账时币安 + 欧易 C2C 各最低 5 档均价自动结算',
     balanceUnits: '余额单位',
     minLabel: '最小入账金额',

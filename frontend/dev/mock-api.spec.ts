@@ -385,20 +385,29 @@ describe('local demo API contracts', () => {
       expect(concurrency).toEqual({ queue_policy: { max_waiting: 8, timeout_seconds: 30 }, items: [] })
 
       // Legacy crypto { data: ... } envelope endpoints
+      const depositInfo = api.handle('GET', '/api/v1/crypto/deposit-info', query()) as {
+        data: { chains: Array<{ chain: string; address: string }>; rate_source?: string; rate_updated_at?: string }
+      }
+      expect(depositInfo.data.chains.map(c => c.chain)).toEqual(['bsc', 'ethereum', 'polygon', 'plasma', 'solana'])
+      expect(new Set(depositInfo.data.chains.slice(0, 4).map(c => c.address)).size).toBe(1)
+      expect(depositInfo.data.chains[4].address).not.toBe(depositInfo.data.chains[0].address)
+      expect(depositInfo.data.rate_source).toBe('okx_c2c')
+      expect(depositInfo.data.rate_updated_at).toBeTypeOf('string')
+
       const networkStatus = api.handle('GET', '/api/v1/crypto/deposit-network-status', query()) as { data: { networks: DepositNetworkStatus[] } }
-      expect(networkStatus.data.networks.map(n => n.chain)).toEqual(['ethereum', 'bsc', 'polygon', 'solana'])
+      expect(networkStatus.data.networks.map(n => n.chain)).toEqual(['bsc', 'ethereum', 'polygon', 'plasma', 'solana'])
       for (const row of networkStatus.data.networks) {
         expect(row.expires_at).toBeTypeOf('string')
         expect(Date.parse(row.expires_at!)).toBeGreaterThan(Date.now())
       }
 
       const chainReport = api.handle('GET', '/api/v1/admin/crypto/chains/status', query()) as { data: ChainStatusReport }
-      expect(chainReport.data.summary).toEqual({ enabled: 4, lagging: 0, stalled: 0, error: 0 })
-      expect(chainReport.data.chains.map(c => c.chain)).toEqual(['ethereum', 'bsc', 'polygon', 'solana'])
+      expect(chainReport.data.summary).toEqual({ enabled: 5, lagging: 0, stalled: 0, error: 0 })
+      expect(chainReport.data.chains.map(c => c.chain)).toEqual(['bsc', 'ethereum', 'polygon', 'plasma', 'solana'])
       expect(chainReport.data.chains.every(c => c.nodes.every(n => n.host.endsWith('.example.test')))).toBe(true)
 
       const cryptoCfg = api.handle('GET', '/api/v1/admin/crypto/config', query()) as { data: CryptoConfig }
-      expect(cryptoCfg.data).toMatchObject({ enabled: true, chains: ['ethereum', 'bsc', 'polygon', 'solana'], hot_index: 0 })
+      expect(cryptoCfg.data).toMatchObject({ enabled: true, chains: ['bsc', 'ethereum', 'polygon', 'plasma', 'solana'], hot_index: 0 })
       expect(api.handle('GET', '/api/v1/admin/crypto/addresses', query('page=1&page_size=50'))).toEqual({
         data: { items: [], total: 0, summary: { address_count: 0, deposit_count: 0, credited_total: 0, swept_total: 0 } },
       })
