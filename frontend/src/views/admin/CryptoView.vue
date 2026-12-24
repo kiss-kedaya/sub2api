@@ -1131,13 +1131,40 @@
               </template>
               <template #credited_total-cell="{ row }">{{ fmtAmount(row.original.credited_total) }}</template>
               <template #swept_total-cell="{ row }">{{ fmtAmount(row.original.swept_total) }}</template>
+              <template #address_kind-cell="{ row }">
+                <div v-if="row.original.address_kind" class="flex flex-col items-start gap-0.5">
+                  <UBadge
+                    :color="row.original.address_kind === 'create2_forwarder' ? 'primary' : 'neutral'"
+                    variant="subtle"
+                    size="xs"
+                    :icon="row.original.address_kind === 'create2_forwarder' ? 'i-kubai-zap' : 'i-kubai-key-round'"
+                    :data-testid="`address-kind-badge-${row.original.id}`"
+                  >
+                    {{ addressKindLabel(row.original.address_kind) }}
+                  </UBadge>
+                  <span
+                    v-if="row.original.address_kind === 'create2_forwarder' && row.original.forwarder_hub"
+                    class="font-mono text-[11px] text-muted"
+                    :title="row.original.forwarder_hub"
+                    :data-testid="`address-forwarder-hub-${row.original.id}`"
+                  >
+                    {{ t('admin.crypto.addressForwarderHub', { hub: short(row.original.forwarder_hub) }) }}
+                  </span>
+                </div>
+                <span v-else class="text-xs text-muted">—</span>
+              </template>
               <template #status-cell="{ row }">
-                <UBadge :color="statusColor(row.original.status)" variant="subtle">{{ statusLabel(row.original.status) }}</UBadge>
+                <UBadge
+                  :color="statusColor(row.original.status)"
+                  variant="subtle"
+                  :icon="row.original.status === 'legacy' ? 'i-kubai-archive' : undefined"
+                  :data-testid="`address-status-badge-${row.original.id}`"
+                >{{ statusLabel(row.original.status) }}</UBadge>
               </template>
               <template #actions-cell="{ row }">
                 <div class="flex justify-end gap-1">
                   <UButton
-                    v-if="row.original.family === 'evm' || row.original.family === 'solana'"
+                    v-if="(row.original.family === 'evm' || row.original.family === 'solana') && row.original.address_kind !== 'create2_forwarder'"
                     color="neutral"
                     variant="ghost"
                     size="xs"
@@ -1296,7 +1323,9 @@
               <UTable v-if="sweepPlan.Entries?.length" :data="sweepPlan.Entries" :columns="planColumns" :ui="tableUi">
                 <template #Address-cell="{ row }"><span class="font-mono">{{ row.original.Address }}</span></template>
                 <template #owner-cell="{ row }"><CryptoOwnerCell :owner="ownerOf(row.original.Address)" /></template>
-                <template #AmountDecimal-cell="{ row }">{{ row.original.AmountDecimal.toFixed(2) }}</template>
+                <template #AmountDecimal-cell="{ row }">
+                  <span class="tabular-nums" data-testid="sweep-plan-amount">{{ formatSweepPlanAmount(row.original.AmountDecimal, row.original.Token) }}</span>
+                </template>
               </UTable>
             </section>
 
@@ -1536,6 +1565,7 @@ import { useAddressOwners } from '@/composables/useAddressOwners'
 import { useSweepRecords } from '@/composables/useSweepRecords'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { explorerTxURL } from '@/utils/cryptoExplorer'
+import { formatSweepPlanAmount } from '@/utils/cryptoSweepView'
 import { depositRevokeReasonCopy } from '@/utils/depositRevoke'
 import {
   getCryptoConfig,
@@ -1721,6 +1751,7 @@ const sortableAddressKeys = addressColumns.flatMap(col => col.key ? [col.key] : 
 const addressColumnLabel = (key: AddressSortKey) => t(addressColumns.find(col => col.key === key)?.label ?? key)
 const addressTableColumns = computed<TableColumn<DepositAddress>[]>(() => [
   ...addressColumns.map(col => ({ accessorKey: col.id, header: t(col.label) })),
+  { accessorKey: 'address_kind', header: t('admin.crypto.addressKind') },
   { accessorKey: 'status', header: t('common.status') },
   { id: 'actions', header: '', enableHiding: false }
 ])
@@ -2172,6 +2203,12 @@ function statusLabel(status: string): string {
     token_pending: 'admin.crypto.statusTokenPending', manual_review: 'admin.crypto.statusManualReview'
   }
   return labels[status] ? t(labels[status]) : status
+}
+
+function addressKindLabel(kind: string): string {
+  if (kind === 'create2_forwarder') return t('admin.crypto.addressKindCreate2')
+  if (kind === 'hd_eoa') return t('admin.crypto.addressKindHdEoa')
+  return kind
 }
 
 const depositNetworks = [

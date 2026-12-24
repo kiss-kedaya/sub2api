@@ -24,7 +24,7 @@
 相对上游，这里围绕生产级网关调度、计费、支付与安全能力持续维护：
 
 - **API Key 智能路由**：一把钥匙可绑定多个分组，按可用率、缓存命中、首字延迟、倍率与分组顺序综合评分选组并 1 小时粘性绑定；协议不匹配的账号自动跳过，不跨协议硬打。
-- **内置法币支付、电子发票与链上充值钱包**：支持 EasyPay（含相对 `payurl`/`qrcode`）、支付宝官方、微信支付官方（APIv3）、Stripe、Airwallex、EPUSDT、电子发票与多笔部分退款/返利原子回冲，以及主进程内置的链上加密货币充值与归集钱包（Mode 1 HD EOA + AES-256-GCM 密文 Vault / 可选 SLIP-39 Shamir 2-of-3 分片、Mode 2 共享地址订单制，以及可选的 **Mode 3 EVM CREATE2 无私钥自动归集合约**——纯 Gas 7×24 自动归集且资金在字节码层永久锁死至冷钱包 `immutable TREASURY`）。见 [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md)、[Mode 3 实战手册](docs/CRYPTO_MODE3_FORWARDER_CN.md) 与 [contracts/evm-forwarder/](contracts/evm-forwarder/)。
+- **内置法币支付、电子发票与链上充值钱包**：支持 EasyPay（含相对 `payurl`/`qrcode`）、支付宝官方、微信支付官方（APIv3）、Stripe、Airwallex、EPUSDT、电子发票与多笔部分退款/返利原子回冲，以及主进程内置的链上加密货币充值与归集钱包（Mode 1 HD EOA + AES-256-GCM 密文 Vault / 可选 SLIP-39 Shamir 2-of-3 分片、Mode 2 共享地址订单制，以及可选的 **Mode 3 EVM CREATE2 无私钥自动归集合约**——提供 **v1 不可变极简版** 与 **v2 UUPS 可升级 + 48 小时时间锁版**，纯 Gas 7×24 自动归集，v2 支持跨未来逻辑升级与冷钱包轮换而用户充值地址永久不变）。见 [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md)、[Mode 3 实战手册](docs/CRYPTO_MODE3_FORWARDER_CN.md) 与 [contracts/evm-forwarder/](contracts/evm-forwarder/)。
 - **多租户白标分站与团队协作**：支持自定义域名 CNAME 接入与零痕迹白标隔离、分站自营账号/分组、独立定价与分组自定义排序、赠金钱包、分站发票及站长提现（USDT / 支付宝），并支持团队共享钱包与团队 API Key。
 - **多平台计费与模型广场**：覆盖 Anthropic（OAuth / Setup Token / API Key）、OpenAI（API Key / OAuth、Fast/UltraFast 档位倍率与长上下文阶梯价）、Gemini、Antigravity、Grok、DeepSeek（含 `/v1/tools/{search,fetch,ocr,asr,tts}` 按次工具计费与独立工具倍率），支持按次/按秒视频定价、零输出上游计费诊断与按账号可配撤单策略（`bill_after_accepted` / `waive_always` / `bill_always`），以及模型广场比价展示。
 - **安全与权限体系**：支持 TOTP 与 Passkey（WebAuthn）双因素认证、5 分钟 2FA 授权、敏感管理路由 step-up 二次验证、受限管理员密钥（`adm_sc_`，见 [docs/admin-api-keys.md](docs/admin-api-keys.md)）、个人 API 密钥（`uak_`）、凭据静态落库 AES-256-GCM 加密、上游报错推广/联系方式零分配自动脱敏、用户可配的创建 Key 身份验证开关与浏览器端密文封存、14 天滑动续期会话、操作审计日志、IP 风控，以及 `GET /v1/sub2api/account` Key 查余额与当日用量接口。
@@ -191,19 +191,22 @@ underscores_in_headers on;
 
 `RUN_MODE=simple` 会藏掉 SaaS 计费界面。生产环境还要设 `SIMPLE_MODE_CONFIRM=true`。
 
-## 链上充值模式 3（CREATE2 无私钥自动归集）
+## 链上充值模式 3（CREATE2 无私钥自动归集 · v1 不可变 / v2 UUPS 可升级）
 
 面向 EVM 链的可选归集架构（默认关闭，不替代 Mode 1 HD EOA、Mode 2 共享地址或 Solana 路径）：每个用户获得一个无私钥、零存储槽的确定性 `CREATE2` 极简转发子合约（全启用 EVM 链同址），由纯 Gas `Operator` 7×24 自动归集，**即使服务器与数据库同时被攻破也偷不走资金**。
 
+- **两代合约形态**：
+  - **v1（完全不可变极简版）**：`KedayaDepositHub` 与 `KedayaDepositReceiver` 在字节码层永久写死 `immutable TREASURY`，无任何升级入口；后续更换冷钱包需部署新 Hub 并通过 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 平滑排空旧 Hub。
+  - **v2（UUPS 可升级 + 用户地址永久不变版）**：`KedayaDepositHubProxy`（零外部依赖极简 ERC-1967 代理）+ `KedayaDepositHubV2`（UUPS + ERC-7201 命名空间存储）+ `KedayaDepositReceiverV2`（**零构造参数**，归集时动态读取 `HUB.treasury()`）。未来无论如何升级 Hub 逻辑或轮换冷钱包金库，**用户充值地址均永久不变**；所有高敏治理操作强制经过 **48 小时链上时间锁**（`scheduleTreasuryChange` / `scheduleUpgrade` / `scheduleGovernanceDelay` / `transferOwnership`），且 `OWNER` 与独立冷钱包 `TREASURY` 均拥有 **`onlyOwnerOrTreasury` 即时取消权**（`cancelTreasuryChange` / `cancelUpgrade` / `cancelGovernanceDelay` / `cancelOwnershipTransfer`），同时防服务器失守与管理员私钥被盗瞬时盗币。
 - **核心角色与权限隔离**：
-  - **`TREASURY`（冷钱包 / 多签金库）**：唯一收款终点，以 `immutable` 永久写死在 Hub 与每个子合约字节码中，且保有独立的暂停期自救权（`onlyOwnerOrTreasury`）。
-  - **`OWNER`（管理员冷钱包，建议与 `TREASURY` 分离）**：只管 `setOperator`、`setTokenAllowed`、`pause`、两步移交与应急救援，无法修改收款终点。
-  - **`KedayaDepositHub`（总控枢纽合约）**：全 EVM 链同址部署，校验白名单与 Operator 权限，并在首次归集时原地 `CREATE2` 部署用户子合约 `KedayaDepositReceiver`（无 `delegatecall`、`~60 gas` `receive()`、`flush*` 无收款人参数）。
-  - **`Operator`（纯 Gas 跑腿热钱包 `CRYPTO_FORWARDER_OPERATOR_KEY`）**：仅放独立 crypto worker 进程并只存少量主网 Gas 币，零资金控制权。
-- **纵深防线**：无私钥子合约 + `immutable TREASURY` + 全节点环境变量硬钉 `CRYPTO_FORWARDER_PIN_*`（防 DB 篡改）+ `$1.00` 归集硬下限与 Gas 占比/每日笔数熔断。
-- **快速部署流程**：准备冷 `TREASURY` / 冷 `OWNER` / 热 `Operator` → `forge build && forge test -vvv` → 多链同址执行 `script/Deploy.s.sol`（Chains 2..N 钉死 `EXPECTED_HUB_ADDRESS`）→ `OWNER` 执行 `setOperator` & `setTokenAllowed` → 写入 `CRYPTO_FORWARDER_PIN_*` 与 worker 专属 `CRYPTO_FORWARDER_OPERATOR_KEY` → 后台开启 Mode 3 并做独立 smoke salt 冒烟与 Sourcify 开源验证。
+  - **`TREASURY`（冷钱包 / 多签金库）**：唯一收款终点，保有独立暂停期自救权（`onlyOwnerOrTreasury`）及 v2 时间锁紧急取消权。
+  - **`OWNER`（管理员冷钱包，建议与 `TREASURY` 物理分离）**：控制 Operator 授权、代币白名单、暂停、两步移交、应急救援以及 v2 时间锁提案，无法绕过时间锁瞬时改道资金。
+  - **`KedayaDepositHub` / `KedayaDepositHubProxy`（总控枢纽合约）**：全 EVM 链同址部署，首次非零归集原地 `CREATE2` 部署 `KedayaDepositReceiver` / `KedayaDepositReceiverV2`（无 `delegatecall`、`~60 gas` `receive()`、`flush*` 无收款人参数）。
+  - **`Operator`（纯 Gas 跑腿热钱包 `CRYPTO_FORWARDER_OPERATOR_KEY`）**：仅放独立 crypto worker 进程并只存少量主网 Gas 币，零资金与治理控制权。
+- **纵深防线与三代地址零停机迁移**：无私钥子合约 + 全节点环境变量硬钉 `CRYPTO_FORWARDER_PIN_*`（防 DB 篡改）+ `$1.00` 归集硬下限与 Gas 占比/每日笔数熔断 + 管理端 v2 UUPS 与时间锁倒计时高危告警。通过 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 与 `auto_rotate_legacy=true` 可从 Mode 1 + Mode 3 v1 零停机迁移至 Mode 3 v2，完整保留 Mode 1 与 v1 `legacy` 旧址自动入账与归集，前台仅展示唯一激活的 v2 地址。
+- **快速部署流程**：准备冷 `TREASURY` / 冷 `OWNER` / 热 `Operator` → `forge build && forge test -vvv` → 多链同址部署 `script/DeployV2.s.sol`（推荐 v2）或 `script/Deploy.s.sol`（v1）→ `OWNER` 执行 `setOperator` & `setTokenAllowed` → 写入 `CRYPTO_FORWARDER_PIN_*` 与 worker 专属 `CRYPTO_FORWARDER_OPERATOR_KEY` → 后台开启 Mode 3 并做独立 smoke salt 冒烟与 Sourcify 开源验证。
 
-完整部署手册、常见疑问直解（含区块浏览器 Creator 显示说明与冷钱包轮换方案）与源码参考：
+完整实战手册（含 v1/v2 对比、三代零停机迁移、冷钱包时间锁操作手册与安全 FAQ）与源码参考：
 - 中文实战手册：[docs/CRYPTO_MODE3_FORWARDER_CN.md](docs/CRYPTO_MODE3_FORWARDER_CN.md)
 - English Guide：[docs/CRYPTO_MODE3_FORWARDER.md](docs/CRYPTO_MODE3_FORWARDER.md)
 - 合约源码与 ABI：[contracts/evm-forwarder/](contracts/evm-forwarder/)（[contracts/evm-forwarder/README.md](contracts/evm-forwarder/README.md)）

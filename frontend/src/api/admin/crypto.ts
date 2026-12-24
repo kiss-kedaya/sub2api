@@ -1,6 +1,7 @@
 import { apiClient } from '@/api/client'
 import type { CryptoGrant } from '@/composables/cryptoGrant'
 import type { SignerShardStatus } from '@/api/admin/cryptoSigner'
+import { isValidEvmAddress } from '@/utils/cryptoValidation'
 
 // Crypto deposit channel admin API. The channel is additive and gated by
 // the server-side config; the UI simply reflects what the API returns.
@@ -44,6 +45,7 @@ export interface EVMForwarderConfig {
   hub_addresses?: Record<string, string>
   allowed_tokens?: Record<string, string[]>
   retired_hubs?: EVMForwarderRetiredHub[]
+  retired_treasuries?: string[]
 }
 
 export interface EVMForwarderChainStatus {
@@ -56,6 +58,20 @@ export interface EVMForwarderChainStatus {
   on_chain_treasury?: string
   on_chain_init_code_hash?: string
   error?: string
+  // Mode 3 v2 UUPS & timelock governance metadata (omitted on v1 hubs / older backends).
+  hub_version?: number
+  implementation?: string
+  governance_delay_seconds?: number
+  pending_treasury?: string
+  treasury_effective_at?: number
+  pending_implementation?: string
+  upgrade_effective_at?: number
+  governance_delay_pending?: boolean
+  pending_governance_delay_seconds?: number
+  governance_delay_effective_at?: number
+  pending_owner?: string
+  ownership_effective_at?: number
+  timelock_warning?: string
 }
 
 export interface EVMForwarderStatus {
@@ -185,6 +201,8 @@ export interface DepositAddress {
   address: string
   status: string
   has_active_sibling?: boolean
+  address_kind?: EVMForwarderMode | string
+  forwarder_hub?: string
   credited_total: number
   swept_total: number
   deposit_count: number
@@ -797,6 +815,19 @@ const FORWARDER_CHAIN_STATUSES = new Set<EVMForwarderChainStatusState>([
   'rpc_error'
 ])
 
+function normalizeOptionalNonZeroAddress(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return isValidEvmAddress(trimmed) ? trimmed : undefined
+}
+
+function normalizeOptionalNonNegInt(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed) || parsed < 0) return undefined
+  return Math.trunc(parsed)
+}
+
 function normalizeForwarderChainStatus(raw: unknown): EVMForwarderChainStatus | null {
   if (!raw || typeof raw !== 'object') return null
   const item = raw as Record<string, unknown>
@@ -808,6 +839,43 @@ function normalizeForwarderChainStatus(raw: unknown): EVMForwarderChainStatus | 
   )
     ? (rawStatus as EVMForwarderChainStatusState)
     : 'unconfigured'
+  const rawHubVersion = normalizeOptionalNonNegInt(item.hub_version)
+  const hubVersion = rawHubVersion !== undefined && rawHubVersion >= 1 ? rawHubVersion : undefined
+  const implementation = normalizeOptionalNonZeroAddress(item.implementation)
+  const rawDelay = normalizeOptionalNonNegInt(item.governance_delay_seconds)
+  const governanceDelaySeconds =
+    rawDelay !== undefined ? rawDelay : hubVersion !== undefined && hubVersion >= 2 ? 0 : undefined
+  const pendingTreasury = normalizeOptionalNonZeroAddress(item.pending_treasury)
+  const rawTreasuryEffectiveAt = normalizeOptionalNonNegInt(item.treasury_effective_at)
+  const treasuryEffectiveAt =
+    pendingTreasury && rawTreasuryEffectiveAt !== undefined && rawTreasuryEffectiveAt > 0
+      ? rawTreasuryEffectiveAt
+      : undefined
+  const pendingImplementation = normalizeOptionalNonZeroAddress(item.pending_implementation)
+  const rawUpgradeEffectiveAt = normalizeOptionalNonNegInt(item.upgrade_effective_at)
+  const upgradeEffectiveAt =
+    pendingImplementation && rawUpgradeEffectiveAt !== undefined && rawUpgradeEffectiveAt > 0
+      ? rawUpgradeEffectiveAt
+      : undefined
+  const governanceDelayPending = item.governance_delay_pending === true
+  const rawPendingDelay = normalizeOptionalNonNegInt(item.pending_governance_delay_seconds)
+  const pendingGovernanceDelaySeconds = governanceDelayPending ? (rawPendingDelay ?? 0) : undefined
+  const rawDelayEffectiveAt = normalizeOptionalNonNegInt(item.governance_delay_effective_at)
+  const governanceDelayEffectiveAt =
+    governanceDelayPending && rawDelayEffectiveAt !== undefined && rawDelayEffectiveAt > 0
+      ? rawDelayEffectiveAt
+      : undefined
+  const pendingOwner = normalizeOptionalNonZeroAddress(item.pending_owner)
+  const rawOwnershipEffectiveAt = normalizeOptionalNonNegInt(item.ownership_effective_at)
+  const ownershipEffectiveAt =
+    pendingOwner && rawOwnershipEffectiveAt !== undefined && rawOwnershipEffectiveAt > 0
+      ? rawOwnershipEffectiveAt
+      : undefined
+  const timelockWarning =
+    typeof item.timelock_warning === 'string' && item.timelock_warning.trim()
+      ? item.timelock_warning.trim()
+      : undefined
+
   return {
     chain,
     hub_address: typeof item.hub_address === 'string' ? item.hub_address.trim() : '',
@@ -823,7 +891,24 @@ function normalizeForwarderChainStatus(raw: unknown): EVMForwarderChainStatus | 
       : {}),
     ...(typeof item.error === 'string' && item.error.trim()
       ? { error: item.error.trim() }
-      : {})
+      : {}),
+    ...(hubVersion !== undefined ? { hub_version: hubVersion } : {}),
+    ...(implementation ? { implementation } : {}),
+    ...(governanceDelaySeconds !== undefined ? { governance_delay_seconds: governanceDelaySeconds } : {}),
+    ...(pendingTreasury ? { pending_treasury: pendingTreasury } : {}),
+    ...(treasuryEffectiveAt !== undefined ? { treasury_effective_at: treasuryEffectiveAt } : {}),
+    ...(pendingImplementation ? { pending_implementation: pendingImplementation } : {}),
+    ...(upgradeEffectiveAt !== undefined ? { upgrade_effective_at: upgradeEffectiveAt } : {}),
+    ...(governanceDelayPending ? { governance_delay_pending: true } : {}),
+    ...(pendingGovernanceDelaySeconds !== undefined
+      ? { pending_governance_delay_seconds: pendingGovernanceDelaySeconds }
+      : {}),
+    ...(governanceDelayEffectiveAt !== undefined
+      ? { governance_delay_effective_at: governanceDelayEffectiveAt }
+      : {}),
+    ...(pendingOwner ? { pending_owner: pendingOwner } : {}),
+    ...(ownershipEffectiveAt !== undefined ? { ownership_effective_at: ownershipEffectiveAt } : {}),
+    ...(timelockWarning ? { timelock_warning: timelockWarning } : {})
   }
 }
 
