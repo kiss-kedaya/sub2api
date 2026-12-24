@@ -89,9 +89,10 @@
               <div class="h-5 w-40 animate-pulse rounded bg-elevated/60 motion-reduce:animate-none"></div>
               <div class="h-8 w-24 animate-pulse rounded bg-elevated/60 motion-reduce:animate-none"></div>
             </div>
-            <div class="grid grid-cols-2 gap-2">
-              <div v-for="i in 4" :key="i" class="h-14 animate-pulse rounded-md bg-elevated/60 motion-reduce:animate-none"></div>
+            <div class="flex flex-wrap items-center gap-2">
+              <div v-for="i in 5" :key="i" class="h-9 w-20 animate-pulse rounded-xl bg-elevated/60 motion-reduce:animate-none"></div>
             </div>
+            <div class="mt-2.5 h-5 w-48 animate-pulse rounded bg-elevated/60 motion-reduce:animate-none"></div>
             <div class="mt-5 h-40 animate-pulse rounded-md bg-elevated/60 motion-reduce:animate-none sm:h-48"></div>
             <div class="mt-4 h-10 animate-pulse rounded-md bg-elevated/60 motion-reduce:animate-none"></div>
           </section>
@@ -132,22 +133,81 @@
                 {{ t('deposit.refreshNetworkStatus') }}
               </UButton>
             </div>
-            <div class="deposit-view__chains" :aria-label="t('deposit.chain')">
-              <UButton v-for="c in chainOptions" :key="c.chain" color="neutral" variant="ghost" class="deposit-view__chain"
-                :class="{ 'deposit-view__chain--active': selectedChain === c.chain }"
-                :aria-pressed="selectedChain === c.chain" @click="selectChain(c.chain)">
-                <span class="flex flex-col items-start gap-[0.3rem] text-left">
-                  <span class="deposit-view__chain-head">
-                    <span class="deposit-view__network-dot" aria-hidden="true"></span>
-                    {{ c.label }}
-                    <UBadge class="deposit-view__network-status" size="xs" variant="subtle"
-                      :color="c.badge.color">
-                      {{ c.badge.text }}
-                    </UBadge>
+            <div class="deposit-view__chains" role="group" :aria-label="t('deposit.chain')">
+              <template v-for="group in chainGroups" :key="group.key">
+                <div
+                  v-if="group.shared"
+                  class="deposit-view__chain-rail"
+                  :class="{ 'deposit-view__chain-rail--active': group.chains.some(c => c.chain === selectedChain) }"
+                  :data-shared-evm="group.isEvm ? 'true' : 'false'"
+                  data-testid="deposit-shared-address-rail"
+                >
+                  <span class="deposit-view__chain-rail-tag" data-testid="deposit-shared-rail-tag">
+                    <UIcon name="i-kubai-layers" class="deposit-view__chain-rail-icon" aria-hidden="true" />
+                    <span>{{ group.isEvm ? t('deposit.sharedAddressRailEvm') : t('deposit.sharedAddressRailCount', { n: group.chains.length }) }}</span>
                   </span>
-                  <span v-if="c.eta" class="deposit-view__chain-eta">{{ c.eta }}</span>
-                </span>
-              </UButton>
+                  <button
+                    v-for="c in group.chains"
+                    :key="c.chain"
+                    type="button"
+                    class="deposit-view__chain deposit-view__chain--in-rail"
+                    :class="{ 'deposit-view__chain--active': selectedChain === c.chain }"
+                    :aria-pressed="selectedChain === c.chain"
+                    :data-chain="c.chain"
+                    :data-network-state="c.state"
+                    :title="c.label"
+                    @click="selectChain(c.chain)"
+                  >
+                    <span class="deposit-view__network-dot" :class="'deposit-view__network-dot--' + c.state" aria-hidden="true"></span>
+                    <span class="deposit-view__chain-name">{{ c.shortLabel }}</span>
+                    <span
+                      v-if="c.chipAlert"
+                      class="deposit-view__chip-alert"
+                      :class="'deposit-view__chip-alert--' + c.chipAlert.tone"
+                      data-testid="deposit-chain-chip-alert"
+                    >{{ c.chipAlert.text }}</span>
+                  </button>
+                </div>
+                <template v-else>
+                  <button
+                    v-for="c in group.chains"
+                    :key="c.chain"
+                    type="button"
+                    class="deposit-view__chain deposit-view__chain--standalone"
+                    :class="{ 'deposit-view__chain--active': selectedChain === c.chain }"
+                    :aria-pressed="selectedChain === c.chain"
+                    :data-chain="c.chain"
+                    :data-network-state="c.state"
+                    :title="c.label"
+                    @click="selectChain(c.chain)"
+                  >
+                    <span class="deposit-view__network-dot" :class="'deposit-view__network-dot--' + c.state" aria-hidden="true"></span>
+                    <span class="deposit-view__chain-name">{{ c.shortLabel }}</span>
+                    <span
+                      v-if="c.chipAlert"
+                      class="deposit-view__chip-alert"
+                      :class="'deposit-view__chip-alert--' + c.chipAlert.tone"
+                      data-testid="deposit-chain-chip-alert"
+                    >{{ c.chipAlert.text }}</span>
+                  </button>
+                </template>
+              </template>
+            </div>
+            <div
+              v-if="currentOption"
+              class="deposit-view__selected-status"
+              data-testid="deposit-selected-network-status"
+            >
+              <span class="deposit-view__selected-network-name">{{ currentOption.label }}</span>
+              <UBadge
+                class="deposit-view__network-status"
+                size="xs"
+                variant="subtle"
+                :color="currentOption.badge.color"
+                data-testid="deposit-selected-network-badge"
+              >
+                {{ currentOption.badge.text }}
+              </UBadge>
             </div>
             <div v-if="current && etaNotice" class="deposit-view__eta-notice rounded-lg" role="status">
               <span class="deposit-view__eta-mark" aria-hidden="true">i</span>
@@ -196,6 +256,14 @@
                     </a>
                   </div>
                   <code class="deposit-view__address rounded-md">{{ current.address }}</code>
+                  <div
+                    v-if="selectedSharedChainsSummary"
+                    class="deposit-view__shared-note"
+                    data-testid="deposit-shared-address-note"
+                  >
+                    <UIcon name="i-kubai-layers" class="deposit-view__shared-note-icon" aria-hidden="true" />
+                    <span>{{ t('deposit.sharedAddressNote', { chains: selectedSharedChainsSummary }) }}</span>
+                  </div>
                   <UButton class="deposit-view__copy justify-center" @click="copyAddress">
                     {{ copied ? t('deposit.copied') : t('deposit.copyAddress') }}
                   </UButton>
@@ -374,9 +442,9 @@
               <UIcon name="i-kubai-info" class="deposit-view__meta-icon" aria-hidden="true" />
               <p class="deposit-view__reference">{{ t('deposit.referencePrice', { price: '$' + referencePrice }) }}</p>
             </div>
-            <div v-else-if="!selectedMarketPriced && isOkxC2CRate && selectedFixedRate !== null" class="deposit-view__meta">
+            <div v-else-if="!selectedMarketPriced && isOkxC2CRate && selectedFixedRate !== null" class="deposit-view__meta deposit-view__meta--rate">
               <UIcon name="i-kubai-clock" class="deposit-view__meta-icon" aria-hidden="true" />
-              <p class="deposit-view__reference" data-testid="deposit-rate-source-note">{{ okxRateCaption }}</p>
+              <p class="deposit-view__reference deposit-view__reference--nowrap" :title="okxRateCaption" data-testid="deposit-rate-source-note">{{ okxRateCaption }}</p>
             </div>
             <div
               v-if="selectedInstantCredit"
@@ -587,8 +655,9 @@ import {
   type DepositStatusFilter, type DepositTimeRange,
 } from '@/utils/depositHistoryFilter'
 import {
-  cardEtaText, etaNoticeText, networkBadge, networkStateOf, parseEtaSeconds, pruneNetworkStatuses,
-  type DepositNetworkBadge,
+  compactChainLabel, etaNoticeText, formatCompactRateTime, groupChainsByAddress, networkBadge,
+  networkChipAlert, networkStateOf, parseEtaSeconds, pruneNetworkStatuses,
+  type DepositChainAddressGroup, type DepositChipAlert, type DepositNetworkBadge,
 } from '@/utils/depositNetwork'
 
 const SharedDepositCheckout = defineAsyncComponent(
@@ -1035,16 +1104,44 @@ function networkView(chain: string) {
 
 interface ChainOption {
   chain: string
+  address: string
   label: string
+  shortLabel: string
+  state: DepositNetworkState
   badge: DepositNetworkBadge
-  eta: string | null
+  chipAlert: DepositChipAlert | null
 }
 
-// One entry per network card: name, accuracy badge and the arrival estimate.
+// One compact selector chip per network: full badge + ETA live in the single
+// selected-network status strip below instead of repeating on every button.
 const chainOptions = computed<ChainOption[]>(() => (info.value?.chains ?? []).map(c => {
   const view = networkView(c.chain)
-  return { chain: c.chain, label: chainLabel(c.chain), badge: networkBadge(view, t), eta: cardEtaText(view, t) }
+  const label = chainLabel(c.chain)
+  return {
+    chain: c.chain,
+    address: c.address,
+    label,
+    shortLabel: compactChainLabel(c.chain, label),
+    state: view.state,
+    badge: networkBadge(view, t),
+    chipAlert: networkChipAlert(view.state, t),
+  }
 }))
+
+const chainGroups = computed<DepositChainAddressGroup<ChainOption>[]>(() =>
+  groupChainsByAddress(chainOptions.value)
+)
+
+const currentOption = computed<ChainOption | null>(() =>
+  chainOptions.value.find(c => c.chain === selectedChain.value) ?? null
+)
+
+const selectedSharedChainsSummary = computed(() => {
+  const group = chainGroups.value.find(
+    g => g.shared && g.chains.some(c => c.chain === selectedChain.value)
+  )
+  return group ? group.chains.map(c => c.shortLabel).join(' · ') : ''
+})
 
 const selectedNetworkState = computed(() => networkState(selectedChain.value))
 const selectedInstantCredit = computed(() => instantCredit(selectedChain.value))
@@ -1131,7 +1228,7 @@ const isOkxC2CRate = computed(() => info.value?.rate_source === 'okx_c2c')
 
 const okxRateCaption = computed(() => {
   const updatedAt = info.value?.rate_updated_at?.trim()
-  if (updatedAt) return t('deposit.rateSourceOkxUpdated', { time: formatRateTime(updatedAt) })
+  if (updatedAt) return t('deposit.rateSourceOkxUpdated', { time: formatCompactRateTime(updatedAt) })
   return t('deposit.rateSourceOkx')
 })
 
@@ -1329,14 +1426,6 @@ function formatTime(iso: string): string {
   if (!iso) return '—'
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString()
-}
-
-function formatRateTime(iso: string): string {
-  if (!iso) return '—'
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return '—'
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 // Credited amounts are exact balance units (0.01 USDT × 6.7 = 0.067). A
@@ -1833,24 +1922,37 @@ onUnmounted(() => {
 <style scoped>
 .deposit-view { width: 100%; max-width: 76rem; margin: 0 auto; padding: clamp(1rem, 2.4vw, 2rem); color: var(--signal-text, inherit); }
 .deposit-view__header { margin-bottom: 1.5rem; }
-.deposit-view__layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 1.25rem; align-items: start; }
+.deposit-view__layout { display: grid; grid-template-columns: minmax(0, 1fr) 19.5rem; gap: 1.25rem; align-items: start; }
 .deposit-view__funding, .deposit-view__guide { min-width: 0; border: 1px solid var(--ui-border); border-radius: 16px; padding: 1.5rem; background: var(--ui-bg); box-shadow: var(--app-shadow-card, 0 1px 2px rgba(10, 10, 10, 0.05)); }
 .deposit-view h2 { font-size: .9375rem; line-height: 1.5; font-weight: 650; }
-.deposit-view__section-head { display: flex; align-items: center; gap: .625rem; margin-bottom: 1rem; }
+.deposit-view__section-head { display: flex; align-items: center; gap: .625rem; margin-bottom: .75rem; }
 .deposit-view__section-head--network { flex-wrap: wrap; }
 .deposit-view__network-refresh { margin-inline-start: auto; }
-.deposit-view__section-head--address { padding-top: 1.25rem; margin-top: 1.5rem; border-top: 1px solid var(--signal-line, var(--ui-border)); }
+.deposit-view__section-head--address { padding-top: 1.125rem; margin-top: 1.25rem; border-top: 1px solid var(--signal-line, var(--ui-border)); }
 .deposit-view__step { color: var(--signal-muted, var(--ui-text-muted)); font: .75rem ui-monospace, monospace; }
-.deposit-view__chains { display: flex; flex-wrap: wrap; gap: .5rem; }
-.deposit-view__chain { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: .3rem; min-height: 2.5rem; padding: .55rem .875rem; border: 1px solid var(--ui-border-accented); border-radius: 12px; font-size: .8125rem; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), box-shadow .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.deposit-view__chains { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.deposit-view__chain-rail { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .2rem; max-width: 100%; padding: .2rem .25rem .2rem .55rem; border: 1px solid var(--ui-border); border-radius: 12px; background: color-mix(in oklab, var(--ui-bg-elevated) 72%, var(--ui-bg)); transition: border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.deposit-view__chain-rail--active { border-color: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 30%, var(--ui-border)); }
+.deposit-view__chain-rail-tag { display: inline-flex; align-items: center; gap: .25rem; padding-inline-end: .45rem; margin-inline-end: .15rem; border-inline-end: 1px solid var(--ui-border); color: var(--signal-muted, var(--ui-text-muted)); font-size: .6875rem; font-weight: 500; line-height: 1.2; white-space: nowrap; }
+.deposit-view__chain-rail-icon { width: .75rem; height: .75rem; flex-shrink: 0; opacity: .78; }
+.deposit-view__chain { display: inline-flex; align-items: center; justify-content: center; gap: .375rem; min-height: 2.125rem; padding: 0 .6875rem; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ui-text-toned); font-size: .8125rem; font-weight: 500; line-height: 1.2; white-space: nowrap; cursor: pointer; transition: border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), box-shadow .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__chain:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 2px; }
-.deposit-view__chain--active { border-color: var(--signal-accent, var(--ui-primary)); background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 7%, var(--ui-bg)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 40%, transparent); font-weight: 600; }
-.deposit-view__chain-head { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-/* 每个网络卡片下的到账预估，跟着徽标一起回答「多久到」。 */
-.deposit-view__chain-eta { color: var(--signal-muted, var(--ui-text-muted)); font-size: .6875rem; font-weight: 400; line-height: 1.4; }
-.deposit-view__network-dot { width: .375rem; height: .375rem; flex-shrink: 0; border-radius: 50%; background: var(--signal-muted, var(--ui-text-muted)); }
-.deposit-view__chain--active .deposit-view__network-dot { background: var(--signal-accent, var(--ui-primary)); }
-.deposit-view__eta-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .75rem 1rem; margin-top: .75rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 26%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); font-size: .75rem; line-height: 1.7; }
+.deposit-view__chain--in-rail.deposit-view__chain--active { border-color: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 50%, var(--ui-border)); background: var(--ui-bg); color: var(--ui-text-highlighted); box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), inset 0 0 0 1px color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 20%, transparent); font-weight: 600; }
+.deposit-view__chain--standalone { min-height: 2.5rem; padding: 0 .8125rem; border-color: var(--ui-border-accented); border-radius: 12px; background: var(--ui-bg); }
+.deposit-view__chain--standalone.deposit-view__chain--active { border-color: var(--signal-accent, var(--ui-primary)); background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 8%, var(--ui-bg)); color: var(--ui-text-highlighted); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 32%, transparent); font-weight: 600; }
+.deposit-view__chain-name { line-height: 1.2; }
+.deposit-view__network-dot { width: .4375rem; height: .4375rem; flex-shrink: 0; border-radius: 50%; background: var(--signal-muted, var(--ui-text-dimmed)); }
+.deposit-view__network-dot--available { background: var(--app-amount-positive, #10b981); }
+.deposit-view__network-dot--slow, .deposit-view__network-dot--delayed { background: #d97706; }
+.deposit-view__network-dot--paused, .deposit-view__network-dot--stalled { background: var(--app-amount-reversal, #ef4444); }
+.deposit-view__chain--active .deposit-view__network-dot--available { box-shadow: 0 0 0 2.5px color-mix(in oklab, var(--app-amount-positive, #10b981) 22%, transparent); }
+.deposit-view__chip-alert { display: inline-flex; align-items: center; padding: .0625rem .35rem; border-radius: 999px; font-size: .625rem; font-weight: 600; line-height: 1.35; }
+.deposit-view__chip-alert--neutral { background: color-mix(in oklab, var(--ui-text-muted) 12%, transparent); color: var(--ui-text-toned); }
+.deposit-view__chip-alert--warning { background: color-mix(in oklab, #d97706 14%, transparent); color: #b45309; }
+.deposit-view__chip-alert--error { background: color-mix(in oklab, var(--app-amount-reversal, #dc2626) 12%, transparent); color: var(--app-amount-reversal, #dc2626); }
+.deposit-view__selected-status { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .625rem; }
+.deposit-view__selected-network-name { color: var(--ui-text-toned); font-size: .75rem; font-weight: 600; line-height: 1.4; }
+.deposit-view__eta-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .625rem .875rem; margin-top: .5rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 26%, transparent); border-radius: 12px; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 6%, transparent); font-size: .75rem; line-height: 1.55; }
 .deposit-view__eta-mark { display: grid; place-items: center; width: 1rem; height: 1rem; flex-shrink: 0; margin-top: .15rem; border: 1px solid var(--signal-accent, var(--ui-primary)); border-radius: 50%; color: var(--signal-accent, var(--ui-primary)); font-size: .6875rem; font-weight: 700; }
 .deposit-view__assets { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .deposit-view__asset { display: inline-flex; align-items: center; justify-content: center; min-height: 2.25rem; padding: .45rem .75rem; border: 1px solid var(--ui-border); border-radius: 10px; font-size: .8125rem; transition: transform var(--cb-t-fast, 140ms) var(--cb-ease-press, cubic-bezier(0.3, 0, 0.2, 1)), border-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), box-shadow .15s var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
@@ -1867,6 +1969,8 @@ onUnmounted(() => {
 .deposit-view__address-explorer { display: inline-flex; align-items: center; gap: .2rem; color: var(--ui-primary); font-size: .75rem; font-weight: 500; text-decoration: none; transition: opacity 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .deposit-view__address-explorer:focus-visible { outline: 2px solid var(--signal-accent, var(--ui-primary)); outline-offset: 2px; border-radius: 4px; }
 .deposit-view__address { display: block; padding: .875rem; min-width: 0; border: 1px solid var(--ui-border); border-radius: 12px; background: var(--ui-bg-muted); font-size: .8125rem; line-height: 1.8; overflow-wrap: anywhere; user-select: all; }
+.deposit-view__shared-note { display: inline-flex; align-items: center; gap: .375rem; max-width: 100%; margin-top: .5rem; padding: .25rem .55rem; border: 1px solid color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 20%, var(--ui-border)); border-radius: 8px; background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 5%, var(--ui-bg-muted)); color: var(--ui-text-toned); font-size: .71875rem; font-weight: 500; line-height: 1.45; }
+.deposit-view__shared-note-icon { width: .8125rem; height: .8125rem; flex-shrink: 0; color: var(--signal-accent, var(--ui-primary)); }
 .deposit-view__copy { width: 100%; min-width: 8.5rem; min-height: 2.75rem; margin-top: .75rem; }
 .deposit-view__copy-status { margin-top: .75rem; font-size: .75rem; line-height: 1.7; color: var(--signal-muted, var(--ui-text-muted)); }
 .deposit-view__notice, .deposit-view__network-notice { display: flex; gap: .625rem; align-items: flex-start; padding: .875rem 1rem; margin-top: 1.5rem; border: 1px solid #d9770638; border-radius: 12px; background: #d977060a; font-size: .75rem; line-height: 1.7; }
@@ -1880,8 +1984,11 @@ onUnmounted(() => {
 .deposit-view__terms dd.deposit-view__settlement { font-size: .9375rem; line-height: 1.5; font-weight: 600; }
 .deposit-view__terms dd .deposit-view__bonus-badge { display: flex; align-items: center; width: fit-content; margin-top: .375rem; padding: .15rem .55rem; border-radius: 999px; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 28%, transparent); background: color-mix(in oklab, var(--app-amount-positive) 12%, transparent); color: var(--app-amount-positive); font-size: .75rem; font-weight: 600; line-height: 1.4; }
 .deposit-view__meta { display: flex; align-items: flex-start; gap: .375rem; padding-top: .75rem; border-top: 1px solid var(--signal-line, var(--ui-border)); color: var(--signal-muted, var(--ui-text-muted)); }
+.deposit-view__meta--rate { align-items: center; min-width: 0; }
+.deposit-view__meta--rate .deposit-view__meta-icon { margin-top: 0; }
 .deposit-view__meta-icon { width: .8125rem; height: .8125rem; flex-shrink: 0; margin-top: .175rem; opacity: .78; }
 .deposit-view__reference { margin: 0; color: inherit; font-size: .71875rem; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.deposit-view__reference--nowrap { min-width: 0; flex: 1 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .deposit-view__credit-callout { display: flex; align-items: flex-start; gap: .625rem; margin-top: .875rem; padding: .875rem; border: 1px solid color-mix(in oklab, var(--app-amount-positive) 24%, var(--ui-border)); border-radius: 12px; background: color-mix(in oklab, var(--app-amount-positive) 7%, var(--ui-bg)); }
 .deposit-view__credit-icon { display: grid; place-items: center; width: 1.375rem; height: 1.375rem; flex-shrink: 0; margin-top: .05rem; border-radius: 8px; background: color-mix(in oklab, var(--app-amount-positive) 15%, transparent); color: var(--app-amount-positive); }
 .deposit-view__confirmation-dot { width: .4375rem; height: .4375rem; flex-shrink: 0; margin-top: .375rem; background: var(--app-amount-positive); border-radius: 50%; box-shadow: 0 0 0 3px color-mix(in oklab, var(--app-amount-positive) 18%, transparent); }
@@ -1950,13 +2057,16 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__section-head { gap: .5rem; margin-bottom: .625rem; }
   .deposit-view__section-head--address { padding-top: .875rem; margin-top: .875rem; }
   .deposit-view__funding:has(.deposit-view__assets) .deposit-view__section-head--address .deposit-view__token { display: none; }
-  .deposit-view__chains { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
-  .deposit-view__chain { padding: .5rem .625rem; font-size: .75rem; }
-  .deposit-view__chain:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .deposit-view__chains { display: flex; flex-wrap: wrap; gap: .45rem; }
+  .deposit-view__chain-rail { width: 100%; padding: .3rem; gap: .25rem; }
+  .deposit-view__chain-rail-tag { flex: 1 0 100%; padding: .05rem .35rem .25rem; margin: 0 0 .1rem; border-inline-end: 0; border-bottom: 1px solid var(--ui-border); }
+  .deposit-view__chain { min-height: 2.5rem; padding: 0 .625rem; font-size: .75rem; }
+  .deposit-view__chain--in-rail { flex: 1 1 auto; }
+  .deposit-view__chain--standalone { padding: 0 .875rem; }
+  .deposit-view__selected-status { margin-top: .5rem; }
   .deposit-view__eta-notice { padding: .5rem .75rem; margin-top: .5rem; line-height: 1.45; }
   .deposit-view__assets { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
   .deposit-view__asset { flex: 1 1 auto; padding: .45rem .625rem; font-size: .75rem; }
-  .deposit-view__chain,
   .deposit-view__asset,
   .deposit-view__network-refresh,
   .deposit-view__hash-copy { min-height: 2.75rem; }
@@ -1986,7 +2096,8 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
 }
 /* 触屏上 :hover 会「粘」在上一次点过的元素上；悬停反馈只在真有指针的设备生效。 */
 @media (hover: hover) and (pointer: fine) {
-  .deposit-view__chain:hover { background: var(--signal-accent-soft, color-mix(in oklab, var(--ui-primary) 8%, transparent)); }
+  .deposit-view__chain--in-rail:not(.deposit-view__chain--active):hover { background: color-mix(in oklab, var(--ui-bg) 65%, transparent); color: var(--ui-text-highlighted); }
+  .deposit-view__chain--standalone:not(.deposit-view__chain--active):hover { border-color: color-mix(in oklab, var(--ui-primary) 35%, var(--ui-border-accented)); background: var(--signal-accent-soft, color-mix(in oklab, var(--ui-primary) 8%, transparent)); color: var(--ui-text-highlighted); }
   .deposit-view__asset:hover { background: var(--signal-accent-soft, color-mix(in oklab, var(--ui-primary) 8%, transparent)); }
   .deposit-view__hash-row:hover { border-color: color-mix(in oklab, var(--ui-primary) 38%, var(--ui-border)); }
   .deposit-view__hash-row:hover .deposit-view__hash-ext { color: var(--ui-primary); }
@@ -1996,6 +2107,7 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
 }
 @media (prefers-reduced-motion: reduce) {
   .deposit-view__chain,
+  .deposit-view__chain-rail,
   .deposit-view__asset,
   .deposit-view__address-explorer,
   .deposit-view__hash-row,
@@ -2010,6 +2122,26 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
 html.dark .deposit-view__funding,
 html.dark .deposit-view__guide {
   box-shadow: var(--app-shadow-card);
+}
+
+html.dark .deposit-view__chain-rail {
+  background: color-mix(in oklab, var(--ui-bg-elevated) 88%, var(--ui-bg));
+}
+
+html.dark .deposit-view__chain--in-rail.deposit-view__chain--active {
+  background: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 16%, var(--ui-bg));
+  border-color: color-mix(in oklab, var(--signal-accent, var(--ui-primary)) 60%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+html.dark .deposit-view__network-dot--slow,
+html.dark .deposit-view__network-dot--delayed {
+  background: #fbcf68;
+}
+
+html.dark .deposit-view__chip-alert--warning {
+  background: rgb(251 207 104 / 0.14);
+  color: #fbcf68;
 }
 
 html.dark .deposit-view__pending {

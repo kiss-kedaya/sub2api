@@ -4,8 +4,9 @@ import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 import type { DepositNetworkStatus } from '@/api/crypto'
 import {
-  cardEtaText, etaNoticeText, formatEtaDuration, networkBadge, networkStateOf, parseEtaSeconds,
-  pruneNetworkStatuses,
+  cardEtaText, compactChainLabel, etaNoticeText, formatCompactRateTime, formatEtaDuration,
+  groupChainsByAddress, isEvmAddress, networkBadge, networkChipAlert, networkStateOf,
+  normalizeDepositAddress, parseEtaSeconds, pruneNetworkStatuses,
 } from '../depositNetwork'
 
 // The page renders real locale messages, so the mapping is checked against the
@@ -193,5 +194,93 @@ describe('deposit network status expiry', () => {
     const states = new Map(pruneNetworkStatuses([row()], now).rows.map(r => [r.chain, r]))
     expect(networkStateOf(states, 'bsc')).toBe('available')
     expect(networkStateOf(states, 'base')).toBe('unknown')
+  })
+})
+
+describe('shared-address chain grouping and compact chip helpers', () => {
+  it('normalizes EVM addresses case-insensitively while preserving Base58 case for Solana', () => {
+    const checksumEvm = '0xAbCdEf0123456789AbCdEf0123456789AbCdEf01'
+    const solanaAddr = 'So1anaDemoDepositAddr11111111111111111111111'
+    expect(isEvmAddress(checksumEvm)).toBe(true)
+    expect(isEvmAddress(solanaAddr)).toBe(false)
+    expect(normalizeDepositAddress(`  ${checksumEvm}  `)).toBe(checksumEvm.toLowerCase())
+    expect(normalizeDepositAddress(`  ${solanaAddr}  `)).toBe(solanaAddr)
+    expect(normalizeDepositAddress('   ')).toBe('')
+  })
+
+  it('groups shared-address EVM chains into one rail while separating distinct chains', () => {
+    const evmLower = '0x' + 'ab'.repeat(20)
+    const evmMixed = '0x' + 'Ab'.repeat(20)
+    const solAddr = 'So1anaDemoDepositAddr11111111111111111111111'
+
+    const groups = groupChainsByAddress([
+      { chain: 'bsc', address: evmLower },
+      { chain: 'ethereum', address: evmMixed },
+      { chain: 'solana', address: solAddr },
+      { chain: 'polygon', address: evmLower },
+      { chain: 'plasma', address: evmLower },
+    ])
+
+    expect(groups).toHaveLength(2)
+    expect(groups[0]).toMatchObject({
+      normalizedAddress: evmLower,
+      isEvm: true,
+      shared: true,
+    })
+    expect(groups[0].chains.map(c => c.chain)).toEqual(['bsc', 'ethereum', 'polygon', 'plasma'])
+    expect(groups[1]).toMatchObject({
+      normalizedAddress: solAddr,
+      isEvm: false,
+      shared: false,
+    })
+    expect(groups[1].chains.map(c => c.chain)).toEqual(['solana'])
+  })
+
+  it('never merges distinct addresses, case-differing Solana addresses, or empty addresses', () => {
+    const groups = groupChainsByAddress([
+      { chain: 'bsc', address: '0x' + '11'.repeat(20) },
+      { chain: 'base', address: '0x' + '22'.repeat(20) },
+      { chain: 'solana', address: 'SolanaAddrA1111111111111111111111111111111' },
+      { chain: 'solana-alt', address: 'solanaaddra1111111111111111111111111111111' },
+      { chain: 'empty-1', address: '' },
+      { chain: 'empty-2', address: '   ' },
+    ])
+
+    expect(groups).toHaveLength(6)
+    expect(groups.every(g => g.shared === false)).toBe(true)
+  })
+
+  it('builds crisp single-line labels for compact selector chips', () => {
+    expect(compactChainLabel('bsc', 'BSC (BEP20)')).toBe('BSC')
+    expect(compactChainLabel('ethereum', 'Ethereum (ERC20)')).toBe('Ethereum')
+    expect(compactChainLabel('polygon', 'Polygon (PoS)')).toBe('Polygon')
+    expect(compactChainLabel('plasma', 'Plasma')).toBe('Plasma')
+    expect(compactChainLabel('arbitrum', 'Arbitrum One')).toBe('Arbitrum')
+    expect(compactChainLabel('base', 'Base')).toBe('Base')
+    expect(compactChainLabel('xlayer', 'X Layer')).toBe('X Layer')
+    expect(compactChainLabel('solana', 'Solana')).toBe('Solana')
+    expect(compactChainLabel('custom', 'Custom Chain (ERC20)')).toBe('Custom Chain')
+  })
+
+  it('shows chip alert micro-badges only for degraded or blocked states', () => {
+    expect(networkChipAlert('available', t)).toBeNull()
+    expect(networkChipAlert('unknown', t)).toBeNull()
+    expect(networkChipAlert('slow', t)).toEqual({ tone: 'neutral', text: '较慢' })
+    expect(networkChipAlert('delayed', t)).toEqual({ tone: 'warning', text: '延迟' })
+    expect(networkChipAlert('paused', t)).toEqual({ tone: 'error', text: '暂停' })
+    expect(networkChipAlert('stalled', t)).toEqual({ tone: 'error', text: '异常' })
+    expect(networkChipAlert('paused', tEn)).toEqual({ tone: 'error', text: 'Paused' })
+    expect(networkChipAlert('stalled', tEn)).toEqual({ tone: 'error', text: 'Issue' })
+  })
+
+  it('formats compact rate timestamp with non-breaking space and concise zh/en rate captions', () => {
+    const formatted = formatCompactRateTime('2026-12-24T08:12:00Z')
+    expect(formatted).toMatch(/^\d{2}\/\d{2}\u00A0\d{2}:\d{2}$/)
+    expect(formatCompactRateTime('')).toBe('—')
+    expect(formatCompactRateTime('invalid')).toBe('—')
+
+    // Concise single-line copy in both zh and en locales
+    expect(t('deposit.rateSourceOkxUpdated', { time: '12/24\u00A016:12' })).toBe('币安/欧易 C2C 均价 · 12/24\u00A016:12 更新')
+    expect(tEn('deposit.rateSourceOkxUpdated', { time: '12/24\u00A016:12' })).toBe('Binance/OKX C2C avg · 12/24\u00A016:12')
   })
 })

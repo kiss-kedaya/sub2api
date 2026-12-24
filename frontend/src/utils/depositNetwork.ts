@@ -151,3 +151,122 @@ export function etaNoticeText(view: DepositNetworkView, t: DepositTranslate): st
   const eta = formatEtaDuration(view.etaSeconds, t)
   return eta ? t('deposit.eta.notice', { time: eta }) : null
 }
+
+const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/
+
+export function isEvmAddress(address: string | null | undefined): boolean {
+  return typeof address === 'string' && EVM_ADDRESS_RE.test(address.trim())
+}
+
+// EVM addresses are case-insensitive hex (EIP-55 checksum vs lowercase are the
+// same account), whereas non-EVM addresses such as Solana Base58 are
+// case-sensitive and must never be lowercased.
+export function normalizeDepositAddress(address: string | null | undefined): string {
+  const trimmed = typeof address === 'string' ? address.trim() : ''
+  if (!trimmed) return ''
+  return EVM_ADDRESS_RE.test(trimmed) ? trimmed.toLowerCase() : trimmed
+}
+
+export interface DepositChainAddressGroup<T extends { chain: string; address: string }> {
+  key: string
+  normalizedAddress: string
+  isEvm: boolean
+  shared: boolean
+  chains: T[]
+}
+
+// Group chains that share the exact same normalized deposit address while
+// preserving first-appearance group order. Chains with empty addresses never
+// collapse together.
+export function groupChainsByAddress<T extends { chain: string; address: string }>(
+  chains: readonly T[]
+): DepositChainAddressGroup<T>[] {
+  const groups: DepositChainAddressGroup<T>[] = []
+  const byKey = new Map<string, DepositChainAddressGroup<T>>()
+
+  chains.forEach((item, index) => {
+    const normalized = normalizeDepositAddress(item.address)
+    const key = normalized || `__empty__:${item.chain}:${index}`
+    const existing = normalized ? byKey.get(key) : undefined
+    if (existing) {
+      existing.chains.push(item)
+      existing.shared = existing.chains.length >= 2
+      return
+    }
+    const group: DepositChainAddressGroup<T> = {
+      key,
+      normalizedAddress: normalized,
+      isEvm: isEvmAddress(normalized),
+      shared: false,
+      chains: [item],
+    }
+    groups.push(group)
+    if (normalized) byKey.set(key, group)
+  })
+
+  return groups
+}
+
+// Compact single-line label for network selector pills (full token standards
+// like "(BEP20)" / "(ERC20)" stay visible in the selected-network status strip).
+export function compactChainLabel(chain: string, fullLabel?: string): string {
+  switch (chain) {
+    case 'bsc':
+      return 'BSC'
+    case 'ethereum':
+      return 'Ethereum'
+    case 'polygon':
+      return 'Polygon'
+    case 'plasma':
+      return 'Plasma'
+    case 'arbitrum':
+      return 'Arbitrum'
+    case 'base':
+      return 'Base'
+    case 'xlayer':
+      return 'X Layer'
+    case 'solana':
+      return 'Solana'
+    default: {
+      const stripped = (fullLabel ?? chain).replace(/\s*\([^)]*\)$/, '').trim()
+      return stripped || chain
+    }
+  }
+}
+
+export type DepositChipAlertTone = 'neutral' | 'warning' | 'error'
+
+export interface DepositChipAlert {
+  tone: DepositChipAlertTone
+  text: string
+}
+
+// Compact micro-badge shown on a network chip ONLY when the network is
+// degraded, delayed, paused, or stalled. Healthy ("available") and unverified
+// ("unknown") networks stay uncluttered with just their status dot.
+export function networkChipAlert(state: DepositNetworkState, t: DepositTranslate): DepositChipAlert | null {
+  switch (state) {
+    case 'slow':
+      return { tone: 'neutral', text: t('deposit.networkChipAlert.slow') }
+    case 'delayed':
+      return { tone: 'warning', text: t('deposit.networkChipAlert.delayed') }
+    case 'paused':
+      return { tone: 'error', text: t('deposit.networkChipAlert.paused') }
+    case 'stalled':
+      return { tone: 'error', text: t('deposit.networkChipAlert.stalled') }
+    case 'available':
+    case 'unknown':
+    default:
+      return null
+  }
+}
+
+// Atomic "MM/DD HH:mm" timestamp joined by a non-breaking space so the time
+// never orphan-wraps onto a second line in narrow sidebars.
+export function formatCompactRateTime(iso?: string | null): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())}\u00A0${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
