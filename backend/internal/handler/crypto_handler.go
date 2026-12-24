@@ -217,8 +217,8 @@ func (h *CryptoHandler) AdminGetPrivateConfig(c *gin.Context) {
 }
 
 // AdminGetCreditRate returns the effective USDT/balance conversion rate and,
-// in C2C mode ("okx_c2c"), the sampled Binance + OKX lowest-5 order prices,
-// per-exchange breakdown, and 10-minute cache metadata. Supports
+// in C2C mode ("okx_c2c"), the sampled Binance + OKX sell-USDT top-5 trimmed
+// order prices, per-exchange breakdown, and 10-minute cache metadata. Supports
 // ?mode=custom|okx_c2c and ?refresh=1 without mutating config.
 // GET /api/v1/admin/crypto/rate
 func (h *CryptoHandler) AdminGetCreditRate(c *gin.Context) {

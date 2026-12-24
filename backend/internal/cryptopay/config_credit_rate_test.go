@@ -17,14 +17,14 @@ func okxC2CFixturePayload(prices ...string) []byte {
 	type order struct {
 		Price string `json:"price"`
 	}
-	sell := make([]order, 0, len(prices))
+	buy := make([]order, 0, len(prices))
 	for _, price := range prices {
-		sell = append(sell, order{Price: price})
+		buy = append(buy, order{Price: price})
 	}
 	raw, err := json.Marshal(map[string]any{
 		"code": 0,
 		"msg":  "",
-		"data": map[string]any{"sell": sell},
+		"data": map[string]any{"buy": buy, "sell": []order{}},
 	})
 	if err != nil {
 		panic(err)
@@ -73,6 +73,14 @@ func TestNormalizeConfigCreditRateModesAndBounds(t *testing.T) {
 	require.Equal(t, 7.12, okxCfg.CreditMultiplier)
 	require.Equal(t, "https://mirror.example.com/okx/books", okxCfg.OKXC2CPriceURL)
 	require.Equal(t, "https://mirror.example.com/binance/search", okxCfg.BinanceC2CPriceURL)
+
+	// Legacy default OKX URL (side=sell) upgrades transparently to DefaultOKXC2CURL (side=buy).
+	legacyCfg, err := NormalizeConfig(CryptoConfig{
+		CreditRateMode: CreditRateModeOKXC2C,
+		OKXC2CPriceURL: usdtrate.LegacyDefaultOKXC2CURL,
+	})
+	require.NoError(t, err)
+	require.Equal(t, usdtrate.DefaultOKXC2CURL, legacyCfg.OKXC2CPriceURL)
 
 	for _, bad := range []CryptoConfig{
 		{CreditRateMode: "binance_c2c"},
@@ -139,13 +147,13 @@ func TestServiceCreditRatePreviewAndDepositInfoOKXC2C(t *testing.T) {
 		okxHits.Add(1)
 		switch price.Load() {
 		case 1:
-			// Lowest 5: 6.62 x4 + 6.63 x1 => 6.622 (6 total)
-			_, _ = w.Write(okxC2CFixturePayload("6.90", "6.62", "6.62", "6.63", "6.62", "6.62"))
+			// Top 5 desc: 6.90, 6.64, 6.63, 6.62, 6.61 -> drop 6.90 & 6.61 -> middle 3 avg = 6.63 (6 total)
+			_, _ = w.Write(okxC2CFixturePayload("6.50", "6.61", "6.64", "6.90", "6.62", "6.63"))
 		case 2:
-			// Lowest 5 (2 available): 6.70, 6.72 => 6.71
+			// 2 available: 6.70, 6.72 -> untrimmed avg = 6.71
 			_, _ = w.Write(okxC2CFixturePayload("6.70", "6.72"))
 		case 3:
-			// Healthy OKX while Binance is down: lowest 5 = 6.65
+			// Healthy OKX while Binance is down: top 5 trimmed = 6.65
 			_, _ = w.Write(okxC2CFixturePayload("6.65", "6.65", "6.65", "6.65", "6.65"))
 		default:
 			w.WriteHeader(http.StatusBadGateway)
@@ -157,8 +165,8 @@ func TestServiceCreditRatePreviewAndDepositInfoOKXC2C(t *testing.T) {
 		binanceHits.Add(1)
 		switch price.Load() {
 		case 1:
-			// Lowest 5: 6.61 x4 + 6.62 x1 => 6.612 (6 total); combined with OKX 6.622 => 6.617
-			_, _ = w.Write(binanceC2CFixturePayload("6.80", "6.61", "6.61", "6.62", "6.61", "6.61"))
+			// Top 5 desc: 6.85, 6.63, 6.62, 6.61, 6.60 -> drop 6.85 & 6.60 -> middle 3 avg = 6.62 (6 total); combined with OKX 6.63 => 6.625
+			_, _ = w.Write(binanceC2CFixturePayload("6.45", "6.60", "6.63", "6.85", "6.61", "6.62"))
 		case 2:
 			// 6.71 average; combined with OKX 6.71 => 6.71
 			_, _ = w.Write(binanceC2CFixturePayload("6.70", "6.72"))
@@ -183,22 +191,22 @@ func TestServiceCreditRatePreviewAndDepositInfoOKXC2C(t *testing.T) {
 	require.EqualValues(t, 0, okxHits.Load())
 	require.EqualValues(t, 0, binanceHits.Load())
 
-	// Dual C2C preview fetches Binance lowest-5 + OKX lowest-5 combined average.
+	// Dual C2C preview fetches Binance + OKX sell-USDT top-5 trimmed combined average.
 	p1 := s.CreditRatePreview(t.Context(), "", false)
 	require.Equal(t, CreditRateModeOKXC2C, p1.Mode)
 	require.Empty(t, p1.Error)
 	require.NotNil(t, p1.EffectiveRate)
-	require.InDelta(t, 6.617, *p1.EffectiveRate, 1e-9)
+	require.InDelta(t, 6.625, *p1.EffectiveRate, 1e-9)
 	require.NotNil(t, p1.OKXRate)
-	require.InDelta(t, 6.622, *p1.OKXRate, 1e-9)
+	require.InDelta(t, 6.63, *p1.OKXRate, 1e-9)
 	require.NotNil(t, p1.BinanceRate)
-	require.InDelta(t, 6.612, *p1.BinanceRate, 1e-9)
-	require.Equal(t, 5, p1.OKXSampleCount)
-	require.Equal(t, 5, p1.BinanceSampleCount)
+	require.InDelta(t, 6.62, *p1.BinanceRate, 1e-9)
+	require.Equal(t, 3, p1.OKXSampleCount)
+	require.Equal(t, 3, p1.BinanceSampleCount)
 	require.False(t, p1.Cached)
-	require.Equal(t, 10, p1.SampleCount)
+	require.Equal(t, 6, p1.SampleCount)
 	require.Equal(t, 12, p1.TotalOrders)
-	require.Len(t, p1.SamplePrices, 10)
+	require.Equal(t, []string{"6.64", "6.63", "6.63", "6.62", "6.62", "6.61"}, p1.SamplePrices)
 	require.EqualValues(t, 1, okxHits.Load())
 	require.EqualValues(t, 1, binanceHits.Load())
 
@@ -206,7 +214,7 @@ func TestServiceCreditRatePreviewAndDepositInfoOKXC2C(t *testing.T) {
 	p2 := s.CreditRatePreview(t.Context(), CreditRateModeOKXC2C, false)
 	require.True(t, p2.Cached)
 	require.NotNil(t, p2.EffectiveRate)
-	require.InDelta(t, 6.617, *p2.EffectiveRate, 1e-9)
+	require.InDelta(t, 6.625, *p2.EffectiveRate, 1e-9)
 	require.EqualValues(t, 1, okxHits.Load())
 	require.EqualValues(t, 1, binanceHits.Load())
 
@@ -217,7 +225,7 @@ func TestServiceCreditRatePreviewAndDepositInfoOKXC2C(t *testing.T) {
 	s.attachCreditRate(t.Context(), cfg, info)
 	usdt := depositInfoAsset(t, info, ChainEthereum, "USDT")
 	require.NotNil(t, usdt.Rate)
-	require.InDelta(t, 6.617, *usdt.Rate, 1e-9)
+	require.InDelta(t, 6.625, *usdt.Rate, 1e-9)
 	require.NotEmpty(t, info.RateUpdatedAt)
 	eth := depositInfoAsset(t, info, ChainEthereum, "ETH")
 	require.True(t, eth.MarketPriced)
@@ -243,7 +251,7 @@ func TestServiceCreditRatePreviewAndDepositInfoOKXC2C(t *testing.T) {
 	require.InDelta(t, 6.65, *pDegraded.EffectiveRate, 1e-9)
 	require.NotNil(t, pDegraded.OKXRate)
 	require.Nil(t, pDegraded.BinanceRate)
-	require.Equal(t, 5, pDegraded.OKXSampleCount)
+	require.Equal(t, 3, pDegraded.OKXSampleCount)
 	require.Equal(t, 0, pDegraded.BinanceSampleCount)
 
 	// Both exchanges unreachable on fresh provider leaves DepositInfo stablecoin Rate nil gracefully.
@@ -297,13 +305,13 @@ func TestCreditBonusPercentNormalizationMathPreviewAndAdapter(t *testing.T) {
 	require.Equal(t, "6.606", ApplyCreditBonus(decimal.RequireFromString("6.606"), 101).String())
 	require.InDelta(t, 6.67206, ApplyCreditBonusFloat(6.606, 1), 1e-12)
 
-	// End-to-end with dual Binance+OKX C2C feeds returning average 6.606 (OKX 6.608, Binance 6.604) and +1% bonus.
+	// End-to-end with dual Binance+OKX C2C feeds returning trimmed average 6.606 (OKX 6.608, Binance 6.604) and +1% bonus.
 	okxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(okxC2CFixturePayload("6.60", "6.61", "6.61", "6.61", "6.61"))
+		_, _ = w.Write(okxC2CFixturePayload("6.70", "6.61", "6.61", "6.604", "6.50"))
 	}))
 	t.Cleanup(okxSrv.Close)
 	binanceSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(binanceC2CFixturePayload("6.60", "6.60", "6.60", "6.61", "6.61"))
+		_, _ = w.Write(binanceC2CFixturePayload("6.70", "6.606", "6.604", "6.602", "6.50"))
 	}))
 	t.Cleanup(binanceSrv.Close)
 

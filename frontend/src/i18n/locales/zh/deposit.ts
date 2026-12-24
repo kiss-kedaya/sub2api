@@ -69,7 +69,7 @@ export default {
     settlementBonusBadge: '充值加赠 +{percent}%',
     rateSourceOkx: '币安/欧易 C2C 均价 · 10 分钟更新',
     rateSourceOkxUpdated: '币安/欧易 C2C 均价 · {time} 更新',
-    settlementOkxPending: '按入账时币安 + 欧易 C2C 各最低 5 档均价自动结算',
+    settlementOkxPending: '按入账时币安 + 欧易 C2C 卖 U 最高 5 档去极值均价自动结算',
     balanceUnits: '余额单位',
     minLabel: '最小入账金额',
     maxLabel: '单笔自动入账上限',

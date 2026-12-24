@@ -70,7 +70,7 @@ export default {
     settlementBonusBadge: '+{percent}% deposit bonus',
     rateSourceOkx: 'Binance/OKX C2C avg · 10m refresh',
     rateSourceOkxUpdated: 'Binance/OKX C2C avg · {time}',
-    settlementOkxPending: 'Settled automatically at the Binance & OKX C2C lowest-5 avg when credited',
+    settlementOkxPending: 'Settled automatically at the Binance & OKX C2C sell-USDT top-5 trimmed avg when credited',
     balanceUnits: 'balance units',
     minLabel: 'Minimum credit amount',
     maxLabel: 'Automatic credit limit per transfer',

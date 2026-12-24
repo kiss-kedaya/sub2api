@@ -294,7 +294,7 @@
                         v-model="config.okx_c2c_price_url"
                         data-testid="crypto-okx-c2c-url"
                         type="url"
-                        placeholder="https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=sell"
+                        placeholder="https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=buy"
                         class="w-full min-w-0 max-w-full"
                       />
                     </UFormField>
@@ -2640,13 +2640,13 @@ const exchangeBreakdownText = computed(() => {
   const parts: string[] = []
   if (typeof preview.binance_rate === 'number' && Number.isFinite(preview.binance_rate) && preview.binance_rate > 0) {
     parts.push(t('admin.crypto.creditRateBreakdownBinance', {
-      count: preview.binance_sample_count ?? 5,
+      count: preview.binance_sample_count ?? 3,
       rate: formatCreditRate(preview.binance_rate)
     }))
   }
   if (typeof preview.okx_rate === 'number' && Number.isFinite(preview.okx_rate) && preview.okx_rate > 0) {
     parts.push(t('admin.crypto.creditRateBreakdownOkx', {
-      count: preview.okx_sample_count ?? 5,
+      count: preview.okx_sample_count ?? 3,
       rate: formatCreditRate(preview.okx_rate)
     }))
   }
