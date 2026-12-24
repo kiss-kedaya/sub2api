@@ -48,7 +48,9 @@ func TestSetOpsContextNotifiesInflightMetadataChanged(t *testing.T) {
 	require.Equal(t, 1, notifier.calls)
 	ctxAny, ok := c.Get(service.UsageInflightRequestContextKey)
 	require.True(t, ok)
-	require.Equal(t, "deepseek-v4.1-flash", ctxAny.(context.Context).Value(ctxkey.Model))
+	modelCtx, ok := ctxAny.(context.Context)
+	require.True(t, ok)
+	require.Equal(t, "deepseek-v4.1-flash", modelCtx.Value(ctxkey.Model))
 
 	// Invalid account ID must not notify.
 	setOpsSelectedAccount(c, 0, service.PlatformOpenAI, "ignored")
@@ -59,7 +61,9 @@ func TestSetOpsContextNotifiesInflightMetadataChanged(t *testing.T) {
 	require.Equal(t, 2, notifier.calls)
 	ctxAny, ok = c.Get(service.UsageInflightRequestContextKey)
 	require.True(t, ok)
-	require.Equal(t, int64(42), ctxAny.(context.Context).Value(ctxkey.AccountID))
+	acctCtx, ok := ctxAny.(context.Context)
+	require.True(t, ok)
+	require.Equal(t, int64(42), acctCtx.Value(ctxkey.AccountID))
 }
 
 func TestSetOpsSelectedAccountPublishesDisplayIdentity(t *testing.T) {

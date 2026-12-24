@@ -817,12 +817,24 @@ func TestUsageInflightSweeperDeleteQueueOverflowTracksDroppedCount(t *testing.T)
 	sw.lastDropWarnAt.Store(time.Now().UnixNano())
 
 	sw.mu.Lock()
+	// Mark running=true while filling and probing overflow so unregister/enqueueDeletes
+	// do not launch a background run() goroutine that races to drain batches between
+	// overflow assertions (or leaks into subsequent tests if an assertion fails).
+	sw.running = true
 	for i := 0; i < usageInflightDeleteQueueCap; i++ {
 		if sw.enqueueDeleteLocked(service.UsageInflightKey{UserID: 1, RequestID: fmt.Sprintf("fill-%d", i)}) {
+			sw.mu.Unlock()
 			t.Fatalf("unexpected drop at %d", i)
 		}
 	}
 	sw.mu.Unlock()
+	t.Cleanup(func() {
+		for len(sw.popDeleteBatch(time.Now(), usageInflightBatchLimit)) > 0 {
+		}
+		sw.mu.Lock()
+		sw.running = false
+		sw.mu.Unlock()
+	})
 
 	// Unregistering another persisted state when full must record the drop without panicking.
 	sw.unregister(nil, service.UsageInflightKey{UserID: 2, RequestID: "overflow-1"}, true)
@@ -841,10 +853,12 @@ func TestUsageInflightSweeperDeleteQueueOverflowTracksDroppedCount(t *testing.T)
 		t.Fatalf("expected drop counter reset after throttled warning emit, got %d", got)
 	}
 
-	// Drain and stop background sweeper goroutine started by enqueueDeletes/unregister.
+	// Drain the synthetic backlog and verify the sweeper transitions cleanly back to idle.
 	for len(sw.popDeleteBatch(time.Now(), usageInflightBatchLimit)) > 0 {
 	}
-	sw.wake()
+	sw.mu.Lock()
+	sw.running = false
+	sw.mu.Unlock()
 	waitForSweeperIdle(t, sw, 2*time.Second)
 }
 
