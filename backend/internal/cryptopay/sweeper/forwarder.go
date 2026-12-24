@@ -9,10 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
@@ -25,7 +27,94 @@ const (
 	forwarderMinGasLimit                = 120_000
 	forwarderMaxGasLimit                = 1_500_000
 	defaultMaxInFlightForwarderPerChain = 8
+
+	// MinForwarderSweepUSD is the hard per-address USD floor for Mode 3
+	// CREATE2 forwarder auto-sweeps. Even if an operator lowers
+	// sweep_min_per_address below $1, dust below $1.00 is never swept so
+	// attackers cannot use sub-$1 deposits to burn operator gas.
+	MinForwarderSweepUSD = 1.0
+
+	// MaxForwarderGasCostRatio caps Mode 3 operator gas cost at 25% of the
+	// swept USD value (when NativePriceUSD is wired, which production always
+	// configures) so high-gas spikes on Ethereum never spend more gas than the
+	// deposit is worth.
+	MaxForwarderGasCostRatio = 0.25
+
+	// defaultMaxDailyForwarderTxPerChain bounds total operator sweep broadcasts
+	// per chain over any rolling 24-hour window as a circuit breaker against
+	// unexpected spam or gas-burn loops.
+	defaultMaxDailyForwarderTxPerChain = 200
+
+	forwarderFailureBaseCooldown = 5 * time.Minute
+	forwarderFailureMaxCooldown  = 6 * time.Hour
+	forwarderDailyWindow         = 24 * time.Hour
 )
+
+// effectiveForwarderMinUSD returns the enforced minimum USD balance for a Mode 3
+// forwarder sweep on chain: never below MinForwarderSweepUSD ($1.00).
+func effectiveForwarderMinUSD(cfg Config, chain string) float64 {
+	v := cfg.MinPerAddress[chain]
+	if math.IsNaN(v) || math.IsInf(v, 0) || v < MinForwarderSweepUSD {
+		return MinForwarderSweepUSD
+	}
+	return v
+}
+
+// forwarderBufferedFeeEstimate approximates the Mode 3 execution fee using the
+// buffered default gas limit (1.25x) so Planner profitability gating aligns
+// with Executor and avoids creating stuck planned jobs during gas spikes.
+func forwarderBufferedFeeEstimate(chain string, gasPrice *big.Int) *big.Int {
+	if gasPrice == nil || gasPrice.Sign() <= 0 {
+		return new(big.Int)
+	}
+	buffered := uint64(forwarderDefaultGasLimit + forwarderDefaultGasLimit/4)
+	need := new(big.Int).Mul(gasPrice, new(big.Int).SetUint64(buffered))
+	if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+		need.Add(need, l1)
+	}
+	return need
+}
+
+// forwarderExpectedFeeWei computes the expected execution fee for profitability
+// checks (baseFee + tipCap when EIP-1559 baseFee is available, clamped <= feeCap,
+// otherwise feeCap) plus any OP-Stack L1 fee reserve. Hard budget & operator
+// balance checks still use the full worst-case feeCap.
+func forwarderExpectedFeeWei(chain string, quote rpc.EIP1559FeeQuote, gasLimit uint64) *big.Int {
+	effectivePrice := quote.FeeCap
+	if quote.BaseFee != nil && quote.BaseFee.Sign() > 0 && quote.TipCap != nil {
+		expected := new(big.Int).Add(quote.BaseFee, quote.TipCap)
+		if effectivePrice == nil || expected.Cmp(effectivePrice) < 0 {
+			effectivePrice = expected
+		}
+	}
+	if effectivePrice == nil || effectivePrice.Sign() <= 0 {
+		return new(big.Int)
+	}
+	need := new(big.Int).Mul(effectivePrice, new(big.Int).SetUint64(gasLimit))
+	if l1 := opStackL1FeeReserve(chain); l1.Sign() > 0 {
+		need.Add(need, l1)
+	}
+	return need
+}
+
+// forwarderFeeProfitable reports whether paying feeWei of chain's native coin
+// (priced at nativePriceUSD) is economically justified for sweeping sweepUSD.
+func forwarderFeeProfitable(feeWei *big.Int, nativePriceUSD, sweepUSD float64) bool {
+	if sweepUSD < MinForwarderSweepUSD || math.IsNaN(sweepUSD) || math.IsInf(sweepUSD, 0) {
+		return false
+	}
+	if nativePriceUSD <= 0 || math.IsNaN(nativePriceUSD) || math.IsInf(nativePriceUSD, 0) {
+		return false
+	}
+	if feeWei == nil || feeWei.Sign() <= 0 {
+		return true
+	}
+	feeUSD := toDecimal(feeWei, 18) * nativePriceUSD
+	if math.IsNaN(feeUSD) || math.IsInf(feeUSD, 0) {
+		return false
+	}
+	return feeUSD <= sweepUSD*MaxForwarderGasCostRatio
+}
 
 // ForwarderMeta holds the verified CREATE2 forwarder metadata for one EVM deposit address.
 type ForwarderMeta struct {
@@ -63,6 +152,10 @@ type ForwarderRuntime struct {
 	AllowedTokens map[string][]common.Address // optional per-chain ERC-20 allowlist
 	Lookup        ForwarderMetaLookup         // optional test seam; nil queries crypto_address_pool
 	MaxInFlight   int                         // per-chain concurrent unconfirmed forwarder tx cap (default 8)
+	// MaxDailyTxPerChain bounds rolling 24h operator broadcasts per chain (default 200).
+	MaxDailyTxPerChain int
+	// Now overrides time.Now in unit tests for deterministic cooldown/cap checks.
+	Now func() time.Time
 
 	nonceMu      sync.Mutex
 	chainMu      map[string]*sync.Mutex
@@ -70,6 +163,120 @@ type ForwarderRuntime struct {
 	hasLastNonce map[string]bool
 	inFlightFees map[string]map[uint64]*big.Int // chain -> nonce -> reserved fee wei
 	hydrated     map[string]bool                // chain -> persisted sweep_pending reservations hydrated
+	addrCooldown map[string]forwarderAddrCooldown
+	dailyTxTimes map[string][]time.Time
+}
+
+type forwarderAddrCooldown struct {
+	failures int
+	until    time.Time
+}
+
+func (r *ForwarderRuntime) now() time.Time {
+	if r != nil && r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func (r *ForwarderRuntime) maxDailyTx() int {
+	if r != nil && r.MaxDailyTxPerChain > 0 {
+		return r.MaxDailyTxPerChain
+	}
+	return defaultMaxDailyForwarderTxPerChain
+}
+
+func forwarderCooldownKey(chain, address string) string {
+	return strings.ToLower(strings.TrimSpace(chain)) + "|" + strings.ToLower(strings.TrimSpace(address))
+}
+
+func (r *ForwarderRuntime) inAddressCooldown(chain, address string) bool {
+	if r == nil {
+		return false
+	}
+	now := r.now()
+	key := forwarderCooldownKey(chain, address)
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	st, ok := r.addrCooldown[key]
+	return ok && now.Before(st.until)
+}
+
+func (r *ForwarderRuntime) recordAddressFailure(chain, address string) {
+	if r == nil {
+		return
+	}
+	now := r.now()
+	key := forwarderCooldownKey(chain, address)
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if r.addrCooldown == nil {
+		r.addrCooldown = make(map[string]forwarderAddrCooldown)
+	}
+	st := r.addrCooldown[key]
+	st.failures++
+	delay := forwarderFailureBaseCooldown
+	for i := 1; i < st.failures && delay < forwarderFailureMaxCooldown; i++ {
+		delay *= 3
+		if delay > forwarderFailureMaxCooldown {
+			delay = forwarderFailureMaxCooldown
+		}
+	}
+	st.until = now.Add(delay)
+	r.addrCooldown[key] = st
+}
+
+func (r *ForwarderRuntime) clearAddressFailure(chain, address string) {
+	if r == nil {
+		return
+	}
+	key := forwarderCooldownKey(chain, address)
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	delete(r.addrCooldown, key)
+}
+
+func (r *ForwarderRuntime) dailyCapReached(chain string) bool {
+	if r == nil {
+		return false
+	}
+	cutoff := r.now().Add(-forwarderDailyWindow)
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	times := r.dailyTxTimes[chain]
+	if len(times) == 0 {
+		return false
+	}
+	kept := times[:0]
+	for _, ts := range times {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	r.dailyTxTimes[chain] = kept
+	return len(kept) >= r.maxDailyTx()
+}
+
+func (r *ForwarderRuntime) recordDailyBroadcast(chain string) {
+	if r == nil {
+		return
+	}
+	now := r.now()
+	cutoff := now.Add(-forwarderDailyWindow)
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if r.dailyTxTimes == nil {
+		r.dailyTxTimes = make(map[string][]time.Time)
+	}
+	times := r.dailyTxTimes[chain]
+	kept := times[:0]
+	for _, ts := range times {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	kept = append(kept, now)
+	r.dailyTxTimes[chain] = kept
 }
 
 func (r *ForwarderRuntime) isHydrated(chain string) bool {
@@ -626,7 +833,7 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 		if job.Status == "sweep_pending" {
 			beforeHash := job.SweepHash
 			if repriceErr := e.refreshUnderpricedForwarderSweep(ctx, pool, job, meta, e.forwarder.Signer.Address()); repriceErr != nil {
-				if errors.Is(repriceErr, errGasPayerUnderfunded) || errors.Is(repriceErr, errGasQuoteExceedsBudget) {
+				if errors.Is(repriceErr, errGasPayerUnderfunded) || errors.Is(repriceErr, errGasQuoteExceedsBudget) || errors.Is(repriceErr, errForwarderGasUnprofitable) {
 					return e.deferJob(ctx, job, atStep(StepGasFund, repriceErr))
 				}
 				return pendingError(job, atStep(StepGasPrice, repriceErr))
@@ -674,6 +881,22 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 			return e.jobError(ctx, job, atStep(StepBalanceRead, err))
 		}
 	}
+	// Hard $1.00 USD floor for Mode 3 forwarder sweeps (defense-in-depth even if
+	// a job was created before threshold validation or balance dropped).
+	sweepUSD, hasSweepUSD, usdErr := e.forwarderJobUSDValue(ctx, job)
+	if usdErr != nil {
+		return e.releaseUnsignedForwarderDeferred(ctx, job, StepBalanceRead, errForwarderGasUnprofitable)
+	}
+	if hasSweepUSD && sweepUSD < effectiveForwarderMinUSD(e.config, job.Chain) {
+		return e.jobError(ctx, job, atStep(StepValidate, fmt.Errorf("%w: forwarder balance $%.4f is below minimum $%.2f",
+			errStaleSweepPlan, sweepUSD, effectiveForwarderMinUSD(e.config, job.Chain))))
+	}
+	if e.forwarder.inAddressCooldown(job.Chain, job.Address) {
+		return e.releaseUnsignedForwarderDeferred(ctx, job, StepGasFund, errForwarderCooldownActive)
+	}
+	if e.forwarder.dailyCapReached(job.Chain) {
+		return e.releaseUnsignedForwarderDeferred(ctx, job, StepGasFund, errForwarderDailyCapReached)
+	}
 	busy, err := e.addressBusy(ctx, job)
 	if err != nil {
 		return pendingError(job, &stepError{step: StepAddressBusy, err: &persistenceError{err}})
@@ -697,12 +920,85 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 			}
 			return job.outcome(), nil
 		}
+		if errors.Is(signErr, errForwarderGasUnprofitable) || errors.Is(signErr, errForwarderEstimateFailed) ||
+			errors.Is(signErr, errForwarderCooldownActive) || errors.Is(signErr, errForwarderDailyCapReached) {
+			return e.releaseUnsignedForwarderDeferred(ctx, job, StepGasFund, signErr)
+		}
 		if errors.Is(signErr, errGasPayerUnderfunded) || errors.Is(signErr, errGasQuoteExceedsBudget) {
 			return e.deferJob(ctx, job, atStep(StepGasFund, signErr))
 		}
 		return e.jobError(ctx, job, signErr)
 	}
 	return e.settleForwarder(ctx, pool, job, meta, required, justBroadcast)
+}
+
+// releaseUnsignedForwarderDeferred releases an unsigned Mode 3 job that failed
+// preflight anti-gas-burn checks (profitability, estimateGas, cooldown, daily
+// cap) so it never remains stuck as an immortal status='planned' reservation
+// starving other tokens on the same deposit address. Because zero bytes were
+// signed or broadcast, marking status='failed' releases addressBusy while
+// keeping the full credited balance eligible in UnsweptBalances for future runs.
+func (e *Executor) releaseUnsignedForwarderDeferred(ctx context.Context, job *sweepJob, step string, cause error) (SweepEntry, error) {
+	if job.SweepRaw != "" || job.SweepHash != "" {
+		return e.deferJob(ctx, job, atStep(step, cause))
+	}
+	safeErr := rpc.SafeError(cause)
+	job.Status = "failed"
+	job.Error = safeErr
+	if _, err := e.queries().ExecContext(ctx,
+		`UPDATE sweep_records SET status='failed', error=$2, updated_at=NOW()
+		  WHERE id=$1 AND status IN ('planned','gas_pending','gas_confirmed')
+		    AND sweep_raw_tx='' AND sweep_tx_hash=''`,
+		job.ID, safeErr); err != nil {
+		return pendingError(job, atStep(StepPersist, err))
+	}
+	out := job.outcome()
+	out.Status = "failed"
+	out.Error = safeErr
+	out.Step = step
+	out.Category = FailureCategory(cause)
+	return out, nil
+}
+
+func (e *Executor) forwarderJobUSDValue(ctx context.Context, job *sweepJob) (float64, bool, error) {
+	amountDec := toDecimal(job.RawAmount, job.Decimals)
+	if !e.isNativeSweep(job.Chain, job.Token) {
+		return amountDec, true, nil
+	}
+	if e.config.NativePriceUSD == nil {
+		return 0, false, nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	price, err := e.config.NativePriceUSD(qCtx, job.Chain)
+	if err != nil || price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+		if err == nil {
+			err = fmt.Errorf("invalid native USD price %v for %s", price, job.Chain)
+		}
+		return 0, false, err
+	}
+	return amountDec * price, true, nil
+}
+
+func (e *Executor) checkForwarderGasProfitability(ctx context.Context, chain string, feeWei *big.Int, sweepUSD float64) error {
+	if e.config.NativePriceUSD == nil {
+		return nil
+	}
+	qCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	nativeUSD, err := e.config.NativePriceUSD(qCtx, chain)
+	if err != nil || nativeUSD <= 0 || math.IsNaN(nativeUSD) || math.IsInf(nativeUSD, 0) {
+		slog.Warn("[cryptopay] forwarder sweep deferred: native USD price unavailable for profitability check",
+			"chain", chain)
+		return errForwarderGasUnprofitable
+	}
+	if !forwarderFeeProfitable(feeWei, nativeUSD, sweepUSD) {
+		feeUSD := toDecimal(feeWei, 18) * nativeUSD
+		slog.Warn("[cryptopay] forwarder sweep deferred: estimated gas cost exceeds profitability ratio",
+			"chain", chain, "sweep_usd", sweepUSD, "fee_usd", feeUSD, "max_ratio", MaxForwarderGasCostRatio)
+		return errForwarderGasUnprofitable
+	}
+	return nil
 }
 
 func (e *Executor) capForwarderNativeSweepAmount(ctx context.Context, pool *rpc.Pool, job *sweepJob) error {
@@ -738,13 +1034,19 @@ func (e *Executor) capForwarderNativeSweepAmount(ctx context.Context, pool *rpc.
 	return nil
 }
 
-func (e *Executor) estimateForwarderGasLimit(ctx context.Context, pool *rpc.Pool, operator, hub common.Address, calldata []byte) uint64 {
+func (e *Executor) estimateForwarderGasLimit(ctx context.Context, pool *rpc.Pool, operator, hub common.Address, calldata []byte) (uint64, error) {
 	if pool == nil {
-		return forwarderDefaultGasLimit
+		return 0, fmt.Errorf("%w: rpc pool unavailable", errForwarderEstimateFailed)
 	}
 	est, err := pool.EstimateGas(ctx, operator.Hex(), hub.Hex(), calldata, nil)
-	if err != nil || est == 0 {
-		return forwarderDefaultGasLimit
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", errForwarderEstimateFailed, rpc.SafeError(err))
+	}
+	if est == 0 {
+		return 0, fmt.Errorf("%w: zero gas estimate", errForwarderEstimateFailed)
+	}
+	if est > forwarderMaxGasLimit {
+		return 0, fmt.Errorf("%w: gas estimate %d exceeds max %d", errForwarderEstimateFailed, est, forwarderMaxGasLimit)
 	}
 	buffered := est + est/4
 	if buffered < forwarderMinGasLimit {
@@ -753,7 +1055,7 @@ func (e *Executor) estimateForwarderGasLimit(ctx context.Context, pool *rpc.Pool
 	if buffered > forwarderMaxGasLimit {
 		buffered = forwarderMaxGasLimit
 	}
-	return buffered
+	return buffered, nil
 }
 
 func (e *Executor) prepareAndBroadcastForwarderSweep(
@@ -767,13 +1069,35 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 	unlock := e.forwarder.lockChain(job.Chain)
 	defer unlock()
 
+	if e.forwarder.dailyCapReached(job.Chain) {
+		slog.Warn("[cryptopay] forwarder sweep deferred: per-chain 24h operator tx cap reached",
+			"job_id", job.ID, "chain", job.Chain, "cap", e.forwarder.maxDailyTx())
+		return false, errForwarderDailyCapReached
+	}
+
 	quote, err := pool.EIP1559FeeQuote(ctx)
 	if err != nil {
 		return false, atStep(StepGasPrice, err)
 	}
 	tipCap := quote.TipCap
 	feeCap := quote.FeeCap
-	gasLimit := e.estimateForwarderGasLimit(ctx, pool, opAddr, meta.Hub, calldata)
+	gasLimit, estErr := e.estimateForwarderGasLimit(ctx, pool, opAddr, meta.Hub, calldata)
+	if estErr != nil {
+		if strings.Contains(strings.ToLower(estErr.Error()), "insufficient funds") {
+			slog.Warn("[cryptopay] forwarder sweep deferred: operator gas balance insufficient during estimateGas",
+				"job_id", job.ID, "chain", job.Chain)
+			return false, errGasPayerUnderfunded
+		}
+		// Only apply exponential per-address cooldown on non-transient failures
+		// (e.g. execution reverted); transient RPC 429/timeouts still refuse
+		// before signing (0 gas burned) without penalizing a healthy address.
+		if !rpc.IsTransient(estErr) {
+			e.forwarder.recordAddressFailure(job.Chain, job.Address)
+		}
+		slog.Warn("[cryptopay] forwarder sweep refused before signing: preflight eth_estimateGas failed",
+			"job_id", job.ID, "chain", job.Chain, "address", job.Address, "error", rpc.SafeError(estErr))
+		return false, estErr
+	}
 
 	feeNeeded := new(big.Int).Mul(feeCap, new(big.Int).SetUint64(gasLimit))
 	if l1 := opStackL1FeeReserve(job.Chain); l1.Sign() > 0 {
@@ -783,6 +1107,18 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 		slog.Warn("[cryptopay] forwarder sweep refused: gas quote exceeds effective forwarder gas budget",
 			"job_id", job.ID, "chain", job.Chain)
 		return false, errGasQuoteExceedsBudget
+	}
+	if e.config.NativePriceUSD != nil {
+		sweepUSD, hasSweepUSD, usdErr := e.forwarderJobUSDValue(ctx, job)
+		if usdErr != nil {
+			return false, errForwarderGasUnprofitable
+		}
+		if hasSweepUSD {
+			expectedFee := forwarderExpectedFeeWei(job.Chain, quote, gasLimit)
+			if profErr := e.checkForwarderGasProfitability(ctx, job.Chain, expectedFee, sweepUSD); profErr != nil {
+				return false, profErr
+			}
+		}
 	}
 
 	confirmed, err := pool.ConfirmedNonce(ctx, opAddr.Hex())
@@ -897,12 +1233,14 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 		// tx, so retain durable bytes and advance the watermark + reservation.
 		e.forwarder.recordNonceLocked(job.Chain, nonce)
 		e.forwarder.reserveInFlightLocked(job.Chain, nonce, feeNeeded)
+		e.forwarder.recordDailyBroadcast(job.Chain)
 		slog.Warn("[cryptopay] forwarder sweep initial broadcast deferred",
 			"job_id", job.ID, "chain", job.Chain, "error", rpc.SafeError(sendErr))
 		return false, nil
 	}
 	e.forwarder.recordNonceLocked(job.Chain, nonce)
 	e.forwarder.reserveInFlightLocked(job.Chain, nonce, feeNeeded)
+	e.forwarder.recordDailyBroadcast(job.Chain)
 	if !strings.EqualFold(returned, verifiedHash) {
 		slog.Warn("[cryptopay] forwarder sweep broadcast returned unexpected hash",
 			"job_id", job.ID, "chain", job.Chain)
@@ -1027,6 +1365,7 @@ func (e *Executor) settleForwarder(
 	}
 	if state == receiptReverted {
 		e.forwarder.releaseInFlight(j.Chain, nonce)
+		e.forwarder.recordAddressFailure(j.Chain, j.Address)
 		j.Status = "manual_review"
 		j.Error = "confirmed transaction reverted; automatic replacement/funding refused"
 		if saveErr := e.saveJob(ctx, j); saveErr != nil {
@@ -1063,6 +1402,7 @@ func (e *Executor) settleForwarder(
 	}
 
 	applyForwarderSweptAmount(j, sweptAmt)
+	e.forwarder.clearAddressFailure(j.Chain, j.Address)
 	j.Status = "swept"
 	j.Error = ""
 	j.preFundGas = false
@@ -1160,6 +1500,18 @@ func (e *Executor) refreshUnderpricedForwarderSweep(
 		}
 		return nil
 	}
+	if sweepUSD, hasSweepUSD, usdErr := e.forwarderJobUSDValue(ctx, j); usdErr != nil || (hasSweepUSD && e.checkForwarderGasProfitability(ctx, j.Chain, forwarderExpectedFeeWei(j.Chain, quote, gasLimit), sweepUSD) != nil) {
+		if forceBump {
+			return errForwarderGasUnprofitable
+		}
+		return nil
+	}
+	if e.forwarder.dailyCapReached(j.Chain) {
+		if forceBump {
+			return errForwarderDailyCapReached
+		}
+		return nil
+	}
 	opBal, err := pool.Balance(ctx, opAddr.Hex())
 	if err != nil {
 		return nil
@@ -1204,6 +1556,7 @@ func (e *Executor) refreshUnderpricedForwarderSweep(
 	}
 	e.forwarder.recordNonceLocked(j.Chain, nonce)
 	e.forwarder.reserveInFlightLocked(j.Chain, nonce, feeNeeded)
+	e.forwarder.recordDailyBroadcast(j.Chain)
 	if _, sendErr := pool.SendRawTransaction(ctx, raw); sendErr != nil && !rpc.IsAlreadyKnown(sendErr) {
 		slog.Warn("[cryptopay] forwarder replacement rebroadcast deferred",
 			"job_id", j.ID, "chain", j.Chain, "error", rpc.SafeError(sendErr))

@@ -259,7 +259,7 @@ func (d *autoGasDispatcher) processItem(ctx context.Context, item autoGasItem) (
 		return false
 	}
 	assignment, err := addrSvc.LookupAny(ctx, family, item.Address)
-	if err != nil || assignment == nil || assignment.UserID <= 0 || assignment.Status != "active" {
+	if err != nil || assignment == nil || assignment.UserID <= 0 || !addresses.IsCreditableStatus(assignment.Status) {
 		return false
 	}
 	// Always skip per-address gas top-ups for create2_forwarder contracts even

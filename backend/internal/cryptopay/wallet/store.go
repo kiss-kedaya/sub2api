@@ -207,10 +207,19 @@ func readVault(ctx context.Context, r vaultReader, forUpdate bool) (string, erro
 // enter memory. No status filter: disabled/used addresses still own deposits.
 func validateDepositAddresses(ctx context.Context, tx *sql.Tx, d *Deriver) error {
 	rows, err := tx.QueryContext(ctx, `SELECT chain_family, derivation_index, address FROM crypto_address_pool
+		WHERE COALESCE(address_kind, 'hd_eoa') <> 'create2_forwarder'
 		UNION SELECT CASE
-			WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm'
-			WHEN chain = 'solana' THEN 'solana'
-			ELSE chain END AS chain_family, derivation_index, address FROM deposit_addresses`)
+			WHEN da.chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm'
+			WHEN da.chain = 'solana' THEN 'solana'
+			ELSE da.chain END AS chain_family, da.derivation_index, da.address
+		FROM deposit_addresses da
+		LEFT JOIN crypto_address_pool p
+			ON p.chain_family = CASE
+				WHEN da.chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm'
+				WHEN da.chain = 'solana' THEN 'solana'
+				ELSE da.chain END
+			AND p.derivation_index = da.derivation_index
+		WHERE COALESCE(p.address_kind, 'hd_eoa') <> 'create2_forwarder'`)
 	if err != nil {
 		return ErrVaultUnavailable
 	}

@@ -344,6 +344,25 @@ func (p *Planner) buildChainPlan(ctx context.Context, chain string, minAmount fl
 		if fwdErr != nil {
 			return nil, 0, fmt.Errorf("resolve forwarder address kind %s/%s: %w", chain, balance.Address, fwdErr)
 		}
+		if isFwd {
+			if usdValue < effectiveForwarderMinUSD(p.config, chain) {
+				continue
+			}
+			if p.forwarder != nil {
+				if p.forwarder.inAddressCooldown(chain, balance.Address) || p.forwarder.dailyCapReached(chain) {
+					continue
+				}
+			}
+			if gasPrice != nil && p.config.NativePriceUSD != nil {
+				// Use the same 1.25x buffered gas limit the executor uses so the
+				// planner does not create planned jobs that execution immediately defers.
+				estFee := forwarderBufferedFeeEstimate(chain, gasPrice)
+				nativeUSD, priceErr := lookupNativeUSD()
+				if priceErr != nil || !forwarderFeeProfitable(estFee, nativeUSD, usdValue) {
+					continue
+				}
+			}
+		}
 		if isNativeToken(balance.Token) && !isSolanaChain(chain) && !isFwd {
 			// A native EVM sweep must leave the fee behind, so anything at or
 			// below that reserve cannot be swept at all. Solana uses Vault Hot

@@ -35,6 +35,7 @@ export default {
     walletReady: 'Wallet ready',
     saveHint: 'Save thresholds, scan ranges and deposit amount limits directly. Fund, channel and RPC changes require fresh 2FA.',
     statusActive: 'Active',
+    statusLegacy: 'Legacy (Crediting)',
     statusDisabled: 'Disabled',
     statusSwept: 'Swept',
     statusGasPending: 'Gas confirmation pending',

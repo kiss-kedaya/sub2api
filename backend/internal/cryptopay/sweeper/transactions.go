@@ -37,6 +37,20 @@ var (
 	errGasPayerUnderfunded = errors.New("gas wallet native balance cannot cover another top-up; fund the gas wallet and the sweep will resume")
 	// errGasQuoteExceedsBudget is a temporary market condition, not a failure.
 	errGasQuoteExceedsBudget = errors.New("RPC gas quote exceeds the configured native funding budget")
+	// errForwarderGasUnprofitable defers a Mode 3 forwarder sweep when the
+	// estimated operator gas fee exceeds MaxForwarderGasCostRatio of the swept
+	// USD value (or when the live native USD price feed is unavailable).
+	errForwarderGasUnprofitable = errors.New("forwarder sweep deferred: estimated gas cost exceeds profitability ratio")
+	// errForwarderEstimateFailed defers a Mode 3 forwarder sweep when
+	// eth_estimateGas fails or reverts so the operator never broadcasts a
+	// guaranteed-reverting transaction that burns gas.
+	errForwarderEstimateFailed = errors.New("forwarder sweep deferred: preflight gas estimation failed")
+	// errForwarderCooldownActive defers a Mode 3 forwarder sweep for an address
+	// experiencing repeated estimate/broadcast failures.
+	errForwarderCooldownActive = errors.New("forwarder sweep deferred: address in anti-gas-burn failure cooldown")
+	// errForwarderDailyCapReached defers Mode 3 sweeps on a chain once the
+	// rolling 24-hour operator broadcast cap is reached.
+	errForwarderDailyCapReached = errors.New("forwarder sweep deferred: per-chain 24h operator tx cap reached")
 )
 
 func (e *Executor) prepareGas(ctx context.Context, pool *rpc.Pool, j *sweepJob, amount, price *big.Int) error {

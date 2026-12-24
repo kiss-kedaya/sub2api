@@ -1145,8 +1145,8 @@
                     :data-export-address="row.original.id"
                     @click="privateKeyAddress = { ...row.original }"
                   >{{ t('admin.crypto.privateKeyExportAction') }}</UButton>
-                  <UButton :color="row.original.status === 'active' ? 'error' : 'neutral'" variant="ghost" size="xs" @click="toggleAddress(row.original)">
-                    {{ row.original.status === 'active' ? t('admin.crypto.disable') : t('admin.crypto.enable') }}
+                  <UButton :color="row.original.status === 'active' || row.original.status === 'legacy' ? 'error' : 'neutral'" variant="ghost" size="xs" @click="toggleAddress(row.original)">
+                    {{ row.original.status === 'active' || row.original.status === 'legacy' ? t('admin.crypto.disable') : t('admin.crypto.enable') }}
                   </UButton>
                 </div>
               </template>
@@ -2163,7 +2163,7 @@ const sweepAutoConfirmMessage = computed(() =>
 
 function statusLabel(status: string): string {
   const labels: Record<string, string> = {
-    active: 'admin.crypto.statusActive', disabled: 'admin.crypto.statusDisabled',
+    active: 'admin.crypto.statusActive', legacy: 'admin.crypto.statusLegacy', disabled: 'admin.crypto.statusDisabled',
     credited: 'deposit.statusCredited', pending: 'deposit.statusPending',
     ignored: 'deposit.statusIgnored', reverted: 'deposit.statusReverted',
     swept: 'admin.crypto.statusSwept', failed: 'admin.crypto.failed',
@@ -3295,7 +3295,7 @@ async function loadAddresses() {
 }
 
 async function toggleAddress(row: DepositAddress) {
-  const next = row.status === 'active' ? 'disabled' : 'active'
+  const next = row.status === 'active' || row.status === 'legacy' ? 'disabled' : 'active'
   const label = t('admin.crypto.addressConfirmMessage', {
     address: row.address,
     action: t(next === 'disabled' ? 'admin.crypto.disable' : 'admin.crypto.enable')

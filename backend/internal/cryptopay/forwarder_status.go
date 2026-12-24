@@ -327,8 +327,9 @@ func (s *Service) forwarderPoolSpec() (*addresses.ForwarderPoolSpec, error) {
 		return nil, fmt.Errorf("crypto config: evm_forwarder.init_code_hash is invalid")
 	}
 	return &addresses.ForwarderPoolSpec{
-		Hub:          hub,
-		InitCodeHash: cfg.EVMForwarder.InitCodeHash,
+		Hub:              hub,
+		InitCodeHash:     cfg.EVMForwarder.InitCodeHash,
+		AutoRotateLegacy: cfg.EVMForwarder.AutoRotateLegacy,
 	}, nil
 }
 

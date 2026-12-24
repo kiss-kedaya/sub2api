@@ -43,6 +43,14 @@ type ForwarderPoolStore interface {
 	LookupAddressKind(ctx context.Context, family, address string) (string, error)
 }
 
+// ForwarderRotationStore is an optional extension of ForwarderPoolStore
+// implemented by *Repo to seamlessly upgrade existing active Mode 1 (hd_eoa)
+// EVM assignments to Mode 3 (create2_forwarder) while preserving the historical
+// row as status='legacy' for continued scanning and automatic crediting.
+type ForwarderRotationStore interface {
+	RotateHDEOAAssignmentToForwarder(ctx context.Context, userID int64, hub, initCodeHash string) (*Assignment, error)
+}
+
 // Service coordinates pool top-up and lazy assignment.
 type Service struct {
 	poolMu             sync.Mutex // serialize top-up and deriver replacement
@@ -227,6 +235,40 @@ func (s *Service) GetOrAssign(ctx context.Context, userID int64, families ...str
 							return nil, fmt.Errorf("forwarder address pool exhausted for %s", family)
 						}
 					}
+				}
+			}
+		} else if family == FamilyEVM && assignment.Status == AddressStatusActive && assignment.AddressKind != AddressKindCreate2Forwarder {
+			spec, specErr := s.activeForwarderSpec()
+			if specErr != nil {
+				return nil, specErr
+			}
+			// Auto-rotation from Mode 1 (hd_eoa) to Mode 3 (create2_forwarder) is
+			// gated by spec.AutoRotateLegacy so rolling/canary upgrades never
+			// insert multi-row (user_id, 'evm') assignments while older binaries
+			// lacking multi-row snapshot support are still running.
+			if spec != nil && spec.AutoRotateLegacy {
+				if rotStore, ok := s.repo.(ForwarderRotationStore); ok {
+					rotated, rotErr := rotStore.RotateHDEOAAssignmentToForwarder(ctx, userID, spec.Hub, spec.InitCodeHash)
+					if rotErr != nil {
+						return nil, rotErr
+					}
+					if rotated == nil {
+						fs, ok := s.repo.(ForwarderPoolStore)
+						if !ok {
+							return nil, fmt.Errorf("forwarder pool storage unavailable")
+						}
+						if err := s.topUpForwarderEVM(ctx, fs, spec, s.topUpBatch); err != nil {
+							return nil, fmt.Errorf("top up forwarder pool: %w", err)
+						}
+						rotated, rotErr = rotStore.RotateHDEOAAssignmentToForwarder(ctx, userID, spec.Hub, spec.InitCodeHash)
+						if rotErr != nil {
+							return nil, rotErr
+						}
+						if rotated == nil {
+							return nil, fmt.Errorf("forwarder address pool exhausted for %s", family)
+						}
+					}
+					assignment = rotated
 				}
 			}
 		}

@@ -35,6 +35,7 @@ export default {
     walletReady: '钱包已就绪',
     saveHint: '阈值、扫链范围和入账金额上下限直接保存；资金、渠道及 RPC 变更需当次 2FA。',
     statusActive: '使用中',
+    statusLegacy: '旧址留存',
     statusDisabled: '已停用',
     statusSwept: '已归集',
     statusGasPending: 'Gas 待确认',

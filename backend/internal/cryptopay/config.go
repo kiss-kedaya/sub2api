@@ -368,12 +368,13 @@ type RetiredForwarderHub struct {
 // EVMForwarderConfig holds non-secret on-chain CREATE2 forwarder settings.
 // Only the 7 supported EVM chains are allowed (never Solana, never private keys).
 type EVMForwarderConfig struct {
-	Enabled       bool                  `json:"enabled"`
-	Treasury      string                `json:"treasury"`
-	HubAddresses  map[string]string     `json:"hub_addresses,omitempty"`
-	InitCodeHash  string                `json:"init_code_hash"`
-	AllowedTokens map[string][]string   `json:"allowed_tokens,omitempty"`
-	RetiredHubs   []RetiredForwarderHub `json:"retired_hubs,omitempty"`
+	Enabled          bool                  `json:"enabled"`
+	AutoRotateLegacy bool                  `json:"auto_rotate_legacy,omitempty"`
+	Treasury         string                `json:"treasury"`
+	HubAddresses     map[string]string     `json:"hub_addresses,omitempty"`
+	InitCodeHash     string                `json:"init_code_hash"`
+	AllowedTokens    map[string][]string   `json:"allowed_tokens,omitempty"`
+	RetiredHubs      []RetiredForwarderHub `json:"retired_hubs,omitempty"`
 }
 
 func cloneRetiredForwarderHubs(src []RetiredForwarderHub) []RetiredForwarderHub {

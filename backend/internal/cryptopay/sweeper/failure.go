@@ -178,7 +178,9 @@ func FailureCategory(err error) string {
 	case isSigningHalt(err):
 		return CategoryWallet
 	case errors.Is(err, errGasBudgetInsufficient), errors.Is(err, errGasPayerUnderfunded),
-		errors.Is(err, errGasQuoteExceedsBudget), errors.Is(err, errGasPayerPending):
+		errors.Is(err, errGasQuoteExceedsBudget), errors.Is(err, errGasPayerPending),
+		errors.Is(err, errForwarderGasUnprofitable), errors.Is(err, errForwarderEstimateFailed),
+		errors.Is(err, errForwarderCooldownActive), errors.Is(err, errForwarderDailyCapReached):
 		return CategoryGas
 	case errors.Is(err, errStaleSweepPlan):
 		return CategoryStale
