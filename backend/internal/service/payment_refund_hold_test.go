@@ -1076,7 +1076,7 @@ func TestRefundHold_BlocksProvisionalDepositAsyncBillingAndSubsiteCryptoOrDisabl
 			})
 		}
 
-		t.Run("solana_exact_case_blocks_and_wrong_case_does_not_match", func(t *testing.T) {
+		t.Run("solana_exact_case_blocks", func(t *testing.T) {
 			h := newRefundHoldTestHarness(t)
 			createDepositTables(t, h)
 			userBlocked := h.createUser(t, "prov-sol-exact@example.com", 100, &subID)
@@ -1095,23 +1095,27 @@ func TestRefundHold_BlocksProvisionalDepositAsyncBillingAndSubsiteCryptoOrDisabl
 
 			err = h.svc.RequestRefund(ctx, orderBlocked.ID, userBlocked.ID, "sol exact match")
 			require.ErrorIs(t, err, ErrSubsiteProvisionalDepositPending)
+		})
 
+		t.Run("solana_wrong_case_and_evm_chain_do_not_match", func(t *testing.T) {
 			// Wrong case on Solana must NOT falsely match (Base58 is case-sensitive),
 			// and an EVM deposit_addresses row must NOT match a Solana deposit.
-			userAllowed := h.createUser(t, "prov-sol-mismatch@example.com", 100, &subID)
-			orderAllowed := h.createOrder(t, userAllowed, payment.OrderTypeBalance, "ord_prov_sol_mismatch", 40, &subID)
-			_, err = h.client.ExecContext(ctx, `
+			hMismatch := newRefundHoldTestHarness(t)
+			createDepositTables(t, hMismatch)
+			userAllowed := hMismatch.createUser(t, "prov-sol-mismatch@example.com", 100, &subID)
+			orderAllowed := hMismatch.createOrder(t, userAllowed, payment.OrderTypeBalance, "ord_prov_sol_mismatch", 40, &subID)
+			_, err := hMismatch.client.ExecContext(ctx, `
 				INSERT INTO deposit_addresses (user_id, chain, address)
 				VALUES ($1, 'solana', $2), ($1, 'evm', $3)
 			`, userAllowed.ID, solExact, solWrong)
 			require.NoError(t, err)
-			_, err = h.client.ExecContext(ctx, `
+			_, err = hMismatch.client.ExecContext(ctx, `
 				INSERT INTO deposit_transactions (order_id, chain, to_address, provisional, status, revoked_at)
 				VALUES (NULL, 'solana', $1, TRUE, 'credited', NULL)
 			`, solWrong)
 			require.NoError(t, err)
 
-			err = h.svc.RequestRefund(ctx, orderAllowed.ID, userAllowed.ID, "sol case mismatch allowed")
+			err = hMismatch.svc.RequestRefund(ctx, orderAllowed.ID, userAllowed.ID, "sol case mismatch allowed")
 			require.NoError(t, err)
 		})
 	})
