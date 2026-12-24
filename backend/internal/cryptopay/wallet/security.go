@@ -639,7 +639,7 @@ func (m *Manager) persistIncident(ctx context.Context, tx *sql.Tx, state *securi
 		return err
 	}
 	registeredRaw := ""
-	if !m.securityRegistered && !(m.vaultVersion == 3 && !m.dataKeyUsable()) {
+	if !m.securityRegistered && (m.vaultVersion != 3 || m.dataKeyUsable()) {
 		var raw string
 		if tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, settingVault).Scan(&raw) != nil {
 			return ErrVaultUnavailable
