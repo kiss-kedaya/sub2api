@@ -2064,7 +2064,7 @@ a.deposit-view__hash { text-decoration: none; transition: color 140ms var(--ease
   .deposit-view__chains { display: flex; flex-wrap: wrap; gap: .45rem; }
   .deposit-view__chain-rail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; padding: .3rem; gap: .25rem; }
   .deposit-view__chain-rail-tag { grid-column: 1 / -1; padding: .05rem .35rem .25rem; margin: 0 0 .1rem; border-inline-end: 0; border-bottom: 1px solid var(--ui-border); }
-  .deposit-view__chain { min-height: 2.5rem; padding: 0 .625rem; font-size: .75rem; }
+  .deposit-view__chain { min-height: 2.75rem; padding: 0 .625rem; font-size: .75rem; }
   .deposit-view__chain--in-rail { width: 100%; min-width: 0; }
   .deposit-view__chain--standalone { padding: 0 .875rem; }
   .deposit-view__selected-status { margin-top: .5rem; }

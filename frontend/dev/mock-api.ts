@@ -416,7 +416,7 @@ export function createMockApi(now = new Date()) {
     bsc: { USDT: '0x55d398326f99059ff775485246999027b3197955', USDC: '0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d' },
     ethereum: { USDT: '0xdac17f958d2ee523a2206206994597c13d831ec7', USDC: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
     polygon: { USDT: '0xc2132d05d31c914a87c6611c10748aeb04b58e8f', USDC: '0x3c499c542cef5e3811e1192ce70d8cc03d5c3359' },
-    plasma: { USDT: '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', USDC: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48' },
+    plasma: { USDT: '0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb', USDC: '0x2d661c89d812261039af9764eceaaee884f5f67f' },
     base: { USDC: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' },
   }
   const sharedMeta: Record<string, { conf: number; eta: number }> = {
@@ -4610,7 +4610,7 @@ export function createMockApi(now = new Date()) {
         const existingDeposit = [...demoVerifiedDepositHistory, ...buildDemoSeededDepositHistory()].find(
           row => row.chain === chain && (isSolanaChain(chain) ? row.tx_hash === txHash : row.tx_hash.toLowerCase() === txHash)
         )
-        const defaultRequiredConfs = isSolanaChain(chain) ? 1 : chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : 3
+        const defaultRequiredConfs = isSolanaChain(chain) ? 1 : chain === 'ethereum' ? 12 : chain === 'polygon' ? 5 : chain === 'plasma' ? (demoCryptoConfig.confirmations.plasma ?? 5) : 3
         if (existingDeposit) {
           const reqConfs = existingDeposit.required_confirmations ?? defaultRequiredConfs
           if (existingDeposit.status === 'pending') {
