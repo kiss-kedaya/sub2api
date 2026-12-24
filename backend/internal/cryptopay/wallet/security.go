@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
+	"github.com/ethereum/go-ethereum/common"
 )
 
 const settingSecurity = "crypto.wallet.security.v1"
@@ -96,13 +98,16 @@ const securityMetadataQuery = `SELECT
 // securityDigestQuery computes canonical SHA-256 digests inside PostgreSQL for:
 //   - the vault ciphertext setting,
 //   - the authenticated security snapshot setting,
-//   - every row and identity column of crypto_address_pool, and
+//   - every row, identity column, and forwarder metadata column of crypto_address_pool, and
 //   - every row and identity column of deposit_addresses.
 //
 // Each row uses length-prefixed fields in deterministic C-collation order matching
-// computeAddressDigest in Go byte-for-byte, so in-place address tampering or
-// swapping assignments between rows changes the digest immediately while still
-// returning only four 64-byte hex strings (zero Go row allocations on steady state).
+// computeAddressDigest in Go byte-for-byte, so in-place address or forwarder
+// metadata tampering (address_kind, forwarder_salt, forwarder_hub,
+// forwarder_init_code_hash) or swapping assignments between rows changes the
+// digest immediately while still returning only four 64-byte hex strings (zero
+// Go row allocations on steady state). This digest is strictly in-memory and is
+// never persisted into crypto.wallet.security.v1.
 const securityDigestQuery = `SELECT
 	COALESCE((SELECT encode(sha256(convert_to(value, 'UTF8')), 'hex') FROM settings WHERE key = $1), ''),
 	COALESCE((SELECT encode(sha256(convert_to(value, 'UTF8')), 'hex') FROM settings WHERE key = $2), ''),
@@ -110,7 +115,11 @@ const securityDigestQuery = `SELECT
 		id::text || ':' || derivation_index::text || ':' ||
 		octet_length(chain_family)::text || ':' || chain_family || ':' ||
 		octet_length(CASE WHEN chain_family = 'evm' THEN lower(address) ELSE address END)::text || ':' ||
-		CASE WHEN chain_family = 'evm' THEN lower(address) ELSE address END,
+		CASE WHEN chain_family = 'evm' THEN lower(address) ELSE address END || ':' ||
+		octet_length(COALESCE(address_kind, 'hd_eoa'))::text || ':' || COALESCE(address_kind, 'hd_eoa') || ':' ||
+		octet_length(COALESCE(forwarder_salt, ''))::text || ':' || COALESCE(forwarder_salt, '') || ':' ||
+		octet_length(COALESCE(forwarder_hub, ''))::text || ':' || COALESCE(forwarder_hub, '') || ':' ||
+		octet_length(COALESCE(forwarder_init_code_hash, ''))::text || ':' || COALESCE(forwarder_init_code_hash, ''),
 		E'\n' ORDER BY
 			id ASC,
 			derivation_index ASC,
@@ -131,12 +140,23 @@ const securityDigestQuery = `SELECT
 			(CASE WHEN chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN lower(address) ELSE address END) COLLATE "C" ASC
 	), ''), 'UTF8')), 'hex') FROM deposit_addresses)`
 
+type poolForwarderMeta struct {
+	AddressKind  string
+	Salt         string
+	Hub          string
+	InitCodeHash string
+}
+
 func sha256Hex(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
 
-func computeAddressDigest(assignments, pool map[string]addressSnapshot) securityAddressDigest {
+func computeAddressDigest(assignments, pool map[string]addressSnapshot, poolMeta ...map[string]poolForwarderMeta) securityAddressDigest {
+	var metaByKey map[string]poolForwarderMeta
+	if len(poolMeta) > 0 {
+		metaByKey = poolMeta[0]
+	}
 	poolRows := make([]addressSnapshot, 0, len(pool))
 	for _, row := range pool {
 		poolRows = append(poolRows, row)
@@ -154,8 +174,19 @@ func computeAddressDigest(assignments, pool map[string]addressSnapshot) security
 		if i > 0 {
 			_, _ = poolHash.Write([]byte{'\n'})
 		}
-		_, _ = fmt.Fprintf(poolHash, "%d:%d:%d:%s:%d:%s",
-			row.ID, row.Index, len(row.Family), row.Family, len(row.Address), row.Address)
+		meta := metaByKey[poolSnapshotKey(row.Index, row.Family)]
+		kind := meta.AddressKind
+		if kind == "" {
+			kind = addresses.AddressKindHDEOA
+		}
+		_, _ = fmt.Fprintf(poolHash, "%d:%d:%d:%s:%d:%s:%d:%s:%d:%s:%d:%s:%d:%s",
+			row.ID, row.Index,
+			len(row.Family), row.Family,
+			len(row.Address), row.Address,
+			len(kind), kind,
+			len(meta.Salt), meta.Salt,
+			len(meta.Hub), meta.Hub,
+			len(meta.InitCodeHash), meta.InitCodeHash)
 	}
 
 	assignRows := make([]addressSnapshot, 0, len(assignments))
@@ -479,6 +510,75 @@ func rotatedSnapshotKey(userID int64, family string, id int64) string {
 }
 func poolSnapshotKey(index int64, family string) string { return fmt.Sprintf("%s:%d", family, index) }
 
+func isCanonicalEVMHexAddress(raw string) bool {
+	if len(raw) != 42 || (!strings.HasPrefix(raw, "0x") && !strings.HasPrefix(raw, "0X")) {
+		return false
+	}
+	if !common.IsHexAddress(raw) {
+		return false
+	}
+	return common.HexToAddress(raw) != (common.Address{})
+}
+
+func isCanonicalBytes32Hex(raw string) bool {
+	if len(raw) != 66 || (!strings.HasPrefix(raw, "0x") && !strings.HasPrefix(raw, "0X")) {
+		return false
+	}
+	decoded, err := hex.DecodeString(raw[2:])
+	if err != nil || len(decoded) != 32 {
+		return false
+	}
+	for _, b := range decoded {
+		if b != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) validatePoolForwarderMetadata(row addressSnapshot, meta poolForwarderMeta) error {
+	kind := meta.AddressKind
+	if kind == "" {
+		kind = addresses.AddressKindHDEOA
+	}
+	switch kind {
+	case addresses.AddressKindCreate2Forwarder:
+		if row.ID <= 0 || row.Index < 0 || row.Index >= 1<<31 || row.Family != addresses.FamilyEVM {
+			return errors.New("deposit_pool_derivation_mismatch")
+		}
+		if !isCanonicalEVMHexAddress(meta.Hub) || !isCanonicalBytes32Hex(meta.Salt) || !isCanonicalBytes32Hex(meta.InitCodeHash) {
+			return errors.New("deposit_pool_derivation_mismatch")
+		}
+		expectedSalt := forwarder.SaltFromIndex(uint64(row.Index))
+		if !strings.EqualFold(meta.Salt, expectedSalt.Hex()) {
+			return errors.New("deposit_pool_derivation_mismatch")
+		}
+		hub := common.HexToAddress(meta.Hub)
+		initHash := common.HexToHash(meta.InitCodeHash)
+		predicted := forwarder.PredictDepositAddress(hub, expectedSalt, initHash)
+		if !strings.EqualFold(predicted.Hex(), row.Address) {
+			return errors.New("deposit_pool_derivation_mismatch")
+		}
+		if m.forwarderAddressValidator == nil || !m.forwarderAddressValidator(row.Index, row.Address) {
+			return errors.New("deposit_pool_derivation_mismatch")
+		}
+		return nil
+	case addresses.AddressKindHDEOA:
+		if meta.Salt != "" || meta.Hub != "" || meta.InitCodeHash != "" {
+			return errors.New("deposit_pool_derivation_mismatch")
+		}
+		// Catch DB-level address_kind downgrade (create2_forwarder -> hd_eoa)
+		// even in seedless locked-vault mode without needing HD seeds.
+		if row.Family == addresses.FamilyEVM && row.Index >= 0 &&
+			m.forwarderAddressValidator != nil && m.forwarderAddressValidator(row.Index, row.Address) {
+			return errors.New("deposit_pool_derivation_mismatch")
+		}
+		return nil
+	default:
+		return errors.New("deposit_pool_derivation_mismatch")
+	}
+}
+
 func (m *Manager) validateForwarderSnapshotAddress(row addressSnapshot) error {
 	if row.ID <= 0 || row.Index < 0 || row.Index >= 1<<31 || row.Family != addresses.FamilyEVM {
 		return ErrDepositSeedMismatch
@@ -504,9 +604,6 @@ func (m *Manager) validateSnapshotAddress(row addressSnapshot, isForwarder bool)
 				return nil
 			}
 		}
-		if m.forwarderAddressValidator != nil && m.forwarderAddressValidator(row.Index, row.Address) {
-			return nil
-		}
 		return ErrDepositSeedMismatch
 	case addresses.FamilySolana:
 		if m.deposit == nil {
@@ -526,16 +623,25 @@ func (m *Manager) validateSnapshotAddress(row addressSnapshot, isForwarder bool)
 type loadedAddressSnapshots struct {
 	assignments     map[string]addressSnapshot
 	pool            map[string]addressSnapshot
+	poolMeta        map[string]poolForwarderMeta
 	forwarderAssign map[string]bool
 	forwarderPool   map[string]bool
 }
 
 func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapshots, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT 'pool', id, 0, chain_family, derivation_index, address, COALESCE(address_kind, 'hd_eoa') FROM crypto_address_pool
+	rows, err := tx.QueryContext(ctx, `SELECT 'pool', id, 0, chain_family, derivation_index, address,
+			COALESCE(address_kind, 'hd_eoa'),
+			COALESCE(forwarder_salt, ''),
+			COALESCE(forwarder_hub, ''),
+			COALESCE(forwarder_init_code_hash, '')
+		FROM crypto_address_pool
 		UNION ALL SELECT 'assignment', d.id, d.user_id,
 			CASE WHEN d.chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE d.chain END,
 			d.derivation_index, d.address,
-			COALESCE(p.address_kind, 'hd_eoa')
+			COALESCE(p.address_kind, 'hd_eoa'),
+			COALESCE(p.forwarder_salt, ''),
+			COALESCE(p.forwarder_hub, ''),
+			COALESCE(p.forwarder_init_code_hash, '')
 		FROM deposit_addresses d
 		LEFT JOIN crypto_address_pool p
 			ON p.chain_family = CASE WHEN d.chain IN ('ethereum','bsc','polygon','plasma','arbitrum','base','xlayer') THEN 'evm' ELSE d.chain END
@@ -547,6 +653,7 @@ func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapsh
 	loaded := &loadedAddressSnapshots{
 		assignments:     map[string]addressSnapshot{},
 		pool:            map[string]addressSnapshot{},
+		poolMeta:        map[string]poolForwarderMeta{},
 		forwarderAssign: map[string]bool{},
 		forwarderPool:   map[string]bool{},
 	}
@@ -559,9 +666,9 @@ func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapsh
 		if len(rawAssigns)+len(loaded.pool) > 100000 {
 			return nil, ErrVaultUnavailable
 		}
-		var kind, addressKind string
+		var kind, addressKind, fwdSalt, fwdHub, fwdInitHash string
 		var row addressSnapshot
-		if rows.Scan(&kind, &row.ID, &row.UserID, &row.Family, &row.Index, &row.Address, &addressKind) != nil {
+		if rows.Scan(&kind, &row.ID, &row.UserID, &row.Family, &row.Index, &row.Address, &addressKind, &fwdSalt, &fwdHub, &fwdInitHash) != nil {
 			return nil, ErrVaultUnavailable
 		}
 		if addressKind != "" && addressKind != addresses.AddressKindHDEOA && addressKind != addresses.AddressKindCreate2Forwarder {
@@ -577,6 +684,12 @@ func loadAddressSnapshots(ctx context.Context, tx *sql.Tx) (*loadedAddressSnapsh
 				return nil, ErrDepositSeedMismatch
 			}
 			loaded.pool[key] = row
+			loaded.poolMeta[key] = poolForwarderMeta{
+				AddressKind:  addressKind,
+				Salt:         fwdSalt,
+				Hub:          fwdHub,
+				InitCodeHash: fwdInitHash,
+			}
 			if isFwd {
 				loaded.forwarderPool[key] = true
 			}
@@ -640,8 +753,12 @@ func (m *Manager) compareAddressSnapshot(state *securityState, loaded *loadedAdd
 		if row.UserID <= 0 {
 			return errors.New("deposit_address_derivation_mismatch")
 		}
+		isFwd := loaded.forwarderAssign[key] || loaded.forwarderPool[poolSnapshotKey(row.Index, row.Family)]
+		if !isFwd && row.Family == addresses.FamilyEVM && row.Index >= 0 &&
+			m.forwarderAddressValidator != nil && m.forwarderAddressValidator(row.Index, row.Address) {
+			return errors.New("deposit_address_derivation_mismatch")
+		}
 		if _, ok := state.Assignments[key]; !ok {
-			isFwd := loaded.forwarderAssign[key] || loaded.forwarderPool[poolSnapshotKey(row.Index, row.Family)]
 			if isFwd {
 				// CREATE2 forwarder verification needs NO Shamir seed — always
 				// verify cryptographically even in seedless (locked v3) mode!
@@ -664,11 +781,16 @@ func (m *Manager) compareAddressSnapshot(state *securityState, loaded *loadedAdd
 		}
 	}
 	for key, row := range pool {
+		// Cryptographically verify forwarder metadata consistency on EVERY pool
+		// row (both existing v2.5.39 rows and newly inserted rows), working even
+		// in seedless locked-vault mode without modifying persisted JSON!
+		if err := m.validatePoolForwarderMetadata(row, loaded.poolMeta[key]); err != nil {
+			return err
+		}
 		if _, ok := state.Pool[key]; !ok {
 			isFwd := loaded.forwarderPool[key]
 			if isFwd {
-				// Always verify create2_forwarder pool rows before signing into
-				// the HMAC snapshot, even when the Shamir vault is locked.
+				// Already cryptographically verified by validatePoolForwarderMetadata above.
 				if err := m.validateForwarderSnapshotAddress(row); err != nil {
 					return errors.New("deposit_pool_derivation_mismatch")
 				}
@@ -913,7 +1035,7 @@ func (m *Manager) ObserveSecurityLock(ctx context.Context) (SecurityStatus, erro
 			digest: securityFullDigest{
 				vaultSHA256:    sha256Hex(raw),
 				securitySHA256: sha256Hex(securityRaw),
-				addresses:      computeAddressDigest(loaded.assignments, loaded.pool),
+				addresses:      computeAddressDigest(loaded.assignments, loaded.pool, loaded.poolMeta),
 			},
 			status:           m.securityStatus,
 			seedless:         seedless,
@@ -1153,7 +1275,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 			digest: securityFullDigest{
 				vaultSHA256:    sha256Hex(finalVaultRaw),
 				securitySHA256: sha256Hex(finalSecurityRaw),
-				addresses:      computeAddressDigest(assignments, pool),
+				addresses:      computeAddressDigest(assignments, pool, loaded.poolMeta),
 			},
 			status:           m.securityStatus,
 			seedless:         seedless,
@@ -1291,7 +1413,21 @@ func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignme
 				if isForwarder {
 					if m.validateForwarderSnapshotAddress(actual) != nil {
 						reason = "deposit_address_derivation_mismatch"
+					} else if row.ForwarderSalt != "" || row.ForwarderHub != "" || row.ForwarderInitCodeHash != "" {
+						if m.validatePoolForwarderMetadata(actual, poolForwarderMeta{
+							AddressKind:  addresses.AddressKindCreate2Forwarder,
+							Salt:         row.ForwarderSalt,
+							Hub:          row.ForwarderHub,
+							InitCodeHash: row.ForwarderInitCodeHash,
+						}) != nil {
+							reason = "deposit_address_derivation_mismatch"
+						}
 					}
+				} else if row.ForwarderSalt != "" || row.ForwarderHub != "" || row.ForwarderInitCodeHash != "" {
+					reason = "deposit_address_derivation_mismatch"
+				} else if actual.Family == addresses.FamilyEVM && actual.Index >= 0 &&
+					m.forwarderAddressValidator != nil && m.forwarderAddressValidator(actual.Index, actual.Address) {
+					reason = "deposit_address_derivation_mismatch"
 				} else if !locked {
 					if m.validateSnapshotAddress(actual, false) != nil {
 						reason = "deposit_address_derivation_mismatch"
@@ -1308,9 +1444,25 @@ func (m *Manager) ValidateAssignment(ctx context.Context, row addresses.Assignme
 			if isForwarder {
 				if m.validateForwarderSnapshotAddress(actual) != nil {
 					reason = "deposit_address_derivation_mismatch"
+				} else if row.ForwarderSalt != "" || row.ForwarderHub != "" || row.ForwarderInitCodeHash != "" {
+					if m.validatePoolForwarderMetadata(actual, poolForwarderMeta{
+						AddressKind:  addresses.AddressKindCreate2Forwarder,
+						Salt:         row.ForwarderSalt,
+						Hub:          row.ForwarderHub,
+						InitCodeHash: row.ForwarderInitCodeHash,
+					}) != nil {
+						reason = "deposit_address_derivation_mismatch"
+					}
 				}
-			} else if !locked && m.validateSnapshotAddress(actual, false) != nil {
-				reason = "deposit_address_derivation_mismatch"
+			} else {
+				if row.ForwarderSalt != "" || row.ForwarderHub != "" || row.ForwarderInitCodeHash != "" {
+					reason = "deposit_address_derivation_mismatch"
+				} else if actual.Family == addresses.FamilyEVM && actual.Index >= 0 &&
+					m.forwarderAddressValidator != nil && m.forwarderAddressValidator(actual.Index, actual.Address) {
+					reason = "deposit_address_derivation_mismatch"
+				} else if !locked && m.validateSnapshotAddress(actual, false) != nil {
+					reason = "deposit_address_derivation_mismatch"
+				}
 			}
 		}
 	} else if err == nil {

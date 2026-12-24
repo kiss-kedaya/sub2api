@@ -2,10 +2,15 @@ package wallet
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/addresses"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/forwarder"
+	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 )
 
 func expectMetadataRead(mock sqlmock.Sqlmock, meta securityMetadata) {
@@ -687,4 +692,123 @@ func TestCheckSecurityUsesSnapshotCountsInsteadOfConcurrentMetadata(t *testing.T
 			t.Fatalf("unmet expectations: %v", err)
 		}
 	})
+}
+
+func TestComputeAddressDigestDetectsForwarderMetadataTamperAndInvalidatesFastCache(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	rogueHub := common.HexToAddress("0x9999999999999999999999999999999999999999")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-fastpath-m2"))
+	rogueHash := crypto.Keccak256Hash([]byte("kedaya-fastpath-m2-rogue"))
+	salt7 := forwarder.SaltFromIndex(7)
+	wrongSalt := forwarder.SaltFromIndex(8)
+	fwdAddr := strings.ToLower(forwarder.PredictDepositAddress(hub, salt7, initHash).Hex())
+
+	poolRow := addressSnapshot{ID: 100, UserID: 0, Family: addresses.FamilyEVM, Index: 7, Address: fwdAddr}
+	poolMap := map[string]addressSnapshot{poolSnapshotKey(7, addresses.FamilyEVM): poolRow}
+	baseMeta := map[string]poolForwarderMeta{
+		poolSnapshotKey(7, addresses.FamilyEVM): {
+			AddressKind:  addresses.AddressKindCreate2Forwarder,
+			Salt:         strings.ToLower(salt7.Hex()),
+			Hub:          strings.ToLower(hub.Hex()),
+			InitCodeHash: strings.ToLower(initHash.Hex()),
+		},
+	}
+	baseDigest := computeAddressDigest(nil, poolMap, baseMeta)
+
+	// Any single-column tamper in address_kind / forwarder_salt / forwarder_hub / forwarder_init_code_hash
+	// MUST produce a distinct poolSHA256 digest!
+	mutations := []struct {
+		name string
+		meta poolForwarderMeta
+	}{
+		{"flip address_kind to hd_eoa", poolForwarderMeta{AddressKind: addresses.AddressKindHDEOA}},
+		{"tamper forwarder_salt", poolForwarderMeta{AddressKind: addresses.AddressKindCreate2Forwarder, Salt: strings.ToLower(wrongSalt.Hex()), Hub: strings.ToLower(hub.Hex()), InitCodeHash: strings.ToLower(initHash.Hex())}},
+		{"tamper forwarder_hub", poolForwarderMeta{AddressKind: addresses.AddressKindCreate2Forwarder, Salt: strings.ToLower(salt7.Hex()), Hub: strings.ToLower(rogueHub.Hex()), InitCodeHash: strings.ToLower(initHash.Hex())}},
+		{"tamper forwarder_init_code_hash", poolForwarderMeta{AddressKind: addresses.AddressKindCreate2Forwarder, Salt: strings.ToLower(salt7.Hex()), Hub: strings.ToLower(hub.Hex()), InitCodeHash: strings.ToLower(rogueHash.Hex())}},
+	}
+	for _, tc := range mutations {
+		t.Run("digest/"+tc.name, func(t *testing.T) {
+			d := computeAddressDigest(nil, poolMap, map[string]poolForwarderMeta{
+				poolSnapshotKey(7, addresses.FamilyEVM): tc.meta,
+			})
+			if d.poolSHA256 == baseDigest.poolSHA256 {
+				t.Fatalf("%s did not change poolSHA256 digest", tc.name)
+			}
+		})
+	}
+
+	// End-to-end fast-cache invalidation on in-place forwarder_hub tamper in seedless locked v3 mode.
+	m, mock, fixture := shardTestManager(t)
+	m.EnableSecurityMonitoring()
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	m.clock = func() time.Time { return now }
+	m.SetForwarderAddressValidator(func(index int64, address string) bool {
+		if index < 0 || !common.IsHexAddress(address) {
+			return false
+		}
+		return forwarder.PredictDepositAddress(hub, forwarder.SaltFromIndex(uint64(index)), initHash) == common.HexToAddress(address)
+	})
+
+	state := emptySecurityState()
+	state.Pool[poolSnapshotKey(7, addresses.FamilyEVM)] = poolRow
+	encodedClean, err := m.encodeSecurity(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanMeta := securityMetadata{
+		vaultVersion:    "v3:10",
+		securityVersion: "s:10",
+		poolCount:       1,
+		poolMaxID:       100,
+	}
+
+	// 1) Warm cache with clean Mode 3 row.
+	mock.ExpectBegin()
+	securityVaultRead(mock, fixture.vaultRaw)
+	mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+	snapshotRead(mock, addressRowsWithMeta([]testAddressMetaRow{
+		{row: poolRow, addressKind: addresses.AddressKindCreate2Forwarder, salt: strings.ToLower(salt7.Hex()), hub: strings.ToLower(hub.Hex()), initHash: strings.ToLower(initHash.Hex())},
+	}))
+	expectMetadataRead(mock, cleanMeta)
+	mock.ExpectCommit()
+	if status, checkErr := m.CheckSecurity(t.Context()); checkErr != nil || status.Locked {
+		t.Fatalf("warm CheckSecurity failed: status=%+v err=%v", status, checkErr)
+	}
+
+	// 2) After periodic digest expiry, in-place forwarder_hub tamper changes poolSHA256 -> cache miss -> full check -> LOCK!
+	tamperedDigest := computeAddressDigest(nil, poolMap, map[string]poolForwarderMeta{
+		poolSnapshotKey(7, addresses.FamilyEVM): {
+			AddressKind:  addresses.AddressKindCreate2Forwarder,
+			Salt:         strings.ToLower(salt7.Hex()),
+			Hub:          strings.ToLower(rogueHub.Hex()),
+			InitCodeHash: strings.ToLower(initHash.Hex()),
+		},
+	})
+	now = now.Add(securityDigestVerifyInterval + time.Second)
+	expectMetadataRead(mock, cleanMeta)
+	expectDigestRead(mock, securityFullDigest{
+		vaultSHA256:    sha256Hex(fixture.vaultRaw),
+		securitySHA256: sha256Hex(encodedClean),
+		addresses:      tamperedDigest,
+	})
+	mock.ExpectBegin()
+	securityVaultRead(mock, fixture.vaultRaw)
+	mock.ExpectQuery("SELECT value FROM settings WHERE key.*FOR UPDATE").WithArgs(settingSecurity).
+		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodedClean))
+	snapshotRead(mock, addressRowsWithMeta([]testAddressMetaRow{
+		{row: poolRow, addressKind: addresses.AddressKindCreate2Forwarder, salt: strings.ToLower(salt7.Hex()), hub: strings.ToLower(rogueHub.Hex()), initHash: strings.ToLower(initHash.Hex())},
+	}))
+	mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO crypto_signer_audit").WithArgs("security_lock", "", 0, 0, "", "", "", "locked", "deposit_pool_derivation_mismatch",
+		nil, nil, nil, nil, nil, nil).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
+
+	status, err := m.CheckSecurity(t.Context())
+	if !errors.Is(err, ErrSecurityLocked) || !status.Locked || status.Reason != "deposit_pool_derivation_mismatch" {
+		t.Fatalf("expected fast-cache invalidation + lock on forwarder_hub tamper, got status=%+v err=%v", status, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet expectations: %v", err)
+	}
 }

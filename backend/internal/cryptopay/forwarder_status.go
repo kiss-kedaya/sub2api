@@ -38,23 +38,28 @@ const (
 // ForwarderChainStatus reports per-EVM-chain on-chain Hub verification state.
 // Contains strictly public on-chain contract metadata (zero secrets).
 type ForwarderChainStatus struct {
-	Chain                  string `json:"chain"`
-	HubAddress             string `json:"hub_address"`
-	Status                 string `json:"status"`
-	Verified               bool   `json:"verified"`
-	Paused                 bool   `json:"paused"`
-	OperatorAuthorized     bool   `json:"operator_authorized"`
-	OnChainTreasury        string `json:"on_chain_treasury,omitempty"`
-	OnChainInitCodeHash    string `json:"on_chain_init_code_hash,omitempty"`
-	HubVersion             int    `json:"hub_version,omitempty"`
-	Implementation         string `json:"implementation,omitempty"`
-	GovernanceDelaySeconds uint64 `json:"governance_delay_seconds,omitempty"`
-	PendingTreasury        string `json:"pending_treasury,omitempty"`
-	TreasuryEffectiveAt    uint64 `json:"treasury_effective_at,omitempty"`
-	PendingImplementation  string `json:"pending_implementation,omitempty"`
-	UpgradeEffectiveAt     uint64 `json:"upgrade_effective_at,omitempty"`
-	TimelockWarning        string `json:"timelock_warning,omitempty"`
-	Error                  string `json:"error,omitempty"`
+	Chain                         string  `json:"chain"`
+	HubAddress                    string  `json:"hub_address"`
+	Status                        string  `json:"status"`
+	Verified                      bool    `json:"verified"`
+	Paused                        bool    `json:"paused"`
+	OperatorAuthorized            bool    `json:"operator_authorized"`
+	OnChainTreasury               string  `json:"on_chain_treasury,omitempty"`
+	OnChainInitCodeHash           string  `json:"on_chain_init_code_hash,omitempty"`
+	HubVersion                    int     `json:"hub_version,omitempty"`
+	Implementation                string  `json:"implementation,omitempty"`
+	GovernanceDelaySeconds        *uint64 `json:"governance_delay_seconds,omitempty"`
+	PendingTreasury               string  `json:"pending_treasury,omitempty"`
+	TreasuryEffectiveAt           uint64  `json:"treasury_effective_at,omitempty"`
+	PendingImplementation         string  `json:"pending_implementation,omitempty"`
+	UpgradeEffectiveAt            uint64  `json:"upgrade_effective_at,omitempty"`
+	GovernanceDelayPending        bool    `json:"governance_delay_pending,omitempty"`
+	PendingGovernanceDelaySeconds *uint64 `json:"pending_governance_delay_seconds,omitempty"`
+	GovernanceDelayEffectiveAt    uint64  `json:"governance_delay_effective_at,omitempty"`
+	PendingOwner                  string  `json:"pending_owner,omitempty"`
+	OwnershipEffectiveAt          uint64  `json:"ownership_effective_at,omitempty"`
+	TimelockWarning               string  `json:"timelock_warning,omitempty"`
+	Error                         string  `json:"error,omitempty"`
 }
 
 // ForwarderStatus is the read-only admin status DTO for CREATE2 forwarder mode.
@@ -178,8 +183,15 @@ type forwarderValidatorEntry struct {
 // forwarderValidatorSnapshot is an immutable, lock-free view of all configured
 // CREATE2 active + retired hubs, initCodeHashes, and treasuries used by
 // wallet.Manager callbacks without re-entering Service.Config() / m.mu.
+//
+// outflowEntries holds historical/retired treasuries paired strictly with the
+// active Hub + InitCodeHash so authorizeForwarderOutflow accepts pre-rotation
+// sweeps re-observed by recent_replay after a v2 Hub cold-treasury rotation
+// (A -> B), while matchHubSpec and VerifyHubOnChain remain 100% bound to the
+// active Treasury.
 type forwarderValidatorSnapshot struct {
-	entries []forwarderValidatorEntry
+	entries        []forwarderValidatorEntry
+	outflowEntries []forwarderValidatorEntry
 }
 
 func snapshotForwarderValidator(cfg CryptoConfig) *forwarderValidatorSnapshot {
@@ -188,7 +200,7 @@ func snapshotForwarderValidator(cfg CryptoConfig) *forwarderValidatorSnapshot {
 	}
 	var entries []forwarderValidatorEntry
 	seen := make(map[forwarderValidatorEntry]struct{})
-	addSet := func(hubs map[string]string, initHashHex, treasuryHex string) {
+	addSet := func(dst *[]forwarderValidatorEntry, seenMap map[forwarderValidatorEntry]struct{}, hubs map[string]string, initHashHex, treasuryHex string) {
 		if !validBytes32Hex(initHashHex) || len(hubs) == 0 {
 			return
 		}
@@ -208,21 +220,34 @@ func snapshotForwarderValidator(cfg CryptoConfig) *forwarderValidatorSnapshot {
 				initHash: initHash,
 				treasury: treasury,
 			}
-			if _, dup := seen[entry]; dup {
+			if _, dup := seenMap[entry]; dup {
 				continue
 			}
-			seen[entry] = struct{}{}
-			entries = append(entries, entry)
+			seenMap[entry] = struct{}{}
+			*dst = append(*dst, entry)
 		}
 	}
-	addSet(cfg.EVMForwarder.HubAddresses, cfg.EVMForwarder.InitCodeHash, cfg.EVMForwarder.Treasury)
+	addSet(&entries, seen, cfg.EVMForwarder.HubAddresses, cfg.EVMForwarder.InitCodeHash, cfg.EVMForwarder.Treasury)
 	for _, rh := range cfg.EVMForwarder.RetiredHubs {
-		addSet(rh.HubAddresses, rh.InitCodeHash, rh.Treasury)
+		addSet(&entries, seen, rh.HubAddresses, rh.InitCodeHash, rh.Treasury)
 	}
-	if len(entries) == 0 {
+	var outflowEntries []forwarderValidatorEntry
+	if len(cfg.EVMForwarder.RetiredTreasuries) > 0 {
+		seenOutflow := make(map[forwarderValidatorEntry]struct{})
+		for _, retiredTreasury := range cfg.EVMForwarder.RetiredTreasuries {
+			if !validEVMAddress(retiredTreasury) {
+				continue
+			}
+			addSet(&outflowEntries, seenOutflow, cfg.EVMForwarder.HubAddresses, cfg.EVMForwarder.InitCodeHash, retiredTreasury)
+		}
+	}
+	if len(entries) == 0 && len(outflowEntries) == 0 {
 		return nil
 	}
-	return &forwarderValidatorSnapshot{entries: entries}
+	return &forwarderValidatorSnapshot{
+		entries:        entries,
+		outflowEntries: outflowEntries,
+	}
 }
 
 // refreshForwarderValidator publishes an immutable CREATE2 validator snapshot
@@ -467,7 +492,7 @@ func (s *Service) authorizeForwarderOutflow(ctx context.Context, chainID int64, 
 		return false, false, nil
 	}
 	snap := s.forwarderValidator.Load()
-	if snap == nil || len(snap.entries) == 0 {
+	if snap == nil || (len(snap.entries) == 0 && len(snap.outflowEntries) == 0) {
 		return true, false, nil
 	}
 	if derivationIndex < 0 || !validEVMAddress(hubHex) || !validBytes32Hex(initHashHex) {
@@ -484,6 +509,12 @@ func (s *Service) authorizeForwarderOutflow(ctx context.Context, chainID int64, 
 	}
 	toAddr := common.HexToAddress(to)
 	for _, entry := range snap.entries {
+		if entry.chainID == chainID && entry.hub == hub && entry.initHash == initHash &&
+			entry.treasury != (common.Address{}) && entry.treasury == toAddr {
+			return true, true, nil
+		}
+	}
+	for _, entry := range snap.outflowEntries {
 		if entry.chainID == chainID && entry.hub == hub && entry.initHash == initHash &&
 			entry.treasury != (common.Address{}) && entry.treasury == toAddr {
 			return true, true, nil
@@ -704,6 +735,16 @@ func cloneForwarderStatus(src *ForwarderStatus) *ForwarderStatus {
 	if src.Chains != nil {
 		cp.Chains = make([]ForwarderChainStatus, len(src.Chains))
 		copy(cp.Chains, src.Chains)
+		for i := range cp.Chains {
+			if cp.Chains[i].GovernanceDelaySeconds != nil {
+				v := *cp.Chains[i].GovernanceDelaySeconds
+				cp.Chains[i].GovernanceDelaySeconds = &v
+			}
+			if cp.Chains[i].PendingGovernanceDelaySeconds != nil {
+				v := *cp.Chains[i].PendingGovernanceDelaySeconds
+				cp.Chains[i].PendingGovernanceDelaySeconds = &v
+			}
+		}
 	}
 	return &cp
 }
@@ -989,7 +1030,8 @@ func probeForwarderChainStatus(
 		if info.Implementation != (common.Address{}) {
 			st.Implementation = strings.ToLower(info.Implementation.Hex())
 		}
-		st.GovernanceDelaySeconds = info.GovernanceDelaySeconds
+		delay := info.GovernanceDelaySeconds
+		st.GovernanceDelaySeconds = &delay
 		var warnings []string
 		if info.PendingTreasury != (common.Address{}) {
 			st.PendingTreasury = strings.ToLower(info.PendingTreasury.Hex())
@@ -1000,6 +1042,22 @@ func probeForwarderChainStatus(
 			st.PendingImplementation = strings.ToLower(info.PendingImplementation.Hex())
 			st.UpgradeEffectiveAt = info.UpgradeEffectiveAt
 			warnings = append(warnings, fmt.Sprintf("pending UUPS implementation upgrade to %s (effective_at=%d)", st.PendingImplementation, st.UpgradeEffectiveAt))
+		}
+		if info.GovernanceDelayPending {
+			st.GovernanceDelayPending = true
+			pendingDelay := info.PendingGovernanceDelaySeconds
+			st.PendingGovernanceDelaySeconds = &pendingDelay
+			st.GovernanceDelayEffectiveAt = info.GovernanceDelayEffectiveAt
+			warnings = append(warnings, fmt.Sprintf("pending governance delay change to %ds (effective_at=%d)", pendingDelay, st.GovernanceDelayEffectiveAt))
+		}
+		if info.PendingOwner != (common.Address{}) {
+			st.PendingOwner = strings.ToLower(info.PendingOwner.Hex())
+			st.OwnershipEffectiveAt = info.OwnershipEffectiveAt
+			if st.OwnershipEffectiveAt > 0 {
+				warnings = append(warnings, fmt.Sprintf("pending ownership transfer to %s (effective_at=%d)", st.PendingOwner, st.OwnershipEffectiveAt))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("pending ownership transfer to %s", st.PendingOwner))
+			}
 		}
 		if len(warnings) > 0 {
 			st.TimelockWarning = strings.Join(warnings, "; ")

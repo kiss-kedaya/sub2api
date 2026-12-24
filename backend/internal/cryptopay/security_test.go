@@ -301,8 +301,8 @@ func TestObserverServiceFailsClosedLocallyWithoutPoisoningPG(t *testing.T) {
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1`).WithArgs(walletSecuritySettingKey).
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(unlockedEnvelope))
 		mock.ExpectQuery(`SELECT 'pool'.*UNION ALL SELECT 'assignment'`).
-			WillReturnRows(sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind"}).
-				AddRow("pool", int64(1), int64(0), "evm", int64(7), "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", addresses.AddressKindCreate2Forwarder))
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind", "forwarder_salt", "forwarder_hub", "forwarder_init_code_hash"}).
+				AddRow("pool", int64(1), int64(0), "evm", int64(7), "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef", addresses.AddressKindCreate2Forwarder, "", "", ""))
 		mock.ExpectRollback()
 
 		cfg := DefaultCryptoConfig()
@@ -344,8 +344,8 @@ func TestObserverServiceFailsClosedLocallyWithoutPoisoningPG(t *testing.T) {
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key.*FOR UPDATE`).WithArgs(walletSecuritySettingKey).
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(unlockedEnvelope))
 		mock.ExpectQuery(`SELECT 'pool'.*UNION ALL SELECT 'assignment'`).
-			WillReturnRows(sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind"}).
-				AddRow("pool", int64(2), int64(0), "evm", int64(9), "0x2222222222222222222222222222222222222222", "future_kind_v2"))
+			WillReturnRows(sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind", "forwarder_salt", "forwarder_hub", "forwarder_init_code_hash"}).
+				AddRow("pool", int64(2), int64(0), "evm", int64(9), "0x2222222222222222222222222222222222222222", "future_kind_v2", "", "", ""))
 		mock.ExpectRollback()
 
 		checkErr := svc.checkWalletSecurity(t.Context())

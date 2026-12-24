@@ -51,13 +51,13 @@ func securityAddress(t *testing.T, m *Manager, user, index int64) addressSnapsho
 }
 
 func addressRows(entries ...addressSnapshot) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind"})
+	rows := sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind", "forwarder_salt", "forwarder_hub", "forwarder_init_code_hash"})
 	for _, row := range entries {
 		kind := "assignment"
 		if row.UserID == 0 {
 			kind = "pool"
 		}
-		rows.AddRow(kind, row.ID, row.UserID, row.Family, row.Index, row.Address, addresses.AddressKindHDEOA)
+		rows.AddRow(kind, row.ID, row.UserID, row.Family, row.Index, row.Address, addresses.AddressKindHDEOA, "", "", "")
 	}
 	return rows
 }
@@ -364,19 +364,35 @@ func TestHotMnemonicImportPreservesRegisteredSecurityOnColdInstance(t *testing.T
 	}
 }
 
-func addressRowsWithKind(entries []struct {
+type testAddressMetaRow struct {
 	row         addressSnapshot
 	addressKind string
-}) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind"})
+	salt        string
+	hub         string
+	initHash    string
+}
+
+func addressRowsWithMeta(entries []testAddressMetaRow) *sqlmock.Rows {
+	rows := sqlmock.NewRows([]string{"kind", "id", "user_id", "family", "index", "address", "address_kind", "forwarder_salt", "forwarder_hub", "forwarder_init_code_hash"})
 	for _, entry := range entries {
 		kind := "assignment"
 		if entry.row.UserID == 0 {
 			kind = "pool"
 		}
-		rows.AddRow(kind, entry.row.ID, entry.row.UserID, entry.row.Family, entry.row.Index, entry.row.Address, entry.addressKind)
+		rows.AddRow(kind, entry.row.ID, entry.row.UserID, entry.row.Family, entry.row.Index, entry.row.Address, entry.addressKind, entry.salt, entry.hub, entry.initHash)
 	}
 	return rows
+}
+
+func addressRowsWithKind(entries []struct {
+	row         addressSnapshot
+	addressKind string
+}) *sqlmock.Rows {
+	out := make([]testAddressMetaRow, len(entries))
+	for i, e := range entries {
+		out[i] = testAddressMetaRow{row: e.row, addressKind: e.addressKind}
+	}
+	return addressRowsWithMeta(out)
 }
 
 func TestSeedlessCheckSecurityVerifiesCreate2ForwarderRowsFailClosed(t *testing.T) {
@@ -403,12 +419,12 @@ func TestSeedlessCheckSecurityVerifiesCreate2ForwarderRowsFailClosed(t *testing.
 		mock.ExpectBegin()
 		securityVaultRead(mock, fixture.vaultRaw)
 		securityRead(t, m, mock, state, "FOR UPDATE")
-		snapshotRead(mock, addressRowsWithKind([]struct {
-			row         addressSnapshot
-			addressKind string
-		}{
-			{row: poolRow, addressKind: addresses.AddressKindCreate2Forwarder},
-			{row: assignRow, addressKind: addresses.AddressKindCreate2Forwarder},
+		salt7 := strings.ToLower(forwarder.SaltFromIndex(7).Hex())
+		hubHex := strings.ToLower(hub.Hex())
+		initHashHex := strings.ToLower(initHash.Hex())
+		snapshotRead(mock, addressRowsWithMeta([]testAddressMetaRow{
+			{row: poolRow, addressKind: addresses.AddressKindCreate2Forwarder, salt: salt7, hub: hubHex, initHash: initHashHex},
+			{row: assignRow, addressKind: addresses.AddressKindCreate2Forwarder, salt: salt7, hub: hubHex, initHash: initHashHex},
 		}))
 		var persisted string
 		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sealedArg{capture: &persisted}).WillReturnResult(sqlmock.NewResult(1, 1))

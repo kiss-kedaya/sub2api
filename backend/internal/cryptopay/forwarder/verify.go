@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -33,22 +34,71 @@ var (
 // HubVerification captures the observed on-chain state of a KedayaDepositHub
 // (both v1 immutable hubs and v2 UUPS/timelocked hubs).
 type HubVerification struct {
-	Hub                    common.Address
-	HasCode                bool
-	Treasury               common.Address
-	Factory                common.Address
-	InitCodeHash           common.Hash
-	Paused                 bool
-	OperatorAuthorized     bool
-	EnforceTokenAllowlist  bool
-	PredictionMatches      bool
-	HubVersion             int
-	Implementation         common.Address
-	GovernanceDelaySeconds uint64
-	PendingTreasury        common.Address
-	TreasuryEffectiveAt    uint64
-	PendingImplementation  common.Address
-	UpgradeEffectiveAt     uint64
+	Hub                           common.Address
+	HasCode                       bool
+	Treasury                      common.Address
+	Factory                       common.Address
+	InitCodeHash                  common.Hash
+	Paused                        bool
+	OperatorAuthorized            bool
+	EnforceTokenAllowlist         bool
+	PredictionMatches             bool
+	HubVersion                    int
+	Implementation                common.Address
+	GovernanceDelaySeconds        uint64
+	PendingTreasury               common.Address
+	TreasuryEffectiveAt           uint64
+	PendingImplementation         common.Address
+	UpgradeEffectiveAt            uint64
+	GovernanceDelayPending        bool
+	PendingGovernanceDelaySeconds uint64
+	GovernanceDelayEffectiveAt    uint64
+	PendingOwner                  common.Address
+	OwnershipEffectiveAt          uint64
+}
+
+// isDeterministicCallRevert reports whether err from an eth_call represents a
+// deterministic EVM execution revert (e.g. calling a v2-only selector on a v1
+// immutable Hub). Transient HTTP/transport/timeout, auth-config, stale,
+// malformed-response, ambiguous, or unknown RPC errors MUST return false so
+// InspectHubOnChain fails closed instead of silently downgrading a v2 Hub to v1.
+func isDeterministicCallRevert(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var amb *rpc.AmbiguousError
+	if errors.As(err, &amb) {
+		return false
+	}
+	var failure *rpc.Failure
+	if errors.As(err, &failure) {
+		if failure.Kind != "remote" {
+			return false
+		}
+		if failure.Category() == rpc.CategoryAuthConfig || failure.IsTransient() {
+			return false
+		}
+		if failure.Reason == "execution reverted" {
+			return true
+		}
+		// Some Ethereum clients report eth_call reverts via EIP-1474 code 3
+		// or short "revert" / "reverted" / "invalid opcode" messages without
+		// the exact "execution reverted" phrase.
+		if failure.RPCCode == 3 {
+			return true
+		}
+		msg := strings.ToLower(failure.Message)
+		return strings.Contains(msg, "execution reverted") ||
+			strings.Contains(msg, "revert") ||
+			strings.Contains(msg, "invalid opcode")
+	}
+	// Non-rpc.Failure errors (e.g. direct ChainCaller implementations or test
+	// doubles): accept ONLY explicit EVM execution revert diagnostics.
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "execution reverted") || strings.Contains(msg, "vm exception")
 }
 
 // InspectHubOnChain queries all public security invariants of hub on-chain
@@ -154,15 +204,20 @@ func InspectHubOnChain(
 	}
 
 	// Probe optional v2 UUPS + Timelock views gracefully. Standard v1 hubs do
-	// not implement hubVersion() and either revert or return empty/zero bytes;
-	// keep HubVersion=1 and never fail v1 inspection.
+	// not implement hubVersion() and deterministically revert (or return empty
+	// "0x" / 0 / 1). Any transient/HTTP/transport/timeout/auth RPC failure MUST
+	// fail closed so a v2 Hub is NEVER silently downgraded to v1 and cached as
+	// false-clean while timelock alerts are active.
 	res.HubVersion = 1
 	verRaw, verErr := ethCallBytes(ctx, caller, hub, EncodeHubVersionCall())
 	if verErr != nil {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
-		return res, nil
+		if isDeterministicCallRevert(verErr) {
+			return res, nil
+		}
+		return res, fmt.Errorf("forwarder: hubVersion() call failed: %w", verErr)
 	}
 	if len(verRaw) == 0 {
 		return res, nil
@@ -238,6 +293,64 @@ func InspectHubOnChain(
 		return res, fmt.Errorf("forwarder: decode upgradeEffectiveAt(): %w", err)
 	}
 	res.UpgradeEffectiveAt = upgradeEff
+
+	delayPendingRaw, err := ethCallBytes(ctx, caller, hub, EncodeGovernanceDelayPendingCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: governanceDelayPending() call failed: %w", err)
+	}
+	delayPending, err := DecodeBool(delayPendingRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode governanceDelayPending(): %w", err)
+	}
+	res.GovernanceDelayPending = delayPending
+
+	pendingDelayRaw, err := ethCallBytes(ctx, caller, hub, EncodePendingGovernanceDelayCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: pendingGovernanceDelay() call failed: %w", err)
+	}
+	pendingDelay, err := DecodeUint64(pendingDelayRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode pendingGovernanceDelay(): %w", err)
+	}
+	res.PendingGovernanceDelaySeconds = pendingDelay
+
+	delayEffRaw, err := ethCallBytes(ctx, caller, hub, EncodeGovernanceDelayEffectiveAtCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: governanceDelayEffectiveAt() call failed: %w", err)
+	}
+	delayEff, err := DecodeUint64(delayEffRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode governanceDelayEffectiveAt(): %w", err)
+	}
+	res.GovernanceDelayEffectiveAt = delayEff
+
+	pendingOwnerRaw, err := ethCallBytes(ctx, caller, hub, EncodePendingOwnerCall())
+	if err != nil {
+		return res, fmt.Errorf("forwarder: pendingOwner() call failed: %w", err)
+	}
+	pendingOwner, err := DecodeAddress(pendingOwnerRaw)
+	if err != nil {
+		return res, fmt.Errorf("forwarder: decode pendingOwner(): %w", err)
+	}
+	res.PendingOwner = pendingOwner
+
+	ownerEffRaw, ownerEffErr := ethCallBytes(ctx, caller, hub, EncodeOwnershipEffectiveAtCall())
+	if ownerEffErr != nil {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		if !isDeterministicCallRevert(ownerEffErr) {
+			return res, fmt.Errorf("forwarder: ownershipEffectiveAt() call failed: %w", ownerEffErr)
+		}
+		// Older v2 deployments without ownershipEffectiveAt() deterministically
+		// revert; leave OwnershipEffectiveAt=0 while still surfacing PendingOwner.
+	} else if len(ownerEffRaw) > 0 {
+		ownerEff, err := DecodeUint64(ownerEffRaw)
+		if err != nil {
+			return res, fmt.Errorf("forwarder: decode ownershipEffectiveAt(): %w", err)
+		}
+		res.OwnershipEffectiveAt = ownerEff
+	}
 
 	return res, nil
 }

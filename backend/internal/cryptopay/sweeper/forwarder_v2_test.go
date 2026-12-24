@@ -194,6 +194,16 @@ func (m *dualHubMockRPC) handle(method string, params []json.RawMessage) (any, e
 			return padWordAddr(common.Address{}), nil
 		case hex.EncodeToString(forwarder.SelectorUpgradeEffectiveAt[:]):
 			return padWordUint64(0), nil
+		case hex.EncodeToString(forwarder.SelectorGovernanceDelayPending[:]):
+			return padWordUint64(0), nil
+		case hex.EncodeToString(forwarder.SelectorPendingGovernanceDelay[:]):
+			return padWordUint64(0), nil
+		case hex.EncodeToString(forwarder.SelectorGovernanceDelayEffectiveAt[:]):
+			return padWordUint64(0), nil
+		case hex.EncodeToString(forwarder.SelectorPendingOwner[:]):
+			return padWordAddr(common.Address{}), nil
+		case hex.EncodeToString(forwarder.SelectorOwnershipEffectiveAt[:]):
+			return padWordUint64(0), nil
 		default:
 			return nil, fmt.Errorf("unexpected eth_call selector %s", dataHex[:8])
 		}

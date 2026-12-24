@@ -204,17 +204,17 @@ func TestSecurityObserverOnlyFailsClosedLocallyWithoutMutatingPG(t *testing.T) {
 		fwdPool := addressSnapshot{ID: 98, UserID: 0, Family: addresses.FamilyEVM, Index: 7, Address: validFwdAddr}
 
 		// 1) ObserveSecurityLock inside ValidateAssignment
+		salt7 := strings.ToLower(forwarder.SaltFromIndex(7).Hex())
+		hubHex := strings.ToLower(hub.Hex())
+		initHashHex := strings.ToLower(initHash.Hex())
 		mock.ExpectBegin()
 		expectPlainVaultRead(mock, fixture.vaultRaw)
 		expectPlainSecurityRead(t, m, mock, state)
-		snapshotRead(mock, addressRowsWithKind([]struct {
-			row         addressSnapshot
-			addressKind string
-		}{
+		snapshotRead(mock, addressRowsWithMeta([]testAddressMetaRow{
 			{row: authPoolHD, addressKind: addresses.AddressKindHDEOA},
 			{row: oldAssignHD, addressKind: addresses.AddressKindHDEOA},
-			{row: fwdPool, addressKind: addresses.AddressKindCreate2Forwarder},
-			{row: rotatedFwd, addressKind: addresses.AddressKindCreate2Forwarder},
+			{row: fwdPool, addressKind: addresses.AddressKindCreate2Forwarder, salt: salt7, hub: hubHex, initHash: initHashHex},
+			{row: rotatedFwd, addressKind: addresses.AddressKindCreate2Forwarder, salt: salt7, hub: hubHex, initHash: initHashHex},
 		}))
 		expectMetadataRead(mock, securityMetadata{vaultVersion: "v3", securityVersion: "s1", poolCount: 2, poolMaxID: 98, assignmentsCount: 2, assignmentsMaxID: 99})
 		mock.ExpectRollback()

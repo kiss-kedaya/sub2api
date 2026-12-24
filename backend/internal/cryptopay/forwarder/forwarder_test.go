@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -62,6 +64,11 @@ func TestSelectorsAndTopicsMatchKeccakSignatures(t *testing.T) {
 		{"treasuryEffectiveAt()", SelectorTreasuryEffectiveAt},
 		{"pendingImplementation()", SelectorPendingImplementation},
 		{"upgradeEffectiveAt()", SelectorUpgradeEffectiveAt},
+		{"governanceDelayPending()", SelectorGovernanceDelayPending},
+		{"pendingGovernanceDelay()", SelectorPendingGovernanceDelay},
+		{"governanceDelayEffectiveAt()", SelectorGovernanceDelayEffectiveAt},
+		{"pendingOwner()", SelectorPendingOwner},
+		{"ownershipEffectiveAt()", SelectorOwnershipEffectiveAt},
 	}
 	for _, tc := range selectorCases {
 		h := crypto.Keccak256([]byte(tc.sig))
@@ -211,6 +218,11 @@ func TestABIRoundTripEncodingAndDecoding(t *testing.T) {
 	require.Equal(t, SelectorTreasuryEffectiveAt[:], EncodeTreasuryEffectiveAtCall())
 	require.Equal(t, SelectorPendingImplementation[:], EncodePendingImplementationCall())
 	require.Equal(t, SelectorUpgradeEffectiveAt[:], EncodeUpgradeEffectiveAtCall())
+	require.Equal(t, SelectorGovernanceDelayPending[:], EncodeGovernanceDelayPendingCall())
+	require.Equal(t, SelectorPendingGovernanceDelay[:], EncodePendingGovernanceDelayCall())
+	require.Equal(t, SelectorGovernanceDelayEffectiveAt[:], EncodeGovernanceDelayEffectiveAtCall())
+	require.Equal(t, SelectorPendingOwner[:], EncodePendingOwnerCall())
+	require.Equal(t, SelectorOwnershipEffectiveAt[:], EncodeOwnershipEffectiveAtCall())
 }
 
 type fakeHubCaller struct {
@@ -226,17 +238,24 @@ type fakeHubCaller struct {
 	callErr               error
 
 	// Optional v2 UUPS + Timelock simulation fields.
-	hubVersionSet         bool
-	hubVersion            *big.Int
-	hubVersionEmpty       bool
-	hubVersionErr         error
-	implementation        common.Address
-	implErr               error
-	governanceDelay       uint64
-	pendingTreasury       common.Address
-	treasuryEffectiveAt   uint64
-	pendingImplementation common.Address
-	upgradeEffectiveAt    uint64
+	hubVersionSet              bool
+	hubVersion                 *big.Int
+	hubVersionEmpty            bool
+	hubVersionErr              error
+	implementation             common.Address
+	implErr                    error
+	governanceDelay            uint64
+	pendingTreasury            common.Address
+	treasuryEffectiveAt        uint64
+	pendingImplementation      common.Address
+	upgradeEffectiveAt         uint64
+	governanceDelayPending     bool
+	pendingGovernanceDelay     uint64
+	governanceDelayEffectiveAt uint64
+	pendingOwner               common.Address
+	ownershipEffectiveAt       uint64
+	ownershipEffectiveAtEmpty  bool
+	ownershipEffectiveAtErr    error
 }
 
 func (f *fakeHubCaller) Call(_ context.Context, method string, params any) (json.RawMessage, error) {
@@ -319,6 +338,25 @@ func (f *fakeHubCaller) Call(_ context.Context, method string, params any) (json
 			out = encodeAddressWord(f.pendingImplementation)
 		case SelectorUpgradeEffectiveAt:
 			out = encodeUint64Word(f.upgradeEffectiveAt)
+		case SelectorGovernanceDelayPending:
+			if f.governanceDelayPending {
+				out[31] = 1
+			}
+		case SelectorPendingGovernanceDelay:
+			out = encodeUint64Word(f.pendingGovernanceDelay)
+		case SelectorGovernanceDelayEffectiveAt:
+			out = encodeUint64Word(f.governanceDelayEffectiveAt)
+		case SelectorPendingOwner:
+			out = encodeAddressWord(f.pendingOwner)
+		case SelectorOwnershipEffectiveAt:
+			if f.ownershipEffectiveAtErr != nil {
+				return nil, f.ownershipEffectiveAtErr
+			}
+			if f.ownershipEffectiveAtEmpty {
+				b, _ := json.Marshal("0x")
+				return b, nil
+			}
+			out = encodeUint64Word(f.ownershipEffectiveAt)
 		default:
 			return nil, fmt.Errorf("unexpected selector %x", sel)
 		}
@@ -509,6 +547,124 @@ func TestInspectAndVerifyHubOnChainV1FallbackAndV2Timelock(t *testing.T) {
 	_, err = InspectHubOnChain(context.Background(), cBrokenV2, hub, operator)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "implementation()")
+
+	// 8. v2 hub with ALL 4 timelock queues pending (including governanceDelay -> 0s and ownership transfer).
+	pendingOwner := common.HexToAddress("0x7777777777777777777777777777777777777777")
+	cAll4 := base()
+	cAll4.hubVersionSet = true
+	cAll4.hubVersion = big.NewInt(2)
+	cAll4.implementation = implV2
+	cAll4.governanceDelay = 172800
+	cAll4.pendingTreasury = pendingTreas
+	cAll4.treasuryEffectiveAt = 1800000000
+	cAll4.pendingImplementation = pendingImpl
+	cAll4.upgradeEffectiveAt = 1800086400
+	cAll4.governanceDelayPending = true
+	cAll4.pendingGovernanceDelay = 0
+	cAll4.governanceDelayEffectiveAt = 1800172800
+	cAll4.pendingOwner = pendingOwner
+	cAll4.ownershipEffectiveAt = 1800259200
+	v2All4, err := InspectHubOnChain(context.Background(), cAll4, hub, operator)
+	require.NoError(t, err)
+	require.Equal(t, 2, v2All4.HubVersion)
+	require.True(t, v2All4.GovernanceDelayPending)
+	require.Equal(t, uint64(0), v2All4.PendingGovernanceDelaySeconds)
+	require.Equal(t, uint64(1800172800), v2All4.GovernanceDelayEffectiveAt)
+	require.Equal(t, pendingOwner, v2All4.PendingOwner)
+	require.Equal(t, uint64(1800259200), v2All4.OwnershipEffectiveAt)
+
+	// 9. Older v2 hub lacking ownershipEffectiveAt() (deterministic revert or 0x) succeeds gracefully
+	//    with OwnershipEffectiveAt=0 while STILL surfacing PendingOwner; transient RPC error fails closed!
+	cOldV2 := base()
+	cOldV2.hubVersionSet = true
+	cOldV2.hubVersion = big.NewInt(2)
+	cOldV2.implementation = implV2
+	cOldV2.pendingOwner = pendingOwner
+	cOldV2.ownershipEffectiveAtErr = &rpc.Failure{Kind: "remote", RPCCode: 3, Reason: "execution reverted", Message: "execution reverted"}
+	v2Old, err := InspectHubOnChain(context.Background(), cOldV2, hub, operator)
+	require.NoError(t, err)
+	require.Equal(t, 2, v2Old.HubVersion)
+	require.Equal(t, pendingOwner, v2Old.PendingOwner)
+	require.Zero(t, v2Old.OwnershipEffectiveAt)
+
+	cOldV2Transient := base()
+	cOldV2Transient.hubVersionSet = true
+	cOldV2Transient.hubVersion = big.NewInt(2)
+	cOldV2Transient.implementation = implV2
+	cOldV2Transient.pendingOwner = pendingOwner
+	cOldV2Transient.ownershipEffectiveAtErr = &rpc.Failure{Kind: "http", HTTPStatus: 429}
+	_, err = InspectHubOnChain(context.Background(), cOldV2Transient, hub, operator)
+	require.Error(t, err, "transient HTTP 429 on ownershipEffectiveAt() MUST fail closed")
+}
+
+func TestInspectHubOnChainHubVersionTransientErrorsFailClosed(t *testing.T) {
+	hub := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	treasury := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	operator := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-hubversion-m1"))
+
+	base := func() *fakeHubCaller {
+		return &fakeHubCaller{
+			code:                  "0x6080604052",
+			treasury:              treasury,
+			factory:               hub,
+			operator:              operator,
+			operatorAllowed:       true,
+			enforceTokenAllowlist: true,
+			initCodeHash:          initHash,
+		}
+	}
+
+	// Deterministic EVM reverts gracefully identify v1 hubs.
+	revertCases := []struct {
+		name string
+		err  error
+	}{
+		{"rpc.Failure execution reverted", &rpc.Failure{Kind: "remote", RPCCode: 3, Reason: "execution reverted", Message: "execution reverted"}},
+		{"rpc.Failure wrapped execution reverted", fmt.Errorf("all rpc endpoints failed: %w", &rpc.Failure{Kind: "remote", RPCCode: -32000, Reason: "execution reverted", Message: "execution reverted"})},
+		{"rpc.Failure EIP-1474 code 3", &rpc.Failure{Kind: "remote", RPCCode: 3, Message: "revert"}},
+		{"rpc.Failure VM execution error reverted", &rpc.Failure{Kind: "remote", RPCCode: -32015, Message: "VM execution error. Reverted 0x"}},
+		{"plain execution reverted", errors.New("execution reverted")},
+	}
+	for _, tc := range revertCases {
+		t.Run("revert/"+tc.name, func(t *testing.T) {
+			c := base()
+			c.hubVersionErr = tc.err
+			v, err := InspectHubOnChain(context.Background(), c, hub, operator)
+			require.NoError(t, err)
+			require.Equal(t, 1, v.HubVersion)
+		})
+	}
+
+	// Transient / HTTP / EOF / timeout / auth / rate-limit RPC errors MUST fail closed (never downgrade v2 -> v1!).
+	failClosedCases := []struct {
+		name string
+		err  error
+	}{
+		{"http 429", &rpc.Failure{Kind: "http", HTTPStatus: 429}},
+		{"http 502", &rpc.Failure{Kind: "http", HTTPStatus: 502}},
+		{"http 503", &rpc.Failure{Kind: "http", HTTPStatus: 503}},
+		{"http 401 auth", &rpc.Failure{Kind: "http", HTTPStatus: 401}},
+		{"transport EOF", rpc.NewTransportFailure(io.EOF)},
+		{"transport timeout", rpc.NewTransportFailure(context.DeadlineExceeded)},
+		{"wrapped http 429", fmt.Errorf("all rpc endpoints failed: %w", &rpc.Failure{Kind: "http", HTTPStatus: 429})},
+		{"remote rate limit", &rpc.Failure{Kind: "remote", RPCCode: -32005, Reason: "rate limited", Message: "too many requests"}},
+		{"remote invalid api key", &rpc.Failure{Kind: "remote", RPCCode: -32000, Reason: "invalid API key", Message: "invalid api key"}},
+		{"invalid response", &rpc.Failure{Kind: "response"}},
+		{"stale endpoint", &rpc.Failure{Kind: "stale"}},
+		{"ambiguous revert", &rpc.AmbiguousError{Err: &rpc.Failure{Kind: "remote", RPCCode: 3, Reason: "execution reverted"}}},
+		{"raw io.EOF", io.EOF},
+		{"raw timeout", errors.New("i/o timeout")},
+	}
+	for _, tc := range failClosedCases {
+		t.Run("fail_closed/"+tc.name, func(t *testing.T) {
+			c := base()
+			c.hubVersionErr = tc.err
+			_, err := InspectHubOnChain(context.Background(), c, hub, operator)
+			require.Error(t, err, "must NOT silently downgrade to HubVersion=1 on %s", tc.name)
+			require.Contains(t, err.Error(), "hubVersion()")
+		})
+	}
 }
 
 func TestOperatorSignerAllowlistAndZeroKeyLeak(t *testing.T) {
