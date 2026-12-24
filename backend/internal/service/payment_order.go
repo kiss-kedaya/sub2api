@@ -779,6 +779,11 @@ func (s *PaymentService) tryCanonicalizeActiveSubsiteReturnURLWithSrcHost(ctx co
 }
 
 func (s *PaymentService) invokeProvider(ctx context.Context, order *PaymentOrder, req CreateOrderRequest, cfg *PaymentConfig, limitAmount float64, payAmountStr string, payAmount float64, plan *SubscriptionPlan, sel *payment.InstanceSelection, canonicalReturnURL string) (*CreateOrderResponse, error) {
+	if err := validateProviderAllowedHosts(sel.ProviderKey, sel.Config); err != nil {
+		slog.Error("[PaymentService] provider host blocked by allowlist", "provider", sel.ProviderKey, "instance", sel.InstanceID, "error", err)
+		return nil, infraerrors.ServiceUnavailable("PAYMENT_PROVIDER_MISCONFIGURED", "provider_misconfigured").
+			WithMetadata(map[string]string{"provider": sel.ProviderKey, "instance_id": sel.InstanceID})
+	}
 	prov, err := provider.CreateProvider(sel.ProviderKey, sel.InstanceID, sel.Config)
 	if err != nil {
 		slog.Error("[PaymentService] CreateProvider failed", "provider", sel.ProviderKey, "instance", sel.InstanceID, "error", err)

@@ -817,3 +817,43 @@ func TestHardenedGroupAndDestructiveExportRoutesRequireStepUp(t *testing.T) {
 		}
 	}
 }
+
+// 全站公告写操作（创建/修改/删除）可向全站用户弹窗推送钓鱼内容，必须要求 step-up 2FA
+// 且不得进入机器凭据白名单；只读 GET 保持 secret_free，避免页面加载误弹 2FA。
+func TestAdminAnnouncementMutationsRequireStepUpWhileReadsStaySecretFree(t *testing.T) {
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		for _, path := range []string{
+			"/api/v1/admin/announcements",
+			"/api/v1/admin/announcements/:id",
+			"/api/v1/admin/announcements/42",
+		} {
+			resolved, ok := Resolve(method, path)
+			if !ok {
+				t.Fatalf("%s %s 未归类", method, path)
+			}
+			if resolved.Class != ClassStepUpRequired || resolved.Reason != ReasonAnnouncementAdminWrite || resolved.Resource != ResourceAnnouncements {
+				t.Fatalf("%s %s 必须要求 step-up (%s/%s)，实际 %+v", method, path, ReasonAnnouncementAdminWrite, ResourceAnnouncements, resolved)
+			}
+			if !IsStepUpRequired(method, path) {
+				t.Fatalf("%s %s IsStepUpRequired 必须为 true", method, path)
+			}
+			if IsMachineAllowlisted(method, path) {
+				t.Fatalf("%s %s 不得进入机器白名单", method, path)
+			}
+		}
+	}
+
+	for _, path := range []string{
+		"/api/v1/admin/announcements",
+		"/api/v1/admin/announcements/:id",
+		"/api/v1/admin/announcements/:id/read-status",
+	} {
+		resolved, ok := Resolve("GET", path)
+		if !ok || resolved.Class != ClassSecretFree || resolved.Reason != ReasonPublicContent || IsStepUpRequired("GET", path) {
+			t.Fatalf("GET %s 应保持 secret_free/%s，实际 %+v ok=%v", path, ReasonPublicContent, resolved, ok)
+		}
+		if IsMachineAllowlisted("GET", path) {
+			t.Fatalf("GET %s 不得进入机器白名单", path)
+		}
+	}
+}

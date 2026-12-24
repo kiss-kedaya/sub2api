@@ -355,7 +355,7 @@ func decodeNetworkStatusPolicy(raw string, updatedAt time.Time) (networkStatusPo
 	if json.Unmarshal([]byte(raw), &cfg) != nil {
 		return networkStatusPolicy{}, false
 	}
-	cfg, err := NormalizeConfig(cfg)
+	cfg, err := normalizeConfig(cfg, true)
 	if err != nil {
 		return networkStatusPolicy{}, false
 	}

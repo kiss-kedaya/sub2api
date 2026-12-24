@@ -100,8 +100,7 @@ func TestProviderConfigMissingKeyFailsClosedOnWrite(t *testing.T) {
 	require.Zero(t, count, "a failed encryption must not leave a plaintext row behind")
 }
 
-func TestDecryptConfigReadsLegacyAndPlaintextRows(t *testing.T) {
-	t.Parallel()
+func TestDecryptConfigReadsLegacyAndRejectsPlaintextByDefault(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
@@ -109,30 +108,39 @@ func TestDecryptConfigReadsLegacyAndPlaintextRows(t *testing.T) {
 	legacyCiphertext, err := payment.Encrypt(`{"secretKey":"sk_live_legacy"}`, paymentConfigTestKey)
 	require.NoError(t, err)
 
-	for _, tc := range []struct {
-		name   string
-		stored string
-	}{
-		{name: "legacy ciphertext", stored: legacyCiphertext},
-		{name: "pre-encryption plaintext", stored: `{"secretKey":"sk_live_plaintext"}`},
-	} {
-		inst, seedErr := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
-			ProviderKey:    payment.TypeStripe,
-			Name:           tc.name,
-			Config:         tc.stored,
-			SupportedTypes: payment.TypeStripe,
-			Enabled:        false,
-		})
-		require.NoError(t, seedErr)
+	legacyInst, seedErr := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "legacy ciphertext",
+		Config:         legacyCiphertext,
+		SupportedTypes: payment.TypeStripe,
+		Enabled:        false,
+	})
+	require.NoError(t, seedErr)
+	cfg, decryptErr := svc.decryptConfig(legacyInst.Config)
+	require.NoError(t, decryptErr)
+	require.Equal(t, "sk_live_legacy", cfg["secretKey"])
 
-		cfg, decryptErr := svc.decryptConfig(inst.Config)
-		require.NoError(t, decryptErr)
-		require.NotEmpty(t, cfg["secretKey"])
-	}
+	plaintextInst, seedErr := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey:    payment.TypeStripe,
+		Name:           "pre-encryption plaintext",
+		Config:         `{"secretKey":"sk_live_plaintext"}`,
+		SupportedTypes: payment.TypeStripe,
+		Enabled:        false,
+	})
+	require.NoError(t, seedErr)
+
+	// Default: plaintext JSON fails closed (cannot bypass at-rest encryption).
+	_, decryptErr = svc.decryptConfig(plaintextInst.Config)
+	require.ErrorIs(t, decryptErr, payment.ErrProviderConfigPlaintextDisallowed)
+
+	// Explicit opt-in env restores legacy plaintext readability for upgrade.
+	t.Setenv(payment.EnvPaymentConfigAllowPlaintextFallback, "true")
+	cfg, decryptErr = svc.decryptConfig(plaintextInst.Config)
+	require.NoError(t, decryptErr)
+	require.Equal(t, "sk_live_plaintext", cfg["secretKey"])
 }
 
 func TestUpdateProviderInstanceReEncryptsPlaintextConfig(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
@@ -146,6 +154,14 @@ func TestUpdateProviderInstanceReEncryptsPlaintextConfig(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// Without fallback env, updating a tampered/plaintext row fails closed.
+	_, err = svc.UpdateProviderInstance(ctx, inst.ID, UpdateProviderInstanceRequest{
+		Config: map[string]string{"publishableKey": "pk_live_updated"},
+	})
+	require.ErrorIs(t, err, payment.ErrProviderConfigPlaintextDisallowed)
+
+	// With explicit fallback env during upgrade, updating re-encrypts the row.
+	t.Setenv(payment.EnvPaymentConfigAllowPlaintextFallback, "true")
 	_, err = svc.UpdateProviderInstance(ctx, inst.ID, UpdateProviderInstanceRequest{
 		Config: map[string]string{"publishableKey": "pk_live_updated"},
 	})
@@ -198,10 +214,8 @@ func TestMigrateLegacyProviderConfigsEncryptsPlaintextRows(t *testing.T) {
 }
 
 func TestListProviderInstancesWithConfigMigratesLegacyPlaintext(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
-	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
 
 	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
 		ProviderKey:    payment.TypeStripe,
@@ -212,6 +226,18 @@ func TestListProviderInstancesWithConfigMigratesLegacyPlaintext(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	// Default (fallback disabled): admin read fails closed and does NOT auto-seal
+	// an attacker-injected plaintext DB row.
+	strictSvc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
+	_, err = strictSvc.ListProviderInstancesWithConfig(ctx)
+	require.ErrorIs(t, err, payment.ErrProviderConfigPlaintextDisallowed)
+	stillPlain, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
+	require.NoError(t, err)
+	require.False(t, payment.IsEncryptedProviderConfig(stillPlain.Config))
+
+	// With PAYMENT_CONFIG_ALLOW_PLAINTEXT_FALLBACK=true: lazy migration encrypts it.
+	t.Setenv(payment.EnvPaymentConfigAllowPlaintextFallback, "true")
+	svc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
 	responses, err := svc.ListProviderInstancesWithConfig(ctx)
 	require.NoError(t, err)
 	require.Len(t, responses, 1)
@@ -222,7 +248,7 @@ func TestListProviderInstancesWithConfigMigratesLegacyPlaintext(t *testing.T) {
 	saved, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
 	require.NoError(t, err)
 	require.True(t, payment.IsEncryptedProviderConfig(saved.Config),
-		"admin read must lazily encrypt a legacy plaintext row")
+		"admin read must lazily encrypt a legacy plaintext row when fallback is enabled")
 	require.NotContains(t, saved.Config, "sk_live_admin_list")
 }
 

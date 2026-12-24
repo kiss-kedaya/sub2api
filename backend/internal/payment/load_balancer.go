@@ -392,24 +392,21 @@ func (lb *DefaultLoadBalancer) buildSelection(selected *providerInstanceRow) (*I
 }
 
 // decryptConfig parses a stored provider config.
-// New records are plaintext JSON; legacy records are AES-256-GCM ciphertext.
-// Unreadable values (legacy ciphertext without a valid key, or malformed data)
-// are treated as empty so the service keeps running while the admin re-enters
-// the config via the UI.
-//
-// TODO(deprecated-legacy-ciphertext): The AES fallback branch below is a
-// transitional compatibility shim for pre-plaintext records. Remove it (and
-// the encryptionKey field + the Decrypt import) after a few releases once all
-// live deployments have re-saved their provider configs through the UI.
+// Stored rows must be encrypted ("v2:" AES-256-GCM or legacy iv:authTag:ciphertext)
+// unless PAYMENT_CONFIG_ALLOW_PLAINTEXT_FALLBACK=true is explicitly set for a
+// one-time legacy upgrade. Unreadable or disallowed plaintext rows fail closed.
 func (lb *DefaultLoadBalancer) decryptConfig(stored string) (map[string]string, error) {
 	if stored == "" {
 		return nil, nil
 	}
 	var config map[string]string
-	if err := json.Unmarshal([]byte(stored), &config); err == nil {
-		// Pre-encryption plaintext row. Reads stay compatible; the config
-		// service re-encrypts it on the next write or lazy migration.
-		return config, nil
+	if !IsEncryptedProviderConfig(stored) {
+		if !PaymentConfigAllowPlaintextFallback() {
+			return nil, fmt.Errorf("payment provider config is unreadable: %w", ErrProviderConfigPlaintextDisallowed)
+		}
+		if err := json.Unmarshal([]byte(stored), &config); err == nil {
+			return config, nil
+		}
 	}
 	plaintext, err := DecryptProviderConfig(stored, lb.encryptionKey)
 	if err != nil {

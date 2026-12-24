@@ -537,6 +537,9 @@ func (s *PaymentService) createProviderFromInstance(ctx context.Context, inst *P
 	if inst.PaymentMode != "" {
 		cfg["paymentMode"] = inst.PaymentMode
 	}
+	if err := validateProviderAllowedHosts(inst.ProviderKey, cfg); err != nil {
+		return nil, fmt.Errorf("create provider from instance: %w", err)
+	}
 
 	instID := strconv.FormatInt(int64(inst.ID), 10)
 	prov, err := createPaymentProviderFromInstance(inst.ProviderKey, instID, cfg)

@@ -703,14 +703,20 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
-	t.Run("DepositInfo falls back to shared_address when HD assignment fails in dual mode", func(t *testing.T) {
+	t.Run("DepositInfo fails closed when HD assignment fails in dual mode (no shared_address fallback)", func(t *testing.T) {
 		cfg := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 		cfg.Enabled = true // dual mode; s.addresses is nil so HD assignment fails
 		info, err := (&Service{config: cfg}).DepositInfo(context.Background(), 42)
+		require.Error(t, err)
+		require.Nil(t, info)
+
+		// Shared-only mode (HD disabled, env disable unset) continues to work.
+		sharedOnly := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		sharedOnly.Enabled = false
+		info, err = (&Service{config: sharedOnly}).DepositInfo(context.Background(), 42)
 		require.NoError(t, err)
 		require.True(t, info.Enabled)
 		require.False(t, info.HDEnabled)
-		require.Empty(t, info.Chains)
 		require.NotNil(t, info.SharedAddress)
 		require.True(t, info.SharedAddress.Enabled)
 
@@ -719,6 +725,62 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		hdOnly.Enabled = true
 		_, err = (&Service{config: hdOnly}).DepositInfo(context.Background(), 42)
 		require.Error(t, err)
+	})
+
+	t.Run("CRYPTO_SHARED_ADDRESS_DISABLED clears DB shared_address and fails closed in DepositInfo and CreateSharedOrder", func(t *testing.T) {
+		baseShared := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		for _, envVal := range []string{"true", "1"} {
+			t.Run("env="+envVal, func(t *testing.T) {
+				t.Setenv(EnvSharedAddressDisabled, envVal)
+				require.True(t, SharedAddressEnvDisabled())
+
+				raw := `{"enabled":true,"chains":["bsc"],"rpc":{"bsc":"https://bsc-dataseed.binance.org"},"shared_address":{"enabled":true,"chains":{"bsc":{"enabled":true,"receive_address":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tokens":["USDT"]}}}}`
+				store := &recordingSettingStore{raw: raw}
+				loaded, err := LoadConfig(context.Background(), store)
+				require.NoError(t, err)
+				require.True(t, loaded.Enabled)
+				require.Nil(t, loaded.SharedAddress)
+				require.False(t, loaded.SharedAddressEnabled())
+
+				// Direct write attempting to enable shared_address is rejected.
+				attempt := baseShared
+				attempt.SharedAddress = cloneSharedAddressConfig(baseShared.SharedAddress)
+				_, err = NormalizeConfig(attempt)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), EnvSharedAddressDisabled)
+
+				// Write with shared_address disabled clears it cleanly.
+				attemptDisabled := baseShared
+				attemptDisabled.SharedAddress = cloneSharedAddressConfig(baseShared.SharedAddress)
+				attemptDisabled.SharedAddress.Enabled = false
+				normDisabled, err := NormalizeConfig(attemptDisabled)
+				require.NoError(t, err)
+				require.Nil(t, normDisabled.SharedAddress)
+
+				// Even with in-memory shared-only config, DepositInfo and CreateSharedOrder fail closed.
+				inMem := baseShared
+				inMem.SharedAddress = cloneSharedAddressConfig(baseShared.SharedAddress)
+				inMem.Enabled = false
+				svc := &Service{config: inMem}
+				info, err := svc.DepositInfo(context.Background(), 42)
+				require.NoError(t, err)
+				require.False(t, info.Enabled)
+				require.False(t, info.HDEnabled)
+				require.Nil(t, info.SharedAddress)
+
+				_, err = svc.CreateSharedOrder(context.Background(), 42, CreateSharedOrderRequest{
+					Chain: ChainBSC, Token: "USDT", Amount: "100",
+				})
+				require.ErrorIs(t, err, ErrSharedAddressDisabled)
+
+				// decodeNetworkStatusPolicy ignores DB shared_address and preserves HD chains.
+				now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+				policy, ok := decodeNetworkStatusPolicy(raw, now)
+				require.True(t, ok)
+				require.True(t, policy.enabled)
+				require.Equal(t, []string{ChainBSC}, policy.chains)
+			})
+		}
 	})
 
 	t.Run("claimSharedManualConfirm reopens uncredited reorg_receipt_missing, rejects superseded/credited, and recovers bound credited", func(t *testing.T) {

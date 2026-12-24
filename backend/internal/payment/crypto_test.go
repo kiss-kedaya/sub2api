@@ -218,7 +218,6 @@ func TestEncryptProviderConfigRoundTrip(t *testing.T) {
 }
 
 func TestDecryptProviderConfigLegacyAndPlaintextCompat(t *testing.T) {
-	t.Parallel()
 	key := makeKey(t)
 	plaintext := `{"pkey":"merchant-secret"}`
 
@@ -237,14 +236,22 @@ func TestDecryptProviderConfigLegacyAndPlaintextCompat(t *testing.T) {
 		t.Fatalf("legacy decrypt = %q, want %q", decrypted, plaintext)
 	}
 
-	// Pre-encryption plaintext rows stay readable so an upgrade never loses a
-	// merchant configuration.
+	// Plaintext rows are rejected fail-closed by default.
 	if IsEncryptedProviderConfig(plaintext) {
 		t.Fatal("plaintext JSON must not be reported as encrypted")
 	}
+	if _, err := DecryptProviderConfig(plaintext, nil); !errors.Is(err, ErrProviderConfigPlaintextDisallowed) {
+		t.Fatalf("plaintext without fallback env must fail closed, got %v", err)
+	}
+	if _, err := DecryptProviderConfig(plaintext, key); !errors.Is(err, ErrProviderConfigPlaintextDisallowed) {
+		t.Fatalf("plaintext with key but without fallback env must fail closed, got %v", err)
+	}
+
+	// Explicit PAYMENT_CONFIG_ALLOW_PLAINTEXT_FALLBACK=true restores legacy compat.
+	t.Setenv(EnvPaymentConfigAllowPlaintextFallback, "true")
 	decrypted, err = DecryptProviderConfig(plaintext, nil)
 	if err != nil {
-		t.Fatalf("DecryptProviderConfig plaintext error: %v", err)
+		t.Fatalf("DecryptProviderConfig plaintext error with fallback enabled: %v", err)
 	}
 	if decrypted != plaintext {
 		t.Fatalf("plaintext passthrough = %q, want %q", decrypted, plaintext)

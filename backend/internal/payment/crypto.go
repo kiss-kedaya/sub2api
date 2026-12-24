@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 )
 
@@ -22,6 +23,28 @@ const ProviderConfigCipherPrefix = "v2:"
 // cannot be produced or read because the installation encryption key is
 // missing. Callers must fail closed instead of falling back to plaintext.
 var ErrProviderConfigKeyUnavailable = errors.New("payment provider config encryption key is unavailable")
+
+// EnvPaymentConfigAllowPlaintextFallback explicitly permits reading legacy
+// pre-encryption plaintext JSON rows in payment_provider_instances.config
+// during one-time upgrades. Defaults to false (fail-closed ciphertext only) so
+// a database tamper cannot inject unencrypted merchant credentials/endpoints
+// without the installation encryption key.
+const EnvPaymentConfigAllowPlaintextFallback = "PAYMENT_CONFIG_ALLOW_PLAINTEXT_FALLBACK"
+
+// ErrProviderConfigPlaintextDisallowed is returned when a stored provider
+// config is not encrypted and PAYMENT_CONFIG_ALLOW_PLAINTEXT_FALLBACK is false.
+var ErrProviderConfigPlaintextDisallowed = errors.New("plaintext payment provider config is disallowed")
+
+// PaymentConfigAllowPlaintextFallback reports whether legacy plaintext JSON
+// provider configs are explicitly permitted via process environment.
+func PaymentConfigAllowPlaintextFallback() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvPaymentConfigAllowPlaintextFallback))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
 
 // AES256KeySize is the required key length (in bytes) for AES-256-GCM.
 const AES256KeySize = 32
@@ -161,6 +184,9 @@ func DecryptProviderConfig(stored string, key []byte) (string, error) {
 		}
 		return Decrypt(stored, key)
 	default:
+		if !PaymentConfigAllowPlaintextFallback() {
+			return "", ErrProviderConfigPlaintextDisallowed
+		}
 		// Pre-encryption plaintext row. Callers validate the JSON and re-save
 		// through EncryptProviderConfig on the next write/migration.
 		return stored, nil

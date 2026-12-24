@@ -515,6 +515,15 @@ func TestUpdateProviderInstanceRejectsProtectedConfigChangesWhilePendingOrders(t
 			wantValue:     "pid-test",
 		},
 		{
+			name:          "easypay apiBase",
+			providerKey:   payment.TypeEasyPay,
+			createConfig:  validEasyPayProviderConfig,
+			supportedType: []string{payment.TypeAlipay},
+			updateConfig:  map[string]string{"apiBase": "https://pay2.example.com", "pkey": "pkey-test"},
+			fieldName:     "apiBase",
+			wantValue:     "https://pay.example.com",
+		},
+		{
 			name:          "stripe currency",
 			providerKey:   payment.TypeStripe,
 			createConfig:  validStripeProviderConfig,
@@ -1060,5 +1069,191 @@ func TestPaymentConfigService_MergeConfigCredentialOriginBinding(t *testing.T) {
 		require.Error(t, err)
 		require.Equal(t, 400, infraerrors.Code(err))
 		require.Equal(t, "PROVIDER_CREDENTIALS_REQUIRED", infraerrors.Reason(err))
+	})
+}
+
+func TestPaymentProviderAllowedHostsEnforcedOnSaveAndRuntime(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	svc := NewPaymentConfigService(client, nil, []byte("0123456789abcdef0123456789abcdef"))
+
+	t.Run("create and update reject disallowed apiBase hosts when allowlist is set", func(t *testing.T) {
+		t.Setenv(EnvPaymentProviderAllowedHosts, "pay.example.com, PAY2.EXAMPLE.ORG ")
+
+		// Disallowed host rejected on enabled Create.
+		badCfg := validEasyPayProviderConfig(t)
+		badCfg["apiBase"] = "https://evil.example.com"
+		_, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay Blocked",
+			Config:         badCfg,
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        true,
+		})
+		require.Error(t, err)
+		require.Equal(t, "PAYMENT_PROVIDER_HOST_NOT_ALLOWED", infraerrors.Reason(err))
+
+		// Disallowed host also rejected on disabled Create and suffix/userinfo spoofs.
+		for _, badURL := range []string{
+			"https://pay.example.com.evil.net",
+			"https://evil-pay.example.com",
+			"https://pay.example.com@evil.net",
+			"https://pay.example.com\\@evil.net",
+			"ftp://pay.example.com",
+		} {
+			spoofCfg := validEasyPayProviderConfig(t)
+			spoofCfg["apiBase"] = badURL
+			_, err = svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+				ProviderKey:    payment.TypeEasyPay,
+				Name:           "EasyPay Spoof",
+				Config:         spoofCfg,
+				SupportedTypes: []string{payment.TypeAlipay},
+				Enabled:        false,
+			})
+			require.Error(t, err, "apiBase=%q must be rejected", badURL)
+			require.Equal(t, "PAYMENT_PROVIDER_HOST_NOT_ALLOWED", infraerrors.Reason(err))
+		}
+
+		// Allowed host (case-insensitive, with port/path) succeeds on Create.
+		okCfg := validEasyPayProviderConfig(t)
+		okCfg["apiBase"] = "https://PAY.EXAMPLE.COM:8443/epay/"
+		created, err := svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "EasyPay Allowed",
+			Config:         okCfg,
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        true,
+		})
+		require.NoError(t, err)
+		require.NotNil(t, created)
+
+		// Providers without apiBase (e.g. Stripe) remain unaffected.
+		_, err = svc.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeStripe,
+			Name:           "Stripe No APIBase",
+			Config:         validStripeProviderConfig(t),
+			SupportedTypes: []string{payment.TypeStripe},
+			Enabled:        true,
+		})
+		require.NoError(t, err)
+
+		// Updating apiBase to disallowed host is rejected even with re-entered pkey.
+		_, err = svc.UpdateProviderInstance(ctx, created.ID, UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://attacker.example.com",
+				"pkey":    "new-secret",
+			},
+		})
+		require.Error(t, err)
+		require.Equal(t, "PAYMENT_PROVIDER_HOST_NOT_ALLOWED", infraerrors.Reason(err))
+
+		// Updating apiBase to second allowed host succeeds.
+		_, err = svc.UpdateProviderInstance(ctx, created.ID, UpdateProviderInstanceRequest{
+			Config: map[string]string{
+				"apiBase": "https://pay2.example.org",
+				"pkey":    "new-secret",
+			},
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("malformed comma-only allowlist fails closed", func(t *testing.T) {
+		t.Setenv(EnvPaymentProviderAllowedHosts, " , , ")
+		err := validateProviderAllowedHosts(payment.TypeEasyPay, map[string]string{
+			"apiBase": "https://pay.example.com",
+		})
+		require.Error(t, err)
+		require.Equal(t, "PAYMENT_PROVIDER_HOST_NOT_ALLOWED", infraerrors.Reason(err))
+	})
+
+	t.Run("runtime checkout, createProviderFromInstance, and loadProviders reject disallowed apiBase", func(t *testing.T) {
+		t.Setenv(EnvPaymentProviderAllowedHosts, "pay.example.com")
+
+		blockedCfg := validEasyPayProviderConfig(t)
+		blockedCfg["apiBase"] = "https://tampered.example.com"
+
+		// Runtime checkout (invokeProvider) fails closed.
+		ps := &PaymentService{}
+		_, err := ps.invokeProvider(ctx, &PaymentOrder{ID: 1, OutTradeNo: "sub2_test_blocked"}, CreateOrderRequest{
+			PaymentType: payment.TypeAlipay,
+		}, &PaymentConfig{}, 10, "10.00", 10, nil, &payment.InstanceSelection{
+			InstanceID:  "99",
+			ProviderKey: payment.TypeEasyPay,
+			Config:      blockedCfg,
+		}, "https://shop.example.com/payment/result")
+		require.Error(t, err)
+		require.Equal(t, "PAYMENT_PROVIDER_MISCONFIGURED", infraerrors.Reason(err))
+
+		// Runtime createProviderFromInstance (webhook / QueryOrder / refund) fails closed.
+		psWithLB := &PaymentService{
+			loadBalancer: &staticPaymentOrderTestLB{
+				sel: &payment.InstanceSelection{
+					InstanceID:  "99",
+					ProviderKey: payment.TypeEasyPay,
+					Config:      blockedCfg,
+				},
+			},
+		}
+		_, err = psWithLB.createProviderFromInstance(ctx, &PaymentProviderInstance{
+			ID:          99,
+			ProviderKey: payment.TypeEasyPay,
+		})
+		require.Error(t, err)
+		require.ErrorContains(t, err, "not in PAYMENT_PROVIDER_ALLOWED_HOSTS allowlist")
+
+		// Runtime loadProviders skips instances with disallowed apiBase host.
+		c2 := newPaymentConfigServiceTestClient(t)
+		encBlocked, encErr := payment.EncryptProviderConfig(`{"pid":"1001","pkey":"pkey-1","apiBase":"https://tampered.example.com","notifyUrl":"https://shop.example.com/notify","returnUrl":"https://shop.example.com/return"}`, paymentConfigTestKey)
+		require.NoError(t, encErr)
+		_, createErr := CreatePaymentProviderInstance(ctx, c2, &PaymentProviderInstance{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "Tampered EasyPay",
+			Config:         encBlocked,
+			SupportedTypes: "alipay",
+			Enabled:        true,
+		})
+		require.NoError(t, createErr)
+
+		reg := payment.NewRegistry()
+		psReg := &PaymentService{
+			entClient:    c2,
+			registry:     reg,
+			loadBalancer: payment.NewDefaultLoadBalancer(c2, paymentConfigTestKey),
+		}
+		psReg.loadProviders(ctx)
+		_, lookupErr := reg.GetProvider(payment.TypeAlipay)
+		require.Error(t, lookupErr, "disallowed apiBase provider must not be registered in runtime registry")
+	})
+
+	t.Run("disabling pre-existing instance with disallowed apiBase still succeeds while re-enabling fails", func(t *testing.T) {
+		c3 := newPaymentConfigServiceTestClient(t)
+		s3 := NewPaymentConfigService(c3, nil, paymentConfigTestKey)
+
+		// Created before allowlist was enabled.
+		inst, err := s3.CreateProviderInstance(ctx, CreateProviderInstanceRequest{
+			ProviderKey:    payment.TypeEasyPay,
+			Name:           "Legacy Host EasyPay",
+			Config:         validEasyPayProviderConfig(t), // https://pay.example.com
+			SupportedTypes: []string{payment.TypeAlipay},
+			Enabled:        true,
+		})
+		require.NoError(t, err)
+
+		// Now enable allowlist excluding pay.example.com.
+		t.Setenv(EnvPaymentProviderAllowedHosts, "pay2.example.org")
+
+		// Admin can disable the legacy instance cleanly.
+		disabled, err := s3.UpdateProviderInstance(ctx, inst.ID, UpdateProviderInstanceRequest{
+			Enabled: boolPtrValue(false),
+		})
+		require.NoError(t, err)
+		require.False(t, disabled.Enabled)
+
+		// Admin cannot re-enable it without switching to an allowed host.
+		_, err = s3.UpdateProviderInstance(ctx, inst.ID, UpdateProviderInstanceRequest{
+			Enabled: boolPtrValue(true),
+		})
+		require.Error(t, err)
+		require.Equal(t, "PAYMENT_PROVIDER_HOST_NOT_ALLOWED", infraerrors.Reason(err))
 	})
 }

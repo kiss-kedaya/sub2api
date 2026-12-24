@@ -260,10 +260,15 @@ func TestGetAvailableMethodLimitsOmitsMixedCurrencyMethod(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+	hkdCfg, err := payment.EncryptProviderConfig(`{"currency":"HKD"}`, paymentConfigTestKey)
+	require.NoError(t, err)
+	usdCfg, err := payment.EncryptProviderConfig(`{"currency":"USD"}`, paymentConfigTestKey)
+	require.NoError(t, err)
+
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
 		ProviderKey:    payment.TypeStripe,
 		Name:           "Stripe HKD",
-		Config:         `{"currency":"HKD"}`,
+		Config:         hkdCfg,
 		SupportedTypes: "card,link",
 		Enabled:        true,
 	})
@@ -272,13 +277,13 @@ func TestGetAvailableMethodLimitsOmitsMixedCurrencyMethod(t *testing.T) {
 	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
 		ProviderKey:    payment.TypeStripe,
 		Name:           "Stripe USD",
-		Config:         `{"currency":"USD"}`,
+		Config:         usdCfg,
 		SupportedTypes: "card,link",
 		Enabled:        true,
 	})
 	require.NoError(t, err)
 
-	svc := &PaymentConfigService{entClient: client}
+	svc := &PaymentConfigService{entClient: client, encryptionKey: paymentConfigTestKey}
 	resp, err := svc.GetAvailableMethodLimits(ctx)
 	require.NoError(t, err)
 	require.NotContains(t, resp.Methods, payment.TypeStripe)
@@ -293,16 +298,19 @@ func TestGetAvailableMethodLimitsIncludesEasyPayCustomMethodDisplayName(t *testi
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+	customCfg, err := payment.EncryptProviderConfig(`{"customMethods":"[{\"type\":\"ldc\",\"upstreamType\":\"ldc\",\"displayName\":\"LDC Pay\"}]"}`, paymentConfigTestKey)
+	require.NoError(t, err)
+
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
 		ProviderKey:    payment.TypeEasyPay,
 		Name:           "EasyPay Custom",
-		Config:         `{"customMethods":"[{\"type\":\"ldc\",\"upstreamType\":\"ldc\",\"displayName\":\"LDC Pay\"}]"}`,
+		Config:         customCfg,
 		SupportedTypes: "alipay,wxpay,ldc",
 		Enabled:        true,
 	})
 	require.NoError(t, err)
 
-	svc := &PaymentConfigService{entClient: client}
+	svc := &PaymentConfigService{entClient: client, encryptionKey: paymentConfigTestKey}
 	resp, err := svc.GetAvailableMethodLimits(ctx)
 	require.NoError(t, err)
 

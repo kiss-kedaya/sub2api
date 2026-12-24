@@ -178,3 +178,62 @@ func TestEasyPayNotificationWithoutPinnedProviderFailsClosed(t *testing.T) {
 	}, "fixture-trade", 80)
 	require.ErrorContains(t, err, "not pinned")
 }
+
+func TestEasyPayForceUpstreamVerifyBlocksDBSkipSetting(t *testing.T) {
+	t.Cleanup(paymentprovider.SetAllowPrivateOutboundForTest(true))
+	t.Setenv(EnvPaymentEasyPayForceUpstreamVerify, "true")
+
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	ensurePaymentAuditOrderActionUniqueIndex(t, ctx, client)
+	order := createPaymentFulfillmentSubscriptionOrder(t, ctx, client, OrderStatusPending, time.Now())
+
+	queries := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries++
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"code":1,"out_trade_no":%q,"status":0,"money":"80.0000","trade_no":"gateway-trade"}`, order.OutTradeNo)
+	}))
+	t.Cleanup(server.Close)
+
+	inst, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+		ProviderKey: payment.TypeEasyPay,
+		Name:        "force-verify-instance",
+		Config: encryptWebhookProviderConfig(t, map[string]string{
+			"pid": "fixture-merchant", "pkey": "fixture-only-secret", "apiBase": server.URL,
+			"notifyUrl": "https://shop.invalid/webhook", "returnUrl": "https://shop.invalid/payment/result",
+		}),
+		SupportedTypes: "alipay",
+		Enabled:        true,
+	})
+	require.NoError(t, err)
+	instanceID := strconv.FormatInt(inst.ID, 10)
+	snapshotJSON := fmt.Sprintf(`{"schema_version":2,"provider_instance_id":%q,"provider_key":%q,"merchant_id":"fixture-merchant"}`, instanceID, payment.TypeEasyPay)
+	_, err = client.ExecContext(ctx, `
+		UPDATE payment_orders
+		SET order_type = $1, plan_id = NULL, subscription_group_id = NULL, subscription_days = NULL,
+		    payment_type = $2, payment_trade_no = '', provider_instance_id = $3, provider_key = $4, provider_snapshot = $5
+		WHERE id = $6`,
+		payment.OrderTypeBalance, payment.TypeAlipay, instanceID, payment.TypeEasyPay, snapshotJSON, order.ID,
+	)
+	require.NoError(t, err)
+	order, err = GetPaymentOrderByID(ctx, client, order.ID)
+	require.NoError(t, err)
+
+	cfgSvc := &PaymentConfigService{
+		entClient: client,
+		settingRepo: &paymentConfigSettingRepoStub{
+			values: map[string]string{
+				SettingKeyPaymentEasyPaySkipUpstreamVerify: "true",
+			},
+		},
+	}
+	svc := &PaymentService{
+		entClient:     client,
+		configService: cfgSvc,
+		loadBalancer:  newWebhookProviderTestLoadBalancer(client),
+	}
+	err = svc.verifyEasyPaySettlement(ctx, order, "gateway-trade", order.PayAmount)
+	require.ErrorContains(t, err, "not paid")
+	require.Equal(t, 1, queries, "PAYMENT_EASYPAY_FORCE_UPSTREAM_VERIFY=true must force upstream QueryOrder despite DB skip setting")
+}

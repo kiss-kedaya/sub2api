@@ -86,16 +86,17 @@ const (
 	// themselves out) and revokes every factor's step-up grant. It weakens the
 	// target account's security, so it needs the operator's own recent 2FA and
 	// can never be driven by a machine credential.
-	ReasonAccountSecurityReset Reason = "account_security_factor_reset"
-	ReasonModerationWrite      Reason = "content_moderation_config_and_credentials_writes"
-	ReasonPromptAuditWrite     Reason = "prompt_audit_config_and_credentials_writes"
-	ReasonChannelPricingWrite  Reason = "channel_pricing_and_operations_writes"
-	ReasonSecurityPenaltyWrite Reason = "security_penalty_policy_and_release_writes"
-	ReasonSubsiteAdminWrite    Reason = "subsite_lifecycle_pricing_and_domain_writes"
-	ReasonWithdrawalAdminWrite Reason = "withdrawal_settlement_and_config_writes"
-	ReasonTeamAdminWrite       Reason = "team_admin_mutations_and_wallet_adjustments"
-	ReasonUsageDataLifecycle   Reason = "usage_data_cleanup_and_bulk_export"
-	ReasonOpsSystemLogCleanup  Reason = "ops_system_log_cleanup"
+	ReasonAccountSecurityReset   Reason = "account_security_factor_reset"
+	ReasonModerationWrite        Reason = "content_moderation_config_and_credentials_writes"
+	ReasonPromptAuditWrite       Reason = "prompt_audit_config_and_credentials_writes"
+	ReasonChannelPricingWrite    Reason = "channel_pricing_and_operations_writes"
+	ReasonSecurityPenaltyWrite   Reason = "security_penalty_policy_and_release_writes"
+	ReasonSubsiteAdminWrite      Reason = "subsite_lifecycle_pricing_and_domain_writes"
+	ReasonWithdrawalAdminWrite   Reason = "withdrawal_settlement_and_config_writes"
+	ReasonTeamAdminWrite         Reason = "team_admin_mutations_and_wallet_adjustments"
+	ReasonAnnouncementAdminWrite Reason = "site_announcement_mutations"
+	ReasonUsageDataLifecycle     Reason = "usage_data_cleanup_and_bulk_export"
+	ReasonOpsSystemLogCleanup    Reason = "ops_system_log_cleanup"
 
 	// secret_free reasons
 	ReasonUsageAnalytics              Reason = "usage_analytics_no_secrets"
@@ -221,6 +222,7 @@ const (
 	ResourceSubsites          Resource = "subsites"
 	ResourceWithdrawals       Resource = "withdrawals"
 	ResourceTeams             Resource = "teams"
+	ResourceAnnouncements     Resource = "announcements"
 	ResourceUsageData         Resource = "usage_data"
 	ResourceOpsSystemLogs     Resource = "ops_system_logs"
 )
@@ -555,6 +557,9 @@ var sensitiveMutatingResources = []prefixRule{
 	{prefix: "/api/v1/admin/subsites", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonSubsiteAdminWrite, ResourceSubsites, "mutating:subsites"}},
 	{prefix: "/api/v1/admin/withdrawals", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonWithdrawalAdminWrite, ResourceWithdrawals, "mutating:withdrawals"}},
 	{prefix: "/api/v1/admin/teams", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonTeamAdminWrite, ResourceTeams, "mutating:teams"}},
+	// 全站公告写操作：新建/修改/删除公告可向全站用户弹窗推送内容，必须要求 step-up 2FA，
+	// 防止失窃 Admin JWT 未过 2FA 投放钓鱼公告；只读 GET 仍走 free:announcements。
+	{prefix: "/api/v1/admin/announcements", methods: mutatingMethods(), res: Resolved{ClassStepUpRequired, ReasonAnnouncementAdminWrite, ResourceAnnouncements, "mutating:announcements"}},
 }
 
 // secretFreeFamilies cover every remaining route. A route that matches none of

@@ -242,6 +242,10 @@ func sensitiveStepUpRoutes() []stepUpRouteCase {
 		{http.MethodPost, "/api/v1/admin/channels", "admin"},
 		{http.MethodPut, "/api/v1/admin/channels/1", "admin"},
 		{http.MethodDelete, "/api/v1/admin/channels/1", "admin"},
+		// 全站公告写操作（防失窃 Admin JWT 无 2FA 投放弹窗钓鱼公告）；只读 GET 仍在下方豁免表
+		{http.MethodPost, "/api/v1/admin/announcements", "admin"},
+		{http.MethodPut, "/api/v1/admin/announcements/1", "admin"},
+		{http.MethodDelete, "/api/v1/admin/announcements/1", "admin"},
 	}
 }
 

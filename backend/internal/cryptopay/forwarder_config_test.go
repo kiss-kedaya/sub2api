@@ -436,3 +436,101 @@ func TestForwarderRetiredTreasuriesConfigAndEnvPinning(t *testing.T) {
 		require.ErrorIs(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, tampered, norm.Chains), ErrForwarderEnvPinned)
 	})
 }
+
+func TestForwarderEnvPinEnabledForcesEnabledAndRejectsDisable(t *testing.T) {
+	const (
+		pinTreasury = "0x2222222222222222222222222222222222222222"
+		pinHub      = "0x1111111111111111111111111111111111111111"
+		pinInitHash = "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		token       = "0x55d398326f99059ff775485246999027b3197955"
+	)
+
+	t.Run("CRYPTO_FORWARDER_PIN_ENABLED alone fails closed without active pins", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinEnabled, "true")
+		require.True(t, ForwarderEnvPinEnabled())
+		require.True(t, ForwarderEnvPinned())
+		_, err := NormalizeConfig(DefaultCryptoConfig())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), EnvForwarderPinTreasury)
+		_, err = LoadConfig(t.Context(), nil)
+		require.Error(t, err)
+	})
+
+	t.Run("malformed CRYPTO_FORWARDER_PIN_ENABLED fails closed", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinEnabled, "maybe")
+		t.Setenv(EnvForwarderPinTreasury, pinTreasury)
+		t.Setenv(EnvForwarderPinHub, pinHub)
+		t.Setenv(EnvForwarderPinInitCodeHash, pinInitHash)
+		require.True(t, ForwarderEnvPinEnabled())
+		_, err := NormalizeConfig(DefaultCryptoConfig())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), EnvForwarderPinEnabled)
+	})
+
+	t.Run("explicit false keeps enabled toggleable", func(t *testing.T) {
+		t.Setenv(EnvForwarderPinEnabled, "false")
+		t.Setenv(EnvForwarderPinTreasury, pinTreasury)
+		t.Setenv(EnvForwarderPinHub, pinHub)
+		t.Setenv(EnvForwarderPinInitCodeHash, pinInitHash)
+		require.False(t, ForwarderEnvPinEnabled())
+		require.True(t, ForwarderEnvPinned())
+
+		norm, err := NormalizeConfig(CryptoConfig{
+			Chains:       []string{ChainBSC},
+			EVMForwarder: &EVMForwarderConfig{Enabled: false},
+		})
+		require.NoError(t, err)
+		require.False(t, norm.EVMForwarder.Enabled)
+
+		disableReq := cloneEVMForwarderConfig(norm.EVMForwarder)
+		disableReq.Enabled = false
+		require.NoError(t, ValidateForwarderEnvPinMutation(norm.EVMForwarder, disableReq, norm.Chains))
+	})
+
+	for _, envVal := range []string{"true", "1"} {
+		t.Run("forces enabled and rejects disable mutation env="+envVal, func(t *testing.T) {
+			t.Setenv(EnvForwarderPinEnabled, envVal)
+			t.Setenv(EnvForwarderPinTreasury, pinTreasury)
+			t.Setenv(EnvForwarderPinHub, pinHub)
+			t.Setenv(EnvForwarderPinInitCodeHash, pinInitHash)
+			require.True(t, ForwarderEnvPinEnabled())
+			require.True(t, ForwarderEnvPinned())
+
+			// DB with evm_forwarder.enabled=false is forced to enabled=true.
+			normFromDisabled, err := NormalizeConfig(CryptoConfig{
+				Chains: []string{ChainBSC, ChainEthereum},
+				EVMForwarder: &EVMForwarderConfig{
+					Enabled: false,
+				},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, normFromDisabled.EVMForwarder)
+			require.True(t, normFromDisabled.EVMForwarder.Enabled)
+			require.Equal(t, pinTreasury, normFromDisabled.EVMForwarder.Treasury)
+			require.Equal(t, pinHub, normFromDisabled.EVMForwarder.HubAddresses[ChainBSC])
+			require.Equal(t, pinHub, normFromDisabled.EVMForwarder.HubAddresses[ChainEthereum])
+
+			// DB with evm_forwarder=nil is also forced to enabled=true via LoadConfig.
+			loadedNil, err := LoadConfig(t.Context(), nil)
+			require.NoError(t, err)
+			require.NotNil(t, loadedNil.EVMForwarder)
+			require.True(t, loadedNil.EVMForwarder.Enabled)
+
+			// Attempting to disable via ValidateForwarderEnvPinMutation is rejected.
+			disableReq := cloneEVMForwarderConfig(normFromDisabled.EVMForwarder)
+			disableReq.Enabled = false
+			require.ErrorIs(t, ValidateForwarderEnvPinMutation(normFromDisabled.EVMForwarder, disableReq, normFromDisabled.Chains), ErrForwarderEnvPinned)
+
+			// Nil request trying to clear forwarder while force-enabled is rejected.
+			require.ErrorIs(t, ValidateForwarderEnvPinMutation(normFromDisabled.EVMForwarder, nil, normFromDisabled.Chains), ErrForwarderEnvPinned)
+
+			// Keeping enabled=true while editing non-pinned fields (allowed_tokens/auto_rotate_legacy) succeeds.
+			okReq := cloneEVMForwarderConfig(normFromDisabled.EVMForwarder)
+			okReq.Enabled = true
+			autoRot := true
+			okReq.AutoRotateLegacy = &autoRot
+			okReq.AllowedTokens = map[string][]string{ChainBSC: {token}}
+			require.NoError(t, ValidateForwarderEnvPinMutation(normFromDisabled.EVMForwarder, okReq, normFromDisabled.Chains))
+		})
+	}
+}
