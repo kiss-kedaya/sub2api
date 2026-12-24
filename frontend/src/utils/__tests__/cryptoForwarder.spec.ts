@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
+  TIMELOCK_TICK_FAST_MS,
+  TIMELOCK_TICK_NORMAL_MS,
+  activeTimelockTimestamps,
   effectiveHubVersion,
   formatGovernanceDelay,
   formatTimelockCountdown,
   formatTimelockTimestamp,
   hasPendingTimelock,
+  hasStructuredPendingTimelock,
+  isPendingGovernanceDelayZero,
   normalizeNonZeroEvmAddress,
+  resolveTimelockTickIntervalMs,
   shortEvmAddress
 } from '../cryptoForwarder'
+import type { EVMForwarderChainStatus } from '@/api/admin/crypto'
 
 const ZERO_ADDR = `0x${'0'.repeat(40)}`
 const VALID_ADDR = '0x1234567890abcdef1234567890abcdef12345678'
@@ -40,11 +47,96 @@ describe('cryptoForwarder helpers', () => {
     expect(effectiveHubVersion({ hub_address: VALID_ADDR, status: 'rpc_error' })).toBeNull()
   })
 
-  it('detects pending timelock proposals while ignoring zero addresses', () => {
+  it('detects all 4 pending timelock queues and raw timelock_warning fallback while ignoring zero addresses', () => {
     expect(hasPendingTimelock({})).toBe(false)
-    expect(hasPendingTimelock({ pending_treasury: ZERO_ADDR, pending_implementation: ZERO_ADDR })).toBe(false)
+    expect(
+      hasPendingTimelock({
+        pending_treasury: ZERO_ADDR,
+        pending_implementation: ZERO_ADDR,
+        governance_delay_pending: false,
+        pending_owner: ZERO_ADDR,
+        timelock_warning: '   '
+      })
+    ).toBe(false)
     expect(hasPendingTimelock({ pending_treasury: VALID_ADDR })).toBe(true)
     expect(hasPendingTimelock({ pending_implementation: VALID_ADDR })).toBe(true)
+    expect(hasPendingTimelock({ governance_delay_pending: true })).toBe(true)
+    expect(hasPendingTimelock({ pending_owner: VALID_ADDR })).toBe(true)
+    expect(hasPendingTimelock({ timelock_warning: 'unknown future queue active' })).toBe(true)
+
+    expect(hasStructuredPendingTimelock({ timelock_warning: 'fallback only' })).toBe(false)
+    expect(hasStructuredPendingTimelock({ pending_owner: VALID_ADDR })).toBe(true)
+    expect(hasStructuredPendingTimelock({ governance_delay_pending: true })).toBe(true)
+  })
+
+  it('flags critical governance-delay reduction to 0s accurately', () => {
+    expect(isPendingGovernanceDelayZero({ governance_delay_pending: false, pending_governance_delay_seconds: 0 })).toBe(false)
+    expect(isPendingGovernanceDelayZero({ governance_delay_pending: true, pending_governance_delay_seconds: 0 })).toBe(true)
+    expect(isPendingGovernanceDelayZero({ governance_delay_pending: true })).toBe(true)
+    expect(isPendingGovernanceDelayZero({ governance_delay_pending: true, pending_governance_delay_seconds: 86400 })).toBe(false)
+  })
+
+  it('collects active timelock timestamps across all 4 queues and selects 1s vs 30s tick cadence', () => {
+    const now = 1_800_000_000
+    const baseChain = (over: Partial<EVMForwarderChainStatus> = {}): EVMForwarderChainStatus => ({
+      chain: 'bsc',
+      hub_address: VALID_ADDR,
+      status: 'verified',
+      verified: true,
+      paused: false,
+      operator_authorized: true,
+      hub_version: 2,
+      ...over
+    })
+
+    expect(
+      activeTimelockTimestamps({
+        pending_treasury: VALID_ADDR,
+        treasury_effective_at: now + 100,
+        pending_implementation: ZERO_ADDR,
+        upgrade_effective_at: now + 200,
+        governance_delay_pending: true,
+        governance_delay_effective_at: now + 300,
+        pending_owner: VALID_ADDR,
+        ownership_effective_at: now + 400
+      })
+    ).toEqual([now + 100, now + 300, now + 400])
+
+    // No pending timelocks -> null (timer stopped)
+    expect(resolveTimelockTickIntervalMs([baseChain()], now)).toBeNull()
+    // >= 1h remaining -> 30s tick
+    expect(
+      resolveTimelockTickIntervalMs(
+        [baseChain({ pending_treasury: VALID_ADDR, treasury_effective_at: now + 3600 })],
+        now
+      )
+    ).toBe(TIMELOCK_TICK_NORMAL_MS)
+    // < 1h remaining -> 1s tick
+    expect(
+      resolveTimelockTickIntervalMs(
+        [baseChain({ governance_delay_pending: true, governance_delay_effective_at: now + 3599 })],
+        now
+      )
+    ).toBe(TIMELOCK_TICK_FAST_MS)
+    expect(
+      resolveTimelockTickIntervalMs(
+        [
+          baseChain({ pending_treasury: VALID_ADDR, treasury_effective_at: now + 172800 }),
+          baseChain({ chain: 'ethereum', pending_owner: VALID_ADDR, ownership_effective_at: now + 45 })
+        ],
+        now
+      )
+    ).toBe(TIMELOCK_TICK_FAST_MS)
+    // Already elapsed (executable now) or fallback warning only -> 30s tick
+    expect(
+      resolveTimelockTickIntervalMs(
+        [baseChain({ pending_owner: VALID_ADDR, ownership_effective_at: now - 10 })],
+        now
+      )
+    ).toBe(TIMELOCK_TICK_NORMAL_MS)
+    expect(
+      resolveTimelockTickIntervalMs([baseChain({ timelock_warning: 'fallback warning' })], now)
+    ).toBe(TIMELOCK_TICK_NORMAL_MS)
   })
 
   it('humanizes governance delays cleanly including 48h timelock convention', () => {

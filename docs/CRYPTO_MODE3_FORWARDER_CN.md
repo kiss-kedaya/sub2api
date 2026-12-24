@@ -56,7 +56,7 @@ v2 在保留 v1「无私钥子合约、零 `delegatecall`、`~60 gas` `receive()
 | **子合约构造参数** | `KedayaDepositReceiver(address treasury_)`（含 `immutable TREASURY`） | `KedayaDepositReceiverV2()`（**零构造参数**，仅固化 `immutable HUB = msg.sender`） |
 | **更换冷钱包金库** | 无法修改；需部署新 Hub 并通过 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 排空旧 Hub、轮换新用户地址 | **不换用户地址**：`OWNER` 发起 `scheduleTreasuryChange` → 等待 48h 时间锁 → `executeTreasuryChange`，已部署与未部署子合约自动转向新冷钱包 |
 | **后续 Hub 逻辑升级** | 不支持 | **不换用户地址**：`OWNER` 发起 `scheduleUpgrade(newImpl, keccak256(initData))` → 等待 48h 时间锁 → `executeUpgrade(initData)` |
-| **防 `OWNER` 被盗瞬时盗币** | 字节码无改金库接口（天然免疫） | **无无延迟修改接口**；所有敏感治理强制经过 `governanceDelay`（建议 `48h`，上限 30 天），期间 `OWNER` 或独立冷钱包 **`TREASURY`** 均可调用 `cancel*()` 立即取消 |
+| **防 `OWNER` 被盗瞬时盗币** | 字节码无改金库接口（天然免疫） | **无无延迟修改接口**；金库切换、UUPS 升级、降延迟与两步所有权移交全部强制经过 `governanceDelay`（建议 `48h`，上限 30 天），期间 `OWNER` 或独立冷钱包 **`TREASURY`** 均可调用 `cancel*()` 立即取消（暂停态亦生效） |
 | **子合约 `receive()` 与兼容性** | `~60 gas`，零 `delegatecall`，零存储槽，兼容 2,300 gas `.transfer()` | 完全一致：`~60 gas`，零 `delegatecall`，零存储槽，兼容 2,300 gas `.transfer()` 与无返回值 USDT（断言 `balanceOf(to)` 增量 > 0） |
 | **后端与管理端兼容** | 完整支持；管理端标识 `v1 · 不可变` | 100% 保持 v1 ABI 兼容（含同域 `kedaya:deposit:v1:` salt）；管理端自动识别 `v2 UUPS`、展示实现合约地址与治理时间锁，待生效提案触发高危倒计时告警 |
 | **适用场景** | 追求极致最小代码量、完全拒绝任何代理升级路径的部署 | **长期运营推荐**：希望用户 EVM 充值地址终身不变，同时具备冷钱包轮换、逻辑迭代与 48h 联防缓冲期 |
@@ -88,10 +88,10 @@ v2 在设计上彻底堵死了两条最致命的攻击路径：
    - 极端情况下最大损失上限仍是 `Operator` 里的极少量主网 Gas 币。
 2. **`OWNER` 管理员私钥泄露或遭遇恶意提权（防瞬时盗币）**：
    - 合约**不存在**任何无延迟的 `setTreasury()` 或 `upgradeToAndCall()` 接口；
-   - `scheduleTreasuryChange(newTreasury)`、`scheduleUpgrade(newImpl, initCallHash)` 与 `scheduleGovernanceDelay(newDelay)` 全部必须等待完整 `governanceDelay`（生产建议 **48 小时 = `172800` 秒**，最大 30 天）后才能执行；
+   - `scheduleTreasuryChange(newTreasury)`、`scheduleUpgrade(newImpl, initCallHash)`、`scheduleGovernanceDelay(newDelay)` 以及带时间锁的两步移交 `transferOwnership(newOwner)` 全部必须等待完整 `governanceDelay`（生产建议 **48 小时 = `172800` 秒**，最大 30 天）后才能执行；
    - **防降延迟绕过**：调低 `governanceDelay` 本身也必须服从**当前** `governanceDelay`，攻击者无法先将延迟清零再秒切金库（仅调高延迟允许通过 `increaseGovernanceDelay` 立即单向棘轮生效，方便上线前将 `0 → 48h` 一步锁死）；
    - **初始化防接管**：裸实现合约构造时立即执行 `_disableInitializers()`，杜绝未初始化实现合约被外部抢注接管；`executeUpgrade(initData)` 还会复验 `keccak256(initData) == pendingUpgradeCallHash` 与 `proxiableUUID() == EIP1967_IMPLEMENTATION_SLOT`；
-   - **双冷钱包联防 + 48 小时紧急刹车**：只要 `pendingTreasury` 或 `pendingImplementation` 在链上非零，Sub2API 管理后台状态面板就会立即拉起**高危时间锁告警横幅**（显示目标地址、UTC/本地生效时间与实时倒计时）；与 `OWNER` 物理隔离的冷钱包 **`TREASURY`** 无需等待任何延迟，可直接调用 `cancelTreasuryChange()`、`cancelUpgrade()` 或 `cancelGovernanceDelay()`（`onlyOwnerOrTreasury`）瞬间作废恶意提案！
+   - **双冷钱包联防 + 4 队列全覆盖高危告警**：只要链上 **任意一个** 时间锁队列激活（`pendingTreasury`、`pendingImplementation`、`governanceDelayPending` 或 `pendingOwner`），Sub2API 管理后台状态面板就会立即拉起**高危时间锁告警横幅**（显示目标地址或目标延迟、UTC/本地生效时间与实时倒计时；若检测到将 `governanceDelay` 降至 `0s` 或任意队列已到期，立即升级为红色极高危告警）；与 `OWNER` 物理隔离的冷钱包 **`TREASURY`** 无需等待任何延迟（即使处于暂停态），可直接调用 `cancelTreasuryChange()`、`cancelUpgrade()`、`cancelGovernanceDelay()` 或 `cancelOwnershipTransfer()`（`onlyOwnerOrTreasury`）瞬间作废恶意提案！
 
 ### 零停机迁移指南：Mode 1 + Mode 3 v1 → Mode 3 v2
 
@@ -99,16 +99,27 @@ v2 在设计上彻底堵死了两条最致命的攻击路径：
 
 **Step 1：全启用 EVM 链同址部署 v2（实现合约 + ERC-1967 代理）**
 
-使用临时一次性部署钱包在所有启用 EVM 链上执行 `contracts/evm-forwarder/script/DeployV2.s.sol`（确保所有链传入完全一致的 `TREASURY_ADDRESS`、`INITIAL_OWNER`、初始延迟与盐值，得到全链同址的 `0xYourV2HubProxy...` 与完全一致的 `initCodeHash`）：
+使用临时一次性部署钱包在所有启用 EVM 链上执行 `contracts/evm-forwarder/script/DeployV2.s.sol`（确保所有链传入完全一致的 `TREASURY_ADDRESS`、`INITIAL_OWNER`、`INITIAL_GOVERNANCE_DELAY` 与盐值，得到全链同址的 `0xYourV2HubProxy...` 与完全一致的 `initCodeHash`）：
 
 ```bash
 cd contracts/evm-forwarder
 forge build && forge test -vvv
 
-# 在第一条链先干跑模拟，确认后加 --broadcast 广播，后续链固定校验预期 Proxy 地址防漂移
+# Chain 1：先不带 --broadcast 干跑模拟，确认后加 --broadcast 广播，并记录输出的 implementation、hub（Proxy）与 receiverInitCodeHash
 TREASURY_ADDRESS=0xYourColdTreasury... \
 INITIAL_OWNER=0xYourColdOwner... \
-GOVERNANCE_DELAY=172800 \
+INITIAL_GOVERNANCE_DELAY=172800 \
+forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
+  --rpc-url https://rpc.example.com \
+  --broadcast \
+  --keystore /path/to/disposable-deployer.json
+
+# Chains 2..N：传入完全一致的 INITIAL_GOVERNANCE_DELAY，并硬钉 EXPECTED_IMPL_ADDRESS 与 EXPECTED_HUB_ADDRESS（任意漂移立即 fail-closed 中止）
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+INITIAL_GOVERNANCE_DELAY=172800 \
+EXPECTED_IMPL_ADDRESS=0xYourV2HubImpl... \
+EXPECTED_HUB_ADDRESS=0xYourV2HubProxy... \
 forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
   --rpc-url https://rpc.example.com \
   --broadcast \
@@ -173,25 +184,43 @@ cast call 0xYourV2HubProxy... "treasuryEffectiveAt()(uint64)" --rpc-url https://
 cast call 0xYourV2HubProxy... "pendingImplementation()(address)" --rpc-url https://rpc.example.com
 cast call 0xYourV2HubProxy... "upgradeEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
 cast call 0xYourV2HubProxy... "governanceDelay()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "governanceDelayPending()(bool)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "pendingGovernanceDelay()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "governanceDelayEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "pendingOwner()(address)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "ownershipEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
 ```
 
-#### 2. 冷钱包金库轮换（用户充值地址保持不变）
+#### 2. 冷钱包金库轮换（`A → B`，用户充值地址保持不变）
 
 ```bash
-# Step A（T+0）：OWNER 预约新金库（提交后管理后台会立即弹出 48h 倒计时告警横幅）
+# Step A（T+0）：OWNER 预约新金库 B（提交后管理后台会立即弹出 48h 倒计时告警横幅）
 cast send 0xYourV2HubProxy... "scheduleTreasuryChange(address)" 0xYourNewColdTreasury... \
   --rpc-url https://rpc.example.com --ledger
 
-# [若发现非预期提案，随时紧急取消 — OWNER 或当前 TREASURY 均可调用]
+# [若发现非预期提案，随时紧急取消 — OWNER 或当前 TREASURY 均可调用，暂停态亦生效]
 cast send 0xYourV2HubProxy... "cancelTreasuryChange()" \
   --rpc-url https://rpc.example.com --ledger
 
-# Step B（T + governanceDelay 后）：OWNER 正式生效新金库
+# Step B（T + governanceDelay 后）：OWNER 在所有启用链正式生效新金库
 cast send 0xYourV2HubProxy... "executeTreasuryChange()" \
   --rpc-url https://rpc.example.com --ledger
 ```
 
-**生效后同步后端硬钉**：确认所有启用链的 `treasury()` 均已变为 `0xYourNewColdTreasury...` 后，立即把所有节点的 `CRYPTO_FORWARDER_PIN_TREASURY` 更新为 `0xYourNewColdTreasury...` 并滚动重启（`CRYPTO_FORWARDER_PIN_HUB` 与 `CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` **无需改动**，用户地址零变化！）。
+**生效后同步后端硬钉（极其重要——防止 `recent_replay` 误锁钱包！）**：
+
+安全扫描器的 `recent_replay` 循环会持续回扫最近 **2,000 个区块**（BSC 约 1.5 小时 / Ethereum 约 7 小时）。若在把 `CRYPTO_FORWARDER_PIN_TREASURY` 从旧金库 `A`（`0xYourOldColdTreasury...`）切换为新金库 `B`（`0xYourNewColdTreasury...`）时未放行旧金库 `A`，仍处于 2,000 块回扫窗口内的轮换前归集记录（`userV2Addr -> A`）会被判定为未授权外转并触发 **`unauthorized_token_outflow`** 钱包安全锁定！
+
+因此在更新 `CRYPTO_FORWARDER_PIN_TREASURY` 为新金库 `B` **之前或同时**，务必在所有节点把退位旧金库 `A` 加入 **`CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES`**（多个地址逗号分隔；未启用环境变量硬钉时对应配置项 `evm_forwarder.retired_treasuries`）：
+
+```bash
+# 确认全链 treasury() 均已切为新金库 B 后，在所有节点（网关 + crypto worker）滚动生效：
+CRYPTO_FORWARDER_PIN_TREASURY=0xYourNewColdTreasury...
+CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=0xYourOldColdTreasury...
+# CRYPTO_FORWARDER_PIN_HUB 与 CRYPTO_FORWARDER_PIN_INIT_CODE_HASH 保持完全不变，用户地址零变化！
+```
+
+`CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES` **仅用于历史出账安全核验放行**，绝不会允许新归集把资金转回旧金库 `A`。请至少保留旧金库 `A` 覆盖所有启用链完整的 2,000 块 `recent_replay` 窗口（建议留存 ≥ 24 小时），再在后续滚动变更中移除。
 
 #### 3. UUPS 合约逻辑升级（v2 → v3，用户充值地址保持不变）
 
@@ -204,7 +233,7 @@ cast send 0xYourV2HubProxy... "scheduleUpgrade(address,bytes32)" \
   0xYourV3HubImpl... "$EMPTY_CALL_HASH" \
   --rpc-url https://rpc.example.com --ledger
 
-# [若发现非预期升级，随时紧急取消 — OWNER 或当前 TREASURY 均可调用]
+# [若发现非预期升级，随时紧急取消 — OWNER 或当前 TREASURY 均可调用，暂停态亦生效]
 cast send 0xYourV2HubProxy... "cancelUpgrade()" \
   --rpc-url https://rpc.example.com --ledger
 
@@ -220,10 +249,32 @@ cast send 0xYourV2HubProxy... "executeUpgrade(bytes)" 0x \
 cast send 0xYourV2HubProxy... "increaseGovernanceDelay(uint64)" 172800 \
   --rpc-url https://rpc.example.com --ledger
 
-# 调低延迟（受当前时间锁约束，防绕过）：预约 -> 等待当前延迟 -> 执行（或由 OWNER/TREASURY 取消）
+# 调低延迟（受当前时间锁约束，防绕过）：预约 -> 等待当前延迟 -> 执行
+# 注意：预约降至 0s 会在管理后台触发红色极高危告警！
 cast send 0xYourV2HubProxy... "scheduleGovernanceDelay(uint64)" 86400 --rpc-url https://rpc.example.com --ledger
+
+# [若发现非预期降延迟，随时紧急取消 — OWNER 或当前 TREASURY 均可调用，暂停态亦生效]
 cast send 0xYourV2HubProxy... "cancelGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+
+# 等待当前 governanceDelay 到期后执行：
 cast send 0xYourV2HubProxy... "executeGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+```
+
+#### 5. 带时间锁的合约所有权移交（两步确认 + `onlyOwnerOrTreasury` 紧急取消）
+
+```bash
+# Step A（T+0）：当前 OWNER 发起所有权移交（提交后管理后台立即拉起时间锁告警横幅）
+cast send 0xYourV2HubProxy... "transferOwnership(address)" 0xYourNewColdOwner... \
+  --rpc-url https://rpc.example.com --ledger
+
+# [若发现非预期移交，随时紧急取消 — OWNER 或当前 TREASURY 均可调用，暂停态亦生效]
+cast send 0xYourV2HubProxy... "cancelOwnershipTransfer()" \
+  --rpc-url https://rpc.example.com --ledger
+
+# Step B（T + governanceDelay 后）：待接任的新 OWNER 接受所有权
+# （冷启动阶段若 governanceDelay == 0，可在同块立即执行 acceptOwnership()）
+cast send 0xYourV2HubProxy... "acceptOwnership()" \
+  --rpc-url https://rpc.example.com --ledger
 ```
 
 ---
@@ -452,10 +503,12 @@ cast call 0x<HUB_ADDRESS> "isTokenAllowed(address)(bool)" 0x<USDT_ADDRESS> --rpc
 
    > **硬钉机制说明**：一旦设置任意一个 `CRYPTO_FORWARDER_PIN_*` 环境变量，`TREASURY`、`HUB`、`INIT_CODE_HASH` 三个变量就全部必填且 fail-closed 强校验；系统每次加载或轮询配置都会用环境变量覆盖数据库中的 `evm_forwarder` 锚点字段，后台若尝试篡改会直接被拒绝（`409 FORWARDER_ENV_PINNED`）。
 
-   未来更换冷钱包或轮换 Hub 时，再追加已退役 Hub 数组（可保留多个历史 Hub 用于扫尾款）：
+   未来迁移 Hub（如 v1 → v2 或更换 Hub）时追加已退役 Hub 数组（可保留多个历史 Hub 用于扫尾款）；执行 v2 原地冷金库轮换（`A → B`）时，需同步将旧金库 `A` 加入 `CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES` 以覆盖 2,000 块 `recent_replay` 窗口：
 
    ```bash
    CRYPTO_FORWARDER_PIN_RETIRED_HUBS='[{"treasury":"0x<RETIRED_TREASURY_ADDRESS>","hub_addresses":{"bsc":"0x<RETIRED_HUB_ADDRESS>","ethereum":"0x<RETIRED_HUB_ADDRESS>","polygon":"0x<RETIRED_HUB_ADDRESS>","plasma":"0x<RETIRED_HUB_ADDRESS>"},"init_code_hash":"0x<RETIRED_INIT_CODE_HASH>"}]'
+   # 可选（v2 原地金库轮换 A -> B）：逗号分隔退位金库地址，仅放行历史出账回扫校验
+   CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=0x<RETIRED_TREASURY_ADDRESS>
    ```
 
 2. **仅在独立 crypto worker 节点配置 Operator 私钥（公网 API 网关节点绝不配置）：**

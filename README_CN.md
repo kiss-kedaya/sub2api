@@ -197,7 +197,7 @@ underscores_in_headers on;
 
 - **两代合约形态**：
   - **v1（完全不可变极简版）**：`KedayaDepositHub` 与 `KedayaDepositReceiver` 在字节码层永久写死 `immutable TREASURY`，无任何升级入口；后续更换冷钱包需部署新 Hub 并通过 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 平滑排空旧 Hub。
-  - **v2（UUPS 可升级 + 用户地址永久不变版）**：`KedayaDepositHubProxy`（零外部依赖极简 ERC-1967 代理）+ `KedayaDepositHubV2`（UUPS + ERC-7201 命名空间存储）+ `KedayaDepositReceiverV2`（**零构造参数**，归集时动态读取 `HUB.treasury()`）。未来无论如何升级 Hub 逻辑或轮换冷钱包金库，**用户充值地址均永久不变**；所有高敏治理操作强制经过 **48 小时链上时间锁**（`scheduleTreasuryChange` / `scheduleUpgrade` / `scheduleGovernanceDelay`），且 `OWNER` 与独立冷钱包 `TREASURY` 均拥有 **`onlyOwnerOrTreasury` 即时取消权**（`cancelTreasuryChange` / `cancelUpgrade`），同时防服务器失守与管理员私钥被盗瞬时盗币。
+  - **v2（UUPS 可升级 + 用户地址永久不变版）**：`KedayaDepositHubProxy`（零外部依赖极简 ERC-1967 代理）+ `KedayaDepositHubV2`（UUPS + ERC-7201 命名空间存储）+ `KedayaDepositReceiverV2`（**零构造参数**，归集时动态读取 `HUB.treasury()`）。未来无论如何升级 Hub 逻辑或轮换冷钱包金库，**用户充值地址均永久不变**；所有高敏治理操作强制经过 **48 小时链上时间锁**（`scheduleTreasuryChange` / `scheduleUpgrade` / `scheduleGovernanceDelay` / `transferOwnership`），且 `OWNER` 与独立冷钱包 `TREASURY` 均拥有 **`onlyOwnerOrTreasury` 即时取消权**（`cancelTreasuryChange` / `cancelUpgrade` / `cancelGovernanceDelay` / `cancelOwnershipTransfer`），同时防服务器失守与管理员私钥被盗瞬时盗币。
 - **核心角色与权限隔离**：
   - **`TREASURY`（冷钱包 / 多签金库）**：唯一收款终点，保有独立暂停期自救权（`onlyOwnerOrTreasury`）及 v2 时间锁紧急取消权。
   - **`OWNER`（管理员冷钱包，建议与 `TREASURY` 物理分离）**：控制 Operator 授权、代币白名单、暂停、两步移交、应急救援以及 v2 时间锁提案，无法绕过时间锁瞬时改道资金。

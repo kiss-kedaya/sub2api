@@ -178,6 +178,22 @@ describe('formatSweepPlanAmount', () => {
     expect(formatSweepPlanAmount(1.5, 'ETH')).toBe('1.50')
     expect(formatSweepPlanAmount(1.2534, 'ETH')).toBe('1.2534')
 
+    // Backend PlanEntry.Token uses "native" or raw ERC-20 contract addresses (0x...)
+    expect(formatSweepPlanAmount(0.0001184, 'native')).toBe('0.0001184')
+    expect(formatSweepPlanAmount(0.0025, 'native')).toBe('0.0025')
+    expect(formatSweepPlanAmount(1.0001184, 'native')).toBe('1.0001184')
+    expect(formatSweepPlanAmount(2, 'native')).toBe('2.00')
+    expect(formatSweepPlanAmount(1e-10, 'native')).toBe('<0.00000001')
+
+    const BSC_USDT = '0x55d398326f99059fF775485246999027B3197955'
+    expect(formatSweepPlanAmount(100, BSC_USDT)).toBe('100.00')
+    expect(formatSweepPlanAmount(125.5, BSC_USDT)).toBe('125.50')
+    expect(formatSweepPlanAmount(12.34, BSC_USDT)).toBe('12.34')
+    expect(formatSweepPlanAmount(12.3456, BSC_USDT)).toBe('12.3456')
+    expect(formatSweepPlanAmount(100.000001, BSC_USDT)).toBe('100.000001')
+    expect(formatSweepPlanAmount(0.5, BSC_USDT)).toBe('0.50')
+    expect(formatSweepPlanAmount(0.0001184, BSC_USDT)).toBe('0.0001184')
+
     // Non-finite inputs degrade safely
     expect(formatSweepPlanAmount(Number.NaN, 'ETH')).toBe('0.00')
     expect(formatSweepPlanAmount(undefined, 'ETH')).toBe('0.00')

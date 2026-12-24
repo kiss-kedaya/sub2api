@@ -34,14 +34,83 @@ export function effectiveHubVersion(
   return null
 }
 
-/** True when either a timelocked treasury rotation or UUPS upgrade is queued on-chain. */
-export function hasPendingTimelock(
-  item: Pick<EVMForwarderChainStatus, 'pending_treasury' | 'pending_implementation'>
+/** True when the backend provided a non-empty free-text timelock warning string. */
+export function hasNonEmptyTimelockWarning(raw: unknown): boolean {
+  return typeof raw === 'string' && raw.trim().length > 0
+}
+
+/** True when any of the 4 structured Mode 3 v2 timelock governance queues is queued on-chain. */
+export function hasStructuredPendingTimelock(
+  item: Pick<
+    EVMForwarderChainStatus,
+    'pending_treasury' | 'pending_implementation' | 'governance_delay_pending' | 'pending_owner'
+  >
 ): boolean {
   return Boolean(
     normalizeNonZeroEvmAddress(item.pending_treasury) ||
-      normalizeNonZeroEvmAddress(item.pending_implementation)
+      normalizeNonZeroEvmAddress(item.pending_implementation) ||
+      item.governance_delay_pending === true ||
+      normalizeNonZeroEvmAddress(item.pending_owner)
   )
+}
+
+/**
+ * True when any of the 4 Mode 3 v2 timelock queues (treasury rotation, UUPS upgrade,
+ * governance-delay reduction, or ownership transfer) is queued on-chain OR when the
+ * backend emitted a non-empty `timelock_warning` fallback.
+ */
+export function hasPendingTimelock(
+  item: Pick<
+    EVMForwarderChainStatus,
+    | 'pending_treasury'
+    | 'pending_implementation'
+    | 'governance_delay_pending'
+    | 'pending_owner'
+    | 'timelock_warning'
+  >
+): boolean {
+  return hasStructuredPendingTimelock(item) || hasNonEmptyTimelockWarning(item.timelock_warning)
+}
+
+/**
+ * True when a queued governance-delay change drops the on-chain timelock to 0s
+ * (critical escalation: allows instant treasury/upgrade execution once applied).
+ */
+export function isPendingGovernanceDelayZero(
+  item: Pick<EVMForwarderChainStatus, 'governance_delay_pending' | 'pending_governance_delay_seconds'>
+): boolean {
+  if (item.governance_delay_pending !== true) return false
+  return item.pending_governance_delay_seconds === 0 || item.pending_governance_delay_seconds === undefined
+}
+
+/** Collects positive effective-at epoch timestamps for all active structured timelock queues on a chain. */
+export function activeTimelockTimestamps(
+  item: Pick<
+    EVMForwarderChainStatus,
+    | 'pending_treasury'
+    | 'treasury_effective_at'
+    | 'pending_implementation'
+    | 'upgrade_effective_at'
+    | 'governance_delay_pending'
+    | 'governance_delay_effective_at'
+    | 'pending_owner'
+    | 'ownership_effective_at'
+  >
+): number[] {
+  const timestamps: number[] = []
+  if (normalizeNonZeroEvmAddress(item.pending_treasury) && typeof item.treasury_effective_at === 'number' && item.treasury_effective_at > 0) {
+    timestamps.push(item.treasury_effective_at)
+  }
+  if (normalizeNonZeroEvmAddress(item.pending_implementation) && typeof item.upgrade_effective_at === 'number' && item.upgrade_effective_at > 0) {
+    timestamps.push(item.upgrade_effective_at)
+  }
+  if (item.governance_delay_pending === true && typeof item.governance_delay_effective_at === 'number' && item.governance_delay_effective_at > 0) {
+    timestamps.push(item.governance_delay_effective_at)
+  }
+  if (normalizeNonZeroEvmAddress(item.pending_owner) && typeof item.ownership_effective_at === 'number' && item.ownership_effective_at > 0) {
+    timestamps.push(item.ownership_effective_at)
+  }
+  return timestamps
 }
 
 /**
@@ -141,4 +210,32 @@ export function formatTimelockCountdown(
     remainingSeconds: remaining,
     text: formatGovernanceDelay(remaining)
   }
+}
+
+export const TIMELOCK_TICK_FAST_MS = 1_000
+export const TIMELOCK_TICK_NORMAL_MS = 30_000
+export const TIMELOCK_FAST_THRESHOLD_SEC = 3_600
+
+/**
+ * Resolves the UI countdown tick cadence across chains:
+ * - `null` when no timelock or warning is active
+ * - `1000ms` when any active timelock has `< 1h` remaining (`0 < remaining < 3600s`)
+ * - `30000ms` otherwise
+ */
+export function resolveTimelockTickIntervalMs(
+  chains: readonly EVMForwarderChainStatus[],
+  nowSec: number
+): number | null {
+  let hasAny = false
+  for (const item of chains) {
+    if (!hasPendingTimelock(item)) continue
+    hasAny = true
+    for (const effectiveAt of activeTimelockTimestamps(item)) {
+      const countdown = formatTimelockCountdown(effectiveAt, nowSec)
+      if (countdown && !countdown.ready && countdown.remainingSeconds < TIMELOCK_FAST_THRESHOLD_SEC) {
+        return TIMELOCK_TICK_FAST_MS
+      }
+    }
+  }
+  return hasAny ? TIMELOCK_TICK_NORMAL_MS : null
 }

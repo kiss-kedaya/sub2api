@@ -45,6 +45,7 @@ export interface EVMForwarderConfig {
   hub_addresses?: Record<string, string>
   allowed_tokens?: Record<string, string[]>
   retired_hubs?: EVMForwarderRetiredHub[]
+  retired_treasuries?: string[]
 }
 
 export interface EVMForwarderChainStatus {
@@ -65,6 +66,11 @@ export interface EVMForwarderChainStatus {
   treasury_effective_at?: number
   pending_implementation?: string
   upgrade_effective_at?: number
+  governance_delay_pending?: boolean
+  pending_governance_delay_seconds?: number
+  governance_delay_effective_at?: number
+  pending_owner?: string
+  ownership_effective_at?: number
   timelock_warning?: string
 }
 
@@ -851,6 +857,20 @@ function normalizeForwarderChainStatus(raw: unknown): EVMForwarderChainStatus | 
     pendingImplementation && rawUpgradeEffectiveAt !== undefined && rawUpgradeEffectiveAt > 0
       ? rawUpgradeEffectiveAt
       : undefined
+  const governanceDelayPending = item.governance_delay_pending === true
+  const rawPendingDelay = normalizeOptionalNonNegInt(item.pending_governance_delay_seconds)
+  const pendingGovernanceDelaySeconds = governanceDelayPending ? (rawPendingDelay ?? 0) : undefined
+  const rawDelayEffectiveAt = normalizeOptionalNonNegInt(item.governance_delay_effective_at)
+  const governanceDelayEffectiveAt =
+    governanceDelayPending && rawDelayEffectiveAt !== undefined && rawDelayEffectiveAt > 0
+      ? rawDelayEffectiveAt
+      : undefined
+  const pendingOwner = normalizeOptionalNonZeroAddress(item.pending_owner)
+  const rawOwnershipEffectiveAt = normalizeOptionalNonNegInt(item.ownership_effective_at)
+  const ownershipEffectiveAt =
+    pendingOwner && rawOwnershipEffectiveAt !== undefined && rawOwnershipEffectiveAt > 0
+      ? rawOwnershipEffectiveAt
+      : undefined
   const timelockWarning =
     typeof item.timelock_warning === 'string' && item.timelock_warning.trim()
       ? item.timelock_warning.trim()
@@ -879,6 +899,15 @@ function normalizeForwarderChainStatus(raw: unknown): EVMForwarderChainStatus | 
     ...(treasuryEffectiveAt !== undefined ? { treasury_effective_at: treasuryEffectiveAt } : {}),
     ...(pendingImplementation ? { pending_implementation: pendingImplementation } : {}),
     ...(upgradeEffectiveAt !== undefined ? { upgrade_effective_at: upgradeEffectiveAt } : {}),
+    ...(governanceDelayPending ? { governance_delay_pending: true } : {}),
+    ...(pendingGovernanceDelaySeconds !== undefined
+      ? { pending_governance_delay_seconds: pendingGovernanceDelaySeconds }
+      : {}),
+    ...(governanceDelayEffectiveAt !== undefined
+      ? { governance_delay_effective_at: governanceDelayEffectiveAt }
+      : {}),
+    ...(pendingOwner ? { pending_owner: pendingOwner } : {}),
+    ...(ownershipEffectiveAt !== undefined ? { ownership_effective_at: ownershipEffectiveAt } : {}),
     ...(timelockWarning ? { timelock_warning: timelockWarning } : {})
   }
 }

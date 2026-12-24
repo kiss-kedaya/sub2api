@@ -106,11 +106,12 @@ beforeEach(() => {
 
   sweepPlanPayload = {
     DryRun: true,
-    TotalUSD: 126.12,
+    TotalUSD: 138.47,
     Entries: [
-      { Chain: 'ethereum', Address: ADDR_MODE3_V2_ACTIVE, Token: 'ETH', AmountDecimal: 0.0001184 },
+      { Chain: 'ethereum', Address: ADDR_MODE3_V2_ACTIVE, Token: 'native', AmountDecimal: 0.0001184 },
       { Chain: 'bsc', Address: ADDR_MODE3_V1_LEGACY, Token: 'BNB', AmountDecimal: 0.0025 },
-      { Chain: 'bsc', Address: ADDR_MODE1_LEGACY, Token: 'USDT', AmountDecimal: 125.5 }
+      { Chain: 'bsc', Address: ADDR_MODE1_LEGACY, Token: '0x55d398326f99059fF775485246999027B3197955', AmountDecimal: 125.5 },
+      { Chain: 'ethereum', Address: ADDR_MODE1_LEGACY, Token: '0xdAC17F958D2ee523a2206206994597C13D831ec7', AmountDecimal: 12.3456 }
     ]
   }
 
@@ -183,7 +184,7 @@ describe('CryptoView admin addresses badges & sweep plan amount precision', () =
     expect(wrapper.find('[data-export-address="103"]').exists()).toBe(false)
   })
 
-  it('formats small native ETH/BNB sweep-plan amounts with dynamic precision instead of 0.00', async () => {
+  it('formats native and raw ERC-20 contract sweep-plan amounts with dynamic precision instead of 0.00', async () => {
     const wrapper = await mountCryptoView(CryptoView)
     await openCryptoTab(wrapper, 'admin.crypto.tabSweep')
 
@@ -197,6 +198,6 @@ describe('CryptoView admin addresses badges & sweep plan amount precision', () =
     const amounts = wrapper
       .findAll('[data-testid="sweep-plan-amount"]')
       .map((cell) => cell.text().trim())
-    expect(amounts).toEqual(['0.0001184', '0.0025', '125.50'])
+    expect(amounts).toEqual(['0.0001184', '0.0025', '125.50', '12.3456'])
   })
 })

@@ -111,3 +111,80 @@ describe('listBlockedSweeps', () => {
     await expect(api.listBlockedSweeps()).resolves.toEqual([])
   })
 })
+
+describe('getEVMForwarderStatus v2 4-queue timelock normalization', () => {
+  const HUB = '0x' + '33'.repeat(20)
+  const TREASURY = '0x' + '11'.repeat(20)
+  const OWNER = '0x' + 'dd'.repeat(20)
+  const ZERO = '0x' + '00'.repeat(20)
+
+  it('preserves pending_governance_delay_seconds=0, strips zero pending_owner, and keeps timelock_warning', async () => {
+    respond = () => ({
+      data: {
+        enabled: true,
+        mode: 'create2_forwarder',
+        treasury: TREASURY,
+        init_code_hash: '0x' + 'ab'.repeat(32),
+        operator_configured: true,
+        operator_address: '0x' + '22'.repeat(20),
+        legacy_hd_eoa_count: 1,
+        forwarder_count: 2,
+        chains: [
+          {
+            chain: 'bsc',
+            hub_address: HUB,
+            status: 'verified',
+            verified: true,
+            paused: false,
+            operator_authorized: true,
+            hub_version: 2,
+            governance_delay_seconds: 172800,
+            governance_delay_pending: true,
+            pending_governance_delay_seconds: 0,
+            governance_delay_effective_at: 1_800_000_000,
+            pending_owner: OWNER,
+            ownership_effective_at: 1_800_050_000,
+            timelock_warning: '  delay -> 0s; owner change  '
+          },
+          {
+            chain: 'ethereum',
+            hub_address: HUB,
+            status: 'verified',
+            verified: true,
+            paused: false,
+            operator_authorized: true,
+            hub_version: 2,
+            governance_delay_seconds: 0,
+            governance_delay_pending: false,
+            pending_governance_delay_seconds: 0,
+            governance_delay_effective_at: 1_800_000_000,
+            pending_owner: ZERO,
+            ownership_effective_at: 1_800_050_000
+          }
+        ]
+      }
+    })
+
+    const res = await api.getEVMForwarderStatus()
+    expect(res).not.toBeNull()
+    expect(res!.chains[0]).toMatchObject({
+      chain: 'bsc',
+      governance_delay_seconds: 172800,
+      governance_delay_pending: true,
+      pending_governance_delay_seconds: 0,
+      governance_delay_effective_at: 1_800_000_000,
+      pending_owner: OWNER,
+      ownership_effective_at: 1_800_050_000,
+      timelock_warning: 'delay -> 0s; owner change'
+    })
+    expect(res!.chains[1]).toMatchObject({
+      chain: 'ethereum',
+      governance_delay_seconds: 0
+    })
+    expect(res!.chains[1]).not.toHaveProperty('governance_delay_pending')
+    expect(res!.chains[1]).not.toHaveProperty('pending_governance_delay_seconds')
+    expect(res!.chains[1]).not.toHaveProperty('governance_delay_effective_at')
+    expect(res!.chains[1]).not.toHaveProperty('pending_owner')
+    expect(res!.chains[1]).not.toHaveProperty('ownership_effective_at')
+  })
+})

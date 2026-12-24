@@ -56,7 +56,7 @@ Mode 3 v2 preserves every core safety and compatibility property of v1 (keyless 
 | **Child receiver constructor** | `KedayaDepositReceiver(address treasury_)` (bakes `immutable TREASURY`) | `KedayaDepositReceiverV2()` (**zero constructor arguments**; only `immutable HUB = msg.sender`) |
 | **Cold-treasury rotation** | Immutable; requires deploying a new Hub, draining the old Hub via `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`, and rotating user addresses | **User addresses stay unchanged**: `OWNER` calls `scheduleTreasuryChange` -> waits 48h timelock -> `executeTreasuryChange`; both counterfactual and already-deployed receivers sweep to the new treasury |
 | **Future Hub logic upgrades** | Not supported | **User addresses stay unchanged**: `OWNER` calls `scheduleUpgrade(newImpl, keccak256(initData))` -> waits 48h timelock -> `executeUpgrade(initData)` |
-| **Protection against rogue `OWNER`** | No treasury-setter exists in bytecode | **Zero un-timelocked sensitive setters**: treasury change, UUPS upgrade, and delay reduction all wait `governanceDelay` (recommended `48h`, max 30 days), and either `OWNER` or the separate cold **`TREASURY`** can abort immediately via `cancel*()` (`onlyOwnerOrTreasury`) |
+| **Protection against rogue `OWNER`** | No treasury-setter exists in bytecode | **Zero un-timelocked sensitive setters**: treasury change, UUPS upgrade, governance-delay reduction, and ownership transfer all wait `governanceDelay` (recommended `48h`, max 30 days), and either `OWNER` or the separate cold **`TREASURY`** can abort immediately via `cancel*()` (`onlyOwnerOrTreasury`, even while paused) |
 | **Child `receive()` & token handling** | `~60 gas`, zero `delegatecall`, zero storage, 2,300-gas safe | Identical: `~60 gas`, zero `delegatecall`, zero storage, 2,300-gas safe, handles void-return ERC-20 (ETH USDT) and asserts `balanceOf(to)` delta > 0 |
 | **Backend & Admin UI parity** | Full support; UI badge `v1 · Immutable` | 100% v1 ABI parity (same `"kedaya:deposit:v1:"` salt domain); Admin UI auto-detects `v2 UUPS`, displays implementation + delay, and raises a high-visibility Timelock Alert Banner whenever a change is queued |
 | **Best fit** | Teams requiring strict zero-proxy immutability | **Recommended for long-lived deployments**: permanent EVM deposit addresses across cold-wallet rotations and logic upgrades with 48h dual-cold-wallet defense |
@@ -88,10 +88,10 @@ Mode 3 v2 closes both high-severity threat models independently:
    - Blast radius stays strictly capped to the tiny native gas balance on `Operator`.
 2. **Compromised or rogue `OWNER` key (anti-instant-drain defense)**:
    - There is **no** un-timelocked `setTreasury()` or `upgradeToAndCall()` function anywhere in `KedayaDepositHubV2`.
-   - `scheduleTreasuryChange`, `scheduleUpgrade`, and `scheduleGovernanceDelay` all enforce the full on-chain `governanceDelay` (recommended **48 hours = `172800` seconds**, capped at 30 days).
+   - `scheduleTreasuryChange`, `scheduleUpgrade`, `scheduleGovernanceDelay`, and timelocked two-step `transferOwnership` all enforce the full on-chain `governanceDelay` (recommended **48 hours = `172800` seconds**, capped at 30 days).
    - **No delay-drop bypass**: reducing `governanceDelay` itself obeys the **current** `governanceDelay` (only increasing the delay via `increaseGovernanceDelay` takes effect immediately as a one-way bootstrap ratchet, e.g. `0 -> 48h`).
    - **Anti-takeover & initData integrity**: the bare implementation constructor calls `_disableInitializers()`, preventing direct takeover; `executeUpgrade(initData)` enforces `keccak256(initData) == pendingUpgradeCallHash` and re-verifies `proxiableUUID() == EIP1967_IMPLEMENTATION_SLOT`.
-   - **Dual cold-wallet veto + Admin UI alerting**: the moment `pendingTreasury` or `pendingImplementation` becomes non-zero on-chain, the Admin Crypto Forwarder panel displays a **high-visibility Timelock Alert Banner** (pending target address, UTC/local effective timestamp, live countdown). The physically separated **`TREASURY`** cold wallet can immediately call `cancelTreasuryChange()`, `cancelUpgrade()`, or `cancelGovernanceDelay()` (`onlyOwnerOrTreasury`) at any time during the 48h window to abort an unexpected change!
+   - **Dual cold-wallet veto + 4-queue Admin UI alerting**: the moment **any** of the four timelocked queues becomes active on-chain (`pendingTreasury`, `pendingImplementation`, `governanceDelayPending`, or `pendingOwner`), the Admin Crypto Forwarder panel raises a **high-visibility Timelock Alert Banner** (target address or target delay, UTC/local effective timestamp, live countdown — escalating critically to red if `governanceDelay` is being dropped to `0s` or if any ETA has elapsed). The physically separated **`TREASURY`** cold wallet can immediately call `cancelTreasuryChange()`, `cancelUpgrade()`, `cancelGovernanceDelay()`, or `cancelOwnershipTransfer()` (`onlyOwnerOrTreasury`, even while paused) at any time during the 48h window to abort an unexpected change!
 
 ### Zero-Downtime Migration: Mode 1 + Mode 3 v1 -> Mode 3 v2
 
@@ -99,16 +99,27 @@ Mode 3 v2 closes both high-severity threat models independently:
 
 **Step 1: Deploy v2 identically across all enabled EVM chains (`KedayaDepositHubV2` + `KedayaDepositHubProxy`)**
 
-Use a disposable deployer EOA with identical `TREASURY_ADDRESS`, `INITIAL_OWNER`, initial delay, and salt on every chain via `contracts/evm-forwarder/script/DeployV2.s.sol`:
+Use a disposable deployer EOA with identical `TREASURY_ADDRESS`, `INITIAL_OWNER`, `INITIAL_GOVERNANCE_DELAY`, and salts on every chain via `contracts/evm-forwarder/script/DeployV2.s.sol`:
 
 ```bash
 cd contracts/evm-forwarder
 forge build && forge test -vvv
 
-# Dry-run on Chain 1 first, then add --broadcast; pin the expected proxy address on Chains 2..N
+# Chain 1: dry-run first (omit --broadcast), then broadcast and record implementation, hub (proxy), and receiverInitCodeHash
 TREASURY_ADDRESS=0xYourColdTreasury... \
 INITIAL_OWNER=0xYourColdOwner... \
-GOVERNANCE_DELAY=172800 \
+INITIAL_GOVERNANCE_DELAY=172800 \
+forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
+  --rpc-url https://rpc.example.com \
+  --broadcast \
+  --keystore /path/to/disposable-deployer.json
+
+# Chains 2..N: pass the exact same INITIAL_GOVERNANCE_DELAY and pin EXPECTED_IMPL_ADDRESS + EXPECTED_HUB_ADDRESS (fails closed on any drift)
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+INITIAL_GOVERNANCE_DELAY=172800 \
+EXPECTED_IMPL_ADDRESS=0xYourV2HubImpl... \
+EXPECTED_HUB_ADDRESS=0xYourV2HubProxy... \
 forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
   --rpc-url https://rpc.example.com \
   --broadcast \
@@ -173,25 +184,43 @@ cast call 0xYourV2HubProxy... "treasuryEffectiveAt()(uint64)" --rpc-url https://
 cast call 0xYourV2HubProxy... "pendingImplementation()(address)" --rpc-url https://rpc.example.com
 cast call 0xYourV2HubProxy... "upgradeEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
 cast call 0xYourV2HubProxy... "governanceDelay()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "governanceDelayPending()(bool)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "pendingGovernanceDelay()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "governanceDelayEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "pendingOwner()(address)" --rpc-url https://rpc.example.com
+cast call 0xYourV2HubProxy... "ownershipEffectiveAt()(uint64)" --rpc-url https://rpc.example.com
 ```
 
-#### 2. Cold-Treasury Rotation (Zero User Address Changes)
+#### 2. Cold-Treasury Rotation (`A -> B`, Zero User Address Changes)
 
 ```bash
-# Step A (T+0): OWNER schedules new cold treasury (triggers the Admin UI Timelock Alert Banner immediately)
+# Step A (T+0): OWNER schedules new cold treasury B (triggers the Admin UI Timelock Alert Banner immediately)
 cast send 0xYourV2HubProxy... "scheduleTreasuryChange(address)" 0xYourNewColdTreasury... \
   --rpc-url https://rpc.example.com --ledger
 
-# [Emergency abort at any time before execution — callable by OWNER or current TREASURY]
+# [Emergency abort at any time before execution — callable by OWNER or current TREASURY, even while paused]
 cast send 0xYourV2HubProxy... "cancelTreasuryChange()" \
   --rpc-url https://rpc.example.com --ledger
 
-# Step B (after T + governanceDelay): OWNER executes the treasury change
+# Step B (after T + governanceDelay): OWNER executes the treasury change on every enabled chain
 cast send 0xYourV2HubProxy... "executeTreasuryChange()" \
   --rpc-url https://rpc.example.com --ledger
 ```
 
-**Post-execution backend update**: once `treasury()` returns `0xYourNewColdTreasury...` on every enabled chain, update `CRYPTO_FORWARDER_PIN_TREASURY=0xYourNewColdTreasury...` on all nodes and rolling-restart (`CRYPTO_FORWARDER_PIN_HUB` and `CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` stay **unchanged**, and user addresses never move!).
+**Post-execution backend update (CRITICAL — avoid `recent_replay` wallet lock!)**:
+
+Because the security scanner's `recent_replay` loop continuously re-scans the most recent **2,000 blocks** (~1.5h on BSC / ~7h on Ethereum), pre-rotation sweeps (`userV2Addr -> 0xYourOldColdTreasury...`) still inside that 2,000-block window will fail outflow verification and lock the wallet (`unauthorized_token_outflow`) if you swap `CRYPTO_FORWARDER_PIN_TREASURY` from `A` to `B` without allowlisting outgoing treasury `A`!
+
+Before or at the same time you update `CRYPTO_FORWARDER_PIN_TREASURY` to `0xYourNewColdTreasury...` on all nodes, add the outgoing treasury `0xYourOldColdTreasury...` to **`CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES`** (comma-separated EVM addresses; or `evm_forwarder.retired_treasuries` when not env-pinned):
+
+```bash
+# Roll out on all nodes (gateways + crypto worker) once treasury() == 0xYourNewColdTreasury... on every chain:
+CRYPTO_FORWARDER_PIN_TREASURY=0xYourNewColdTreasury...
+CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=0xYourOldColdTreasury...
+# CRYPTO_FORWARDER_PIN_HUB and CRYPTO_FORWARDER_PIN_INIT_CODE_HASH stay UNCHANGED — user addresses never move!
+```
+
+`CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES` authorizes **historical outflow verification only** (new sweeps remain strictly bound to the active `CRYPTO_FORWARDER_PIN_TREASURY`). Keep `0xYourOldColdTreasury...` listed across at least the full 2,000-block `recent_replay` window on every enabled chain (recommended: >= 24 hours) before pruning it on a subsequent rollout.
 
 #### 3. UUPS Logic Upgrade (v2 -> v3, Zero User Address Changes)
 
@@ -204,7 +233,7 @@ cast send 0xYourV2HubProxy... "scheduleUpgrade(address,bytes32)" \
   0xYourV3HubImpl... "$EMPTY_CALL_HASH" \
   --rpc-url https://rpc.example.com --ledger
 
-# [Emergency abort at any time before execution — callable by OWNER or current TREASURY]
+# [Emergency abort at any time before execution — callable by OWNER or current TREASURY, even while paused]
 cast send 0xYourV2HubProxy... "cancelUpgrade()" \
   --rpc-url https://rpc.example.com --ledger
 
@@ -220,10 +249,32 @@ cast send 0xYourV2HubProxy... "executeUpgrade(bytes)" 0x \
 cast send 0xYourV2HubProxy... "increaseGovernanceDelay(uint64)" 172800 \
   --rpc-url https://rpc.example.com --ledger
 
-# Reduce delay (subject to CURRENT governanceDelay): schedule -> wait -> execute (or cancel via OWNER/TREASURY)
+# Reduce delay (subject to CURRENT governanceDelay): schedule -> wait -> execute
+# Note: scheduling 0s triggers a CRITICAL red escalation alert in the Admin UI!
 cast send 0xYourV2HubProxy... "scheduleGovernanceDelay(uint64)" 86400 --rpc-url https://rpc.example.com --ledger
+
+# [Emergency abort at any time before execution — callable by OWNER or current TREASURY, even while paused]
 cast send 0xYourV2HubProxy... "cancelGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+
+# Execute after T + current governanceDelay:
 cast send 0xYourV2HubProxy... "executeGovernanceDelay()" --rpc-url https://rpc.example.com --ledger
+```
+
+#### 5. Timelocked Ownership Transfer (Two-Step + `onlyOwnerOrTreasury` Cancel)
+
+```bash
+# Step A (T+0): Current OWNER initiates timelocked transfer (triggers the Admin UI Timelock Alert Banner immediately)
+cast send 0xYourV2HubProxy... "transferOwnership(address)" 0xYourNewColdOwner... \
+  --rpc-url https://rpc.example.com --ledger
+
+# [Emergency abort at any time before acceptance — callable by OWNER or current TREASURY, even while paused]
+cast send 0xYourV2HubProxy... "cancelOwnershipTransfer()" \
+  --rpc-url https://rpc.example.com --ledger
+
+# Step B (after T + governanceDelay): Pending new OWNER accepts ownership
+# (During initial bootstrap when governanceDelay == 0, acceptOwnership() can execute immediately.)
+cast send 0xYourV2HubProxy... "acceptOwnership()" \
+  --rpc-url https://rpc.example.com --ledger
 ```
 
 ---
@@ -447,10 +498,12 @@ Separate **public API gateway nodes** from the **isolated crypto worker process/
 
    > **Fail-closed pinning rule**: Whenever ANY `CRYPTO_FORWARDER_PIN_*` variable is set, `TREASURY`, `HUB`, and `INIT_CODE_HASH` are all mandatory and strictly validated. They overlay `settings.crypto.config` on every load/poll, and admin API attempts to alter pinned fields return `409 Conflict (FORWARDER_ENV_PINNED)`.
 
-   During a future cold-treasury or Hub rotation, append the previous Hub(s) as a JSON array:
+   During a future Hub migration (v1 -> v2 or Hub replacement), append the previous Hub(s) as a JSON array; during an in-place v2 cold-treasury rotation (`A -> B`), also list the outgoing treasury `A` in `CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES` across the 2,000-block `recent_replay` window:
 
    ```bash
    CRYPTO_FORWARDER_PIN_RETIRED_HUBS='[{"treasury":"0x<RETIRED_TREASURY_ADDRESS>","hub_addresses":{"bsc":"0x<RETIRED_HUB_ADDRESS>","ethereum":"0x<RETIRED_HUB_ADDRESS>","polygon":"0x<RETIRED_HUB_ADDRESS>","plasma":"0x<RETIRED_HUB_ADDRESS>"},"init_code_hash":"0x<RETIRED_INIT_CODE_HASH>"}]'
+   # Optional (v2 in-place treasury rotation A -> B): comma-separated outgoing treasuries authorized for historical outflow replay only
+   CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=0x<RETIRED_TREASURY_ADDRESS>
    ```
 
 2. **Place `CRYPTO_FORWARDER_OPERATOR_KEY` ONLY on the isolated crypto worker (never on public gateways):**
