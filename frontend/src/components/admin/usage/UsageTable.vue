@@ -119,7 +119,8 @@
                 <span class="mr-0.5">↳</span>{{ row.response_model }}
               </div>
             </div>
-            <span v-else class="font-medium text-highlighted">{{ row.model }}</span>
+            <span v-else-if="row.model?.trim()" class="font-medium text-highlighted">{{ row.model }}</span>
+            <span v-else class="text-xs text-dimmed" data-testid="usage-model-fallback">{{ row.inflight ? t('usage.inflightReceiving') : '-' }}</span>
             <div
               v-if="row.upstream_model_mismatch === true && row.upstream_response_model"
               class="wrap-anywhere pl-3 text-[11px]"
@@ -313,7 +314,7 @@
             <UPopover
               :open="tokenTooltipVisible && isSameTooltipRow(tokenTooltipData, row)"
               :content="USAGE_POPOVER_CONTENT"
-              :ui="{ content: 'z-50 p-0 max-w-[min(24rem,calc(100vw-32px))]' }"
+              :ui="TOKEN_POPOVER_UI"
               arrow
               @update:open="(next: boolean) => onTokenPopoverOpenChange(row, next)"
             >
@@ -437,7 +438,7 @@
                 v-if="!row.inflight"
                 :open="tooltipVisible && isSameTooltipRow(tooltipData, row)"
                 :content="USAGE_POPOVER_CONTENT"
-                :ui="{ content: 'z-50 p-0 max-w-[min(26rem,calc(100vw-32px))]' }"
+                :ui="COST_POPOVER_UI"
                 arrow
                 @update:open="(next: boolean) => onCostPopoverOpenChange(row, next)"
               >
@@ -835,9 +836,29 @@
 
 </template>
 
+<script lang="ts">
+const TOKEN_POPOVER_UI = { content: 'z-50 p-0 max-w-[min(24rem,calc(100vw-32px))]' } as const
+const COST_POPOVER_UI = { content: 'z-50 p-0 max-w-[min(26rem,calc(100vw-32px))]' } as const
+
+let fineHoverMediaQuery: MediaQueryList | undefined
+
+const isFineHoverDevice = (): boolean => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return true
+  if (fineHoverMediaQuery === undefined) {
+    fineHoverMediaQuery = window.matchMedia('(hover: hover) and (pointer: fine)')
+  }
+  return fineHoverMediaQuery.matches
+}
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import DataTable from '@/components/common/DataTable.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
+import Icon from '@/components/icons/Icon.vue'
+import type { AdminUsageLog } from '@/types'
+import type { Column } from '@/components/common/types'
 import { useClipboard } from '@/composables/useClipboard'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
 import { formatCacheHitRateValue, formatCacheTokens, formatMultiplier, formatMultiplierCompact } from '@/utils/formatters'
@@ -1066,13 +1087,6 @@ const canInspectZeroOutput = (row: AdminUsageLog): boolean => {
 const handleInspectZeroOutput = (row: AdminUsageLog) => {
   emit('inspectZeroOutput', row)
 }
-
-
-import DataTable from '@/components/common/DataTable.vue'
-import EmptyState from '@/components/common/EmptyState.vue'
-import Icon from '@/components/icons/Icon.vue'
-import type { AdminUsageLog } from '@/types'
-import type { Column } from '@/components/common/types'
 
 interface Props {
   data: AdminUsageLog[]
@@ -1315,11 +1329,6 @@ let costOpenTimer: ReturnType<typeof setTimeout> | null = null
 let costCloseTimer: ReturnType<typeof setTimeout> | null = null
 let tokenOpenTimer: ReturnType<typeof setTimeout> | null = null
 let tokenCloseTimer: ReturnType<typeof setTimeout> | null = null
-
-const isFineHoverDevice = (): boolean =>
-  typeof window === 'undefined' ||
-  typeof window.matchMedia !== 'function' ||
-  window.matchMedia('(hover: hover) and (pointer: fine)').matches
 
 const isSameTooltipRow = (active: AdminUsageLog | null, candidate: AdminUsageLog): boolean => {
   if (!active) return false

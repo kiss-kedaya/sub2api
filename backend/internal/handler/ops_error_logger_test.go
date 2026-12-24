@@ -25,6 +25,47 @@ type ingressRejectSettingRepo struct {
 	getValueCalls int
 }
 
+type spyInflightMetadataNotifier struct {
+	calls int
+}
+
+func (s *spyInflightMetadataNotifier) NotifyMetadataChanged() {
+	s.calls++
+}
+
+func TestSetOpsContextNotifiesInflightMetadataChanged(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	notifier := &spyInflightMetadataNotifier{}
+	c.Set(service.UsageInflightNotifyKey, notifier)
+
+	// Empty model must not notify.
+	setOpsRequestContext(c, "   ", true)
+	require.Equal(t, 0, notifier.calls)
+
+	// Non-empty model publishes context and notifies.
+	setOpsRequestContext(c, "deepseek-v4.1-flash", true)
+	require.Equal(t, 1, notifier.calls)
+	ctxAny, ok := c.Get(service.UsageInflightRequestContextKey)
+	require.True(t, ok)
+	modelCtx, ok := ctxAny.(context.Context)
+	require.True(t, ok)
+	require.Equal(t, "deepseek-v4.1-flash", modelCtx.Value(ctxkey.Model))
+
+	// Invalid account ID must not notify.
+	setOpsSelectedAccount(c, 0, service.PlatformOpenAI, "ignored")
+	require.Equal(t, 1, notifier.calls)
+
+	// Valid account ID publishes context and notifies.
+	setOpsSelectedAccount(c, 42, service.PlatformOpenAI, "acct-42")
+	require.Equal(t, 2, notifier.calls)
+	ctxAny, ok = c.Get(service.UsageInflightRequestContextKey)
+	require.True(t, ok)
+	acctCtx, ok := ctxAny.(context.Context)
+	require.True(t, ok)
+	require.Equal(t, int64(42), acctCtx.Value(ctxkey.AccountID))
+}
+
 func TestSetOpsSelectedAccountPublishesDisplayIdentity(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)

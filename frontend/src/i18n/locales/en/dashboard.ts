@@ -796,6 +796,7 @@ export default {
     inflightLoadFailed: 'Could not load in-flight requests. Use the refresh button above to retry.',
     inflightScheduling: 'Waiting for an account',
     inflightGroupPending: 'Waiting for a group',
+    inflightReceiving: 'Receiving request',
     requestIdPlaceholder: 'Enter Request ID...',
     inflightRunningHint: 'Still running. Duration and cost update when you refresh.',
     inflightElapsed: 'Elapsed',

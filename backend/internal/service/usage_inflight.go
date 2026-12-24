@@ -10,10 +10,36 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
+	"github.com/gin-gonic/gin"
 )
 
 // UsageInflightRequestContextKey publishes immutable request metadata through Gin's locked key store, so background snapshots never read a changing Request pointer.
 const UsageInflightRequestContextKey = "usage_inflight_request_context"
+
+// UsageInflightNotifyKey publishes an immutable metadata-change notifier through Gin's locked key store
+// so handlers can wake the inflight sweeper immediately when model or account metadata arrives after the initial persist.
+const UsageInflightNotifyKey = "usage_inflight_notify"
+
+// UsageInflightMetadataNotifier wakes the inflight sweeper when missing metadata (Model or AccountID)
+// becomes available after the first snapshot was persisted.
+type UsageInflightMetadataNotifier interface {
+	NotifyMetadataChanged()
+}
+
+// NotifyUsageInflightMetadataChanged wakes the active inflight tracker attached to c when
+// request model/account metadata is updated. Safe no-op if c is nil or untracked.
+func NotifyUsageInflightMetadataChanged(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	value, ok := c.Get(UsageInflightNotifyKey)
+	if !ok || value == nil {
+		return
+	}
+	if notifier, ok := value.(UsageInflightMetadataNotifier); ok && notifier != nil {
+		notifier.NotifyMetadataChanged()
+	}
+}
 
 // UsageInflightSnapshot 是一条还没写进 usage_logs 的在途请求。
 // 只放 Redis。请求结束就删，避免和落库行重复。

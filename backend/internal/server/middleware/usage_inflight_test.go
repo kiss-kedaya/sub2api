@@ -817,12 +817,24 @@ func TestUsageInflightSweeperDeleteQueueOverflowTracksDroppedCount(t *testing.T)
 	sw.lastDropWarnAt.Store(time.Now().UnixNano())
 
 	sw.mu.Lock()
+	// Mark running=true while filling and probing overflow so unregister/enqueueDeletes
+	// do not launch a background run() goroutine that races to drain batches between
+	// overflow assertions (or leaks into subsequent tests if an assertion fails).
+	sw.running = true
 	for i := 0; i < usageInflightDeleteQueueCap; i++ {
 		if sw.enqueueDeleteLocked(service.UsageInflightKey{UserID: 1, RequestID: fmt.Sprintf("fill-%d", i)}) {
+			sw.mu.Unlock()
 			t.Fatalf("unexpected drop at %d", i)
 		}
 	}
 	sw.mu.Unlock()
+	t.Cleanup(func() {
+		for len(sw.popDeleteBatch(time.Now(), usageInflightBatchLimit)) > 0 {
+		}
+		sw.mu.Lock()
+		sw.running = false
+		sw.mu.Unlock()
+	})
 
 	// Unregistering another persisted state when full must record the drop without panicking.
 	sw.unregister(nil, service.UsageInflightKey{UserID: 2, RequestID: "overflow-1"}, true)
@@ -841,10 +853,12 @@ func TestUsageInflightSweeperDeleteQueueOverflowTracksDroppedCount(t *testing.T)
 		t.Fatalf("expected drop counter reset after throttled warning emit, got %d", got)
 	}
 
-	// Drain and stop background sweeper goroutine started by enqueueDeletes/unregister.
+	// Drain the synthetic backlog and verify the sweeper transitions cleanly back to idle.
 	for len(sw.popDeleteBatch(time.Now(), usageInflightBatchLimit)) > 0 {
 	}
-	sw.wake()
+	sw.mu.Lock()
+	sw.running = false
+	sw.mu.Unlock()
 	waitForSweeperIdle(t, sw, 2*time.Second)
 }
 
@@ -1041,4 +1055,160 @@ func TestUsageInflightNoteAtomicFastPathAndShardedPool(t *testing.T) {
 	if finalSnap.OutputTokens != 1000 {
 		t.Fatalf("expected 500*8/4 = 1000 output tokens, got %d", finalSnap.OutputTokens)
 	}
+}
+
+// 慢上传大 body 回归：t=1s 首次落盘时 Model/AccountID 均为空，
+// 随后解析完 body 写入 Model 或调度出 AccountID 必须毫秒级唤醒 sweeper 补齐快照，
+// 无需苦等 15s；一旦两者补齐或请求尚未落盘，不再触发多余唤醒。
+func TestTrackUsageInflightNotifyMetadataChangedWakesSweeperPromptly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+
+	spy := newSpyUsageInflightBatchStore()
+	savedSnaps := make(chan service.UsageInflightSnapshot, 16)
+	spy.onSaveBatch = func(snaps []service.UsageInflightSnapshot) {
+		for _, snap := range snaps {
+			if snap.RequestID == "req-slow-body-meta" {
+				savedSnaps <- snap
+			}
+		}
+	}
+	service.SetUsageInflightStore(spy)
+	t.Cleanup(func() {
+		service.SetUsageInflightStore(nil)
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+	})
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	reqCtx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxkey.ClientRequestID, "req-slow-body-meta"))
+	defer cancel()
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(reqCtx)
+	c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 9, UserID: 120})
+
+	stop := trackUsageInflight(c)
+	defer stop()
+
+	// Unpersisted fast-path notification (<1s) must not trigger an early flush.
+	service.NotifyUsageInflightMetadataChanged(c)
+	select {
+	case snap := <-savedSnaps:
+		t.Fatalf("unexpected flush before initial 1s persist: %+v", snap)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Wait for the t=1s initial persist with empty Model and AccountID=0.
+	var firstSnap service.UsageInflightSnapshot
+	select {
+	case firstSnap = <-savedSnaps:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial persist")
+	}
+	if firstSnap.Model != "" || firstSnap.AccountID != 0 {
+		t.Fatalf("expected empty model/account on initial persist, got %+v", firstSnap)
+	}
+
+	// Simulate slow body finishing: model parsed and published -> sweeper must wake in milliseconds (<< 15s).
+	modelCtx := context.WithValue(reqCtx, ctxkey.Model, "deepseek-v4.1-flash")
+	c.Set(service.UsageInflightRequestContextKey, modelCtx)
+	start := time.Now()
+	service.NotifyUsageInflightMetadataChanged(c)
+
+	select {
+	case modelSnap := <-savedSnaps:
+		if modelSnap.Model != "deepseek-v4.1-flash" || modelSnap.AccountID != 0 {
+			t.Fatalf("expected model backfilled with account still 0, got %+v", modelSnap)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("expected millisecond wakeup after model update, took %v", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sweeper did not wake promptly after model metadata changed")
+	}
+
+	// Repeating notification without a newly available AccountID must NOT trigger another save.
+	service.NotifyUsageInflightMetadataChanged(c)
+	select {
+	case dup := <-savedSnaps:
+		t.Fatalf("unexpected redundant flush when account still missing: %+v", dup)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// Account selected -> sweeper must wake immediately to backfill AccountID & AccountName.
+	acctCtx := context.WithValue(modelCtx, ctxkey.AccountID, int64(77))
+	acctCtx = context.WithValue(acctCtx, ctxkey.AccountName, "acct-77")
+	c.Set(service.UsageInflightRequestContextKey, acctCtx)
+	start = time.Now()
+	service.NotifyUsageInflightMetadataChanged(c)
+
+	select {
+	case acctSnap := <-savedSnaps:
+		if acctSnap.Model != "deepseek-v4.1-flash" || acctSnap.AccountID != 77 || acctSnap.AccountName != "acct-77" {
+			t.Fatalf("expected model+account backfilled, got %+v", acctSnap)
+		}
+		if elapsed := time.Since(start); elapsed > time.Second {
+			t.Fatalf("expected millisecond wakeup after account update, took %v", elapsed)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sweeper did not wake promptly after account metadata changed")
+	}
+
+	// Once both Model and AccountID are persisted, subsequent failover notifications take the lock-free no-op path.
+	failoverCtx := context.WithValue(acctCtx, ctxkey.AccountID, int64(88))
+	failoverCtx = context.WithValue(failoverCtx, ctxkey.AccountName, "acct-88")
+	c.Set(service.UsageInflightRequestContextKey, failoverCtx)
+	service.NotifyUsageInflightMetadataChanged(c)
+	select {
+	case extra := <-savedSnaps:
+		t.Fatalf("unexpected extra flush after metadata already complete: %+v", extra)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	stop()
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+}
+
+func TestTrackUsageInflightNotifyMetadataChangedConcurrentRaceSafe(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+	spy := newSpyUsageInflightBatchStore()
+	service.SetUsageInflightStore(spy)
+	t.Cleanup(func() {
+		service.SetUsageInflightStore(nil)
+		waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
+	})
+
+	const workers = 16
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			reqCtx, cancel := context.WithCancel(context.WithValue(context.Background(), ctxkey.ClientRequestID, fmt.Sprintf("req-meta-race-%d", idx)))
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil).WithContext(reqCtx)
+			c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 4, UserID: int64(300 + idx)})
+
+			stop := trackUsageInflight(c)
+			// Straddle the 1s initial flush window with concurrent metadata updates and cancellation.
+			time.Sleep(time.Duration(990+(idx%20)) * time.Millisecond)
+
+			var inner sync.WaitGroup
+			inner.Add(2)
+			go func() {
+				defer inner.Done()
+				ctx := context.WithValue(reqCtx, ctxkey.Model, "deepseek-v4.1-flash")
+				ctx = context.WithValue(ctx, ctxkey.AccountID, int64(idx+1))
+				c.Set(service.UsageInflightRequestContextKey, ctx)
+				service.NotifyUsageInflightMetadataChanged(c)
+			}()
+			go func() {
+				defer inner.Done()
+				cancel()
+			}()
+			inner.Wait()
+			stop()
+		}(i)
+	}
+	wg.Wait()
+	waitForSweeperIdle(t, defaultUsageInflightSweeper, 2*time.Second)
 }

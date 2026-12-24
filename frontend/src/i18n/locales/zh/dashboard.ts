@@ -800,6 +800,7 @@ export default {
     inflightLoadFailed: '在途请求加载失败，请点击右上角刷新重试。',
     inflightScheduling: '等待分配账户',
     inflightGroupPending: '等待确定分组',
+    inflightReceiving: '接收请求中',
     requestIdPlaceholder: '输入请求 ID...',
     inflightRunningHint: '请求还没结束。点刷新才会更新时长和费用。',
     inflightElapsed: '已运行',

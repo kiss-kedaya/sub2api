@@ -1,8 +1,8 @@
 <template>
   <UCard
     data-testid="usage-spend-hero"
-    class="usage-spend-hero shadow-xs dark:shadow-none"
-    :ui="{ root: 'overflow-visible', body: 'p-4 sm:p-5' }"
+    class="usage-spend-hero rounded-2xl shadow-xs dark:shadow-none"
+    :ui="{ root: 'overflow-visible rounded-2xl', body: 'p-5 sm:p-6' }"
     :aria-busy="isRefreshing || undefined"
   >
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -50,7 +50,7 @@
       <div class="grid grid-cols-2 gap-3 lg:grid-cols-1 lg:gap-3">
         <div
           data-testid="usage-hero-total-tokens"
-          class="flex min-w-0 flex-col justify-between rounded-xl border border-default bg-elevated/50 p-3.5 sm:p-4"
+          class="flex min-w-0 flex-col justify-between rounded-xl border border-muted/70 bg-muted/40 p-4 dark:bg-elevated/40"
         >
           <div class="min-w-0">
             <p class="truncate text-xs font-medium text-muted">{{ t('usage.totalTokens') }}</p>
@@ -74,7 +74,7 @@
           >
             <defs>
               <linearGradient :id="tokenGradientId" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" :stop-color="tokenSparkColor" stop-opacity="0.24" />
+                <stop offset="0%" :stop-color="tokenSparkColor" stop-opacity="0.05" />
                 <stop offset="100%" :stop-color="tokenSparkColor" stop-opacity="0" />
               </linearGradient>
             </defs>
@@ -83,7 +83,7 @@
               :d="tokenSparkline.line"
               fill="none"
               :stroke="tokenSparkColor"
-              stroke-width="1.6"
+              stroke-width="1.35"
               stroke-linecap="round"
               stroke-linejoin="round"
               vector-effect="non-scaling-stroke"
@@ -93,7 +93,7 @@
 
         <div
           data-testid="usage-hero-total-requests"
-          class="flex min-w-0 flex-col justify-between rounded-xl border border-default bg-elevated/50 p-3.5 sm:p-4"
+          class="flex min-w-0 flex-col justify-between rounded-xl border border-muted/70 bg-muted/40 p-4 dark:bg-elevated/40"
         >
           <div class="min-w-0">
             <p class="truncate text-xs font-medium text-muted">{{ t('usage.totalRequests') }}</p>
@@ -117,7 +117,7 @@
           >
             <defs>
               <linearGradient :id="requestGradientId" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" :stop-color="requestSparkColor" stop-opacity="0.22" />
+                <stop offset="0%" :stop-color="requestSparkColor" stop-opacity="0.05" />
                 <stop offset="100%" :stop-color="requestSparkColor" stop-opacity="0" />
               </linearGradient>
             </defs>
@@ -126,7 +126,7 @@
               :d="requestSparkline.line"
               fill="none"
               :stroke="requestSparkColor"
-              stroke-width="1.6"
+              stroke-width="1.35"
               stroke-linecap="round"
               stroke-linejoin="round"
               vector-effect="non-scaling-stroke"
@@ -270,11 +270,11 @@ const chartData = computed(() => {
         }),
         backgroundColor: barColor.value,
         hoverBackgroundColor: barHoverColor.value,
-        borderRadius: 6,
-        borderSkipped: false as const,
-        maxBarThickness: 18,
-        categoryPercentage: 0.78,
-        barPercentage: 0.85,
+        borderRadius: { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 },
+        borderSkipped: 'bottom' as const,
+        maxBarThickness: 10,
+        categoryPercentage: 0.72,
+        barPercentage: 0.78,
       },
     ],
   }
@@ -321,24 +321,27 @@ const barOptions = computed(() => {
     scales: {
       x: {
         grid: { display: false },
-        border: { display: true, color: theme.value.grid },
+        border: { display: true, color: theme.value.tooltipBorder },
         ticks: {
           color: theme.value.text,
           maxRotation: 0,
           autoSkip: true,
           maxTicksLimit: 6,
+          padding: 6,
           font: { size: 11 },
         },
       },
       y: {
         beginAtZero: true,
-        border: { display: false, dash: [4, 4] },
+        border: { display: false },
         grid: {
           color: theme.value.grid,
+          drawTicks: false,
         },
         ticks: {
           color: theme.value.text,
-          maxTicksLimit: 4,
+          maxTicksLimit: 3,
+          padding: 8,
           font: { size: 11 },
           callback: (value: string | number) => formatCostAxis(Number(value)),
         },
