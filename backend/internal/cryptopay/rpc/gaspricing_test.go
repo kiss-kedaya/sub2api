@@ -91,17 +91,20 @@ func TestGasPriceRejectsAnswersThatCannotBeSigned(t *testing.T) {
 	}
 }
 
-// TestGasPriceTakesTheMedianOfThePool: one endpoint reporting 5000 gwei while
-// its peers report 20 and 50 must not set the fee, and neither may a single 1
-// wei member. Only endpoints that answered are counted.
+// TestGasPriceTakesTheMedianOfThePool: a normal in-range primary quote costs
+// only 1 RPC call without fanning out to backups, while an extreme primary
+// outlier (5000 gwei or 1 wei below floor) triggers bounded corroboration
+// (up to 3 endpoints) and settles by median so one rogue node cannot set the fee.
 func TestGasPriceTakesTheMedianOfThePool(t *testing.T) {
 	ctx := t.Context()
-	nodes := []string{
+
+	// Normal primary (20 gwei on Ethereum): trusted directly in 1 call.
+	normalNodes := []string{
 		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(20*weiPerGwei))).URL,
 		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(50*weiPerGwei))).URL,
 		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(5000*weiPerGwei))).URL,
 	}
-	verified, err := NewPoolWithHTTPClient(strings.Join(nodes, ","), http.DefaultClient).ForChain(ctx, 1)
+	verified, err := NewPoolWithHTTPClient(strings.Join(normalNodes, ","), http.DefaultClient).ForChain(ctx, 1)
 	if err != nil {
 		t.Fatalf("ForChain: %v", err)
 	}
@@ -109,13 +112,18 @@ func TestGasPriceTakesTheMedianOfThePool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GasPrice: %v", err)
 	}
-	if want := big.NewInt(50 * weiPerGwei); price.Cmp(want) != 0 {
-		t.Fatalf("pool quote = %s, want the median %s (not the 5000 gwei outlier)", price, want)
+	if want := big.NewInt(20 * weiPerGwei); price.Cmp(want) != 0 {
+		t.Fatalf("normal primary quote = %s, want %s", price, want)
 	}
 
-	// A member that cannot answer is not a sample.
-	nodes = append(nodes[:2], gasPriceNode(t, 1, "0x0").URL)
-	verified, err = NewPoolWithHTTPClient(strings.Join(nodes, ","), http.DefaultClient).ForChain(ctx, 1)
+	// Extreme primary outlier (5000 gwei > 100 gwei ceiling): corroborated with
+	// peers and settled to median 50 gwei.
+	outlierNodes := []string{
+		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(5000*weiPerGwei))).URL,
+		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(20*weiPerGwei))).URL,
+		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(50*weiPerGwei))).URL,
+	}
+	verified, err = NewPoolWithHTTPClient(strings.Join(outlierNodes, ","), http.DefaultClient).ForChain(ctx, 1)
 	if err != nil {
 		t.Fatalf("ForChain: %v", err)
 	}
@@ -124,7 +132,25 @@ func TestGasPriceTakesTheMedianOfThePool(t *testing.T) {
 		t.Fatalf("GasPrice: %v", err)
 	}
 	if want := big.NewInt(50 * weiPerGwei); price.Cmp(want) != 0 {
-		t.Fatalf("pool quote = %s, want %s from the two usable members", price, want)
+		t.Fatalf("pool quote = %s, want the median %s (not the 5000 gwei outlier)", price, want)
+	}
+
+	// A member that cannot answer (0x0) is not a sample and fails over cleanly.
+	withBroken := []string{
+		gasPriceNode(t, 1, "0x0").URL,
+		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(50*weiPerGwei))).URL,
+		gasPriceNode(t, 1, hexutil.EncodeBig(big.NewInt(20*weiPerGwei))).URL,
+	}
+	verified, err = NewPoolWithHTTPClient(strings.Join(withBroken, ","), http.DefaultClient).ForChain(ctx, 1)
+	if err != nil {
+		t.Fatalf("ForChain: %v", err)
+	}
+	price, err = verified.GasPrice(ctx)
+	if err != nil {
+		t.Fatalf("GasPrice: %v", err)
+	}
+	if want := big.NewInt(50 * weiPerGwei); price.Cmp(want) != 0 {
+		t.Fatalf("pool quote = %s, want %s from the next healthy member", price, want)
 	}
 }
 

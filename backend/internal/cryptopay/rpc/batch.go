@@ -12,15 +12,17 @@ import (
 	"time"
 )
 
-// hedgedRaceDelay is how long CallEndpoint waits on the primary healthy node
-// before launching a hedged race against the next healthy endpoint for fast
-// single-item read-only hedge-safe methods. A var so tests can shrink it.
-var hedgedRaceDelay = 250 * time.Millisecond
+// hedgedRaceDelay is the stall-escape threshold before CallEndpoint launches a
+// backup request to ordered[1] on a hung primary. Kept high (3s) so routine
+// healthy reads (including occasional latency spikes) strictly issue 1 upstream
+// request and NEVER double-spend RPC quota, while truly hung 15s blackhole
+// nodes still fail over rapidly. A var so tests can shrink it.
+var hedgedRaceDelay = 3 * time.Second
 
-// hedgedGetLogsRaceDelay is the higher hedge threshold for heavier eth_getLogs
-// queries so routine 300-600ms log responses never double-spend provider quota,
-// while truly stalled 15s blackhole nodes still escape in under 1 second.
-var hedgedGetLogsRaceDelay = 900 * time.Millisecond
+// hedgedGetLogsRaceDelay is the stall-escape threshold for heavier eth_getLogs
+// queries so routine log responses never double-spend provider quota, while
+// genuinely stalled 15s blackhole nodes still fail over promptly.
+var hedgedGetLogsRaceDelay = 5 * time.Second
 
 // BatchRequest describes one JSON-RPC call inside Pool.CallBatch.
 type BatchRequest struct {
@@ -106,7 +108,7 @@ func (p *Pool) CallBatchEndpoint(ctx context.Context, reqs []BatchRequest) ([]Ba
 	if len(candidates) == 0 {
 		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
 	}
-	ordered := health.orderByLatency(candidates, p.next.Add(1)-1)
+	ordered := health.orderByLatency(candidates)
 
 	batchCandidates := make([]string, 0, len(ordered))
 	for _, ep := range ordered {
@@ -287,6 +289,9 @@ func (p *Pool) callBatchFallback(ctx context.Context, reqs []BatchRequest) ([]Ba
 }
 
 func (p *Pool) callBatchOne(ctx context.Context, endpoint string, reqs []BatchRequest, maxWait time.Duration) ([]BatchResponse, error) {
+	if err := p.ensureEndpointChainVerified(ctx, endpoint, maxWait); err != nil {
+		return nil, err
+	}
 	callCtx, cancel := context.WithTimeout(ctx, perEndpointCallTimeout)
 	defer cancel()
 	ctx = callCtx
@@ -444,7 +449,7 @@ func (p *Pool) CallUnfilteredLogs(ctx context.Context, params any) (json.RawMess
 	if len(candidates) == 0 {
 		return nil, "", fmt.Errorf("all rpc endpoints failed: %w", health.cooldownFailure(endpoints))
 	}
-	ordered := health.orderByLatency(candidates, p.next.Add(1)-1)
+	ordered := health.orderByLatency(candidates)
 	unfilteredCandidates := make([]string, 0, len(ordered))
 	for _, ep := range ordered {
 		if health.supportsUnfiltered(ep) {
@@ -554,7 +559,7 @@ func (p *Pool) raceHedgedPair(
 	launch(0, ctx0, primary, primaryMaxWait)
 
 	if delay <= 0 {
-		delay = 250 * time.Millisecond
+		delay = 3 * time.Second
 	}
 	timer := time.NewTimer(delay)
 	defer timer.Stop()

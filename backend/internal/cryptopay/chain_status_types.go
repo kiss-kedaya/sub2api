@@ -72,7 +72,8 @@ const (
 	nodeBehindBlocks = 20
 	nodeProbeTimeout = 5 * time.Second
 
-	chainProbeCacheTTL = 5 * time.Second
+	chainProbeCacheTTL  = 5 * time.Second
+	chainBackupProbeTTL = 10 * time.Minute
 
 	chainSampleRetention  = 15 * time.Minute
 	chainSampleMinSpacing = 5 * time.Second
@@ -82,7 +83,7 @@ const (
 	chainSpeedMinSpan    = 90 * time.Second
 	chainSpeedMinSamples = 2
 
-	chainTickInterval = 15 * time.Second
+	chainTickInterval = 60 * time.Second
 	chainWatchWindow  = 10 * time.Minute
 	chainTickBudget   = 20 * time.Second
 	chainDBTimeout    = 3 * time.Second

@@ -81,27 +81,45 @@ func (e *Executor) destinationForChain(chain string) string {
 	return strings.TrimSpace(e.config.HotWalletEVM)
 }
 
-// verifySolanaPool checks that at least one Solana endpoint in base answers
-// getSlot (finalized) before signing or settling a sweep.
+// verifySolanaPool verifies the fastest healthy Solana endpoint via getSlot
+// (finalized) without eagerly probing all idle backup endpoints. Any endpoint
+// that fails before the first healthy endpoint is excluded; remaining untried
+// backups are kept for automatic failover.
 func verifySolanaPool(ctx context.Context, base *rpc.Pool) (*rpc.Pool, error) {
 	if base == nil {
 		return nil, fmt.Errorf("no RPC pool for solana")
 	}
 	snap := base.Snapshot()
-	var verified []string
-	for _, endpoint := range snap.Endpoints() {
+	ordered, err := snap.OrderedEndpoints()
+	if err != nil {
+		ordered = snap.Endpoints()
+	}
+	rejected := make(map[string]bool)
+	verifiedPrimary := ""
+	for _, endpoint := range ordered {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		client := solrpc.NewClient(snap.WithEndpoints(endpoint))
 		if slot, err := client.GetSlot(ctx, solrpc.DefaultCommitment); err == nil && slot > 0 {
-			verified = append(verified, endpoint)
+			verifiedPrimary = endpoint
+			break
 		}
+		rejected[endpoint] = true
 	}
-	if len(verified) == 0 {
+	if verifiedPrimary == "" {
 		return nil, fmt.Errorf("no Solana RPC endpoints verified via getSlot")
 	}
-	return snap.WithEndpoints(strings.Join(verified, ",")), nil
+	surviving := make([]string, 0, len(ordered))
+	for _, endpoint := range snap.Endpoints() {
+		if !rejected[endpoint] {
+			surviving = append(surviving, endpoint)
+		}
+	}
+	if len(surviving) == 0 {
+		surviving = []string{verifiedPrimary}
+	}
+	return snap.WithEndpoints(strings.Join(surviving, ",")), nil
 }
 
 func checkSolanaSignatureState(ctx context.Context, client *solrpc.Client, sig string) (receiptState, error) {

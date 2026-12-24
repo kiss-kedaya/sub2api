@@ -55,7 +55,7 @@ func (p *Pool) verifyReferenceChain(ctx context.Context, policy *verificationPol
 	if time.Since(checked) < 5*time.Minute {
 		return nil
 	}
-	id, err := p.callOne(ctx, endpoint, "eth_chainId", nil)
+	id, err := p.callOneDirect(ctx, endpoint, "eth_chainId", nil, 0)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func (p *Pool) verifyIndependentEvidence(ctx context.Context, policy *verificati
 			} else if endpoint == source {
 				result.raw = observed
 			} else {
-				result.raw, result.err = p.callOne(ctx, endpoint, method, params)
+				result.raw, result.err = p.callOneDirect(ctx, endpoint, method, params, 0)
 			}
 			results <- result
 		}(anchor)

@@ -270,10 +270,16 @@ func TestHedgedRacingDoesNotTriggerWhenPrimaryIsFast(t *testing.T) {
 	}
 }
 
-func TestMaxBlockNumberAndTagHeightRunConcurrently(t *testing.T) {
-	mkDelayed := func(head, tagNum string, delay time.Duration) *httptest.Server {
+func TestMaxBlockNumberAndTagHeightUsePrimaryOnlyAndFailoverOnError(t *testing.T) {
+	var hits1, hits2, hits3 atomic.Int32
+	var fail1 atomic.Bool
+	mkNode := func(head, tagNum string, hits *atomic.Int32, fail *atomic.Bool) *httptest.Server {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			time.Sleep(delay)
+			hits.Add(1)
+			if fail != nil && fail.Load() {
+				http.Error(w, "boom", http.StatusInternalServerError)
+				return
+			}
 			var req rpcRequest
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			w.Header().Set("Content-Type", "application/json")
@@ -287,29 +293,40 @@ func TestMaxBlockNumberAndTagHeightRunConcurrently(t *testing.T) {
 		return srv
 	}
 
-	s1 := mkDelayed("0x10", "0x0a", 80*time.Millisecond)
-	s2 := mkDelayed("0x20", "0x18", 80*time.Millisecond)
-	s3 := mkDelayed("0x30", "0x25", 80*time.Millisecond)
+	s1 := mkNode("0x10", "0xa", &hits1, &fail1)
+	s2 := mkNode("0x20", "0x18", &hits2, nil)
+	s3 := mkNode("0x30", "0x25", &hits3, nil)
 	pool := NewPoolWithHTTPClient(s1.URL+","+s2.URL+","+s3.URL, s1.Client())
 
-	start := time.Now()
+	// Steady state: queries ONLY primary (1 RPC call, NOT 3!).
 	head, err := pool.MaxBlockNumber(t.Context())
-	elapsed := time.Since(start)
-	if err != nil || head != 0x30 {
-		t.Fatalf("MaxBlockNumber = (%d, %v), want (0x30, nil)", head, err)
+	if err != nil || head != 0x10 {
+		t.Fatalf("MaxBlockNumber = (%d, %v), want (0x10, nil)", head, err)
 	}
-	if elapsed >= 220*time.Millisecond {
-		t.Fatalf("MaxBlockNumber ran serially (%v for 3x80ms)", elapsed)
+	if hits1.Load() != 1 || hits2.Load() != 0 || hits3.Load() != 0 {
+		t.Fatalf("MaxBlockNumber fanned out to backups: hits=(%d,%d,%d), want (1,0,0)", hits1.Load(), hits2.Load(), hits3.Load())
 	}
 
-	start = time.Now()
 	tagH, ok, err := pool.MaxBlockTagHeight(t.Context(), "safe")
-	elapsed = time.Since(start)
-	if err != nil || !ok || tagH != 0x25 {
-		t.Fatalf("MaxBlockTagHeight = (%d, %t, %v), want (0x25, true, nil)", tagH, ok, err)
+	if err != nil || !ok || tagH != 0xa {
+		t.Fatalf("MaxBlockTagHeight = (%d, %t, %v), want (0xa, true, nil)", tagH, ok, err)
 	}
-	if elapsed >= 220*time.Millisecond {
-		t.Fatalf("MaxBlockTagHeight ran serially (%v for 3x80ms)", elapsed)
+	if hits1.Load() != 2 || hits2.Load() != 0 || hits3.Load() != 0 {
+		t.Fatalf("MaxBlockTagHeight fanned out to backups: hits=(%d,%d,%d), want (2,0,0)", hits1.Load(), hits2.Load(), hits3.Load())
+	}
+
+	// Primary fails -> seamlessly fails over to s2 (without touching s3!).
+	fail1.Store(true)
+	head, err = pool.MaxBlockNumber(t.Context())
+	if err != nil || head != 0x20 {
+		t.Fatalf("failover MaxBlockNumber = (%d, %v), want (0x20, nil)", head, err)
+	}
+	tagH, ok, err = pool.MaxBlockTagHeight(t.Context(), "safe")
+	if err != nil || !ok || tagH != 0x18 {
+		t.Fatalf("failover MaxBlockTagHeight = (%d, %t, %v), want (0x18, true, nil)", tagH, ok, err)
+	}
+	if hits3.Load() != 0 {
+		t.Fatalf("unused backup s3 should not be queried when s2 succeeds: hits3=%d", hits3.Load())
 	}
 }
 

@@ -440,21 +440,36 @@ type receiptFields struct {
 	BlockHash   string
 }
 
-// readReceipt asks the pool for the receipt until an endpoint returns a usable
-// one. absent is true only when at least one endpoint answered JSON null and no
-// attempt failed: a null from a node that lags behind a peer is not proof the
-// transaction is missing. A failed attempt stops the search because Pool.Call
-// has already rotated over every endpoint before it reports a failure.
+// readReceipt asks the fastest healthy endpoint first (1 RPC call when mined).
+// Only when an endpoint returns JSON null or an incomplete receipt does it check
+// up to maxObservationAttempts DISTINCT endpoints in fastest-first order so a
+// single lagging/blind node cannot veto a receipt a peer already has.
+// absent is true only when at least one endpoint answered JSON null and no
+// attempted endpoint errored.
 func readReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string) (receiptFields, bool, bool, error) {
-	attempts := observationAttempts(pool)
+	ordered, err := pool.OrderedEndpoints()
+	if err != nil {
+		return receiptFields{}, false, false, err
+	}
+	attempts := min(len(ordered), maxObservationAttempts)
 	var absent bool
-	for i := 0; i < attempts; i++ {
-		result, err := pool.Call(ctx, "eth_getTransactionReceipt", []any{hash})
+	answered := 0
+	var lastErr error
+	for _, ep := range ordered {
+		result, err := pool.WithEndpoints(ep).Call(ctx, "eth_getTransactionReceipt", []any{hash})
 		if err != nil {
-			return receiptFields{}, false, false, err
+			lastErr = err
+			if ctx.Err() != nil {
+				return receiptFields{}, false, false, err
+			}
+			continue
 		}
+		answered++
 		if len(result) == 0 || string(result) == "null" {
 			absent = true
+			if answered >= attempts {
+				break
+			}
 			continue
 		}
 		var r struct {
@@ -465,47 +480,73 @@ func readReceipt(ctx context.Context, pool *rpc.Pool, chain, hash string) (recei
 		}
 		if err := json.Unmarshal(result, &r); err != nil {
 			observeTransaction(chain, hash, reasonReceiptIncomplete, "cause", "undecodable receipt")
+			if answered >= attempts {
+				break
+			}
 			continue
 		}
 		if !strings.EqualFold(r.Hash, hash) || len(r.BlockHash) != 66 ||
 			(r.Status != "0x1" && r.Status != "0x0") {
 			observeTransaction(chain, hash, reasonReceiptIncomplete, "cause", "hash or status mismatch")
+			if answered >= attempts {
+				break
+			}
 			continue
 		}
 		return receiptFields{Status: r.Status, BlockNumber: r.BlockNumber, BlockHash: r.BlockHash}, true, false, nil
 	}
+	if lastErr != nil {
+		return receiptFields{}, false, false, lastErr
+	}
 	return receiptFields{}, false, absent, nil
 }
 
-// canonicalBlock asks the pool until an endpoint answers the receipt's block
-// number with the receipt's block hash. A null or a different hash from one
-// node means that node has not seen this block (yet); only every attempt
-// disagreeing is a real canonical mismatch. A failed attempt stops the search,
-// because Pool.Call already rotated over every endpoint.
+// canonicalBlock asks the fastest healthy endpoint first (1 RPC call on match).
+// Only when an endpoint returns null or a mismatched hash does it check up to
+// maxObservationAttempts DISTINCT endpoints in fastest-first order so one
+// lagging/blind node cannot falsely mark a mined block non-canonical.
 func canonicalBlock(ctx context.Context, pool *rpc.Pool, chain, hash string, receipt receiptFields, block uint64) (bool, error) {
-	attempts := observationAttempts(pool)
+	ordered, err := pool.OrderedEndpoints()
+	if err != nil {
+		return false, err
+	}
+	attempts := min(len(ordered), maxObservationAttempts)
 	mismatch := false
-	for i := 0; i < attempts; i++ {
-		canonical, err := pool.Call(ctx, "eth_getBlockByNumber", []any{receipt.BlockNumber, false})
+	answered := 0
+	var lastErr error
+	for _, ep := range ordered {
+		canonical, err := pool.WithEndpoints(ep).Call(ctx, "eth_getBlockByNumber", []any{receipt.BlockNumber, false})
 		if err != nil {
-			return false, err
+			lastErr = err
+			if ctx.Err() != nil {
+				return false, err
+			}
+			continue
 		}
+		answered++
 		var header struct {
 			Hash string `json:"hash"`
 		}
 		if err := json.Unmarshal(canonical, &header); err != nil {
 			observeTransaction(chain, hash, reasonCanonicalUnread, "block", block)
 			mismatch = true
+			if answered >= attempts {
+				break
+			}
 			continue
 		}
 		if strings.EqualFold(header.Hash, receipt.BlockHash) {
 			return true, nil
 		}
 		mismatch = true
-		if i+1 == attempts {
+		if answered >= attempts {
 			observeTransaction(chain, hash, reasonCanonicalMismatch, "block", block,
 				"receipt_block_hash", receipt.BlockHash, "canonical_block_hash", header.Hash)
+			break
 		}
+	}
+	if lastErr != nil {
+		return false, lastErr
 	}
 	if mismatch {
 		return false, errNotCanonical

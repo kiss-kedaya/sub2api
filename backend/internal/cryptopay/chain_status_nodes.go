@@ -101,6 +101,12 @@ type nodeProbe struct {
 	HasLatency bool
 	Latency    time.Duration
 	ErrorKind  string
+	// CachedBehind preserves the backup's observed behind count from the last
+	// time it was actually probed alongside the chain tip, so unpolled idle
+	// backups do not falsely flip to "behind" while only the active primary is
+	// refreshed.
+	CachedBehind   bool
+	ObservedBehind uint64
 }
 
 // nodeHealth grades a node that returned a head. Falling behind outranks being
@@ -161,7 +167,9 @@ func buildNodeStatuses(endpoints []string, probes []nodeProbe, slowAfter time.Du
 			node.ErrorKind = &kind
 		default:
 			var behind uint64
-			if best > probe.Head {
+			if probe.CachedBehind {
+				behind = probe.ObservedBehind
+			} else if best > probe.Head {
 				behind = best - probe.Head
 			}
 			node.Head = chainPtr(probe.Head)

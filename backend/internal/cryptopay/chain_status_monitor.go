@@ -15,6 +15,13 @@ type chainProbeEntry struct {
 	probes    []nodeProbe
 }
 
+type nodeProbeCacheEntry struct {
+	probe         nodeProbe
+	at            time.Time
+	chainVerified bool
+	chainAt       time.Time
+}
+
 // chainMonitor holds the in-process state behind the admin node-status page:
 // the probe cache, the sample windows and the on-demand ticker. The zero value
 // is usable; the first call initialises it. Everything here is read-only with
@@ -22,12 +29,14 @@ type chainProbeEntry struct {
 type chainMonitor struct {
 	once sync.Once
 
-	mu      sync.Mutex
-	rings   map[string]*sampleRing
-	missing map[string]time.Time
-	gen     map[string]uint64
-	cache   map[string]chainProbeEntry
-	flights singleflight.Group
+	mu          sync.Mutex
+	rings       map[string]*sampleRing
+	missing     map[string]time.Time
+	gen         map[string]uint64
+	cache       map[string]chainProbeEntry
+	nodeCache   map[string]nodeProbeCacheEntry
+	lastListSig map[string]string
+	flights     singleflight.Group
 
 	// Ticker state, guarded by mu. loopGen identifies the live loop so a loop
 	// that is already shutting down can never clear the state of its successor.
@@ -37,14 +46,15 @@ type chainMonitor struct {
 	cancel   context.CancelFunc
 
 	// Seams. Tests set them before first use; init only fills the gaps.
-	now          func() time.Time
-	newPool      func(endpoint string) *rpc.Pool
-	newTicker    func(time.Duration) (<-chan time.Time, func())
-	probeTimeout time.Duration
-	slowAfter    time.Duration
-	cacheTTL     time.Duration
-	tickEvery    time.Duration
-	watchFor     time.Duration
+	now            func() time.Time
+	newPool        func(endpoint string) *rpc.Pool
+	newTicker      func(time.Duration) (<-chan time.Time, func())
+	probeTimeout   time.Duration
+	slowAfter      time.Duration
+	cacheTTL       time.Duration
+	backupProbeTTL time.Duration
+	tickEvery      time.Duration
+	watchFor       time.Duration
 }
 
 func (m *chainMonitor) init() {
@@ -55,6 +65,8 @@ func (m *chainMonitor) init() {
 		m.missing = map[string]time.Time{}
 		m.gen = map[string]uint64{}
 		m.cache = map[string]chainProbeEntry{}
+		m.nodeCache = map[string]nodeProbeCacheEntry{}
+		m.lastListSig = map[string]string{}
 		if m.now == nil {
 			m.now = time.Now
 		}
@@ -74,6 +86,9 @@ func (m *chainMonitor) init() {
 		}
 		if m.cacheTTL <= 0 {
 			m.cacheTTL = chainProbeCacheTTL
+		}
+		if m.backupProbeTTL <= 0 {
+			m.backupProbeTTL = chainBackupProbeTTL
 		}
 		if m.tickEvery <= 0 {
 			m.tickEvery = chainTickInterval

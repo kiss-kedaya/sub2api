@@ -136,7 +136,10 @@ func TestPoolLearnsRangeLimitAndStopsSendingWideQueriesThere(t *testing.T) {
 	if got := goodHits.Load(); got != 8 {
 		t.Fatalf("the capable node should serve every call, saw %d", got)
 	}
-	// A query inside the limit still goes to the limited node: it is healthy.
+	// A query inside the limit is still allowed on the limited node (it is not
+	// cooled down): when the limited node is fastest, narrow queries go to it.
+	pool.RecordEndpointSuccess(limited.URL, 5*time.Millisecond)
+	pool.RecordEndpointSuccess(good.URL, 50*time.Millisecond)
 	before := limitedHits.Load()
 	for i := 0; i < 6; i++ {
 		if _, _, err := pool.CallEndpoint(context.Background(), "eth_getLogs", getLogsParamsFor(1000, 1049)); err != nil {
