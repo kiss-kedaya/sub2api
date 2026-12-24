@@ -73,7 +73,11 @@ func (m *chainMonitor) probeWithPool(
 	if probes, ok := m.cached(chain, signature); ok {
 		return probes, nil
 	}
-	waiting := m.flights.DoChan(chain+"|"+signature, func() (any, error) {
+	flightKey := chain + "|" + signature
+	if backgroundTick {
+		flightKey += "|bg"
+	}
+	waiting := m.flights.DoChan(flightKey, func() (any, error) {
 		if probes, ok := m.cached(chain, signature); ok {
 			return probes, nil
 		}
@@ -230,7 +234,9 @@ func (m *chainMonitor) probeAdaptive(
 
 	m.mu.Lock()
 	listChanged := m.lastListSig[chain] != "" && m.lastListSig[chain] != signature
-	m.lastListSig[chain] = signature
+	if !backgroundTick {
+		m.lastListSig[chain] = signature
+	}
 	backupTTL := m.backupProbeTTL
 	cachedEntries := make([]nodeProbeCacheEntry, len(endpoints))
 	hasCached := make([]bool, len(endpoints))
@@ -244,6 +250,7 @@ func (m *chainMonitor) probeAdaptive(
 
 	probes := make([]nodeProbe, len(endpoints))
 	fresh := make([]bool, len(endpoints))
+	chainProbed := make([]bool, len(endpoints))
 	needProbe := make([]bool, len(endpoints))
 	skipChainID := make([]bool, len(endpoints))
 
@@ -306,6 +313,9 @@ func (m *chainMonitor) probeAdaptive(
 			defer wg.Done()
 			probes[idx] = m.probeNodeForChainOpts(chain, endpoint, wantChainID, skipChain)
 			fresh[idx] = true
+			if !skipChain {
+				chainProbed[idx] = true
+			}
 		}(i, ep, skipChainID[i])
 	}
 	wg.Wait()
@@ -324,6 +334,7 @@ func (m *chainMonitor) probeAdaptive(
 				defer failoverWG.Done()
 				probes[idx] = m.probeNodeForChainOpts(chain, endpoint, wantChainID, false)
 				fresh[idx] = true
+				chainProbed[idx] = true
 			}(i, ep)
 		}
 		failoverWG.Wait()
@@ -358,14 +369,14 @@ func (m *chainMonitor) probeAdaptive(
 		prev := m.nodeCache[nodeCacheKey(chain, ep)]
 		chainVerified := prev.chainVerified
 		chainAt := prev.chainAt
-		if stored.Answered && !stored.WrongChain {
-			chainVerified = true
-			if !skipChainID[i] || chainAt.IsZero() {
-				chainAt = at
-			}
-		} else if stored.WrongChain {
+		if stored.WrongChain {
 			chainVerified = false
 			chainAt = time.Time{}
+		} else if stored.Answered && chainProbed[i] {
+			// Only an actual wire eth_chainId / getSlot probe may renew chainAt;
+			// passive telemetry reuse must never infinitely self-renew chainAt.
+			chainVerified = true
+			chainAt = at
 		}
 		m.nodeCache[nodeCacheKey(chain, ep)] = nodeProbeCacheEntry{
 			probe:         stored,

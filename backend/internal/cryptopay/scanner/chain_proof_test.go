@@ -251,7 +251,8 @@ func TestChainProofIsRememberedAndExpires(t *testing.T) {
 	}
 }
 
-// A wrong-chain endpoint is rejected every time, and is not hammered meanwhile.
+// A wrong-chain endpoint is rejected every time, enters auth-config cooldown
+// (5m), and is not hammered meanwhile.
 func TestWrongChainEndpointIsRejectedAndNotReprobedEveryPass(t *testing.T) {
 	now := time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC)
 	withProofClock(t, func() time.Time { return now })
@@ -271,11 +272,12 @@ func TestWrongChainEndpointIsRejectedAndNotReprobedEveryPass(t *testing.T) {
 	if got := fixture.callCount("eth_chainId"); got != first {
 		t.Fatalf("a freshly failed endpoint must not be probed on every pass: %d -> %d", first, got)
 	}
-	now = now.Add(chainProofFailTTL)
+	// Still cooled down at 2 minutes; re-probed once after the 5-minute auth cooldown lapses.
+	now = now.Add(5 * time.Minute)
 	if _, err := verifiedChainPool(t.Context(), pool, "bsc"); err == nil {
-		t.Fatal("still the wrong chain after the failure memory lapsed")
+		t.Fatal("still the wrong chain after the auth failure memory lapsed")
 	}
 	if got := fixture.callCount("eth_chainId"); got <= first {
-		t.Fatal("after the short failure memory lapses the endpoint is probed again")
+		t.Fatal("after the auth failure memory lapses the endpoint is probed again")
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,35 @@ const (
 	defaultChainProofFailTTL  = 10 * time.Second
 	forChainProbeTimeout      = 1500 * time.Millisecond
 )
+
+// chainMismatchError preserves the human-readable chain-mismatch wording while
+// wrapping an auth-config *Failure so endpointCooldown / isHardCooldownError
+// place wrong-chain endpoints into authEndpointCooldown (5m) and exclude them
+// from eligible(), hasAtLeastTwoHealthy(), and raceHedgedPair().
+type chainMismatchError struct {
+	label string
+	got   uint64
+	want  uint64
+	cause *Failure
+}
+
+func (e *chainMismatchError) Error() string {
+	return fmt.Sprintf("RPC chain mismatch for %s: got %d, want %d", e.label, e.got, e.want)
+}
+
+func (e *chainMismatchError) Unwrap() error { return e.cause }
+
+func isChainMismatchError(err error) bool {
+	var mismatch *chainMismatchError
+	return errors.As(err, &mismatch)
+}
+
+func chainProofFailureTTL(err error) time.Duration {
+	if isChainMismatchError(err) {
+		return authEndpointCooldown
+	}
+	return defaultChainProofFailTTL
+}
 
 var configuredChainProofTTL atomic.Int64 // nanoseconds; 0 uses defaultChainProofTTL
 
@@ -167,11 +197,22 @@ func (p *Pool) probeEndpointChainID(ctx context.Context, endpoint, chainName str
 		if label == "" {
 			label = fmt.Sprintf("chain %d", wantChainID)
 		}
-		return fmt.Errorf("RPC chain mismatch for %s: got %d, want %d", label, got, wantChainID)
+		return &chainMismatchError{
+			label: label,
+			got:   got,
+			want:  wantChainID,
+			cause: &Failure{
+				Kind:       "http",
+				HTTPStatus: http.StatusForbidden,
+				Reason:     "wrong chain",
+				Host:       endpointHost(endpoint),
+			},
+		}
 	}
-	health := p.healthTracker()
-	health.succeed(endpoint)
-	health.recordLatency(endpoint, time.Since(started))
+	// Seed initial latency ONLY — never call health.succeed() on eth_chainId
+	// alone, because an endpoint in 15m quota/stale cooldown on real RPC methods
+	// can still answer eth_chainId and must not have its failure backoff cleared.
+	p.healthTracker().seedLatency(endpoint, time.Since(started))
 	return nil
 }
 
@@ -195,7 +236,8 @@ func (p *Pool) ensureEndpointChainVerified(ctx context.Context, endpoint string,
 	if ctx.Err() == nil {
 		ttl := effectiveChainProofTTL()
 		if err != nil {
-			ttl = defaultChainProofFailTTL
+			ttl = chainProofFailureTTL(err)
+			p.healthTracker().failAt(endpoint, err, p.proofNow())
 		}
 		p.StoreChainProof(proofKey, endpoint, err, p.proofNow(), ttl)
 	}
@@ -244,21 +286,14 @@ func (p *Pool) forChainLazy(ctx context.Context, chainName string, chainID uint6
 	}
 
 	health := p.healthTracker()
-	eligible := health.eligible(configured)
-	// Order eligible endpoints fastest-first, followed by any cooling endpoints
-	// in configured order so a temporarily cooling node does not get tried before
-	// healthy backups during verification.
-	ordered := make([]string, 0, len(configured))
-	inOrdered := make(map[string]struct{}, len(configured))
-	for _, ep := range health.orderByLatency(eligible) {
-		ordered = append(ordered, ep)
-		inOrdered[ep] = struct{}{}
+	nowStart := nowFn()
+	// Strictly respect health.eligibleAt so hard-cooling (401/402/403/wrong-chain)
+	// endpoints are NEVER blasted past hardCooldownProbeInterval (2m).
+	eligible := health.eligibleAt(configured, nowStart)
+	if len(eligible) == 0 {
+		return nil, fmt.Errorf("no verified RPC endpoints for %s: %w", proofKey, health.cooldownFailure(configured))
 	}
-	for _, ep := range configured {
-		if _, seen := inOrdered[ep]; !seen {
-			ordered = append(ordered, ep)
-		}
-	}
+	ordered := health.orderByLatency(eligible)
 
 	var errs []error
 	rejected := make(map[string]bool)
@@ -291,9 +326,9 @@ func (p *Pool) forChainLazy(ctx context.Context, chainName string, chainID uint6
 			break
 		}
 		if !probeTimedOut {
-			p.StoreChainProof(proofKey, endpoint, probeErr, nowFn(), defaultChainProofFailTTL)
+			p.StoreChainProof(proofKey, endpoint, probeErr, nowFn(), chainProofFailureTTL(probeErr))
 		}
-		health.fail(endpoint, probeErr)
+		health.failAt(endpoint, probeErr, nowFn())
 		rejected[endpoint] = true
 		errs = append(errs, probeErr)
 	}
@@ -305,8 +340,8 @@ func (p *Pool) forChainLazy(ctx context.Context, chainName string, chainID uint6
 		return nil, fmt.Errorf("no verified RPC endpoints for %s: %w", proofKey, errors.Join(append(errs, errors.New("chain verification failed"))...))
 	}
 
-	// Keep the verified primary plus untried backups (excluding endpoints already
-	// proven failed/wrong-chain/stalled in this call or cached as failed). Every
+	// Keep the verified primary plus untried non-hard-cooling backups (excluding
+	// endpoints proven failed/wrong-chain/stalled or cached as failed). Every
 	// untried backup stays strictly gated by enforcedChainID before any RPC call.
 	now := nowFn()
 	surviving := make([]string, 0, len(configured))
@@ -315,6 +350,9 @@ func (p *Pool) forChainLazy(ctx context.Context, chainName string, chainID uint6
 			continue
 		}
 		if cachedErr, ok := p.CachedChainProof(proofKey, ep, now); ok && cachedErr != nil {
+			continue
+		}
+		if ep != verifiedPrimary && health.isHardCoolingAt(ep, now) {
 			continue
 		}
 		surviving = append(surviving, ep)

@@ -431,10 +431,13 @@ func (t *endpointHealthTracker) selectHardCooldownProbeLocked(probePool []string
 //     earliest-expiring endpoint as a rate-limited recovery probe (at most once
 //     per hardCooldownProbeInterval across the tracker), returning nil otherwise.
 func (t *endpointHealthTracker) eligible(endpoints []string) []string {
+	return t.eligibleAt(endpoints, nowFunc())
+}
+
+func (t *endpointHealthTracker) eligibleAt(endpoints []string, now time.Time) []string {
 	if len(endpoints) == 0 {
 		return nil
 	}
-	now := nowFunc()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	out := make([]string, 0, len(endpoints))
@@ -499,6 +502,10 @@ func sanitizeCooldownFailure(err error) *Failure {
 }
 
 func (t *endpointHealthTracker) fail(endpoint string, err error) {
+	t.failAt(endpoint, err, nowFunc())
+}
+
+func (t *endpointHealthTracker) failAt(endpoint string, err error, now time.Time) {
 	cooldown := endpointCooldown(err)
 	if cooldown <= 0 {
 		// Request-specific rejections (nonce too low, already known, ...) say
@@ -506,7 +513,6 @@ func (t *endpointHealthTracker) fail(endpoint string, err error) {
 		return
 	}
 	isHard := isHardCooldownError(err)
-	now := nowFunc()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	state := t.states[endpoint]
@@ -666,6 +672,15 @@ func (t *endpointHealthTracker) supportsUnfiltered(endpoint string) bool {
 	defer t.mu.Unlock()
 	state := t.states[endpoint]
 	return state == nil || !now.Before(state.unfilteredUnsupportedUntil)
+}
+
+// isHardCoolingAt reports whether endpoint is currently inside an active hard
+// (auth/config or quota) cooldown window at now.
+func (t *endpointHealthTracker) isHardCoolingAt(endpoint string, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	state := t.states[endpoint]
+	return state != nil && state.hardCooldown && now.Before(state.until)
 }
 
 // hasAtLeastTwoHealthy reports whether at least two endpoints in candidates are

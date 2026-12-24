@@ -474,3 +474,265 @@ func TestOrderedEndpointsNeverRoundRobinsEqualSpeedPeers(t *testing.T) {
 		}
 	}
 }
+
+// Major #1a: wrong-chain mismatch wraps a CategoryAuthConfig *Failure so the
+// endpoint enters 5m hard cooldown, is excluded from eligible() /
+// hasAtLeastTwoHealthy() / raceHedgedPair(), and never steals traffic when the
+// healthy primary enters a brief transient cooldown.
+func TestWrongChainEndpointEntersAuthHardCooldownAndExcludedFromHealthyChecks(t *testing.T) {
+	clock := useFakeClock(t)
+	good := newQuotaNode(t, "0x38", 5000, 4990, "0x3b9aca00", 0)
+	wrong := newQuotaNode(t, "0x1", 5000, 4990, "0x3b9aca00", 0)
+	urls := []string{good.srv.URL, wrong.srv.URL}
+	pool := NewPoolWithHTTPClient(strings.Join(urls, ","), good.srv.Client())
+
+	verified, err := pool.ForChain(t.Context(), 56)
+	if err != nil {
+		t.Fatalf("ForChain: %v", err)
+	}
+	// Trigger lazy verification on wrong-chain backup via direct call.
+	wrongErr := verified.ensureEndpointChainVerified(t.Context(), wrong.srv.URL, 0)
+	if wrongErr == nil || !strings.Contains(wrongErr.Error(), "chain mismatch") {
+		t.Fatalf("expected chain mismatch error, got %v", wrongErr)
+	}
+	if got := CategoryOf(wrongErr); got != CategoryAuthConfig {
+		t.Fatalf("CategoryOf(wrongErr) = %s, want %s", got, CategoryAuthConfig)
+	}
+	health := pool.healthTracker()
+	if !health.isHardCoolingAt(wrong.srv.URL, clock.Now()) {
+		t.Fatal("wrong-chain endpoint must enter hard cooldown")
+	}
+	if health.hasAtLeastTwoHealthy(urls) {
+		t.Fatal("hasAtLeastTwoHealthy must exclude wrong-chain endpoint")
+	}
+	// When good enters short transient 503 cooldown, eligible() must return ONLY
+	// good (nonHard) and never resurrect the wrong-chain node!
+	health.fail(good.srv.URL, &Failure{Kind: "http", HTTPStatus: http.StatusServiceUnavailable, Host: "good"})
+	elig := health.eligible(urls)
+	if len(elig) != 1 || elig[0] != good.srv.URL {
+		t.Fatalf("eligible with transient primary + wrong-chain backup = %v, want [%s]", elig, good.srv.URL)
+	}
+	// Within 5m authEndpointCooldown, wrong-chain stays hard-cooling and cached.
+	clock.Advance(4 * time.Minute)
+	if !health.isHardCoolingAt(wrong.srv.URL, clock.Now()) {
+		t.Fatal("wrong-chain endpoint must remain hard-cooling for 5m")
+	}
+	if _, ok := pool.CachedChainProof("bsc", wrong.srv.URL, clock.Now()); !ok {
+		t.Fatal("wrong-chain proof failure must remain cached for authEndpointCooldown (5m)")
+	}
+}
+
+// Major #1b: when every endpoint is in hard cooldown (401/402), ForChain must
+// strictly obey hardCooldownProbeInterval (2m) with 0 HTTP calls instead of
+// bypassing eligible() and re-blasting all 401/402 nodes every 10s.
+func TestForChainRespectsHardCooldownWithoutFanOut(t *testing.T) {
+	clock := useFakeClock(t)
+	nodes := make([]*quotaNode, 4)
+	urls := make([]string, 4)
+	for i := range nodes {
+		nodes[i] = newQuotaNode(t, "0x1", 100, 90, "0x3b9aca00", 0)
+		nodes[i].failStatus.Store(http.StatusUnauthorized)
+		urls[i] = nodes[i].srv.URL
+	}
+	pool := NewPoolWithHTTPClient(strings.Join(urls, ","), nodes[0].srv.Client())
+
+	// 1. Initial cold ForChain probes each 401 node once and places all 4 into 5m hard cooldown.
+	if _, err := pool.ForChain(t.Context(), 1); err == nil {
+		t.Fatal("expected all-401 ForChain to fail")
+	}
+	for i, n := range nodes {
+		if n.calls.Load() != 1 {
+			t.Fatalf("initial cold probe calls[%d] = %d, want 1", i, n.calls.Load())
+		}
+	}
+
+	// 2. Past 10s defaultChainProofFailTTL, still inside 2m hardCooldownProbeInterval:
+	//    ForChain MUST make 0 HTTP calls!
+	clock.Advance(30 * time.Second)
+	for attempt := 0; attempt < 5; attempt++ {
+		if _, err := pool.ForChain(t.Context(), 1); err == nil {
+			t.Fatal("expected hard-cooling ForChain to fail closed")
+		}
+	}
+	for i, n := range nodes {
+		if n.calls.Load() != 1 {
+			t.Fatalf("hard-cooling node[%d] was re-probed before 2m interval: calls=%d", i, n.calls.Load())
+		}
+	}
+
+	// 3. Past 2m hardCooldownProbeInterval: at most 1 earliest-expiring probe, NOT all 4!
+	clock.Advance(hardCooldownProbeInterval)
+	if _, err := pool.ForChain(t.Context(), 1); err == nil {
+		t.Fatal("expected still-401 ForChain to fail")
+	}
+	totalAfter2m := int64(0)
+	for _, n := range nodes {
+		totalAfter2m += n.calls.Load()
+	}
+	if totalAfter2m != 5 {
+		t.Fatalf("total calls after 2m recovery probe = %d, want 5 (4 initial + 1 probe, no 4x fan-out)", totalAfter2m)
+	}
+}
+
+// Major #1c: eth_chainId succeeding in probeEndpointChainID must ONLY seed
+// latency and NEVER call health.succeed() to wipe an active 15m quota cooldown.
+func TestForChainProbeDoesNotClearQuotaCooldown(t *testing.T) {
+	clock := useFakeClock(t)
+	node := newQuotaNode(t, "0x1", 100, 90, "0x3b9aca00", 0)
+	pool := NewPoolWithHTTPClient(node.srv.URL, node.srv.Client())
+	health := pool.healthTracker()
+
+	health.fail(node.srv.URL, &Failure{Kind: "http", HTTPStatus: http.StatusTooManyRequests, Quota: true, Host: "ep0"})
+	health.mu.Lock()
+	beforeUntil := health.states[node.srv.URL].until
+	beforeFailures := health.states[node.srv.URL].failures
+	health.mu.Unlock()
+	if beforeFailures != 1 || !health.isHardCoolingAt(node.srv.URL, clock.Now()) {
+		t.Fatalf("expected active quota hard cooldown before probe: failures=%d", beforeFailures)
+	}
+
+	// eth_chainId succeeds while real RPC methods remain quota-exhausted.
+	if err := pool.probeEndpointChainID(t.Context(), node.srv.URL, "ethereum", 1, 0); err != nil {
+		t.Fatalf("probeEndpointChainID failed: %v", err)
+	}
+	health.mu.Lock()
+	after := health.states[node.srv.URL]
+	afterUntil := after.until
+	afterFailures := after.failures
+	afterHard := after.hardCooldown
+	health.mu.Unlock()
+	if !afterHard || afterFailures != beforeFailures || !afterUntil.Equal(beforeUntil) {
+		t.Fatalf("eth_chainId cleared quota cooldown: hard=%t failures=%d->%d until=%v->%v",
+			afterHard, beforeFailures, afterFailures, beforeUntil, afterUntil)
+	}
+}
+
+// Major #2a: a persistently lagging primary in MaxBlockNumber must escalate its
+// failure streak and exponential backoff (3s -> 6s -> 12s) instead of resetting
+// failures=0 via an early health.succeed() call.
+func TestMaxBlockNumberPersistentLagEscalatesBackoff(t *testing.T) {
+	clock := useFakeClock(t)
+	lagging := newQuotaNode(t, "0x1", 900, 880, "0x3b9aca00", 0)
+	fresh := newQuotaNode(t, "0x1", 1000, 980, "0x3b9aca00", 0)
+	pool := NewPoolWithHTTPClient(lagging.srv.URL+","+fresh.srv.URL, lagging.srv.Client())
+	health := pool.healthTracker()
+
+	// Seed lagging as faster so it becomes ordered[0] whenever its cooldown expires,
+	// and establish pool high-water mark = 1000 from fresh.
+	pool.SeedEndpointLatency(lagging.srv.URL, 5*time.Millisecond)
+	pool.SeedEndpointLatency(fresh.srv.URL, 25*time.Millisecond)
+	health.observeHeadAndCheckLag(fresh.srv.URL, 1000)
+
+	wantDelays := []time.Duration{
+		transientEndpointCooldown,
+		2 * transientEndpointCooldown,
+		4 * transientEndpointCooldown,
+	}
+	for round, wantDelay := range wantDelays {
+		head, err := pool.MaxBlockNumber(t.Context())
+		if err != nil || head != 1000 {
+			t.Fatalf("round %d: head=(%d, %v), want 1000", round, head, err)
+		}
+		health.mu.Lock()
+		st := health.states[lagging.srv.URL]
+		gotFailures := st.failures
+		gotDelay := st.until.Sub(clock.Now())
+		health.mu.Unlock()
+		if gotFailures != round+1 {
+			t.Fatalf("round %d: lagging failures = %d, want %d (must not reset to 0)", round, gotFailures, round+1)
+		}
+		if gotDelay != wantDelay {
+			t.Fatalf("round %d: lagging cooldown = %v, want %v", round, gotDelay, wantDelay)
+		}
+		clock.Advance(wantDelay + time.Second)
+	}
+}
+
+// Major #2b: when both ordered[0] and ordered[1] return 0 or lag behind
+// bestHead, MaxBlockNumber continues corroboration to ordered[2], returns the
+// caught-up height, cools BOTH lagging nodes, and leaves ordered[3] untouched.
+func TestMaxBlockNumberContinuesCorroborationPastSecondLaggingPeer(t *testing.T) {
+	useFakeClock(t)
+	n0 := newQuotaNode(t, "0x1", 0, 0, "0x3b9aca00", 0)
+	n1 := newQuotaNode(t, "0x1", 900, 0, "0x3b9aca00", 0)
+	n2 := newQuotaNode(t, "0x1", 1050, 0, "0x3b9aca00", 0)
+	n3 := newQuotaNode(t, "0x1", 1050, 0, "0x3b9aca00", 0)
+	urls := []string{n0.srv.URL, n1.srv.URL, n2.srv.URL, n3.srv.URL}
+	pool := NewPoolWithHTTPClient(strings.Join(urls, ","), n0.srv.Client())
+	pool.healthTracker().observeHeadAndCheckLag(n2.srv.URL, 1050)
+
+	head, err := pool.MaxBlockNumber(t.Context())
+	if err != nil || head != 1050 {
+		t.Fatalf("MaxBlockNumber = (%d, %v), want 1050", head, err)
+	}
+	if n0.headCalls.Load() != 1 || n1.headCalls.Load() != 1 || n2.headCalls.Load() != 1 {
+		t.Fatalf("expected sequential corroboration 1/1/1, got %d/%d/%d",
+			n0.headCalls.Load(), n1.headCalls.Load(), n2.headCalls.Load())
+	}
+	if n3.headCalls.Load() != 0 {
+		t.Fatalf("unused backup[3] was hit %d times", n3.headCalls.Load())
+	}
+	elig := pool.healthTracker().eligible(urls)
+	for _, ep := range elig {
+		if ep == n0.srv.URL || ep == n1.srv.URL {
+			t.Fatalf("lagging/zero endpoint %s should be cooling after corroboration; eligible=%v", ep, elig)
+		}
+	}
+}
+
+// Major #2c: on a chain where all 8 RPCs return JSON null for a finality tag,
+// MaxBlockTagHeight marks all 8 unsupported on the first check and then returns
+// (0, false, nil) with ZERO RPC calls until tagUnsupportedTTL expires.
+func TestMaxBlockTagHeightAllUnsupportedShortCircuitsWithZeroCalls(t *testing.T) {
+	clock := useFakeClock(t)
+	nodes := make([]*quotaNode, 8)
+	urls := make([]string, 8)
+	for i := range nodes {
+		nodes[i] = newQuotaNode(t, "0x38", 1000, 0, "0x3b9aca00", 0)
+		nodes[i].tagNull.Store(true)
+		urls[i] = nodes[i].srv.URL
+	}
+	pool := NewPoolWithHTTPClient(strings.Join(urls, ","), nodes[0].srv.Client())
+
+	// 1. Initial check discovers all 8 return null and remembers them.
+	h, ok, err := pool.MaxBlockTagHeight(t.Context(), "finalized")
+	if err != nil || ok || h != 0 {
+		t.Fatalf("initial all-null tag = (%d, %t, %v), want (0, false, nil)", h, ok, err)
+	}
+	for i, n := range nodes {
+		if n.tagCalls.Load() != 1 {
+			t.Fatalf("initial probe tagCalls[%d] = %d, want 1", i, n.tagCalls.Load())
+		}
+	}
+
+	// 2. Subsequent checks within tagUnsupportedTTL cost ZERO RPC calls (no 8x fan-out)!
+	for round := 0; round < 10; round++ {
+		clock.Advance(30 * time.Second)
+		h, ok, err = pool.MaxBlockTagHeight(t.Context(), "finalized")
+		if err != nil || ok || h != 0 {
+			t.Fatalf("cached all-null round %d = (%d, %t, %v), want (0, false, nil)", round, h, ok, err)
+		}
+	}
+	for i, n := range nodes {
+		if n.tagCalls.Load() != 1 {
+			t.Fatalf("node[%d] was re-probed during tagUnsupportedTTL: tagCalls=%d", i, n.tagCalls.Load())
+		}
+	}
+
+	// 3. After tagUnsupportedTTL expires, probes resume cleanly.
+	clock.Advance(tagUnsupportedTTL)
+	nodes[0].tagNull.Store(false)
+	nodes[0].tagHeight.Store(990)
+	h, ok, err = pool.MaxBlockTagHeight(t.Context(), "finalized")
+	if err != nil || !ok || h != 990 {
+		t.Fatalf("post-TTL recovery = (%d, %t, %v), want (990, true, nil)", h, ok, err)
+	}
+	if nodes[0].tagCalls.Load() != 2 {
+		t.Fatalf("recovered primary tagCalls = %d, want 2", nodes[0].tagCalls.Load())
+	}
+	for i := 1; i < 8; i++ {
+		if nodes[i].tagCalls.Load() != 1 {
+			t.Fatalf("recovered primary should stop without fanning out to backup[%d]: tagCalls=%d", i, nodes[i].tagCalls.Load())
+		}
+	}
+}

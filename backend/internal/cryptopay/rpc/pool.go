@@ -240,6 +240,32 @@ func (p *Pool) CallSingle(ctx context.Context, endpoint, method string, params a
 	return p.callOne(ctx, endpoint, method, params)
 }
 
+// CallEndpointOnce runs a single non-retrying JSON-RPC call against one exact
+// endpoint while preserving enforcedChainID lazy verification, independent
+// reference verification (verificationPolicy), and endpoint health/latency
+// tracking. Used by sweeper positive-evidence follow-ups on distinct peers
+// without incurring maxCallRounds retries on a stalled endpoint.
+func (p *Pool) CallEndpointOnce(ctx context.Context, endpoint, method string, params any) (json.RawMessage, error) {
+	p.mu.RLock()
+	policy := p.verification
+	p.mu.RUnlock()
+	health := p.healthTracker()
+	started := time.Now()
+	result, err := p.callOneBounded(ctx, endpoint, method, params, rotationMaxWait)
+	if err == nil && policy != nil && needsIndependentEvidence(method) {
+		result, err = p.verifyIndependentEvidence(ctx, policy, endpoint, method, params, result)
+	}
+	if err != nil {
+		health.fail(endpoint, err)
+		health.noteMethodFailure(endpoint, method, err)
+		return nil, err
+	}
+	health.succeed(endpoint)
+	health.noteMethodSuccess(endpoint, method)
+	health.recordLatency(endpoint, time.Since(started))
+	return result, nil
+}
+
 // RecordEndpointSuccess marks endpoint healthy with the observed latency.
 func (p *Pool) RecordEndpointSuccess(endpoint string, latency time.Duration) {
 	health := p.healthTracker()
@@ -251,6 +277,12 @@ func (p *Pool) RecordEndpointSuccess(endpoint string, latency time.Duration) {
 func (p *Pool) RecordEndpointFailure(endpoint string, err error) {
 	p.healthTracker().fail(endpoint, err)
 }
+
+// maxLagCorroborationPeers caps how many backup peers MaxBlockNumber /
+// MaxBlockTagHeight may probe when the primary (and potentially the first
+// backup) looks visibly stalled/behind/zero, keeping worst-case calls bounded
+// at 3 even on an 8-RPC pool.
+const maxLagCorroborationPeers = 2
 
 // MaxBlockNumber returns the chain head using ONLY the fastest healthy primary
 // (1 RPC call in steady state). It fails over sequentially to the next healthy
@@ -270,19 +302,21 @@ func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 	}
 	ordered := health.orderByLatency(candidates)
 
+	type headSample struct {
+		endpoint string
+		head     uint64
+		elapsed  time.Duration
+		lagging  bool
+	}
 	var (
-		best         uint64
-		bestEndpoint string
-		anyOK        bool
-		lastErr      error
-		suspectEP    string
-		suspectHead  uint64
+		samples []headSample
+		lastErr error
 	)
 
 	for i, endpoint := range ordered {
 		if ctx.Err() != nil {
-			if anyOK {
-				return best, nil
+			if len(samples) > 0 {
+				break
 			}
 			return 0, ctx.Err()
 		}
@@ -311,54 +345,75 @@ func (p *Pool) MaxBlockNumber(ctx context.Context) (uint64, error) {
 			lastErr = respErr
 			continue
 		}
-		health.succeed(endpoint)
-		health.recordLatency(endpoint, time.Since(started))
+		elapsed := time.Since(started)
+		// Check lag BEFORE health.succeed so a persistently lagging primary
+		// cannot reset its failure streak to 0 and get trapped in a 3s loop.
 		laggingOrStalled := health.observeHeadAndCheckLag(endpoint, head)
+		if len(samples) == 0 && !laggingOrStalled {
+			health.succeed(endpoint)
+			health.recordLatency(endpoint, elapsed)
+			return head, nil
+		}
+		samples = append(samples, headSample{
+			endpoint: endpoint,
+			head:     head,
+			elapsed:  elapsed,
+			lagging:  laggingOrStalled,
+		})
+		// Stop corroborating as soon as a peer answers cleanly without lag, OR
+		// once we have checked up to maxLagCorroborationPeers backups.
+		if len(samples) >= 2 && (!laggingOrStalled || len(samples) >= 1+maxLagCorroborationPeers) {
+			break
+		}
+	}
 
-		if !anyOK {
-			anyOK = true
-			best = head
-			bestEndpoint = endpoint
-			if !laggingOrStalled || i == len(ordered)-1 {
-				return best, nil
+	if len(samples) == 0 {
+		if lastErr != nil {
+			return 0, lastErr
+		}
+		return 0, fmt.Errorf("all rpc endpoints failed")
+	}
+
+	bestIdx := 0
+	for i := 1; i < len(samples); i++ {
+		if samples[i].head > samples[bestIdx].head {
+			bestIdx = i
+		}
+	}
+	best := samples[bestIdx]
+	for i, s := range samples {
+		if i == bestIdx {
+			if s.head == 0 {
+				health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+			} else if !s.lagging || len(samples) > 1 {
+				health.succeed(s.endpoint)
+				health.recordLatency(s.endpoint, s.elapsed)
+				if s.lagging {
+					// Corroboration peer(s) did not exceed this height: chain is quiet,
+					// so refresh stall anchor to avoid re-probing backups every tick.
+					health.refreshHeadAdvancedAt(s.endpoint)
+				}
 			}
-			// Primary looked lagging or stalled: check the next healthy peer once.
-			suspectEP = endpoint
-			suspectHead = head
 			continue
 		}
-
-		// Failover corroboration peer answered.
-		if head > best {
-			best = head
-			bestEndpoint = endpoint
+		if s.head < best.head || s.head == 0 {
+			health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+		} else {
+			health.succeed(s.endpoint)
+			health.recordLatency(s.endpoint, s.elapsed)
+			health.refreshHeadAdvancedAt(s.endpoint)
 		}
-		if suspectEP != "" && bestEndpoint != suspectEP && best > suspectHead {
-			// Confirmed primary is behind a healthy peer: cool it down as stale so
-			// subsequent ticks stick to the caught-up peer in 1 RPC call.
-			health.fail(suspectEP, &Failure{Kind: "stale", Host: endpointHost(suspectEP)})
-		} else if suspectEP != "" {
-			// Peer did not exceed primary: the chain itself is quiet; reset stall
-			// timer so we do not re-probe backups on every tick.
-			health.refreshHeadAdvancedAt(suspectEP)
-		}
-		return best, nil
 	}
-
-	if anyOK {
-		return best, nil
-	}
-	if lastErr != nil {
-		return 0, lastErr
-	}
-	return 0, fmt.Errorf("all rpc endpoints failed")
+	return best.head, nil
 }
 
 // MaxBlockTagHeight returns the height for a finality tag ("finalized"/"safe")
 // using ONLY the fastest healthy tag-capable primary (1 RPC call in steady
 // state). It fails over sequentially ONLY when the primary errors, returns
 // null/malformed data, lags behind the pool's recent tag high-water mark, or
-// stalls past tagStallFailoverWindow.
+// stalls past tagStallFailoverWindow. When every eligible endpoint is currently
+// remembered as returning null for tag within tagUnsupportedTTL, it returns
+// (0, false, nil) immediately with 0 RPC calls.
 //
 // The boolean is false when no configured endpoint serves the tag at all: JSON
 // null, an explicit rejection, an HTTP error, or an answer that is not a block
@@ -376,31 +431,34 @@ func (p *Pool) MaxBlockTagHeight(ctx context.Context, tag string) (uint64, bool,
 		return 0, false, health.cooldownFailure(endpoints)
 	}
 	ordered := health.orderByLatency(candidates)
-	// Prefer endpoints not remembered as returning null for this finality tag,
-	// keeping known-null nodes only as a last resort if every endpoint returned null.
 	supported := make([]string, 0, len(ordered))
 	for _, ep := range ordered {
 		if health.supportsTag(ep, tag) {
 			supported = append(supported, ep)
 		}
 	}
-	if len(supported) > 0 {
-		ordered = supported
+	if len(supported) == 0 {
+		// Every eligible endpoint already returned null for this tag within
+		// tagUnsupportedTTL: do not fan out across all N nodes on every check.
+		return 0, false, nil
 	}
+	ordered = supported
 
+	type tagSample struct {
+		endpoint string
+		height   uint64
+		elapsed  time.Duration
+		lagging  bool
+	}
 	var (
-		best          uint64
-		bestEndpoint  string
-		answered      bool
-		firstFailure  *Failure
-		suspectEP     string
-		suspectHeight uint64
+		samples      []tagSample
+		firstFailure *Failure
 	)
 
 	for i, endpoint := range ordered {
 		if ctx.Err() != nil {
-			if answered {
-				return best, true, nil
+			if len(samples) > 0 {
+				break
 			}
 			return 0, false, NewTransportFailure(ctx.Err())
 		}
@@ -443,36 +501,54 @@ func (p *Pool) MaxBlockTagHeight(ctx context.Context, tag string) (uint64, bool,
 			}
 			continue
 		}
-		health.succeed(endpoint)
-		health.recordLatency(endpoint, time.Since(started))
+		elapsed := time.Since(started)
 		laggingOrStalled := health.observeTagAndCheckLag(endpoint, tag, height)
-
-		if !answered {
-			answered = true
-			best = height
-			bestEndpoint = endpoint
-			if !laggingOrStalled || i == len(ordered)-1 {
-				return best, true, nil
-			}
-			suspectEP = endpoint
-			suspectHeight = height
-			continue
+		if len(samples) == 0 && !laggingOrStalled {
+			health.succeed(endpoint)
+			health.recordLatency(endpoint, elapsed)
+			return height, true, nil
 		}
-
-		if height > best {
-			best = height
-			bestEndpoint = endpoint
+		samples = append(samples, tagSample{
+			endpoint: endpoint,
+			height:   height,
+			elapsed:  elapsed,
+			lagging:  laggingOrStalled,
+		})
+		if len(samples) >= 2 && (!laggingOrStalled || len(samples) >= 1+maxLagCorroborationPeers) {
+			break
 		}
-		if suspectEP != "" && bestEndpoint != suspectEP && best > suspectHeight {
-			health.fail(suspectEP, &Failure{Kind: "stale", Host: endpointHost(suspectEP)})
-		} else if suspectEP != "" {
-			health.refreshTagAdvancedAt(suspectEP, tag)
-		}
-		return best, true, nil
 	}
 
-	if answered {
-		return best, true, nil
+	if len(samples) > 0 {
+		bestIdx := 0
+		for i := 1; i < len(samples); i++ {
+			if samples[i].height > samples[bestIdx].height {
+				bestIdx = i
+			}
+		}
+		best := samples[bestIdx]
+		for i, s := range samples {
+			if i == bestIdx {
+				if s.height == 0 {
+					health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+				} else if !s.lagging || len(samples) > 1 {
+					health.succeed(s.endpoint)
+					health.recordLatency(s.endpoint, s.elapsed)
+					if s.lagging {
+						health.refreshTagAdvancedAt(s.endpoint, tag)
+					}
+				}
+				continue
+			}
+			if s.height < best.height || s.height == 0 {
+				health.fail(s.endpoint, &Failure{Kind: "stale", Host: endpointHost(s.endpoint)})
+			} else {
+				health.succeed(s.endpoint)
+				health.recordLatency(s.endpoint, s.elapsed)
+				health.refreshTagAdvancedAt(s.endpoint, tag)
+			}
+		}
+		return best.height, true, nil
 	}
 	if ctx.Err() != nil {
 		return 0, false, NewTransportFailure(ctx.Err())
