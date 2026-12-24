@@ -2,12 +2,19 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/chanshui"
 	"github.com/Wei-Shaw/sub2api/internal/util/urlvalidator"
+)
+
+var (
+	errSubsiteUpstreamURLFormat    = errors.New("account upstream base URL must use HTTPS without query, fragment, or embedded credentials")
+	errSubsiteUpstreamURLDNSFailed = errors.New("account upstream base URL DNS resolution failed or timed out")
+	errSubsiteUpstreamURLNotPublic = errors.New("account upstream base URL must resolve to a public address")
 )
 
 // ChanshuiQualityPausesExtraKey marks per-plan ownership of an account pause;
@@ -129,16 +136,31 @@ func validateSubsiteScheduledUpstreamURL(ctx context.Context, raw string) (strin
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if _, err := urlvalidator.ValidateURLFormat(raw, false); err != nil {
+		return "", errSubsiteUpstreamURLFormat
+	}
+	trimmed := strings.TrimSpace(raw)
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || parsed.User != nil || strings.ContainsAny(trimmed, "?#") {
+		return "", errSubsiteUpstreamURLFormat
+	}
+
 	validated, err := urlvalidator.ValidateOutboundURL(ctx, raw, urlvalidator.OutboundPolicy{
 		AllowPrivate:      false,
 		AllowInsecureHTTP: false,
 	})
 	if err != nil {
-		return "", fmt.Errorf("account needs a public HTTPS upstream base URL")
+		if errors.Is(err, urlvalidator.ErrOutboundDNSLookupFailed) {
+			return "", errSubsiteUpstreamURLDNSFailed
+		}
+		// Format, scheme, query, fragment, and embedded credentials were already validated above;
+		// remaining ValidateOutboundURL rejections (including ErrOutboundTargetNotAllowed) indicate
+		// a blocked/non-public host or resolved IP address.
+		return "", errSubsiteUpstreamURLNotPublic
 	}
 	u, parseErr := url.Parse(validated)
-	if parseErr != nil || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-		return "", fmt.Errorf("account needs a public HTTPS upstream base URL")
+	if parseErr != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.User != nil || strings.ContainsAny(validated, "?#") {
+		return "", errSubsiteUpstreamURLFormat
 	}
 	return validated, nil
 }
