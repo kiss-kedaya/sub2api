@@ -405,7 +405,7 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 		ProxyFallbackOriginID:   a.ProxyFallbackOriginID,
 		ProxyFallbackOriginName: a.ProxyFallbackOriginName,
 		Concurrency:             a.Concurrency,
-		LoadFactor:              a.LoadFactor,
+		LoadFactor:              normalizePositiveIntPtr(a.LoadFactor),
 		Priority:                a.Priority,
 		RateMultiplier:          a.BillingRateMultiplier(),
 		Status:                  a.Status,
@@ -577,6 +577,14 @@ func redactAccountManagedExtra(extra map[string]any) map[string]any {
 		}
 	}
 	return redacted
+}
+
+func normalizePositiveIntPtr(v *int) *int {
+	if v == nil || *v <= 0 {
+		return nil
+	}
+	cp := *v
+	return &cp
 }
 
 func AccountFromService(a *service.Account) *Account {

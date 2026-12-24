@@ -1240,4 +1240,34 @@ describe('BulkEditAccountModal', () => {
     expect(runButton.attributes('disabled')).toBeDefined()
     expect(wrapper.text()).toContain('admin.accounts.bulkEdit.autoSyncSelectOnly')
   })
+
+  it('preserves positive load_factor typed from null and clears <=0/empty cleanly', async () => {
+    const wrapper = mountModal()
+    await setChecked(wrapper.get('#bulk-edit-load-factor-enabled'), true)
+
+    const lfInput = wrapper.get<HTMLInputElement>('#bulk-edit-load-factor')
+    expect(lfInput.element.value).toBe('')
+
+    await lfInput.setValue('12')
+    expect(lfInput.element.value).toBe('12')
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenLastCalledWith(
+      [1, 2],
+      expect.objectContaining({ load_factor: 12 })
+    )
+
+    // Typing 0 clears DOM value (stays HTML5-valid) and submits 0 sentinel to clear DB column.
+    await lfInput.setValue('0')
+    expect(lfInput.element.value).toBe('')
+    expect(lfInput.element.checkValidity()).toBe(true)
+    await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenLastCalledWith(
+      [1, 2],
+      expect.objectContaining({ load_factor: 0 })
+    )
+
+    wrapper.unmount()
+  })
 })

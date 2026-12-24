@@ -20,12 +20,14 @@
       :hint="t('admin.accounts.loadFactorHint')"
     >
       <UInput
-        v-model.number="loadFactor"
+        ref="loadFactorInputEl"
+        :model-value="loadFactor"
+        data-testid="account-load-factor-input"
         type="number"
         min="1"
         :placeholder="String(concurrency || 1)"
-        @input="loadFactor = loadFactor && loadFactor >= 1 ? loadFactor : null"
         class="w-full"
+        @update:model-value="handleLoadFactorUpdate"
       />
     </HintFormField>
     <HintFormField
@@ -131,6 +133,7 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import HintFormField from '@/components/common/HintFormField.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import type { ConcurrencyInputLike } from '@/components/account/accountConcurrency'
+import { applyAccountLoadFactorInputUpdate } from '@/components/account/accountLoadFactor'
 import { getAccountExpiryTimestamp } from '@/components/account/accountExpiry'
 
 const props = defineProps<{
@@ -156,6 +159,11 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const concurrencyInputEl = ref<ConcurrencyInputLike>(null)
+const loadFactorInputEl = ref<ConcurrencyInputLike>(null)
+
+function handleLoadFactorUpdate(value: unknown) {
+  loadFactor.value = applyAccountLoadFactorInputUpdate(value, loadFactorInputEl.value)
+}
 
 const rateMultiplierTestId = computed(() =>
   props.mode === 'create' ? 'create-account-rate-multiplier' : 'account-rate-multiplier'
