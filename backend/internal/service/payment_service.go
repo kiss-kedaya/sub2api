@@ -449,6 +449,10 @@ func (s *PaymentService) loadProviders(ctx context.Context) {
 		if inst.PaymentMode != "" {
 			cfg["paymentMode"] = inst.PaymentMode
 		}
+		if err := validateProviderAllowedHosts(inst.ProviderKey, cfg); err != nil {
+			slog.Warn("[PaymentService] provider host blocked by allowlist", "instanceID", inst.ID, "key", inst.ProviderKey, "error", err)
+			continue
+		}
 		instID := fmt.Sprintf("%d", inst.ID)
 		p, err := provider.CreateProvider(inst.ProviderKey, instID, cfg)
 		if err != nil {

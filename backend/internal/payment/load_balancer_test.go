@@ -473,8 +473,6 @@ func TestStartOfDay(t *testing.T) {
 }
 
 func TestDecryptConfig_PlaintextAndLegacyCompat(t *testing.T) {
-	t.Parallel()
-
 	key := make([]byte, AES256KeySize)
 	for i := range key {
 		key[i] = byte(i + 1)
@@ -496,11 +494,12 @@ func TestDecryptConfig_PlaintextAndLegacyCompat(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		stored  string
-		key     []byte
-		want    map[string]string
-		wantErr bool
+		name          string
+		stored        string
+		key           []byte
+		allowFallback string
+		want          map[string]string
+		wantErr       bool
 	}{
 		{
 			name:   "empty stored returns nil map",
@@ -509,16 +508,30 @@ func TestDecryptConfig_PlaintextAndLegacyCompat(t *testing.T) {
 			want:   nil,
 		},
 		{
-			name:   "plaintext JSON parses directly",
-			stored: plaintextJSON,
-			key:    nil,
-			want:   map[string]string{"appId": "app-123", "secret": "sec-xyz"},
+			name:    "plaintext JSON fails closed by default without key",
+			stored:  plaintextJSON,
+			key:     nil,
+			wantErr: true,
 		},
 		{
-			name:   "plaintext JSON works even with key present",
-			stored: plaintextJSON,
-			key:    key,
-			want:   map[string]string{"appId": "app-123", "secret": "sec-xyz"},
+			name:    "plaintext JSON fails closed by default even with key",
+			stored:  plaintextJSON,
+			key:     key,
+			wantErr: true,
+		},
+		{
+			name:          "plaintext JSON parses when fallback env enabled without key",
+			stored:        plaintextJSON,
+			key:           nil,
+			allowFallback: "true",
+			want:          map[string]string{"appId": "app-123", "secret": "sec-xyz"},
+		},
+		{
+			name:          "plaintext JSON parses when fallback env enabled with key",
+			stored:        plaintextJSON,
+			key:           key,
+			allowFallback: "1",
+			want:          map[string]string{"appId": "app-123", "secret": "sec-xyz"},
 		},
 		{
 			name:   "current ciphertext with correct key decrypts",
@@ -560,7 +573,9 @@ func TestDecryptConfig_PlaintextAndLegacyCompat(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			if tt.allowFallback != "" {
+				t.Setenv(EnvPaymentConfigAllowPlaintextFallback, tt.allowFallback)
+			}
 			lb := NewDefaultLoadBalancer(nil, tt.key)
 			got, err := lb.decryptConfig(tt.stored)
 			if tt.wantErr {

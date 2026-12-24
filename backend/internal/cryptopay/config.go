@@ -328,11 +328,15 @@ type CryptoConfig struct {
 }
 
 // Read-only process environment variables for hard-pinning Mode 3 CREATE2
-// forwarder contract parameters. When ANY of these is set, TREASURY, HUB, and
-// INIT_CODE_HASH are all required and strictly validated fail-closed, and they
-// overlay settings.crypto.config on every load/normalize/poll so DB mutations
-// cannot redirect sweeps or forge forwarder trust anchors.
+// forwarder contract parameters and disabling embedded shared-address mode.
+// When ANY CRYPTO_FORWARDER_PIN_* variable is set (except explicit false on
+// CRYPTO_FORWARDER_PIN_ENABLED), TREASURY, HUB, and INIT_CODE_HASH are all
+// required and strictly validated fail-closed, and they overlay
+// settings.crypto.config on every load/normalize/poll so DB mutations cannot
+// redirect sweeps, disable Mode 3, or forge forwarder trust anchors.
 const (
+	EnvSharedAddressDisabled         = "CRYPTO_SHARED_ADDRESS_DISABLED"
+	EnvForwarderPinEnabled           = "CRYPTO_FORWARDER_PIN_ENABLED"
 	EnvForwarderPinTreasury          = "CRYPTO_FORWARDER_PIN_TREASURY"
 	EnvForwarderPinHub               = "CRYPTO_FORWARDER_PIN_HUB"
 	EnvForwarderPinInitCodeHash      = "CRYPTO_FORWARDER_PIN_INIT_CODE_HASH"
@@ -344,13 +348,44 @@ const (
 // CREATE2 forwarder parameters that are hard-pinned by process environment vars.
 var ErrForwarderEnvPinned = infraerrors.Conflict(
 	"FORWARDER_ENV_PINNED",
-	"CREATE2 归集合约参数已通过服务端环境变量锁定（CRYPTO_FORWARDER_PIN_*），禁止通过后台配置修改 treasury / hub_addresses / init_code_hash / retired_hubs / retired_treasuries",
+	"CREATE2 归集合约参数已通过服务端环境变量锁定（CRYPTO_FORWARDER_PIN_*），禁止通过后台配置修改 enabled / treasury / hub_addresses / init_code_hash / retired_hubs / retired_treasuries",
 )
+
+// SharedAddressEnvDisabled reports whether process-level
+// CRYPTO_SHARED_ADDRESS_DISABLED disables embedded shared-address deposit mode
+// regardless of DB settings. Malformed non-empty values fail closed (disabled).
+func SharedAddressEnvDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvSharedAddressDisabled))) {
+	case "", "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+func parseForwarderPinEnabledEnv() (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvForwarderPinEnabled))) {
+	case "", "0", "false", "no", "off":
+		return false, nil
+	case "1", "true", "yes", "on":
+		return true, nil
+	default:
+		return false, fmt.Errorf("crypto config: %s must be a boolean (true/false/1/0)", EnvForwarderPinEnabled)
+	}
+}
+
+// ForwarderEnvPinEnabled reports whether CRYPTO_FORWARDER_PIN_ENABLED forces
+// Mode 3 CREATE2 forwarder mode to remain enabled (malformed values fail closed).
+func ForwarderEnvPinEnabled() bool {
+	pinned, err := parseForwarderPinEnabledEnv()
+	return err != nil || pinned
+}
 
 // ForwarderEnvPinned reports whether any CRYPTO_FORWARDER_PIN_* process
 // environment variable is configured.
 func ForwarderEnvPinned() bool {
-	return strings.TrimSpace(os.Getenv(EnvForwarderPinTreasury)) != "" ||
+	return ForwarderEnvPinEnabled() ||
+		strings.TrimSpace(os.Getenv(EnvForwarderPinTreasury)) != "" ||
 		strings.TrimSpace(os.Getenv(EnvForwarderPinHub)) != "" ||
 		strings.TrimSpace(os.Getenv(EnvForwarderPinInitCodeHash)) != "" ||
 		strings.TrimSpace(os.Getenv(EnvForwarderPinRetiredHubs)) != "" ||
@@ -552,6 +587,9 @@ func cloneSharedAddressConfig(src *CryptoSharedAddressConfig) *CryptoSharedAddre
 
 // SharedAddressEnabled reports whether embedded shared-address mode is enabled.
 func (cfg CryptoConfig) SharedAddressEnabled() bool {
+	if SharedAddressEnvDisabled() {
+		return false
+	}
 	return cfg.SharedAddress != nil && cfg.SharedAddress.Enabled
 }
 
@@ -1317,7 +1355,7 @@ func normalizeConfig(cfg CryptoConfig, allowLegacyHTTP bool) (CryptoConfig, erro
 	if err := normalizeNotifyConfig(&cfg, allowLegacyHTTP); err != nil {
 		return cfg, err
 	}
-	if err := normalizeSharedAddressConfig(&cfg, def); err != nil {
+	if err := normalizeSharedAddressConfig(&cfg, def, allowLegacyHTTP); err != nil {
 		return cfg, err
 	}
 	if err := normalizeEVMForwarderConfig(&cfg); err != nil {
@@ -1344,6 +1382,7 @@ func validBytes32Hex(raw string) bool {
 }
 
 type forwarderEnvPin struct {
+	ForceEnabled      bool
 	Treasury          string
 	Hub               string
 	InitCodeHash      string
@@ -1352,12 +1391,16 @@ type forwarderEnvPin struct {
 }
 
 func loadForwarderEnvPin() (*forwarderEnvPin, error) {
+	forceEnabled, enabledErr := parseForwarderPinEnabledEnv()
+	if enabledErr != nil {
+		return nil, enabledErr
+	}
 	treasuryRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinTreasury))
 	hubRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinHub))
 	initHashRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinInitCodeHash))
 	retiredRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinRetiredHubs))
 	retiredTreasuriesRaw := strings.TrimSpace(os.Getenv(EnvForwarderPinRetiredTreasuries))
-	if treasuryRaw == "" && hubRaw == "" && initHashRaw == "" && retiredRaw == "" && retiredTreasuriesRaw == "" {
+	if !forceEnabled && treasuryRaw == "" && hubRaw == "" && initHashRaw == "" && retiredRaw == "" && retiredTreasuriesRaw == "" {
 		return nil, nil
 	}
 	treasury := strings.ToLower(treasuryRaw)
@@ -1417,6 +1460,7 @@ func loadForwarderEnvPin() (*forwarderEnvPin, error) {
 		}
 	}
 	return &forwarderEnvPin{
+		ForceEnabled:      forceEnabled,
 		Treasury:          treasury,
 		Hub:               hub,
 		InitCodeHash:      initHash,
@@ -1577,9 +1621,11 @@ func evmAddressMapEqual(a, b map[string]string) bool {
 }
 
 // ValidateForwarderEnvPinMutation rejects admin config mutations that try to
-// alter treasury, hub_addresses, init_code_hash, or retired_hubs while
-// CRYPTO_FORWARDER_PIN_* is active. Toggling enabled or editing allowed_tokens
-// remains allowed unless blocked by SweepDestinationLock.
+// alter treasury, hub_addresses, init_code_hash, retired_hubs, or
+// retired_treasuries while CRYPTO_FORWARDER_PIN_* is active, and also rejects
+// attempts to disable EVMForwarder while CRYPTO_FORWARDER_PIN_ENABLED is set.
+// Toggling enabled (when not pinned enabled) or editing allowed_tokens remains
+// allowed unless blocked by SweepDestinationLock.
 func ValidateForwarderEnvPinMutation(existing, requested *EVMForwarderConfig, chains []string) error {
 	if !ForwarderEnvPinned() {
 		return nil
@@ -1588,8 +1634,17 @@ func ValidateForwarderEnvPinMutation(existing, requested *EVMForwarderConfig, ch
 	if err != nil {
 		return err
 	}
-	if pin == nil || requested == nil {
+	if pin == nil {
 		return nil
+	}
+	if requested == nil {
+		if pin.ForceEnabled {
+			return ErrForwarderEnvPinned
+		}
+		return nil
+	}
+	if pin.ForceEnabled && !requested.Enabled {
+		return ErrForwarderEnvPinned
 	}
 	if !strings.EqualFold(strings.TrimSpace(requested.Treasury), pin.Treasury) {
 		return ErrForwarderEnvPinned
@@ -1654,6 +1709,9 @@ func applyForwarderEnvPin(cfg *CryptoConfig) error {
 		fc = cloneEVMForwarderConfig(cfg.EVMForwarder)
 	} else {
 		fc = &EVMForwarderConfig{}
+	}
+	if pin.ForceEnabled {
+		fc.Enabled = true
 	}
 	fc.Treasury = pin.Treasury
 	fc.InitCodeHash = pin.InitCodeHash
@@ -1849,7 +1907,14 @@ func resolveSharedChainToken(chain, symbol string) (TokenConfig, bool) {
 	return TokenConfig{}, false
 }
 
-func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig) error {
+func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig, forRead bool) error {
+	if SharedAddressEnvDisabled() {
+		if !forRead && cfg.SharedAddress != nil && cfg.SharedAddress.Enabled {
+			return fmt.Errorf("crypto config: shared_address is disabled by %s", EnvSharedAddressDisabled)
+		}
+		cfg.SharedAddress = nil
+		return nil
+	}
 	if cfg.SharedAddress == nil {
 		return nil
 	}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -67,7 +68,24 @@ func (s *PaymentService) verifyEasyPaySettlement(ctx context.Context, order *Pay
 // 值取 "true"/"1"/"yes"/"on" 时生效；其它值（含读取失败）保持默认的严格校验。
 const SettingKeyPaymentEasyPaySkipUpstreamVerify = "payment.easypay.skip_upstream_verify"
 
+// EnvPaymentEasyPayForceUpstreamVerify 强制 EasyPay 回调入账必须向上游查单确认，
+// 即使数据库设置 payment.easypay.skip_upstream_verify=true 也不允许跳过。
+// 非空且非显式 false/0/no/off 时 fail-closed 强制校验。
+const EnvPaymentEasyPayForceUpstreamVerify = "PAYMENT_EASYPAY_FORCE_UPSTREAM_VERIFY"
+
+func easyPayForceUpstreamVerify() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvPaymentEasyPayForceUpstreamVerify))) {
+	case "", "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
 func (s *PaymentService) easyPaySkipUpstreamVerify(ctx context.Context) bool {
+	if easyPayForceUpstreamVerify() {
+		return false
+	}
 	if s == nil || s.configService == nil || s.configService.settingRepo == nil {
 		return false
 	}

@@ -234,18 +234,25 @@ func TestPcGroupByPaymentType(t *testing.T) {
 	})
 }
 
+var paymentConfigLimitsTestKey = []byte("0123456789abcdef0123456789abcdef")
+
 func TestPcAggregateMethodCurrency(t *testing.T) {
 	t.Parallel()
 
-	svc := &PaymentConfigService{}
+	svc := &PaymentConfigService{encryptionKey: paymentConfigLimitsTestKey}
+	hkdCfg, err := payment.EncryptProviderConfig(`{"currency":"hkd"}`, paymentConfigLimitsTestKey)
+	require.NoError(t, err)
+	usdCfg, err := payment.EncryptProviderConfig(`{"currency":"usd"}`, paymentConfigLimitsTestKey)
+	require.NoError(t, err)
+
 	stripe := makeInstance(1, payment.TypeStripe, payment.TypeStripe, "")
-	stripe.Config = `{"currency":"hkd"}`
+	stripe.Config = hkdCfg
 	currency, ok := svc.pcAggregateMethodCurrency([]*PaymentProviderInstance{stripe})
 	require.True(t, ok)
 	require.Equal(t, "HKD", currency)
 
 	airwallex := makeInstance(2, payment.TypeAirwallex, payment.TypeAirwallex, "")
-	airwallex.Config = `{"currency":"usd"}`
+	airwallex.Config = usdCfg
 	currency, ok = svc.pcAggregateMethodCurrency([]*PaymentProviderInstance{stripe, airwallex})
 	require.False(t, ok)
 	require.Empty(t, currency)
@@ -260,10 +267,15 @@ func TestGetAvailableMethodLimitsOmitsMixedCurrencyMethod(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+	hkdCfg, err := payment.EncryptProviderConfig(`{"currency":"HKD"}`, paymentConfigLimitsTestKey)
+	require.NoError(t, err)
+	usdCfg, err := payment.EncryptProviderConfig(`{"currency":"USD"}`, paymentConfigLimitsTestKey)
+	require.NoError(t, err)
+
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
 		ProviderKey:    payment.TypeStripe,
 		Name:           "Stripe HKD",
-		Config:         `{"currency":"HKD"}`,
+		Config:         hkdCfg,
 		SupportedTypes: "card,link",
 		Enabled:        true,
 	})
@@ -272,13 +284,13 @@ func TestGetAvailableMethodLimitsOmitsMixedCurrencyMethod(t *testing.T) {
 	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
 		ProviderKey:    payment.TypeStripe,
 		Name:           "Stripe USD",
-		Config:         `{"currency":"USD"}`,
+		Config:         usdCfg,
 		SupportedTypes: "card,link",
 		Enabled:        true,
 	})
 	require.NoError(t, err)
 
-	svc := &PaymentConfigService{entClient: client}
+	svc := &PaymentConfigService{entClient: client, encryptionKey: paymentConfigLimitsTestKey}
 	resp, err := svc.GetAvailableMethodLimits(ctx)
 	require.NoError(t, err)
 	require.NotContains(t, resp.Methods, payment.TypeStripe)
@@ -293,16 +305,19 @@ func TestGetAvailableMethodLimitsIncludesEasyPayCustomMethodDisplayName(t *testi
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 
-	_, err := CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
+	customCfg, err := payment.EncryptProviderConfig(`{"customMethods":"[{\"type\":\"ldc\",\"upstreamType\":\"ldc\",\"displayName\":\"LDC Pay\"}]"}`, paymentConfigLimitsTestKey)
+	require.NoError(t, err)
+
+	_, err = CreatePaymentProviderInstance(ctx, client, &PaymentProviderInstance{
 		ProviderKey:    payment.TypeEasyPay,
 		Name:           "EasyPay Custom",
-		Config:         `{"customMethods":"[{\"type\":\"ldc\",\"upstreamType\":\"ldc\",\"displayName\":\"LDC Pay\"}]"}`,
+		Config:         customCfg,
 		SupportedTypes: "alipay,wxpay,ldc",
 		Enabled:        true,
 	})
 	require.NoError(t, err)
 
-	svc := &PaymentConfigService{entClient: client}
+	svc := &PaymentConfigService{entClient: client, encryptionKey: paymentConfigLimitsTestKey}
 	resp, err := svc.GetAvailableMethodLimits(ctx)
 	require.NoError(t, err)
 

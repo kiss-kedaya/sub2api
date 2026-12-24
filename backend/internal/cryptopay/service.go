@@ -2558,7 +2558,7 @@ const nativeReferencePriceTimeout = 2 * time.Second
 func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, error) {
 	cfg := s.freshConfig(ctx)
 	hdEnabled := cfg.Enabled
-	sharedEnabled := cfg.SharedAddressEnabled()
+	sharedEnabled := !SharedAddressEnvDisabled() && cfg.SharedAddressEnabled()
 	if !hdEnabled && !sharedEnabled {
 		return &DepositInfo{Enabled: false, HDEnabled: false, Chains: []DepositChain{}}, nil
 	}
@@ -2583,13 +2583,7 @@ func (s *Service) DepositInfo(ctx context.Context, userID int64) (*DepositInfo, 
 			assigned, err = s.addresses.GetOrAssign(ctx, userID, families...)
 		}
 		if err != nil {
-			if !sharedEnabled {
-				return nil, err
-			}
-			slog.Warn("[cryptopay] HD deposit address assignment failed; returning shared_address checkout only",
-				"user_id", userID, "error", rpc.SanitizeNodeMessage(err.Error()))
-			cfg.Enabled = false
-			assigned = nil
+			return nil, err
 		}
 	}
 	info := buildDepositInfo(cfg, assigned)

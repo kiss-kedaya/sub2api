@@ -301,7 +301,7 @@ func parseStoredCryptoConfig(raw string) (CryptoConfig, error) {
 			return DefaultCryptoConfig(), fmt.Errorf("crypto config: invalid JSON: %w", err)
 		}
 	}
-	return NormalizeConfig(cfg)
+	return normalizeConfig(cfg, true)
 }
 
 func queryDrainableSharedOrderChains(ctx context.Context, q sqlQuerier) ([]string, error) {
@@ -630,6 +630,9 @@ func (s *Service) isOwnSharedSender(ctx context.Context, chain, fromAddress, rec
 func (s *Service) CreateSharedOrder(ctx context.Context, userID int64, req CreateSharedOrderRequest) (*SharedOrderDTO, error) {
 	if err := mode.CheckWritable(); err != nil {
 		return nil, err
+	}
+	if SharedAddressEnvDisabled() {
+		return nil, ErrSharedAddressDisabled
 	}
 	if s == nil || s.db == nil {
 		return nil, ErrSharedAddressDisabled
