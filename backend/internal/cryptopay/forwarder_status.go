@@ -229,6 +229,8 @@ func (s *Service) buildForwarderRuntimeLocked(cfg CryptoConfig) *sweeper.Forward
 		Enabled: cfg.EVMForwarderEnabled(),
 		Signer:  s.forwarderSigner,
 	}
+	rt.CopyProtectionStateFrom(s.forwarderRuntime)
+	s.forwarderRuntime = rt
 	fc := cfg.EVMForwarder
 	if fc == nil {
 		return rt
@@ -329,7 +331,7 @@ func (s *Service) forwarderPoolSpec() (*addresses.ForwarderPoolSpec, error) {
 	return &addresses.ForwarderPoolSpec{
 		Hub:              hub,
 		InitCodeHash:     cfg.EVMForwarder.InitCodeHash,
-		AutoRotateLegacy: cfg.EVMForwarder.AutoRotateLegacy,
+		AutoRotateLegacy: cfg.EVMForwarder.AutoRotateLegacyEnabled(),
 	}, nil
 }
 

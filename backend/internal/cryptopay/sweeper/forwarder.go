@@ -172,6 +172,65 @@ type forwarderAddrCooldown struct {
 	until    time.Time
 }
 
+// CopyProtectionStateFrom copies active per-address cooldowns and rolling 24h
+// per-chain broadcast counts from a previous runtime instance so configuration
+// reloads never reset anti-gas-burn protection state.
+func (r *ForwarderRuntime) CopyProtectionStateFrom(prev *ForwarderRuntime) {
+	if r == nil || prev == nil || r == prev {
+		return
+	}
+	now := r.now()
+	cutoff := now.Add(-forwarderDailyWindow)
+	prev.nonceMu.Lock()
+	var copiedCooldown map[string]forwarderAddrCooldown
+	for k, st := range prev.addrCooldown {
+		if now.Before(st.until) {
+			if copiedCooldown == nil {
+				copiedCooldown = make(map[string]forwarderAddrCooldown)
+			}
+			copiedCooldown[k] = st
+		}
+	}
+	var copiedDaily map[string][]time.Time
+	for ch, times := range prev.dailyTxTimes {
+		var kept []time.Time
+		for _, ts := range times {
+			if ts.After(cutoff) {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) > 0 {
+			if copiedDaily == nil {
+				copiedDaily = make(map[string][]time.Time)
+			}
+			copiedDaily[ch] = kept
+		}
+	}
+	prev.nonceMu.Unlock()
+
+	if len(copiedCooldown) == 0 && len(copiedDaily) == 0 {
+		return
+	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	if len(copiedCooldown) > 0 {
+		if r.addrCooldown == nil {
+			r.addrCooldown = make(map[string]forwarderAddrCooldown, len(copiedCooldown))
+		}
+		for k, st := range copiedCooldown {
+			r.addrCooldown[k] = st
+		}
+	}
+	if len(copiedDaily) > 0 {
+		if r.dailyTxTimes == nil {
+			r.dailyTxTimes = make(map[string][]time.Time, len(copiedDaily))
+		}
+		for ch, times := range copiedDaily {
+			r.dailyTxTimes[ch] = times
+		}
+	}
+}
+
 func (r *ForwarderRuntime) now() time.Time {
 	if r != nil && r.Now != nil {
 		return r.Now()
@@ -957,6 +1016,7 @@ func (e *Executor) releaseUnsignedForwarderDeferred(ctx context.Context, job *sw
 	out.Error = safeErr
 	out.Step = step
 	out.Category = FailureCategory(cause)
+	out.UnsignedDeferred = !errors.Is(cause, errForwarderCooldownActive) && !errors.Is(cause, errForwarderDailyCapReached)
 	return out, nil
 }
 
@@ -1034,13 +1094,34 @@ func (e *Executor) capForwarderNativeSweepAmount(ctx context.Context, pool *rpc.
 	return nil
 }
 
+type forwarderEstimateError struct {
+	cause error
+}
+
+func (e *forwarderEstimateError) Error() string {
+	if e == nil || e.cause == nil {
+		return errForwarderEstimateFailed.Error()
+	}
+	return fmt.Sprintf("%s: %s", errForwarderEstimateFailed.Error(), rpc.SafeError(e.cause))
+}
+
+func (e *forwarderEstimateError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	if e.cause == nil {
+		return []error{errForwarderEstimateFailed}
+	}
+	return []error{errForwarderEstimateFailed, e.cause}
+}
+
 func (e *Executor) estimateForwarderGasLimit(ctx context.Context, pool *rpc.Pool, operator, hub common.Address, calldata []byte) (uint64, error) {
 	if pool == nil {
 		return 0, fmt.Errorf("%w: rpc pool unavailable", errForwarderEstimateFailed)
 	}
 	est, err := pool.EstimateGas(ctx, operator.Hex(), hub.Hex(), calldata, nil)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", errForwarderEstimateFailed, rpc.SafeError(err))
+		return 0, &forwarderEstimateError{cause: err}
 	}
 	if est == 0 {
 		return 0, fmt.Errorf("%w: zero gas estimate", errForwarderEstimateFailed)
@@ -1083,7 +1164,10 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 	feeCap := quote.FeeCap
 	gasLimit, estErr := e.estimateForwarderGasLimit(ctx, pool, opAddr, meta.Hub, calldata)
 	if estErr != nil {
-		if strings.Contains(strings.ToLower(estErr.Error()), "insufficient funds") {
+		var rpcFail *rpc.Failure
+		isUnderfunded := strings.Contains(strings.ToLower(estErr.Error()), "insufficient funds") ||
+			(errors.As(estErr, &rpcFail) && rpcFail != nil && rpcFail.Reason == "insufficient funds for gas")
+		if isUnderfunded {
 			slog.Warn("[cryptopay] forwarder sweep deferred: operator gas balance insufficient during estimateGas",
 				"job_id", job.ID, "chain", job.Chain)
 			return false, errGasPayerUnderfunded
@@ -1500,7 +1584,12 @@ func (e *Executor) refreshUnderpricedForwarderSweep(
 		}
 		return nil
 	}
-	if sweepUSD, hasSweepUSD, usdErr := e.forwarderJobUSDValue(ctx, j); usdErr != nil || (hasSweepUSD && e.checkForwarderGasProfitability(ctx, j.Chain, forwarderExpectedFeeWei(j.Chain, quote, gasLimit), sweepUSD) != nil) {
+	replacementQuote := rpc.EIP1559FeeQuote{
+		BaseFee: quote.BaseFee,
+		TipCap:  tipCap,
+		FeeCap:  feeCap,
+	}
+	if sweepUSD, hasSweepUSD, usdErr := e.forwarderJobUSDValue(ctx, j); usdErr != nil || (hasSweepUSD && e.checkForwarderGasProfitability(ctx, j.Chain, forwarderExpectedFeeWei(j.Chain, replacementQuote, gasLimit), sweepUSD) != nil) {
 		if forceBump {
 			return errForwarderGasUnprofitable
 		}
@@ -1681,6 +1770,44 @@ func (e *Executor) hydrateForwarderInFlightLocked(ctx context.Context, chain str
 		}
 		if err := rows.Err(); err != nil {
 			return &persistenceError{err}
+		}
+		// Hydrate rolling 24h operator broadcasts from durable sweep_records so
+		// service restarts never reset the per-chain daily tx cap. Skip when the
+		// chain already has in-memory timestamps preserved across a config reload.
+		e.forwarder.nonceMu.Lock()
+		hasExistingDaily := len(e.forwarder.dailyTxTimes[chain]) > 0
+		e.forwarder.nonceMu.Unlock()
+		if !hasExistingDaily {
+			cutoff := e.forwarder.now().Add(-forwarderDailyWindow)
+			dailyRows, dailyErr := q.QueryContext(ctx,
+				`SELECT updated_at
+				   FROM sweep_records
+				  WHERE chain = $1
+				    AND job_version = 1
+				    AND sweep_raw_tx <> ''
+				    AND lower(gas_payer) = lower($2)
+				    AND updated_at >= $3`,
+				chain, opAddr.Hex(), cutoff)
+			if dailyErr == nil {
+				var hydratedTimes []time.Time
+				for dailyRows.Next() {
+					var ts time.Time
+					if scanErr := dailyRows.Scan(&ts); scanErr == nil && ts.After(cutoff) {
+						hydratedTimes = append(hydratedTimes, ts)
+					}
+				}
+				_ = dailyRows.Close()
+				if len(hydratedTimes) > 0 {
+					e.forwarder.nonceMu.Lock()
+					if e.forwarder.dailyTxTimes == nil {
+						e.forwarder.dailyTxTimes = make(map[string][]time.Time)
+					}
+					if len(e.forwarder.dailyTxTimes[chain]) == 0 {
+						e.forwarder.dailyTxTimes[chain] = hydratedTimes
+					}
+					e.forwarder.nonceMu.Unlock()
+				}
+			}
 		}
 	}
 	e.forwarder.markHydrated(chain)

@@ -369,12 +369,19 @@ type RetiredForwarderHub struct {
 // Only the 7 supported EVM chains are allowed (never Solana, never private keys).
 type EVMForwarderConfig struct {
 	Enabled          bool                  `json:"enabled"`
-	AutoRotateLegacy bool                  `json:"auto_rotate_legacy,omitempty"`
+	AutoRotateLegacy *bool                 `json:"auto_rotate_legacy,omitempty"`
 	Treasury         string                `json:"treasury"`
 	HubAddresses     map[string]string     `json:"hub_addresses,omitempty"`
 	InitCodeHash     string                `json:"init_code_hash"`
 	AllowedTokens    map[string][]string   `json:"allowed_tokens,omitempty"`
 	RetiredHubs      []RetiredForwarderHub `json:"retired_hubs,omitempty"`
+}
+
+// AutoRotateLegacyEnabled reports whether existing Mode 1 HD EOA deposit
+// addresses should lazily rotate to Mode 3 CREATE2 forwarders (with the old
+// HD EOA demoted to creditable 'legacy' status).
+func (fc *EVMForwarderConfig) AutoRotateLegacyEnabled() bool {
+	return fc != nil && fc.AutoRotateLegacy != nil && *fc.AutoRotateLegacy
 }
 
 func cloneRetiredForwarderHubs(src []RetiredForwarderHub) []RetiredForwarderHub {
@@ -397,6 +404,10 @@ func cloneEVMForwarderConfig(src *EVMForwarderConfig) *EVMForwarderConfig {
 		return nil
 	}
 	cp := *src
+	if src.AutoRotateLegacy != nil {
+		v := *src.AutoRotateLegacy
+		cp.AutoRotateLegacy = &v
+	}
 	if src.HubAddresses != nil {
 		cp.HubAddresses = maps.Clone(src.HubAddresses)
 	}
@@ -2245,7 +2256,12 @@ func (p CryptoConfigPatch) Apply(base CryptoConfig) CryptoConfig {
 		out.SharedAddress = cloneSharedAddressConfig(p.SharedAddress)
 	}
 	if p.EVMForwarder != nil {
-		out.EVMForwarder = cloneEVMForwarderConfig(p.EVMForwarder)
+		fwd := cloneEVMForwarderConfig(p.EVMForwarder)
+		if fwd.AutoRotateLegacy == nil && base.EVMForwarder != nil && base.EVMForwarder.AutoRotateLegacy != nil {
+			v := *base.EVMForwarder.AutoRotateLegacy
+			fwd.AutoRotateLegacy = &v
+		}
+		out.EVMForwarder = fwd
 	}
 	return out
 }

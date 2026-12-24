@@ -218,3 +218,38 @@ func TestForwarderAntiGasBurnProfitabilityEstimateCooldownAndDailyCap(t *testing
 	require.False(t, rt.dailyCapReached("bsc"))
 	_ = mock
 }
+
+func TestForwarderEstimateErrorPreservesTransientAndSanitizes(t *testing.T) {
+	transientCause := &rpc.Failure{Kind: "http", HTTPStatus: 429, Host: "secret.rpc.example"}
+	wrappedTransient := &forwarderEstimateError{cause: transientCause}
+	require.ErrorIs(t, wrappedTransient, errForwarderEstimateFailed)
+	require.True(t, rpc.IsTransient(wrappedTransient), "429 estimateGas error must preserve transient classification")
+	require.NotContains(t, wrappedTransient.Error(), "secret.rpc.example")
+
+	revertCause := &rpc.Failure{Kind: "rpc", RPCCode: 3, Reason: "execution reverted", Message: "secret node text"}
+	wrappedRevert := &forwarderEstimateError{cause: revertCause}
+	require.ErrorIs(t, wrappedRevert, errForwarderEstimateFailed)
+	require.False(t, rpc.IsTransient(wrappedRevert), "execution reverted must stay non-transient")
+	require.NotContains(t, wrappedRevert.Error(), "secret node text")
+}
+
+func TestForwarderCopyProtectionStatePreservesCooldownAndDailyCap(t *testing.T) {
+	now := time.Date(2026, 12, 24, 14, 0, 0, 0, time.UTC)
+	prev := &ForwarderRuntime{
+		MaxDailyTxPerChain: 2,
+		Now:                func() time.Time { return now },
+	}
+	prev.recordAddressFailure("bsc", "0x1111111111111111111111111111111111111111")
+	prev.recordDailyBroadcast("bsc")
+	prev.recordDailyBroadcast("bsc")
+	require.True(t, prev.inAddressCooldown("bsc", "0x1111111111111111111111111111111111111111"))
+	require.True(t, prev.dailyCapReached("bsc"))
+
+	next := &ForwarderRuntime{
+		MaxDailyTxPerChain: 2,
+		Now:                func() time.Time { return now },
+	}
+	next.CopyProtectionStateFrom(prev)
+	require.True(t, next.inAddressCooldown("bsc", "0x1111111111111111111111111111111111111111"))
+	require.True(t, next.dailyCapReached("bsc"))
+}

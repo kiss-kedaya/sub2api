@@ -387,7 +387,8 @@ type Service struct {
 	onUserCredited   func(userID int64)
 	// forwarderSigner holds the optional gas-only CREATE2 operator ECDSA signer
 	// loaded strictly from CRYPTO_FORWARDER_OPERATOR_KEY (independent of Shamir vault).
-	forwarderSigner *forwarder.OperatorSigner
+	forwarderSigner  *forwarder.OperatorSigner
+	forwarderRuntime *sweeper.ForwarderRuntime
 }
 
 // SetOnUserCredited registers an optional non-blocking hook fired whenever a

@@ -235,6 +235,7 @@ export default {
     from: 'From',
     disable: 'Disable',
     enable: 'Enable',
+    restoreLegacy: 'Restore legacy',
     privateKeyExportAction: 'Export private key',
     privateKeyExportTitle: 'Private key for this address',
     privateKeyExportOperation: 'Export the private key for {address}',

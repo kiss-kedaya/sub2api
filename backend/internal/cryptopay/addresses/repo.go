@@ -712,14 +712,15 @@ func (r *Repo) LookupByFamily(ctx context.Context, family, address string) (*Ass
 
 // AdminRow is one address with its aggregated activity, for the admin list.
 type AdminRow struct {
-	ID            int64   `json:"id"`
-	UserID        int64   `json:"user_id"`
-	Family        string  `json:"family"`
-	Address       string  `json:"address"`
-	Status        string  `json:"status"`
-	CreditedTotal float64 `json:"credited_total"`
-	SweptTotal    float64 `json:"swept_total"`
-	DepositCount  int64   `json:"deposit_count"`
+	ID               int64   `json:"id"`
+	UserID           int64   `json:"user_id"`
+	Family           string  `json:"family"`
+	Address          string  `json:"address"`
+	Status           string  `json:"status"`
+	HasActiveSibling bool    `json:"has_active_sibling,omitempty"`
+	CreditedTotal    float64 `json:"credited_total"`
+	SweptTotal       float64 `json:"swept_total"`
+	DepositCount     int64   `json:"deposit_count"`
 }
 
 // AdminList returns a page of addresses with aggregated credited/swept
@@ -768,6 +769,13 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 	// tables hold concrete chains, so the aggregation joins on address only.
 	query := `
 		SELECT a.id, a.user_id, a.chain, a.address, a.status,
+		       EXISTS (
+		         SELECT 1 FROM deposit_addresses a2
+		          WHERE a2.user_id = a.user_id
+		            AND a2.chain = a.chain
+		            AND a2.status = 'active'
+		            AND a2.id <> a.id
+		       ) AS has_active_sibling,
 		       COALESCE(d.credited, 0), COALESCE(s.swept, 0), COALESCE(d.cnt, 0)
 		  FROM deposit_addresses a
 		  LEFT JOIN (
@@ -795,7 +803,7 @@ func (r *Repo) AdminList(ctx context.Context, userID int64, family string, limit
 	for rows.Next() {
 		var row AdminRow
 		if err := rows.Scan(&row.ID, &row.UserID, &row.Family, &row.Address,
-			&row.Status, &row.CreditedTotal, &row.SweptTotal, &row.DepositCount); err != nil {
+			&row.Status, &row.HasActiveSibling, &row.CreditedTotal, &row.SweptTotal, &row.DepositCount); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, row)

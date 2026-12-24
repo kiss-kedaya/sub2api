@@ -76,3 +76,40 @@ func TestAddressResolverCreditsLegacyAndActiveButBlocksDisabled(t *testing.T) {
 	require.False(t, ours)
 	require.Equal(t, int64(0), uid)
 }
+
+func TestCryptoConfigPatchPreservesAutoRotateLegacyWhenOmitted(t *testing.T) {
+	tr := true
+	fl := false
+	base := CryptoConfig{
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:          true,
+			AutoRotateLegacy: &tr,
+			Treasury:         "0xf897d1a233b3854cd1634ad2bba9d9b0c0a452c2",
+			InitCodeHash:     "0x2443c97eef8fad8cc9fc65067ef038cc6f0c2480787313b4d0f78921eef4983c",
+		},
+	}
+
+	// Admin UI save omitting auto_rotate_legacy must preserve true.
+	omittedPatch := CryptoConfigPatch{
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     base.EVMForwarder.Treasury,
+			InitCodeHash: base.EVMForwarder.InitCodeHash,
+		},
+	}
+	applied := omittedPatch.Apply(base)
+	require.True(t, applied.EVMForwarder.AutoRotateLegacyEnabled())
+
+	// Explicit false must override to false without mutating base.
+	explicitOff := CryptoConfigPatch{
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:          true,
+			AutoRotateLegacy: &fl,
+			Treasury:         base.EVMForwarder.Treasury,
+			InitCodeHash:     base.EVMForwarder.InitCodeHash,
+		},
+	}
+	appliedOff := explicitOff.Apply(base)
+	require.False(t, appliedOff.EVMForwarder.AutoRotateLegacyEnabled())
+	require.True(t, base.EVMForwarder.AutoRotateLegacyEnabled())
+}

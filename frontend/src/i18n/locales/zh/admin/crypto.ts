@@ -235,6 +235,7 @@ export default {
     from: '来源',
     disable: '停用',
     enable: '启用',
+    restoreLegacy: '恢复留存',
     privateKeyExportAction: '导出私钥',
     privateKeyExportTitle: '此地址的私钥',
     privateKeyExportOperation: '导出地址 {address} 的私钥',
