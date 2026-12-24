@@ -50,8 +50,7 @@ func TestValidateCountTokensRateLimitFallbackExtra(t *testing.T) {
 
 	extraNil := map[string]any{CountTokensRateLimitFallbackExtraKey: nil}
 	require.NoError(t, ValidateCountTokensRateLimitFallbackExtra(extraNil))
-	_, exists := extraNil[CountTokensRateLimitFallbackExtraKey]
-	require.False(t, exists)
+	require.Equal(t, CountTokensRateLimitFallbackOff, extraNil[CountTokensRateLimitFallbackExtraKey])
 
 	for _, tc := range []struct {
 		in   string
@@ -120,9 +119,50 @@ func TestParseCountTokensRetryAfter(t *testing.T) {
 	require.Equal(t, minCountTokensRateLimitHold, parseCountTokensRetryAfter(http.Header{"Retry-After": []string{"5"}}, now))
 	require.Equal(t, 45*time.Second, parseCountTokensRetryAfter(http.Header{"Retry-After": []string{"45"}}, now))
 	require.Equal(t, maxCountTokensRateLimitHold, parseCountTokensRetryAfter(http.Header{"Retry-After": []string{"300"}}, now))
+	require.Equal(t, maxCountTokensRateLimitHold, parseCountTokensRetryAfter(http.Header{"Retry-After": []string{"9223372037"}}, now))
+	require.Equal(t, maxCountTokensRateLimitHold, parseCountTokensRetryAfter(http.Header{"Retry-After": []string{"99999999999999999999999999"}}, now))
+	require.Equal(t, defaultCountTokensRateLimitHold, parseCountTokensRetryAfter(http.Header{"Retry-After": []string{"-99999999999999999999999999"}}, now))
 
 	futureDate := now.Add(40 * time.Second).Format(http.TimeFormat)
 	require.Equal(t, 40*time.Second, parseCountTokensRetryAfter(http.Header{"Retry-After": []string{futureDate}}, now))
+}
+
+func TestCountTokensRateLimitGuardMonotonicAndBoundedEviction(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	guard := &countTokensRateLimitGuard{now: func() time.Time { return now }}
+
+	// Monotonic extension: a concurrent shorter 15s hold must not shrink an active 60s hold.
+	require.Equal(t, 60*time.Second, guard.noteRateLimited(42, http.Header{"Retry-After": []string{"60"}}))
+	guard.noteRateLimited(42, http.Header{"Retry-After": []string{"15"}})
+	now = now.Add(30 * time.Second)
+	require.True(t, guard.isCoolingDown(42), "active 60s cooldown must not be shortened by a 15s Retry-After")
+
+	// Fill to capacity with staggered expiry: earliest entry (ID 1001) should be evicted, not the whole map.
+	base := time.Date(2026, 12, 24, 13, 0, 0, 0, time.UTC)
+	guard2 := &countTokensRateLimitGuard{now: func() time.Time { return base }}
+	guard2.noteRateLimited(1001, http.Header{"Retry-After": []string{"15"}})
+	for i := int64(2); i <= maxCountTokensRateLimitGuardStates; i++ {
+		guard2.noteRateLimited(1000+i, http.Header{"Retry-After": []string{"60"}})
+	}
+	guard2.noteRateLimited(9999, http.Header{"Retry-After": []string{"60"}})
+	require.False(t, guard2.isCoolingDown(1001), "earliest-expiring account should be evicted")
+	require.True(t, guard2.isCoolingDown(1002), "newer active cooldowns must be retained")
+	require.True(t, guard2.isCoolingDown(9999), "newly inserted account must be cooling down")
+}
+
+func TestEstimateAnthropicCountTokensFallbackExoticAndLargePayloads(t *testing.T) {
+	t.Parallel()
+
+	// Exotic thinking / web_search_tool_result / content-document blocks dropped by
+	// AnthropicToResponses must not collapse to 1.
+	exoticBody := []byte(`{"model":"claude-opus-5-6","messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"` + strings.Repeat("architecture design specification ", 40) + `","signature":"sig_test"}]}]}`)
+	require.Greater(t, estimateAnthropicCountTokensFallback(exoticBody), 50)
+
+	// Large (>256 KiB) or base64 payloads use the zero-decode scanner and return a positive estimate.
+	largeBase64 := []byte(`{"model":"claude-opus-5-6","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + strings.Repeat("AAAA", 1024) + `"}},{"type":"text","text":"Describe this diagram in detail please."}]}]}`)
+	require.Greater(t, estimateAnthropicCountTokensFallback(largeBase64), 10)
 }
 
 func TestForwardCountTokensRateLimitFallback(t *testing.T) {
@@ -268,6 +308,28 @@ func TestForwardCountTokensRateLimitFallback(t *testing.T) {
 			err := svc.ForwardCountTokens(context.Background(), c, acc, p)
 			require.Error(t, err)
 			require.Equal(t, http.StatusBadRequest, rec.Code)
+			require.Equal(t, int32(1), up.calls.Load())
+		})
+
+		t.Run(pathName+"_financial_429_not_swallowed_or_cooled_down", func(t *testing.T) {
+			t.Parallel()
+			up := &countTokensStubUpstream{
+				status: http.StatusTooManyRequests,
+				body:   `{"type":"error","error":{"type":"insufficient_quota","message":"You exceeded your current quota, please check your plan and billing details."}}`,
+			}
+			svc := &GatewayService{cfg: &config.Config{}, httpUpstream: up}
+			acc := makeAccount(606, passthrough, CountTokensRateLimitFallbackLocalEstimate)
+
+			c, rec, p := newCtx(sampleBody)
+			err := svc.ForwardCountTokens(context.Background(), c, acc, p)
+			require.Error(t, err)
+			expectedStatus := http.StatusTooManyRequests
+			if passthrough {
+				// GuardUpstreamFinancialError shields upstream billing errors as 502 on passthrough.
+				expectedStatus = http.StatusBadGateway
+			}
+			require.Equal(t, expectedStatus, rec.Code)
+			require.False(t, svc.countTokensRateLimit.isCoolingDown(acc.ID), "financial 429 must not arm count_tokens fallback cooldown")
 			require.Equal(t, int32(1), up.calls.Load())
 		})
 	}

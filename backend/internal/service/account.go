@@ -1505,7 +1505,7 @@ func ValidateCountTokensRateLimitFallbackExtra(extra map[string]any) error {
 		return nil
 	}
 	if raw == nil {
-		delete(extra, CountTokensRateLimitFallbackExtraKey)
+		extra[CountTokensRateLimitFallbackExtraKey] = CountTokensRateLimitFallbackOff
 		return nil
 	}
 	str, ok := raw.(string)

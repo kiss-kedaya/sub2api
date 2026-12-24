@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -28,6 +29,7 @@ const (
 	minCountTokensRateLimitHold        = 15 * time.Second
 	maxCountTokensRateLimitHold        = 60 * time.Second
 	maxCountTokensRateLimitGuardStates = 1024
+	countTokensFastScanThresholdBytes  = 256 << 10
 )
 
 // countTokensRateLimitGuard tracks short per-account in-memory cooldowns
@@ -37,6 +39,7 @@ const (
 type countTokensRateLimitGuard struct {
 	mu       sync.Mutex
 	cooldown map[int64]time.Time
+	count    atomic.Int32
 	now      func() time.Time
 }
 
@@ -48,7 +51,7 @@ func (g *countTokensRateLimitGuard) currentTime() time.Time {
 }
 
 func (g *countTokensRateLimitGuard) isCoolingDown(accountID int64) bool {
-	if g == nil || accountID <= 0 {
+	if g == nil || accountID <= 0 || g.count.Load() == 0 {
 		return false
 	}
 	g.mu.Lock()
@@ -62,6 +65,7 @@ func (g *countTokensRateLimitGuard) isCoolingDown(accountID int64) bool {
 	}
 	if !g.currentTime().Before(until) {
 		delete(g.cooldown, accountID)
+		g.count.Store(int32(len(g.cooldown)))
 		return false
 	}
 	return true
@@ -80,6 +84,17 @@ func (g *countTokensRateLimitGuard) noteRateLimited(accountID int64, headers htt
 	if g.cooldown == nil {
 		g.cooldown = make(map[int64]time.Time)
 	}
+	if prev, exists := g.cooldown[accountID]; exists {
+		if until.After(prev) {
+			g.cooldown[accountID] = until
+			return dur
+		}
+		if prev.After(now) {
+			return prev.Sub(now)
+		}
+		g.cooldown[accountID] = until
+		return dur
+	}
 	if len(g.cooldown) >= maxCountTokensRateLimitGuardStates {
 		for id, exp := range g.cooldown {
 			if !now.Before(exp) {
@@ -87,20 +102,34 @@ func (g *countTokensRateLimitGuard) noteRateLimited(accountID int64, headers htt
 			}
 		}
 		if len(g.cooldown) >= maxCountTokensRateLimitGuardStates {
-			clear(g.cooldown)
+			var evictID int64
+			var earliest time.Time
+			first := true
+			for id, exp := range g.cooldown {
+				if first || exp.Before(earliest) {
+					evictID = id
+					earliest = exp
+					first = false
+				}
+			}
+			if !first {
+				delete(g.cooldown, evictID)
+			}
 		}
 	}
 	g.cooldown[accountID] = until
+	g.count.Store(int32(len(g.cooldown)))
 	return dur
 }
 
 func (g *countTokensRateLimitGuard) clear(accountID int64) {
-	if g == nil || accountID <= 0 {
+	if g == nil || accountID <= 0 || g.count.Load() == 0 {
 		return
 	}
 	g.mu.Lock()
 	if len(g.cooldown) > 0 {
 		delete(g.cooldown, accountID)
+		g.count.Store(int32(len(g.cooldown)))
 	}
 	g.mu.Unlock()
 }
@@ -120,7 +149,15 @@ func parseCountTokensRetryAfter(headers http.Header, now time.Time) time.Duratio
 		if secs <= 0 {
 			return defaultCountTokensRateLimitHold
 		}
+		if secs >= int(maxCountTokensRateLimitHold/time.Second) {
+			return maxCountTokensRateLimitHold
+		}
 		dur = time.Duration(secs) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) {
+		if strings.HasPrefix(raw, "-") {
+			return defaultCountTokensRateLimitHold
+		}
+		return maxCountTokensRateLimitHold
 	} else if retryAt, err := http.ParseTime(raw); err == nil {
 		dur = retryAt.Sub(now)
 		if dur <= 0 {
@@ -138,17 +175,22 @@ func parseCountTokensRetryAfter(headers http.Header, now time.Time) time.Duratio
 	return dur
 }
 
-// estimateAnthropicCountTokensFallback estimates input tokens locally using the
-// tiktoken-backed Anthropic count_tokens estimator first, falling back to the
-// single-pass Anthropic incomplete-request scanner for exotic content blocks.
+// estimateAnthropicCountTokensFallback estimates input tokens locally. For large
+// or base64-bearing payloads it relies solely on the single-pass zero-decode
+// Anthropic scanner to avoid multi-megabyte JSON decode amplification; for small
+// payloads it takes the max of the tiktoken estimator and the single-pass scanner
+// so exotic blocks (document, thinking, web_search_tool_result) never collapse.
 func estimateAnthropicCountTokensFallback(body []byte) int {
-	if est, err := EstimateAnthropicCountTokens(body); err == nil && est > 0 {
-		return est
+	est := estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic)
+	if len(body) <= countTokensFastScanThresholdBytes && !bytes.Contains(body, []byte(`"base64"`)) {
+		if tiktokenEst, err := EstimateAnthropicCountTokens(body); err == nil && tiktokenEst > est {
+			est = tiktokenEst
+		}
 	}
-	if est := estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic); est > 0 {
-		return est
+	if est < openAIInputTokensFallbackMinimum {
+		return openAIInputTokensFallbackMinimum
 	}
-	return openAIInputTokensFallbackMinimum
+	return est
 }
 
 func (s *GatewayService) writeCountTokensRateLimitFallback(
@@ -420,7 +462,8 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	// 处理错误响应
 	if resp.StatusCode >= 400 {
 		if resp.StatusCode == http.StatusTooManyRequests &&
-			(fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404) {
+			(fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404) &&
+			!IsUpstreamFinancialError(resp.StatusCode, respBody) {
 			cooldown := s.countTokensRateLimit.noteRateLimited(account.ID, resp.Header)
 			s.writeCountTokensRateLimitFallback(c, account, rawClientBody, fallbackMode, "upstream_429", cooldown)
 			return nil
@@ -479,7 +522,9 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	}
 
 	// 透传成功响应
-	s.countTokensRateLimit.clear(account.ID)
+	if fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404 {
+		s.countTokensRateLimit.clear(account.ID)
+	}
 	c.Data(resp.StatusCode, "application/json", respBody)
 	return nil
 }
@@ -543,7 +588,8 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 
 	if resp.StatusCode >= 400 {
 		if resp.StatusCode == http.StatusTooManyRequests &&
-			(fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404) {
+			(fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404) &&
+			!IsUpstreamFinancialError(resp.StatusCode, respBody) {
 			cooldown := s.countTokensRateLimit.noteRateLimited(account.ID, resp.Header)
 			s.writeCountTokensRateLimitFallback(c, account, rawClientBody, fallbackMode, "upstream_429", cooldown)
 			return nil
@@ -617,7 +663,9 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		return fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
-	s.countTokensRateLimit.clear(account.ID)
+	if fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404 {
+		s.countTokensRateLimit.clear(account.ID)
+	}
 	writeAnthropicPassthroughResponseHeadersForContext(c, c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {

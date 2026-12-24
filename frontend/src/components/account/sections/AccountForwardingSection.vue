@@ -252,7 +252,7 @@
         :test-id="`${mode}-anthropic-count-tokens-fallback`"
       >
         <template #control>
-          <div class="w-52">
+          <div class="w-44 max-w-full sm:w-52">
             <Select
               v-model="anthropicCountTokensFallbackMode"
               :options="anthropicCountTokensFallbackOptions"
