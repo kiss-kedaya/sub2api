@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -121,13 +120,16 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 			legacyChains = append(legacyChains, chain)
 		}
 		sort.Strings(legacyChains)
+		// The reminder keeps one stable fingerprint so a different deferred chain
+		// set or count cannot reset the 12h cooldown; the body still carries the
+		// latest snapshot whenever the cooldown allows the next send.
 		events = append(events, sweepFailureEvent{
 			key:             sweepAlertPrefix + alertDigest("legacy_signer_locked"),
-			fingerprint:     alertDigest("legacy_signer_locked:" + strings.Join(legacyChains, ",") + ":" + strconv.Itoa(legacyCount)),
+			fingerprint:     alertDigest("legacy_signer_locked"),
 			title:           legacyLockedAlertTitle,
 			cooldownSeconds: int64(legacyLockedAlertCooldown / time.Second),
 			body: fmt.Sprintf(
-				"链：%s（共 %d 笔）\n状态：Shamir Share B 未解锁，旧 Mode 1 / Solana 地址已延后归集（Mode 3 自动归集正常运行不受影响）。\n如需归集上述旧址余额，请在后台输入 Share B 手动触发一次归集。",
+				"链：%s（共 %d 个地址）\n状态：Shamir Share B 未解锁，旧 Mode 1 / Solana 地址已延后归集（Mode 3 自动归集正常运行不受影响）。\n如需归集上述旧址余额，请在后台输入 Share B 手动触发一次归集。",
 				strings.Join(legacyChains, "、"),
 				legacyCount,
 			),

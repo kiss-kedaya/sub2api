@@ -317,11 +317,25 @@ func TestSweepFailureAlertsAggregateLegacySignerLockedIntoSingleCalmReminder(t *
 	require.Equal(t, legacyLockedAlertTitle, ev.title)
 	require.Equal(t, int64(legacyLockedAlertCooldown/time.Second), ev.cooldownSeconds)
 	require.Contains(t, ev.body, "BSC、Ethereum、Polygon、Solana")
-	require.Contains(t, ev.body, "共 4 笔")
+	require.Contains(t, ev.body, "共 4 个地址")
 	require.Contains(t, ev.body, "Mode 3 自动归集正常运行不受影响")
 	require.NotContains(t, ev.body, "归集失败")
 	require.NotContains(t, ev.body, "Payment operation failed")
 	require.NotContains(t, ev.body, "fixture-secret")
+	require.Equal(t, alertDigest("legacy_signer_locked"), ev.fingerprint)
+
+	// A different deferred chain set or count keeps the same reminder key and
+	// fingerprint, so the 12h cooldown holds and a newer snapshot is suppressed
+	// instead of sending another reminder immediately.
+	subset := &sweeper.Summary{Entries: []sweeper.SweepEntry{
+		{Chain: "bsc", Address: "fixture-secret-bsc-addr", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "bsc", Address: "fixture-secret-bsc-addr-2", Token: "ETH", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+	}}
+	subsetEvents := sweepFailureEvents(subset, nil)
+	require.Len(t, subsetEvents, 1)
+	require.Equal(t, ev.key, subsetEvents[0].key)
+	require.Equal(t, ev.fingerprint, subsetEvents[0].fingerprint)
+	require.Contains(t, subsetEvents[0].body, "共 2 个地址")
 }
 
 func TestSweepFailureAlertsPreserveRealFailuresAndRunErrorsAlongsideLegacyDeferred(t *testing.T) {
