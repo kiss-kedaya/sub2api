@@ -96,7 +96,7 @@
                   :aria-pressed="selectedChain === item.chain"
                   :data-network-state="item.state"
                   :title="item.label"
-                  class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-9 sm:text-[13px]"
+                  class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 sm:min-h-9 sm:text-[13px]"
                   :class="selectedChain === item.chain ? 'border-primary bg-primary/[0.08] font-semibold text-highlighted' : 'border-default bg-default text-toned hover:border-accented hover:bg-elevated/40'"
                   @click="selectChain(item.chain)"
                 >

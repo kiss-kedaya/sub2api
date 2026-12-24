@@ -2138,6 +2138,9 @@ describe('local custom usage fixtures', () => {
       .toMatchObject({ status: 'below_min', chain: 'bsc', reason: 'below_min' })
     expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: '0x' + 'ab'.repeat(30) + '2222' }))
       .toMatchObject({ status: 'pending', chain: 'bsc', confirmations: 1, required_confirmations: 3 })
+    // Plasma shares the same 2222 fixture but advertises 5 confirmations in the preview config.
+    expect(api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'plasma', tx_hash: '0x' + 'ab'.repeat(30) + '2222' }))
+      .toMatchObject({ status: 'pending', chain: 'plasma', confirmations: 1, required_confirmations: 5 })
 
     const provisional = api.handle('POST', '/api/v1/crypto/deposits/verify-tx', query(), { chain: 'bsc', tx_hash: validHash }) as {
       status: string
