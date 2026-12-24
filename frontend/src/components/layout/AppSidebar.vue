@@ -169,7 +169,7 @@
         <UNavigationMenu
           v-if="mainNavItems.length"
           v-model="expandedGroups"
-          :items="toMenuItems(mainNavItems, collapsed)"
+          :items="collapsed ? collapsedMenuItems : expandedMenuItems"
           :collapsed="collapsed"
           orientation="vertical"
           tooltip
@@ -709,10 +709,23 @@ watch(
   { immediate: true },
 )
 
+const SANITIZED_SVG_CACHE_LIMIT = 100
+const sanitizedSvgCache = new Map<string, string>()
+
 function renderSanitizedSvg(rawSvg: unknown): string {
   const sanitizer = svgSanitizer.value
-  if (!sanitizer || typeof rawSvg !== 'string' || !rawSvg.trim()) return ''
-  return sanitizer(rawSvg)
+  if (!sanitizer || typeof rawSvg !== 'string') return ''
+  const trimmed = rawSvg.trim()
+  if (!trimmed) return ''
+  const cached = sanitizedSvgCache.get(trimmed)
+  if (cached !== undefined) return cached
+  const clean = sanitizer(trimmed)
+  if (sanitizedSvgCache.size >= SANITIZED_SVG_CACHE_LIMIT) {
+    const oldestKey = sanitizedSvgCache.keys().next().value
+    if (oldestKey !== undefined) sanitizedSvgCache.delete(oldestKey)
+  }
+  sanitizedSvgCache.set(trimmed, clean)
+  return clean
 }
 
 function flattenNavSections(sections: NavSection[]): NavItem[] {
@@ -1070,6 +1083,9 @@ function toMenuItems(items: NavItem[], collapsed: boolean): NavigationMenuItem[]
     }
   })
 }
+
+const expandedMenuItems = computed<NavigationMenuItem[]>(() => toMenuItems(mainNavItems.value, false))
+const collapsedMenuItems = computed<NavigationMenuItem[]>(() => toMenuItems(mainNavItems.value, true))
 
 interface FlyoutRow {
   key: string
@@ -1461,7 +1477,7 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   box-shadow:
     inset 0 0 0 1px var(--balance-live),
     0 0 10px 0 color-mix(in oklab, var(--balance-live) 45%, transparent);
-  animation: sidebar-balance-breathe 3.6s ease-in-out infinite;
+  animation: sidebar-balance-breathe 3.6s ease-in-out 2 forwards;
 }
 
 @keyframes sidebar-balance-flash {

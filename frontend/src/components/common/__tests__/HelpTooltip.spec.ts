@@ -247,4 +247,40 @@ describe('HelpTooltip', () => {
     expect(getTooltipElement().querySelector('button[aria-label="关闭"]')).not.toBeNull()
     wrapper.unmount()
   })
+
+  it('registers zero document listeners while closed and shares a single capture click listener while open', async () => {
+    const addSpy = vi.spyOn(document, 'addEventListener')
+    const removeSpy = vi.spyOn(document, 'removeEventListener')
+    const countCaptureClick = (spy: typeof addSpy) =>
+      spy.mock.calls.filter(([type, , options]) => type === 'click' && options === true).length
+
+    const w1 = mount(HelpTooltip, { attachTo: document.body, props: { content: 'one', trigger: 'click' } })
+    const w2 = mount(HelpTooltip, { attachTo: document.body, props: { content: 'two', trigger: 'hover' } })
+
+    // Mounting closed tooltips attaches zero global click/keydown listeners and defers mounting UPopover.
+    expect(addSpy.mock.calls.filter(([type]) => type === 'click' || type === 'keydown')).toHaveLength(0)
+    expect(w1.findComponent({ name: 'Popover' }).exists()).toBe(false)
+    expect(w2.findComponent({ name: 'Popover' }).exists()).toBe(false)
+
+    // Opening one attaches one shared capture click listener; opening a second concurrently does not duplicate it.
+    await w1.get('.group').trigger('click')
+    await flushPromises()
+    expect(countCaptureClick(addSpy)).toBe(1)
+    expect(countCaptureClick(removeSpy)).toBe(0)
+
+    await w2.get('.group').trigger('mouseenter')
+    await flushPromises()
+    expect(countCaptureClick(addSpy)).toBe(1)
+    expect(countCaptureClick(removeSpy)).toBe(0)
+
+    // Closing both detaches the shared listener cleanly back to 0.
+    await w2.get('.group').trigger('mouseleave')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(countCaptureClick(removeSpy)).toBe(1)
+
+    w1.unmount()
+    w2.unmount()
+    vi.restoreAllMocks()
+  })
 })

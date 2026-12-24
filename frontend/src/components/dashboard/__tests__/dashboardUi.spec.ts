@@ -74,3 +74,41 @@ describe('cssColorToHex', () => {
     expect(cssColorToHex('')).toBeNull()
   })
 })
+
+describe('useThemeColor', () => {
+  afterEach(() => {
+    document.documentElement.classList.remove('dark')
+    document.body.innerHTML = ''
+    vi.restoreAllMocks()
+  })
+
+  it('reuses the shared chartTheme singleton without touching document.body', async () => {
+    const { defineComponent, h } = await import('vue')
+    const { mount } = await import('@vue/test-utils')
+    const { useThemeColor } = await import('../dashboardUi')
+    const { useChartTheme } = await import('@/components/charts/chartTheme')
+
+    let resolvedPrimary: ReturnType<typeof useThemeColor> | undefined
+    let sharedTheme: ReturnType<typeof useChartTheme> | undefined
+    const appendSpy = vi.spyOn(document.body, 'appendChild')
+
+    const Comp = defineComponent({
+      setup() {
+        resolvedPrimary = useThemeColor('--ui-primary', '#155dfc')
+        sharedTheme = useChartTheme()
+        return () => h('div', resolvedPrimary!.value)
+      },
+    })
+
+    const wrapper = mount(Comp)
+    expect(resolvedPrimary!.value).toBe(sharedTheme!.value.primary)
+    expect(appendSpy).not.toHaveBeenCalled()
+
+    document.documentElement.classList.add('dark')
+    await Promise.resolve()
+    expect(resolvedPrimary!.value).toBe(sharedTheme!.value.primary)
+    expect(appendSpy).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+})

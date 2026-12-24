@@ -217,11 +217,12 @@ function preview(theme: SiteThemeSettings) {
 
 function select(field: Field, value: OptionValue) {
   draft.value = normalizeSiteTheme({ ...draft.value, [field]: value })
-  preview(draft.value)
   if (field === 'theme_default_mode') {
     previewSiteThemeMode(draft.value.theme_default_mode)
     modePreviewed = true
+    return
   }
+  preview(draft.value)
 }
 
 async function onOptionKeydown(event: KeyboardEvent, current: Row, index: number) {

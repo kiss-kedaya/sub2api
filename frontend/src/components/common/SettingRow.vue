@@ -92,7 +92,7 @@ function toggle() {
 </script>
 
 <template>
-  <div ref="root" class="setting-row" :data-on="on || undefined" :data-wide-control="wideControl || undefined" :data-testid="testId">
+  <div ref="root" class="setting-row" :data-on="on || undefined" :data-wide-control="wideControl || undefined" :data-has-leading="Boolean($slots.leading) || undefined" :data-testid="testId">
     <div class="setting-row__head">
       <!-- Before the name: a bulk form's "change this field" checkbox. Pressing it counts as using
            the control, so ticking a row opens it on the value to fill in. -->
@@ -337,8 +337,8 @@ function toggle() {
 }
 
 /* A row with a leading checkbox indents its body past the checkbox too, so the hint lines up with the name. */
-.setting-row:has(> .setting-row__head > .setting-row__leading) > .setting-row__body > .setting-row__body-inner,
-.setting-row:has(> .setting-row__head > .setting-row__leading) > .setting-row__status {
+.setting-row[data-has-leading] > .setting-row__body > .setting-row__body-inner,
+.setting-row[data-has-leading] > .setting-row__status {
   padding-inline-start: 44px;
 }
 

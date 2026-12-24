@@ -343,6 +343,7 @@ describe('theme-color meta', () => {
 
   afterEach(async () => {
     root.classList.remove('dark')
+    root.removeAttribute(THEME_SWITCHING_ATTR)
     await settleClassObserver()
     tags().forEach((tag) => tag.remove())
     vi.restoreAllMocks()
@@ -370,7 +371,8 @@ describe('theme-color meta', () => {
     expect(tags().map((tag) => tag.content)).toEqual([LIGHT, LIGHT])
   })
 
-  it('follows a day/night toggle', () => {
+  it('follows a day/night toggle without synchronous getComputedStyle on default neutral palette', () => {
+    const gcsSpy = vi.spyOn(window, 'getComputedStyle')
     const mode = useSiteColorMode()
     syncThemeColor(false)
     expect(tags()[0].content).toBe(LIGHT)
@@ -382,6 +384,23 @@ describe('theme-color meta', () => {
     toggleColorMode()
     expect(mode.isDark.value).toBe(false)
     expect(tags()[0].content).toBe(LIGHT)
+    expect(gcsSpy).not.toHaveBeenCalled()
+  })
+
+  it('uses body.has-console-signal instead of body:has(.console-signal) and skips redundant style writes', () => {
+    const out = buildSiteThemeCss(DEFAULT_SITE_THEME)
+    expect(out).toContain('body.has-console-signal')
+    expect(out).not.toContain('body:has(.console-signal)')
+
+    applySiteTheme(DEFAULT_SITE_THEME)
+    const styleEl = document.getElementById(SITE_THEME_STYLE_ID)!
+    const textContentSetter = vi.spyOn(Node.prototype, 'textContent', 'set')
+    applySiteTheme(DEFAULT_SITE_THEME)
+    expect(textContentSetter).not.toHaveBeenCalled()
+
+    previewSiteTheme({ ...DEFAULT_SITE_THEME, theme_primary: 'green' })
+    expect(textContentSetter).toHaveBeenCalledTimes(1)
+    expect(styleEl.textContent).toContain(paletteColor('green', 500))
   })
 })
 
@@ -393,6 +412,12 @@ describe('day/night switch with the View Transitions API', () => {
   const doc = document as unknown as WithTransitions
   const marked = () => root.hasAttribute(THEME_SWITCHING_ATTR)
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+  const flushFrames = () =>
+    new Promise<void>((resolve) => {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => resolve())
+      })
+    })
 
   function installViewTransitions() {
     doc.startViewTransition = vi.fn((update: () => Promise<void>) => {
@@ -413,6 +438,7 @@ describe('day/night switch with the View Transitions API', () => {
   beforeEach(() => {
     localStorage.clear()
     root.classList.remove('dark', 'motion-reduce')
+    root.removeAttribute(THEME_SWITCHING_ATTR)
     transitions = []
     applySiteTheme(DEFAULT_SITE_THEME)
     reducedMotion(false)
@@ -428,17 +454,18 @@ describe('day/night switch with the View Transitions API', () => {
     vi.restoreAllMocks()
     document.getElementById(SITE_THEME_STYLE_ID)?.remove()
   })
-  it('cross-fades a visitor toggle: the class flips inside the transition and the marker clears when it ends', async () => {
+  it('cross-fades a visitor toggle: merges the switching marker into the transition callback and clears it when finished', async () => {
     const mode = useSiteColorMode()
     toggleColorMode()
     expect(transitions).toHaveLength(1)
-    expect(marked()).toBe(true)
-    // A data attribute, not a class: the sakura canvas and the charts watch the class for the mode itself.
+    // Marker is deferred into the VT callback so capturing the old frame triggers zero extra full-tree recalc.
+    expect(marked()).toBe(false)
     expect(root.classList.contains(THEME_SWITCHING_ATTR)).toBe(false)
     expect(root.classList.contains('dark')).toBe(false)
     expect(localStorage.getItem('theme')).toBe('dark')
 
     await transitions[0].update()
+    expect(marked()).toBe(true)
     expect(root.classList.contains('dark')).toBe(true)
     expect(mode.isDark.value).toBe(true)
 
@@ -458,26 +485,36 @@ describe('day/night switch with the View Transitions API', () => {
   it.each([
     ['prefers-reduced-motion', () => reducedMotion(true)],
     ['the motion-reduce class', () => root.classList.add('motion-reduce')]
-  ])('falls back to a plain flip when the visitor asked for reduced motion (%s)', (_name, ask) => {
+  ])('falls back to a single-frame instant flip without theme-transitioning when the visitor asked for reduced motion (%s)', async (_name, ask) => {
     ask()
     toggleColorMode()
     expect(transitions).toHaveLength(0)
-    expect(marked()).toBe(false)
+    expect(root.classList.contains('theme-transitioning')).toBe(false)
     expect(root.classList.contains('dark')).toBe(true)
     expect(localStorage.getItem('theme')).toBe('dark')
+    // Suppresses persistent per-element transitions for the painted frame, then clears after rAF.
+    expect(marked()).toBe(true)
+    await flushFrames()
+    expect(marked()).toBe(false)
   })
 
-  it('falls back to a plain flip when the browser has no View Transitions or refuses to start one', () => {
+  it('falls back to a single-frame instant flip when the browser has no View Transitions or refuses to start one', async () => {
     delete doc.startViewTransition
     toggleColorMode()
     expect(root.classList.contains('dark')).toBe(true)
+    expect(root.classList.contains('theme-transitioning')).toBe(false)
+    expect(marked()).toBe(true)
+    await flushFrames()
     expect(marked()).toBe(false)
 
     doc.startViewTransition = vi.fn(() => { throw new Error('InvalidStateError') })
     toggleColorMode()
     expect(root.classList.contains('dark')).toBe(false)
-    expect(marked()).toBe(false)
+    expect(root.classList.contains('theme-transitioning')).toBe(false)
     expect(localStorage.getItem('theme')).toBe('light')
+    expect(marked()).toBe(true)
+    await flushFrames()
+    expect(marked()).toBe(false)
   })
 
   it('two quick clicks flip twice instead of collapsing into one, and the marker stays until the last one ends', async () => {

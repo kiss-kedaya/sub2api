@@ -103,13 +103,26 @@ describe('ThemeCustomizer', () => {
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   })
 
-  it('previews the default mode and puts the page back on unmount without saving', async () => {
+  it('previews the default mode without rewriting #site-theme-vars and puts the page back on unmount without saving', async () => {
     localStorage.setItem('theme', 'light')
     const wrapper = await render()
     const mode = wrapper.get('[data-testid="site-theme-row-theme_default_mode"]')
     await mode.get('button[aria-expanded]').trigger('click')
+    const styleEl = document.getElementById(SITE_THEME_STYLE_ID)!
+    const origSet = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!.set!
+    const styleWrites = vi.fn()
+    Object.defineProperty(styleEl, 'textContent', {
+      configurable: true,
+      get: () => Object.getOwnPropertyDescriptor(Node.prototype, 'textContent')!.get!.call(styleEl),
+      set(val: string) {
+        styleWrites(val)
+        origSet.call(this, val)
+      },
+    })
     await mode.get('[data-value="dark"]').trigger('click')
     expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(styleWrites).not.toHaveBeenCalled()
+    delete (styleEl as unknown as Record<string, unknown>).textContent
     await wrapper.get('[data-testid="site-theme-row-theme_primary"] button[aria-expanded]').trigger('click')
     await wrapper.get('[data-value="violet"]').trigger('click')
     expect(css()).toContain(paletteColor('violet', 500))

@@ -85,9 +85,9 @@
     text-wrap: balance;
   }
 
-  p,
-  li,
-  dd,
+  .plaza-description,
+  .announcement-markdown,
+  .legal-doc,
   [data-slot='description'] {
     text-wrap: pretty;
   }
@@ -97,7 +97,7 @@
     text-spacing-trim: trim-start;
   }
 
-  :is(code, pre, kbd, samp, input, textarea, .font-mono) {
+  :is(code, pre, kbd, samp, input, textarea, .font-mono, td, th, [data-data-table], .tabular-nums) {
     text-autospace: no-autospace;
     text-spacing-trim: normal;
   }

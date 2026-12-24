@@ -27,11 +27,22 @@
   </div>
 </template>
 
+<script lang="ts">
+// Track active console-signal shell hosts so `body.has-console-signal` stays accurate across
+// overlapping transitions/tests without resorting to root `body:has(.console-signal)` queries.
+const activeConsoleSignalHosts = new Set<symbol>()
+
+function syncConsoleSignalBodyClass() {
+  if (typeof document === 'undefined' || !document.body) return
+  document.body.classList.toggle('has-console-signal', activeConsoleSignalHosts.size > 0)
+}
+</script>
+
 <script setup lang="ts">
 import '@/styles/console-signal.css'
 import '@/styles/console-account.css'
 import '@/styles/console-studio.css'
-import { computed, inject, onMounted, provide, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { useAppStore } from '@/stores'
 import { useAuthStore } from '@/stores/auth'
 import { useOnboardingStore } from '@/stores/onboarding'
@@ -62,6 +73,21 @@ const mainRef = ref<HTMLElement | null>(null)
 let replayTour: (() => void) | undefined
 
 if (!shellHost) {
+  const hostToken = Symbol('console-signal-host')
+  watch(
+    isConsoleSignal,
+    (active) => {
+      if (active) activeConsoleSignalHosts.add(hostToken)
+      else activeConsoleSignalHosts.delete(hostToken)
+      syncConsoleSignalBodyClass()
+    },
+    { immediate: true },
+  )
+  onBeforeUnmount(() => {
+    activeConsoleSignalHosts.delete(hostToken)
+    syncConsoleSignalBodyClass()
+  })
+
   provideDashboardFrame()
   usePanelScroll(computed(() => mainRef.value?.parentElement ?? null))
 

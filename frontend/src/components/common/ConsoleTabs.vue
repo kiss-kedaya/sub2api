@@ -5,7 +5,7 @@
     ref="tablist"
     v-bind="fadeAttrs"
     :style="fadeMaskStyle"
-    class="relative z-10 inline-flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-xl bg-elevated/80 p-1 ring-1 ring-default backdrop-blur [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap md:overflow-visible"
+    class="relative z-10 inline-flex max-w-full flex-nowrap gap-1 overflow-x-auto rounded-xl bg-elevated/95 p-1 ring-1 ring-default [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap md:overflow-visible"
     data-test="console-tabs"
     role="tablist"
     :aria-label="label"

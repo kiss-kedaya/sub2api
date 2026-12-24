@@ -27,6 +27,7 @@ function makeScrollableElement(metrics: { scrollWidth: number; clientWidth: numb
 
 describe('useScrollFadeMask', () => {
   afterEach(() => {
+    vi.useRealTimers()
     vi.restoreAllMocks()
   })
 
@@ -47,6 +48,7 @@ describe('useScrollFadeMask', () => {
   })
 
   it('dynamically switches start and end edge fades as scrollLeft changes and clears end fade at the end', async () => {
+    vi.useFakeTimers()
     const scope = effectScope()
     const { el, setScrollLeft } = makeScrollableElement({ scrollWidth: 400, clientWidth: 160, scrollLeft: 0 })
     const elRef = ref<HTMLElement | null>(el)
@@ -60,8 +62,9 @@ describe('useScrollFadeMask', () => {
     expect(api.fadeAttrs.value).toEqual({ 'data-fade-start': undefined, 'data-fade-end': '' })
     expect(String(api.fadeMaskStyle.value.maskImage)).toContain('calc(100% - 24px), transparent')
 
-    // In the middle: both edges fade.
+    // In the middle: scroll updates are coalesced via rAF.
     setScrollLeft(80)
+    await vi.advanceTimersToNextFrame()
     expect(api.canScrollStart.value).toBe(true)
     expect(api.canScrollEnd.value).toBe(true)
     expect(api.fadeAttrs.value).toEqual({ 'data-fade-start': '', 'data-fade-end': '' })
@@ -69,10 +72,56 @@ describe('useScrollFadeMask', () => {
 
     // Scrolled all the way to the end: trailing fade disappears so last tab is never obscured.
     setScrollLeft(240)
+    await vi.advanceTimersToNextFrame()
     expect(api.canScrollStart.value).toBe(true)
     expect(api.canScrollEnd.value).toBe(false)
     expect(api.fadeAttrs.value).toEqual({ 'data-fade-start': '', 'data-fade-end': undefined })
     expect(String(api.fadeMaskStyle.value.maskImage)).toBe('linear-gradient(to right, transparent, #000 24px)')
+
+    scope.stop()
+  })
+
+  it('coalesces rapid scroll events within the same animation frame into one layout read', async () => {
+    vi.useFakeTimers()
+    const scope = effectScope()
+    let scrollWidthReads = 0
+    let scrollLeft = 0
+    const el = document.createElement('div')
+    Object.defineProperties(el, {
+      scrollWidth: {
+        configurable: true,
+        get: () => {
+          scrollWidthReads += 1
+          return 400
+        },
+      },
+      clientWidth: { configurable: true, get: () => 160 },
+      scrollLeft: {
+        configurable: true,
+        get: () => scrollLeft,
+        set: (value: number) => {
+          scrollLeft = value
+        },
+      },
+    })
+    const elRef = ref<HTMLElement | null>(el)
+
+    const api = scope.run(() => useScrollFadeMask(elRef))!
+    await nextTick()
+    const initialReads = scrollWidthReads
+
+    for (const pos of [20, 40, 60, 80, 100]) {
+      scrollLeft = pos
+      el.dispatchEvent(new Event('scroll'))
+    }
+    // No synchronous layout read during burst.
+    expect(scrollWidthReads).toBe(initialReads)
+
+    await vi.advanceTimersToNextFrame()
+    expect(api.canScrollStart.value).toBe(true)
+    expect(api.canScrollEnd.value).toBe(true)
+    // Coalesced to a single update pass (reads scrollWidth for maxScroll + end check).
+    expect(scrollWidthReads - initialReads).toBeLessThanOrEqual(2)
 
     scope.stop()
   })

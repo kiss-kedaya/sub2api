@@ -3,7 +3,7 @@
   By day they follow Nuxt UI's semantic tokens so Appearance settings reach every page;
   at night they align with the Obsidian Graphite + Studio Blue palette.
 */
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay, body:has(.console-signal) > .select-dropdown-portal, body:has(.console-signal) > .account-popover) {
+:is(.console-signal, body.has-console-signal > .modal-overlay, body.has-console-signal > .dialog-overlay, body.has-console-signal > .select-dropdown-portal, body.has-console-signal > .account-popover) {
   --signal-bg: var(--app-page-bg);
   --signal-surface: var(--ui-bg);
   --signal-page-surface: var(--ui-bg);
@@ -36,7 +36,7 @@
   --motion-dur-fast: 140ms;
 }
 
-.dark :is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay, body:has(.console-signal) > .select-dropdown-portal, body:has(.console-signal) > .account-popover) {
+.dark :is(.console-signal, body.has-console-signal > .modal-overlay, body.has-console-signal > .dialog-overlay, body.has-console-signal > .select-dropdown-portal, body.has-console-signal > .account-popover) {
   --signal-bg: var(--app-page-bg);
   --signal-surface: var(--ui-bg);
   --signal-page-surface: var(--ui-bg);
@@ -90,12 +90,12 @@
 }
 
 /* Floating controls get one soft shadow; page sections stay flat. */
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) :is(.dropdown, .modal-content),
-body:has(.console-signal) > .select-dropdown-portal {
+:is(.console-signal, body.has-console-signal > .modal-overlay, body.has-console-signal > .dialog-overlay) :is(.dropdown, .modal-content),
+body.has-console-signal > .select-dropdown-portal {
   box-shadow: var(--signal-popover-shadow);
 }
 
-:is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay) .dialog-footer {
+:is(.console-signal, body.has-console-signal > .modal-overlay, body.has-console-signal > .dialog-overlay) .dialog-footer {
   background: var(--signal-inset);
 }
 
@@ -176,9 +176,7 @@ body:has(.console-signal) > .select-dropdown-portal {
 }
 
 .console-signal.signal-admin [data-data-table] > table > tbody > tr[data-selected='true'] > td,
-.console-signal.signal-admin [data-data-table] > table > tbody > tr[data-selected='true'] > td.data-table-pin,
-.console-signal.signal-admin .table-scroll-container tbody tr:has(input[data-test='select-row']:checked) td,
-.console-signal.signal-admin .accounts-table-stage tbody tr:has(td:first-child > input[type='checkbox']:checked) td {
+.console-signal.signal-admin [data-data-table] > table > tbody > tr[data-selected='true'] > td.data-table-pin {
   background-color: var(--signal-selected);
 }
 
@@ -188,8 +186,7 @@ body:has(.console-signal) > .select-dropdown-portal {
   border-color: var(--signal-line);
 }
 
-.console-signal .accounts-table-stage [data-mobile-card][data-selected='true'],
-.console-signal .accounts-table-stage > .space-y-3 > .rounded-lg:has([data-field='select'] input:checked) {
+.console-signal .accounts-table-stage [data-mobile-card][data-selected='true'] {
   background: var(--signal-selected);
   border-color: var(--signal-accent);
 }
@@ -309,10 +306,10 @@ body:has(.console-signal) > .select-dropdown-portal {
   box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-shadow-card);
 }
 
-body:has(.console-signal) :is(.base-dialog-panel, [role='dialog'][data-slot='content']) {
+body.has-console-signal :is(.base-dialog-panel, [role='dialog'][data-slot='content']) {
   box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-shadow-dialog);
 }
 
-body:has(.console-signal) :is(.select-dropdown-portal, [role='menu'][data-slot='content'], [role='listbox'][data-slot='content']) {
+body.has-console-signal :is(.select-dropdown-portal, [role='menu'][data-slot='content'], [role='listbox'][data-slot='content']) {
   box-shadow: var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--app-shadow-popover);
 }

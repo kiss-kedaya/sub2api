@@ -32,27 +32,11 @@ export const THEME_FONT_STACKS: Readonly<Record<ThemeFont, string | null>> = {
 }
 
 export const SITE_THEME_STYLE_ID = 'site-theme-vars'
-const THEME_TRANSITION_CLASS = 'theme-transitioning'
-const THEME_TRANSITION_MS = 240
-let themeTransitionTimer: ReturnType<typeof setTimeout> | null = null
-
-function animateThemeChange(): void {
-  if (typeof document === 'undefined' || document.documentElement.classList.contains('motion-reduce')) return
-  const root = document.documentElement
-  root.classList.remove(THEME_TRANSITION_CLASS)
-  // Force a new animation window when a user changes mode twice quickly.
-  void root.offsetWidth
-  root.classList.add(THEME_TRANSITION_CLASS)
-  if (themeTransitionTimer) clearTimeout(themeTransitionTimer)
-  themeTransitionTimer = setTimeout(() => {
-    root.classList.remove(THEME_TRANSITION_CLASS)
-    themeTransitionTimer = null
-  }, THEME_TRANSITION_MS)
-}
 
 // The console's --signal-* tokens live on these elements (styles/console-studio.css),
-// so they are overridden there rather than on :root.
-const CONSOLE_SCOPE = ':is(.console-signal, body:has(.console-signal) > .modal-overlay, body:has(.console-signal) > .dialog-overlay, body:has(.console-signal) > .select-dropdown-portal, body:has(.console-signal) > .account-popover)'
+// so they are overridden there rather than on :root. AppLayout maintains `body.has-console-signal`
+// so portalled overlays match in O(1) without a root `body:has(.console-signal)` invalidation bit.
+const CONSOLE_SCOPE = ':is(.console-signal, body.has-console-signal > .modal-overlay, body.has-console-signal > .dialog-overlay, body.has-console-signal > .select-dropdown-portal, body.has-console-signal > .account-popover)'
 // html:root.* outranks every :root / .dark / html:not(.dark) rule in the stylesheets
 // regardless of load order (Vite may inject route CSS after this element).
 const LIGHT = 'html:root:not(.dark)'
@@ -195,7 +179,7 @@ function currentVisitorMode() {
 
 function writeTheme(theme: SiteThemeSettings): void {
   if (typeof document === 'undefined') return
-  animateThemeChange()
+  const css = buildSiteThemeCss(theme)
   let style = document.getElementById(SITE_THEME_STYLE_ID)
   if (!(style instanceof HTMLStyleElement)) {
     style?.remove()
@@ -203,7 +187,11 @@ function writeTheme(theme: SiteThemeSettings): void {
     style.id = SITE_THEME_STYLE_ID
     document.head.appendChild(style)
   }
-  style.textContent = buildSiteThemeCss(theme)
+  if (style.textContent === css) return
+  style.textContent = css
+  if (theme.theme_neutral !== DEFAULT_SITE_THEME.theme_neutral && lastSyncedDark !== null) {
+    scheduleResolvedThemeColorSync(lastSyncedDark)
+  }
 }
 
 /** The visitor's own choice, kept in localStorage "theme"; null means none yet. */
@@ -221,19 +209,17 @@ const DARK_QUERY = '(prefers-color-scheme: dark)'
 /**
  * The browser chrome takes its colour from `theme-color`, and the console is class-themed
  * (`.dark` on <html>) rather than following the OS, so the two `prefers-color-scheme` tags in
- * index.html are only a first-paint guess. Rewrite them from the resolved background instead:
- * the top of the page is the frame surface, i.e. --app-page-bg in nuxt-ui-theme.css. Both tags
- * get the same value because the class, not the media query, decides what is on screen.
+ * index.html are only a first-paint guess. Write the known default colour synchronously without
+ * forcing a style recalculation, and only resolve tinted `--app-page-bg` asynchronously in rAF
+ * when the admin picked a non-default neutral palette.
  */
 const DEFAULT_THEME_COLOR_LIGHT = '#f6f6f7'
 const DEFAULT_THEME_COLOR_DARK = '#090909'
+let lastSyncedDark: boolean | null = null
+let themeColorRafId = 0
 
-export function syncThemeColor(darkMode?: boolean): void {
+function writeThemeColorMeta(color: string): void {
   if (typeof document === 'undefined') return
-  const dark = darkMode ?? document.documentElement.classList.contains('dark')
-  const fallback = dark ? DEFAULT_THEME_COLOR_DARK : DEFAULT_THEME_COLOR_LIGHT
-  const resolved = getComputedStyle(document.documentElement).getPropertyValue('--app-page-bg').trim()
-  const color = resolved || fallback
   let tags = document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')
   if (tags.length === 0) {
     const tag = document.createElement('meta')
@@ -244,6 +230,31 @@ export function syncThemeColor(darkMode?: boolean): void {
   tags.forEach((tag) => {
     if (tag.content !== color) tag.content = color
   })
+}
+
+function scheduleResolvedThemeColorSync(expectedDark: boolean): void {
+  if (typeof document === 'undefined' || typeof requestAnimationFrame !== 'function') return
+  if (themeColorRafId && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(themeColorRafId)
+  }
+  themeColorRafId = requestAnimationFrame(() => {
+    themeColorRafId = 0
+    if (typeof document === 'undefined') return
+    if (document.documentElement.classList.contains('dark') !== expectedDark) return
+    const resolved = getComputedStyle(document.documentElement).getPropertyValue('--app-page-bg').trim()
+    if (resolved) writeThemeColorMeta(resolved)
+  })
+}
+
+export function syncThemeColor(darkMode?: boolean): void {
+  if (typeof document === 'undefined') return
+  const dark = darkMode ?? document.documentElement.classList.contains('dark')
+  lastSyncedDark = dark
+  const fallback = dark ? DEFAULT_THEME_COLOR_DARK : DEFAULT_THEME_COLOR_LIGHT
+  writeThemeColorMeta(fallback)
+  if (currentTheme().value.theme_neutral !== DEFAULT_SITE_THEME.theme_neutral) {
+    scheduleResolvedThemeColorSync(dark)
+  }
 }
 
 function systemPrefersDark(): boolean {
@@ -279,6 +290,17 @@ let activeTransitions = 0
 // Where the latest request is heading. While a transition is in flight the class on <html> is still the old
 // one, so a quick second click flips relative to this instead of collapsing into the first.
 let requestedDark: boolean | null = null
+let instantSwitchRafId = 0
+let instantSwitchInnerRafId = 0
+
+function clearInstantSwitchRaf(): void {
+  if (typeof cancelAnimationFrame === 'function') {
+    if (instantSwitchRafId) cancelAnimationFrame(instantSwitchRafId)
+    if (instantSwitchInnerRafId) cancelAnimationFrame(instantSwitchInnerRafId)
+  }
+  instantSwitchRafId = 0
+  instantSwitchInnerRafId = 0
+}
 
 function prefersReducedMotion(): boolean {
   return document.documentElement.classList.contains('motion-reduce') ||
@@ -288,7 +310,31 @@ function prefersReducedMotion(): boolean {
 function applyDarkClass(dark: boolean): void {
   document.documentElement.classList.toggle('dark', dark)
   htmlDark.value = dark
-  syncThemeColor(dark)
+  if (dark !== lastSyncedDark) syncThemeColor(dark)
+}
+
+/**
+ * Fallback / reduced-motion instant switch: suppresses persistent per-element transitions for the
+ * switched paint frame via `data-theme-switching`, then clears the attribute on the following frame
+ * so 370+ elements never run overlapping 150ms transitions on the main thread.
+ */
+function applyDarkInstant(dark: boolean): void {
+  const root = document.documentElement
+  clearInstantSwitchRaf()
+  root.setAttribute(THEME_SWITCHING_ATTR, '')
+  applyDarkClass(dark)
+  if (typeof requestAnimationFrame === 'function') {
+    // rAF 1 fires before Frame 1 paints; rAF 2 fires after Frame 1 has painted with transitions suppressed.
+    instantSwitchRafId = requestAnimationFrame(() => {
+      instantSwitchRafId = 0
+      instantSwitchInnerRafId = requestAnimationFrame(() => {
+        instantSwitchInnerRafId = 0
+        if (activeTransitions === 0) root.removeAttribute(THEME_SWITCHING_ATTR)
+      })
+    })
+  } else if (activeTransitions === 0) {
+    root.removeAttribute(THEME_SWITCHING_ATTR)
+  }
 }
 
 function effectiveDark(): boolean {
@@ -297,19 +343,23 @@ function effectiveDark(): boolean {
 }
 
 function startSwitch(doc: ViewTransitionDocument, dark: boolean): boolean {
+  const root = document.documentElement
+  clearInstantSwitchRaf()
+  activeTransitions++
   let transition: ViewTransitionLike
   try {
     transition = doc.startViewTransition!(async () => {
+      // Set the switching marker in the same frame as `.dark` so capturing the old snapshot
+      // incurs zero full-tree style invalidation beforehand.
+      if (activeTransitions > 0) root.setAttribute(THEME_SWITCHING_ATTR, '')
       applyDarkClass(requestedDark ?? dark)
       // Let Vue render the new icons and chart colours before the browser captures the new frame.
       await nextTick()
     })
   } catch {
+    activeTransitions = Math.max(0, activeTransitions - 1)
     return false
   }
-  const root = document.documentElement
-  activeTransitions++
-  root.setAttribute(THEME_SWITCHING_ATTR, '')
   const settle = () => {
     activeTransitions = Math.max(0, activeTransitions - 1)
     // A superseded transition settles too; the marker stays until the latest one is done.
@@ -330,8 +380,11 @@ function setDark(dark: boolean, animate = false): void {
     return
   }
   const doc = document as ViewTransitionDocument
-  if (animate && typeof doc.startViewTransition === 'function' && !prefersReducedMotion() && startSwitch(doc, dark)) return
-  animateThemeChange()
+  if (animate) {
+    if (typeof doc.startViewTransition === 'function' && !prefersReducedMotion() && startSwitch(doc, dark)) return
+    applyDarkInstant(dark)
+    return
+  }
   applyDarkClass(dark)
 }
 
@@ -340,11 +393,13 @@ function watchColorMode(): void {
   colorModeWatched = true
   const root = document.documentElement
   htmlDark.value = root.classList.contains('dark')
-  syncThemeColor(htmlDark.value)
+  if (htmlDark.value !== lastSyncedDark) syncThemeColor(htmlDark.value)
   if (typeof MutationObserver === 'function') {
     new MutationObserver(() => {
-      htmlDark.value = root.classList.contains('dark')
-      syncThemeColor(htmlDark.value)
+      const dark = root.classList.contains('dark')
+      if (dark === htmlDark.value && dark === lastSyncedDark) return
+      htmlDark.value = dark
+      if (dark !== lastSyncedDark) syncThemeColor(dark)
     }).observe(root, { attributes: true, attributeFilter: ['class'] })
   }
   // With "system" in force, follow the OS switching between light and dark.
