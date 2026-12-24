@@ -25,6 +25,12 @@ const settingSecurity = "crypto.wallet.security.v1"
 // crypto.wallet.security.v1 without decompressing the ~2.66MB TOAST payload.
 const securityRowVersionQuery = `SELECT COALESCE(updated_at::text || ':' || xmin::text, '') FROM settings WHERE key = $1`
 
+// securityRowValueAndVersionQuery atomically fetches both the authenticated
+// snapshot payload and its heap tuple version from the same PostgreSQL MVCC
+// snapshot so cold-start and locked-state Status() calls can populate
+// securityStatusCache without a cross-commit race.
+const securityRowValueAndVersionQuery = `SELECT value, COALESCE(updated_at::text || ':' || xmin::text, '') FROM settings WHERE key = $1`
+
 type securityStatusCacheEntry struct {
 	version string
 	status  SecurityStatus
@@ -240,6 +246,7 @@ func (m *Manager) now() time.Time {
 }
 
 func (m *Manager) invalidateSecurityCacheLocked() {
+	m.securityEpoch++
 	m.securityFastCache.Store(nil)
 	m.securityStatusCache.Store(nil)
 	m.decodedSecurityHash = [32]byte{}
@@ -441,7 +448,7 @@ func (m *Manager) loadSecurityReadOnly(ctx context.Context, tx *sql.Tx, lock str
 }
 
 func (m *Manager) storeSecurityRaw(ctx context.Context, tx *sql.Tx, state *securityState) (string, error) {
-	m.securityFastCache.Store(nil)
+	m.invalidateSecurityCacheLocked()
 	raw, err := m.encodeSecurity(state)
 	if err != nil {
 		return "", ErrVaultUnavailable
@@ -730,6 +737,7 @@ func (m *Manager) persistIncident(ctx context.Context, tx *sql.Tx, state *securi
 	}
 	m.securityStatus = securityView(state)
 	m.securityIncident = nil
+	m.securityEpoch++
 	return ErrSecurityLocked
 }
 
@@ -793,7 +801,11 @@ func (m *Manager) ObserveSecurityLock(ctx context.Context) (SecurityStatus, erro
 				next.digestVerifiedAt = now
 				if m.securityFastCache.CompareAndSwap(cached, &next) {
 					if meta.securityVersion != "" {
-						m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: next.status})
+						m.mu.Lock()
+						if m.securityFastCache.Load() == &next {
+							m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: next.status})
+						}
+						m.mu.Unlock()
 					}
 					return next.status, nil
 				}
@@ -891,6 +903,7 @@ func (m *Manager) ObserveSecurityLock(ctx context.Context) (SecurityStatus, erro
 	}
 	m.localIncompatibleReason = ""
 	m.securityStatus = securityView(state)
+	m.securityEpoch++
 	if securityRaw != "" {
 		verifiedAt := m.now()
 		m.decodedSecurityHash = sha256.Sum256([]byte(securityRaw))
@@ -975,7 +988,11 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 				next.digestVerifiedAt = now
 				if m.securityFastCache.CompareAndSwap(cached, &next) {
 					if meta.securityVersion != "" {
-						m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: next.status})
+						m.mu.Lock()
+						if m.securityFastCache.Load() == &next {
+							m.securityStatusCache.Store(&securityStatusCacheEntry{version: meta.securityVersion, status: next.status})
+						}
+						m.mu.Unlock()
 					}
 					return next.status, nil
 				}
@@ -1126,6 +1143,7 @@ func (m *Manager) CheckSecurity(ctx context.Context) (SecurityStatus, error) {
 	}
 	m.localIncompatibleReason = ""
 	m.securityStatus = securityView(state)
+	m.securityEpoch++
 	if finalSecurityRaw != "" {
 		verifiedAt := m.now()
 		m.decodedSecurityHash = sha256.Sum256([]byte(finalSecurityRaw))
@@ -1166,6 +1184,7 @@ func (m *Manager) checkSecurityInTx(ctx context.Context, tx *sql.Tx) error {
 		return ErrSecurityLocked
 	}
 	m.securityStatus = securityView(state)
+	m.securityEpoch++
 	return nil
 }
 
@@ -1386,6 +1405,7 @@ func (m *Manager) DeliverSecurityAlert(ctx context.Context, deliver func(Securit
 		return ErrVaultUnavailable
 	}
 	m.securityStatus = securityView(state)
+	m.securityEpoch++
 	return nil
 }
 
@@ -1446,8 +1466,10 @@ func (m *Manager) RecoverSecurity(ctx context.Context) error {
 	if err = tx.Commit(); err != nil {
 		return ErrVaultUnavailable
 	}
+	m.invalidateSecurityCacheLocked()
 	m.localIncompatibleReason = ""
 	m.securityStatus = securityView(next)
 	m.securityIncident = nil
+	m.securityEpoch++
 	return nil
 }

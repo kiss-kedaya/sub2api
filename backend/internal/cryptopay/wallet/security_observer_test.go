@@ -272,6 +272,21 @@ func TestSecurityObserverOnlyFailsClosedLocallyWithoutMutatingPG(t *testing.T) {
 	})
 }
 
+func expectSecurityValueAndVersionRead(t *testing.T, m *Manager, mock sqlmock.Sqlmock, state *securityState, version string) {
+	t.Helper()
+	rows := sqlmock.NewRows([]string{"value", "ver"})
+	if state != nil {
+		raw, err := m.encodeSecurity(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows.AddRow(raw, version)
+	}
+	mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(settingSecurity).
+		WillReturnRows(rows)
+}
+
 func expectV3SealedStatusPrelude(mock sqlmock.Sqlmock, vaultRaw, shardRecord string) {
 	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs(settingVault).
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(vaultRaw))
@@ -305,7 +320,7 @@ func TestV3SealedVaultStatusObservesPersistedSecurityLockAndCachesMetadata(t *te
 		lockedState.LockedAt = "2026-12-24T16:35:00Z"
 
 		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, fixture.record)
-		expectPlainSecurityRead(t, m, mock, lockedState)
+		expectSecurityValueAndVersionRead(t, m, mock, lockedState, "2026-12-24 16:35:00+00:301")
 
 		st, err := m.Status(t.Context())
 		if err != nil {
@@ -319,6 +334,61 @@ func TestV3SealedVaultStatusObservesPersistedSecurityLockAndCachesMetadata(t *te
 		}
 		if st.Enabled {
 			t.Fatal("st.Enabled must be false while security is locked")
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("cold-start and locked-state Status() both populate securityStatusCache so 2nd call skips full TOAST read", func(t *testing.T) {
+		// (a) Cold start WITHOUT warming CheckSecurity (e.g. non-worker gateway on startup)
+		m, mock, fixture := shardTestManager(t)
+		m.EnableSecurityMonitoring()
+		m.SetForwarderEnabled(true)
+		m.SetEnabled(true)
+
+		unlockedState := emptySecurityState()
+		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, fixture.record)
+		expectSecurityValueAndVersionRead(t, m, mock, unlockedState, "2026-12-24 17:00:00+00:101")
+
+		st1, err := m.Status(t.Context())
+		if err != nil || !st1.Enabled || st1.Security == nil || st1.Security.Locked || !st1.Security.Initialized {
+			t.Fatalf("cold-start Status() #1 failed: st=%+v sec=%+v err=%v", st1, st1.Security, err)
+		}
+
+		// Second consecutive Status() call must hit ONLY lightweight version probe (no SELECT value).
+		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, fixture.record)
+		expectSecurityVersionProbe(mock, "2026-12-24 17:00:00+00:101")
+
+		st2, err := m.Status(t.Context())
+		if err != nil || !st2.Enabled || st2.Security == nil || st2.Security.Locked || !st2.Security.Initialized {
+			t.Fatalf("cold-start Status() #2 failed: st=%+v sec=%+v err=%v", st2, st2.Security, err)
+		}
+
+		// (b) Locked state after cache invalidation (e.g. CheckSecurity saw state.Locked=true and cleared caches):
+		// 1st Status() atomically fetches value+version and populates cache; 2nd hits lightweight version probe!
+		m.mu.Lock()
+		m.invalidateSecurityCacheLocked()
+		m.mu.Unlock()
+
+		lockedState := emptySecurityState()
+		lockedState.Locked = true
+		lockedState.Reason = "unauthorized_token_outflow"
+
+		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, fixture.record)
+		expectSecurityValueAndVersionRead(t, m, mock, lockedState, "2026-12-24 17:01:00+00:404")
+
+		stLocked1, err := m.Status(t.Context())
+		if err != nil || stLocked1.Security == nil || !stLocked1.Security.Locked || stLocked1.Enabled {
+			t.Fatalf("locked Status() #1 failed: st=%+v sec=%+v err=%v", stLocked1, stLocked1.Security, err)
+		}
+
+		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, fixture.record)
+		expectSecurityVersionProbe(mock, "2026-12-24 17:01:00+00:404")
+
+		stLocked2, err := m.Status(t.Context())
+		if err != nil || stLocked2.Security == nil || !stLocked2.Security.Locked || stLocked2.Enabled {
+			t.Fatalf("locked Status() #2 must hit lightweight cache: st=%+v sec=%+v err=%v", stLocked2, stLocked2.Security, err)
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("unmet expectations: %v", err)
@@ -357,14 +427,14 @@ func TestV3SealedVaultStatusObservesPersistedSecurityLockAndCachesMetadata(t *te
 			t.Fatal("sealed v3 Status must NOT wipe seedless securityFastCache on steady-state polls")
 		}
 
-		// 2) Sibling node locks PG -> xmin changes -> Status() probes, misses cache, reads locked row, updates cache.
+		// 2) Sibling node locks PG -> xmin changes -> Status() probes, misses cache, atomically reads value+ver, updates cache.
 		lockedState := emptySecurityState()
 		lockedState.Locked = true
 		lockedState.Reason = "deposit_address_changed"
 
 		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, fixture.record)
 		expectSecurityVersionProbe(mock, "2026-12-24 17:00:05+00:202")
-		expectPlainSecurityRead(t, m, mock, lockedState)
+		expectSecurityValueAndVersionRead(t, m, mock, lockedState, "2026-12-24 17:00:05+00:202")
 
 		st2, err := m.Status(t.Context())
 		if err != nil || st2.Security == nil || !st2.Security.Locked || st2.Security.Reason != "deposit_address_changed" || st2.Enabled {
@@ -384,13 +454,48 @@ func TestV3SealedVaultStatusObservesPersistedSecurityLockAndCachesMetadata(t *te
 		}
 	})
 
+	t.Run("missing vault row still enforces persisted locked security snapshot while brand-new empty DB stays unlocked", func(t *testing.T) {
+		m, mock, _ := shardTestManager(t)
+		m.EnableSecurityMonitoring()
+
+		// Brand-new empty DB (both vault and security rows absent) -> Initialized=false, Locked=false.
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs(settingVault).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}))
+		mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+			WithArgs(settingSecurity).
+			WillReturnError(sql.ErrNoRows)
+
+		stEmpty, err := m.Status(t.Context())
+		if err != nil || stEmpty.Security == nil || stEmpty.Security.Locked || stEmpty.Security.Initialized {
+			t.Fatalf("brand-new empty DB must not falsely lock, got st=%+v sec=%+v err=%v", stEmpty, stEmpty.Security, err)
+		}
+
+		// Deleted/missing vault row WITH persisted Locked=true security snapshot -> MUST fail closed Locked=true!
+		lockedState := emptySecurityState()
+		lockedState.Locked = true
+		lockedState.Reason = "unauthorized_token_outflow"
+
+		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs(settingVault).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}))
+		expectSecurityValueAndVersionRead(t, m, mock, lockedState, "2026-12-24 17:02:00+00:909")
+
+		stLocked, err := m.Status(t.Context())
+		if err != nil || stLocked.Security == nil || !stLocked.Security.Locked || stLocked.Security.Reason != "unauthorized_token_outflow" {
+			t.Fatalf("missing vault row with persisted locked security snapshot must return Locked=true, got st=%+v sec=%+v err=%v", stLocked, stLocked.Security, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
 	t.Run("brand-new uninitialized v3 sealed vault handles sql.ErrNoRows gracefully while local incident keeps fail-closed precedence", func(t *testing.T) {
 		m, mock, fixture := shardTestManager(t)
 		m.EnableSecurityMonitoring()
 
 		// Missing settingSecurity row on brand-new uninitialized v3 vault -> Initialized=false, Locked=false.
 		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, "")
-		mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1`).WithArgs(settingSecurity).
+		mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+			WithArgs(settingSecurity).
 			WillReturnError(sql.ErrNoRows)
 
 		st, err := m.Status(t.Context())
@@ -411,6 +516,66 @@ func TestV3SealedVaultStatusObservesPersistedSecurityLockAndCachesMetadata(t *te
 		stLocked, err := m.Status(t.Context())
 		if err != nil || stLocked.Security == nil || !stLocked.Security.Locked || stLocked.Security.Reason != "local_outflow_detected" {
 			t.Fatalf("local incident must keep fail-closed precedence in Status(), got st=%+v sec=%+v err=%v", stLocked, stLocked.Security, err)
+		}
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Fatalf("unmet expectations: %v", err)
+		}
+	})
+
+	t.Run("TOCTOU epoch guard prevents stale unlocked Status() read from overwriting a concurrent lock", func(t *testing.T) {
+		m, mock, fixture := shardTestManager(t)
+		m.EnableSecurityMonitoring()
+		m.SetForwarderEnabled(true)
+		m.SetEnabled(true)
+
+		unlockedState := emptySecurityState()
+		unlockedRaw, err := m.encodeSecurity(unlockedState)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		expectV3SealedStatusPrelude(mock, fixture.vaultRaw, fixture.record)
+		mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+			WithArgs(settingSecurity).
+			WillDelayFor(60 * time.Millisecond).
+			WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(unlockedRaw, "2026-12-24 17:00:00+00:101"))
+
+		done := make(chan *Status, 1)
+		errCh := make(chan error, 1)
+		go func() {
+			st, stErr := m.Status(t.Context())
+			if stErr != nil {
+				errCh <- stErr
+				return
+			}
+			done <- st
+		}()
+
+		// Wait until Goroutine A has released m.mu and is in flight inside the delayed DB query,
+		// then simulate Goroutine B committing persistIncident (Locked=true, securityIncident=nil, epoch bumped).
+		time.Sleep(20 * time.Millisecond)
+		m.mu.Lock()
+		m.invalidateSecurityCacheLocked()
+		m.securityStatus = SecurityStatus{Enabled: true, Initialized: true, Locked: true, DepositsPaused: true, Reason: "concurrent_outflow_lock"}
+		m.securityIncident = nil
+		m.securityEpoch++
+		m.mu.Unlock()
+
+		select {
+		case stErr := <-errCh:
+			t.Fatalf("Status returned error: %v", stErr)
+		case st := <-done:
+			if st.Security == nil || !st.Security.Locked || st.Security.Reason != "concurrent_outflow_lock" {
+				t.Fatalf("stale Status() read must observe concurrent lock via epoch guard, got %+v", st.Security)
+			}
+			if !m.SecurityLocked() {
+				t.Fatal("stale Status() read overwrote in-memory m.securityStatus back to unlocked!")
+			}
+			if m.securityStatusCache.Load() != nil {
+				t.Fatal("stale Status() read must NOT poison securityStatusCache after epoch advanced")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for Status()")
 		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("unmet expectations: %v", err)

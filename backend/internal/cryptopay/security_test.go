@@ -369,28 +369,57 @@ func TestV3SealedVaultPersistedSecurityLockBlocksWalletSecurityAndUserVerifyGate
 	w.EnableSecurityMonitoring()
 	svc := &Service{db: db, wallet: w, config: CryptoConfig{Enabled: true}}
 
-	expectV3LockedStatus := func() {
+	expectV3Prelude := func() {
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault.shards").
 			WillReturnRows(sqlmock.NewRows([]string{"value"}))
-		mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1`).WithArgs(walletSecuritySettingKey).
-			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(lockedEnvelope))
 	}
 
-	// 1) WalletSecurity (used by AdminUpdateConfig.walletSecurityLock) observes persisted lock on sealed v3 vault.
-	expectV3LockedStatus()
+	// 1) WalletSecurity (used by AdminUpdateConfig.walletSecurityLock) observes persisted lock on sealed v3 vault
+	//    and caches its updated_at:xmin version.
+	expectV3Prelude()
+	mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(lockedEnvelope, "2026-12-24 16:35:00+00:701"))
 
 	sec, err := svc.WalletSecurity(t.Context())
 	require.NoError(t, err)
 	require.True(t, sec.Locked)
 	require.Equal(t, "unauthorized_token_outflow", sec.Reason)
 
-	// 2) userVerifySecurityGate uses wallet.Status (no duplicate raw TOAST read) and blocks with ErrUserTxVerifySecurityLocked.
-	expectV3LockedStatus()
+	// 2) userVerifySecurityGate reuses cached locked status via lightweight probe (ZERO TOAST read) and blocks!
+	expectV3Prelude()
+	mock.ExpectQuery(`SELECT COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"ver"}).AddRow("2026-12-24 16:35:00+00:701"))
 
 	require.ErrorIs(t, svc.userVerifySecurityGate(t.Context()), ErrUserTxVerifySecurityLocked)
+
+	// 3) Even when crypto.signer.vault row is missing/deleted, persisted locked crypto.wallet.security.v1 STILL blocks!
+	db2, mock2, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db2.Close() }()
+	w2 := wallet.New(db2, masterHex)
+	w2.EnableSecurityMonitoring()
+	svc2 := &Service{db: db2, wallet: w2, config: CryptoConfig{Enabled: true}}
+
+	mock2.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	mock2.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(lockedEnvelope, "2026-12-24 16:35:00+00:702"))
+	require.ErrorIs(t, svc2.userVerifySecurityGate(t.Context()), ErrUserTxVerifySecurityLocked)
+
+	mock2.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
+		WillReturnRows(sqlmock.NewRows([]string{"value"}))
+	mock2.ExpectQuery(`SELECT COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs(walletSecuritySettingKey).
+		WillReturnRows(sqlmock.NewRows([]string{"ver"}).AddRow("2026-12-24 16:35:00+00:702"))
+	require.ErrorIs(t, svc2.depositConfirmGate(t.Context()), ErrDepositConfirmSecurityLocked)
+
 	require.NoError(t, mock.ExpectationsWereMet())
+	require.NoError(t, mock2.ExpectationsWereMet())
 }

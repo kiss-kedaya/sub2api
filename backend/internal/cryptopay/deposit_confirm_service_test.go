@@ -129,7 +129,10 @@ func TestConfirmDepositsFailsClosedOnTheWalletSecurityState(t *testing.T) {
 	t.Run("no vault yet passes the gate and reaches the real locker", func(t *testing.T) {
 		s, mock := gateService(t)
 		newWallet(t, s)
-		mock.ExpectQuery(vaultQuery).WillReturnRows(sqlmock.NewRows([]string{"value"}))
+		mock.ExpectQuery(vaultQuery).WithArgs("crypto.signer.vault").WillReturnRows(sqlmock.NewRows([]string{"value"}))
+		mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+			WithArgs("crypto.wallet.security.v1").
+			WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}))
 		mock.ExpectQuery(`pg_try_advisory_lock`).WillReturnError(errors.New("lock backend down"))
 		summary, err := s.ConfirmDeposits(t.Context(), 7, []int64{11, 11}, "  check  ")
 		require.NoError(t, err)

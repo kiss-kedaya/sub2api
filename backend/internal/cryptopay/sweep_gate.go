@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
 )
 
 // Admin sweep readiness.
@@ -110,10 +108,10 @@ func EvaluateSweepGate(in SweepGateInput) SweepGate {
 		gate.Reason = SweepGateDestinationMismatch
 	case in.DestinationError != nil:
 		gate.Reason = SweepGateDestinationInvalid
-	case !in.ChannelEnabled:
-		gate.Reason = SweepGateChannelDisabled
 	case in.SecurityLocked:
 		gate.Reason = SweepGateSecurityLocked
+	case !in.ChannelEnabled:
+		gate.Reason = SweepGateChannelDisabled
 	case in.SignerLocked:
 		if in.ForwarderSweepAvailable {
 			gate.Ready = true
@@ -172,13 +170,10 @@ func (s *Service) SweepGate(ctx context.Context) (*SweepGate, error) {
 	} else {
 		in.WalletAvailable = status.OK
 		in.WalletReady = status.Ready
+		in.ChannelEnabled = status.Enabled
 		in.SignerLocked = status.Locked
 		in.SecurityLocked = status.Security != nil &&
 			(status.Security.Locked || status.Security.DepositsPaused)
-		// wallet.Status() clears status.Enabled when security is locked; keep
-		// ChannelEnabled true when cfg.Enabled is still on so EvaluateSweepGate
-		// reports the actionable security_locked reason instead of channel_disabled.
-		in.ChannelEnabled = status.Enabled || (in.SecurityLocked && cfg.Enabled && !mode.ReadOnly())
 		if status.Shards != nil {
 			in.SignerUnlockedUntil = status.Shards.UnlockedUntil
 		}

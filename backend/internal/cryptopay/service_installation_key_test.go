@@ -24,6 +24,11 @@ func TestWalletUsesPersistentInstallationKeyWithoutDedicatedPaymentKey(t *testin
 			s := NewService(db, settings, nil, nil, ServiceOptions{MasterKey: masterKey})
 			mock.ExpectQuery("SELECT value FROM settings").WithArgs("crypto.signer.vault").
 				WillReturnRows(sqlmock.NewRows([]string{"value"}))
+			if persistent {
+				mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+					WithArgs("crypto.wallet.security.v1").
+					WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}))
+			}
 			status, err := s.WalletStatus(t.Context())
 			if err != nil || status.OK != persistent {
 				t.Fatalf("wallet encryption ready = %v, want %v, err=%v", status, persistent, err)

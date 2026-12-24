@@ -314,7 +314,7 @@ func ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(ctx context.Context,
 					SELECT 1
 					  FROM deposit_transactions d
 					  JOIN deposit_addresses da
-					    ON ((da.chain = 'evm' AND d.chain <> 'solana' AND lower(da.address) = lower(d.to_address))
+					    ON ((da.chain IN ('evm', d.chain) AND d.chain <> 'solana' AND lower(da.address) = lower(d.to_address))
 					        OR (da.chain = 'solana' AND d.chain = 'solana' AND da.address = d.to_address))
 					 WHERE da.user_id = $1
 					   AND d.provisional = TRUE
@@ -429,7 +429,7 @@ func ensureNoUnsettledPersonalAsyncOrProvisionalForRefundTx(ctx context.Context,
 			SELECT 1
 			  FROM deposit_transactions d
 			  JOIN deposit_addresses da
-			    ON ((da.chain = 'evm' AND d.chain <> 'solana' AND lower(da.address) = lower(d.to_address))
+			    ON ((da.chain IN ('evm', d.chain) AND d.chain <> 'solana' AND lower(da.address) = lower(d.to_address))
 			        OR (da.chain = 'solana' AND d.chain = 'solana' AND da.address = d.to_address))
 			 WHERE da.user_id = $1
 			   AND d.provisional = TRUE

@@ -169,13 +169,20 @@ func TestEvaluateSweepGateMode3ForwarderMatrix(t *testing.T) {
 		require.Empty(t, gate.Reason)
 	})
 
-	t.Run("security lock still blocks even when ForwarderSweepAvailable=true", func(t *testing.T) {
+	t.Run("security lock still blocks and takes priority over channel_disabled even when ForwarderSweepAvailable=true", func(t *testing.T) {
 		in := base
 		in.SecurityLocked = true
 		gate := EvaluateSweepGate(in)
 		require.False(t, gate.Ready)
 		require.False(t, gate.ForwarderOnly)
 		require.Equal(t, SweepGateSecurityLocked, gate.Reason)
+
+		inBoth := in
+		inBoth.ChannelEnabled = false
+		gateBoth := EvaluateSweepGate(inBoth)
+		require.False(t, gateBoth.Ready)
+		require.False(t, gateBoth.ForwarderOnly)
+		require.Equal(t, SweepGateSecurityLocked, gateBoth.Reason)
 	})
 
 	t.Run("channel disabled still blocks even when ForwarderSweepAvailable=true", func(t *testing.T) {
@@ -258,20 +265,29 @@ func TestServiceSweepGatePureMode3SealedVaultAndCrossNodeSecurityLock(t *testing
 		forwarderSigner: opSigner,
 	}
 
-	expectV3Status := func(secEnvelope string) {
+	expectV3Prelude := func() {
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault").
 			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
 		mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault.shards").
 			WillReturnRows(sqlmock.NewRows([]string{"value"}))
-		mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1`).WithArgs(walletSecuritySettingKey).
-			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(secEnvelope))
+	}
+	expectV3FullSecurity := func(secEnvelope, ver string) {
+		mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+			WithArgs(walletSecuritySettingKey).
+			WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(secEnvelope, ver))
+	}
+	expectV3VersionProbe := func(ver string) {
+		mock.ExpectQuery(`SELECT COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+			WithArgs(walletSecuritySettingKey).
+			WillReturnRows(sqlmock.NewRows([]string{"ver"}).AddRow(ver))
 	}
 
 	// 1) Pure Mode 3 + sealed v3 vault + initialized & unlocked persisted security -> Ready=true, ForwarderOnly=true!
 	unlockedEnvelope := testSignedSecurityEnvelope(t, masterHex, false, "")
-	expectV3Status(unlockedEnvelope)
+	expectV3Prelude()
+	expectV3FullSecurity(unlockedEnvelope, "2026-12-24 17:00:00+00:101")
 
 	gate, err := svc.SweepGate(t.Context())
 	require.NoError(t, err)
@@ -282,9 +298,11 @@ func TestServiceSweepGatePureMode3SealedVaultAndCrossNodeSecurityLock(t *testing
 	require.False(t, gate.SecurityLocked)
 	require.Empty(t, gate.Reason)
 
-	// 2) Cross-node persisted security lock on the same sealed v3 vault -> Ready=false, Reason=security_locked!
+	// 2) Cross-node persisted security lock on the same sealed v3 vault -> xmin bump -> Ready=false, Reason=security_locked!
 	lockedEnvelope := testSignedSecurityEnvelope(t, masterHex, true, "unauthorized_token_outflow")
-	expectV3Status(lockedEnvelope)
+	expectV3Prelude()
+	expectV3VersionProbe("2026-12-24 17:00:05+00:202")
+	expectV3FullSecurity(lockedEnvelope, "2026-12-24 17:00:05+00:202")
 
 	lockedGate, err := svc.SweepGate(t.Context())
 	require.NoError(t, err)
@@ -293,8 +311,24 @@ func TestServiceSweepGatePureMode3SealedVaultAndCrossNodeSecurityLock(t *testing
 	require.True(t, lockedGate.SecurityLocked)
 	require.Equal(t, SweepGateSecurityLocked, lockedGate.Reason)
 
-	// 3) Same sealed v3 vault with persisted security lock blocks depositConfirmGate and userVerifySecurityGate!
-	expectV3Status(lockedEnvelope)
+	// 2b) Second consecutive SweepGate() call (after m.securityStatus is locked and even with cfg.Enabled=false)
+	// hits lightweight version probe AND must STILL report security_locked (never shadowed by channel_disabled)!
+	svc.mu.Lock()
+	svc.config.Enabled = false
+	svc.mu.Unlock()
+	expectV3Prelude()
+	expectV3VersionProbe("2026-12-24 17:00:05+00:202")
+
+	lockedGate2, err := svc.SweepGate(t.Context())
+	require.NoError(t, err)
+	require.False(t, lockedGate2.Ready)
+	require.False(t, lockedGate2.ForwarderOnly)
+	require.True(t, lockedGate2.SecurityLocked)
+	require.Equal(t, SweepGateSecurityLocked, lockedGate2.Reason)
+
+	// 3) Same sealed v3 vault with cached locked security blocks depositConfirmGate via lightweight probe!
+	expectV3Prelude()
+	expectV3VersionProbe("2026-12-24 17:00:05+00:202")
 	require.ErrorIs(t, svc.depositConfirmGate(t.Context()), ErrDepositConfirmSecurityLocked)
 
 	require.NoError(t, mock.ExpectationsWereMet())

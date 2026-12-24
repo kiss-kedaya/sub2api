@@ -217,8 +217,9 @@ func TestAdminUpdateConfigBlocksReenableWhenV3SealedVaultHasPersistedSecurityLoc
 		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(v3VaultRaw))
 	mock.ExpectQuery(`SELECT value FROM settings WHERE key = \$1`).WithArgs("crypto.signer.vault.shards").
 		WillReturnRows(sqlmock.NewRows([]string{"value"}))
-	mock.ExpectQuery(`SELECT value FROM settings WHERE key=\$1`).WithArgs("crypto.wallet.security.v1").
-		WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(string(lockedEnvelope)))
+	mock.ExpectQuery(`SELECT value, COALESCE\(updated_at::text \|\| ':' \|\| xmin::text, ''\) FROM settings WHERE key = \$1`).
+		WithArgs("crypto.wallet.security.v1").
+		WillReturnRows(sqlmock.NewRows([]string{"value", "ver"}).AddRow(string(lockedEnvelope), "2026-12-24 16:35:00+00:501"))
 
 	h := &CryptoHandler{store: store, service: svc, security: &cryptoConfigTestSecurity{}}
 	w := httptest.NewRecorder()

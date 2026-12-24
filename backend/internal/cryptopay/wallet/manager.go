@@ -36,6 +36,11 @@ type Manager struct {
 	securityRegistered bool
 	securityStatus     SecurityStatus
 	securityIncident   *securityIncident
+	// securityEpoch is a monotonic counter (guarded by m.mu) incremented on
+	// every security state mutation or cache invalidation so an unlocked-DB
+	// read in Status() that released m.mu can never overwrite a fresher lock
+	// or poison securityStatusCache.
+	securityEpoch uint64
 	// localIncompatibleReason records a process-local schema/address_kind
 	// incompatibility (newer canary wrote an unrecognized version/kind). It
 	// fails closed locally without ever triggering persistIncident on PG.
@@ -382,12 +387,13 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 	}
 	status := m.securityStatus
 	hasIncident := m.securityIncident != nil
-	canReadPersisted := (st.Ready || st.Locked) && len(m.securityKey) == 32
+	canReadPersisted := len(m.securityKey) == 32 && (st.Ready || st.Locked || raw == "")
 	if raw != "" && !st.Ready && !st.Locked {
 		status = unavailableSecurityStatus("vault_unavailable")
 	}
 	var cachedVer string
 	var cachedStatus SecurityStatus
+	startEpoch := m.securityEpoch
 	if canReadPersisted && !hasIncident {
 		if entry := m.securityStatusCache.Load(); entry != nil && entry.version != "" {
 			cachedVer, cachedStatus = entry.version, entry.status
@@ -401,8 +407,7 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 		var (
 			persistedRead bool
 			rowMissing    bool
-			probedVer     string
-			probedOK      bool
+			rowVer        string
 		)
 		if cachedVer != "" {
 			var ver string
@@ -411,19 +416,14 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 			case verErr == nil && ver != "" && ver == cachedVer:
 				status = cachedStatus
 				persistedRead = true
+				rowVer = ver
 			case errors.Is(verErr, sql.ErrNoRows):
-				m.securityStatusCache.Store(nil)
 				rowMissing = true
-			default:
-				if verErr == nil && ver != "" {
-					probedVer = ver
-					probedOK = true
-				}
 			}
 		}
 		if !persistedRead && !rowMissing {
 			var securityRaw string
-			readErr := db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, settingSecurity).Scan(&securityRaw)
+			readErr := db.QueryRowContext(ctx, securityRowValueAndVersionQuery, settingSecurity).Scan(&securityRaw, &rowVer)
 			switch {
 			case readErr == nil:
 				m.mu.Lock()
@@ -433,21 +433,14 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 				case decErr == nil:
 					status = securityView(state)
 					persistedRead = true
-					if probedOK {
-						m.securityStatusCache.Store(&securityStatusCacheEntry{version: probedVer, status: status})
-					}
 				case errors.Is(decErr, ErrIncompatibleSecuritySchema):
-					m.securityStatusCache.Store(nil)
 					status = unavailableSecurityStatus("security_schema_incompatible")
 				default:
-					m.securityStatusCache.Store(nil)
 					status = unavailableSecurityStatus("security_snapshot_authentication_failed")
 				}
 			case errors.Is(readErr, sql.ErrNoRows):
-				m.securityStatusCache.Store(nil)
 				rowMissing = true
 			default:
-				m.securityStatusCache.Store(nil)
 				status = unavailableSecurityStatus("security_unavailable")
 			}
 		}
@@ -457,17 +450,36 @@ func (m *Manager) Status(ctx context.Context) (*Status, error) {
 			if st.Ready || m.securityRegistered || m.securityStatus.Initialized {
 				status = unavailableSecurityStatus("security_snapshot_missing")
 			} else {
-				// Brand-new uninitialized v3 sealed vault before the first
-				// worker CheckSecurity writes crypto.wallet.security.v1.
+				// Brand-new empty DB or uninitialized v3 sealed vault before
+				// the first worker CheckSecurity writes crypto.wallet.security.v1.
 				status = SecurityStatus{Enabled: true}
 			}
 		}
-		if m.securityIncident != nil {
-			status = m.securityStatus
-		} else if !status.Locked && m.localIncompatibleReason != "" {
-			status = unavailableSecurityStatus(m.localIncompatibleReason)
-		} else if persistedRead {
-			m.securityStatus = status
+		if m.securityEpoch != startEpoch {
+			// Another goroutine updated or invalidated security state while
+			// Status() queried PG; never overwrite m.securityStatus or
+			// securityStatusCache with a stale snapshot.
+			if m.securityIncident != nil || m.securityStatus.Locked {
+				status = m.securityStatus
+			} else if !status.Locked && m.localIncompatibleReason != "" {
+				status = unavailableSecurityStatus(m.localIncompatibleReason)
+			} else if !status.Locked && m.securityStatus.Initialized {
+				status = m.securityStatus
+			}
+		} else {
+			if m.securityIncident != nil {
+				status = m.securityStatus
+			} else if !status.Locked && m.localIncompatibleReason != "" {
+				status = unavailableSecurityStatus(m.localIncompatibleReason)
+			} else if persistedRead {
+				m.securityStatus = status
+				m.securityEpoch++
+				if rowVer != "" {
+					m.securityStatusCache.Store(&securityStatusCacheEntry{version: rowVer, status: status})
+				}
+			} else {
+				m.securityStatusCache.Store(nil)
+			}
 		}
 		baseEnabled := m.enabled && (m.destination != "" || m.solanaDestination != "" || m.forwarderEnabled)
 		st.Security = &status
