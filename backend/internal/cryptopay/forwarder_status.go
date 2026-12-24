@@ -364,20 +364,53 @@ func (s *Service) validateForwarderAddress(index int64, address string) bool {
 //  2. `to` equals that verified Hub's configured Treasury (case-insensitive);
 //  3. `from`, `to`, `token`, `txHash` are valid non-empty inputs (and Mode 1
 //     hd_eoa rows ALWAYS return false).
-func (s *Service) authorizeForwarderOutflow(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, error) {
+//
+// recheckForwarderHotWalletConflict re-evaluates the Mode 3 operator signer
+// against the Mode 1 hot gas wallet address after runtime wallet initialization
+// or hot-seed import, immediately revoking a conflicting signer.
+func (s *Service) recheckForwarderHotWalletConflict() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cfg := s.config
+	s.initForwarderSignerLocked(cfg)
+	fwdRT := s.buildForwarderRuntimeLocked(cfg)
+	if s.planner != nil {
+		s.planner.SetForwarder(fwdRT)
+	}
+	if s.executor != nil {
+		s.executor.SetForwarder(fwdRT)
+	}
+	s.mu.Unlock()
+}
+
+// syncForwarderValidatorFromStore refreshes s.forwarderValidator from the
+// latest persisted/env-pinned config without taking sweepMu or s.mu, so
+// multi-node / disabled-background-job / long-sweep paths never inspect
+// create2_forwarder rows with a nil or stale validator snapshot.
+func (s *Service) syncForwarderValidatorFromStore(ctx context.Context) {
+	if s == nil || s.settings == nil {
+		return
+	}
+	cfg, err := LoadConfig(ctx, s.settings)
+	if err != nil {
+		return
+	}
+	s.refreshForwarderValidator(cfg)
+}
+
+func (s *Service) authorizeForwarderOutflow(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, bool, error) {
 	if s == nil || s.db == nil || chainID <= 0 {
-		return false, nil
+		return false, false, nil
 	}
 	if !validEVMAddress(from) || !validEVMAddress(to) || strings.EqualFold(strings.TrimSpace(from), strings.TrimSpace(to)) {
-		return false, nil
+		return false, false, nil
 	}
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(txHash) == "" {
-		return false, nil
+		return false, false, nil
 	}
-	snap := s.forwarderValidator.Load()
-	if snap == nil || len(snap.entries) == 0 {
-		return false, nil
-	}
+	s.syncForwarderValidatorFromStore(ctx)
 	var (
 		derivationIndex int64
 		addressKind     string
@@ -397,35 +430,39 @@ func (s *Service) authorizeForwarderOutflow(ctx context.Context, chainID int64, 
 		  LIMIT 1`,
 		strings.TrimSpace(from)).Scan(&derivationIndex, &addressKind, &saltHex, &hubHex, &initHashHex)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	// Mode 1 hd_eoa rows MUST strictly require crypto_signer_audit(op='sign_evm').
 	if addressKind != addresses.AddressKindCreate2Forwarder {
-		return false, nil
+		return false, false, nil
+	}
+	snap := s.forwarderValidator.Load()
+	if snap == nil || len(snap.entries) == 0 {
+		return true, false, nil
 	}
 	if derivationIndex < 0 || !validEVMAddress(hubHex) || !validBytes32Hex(initHashHex) {
-		return false, nil
+		return true, false, nil
 	}
 	salt := forwarder.SaltFromIndex(uint64(derivationIndex))
 	if trimmedSalt := strings.TrimSpace(saltHex); trimmedSalt != "" && !strings.EqualFold(trimmedSalt, salt.Hex()) {
-		return false, nil
+		return true, false, nil
 	}
 	hub := common.HexToAddress(hubHex)
 	initHash := common.HexToHash(initHashHex)
 	if forwarder.PredictDepositAddress(hub, salt, initHash) != common.HexToAddress(from) {
-		return false, nil
+		return true, false, nil
 	}
 	toAddr := common.HexToAddress(to)
 	for _, entry := range snap.entries {
 		if entry.chainID == chainID && entry.hub == hub && entry.initHash == initHash &&
 			entry.treasury != (common.Address{}) && entry.treasury == toAddr {
-			return true, nil
+			return true, true, nil
 		}
 	}
-	return false, nil
+	return true, false, nil
 }
 
 // ForwarderStatus returns the read-only CREATE2 forwarder status across all 7

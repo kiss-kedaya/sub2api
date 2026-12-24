@@ -1078,7 +1078,7 @@ async function checkedDownload(response: { data: Blob; status: number }): Promis
   throw { ...detail, status: response.status }
 }
 
-export type WalletOperationAction = 'sweep' | 'destination_change' | 'shared_address_change' | 'export_mnemonics' | 'export_private_key'
+export type WalletOperationAction = 'sweep' | 'destination_change' | 'shared_address_change' | 'forwarder_config_change' | 'export_mnemonics' | 'export_private_key'
 
 // Intent notification precedes payment verification. The server sends the
 // separate verified notification itself; the client cannot assert verification.

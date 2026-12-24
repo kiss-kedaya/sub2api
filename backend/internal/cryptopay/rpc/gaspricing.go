@@ -285,11 +285,13 @@ func (p *Pool) EIP1559FeeQuote(ctx context.Context) (EIP1559FeeQuote, error) {
 		if feeCap.Cmp(tip) < 0 {
 			feeCap = new(big.Int).Set(tip)
 		}
-		return EIP1559FeeQuote{
-			BaseFee: new(big.Int).Set(baseFee),
-			TipCap:  tip,
-			FeeCap:  feeCap,
-		}, nil
+		if baseFee.BitLen() <= 250 && tip.BitLen() <= 256 && feeCap.BitLen() <= 256 {
+			return EIP1559FeeQuote{
+				BaseFee: new(big.Int).Set(baseFee),
+				TipCap:  tip,
+				FeeCap:  feeCap,
+			}, nil
+		}
 	}
 	gasPrice, err := p.GasPrice(ctx)
 	if err != nil {

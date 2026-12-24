@@ -295,11 +295,19 @@ func (s *Service) ImportHotMnemonicWithShare(ctx context.Context, mnemonic, shar
 	}
 	defer s.sweepMu.Unlock()
 	if strings.TrimSpace(share) == "" {
-		return manager.ImportHotMnemonic(ctx, mnemonic)
+		if err := manager.ImportHotMnemonic(ctx, mnemonic); err != nil {
+			return err
+		}
+		s.recheckForwarderHotWalletConflict()
+		return nil
 	}
-	return manager.Unseal(ctx, share, func(unsealed context.Context) error {
+	if err := manager.Unseal(ctx, share, func(unsealed context.Context) error {
 		return manager.ImportHotMnemonic(unsealed, mnemonic)
-	})
+	}); err != nil {
+		return err
+	}
+	s.recheckForwarderHotWalletConflict()
+	return nil
 }
 
 // ExportAddressPrivateKeyWithShare exports one deposit key with a recovery share.

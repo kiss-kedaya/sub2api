@@ -513,4 +513,89 @@ func TestSeedlessCheckSecurityVerifiesCreate2ForwarderRowsFailClosed(t *testing.
 			t.Fatalf("expected ValidateAssignment to fail closed with ErrSecurityLocked on forged create2_forwarder in seedless mode, got %v", err)
 		}
 	})
+
+	t.Run("forged hd_eoa pool row locks vault in seedless mode instead of signing into HMAC", func(t *testing.T) {
+		m, mock, fixture := shardTestManager(t)
+		m.EnableSecurityMonitoring()
+
+		state := emptySecurityState()
+		forgedHDPool := addressSnapshot{ID: 12, UserID: 0, Family: addresses.FamilyEVM, Index: 88, Address: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}
+
+		mock.ExpectBegin()
+		securityVaultRead(mock, fixture.vaultRaw)
+		securityRead(t, m, mock, state, "FOR UPDATE")
+		snapshotRead(mock, addressRowsWithKind([]struct {
+			row         addressSnapshot
+			addressKind string
+		}{
+			{row: forgedHDPool, addressKind: addresses.AddressKindHDEOA},
+		}))
+		var persisted string
+		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sealedArg{capture: &persisted}).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec("INSERT INTO crypto_signer_audit").WithArgs("security_lock", "", 0, 0, "", "", "", "locked", "deposit_pool_derivation_mismatch",
+			nil, nil, nil, nil, nil, nil).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		status, err := m.CheckSecurity(t.Context())
+		if !errors.Is(err, ErrSecurityLocked) || !status.Locked || status.Reason != "deposit_pool_derivation_mismatch" {
+			t.Fatalf("expected seedless CheckSecurity to reject forged hd_eoa pool row, got status=%+v err=%v", status, err)
+		}
+		locked, decErr := m.decodeSecurity(persisted)
+		if decErr != nil || !locked.Locked || len(locked.Pool) != 0 {
+			t.Fatalf("forged hd_eoa pool row must never be signed into HMAC snapshot: locked=%+v err=%v", locked, decErr)
+		}
+	})
+
+	t.Run("forged hd_eoa assignment not in authenticated pool locks vault in seedless mode while legitimate pool assignment passes", func(t *testing.T) {
+		m, mock, fixture := shardTestManager(t)
+		m.EnableSecurityMonitoring()
+
+		authPoolRow := addressSnapshot{ID: 50, UserID: 0, Family: addresses.FamilyEVM, Index: 5, Address: "0x1234567890abcdef1234567890abcdef12345678"}
+		legitAssign := addressSnapshot{ID: 51, UserID: 99, Family: addresses.FamilyEVM, Index: 5, Address: authPoolRow.Address}
+		state := emptySecurityState()
+		state.Pool[poolSnapshotKey(authPoolRow.Index, authPoolRow.Family)] = authPoolRow
+
+		// 1) Legitimate AssignFromPool moving an authenticated pool row succeeds in seedless mode.
+		mock.ExpectBegin()
+		securityVaultRead(mock, fixture.vaultRaw)
+		securityRead(t, m, mock, state, "FOR UPDATE")
+		snapshotRead(mock, addressRowsWithKind([]struct {
+			row         addressSnapshot
+			addressKind string
+		}{
+			{row: authPoolRow, addressKind: addresses.AddressKindHDEOA},
+			{row: legitAssign, addressKind: addresses.AddressKindHDEOA},
+		}))
+		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+		expectMetadataRead(mock, securityMetadata{vaultVersion: "v3", securityVersion: "s1", assignmentsCount: 1, assignmentsMaxID: 51, poolCount: 1, poolMaxID: 50})
+		mock.ExpectCommit()
+
+		status, err := m.CheckSecurity(t.Context())
+		if err != nil || status.Locked {
+			t.Fatalf("expected legitimate assignment from authenticated pool to pass in seedless mode, got status=%+v err=%v", status, err)
+		}
+
+		// 2) Forged hd_eoa assignment NOT matching any authenticated state.Pool row locks immediately.
+		forgedAssign := addressSnapshot{ID: 52, UserID: 100, Family: addresses.FamilyEVM, Index: 99, Address: "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}
+		mock.ExpectBegin()
+		securityVaultRead(mock, fixture.vaultRaw)
+		securityRead(t, m, mock, state, "FOR UPDATE")
+		snapshotRead(mock, addressRowsWithKind([]struct {
+			row         addressSnapshot
+			addressKind string
+		}{
+			{row: authPoolRow, addressKind: addresses.AddressKindHDEOA},
+			{row: legitAssign, addressKind: addresses.AddressKindHDEOA},
+			{row: forgedAssign, addressKind: addresses.AddressKindHDEOA},
+		}))
+		mock.ExpectExec("INSERT INTO settings").WithArgs(settingSecurity, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectExec("INSERT INTO crypto_signer_audit").WithArgs("security_lock", "", 0, 0, "", "", "", "locked", "deposit_address_derivation_mismatch",
+			nil, nil, nil, nil, nil, nil).WillReturnResult(sqlmock.NewResult(1, 1))
+		mock.ExpectCommit()
+
+		status, err = m.CheckSecurity(t.Context())
+		if !errors.Is(err, ErrSecurityLocked) || !status.Locked || status.Reason != "deposit_address_derivation_mismatch" {
+			t.Fatalf("expected forged hd_eoa assignment to lock vault in seedless mode, got status=%+v err=%v", status, err)
+		}
+	})
 }

@@ -643,6 +643,7 @@ import {
   EVM_FORWARDER_CHAINS,
   getCryptoConfig,
   getEVMForwarderStatus,
+  reportWalletOperationIntent,
   updateCryptoConfig,
   type EVMForwarderChain,
   type EVMForwarderChainStatus,
@@ -1352,6 +1353,7 @@ async function requestSaveConfig() {
   saving.value = true
   let shouldRefresh = false
   try {
+    await reportWalletOperationIntent('forwarder_config_change')
     const payload = buildConfigPayload()
     let applied = true
     const completed = await securityDialog.value?.verify(

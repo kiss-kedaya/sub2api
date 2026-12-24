@@ -46,40 +46,62 @@ func (a transferAuthorization) matches(chainID int64, from, to, token, amount st
 // unauthorized_token_outflow lock while Mode 1 hd_eoa rows remain strictly
 // gated by crypto_signer_audit.
 func (m *Manager) AuthorizedTokenTransfer(ctx context.Context, chain string, chainID int64, txHash, from, to, token, amount string) (bool, error) {
-	authorized, authFn, err := m.authorizedSignedTokenTransfer(ctx, chain, chainID, txHash, from, to, token, amount)
+	authorized, seedless, authFn, err := m.authorizedSignedTokenTransfer(ctx, chain, chainID, txHash, from, to, token, amount)
 	if err != nil || authorized {
 		return authorized, err
 	}
 	if authFn != nil {
-		return authFn(ctx, chainID, from, to, token, txHash)
+		isForwarder, fwdAuthorized, fErr := authFn(ctx, chainID, from, to, token, txHash)
+		if fErr != nil {
+			return false, fErr
+		}
+		if isForwarder {
+			return fwdAuthorized, nil
+		}
+	}
+	if seedless {
+		return false, ErrSignerShareRequired
 	}
 	return false, nil
 }
 
-func (m *Manager) authorizedSignedTokenTransfer(ctx context.Context, chain string, chainID int64, txHash, from, to, token, amount string) (bool, func(context.Context, int64, string, string, string, string) (bool, error), error) {
+func (m *Manager) authorizedSignedTokenTransfer(ctx context.Context, chain string, chainID int64, txHash, from, to, token, amount string) (bool, bool, func(context.Context, int64, string, string, string, string) (bool, bool, error), error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.securityEnabled {
-		return false, nil, ErrSecurityLocked
+		return false, false, nil, ErrSecurityLocked
 	}
 	tx, err := m.currentVaultTx(ctx)
+	seedless := errors.Is(err, ErrSignerShareRequired)
+	if seedless {
+		if m.forwarderOutflowAuthorizer == nil {
+			return false, true, nil, ErrSignerShareRequired
+		}
+		tx, err = m.db.BeginTx(ctx, nil)
+	}
 	if err != nil {
-		return false, nil, err
+		return false, false, nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	state, found, err := m.loadSecurityReadOnly(ctx, tx, "FOR SHARE")
 	if err != nil {
-		return false, nil, err
+		return false, false, nil, err
 	}
 	if !found || state.Locked || m.securityIncident != nil {
-		return false, nil, ErrSecurityLocked
+		return false, false, nil, ErrSecurityLocked
 	}
 	key := chain + ":" + strings.ToLower(txHash)
 	if state.Acknowledged[key] {
-		return true, nil, nil
+		return true, seedless, nil, nil
 	}
 	if legacy, exists := state.Legacy[key]; exists && legacy.matches(chainID, from, to, token, amount) {
-		return true, nil, nil
+		return true, seedless, nil, nil
+	}
+	if seedless {
+		// In sealed v3 steady state, still inspect create2_forwarder rows outside
+		// m.mu so unauthorized forwarder outflows lock immediately while Mode 1
+		// hd_eoa rows preserve ErrSignerShareRequired.
+		return false, true, m.forwarderOutflowAuthorizer, nil
 	}
 	var index int64
 	var kind string
@@ -88,16 +110,16 @@ func (m *Manager) authorizedSignedTokenTransfer(ctx context.Context, chain strin
 		AND lower(to_address)=lower($3) AND lower(token)=lower($4) AND amount=$5
 		ORDER BY occurred_at DESC LIMIT 1`, chainID, m.signatureAuthorizationReason(chainID, txHash), to, token, amount).Scan(&index, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, m.forwarderOutflowAuthorizer, nil
+		return false, false, m.forwarderOutflowAuthorizer, nil
 	}
 	if err != nil {
-		return false, nil, ErrAuditUnavailable
+		return false, false, nil, ErrAuditUnavailable
 	}
 	if index < 0 || index >= 1<<31 || (kind != "" && kind != "sweep") {
-		return false, nil, nil
+		return false, false, nil, nil
 	}
 	_, address, err := m.deposit.EVMKey(uint32(index))
-	return err == nil && strings.EqualFold(address.Hex(), from), nil, err
+	return err == nil && strings.EqualFold(address.Hex(), from), false, nil, err
 }
 
 // SecurityWatchEVMAddresses includes allocated, disabled and unassigned child

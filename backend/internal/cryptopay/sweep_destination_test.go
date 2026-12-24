@@ -451,4 +451,36 @@ func TestSweepDestinationLockProtectsEVMForwarderFields(t *testing.T) {
 	drifted.EVMForwarder.Treasury = treasuryV2
 	require.ErrorIs(t, drifted.EnforceSweepDestinationLock(), ErrSweepDestinationLocked)
 	require.ErrorIs(t, drifted.ValidateSweepReady(), ErrSweepDestinationLocked)
+
+	// Dedicated UpdateSweepDestination path cleanly updates and re-pins EVMForwarder while keeping Mode 1 hot wallet locked.
+	change, err := UpdateSweepDestination(t.Context(), store, SweepDestinationUpdate{
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled:      true,
+			Treasury:     treasuryV2,
+			InitCodeHash: initHash2,
+			HubAddresses: map[string]string{ChainBSC: hubV2},
+		},
+		ActorUserID: 42,
+		Now:         time.Unix(300, 0).UTC(),
+	})
+	require.NoError(t, err)
+	require.True(t, change.Changed)
+	require.True(t, change.Locked)
+	require.Equal(t, treasuryV2, change.Lock.ForwarderTreasury)
+	require.NoError(t, store.config(t).EnforceSweepDestinationLock())
+
+	// When process env pinning CRYPTO_FORWARDER_PIN_* is active, server env overrides DB lock
+	// so env-driven hub rotation and 2FA-verified enabled toggles are never deadlocked by stale DB locks.
+	t.Setenv(EnvForwarderPinTreasury, treasuryV1)
+	t.Setenv(EnvForwarderPinHub, hubV1)
+	t.Setenv(EnvForwarderPinInitCodeHash, initHash1)
+	envDriven := store.config(t)
+	envDriven.EVMForwarder = &EVMForwarderConfig{
+		Enabled:      false,
+		Treasury:     treasuryV1,
+		InitCodeHash: initHash1,
+		HubAddresses: map[string]string{ChainBSC: hubV1},
+	}
+	require.NoError(t, envDriven.EnforceSweepDestinationLock())
+	require.NoError(t, EnforceSweepDestinationLockForUpdate(store.config(t), envDriven))
 }

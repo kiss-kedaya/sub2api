@@ -180,13 +180,13 @@ func TestAuthorizedTokenTransferInvokesForwarderAuthorizerWithoutDeadlock(t *tes
 
 	// 1. Authorized Mode 3 forwarder sweep: callback may safely re-enter m.SecurityLocked() without deadlocking m.mu.
 	called := false
-	m.SetForwarderOutflowAuthorizer(func(_ context.Context, gotChain int64, gotFrom, gotTo, gotToken, gotHash string) (bool, error) {
+	m.SetForwarderOutflowAuthorizer(func(_ context.Context, gotChain int64, gotFrom, gotTo, gotToken, gotHash string) (bool, bool, error) {
 		called = true
 		_ = m.SecurityLocked() // Would deadlock if m.mu were still held!
 		if gotChain != chainID || gotFrom != from || gotTo != to || gotToken != token || gotHash != txHash {
 			t.Fatalf("unexpected callback args: chain=%d from=%s to=%s token=%s hash=%s", gotChain, gotFrom, gotTo, gotToken, gotHash)
 		}
-		return true, nil
+		return true, true, nil
 	})
 	expectAuditMiss()
 	ok, err := m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
@@ -195,8 +195,8 @@ func TestAuthorizedTokenTransferInvokesForwarderAuthorizerWithoutDeadlock(t *tes
 	}
 
 	// 2. Rejected transfer (e.g. Mode 1 hd_eoa or non-treasury destination) stays unauthorized.
-	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, error) {
-		return false, nil
+	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, bool, error) {
+		return true, false, nil
 	})
 	expectAuditMiss()
 	ok, err = m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
@@ -206,12 +206,70 @@ func TestAuthorizedTokenTransferInvokesForwarderAuthorizerWithoutDeadlock(t *tes
 
 	// 3. Authorizer DB error propagates fail-closed.
 	wantErr := errors.New("db unavailable")
-	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, error) {
-		return false, wantErr
+	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, bool, error) {
+		return false, false, wantErr
 	})
 	expectAuditMiss()
 	ok, err = m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
 	if !errors.Is(err, wantErr) || ok {
 		t.Fatalf("expected authorizer error to propagate fail-closed: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestAuthorizedTokenTransferEnforcesForwarderOutflowWhileVaultSealed(t *testing.T) {
+	m, mock, fixture := shardTestManager(t)
+	m.EnableSecurityMonitoring()
+	state := emptySecurityState()
+	m.securityStatus = securityView(state)
+
+	const (
+		chainID int64 = 56
+		txHash        = "0x2222222222222222222222222222222222222222222222222222222222222222"
+		from          = "0x4444444444444444444444444444444444444444"
+		to            = "0x2222222222222222222222222222222222222222"
+		token         = "0x55d398326f99059ff775485246999027b3197955"
+		amount        = "1000000"
+	)
+
+	expectSeedlessRead := func() {
+		// 1) currentVaultTx sees v3 sealed vault -> rolls back with ErrSignerShareRequired
+		mock.ExpectBegin()
+		mock.ExpectQuery("SELECT value FROM settings WHERE key = .* FOR SHARE").WithArgs(settingVault).
+			WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(fixture.vaultRaw))
+		mock.ExpectRollback()
+		// 2) seedless read-only security state check
+		mock.ExpectBegin()
+		securityRead(t, m, mock, state, "FOR SHARE")
+		mock.ExpectRollback()
+	}
+
+	// 1. Sealed vault + authorized forwarder sweep -> returns (true, nil).
+	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, bool, error) {
+		return true, true, nil
+	})
+	expectSeedlessRead()
+	ok, err := m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
+	if err != nil || !ok {
+		t.Fatalf("expected sealed forwarder sweep to be authorized: ok=%v err=%v", ok, err)
+	}
+
+	// 2. Sealed vault + UNAUTHORIZED forwarder outflow -> returns (false, nil) to trigger lockOnOutflow immediately!
+	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, bool, error) {
+		return true, false, nil
+	})
+	expectSeedlessRead()
+	ok, err = m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
+	if err != nil || ok {
+		t.Fatalf("expected sealed unauthorized forwarder outflow to return (false, nil), got ok=%v err=%v", ok, err)
+	}
+
+	// 3. Sealed vault + Mode 1 hd_eoa row -> preserves ErrSignerShareRequired steady state.
+	m.SetForwarderOutflowAuthorizer(func(context.Context, int64, string, string, string, string) (bool, bool, error) {
+		return false, false, nil
+	})
+	expectSeedlessRead()
+	ok, err = m.AuthorizedTokenTransfer(t.Context(), "bsc", chainID, txHash, from, to, token, amount)
+	if !errors.Is(err, ErrSignerShareRequired) || ok {
+		t.Fatalf("expected Mode 1 hd_eoa row while sealed to return ErrSignerShareRequired, got ok=%v err=%v", ok, err)
 	}
 }

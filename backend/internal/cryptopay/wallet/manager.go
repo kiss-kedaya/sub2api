@@ -77,9 +77,9 @@ type Manager struct {
 
 	// forwarderOutflowAuthorizer optionally verifies whether an observed outgoing
 	// token transfer from a create2_forwarder address is an authorized forwarder
-	// sweep or rescue to a verified Hub's configured Treasury. Always invoked
-	// AFTER releasing m.mu so callers never deadlock on m.mu.
-	forwarderOutflowAuthorizer func(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, error)
+	// sweep or rescue to a verified Hub's configured Treasury. Returns
+	// (isForwarder, authorized, err) and is ALWAYS invoked AFTER releasing m.mu.
+	forwarderOutflowAuthorizer func(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, bool, error)
 }
 
 // SetForwarderAddressValidator registers a callback that verifies whether an
@@ -94,10 +94,11 @@ func (m *Manager) SetForwarderAddressValidator(fn func(index int64, address stri
 }
 
 // SetForwarderOutflowAuthorizer registers a callback used by
-// AuthorizedTokenTransfer when no Mode 1 sign_evm audit row exists, verifying
-// whether an outgoing transfer from a create2_forwarder receiver went to a
-// verified Hub's configured Treasury. Called without holding m.mu.
-func (m *Manager) SetForwarderOutflowAuthorizer(fn func(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, error)) {
+// AuthorizedTokenTransfer when no Mode 1 sign_evm audit row exists (or while
+// sealed in v3 seedless steady state), verifying whether an outgoing transfer
+// from a create2_forwarder receiver went to a verified Hub's configured
+// Treasury. Called without holding m.mu.
+func (m *Manager) SetForwarderOutflowAuthorizer(fn func(ctx context.Context, chainID int64, from, to, token, txHash string) (bool, bool, error)) {
 	if m == nil {
 		return
 	}

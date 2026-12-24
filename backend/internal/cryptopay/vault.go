@@ -23,5 +23,9 @@ func (s *Service) ImportHotMnemonic(ctx context.Context, mnemonic string) error 
 	if wallet == nil {
 		return errors.New("wallet unavailable")
 	}
-	return wallet.ImportHotMnemonic(ctx, mnemonic)
+	if err := wallet.ImportHotMnemonic(ctx, mnemonic); err != nil {
+		return err
+	}
+	s.recheckForwarderHotWalletConflict()
+	return nil
 }

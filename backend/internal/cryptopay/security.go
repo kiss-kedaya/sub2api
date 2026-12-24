@@ -474,6 +474,7 @@ func (s *Service) scanIdleWalletSecurity(ctx context.Context, pacer *idleGuardPa
 	if err != nil {
 		return err
 	}
+	s.refreshForwarderValidator(cfg)
 	targetChains := s.idleGuardTargetChains(ctx, cfg)
 	idleSet := make(map[string]bool, len(targetChains))
 	nativeIdleSet := make(map[string]bool, len(targetChains))
@@ -675,6 +676,7 @@ func (s *Service) checkWalletSecurity(ctx context.Context) error {
 	if s == nil || s.wallet == nil {
 		return wallet.ErrVaultUnavailable
 	}
+	s.syncForwarderValidatorFromStore(ctx)
 	status, err := s.wallet.CheckSecurity(ctx)
 	if status.Locked {
 		if handleErr := s.handleSecurityIncident(ctx, status); handleErr != nil {
@@ -746,6 +748,7 @@ func (s *Service) checkWalletActivity(ctx context.Context) error {
 }
 
 func (s *Service) validateWalletAssignment(ctx context.Context, row addresses.Assignment) error {
+	s.syncForwarderValidatorFromStore(ctx)
 	err := s.wallet.ValidateAssignment(ctx, row)
 	if err != nil && s.wallet.SecurityLocked() {
 		status, _ := s.WalletSecurity(ctx)

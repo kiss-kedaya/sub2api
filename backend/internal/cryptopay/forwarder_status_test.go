@@ -301,50 +301,58 @@ func TestAuthorizeForwarderOutflowFailClosed(t *testing.T) {
 
 	// 1. Active Hub create2_forwarder -> active Treasury: AUTHORIZED.
 	expectPool(childV2.Hex(), 7, addresses.AddressKindCreate2Forwarder, saltV2.Hex(), hubV2.Hex(), initHashV2.Hex())
-	ok, err := svc.authorizeForwarderOutflow(t.Context(), 56, childV2.Hex(), treasuryV2.Hex(), token, txHash)
+	isFwd, ok, err := svc.authorizeForwarderOutflow(t.Context(), 56, childV2.Hex(), treasuryV2.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.True(t, isFwd)
 	require.True(t, ok)
 
 	// 2. Retired Hub create2_forwarder -> retired Treasury: AUTHORIZED.
 	expectPool(childV1.Hex(), 3, addresses.AddressKindCreate2Forwarder, saltV1.Hex(), hubV1.Hex(), initHashV1.Hex())
-	ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV1.Hex(), treasuryV1.Hex(), token, txHash)
+	isFwd, ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV1.Hex(), treasuryV1.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.True(t, isFwd)
 	require.True(t, ok)
 
 	// 3. Retired Hub create2_forwarder -> active Treasury (wrong treasury for HubV1): DENIED.
 	expectPool(childV1.Hex(), 3, addresses.AddressKindCreate2Forwarder, saltV1.Hex(), hubV1.Hex(), initHashV1.Hex())
-	ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV1.Hex(), treasuryV2.Hex(), token, txHash)
+	isFwd, ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV1.Hex(), treasuryV2.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.True(t, isFwd)
 	require.False(t, ok)
 
-	// 4. Transfer to attacker address: DENIED.
+	// 4. Transfer to attacker address: DENIED (and identified as forwarder so sealed vault still locks immediately).
 	expectPool(childV2.Hex(), 7, addresses.AddressKindCreate2Forwarder, saltV2.Hex(), hubV2.Hex(), initHashV2.Hex())
-	ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV2.Hex(), attacker.Hex(), token, txHash)
+	isFwd, ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV2.Hex(), attacker.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.True(t, isFwd)
 	require.False(t, ok)
 
 	// 5. Wrong chainID (hub only configured on BSC 56, not ETH 1): DENIED.
 	expectPool(childV2.Hex(), 7, addresses.AddressKindCreate2Forwarder, saltV2.Hex(), hubV2.Hex(), initHashV2.Hex())
-	ok, err = svc.authorizeForwarderOutflow(t.Context(), 1, childV2.Hex(), treasuryV2.Hex(), token, txHash)
+	isFwd, ok, err = svc.authorizeForwarderOutflow(t.Context(), 1, childV2.Hex(), treasuryV2.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.True(t, isFwd)
 	require.False(t, ok)
 
 	// 6. Mode 1 hd_eoa row transferring to Treasury: STRICTLY DENIED (never weakens hd_eoa).
 	expectPool(childV2.Hex(), 7, addresses.AddressKindHDEOA, "", "", "")
-	ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV2.Hex(), treasuryV2.Hex(), token, txHash)
+	isFwd, ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, childV2.Hex(), treasuryV2.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.False(t, isFwd)
 	require.False(t, ok)
 
 	// 7. Forged create2_forwarder row whose address does NOT match CREATE2 formula: DENIED.
 	expectPool(attacker.Hex(), 7, addresses.AddressKindCreate2Forwarder, saltV2.Hex(), hubV2.Hex(), initHashV2.Hex())
-	ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, attacker.Hex(), treasuryV2.Hex(), token, txHash)
+	isFwd, ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, attacker.Hex(), treasuryV2.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.True(t, isFwd)
 	require.False(t, ok)
 
 	// 8. Missing pool row: DENIED cleanly.
 	mock.ExpectQuery(`FROM crypto_address_pool`).WithArgs(attacker.Hex()).WillReturnError(sql.ErrNoRows)
-	ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, attacker.Hex(), treasuryV2.Hex(), token, txHash)
+	isFwd, ok, err = svc.authorizeForwarderOutflow(t.Context(), 56, attacker.Hex(), treasuryV2.Hex(), token, txHash)
 	require.NoError(t, err)
+	require.False(t, isFwd)
 	require.False(t, ok)
 
 	require.NoError(t, mock.ExpectationsWereMet())

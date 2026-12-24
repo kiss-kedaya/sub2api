@@ -190,6 +190,7 @@ beforeEach(() => {
 
   mocks.post.mockImplementation(async (path: string) => {
     if (path.endsWith('/security/verify')) return grantResponse()
+    if (path.endsWith('/security/operation-intent')) return { data: { accepted: true } }
     return { data: {} }
   })
 

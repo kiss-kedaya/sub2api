@@ -586,6 +586,14 @@ func (m *Manager) compareAddressSnapshot(state *securityState, loaded *loadedAdd
 				if err := m.validateSnapshotAddress(row, false); err != nil {
 					return errors.New("deposit_address_derivation_mismatch")
 				}
+			} else {
+				// In seedless (locked v3) mode, a newly assigned hd_eoa row is
+				// legitimate ONLY when it came from an already-authenticated
+				// pool row in state.Pool; block DB-forged hd_eoa insertions.
+				poolRow, inAuthPool := state.Pool[poolSnapshotKey(row.Index, row.Family)]
+				if !inAuthPool || poolRow.Family != row.Family || poolRow.Index != row.Index || poolRow.Address != row.Address {
+					return errors.New("deposit_address_derivation_mismatch")
+				}
 			}
 		}
 	}
@@ -602,6 +610,9 @@ func (m *Manager) compareAddressSnapshot(state *securityState, loaded *loadedAdd
 				if err := m.validateSnapshotAddress(row, false); err != nil {
 					return errors.New("deposit_pool_derivation_mismatch")
 				}
+			} else {
+				// Locked vault cannot legally derive new hd_eoa pool rows.
+				return errors.New("deposit_pool_derivation_mismatch")
 			}
 		}
 	}

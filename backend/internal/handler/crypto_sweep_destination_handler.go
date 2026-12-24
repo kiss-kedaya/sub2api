@@ -22,11 +22,12 @@ const auditActionCryptoSweepDestinationChanged = "CRYPTO_SWEEP_DESTINATION_CHANG
 // endpoint is the only way to do it, and it requires a fresh authenticator
 // code, the verbatim risk phrase and an explicit acknowledgement flag.
 type sweepDestinationRequest struct {
-	HotWalletEVM    *string `json:"hot_wallet_evm"`
-	HotWalletSolana *string `json:"hot_wallet_solana"`
-	TotpCode        string  `json:"totp_code"`
-	RiskPhrase      string  `json:"risk_phrase"`
-	AcknowledgeRisk bool    `json:"acknowledge_risk"`
+	HotWalletEVM    *string                       `json:"hot_wallet_evm"`
+	HotWalletSolana *string                       `json:"hot_wallet_solana"`
+	EVMForwarder    *cryptopay.EVMForwarderConfig `json:"evm_forwarder,omitempty"`
+	TotpCode        string                        `json:"totp_code"`
+	RiskPhrase      string                        `json:"risk_phrase"`
+	AcknowledgeRisk bool                          `json:"acknowledge_risk"`
 }
 
 // AdminUpdateSweepDestination moves the pinned sweep destination.
@@ -69,6 +70,7 @@ func (h *CryptoHandler) AdminUpdateSweepDestination(c *gin.Context) {
 	change, err := cryptopay.UpdateSweepDestination(c.Request.Context(), h.store, cryptopay.SweepDestinationUpdate{
 		HotWalletEVM:    request.HotWalletEVM,
 		HotWalletSolana: request.HotWalletSolana,
+		EVMForwarder:    request.EVMForwarder,
 		ActorUserID:     subject.UserID,
 		Now:             time.Now(),
 	})

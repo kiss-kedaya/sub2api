@@ -118,6 +118,22 @@ func (r *ForwarderRuntime) reserveInFlightLocked(chain string, nonce uint64, fee
 	r.inFlightFees[chain][nonce] = new(big.Int).Set(fee)
 }
 
+func (r *ForwarderRuntime) otherReservedFees(chain string, excludeNonce uint64) *big.Int {
+	if r == nil {
+		return new(big.Int)
+	}
+	r.nonceMu.Lock()
+	defer r.nonceMu.Unlock()
+	total := new(big.Int)
+	for n, fee := range r.inFlightFees[chain] {
+		if n == excludeNonce || fee == nil || fee.Sign() <= 0 {
+			continue
+		}
+		total.Add(total, fee)
+	}
+	return total
+}
+
 func (r *ForwarderRuntime) releaseInFlight(chain string, nonce uint64) {
 	if r == nil {
 		return
@@ -520,7 +536,11 @@ func (e *Executor) verifyForwarderHubOnce(ctx context.Context, pool *rpc.Pool, c
 	if meta == nil || meta.Hub == (common.Address{}) || meta.Treasury == (common.Address{}) {
 		return fmt.Errorf("forwarder hub or treasury metadata missing")
 	}
-	hubKey := chain + ":" + strings.ToLower(meta.Hub.Hex())
+	hubKey := chain + ":" +
+		strings.ToLower(meta.Hub.Hex()) + ":" +
+		strings.ToLower(meta.Treasury.Hex()) + ":" +
+		strings.ToLower(meta.InitCodeHash.Hex()) + ":" +
+		strings.ToLower(e.forwarder.Signer.Address().Hex())
 	if e.verifiedHubMu != nil && e.verifiedHubs != nil {
 		e.verifiedHubMu.Lock()
 		ok := e.verifiedHubs[hubKey]
@@ -582,18 +602,23 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 	// Already-signed forwarder sweep tx: reprice if underpriced, release if provably dead/consumed, else observe & verify logs.
 	if job.SweepRaw != "" {
 		if job.Status == "sweep_pending" {
+			beforeHash := job.SweepHash
 			if repriceErr := e.refreshUnderpricedForwarderSweep(ctx, pool, job, meta, e.forwarder.Signer.Address()); repriceErr != nil {
 				if errors.Is(repriceErr, errGasPayerUnderfunded) || errors.Is(repriceErr, errGasQuoteExceedsBudget) {
 					return e.deferJob(ctx, job, atStep(StepGasFund, repriceErr))
 				}
 				return pendingError(job, atStep(StepGasPrice, repriceErr))
 			}
-			released, err := e.releaseStaleTransaction(ctx, pool, job, false, true)
-			if err != nil {
-				return pendingError(job, atStep(StepReceipt, err))
-			}
-			if released {
-				return job.outcome(), nil
+			// Skip releaseStaleTransaction on the turn a replacement hash was
+			// just signed so a freshly bumped tx is broadcast/observed first.
+			if job.Status == "sweep_pending" && job.SweepHash == beforeHash {
+				released, err := e.releaseStaleTransaction(ctx, pool, job, false, true)
+				if err != nil {
+					return pendingError(job, atStep(StepReceipt, err))
+				}
+				if released {
+					return job.outcome(), nil
+				}
 			}
 		}
 		return e.settleForwarder(ctx, pool, job, meta, required, false)
@@ -817,7 +842,14 @@ func (e *Executor) prepareAndBroadcastForwarderSweep(
 			job.SweepHash = ""
 			job.Error = rpc.SafeError(sendErr)
 			if rbErr := e.saveJob(ctx, job); rbErr != nil {
-				// Rollback could not be persisted; conservatively reserve the nonce.
+				// Rollback could not be persisted; restore in-memory fields to
+				// match the durable DB row and conservatively reserve the nonce.
+				job.Status = "sweep_pending"
+				job.GasPayer = opAddr.Hex()
+				job.SweepNonce = strconv.FormatUint(nonce, 10)
+				job.SweepRaw = raw
+				job.SweepHash = verifiedHash
+				job.Error = ""
 				e.forwarder.recordNonceLocked(job.Chain, nonce)
 				e.forwarder.reserveInFlightLocked(job.Chain, nonce, feeNeeded)
 				return false, atStep(StepPersist, rbErr)
@@ -1092,7 +1124,8 @@ func (e *Executor) refreshUnderpricedForwarderSweep(
 	if err != nil {
 		return nil
 	}
-	if opBal.Cmp(feeNeeded) < 0 {
+	totalNeeded := new(big.Int).Add(feeNeeded, e.forwarder.otherReservedFees(j.Chain, nonce))
+	if opBal.Cmp(totalNeeded) < 0 {
 		if forceBump {
 			return errGasPayerUnderfunded
 		}

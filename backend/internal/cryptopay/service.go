@@ -1463,6 +1463,7 @@ func (s *Service) InitializeWallet(ctx context.Context, depositMnemonic, hotMnem
 	if err := wallet.Initialize(ctx, depositMnemonic, hotMnemonic); err != nil {
 		return err
 	}
+	s.recheckForwarderHotWalletConflict()
 	return s.checkWalletSecurity(ctx)
 }
 
