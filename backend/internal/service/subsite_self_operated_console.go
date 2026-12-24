@@ -799,6 +799,9 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedAccount(
 		if err := ValidateAccountCircuitBreakerExtra(extra); err != nil {
 			return nil, err
 		}
+		if err := ValidateCountTokensRateLimitFallbackExtra(extra); err != nil {
+			return nil, err
+		}
 		if err := ValidateAndNormalizeUpstreamBillingProbeIntervalsExtra(extra); err != nil {
 			return nil, err
 		}
@@ -1122,6 +1125,9 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedAccount(
 			return nil, err
 		}
 		if err := ValidateAccountCircuitBreakerExtra(clonedExtra); err != nil {
+			return nil, err
+		}
+		if err := ValidateCountTokensRateLimitFallbackExtra(clonedExtra); err != nil {
 			return nil, err
 		}
 		if err := ValidateUpstreamBalanceAlertExtra(clonedExtra); err != nil {

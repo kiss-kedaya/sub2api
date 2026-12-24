@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -14,14 +16,174 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/tidwall/gjson"
+	"go.uber.org/zap"
 
 	"github.com/gin-gonic/gin"
 )
 
 const (
-	defaultCountTokensExchangeTimeout = 60 * time.Second
-	maxCountTokensExchangeTimeout     = 5 * time.Minute
+	defaultCountTokensExchangeTimeout  = 60 * time.Second
+	maxCountTokensExchangeTimeout      = 5 * time.Minute
+	defaultCountTokensRateLimitHold    = 30 * time.Second
+	minCountTokensRateLimitHold        = 15 * time.Second
+	maxCountTokensRateLimitHold        = 60 * time.Second
+	maxCountTokensRateLimitGuardStates = 1024
 )
+
+// countTokensRateLimitGuard tracks short per-account in-memory cooldowns
+// strictly for /v1/messages/count_tokens fallback modes so high-frequency token
+// counting probes do not hammer rate-limited upstreams on every request. It
+// never modifies account schedulability, circuit breakers, or /v1/messages.
+type countTokensRateLimitGuard struct {
+	mu       sync.Mutex
+	cooldown map[int64]time.Time
+	now      func() time.Time
+}
+
+func (g *countTokensRateLimitGuard) currentTime() time.Time {
+	if g != nil && g.now != nil {
+		return g.now()
+	}
+	return time.Now()
+}
+
+func (g *countTokensRateLimitGuard) isCoolingDown(accountID int64) bool {
+	if g == nil || accountID <= 0 {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.cooldown) == 0 {
+		return false
+	}
+	until, ok := g.cooldown[accountID]
+	if !ok {
+		return false
+	}
+	if !g.currentTime().Before(until) {
+		delete(g.cooldown, accountID)
+		return false
+	}
+	return true
+}
+
+func (g *countTokensRateLimitGuard) noteRateLimited(accountID int64, headers http.Header) time.Duration {
+	if g == nil || accountID <= 0 {
+		return 0
+	}
+	now := g.currentTime()
+	dur := parseCountTokensRetryAfter(headers, now)
+	until := now.Add(dur)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.cooldown == nil {
+		g.cooldown = make(map[int64]time.Time)
+	}
+	if len(g.cooldown) >= maxCountTokensRateLimitGuardStates {
+		for id, exp := range g.cooldown {
+			if !now.Before(exp) {
+				delete(g.cooldown, id)
+			}
+		}
+		if len(g.cooldown) >= maxCountTokensRateLimitGuardStates {
+			clear(g.cooldown)
+		}
+	}
+	g.cooldown[accountID] = until
+	return dur
+}
+
+func (g *countTokensRateLimitGuard) clear(accountID int64) {
+	if g == nil || accountID <= 0 {
+		return
+	}
+	g.mu.Lock()
+	if len(g.cooldown) > 0 {
+		delete(g.cooldown, accountID)
+	}
+	g.mu.Unlock()
+}
+
+// parseCountTokensRetryAfter parses only HTTP Retry-After headers (never body)
+// and clamps to [15s, 60s], defaulting to 30s.
+func parseCountTokensRetryAfter(headers http.Header, now time.Time) time.Duration {
+	if headers == nil {
+		return defaultCountTokensRateLimitHold
+	}
+	raw := strings.TrimSpace(headers.Get("Retry-After"))
+	if raw == "" {
+		return defaultCountTokensRateLimitHold
+	}
+	var dur time.Duration
+	if secs, err := strconv.Atoi(raw); err == nil {
+		if secs <= 0 {
+			return defaultCountTokensRateLimitHold
+		}
+		dur = time.Duration(secs) * time.Second
+	} else if retryAt, err := http.ParseTime(raw); err == nil {
+		dur = retryAt.Sub(now)
+		if dur <= 0 {
+			return defaultCountTokensRateLimitHold
+		}
+	} else {
+		return defaultCountTokensRateLimitHold
+	}
+	if dur < minCountTokensRateLimitHold {
+		return minCountTokensRateLimitHold
+	}
+	if dur > maxCountTokensRateLimitHold {
+		return maxCountTokensRateLimitHold
+	}
+	return dur
+}
+
+// estimateAnthropicCountTokensFallback estimates input tokens locally using the
+// tiktoken-backed Anthropic count_tokens estimator first, falling back to the
+// single-pass Anthropic incomplete-request scanner for exotic content blocks.
+func estimateAnthropicCountTokensFallback(body []byte) int {
+	if est, err := EstimateAnthropicCountTokens(body); err == nil && est > 0 {
+		return est
+	}
+	if est := estimateRequestInputTokensForProtocol(body, incompleteProtocolAnthropic); est > 0 {
+		return est
+	}
+	return openAIInputTokensFallbackMinimum
+}
+
+func (s *GatewayService) writeCountTokensRateLimitFallback(
+	c *gin.Context,
+	account *Account,
+	rawBody []byte,
+	mode string,
+	reason string,
+	cooldown time.Duration,
+) {
+	accountID := int64(0)
+	if account != nil {
+		accountID = account.ID
+	}
+	switch mode {
+	case CountTokensRateLimitFallbackReturn404:
+		logger.L().Debug("count_tokens: fallback 404 on upstream rate limit",
+			zap.Int64("account_id", accountID),
+			zap.String("mode", mode),
+			zap.String("reason", reason),
+			zap.Duration("cooldown", cooldown),
+		)
+		s.countTokensError(c, http.StatusNotFound, "not_found_error", "count_tokens endpoint is temporarily rate limited by upstream")
+	case CountTokensRateLimitFallbackLocalEstimate, CountTokensRateLimitFallbackLocalOnly:
+		estimated := estimateAnthropicCountTokensFallback(rawBody)
+		logger.L().Debug("count_tokens: local estimate fallback",
+			zap.Int64("account_id", accountID),
+			zap.String("mode", mode),
+			zap.String("reason", reason),
+			zap.Duration("cooldown", cooldown),
+			zap.Int("estimated_input_tokens", estimated),
+		)
+		c.JSON(http.StatusOK, gin.H{"input_tokens": estimated})
+	}
+}
 
 // withCountTokensExchangeTimeout bounds the full upstream exchange (headers + body read)
 // for non-streaming token-counting requests so a stalled upstream body cannot pin an
@@ -59,15 +221,27 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		return nil
 	}
 
+	rawClientBody := parsed.Body.Bytes()
+	fallbackMode := account.GetCountTokensRateLimitFallbackMode()
+	if fallbackMode == CountTokensRateLimitFallbackLocalOnly {
+		s.writeCountTokensRateLimitFallback(c, account, rawClientBody, fallbackMode, "local_only", 0)
+		return nil
+	}
+	if (fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404) &&
+		s.countTokensRateLimit.isCoolingDown(account.ID) {
+		s.writeCountTokensRateLimitFallback(c, account, rawClientBody, fallbackMode, "cooldown", 0)
+		return nil
+	}
+
 	if account != nil && account.IsAnthropicAPIKeyPassthroughEnabled() {
-		passthroughBody := parsed.Body.Bytes()
+		passthroughBody := rawClientBody
 		if reqModel := parsed.Model; reqModel != "" {
 			if mappedModel := account.GetMappedModel(reqModel); mappedModel != reqModel {
 				passthroughBody = s.replaceModelInBody(passthroughBody, mappedModel)
 				logger.LegacyPrintf("service.gateway", "CountTokens passthrough model mapping: %s -> %s (account: %s)", reqModel, mappedModel, account.Name)
 			}
 		}
-		return s.forwardCountTokensAnthropicAPIKeyPassthrough(ctx, c, account, passthroughBody)
+		return s.forwardCountTokensAnthropicAPIKeyPassthrough(ctx, c, account, passthroughBody, rawClientBody, fallbackMode)
 	}
 
 	// Bedrock 不支持 count_tokens 端点
@@ -245,6 +419,12 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 
 	// 处理错误响应
 	if resp.StatusCode >= 400 {
+		if resp.StatusCode == http.StatusTooManyRequests &&
+			(fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404) {
+			cooldown := s.countTokensRateLimit.noteRateLimited(account.ID, resp.Header)
+			s.writeCountTokensRateLimitFallback(c, account, rawClientBody, fallbackMode, "upstream_429", cooldown)
+			return nil
+		}
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
@@ -299,11 +479,12 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	}
 
 	// 透传成功响应
+	s.countTokensRateLimit.clear(account.ID)
 	c.Data(resp.StatusCode, "application/json", respBody)
 	return nil
 }
 
-func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx context.Context, c *gin.Context, account *Account, body []byte) error {
+func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx context.Context, c *gin.Context, account *Account, body, rawClientBody []byte, fallbackMode string) error {
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
 		s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Failed to get access token")
@@ -361,6 +542,12 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 	}
 
 	if resp.StatusCode >= 400 {
+		if resp.StatusCode == http.StatusTooManyRequests &&
+			(fallbackMode == CountTokensRateLimitFallbackLocalEstimate || fallbackMode == CountTokensRateLimitFallbackReturn404) {
+			cooldown := s.countTokensRateLimit.noteRateLimited(account.ID, resp.Header)
+			s.writeCountTokensRateLimitFallback(c, account, rawClientBody, fallbackMode, "upstream_429", cooldown)
+			return nil
+		}
 		defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -430,6 +617,7 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		return fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
+	s.countTokensRateLimit.clear(account.ID)
 	writeAnthropicPassthroughResponseHeadersForContext(c, c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
 	if contentType == "" {

@@ -54,6 +54,7 @@ export type MixedChannelWarningDetails = {
 
 export type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 export type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
+export type AnthropicCountTokensFallbackMode = 'off' | 'local_estimate' | 'return_404' | 'local_only'
 
 export function normalizePoolModeRetryCount(value: number): number {
   if (!Number.isFinite(value)) {

@@ -1308,6 +1308,13 @@ export default {
         apiKeyAuthSchemeDesc: '选择转发到 Anthropic-compatible 上游时使用的 API Key 认证头。Ollama Cloud 使用 Authorization: Bearer。',
         apiKeyAuthSchemeXApiKey: 'x-api-key',
         apiKeyAuthSchemeBearer: 'Authorization: Bearer',
+        countTokensRateLimitFallback: 'count_tokens 限流降级',
+        countTokensRateLimitFallbackDesc:
+          '控制 Anthropic API Key 账号调用 /v1/messages/count_tokens 遇到上游 429 限流时的处理方式。降级仅作用于计词接口（含 15–60s 计词短冷却），不影响正常对话调度。',
+        countTokensRateLimitFallbackOff: '透传上游（默认）',
+        countTokensRateLimitFallbackLocalEstimate: '429 时本地估算返回 200',
+        countTokensRateLimitFallbackReturn404: '429 时返回 404 回落客户端',
+        countTokensRateLimitFallbackLocalOnly: '始终本地估算（不发上游）',
         webSearchEmulation: 'Web Search 模拟',
         webSearchEmulationDesc:
           '为该 API Key 账号启用 web search 模拟。客户端发送纯 web_search 请求时，由网关调用第三方搜索 API 并构造响应返回。默认跟随渠道配置。',

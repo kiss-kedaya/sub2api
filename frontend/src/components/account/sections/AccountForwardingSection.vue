@@ -237,6 +237,31 @@
       </SettingRow>
     </div>
 
+    <!-- Anthropic API Key: count_tokens 429 fallback mode -->
+    <div v-if="showAnthropicAPIKeySettings">
+      <SettingRow
+        :label="t('admin.accounts.anthropic.countTokensRateLimitFallback')"
+        :hint="t('admin.accounts.anthropic.countTokensRateLimitFallbackDesc')"
+        :on="anthropicCountTokensFallbackMode !== 'off'"
+        :summary="
+          anthropicCountTokensFallbackOptions.find(
+            (opt) => opt.value === anthropicCountTokensFallbackMode
+          )?.label ?? ''
+        "
+        :persistent-summary="true"
+        :test-id="`${mode}-anthropic-count-tokens-fallback`"
+      >
+        <template #control>
+          <div class="w-52">
+            <Select
+              v-model="anthropicCountTokensFallbackMode"
+              :options="anthropicCountTokensFallbackOptions"
+            />
+          </div>
+        </template>
+      </SettingRow>
+    </div>
+
     <!-- Anthropic API Key: Web Search Emulation (hidden when global disabled) -->
     <div v-if="showWebSearchEmulation">
       <SettingRow
@@ -555,6 +580,7 @@ import type {
 import type {
   AccountModelMapping,
   AnthropicAPIKeyAuthScheme,
+  AnthropicCountTokensFallbackMode,
   CodexFingerprintMode
 } from './useAccountFormPayload'
 
@@ -642,6 +668,10 @@ const anthropicPassthroughEnabled = defineModel<boolean>('anthropicPassthroughEn
 const anthropicAPIKeyAuthScheme = defineModel<AnthropicAPIKeyAuthScheme>(
   'anthropicAPIKeyAuthScheme',
   { default: 'x_api_key' }
+)
+const anthropicCountTokensFallbackMode = defineModel<AnthropicCountTokensFallbackMode>(
+  'anthropicCountTokensFallbackMode',
+  { default: 'off' }
 )
 const webSearchEmulationMode = defineModel<string>('webSearchEmulationMode', {
   default: 'default'
@@ -753,5 +783,24 @@ const openAIMultimodalModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.multimodalModeAuto') },
   { value: 'force_on', label: t('admin.accounts.openai.multimodalModeForceOn') },
   { value: 'force_off', label: t('admin.accounts.openai.multimodalModeForceOff') }
+])
+
+const anthropicCountTokensFallbackOptions = computed(() => [
+  {
+    value: 'off' as AnthropicCountTokensFallbackMode,
+    label: t('admin.accounts.anthropic.countTokensRateLimitFallbackOff')
+  },
+  {
+    value: 'local_estimate' as AnthropicCountTokensFallbackMode,
+    label: t('admin.accounts.anthropic.countTokensRateLimitFallbackLocalEstimate')
+  },
+  {
+    value: 'return_404' as AnthropicCountTokensFallbackMode,
+    label: t('admin.accounts.anthropic.countTokensRateLimitFallbackReturn404')
+  },
+  {
+    value: 'local_only' as AnthropicCountTokensFallbackMode,
+    label: t('admin.accounts.anthropic.countTokensRateLimitFallbackLocalOnly')
+  }
 ])
 </script>
