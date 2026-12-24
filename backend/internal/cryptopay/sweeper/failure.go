@@ -200,6 +200,10 @@ const (
 	reasonGasBroadcastUnconfirmed = "gas broadcast awaiting rpc confirmation"
 	reasonPreFundedGasReady       = "gas top-up confirmed; awaiting sweep threshold"
 	preFundGasPrefix              = "gas_prefund: "
+	// ReasonLegacySweepDeferred is recorded on a non-persistent pending entry
+	// when a Mode 3 forwarder-only sweep intentionally skips a legacy HD EOA or
+	// Solana address because the Shamir signer vault is sealed.
+	ReasonLegacySweepDeferred = "signer locked; legacy sweep deferred"
 )
 
 // Waiting reports a pending job that only waits for the chain: its own
@@ -213,16 +217,27 @@ func (e SweepEntry) Waiting() bool {
 	return reason == reasonAwaitingReceipt || reason == reasonAwaitingGasPayer || reason == reasonPreFundedGasReady
 }
 
+// IsLegacySignerLocked reports a pending Mode 1 / Solana entry intentionally
+// deferred because the sweep is running in Mode 3 forwarder-only mode while the
+// Shamir signer vault is locked.
+func (e SweepEntry) IsLegacySignerLocked() bool {
+	if e.Status != "pending" {
+		return false
+	}
+	return rpc.SafeRecordedError(e.Error) == ReasonLegacySweepDeferred
+}
+
 // NeedsAttention reports whether an entry is something an operator should look
 // at: a failed or manual-review job, or a pending job that carries a reason
-// other than an ordinary wait for the chain.
+// other than an ordinary wait for the chain or an intentional forwarder-only
+// legacy deferral.
 func (e SweepEntry) NeedsAttention() bool {
 	switch e.Status {
 	case "failed", "manual_review":
 		return true
 	case "pending":
 		reason := strings.TrimPrefix(rpc.SafeRecordedError(e.Error), preFundGasPrefix)
-		return reason != "" && !e.Waiting()
+		return reason != "" && !e.Waiting() && !e.IsLegacySignerLocked()
 	}
 	return false
 }

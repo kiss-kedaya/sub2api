@@ -136,21 +136,24 @@ func TestPostgresSweepFailureBatchIsAtomicAndPreservesCooldownAndRetryLease(t *t
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT count(*) FROM settings`).Scan(&count))
 	require.Zero(t, count, "a failed batch must not silently preserve only its first tasks")
 	for _, test := range []struct {
-		name string
-		old  sweepFailureAlert
-		want bool
+		name  string
+		old   sweepFailureAlert
+		event sweepFailureEvent
+		want  bool
 	}{
-		{name: "recent success", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", LastSentAt: now.Unix()}},
-		{name: "expired cooldown", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", LastSentAt: now.Add(-sweepAlertCooldown).Unix()}, want: true},
-		{name: "pending retry lease", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", Pending: true, NextAttemptAt: now.Add(time.Minute).Unix(), DeliveryToken: "existing claim"}, want: true},
-		{name: "changed failure", old: sweepFailureAlert{Version: 1, Fingerprint: "different cause", LastSentAt: now.Unix()}, want: true},
+		{name: "recent success", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", LastSentAt: now.Unix()}, event: event},
+		{name: "expired cooldown", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", LastSentAt: now.Add(-sweepAlertCooldown).Unix()}, event: event, want: true},
+		{name: "custom longer cooldown suppresses within window", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", LastSentAt: now.Add(-time.Hour).Unix()}, event: sweepFailureEvent{key: event.key, fingerprint: "cause", title: legacyLockedAlertTitle, body: "fixed metadata", cooldownSeconds: int64(legacyLockedAlertCooldown / time.Second)}, want: false},
+		{name: "custom longer cooldown allows after window", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", LastSentAt: now.Add(-legacyLockedAlertCooldown).Unix()}, event: sweepFailureEvent{key: event.key, fingerprint: "cause", title: legacyLockedAlertTitle, body: "fixed metadata", cooldownSeconds: int64(legacyLockedAlertCooldown / time.Second)}, want: true},
+		{name: "pending retry lease", old: sweepFailureAlert{Version: 1, Fingerprint: "cause", Pending: true, NextAttemptAt: now.Add(time.Minute).Unix(), DeliveryToken: "existing claim"}, event: event, want: true},
+		{name: "changed failure", old: sweepFailureAlert{Version: 1, Fingerprint: "different cause", LastSentAt: now.Unix()}, event: event, want: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := db.ExecContext(t.Context(), `INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, event.key, encodeSweepAlert(t, test.old))
+			_, err := db.ExecContext(t.Context(), `INSERT INTO settings (key,value) VALUES ($1,$2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, test.event.key, encodeSweepAlert(t, test.old))
 			require.NoError(t, err)
-			require.NoError(t, svc.queueSweepFailureAlerts(t.Context(), []sweepFailureEvent{event}, now))
+			require.NoError(t, svc.queueSweepFailureAlerts(t.Context(), []sweepFailureEvent{test.event}, now))
 			var raw string
-			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT value FROM settings WHERE key=$1`, event.key).Scan(&raw))
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT value FROM settings WHERE key=$1`, test.event.key).Scan(&raw))
 			var state sweepFailureAlert
 			require.NoError(t, json.Unmarshal([]byte(raw), &state))
 			require.Equal(t, test.want, state.Pending)

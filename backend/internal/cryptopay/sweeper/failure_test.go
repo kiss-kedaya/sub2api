@@ -47,14 +47,15 @@ func TestSignerSentinelsKeepTheirTextInRecords(t *testing.T) {
 }
 
 func TestWaitReasonsMatchWhatTheExecutorWritesAndTheSanitiserKeeps(t *testing.T) {
-	for _, reason := range []string{reasonAwaitingReceipt, reasonAwaitingGasPayer} {
+	for _, reason := range []string{reasonAwaitingReceipt, reasonAwaitingGasPayer, ReasonLegacySweepDeferred} {
 		if got := rpc.SafeRecordedError(reason); got != reason {
 			t.Errorf("%q is not kept by the sanitiser: %q", reason, got)
 		}
 	}
 	if reasonAwaitingReceipt != "awaiting canonical receipt and required confirmations" ||
-		reasonAwaitingGasPayer != "awaiting gas payer transaction confirmation" {
-		t.Fatal("the wait reasons are part of the alert and drain contract; change them with rpc.SafeRecordedError")
+		reasonAwaitingGasPayer != "awaiting gas payer transaction confirmation" ||
+		ReasonLegacySweepDeferred != "signer locked; legacy sweep deferred" {
+		t.Fatal("the wait/defer reasons are part of the alert and drain contract; change them with rpc.SafeRecordedError")
 	}
 }
 
@@ -156,27 +157,33 @@ func TestAtStepOnlyDecoratesAndTheInnermostStepWins(t *testing.T) {
 
 func TestNeedsAttention(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		e       SweepEntry
-		want    bool
-		waiting bool
+		name         string
+		e            SweepEntry
+		want         bool
+		waiting      bool
+		legacyLocked bool
 	}{
-		{"swept", SweepEntry{Status: "swept"}, false, false},
-		{"failed", SweepEntry{Status: "failed"}, true, false},
-		{"manual review without a reason", SweepEntry{Status: "manual_review"}, true, false},
-		{"pending without a reason", SweepEntry{Status: "pending"}, false, false},
-		{"pending on confirmations", SweepEntry{Status: "pending", Error: reasonAwaitingReceipt}, false, true},
-		{"pending on the gas payer", SweepEntry{Status: "pending", Error: reasonAwaitingGasPayer}, false, true},
-		{"pending on an RPC error", SweepEntry{Status: "pending", Error: "RPC connection failed"}, true, false},
-		{"pending on a gas wait the operator must fix", SweepEntry{Status: "pending", Error: errGasPayerUnderfunded.Error()}, true, false},
-		{"planned (dry run)", SweepEntry{Status: "planned", Error: "x"}, false, false},
-		{"a wait reason on a failed row is still a failure", SweepEntry{Status: "failed", Error: reasonAwaitingReceipt}, true, false},
+		{"swept", SweepEntry{Status: "swept"}, false, false, false},
+		{"failed", SweepEntry{Status: "failed"}, true, false, false},
+		{"manual review without a reason", SweepEntry{Status: "manual_review"}, true, false, false},
+		{"pending without a reason", SweepEntry{Status: "pending"}, false, false, false},
+		{"pending on confirmations", SweepEntry{Status: "pending", Error: reasonAwaitingReceipt}, false, true, false},
+		{"pending on the gas payer", SweepEntry{Status: "pending", Error: reasonAwaitingGasPayer}, false, true, false},
+		{"pending legacy deferred while signer locked", SweepEntry{Status: "pending", Error: ReasonLegacySweepDeferred}, false, false, true},
+		{"pending on an RPC error", SweepEntry{Status: "pending", Error: "RPC connection failed"}, true, false, false},
+		{"pending on a gas wait the operator must fix", SweepEntry{Status: "pending", Error: errGasPayerUnderfunded.Error()}, true, false, false},
+		{"planned (dry run)", SweepEntry{Status: "planned", Error: "x"}, false, false, false},
+		{"a wait reason on a failed row is still a failure", SweepEntry{Status: "failed", Error: reasonAwaitingReceipt}, true, false, false},
+		{"a legacy deferred reason on a failed row is still a failure", SweepEntry{Status: "failed", Error: ReasonLegacySweepDeferred}, true, false, false},
 	} {
 		if got := tc.e.NeedsAttention(); got != tc.want {
 			t.Errorf("%s: NeedsAttention = %v, want %v", tc.name, got, tc.want)
 		}
 		if got := tc.e.Waiting(); got != tc.waiting {
 			t.Errorf("%s: Waiting = %v, want %v", tc.name, got, tc.waiting)
+		}
+		if got := tc.e.IsLegacySignerLocked(); got != tc.legacyLocked {
+			t.Errorf("%s: IsLegacySignerLocked = %v, want %v", tc.name, got, tc.legacyLocked)
 		}
 	}
 }

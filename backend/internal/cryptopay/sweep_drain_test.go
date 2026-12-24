@@ -665,3 +665,59 @@ func TestDrainSummaryIsBoundedAndDeduplicated(t *testing.T) {
 		require.NotContains(t, text, "0x")
 	})
 }
+
+type staticPassRunner struct {
+	passes int
+	fn     func(round int) (*sweeper.Summary, error)
+}
+
+func (r *staticPassRunner) ResetRetryableFailures(context.Context, int) (int, error) { return 0, nil }
+func (r *staticPassRunner) RunManualAndWait(_ context.Context, _ bool) (*sweeper.Summary, error) {
+	r.passes++
+	return r.fn(r.passes)
+}
+
+func TestDrainExitsCleanlyOnLegacySignerLockedEntriesWithoutCountingFailure(t *testing.T) {
+	legacyEntries := []sweeper.SweepEntry{
+		{Chain: "bsc", Address: "0x1111111111111111111111111111111111111111", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "solana", Address: "AAsoFCfixtureLegacyAddress", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+	}
+	runner := &staticPassRunner{
+		fn: func(_ int) (*sweeper.Summary, error) {
+			s := &sweeper.Summary{Planned: len(legacyEntries)}
+			for _, e := range legacyEntries {
+				s.Add(e)
+			}
+			return s, nil
+		},
+	}
+	summary, err := drainManualSweep(t.Context(), runner, noPause())
+	require.NoError(t, err)
+	require.Equal(t, 1, runner.passes, "only legacy-locked entries should stop immediately without stalling retries")
+	require.Zero(t, summary.Failed, "deferred legacy entries must not be reported as failed")
+	require.Equal(t, 2, summary.Pending)
+	require.Empty(t, summary.Failures)
+
+	// When a Mode 3 forwarder sweeps in round 1 and only legacy entries remain
+	// in round 2, the drain finishes cleanly in 2 passes with 0 failures.
+	mixed := &staticPassRunner{
+		fn: func(round int) (*sweeper.Summary, error) {
+			s := &sweeper.Summary{Planned: len(legacyEntries)}
+			if round == 1 {
+				s.Planned++
+				s.Advanced = 1
+				s.Add(sweeper.SweepEntry{JobID: 99, Chain: "bsc", Address: "0x2222222222222222222222222222222222222222", Token: "USDT", Status: "swept"})
+			}
+			for _, e := range legacyEntries {
+				s.Add(e)
+			}
+			return s, nil
+		},
+	}
+	mixedSummary, err := drainManualSweep(t.Context(), mixed, noPause())
+	require.NoError(t, err)
+	require.Equal(t, 2, mixed.passes)
+	require.Equal(t, 1, mixedSummary.Swept)
+	require.Zero(t, mixedSummary.Failed)
+	require.Equal(t, 2, mixedSummary.Pending)
+}
