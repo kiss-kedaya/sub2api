@@ -254,6 +254,7 @@ export function useSettingsViewState() {
   const saving = ref(false);
   const loadedSettingsSnapshot = ref<Record<string, unknown>>({});
   const loadedSettingsPayload = ref<Record<string, unknown>>({});
+  const loadedFieldSignatures = ref<Record<string, string>>(Object.create(null) as Record<string, string>);
   const testingSmtp = ref(false);
   const smtpRelayItems = ref<SmtpRelayFormItem[]>([]);
   const smtpRelayStatuses = ref<import("@/api/admin/settings").SmtpRelayStatus[]>([]);
@@ -2722,15 +2723,26 @@ export function useSettingsViewState() {
       count += 1;
     }
     const currentPayload = buildSettingsPayload();
+    const baselineSignatures = loadedFieldSignatures.value;
     for (const [key, value] of Object.entries(currentPayload)) {
       if (
         stableSettingsValue(value) !==
-        stableSettingsValue(loadedSettingsPayload.value[key])
+        (baselineSignatures[key] ?? "undefined")
       ) {
         count += 1;
       }
     }
     return count;
+  }
+
+  function syncLoadedSettingsBaseline(payload: UpdateSettingsRequest): void {
+    const baseline = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
+    loadedSettingsPayload.value = baseline;
+    const signatures = Object.create(null) as Record<string, string>;
+    for (const [key, value] of Object.entries(baseline)) {
+      signatures[key] = stableSettingsValue(value);
+    }
+    loadedFieldSignatures.value = signatures;
   }
 
   function hasUnsavedSettingsEdits(): boolean {
@@ -2747,9 +2759,7 @@ export function useSettingsViewState() {
     tablePageSizeOptionsInput.value = loadedTablePageSizeOptionsInput.value;
     registrationEmailSuffixWhitelistDraft.value = "";
     form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
-    loadedSettingsPayload.value = JSON.parse(
-      JSON.stringify(buildSettingsPayload()),
-    ) as Record<string, unknown>;
+    syncLoadedSettingsBaseline(buildSettingsPayload());
   }
 
   async function loadSettings(silent = false) {
@@ -2776,7 +2786,7 @@ export function useSettingsViewState() {
       // (before awaiting loadWebSearchConfig), so edits made while loadWebSearchConfig
       // is pending are never absorbed into loadedSettingsPayload or dropped on save.
       form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
-      loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+      syncLoadedSettingsBaseline(buildSettingsPayload());
       hasHydratedSettings.value = true;
 
       // Load web search emulation config separately
@@ -3542,10 +3552,11 @@ export function useSettingsViewState() {
       }
       form.payment_auto_refund_max_amount = normalizedAutoRefundMaxAmount;
       const payload = buildSettingsPayload();
+      const baselineSignatures = loadedFieldSignatures.value;
 
       const changedPayload = Object.fromEntries(
         Object.entries(payload).filter(([key, value]) =>
-          stableSettingsValue(value) !== stableSettingsValue(loadedSettingsPayload.value[key]),
+          stableSettingsValue(value) !== (baselineSignatures[key] ?? "undefined"),
         ),
       ) as UpdateSettingsRequest;
       const hasSettingsChanges = Object.keys(changedPayload).length > 0;
@@ -3644,7 +3655,7 @@ export function useSettingsViewState() {
       // failed save can be retried with the same diff instead of sending nothing.
       if (hasSettingsChanges) {
         loadedSettingsSnapshot.value = { ...loadedSettingsSnapshot.value, ...updated };
-        loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+        syncLoadedSettingsBaseline(buildSettingsPayload());
         invalidateViewCache("admin:settings");
       }
 
@@ -4936,7 +4947,7 @@ export function useSettingsViewState() {
   if (cachedInitialSettings) {
     applySettingsToForm(cachedInitialSettings);
     form.login_agreement_documents = normalizeLoginAgreementDocumentsForSave();
-    loadedSettingsPayload.value = JSON.parse(JSON.stringify(buildSettingsPayload())) as Record<string, unknown>;
+    syncLoadedSettingsBaseline(buildSettingsPayload());
     hasHydratedSettings.value = true;
     loading.value = false;
   }

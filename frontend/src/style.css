@@ -125,10 +125,32 @@ html[data-theme-switching]::view-transition {
 }
 
 /* Elements land on their new colours at once; the fade above is the only thing that animates, so there is no
-   second, per-element colour transition to recalculate styles on every frame underneath it. */
-html[data-theme-switching] *,
-html[data-theme-switching] *::before,
-html[data-theme-switching] *::after {
+   second, per-element colour transition to recalculate styles on every frame underneath it.
+   Scope to elements and pseudo-elements that actually declare transitions instead of `*` so toggling
+   data-theme-switching does not invalidate thousands of inert DOM nodes on the tail frame. */
+html[data-theme-switching] :where(
+  button,
+  a,
+  input,
+  textarea,
+  select,
+  [role='button'],
+  [role='switch'],
+  [role='checkbox'],
+  [role='tab'],
+  [class*='transition'],
+  .console-signal,
+  .console-frame,
+  .console-sidebar,
+  .console-topbar,
+  .signal-main,
+  .bg-default,
+  .bg-elevated,
+  [data-slot='content']
+),
+html[data-theme-switching] .header-balance::after,
+html[data-theme-switching] .sidebar-balance-card::after,
+html[data-theme-switching] [data-slot='link']::before {
   transition: none !important;
 }
 

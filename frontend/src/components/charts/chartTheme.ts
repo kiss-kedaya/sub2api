@@ -141,21 +141,42 @@ function readSiteThemeCss(): string {
 
 // One observer & one shared computed theme for all mounted charts: dark-mode toggles and
 // Appearance changes bump the version only when `.dark` or `#site-theme-vars` actually changes.
+const RESOLVED_THEME_CACHE_MAX = 8
+const resolvedThemeCache = new Map<string, ChartTheme>()
+
 const themeVersion = ref(0)
 let users = 0
 let observer: MutationObserver | null = null
 let lastDark: boolean | null = null
 let lastThemeCss: string | null = null
 
+/** Clear cached resolved themes (used by specs to test cold resolution deterministically). */
+export function clearChartThemeCache(): void {
+  resolvedThemeCache.clear()
+  lastDark = null
+  lastThemeCss = null
+  themeVersion.value++
+}
+
 function resolveTheme(): ChartTheme {
   const dark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  const siteThemeCss = readSiteThemeCss()
   lastDark = dark
-  lastThemeCss = readSiteThemeCss()
+  lastThemeCss = siteThemeCss
 
   if (!isRenderingEngine()) {
     const read = (t: Token) => (dark ? t.dark : t.light)
     const entries = Object.entries(TOKENS).map(([key, t]) => [key, read(t)])
     return { ...(Object.fromEntries(entries) as { [K in keyof typeof TOKENS]: string }), categorical: CATEGORICAL.map(read) }
+  }
+
+  const cacheKey = `${dark ? '1' : '0'}:${siteThemeCss}`
+  const cached = resolvedThemeCache.get(cacheKey)
+  if (cached) {
+    // Refresh insertion order for bounded LRU eviction.
+    resolvedThemeCache.delete(cacheKey)
+    resolvedThemeCache.set(cacheKey, cached)
+    return cached
   }
 
   const probes = ensureProbes()
@@ -172,7 +193,16 @@ function resolveTheme(): ChartTheme {
   }
 
   const entries = Object.entries(TOKENS).map(([key, t]) => [key, read(t)])
-  return { ...(Object.fromEntries(entries) as { [K in keyof typeof TOKENS]: string }), categorical: CATEGORICAL.map(read) }
+  const resolved: ChartTheme = {
+    ...(Object.fromEntries(entries) as { [K in keyof typeof TOKENS]: string }),
+    categorical: CATEGORICAL.map(read)
+  }
+  if (resolvedThemeCache.size >= RESOLVED_THEME_CACHE_MAX) {
+    const oldest = resolvedThemeCache.keys().next().value
+    if (oldest !== undefined) resolvedThemeCache.delete(oldest)
+  }
+  resolvedThemeCache.set(cacheKey, resolved)
+  return resolved
 }
 
 const sharedChartTheme: ComputedRef<ChartTheme> = computed(() => {
