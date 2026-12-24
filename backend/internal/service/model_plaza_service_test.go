@@ -1565,11 +1565,11 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 	dsCNYModels := plazaModelsByName(gCNY.Models)
 	flashCNY := dsCNYModels["deepseek-v4.1-flash"]
 	require.Equal(t, PricingCurrencyCNY, flashCNY.PricingCurrency)
-	require.InDelta(t, 2.0e-6, *flashCNY.Pricing.InputPrice, 1e-12)
-	require.InDelta(t, 8.0e-6, *flashCNY.Pricing.OutputPrice, 1e-12)
+	require.InDelta(t, 1.0e-6, *flashCNY.Pricing.InputPrice, 1e-12)
+	require.InDelta(t, 4.0e-6, *flashCNY.Pricing.OutputPrice, 1e-12)
 	require.NotNil(t, flashCNY.OfficialPricing)
 	require.Equal(t, PricingCurrencyCNY, flashCNY.OfficialPricing.PricingCurrency)
-	require.InDelta(t, 2.0e-6, *flashCNY.OfficialPricing.InputPrice, 1e-12)
+	require.InDelta(t, 1.0e-6, *flashCNY.OfficialPricing.InputPrice, 1e-12)
 	// DeepSeek tools in a 1:1 CNY DeepSeek group also display CNY.
 	ttsCNY := dsCNYModels[DeepSeekToolsLabelTTS]
 	require.Equal(t, PricingCurrencyCNY, ttsCNY.PricingCurrency)
@@ -1583,7 +1583,7 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 		models := plazaModelsByName(gUSD.Models)
 		flashUSD := models["deepseek-v4.1-flash"]
 		require.Equal(t, PricingCurrencyUSD, flashUSD.PricingCurrency)
-		require.InDelta(t, ConvertCNYAmountToBalance(2.0e-6, 7.14), *flashUSD.Pricing.InputPrice, 1e-12)
+		require.InDelta(t, ConvertCNYAmountToBalance(1.0e-6, 7.14), *flashUSD.Pricing.InputPrice, 1e-12)
 		require.NotNil(t, flashUSD.OfficialPricing)
 		require.Equal(t, PricingCurrencyUSD, flashUSD.OfficialPricing.PricingCurrency)
 		require.Equal(t, PricingCurrencyUSD, models[DeepSeekToolsLabelTTS].PricingCurrency)
@@ -1613,7 +1613,7 @@ func TestModelPlazaService_DomesticCNYDirectPricingCurrency(t *testing.T) {
 	require.Equal(t, PricingCurrencyCNY, gSub.PricingCurrency)
 	subModels := plazaModelsByName(gSub.Models)
 	require.Equal(t, PricingCurrencyCNY, subModels["deepseek-v4.1-flash"].PricingCurrency)
-	require.InDelta(t, 2.0e-6, *subModels["deepseek-v4.1-flash"].Pricing.InputPrice, 1e-12)
+	require.InDelta(t, 1.0e-6, *subModels["deepseek-v4.1-flash"].Pricing.InputPrice, 1e-12)
 
 	// 6. Legacy 7.14 DeepSeek channel with single per-rule cny_exchange_rate=1 override:
 	// only that model is CNY; all 5 DeepSeek tool entries and group currency remain USD.
