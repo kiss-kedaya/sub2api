@@ -24,7 +24,7 @@ This repository is [kiss-kedaya/sub2api](https://github.com/kiss-kedaya/sub2api)
 Compared with upstream, this tree is maintained around production gateway, billing, payment, and security workflows:
 
 - **Smart multi-group routing** — one API key can bind multiple groups; the router ranks eligible groups by composite health, cache hit rate, TTFT, rate multiplier, and group order with 1-hour sticky group binding, skipping incompatible protocols instead of forcing cross-protocol failover.
-- **Built-in payments, invoicing & on-chain crypto wallet** — supports EasyPay (including relative `payurl`/`qrcode`), Alipay Direct, WeChat Pay Direct (APIv3), Stripe, Airwallex, EPUSDT, electronic invoicing, multi-partial refund/rebate atomicity, and a built-in on-chain crypto deposit & sweep wallet (HD deposit addresses + dedicated gas wallet stored in an AES-256-GCM vault with optional SLIP-39 / Shamir 2-of-3 signer shards, automated chain scanning, and per-provider fees/multipliers). See [docs/PAYMENT.md](docs/PAYMENT.md) and [docs/PAYMENT_CN.md](docs/PAYMENT_CN.md).
+- **Built-in payments, invoicing & on-chain crypto wallet** — supports EasyPay (including relative `payurl`/`qrcode`), Alipay Direct, WeChat Pay Direct (APIv3), Stripe, Airwallex, EPUSDT, electronic invoicing, multi-partial refund/rebate atomicity, and a built-in on-chain crypto deposit & sweep wallet (Mode 1 HD EOA with AES-256-GCM vault and optional SLIP-39 / Shamir 2-of-3 signer shards, Mode 2 shared-address checkout, and optional **Mode 3 keyless EVM CREATE2 forwarder auto-sweep** that sweeps 24/7 with gas-only signing while hardcoding `immutable TREASURY` in bytecode). See [docs/PAYMENT.md](docs/PAYMENT.md), [Mode 3 Guide](docs/CRYPTO_MODE3_FORWARDER.md) ([中文](docs/CRYPTO_MODE3_FORWARDER_CN.md)), and [contracts/evm-forwarder/](contracts/evm-forwarder/).
 - **Multi-tenant white-label subsites & teams** — custom CNAME domains with zero-trace white-label isolation, self-operated accounts/groups, per-subsite pricing and custom group sort order, bonus wallets, subsite invoicing, USDT/Alipay owner withdrawals, and shared team wallets/API keys.
 - **Multi-provider billing & Model Plaza** — supports Anthropic (OAuth / Setup Token / API Key), OpenAI (API Key / OAuth, Fast/UltraFast tier multipliers, long-context pricing), Gemini, Antigravity, Grok, and DeepSeek (including `/v1/tools/{search,fetch,ocr,asr,tts}` per-call tool billing and independent tool multipliers), plus per-call/per-second video pricing, zero-output upstream billing diagnostics with configurable per-account cancel policies (`bill_after_accepted` / `waive_always` / `bill_always`), and a Model Plaza price catalog.
 - **Security & access control** — TOTP and Passkey (WebAuthn) 2FA, 5-minute 2FA grants, step-up verification for sensitive admin actions, scoped admin API keys (`adm_sc_`, [docs/admin-api-keys.md](docs/admin-api-keys.md)), personal API keys (`uak_`), at-rest AES-256-GCM credential sealing, automatic upstream vendor-promo error redaction, configurable API key creation verification and browser-side secret sealing, 14-day sliding refresh sessions, audit logging, IP risk controls, and `GET /v1/sub2api/account` self-service balance/usage lookup.
@@ -74,6 +74,7 @@ sub2api/
 ├── frontend/                # Vite SPA with Nuxt UI components
 │   ├── src/                 # Vue views, stores, router and API clients
 │   └── scripts/             # frontend manifest and verification tools
+├── contracts/evm-forwarder/ # EVM Mode 3 CREATE2 keyless forwarder contracts, deploy scripts & tests
 ├── deploy/                  # systemd, Docker, install and SPA proxy templates
 └── docs/                    # payment, composite groups, operators, release notes
 ```
@@ -191,6 +192,23 @@ Without this, Nginx drops headers such as `session_id` and sticky routing breaks
 ## Simple mode
 
 `RUN_MODE=simple` hides SaaS billing UI. In production also set `SIMPLE_MODE_CONFIRM=true`.
+
+## Crypto Deposit Mode 3 (Keyless CREATE2 Auto-Sweep)
+
+An optional EVM deposit & sweep architecture (default OFF; leaves Mode 1 HD EOA, Mode 2 shared-address checkout, and Solana intact). Each user receives a keyless, zero-storage deterministic `CREATE2` minimalist forwarder contract (identical address across enabled EVM chains) swept 24/7 by a gas-only `Operator` — **even a full server and database compromise cannot steal user funds**.
+
+- **Core roles & separation of duties**:
+  - **`TREASURY` (Cold / Multisig Vault)**: Sole payout destination permanently hardcoded as `immutable` in both Hub and every child receiver bytecode, with independent `onlyOwnerOrTreasury` co-rescue even if paused.
+  - **`OWNER` (Cold Admin Wallet, separate from `TREASURY`)**: Controls only `setOperator`, `setTokenAllowed`, `pause`, two-step ownership transfer, and emergency rescues; cannot redirect funds away from `TREASURY`.
+  - **`KedayaDepositHub` (Controller & Factory)**: Deployed at the exact same address across enabled EVM chains; enforces operator & token allowlist rules and counterfactually deploys `KedayaDepositReceiver` via `CREATE2` on first non-zero sweep (zero `delegatecall`, `~60 gas` `receive()`, no recipient argument in `flush*`).
+  - **`Operator` (Gas-Only Hot EOA via `CRYPTO_FORWARDER_OPERATOR_KEY`)**: Isolated on the crypto worker process with minimal native gas balance only and zero custody over deposits.
+- **Defense in depth**: Keyless child contracts + bytecode `immutable TREASURY` + process-level `CRYPTO_FORWARDER_PIN_*` pinning against DB tampering + `$1.00` hard dust floor and gas-ratio / daily-tx circuit breakers.
+- **Quick deploy flow**: Prepare cold `TREASURY` / cold `OWNER` / hot `Operator` -> `forge build && forge test -vvv` -> deploy `script/Deploy.s.sol` across chains (pinning `EXPECTED_HUB_ADDRESS` on chains 2..N) -> run `setOperator` & `setTokenAllowed` from `OWNER` -> set `CRYPTO_FORWARDER_PIN_*` on all nodes and `CRYPTO_FORWARDER_OPERATOR_KEY` on the crypto worker -> enable Mode 3, run an isolated smoke-salt test, and verify on Sourcify.
+
+Full handbook, security FAQ (including block-explorer creator attribution & cold-treasury rotation), and contract reference:
+- English Guide: [docs/CRYPTO_MODE3_FORWARDER.md](docs/CRYPTO_MODE3_FORWARDER.md)
+- 中文实战手册: [docs/CRYPTO_MODE3_FORWARDER_CN.md](docs/CRYPTO_MODE3_FORWARDER_CN.md)
+- Contracts & ABI: [contracts/evm-forwarder/](contracts/evm-forwarder/) ([contracts/evm-forwarder/README.md](contracts/evm-forwarder/README.md))
 
 ## License
 

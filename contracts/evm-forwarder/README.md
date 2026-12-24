@@ -1,5 +1,7 @@
 # Kedaya EVM CREATE2 Deposit Forwarder (`contracts/evm-forwarder`)
 
+> **Deployment & Operations Handbook**: [中文手把手教程 (`docs/CRYPTO_MODE3_FORWARDER_CN.md`)](../../docs/CRYPTO_MODE3_FORWARDER_CN.md) | [English Deployment & Operations Guide (`docs/CRYPTO_MODE3_FORWARDER.md`)](../../docs/CRYPTO_MODE3_FORWARDER.md)
+
 Minimal, non-upgradeable CREATE2 counterfactual deposit forwarder hub (**Mode 3**, opt-in, default OFF — does NOT replace Mode 1 HD EOA or Mode 2 Shared Address). Live chain alignment: **BSC, Ethereum, Polygon, Plasma** deploy the Hub contract; **Solana** stays on its existing Vault/multisig path (Arbitrum, Base, XLayer remain optionally supported in contract/backend compatibility).
 
 ## Why This Architecture
