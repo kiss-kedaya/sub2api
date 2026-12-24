@@ -270,9 +270,20 @@ func (p *Planner) BuildPlan(ctx context.Context) (*Plan, error) {
 	// gas reserve) may be swept.
 	sortNativeLast(plan.Entries)
 	if plan.TotalUSD < p.config.GlobalThreshold {
-		// Below the global trigger: report the would-be plan but mark it
-		// empty so nothing executes.
-		plan.Entries = nil
+		// Mode 1 HD EOA sweeps wait for the global trigger to amortize gas top-ups,
+		// while Mode 3 CREATE2 forwarder entries are independently gated by their
+		// per-address >= $1.00 floor, 25% gas profitability cap, cooldown, and 24h cap.
+		kept := plan.Entries[:0]
+		for _, entry := range plan.Entries {
+			if entry.AddressKind == "create2_forwarder" {
+				kept = append(kept, entry)
+			}
+		}
+		if len(kept) == 0 {
+			plan.Entries = nil
+		} else {
+			plan.Entries = kept
+		}
 	}
 	return plan, nil
 }
