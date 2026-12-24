@@ -825,7 +825,7 @@ func (e *Executor) sweepOne(ctx context.Context, entry PlanEntry, dryRun bool) (
 	if !isForwarder && e.forwarderOnly {
 		// Vault is locked in forwarder-only mode: leave legacy HD EOA / Solana untouched.
 		out.Status = "pending"
-		out.Error = "signer locked; legacy sweep deferred"
+		out.Error = ReasonLegacySweepDeferred
 		return out, nil
 	}
 	dest := e.destinationForChain(entry.Chain)

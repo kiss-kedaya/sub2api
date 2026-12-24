@@ -120,7 +120,7 @@ func TestSweepFailureBatchPersistsAllDistinctTasksInOneOrderedStatement(t *testi
 			}
 		}
 		return true
-	}}, now.Add(-sweepAlertCooldown).Unix()).WillReturnResult(sqlmock.NewResult(0, 200))
+	}}, now.Unix(), int64(sweepAlertCooldown/time.Second)).WillReturnResult(sqlmock.NewResult(0, 200))
 	require.NoError(t, (&Service{db: db}).queueSweepFailureAlerts(t.Context(), events, now))
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -251,7 +251,7 @@ func TestRealSweepFailureQueuesAndNotifiesWithoutReplacingItsOutcome(t *testing.
 	push := &walletOperationPush{}
 	svc.SetPushNotifier(push)
 	event := sweepFailureEvents(nil, errors.New("cryptopay is disabled"))[0]
-	mock.ExpectExec("INSERT INTO settings").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec("INSERT INTO settings").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectQuery("SELECT key FROM settings").WithArgs(sweepAlertPrefix, "crypto.sweep.alert.v1/", sqlmock.AnyArg(), sweepAlertBatch).
 		WillReturnRows(sqlmock.NewRows([]string{"key"}).AddRow(event.key))
 	mock.ExpectQuery("UPDATE settings SET").WithArgs(event.key, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
@@ -301,4 +301,84 @@ func TestPruneResolvedSweepFailureAlertsRespectsReadOnlyMode(t *testing.T) {
 	require.Error(t, err)
 	require.Zero(t, pruned)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSweepFailureAlertsAggregateLegacySignerLockedIntoSingleCalmReminder(t *testing.T) {
+	summary := &sweeper.Summary{Entries: []sweeper.SweepEntry{
+		{Chain: "solana", Address: "fixture-secret-sol-addr", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "polygon", Address: "fixture-secret-poly-addr", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "bsc", Address: "fixture-secret-bsc-addr", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "ethereum", Address: "fixture-secret-eth-addr", Token: "ETH", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+	}}
+	events := sweepFailureEvents(summary, nil)
+	require.Len(t, events, 1, "all deferred Mode 1 / Solana entries must collapse into one consolidated reminder")
+	ev := events[0]
+	require.LessOrEqual(t, len(ev.key), 100)
+	require.Equal(t, legacyLockedAlertTitle, ev.title)
+	require.Equal(t, int64(legacyLockedAlertCooldown/time.Second), ev.cooldownSeconds)
+	require.Contains(t, ev.body, "BSC、Ethereum、Polygon、Solana")
+	require.Contains(t, ev.body, "共 4 笔")
+	require.Contains(t, ev.body, "Mode 3 自动归集正常运行不受影响")
+	require.NotContains(t, ev.body, "归集失败")
+	require.NotContains(t, ev.body, "Payment operation failed")
+	require.NotContains(t, ev.body, "fixture-secret")
+}
+
+func TestSweepFailureAlertsPreserveRealFailuresAndRunErrorsAlongsideLegacyDeferred(t *testing.T) {
+	t.Run("real entry failure plus legacy deferred emits both", func(t *testing.T) {
+		summary := &sweeper.Summary{Entries: []sweeper.SweepEntry{
+			{Chain: "bsc", Address: "0xlegacy", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+			{JobID: 42, Chain: "polygon", Status: "failed", Error: "RPC connection failed"},
+		}}
+		events := sweepFailureEvents(summary, nil)
+		require.Len(t, events, 2)
+		require.Empty(t, events[0].title, "real failure keeps default failure title")
+		require.Zero(t, events[0].cooldownSeconds, "real failure keeps default 30m cooldown")
+		require.Contains(t, events[0].body, "#42")
+		require.Equal(t, legacyLockedAlertTitle, events[1].title)
+		require.Equal(t, int64(legacyLockedAlertCooldown/time.Second), events[1].cooldownSeconds)
+	})
+
+	t.Run("run-level error is never masked by legacy deferred entries", func(t *testing.T) {
+		summary := &sweeper.Summary{Entries: []sweeper.SweepEntry{
+			{Chain: "solana", Address: "sol-legacy", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		}}
+		events := sweepFailureEvents(summary, errors.New("RPC connection failed"))
+		require.Len(t, events, 2)
+		require.Empty(t, events[0].title)
+		require.Contains(t, events[0].body, "归集运行未完成")
+		require.Equal(t, legacyLockedAlertTitle, events[1].title)
+	})
+}
+
+func TestDeliverSweepFailureAlertUsesCustomTitleAndFallsBackForLegacyRows(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		title     string
+		wantTitle string
+	}{
+		{name: "custom reminder title", title: legacyLockedAlertTitle, wantTitle: legacyLockedAlertTitle},
+		{name: "legacy row without title falls back", title: "", wantTitle: defaultSweepAlertTitle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			now := time.Unix(1800000000, 0)
+			key := sweepAlertPrefix + alertDigest(tc.name)
+			svc := &Service{db: db}
+			push := &walletOperationPush{}
+			svc.SetPushNotifier(push)
+			mock.ExpectQuery("UPDATE settings SET").WithArgs(key, sqlmock.AnyArg(), sqlmock.AnyArg(), now.Unix()).
+				WillReturnRows(sqlmock.NewRows([]string{"value"}).AddRow(encodeSweepAlert(t, sweepFailureAlert{
+					Version: 1, Fingerprint: "fp", Title: tc.title, Body: "body", Pending: true,
+				})))
+			mock.ExpectExec("UPDATE settings SET value").WithArgs(key, sqlmock.AnyArg(), sqlmock.AnyArg()).
+				WillReturnResult(sqlmock.NewResult(0, 1))
+			require.NoError(t, svc.deliverSweepFailureAlert(t.Context(), key, now))
+			require.Equal(t, 1, push.calls)
+			require.Equal(t, tc.wantTitle, push.title)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }

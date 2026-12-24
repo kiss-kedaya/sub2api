@@ -737,6 +737,7 @@ func safeRecordedBase(message string) string {
 	// reach the record and the run status as the generic sentence below. A test
 	// in the sweeper package pins every one against its sentinel.
 	case "wallet signer is locked; a recovery shard is required",
+		"signer locked; legacy sweep deferred",
 		"wallet security lock is active; operator review is required",
 		"wallet signing requires an active sweep authorization",
 		"wallet signing is disabled",

@@ -150,6 +150,13 @@ func drainSweepWithProgress(ctx context.Context, run sweepPassRunner, cfg sweepD
 		if pass != nil && perr == nil && pass.Pending == 0 && pass.Planned == 0 && reset == 0 {
 			return d.finish("queue_empty", nil)
 		}
+		// In Mode 3 forwarder-only runs while Shamir Share B is sealed, legacy
+		// HD EOA / Solana balances are intentionally deferred. Once no forwarder
+		// work advanced, waited, or failed, retrying 8s later cannot unlock the
+		// signer and would only waste RPC quota.
+		if pass != nil && perr == nil && !moved && !waiting && !failing && reset == 0 && onlyLegacySignerLocked(pass) {
+			return d.finish("legacy_deferred", nil)
+		}
 		// The run's own context is asked, not the error: an RPC call that timed
 		// out wraps context.DeadlineExceeded too, and that is an ordinary job
 		// failure. When the context is over, that is the reason the drain ends;
@@ -180,6 +187,18 @@ func drainSweepWithProgress(ctx context.Context, run sweepPassRunner, cfg sweepD
 		}
 	}
 	return d.finish("round_cap", nil)
+}
+
+func onlyLegacySignerLocked(pass *sweeper.Summary) bool {
+	if pass == nil || len(pass.Entries) == 0 {
+		return false
+	}
+	for _, e := range pass.Entries {
+		if !e.IsLegacySignerLocked() {
+			return false
+		}
+	}
+	return true
 }
 
 func (d *sweepDrain) progressSnapshot(round, maxRounds int, pass *sweeper.Summary) SweepRunProgress {

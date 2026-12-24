@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay/mode"
@@ -19,39 +21,61 @@ import (
 )
 
 const (
-	sweepAlertPrefix        = "crypto.sweep.alert.v1."
-	sweepAlertCooldown      = 30 * time.Minute
-	sweepAlertRetry         = time.Minute
-	sweepAlertBatch         = 10
-	sweepAlertBudget        = 10 * time.Second
-	sweepAlertAckTime       = 3 * time.Second
-	sweepAlertRetention     = 7 * 24 * time.Hour
-	sweepAlertPruneInterval = time.Hour
-	sweepAlertPruneBatch    = 200
+	sweepAlertPrefix          = "crypto.sweep.alert.v1."
+	sweepAlertCooldown        = 30 * time.Minute
+	legacyLockedAlertCooldown = 12 * time.Hour
+	defaultSweepAlertTitle    = "链上归集失败，请检查"
+	legacyLockedAlertTitle    = "旧地址 / Solana 待解锁归集"
+	sweepAlertRetry           = time.Minute
+	sweepAlertBatch           = 10
+	sweepAlertBudget          = 10 * time.Second
+	sweepAlertAckTime         = 3 * time.Second
+	sweepAlertRetention       = 7 * 24 * time.Hour
+	sweepAlertPruneInterval   = time.Hour
+	sweepAlertPruneBatch      = 200
 )
 
 // One row per task keeps independent failures from replacing each other.
 // The outbox contains fixed, sanitized metadata, never signed bytes, keys,
 // RPC endpoints, addresses or arbitrary upstream/driver error strings.
 type sweepFailureAlert struct {
-	Version       int    `json:"version"`
-	Fingerprint   string `json:"fingerprint"`
-	Body          string `json:"body"`
-	Pending       bool   `json:"pending"`
-	LastSentAt    int64  `json:"last_sent_at"`
-	NextAttemptAt int64  `json:"next_attempt_at"`
-	DeliveryToken string `json:"delivery_token,omitempty"`
+	Version         int    `json:"version"`
+	Fingerprint     string `json:"fingerprint"`
+	Title           string `json:"title,omitempty"`
+	Body            string `json:"body"`
+	CooldownSeconds int64  `json:"cooldown_seconds,omitempty"`
+	Pending         bool   `json:"pending"`
+	LastSentAt      int64  `json:"last_sent_at"`
+	NextAttemptAt   int64  `json:"next_attempt_at"`
+	DeliveryToken   string `json:"delivery_token,omitempty"`
 }
 
-type sweepFailureEvent struct{ key, fingerprint, body string }
+type sweepFailureEvent struct {
+	key, fingerprint, title, body string
+	cooldownSeconds               int64
+}
 
 func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEvent {
 	if summary != nil && summary.DryRun {
 		return nil
 	}
 	var events []sweepFailureEvent
+	legacyChainSet := map[string]struct{}{}
+	legacyCount := 0
 	if summary != nil {
 		for _, entry := range summary.Entries {
+			// Intentional Mode 3 forwarder-only deferrals while Shamir Share B
+			// is locked are aggregated into one low-noise reminder below instead
+			// of spamming scary per-chain failure alerts every 30 minutes.
+			if entry.IsLegacySignerLocked() {
+				chain := "未知链"
+				if KnownChain(entry.Chain) {
+					chain = chainDisplayName(entry.Chain)
+				}
+				legacyChainSet[chain] = struct{}{}
+				legacyCount++
+				continue
+			}
 			// Ordinary confirmation waits are not failures. Pending jobs with
 			// an RPC/signing/persistence error still require an operator alert.
 			if !entry.NeedsAttention() {
@@ -89,6 +113,24 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 		events = append(events, sweepFailureEvent{
 			key: sweepAlertPrefix + alertDigest("run:"+reason), fingerprint: alertDigest(reason),
 			body: "归集运行未完成\n原因：" + reason + "\n请检查后台 Gas 钱包余额和归集记录；本通知不代表资金已转出，请先核对交易结果。",
+		})
+	}
+	if legacyCount > 0 {
+		legacyChains := make([]string, 0, len(legacyChainSet))
+		for chain := range legacyChainSet {
+			legacyChains = append(legacyChains, chain)
+		}
+		sort.Strings(legacyChains)
+		events = append(events, sweepFailureEvent{
+			key:             sweepAlertPrefix + alertDigest("legacy_signer_locked"),
+			fingerprint:     alertDigest("legacy_signer_locked:" + strings.Join(legacyChains, ",") + ":" + strconv.Itoa(legacyCount)),
+			title:           legacyLockedAlertTitle,
+			cooldownSeconds: int64(legacyLockedAlertCooldown / time.Second),
+			body: fmt.Sprintf(
+				"链：%s（共 %d 笔）\n状态：Shamir Share B 未解锁，旧 Mode 1 / Solana 地址已延后归集（Mode 3 自动归集正常运行不受影响）。\n如需归集上述旧址余额，请在后台输入 Share B 手动触发一次归集。",
+				strings.Join(legacyChains, "、"),
+				legacyCount,
+			),
 		})
 	}
 	return events
@@ -142,8 +184,14 @@ func (s *Service) queueSweepFailureAlerts(ctx context.Context, events []sweepFai
 	}
 	items := make([]item, 0, len(byKey))
 	for _, event := range byKey {
-		items = append(items, item{Key: event.key, Value: sweepFailureAlert{Version: 1,
-			Fingerprint: event.fingerprint, Body: event.body, Pending: true}})
+		items = append(items, item{Key: event.key, Value: sweepFailureAlert{
+			Version:         1,
+			Fingerprint:     event.fingerprint,
+			Title:           event.title,
+			Body:            event.body,
+			CooldownSeconds: event.cooldownSeconds,
+			Pending:         true,
+		}})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Key < items[j].Key })
 	encoded, err := json.Marshal(items)
@@ -160,8 +208,8 @@ func (s *Service) queueSweepFailureAlerts(ctx context.Context, events []sweepFai
 		WHERE COALESCE((settings.value::jsonb->>'version')::int,0)<>1
 		OR settings.value::jsonb->>'fingerprint' IS DISTINCT FROM EXCLUDED.value::jsonb->>'fingerprint'
 		OR (COALESCE((settings.value::jsonb->>'pending')::boolean,false)=false
-		AND COALESCE((settings.value::jsonb->>'last_sent_at')::bigint,0)<=$2)`,
-		string(encoded), now.Add(-sweepAlertCooldown).Unix())
+		AND COALESCE((settings.value::jsonb->>'last_sent_at')::bigint,0)<=($2-GREATEST(COALESCE(NULLIF((EXCLUDED.value::jsonb->>'cooldown_seconds')::bigint,0),$3),$3)))`,
+		string(encoded), now.Unix(), int64(sweepAlertCooldown/time.Second))
 	return err
 }
 
@@ -253,7 +301,11 @@ func (s *Service) deliverSweepFailureAlert(ctx context.Context, key string, now 
 	if json.Unmarshal([]byte(raw), &state) != nil || state.Version != 1 {
 		return errors.New("invalid sweep notification state")
 	}
-	sendErr := push.PushToAdmins(workCtx, "链上归集失败，请检查", state.Body, "crypto-sweep")
+	title := strings.TrimSpace(state.Title)
+	if title == "" {
+		title = defaultSweepAlertTitle
+	}
+	sendErr := push.PushToAdmins(workCtx, title, state.Body, "crypto-sweep")
 	state.DeliveryToken = ""
 	if sendErr == nil {
 		state.Pending, state.LastSentAt, state.NextAttemptAt = false, now.Unix(), 0

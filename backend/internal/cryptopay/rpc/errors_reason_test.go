@@ -86,6 +86,7 @@ func TestRecordedErrorsKeepTheirReasonAndNothingElse(t *testing.T) {
 		`chain "bsc" is outside the requested sweep scope`,
 		"RPC node rejected request (code -32000): nonce too low",
 		"signed transaction fee does not match request",
+		"signer locked; legacy sweep deferred",
 		"current credited balance is below the per-address sweep minimum (gave up after 25 attempts)",
 		"RPC node rejected request (code -32000): replacement transaction underpriced (gave up after 3 attempts)",
 		"Payment operation failed; reconcile transaction status before retrying (gave up after 25 attempts)",
