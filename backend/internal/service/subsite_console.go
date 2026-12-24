@@ -1284,7 +1284,9 @@ func (s *SubsiteConsoleService) GetOwnerGroupAvailableModels(ctx context.Context
 }
 
 // GetOwnerGroupAvailableModelsWithChannel enriches group model candidates with
-// active main-site channel supported models when channelSvc is available.
+// active channel supported models when channelSvc is available. It supports both
+// authorized main-site distributable groups and the subsite owner's own active
+// self-operated groups.
 func (s *SubsiteConsoleService) GetOwnerGroupAvailableModelsWithChannel(ctx context.Context, subsite *Subsite, groupID int64, channelSvc *ChannelService) ([]string, error) {
 	if s.repo() == nil || subsite == nil {
 		return nil, ErrServiceUnavailable
@@ -1300,20 +1302,37 @@ func (s *SubsiteConsoleService) GetOwnerGroupAvailableModelsWithChannel(ctx cont
 			break
 		}
 	}
-	if target == nil {
-		return nil, ErrSubsiteGroupNotDistributable
-	}
 
-	platform := strings.TrimSpace(target.Platform)
-	var group *Group
-	if s.schedulerSnapshot != nil {
-		if g, gErr := s.schedulerSnapshot.GetGroupByIDLite(ctx, groupID); gErr == nil && g != nil {
-			group = g
+	var (
+		platform       string
+		group          *Group
+		isSelfOperated bool
+	)
+	if target != nil {
+		platform = strings.TrimSpace(target.Platform)
+		if s.schedulerSnapshot != nil {
+			if g, gErr := s.schedulerSnapshot.GetGroupByIDLite(ctx, groupID); gErr == nil && g != nil {
+				group = g
+			}
 		}
-	}
-	if group == nil && s.groupRepo != nil {
-		if g, gErr := s.groupRepo.GetByIDLite(ctx, groupID); gErr == nil && g != nil {
-			group = g
+		if group == nil && s.groupRepo != nil {
+			if g, gErr := s.groupRepo.GetByIDLite(ctx, groupID); gErr == nil && g != nil {
+				group = g
+			}
+		}
+	} else {
+		// Fallback for the subsite owner's own active self-operated group.
+		// Query groupRepo directly (rather than schedulerSnapshot) so ownership and status are authoritative.
+		if s.groupRepo != nil {
+			if g, gErr := s.groupRepo.GetByIDLite(ctx, groupID); gErr == nil && g != nil &&
+				g.Status == StatusActive && g.SubsiteID != nil && *g.SubsiteID == subsite.ID {
+				group = g
+				platform = strings.TrimSpace(g.Platform)
+				isSelfOperated = true
+			}
+		}
+		if !isSelfOperated {
+			return nil, ErrSubsiteGroupNotDistributable
 		}
 	}
 
@@ -1386,30 +1405,34 @@ func (s *SubsiteConsoleService) GetOwnerGroupAvailableModelsWithChannel(ctx cont
 	}
 
 	if channelSvc != nil {
-		if ch, chErr := channelSvc.GetChannelForGroup(ctx, groupID); chErr == nil && ch != nil && ch.Status == StatusActive && ch.SubsiteID == nil {
-			for _, m := range ch.SupportedModels() {
-				if platform == PlatformComposite {
-					if !isConcreteRequestPlatform(m.Platform) {
-						continue
-					}
-					if len(matchedAccounts) > 0 {
-						if closedModels, isClosed := closedByPlatform[m.Platform]; isClosed {
-							if !channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, closedModels) {
+		if ch, chErr := channelSvc.GetChannelForGroup(ctx, groupID); chErr == nil && ch != nil && ch.Status == StatusActive {
+			channelMatchesScope := (!isSelfOperated && ch.SubsiteID == nil) ||
+				(isSelfOperated && ch.SubsiteID != nil && *ch.SubsiteID == subsite.ID)
+			if channelMatchesScope {
+				for _, m := range ch.SupportedModels() {
+					if platform == PlatformComposite {
+						if !isConcreteRequestPlatform(m.Platform) {
+							continue
+						}
+						if len(matchedAccounts) > 0 {
+							if closedModels, isClosed := closedByPlatform[m.Platform]; isClosed {
+								if !channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, closedModels) {
+									continue
+								}
+							} else if !openPlatforms[m.Platform] {
 								continue
 							}
-						} else if !openPlatforms[m.Platform] {
+						}
+					} else {
+						if m.Platform != platform {
+							continue
+						}
+						if allClosed && !channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, allClosedModels) {
 							continue
 						}
 					}
-				} else {
-					if m.Platform != platform {
-						continue
-					}
-					if allClosed && !channelModelAllowedByClosedAccounts(ch, m.Platform, m.Name, allClosedModels) {
-						continue
-					}
+					add(m.Name)
 				}
-				add(m.Name)
 			}
 		}
 	}

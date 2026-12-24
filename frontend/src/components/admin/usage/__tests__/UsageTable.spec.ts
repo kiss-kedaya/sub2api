@@ -2198,4 +2198,98 @@ describe('UsageTable ghost image_input_cost and zero-output diagnostic gates', (
     expect(wrapper.text()).toContain('deepseek-v4.1-flash')
     wrapper.unmount()
   })
+
+  it('lazy-mounts at most 2 shared table-external UPopovers, toggles on click, allows active trigger outside-events, and clears on data change', async () => {
+    const row1 = {
+      ...baseImageRow,
+      id: 9101,
+      billing_mode: 'token',
+      image_count: 0,
+      input_tokens: 100,
+      output_tokens: 50,
+      total_cost: 0.01,
+      actual_cost: 0.01,
+      request_id: 'lazy-pop-1',
+    }
+    const row2 = {
+      ...row1,
+      id: 9102,
+      input_tokens: 200,
+      output_tokens: 80,
+      total_cost: 0.02,
+      actual_cost: 0.02,
+      request_id: 'lazy-pop-2',
+    }
+    const wrapper = mount(UsageTable, {
+      props: { data: [row1, row2] as never, loading: false, columns: [] },
+      global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+    })
+
+    // Zero UPopovers mounted before any interaction regardless of row count.
+    expect(wrapper.findAllComponents({ name: 'Popover' })).toHaveLength(0)
+
+    const triggers = wrapper.findAll('.group.relative')
+    // Each token row has 2 triggers (token + cost) => 4 triggers for 2 rows.
+    expect(triggers).toHaveLength(4)
+
+    // Click row1 cost trigger -> mounts exactly 1 shared UPopover with reference = row1 cost trigger.
+    const row1CostTrigger = triggers[1]!
+    await row1CostTrigger.trigger('click')
+    await nextTick()
+    let popovers = wrapper.findAllComponents({ name: 'Popover' })
+    expect(popovers).toHaveLength(1)
+    expect(wrapper.find('.usage-cost-tooltip').exists()).toBe(true)
+    expect(popovers[0]!.props('reference')).toBe(row1CostTrigger.element)
+
+    // onPointerDownOutside / onFocusOutside prevent instant close when event targets the active trigger,
+    // while letting outside clicks dismiss normally.
+    const contentCfg = popovers[0]!.props('content') as {
+      onPointerDownOutside: (e: CustomEvent<{ originalEvent: { target: EventTarget } }>) => void
+      onFocusOutside: (e: CustomEvent<{ originalEvent: { target: EventTarget } }>) => void
+    }
+    const insidePointerEvent = new CustomEvent('pointerDownOutside', {
+      cancelable: true,
+      detail: { originalEvent: { target: row1CostTrigger.element } },
+    })
+    contentCfg.onPointerDownOutside(insidePointerEvent)
+    expect(insidePointerEvent.defaultPrevented).toBe(true)
+
+    const outsidePointerEvent = new CustomEvent('pointerDownOutside', {
+      cancelable: true,
+      detail: { originalEvent: { target: document.body } },
+    })
+    contentCfg.onPointerDownOutside(outsidePointerEvent)
+    expect(outsidePointerEvent.defaultPrevented).toBe(false)
+
+    const insideFocusEvent = new CustomEvent('focusOutside', {
+      cancelable: true,
+      detail: { originalEvent: { target: row1CostTrigger.element } },
+    })
+    contentCfg.onFocusOutside(insideFocusEvent)
+    expect(insideFocusEvent.defaultPrevented).toBe(true)
+
+    // Clicking the same trigger toggles closed.
+    await row1CostTrigger.trigger('click')
+    await nextTick()
+    expect(wrapper.find('.usage-cost-tooltip').exists()).toBe(false)
+
+    // Click row2 token trigger -> mounts the 2nd shared UPopover (max 2 total across all rows).
+    const row2TokenTrigger = triggers[2]!
+    await row2TokenTrigger.trigger('click')
+    await nextTick()
+    popovers = wrapper.findAllComponents({ name: 'Popover' })
+    expect(popovers).toHaveLength(2)
+    expect(wrapper.find('.usage-token-tooltip').exists()).toBe(true)
+    const tokenPopover = popovers.find((p) => p.props('open') === true)
+    expect(tokenPopover).toBeDefined()
+    expect(tokenPopover!.props('reference')).toBe(row2TokenTrigger.element)
+
+    // Pagination / props.data replacement closes active popover and clears dangling trigger reference.
+    await wrapper.setProps({ data: [row2] as never })
+    await nextTick()
+    expect(wrapper.find('.usage-token-tooltip').exists()).toBe(false)
+    expect(tokenPopover!.props('reference')).toBeUndefined()
+
+    wrapper.unmount()
+  })
 })

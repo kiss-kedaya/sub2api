@@ -284,4 +284,53 @@ describe('ticket workspace', () => {
     expect(mocks.read).toHaveBeenCalledWith(1, 1)
     host.unmount()
   })
+
+  it('reconciles retracted messages on quiet refresh for full, paginated, and emptied latest windows', async () => {
+    await setup()
+
+    // 1. Complete timeline (has_more=false): retracted reply #2 disappears on quiet refresh
+    const initial = fixture(1, 3, false)
+    initial.messages = [
+      { ...initial.messages[0], id: 1, content: 'User question' },
+      { ...initial.messages[0], id: 2, author_role: 'admin', content: 'Mistaken reply' },
+      { ...initial.messages[0], id: 3, content: 'Follow up' },
+    ]
+    mocks.detail.mockResolvedValueOnce(initial)
+    await workspace.refresh(false)
+    expect(workspace.detail.value?.messages.map(m => m.id)).toEqual([1, 2, 3])
+
+    const afterRetractFull = fixture(1, 3, false)
+    afterRetractFull.messages = [initial.messages[0], initial.messages[2]]
+    mocks.detail.mockResolvedValueOnce(afterRetractFull)
+    await workspace.refresh(true)
+    expect(workspace.detail.value?.messages.map(m => m.id)).toEqual([1, 3])
+
+    // 2. Paginated timeline (has_more=true): keeps older history (< minNextId) while pruning retracted ID inside latest window
+    const pagedLatest = fixture(1, 12, true)
+    pagedLatest.messages = [10, 11, 12].map(id => ({ ...initial.messages[0], id }))
+    mocks.detail.mockResolvedValueOnce(pagedLatest)
+    await workspace.refresh(false)
+
+    const olderPage = fixture(1, 9, false)
+    olderPage.messages = [8, 9].map(id => ({ ...initial.messages[0], id }))
+    mocks.detail.mockResolvedValueOnce(olderPage)
+    await workspace.older()
+    expect(workspace.detail.value?.messages.map(m => m.id)).toEqual([8, 9, 10, 11, 12])
+    expect(workspace.detail.value?.has_more).toBe(false)
+
+    // Admin retracts #11 inside the latest window [10..12]; server returns [10, 12] with has_more=true
+    const afterRetractPaged = fixture(1, 12, true)
+    afterRetractPaged.messages = [10, 12].map(id => ({ ...initial.messages[0], id }))
+    mocks.detail.mockResolvedValueOnce(afterRetractPaged)
+    await workspace.refresh(true)
+    expect(workspace.detail.value?.messages.map(m => m.id)).toEqual([8, 9, 10, 12])
+    expect(workspace.detail.value?.has_more).toBe(false)
+
+    // 3. Emptied latest page (next.messages=[] even with has_more=true) must replace rather than Math.min(...[]) => Infinity
+    const emptied = fixture(1, 0, true)
+    emptied.messages = []
+    mocks.detail.mockResolvedValueOnce(emptied)
+    await workspace.refresh(true)
+    expect(workspace.detail.value?.messages).toEqual([])
+  })
 })

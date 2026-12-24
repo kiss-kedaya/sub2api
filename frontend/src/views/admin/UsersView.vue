@@ -106,7 +106,7 @@
                   :placeholder="getAttributeDefinitionName(Number(attrId))"
                   class="w-full max-sm:[&_input]:min-h-11"
                   @update:model-value="(val: string | number | null) => { updateAttributeFilter(Number(attrId), String(val ?? '')); scheduleAttributeFilterApply() }"
-                  @blur="flushAttributeFilterApply"
+                  @blur="handleAttributeFilterBlur"
                   @keyup.enter="flushAttributeFilterApply"
                 >
                   <template v-if="value" #trailing>
@@ -1678,6 +1678,12 @@ const flushAttributeFilterApply = () => {
   applyFilter()
 }
 
+const handleAttributeFilterBlur = () => {
+  if (attributeFilterTimer !== null) {
+    flushAttributeFilterApply()
+  }
+}
+
 const clearSingleAttributeFilter = (attrId: number) => {
   activeAttributeFilters[attrId] = ''
   flushAttributeFilterApply()
@@ -1717,6 +1723,7 @@ const resetAllUserFilters = () => {
 
 // Apply filter and save to localStorage
 const applyFilter = () => {
+  pagination.page = 1
   saveFiltersToStorage()
   loadUsers()
 }
@@ -1984,6 +1991,10 @@ onMounted(() => {
 onUnmounted(() => {
   idleUsersModalsPrewarm.cancel()
   clearTimeout(searchTimeout)
+  if (attributeFilterTimer !== null) {
+    clearTimeout(attributeFilterTimer)
+    attributeFilterTimer = null
+  }
   abortController?.abort()
 })
 </script>

@@ -1130,6 +1130,95 @@ describe("admin SettingsView payment visible method controls", () => {
     wrapper.unmount();
   });
 
+  it("keeps backup and appearance panels mounted across tab switches with settings-tab-hidden so unsaved drafts and preview survive", async () => {
+    let backupMounts = 0;
+    let appearanceMounts = 0;
+    const BackupSpy = defineComponent({
+      name: "BackupSettings",
+      mounted() {
+        backupMounts += 1;
+      },
+      template: '<div data-testid="backup-spy">backup</div>',
+    });
+    const AppearanceSpy = defineComponent({
+      name: "ThemeCustomizer",
+      mounted() {
+        appearanceMounts += 1;
+      },
+      template: '<div data-testid="appearance-spy">appearance</div>',
+    });
+
+    const wrapper = mount(SettingsView, {
+      attachTo: document.body,
+      global: {
+        plugins: [specRouter()],
+        stubs: {
+          teleport: true,
+          ThemeCustomizer: AppearanceSpy,
+          AppLayout: AppLayoutStub,
+          Select: SelectStub,
+          Toggle: ToggleStub,
+          Icon: true,
+          ConfirmDialog: true,
+          PaymentProviderList: true,
+          PaymentProviderDialog: true,
+          GroupBadge: true,
+          GroupOptionItem: true,
+          ProxySelector: true,
+          ImageUpload: ImageUploadStub,
+          BackupSettings: BackupSpy,
+          GatewayIPNoticeSettings: true,
+        },
+      },
+    });
+    await flushPromises();
+
+    // Neither tab mounts eagerly before first visit
+    expect(backupMounts).toBe(0);
+    expect(appearanceMounts).toBe(0);
+
+    const clickTab = async (tabKey: string) => {
+      const btn = wrapper
+        .findAll("button")
+        .find((node) => node.text().includes(`admin.settings.tabs.${tabKey}`));
+      expect(btn, `tab ${tabKey}`).toBeDefined();
+      await btn!.trigger("mousedown");
+      await flushPromises();
+    };
+
+    // Visit backup -> mounts once
+    await clickTab("backup");
+    expect(backupMounts).toBe(1);
+    expect(wrapper.get("#settings-backup").classes()).not.toContain("settings-tab-hidden");
+    expect(wrapper.get("#settings-backup").isVisible()).toBe(true);
+
+    // Visit appearance -> mounts once; backup stays mounted but hidden
+    await clickTab("appearance");
+    expect(appearanceMounts).toBe(1);
+    expect(backupMounts).toBe(1);
+    expect(wrapper.get("#settings-backup").classes()).toContain("settings-tab-hidden");
+    expect(wrapper.get("#settings-backup").isVisible()).toBe(false);
+    expect(wrapper.get('[data-testid="settings-appearance"]').classes()).not.toContain("settings-tab-hidden");
+    expect(wrapper.get('[data-testid="settings-appearance"]').isVisible()).toBe(true);
+
+    // Switch back to general, then back to backup and appearance -> zero remounts
+    await clickTab("general");
+    expect(wrapper.get('[data-testid="settings-appearance"]').classes()).toContain("settings-tab-hidden");
+    expect(wrapper.get('[data-testid="settings-appearance"]').isVisible()).toBe(false);
+
+    await clickTab("backup");
+    expect(backupMounts).toBe(1);
+    expect(wrapper.get("#settings-backup").classes()).not.toContain("settings-tab-hidden");
+    expect(wrapper.get("#settings-backup").isVisible()).toBe(true);
+
+    await clickTab("appearance");
+    expect(appearanceMounts).toBe(1);
+    expect(wrapper.get('[data-testid="settings-appearance"]').classes()).not.toContain("settings-tab-hidden");
+    expect(wrapper.get('[data-testid="settings-appearance"]').isVisible()).toBe(true);
+
+    wrapper.unmount();
+  });
+
   it("renders panel rate limit card and saves settings", async () => {
     getPanelRateLimitSettings.mockClear();
     updatePanelRateLimitSettings.mockClear();

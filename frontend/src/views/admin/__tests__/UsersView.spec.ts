@@ -741,4 +741,137 @@ describe('admin UsersView', () => {
     )
     wrapper.unmount()
   })
+
+  it('guards attribute input blur with pending debounce timer, resets page on filter selects, and clears attribute timer on unmount', async () => {
+    vi.useFakeTimers()
+    localStorage.setItem('user-visible-filters', JSON.stringify(['role', 'apiKeyGroup', 'attr_10', 'attr_11']))
+    localStorage.setItem('user-filter-values', JSON.stringify({ attributes: { 10: '', 11: '' } }))
+    listEnabledDefinitions.mockResolvedValue([
+      {
+        id: 10,
+        key: 'tier',
+        name: 'Tier',
+        type: 'select',
+        options: [{ value: 'vip', label: 'VIP' }],
+        enabled: true
+      },
+      {
+        id: 11,
+        key: 'wechat',
+        name: 'WeChat',
+        type: 'text',
+        enabled: true
+      }
+    ])
+    listUsers.mockImplementation(async (page: number) => ({
+      items: [createAdminUser({ id: page === 2 ? 99 : 42 })],
+      total: 40,
+      page,
+      page_size: 20,
+      pages: 2
+    }))
+
+    const SelectStub = {
+      props: ['modelValue', 'options'],
+      emits: ['update:modelValue', 'change'],
+      template: `<select class="select-stub" :value="modelValue ?? ''" @change="$emit('update:modelValue', $event.target.value); $emit('change', $event.target.value)">
+        <option v-for="opt in options || []" :key="String(opt.value)" :value="opt.value">{{ opt.label }}</option>
+      </select>`
+    }
+
+    const wrapper = mount(UsersView, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          TablePageLayout: {
+            template: '<div><slot name="filters" /><slot name="table" /><slot name="pagination" /></div>'
+          },
+          DataTable: DataTableStub,
+          Pagination: PaginationStub,
+          Select: SelectStub,
+          ConfirmDialog: true,
+          EmptyState: true,
+          GroupBadge: true,
+          UserAttributesConfigModal: true,
+          UserConcurrencyCell: true,
+          UserCreateModal: true,
+          UserEditModal: true,
+          BulkEditUserModal: true,
+          UserPlatformQuotaModal: true,
+          UserApiKeysModal: true,
+          UserAllowedGroupsModal: true,
+          UserBalanceModal: true,
+          UserBalanceHistoryModal: true,
+          GroupReplaceModal: true,
+          Icon: true,
+          Teleport: true
+        }
+      }
+    })
+    await flushPromises()
+
+    // Go to page 2
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listUsers).toHaveBeenLastCalledWith(2, 20, expect.any(Object), expect.any(Object))
+    const callsAfterPage2 = listUsers.mock.calls.length
+
+    // 1. Blurring text attribute input with NO pending debounce timer must NOT reload or jump back to page 1.
+    const wechatInput = wrapper.get('input[placeholder="WeChat"]')
+    await wechatInput.trigger('blur')
+    await flushPromises()
+    expect(listUsers).toHaveBeenCalledTimes(callsAfterPage2)
+
+    // 2. Typing in text attribute input schedules debounce, and blur flushes immediately once (page=1).
+    await wechatInput.setValue('wx_alice')
+    await wechatInput.trigger('blur')
+    await flushPromises()
+    expect(listUsers).toHaveBeenCalledTimes(callsAfterPage2 + 1)
+    expect(listUsers).toHaveBeenLastCalledWith(
+      1,
+      20,
+      expect.objectContaining({ attributes: { 11: 'wx_alice' } }),
+      expect.any(Object)
+    )
+    // Advancing past 300ms must NOT fire a duplicate request.
+    await vi.advanceTimersByTimeAsync(400)
+    await flushPromises()
+    expect(listUsers).toHaveBeenCalledTimes(callsAfterPage2 + 1)
+
+    // 3. On page 2, changing select attribute filter resets page to 1.
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listUsers).toHaveBeenLastCalledWith(2, 20, expect.any(Object), expect.any(Object))
+    const selects = wrapper.findAll('select.select-stub')
+    const tierSelect = selects[selects.length - 1]!
+    await tierSelect.setValue('vip')
+    await flushPromises()
+    expect(listUsers).toHaveBeenLastCalledWith(
+      1,
+      20,
+      expect.objectContaining({ attributes: { 10: 'vip', 11: 'wx_alice' } }),
+      expect.any(Object)
+    )
+
+    // 4. On page 2, changing role select also resets page to 1.
+    await wrapper.get('[data-test="next-page"]').trigger('click')
+    await flushPromises()
+    expect(listUsers).toHaveBeenLastCalledWith(2, 20, expect.any(Object), expect.any(Object))
+    await selects[0]!.setValue('admin')
+    await flushPromises()
+    expect(listUsers).toHaveBeenLastCalledWith(
+      1,
+      20,
+      expect.objectContaining({ role: 'admin' }),
+      expect.any(Object)
+    )
+
+    // 5. Typing into text attribute input and unmounting before 300ms cancels the pending timer cleanly.
+    const callsBeforeUnmount = listUsers.mock.calls.length
+    await wechatInput.setValue('wx_pending_unmount')
+    wrapper.unmount()
+    await vi.advanceTimersByTimeAsync(500)
+    await flushPromises()
+    expect(listUsers).toHaveBeenCalledTimes(callsBeforeUnmount)
+  })
 })

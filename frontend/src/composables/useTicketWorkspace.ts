@@ -182,12 +182,28 @@ export function useTicketWorkspace(admin: Ref<boolean>, options?: TicketWorkspac
 
   function acceptDetail(next: TicketDetail, merge: boolean) {
     const current = detail.value
-    if (merge && current?.ticket.id === next.ticket.id &&
-        (!next.has_more || next.messages.some(m => current.messages.some(old => old.id === m.id)))) {
-      const messages = new Map(current.messages.map(m => [m.id, m]))
+    if (
+      merge &&
+      current?.ticket.id === next.ticket.id &&
+      next.has_more &&
+      next.messages.length > 0 &&
+      next.messages.some(m => current.messages.some(old => old.id === m.id))
+    ) {
+      const minNextId = Math.min(...next.messages.map(m => m.id))
+      const messages = new Map<number, TicketDetail['messages'][number]>()
+      for (const old of current.messages) {
+        if (old.id < minNextId) messages.set(old.id, old)
+      }
       next.messages.forEach(m => messages.set(m.id, m))
-      detail.value = { ...next, messages: [...messages.values()].sort((a, b) => a.id - b.id), has_more: current.has_more && next.has_more }
-    } else { detail.value = next; timelineVersion++ }
+      detail.value = {
+        ...next,
+        messages: [...messages.values()].sort((a, b) => a.id - b.id),
+        has_more: current.has_more && next.has_more,
+      }
+    } else {
+      detail.value = next
+      timelineVersion++
+    }
     revision.value++
   }
 

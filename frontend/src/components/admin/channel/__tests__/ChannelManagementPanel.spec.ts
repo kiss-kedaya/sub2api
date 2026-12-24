@@ -249,4 +249,60 @@ describe('ChannelManagementPanel group loading guard', () => {
     expect(row11.find('[data-testid="channel-pricing-restrict-empty-badge"]').exists()).toBe(true)
     wrapper.unmount()
   })
+
+  it('resets pagination.page to 1 when status filter changes on page 2+', async () => {
+    const listChannels = vi.fn().mockResolvedValue({ items: [sampleChannel], total: 40 })
+    const adapter: ChannelsAdapter = {
+      listChannels,
+      getChannelById: vi.fn(),
+      createChannel: vi.fn(),
+      updateChannel: vi.fn(),
+      deleteChannel: vi.fn(),
+      getModelDefaultPricing: vi.fn(),
+      syncPricingModels: vi.fn(),
+      listGroups: vi.fn().mockResolvedValue([]),
+    }
+
+    const wrapper = mount(ChannelManagementPanel, {
+      props: { adapter, embedded: true },
+      global: {
+        stubs: {
+          DataTable: true,
+          ChannelFormDialog: true,
+          ConfirmDialog: true,
+          SubsiteBatchBar: true,
+          EmptyState: true,
+          SearchInput: true,
+          UDropdownMenu: true,
+          UButton: true,
+          Pagination: defineComponent({
+            emits: ['update:page'],
+            template: '<button data-testid="goto-page-2" @click="$emit(\'update:page\', 2)">p2</button>',
+          }),
+          Select: defineComponent({
+            props: ['modelValue'],
+            emits: ['update:modelValue', 'change'],
+            template:
+              '<button data-testid="status-filter-active" @click="$emit(\'update:modelValue\', \'active\'); $emit(\'change\', \'active\')">active</button>',
+          }),
+        },
+      },
+    })
+    await flushPromises()
+    expect(listChannels).toHaveBeenLastCalledWith(1, 20, expect.any(Object), expect.any(Object))
+
+    await wrapper.get('[data-testid="goto-page-2"]').trigger('click')
+    await flushPromises()
+    expect(listChannels).toHaveBeenLastCalledWith(2, 20, expect.any(Object), expect.any(Object))
+
+    await wrapper.get('[data-testid="status-filter-active"]').trigger('click')
+    await flushPromises()
+    expect(listChannels).toHaveBeenLastCalledWith(
+      1,
+      20,
+      expect.objectContaining({ status: 'active' }),
+      expect.any(Object),
+    )
+    wrapper.unmount()
+  })
 })

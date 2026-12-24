@@ -55,7 +55,7 @@
               :options="statusFilterOptions"
               :placeholder="t('admin.channels.allStatus', 'All Status')"
               class="w-full sm:w-40"
-              @change="loadChannels"
+              @change="handleFilterChange"
             />
             <UButton
               v-if="hasActiveFilters"
@@ -242,7 +242,7 @@
             :options="statusFilterOptions"
             :placeholder="t('admin.channels.allStatus', 'All Status')"
             class="w-full sm:w-40"
-            @change="loadChannels"
+            @change="handleFilterChange"
           />
           <UButton
             v-if="hasActiveFilters"
@@ -741,6 +741,11 @@ const deleteConfirmMessage = computed(() => {
     `Are you sure you want to delete channel "${name}"? This action cannot be undone.`,
   )
 })
+
+function handleFilterChange() {
+  pagination.page = 1
+  void loadChannels()
+}
 
 async function loadChannels() {
   if (abortController) abortController.abort()

@@ -819,8 +819,23 @@ export interface SubsiteListQuery {
   action?: string
 }
 
-export async function getOverview(options?: { silentStepUp?: boolean }): Promise<SubsiteOverview> {
+function resolveBrowserTimezone(): string | undefined {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim()
+    return tz || undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function getOverview(options?: {
+  silentStepUp?: boolean
+  timezone?: string
+}): Promise<SubsiteOverview> {
+  const timezone =
+    (options?.timezone !== undefined ? options.timezone.trim() : resolveBrowserTimezone()) || undefined
   const { data } = await apiClient.get<SubsiteOverview>('/subsite-admin/overview', {
+    params: timezone ? { timezone } : undefined,
     silentStepUp: options?.silentStepUp,
   })
   return data

@@ -21,7 +21,7 @@
               class="w-56 sm:w-64"
               @update:model-value="handleSearch"
             />
-            <Select v-model="filters.status" :options="filterStatusOptions" class="w-36" @change="loadCodes" />
+            <Select v-model="filters.status" :options="filterStatusOptions" class="w-36" @change="handleFilterChange" />
           </template>
           <template #right>
             <UButton
@@ -435,6 +435,11 @@ const loadCodes = async () => {
       abortController = null
     }
   }
+}
+
+const handleFilterChange = () => {
+  pagination.page = 1
+  loadCodes()
 }
 
 let searchTimeout: ReturnType<typeof setTimeout>
