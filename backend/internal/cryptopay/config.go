@@ -1924,9 +1924,14 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig, forRead b
 			sa.Enabled = false
 			cfg.SharedAddress = sa
 		}
-		return nil
-	}
-	if cfg.SharedAddress == nil {
+		if forRead {
+			return nil
+		}
+		// A write under the switch must still validate the retained block:
+		// otherwise an admin request could persist values that every later
+		// read rejects once the switch is removed, with no way to repair the
+		// row through the normal admin endpoint.
+	} else if cfg.SharedAddress == nil {
 		return nil
 	}
 	sa := cloneSharedAddressConfig(cfg.SharedAddress)

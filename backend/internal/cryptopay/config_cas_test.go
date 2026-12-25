@@ -204,3 +204,20 @@ func TestSharedAddressEnvDisablePreservesStoredBlockAcrossAdminSave(t *testing.T
 	require.False(t, reloaded.SharedAddressEnabled())
 	require.Equal(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", reloaded.SharedAddress.Chains[ChainBSC].ReceiveAddress)
 }
+
+func TestSharedAddressEnvDisableValidatesBlockOnWrite(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	t.Setenv(EnvSharedAddressDisabled, "true")
+	raw := `{"enabled":false,"chains":["bsc"],"rpc":{"bsc":"https://bsc-dataseed.binance.org"},"shared_address":{"enabled":true,"min_amount":-1,"chains":{"bsc":{"enabled":true,"receive_address":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tokens":["USDT"]}}}}`
+
+	// A stored row written before the switch is still readable for drain work.
+	loaded, err := LoadConfig(t.Context(), &recordingSettingStore{raw: raw})
+	require.NoError(t, err)
+	require.NotNil(t, loaded.SharedAddress)
+
+	// A write request carrying the same invalid block must be rejected instead
+	// of persisting values no later read can repair.
+	_, err = NormalizeConfig(loaded)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "min_amount")
+}
