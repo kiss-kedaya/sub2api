@@ -1908,10 +1908,15 @@ func resolveSharedChainToken(chain, symbol string) (TokenConfig, bool) {
 }
 
 func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig, forRead bool) error {
-	if SharedAddressEnvDisabled() {
-		if !forRead && cfg.SharedAddress != nil && cfg.SharedAddress.Enabled {
-			return fmt.Errorf("crypto config: shared_address is disabled by %s", EnvSharedAddressDisabled)
-		}
+	envDisabled := SharedAddressEnvDisabled()
+	if envDisabled && !forRead && cfg.SharedAddress != nil && cfg.SharedAddress.Enabled {
+		return fmt.Errorf("crypto config: shared_address is disabled by %s", EnvSharedAddressDisabled)
+	}
+	if cfg.SharedAddress == nil {
+		return nil
+	}
+	sa := cloneSharedAddressConfig(cfg.SharedAddress)
+	if envDisabled {
 		// Keep the stored block and only force the switch off. Dropping it made
 		// every read path (and therefore every save path that round-trips the
 		// loaded snapshot) lose the configured receiving addresses, so shared
@@ -1919,10 +1924,6 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig, forRead b
 		// chain-state tracking while the env switch was set. The enabled flag
 		// stays authoritative for customers: SharedAddressEnabled() already
 		// reports false under the env switch, so nothing new can be created.
-		if cfg.SharedAddress == nil {
-			return nil
-		}
-		sa := cloneSharedAddressConfig(cfg.SharedAddress)
 		sa.Enabled = false
 		cfg.SharedAddress = sa
 		if forRead {
@@ -1932,10 +1933,7 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig, forRead b
 		// otherwise an admin request could persist values that every later
 		// read rejects once the switch is removed, with no way to repair the
 		// row through the normal admin endpoint.
-	} else if cfg.SharedAddress == nil {
-		return nil
 	}
-	sa := cloneSharedAddressConfig(cfg.SharedAddress)
 	if math.IsNaN(sa.MinAmount) || math.IsInf(sa.MinAmount, 0) {
 		return fmt.Errorf("crypto config: shared_address min_amount must be a valid number")
 	}

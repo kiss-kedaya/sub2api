@@ -5,7 +5,7 @@
  * Returns the extracted HTML, or null when the response has no previewable HTML.
  */
 const HTML_START = /<(?:!doctype\s+html|html)(?=[\s>])/i
-const FENCE_BLOCK = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n?[ \t]*\2[ \t]*(?=\n|$)/g
+const FENCE_BLOCK = /(^|\r?\n)[ \t]*(`{3,}|~{3,})[^\r\n]*\r?\n([\s\S]*?)(?:\r?\n)?[ \t]*\2[ \t]*(?=\r?\n|$)/g
 
 function extractHtmlRange(content: string): string | null {
   const start = HTML_START.exec(content)

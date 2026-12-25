@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -84,6 +85,8 @@ type providerInstanceRow struct {
 	AllowUserRefund           bool
 	RechargeFeeRate           *float64
 	BalanceRechargeMultiplier *float64
+	decryptedConfig           map[string]string
+	hasDecryptedConfig        bool
 }
 
 // instanceCandidate pairs an instance with its pre-fetched daily usage.
@@ -153,18 +156,19 @@ func (lb *DefaultLoadBalancer) filterSelectableInstances(
 	if len(instances) == 0 {
 		return instances
 	}
+	allowedHosts, allowlistActive := ParseProviderAllowedHosts()
 	selectable := make([]*providerInstanceRow, 0, len(instances))
 	for _, inst := range instances {
 		if inst == nil {
 			continue
 		}
-		config, err := lb.decryptConfig(inst.Config)
+		config, err := lb.cachedDecryptConfig(inst)
 		if err != nil {
 			slog.Warn("skip provider instance with unreadable config during selection",
 				"provider", inst.ProviderKey, "instance_id", inst.ID, "error", err)
 			continue
 		}
-		if err := ValidateProviderAllowedHosts(inst.ProviderKey, config); err != nil {
+		if err := validateProviderAllowedHostsWithSet(config, allowedHosts, allowlistActive); err != nil {
 			slog.Warn("skip provider instance blocked by apiBase allowlist during selection",
 				"provider", inst.ProviderKey, "instance_id", inst.ID, "error", err)
 			continue
@@ -255,7 +259,7 @@ func (lb *DefaultLoadBalancer) queryEnabledInstances(
 			}
 		} else if InstanceSupportsType(inst.SupportedTypes, paymentType) {
 			if expectedWxpayJSAPIAppID != "" && normalizeVisibleMethodSupportType(paymentType) == TypeWxpay && inst.ProviderKey == TypeWxpay {
-				config, cfgErr := lb.decryptConfig(inst.Config)
+				config, cfgErr := lb.cachedDecryptConfig(inst)
 				if cfgErr != nil {
 					slog.Warn("skip wxpay instance with unreadable config during jsapi filtering", "instance_id", inst.ID, "error", cfgErr)
 					continue
@@ -416,11 +420,25 @@ func pickLeastAmount(candidates []instanceCandidate) instanceCandidate {
 	return best
 }
 
+func (lb *DefaultLoadBalancer) cachedDecryptConfig(inst *providerInstanceRow) (map[string]string, error) {
+	if inst.hasDecryptedConfig {
+		return inst.decryptedConfig, nil
+	}
+	config, err := lb.decryptConfig(inst.Config)
+	if err != nil {
+		return nil, err
+	}
+	inst.decryptedConfig = config
+	inst.hasDecryptedConfig = true
+	return config, nil
+}
+
 func (lb *DefaultLoadBalancer) buildSelection(selected *providerInstanceRow) (*InstanceSelection, error) {
-	config, err := lb.decryptConfig(selected.Config)
+	cached, err := lb.cachedDecryptConfig(selected)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt instance %d config: %w", selected.ID, err)
 	}
+	config := maps.Clone(cached)
 	if config == nil {
 		config = map[string]string{}
 	}

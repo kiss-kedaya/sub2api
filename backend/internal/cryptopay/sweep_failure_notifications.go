@@ -60,7 +60,8 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 	}
 	var events []sweepFailureEvent
 	legacyChainSet := map[string]struct{}{}
-	legacyCount := 0
+	legacyAddressSet := map[string]struct{}{}
+	legacyUnknownAddressCount := 0
 	if summary != nil {
 		for _, entry := range summary.Entries {
 			// Intentional Mode 3 forwarder-only deferrals while Shamir Share B
@@ -72,7 +73,11 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 					chain = chainDisplayName(entry.Chain)
 				}
 				legacyChainSet[chain] = struct{}{}
-				legacyCount++
+				if addr := NormalizeAddress(entry.Chain, entry.Address); addr != "" {
+					legacyAddressSet[strings.ToLower(strings.TrimSpace(entry.Chain))+"\x00"+addr] = struct{}{}
+				} else {
+					legacyUnknownAddressCount++
+				}
 				continue
 			}
 			// Ordinary confirmation waits are not failures. Pending jobs with
@@ -114,6 +119,7 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 			body: "归集运行未完成\n原因：" + reason + "\n请检查后台 Gas 钱包余额和归集记录；本通知不代表资金已转出，请先核对交易结果。",
 		})
 	}
+	legacyCount := len(legacyAddressSet) + legacyUnknownAddressCount
 	if legacyCount > 0 {
 		legacyChains := make([]string, 0, len(legacyChainSet))
 		for chain := range legacyChainSet {
