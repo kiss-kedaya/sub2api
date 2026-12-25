@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/netip"
 	"net/url"
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -23,101 +21,14 @@ import (
 // hostnames (comma-separated lowercase hostnames, e.g. "pay.example.com,pay2.example.org").
 // When non-empty, both config save and runtime provider construction/checkout
 // reject any apiBase whose parsed hostname is not in the allowlist.
-const EnvPaymentProviderAllowedHosts = "PAYMENT_PROVIDER_ALLOWED_HOSTS"
-
-func parsePaymentProviderAllowedHosts() (allowed map[string]struct{}, active bool) {
-	raw := strings.TrimSpace(os.Getenv(EnvPaymentProviderAllowedHosts))
-	if raw == "" {
-		return nil, false
-	}
-	allowed = make(map[string]struct{})
-	for _, part := range strings.Split(raw, ",") {
-		host := strings.TrimSpace(part)
-		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-			host = host[1 : len(host)-1]
-		}
-		host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-		if host == "" {
-			continue
-		}
-		if strings.ContainsAny(host, "/*?@#\\ \t\r\n") {
-			continue
-		}
-		if strings.Contains(host, ":") {
-			if addr, err := netip.ParseAddr(host); err != nil {
-				continue
-			} else {
-				host = addr.String()
-			}
-		}
-		allowed[host] = struct{}{}
-	}
-	return allowed, true
-}
-
-func hasControlOrBackslashChar(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < 0x20 || raw[i] == 0x7f || raw[i] == '\\' {
-			return true
-		}
-	}
-	return false
-}
+const EnvPaymentProviderAllowedHosts = payment.EnvPaymentProviderAllowedHosts
 
 // validateProviderAllowedHosts enforces PAYMENT_PROVIDER_ALLOWED_HOSTS against
-// every apiBase entry (case-insensitive) in config. Empty/unset env var keeps
-// default behavior; non-empty env var fails closed on disallowed or malformed URLs.
-func validateProviderAllowedHosts(_ string, config map[string]string) error {
-	allowed, active := parsePaymentProviderAllowedHosts()
-	if !active || len(config) == 0 {
-		return nil
-	}
-	for k, rawVal := range config {
-		if !strings.EqualFold(strings.TrimSpace(k), "apibase") {
-			continue
-		}
-		trimmed := strings.TrimSpace(rawVal)
-		if trimmed == "" {
-			continue
-		}
-		if hasControlOrBackslashChar(trimmed) {
-			return infraerrors.BadRequest(
-				"PAYMENT_PROVIDER_HOST_NOT_ALLOWED",
-				fmt.Sprintf("provider apiBase URL is invalid under %s policy", EnvPaymentProviderAllowedHosts),
-			)
-		}
-		parsed, err := url.Parse(trimmed)
-		if err != nil || parsed.Opaque != "" || parsed.User != nil {
-			return infraerrors.BadRequest(
-				"PAYMENT_PROVIDER_HOST_NOT_ALLOWED",
-				fmt.Sprintf("provider apiBase URL is invalid under %s policy", EnvPaymentProviderAllowedHosts),
-			)
-		}
-		scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
-		if scheme != "http" && scheme != "https" {
-			return infraerrors.BadRequest(
-				"PAYMENT_PROVIDER_HOST_NOT_ALLOWED",
-				fmt.Sprintf("provider apiBase scheme must be http or https under %s policy", EnvPaymentProviderAllowedHosts),
-			)
-		}
-		host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(parsed.Hostname())), ".")
-		if addr, addrErr := netip.ParseAddr(host); addrErr == nil {
-			host = addr.String()
-		}
-		if host == "" {
-			return infraerrors.BadRequest(
-				"PAYMENT_PROVIDER_HOST_NOT_ALLOWED",
-				fmt.Sprintf("provider apiBase host is empty under %s policy", EnvPaymentProviderAllowedHosts),
-			)
-		}
-		if _, ok := allowed[host]; !ok {
-			return infraerrors.BadRequest(
-				"PAYMENT_PROVIDER_HOST_NOT_ALLOWED",
-				fmt.Sprintf("provider apiBase host %q is not in %s allowlist", host, EnvPaymentProviderAllowedHosts),
-			)
-		}
-	}
-	return nil
+// every apiBase entry (case-insensitive) in config. The policy lives in the
+// payment package so load-balancer candidate selection applies the identical
+// rule before an instance can be chosen for checkout.
+func validateProviderAllowedHosts(providerKey string, config map[string]string) error {
+	return payment.ValidateProviderAllowedHosts(providerKey, config)
 }
 
 // validateProviderConfig runs the provider's constructor to surface config-level
@@ -159,6 +70,11 @@ type ProviderInstanceResponse struct {
 	PaymentMode               string            `json:"payment_mode"`
 	RechargeFeeRate           *float64          `json:"recharge_fee_rate"`
 	BalanceRechargeMultiplier *float64          `json:"balance_recharge_multiplier"`
+	// ConfigError is set only on list responses for a row whose stored config
+	// cannot be decrypted or parsed in this process. The row is still returned
+	// so one broken instance cannot hide every other instance from the admin
+	// console; Config stays empty for it and writes still fail closed.
+	ConfigError string `json:"config_error,omitempty"`
 }
 
 // ListProviderInstancesWithConfig returns provider instances with decrypted config.
@@ -174,7 +90,17 @@ func (s *PaymentConfigService) ListProviderInstancesWithConfig(ctx context.Conte
 	for _, inst := range instances {
 		resp, responseErr := s.ProviderInstanceResponse(ctx, inst)
 		if responseErr != nil {
-			return nil, responseErr
+			if inst == nil {
+				continue
+			}
+			// One unreadable row must not blank the whole admin list. Keep the
+			// row visible with an explicit error state instead of aborting.
+			slog.Warn("[PaymentConfigService] provider instance config unreadable during admin list",
+				"instance_id", inst.ID, "provider", inst.ProviderKey, "error", responseErr)
+			base := providerInstanceBaseResponse(inst)
+			base.ConfigError = "provider config is unreadable in this process"
+			result = append(result, base)
+			continue
 		}
 		result = append(result, resp)
 	}
@@ -187,19 +113,23 @@ func (s *PaymentConfigService) ProviderInstanceResponse(_ context.Context, inst 
 	if inst == nil {
 		return ProviderInstanceResponse{}, fmt.Errorf("provider instance is nil")
 	}
-	resp := ProviderInstanceResponse{
-		ID: int64(inst.ID), ProviderKey: inst.ProviderKey, Name: inst.Name,
-		SupportedTypes: splitTypes(inst.SupportedTypes), Limits: inst.Limits,
-		Enabled: inst.Enabled, RefundEnabled: inst.RefundEnabled, AllowUserRefund: inst.AllowUserRefund,
-		SortOrder: inst.SortOrder, PaymentMode: inst.PaymentMode,
-		RechargeFeeRate: inst.RechargeFeeRate, BalanceRechargeMultiplier: inst.BalanceRechargeMultiplier,
-	}
+	resp := providerInstanceBaseResponse(inst)
 	var err error
 	resp.Config, err = s.decryptAndMaskConfig(inst.ProviderKey, inst.Config)
 	if err != nil {
 		return ProviderInstanceResponse{}, fmt.Errorf("decrypt config for instance %d: %w", inst.ID, err)
 	}
 	return resp, nil
+}
+
+func providerInstanceBaseResponse(inst *PaymentProviderInstance) ProviderInstanceResponse {
+	return ProviderInstanceResponse{
+		ID: int64(inst.ID), ProviderKey: inst.ProviderKey, Name: inst.Name,
+		SupportedTypes: splitTypes(inst.SupportedTypes), Limits: inst.Limits,
+		Enabled: inst.Enabled, RefundEnabled: inst.RefundEnabled, AllowUserRefund: inst.AllowUserRefund,
+		SortOrder: inst.SortOrder, PaymentMode: inst.PaymentMode,
+		RechargeFeeRate: inst.RechargeFeeRate, BalanceRechargeMultiplier: inst.BalanceRechargeMultiplier,
+	}
 }
 
 // decryptAndMaskConfig returns the stored config with sensitive fields omitted.

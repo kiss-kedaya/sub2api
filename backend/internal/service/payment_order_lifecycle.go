@@ -169,7 +169,13 @@ func (s *PaymentService) reconcilePaid(ctx context.Context, o *PaymentOrder) str
 func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *PaymentOrder, opts checkPaidOptions) string {
 	prov, err := s.getOrderProvider(ctx, o)
 	if err != nil {
-		return ""
+		// The provider could not be constructed (missing/undecryptable config,
+		// disallowed apiBase host, ambiguous legacy binding, ...). That says
+		// nothing about whether the customer already paid upstream, so report
+		// the status as unknown instead of "unpaid": callers must not cancel or
+		// expire a possibly-paid order on a local configuration failure.
+		slog.Warn("resolve order provider failed; upstream status unknown", "orderID", o.ID, "error", err)
+		return checkPaidResultQueryFailed
 	}
 	queryRef := paymentOrderQueryReference(o, prov)
 	if queryRef == "" {

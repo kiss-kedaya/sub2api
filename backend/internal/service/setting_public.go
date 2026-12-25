@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/Wei-Shaw/sub2api/internal/service/invoice"
@@ -266,6 +267,12 @@ func buildLoginAgreementRevisionNormalized(trimmedUpdatedAt string, normalized [
 // cryptoConfigEnabled reads the enabled flag out of the crypto channel's
 // stored JSON config. Anything unreadable counts as disabled: the channel is
 // opt-in, and a corrupt row must not expose the deposit page.
+//
+// The process-level CRYPTO_SHARED_ADDRESS_DISABLED switch overrides the stored
+// shared_address.enabled flag here too. The raw row still carries the operator's
+// original intent (the loader keeps the block so drainable orders stay
+// discoverable), so reading it verbatim would advertise a shared-only deposit
+// page that DepositInfo and CreateSharedOrder both refuse.
 func cryptoConfigEnabled(raw string) bool {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -280,7 +287,13 @@ func cryptoConfigEnabled(raw string) bool {
 	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
 		return false
 	}
-	return cfg.Enabled || (cfg.SharedAddress != nil && cfg.SharedAddress.Enabled)
+	if cfg.Enabled {
+		return true
+	}
+	if cfg.SharedAddress == nil || !cfg.SharedAddress.Enabled {
+		return false
+	}
+	return !cryptopay.SharedAddressEnvDisabled()
 }
 
 // GetFrontendURL 获取前端基础URL（数据库优先，fallback 到配置文件）

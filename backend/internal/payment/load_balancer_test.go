@@ -627,3 +627,48 @@ func int64SliceEqual(a, b []int64) bool {
 	}
 	return true
 }
+
+func TestFilterSelectableInstancesDropsUnreadableAndBlockedRows(t *testing.T) {
+	key := make([]byte, AES256KeySize)
+	for i := range key {
+		key[i] = byte(i + 1)
+	}
+	encrypted, err := EncryptProviderConfig(`{"apiBase":"https://pay.example.com"}`, key)
+	if err != nil {
+		t.Fatalf("seed EncryptProviderConfig: %v", err)
+	}
+	blockedConfig, err := EncryptProviderConfig(`{"apiBase":"https://tampered.example.com"}`, key)
+	if err != nil {
+		t.Fatalf("seed EncryptProviderConfig: %v", err)
+	}
+	lb := NewDefaultLoadBalancer(nil, key)
+
+	good := &providerInstanceRow{ID: 1, ProviderKey: TypeEasyPay, Config: encrypted}
+	broken := &providerInstanceRow{ID: 2, ProviderKey: TypeEasyPay, Config: "v2:not-a-valid-ciphertext"}
+	blocked := &providerInstanceRow{ID: 3, ProviderKey: TypeEasyPay, Config: blockedConfig}
+
+	t.Run("unreadable and blocked rows are skipped when a healthy row exists", func(t *testing.T) {
+		t.Setenv(EnvPaymentProviderAllowedHosts, "pay.example.com")
+		got := lb.filterSelectableInstances(TypeEasyPay, TypeAlipay, []*providerInstanceRow{broken, blocked, good})
+		if len(got) != 1 || got[0].ID != 1 {
+			t.Fatalf("filterSelectableInstances = %v, want only healthy instance 1", got)
+		}
+	})
+
+	t.Run("blocked host is dropped while allowed host survives", func(t *testing.T) {
+		t.Setenv(EnvPaymentProviderAllowedHosts, "pay.example.com")
+		got := lb.filterSelectableInstances(TypeEasyPay, TypeAlipay, []*providerInstanceRow{blocked, good})
+		if len(got) != 1 || got[0].ID != 1 {
+			t.Fatalf("filterSelectableInstances = %v, want only allowed instance 1", got)
+		}
+	})
+
+	t.Run("all blocked keeps original list so caller sees provider error", func(t *testing.T) {
+		t.Setenv(EnvPaymentProviderAllowedHosts, "other.example.com")
+		in := []*providerInstanceRow{blocked}
+		got := lb.filterSelectableInstances(TypeEasyPay, TypeAlipay, in)
+		if len(got) != 1 || got[0] != blocked {
+			t.Fatalf("filterSelectableInstances = %v, want original list fallback", got)
+		}
+	})
+}

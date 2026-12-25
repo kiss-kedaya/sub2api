@@ -134,7 +134,15 @@ func (s *PaymentConfigService) pcInstancePaymentCurrency(inst *PaymentProviderIn
 	cfg := map[string]string{}
 	if s != nil {
 		decrypted, err := s.decryptConfig(inst.Config)
-		if err == nil && decrypted != nil {
+		if err != nil {
+			// An unreadable row has no known currency. Treating it as the
+			// default currency invented a conflict with any instance that
+			// declares another currency and hid the payment method entirely.
+			// Report "unknown" so aggregation skips this instance; the method
+			// stays visible based on the rows that can actually be read.
+			return ""
+		}
+		if decrypted != nil {
 			cfg = decrypted
 		}
 	}

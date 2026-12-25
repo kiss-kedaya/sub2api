@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/enttest"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/stretchr/testify/require"
 	_ "modernc.org/sqlite"
@@ -893,6 +894,46 @@ func TestExpireTimedOutOrdersKeepsOrderPendingWhenUpstreamQueryFails(t *testing.
 	reloaded, err = GetPaymentOrderByID(ctx, client, longTimedOut.ID)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusExpired, reloaded.Status, "after the retry window the order expires anyway")
+}
+
+func TestCheckPaidTreatsProviderResolutionFailureAsUnknown(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+
+	user, err := CreateUserSQL(ctx, client, &User{Email: "provider-unresolved@example.com", PasswordHash: "hash", Username: "provider-unresolved-user"})
+	require.NoError(t, err)
+
+	order, err := CreatePaymentOrder(ctx, client, &PaymentOrder{
+		UserID:         user.ID,
+		UserEmail:      user.Email,
+		UserName:       user.Username,
+		Amount:         60,
+		PayAmount:      60,
+		FeeRate:        0,
+		RechargeCode:   "RC-UNRESOLVED",
+		OutTradeNo:     "sub2_provider_unresolved",
+		PaymentType:    payment.TypeAlipay,
+		PaymentTradeNo: "trade-unresolved",
+		OrderType:      payment.OrderTypeBalance,
+		Status:         OrderStatusPending,
+		ExpiresAt:      time.Now().Add(-paymentExpiryQueryRetryWindow - time.Minute),
+		ClientIP:       "127.0.0.1",
+		SrcHost:        "api.example.com",
+	})
+	require.NoError(t, err)
+
+	// A legacy order with no instance binding and no registered provider cannot be
+	// queried. The local resolution failure must not be read as "unpaid".
+	svc := &PaymentService{entClient: client, registry: payment.NewRegistry(), providersLoaded: true}
+	require.Equal(t, checkPaidResultQueryFailed, svc.checkPaid(ctx, order))
+
+	_, err = svc.AdminCancelOrder(ctx, order.ID)
+	require.Error(t, err)
+	require.Equal(t, "PAYMENT_STATUS_UNCERTAIN", infraerrors.Reason(err))
+
+	reloaded, err := GetPaymentOrderByID(ctx, client, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, reloaded.Status)
 }
 
 type staticPaymentOrderTestLB struct {

@@ -226,11 +226,15 @@ func TestListProviderInstancesWithConfigMigratesLegacyPlaintext(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Default (fallback disabled): admin read fails closed and does NOT auto-seal
-	// an attacker-injected plaintext DB row.
+	// Default (fallback disabled): the admin list reports the row as unreadable
+	// without auto-sealing an attacker-injected plaintext DB row, and does not
+	// abort the whole list because of it.
 	strictSvc := newPaymentConfigEncryptionTestService(client, paymentConfigTestKey)
-	_, err = strictSvc.ListProviderInstancesWithConfig(ctx)
-	require.ErrorIs(t, err, payment.ErrProviderConfigPlaintextDisallowed)
+	broken, err := strictSvc.ListProviderInstancesWithConfig(ctx)
+	require.NoError(t, err)
+	require.Len(t, broken, 1)
+	require.NotEmpty(t, broken[0].ConfigError)
+	require.Empty(t, broken[0].Config)
 	stillPlain, err := GetPaymentProviderInstanceByID(ctx, client, inst.ID)
 	require.NoError(t, err)
 	require.False(t, payment.IsEncryptedProviderConfig(stillPlain.Config))
