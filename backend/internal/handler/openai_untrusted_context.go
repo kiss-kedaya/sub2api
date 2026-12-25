@@ -3,21 +3,45 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 const (
 	codexSelectedPagePartPrefix      = "codex_apps_selected_page_part_"
 	codexWritingBlockEditsPartPrefix = "codex_apps_writing_block_edits_part_"
+	codexAppConnectorReconnectedName = "connector_reconnected"
+	maxCodexUntrustedContextNameLen  = 128
 )
 
-// Codex 桌面端/IDE 会把外部上下文作为“没有对应模型工具调用”的 function_call_output
-// 直接塞进 input（namespace=agent）。这些条目不是工具结果，HTTP Responses 的
-// 工具续链校验会把它们当成缺 call_id 的工具输出而整单 400（#8609 / #766）。
+var (
+	codexFunctionCallOutputQuotedBytes = []byte(`"function_call_output"`)
+	codexAgentNamespaceQuotedBytes     = []byte(`"agent"`)
+	codexConnectorReconnectedQuoted    = []byte(`"` + codexAppConnectorReconnectedName + `"`)
+	codexJSONNullBytes                 = []byte("null")
+)
+
+type codexUntrustedContextMessage struct {
+	Type    string                           `json:"type"`
+	Role    string                           `json:"role"`
+	Content [1]codexUntrustedContextTextPart `json:"content"`
+}
+
+type codexUntrustedContextTextPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// Codex 桌面端/IDE（untrusted_as_tool_output）会把外部上下文或连接器事件作为
+// “没有对应模型工具调用”的 function_call_output 直接塞进 input（namespace=agent
+// 的任意 snake_case 上下文源，以及 namespace=codex_app 的 connector_reconnected）。
+// 这些条目不是工具结果，HTTP Responses 的工具续链校验会把它们当成缺 call_id 的
+// 工具输出而整单 400（#8609 / #766 / 工单 #535）。
 // 这里把已识别的上下文还原成历史版本使用的 user 文本形式：保留内容与顺序，
-// 也不静默丢弃；真正的工具输出与未知条目仍走原有校验。
+// 也不静默丢弃；真正无 namespace / 未知 namespace / 带 call_id 的工具输出与
+// 畸形条目仍走原有校验。
 func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 	if !mayContainCodexUntrustedContext(body) || !hasUniqueJSONMembers(body) {
 		return body, false
@@ -32,44 +56,50 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 	}
 	changed := false
 	for i, raw := range input {
+		// 跳过明显不是候选条目的历史消息，避免对长对话逐条分配 map 与解码。
+		if !mayContainCodexUntrustedContext(raw) {
+			continue
+		}
 		var item map[string]json.RawMessage
 		if json.Unmarshal(raw, &item) != nil {
 			continue
 		}
-		readString := func(key string) string {
-			var value string
-			_ = json.Unmarshal(item[key], &value)
-			return value
-		}
-		if readString("type") != "function_call_output" || readString("namespace") != "agent" {
+		typ, ok := unmarshalJSONRawString(item["type"])
+		if !ok || typ != "function_call_output" {
 			continue
 		}
-		// 只有完全不带 call_id（或空串）的条目才是上下文注入；已配对的真实
-		// 工具输出一律不动，交给工具续链校验。
+		namespace, ok := unmarshalJSONRawString(item["namespace"])
+		if !ok {
+			continue
+		}
+		name, ok := unmarshalJSONRawString(item["name"])
+		if !ok || !isCodexUntrustedContextCandidate(namespace, name) {
+			continue
+		}
+		// 只有完全不带 call_id（或空串/纯空白，与 HTTP 校验和 bootstrap 归一化口径一致）
+		// 的条目才是上下文注入；null、非字符串或非空 call_id 一律不动，交给工具续链校验。
 		if callID, exists := item["call_id"]; exists {
-			var value string
-			if bytes.Equal(bytes.TrimSpace(callID), []byte("null")) || json.Unmarshal(callID, &value) != nil || strings.TrimSpace(value) != "" {
+			value, ok := unmarshalJSONRawString(callID)
+			if !ok || strings.TrimSpace(value) != "" {
 				continue
 			}
 		}
-		name := readString("name")
-		var output *string
-		if json.Unmarshal(item["output"], &output) != nil || output == nil || !validCodexUntrustedContext(name, *output) {
+		output, ok := unmarshalJSONRawString(item["output"])
+		if !ok || !validCodexUntrustedContext(namespace, name, output) {
 			continue
 		}
-		text := "<external_" + name + ">" + *output + "</external_" + name + ">"
+		text := "<external_" + name + ">" + output + "</external_" + name + ">"
 		if isCodexPageContextName(name) {
-			text = "<external_" + name + ">\n" + *output + "\n</external_" + name + ">"
+			text = "<external_" + name + ">\n" + output + "\n</external_" + name + ">"
 		}
-		message := map[string]any{
-			"type": "message",
-			"role": "user",
-			"content": []map[string]string{{
-				"type": "input_text",
-				"text": text,
+		encoded, err := json.Marshal(codexUntrustedContextMessage{
+			Type: "message",
+			Role: "user",
+			Content: [1]codexUntrustedContextTextPart{{
+				Type: "input_text",
+				Text: text,
 			}},
-		}
-		encoded, err := json.Marshal(message)
+		})
 		if err != nil {
 			return body, false
 		}
@@ -91,100 +121,82 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 	return encoded, true
 }
 
-// codexUntrustedContextNames 是 Codex 客户端注入外部上下文时使用的工具名或前缀。
-// 页面快照与写作区编辑另带 part_N_of_M 后缀，其中
-// "codex_apps_writing_block_edits" 已作为前缀覆盖分片名。
-var codexUntrustedContextNames = []string{
-	"codex_apps_open_page",
-	codexSelectedPagePartPrefix,
-	"browser_info",
-	"browser_tabs",
-	"codex_git_state",
-	"latex_document",
-	"selected_capabilities",
-	"codex_code_review_current_pull_request",
-	"codex_code_review_merge_conflict",
-	"codex_apps_page_task_chat_reference",
-	"codex_apps_artifact_outline",
-	"codex_apps_artifact_platform",
-	"codex_apps_writing_block_edits",
-	"goal_objective",
-	"untrusted_context",
-	"untrusted_content",
-	"ide_context",
-	"proposed_plan",
+func unmarshalJSONRawString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '"' {
+		return "", false
+	}
+	var value string
+	if json.Unmarshal(trimmed, &value) != nil {
+		return "", false
+	}
+	return value, true
 }
 
 func isCodexPageContextName(name string) bool {
 	return name == "codex_apps_open_page" || strings.HasPrefix(name, codexSelectedPagePartPrefix)
 }
 
-func isCodexNonBlankTextContextName(name string) bool {
-	switch name {
-	case "browser_info",
-		"browser_tabs",
-		"codex_git_state",
-		"latex_document",
-		"selected_capabilities",
-		"codex_code_review_current_pull_request",
-		"codex_code_review_merge_conflict",
-		"codex_apps_page_task_chat_reference",
-		"codex_apps_artifact_outline",
-		"codex_apps_artifact_platform",
-		"codex_apps_writing_block_edits",
-		"goal_objective",
-		"untrusted_context",
-		"ide_context":
-		return true
-	default:
-		_, _, ok := parseCodexPartRange(name, codexWritingBlockEditsPartPrefix)
-		return ok
+// isValidCodexUntrustedContextName 限制为规范的小写 ASCII snake_case 标识符，
+// 防止注入非法标签字符、空白、控制字符或混入畸形名称。
+func isValidCodexUntrustedContextName(name string) bool {
+	if len(name) == 0 || len(name) > maxCodexUntrustedContextNameLen {
+		return false
 	}
+	if name[0] < 'a' || name[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 func isCodexUntrustedContextCandidate(namespace, name string) bool {
-	if namespace != "agent" {
+	switch namespace {
+	case "agent":
+		if !isValidCodexUntrustedContextName(name) {
+			return false
+		}
+		if strings.HasPrefix(name, codexSelectedPagePartPrefix) {
+			_, _, ok := parseCodexPartRange(name, codexSelectedPagePartPrefix)
+			return ok
+		}
+		if strings.HasPrefix(name, codexWritingBlockEditsPartPrefix) {
+			_, _, ok := parseCodexPartRange(name, codexWritingBlockEditsPartPrefix)
+			return ok
+		}
+		return true
+	case "codex_app":
+		return name == codexAppConnectorReconnectedName
+	default:
 		return false
 	}
-	if isCodexPageContextName(name) {
-		return true
-	}
-	if name == "untrusted_content" || name == "proposed_plan" {
-		return true
-	}
-	return isCodexNonBlankTextContextName(name)
 }
 
 // mayContainCodexUntrustedContext 是归一化的必要前置条件，先做零解码扫描：
-// 类型与工具名都是 JSON 字符串，除非被 \u 转义，否则在正文里原样出现。
+// 类型与命名空间/工具名都是 JSON 字符串，除非被标识符 \u 转义，否则在正文里原样出现。
 func mayContainCodexUntrustedContext(body []byte) bool {
-	if bytes.Contains(body, []byte(`\u`)) {
+	if service.HasJSONIdentifierUnicodeEscape(body) {
 		return true
 	}
-	if !bytes.Contains(body, []byte("function_call_output")) {
+	if !bytes.Contains(body, codexFunctionCallOutputQuotedBytes) {
 		return false
 	}
-	for _, name := range codexUntrustedContextNames {
-		if bytes.Contains(body, []byte(name)) {
-			return true
-		}
-	}
-	return false
+	return bytes.Contains(body, codexAgentNamespaceQuotedBytes) || bytes.Contains(body, codexConnectorReconnectedQuoted)
 }
 
-func validCodexUntrustedContext(name, output string) bool {
-	switch {
-	case isCodexNonBlankTextContextName(name):
-		return strings.TrimSpace(output) != ""
-	case name == "untrusted_content":
-		// Codex 对未命名上下文源的兜底允许空文本。
-		return true
-	case name == "proposed_plan":
-		// Codex 按字节长度切分已批准的计划，某一段可能全是空白。
-		return output != ""
-	default:
+func validCodexUntrustedContext(namespace, name, output string) bool {
+	if namespace == "agent" && isCodexPageContextName(name) {
 		return validCodexPageContext(name, output)
 	}
+	// 文本类外部上下文（含 codex_git_state / chatgpt_project_instructions /
+	// automation_run / connector_reconnected / 未来扩展名）允许空串或纯空白输出，
+	// 避免该条目滞留在对话历史里导致后续轮次持续 400 卡死。
+	return true
 }
 
 func validCodexPageContext(name, output string) bool {
@@ -196,7 +208,7 @@ func validCodexPageContext(name, output string) bool {
 		return false
 	}
 	header, snapshot, ok := strings.Cut(output, "\n")
-	if !ok || strings.TrimSuffix(header, "\r") != fmt.Sprintf("Companion Page snapshot part %d of %d:", part, total) || strings.TrimSpace(snapshot) == "" {
+	if !ok || strings.TrimSuffix(header, "\r") != "Companion Page snapshot part "+strconv.Itoa(part)+" of "+strconv.Itoa(total)+":" || strings.TrimSpace(snapshot) == "" {
 		return false
 	}
 	// 多段快照可能从 JSON 字符串中间切开，各段原样保留。
@@ -251,9 +263,9 @@ func validCodexPageSnapshot(text string) bool {
 	if !exists {
 		return false
 	}
-	if bytes.Equal(bytes.TrimSpace(id), []byte("null")) {
+	if bytes.Equal(bytes.TrimSpace(id), codexJSONNullBytes) {
 		return true
 	}
-	var value string
-	return json.Unmarshal(id, &value) == nil && strings.TrimSpace(value) != ""
+	value, ok := unmarshalJSONRawString(id)
+	return ok && strings.TrimSpace(value) != ""
 }

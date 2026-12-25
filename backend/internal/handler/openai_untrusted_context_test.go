@@ -45,6 +45,9 @@ var codexTextContextNamesForTest = []string{
 	"untrusted_content",
 	"ide_context",
 	"proposed_plan",
+	"chatgpt_project_instructions",
+	"automation_run",
+	"custom_future_agent_context",
 }
 
 func TestNormalizeCodexUntrustedContextFirstMessage(t *testing.T) {
@@ -144,9 +147,9 @@ func TestNormalizeCodexAdditionalUntrustedContextPreservesRealAndMalformedOutput
 			require.Equal(t, body, got)
 		}
 	}
-	// 已识别的外部上下文不能让无关的工具结果变成合法条目。
+	// 已识别的外部上下文不能让无关的无命名空间/未知命名空间工具结果变成合法条目。
 	body := pageContextRequest(t, pageContextItem("browser_info", "tab"),
-		pageContextItem("read_file", "result"))
+		map[string]any{"type": "function_call_output", "name": "read_file", "output": "result"})
 	got, changed := normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
 	h := &OpenAIGatewayHandler{}
@@ -220,13 +223,8 @@ func TestNormalizeCodexAdditionalUntrustedContextBlankOutput(t *testing.T) {
 		for _, output := range []string{"", " \t"} {
 			body := pageContextRequest(t, pageContextItem(name, output))
 			got, changed := normalizeCodexUntrustedContext(body)
-			wantChange := name == "untrusted_content" || (name == "proposed_plan" && output != "")
-			require.Equal(t, wantChange, changed, "name=%s output=%q", name, output)
-			if wantChange {
-				require.Equal(t, "<external_"+name+">"+output+"</external_"+name+">", gjson.GetBytes(got, "input.0.content.0.text").String())
-			} else {
-				require.Equal(t, body, got)
-			}
+			require.True(t, changed, "name=%s output=%q", name, output)
+			require.Equal(t, "<external_"+name+">"+output+"</external_"+name+">", gjson.GetBytes(got, "input.0.content.0.text").String())
 		}
 	}
 }
@@ -241,7 +239,7 @@ func TestNormalizeCodexPageContextPreservesHistoryAndToolValidation(t *testing.T
 		require.JSONEq(t, gjson.GetBytes(body, index).Raw, gjson.GetBytes(got, index).Raw)
 	}
 
-	badTool := pageContextItem("read_file", "result")
+	badTool := map[string]any{"type": "function_call_output", "name": "read_file", "output": "result"}
 	body = pageContextRequest(t, pageContextItem("codex_apps_open_page", `{"page_id":null}`), badTool)
 	got, changed = normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
@@ -283,7 +281,8 @@ func TestNormalizeCodexPageContextRejectsUnrelatedOrMalformedItems(t *testing.T)
 		{"null call id", "call_id", nil},
 		{"other namespace", "namespace", "codex_app"},
 		{"missing namespace", "namespace", ""},
-		{"other tool", "name", "read_file"},
+		{"empty tool name", "name", ""},
+		{"invalid tool name", "name", "Bad_Name!"},
 		{"other type", "type", "custom_tool_call_output"},
 		{"not JSON", "output", "some text"},
 		{"not snapshot", "output", `{"other":null}`},
@@ -564,9 +563,12 @@ func TestNormalizeCodexWritingBlockEditsPartVariants(t *testing.T) {
 		"codex_apps_writing_block_edits_part_1_of_2\n",
 		"codex_apps_writing_block_edits_part_99999999999999999999999_of_99999999999999999999999",
 		"codex_apps_writing_block_edits_part_\u0661_of_\u0662",
-		"codex_apps_writing_block_edits_extra",
 		"Browser_tabs",
-		"codex_git_state_extra",
+		"bad-name",
+		"1_leading_digit",
+		"has space",
+		"has<tag>",
+		"",
 	}
 	for _, name := range invalidNames {
 		t.Run("invalid_"+name, func(t *testing.T) {
@@ -583,21 +585,21 @@ func TestNormalizeCodexWritingBlockEditsPartVariants(t *testing.T) {
 		})
 	}
 
-	// 合法分片名但输出为空或纯空白时，仍拒绝归一化并维持 400 校验。
+	// 合法分片名输出为空或纯空白时，也还原为 user 文本避免会话永久 400 卡死。
 	for _, blank := range []string{"", " \t\n"} {
 		body := pageContextRequest(t, pageContextItem("codex_apps_writing_block_edits_part_1_of_2", blank))
 		got, changed := normalizeCodexUntrustedContext(body)
-		require.False(t, changed)
-		require.Equal(t, body, got)
+		require.True(t, changed)
+		require.Equal(t, "<external_codex_apps_writing_block_edits_part_1_of_2>"+blank+"</external_codex_apps_writing_block_edits_part_1_of_2>", gjson.GetBytes(got, "input.0.content.0.text").String())
 
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		require.False(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, got, zap.NewNop()))
-		require.Equal(t, http.StatusBadRequest, w.Code)
+		require.True(t, (&OpenAIGatewayHandler{}).validateFunctionCallOutputRequest(c, got, zap.NewNop()))
+		require.False(t, c.Writer.Written())
 	}
 }
 
-// TestNormalizeCodexDesktopContextPreservesStrictToolPairing 验证新增白名单绝不放宽
+// TestNormalizeCodexDesktopContextPreservesStrictToolPairing 验证扩展归一化绝不放宽
 // 正常 function_call_output 的 call_id 配对校验。
 func TestNormalizeCodexDesktopContextPreservesStrictToolPairing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
@@ -606,8 +608,9 @@ func TestNormalizeCodexDesktopContextPreservesStrictToolPairing(t *testing.T) {
 	t.Run("unpaired_normal_tool_output_still_400", func(t *testing.T) {
 		for _, body := range [][]byte{
 			pageContextRequest(t, map[string]any{"type": "function_call_output", "output": "ok"}),
-			pageContextRequest(t, map[string]any{"type": "function_call_output", "namespace": "agent", "name": "shell", "output": "ok"}),
+			pageContextRequest(t, map[string]any{"type": "function_call_output", "name": "shell", "output": "ok"}),
 			pageContextRequest(t, map[string]any{"type": "function_call_output", "namespace": "browser", "name": "browser_tabs", "output": "tab"}),
+			pageContextRequest(t, map[string]any{"type": "function_call_output", "namespace": "codex_app", "name": "other_tool", "output": "ok"}),
 		} {
 			res := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), body)
 			require.False(t, res.UntrustedContext)
@@ -639,7 +642,7 @@ func TestNormalizeCodexDesktopContextPreservesStrictToolPairing(t *testing.T) {
 	t.Run("mixed_known_context_and_unpaired_unknown_tool_still_400", func(t *testing.T) {
 		body := pageContextRequest(t,
 			pageContextItem("codex_git_state", "branch=main"),
-			pageContextItem("read_file", "file contents"),
+			map[string]any{"type": "function_call_output", "name": "read_file", "output": "file contents"},
 		)
 		res := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), body)
 		require.True(t, res.UntrustedContext)
@@ -652,6 +655,66 @@ func TestNormalizeCodexDesktopContextPreservesStrictToolPairing(t *testing.T) {
 		require.Equal(t, http.StatusBadRequest, w.Code)
 		require.Contains(t, w.Body.String(), "function_call_output requires call_id")
 	})
+}
+
+// TestNormalizeCodexDesktop0180Cases 覆盖 Codex Desktop 0.180 全部 5 类复现场景
+// （含小包与 >64KB 索引大包路径及幂等性）。
+func TestNormalizeCodexDesktop0180Cases(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	h := &OpenAIGatewayHandler{}
+
+	cases := []struct {
+		label     string
+		namespace string
+		name      string
+		output    string
+	}{
+		{"chatgpt_project_instructions", "agent", "chatgpt_project_instructions", "Always run unit tests."},
+		{"automation_run", "agent", "automation_run", "Triggered by daily schedule"},
+		{"connector_reconnected", "codex_app", "connector_reconnected", "GitHub connector reconnected"},
+		{"arbitrary_agent_future_name", "agent", "future_context_source_v2", "arbitrary payload"},
+		{"blank_codex_git_state", "agent", "codex_git_state", "   \n\t "},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			item := map[string]any{
+				"type":      "function_call_output",
+				"id":        "fco_0180_" + tc.label,
+				"namespace": tc.namespace,
+				"name":      tc.name,
+				"output":    tc.output,
+			}
+			baseBody := pageContextRequest(t, item, map[string]any{"type": "message", "role": "user", "content": "hi"})
+			for _, padded := range []bool{false, true} {
+				raw := baseBody
+				if padded {
+					raw = padTopBody(baseBody)
+				}
+				ctx := newTopHandlerTestContext()
+				res := applyCodexBootstrapNormalizations(ctx, raw)
+				require.True(t, res.UntrustedContext)
+				require.False(t, res.Automation)
+				require.False(t, res.Delegation)
+
+				gotItem := gjson.GetBytes(res.Body, "input.0")
+				require.Equal(t, "message", gotItem.Get("type").String())
+				require.Equal(t, "user", gotItem.Get("role").String())
+				require.Equal(t, "<external_"+tc.name+">"+tc.output+"</external_"+tc.name+">", gotItem.Get("content.0.text").String())
+				require.False(t, gotItem.Get("id").Exists())
+				require.False(t, gotItem.Get("call_id").Exists())
+
+				w := httptest.NewRecorder()
+				vc, _ := gin.CreateTestContext(w)
+				require.True(t, h.validateFunctionCallOutputRequest(vc, res.Body, zap.NewNop()))
+				require.False(t, vc.Writer.Written())
+
+				again := applyCodexBootstrapNormalizations(newTopHandlerTestContext(), res.Body)
+				require.False(t, again.UntrustedContext)
+				require.Equal(t, res.Body, again.Body)
+			}
+		})
+	}
 }
 
 // TestNormalizeCodexUntrustedContextUnicodeEscapedFields 验证 \u 转义的 type/namespace/name
@@ -672,6 +735,11 @@ func TestNormalizeCodexUntrustedContextUnicodeEscapedFields(t *testing.T) {
 			name:     "escaped_writing_block_edits_part",
 			body:     `{"model":"gpt-5.6-sol","input":[{"type":"function_\u0063all_output","namespace":"agent","name":"codex_apps_writing_block_edits_part_\u0031_of_2","output":"chunk 1"}]}`,
 			wantText: "<external_codex_apps_writing_block_edits_part_1_of_2>chunk 1</external_codex_apps_writing_block_edits_part_1_of_2>",
+		},
+		{
+			name:     "escaped_connector_reconnected",
+			body:     `{"model":"gpt-5.6-sol","input":[{"type":"function_\u0063all_output","namespace":"codex_\u0061pp","name":"connector_\u0072econnected","output":"reconnected"}]}`,
+			wantText: "<external_connector_reconnected>reconnected</external_connector_reconnected>",
 		},
 	}
 
@@ -694,4 +762,93 @@ func TestNormalizeCodexUntrustedContextUnicodeEscapedFields(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNormalizeCodexUntrustedContextEdgeCasesAndPrefilter(t *testing.T) {
+	t.Run("non_identifier_unicode_escape_skips_prefilter", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.6-sol","input":[{"type":"message","role":"user","content":"<html> \u003cdiv\u003e \u4e2d\u6587"}]}`)
+		require.False(t, mayContainCodexUntrustedContext(body))
+		got, changed := normalizeCodexUntrustedContext(body)
+		require.False(t, changed)
+		require.Equal(t, body, got)
+	})
+
+	t.Run("name_length_boundary_128_vs_129", func(t *testing.T) {
+		valid128 := strings.Repeat("a", maxCodexUntrustedContextNameLen)
+		invalid129 := valid128 + "a"
+		require.True(t, isCodexUntrustedContextCandidate("agent", valid128))
+		require.False(t, isCodexUntrustedContextCandidate("agent", invalid129))
+
+		got, changed := normalizeCodexUntrustedContext(pageContextRequest(t, pageContextItem(valid128, "ok")))
+		require.True(t, changed)
+		require.Equal(t, "<external_"+valid128+">ok</external_"+valid128+">", gjson.GetBytes(got, "input.0.content.0.text").String())
+
+		badBody := pageContextRequest(t, pageContextItem(invalid129, "ok"))
+		got, changed = normalizeCodexUntrustedContext(badBody)
+		require.False(t, changed)
+		require.Equal(t, badBody, got)
+	})
+
+	t.Run("connector_reconnected_boundaries", func(t *testing.T) {
+		// Blank output is normalized under codex_app.
+		blankItem := map[string]any{
+			"type":      "function_call_output",
+			"namespace": "codex_app",
+			"name":      "connector_reconnected",
+			"output":    "",
+		}
+		got, changed := normalizeCodexUntrustedContext(pageContextRequest(t, blankItem))
+		require.True(t, changed)
+		require.Equal(t, "<external_connector_reconnected></external_connector_reconnected>", gjson.GetBytes(got, "input.0.content.0.text").String())
+
+		// Real/null/non-string call_id, non-string output, or unknown namespace must stay rejected.
+		for _, override := range []map[string]any{
+			{"call_id": "call_1"},
+			{"call_id": nil},
+			{"call_id": 123},
+			{"output": nil},
+			{"output": []any{"x"}},
+			{"namespace": "browser"},
+		} {
+			item := map[string]any{
+				"type":      "function_call_output",
+				"namespace": "codex_app",
+				"name":      "connector_reconnected",
+				"output":    "ok",
+			}
+			for k, v := range override {
+				item[k] = v
+			}
+			body := pageContextRequest(t, item)
+			got, changed := normalizeCodexUntrustedContext(body)
+			require.False(t, changed, "override=%v", override)
+			require.Equal(t, body, got)
+		}
+	})
+
+	t.Run("mixed_history_skips_unrelated_items_and_preserves_order", func(t *testing.T) {
+		items := make([]any, 0, 22)
+		for i := 0; i < 10; i++ {
+			items = append(items, map[string]any{"type": "message", "role": "user", "content": "msg"})
+		}
+		items = append(items, pageContextItem("chatgpt_project_instructions", "rule 1"))
+		for i := 0; i < 10; i++ {
+			items = append(items, map[string]any{"type": "message", "role": "assistant", "content": "reply"})
+		}
+		items = append(items, map[string]any{
+			"type":      "function_call_output",
+			"namespace": "codex_app",
+			"name":      "connector_reconnected",
+			"output":    "done",
+		})
+		body := pageContextRequest(t, items...)
+		got, changed := normalizeCodexUntrustedContext(body)
+		require.True(t, changed)
+		arr := gjson.GetBytes(got, "input").Array()
+		require.Len(t, arr, 22)
+		require.Equal(t, "msg", arr[0].Get("content").String())
+		require.Equal(t, "<external_chatgpt_project_instructions>rule 1</external_chatgpt_project_instructions>", arr[10].Get("content.0.text").String())
+		require.Equal(t, "reply", arr[11].Get("content").String())
+		require.Equal(t, "<external_connector_reconnected>done</external_connector_reconnected>", arr[21].Get("content.0.text").String())
+	})
 }
