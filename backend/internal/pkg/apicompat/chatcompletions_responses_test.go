@@ -542,6 +542,10 @@ func TestChatCompletionsResponseToResponses_DeepSeekReasoningOnlyDoesNotLeakInto
 	require.Equal(t, "message", out.Output[1].Type)
 	require.Len(t, out.Output[1].Content, 1)
 	assert.Equal(t, "", out.Output[1].Content[0].Text)
+
+	raw, err := json.Marshal(out)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"type":"output_text","text":""`)
 }
 
 func TestChatCompletionsResponseToResponses_DeepSeekReasoningToolCallDoesNotFallbackToMessageText(t *testing.T) {

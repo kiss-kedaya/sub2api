@@ -75,6 +75,9 @@ func TestStream_ReasoningOnlyDoesNotSynthesizeVisibleText(t *testing.T) {
 			require.Equal(t, "thinking before final", e.Response.Output[0].Content[0].Text)
 			require.Equal(t, "message", e.Response.Output[1].Type)
 			require.Equal(t, "", e.Response.Output[1].Content[0].Text)
+			wire, err := json.Marshal(e)
+			require.NoError(t, err)
+			require.Contains(t, string(wire), `"type":"output_text","text":""`)
 		}
 	}
 	require.True(t, sawReasoningDone, "reasoning-only stream must close reasoning item")
@@ -95,6 +98,9 @@ func TestStream_ReasoningOnlyBlankDoesNotSynthesizeVisibleText(t *testing.T) {
 			require.Equal(t, "reasoning", e.Response.Output[0].Type)
 			require.Equal(t, "message", e.Response.Output[1].Type)
 			require.Equal(t, "", e.Response.Output[1].Content[0].Text)
+			wire, err := json.Marshal(e)
+			require.NoError(t, err)
+			require.Contains(t, string(wire), `"type":"output_text","text":""`)
 		}
 	}
 }
