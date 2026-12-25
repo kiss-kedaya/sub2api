@@ -58,6 +58,13 @@ func TestNormalizeInboundEndpoint(t *testing.T) {
 		{"/responses/compact", EndpointResponsesCompact},
 		{"/responses/compact/detail", EndpointResponsesCompact},
 		{"/alpha/search", EndpointAlphaSearch},
+		{"/tools/search", EndpointDeepSeekToolsSearch},
+		{"/tools/search/", EndpointDeepSeekToolsSearch},
+		{"/tools/fetch", EndpointDeepSeekToolsFetch},
+		{"/tools/fetch/", EndpointDeepSeekToolsFetch},
+		{"/v1/tools/search", EndpointDeepSeekToolsSearch},
+		{"/v1/tools/fetch", EndpointDeepSeekToolsFetch},
+		{"/foo/tools/search", "/foo/tools/search"},
 		{"/images/tasks/imgtask_123", EndpointImageTasks},
 
 		// Bare Codex direct alias route — root vs. compact.

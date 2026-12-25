@@ -206,7 +206,7 @@ func SubsiteDisabledModelsContains(disabled []string, model string) bool {
 }
 
 func subsiteDisabledModelCandidates(model string) []string {
-	candidates := make([]string, 0, 6)
+	candidates := make([]string, 0, 10)
 	add := func(value string) {
 		value = strings.ToLower(strings.TrimSpace(value))
 		if value == "" {
@@ -222,16 +222,23 @@ func subsiteDisabledModelCandidates(model string) []string {
 
 	trimmed := strings.TrimSpace(model)
 	lower := strings.ToLower(trimmed)
+	noLongCtx := normalizeClaudeCodeLongContextModel(lower)
 	noModels := strings.TrimPrefix(lower, "models/")
-	noThinking := strings.TrimSuffix(noModels, "-thinking")
+	noModelsNoLongCtx := normalizeClaudeCodeLongContextModel(noModels)
+	noThinking := normalizeClaudeCodeLongContextModel(strings.TrimSuffix(noModelsNoLongCtx, "-thinking"))
 
 	add(lower)
+	add(noLongCtx)
 	add(noModels)
+	add(noModelsNoLongCtx)
+	add(strings.TrimSuffix(noModels, "-thinking"))
 	add(noThinking)
 	add(claude.NormalizeModelID(noThinking))
 	add(claude.DenormalizeModelID(noThinking))
 	add(NormalizeOpenAICompatRequestedModel(trimmed))
+	add(NormalizeOpenAICompatRequestedModel(noLongCtx))
 	add(NormalizeOpenAICompatRequestedModel(noModels))
+	add(NormalizeOpenAICompatRequestedModel(noModelsNoLongCtx))
 	return candidates
 }
 
@@ -342,7 +349,7 @@ func (a GroupModelAllowlist) Allows(model string) bool {
 
 // groupModelAllowlistCandidates 返回客户端模型名在白名单匹配中的候选形式（均已小写）。
 func groupModelAllowlistCandidates(model string) []string {
-	candidates := make([]string, 0, 4)
+	candidates := make([]string, 0, 8)
 	add := func(value string) {
 		value = strings.ToLower(strings.TrimSpace(value))
 		if value == "" {
@@ -356,10 +363,20 @@ func groupModelAllowlistCandidates(model string) []string {
 		candidates = append(candidates, value)
 	}
 
-	add(model)
-	add(strings.TrimPrefix(model, "models/"))
-	add(claude.NormalizeModelID(strings.TrimSuffix(model, "-thinking")))
-	add(NormalizeOpenAICompatRequestedModel(model))
+	trimmed := strings.TrimSpace(model)
+	noLongCtx := normalizeClaudeCodeLongContextModel(trimmed)
+	noModels := strings.TrimPrefix(trimmed, "models/")
+	noModelsNoLongCtx := normalizeClaudeCodeLongContextModel(noModels)
+	noThinking := normalizeClaudeCodeLongContextModel(strings.TrimSuffix(noModelsNoLongCtx, "-thinking"))
+
+	add(trimmed)
+	add(noLongCtx)
+	add(noModels)
+	add(noModelsNoLongCtx)
+	add(claude.NormalizeModelID(strings.TrimSuffix(trimmed, "-thinking")))
+	add(claude.NormalizeModelID(noThinking))
+	add(NormalizeOpenAICompatRequestedModel(trimmed))
+	add(NormalizeOpenAICompatRequestedModel(noLongCtx))
 	return candidates
 }
 

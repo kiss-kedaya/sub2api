@@ -1904,6 +1904,14 @@ func (a *Account) GetOpenAIBaseURL() string {
 			if baseURL, ok := baseURLs[APIProtocolChatCompletions].(string); ok && strings.TrimSpace(baseURL) != "" {
 				return strings.TrimSpace(baseURL)
 			}
+			if a.Type == AccountTypeAPIKey || a.Type == AccountTypeUpstream {
+				if baseURL := strings.TrimSpace(a.GetCredential("base_url")); baseURL != "" {
+					return baseURL
+				}
+			}
+			if baseURL, ok := baseURLs[APIProtocolResponses].(string); ok && strings.TrimSpace(baseURL) != "" {
+				return strings.TrimSpace(baseURL)
+			}
 		}
 	}
 	if a.IsCloudflareOpenAI() {
@@ -2157,12 +2165,43 @@ func (a *Account) GetOpenAIFormatBaseURL() string {
 		}
 		return DefaultZhipuPayGBaseURL
 	case PlatformDeepseek:
+		if a.Type == AccountTypeAPIKey || a.Type == AccountTypeUpstream {
+			if customBase := strings.TrimSpace(a.GetCredential("base_url")); customBase != "" {
+				return deepSeekOpenAIFormatBaseURLFromAnthropic(customBase)
+			}
+		}
 		return DefaultDeepseekBaseURL
 	case PlatformMiniMax:
 		return DefaultMiniMaxBaseURL
 	default:
 		return a.GetOpenAIBaseURL()
 	}
+}
+
+// deepSeekOpenAIFormatBaseURLFromAnthropic derives an OpenAI-format base URL
+// from a DeepSeek api_protocol=anthropic account's base_url without ever falling
+// back to api.deepseek.com for third-party relays (preventing relay API key leaks).
+func deepSeekOpenAIFormatBaseURLFromAnthropic(rawBaseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(rawBaseURL), "/")
+	if trimmed == "" {
+		return DefaultDeepseekBaseURL
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Hostname() == "" {
+		return trimmed
+	}
+	if strings.EqualFold(parsed.Hostname(), "api.deepseek.com") {
+		return DefaultDeepseekBaseURL
+	}
+	lowerPath := strings.ToLower(parsed.Path)
+	switch {
+	case strings.HasSuffix(lowerPath, "/anthropic/v1"):
+		parsed.Path = parsed.Path[:len(parsed.Path)-len("/anthropic/v1")]
+	case strings.HasSuffix(lowerPath, "/anthropic"):
+		parsed.Path = parsed.Path[:len(parsed.Path)-len("/anthropic")]
+	}
+	parsed.RawPath = ""
+	return strings.TrimRight(parsed.String(), "/")
 }
 
 // GetCNAPIKey 返回国产 OpenAI 兼容供应商账号的 api_key 凭据（kimi/zhipu/deepseek）。

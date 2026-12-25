@@ -728,3 +728,64 @@ func TestProvideCompositeRouteResolverWarmsActiveCompositeGroups(t *testing.T) {
 	require.Equal(t, PlatformMiniMax, decision.TargetPlatform)
 	require.Equal(t, "h3-video", decision.UpstreamModel)
 }
+
+func TestCompositeRouteResolverMatches1MLongContextSuffix(t *testing.T) {
+	resolver := NewCompositeRouteResolver(compositeRouteRepoStub{
+		routes: []CompositeModelRoute{
+			{
+				ID:             21,
+				GroupID:        7,
+				PublicModel:    "deepseek-flash",
+				MatchType:      CompositeRouteMatchExact,
+				TargetPlatform: PlatformDeepseek,
+				UpstreamModel:  "deepseek-v4.1-flash",
+				Endpoint:       CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			},
+			{
+				ID:             22,
+				GroupID:        7,
+				PublicModel:    "ds-pass",
+				MatchType:      CompositeRouteMatchExact,
+				TargetPlatform: PlatformDeepseek,
+				UpstreamModel:  "",
+				Endpoint:       CompositeRouteEndpointAny,
+				Priority:       100,
+				Enabled:        true,
+			},
+		},
+	})
+	resolver.SetModelOwnershipResolver(func(_ context.Context, _ int64, model string) (CompositeModelOwnership, error) {
+		if model == "custom-ds-alias" {
+			return CompositeModelOwnership{TargetPlatform: PlatformDeepseek, Matched: true}, nil
+		}
+		return CompositeModelOwnership{}, nil
+	})
+
+	// Explicit route for deepseek-flash matches deepseek-flash[1m] & [1M].
+	for _, reqModel := range []string{"deepseek-flash[1m]", "deepseek-flash[1M]"} {
+		decision, err := resolver.Resolve(context.Background(), 7, reqModel, CompositeRouteEndpointMessages)
+		require.NoError(t, err)
+		require.True(t, decision.Matched)
+		require.Equal(t, CompositeRouteSourceExplicit, decision.Source)
+		require.Equal(t, PlatformDeepseek, decision.TargetPlatform)
+		require.Equal(t, "deepseek-v4.1-flash", decision.UpstreamModel)
+		require.Equal(t, reqModel, decision.PublicModel)
+	}
+
+	// Explicit route without UpstreamModel preserves original model (no premature [1m] rewrite).
+	passDecision, err := resolver.Resolve(context.Background(), 7, "ds-pass[1m]", CompositeRouteEndpointResponses)
+	require.NoError(t, err)
+	require.True(t, passDecision.Matched)
+	require.Equal(t, CompositeRouteSourceExplicit, passDecision.Source)
+	require.Equal(t, "ds-pass[1m]", passDecision.UpstreamModel)
+
+	// Account ownership matches alias[1m] by falling back to normalized alias.
+	ownerDecision, err := resolver.Resolve(context.Background(), 7, "custom-ds-alias[1m]", CompositeRouteEndpointMessages)
+	require.NoError(t, err)
+	require.True(t, ownerDecision.Matched)
+	require.Equal(t, CompositeRouteSourceAccount, ownerDecision.Source)
+	require.Equal(t, PlatformDeepseek, ownerDecision.TargetPlatform)
+	require.Equal(t, "custom-ds-alias[1m]", ownerDecision.UpstreamModel)
+}

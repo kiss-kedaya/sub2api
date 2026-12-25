@@ -1280,6 +1280,7 @@ func builtinDeepSeekModelMetadataForIDs(modelIDs []string) map[string]UpstreamMo
 func builtinDeepSeekModelMetadata(modelID string) (UpstreamModelMetadata, bool) {
 	id := strings.ToLower(strings.TrimSpace(modelID))
 	id = strings.TrimPrefix(id, "deepseek/")
+	id = normalizeClaudeCodeLongContextModel(id)
 	if id == "" {
 		return UpstreamModelMetadata{}, false
 	}

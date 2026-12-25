@@ -133,3 +133,86 @@ func TestDeepSeekTTSHandlerAbortsTruncatedStreamWithoutReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestDeepSeekSearchImageToImageWithoutQueryReachesUpstream(t *testing.T) {
+	var seenBody string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		seenBody = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(w, `{"type":"image_to_image","results":[{"title":"Matched image","url":"https://example.test/page","image":{"originurl":"https://example.test/img.png"}}]}`)
+		assert.NoError(t, err)
+	}))
+	defer upstream.Close()
+	h, transport := deepSeekNativeHandler(t, upstream)
+	reqBody := `{"type":"image_to_image","image":{"base64":"iVBORw0KGgo="}}`
+	c, recorder := deepSeekHandlerContext(service.DeepSeekToolsPathSearch, "application/json", reqBody)
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	require.True(t, ok)
+	key.Group.Status, key.Group.Hydrated = service.StatusActive, true
+	h.DeepSeekToolsSearch(c)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Contains(t, recorder.Body.String(), "Matched image")
+	require.JSONEq(t, reqBody, seenBody)
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	require.Equal(t, []int64{1}, transport.ids)
+}
+
+func TestDeepSeekSearchPoolModeSameAccountRetry(t *testing.T) {
+	attempts := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", "0")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, err := io.WriteString(w, `{"error":{"message":"rate limit"}}`)
+			assert.NoError(t, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, err := io.WriteString(w, `{"results":[{"title":"Recovered on same account","url":"https://example.test/ok"}]}`)
+		assert.NoError(t, err)
+	}))
+	defer upstream.Close()
+
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Default.RateMultiplier = 1
+	cfg.Gateway.MaxAccountSwitches = 1
+	group := &service.Group{ID: 36, Platform: service.PlatformDeepseek, Status: service.StatusActive, Hydrated: true, RateMultiplier: .3}
+	poolAcc := service.Account{
+		ID: 1, Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey,
+		Status: service.StatusActive, Schedulable: true, Priority: 0, GroupIDs: []int64{36},
+		Credentials: map[string]any{
+			"pool_mode":             true,
+			"pool_mode_retry_count": 2,
+			"base_url":              upstream.URL,
+			"api_key":               "pool-fixture-key",
+			"model_mapping":         map[string]any{"deepseek-fixture": "deepseek-fixture"},
+		},
+	}
+	repo := openAIImagesFailoverAccountRepo{accounts: []service.Account{poolAcc}}
+	snapshot := service.NewSchedulerSnapshotService(&fakeSchedulerCache{accounts: []*service.Account{&poolAcc}}, nil, repo,
+		smartRouteHandlerGroups{groups: map[int64]*service.Group{36: group}}, cfg)
+	_, err := snapshot.GetGroupByIDLite(context.Background(), 36)
+	require.NoError(t, err)
+	billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
+	t.Cleanup(billing.Stop)
+	transport := &deepSeekNativeHandlerUpstream{client: upstream.Client()}
+	gateway := service.NewOpenAIGatewayService(repo, nil, nil, nil, nil, nil, nil, cfg, snapshot, nil,
+		service.NewBillingService(cfg, nil), nil, billing, transport, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(gateway.CloseOpenAIWSPool)
+	h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing, &service.APIKeyService{}, nil, nil, nil, nil, cfg)
+
+	c, recorder := deepSeekHandlerContext(service.DeepSeekToolsPathSearch, "application/json", `{"query":"pool retry"}`)
+	key, ok := middleware2.GetAPIKeyFromContext(c)
+	require.True(t, ok)
+	key.Group.Status, key.Group.Hydrated = service.StatusActive, true
+	h.DeepSeekToolsSearch(c)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	require.Contains(t, recorder.Body.String(), "Recovered on same account")
+	transport.mu.Lock()
+	defer transport.mu.Unlock()
+	require.Equal(t, []int64{1, 1}, transport.ids, "Search must retry on same pool-mode account before switching")
+}

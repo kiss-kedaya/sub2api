@@ -83,13 +83,18 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 		decision.Reason = "model is required"
 		return decision, nil
 	}
+	normalizedModel := normalizeClaudeCodeLongContextModel(model)
 
 	if r != nil && groupID > 0 {
 		routes, err := r.routesForGroup(ctx, groupID)
 		if err != nil {
 			return decision, fmt.Errorf("list composite routes: %w", err)
 		}
-		if route, ok := matchCompositeRoute(routes, model, endpoint); ok {
+		route, ok := matchCompositeRoute(routes, model, endpoint)
+		if !ok && normalizedModel != model {
+			route, ok = matchCompositeRoute(routes, normalizedModel, endpoint)
+		}
+		if ok {
 			upstreamModel := strings.TrimSpace(route.UpstreamModel)
 			if upstreamModel == "" {
 				upstreamModel = model
@@ -109,10 +114,17 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 
 	if r != nil && r.modelOwnershipResolver != nil && groupID > 0 {
 		ownership, err := r.modelOwnershipResolver(ctx, groupID, model)
+		if err == nil && !ownership.Ambiguous && !ownership.Matched && normalizedModel != model {
+			ownership, err = r.modelOwnershipResolver(ctx, groupID, normalizedModel)
+		}
 		if err != nil {
 			// A recognizable model can still use the existing detector when the
 			// account catalog is temporarily unavailable. Unknown aliases cannot.
-			if _, detectable := DetectModelPlatform(model); !detectable {
+			_, detectable := DetectModelPlatform(model)
+			if !detectable && normalizedModel != model {
+				_, detectable = DetectModelPlatform(normalizedModel)
+			}
+			if !detectable {
 				return decision, fmt.Errorf("resolve account model ownership: %w", err)
 			}
 		} else if ownership.Ambiguous {
@@ -136,7 +148,11 @@ func (r *CompositeRouteResolver) Resolve(ctx context.Context, groupID int64, mod
 		}
 	}
 
-	if platform, ok := DetectModelPlatform(model); ok {
+	platform, ok := DetectModelPlatform(model)
+	if !ok && normalizedModel != model {
+		platform, ok = DetectModelPlatform(normalizedModel)
+	}
+	if ok {
 		return CompositeRouteDecision{
 			Matched:        true,
 			Source:         CompositeRouteSourceDetector,

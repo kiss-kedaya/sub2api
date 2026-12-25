@@ -316,3 +316,139 @@ func TestForwardDeepSeekToolsIndependentProviderTransportDoesNotPunishModelAccou
 	require.Zero(t, repo.tempUnscheduleCalls)
 	require.Len(t, upstream.requests, 1)
 }
+
+func TestForwardDeepSeekTools413And400PassThroughWithoutFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"413_payload_too_large", http.StatusRequestEntityTooLarge, `{"error":{"message":"request entity too large","type":"invalid_request_error"}}`},
+		{"400_compat_message", http.StatusBadRequest, `{"error":{"message":"invalid parameter value","type":"invalid_request_error"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, DeepSeekToolsPathSearch, nil)
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: tc.status,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(tc.body)),
+			}}
+			svc := &OpenAIGatewayService{
+				cfg:          &config.Config{Gateway: config.GatewayConfig{FailoverOn400: true}},
+				httpUpstream: upstream,
+			}
+			account := &Account{
+				ID: 11, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_key": "ds-test-key", "base_url": "https://api.deepseek.com"},
+			}
+
+			result, err := svc.ForwardDeepSeekTools(context.Background(), c, account, nil, DeepSeekToolsPathSearch, "", []byte(`{"query":"test"}`))
+			require.NoError(t, err, "status %d must pass through without triggering failover", tc.status)
+			require.Nil(t, result)
+			require.Equal(t, tc.status, recorder.Code)
+			require.Equal(t, DeepSeekToolsPathSearch, GetActualOpenAIUpstreamEndpoint(c))
+		})
+	}
+}
+
+func TestForwardDeepSeekToolsFailoverPreservesRetryAfterWithoutChatCooldown(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, DeepSeekToolsPathSearch, nil)
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{"Content-Type": []string{"application/json"}, "Retry-After": []string{"7"}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"QPS 100 exceeded"}}`)),
+	}}
+	repo := &deepSeekToolsAccountStateRecorder{}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream, accountRepo: repo}
+	account := &Account{
+		ID: 12, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "ds-test-key", "base_url": "https://api.deepseek.com"},
+	}
+
+	result, err := svc.ForwardDeepSeekTools(context.Background(), c, account, nil, DeepSeekToolsPathSearch, "", []byte(`{"query":"burst"}`))
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusTooManyRequests, failoverErr.StatusCode)
+	require.Equal(t, "7", failoverErr.ResponseHeaders.Get("Retry-After"))
+	require.Zero(t, repo.tempUnscheduleCalls, "Search QPS-100 429 must never cool down chat model accounts")
+	require.Equal(t, DeepSeekToolsPathSearch, GetActualOpenAIUpstreamEndpoint(c))
+}
+
+func TestForwardDeepSeekToolsProxyFailClosedAndSetsUpstreamEndpoint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("fails closed when ProxyID is set but proxy cannot be resolved", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, DeepSeekToolsPathSearch, nil)
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"results":[{"title":"ok"}]}`)),
+		}}
+		svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+		proxyID := int64(55)
+		account := &Account{
+			ID: 13, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+			ProxyID:     &proxyID,
+			Credentials: map[string]any{"api_key": "ds-test-key", "base_url": "https://api.deepseek.com"},
+		}
+
+		_, err := svc.ForwardDeepSeekTools(context.Background(), c, account, nil, DeepSeekToolsPathSearch, "", []byte(`{"query":"test"}`))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrProxyNotFound)
+		require.Empty(t, upstream.requests, "must fail closed and never fall back to direct server IP")
+	})
+
+	t.Run("fails closed on cross-tenant proxy mismatch", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, DeepSeekToolsPathSearch, nil)
+		upstream := &httpUpstreamRecorder{}
+		svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+		proxyID := int64(56)
+		accSubsite := int64(101)
+		proxySubsite := int64(202)
+		account := &Account{
+			ID: 14, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+			SubsiteID:   &accSubsite,
+			ProxyID:     &proxyID,
+			Proxy:       &Proxy{ID: proxyID, SubsiteID: &proxySubsite, Protocol: "http", Host: "proxy.other.test", Port: 8080},
+			Credentials: map[string]any{"api_key": "ds-test-key", "base_url": "https://api.deepseek.com"},
+		}
+
+		_, err := svc.ForwardDeepSeekTools(context.Background(), c, account, nil, DeepSeekToolsPathSearch, "", []byte(`{"query":"test"}`))
+		require.ErrorIs(t, err, ErrProxyNotFound)
+		require.Empty(t, upstream.requests)
+	})
+
+	t.Run("sets UpstreamEndpoint on billable result and uses matching account proxy", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, DeepSeekToolsPathSearch, nil)
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK, Header: make(http.Header),
+			Body: io.NopCloser(strings.NewReader(`{"results":[{"title":"ok"}]}`)),
+		}}
+		svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+		proxyID := int64(57)
+		account := &Account{
+			ID: 15, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+			ProxyID:     &proxyID,
+			Proxy:       &Proxy{ID: proxyID, Protocol: "http", Host: "proxy.account.test", Port: 8080},
+			Credentials: map[string]any{"api_key": "ds-test-key", "base_url": "https://api.deepseek.com"},
+		}
+
+		res, err := svc.ForwardDeepSeekTools(context.Background(), c, account, nil, DeepSeekToolsPathSearch, "", []byte(`{"query":"test"}`))
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.Equal(t, DeepSeekToolsPathSearch, res.UpstreamEndpoint)
+		require.Equal(t, "http://proxy.account.test:8080", upstream.lastProxyURL)
+	})
+}

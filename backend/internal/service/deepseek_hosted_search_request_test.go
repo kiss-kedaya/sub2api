@@ -3,9 +3,16 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -22,7 +29,7 @@ func TestPrepareDeepSeekHostedSearchReplacesOnlyHostedTool(t *testing.T) {
 			require.Equal(t, "function", gjson.GetBytes(next, "tools.1.type").String())
 			require.Equal(t, deepSeekHostedSearchToolName, gjson.GetBytes(next, "tools.1.name").String())
 			require.False(t, gjson.GetBytes(next, "tools.1.function").Exists(), "Responses tools require a flat function schema")
-			require.Equal(t, int64(128), gjson.GetBytes(next, "tools.1.parameters.properties.query.maxLength").Int())
+			require.Equal(t, int64(10000), gjson.GetBytes(next, "tools.1.parameters.properties.query.maxLength").Int())
 			require.Equal(t, int64(1), gjson.GetBytes(next, "tools.1.parameters.properties.count.minimum").Int())
 			require.Equal(t, int64(50), gjson.GetBytes(next, "tools.1.parameters.properties.count.maximum").Int())
 			require.Equal(t, deepSeekHostedSearchToolName, gjson.GetBytes(next, "tool_choice.name").String())
@@ -331,4 +338,43 @@ func TestRepairThenPrepareDeepSeekHostedSearchPairsMissingOutputBeforeSearchRepl
 	require.Contains(t, items[1].Get("output").String(), "tool_output_missing")
 	require.Equal(t, "message", items[2].Get("type").String())
 	require.Contains(t, items[2].Get("content.0.text").String(), "https://example.com/page")
+}
+
+func TestRunDeepSeekHostedSearchAllowsUpTo10000CharQueries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"results":[{"title":"Long query hit","url":"https://example.com/long","snippet":"ok"}]}`)),
+	}}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: upstream}
+	account := &Account{
+		ID: 41, Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_key": "ds-test-key", "base_url": "https://api.deepseek.com"},
+	}
+
+	makeCtx := func() *gin.Context {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		return c
+	}
+
+	// 500-char query (>128 old cap, <=10000 new cap) must succeed.
+	longQuery := strings.Repeat("a", 500)
+	argsJSON, err := json.Marshal(map[string]any{"query": longQuery, "count": 3})
+	require.NoError(t, err)
+	state := &deepSeekHostedSearchState{}
+	call := &deepSeekHostedCall{arguments: string(argsJSON)}
+	out := svc.runDeepSeekHostedSearch(context.Background(), makeCtx(), account, nil, state, call)
+	require.Equal(t, "completed", call.status)
+	require.Equal(t, 1, state.searchCount)
+	require.Contains(t, out, "Long query hit")
+
+	// 10001-char query must still be rejected cleanly.
+	tooLongArgs, err := json.Marshal(map[string]any{"query": strings.Repeat("b", 10001)})
+	require.NoError(t, err)
+	tooLongCall := &deepSeekHostedCall{arguments: string(tooLongArgs)}
+	errOut := svc.runDeepSeekHostedSearch(context.Background(), makeCtx(), account, nil, &deepSeekHostedSearchState{}, tooLongCall)
+	require.Contains(t, errOut, "at most 10000 characters")
 }

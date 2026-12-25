@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  SAFE_MODEL_ID_RE,
   detectDefaultDeviceMode,
   extractPlazaModelsForAgent,
   extractPlazaModelsForMobileProtocol,
@@ -494,6 +495,39 @@ describe('agentSetupGuides data', () => {
       const openCodeJson = JSON.parse(opencode.manualSteps[0].genericSnippets![0].code)
       expect(Object.keys(openCodeJson.provider.anthropic.models)).toEqual(['claude-sonnet-5-5'])
       expect(Object.keys(openCodeJson.provider.openai.models)).toEqual(['gpt-6.2-sol'])
+    })
+
+    it('allows only strict trailing [1m]/[1M] in SAFE_MODEL_ID_RE and provides DeepSeek Claude Code & Codex 1.7.0 templates', () => {
+      expect(SAFE_MODEL_ID_RE.test('deepseek-flash[1m]')).toBe(true)
+      expect(SAFE_MODEL_ID_RE.test('deepseek-flash[1M]')).toBe(true)
+      expect(SAFE_MODEL_ID_RE.test('claude-opus-5-5[1m]')).toBe(true)
+      expect(SAFE_MODEL_ID_RE.test('deepseek-flash[2m]')).toBe(false)
+      expect(SAFE_MODEL_ID_RE.test('deepseek-flash[a-z]')).toBe(false)
+      expect(SAFE_MODEL_ID_RE.test('deepseek-flash[1m]extra')).toBe(false)
+      expect(SAFE_MODEL_ID_RE.test('[1m]')).toBe(false)
+      expect(SAFE_MODEL_ID_RE.test('model[1m];id')).toBe(false)
+
+      const origin = 'https://gateway.example.test'
+      const catalog = getAgentSetupCatalog('en', origin, 'deepseek-flash[1m]', 'demo-ds-key')
+      const claude = resolveAgentGuide(catalog.agents, 'claude-code')!
+      const claudeUnix = claude.manualSteps.flatMap((s) => s.snippets?.unix ?? []).map((s) => s.code).join('\n')
+      expect(claudeUnix).toContain(`export ANTHROPIC_BASE_URL="${origin}/anthropic"`)
+      expect(claudeUnix).toContain('export ANTHROPIC_MODEL="deepseek-flash[1m]"')
+      expect(claudeUnix).toContain('export ANTHROPIC_DEFAULT_OPUS_MODEL="deepseek-flash[1m]"')
+      expect(claudeUnix).toContain('export CLAUDE_CODE_EFFORT_LEVEL="max"')
+      expect(claudeUnix).toContain('export CLAUDE_CODE_AUTO_COMPACT_WINDOW="786432"')
+
+      const codex = resolveAgentGuide(catalog.agents, 'codex')!
+      const codexDeepSeekToml = codex.manualSteps
+        .flatMap((s) => s.snippets?.unix ?? [])
+        .find((s) => s.label.includes('DeepSeek') && s.path?.includes('config.toml'))?.code ?? ''
+      expect(codexDeepSeekToml).toContain('model = "deepseek-flash"')
+      expect(codexDeepSeekToml).toContain('preferred_auth_method = "apikey"')
+      expect(codexDeepSeekToml).toContain('forced_login_method = "api"')
+      expect(codexDeepSeekToml).toContain('model_reasoning_effort = "high"')
+      expect(codexDeepSeekToml).toContain('show_raw_agent_reasoning = true')
+      expect(codexDeepSeekToml).toContain('suppress_unstable_features_warning = true')
+      expect(codexDeepSeekToml).not.toContain('standalone_web_search')
     })
   })
 })

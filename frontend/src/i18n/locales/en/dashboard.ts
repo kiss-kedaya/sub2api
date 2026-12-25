@@ -1161,7 +1161,7 @@ export default {
       perVideo: 'Per second',
       perTool: 'Tool',
       billingLabel: 'Billing ID',
-      toolSearch: 'Web Search',
+      toolSearch: 'Web & Image Search',
       toolFetch: 'Web Fetch',
       toolOcr: 'Document OCR',
       toolTts: 'Speech TTS',

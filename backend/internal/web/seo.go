@@ -171,9 +171,9 @@ var seoDocCatalog = []seoDocEntry{
 	},
 	{
 		ID:          "deepseek-search",
-		Title:       "网页搜索 Search 工具接口",
-		Description: "POST /v1/tools/search 独立网页搜索接口文档：直接使用 Bearer 密钥发起联网检索，支持条数与正文选项。",
-		Summary:     "无需构造完整对话消息即可直接调用联网搜索工具，返回结构化搜索结果，适合 Agent 检索与信息聚合场景。",
+		Title:       "网页与图片搜索 Search 工具接口",
+		Description: "POST /v1/tools/search 独立网页与图片搜索接口文档：支持文本检索、文搜图与以图搜图，最长 10,000 字符查询与 48 MiB 请求体。",
+		Summary:     "无需构造完整对话消息即可直接调用联网文本与图片搜索工具（text / text_to_image / image_to_image），返回结构化图文结果与临时图片链接。",
 	},
 	{
 		ID:          "deepseek-fetch",

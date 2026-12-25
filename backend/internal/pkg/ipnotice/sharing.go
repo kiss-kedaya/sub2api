@@ -30,6 +30,8 @@ var gatewayBusinessPathPrefixes = []string{
 var gatewayBusinessRootPaths = []string{
 	"/responses",    // OpenAI Responses root alias (also /responses/*subpath)
 	"/alpha/search", // OpenAI Alpha Search root alias
+	"/tools/search", // DeepSeek Search root alias
+	"/tools/fetch",  // DeepSeek Fetch root alias
 	"/models",       // model discovery root alias
 	"/usage/me",     // Codex 0.178+ gateway usage endpoint root alias (excludes SPA /usage)
 	"/messages",     // Anthropic Messages root alias (also /messages/count_tokens)

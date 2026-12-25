@@ -534,6 +534,7 @@ func normalizeImageFilterModelID(modelID string) string {
 	if slash := strings.LastIndexByte(id, '/'); slash >= 0 {
 		id = strings.TrimSpace(id[slash+1:])
 	}
+	id = normalizeClaudeCodeLongContextModel(id)
 	return id
 }
 
