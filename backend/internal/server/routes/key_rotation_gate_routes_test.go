@@ -183,6 +183,7 @@ func TestKeyRotationGateLeavesNonRechargeEndpointsAlone(t *testing.T) {
 		"/api/v1/payment/orders/1",
 		"/api/v1/payment/orders/refund-eligible-providers",
 		"/api/v1/crypto/deposit-history",
+		"/api/v1/crypto/credit-rate",
 	} {
 		t.Run("GET "+path, func(t *testing.T) {
 			recorder := httptest.NewRecorder()

@@ -637,9 +637,18 @@
           </template>
 
           <template #cell-amount="{ row }">
-            <span class="font-semibold tabular-nums text-highlighted">
-              {{ formatExactUsd(row.amount) }}
-            </span>
+            <div class="inline-flex flex-col items-end">
+              <span class="font-semibold tabular-nums text-highlighted">
+                {{ formatExactUsd(row.amount) }}
+              </span>
+              <span
+                v-if="row.payout_method === 'usdt' && formatRowUsdtAmount(row.amount)"
+                class="whitespace-nowrap text-[11px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400"
+                :data-testid="`history-usdt-amount-${row.id}`"
+              >
+                ≈ {{ formatRowUsdtAmount(row.amount) }} USDT
+              </span>
+            </div>
           </template>
 
           <template #cell-payout="{ row }">
@@ -1338,9 +1347,9 @@
             <UInput
               :model-value="applyForm.amountText"
               type="number"
-              inputmode="decimal"
-              min="0"
-              step="0.01"
+              inputmode="numeric"
+              min="1"
+              step="1"
               class="w-full"
               :color="applyAmountError ? 'error' : 'neutral'"
               :highlight="Boolean(applyAmountError)"
@@ -1359,8 +1368,18 @@
                 <span>
                   {{ t('payoutWithdrawals.applyModal.availableHint', { amount: formatUsd(effectiveSummary.available_commission, 2) }) }}
                 </span>
+                <span
+                  v-if="hasFractionalAvailable"
+                  class="font-medium text-highlighted"
+                  data-testid="apply-integer-available-hint"
+                >
+                  {{ t('payoutWithdrawals.applyModal.maxIntegerHint', { amount: formatCompactUsd(maxWithdrawableInteger) }) }}
+                </span>
                 <span v-if="effectiveMinWithdrawalAmount !== null" data-testid="apply-min-withdrawal-hint">
                   {{ t('payoutWithdrawals.kpi.minHint', { amount: formatUsd(effectiveMinWithdrawalAmount, 2) }) }}
+                </span>
+                <span class="text-[11px] text-dimmed" data-testid="apply-integer-only-hint">
+                  {{ t('payoutWithdrawals.applyModal.integerOnlyHint') }}
                 </span>
               </div>
               <div class="flex items-center gap-1.5">
@@ -1369,7 +1388,7 @@
                   size="xs"
                   color="neutral"
                   variant="soft"
-                  :disabled="effectiveSummary.available_commission <= 0"
+                  :disabled="quickAmount25 < 1"
                   label="25%"
                   data-testid="apply-quick-25"
                   @click="fillQuickAmount(0.25)"
@@ -1379,7 +1398,7 @@
                   size="xs"
                   color="neutral"
                   variant="soft"
-                  :disabled="effectiveSummary.available_commission <= 0"
+                  :disabled="quickAmount50 < 1"
                   label="50%"
                   data-testid="apply-quick-50"
                   @click="fillQuickAmount(0.5)"
@@ -1389,7 +1408,7 @@
                   size="xs"
                   color="primary"
                   variant="soft"
-                  :disabled="effectiveSummary.available_commission <= 0"
+                  :disabled="quickAmountAll < 1"
                   :label="t('payoutWithdrawals.applyModal.quickAll')"
                   data-testid="apply-quick-all"
                   @click="fillQuickAmount(1)"
@@ -1400,6 +1419,23 @@
             <p v-if="applyAmountError" class="text-xs text-error" data-testid="apply-amount-error">
               {{ applyAmountError }}
             </p>
+
+            <!-- Live USDT Payout Preview Card -->
+            <div
+              v-if="applyUsdtEstimateAmount && effectiveUsdtRate !== null"
+              class="space-y-1 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-3.5 py-2.5 dark:border-emerald-400/25 dark:bg-emerald-400/[0.08]"
+              data-testid="apply-usdt-estimate-card"
+            >
+              <div class="flex flex-wrap items-center gap-1.5 text-xs font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
+                <UIcon name="i-kubai-coins" class="size-4 shrink-0" aria-hidden="true" />
+                <span data-testid="apply-usdt-estimate-value">
+                  {{ t('payoutWithdrawals.applyModal.usdtEstimateTitle', { usdt: applyUsdtEstimateAmount }) }}
+                </span>
+              </div>
+              <p class="text-[11px] leading-relaxed tabular-nums text-muted wrap-anywhere" data-testid="apply-usdt-estimate-formula">
+                {{ t('payoutWithdrawals.applyModal.usdtEstimateFormula', { rate: formatUsdtRate(effectiveUsdtRate) }) }}
+              </p>
+            </div>
           </div>
         </UFormField>
 
@@ -1638,11 +1674,16 @@ import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import {
   extractPayoutErrorCode,
   extractPayoutErrorMessage,
+  formatCompactUsd,
   formatExactUsd,
   formatPayoutDateTime,
   formatUsd,
+  formatUsdtPayoutAmount,
+  formatUsdtRate,
   normalizePayoutErrorCode,
+  resolveEffectiveUsdtRate,
 } from '@/utils/payoutFormat'
+import { getCryptoCreditRate, type PublicCryptoCreditRate } from '@/api/crypto'
 import {
   ALLOWED_QR_MIMES,
   formatPayoutFileSize as formatFileSize,
@@ -1744,6 +1785,10 @@ const withdrawals = ref<WithdrawalItem[]>([])
 const total = ref(0)
 const listLoading = ref(false)
 const summary = ref<WithdrawalSummary | null>(null)
+const creditRate = ref<PublicCryptoCreditRate | null>(null)
+const creditRateLoading = ref(false)
+let creditRateFetchSeq = 0
+let creditRateController: AbortController | null = null
 
 const query = reactive<{
   page: number
@@ -1804,8 +1849,40 @@ const effectiveClawbackDeducted = computed(() => {
 const effectiveMinWithdrawalAmount = computed<number | null>(() => {
   if (!summary.value) return null
   const value = Number(summary.value.min_withdrawal_amount)
-  return Number.isFinite(value) && value > 0 ? value : null
+  if (!Number.isFinite(value) || value <= 0) return null
+  return Math.max(1, Math.ceil(value - 1e-9))
 })
+
+const effectiveUsdtRate = computed<number | null>(() => {
+  if (creditRate.value?.enabled === false) return null
+  return resolveEffectiveUsdtRate(creditRate.value)
+})
+
+function formatRowUsdtAmount(usdAmount: number | null | undefined): string | null {
+  return formatUsdtPayoutAmount(usdAmount, effectiveUsdtRate.value)
+}
+
+async function loadCreditRate() {
+  creditRateController?.abort()
+  const seq = ++creditRateFetchSeq
+  const controller = new AbortController()
+  creditRateController = controller
+  creditRateLoading.value = true
+  try {
+    const res = await getCryptoCreditRate(controller.signal)
+    if (isUnmounted || seq !== creditRateFetchSeq || controller.signal.aborted) return
+    creditRate.value = res ?? null
+  } catch {
+    // Clear stale rate when crypto rate service becomes disabled or unreachable.
+    if (!isUnmounted && seq === creditRateFetchSeq && !controller.signal.aborted) {
+      creditRate.value = null
+    }
+  } finally {
+    if (!isUnmounted && seq === creditRateFetchSeq) {
+      creditRateLoading.value = false
+    }
+  }
+}
 
 const effectiveDebtBalance = computed(() =>
   Math.max(Number(effectiveSummary.value.debt_balance ?? 0), Number(props.debtBalance ?? 0)),
@@ -2010,6 +2087,7 @@ async function loadWithdrawals() {
 
 async function refresh(): Promise<void> {
   loaded.value = true
+  void loadCreditRate()
   await Promise.all([loadPayoutAccount(), loadWithdrawals()])
 }
 
@@ -2371,7 +2449,7 @@ async function handleConfirmClearPayout() {
 }
 
 // ==================== Modal 4: Apply Withdrawal ====================
-const CENT_AMOUNT_RE = /^\d+(?:\.\d{1,2})?$/
+const INTEGER_AMOUNT_RE = /^[1-9]\d*$/
 const applyModalOpen = ref(false)
 const submittingWithdrawal = ref(false)
 const applyIdempotencyKey = ref('')
@@ -2424,10 +2502,34 @@ const parsedApplyAmount = computed(() => {
   return Number.isFinite(num) ? num : Number.NaN
 })
 
-const hasValidCentPrecision = computed(() => {
+const hasValidIntegerAmount = computed(() => {
   const raw = String(applyForm.amountText ?? '').trim()
   if (!raw) return false
-  return CENT_AMOUNT_RE.test(raw)
+  return INTEGER_AMOUNT_RE.test(raw)
+})
+
+const maxWithdrawableInteger = computed(() =>
+  Math.floor(Math.max(0, effectiveSummary.value.available_commission) + 1e-9),
+)
+
+const hasFractionalAvailable = computed(() => {
+  const avail = Math.max(0, effectiveSummary.value.available_commission)
+  return avail > 0 && Math.abs(avail - Math.floor(avail + 1e-9)) > 1e-6
+})
+
+function computeQuickIntegerAmount(ratio: number): number {
+  const available = Math.max(0, effectiveSummary.value.available_commission)
+  return Math.floor(available * ratio + 1e-9)
+}
+
+const quickAmount25 = computed(() => computeQuickIntegerAmount(0.25))
+const quickAmount50 = computed(() => computeQuickIntegerAmount(0.5))
+const quickAmountAll = computed(() => computeQuickIntegerAmount(1))
+
+const applyUsdtEstimateAmount = computed<string | null>(() => {
+  if (applyForm.payout_method !== 'usdt') return null
+  if (!hasValidIntegerAmount.value) return null
+  return formatUsdtPayoutAmount(parsedApplyAmount.value, effectiveUsdtRate.value)
 })
 
 const applyAmountError = computed(() => {
@@ -2436,7 +2538,7 @@ const applyAmountError = computed(() => {
   if (!Number.isFinite(amount) || amount <= 0) {
     return t('payoutWithdrawals.applyModal.errors.invalidAmount')
   }
-  if (!hasValidCentPrecision.value) {
+  if (!hasValidIntegerAmount.value) {
     return t('payoutWithdrawals.applyModal.errors.invalidPrecision')
   }
   if (!summary.value) return ''
@@ -2462,7 +2564,7 @@ const canSubmitWithdrawal = computed(() => {
   if (applyForm.payout_method === 'usdt' && !payoutAccount.value?.usdt_configured) return false
   if (applyForm.payout_method === 'alipay' && !payoutAccount.value?.alipay_configured) return false
   const amount = parsedApplyAmount.value
-  if (!Number.isFinite(amount) || amount <= 0 || !hasValidCentPrecision.value) return false
+  if (!Number.isFinite(amount) || amount <= 0 || !hasValidIntegerAmount.value) return false
   if (summary.value === null || effectiveMinWithdrawalAmount.value === null) return false
   if (amount + 1e-8 < effectiveMinWithdrawalAmount.value) return false
   if (amount > effectiveSummary.value.available_commission + 1e-8) return false
@@ -2513,6 +2615,9 @@ function openApplyModal() {
   applyIdempotencyKey.value = newClientID()
   withdrawVerify.resetVerifyForm(true)
   applyModalOpen.value = true
+  if (effectiveUsdtRate.value === null && !creditRateLoading.value) {
+    void loadCreditRate()
+  }
 }
 
 function closeApplyModal() {
@@ -2544,9 +2649,8 @@ function jumpFromApplyToConfig(method: PayoutMethod) {
 }
 
 function fillQuickAmount(ratio: number) {
-  const available = Math.max(0, effectiveSummary.value.available_commission)
-  const raw = ratio >= 1 ? Math.floor(available * 100 + 1e-9) / 100 : Math.floor(available * ratio * 100 + 1e-9) / 100
-  applyForm.amountText = raw > 0 ? raw.toFixed(2) : ''
+  const raw = computeQuickIntegerAmount(ratio)
+  applyForm.amountText = raw >= 1 ? String(raw) : ''
   applyAmountTouched.value = true
   syncApplyIdempotencyKey()
 }
@@ -2844,6 +2948,7 @@ onMounted(() => {
 onUnmounted(() => {
   isUnmounted = true
   payoutQrController?.abort()
+  creditRateController?.abort()
   lightboxController?.abort()
   clearPayoutQrObjectUrl()
   revokeAlipayLocalPreview()

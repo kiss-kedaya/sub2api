@@ -719,17 +719,6 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 	}
 
 	// Step 1: Validate request parameters (non-consuming).
-	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
-		return nil, ErrWithdrawalAmountInvalid
-	}
-	rawAmtDec := decimal.NewFromFloat(input.Amount)
-	if !rawAmtDec.Equal(rawAmtDec.Truncate(2)) {
-		return nil, ErrWithdrawalAmountPrecision
-	}
-	amtDec := rawAmtDec.Truncate(2)
-	if !amtDec.IsPositive() {
-		return nil, ErrWithdrawalAmountInvalid
-	}
 	method, err := NormalizePayoutMethod(input.PayoutMethod)
 	if err != nil {
 		return nil, err
@@ -741,6 +730,21 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 	idemKey, err := ValidateWithdrawalIdempotencyKey(input.IdempotencyKey)
 	if err != nil {
 		return nil, err
+	}
+	amtDec, intErr := ValidateIntegerWithdrawalAmount(input.Amount, ErrWithdrawalAmountInvalid, ErrWithdrawalAmountPrecision)
+	legacyDecimalReplayOnly := false
+	if intErr != nil {
+		if !errors.Is(intErr, ErrWithdrawalAmountPrecision) || idemKey == "" {
+			return nil, intErr
+		}
+		// Allow keyed retries of pre-release 2-decimal withdrawals to reach
+		// idempotency replay lookup first; any cache miss is rejected with
+		// ErrWithdrawalAmountPrecision before preflight or code consumption.
+		amtDec, err = ValidateLegacyCentWithdrawalAmount(input.Amount, ErrWithdrawalAmountInvalid, ErrWithdrawalAmountPrecision)
+		if err != nil {
+			return nil, err
+		}
+		legacyDecimalReplayOnly = true
 	}
 	expectedVersion := strings.TrimSpace(input.ExpectedPayoutVersion)
 	if len(expectedVersion) > 64 || containsDisallowedControlChars(expectedVersion, false) {
@@ -758,7 +762,7 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 	}
 
 	minAmount := s.resolveAffiliateMinWithdrawalAmount(ctx)
-	minDec := decimal.NewFromFloat(minAmount).Truncate(2)
+	minDec := EffectiveIntegerMinWithdrawalAmount(minAmount)
 
 	verifyMethod := strings.ToLower(strings.TrimSpace(input.VerifyMethod))
 	verifyCode := strings.TrimSpace(input.VerifyCode)
@@ -806,6 +810,9 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 			} else if hit {
 				return replay, nil
 			}
+			if legacyDecimalReplayOnly {
+				return nil, ErrWithdrawalAmountPrecision
+			}
 			if !s.resolveAffiliateWithdrawalEnabled(ctx) {
 				return nil, ErrAffiliateWithdrawalDisabled
 			}
@@ -834,6 +841,9 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 			} else if hit {
 				return replay, nil
 			}
+			if legacyDecimalReplayOnly {
+				return nil, ErrWithdrawalAmountPrecision
+			}
 			if !s.resolveAffiliateWithdrawalEnabled(ctx) {
 				return nil, ErrAffiliateWithdrawalDisabled
 			}
@@ -848,6 +858,9 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 			return nil, rErr
 		} else if hit {
 			return replay, nil
+		}
+		if legacyDecimalReplayOnly {
+			return nil, ErrWithdrawalAmountPrecision
 		}
 
 		// 2. Enforce feature switch and fail-closed email availability BEFORE verification check.
@@ -898,6 +911,10 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 		if _, err := aff.EnsureUserAffiliate(ctx, userID); err != nil {
 			return nil, mapPayoutErrorToNeutral(err)
 		}
+	}
+
+	if legacyDecimalReplayOnly || !amtDec.Equal(amtDec.Truncate(0)) {
+		return nil, ErrWithdrawalAmountPrecision
 	}
 
 	reqNo, err := generateAffiliateWithdrawalRequestNo()

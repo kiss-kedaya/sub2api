@@ -1292,7 +1292,7 @@ export default {
         errors: {
           methodRequired: '请选择已配置的收款方式',
           invalidAmount: '请输入有效的提现金额',
-          invalidPrecision: '提现金额最多支持两位小数（分）',
+          invalidPrecision: '提现金额仅支持正整数，不支持小数',
           belowMin: '单笔提现金额不能低于 {min}',
           exceedsAvailable: '提现金额不能超过当前可提现佣金 {available}',
           debtBlocked: '存在待抵扣退款欠款，清零前暂无法发起提现',

@@ -2609,14 +2609,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             throw new PreviewError(409, '分站存在未结清欠款，暂无法提现', 'SUBSITE_DEBT_OUTSTANDING')
           }
           const rawAmt = Number(body.amount)
-          if (!Number.isFinite(rawAmt) || Math.abs(Math.round(rawAmt * 100) - rawAmt * 100) > 1e-6) {
-            throw new PreviewError(400, '提现金额最多支持两位小数', 'SUBSITE_WITHDRAWAL_AMOUNT_PRECISION')
+          if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+            throw new PreviewError(400, '请输入有效的正整数提现金额', 'SUBSITE_WITHDRAWAL_AMOUNT_INVALID')
           }
-          const amount = Number(rawAmt.toFixed(2))
-          if (amount < minWithdrawalAmount) {
+          if (!Number.isInteger(rawAmt)) {
+            throw new PreviewError(400, '提现金额仅支持正整数，不支持小数', 'SUBSITE_WITHDRAWAL_AMOUNT_PRECISION')
+          }
+          const amount = rawAmt
+          const effectiveMin = Math.max(1, Math.ceil(minWithdrawalAmount - 1e-9))
+          if (amount < effectiveMin) {
             throw new PreviewError(
               400,
-              `提现金额不能低于 $${minWithdrawalAmount.toFixed(2)}`,
+              `提现金额不能低于 $${effectiveMin.toFixed(2)}`,
               'SUBSITE_WITHDRAWAL_AMOUNT_TOO_LOW',
             )
           }
@@ -6001,14 +6005,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             throw new PreviewError(400, '请先输入 6 位邮箱验证码', 'PAYOUT_VERIFICATION_REQUIRED')
           }
           const rawAmt = Number(body.amount)
-          if (!Number.isFinite(rawAmt) || Math.abs(Math.round(rawAmt * 100) - rawAmt * 100) > 1e-6) {
-            throw new PreviewError(400, '提现金额最多支持两位小数', 'WITHDRAWAL_AMOUNT_PRECISION')
+          if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+            throw new PreviewError(400, '请输入有效的正整数提现金额', 'WITHDRAWAL_AMOUNT_INVALID')
           }
-          const amount = Number(rawAmt.toFixed(2))
-          if (amount < affiliateMinWithdrawalAmount) {
+          if (!Number.isInteger(rawAmt)) {
+            throw new PreviewError(400, '提现金额仅支持正整数，不支持小数', 'WITHDRAWAL_AMOUNT_PRECISION')
+          }
+          const amount = rawAmt
+          const effectiveMin = Math.max(1, Math.ceil(affiliateMinWithdrawalAmount - 1e-9))
+          if (amount < effectiveMin) {
             throw new PreviewError(
               400,
-              `提现金额不能低于 $${affiliateMinWithdrawalAmount.toFixed(2)}`,
+              `提现金额不能低于 $${effectiveMin.toFixed(2)}`,
               'WITHDRAWAL_AMOUNT_TOO_LOW',
             )
           }

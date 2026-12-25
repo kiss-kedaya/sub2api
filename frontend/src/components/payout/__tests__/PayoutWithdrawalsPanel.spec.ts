@@ -1,7 +1,15 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PayoutWithdrawalsPanel, { __resetUnresolvedWithdrawalStoreForTest } from '../PayoutWithdrawalsPanel.vue'
-import { formatUsd, normalizePayoutErrorCode } from '@/utils/payoutFormat'
+import {
+  computeUsdtPayoutAmount,
+  formatCompactUsd,
+  formatUsd,
+  formatUsdtPayoutAmount,
+  formatUsdtRate,
+  normalizePayoutErrorCode,
+  resolveEffectiveUsdtRate,
+} from '@/utils/payoutFormat'
 import { formatSubsiteUsd } from '@/utils/subsiteFormat'
 import zhPayoutWithdrawals from '@/i18n/locales/zh/payoutWithdrawals'
 import enPayoutWithdrawals from '@/i18n/locales/en/payoutWithdrawals'
@@ -12,11 +20,12 @@ import type {
   WithdrawalListResponse,
 } from '@/types/payout'
 
-const { passkeyApiMock, showSuccessMock, showErrorMock, copyToClipboardMock } = vi.hoisted(() => ({
+const { passkeyApiMock, cryptoRateMock, showSuccessMock, showErrorMock, copyToClipboardMock } = vi.hoisted(() => ({
   passkeyApiMock: {
     isSupported: vi.fn(() => true),
     stepUp: vi.fn(),
   },
+  cryptoRateMock: vi.fn(),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
   copyToClipboardMock: vi.fn(),
@@ -59,6 +68,10 @@ vi.mock('@/composables/useClipboard', () => ({
 
 vi.mock('@/api/passkey', () => ({
   passkeyAPI: passkeyApiMock,
+}))
+
+vi.mock('@/api/crypto', () => ({
+  getCryptoCreditRate: (...args: unknown[]) => cryptoRateMock(...args),
 }))
 
 const VALID_TRC20_ADDR = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE'
@@ -196,6 +209,15 @@ function mountPanel(props: Record<string, unknown>) {
 describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    cryptoRateMock.mockResolvedValue({
+      enabled: true,
+      mode: 'okx_c2c',
+      source: 'okx_c2c',
+      base_rate: 6.66,
+      effective_rate: 6.66,
+      bonus_percent: 0,
+      observed_at: '2026-12-25T16:00:00Z',
+    })
     sessionStorage.clear()
     __resetUnresolvedWithdrawalStoreForTest()
   })
@@ -681,5 +703,154 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     expect(wrapper.find('[data-testid="kpi-clawback-deducted-note"]').exists()).toBe(false)
 
     wrapper.unmount()
+  })
+
+  it('enforces integer-only withdrawals, floors quick-fill buttons, disables <1 quick buttons, and enforces ceil(minAmount)', async () => {
+    // 1. Pure USDT conversion helpers
+    expect(resolveEffectiveUsdtRate({ effective_rate: 6.66, base_rate: 6.6 })).toBe(6.66)
+    expect(resolveEffectiveUsdtRate({ effective_rate: null, base_rate: 6.6 })).toBe(6.6)
+    expect(resolveEffectiveUsdtRate({ effective_rate: 0, base_rate: -1 })).toBeNull()
+    expect(computeUsdtPayoutAmount(960, 6.66)).toBeCloseTo(144.144144, 4)
+    expect(formatUsdtPayoutAmount(960, 6.66)).toBe('144.14')
+    expect(formatUsdtPayoutAmount(100, 6.66)).toBe('15.02')
+    expect(formatUsdtPayoutAmount(10.08, 6.4)).toBe('1.58')
+    expect(formatUsdtPayoutAmount(100, 0)).toBeNull()
+    expect(formatUsdtPayoutAmount(100, Number.NaN)).toBeNull()
+    expect(formatUsdtPayoutAmount(-10, 6.66)).toBeNull()
+    expect(formatUsdtRate(6.66)).toBe('6.66')
+    expect(formatUsdtRate(6.68317)).toBe('6.6832')
+    expect(formatUsdtRate(0.00004)).toBe('0.00004')
+    expect(formatUsdtRate(0.0000001)).toBe('0.0000001')
+    expect(formatCompactUsd(960)).toBe('$960')
+    expect(formatCompactUsd(19.21)).toBe('$19.21')
+
+    // 2. Fractional balance (31.85) + fractional min_withdrawal_amount (12.5 -> effective ceil 13)
+    const adapter = createMockAdapter({
+      getPayoutAccount: vi.fn().mockResolvedValue(
+        makeAccount({
+          alipay_configured: true,
+          alipay_account_name: 'Alice',
+          alipay_version: 'ver-alipay-1',
+          verification: {
+            owner_email_masked: 'u***@example.test',
+            email_available: true,
+            totp_enabled: true,
+            passkey_enabled: false,
+          },
+        }),
+      ),
+      listWithdrawals: vi.fn().mockResolvedValue(
+        makeListResponse({
+          summary: {
+            available_commission: 31.85,
+            frozen_commission: 0,
+            pending_withdrawal: 0,
+            total_withdrawn: 0,
+            debt_balance: 0,
+            min_withdrawal_amount: 12.5,
+            pending_count: 0,
+          },
+        }),
+      ),
+    })
+
+    const wrapper = mountPanel({
+      adapter,
+      storageScope: 'affiliate',
+      showHeaderSummary: true,
+      formIdPrefix: 'affiliate',
+    })
+    await flushPromises()
+
+    // User history table shows ≈ XX.XX USDT sub-line for USDT item ($25 / 6.66 = 3.75 USDT)
+    expect(wrapper.get('[data-testid="history-usdt-amount-501"]').text()).toContain('3.75 USDT')
+
+    // Open Apply Modal
+    await wrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+
+    const amountInput = wrapper.get('[data-testid="apply-amount-input"]')
+    expect(amountInput.attributes('inputmode')).toBe('numeric')
+    expect(amountInput.attributes('min')).toBe('1')
+    expect(amountInput.attributes('step')).toBe('1')
+
+    // Fractional available balance shows integer hint ($31) and ceil min ($13.00)
+    expect(wrapper.get('[data-testid="apply-integer-available-hint"]').text()).toContain('$31')
+    expect(wrapper.get('[data-testid="apply-integer-only-hint"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="apply-min-withdrawal-hint"]').text()).toContain('$13.00')
+
+    // Decimal inputs rejected with invalidPrecision; USDT preview hidden
+    await amountInput.setValue('15.5')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="apply-amount-error"]').text()).toContain(
+      'payoutWithdrawals.applyModal.errors.invalidPrecision',
+    )
+    expect(wrapper.find('[data-testid="apply-usdt-estimate-card"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="withdrawal-apply-submit-btn"]').attributes('disabled')).toBeDefined()
+
+    // Integer 12 < ceil(12.5)=13 rejected with belowMin ($13.00)
+    await amountInput.setValue('12')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="apply-amount-error"]').text()).toContain('$13.00')
+    expect(wrapper.get('[data-testid="withdrawal-apply-submit-btn"]').attributes('disabled')).toBeDefined()
+
+    // Quick-fill 25% / 50% / All floor strictly to integers: 7 / 15 / 31
+    await wrapper.get('[data-testid="apply-quick-25"]').trigger('click')
+    expect((amountInput.element as HTMLInputElement).value).toBe('7')
+    await wrapper.get('[data-testid="apply-quick-50"]').trigger('click')
+    expect((amountInput.element as HTMLInputElement).value).toBe('15')
+    await wrapper.get('[data-testid="apply-quick-all"]').trigger('click')
+    expect((amountInput.element as HTMLInputElement).value).toBe('31')
+
+    // Live USDT preview displays for valid integer USDT amount (31 / 6.66 = 4.65 USDT)
+    expect(wrapper.get('[data-testid="apply-usdt-estimate-card"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="apply-usdt-estimate-value"]').text()).toContain('4.65')
+    expect(wrapper.get('[data-testid="apply-usdt-estimate-formula"]').text()).toContain('6.66')
+
+    // Switching to Alipay hides the USDT preview card
+    await wrapper.get('[data-testid="apply-method-alipay"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="apply-usdt-estimate-card"]').exists()).toBe(false)
+
+    // Subsequent refresh returning null clears stale credit rate instead of keeping old estimates
+    cryptoRateMock.mockResolvedValueOnce(null)
+    await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="history-usdt-amount-501"]').exists()).toBe(false)
+    wrapper.unmount()
+
+    // 3. Small balance ($2.80): 25% floors to 0 (disabled), 50% floors to 1 (enabled), All floors to 2 (enabled)
+    const smallAdapter = createMockAdapter({
+      listWithdrawals: vi.fn().mockResolvedValue(
+        makeListResponse({
+          summary: {
+            available_commission: 2.8,
+            frozen_commission: 0,
+            pending_withdrawal: 0,
+            total_withdrawn: 0,
+            debt_balance: 0,
+            min_withdrawal_amount: 1,
+            pending_count: 0,
+          },
+        }),
+      ),
+    })
+    cryptoRateMock.mockResolvedValueOnce(null)
+    const smallWrapper = mountPanel({
+      adapter: smallAdapter,
+      storageScope: 'affiliate',
+      formIdPrefix: 'affiliate',
+    })
+    await flushPromises()
+
+    // When credit rate is unavailable, panel still renders normally without USDT sub-line
+    expect(smallWrapper.find('[data-testid="history-usdt-amount-501"]').exists()).toBe(false)
+
+    await smallWrapper.get('[data-testid="open-withdrawal-apply-btn"]').trigger('click')
+    await flushPromises()
+    expect(smallWrapper.get('[data-testid="apply-quick-25"]').attributes('disabled')).toBeDefined()
+    expect(smallWrapper.get('[data-testid="apply-quick-50"]').attributes('disabled')).toBeUndefined()
+    expect(smallWrapper.get('[data-testid="apply-quick-all"]').attributes('disabled')).toBeUndefined()
+    smallWrapper.unmount()
   })
 })

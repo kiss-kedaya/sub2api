@@ -4,8 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -803,26 +803,6 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	}
 	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
 	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
-	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
-		return nil, ErrSubsiteWithdrawalAmountInvalid
-	}
-	rawAmtDec := decimal.NewFromFloat(input.Amount)
-	if !rawAmtDec.Equal(rawAmtDec.Truncate(2)) {
-		return nil, ErrSubsiteWithdrawalAmountPrecision
-	}
-	amtDec := rawAmtDec.Truncate(2)
-	if !amtDec.IsPositive() {
-		return nil, ErrSubsiteWithdrawalAmountInvalid
-	}
-	minAmount, err := s.subsiteService.ResolveMinWithdrawalAmountStrict(ctx)
-	if err != nil {
-		return nil, err
-	}
-	minDec := decimal.NewFromFloat(minAmount).Truncate(2)
-	autoApprove, err := s.subsiteService.ResolveWithdrawalAutoApproveStrict(ctx)
-	if err != nil {
-		return nil, err
-	}
 
 	method, err := NormalizeSubsitePayoutMethod(input.PayoutMethod)
 	if err != nil {
@@ -833,6 +813,28 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 		return nil, err
 	}
 	idemKey, err := ValidateSubsiteWithdrawalIdempotencyKey(input.IdempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	amtDec, intErr := ValidateIntegerWithdrawalAmount(input.Amount, ErrSubsiteWithdrawalAmountInvalid, ErrSubsiteWithdrawalAmountPrecision)
+	if intErr != nil {
+		if !errors.Is(intErr, ErrSubsiteWithdrawalAmountPrecision) || idemKey == "" {
+			return nil, intErr
+		}
+		// Keyed retry of a pre-release 2-decimal withdrawal: defer precision
+		// rejection until CreateWithdrawalRequestAtomic checks the existing
+		// idempotency row so exact historical replays still succeed.
+		amtDec, err = ValidateLegacyCentWithdrawalAmount(input.Amount, ErrSubsiteWithdrawalAmountInvalid, ErrSubsiteWithdrawalAmountPrecision)
+		if err != nil {
+			return nil, err
+		}
+	}
+	minAmount, err := s.subsiteService.ResolveMinWithdrawalAmountStrict(ctx)
+	if err != nil {
+		return nil, err
+	}
+	minDec := EffectiveIntegerMinWithdrawalAmount(minAmount)
+	autoApprove, err := s.subsiteService.ResolveWithdrawalAutoApproveStrict(ctx)
 	if err != nil {
 		return nil, err
 	}

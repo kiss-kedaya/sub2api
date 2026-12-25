@@ -491,12 +491,21 @@ export default {
         scanOrView: '扫码 / 查看',
         copyRequestNo: '复制申请单号',
         copyAddress: '复制收款地址',
+        copyUsdtAmount: '复制数量',
         copyReference: '复制流水号',
         copySha256: '复制指纹',
         copied: '已复制',
         downloadQr: '下载原图',
         saveQr: '保存原图',
         retryQr: '重试加载'
+      },
+      rate: {
+        toolbarLabel: '当前充值汇率',
+        modeC2c: 'OKX+币安 C2C',
+        modeCustom: '固定汇率',
+        refreshAction: '刷新汇率',
+        loading: '正在获取网站实时充值汇率...',
+        unavailable: '暂未获取到网站充值汇率，可点击刷新重试'
       },
       modal: {
         titleReview: '提现审核与人工打款',
@@ -507,6 +516,11 @@ export default {
         snapshotImmutableHint: '提交时已锁定，不受站长后续修改影响',
         usdtChainWarningTitle: '请务必核对链网络：{network}',
         usdtChainWarningDesc: '请务必核对链网络后再转账，错链不可找回。核对地址首尾字符与金额无误后执行打款。',
+        usdtActualPayoutTitle: '实际需打款 USDT',
+        usdtActualPayoutHint: '按当前网站实时充值汇率折算应打款 USDT 数量，点击右侧按钮可直接复制纯数字到钱包转账。',
+        usdtPaidEstimateTitle: '当前汇率参考折算 USDT',
+        usdtPaidEstimateHint: '该笔提现已完成打款，以下数量仅按当前网站充值汇率参考折算，不代表历史实际打款时的汇率与实付数量。',
+        usdtPayoutFormula: '提现 {amount} ÷ 充值汇率 {rate} = {usdt} USDT',
         usdtAddressLabel: '收款钱包地址',
         usdtLabelField: '钱包备注',
         alipayRecipientLabel: '收款人 / 备注名称',

@@ -312,6 +312,10 @@ export async function getCryptoCreditRate(options?: {
   return data.data
 }
 
+export const adminCryptoAPI = {
+  getCreditRate: getCryptoCreditRate,
+}
+
 export interface CryptoConfigSaveResult {
   saved: true
   // false: the config is stored, but the running service has not picked it up yet

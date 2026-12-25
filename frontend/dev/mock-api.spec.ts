@@ -394,6 +394,21 @@ describe('local demo API contracts', () => {
       expect(depositInfo.data.rate_source).toBe('okx_c2c')
       expect(depositInfo.data.rate_updated_at).toBeTypeOf('string')
 
+      const userCreditRate = api.handle('GET', '/api/v1/crypto/credit-rate', query()) as {
+        data: { enabled: boolean; mode?: string; base_rate?: number; effective_rate?: number; observed_at?: string }
+      }
+      expect(userCreditRate.data.enabled).toBe(true)
+      expect(userCreditRate.data.mode).toBe('okx_c2c')
+      expect(userCreditRate.data.effective_rate).toBeGreaterThan(0)
+      expect(userCreditRate.data.observed_at).toBeTypeOf('string')
+
+      const adminCreditRate = api.handle('GET', '/api/v1/admin/crypto/rate', query('refresh=1')) as {
+        data: { mode: string; effective_rate?: number; cached: boolean }
+      }
+      expect(adminCreditRate.data.mode).toBe('okx_c2c')
+      expect(adminCreditRate.data.effective_rate).toBeGreaterThan(0)
+      expect(adminCreditRate.data.cached).toBe(false)
+
       const networkStatus = api.handle('GET', '/api/v1/crypto/deposit-network-status', query()) as { data: { networks: DepositNetworkStatus[] } }
       expect(networkStatus.data.networks.map(n => n.chain)).toEqual(['bsc', 'ethereum', 'polygon', 'plasma', 'solana'])
       for (const row of networkStatus.data.networks) {

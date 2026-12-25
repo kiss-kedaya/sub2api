@@ -36,6 +36,7 @@ func RegisterCryptoRoutes(
 		authenticated.GET("/deposit-addresses", withKeyRotationGate(keyRotationGate, cryptoHandler.GetDepositAddresses)...)
 		if depositHandler != nil {
 			authenticated.GET("/deposit-info", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositInfo)...)
+			authenticated.GET("/credit-rate", depositHandler.GetCreditRate)
 			authenticated.GET("/deposit-network-status", withKeyRotationGate(keyRotationGate, depositHandler.GetDepositNetworkStatus)...)
 			authenticated.GET("/deposit-history", depositHandler.GetDepositHistory)
 			authenticated.POST("/deposits/verify-tx", withKeyRotationGate(keyRotationGate, panelRateLimiter.Heavy(), depositHandler.VerifyDepositTx)...)
