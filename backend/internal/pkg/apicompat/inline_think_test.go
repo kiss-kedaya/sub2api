@@ -234,3 +234,133 @@ func TestResponsesEventToAnthropic_LocalShellCallCarriesAction(t *testing.T) {
 	assert.True(t, sawName)
 	assert.True(t, sawArgs)
 }
+
+func TestChatCompletionsResponseToAnthropic_TruncatedLeadingThinkRoutedToThinking(t *testing.T) {
+	t.Run("finish_reason=length routes unclosed leading think block into thinking", func(t *testing.T) {
+		resp := &ChatCompletionsResponse{
+			ID:    "chatcmpl-trunc-think",
+			Model: "deepseek-v4.1-flash",
+			Choices: []ChatChoice{{
+				Index: 0,
+				Message: ChatMessage{
+					Role:    "assistant",
+					Content: json.RawMessage(`"<think>\npartial reasoning cut off by max_tokens"`),
+				},
+				FinishReason: "length",
+			}},
+		}
+		out := ChatCompletionsResponseToAnthropic(resp, "deepseek-v4.1-flash")
+		require.Equal(t, "max_tokens", AnthropicStopReasonString(out.StopReason))
+		require.Len(t, out.Content, 2)
+		assert.Equal(t, "thinking", out.Content[0].Type)
+		assert.Equal(t, "partial reasoning cut off by max_tokens", out.Content[0].Thinking)
+		assert.Equal(t, "text", out.Content[1].Type)
+		assert.Equal(t, "", out.Content[1].Text)
+	})
+
+	t.Run("finish_reason=stop keeps unclosed literal think tag intact in text", func(t *testing.T) {
+		resp := &ChatCompletionsResponse{
+			ID:    "chatcmpl-stop-literal",
+			Model: "gpt-5.4",
+			Choices: []ChatChoice{{
+				Index: 0,
+				Message: ChatMessage{
+					Role:    "assistant",
+					Content: json.RawMessage(`"<think>unclosed literal"`),
+				},
+				FinishReason: "stop",
+			}},
+		}
+		out := ChatCompletionsResponseToAnthropic(resp, "gpt-5.4")
+		require.Equal(t, "end_turn", AnthropicStopReasonString(out.StopReason))
+		require.Len(t, out.Content, 1)
+		assert.Equal(t, "text", out.Content[0].Type)
+		assert.Equal(t, "<think>unclosed literal", out.Content[0].Text)
+	})
+
+	t.Run("non-leading unclosed think tag stays in text even on finish_reason=length", func(t *testing.T) {
+		resp := &ChatCompletionsResponse{
+			ID:    "chatcmpl-nonleading",
+			Model: "gpt-5.4",
+			Choices: []ChatChoice{{
+				Index: 0,
+				Message: ChatMessage{
+					Role:    "assistant",
+					Content: json.RawMessage(`"prefix <think>unclosed"`),
+				},
+				FinishReason: "length",
+			}},
+		}
+		out := ChatCompletionsResponseToAnthropic(resp, "gpt-5.4")
+		require.Len(t, out.Content, 1)
+		assert.Equal(t, "text", out.Content[0].Type)
+		assert.Equal(t, "prefix <think>unclosed", out.Content[0].Text)
+	})
+}
+
+func TestBufferedResponseAccumulator_SplitsReasoningContentAndSummary(t *testing.T) {
+	t.Run("reasoning_text.delta populates Content so RequireReasoningContent preserves thinking", func(t *testing.T) {
+		acc := NewBufferedResponseAccumulator()
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.reasoning_text.delta", Delta: "step 1 "})
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.reasoning_text.delta", Delta: "step 2"})
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_text.delta", Delta: "answer"})
+
+		resp := &ResponsesResponse{ID: "resp_1", Status: "completed"}
+		acc.SupplementResponseOutput(resp)
+		require.Len(t, resp.Output, 2)
+		assert.Equal(t, "reasoning", resp.Output[0].Type)
+		require.Len(t, resp.Output[0].Content, 1)
+		assert.Equal(t, "reasoning_text", resp.Output[0].Content[0].Type)
+		assert.Equal(t, "step 1 step 2", resp.Output[0].Content[0].Text)
+		assert.Empty(t, resp.Output[0].Summary)
+
+		cc := ResponsesToChatCompletionsWithOptions(resp, "deepseek-v4.1-flash", true)
+		require.Len(t, cc.Choices, 1)
+		assert.Equal(t, "step 1 step 2", cc.Choices[0].Message.ReasoningContent)
+
+		anth := ResponsesToAnthropicWithOptions(resp, "deepseek-v4.1-flash", true)
+		require.Len(t, anth.Content, 2)
+		assert.Equal(t, "thinking", anth.Content[0].Type)
+		assert.Equal(t, "step 1 step 2", anth.Content[0].Thinking)
+		assert.Equal(t, "answer", anth.Content[1].Text)
+	})
+
+	t.Run("reasoning_summary_text.delta never fabricates reasoning_text Content", func(t *testing.T) {
+		acc := NewBufferedResponseAccumulator()
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.reasoning_summary_text.delta", Delta: "display summary"})
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.output_text.delta", Delta: "answer"})
+
+		resp := &ResponsesResponse{ID: "resp_2", Status: "completed"}
+		acc.SupplementResponseOutput(resp)
+		require.Len(t, resp.Output, 2)
+		assert.Equal(t, "reasoning", resp.Output[0].Type)
+		assert.Empty(t, resp.Output[0].Content, "summary deltas must never be fabricated into reasoning_text Content")
+		require.Len(t, resp.Output[0].Summary, 1)
+		assert.Equal(t, "display summary", resp.Output[0].Summary[0].Text)
+
+		// DeepSeek RequireReasoningContent=true must not replay display summary as CoT.
+		ccStrict := ResponsesToChatCompletionsWithOptions(resp, "deepseek-v4.1-flash", true)
+		assert.Equal(t, "", ccStrict.Choices[0].Message.ReasoningContent)
+
+		anthStrict := ResponsesToAnthropicWithOptions(resp, "deepseek-v4.1-flash", true)
+		require.Len(t, anthStrict.Content, 1)
+		assert.Equal(t, "text", anthStrict.Content[0].Type)
+
+		// Non-strict targets still surface the display summary.
+		ccRelaxed := ResponsesToChatCompletionsWithOptions(resp, "gpt-5.4", false)
+		assert.Equal(t, "display summary", ccRelaxed.Choices[0].Message.ReasoningContent)
+	})
+
+	t.Run("mixed reasoning_text and summary deltas stay independent", func(t *testing.T) {
+		acc := NewBufferedResponseAccumulator()
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.reasoning_text.delta", Delta: "raw cot"})
+		acc.ProcessEvent(&ResponsesStreamEvent{Type: "response.reasoning_summary_text.delta", Delta: "short sum"})
+
+		out := acc.BuildOutput()
+		require.Len(t, out, 1)
+		require.Len(t, out[0].Content, 1)
+		require.Len(t, out[0].Summary, 1)
+		assert.Equal(t, "raw cot", out[0].Content[0].Text)
+		assert.Equal(t, "short sum", out[0].Summary[0].Text)
+	})
+}

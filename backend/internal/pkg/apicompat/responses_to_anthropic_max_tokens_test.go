@@ -66,6 +66,20 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "kimi-thinking-preview", want: 32768},
 		{model: "kimi-latest", want: 32768},
 
+		// DeepSeek V4 / Flash series → 65536; legacy V3 / R1 / chat / reasoner remain on 8192
+		{model: "deepseek-v4", want: 65536},
+		{model: "deepseek-v4-pro", want: 65536},
+		{model: "deepseek-v4.1-flash", want: 65536},
+		{model: "deepseek-v4.1-flash-1214", want: 65536},
+		{model: "deepseek-flash", want: 65536},
+		{model: "deepseek-flash[1m]", want: 65536},
+		{model: "deepseek-ai/DeepSeek-V4.1-Flash", want: 65536},
+		{model: "deepseek-v3", want: 8192},
+		{model: "deepseek-v3.2", want: 8192},
+		{model: "deepseek-r1", want: 8192},
+		{model: "deepseek-chat", want: 8192},
+		{model: "deepseek-reasoner", want: 8192},
+
 		// Legacy/unknown kimi-* (non-flagship), moonshot-v1-*, and non-Kimi/MiniMax models remain on 8192
 		{model: "kimi-k1", want: 8192},
 		{model: "kimi-k1.5", want: 8192},
@@ -76,7 +90,6 @@ func TestDefaultAnthropicMaxTokens_MiniMaxAndKimi(t *testing.T) {
 		{model: "moonshot-v1-128k", want: 8192},
 		{model: "claude-sonnet-4-5", want: 8192},
 		{model: "gpt-5.4", want: 8192},
-		{model: "deepseek-v4-pro", want: 8192},
 		{model: "", want: 8192},
 	}
 
@@ -196,6 +209,29 @@ func TestResponsesToAnthropicRequest_ModelDefaultMaxTokens(t *testing.T) {
 		require.Equal(t, 131072, out.MaxTokens)
 		require.NotNil(t, out.Thinking)
 		require.Equal(t, 32768, out.Thinking.BudgetTokens)
+	})
+
+	t.Run("DeepSeek V4/Flash with xhigh effort unlocks 65536 max_tokens and full 32768 thinking budget while legacy V3 stays 8192", func(t *testing.T) {
+		t.Parallel()
+		req := &ResponsesRequest{
+			Model:     "deepseek-v4.1-flash-1214",
+			Input:     json.RawMessage(`"solve"`),
+			Reasoning: &ResponsesReasoning{Effort: "xhigh"},
+		}
+		out, err := ResponsesToAnthropicRequest(req)
+		require.NoError(t, err)
+		require.Equal(t, 65536, out.MaxTokens)
+		require.NotNil(t, out.Thinking)
+		require.Equal(t, "enabled", out.Thinking.Type)
+		require.Equal(t, 32768, out.Thinking.BudgetTokens)
+
+		legacy := &ResponsesRequest{
+			Model: "deepseek-v3",
+			Input: json.RawMessage(`"solve"`),
+		}
+		legacyOut, err := ResponsesToAnthropicRequest(legacy)
+		require.NoError(t, err)
+		require.Equal(t, 8192, legacyOut.MaxTokens)
 	})
 
 	t.Run("fallback 8192 max_tokens clamps synthesized thinking budget below max_tokens", func(t *testing.T) {

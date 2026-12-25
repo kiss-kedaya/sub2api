@@ -782,10 +782,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		}
 	}
 
-	streamInterval := time.Duration(0)
-	if s.cfg != nil {
-		streamInterval = streamengine.ResolveDataIntervalTimeout(s.cfg.Gateway.StreamDataIntervalTimeout, false)
-	}
+	streamInterval := resolveOpenAIRawChatStreamIntervalTimeout(s.cfg, account, resp.Body)
 	watchdog := streamengine.NewIntervalTicker(streamInterval)
 	defer watchdog.Stop()
 

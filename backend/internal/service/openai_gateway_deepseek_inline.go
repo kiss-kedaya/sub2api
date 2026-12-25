@@ -53,7 +53,7 @@ func (st *deepSeekPassthrough) rewrite(c *gin.Context, eventType string, data []
 		return before, after, updated, false
 	case "response.output_text.done":
 		before = st.flush(c)
-		updated, calls, changed := rewriteDeepSeekTextField(data, "text")
+		updated, _, calls, changed := rewriteDeepSeekTextField(data, "text")
 		_, toolLines := st.events(c, apicompat.DeepSeekPiece{Calls: calls})
 		before = append(before, toolLines...)
 		if !changed {
@@ -62,7 +62,7 @@ func (st *deepSeekPassthrough) rewrite(c *gin.Context, eventType string, data []
 		return before, after, updated, false
 	case "response.content_part.done":
 		before = st.flush(c)
-		updated, calls, changed := rewriteDeepSeekTextField(data, "part.text")
+		updated, _, calls, changed := rewriteDeepSeekTextField(data, "part.text")
 		_, toolLines := st.events(c, apicompat.DeepSeekPiece{Calls: calls})
 		before = append(before, toolLines...)
 		if !changed {
@@ -71,18 +71,30 @@ func (st *deepSeekPassthrough) rewrite(c *gin.Context, eventType string, data []
 		return before, after, updated, false
 	case "response.output_item.done":
 		before = st.flush(c)
-		updated, calls, changed := rewriteDeepSeekContentTexts(data, "item.content")
+		updated, _, calls, changed := rewriteDeepSeekContentTexts(data, "item.content")
 		_, toolLines := st.events(c, apicompat.DeepSeekPiece{Calls: calls})
 		before = append(before, toolLines...)
 		if !changed {
 			return before, after, nil, false
 		}
 		return before, after, updated, false
-	case "response.completed", "response.done":
+	case "response.completed", "response.done", "response.incomplete":
+		if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(gjson.GetBytes(data, "response")) {
+			// PR #955: upstream safety moderation clears response.output on
+			// content_filter; discard any buffered inline draft instead of
+			// flushing reasoning/text/calls ahead of the refusal terminal.
+			st.filter = apicompat.DeepSeekInlineFilter{}
+			st.reasoningOpen = false
+			st.reasoningText.Reset()
+			return nil, nil, nil, false
+		}
 		before = st.flush(c)
-		updated, calls, changed := rewriteDeepSeekContentTexts(data, "response.output")
+		updated, reasoning, calls, changed := rewriteDeepSeekContentTexts(data, "response.output")
 		_, toolLines := st.events(c, apicompat.DeepSeekPiece{Calls: calls})
 		before = append(before, toolLines...)
+		if reasoning != "" {
+			updated = prependDeepSeekReasoning(updated, "response.output", st.reasoningID, reasoning)
+		}
 		updated = st.appendMissingCalls(c, updated, "response.output")
 		// Final snapshot only. Do not rename item.id: argument deltas already
 		// used the id from output_item.added.
@@ -99,19 +111,29 @@ func rewriteDeepSeekResponseBody(c *gin.Context, body []byte) []byte {
 	if len(body) == 0 {
 		return body
 	}
-	if !bytes.Contains(body, []byte("DSML")) && !bytes.Contains(body, []byte("<think")) {
-		// No DSML and no inline thinking: the upstream response is already
+	if !bytes.Contains(body, []byte("DSML")) &&
+		!bytes.Contains(body, []byte("<think")) &&
+		!bytes.Contains(body, []byte("<analysis>")) &&
+		!bytes.Contains(body, []byte("<summary>")) {
+		// No DSML and no inline thinking tags: the upstream response is already
 		// well-formed. Returning it untouched keeps reasoning items,
 		// encrypted_content and the upstream function_call id/call_id split
 		// intact. Rewriting call ids here used to mangle valid responses.
 		return body
 	}
-	if !gjson.GetBytes(body, "output").IsArray() {
+	root := gjson.ParseBytes(body)
+	if isResponsesContentFilterIncompleteJSON(root) {
+		return body
+	}
+	if !root.Get("output").IsArray() {
 		return body
 	}
 	var st deepSeekPassthrough
-	updated, calls, _ := rewriteDeepSeekContentTexts(body, "output")
+	updated, reasoning, calls, _ := rewriteDeepSeekContentTexts(body, "output")
 	_, _ = st.events(c, apicompat.DeepSeekPiece{Calls: calls})
+	if reasoning != "" {
+		updated = prependDeepSeekReasoning(updated, "output", "", reasoning)
+	}
 	updated = st.appendMissingCalls(c, updated, "output")
 	updated = sanitizeResponsesCallIDs(updated, "output")
 	restored, err := restoreOpenAIResponsesClientToolPayload(c, updated)
@@ -197,6 +219,7 @@ func (st *deepSeekPassthrough) closeReasoning(c *gin.Context) []string {
 	}
 	st.reasoningOpen = false
 	text := st.reasoningText.String()
+	st.reasoningText.Reset()
 	return append(deepSeekSSE(c, map[string]any{
 		"type":          "response.reasoning_summary_text.done",
 		"output_index":  st.reasoningIndex,
@@ -210,6 +233,10 @@ func (st *deepSeekPassthrough) closeReasoning(c *gin.Context) []string {
 			"type":   "reasoning",
 			"id":     st.reasoningID,
 			"status": "completed",
+			"content": []any{map[string]any{
+				"type": "reasoning_text",
+				"text": text,
+			}},
 			"summary": []any{map[string]any{
 				"type": "summary_text",
 				"text": text,
@@ -342,35 +369,93 @@ func deepSeekOutputHasCall(data []byte, path string, call apicompat.DeepSeekCall
 	return found
 }
 
-func rewriteDeepSeekTextField(data []byte, path string) ([]byte, []apicompat.DeepSeekCall, bool) {
+func deepSeekOutputHasReasoning(data []byte, path string) bool {
+	found := false
+	gjson.GetBytes(data, path).ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").String() == "reasoning" {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func prependDeepSeekReasoning(data []byte, path, id, reasoning string) []byte {
+	if reasoning == "" {
+		return data
+	}
+	node := gjson.GetBytes(data, path)
+	if !node.IsArray() || deepSeekOutputHasReasoning(data, path) {
+		return data
+	}
+	var existing []json.RawMessage
+	if err := json.Unmarshal([]byte(node.Raw), &existing); err != nil {
+		return data
+	}
+	if id == "" {
+		id = "rs_" + deepSeekRand()
+	}
+	itemRaw := deepSeekJSON(map[string]any{
+		"type":   "reasoning",
+		"id":     id,
+		"status": "completed",
+		"content": []any{map[string]any{
+			"type": "reasoning_text",
+			"text": reasoning,
+		}},
+		"summary": []any{map[string]any{
+			"type": "summary_text",
+			"text": reasoning,
+		}},
+	})
+	items := make([]json.RawMessage, 0, len(existing)+1)
+	items = append(items, json.RawMessage(itemRaw))
+	items = append(items, existing...)
+	encoded, err := json.Marshal(items)
+	if err != nil {
+		return data
+	}
+	updated, err := sjson.SetRawBytes(data, path, encoded)
+	if err != nil {
+		return data
+	}
+	return updated
+}
+
+func rewriteDeepSeekTextField(data []byte, path string) ([]byte, string, []apicompat.DeepSeekCall, bool) {
 	val := gjson.GetBytes(data, path)
 	if !val.Exists() || val.Type != gjson.String {
-		return data, nil, false
+		return data, "", nil, false
 	}
-	visible, _, calls := apicompat.ExtractDeepSeekInline(val.String())
+	visible, reasoning, calls := apicompat.ExtractDeepSeekInline(val.String())
 	if visible == val.String() {
-		return data, calls, false
+		return data, reasoning, calls, false
 	}
 	next, err := sjson.SetBytes(data, path, visible)
 	if err != nil {
-		return data, calls, false
+		return data, reasoning, calls, false
 	}
-	return next, calls, true
+	return next, reasoning, calls, true
 }
 
-func rewriteDeepSeekContentTexts(data []byte, path string) ([]byte, []apicompat.DeepSeekCall, bool) {
+func rewriteDeepSeekContentTexts(data []byte, path string) ([]byte, string, []apicompat.DeepSeekCall, bool) {
 	node := gjson.GetBytes(data, path)
 	if !node.Exists() {
-		return data, nil, false
+		return data, "", nil, false
 	}
 	changed := false
 	var calls []apicompat.DeepSeekCall
+	var reasonings []string
 	if node.IsArray() && strings.HasSuffix(path, "content") {
 		node.ForEach(func(i, part gjson.Result) bool {
 			if part.Get("type").String() != "output_text" {
 				return true
 			}
-			next, more, ok := rewriteDeepSeekTextField(data, fmt.Sprintf("%s.%d.text", path, i.Int()))
+			next, reasoning, more, ok := rewriteDeepSeekTextField(data, fmt.Sprintf("%s.%d.text", path, i.Int()))
+			if reasoning != "" {
+				reasonings = append(reasonings, reasoning)
+			}
 			calls = append(calls, more...)
 			if ok {
 				data = next
@@ -378,16 +463,19 @@ func rewriteDeepSeekContentTexts(data []byte, path string) ([]byte, []apicompat.
 			}
 			return true
 		})
-		return data, calls, changed
+		return data, strings.Join(reasonings, "\n"), calls, changed
 	}
 	if !node.IsArray() {
-		return data, nil, false
+		return data, "", nil, false
 	}
 	node.ForEach(func(i, item gjson.Result) bool {
 		if item.Get("type").String() != "message" {
 			return true
 		}
-		next, more, ok := rewriteDeepSeekContentTexts(data, fmt.Sprintf("%s.%d.content", path, i.Int()))
+		next, reasoning, more, ok := rewriteDeepSeekContentTexts(data, fmt.Sprintf("%s.%d.content", path, i.Int()))
+		if reasoning != "" {
+			reasonings = append(reasonings, reasoning)
+		}
 		calls = append(calls, more...)
 		if ok {
 			data = next
@@ -395,7 +483,7 @@ func rewriteDeepSeekContentTexts(data []byte, path string) ([]byte, []apicompat.
 		}
 		return true
 	})
-	return data, calls, changed
+	return data, strings.Join(reasonings, "\n"), calls, changed
 }
 
 func deepSeekSSE(c *gin.Context, payload map[string]any) []string {

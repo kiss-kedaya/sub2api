@@ -205,6 +205,9 @@ func responsesItemWire(item *ResponsesOutput) map[string]any {
 		m["content"] = messageContentWire(item.Content)
 	case "reasoning":
 		m["summary"] = reasoningSummaryWire(item.Summary)
+		if len(item.Content) > 0 {
+			m["content"] = reasoningContentWire(item.Content)
+		}
 		if item.EncryptedContent != "" {
 			m["encrypted_content"] = item.EncryptedContent
 		}
@@ -268,6 +271,21 @@ func reasoningSummaryWire(summary []ResponsesSummary) []map[string]any {
 			typ = "summary_text"
 		}
 		out = append(out, map[string]any{"type": typ, "text": s.Text})
+	}
+	return out
+}
+
+// reasoningContentWire renders a reasoning item's content array (reasoning_text
+// parts) when non-empty. Never called for empty slices so output_item.added
+// stays free of an unexpected empty content array.
+func reasoningContentWire(parts []ResponsesContentPart) []map[string]any {
+	out := make([]map[string]any, 0, len(parts))
+	for _, p := range parts {
+		typ := p.Type
+		if typ == "" {
+			typ = "reasoning_text"
+		}
+		out = append(out, map[string]any{"type": typ, "text": p.Text})
 	}
 	return out
 }

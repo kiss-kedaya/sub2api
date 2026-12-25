@@ -902,8 +902,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	} else if compatibilityChanged {
 		firstClientMessage = normalized
 	}
+	var activeNativeReasoning atomic.Pointer[deepSeekNativeReasoningRecorder]
 	if strings.TrimSpace(gjson.GetBytes(firstClientMessage, "type").String()) == "response.create" {
 		firstClientMessage = s.prepareDeepSeekNativeReasoningReplay(c, account, firstClientMessage)
+		activeNativeReasoning.Store(s.newDeepSeekNativeReasoningRecorder(c, account))
 	}
 	if account.IsOpenAIOAuthLike() {
 		aliasedBody, reverse, aliased, aliasErr := aliasOpenAIOAuthReservedToolNamesBody(firstClientMessage)
@@ -1124,6 +1126,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				return
 			}
 			eventType := extractOpenAIWSPassthroughEventType(payload)
+			if rec := activeNativeReasoning.Load(); rec != nil {
+				rec.ObserveFrame(parseOpenAISSEDataFrame(payload, eventType))
+			}
 			if cap := activeTurnCapture.Load(); cap != nil {
 				cap.ObserveNonHTTPPayload(eventType, payload)
 			}
@@ -1343,6 +1348,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			if isResponseCreate && model != "" && model != strings.TrimSpace(gjson.GetBytes(payload, "model").String()) {
 				payload = s.ReplaceModelInBody(payload, model)
 			}
+			var nextNativeReasoning *deepSeekNativeReasoningRecorder
 			if isResponseCreate {
 				if apiKey := getAPIKeyFromContext(c); apiKey != nil && !GroupAllowsImageGenerationLatest(ctx, apiKey.Group) {
 					if IsExplicitImageGenerationIntent(nil, "/v1/responses", model, payload) ||
@@ -1351,6 +1357,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					}
 				}
 				payload = s.prepareDeepSeekNativeReasoningReplay(c, account, payload)
+				nextNativeReasoning = s.newDeepSeekNativeReasoningRecorder(c, account)
 			}
 			out, blocked, policyErr := s.applyOpenAIFastPolicyToWSResponseCreate(ctx, account, model, payload)
 			// 多轮 passthrough usage：仅在成功（non-block / non-err）
@@ -1380,6 +1387,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					nextCap.ResetNonHTTPAttempt(account.ID)
 					activeTurnCapture.Store(nextCap)
 				}
+				activeNativeReasoning.Store(nextNativeReasoning)
 				acceptedTurn = true
 			}
 			return out, blocked, policyErr

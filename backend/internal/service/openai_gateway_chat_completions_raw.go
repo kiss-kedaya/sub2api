@@ -31,18 +31,14 @@ const (
 
 var rawCCSSEKeepaliveBytes = []byte(": keepalive\n\n")
 
-func resolveOpenAIRawChatStreamIntervalTimeout(cfg *config.Config, account *Account, body io.Reader) time.Duration {
-	if cfg == nil {
-		return 0
-	}
-	streamInterval := streamengine.ResolveDataIntervalTimeout(cfg.Gateway.StreamDataIntervalTimeout, false)
+func applyDeepSeekStreamIntervalOverride(account *Account, body io.Reader, streamInterval time.Duration) time.Duration {
 	if streamInterval <= 0 {
 		return 0
 	}
 	// When the upstream body is already guarded by openAIStreamSilenceBody
 	// (e.g. DeepSeek >=20 MiB requests), let its semantic silence timer own the
-	// deadline exclusively so intervalTicker cannot race it and misclassify
-	// wait-limit expiry as a retryable truncation failover.
+	// deadline exclusively so intervalTicker/watchdog cannot race it and
+	// misclassify wait-limit expiry as a retryable truncation failover.
 	if findOpenAIStreamSilenceBody(body) != nil {
 		return 0
 	}
@@ -50,6 +46,14 @@ func resolveOpenAIRawChatStreamIntervalTimeout(cfg *config.Config, account *Acco
 		return deepSeekStreamSilenceLimit
 	}
 	return streamInterval
+}
+
+func resolveOpenAIRawChatStreamIntervalTimeout(cfg *config.Config, account *Account, body io.Reader) time.Duration {
+	if cfg == nil {
+		return 0
+	}
+	streamInterval := streamengine.ResolveDataIntervalTimeout(cfg.Gateway.StreamDataIntervalTimeout, false)
+	return applyDeepSeekStreamIntervalOverride(account, body, streamInterval)
 }
 
 func mergeRawCCLineOutcome(a, b rawCCLineOutcome) rawCCLineOutcome {

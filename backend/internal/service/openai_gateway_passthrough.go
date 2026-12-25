@@ -758,7 +758,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 				}
 				responsesLiteParallelToolCallsRetryTried = true
 			}
-			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, probeBody); retryErr != nil {
+			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBodyForAccount(account, resp.StatusCode, body, probeBody); retryErr != nil {
 				return nil, fmt.Errorf("normalize passthrough rejected Responses field retry body: %w", retryErr)
 			} else if changed && rejectedFieldRetryState.Allow(retryBody) {
 				body = retryBody
@@ -3052,6 +3052,10 @@ func (s *OpenAIGatewayService) reportOpenAIStreamOutputHoldTopUpFailure(c *gin.C
 }
 
 func (s *OpenAIGatewayService) resolveOpenAIPassthroughStreamInterval(c *gin.Context, account *Account) time.Duration {
+	return s.resolveOpenAIPassthroughStreamIntervalForBody(c, account, nil)
+}
+
+func (s *OpenAIGatewayService) resolveOpenAIPassthroughStreamIntervalForBody(c *gin.Context, account *Account, body io.Reader) time.Duration {
 	cfgIntervalSec := 0
 	if s != nil && s.cfg != nil {
 		cfgIntervalSec = s.cfg.Gateway.StreamDataIntervalTimeout
@@ -3061,7 +3065,7 @@ func (s *OpenAIGatewayService) resolveOpenAIPassthroughStreamInterval(c *gin.Con
 	if !persistentStream && account != nil && account.Platform == PlatformGrok {
 		streamInterval = resolveGrokStreamIdleTimeout(cfgIntervalSec)
 	}
-	return streamInterval
+	return applyDeepSeekStreamIntervalOverride(account, body, streamInterval)
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
@@ -3077,7 +3081,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	if s.cfg != nil {
 		cfgKeepaliveSec = s.cfg.Gateway.StreamKeepaliveInterval
 	}
-	streamInterval := s.resolveOpenAIPassthroughStreamInterval(c, account)
+	var respBody io.Reader
+	if resp != nil {
+		respBody = resp.Body
+	}
+	streamInterval := s.resolveOpenAIPassthroughStreamIntervalForBody(c, account, respBody)
 	keepaliveInterval := streamengine.ResolveKeepaliveInterval(cfgKeepaliveSec)
 	return s.handleStreamingResponsePassthroughWithIntervals(
 		ctx, resp, c, account, startTime, originalModel, mappedModel,

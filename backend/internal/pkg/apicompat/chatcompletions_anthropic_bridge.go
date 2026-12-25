@@ -522,7 +522,7 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 
 		if len(resp.Choices) > 0 {
 			choice := resp.Choices[0]
-			out.Content = chatMessageToAnthropicBlocks(choice.Message)
+			out.Content = chatMessageToAnthropicBlocksWithFinishReason(choice.Message, choice.FinishReason)
 			stopReason := chatFinishReasonToAnthropicStopReason(choice.FinishReason, out.Content)
 			out.StopReason = AnthropicStopReasonPtr(stopReason)
 			if stopReason == "refusal" {
@@ -572,9 +572,13 @@ func ChatCompletionsResponseToAnthropic(resp *ChatCompletionsResponse, model str
 // text block; tool_calls → tool_use blocks. Mirrors chatMessageToResponsesOutput
 // + the reasoning→thinking mapping in ResponsesToAnthropic.
 func chatMessageToAnthropicBlocks(message ChatMessage) []AnthropicContentBlock {
+	return chatMessageToAnthropicBlocksWithFinishReason(message, "")
+}
+
+func chatMessageToAnthropicBlocksWithFinishReason(message ChatMessage, finishReason string) []AnthropicContentBlock {
 	var blocks []AnthropicContentBlock
 	text := chatMessageContentText(message.Content)
-	reasoning, text := splitChatReasoningAndText(message.reasoningText(), text)
+	reasoning, text := splitChatReasoningAndTextForFinishReason(message.reasoningText(), text, finishReason)
 
 	if reasoning != "" {
 		blocks = append(blocks, AnthropicContentBlock{

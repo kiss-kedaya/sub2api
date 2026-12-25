@@ -77,7 +77,9 @@ func TestWire_MessageItemContentAlwaysArray(t *testing.T) {
 	require.True(t, ok, "content must be an array")
 }
 
-// TestWire_ReasoningItemSummaryAlwaysArray guards summary:[] presence.
+// TestWire_ReasoningItemSummaryAlwaysArray guards summary:[] presence and
+// verifies that reasoning content is omitted when empty (e.g. output_item.added)
+// and preserved on the wire when populated (e.g. output_item.done).
 func TestWire_ReasoningItemSummaryAlwaysArray(t *testing.T) {
 	m := marshalEvent(t, ResponsesStreamEvent{
 		Type:        "response.output_item.added",
@@ -89,6 +91,28 @@ func TestWire_ReasoningItemSummaryAlwaysArray(t *testing.T) {
 	require.Contains(t, item, "summary")
 	_, ok = item["summary"].([]any)
 	require.True(t, ok, "summary must be an array")
+	require.NotContains(t, item, "content", "output_item.added must not emit an empty content array on reasoning items")
+
+	done := marshalEvent(t, ResponsesStreamEvent{
+		Type:        "response.output_item.done",
+		OutputIndex: 0,
+		Item: &ResponsesOutput{
+			Type:    "reasoning",
+			ID:      "rs_1",
+			Status:  "completed",
+			Content: []ResponsesContentPart{{Type: "reasoning_text", Text: "full chain of thought"}},
+			Summary: []ResponsesSummary{{Type: "summary_text", Text: "short summary"}},
+		},
+	})
+	doneItem, ok := done["item"].(map[string]any)
+	require.True(t, ok, "done item must be an object")
+	content, ok := doneItem["content"].([]any)
+	require.True(t, ok, "done reasoning item with reasoning_text must preserve content on wire")
+	require.Len(t, content, 1)
+	part, ok := content[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "reasoning_text", part["type"])
+	require.Equal(t, "full chain of thought", part["text"])
 }
 
 // TestWire_ContentPartCarriesAnnotationsLogprobs guards the output_text part shape.
