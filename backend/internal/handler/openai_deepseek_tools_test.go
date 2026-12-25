@@ -206,6 +206,21 @@ func TestBuildDeepSeekSearchAuditBodyExtractsQueryAndOriQuestionOnly(t *testing.
 	require.NoError(t, err)
 	require.True(t, hasDup)
 	require.Len(t, gjson.GetBytes(auditDup, "messages").Array(), 1)
+
+	// Security redline: duplicate keys & case variants (query / QUERY / ORI_QUESTION)
+	// alongside a large base64 image must ALL be extracted into messages so a second
+	// key cannot bypass moderation while still avoiding decoding image bytes.
+	bypassBody := []byte(`{"type":"image_to_image","query":"benign first","query":"second duplicate","QUERY":"uppercase variant","ORI_QUESTION":"upper ori","image":{"base64":"` + largeImage + `"}}`)
+	auditBypass, hasBypass, err := buildDeepSeekSearchAuditBody(bypassBody)
+	require.NoError(t, err)
+	require.True(t, hasBypass)
+	require.Less(t, len(auditBypass), 512, "audit payload must not include base64 image bytes")
+	msgs := gjson.GetBytes(auditBypass, "messages").Array()
+	require.Len(t, msgs, 4)
+	require.Equal(t, "benign first", msgs[0].Get("content").String())
+	require.Equal(t, "second duplicate", msgs[1].Get("content").String())
+	require.Equal(t, "uppercase variant", msgs[2].Get("content").String())
+	require.Equal(t, "upper ori", msgs[3].Get("content").String())
 }
 
 func TestReadDeepSeekToolBodyEnforces48MiBSearchLimit(t *testing.T) {

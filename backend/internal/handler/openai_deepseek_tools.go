@@ -423,19 +423,33 @@ func (h *OpenAIGatewayHandler) deepSeekToolErrorResponse(c *gin.Context, status 
 	})
 }
 
-// buildDeepSeekSearchAuditBody extracts only query and ori_question via gjson
-// (avoiding a full JSON unmarshal of up to 48 MiB base64 image payloads) and
-// wraps them into a compact chat-like payload for text moderation.
+// buildDeepSeekSearchAuditBody scans top-level keys via zero-copy
+// gjson.ParseBytes(...).ForEach (without touching image payloads, avoiding a
+// 48 MiB JSON unmarshal in RAM) and collects every case-insensitive query /
+// ori_question occurrence so duplicate or case-variant keys cannot bypass
+// text moderation.
 func buildDeepSeekSearchAuditBody(body []byte) ([]byte, bool, error) {
-	query := strings.TrimSpace(gjson.GetBytes(body, "query").String())
-	oriQuestion := strings.TrimSpace(gjson.GetBytes(body, "ori_question").String())
 	messages := make([]map[string]string, 0, 2)
-	if query != "" {
-		messages = append(messages, map[string]string{"role": "user", "content": query})
-	}
-	if oriQuestion != "" && oriQuestion != query {
-		messages = append(messages, map[string]string{"role": "user", "content": oriQuestion})
-	}
+	seen := make(map[string]struct{}, 2)
+	gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
+		k := key.String()
+		if !strings.EqualFold(k, "query") && !strings.EqualFold(k, "ori_question") {
+			return true
+		}
+		if value.Type != gjson.String {
+			return true
+		}
+		text := strings.TrimSpace(value.String())
+		if text == "" {
+			return true
+		}
+		if _, exists := seen[text]; exists {
+			return true
+		}
+		seen[text] = struct{}{}
+		messages = append(messages, map[string]string{"role": "user", "content": text})
+		return true
+	})
 	if len(messages) == 0 {
 		return nil, false, nil
 	}
