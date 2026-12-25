@@ -1,7 +1,12 @@
 <template>
   <section class="gas-wallet" aria-labelledby="gas-wallet-title" data-testid="crypto-gas-wallet">
-    <UPageCard :description="t('admin.crypto.gasFundingHint')" variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }" class="mb-4">
-      <template #title><h2 id="gas-wallet-title">{{ t('admin.crypto.gasFundingTitle') }}</h2></template>
+    <UPageCard variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }" class="mb-4">
+      <template #title>
+        <h2 id="gas-wallet-title" class="inline-flex items-center">
+          <span>{{ t('admin.crypto.gasFundingTitle') }}</span>
+          <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.gasFundingHint')" :aria-label="t('admin.crypto.gasFundingTitle')" />
+        </h2>
+      </template>
       <UButton color="neutral" variant="outline" size="sm" class="w-fit lg:ms-auto" :disabled="loading || !available" @click="refresh">
         {{ loading ? t('common.loading') : t('common.refresh') }}
       </UButton>
@@ -50,6 +55,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import QRCode from 'qrcode'
 import { getHotWalletAddress, getHotWalletStatus, type HotWalletStatus } from '@/api/admin/crypto'
 import { useClipboard } from '@/composables/useClipboard'

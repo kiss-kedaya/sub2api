@@ -107,7 +107,7 @@ describe('ProfilePasskeyCard SSR capability detection', () => {
     const wrapper = mount(ProfilePasskeyCard, { props: { enabled: true } })
     await flushPromises()
     expect(wrapper.text()).toContain('profile.passkey.unsupported')
-    expect(wrapper.find('button').exists()).toBe(false)
+    expect(wrapper.find('button:not([data-hint-trigger])').exists()).toBe(false)
   })
 
   it('loads credentials only after the feature is enabled on the client', async () => {

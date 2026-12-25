@@ -2,7 +2,8 @@
   <BaseDialog
     :show="open"
     :title="t('vendorStatus.drawerTitle')"
-    :description="t('vendorStatus.drawerDescription')"
+    :help="t('vendorStatus.drawerDescription')"
+    help-width-class="w-72"
     width="wide"
     :close-on-click-outside="true"
     @close="emit('close')"
@@ -206,7 +207,7 @@
                   </span>
                 </div>
 
-                <p class="text-xs leading-relaxed text-muted">
+                <p class="line-clamp-1 text-xs leading-relaxed text-muted" :title="localizedDescription(item)">
                   {{ localizedDescription(item) }}
                 </p>
 

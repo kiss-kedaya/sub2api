@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import TotpDisableDialog from '../TotpDisableDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 const mocks = vi.hoisted(() => ({ role: 'admin', method: 'password', disable: vi.fn(), showError: vi.fn() }))
 vi.mock('@/api', () => ({ totpAPI: {
   getVerificationMethod: async () => ({ method: mocks.method }), disable: mocks.disable
@@ -68,7 +69,8 @@ describe('Administrator TOTP disable UI protection', () => {
     const input = wrapper.get('[data-testid="totp-disable-server-code"]')
     expect(input.attributes('type')).toBe('password')
     expect(input.attributes('autocomplete')).toBe('off')
-    expect(wrapper.text()).toContain('profile.totp.disableServerAuthorizationHint')
+    const tips = wrapper.findAllComponents(HelpTooltip).map(tip => String(tip.props('content') ?? ''))
+    expect(tips).toContain('profile.totp.disableServerAuthorizationHint')
     for (const value of ['', '123456', 'a'.repeat(63), 'z'.repeat(64)]) {
       await input.setValue(value)
       await wrapper.get('form').trigger('submit')

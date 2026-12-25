@@ -1,8 +1,14 @@
 <template>
   <div class="pt-2">
-    <label class="mb-1.5 block text-sm font-medium text-default">{{
-      t('admin.accounts.modelRestriction')
-    }}</label>
+    <label class="mb-1.5 flex items-center text-sm font-medium text-default">
+      <span>{{ t('admin.accounts.modelRestriction') }}</span>
+      <HelpTooltip
+        v-if="!disabledByPassthrough && (mappingOnly || mode === 'mapping')"
+        trigger="auto"
+        :content="t('admin.accounts.mapRequestModels')"
+        :aria-label="t('admin.accounts.modelMapping')"
+      />
+    </label>
 
     <UAlert
       v-if="disabledByPassthrough"
@@ -65,14 +71,6 @@
 
       <!-- Mapping Mode -->
       <div v-else :class="compactVariant ? 'space-y-3' : undefined">
-        <UAlert
-          v-if="!compactVariant"
-          color="neutral"
-          variant="subtle"
-          icon="i-kubai-info"
-          :description="t('admin.accounts.mapRequestModels')"
-          class="mb-3"
-        />
         <ModelWhitelistSelector
           sync-only
           :model-value="mappingFromKeys"
@@ -173,6 +171,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
 import { isValidWildcardPattern } from '@/composables/useModelWhitelist'
 import type { AccountModelMapping } from './useAccountFormPayload'

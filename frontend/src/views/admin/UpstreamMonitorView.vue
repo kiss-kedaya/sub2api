@@ -4,8 +4,8 @@
       <AdminPageHeader
         :title="t('nav.upstreamMonitor')"
         :description="text(
-          '集中查看上游余额、估算消费、探测健康、告警与站点管理。数据读取自探测快照与本地汇总表，不额外请求上游。',
-          'Balances, estimated spend, probe health, alerts, and managed upstream sites in one console. Reads stored snapshots and local rollups without extra upstream calls.'
+          '查看上游余额、估算消费、探测健康、告警与站点管理。',
+          'Upstream balances, estimated spend, probe health, alerts, and sites.'
         )"
       >
         <template #actions>
@@ -1067,7 +1067,14 @@
           <div v-show="detailTab === 'overview'" class="space-y-4">
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div class="rounded-xl border border-default p-3.5">
-                <p class="text-xs text-muted">{{ selected.upstream_kind === 'newapi' && selected.balance === null && selected.wallet_balance != null ? tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') : text('当前余额', 'Current balance') }}</p>
+                <div class="flex items-center gap-1">
+                  <p class="text-xs text-muted">{{ selected.upstream_kind === 'newapi' && selected.balance === null && selected.wallet_balance != null ? tr('admin.upstreamMonitor.wallet.accountWallet', '账户余额', 'Account balance') : text('当前余额', 'Current balance') }}</p>
+                  <HelpTooltip
+                    v-if="selected.unit_assumed"
+                    :content="tr('admin.upstreamMonitor.wallet.unitAssumedNote', '按 New API 默认比例（500,000 点 = $1）换算；若上游修改比例或币种，金额仅供参考。', 'Converted at New API default ratio (500,000 points = $1); if the upstream changed its ratio or display currency, amounts are approximate.')"
+                    width-class="w-72"
+                  />
+                </div>
                 <p class="mt-1 break-words text-xl font-semibold tabular-nums text-highlighted">
                   {{ primaryBalanceDisplay(selected) }}
                 </p>
@@ -1079,9 +1086,6 @@
                     {{ tr('admin.upstreamMonitor.wallet.keyQuota', 'Key 额度', 'Key quota') }}：{{ selected.unlimited ? tr('admin.upstreamMonitor.wallet.unlimited', '不限', 'Unlimited') : selected.balance === null ? '—' : formatUpstreamMoney(selected.balance, selected.unit) }}
                   </template>
                   <template v-if="selected.wallet_balance == null && selected.wallet_status === 'forbidden'"> · {{ tr('admin.upstreamMonitor.wallet.unauthorized', '账户余额未授权', 'Wallet unauthorized') }}</template>
-                </p>
-                <p v-if="selected.unit_assumed" class="mt-1.5 text-[11px] leading-relaxed text-warning">
-                  {{ tr('admin.upstreamMonitor.wallet.unitAssumedNote', '按 New API 默认比例（500,000 点 = $1）换算；若上游修改比例或币种，金额仅供参考。', 'Converted at New API default ratio (500,000 points = $1); if the upstream changed its ratio or display currency, amounts are approximate.') }}
                 </p>
               </div>
               <div class="rounded-xl border border-default p-3.5">
@@ -1180,10 +1184,13 @@
                 <UInput v-model.number="ruleForm.expire_days" type="number" min="0" max="365" step="1" class="w-full" />
               </UFormField>
             </div>
-            <USwitch v-model="ruleForm.enabled" :label="text('启用告警', 'Enable alerts')" />
-            <p class="text-xs leading-5 text-muted">
-              {{ text('阈值为 0 且启用时只提醒余额归零；留空币种表示不限制币种。额度与到期提醒读取上游已返回的套餐窗口，填 0 沿用默认（额度 20%、到期提前 7 天）。', 'With a zero threshold only a depleted balance alerts; blank currency matches any unit. Quota and expiry alerts read upstream plan windows; 0 uses defaults (20% quota, 7 days lead).') }}
-            </p>
+            <div class="flex items-center gap-1">
+              <USwitch v-model="ruleForm.enabled" :label="text('启用告警', 'Enable alerts')" />
+              <HelpTooltip
+                :content="text('阈值为 0 且启用时只提醒余额归零；留空币种表示不限制币种。额度与到期提醒读取上游已返回的套餐窗口，填 0 沿用默认（额度 20%、到期提前 7 天）。', 'With a zero threshold only a depleted balance alerts; blank currency matches any unit. Quota and expiry alerts read upstream plan windows; 0 uses defaults (20% quota, 7 days lead).')"
+                width-class="w-72"
+              />
+            </div>
             <div class="flex flex-wrap items-center justify-end gap-2 border-t border-default pt-3">
               <UButton
                 v-if="rulesByAccount[selected.account_id]"

@@ -1,17 +1,22 @@
 <template>
-  <section class="space-y-3">
+  <section class="flex items-center gap-1">
     <UCheckbox
       :model-value="modelValue"
       label="GitHub Copilot SDK"
-      :description="hint"
       @update:model-value="emit('update:modelValue', $event === true)"
     />
-    <UAlert v-if="modelValue" color="warning" variant="subtle" :description="continuity" />
+    <HelpTooltip
+      trigger="auto"
+      width-class="w-72"
+      :content="modelValue ? `${hint} ${continuity}` : hint"
+      aria-label="GitHub Copilot SDK"
+    />
   </section>
 </template>
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 const { locale } = useI18n()

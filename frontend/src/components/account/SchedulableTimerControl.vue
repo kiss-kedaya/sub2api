@@ -63,10 +63,10 @@
               <p v-if="task.reason" class="text-[13px] text-warning">{{ reasonText(task.reason) }}</p>
             </template>
             <div v-if="schedulable !== undefined" class="flex min-h-10 items-center gap-3 border-t border-default pt-1">
-              <div class="min-w-0 flex-1">
-                <p class="truncate text-[13px]">{{ t('admin.accounts.timer.schedulable') }}</p>
-                <p class="truncate text-xs text-muted">{{ t('admin.accounts.timer.schedulableHint') }}</p>
-              </div>
+              <p class="inline-flex min-w-0 flex-1 items-center text-[13px]">
+                <span class="truncate">{{ t('admin.accounts.timer.schedulable') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.accounts.timer.schedulableHint')" :aria-label="t('admin.accounts.timer.schedulable')" />
+              </p>
               <USwitch
                 data-test="timer-schedulable"
                 :model-value="schedulable"
@@ -86,7 +86,17 @@
             </div>
           </template>
           <div v-else data-test="timer-form" class="max-w-full space-y-4">
-            <p class="text-[13px] font-medium text-highlighted">{{ formTitle }}</p>
+            <p class="inline-flex items-center text-[13px] font-medium text-highlighted">
+              <span>{{ formTitle }}</span>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-72"
+                :content="form.mode === 'recurring'
+                  ? t('admin.accounts.timer.recurringHint')
+                  : `${t(form.mode === 'relative' ? 'admin.accounts.timer.relativeHint' : 'admin.accounts.timer.absoluteHint')} ${t('admin.accounts.timer.policy', { seconds: snapshot?.poll_seconds ?? 30, grace: (snapshot?.open_grace_seconds ?? 900) / 60, days: maxMinutes / 1440 })}`"
+                :aria-label="formTitle"
+              />
+            </p>
             <fieldset :disabled="busy" class="min-w-0 space-y-4">
               <UFormField :label="t('admin.accounts.timer.mode')">
                 <UFieldGroup class="flex w-full" role="tablist" :aria-label="t('admin.accounts.timer.mode')">
@@ -117,7 +127,6 @@
                   </UFormField>
                 </div>
                 <UButton variant="link" size="xs" class="p-0" :label="t('admin.accounts.timer.preset')" @click="form.hours = 8; form.minutes = 0" />
-                <p class="text-xs text-muted">{{ t('admin.accounts.timer.relativeHint') }}</p>
               </div>
               <div v-else-if="form.mode === 'recurring'" class="space-y-4">
                 <UFormField :label="t('admin.accounts.timer.activeDays')">
@@ -145,7 +154,6 @@
                   </div>
                 </div>
                 <UButton data-test="timer-add-period" variant="link" size="xs" icon="i-kubai-plus" class="p-0" :disabled="recurringPeriods.length >= 24" :label="t('admin.accounts.timer.addPeriod')" @click="addPeriod" />
-                <p class="text-xs text-muted">{{ t('admin.accounts.timer.recurringHint') }}</p>
                 <p v-if="pending.length" class="text-xs text-warning">{{ t('admin.accounts.timer.replacesOneShotHint') }}</p>
               </div>
               <div v-else class="space-y-3">
@@ -155,7 +163,6 @@
                 <UFormField :label="t('admin.accounts.timer.time')">
                   <UInput v-model="form.time" type="time" step="60" class="w-full" />
                 </UFormField>
-                <p class="text-xs text-muted">{{ t('admin.accounts.timer.absoluteHint') }}</p>
               </div>
               <UFormField :label="t('admin.accounts.timer.timezone')">
                 <Select :model-value="form.timezone" :options="timezoneOptions" :aria-label="t('admin.accounts.timer.timezone')" data-test="timer-zone" searchable creatable class="w-full" @update:model-value="updateTimezone" />
@@ -172,7 +179,6 @@
               </div>
             </fieldset>
             <p v-if="error" class="text-xs text-error" role="alert">{{ error }}</p>
-            <p v-if="form.mode !== 'recurring'" class="text-xs text-muted">{{ t('admin.accounts.timer.policy', { seconds: snapshot?.poll_seconds ?? 30, grace: (snapshot?.open_grace_seconds ?? 900) / 60, days: maxMinutes / 1440 }) }}</p>
             <div class="flex justify-end">
               <UButton data-test="timer-form-cancel" color="neutral" variant="subtle" :disabled="busy" :label="t('common.cancel')" @click="closeForm" />
             </div>
@@ -218,6 +224,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import { useDialogDraft } from '@/composables/useDialogDraft'
 import timerZh from './schedulableTimer.zh'

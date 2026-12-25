@@ -2,7 +2,7 @@
   <SettingGroup :title="t('admin.accounts.formSections.errors')">
     <SettingRow
       :label="t('admin.accounts.poolMode')"
-      :hint="t('admin.accounts.poolModeHint')"
+      :hint="[t('admin.accounts.poolModeHint'), t('admin.accounts.poolModeInfo')]"
       :on="poolModeEnabled"
       :summary="poolModeEnabled ? `${t('admin.accounts.poolModeRetryCount')} ${poolModeRetryCount}` : ''"
     >
@@ -14,13 +14,6 @@
         />
       </template>
       <template #fields>
-        <UAlert
-          v-if="poolModeEnabled"
-          color="neutral"
-          variant="subtle"
-          icon="i-kubai-info"
-          :description="t('admin.accounts.poolModeInfo')"
-        />
         <div v-show="poolModeEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <HintFormField
             v-if="poolModeEnabled"
@@ -65,7 +58,7 @@
     <template v-if="showCustomErrorCodes">
       <SettingRow
         :label="t('admin.accounts.customErrorCodes')"
-        :hint="t('admin.accounts.customErrorCodesHint')"
+        :hint="[t('admin.accounts.customErrorCodesHint'), t('admin.accounts.customErrorCodesWarning')]"
         :on="customErrorCodesEnabled"
         :summary="
           customErrorCodesEnabled && selectedErrorCodes.length
@@ -79,13 +72,6 @@
       </SettingRow>
 
       <div v-if="customErrorCodesEnabled" class="space-y-3 pb-3 ps-4">
-        <UAlert
-          color="warning"
-          variant="subtle"
-          icon="i-kubai-triangle-alert"
-          :description="t('admin.accounts.customErrorCodesWarning')"
-        />
-
         <!-- Error Code Buttons -->
         <div class="flex flex-wrap gap-2">
           <UButton

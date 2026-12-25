@@ -1,12 +1,19 @@
 <template>
   <div class="overflow-hidden rounded-2xl bg-default shadow-xs ring ring-default dark:shadow-none">
     <!-- Header -->
-    <div class="flex flex-col gap-3 border-b border-default px-5 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6">
+    <div class="flex flex-col gap-3 border-b border-default px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
       <div class="min-w-0">
         <div class="flex flex-wrap items-center gap-2">
           <h2 class="text-base font-semibold text-highlighted">
             {{ t('profile.balanceNotify.title') }}
           </h2>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            width-class="w-72"
+            :content="t('profile.balanceNotify.description', { minutes: effectiveCooldownMinutes })"
+            :aria-label="t('profile.balanceNotify.title')"
+          />
           <span
             class="inline-flex items-center gap-1 rounded-full bg-primary-500/10 px-2.5 py-0.5 text-[11px] font-medium text-primary-700 ring-1 ring-inset ring-primary-500/20 dark:text-primary-300 dark:ring-primary-400/25"
             data-test="balance-notify-antispam-badge"
@@ -15,9 +22,6 @@
             {{ t('profile.balanceNotify.antiSpamBadge', { minutes: effectiveCooldownMinutes }) }}
           </span>
         </div>
-        <p class="mt-1 text-sm text-muted">
-          {{ t('profile.balanceNotify.description', { minutes: effectiveCooldownMinutes }) }}
-        </p>
       </div>
       <div class="flex shrink-0 items-center gap-3">
         <label for="balance-notify-enabled" class="text-sm font-medium text-default">
@@ -148,9 +152,18 @@
           <!-- 5-tier continuous-curvature progress track -->
           <div class="border-t border-default/70 px-4 py-3.5">
             <div class="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-semibold text-default">{{ t('profile.balanceNotify.tiersTitle') }}</span>
-              <span class="text-[11px] text-dimmed">
-                {{ effectiveRunwayEnabled ? t('profile.balanceNotify.tiersSubtitle') : t('profile.balanceNotify.runwayDisabled') }}
+              <div class="inline-flex items-center gap-1">
+                <span class="text-xs font-semibold text-default">{{ t('profile.balanceNotify.tiersTitle') }}</span>
+                <HelpTooltip
+                  v-if="effectiveRunwayEnabled"
+                  trigger="auto"
+                  side="bottom"
+                  :content="t('profile.balanceNotify.tiersSubtitle')"
+                  :aria-label="t('profile.balanceNotify.tiersTitle')"
+                />
+              </div>
+              <span v-if="!effectiveRunwayEnabled" class="text-[11px] text-dimmed">
+                {{ t('profile.balanceNotify.runwayDisabled') }}
               </span>
             </div>
             <div
@@ -181,11 +194,16 @@
         <!-- Threshold mode & value editor -->
         <div class="rounded-xl border border-default bg-elevated/30 p-4">
           <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
+            <div class="flex items-center gap-1">
               <label class="text-sm font-medium text-default">
                 {{ t('profile.balanceNotify.threshold') }}
               </label>
-              <p class="mt-0.5 text-xs text-muted">{{ t('profile.balanceNotify.thresholdHint') }}</p>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('profile.balanceNotify.thresholdHint')"
+                :aria-label="t('profile.balanceNotify.threshold')"
+              />
             </div>
             <!-- Segmented fixed / percentage switcher (no native select) -->
             <div
@@ -279,8 +297,15 @@
 
         <!-- Email list with toggles -->
         <div id="profile-balance-emails">
-          <label class="input-label">{{ t('profile.balanceNotify.extraEmails') }}</label>
-          <p class="mb-2 text-xs text-yellow-600 dark:text-yellow-400">{{ t('profile.balanceNotify.extraEmailsHint') }}</p>
+          <div class="mb-2 flex items-center gap-1">
+            <label class="input-label mb-0">{{ t('profile.balanceNotify.extraEmails') }}</label>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('profile.balanceNotify.extraEmailsHint')"
+              :aria-label="t('profile.balanceNotify.extraEmails')"
+            />
+          </div>
 
           <!-- Saved email entries -->
           <div v-if="emailEntries.length > 0" class="mb-3 space-y-2">
@@ -415,6 +440,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, getCurrentInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAppStore } from '@/stores/app'
 import { userAPI } from '@/api'

@@ -128,12 +128,12 @@
 
       <section v-if="activeTab === 'records'" id="ops-panel-records" class="space-y-4" data-testid="account-ops-records">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <p class="text-sm text-muted">{{ t('accountOps.recordsOnceHint') }}</p>
           <div class="flex flex-wrap items-center gap-1.5">
             <UInput v-model="query" icon="i-kubai-search" class="w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
             <USelect v-model="kind" :items="kindItems" class="min-w-36" :aria-label="t('accountOps.alertTypes')" />
             <USelect v-model="phase" :items="phaseItems" class="min-w-28" :aria-label="t('accountOps.eventPhase')" />
           </div>
+          <HelpTooltip :content="t('accountOps.recordsOnceHint')" />
         </div>
         <UAlert v-if="remote?.dropped_signals || remote?.storage_failures" role="alert" color="warning" variant="subtle" :description="t('accountOps.captureIssue')" />
         <div class="overflow-x-auto" data-testid="account-events-scroll" :aria-busy="loading">
@@ -209,9 +209,9 @@
           :busy="loading || mutating || globalSaving" :testing-id="testingId" @toggle="toggleAdminChannel" @test="testAdminChannel" />
         <div class="space-y-3" data-testid="account-ops-channels">
           <div class="flex flex-wrap items-end justify-between gap-3">
-            <div>
+            <div class="flex items-center gap-1.5">
               <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.customChannels') }}</h2>
-              <p class="mt-1 text-sm text-muted">{{ t('accountOps.channelSummaryHint') }}</p>
+              <HelpTooltip :content="t('accountOps.channelSummaryHint')" />
             </div>
             <UButton color="neutral" variant="outline" icon="i-kubai-plus" :disabled="!canAddChannel" data-testid="account-ops-add-channel" :label="t('accountOps.addChannel')" @click="showAddChannel = true" />
           </div>
@@ -315,6 +315,7 @@ import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { accountOpsMessages } from '@/components/admin/operations/accountOpsMessages'
 import Toggle from '@/components/common/Toggle.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import AccountOpsRuleList from '@/components/admin/operations/AccountOpsRuleList.vue'
 import AccountOpsBatchRuleDialog from '@/components/admin/operations/AccountOpsBatchRuleDialog.vue'
 import AccountOpsDeliveryDetails from '@/components/admin/operations/AccountOpsDeliveryDetails.vue'

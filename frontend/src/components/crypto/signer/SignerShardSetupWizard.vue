@@ -31,10 +31,12 @@
 
       <template v-else>
         <!-- Step: re-split first needs the old data key from two operator shares. -->
-        <section v-if="step === 'recover'" class="space-y-4" data-testid="signer-wizard-recover">
+        <section v-if="step === 'recover'" class="space-y-3" data-testid="signer-wizard-recover">
           <div class="space-y-1">
-            <h3 class="font-semibold text-highlighted">{{ t('admin.crypto.signer.wizard.recoverTitle') }}</h3>
-            <p class="text-xs leading-relaxed text-muted">{{ t('admin.crypto.signer.wizard.recoverHint') }}</p>
+            <h3 class="inline-flex items-center font-semibold text-highlighted">
+              <span>{{ t('admin.crypto.signer.wizard.recoverTitle') }}</span>
+              <HelpTooltip trigger="auto" :content="t('admin.crypto.signer.wizard.recoverHint')" :aria-label="t('admin.crypto.signer.wizard.recoverTitle')" />
+            </h3>
             <p class="text-xs text-error">{{ t('admin.crypto.signer.wizard.resplitNotice') }}</p>
           </div>
           <ShareInputPanel
@@ -60,11 +62,11 @@
         </section>
 
         <!-- Step: fresh body TOTP (never the 5-minute grant). -->
-        <section v-else-if="step === 'auth'" class="space-y-4" data-testid="signer-wizard-auth">
-          <div class="space-y-1">
-            <h3 class="font-semibold text-highlighted">{{ t('admin.crypto.signer.wizard.authTitle') }}</h3>
-            <p class="text-xs leading-relaxed text-muted">{{ t('admin.crypto.signer.wizard.authHint') }}</p>
-          </div>
+        <section v-else-if="step === 'auth'" class="space-y-3" data-testid="signer-wizard-auth">
+          <h3 class="inline-flex items-center font-semibold text-highlighted">
+            <span>{{ t('admin.crypto.signer.wizard.authTitle') }}</span>
+            <HelpTooltip trigger="auto" :content="t('admin.crypto.signer.wizard.authHint')" :aria-label="t('admin.crypto.signer.wizard.authTitle')" />
+          </h3>
           <TotpCodeInput
             id="signer-wizard-totp"
             v-model="totpCode"
@@ -84,14 +86,13 @@
         </section>
 
         <!-- Step: the one-time shares. Both are shown here and never again. -->
-        <section v-else-if="step === 'reveal'" class="space-y-4" data-testid="signer-wizard-reveal">
+        <section v-else-if="step === 'reveal'" class="space-y-3" data-testid="signer-wizard-reveal">
           <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.crypto.signer.wizard.revealTitle')" :description="t('admin.crypto.signer.wizard.revealWarning')" />
           <ShardRevealCard
             v-if="shareB"
             :share-text="shareB"
             shard-slot="B"
             :title="t('admin.crypto.signer.wizard.revealB')"
-            :description="t('admin.crypto.signer.wizard.revealWarning')"
             :created-at="generatedAt"
           />
           <ShardRevealCard
@@ -99,7 +100,6 @@
             :share-text="shareC"
             shard-slot="C"
             :title="t('admin.crypto.signer.wizard.revealC')"
-            :description="t('admin.crypto.signer.wizard.revealWarning')"
             :created-at="generatedAt"
           />
           <UCheckbox v-model="acknowledged" :disabled="busy" :label="t('admin.crypto.signer.wizard.revealAck')" data-testid="signer-wizard-ack" />
@@ -111,8 +111,11 @@
         </section>
 
         <!-- Step: type one share back; submission only happens after it matches. -->
-        <section v-else-if="step === 'confirm'" class="space-y-4" data-testid="signer-wizard-confirm">
-          <UAlert color="warning" variant="subtle" icon="i-kubai-clipboard-check" :title="t('admin.crypto.signer.wizard.confirmTitle')" :description="t('admin.crypto.signer.wizard.confirmHint')" />
+        <section v-else-if="step === 'confirm'" class="space-y-3" data-testid="signer-wizard-confirm">
+          <h3 class="inline-flex items-center font-semibold text-highlighted">
+            <span>{{ t('admin.crypto.signer.wizard.confirmTitle') }}</span>
+            <HelpTooltip trigger="auto" :content="t('admin.crypto.signer.wizard.confirmHint')" :aria-label="t('admin.crypto.signer.wizard.confirmTitle')" />
+          </h3>
           <ShareInputPanel
             v-model="backfillText"
             :crypto="crypto"
@@ -120,8 +123,10 @@
             input-id="signer-wizard-backfill"
             :disabled="busy"
           />
-          <div class="space-y-2">
-            <label for="signer-wizard-submit-totp" class="block font-medium text-default">{{ t('admin.crypto.signer.wizard.submitTotpLabel') }}</label>
+          <HintFormField
+            :label="t('admin.crypto.signer.wizard.submitTotpLabel')"
+            :hint="t('admin.crypto.signer.wizard.submitTotpHint')"
+          >
             <TotpCodeInput
               id="signer-wizard-submit-totp"
               v-model="submitTotpCode"
@@ -129,8 +134,7 @@
               :invalid="!!submitError"
               :disabled="busy"
             />
-            <p class="text-xs text-muted">{{ t('admin.crypto.signer.wizard.submitTotpHint') }}</p>
-          </div>
+          </HintFormField>
           <UAlert v-if="submitError" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="submitError" />
           <div class="flex justify-end">
             <UButton :disabled="busy || !backfillText.trim() || submitTotpCode.length !== 6" data-testid="signer-wizard-submit" @click="submit">
@@ -150,7 +154,6 @@
             <dt class="text-muted">{{ t('admin.crypto.signer.createdAt') }}</dt>
             <dd class="text-default">{{ doneStatus?.created_at ?? generatedAt }}</dd>
           </dl>
-          <p class="text-xs text-muted">{{ t('admin.crypto.signer.wizard.doneNotice') }}</p>
           <div class="flex justify-end">
             <UButton data-testid="signer-wizard-done-close" @click="closeNow">{{ t('admin.crypto.signer.wizard.doneClose') }}</UButton>
           </div>
@@ -181,6 +184,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
 import ShareInputPanel from '@/components/crypto/signer/ShareInputPanel.vue'
 import ShardRevealCard from '@/components/crypto/signer/ShardRevealCard.vue'

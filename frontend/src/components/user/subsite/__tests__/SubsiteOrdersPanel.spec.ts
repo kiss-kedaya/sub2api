@@ -172,9 +172,9 @@ function mountPanel(readOnly = false) {
     global: {
       stubs: {
         BaseDialog: {
-          props: ['show', 'title'],
+          props: ['show', 'title', 'help'],
           emits: ['close'],
-          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>',
+          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><span v-if="help" data-testid="base-dialog-help">{{ help }}</span><slot /><slot name="footer" /></div>',
         },
         Select: {
           props: ['modelValue', 'options'],
@@ -297,7 +297,7 @@ describe('SubsiteOrdersPanel (Channel C Request-Only)', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="subsite-refund-request-dialog"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="refund-request-platform-note"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="base-dialog-help"]').text()).toContain('subsiteAdmin.finance.ordersRefundRequestNote')
     expect((wrapper.get('[data-testid="refund-request-amount-input"]').element as HTMLInputElement).value).toBe('20')
 
     await wrapper.get('[data-testid="refund-request-amount-input"]').setValue('12')

@@ -7,9 +7,6 @@
       <h2 class="text-base font-semibold text-highlighted">
         {{ t('profile.avatar.title') }}
       </h2>
-      <p class="mt-1 text-sm text-muted">
-        {{ t('profile.avatar.description') }}
-      </p>
     </div>
 
     <div :class="props.embedded ? 'space-y-3' : 'flex flex-col gap-5 px-6 py-6 sm:flex-row sm:items-start'">
@@ -29,16 +26,19 @@
       </div>
 
       <div :class="props.embedded ? 'space-y-3' : 'min-w-0 flex-1 space-y-4'">
-        <div class="space-y-1">
+        <div class="flex items-center gap-1.5">
           <p v-if="props.embedded" class="text-sm font-semibold text-highlighted">
             {{ t('profile.avatar.title') }}
           </p>
           <p v-else class="text-sm font-medium text-highlighted">
             {{ displayName }}
           </p>
-          <p class="text-sm text-muted">
-            {{ t('profile.avatar.uploadHint') }}
-          </p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('profile.avatar.uploadHint')"
+            :aria-label="t('profile.avatar.title')"
+          />
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
@@ -81,6 +81,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { userAPI } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'

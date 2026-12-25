@@ -10,6 +10,13 @@
           <h2 class="text-base font-semibold text-highlighted">
             {{ t('profile.personalApiKey.title') }}
           </h2>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            width-class="w-72"
+            :content="`${t('profile.personalApiKey.description')} ${t('profile.personalApiKey.securityNote')}`"
+            :aria-label="t('profile.personalApiKey.title')"
+          />
           <UBadge
             v-if="!loading && status"
             :color="status.exists ? 'success' : 'neutral'"
@@ -33,9 +40,6 @@
             }}
           </UBadge>
         </div>
-        <p class="mt-1 text-xs leading-5 text-muted sm:text-sm">
-          {{ t('profile.personalApiKey.description') }}
-        </p>
       </div>
     </div>
 
@@ -192,11 +196,6 @@
           </div>
         </div>
 
-        <p class="flex items-center gap-1.5 text-xs text-muted">
-          <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-          <span>{{ t('profile.personalApiKey.securityNote') }}</span>
-        </p>
-
         <div class="flex flex-wrap items-center justify-between gap-2.5">
           <div class="flex flex-wrap items-center gap-2">
             <AgentSetupPillButton
@@ -261,13 +260,8 @@
           data-test="personal-api-key-examples"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div class="text-xs font-medium text-highlighted">
-                {{ t('profile.personalApiKey.examplesTitle') }}
-              </div>
-              <p class="mt-0.5 text-xs text-muted">
-                {{ t('profile.personalApiKey.examplesHint') }}
-              </p>
+            <div class="text-xs font-medium text-highlighted">
+              {{ t('profile.personalApiKey.examplesTitle') }}
             </div>
             <div class="inline-flex rounded-md bg-default p-0.5 ring ring-inset ring-default">
               <button
@@ -386,39 +380,42 @@
     <BaseDialog
       :show="showVerifyDialog"
       :title="verifyDialogTitle"
+      :description="dialogMode === 'regenerate' ? verifyDialogHint : undefined"
+      :help="dialogMode === 'regenerate' ? undefined : verifyDialogHint"
+      help-width-class="w-72"
       @close="closeVerifyDialog"
     >
       <div class="space-y-3" data-test="personal-api-key-verify-dialog">
-        <p class="text-sm text-muted">
-          {{ verifyDialogHint }}
-        </p>
-
         <!-- Scope selection during create / regenerate -->
         <div v-if="dialogMode === 'create' || dialogMode === 'regenerate'" class="space-y-2.5">
-          <label
-            class="flex cursor-pointer items-start gap-3 rounded-xl border px-3.5 py-3 transition-colors"
+          <div
+            class="flex items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors"
             :class="
               draftAllowWrite
                 ? 'border-amber-500/60 bg-amber-50/70 dark:border-amber-400/50 dark:bg-amber-950/30'
                 : 'border-default bg-elevated/50 hover:border-primary-500/40 dark:bg-elevated/40'
             "
           >
-            <input
-              v-model="draftAllowWrite"
-              type="checkbox"
-              :disabled="submitting"
-              class="mt-0.5 size-4 shrink-0 rounded border-gray-300 bg-white accent-primary-600 focus:ring-2 focus:ring-primary-500/40 dark:border-gray-600 dark:bg-gray-900"
-              data-test="personal-api-key-write-checkbox"
-            />
-            <span class="min-w-0 flex-1 space-y-1">
-              <span class="block text-sm font-medium text-highlighted">
+            <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+              <input
+                v-model="draftAllowWrite"
+                type="checkbox"
+                :disabled="submitting"
+                class="size-4 shrink-0 rounded border-gray-300 bg-white accent-primary-600 focus:ring-2 focus:ring-primary-500/40 dark:border-gray-600 dark:bg-gray-900"
+                data-test="personal-api-key-write-checkbox"
+              />
+              <span class="min-w-0 text-sm font-medium text-highlighted">
                 {{ t('profile.personalApiKey.writeOptionLabel') }}
               </span>
-              <span class="block text-xs leading-5 text-muted">
-                {{ t('profile.personalApiKey.writeOptionHint') }}
-              </span>
-            </span>
-          </label>
+            </label>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              width-class="w-72"
+              :content="t('profile.personalApiKey.writeOptionHint')"
+              :aria-label="t('profile.personalApiKey.writeOptionLabel')"
+            />
+          </div>
 
           <div
             v-if="draftAllowWrite"
@@ -677,6 +674,7 @@ import { useI18n } from 'vue-i18n'
 import { keysAPI, userAPI } from '@/api'
 import AgentSetupPillButton from '@/components/common/AgentSetupPillButton.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
 import { useAppStore } from '@/stores/app'
 import type {

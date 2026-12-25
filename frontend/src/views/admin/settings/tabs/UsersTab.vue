@@ -267,6 +267,7 @@
           <SettingsSection
             :title="t('admin.settings.authSourceDefaults.title')"
             :description="t('admin.settings.authSourceDefaults.description')"
+            :help="t('admin.settings.authSourceDefaults.enabledHint')"
           >
             <SettingPanel hide-summary>
               <SettingGroup>
@@ -302,10 +303,6 @@
                   :data-testid="`auth-source-${authSource.source}-panel`"
                   class="mb-3 ms-4 space-y-3 border-s border-default ps-4"
                 >
-                  <p class="text-sm text-muted">
-                    {{ t("admin.settings.authSourceDefaults.enabledHint") }}
-                  </p>
-
                   <div class="grid">
                     <SettingRow
                       :label="t('admin.settings.defaults.defaultBalance')"

@@ -468,7 +468,7 @@ describe('user deposit network status', () => {
     expect(wrapper.find('[data-testid="deposit-instant-credit-rule"]').exists()).toBe(false)
     const confirmCallout = wrapper.get('[data-testid="deposit-confirmation-rule"]')
     expect(confirmCallout.text()).toContain('deposit.autoCredit')
-    expect(confirmCallout.text()).toContain('deposit.confirmationHint')
+    expect(confirmCallout.getComponent({ name: 'HelpTooltip' }).props('content')).toBe('deposit.confirmationHint')
     const guideTextConfirm = wrapper.get('.deposit-view__guide').text()
     expect(guideTextConfirm).not.toContain('deposit.instantCreditTitle')
     expect(guideTextConfirm).not.toContain('deposit.instantCreditRule')

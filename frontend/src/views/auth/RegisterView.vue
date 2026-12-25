@@ -79,6 +79,7 @@
         <div>
           <label for="password" class="input-label">
             {{ t('auth.passwordLabel') }}
+            <span class="ml-1 text-xs font-normal text-muted">({{ t('auth.passwordHint') }})</span>
           </label>
           <UInput
             id="password"
@@ -121,9 +122,6 @@
             <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.password }}</span>
           </p>
-          <p v-else class="input-hint">
-            {{ t('auth.passwordHint') }}
-          </p>
         </div>
 
         <!-- Invitation / promo codes: same fields as before, now on the account step -->
@@ -153,14 +151,14 @@
           />
           <!-- Invitation code validation result -->
           <transition name="fade">
-            <UAlert
+            <p
               v-if="invitationValidation.valid"
-              color="success"
-              variant="subtle"
-              icon="i-kubai-circle-check"
-              :description="t('auth.invitationCodeValid')"
-              class="mt-2"
-            />
+              role="status"
+              class="mt-1.5 flex items-center gap-1.5 text-xs text-success"
+            >
+              <UIcon name="i-kubai-circle-check" class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t('auth.invitationCodeValid') }}</span>
+            </p>
           </transition>
           <p
             v-if="errors.invitation_code || (invitationValidation.invalid && invitationValidation.message)"
@@ -218,14 +216,14 @@
           />
           <!-- Promo code validation result -->
           <transition name="fade">
-            <UAlert
+            <p
               v-if="promoValidation.valid"
-              color="success"
-              variant="subtle"
-              icon="i-kubai-gift"
-              :description="t('auth.promoCodeValid', { amount: promoValidation.bonusAmount?.toFixed(2) })"
-              class="mt-2"
-            />
+              role="status"
+              class="mt-1.5 flex items-center gap-1.5 text-xs text-success"
+            >
+              <UIcon name="i-kubai-gift" class="size-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t('auth.promoCodeValid', { amount: promoValidation.bonusAmount?.toFixed(2) }) }}</span>
+            </p>
           </transition>
           <p
             v-if="promoValidation.invalid && promoValidation.message"

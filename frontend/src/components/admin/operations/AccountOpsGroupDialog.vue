@@ -1,7 +1,6 @@
 <template>
-  <BaseDialog :show="show" :title="t('accountOps.accountGroups')" width="wide" @close="close">
+  <BaseDialog :show="show" :title="t('accountOps.accountGroups')" :help="t('accountOps.accountGroupsHint')" help-width-class="w-72" width="wide" @close="close">
     <div class="space-y-4">
-      <p class="text-sm leading-6 text-muted">{{ t('accountOps.accountGroupsHint') }}</p>
       <p v-if="!draftGroups.length" class="py-6 text-center text-sm text-muted">
         {{ t('accountOps.noAccountGroups') }}
       </p>

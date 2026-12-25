@@ -442,6 +442,8 @@
     <BaseDialog
       :show="importTarget !== null"
       :title="t('upstreamChannels.apiKeys.importTitle')"
+      :help="t('upstreamChannels.apiKeys.importDescription')"
+      help-width-class="w-72"
       @close="closeImport"
     >
       <div class="space-y-4">
@@ -451,7 +453,6 @@
           {{ selectedChannel?.name }} · {{ importTarget.name || `#${importTarget.id}` }}
           <span v-if="importTarget.group_name"> · {{ importTarget.group_name }}</span>
         </div>
-        <p class="text-xs leading-5 text-muted">{{ t('upstreamChannels.apiKeys.importDescription') }}</p>
         <div class="grid gap-3 sm:grid-cols-2">
           <UFormField :label="t('upstreamChannels.apiKeys.importAccountName')">
             <UInput v-model="importForm.name" class="w-full" />

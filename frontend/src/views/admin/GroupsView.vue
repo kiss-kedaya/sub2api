@@ -555,13 +555,11 @@
     <BaseDialog
       :show="showSortModal"
       :title="t('admin.groups.sortOrder')"
+      :help="t('admin.groups.sortOrderHint')"
       width="normal"
       @close="closeSortModal"
     >
       <div class="space-y-3">
-        <p class="text-sm text-muted">
-          {{ t("admin.groups.sortOrderHint") }}
-        </p>
         <VueDraggable
           v-model="sortableGroups"
           :animation="200"
@@ -756,9 +754,9 @@
               </UFormField>
             </div>
 
-            <UFormField
+            <HintFormField
               :label="t('admin.groups.compositeRoutes.upstreamModel')"
-              :help="t('admin.groups.compositeRoutes.upstreamModelHint')"
+              :hint="t('admin.groups.compositeRoutes.upstreamModelHint')"
             >
               <UInput
                 v-model.trim="compositeRouteForm.upstream_model"
@@ -766,7 +764,7 @@
                 placeholder="gpt-5"
                 class="w-full"
               />
-            </UFormField>
+            </HintFormField>
 
             <UFormField :label="t('admin.groups.compositeRoutes.notes')">
               <UTextarea v-model.trim="compositeRouteForm.notes" :rows="2" class="w-full" />
@@ -940,6 +938,7 @@ import PageToolbar from "@/components/layout/PageToolbar.vue";
 import DataTable from "@/components/common/DataTable.vue";
 import Pagination from "@/components/common/Pagination.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
+import HintFormField from "@/components/common/HintFormField.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import GroupAutoPriorityModal from "@/components/common/GroupAutoPriorityModal.vue";
 import EmptyState from "@/components/common/EmptyState.vue";

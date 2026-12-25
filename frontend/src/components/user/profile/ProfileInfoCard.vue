@@ -57,7 +57,7 @@
             <p class="truncate text-[11px] font-medium text-muted sm:text-xs">
               {{ t('profile.accountBalance') }}
             </p>
-            <p class="mt-0.5 truncate text-sm font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-lg">
+            <p class="mt-0.5 whitespace-normal break-words text-sm font-semibold tabular-nums text-highlighted sm:mt-1 sm:text-lg">
               {{ formatCurrency(user?.balance || 0) }}
             </p>
           </div>
@@ -90,9 +90,6 @@
               <h3 class="text-base font-semibold text-highlighted">
                 {{ t('profile.basicsTitle') }}
               </h3>
-              <p class="mt-1 text-sm text-muted">
-                {{ t('profile.basicsDescription') }}
-              </p>
             </header>
 
             <div class="grid divide-y divide-default md:grid-cols-2 md:divide-x md:divide-y-0">
@@ -143,9 +140,6 @@
               <h3 class="text-base font-semibold text-highlighted">
                 {{ t('profile.linkedProfileSources') }}
               </h3>
-              <p class="mt-1 text-sm text-muted">
-                {{ t('profile.linkedProfileSourcesDescription') }}
-              </p>
             </header>
 
             <ul class="divide-y divide-default">

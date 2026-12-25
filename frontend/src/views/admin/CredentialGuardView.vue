@@ -40,8 +40,10 @@
         </template>
       </UTable>
       <div class="flex flex-wrap items-center justify-between gap-3 border-t border-default pt-4 text-sm text-muted">
-        <span class="tabular-nums">{{ text(`${visibleRows.length} / ${rows.length} 个账号`, `${visibleRows.length} of ${rows.length} accounts`) }}</span>
-        <span class="sm:text-right">{{ text('保留手工停调及已有错误状态。需要恢复这类账号时，先检查原停调原因；本功能不会直接重新开启。', 'Manual scheduling choices and existing error states are preserved. Review their original cause before restoring an account; this feature never overrides them.') }}</span>
+        <div class="flex items-center gap-1.5">
+          <span class="tabular-nums">{{ text(`${visibleRows.length} / ${rows.length} 个账号`, `${visibleRows.length} of ${rows.length} accounts`) }}</span>
+          <HelpTooltip :content="text('保留手工停调及已有错误状态。需要恢复这类账号时，先检查原停调原因；本功能不会直接重新开启。', 'Manual scheduling choices and existing error states are preserved. Review their original cause before restoring an account; this feature never overrides them.')" width-class="w-72" />
+        </div>
       </div>
     </div>
     <BaseDialog :show="dialog" :title="text('凭证巡检设置', 'Credential inspection settings')" @close="closeDialog">
@@ -57,7 +59,10 @@
           <UButton color="neutral" variant="ghost" class="-mx-2.5 w-fit" :label="text('自动重登（可选）', 'Automatic re-login (optional)')" :trailing-icon="advancedOpen ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'" />
           <template #content>
             <div class="space-y-4">
-              <USwitch v-model="draft.auto_relogin" :label="text('失效后自动重新登录', 'Automatically re-login after credential expiry')" :description="text('使用你自行信任的 HTTPS 登录服务。保存的密码和验证密钥会加密，页面不回显。403、安全验证或失败超限后停止自动恢复。', 'Use your own trusted HTTPS login service. Passwords and verification secrets are encrypted and never returned. Recovery stops after a 403, security verification or exhausted failure budget.')" />
+              <div class="flex items-center gap-1">
+                <USwitch v-model="draft.auto_relogin" :label="text('失效后自动重新登录', 'Automatically re-login after credential expiry')" />
+                <HelpTooltip :content="text('使用你自行信任的 HTTPS 登录服务。保存的密码和验证密钥会加密，页面不回显。403、安全验证或失败超限后停止自动恢复。', 'Use your own trusted HTTPS login service. Passwords and verification secrets are encrypted and never returned. Recovery stops after a 403, security verification or exhausted failure budget.')" width-class="w-72" />
+              </div>
               <UFormField :label="text('登录服务地址', 'Login service URL')"><UInput v-model="draft.relogin_endpoint" type="url" autocomplete="off" class="w-full" placeholder="https://login.example.com/api/relogin" /></UFormField>
               <UFormField :label="text('明确允许的服务来源', 'Explicitly allowed service origin')"><UInput v-model="draft.allowed_origin" type="url" autocomplete="off" class="w-full" placeholder="https://login.example.com" /></UFormField>
               <UFormField :label="text('登录邮箱', 'Login email')"><UInput v-model="draft.login_email" type="email" autocomplete="off" class="w-full" /></UFormField>
@@ -90,6 +95,7 @@ import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useStepUp } from '@/composables/useStepUp'
 import { credentialGuardAPI, type CredentialGuardRecord, type CredentialGuardInput } from '@/api/admin/credentialGuard'

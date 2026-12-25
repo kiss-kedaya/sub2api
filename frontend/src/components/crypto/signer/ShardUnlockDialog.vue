@@ -2,33 +2,26 @@
   <BaseDialog
     :show="show"
     :title="mode === 'verify' ? t('admin.crypto.signer.unlock.titleVerify') : t('admin.crypto.signer.unlock.titleSweep')"
+    :help="unlockHelp"
+    help-width-class="w-72"
     :close-on-escape="!running"
     :show-close-button="!running"
     @close="requestClose"
   >
-    <div class="shard-unlock space-y-4 text-sm" data-testid="shard-unlock">
-      <UAlert
-        v-if="locked"
-        color="warning"
-        variant="subtle"
-        icon="i-kubai-lock"
-        :title="t('admin.crypto.signer.locked')"
-        :description="t('admin.crypto.signer.unlock.lockedNotice')"
-      />
-
+    <div class="shard-unlock space-y-3 text-sm" data-testid="shard-unlock">
       <template v-if="stage === 'input'">
-        <p class="text-xs leading-relaxed text-muted">{{ t('admin.crypto.signer.unlock.hint') }}</p>
         <ShareInputPanel
           v-model="shareText"
           :crypto="crypto"
           :label="t('admin.crypto.signer.unlock.shareLabel')"
-          :hint="t('admin.crypto.signer.unlock.hint')"
           input-id="shard-unlock-input"
           :disabled="running"
           @parsed="parsedShare = $event"
         />
-        <div class="space-y-2">
-          <label for="shard-unlock-totp" class="block font-medium text-default">{{ t('admin.crypto.signer.unlock.totpLabel') }}</label>
+        <HintFormField
+          :label="t('admin.crypto.signer.unlock.totpLabel')"
+          :hint="t('admin.crypto.signer.unlock.totpHint')"
+        >
           <TotpCodeInput
             id="shard-unlock-totp"
             v-model="totpCode"
@@ -37,8 +30,7 @@
             :disabled="running"
             :autofocus="false"
           />
-          <p class="text-xs text-muted">{{ t('admin.crypto.signer.unlock.totpHint') }}</p>
-        </div>
+        </HintFormField>
         <UAlert v-if="rateLimited" role="alert" color="error" variant="subtle" icon="i-kubai-timer-off" :title="t('admin.crypto.signer.unlock.rateLimited')" />
         <UAlert v-else-if="errorMessage" role="alert" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="errorMessage" />
       </template>
@@ -110,9 +102,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
 import ShareInputPanel from '@/components/crypto/signer/ShareInputPanel.vue'
 import type { SignerCrypto } from '@/utils/signer/cryptoProvider'
@@ -145,6 +138,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const unlockHelp = computed(() => (props.locked ? t('admin.crypto.signer.unlock.lockedNotice') : t('admin.crypto.signer.unlock.hint')))
 const stage = ref<'input' | 'running' | 'audit'>('input')
 const shareText = ref('')
 const totpCode = ref('')

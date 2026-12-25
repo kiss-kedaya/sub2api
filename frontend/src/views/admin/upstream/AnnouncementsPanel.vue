@@ -48,6 +48,10 @@
           data-test="sync-announcements-btn"
           @click="() => sync()"
         />
+        <HelpTooltip
+          :content="selectedChannel?.site_kind === 'newapi' ? t('upstreamChannels.announcements.hintNewAPI') : t('upstreamChannels.announcements.hint')"
+          width-class="w-72"
+        />
       </template>
     </UpstreamChannelContextBar>
 
@@ -71,10 +75,6 @@
       close
       @update:open="notice = $event ? notice : ''"
     />
-
-    <p class="text-xs leading-5 text-muted">
-      {{ selectedChannel?.site_kind === 'newapi' ? t('upstreamChannels.announcements.hintNewAPI') : t('upstreamChannels.announcements.hint') }}
-    </p>
 
     <div class="space-y-2.5" :aria-busy="loading">
       <template v-if="showSkeleton">
@@ -163,6 +163,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import UpstreamChannelContextBar from '@/components/admin/upstream/UpstreamChannelContextBar.vue'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'

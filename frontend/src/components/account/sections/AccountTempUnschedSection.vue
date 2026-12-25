@@ -2,7 +2,7 @@
   <div>
     <SettingRow
       :label="t('admin.accounts.tempUnschedulable.title')"
-      :hint="t('admin.accounts.tempUnschedulable.hint')"
+      :hint="[t('admin.accounts.tempUnschedulable.hint'), t('admin.accounts.tempUnschedulable.notice')]"
       :on="enabled"
       :summary="enabled ? rules.map((rule) => rule.error_code).filter(Boolean).join(', ') : ''"
     >
@@ -12,13 +12,6 @@
     </SettingRow>
 
     <div v-if="enabled" class="space-y-3 pb-3 ps-4">
-      <UAlert
-        color="neutral"
-        variant="subtle"
-        icon="i-kubai-info"
-        :description="t('admin.accounts.tempUnschedulable.notice')"
-      />
-
       <div class="flex flex-wrap gap-2">
         <UButton
           v-for="preset in presets"

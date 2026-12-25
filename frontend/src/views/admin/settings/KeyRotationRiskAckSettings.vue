@@ -2,6 +2,7 @@
   <SettingsSection
     :title="t('admin.settings.keyRotationRiskAck.title')"
     :description="t('admin.settings.keyRotationRiskAck.description')"
+    :help="t('admin.settings.keyRotationRiskAck.auditHint')"
     :loading="loading"
     :aria-busy="loading || saving"
   >
@@ -61,12 +62,6 @@
           </template>
         </SettingRow>
       </SettingGroup>
-      <UAlert
-        color="warning"
-        variant="subtle"
-        icon="i-kubai-info"
-        :description="t('admin.settings.keyRotationRiskAck.auditHint')"
-      />
     </SettingPanel>
   </SettingsSection>
   <TotpStepUpDialog :controller="stepUp" />

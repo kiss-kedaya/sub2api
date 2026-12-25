@@ -2,12 +2,14 @@
   <BaseDialog
     :show="show"
     :title="targetDisabled ? t('subsiteAdmin.users.disableBalanceTitle') : t('subsiteAdmin.users.enableBalanceTitle')"
+    :help="balanceDialogHelp"
+    help-width-class="w-72"
     width="normal"
     @close="emit('close')"
   >
     <form
       id="subsite-balance-freeze-form"
-      class="space-y-4"
+      class="space-y-3"
       data-testid="subsite-balance-freeze-dialog"
       @submit.prevent="handleSubmit"
     >
@@ -31,21 +33,21 @@
           {{ targetDisabled ? t('subsiteAdmin.users.disableBalanceButton') : t('subsiteAdmin.users.enableBalanceButton') }}
         </UBadge>
       </div>
-
-      <UAlert
-        :color="targetDisabled ? 'warning' : 'info'"
-        variant="subtle"
-        :icon="targetDisabled ? 'i-kubai-snowflake' : 'i-kubai-lock-open'"
-        :description="
-          isBatch
-            ? targetDisabled
-              ? t('subsiteAdmin.users.disableBalanceBatchDesc', { count: selectedIds.length })
-              : t('subsiteAdmin.users.enableBalanceBatchDesc', { count: selectedIds.length })
-            : targetDisabled
-              ? t('subsiteAdmin.users.disableBalanceDesc')
-              : t('subsiteAdmin.users.enableBalanceDesc')
-        "
-      />
+      <div
+        v-else-if="isBatch"
+        class="flex items-center justify-between gap-2 rounded-xl border border-default bg-elevated/45 px-3.5 py-2.5 text-xs"
+      >
+        <span class="font-semibold text-highlighted">
+          {{ t('subsiteAdmin.batch.selectedCount', { count: selectedIds.length }) }}
+        </span>
+        <UBadge
+          :color="targetDisabled ? 'warning' : 'success'"
+          variant="subtle"
+          size="xs"
+        >
+          {{ targetDisabled ? t('subsiteAdmin.users.disableBalanceButton') : t('subsiteAdmin.users.enableBalanceButton') }}
+        </UBadge>
+      </div>
 
       <UFormField :label="t('subsiteAdmin.users.balanceReasonLabel')">
         <UInput
@@ -57,11 +59,6 @@
           data-testid="balance-freeze-reason-input"
         />
       </UFormField>
-
-      <p class="flex items-center gap-1.5 text-xs text-muted">
-        <UIcon name="i-kubai-shield-alert" class="size-4 shrink-0 text-warning" />
-        <span>{{ t('subsiteAdmin.users.balanceStepUpNote') }}</span>
-      </p>
     </form>
 
     <template #footer>
@@ -121,6 +118,15 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const appStore = useAppStore()
 const isBatch = computed(() => !props.user && props.selectedIds.length > 0)
+const balanceDialogHelp = computed(() =>
+  isBatch.value
+    ? props.targetDisabled
+      ? t('subsiteAdmin.users.disableBalanceBatchDesc', { count: props.selectedIds.length })
+      : t('subsiteAdmin.users.enableBalanceBatchDesc', { count: props.selectedIds.length })
+    : props.targetDisabled
+      ? t('subsiteAdmin.users.disableBalanceDesc')
+      : t('subsiteAdmin.users.enableBalanceDesc'),
+)
 const reason = ref('')
 const submitting = ref(false)
 let openSession = 0

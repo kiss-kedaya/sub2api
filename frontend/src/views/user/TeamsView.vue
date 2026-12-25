@@ -300,7 +300,6 @@
     <BaseDialog
       :show="createDialogOpen"
       :title="t('teams.createDialog.title')"
-      :description="t('teams.createDialog.description')"
       width="normal"
       @close="closeCreateDialog"
     >
@@ -386,9 +385,15 @@
         </div>
 
         <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5">
-          <div class="min-w-0">
+          <div class="flex min-w-0 items-center gap-1.5">
             <p class="text-sm font-medium text-highlighted">{{ t('teams.fields.allowMemberKeyCreation') }}</p>
-            <p class="text-xs text-muted">{{ t('teams.createDialog.allowMemberKeyHint') }}</p>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              width-class="w-72"
+              :content="t('teams.createDialog.allowMemberKeyHint')"
+              :aria-label="t('teams.fields.allowMemberKeyCreation')"
+            />
           </div>
           <USwitch
             v-model="createForm.allow_member_key_creation"
@@ -421,6 +426,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import { useAppStore } from '@/stores/app'
 import { useTeamsStore } from '@/stores/teams'

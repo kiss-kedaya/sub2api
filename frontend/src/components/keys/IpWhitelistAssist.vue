@@ -67,14 +67,6 @@
         >
           {{ t('common.cancel') }}
         </UButton>
-        <span
-          v-if="countdown > 0"
-          class="text-xs text-muted"
-          aria-live="polite"
-          data-test="ip-assist-countdown"
-        >
-          {{ t('keys.ipWhitelistAssist.countdownHint') }}
-        </span>
       </div>
     </div>
 

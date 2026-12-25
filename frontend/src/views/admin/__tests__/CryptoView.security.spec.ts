@@ -681,7 +681,11 @@ describe('Crypto page operation wiring (mocked UI contract only)', () => {
     serverConfig.hot_index = 7
     const wrapper = await render()
     await configTab(wrapper)
-    expect(wrapper.text()).toContain('admin.crypto.hotIndexHint')
+    expect(
+      wrapper
+        .findAllComponents({ name: 'HintFormField' })
+        .some(c => String(c.props('hint') ?? '').includes('admin.crypto.hotIndexHint'))
+    ).toBe(true)
     await manageRPC(wrapper)
     const rpc = wrapper.findAll('input').find(input => (input.element as HTMLInputElement).value === 'https://one.example')!
     await rpc.setValue('https://changed.example')
@@ -735,7 +739,12 @@ describe('Crypto page operation wiring (mocked UI contract only)', () => {
     expect(wrapper.get('.crypto-view__notifications').attributes('data-state')).toBe('closed')
     expect(wrapper.findComponent({ name: 'CryptoWalletSecurityPanel' }).element.closest('details')).toBeNull()
     expect(wrapper.get('.crypto-view__bark h2').text()).toBe('admin.crypto.walletBarkTitle')
-    expect(wrapper.get('.crypto-view__bark').text()).toContain('admin.crypto.walletBarkDescription')
+    expect(
+      wrapper
+        .get('.crypto-view__bark')
+        .findAllComponents({ name: 'HelpTooltip' })
+        .some(c => String(c.props('content') ?? '').includes('admin.crypto.walletBarkDescription'))
+    ).toBe(true)
     expect((wrapper.get('#bark-device-key').element as HTMLInputElement).value).toBe('')
     expect(wrapper.get('#bark-device-key').attributes('type')).toBe('password')
   })

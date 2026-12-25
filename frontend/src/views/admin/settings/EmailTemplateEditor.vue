@@ -79,7 +79,7 @@
           class="w-full"
         />
       </UFormField>
-      <UFormField :label="t('admin.settings.emailTemplates.html')" :description="t('admin.settings.emailTemplates.placeholdersHelp')">
+      <HintFormField :label="t('admin.settings.emailTemplates.html')" :hint="t('admin.settings.emailTemplates.placeholdersHelp')">
         <div class="mb-2 flex flex-wrap gap-1.5" :aria-label="t('admin.settings.emailTemplates.placeholders')">
           <UButton
             v-for="placeholder in placeholderList"
@@ -101,8 +101,8 @@
           :placeholder="t('admin.settings.emailTemplates.htmlPlaceholder')"
           class="w-full font-mono"
         />
-      </UFormField>
-      <UFormField :help="t('admin.settings.emailTemplates.previewSecurityHint')">
+      </HintFormField>
+      <UFormField>
         <template #label>
           <span class="flex items-center gap-2">
             {{ t("admin.settings.emailTemplates.livePreview") }}
@@ -132,6 +132,7 @@ import type {
 } from "@/api/admin/settings";
 import { useAppStore } from "@/stores";
 import { extractApiErrorMessage } from "@/utils/apiError";
+import HintFormField from "@/components/common/HintFormField.vue";
 import Select from "@/components/common/Select.vue";
 import SettingsSection from "./SettingsSection.vue";
 import { confirm } from '@/composables/useConfirmation'

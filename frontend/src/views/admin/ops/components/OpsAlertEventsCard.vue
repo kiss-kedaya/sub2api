@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import Select from '@/components/common/Select.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { opsAPI, type AlertEventsQuery } from '@/api/admin/ops'
@@ -362,9 +363,9 @@ const empty = computed(() => events.value.length === 0 && !loading.value)
 <template>
   <section class="card p-6">
     <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
-      <div>
+      <div class="flex items-center gap-1.5">
         <h3 class="text-sm font-bold text-highlighted">{{ t('admin.ops.alertEvents.title') }}</h3>
-        <p class="mt-1 text-xs text-muted">{{ t('admin.ops.alertEvents.description') }}</p>
+        <HelpTooltip :content="t('admin.ops.alertEvents.description')" width-class="w-72" />
       </div>
 
       <div class="flex flex-wrap items-center gap-2">

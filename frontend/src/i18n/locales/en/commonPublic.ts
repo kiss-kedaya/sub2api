@@ -609,7 +609,7 @@ export default {
       security: 'Security'
     },
     dialogTitle: 'This page was updated. Please refresh first',
-    dialogDescription: 'You are on an older version of this page, so actions may fail or miss the latest features. Refreshing takes a second.',
+    dialogDescription: 'This tab is out of date—refresh once to continue.',
     dialogHint: 'Still seeing this after refreshing? Hard refresh: Ctrl+F5, or Cmd+Shift+R on Mac.',
     dialogAction: 'Refresh page'
   },

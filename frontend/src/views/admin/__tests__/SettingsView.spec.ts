@@ -1237,7 +1237,9 @@ describe("admin SettingsView payment visible method controls", () => {
 
     expect(getPanelRateLimitSettings).toHaveBeenCalled();
     expect(wrapper.text()).toContain("admin.settings.panelRateLimit.title");
-    expect(wrapper.text()).toContain("admin.settings.panelRateLimit.proxySafeNote");
+    await wrapper.get('[data-hint-trigger][aria-label="admin.settings.panelRateLimit.title"]').trigger("click");
+    await flushPromises();
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent ?? wrapper.text()).toContain("admin.settings.panelRateLimit.proxySafeNote");
 
     const userRpmInput = wrapper.find('[data-testid="panel-rate-limit-user-rpm"]');
     expect(userRpmInput.exists()).toBe(true);
@@ -3509,12 +3511,12 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(wrapper.find("#settings-dingtalk").exists()).toBe(true);
     expect(wrapper.find("#settings-oidc").exists()).toBe(true);
 
-    // Expanding reveals them and shows warning
+    // Expanding reveals them without duplicating an inner warning banner
     await secToggle.trigger("click");
     await flushPromises();
     expect(secToggle.attributes("aria-expanded")).toBe("true");
     expect(secContent.isVisible()).toBe(true);
-    expect(secContent.text()).toContain("admin.settings.advancedEngineering.warning");
+    expect(secContent.text()).not.toContain("admin.settings.advancedEngineering.warning");
     // Collapse back before save check
     await secToggle.trigger("click");
     await flushPromises();
@@ -3660,7 +3662,7 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     wrapper.unmount();
   });
 
-  it("renders auto-refund switch with always-visible risk warning, toggles optional max amount, and saves payload", async () => {
+  it("renders auto-refund switch with conditional risk warning when enabled, toggles optional max amount, and saves payload", async () => {
     const initialSettings = {
       ...baseSettingsResponse,
       payment_enabled: true,
@@ -3677,16 +3679,17 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     await flushPromises();
     await openPaymentTab(wrapper);
 
-    // Toggle defaults to false; warning alert is ALWAYS visible; max amount row hidden while off.
+    // Toggle defaults to false; warning alert and max amount row stay hidden while off.
     const toggle = wrapper.get('[data-testid="payment-auto-refund-toggle"]');
     expect((toggle.element as HTMLInputElement).checked).toBe(false);
-    expect(wrapper.find('[data-testid="payment-auto-refund-warning"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="payment-auto-refund-warning"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="payment-auto-refund-max-amount-row"]').exists()).toBe(false);
 
-    // Enable auto-refund and set an optional per-order cap.
+    // Enable auto-refund: risk warning and optional per-order cap appear.
     await toggle.setValue(true);
     await flushPromises();
 
+    expect(wrapper.find('[data-testid="payment-auto-refund-warning"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="payment-auto-refund-max-amount-row"]').exists()).toBe(true);
     formOf(wrapper).payment_auto_refund_max_amount = 120.5;
     await flushPromises();

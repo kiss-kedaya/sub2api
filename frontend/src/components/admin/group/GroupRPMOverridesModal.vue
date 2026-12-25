@@ -117,12 +117,15 @@
               />
             </template>
             <template #rpm_override-header>
-              <UTooltip :text="t('admin.groups.columns.rpmOverrideHint')">
-                <span class="inline-flex items-center gap-1">
-                  {{ t('admin.groups.columns.rpmOverride') }}
-                  <UIcon name="i-kubai-info" class="size-3.5 text-dimmed" />
-                </span>
-              </UTooltip>
+              <span class="inline-flex items-center">
+                {{ t('admin.groups.columns.rpmOverride') }}
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  :content="t('admin.groups.columns.rpmOverrideHint')"
+                  :aria-label="t('admin.groups.columns.rpmOverride')"
+                />
+              </span>
             </template>
             <template #rpm_override-cell="{ row }">
               <UInput
@@ -192,6 +195,7 @@ import type { GroupRPMOverrideEntry } from '@/api/admin/groups'
 import type { AdminGroup, AdminUser } from '@/types'
 import type { TableColumn } from '@nuxt/ui'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 

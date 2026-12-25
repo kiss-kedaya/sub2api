@@ -7,22 +7,33 @@
         data-testid="affiliate-config-form"
         @submit.prevent="handleSaveConfig"
       >
-        <div class="space-y-1">
+        <div class="flex items-center gap-1.5">
           <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.title') }}</h2>
-          <p class="text-xs leading-5 text-muted">{{ t('subsiteAdmin.affiliate.description') }}</p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('subsiteAdmin.affiliate.description')"
+            width-class="w-72"
+          />
         </div>
 
-        <UFormField
-          :label="t('subsiteAdmin.affiliate.enabledLabel')"
-          :description="t('subsiteAdmin.affiliate.enabledHint')"
-          class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-4 py-3"
-        >
+        <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-4 py-3">
+          <div class="flex items-center gap-1.5">
+            <span class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.affiliate.enabledLabel') }}</span>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.affiliate.enabledHint')"
+              width-class="w-72"
+            />
+          </div>
           <USwitch
             v-model="configForm.enabled"
             :disabled="readOnly || configLoading"
+            :aria-label="t('subsiteAdmin.affiliate.enabledLabel')"
             data-testid="affiliate-enabled-switch"
           />
-        </UFormField>
+        </div>
 
         <UAlert
           v-if="config?.platform_affiliate_enabled === false"
@@ -96,7 +107,26 @@
       <div class="surface-card flex flex-col justify-between space-y-4 p-4 sm:p-5 lg:col-span-2">
         <div class="space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.walletSummaryTitle') }}</h3>
+            <div class="flex items-center gap-1.5">
+              <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.walletSummaryTitle') }}</h3>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-80"
+                :aria-label="t('subsiteAdmin.affiliate.fundingRulesTitle')"
+                data-testid="affiliate-funding-rules"
+              >
+                <template #content>
+                  <p class="font-medium text-white">{{ t('subsiteAdmin.affiliate.fundingRulesTitle') }}</p>
+                  <ul class="mt-1.5 space-y-1 text-xs leading-relaxed">
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule1', { baseline: baselinePercent }) }}</li>
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule2', { baseline: baselinePercent }) }}</li>
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule3', { baseline: baselinePercent }) }}</li>
+                    <li>{{ t('subsiteAdmin.affiliate.fundingRule4') }}</li>
+                  </ul>
+                </template>
+              </HelpTooltip>
+            </div>
             <UBadge
               v-if="rebateFreezeHours > 0"
               color="neutral"
@@ -144,23 +174,6 @@
             data-testid="affiliate-liquidity-warning"
           />
         </div>
-
-        <UAlert
-          color="info"
-          variant="subtle"
-          icon="i-kubai-info"
-          :title="t('subsiteAdmin.affiliate.fundingRulesTitle')"
-          data-testid="affiliate-funding-rules"
-        >
-          <template #description>
-            <ul class="mt-1.5 space-y-1 text-xs leading-relaxed">
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule1', { baseline: baselinePercent }) }}</li>
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule2', { baseline: baselinePercent }) }}</li>
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule3', { baseline: baselinePercent }) }}</li>
-              <li>{{ t('subsiteAdmin.affiliate.fundingRule4') }}</li>
-            </ul>
-          </template>
-        </UAlert>
       </div>
     </div>
 
@@ -247,9 +260,14 @@
       <!-- Bottom Tab 1: Per-User Invite Rebate Overrides -->
       <template v-if="activeBottomTab === 'overrides'">
         <div class="flex flex-col gap-3 border-b border-default p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
+          <div class="flex items-center gap-1.5">
             <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.userOverridesTitle') }}</h3>
-            <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.userOverridesDescription') }}</p>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.affiliate.userOverridesDescription')"
+              width-class="w-72"
+            />
           </div>
           <div class="flex flex-wrap items-center gap-3">
             <label class="inline-flex cursor-pointer items-center gap-2 text-xs text-default">
@@ -431,9 +449,14 @@
 
       <!-- Bottom Tab 2: Subsite Rebate Details -->
       <div v-else class="space-y-4 p-4 sm:p-5" data-testid="subsite-affiliate-records-panel">
-        <div>
+        <div class="flex items-center gap-1.5">
           <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.affiliate.records.title') }}</h3>
-          <p class="mt-0.5 text-xs text-muted">{{ t('subsiteAdmin.affiliate.records.description') }}</p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('subsiteAdmin.affiliate.records.description')"
+            width-class="w-72"
+          />
         </div>
 
         <!-- Filter-scoped reconciliation summary strip -->
@@ -855,10 +878,11 @@
       :title="editingUser ? t('subsiteAdmin.affiliate.dialogTitle', { email: editingUser.email }) : ''"
       @close="editingUser = null"
     >
-      <form v-if="editingUser" id="subsite-affiliate-user-form" class="space-y-4" @submit.prevent="handleSaveUserRate">
-        <UFormField
+      <form v-if="editingUser" id="subsite-affiliate-user-form" class="space-y-3" @submit.prevent="handleSaveUserRate">
+        <HintFormField
           :label="t('subsiteAdmin.affiliate.dialogRateLabel')"
-          :description="t('subsiteAdmin.affiliate.dialogRateHint')"
+          :hint="t('subsiteAdmin.affiliate.dialogRateHint')"
+          hint-width-class="w-72"
         >
           <UInput
             v-model="editingRateInput"
@@ -885,7 +909,7 @@
               {{ t('subsiteAdmin.affiliate.zeroRatePauseNote') }}
             </span>
           </div>
-        </UFormField>
+        </HintFormField>
         <UAlert
           v-if="editingRateExcess > 0 && (debtBalance > 0 || totalOwnerLiquidity <= 0)"
           color="warning"
@@ -978,6 +1002,7 @@ import DataTable from '@/components/common/DataTable.vue'
 import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'

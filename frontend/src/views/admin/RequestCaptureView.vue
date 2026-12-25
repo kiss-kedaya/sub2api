@@ -36,7 +36,10 @@
             </UPopover>
           </div>
         </template>
-        <UAlert color="warning" variant="subtle" icon="i-kubai-shield-alert" :description="t('admin.requestCapture.privacy')" />
+        <p class="flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-1.5 text-xs leading-5 text-warning">
+          <UIcon name="i-kubai-shield-alert" class="mt-0.5 size-3.5 shrink-0" />
+          <span>{{ t('admin.requestCapture.privacy') }}</span>
+        </p>
         <UTable v-model:column-visibility="columnVisibility" :data="tasks" :columns="taskColumns" :meta="taskMeta" :ui="tableUi">
           <template #target-cell="{ row: { original: task } }">
             <UButton variant="link" class="p-0 text-left font-medium" :data-testid="'select-capture-' + task.id" @click="selectTask(task)">{{ t('admin.requestCapture.' + task.target_type) }} #{{ task.target_id }} {{ task.target_name }}</UButton>
@@ -125,7 +128,13 @@
       <div v-show="tab === 'settings'" class="mx-auto w-full lg:max-w-2xl">
         <form id="capture-config" data-testid="capture-config" class="flex flex-col gap-4 sm:gap-6" @submit.prevent="saveConfig">
           <div>
-            <UPageCard :title="t('admin.requestCapture.targetedSettings')" :description="t('admin.requestCapture.limitsHint')" variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+            <UPageCard variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+              <template #title>
+                <span class="inline-flex items-center gap-1.5">
+                  <span>{{ t('admin.requestCapture.targetedSettings') }}</span>
+                  <HelpTooltip :content="t('admin.requestCapture.limitsHint')" width-class="w-72" />
+                </span>
+              </template>
               <UButton type="submit" form="capture-config" data-testid="capture-config-save" :label="t('common.save')" :disabled="busy || !configLoaded" :loading="busy" class="w-fit lg:ms-auto" />
             </UPageCard>
             <UPageCard variant="subtle">
@@ -137,11 +146,24 @@
             </UPageCard>
           </div>
           <div>
-            <UPageCard :title="t('admin.requestCapture.diagnosticSettings')" :description="t('admin.requestCapture.diagnosticHint', { hours: captureConfig.diagnostic_retention_hours || 8 })" variant="naked" class="mb-4" />
+            <UPageCard variant="naked" class="mb-4">
+              <template #title>
+                <span class="inline-flex items-center gap-1.5">
+                  <span>{{ t('admin.requestCapture.diagnosticSettings') }}</span>
+                  <HelpTooltip :content="t('admin.requestCapture.diagnosticHint', { hours: captureConfig.diagnostic_retention_hours || 8 })" width-class="w-72" />
+                </span>
+              </template>
+            </UPageCard>
             <UPageCard variant="subtle">
               <UFormField :label="t('admin.requestCapture.diagnosticEnabled')" class="flex items-center justify-between gap-4"><USwitch v-model="captureConfig.id1_diagnostic_enabled" data-testid="id1-diagnostic-enabled" :disabled="!configLoaded || captureConfig.storage_ready === false" /></UFormField>
               <USeparator />
-              <UFormField :label="t('admin.requestCapture.diagnosticUsers')" :description="t('admin.requestCapture.diagnosticLimits', { mib: captureConfig.record_limit_mib || 128, records: captureConfig.diagnostic_record_limit || 100000 })" class="flex max-sm:flex-col justify-between items-start gap-4">
+              <UFormField class="flex max-sm:flex-col justify-between items-start gap-4">
+                <template #label>
+                  <span class="inline-flex items-center gap-1">
+                    <span>{{ t('admin.requestCapture.diagnosticUsers') }}</span>
+                    <HelpTooltip :content="t('admin.requestCapture.diagnosticLimits', { mib: captureConfig.record_limit_mib || 128, records: captureConfig.diagnostic_record_limit || 100000 })" width-class="w-72" />
+                  </span>
+                </template>
                 <UInput v-model="diagnosticUserIDsText" data-testid="diagnostic-user-ids" inputmode="numeric" placeholder="1, 5279" class="w-full sm:w-56" :disabled="!configLoaded || captureConfig.storage_ready === false" />
               </UFormField>
             </UPageCard>
@@ -157,13 +179,13 @@
           <UFormField :label="t('admin.requestCapture.duration')" required><UInput v-model.number="duration" type="number" min="1" max="1440" step="1" required class="w-full" /></UFormField>
         </div>
         <UFormField :label="t('admin.requestCapture.search')"><UInput v-model="search" type="search" icon="i-kubai-search" class="w-full" :placeholder="t('admin.requestCapture.searchHint')" /></UFormField>
-        <UFormField :label="t('admin.requestCapture.target')" :help="t('admin.requestCapture.targetHint')" required>
+        <HintFormField :label="t('admin.requestCapture.target')" :hint="t('admin.requestCapture.targetHint')" required>
           <div class="flex items-center gap-1.5">
             <USelect v-model="targetID" :items="targetItems" :placeholder="t('admin.requestCapture.selectTarget')" :loading="searching" class="min-w-0 flex-1" :aria-label="t('admin.requestCapture.target')" />
             <UButton type="button" icon="i-kubai-chevron-left" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.previous')" :disabled="targetPage <= 1 || searching" @click="loadTargets(targetPage - 1)" />
             <UButton type="button" icon="i-kubai-chevron-right" color="neutral" variant="outline" class="min-h-11 sm:min-h-9" :aria-label="t('admin.requestCapture.next')" :disabled="!targetMore || searching" @click="loadTargets(targetPage + 1)" />
           </div>
-        </UFormField>
+        </HintFormField>
         <USwitch v-model="saveMedia" :label="t('admin.requestCapture.saveMedia')" />
         <UAlert v-if="error" role="alert" color="error" variant="subtle" :title="error" />
       </form>
@@ -185,6 +207,8 @@ import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { useSectionRoute } from './sysSectionRoute'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { isStepUpCancelled, useStepUp } from '@/composables/useStepUp'
 import { adminAPI } from '@/api/admin'

@@ -2,22 +2,21 @@
   <BaseDialog
     :show="show"
     :title="t('admin.crypto.signer.wizard.riskTitle')"
+    :help="t('admin.crypto.signer.wizard.riskHint')"
     :close-on-escape="false"
     :close-on-click-outside="false"
     :show-close-button="false"
     @close="emit('close')"
   >
-    <div class="signer-risk space-y-4 text-sm">
-      <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.crypto.signer.wizard.riskHint')" />
-      <ol class="signer-risk__points space-y-2">
-        <li v-for="(point, index) in displayPoints" :key="index" class="flex gap-3">
-          <UBadge color="error" variant="outline" class="mt-0.5 h-6 shrink-0 font-mono">{{ index + 1 }}</UBadge>
+    <div class="signer-risk space-y-3 text-sm">
+      <ol class="signer-risk__points space-y-1.5 text-xs">
+        <li v-for="(point, index) in displayPoints" :key="index" class="flex gap-2.5">
+          <UBadge color="error" variant="outline" size="xs" class="mt-0.5 shrink-0 font-mono">{{ index + 1 }}</UBadge>
           <span class="min-w-0 leading-relaxed text-default">{{ point }}</span>
         </li>
       </ol>
-      <div class="rounded-lg bg-elevated/60 p-3">
-        <p class="text-xs text-muted">{{ t('admin.crypto.signer.wizard.riskPhraseLabel') }}</p>
-        <p class="signer-risk__phrase mt-1 font-mono text-base font-semibold wrap-anywhere text-highlighted" data-testid="signer-risk-phrase">{{ phrase }}</p>
+      <div class="rounded-lg bg-elevated/60 px-3 py-2">
+        <p class="signer-risk__phrase font-mono text-sm font-semibold wrap-anywhere text-highlighted" data-testid="signer-risk-phrase">{{ phrase }}</p>
       </div>
       <UFormField :label="t('admin.crypto.signer.wizard.riskPhraseLabel')" :error="mismatch ? t('admin.crypto.signer.wizard.riskPhraseMismatch') : undefined">
         <UInput

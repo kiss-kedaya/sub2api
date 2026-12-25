@@ -210,7 +210,6 @@
           <div class="surface-card flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
             <div>
               <h2 class="text-sm font-semibold text-highlighted">{{ t('teams.overview.quickActionsTitle') }}</h2>
-              <p class="mt-0.5 text-xs text-muted">{{ t('teams.overview.quickActionsDesc') }}</p>
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <UButton
@@ -442,7 +441,6 @@
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default p-4 sm:px-5">
               <div>
                 <h2 class="text-sm font-semibold text-highlighted">{{ t('teams.invitations.title') }}</h2>
-                <p class="mt-0.5 text-xs text-muted">{{ t('teams.invitations.subtitle') }}</p>
               </div>
               <UButton
                 color="neutral"
@@ -1077,9 +1075,15 @@
             </div>
 
             <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-4 py-3">
-              <div class="min-w-0">
+              <div class="flex min-w-0 items-center gap-1.5">
                 <p class="text-sm font-medium text-highlighted">{{ t('teams.fields.allowMemberKeyCreation') }}</p>
-                <p class="text-xs text-muted">{{ t('teams.createDialog.allowMemberKeyHint') }}</p>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  width-class="w-72"
+                  :content="t('teams.createDialog.allowMemberKeyHint')"
+                  :aria-label="t('teams.fields.allowMemberKeyCreation')"
+                />
               </div>
               <USwitch v-model="settingsForm.allow_member_key_creation" />
             </div>
@@ -1168,13 +1172,13 @@
         <UFormField :label="t('teams.members.statusLabel')">
           <Select v-model="memberEditForm.status" :options="memberStatusOptions" :searchable="false" />
         </UFormField>
-        <UFormField :label="t('teams.members.quotaLimitLabel')" :hint="t('teams.members.quotaLimitHint')">
+        <HintFormField :label="t('teams.members.quotaLimitLabel')" :hint="t('teams.members.quotaLimitHint')">
           <UInput v-model.number="memberEditForm.quota_limit" type="number" min="0" step="any" class="w-full">
             <template #leading>
               <span class="text-xs text-muted">$</span>
             </template>
           </UInput>
-        </UFormField>
+        </HintFormField>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -1193,18 +1197,12 @@
     <!-- Create Invitation Dialog -->
     <BaseDialog
       :show="inviteDialogOpen"
-      :title="t('teams.invitations.createDialogTitle')"
+      :title="createdInviteToken ? t('teams.invitations.createdTitle') : t('teams.invitations.createDialogTitle')"
+      :description="createdInviteToken ? t('teams.invitations.createdOnceHint') : undefined"
       width="normal"
       @close="closeInviteDialog"
     >
       <div v-if="createdInviteToken" class="space-y-4" data-testid="created-invite-token-panel">
-        <UAlert
-          color="success"
-          variant="subtle"
-          icon="i-kubai-circle-check"
-          :title="t('teams.invitations.createdTitle')"
-          :description="t('teams.invitations.createdOnceHint')"
-        />
         <div class="space-y-2">
           <p class="text-xs font-medium text-muted">{{ t('teams.invitations.shareLinkLabel') }}</p>
           <div class="flex items-start gap-2 rounded-xl border border-default bg-muted p-3">
@@ -1415,7 +1413,6 @@
     <BaseDialog
       :show="depositDialogOpen"
       :title="t('teams.billing.depositTitle')"
-      :description="t('teams.billing.depositDescription')"
       width="narrow"
       @close="closeDepositDialog"
     >
@@ -1469,7 +1466,6 @@
     <BaseDialog
       :show="withdrawDialogOpen"
       :title="t('teams.billing.withdrawTitle')"
-      :description="t('teams.billing.withdrawDescription')"
       width="narrow"
       @close="closeWithdrawDialog"
     >
@@ -1694,9 +1690,9 @@
           </span>
         </div>
 
-        <div class="flex items-start gap-2 rounded-lg bg-muted p-3 ring ring-inset ring-default">
+        <div class="flex items-center gap-2 rounded-lg bg-muted p-3 ring ring-inset ring-default">
           <code
-            class="min-w-0 flex-1 wrap-anywhere font-mono text-xs leading-5 text-highlighted"
+            class="block min-w-0 flex-1 whitespace-nowrap truncate select-all font-mono text-xs leading-5 text-highlighted"
             data-testid="detached-secret-receipt-value"
           >{{ activeDetachedReceipt.secret }}</code>
           <UButton
@@ -1845,6 +1841,8 @@ import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Pagination from '@/components/common/Pagination.vue'

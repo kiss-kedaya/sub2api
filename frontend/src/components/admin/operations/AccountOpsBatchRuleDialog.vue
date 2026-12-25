@@ -6,11 +6,13 @@
     @close="close"
   >
     <form id="account-ops-batch-rule-form" class="max-h-[70dvh] space-y-5 overflow-y-auto pr-1 [scrollbar-gutter:stable]" @submit.prevent="save">
-      <div class="space-y-3">
+      <div class="space-y-2">
         <p class="text-sm font-medium text-highlighted">
           {{ isMixed ? t('accountOps.batchMixedRuleScope') : t('accountOps.batchRuleScope', { count: accounts.length }) }}
         </p>
-        <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('accountOps.batchReplaceHint')" />
+        <p class="rounded-lg bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+          {{ t('accountOps.batchReplaceHint') }}
+        </p>
         <p v-if="!validSelection" role="alert" class="text-sm text-error">
           {{ t('accountOps.batchInvalidSelection') }}
         </p>
@@ -26,8 +28,13 @@
           :disabled="busy"
           class="min-w-0 space-y-5"
         >
-          <legend class="text-sm font-semibold text-highlighted">
-            {{ t(section.metric === 'quota' ? 'accountOps.batchQuotaRules' : 'accountOps.batchBalanceRules') }}
+          <legend class="inline-flex items-center text-sm font-semibold text-highlighted">
+            <span>{{ t(section.metric === 'quota' ? 'accountOps.batchQuotaRules' : 'accountOps.batchBalanceRules') }}</span>
+            <HelpTooltip
+              trigger="auto"
+              :content="t(section.metric === 'quota' ? 'accountOps.quotaOnceHint' : 'accountOps.balanceOnceHint')"
+              :aria-label="t(section.metric === 'quota' ? 'accountOps.batchQuotaRules' : 'accountOps.batchBalanceRules')"
+            />
           </legend>
           <UCollapsible :unmount-on-hide="false" class="pt-3">
             <UButton color="neutral" variant="link" size="xs" class="p-0" trailing-icon="i-kubai-chevron-down" :label="t('accountOps.selectedAccounts', { count: section.accounts.length })" />
@@ -72,7 +79,10 @@
           <template v-if="section.metric === 'balance'">
             <div class="space-y-2.5 rounded-xl border border-default bg-elevated/40 p-3.5">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="text-xs font-semibold text-highlighted">{{ t('accountOps.repeatIntervalLabel') }}</p>
+                <p class="inline-flex items-center text-xs font-semibold text-highlighted">
+                  <span>{{ t('accountOps.repeatIntervalLabel') }}</span>
+                  <HelpTooltip trigger="auto" :content="t('accountOps.repeatIntervalHint')" :aria-label="t('accountOps.repeatIntervalLabel')" />
+                </p>
                 <span class="text-[11px] tabular-nums text-muted">
                   {{ section.form.repeatMinutes === 0 ? t('accountOps.repeatIntervalOnce') : t('accountOps.policyRepeatEvery', { minutes: section.form.repeatMinutes }) }}
                 </span>
@@ -104,7 +114,6 @@
                   @update:model-value="setRepeatInput(section.form, $event)"
                 />
               </div>
-              <p class="text-[11px] leading-4 text-muted">{{ t('accountOps.repeatIntervalHint') }}</p>
             </div>
 
             <div class="space-y-3 rounded-xl border border-default bg-elevated/40 p-3.5">
@@ -165,24 +174,25 @@
             </div>
           </template>
 
-          <div class="space-y-3">
+          <div class="space-y-2.5">
             <p class="text-sm font-medium text-highlighted">{{ t('accountOps.transitionNotices') }}</p>
-            <UCheckbox
-              v-model="section.form.notifyAlert"
-              :label="t('accountOps.notifyAlert')"
-              :description="t('accountOps.notifyAlertHint')"
-              :data-testid="`${section.testIdPrefix}-notify-alert`"
-            />
-            <UCheckbox
-              v-model="section.form.notifyRecovery"
-              :label="t('accountOps.notifyRecovery')"
-              :description="t('accountOps.notifyRecoveryHint')"
-              :data-testid="`${section.testIdPrefix}-notify-recovery`"
-            />
+            <div class="flex items-center gap-1">
+              <UCheckbox
+                v-model="section.form.notifyAlert"
+                :label="t('accountOps.notifyAlert')"
+                :data-testid="`${section.testIdPrefix}-notify-alert`"
+              />
+              <HelpTooltip trigger="auto" :content="t('accountOps.notifyAlertHint')" :aria-label="t('accountOps.notifyAlert')" />
+            </div>
+            <div class="flex items-center gap-1">
+              <UCheckbox
+                v-model="section.form.notifyRecovery"
+                :label="t('accountOps.notifyRecovery')"
+                :data-testid="`${section.testIdPrefix}-notify-recovery`"
+              />
+              <HelpTooltip trigger="auto" :content="t('accountOps.notifyRecoveryHint')" :aria-label="t('accountOps.notifyRecovery')" />
+            </div>
           </div>
-          <p class="text-xs leading-5 text-muted">
-            {{ t(section.metric === 'quota' ? 'accountOps.quotaOnceHint' : 'accountOps.balanceOnceHint') }}
-          </p>
         </fieldset>
       </div>
     </form>
@@ -207,6 +217,7 @@ import { useI18n } from 'vue-i18n'
 import { accountOpsMessages } from './accountOpsMessages'
 import { accountOpsRuleLookup } from './accountOpsRuleLookup'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { saveAccountOpsRuleGroups, saveAccountOpsRulesBatch } from '@/api/admin/accountOps'
 import type { AccountOpsConfig, AccountOpsRuleBatchGroup, AccountOpsRuleInput, AccountOpsThresholdAccount } from '@/api/admin/accountOps'
 import { extractApiErrorMessage } from '@/utils/apiError'

@@ -2,13 +2,12 @@
   <BaseDialog
     :show="show"
     :title="t('subsiteAdmin.pricing.sortOrder.modalTitle')"
+    :help="t('subsiteAdmin.pricing.sortOrder.modalHint')"
+    help-width-class="w-72"
     width="normal"
     @close="handleClose"
   >
-    <div class="space-y-3.5" data-testid="subsite-group-sort-modal">
-      <p class="text-xs leading-5 text-muted">
-        {{ t('subsiteAdmin.pricing.sortOrder.modalHint') }}
-      </p>
+    <div class="space-y-3" data-testid="subsite-group-sort-modal">
 
       <!-- Platform Filter Pills -->
       <div

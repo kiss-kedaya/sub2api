@@ -248,9 +248,9 @@ describe('CryptoForwarderPanel', () => {
     expect(wrapper.get('[data-testid="forwarder-operator-hint"]').text()).toContain(
       'admin.crypto.forwarder.operatorHint'
     )
-    expect(wrapper.get('[data-testid="forwarder-legacy-notice"]').text()).toContain(
-      'admin.crypto.forwarder.legacyNoticeDesc'
-    )
+    await wrapper.get('#crypto-forwarder-title [data-hint-trigger]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('admin.crypto.forwarder.legacyNoticeDesc')
     expect(wrapper.get('[data-testid="forwarder-address-counts"]').text()).toContain(
       '"legacy":18,"forwarder":7'
     )
@@ -659,7 +659,8 @@ describe('CryptoForwarderPanel', () => {
     await wrapper.get('[data-testid="forwarder-config-toggle"]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="forwarder-config-env-pinned-note"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="forwarder-env-pinned-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="forwarder-config-env-pinned-note"]').exists()).toBe(false)
 
     const treasuryInput = wrapper.get('[data-testid="forwarder-config-treasury"]')
     const hashInput = wrapper.get('[data-testid="forwarder-config-init-code-hash"]')

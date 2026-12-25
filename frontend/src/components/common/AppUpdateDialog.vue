@@ -19,15 +19,15 @@ function handleViewChangelog() {
   <BaseDialog
     :show="blockingOpen"
     :title="t('appUpdate.dialogTitle')"
-    :description="t('appUpdate.dialogDescription')"
+    :help="t('appUpdate.dialogHint')"
     width="narrow"
     :z-index="70"
     :close-on-escape="false"
     :close-on-click-outside="false"
     :show-close-button="false"
   >
-    <p class="text-sm text-muted" data-testid="app-update-dialog-hint">
-      {{ t('appUpdate.dialogHint') }}
+    <p class="text-sm text-muted" data-testid="app-update-dialog-description">
+      {{ t('appUpdate.dialogDescription') }}
     </p>
     <template #footer>
       <div class="flex flex-wrap items-center justify-end gap-2">

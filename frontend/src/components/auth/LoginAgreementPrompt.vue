@@ -37,16 +37,11 @@
 
   <div
     v-else-if="!accepted && documents.length > 0"
-    class="rounded-xl border border-primary/20 bg-primary/10 p-3 text-sm text-highlighted"
+    class="rounded-xl border border-primary/20 bg-primary/10 px-3 py-2.5 text-sm text-highlighted"
   >
-    <div class="flex items-start gap-3">
-      <UIcon name="i-kubai-shield-check" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-      <div class="min-w-0 flex-1">
-        <p class="font-medium">{{ t('legal.loginAgreementPrompt.noticeTitle') }}</p>
-        <p class="mt-1 text-toned">
-          {{ t('legal.loginAgreementPrompt.noticeDescription') }}
-        </p>
-      </div>
+    <div class="flex items-center gap-2.5">
+      <UIcon name="i-kubai-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+      <p class="min-w-0 flex-1 text-xs font-medium leading-5 sm:text-sm">{{ t('legal.loginAgreementPrompt.noticeTitle') }}</p>
       <UButton
         type="button"
         color="primary"

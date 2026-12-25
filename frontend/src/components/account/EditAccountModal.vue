@@ -215,6 +215,7 @@
                 <p class="mt-2 wrap-anywhere rounded-sm bg-inverted p-1.5 font-mono text-[11px] leading-relaxed">
                   {{ t('admin.accounts.cnProviders.zhipuTeam.help.example') }}
                 </p>
+                <p class="mt-2 text-muted">{{ t('admin.accounts.cnProviders.zhipuTeam.hint') }}</p>
               </HelpTooltip>
             </div>
             <div class="mt-2 grid gap-4 sm:grid-cols-2">
@@ -225,7 +226,6 @@
                 <UInput v-model="editZhipuProject" type="text" :placeholder="t('admin.accounts.cnProviders.zhipuTeam.projectPlaceholder')" class="w-full" />
               </UFormField>
             </div>
-            <p class="mt-1.5 text-xs text-muted mt-2">{{ t('admin.accounts.cnProviders.zhipuTeam.hint') }}</p>
           </div>
   
           <UFormField :label="t('admin.accounts.apiKey')">
@@ -271,7 +271,7 @@
               :description="t('admin.accounts.originChangeSecretWarning')"
               class="mt-2"
             />
-            <template #help><span class="block">{{ t('admin.accounts.leaveEmptyToKeep') }}</span><span v-if="formCaps.showOriginChangeSecretWarning" class="block text-warning">{{ t('admin.accounts.originChangeSecretWarning') }}</span><span v-if="account.type === 'cloudflare'" class="block">{{ t('admin.accounts.openai.cloudflareApiTokenHint') }}</span></template>
+            <template #help><span class="block">{{ t('admin.accounts.leaveEmptyToKeep') }}</span><span v-if="formCaps.showOriginChangeSecretWarning && !editSyncBlockedReason" class="block text-warning">{{ t('admin.accounts.originChangeSecretWarning') }}</span><span v-if="account.type === 'cloudflare'" class="block">{{ t('admin.accounts.openai.cloudflareApiTokenHint') }}</span></template>
           </UFormField>
         </div>
 
@@ -412,9 +412,9 @@
           </HintFormField>
   
           <!-- Shared: Force Global -->
-          <div>
+          <div class="flex items-center gap-1">
             <UCheckbox v-model="editBedrockForceGlobal" :label="t('admin.accounts.bedrockForceGlobal')" />
-            <p class="mt-1.5 text-xs text-muted mt-1">{{ t('admin.accounts.bedrockForceGlobalHint') }}</p>
+            <HelpTooltip trigger="auto" :content="t('admin.accounts.bedrockForceGlobalHint')" :aria-label="t('admin.accounts.bedrockForceGlobal')" />
           </div>
         </div>
 
@@ -657,9 +657,6 @@
                   </span>
                 </div>
                 <UAlert v-if="grokMediaEligibilityMode === 'enabled'" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.accounts.grokMediaEligibility.forceEnableWarning')" />
-                <p v-else-if="grokMediaEligibilityMode === 'auto'" class="text-xs text-muted">
-                  {{ t('admin.accounts.grokMediaEligibility.autoHint') }}
-                </p>
               </div>
             </div>
 
@@ -667,7 +664,7 @@
             <div v-if="headerOverrideCapable">
               <SettingRow
                 :label="t('admin.accounts.headerOverride.title')"
-                :hint="t('admin.accounts.headerOverride.hint')"
+                :hint="[t('admin.accounts.headerOverride.hint'), t('admin.accounts.headerOverride.info')]"
                 :on="headerOverrideEnabled"
               >
                 <template #control>
@@ -676,8 +673,6 @@
               </SettingRow>
 
               <div v-if="headerOverrideEnabled" class="space-y-3 pb-3 ps-4">
-                <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.headerOverride.info')" />
-
                 <HeaderOverrideEditor
                   :rows="headerOverrideRows"
                   :allow-variables="headerOverrideAllowVariables"
@@ -788,7 +783,7 @@
             <div v-if="account?.platform === 'openai' && account?.type === 'oauth' && !isSparkShadow" data-testid="auto-reset-credit-settings">
               <SettingRow
                 :label="t('admin.accounts.autoResetCredit.title')"
-                :hint="t('admin.accounts.autoResetCredit.hint')"
+                :hint="[t('admin.accounts.autoResetCredit.hint'), t('admin.accounts.autoResetCredit.thresholdHint')]"
                 :on="autoResetCreditEnabled"
                 :summary="autoResetCreditSummary"
               >
@@ -837,15 +832,17 @@
                         />
                       </div>
                     </div>
-                    <p class="text-xs text-muted">{{ t('admin.accounts.autoResetCredit.thresholdHint') }}</p>
 
                     <div class="space-y-2 border-t border-default pt-3">
-                      <UCheckbox
-                        v-model="autoResetCreditExpiryEnabled"
-                        :disabled="!autoResetCreditEnabled"
-                        :label="t('admin.accounts.autoResetCredit.enableExpiry')"
-                        data-testid="auto-reset-credit-expiry-enabled"
-                      />
+                      <div class="flex items-center gap-1">
+                        <UCheckbox
+                          v-model="autoResetCreditExpiryEnabled"
+                          :disabled="!autoResetCreditEnabled"
+                          :label="t('admin.accounts.autoResetCredit.enableExpiry')"
+                          data-testid="auto-reset-credit-expiry-enabled"
+                        />
+                        <HelpTooltip trigger="auto" :content="t('admin.accounts.autoResetCredit.expiryHint')" :aria-label="t('admin.accounts.autoResetCredit.enableExpiry')" />
+                      </div>
                       <div class="grid grid-cols-2 gap-3">
                         <UFormField :label="t('admin.accounts.autoResetCredit.expiryLeadTime')">
                           <UInput
@@ -871,7 +868,6 @@
                           />
                         </UFormField>
                       </div>
-                      <p class="text-xs text-muted">{{ t('admin.accounts.autoResetCredit.expiryHint') }}</p>
                       <div
                         v-if="autoResetCreditEnabled && autoResetCreditExpiryEnabled"
                         class="mt-2 space-y-1 rounded-lg bg-elevated/60 p-3 text-sm"
@@ -1095,9 +1091,9 @@
                   data-testid="upstream-billing-probe-intervals"
                 >
                   <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <UFormField
+                    <HintFormField
                       :label="t('admin.accounts.upstreamBilling.customRateInterval')"
-                      :help="t('admin.accounts.upstreamBilling.customIntervalHint')"
+                      :hint="t('admin.accounts.upstreamBilling.customIntervalHint')"
                     >
                       <UInput
                         v-model="upstreamBillingProbeIntervalInput"
@@ -1109,10 +1105,10 @@
                         data-testid="upstream-billing-probe-interval-input"
                         class="w-full"
                       />
-                    </UFormField>
-                    <UFormField
+                    </HintFormField>
+                    <HintFormField
                       :label="t('admin.accounts.upstreamBilling.customBalanceInterval')"
-                      :help="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
+                      :hint="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
                     >
                       <UInput
                         v-model="upstreamBillingProbeBalanceIntervalInput"
@@ -1124,7 +1120,7 @@
                         data-testid="upstream-billing-probe-balance-interval-input"
                         class="w-full"
                       />
-                    </UFormField>
+                    </HintFormField>
                   </div>
                 </div>
               </div>

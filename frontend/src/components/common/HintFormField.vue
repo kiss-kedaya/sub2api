@@ -38,6 +38,7 @@ withDefaults(defineProps<{
       <slot name="label">
         <span class="inline-flex items-center">
           <span>{{ label }}</span>
+          <slot name="label-extra" />
           <HelpTooltip
             v-if="hint && !keepHintVisible"
             trigger="auto"

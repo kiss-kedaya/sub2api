@@ -54,9 +54,9 @@ const mountModal = (user: any = targetUser) =>
     global: {
       stubs: {
         BaseDialog: {
-          props: ['show', 'title'],
+          props: ['show', 'title', 'help'],
           emits: ['close'],
-          template: '<div v-if="show"><slot /><slot name="footer" /></div>'
+          template: '<div v-if="show" :data-help="help"><slot /><slot name="footer" /></div>'
         },
         TotpStepUpDialog: true,
         UAlert: {
@@ -72,7 +72,7 @@ const mountModal = (user: any = targetUser) =>
         },
         UFormField: {
           props: ['label', 'error', 'help'],
-          template: '<div><slot /><slot name="hint" /></div>'
+          template: '<div><slot name="label" /><slot /><slot name="hint" /></div>'
         },
         UForm: {
           template: '<form @submit.prevent="$emit(\'submit\', $event)"><slot /></form>'
@@ -105,14 +105,15 @@ describe('UserReset2FAModal', () => {
     stepUpRun.mockImplementation(async (action: () => Promise<unknown>) => action())
   })
 
-  it('展示目标用户邮箱与警告文案', () => {
+  it('展示目标用户邮箱与精简警告文案（Passkey 说明收进弹窗帮助提示）', () => {
     const wrapper = mountModal()
     expect(wrapper.find('[data-test="reset-2fa-target-email"]').text()).toBe('user-3249@example.test')
-    // 警告文案来自 i18n key：标题与正文都要渲染出来（t 被替换成 key）。
+    // 单条精简警告横幅展示核心不可逆后果，不再堆叠多条大块 UAlert。
+    expect(wrapper.find('[data-test="reset-2fa-warning"]').exists()).toBe(true)
     expect(wrapper.html()).toContain('admin.users.reset2fa.warningTitle')
-    expect(wrapper.html()).toContain('admin.users.reset2fa.warningBody')
-    // 只重置 TOTP、Passkey 保留的说明必须出现。
-    expect(wrapper.html()).toContain('admin.users.reset2fa.passkeyNotice')
+    expect(wrapper.html()).not.toContain('admin.users.reset2fa.warningBody')
+    // Passkey 保留说明通过 BaseDialog :help 气泡按需展示。
+    expect(wrapper.get('[data-help]').attributes('data-help')).toBe('admin.users.reset2fa.passkeyNotice')
   })
 
   it('原因为空时确认按钮禁用（二次确认门禁）', async () => {
@@ -228,9 +229,13 @@ describe('UserReset2FAModal', () => {
     expect(wrapper.find('[data-test="reset-2fa-error"]').exists()).toBe(false)
   })
 
-  it('确认前提示：高危操作要当场验证，5 分钟内的旧验证不算', () => {
+  it('精简布局去掉冗余验证预告并把原因说明收进标签 HelpTooltip', async () => {
     const wrapper = mountModal()
-    expect(wrapper.html()).toContain('admin.users.reset2fa.freshVerifyNotice')
+    expect(wrapper.html()).not.toContain('admin.users.reset2fa.freshVerifyNotice')
+    await wrapper.get('[data-hint-trigger]').trigger('click')
+    await flushPromises()
+    const tooltipText = document.body.querySelector('[role="tooltip"]')?.textContent ?? wrapper.text()
+    expect(tooltipText).toContain('admin.users.reset2fa.reasonHelp')
   })
 
   it('共享 API 客户端拍平后的错误（status/code/reason）同样映射成本地化提示：重置自己', async () => {

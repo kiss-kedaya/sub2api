@@ -5,13 +5,16 @@
     :aria-label="t('subsiteAdmin.overview.selfOperated.sectionTitle')"
   >
     <div class="flex flex-wrap items-center justify-between gap-2 px-0.5">
-      <div class="min-w-0">
+      <div class="flex min-w-0 items-center gap-1.5">
         <h2 class="text-base font-semibold text-highlighted">
           {{ t('subsiteAdmin.overview.selfOperated.sectionTitle') }}
         </h2>
-        <p class="mt-0.5 text-xs text-muted">
-          {{ t('subsiteAdmin.overview.selfOperated.sectionSubtitle') }}
-        </p>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="t('subsiteAdmin.overview.selfOperated.sectionSubtitle')"
+          width-class="w-72"
+        />
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <UButton
@@ -41,17 +44,18 @@
         class="surface-card flex min-w-0 flex-col gap-3.5 p-4 sm:p-5 lg:col-span-5"
         data-testid="subsite-overview-upstream-balance"
       >
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div class="min-w-0">
-            <div class="flex items-center gap-2">
-              <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-primary" aria-hidden="true" />
-              <h3 class="text-sm font-semibold text-highlighted">
-                {{ t('subsiteAdmin.overview.selfOperated.upstreamBalanceTitle') }}
-              </h3>
-            </div>
-            <p class="mt-0.5 text-xs text-muted">
-              {{ t('subsiteAdmin.overview.selfOperated.upstreamBalanceHint') }}
-            </p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex min-w-0 items-center gap-1.5">
+            <UIcon name="i-kubai-wallet" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <h3 class="text-sm font-semibold text-highlighted">
+              {{ t('subsiteAdmin.overview.selfOperated.upstreamBalanceTitle') }}
+            </h3>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.overview.selfOperated.upstreamBalanceHint')"
+              width-class="w-72"
+            />
           </div>
           <UButton
             size="xs"
@@ -227,18 +231,6 @@
 
         <div v-else class="space-y-2.5">
           <div
-            v-if="summary.groups.length > 0 && summary.anomalous_accounts === 0"
-            class="flex items-start gap-2.5 rounded-xl bg-emerald-50/70 px-3 py-2.5 text-xs text-emerald-800 ring-1 ring-inset ring-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/25"
-            data-testid="subsite-overview-all-healthy"
-          >
-            <UIcon name="i-kubai-circle-check" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-            <div class="min-w-0">
-              <div class="font-medium">{{ t('subsiteAdmin.overview.selfOperated.noAnomaliesTitle') }}</div>
-              <div class="mt-0.5 text-[11px] opacity-90">{{ t('subsiteAdmin.overview.selfOperated.noAnomaliesDesc') }}</div>
-            </div>
-          </div>
-
-          <div
             v-for="group in summary.groups"
             :key="group.id"
             class="rounded-xl bg-elevated/45 p-3 ring-1 ring-inset ring-default"
@@ -396,6 +388,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type { SubsiteSelfOperatedOverviewSummary } from '@/api/subsiteAdmin'
 
 export interface SubsiteSelfOperatedAccountJumpPreset {

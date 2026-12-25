@@ -66,7 +66,15 @@
 
       <!-- 有效期 -->
       <section>
-        <UCheckbox v-model="enabled.expiresAt" :label="t('keys.bulkEdit.fields.expiresAt')" />
+        <div class="flex items-center gap-1">
+          <UCheckbox v-model="enabled.expiresAt" :label="t('keys.bulkEdit.fields.expiresAt')" />
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('keys.bulkEdit.expiresHint')"
+            :aria-label="t('keys.bulkEdit.fields.expiresAt')"
+          />
+        </div>
         <UInput
           v-if="enabled.expiresAt"
           v-model="form.expiresAt"
@@ -75,14 +83,19 @@
           class="mt-2 w-full"
           data-test="bulk-edit-expires"
         />
-        <p v-if="enabled.expiresAt" class="mt-1 text-xs text-muted">
-          {{ t('keys.bulkEdit.expiresHint') }}
-        </p>
       </section>
 
       <!-- IP 白名单 -->
       <section>
-        <UCheckbox v-model="enabled.ipWhitelist" :label="t('keys.bulkEdit.fields.ipWhitelist')" />
+        <div class="flex items-center gap-1">
+          <UCheckbox v-model="enabled.ipWhitelist" :label="t('keys.bulkEdit.fields.ipWhitelist')" />
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('keys.bulkEdit.ipHint')"
+            :aria-label="t('keys.bulkEdit.fields.ipWhitelist')"
+          />
+        </div>
         <UTextarea
           v-if="enabled.ipWhitelist"
           v-model="form.ipWhitelist"
@@ -92,9 +105,6 @@
           data-test="bulk-edit-ip"
         />
         <IpWhitelistAssist v-if="enabled.ipWhitelist" v-model="form.ipWhitelist" class="mt-2" />
-        <p v-if="enabled.ipWhitelist" class="mt-1 text-xs text-muted">
-          {{ t('keys.bulkEdit.ipHint') }}
-        </p>
       </section>
 
       <p v-if="errorMessage" class="text-sm text-error" data-test="bulk-edit-error">
@@ -134,6 +144,7 @@ import { useI18n } from 'vue-i18n'
 import { keysAPI } from '@/api/keys'
 import type { UpdateApiKeyRequest } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import IpWhitelistAssist from '@/components/keys/IpWhitelistAssist.vue'
 
 const props = defineProps<{

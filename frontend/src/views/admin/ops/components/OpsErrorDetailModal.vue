@@ -240,8 +240,10 @@
         class="rounded-xl border border-default bg-muted p-6"
         data-testid="error-detail-reported-headers"
       >
-        <h3 class="text-sm font-black uppercase tracking-wider text-highlighted">{{ t('admin.ops.errorDetail.reportedHeaders.title') }}</h3>
-        <p class="mt-1 text-xs text-muted">{{ t('admin.ops.errorDetail.reportedHeaders.hint') }}</p>
+        <div class="flex items-center gap-1.5">
+          <h3 class="text-sm font-black uppercase tracking-wider text-highlighted">{{ t('admin.ops.errorDetail.reportedHeaders.title') }}</h3>
+          <HelpTooltip :content="t('admin.ops.errorDetail.reportedHeaders.hint')" width-class="w-72" />
+        </div>
         <div class="mt-4 space-y-3">
           <div
             v-for="group in reportedHeaderGroups"
@@ -392,6 +394,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Icon from '@/components/icons/Icon.vue'
 import OpsCopyableId from './OpsCopyableId.vue'
 import { useAppStore } from '@/stores'

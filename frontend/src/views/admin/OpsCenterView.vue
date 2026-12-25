@@ -78,19 +78,16 @@
         data-testid="ops-attention-queue"
       >
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default bg-muted/35 px-4 py-3.5 sm:px-5 sm:py-4">
-          <div class="min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
-              <h2 class="text-sm font-semibold text-highlighted">{{ t('opsCenter.attention') }}</h2>
-              <UBadge
-                :color="hasCriticalAttention ? 'error' : attentionAll.length ? 'warning' : 'success'"
-                variant="subtle"
-                size="xs"
-                class="rounded-full tabular-nums"
-              >
-                {{ attentionAll.length ? t('opsCenter.attentionCount', { count: attentionAll.length }) : t('opsCenter.allHealthy') }}
-              </UBadge>
-            </div>
-            <p class="mt-1 text-xs text-muted">{{ t('opsCenter.attentionDescription') }}</p>
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
+            <h2 class="text-sm font-semibold text-highlighted">{{ t('opsCenter.attention') }}</h2>
+            <UBadge
+              :color="hasCriticalAttention ? 'error' : attentionAll.length ? 'warning' : 'success'"
+              variant="subtle"
+              size="xs"
+              class="rounded-full tabular-nums"
+            >
+              {{ attentionAll.length ? t('opsCenter.attentionCount', { count: attentionAll.length }) : t('opsCenter.allHealthy') }}
+            </UBadge>
           </div>
           <UButton
             to="/admin/account-ops"

@@ -1,8 +1,9 @@
 <template>
   <div class="mt-4 space-y-4 border-t border-default pt-4">
-    <UFormField
+    <HintFormField
       :label="t('admin.groups.codexModelsManifest.title')"
-      :description="t('admin.groups.codexModelsManifest.hint')"
+      :hint="t('admin.groups.codexModelsManifest.hint')"
+      hint-width-class="w-72"
       orientation="horizontal"
       class="items-start gap-4"
     >
@@ -12,12 +13,13 @@
         :model-value="config.enabled"
         @update:model-value="emitUpdate({ enabled: $event })"
       />
-    </UFormField>
+    </HintFormField>
 
     <div v-if="config.enabled" class="space-y-4">
-      <UFormField
+      <HintFormField
         :label="t('admin.groups.codexModelsManifest.accounts')"
-        :description="t('admin.groups.codexModelsManifest.enabledHint')"
+        :hint="t('admin.groups.codexModelsManifest.enabledHint')"
+        hint-width-class="w-72"
       >
         <!-- 已选账号标签 -->
         <div
@@ -87,12 +89,13 @@
             </div>
           </Teleport>
         </div>
-      </UFormField>
+      </HintFormField>
 
       <!-- 回退子开关 -->
-      <UFormField
+      <HintFormField
         :label="t('admin.groups.codexModelsManifest.fallback')"
-        :description="t('admin.groups.codexModelsManifest.fallbackHint')"
+        :hint="t('admin.groups.codexModelsManifest.fallbackHint')"
+        hint-width-class="w-72"
         orientation="horizontal"
         class="items-start gap-4"
       >
@@ -102,7 +105,7 @@
           :model-value="config.fallback_to_scheduler"
           @update:model-value="emitUpdate({ fallback_to_scheduler: $event })"
         />
-      </UFormField>
+      </HintFormField>
 
       <p
         v-if="showValidationError"
@@ -113,9 +116,6 @@
         {{ t("admin.groups.codexModelsManifest.selectAtLeastOne") }}
       </p>
     </div>
-    <p v-else class="text-sm text-muted">
-      {{ t("admin.groups.codexModelsManifest.disabledHint") }}
-    </p>
   </div>
 </template>
 
@@ -123,6 +123,7 @@
 import { computed, inject, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { portalTargetInjectionKey } from "@nuxt/ui/composables/usePortal";
 import { useI18n } from "vue-i18n";
+import HintFormField from "@/components/common/HintFormField.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import { useKeyedDebouncedSearch } from "@/composables/useKeyedDebouncedSearch";
 import { adminAPI } from "@/api/admin";

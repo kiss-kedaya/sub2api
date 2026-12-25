@@ -1,13 +1,15 @@
 <template>
-  <section class="space-y-4">
-    <UCheckbox
-      :model-value="modelValue.enabled"
-      :label="copy.title"
-      :description="copy.hint"
-      data-testid="gemini-explicit-cache-upstream"
-      @update:model-value="setEnabled($event === true)"
-    />
-    <UFormField v-if="modelValue.enabled" :label="copy.ttl" :help="copy.ttlHint">
+  <section class="space-y-3">
+    <div class="flex items-center gap-1">
+      <UCheckbox
+        :model-value="modelValue.enabled"
+        :label="copy.title"
+        data-testid="gemini-explicit-cache-upstream"
+        @update:model-value="setEnabled($event === true)"
+      />
+      <HelpTooltip trigger="auto" width-class="w-72" :content="copy.hint" :aria-label="copy.title" />
+    </div>
+    <HintFormField v-if="modelValue.enabled" :label="copy.ttl" :hint="copy.ttlHint">
       <UInput
         :id="ttlID"
         type="number"
@@ -19,13 +21,15 @@
         data-testid="gemini-explicit-cache-max-ttl"
         @update:model-value="setTTL"
       />
-    </UFormField>
+    </HintFormField>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import type { GeminiCacheSettings } from './geminiCacheSettings'
 
 const props = defineProps<{ modelValue: GeminiCacheSettings }>()

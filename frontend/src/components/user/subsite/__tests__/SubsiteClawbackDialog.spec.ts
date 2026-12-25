@@ -69,9 +69,9 @@ function mountDialog(props: Record<string, unknown> = {}) {
     global: {
       stubs: {
         BaseDialog: {
-          props: ['show', 'title'],
+          props: ['show', 'title', 'help'],
           emits: ['close'],
-          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /></div>',
+          template: '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><span v-if="help" data-testid="base-dialog-help">{{ help }}</span><slot /><slot name="footer" /></div>',
         },
         Select: {
           props: ['modelValue', 'options', 'loading', 'placeholder'],
@@ -267,7 +267,7 @@ describe('SubsiteClawbackDialog (Two-Tier Main Balance & Bonus Wallet)', () => {
 
     expect(wrapperOff.find('[data-testid="clawback-online-reclaimable-box"]').exists()).toBe(false)
     expect(wrapperOff.text()).toContain('subsiteAdmin.users.clawbackOwnerNetFunded')
-    expect(wrapperOff.text()).toContain('subsiteAdmin.users.clawbackMaxCapNote')
+    expect(wrapperOff.get('[data-testid="base-dialog-help"]').text()).toContain('subsiteAdmin.users.clawbackMaxCapNote')
     wrapperOff.unmount()
 
     // 2. Switch ON + online_reclaimable_balance > 0: displays Tier 1b breakdown & projected warning.
@@ -292,7 +292,7 @@ describe('SubsiteClawbackDialog (Two-Tier Main Balance & Bonus Wallet)', () => {
     expect(wrapperOn.find('[data-testid="clawback-online-reclaimable-box"]').exists()).toBe(true)
     expect(wrapperOn.get('[data-testid="clawback-online-reclaimable-val"]').text()).toContain('$30.0000')
     expect(wrapperOn.get('[data-testid="clawback-refundable-val"]').text()).toContain('$40.0000')
-    expect(wrapperOn.text()).toContain('subsiteAdmin.users.clawbackMaxCapNoteWithOnline')
+    expect(wrapperOn.get('[data-testid="base-dialog-help"]').text()).toContain('subsiteAdmin.users.clawbackMaxCapNoteWithOnline')
 
     await wrapperOn.get('[data-testid="clawback-balance-amount-input"]').setValue('25')
     const previewText = wrapperOn.get('[data-testid="clawback-debt-preview"]').text()

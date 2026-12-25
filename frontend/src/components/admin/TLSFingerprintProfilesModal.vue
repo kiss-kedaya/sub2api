@@ -2,15 +2,13 @@
   <BaseDialog
     :show="show"
     :title="t('admin.tlsFingerprintProfiles.title')"
+    :help="t('admin.tlsFingerprintProfiles.description')"
+    help-width-class="w-72"
     width="wide"
     @close="$emit('close')"
   >
     <div class="space-y-4">
-      <!-- Toolbar: short description + create -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <p class="text-sm text-muted">
-          {{ t('admin.tlsFingerprintProfiles.description') }}
-        </p>
+      <div class="flex justify-end">
         <UButton icon="i-kubai-plus" :label="t('admin.tlsFingerprintProfiles.createProfile')" @click="showCreateModal = true" />
       </div>
 
@@ -108,7 +106,7 @@
     >
       <UForm :state="form" class="space-y-4" @submit="handleSubmit">
         <!-- Paste YAML -->
-        <UFormField :label="t('admin.tlsFingerprintProfiles.form.pasteYaml')">
+        <HintFormField :label="t('admin.tlsFingerprintProfiles.form.pasteYaml')" :hint="t('admin.tlsFingerprintProfiles.form.pasteYamlHint')">
           <UTextarea
             v-model="yamlInput"
             :rows="4"
@@ -116,16 +114,11 @@
             :placeholder="t('admin.tlsFingerprintProfiles.form.pasteYamlPlaceholder')"
             @paste="handleYamlPaste"
           />
-          <template #help>
-            <div class="flex flex-wrap items-center gap-2">
-              <UButton color="neutral" variant="outline" size="xs" :label="t('admin.tlsFingerprintProfiles.form.parseYaml')" @click="parseYamlInput" />
-              <span>
-                {{ t('admin.tlsFingerprintProfiles.form.pasteYamlHint') }}
-                <a href="https://tls.sub2api.org" target="_blank" rel="noopener noreferrer" class="text-primary underline">{{ t('admin.tlsFingerprintProfiles.form.openCollector') }}</a>
-              </span>
-            </div>
-          </template>
-        </UFormField>
+          <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+            <UButton color="neutral" variant="outline" size="xs" :label="t('admin.tlsFingerprintProfiles.form.parseYaml')" @click="parseYamlInput" />
+            <a href="https://tls.sub2api.org" target="_blank" rel="noopener noreferrer" class="text-primary underline">{{ t('admin.tlsFingerprintProfiles.form.openCollector') }}</a>
+          </div>
+        </HintFormField>
 
         <USeparator />
 
@@ -148,11 +141,13 @@
           </UFormField>
         </div>
 
-        <USwitch
-          v-model="form.enable_grease"
-          :label="t('admin.tlsFingerprintProfiles.form.enableGrease')"
-          :description="t('admin.tlsFingerprintProfiles.form.enableGreaseHint')"
-        />
+        <div class="flex items-center gap-1">
+          <USwitch
+            v-model="form.enable_grease"
+            :label="t('admin.tlsFingerprintProfiles.form.enableGrease')"
+          />
+          <HelpTooltip :content="t('admin.tlsFingerprintProfiles.form.enableGreaseHint')" />
+        </div>
 
         <UFormField :label="t('admin.tlsFingerprintProfiles.form.alpnProtocols')">
           <UTextarea v-model="fieldInputs.alpn_protocols" :rows="2" class="w-full font-mono" :placeholder="'h2, http/1.1'" />
@@ -169,12 +164,12 @@
           />
           <template #content>
             <div class="grid gap-4 pt-1 sm:grid-cols-2">
-              <UFormField :label="t('admin.tlsFingerprintProfiles.form.cipherSuites')" :help="t('admin.tlsFingerprintProfiles.form.cipherSuitesHint')">
+              <HintFormField :label="t('admin.tlsFingerprintProfiles.form.cipherSuites')" :hint="t('admin.tlsFingerprintProfiles.form.cipherSuitesHint')">
                 <UTextarea v-model="fieldInputs.cipher_suites" :rows="2" class="w-full font-mono" :placeholder="'0x1301, 0x1302, 0xc02c'" />
-              </UFormField>
-              <UFormField :label="t('admin.tlsFingerprintProfiles.form.curves')" :help="t('admin.tlsFingerprintProfiles.form.curvesHint')">
+              </HintFormField>
+              <HintFormField :label="t('admin.tlsFingerprintProfiles.form.curves')" :hint="t('admin.tlsFingerprintProfiles.form.curvesHint')">
                 <UTextarea v-model="fieldInputs.curves" :rows="2" class="w-full font-mono" :placeholder="'29, 23, 24'" />
-              </UFormField>
+              </HintFormField>
               <UFormField :label="t('admin.tlsFingerprintProfiles.form.signatureAlgorithms')">
                 <UTextarea v-model="fieldInputs.signature_algorithms" :rows="2" class="w-full font-mono" :placeholder="'0x0403, 0x0804, 0x0401'" />
               </UFormField>
@@ -231,6 +226,8 @@ import { adminAPI } from '@/api/admin'
 import type { TLSFingerprintProfile } from '@/api/admin/tlsFingerprintProfile'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import type { TableColumn } from '@nuxt/ui'
 
 const props = defineProps<{

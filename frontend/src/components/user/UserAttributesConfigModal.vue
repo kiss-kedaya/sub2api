@@ -1,11 +1,15 @@
 <template>
-  <BaseDialog :show="show" :title="t('admin.users.attributes.title')" width="wide" @close="emit('close')">
+  <BaseDialog
+    :show="show"
+    :title="t('admin.users.attributes.title')"
+    :help="t('admin.users.attributes.description')"
+    help-width-class="w-72"
+    width="wide"
+    @close="emit('close')"
+  >
     <div class="space-y-4">
       <!-- Header with Add Button -->
-      <div class="flex items-center justify-between">
-        <p class="text-sm text-muted">
-          {{ t('admin.users.attributes.description') }}
-        </p>
+      <div class="flex items-center justify-end">
         <button @click="openCreateModal" class="btn btn-primary btn-sm">
           <Icon name="plus" size="sm" class="mr-1.5" :stroke-width="2" />
           {{ t('admin.users.attributes.addAttribute') }}
@@ -113,7 +117,6 @@
           :placeholder="t('admin.users.attributes.keyHint')"
           :disabled="!!editingAttribute"
         />
-        <p class="input-hint">{{ t('admin.users.attributes.keyHint') }}</p>
       </div>
 
       <!-- Name -->

@@ -182,19 +182,22 @@
     </template>
   </BaseDialog>
 
-  <BaseDialog :show="!!previewImageItem" :title="previewImageItem?.custom_id || t('batchImage.imagePreview.title')" width="extra-wide" :z-index="60" @close="emit('close-preview')">
-    <div class="space-y-3">
-      <div class="rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">
-        {{ t('batchImage.imagePreview.notice') }}
-      </div>
-      <div class="flex min-h-[260px] items-center justify-center rounded-lg bg-muted p-4 sm:min-h-[420px]">
-        <img
-          v-if="previewImageUrl"
-          :src="previewImageUrl"
-          class="max-h-[70dvh] max-w-full rounded-md object-contain"
-          :alt="previewImageItem?.custom_id || ''"
-        />
-      </div>
+  <BaseDialog
+    :show="!!previewImageItem"
+    :title="previewImageItem?.custom_id || t('batchImage.imagePreview.title')"
+    :help="t('batchImage.imagePreview.notice')"
+    help-width-class="w-72"
+    width="extra-wide"
+    :z-index="60"
+    @close="emit('close-preview')"
+  >
+    <div class="flex min-h-[260px] items-center justify-center rounded-lg bg-muted p-4 sm:min-h-[420px]">
+      <img
+        v-if="previewImageUrl"
+        :src="previewImageUrl"
+        class="max-h-[70dvh] max-w-full rounded-md object-contain"
+        :alt="previewImageItem?.custom_id || ''"
+      />
     </div>
   </BaseDialog>
 </template>

@@ -1,8 +1,12 @@
 <template>
-  <BaseDialog :show="show" :title="t('admin.users.replaceGroupTitle')" width="narrow" @close="$emit('close')">
+  <BaseDialog
+    :show="show"
+    :title="t('admin.users.replaceGroupTitle')"
+    :help="oldGroup ? t('admin.users.replaceGroupHint', { old: oldGroup.name }) : undefined"
+    width="narrow"
+    @close="$emit('close')"
+  >
     <div v-if="oldGroup" class="space-y-4">
-      <p class="text-sm text-muted">{{ t('admin.users.replaceGroupHint', { old: oldGroup.name }) }}</p>
-
       <!-- Current group → picked group -->
       <p class="flex items-center gap-2 text-sm">
         <UIcon name="i-kubai-shield" class="size-4 text-muted" />

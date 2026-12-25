@@ -17,7 +17,19 @@
 
       <div v-show="tab === 'rules'" class="mx-auto w-full lg:max-w-2xl">
         <form v-if="config" id="penalty-config" @submit.prevent="save">
-          <UPageCard :title="text('限制规则', 'Restriction policy')" :description="text('会话级策略按用户身份跨 Key 累计；没有明确会话标识时仅记录，不扩大封禁范围。用户级策略始终按用户全部 Key 累计，不依赖会话标识。观察模式切换到执行后，现有累计仍可能生效。', 'Session policies count across keys for the same user; missing conversation identity records only without widening scope. User policies count all keys even without a conversation identity. Existing strikes may become active when leaving observe mode.')" variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+          <UPageCard variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+            <template #title>
+              <span class="inline-flex items-center">
+                <span>{{ text('限制规则', 'Restriction policy') }}</span>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  width-class="w-72"
+                  :content="text('会话级策略按用户身份跨 Key 累计；没有明确会话标识时仅记录，不扩大封禁范围。用户级策略始终按用户全部 Key 累计，不依赖会话标识。观察模式切换到执行后，现有累计仍可能生效。', 'Session policies count across keys for the same user; missing conversation identity records only without widening scope. User policies count all keys even without a conversation identity. Existing strikes may become active when leaving observe mode.')"
+                  :aria-label="text('限制规则', 'Restriction policy')"
+                />
+              </span>
+            </template>
             <UButton type="submit" form="penalty-config" :label="text('保存', 'Save')" :disabled="busy" :loading="busy" class="w-fit lg:ms-auto" />
           </UPageCard>
           <UAlert v-if="!config.risk_control_enabled" color="warning" variant="subtle" icon="i-kubai-triangle-alert" class="mb-4" :title="text('风控总开关未开启，本规则不会执行。', 'The main risk-control switch is off; this policy is inactive.')" />
@@ -31,9 +43,15 @@
             </UFormField>
             <template v-if="config.policy === 'session_route_then_block'">
               <USeparator />
-              <UFormField :label="text('受限分组', 'Restricted group')" :description="text('首次命中后只接受用户原本有权使用的受限分组，不自动授予分组、改倍率或迁移订阅；达到阈值后封禁该会话。', 'After the first strike, only the configured group is admitted, subject to existing permissions. No group access, rate or subscription is granted or changed. The conversation is blocked at the threshold.')" required class="flex max-sm:flex-col justify-between items-start gap-4">
+              <HintFormField
+                :label="text('受限分组', 'Restricted group')"
+                :hint="text('首次命中后只接受用户原本有权使用的受限分组，不自动授予分组、改倍率或迁移订阅；达到阈值后封禁该会话。', 'After the first strike, only the configured group is admitted, subject to existing permissions. No group access, rate or subscription is granted or changed. The conversation is blocked at the threshold.')"
+                hint-width-class="w-72"
+                required
+                class="flex max-sm:flex-col justify-between items-start gap-4"
+              >
                 <USelect :model-value="config.target_group_id ?? undefined" :items="groupItems" :placeholder="text('请选择分组', 'Select a group')" class="w-full sm:w-72" @update:model-value="config.target_group_id = $event ?? null" />
-              </UFormField>
+              </HintFormField>
             </template>
             <USeparator />
             <UFormField :label="text('违规次数阈值', 'Strike threshold')" required class="flex max-sm:flex-col justify-between items-start gap-4"><UInput v-model.number="config.threshold" type="number" min="1" max="1000" required class="w-full sm:w-40" /></UFormField>
@@ -91,6 +109,8 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import { getAll as getGroups } from '@/api/admin/groups'

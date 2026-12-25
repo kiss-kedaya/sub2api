@@ -1,11 +1,11 @@
 <template>
-  <section class="shard-reveal rounded-lg p-4 ring ring-default" :class="`shard-reveal--${shardSlot.toLowerCase()}`">
+  <section class="shard-reveal rounded-lg p-3.5 ring ring-default" :class="`shard-reveal--${shardSlot.toLowerCase()}`">
     <div class="flex items-start justify-between gap-3 max-sm:flex-col">
       <div class="flex min-w-0 items-start gap-3">
         <UBadge color="warning" variant="outline" class="mt-0.5 h-6 shrink-0 font-mono">{{ shardSlot }}</UBadge>
         <div class="min-w-0">
           <h4 class="font-semibold text-highlighted">{{ title }}</h4>
-          <p class="mt-1 text-xs leading-relaxed text-muted">{{ description }}</p>
+          <p v-if="description" class="mt-1 text-xs leading-relaxed text-muted">{{ description }}</p>
         </div>
       </div>
       <UBadge color="error" variant="subtle" class="shrink-0">{{ t('admin.crypto.signer.wizard.revealOnce') }}</UBadge>
@@ -54,7 +54,7 @@ const props = defineProps<{
   shareText: string
   shardSlot: 'B' | 'C'
   title: string
-  description: string
+  description?: string
   createdAt: string
 }>()
 

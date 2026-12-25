@@ -140,7 +140,10 @@
                   </span>
                 </UButton>
                 <!-- Source build hint -->
-                <UAlert color="info" variant="subtle" icon="i-kubai-info" :description="t('version.sourceModeHint')" />
+                <p class="flex items-start gap-1.5 px-0.5 text-xs leading-relaxed text-muted">
+                  <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0" />
+                  <span>{{ t('version.sourceModeHint') }}</span>
+                </p>
                 <UButton
                   type="button"
                   color="neutral"
@@ -156,22 +159,14 @@
 
               <!-- Priority 4: Update available for release build - show update button -->
               <div v-else-if="hasUpdate && isReleaseBuild" class="space-y-2">
-                <!-- Update info card -->
-                <UAlert
-                  color="warning"
-                  variant="subtle"
-                  icon="i-kubai-download"
-                  :title="t('version.updateAvailable')"
-                  :description="displayLatestVersion"
-                />
-                <!-- Update button -->
-                <UAlert
+                <!-- Update button (latest version is already shown in the header above) -->
+                <p
                   v-if="updateDisabled"
-                  color="info"
-                  variant="subtle"
-                  icon="i-kubai-info"
-                  :description="t('version.updateDisabledHint')"
-                />
+                  class="flex items-start gap-1.5 px-0.5 text-xs leading-relaxed text-muted"
+                >
+                  <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0" />
+                  <span>{{ t('version.updateDisabledHint') }}</span>
+                </p>
                 <UButton
                   v-else
                   color="primary"
@@ -248,21 +243,21 @@
                   <template #content>
                     <div class="mt-2 space-y-2">
                       <!-- Deployment with online update disabled: rollback also disabled -->
-                      <UAlert
+                      <p
                         v-if="updateDisabled"
-                        color="info"
-                        variant="subtle"
-                        icon="i-kubai-info"
-                        :description="t('version.rollbackDisabledHint')"
-                      />
+                        class="flex items-start gap-1.5 px-0.5 text-xs leading-relaxed text-muted"
+                      >
+                        <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0" />
+                        <span>{{ t('version.rollbackDisabledHint') }}</span>
+                      </p>
                       <!-- Source build: online rollback unavailable, use git instead -->
-                      <UAlert
+                      <p
                         v-else-if="!isReleaseBuild"
-                        color="info"
-                        variant="subtle"
-                        icon="i-kubai-info"
-                        :description="t('version.rollbackSourceHint')"
-                      />
+                        class="flex items-start gap-1.5 px-0.5 text-xs leading-relaxed text-muted"
+                      >
+                        <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0" />
+                        <span>{{ t('version.rollbackSourceHint') }}</span>
+                      </p>
 
                       <!-- Loading versions -->
                       <div v-else-if="rollbackVersionsLoading" class="flex items-center justify-center py-4">

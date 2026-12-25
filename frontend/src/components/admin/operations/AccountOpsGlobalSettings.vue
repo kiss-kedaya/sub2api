@@ -4,7 +4,10 @@
       <div class="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div class="min-w-0 flex-1 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <h4 class="text-xs font-semibold tracking-wide text-highlighted">{{ t('accountOps.globalSettings') }}</h4>
+            <div class="flex items-center gap-1.5">
+              <h4 class="text-xs font-semibold tracking-wide text-highlighted">{{ t('accountOps.globalSettings') }}</h4>
+              <HelpTooltip :content="t('accountOps.globalFailuresHint')" />
+            </div>
             <UBadge v-if="wasClamped" color="warning" variant="subtle" size="xs" data-testid="global-cooldown-clamped">
               {{ t('accountOps.cooldownClampedHint') }}
             </UBadge>
@@ -42,7 +45,7 @@
                 </button>
               </div>
             </div>
-            <div class="flex flex-wrap items-center gap-2.5">
+            <div class="flex items-center gap-1">
               <USwitch
                 v-model="draft.eta_enabled"
                 size="sm"
@@ -50,9 +53,9 @@
                 :label="t('accountOps.etaGlobalToggle')"
                 @update:model-value="dirty = true; etaDirty = true"
               />
+              <HelpTooltip :content="t('accountOps.etaGlobalHint')" />
             </div>
           </div>
-          <p class="text-xs leading-5 text-muted">{{ t('accountOps.etaGlobalHint') }}</p>
           <div class="flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-default/70 pt-3">
             <UCheckbox v-model="draft.balance_low" :label="t('accountOps.balance_low')" data-testid="global-balance-low" @update:model-value="dirty = true" />
             <UCheckbox v-model="draft.weekly_quota" :label="t('accountOps.weekly_quota')" data-testid="global-weekly-quota" @update:model-value="dirty = true" />
@@ -67,7 +70,6 @@
           :label="t(busy ? 'common.loading' : 'accountOps.saveGlobalSettings')"
         />
       </div>
-      <p class="text-xs leading-5 text-muted">{{ t('accountOps.globalFailuresHint') }}</p>
     </fieldset>
   </form>
 </template>
@@ -76,6 +78,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accountOpsMessages } from './accountOpsMessages'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { saveAccountOpsNotificationSettings } from '@/api/admin/accountOps'
 import type { AccountOpsConfig, AccountOpsNotificationSettings } from '@/api/admin/accountOps'
 import { extractApiErrorMessage } from '@/utils/apiError'

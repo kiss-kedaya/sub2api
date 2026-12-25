@@ -10,7 +10,16 @@
       </div>
       <div class="min-w-0 space-y-3">
         <div class="space-y-1">
-          <h2 class="text-base font-semibold">{{ t('keyRotationGate.title') }}</h2>
+          <div class="flex items-center gap-1.5">
+            <h2 class="text-base font-semibold">{{ t('keyRotationGate.title') }}</h2>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              width-class="w-72"
+              :content="t('keyRotationGate.hint')"
+              :aria-label="t('keyRotationGate.title')"
+            />
+          </div>
           <p class="text-sm leading-6">{{ t('keyRotationGate.description') }}</p>
         </div>
 
@@ -24,10 +33,6 @@
             <dd class="mt-0.5 tabular-nums">{{ pendingCount }}</dd>
           </div>
         </dl>
-
-        <p class="text-xs leading-5 text-amber-800 dark:text-amber-100/80">
-          {{ t('keyRotationGate.hint') }}
-        </p>
 
         <div class="flex flex-wrap items-center gap-2">
           <UButton
@@ -65,6 +70,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 
 import { keyRotationGateAPI, type KeyRotationGateStatus } from '@/api/keyRotationGate'
 import { KEY_ROTATION_REMEDIATION_PATH } from '@/api/keyRotationGateCodes'

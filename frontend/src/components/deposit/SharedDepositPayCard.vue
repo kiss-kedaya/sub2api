@@ -252,7 +252,7 @@
 
       <!-- High-Visibility 4-Point Anti-Mistake Warning Box -->
       <div
-        class="mt-4 rounded-2xl border-2 border-warning/45 bg-warning/[0.08] p-4 dark:border-amber-400/40 dark:bg-amber-500/[0.11]"
+        class="mt-3 rounded-2xl border-2 border-warning/45 bg-warning/[0.08] p-3 sm:mt-4 sm:p-4 dark:border-amber-400/40 dark:bg-amber-500/[0.11]"
         role="note"
         data-testid="shared-pay-warnings"
       >
@@ -260,7 +260,7 @@
           <UIcon name="i-kubai-triangle-alert" class="size-4.5 shrink-0 text-warning dark:text-amber-300" aria-hidden="true" />
           <span>{{ t('deposit.shared.warningTitle') }}</span>
         </div>
-        <ol class="mt-2.5 space-y-2 text-xs leading-relaxed text-amber-950/95 dark:text-amber-100/95 sm:text-[13px]">
+        <ol class="mt-2 space-y-1.5 text-xs leading-relaxed text-amber-950/95 dark:text-amber-100/95 sm:mt-2.5 sm:space-y-2 sm:text-[13px]">
           <li v-for="(text, idx) in warningPoints" :key="idx" class="flex items-start gap-2">
             <span class="mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-full bg-amber-600/20 text-[11px] font-bold text-amber-900 dark:bg-amber-300/20 dark:text-amber-200">{{ idx + 1 }}</span>
             <span :class="{ 'font-medium': idx === 0 }">{{ text }}</span>

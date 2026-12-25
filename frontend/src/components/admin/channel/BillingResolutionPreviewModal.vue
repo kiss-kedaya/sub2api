@@ -2,14 +2,12 @@
   <BaseDialog
     :show="show"
     :title="t('admin.channels.billingDiagnostics.previewTitle', 'Billing Resolution Preview')"
+    :help="t('admin.channels.billingDiagnostics.previewDescription', 'Simulate the full billing model resolution chain, effective unit pricing, and missing-price guard action without modifying any configuration.')"
+    help-width-class="w-72"
     width="extra-wide"
     @close="emit('close')"
   >
     <div class="space-y-5">
-      <p class="text-sm text-muted">
-        {{ t('admin.channels.billingDiagnostics.previewDescription', 'Simulate the full billing model resolution chain, effective unit pricing, and missing-price guard action without modifying any configuration.') }}
-      </p>
-
       <!-- Query Form -->
       <div class="rounded-xl border border-default bg-elevated/40 p-4">
         <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">

@@ -2,7 +2,8 @@
   <BaseDialog
     :show="show"
     :title="t('admin.usage.cleanup.title')"
-    :description="t('admin.usage.cleanup.subtitle')"
+    :help="t('admin.usage.cleanup.subtitle')"
+    help-width-class="w-72"
     width="wide"
     @close="handleClose"
   >

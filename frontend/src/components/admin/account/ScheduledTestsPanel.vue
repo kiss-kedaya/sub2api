@@ -7,10 +7,7 @@
   >
     <div class="space-y-4">
       <!-- Add Plan Button -->
-      <div class="flex items-center justify-between">
-        <p class="text-sm text-muted">
-          {{ t('admin.scheduledTests.title') }}
-        </p>
+      <div class="flex items-center justify-end">
         <UButton icon="i-kubai-plus" :label="t('admin.scheduledTests.addPlan')" @click="showAddForm = !showAddForm" />
       </div>
 
@@ -54,7 +51,7 @@
                 </div>
               </HelpTooltip>
             </label>
-            <UFormField :help="t('admin.scheduledTests.cronHelp')">
+            <UFormField>
               <UInput
                 v-model="newPlan.cron_expression"
                 class="w-full"
@@ -62,10 +59,12 @@
               />
             </UFormField>
           </div>
-          <div v-if="policyGroupSelectOptions.length > 1" class="sm:col-span-2">
-            <label class="mb-1 block text-xs font-medium text-muted">
-              {{ t('admin.scheduledTests.policyGroup') }}
-            </label>
+          <HintFormField
+            v-if="policyGroupSelectOptions.length > 1"
+            class="sm:col-span-2"
+            :label="t('admin.scheduledTests.policyGroup')"
+            :hint="t('admin.scheduledTests.policyGroupHint')"
+          >
             <Select
               v-model="newPlan.group_id"
               :options="policyGroupSelectOptions"
@@ -73,20 +72,16 @@
               :searchable="policyGroupSelectOptions.length > 6"
               data-testid="scheduled-test-create-policy-group"
             />
-            <p class="mt-1 text-xs text-muted">
-              {{ t('admin.scheduledTests.policyGroupHint') }}
-            </p>
-          </div>
+          </HintFormField>
           <ScheduledQualityConfig v-if="newPlan.quality_check_enabled" v-model:provider="newPlan.quality_provider" v-model:config="newPlan.quality_config" :model="newPlan.model_id" />
-          <div v-if="!newPlan.quality_check_enabled" class="sm:col-span-2">
-            <label class="mb-1 block text-xs font-medium text-muted">
-              {{ t('admin.scheduledTests.prompt') }}
-            </label>
+          <HintFormField
+            v-if="!newPlan.quality_check_enabled"
+            class="sm:col-span-2"
+            :label="t('admin.scheduledTests.prompt')"
+            :hint="t('admin.scheduledTests.promptHelp')"
+          >
             <UTextarea v-model="newPlan.prompt_text" :rows="4" class="w-full" :placeholder="t('admin.scheduledTests.promptPlaceholder')" />
-            <p class="mt-1 text-xs text-muted">
-              {{ t('admin.scheduledTests.promptHelp') }}
-            </p>
-          </div>
+          </HintFormField>
           <div>
             <label class="mb-1 flex items-center gap-1 text-xs font-medium text-muted">
               {{ t('admin.scheduledTests.maxResults') }}
@@ -120,25 +115,21 @@
             </label>
           </div>
           <div class="flex items-end">
-            <div>
+            <div class="flex items-center gap-1">
               <label class="flex items-center gap-2 text-sm text-toned">
                 <Toggle :model-value="isQualityMode(newPlan) ? true : newPlan.auto_recover" :disabled="isQualityMode(newPlan)" @update:model-value="newPlan.auto_recover = $event" />
                 {{ t('admin.scheduledTests.autoRecover') }}
               </label>
-              <p class="mt-0.5 text-xs text-muted">
-                {{ t(qualityHintKey(newPlan)) }}
-              </p>
+              <HelpTooltip trigger="auto" :content="t(qualityHintKey(newPlan))" :aria-label="t('admin.scheduledTests.autoRecover')" />
             </div>
           </div>
           <div class="flex items-end">
-            <div>
+            <div class="flex items-center gap-1">
               <label class="flex items-center gap-2 text-sm text-toned">
                 <Toggle v-model="newPlan.quality_check_enabled" />
                 {{ t('admin.scheduledTests.qualityCheck') }}
               </label>
-              <p class="mt-0.5 text-xs text-muted">
-                {{ t('admin.scheduledTests.qualityCheckHelp') }}
-              </p>
+              <HelpTooltip trigger="auto" :content="t('admin.scheduledTests.qualityCheckHelp')" :aria-label="t('admin.scheduledTests.qualityCheck')" />
             </div>
           </div>
         </div>
@@ -301,7 +292,7 @@
                     </div>
                   </HelpTooltip>
                 </label>
-                <UFormField :help="t('admin.scheduledTests.cronHelp')">
+                <UFormField>
                   <UInput
                     v-model="editForm.cron_expression"
                     class="w-full"
@@ -309,10 +300,12 @@
                   />
                 </UFormField>
               </div>
-              <div v-if="policyGroupSelectOptions.length > 1" class="sm:col-span-2">
-                <label class="mb-1 block text-xs font-medium text-muted">
-                  {{ t('admin.scheduledTests.policyGroup') }}
-                </label>
+              <HintFormField
+                v-if="policyGroupSelectOptions.length > 1"
+                class="sm:col-span-2"
+                :label="t('admin.scheduledTests.policyGroup')"
+                :hint="t('admin.scheduledTests.policyGroupHint')"
+              >
                 <Select
                   v-model="editForm.group_id"
                   :options="policyGroupSelectOptions"
@@ -320,20 +313,16 @@
                   :searchable="policyGroupSelectOptions.length > 6"
                   data-testid="scheduled-test-edit-policy-group"
                 />
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.scheduledTests.policyGroupHint') }}
-                </p>
-              </div>
+              </HintFormField>
               <ScheduledQualityConfig v-if="editForm.quality_check_enabled" v-model:provider="editForm.quality_provider" v-model:config="editForm.quality_config" :model="editForm.model_id" />
-              <div v-if="!editForm.quality_check_enabled" class="sm:col-span-2">
-                <label class="mb-1 block text-xs font-medium text-muted">
-                  {{ t('admin.scheduledTests.prompt') }}
-                </label>
+              <HintFormField
+                v-if="!editForm.quality_check_enabled"
+                class="sm:col-span-2"
+                :label="t('admin.scheduledTests.prompt')"
+                :hint="t('admin.scheduledTests.promptHelp')"
+              >
                 <UTextarea v-model="editForm.prompt_text" :rows="4" class="w-full" :placeholder="t('admin.scheduledTests.promptPlaceholder')" />
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.scheduledTests.promptHelp') }}
-                </p>
-              </div>
+              </HintFormField>
               <div>
                 <label class="mb-1 flex items-center gap-1 text-xs font-medium text-muted">
                   {{ t('admin.scheduledTests.maxResults') }}
@@ -367,25 +356,21 @@
                 </label>
               </div>
               <div class="flex items-end">
-                <div>
+                <div class="flex items-center gap-1">
                   <label class="flex items-center gap-2 text-sm text-toned">
                     <Toggle :model-value="isQualityMode(editForm) ? true : editForm.auto_recover" :disabled="isQualityMode(editForm)" @update:model-value="editForm.auto_recover = $event" />
                     {{ t('admin.scheduledTests.autoRecover') }}
                   </label>
-                  <p class="mt-0.5 text-xs text-muted">
-                    {{ t(qualityHintKey(editForm)) }}
-                  </p>
+                  <HelpTooltip trigger="auto" :content="t(qualityHintKey(editForm))" :aria-label="t('admin.scheduledTests.autoRecover')" />
                 </div>
               </div>
               <div class="flex items-end">
-                <div>
+                <div class="flex items-center gap-1">
                   <label class="flex items-center gap-2 text-sm text-toned">
                     <Toggle v-model="editForm.quality_check_enabled" />
                     {{ t('admin.scheduledTests.qualityCheck') }}
                   </label>
-                  <p class="mt-0.5 text-xs text-muted">
-                    {{ t('admin.scheduledTests.qualityCheckHelp') }}
-                  </p>
+                  <HelpTooltip trigger="auto" :content="t('admin.scheduledTests.qualityCheckHelp')" :aria-label="t('admin.scheduledTests.qualityCheck')" />
                 </div>
               </div>
             </div>
@@ -407,10 +392,12 @@
               {{ t('admin.scheduledTests.results') }}
             </div>
             <div v-if="plan.quality_check_enabled && plan.quality_provider === 'chanshui'" class="mb-3 rounded-lg bg-blue-50 p-3 text-xs text-blue-800 dark:bg-blue-900/20 dark:text-blue-200" data-testid="audit-progress" role="status">
-              <div class="font-medium">{{ t('admin.scheduledTests.chanshui') }} · {{ auditProgressLabel(plan) }}</div>
+              <div class="flex items-center gap-1 font-medium">
+                <span>{{ t('admin.scheduledTests.chanshui') }} · {{ auditProgressLabel(plan) }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.scheduledTests.auditHistoryHint')" :aria-label="t('admin.scheduledTests.chanshui')" />
+              </div>
               <div v-if="plan.active_audit?.id" class="mt-1 font-mono">{{ plan.active_audit.id }}</div>
               <div v-if="plan.next_run_at" class="mt-1">{{ t('admin.scheduledTests.nextRun') }}: {{ formatDateTime(plan.next_run_at) }}</div>
-              <p class="mt-1">{{ t('admin.scheduledTests.auditHistoryHint') }}</p>
             </div>
 
             <!-- Results Loading -->
@@ -567,6 +554,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import { Icon } from '@/components/icons'

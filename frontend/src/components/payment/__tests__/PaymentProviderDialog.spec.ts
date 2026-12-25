@@ -195,14 +195,17 @@ describe('PaymentProviderDialog payment guide', () => {
     ['alipay', 'admin.settings.payment.alipayGuideSummary'],
     ['wxpay', 'admin.settings.payment.wxpayGuideSummary'],
     ['airwallex', 'admin.settings.payment.airwallexGuideSummary'],
-  ])('shows the payment guide summary for %s', async (providerKey, summaryKey) => {
+  ])('shows the payment guide summary inside the guide tooltip for %s', async (providerKey, summaryKey) => {
     const wrapper = mountDialog()
 
     ;(wrapper.vm as unknown as { reset: (key: string) => void }).reset(providerKey)
     await nextTick()
 
-    expect(wrapper.text()).toContain(messages[summaryKey])
-    expect(wrapper.find('button[title="View payment guide"]').exists()).toBe(true)
+    const guideTrigger = wrapper.get('button[title="View payment guide"]')
+    await guideTrigger.trigger('click')
+    await nextTick()
+
+    expect(document.body.textContent).toContain(messages[summaryKey])
   })
 
   it('shows Airwallex webhook event and API version guidance with the webhook URL', async () => {
@@ -222,7 +225,11 @@ describe('PaymentProviderDialog payment guide', () => {
     await nextTick()
 
     expect(wrapper.text()).toContain(messages['admin.settings.payment.stripeWebhookHint'])
-    expect(wrapper.text()).toContain(`Use Stripe API version ${STRIPE_SDK_API_VERSION}.`)
+    expect(
+      wrapper
+        .findAllComponents({ name: 'HelpTooltip' })
+        .some(c => String(c.props('content') ?? '').includes(`Use Stripe API version ${STRIPE_SDK_API_VERSION}.`))
+    ).toBe(true)
     expect(wrapper.text()).toContain('/api/v1/payment/webhook/stripe')
   })
 

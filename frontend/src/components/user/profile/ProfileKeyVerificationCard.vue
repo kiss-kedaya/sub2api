@@ -3,13 +3,17 @@
     class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none"
     data-test="key-verification-card"
   >
-    <div class="border-b border-default px-5 py-4 sm:px-6">
+    <div class="flex items-center gap-1.5 border-b border-default px-5 py-4 sm:px-6">
       <h2 class="text-base font-semibold text-highlighted">
         {{ t('profile.keyVerification.title') }}
       </h2>
-      <p class="mt-1 text-sm text-muted">
-        {{ t('profile.keyVerification.description') }}
-      </p>
+      <HelpTooltip
+        trigger="auto"
+        side="bottom"
+        width-class="w-72"
+        :content="t('profile.keyVerification.description')"
+        :aria-label="t('profile.keyVerification.title')"
+      />
     </div>
 
     <div class="space-y-3 p-5 sm:p-6">
@@ -33,8 +37,8 @@
       </div>
 
       <template v-else-if="factors">
-        <div class="flex items-start justify-between gap-4">
-          <div class="min-w-0">
+        <div class="flex items-center justify-between gap-4">
+          <div class="flex min-w-0 items-center gap-1.5">
             <label
               for="key-verification-switch"
               class="text-sm font-medium text-highlighted"
@@ -42,9 +46,13 @@
             >
               {{ t('profile.keyVerification.switchLabel') }}
             </label>
-            <p id="key-verification-hint" class="mt-1 text-sm text-muted">
-              {{ t('profile.keyVerification.switchHint') }}
-            </p>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              width-class="w-72"
+              :content="t('profile.keyVerification.switchHint')"
+              :aria-label="t('profile.keyVerification.switchLabel')"
+            />
           </div>
           <USwitch
             id="key-verification-switch"
@@ -52,7 +60,7 @@
             :disabled="!configurable || saving"
             :loading="saving"
             size="xl"
-            aria-describedby="key-verification-hint key-verification-status"
+            aria-describedby="key-verification-status"
             data-test="key-verification-switch"
             @update:model-value="onToggle"
           />
@@ -75,10 +83,10 @@
     <BaseDialog
       :show="showVerify"
       :title="t('profile.keyVerification.verifyTitle')"
+      :description="t('profile.keyVerification.verifyHint')"
       @close="closeVerify"
     >
       <div class="space-y-3" data-test="key-verification-dialog">
-        <p class="text-sm text-muted">{{ t('profile.keyVerification.verifyHint') }}</p>
         <KeyFactorVerification
           ref="verificationRef"
           :factors="factors"
@@ -128,6 +136,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { keysAPI } from '@/api'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
 import { useAppStore } from '@/stores/app'
 import type { ApiKeyCreateVerificationMode, ApiKeyVerificationFactors, ApiKeyVerificationPayload } from '@/types'

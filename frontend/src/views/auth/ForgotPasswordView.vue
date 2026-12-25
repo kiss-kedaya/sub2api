@@ -4,7 +4,7 @@
       <!-- Title -->
       <div class="text-center">
         <div
-          class="mx-auto mb-3 inline-flex size-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-inset ring-primary/20"
+          class="mx-auto mb-3 hidden size-11 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-inset ring-primary/20 sm:inline-flex"
           aria-hidden="true"
         >
           <Icon name="mail" size="md" />
@@ -12,7 +12,7 @@
         <h2 class="auth-heading">
           {{ t('auth.forgotPasswordTitle') }}
         </h2>
-        <p class="auth-sub mt-1.5">
+        <p class="auth-sub mt-1">
           {{ t('auth.forgotPasswordHint') }}
         </p>
       </div>

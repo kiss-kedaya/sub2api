@@ -1,9 +1,10 @@
 <template>
   <div class="space-y-5">
     <div v-for="field in fields" :key="field.tier" class="space-y-2">
-      <UFormField
+      <HintFormField
         :label="field.label"
-        :description="field.hint"
+        :hint="field.hint"
+        hint-width-class="w-72"
         :error="field.errorText"
       >
         <UInput
@@ -20,7 +21,7 @@
           class="w-full"
           @update:model-value="setField(field.tier, $event)"
         />
-      </UFormField>
+      </HintFormField>
 
       <div
         class="flex flex-wrap items-center gap-2"
@@ -61,6 +62,7 @@
 // 校验、换算都在 groupsOpenAIFast.ts（纯函数）；这里只管渲染和把值回写给表单。
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
+import HintFormField from "@/components/common/HintFormField.vue";
 import { formatMultiplierCompact } from "@/utils/formatters";
 import {
   OPENAI_TIER_DEFAULT_MULTIPLIER,

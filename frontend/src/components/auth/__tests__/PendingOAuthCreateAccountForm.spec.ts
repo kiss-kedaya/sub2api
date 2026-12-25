@@ -168,10 +168,10 @@ describe('PendingOAuthCreateAccountForm', () => {
     expect(wrapper.find('[data-testid="wechat-create-account-verify-code"]').exists()).toBe(true)
     const sendButton = wrapper.find('[data-testid="wechat-create-account-send-code"]')
     expect(sendButton.exists()).toBe(true)
-    expect(wrapper.text()).toContain('auth.verificationCodeHint')
 
     await sendButton.trigger('click')
     await flushPromises()
+    expect(wrapper.text()).toContain('auth.codeSentSuccess')
     expect(sendPendingOAuthVerifyCode).toHaveBeenCalledTimes(1)
     expect(sendPendingOAuthVerifyCode.mock.calls[0]?.[0]).toMatchObject({ email: 'prefill@example.com' })
 
@@ -484,7 +484,7 @@ describe('PendingOAuthCreateAccountForm', () => {
       }
     })
     await flushPromises()
-    expect(wrapper.text()).toContain('auth.passwordHint')
+    expect(wrapper.get('[data-testid="linuxdo-create-account-password"]').attributes('placeholder')).toContain('auth.passwordHint')
 
     // 7 astral-plane code points have UTF-16 .length === 14, but only 7 Unicode code points (< 8).
     await wrapper.get('[data-testid="linuxdo-create-account-password"]').setValue('🔑🔑🔑🔑🔑🔑🔑')

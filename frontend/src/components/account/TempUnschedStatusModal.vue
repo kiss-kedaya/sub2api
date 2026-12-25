@@ -2,6 +2,7 @@
   <BaseDialog
     :show="show"
     :title="t('admin.accounts.tempUnschedulable.statusTitle')"
+    :help="isActive ? t('admin.accounts.recoverStateHint') : undefined"
     width="normal"
     @close="handleClose"
   >
@@ -15,10 +16,6 @@
       </div>
 
       <div v-else class="space-y-4">
-        <div class="rounded-md bg-success/10 px-3 py-2 text-sm text-success">
-          {{ t('admin.accounts.recoverStateHint') }}
-        </div>
-
         <div class="border-b border-default pb-3">
           <p class="text-xs text-muted">
             {{ t('admin.accounts.tempUnschedulable.accountName') }}

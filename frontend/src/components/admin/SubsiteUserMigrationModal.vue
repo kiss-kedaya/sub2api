@@ -3,7 +3,8 @@
     :show="show"
     width="wide"
     :title="subsite ? t('admin.subsites.migrationModal.title', { name: subsite.site_name }) : ''"
-    :description="t('admin.subsites.migrationModal.subtitle')"
+    :help="t('admin.subsites.migrationModal.subtitle')"
+    help-width-class="w-72"
     @close="handleClose"
   >
     <div v-if="subsite" class="space-y-4">

@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount, type VueWrapper } from '@vue/t
 import USwitch from '@nuxt/ui/components/Switch.vue'
 
 import type { ApiKeyVerificationFactors } from '@/types'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ProfileKeyVerificationCard from '../ProfileKeyVerificationCard.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -133,9 +134,9 @@ describe('ProfileKeyVerificationCard', () => {
     expect(label.attributes('for')).toBe(control.attributes('id'))
     expect(label.text()).toBe('profile.keyVerification.switchLabel')
     const described = (control.attributes('aria-describedby') ?? '').split(/\s+/)
-    expect(described).toContain('key-verification-hint')
     expect(described).toContain('key-verification-status')
-    expect(wrapper.get('#key-verification-hint').text()).toBe('profile.keyVerification.switchHint')
+    const tips = wrapper.findAllComponents(HelpTooltip).map(tip => String(tip.props('content') ?? ''))
+    expect(tips).toContain('profile.keyVerification.switchHint')
     expect(wrapper.get('#key-verification-status').attributes('role')).toBe('status')
   })
 

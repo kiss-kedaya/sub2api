@@ -59,7 +59,7 @@ export default {
       title: 'Isolated Neutral Wildcard Base Domains',
       description: 'Allow subsite owners to claim an instant <prefix>.<base_domain> subdomain with zero DNS setup, while keeping full support for binding custom CNAME domains later.',
       securityWarningTitle: 'Never use the main-site domain or any subdomain sharing its root',
-      securityWarningDesc: 'To prevent root-domain cookie leakage and cross-site reputation blast radius, the server strictly rejects any domain sharing the same registrable root (eTLD+1) as the main site, API host, or reserved domains. Point *.base-domain to your subsite edge node first.',
+      securityWarningDesc: 'Domains sharing the main-site/API eTLD+1 are rejected to prevent cookie leakage; use an isolated neutral domain with *.base-domain pointed to the edge node.',
       configuredBadge: '{count} Active',
       unconfiguredBadge: 'Disabled',
       baseDomainsLabel: 'Neutral Wildcard Base Domains (comma or newline separated, no *.)',

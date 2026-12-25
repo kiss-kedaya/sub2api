@@ -156,7 +156,10 @@
               <div class="flex flex-wrap items-baseline justify-between gap-2">
                 <div class="flex items-center gap-2">
                   <span class="font-mono text-xs text-muted">03</span>
-                  <h2 class="text-sm font-semibold text-highlighted">{{ t('deposit.shared.amountStepTitle') }}</h2>
+                  <h2 class="inline-flex items-center text-sm font-semibold text-highlighted">
+                    <span>{{ t('deposit.shared.amountStepTitle') }}</span>
+                    <HelpTooltip trigger="auto" width-class="w-72" :content="t('deposit.shared.uniqueDecimalNotice')" :aria-label="t('deposit.shared.amountStepTitle')" />
+                  </h2>
                 </div>
                 <span class="text-xs tabular-nums text-muted">
                   {{ t('deposit.shared.amountRangeHint', { min: sharedInfo.min_amount, max: sharedInfo.max_amount, token: selectedToken }) }}
@@ -218,7 +221,6 @@
               >
                 {{ creating ? t('deposit.shared.creatingOrder') : t('deposit.shared.createOrderCta', { token: selectedToken }) }}
               </UButton>
-              <p class="text-xs leading-relaxed text-muted">{{ t('deposit.shared.uniqueDecimalNotice') }}</p>
             </div>
           </template>
         </section>
@@ -226,14 +228,25 @@
 
       <!-- Unified Sidebar (adapts seamlessly between active order settlement and create preview) -->
       <aside class="space-y-4 rounded-2xl border border-default bg-default p-4 shadow-xs sm:p-5">
-        <div>
-          <h3 class="text-sm font-semibold text-highlighted">
-            {{ showingPayCard && activeOrder ? t('deposit.shared.orderGuideTitle') : t('deposit.shared.previewTitle') }}
-          </h3>
-          <p class="mt-0.5 text-xs text-muted">
-            {{ showingPayCard && activeOrder ? t('deposit.shared.orderGuideSubtitle') : t('deposit.creditDetailsHint') }}
-          </p>
-        </div>
+        <h3 class="inline-flex items-center text-sm font-semibold text-highlighted">
+          <span>{{ showingPayCard && activeOrder ? t('deposit.shared.orderGuideTitle') : t('deposit.shared.previewTitle') }}</span>
+          <HelpTooltip
+            trigger="auto"
+            width-class="w-72"
+            :aria-label="showingPayCard && activeOrder ? t('deposit.shared.orderGuideTitle') : t('deposit.shared.previewTitle')"
+          >
+            <template v-if="showingPayCard">
+              <span class="mb-1 block font-medium text-highlighted">{{ t('deposit.shared.autoCheckTitle') }}</span>
+              <span class="block">{{ t('deposit.shared.autoCheckHint') }}</span>
+            </template>
+            <ol v-else class="space-y-1.5 text-xs">
+              <li v-for="(key, idx) in GUIDE_STEP_KEYS" :key="key" class="flex gap-1.5">
+                <span class="font-semibold text-primary">{{ idx + 1 }}.</span>
+                <span>{{ t(key) }}</span>
+              </li>
+            </ol>
+          </HelpTooltip>
+        </h3>
 
         <div v-if="!showingPayCard" class="space-y-1.5 rounded-xl border border-primary/25 bg-primary/[0.05] p-3.5" data-testid="shared-credit-preview">
           <p class="text-xs text-muted">{{ t('deposit.shared.estimatedCredit') }}</p>
@@ -263,17 +276,6 @@
             <dd class="font-semibold tabular-nums" :class="row.valueClass ?? 'text-highlighted'">{{ row.value }}</dd>
           </div>
         </dl>
-
-        <div v-if="showingPayCard" class="space-y-1.5 rounded-xl border border-primary/25 bg-primary/[0.05] p-3.5 text-xs leading-relaxed">
-          <p class="font-semibold text-highlighted">{{ t('deposit.shared.autoCheckTitle') }}</p>
-          <p class="text-muted">{{ t('deposit.shared.autoCheckHint') }}</p>
-        </div>
-        <ol v-else class="space-y-2 rounded-xl border border-default bg-elevated/35 p-3.5 text-xs text-muted">
-          <li v-for="(key, idx) in GUIDE_STEP_KEYS" :key="key" class="flex gap-2">
-            <span class="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-bold text-primary">{{ idx + 1 }}</span>
-            <span>{{ t(key) }}</span>
-          </li>
-        </ol>
       </aside>
     </div>
 
@@ -290,6 +292,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SharedDepositPayCard from '@/components/deposit/SharedDepositPayCard.vue'
 import SharedDepositOrderList from '@/components/deposit/SharedDepositOrderList.vue'
 import {

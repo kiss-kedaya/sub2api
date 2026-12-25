@@ -34,7 +34,7 @@
               </UBadge>
               <slot name="badges" />
             </span>
-            <span v-if="description" class="mt-0.5 block text-xs leading-relaxed text-muted">{{ description }}</span>
+            <span v-if="description" class="mt-0.5 block line-clamp-1 text-xs leading-relaxed text-muted" :title="description">{{ description }}</span>
           </span>
         </span>
         <UIcon

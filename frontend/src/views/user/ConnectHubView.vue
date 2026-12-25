@@ -198,9 +198,6 @@
             <h2 class="text-[17px] font-semibold tracking-[-0.015em] text-highlighted">
               {{ t('connectHub.magpie.agentsSectionTitle') }}
             </h2>
-            <p class="mt-1 text-[13.5px] leading-6 text-muted">
-              {{ t('connectHub.magpie.agentsSectionDesc') }}
-            </p>
           </div>
           <ConnectAgentGrid :items="agentCards" preferred-tool="magpie" />
         </section>
@@ -342,9 +339,6 @@
             <h2 class="text-[17px] font-semibold tracking-[-0.015em] text-highlighted">
               {{ t('connectHub.ccSwitch.selectAgentTitle') }}
             </h2>
-            <p class="mt-1 text-[13.5px] leading-6 text-muted">
-              {{ t('connectHub.ccSwitch.selectAgentDesc') }}
-            </p>
           </div>
           <ConnectAgentGrid :items="agentCards" preferred-tool="cc-switch" />
         </section>
@@ -419,9 +413,6 @@
                 <h2 class="text-[16px] font-semibold text-highlighted">
                   {{ t('connectHub.agent.step1Title', { name: activeVariantLabel }) }}
                 </h2>
-                <p class="mt-1 text-[13.5px] leading-6 text-muted">
-                  {{ t('connectHub.agent.step1Desc') }}
-                </p>
               </div>
 
               <div class="overflow-hidden rounded-2xl border border-default bg-default shadow-(--app-shadow-card)">

@@ -114,4 +114,25 @@ describe('HintFormField', () => {
 
     wrapper.unmount()
   })
+
+  it('renders #label-extra beside the label while keeping the HelpTooltip trigger intact', async () => {
+    const wrapper = mount(HintFormField, {
+      attachTo: document.body,
+      props: { label: 'admin.label', hint: 'admin.hint' },
+      slots: {
+        'label-extra': '<span data-test="optional-tag">(Optional)</span>',
+        default: '<input data-test="field" />',
+      },
+    })
+
+    expect(wrapper.text()).toContain('admin.label')
+    expect(wrapper.get('[data-test="optional-tag"]').text()).toBe('(Optional)')
+    expect(wrapper.find('[data-hint-trigger]').exists()).toBe(true)
+
+    await trigger(wrapper).trigger('click')
+    await flushPromises()
+    expect(bubbleText()).toContain('admin.hint')
+
+    wrapper.unmount()
+  })
 })

@@ -9,12 +9,6 @@
     @close="handleClose"
   >
     <div class="space-y-4">
-      <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-error/10">
-        <svg class="h-6 w-6 text-error" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-        </svg>
-      </div>
-
       <!-- Loading verification method -->
       <div v-if="methodLoading" class="flex items-center justify-center py-8">
         <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500"></div>
@@ -38,7 +32,16 @@
         </fieldset>
 
         <div v-if="usesServerAuthorization">
-          <label for="disable-server-authorization-code" class="input-label">{{ t('profile.totp.serverAuthorizationCode') }}</label>
+          <div class="mb-1.5 flex items-center gap-1">
+            <label for="disable-server-authorization-code" class="input-label mb-0">{{ t('profile.totp.serverAuthorizationCode') }}</label>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              width-class="w-72"
+              :content="t('profile.totp.disableServerAuthorizationHint')"
+              :aria-label="t('profile.totp.serverAuthorizationCode')"
+            />
+          </div>
           <UInput
             id="disable-server-authorization-code"
             v-model="form.serverAuthorizationCode"
@@ -51,9 +54,7 @@
             class="w-full"
             required
             :disabled="loading"
-            aria-describedby="disable-server-authorization-hint"
           />
-          <p id="disable-server-authorization-hint" class="mt-2 text-sm text-muted">{{ t('profile.totp.disableServerAuthorizationHint') }}</p>
         </div>
 
         <div v-else>
@@ -63,13 +64,11 @@
             ref="codeInput"
             v-model="form.totpCode"
             :label="t('profile.totp.authenticatorCode')"
-            aria-describedby="disable-totp-hint"
             data-testid="totp-disable-code"
             required
             :disabled="loading || methodLoading"
             @complete="handleDisable"
           />
-          <p id="disable-totp-hint" class="mt-2 text-sm text-muted">{{ t('profile.totp.disableTotpHint') }}</p>
         </div>
       </form>
     </div>
@@ -103,6 +102,7 @@ import { totpAPI } from '@/api'
 import type { TotpDisableRequest } from '@/types'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
 
 const emit = defineEmits<{

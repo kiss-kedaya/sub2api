@@ -2,19 +2,15 @@
   <BaseDialog
     :show="show"
     :title="t('admin.accounts.dataImportTitle')"
+    :help="t('admin.accounts.dataImportHint')"
     width="normal"
     close-on-click-outside
     @close="handleClose"
   >
     <form id="import-data-form" class="space-y-4" @submit.prevent="handleImport">
-      <div class="text-sm text-gray-600 dark:text-dark-300">
-        {{ t('admin.accounts.dataImportHint') }}
-      </div>
-      <div
-        class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-600 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-400"
-      >
+      <p class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">
         {{ t('admin.accounts.dataImportWarning') }}
-      </div>
+      </p>
 
       <div>
         <label class="input-label">{{ t('admin.accounts.dataImportFile') }}</label>

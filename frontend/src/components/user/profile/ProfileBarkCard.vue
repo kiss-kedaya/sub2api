@@ -1,14 +1,18 @@
 <template>
   <div class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none">
-    <div class="border-b border-default px-5 py-4 sm:px-6">
+    <div class="flex items-center gap-1.5 border-b border-default px-5 py-4 sm:px-6">
       <h2 class="text-base font-semibold text-highlighted">
         {{ title || t('profile.bark.title') }}
       </h2>
-      <p class="mt-1 text-sm text-muted">
-        {{ description || t('profile.bark.description') }}
-      </p>
+      <HelpTooltip
+        trigger="auto"
+        side="bottom"
+        width-class="w-72"
+        :content="`${description || t('profile.bark.description')} ${t('profile.bark.changeVerificationHint')}`"
+        :aria-label="title || t('profile.bark.title')"
+      />
     </div>
-    <div class="space-y-6 p-5 sm:p-6">
+    <div class="space-y-5 p-5 sm:p-6">
       <div v-if="loadError" role="alert" class="text-sm text-red-600 dark:text-red-400">
         <p>{{ loadError }}</p>
         <UButton
@@ -25,7 +29,6 @@
           {{ t('common.refresh') }}
         </UButton>
       </div>
-      <p class="text-sm text-muted">{{ t('profile.bark.changeVerificationHint') }}</p>
       <div class="flex items-center gap-2 text-sm">
         <span
           class="inline-block h-2 w-2 rounded-full"
@@ -37,7 +40,16 @@
       </div>
 
       <div>
-        <label for="bark-device-key" class="input-label">{{ t('profile.bark.deviceKey') }}</label>
+        <div class="mb-1.5 flex items-center gap-1">
+          <label for="bark-device-key" class="input-label mb-0">{{ t('profile.bark.deviceKey') }}</label>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            width-class="w-72"
+            :content="t(status.configured ? 'profile.bark.keepKeyHint' : 'profile.bark.deviceKeyHint')"
+            :aria-label="t('profile.bark.deviceKey')"
+          />
+        </div>
         <UInput
           id="bark-device-key"
           v-model="deviceKey"
@@ -48,7 +60,6 @@
           class="w-full"
           :placeholder="t('profile.bark.deviceKeyPlaceholder')"
         />
-        <p class="mt-1 text-xs text-dimmed">{{ t(status.configured ? 'profile.bark.keepKeyHint' : 'profile.bark.deviceKeyHint') }}</p>
       </div>
 
       <div class="flex items-center justify-between">
@@ -93,6 +104,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAppStore } from '@/stores/app'
 import { userAPI, type BarkSettings } from '@/api/user'
 import { extractApiErrorMessage } from '@/utils/apiError'

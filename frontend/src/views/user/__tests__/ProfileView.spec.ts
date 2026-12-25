@@ -381,7 +381,7 @@ describe('ProfileView', () => {
     expect(wrapper.find('[data-testid="profile-bark-card"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="profile-webhook-channels"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="profile-passkey-card"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="two-factor-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="two-factor-banner"]').exists()).toBe(false)
   })
 
   it('keeps notifications tab visible when Feishu or WeCom is enabled while Bark and balance notify are disabled', async () => {

@@ -6,9 +6,18 @@
     >
       <div class="border-b border-default px-5 py-4 sm:px-6">
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="text-base font-semibold text-highlighted">
-            {{ channelTitle(channel) }}
-          </h2>
+          <div class="flex items-center gap-1.5">
+            <h2 class="text-base font-semibold text-highlighted">
+              {{ channelTitle(channel) }}
+            </h2>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              width-class="w-72"
+              :content="channelDescription(channel)"
+              :aria-label="channelTitle(channel)"
+            />
+          </div>
           <div class="flex items-center gap-2 text-xs">
             <span
               class="inline-block h-2 w-2 shrink-0 rounded-full"
@@ -19,9 +28,6 @@
             </span>
           </div>
         </div>
-        <p class="mt-1 text-sm text-muted">
-          {{ channelDescription(channel) }}
-        </p>
       </div>
 
       <div class="space-y-5 p-5 sm:p-6">
@@ -43,9 +49,18 @@
         </div>
 
         <div>
-          <label :for="`webhook-url-${channel}`" class="input-label">
-            {{ t('profile.webhookChannels.webhookUrl') }}
-          </label>
+          <div class="mb-1.5 flex items-center gap-1">
+            <label :for="`webhook-url-${channel}`" class="input-label mb-0">
+              {{ t('profile.webhookChannels.webhookUrl') }}
+            </label>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              width-class="w-72"
+              :content="channels[channel].configured ? t('profile.webhookChannels.keepUrlHint') : channelUrlHint(channel)"
+              :aria-label="t('profile.webhookChannels.webhookUrl')"
+            />
+          </div>
           <UInput
             :id="`webhook-url-${channel}`"
             v-model="drafts[channel].url"
@@ -57,16 +72,22 @@
             :placeholder="channelUrlPlaceholder(channel)"
             :data-test="`webhook-url-${channel}`"
           />
-          <p class="mt-1 text-xs leading-5 text-dimmed">
-            {{ channels[channel].configured ? t('profile.webhookChannels.keepUrlHint') : channelUrlHint(channel) }}
-          </p>
         </div>
 
         <div v-if="channel === 'feishu'" class="space-y-2.5">
           <div>
-            <label for="webhook-secret-feishu" class="input-label">
-              {{ t('profile.webhookChannels.signingSecret') }}
-            </label>
+            <div class="mb-1.5 flex items-center gap-1">
+              <label for="webhook-secret-feishu" class="input-label mb-0">
+                {{ t('profile.webhookChannels.signingSecret') }}
+              </label>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-72"
+                :content="t('profile.webhookChannels.signingSecretHint')"
+                :aria-label="t('profile.webhookChannels.signingSecret')"
+              />
+            </div>
             <UInput
               id="webhook-secret-feishu"
               v-model="drafts.feishu.secret"
@@ -80,9 +101,6 @@
                 : t('profile.webhookChannels.signingSecretPlaceholder')"
               data-test="webhook-secret-feishu"
             />
-            <p class="mt-1 text-xs leading-5 text-dimmed">
-              {{ t('profile.webhookChannels.signingSecretHint') }}
-            </p>
           </div>
           <UCheckbox
             v-if="channels.feishu.secret_configured && !drafts.feishu.url.trim()"
@@ -159,6 +177,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAppStore } from '@/stores/app'
 import {
   userAPI,

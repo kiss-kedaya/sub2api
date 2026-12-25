@@ -2,15 +2,13 @@
   <BaseDialog
     :show="show"
     :title="t('admin.errorPassthrough.title')"
+    :help="t('admin.errorPassthrough.description')"
+    help-width-class="w-72"
     width="extra-wide"
     @close="$emit('close')"
   >
     <div class="space-y-4">
-      <!-- Toolbar: short description + create -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <p class="text-sm text-muted">
-          {{ t('admin.errorPassthrough.description') }}
-        </p>
+      <div class="flex justify-end">
         <UButton icon="i-kubai-plus" :label="t('admin.errorPassthrough.createRule')" @click="showCreateModal = true" />
       </div>
 
@@ -182,9 +180,9 @@
               :placeholder="t('admin.errorPassthrough.form.namePlaceholder')"
             />
           </UFormField>
-          <UFormField :label="t('admin.errorPassthrough.form.priority')" :help="t('admin.errorPassthrough.form.priorityHint')">
+          <HintFormField :label="t('admin.errorPassthrough.form.priority')" :hint="t('admin.errorPassthrough.form.priorityHint')">
             <UInput v-model.number="form.priority" type="number" min="0" class="w-full" />
-          </UFormField>
+          </HintFormField>
         </div>
 
         <UFormField :label="t('admin.errorPassthrough.form.description')">
@@ -199,30 +197,30 @@
         <USeparator :label="t('admin.errorPassthrough.form.matchConditions')" :ui="{ label: 'text-xs font-medium text-muted' }" />
 
         <div class="grid gap-4 sm:grid-cols-2">
-          <UFormField :label="t('admin.errorPassthrough.form.errorCodes')" :help="t('admin.errorPassthrough.form.errorCodesHint')">
+          <HintFormField :label="t('admin.errorPassthrough.form.errorCodes')" :hint="t('admin.errorPassthrough.form.errorCodesHint')">
             <UInput
               v-model="errorCodesInput"
               class="w-full"
               :placeholder="t('admin.errorPassthrough.form.errorCodesPlaceholder')"
             />
-          </UFormField>
-          <UFormField :label="t('admin.errorPassthrough.form.keywords')" :help="t('admin.errorPassthrough.form.keywordsHint')">
+          </HintFormField>
+          <HintFormField :label="t('admin.errorPassthrough.form.keywords')" :hint="t('admin.errorPassthrough.form.keywordsHint')">
             <UTextarea
               v-model="keywordsInput"
               :rows="2"
               class="w-full font-mono"
               :placeholder="t('admin.errorPassthrough.form.keywordsPlaceholder')"
             />
-          </UFormField>
+          </HintFormField>
         </div>
 
         <UFormField :label="t('admin.errorPassthrough.form.matchMode')">
           <URadioGroup v-model="form.match_mode" :items="matchModeOptions" />
         </UFormField>
 
-        <UFormField :label="t('admin.errorPassthrough.form.platforms')" :help="t('admin.errorPassthrough.form.platformsHint')">
+        <HintFormField :label="t('admin.errorPassthrough.form.platforms')" :hint="t('admin.errorPassthrough.form.platformsHint')">
           <UCheckboxGroup v-model="form.platforms" :items="platformItems" orientation="horizontal" :ui="{ fieldset: 'flex-wrap gap-x-4 gap-y-2' }" />
-        </UFormField>
+        </HintFormField>
 
         <USeparator :label="t('admin.errorPassthrough.form.responseBehavior')" :ui="{ label: 'text-xs font-medium text-muted' }" />
 
@@ -248,11 +246,13 @@
 
         <USeparator />
 
-        <UCheckbox
-          v-model="form.skip_monitoring"
-          :label="t('admin.errorPassthrough.form.skipMonitoring')"
-          :description="t('admin.errorPassthrough.form.skipMonitoringHint')"
-        />
+        <div class="flex items-center gap-1">
+          <UCheckbox
+            v-model="form.skip_monitoring"
+            :label="t('admin.errorPassthrough.form.skipMonitoring')"
+          />
+          <HelpTooltip :content="t('admin.errorPassthrough.form.skipMonitoringHint')" />
+        </div>
         <UCheckbox v-model="form.enabled" :label="t('admin.errorPassthrough.form.enabled')" />
       </UForm>
 
@@ -290,6 +290,8 @@ import { adminAPI } from '@/api/admin'
 import type { ErrorPassthroughRule } from '@/api/admin/errorPassthrough'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import type { TableColumn } from '@nuxt/ui'
 
 const props = defineProps<{

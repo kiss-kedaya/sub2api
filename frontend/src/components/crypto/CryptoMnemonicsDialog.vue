@@ -1,25 +1,32 @@
 <template>
-  <BaseDialog :show="show" :title="t('admin.crypto.mnemonicsTitle')" width="wide" @close="close">
+  <BaseDialog
+    :show="show"
+    :title="t('admin.crypto.mnemonicsTitle')"
+    :help="hasMnemonics ? t('admin.crypto.mnemonicsResultHint') : undefined"
+    help-width-class="w-72"
+    width="wide"
+    @close="close"
+  >
     <div class="crypto-mnemonics text-sm">
       <Transition name="mnemonic-panel" mode="out-in">
-        <div v-if="!hasMnemonics" key="request" class="crypto-mnemonics__intro space-y-4">
+        <div v-if="!hasMnemonics" key="request" class="crypto-mnemonics__intro space-y-3">
           <UAlert v-if="expiredNotice" role="status" class="crypto-mnemonics__expired" color="success" variant="subtle" icon="i-kubai-circle-check" :title="t('admin.crypto.mnemonicsExpired')" />
           <UAlert color="warning" variant="subtle" icon="i-kubai-lock" :title="t('admin.crypto.mnemonicsSensitive')" :description="t('admin.crypto.mnemonicsWarning')" />
 
-          <div class="crypto-mnemonics__risk-map grid gap-4 sm:grid-cols-2" role="group" :aria-label="t('admin.crypto.mnemonicsScope')">
-            <div class="flex gap-3">
+          <div class="crypto-mnemonics__risk-map grid gap-2.5 sm:grid-cols-2" role="group" :aria-label="t('admin.crypto.mnemonicsScope')">
+            <div class="flex items-center gap-2.5">
               <UBadge color="warning" variant="outline" class="h-6 shrink-0 font-mono">01</UBadge>
-              <div class="min-w-0">
-                <strong class="block font-medium text-highlighted">{{ t('admin.crypto.mnemonicsAllUsers') }}</strong>
-                <p class="mt-1 text-xs leading-relaxed text-muted">{{ t('admin.crypto.mnemonicsDepositWarning') }}</p>
-              </div>
+              <strong class="inline-flex min-w-0 items-center font-medium text-highlighted">
+                <span>{{ t('admin.crypto.mnemonicsAllUsers') }}</span>
+                <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.mnemonicsDepositWarning')" :aria-label="t('admin.crypto.mnemonicsAllUsers')" />
+              </strong>
             </div>
-            <div class="flex gap-3">
+            <div class="flex items-center gap-2.5">
               <UBadge color="neutral" variant="outline" class="h-6 shrink-0 font-mono">02</UBadge>
-              <div class="min-w-0">
-                <strong class="block font-medium text-highlighted">{{ t('admin.crypto.mnemonicsGasOnly') }}</strong>
-                <p class="mt-1 text-xs leading-relaxed text-muted">{{ t('admin.crypto.mnemonicsHotWarning') }}</p>
-              </div>
+              <strong class="inline-flex min-w-0 items-center font-medium text-highlighted">
+                <span>{{ t('admin.crypto.mnemonicsGasOnly') }}</span>
+                <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.mnemonicsHotWarning')" :aria-label="t('admin.crypto.mnemonicsGasOnly')" />
+              </strong>
             </div>
           </div>
 
@@ -30,28 +37,27 @@
           </form>
         </div>
 
-        <div v-else key="results" class="crypto-mnemonics__results space-y-4" aria-live="off">
+        <div v-else key="results" class="crypto-mnemonics__results space-y-3" aria-live="off">
           <div class="crypto-mnemonics__session flex items-center gap-3 text-xs text-muted tabular-nums" role="timer" aria-live="off">
             <UIcon name="i-kubai-shield-check" class="size-4 shrink-0" />
             <span>{{ t('admin.crypto.mnemonicsAutoClear', { seconds: remainingSeconds }) }}</span>
             <UProgress :model-value="remainingSeconds" :max="DISPLAY_SECONDS" size="xs" class="w-20 shrink-0" aria-hidden="true" />
           </div>
-          <p class="text-xs leading-relaxed text-muted">{{ t('admin.crypto.mnemonicsResultHint') }}</p>
 
           <section
             v-for="(seed, seedIndex) in seeds"
             :key="seed.kind"
-            class="crypto-mnemonics__seed space-y-3 rounded-lg p-4 ring ring-default"
+            class="crypto-mnemonics__seed space-y-3 rounded-lg p-3.5 ring ring-default"
             :class="[`crypto-mnemonics__seed--${seed.kind}`, { 'crypto-mnemonics__seed--revealed': seed.visible }]"
             :aria-labelledby="`crypto-${seed.kind}-seed-title`"
           >
             <div class="flex items-start justify-between gap-3 max-sm:flex-col">
-              <div class="flex min-w-0 items-start gap-3">
+              <div class="flex min-w-0 items-center gap-2.5">
                 <UBadge :color="seed.kind === 'deposit' ? 'warning' : 'neutral'" variant="outline" class="h-6 shrink-0 font-mono">{{ String(seedIndex + 1).padStart(2, '0') }}</UBadge>
-                <div class="min-w-0">
-                  <h4 :id="`crypto-${seed.kind}-seed-title`" class="font-semibold text-highlighted">{{ t(seed.title) }}</h4>
-                  <p class="mt-1 text-xs leading-relaxed text-muted">{{ t(seed.warning) }}</p>
-                </div>
+                <h4 :id="`crypto-${seed.kind}-seed-title`" class="inline-flex min-w-0 items-center font-semibold text-highlighted">
+                  <span>{{ t(seed.title) }}</span>
+                  <HelpTooltip trigger="auto" width-class="w-72" :content="t(seed.warning)" :aria-label="t(seed.title)" />
+                </h4>
               </div>
               <UBadge :color="seed.kind === 'deposit' ? 'warning' : 'neutral'" variant="subtle" class="shrink-0">{{ t(seed.kindLabel) }}</UBadge>
             </div>
@@ -139,6 +145,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import CryptoSecurityDialog from './CryptoSecurityDialog.vue'
 import { exportWalletMnemonics, reportWalletOperationIntent } from '@/api/admin/crypto'
 import { extractApiErrorMessage } from '@/utils/apiError'

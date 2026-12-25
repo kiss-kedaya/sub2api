@@ -1,28 +1,21 @@
 <template>
   <div class="space-y-5" data-testid="subsite-panel-bonus-codes">
-    <UAlert
-      color="info"
-      variant="subtle"
-      icon="i-kubai-shield-check"
-      :title="t('subsiteAdmin.finance.bonusCodes.zeroCostBadge')"
-      :description="t('subsiteAdmin.finance.bonusCodes.isolationNote')"
-    />
-
     <div class="surface-card overflow-hidden">
       <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div class="space-y-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <h3 class="text-base font-semibold text-highlighted">
-                {{ t('subsiteAdmin.finance.bonusCodes.title') }}
-              </h3>
-              <UBadge color="success" variant="subtle" size="xs">
-                {{ t('subsiteAdmin.finance.bonusCodes.zeroCostBadge') }}
-              </UBadge>
-            </div>
-            <p class="text-xs leading-5 text-muted">
-              {{ t('subsiteAdmin.finance.bonusCodes.description') }}
-            </p>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-base font-semibold text-highlighted">
+              {{ t('subsiteAdmin.finance.bonusCodes.title') }}
+            </h3>
+            <UBadge color="success" variant="subtle" size="xs">
+              {{ t('subsiteAdmin.finance.bonusCodes.zeroCostBadge') }}
+            </UBadge>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.finance.bonusCodes.isolationNote')"
+              width-class="w-72"
+            />
           </div>
           <UButton
             color="primary"
@@ -212,16 +205,7 @@
       :title="t('subsiteAdmin.finance.bonusCodes.createTitle')"
       @close="createOpen = false"
     >
-      <form id="subsite-bonus-codes-form" class="space-y-4" @submit.prevent="handleCreate">
-        <UAlert
-          color="success"
-          variant="subtle"
-          icon="i-kubai-sparkles"
-          :description="t('subsiteAdmin.finance.bonusCodes.ownerCostPreview', {
-            count: form.count || 0,
-            value: formatSubsiteUsd(form.value || 0),
-          })"
-        />
+      <form id="subsite-bonus-codes-form" class="space-y-3" @submit.prevent="handleCreate">
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('subsiteAdmin.finance.bonusCodes.valueLabel')" required>
             <UInput
@@ -264,6 +248,18 @@
             :placeholder="t('subsiteAdmin.finance.bonusCodes.notesPlaceholder')"
           />
         </UFormField>
+        <div
+          class="flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+          data-testid="bonus-code-cost-preview"
+        >
+          <UIcon name="i-kubai-sparkles" class="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {{ t('subsiteAdmin.finance.bonusCodes.ownerCostPreview', {
+              count: form.count || 0,
+              value: formatSubsiteUsd(form.value || 0),
+            }) }}
+          </span>
+        </div>
       </form>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -312,6 +308,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'

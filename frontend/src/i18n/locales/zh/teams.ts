@@ -180,7 +180,7 @@ export default {
     createAction: '邀请成员',
     createDialogTitle: '发起团队邀请',
     createdTitle: '邀请已生成',
-    createdOnceHint: '请立即复制分享该邀请链接；出于安全原因，关闭弹窗后将无法再次查看完整令牌。',
+    createdOnceHint: '请立即复制邀请链接，关闭后无法再次查看完整令牌。',
     shareLinkLabel: '邀请链接',
     tokenLabel: '邀请令牌',
     typeLabel: '邀请方式',

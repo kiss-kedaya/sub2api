@@ -8,7 +8,13 @@
       <UAlert v-if="notice" role="status" color="success" variant="subtle" :title="notice" />
       <UAlert v-if="draft?.ramp_suspended" role="alert" color="warning" variant="subtle" :title="t('opsAutomation.rampSuspended')" />
       <form v-if="draft" class="space-y-4" @submit.prevent="save">
-        <UPageCard :title="t('opsAutomation.oauth')" :description="t('opsAutomation.oauthHint')" variant="outline" :ui="{ root: 'min-w-0 overflow-hidden', container: 'min-w-0', wrapper: 'min-w-0 w-full items-stretch', body: 'w-full min-w-0', description: 'whitespace-normal break-words' }">
+        <UPageCard variant="outline" :ui="{ root: 'min-w-0 overflow-hidden', container: 'min-w-0', wrapper: 'min-w-0 w-full items-stretch', body: 'w-full min-w-0' }">
+          <template #title>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('opsAutomation.oauth') }}</span>
+              <HelpTooltip :content="t('opsAutomation.oauthHint')" width-class="w-72" />
+            </span>
+          </template>
           <UTable :data="draft.oauth" :columns="oauthColumns" :ui="{ root: 'max-w-full overflow-x-auto', base: 'min-w-[760px]' }">
             <template #enabled-cell="{ row }"><USwitch v-model="row.original.enabled" :aria-label="`${row.original.platform} ${t('opsAutomation.enabled')}`" /></template>
             <template #concurrency-cell="{ row }"><UInput v-model.number="row.original.concurrency" type="number" min="1" max="10000" class="w-24" :aria-label="t('opsAutomation.concurrency')" /></template>
@@ -86,6 +92,7 @@ import type { TableColumn } from '@nuxt/ui'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
 import * as groupsApi from '@/api/admin/groups'
 import type { AdminGroup } from '@/types'

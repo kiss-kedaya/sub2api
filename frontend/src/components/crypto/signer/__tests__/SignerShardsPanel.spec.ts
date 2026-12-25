@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SignerShardsPanel from '../SignerShardsPanel.vue'
 
 const api = vi.hoisted(() => ({ status: vi.fn(), notice: vi.fn() }))
@@ -175,7 +176,11 @@ describe('signer shards settings panel', () => {
 
     await wrapper.get('[data-testid="signer-advanced-toggle"]').trigger('click')
     expect(wrapper.get('[data-testid="signer-commitment"]').text()).toContain('Y29tbWl0')
-    expect(wrapper.text()).toContain('admin.crypto.signer.commitmentHint')
+    expect(
+      wrapper
+        .findAllComponents(HelpTooltip)
+        .some(c => c.props('content') === 'admin.crypto.signer.commitmentHint')
+    ).toBe(true)
 
     await wrapper.get('[data-testid="signer-advanced-toggle"]').trigger('click')
     expect(wrapper.find('[data-testid="signer-commitment"]').exists()).toBe(false)

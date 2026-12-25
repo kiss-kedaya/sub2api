@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import ProfileBarkCard from '../ProfileBarkCard.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), getTotpStatus: vi.fn(), showSuccess: vi.fn(), showError: vi.fn() }))
 vi.mock('@/api/client', () => ({ apiClient: mocks }))
@@ -35,10 +36,11 @@ describe('shared Bark configuration card', () => {
     const wrapper = render({ title: 'Wallet security', description: 'Primary operator only' })
     await flushPromises()
     expect(wrapper.get('h2').text()).toBe('Wallet security')
-    expect(wrapper.text()).toContain('Primary operator only')
+    const tips = wrapper.findAllComponents(HelpTooltip).map(tip => String(tip.props('content') ?? ''))
+    expect(tips.some(text => text.includes('Primary operator only'))).toBe(true)
     expect(wrapper.get('#bark-device-key').attributes()).toMatchObject({ type: 'password', autocomplete: 'off', spellcheck: 'false' })
     expect((wrapper.get('#bark-device-key').element as HTMLInputElement).value).toBe('')
-    expect(wrapper.text()).toContain('profile.bark.keepKeyHint')
+    expect(tips.some(text => text.includes('profile.bark.keepKeyHint'))).toBe(true)
     expect(mocks.get).toHaveBeenCalledWith('/user/bark')
   })
 

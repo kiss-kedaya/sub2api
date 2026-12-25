@@ -82,12 +82,14 @@ const safeT = tryUseI18nT()
 const props = withDefaults(defineProps<{
   content?: string
   trigger?: 'hover' | 'click' | 'auto'
+  side?: 'top' | 'bottom' | 'left' | 'right'
   widthClass?: string
   ariaLabel?: string
   openDelay?: number
   closeDelay?: number
 }>(), {
   trigger: 'auto',
+  side: 'top',
   widthClass: 'w-64',
   ariaLabel: undefined,
   openDelay: 300,
@@ -316,8 +318,8 @@ function onOpenChange(open: boolean) {
   if (!open) closeTooltip()
 }
 
-const popoverContent = {
-  side: 'top' as const,
+const popoverContent = computed(() => ({
+  side: props.side,
   align: 'center' as const,
   sideOffset: 8,
   // Keeps the bubble inside the viewport on a 390px phone instead of running off the edge.
@@ -336,7 +338,7 @@ const popoverContent = {
   onFocusOutside: (event: CustomEvent<{ originalEvent: FocusEvent }>) => {
     if (isInside(triggerRef.value, event.detail?.originalEvent?.target ?? null)) event.preventDefault()
   },
-}
+}))
 
 onBeforeUnmount(() => {
   clearTimers()
@@ -391,7 +393,7 @@ onBeforeUnmount(() => {
           ref="tooltip"
           role="tooltip"
           :class="[
-            'relative select-text p-3 text-xs leading-relaxed text-default before:absolute before:inset-x-0 before:top-full before:h-3 after:absolute after:inset-x-0 after:bottom-full after:h-3',
+            'relative max-w-full select-text p-3 text-xs leading-relaxed text-default before:absolute before:inset-x-0 before:top-full before:h-3 after:absolute after:inset-x-0 after:bottom-full after:h-3',
             props.trigger === 'click' && 'pr-8',
             props.widthClass,
           ]"
@@ -410,7 +412,9 @@ onBeforeUnmount(() => {
             :aria-label="closeLabel"
             @click.stop="closeTooltip"
           />
-          <slot><slot name="content">{{ content }}</slot></slot>
+          <div class="max-h-[min(50dvh,20rem)] overflow-y-auto">
+            <slot><slot name="content">{{ content }}</slot></slot>
+          </div>
         </div>
       </template>
     </UPopover>

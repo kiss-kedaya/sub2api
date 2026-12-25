@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import TrafficPanel from '../TrafficPanel.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import { Bar } from 'vue-chartjs'
 import type { TrafficReport } from '@/api/traffic'
@@ -55,14 +56,16 @@ describe('TrafficPanel', () => {
     expect(data.datasets.map(dataset => dataset.data)).toEqual([uploads, downloads])
     expect(data.datasets[0]!.data[1]).toBeLessThan(data.datasets[0]!.data[0]!)
     expect(data.datasets.every(dataset => dataset.data[2] === 0)).toBe(true)
-    expect(wrapper.text()).toContain(`traffic.trendScopes.${bucket}`)
+    const tooltipTexts = wrapper.findAllComponents(HelpTooltip).map(tip => String(tip.props('content') ?? ''))
+    expect(tooltipTexts.some(text => text.includes(`traffic.trendScopes.${bucket}`))).toBe(true)
   })
   it('renders traffic independently of token usage, with scope and partial results', async () => {
     const wrapper = render(); await flushPromises()
     expect(getTraffic).toHaveBeenCalledWith(false, expect.objectContaining({ period: 'month', view: 'summary' }), expect.any(AbortSignal))
     expect(wrapper.text()).toContain('3.00 KiB')
     expect(wrapper.text()).toContain('/v1/messages')
-    expect(wrapper.text()).toContain('traffic.scope')
+    const tooltipTexts = wrapper.findAllComponents(HelpTooltip).map(tip => String(tip.props('content') ?? ''))
+    expect(tooltipTexts.some(text => text.includes('traffic.scope'))).toBe(true)
     expect(wrapper.text()).toContain('traffic.partialRead')
     expect(wrapper.text()).toContain('traffic.outcomes.canceled')
     expect(wrapper.text()).toContain('Asia/Shanghai')
@@ -209,7 +212,8 @@ describe('TrafficPanel', () => {
     getTraffic.mockResolvedValue({ ...fixture(), items: [], trend: [], recorded_since: null, requests: 0 })
     await wrapper.findAll('button').find(b => b.text() === 'common.refresh')!.trigger('click'); await flushPromises()
     expect(wrapper.text()).toContain('traffic.notRecorded')
-    expect(wrapper.text()).toContain('traffic.history')
+    const tooltipTexts = wrapper.findAllComponents(HelpTooltip).map(tip => String(tip.props('content') ?? ''))
+    expect(tooltipTexts.some(text => text.includes('traffic.history'))).toBe(true)
   })
   it('aborts outdated requests and never displays their responses', async () => {
     let resolveFirst!: (data: TrafficReport) => void
@@ -287,7 +291,8 @@ describe('TrafficPanel', () => {
       items: [{ ...fixture().items[0]!, started_at: 'not-a-date' }],
     })
     const wrapper = render(); await flushPromises()
-    expect(wrapper.text()).toContain('traffic.scope')
+    const tooltipTexts = wrapper.findAllComponents(HelpTooltip).map(tip => String(tip.props('content') ?? ''))
+    expect(tooltipTexts.some(text => text.includes('traffic.scope'))).toBe(true)
     expect(wrapper.text()).toContain('—')
   })
 

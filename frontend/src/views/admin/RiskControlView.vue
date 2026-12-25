@@ -349,7 +349,7 @@
       </template>
 
       <component :is="settingsInline ? InlineSettingsShell : BaseDialog" v-if="!settingsInline || !loading" :show="settingsInline || settingsOpen" :title="t('admin.riskControl.settingsTitle')" width="extra-wide" @close="settingsOpen = false">
-        <div class="flex flex-col gap-6">
+        <div class="flex flex-col gap-4">
           <UTabs
             :model-value="activeSettingsTab"
             :items="settingsTabItems"
@@ -360,27 +360,25 @@
             @update:model-value="selectSettingsTab"
           />
 
-          <div v-if="activeSettingsTab === 'basic'" class="flex flex-col gap-6">
+          <div v-if="activeSettingsTab === 'basic'" class="flex flex-col gap-4">
             <UPageCard variant="subtle">
-              <UFormField :label="t('admin.riskControl.enabled')" :description="t('admin.riskControl.enabledHint')" :class="switchRowClass">
+              <HintFormField :label="t('admin.riskControl.enabled')" :hint="t('admin.riskControl.enabledHint')" :class="switchRowClass">
                 <Toggle v-model="configForm.enabled" />
-              </UFormField>
+              </HintFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.mode')" :description="modeDescription(configForm.mode)" :class="fieldRowClass" :ui="fieldControlUi">
+              <HintFormField :label="t('admin.riskControl.mode')" :hint="modeDescription(configForm.mode)" hint-width-class="w-72" :class="fieldRowClass" :ui="fieldControlUi">
                 <Select v-model="configForm.mode" :options="modeOptions" />
-              </UFormField>
+              </HintFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.engine')" :class="fieldRowClass" :ui="fieldControlUi">
+              <HintFormField
+                :label="t('admin.riskControl.engine')"
+                :hint="configForm.engine === 'typesafe' ? t('admin.riskControl.typeSafeNotice') : undefined"
+                hint-width-class="w-72"
+                :class="fieldRowClass"
+                :ui="fieldControlUi"
+              >
                 <Select data-test="audit-engine-select" :model-value="configForm.engine" :options="engineOptions" :disabled="apiKeyTesting || saving" @update:model-value="switchEngine" />
-              </UFormField>
-              <UAlert
-                v-if="configForm.engine === 'typesafe'"
-                role="status"
-                color="warning"
-                variant="subtle"
-                icon="i-kubai-triangle-alert"
-                :description="t('admin.riskControl.typeSafeNotice')"
-              />
+              </HintFormField>
               <USeparator />
               <UFormField :label="t('admin.riskControl.baseUrl')" :class="fieldRowClass" :ui="fieldWideUi">
                 <UInput v-model.trim="configForm.base_url" data-test="audit-base-url" type="url" class="w-full" :placeholder="configForm.engine === 'typesafe' ? 'https://api.typesafe.ai' : 'https://api.openai.com'" />
@@ -404,19 +402,23 @@
                 </UInput>
               </UFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.proxy')" :description="t('admin.riskControl.proxyHint')" :class="fieldRowClass" :ui="fieldControlUi">
+              <HintFormField :label="t('admin.riskControl.proxy')" :hint="t('admin.riskControl.proxyHint')" :class="fieldRowClass" :ui="fieldControlUi">
                 <ProxySelector v-model="configForm.proxy_id" :proxies="proxies" />
-              </UFormField>
+              </HintFormField>
             </UPageCard>
 
             <UPageCard variant="subtle">
-              <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                <div class="flex items-start gap-3">
-                  <UIcon name="i-kubai-key-round" class="mt-0.5 size-5 shrink-0 text-muted" />
-                  <div>
-                    <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.apiKeys') }}</p>
-                    <p class="mt-1 max-w-3xl text-sm text-muted">{{ t('admin.riskControl.apiKeysHint', { count: configForm.api_key_count }) }}</p>
-                  </div>
+              <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                <div class="flex items-center gap-2">
+                  <UIcon name="i-kubai-key-round" class="size-5 shrink-0 text-muted" />
+                  <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.apiKeys') }}</p>
+                  <HelpTooltip
+                    trigger="auto"
+                    :aria-label="t('admin.riskControl.apiKeys')"
+                    width-class="w-72"
+                  >
+                    {{ t('admin.riskControl.apiKeysHint', { count: configForm.api_key_count }) }}
+                  </HelpTooltip>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                   <UButton
@@ -448,9 +450,9 @@
 
               <USeparator />
 
-              <div class="grid grid-cols-1 gap-8 xl:grid-cols-[minmax(0,1fr)_minmax(360px,440px)]">
+              <div class="grid grid-cols-1 gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(360px,440px)]">
                 <div class="flex flex-col gap-4">
-                  <UFormField :label="t('admin.riskControl.apiKeysWriteMode')" :description="apiKeysModeHint">
+                  <HintFormField :label="t('admin.riskControl.apiKeysWriteMode')" :hint="apiKeysModeHint">
                     <URadioGroup
                       :model-value="configForm.api_keys_mode"
                       :items="apiKeysModeItems"
@@ -459,7 +461,7 @@
                       class="mt-1"
                       @update:model-value="onAPIKeysModeChange"
                     />
-                  </UFormField>
+                  </HintFormField>
                   <UTextarea
                     v-model="configForm.api_keys_text"
                     :rows="7"
@@ -480,10 +482,16 @@
                   <USeparator />
 
                   <div class="flex flex-col gap-3" @paste="handleModerationImagePaste">
-                    <div class="flex items-start justify-between gap-3">
-                      <div>
+                    <div class="flex items-center justify-between gap-3">
+                      <div class="flex items-center gap-1">
                         <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.auditTestInput') }}</p>
-                        <p class="mt-1 text-sm text-muted">{{ t('admin.riskControl.auditTestInputHint') }}</p>
+                        <HelpTooltip
+                          trigger="auto"
+                          :aria-label="t('admin.riskControl.auditTestInput')"
+                          width-class="w-72"
+                        >
+                          {{ t('admin.riskControl.auditTestInputHint') }}
+                        </HelpTooltip>
                       </div>
                       <UButton
                         v-if="moderationTestPrompt || moderationTestImages.length > 0 || moderationTestResult"
@@ -543,10 +551,16 @@
                 </div>
 
                 <div data-test="audit-key-statuses" class="flex flex-col gap-3">
-                  <div class="flex items-start justify-between gap-3">
-                    <div class="min-w-0">
+                  <div class="flex items-center justify-between gap-3">
+                    <div class="flex min-w-0 items-center gap-1">
                       <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.apiKeyHealth') }}</p>
-                      <p class="mt-1 text-sm text-muted">{{ t('admin.riskControl.apiKeyFreezeRule') }}</p>
+                      <HelpTooltip
+                        trigger="auto"
+                        :aria-label="t('admin.riskControl.apiKeyHealth')"
+                        width-class="w-72"
+                      >
+                        {{ t('admin.riskControl.apiKeyFreezeRule') }}
+                      </HelpTooltip>
                     </div>
                     <UBadge color="neutral" variant="subtle" class="shrink-0">{{ t('admin.riskControl.apiKeyRows', { count: apiKeyRows.length }) }}</UBadge>
                   </div>
@@ -648,16 +662,16 @@
             </UPageCard>
           </div>
 
-          <div v-else-if="activeSettingsTab === 'scope'" class="flex flex-col gap-6">
+          <div v-else-if="activeSettingsTab === 'scope'" class="flex flex-col gap-4">
             <UPageCard variant="subtle">
-              <UFormField :label="t('admin.riskControl.groupScope')" :description="t('admin.riskControl.groupScopeHint')" :class="fieldRowClass">
+              <HintFormField :label="t('admin.riskControl.groupScope')" :hint="t('admin.riskControl.groupScopeHint')" :class="fieldRowClass">
                 <URadioGroup
                   :model-value="configForm.all_groups ? 'all' : 'selected'"
                   :items="groupScopeItems"
                   orientation="horizontal"
                   @update:model-value="onGroupScopeChange"
                 />
-              </UFormField>
+              </HintFormField>
               <template v-if="!configForm.all_groups">
                 <USeparator />
                 <UInput v-model.trim="groupSearch" type="search" icon="i-kubai-search" class="w-full sm:max-w-sm" :placeholder="t('admin.riskControl.searchGroups')" />
@@ -677,10 +691,16 @@
             </UPageCard>
 
             <UPageCard variant="subtle">
-              <div class="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
-                <div>
+              <div class="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+                <div class="flex items-center gap-1">
                   <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.modelFilter') }}</p>
-                  <p class="mt-1 text-sm text-muted">{{ t('admin.riskControl.modelFilterHint') }}</p>
+                  <HelpTooltip
+                    trigger="auto"
+                    :aria-label="t('admin.riskControl.modelFilter')"
+                    width-class="w-72"
+                  >
+                    {{ t('admin.riskControl.modelFilterHint') }}
+                  </HelpTooltip>
                 </div>
                 <UBadge color="neutral" variant="subtle" class="w-fit">{{ modelFilterSummary }}</UBadge>
               </div>
@@ -702,7 +722,7 @@
             </UPageCard>
           </div>
 
-          <div v-else-if="activeSettingsTab === 'runtime'" class="flex flex-col gap-6">
+          <div v-else-if="activeSettingsTab === 'runtime'" class="flex flex-col gap-4">
             <UPageCard variant="subtle">
               <UFormField :label="t('admin.riskControl.workerCount')" :class="fieldRowClass" :ui="fieldControlUi">
                 <UInput v-model.number="configForm.worker_count" type="number" min="1" max="32" class="w-full" />
@@ -712,20 +732,26 @@
                 <UInput v-model.number="configForm.queue_size" type="number" min="100" max="100000" class="w-full" />
               </UFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.recordNonHits')" :description="t('admin.riskControl.recordNonHitsHint')" :class="switchRowClass">
+              <HintFormField :label="t('admin.riskControl.recordNonHits')" :hint="t('admin.riskControl.recordNonHitsHint')" :class="switchRowClass">
                 <Toggle v-model="configForm.record_non_hits" />
-              </UFormField>
+              </HintFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.preHashCheck')" :description="t('admin.riskControl.preHashCheckHint')" :class="switchRowClass">
+              <HintFormField :label="t('admin.riskControl.preHashCheck')" :hint="t('admin.riskControl.preHashCheckHint')" :class="switchRowClass">
                 <Toggle v-model="configForm.pre_hash_check_enabled" />
-              </UFormField>
+              </HintFormField>
             </UPageCard>
 
             <UPageCard variant="subtle">
-              <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div>
+              <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div class="flex items-center gap-1">
                   <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.flaggedHashCount', { count: formatNumber(status?.flagged_hash_count ?? 0) }) }}</p>
-                  <p class="mt-1 text-sm text-muted">{{ t('admin.riskControl.flaggedHashHint') }}</p>
+                  <HelpTooltip
+                    trigger="auto"
+                    :aria-label="t('admin.riskControl.flaggedHashCount', { count: formatNumber(status?.flagged_hash_count ?? 0) })"
+                    width-class="w-72"
+                  >
+                    {{ t('admin.riskControl.flaggedHashHint') }}
+                  </HelpTooltip>
                 </div>
                 <UButton
                   color="error"
@@ -759,7 +785,7 @@
             </UPageCard>
           </div>
 
-          <div v-else-if="activeSettingsTab === 'response'" class="flex flex-col gap-6">
+          <div v-else-if="activeSettingsTab === 'response'" class="flex flex-col gap-4">
             <UAlert
               v-if="responseModeNotice"
               data-test="response-mode-notice"
@@ -778,17 +804,17 @@
                 <UInput v-model.trim="configForm.block_message" type="text" class="w-full" />
               </UFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.emailOnHit')" :description="t('admin.riskControl.emailOnHitHint')" :class="switchRowClass">
+              <HintFormField :label="t('admin.riskControl.emailOnHit')" :hint="t('admin.riskControl.emailOnHitHint')" :class="switchRowClass">
                 <Toggle v-model="configForm.email_on_hit" />
-              </UFormField>
+              </HintFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.autoBan')" :description="t('admin.riskControl.autoBanHint')" :class="switchRowClass">
+              <HintFormField :label="t('admin.riskControl.autoBan')" :hint="t('admin.riskControl.autoBanHint')" :class="switchRowClass">
                 <Toggle v-model="configForm.auto_ban_enabled" />
-              </UFormField>
+              </HintFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.cyberPolicyExcludeBan')" :description="t('admin.riskControl.cyberPolicyExcludeBanHint')" :class="switchRowClass">
+              <HintFormField :label="t('admin.riskControl.cyberPolicyExcludeBan')" :hint="t('admin.riskControl.cyberPolicyExcludeBanHint')" :class="switchRowClass">
                 <Toggle v-model="configForm.cyber_policy_exclude_from_ban_count" />
-              </UFormField>
+              </HintFormField>
               <USeparator />
               <UFormField :label="t('admin.riskControl.banThreshold')" :class="fieldRowClass" :ui="fieldControlUi">
                 <UInput v-model.number="configForm.ban_threshold" type="number" min="1" max="1000" class="w-full" />
@@ -801,19 +827,26 @@
           </div>
 
           <div v-else-if="activeSettingsTab === 'riskThresholds'" class="flex flex-col gap-4">
-            <UPageCard :title="t('admin.riskControl.riskThresholds')" :description="t('admin.riskControl.riskThresholdsHint')" variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+            <UPageCard variant="naked" orientation="horizontal" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+              <template #title>
+                <span class="inline-flex items-center gap-1">
+                  <span>{{ t('admin.riskControl.riskThresholds') }}</span>
+                  <HelpTooltip
+                    trigger="auto"
+                    side="bottom"
+                    :aria-label="t('admin.riskControl.riskThresholds')"
+                    width-class="w-72"
+                  >
+                    <span class="block">{{ t('admin.riskControl.riskThresholdsHint') }}</span>
+                    <span v-if="configForm.engine === 'typesafe'" class="mt-1.5 block text-warning">{{ t('admin.riskControl.typeSafeThresholds') }}</span>
+                  </HelpTooltip>
+                </span>
+              </template>
               <div class="flex flex-wrap items-center gap-2 lg:justify-end">
                 <UBadge color="neutral" variant="subtle">{{ engineLabel(configForm.engine) }}</UBadge>
                 <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" :label="t('admin.riskControl.riskThresholdReset')" @click="resetRiskThresholds" />
               </div>
             </UPageCard>
-            <UAlert
-              v-if="configForm.engine === 'typesafe'"
-              color="warning"
-              variant="subtle"
-              icon="i-kubai-triangle-alert"
-              :description="t('admin.riskControl.typeSafeThresholds')"
-            />
             <UPageCard variant="subtle" :ui="{ container: 'divide-y divide-default gap-0 sm:gap-0 py-2 sm:py-2' }">
               <div
                 v-for="row in riskThresholdRows"
@@ -853,7 +886,7 @@
             </UPageCard>
           </div>
 
-          <div v-else-if="activeSettingsTab === 'keywords'" class="flex flex-col gap-6">
+          <div v-else-if="activeSettingsTab === 'keywords'" class="flex flex-col gap-4">
             <UAlert :color="keywordNotice.color" variant="subtle" :icon="keywordNotice.icon" :title="keywordNotice.title" :description="keywordNotice.description" />
             <UPageCard variant="subtle">
               <UFormField :label="t('admin.riskControl.keywordBlockingMode')">
@@ -868,7 +901,19 @@
                 />
               </UFormField>
               <USeparator />
-              <UFormField :label="t('admin.riskControl.blockedKeywords')" :help="t('admin.riskControl.blockedKeywordsLimit', { max: blockedKeywordMax })">
+              <UFormField>
+                <template #label>
+                  <span class="inline-flex items-center">
+                    <span>{{ t('admin.riskControl.blockedKeywords') }}</span>
+                    <HelpTooltip
+                      trigger="auto"
+                      :aria-label="t('admin.riskControl.blockedKeywords')"
+                      width-class="w-64"
+                    >
+                      {{ t('admin.riskControl.blockedKeywordsLimit', { max: blockedKeywordMax }) }}
+                    </HelpTooltip>
+                  </span>
+                </template>
                 <template #hint>
                   <UBadge color="neutral" variant="subtle">{{ t('admin.riskControl.blockedKeywordCount', { count: blockedKeywordCount }) }}</UBadge>
                 </template>
@@ -985,6 +1030,8 @@ import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { useSectionRoute } from './sysSectionRoute'

@@ -31,14 +31,9 @@
             class="rounded-xl border border-default bg-muted p-4"
           >
             <div class="space-y-3">
-              <div class="space-y-1">
-                <p class="text-sm font-medium text-highlighted">
-                  {{ t('auth.oauthFlow.profileDetailsTitle', { providerName }) }}
-                </p>
-                <p class="text-xs text-muted">
-                  {{ t('auth.oauthFlow.profileDetailsDescription', { providerName }) }}
-                </p>
-              </div>
+              <p class="text-sm font-medium text-highlighted">
+                {{ t('auth.oauthFlow.profileDetailsTitle', { providerName }) }}
+              </p>
 
               <label
                 v-if="suggestedDisplayName"
@@ -149,14 +144,9 @@
               class="rounded-xl border border-default bg-muted p-4"
             >
               <div class="space-y-4">
-                <div class="space-y-1">
-                  <p class="text-sm font-medium text-highlighted">
-                    {{ t('auth.oauthFlow.chooseHowToContinue') }}
-                  </p>
-                  <p class="text-xs text-muted">
-                    {{ t('auth.oauthFlow.chooseAccountActionHint') }}
-                  </p>
-                </div>
+                <p class="text-sm font-medium text-highlighted">
+                  {{ t('auth.oauthFlow.chooseHowToContinue') }}
+                </p>
 
                 <button
                   data-testid="wechat-choice-bind-existing"

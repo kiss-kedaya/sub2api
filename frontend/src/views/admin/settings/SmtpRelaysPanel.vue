@@ -195,15 +195,6 @@
               </div>
             </div>
 
-            <!-- Cloudflare Email Service Guidance -->
-            <div
-              v-if="relay.provider === 'cloudflare'"
-              class="mt-3 flex items-start gap-2 rounded-lg border border-default bg-elevated/60 px-3 py-2 text-xs leading-relaxed text-toned"
-            >
-              <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0 text-primary" />
-              <span>{{ t("admin.settings.smtp.relays.cloudflareGuide") }}</span>
-            </div>
-
             <!-- Card Fields Grid -->
             <div class="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div>
@@ -234,10 +225,11 @@
 
               <!-- Cloudflare Email Service Fields -->
               <template v-if="relay.provider === 'cloudflare'">
-                <div>
-                  <label class="mb-1 block text-xs font-medium text-toned">
-                    {{ t("admin.settings.smtp.relays.cloudflareAccountId") }}
-                  </label>
+                <HintFormField
+                  :label="t('admin.settings.smtp.relays.cloudflareAccountId')"
+                  :hint="t('admin.settings.smtp.relays.cloudflareAccountIdHint')"
+                  :ui="{ label: 'text-xs font-medium text-toned' }"
+                >
                   <UInput
                     :model-value="relay.account_id"
                     type="text"
@@ -248,15 +240,13 @@
                     class="w-full font-mono"
                     @update:model-value="(val: string) => updateRelayField(idx, 'account_id', val)"
                   />
-                  <p class="mt-1 text-[11px] text-muted">
-                    {{ t("admin.settings.smtp.relays.cloudflareAccountIdHint") }}
-                  </p>
-                </div>
+                </HintFormField>
 
-                <div>
-                  <label class="mb-1 block text-xs font-medium text-toned">
-                    {{ t("admin.settings.smtp.relays.cloudflareApiToken") }}
-                  </label>
+                <HintFormField
+                  :label="t('admin.settings.smtp.relays.cloudflareApiToken')"
+                  :hint="relay.password_configured && !isOriginChanged(relay) ? t('admin.settings.smtp.relays.cloudflareApiTokenConfiguredHint') : undefined"
+                  :ui="{ label: 'text-xs font-medium text-toned' }"
+                >
                   <UInput
                     :model-value="relay.password"
                     type="password"
@@ -277,13 +267,7 @@
                   >
                     {{ t("admin.settings.smtp.relays.cloudflareOriginChangedHint") }}
                   </p>
-                  <p
-                    v-else-if="relay.password_configured"
-                    class="mt-1 text-[11px] text-muted"
-                  >
-                    {{ t("admin.settings.smtp.relays.cloudflareApiTokenConfiguredHint") }}
-                  </p>
-                </div>
+                </HintFormField>
               </template>
 
               <!-- Standard SMTP Fields -->
@@ -331,10 +315,11 @@
                   />
                 </div>
 
-                <div>
-                  <label class="mb-1 block text-xs font-medium text-toned">
-                    {{ t("admin.settings.smtp.password") }}
-                  </label>
+                <HintFormField
+                  :label="t('admin.settings.smtp.password')"
+                  :hint="relay.password_configured && !isOriginChanged(relay) ? t('admin.settings.smtp.passwordConfiguredHint') : undefined"
+                  :ui="{ label: 'text-xs font-medium text-toned' }"
+                >
                   <UInput
                     :model-value="relay.password"
                     type="password"
@@ -355,19 +340,18 @@
                   >
                     {{ t("admin.settings.smtp.relays.originChangedHint") }}
                   </p>
-                  <p
-                    v-else-if="relay.password_configured"
-                    class="mt-1 text-[11px] text-muted"
-                  >
-                    {{ t("admin.settings.smtp.passwordConfiguredHint") }}
-                  </p>
-                </div>
+                </HintFormField>
               </template>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-toned">
-                  {{ t("admin.settings.smtp.fromEmail") }}
-                </label>
+              <HintFormField
+                :label="t('admin.settings.smtp.fromEmail')"
+                :hint="
+                  relay.provider === 'cloudflare'
+                    ? t('admin.settings.smtp.relays.cloudflareFromEmailHint')
+                    : t('admin.settings.smtp.relays.fromEmailHint')
+                "
+                :ui="{ label: 'text-xs font-medium text-toned' }"
+              >
                 <UInput
                   :model-value="relay.from"
                   type="email"
@@ -375,14 +359,7 @@
                   class="w-full"
                   @update:model-value="(val: string) => updateRelayField(idx, 'from', val)"
                 />
-                <p class="mt-1 text-[11px] text-muted">
-                  {{
-                    relay.provider === "cloudflare"
-                      ? t("admin.settings.smtp.relays.cloudflareFromEmailHint")
-                      : t("admin.settings.smtp.relays.fromEmailHint")
-                  }}
-                </p>
-              </div>
+              </HintFormField>
 
               <div>
                 <label class="mb-1 block text-xs font-medium text-toned">
@@ -397,10 +374,11 @@
                 />
               </div>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-toned">
-                  {{ t("admin.settings.smtp.relays.priority") }}
-                </label>
+              <HintFormField
+                :label="t('admin.settings.smtp.relays.priority')"
+                :hint="t('admin.settings.smtp.relays.priorityHint')"
+                :ui="{ label: 'text-xs font-medium text-toned' }"
+              >
                 <UInput
                   :model-value="relay.priority"
                   type="number"
@@ -409,15 +387,13 @@
                   class="w-full"
                   @update:model-value="(val: string | number) => updateRelayField(idx, 'priority', Math.max(0, Number(val) || 0))"
                 />
-                <p class="mt-1 text-[11px] text-muted">
-                  {{ t("admin.settings.smtp.relays.priorityHint") }}
-                </p>
-              </div>
+              </HintFormField>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-toned">
-                  {{ t("admin.settings.smtp.relays.weight") }}
-                </label>
+              <HintFormField
+                :label="t('admin.settings.smtp.relays.weight')"
+                :hint="t('admin.settings.smtp.relays.weightHint')"
+                :ui="{ label: 'text-xs font-medium text-toned' }"
+              >
                 <UInput
                   :model-value="numericInputValue(relay, 'weight')"
                   type="number"
@@ -428,15 +404,13 @@
                   @blur="onNumericBlur(idx, relay, 'weight', 1, 100, 1)"
                   @keydown.enter="onNumericBlur(idx, relay, 'weight', 1, 100, 1)"
                 />
-                <p class="mt-1 text-[11px] text-muted">
-                  {{ t("admin.settings.smtp.relays.weightHint") }}
-                </p>
-              </div>
+              </HintFormField>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-toned">
-                  {{ t("admin.settings.smtp.relays.maxPerMinute") }}
-                </label>
+              <HintFormField
+                :label="t('admin.settings.smtp.relays.maxPerMinute')"
+                :hint="t('admin.settings.smtp.relays.maxPerMinuteHint')"
+                :ui="{ label: 'text-xs font-medium text-toned' }"
+              >
                 <UInput
                   :model-value="relay.max_per_minute"
                   type="number"
@@ -445,15 +419,13 @@
                   class="w-full"
                   @update:model-value="(val: string | number) => updateRelayField(idx, 'max_per_minute', Math.max(0, Number(val) || 0))"
                 />
-                <p class="mt-1 text-[11px] text-muted">
-                  {{ t("admin.settings.smtp.relays.maxPerMinuteHint") }}
-                </p>
-              </div>
+              </HintFormField>
 
-              <div>
-                <label class="mb-1 block text-xs font-medium text-toned">
-                  {{ t("admin.settings.smtp.relays.maxPerHour") }}
-                </label>
+              <HintFormField
+                :label="t('admin.settings.smtp.relays.maxPerHour')"
+                :hint="t('admin.settings.smtp.relays.maxPerHourHint')"
+                :ui="{ label: 'text-xs font-medium text-toned' }"
+              >
                 <UInput
                   :model-value="relay.max_per_hour"
                   type="number"
@@ -462,23 +434,20 @@
                   class="w-full"
                   @update:model-value="(val: string | number) => updateRelayField(idx, 'max_per_hour', Math.max(0, Number(val) || 0))"
                 />
-                <p class="mt-1 text-[11px] text-muted">
-                  {{ t("admin.settings.smtp.relays.maxPerHourHint") }}
-                </p>
-              </div>
+              </HintFormField>
 
               <div
                 v-if="relay.provider !== 'cloudflare'"
                 class="flex items-center justify-between rounded-xl border border-default px-3 py-3"
               >
-                <div>
-                  <span class="block text-xs font-medium text-default">
-                    {{ t("admin.settings.smtp.useTls") }}
-                  </span>
-                  <span class="block text-[11px] text-muted">
-                    {{ t("admin.settings.smtp.useTlsHint") }}
-                  </span>
-                </div>
+                <span class="inline-flex items-center text-xs font-medium text-default">
+                  <span>{{ t("admin.settings.smtp.useTls") }}</span>
+                  <HelpTooltip
+                    trigger="auto"
+                    :content="t('admin.settings.smtp.useTlsHint')"
+                    :aria-label="t('admin.settings.smtp.useTls')"
+                  />
+                </span>
                 <Toggle
                   :model-value="relay.use_tls"
                   @update:model-value="(val: boolean) => updateRelayField(idx, 'use_tls', val)"
@@ -504,6 +473,8 @@ import type {
 import { useAppStore } from "@/stores";
 import { extractApiErrorMessage } from "@/utils/apiError";
 import CloudflareEmailGuide from "@/components/common/CloudflareEmailGuide.vue";
+import HelpTooltip from "@/components/common/HelpTooltip.vue";
+import HintFormField from "@/components/common/HintFormField.vue";
 import Select from "@/components/common/Select.vue";
 import Toggle from "@/components/common/Toggle.vue";
 import SettingPanel from "@/components/common/SettingPanel.vue";

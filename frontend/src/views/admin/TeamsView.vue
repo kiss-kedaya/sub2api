@@ -748,7 +748,7 @@
           </div>
         </div>
 
-        <UFormField
+        <HintFormField
           :label="t('admin.teams.balanceDialog.amountLabel')"
           :hint="t('admin.teams.balanceDialog.amountHint')"
           required
@@ -760,7 +760,7 @@
             :placeholder="t('admin.teams.balanceDialog.amountPlaceholder')"
             class="w-full"
           />
-        </UFormField>
+        </HintFormField>
 
         <UFormField :label="t('admin.teams.balanceDialog.refIdLabel')">
           <UInput
@@ -838,6 +838,7 @@ import { adminTeamsAPI } from '@/api/admin/teams'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
 import DataTable from '@/components/common/DataTable.vue'

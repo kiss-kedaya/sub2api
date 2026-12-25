@@ -2,6 +2,8 @@
   <BaseDialog
     :show="show"
     :title="t('keys.useKeyModal.title')"
+    :help="platform ? [platformDescription, showPlatformNote ? platformNote : ''].filter(Boolean).join('\n\n') : undefined"
+    help-width-class="w-72"
     width="wide"
     @close="emit('close')"
   >
@@ -32,11 +34,6 @@
 
       <!-- Platform-specific content -->
       <template v-else>
-        <!-- Description -->
-        <p class="text-sm text-toned">
-          {{ platformDescription }}
-        </p>
-
         <!-- Client Tabs -->
         <div v-if="clientTabs.length" class="overflow-x-auto border-b border-default">
           <nav ref="clientTablistRef" class="-mb-px flex min-w-max gap-4 sm:gap-6" role="tablist" :aria-label="t('keys.useKeyModal.clientTabsAria')">
@@ -77,13 +74,16 @@
           v-if="showCodexAuthMode"
           class="rounded-lg border border-default p-3"
         >
-          <div class="mb-2">
+          <div class="mb-2 flex items-center gap-1">
             <p class="text-sm font-medium text-highlighted">
               {{ t('keys.useKeyModal.openai.authModeTitle') }}
             </p>
-            <p class="mt-0.5 text-xs text-muted">
-              {{ t('keys.useKeyModal.openai.authModeDescription') }}
-            </p>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('keys.useKeyModal.openai.authModeDescription')"
+              :aria-label="t('keys.useKeyModal.openai.authModeTitle')"
+            />
           </div>
           <div
             class="grid grid-cols-2 gap-1 rounded-lg bg-elevated p-1"
@@ -235,12 +235,18 @@
         >
           <div class="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0">
-              <h3 class="text-sm font-medium text-highlighted">
-                {{ t('keys.useKeyModal.codexModelCatalog.title') }}
-              </h3>
-              <p class="mt-1 text-xs text-muted">
-                {{ t('keys.useKeyModal.codexModelCatalog.description') }}
-              </p>
+              <div class="flex items-center gap-1">
+                <h3 class="text-sm font-medium text-highlighted">
+                  {{ t('keys.useKeyModal.codexModelCatalog.title') }}
+                </h3>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  width-class="w-72"
+                  :content="t('keys.useKeyModal.codexModelCatalog.description')"
+                  :aria-label="t('keys.useKeyModal.codexModelCatalog.title')"
+                />
+              </div>
               <p v-if="codexClientVersion" data-testid="codex-client-version" class="mt-1 text-xs text-default">
                 {{ t('keys.useKeyModal.codexModelCatalog.clientVersion') }}
                 <span class="font-mono">{{ codexClientVersion }}</span>
@@ -310,14 +316,6 @@
             {{ t('keys.useKeyModal.codexModelCatalog.errorDescription') }}
           </p>
         </section>
-
-        <!-- Usage Note -->
-        <div v-if="showPlatformNote" class="flex items-start gap-3 rounded-lg border border-default bg-muted p-3">
-          <Icon name="infoCircle" size="md" class="mt-0.5 shrink-0 text-primary" />
-          <p class="text-sm text-default">
-            {{ platformNote }}
-          </p>
-        </div>
         </div>
       </template>
     </div>
@@ -353,6 +351,7 @@ import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import { downloadBlob } from '@/utils/downloadBlob'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { getPublicSettings } from '@/api/auth'

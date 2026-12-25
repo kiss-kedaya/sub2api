@@ -89,7 +89,7 @@
     </SettingsSection>
 
     <!-- GitHub Releases Storage Config -->
-    <SettingsSection :title="t('admin.backup.github.title')">
+    <SettingsSection :title="t('admin.backup.github.title')" :help="t('admin.backup.github.securityNotice')">
       <template #description>
         {{ t('admin.backup.github.descriptionPrefix') }}
         <UButton variant="link" class="p-0 align-baseline" @click="showGitHubGuide = true">
@@ -119,14 +119,6 @@
       </template>
       <SettingPanel hide-summary>
         <SettingGroup>
-          <div class="px-4 py-3">
-            <UAlert
-              color="info"
-              variant="subtle"
-              icon="i-kubai-shield-check"
-              :description="t('admin.backup.github.securityNotice')"
-            />
-          </div>
           <SettingRow
             :label="t('admin.backup.github.repository')"
             :in-summary="false"
@@ -336,13 +328,12 @@
           </SettingRow>
           <SettingRow
             :label="t('admin.backup.schedule.storageProvider')"
-            :hint="t('admin.backup.schedule.storageProviderHint')"
+            :hint="[t('admin.backup.schedule.storageProviderHint'), t('admin.backup.schedule.storageGitHubNotice')]"
             :in-summary="false"
-            default-open
             test-id="schedule-storage-provider-row"
           >
             <template #status>
-              <div v-if="isGitHubTargetSelected" class="flex flex-col gap-2 pb-2">
+              <div v-if="isGitHubTargetSelected && (!githubConfigured || !hasDraftOrPersistedAgeEncryption)" class="flex flex-col gap-2 pb-2">
                 <UAlert
                   v-if="!githubConfigured"
                   color="warning"
@@ -359,12 +350,6 @@
                   :description="t('admin.backup.schedule.storageGitHubNeedsAge')"
                   data-testid="schedule-github-needs-age-alert"
                 />
-                <UAlert
-                  color="info"
-                  variant="subtle"
-                  icon="i-lucide-github"
-                  :description="t('admin.backup.schedule.storageGitHubNotice')"
-                />
               </div>
             </template>
             <template #control>
@@ -380,7 +365,6 @@
             :label="t('admin.backup.schedule.criticalOnly')"
             :hint="scheduleCriticalHints"
             :on="effectiveScheduleCriticalOnly"
-            default-open
             test-id="schedule-critical-only-row"
           >
             <template #control>
@@ -445,36 +429,31 @@
               >
                 {{ t('admin.backup.schedule.ageStatusUnsaved') }}
               </UBadge>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-80"
+                :aria-label="t('admin.backup.schedule.ageRecipients')"
+                @click.stop
+              >
+                <span v-if="serverAgeEncryptionForced" class="mb-1.5 block font-medium text-highlighted" data-testid="schedule-age-server-forced-hint">
+                  {{ t('admin.backup.schedule.ageServerForcedNotice', { count: serverAgeRecipientCount || 1 }) }}
+                </span>
+                <span class="block">{{ t('admin.backup.schedule.ageRecipientsHint') }}</span>
+                <span class="mt-1.5 block font-medium text-toned">{{ t('admin.backup.schedule.ageKeygenHint') }}</span>
+                <code class="mt-0.5 block overflow-x-auto rounded bg-elevated px-2 py-1 font-mono text-[11px] text-highlighted">age-keygen -o backup-key.txt</code>
+                <span class="mt-1.5 block font-medium text-toned">{{ t('admin.backup.schedule.ageDecryptHint') }}</span>
+                <code class="mt-0.5 block overflow-x-auto rounded bg-elevated px-2 py-1 font-mono text-[11px] text-highlighted">age -d -i backup-key.txt backup.critical.sql.gz.age | gunzip | psql -v ON_ERROR_STOP=1 -1 -d &lt;empty_db&gt;</code>
+              </HelpTooltip>
             </template>
             <template #status>
-              <div v-if="ageRecipientsClientError || serverAgeEncryptionForced" class="flex flex-col gap-2 pb-2">
+              <div v-if="ageRecipientsClientError" class="flex flex-col gap-2 pb-2">
                 <UAlert
-                  v-if="ageRecipientsClientError"
                   color="error"
                   variant="subtle"
                   icon="i-kubai-shield-alert"
                   :description="ageRecipientsClientError"
                   data-testid="schedule-age-error-alert"
                 />
-                <UAlert
-                  v-if="serverAgeEncryptionForced"
-                  color="info"
-                  variant="subtle"
-                  icon="i-kubai-lock"
-                  :description="t('admin.backup.schedule.ageServerForcedNotice', { count: serverAgeRecipientCount || 1 })"
-                  data-testid="schedule-age-server-forced-alert"
-                />
-              </div>
-            </template>
-            <template #hint>
-              <div class="space-y-2">
-                <p>{{ t('admin.backup.schedule.ageRecipientsHint') }}</p>
-                <div class="space-y-1 text-xs">
-                  <p class="text-toned">{{ t('admin.backup.schedule.ageKeygenHint') }}</p>
-                  <code class="block overflow-x-auto rounded bg-elevated px-2.5 py-1.5 font-mono text-xs text-highlighted">age-keygen -o backup-key.txt</code>
-                  <p class="pt-1 text-toned">{{ t('admin.backup.schedule.ageDecryptHint') }}</p>
-                  <code class="block overflow-x-auto rounded bg-elevated px-2.5 py-1.5 font-mono text-xs text-highlighted">age -d -i backup-key.txt backup.critical.sql.gz.age | gunzip | psql -v ON_ERROR_STOP=1 -1 -d &lt;empty_db&gt;</code>
-                </div>
               </div>
             </template>
             <template #fields>
@@ -518,22 +497,10 @@
           </SettingRow>
           <SettingRow
             :label="t('admin.backup.schedule.disableCleanup')"
-            :hint="t('admin.backup.schedule.disableCleanupHint')"
+            :hint="[t('admin.backup.schedule.disableCleanupHint'), t('admin.backup.schedule.disableCleanupActiveNotice')]"
             :on="Boolean(scheduleForm.disable_cleanup)"
-            :default-open="Boolean(scheduleForm.disable_cleanup)"
             test-id="schedule-disable-cleanup-row"
           >
-            <template #status>
-              <UAlert
-                v-if="scheduleForm.disable_cleanup"
-                color="success"
-                variant="subtle"
-                icon="i-kubai-archive"
-                class="mb-2"
-                :description="t('admin.backup.schedule.disableCleanupActiveNotice')"
-                data-testid="schedule-disable-cleanup-alert"
-              />
-            </template>
             <template #control>
               <Toggle
                 :model-value="Boolean(scheduleForm.disable_cleanup)"
@@ -786,8 +753,12 @@
   </BaseDialog>
 
   <!-- 分卷下载链接 -->
-  <BaseDialog :show="downloadPartsModalOpen" :title="t('admin.backup.actions.downloadParts')" @close="closeDownloadParts">
-    <p class="mb-3 text-sm text-muted">{{ t('admin.backup.actions.downloadPartsHint') }}</p>
+  <BaseDialog
+    :show="downloadPartsModalOpen"
+    :title="t('admin.backup.actions.downloadParts')"
+    :description="t('admin.backup.actions.downloadPartsHint')"
+    @close="closeDownloadParts"
+  >
     <div class="divide-y divide-default">
       <div v-for="part in downloadParts" :key="part.index" class="flex items-center justify-between gap-3 py-2">
         <span class="text-sm text-toned">
@@ -875,6 +846,7 @@ import type {
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import SettingsSection from '@/views/admin/settings/SettingsSection.vue'

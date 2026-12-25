@@ -3,14 +3,11 @@
     :show="show"
     width="normal"
     :title="t('subsiteAdmin.selfOperated.accounts.batchEditTitle', { count: accountIds.length })"
+    :help="t('subsiteAdmin.selfOperated.accounts.batchEditHint')"
     @close="emit('close')"
   >
-    <form id="self-operated-accounts-batch-edit-form" class="space-y-4" @submit.prevent="handleSubmit">
-      <p class="text-xs text-muted">
-        {{ t('subsiteAdmin.selfOperated.accounts.batchEditHint') }}
-      </p>
-
-      <div class="space-y-3">
+    <form id="self-operated-accounts-batch-edit-form" class="space-y-3" @submit.prevent="handleSubmit">
+      <div class="space-y-2.5">
         <div class="rounded-xl border border-default p-3">
           <div class="flex items-center justify-between gap-2">
             <UCheckbox
@@ -90,11 +87,18 @@
 
         <div class="rounded-xl border border-default p-3">
           <div class="flex items-center justify-between gap-2">
-            <UCheckbox
-              v-model="form.applyProbeEnabled"
-              :label="t('subsiteAdmin.selfOperated.accounts.probeEnabledLabel')"
-              data-testid="batch-edit-toggle-probe"
-            />
+            <div class="flex min-w-0 items-center gap-1">
+              <UCheckbox
+                v-model="form.applyProbeEnabled"
+                :label="t('subsiteAdmin.selfOperated.accounts.probeEnabledLabel')"
+                data-testid="batch-edit-toggle-probe"
+              />
+              <HelpTooltip
+                trigger="auto"
+                :content="t('subsiteAdmin.selfOperated.accounts.batchEditProbeHint')"
+                :aria-label="t('subsiteAdmin.selfOperated.accounts.probeEnabledLabel')"
+              />
+            </div>
             <div class="w-40">
               <Select
                 v-model="form.probe_enabled"
@@ -105,18 +109,22 @@
               />
             </div>
           </div>
-          <p class="mt-1.5 text-xs text-muted">
-            {{ t('subsiteAdmin.selfOperated.accounts.batchEditProbeHint') }}
-          </p>
         </div>
 
         <div class="rounded-xl border border-default p-3">
           <div class="flex items-center justify-between gap-2">
-            <UCheckbox
-              v-model="form.applyRateSyncEnabled"
-              :label="t('subsiteAdmin.selfOperated.accounts.rateSyncEnabledLabel')"
-              data-testid="batch-edit-toggle-rate-sync"
-            />
+            <div class="flex min-w-0 items-center gap-1">
+              <UCheckbox
+                v-model="form.applyRateSyncEnabled"
+                :label="t('subsiteAdmin.selfOperated.accounts.rateSyncEnabledLabel')"
+                data-testid="batch-edit-toggle-rate-sync"
+              />
+              <HelpTooltip
+                trigger="auto"
+                :content="t('subsiteAdmin.selfOperated.accounts.batchEditRateSyncHint')"
+                :aria-label="t('subsiteAdmin.selfOperated.accounts.rateSyncEnabledLabel')"
+              />
+            </div>
             <div class="w-40">
               <Select
                 v-model="form.rate_sync_enabled"
@@ -130,17 +138,21 @@
           <p v-if="billingProbeConflictError" class="mt-1.5 text-xs text-error" data-testid="batch-edit-rate-sync-conflict">
             {{ billingProbeConflictError }}
           </p>
-          <p v-else class="mt-1.5 text-xs text-muted">
-            {{ t('subsiteAdmin.selfOperated.accounts.batchEditRateSyncHint') }}
-          </p>
         </div>
 
         <div class="space-y-2 rounded-xl border border-default p-3">
-          <UCheckbox
-            v-model="form.applyProbeIntervals"
-            :label="t('admin.accounts.upstreamBilling.customIntervalSection')"
-            data-testid="batch-edit-toggle-probe-intervals"
-          />
+          <div class="flex items-center gap-1">
+            <UCheckbox
+              v-model="form.applyProbeIntervals"
+              :label="t('admin.accounts.upstreamBilling.customIntervalSection')"
+              data-testid="batch-edit-toggle-probe-intervals"
+            />
+            <HelpTooltip
+              trigger="auto"
+              :content="t('admin.accounts.upstreamBilling.bulkIntervalHint')"
+              :aria-label="t('admin.accounts.upstreamBilling.customIntervalSection')"
+            />
+          </div>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2" :class="{ 'pointer-events-none opacity-55': !form.applyProbeIntervals || submitting }">
             <UFormField :label="t('admin.accounts.upstreamBilling.customRateInterval')">
               <UInput
@@ -172,17 +184,21 @@
           <p v-if="probeIntervalError" class="text-xs text-error" data-testid="batch-edit-probe-interval-error">
             {{ probeIntervalError }}
           </p>
-          <p v-else class="text-xs text-muted">
-            {{ t('admin.accounts.upstreamBilling.bulkIntervalHint') }}
-          </p>
         </div>
 
         <div class="space-y-2 rounded-xl border border-default p-3">
-          <UCheckbox
-            v-model="form.applyGroupIds"
-            :label="t('subsiteAdmin.selfOperated.accounts.batchEditGroupsLabel')"
-            data-testid="batch-edit-toggle-groups"
-          />
+          <div class="flex items-center gap-1">
+            <UCheckbox
+              v-model="form.applyGroupIds"
+              :label="t('subsiteAdmin.selfOperated.accounts.batchEditGroupsLabel')"
+              data-testid="batch-edit-toggle-groups"
+            />
+            <HelpTooltip
+              trigger="auto"
+              :content="t('subsiteAdmin.selfOperated.accounts.batchEditGroupsHint')"
+              :aria-label="t('subsiteAdmin.selfOperated.accounts.batchEditGroupsLabel')"
+            />
+          </div>
           <div :class="{ 'pointer-events-none opacity-55': !form.applyGroupIds || submitting }" data-testid="batch-edit-groups-select">
             <GroupSelector
               v-model="form.group_ids"
@@ -191,17 +207,21 @@
               :strict-platform-match="true"
             />
           </div>
-          <p class="text-xs text-muted">
-            {{ t('subsiteAdmin.selfOperated.accounts.batchEditGroupsHint') }}
-          </p>
         </div>
 
         <div class="space-y-2 rounded-xl border border-default p-3">
-          <UCheckbox
-            v-model="form.applyProxy"
-            :label="t('subsiteAdmin.selfOperated.accounts.batchEditProxyLabel')"
-            data-testid="batch-edit-toggle-proxy"
-          />
+          <div class="flex items-center gap-1">
+            <UCheckbox
+              v-model="form.applyProxy"
+              :label="t('subsiteAdmin.selfOperated.accounts.batchEditProxyLabel')"
+              data-testid="batch-edit-toggle-proxy"
+            />
+            <HelpTooltip
+              trigger="auto"
+              :content="t('subsiteAdmin.selfOperated.accounts.batchEditProxyHint')"
+              :aria-label="t('subsiteAdmin.selfOperated.accounts.batchEditProxyLabel')"
+            />
+          </div>
           <div :class="{ 'pointer-events-none opacity-55': !form.applyProxy || submitting }" data-testid="batch-edit-proxy-select">
             <ProxySelector
               v-model="form.proxy_id"
@@ -210,9 +230,6 @@
               :test-proxy-fn="testProxyFn"
             />
           </div>
-          <p class="text-xs text-muted">
-            {{ t('subsiteAdmin.selfOperated.accounts.batchEditProxyHint') }}
-          </p>
         </div>
       </div>
     </form>
@@ -239,6 +256,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
 import Select from '@/components/common/Select.vue'
 import { useAppStore } from '@/stores'

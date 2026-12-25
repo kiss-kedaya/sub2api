@@ -2,22 +2,28 @@
   <BaseDialog
     :show="show"
     :title="isBatch ? t('subsiteAdmin.users.disableDialogBatchTitle') : t('subsiteAdmin.users.disableDialogTitle')"
+    :help="isBatch ? t('subsiteAdmin.users.disableDialogBatchDesc', { count: selectedIds.length }) : t('subsiteAdmin.users.disableDialogSingleDesc', { email: user?.email || user?.username || `#${user?.id ?? ''}` })"
+    help-width-class="w-72"
     width="normal"
     @close="emit('close')"
   >
     <form
       id="subsite-disable-reclaim-form"
-      class="space-y-4"
+      class="space-y-3"
       data-testid="subsite-disable-reclaim-dialog"
       @submit.prevent="handleSubmit"
     >
-      <p class="text-sm leading-5 text-default">
-        {{
-          isBatch
-            ? t('subsiteAdmin.users.disableDialogBatchDesc', { count: selectedIds.length })
-            : t('subsiteAdmin.users.disableDialogSingleDesc', { email: user?.email || user?.username || `#${user?.id ?? ''}` })
-        }}
-      </p>
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/45 px-3 py-2 text-xs"
+      >
+        <span class="truncate font-semibold text-highlighted">
+          {{
+            isBatch
+              ? t('subsiteAdmin.batch.selectedCount', { count: selectedIds.length })
+              : (user?.email || user?.username || `#${user?.id ?? ''}`)
+          }}
+        </span>
+      </div>
 
       <!-- Single-user live reclaim preview loading -->
       <div v-if="!isBatch && previewLoading" class="space-y-2 py-1" data-testid="disable-reclaim-preview-loading">
@@ -27,32 +33,39 @@
       <!-- Reclaim Policy Radio Cards -->
       <div class="space-y-2">
         <p class="text-xs font-medium text-muted">{{ t('subsiteAdmin.users.disableReclaimModeLabel') }}</p>
-        <div class="space-y-2">
-          <button
+        <div class="space-y-1.5">
+          <div
             v-for="opt in reclaimModeOptions"
             :key="opt.value"
-            type="button"
-            class="flex min-h-14 w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-colors"
+            class="flex items-center gap-2 rounded-xl border px-3 py-2.5 transition-colors"
             :class="
               reclaimMode === opt.value
                 ? 'border-primary bg-primary/8 text-highlighted ring-1 ring-primary/30'
                 : 'border-default bg-default text-default hover:bg-elevated/50'
             "
-            :aria-pressed="reclaimMode === opt.value"
-            :data-testid="`disable-reclaim-mode-${opt.value}`"
-            @click="selectReclaimMode(opt.value)"
           >
-            <span
-              class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors"
-              :class="reclaimMode === opt.value ? 'border-primary bg-primary' : 'border-muted'"
+            <button
+              type="button"
+              class="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+              :aria-pressed="reclaimMode === opt.value"
+              :data-testid="`disable-reclaim-mode-${opt.value}`"
+              @click="selectReclaimMode(opt.value)"
             >
-              <span v-if="reclaimMode === opt.value" class="size-1.5 rounded-full bg-white" />
-            </span>
-            <span class="min-w-0 flex-1 space-y-0.5">
-              <span class="block text-xs font-semibold text-highlighted">{{ opt.title }}</span>
-              <span class="block text-[11px] leading-4 text-muted">{{ opt.desc }}</span>
-            </span>
-          </button>
+              <span
+                class="flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors"
+                :class="reclaimMode === opt.value ? 'border-primary bg-primary' : 'border-muted'"
+              >
+                <span v-if="reclaimMode === opt.value" class="size-1.5 rounded-full bg-white" />
+              </span>
+              <span class="min-w-0 flex-1 truncate text-xs font-semibold text-highlighted">{{ opt.title }}</span>
+            </button>
+            <HelpTooltip
+              trigger="auto"
+              width-class="w-72"
+              :content="opt.desc"
+              :aria-label="opt.title"
+            />
+          </div>
         </div>
       </div>
 
@@ -122,11 +135,6 @@
           data-testid="disable-reclaim-reason-input"
         />
       </UFormField>
-
-      <p v-if="reclaimMode !== 'none'" class="flex items-center gap-1.5 text-xs text-muted">
-        <UIcon name="i-kubai-shield-alert" class="size-4 shrink-0 text-warning" />
-        <span>{{ t('subsiteAdmin.users.disableReclaimStepUpNote') }}</span>
-      </p>
     </form>
 
     <template #footer>
@@ -163,6 +171,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAppStore } from '@/stores/app'
 import {
   subsiteAdminAPI,

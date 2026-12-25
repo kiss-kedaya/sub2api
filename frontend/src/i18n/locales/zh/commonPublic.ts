@@ -606,7 +606,7 @@ export default {
       security: '安全'
     },
     dialogTitle: '页面已更新，请先刷新',
-    dialogDescription: '你打开的是旧版本页面，继续操作可能失败或看不到最新功能。刷新只需要一秒。',
+    dialogDescription: '当前页面已过期，刷新后即可继续操作。',
     dialogHint: '刷新后仍看到这条？请强制刷新：Ctrl+F5，Mac 用 Cmd+Shift+R。',
     dialogAction: '刷新页面'
   },

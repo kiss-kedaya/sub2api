@@ -22,7 +22,7 @@
       <SettingGroup>
         <SettingRow
           :label="t('admin.settings.invoice.enabled')"
-          :description="t('admin.settings.invoice.enabledHint')"
+          :hint="t('admin.settings.invoice.enabledHint')"
           :on="modelValue.invoice_enabled"
         >
           <template #control>
@@ -35,7 +35,7 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.apiBaseUrl')"
-          :description="t('admin.settings.invoice.apiBaseUrlHint')"
+          :hint="t('admin.settings.invoice.apiBaseUrlHint')"
           :on="true"
           :in-summary="false"
           persistent-summary
@@ -54,7 +54,7 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.apiKey')"
-          :description="t('admin.settings.invoice.apiKeyHint')"
+          :hint="t('admin.settings.invoice.apiKeyHint')"
           :on="true"
           :in-summary="false"
           persistent-summary
@@ -113,7 +113,7 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.surchargePercent')"
-          :description="t('admin.settings.invoice.surchargePercentHint')"
+          :hint="t('admin.settings.invoice.surchargePercentHint')"
           :on="true"
           :in-summary="false"
           persistent-summary
@@ -135,7 +135,7 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.cnyToBalanceRate')"
-          :description="t('admin.settings.invoice.cnyToBalanceRateHint')"
+          :hint="t('admin.settings.invoice.cnyToBalanceRateHint')"
           :on="true"
           :in-summary="false"
           persistent-summary
@@ -156,7 +156,7 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.defaultItem')"
-          :description="t('admin.settings.invoice.defaultItemHint')"
+          :hint="t('admin.settings.invoice.defaultItemHint')"
           :on="true"
           :in-summary="false"
           persistent-summary
@@ -176,7 +176,7 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.minAmountCny')"
-          :description="t('admin.settings.invoice.minAmountCnyHint')"
+          :hint="t('admin.settings.invoice.minAmountCnyHint')"
           :on="true"
           :in-summary="false"
           persistent-summary
@@ -197,7 +197,7 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.autoApproveEnabled')"
-          :description="t('admin.settings.invoice.autoApproveEnabledHint')"
+          :hint="t('admin.settings.invoice.autoApproveEnabledHint')"
           :on="Boolean(modelValue.invoice_auto_approve_enabled)"
           :summary="modelValue.invoice_auto_approve_enabled
             ? (Number(modelValue.invoice_auto_approve_max_amount_cny) > 0
@@ -214,7 +214,7 @@
             />
           </template>
           <template #status>
-            <div class="pb-2.5">
+            <div v-if="modelValue.invoice_auto_approve_enabled" class="pb-2.5">
               <UAlert
                 color="warning"
                 variant="subtle"
@@ -231,7 +231,7 @@
         <SettingRow
           v-if="modelValue.invoice_auto_approve_enabled"
           :label="t('admin.settings.invoice.autoApproveMaxAmountCny')"
-          :description="t('admin.settings.invoice.autoApproveMaxAmountCnyHint')"
+          :hint="t('admin.settings.invoice.autoApproveMaxAmountCnyHint')"
           :on="true"
           :in-summary="false"
           persistent-summary
@@ -270,6 +270,11 @@
               <div class="flex items-center gap-2">
                 <UIcon name="i-kubai-webhook" class="size-4 text-primary" />
                 <span class="text-sm font-semibold text-highlighted">{{ t('admin.settings.invoice.webhookTitle') }}</span>
+                <HelpTooltip
+                  trigger="auto"
+                  :content="t('admin.settings.invoice.webhookHint')"
+                  :aria-label="t('admin.settings.invoice.webhookTitle')"
+                />
               </div>
               <div class="flex flex-wrap items-center gap-2">
                 <UBadge v-if="webhookSecretConfigured" color="success" variant="subtle" size="sm" class="rounded-full px-2.5 dark:text-emerald-300">
@@ -315,7 +320,6 @@
                 </UButton>
               </div>
             </div>
-            <p class="text-xs text-muted">{{ t('admin.settings.invoice.webhookHint') }}</p>
 
             <!-- Live Upstream Status Result -->
             <div
@@ -359,6 +363,7 @@ import { adminInvoicesAPI } from '@/api/admin/invoices'
 import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import type { InvoiceUpstreamStatusResponse } from '@/types/invoice'
 import SettingsSection from '@/views/admin/settings/SettingsSection.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SettingPanel from '@/components/common/SettingPanel.vue'
 import SettingGroup from '@/components/common/SettingGroup.vue'
 import SettingRow from '@/components/common/SettingRow.vue'
