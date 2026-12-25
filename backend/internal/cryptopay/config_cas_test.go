@@ -221,3 +221,17 @@ func TestSharedAddressEnvDisableValidatesBlockOnWrite(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "min_amount")
 }
+
+func TestSharedAddressEnvDisableWithoutBlockDoesNotPanic(t *testing.T) {
+	t.Setenv(EnvSharedAddressDisabled, "true")
+	cfg := DefaultCryptoConfig()
+	require.Nil(t, cfg.SharedAddress)
+
+	for _, forRead := range []bool{true, false} {
+		err := normalizeSharedAddressConfig(&cfg, DefaultCryptoConfig(), forRead)
+		require.NoError(t, err)
+		require.Nil(t, cfg.SharedAddress)
+	}
+	_, err := NormalizeConfig(DefaultCryptoConfig())
+	require.NoError(t, err)
+}

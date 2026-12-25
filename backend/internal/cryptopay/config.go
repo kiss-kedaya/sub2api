@@ -1919,11 +1919,12 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig, forRead b
 		// chain-state tracking while the env switch was set. The enabled flag
 		// stays authoritative for customers: SharedAddressEnabled() already
 		// reports false under the env switch, so nothing new can be created.
-		if cfg.SharedAddress != nil {
-			sa := cloneSharedAddressConfig(cfg.SharedAddress)
-			sa.Enabled = false
-			cfg.SharedAddress = sa
+		if cfg.SharedAddress == nil {
+			return nil
 		}
+		sa := cloneSharedAddressConfig(cfg.SharedAddress)
+		sa.Enabled = false
+		cfg.SharedAddress = sa
 		if forRead {
 			return nil
 		}
