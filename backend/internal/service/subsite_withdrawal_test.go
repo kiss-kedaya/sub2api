@@ -812,17 +812,29 @@ func TestSubsiteConsole_MinWithdrawalAmountConfigAndThresholdEnforcement(t *test
 	require.NoError(t, err)
 	require.InDelta(t, 50.0, resCfg.SelfApplyConfig.MinWithdrawalAmount, 1e-9)
 
-	// Sub-cent withdrawal amount rejected
+	// Fractional withdrawal amounts (cents, sub-cents, <1) are strictly rejected with integer-only error
 	subsite := &Subsite{ID: 1, OwnerUserID: 7, Status: SubsiteStatusActive}
-	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
-		Amount:       50.004,
-		PayoutMethod: SubsitePayoutMethodUSDT,
-	})
-	require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountPrecision)
+	for _, frac := range []float64{50.004, 50.5, 49.99, 10.01, 0.5} {
+		_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+			Amount:       frac,
+			PayoutMethod: SubsitePayoutMethodUSDT,
+		})
+		require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountPrecision)
+		require.Contains(t, err.Error(), "withdrawal amount must be a whole integer")
+	}
 
-	// Unkeyed withdrawal below 50 rejected early
+	// Non-positive or non-finite amounts rejected as invalid
+	for _, bad := range []float64{0, -10, math.NaN(), math.Inf(1)} {
+		_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+			Amount:       bad,
+			PayoutMethod: SubsitePayoutMethodUSDT,
+		})
+		require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountInvalid)
+	}
+
+	// Unkeyed integer withdrawal below 50 rejected early
 	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
-		Amount:       49.99,
+		Amount:       49,
 		PayoutMethod: SubsitePayoutMethodUSDT,
 	})
 	require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountTooLow)
@@ -843,6 +855,25 @@ func TestSubsiteConsole_MinWithdrawalAmountConfigAndThresholdEnforcement(t *test
 	require.NotNil(t, wRepo.lastCreateInput)
 	require.True(t, wRepo.lastCreateInput.Amount.Equal(decimal.NewFromInt(50)))
 	require.True(t, wRepo.lastCreateInput.MinAmount.Equal(decimal.NewFromInt(50)))
+
+	// Fractional min_withdrawal_amount (e.g. 12.5) remains configurable for backward compatibility
+	// and enforces effective integer minimum ceil(12.5) = 13.
+	twelveHalf := 12.5
+	_, err = subSvc.UpdateAdminSubsiteConfig(ctx, nil, SubsiteSelfApplyConfigUpdate{MinWithdrawalAmount: &twelveHalf})
+	require.NoError(t, err)
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:       12,
+		PayoutMethod: SubsitePayoutMethodUSDT,
+	})
+	require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountTooLow)
+	created13, err := consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:       13,
+		PayoutMethod: SubsitePayoutMethodUSDT,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, created13.Withdrawal)
+	require.True(t, wRepo.lastCreateInput.Amount.Equal(decimal.NewFromInt(13)))
+	require.True(t, wRepo.lastCreateInput.MinAmount.Equal(decimal.NewFromInt(13)))
 }
 
 func TestSubsiteConsole_UploadAlipayQR_VerificationGateRunsBeforeFullImageDecode(t *testing.T) {

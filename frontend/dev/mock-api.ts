@@ -3606,6 +3606,25 @@ export function createMockApi(now = new Date()) {
             rate_source: demoCryptoConfig.credit_rate_mode ?? 'okx_c2c', rate_updated_at: rateUpdatedAt, bonus_percent: demoCryptoConfig.credit_bonus_percent ?? 0
           } }
         }
+        if (path === '/api/v1/crypto/credit-rate') {
+          const mode = demoCryptoConfig.credit_rate_mode ?? 'okx_c2c'
+          const baseRate = mode === 'okx_c2c' ? 6.617 : demoCryptoConfig.credit_multiplier
+          const bonusPercent = demoCryptoConfig.credit_bonus_percent ?? 0
+          const effectiveRate = Number((baseRate * (1 + bonusPercent / 100)).toFixed(5))
+          const observedAt = new Date(Math.max(now.getTime(), Date.now()) - 2 * 60_000).toISOString()
+          return {
+            data: {
+              enabled: true,
+              mode,
+              source: mode,
+              base_rate: baseRate,
+              effective_rate: effectiveRate,
+              bonus_percent: bonusPercent,
+              observed_at: observedAt,
+              custom_rate: demoCryptoConfig.credit_multiplier,
+            },
+          }
+        }
         if (path === '/api/v1/crypto/shared-orders/active') {
           expireDemoSharedOrders()
           return { data: { orders: demoSharedOrders.filter(o => o.user_id === data.user.id && (o.status === 'pending' || o.status === 'confirming')).map(toUserSharedOrder), server_time: new Date().toISOString() } }

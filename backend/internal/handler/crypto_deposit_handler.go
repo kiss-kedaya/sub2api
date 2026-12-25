@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
+	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -19,14 +20,33 @@ type cryptoUserTxVerifier interface {
 	VerifyUserDepositTx(ctx context.Context, userID int64, req cryptopay.UserDepositTxVerifyRequest) (*cryptopay.UserDepositTxVerifyResult, error)
 }
 
+type cryptoCreditRatePreviewer interface {
+	CreditRatePreview(parent context.Context, modeOverride string, refresh bool) cryptopay.CreditRatePreview
+}
+
+// PublicCryptoCreditRate exposes only customer-safe recharge exchange rate
+// fields (never internal exchange URLs, RPC configs, or secrets).
+type PublicCryptoCreditRate struct {
+	Enabled       bool     `json:"enabled"`
+	Mode          string   `json:"mode,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	BaseRate      *float64 `json:"base_rate,omitempty"`
+	EffectiveRate *float64 `json:"effective_rate,omitempty"`
+	BonusPercent  float64  `json:"bonus_percent"`
+	ObservedAt    string   `json:"observed_at,omitempty"`
+	CustomRate    float64  `json:"custom_rate,omitempty"`
+	Error         string   `json:"error,omitempty"`
+}
+
 const verifyDepositTxBodyLimit = 4 << 10
 
 // CryptoDepositHandler serves the standalone deposit page: per-chain
 // addresses, the credit rate and the user's own deposit history.
 type CryptoDepositHandler struct {
-	service      *cryptopay.Service
-	sharedOrders cryptoUserSharedOrderService
-	txVerifier   cryptoUserTxVerifier
+	service       *cryptopay.Service
+	sharedOrders  cryptoUserSharedOrderService
+	txVerifier    cryptoUserTxVerifier
+	ratePreviewer cryptoCreditRatePreviewer
 }
 
 func NewCryptoDepositHandler(service *cryptopay.Service) *CryptoDepositHandler {
@@ -51,6 +71,43 @@ func (h *CryptoDepositHandler) GetDepositInfo(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"data": info})
+}
+
+// GetCreditRate returns only the live website recharge exchange rate fields for
+// authenticated users without allocating HD deposit addresses or exposing
+// internal upstream URLs/secrets.
+// GET /api/v1/crypto/credit-rate
+func (h *CryptoDepositHandler) GetCreditRate(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("Pragma", "no-cache")
+	if _, ok := middleware2.GetAuthSubjectFromContext(c); !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	var previewer cryptoCreditRatePreviewer
+	if h != nil {
+		if h.ratePreviewer != nil {
+			previewer = h.ratePreviewer
+		} else if h.service != nil {
+			previewer = h.service
+		}
+	}
+	if previewer == nil {
+		c.JSON(http.StatusOK, gin.H{"data": PublicCryptoCreditRate{Enabled: false}})
+		return
+	}
+	preview := previewer.CreditRatePreview(c.Request.Context(), "", false)
+	c.JSON(http.StatusOK, gin.H{"data": PublicCryptoCreditRate{
+		Enabled:       true,
+		Mode:          preview.Mode,
+		Source:        preview.Source,
+		BaseRate:      preview.BaseRate,
+		EffectiveRate: preview.EffectiveRate,
+		BonusPercent:  preview.BonusPercent,
+		ObservedAt:    preview.ObservedAt,
+		CustomRate:    preview.CustomRate,
+		Error:         rpc.SanitizeNodeMessage(preview.Error),
+	}})
 }
 
 // GetDepositNetworkStatus reports only customer-safe network status.

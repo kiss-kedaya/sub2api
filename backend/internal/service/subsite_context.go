@@ -190,7 +190,7 @@ var (
 	ErrSubsiteWithdrawalDebtExists            = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_DEBT_EXISTS", "cannot withdraw while commission debt balance is non-zero")
 	ErrSubsiteWithdrawalAmountTooLow          = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_TOO_LOW", "withdrawal amount is below minimum threshold")
 	ErrSubsiteWithdrawalAmountInvalid         = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_INVALID", "invalid withdrawal amount")
-	ErrSubsiteWithdrawalAmountPrecision       = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_PRECISION", "withdrawal amount supports at most 2 decimal places")
+	ErrSubsiteWithdrawalAmountPrecision       = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_AMOUNT_PRECISION", "withdrawal amount must be a whole integer")
 	ErrSubsiteWithdrawalRejectReasonRequired  = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_REJECT_REASON_REQUIRED", "reject reason is required")
 	ErrSubsiteWithdrawalIdempotencyInvalid    = infraerrors.BadRequest("SUBSITE_WITHDRAWAL_IDEMPOTENCY_INVALID", "idempotency key contains unsupported characters or exceeds max length")
 	ErrSubsiteWithdrawalIdempotencyConflict   = infraerrors.Conflict("SUBSITE_WITHDRAWAL_IDEMPOTENCY_CONFLICT", "idempotency key already used with different withdrawal parameters")

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -803,22 +802,15 @@ func (s *SubsiteConsoleService) CreateOwnerWithdrawal(
 	}
 	s.mergeOwnerAffiliateWalletBestEffort(ctx, subsite.OwnerUserID)
 	s.thawSubsiteCommissionsBestEffort(ctx, subsite.ID)
-	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
-		return nil, ErrSubsiteWithdrawalAmountInvalid
-	}
-	rawAmtDec := decimal.NewFromFloat(input.Amount)
-	if !rawAmtDec.Equal(rawAmtDec.Truncate(2)) {
-		return nil, ErrSubsiteWithdrawalAmountPrecision
-	}
-	amtDec := rawAmtDec.Truncate(2)
-	if !amtDec.IsPositive() {
-		return nil, ErrSubsiteWithdrawalAmountInvalid
+	amtDec, err := ValidateIntegerWithdrawalAmount(input.Amount, ErrSubsiteWithdrawalAmountInvalid, ErrSubsiteWithdrawalAmountPrecision)
+	if err != nil {
+		return nil, err
 	}
 	minAmount, err := s.subsiteService.ResolveMinWithdrawalAmountStrict(ctx)
 	if err != nil {
 		return nil, err
 	}
-	minDec := decimal.NewFromFloat(minAmount).Truncate(2)
+	minDec := EffectiveIntegerMinWithdrawalAmount(minAmount)
 	autoApprove, err := s.subsiteService.ResolveWithdrawalAutoApproveStrict(ctx)
 	if err != nil {
 		return nil, err

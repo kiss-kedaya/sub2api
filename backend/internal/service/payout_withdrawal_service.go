@@ -719,16 +719,9 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 	}
 
 	// Step 1: Validate request parameters (non-consuming).
-	if math.IsNaN(input.Amount) || math.IsInf(input.Amount, 0) || input.Amount <= 0 || input.Amount > SubsiteMaxMonetaryAmount {
-		return nil, ErrWithdrawalAmountInvalid
-	}
-	rawAmtDec := decimal.NewFromFloat(input.Amount)
-	if !rawAmtDec.Equal(rawAmtDec.Truncate(2)) {
-		return nil, ErrWithdrawalAmountPrecision
-	}
-	amtDec := rawAmtDec.Truncate(2)
-	if !amtDec.IsPositive() {
-		return nil, ErrWithdrawalAmountInvalid
+	amtDec, err := ValidateIntegerWithdrawalAmount(input.Amount, ErrWithdrawalAmountInvalid, ErrWithdrawalAmountPrecision)
+	if err != nil {
+		return nil, err
 	}
 	method, err := NormalizePayoutMethod(input.PayoutMethod)
 	if err != nil {
@@ -758,7 +751,7 @@ func (s *SubsiteConsoleService) CreateAffiliateWithdrawal(
 	}
 
 	minAmount := s.resolveAffiliateMinWithdrawalAmount(ctx)
-	minDec := decimal.NewFromFloat(minAmount).Truncate(2)
+	minDec := EffectiveIntegerMinWithdrawalAmount(minAmount)
 
 	verifyMethod := strings.ToLower(strings.TrimSpace(input.VerifyMethod))
 	verifyCode := strings.TrimSpace(input.VerifyCode)

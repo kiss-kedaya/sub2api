@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminWithdrawalsPanel from '../AdminWithdrawalsPanel.vue'
 import type { AdminWithdrawalItem, AdminWithdrawalListResponse } from '@/api/admin/withdrawals'
 
-const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
+const { apiMock, cryptoApiMock, writeClipboardTextMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
   apiMock: {
     listWithdrawals: vi.fn(),
     fetchWithdrawalAlipayQRBlob: vi.fn(),
@@ -11,6 +11,10 @@ const { apiMock, showSuccessMock, showErrorMock } = vi.hoisted(() => ({
     markWithdrawalPaid: vi.fn(),
     rejectWithdrawal: vi.fn(),
   },
+  cryptoApiMock: {
+    getCreditRate: vi.fn(),
+  },
+  writeClipboardTextMock: vi.fn().mockResolvedValue(true),
   showSuccessMock: vi.fn(),
   showErrorMock: vi.fn(),
 }))
@@ -50,6 +54,16 @@ vi.mock('@/api/admin/withdrawals', () => ({
   approveAdminWithdrawal: (...args: unknown[]) => apiMock.approveWithdrawal(...args),
   markAdminWithdrawalPaid: (...args: unknown[]) => apiMock.markWithdrawalPaid(...args),
   rejectAdminWithdrawal: (...args: unknown[]) => apiMock.rejectWithdrawal(...args),
+}))
+
+vi.mock('@/api/admin/crypto', () => ({
+  adminCryptoAPI: cryptoApiMock,
+  getCryptoCreditRate: (...args: unknown[]) => cryptoApiMock.getCreditRate(...args),
+}))
+
+vi.mock('@/composables/useClipboard', () => ({
+  isIOSLike: () => false,
+  writeClipboardText: (...args: unknown[]) => writeClipboardTextMock(...args),
 }))
 
 const MIXED_ITEMS: AdminWithdrawalItem[] = [
@@ -138,6 +152,18 @@ function mountPanel(props?: { defaultSourceType?: '' | 'subsite' | 'affiliate' }
 describe('AdminWithdrawalsPanel (unified subsite + affiliate workbench)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    writeClipboardTextMock.mockResolvedValue(true)
+    cryptoApiMock.getCreditRate.mockResolvedValue({
+      mode: 'okx_c2c',
+      configured_mode: 'okx_c2c',
+      custom_rate: 6.7,
+      bonus_percent: 0,
+      base_rate: 6.66,
+      effective_rate: 6.66,
+      source: 'okx_c2c',
+      cached: true,
+      cache_ttl_seconds: 600,
+    })
     apiMock.listWithdrawals.mockResolvedValue(makeMixedResponse())
     apiMock.rejectWithdrawal.mockResolvedValue({ ...MIXED_ITEMS[1], status: 'rejected' })
   })
@@ -273,6 +299,96 @@ describe('AdminWithdrawalsPanel (unified subsite + affiliate workbench)', () => 
     await flushPromises()
     expect(wrapper.find('[data-testid="admin-withdrawal-claimed-other-notice"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="admin-withdrawal-action-workspace"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('displays live website recharge rate badge, USDT table sub-line, and Review & Pay USDT payout card with 1-click copy & refresh', async () => {
+    const items: AdminWithdrawalItem[] = [
+      {
+        ...MIXED_ITEMS[0],
+        id: 8401,
+        amount: 960,
+        payout_method: 'usdt',
+      },
+      {
+        ...MIXED_ITEMS[1],
+        id: 8402,
+        amount: 200,
+        payout_method: 'alipay',
+        snapshot_usdt_network: '',
+        snapshot_usdt_address: '',
+        snapshot_alipay_account_name: 'Alice',
+        has_snapshot_alipay_qr: true,
+      },
+    ]
+    apiMock.listWithdrawals.mockResolvedValue(makeMixedResponse(items))
+
+    const wrapper = mountPanel({ defaultSourceType: '' })
+    await flushPromises()
+
+    // Toolbar badge shows 1 USDT = 6.66 + C2C mode label
+    expect(wrapper.get('[data-testid="admin-withdrawals-rate-value"]').text()).toContain('1 USDT = 6.66')
+    expect(wrapper.get('[data-testid="admin-withdrawals-rate-mode"]').text()).toContain(
+      'admin.subsites.withdrawals.rate.modeC2c',
+    )
+
+    // Table amount column shows ≈ 144.14 USDT for USDT row and nothing for Alipay row
+    expect(wrapper.get('[data-testid="admin-withdrawal-usdt-amount-8401"]').text()).toContain('144.14 USDT')
+    expect(wrapper.find('[data-testid="admin-withdrawal-usdt-amount-8402"]').exists()).toBe(false)
+
+    // Open Review & Pay Modal for $960 USDT withdrawal
+    await wrapper.get('[data-testid="admin-withdrawal-review-btn-8401"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-amount"]').text()).toContain('144.14')
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-formula"]').text()).toContain('$960')
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-formula"]').text()).toContain('6.66')
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-formula"]').text()).toContain('144.14')
+
+    // 1-click Copy Amount copies pure numeric "144.14"
+    await wrapper.get('[data-testid="admin-withdrawal-copy-usdt-amount-btn"]').trigger('click')
+    await flushPromises()
+    expect(writeClipboardTextMock).toHaveBeenCalledWith('144.14')
+
+    // Inline refresh button triggers GET /api/v1/admin/crypto/rate?refresh=1 and updates display
+    cryptoApiMock.getCreditRate.mockResolvedValueOnce({
+      mode: 'custom',
+      configured_mode: 'custom',
+      custom_rate: 7.0,
+      bonus_percent: 0,
+      base_rate: 7.0,
+      effective_rate: 7.0,
+      source: 'custom',
+      cached: false,
+      cache_ttl_seconds: 600,
+    })
+    await wrapper.get('[data-testid="admin-withdrawal-modal-refresh-rate-btn"]').trigger('click')
+    await flushPromises()
+    expect(cryptoApiMock.getCreditRate).toHaveBeenLastCalledWith({ refresh: true })
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-amount"]').text()).toContain('137.14')
+    expect(wrapper.get('[data-testid="admin-withdrawals-rate-mode"]').text()).toContain(
+      'admin.subsites.withdrawals.rate.modeCustom',
+    )
+
+    wrapper.unmount()
+  })
+
+  it('fails silently when live crypto rate API is unavailable without blocking withdrawals', async () => {
+    cryptoApiMock.getCreditRate.mockRejectedValue(new Error('503 crypto disabled'))
+
+    const wrapper = mountPanel({ defaultSourceType: '' })
+    await flushPromises()
+
+    // Withdrawals still load cleanly with zero error toast
+    expect(apiMock.listWithdrawals).toHaveBeenCalledTimes(1)
+    expect(showErrorMock).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="admin-withdrawals-rate-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-withdrawal-usdt-amount-8101"]').exists()).toBe(false)
+
+    // Modal still opens and shows graceful unavailable fallback
+    await wrapper.get('[data-testid="admin-withdrawal-review-btn-8101"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-unavailable"]').exists()).toBe(true)
     wrapper.unmount()
   })
 })

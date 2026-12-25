@@ -77,6 +77,17 @@ vi.mock('@/api/passkey', () => ({
   passkeyAPI: passkeyApiMock,
 }))
 
+vi.mock('@/api/crypto', () => ({
+  getCryptoCreditRate: vi.fn().mockResolvedValue({
+    enabled: true,
+    mode: 'okx_c2c',
+    source: 'okx_c2c',
+    base_rate: 6.66,
+    effective_rate: 6.66,
+    bonus_percent: 0,
+  }),
+}))
+
 const VALID_TRC20_ADDR = 'TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE'
 const VALID_EVM_ADDR = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F'
 const VALID_SOLANA_ADDR = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'
@@ -496,7 +507,7 @@ describe('SubsiteWithdrawalsPanel', () => {
 
     expect(apiMock.createSubsiteWithdrawal).toHaveBeenCalledTimes(1)
     const callArg = apiMock.createSubsiteWithdrawal.mock.calls[0][0]
-    expect(callArg.amount).toBe(160.25)
+    expect(callArg.amount).toBe(160)
     expect(callArg.payout_method).toBe('usdt')
     expect(callArg.owner_note).toBe('Urgent payout please')
     expect(callArg.expected_payout_version).toBe('ver-usdt-001')

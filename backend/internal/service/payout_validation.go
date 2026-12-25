@@ -10,6 +10,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"math"
 	"math/big"
 	"strings"
 	"unicode/utf8"
@@ -17,6 +18,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/util/textsanitize"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/shopspring/decimal"
 	_ "golang.org/x/image/webp"
 )
 
@@ -84,7 +86,7 @@ var (
 	ErrWithdrawalApproveDebtExists    = infraerrors.Conflict("WITHDRAWAL_DEBT_EXISTS", "cannot approve withdrawal while account has outstanding debt")
 	ErrWithdrawalAmountBelowMin       = infraerrors.BadRequest("WITHDRAWAL_AMOUNT_BELOW_MIN", "withdrawal amount is below minimum threshold")
 	ErrWithdrawalAmountInvalid        = infraerrors.BadRequest("WITHDRAWAL_AMOUNT_INVALID", "invalid withdrawal amount")
-	ErrWithdrawalAmountPrecision      = infraerrors.BadRequest("WITHDRAWAL_AMOUNT_PRECISION", "withdrawal amount supports at most 2 decimal places")
+	ErrWithdrawalAmountPrecision      = infraerrors.BadRequest("WITHDRAWAL_AMOUNT_PRECISION", "withdrawal amount must be a whole integer")
 	ErrWithdrawalInsufficientBalance  = infraerrors.BadRequest("WITHDRAWAL_INSUFFICIENT_BALANCE", "insufficient available balance")
 	ErrWithdrawalRejectReasonRequired = infraerrors.BadRequest("WITHDRAWAL_REJECT_REASON_REQUIRED", "reject reason is required")
 	ErrWithdrawalIdempotencyInvalid   = infraerrors.BadRequest("WITHDRAWAL_IDEMPOTENCY_INVALID", "idempotency key contains unsupported characters or exceeds max length")
@@ -458,4 +460,32 @@ func ComputePayoutVersion(method, usdtNet, usdtAddr, usdtLabel, alipayName, alip
 	default:
 		return ""
 	}
+}
+
+// ValidateIntegerWithdrawalAmount validates that amount is a finite positive
+// whole integer within [1, SubsiteMaxMonetaryAmount]. Fractional values are
+// rejected with precisionErr; non-finite, non-positive, or out-of-range values
+// are rejected with invalidErr.
+func ValidateIntegerWithdrawalAmount(amount float64, invalidErr, precisionErr error) (decimal.Decimal, error) {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 || amount > SubsiteMaxMonetaryAmount {
+		return decimal.Zero, invalidErr
+	}
+	raw := decimal.NewFromFloat(amount)
+	if !raw.Equal(raw.Truncate(0)) {
+		return decimal.Zero, precisionErr
+	}
+	amtDec := raw.Truncate(0)
+	if !amtDec.IsPositive() {
+		return decimal.Zero, invalidErr
+	}
+	return amtDec, nil
+}
+
+// EffectiveIntegerMinWithdrawalAmount returns the smallest whole integer that
+// satisfies a configured (possibly fractional) minimum withdrawal threshold.
+func EffectiveIntegerMinWithdrawalAmount(minAmount float64) decimal.Decimal {
+	if math.IsNaN(minAmount) || math.IsInf(minAmount, 0) || minAmount <= 0 {
+		return decimal.Zero
+	}
+	return decimal.NewFromFloat(minAmount).Truncate(2).Ceil()
 }

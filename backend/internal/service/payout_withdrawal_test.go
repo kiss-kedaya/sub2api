@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -983,4 +984,82 @@ func TestWithdrawalAutoApprove_ConfigDefaultsIndependenceAndPropagation(t *testi
 	finalCfg, err := consoleSvc.AdminGetWithdrawalConfig(ctx)
 	require.NoError(t, err)
 	require.False(t, finalCfg.SubsiteWithdrawalAutoApprove)
+}
+
+func TestAffiliateWithdrawal_EnforcesStrictIntegerAmountAndCeilMinThreshold(t *testing.T) {
+	ctx := context.Background()
+	emailCache := newTestPayoutEmailCache()
+	settingRepo := &stubSubsiteAtomicSettingRepo{values: map[string]string{
+		SettingKeySMTPHost:                     "smtp.example.test",
+		SettingKeyAffiliateWithdrawalEnabled:   "true",
+		SettingKeyAffiliateMinWithdrawalAmount: "12.5",
+	}}
+	cfg := &config.Config{}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	emailSvc := NewEmailService(settingRepo, emailCache)
+
+	_, totpSvc, totpUserRepo, _ := newCryptoSecurityTestServices(t, true)
+	totpSvc.cache = &subsiteWithdrawalTestTotpCache{TotpCache: totpSvc.cache}
+	totpSvc.settingService = settingSvc
+	totpUserRepo.user.ID = 91
+	totpUserRepo.user.Email = "intuser@example.test"
+	totpUserRepo.user.TotpEnabled = false
+	totpSvc.SetPasskeyRepository(&factorPolicyPasskeyRepo{})
+
+	pRepo := newFakePayoutWithdrawalRepo()
+	pRepo.userAccounts[91] = &SubsitePayoutAccount{
+		UserID:      91,
+		USDTNetwork: PayoutUSDTNetworkTRC20,
+		USDTAddress: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+	}
+	subSvc := NewSubsiteService(pRepo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, totpUserRepo, nil, nil, nil, emailSvc, totpSvc, nil, &payoutAuthCacheRecorder{}, settingSvc)
+
+	wdKey := email.PayoutVerifyCodeCacheKey(email.PayoutVerifyPurposeWithdraw, 91, "intuser@example.test")
+	require.NoError(t, emailCache.SetVerificationCode(ctx, wdKey, &email.VerificationCodeData{
+		Code:      "778899",
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Now().Add(email.PayoutVerifyCodeTTL),
+	}, email.PayoutVerifyCodeTTL))
+
+	// 1. Fractional amounts are rejected with ErrWithdrawalAmountPrecision BEFORE burning email code.
+	for _, frac := range []float64{13.5, 25.01, 12.5, 0.5} {
+		_, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+			Amount:       frac,
+			PayoutMethod: PayoutMethodUSDT,
+			VerifyCode:   "778899",
+		}, nil)
+		require.ErrorIs(t, err, ErrWithdrawalAmountPrecision)
+		require.Contains(t, err.Error(), "withdrawal amount must be a whole integer")
+	}
+
+	// 2. Non-positive or non-finite amounts are rejected with ErrWithdrawalAmountInvalid.
+	for _, bad := range []float64{0, -5, math.NaN(), math.Inf(1)} {
+		_, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+			Amount:       bad,
+			PayoutMethod: PayoutMethodUSDT,
+			VerifyCode:   "778899",
+		}, nil)
+		require.ErrorIs(t, err, ErrWithdrawalAmountInvalid)
+	}
+
+	// 3. Configured min_withdrawal_amount=12.5 enforces ceil(12.5)=13: 12 rejected without burning code.
+	_, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:       12,
+		PayoutMethod: PayoutMethodUSDT,
+		VerifyCode:   "778899",
+	}, nil)
+	require.ErrorIs(t, err, ErrWithdrawalAmountBelowMin)
+
+	// 4. Whole integer 13 succeeds using the unburned email code.
+	res, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:       13,
+		PayoutMethod: PayoutMethodUSDT,
+		VerifyCode:   "778899",
+	}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.NotNil(t, pRepo.lastAffiliateCreateIn)
+	require.True(t, pRepo.lastAffiliateCreateIn.Amount.Equal(decimal.NewFromInt(13)))
+	require.True(t, pRepo.lastAffiliateCreateIn.MinAmount.Equal(decimal.NewFromInt(13)))
 }

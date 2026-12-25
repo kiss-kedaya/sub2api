@@ -1292,7 +1292,7 @@ export default {
         errors: {
           methodRequired: 'Select a configured payout method',
           invalidAmount: 'Enter a valid withdrawal amount',
-          invalidPrecision: 'Withdrawal amount supports at most 2 decimal places',
+          invalidPrecision: 'Withdrawal amount must be a whole integer',
           belowMin: 'Minimum withdrawal amount is {min}',
           exceedsAvailable: 'Amount exceeds your available commission ({available})',
           debtBlocked: 'Withdrawals are blocked while refund debt is outstanding',

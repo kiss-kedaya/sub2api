@@ -491,12 +491,21 @@ export default {
         scanOrView: 'Scan / View',
         copyRequestNo: 'Copy request number',
         copyAddress: 'Copy Address',
+        copyUsdtAmount: 'Copy Amount',
         copyReference: 'Copy Reference',
         copySha256: 'Copy SHA-256',
         copied: 'Copied',
         downloadQr: 'Download Original',
         saveQr: 'Save Image',
         retryQr: 'Retry'
+      },
+      rate: {
+        toolbarLabel: 'Recharge Rate',
+        modeC2c: 'OKX+Binance C2C',
+        modeCustom: 'Fixed Rate',
+        refreshAction: 'Refresh Rate',
+        loading: 'Loading live website recharge rate...',
+        unavailable: 'Live recharge rate unavailable; click refresh to retry.'
       },
       modal: {
         titleReview: 'Withdrawal Review & Manual Payout',
@@ -507,6 +516,9 @@ export default {
         snapshotImmutableHint: 'Captured on submission; immune to later account edits',
         usdtChainWarningTitle: 'Verify Network Before Sending: {network}',
         usdtChainWarningDesc: 'Always verify the exact chain network before sending funds. Transfers on the wrong network are irreversible.',
+        usdtActualPayoutTitle: 'Actual USDT to Send',
+        usdtActualPayoutHint: 'Calculated from the live website recharge exchange rate. Click Copy Amount to copy the exact numeric amount for wallet transfer.',
+        usdtPayoutFormula: 'Withdraw {amount} ÷ Rate {rate} = {usdt} USDT',
         usdtAddressLabel: 'Destination Wallet Address',
         usdtLabelField: 'Wallet Label',
         alipayRecipientLabel: 'Recipient Name / Note',
