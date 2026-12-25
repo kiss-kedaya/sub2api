@@ -583,11 +583,9 @@ func chatMessageToAnthropicBlocks(message ChatMessage) []AnthropicContentBlock {
 		})
 	}
 
-	// DeepSeek reasoning-only fallback: when there is no text and no tool calls,
-	// surface the reasoning content as visible text so the turn isn't empty.
-	if text == "" && strings.TrimSpace(reasoning) != "" && len(message.ToolCalls) == 0 {
-		text = reasoning
-	}
+	// Never copy reasoning_content into visible text: Anthropic clients render
+	// the thinking block separately, and duplicating thinking into text leaks
+	// internal reasoning into the final answer and multi-turn history.
 	if text != "" || len(message.ToolCalls) == 0 {
 		blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: text})
 	}

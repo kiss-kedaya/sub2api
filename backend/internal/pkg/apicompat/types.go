@@ -580,6 +580,20 @@ type ResponsesContentPart struct {
 	FileID   string `json:"file_id,omitempty"`
 }
 
+// MarshalJSON preserves explicit "text":"" on empty output_text parts required
+// by strict OpenAI Responses clients (for example reasoning-only completions),
+// while keeping omitempty for all other content part types.
+func (p ResponsesContentPart) MarshalJSON() ([]byte, error) {
+	type alias ResponsesContentPart
+	if p.Type == "output_text" && p.Text == "" {
+		return json.Marshal(struct {
+			alias
+			Text string `json:"text"`
+		}{alias: alias(p), Text: ""})
+	}
+	return json.Marshal(alias(p))
+}
+
 // UnmarshalJSON accepts both string and {"url": "..."} forms of image_url/video_url/audio_url so
 // multimodal input_image/input_video/input_audio parts from OpenAI-compatible SDKs are never dropped.
 func (p *ResponsesContentPart) UnmarshalJSON(data []byte) error {
