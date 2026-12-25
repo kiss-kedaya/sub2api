@@ -84,10 +84,22 @@ var ignoredHeuristicRequestIDHeaders = map[string]struct{}{
 	"x-edge-request-id":     {},
 }
 
+// NormalizeSingleUpstreamRequestID collapses comma-joined multi-value header
+// snapshots (for example when a relay emits duplicate x-request-id headers
+// "relay-id, origin-id") down to strictly the first non-empty correlation ID.
+func NormalizeSingleUpstreamRequestID(raw string) string {
+	for _, part := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(part); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
 func firstNonEmptyHeaderValue(values []string) string {
 	for _, raw := range values {
-		if trimmed := strings.TrimSpace(raw); trimmed != "" {
-			return trimmed
+		if single := NormalizeSingleUpstreamRequestID(raw); single != "" {
+			return single
 		}
 	}
 	return ""
@@ -237,6 +249,25 @@ func UpstreamRequestIDFromHeaders(account *Account, h http.Header) string {
 		return ""
 	}
 	return lookupHeaderCaseInsensitive(h, name)
+}
+
+// ResolveOpsUpstreamRequestIDFromHeaders 为错误日志与上游失败事件提取单一的直接上游请求 ID：
+// 1. 优先读取账户显式配置的 upstream_request_id_header（如 X-Client-Request-ID）；
+// 2. 其次按 knownUpstreamRequestIDHeaders 优先级读取（中转专属头优先于通用 x-request-id）；
+// 3. 自动拆分去重多值/逗号拼接头，绝不落库多个拼接 ID。
+func ResolveOpsUpstreamRequestIDFromHeaders(account *Account, h http.Header) string {
+	if len(h) == 0 {
+		return ""
+	}
+	if id := UpstreamRequestIDFromHeaders(account, h); id != "" {
+		return id
+	}
+	for _, known := range knownUpstreamRequestIDHeaders {
+		if id := lookupHeaderCaseInsensitive(h, known); hasNonEmptyRequestIDHeaderValue(id) {
+			return id
+		}
+	}
+	return ""
 }
 
 // wsFallbackResponseIDHeader is an internal-only header placed on

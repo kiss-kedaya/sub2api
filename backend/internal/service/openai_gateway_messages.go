@@ -40,6 +40,17 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	// This is shared validation, not protocol conversion; valid schemas and
 	// vendor-specific request fields remain unchanged on the native path.
 	if sanitized, changed, err := sanitizeOpenAIResponsesToolSchemasForPlatform(body, account.Platform); err != nil {
+		if isOpenAIResponsesToolSchemaInputError(err) {
+			MarkOpsRequestScopedError(c, "invalid_request_error")
+			if c != nil {
+				c.JSON(http.StatusBadRequest, gin.H{
+					"type": "error",
+					"error": gin.H{
+						"type": "invalid_request_error", "message": openAIResponsesToolSchemaClientErrorMessage(err),
+					},
+				})
+			}
+		}
 		return nil, err
 	} else if changed {
 		body = sanitized

@@ -1534,7 +1534,7 @@ func (s *OpenAIGatewayService) handleFailoverErrorResponsePassthrough(
 		AccountID:            account.ID,
 		AccountName:          account.Name,
 		UpstreamStatusCode:   resp.StatusCode,
-		UpstreamRequestID:    resp.Header.Get("x-request-id"),
+		UpstreamRequestID:    ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header),
 		Passthrough:          true,
 		Kind:                 "failover",
 		Message:              upstreamMsg,
@@ -1650,7 +1650,7 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		AccountID:            account.ID,
 		AccountName:          account.Name,
 		UpstreamStatusCode:   resp.StatusCode,
-		UpstreamRequestID:    resp.Header.Get("x-request-id"),
+		UpstreamRequestID:    ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header),
 		Passthrough:          true,
 		Kind:                 "http_error",
 		Message:              upstreamMsg,
@@ -3023,7 +3023,7 @@ func (s *OpenAIGatewayService) nonStreamingTerminalFailureFailover(
 	upstreamRequestID := ""
 	if resp != nil {
 		headers = resp.Header
-		upstreamRequestID = strings.TrimSpace(resp.Header.Get("x-request-id"))
+		upstreamRequestID = ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header)
 	}
 	return s.newOpenAIStreamFailoverErrorWithModel(c, account, passthrough, upstreamRequestID, payload, message, firstNonEmpty(canonicalModel...), headers)
 }
@@ -3189,7 +3189,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 	evictStickySession := false
 	var bareErrorPayload []byte
 	bareErrorAccountSideEffectsPending := false
-	upstreamRequestID := strings.TrimSpace(resp.Header.Get("x-request-id"))
+	upstreamRequestID := ResolveOpsUpstreamRequestIDFromHeaders(account, resp.Header)
 	// 流式预扣补扣：仅当请求持有活动的预扣 guard 且带输出补扣 tracker 时非空。
 	// 逐帧仅做整数累加，跨输出窗口时才原子补扣一次，补扣失败中止上游流。
 	streamBalanceGuardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(ctx, c)

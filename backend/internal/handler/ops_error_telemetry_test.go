@@ -36,6 +36,66 @@ func TestOpsTelemetryFieldExtractors(t *testing.T) {
 		require.Equal(t, "gw-req-3", got)
 	})
 
+	t.Run("extractOpsUpstreamRequestID prioritizes relay headers and collapses comma-joined dual x-request-id", func(t *testing.T) {
+		got := extractOpsUpstreamRequestID(
+			service.OpsHeaderSnapshot{
+				"x-request-id":        "e6c82ae9-7fcd-4dec-b1e6-983f03a80e24, e248ffcb-6290-4248-b171-f98dd3e7e32a",
+				"x-client-request-id": "1651fd1f-a61c-4258-b7f6-38bdd3e9475b",
+			},
+			nil,
+			nil,
+		)
+		require.Equal(t, "1651fd1f-a61c-4258-b7f6-38bdd3e9475b", got)
+
+		got = extractOpsUpstreamRequestID(
+			service.OpsHeaderSnapshot{
+				"x-request-id": "e6c82ae9-7fcd-4dec-b1e6-983f03a80e24, e248ffcb-6290-4248-b171-f98dd3e7e32a",
+			},
+			nil,
+			nil,
+		)
+		require.Equal(t, "e6c82ae9-7fcd-4dec-b1e6-983f03a80e24", got)
+	})
+
+	t.Run("applyOpsTelemetryFields honors account-configured upstream_request_id_header and resets on failover", func(t *testing.T) {
+		gin.SetMode(gin.TestMode)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		setOpsSelectedAccountModel(c, &service.Account{
+			ID:       35071,
+			Name:     "relay-a",
+			Platform: service.PlatformDeepseek,
+			Extra:    map[string]any{service.AccountExtraUpstreamRequestIDHeader: "X-Custom-Relay-Id"},
+		})
+		entry := &service.OpsInsertErrorLogInput{
+			UpstreamResponseHeaders: service.OpsHeaderSnapshot{
+				"x-custom-relay-id":   "custom-123, ignored-456",
+				"x-client-request-id": "client-999",
+				"x-request-id":        "req-1, req-2",
+			},
+		}
+		applyOpsTelemetryFields(c, entry, "", nil)
+		require.Equal(t, "custom-123", entry.UpstreamRequestID)
+
+		// Switching to an account without custom header clears stale preference.
+		setOpsSelectedAccountModel(c, &service.Account{
+			ID:       35072,
+			Name:     "relay-b",
+			Platform: service.PlatformDeepseek,
+		})
+		entry2 := &service.OpsInsertErrorLogInput{
+			UpstreamResponseHeaders: service.OpsHeaderSnapshot{
+				"x-custom-relay-id":   "custom-123",
+				"x-client-request-id": "client-999",
+				"x-request-id":        "req-1, req-2",
+			},
+		}
+		applyOpsTelemetryFields(c, entry2, "", nil)
+		require.Equal(t, "client-999", entry2.UpstreamRequestID)
+	})
+
 	t.Run("extractOpsProviderErrorCode parses upstream detail, events, SSE body, and fallback", func(t *testing.T) {
 		detail := `{"error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"too long"}}`
 		require.Equal(t, "context_length_exceeded", extractOpsProviderErrorCode("", &detail, nil, nil))
