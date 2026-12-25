@@ -505,7 +505,11 @@ func isImagePart(part map[string]any) bool {
 // catalogue says this model accepts image input. Unknown IDs keep the historic
 // conservative behavior: the caller strips images.
 func DeepSeekModelSupportsImageInput(modelID string) bool {
-	metadata, ok := builtinDeepSeekModelMetadata(modelID)
+	id := normalizeImageFilterModelID(modelID)
+	if id == "deepseek-ocr" || strings.HasPrefix(id, "deepseek-ocr-") {
+		return true
+	}
+	metadata, ok := builtinDeepSeekModelMetadata(id)
 	if !ok {
 		return false
 	}
@@ -517,11 +521,99 @@ func DeepSeekModelSupportsImageInput(modelID string) bool {
 	return false
 }
 
+func normalizeImageFilterModelID(modelID string) string {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	for strings.HasPrefix(id, "[") {
+		end := strings.IndexByte(id, ']')
+		if end <= 0 {
+			break
+		}
+		id = strings.TrimSpace(id[end+1:])
+	}
+	id = strings.TrimPrefix(id, "models/")
+	if slash := strings.LastIndexByte(id, '/'); slash >= 0 {
+		id = strings.TrimSpace(id[slash+1:])
+	}
+	return id
+}
+
+// isNonDeepSeekHostedModel reports whether modelID clearly identifies a
+// non-DeepSeek vendor model hosted behind a platform=deepseek multi-model
+// aggregator account (for example minimax-m4, kimi-k3.1-pro, glm-5.3, or
+// qwen4-max inside a composite group). Stripping images for these models breaks
+// multimodal vision on relays that reuse platform=deepseek for multiple CN
+// providers.
+func isNonDeepSeekHostedModel(modelID string) bool {
+	raw := strings.ToLower(strings.TrimSpace(modelID))
+	if raw == "" || isDeepSeekModelID(raw) {
+		return false
+	}
+	for strings.HasPrefix(raw, "[") {
+		end := strings.IndexByte(raw, ']')
+		if end <= 0 {
+			break
+		}
+		raw = strings.TrimSpace(raw[end+1:])
+	}
+	if detected, ok := DetectModelPlatform(raw); ok && detected != PlatformDeepseek {
+		return true
+	}
+	base := normalizeImageFilterModelID(raw)
+	for _, prefix := range nonDeepSeekHostedModelPrefixes {
+		if strings.HasPrefix(base, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+var nonDeepSeekHostedModelPrefixes = []string{
+	"qwen",
+	"qwq",
+	"qvq",
+	"doubao",
+	"seed-",
+	"seedance",
+	"seedream",
+	"step-",
+	"mimo-",
+	"hy3",
+	"hy4",
+	"hunyuan",
+	"ernie",
+	"yi-",
+	"llama",
+	"mistral",
+	"pixtral",
+	"internvl",
+	"cogvlm",
+	"nano-banana",
+	"flux",
+	"ideogram",
+	"kling",
+	"vidu",
+	"wan",
+	"sora",
+	"veo",
+	"muse-",
+	"ergo-",
+	"happyhorse",
+	"nai-diffusion",
+	"z-image",
+	"google-imagen",
+	"baichuan",
+	"spark-",
+}
+
 // ShouldStripDeepSeekImages reports whether image content parts must be removed
 // for the resolved target platform and model. Text-only DeepSeek models keep the
-// historic stripping behavior; vision-capable Flash models are left untouched.
+// historic stripping behavior; vision-capable DeepSeek models and non-DeepSeek
+// models hosted on platform=deepseek aggregator accounts are left untouched.
 func ShouldStripDeepSeekImages(platform, modelID string) bool {
 	if platform != PlatformDeepseek {
+		return false
+	}
+	if isNonDeepSeekHostedModel(modelID) {
 		return false
 	}
 	return !DeepSeekModelSupportsImageInput(modelID)
