@@ -3,9 +3,10 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
 const (
@@ -14,6 +15,24 @@ const (
 	codexAppConnectorReconnectedName = "connector_reconnected"
 	maxCodexUntrustedContextNameLen  = 128
 )
+
+var (
+	codexFunctionCallOutputQuotedBytes = []byte(`"function_call_output"`)
+	codexAgentNamespaceQuotedBytes     = []byte(`"agent"`)
+	codexConnectorReconnectedQuoted    = []byte(`"` + codexAppConnectorReconnectedName + `"`)
+	codexJSONNullBytes                 = []byte("null")
+)
+
+type codexUntrustedContextMessage struct {
+	Type    string                           `json:"type"`
+	Role    string                           `json:"role"`
+	Content [1]codexUntrustedContextTextPart `json:"content"`
+}
+
+type codexUntrustedContextTextPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
 
 // Codex 桌面端/IDE（untrusted_as_tool_output）会把外部上下文或连接器事件作为
 // “没有对应模型工具调用”的 function_call_output 直接塞进 input（namespace=agent
@@ -37,45 +56,50 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 	}
 	changed := false
 	for i, raw := range input {
+		// 跳过明显不是候选条目的历史消息，避免对长对话逐条分配 map 与解码。
+		if !mayContainCodexUntrustedContext(raw) {
+			continue
+		}
 		var item map[string]json.RawMessage
 		if json.Unmarshal(raw, &item) != nil {
 			continue
 		}
-		readString := func(key string) string {
-			var value string
-			_ = json.Unmarshal(item[key], &value)
-			return value
-		}
-		namespace := readString("namespace")
-		name := readString("name")
-		if readString("type") != "function_call_output" || !isCodexUntrustedContextCandidate(namespace, name) {
+		typ, ok := unmarshalJSONRawString(item["type"])
+		if !ok || typ != "function_call_output" {
 			continue
 		}
-		// 只有完全不带 call_id（或空串）的条目才是上下文注入；已配对的真实
-		// 工具输出一律不动，交给工具续链校验。
+		namespace, ok := unmarshalJSONRawString(item["namespace"])
+		if !ok {
+			continue
+		}
+		name, ok := unmarshalJSONRawString(item["name"])
+		if !ok || !isCodexUntrustedContextCandidate(namespace, name) {
+			continue
+		}
+		// 只有完全不带 call_id（或空串/纯空白，与 HTTP 校验和 bootstrap 归一化口径一致）
+		// 的条目才是上下文注入；null、非字符串或非空 call_id 一律不动，交给工具续链校验。
 		if callID, exists := item["call_id"]; exists {
-			var value string
-			if bytes.Equal(bytes.TrimSpace(callID), []byte("null")) || json.Unmarshal(callID, &value) != nil || strings.TrimSpace(value) != "" {
+			value, ok := unmarshalJSONRawString(callID)
+			if !ok || strings.TrimSpace(value) != "" {
 				continue
 			}
 		}
-		var output *string
-		if json.Unmarshal(item["output"], &output) != nil || output == nil || !validCodexUntrustedContext(namespace, name, *output) {
+		output, ok := unmarshalJSONRawString(item["output"])
+		if !ok || !validCodexUntrustedContext(namespace, name, output) {
 			continue
 		}
-		text := "<external_" + name + ">" + *output + "</external_" + name + ">"
+		text := "<external_" + name + ">" + output + "</external_" + name + ">"
 		if isCodexPageContextName(name) {
-			text = "<external_" + name + ">\n" + *output + "\n</external_" + name + ">"
+			text = "<external_" + name + ">\n" + output + "\n</external_" + name + ">"
 		}
-		message := map[string]any{
-			"type": "message",
-			"role": "user",
-			"content": []map[string]string{{
-				"type": "input_text",
-				"text": text,
+		encoded, err := json.Marshal(codexUntrustedContextMessage{
+			Type: "message",
+			Role: "user",
+			Content: [1]codexUntrustedContextTextPart{{
+				Type: "input_text",
+				Text: text,
 			}},
-		}
-		encoded, err := json.Marshal(message)
+		})
 		if err != nil {
 			return body, false
 		}
@@ -95,6 +119,18 @@ func normalizeCodexUntrustedContext(body []byte) ([]byte, bool) {
 		return body, false
 	}
 	return encoded, true
+}
+
+func unmarshalJSONRawString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '"' {
+		return "", false
+	}
+	var value string
+	if json.Unmarshal(trimmed, &value) != nil {
+		return "", false
+	}
+	return value, true
 }
 
 func isCodexPageContextName(name string) bool {
@@ -142,15 +178,15 @@ func isCodexUntrustedContextCandidate(namespace, name string) bool {
 }
 
 // mayContainCodexUntrustedContext 是归一化的必要前置条件，先做零解码扫描：
-// 类型与命名空间/工具名都是 JSON 字符串，除非被 \u 转义，否则在正文里原样出现。
+// 类型与命名空间/工具名都是 JSON 字符串，除非被标识符 \u 转义，否则在正文里原样出现。
 func mayContainCodexUntrustedContext(body []byte) bool {
-	if bytes.Contains(body, []byte(`\u`)) {
+	if service.HasJSONIdentifierUnicodeEscape(body) {
 		return true
 	}
-	if !bytes.Contains(body, []byte("function_call_output")) {
+	if !bytes.Contains(body, codexFunctionCallOutputQuotedBytes) {
 		return false
 	}
-	return bytes.Contains(body, []byte(`"agent"`)) || bytes.Contains(body, []byte(codexAppConnectorReconnectedName))
+	return bytes.Contains(body, codexAgentNamespaceQuotedBytes) || bytes.Contains(body, codexConnectorReconnectedQuoted)
 }
 
 func validCodexUntrustedContext(namespace, name, output string) bool {
@@ -172,7 +208,7 @@ func validCodexPageContext(name, output string) bool {
 		return false
 	}
 	header, snapshot, ok := strings.Cut(output, "\n")
-	if !ok || strings.TrimSuffix(header, "\r") != fmt.Sprintf("Companion Page snapshot part %d of %d:", part, total) || strings.TrimSpace(snapshot) == "" {
+	if !ok || strings.TrimSuffix(header, "\r") != "Companion Page snapshot part "+strconv.Itoa(part)+" of "+strconv.Itoa(total)+":" || strings.TrimSpace(snapshot) == "" {
 		return false
 	}
 	// 多段快照可能从 JSON 字符串中间切开，各段原样保留。
@@ -227,9 +263,9 @@ func validCodexPageSnapshot(text string) bool {
 	if !exists {
 		return false
 	}
-	if bytes.Equal(bytes.TrimSpace(id), []byte("null")) {
+	if bytes.Equal(bytes.TrimSpace(id), codexJSONNullBytes) {
 		return true
 	}
-	var value string
-	return json.Unmarshal(id, &value) == nil && strings.TrimSpace(value) != ""
+	value, ok := unmarshalJSONRawString(id)
+	return ok && strings.TrimSpace(value) != ""
 }

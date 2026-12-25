@@ -736,6 +736,11 @@ func TestNormalizeCodexUntrustedContextUnicodeEscapedFields(t *testing.T) {
 			body:     `{"model":"gpt-5.6-sol","input":[{"type":"function_\u0063all_output","namespace":"agent","name":"codex_apps_writing_block_edits_part_\u0031_of_2","output":"chunk 1"}]}`,
 			wantText: "<external_codex_apps_writing_block_edits_part_1_of_2>chunk 1</external_codex_apps_writing_block_edits_part_1_of_2>",
 		},
+		{
+			name:     "escaped_connector_reconnected",
+			body:     `{"model":"gpt-5.6-sol","input":[{"type":"function_\u0063all_output","namespace":"codex_\u0061pp","name":"connector_\u0072econnected","output":"reconnected"}]}`,
+			wantText: "<external_connector_reconnected>reconnected</external_connector_reconnected>",
+		},
 	}
 
 	h := &OpenAIGatewayHandler{}
@@ -757,4 +762,93 @@ func TestNormalizeCodexUntrustedContextUnicodeEscapedFields(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNormalizeCodexUntrustedContextEdgeCasesAndPrefilter(t *testing.T) {
+	t.Run("non_identifier_unicode_escape_skips_prefilter", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.6-sol","input":[{"type":"message","role":"user","content":"<html> \u003cdiv\u003e \u4e2d\u6587"}]}`)
+		require.False(t, mayContainCodexUntrustedContext(body))
+		got, changed := normalizeCodexUntrustedContext(body)
+		require.False(t, changed)
+		require.Equal(t, body, got)
+	})
+
+	t.Run("name_length_boundary_128_vs_129", func(t *testing.T) {
+		valid128 := strings.Repeat("a", maxCodexUntrustedContextNameLen)
+		invalid129 := valid128 + "a"
+		require.True(t, isCodexUntrustedContextCandidate("agent", valid128))
+		require.False(t, isCodexUntrustedContextCandidate("agent", invalid129))
+
+		got, changed := normalizeCodexUntrustedContext(pageContextRequest(t, pageContextItem(valid128, "ok")))
+		require.True(t, changed)
+		require.Equal(t, "<external_"+valid128+">ok</external_"+valid128+">", gjson.GetBytes(got, "input.0.content.0.text").String())
+
+		badBody := pageContextRequest(t, pageContextItem(invalid129, "ok"))
+		got, changed = normalizeCodexUntrustedContext(badBody)
+		require.False(t, changed)
+		require.Equal(t, badBody, got)
+	})
+
+	t.Run("connector_reconnected_boundaries", func(t *testing.T) {
+		// Blank output is normalized under codex_app.
+		blankItem := map[string]any{
+			"type":      "function_call_output",
+			"namespace": "codex_app",
+			"name":      "connector_reconnected",
+			"output":    "",
+		}
+		got, changed := normalizeCodexUntrustedContext(pageContextRequest(t, blankItem))
+		require.True(t, changed)
+		require.Equal(t, "<external_connector_reconnected></external_connector_reconnected>", gjson.GetBytes(got, "input.0.content.0.text").String())
+
+		// Real/null/non-string call_id, non-string output, or unknown namespace must stay rejected.
+		for _, override := range []map[string]any{
+			{"call_id": "call_1"},
+			{"call_id": nil},
+			{"call_id": 123},
+			{"output": nil},
+			{"output": []any{"x"}},
+			{"namespace": "browser"},
+		} {
+			item := map[string]any{
+				"type":      "function_call_output",
+				"namespace": "codex_app",
+				"name":      "connector_reconnected",
+				"output":    "ok",
+			}
+			for k, v := range override {
+				item[k] = v
+			}
+			body := pageContextRequest(t, item)
+			got, changed := normalizeCodexUntrustedContext(body)
+			require.False(t, changed, "override=%v", override)
+			require.Equal(t, body, got)
+		}
+	})
+
+	t.Run("mixed_history_skips_unrelated_items_and_preserves_order", func(t *testing.T) {
+		items := make([]any, 0, 22)
+		for i := 0; i < 10; i++ {
+			items = append(items, map[string]any{"type": "message", "role": "user", "content": "msg"})
+		}
+		items = append(items, pageContextItem("chatgpt_project_instructions", "rule 1"))
+		for i := 0; i < 10; i++ {
+			items = append(items, map[string]any{"type": "message", "role": "assistant", "content": "reply"})
+		}
+		items = append(items, map[string]any{
+			"type":      "function_call_output",
+			"namespace": "codex_app",
+			"name":      "connector_reconnected",
+			"output":    "done",
+		})
+		body := pageContextRequest(t, items...)
+		got, changed := normalizeCodexUntrustedContext(body)
+		require.True(t, changed)
+		arr := gjson.GetBytes(got, "input").Array()
+		require.Len(t, arr, 22)
+		require.Equal(t, "msg", arr[0].Get("content").String())
+		require.Equal(t, "<external_chatgpt_project_instructions>rule 1</external_chatgpt_project_instructions>", arr[10].Get("content.0.text").String())
+		require.Equal(t, "reply", arr[11].Get("content").String())
+		require.Equal(t, "<external_connector_reconnected>done</external_connector_reconnected>", arr[21].Get("content.0.text").String())
+	})
 }
