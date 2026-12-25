@@ -1688,7 +1688,7 @@ export default {
       switchLabel: '创建 API Key 时需要验证身份',
       switchHint: '默认：开启了两步验证或通行密钥的账号为开，只有登录密码的账号为关。',
       stateOn: '已开启：创建或轮换 API Key 前需验证身份。',
-      stateOff: '已关闭：创建或轮换 API Key 不再验证身份。',
+      stateOff: '已关闭：拿到登录会话即可直接创建或轮换 API Key。',
       unavailable: '当前账号没有可用的验证方式（没有登录密码，也没有开启两步验证或绑定通行密钥），无处可验，这个开关暂时用不了。',
       loadFailed: '读取设置失败，刷新成功后才能修改。',
       verifyTitle: '验证身份后关闭',

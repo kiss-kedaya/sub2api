@@ -1686,7 +1686,7 @@ export default {
       switchLabel: 'Verify my identity when creating an API key',
       switchHint: 'Default: on for accounts with two-factor authentication or a passkey, off for accounts that only have a login password.',
       stateOn: 'On: identity verification required before creating or rotating keys.',
-      stateOff: 'Off: creating or rotating API keys skips identity verification.',
+      stateOff: 'Off: any signed-in session can create or rotate API keys directly.',
       unavailable: 'This account has no way to verify (no login password, and no two-factor authentication or passkey), so there is nothing to check and this switch is unavailable.',
       loadFailed: 'Could not load this setting. Refresh successfully before changing it.',
       verifyTitle: 'Verify your identity to turn this off',
