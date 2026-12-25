@@ -671,4 +671,25 @@ func TestFilterSelectableInstancesDropsUnreadableAndBlockedRows(t *testing.T) {
 			t.Fatalf("filterSelectableInstances = %v, want original list fallback", got)
 		}
 	})
+
+	t.Run("buildSelection reuses cached decrypted config without mutating cached map", func(t *testing.T) {
+		t.Setenv(EnvPaymentProviderAllowedHosts, "pay.example.com")
+		row := &providerInstanceRow{ID: 7, ProviderKey: TypeEasyPay, PaymentMode: "redirect", Config: encrypted}
+		got := lb.filterSelectableInstances(TypeEasyPay, TypeAlipay, []*providerInstanceRow{row})
+		if len(got) != 1 || !got[0].hasDecryptedConfig {
+			t.Fatalf("expected filterSelectableInstances to cache decrypted config")
+		}
+		// Corrupt raw ciphertext after filter to prove buildSelection reuses the cached decrypt.
+		got[0].Config = "v2:tampered-after-filter"
+		sel, buildErr := lb.buildSelection(got[0])
+		if buildErr != nil {
+			t.Fatalf("buildSelection unexpected error: %v", buildErr)
+		}
+		if sel.Config["apiBase"] != "https://pay.example.com" || sel.Config["paymentMode"] != "redirect" {
+			t.Fatalf("unexpected selection config: %v", sel.Config)
+		}
+		if _, leaked := got[0].decryptedConfig["paymentMode"]; leaked {
+			t.Fatalf("buildSelection mutated cached decryptedConfig map")
+		}
+	})
 }

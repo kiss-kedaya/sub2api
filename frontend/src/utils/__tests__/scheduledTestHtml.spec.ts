@@ -44,4 +44,11 @@ describe('extractPreviewableHtml', () => {
   it('keeps an unterminated HTML document intact', () => {
     expect(extractPreviewableHtml('前言\n<!doctype html><html><body><svg></svg>')).toBe('<!doctype html><html><body><svg></svg>')
   })
+
+  it('handles CRLF fenced HTML, unterminated HTML inside CRLF fences, and CRLF JSON fences', () => {
+    const crlfDoc = '<!DOCTYPE html>\r\n<html lang="zh-CN">\r\n<body><svg></svg></body>\r\n</html>'
+    expect(extractPreviewableHtml(`说明\r\n\`\`\`html\r\n${crlfDoc}\r\n\`\`\`\r\n尾注`)).toBe(crlfDoc)
+    expect(extractPreviewableHtml('说明\r\n```html\r\n<!doctype html><html><body><svg></svg>\r\n```\r\n尾注')).toBe('<!doctype html><html><body><svg></svg>')
+    expect(extractPreviewableHtml('结果如下：\r\n```json\r\n{"html":"<html><body>json</body></html>"}\r\n```\r\n')).toBeNull()
+  })
 })

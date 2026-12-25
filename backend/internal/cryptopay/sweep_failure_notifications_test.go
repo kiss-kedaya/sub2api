@@ -336,6 +336,20 @@ func TestSweepFailureAlertsAggregateLegacySignerLockedIntoSingleCalmReminder(t *
 	require.Equal(t, ev.key, subsetEvents[0].key)
 	require.Equal(t, ev.fingerprint, subsetEvents[0].fingerprint)
 	require.Contains(t, subsetEvents[0].body, "共 2 个地址")
+
+	// Multiple deferred tokens on the same (chain, address) — including mixed
+	// EVM checksum casing — must count as one address rather than per-token entries.
+	multiTokenSameAddr := &sweeper.Summary{Entries: []sweeper.SweepEntry{
+		{Chain: "bsc", Address: "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "bsc", Address: "0xabcdef0123456789abcdef0123456789abcdef01", Token: "USDC", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "bsc", Address: "0xabcdef0123456789abcdef0123456789abcdef01", Token: "BNB", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "solana", Address: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU", Token: "USDT", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+		{Chain: "solana", Address: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU", Token: "USDC", Status: "pending", Error: sweeper.ReasonLegacySweepDeferred},
+	}}
+	dedupEvents := sweepFailureEvents(multiTokenSameAddr, nil)
+	require.Len(t, dedupEvents, 1)
+	require.Contains(t, dedupEvents[0].body, "BSC、Solana")
+	require.Contains(t, dedupEvents[0].body, "共 2 个地址")
 }
 
 func TestSweepFailureAlertsPreserveRealFailuresAndRunErrorsAlongsideLegacyDeferred(t *testing.T) {

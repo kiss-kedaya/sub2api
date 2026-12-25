@@ -64,6 +64,10 @@ func hasControlOrBackslashChar(raw string) bool {
 // default behavior; non-empty env var fails closed on disallowed or malformed URLs.
 func ValidateProviderAllowedHosts(_ string, config map[string]string) error {
 	allowed, active := ParseProviderAllowedHosts()
+	return validateProviderAllowedHostsWithSet(config, allowed, active)
+}
+
+func validateProviderAllowedHostsWithSet(config map[string]string, allowed map[string]struct{}, active bool) error {
 	if !active || len(config) == 0 {
 		return nil
 	}
