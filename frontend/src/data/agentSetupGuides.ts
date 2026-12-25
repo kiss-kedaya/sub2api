@@ -315,6 +315,24 @@ function rankPlazaPlatformModels(models: string[], platform?: string): string[] 
   return chatModels.sort(compareModelVersionDesc)
 }
 
+/**
+ * Ranks live models returned by GET /v1/models or /v1beta/models so the newest
+ * base chat models for the target platform (and newest cross-platform models
+ * when a key belongs to another platform, e.g. a GPT key used on Claude Code)
+ * appear first instead of raw ascending alphabetical order.
+ */
+export function rankAgentLiveModels(models: readonly string[], platform?: string): string[] {
+  const deduped = Array.from(new Set(models.map((m) => m.trim()).filter(Boolean)))
+  if (!deduped.length) return []
+  const rankedChat = rankPlazaPlatformModels(deduped, platform)
+  if (rankedChat.length > 0) {
+    const seen = new Set(rankedChat)
+    const remaining = deduped.filter((id) => !seen.has(id)).sort(compareModelVersionDesc)
+    return [...rankedChat, ...remaining]
+  }
+  return deduped.sort(compareModelVersionDesc)
+}
+
 function collectPlazaModelsByPlatform(groups: readonly PlazaModelGroupLike[]): Map<string, string[]> {
   const raw = new Map<string, string[]>()
   for (const group of groups) {
