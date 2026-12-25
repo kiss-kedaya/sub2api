@@ -727,7 +727,7 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 		require.Error(t, err)
 	})
 
-	t.Run("CRYPTO_SHARED_ADDRESS_DISABLED clears DB shared_address and fails closed in DepositInfo and CreateSharedOrder", func(t *testing.T) {
+	t.Run("CRYPTO_SHARED_ADDRESS_DISABLED forces shared_address off, preserves drain config, and fails closed in DepositInfo and CreateSharedOrder", func(t *testing.T) {
 		baseShared := makeSharedTestCfg(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 		for _, envVal := range []string{"true", "1"} {
 			t.Run("env="+envVal, func(t *testing.T) {
@@ -739,7 +739,11 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 				loaded, err := LoadConfig(context.Background(), store)
 				require.NoError(t, err)
 				require.True(t, loaded.Enabled)
-				require.Nil(t, loaded.SharedAddress)
+				// The block and its receiving addresses survive the env switch so
+				// drainable orders keep discovery; only the switch is forced off.
+				require.NotNil(t, loaded.SharedAddress)
+				require.False(t, loaded.SharedAddress.Enabled)
+				require.Equal(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", loaded.SharedAddress.Chains[ChainBSC].ReceiveAddress)
 				require.False(t, loaded.SharedAddressEnabled())
 
 				// Direct write attempting to enable shared_address is rejected.
@@ -749,13 +753,15 @@ func TestCodeRabbitBackendFixesConfigServiceAndManualConfirm(t *testing.T) {
 				require.Error(t, err)
 				require.Contains(t, err.Error(), EnvSharedAddressDisabled)
 
-				// Write with shared_address disabled clears it cleanly.
+				// Write with shared_address disabled keeps the configured chains.
 				attemptDisabled := baseShared
 				attemptDisabled.SharedAddress = cloneSharedAddressConfig(baseShared.SharedAddress)
 				attemptDisabled.SharedAddress.Enabled = false
 				normDisabled, err := NormalizeConfig(attemptDisabled)
 				require.NoError(t, err)
-				require.Nil(t, normDisabled.SharedAddress)
+				require.NotNil(t, normDisabled.SharedAddress)
+				require.False(t, normDisabled.SharedAddress.Enabled)
+				require.Equal(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", normDisabled.SharedAddress.Chains[ChainBSC].ReceiveAddress)
 
 				// Even with in-memory shared-only config, DepositInfo and CreateSharedOrder fail closed.
 				inMem := baseShared

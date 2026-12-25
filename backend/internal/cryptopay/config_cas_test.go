@@ -177,3 +177,61 @@ func TestLegacyHTTPConfigLoadsForPatchToHTTPSWhileRuntimeAndSavesRejectHTTP(t *t
 		require.Error(t, readErr, "unsafe legacy URL must still be rejected on read: %s", badRaw)
 	}
 }
+
+func TestSharedAddressEnvDisablePreservesStoredBlockAcrossAdminSave(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	t.Setenv(EnvSharedAddressDisabled, "true")
+	raw := `{"enabled":false,"chains":["bsc"],"rpc":{"bsc":"https://bsc-dataseed.binance.org"},"shared_address":{"enabled":true,"chains":{"bsc":{"enabled":true,"receive_address":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tokens":["USDT"]}}}}`
+	store := &configCASStore{value: &raw}
+
+	loaded, expected, err := LoadConfigForUpdate(t.Context(), store)
+	require.NoError(t, err)
+	require.NotNil(t, loaded.SharedAddress)
+	require.False(t, loaded.SharedAddress.Enabled)
+	require.False(t, loaded.SharedAddressEnabled())
+
+	// Saving an unrelated field must not delete the operator's stored shared
+	// addresses; otherwise drainable shared orders lose discovery permanently.
+	loaded.RPCThrottleMs = 25
+	require.NoError(t, SaveConfigIfUnchanged(t.Context(), store, loaded, expected))
+	require.Equal(t, 1, store.writes)
+	require.Contains(t, *store.value, `"shared_address"`)
+	require.Contains(t, *store.value, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
+	reloaded, err := LoadConfig(t.Context(), &recordingSettingStore{raw: *store.value})
+	require.NoError(t, err)
+	require.NotNil(t, reloaded.SharedAddress)
+	require.False(t, reloaded.SharedAddressEnabled())
+	require.Equal(t, "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", reloaded.SharedAddress.Chains[ChainBSC].ReceiveAddress)
+}
+
+func TestSharedAddressEnvDisableValidatesBlockOnWrite(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "false")
+	t.Setenv(EnvSharedAddressDisabled, "true")
+	raw := `{"enabled":false,"chains":["bsc"],"rpc":{"bsc":"https://bsc-dataseed.binance.org"},"shared_address":{"enabled":true,"min_amount":-1,"chains":{"bsc":{"enabled":true,"receive_address":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tokens":["USDT"]}}}}`
+
+	// A stored row written before the switch is still readable for drain work.
+	loaded, err := LoadConfig(t.Context(), &recordingSettingStore{raw: raw})
+	require.NoError(t, err)
+	require.NotNil(t, loaded.SharedAddress)
+
+	// A write request carrying the same invalid block must be rejected instead
+	// of persisting values no later read can repair.
+	_, err = NormalizeConfig(loaded)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "min_amount")
+}
+
+func TestSharedAddressEnvDisableWithoutBlockDoesNotPanic(t *testing.T) {
+	t.Setenv(EnvSharedAddressDisabled, "true")
+	cfg := DefaultCryptoConfig()
+	require.Nil(t, cfg.SharedAddress)
+
+	for _, forRead := range []bool{true, false} {
+		err := normalizeSharedAddressConfig(&cfg, DefaultCryptoConfig(), forRead)
+		require.NoError(t, err)
+		require.Nil(t, cfg.SharedAddress)
+	}
+	_, err := NormalizeConfig(DefaultCryptoConfig())
+	require.NoError(t, err)
+}

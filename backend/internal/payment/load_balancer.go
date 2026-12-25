@@ -96,10 +96,15 @@ type instanceCandidate struct {
 //
 // Flow:
 //  1. Query all enabled instances for providerKey, filter by supported paymentType
-//  2. Batch-query daily usage (PENDING + PAID + COMPLETED + RECHARGING) for all candidates
-//  3. Filter out instances where: single-min/max violated OR daily remaining < orderAmount
-//  4. Pick from survivors using the configured strategy (round-robin / least-amount)
-//  5. If all filtered out, fall back to full list (let the provider itself reject)
+//  2. Drop instances this process cannot actually charge through: undecryptable
+//     config or an apiBase host rejected by PAYMENT_PROVIDER_ALLOWED_HOSTS
+//  3. Batch-query daily usage (PENDING + PAID + COMPLETED + RECHARGING) for survivors
+//  4. Filter out instances where: single-min/max violated OR daily remaining < orderAmount
+//  5. Pick from survivors using the configured strategy (round-robin / least-amount)
+//  6. If all filtered out, fall back to full list (let the provider itself reject)
+//
+// Step 2 must run before selection: ranking an unusable instance first used to
+// fail checkout even when another enabled instance was healthy.
 func (lb *DefaultLoadBalancer) SelectInstance(
 	ctx context.Context,
 	providerKey string,
@@ -113,10 +118,13 @@ func (lb *DefaultLoadBalancer) SelectInstance(
 		return nil, err
 	}
 
-	// Step 2: batch-fetch daily usage for all candidates.
+	// Step 2: keep only instances this process can actually create a payment with.
+	instances = lb.filterSelectableInstances(providerKey, paymentType, instances)
+
+	// Step 3: batch-fetch daily usage for all candidates.
 	candidates := lb.attachDailyUsage(ctx, instances)
 
-	// Step 3: filter by limits.
+	// Step 4: filter by limits.
 	available := filterByLimits(candidates, paymentType, orderAmount)
 	if len(available) == 0 {
 		slog.Warn("all instances exceeded limits, using full candidate list",
@@ -125,9 +133,50 @@ func (lb *DefaultLoadBalancer) SelectInstance(
 		available = candidates
 	}
 
-	// Step 4: pick by strategy.
+	// Step 5: pick by strategy.
 	selected := lb.pickByStrategy(available, strategy)
 	return lb.buildSelection(selected.inst)
+}
+
+// filterSelectableInstances drops candidates whose stored config cannot produce
+// a usable provider: unreadable ciphertext/plaintext or an apiBase host outside
+// the operator allowlist. Checkout, QueryOrder, and refund all fail closed on
+// such rows, so selecting one would only turn a healthy deployment into a
+// failed order. When nothing survives, the unfiltered list is returned so the
+// caller still gets the specific provider error instead of a generic
+// "no instance" answer.
+func (lb *DefaultLoadBalancer) filterSelectableInstances(
+	providerKey string,
+	paymentType PaymentType,
+	instances []*providerInstanceRow,
+) []*providerInstanceRow {
+	if len(instances) == 0 {
+		return instances
+	}
+	selectable := make([]*providerInstanceRow, 0, len(instances))
+	for _, inst := range instances {
+		if inst == nil {
+			continue
+		}
+		config, err := lb.decryptConfig(inst.Config)
+		if err != nil {
+			slog.Warn("skip provider instance with unreadable config during selection",
+				"provider", inst.ProviderKey, "instance_id", inst.ID, "error", err)
+			continue
+		}
+		if err := ValidateProviderAllowedHosts(inst.ProviderKey, config); err != nil {
+			slog.Warn("skip provider instance blocked by apiBase allowlist during selection",
+				"provider", inst.ProviderKey, "instance_id", inst.ID, "error", err)
+			continue
+		}
+		selectable = append(selectable, inst)
+	}
+	if len(selectable) == 0 {
+		slog.Error("no selectable provider instance: every candidate has unreadable config or a disallowed apiBase host",
+			"provider", providerKey, "payment_type", paymentType, "count", len(instances))
+		return instances
+	}
+	return selectable
 }
 
 // queryEnabledInstances returns enabled instances that support paymentType.

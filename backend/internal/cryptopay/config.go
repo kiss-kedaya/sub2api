@@ -1912,10 +1912,27 @@ func normalizeSharedAddressConfig(cfg *CryptoConfig, def CryptoConfig, forRead b
 		if !forRead && cfg.SharedAddress != nil && cfg.SharedAddress.Enabled {
 			return fmt.Errorf("crypto config: shared_address is disabled by %s", EnvSharedAddressDisabled)
 		}
-		cfg.SharedAddress = nil
-		return nil
-	}
-	if cfg.SharedAddress == nil {
+		// Keep the stored block and only force the switch off. Dropping it made
+		// every read path (and therefore every save path that round-trips the
+		// loaded snapshot) lose the configured receiving addresses, so shared
+		// orders that still needed draining lost their discovery, matcher and
+		// chain-state tracking while the env switch was set. The enabled flag
+		// stays authoritative for customers: SharedAddressEnabled() already
+		// reports false under the env switch, so nothing new can be created.
+		if cfg.SharedAddress == nil {
+			return nil
+		}
+		sa := cloneSharedAddressConfig(cfg.SharedAddress)
+		sa.Enabled = false
+		cfg.SharedAddress = sa
+		if forRead {
+			return nil
+		}
+		// A write under the switch must still validate the retained block:
+		// otherwise an admin request could persist values that every later
+		// read rejects once the switch is removed, with no way to repair the
+		// row through the normal admin endpoint.
+	} else if cfg.SharedAddress == nil {
 		return nil
 	}
 	sa := cloneSharedAddressConfig(cfg.SharedAddress)

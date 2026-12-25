@@ -325,3 +325,34 @@ func TestSettingService_GetPublicSettings_CryptoEnabledForSharedAddressOnly(t *t
 	require.NoError(t, err)
 	require.False(t, settings.CryptoEnabled, "delegated payment nodes must still keep crypto_enabled=false")
 }
+
+func TestSettingService_GetPublicSettings_CryptoEnabledHonorsSharedAddressEnvDisable(t *testing.T) {
+	t.Setenv("CRYPTO_ADMIN_TEST_MODE", "")
+	t.Setenv("CRYPTO_ADMIN_TEST_WRITE_ENABLED", "")
+	t.Setenv("CRYPTO_INSTANCE_ENABLED", "false")
+
+	ready := &config.Config{Totp: config.TotpConfig{
+		EncryptionKey:           strings.Repeat("c", 64),
+		EncryptionKeyConfigured: true,
+	}}
+	sharedOnlyRepo := &settingPublicRepoStub{values: map[string]string{
+		SettingKeyCryptoConfig: `{"enabled":false,"shared_address":{"enabled":true}}`,
+	}}
+
+	settings, err := NewSettingService(sharedOnlyRepo, ready).GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.True(t, settings.CryptoEnabled)
+
+	t.Setenv("CRYPTO_SHARED_ADDRESS_DISABLED", "true")
+	settings, err = NewSettingService(sharedOnlyRepo, ready).GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.False(t, settings.CryptoEnabled,
+		"the env switch disables shared-address deposits, so the public entry must follow it")
+
+	hdRepo := &settingPublicRepoStub{values: map[string]string{
+		SettingKeyCryptoConfig: `{"enabled":true,"shared_address":{"enabled":true}}`,
+	}}
+	settings, err = NewSettingService(hdRepo, ready).GetPublicSettings(context.Background())
+	require.NoError(t, err)
+	require.True(t, settings.CryptoEnabled, "HD mode stays available under the shared-address env switch")
+}

@@ -586,3 +586,20 @@ func TestGetAvailableMethodLimitsPreservesLegacyCrossProviderBehaviorWhenVisible
 	require.Equal(t, 10.0, resp.GlobalMin)
 	require.Equal(t, 400.0, resp.GlobalMax)
 }
+
+func TestPcAggregateMethodCurrencySkipsUnreadableInstance(t *testing.T) {
+	t.Parallel()
+
+	svc := &PaymentConfigService{encryptionKey: paymentConfigLimitsTestKey}
+	usdCfg, err := payment.EncryptProviderConfig(`{"currency":"usd"}`, paymentConfigLimitsTestKey)
+	require.NoError(t, err)
+
+	readable := makeInstance(1, payment.TypeStripe, payment.TypeStripe, "")
+	readable.Config = usdCfg
+	unreadable := makeInstance(2, payment.TypeStripe, payment.TypeStripe, "")
+	unreadable.Config = "v2:not-a-valid-ciphertext"
+
+	currency, ok := svc.pcAggregateMethodCurrency([]*PaymentProviderInstance{readable, unreadable})
+	require.True(t, ok, "an unreadable row must not invent a mixed-currency conflict")
+	require.Equal(t, "USD", currency)
+}
