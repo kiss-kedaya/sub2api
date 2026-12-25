@@ -518,6 +518,8 @@ export default {
         usdtChainWarningDesc: '请务必核对链网络后再转账，错链不可找回。核对地址首尾字符与金额无误后执行打款。',
         usdtActualPayoutTitle: '实际需打款 USDT',
         usdtActualPayoutHint: '按当前网站实时充值汇率折算应打款 USDT 数量，点击右侧按钮可直接复制纯数字到钱包转账。',
+        usdtPaidEstimateTitle: '当前汇率参考折算 USDT',
+        usdtPaidEstimateHint: '该笔提现已完成打款，以下数量仅按当前网站充值汇率参考折算，不代表历史实际打款时的汇率与实付数量。',
         usdtPayoutFormula: '提现 {amount} ÷ 充值汇率 {rate} = {usdt} USDT',
         usdtAddressLabel: '收款钱包地址',
         usdtLabelField: '钱包备注',

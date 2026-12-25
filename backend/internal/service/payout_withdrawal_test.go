@@ -1051,7 +1051,39 @@ func TestAffiliateWithdrawal_EnforcesStrictIntegerAmountAndCeilMinThreshold(t *t
 	}, nil)
 	require.ErrorIs(t, err, ErrWithdrawalAmountBelowMin)
 
-	// 4. Whole integer 13 succeeds using the unburned email code.
+	// 4. Keyed idempotency replay of a pre-release 2-decimal withdrawal (19.21) succeeds,
+	// while a keyed miss (new 2-decimal submission) is rejected WITHOUT burning the email code.
+	pRepo.affiliateRequests[808] = &SubsiteWithdrawalRequest{
+		ID:           808,
+		RequestNo:    "AW-LEGACY-808",
+		SourceType:   WithdrawalSourceAffiliate,
+		OwnerUserID:  91,
+		Amount:       19.21,
+		PayoutMethod: PayoutMethodUSDT,
+		Status:       WithdrawalStatusPending,
+	}
+	pRepo.idempotencyIndex["idem-aff-legacy-decimal"] = 808
+
+	legacyReplay, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:         19.21,
+		PayoutMethod:   PayoutMethodUSDT,
+		IdempotencyKey: "idem-aff-legacy-decimal",
+		VerifyCode:     "778899",
+	}, nil)
+	require.NoError(t, err)
+	require.True(t, legacyReplay.IdempotentReplay)
+	require.Equal(t, int64(808), legacyReplay.Withdrawal.ID)
+	require.InDelta(t, 19.21, legacyReplay.Withdrawal.Amount, 1e-9)
+
+	_, err = consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
+		Amount:         19.21,
+		PayoutMethod:   PayoutMethodUSDT,
+		IdempotencyKey: "idem-aff-new-decimal-miss",
+		VerifyCode:     "778899",
+	}, nil)
+	require.ErrorIs(t, err, ErrWithdrawalAmountPrecision)
+
+	// 5. Whole integer 13 succeeds using the still-unburned email code.
 	res, err := consoleSvc.CreateAffiliateWithdrawal(ctx, 91, CreateAffiliateWithdrawalInput{
 		Amount:       13,
 		PayoutMethod: PayoutMethodUSDT,

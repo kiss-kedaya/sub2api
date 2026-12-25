@@ -818,6 +818,10 @@ func (r *subsiteRepository) CreateAffiliateWithdrawalRequestAtomic(
 		}
 	}
 
+	if !amount.Equal(amount.Truncate(0)) {
+		return nil, service.ErrWithdrawalAmountPrecision
+	}
+
 	// L5b: Lock user_payout_accounts FOR SHARE to bind destination snapshot.
 	var usdtNet, usdtAddr, usdtLabel string
 	var alipayName, alipayMIME, alipaySHA string

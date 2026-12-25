@@ -481,6 +481,24 @@ func ValidateIntegerWithdrawalAmount(amount float64, invalidErr, precisionErr er
 	return amtDec, nil
 }
 
+// ValidateLegacyCentWithdrawalAmount validates a positive 2-decimal withdrawal
+// amount solely to allow keyed idempotency replays of pre-release decimal
+// withdrawals without permitting brand-new fractional submissions.
+func ValidateLegacyCentWithdrawalAmount(amount float64, invalidErr, precisionErr error) (decimal.Decimal, error) {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || amount <= 0 || amount > SubsiteMaxMonetaryAmount {
+		return decimal.Zero, invalidErr
+	}
+	raw := decimal.NewFromFloat(amount)
+	if !raw.Equal(raw.Truncate(2)) {
+		return decimal.Zero, precisionErr
+	}
+	amtDec := raw.Truncate(2)
+	if !amtDec.IsPositive() {
+		return decimal.Zero, invalidErr
+	}
+	return amtDec, nil
+}
+
 // EffectiveIntegerMinWithdrawalAmount returns the smallest whole integer that
 // satisfies a configured (possibly fractional) minimum withdrawal threshold.
 func EffectiveIntegerMinWithdrawalAmount(minAmount float64) decimal.Decimal {

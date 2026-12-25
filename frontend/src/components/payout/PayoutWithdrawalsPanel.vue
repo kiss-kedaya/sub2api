@@ -1871,11 +1871,12 @@ async function loadCreditRate() {
   try {
     const res = await getCryptoCreditRate(controller.signal)
     if (isUnmounted || seq !== creditRateFetchSeq || controller.signal.aborted) return
-    if (res) {
-      creditRate.value = res
-    }
+    creditRate.value = res ?? null
   } catch {
-    // Graceful silent fallback when crypto rate service is disabled or unreachable.
+    // Clear stale rate when crypto rate service becomes disabled or unreachable.
+    if (!isUnmounted && seq === creditRateFetchSeq && !controller.signal.aborted) {
+      creditRate.value = null
+    }
   } finally {
     if (!isUnmounted && seq === creditRateFetchSeq) {
       creditRateLoading.value = false

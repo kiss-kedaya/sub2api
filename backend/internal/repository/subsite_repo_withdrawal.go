@@ -825,6 +825,9 @@ func (r *subsiteRepository) CreateWithdrawalRequestAtomic(
 		}
 	}
 
+	if !amount.Equal(amount.Truncate(0)) {
+		return nil, service.ErrSubsiteWithdrawalAmountPrecision
+	}
 	if minAmount.IsPositive() && amount.LessThan(minAmount) {
 		return nil, service.ErrSubsiteWithdrawalAmountTooLow
 	}

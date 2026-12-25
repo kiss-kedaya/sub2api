@@ -713,11 +713,14 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     expect(computeUsdtPayoutAmount(960, 6.66)).toBeCloseTo(144.144144, 4)
     expect(formatUsdtPayoutAmount(960, 6.66)).toBe('144.14')
     expect(formatUsdtPayoutAmount(100, 6.66)).toBe('15.02')
+    expect(formatUsdtPayoutAmount(10.08, 6.4)).toBe('1.58')
     expect(formatUsdtPayoutAmount(100, 0)).toBeNull()
     expect(formatUsdtPayoutAmount(100, Number.NaN)).toBeNull()
     expect(formatUsdtPayoutAmount(-10, 6.66)).toBeNull()
     expect(formatUsdtRate(6.66)).toBe('6.66')
     expect(formatUsdtRate(6.68317)).toBe('6.6832')
+    expect(formatUsdtRate(0.00004)).toBe('0.00004')
+    expect(formatUsdtRate(0.0000001)).toBe('0.0000001')
     expect(formatCompactUsd(960)).toBe('$960')
     expect(formatCompactUsd(19.21)).toBe('$19.21')
 
@@ -808,6 +811,12 @@ describe('PayoutWithdrawalsPanel (neutral Tier A shared component)', () => {
     await wrapper.get('[data-testid="apply-method-alipay"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="apply-usdt-estimate-card"]').exists()).toBe(false)
+
+    // Subsequent refresh returning null clears stale credit rate instead of keeping old estimates
+    cryptoRateMock.mockResolvedValueOnce(null)
+    await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="history-usdt-amount-501"]').exists()).toBe(false)
     wrapper.unmount()
 
     // 3. Small balance ($2.80): 25% floors to 0 (disabled), 50% floors to 1 (enabled), All floors to 2 (enabled)

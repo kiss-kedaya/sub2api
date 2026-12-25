@@ -518,6 +518,8 @@ export default {
         usdtChainWarningDesc: 'Always verify the exact chain network before sending funds. Transfers on the wrong network are irreversible.',
         usdtActualPayoutTitle: 'Actual USDT to Send',
         usdtActualPayoutHint: 'Calculated from the live website recharge exchange rate. Click Copy Amount to copy the exact numeric amount for wallet transfer.',
+        usdtPaidEstimateTitle: 'Estimated USDT (Current Rate)',
+        usdtPaidEstimateHint: 'This withdrawal is already paid. The amount shown is an estimate using the current recharge rate, not the historical payout amount.',
         usdtPayoutFormula: 'Withdraw {amount} ÷ Rate {rate} = {usdt} USDT',
         usdtAddressLabel: 'Destination Wallet Address',
         usdtLabelField: 'Wallet Label',

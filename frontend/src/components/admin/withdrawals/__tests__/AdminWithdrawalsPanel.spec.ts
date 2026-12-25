@@ -345,12 +345,16 @@ describe('AdminWithdrawalsPanel (unified subsite + affiliate workbench)', () => 
     expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-formula"]').text()).toContain('6.66')
     expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-formula"]').text()).toContain('144.14')
 
-    // 1-click Copy Amount copies pure numeric "144.14"
+    // 1-click Copy Amount copies pure numeric "144.14" and marks copied
     await wrapper.get('[data-testid="admin-withdrawal-copy-usdt-amount-btn"]').trigger('click')
     await flushPromises()
     expect(writeClipboardTextMock).toHaveBeenCalledWith('144.14')
+    expect(wrapper.get('[data-testid="admin-withdrawal-copy-usdt-amount-btn"]').text()).toContain(
+      'admin.subsites.withdrawals.actions.copied',
+    )
 
-    // Inline refresh button triggers GET /api/v1/admin/crypto/rate?refresh=1 and updates display
+    // Inline refresh button triggers GET /api/v1/admin/crypto/rate?refresh=1, updates display,
+    // and resets copy feedback because copiedKey is bound to the specific USDT amount ("144.14" != "137.14")
     cryptoApiMock.getCreditRate.mockResolvedValueOnce({
       mode: 'custom',
       configured_mode: 'custom',
@@ -366,9 +370,99 @@ describe('AdminWithdrawalsPanel (unified subsite + affiliate workbench)', () => 
     await flushPromises()
     expect(cryptoApiMock.getCreditRate).toHaveBeenLastCalledWith({ refresh: true })
     expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-amount"]').text()).toContain('137.14')
+    expect(wrapper.get('[data-testid="admin-withdrawal-copy-usdt-amount-btn"]').text()).toContain(
+      'admin.subsites.withdrawals.actions.copyUsdtAmount',
+    )
     expect(wrapper.get('[data-testid="admin-withdrawals-rate-mode"]').text()).toContain(
       'admin.subsites.withdrawals.rate.modeCustom',
     )
+
+    // A failed refresh clears the stale rate rather than displaying outdated numbers as fresh
+    cryptoApiMock.getCreditRate.mockRejectedValueOnce(new Error('upstream timeout'))
+    await wrapper.get('[data-testid="admin-withdrawal-modal-refresh-rate-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="admin-withdrawals-rate-badge"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-unavailable"]').exists()).toBe(true)
+
+    wrapper.unmount()
+  })
+
+  it('refetches expired rate on modal open, protects forced refresh from background load, and labels paid USDT rows as current-rate estimate', async () => {
+    const paidUsdt: AdminWithdrawalItem = {
+      ...MIXED_ITEMS[0],
+      id: 8501,
+      amount: 960,
+      payout_method: 'usdt',
+      status: 'paid',
+      paid_at: '2026-12-20T08:00:00Z',
+    }
+    apiMock.listWithdrawals.mockResolvedValue(makeMixedResponse([paidUsdt]))
+    cryptoApiMock.getCreditRate
+      .mockResolvedValueOnce({
+        mode: 'okx_c2c',
+        configured_mode: 'okx_c2c',
+        custom_rate: 6.7,
+        bonus_percent: 0,
+        base_rate: 6.66,
+        effective_rate: 6.66,
+        source: 'okx_c2c',
+        cached: true,
+        cache_ttl_seconds: 600,
+        expires_at: '2020-01-01T00:00:00Z', // already expired
+      })
+      .mockResolvedValueOnce({
+        mode: 'okx_c2c',
+        configured_mode: 'okx_c2c',
+        custom_rate: 6.7,
+        bonus_percent: 0,
+        base_rate: 6.8,
+        effective_rate: 6.8,
+        source: 'okx_c2c',
+        cached: false,
+        cache_ttl_seconds: 600,
+        expires_at: '2099-01-01T00:00:00Z',
+      })
+
+    const wrapper = mountPanel({ defaultSourceType: '' })
+    await flushPromises()
+    expect(cryptoApiMock.getCreditRate).toHaveBeenCalledTimes(1)
+
+    // Opening modal with an expired rate triggers a background reload
+    await wrapper.get('[data-testid="admin-withdrawal-detail-btn-8501"]').trigger('click')
+    await flushPromises()
+    expect(cryptoApiMock.getCreditRate).toHaveBeenCalledTimes(2)
+
+    // Paid USDT withdrawal shows estimate title & hides Copy Amount CTA
+    expect(wrapper.get('[data-testid="admin-withdrawal-usdt-card-title"]').text()).toContain(
+      'admin.subsites.withdrawals.modal.usdtPaidEstimateTitle',
+    )
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-amount"]').text()).toContain('≈')
+    expect(wrapper.get('[data-testid="admin-withdrawal-modal-usdt-amount"]').text()).toContain('141.18')
+    expect(wrapper.find('[data-testid="admin-withdrawal-copy-usdt-amount-btn"]').exists()).toBe(false)
+
+    // Forced refresh in flight must not be superseded by a concurrent background refresh()
+    let resolveForced!: (val: unknown) => void
+    const forcedPromise = new Promise((resolve) => {
+      resolveForced = resolve
+    })
+    cryptoApiMock.getCreditRate.mockReturnValueOnce(forcedPromise)
+    await wrapper.get('[data-testid="admin-withdrawal-modal-refresh-rate-btn"]').trigger('click')
+    await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+    expect(cryptoApiMock.getCreditRate).toHaveBeenCalledTimes(3)
+
+    resolveForced({
+      mode: 'custom',
+      configured_mode: 'custom',
+      custom_rate: 6.5,
+      bonus_percent: 0,
+      base_rate: 6.5,
+      effective_rate: 6.5,
+      source: 'custom',
+      cached: false,
+      cache_ttl_seconds: 600,
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-testid="admin-withdrawals-rate-value"]').text()).toContain('1 USDT = 6.50')
 
     wrapper.unmount()
   })

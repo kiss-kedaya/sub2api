@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/cryptopay"
-	"github.com/Wei-Shaw/sub2api/internal/cryptopay/rpc"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -106,7 +105,7 @@ func (h *CryptoDepositHandler) GetCreditRate(c *gin.Context) {
 		BonusPercent:  preview.BonusPercent,
 		ObservedAt:    preview.ObservedAt,
 		CustomRate:    preview.CustomRate,
-		Error:         rpc.SanitizeNodeMessage(preview.Error),
+		Error:         cryptopay.SanitizeRateError(preview.Error),
 	}})
 }
 

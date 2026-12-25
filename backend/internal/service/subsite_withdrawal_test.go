@@ -342,6 +342,7 @@ type fakeSubsiteWithdrawalRepo struct {
 	account         *SubsitePayoutAccount
 	qrBlob          *SubsitePayoutQRBlob
 	withdrawals     []SubsiteWithdrawalRequest
+	idempotencyRows map[string]SubsiteWithdrawalRequest
 	wallet          *SubsiteWallet
 	lastCreateInput *CreateSubsiteWithdrawalAtomicInput
 	auditLogs       []SubsiteAuditLog
@@ -460,6 +461,28 @@ func (r *fakeSubsiteWithdrawalRepo) CreateWithdrawalRequestAtomic(_ context.Cont
 	defer r.mu.Unlock()
 	cpIn := input
 	r.lastCreateInput = &cpIn
+	if input.IdempotencyKey != "" && r.idempotencyRows != nil {
+		if existing, ok := r.idempotencyRows[input.IdempotencyKey]; ok {
+			existingAmt := decimal.NewFromFloat(existing.Amount).Truncate(8)
+			if !existingAmt.Equal(input.Amount.Truncate(8)) || existing.PayoutMethod != input.PayoutMethod {
+				return nil, ErrSubsiteWithdrawalIdempotencyConflict
+			}
+			cp := existing
+			w := &SubsiteWallet{
+				SubsiteID:           input.SubsiteID,
+				AvailableCommission: 50,
+				PendingWithdrawal:   existing.Amount,
+			}
+			return &CreateSubsiteWithdrawalAtomicResult{
+				Withdrawal:       &cp,
+				Wallet:           w,
+				IdempotentReplay: true,
+			}, nil
+		}
+	}
+	if !input.Amount.Equal(input.Amount.Truncate(0)) {
+		return nil, ErrSubsiteWithdrawalAmountPrecision
+	}
 	amtF, _ := input.Amount.Float64()
 	item := &SubsiteWithdrawalRequest{
 		ID:           101,
@@ -874,6 +897,43 @@ func TestSubsiteConsole_MinWithdrawalAmountConfigAndThresholdEnforcement(t *test
 	require.NotNil(t, created13.Withdrawal)
 	require.True(t, wRepo.lastCreateInput.Amount.Equal(decimal.NewFromInt(13)))
 	require.True(t, wRepo.lastCreateInput.MinAmount.Equal(decimal.NewFromInt(13)))
+
+	// Keyed idempotency replay of a pre-release 2-decimal withdrawal (19.21) succeeds,
+	// whereas a keyed miss (new 2-decimal submission) or 3-decimal request is rejected.
+	wRepo.idempotencyRows = map[string]SubsiteWithdrawalRequest{
+		"idem-legacy-decimal": {
+			ID:           505,
+			RequestNo:    "SW-LEGACY-505",
+			SubsiteID:    subsite.ID,
+			OwnerUserID:  subsite.OwnerUserID,
+			Amount:       19.21,
+			PayoutMethod: SubsitePayoutMethodUSDT,
+			Status:       SubsiteWithdrawalStatusPending,
+		},
+	}
+	replayedLegacy, err := consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:         19.21,
+		PayoutMethod:   SubsitePayoutMethodUSDT,
+		IdempotencyKey: "idem-legacy-decimal",
+	})
+	require.NoError(t, err)
+	require.True(t, replayedLegacy.IdempotentReplay)
+	require.Equal(t, int64(505), replayedLegacy.Withdrawal.ID)
+	require.InDelta(t, 19.21, replayedLegacy.Withdrawal.Amount, 1e-9)
+
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:         19.21,
+		PayoutMethod:   SubsitePayoutMethodUSDT,
+		IdempotencyKey: "idem-new-decimal-miss",
+	})
+	require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountPrecision)
+
+	_, err = consoleSvc.CreateOwnerWithdrawal(ctx, subsite, CreateSubsiteWithdrawalInput{
+		Amount:         19.215,
+		PayoutMethod:   SubsitePayoutMethodUSDT,
+		IdempotencyKey: "idem-legacy-decimal",
+	})
+	require.ErrorIs(t, err, ErrSubsiteWithdrawalAmountPrecision)
 }
 
 func TestSubsiteConsole_UploadAlipayQR_VerificationGateRunsBeforeFullImageDecode(t *testing.T) {

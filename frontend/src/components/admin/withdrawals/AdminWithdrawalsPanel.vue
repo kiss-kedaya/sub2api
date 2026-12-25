@@ -616,20 +616,50 @@
 
               <!-- Actual USDT Payout Amount Card (Live Website Recharge Exchange Rate) -->
               <div
-                class="space-y-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/[0.07] p-3.5 dark:border-emerald-400/30 dark:bg-emerald-400/[0.09]"
+                :class="[
+                  'space-y-2.5 rounded-xl border p-3.5',
+                  isActiveWithdrawalPaid
+                    ? 'border-default bg-elevated/55 dark:bg-white/[0.04]'
+                    : 'border-emerald-500/35 bg-emerald-500/[0.07] dark:border-emerald-400/30 dark:bg-emerald-400/[0.09]',
+                ]"
                 data-testid="admin-withdrawal-usdt-payout-card"
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-center gap-1.5">
-                    <UIcon name="i-kubai-coins" class="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                    <span class="text-xs font-semibold text-emerald-800 dark:text-emerald-200">
-                      {{ t('admin.subsites.withdrawals.modal.usdtActualPayoutTitle') }}
+                    <UIcon
+                      name="i-kubai-coins"
+                      :class="[
+                        'size-4 shrink-0',
+                        isActiveWithdrawalPaid ? 'text-muted' : 'text-emerald-600 dark:text-emerald-400',
+                      ]"
+                      aria-hidden="true"
+                    />
+                    <span
+                      :class="[
+                        'text-xs font-semibold',
+                        isActiveWithdrawalPaid ? 'text-default' : 'text-emerald-800 dark:text-emerald-200',
+                      ]"
+                      data-testid="admin-withdrawal-usdt-card-title"
+                    >
+                      {{
+                        isActiveWithdrawalPaid
+                          ? t('admin.subsites.withdrawals.modal.usdtPaidEstimateTitle')
+                          : t('admin.subsites.withdrawals.modal.usdtActualPayoutTitle')
+                      }}
                     </span>
                     <HelpTooltip
                       trigger="auto"
                       width-class="w-64"
-                      :content="t('admin.subsites.withdrawals.modal.usdtActualPayoutHint')"
-                      :aria-label="t('admin.subsites.withdrawals.modal.usdtActualPayoutTitle')"
+                      :content="
+                        isActiveWithdrawalPaid
+                          ? t('admin.subsites.withdrawals.modal.usdtPaidEstimateHint')
+                          : t('admin.subsites.withdrawals.modal.usdtActualPayoutHint')
+                      "
+                      :aria-label="
+                        isActiveWithdrawalPaid
+                          ? t('admin.subsites.withdrawals.modal.usdtPaidEstimateTitle')
+                          : t('admin.subsites.withdrawals.modal.usdtActualPayoutTitle')
+                      "
                     />
                   </div>
                   <button
@@ -650,23 +680,27 @@
                 <div v-if="activeModalUsdtAmount" class="space-y-2">
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <p
-                      class="text-2xl font-bold tracking-tight tabular-nums text-emerald-700 dark:text-emerald-300"
+                      :class="[
+                        'text-2xl font-bold tracking-tight tabular-nums',
+                        isActiveWithdrawalPaid ? 'text-highlighted' : 'text-emerald-700 dark:text-emerald-300',
+                      ]"
                       data-testid="admin-withdrawal-modal-usdt-amount"
                     >
-                      {{ activeModalUsdtAmount }}
+                      {{ isActiveWithdrawalPaid ? '≈ ' : '' }}{{ activeModalUsdtAmount }}
                       <span class="text-sm font-semibold">USDT</span>
                     </p>
                     <UButton
+                      v-if="!isActiveWithdrawalPaid"
                       type="button"
                       size="xs"
-                      :color="copiedKey === 'modal-usdt-amount' ? 'success' : 'primary'"
-                      :variant="copiedKey === 'modal-usdt-amount' ? 'soft' : 'solid'"
-                      :icon="copiedKey === 'modal-usdt-amount' ? 'i-kubai-check' : 'i-kubai-copy'"
-                      :label="copiedKey === 'modal-usdt-amount'
+                      :color="copiedKey === activeModalUsdtCopyKey ? 'success' : 'primary'"
+                      :variant="copiedKey === activeModalUsdtCopyKey ? 'soft' : 'solid'"
+                      :icon="copiedKey === activeModalUsdtCopyKey ? 'i-kubai-check' : 'i-kubai-copy'"
+                      :label="copiedKey === activeModalUsdtCopyKey
                         ? t('admin.subsites.withdrawals.actions.copied')
                         : t('admin.subsites.withdrawals.actions.copyUsdtAmount')"
                       data-testid="admin-withdrawal-copy-usdt-amount-btn"
-                      @click="copyText(activeModalUsdtAmount, 'modal-usdt-amount')"
+                      @click="copyText(activeModalUsdtAmount, activeModalUsdtCopyKey)"
                     />
                   </div>
                   <p
@@ -1240,6 +1274,7 @@ const copiedKey = ref('')
 // Live website USDT recharge exchange rate state (best-effort, never blocks withdrawals)
 const creditRatePreview = ref<CryptoCreditRatePreview | null>(null)
 const creditRateLoading = ref(false)
+let creditRateRefreshInFlight = false
 const effectiveUsdtRate = computed<number | null>(() => resolveEffectiveUsdtRate(creditRatePreview.value))
 
 const creditRateModeLabel = computed(() => {
@@ -1253,25 +1288,46 @@ function formatRowUsdtAmount(usdAmount: number | null | undefined): string | nul
   return formatUsdtPayoutAmount(usdAmount, effectiveUsdtRate.value)
 }
 
+function isCreditRateExpired(): boolean {
+  const expiresAt = creditRatePreview.value?.expires_at
+  if (!expiresAt) return false
+  const ts = Date.parse(expiresAt)
+  return Number.isFinite(ts) && ts <= Date.now()
+}
+
+const isActiveWithdrawalPaid = computed(() => activeWithdrawal.value?.status === 'paid')
+
 const activeModalUsdtAmount = computed<string | null>(() => {
   const target = activeWithdrawal.value
   if (!target || target.payout_method !== 'usdt') return null
   return formatUsdtPayoutAmount(target.amount, effectiveUsdtRate.value)
 })
 
+const activeModalUsdtCopyKey = computed(() =>
+  activeModalUsdtAmount.value ? `modal-usdt-amount-${activeModalUsdtAmount.value}` : 'modal-usdt-amount',
+)
+
 async function loadCreditRate(refresh = false) {
   if (typeof adminCryptoAPI?.getCreditRate !== 'function') return
+  // Never let a background cached load supersede an in-flight forced refresh.
+  if (!refresh && creditRateRefreshInFlight) return
   const seq = ++creditRateSeq
   creditRateLoading.value = true
+  if (refresh) {
+    creditRateRefreshInFlight = true
+  }
   try {
     const preview = await adminCryptoAPI.getCreditRate(refresh ? { refresh: true } : undefined)
     if (seq !== creditRateSeq) return
-    creditRatePreview.value = preview ?? null
+    creditRatePreview.value = resolveEffectiveUsdtRate(preview) !== null ? (preview ?? null) : null
   } catch {
-    // Fail silently when crypto module or sidecar is unavailable.
+    // Clear stale rate on failure so outdated numbers are never presented as fresh.
+    if (seq !== creditRateSeq) return
+    creditRatePreview.value = null
   } finally {
     if (seq === creditRateSeq) {
       creditRateLoading.value = false
+      creditRateRefreshInFlight = false
     }
   }
 }
@@ -1770,7 +1826,7 @@ function openReviewModal(row: AdminWithdrawalItem) {
   actionForm.admin_note = row.admin_note || ''
   actionForm.reject_reason = ''
   void loadWithdrawalQr(row)
-  if (row.payout_method === 'usdt' && effectiveUsdtRate.value === null && !creditRateLoading.value) {
+  if (row.payout_method === 'usdt' && (effectiveUsdtRate.value === null || isCreditRateExpired()) && !creditRateLoading.value) {
     void loadCreditRate(false)
   }
 }

@@ -164,6 +164,86 @@ func TestSubsiteRepo_CreateWithdrawalRequestAtomic_IdempotencyReplayAndConflict(
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
+	t.Run("legacy_decimal_keyed_replay_succeeds_while_new_keyed_decimal_is_rejected", func(t *testing.T) {
+		// 1. Exact replay of pre-release decimal row (19.21) succeeds
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+
+		repo := &subsiteRepository{db: db}
+		now := time.Now().UTC()
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(regexp.QuoteMeta(`SELECT status, owner_user_id FROM subsites WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "owner_user_id"}).AddRow("active", int64(7)))
+		mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock.ExpectQuery(`FROM subsite_wallets\s+WHERE subsite_id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"frozen_commission", "available_commission", "pending_withdrawal",
+				"total_earned", "total_withdrawn", "debt_balance", "updated_at",
+			}).AddRow("0", "80.79000000", "19.21000000", "100", "0", "0", now))
+		mock.ExpectQuery(`FROM subsite_withdrawal_requests\s+WHERE subsite_id = \$1 AND idempotency_key = \$2\s+FOR UPDATE`).
+			WithArgs(int64(10), "idem-legacy-1921").
+			WillReturnRows(sqlmock.NewRows([]string{"id", "amount", "payout_method"}).AddRow(int64(99), "19.21000000", "usdt"))
+		mock.ExpectQuery(`FROM subsite_withdrawal_requests w`).
+			WithArgs(int64(99)).
+			WillReturnRows(mockWithdrawalRow(now, "pending"))
+		mock.ExpectCommit()
+
+		res, err := repo.CreateWithdrawalRequestAtomic(context.Background(), service.CreateSubsiteWithdrawalAtomicInput{
+			SubsiteID:      10,
+			OwnerUserID:    7,
+			RequestNo:      "SW-REPLAY",
+			IdempotencyKey: "idem-legacy-1921",
+			Amount:         decimal.RequireFromString("19.21"),
+			MinAmount:      decimal.NewFromInt(10),
+			PayoutMethod:   service.SubsitePayoutMethodUSDT,
+		})
+		require.NoError(t, err)
+		require.True(t, res.IdempotentReplay)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		// 2. Miss on idempotency lookup for a decimal amount rejects with ErrSubsiteWithdrawalAmountPrecision
+		db2, mock2, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db2.Close() }()
+		repo2 := &subsiteRepository{db: db2}
+
+		mock2.ExpectBegin()
+		mock2.ExpectQuery(regexp.QuoteMeta(`SELECT status, owner_user_id FROM subsites WHERE id = $1 FOR SHARE`)).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{"status", "owner_user_id"}).AddRow("active", int64(7)))
+		mock2.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+			WithArgs(int64(10)).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+		mock2.ExpectQuery(`FROM subsite_wallets\s+WHERE subsite_id = \$1\s+FOR UPDATE`).
+			WithArgs(int64(10)).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"frozen_commission", "available_commission", "pending_withdrawal",
+				"total_earned", "total_withdrawn", "debt_balance", "updated_at",
+			}).AddRow("0", "100.00000000", "0.00000000", "100", "0", "0", now))
+		mock2.ExpectQuery(`FROM subsite_withdrawal_requests\s+WHERE subsite_id = \$1 AND idempotency_key = \$2\s+FOR UPDATE`).
+			WithArgs(int64(10), "idem-new-miss").
+			WillReturnError(sql.ErrNoRows)
+		mock2.ExpectRollback()
+
+		_, err = repo2.CreateWithdrawalRequestAtomic(context.Background(), service.CreateSubsiteWithdrawalAtomicInput{
+			SubsiteID:      10,
+			OwnerUserID:    7,
+			RequestNo:      "SW-NEW-DEC",
+			IdempotencyKey: "idem-new-miss",
+			Amount:         decimal.RequireFromString("19.21"),
+			MinAmount:      decimal.NewFromInt(10),
+			PayoutMethod:   service.SubsitePayoutMethodUSDT,
+		})
+		require.ErrorIs(t, err, service.ErrSubsiteWithdrawalAmountPrecision)
+		require.NoError(t, mock2.ExpectationsWereMet())
+	})
+
 	t.Run("mismatched_payout_version_returns_conflict", func(t *testing.T) {
 		db, mock, err := sqlmock.New()
 		require.NoError(t, err)
