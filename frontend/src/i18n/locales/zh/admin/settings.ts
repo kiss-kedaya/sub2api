@@ -1020,7 +1020,7 @@ export default {
         autoApproveEnabled: '自动审核开票开关',
         autoApproveEnabledHint: '默认关闭。关闭时用户提交的所有开票申请均进入人工审核队列。',
         autoApproveWarningTitle: '税务与资金风控护栏说明',
-        autoApproveWarningDesc: '仅纯在线 CNY 普票（默认品名、合法税号、未超上限）自动开票，其余强制人工审核。',
+        autoApproveWarningDesc: '仅纯在线 CNY 订单开票（普票/专票，默认品名、合法税号、未超上限）自动开票，含兑换码或自定义品名强制人工审核。',
         autoApproveMaxAmountCny: '自动审核单笔上限 (CNY)',
         autoApproveMaxAmountCnyHint: '单笔开票面额不超过该上限时自动提交上游；超出上限自动转人工审核。填 0 或留空表示不额外设上限。',
         autoApproveMaxAmountPlaceholder: '0 或留空不限',

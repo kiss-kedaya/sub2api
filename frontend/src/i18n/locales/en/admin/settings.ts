@@ -1025,7 +1025,7 @@ export default {
         autoApproveEnabled: 'Auto-Approve Invoices',
         autoApproveEnabledHint: 'Off by default. When disabled, all user invoice applications wait in the manual review queue.',
         autoApproveWarningTitle: 'Tax & Risk Guardrails Notice',
-        autoApproveWarningDesc: 'Auto-submits only online CNY regular e-invoices (default item, valid tax ID, within limit); all others go to manual review.',
+        autoApproveWarningDesc: 'Auto-submits online CNY order e-invoices (regular or special VAT, default item, valid tax ID, within limit); redeem codes or custom items go to manual review.',
         autoApproveMaxAmountCny: 'Auto-Approve Per-Request Limit (CNY)',
         autoApproveMaxAmountCnyHint: 'Requests up to this face amount submit automatically; larger requests fall back to manual review. Enter 0 or leave blank for no extra limit.',
         autoApproveMaxAmountPlaceholder: '0 or empty = no limit',
