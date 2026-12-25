@@ -212,6 +212,13 @@ func stripDeepSeekUnsupportedImages(c *gin.Context, apiKey *service.APIKey, mode
 	if !service.ShouldStripDeepSeekImages(platform, model) {
 		return body, 0
 	}
+	if c != nil && c.Request != nil {
+		if upstreamModel, ok := service.ResolvedUpstreamModelFromContext(c.Request.Context()); ok && upstreamModel != "" && upstreamModel != model {
+			if !service.ShouldStripDeepSeekImages(platform, upstreamModel) {
+				return body, 0
+			}
+		}
+	}
 	filtered, removed, changed, err := service.StripDeepSeekUnsupportedImageInputs(body, endpoint)
 	if err != nil || !changed {
 		return body, 0
