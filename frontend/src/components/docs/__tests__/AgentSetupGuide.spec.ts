@@ -1257,4 +1257,43 @@ describe('AgentSetupGuide', () => {
 
     wrapper.unmount()
   })
+
+  it('ranks live models newest-first when a GPT key is pasted on the Claude Code guide', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: [
+          { id: 'gpt-5.6-sol' },
+          { id: 'gpt-6-astra' },
+          { id: 'gpt-6-sol' },
+          { id: 'gpt-6.1-sol' },
+          { id: 'gpt-6.2-astra' },
+          { id: 'gpt-6.2-sol' },
+          { id: 'gpt-6.3-astra' },
+        ],
+      }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const { wrapper } = await mountGuide({
+      selectedAgentId: 'claude-code',
+      initialUrl: '/docs?page=agent-setup&agent=claude-code',
+    })
+
+    await wrapper.get('[data-testid="docs-apikey-paste-input"]').setValue('demo-gpt-key-01')
+    await wrapper.get('[data-testid="docs-apikey-apply-btn"]').trigger('click')
+    await flushPromises()
+
+    const modelInput = wrapper.get('[data-testid="agent-model-input"]').element as HTMLInputElement
+    expect(modelInput.value).toBe('gpt-6.3-astra')
+
+    const pillTexts = wrapper
+      .findAll('button')
+      .map((btn) => btn.text().trim())
+      .filter((txt) => /^gpt-/.test(txt))
+    expect(pillTexts).toEqual(['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-sol'])
+
+    wrapper.unmount()
+  })
 })

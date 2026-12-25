@@ -2453,6 +2453,7 @@ import {
   extractPlazaModelsForMobileProtocol,
   getAgentSetupCatalog,
   normalizeDeviceMode,
+  rankAgentLiveModels,
   resolveAgentDeviceForId,
   resolveAgentGuide,
   resolveMobileAgentGuide,
@@ -2576,6 +2577,7 @@ const liveApiKey = ref('')
 const maskKeyDisplay = ref(false)
 const liveModels = ref<string[]>([])
 const liveModelsSource = ref<'v1' | 'v1beta' | null>(null)
+const autoFilledDesktopModel = ref('')
 const autoFilledMobileModel = ref('')
 const plazaGroups = ref<ModelPlazaGroup[]>([])
 let plazaAbort: AbortController | null = null
@@ -2796,14 +2798,17 @@ function resolveMobileLiveModelsPool(
   if (proto.id === 'gemini') {
     // Native /v1beta discovery may include bridge models without a gemini- prefix;
     // /v1/models lists must not leak non-Gemini models into the Gemini native tab.
-    const pool = source === 'v1beta' ? [...models] : models.filter((id) => /^gemini/i.test(id))
+    const rawPool = source === 'v1beta' ? [...models] : models.filter((id) => /^gemini/i.test(id))
+    const pool = rankAgentLiveModels(rawPool, 'gemini')
     if (!pool.length) return []
     const preferred = pool.includes(proto.defaultModel) ? proto.defaultModel : pool[0]
     return [preferred, ...pool.filter((id) => id !== preferred)]
   }
+  const targetPlatform = proto.id === 'claude' ? 'anthropic' : 'openai'
+  const ranked = rankAgentLiveModels(models, targetPlatform)
   const matcher = proto.id === 'claude' ? /^claude/i : null
-  const pool = matcher ? models.filter((id) => matcher.test(id)) : models
-  const candidates = pool.length > 0 ? pool : models
+  const pool = matcher ? ranked.filter((id) => matcher.test(id)) : ranked
+  const candidates = pool.length > 0 ? pool : ranked
   const preferred = candidates.includes(proto.defaultModel) ? proto.defaultModel : candidates[0]
   if (!preferred) return []
   const rest = candidates.filter((id) => id !== preferred)
@@ -2909,12 +2914,13 @@ const effectiveModel = computed(() => customModel.value.trim() || activeAgent.va
 const displayedModelPresets = computed(() => {
   if (!activeAgent.value) return []
   if (liveModels.value.length > 0) {
+    const ranked = rankAgentLiveModels(liveModels.value, activeAgent.value.platform)
     const preferred = pickCcSwitchModel(
       activeAgent.value.defaultModel,
-      liveModels.value,
+      ranked,
       activeAgent.value.ccSwitch.appIds[0],
     )
-    const rest = liveModels.value.filter((id) => id !== preferred)
+    const rest = ranked.filter((id) => id !== preferred)
     return [preferred, ...rest].slice(0, 4)
   }
   const plazaModels = extractPlazaModelsForAgent(plazaGroups.value, activeAgent.value)
@@ -3105,6 +3111,10 @@ function onModelsLoaded(models: string[], source: 'v1' | 'v1beta' = 'v1') {
   liveModels.value = models
   liveModelsSource.value = models.length ? source : null
   if (!models.length) {
+    if (autoFilledDesktopModel.value && customModel.value === autoFilledDesktopModel.value) {
+      customModel.value = ''
+    }
+    autoFilledDesktopModel.value = ''
     if (autoFilledMobileModel.value && customModel.value === autoFilledMobileModel.value) {
       customModel.value = ''
     }
@@ -3112,13 +3122,18 @@ function onModelsLoaded(models: string[], source: 'v1' | 'v1beta' = 'v1') {
     return
   }
   if (activeAgent.value) {
-    if (customModel.value.trim()) return
+    const current = customModel.value.trim()
+    if (current && current !== autoFilledDesktopModel.value) return
+    const ranked = rankAgentLiveModels(models, activeAgent.value.platform)
     const matched = pickCcSwitchModel(
       activeAgent.value.defaultModel,
-      models,
+      ranked,
       activeAgent.value.ccSwitch.appIds[0],
     )
-    if (matched) customModel.value = matched
+    if (matched) {
+      customModel.value = matched
+      autoFilledDesktopModel.value = matched
+    }
     return
   }
   if (activeMobileProtocol.value) {
@@ -3331,18 +3346,23 @@ watch(
   () => activeAgent.value?.id,
   () => {
     customModel.value = ''
+    autoFilledDesktopModel.value = ''
     cancelBrowserConnectivityTest()
     ccsImportFeedback.value = ''
     magpieFallback.value = null
     clearMagpieFallbackWatch()
     setupMode.value = 'manual'
     if (liveModels.value.length > 0 && activeAgent.value) {
+      const ranked = rankAgentLiveModels(liveModels.value, activeAgent.value.platform)
       const matched = pickCcSwitchModel(
         activeAgent.value.defaultModel,
-        liveModels.value,
+        ranked,
         activeAgent.value.ccSwitch.appIds[0],
       )
-      if (matched) customModel.value = matched
+      if (matched) {
+        customModel.value = matched
+        autoFilledDesktopModel.value = matched
+      }
     }
   },
   { immediate: true },
