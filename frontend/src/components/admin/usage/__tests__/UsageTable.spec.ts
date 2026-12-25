@@ -947,14 +947,14 @@ describe('admin UsageTable tooltip', () => {
     expect(wrapper.text()).not.toContain('t/s')
   })
 
-  it('hides output rate for a very short generation window', () => {
+  it('hides output rate for a very short generation window (<200ms)', () => {
     const wrapper = mount(UsageTable, {
       props: {
         data: [{
           request_id: 'req-throughput-short-window',
           output_tokens: 100,
           first_token_ms: 6900,
-          duration_ms: 7390,
+          duration_ms: 7090,
           input_tokens: 10,
         }],
         loading: false,
@@ -973,16 +973,32 @@ describe('admin UsageTable tooltip', () => {
     expect(wrapper.text()).not.toContain('t/s')
   })
 
-  it('hides output rate when it exceeds the output token count', () => {
+  it('shows output rate for fast sub-second streaming requests (>=200ms)', () => {
     const wrapper = mount(UsageTable, {
       props: {
-        data: [{
-          request_id: 'req-throughput-exceeds-output',
-          output_tokens: 100,
-          first_token_ms: 200,
-          duration_ms: 1000,
-          input_tokens: 10,
-        }],
+        data: [
+          {
+            request_id: 'req-throughput-subsecond-800ms',
+            output_tokens: 100,
+            first_token_ms: 200,
+            duration_ms: 1000,
+            input_tokens: 10,
+          },
+          {
+            request_id: 'req-throughput-subsecond-556ms',
+            output_tokens: 185,
+            first_token_ms: 3562,
+            duration_ms: 4118,
+            input_tokens: 139,
+          },
+          {
+            request_id: 'req-throughput-subsecond-464ms',
+            output_tokens: 160,
+            first_token_ms: 2471,
+            duration_ms: 2935,
+            input_tokens: 345,
+          },
+        ],
         loading: false,
         columns: [],
       },
@@ -996,7 +1012,9 @@ describe('admin UsageTable tooltip', () => {
       },
     })
 
-    expect(wrapper.text()).not.toContain('t/s')
+    expect(wrapper.text()).toContain('125.0 t/s')
+    expect(wrapper.text()).toContain('332.7 t/s')
+    expect(wrapper.text()).toContain('344.8 t/s')
   })
 
   it('hides output rate when the total duration is unknown', () => {
