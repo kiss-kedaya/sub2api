@@ -233,7 +233,7 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		require.NotNil(t, anthReasoningRefusal.StopDetails)
 		require.Equal(t, imageRefusal, *anthReasoningRefusal.StopDetails.Explanation)
 
-		// Normal reasoning-only completion (finish_reason != content_filter) keeps reasoning fallback intact.
+		// Normal reasoning-only completion keeps thinking in the thinking block without duplicating into visible text.
 		ccReasoningNormal := &ChatCompletionsResponse{
 			ID:    "chatcmpl-ds-reasoning-ok",
 			Model: "deepseek-v4.1-flash",
@@ -242,7 +242,7 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 				Message: ChatMessage{
 					Role:             "assistant",
 					Content:          json.RawMessage(`""`),
-					ReasoningContent: "normal reasoning fallback",
+					ReasoningContent: "normal reasoning thought",
 				},
 				FinishReason: "stop",
 			}},
@@ -251,7 +251,9 @@ func TestDeepSeekSafetyRefusalAndSafetyTokensMatrix(t *testing.T) {
 		require.Equal(t, "end_turn", AnthropicStopReasonString(anthReasoningNormal.StopReason))
 		require.Len(t, anthReasoningNormal.Content, 2)
 		require.Equal(t, "thinking", anthReasoningNormal.Content[0].Type)
-		require.Equal(t, "normal reasoning fallback", anthReasoningNormal.Content[1].Text)
+		require.Equal(t, "normal reasoning thought", anthReasoningNormal.Content[0].Thinking)
+		require.Equal(t, "text", anthReasoningNormal.Content[1].Type)
+		require.Equal(t, "", anthReasoningNormal.Content[1].Text)
 
 		// Streaming
 		st := NewChatCompletionsToAnthropicStreamState("deepseek-v4.1-flash")
