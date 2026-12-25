@@ -96,6 +96,9 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 		want     bool
 	}{
 		{PlatformDeepseek, "deepseek-flash", false},
+		{PlatformDeepseek, "deepseek-flash[1m]", false},
+		{PlatformDeepseek, "deepseek-flash[1M]", false},
+		{PlatformDeepseek, "deepseek/deepseek-flash[1m]", false},
 		{PlatformDeepseek, "deepseek-v4.1-flash", false},
 		{PlatformDeepseek, "deepseek-v4.1-flash-1214", false},
 		{PlatformDeepseek, "deepseek-v4-flash", false},
@@ -103,6 +106,7 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 		{PlatformDeepseek, "deepseek-ocr", false},
 		{PlatformDeepseek, "deepseek/deepseek-ocr", false},
 		{PlatformDeepseek, "deepseek-v4-pro", true},
+		{PlatformDeepseek, "deepseek-v4-pro[1m]", true},
 		{PlatformDeepseek, "deepseek-v4-pro-0813", true},
 		{PlatformDeepseek, "deepseek-r1-distill-qwen-32b", true},
 		{PlatformDeepseek, "", true},
@@ -124,6 +128,12 @@ func TestShouldStripDeepSeekImagesRespectsModelVision(t *testing.T) {
 	for _, tc := range cases {
 		require.Equal(t, tc.want, ShouldStripDeepSeekImages(tc.platform, tc.model), "%s/%s", tc.platform, tc.model)
 	}
+	meta, ok := builtinDeepSeekModelMetadata("deepseek-flash[1m]")
+	require.True(t, ok, "builtinDeepSeekModelMetadata must normalize trailing [1m]")
+	require.Contains(t, meta.InputModalities, "image")
+	metaUpper, okUpper := builtinDeepSeekModelMetadata("deepseek/deepseek-flash[1M]")
+	require.True(t, okUpper, "builtinDeepSeekModelMetadata must normalize trailing [1M]")
+	require.Contains(t, metaUpper.InputModalities, "image")
 }
 
 func TestStripDeepSeekUnsupportedImageInputsPreservesPromptCachePrefixBytes(t *testing.T) {

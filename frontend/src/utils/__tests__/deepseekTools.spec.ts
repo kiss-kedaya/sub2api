@@ -36,6 +36,8 @@ describe('deepseekTools helpers', () => {
     expect(matchesDeepSeekToolQuery('deepseek-tools-tts', 'deepseek-tts')).toBe(true)
     expect(matchesDeepSeekToolQuery('deepseek-tools-tts', '语音合成')).toBe(true)
     expect(matchesDeepSeekToolQuery('deepseek-tools-tts', 'speech tts')).toBe(true)
+    expect(matchesDeepSeekToolQuery('deepseek-tools-search', '图片')).toBe(true)
+    expect(matchesDeepSeekToolQuery('deepseek-tools-search', 'image search')).toBe(true)
     expect(matchesDeepSeekToolQuery('deepseek-chat', 'tts')).toBe(false)
   })
 

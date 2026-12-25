@@ -380,13 +380,15 @@ func writeDeepSeekHostedSearchValidationError(ctx context.Context, c *gin.Contex
 	return cause
 }
 
+const deepSeekHostedSearchMaxQueryRunes = 10000
+
 func (s *OpenAIGatewayService) runDeepSeekHostedSearch(ctx context.Context, c *gin.Context, account *Account, group *Group, state *deepSeekHostedSearchState, call *deepSeekHostedCall) string {
 	if ctx.Err() != nil {
 		return `{"error":"request canceled"}`
 	}
 	query, count := deepSeekSearchCallQuery(call.arguments)
-	if query == "" || !gjson.Valid(call.arguments) || utf8.RuneCountInString(query) > 128 {
-		return `{"error":"search requires a nonempty query of at most 128 characters"}`
+	if query == "" || !gjson.Valid(call.arguments) || utf8.RuneCountInString(query) > deepSeekHostedSearchMaxQueryRunes {
+		return `{"error":"search requires a nonempty query of at most 10000 characters"}`
 	}
 	if len(state.domains) > 0 {
 		parts := make([]string, len(state.domains))
@@ -394,7 +396,7 @@ func (s *OpenAIGatewayService) runDeepSeekHostedSearch(ctx context.Context, c *g
 			parts[i] = "site:" + domain
 		}
 		query += " (" + strings.Join(parts, " OR ") + ")"
-		if utf8.RuneCountInString(query) > 128 {
+		if utf8.RuneCountInString(query) > deepSeekHostedSearchMaxQueryRunes {
 			return `{"error":"search query and domain filters exceed the provider query limit"}`
 		}
 	}

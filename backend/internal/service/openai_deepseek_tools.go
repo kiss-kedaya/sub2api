@@ -112,12 +112,16 @@ func (s *OpenAIGatewayService) forwardDeepSeekTools(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+credential)
+	SetActualOpenAIUpstreamEndpoint(c, path)
 
 	proxyURL := ""
 	// 独立搜索服务不得复用无关模型账号的代理：既避免把分组搜索凭据泄露给账号代理，
 	// 也防止代理路径绕过本机拨号期私网 IP 校验（http_upstream 代理模式跳过本地拨号检验）。
-	if !hasGroupSearchBaseURL && account.ProxyID != nil && account.Proxy != nil {
-		proxyURL = account.Proxy.URL()
+	if !hasGroupSearchBaseURL {
+		proxyURL, err = ResolveAccountProxyURL(ctx, account, s.proxyRepository())
+		if err != nil {
+			return nil, fmt.Errorf("deepseek tools: resolve account proxy: %w", err)
+		}
 	}
 
 	upstreamStart := time.Now()
@@ -152,13 +156,17 @@ func (s *OpenAIGatewayService) forwardDeepSeekTools(
 	if resp.StatusCode >= http.StatusBadRequest {
 		setOpsUpstreamError(c, resp.StatusCode, sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(respBody)), truncateString(string(respBody), 2048))
 	}
-	if resp.StatusCode >= http.StatusBadRequest && !HasIndependentDeepSeekSearchProvider(group) {
+	if resp.StatusCode >= http.StatusBadRequest &&
+		resp.StatusCode != http.StatusBadRequest &&
+		resp.StatusCode != http.StatusRequestEntityTooLarge &&
+		!HasIndependentDeepSeekSearchProvider(group) {
 		upstreamMessage := sanitizeUpstreamErrorMessage(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
 		if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMessage, respBody) {
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 			retryableOnSameAccount := PoolModeSameAccountRetry(account, resp.StatusCode, resp.Header, respBody)
 			return nil, &UpstreamFailoverError{
 				StatusCode:             resp.StatusCode,
+				ResponseHeaders:        resp.Header.Clone(),
 				ResponseBody:           respBody,
 				RetryableOnSameAccount: retryableOnSameAccount,
 			}
@@ -182,6 +190,7 @@ func (s *OpenAIGatewayService) forwardDeepSeekTools(
 		RequestID:        strings.TrimSpace(resp.Header.Get("x-request-id")),
 		UpstreamHeaders:  resp.Header,
 		Model:            modelLabel,
+		UpstreamEndpoint: path,
 		Duration:         time.Since(upstreamStart),
 		WebSearchCalls:   1,
 		FixedToolBilling: true,

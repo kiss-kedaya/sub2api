@@ -1164,7 +1164,7 @@ export default {
       perVideo: '按秒计费',
       perTool: '工具计费',
       billingLabel: '账单标识',
-      toolSearch: '网页搜索',
+      toolSearch: '网页与图片搜索',
       toolFetch: '网页抓取',
       toolOcr: '文档识别 OCR',
       toolTts: '语音合成 TTS',

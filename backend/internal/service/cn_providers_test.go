@@ -840,6 +840,76 @@ func TestGetOpenAIFormatBaseURL_ProtocolAware(t *testing.T) {
 		Credentials: map[string]any{"base_url": "https://ds-relay.example.com"},
 	}
 	require.Equal(t, "https://ds-relay.example.com", ccAccount.GetOpenAIFormatBaseURL())
+
+	// G9: DeepSeek anthropic 协议自定义中转绝不得回落到 https://api.deepseek.com（防凭据泄漏）
+	dsCustomAnthropic := &Account{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_protocol": APIProtocolAnthropic,
+			"base_url":     "https://ds-relay.example.com/anthropic",
+		},
+	}
+	require.Equal(t, "https://ds-relay.example.com", dsCustomAnthropic.GetOpenAIFormatBaseURL())
+
+	dsCustomAnthropicV1 := &Account{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_protocol": APIProtocolAnthropic,
+			"base_url":     "https://ds-relay.example.com/proxy/anthropic/v1/",
+		},
+	}
+	require.Equal(t, "https://ds-relay.example.com/proxy", dsCustomAnthropicV1.GetOpenAIFormatBaseURL())
+
+	dsCustomAnthropicBare := &Account{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_protocol": APIProtocolAnthropic,
+			"base_url":     "https://ds-relay.example.com",
+		},
+	}
+	require.Equal(t, "https://ds-relay.example.com", dsCustomAnthropicBare.GetOpenAIFormatBaseURL())
+
+	// 官方 DeepSeek anthropic 端点（空 base_url 或 api.deepseek.com/anthropic）仍回落官方 base
+	dsOfficialAnthropic := &Account{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_protocol": APIProtocolAnthropic,
+			"base_url":     "https://api.deepseek.com/anthropic",
+		},
+	}
+	require.Equal(t, "https://api.deepseek.com", dsOfficialAnthropic.GetOpenAIFormatBaseURL())
+
+	dsOfficialAnthropicDefault := &Account{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{"api_protocol": APIProtocolAnthropic},
+	}
+	require.Equal(t, "https://api.deepseek.com", dsOfficialAnthropicDefault.GetOpenAIFormatBaseURL())
+
+	// G9: adaptive 账号未填 chat_completions 和 base_url 时回落 api_base_urls["responses"]
+	dsAdaptiveResponsesOnly := &Account{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_protocol": APIProtocolAdaptive,
+			"api_base_urls": map[string]any{
+				APIProtocolResponses: "https://ds-responses-relay.example.com/v1",
+			},
+		},
+	}
+	require.Equal(t, "https://ds-responses-relay.example.com/v1", dsAdaptiveResponsesOnly.GetOpenAIBaseURL())
+	require.Equal(t, "https://ds-responses-relay.example.com/v1", dsAdaptiveResponsesOnly.GetOpenAIFormatBaseURL())
+
+	// adaptive 账号同时有 base_url 与 responses 时优先保留 legacy CC base_url
+	dsAdaptiveBaseAndResp := &Account{
+		Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_protocol": APIProtocolAdaptive,
+			"base_url":     "https://ds-cc-relay.example.com",
+			"api_base_urls": map[string]any{
+				APIProtocolResponses: "https://ds-responses-relay.example.com/v1",
+			},
+		},
+	}
+	require.Equal(t, "https://ds-cc-relay.example.com", dsAdaptiveBaseAndResp.GetOpenAIBaseURL())
 }
 
 // TestBuildUpstreamModelsRequest_AnthropicProtocol 模型同步使用协议感知 base。

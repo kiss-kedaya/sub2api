@@ -1227,7 +1227,7 @@ const currentFiles = computed((): FileConfig[] => {
       if (activeClientTab.value === 'codex') {
         return generateRoutedCodexFiles(apiBase, apiKey, 'deepseek')
       }
-      return generateAnthropicFiles(baseRoot, apiKey)
+      return generateDeepSeekClaudeFiles(baseRoot, apiKey)
     case 'minimax':
       if (activeClientTab.value === 'codex') {
         return generateRoutedCodexFiles(apiBase, apiKey, 'minimax')
@@ -1297,18 +1297,7 @@ $env:CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`
   ]
 }
 
-function generateGrokClaudeFiles(baseUrl: string, apiKey: string): FileConfig[] {
-  const environment = {
-    ANTHROPIC_BASE_URL: baseUrl,
-    ANTHROPIC_AUTH_TOKEN: apiKey,
-    ANTHROPIC_MODEL: 'grok-4.5',
-    ANTHROPIC_DEFAULT_OPUS_MODEL: 'grok-4.5',
-    ANTHROPIC_DEFAULT_SONNET_MODEL: 'grok-4.5',
-    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'grok-4.5',
-    ANTHROPIC_DEFAULT_FABLE_MODEL: 'grok-4.5',
-    CLAUDE_CODE_SUBAGENT_MODEL: 'grok-4.5',
-    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
-  }
+function formatClaudeEnvFiles(environment: Record<string, string>): FileConfig[] {
   let path: string
   let content: string
 
@@ -1351,6 +1340,36 @@ function generateGrokClaudeFiles(baseUrl: string, apiKey: string): FileConfig[] 
       hint: t('keys.useKeyModal.claudeSettingsHint')
     }
   ]
+}
+
+function generateGrokClaudeFiles(baseUrl: string, apiKey: string): FileConfig[] {
+  return formatClaudeEnvFiles({
+    ANTHROPIC_BASE_URL: baseUrl,
+    ANTHROPIC_AUTH_TOKEN: apiKey,
+    ANTHROPIC_MODEL: 'grok-4.5',
+    ANTHROPIC_DEFAULT_OPUS_MODEL: 'grok-4.5',
+    ANTHROPIC_DEFAULT_SONNET_MODEL: 'grok-4.5',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'grok-4.5',
+    ANTHROPIC_DEFAULT_FABLE_MODEL: 'grok-4.5',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'grok-4.5',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+  })
+}
+
+function generateDeepSeekClaudeFiles(baseUrl: string, apiKey: string): FileConfig[] {
+  const normalizedBase = baseUrl.replace(/\/+$/, '')
+  return formatClaudeEnvFiles({
+    ANTHROPIC_BASE_URL: `${normalizedBase}/anthropic`,
+    ANTHROPIC_AUTH_TOKEN: apiKey,
+    ANTHROPIC_MODEL: 'deepseek-flash[1m]',
+    ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-flash[1m]',
+    ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-flash[1m]',
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-flash[1m]',
+    CLAUDE_CODE_SUBAGENT_MODEL: 'deepseek-flash[1m]',
+    CLAUDE_CODE_EFFORT_LEVEL: 'max',
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '786432',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
+  })
 }
 
 function generateGeminiCliContent(baseUrl: string, apiKey: string): FileConfig {
@@ -1702,7 +1721,7 @@ function generateRoutedCodexFiles(
     grok: 'grok-4.5',
     kimi: 'kimi-k2.5',
     zhipu: 'glm-4.7',
-    deepseek: 'deepseek-v4-pro',
+    deepseek: 'deepseek-flash',
     minimax: 'MiniMax-M3',
     composite: 'gpt-5.5'
   }
@@ -1732,11 +1751,24 @@ function generateRoutedCodexFiles(
     ? `$env:${envKey}="${apiKey}"`
     : `export ${envKey}="${apiKey}"`
 
+  const deepSeekTopLevel = platform === 'deepseek'
+    ? `preferred_auth_method = "apikey"
+forced_login_method = "api"
+model_reasoning_effort = "high"
+show_raw_agent_reasoning = true
+suppress_unstable_features_warning = true
+`
+    : ''
+  const deepSeekDesktopSection = platform === 'deepseek'
+    ? `\n\n[desktop]
+enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "ultra", "max"]`
+    : ''
+
   const configContent = `# Codex CLI -> ${commentSiteName} ${label} group
 model_provider = "${slug}"
 model = "${model}"
 review_model = "${model}"
-disable_response_storage = true
+${deepSeekTopLevel}disable_response_storage = true
 ${codexLocalCatalogToml.value}
 [model_providers.${slug}]
 name = "${tomlSiteName} ${label}"
@@ -1744,7 +1776,7 @@ base_url = "${baseUrl}"
 ${codexModelCatalogMode.value === 'remote' ? `model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(baseUrl))}"\n` : ''}env_key = "${envKey}"
 wire_api = "responses"
 requires_openai_auth = false
-supports_websockets = false`
+supports_websockets = false${deepSeekDesktopSection}`
 
   return [
     { path: isWindows ? 'PowerShell' : 'Terminal', content: envContent },

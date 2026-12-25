@@ -249,8 +249,9 @@ export interface PlazaModelGroupLike {
 /**
  * Strict allowlist for model IDs interpolated into copyable shell / PowerShell / CMD / TOML / .env snippets.
  * Forbids whitespace, newlines, quotes, shell metacharacters, and leading hyphens (CLI flag injection).
+ * Permits only an optional literal trailing `[1m]`/`[1M]` Claude Code long-context selector (never arbitrary `[...]`).
  */
-export const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$/
+export const SAFE_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(?:\[1[mM]\])?$/
 
 function sanitizeModelId(raw: string | undefined, fallback: string): string {
   const cleaned = (raw ?? '').trim()
@@ -485,8 +486,47 @@ export function getAgentSetupCatalog(
   const claudeConcreteModel = pickModel(claudeDefault)
   const codexModel = pickModel(codexDefault)
   const geminiModel = pickModel(geminiDefault)
+  const geminiCliModelArg = geminiModel.includes('[') ? `"${geminiModel}"` : geminiModel
   const grokModel = pickModel(grokDefault)
   const openCodeModel = pickModel(openCodeDefault)
+  const deepSeekClaudeModel = 'deepseek-flash[1m]'
+  const deepSeekClaudeBaseUrl = `${origin}/anthropic`
+  const deepSeekClaudeEnv = {
+    ANTHROPIC_BASE_URL: deepSeekClaudeBaseUrl,
+    ANTHROPIC_AUTH_TOKEN: apiKey,
+    ANTHROPIC_MODEL: deepSeekClaudeModel,
+    ANTHROPIC_DEFAULT_OPUS_MODEL: deepSeekClaudeModel,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: deepSeekClaudeModel,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: deepSeekClaudeModel,
+    CLAUDE_CODE_SUBAGENT_MODEL: deepSeekClaudeModel,
+    CLAUDE_CODE_EFFORT_LEVEL: 'max',
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW: '786432',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  }
+  const deepSeekCodexModel = 'deepseek-flash'
+  const deepSeekCodexToml = [
+    `model_provider = "${providerSlug}"`,
+    `model = "${deepSeekCodexModel}"`,
+    `review_model = "${deepSeekCodexModel}"`,
+    'preferred_auth_method = "apikey"',
+    'forced_login_method = "api"',
+    'model_reasoning_effort = "high"',
+    'show_raw_agent_reasoning = true',
+    'suppress_unstable_features_warning = true',
+    'disable_response_storage = true',
+    '',
+    `[model_providers.${providerSlug}]`,
+    'name = "DeepSeek"',
+    `base_url = "${v1Base}"`,
+    `model_catalog_url = "${v1Base}/models"`,
+    `env_key = "${routedEnvKey}"`,
+    'wire_api = "responses"',
+    'requires_openai_auth = false',
+    'supports_websockets = false',
+    '',
+    '[desktop]',
+    'enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "ultra", "max"]',
+  ].join('\n')
 
   const siteWorkflowSteps: SiteWorkflowStep[] = [
     {
@@ -674,6 +714,81 @@ export function getAgentSetupCatalog(
           title: l('在项目根目录启动', 'Launch in your repository'),
           description: l('确认未装 CLI 时可从 CC Switch「应用」一键装或参考官方安装指南，随后在项目目录运行 claude。', 'Run claude inside your project folder once installed.'),
           genericSnippets: [{ label: 'Shell', copyKind: 'command', code: 'cd your-project\nclaude' }],
+        },
+        {
+          title: l('DeepSeek 分组专用模板（可选）', 'DeepSeek group template (optional)'),
+          description: l(
+            '如使用本站 DeepSeek 分组跑 Claude Code，将 ANTHROPIC_BASE_URL 设为站点地址加 /anthropic，模型统一设为 "deepseek-flash[1m]"（保留双引号防止 Shell 展开方括号），并设置 CLAUDE_CODE_EFFORT_LEVEL=max 与 CLAUDE_CODE_AUTO_COMPACT_WINDOW=786432。',
+            'When running Claude Code on a DeepSeek group, set ANTHROPIC_BASE_URL to origin + /anthropic, pin models to "deepseek-flash[1m]" (keep double quotes to prevent shell bracket globbing), and enable CLAUDE_CODE_EFFORT_LEVEL=max with CLAUDE_CODE_AUTO_COMPACT_WINDOW=786432.',
+          ),
+          snippets: {
+            unix: [
+              {
+                label: 'Terminal (DeepSeek)',
+                copyKind: 'command',
+                code: Object.entries(deepSeekClaudeEnv)
+                  .map(([name, value]) => `export ${name}="${value}"`)
+                  .join('\n'),
+              },
+              {
+                label: '~/.claude/settings.json (DeepSeek)',
+                path: '~/.claude/settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    $schema: 'https://json.schemastore.org/claude-code-settings.json',
+                    env: deepSeekClaudeEnv,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+            powershell: [
+              {
+                label: 'PowerShell (DeepSeek)',
+                copyKind: 'command',
+                code: Object.entries(deepSeekClaudeEnv)
+                  .map(([name, value]) => `$env:${name}="${value}"`)
+                  .join('\n'),
+              },
+              {
+                label: '%USERPROFILE%\\.claude\\settings.json (DeepSeek)',
+                path: '%USERPROFILE%\\.claude\\settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    $schema: 'https://json.schemastore.org/claude-code-settings.json',
+                    env: deepSeekClaudeEnv,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+            cmd: [
+              {
+                label: 'Command Prompt (DeepSeek)',
+                copyKind: 'command',
+                code: Object.entries(deepSeekClaudeEnv)
+                  .map(([name, value]) => `set ${name}=${value}`)
+                  .join('\n'),
+              },
+              {
+                label: '%USERPROFILE%\\.claude\\settings.json (DeepSeek)',
+                path: '%USERPROFILE%\\.claude\\settings.json',
+                copyKind: 'config',
+                code: JSON.stringify(
+                  {
+                    $schema: 'https://json.schemastore.org/claude-code-settings.json',
+                    env: deepSeekClaudeEnv,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          },
         },
       ],
       verifyCommands: {
@@ -871,6 +986,54 @@ export function getAgentSetupCatalog(
           description: l('在项目目录运行 codex 即可开始，使用 /model 切换当前模型。', 'Run codex in your project root and use /model to switch models.'),
           genericSnippets: [{ label: 'Shell', copyKind: 'command', code: 'cd your-project\ncodex' }],
         },
+        {
+          title: l('DeepSeek 分组专用配置（Codex 1.7.0+，可选）', 'DeepSeek group config (Codex 1.7.0+, optional)'),
+          description: l(
+            '如使用本站 DeepSeek 分组跑 Codex，推荐默认模型设为 deepseek-flash，并按 API Key 模式配置 config.toml 与终端环境变量。',
+            'For DeepSeek groups on Codex 1.7.0+, use deepseek-flash as the default model with API key auth in config.toml and your shell environment.',
+          ),
+          snippets: {
+            unix: [
+              {
+                label: 'Terminal (DeepSeek)',
+                copyKind: 'command',
+                code: `export ${routedEnvKey}="${apiKey}"`,
+              },
+              {
+                label: '~/.codex/config.toml (DeepSeek)',
+                path: '~/.codex/config.toml',
+                copyKind: 'config',
+                code: deepSeekCodexToml,
+              },
+            ],
+            powershell: [
+              {
+                label: 'PowerShell (DeepSeek)',
+                copyKind: 'command',
+                code: `$env:${routedEnvKey}="${apiKey}"`,
+              },
+              {
+                label: '%USERPROFILE%\\.codex\\config.toml (DeepSeek)',
+                path: '%USERPROFILE%\\.codex\\config.toml',
+                copyKind: 'config',
+                code: deepSeekCodexToml,
+              },
+            ],
+            cmd: [
+              {
+                label: 'Command Prompt (DeepSeek)',
+                copyKind: 'command',
+                code: `set ${routedEnvKey}=${apiKey}`,
+              },
+              {
+                label: '%USERPROFILE%\\.codex\\config.toml (DeepSeek)',
+                path: '%USERPROFILE%\\.codex\\config.toml',
+                copyKind: 'config',
+                code: deepSeekCodexToml,
+              },
+            ],
+          },
+        },
       ],
       verifyCommands: {
         unix: `curl ${v1Base}/responses \\\n  -H "Authorization: Bearer ${apiKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${codexModel}","input":"Say ok"}'`,
@@ -928,7 +1091,7 @@ export function getAgentSetupCatalog(
       defaultModel: geminiDefault,
       modelPresets: ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-carbon', 'gemini-3.8-flash'],
       officialDocsUrl: 'https://github.com/google-gemini/gemini-cli',
-      launchCommand: `gemini -m ${geminiModel}`,
+      launchCommand: `gemini -m ${geminiCliModelArg}`,
       firstLaunchNote: l(`启动时请显式带 -m ${geminiModel}（或写入 ~/.gemini/settings.json 的 model.name），避免 Gemini CLI 默认走 auto 请求本站未提供的旧版模型导致 404；首次若弹认证请选择「Use Gemini API Key」。`, `Launch with -m ${geminiModel} (or set model.name in ~/.gemini/settings.json) so Gemini CLI does not default to auto/legacy models that return 404; if prompted for auth, pick "Use Gemini API Key".`),
       ccSwitch: {
         supported: true,
@@ -1100,7 +1263,7 @@ export function getAgentSetupCatalog(
         {
           title: l('显式指定模型启动 Gemini CLI', 'Launch Gemini CLI with explicit -m model'),
           description: l(`在项目目录通过 -m ${geminiModel} 启动，避免 CLI 的 auto 路由去请求本站未上架的旧版默认模型。`, `Start with -m ${geminiModel} so the CLI does not fall back to auto/legacy default models unavailable on this site.`),
-          genericSnippets: [{ label: 'Shell', copyKind: 'command', code: `cd your-project\ngemini -m ${geminiModel}` }],
+          genericSnippets: [{ label: 'Shell', copyKind: 'command', code: `cd your-project\ngemini -m ${geminiCliModelArg}` }],
         },
       ],
       verifyCommands: {

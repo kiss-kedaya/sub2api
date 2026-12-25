@@ -1718,4 +1718,57 @@ describe('UseKeyModal no-group warning', () => {
     expect(code).not.toContain('flash-image')
     wrapper.unmount()
   })
+
+  it('renders dedicated DeepSeek Claude Code and Codex 1.7.0 setup snippets', async () => {
+    const wrapper = mount(UseKeyModal, {
+      props: {
+        show: true,
+        apiKey: 'demo-ds-key',
+        baseUrl: 'https://example.com/v1',
+        platform: 'deepseek',
+      },
+      global: {
+        stubs: {
+          BaseDialog: { props: ['help'], template: '<div :data-dialog-help="help"><slot /><slot name="footer" /></div>' },
+          Icon: { template: '<span />' },
+          Select: SelectStub,
+        },
+      },
+    })
+
+    // Default tab for deepseek is Claude Code: must emit /anthropic + deepseek-flash[1m] + effort/compact vars.
+    const claudeBlocks = wrapper.findAll('pre code').map((c) => c.text())
+    const unixExport = claudeBlocks.find((c) => c.startsWith('export ANTHROPIC_BASE_URL'))!
+    expect(unixExport).toContain('export ANTHROPIC_BASE_URL="https://example.com/anthropic"')
+    expect(unixExport).toContain('export ANTHROPIC_AUTH_TOKEN="demo-ds-key"')
+    expect(unixExport).toContain('export ANTHROPIC_MODEL="deepseek-flash[1m]"')
+    expect(unixExport).toContain('export ANTHROPIC_DEFAULT_OPUS_MODEL="deepseek-flash[1m]"')
+    expect(unixExport).toContain('export ANTHROPIC_DEFAULT_SONNET_MODEL="deepseek-flash[1m]"')
+    expect(unixExport).toContain('export ANTHROPIC_DEFAULT_HAIKU_MODEL="deepseek-flash[1m]"')
+    expect(unixExport).toContain('export CLAUDE_CODE_SUBAGENT_MODEL="deepseek-flash[1m]"')
+    expect(unixExport).toContain('export CLAUDE_CODE_EFFORT_LEVEL="max"')
+    expect(unixExport).toContain('export CLAUDE_CODE_AUTO_COMPACT_WINDOW="786432"')
+    const settingsJson = JSON.parse(claudeBlocks.find((c) => c.includes('"$schema"'))!)
+    expect(settingsJson.env.ANTHROPIC_BASE_URL).toBe('https://example.com/anthropic')
+    expect(settingsJson.env.ANTHROPIC_MODEL).toBe('deepseek-flash[1m]')
+    expect(settingsJson.env.CLAUDE_CODE_EFFORT_LEVEL).toBe('max')
+    expect(settingsJson.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('786432')
+
+    // Switch to Codex tab: default deepseek-flash + Codex 1.7.0 config.toml fields without standalone_web_search.
+    const codexTab = wrapper.findAll('button').find((b) => b.text().includes('keys.useKeyModal.cliTabs.codexCli'))!
+    await codexTab.trigger('click')
+    await nextTick()
+    const codexToml = wrapper.findAll('pre code').map((c) => c.text()).find((c) => c.includes('wire_api = "responses"'))!
+    expect(codexToml).toContain('model = "deepseek-flash"')
+    expect(codexToml).toContain('review_model = "deepseek-flash"')
+    expect(codexToml).not.toContain('model = "deepseek-v4-pro"')
+    expect(codexToml).toContain('preferred_auth_method = "apikey"')
+    expect(codexToml).toContain('forced_login_method = "api"')
+    expect(codexToml).toContain('model_reasoning_effort = "high"')
+    expect(codexToml).toContain('show_raw_agent_reasoning = true')
+    expect(codexToml).toContain('suppress_unstable_features_warning = true')
+    expect(codexToml).toContain('[desktop]\nenabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "ultra", "max"]')
+    expect(codexToml).not.toContain('standalone_web_search')
+    wrapper.unmount()
+  })
 })

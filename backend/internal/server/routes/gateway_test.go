@@ -568,17 +568,34 @@ func TestGatewayRoutesAnthropicPrefixAliases(t *testing.T) {
 		router := newGatewayRoutesTestRouter(service.PlatformDeepseek)
 		registered := make(map[string]bool)
 		for _, route := range router.Routes() {
-			if route.Method == http.MethodPost {
-				registered[route.Path] = true
-			}
+			registered[route.Method+" "+route.Path] = true
 		}
-		for _, path := range []string{
-			"/anthropic/v1/messages",
-			"/anthropic/messages",
-			"/anthropic/v1/messages/count_tokens",
-			"/anthropic/messages/count_tokens",
+		for _, routeKey := range []string{
+			"GET /anthropic/v1/models",
+			"GET /anthropic/v1/models/:model",
+			"POST /anthropic/v1/messages",
+			"POST /anthropic/messages",
+			"POST /anthropic/v1/messages/count_tokens",
+			"POST /anthropic/messages/count_tokens",
+			"POST /tools/search",
+			"POST /tools/fetch",
 		} {
-			require.True(t, registered[path], "POST %s should be registered", path)
+			require.True(t, registered[routeKey], "%s should be registered", routeKey)
+		}
+
+		// Bare root aliases /tools/search & /tools/fetch dispatch to DeepSeekTools handlers (not 404).
+		for _, tc := range []struct {
+			path string
+			body string
+		}{
+			{"/tools/search", `{}`},
+			{"/tools/fetch", `{}`},
+		} {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			require.NotEqual(t, http.StatusNotFound, w.Code, "path=%s should reach OpenAIGateway DeepSeekTools", tc.path)
 		}
 
 		// Messages routes reach OpenAIGateway.Messages (not 404).
@@ -617,18 +634,29 @@ func TestGatewayRoutesAnthropicPrefixAliases(t *testing.T) {
 			&config.Config{Gateway: config.GatewayConfig{MaxBodySize: 1024 * 1024, TextMaxBodySize: 1024 * 1024}},
 		)
 		aliased := servermiddleware.GatewayPathAlias(authDeniedRouter)
-		for _, path := range []string{
-			"/anthropic/v1/messages",
-			"/anthropic/v1/v1/messages",
-			"/anthropic/messages",
-			"/anthropic/v1/messages/count_tokens",
-			"/anthropic/messages/count_tokens",
+		for _, tc := range []struct {
+			method string
+			path   string
+		}{
+			{http.MethodGet, "/anthropic/v1/models"},
+			{http.MethodGet, "/anthropic/v1/models/deepseek-flash"},
+			{http.MethodPost, "/anthropic/v1/messages"},
+			{http.MethodPost, "/anthropic/v1/v1/messages"},
+			{http.MethodPost, "/anthropic/messages"},
+			{http.MethodPost, "/anthropic/v1/messages/count_tokens"},
+			{http.MethodPost, "/anthropic/messages/count_tokens"},
+			{http.MethodPost, "/tools/search"},
+			{http.MethodPost, "/tools/fetch"},
 		} {
-			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"deepseek-v4.1-flash"}`))
+			var body io.Reader
+			if tc.method == http.MethodPost {
+				body = strings.NewReader(`{"model":"deepseek-v4.1-flash"}`)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, body)
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			aliased.ServeHTTP(w, req)
-			require.Equal(t, http.StatusUnauthorized, w.Code, "path=%s must enforce auth", path)
+			require.Equal(t, http.StatusUnauthorized, w.Code, "%s %s must enforce auth", tc.method, tc.path)
 		}
 
 		allowlistRouter := newGatewayRoutesTestRouterWithGroup(allowlistGroup(service.PlatformDeepseek, true, "deepseek-v4.1-flash"))

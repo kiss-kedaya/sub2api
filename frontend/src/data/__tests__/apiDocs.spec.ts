@@ -32,9 +32,19 @@ describe('public API documentation', () => {
     const pages = getApiDocs('en', 'https://example.test')
     const search = resolveDocsPage(pages, 'deepseek-search')
     const fields = search.sections.find(section => section.id === 'search-parameters')!.fields!
-    expect(fields.map(field => field.name)).toEqual(['query', 'count', 'ori_question', 'localization', 'need_content'])
-    expect(fields[0].description).toContain('128')
-    expect(fields[1].description).toContain('1–50')
+    expect(fields.map(field => field.name)).toEqual(['type', 'query', 'image', 'count', 'ori_question', 'localization', 'need_content'])
+    const queryField = fields.find(field => field.name === 'query')!
+    const countField = fields.find(field => field.name === 'count')!
+    const oriQuestionField = fields.find(field => field.name === 'ori_question')!
+    expect(queryField.description).toContain('10,000')
+    expect(queryField.description).toContain('image_to_image')
+    expect(queryField.description).toContain('OR')
+    expect(oriQuestionField.description).toContain('10,000')
+    expect(countField.description).toContain('1–50')
+    const searchSerialized = JSON.stringify(search)
+    for (const token of ['text_to_image', 'image_to_image', '32 MiB', '48 MiB', '7 days', 'originurl', 'thumbnail_url', 'QPS 100', 'Content Exists Risk', '/tools/search']) {
+      expect(searchSerialized, `deepseek-search missing ${token}`).toContain(token)
+    }
     const code = search.sections[0].examples!.curl!
     expect(code).toContain('/v1/tools/search')
     expect(code).not.toContain('"model"')
@@ -45,6 +55,25 @@ describe('public API documentation', () => {
     const example = JSON.parse(fetch.sections[2].examples!.json!)
     expect(Object.keys(example)).toEqual(['title', 'content'])
     expect(JSON.stringify(pages)).not.toContain('$0.005')
+
+    // CC5 & CX4: DeepSeek Claude Code and Codex 1.7.0 docs aligned without standalone_web_search.
+    const claudePage = resolveDocsPage(pages, 'claude-code')
+    const claudeDs = claudePage.sections.find(section => section.id === 'claude-deepseek')!
+    expect(claudeDs).toBeDefined()
+    expect(claudeDs.examples!.shell).toContain('ANTHROPIC_BASE_URL="https://example.test/anthropic"')
+    expect(claudeDs.examples!.shell).toContain('ANTHROPIC_MODEL="deepseek-flash[1m]"')
+    expect(claudeDs.examples!.shell).toContain('CLAUDE_CODE_EFFORT_LEVEL="max"')
+    expect(claudeDs.examples!.shell).toContain('CLAUDE_CODE_AUTO_COMPACT_WINDOW="786432"')
+    const codexPage = resolveDocsPage(pages, 'codex')
+    const codexDs = codexPage.sections.find(section => section.id === 'codex-deepseek')!
+    expect(codexDs).toBeDefined()
+    expect(codexDs.examples!.toml).toContain('model = "deepseek-flash"')
+    expect(codexDs.examples!.toml).toContain('preferred_auth_method = "apikey"')
+    expect(codexDs.examples!.toml).toContain('forced_login_method = "api"')
+    expect(codexDs.examples!.toml).toContain('model_reasoning_effort = "high"')
+    expect(codexDs.examples!.toml).toContain('show_raw_agent_reasoning = true')
+    expect(codexDs.examples!.toml).toContain('suppress_unstable_features_warning = true')
+    expect(codexDs.examples!.toml).not.toContain('standalone_web_search')
   })
 
   it('documents failure terminals and metered errors instead of assuming HTTP 200 means success', () => {

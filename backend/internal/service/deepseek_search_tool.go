@@ -36,7 +36,7 @@ const (
 		"outside the model's knowledge cutoff."
 
 	// deepSeekSearchToolTimeout 单次搜索的执行上限。搜索挂在主响应路径上，
-	// 上游慢的话不能无限等（官方 QPS 5，正常几秒内返回）。
+	// 上游慢的话不能无限等（官方 QPS 100，正常几秒内返回）。
 	deepSeekSearchToolTimeout = 15 * time.Second
 )
 
@@ -51,7 +51,7 @@ var deepSeekSearchToolSchema = map[string]any{
 			"properties": map[string]any{
 				"query": map[string]any{
 					"type":        "string",
-					"description": "The search query, 1-128 characters.",
+					"description": "The search query, 1-10000 characters.",
 				},
 				"count": map[string]any{
 					"type":        "integer",

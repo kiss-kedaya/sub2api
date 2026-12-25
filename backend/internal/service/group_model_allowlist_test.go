@@ -252,3 +252,38 @@ func TestGroupModelAllowlistFilterForListing(t *testing.T) {
 		}
 	})
 }
+
+func TestGroupModelAllowlistAndSubsiteBlacklistNormalize1MSuffix(t *testing.T) {
+	allowlist := GroupModelAllowlist{
+		Enabled: true,
+		Models:  []string{"deepseek-flash", "claude-sonnet-4.5"},
+	}
+	if !allowlist.Allows("deepseek-flash[1m]") {
+		t.Fatal("allowlist for deepseek-flash must allow deepseek-flash[1m]")
+	}
+	if !allowlist.Allows("deepseek-flash[1M]") {
+		t.Fatal("allowlist for deepseek-flash must allow deepseek-flash[1M]")
+	}
+	if !allowlist.Allows("claude-sonnet-4.5-thinking[1m]") {
+		t.Fatal("allowlist for claude-sonnet-4.5 must allow claude-sonnet-4.5-thinking[1m]")
+	}
+	if allowlist.Allows("deepseek-v4-pro[1m]") {
+		t.Fatal("allowlist must reject unlisted deepseek-v4-pro[1m]")
+	}
+
+	disabled := []string{"deepseek-flash"}
+	for _, candidate := range []string{
+		"deepseek-flash",
+		"deepseek-flash[1m]",
+		"deepseek-flash[1M]",
+		"deepseek-flash[1m][1m]",
+		"models/deepseek-flash[1m]",
+	} {
+		if !SubsiteDisabledModelsContains(disabled, candidate) {
+			t.Fatalf("subsite blacklist for deepseek-flash must block %q (no [1m] bypass)", candidate)
+		}
+	}
+	if SubsiteDisabledModelsContains(disabled, "deepseek-v4-pro[1m]") {
+		t.Fatal("subsite blacklist for deepseek-flash must not block unrelated deepseek-v4-pro[1m]")
+	}
+}

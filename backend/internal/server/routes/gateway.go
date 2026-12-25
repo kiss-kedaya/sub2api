@@ -472,6 +472,8 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/responses", bodyLimit, responsesHandler)
 	rootRoute(http.MethodPost, "/responses/*subpath", bodyLimit, guardResponsesSubpath(responsesHandler))
 	rootRoute(http.MethodPost, "/alpha/search", textBodyLimit, h.OpenAIGateway.AlphaSearch)
+	rootRoute(http.MethodPost, "/tools/search", bodyLimit, h.OpenAIGateway.DeepSeekToolsSearch)
+	rootRoute(http.MethodPost, "/tools/fetch", bodyLimit, h.OpenAIGateway.DeepSeekToolsFetch)
 	rootRoute(http.MethodGet, "/responses", bodyLimit, func(c *gin.Context) {
 		h.OpenAIGateway.ResponsesWebSocket(c)
 	})
@@ -483,11 +485,13 @@ func RegisterGatewayRoutes(
 	rootRoute(http.MethodPost, "/messages", bodyLimit, messagesHandler)
 	rootRoute(http.MethodPost, "/messages/count_tokens", bodyLimit, countTokensHandler)
 	// Anthropic SDK base_url 兼容前缀（例如 DeepSeek 官方文档 https://<host>/anthropic
-	// 发出的 POST /anthropic/v1/messages 及 /anthropic/messages、count_tokens 别名），
-	// 完全复用 /v1/messages 的中间件链与按分组平台分发逻辑。
+	// 发出的 GET /anthropic/v1/models、POST /anthropic/v1/messages 及 /anthropic/messages、count_tokens 别名），
+	// 完全复用 /v1 的中间件链与按分组平台分发逻辑。
 	anthropicV1 := r.Group("/anthropic/v1")
 	anthropicV1.Use(bodyLimit, clientRequestID, opsErrorLogger, endpointNorm, gin.HandlerFunc(apiKeyAuth), regional, capture, ipSharing, ipNotice, countTokensBodyLimit, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
 	{
+		anthropicV1.GET("/models", modelsHandler)
+		anthropicV1.GET("/models/:model", h.Gateway.Models)
 		anthropicV1.POST("/messages", messagesHandler)
 		anthropicV1.POST("/messages/count_tokens", countTokensHandler)
 	}
