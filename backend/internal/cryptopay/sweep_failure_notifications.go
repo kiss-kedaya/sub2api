@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -121,13 +120,16 @@ func sweepFailureEvents(summary *sweeper.Summary, runErr error) []sweepFailureEv
 			legacyChains = append(legacyChains, chain)
 		}
 		sort.Strings(legacyChains)
+		// The reminder keeps one stable fingerprint so a different deferred chain
+		// set or count cannot reset the 12h cooldown; the body still carries the
+		// latest snapshot whenever the cooldown allows the next send.
 		events = append(events, sweepFailureEvent{
 			key:             sweepAlertPrefix + alertDigest("legacy_signer_locked"),
-			fingerprint:     alertDigest("legacy_signer_locked:" + strings.Join(legacyChains, ",") + ":" + strconv.Itoa(legacyCount)),
+			fingerprint:     alertDigest("legacy_signer_locked"),
 			title:           legacyLockedAlertTitle,
 			cooldownSeconds: int64(legacyLockedAlertCooldown / time.Second),
 			body: fmt.Sprintf(
-				"链：%s（共 %d 笔）\n状态：Shamir Share B 未解锁，旧 Mode 1 / Solana 地址已延后归集（Mode 3 自动归集正常运行不受影响）。\n如需归集上述旧址余额，请在后台输入 Share B 手动触发一次归集。",
+				"链：%s（共 %d 个地址）\n状态：Shamir Share B 未解锁，旧 Mode 1 / Solana 地址已延后归集（Mode 3 自动归集正常运行不受影响）。\n如需归集上述旧址余额，请在后台输入 Share B 手动触发一次归集。",
 				strings.Join(legacyChains, "、"),
 				legacyCount,
 			),
@@ -206,7 +208,8 @@ func (s *Service) queueSweepFailureAlerts(ctx context.Context, events []sweepFai
 		value=jsonb_set(EXCLUDED.value::jsonb,'{last_sent_at}',COALESCE(settings.value::jsonb->'last_sent_at','0'::jsonb))::text,
 		updated_at=NOW()
 		WHERE COALESCE((settings.value::jsonb->>'version')::int,0)<>1
-		OR settings.value::jsonb->>'fingerprint' IS DISTINCT FROM EXCLUDED.value::jsonb->>'fingerprint'
+		OR (settings.value::jsonb->>'fingerprint' IS DISTINCT FROM EXCLUDED.value::jsonb->>'fingerprint'
+		AND COALESCE((EXCLUDED.value::jsonb->>'cooldown_seconds')::bigint,0)=0)
 		OR (COALESCE((settings.value::jsonb->>'pending')::boolean,false)=false
 		AND COALESCE((settings.value::jsonb->>'last_sent_at')::bigint,0)<=($2-GREATEST(COALESCE(NULLIF((EXCLUDED.value::jsonb->>'cooldown_seconds')::bigint,0),$3),$3)))`,
 		string(encoded), now.Unix(), int64(sweepAlertCooldown/time.Second))
