@@ -7,7 +7,7 @@
     @close="$emit('close')"
   >
     <!-- Step 0: Identity Verification -->
-    <div v-if="step === 0" class="space-y-6">
+    <div v-if="step === 0" class="space-y-4">
       <!-- Loading verification method -->
       <div v-if="methodLoading" class="flex items-center justify-center py-8">
         <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500"></div>
@@ -58,12 +58,12 @@
     </div>
 
     <!-- Step 1: Show QR Code -->
-    <div v-if="step === 1" class="space-y-6">
+    <div v-if="step === 1" class="space-y-4">
       <!-- QR Code and Secret -->
       <template v-if="setupData">
         <div class="flex justify-center">
-          <div class="rounded-lg border border-default p-4 bg-white">
-            <img :src="qrCodeDataUrl" alt="QR Code" class="h-48 w-48" />
+          <div class="rounded-lg border border-default p-3 bg-white sm:p-4">
+            <img :src="qrCodeDataUrl" alt="QR Code" class="h-40 w-40 sm:h-48 sm:w-48" />
           </div>
         </div>
 
@@ -91,7 +91,7 @@
     </div>
 
     <!-- Step 2: Verify Code -->
-    <div v-if="step === 2" class="space-y-6">
+    <div v-if="step === 2" class="space-y-4">
       <form id="totp-setup-verify-form" @submit.prevent="handleVerify">
         <div class="mb-2">
           <label class="input-label text-center block mb-3">

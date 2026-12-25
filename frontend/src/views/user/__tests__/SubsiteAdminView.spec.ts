@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DataTable from '@/components/common/DataTable.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SubsiteAdminView from '@/views/user/SubsiteAdminView.vue'
 
 const {
@@ -2202,10 +2203,13 @@ describe('SubsiteAdminView', () => {
     )
     expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.security.smtp.testSuccess')
 
-    // Switch custom email delivery to Cloudflare Email Service: tutorial renders, SMTP fields hide, Cloudflare payload saves & tests
+    // Switch custom email delivery to Cloudflare Email Service: tutorial renders collapsed by default and expands on click, SMTP fields hide, Cloudflare payload saves & tests
     wrapper.getComponent('[data-testid="security-smtp-provider-select"]').vm.$emit('update:modelValue', 'cloudflare')
     await flushPromises()
     expect(wrapper.find('[data-testid="cloudflare-email-guide"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="cloudflare-email-guide-body"]').exists()).toBe(false)
+    await wrapper.get('[data-testid="cloudflare-email-guide-toggle"]').trigger('click')
+    await flushPromises()
     expect(wrapper.find('[data-testid="cloudflare-email-guide-body"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="security-smtp-host"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="security-smtp-use-tls"]').exists()).toBe(false)
@@ -2992,12 +2996,15 @@ describe('SubsiteAdminView', () => {
       expect(wrapper.find('[data-testid="wizard-step3-troubleshoot-card"]').exists()).toBe(true)
       expect(wrapper.get('[data-testid="domain-wizard-card"]').text()).toContain('broken-apex.example')
 
-      // Mobile expanded DNS card shows explicit field labels + apex hint; disabled domain omits empty action row
+      // Mobile expanded DNS card shows explicit field labels + apex hint tooltip; disabled domain omits empty action row
       await wrapper.get('[data-testid="toggle-dns-domain-602"]').trigger('click')
-      const dnsPanelText = wrapper.get('[data-testid="domain-dns-details-602"]').text()
+      const dnsPanel = wrapper.get('[data-testid="domain-dns-details-602"]')
+      const dnsPanelText = dnsPanel.text()
       expect(dnsPanelText).toContain('subsiteAdmin.domains.tableHeaders.name')
       expect(dnsPanelText).toContain('subsiteAdmin.domains.tableHeaders.value')
-      expect(dnsPanelText).toContain('subsiteAdmin.domains.apexRecordHint')
+      const apexTooltip = dnsPanel.findComponent(HelpTooltip)
+      expect(apexTooltip.exists()).toBe(true)
+      expect(apexTooltip.props('content')).toContain('subsiteAdmin.domains.apexRecordHint')
       expect(wrapper.find('[data-testid="mobile-domain-card-603"] .border-t').exists()).toBe(false)
 
       // Step 2 proactive apex tip shows on pending apex domain before verification fails

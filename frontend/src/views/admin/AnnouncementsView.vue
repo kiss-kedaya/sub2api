@@ -17,7 +17,7 @@
         </AdminPageHeader>
 
         <!-- Main-site vs Subsite scope tabs (strictly separated; hidden when subsite feature is disabled) -->
-        <div v-if="subsiteEnabled" class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <div v-if="subsiteEnabled" class="mb-3 flex items-center gap-2">
           <div
             role="tablist"
             :aria-label="t('admin.announcements.title')"
@@ -52,14 +52,12 @@
               <span>{{ t('admin.announcements.scopeTabs.subsite') }}</span>
             </button>
           </div>
-          <div class="inline-flex items-center gap-1.5 text-xs text-muted">
-            <UIcon
-              :name="activeScope === 'main' ? 'i-kubai-shield-check' : 'i-kubai-layers'"
-              class="size-3.5 shrink-0"
-              :class="activeScope === 'main' ? 'text-emerald-500' : 'text-primary'"
-            />
-            <span>{{ activeScope === 'main' ? t('admin.announcements.scopeHintMain') : t('admin.announcements.scopeHintSubsite') }}</span>
-          </div>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="activeScope === 'main' ? t('admin.announcements.scopeHintMain') : t('admin.announcements.scopeHintSubsite')"
+            :aria-label="t('admin.announcements.title')"
+          />
         </div>
 
         <!-- Toolbar row (template customers page) -->
@@ -223,10 +221,11 @@
     <BaseDialog
       :show="showEditDialog"
       :title="isEditing ? t('admin.announcements.editAnnouncement') : t('admin.announcements.createAnnouncement')"
+      :help="!isEditing && !editingSubsiteLabel ? t('admin.announcements.creatingMainNotice') : undefined"
       width="wide"
       @close="closeEdit"
     >
-      <UForm id="announcement-form" :state="form" class="space-y-4" @submit="handleSave">
+      <UForm id="announcement-form" :state="form" class="space-y-3.5" @submit="handleSave">
         <UAlert
           v-if="editingSubsiteLabel"
           color="warning"
@@ -234,34 +233,27 @@
           icon="i-kubai-network"
           :description="t('admin.announcements.editingSubsiteBanner', { name: editingSubsiteLabel })"
         />
-        <UAlert
-          v-else-if="!isEditing"
-          color="neutral"
-          variant="subtle"
-          icon="i-kubai-shield-check"
-          :description="t('admin.announcements.creatingMainNotice')"
-        />
         <UFormField :label="t('admin.announcements.form.title')" required>
           <UInput v-model="form.title" required class="w-full" />
         </UFormField>
         <UFormField :label="t('admin.announcements.form.content')" required>
-          <UTextarea v-model="form.content" :rows="6" required class="w-full" />
+          <UTextarea v-model="form.content" :rows="5" required class="w-full" />
         </UFormField>
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
           <UFormField :label="t('admin.announcements.form.status')">
             <Select v-model="form.status" :options="statusOptions" />
           </UFormField>
-          <UFormField :label="t('admin.announcements.form.notifyMode')" :help="t('admin.announcements.form.notifyModeHint')">
+          <HintFormField :label="t('admin.announcements.form.notifyMode')" :hint="t('admin.announcements.form.notifyModeHint')">
             <Select v-model="form.notify_mode" :options="notifyModeOptions" />
-          </UFormField>
+          </HintFormField>
         </div>
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <UFormField :label="t('admin.announcements.form.startsAt')" :help="t('admin.announcements.form.startsAtHint')">
+          <HintFormField :label="t('admin.announcements.form.startsAt')" :hint="t('admin.announcements.form.startsAtHint')">
             <UInput v-model="form.starts_at_str" type="datetime-local" max="9999-12-31T23:59" class="w-full" />
-          </UFormField>
-          <UFormField :label="t('admin.announcements.form.endsAt')" :help="t('admin.announcements.form.endsAtHint')">
+          </HintFormField>
+          <HintFormField :label="t('admin.announcements.form.endsAt')" :hint="t('admin.announcements.form.endsAtHint')">
             <UInput v-model="form.ends_at_str" type="datetime-local" max="9999-12-31T23:59" class="w-full" />
-          </UFormField>
+          </HintFormField>
         </div>
         <AnnouncementTargetingEditor v-if="!editingSubsiteLabel" v-model="form.targeting" :groups="subscriptionGroups" />
       </UForm>
@@ -321,6 +313,8 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import EmptyState from '@/components/common/EmptyState.vue'

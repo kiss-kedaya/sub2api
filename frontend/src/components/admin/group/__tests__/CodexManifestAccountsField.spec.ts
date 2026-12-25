@@ -91,7 +91,10 @@ describe("CodexManifestAccountsField", () => {
 
     expect(wrapper.find('[data-testid="codex-manifest-search"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="codex-manifest-fallback-toggle"]').exists()).toBe(false);
-    expect(wrapper.text()).toContain("admin.groups.codexModelsManifest.disabledHint");
+    expect(wrapper.text()).not.toContain("admin.groups.codexModelsManifest.disabledHint");
+    await wrapper.get('[data-hint-trigger][aria-label="admin.groups.codexModelsManifest.title"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("admin.groups.codexModelsManifest.hint");
 
     await wrapper.find('[data-testid="codex-manifest-toggle"]').trigger("click");
 
@@ -102,6 +105,8 @@ describe("CodexManifestAccountsField", () => {
     const enabled = mountField(enabledConfig());
     expect(enabled.find('[data-testid="codex-manifest-search"]').exists()).toBe(true);
     expect(enabled.find('[data-testid="codex-manifest-fallback-toggle"]').exists()).toBe(true);
+    await enabled.get('[data-hint-trigger][aria-label="admin.groups.codexModelsManifest.accounts"]').trigger("click");
+    await flushPromises();
     expect(enabled.text()).toContain("admin.groups.codexModelsManifest.enabledHint");
   });
 

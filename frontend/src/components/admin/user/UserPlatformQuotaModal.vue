@@ -2,10 +2,13 @@
   <BaseDialog
     :show="show"
     :title="t('admin.users.platformQuota.title')"
+    :description="user ? t('admin.users.platformQuota.subtitle', { email: user.email }) : undefined"
+    :help="t('admin.users.platformQuota.hint')"
+    help-width-class="w-72"
     width="wide"
     @close="$emit('close')"
   >
-    <div v-if="user" class="space-y-4">
+    <div v-if="user" class="space-y-3">
       <UAlert
         v-if="hasActiveSubscription"
         color="warning"
@@ -13,7 +16,6 @@
         icon="i-kubai-triangle-alert"
         :description="t('admin.users.platformQuota.subscriptionWarning')"
       />
-      <p class="text-sm text-muted">{{ t('admin.users.platformQuota.subtitle', { email: user.email }) }}</p>
       <p v-if="loading" class="py-10 text-center text-sm text-muted">{{ t('common.loading') }}</p>
       <div v-else class="space-y-3">
         <UTable :data="quotas" :columns="quotaColumns" class="overflow-x-auto">
@@ -92,7 +94,6 @@
             </span>
           </template>
         </UTable>
-        <p class="text-xs text-muted">{{ t('admin.users.platformQuota.hint') }}</p>
         <UButton color="neutral" variant="outline" size="sm" :label="t('admin.users.platformQuota.clearAll')" @click="onClearAll" />
       </div>
     </div>

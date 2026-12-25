@@ -35,7 +35,7 @@
       <UFormField :label="t('admin.users.notes')">
         <UTextarea v-model="form.notes" :rows="3" class="w-full" />
       </UFormField>
-      <UFormField :label="t('admin.users.columns.concurrency')" :help="t('admin.users.form.concurrencyHint')">
+      <HintFormField :label="t('admin.users.columns.concurrency')" :hint="t('admin.users.form.concurrencyHint')">
         <UInput
           v-model.number="form.concurrency"
           type="number"
@@ -45,7 +45,7 @@
           :placeholder="t('admin.users.form.concurrencyPlaceholder')"
           data-test="concurrency-input"
         />
-      </UFormField>
+      </HintFormField>
       <UCollapsible :unmount-on-hide="false" class="flex flex-col gap-4">
         <UButton
           color="neutral"
@@ -58,7 +58,7 @@
         />
         <template #content>
           <div class="space-y-4">
-            <UFormField :label="t('admin.users.form.rpmLimit')" :help="t('admin.users.form.rpmLimitHint')">
+            <HintFormField :label="t('admin.users.form.rpmLimit')" :hint="t('admin.users.form.rpmLimitHint')">
               <UInput
                 v-model.number="form.rpm_limit"
                 type="number"
@@ -67,7 +67,7 @@
                 class="w-full"
                 :placeholder="t('admin.users.form.rpmLimitPlaceholder')"
               />
-            </UFormField>
+            </HintFormField>
             <UserAttributeForm v-model="form.customAttributes" :user-id="user?.id" />
           </div>
         </template>
@@ -136,6 +136,7 @@ import { adminAPI } from '@/api/admin'
 import type { AdminUser, UserAttributeValuesMap } from '@/types'
 import type { UserTeamMembershipItem } from '@/types/teams'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import UserAttributeForm from '@/components/user/UserAttributeForm.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'

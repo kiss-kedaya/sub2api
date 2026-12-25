@@ -36,7 +36,7 @@ describe('personal TOTP disable', () => {
   it('accepts only a six-digit authenticator code and preserves a leading zero', async () => {
     const wrapper = await open()
     expect(wrapper.find('input[type="password"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('profile.totp.disableTotpHint')
+    expect(wrapper.text()).not.toContain('profile.totp.disableTotpHint')
     expect(wrapper.text()).not.toContain('profile.totp.sendCode')
     const input = wrapper.get('[data-testid="totp-disable-code"]')
     expect(input.attributes('autocomplete')).toBe('one-time-code')

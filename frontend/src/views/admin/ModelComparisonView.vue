@@ -25,7 +25,6 @@
             <span class="rounded-lg bg-primary/10 p-2 text-primary"><Icon name="chartBar" size="sm" /></span>
           </div>
           <p class="mt-3 text-2xl font-semibold tabular-nums text-highlighted">{{ comparableCount }}</p>
-          <p class="mt-2 text-xs text-muted">{{ text('至少两个分组同时提供', 'Offered by at least two groups') }}</p>
         </article>
         <article class="card p-5">
           <div class="flex items-start justify-between gap-2">
@@ -33,7 +32,6 @@
             <span class="rounded-lg bg-info/10 p-2 text-info"><Icon name="users" size="sm" /></span>
           </div>
           <p class="mt-3 text-2xl font-semibold tabular-nums text-highlighted">{{ groupCount }}</p>
-          <p class="mt-2 text-xs text-muted">{{ text('有可售模型的分组', 'Groups with sellable models') }}</p>
         </article>
         <article class="card p-5">
           <div class="flex items-start justify-between gap-2">
@@ -45,19 +43,21 @@
         </article>
         <article class="card p-5">
           <div class="flex items-start justify-between gap-2">
-            <p class="text-xs font-medium text-muted">{{ text('降智异常分组', 'Suspect groups') }}</p>
+            <div class="flex items-center gap-1">
+              <p class="text-xs font-medium text-muted">{{ text('降智异常分组', 'Suspect groups') }}</p>
+              <HelpTooltip :content="text('近 1 小时检测为异常', 'Flagged by quality checks in the last hour')" />
+            </div>
             <span class="rounded-lg bg-error/10 p-2 text-error"><Icon name="shield" size="sm" /></span>
           </div>
           <p class="mt-3 text-2xl font-semibold tabular-nums" :class="suspectGroups ? 'text-error' : 'text-highlighted'">{{ suspectGroups }}</p>
-          <p class="mt-2 text-xs text-muted">{{ text('近 1 小时检测为异常', 'Flagged by quality checks in the last hour') }}</p>
         </article>
       </section>
 
       <section class="card overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default px-5 py-4">
-          <div>
+          <div class="flex items-center gap-1.5">
             <h2 class="text-base font-semibold text-highlighted">{{ text('分组倍率速览', 'Group ratios') }}</h2>
-            <p class="mt-1 text-xs text-muted">{{ text('倍率、账号数和模型数一眼对齐；价格页按生效倍率计算。', 'Ratios, account counts and model counts in one table. Effective prices use these ratios.') }}</p>
+            <HelpTooltip :content="text('倍率、账号数和模型数一眼对齐；价格页按生效倍率计算。', 'Ratios, account counts and model counts in one table. Effective prices use these ratios.')" />
           </div>
           <span class="text-xs tabular-nums text-muted">{{ groupRows.length }} {{ text('个分组', 'groups') }}</span>
         </div>
@@ -101,9 +101,9 @@
 
       <section class="card overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default px-5 py-4">
-          <div>
+          <div class="flex items-center gap-1.5">
             <h2 class="text-base font-semibold text-highlighted">{{ text('模型比价', 'Model comparison') }}</h2>
-            <p class="mt-1 text-xs text-muted">{{ text('最低价按输入价排序；价差 = 最高输入价 / 最低输入价 − 1。', 'Cheapest is ranked by input price; spread = highest input / lowest input − 1.') }}</p>
+            <HelpTooltip :content="text('最低价按输入价排序；价差 = 最高输入价 / 最低输入价 − 1。', 'Cheapest is ranked by input price; spread = highest input / lowest input − 1.')" />
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <input v-model="search" class="input w-full text-sm sm:w-44" :placeholder="text('搜索模型', 'Search model')" :aria-label="text('搜索模型', 'Search model')" />
@@ -260,6 +260,7 @@ import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import Icon from '@/components/icons/Icon.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import {
   getAdminModelPlaza,

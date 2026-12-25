@@ -167,7 +167,6 @@ function handleRetry(): void {
   <BaseDialog
     :show="modalOpen"
     :title="t('appUpdate.changelogTitle')"
-    :description="t('appUpdate.changelogDescription')"
     width="wide"
     :close-on-click-outside="true"
     :z-index="80"

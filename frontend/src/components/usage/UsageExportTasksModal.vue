@@ -2,28 +2,24 @@
   <BaseDialog
     :show="show"
     :title="t('usage.exportTasks.title')"
+    :help="t('usage.exportTasks.asyncNotice')"
+    help-width-class="w-72"
     width="wide"
     @close="$emit('close')"
   >
+    <template #title-extra>
+      <UButton
+        color="neutral"
+        variant="outline"
+        size="xs"
+        icon="i-kubai-rotate-cw"
+        :loading="loading"
+        :label="t('common.refresh')"
+        data-testid="usage-export-tasks-refresh"
+        @click="$emit('refresh')"
+      />
+    </template>
     <div class="space-y-4">
-      <div class="flex flex-col gap-2 rounded-xl border border-default bg-elevated/60 px-3.5 py-2.5 text-xs text-muted sm:flex-row sm:items-center sm:justify-between">
-        <div class="flex items-start gap-2 sm:items-center">
-          <UIcon name="i-kubai-cloud-download" class="mt-0.5 size-4 shrink-0 text-primary sm:mt-0" />
-          <span>{{ t('usage.exportTasks.asyncNotice') }}</span>
-        </div>
-        <UButton
-          color="neutral"
-          variant="outline"
-          size="xs"
-          icon="i-kubai-rotate-cw"
-          class="self-end sm:self-auto"
-          :loading="loading"
-          :label="t('common.refresh')"
-          data-testid="usage-export-tasks-refresh"
-          @click="$emit('refresh')"
-        />
-      </div>
-
       <div v-if="loading && jobs.length === 0" class="flex justify-center py-10">
         <UIcon name="i-kubai-loader-circle" class="size-7 animate-spin text-dimmed" />
       </div>

@@ -424,9 +424,9 @@ export default {
         dangerBadge: 'Dangerous',
         title: 'Reset this user\'s two-factor authentication',
         targetHint: 'User ID {id} · {role}',
-        warningTitle: 'Two-factor authentication will stop working and must be re-bound',
+        warningTitle: 'Resets 2FA, revokes all active sessions, logs to audit, and notifies the user by email',
         warningBody: 'This action is audited and the user is notified by email. The user\'s sign-in sessions on every device are revoked and existing 5-minute verification windows are revoked immediately, so they must sign in again.',
-        adminTargetWarning: 'The target is an administrator account: they must re-bind an authenticator soon, otherwise their next login will be blocked at the 2FA step.',
+        adminTargetWarning: 'Target is an admin: they must re-bind TOTP soon or next sign-in will be blocked.',
         passkeyNotice: 'Only TOTP is reset. Any passkey the user has bound is kept and is still required at login.',
         freshVerifyNotice: 'You must verify again right when you confirm: a verification from the last 5 minutes does not count for resetting someone else\'s 2FA. A code prompt opens after you click confirm; enter your current authenticator code (or use your passkey) and the reset is submitted automatically.',
         reasonLabel: 'Reset reason (required)',
@@ -802,7 +802,7 @@ export default {
         windowMonthly: 'monthly',
         cellNotConfigured: 'Not configured',
         cellColumnTooltip: 'Only platforms with a limit are shown',
-        subscriptionWarning: 'This user has an active subscription. Platform quotas only apply to balance (standard) mode requests; subscription mode requests are not subject to these limits.',
+        subscriptionWarning: 'Active subscription: platform quotas apply to balance mode only, not subscription requests.',
         invalidNumber: 'The following fields contain invalid numbers. Please fix them before saving: {fields}',
       }
     },
@@ -1318,7 +1318,7 @@ export default {
       strictMessagesValidation: {
         label: 'Strict /v1/messages parameter validation',
         hint: 'Disabled by default. When enabled, POST /v1/messages requests in this group are validated strictly at ingress and return HTTP 400 on violations (max_tokens >= 1, top_p in (0, 1], valid thinking.type enum, and rejecting unknown top-level fields such as custom keys or top-level effort).',
-        warning: 'Note: Enabling this rejects any non-standard Anthropic Messages top-level field and may affect third-party SDKs or clients sending custom extension parameters.'
+        warning: 'Rejects non-standard top-level fields; may break clients sending custom extensions.'
       },
       redactUpstreamErrors: {
         label: 'Redact upstream errors',
@@ -1330,7 +1330,7 @@ export default {
       autoPriorityByRate: {
         label: 'Auto-reorder priority on rate changes',
         hint: 'Disabled by default. When enabled, automatically reorders bound account priorities (1..N, lowest rate first) whenever an account cost multiplier changes (including upstream sync, key rotation refresh, or manual edits).',
-        sharedWarning: 'Note: If an account is shared across multiple groups, automatic reordering will also change its scheduling priority in other groups.'
+        sharedWarning: 'For accounts shared across groups, reordering also changes their priority in other groups.'
       },
       openaiLive: {
         title: 'OpenAI Live',

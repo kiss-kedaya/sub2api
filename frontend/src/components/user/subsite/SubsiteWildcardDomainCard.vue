@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { validateSubsiteWildcardPrefix } from '@/utils/subsiteFormat'
 
 const props = defineProps<{
@@ -108,6 +109,12 @@ defineExpose({ resetPrefix })
         <UBadge color="primary" variant="subtle" size="xs">
           {{ t('subsiteAdmin.domains.wildcard.badge') }}
         </UBadge>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="t('subsiteAdmin.domains.wildcard.description')"
+          width-class="w-72"
+        />
       </div>
       <UBadge
         :color="quotaReached ? 'warning' : 'neutral'"
@@ -119,10 +126,6 @@ defineExpose({ resetPrefix })
         {{ t('subsiteAdmin.domains.wildcard.quotaBadge', { used: usedCount, max: maxPerSubsite }) }}
       </UBadge>
     </div>
-
-    <p class="text-xs leading-relaxed text-muted">
-      {{ t('subsiteAdmin.domains.wildcard.description') }}
-    </p>
 
     <UAlert
       v-if="quotaReached"
@@ -201,10 +204,6 @@ defineExpose({ resetPrefix })
         <span class="text-muted">{{ t('subsiteAdmin.domains.wildcard.previewLabel') }}:</span>
         <code class="font-mono font-semibold text-primary wrap-anywhere">https://{{ previewDomain }}</code>
       </div>
-
-      <p class="text-[11px] leading-relaxed text-muted">
-        {{ t('subsiteAdmin.domains.wildcard.customDomainSwitchHint') }}
-      </p>
     </form>
   </div>
 </template>

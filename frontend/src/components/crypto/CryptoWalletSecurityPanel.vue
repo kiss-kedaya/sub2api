@@ -2,8 +2,10 @@
   <section class="wallet-security space-y-4" aria-labelledby="wallet-security-title">
     <UPageCard variant="subtle" :ui="{ container: 'gap-y-3' }">
       <div class="min-w-0">
-        <h2 id="wallet-security-title" class="text-base font-semibold text-highlighted">{{ t('admin.crypto.walletSecurityTitle') }}</h2>
-        <p class="wallet-security__hint mt-1 text-sm text-muted">{{ t('admin.crypto.walletSecurityScope') }}</p>
+        <h2 id="wallet-security-title" class="inline-flex items-center text-base font-semibold text-highlighted">
+          <span>{{ t('admin.crypto.walletSecurityTitle') }}</span>
+          <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.walletSecurityScope')" :aria-label="t('admin.crypto.walletSecurityTitle')" />
+        </h2>
       </div>
       <p v-if="!status && loading" role="status" class="text-sm text-muted">{{ t('common.loading') }}</p>
       <UAlert v-if="error" role="alert" class="wallet-security__error" color="error" variant="subtle" icon="i-kubai-circle-alert" :title="error" />
@@ -56,6 +58,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import CryptoForwarderPanel from '@/components/crypto/CryptoForwarderPanel.vue'
 import CryptoSecurityDialog from '@/components/crypto/CryptoSecurityDialog.vue'
 import { getWalletSecurity, recoverWalletSecurity, type WalletSecurityStatus } from '@/api/admin/crypto'

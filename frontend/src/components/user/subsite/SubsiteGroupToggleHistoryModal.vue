@@ -2,13 +2,12 @@
   <BaseDialog
     :show="show"
     :title="t('subsiteAdmin.pricing.toggleHistory.modalTitle')"
+    :help="t('subsiteAdmin.pricing.toggleHistory.modalHint')"
+    help-width-class="w-72"
     width="normal"
     @close="handleClose"
   >
-    <div class="space-y-3.5" data-testid="subsite-toggle-history-modal">
-      <p class="text-xs leading-5 text-muted">
-        {{ t('subsiteAdmin.pricing.toggleHistory.modalHint') }}
-      </p>
+    <div class="space-y-3" data-testid="subsite-toggle-history-modal">
 
       <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
         <div

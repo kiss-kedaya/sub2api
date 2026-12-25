@@ -80,9 +80,26 @@
       <section v-if="!keyRotationRequired" class="rounded-lg bg-default p-4 shadow-xs ring ring-default sm:p-6 dark:shadow-none">
         <form @submit.prevent="handleRedeem" class="space-y-4 sm:space-y-5">
           <div>
-            <label for="code" class="mb-1.5 block text-sm font-medium text-default">
-              {{ t('redeem.redeemCodeLabel') }}
-            </label>
+            <div class="mb-1.5 flex items-center">
+              <label for="code" class="block text-sm font-medium text-default">
+                {{ t('redeem.redeemCodeLabel') }}
+              </label>
+              <HelpTooltip trigger="auto" width-class="w-72" :aria-label="t('redeem.aboutCodes')">
+                <span class="mb-1 block font-medium text-highlighted">{{ t('redeem.aboutCodes') }}</span>
+                <ul class="list-outside list-disc space-y-1 pl-4">
+                  <li>{{ t('redeem.codeRule1') }}</li>
+                  <li>{{ t('redeem.codeRule2') }}</li>
+                  <li>
+                    {{ t('redeem.codeRule3') }}
+                    <UBadge v-if="contactInfo" color="neutral" variant="outline" size="xs" class="ml-1">
+                      {{ contactInfo }}
+                    </UBadge>
+                  </li>
+                  <li>{{ t('redeem.codeRule4') }}</li>
+                  <li v-if="showSubsiteBonusCard">{{ t('redeem.codeRuleBonus') }}</li>
+                </ul>
+              </HelpTooltip>
+            </div>
             <UInput
               id="code"
               v-model="redeemCode"
@@ -93,11 +110,7 @@
               class="w-full"
               :placeholder="t('redeem.redeemCodePlaceholder')"
               :disabled="submitting"
-              aria-describedby="redeem-code-hint"
             />
-            <p id="redeem-code-hint" class="mt-1.5 text-xs text-muted">
-              {{ t('redeem.redeemCodeHint') }}
-            </p>
           </div>
 
           <UButton
@@ -132,24 +145,6 @@
           :description="errorMessage"
         />
       </div>
-
-      <!-- Information Card -->
-      <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :title="t('redeem.aboutCodes')">
-        <template #description>
-          <ul class="mt-1 list-outside list-disc space-y-1 pl-4">
-            <li>{{ t('redeem.codeRule1') }}</li>
-            <li>{{ t('redeem.codeRule2') }}</li>
-            <li>
-              {{ t('redeem.codeRule3') }}
-              <UBadge v-if="contactInfo" color="neutral" variant="outline" class="ml-1.5">
-                {{ contactInfo }}
-              </UBadge>
-            </li>
-            <li>{{ t('redeem.codeRule4') }}</li>
-            <li v-if="showSubsiteBonusCard">{{ t('redeem.codeRuleBonus') }}</li>
-          </ul>
-        </template>
-      </UAlert>
 
       <!-- Recent Activity -->
       <section v-if="!keyRotationRequired" class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none">
@@ -314,7 +309,6 @@
     <BaseDialog
       :show="showRedeemResult"
       :title="t('redeem.redeemSuccess')"
-      :description="t('redeem.resultDescription')"
       width="normal"
       close-on-click-outside
       @close="showRedeemResult = false"
@@ -363,7 +357,6 @@
                 {{ t('redeem.newBonusBalance') }}:
                 <span class="font-semibold tabular-nums">${{ redeemSubsiteBonusAfter.toFixed(2) }}</span>
               </p>
-              <p class="text-xs text-muted">{{ t('redeem.bonusIsolationBanner') }}</p>
             </div>
             <p v-else class="font-medium">{{ t('redeem.resultRecorded') }}</p>
           </template>
@@ -396,6 +389,7 @@ import { redeemAPI, authAPI, type RedeemHistoryItem } from '@/api'
 import type { RedeemCode } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'

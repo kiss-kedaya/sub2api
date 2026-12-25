@@ -59,7 +59,7 @@ export default {
       title: '独立中性泛解析基础域名（免自购域名开箱即用）',
       description: '配置独立中性泛解析基础域名后，分站长可一键认领「自定义前缀.基础域名」立即上线，后续仍可随时平滑绑定自有 CNAME 域名。',
       securityWarningTitle: '严禁配置主站域名或其同根子域名',
-      securityWarningDesc: '为防止单个分站触发风控连坐主站及同 eTLD+1 Cookie 越权风险，系统会强制拒绝与主站前端域名、API 域名或保留域名同根的域名。请务必使用完全独立的第三方中性域名，并提前在 DNS 中将 *.基础域名 指向分站边缘网关。',
+      securityWarningDesc: '拒绝与主站/API 同根（eTLD+1）域名以防 Cookie 越权与风控连坐；请用独立中性域名并将 *.基础域名 指向边缘网关。',
       configuredBadge: '已启用 {count} 个',
       unconfiguredBadge: '未启用',
       baseDomainsLabel: '中性泛解析基础域名（每行或逗号分隔，不含 *.）',

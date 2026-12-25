@@ -1,10 +1,12 @@
 <template>
   <section class="space-y-4">
-    <UButton v-if="!single" variant="link" size="xs" icon="i-kubai-plus" class="p-0" :disabled="modelValue.length >= 5 || !encryptionConfigured" data-testid="account-ops-add-webhook" :label="t('accountOps.addRobot')" @click="add" />
-    <p class="text-xs text-muted">{{ t('accountOps.robotHint') }}</p>
+    <div v-if="!single" class="flex items-center gap-1.5">
+      <UButton variant="link" size="xs" icon="i-kubai-plus" class="p-0" :disabled="modelValue.length >= 5 || !encryptionConfigured" data-testid="account-ops-add-webhook" :label="t('accountOps.addRobot')" @click="add" />
+      <HelpTooltip :content="t('accountOps.robotHint')" />
+    </div>
     <p v-if="!encryptionConfigured" role="alert" class="text-xs text-warning">{{ t('accountOps.encryptionMissing') }}</p>
     <div v-for="hook in modelValue" :key="hook.id" class="space-y-4">
-      <UFormField :label="t('accountOps.channelName')" :help="t('accountOps.channelNameHint')">
+      <HintFormField :label="t('accountOps.channelName')" :hint="t('accountOps.channelNameHint')">
         <UInput
           :model-value="hook.name ?? ''"
           maxlength="80"
@@ -14,7 +16,7 @@
           :data-testid="`account-ops-webhook-name-${hook.id}`"
           @update:model-value="patch(hook.id, { name: String($event ?? '') })"
         />
-      </UFormField>
+      </HintFormField>
       <div class="flex items-center justify-between gap-2">
         <UCheckbox
           :model-value="hook.enabled"
@@ -24,7 +26,7 @@
         />
         <UButton v-if="!single" color="error" variant="ghost" size="xs" :aria-label="t('accountOps.removeRobot')" :label="t('common.delete')" @click="remove(hook.id)" />
       </div>
-      <UFormField :label="t('accountOps.webhookUrl')">
+      <HintFormField :label="t('accountOps.webhookUrl')" :hint="single ? t('accountOps.robotHint') : undefined">
         <UInput
           v-model.trim="inputs[hook.id]!.url"
           type="password"
@@ -35,7 +37,7 @@
           :placeholder="hook.url_configured ? t('accountOps.retainCredential') : t('accountOps.webhookPlaceholder')"
           :data-testid="`account-ops-webhook-url-${hook.id}`"
         />
-      </UFormField>
+      </HintFormField>
       <p v-if="inputs[hook.id]!.url || hook.url_configured" class="text-xs text-muted">{{ t('accountOps.detectedWebhook', { provider: t(`accountOps.providers.${detectedProvider(hook)}`) }) }}</p>
       <UFormField v-if="supportsSigning(hook)" :label="t('accountOps.signingSecret')">
         <UInput
@@ -58,18 +60,19 @@
       <UCollapsible v-if="detectedProvider(hook) === 'custom'" :default-open="!!hook.message_template" :unmount-on-hide="false">
         <UButton color="neutral" variant="link" class="p-0 font-medium" trailing-icon="i-kubai-chevron-down" :label="t('accountOps.webhookTemplate')" />
         <template #content>
-          <div class="mt-3 space-y-3">
-            <p class="text-xs leading-5 text-muted">{{ t('accountOps.webhookTemplateHint') }}</p>
-            <UTextarea
-              v-model="inputs[hook.id]!.template"
-              :rows="5"
-              maxlength="16384"
-              spellcheck="false"
-              class="w-full font-mono"
-              :aria-label="t('accountOps.webhookTemplate')"
-              :placeholder="defaultTemplate"
-              :data-testid="`account-ops-webhook-template-${hook.id}`"
-            />
+          <div class="mt-3 space-y-2">
+            <HintFormField :label="t('accountOps.webhookTemplate')" :hint="t('accountOps.webhookTemplateHint')">
+              <UTextarea
+                v-model="inputs[hook.id]!.template"
+                :rows="5"
+                maxlength="16384"
+                spellcheck="false"
+                class="w-full font-mono"
+                :aria-label="t('accountOps.webhookTemplate')"
+                :placeholder="defaultTemplate"
+                :data-testid="`account-ops-webhook-template-${hook.id}`"
+              />
+            </HintFormField>
             <p class="wrap-break-word font-mono text-xs text-muted">{{ templateVariables }}</p>
           </div>
         </template>
@@ -86,6 +89,8 @@
 import { computed, onBeforeUnmount, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accountOpsMessages } from './accountOpsMessages'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import type { AccountOpsWebhook, AccountOpsWebhookInput, AccountOpsWebhookProvider } from '@/api/admin/accountOps'
 const props = defineProps<{ modelValue: AccountOpsWebhook[]; encryptionConfigured: boolean; testingId?: string | null; single?: boolean }>()
 const emit = defineEmits<{ (event: 'update:modelValue', value: AccountOpsWebhook[]): void; (event: 'test', id: string): void }>()

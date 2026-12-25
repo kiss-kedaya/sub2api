@@ -82,10 +82,16 @@
       <span class="text-sm font-medium text-highlighted">
         {{ t('admin.accounts.headerOverride.variablesTitle') }}
       </span>
+      <HelpTooltip trigger="auto" width-class="w-72" :aria-label="t('admin.accounts.headerOverride.variablesTitle')">
+        <span class="block">{{ t('admin.accounts.headerOverride.variablesHint') }}</span>
+        <ul class="mt-2 space-y-1 text-[11px] leading-4 text-muted">
+          <li v-for="note in VARIABLE_NOTES" :key="note" class="flex gap-1.5">
+            <span class="mt-1.5 h-1 w-1 flex-shrink-0 rounded-full bg-(--ui-text-dimmed)"></span>
+            <span>{{ t(`admin.accounts.headerOverride.variableNotes.${note}`) }}</span>
+          </li>
+        </ul>
+      </HelpTooltip>
     </div>
-    <p class="mt-1 text-xs text-muted">
-      {{ t('admin.accounts.headerOverride.variablesHint') }}
-    </p>
 
     <div class="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
       <button
@@ -113,13 +119,6 @@
         </svg>
       </button>
     </div>
-
-    <ul class="mt-2.5 space-y-1 text-[11px] leading-4 text-muted">
-      <li v-for="note in VARIABLE_NOTES" :key="note" class="flex gap-1.5">
-        <span class="mt-1.5 h-1 w-1 flex-shrink-0 rounded-full bg-(--ui-text-dimmed)"></span>
-        <span>{{ t(`admin.accounts.headerOverride.variableNotes.${note}`) }}</span>
-      </li>
-    </ul>
   </div>
   <p
     v-else
@@ -132,19 +131,17 @@
     <span>{{ t('admin.accounts.headerOverride.variablesUnavailable') }}</span>
   </p>
 
-  <div class="flex flex-wrap gap-2">
+  <div class="flex flex-wrap items-center gap-2">
     <HeaderOverrideJsonTools :rows="rows" @update:rows="emit('update:rows', $event)" />
+    <HelpTooltip trigger="auto" :content="t('admin.accounts.headerOverride.emptyValueHint')" :aria-label="t('admin.accounts.headerOverride.addRow')" />
   </div>
-
-  <p class="text-xs text-muted">
-    {{ t('admin.accounts.headerOverride.emptyValueHint') }}
-  </p>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { createStableObjectKeyResolver } from '@/utils/stableObjectKey'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import HeaderOverrideJsonTools from './HeaderOverrideJsonTools.vue'
 import {
   HEADER_OVERRIDE_VARIABLES,

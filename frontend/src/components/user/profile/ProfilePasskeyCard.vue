@@ -1,13 +1,16 @@
 <template>
   <div class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none">
-    <div class="flex items-start justify-between gap-4 border-b border-default px-5 py-4 sm:px-6">
-      <div>
+    <div class="flex items-center justify-between gap-4 border-b border-default px-5 py-4 sm:px-6">
+      <div class="flex items-center gap-1.5">
         <h2 class="text-base font-semibold text-highlighted">
           {{ t('profile.passkey.title') }}
         </h2>
-        <p class="mt-1 text-sm text-muted">
-          {{ t('profile.passkey.description') }}
-        </p>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="t('profile.passkey.description')"
+          :aria-label="t('profile.passkey.title')"
+        />
       </div>
       <UButton
         v-if="canAddPasskey && !showAddForm"
@@ -33,10 +36,7 @@
           class="mb-5 flex flex-col gap-3 rounded-lg border border-default p-4"
           @submit.prevent="addPasskey"
         >
-          <p
-            v-if="totpEnabled"
-            class="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
-          >
+          <p v-if="totpEnabled" class="text-xs text-muted">
             {{ t('profile.passkey.stepUpHint') }}
           </p>
           <div class="grid gap-3 sm:grid-cols-2">
@@ -226,22 +226,15 @@
       v-if="clientMounted"
       :show="!!deleteTarget"
       :title="t('profile.passkey.deleteTitle')"
+      :description="t('profile.passkey.deleteConfirm', { name: deleteTarget?.name ?? '' })"
+      :help="totpEnabled ? t('profile.passkey.stepUpHint') : undefined"
       width="narrow"
       :close-on-click-outside="!busy"
       :close-on-escape="!busy"
       @close="closeDeleteDialog"
     >
-      <div class="space-y-4">
-        <p class="text-sm text-muted">
-          {{ t('profile.passkey.deleteConfirm', { name: deleteTarget?.name ?? '' }) }}
-        </p>
-        <p
-          v-if="totpEnabled"
-          class="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
-        >
-          {{ t('profile.passkey.stepUpHint') }}
-        </p>
-        <form id="passkey-delete-form" class="space-y-4" @submit.prevent="confirmDelete">
+      <div class="space-y-3">
+        <form id="passkey-delete-form" class="space-y-3" @submit.prevent="confirmDelete">
           <div>
             <label for="passkey-delete-password" class="input-label">{{
               t('profile.currentPassword')
@@ -284,6 +277,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { passkeyAPI, totpAPI, type PasskeyCredentialSummary } from '@/api'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { Icon } from '@/components/icons'
 import { useAppStore } from '@/stores/app'
 import {

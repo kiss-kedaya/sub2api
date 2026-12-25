@@ -15,15 +15,29 @@
           <UIcon :name="hasKey ? 'i-kubai-circle-check' : 'i-kubai-key-round'" class="size-4" aria-hidden="true" />
         </span>
         <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            <h3 class="inline-flex min-w-0 items-start gap-2 text-[15px] font-semibold leading-snug text-highlighted">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <h3 class="inline-flex min-w-0 items-center gap-2 text-[15px] font-semibold leading-snug text-highlighted">
               <span
-                class="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                class="h-2 w-2 shrink-0 rounded-full"
                 :class="hasKey ? 'bg-success' : 'bg-warning'"
                 aria-hidden="true"
               />
               <span>{{ hasKey ? t('docs.agentSetup.keyBarReadyTitle') : t('docs.agentSetup.keyBarEmptyTitle') }}</span>
             </h3>
+            <HelpTooltip
+              trigger="auto"
+              :content="
+                hasKey
+                  ? showCcsImport
+                    ? t('docs.agentSetup.keyBarReadyDesc')
+                    : t('docs.agentSetup.keyBarMobileReadyDesc')
+                  : showCcsImport
+                    ? t('docs.agentSetup.keyBarEmptyDesc')
+                    : t('docs.agentSetup.keyBarMobileEmptyDesc')
+              "
+              :aria-label="hasKey ? t('docs.agentSetup.keyBarReadyTitle') : t('docs.agentSetup.keyBarEmptyTitle')"
+              width-class="w-72"
+            />
             <span
               v-if="hasKey && fetchedModelsCount > 0"
               data-testid="docs-apikey-models-badge"
@@ -38,17 +52,6 @@
               {{ t('docs.agentSetup.keyBarModelsLoading') }}
             </span>
           </div>
-          <p class="mt-1 text-[13.5px] leading-6 text-muted">
-            {{
-              hasKey
-                ? showCcsImport
-                  ? t('docs.agentSetup.keyBarReadyDesc')
-                  : t('docs.agentSetup.keyBarMobileReadyDesc')
-                : showCcsImport
-                  ? t('docs.agentSetup.keyBarEmptyDesc')
-                  : t('docs.agentSetup.keyBarMobileEmptyDesc')
-            }}
-          </p>
         </div>
       </div>
 
@@ -134,10 +137,12 @@
           {{ masked ? maskedKeyText : modelValue }}
         </code>
       </div>
-      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2.5 sm:justify-end">
-        <span class="text-[11.5px] text-muted">
-          {{ t('docs.agentSetup.keyBarLocalOnlyNote') }}
-        </span>
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 sm:justify-end">
+        <HelpTooltip
+          trigger="auto"
+          :content="t('docs.agentSetup.keyBarLocalOnlyNote')"
+          :aria-label="t('docs.agentSetup.keyBarLocalOnlyNote')"
+        />
         <UButton
           type="button"
           :color="!showCcsImport ? 'primary' : 'neutral'"
@@ -241,13 +246,14 @@
             <span>{{ t('docs.agentSetup.keyBarManageLink') }}</span>
             <UIcon name="i-kubai-arrow-right" class="size-3.5" aria-hidden="true" />
           </router-link>
+          <HelpTooltip
+            v-if="selectedUserKey && !selectedUserKey.has_sealed_secret"
+            trigger="auto"
+            :content="t('docs.agentSetup.keyBarUnsealedHint')"
+            :aria-label="t('docs.agentSetup.keyBarUnsealedBadge')"
+            width-class="w-72"
+          />
         </div>
-        <p
-          v-if="selectedUserKey && !selectedUserKey.has_sealed_secret"
-          class="text-xs text-muted"
-        >
-          {{ t('docs.agentSetup.keyBarUnsealedHint') }}
-        </p>
       </div>
 
       <!-- Direct paste input (always available for both logged-in & guest users) -->
@@ -383,6 +389,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import RevealApiKeyDialog from '@/components/keys/RevealApiKeyDialog.vue'
 import CreateApiKeyModal, { type CreatedApiKeyPayload } from '@/components/keys/CreateApiKeyModal.vue'
 import ApiKeySecretDialog from '@/components/keys/ApiKeySecretDialog.vue'

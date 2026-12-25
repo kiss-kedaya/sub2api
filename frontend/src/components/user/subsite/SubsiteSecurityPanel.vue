@@ -20,10 +20,15 @@
 
       <!-- 1. Captcha Isolation -->
       <form class="surface-card space-y-4 p-4 sm:p-5" data-testid="security-captcha-card" @submit.prevent="handleSaveSecurityCaptcha">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div class="space-y-1">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-1.5">
             <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.security.captcha.title') }}</h2>
-            <p class="text-xs text-muted">{{ t('subsiteAdmin.security.captcha.description') }}</p>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.security.captcha.description')"
+              width-class="w-72"
+            />
           </div>
           <UBadge
             :color="securityConfig.admin_disabled_captcha ? 'error' : captchaForm.captcha_provider === 'disabled' ? 'neutral' : 'success'"
@@ -182,8 +187,13 @@
           />
         </div>
 
-        <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-          <p class="text-xs text-muted">{{ t('subsiteAdmin.security.captcha.originWipeNote') }}</p>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <HelpTooltip
+            trigger="auto"
+            side="top"
+            :content="t('subsiteAdmin.security.captcha.originWipeNote')"
+            width-class="w-72"
+          />
           <UButton
             type="submit"
             color="primary"
@@ -198,9 +208,14 @@
 
       <!-- 2. OAuth 6-Provider Isolation -->
       <form class="surface-card space-y-4 p-4 sm:p-5" data-testid="security-oauth-card" @submit.prevent="handleSaveSecurityOAuth">
-        <div class="space-y-1">
+        <div class="flex items-center gap-1.5">
           <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.security.oauth.title') }}</h2>
-          <p class="text-xs text-muted">{{ t('subsiteAdmin.security.oauth.description') }}</p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('subsiteAdmin.security.oauth.description')"
+            width-class="w-72"
+          />
         </div>
 
         <UAlert
@@ -231,6 +246,13 @@
                 >
                   {{ t(`subsiteAdmin.security.oauth.modes.${oauthForms[providerKey].mode}`) }}
                 </UBadge>
+                <HelpTooltip
+                  v-if="oauthForms[providerKey].mode === 'inherit_platform'"
+                  trigger="auto"
+                  side="bottom"
+                  :content="t('subsiteAdmin.security.oauth.inheritHint')"
+                  width-class="w-72"
+                />
               </div>
               <div class="w-full sm:w-56">
                 <Select
@@ -244,14 +266,7 @@
               </div>
             </div>
 
-            <p v-if="oauthForms[providerKey].mode === 'inherit_platform'" class="text-xs text-muted">
-              {{ t('subsiteAdmin.security.oauth.inheritHint') }}
-            </p>
-            <p v-else-if="oauthForms[providerKey].mode === 'disabled'" class="text-xs text-muted">
-              {{ t('subsiteAdmin.security.oauth.disabledHint') }}
-            </p>
-
-            <div v-else class="space-y-3">
+            <div v-if="oauthForms[providerKey].mode === 'custom'" class="space-y-3">
               <div class="rounded-lg border border-default bg-default px-3 py-2">
                 <p class="text-[11px] font-medium text-muted">{{ t('subsiteAdmin.security.oauth.callbackUrlLabel') }}</p>
                 <div v-if="securityConfig.oauth_providers?.[providerKey]?.callback_url" class="mt-1 flex items-center gap-2">
@@ -465,8 +480,13 @@
           </div>
         </div>
 
-        <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-          <p class="text-xs text-muted">{{ t('subsiteAdmin.security.oauth.originWipeNote') }}</p>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <HelpTooltip
+            trigger="auto"
+            side="top"
+            :content="t('subsiteAdmin.security.oauth.originWipeNote')"
+            width-class="w-72"
+          />
           <UButton
             type="submit"
             color="primary"
@@ -481,10 +501,15 @@
 
       <!-- 3. Custom SMTP / Cloudflare Email Isolation -->
       <form class="surface-card space-y-4 p-4 sm:p-5" data-testid="security-smtp-card" @submit.prevent="handleSaveSecuritySMTP">
-        <div class="flex flex-wrap items-start justify-between gap-3">
-          <div class="space-y-1">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-1.5">
             <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.security.smtp.title') }}</h2>
-            <p class="text-xs text-muted">{{ t('subsiteAdmin.security.smtp.description') }}</p>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('subsiteAdmin.security.smtp.description')"
+              width-class="w-72"
+            />
           </div>
           <div class="flex flex-wrap items-center gap-1.5">
             <UBadge
@@ -525,15 +550,20 @@
           />
         </UFormField>
 
-        <div class="flex items-start justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5">
+        <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-muted/30 px-3.5 py-2.5">
           <div class="min-w-0 space-y-0.5">
-            <p class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.security.smtp.emailVerifyLabel') }}</p>
-            <p class="text-xs text-muted">
-              {{
-                smtpForm.smtp_mode === 'disabled'
-                  ? t('subsiteAdmin.security.smtp.emailVerifyDisabledBySmtpHint')
-                  : t('subsiteAdmin.security.smtp.emailVerifyHint')
-              }}
+            <div class="flex items-center gap-1.5">
+              <p class="text-sm font-medium text-highlighted">{{ t('subsiteAdmin.security.smtp.emailVerifyLabel') }}</p>
+              <HelpTooltip
+                v-if="smtpForm.smtp_mode !== 'disabled'"
+                trigger="auto"
+                side="bottom"
+                :content="t('subsiteAdmin.security.smtp.emailVerifyHint')"
+                width-class="w-72"
+              />
+            </div>
+            <p v-if="smtpForm.smtp_mode === 'disabled'" class="text-xs text-muted">
+              {{ t('subsiteAdmin.security.smtp.emailVerifyDisabledBySmtpHint') }}
             </p>
           </div>
           <USwitch
@@ -558,14 +588,15 @@
           <!-- Step-by-Step Cloudflare Email Service Setup Tutorial -->
           <CloudflareEmailGuide
             v-if="smtpForm.smtp_provider === 'cloudflare'"
-            :default-open="true"
+            :default-open="false"
           />
 
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <template v-if="smtpForm.smtp_provider === 'cloudflare'">
-              <UFormField
+              <HintFormField
                 :label="t('subsiteAdmin.security.smtp.cloudflareAccountIdLabel')"
-                :help="t('subsiteAdmin.security.smtp.cloudflareAccountIdHint')"
+                :hint="t('subsiteAdmin.security.smtp.cloudflareAccountIdHint')"
+                hint-width-class="w-72"
                 required
               >
                 <UInput
@@ -578,7 +609,7 @@
                   :disabled="Boolean(securityConfig.admin_disabled_smtp)"
                   data-testid="security-smtp-cf-account-id"
                 />
-              </UFormField>
+              </HintFormField>
               <ConfiguredSecretField
                 v-model="smtpForm.cloudflare_api_token"
                 :label="t('subsiteAdmin.security.smtp.cloudflareApiTokenLabel')"
@@ -638,9 +669,10 @@
               />
             </template>
 
-            <UFormField
+            <HintFormField
               :label="t('subsiteAdmin.security.smtp.fromEmailLabel')"
-              :help="smtpForm.smtp_provider === 'cloudflare' ? t('subsiteAdmin.security.smtp.cloudflareFromEmailHint') : undefined"
+              :hint="smtpForm.smtp_provider === 'cloudflare' ? t('subsiteAdmin.security.smtp.cloudflareFromEmailHint') : undefined"
+              hint-width-class="w-72"
               required
             >
               <UInput
@@ -650,7 +682,7 @@
                 :disabled="Boolean(securityConfig.admin_disabled_smtp)"
                 data-testid="security-smtp-from-email"
               />
-            </UFormField>
+            </HintFormField>
             <UFormField :label="t('subsiteAdmin.security.smtp.fromNameLabel')">
               <UInput
                 v-model.trim="smtpForm.smtp_from_name"
@@ -709,14 +741,17 @@
           </div>
         </div>
 
-        <div class="flex flex-col gap-3 pt-1 sm:flex-row sm:items-center sm:justify-between">
-          <p class="text-xs text-muted">
-            {{
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <HelpTooltip
+            trigger="auto"
+            side="top"
+            :content="
               smtpForm.smtp_provider === 'cloudflare'
                 ? t('subsiteAdmin.security.smtp.cloudflareOriginWipeNote')
                 : t('subsiteAdmin.security.smtp.originWipeNote')
-            }}
-          </p>
+            "
+            width-class="w-72"
+          />
           <UButton
             type="submit"
             color="primary"
@@ -737,6 +772,8 @@ import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import CloudflareEmailGuide from '@/components/common/CloudflareEmailGuide.vue'
 import ConfiguredSecretField from '@/components/common/ConfiguredSecretField.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { useAppStore } from '@/stores'

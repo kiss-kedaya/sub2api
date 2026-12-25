@@ -1,18 +1,27 @@
 <template>
   <div
-    class="space-y-3 rounded-xl border border-default bg-elevated/45 p-3.5"
+    class="space-y-2.5 rounded-xl border border-default bg-elevated/45 p-3"
     :data-testid="cardTestId || undefined"
   >
-    <div class="flex items-start gap-2">
-      <UIcon name="i-kubai-shield-check" class="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
-      <div class="min-w-0 space-y-0.5">
-        <p class="text-xs font-semibold text-highlighted">
-          {{ title || t(`${i18nPrefix}.title`) }}
-        </p>
-        <p class="text-[11px] text-muted">
-          {{ description || t(`${i18nPrefix}.description`) }}
-        </p>
-      </div>
+    <div class="flex items-center gap-2">
+      <UIcon name="i-kubai-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+      <p class="inline-flex min-w-0 items-center text-xs font-semibold text-highlighted">
+        <span>{{ title || t(`${i18nPrefix}.title`) }}</span>
+        <span
+          :data-testid="
+            showMethodTestIds && !emailOnly && availableMethods.length <= 1
+              ? (totpAvailable || passkeyAvailable ? 'verify-2fa-required-tip' : 'verify-no-totp-tip')
+              : undefined
+          "
+        >
+          <HelpTooltip trigger="auto" width-class="w-72" :aria-label="title || t(`${i18nPrefix}.title`)">
+            <span class="block">{{ description || t(`${i18nPrefix}.description`) }}</span>
+            <span v-if="!emailOnly && availableMethods.length <= 1" class="mt-1.5 block text-muted">
+              {{ totpAvailable || passkeyAvailable ? t(`${i18nPrefix}.twoFactorRequiredTip`) : t(`${i18nPrefix}.noTotpTip`) }}
+            </span>
+          </HelpTooltip>
+        </span>
+      </p>
     </div>
 
     <div
@@ -65,20 +74,6 @@
         {{ t(`${i18nPrefix}.emailTab`) }}
       </button>
     </div>
-    <p
-      v-else-if="!emailOnly && (totpAvailable || passkeyAvailable)"
-      class="text-[11px] leading-4 text-muted"
-      :data-testid="showMethodTestIds ? 'verify-2fa-required-tip' : undefined"
-    >
-      {{ t(`${i18nPrefix}.twoFactorRequiredTip`) }}
-    </p>
-    <p
-      v-else-if="!emailOnly"
-      class="text-[11px] leading-4 text-muted"
-      :data-testid="showMethodTestIds ? 'verify-no-totp-tip' : undefined"
-    >
-      {{ t(`${i18nPrefix}.noTotpTip`) }}
-    </p>
 
     <UAlert
       v-if="(emailOnly || method === 'email_code') && !emailAvailable"
@@ -93,9 +88,6 @@
       class="space-y-2"
       :data-testid="passkeyBoxTestId || undefined"
     >
-      <p class="text-[11px] text-muted">
-        {{ t(`${i18nPrefix}.passkeyHint`) }}
-      </p>
       <div class="flex flex-wrap items-center gap-2">
         <UButton
           type="button"
@@ -174,6 +166,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type { PayoutVerifyMethod } from '@/types/payout'
 
 const codeModel = defineModel<string>('code', { default: '' })

@@ -98,10 +98,10 @@
               :placeholder="t('invoice.placeholders.buyerName')"
             />
           </UFormField>
-          <UFormField
+          <HintFormField
             :label="t('invoice.fields.buyerTaxId')"
             :required="form.category === 'special'"
-            :help="form.category === 'special' ? t('invoice.hints.taxIdSpecialRequired') : t('invoice.hints.taxIdNormalOptional')"
+            :hint="form.category === 'special' ? t('invoice.hints.taxIdSpecialRequired') : t('invoice.hints.taxIdNormalOptional')"
           >
             <UInput
               v-model="form.buyer_tax_id"
@@ -110,7 +110,7 @@
               :maxlength="64"
               :placeholder="t('invoice.placeholders.buyerTaxId')"
             />
-          </UFormField>
+          </HintFormField>
         </div>
 
         <UFormField :label="t('invoice.fields.itemName')" required>
@@ -152,7 +152,10 @@
         <!-- Live Server Fee Breakdown Card -->
         <div class="rounded-xl border border-primary/25 bg-primary/[0.04] p-3.5 dark:bg-primary/[0.08]">
           <div class="flex items-center justify-between gap-2">
-            <span class="text-sm font-semibold text-highlighted">{{ t('invoice.applyModal.feeCardTitle') }}</span>
+            <span class="inline-flex items-center text-sm font-semibold text-highlighted">
+              <span>{{ t('invoice.applyModal.feeCardTitle') }}</span>
+              <HelpTooltip trigger="auto" width-class="w-72" :content="t('invoice.applyModal.reviewAndRefundNotice')" :aria-label="t('invoice.applyModal.feeCardTitle')" />
+            </span>
             <span v-if="previewLoading" class="inline-flex items-center gap-1.5 text-xs text-muted">
               <UIcon name="i-kubai-loader-circle" class="size-3.5 animate-spin" />
               {{ t('common.loading') }}
@@ -236,10 +239,6 @@
               </UButton>
             </div>
           </div>
-
-          <p class="mt-2.5 text-xs leading-relaxed text-muted">
-            {{ t('invoice.applyModal.reviewAndRefundNotice') }}
-          </p>
         </div>
       </div>
     </div>
@@ -282,6 +281,8 @@ import type {
   UserInvoiceOptionsResponse,
 } from '@/types/invoice'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 
 const props = withDefaults(

@@ -4,10 +4,10 @@
   <BaseDialog
     :show="showBatchRotateVerifyDialog"
     :title="t('keys.batchRotate.verifyTitle')"
+    :description="t('keys.batchRotate.verifyHint', { count: selectedKeyCount })"
     @close="emit('cancel-batch-verify')"
   >
     <div class="space-y-3" data-test="batch-rotate-verification">
-      <p class="text-sm text-muted">{{ t('keys.batchRotate.verifyHint', { count: selectedKeyCount }) }}</p>
       <div
         v-if="batchRotateFactorsLoading"
         class="rounded-lg bg-muted p-3 text-xs text-muted ring ring-inset ring-default"
@@ -20,6 +20,7 @@
         ref="batchRotateVerificationRef"
         :factors="batchRotateFactors"
         mode="create"
+        hide-description
         :loading="batchRotateRunning"
       />
     </div>
@@ -53,12 +54,10 @@
   <BaseDialog
     :show="showRotateVerifyDialog"
     :title="t('keys.rotateVerify.title')"
+    :description="t('keys.rotateVerify.hint', { name: rotateVerifyTarget?.name ?? '' })"
     @close="emit('cancel-rotate-verify')"
   >
     <div class="space-y-3" data-test="rotate-verification">
-      <p class="text-sm text-muted">
-        {{ t('keys.rotateVerify.hint', { name: rotateVerifyTarget?.name ?? '' }) }}
-      </p>
       <div
         v-if="rotateVerifyLoading"
         class="rounded-lg bg-muted p-3 text-xs text-muted ring ring-inset ring-default"
@@ -71,6 +70,7 @@
         ref="rotateVerificationRef"
         :factors="verificationFactors"
         mode="create"
+        hide-description
       />
     </div>
     <template #footer>
@@ -153,14 +153,21 @@
         class="space-y-2 rounded-lg border border-default p-3"
         data-test="batch-rotate-seal"
       >
-        <UCheckbox
-          :model-value="batchRotateSealEnabled"
-          :disabled="batchRotateSealing"
-          :label="t('keys.batchRotate.sealOptIn')"
-          :description="t('keys.batchRotate.sealHint')"
-          data-test="batch-rotate-seal-checkbox"
-          @update:model-value="emit('update:batchRotateSealEnabled', Boolean($event))"
-        />
+        <div class="flex items-center gap-1">
+          <UCheckbox
+            :model-value="batchRotateSealEnabled"
+            :disabled="batchRotateSealing"
+            :label="t('keys.batchRotate.sealOptIn')"
+            data-test="batch-rotate-seal-checkbox"
+            @update:model-value="emit('update:batchRotateSealEnabled', Boolean($event))"
+          />
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('keys.batchRotate.sealHint')"
+            :aria-label="t('keys.batchRotate.sealOptIn')"
+          />
+        </div>
         <form
           v-if="batchRotateSealEnabled"
           autocomplete="off"
@@ -236,6 +243,7 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
 import type { BatchRotateKeyItem, BatchRotateKeysResult } from '@/api/keys'
 import type { ApiKey, ApiKeyVerificationFactors, ApiKeyVerificationPayload } from '@/types'

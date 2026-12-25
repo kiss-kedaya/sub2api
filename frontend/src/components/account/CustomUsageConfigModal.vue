@@ -11,7 +11,7 @@
         <Toggle v-model="draft.enabled" :disabled="busy" :aria-label="t('admin.accounts.customUsage.enabled')" />
       </div>
       <fieldset :disabled="busy" class="space-y-5">
-        <UFormField :label="t('admin.accounts.customUsage.template')" :help="t('admin.accounts.customUsage.templateHint')">
+        <HintFormField :label="t('admin.accounts.customUsage.template')" :hint="t('admin.accounts.customUsage.templateHint')">
           <div class="flex flex-wrap gap-2" role="group" :aria-label="t('admin.accounts.customUsage.template')">
             <UButton
               v-for="template in templates"
@@ -20,12 +20,11 @@
               :variant="draft.template === template ? 'soft' : 'outline'"
               :data-template="template"
               :aria-pressed="draft.template === template"
-              :title="t('admin.accounts.customUsage.templateHint')"
               :label="t('admin.accounts.customUsage.templates.' + template)"
               @click="draft.template = template; applyTemplate()"
             />
           </div>
-        </UFormField>
+        </HintFormField>
         <div class="grid gap-4 md:grid-cols-2">
           <UFormField :label="t('admin.accounts.customUsage.baseUrl')">
             <UInput id="custom-usage-base" v-model="draft.base_url" type="url" class="w-full" placeholder="https://api.example.com" autocomplete="off" />
@@ -43,7 +42,7 @@
         <div :class="draft.template === 'newapi' || draft.template === 'custom' ? 'sm:grid-cols-3' : 'sm:grid-cols-2'" class="grid gap-4">
           <UFormField v-if="draft.template === 'newapi' || draft.template === 'custom'" :label="t('admin.accounts.customUsage.userId')"><UInput id="custom-usage-user" v-model="draft.user_id" class="w-full" autocomplete="off" /></UFormField>
           <UFormField :label="t('admin.accounts.customUsage.timeout')"><UInput id="custom-usage-timeout" v-model.number="draft.timeout_seconds" type="number" min="1" max="30" step="1" class="w-full" /></UFormField>
-          <UFormField :label="t('admin.accounts.customUsage.interval')" :help="t('admin.accounts.customUsage.intervalDefault')"><UInput id="custom-usage-interval" v-model.number="draft.interval_minutes" type="number" min="0" step="1" class="w-full" /></UFormField>
+          <HintFormField :label="t('admin.accounts.customUsage.interval')" :hint="t('admin.accounts.customUsage.intervalDefault')"><UInput id="custom-usage-interval" v-model.number="draft.interval_minutes" type="number" min="0" step="1" class="w-full" /></HintFormField>
         </div>
         <USeparator />
         <UFormField :label="t('admin.accounts.customUsage.requestUrl')">
@@ -54,9 +53,8 @@
         </UFormField>
         <div class="grid gap-4 md:grid-cols-2">
           <UFormField :label="t('admin.accounts.customUsage.headers')"><UTextarea id="custom-usage-headers" v-model="headersText" :rows="8" class="w-full font-mono" spellcheck="false" autocomplete="off" /></UFormField>
-          <UFormField :label="t('admin.accounts.customUsage.extractor')"><UTextarea id="custom-usage-extractor" v-model="extractorText" :rows="8" class="w-full font-mono" spellcheck="false" aria-describedby="custom-usage-extractor-hint" /></UFormField>
+          <HintFormField :label="t('admin.accounts.customUsage.extractor')" :hint="t('admin.accounts.customUsage.extractorHint')"><UTextarea id="custom-usage-extractor" v-model="extractorText" :rows="8" class="w-full font-mono" spellcheck="false" /></HintFormField>
         </div>
-        <p id="custom-usage-extractor-hint" class="text-xs text-muted">{{ t('admin.accounts.customUsage.extractorHint') }}</p>
       </fieldset>
       <p v-if="validation" class="text-sm text-error" role="alert">{{ t('admin.accounts.customUsage.errors.' + validation) }}</p>
       <p v-if="actionError" class="text-sm text-error" role="alert">{{ t('admin.accounts.customUsage.' + actionError) }}</p>
@@ -64,11 +62,11 @@
     </form>
     <template #footer>
       <div class="flex w-full flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1">
           <UButton color="neutral" variant="outline" :disabled="busy || loading || loadFailed || !draft.enabled" @click="test">
             <UIcon v-if="testing" name="i-kubai-loader-circle" class="size-4 animate-spin motion-reduce:animate-none" />{{ t('admin.accounts.customUsage.test') }}
           </UButton>
-          <span class="text-xs text-dimmed">{{ t('admin.accounts.customUsage.testHint') }}</span>
+          <HelpTooltip trigger="auto" :content="t('admin.accounts.customUsage.testHint')" :aria-label="t('admin.accounts.customUsage.test')" />
         </div>
         <div class="flex gap-2">
           <UButton color="neutral" variant="subtle" :disabled="saving" :label="t('common.cancel')" @click="close" />
@@ -86,6 +84,8 @@ import type { AccountListItem } from '@/types'
 import { getConfig, saveConfig, queryUsage, type CustomUsageConfig, type CustomUsageResult as UsageResult, type CustomUsageTemplate } from '@/api/admin/customUsage'
 import { createUsageDraft, parseUsageEditors, usagePayload, usageTemplate, validateUsageDraft, type UsageValidationError } from '@/utils/customUsage'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import CustomUsageResult from './CustomUsageResult.vue'
 const props = defineProps<{ show: boolean; account: AccountListItem | null }>()

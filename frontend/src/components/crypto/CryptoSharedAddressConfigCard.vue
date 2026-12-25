@@ -1,8 +1,8 @@
 <template>
   <div class="crypto-shared-config space-y-4 min-w-0 max-w-full" data-testid="crypto-shared-address-card">
-    <UFormField
+    <HintFormField
       :label="t('admin.crypto.sharedAddress.enabled')"
-      :description="t('admin.crypto.sharedAddress.enabledHint')"
+      :hint="t('admin.crypto.sharedAddress.enabledHint')"
       class="flex items-center justify-between gap-4"
     >
       <USwitch
@@ -12,7 +12,7 @@
         :ui="{ base: 'cursor-pointer' }"
         @update:model-value="(val: boolean) => update(next => { next.enabled = val === true })"
       />
-    </UFormField>
+    </HintFormField>
 
     <UAlert
       color="warning"
@@ -60,10 +60,10 @@
 
           <div class="space-y-3">
             <div class="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <p class="text-sm font-semibold text-highlighted">{{ t('admin.crypto.sharedAddress.chainsTitle') }}</p>
-                <p class="text-xs text-muted">{{ t('admin.crypto.sharedAddress.chainsDesc') }}</p>
-              </div>
+              <p class="inline-flex items-center text-sm font-semibold text-highlighted">
+                <span>{{ t('admin.crypto.sharedAddress.chainsTitle') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.crypto.sharedAddress.chainsDesc')" :aria-label="t('admin.crypto.sharedAddress.chainsTitle')" />
+              </p>
               <UBadge :color="enabledCount > 0 ? 'primary' : 'neutral'" variant="subtle" size="xs" class="tabular-nums">
                 {{ t('admin.crypto.sharedAddress.chainsEnabledCount', { count: enabledCount }) }}
               </UBadge>
@@ -143,16 +143,16 @@
           <USeparator />
 
           <div class="space-y-3">
-            <div>
-              <p class="text-sm font-semibold text-highlighted">{{ t('admin.crypto.sharedAddress.policyTitle') }}</p>
-              <p class="text-xs text-muted">{{ t('admin.crypto.sharedAddress.policyDesc') }}</p>
-            </div>
+            <p class="inline-flex items-center text-sm font-semibold text-highlighted">
+              <span>{{ t('admin.crypto.sharedAddress.policyTitle') }}</span>
+              <HelpTooltip trigger="auto" :content="t('admin.crypto.sharedAddress.policyDesc')" :aria-label="t('admin.crypto.sharedAddress.policyTitle')" />
+            </p>
 
             <div class="grid gap-4 sm:grid-cols-2">
               <template v-for="field in POLICY_FIELDS" :key="field.key">
-                <UFormField
+                <HintFormField
                   :label="t(field.label)"
-                  :description="t(field.hint)"
+                  :hint="t(field.hint)"
                   :error="policyError(field.key) || false"
                   :class="field.wide ? 'sm:col-span-2' : ''"
                 >
@@ -166,11 +166,11 @@
                     :class="field.wide ? 'mt-1 w-full sm:max-w-xs' : 'mt-1 w-full'"
                     @update:model-value="(val: string | number) => update(next => { next[field.key] = Number(val) })"
                   />
-                </UFormField>
-                <UFormField
+                </HintFormField>
+                <HintFormField
                   v-if="field.key === 'order_ttl_minutes'"
                   :label="t('admin.crypto.sharedAddress.amountStep')"
-                  :description="t('admin.crypto.sharedAddress.amountStepHint')"
+                  :hint="t('admin.crypto.sharedAddress.amountStepHint')"
                 >
                   <Select
                     data-testid="shared-amount-step"
@@ -181,7 +181,7 @@
                     :aria-label="t('admin.crypto.sharedAddress.amountStep')"
                     @update:model-value="onAmountStepChange"
                   />
-                </UFormField>
+                </HintFormField>
               </template>
             </div>
           </div>
@@ -194,6 +194,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import type { CryptoSharedAddressConfig, CryptoSharedAmountStep, CryptoSharedChainConfig } from '@/api/admin/crypto'
 import {

@@ -1962,7 +1962,7 @@ const createDialogDescription = computed(() => {
   if (!showCreateFlow.value) return undefined
   return isCreateVerificationStep.value
     ? t('keys.createStep.verifyHint')
-    : t('keys.createStep.detailsHint')
+    : undefined
 })
 const appUpdate = useAppUpdate()
 const isCreateVerificationStep = computed(() => showCreateFlow.value && createStep.value === 2)

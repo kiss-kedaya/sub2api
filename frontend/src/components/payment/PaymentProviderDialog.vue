@@ -51,9 +51,9 @@
       </div>
 
       <div class="grid grid-cols-2 gap-4">
-        <UFormField
+        <HintFormField
           :label="t('admin.settings.payment.instanceRechargeFeeRate')"
-          :description="t('admin.settings.payment.instanceRechargeFeeRateHint')"
+          :hint="t('admin.settings.payment.instanceRechargeFeeRateHint')"
         >
           <UInput
               :value="form.recharge_fee_rate ?? ''"
@@ -67,10 +67,10 @@
             >
               <template #trailing><span class="text-xs text-dimmed">%</span></template>
             </UInput>
-        </UFormField>
-        <UFormField
+        </HintFormField>
+        <HintFormField
           :label="t('admin.settings.payment.instanceBalanceMultiplier')"
-          :description="t('admin.settings.payment.instanceBalanceMultiplierHint')"
+          :hint="t('admin.settings.payment.instanceBalanceMultiplierHint')"
         >
           <UInput
             :value="form.balance_recharge_multiplier ?? ''"
@@ -81,7 +81,7 @@
             :placeholder="t('admin.settings.payment.instanceBalanceMultiplierPlaceholder')"
             class="w-full"
           />
-        </UFormField>
+        </HintFormField>
       </div>
 
       <div class="flex flex-wrap items-center gap-x-5 gap-y-2">
@@ -101,15 +101,15 @@
       </div>
 
       <div v-if="form.provider_key === 'easypay'" class="space-y-3">
-        <UFormField
+        <HintFormField
           :label="t('admin.settings.payment.easypayCustomMethods')"
-          :description="t('admin.settings.payment.easypayCustomMethodsHint')"
+          :hint="t('admin.settings.payment.easypayCustomMethodsHint')"
           class="flex max-sm:flex-col justify-between sm:items-center gap-4"
         >
           <UButton icon="i-kubai-plus" data-testid="easypay-add-custom-method" @click="addEasyPayCustomMethod" color="neutral" variant="outline" size="sm">
             {{ t('admin.settings.payment.addCustomMethod') }}
           </UButton>
-        </UFormField>
+        </HintFormField>
         <div v-if="easyPayCustomMethods.length" class="space-y-2">
           <div
             v-for="(method, index) in easyPayCustomMethods"
@@ -179,19 +179,17 @@
             </div>
           </HelpTooltip>
         </div>
-        <p v-if="paymentGuide" class="mb-3 text-xs text-muted">
-          {{ paymentGuide.summary }}
-        </p>
         <div class="space-y-3">
-          <UFormField v-for="field in resolvedFields" :key="field.key" required>
-            <template #label>
-              {{ field.label }}
-              <span v-if="field.optional" class="text-xs text-dimmed">({{ t('common.optional') }})</span>
-            </template>
-            <template #description>
-              <span v-if="field.hintKey" class="leading-relaxed">
-                {{ t(field.hintKey) }}
-              </span>
+          <HintFormField
+            v-for="field in resolvedFields"
+            :key="field.key"
+            :label="field.label"
+            :hint="field.hintKey ? t(field.hintKey) : undefined"
+            hint-width-class="w-72"
+            required
+          >
+            <template v-if="field.optional" #label-extra>
+              <span class="ml-1 text-xs text-dimmed">({{ t('common.optional') }})</span>
             </template>
             <UTextarea
               v-if="field.sensitive && field.key.toLowerCase().includes('key') && field.key !== 'pkey'"
@@ -243,7 +241,7 @@
               :placeholder="field.defaultValue || ''"
               class="w-full"
             />
-          </UFormField>
+          </HintFormField>
         </div>
 
         <!-- Callback URLs (each = editable URL + fixed path) -->
@@ -265,15 +263,18 @@
         <!-- 服务商 Webhook 提示 -->
         <UAlert v-if="providerWebhookUrl" color="info" variant="subtle" icon="i-kubai-info">
           <template #description>
-            <p>
-              {{ t(providerWebhookHint) }}
+            <p class="inline-flex items-center">
+              <span>{{ t(providerWebhookHint) }}</span>
+              <HelpTooltip
+                v-if="form.provider_key === 'stripe'"
+                trigger="auto"
+                :content="t('admin.settings.payment.stripeWebhookApiVersionHint', { version: STRIPE_SDK_API_VERSION })"
+                :aria-label="t(providerWebhookHint)"
+              />
             </p>
             <code class="mt-1 block wrap-anywhere rounded bg-info/10 px-2 py-1 font-mono">
               {{ providerWebhookUrl }}
             </code>
-            <p v-if="form.provider_key === 'stripe'" class="mt-2 leading-relaxed">
-              {{ t('admin.settings.payment.stripeWebhookApiVersionHint', { version: STRIPE_SDK_API_VERSION }) }}
-            </p>
           </template>
         </UAlert>
       </div>
@@ -281,15 +282,18 @@
       <!-- Per-type limits (collapsible) -->
       <USeparator v-if="limitableTypes.length" />
       <div v-if="limitableTypes.length">
-        <UButton
-          :label="t('admin.settings.payment.limitsTitle')"
-          :trailing-icon="limitsExpanded ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
-          :aria-expanded="limitsExpanded"
-          color="neutral"
-          variant="link"
-          class="px-0"
-          @click="limitsExpanded = !limitsExpanded"
-        />
+        <div class="flex items-center gap-1">
+          <UButton
+            :label="t('admin.settings.payment.limitsTitle')"
+            :trailing-icon="limitsExpanded ? 'i-kubai-chevron-up' : 'i-kubai-chevron-down'"
+            :aria-expanded="limitsExpanded"
+            color="neutral"
+            variant="link"
+            class="px-0"
+            @click="limitsExpanded = !limitsExpanded"
+          />
+          <HelpTooltip trigger="auto" :content="t('admin.settings.payment.limitsHint')" :aria-label="t('admin.settings.payment.limitsTitle')" />
+        </div>
         <div v-show="limitsExpanded" class="mt-3 space-y-3">
           <div v-for="lt in limitableTypes" :key="lt.value">
             <p class="mb-2 text-xs font-medium text-toned">{{ lt.label }}</p>
@@ -329,7 +333,6 @@
               </UFormField>
             </div>
           </div>
-          <p class="text-xs text-dimmed">{{ t('admin.settings.payment.limitsHint') }}</p>
         </div>
       </div>
     </form>
@@ -350,6 +353,7 @@ import { reactive, computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import type { SelectOption } from '@/components/common/Select.vue'
 import ToggleSwitch from './ToggleSwitch.vue'

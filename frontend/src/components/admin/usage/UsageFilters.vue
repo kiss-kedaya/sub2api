@@ -543,7 +543,8 @@
     <BaseDialog
       :show="confirmCleanupOpen"
       :title="t('admin.usage.cleanup.confirmTitle')"
-      :description="t('admin.usage.cleanup.warning')"
+      :help="t('admin.usage.cleanup.warning')"
+      help-width-class="w-72"
       width="narrow"
       @close="confirmCleanupOpen = false"
     >

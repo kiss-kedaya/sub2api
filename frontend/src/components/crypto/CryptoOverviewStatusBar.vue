@@ -3,8 +3,10 @@
     <UPageCard variant="subtle" :ui="{ container: 'gap-y-3' }">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="min-w-0">
-          <h2 class="text-base font-semibold text-highlighted">{{ t('admin.crypto.overview.statusTitle') }}</h2>
-          <p class="mt-1 text-sm text-muted">{{ t('admin.crypto.overview.statusHint') }}</p>
+          <h2 class="inline-flex items-center text-base font-semibold text-highlighted">
+            <span>{{ t('admin.crypto.overview.statusTitle') }}</span>
+            <HelpTooltip trigger="auto" :content="t('admin.crypto.overview.statusHint')" :aria-label="t('admin.crypto.overview.statusTitle')" />
+          </h2>
         </div>
         <!-- One refresh for the whole page: status sources and statistics move together. -->
         <UButton
@@ -34,9 +36,10 @@
               :class="segment.ok ? 'text-success' : 'text-error'"
             />
             <span class="truncate text-sm font-medium text-highlighted">{{ t(segment.titleKey) }}</span>
+            <HelpTooltip v-if="segment.ok" trigger="auto" :content="t(segment.hintKey)" :aria-label="t(segment.titleKey)" />
             <UBadge :color="segment.ok ? 'success' : 'error'" variant="subtle" size="sm">{{ t(segment.ok ? 'admin.crypto.overview.available' : 'admin.crypto.overview.abnormal') }}</UBadge>
           </div>
-          <p class="text-xs leading-relaxed text-muted">{{ t(segment.hintKey) }}</p>
+          <p v-if="!segment.ok" class="text-xs leading-relaxed text-muted">{{ t(segment.hintKey) }}</p>
           <UButton
             v-if="!segment.ok && segment.actionLabel"
             color="error"
@@ -54,6 +57,7 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type { OverviewStatusSegment } from '@/components/crypto/overviewStatus'
 
 defineProps<{

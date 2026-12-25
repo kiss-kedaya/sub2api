@@ -150,10 +150,14 @@
                     : t('admin.subsites.wildcardConfig.unconfiguredBadge')
                 }}
               </UBadge>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('admin.subsites.wildcardConfig.description')"
+                width-class="w-72"
+              />
             </div>
           </div>
-
-          <p class="text-xs text-muted">{{ t('admin.subsites.wildcardConfig.description') }}</p>
 
           <UAlert
             color="warning"
@@ -168,9 +172,10 @@
             class="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_14rem_auto] lg:items-end"
             @submit.prevent="handleSaveWildcardConfig"
           >
-            <UFormField
+            <HintFormField
               :label="t('admin.subsites.wildcardConfig.baseDomainsLabel')"
-              :description="t('admin.subsites.wildcardConfig.baseDomainsHint')"
+              :hint="t('admin.subsites.wildcardConfig.baseDomainsHint')"
+              hint-width-class="w-72"
             >
               <UTextarea
                 v-model="wildcardBaseDomainsInput"
@@ -179,7 +184,7 @@
                 :placeholder="t('admin.subsites.wildcardConfig.baseDomainsPlaceholder')"
                 data-testid="admin-wildcard-base-domains-input"
               />
-            </UFormField>
+            </HintFormField>
 
             <UFormField :label="t('admin.subsites.wildcardConfig.maxPerSubsiteLabel')">
               <UInput
@@ -208,13 +213,16 @@
             class="space-y-2.5 rounded-xl border border-default bg-elevated/30 p-3"
             data-testid="admin-wildcard-reserved-prefixes-section"
           >
-            <div>
+            <div class="flex items-center gap-1.5">
               <p class="text-xs font-semibold text-highlighted">
                 {{ t('admin.subsites.wildcardConfig.reservedPrefixesTitle') }}
               </p>
-              <p class="mt-0.5 text-[11px] leading-relaxed text-muted">
-                {{ t('admin.subsites.wildcardConfig.reservedPrefixesHint') }}
-              </p>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('admin.subsites.wildcardConfig.reservedPrefixesHint')"
+                width-class="w-72"
+              />
             </div>
             <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
               <UFormField
@@ -320,6 +328,12 @@
                     : t('admin.subsites.selfApplyConfig.autoApproveOffBadge')
                 }}
               </UBadge>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('admin.subsites.selfApplyConfig.description')"
+                width-class="w-72"
+              />
             </div>
             <div class="flex flex-wrap items-center gap-4">
               <div class="flex items-center gap-2">
@@ -338,8 +352,6 @@
               </div>
             </div>
           </div>
-
-          <p class="text-xs text-muted">{{ t('admin.subsites.selfApplyConfig.description') }}</p>
 
           <form
             class="space-y-3"
@@ -394,14 +406,17 @@
               </UFormField>
             </div>
 
-            <div class="flex flex-col gap-2 rounded-xl border border-default/80 bg-elevated/40 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-              <div class="min-w-0 space-y-0.5">
+            <div class="flex items-center justify-between gap-2 rounded-xl border border-default/80 bg-elevated/40 px-3.5 py-2.5">
+              <div class="flex min-w-0 items-center gap-1.5">
                 <p class="text-xs font-medium text-highlighted">
                   {{ t('admin.subsites.selfApplyConfig.withdrawalAutoApproveLabel') }}
                 </p>
-                <p class="text-[11px] leading-relaxed text-muted">
-                  {{ t('admin.subsites.selfApplyConfig.withdrawalAutoApproveHint') }}
-                </p>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  :content="t('admin.subsites.selfApplyConfig.withdrawalAutoApproveHint')"
+                  width-class="w-72"
+                />
               </div>
               <USwitch
                 v-model="selfApplyForm.withdrawal_auto_approve"
@@ -435,20 +450,25 @@
                 />
               </UFormField>
 
-              <UButton
-                type="submit"
-                color="primary"
-                class="shrink-0 justify-center"
-                :loading="savingSelfApplyConfig"
-                :disabled="!cnameConfigLoaded || savingSelfApplyConfig"
-                :label="t('admin.subsites.selfApplyConfig.save')"
-                data-testid="admin-self-apply-config-save"
-              />
+              <div class="flex items-center gap-2">
+                <HelpTooltip
+                  trigger="auto"
+                  side="top"
+                  :content="t('admin.subsites.selfApplyConfig.newSubsiteDefaultsHint')"
+                  width-class="w-72"
+                  data-testid="admin-self-apply-defaults-hint"
+                />
+                <UButton
+                  type="submit"
+                  color="primary"
+                  class="flex-1 shrink-0 justify-center lg:flex-none"
+                  :loading="savingSelfApplyConfig"
+                  :disabled="!cnameConfigLoaded || savingSelfApplyConfig"
+                  :label="t('admin.subsites.selfApplyConfig.save')"
+                  data-testid="admin-self-apply-config-save"
+                />
+              </div>
             </div>
-
-            <p class="text-xs leading-relaxed text-muted" data-testid="admin-self-apply-defaults-hint">
-              {{ t('admin.subsites.selfApplyConfig.newSubsiteDefaultsHint') }}
-            </p>
           </form>
         </div>
 
@@ -904,8 +924,6 @@
 
       <!-- ==================== TAB 3: DISTRIBUTABLE GROUPS & FLOOR RATES ==================== -->
       <section v-show="activeTab === 'groups'" class="space-y-4" data-testid="admin-panel-groups">
-        <UAlert color="primary" variant="subtle" icon="i-kubai-layers" :title="t('admin.subsites.groups.description')" />
-
         <div class="surface-card overflow-hidden">
           <div
             v-if="distributableGroups.length > 0"
@@ -913,6 +931,12 @@
             data-testid="admin-groups-filter-bar"
           >
             <div class="flex flex-wrap items-center gap-2" role="group" :aria-label="t('admin.subsites.groups.columns.distributable')">
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('admin.subsites.groups.description')"
+                width-class="w-72"
+              />
               <button
                 type="button"
                 :class="[
@@ -1650,7 +1674,7 @@
       :title="policyTarget ? t('admin.subsites.policyDialog.title', { name: policyTarget.site_name }) : ''"
       @close="policyTarget = null"
     >
-      <form v-if="policyTarget" id="admin-subsite-policy-form" class="space-y-4" @submit.prevent="handleSavePolicy">
+      <form v-if="policyTarget" id="admin-subsite-policy-form" class="space-y-3" @submit.prevent="handleSavePolicy">
         <UFormField :label="t('admin.subsites.policyDialog.siteNameLabel')" required>
           <UInput
             v-model.trim="policyForm.site_name"
@@ -1663,9 +1687,10 @@
         <UFormField :label="t('admin.subsites.policyDialog.rebateModeLabel')">
           <Select v-model="policyForm.rebate_mode" :options="rebateModeOptions" :searchable="false" />
         </UFormField>
-        <UFormField
+        <HintFormField
           :label="t('admin.subsites.policyDialog.mainSiteAffPolicyLabel')"
-          :description="t('admin.subsites.policyDialog.mainSiteAffPolicyHint')"
+          :hint="t('admin.subsites.policyDialog.mainSiteAffPolicyHint')"
+          hint-width-class="w-72"
         >
           <Select
             v-model="policyForm.main_site_aff_policy"
@@ -1673,33 +1698,34 @@
             :searchable="false"
             data-testid="policy-main-site-aff-select"
           />
-        </UFormField>
+        </HintFormField>
         <UFormField :label="t('admin.subsites.policyDialog.freezeDaysLabel')" required>
           <UInput v-model.number="policyForm.commission_freeze_days" type="number" min="0" max="365" step="1" class="w-full" data-testid="policy-freeze-days-input" />
         </UFormField>
         <div
-          class="rounded-xl border border-default bg-elevated/45 p-3.5"
+          class="flex items-center justify-between gap-3 rounded-xl border border-default bg-elevated/45 px-3.5 py-2.5"
           data-testid="policy-allow-online-clawback-card"
         >
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0 space-y-1">
-              <label
-                for="policy-allow-online-clawback-switch"
-                class="block text-sm font-medium text-highlighted"
-              >
-                {{ t('admin.subsites.policyDialog.allowOnlineClawbackLabel') }}
-              </label>
-              <p class="text-xs leading-5 text-muted">
-                {{ t('admin.subsites.policyDialog.allowOnlineClawbackHint') }}
-              </p>
-            </div>
-            <USwitch
-              id="policy-allow-online-clawback-switch"
-              v-model="policyForm.allow_online_balance_clawback"
-              class="shrink-0 pt-0.5"
-              data-testid="policy-allow-online-clawback-switch"
+          <div class="flex min-w-0 items-center gap-1.5">
+            <label
+              for="policy-allow-online-clawback-switch"
+              class="text-sm font-medium text-highlighted"
+            >
+              {{ t('admin.subsites.policyDialog.allowOnlineClawbackLabel') }}
+            </label>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('admin.subsites.policyDialog.allowOnlineClawbackHint')"
+              width-class="w-80"
             />
           </div>
+          <USwitch
+            id="policy-allow-online-clawback-switch"
+            v-model="policyForm.allow_online_balance_clawback"
+            class="shrink-0"
+            data-testid="policy-allow-online-clawback-switch"
+          />
         </div>
       </form>
       <template #footer>
@@ -2160,19 +2186,14 @@
       :show="Boolean(securityDialogTarget)"
       width="wide"
       :title="securityDialogTarget ? t('admin.subsites.securityDialog.title', { name: securityDialogTarget.site_name }) : ''"
+      :help="t('admin.subsites.securityDialog.redactedNotice')"
+      help-width-class="w-72"
       @close="closeSecurityDialog"
     >
       <div v-if="securityStatusLoading && !securityStatus" class="flex justify-center py-10">
         <LoadingSpinner />
       </div>
-      <div v-else-if="securityDialogTarget && securityStatus" class="space-y-4 text-sm" data-testid="admin-subsite-security-dialog">
-        <UAlert
-          color="primary"
-          variant="subtle"
-          icon="i-kubai-shield-check"
-          :title="t('admin.subsites.securityDialog.redactedNotice')"
-        />
-
+      <div v-else-if="securityDialogTarget && securityStatus" class="space-y-3 text-sm" data-testid="admin-subsite-security-dialog">
         <UAlert
           v-if="securityStatus.admin_reset_reason"
           color="warning"
@@ -2429,6 +2450,8 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'

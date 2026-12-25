@@ -79,7 +79,6 @@
         <div class="channel-range-switch rounded-xl" role="group" :aria-label="t('channelMonitorV2.timeRange')">
           <button v-for="option in ranges" :key="option.value" type="button" :aria-pressed="filter.range === option.value" @click="setRange(option.value)">{{ option.label }}</button>
         </div>
-        <span class="text-xs text-muted">{{ t('channelMonitorV3.description') }}</span>
         <span v-if="snapshot" class="ml-auto text-xs font-medium tabular-nums text-muted">{{ t('channelMonitorV3.summary', { success: summarySuccessText, cache: summaryCacheText }) }}</span>
       </section>
 

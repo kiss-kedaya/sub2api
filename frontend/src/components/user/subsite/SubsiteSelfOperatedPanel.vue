@@ -54,14 +54,16 @@
     <!-- ==================== SUBTAB A: SELF-OPERATED GROUPS ==================== -->
     <div v-if="activeSubtab === 'groups'" class="surface-card overflow-hidden">
       <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div class="flex items-center gap-1.5">
             <h2 class="text-base font-semibold text-highlighted">
               {{ t('subsiteAdmin.selfOperated.groups.title') }}
             </h2>
-            <p class="mt-1 text-xs leading-5 text-muted">
-              {{ t('subsiteAdmin.selfOperated.groups.description') }}
-            </p>
+            <HelpTooltip
+              trigger="auto"
+              :content="t('subsiteAdmin.selfOperated.groups.description')"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.title')"
+            />
           </div>
           <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
             <UButton
@@ -447,13 +449,15 @@
 
     <!-- ==================== SUBTAB C: SELF-OPERATED CHANNEL PRICING ==================== -->
     <div v-else-if="activeSubtab === 'channels'" class="surface-card overflow-hidden p-4 sm:p-5">
-      <div class="mb-4">
+      <div class="mb-4 flex items-center gap-1.5">
         <h2 class="text-base font-semibold text-highlighted">
           {{ t('subsiteAdmin.selfOperated.channels.title') }}
         </h2>
-        <p class="mt-1 text-xs leading-5 text-muted">
-          {{ t('subsiteAdmin.selfOperated.channels.description') }}
-        </p>
+        <HelpTooltip
+          trigger="auto"
+          :content="t('subsiteAdmin.selfOperated.channels.description')"
+          :aria-label="t('subsiteAdmin.selfOperated.channels.title')"
+        />
       </div>
       <ChannelManagementPanel
         ref="channelsPanelRef"
@@ -465,26 +469,30 @@
 
     <!-- ==================== SUBTAB D: SELF-OPERATED CHANNEL MONITOR ==================== -->
     <div v-else-if="activeSubtab === 'monitor'" class="surface-card overflow-hidden p-4 sm:p-5">
-      <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
+      <div class="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-center gap-1.5">
           <h2 class="text-base font-semibold text-highlighted">
             {{ t('subsiteAdmin.selfOperated.monitor.title') }}
           </h2>
-          <p class="mt-1 text-xs leading-5 text-muted">
-            {{ t('subsiteAdmin.selfOperated.monitor.description') }}
-          </p>
+          <HelpTooltip
+            trigger="auto"
+            :content="t('subsiteAdmin.selfOperated.monitor.description')"
+            :aria-label="t('subsiteAdmin.selfOperated.monitor.title')"
+          />
         </div>
         <div
-          class="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-default bg-elevated/50 px-3.5 py-2.5 sm:justify-start"
+          class="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-default bg-elevated/50 px-3.5 py-2 sm:justify-start"
           data-testid="self-operated-monitor-customer-visible-card"
         >
-          <div class="min-w-0">
-            <div class="text-xs font-medium text-highlighted">
+          <div class="flex min-w-0 items-center gap-1">
+            <span class="text-xs font-medium text-highlighted">
               {{ t('subsiteAdmin.selfOperated.monitor.customerVisibleLabel') }}
-            </div>
-            <p class="text-[11px] leading-4 text-muted">
-              {{ t('subsiteAdmin.selfOperated.monitor.customerVisibleHint') }}
-            </p>
+            </span>
+            <HelpTooltip
+              trigger="auto"
+              :content="t('subsiteAdmin.selfOperated.monitor.customerVisibleHint')"
+              :aria-label="t('subsiteAdmin.selfOperated.monitor.customerVisibleLabel')"
+            />
           </div>
           <USwitch
             :model-value="showSelfOperatedMonitorToCustomers"
@@ -562,24 +570,26 @@
         </div>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <UFormField :label="t('subsiteAdmin.selfOperated.groups.fundingModeLabel')" required>
+          <HintFormField
+            :label="t('subsiteAdmin.selfOperated.groups.fundingModeLabel')"
+            :hint="
+              groupForm.self_operated_funding_mode === 'bonus_only'
+                ? t('subsiteAdmin.selfOperated.groups.fundingModeHints.bonus_only')
+                : t('subsiteAdmin.selfOperated.groups.fundingModeHints.balance_only')
+            "
+            hint-width-class="w-72"
+            required
+          >
             <Select
               v-model="groupForm.self_operated_funding_mode"
               :options="fundingModeSelectOptions"
               :searchable="false"
               data-testid="self-operated-group-mode-select"
             />
-            <p class="mt-1.5 text-xs text-muted">
-              {{
-                groupForm.self_operated_funding_mode === 'bonus_only'
-                  ? t('subsiteAdmin.selfOperated.groups.fundingModeHints.bonus_only')
-                  : t('subsiteAdmin.selfOperated.groups.fundingModeHints.balance_only')
-              }}
-            </p>
-          </UFormField>
-          <UFormField
+          </HintFormField>
+          <HintFormField
             :label="t('subsiteAdmin.pricing.sortOrder.fieldLabel')"
-            :description="t('subsiteAdmin.pricing.sortOrder.fieldHint')"
+            :hint="t('subsiteAdmin.pricing.sortOrder.fieldHint')"
           >
             <UInput
               v-model="groupForm.sort_order_input"
@@ -591,7 +601,7 @@
               placeholder="0"
               data-testid="self-operated-group-sort-order-input"
             />
-          </UFormField>
+          </HintFormField>
         </div>
 
         <UFormField :label="t('subsiteAdmin.selfOperated.groups.descriptionLabel')">
@@ -605,9 +615,9 @@
           />
         </UFormField>
 
-        <UFormField
+        <HintFormField
           :label="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelLabel')"
-          :description="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelHint')"
+          :hint="t('subsiteAdmin.selfOperated.groups.ccsPreferredModelHint')"
         >
           <div class="space-y-2">
             <div class="flex items-center gap-2">
@@ -656,7 +666,7 @@
               </div>
             </div>
           </div>
-        </UFormField>
+        </HintFormField>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <UFormField :label="t('subsiteAdmin.selfOperated.groups.dailyLimitLabel')">
@@ -670,39 +680,38 @@
           </UFormField>
         </div>
 
-        <div class="rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
+        <div class="flex items-center gap-1.5 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
           <UCheckbox
             v-model="groupForm.long_context_pricing_enabled"
+            :label="t('subsiteAdmin.selfOperated.groups.longContextPricingLabel')"
             data-testid="self-operated-group-long-context-checkbox"
-          >
-            <template #label>
-              <span>
-                <span class="block text-sm font-medium text-default">
-                  {{ t('subsiteAdmin.selfOperated.groups.longContextPricingLabel') }}
-                </span>
-                <span class="block text-xs text-muted">
-                  {{ t('subsiteAdmin.selfOperated.groups.longContextPricingHint') }}
-                </span>
-              </span>
-            </template>
-          </UCheckbox>
+          />
+          <HelpTooltip
+            trigger="auto"
+            width-class="w-72"
+            :content="t('subsiteAdmin.selfOperated.groups.longContextPricingHint')"
+            :aria-label="t('subsiteAdmin.selfOperated.groups.longContextPricingLabel')"
+          />
         </div>
 
-        <div class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3">
-          <div class="flex items-start justify-between gap-4">
-            <div class="min-w-0 flex-1 space-y-0.5">
-              <span class="block text-sm font-medium text-default">
+        <div class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
+          <div class="flex items-center justify-between gap-4">
+            <div class="flex min-w-0 flex-1 items-center gap-1">
+              <span class="text-sm font-medium text-default">
                 {{ t('subsiteAdmin.selfOperated.groups.autoPriorityByRateLabel') }}
               </span>
-              <span class="block text-xs leading-relaxed text-muted">
-                {{ t('subsiteAdmin.selfOperated.groups.autoPriorityByRateHint') }}
-              </span>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-72"
+                :content="t('subsiteAdmin.selfOperated.groups.autoPriorityByRateHint')"
+                :aria-label="t('subsiteAdmin.selfOperated.groups.autoPriorityByRateLabel')"
+              />
             </div>
             <USwitch
               v-model="groupForm.auto_priority_by_rate_enabled"
               :aria-label="t('subsiteAdmin.selfOperated.groups.autoPriorityByRateLabel')"
               :disabled="savingGroup"
-              class="mt-0.5 shrink-0"
+              class="shrink-0"
               data-testid="self-operated-group-auto-priority-switch"
             />
           </div>
@@ -716,47 +725,49 @@
           </p>
         </div>
 
-        <div class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3">
-          <div class="flex items-start justify-between gap-4">
-            <div class="min-w-0 flex-1 space-y-0.5">
-              <span class="block text-sm font-medium text-default">
-                {{ t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel') }}
-              </span>
-              <span class="block text-xs leading-relaxed text-muted">
-                {{ t('subsiteAdmin.selfOperated.groups.crossProtocolConversionHint') }}
-              </span>
-            </div>
-            <USwitch
-              v-model="groupForm.cross_protocol_conversion_enabled"
+        <div class="flex items-center justify-between gap-4 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
+          <div class="flex min-w-0 flex-1 items-center gap-1">
+            <span class="text-sm font-medium text-default">
+              {{ t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel') }}
+            </span>
+            <HelpTooltip
+              trigger="auto"
+              width-class="w-72"
+              :content="t('subsiteAdmin.selfOperated.groups.crossProtocolConversionHint')"
               :aria-label="t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel')"
-              :disabled="savingGroup"
-              class="mt-0.5 shrink-0"
-              data-testid="self-operated-group-cross-protocol-switch"
             />
           </div>
+          <USwitch
+            v-model="groupForm.cross_protocol_conversion_enabled"
+            :aria-label="t('subsiteAdmin.selfOperated.groups.crossProtocolConversionLabel')"
+            :disabled="savingGroup"
+            class="shrink-0"
+            data-testid="self-operated-group-cross-protocol-switch"
+          />
         </div>
 
         <div
           v-if="groupForm.platform === 'openai'"
-          class="space-y-2 rounded-xl border border-default bg-muted/20 px-3.5 py-3"
+          class="flex items-center justify-between gap-4 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5"
         >
-          <div class="flex items-start justify-between gap-4">
-            <div class="min-w-0 flex-1 space-y-0.5">
-              <span class="block text-sm font-medium text-default">
-                {{ t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel') }}
-              </span>
-              <span class="block text-xs leading-relaxed text-muted">
-                {{ t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchHint') }}
-              </span>
-            </div>
-            <USwitch
-              v-model="groupForm.allow_messages_dispatch"
+          <div class="flex min-w-0 flex-1 items-center gap-1">
+            <span class="text-sm font-medium text-default">
+              {{ t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel') }}
+            </span>
+            <HelpTooltip
+              trigger="auto"
+              width-class="w-72"
+              :content="t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchHint')"
               :aria-label="t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel')"
-              :disabled="savingGroup"
-              class="mt-0.5 shrink-0"
-              data-testid="self-operated-group-allow-messages-dispatch-switch"
             />
           </div>
+          <USwitch
+            v-model="groupForm.allow_messages_dispatch"
+            :aria-label="t('subsiteAdmin.selfOperated.groups.allowMessagesDispatchLabel')"
+            :disabled="savingGroup"
+            class="shrink-0"
+            data-testid="self-operated-group-allow-messages-dispatch-switch"
+          />
         </div>
 
         <SubsiteGroupMediaPricingSection
@@ -765,7 +776,7 @@
         />
 
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
-          <div class="min-w-0 flex-1 space-y-0.5">
+          <div class="flex min-w-0 flex-1 items-center gap-1">
             <p class="text-xs font-medium text-highlighted">
               {{
                 isDomesticChannelPlatform(groupForm.platform)
@@ -773,13 +784,20 @@
                   : t('subsiteAdmin.selfOperated.groups.timePricingHintTitle')
               }}
             </p>
-            <p class="text-xs text-muted">
-              {{
+            <HelpTooltip
+              trigger="auto"
+              width-class="w-72"
+              :content="
                 isDomesticChannelPlatform(groupForm.platform)
                   ? t('subsiteAdmin.selfOperated.groups.domesticPricingHintDesc')
                   : t('subsiteAdmin.selfOperated.groups.timePricingHintDesc')
-              }}
-            </p>
+              "
+              :aria-label="
+                isDomesticChannelPlatform(groupForm.platform)
+                  ? t('subsiteAdmin.selfOperated.groups.domesticPricingHintTitle')
+                  : t('subsiteAdmin.selfOperated.groups.timePricingHintTitle')
+              "
+            />
           </div>
           <UButton
             size="xs"
@@ -813,15 +831,10 @@
       :show="Boolean(bindingGroup)"
       width="normal"
       :title="bindingGroup ? t('subsiteAdmin.selfOperated.groups.bindAccountsTitle', { name: bindingGroup.name }) : ''"
+      :help="bindingGroup ? t('subsiteAdmin.selfOperated.groups.bindAccountsHint', { platform: bindingGroup.platform }) : undefined"
       @close="closeBindAccountsDialog"
     >
-      <div v-if="bindingGroup" class="space-y-4">
-        <UAlert
-          color="info"
-          variant="subtle"
-          icon="i-kubai-info"
-          :description="t('subsiteAdmin.selfOperated.groups.bindAccountsHint', { platform: bindingGroup.platform })"
-        />
+      <div v-if="bindingGroup" class="space-y-3">
         <UAlert
           v-if="selectedLossRiskCount > 0"
           color="warning"
@@ -1028,6 +1041,8 @@ import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import GroupAutoPriorityModal from '@/components/common/GroupAutoPriorityModal.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'

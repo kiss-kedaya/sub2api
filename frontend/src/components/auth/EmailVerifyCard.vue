@@ -45,7 +45,6 @@
         :disabled="isLoading"
         :invalid="Boolean(errors.code)"
         :label="t('auth.verificationCode')"
-        :hint="t('auth.verificationCodeHint')"
         :auto-submit="canAutoSubmitCode"
         autocomplete="one-time-code"
         @complete="onCodeComplete"
@@ -79,19 +78,14 @@
       </VerificationCodeInput>
 
       <!-- Code Status -->
-      <div
+      <p
         v-if="codeSent"
-        class="rounded-xl border border-success/25 bg-success/10 p-4"
+        role="status"
+        class="flex items-center justify-center gap-1.5 text-xs text-success"
       >
-        <div class="flex items-start gap-3">
-          <div class="shrink-0">
-            <UIcon name="i-kubai-circle-check" class="size-5 text-success" aria-hidden="true" />
-          </div>
-          <p class="text-sm text-success">
-            {{ t('auth.codeSentSuccess') }}
-          </p>
-        </div>
-      </div>
+        <UIcon name="i-kubai-circle-check" class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{{ t('auth.codeSentSuccess') }}</span>
+      </p>
 
       <!-- Turnstile Widget for Resend -->
       <div v-if="actionCaptchaEnabled || (turnstileEnabled && showResendTurnstile)">

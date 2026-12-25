@@ -51,13 +51,18 @@
           </UFormField>
 
           <div class="space-y-2.5">
-            <UCheckbox
-              v-model="form.restrict_models"
-              data-testid="channel-restrict-models-checkbox"
-              :label="t('admin.channels.form.restrictModels', 'Restrict Models')"
-              :description="t('admin.channels.form.restrictModelsHint', 'When enabled, only models in the pricing list are allowed. Others will be rejected.')"
-              :ui="{ description: 'text-xs' }"
-            />
+            <div class="flex items-center gap-1">
+              <UCheckbox
+                v-model="form.restrict_models"
+                data-testid="channel-restrict-models-checkbox"
+                :label="t('admin.channels.form.restrictModels', 'Restrict Models')"
+              />
+              <HelpTooltip
+                trigger="auto"
+                :content="t('admin.channels.form.restrictModelsHint', 'When enabled, only models in the pricing list are allowed. Others will be rejected.')"
+                :aria-label="t('admin.channels.form.restrictModels', 'Restrict Models')"
+              />
+            </div>
 
             <div
               v-if="showRestrictModelsWarning"
@@ -105,22 +110,25 @@
             </div>
           </div>
 
-          <UCheckbox
-            v-if="allowPlatformFeatureToggles"
-            v-model="form.expose_response_model"
-            data-testid="channel-expose-response-model"
-            :label="t('admin.channels.form.exposeResponseModel', 'Show Actual Model to Users')"
-            :description="t('admin.channels.form.exposeResponseModelHint')"
-            :ui="{ description: 'text-xs' }"
-          />
+          <div v-if="allowPlatformFeatureToggles" class="flex items-center gap-1">
+            <UCheckbox
+              v-model="form.expose_response_model"
+              data-testid="channel-expose-response-model"
+              :label="t('admin.channels.form.exposeResponseModel', 'Show Actual Model to Users')"
+            />
+            <HelpTooltip
+              trigger="auto"
+              :content="t('admin.channels.form.exposeResponseModelHint')"
+              :aria-label="t('admin.channels.form.exposeResponseModel', 'Show Actual Model to Users')"
+            />
+          </div>
 
-          <UFormField
+          <HintFormField
             :label="t('admin.channels.form.billingModelSource', 'Billing Basis')"
-            :description="t('admin.channels.form.billingModelSourceHint', 'Controls which model name is used for pricing lookup')"
-            :ui="{ description: 'text-xs' }"
+            :hint="t('admin.channels.form.billingModelSourceHint', 'Controls which model name is used for pricing lookup')"
           >
             <Select v-model="form.billing_model_source" :options="billingModelSourceOptions" />
-          </UFormField>
+          </HintFormField>
 
           <UFormField :label="t('admin.channels.form.platformConfig')">
             <div class="flex flex-wrap gap-x-5 gap-y-2.5 pt-1">
@@ -145,18 +153,14 @@
             class="space-y-3 rounded-xl border border-default bg-elevated/40 p-4"
             data-testid="channel-domestic-defaults-card"
           >
-            <div class="space-y-0.5">
-              <h4 class="text-sm font-medium text-highlighted">
-                {{ t('admin.channels.form.domesticDefaultsTitle') }}
-              </h4>
-              <p class="text-xs text-muted">
-                {{ t('admin.channels.form.domesticDefaultsDesc') }}
-              </p>
-            </div>
+            <h4 class="inline-flex items-center text-sm font-medium text-highlighted">
+              <span>{{ t('admin.channels.form.domesticDefaultsTitle') }}</span>
+              <HelpTooltip trigger="auto" :content="t('admin.channels.form.domesticDefaultsDesc')" :aria-label="t('admin.channels.form.domesticDefaultsTitle')" />
+            </h4>
 
-            <UFormField
+            <HintFormField
               :label="t('admin.channels.form.domesticDefaultPricingEnabled')"
-              :description="t('admin.channels.form.domesticDefaultPricingEnabledHint')"
+              :hint="t('admin.channels.form.domesticDefaultPricingEnabledHint')"
               orientation="horizontal"
               :ui="toggleFieldUi"
             >
@@ -165,11 +169,11 @@
                 data-testid="channel-domestic-default-pricing-toggle"
                 @update:model-value="onDomesticDefaultPricingToggle"
               />
-            </UFormField>
+            </HintFormField>
 
-            <UFormField
+            <HintFormField
               :label="t('admin.channels.form.domesticOfficialPeakEnabled')"
-              :description="t('admin.channels.form.domesticOfficialPeakEnabledHint')"
+              :hint="t('admin.channels.form.domesticOfficialPeakEnabledHint')"
               orientation="horizontal"
               :ui="toggleFieldUi"
             >
@@ -178,13 +182,12 @@
                 data-testid="channel-domestic-official-peak-toggle"
                 @update:model-value="onDomesticOfficialPeakToggle"
               />
-            </UFormField>
+            </HintFormField>
 
-            <UFormField
+            <HintFormField
               v-if="showDomesticExchangeRateInput"
               :label="t('admin.channels.form.domesticCnyExchangeRate')"
-              :description="domesticCnyExchangeRateHint"
-              :ui="{ description: 'text-xs' }"
+              :hint="domesticCnyExchangeRateHint"
               class="max-w-sm"
             >
               <UInput
@@ -198,7 +201,7 @@
                 @update:model-value="domesticRateTouched = true"
                 @input="domesticRateTouched = true"
               />
-            </UFormField>
+            </HintFormField>
           </div>
 
           <!-- Auto-sync new models discovered in bound groups into channel pricing (opt-in) -->
@@ -206,9 +209,9 @@
             class="rounded-xl border border-default bg-elevated/40 p-4"
             data-testid="channel-auto-sync-pricing-card"
           >
-            <UFormField
+            <HintFormField
               :label="t('admin.channels.form.autoSyncGroupModelsPricing')"
-              :description="t('admin.channels.form.autoSyncGroupModelsPricingHint')"
+              :hint="t('admin.channels.form.autoSyncGroupModelsPricingHint')"
               orientation="horizontal"
               :ui="toggleFieldUi"
             >
@@ -216,21 +219,21 @@
                 v-model="form.auto_sync_group_models_pricing"
                 data-testid="channel-auto-sync-group-models-pricing-toggle"
               />
-            </UFormField>
+            </HintFormField>
           </div>
 
           <template v-if="allowAccountStatsRules">
             <USeparator />
 
             <!-- Apply Pricing to Account Stats (toggle only in basic settings) -->
-            <UFormField
+            <HintFormField
               :label="t('admin.channels.form.applyPricingToAccountStats')"
-              :description="t('admin.channels.form.applyPricingToAccountStatsDesc')"
+              :hint="t('admin.channels.form.applyPricingToAccountStatsDesc')"
               orientation="horizontal"
               :ui="toggleFieldUi"
             >
               <USwitch v-model="form.apply_pricing_to_account_stats" />
-            </UFormField>
+            </HintFormField>
           </template>
         </div>
 
@@ -281,37 +284,37 @@
 
           <template v-if="allowPlatformFeatureToggles">
             <!-- Web Search Emulation (Anthropic only, hidden when global disabled) -->
-            <UFormField
+            <HintFormField
               v-if="section.platform === 'anthropic' && webSearchGlobalEnabled"
               :label="t('admin.channels.form.webSearchEmulation')"
-              :description="t('admin.channels.form.webSearchEmulationHint')"
+              :hint="t('admin.channels.form.webSearchEmulationHint')"
               orientation="horizontal"
-              :ui="{ ...toggleFieldUi, description: 'text-xs text-error' }"
+              :ui="toggleFieldUi"
             >
               <USwitch v-model="section.web_search_emulation" />
-            </UFormField>
+            </HintFormField>
 
             <!-- Codex Image Generation Bridge (OpenAI only) -->
-            <UFormField
+            <HintFormField
               v-if="section.platform === 'openai'"
               :label="t('admin.channels.form.codexImageGenerationBridge')"
-              :description="t('admin.channels.form.codexImageGenerationBridgeHint')"
+              :hint="t('admin.channels.form.codexImageGenerationBridgeHint')"
               orientation="horizontal"
-              :ui="{ ...toggleFieldUi, description: 'text-xs text-warning' }"
+              :ui="toggleFieldUi"
             >
               <USwitch v-model="section.codex_image_generation_bridge" />
-            </UFormField>
+            </HintFormField>
 
             <!-- Bedrock CC Compatibility (Anthropic only) -->
-            <UFormField
+            <HintFormField
               v-if="section.platform === 'anthropic'"
               :label="t('admin.channels.form.bedrockCCCompat')"
-              :description="t('admin.channels.form.bedrockCCCompatHint')"
+              :hint="t('admin.channels.form.bedrockCCCompatHint')"
               orientation="horizontal"
-              :ui="{ ...toggleFieldUi, description: 'text-xs text-warning' }"
+              :ui="toggleFieldUi"
             >
               <USwitch v-model="section.bedrock_cc_compat" />
-            </UFormField>
+            </HintFormField>
           </template>
 
           <USeparator />
@@ -617,9 +620,9 @@
                   </p>
                 </UFormField>
 
-                <UFormField
+                <HintFormField
                   :label="t('admin.channels.form.ruleAccounts')"
-                  :help="t('admin.channels.form.ruleAccountsHint')"
+                  :hint="t('admin.channels.form.ruleAccountsHint')"
                   size="sm"
                   :ui="ruleFieldUi"
                 >
@@ -686,7 +689,7 @@
                       </div>
                     </Teleport>
                   </div>
-                </UFormField>
+                </HintFormField>
 
                 <div class="space-y-2">
                   <div class="flex items-center justify-between">
@@ -763,6 +766,8 @@ import type {
 } from '@/api/admin/channels'
 import type { GroupPlatform } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import PricingEntryCard from '@/components/admin/channel/PricingEntryCard.vue'

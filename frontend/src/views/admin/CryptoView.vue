@@ -58,7 +58,6 @@
       </UCollapsible>
 
       <div v-if="routed && section === 'overview'" class="flex flex-col gap-3">
-        <p class="text-sm text-muted">{{ t('admin.crypto.overviewHint') }}</p>
         <UPageGrid class="gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <UPageCard v-for="entry in overviewEntries" :key="entry.section" :icon="entry.icon" :title="entry.label" :to="sectionTo(entry.section)" variant="subtle" :ui="{ leading: 'icon-orb-primary' }" />
         </UPageGrid>
@@ -124,7 +123,6 @@
               <UPageCard
                 class="crypto-view__save-bar"
                 :title="t('admin.crypto.saveTitle')"
-                :description="t('admin.crypto.saveHint')"
                 variant="naked"
                 orientation="horizontal"
               >
@@ -185,11 +183,11 @@
                     </div>
                   </div>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.enabled')" :description="t('admin.crypto.enabledHint')" class="flex items-center justify-between gap-4">
+                  <HintFormField :label="t('admin.crypto.enabled')" :hint="t('admin.crypto.enabledHint')" class="flex items-center justify-between gap-4">
                     <Toggle :model-value="config.enabled" @update:model-value="confirmChannelToggle" />
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.chains')" :description="t('admin.crypto.chainsHint')">
+                  <HintFormField :label="t('admin.crypto.chains')" :hint="t('admin.crypto.chainsHint')">
                     <UCheckboxGroup
                       :model-value="config.chains"
                       :items="chainItems"
@@ -197,7 +195,7 @@
                       :ui="{ fieldset: 'grid grid-cols-1 gap-3 sm:grid-cols-2' }"
                       @update:model-value="setChains"
                     />
-                  </UFormField>
+                  </HintFormField>
                 </div>
               </CryptoConfigSection>
 
@@ -232,9 +230,10 @@
                 toggle-test-id="crypto-section-credit-rate-toggle"
               >
                 <div class="min-w-0 max-w-full space-y-4">
-                  <UFormField
+                  <HintFormField
                     :label="t('admin.crypto.creditRateMode')"
-                    :description="t('admin.crypto.creditRateModeHint')"
+                    :hint="t('admin.crypto.creditRateModeHint')"
+                    hint-width-class="w-72"
                     class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
                     :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
                   >
@@ -247,12 +246,12 @@
                       :aria-label="t('admin.crypto.creditRateMode')"
                       @update:model-value="onCreditRateModeChange"
                     />
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
-                  <UFormField
+                  <HintFormField
                     v-if="(config.credit_rate_mode ?? 'custom') !== 'okx_c2c'"
                     :label="t('admin.crypto.creditMultiplier')"
-                    :description="t('admin.crypto.creditMultiplierHint')"
+                    :hint="t('admin.crypto.creditMultiplierHint')"
                     :error="creditMultiplierError || false"
                     class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
                     :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-40 sm:shrink-0' }"
@@ -267,11 +266,12 @@
                       placeholder="6.7"
                       class="w-full sm:w-40"
                     />
-                  </UFormField>
+                  </HintFormField>
                   <template v-else>
-                    <UFormField
+                    <HintFormField
                       :label="t('admin.crypto.binanceC2cPriceUrl')"
-                      :description="t('admin.crypto.binanceC2cPriceUrlHint')"
+                      :hint="t('admin.crypto.binanceC2cPriceUrlHint')"
+                      hint-width-class="w-72"
                       class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
                       :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
                     >
@@ -282,11 +282,12 @@
                         placeholder="https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
                         class="w-full min-w-0 max-w-full"
                       />
-                    </UFormField>
+                    </HintFormField>
                     <USeparator />
-                    <UFormField
+                    <HintFormField
                       :label="t('admin.crypto.okxC2cPriceUrl')"
-                      :description="t('admin.crypto.okxC2cPriceUrlHint')"
+                      :hint="t('admin.crypto.okxC2cPriceUrlHint')"
+                      hint-width-class="w-72"
                       class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
                       :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
                     >
@@ -297,12 +298,13 @@
                         placeholder="https://www.okx.com/v3/c2c/tradingOrders/books?quoteCurrency=cny&baseCurrency=usdt&side=buy"
                         class="w-full min-w-0 max-w-full"
                       />
-                    </UFormField>
+                    </HintFormField>
                   </template>
                   <USeparator />
-                  <UFormField
+                  <HintFormField
                     :label="t('admin.crypto.creditBonusPercent')"
-                    :description="t('admin.crypto.creditBonusPercentHint')"
+                    :hint="t('admin.crypto.creditBonusPercentHint')"
+                    hint-width-class="w-72"
                     :error="creditBonusPercentError || false"
                     class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
                     :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
@@ -341,7 +343,7 @@
                         </button>
                       </div>
                     </div>
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
                   <div
                     class="min-w-0 max-w-full rounded-xl border border-default bg-elevated/40 p-4 space-y-3"
@@ -470,17 +472,18 @@
                     </template>
                   </div>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.creditMin')" :description="t('admin.crypto.creditMinHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                  <HintFormField :label="t('admin.crypto.creditMin')" :hint="t('admin.crypto.creditMinHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
                     <UInput v-model.number="config.credit_min_amount" data-testid="crypto-credit-min" type="number" step="0.001" min="0" class="w-40" />
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.creditMax')" :description="t('admin.crypto.creditMaxHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                  <HintFormField :label="t('admin.crypto.creditMax')" :hint="t('admin.crypto.creditMaxHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
                     <UInput v-model.number="config.credit_max_amount" data-testid="crypto-credit-max" type="number" step="1" min="0" class="w-40" />
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
-                  <UFormField
+                  <HintFormField
                     :label="t('admin.crypto.nativePriceUrl')"
-                    :description="t('admin.crypto.nativePriceUrlHint')"
+                    :hint="t('admin.crypto.nativePriceUrlHint')"
+                    hint-width-class="w-72"
                     class="flex max-sm:flex-col justify-between items-start gap-4 min-w-0 max-w-full"
                     :ui="{ root: 'min-w-0 max-w-full', wrapper: 'min-w-0 max-w-full', container: 'w-full min-w-0 max-w-full sm:w-80 sm:shrink-0' }"
                   >
@@ -491,7 +494,7 @@
                       placeholder="https://api.binance.com/api/v3/ticker/price"
                       class="w-full min-w-0 max-w-full"
                     />
-                  </UFormField>
+                  </HintFormField>
                 </div>
               </CryptoConfigSection>
 
@@ -506,12 +509,12 @@
                 toggle-test-id="crypto-section-wallet-toggle"
               >
                 <div class="space-y-4">
-                  <UFormField :label="t('admin.crypto.walletStatusLabel')" :description="t('admin.crypto.walletManagedHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
+                  <HintFormField :label="t('admin.crypto.walletStatusLabel')" :hint="t('admin.crypto.walletManagedHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
                     <div class="crypto-view__lockstate flex items-center gap-2">
                       <UBadge :color="walletReady ? 'success' : walletCanDerive ? 'warning' : 'error'" variant="subtle">{{ t(walletStateLabel) }}</UBadge>
                       <UButton color="neutral" variant="outline" size="sm" :disabled="loadingWallet" @click="loadWalletStatus">{{ t('common.refresh') }}</UButton>
                     </div>
-                  </UFormField>
+                  </HintFormField>
                   <UAlert v-if="walletCanDerive && !walletReady" role="status" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.walletNotReady')" />
                   <template v-if="!walletConfigured">
                     <USeparator />
@@ -527,12 +530,12 @@
                       </ol>
                     </div>
                     <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.walletInitWarning')" />
-                    <UFormField :label="t('admin.crypto.depositMnemonic')" :description="t('admin.crypto.depositMnemonicImpact')">
+                    <HintFormField :label="t('admin.crypto.depositMnemonic')" :hint="t('admin.crypto.depositMnemonicImpact')">
                       <UInput id="crypto-deposit-mnemonic" v-model="depositMnemonic" type="password" autocomplete="off" spellcheck="false" class="mt-2 w-full" />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.hotMnemonic')" :description="t('admin.crypto.hotMnemonicScope')">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.hotMnemonic')" :hint="t('admin.crypto.hotMnemonicScope')">
                       <UInput id="crypto-initial-hot-mnemonic" v-model="initialHotMnemonic" type="password" autocomplete="off" spellcheck="false" class="mt-2 w-full" />
-                    </UFormField>
+                    </HintFormField>
                     <div class="flex justify-end">
                       <UButton :loading="initializing" :disabled="initializing || !depositMnemonic.trim() || !initialHotMnemonic.trim()" @click="submitInitialize">
                         {{ initializing ? t('common.saving') : t('admin.crypto.walletInitializeAction') }}
@@ -540,12 +543,12 @@
                     </div>
                   </template>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.walletToolsLabel')" :description="t('admin.crypto.walletToolsHint')" class="crypto-view__wallet-actions flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
+                  <HintFormField :label="t('admin.crypto.walletToolsLabel')" :hint="t('admin.crypto.walletToolsHint')" class="crypto-view__wallet-actions flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'shrink-0' }">
                     <div class="flex flex-wrap gap-2 sm:justify-end">
                       <UButton color="neutral" variant="outline" size="sm" data-testid="crypto-mnemonics-open" :disabled="!walletCanDerive" @click="mnemonicsDialogOpen = true">{{ t('admin.crypto.mnemonicsExportAction') }}</UButton>
                       <UButton color="neutral" variant="outline" size="sm" data-testid="crypto-hot-import-open" :disabled="!walletCanDerive" @click="openWalletDialog()">{{ t('admin.crypto.hotImportAction') }}</UButton>
                     </div>
-                  </UFormField>
+                  </HintFormField>
                 </div>
               </CryptoConfigSection>
 
@@ -563,7 +566,6 @@
                 <div class="space-y-4">
                   <div v-if="!rpcUnlocked" class="crypto-view__rpc-overview flex max-sm:flex-col justify-between items-start gap-4">
                     <div class="min-w-0 space-y-2">
-                      <p class="text-sm text-muted">{{ t('admin.crypto.rpcHiddenHint') }}</p>
                       <div class="flex flex-wrap gap-1.5">
                         <UBadge
                           v-for="chain in allRpcChains"
@@ -634,7 +636,7 @@
                 <div class="space-y-4">
                   <CryptoGasWalletPanel class="crypto-view__gas-funding" :available="walletCanDerive" :chains="loadedSnapshot?.chains ?? []" :revision="gasWalletRevision" />
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.autoGasOnDeposit')" :description="t('admin.crypto.autoGasOnDepositHint')" class="flex items-center justify-between gap-4">
+                  <HintFormField :label="t('admin.crypto.autoGasOnDeposit')" :hint="t('admin.crypto.autoGasOnDepositHint')" class="flex items-center justify-between gap-4">
                     <USwitch
                       :model-value="config.auto_gas_on_deposit ?? true"
                       data-testid="crypto-auto-gas-on-deposit"
@@ -642,7 +644,7 @@
                       :ui="{ base: 'cursor-pointer' }"
                       @update:model-value="setAutoGasOnDeposit"
                     />
-                  </UFormField>
+                  </HintFormField>
                 </div>
               </CryptoConfigSection>
 
@@ -657,16 +659,19 @@
                 toggle-test-id="crypto-section-sweep-toggle"
               >
                 <div class="space-y-4">
-                  <UFormField :label="t('admin.crypto.globalThreshold')" :description="t('admin.crypto.globalThresholdHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                  <HintFormField :label="t('admin.crypto.globalThreshold')" :hint="t('admin.crypto.globalThresholdHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
                     <UInput v-model.number="config.sweep_global_threshold" data-testid="crypto-sweep-threshold" type="number" step="1" class="w-40" />
-                  </UFormField>
+                  </HintFormField>
                   <template v-for="chain in config.chains" :key="`scan-limits-${chain}`">
                     <USeparator />
                     <div class="crypto-view__network-limits grid gap-4 sm:grid-cols-2">
                       <UFormField :label="`${chain} · ${t('admin.crypto.sweepMinPerAddress')}`">
                         <UInput v-model.number="config.sweep_min_per_address[chain]" :data-testid="`crypto-sweep-min-${chain}`" type="number" min="0" step="0.001" class="mt-1 w-full" />
                       </UFormField>
-                      <UFormField :label="`${chain} · ${t('admin.crypto.confirmations')}`">
+                      <HintFormField
+                        :label="`${chain} · ${t('admin.crypto.confirmations')}`"
+                        :hint="chain === 'solana' ? t('admin.crypto.solanaConfirmationsHint') : undefined"
+                      >
                         <UInput
                           v-model.number="config.confirmations[chain]"
                           :data-testid="`crypto-confirmations-${chain}`"
@@ -677,9 +682,8 @@
                           :placeholder="confirmationsPlaceholder(chain)"
                           class="mt-1 w-full"
                         />
-                        <p v-if="chain === 'solana'" class="mt-1 text-xs text-muted">{{ t('admin.crypto.solanaConfirmationsHint') }}</p>
-                      </UFormField>
-                      <UFormField v-if="chain !== 'solana'" :label="`${chain} · ${t('admin.crypto.gasTopup')}`">
+                      </HintFormField>
+                      <HintFormField v-if="chain !== 'solana'" :label="`${chain} · ${t('admin.crypto.gasTopup')}`" :hint="t('admin.crypto.gasTopupHint')">
                         <UInput
                           v-model.number="config.gas_topup[chain]"
                           :data-testid="`crypto-gas-topup-${chain}`"
@@ -689,21 +693,20 @@
                           :placeholder="gasTopupPlaceholder(chain)"
                           class="mt-1 w-full"
                         />
-                        <p class="mt-1 text-xs text-muted">{{ t('admin.crypto.gasTopupHint') }}</p>
-                      </UFormField>
+                      </HintFormField>
                       <UFormField v-if="chain !== 'solana'" :label="`${chain} · ${t('admin.crypto.scanRange')}`">
                         <UInput v-model.number="config.scan_range[chain]" :data-testid="`crypto-scan-range-${chain}`" type="number" min="1" step="1" class="mt-1 w-full" />
                       </UFormField>
-                      <UFormField :label="`${chain} · ${t('admin.crypto.scanConcurrency')}`">
+                      <HintFormField :label="`${chain} · ${t('admin.crypto.scanConcurrency')}`" :hint="t('admin.crypto.scanConcurrencyHint')">
                         <UInput v-model.number="config.scan_concurrency[chain]" :data-testid="`crypto-scan-concurrency-${chain}`" type="number" min="0" max="64" step="1" placeholder="0" class="mt-1 w-full" />
-                        <p class="mt-1 text-xs text-muted">{{ t('admin.crypto.scanConcurrencyHint') }}</p>
-                      </UFormField>
+                      </HintFormField>
                     </div>
                   </template>
                   <USeparator />
-                  <UFormField
+                  <HintFormField
                     :label="t('admin.crypto.hotWalletEvm')"
-                    :description="t('admin.crypto.sweepDestinationHint')"
+                    :hint="`${t('admin.crypto.sweepDestinationHint')} ${t('admin.crypto.hotIndexHint')}`"
+                    hint-width-class="w-72"
                     :error="config.hot_wallet_evm.trim() ? false : t('admin.crypto.hotWalletMissing')"
                     class="flex max-sm:flex-col justify-between items-start gap-4"
                     :ui="{ container: 'w-full sm:max-w-sm' }"
@@ -722,12 +725,12 @@
                       </UButton>
                       <span v-if="hotAddressNote" class="text-xs text-muted">{{ hotAddressNote }}</span>
                     </div>
-                    <p class="mt-2 text-xs text-muted">{{ t('admin.crypto.hotIndexHint') }}</p>
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
-                  <UFormField
+                  <HintFormField
                     :label="t('admin.crypto.hotWalletSolana')"
-                    :description="t('admin.crypto.hotWalletSolanaHint')"
+                    :hint="`${t('admin.crypto.hotWalletSolanaHint')} ${t('admin.crypto.hotWalletSolanaFeeHint')}`"
+                    hint-width-class="w-72"
                     :error="hotWalletSolanaError || false"
                     class="flex max-sm:flex-col justify-between items-start gap-4"
                     :ui="{ container: 'w-full sm:max-w-sm' }"
@@ -741,14 +744,13 @@
                       class="w-full"
                       :ui="{ base: 'font-mono text-xs' }"
                     />
-                    <p class="mt-2 text-xs text-muted">{{ t('admin.crypto.hotWalletSolanaFeeHint') }}</p>
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.sweepAuto')" :description="t('admin.crypto.sweepAutoHint')" class="flex items-center justify-between gap-4">
+                  <HintFormField :label="t('admin.crypto.sweepAuto')" :hint="t('admin.crypto.sweepAutoHint')" class="flex items-center justify-between gap-4">
                     <Toggle :model-value="config.sweep_auto" @update:model-value="confirmSweepAutoToggle" />
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.sweepConcurrency')" :description="t('admin.crypto.sweepConcurrencyHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
+                  <HintFormField :label="t('admin.crypto.sweepConcurrency')" :hint="t('admin.crypto.sweepConcurrencyHint')" class="flex max-sm:flex-col justify-between items-start gap-4">
                     <UInput
                       v-model.number="config.sweep_concurrency"
                       data-testid="crypto-sweep-concurrency"
@@ -760,7 +762,7 @@
                       class="w-40"
                       @blur="clampSweepConcurrencyInput"
                     />
-                  </UFormField>
+                  </HintFormField>
                 </div>
               </CryptoConfigSection>
 
@@ -775,10 +777,8 @@
                 toggle-test-id="crypto-scan-tuning-toggle"
               >
                 <div class="space-y-4">
-                  <p class="text-xs text-muted">{{ t('admin.crypto.scanTuning.description') }}</p>
-                  <USeparator />
                   <div class="grid gap-4 sm:grid-cols-2">
-                    <UFormField :label="t('admin.crypto.scanTuning.scanIntervalSeconds')" :description="t('admin.crypto.scanTuning.scanIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    <HintFormField :label="t('admin.crypto.scanTuning.scanIntervalSeconds')" :hint="t('admin.crypto.scanTuning.scanIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.scan_interval_seconds"
                         data-testid="crypto-scan-interval-seconds"
@@ -790,8 +790,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('scan_interval_seconds')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.getLogsAddressBatchSize')" :description="t('admin.crypto.scanTuning.getLogsAddressBatchSizeHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.getLogsAddressBatchSize')" :hint="t('admin.crypto.scanTuning.getLogsAddressBatchSizeHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.get_logs_address_batch_size"
                         data-testid="crypto-get-logs-address-batch-size"
@@ -803,13 +803,15 @@
                         class="w-full"
                         @blur="clampScanTuningField('get_logs_address_batch_size')"
                       />
-                    </UFormField>
+                    </HintFormField>
                   </div>
                   <template v-if="config.chains.length && config.scan_interval_by_chain">
                     <USeparator />
                     <div class="space-y-2">
-                      <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.scanTuning.scanIntervalByChain') }}</p>
-                      <p class="text-xs text-muted">{{ t('admin.crypto.scanTuning.scanIntervalByChainHint') }}</p>
+                      <p class="inline-flex items-center text-sm font-medium text-highlighted">
+                        <span>{{ t('admin.crypto.scanTuning.scanIntervalByChain') }}</span>
+                        <HelpTooltip trigger="auto" :content="t('admin.crypto.scanTuning.scanIntervalByChainHint')" :aria-label="t('admin.crypto.scanTuning.scanIntervalByChain')" />
+                      </p>
                       <div class="grid gap-3 pt-1 sm:grid-cols-2">
                         <UFormField v-for="chain in config.chains" :key="`scan-interval-${chain}`" :label="`${chain}`">
                           <UInput
@@ -828,7 +830,7 @@
                     </div>
                   </template>
                   <USeparator />
-                  <UFormField :label="t('admin.crypto.scanTuning.observeHeadEnabled')" :description="t('admin.crypto.scanTuning.observeHeadEnabledHint')" class="flex items-center justify-between gap-4">
+                  <HintFormField :label="t('admin.crypto.scanTuning.observeHeadEnabled')" :hint="t('admin.crypto.scanTuning.observeHeadEnabledHint')" class="flex items-center justify-between gap-4">
                     <USwitch
                       :model-value="config.observe_head_enabled ?? true"
                       data-testid="crypto-observe-head-enabled"
@@ -836,8 +838,8 @@
                       :ui="{ base: 'cursor-pointer' }"
                       @update:model-value="setObserveHeadEnabled"
                     />
-                  </UFormField>
-                  <UFormField :label="t('admin.crypto.scanTuning.observeHeadIntervalSeconds')" :description="t('admin.crypto.scanTuning.observeHeadIntervalSecondsHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'max-sm:w-full' }">
+                  </HintFormField>
+                  <HintFormField :label="t('admin.crypto.scanTuning.observeHeadIntervalSeconds')" :hint="t('admin.crypto.scanTuning.observeHeadIntervalSecondsHint')" class="flex max-sm:flex-col justify-between items-start gap-4" :ui="{ container: 'max-sm:w-full' }">
                     <UInput
                       v-model.number="config.observe_head_interval_seconds"
                       data-testid="crypto-observe-head-interval-seconds"
@@ -850,10 +852,10 @@
                       class="w-full sm:w-40"
                       @blur="clampScanTuningField('observe_head_interval_seconds')"
                     />
-                  </UFormField>
+                  </HintFormField>
                   <USeparator />
                   <div class="grid gap-4 sm:grid-cols-3">
-                    <UFormField :label="t('admin.crypto.scanTuning.recentReplayIntervalSeconds')" :description="t('admin.crypto.scanTuning.recentReplayIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    <HintFormField :label="t('admin.crypto.scanTuning.recentReplayIntervalSeconds')" :hint="t('admin.crypto.scanTuning.recentReplayIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.recent_replay_interval_seconds"
                         data-testid="crypto-recent-replay-interval-seconds"
@@ -865,8 +867,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('recent_replay_interval_seconds')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.recentReplayWindow')" :description="t('admin.crypto.scanTuning.recentReplayWindowHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.recentReplayWindow')" :hint="t('admin.crypto.scanTuning.recentReplayWindowHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.recent_replay_window"
                         data-testid="crypto-recent-replay-window"
@@ -878,8 +880,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('recent_replay_window')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.recentReplayBatchBlocks')" :description="t('admin.crypto.scanTuning.recentReplayBatchBlocksHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.recentReplayBatchBlocks')" :hint="t('admin.crypto.scanTuning.recentReplayBatchBlocksHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.recent_replay_batch_blocks"
                         data-testid="crypto-recent-replay-batch-blocks"
@@ -891,11 +893,11 @@
                         class="w-full"
                         @blur="clampScanTuningField('recent_replay_batch_blocks')"
                       />
-                    </UFormField>
+                    </HintFormField>
                   </div>
                   <USeparator />
                   <div class="grid gap-4 sm:grid-cols-3">
-                    <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')" :error="creditedRecheckIntervalError" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    <HintFormField :label="t('admin.crypto.scanTuning.creditedRecheckIntervalSeconds')" :hint="t('admin.crypto.scanTuning.creditedRecheckIntervalSecondsHint')" :error="creditedRecheckIntervalError" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.credited_recheck_interval_seconds"
                         data-testid="crypto-credited-recheck-interval-seconds"
@@ -907,8 +909,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('credited_recheck_interval_seconds')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.provisionalRecheckIntervalSeconds')" :description="t('admin.crypto.scanTuning.provisionalRecheckIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.provisionalRecheckIntervalSeconds')" :hint="t('admin.crypto.scanTuning.provisionalRecheckIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.provisional_recheck_interval_seconds"
                         data-testid="crypto-provisional-recheck-interval-seconds"
@@ -920,8 +922,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('provisional_recheck_interval_seconds')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.creditedRecheckWindowMinutes')" :description="t('admin.crypto.scanTuning.creditedRecheckWindowMinutesHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.creditedRecheckWindowMinutes')" :hint="t('admin.crypto.scanTuning.creditedRecheckWindowMinutesHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.credited_recheck_window_minutes"
                         data-testid="crypto-credited-recheck-window-minutes"
@@ -933,11 +935,11 @@
                         class="w-full"
                         @blur="clampScanTuningField('credited_recheck_window_minutes')"
                       />
-                    </UFormField>
+                    </HintFormField>
                   </div>
                   <USeparator />
                   <div class="grid gap-4 sm:grid-cols-2">
-                    <UFormField :label="t('admin.crypto.scanTuning.idleGuardIntervalSeconds')" :description="t('admin.crypto.scanTuning.idleGuardIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    <HintFormField :label="t('admin.crypto.scanTuning.idleGuardIntervalSeconds')" :hint="t('admin.crypto.scanTuning.idleGuardIntervalSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.idle_guard_interval_seconds"
                         data-testid="crypto-idle-guard-interval-seconds"
@@ -949,8 +951,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('idle_guard_interval_seconds')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.chainProofTtlSeconds')" :description="t('admin.crypto.scanTuning.chainProofTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.chainProofTtlSeconds')" :hint="t('admin.crypto.scanTuning.chainProofTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.chain_proof_ttl_seconds"
                         data-testid="crypto-chain-proof-ttl-seconds"
@@ -962,8 +964,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('chain_proof_ttl_seconds')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.nodeStatusTickSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusTickSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.nodeStatusTickSeconds')" :hint="t('admin.crypto.scanTuning.nodeStatusTickSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.node_status_tick_seconds"
                         data-testid="crypto-node-status-tick-seconds"
@@ -975,8 +977,8 @@
                         class="w-full"
                         @blur="clampScanTuningField('node_status_tick_seconds')"
                       />
-                    </UFormField>
-                    <UFormField :label="t('admin.crypto.scanTuning.nodeStatusCacheTtlSeconds')" :description="t('admin.crypto.scanTuning.nodeStatusCacheTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
+                    </HintFormField>
+                    <HintFormField :label="t('admin.crypto.scanTuning.nodeStatusCacheTtlSeconds')" :hint="t('admin.crypto.scanTuning.nodeStatusCacheTtlSecondsHint')" class="flex h-full flex-col justify-between" :ui="{ container: 'mt-auto pt-2' }">
                       <UInput
                         v-model.number="config.node_status_cache_ttl_seconds"
                         data-testid="crypto-node-status-cache-ttl-seconds"
@@ -988,7 +990,7 @@
                         class="w-full"
                         @blur="clampScanTuningField('node_status_cache_ttl_seconds')"
                       />
-                    </UFormField>
+                    </HintFormField>
                   </div>
 
                   <USeparator />
@@ -1235,7 +1237,6 @@
               variant="subtle"
               icon="i-kubai-timer"
               :title="t('admin.crypto.sweepUnlockWindow', { time: signerUnlockLabel })"
-              :description="t('admin.crypto.sweepUnlockFocusHint')"
               data-testid="crypto-sweep-unlock-window"
             />
             <CryptoGasWalletPanel class="crypto-view__gas-funding" :available="walletCanDerive" :chains="loadedSnapshot?.chains ?? []" :revision="gasWalletRevision" />
@@ -1534,6 +1535,8 @@ import PageToolbar from '@/components/layout/PageToolbar.vue'
 import { useSectionRoute } from './sysSectionRoute'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import CryptoSecurityDialog from '@/components/crypto/CryptoSecurityDialog.vue'
 import CryptoDepositConfirmDialog from '@/components/crypto/CryptoDepositConfirmDialog.vue'
 import CryptoGrantStatus from '@/components/crypto/CryptoGrantStatus.vue'

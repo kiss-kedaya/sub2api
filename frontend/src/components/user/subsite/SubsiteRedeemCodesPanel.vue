@@ -5,11 +5,8 @@
     <div class="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-5">
       <!-- Balance Transfer -->
       <div class="surface-card space-y-4 p-4 sm:p-5 lg:col-span-2">
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.transferTitle') }}</h3>
-            <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.finance.transferDescription') }}</p>
-          </div>
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.transferTitle') }}</h3>
           <UButton
             size="xs"
             color="neutral"
@@ -69,10 +66,15 @@
       <!-- Subsite Redeem Codes -->
       <div class="surface-card overflow-hidden lg:col-span-3">
         <div class="space-y-4 border-b border-default p-4 sm:p-5">
-          <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div>
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div class="flex items-center gap-1.5">
               <h3 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.finance.redeemTitle') }}</h3>
-              <p class="mt-1 text-xs leading-5 text-muted">{{ t('subsiteAdmin.finance.redeemDescription') }}</p>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('subsiteAdmin.finance.redeemDescription')"
+                width-class="w-72"
+              />
             </div>
             <UButton
               color="primary"
@@ -211,7 +213,7 @@
       :title="t('subsiteAdmin.finance.createRedeemTitle')"
       @close="createRedeemOpen = false"
     >
-      <form id="create-redeem-form" class="space-y-4" @submit.prevent="handleCreateRedeemCodes">
+      <form id="create-redeem-form" class="space-y-3" @submit.prevent="handleCreateRedeemCodes">
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('subsiteAdmin.finance.redeemValueLabel')" required>
             <UInput v-model.number="redeemForm.value" type="number" inputmode="decimal" min="0.01" step="any" class="w-full" data-testid="redeem-value-input" />
@@ -231,16 +233,19 @@
             <UInput v-model.trim="redeemForm.notes" class="w-full" maxlength="160" />
           </UFormField>
         </div>
-        <UAlert
-          color="primary"
-          variant="subtle"
-          icon="i-kubai-calculator"
-          :title="t('subsiteAdmin.finance.totalDeductionPreview', {
-            total: formatSubsiteUsd((redeemForm.value || 0) * (redeemForm.count || 0)),
-            value: formatSubsiteUsd(redeemForm.value || 0),
-            count: redeemForm.count || 0
-          })"
-        />
+        <div
+          class="flex items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs font-medium text-primary"
+          data-testid="redeem-total-deduction-preview"
+        >
+          <UIcon name="i-kubai-calculator" class="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {{ t('subsiteAdmin.finance.totalDeductionPreview', {
+              total: formatSubsiteUsd((redeemForm.value || 0) * (redeemForm.count || 0)),
+              value: formatSubsiteUsd(redeemForm.value || 0),
+              count: redeemForm.count || 0
+            }) }}
+          </span>
+        </div>
       </form>
       <template #footer>
         <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-end">
@@ -297,6 +302,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'

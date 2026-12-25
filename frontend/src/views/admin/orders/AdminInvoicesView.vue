@@ -227,7 +227,6 @@
     <!-- Approve Confirmation Dialog -->
     <BaseDialog :show="!!approveTarget" :title="t('invoice.admin.approveConfirmTitle')" width="narrow" @close="approveTarget = null">
       <div v-if="approveTarget" class="space-y-3 text-sm">
-        <p class="text-muted">{{ t('invoice.admin.approveConfirmDesc') }}</p>
         <div class="space-y-2 rounded-xl border border-default bg-elevated/60 p-3.5 text-xs">
           <div class="flex justify-between gap-2">
             <span class="text-muted">{{ t('invoice.detail.invoiceNo') }}</span>

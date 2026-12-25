@@ -1,9 +1,12 @@
 <template>
   <section class="card space-y-4 p-6" :aria-label="t('adminAccessKeys.title')">
-    <h2 class="text-lg font-semibold">{{ t('adminAccessKeys.title') }}</h2>
-    <p class="text-sm text-muted">{{ t('adminAccessKeys.authorizationHint') }}</p>
-    <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800 dark:bg-amber-900/20 dark:text-amber-200">{{ t('adminAccessKeys.sharedAccountWarning') }}</p>
-    <p class="rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-900/20 dark:text-sky-200">{{ t('adminAccessKeys.legacyHint') }}</p>
+    <div class="flex items-center">
+      <h2 class="text-lg font-semibold">{{ t('adminAccessKeys.title') }}</h2>
+      <HelpTooltip trigger="auto" side="bottom" width-class="w-72" :aria-label="t('adminAccessKeys.title')">
+        <span class="block">{{ t('adminAccessKeys.sharedAccountWarning') }}</span>
+        <span class="mt-1.5 block text-muted">{{ t('adminAccessKeys.legacyHint') }}</span>
+      </HelpTooltip>
+    </div>
     <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
     <p v-if="notice" role="status" class="text-sm text-emerald-600 dark:text-emerald-400">{{ notice }}</p>
     <div v-if="secret" class="space-y-2 rounded-lg border border-amber-300 bg-amber-50/60 p-4 dark:border-amber-500/40 dark:bg-amber-950/25">
@@ -108,8 +111,14 @@
           </div>
         </div>
         <div v-if="groupPermissions.length" class="space-y-2 rounded border border-amber-300 p-3 dark:border-amber-500/40">
-          <p>{{ t('adminAccessKeys.groupOperations') }}</p>
-          <p class="text-sm text-amber-700 dark:text-amber-300">{{ t('adminAccessKeys.modelAllowlistHint') }}</p>
+          <p class="inline-flex items-center">
+            <span>{{ t('adminAccessKeys.groupOperations') }}</span>
+            <HelpTooltip
+              trigger="auto"
+              :content="t('adminAccessKeys.modelAllowlistHint')"
+              :aria-label="t('adminAccessKeys.groupOperations')"
+            />
+          </p>
           <div class="grid gap-2 sm:grid-cols-2">
             <UCheckbox
               v-for="permission in groupPermissions"
@@ -157,6 +166,7 @@ import * as api from '@/api/admin/adminAccessKeys'
 import type { AccessRule, AdminKey, AdminKeyInput, Permission } from '@/api/admin/adminAccessKeys'
 import { getAllIncludingInactive } from '@/api/admin/groups'
 import { CONCRETE_PLATFORM_OPTIONS } from '@/constants/platforms'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { confirm } from '@/composables/useConfirmation'

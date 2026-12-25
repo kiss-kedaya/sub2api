@@ -2,33 +2,30 @@
   <BaseDialog
     :show="show"
     :title="t('admin.channels.billingDiagnostics.integrityTitle', 'Pricing Integrity Audit')"
+    :help="t('admin.channels.billingDiagnostics.integrityDescription', 'Audits active groups, channels, pricing cards, and account model mappings to surface missing prices, empty cards, and dangling mapping targets before enabling Reject mode.')"
+    help-width-class="w-72"
     width="extra-wide"
     @close="emit('close')"
   >
     <div class="space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="text-sm text-muted">
-          {{ t('admin.channels.billingDiagnostics.integrityDescription', 'Audits active groups, channels, pricing cards, and account model mappings to surface missing prices, empty cards, and dangling mapping targets before enabling Reject mode.') }}
-        </p>
-        <div class="flex items-center gap-2">
-          <Select
-            v-model="selectedPlatform"
-            :options="platformOptions"
-            :searchable="false"
-            class="w-40"
-            data-testid="pricing-integrity-platform-select"
-            @change="loadReport"
-          />
-          <UButton
-            icon="i-kubai-rotate-cw"
-            color="neutral"
-            variant="outline"
-            :loading="loading"
-            :label="t('common.refresh', 'Refresh')"
-            data-testid="pricing-integrity-refresh-btn"
-            @click="loadReport"
-          />
-        </div>
+      <div class="flex flex-wrap items-center justify-end gap-2">
+        <Select
+          v-model="selectedPlatform"
+          :options="platformOptions"
+          :searchable="false"
+          class="w-40"
+          data-testid="pricing-integrity-platform-select"
+          @change="loadReport"
+        />
+        <UButton
+          icon="i-kubai-rotate-cw"
+          color="neutral"
+          variant="outline"
+          :loading="loading"
+          :label="t('common.refresh', 'Refresh')"
+          data-testid="pricing-integrity-refresh-btn"
+          @click="loadReport"
+        />
       </div>
 
       <!-- Degraded Catalog Warning -->

@@ -3,6 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 
 import KeyRotationGateNotice from '../KeyRotationGateNotice.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type { KeyRotationGateStatus } from '@/api/keyRotationGate'
 import zh from '@/i18n/locales/zh'
 import en from '@/i18n/locales/en'
@@ -88,7 +89,7 @@ describe('KeyRotationGateNotice', () => {
     expect(wrapper.get('[data-testid="key-rotation-gate-notice"]').attributes('role')).toBe('alert')
     expect(wrapper.text()).toContain('keyRotationGate.title')
     expect(wrapper.text()).toContain('keyRotationGate.description')
-    expect(wrapper.text()).toContain('keyRotationGate.hint')
+    expect(wrapper.getComponent(HelpTooltip).props('content')).toBe('keyRotationGate.hint')
     // Nuxt UI's link renders the SPA destination as a real anchor href.
     const action = wrapper.get('[data-testid="key-rotation-gate-action"]')
     expect(action.text()).toContain('keyRotationGate.action')

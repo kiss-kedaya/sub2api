@@ -4,6 +4,7 @@ import { AxiosError, AxiosHeaders } from 'axios'
 import USelect from '@nuxt/ui/components/Select.vue'
 import { apiClient } from '@/api/client'
 import ChannelOperationsView from '../ChannelOperationsView.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import * as channels from '@/api/admin/channels'
 import * as ops from '@/api/admin/channelOperations'
 
@@ -85,7 +86,8 @@ describe('channel operations workflow', () => {
   })
   it('shows measured samples, current data scope and allows unassigned account drilldown without losing the channel denominator', async () => {
     const w = mount(ChannelOperationsView); await flushPromises()
-    expect(w.text()).toContain('channelOps.unknown'); expect(w.text()).toContain('123 ms'); expect(w.text()).toContain('channelOps.qualityNote')
+    expect(w.text()).toContain('channelOps.unknown'); expect(w.text()).toContain('123 ms')
+    expect(w.findAllComponents(HelpTooltip).some(c => c.props('content') === 'channelOps.qualityNote')).toBe(true)
     expect(w.text()).toContain('channelOps.degraded'); expect(w.text()).toContain('failure_counted:1/2')
     await button(w, 'Unassigned').trigger('click'); await flushPromises()
     expect(ops.snapshot).toHaveBeenLastCalledWith(expect.objectContaining({ channel_id: 7, upstream_id: -1, dimension: 'account' }), expect.anything())

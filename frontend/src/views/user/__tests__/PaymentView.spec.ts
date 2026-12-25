@@ -6,6 +6,7 @@ import { formatPaymentAmount } from '@/components/payment/currency'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import SubscriptionPlanCard from '@/components/payment/SubscriptionPlanCard.vue'
 import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import en from '@/i18n/locales/en'
 import zh from '@/i18n/locales/zh'
 import type { CheckoutInfoResponse, MethodLimit, SubscriptionPlan } from '@/types/payment'
@@ -774,7 +775,7 @@ describe('PaymentView administrator tab layout', () => {
 
     authState.isAdmin = true
     const adminWrapper = await mountLayout()
-    expect(adminWrapper.get('[data-test="payment-tabs-admin-hint"]').text()).toContain('payment.tabAdmin.dragHint')
+    expect(adminWrapper.get('[data-test="payment-tabs-admin-hint"]').getComponent(HelpTooltip).props('content')).toBe('payment.tabAdmin.dragHint')
     expect(adminWrapper.getComponent(ConsoleTabs).props('reorderable')).toBe(true)
   })
 

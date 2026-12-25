@@ -7,18 +7,12 @@
       <h2 class="text-base font-semibold text-highlighted">
         {{ t('profile.authBindings.title') }}
       </h2>
-      <p class="mt-1 text-sm text-muted">
-        {{ t('profile.authBindings.description') }}
-      </p>
     </div>
 
     <div :class="props.embedded ? 'space-y-4' : 'divide-y divide-default'">
       <div v-if="props.embedded">
         <p class="text-sm font-semibold text-highlighted">
           {{ t('profile.authBindings.title') }}
-        </p>
-        <p class="mt-1 text-sm text-muted">
-          {{ t('profile.authBindings.description') }}
         </p>
       </div>
 

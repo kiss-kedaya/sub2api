@@ -1,12 +1,14 @@
 <template>
   <section class="space-y-4 border-t border-default pt-4">
-    <UCheckbox
-      :model-value="settings.enabled"
-      label="MiniMax-H3"
-      :description="copy.hint"
-      data-testid="h3-enable"
-      @update:model-value="update({ enabled: $event === true })"
-    />
+    <div class="inline-flex items-center">
+      <UCheckbox
+        :model-value="settings.enabled"
+        label="MiniMax-H3"
+        data-testid="h3-enable"
+        @update:model-value="update({ enabled: $event === true })"
+      />
+      <HelpTooltip trigger="auto" width-class="w-72" :content="copy.hint" aria-label="MiniMax-H3" />
+    </div>
     <div v-if="settings.enabled" class="grid gap-4 sm:grid-cols-2">
       <UFormField :label="copy.mode">
         <USelect
@@ -26,9 +28,10 @@
           @update:model-value="update({ seconds: Number($event) })"
         />
       </UFormField>
-      <UFormField
+      <HintFormField
         :label="settings.mode === 'per_second' ? copy.pricePerSecond : copy.pricePerRequest"
-        :help="copy.billing"
+        :hint="copy.billing"
+        hint-width-class="w-72"
         required
         class="sm:col-span-2"
       >
@@ -42,7 +45,7 @@
           data-testid="h3-price"
           @update:model-value="update({ price: $event })"
         />
-      </UFormField>
+      </HintFormField>
     </div>
   </section>
 </template>
@@ -50,6 +53,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import {
   readMiniMaxH3Price,
   writeMiniMaxH3Price,

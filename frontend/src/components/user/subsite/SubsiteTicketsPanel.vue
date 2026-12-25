@@ -49,9 +49,10 @@
             />
           </div>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <UFormField
+            <HintFormField
               :label="t('subsiteAdmin.tickets.settings.minBalanceLabel')"
-              :help="t('subsiteAdmin.tickets.settings.minBalanceHint', { defaultVal: ticketSettingsGlobalMinDisplay })"
+              :hint="t('subsiteAdmin.tickets.settings.minBalanceHint', { defaultVal: ticketSettingsGlobalMinDisplay })"
+              hint-width-class="w-72"
             >
               <UInput
                 v-model="ticketSettingsForm.min_balance"
@@ -65,10 +66,11 @@
                 data-testid="subsite-ticket-min-balance-input"
                 @update:model-value="() => { ticketSettingsDirty = true }"
               />
-            </UFormField>
-            <UFormField
+            </HintFormField>
+            <HintFormField
               :label="t('subsiteAdmin.tickets.settings.dailyLimitLabel')"
-              :help="t('subsiteAdmin.tickets.settings.dailyLimitHint', { defaultVal: ticketSettingsGlobalDailyDisplay })"
+              :hint="t('subsiteAdmin.tickets.settings.dailyLimitHint', { defaultVal: ticketSettingsGlobalDailyDisplay })"
+              hint-width-class="w-72"
             >
               <UInput
                 v-model="ticketSettingsForm.daily_limit"
@@ -82,7 +84,7 @@
                 data-testid="subsite-ticket-daily-limit-input"
                 @update:model-value="() => { ticketSettingsDirty = true }"
               />
-            </UFormField>
+            </HintFormField>
           </div>
           <div class="flex flex-wrap items-center justify-end gap-2">
             <UButton
@@ -487,6 +489,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'

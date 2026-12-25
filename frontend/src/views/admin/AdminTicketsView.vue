@@ -55,14 +55,12 @@
             <span>{{ t('admin.tickets.scopeTabs.subsite') }}</span>
           </button>
         </div>
-        <div class="tickets-scope-hint">
-          <Icon
-            :name="activeScope === 'main' ? 'shield' : 'exclamationTriangle'"
-            size="xs"
-            :class="activeScope === 'main' ? 'text-emerald-500' : 'text-amber-500'"
-          />
-          <span>{{ activeScope === 'main' ? t('admin.tickets.scopeHintMain') : t('admin.tickets.scopeHintSubsite') }}</span>
-        </div>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="activeScope === 'main' ? t('admin.tickets.scopeHintMain') : t('admin.tickets.scopeHintSubsite')"
+          :aria-label="t('tickets.adminTitle')"
+        />
       </div>
     </template>
 
@@ -171,6 +169,7 @@
       <BaseDialog
         :show="proactiveOpen"
         :title="t('tickets.proactiveTitle')"
+        :help="t('tickets.proactiveHint')"
         width="normal"
         :close-on-escape="!proactiveSending"
         :show-close-button="!proactiveSending"
@@ -187,7 +186,6 @@
           @drop="proactiveUpload.onDrop"
         >
           <div v-if="proactiveUpload.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
-          <div class="ticket-create-note"><Icon name="infoCircle" size="sm" />{{ t('tickets.proactiveHint') }}</div>
           <label for="proactive-user">
             {{ t('tickets.proactiveUser') }}
             <input
@@ -290,6 +288,7 @@ import { useAppStore } from '@/stores/app'
 import TicketsView from '@/views/TicketsView.vue'
 import Icon from '@/components/icons/Icon.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import TicketImagePicker from '@/components/tickets/TicketImagePicker.vue'
 import { TICKET_IMAGE_MAX_COUNT } from '@/components/tickets/ticketImages'

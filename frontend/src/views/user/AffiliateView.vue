@@ -103,12 +103,10 @@
             <p class="flex items-center gap-1.5 text-xs font-medium text-muted sm:text-sm">
               <UIcon name="i-kubai-snowflake" class="size-4 shrink-0 text-muted" aria-hidden="true" />
               <span class="min-w-0 break-words">{{ t('affiliate.stats.frozenQuota') }}</span>
+              <HelpTooltip :content="t('affiliate.stats.frozenQuotaHint')" width-class="w-60" />
             </p>
             <p class="mt-2 whitespace-normal break-words text-xl font-semibold tabular-nums text-highlighted sm:text-2xl">
               {{ formatCurrency(detail.aff_frozen_quota) }}
-            </p>
-            <p class="mt-auto pt-1.5 text-xs text-muted">
-              {{ t('affiliate.stats.frozenQuotaHint') }}
             </p>
           </div>
           <div class="surface-card flex min-w-0 flex-col p-4 sm:p-5" data-testid="affiliate-kpi-pending">
@@ -158,13 +156,11 @@
           <div class="surface-card p-5">
             <p class="flex items-center gap-1.5 text-sm text-muted">
               <UIcon name="i-kubai-currency-dollar" class="size-4 text-primary" />
-              {{ t('affiliate.stats.rebateRate') }}
+              <span>{{ t('affiliate.stats.rebateRate') }}</span>
+              <HelpTooltip :content="t('affiliate.stats.rebateRateHint')" width-class="w-60" />
             </p>
             <p class="mt-2 text-2xl font-semibold tabular-nums text-primary">
               {{ formattedRebateRate }}<span class="ml-0.5 text-base font-medium">%</span>
-            </p>
-            <p class="mt-1 text-xs text-dimmed">
-              {{ t('affiliate.stats.rebateRateHint') }}
             </p>
           </div>
           <div class="surface-card p-5">
@@ -207,7 +203,21 @@
           <div class="grid gap-4 md:grid-cols-2">
             <div class="flex min-w-0 flex-col gap-2">
               <div class="flex min-h-5 items-center justify-between gap-2">
-                <p class="text-sm font-medium text-default">{{ t('affiliate.yourCode') }}</p>
+                <div class="flex items-center gap-1.5">
+                  <p class="text-sm font-medium text-default">{{ t('affiliate.yourCode') }}</p>
+                  <HelpTooltip width-class="w-80" :aria-label="t('affiliate.tips.title')">
+                    <div class="space-y-1.5">
+                      <p class="font-medium text-highlighted">{{ t('affiliate.tips.title') }}</p>
+                      <ul class="space-y-1">
+                        <li>1. {{ t('affiliate.tips.line1') }}</li>
+                        <li>2. {{ t('affiliate.tips.line2', { rate: `${formattedRebateRate}%` }) }}</li>
+                        <li>3. {{ t('affiliate.tips.line3') }}</li>
+                        <li v-if="detail.aff_frozen_quota > 0">4. {{ t('affiliate.tips.line4') }}</li>
+                        <li>{{ detail.aff_frozen_quota > 0 ? '5.' : '4.' }} {{ t('affiliate.tips.line5') }}</li>
+                      </ul>
+                    </div>
+                  </HelpTooltip>
+                </div>
               </div>
               <div class="mt-auto flex flex-col items-stretch gap-2 rounded-xl border border-default bg-muted px-3 py-2 sm:flex-row sm:items-center">
                 <code class="min-w-0 wrap-anywhere text-sm font-semibold text-highlighted sm:flex-1 sm:truncate">{{ detail.aff_code }}</code>
@@ -246,27 +256,13 @@
               </div>
             </div>
           </div>
-
-          <UAlert class="mt-5" color="neutral" variant="subtle" icon="i-kubai-info" :title="t('affiliate.tips.title')">
-            <template #description>
-              <ul class="mt-1 space-y-1">
-                <li>1. {{ t('affiliate.tips.line1') }}</li>
-                <li>2. {{ t('affiliate.tips.line2', { rate: `${formattedRebateRate}%` }) }}</li>
-                <li>3. {{ t('affiliate.tips.line3') }}</li>
-                <li v-if="detail.aff_frozen_quota > 0">4. {{ t('affiliate.tips.line4') }}</li>
-                <li>{{ detail.aff_frozen_quota > 0 ? '5.' : '4.' }} {{ t('affiliate.tips.line5') }}</li>
-              </ul>
-            </template>
-          </UAlert>
         </section>
 
         <section class="affiliate-section rounded-lg">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
+            <div class="flex items-center gap-1.5">
               <h2 class="text-base font-semibold text-highlighted">{{ t('affiliate.customCodes.title') }}</h2>
-              <p class="mt-1 text-sm text-muted">
-                {{ t('affiliate.customCodes.description', { max: customCodeQuota.max }) }}
-              </p>
+              <HelpTooltip :content="t('affiliate.customCodes.description', { max: customCodeQuota.max })" width-class="w-72" />
             </div>
             <UBadge color="neutral" variant="subtle" class="shrink-0 self-start tabular-nums sm:self-auto">
               {{ t('affiliate.customCodes.quota', { used: customCodeQuota.used, max: customCodeQuota.max }) }}
@@ -375,9 +371,9 @@
           data-testid="affiliate-wallet-actions"
         >
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div class="min-w-0">
+            <div class="flex min-w-0 items-center gap-1.5">
               <h2 class="text-base font-semibold text-highlighted">{{ t('affiliate.wallet.title') }}</h2>
-              <p class="mt-1 text-sm text-muted">{{ t('affiliate.wallet.description') }}</p>
+              <HelpTooltip :content="t('affiliate.wallet.description')" width-class="w-72" />
             </div>
             <div
               :class="
@@ -430,9 +426,9 @@
 
         <section v-else-if="!isUnifiedWalletMode" class="affiliate-section rounded-lg">
           <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
+            <div class="flex items-center gap-1.5">
               <h2 class="text-base font-semibold text-highlighted">{{ t('affiliate.transfer.title') }}</h2>
-              <p class="mt-1 text-sm text-muted">{{ t('affiliate.transfer.description') }}</p>
+              <HelpTooltip :content="t('affiliate.transfer.description')" width-class="w-72" />
             </div>
             <UButton
               icon="i-kubai-currency-dollar"
@@ -520,10 +516,7 @@
               </UButton>
             </div>
 
-            <div v-if="activeTab === 'records'" class="flex items-center justify-between gap-2 sm:justify-end">
-              <p class="text-xs text-muted sm:hidden">
-                {{ t('affiliate.records.description') }}
-              </p>
+            <div v-if="activeTab === 'records'" class="flex items-center justify-end gap-2">
               <UButton
                 color="neutral"
                 variant="outline"

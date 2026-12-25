@@ -1,7 +1,6 @@
 <!-- Adapted from ranxi2001/sub2api @ 9620d315, licensed under LGPL-3.0-or-later. -->
 <template>
   <section class="space-y-5 p-4 sm:p-6" :aria-label="t('traffic.title')" :aria-busy="loading">
-    <p class="rounded-lg bg-sky-50 p-3 text-sm text-sky-900 dark:bg-sky-950/40 dark:text-sky-200">{{ t('traffic.scope') }}</p>
     <div v-if="admin" class="rounded-lg border p-3 text-sm" :class="healthError || health?.status === 'degraded' ? 'border-red-300 text-red-700 dark:border-red-500/40 dark:text-red-300' : health?.status === 'delayed' ? 'border-amber-300 text-amber-700 dark:border-amber-500/40 dark:text-amber-300' : 'border-default text-muted'" data-testid="traffic-health">
       <template v-if="health">
         <p class="font-medium">{{ t('traffic.nodeHealth') }} · {{ t(`traffic.healthStatuses.${health.status}`) }}</p>
@@ -30,7 +29,16 @@
         @change="applyFilters"
       />
       <div v-else class="w-full sm:w-auto sm:min-w-[220px]">
-        <label for="traffic-key" class="input-label">{{ t('usage.apiKeyFilter') }}</label>
+        <div class="mb-1.5 flex items-center gap-1.5">
+          <label for="traffic-key" class="input-label mb-0">{{ t('usage.apiKeyFilter') }}</label>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            width-class="w-72"
+            :content="t('traffic.keyHistoryHint')"
+            :aria-label="t('usage.apiKeyFilter')"
+          />
+        </div>
         <Select :key="searchResetKey" id="traffic-key" v-model="searchFilters.api_key_id" :options="ownKeyOptions" searchable remote :loading="ownKeyLoading" @click="onOwnKeyOpen" @keydown.down="onOwnKeyOpen" @keydown.up="onOwnKeyOpen" @search="searchOwnKeys" @change="selectOwnKey">
           <template #selected="{ option }">{{ searchFilters.api_key_id ? selectedKeyLabel : option?.label || t('usage.allApiKeys') }}</template>
         </Select>
@@ -40,11 +48,18 @@
       <button class="btn btn-secondary min-h-11 lg:min-h-0" type="button" :disabled="loading" @click="load">{{ t('common.refresh') }}</button>
       <button class="btn btn-secondary min-h-11 lg:min-h-0" type="button" @click="reset">{{ t('common.reset') }}</button>
     </form>
-    <p class="text-xs text-muted">{{ t('traffic.keyHistoryHint') }}</p>
     <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
-      <div class="flex gap-2">
+      <div class="flex items-center gap-2">
         <button class="btn btn-secondary btn-sm min-h-11 lg:min-h-0" type="button" :disabled="loading || !report" @click="shift(-1)">{{ t('traffic.previousPeriod') }}</button>
         <button class="btn btn-secondary btn-sm min-h-11 lg:min-h-0" type="button" :disabled="loading || !report" @click="shift(1)">{{ t('traffic.nextPeriod') }}</button>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          width-class="w-80"
+          data-testid="traffic-scope-help"
+          :content="`${t('traffic.scope')} ${t('traffic.history')}`"
+          :aria-label="t('traffic.title')"
+        />
       </div>
       <span v-if="report" class="tabular-nums text-muted">{{ rangeLabel }} · {{ report.timezone }}</span>
     </div>
@@ -58,10 +73,18 @@
           <p class="mt-2 text-xl font-semibold tabular-nums text-highlighted" :title="card.raw">{{ card.value }}</p>
         </div>
       </div>
-      <p class="text-xs text-muted">{{ summary.recorded_since ? t('traffic.since', { time: displayTime(summary.recorded_since) }) : t('traffic.notRecorded') }} {{ t('traffic.history') }}</p>
+      <p class="text-xs text-muted">{{ summary.recorded_since ? t('traffic.since', { time: displayTime(summary.recorded_since) }) : t('traffic.notRecorded') }}</p>
       <div v-if="summary.requests" class="rounded-xl border border-default p-4">
-        <h3 class="mb-1 text-sm font-medium">{{ t('traffic.trend') }}</h3>
-        <p class="mb-3 text-xs text-muted">{{ t(`traffic.trendScopes.${trendBucket}`) }}</p>
+        <div class="mb-3 flex items-center gap-1.5">
+          <h3 class="text-sm font-medium">{{ t('traffic.trend') }}</h3>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            data-testid="traffic-trend-scope-help"
+            :content="t(`traffic.trendScopes.${trendBucket}`)"
+            :aria-label="t('traffic.trend')"
+          />
+        </div>
         <div class="h-64" role="img" :aria-label="t('traffic.trend')"><Bar :data="chartData" :options="chartOptions" /></div>
       </div>
       <details v-if="summary.requests" class="overflow-x-auto rounded-xl border border-default">
@@ -119,6 +142,7 @@ import UsageFilters from '@/components/usage/TrafficIdentityFilters.vue'
 import trafficZh from '@/i18n/locales/zh/traffic'
 import trafficEn from '@/i18n/locales/en/traffic'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
 import { getTraffic, getTrafficKeys, getTrafficHealth, formatTrafficBytes as bytes, type TrafficPeriod, type TrafficReport, type TrafficKeyOption, type TrafficDeliveryHealth } from '@/api/traffic'
 

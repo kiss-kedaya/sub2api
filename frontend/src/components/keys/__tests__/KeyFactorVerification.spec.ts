@@ -214,9 +214,9 @@ describe('KeyFactorVerification', () => {
     garbage.unmount()
   })
 
-  it('can hide its own description when the dialog header already says it', async () => {
+  it('omits the redundant inline description paragraph regardless of hideDescription', async () => {
     const shown = mountComponent()
-    expect(shown.text()).toContain('Verify your identity once.')
+    expect(shown.text()).not.toContain('Verify your identity once.')
     shown.unmount()
 
     const hidden = mountComponent({ hideDescription: true })

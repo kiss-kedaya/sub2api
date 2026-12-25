@@ -9,8 +9,12 @@
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-center gap-2">
-            <h2 id="crypto-forwarder-title" class="text-base font-semibold text-highlighted">
-              {{ t('admin.crypto.forwarder.title') }}
+            <h2 id="crypto-forwarder-title" class="inline-flex items-center text-base font-semibold text-highlighted">
+              <span>{{ t('admin.crypto.forwarder.title') }}</span>
+              <HelpTooltip trigger="auto" width-class="w-72" :aria-label="t('admin.crypto.forwarder.title')">
+                <span class="block">{{ t('admin.crypto.forwarder.description') }}</span>
+                <span class="mt-1.5 block text-muted">{{ t('admin.crypto.forwarder.legacyNoticeDesc') }}</span>
+              </HelpTooltip>
             </h2>
             <UBadge
               v-if="status"
@@ -40,9 +44,6 @@
               {{ t('admin.crypto.forwarder.retiredHubsBadge', { count: retiredHubsCount }) }}
             </UBadge>
           </div>
-          <p class="mt-1 text-sm leading-relaxed text-muted">
-            {{ t('admin.crypto.forwarder.description') }}
-          </p>
         </div>
 
         <UButton
@@ -174,7 +175,6 @@
           variant="subtle"
           icon="i-kubai-shield-check"
           :title="t('admin.crypto.forwarder.envPinnedBannerTitle')"
-          :description="t('admin.crypto.forwarder.envPinnedBannerDesc')"
           data-testid="forwarder-env-pinned-banner"
         />
 
@@ -320,14 +320,10 @@
         <!-- Per-Chain Hub Status List (7 EVM chains only) -->
         <div class="min-w-0 space-y-2.5" data-testid="forwarder-chains-list">
           <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <div class="min-w-0">
-              <h3 class="text-sm font-semibold text-highlighted">
-                {{ t('admin.crypto.forwarder.chainsTitle') }}
-              </h3>
-              <p class="text-xs text-muted">
-                {{ t('admin.crypto.forwarder.chainsSubtitle') }}
-              </p>
-            </div>
+            <h3 class="inline-flex min-w-0 items-center text-sm font-semibold text-highlighted">
+              <span>{{ t('admin.crypto.forwarder.chainsTitle') }}</span>
+              <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.forwarder.chainsSubtitle')" :aria-label="t('admin.crypto.forwarder.chainsTitle')" />
+            </h3>
             <span
               class="text-xs tabular-nums text-muted"
               data-testid="forwarder-address-counts"
@@ -754,16 +750,6 @@
           </div>
         </div>
 
-        <!-- Legacy HD EOA Compatibility Notice -->
-        <UAlert
-          color="info"
-          variant="subtle"
-          icon="i-kubai-info"
-          :title="t('admin.crypto.forwarder.legacyNoticeTitle')"
-          :description="t('admin.crypto.forwarder.legacyNoticeDesc')"
-          data-testid="forwarder-legacy-notice"
-        />
-
         <!-- Optional Configuration Editor (public addresses/hash ONLY, ZERO private keys) -->
         <USeparator />
 
@@ -788,26 +774,13 @@
                 data-testid="forwarder-config-form"
                 @submit.prevent="requestSaveConfig"
               >
-                <div>
-                  <h3 class="text-sm font-semibold text-highlighted">
-                    {{ t('admin.crypto.forwarder.configSectionTitle') }}
-                  </h3>
-                  <p class="mt-0.5 text-xs leading-relaxed text-muted">
-                    {{ t('admin.crypto.forwarder.configSectionHint') }}
-                  </p>
-                </div>
+                <h3 class="inline-flex items-center text-sm font-semibold text-highlighted">
+                  <span>{{ t('admin.crypto.forwarder.configSectionTitle') }}</span>
+                  <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.forwarder.configSectionHint')" :aria-label="t('admin.crypto.forwarder.configSectionTitle')" />
+                </h3>
 
                 <UAlert
-                  v-if="isEnvPinned"
-                  color="info"
-                  variant="subtle"
-                  icon="i-kubai-lock"
-                  :description="t('admin.crypto.forwarder.configEnvPinnedNote')"
-                  data-testid="forwarder-config-env-pinned-note"
-                />
-
-                <UAlert
-                  v-else-if="persistedDestinationLocked"
+                  v-if="!isEnvPinned && persistedDestinationLocked"
                   color="warning"
                   variant="subtle"
                   icon="i-kubai-shield-check"
@@ -824,9 +797,9 @@
                   {{ t('admin.crypto.forwarder.configLoadingDraft') }}
                 </p>
 
-                <UFormField
+                <HintFormField
                   :label="t('admin.crypto.forwarder.configEnabledLabel')"
-                  :description="t('admin.crypto.forwarder.configEnabledHint')"
+                  :hint="t('admin.crypto.forwarder.configEnabledHint')"
                   class="flex items-center justify-between gap-4"
                 >
                   <USwitch
@@ -837,12 +810,12 @@
                     :ui="{ base: 'cursor-pointer' }"
                     @update:model-value="onToggleEnabled"
                   />
-                </UFormField>
+                </HintFormField>
 
                 <div class="grid min-w-0 gap-4">
-                  <UFormField
+                  <HintFormField
                     :label="t('admin.crypto.forwarder.configTreasuryLabel')"
-                    :description="t('admin.crypto.forwarder.configTreasuryHint')"
+                    :hint="t('admin.crypto.forwarder.configTreasuryHint')"
                     :error="treasuryError || false"
                   >
                     <UInput
@@ -858,11 +831,11 @@
                       data-testid="forwarder-config-treasury"
                       @update:model-value="(val: string | number) => setTreasury(String(val))"
                     />
-                  </UFormField>
+                  </HintFormField>
 
-                  <UFormField
+                  <HintFormField
                     :label="t('admin.crypto.forwarder.configInitCodeHashLabel')"
-                    :description="t('admin.crypto.forwarder.configInitCodeHashHint')"
+                    :hint="t('admin.crypto.forwarder.configInitCodeHashHint')"
                     :error="initCodeHashError || false"
                   >
                     <UInput
@@ -878,18 +851,14 @@
                       data-testid="forwarder-config-init-code-hash"
                       @update:model-value="(val: string | number) => setInitCodeHash(String(val))"
                     />
-                  </UFormField>
+                  </HintFormField>
                 </div>
 
                 <div class="space-y-2.5">
-                  <div>
-                    <p class="text-sm font-medium text-highlighted">
-                      {{ t('admin.crypto.forwarder.configHubsLabel') }}
-                    </p>
-                    <p class="text-xs leading-relaxed text-muted">
-                      {{ t('admin.crypto.forwarder.configHubsHint') }}
-                    </p>
-                  </div>
+                  <p class="inline-flex items-center text-sm font-medium text-highlighted">
+                    <span>{{ t('admin.crypto.forwarder.configHubsLabel') }}</span>
+                    <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.forwarder.configHubsHint')" :aria-label="t('admin.crypto.forwarder.configHubsLabel')" />
+                  </p>
 
                   <div
                     v-if="hubsGroupErrors.length > 0"
@@ -927,14 +896,10 @@
 
                 <!-- Per-chain allowed ERC-20 tokens editor (always editable even when env_pinned) -->
                 <div class="space-y-2.5" data-testid="forwarder-allowed-tokens-section">
-                  <div>
-                    <p class="text-sm font-medium text-highlighted">
-                      {{ t('admin.crypto.forwarder.configAllowedTokensLabel') }}
-                    </p>
-                    <p class="text-xs leading-relaxed text-muted">
-                      {{ t('admin.crypto.forwarder.configAllowedTokensHint') }}
-                    </p>
-                  </div>
+                  <p class="inline-flex items-center text-sm font-medium text-highlighted">
+                    <span>{{ t('admin.crypto.forwarder.configAllowedTokensLabel') }}</span>
+                    <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.forwarder.configAllowedTokensHint')" :aria-label="t('admin.crypto.forwarder.configAllowedTokensLabel')" />
+                  </p>
 
                   <div class="grid min-w-0 gap-3">
                     <div
@@ -1093,21 +1058,19 @@
     <BaseDialog
       :show="sweepLockDialogOpen"
       :title="t('admin.crypto.forwarder.sweepLockDialogTitle')"
+      :help="t('admin.crypto.forwarder.sweepLockDialogDesc')"
+      help-width-class="w-72"
       :close-on-escape="!sweepLockSubmitting"
       :show-close-button="!sweepLockSubmitting"
       @close="closeSweepLockDialog"
     >
       <form
         id="forwarder-sweep-lock-form"
-        class="space-y-4 text-sm"
+        class="space-y-3 text-sm"
         autocomplete="off"
         data-testid="forwarder-sweep-lock-form"
         @submit.prevent="submitSweepLockSave"
       >
-        <p class="text-xs leading-relaxed text-muted">
-          {{ t('admin.crypto.forwarder.sweepLockDialogDesc') }}
-        </p>
-
         <p v-if="sweepLockNoticeLoading" role="status" class="text-xs text-muted">
           {{ t('common.loading') }}
         </p>
@@ -1213,6 +1176,8 @@
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
 import CryptoSecurityDialog from '@/components/crypto/CryptoSecurityDialog.vue'
 import {

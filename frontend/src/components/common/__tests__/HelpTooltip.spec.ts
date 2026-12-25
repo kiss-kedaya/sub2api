@@ -283,4 +283,21 @@ describe('HelpTooltip', () => {
     w2.unmount()
     vi.restoreAllMocks()
   })
+
+  it('clamps wide bubbles with max-w-full and forwards configurable side placement', async () => {
+    const wrapper = mount(HelpTooltip, {
+      attachTo: document.body,
+      props: { content: 'bottom details', side: 'bottom', widthClass: 'w-80' },
+    })
+
+    await wrapper.get('.group').trigger('click')
+    await flushPromises()
+
+    const tooltip = getTooltipElement()
+    expect(tooltip.className).toContain('max-w-full')
+    expect(tooltip.className).toContain('w-80')
+    expect(wrapper.findComponent({ name: 'Popover' }).props('content')?.side).toBe('bottom')
+
+    wrapper.unmount()
+  })
 })

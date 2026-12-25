@@ -450,8 +450,12 @@ describe('admin BackupView 分卷备份', () => {
     const wrapper = mountBackupView()
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="schedule-age-server-forced-alert"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="schedule-age-status-badge"]').text()).toContain('admin.backup.schedule.ageStatusServerForced')
+    await wrapper.get('[data-hint-trigger][aria-label="admin.backup.schedule.ageRecipients"]').trigger('click')
+    await flushPromises()
+    const forcedHint = document.body.querySelector('[data-testid="schedule-age-server-forced-hint"]') ?? wrapper.find('[data-testid="schedule-age-server-forced-hint"]').element
+    expect(forcedHint).not.toBeNull()
+    expect(forcedHint?.textContent).toContain('admin.backup.schedule.ageServerForcedNotice')
     wrapper.unmount()
   })
 

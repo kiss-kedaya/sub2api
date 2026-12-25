@@ -144,7 +144,7 @@ const props = withDefaults(
     provider: 'cloudflare',
     host: '@',
     target: '',
-    defaultExpanded: true,
+    defaultExpanded: false,
   },
 )
 

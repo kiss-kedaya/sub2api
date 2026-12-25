@@ -7,11 +7,23 @@
       <template v-if="status && draft">
         <form id="serverless-routing" class="flex flex-col gap-4 sm:gap-6" @submit.prevent="save">
           <div>
-            <UPageCard :title="t('serverless.assignment')" :description="t('serverless.continuity')" variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+            <UPageCard variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+              <template #title>
+                <span class="inline-flex items-center gap-1.5">
+                  <span>{{ t('serverless.assignment') }}</span>
+                  <HelpTooltip :content="t('serverless.continuity')" width-class="w-72" />
+                </span>
+              </template>
               <UButton type="submit" form="serverless-routing" :label="t('serverless.save')" :disabled="busy" :loading="busy" class="w-fit lg:ms-auto" />
             </UPageCard>
             <UPageCard variant="subtle">
-              <UFormField :label="t('serverless.enabled')" :description="t('serverless.setup')" class="flex items-center justify-between gap-4">
+              <UFormField class="flex items-center justify-between gap-4">
+                <template #label>
+                  <span class="inline-flex items-center gap-1">
+                    <span>{{ t('serverless.enabled') }}</span>
+                    <HelpTooltip :content="t('serverless.setup')" width-class="w-72" />
+                  </span>
+                </template>
                 <USwitch v-model="draft.enabled" data-testid="serverless-enabled" :disabled="!status.runtime.secret_configured || !status.runtime.redis_configured" />
               </UFormField>
               <USeparator />
@@ -40,7 +52,13 @@
             </UPageCard>
           </div>
           <div>
-            <UPageCard :title="t('serverless.regions')" :description="t('serverless.countriesHint')" variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+            <UPageCard variant="naked" orientation="horizontal" class="mb-4" :ui="{ container: 'lg:grid-cols-[minmax(0,1fr)_auto]' }">
+              <template #title>
+                <span class="inline-flex items-center gap-1.5">
+                  <span>{{ t('serverless.regions') }}</span>
+                  <HelpTooltip :content="t('serverless.countriesHint')" width-class="w-72" />
+                </span>
+              </template>
               <UButton type="button" icon="i-kubai-plus" color="neutral" variant="outline" :label="t('serverless.add')" class="w-fit lg:ms-auto" @click="draft.regions.push({ country: '', pod_ids: [] })" />
             </UPageCard>
             <UPageCard v-if="draft.regions.length" variant="subtle">
@@ -96,6 +114,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { getRegionalRouting, saveRegionalRouting, type RegionalConfig, type RegionalStatus } from '@/api/admin/serverless'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { serverlessMessages } from '@/components/admin/operations/serverlessMessages'

@@ -1,12 +1,12 @@
 <template>
   <div class="share-input space-y-2">
-    <UFormField :label="labelText" :help="hintText">
+    <HintFormField :label="labelText" :hint="hintText">
       <UTextarea
         :id="inputId"
         :model-value="modelValue"
         :placeholder="t('admin.crypto.signer.shareInput.placeholder')"
         :disabled="disabled"
-        :rows="3"
+        :rows="2"
         :autoresize="true"
         autocomplete="off"
         autocapitalize="off"
@@ -20,7 +20,7 @@
         @blur="onBlur"
         @change="onBlur"
       />
-    </UFormField>
+    </HintFormField>
     <div class="flex flex-wrap items-center gap-2">
       <UButton
         color="neutral"
@@ -59,6 +59,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HintFormField from '@/components/common/HintFormField.vue'
 import QrCameraScanner from '@/components/crypto/signer/QrCameraScanner.vue'
 import type { SignerCrypto } from '@/utils/signer/cryptoProvider'
 import { signerErrorI18nKey } from '@/utils/signer/errors'

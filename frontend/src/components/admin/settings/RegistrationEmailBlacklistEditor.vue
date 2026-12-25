@@ -2,13 +2,18 @@
   <div class="border-t border-default pt-4" data-testid="email-blacklist-editor">
     <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="min-w-0">
-        <label class="font-medium text-highlighted">
-          {{ t('admin.settings.registration.emailBlacklist.title') }}
-        </label>
-        <p class="mt-1 text-sm text-muted">
-          {{ t('admin.settings.registration.emailBlacklist.hint') }}
-        </p>
-        <p class="mt-2 text-sm tabular-nums" data-testid="email-blacklist-summary">
+        <div class="inline-flex items-center">
+          <label class="font-medium text-highlighted">
+            {{ t('admin.settings.registration.emailBlacklist.title') }}
+          </label>
+          <HelpTooltip
+            trigger="auto"
+            width-class="w-72"
+            :content="t('admin.settings.registration.emailBlacklist.hint')"
+            :aria-label="t('admin.settings.registration.emailBlacklist.title')"
+          />
+        </div>
+        <p class="mt-1.5 text-sm tabular-nums" data-testid="email-blacklist-summary">
           <span v-if="loading" class="text-muted">{{ t('common.loading') }}</span>
           <span v-else-if="loadError" class="text-red-600 dark:text-red-400">
             {{ t('admin.settings.registration.emailBlacklist.loadFailed') }}
@@ -306,6 +311,7 @@ import { adminAPI } from '@/api/admin'
 import type { BlacklistedEmailUser } from '@/api/admin/users'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAppStore } from '@/stores'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { mergeIntoBlacklist, parseBlacklistInput } from '@/utils/registrationEmailBlacklist'

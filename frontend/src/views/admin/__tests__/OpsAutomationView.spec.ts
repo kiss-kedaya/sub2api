@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import OpsAutomationView from '../OpsAutomationView.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import * as api from '@/api/admin/opsAutomation'
 import * as groupsApi from '@/api/admin/groups'
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -16,7 +17,8 @@ describe('account automation', () => {
     expect(w.findAll('[role="switch"]')).toHaveLength(5)
     for (const box of w.findAll('[role="switch"]')) expect(box.attributes('aria-checked')).toBe('false')
     expect(api.saveAutomation).not.toHaveBeenCalled()
-    expect(w.text()).toContain('opsAutomation.oauthHint'); expect(w.text()).toContain('opsAutomation.rankingHint')
+    expect(w.findAllComponents(HelpTooltip).some(c => c.props('content') === 'opsAutomation.oauthHint')).toBe(true)
+    expect(w.text()).toContain('opsAutomation.rankingHint')
     w.unmount()
   })
   it('keeps numeric edits local and submits the same automation payload on explicit save', async () => {

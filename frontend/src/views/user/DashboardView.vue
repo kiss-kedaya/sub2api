@@ -72,12 +72,18 @@
                 <p class="text-sm font-semibold tracking-tight text-highlighted text-pretty">
                   {{ t('dashboard.bonusWallet.title') }}
                 </p>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  width-class="w-72"
+                  :content="t('dashboard.bonusWallet.isolationHint')"
+                  :aria-label="t('dashboard.bonusWallet.title')"
+                />
                 <UBadge color="success" variant="subtle" size="sm" class="font-semibold tracking-tight tabular-nums" data-testid="dashboard-subsite-bonus-balance">
                   ${{ effectiveSubsiteBonusBalance.toFixed(2) }}
                 </UBadge>
               </div>
               <p class="mt-0.5 text-xs text-muted text-pretty">{{ t('dashboard.bonusWallet.subtitle') }}</p>
-              <p class="mt-0.5 text-xs text-success text-pretty">{{ t('dashboard.bonusWallet.isolationHint') }}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center justify-between gap-3 sm:justify-end sm:gap-4">
@@ -148,7 +154,6 @@
                   {{ pendingInvitesCount }}
                 </UBadge>
               </div>
-              <p class="mt-0.5 text-xs text-muted text-pretty">{{ t('teams.adapters.dashboardWorkspaceDesc') }}</p>
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -238,16 +243,12 @@
     <BaseDialog
       :show="showSubsiteBonusDialog"
       :title="t('dashboard.bonusWallet.ledgerTitle')"
+      :help="t('dashboard.bonusWallet.isolationHint')"
+      help-width-class="w-72"
       width="wide"
       @close="showSubsiteBonusDialog = false"
     >
       <div class="space-y-4">
-        <UAlert
-          color="info"
-          variant="subtle"
-          icon="i-kubai-shield-check"
-          :description="t('dashboard.bonusWallet.isolationHint')"
-        />
         <div v-if="loadingBonusLedger" class="flex justify-center py-8">
           <LoadingSpinner />
         </div>
@@ -337,6 +338,7 @@ import {
 import type { UsageLog, TrendDataPoint, ModelStat, PlatformQuotaItem } from '@/types'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DashboardToolbar from '@/components/dashboard/DashboardToolbar.vue'
 import UserDashboardStats from '@/components/user/dashboard/UserDashboardStats.vue'

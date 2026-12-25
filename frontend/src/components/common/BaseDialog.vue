@@ -32,7 +32,18 @@
         @after:leave="onPanelLeft"
       >
         <template #title>
-          <span :id="dialogId">{{ title }}</span>
+          <span class="inline-flex min-w-0 items-center gap-1">
+            <span :id="dialogId" class="min-w-0">{{ title }}</span>
+            <HelpTooltip
+              v-if="help"
+              trigger="auto"
+              side="bottom"
+              :content="help"
+              :width-class="helpWidthClass"
+              :aria-label="title"
+            />
+            <slot name="title-extra"></slot>
+          </span>
         </template>
         <template v-if="$slots.description" #description>
           <slot name="description"></slot>
@@ -83,6 +94,7 @@ import { computed, watch, onMounted, onUnmounted, provide, ref, nextTick, type R
 import { portalTargetInjectionKey } from '@nuxt/ui/composables/usePortal'
 import { useDialogStack } from '@/composables/useDialogStack'
 import BaseDialogPortal from './BaseDialogPortal'
+import HelpTooltip from './HelpTooltip.vue'
 
 // 生成唯一ID以避免多个对话框时ID冲突；同一实例重开时保持不变
 const dialogId = `modal-title-${++dialogIdCounter}`
@@ -109,6 +121,10 @@ interface Props {
   title: string
   /** Optional line under the title, as in Nuxt UI's modal header. */
   description?: string
+  /** Optional explanatory copy tucked into a compact HelpTooltip icon beside the title. */
+  help?: string
+  /** Optional Tailwind width class forwarded to the title HelpTooltip bubble. */
+  helpWidthClass?: string
   width?: DialogWidth
   /** Mobile presentation (<=639px): bottom sheet by default, or centered modal. */
   mobileVariant?: MobileDialogVariant
@@ -137,6 +153,8 @@ interface Emits {
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  help: '',
+  helpWidthClass: undefined,
   width: 'normal',
   mobileVariant: 'sheet',
   closeOnEscape: true,
@@ -206,9 +224,16 @@ const widthClasses: Record<DialogWidth, string> = {
 // content inside it.
 const modalUi = computed(() => ({
   content: `base-dialog-panel relative inset-auto translate-none w-full rounded-2xl max-h-[95dvh] sm:max-h-[90dvh] ${widthClasses[props.width]}`,
-  header: ['base-dialog-header relative', props.showCloseButton && 'pe-14 sm:pe-14'].filter(Boolean).join(' '),
-  body: 'base-dialog-body',
-  footer: 'base-dialog-footer sticky bottom-0 z-10 flex-wrap justify-end gap-2 bg-default max-sm:flex-col-reverse max-sm:items-stretch max-sm:pb-[max(0.875rem,env(safe-area-inset-bottom))]'
+  header: [
+    'base-dialog-header relative shrink-0 max-sm:min-h-0 max-sm:pt-5 max-sm:pb-3',
+    props.showCloseButton && 'pe-14 sm:pe-14'
+  ]
+    .filter(Boolean)
+    .join(' '),
+  close: 'max-sm:top-2.5 max-sm:end-2.5',
+  body: 'base-dialog-body max-sm:py-3',
+  footer:
+    'base-dialog-footer sticky bottom-0 z-10 shrink-0 flex-wrap justify-end gap-2 bg-default max-sm:flex-col-reverse max-sm:items-stretch max-sm:py-2.5 max-sm:pb-[max(0.875rem,env(safe-area-inset-bottom))]'
 }))
 
 const contentProps = computed(() => ({
@@ -227,7 +252,7 @@ const panelElement = () => overlayRef.value?.querySelector<HTMLElement>('.base-d
 const closeButtonProps = computed(() => ({
   onClick: () => emit('close'),
   disabled: props.closeButtonDisabled,
-  class: 'max-sm:min-h-10 max-sm:min-w-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11'
+  class: 'justify-center max-sm:min-h-10 max-sm:min-w-10 pointer-coarse:min-h-11 pointer-coarse:min-w-11'
 }))
 
 const onPanelLeft = () => {
@@ -263,6 +288,9 @@ const isVisibleFocusable = (element: HTMLElement) => {
   return true
 }
 
+const isInitialFocusCandidate = (element: HTMLElement) =>
+  isVisibleFocusable(element) && !element.hasAttribute('data-hint-trigger')
+
 const resolveInitialFocusTarget = (panel: HTMLElement): HTMLElement | null => {
   const explicit = Array.from(panel.querySelectorAll<HTMLElement>('[data-autofocus]')).find(isVisibleFocusable)
   if (explicit) return explicit
@@ -275,11 +303,13 @@ const resolveInitialFocusTarget = (panel: HTMLElement): HTMLElement | null => {
 
   for (const container of [body, panel.querySelector<HTMLElement>('.base-dialog-footer')]) {
     if (!container) continue
-    const candidate = Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).find(isVisibleFocusable)
+    const candidate = Array.from(container.querySelectorAll<HTMLElement>(focusableSelector)).find(
+      isInitialFocusCandidate
+    )
     if (candidate) return candidate
   }
 
-  return Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector)).find(isVisibleFocusable) ?? null
+  return Array.from(panel.querySelectorAll<HTMLElement>(focusableSelector)).find(isInitialFocusCandidate) ?? null
 }
 
 // Track scroll position on `.base-dialog-body` so the header shows a crisp 1px divider while scrolled,
@@ -314,6 +344,8 @@ const canSwipeDismissSheet = () => {
 
 const onSheetTouchStart = (event: TouchEvent) => {
   if (!canSwipeDismissSheet() || event.touches.length !== 1) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, a, [data-hint-trigger]')) return
   touchStartY = event.touches[0].clientY
   touchStartX = event.touches[0].clientX
   sheetDragY.value = 0
@@ -530,7 +562,10 @@ onUnmounted(() => {
   }
 
   .base-dialog[data-mobile-variant='sheet'] .base-dialog-header {
-    padding-top: 1.5rem;
+    flex-shrink: 0;
+    min-height: 0;
+    padding-top: 1.25rem;
+    padding-bottom: 0.75rem;
     touch-action: pan-x;
   }
 

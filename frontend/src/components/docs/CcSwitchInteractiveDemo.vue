@@ -139,7 +139,14 @@
                   />
                 </div>
                 <div>
-                  <label class="mb-1 block font-medium text-[var(--app-fg2)]">{{ msg.window.editor.apiKeyLabel }}</label>
+                  <div class="mb-1 flex items-center">
+                    <label class="font-medium text-[var(--app-fg2)]">{{ msg.window.editor.apiKeyLabel }}</label>
+                    <HelpTooltip
+                      trigger="auto"
+                      :content="hasLiveKey ? msg.window.editor.keyReadyHint : msg.window.editor.keyPendingHint"
+                      :aria-label="msg.window.editor.apiKeyLabel"
+                    />
+                  </div>
                   <input
                     v-model="editorDraft.apiKey"
                     type="text"
@@ -154,9 +161,6 @@
                     class="h-8 w-full rounded-md border border-[var(--app-border-strong)] bg-[var(--ccs-bg)] px-2.5 font-mono text-[12.5px] text-[var(--ccs-fg)] outline-none focus:border-[var(--app-action)]"
                   />
                 </div>
-                <p class="rounded-lg bg-[var(--app-subtle)] px-3 py-2 text-[11.5px] text-[var(--app-fg2)]">
-                  {{ hasLiveKey ? msg.window.editor.keyReadyHint : msg.window.editor.keyPendingHint }}
-                </p>
               </div>
 
               <div class="mt-4 flex justify-end gap-2 border-t border-[var(--ccs-border)] pt-3">
@@ -234,6 +238,7 @@ import CcSwitchProviderPane from './ccswitch/CcSwitchProviderPane.vue'
 import CcSwitchSidebar from './ccswitch/CcSwitchSidebar.vue'
 import CcSwitchTooltip from './ccswitch/CcSwitchTooltip.vue'
 import CcSwitchUsagePane from './ccswitch/CcSwitchUsagePane.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type {
   CcsAppRuntimeState,
   CcsEditorDraft,

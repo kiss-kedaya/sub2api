@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { opsAPI, type OpsRuntimeLogConfig, type OpsSystemLog, type OpsSystemLogSinkHealth } from '@/api/admin/ops'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAppStore } from '@/stores'
 import { extractApiErrorMessage } from '@/utils/apiError'
 import { confirm } from '@/composables/useConfirmation'
@@ -403,9 +404,9 @@ onMounted(async () => {
 <template>
   <section class="card p-4 md:p-5">
     <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
-      <div>
+      <div class="flex items-center gap-1.5">
         <h3 class="text-sm font-bold text-highlighted">{{ t('admin.ops.systemLogs.title') }}</h3>
-        <p class="mt-1 text-xs text-muted">{{ t('admin.ops.systemLogs.description') }}</p>
+        <HelpTooltip :content="t('admin.ops.systemLogs.description')" width-class="w-72" />
       </div>
       <div class="flex flex-wrap items-center gap-2 text-xs tabular-nums">
         <span class="rounded-md bg-elevated px-2 py-1 text-default">{{ t('admin.ops.systemLogs.queue') }} {{ health.queue_depth }}/{{ health.queue_capacity }}</span>
@@ -437,11 +438,13 @@ onMounted(async () => {
           {{ t('admin.ops.systemLogs.samplingThereafter') }}
           <input v-model.number="runtimeConfig.sampling_thereafter" type="number" min="1" class="input mt-1 tabular-nums" />
         </label>
-        <label class="text-xs text-muted">
-          {{ t('admin.ops.systemLogs.retentionDays') }}
-          <input v-model.number="runtimeConfig.retention_days" type="number" min="1" max="3650" class="input mt-1 tabular-nums" />
-          <span class="mt-1 block text-[11px] text-dimmed">{{ t('admin.ops.systemLogs.retentionDaysHint') }}</span>
-        </label>
+        <div class="text-xs text-muted">
+          <div class="flex items-center gap-1">
+            <label for="ops-syslog-retention-days">{{ t('admin.ops.systemLogs.retentionDays') }}</label>
+            <HelpTooltip :content="t('admin.ops.systemLogs.retentionDaysHint')" />
+          </div>
+          <input id="ops-syslog-retention-days" v-model.number="runtimeConfig.retention_days" type="number" min="1" max="3650" class="input mt-1 tabular-nums" />
+        </div>
         <div class="md:col-span-2 xl:col-span-6">
           <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
             <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -453,10 +456,13 @@ onMounted(async () => {
                 <input v-model="runtimeConfig.enable_sampling" type="checkbox" class="h-4 w-4 rounded-sm border-accented accent-primary" />
                 {{ t('admin.ops.systemLogs.sampling') }}
               </label>
-              <label class="inline-flex items-center gap-2 text-xs text-default">
-                <input v-model="runtimeConfig.persist_access_logs" type="checkbox" class="h-4 w-4 rounded-sm border-accented accent-primary" />
-                {{ t('admin.ops.systemLogs.persistAccessLogs') }}
-              </label>
+              <div class="inline-flex items-center gap-1">
+                <label class="inline-flex items-center gap-2 text-xs text-default">
+                  <input v-model="runtimeConfig.persist_access_logs" type="checkbox" class="h-4 w-4 rounded-sm border-accented accent-primary" />
+                  {{ t('admin.ops.systemLogs.persistAccessLogs') }}
+                </label>
+                <HelpTooltip :content="t('admin.ops.systemLogs.persistAccessLogsHint')" width-class="w-72" />
+              </div>
             </div>
             <div class="flex flex-wrap items-center gap-2 lg:justify-end">
               <button type="button" class="btn btn-primary btn-sm min-h-11 sm:min-h-0" :disabled="runtimeSaving" @click="saveRuntimeConfig">
@@ -469,7 +475,6 @@ onMounted(async () => {
           </div>
         </div>
       </div>
-      <p class="mt-2 text-xs text-muted">{{ t('admin.ops.systemLogs.persistAccessLogsHint') }}</p>
       <p v-if="health.last_error" class="mt-2 text-xs text-red-600 dark:text-red-400">{{ t('admin.ops.systemLogs.latestWriteError') }} {{ health.last_error }}</p>
     </div>
 

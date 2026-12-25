@@ -13,8 +13,17 @@
         <div class="flex flex-col gap-3">
           <!-- 服务端不再回读明文 key：本页直接调网关，需要用户手动粘贴一把 key，
                仅保存在页面内存里，刷新即消失，不落 localStorage。 -->
-          <div class="flex flex-col gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 sm:flex-row sm:items-center">
-            <p class="text-xs text-warning">{{ t('batchImage.keyPanel.hint') }}</p>
+          <div class="flex flex-col gap-2 rounded-lg border border-default bg-elevated/50 px-3 py-2 sm:flex-row sm:items-center">
+            <div class="flex items-center gap-1.5 text-xs font-medium text-default">
+              <span>API Key</span>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-72"
+                :content="t('batchImage.keyPanel.hint')"
+                aria-label="API Key"
+              />
+            </div>
             <UInput
               v-model="manualApiKey"
               type="text"
@@ -488,6 +497,7 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Icon from '@/components/icons/Icon.vue'

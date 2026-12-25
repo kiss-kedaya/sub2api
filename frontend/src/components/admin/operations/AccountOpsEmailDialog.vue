@@ -2,12 +2,12 @@
   <BaseDialog :show="show" :title="t(config.recipient ? 'accountOps.editEmail' : 'accountOps.addEmail')" width="normal" @close="close">
     <form id="account-ops-email-form" class="space-y-4" @submit.prevent="save">
       <fieldset :disabled="busy" class="space-y-4">
-        <UFormField :label="t('accountOps.channelName')" :help="t('accountOps.channelNameHint')">
+        <HintFormField :label="t('accountOps.channelName')" :hint="t('accountOps.channelNameHint')">
           <UInput id="account-ops-email-name" v-model.trim="name" maxlength="80" autocomplete="off" :placeholder="t('accountOps.channelNamePlaceholder')" class="w-full" />
-        </UFormField>
-        <UFormField :label="t('accountOps.recipient')" :help="t('accountOps.recipientHint')" required>
+        </HintFormField>
+        <HintFormField :label="t('accountOps.recipient')" :hint="t('accountOps.recipientHint')" required>
           <UInput id="account-ops-email" v-model.trim="recipient" type="email" maxlength="254" required autocomplete="email" placeholder="ops@example.com" class="w-full" />
-        </UFormField>
+        </HintFormField>
         <div v-if="recipient" class="flex items-center justify-between gap-2 text-xs text-muted">
           <span>{{ t(smtpConfigured ? 'accountOps.smtpReady' : 'accountOps.smtpMissing') }}</span>
           <a href="/admin/settings" class="text-primary hover:underline">{{ t('accountOps.mailSettings') }}</a>
@@ -29,6 +29,7 @@ import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { accountOpsMessages } from './accountOpsMessages'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import { saveAccountOpsNotificationSettings } from '@/api/admin/accountOps'
 import type { AccountOpsConfig } from '@/api/admin/accountOps'
 import { extractApiErrorMessage } from '@/utils/apiError'

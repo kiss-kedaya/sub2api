@@ -2,45 +2,41 @@
   <BaseDialog
     :show="show"
     :title="t('admin.crypto.securityTitle')"
+    :help="t('admin.crypto.securityPerRequest')"
+    help-width-class="w-72"
     :close-on-escape="!busy"
     :show-close-button="!busy"
     @close="cancel"
   >
-    <div class="crypto-security space-y-4 text-sm">
-      <div class="space-y-1">
-        <p class="crypto-security__operation font-medium whitespace-pre-line wrap-anywhere text-highlighted">{{ label }}</p>
-        <p class="text-xs text-muted">{{ t('admin.crypto.securityPerRequest') }}</p>
-      </div>
+    <div class="crypto-security space-y-3 text-sm">
+      <p class="crypto-security__operation font-medium whitespace-pre-line wrap-anywhere text-highlighted">{{ label }}</p>
       <p v-if="stage === 'loading'" role="status" class="text-muted">{{ t('common.loading') }}</p>
       <form v-else-if="stage === 'enroll'" id="crypto-security-form" autocomplete="off" @submit.prevent="setup">
         <p class="text-toned">{{ t('admin.crypto.securitySetupIntro') }}</p>
       </form>
-      <form v-else-if="stage === 'setup' || stage === 'verify'" id="crypto-security-form" class="space-y-4" autocomplete="off" @submit.prevent="submitCode">
+      <form v-else-if="stage === 'setup' || stage === 'verify'" id="crypto-security-form" class="space-y-3" autocomplete="off" @submit.prevent="submitCode">
         <template v-if="stage === 'setup'">
-          <p class="text-toned">{{ t('admin.crypto.securityScan') }}</p>
-          <img v-if="qrImage" :src="qrImage" :alt="t('admin.crypto.securityQrAlt')" width="224" height="224" class="mx-auto rounded-md" />
+          <p class="text-xs text-toned">{{ t('admin.crypto.securityScan') }}</p>
+          <img v-if="qrImage" :src="qrImage" :alt="t('admin.crypto.securityQrAlt')" width="224" height="224" class="mx-auto size-44 rounded-md sm:size-56" />
           <p v-if="qrFailed" role="status" class="text-warning">{{ t('admin.crypto.securityQrFailed') }}</p>
-          <UFormField :label="t('admin.crypto.securityOfflineKey')" :help="t('admin.crypto.securityKeyHint')">
+          <HintFormField :label="t('admin.crypto.securityOfflineKey')" :hint="t('admin.crypto.securityKeyHint')">
             <UInput id="crypto-security-key" :model-value="secret" readonly autocomplete="off" spellcheck="false" class="w-full" :ui="{ base: 'font-mono' }" />
-          </UFormField>
+          </HintFormField>
           <p role="timer" class="text-xs tabular-nums text-muted">{{ t('admin.crypto.securityCountdown', { seconds: countdown }) }}</p>
         </template>
-        <div class="space-y-2">
-          <label for="crypto-security-code" class="block font-medium text-default">{{ t('admin.crypto.securityCode') }}</label>
+        <HintFormField :label="t('admin.crypto.securityCode')" :hint="t('admin.crypto.securityFreshCode')">
           <TotpCodeInput
             id="crypto-security-code"
             ref="codeInput"
             v-model="code"
             :label="t('admin.crypto.securityCode')"
             :invalid="!!errorMessage"
-            aria-describedby="crypto-security-code-hint"
             :disabled="busy"
             :autofocus="false"
             @complete="submitCode"
             required
           />
-          <p id="crypto-security-code-hint" class="text-xs text-muted">{{ t('admin.crypto.securityFreshCode') }}</p>
-        </div>
+        </HintFormField>
       </form>
       <p v-else-if="stage === 'done'" role="status" class="text-success">{{ t('admin.crypto.securityBound') }}</p>
       <UAlert v-else-if="stage === 'read-only'" role="alert" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.crypto.securityReadOnly')" />
@@ -66,6 +62,7 @@ import { computed, nextTick, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import QRCode from 'qrcode'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import TotpCodeInput from '@/components/common/TotpCodeInput.vue'
 import { cryptoSecurityErrorKey, enableCryptoSecurity, getCryptoSecurityStatus, setupCryptoSecurity, verifyCryptoSecurity, type CryptoVerification } from '@/api/admin/crypto'
 import { clearCryptoGrant, currentCryptoSession, getCryptoGrant, isCryptoGrantRejected, retainCryptoGrant } from '@/composables/cryptoGrant'

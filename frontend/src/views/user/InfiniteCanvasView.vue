@@ -27,11 +27,19 @@
             </div>
 
             <template v-if="pendingAction === 'rotate'">
-              <h3 class="text-center text-lg font-semibold text-highlighted" data-testid="canvas-rotate-title">
-                {{ t('infiniteCanvas.rotateTitle') }}
-              </h3>
-              <p class="mt-2 text-center text-sm text-muted">{{ t('infiniteCanvas.rotateBody') }}</p>
-              <p v-if="rotationTarget" class="mt-3 wrap-anywhere text-center text-sm text-toned">
+              <div class="flex items-center justify-center gap-1.5">
+                <h3 class="text-center text-lg font-semibold text-highlighted" data-testid="canvas-rotate-title">
+                  {{ t('infiniteCanvas.rotateTitle') }}
+                </h3>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  width-class="w-72"
+                  :content="t('infiniteCanvas.rotateBody')"
+                  :aria-label="t('infiniteCanvas.rotateTitle')"
+                />
+              </div>
+              <p v-if="rotationTarget" class="mt-2 wrap-anywhere text-center text-sm text-toned">
                 {{ t('infiniteCanvas.rotateTarget', { key: rotationTarget.keyMasked, count: rotationTarget.groupCount }) }}
               </p>
             </template>
@@ -47,8 +55,7 @@
               {{ t('infiniteCanvas.verifyLoading') }}
             </div>
             <div v-else-if="needsVerification" class="mt-5 text-left" data-testid="canvas-verification">
-              <p class="mb-2 text-xs text-muted">{{ t('infiniteCanvas.verifyHint') }}</p>
-              <KeyFactorVerification ref="verificationRef" :factors="factors" mode="create" />
+              <KeyFactorVerification ref="verificationRef" :factors="factors" mode="create" hide-description />
             </div>
 
             <p
@@ -144,6 +151,7 @@ import { RouterLink } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import Icon from '@/components/icons/Icon.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import KeyFactorVerification from '@/components/keys/KeyFactorVerification.vue'
 import { needsKeyVerification } from '@/utils/apiKeyVerification'
 import { keysAPI } from '@/api'

@@ -25,7 +25,7 @@
               {{ t("cloudflareEmailGuide.badge") }}
             </UBadge>
           </div>
-          <p class="mt-0.5 text-xs leading-snug text-muted">
+          <p class="mt-0.5 hidden text-xs leading-snug text-muted sm:block">
             {{ t("cloudflareEmailGuide.subtitle") }}
           </p>
         </div>

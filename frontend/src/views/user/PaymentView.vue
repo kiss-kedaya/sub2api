@@ -58,24 +58,22 @@
         />
         <template v-else>
         <!-- Tab Switcher (hide during payment and subscription confirm) -->
-        <p
-          v-if="isAdmin && tabs.length > 1 && paymentPhase === 'select' && !selectedPlan"
-          class="mb-2 text-xs text-muted"
-          data-test="payment-tabs-admin-hint"
-        >
-          {{ t('payment.tabAdmin.dragHint') }}
-        </p>
-        <ConsoleTabs v-if="tabs.length > 1 && paymentPhase === 'select' && !selectedPlan"
-          id="payment-view" class="signal-payment-tabs" :label="t('payment.title')"
-          :model-value="activeTab" :items="tabs"
-          :reorderable="isAdmin"
-          :default-key="defaultTab"
-          :default-label="t('payment.tabAdmin.defaultBadge')"
-          :set-default-label="t('payment.tabAdmin.setDefault')"
-          @reorder="onTabsReorder"
-          @set-default="onSetDefaultTab"
-          @update:model-value="onSelectPaymentTab"
-        />
+        <div v-if="tabs.length > 1 && paymentPhase === 'select' && !selectedPlan" class="flex items-center gap-1">
+          <ConsoleTabs
+            id="payment-view" class="signal-payment-tabs min-w-0 flex-1" :label="t('payment.title')"
+            :model-value="activeTab" :items="tabs"
+            :reorderable="isAdmin"
+            :default-key="defaultTab"
+            :default-label="t('payment.tabAdmin.defaultBadge')"
+            :set-default-label="t('payment.tabAdmin.setDefault')"
+            @reorder="onTabsReorder"
+            @set-default="onSetDefaultTab"
+            @update:model-value="onSelectPaymentTab"
+          />
+          <span v-if="isAdmin" class="shrink-0" data-test="payment-tabs-admin-hint">
+            <HelpTooltip trigger="auto" :content="t('payment.tabAdmin.dragHint')" :aria-label="t('payment.tabAdmin.dragHint')" />
+          </span>
+        </div>
         <!-- Payment in progress (shared by recharge and subscription) -->
         <template v-if="paymentPhase === 'paying'">
           <PaymentStatusPanel
@@ -209,7 +207,6 @@
               <div class="recharge-center-toolbar">
                 <div>
                   <p class="text-sm font-semibold text-highlighted">{{ t('payment.rechargeCenterTitle') }}</p>
-                  <p class="mt-1 text-xs text-muted">{{ t('payment.rechargeCenterDescription') }}</p>
                   <p class="mt-1 text-xs text-amber-700 dark:text-amber-300">{{ t('payment.rechargeCenterNetworkHint') }}</p>
                 </div>
                 <div v-if="rechargeCenterUrl" class="flex flex-wrap items-center gap-2">
@@ -511,6 +508,7 @@ import AppLayout from '@/components/layout/AppLayout.vue'
 import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
 import RechargeMethodNav from '@/components/payment/RechargeMethodNav.vue'
 import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'

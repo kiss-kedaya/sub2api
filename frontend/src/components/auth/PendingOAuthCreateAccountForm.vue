@@ -13,7 +13,7 @@
       :data-testid="`${testIdPrefix}-create-account-password`"
       type="password"
       class="input w-full"
-      :placeholder="t('auth.passwordPlaceholder')"
+      :placeholder="`${t('auth.passwordPlaceholder')} (${t('auth.passwordHint')})`"
       :disabled="isSubmitting"
     />
     <p
@@ -22,9 +22,6 @@
       class="text-xs text-error"
     >
       {{ passwordError }}
-    </p>
-    <p v-else class="text-xs text-muted">
-      {{ t('auth.passwordHint') }}
     </p>
     <div v-if="captchaEnabled" class="space-y-2">
       <TurnstileWidget
@@ -80,11 +77,8 @@
         }}
       </UButton>
     </div>
-    <p v-if="sendCodeSuccess" class="text-sm text-success">
+    <p v-if="sendCodeSuccess" role="status" class="text-xs text-success">
       {{ t('auth.codeSentSuccess') }}
-    </p>
-    <p v-else class="text-xs text-muted">
-      {{ t('auth.verificationCodeHint') }}
     </p>
     <input
       v-if="invitationCodeEnabled"

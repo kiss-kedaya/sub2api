@@ -1,6 +1,6 @@
 export default {
   title: 'Main-Site Rebates Are Unified Into Your Subsite Commission Wallet',
-  description: 'As an active subsite owner, all main-site referral rebates and subsite commissions settle into one unified commission wallet for withdrawals, balance transfers, and ledger auditing.',
+  description: 'Main-site referral rebates and subsite commissions now settle into one unified commission wallet.',
   availableLabel: 'Available Commission',
   frozenLabel: 'Frozen Commission',
   pendingLabel: 'Pending Payout',

@@ -427,7 +427,7 @@
 
       <!-- Batch Add Form -->
       <div v-else class="space-y-4">
-        <UFormField :label="t('admin.proxies.batchInput')" :help="t('admin.proxies.batchInputHint')">
+        <HintFormField :label="t('admin.proxies.batchInput')" :hint="t('admin.proxies.batchInputHint')">
           <UTextarea
             v-model="batchInput"
             :rows="10"
@@ -435,7 +435,7 @@
             :placeholder="t('admin.proxies.batchInputPlaceholder')"
             @update:model-value="parseBatchInput"
           />
-        </UFormField>
+        </HintFormField>
         <div v-if="batchParseResult.total > 0" class="flex flex-wrap items-center gap-4 text-sm">
           <span class="flex items-center gap-1.5 text-default">
             <UIcon name="i-kubai-circle-check" class="size-4 text-success" />
@@ -716,6 +716,7 @@ import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import ImportDataModal from '@/components/admin/proxy/ImportDataModal.vue'
 import Select from '@/components/common/Select.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'

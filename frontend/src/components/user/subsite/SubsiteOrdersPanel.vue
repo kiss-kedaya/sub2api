@@ -88,6 +88,8 @@
     <BaseDialog
       :show="requestDialogOpen"
       :title="t('subsiteAdmin.finance.ordersRefundRequestTitle')"
+      :help="t('subsiteAdmin.finance.ordersRefundRequestNote')"
+      help-width-class="w-72"
       width="normal"
       @close="closeRefundRequestDialog"
     >
@@ -95,18 +97,10 @@
         v-if="requestTargetOrder"
         id="subsite-refund-request-form"
         :state="requestForm"
-        class="space-y-4"
+        class="space-y-3"
         data-testid="subsite-refund-request-dialog"
         @submit="handleRefundRequestSubmit"
       >
-        <UAlert
-          color="info"
-          variant="subtle"
-          icon="i-kubai-shield-check"
-          :description="t('subsiteAdmin.finance.ordersRefundRequestNote')"
-          data-testid="refund-request-platform-note"
-        />
-
         <dl class="space-y-1.5 rounded-lg border border-default bg-elevated/40 p-3 text-sm">
           <div class="flex justify-between gap-2">
             <dt class="text-muted">{{ t('payment.orders.orderId') }}</dt>

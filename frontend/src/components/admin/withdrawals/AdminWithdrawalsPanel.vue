@@ -548,13 +548,11 @@
             <div class="flex flex-wrap items-center justify-between gap-1.5">
               <div class="flex items-center gap-2">
                 <UIcon name="i-kubai-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
-                <span class="text-sm font-semibold text-highlighted">
-                  {{ t('admin.subsites.withdrawals.modal.snapshotTitle') }}
+                <span class="inline-flex items-center text-sm font-semibold text-highlighted">
+                  <span>{{ t('admin.subsites.withdrawals.modal.snapshotTitle') }}</span>
+                  <HelpTooltip trigger="auto" :content="t('admin.subsites.withdrawals.modal.snapshotImmutableHint')" :aria-label="t('admin.subsites.withdrawals.modal.snapshotTitle')" />
                 </span>
               </div>
-              <span class="text-[11px] text-muted">
-                {{ t('admin.subsites.withdrawals.modal.snapshotImmutableHint') }}
-              </span>
             </div>
 
             <!-- USDT Target -->
@@ -564,7 +562,6 @@
                 variant="subtle"
                 icon="i-kubai-triangle-alert"
                 :title="t('admin.subsites.withdrawals.modal.usdtChainWarningTitle', { network: networkFullLabel(activeWithdrawal.snapshot_usdt_network) })"
-                :description="t('admin.subsites.withdrawals.modal.usdtChainWarningDesc')"
                 data-testid="admin-withdrawal-usdt-network-warning"
               />
 
@@ -709,9 +706,6 @@
                     </button>
                   </div>
 
-                  <p class="text-[11px] leading-relaxed text-muted">
-                    {{ t('admin.subsites.withdrawals.modal.alipayScanHint') }}
-                  </p>
                   <p
                     v-if="isIosDevice"
                     class="text-[11px] leading-relaxed text-primary"
@@ -764,8 +758,15 @@
               data-testid="admin-withdrawal-action-workspace"
               @submit.prevent="handleSubmitAction"
             >
-              <p class="text-sm font-semibold text-highlighted">
-                {{ t('admin.subsites.withdrawals.modal.actionSectionTitle') }}
+              <p class="inline-flex items-center text-sm font-semibold text-highlighted">
+                <span>{{ t('admin.subsites.withdrawals.modal.actionSectionTitle') }}</span>
+                <HelpTooltip
+                  v-if="actionMode !== 'reject'"
+                  trigger="auto"
+                  width-class="w-72"
+                  :content="actionModeDescription"
+                  :aria-label="t('admin.subsites.withdrawals.modal.actionSectionTitle')"
+                />
               </p>
 
               <!-- Mode Selector Cards: pending -> approve_only | reject; claimant-owned approved -> pay | reject (unpaid recovery) -->
@@ -834,9 +835,6 @@
                 :title="rejectWarningText"
                 data-testid="admin-withdrawal-reject-warning"
               />
-              <p v-else class="text-xs leading-relaxed text-muted">
-                {{ actionModeDescription }}
-              </p>
 
               <!-- Pay Mode Fields -->
               <UFormField
@@ -1007,6 +1005,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'

@@ -239,6 +239,18 @@
     </section>
 
     <BaseDialog :show="newTicketOpen" :title="t('tickets.newTicket')" width="normal" :close-on-escape="!mutating" :show-close-button="!mutating" @close="closeNewTicket">
+      <template v-if="!admin && vendorActiveIncidents.length === 0" #title-extra>
+        <button
+          type="button"
+          class="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-lg border border-default bg-muted/50 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:border-primary/40 hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+          :title="t('tickets.vendorStatusHint')"
+          data-testid="tickets-open-vendor-status"
+          @click="openVendorStatusDrawer"
+        >
+          <span>{{ t('tickets.vendorStatusAction') }}</span>
+          <Icon name="arrowRight" size="xs" />
+        </button>
+      </template>
       <form
         id="new-ticket-form"
         class="ticket-create-form"
@@ -251,27 +263,23 @@
       >
         <div v-if="newTicketUpload.dragging.value" class="ticket-composer-drop-hint">{{ t('tickets.imageDropHint') }}</div>
         <div
-          v-if="!admin"
+          v-if="!admin && vendorActiveIncidents.length > 0"
           class="relative flex flex-col gap-2 overflow-hidden rounded-xl border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
           :class="
-            vendorActiveIncidents.length > 0
-              ? vendorWorstSeverity === 'outage'
-                ? 'border-rose-500/30 bg-default text-highlighted dark:border-rose-400/25'
-                : 'border-amber-500/30 bg-default text-highlighted dark:border-amber-400/25'
-              : 'border-default bg-muted/45 text-muted'
+            vendorWorstSeverity === 'outage'
+              ? 'border-rose-500/30 bg-default text-highlighted dark:border-rose-400/25'
+              : 'border-amber-500/30 bg-default text-highlighted dark:border-amber-400/25'
           "
           data-testid="tickets-vendor-status-hint"
           role="status"
         >
           <span
-            v-if="vendorActiveIncidents.length > 0"
             class="pointer-events-none absolute inset-y-0 left-0 w-[3px]"
             :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
             aria-hidden="true"
           />
           <div class="flex min-w-0 flex-1 items-start gap-2 sm:items-center">
             <span
-              v-if="vendorActiveIncidents.length > 0"
               class="relative mt-1 flex size-2 shrink-0 sm:mt-0"
               aria-hidden="true"
             >
@@ -284,13 +292,8 @@
                 :class="vendorWorstSeverity === 'outage' ? 'bg-rose-500' : 'bg-amber-500'"
               />
             </span>
-            <Icon v-else name="infoCircle" size="sm" class="mt-0.5 shrink-0 sm:mt-0" />
             <span class="min-w-0 leading-relaxed break-words">
-              {{
-                vendorActiveIncidents.length > 0
-                  ? t('tickets.vendorStatusIncidentHint', { vendors: vendorIncidentNamesText })
-                  : t('tickets.vendorStatusHint')
-              }}
+              {{ t('tickets.vendorStatusIncidentHint', { vendors: vendorIncidentNamesText }) }}
             </span>
           </div>
           <button
@@ -316,7 +319,6 @@
           </router-link>
         </div>
         <div v-else-if="hasDailyTicketLimit && isDailyLimitReached" class="ticket-create-note tickets-quota-used"><Icon name="clock" size="sm" />{{ dailyQuotaMessage }}</div>
-        <div v-else-if="hasDailyTicketLimit" class="ticket-create-note"><Icon name="clock" size="sm" />{{ dailyQuotaMessage }}</div>
         <label for="ticket-subject">{{ t('tickets.subject') }}<input id="ticket-subject" v-model="newTicket.subject" class="input" maxlength="160" required :placeholder="t('tickets.subjectPlaceholder')" :disabled="mutating" /></label>
         <label for="ticket-category">{{ t('tickets.category') }}<Select id="ticket-category" v-model="newTicket.category" :options="newTicketCategoryOptions" :disabled="mutating" /></label>
         <label for="ticket-contact">{{ t('tickets.contact') }}<input id="ticket-contact" v-model="newTicket.contact" class="input" maxlength="200" :placeholder="t('tickets.contactPlaceholder')" :disabled="mutating" autocomplete="off" /></label>

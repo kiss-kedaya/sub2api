@@ -359,7 +359,7 @@
             </Teleport>
           </div>
         </UFormField>
-        <UFormField :label="t('admin.subscriptions.form.group')" :help="t('admin.subscriptions.groupHint')">
+        <HintFormField :label="t('admin.subscriptions.form.group')" :hint="t('admin.subscriptions.groupHint')">
           <Select
             v-model="assignForm.group_id"
             :options="subscriptionGroupOptions"
@@ -386,10 +386,10 @@
               />
             </template>
           </Select>
-        </UFormField>
-        <UFormField :label="t('admin.subscriptions.form.validityDays')" :help="t('admin.subscriptions.validityHint')">
+        </HintFormField>
+        <HintFormField :label="t('admin.subscriptions.form.validityDays')" :hint="t('admin.subscriptions.validityHint')">
           <UInput v-model.number="assignForm.validity_days" type="number" min="1" class="w-full" />
-        </UFormField>
+        </HintFormField>
       </UForm>
       <template #footer>
         <div class="flex justify-end gap-2">
@@ -439,7 +439,7 @@
             </span>
           </p>
         </div>
-        <UFormField :label="t('admin.subscriptions.form.adjustDays')" :help="t('admin.subscriptions.adjustHint')" required>
+        <HintFormField :label="t('admin.subscriptions.form.adjustDays')" :hint="t('admin.subscriptions.adjustHint')" required>
           <UInput
             v-model.number="extendForm.days"
             type="number"
@@ -447,7 +447,7 @@
             class="w-full"
             :placeholder="t('admin.subscriptions.adjustDaysPlaceholder')"
           />
-        </UFormField>
+        </HintFormField>
       </UForm>
       <template #footer>
         <div v-if="extendingSubscription" class="flex justify-end gap-2">
@@ -563,6 +563,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import Select from '@/components/common/Select.vue'

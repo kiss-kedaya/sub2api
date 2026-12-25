@@ -43,13 +43,15 @@
           </div>
           <div class="space-y-2">
             <div class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default/70 px-3 py-2">
-              <div class="min-w-0">
+              <div class="flex min-w-0 items-center gap-1">
                 <p class="text-xs font-medium text-default">
                   {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowImageGeneration') }}
                 </p>
-                <p class="text-[11px] text-muted">
-                  {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowImageGenerationHint') }}
-                </p>
+                <HelpTooltip
+                  trigger="auto"
+                  :content="t('subsiteAdmin.selfOperated.groups.mediaPricing.allowImageGenerationHint')"
+                  :aria-label="t('subsiteAdmin.selfOperated.groups.mediaPricing.allowImageGeneration')"
+                />
               </div>
               <USwitch
                 :model-value="Boolean(modelValue.allow_image_generation)"
@@ -62,13 +64,15 @@
               v-if="platform === 'gemini'"
               class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default/70 px-3 py-2"
             >
-              <div class="min-w-0">
+              <div class="flex min-w-0 items-center gap-1">
                 <p class="text-xs font-medium text-default">
                   {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowBatchImageGeneration') }}
                 </p>
-                <p class="text-[11px] text-muted">
-                  {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.allowBatchImageGenerationHint') }}
-                </p>
+                <HelpTooltip
+                  trigger="auto"
+                  :content="t('subsiteAdmin.selfOperated.groups.mediaPricing.allowBatchImageGenerationHint')"
+                  :aria-label="t('subsiteAdmin.selfOperated.groups.mediaPricing.allowBatchImageGeneration')"
+                />
               </div>
               <USwitch
                 :model-value="Boolean(modelValue.allow_batch_image_generation)"
@@ -80,13 +84,15 @@
 
             <div class="space-y-2 rounded-lg border border-default bg-default/70 px-3 py-2">
               <div class="flex items-center justify-between gap-3">
-                <div class="min-w-0">
+                <div class="flex min-w-0 items-center gap-1">
                   <p class="text-xs font-medium text-default">
                     {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.imageRateIndependent') }}
                   </p>
-                  <p class="text-[11px] text-muted">
-                    {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.imageRateIndependentHint') }}
-                  </p>
+                  <HelpTooltip
+                    trigger="auto"
+                    :content="t('subsiteAdmin.selfOperated.groups.mediaPricing.imageRateIndependentHint')"
+                    :aria-label="t('subsiteAdmin.selfOperated.groups.mediaPricing.imageRateIndependent')"
+                  />
                 </div>
                 <USwitch
                   :model-value="Boolean(modelValue.image_rate_independent)"
@@ -222,13 +228,15 @@
 
         <!-- Per-Model Video Pricing (mainstream domestic + custom models) -->
         <div class="space-y-2.5 border-t border-default pt-3">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-1">
             <h5 class="text-xs font-medium text-highlighted">
               {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.videoModelTitle') }}
             </h5>
-            <span class="text-[11px] text-muted">
-              {{ t('subsiteAdmin.selfOperated.groups.mediaPricing.videoModelHint') }}
-            </span>
+            <HelpTooltip
+              trigger="auto"
+              :content="t('subsiteAdmin.selfOperated.groups.mediaPricing.videoModelHint')"
+              :aria-label="t('subsiteAdmin.selfOperated.groups.mediaPricing.videoModelTitle')"
+            />
           </div>
 
           <!-- Quick-add mainstream domestic video models -->
@@ -327,6 +335,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import MiniMaxH3PricingFields from '@/components/group/MiniMaxH3PricingFields.vue'
 import type { MiniMaxH3Pricing } from '@/components/group/miniMaxH3Pricing'
 import { getImagePricePlaceholder } from '@/views/admin/groupsImagePricing'

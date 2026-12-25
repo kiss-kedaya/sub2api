@@ -221,13 +221,6 @@
             class="w-full"
           />
         </UFormField>
-        <UAlert
-          v-if="generateForm.type === 'invitation'"
-          color="info"
-          variant="subtle"
-          icon="i-kubai-info"
-          :description="t('admin.redeem.invitationHint')"
-        />
         <template v-if="generateForm.type === 'subscription'">
           <UFormField :label="t('admin.redeem.selectGroup')">
             <Select
@@ -330,12 +323,13 @@
           <UCheckbox v-model="batchUpdateForm.update_expires_at" :label="t('admin.redeem.batchFields.expiresAt')" />
           <template v-if="batchUpdateForm.update_expires_at">
             <Select v-model="batchUpdateForm.expires_mode" :options="batchExpiryModeOptions" />
-            <UFormField
+            <HintFormField
               v-if="batchUpdateForm.expires_mode === 'custom'"
-              :help="t('admin.redeem.localTimeZoneHint', { timezone: browserTimeZone })"
+              :label="t('admin.redeem.batchFields.expiresAt')"
+              :hint="t('admin.redeem.localTimeZoneHint', { timezone: browserTimeZone })"
             >
               <UInput v-model="batchUpdateForm.expires_at_local" type="datetime-local" class="w-full" />
-            </UFormField>
+            </HintFormField>
           </template>
         </div>
         <div class="space-y-2">
@@ -452,6 +446,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import GroupOptionItem from '@/components/common/GroupOptionItem.vue'

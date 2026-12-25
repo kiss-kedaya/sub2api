@@ -52,12 +52,6 @@
       :data-testid="contentTestId"
       class="space-y-6 border-t border-warning/25 px-5 pb-6 pt-5"
     >
-      <UAlert
-        color="warning"
-        variant="subtle"
-        icon="i-kubai-shield-alert"
-        :description="warning"
-      />
       <div class="flex flex-col gap-4 sm:gap-6 lg:gap-10">
         <slot />
       </div>
@@ -73,7 +67,7 @@ defineProps<{
   id?: string;
   title: string;
   description: string;
-  warning: string;
+  warning?: string;
   badge?: string;
   toggleTestId?: string;
   contentTestId?: string;

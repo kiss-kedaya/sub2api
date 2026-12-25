@@ -48,9 +48,6 @@
                 <h3 class="text-[15px] font-semibold text-highlighted">
                   {{ t('billing.balanceTitle') }}
                 </h3>
-                <p class="mt-0.5 text-[13px] text-muted sm:mt-1">
-                  {{ t('billing.balanceSubtitle') }}
-                </p>
               </div>
               <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1.5 sm:flex-col sm:items-end">
                 <span
@@ -634,12 +631,15 @@
       <section ref="ledgerSectionRef" class="space-y-4" data-testid="billing-ledger-section">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div class="min-w-0">
-            <h2 class="text-[16px] font-semibold text-highlighted">
-              {{ t('billing.ledger.title') }}
+            <h2 class="inline-flex items-center text-[16px] font-semibold text-highlighted">
+              <span>{{ t('billing.ledger.title') }}</span>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-72"
+                :content="invoiceEnabled ? t('invoice.ordersSelectionHint') : t('billing.ledger.subtitle')"
+                :aria-label="t('billing.ledger.title')"
+              />
             </h2>
-            <p class="mt-1 text-[13px] text-muted">
-              {{ invoiceEnabled ? t('invoice.ordersSelectionHint') : t('billing.ledger.subtitle') }}
-            </p>
           </div>
           <div class="w-full shrink-0 sm:w-44">
             <Select
@@ -1030,8 +1030,13 @@
     </BaseDialog>
 
     <!-- Refund Dialog -->
-    <BaseDialog :show="!!refundTarget" :title="t('payment.orders.requestRefund')" @close="closeRefundDialog">
-      <div v-if="refundTarget" class="space-y-4" data-testid="user-refund-request-dialog">
+    <BaseDialog
+      :show="!!refundTarget"
+      :title="t('payment.orders.requestRefund')"
+      :help="refundPendingNotice ? t('payment.orders.refundPendingHint') : undefined"
+      @close="closeRefundDialog"
+    >
+      <div v-if="refundTarget" class="space-y-3" data-testid="user-refund-request-dialog">
         <template v-if="refundPendingNotice">
           <UAlert
             color="warning"
@@ -1042,7 +1047,7 @@
             class="rounded-xl"
             data-testid="user-refund-pending-reconciliation-alert"
           />
-          <div class="rounded-xl bg-muted p-4 ring ring-default">
+          <div class="rounded-xl bg-muted p-3 ring ring-default">
             <div class="flex items-center justify-between gap-2 text-sm">
               <span class="text-muted">{{ t('payment.orders.orderId') }}</span>
               <span class="font-mono tabular-nums text-highlighted">#{{ refundTarget.id }}</span>
@@ -1052,9 +1057,6 @@
               <span class="tabular-nums text-highlighted">${{ Number(refundTarget.amount ?? 0).toFixed(2) }}</span>
             </div>
           </div>
-          <p class="text-xs leading-relaxed text-muted">
-            {{ t('payment.orders.refundPendingHint') }}
-          </p>
         </template>
         <template v-else>
           <UAlert
@@ -1065,7 +1067,7 @@
             class="rounded-xl"
             data-testid="user-refund-freeze-notice"
           />
-          <div class="rounded-xl bg-muted p-4 ring ring-default">
+          <div class="rounded-xl bg-muted p-3 ring ring-default">
             <div class="flex items-center justify-between gap-2 text-sm">
               <span class="text-muted">{{ t('payment.orders.orderId') }}</span>
               <span class="font-mono tabular-nums text-highlighted">#{{ refundTarget.id }}</span>
@@ -1124,6 +1126,7 @@ import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import Select from '@/components/common/Select.vue'
 import InvoiceStatusBadge from '@/components/invoice/InvoiceStatusBadge.vue'

@@ -1,7 +1,6 @@
 <template>
-  <BaseDialog :show="show" :title="t('admin.crypto.signer.shareInput.scanTitle')" @close="close">
+  <BaseDialog :show="show" :title="t('admin.crypto.signer.shareInput.scanTitle')" :help="t('admin.crypto.signer.shareInput.scanHint')" @close="close">
     <div class="space-y-3 text-sm">
-      <p class="text-muted">{{ t('admin.crypto.signer.shareInput.scanHint') }}</p>
       <div class="relative aspect-square w-full overflow-hidden rounded-lg bg-black">
         <video
           ref="video"
@@ -27,7 +26,6 @@
         icon="i-kubai-triangle-alert"
         :title="t(errorKey)"
       />
-      <p v-if="state === 'scanning'" class="text-xs text-muted">{{ t('admin.crypto.signer.shareInput.scanHint') }}</p>
     </div>
     <template #footer>
       <UButton color="neutral" variant="subtle" data-testid="qr-camera-cancel" @click="close">

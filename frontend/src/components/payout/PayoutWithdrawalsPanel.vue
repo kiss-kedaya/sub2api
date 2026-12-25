@@ -7,13 +7,11 @@
           <div class="icon-orb-primary mt-0.5 flex size-10 shrink-0 items-center justify-center" aria-hidden="true">
             <UIcon name="i-kubai-banknote" class="size-5" />
           </div>
-          <div class="min-w-0 space-y-1">
+          <div class="flex min-w-0 items-center gap-1.5">
             <h2 class="text-base font-semibold text-highlighted">
               {{ t('payoutWithdrawals.title') }}
             </h2>
-            <p class="text-xs leading-5 text-muted">
-              {{ t('payoutWithdrawals.description') }}
-            </p>
+            <HelpTooltip :content="t('payoutWithdrawals.description')" width-class="w-72" />
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
@@ -107,12 +105,10 @@
           <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted sm:text-xs">
             <UIcon name="i-kubai-snowflake" class="size-3.5 shrink-0 text-muted sm:size-4" aria-hidden="true" />
             <span class="min-w-0 break-words">{{ t('payoutWithdrawals.kpi.frozenCommission') }}</span>
+            <HelpTooltip :content="t('payoutWithdrawals.kpi.frozenHint')" width-class="w-56" />
           </p>
           <p class="mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums text-default sm:text-2xl">
             {{ formatUsd(effectiveSummary.frozen_commission, 2) }}
-          </p>
-          <p class="mt-auto pt-1.5 text-[11px] text-muted sm:text-xs">
-            {{ t('payoutWithdrawals.kpi.frozenHint') }}
           </p>
         </div>
 
@@ -123,16 +119,13 @@
           <p class="flex items-center gap-1.5 text-[11px] font-medium text-muted sm:text-xs">
             <UIcon name="i-kubai-badge-verified" class="size-3.5 shrink-0 text-primary sm:size-4" aria-hidden="true" />
             <span class="min-w-0 break-words">{{ t('payoutWithdrawals.kpi.totalWithdrawn') }}</span>
+            <HelpTooltip :content="t('payoutWithdrawals.kpi.totalWithdrawnHint')" width-class="w-56" />
           </p>
           <p class="mt-2 whitespace-normal break-words text-lg font-semibold tabular-nums text-primary sm:text-2xl">
             {{ formatUsd(effectivePaidWithdrawn, 2) }}
           </p>
-          <div class="mt-auto space-y-1.5 pt-1.5">
-            <p class="text-[11px] text-muted sm:text-xs">
-              {{ t('payoutWithdrawals.kpi.totalWithdrawnHint') }}
-            </p>
+          <div v-if="effectiveClawbackDeducted > 0" class="mt-auto pt-1.5">
             <p
-              v-if="effectiveClawbackDeducted > 0"
               class="inline-flex max-w-full items-start gap-1 rounded-md bg-default/75 px-2 py-1 text-[11px] leading-snug text-muted ring-1 ring-inset ring-default/80 tabular-nums whitespace-normal break-words"
               data-testid="kpi-clawback-deducted-note"
             >
@@ -352,12 +345,11 @@
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default/70 pt-3 text-[11px] text-muted">
-            <span class="inline-flex items-center gap-1">
-              <UIcon name="i-kubai-lock" class="size-3 shrink-0" aria-hidden="true" />
-              {{ t('payoutWithdrawals.payoutSection.securityBadge') }}
-            </span>
-            <span v-if="payoutAccount?.last_verified_at" class="tabular-nums">
+          <div
+            v-if="payoutAccount?.last_verified_at"
+            class="flex flex-wrap items-center justify-end gap-2 border-t border-default/70 pt-3 text-[11px] text-muted"
+          >
+            <span class="tabular-nums">
               {{ t('payoutWithdrawals.payoutSection.lastVerifiedAt', { time: formatPayoutDateTime(payoutAccount.last_verified_at) }) }}
             </span>
           </div>
@@ -521,12 +513,11 @@
             </div>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2 border-t border-default/70 pt-3 text-[11px] text-muted">
-            <span class="inline-flex items-center gap-1">
-              <UIcon name="i-kubai-lock" class="size-3 shrink-0" aria-hidden="true" />
-              {{ t('payoutWithdrawals.payoutSection.securityBadge') }}
-            </span>
-            <span v-if="payoutAccount?.alipay_qr_sha256" class="font-mono text-[10px] opacity-80">
+          <div
+            v-if="payoutAccount?.alipay_qr_sha256"
+            class="flex flex-wrap items-center justify-end gap-2 border-t border-default/70 pt-3 text-[11px] text-muted"
+          >
+            <span class="font-mono text-[10px] opacity-80">
               SHA-256: {{ payoutAccount.alipay_qr_sha256.slice(0, 12) }}…
             </span>
           </div>
@@ -764,13 +755,18 @@
       "
       @close="closeUsdtModal"
     >
-      <form :id="`${formIdPrefix}-usdt-payout-form`" class="space-y-4" data-testid="usdt-edit-modal" @submit.prevent="handleSaveUsdt">
+      <form :id="`${formIdPrefix}-usdt-payout-form`" class="space-y-3" data-testid="usdt-edit-modal" @submit.prevent="handleSaveUsdt">
         <!-- Network Selector Pills -->
         <div class="space-y-2">
-          <label class="block text-xs font-medium text-highlighted">
-            {{ t('payoutWithdrawals.usdtModal.networkLabel') }}
-            <span class="text-error">*</span>
-          </label>
+          <div class="flex items-center gap-1.5">
+            <label class="text-xs font-medium text-highlighted">
+              {{ t('payoutWithdrawals.usdtModal.networkLabel') }}
+              <span class="text-error">*</span>
+            </label>
+            <span class="inline-flex" data-testid="usdt-network-hint">
+              <HelpTooltip :content="t(`payoutWithdrawals.networks.hints.${usdtForm.network}`)" width-class="w-64" />
+            </span>
+          </div>
           <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
             <button
               v-for="net in USDT_NETWORKS"
@@ -791,9 +787,6 @@
               </UBadge>
             </button>
           </div>
-          <p class="text-[11px] text-muted" data-testid="usdt-network-hint">
-            {{ t(`payoutWithdrawals.networks.hints.${usdtForm.network}`) }}
-          </p>
         </div>
 
         <UFormField
@@ -889,7 +882,7 @@
       "
       @close="closeAlipayModal"
     >
-      <form :id="`${formIdPrefix}-alipay-qr-form`" class="space-y-4" data-testid="alipay-upload-modal" @submit.prevent="handleUploadAlipayQr">
+      <form :id="`${formIdPrefix}-alipay-qr-form`" class="space-y-3" data-testid="alipay-upload-modal" @submit.prevent="handleUploadAlipayQr">
         <!-- Dropzone & Local Preview -->
         <div class="space-y-2">
           <input
@@ -906,7 +899,7 @@
             role="button"
             tabindex="0"
             :class="[
-              'flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-7 text-center transition-colors',
+              'flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors',
               alipayDragging
                 ? 'border-primary bg-primary/10'
                 : 'border-default bg-elevated/35 hover:border-primary/60 hover:bg-elevated/60',
@@ -1038,7 +1031,7 @@
       "
       @close="closeClearModal"
     >
-      <form :id="`${formIdPrefix}-clear-payout-form`" class="space-y-4" data-testid="payout-clear-modal" @submit.prevent="handleConfirmClearPayout">
+      <form :id="`${formIdPrefix}-clear-payout-form`" class="space-y-3" data-testid="payout-clear-modal" @submit.prevent="handleConfirmClearPayout">
         <UAlert
           color="warning"
           variant="subtle"
@@ -1096,9 +1089,18 @@
       :title="t('payoutWithdrawals.applyModal.title')"
       @close="closeApplyModal"
     >
+      <template
+        v-if="!needsWithdrawEmailVerify && adapter.requireEmailCodeOnWithdrawWithout2FA && (totpAvailable || passkeyAvailable)"
+        #title-extra
+      >
+        <span class="inline-flex" data-testid="apply-withdraw-2fa-hint">
+          <HelpTooltip :content="t('payoutWithdrawals.applyModal.verify.twoFactorNotice')" width-class="w-64" />
+        </span>
+      </template>
+
       <form
         :id="`${formIdPrefix}-withdrawal-apply-form`"
-        class="space-y-4"
+        class="space-y-3"
         data-testid="withdrawal-apply-modal"
         @submit.prevent="handleSubmitWithdrawal"
       >
@@ -1282,12 +1284,13 @@
         <!-- Locked Payout Snapshot Preview Box -->
         <div
           v-if="applyForm.payout_method === 'usdt' && payoutAccount?.usdt_configured"
-          class="space-y-2 rounded-xl border border-primary/25 bg-primary/[0.04] p-3.5 dark:bg-primary/[0.08]"
+          class="space-y-2 rounded-xl border border-primary/25 bg-primary/[0.04] p-3 dark:bg-primary/[0.08]"
           data-testid="apply-snapshot-preview"
         >
           <div class="flex items-center gap-1.5 text-xs font-semibold text-primary">
             <UIcon name="i-kubai-lock" class="size-3.5 shrink-0" aria-hidden="true" />
-            {{ t('payoutWithdrawals.applyModal.snapshotTitle') }}
+            <span>{{ t('payoutWithdrawals.applyModal.snapshotTitle') }}</span>
+            <HelpTooltip :content="t('payoutWithdrawals.applyModal.snapshotNotice')" width-class="w-64" />
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <UBadge color="primary" variant="subtle" size="xs" class="font-mono uppercase">
@@ -1298,19 +1301,17 @@
           <p class="break-all font-mono text-xs text-highlighted">
             {{ payoutAccount.usdt_address }}
           </p>
-          <p class="text-[11px] leading-4 text-muted">
-            {{ t('payoutWithdrawals.applyModal.snapshotNotice') }}
-          </p>
         </div>
 
         <div
           v-else-if="applyForm.payout_method === 'alipay' && payoutAccount?.alipay_configured"
-          class="space-y-2 rounded-xl border border-primary/25 bg-primary/[0.04] p-3.5 dark:bg-primary/[0.08]"
+          class="space-y-2 rounded-xl border border-primary/25 bg-primary/[0.04] p-3 dark:bg-primary/[0.08]"
           data-testid="apply-snapshot-preview"
         >
           <div class="flex items-center gap-1.5 text-xs font-semibold text-primary">
             <UIcon name="i-kubai-lock" class="size-3.5 shrink-0" aria-hidden="true" />
-            {{ t('payoutWithdrawals.applyModal.snapshotTitle') }}
+            <span>{{ t('payoutWithdrawals.applyModal.snapshotTitle') }}</span>
+            <HelpTooltip :content="t('payoutWithdrawals.applyModal.snapshotNotice')" width-class="w-64" />
           </div>
           <div class="flex items-center gap-3">
             <div v-if="payoutQrObjectUrl" class="shrink-0 rounded-lg bg-white p-1.5 ring-1 ring-black/10">
@@ -1323,12 +1324,9 @@
             <div v-else class="icon-orb-primary flex size-12 shrink-0 items-center justify-center" aria-hidden="true">
               <UIcon name="i-kubai-qr-code" class="size-5" />
             </div>
-            <div class="min-w-0 space-y-0.5">
+            <div class="min-w-0">
               <p class="text-xs font-medium text-highlighted">
                 {{ payoutAccount.alipay_account_name || t('payoutWithdrawals.payoutSection.alipayTitle') }}
-              </p>
-              <p class="text-[11px] leading-4 text-muted">
-                {{ t('payoutWithdrawals.applyModal.snapshotNotice') }}
               </p>
             </div>
           </div>
@@ -1446,14 +1444,6 @@
           @send-code="() => withdrawVerify.handleSendVerifyCode('payout_withdraw')"
           @clear-error="withdrawVerify.verifyError.value = ''"
         />
-        <div
-          v-else-if="adapter.requireEmailCodeOnWithdrawWithout2FA && (totpAvailable || passkeyAvailable)"
-          class="flex items-center gap-2 rounded-xl border border-default bg-elevated/45 px-3 py-2 text-xs text-muted"
-          data-testid="apply-withdraw-2fa-hint"
-        >
-          <UIcon name="i-kubai-shield-check" class="size-4 shrink-0 text-primary" aria-hidden="true" />
-          <span>{{ t('payoutWithdrawals.applyModal.verify.twoFactorNotice') }}</span>
-        </div>
       </form>
 
       <template #footer>
@@ -1523,15 +1513,12 @@
           />
         </div>
 
-        <div class="w-full space-y-1 text-xs text-muted">
+        <div v-if="lightboxRecipient || lightboxSha256" class="w-full space-y-1 text-xs text-muted">
           <p v-if="lightboxRecipient" class="font-medium text-highlighted">
             {{ lightboxRecipient }}
           </p>
           <p v-if="lightboxSha256" class="font-mono text-[11px] opacity-85">
             {{ t('payoutWithdrawals.lightbox.shaPrefix') }}: {{ lightboxSha256.slice(0, 16) }}…
-          </p>
-          <p class="text-[11px]">
-            {{ t('payoutWithdrawals.lightbox.scanHint') }}
           </p>
         </div>
       </div>
@@ -1634,6 +1621,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'

@@ -79,9 +79,24 @@
             />
           </div>
           <div>
-            <label class="mb-1 block text-xs font-medium text-muted">
-              {{ t('subsiteAdmin.selfOperated.scheduledTests.interval') }}
-            </label>
+            <div class="mb-1 flex items-center gap-1">
+              <label class="block text-xs font-medium text-muted">
+                {{ t('subsiteAdmin.selfOperated.scheduledTests.interval') }}
+              </label>
+              <HelpTooltip
+                v-if="isCustomIntervalSelected(newForm)"
+                trigger="auto"
+                width-class="w-72"
+                :content="
+                  t(
+                    newForm.quality_check_enabled
+                      ? 'subsiteAdmin.selfOperated.scheduledTests.customCronQualityHint'
+                      : 'subsiteAdmin.selfOperated.scheduledTests.customCronHint',
+                  )
+                "
+                :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.interval')"
+              />
+            </div>
             <Select
               :model-value="intervalSelectValue(newForm)"
               :options="intervalOptionsFor(newForm.quality_check_enabled)"
@@ -89,28 +104,26 @@
               data-testid="subsite-scheduled-create-interval-select"
               @update:model-value="(val) => onIntervalSelectChange(newForm, String(val ?? ''))"
             />
-            <div v-if="isCustomIntervalSelected(newForm)" class="mt-2 space-y-1">
+            <div v-if="isCustomIntervalSelected(newForm)" class="mt-2">
               <UInput
                 v-model="newForm.cron_expression"
                 class="w-full font-mono text-xs"
                 :placeholder="newForm.quality_check_enabled ? '0 */3 * * *' : '*/20 * * * *'"
                 data-testid="subsite-scheduled-create-custom-cron-input"
               />
-              <p class="text-[11px] text-muted">
-                {{
-                  t(
-                    newForm.quality_check_enabled
-                      ? 'subsiteAdmin.selfOperated.scheduledTests.customCronQualityHint'
-                      : 'subsiteAdmin.selfOperated.scheduledTests.customCronHint',
-                  )
-                }}
-              </p>
             </div>
           </div>
           <div v-if="policyGroupOptions.length > 1" class="sm:col-span-2">
-            <label class="mb-1 block text-xs font-medium text-muted">
-              {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroup') }}
-            </label>
+            <div class="mb-1 flex items-center gap-1">
+              <label class="block text-xs font-medium text-muted">
+                {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroup') }}
+              </label>
+              <HelpTooltip
+                trigger="auto"
+                :content="t('subsiteAdmin.selfOperated.scheduledTests.policyGroupHint')"
+                :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.policyGroup')"
+              />
+            </div>
             <Select
               v-model="newForm.group_id"
               :options="policyGroupOptions"
@@ -118,9 +131,6 @@
               :searchable="policyGroupOptions.length > 6"
               data-testid="subsite-scheduled-create-policy-group"
             />
-            <p class="mt-1 text-xs text-muted">
-              {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroupHint') }}
-            </p>
           </div>
           <div>
             <label class="mb-1 block text-xs font-medium text-muted">
@@ -142,7 +152,7 @@
           </div>
 
           <div class="sm:col-span-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
+            <div class="flex items-center gap-1.5">
               <label class="flex items-center gap-2 text-sm text-toned">
                 <Toggle
                   :model-value="newForm.quality_check_enabled"
@@ -151,11 +161,14 @@
                 />
                 {{ t('subsiteAdmin.selfOperated.scheduledTests.qualityCheck') }}
               </label>
-              <p class="mt-1 text-xs text-muted">
-                {{ newQualityHint }}
-              </p>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-72"
+                :content="newQualityHint"
+                :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.qualityCheck')"
+              />
             </div>
-            <div>
+            <div class="flex items-center gap-1.5">
               <label class="flex items-center gap-2 text-sm text-toned">
                 <Toggle
                   :model-value="newForm.quality_check_enabled ? true : newForm.auto_recover"
@@ -164,9 +177,12 @@
                 />
                 {{ t('subsiteAdmin.selfOperated.scheduledTests.autoRecover') }}
               </label>
-              <p class="mt-1 text-xs text-muted">
-                {{ t(newForm.quality_check_enabled ? 'subsiteAdmin.selfOperated.scheduledTests.auditPolicyHint' : 'subsiteAdmin.selfOperated.scheduledTests.autoRecoverHelp') }}
-              </p>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-72"
+                :content="t(newForm.quality_check_enabled ? 'subsiteAdmin.selfOperated.scheduledTests.auditPolicyHint' : 'subsiteAdmin.selfOperated.scheduledTests.autoRecoverHelp')"
+                :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.autoRecover')"
+              />
             </div>
           </div>
 
@@ -195,7 +211,17 @@
 
             <div class="space-y-2 rounded-lg border border-default bg-default/70 p-3">
               <div class="flex items-center justify-between text-xs font-medium text-highlighted">
-                <span>{{ t('subsiteAdmin.selfOperated.scheduledTests.auditSections') }}</span>
+                <span class="inline-flex items-center gap-1">
+                  <span>{{ t('subsiteAdmin.selfOperated.scheduledTests.auditSections') }}</span>
+                  <HelpTooltip
+                    trigger="auto"
+                    width-class="w-72"
+                    :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.auditSections')"
+                  >
+                    <span class="block">{{ t('subsiteAdmin.selfOperated.scheduledTests.auditSectionsLimitHint') }}</span>
+                    <span class="mt-1 block">{{ t('subsiteAdmin.selfOperated.scheduledTests.auditLimits') }}</span>
+                  </HelpTooltip>
+                </span>
                 <span class="tabular-nums text-muted">{{ newForm.quality_config.sections.length }} / 3</span>
               </div>
               <div class="grid gap-2 sm:grid-cols-3">
@@ -208,7 +234,6 @@
                   @update:model-value="toggleSection(newForm.quality_config, section, $event === true)"
                 />
               </div>
-              <p class="text-xs text-muted">{{ t('subsiteAdmin.selfOperated.scheduledTests.auditSectionsLimitHint') }}</p>
             </div>
 
             <ChanshuiStopConditions
@@ -222,7 +247,6 @@
             <p v-if="!isQualityConfigValid(newForm.quality_config, newForm.model_id)" class="text-xs text-red-600 dark:text-red-400" role="alert">
               {{ qualityValidationError(newForm.quality_config, newForm.model_id) }}
             </p>
-            <p class="text-xs text-muted">{{ t('subsiteAdmin.selfOperated.scheduledTests.auditLimits') }}</p>
           </div>
         </div>
 
@@ -379,9 +403,24 @@
                 <UInput v-else v-model="editForm.model_id" class="w-full" />
               </div>
               <div>
-                <label class="mb-1 block text-xs font-medium text-muted">
-                  {{ t('subsiteAdmin.selfOperated.scheduledTests.interval') }}
-                </label>
+                <div class="mb-1 flex items-center gap-1">
+                  <label class="block text-xs font-medium text-muted">
+                    {{ t('subsiteAdmin.selfOperated.scheduledTests.interval') }}
+                  </label>
+                  <HelpTooltip
+                    v-if="isCustomIntervalSelected(editForm)"
+                    trigger="auto"
+                    width-class="w-72"
+                    :content="
+                      t(
+                        editForm.quality_check_enabled
+                          ? 'subsiteAdmin.selfOperated.scheduledTests.customCronQualityHint'
+                          : 'subsiteAdmin.selfOperated.scheduledTests.customCronHint',
+                      )
+                    "
+                    :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.interval')"
+                  />
+                </div>
                 <Select
                   :model-value="intervalSelectValue(editForm)"
                   :options="intervalOptionsFor(editForm.quality_check_enabled)"
@@ -389,28 +428,26 @@
                   data-testid="subsite-scheduled-edit-interval-select"
                   @update:model-value="(val) => onIntervalSelectChange(editForm, String(val ?? ''))"
                 />
-                <div v-if="isCustomIntervalSelected(editForm)" class="mt-2 space-y-1">
+                <div v-if="isCustomIntervalSelected(editForm)" class="mt-2">
                   <UInput
                     v-model="editForm.cron_expression"
                     class="w-full font-mono text-xs"
                     :placeholder="editForm.quality_check_enabled ? '0 */3 * * *' : '*/20 * * * *'"
                     data-testid="subsite-scheduled-edit-custom-cron-input"
                   />
-                  <p class="text-[11px] text-muted">
-                    {{
-                      t(
-                        editForm.quality_check_enabled
-                          ? 'subsiteAdmin.selfOperated.scheduledTests.customCronQualityHint'
-                          : 'subsiteAdmin.selfOperated.scheduledTests.customCronHint',
-                      )
-                    }}
-                  </p>
                 </div>
               </div>
               <div v-if="policyGroupOptions.length > 1" class="sm:col-span-2">
-                <label class="mb-1 block text-xs font-medium text-muted">
-                  {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroup') }}
-                </label>
+                <div class="mb-1 flex items-center gap-1">
+                  <label class="block text-xs font-medium text-muted">
+                    {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroup') }}
+                  </label>
+                  <HelpTooltip
+                    trigger="auto"
+                    :content="t('subsiteAdmin.selfOperated.scheduledTests.policyGroupHint')"
+                    :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.policyGroup')"
+                  />
+                </div>
                 <Select
                   v-model="editForm.group_id"
                   :options="policyGroupOptions"
@@ -418,9 +455,6 @@
                   :searchable="policyGroupOptions.length > 6"
                   data-testid="subsite-scheduled-edit-policy-group"
                 />
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('subsiteAdmin.selfOperated.scheduledTests.policyGroupHint') }}
-                </p>
               </div>
               <div>
                 <label class="mb-1 block text-xs font-medium text-muted">
@@ -621,6 +655,7 @@ import { useI18n } from 'vue-i18n'
 import ChanshuiStopConditions from '@/components/admin/account/ChanshuiStopConditions.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import {

@@ -78,8 +78,16 @@
             <UBadge color="neutral" variant="subtle" class="max-w-full whitespace-normal wrap-anywhere">{{ t('channelOps.modelScope') }}: {{ t(snapshot.scope.model_scope === 'recorded' ? 'channelOps.recorded' : snapshot.scope.model_scope === 'upstream' ? 'channelOps.upstreamModel' : 'channelOps.public') }} · {{ snapshot.scope.model || t('channelOps.all') }}</UBadge>
           </div>
         </div>
-        <UPageCard v-if="snapshot" data-testid="usage-section" :title="t('channelOps.latency')" variant="outline" :ui="cardUi">
-          <p class="text-sm leading-6 text-muted">{{ t('channelOps.latencyNote') }}</p>
+        <UPageCard v-if="snapshot" data-testid="usage-section" variant="outline" :ui="cardUi">
+          <template #title>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('channelOps.latency') }}</span>
+              <HelpTooltip width-class="w-72">
+                <p>{{ t('channelOps.latencyNote') }}</p>
+                <p class="mt-1.5">{{ t('channelOps.lineageNote') }}</p>
+              </HelpTooltip>
+            </span>
+          </template>
           <UAlert v-if="snapshot.usage.status !== 'ready'" role="alert" color="error" variant="subtle" :title="snapshot.usage.error" />
           <template v-else-if="snapshot.usage.data">
             <ChannelOperationsMetrics :metrics="snapshot.usage.data.summary" />
@@ -98,15 +106,19 @@
             <UCollapsible :unmount-on-hide="false" class="border-t border-default pt-3">
               <UButton color="neutral" variant="link" size="sm" trailing-icon="i-kubai-chevron-down" :label="`${t('channelOps.lineage')} (${snapshot.usage.data.lineage.length} / ${snapshot.usage.data.lineage_total})`" />
               <template #content>
-                <p class="my-3 text-xs leading-5 text-muted">{{ t('channelOps.lineageNote') }}</p>
-                <UTable :data="snapshot.usage.data.lineage" :loading="tableLoading" :columns="[{ accessorKey: 'public_model', header: t('channelOps.public') }, { accessorKey: 'recorded_model', header: t('channelOps.recorded') }, { accessorKey: 'upstream_model', header: t('channelOps.upstreamModel') }, { accessorKey: 'model_mapping_chain', header: t('channelOps.chain') }, { accessorKey: 'samples', header: t('channelOps.requests') }]" :ui="tableUi"><template #upstream_model-cell="{ row }">{{ row.original.upstream_model || '—' }}</template><template #model_mapping_chain-cell="{ row }">{{ row.original.model_mapping_chain || '—' }}</template><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
+                <UTable class="mt-3" :data="snapshot.usage.data.lineage" :loading="tableLoading" :columns="[{ accessorKey: 'public_model', header: t('channelOps.public') }, { accessorKey: 'recorded_model', header: t('channelOps.recorded') }, { accessorKey: 'upstream_model', header: t('channelOps.upstreamModel') }, { accessorKey: 'model_mapping_chain', header: t('channelOps.chain') }, { accessorKey: 'samples', header: t('channelOps.requests') }]" :ui="tableUi"><template #upstream_model-cell="{ row }">{{ row.original.upstream_model || '—' }}</template><template #model_mapping_chain-cell="{ row }">{{ row.original.model_mapping_chain || '—' }}</template><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
               </template>
             </UCollapsible>
           </template>
           <div class="flex flex-wrap items-center gap-x-2 text-sm text-muted"><span>{{ t('channelOps.errorNote') }}</span><UButton to="/admin/ops" color="neutral" variant="link" size="sm" class="px-0" :label="t('channelOps.errors')" /></div>
         </UPageCard>
-        <UPageCard v-if="snapshot" data-testid="quality-section" :title="t('channelOps.quality')" variant="outline" :ui="cardUi">
-          <p class="text-sm leading-6 text-muted">{{ t('channelOps.qualityNote') }}</p>
+        <UPageCard v-if="snapshot" data-testid="quality-section" variant="outline" :ui="cardUi">
+          <template #title>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('channelOps.quality') }}</span>
+              <HelpTooltip :content="t('channelOps.qualityNote')" width-class="w-72" />
+            </span>
+          </template>
           <UAlert v-if="snapshot.quality.status !== 'ready'" role="alert" color="error" variant="subtle" :title="snapshot.quality.error" />
           <template v-else-if="snapshot.quality.data">
             <div class="flex flex-wrap gap-2"><UBadge color="neutral" variant="subtle">{{ t('channelOps.rounds') }} {{ snapshot.quality.data.summary.rounds }}</UBadge><UBadge color="success" variant="subtle" icon="i-kubai-circle-check">{{ t('channelOps.passed') }} {{ snapshot.quality.data.summary.passed }}</UBadge><UBadge color="error" variant="subtle" icon="i-kubai-circle-x">{{ t('channelOps.degraded') }} {{ snapshot.quality.data.summary.degraded }}</UBadge><UBadge color="neutral" variant="subtle" icon="i-kubai-circle-help">{{ t('channelOps.inconclusive') }} {{ snapshot.quality.data.summary.inconclusive }}</UBadge></div>
@@ -124,8 +136,13 @@
             <div class="flex justify-end gap-2"><UButton color="neutral" variant="outline" size="sm" :disabled="!qualityBefore" :label="t('channelOps.latestPage')" @click="qualityBefore = 0; refresh()" /><UButton color="neutral" variant="outline" size="sm" :disabled="!snapshot.quality.data.has_more" :label="t('channelOps.older')" @click="olderQuality" /></div>
           </template>
         </UPageCard>
-        <UPageCard v-if="snapshot" data-testid="errors-section" :title="t('channelOps.errors')" variant="outline" :ui="cardUi">
-          <p class="text-sm leading-6 text-muted">{{ t('channelOps.errorsScope') }}</p>
+        <UPageCard v-if="snapshot" data-testid="errors-section" variant="outline" :ui="cardUi">
+          <template #title>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('channelOps.errors') }}</span>
+              <HelpTooltip :content="t('channelOps.errorsScope')" width-class="w-72" />
+            </span>
+          </template>
           <UAlert v-if="snapshot.errors.status !== 'ready'" role="alert" color="error" variant="subtle" :title="snapshot.errors.error" />
           <template v-else-if="snapshot.errors.data">
             <div class="flex flex-wrap gap-2"><UBadge color="neutral" variant="subtle">{{ t('channelOps.errorRecords') }} {{ snapshot.errors.data.records }}</UBadge><UBadge color="warning" variant="subtle">{{ t('channelOps.upstream5xx') }} {{ snapshot.errors.data.upstream_5xx }}</UBadge></div>
@@ -136,16 +153,26 @@
             <p class="text-xs text-muted">{{ snapshot.errors.data.rows.length }} / {{ snapshot.errors.data.bucket_total }} · {{ t('channelOps.topErrors') }}</p>
           </template>
         </UPageCard>
-        <UPageCard v-if="snapshot" :title="t('channelOps.capacity')" variant="outline" :ui="cardUi">
-          <p class="text-sm leading-6 text-muted">{{ t('channelOps.capacityNote') }}</p>
+        <UPageCard v-if="snapshot" variant="outline" :ui="cardUi">
+          <template #title>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('channelOps.capacity') }}</span>
+              <HelpTooltip :content="t('channelOps.capacityNote')" width-class="w-72" />
+            </span>
+          </template>
           <UAlert v-if="snapshot.capacity.status !== 'ready'" role="alert" color="error" variant="subtle" :title="snapshot.capacity.error" />
           <template v-else-if="snapshot.capacity.data">
             <UTable :data="[snapshot.capacity.data]" :loading="tableLoading" :columns="[{ accessorKey: 'accounts', header: t('channelOps.accounts') }, { accessorKey: 'schedulable', header: t('channelOps.schedulable') }, { accessorKey: 'configured_concurrency', header: t('channelOps.concurrency') }]" :ui="tableUi"><template #empty><div class="sticky left-0 w-[calc(100vw-4rem)] max-w-full whitespace-normal px-4 py-6 text-center sm:w-full">{{ t('channelOps.empty') }}</div></template></UTable>
             <p class="text-xs text-muted">{{ t('channelOps.queried') }} {{ date(snapshot.capacity.queried_at) }}</p>
           </template>
         </UPageCard>
-        <UPageCard v-if="channelId" :title="t('channelOps.membership')" variant="outline" :ui="cardUi">
-          <p class="text-sm leading-6 text-muted">{{ t('channelOps.membershipNote') }}</p>
+        <UPageCard v-if="channelId" variant="outline" :ui="cardUi">
+          <template #title>
+            <span class="inline-flex items-center gap-1.5">
+              <span>{{ t('channelOps.membership') }}</span>
+              <HelpTooltip :content="t('channelOps.membershipNote')" width-class="w-72" />
+            </span>
+          </template>
           <UAlert v-if="catalogError" role="alert" color="error" variant="subtle" :title="catalogError" />
           <fieldset v-if="catalog" :disabled="catalogStale || catalogChannelId !== channelId" class="min-w-0 space-y-4">
             <form class="flex flex-wrap items-center gap-2" @submit.prevent="upstreamPage = 1; refresh()"><UInput v-model="upstreamSearch" icon="i-kubai-search" class="w-full sm:w-64" maxlength="100" :placeholder="t('channelOps.searchUpstream')" :aria-label="t('channelOps.searchUpstream')" /><UButton type="submit" color="neutral" variant="outline" :label="t('channelOps.apply')" /><UButton icon="i-kubai-plus" :label="t('channelOps.createUpstream')" @click="dialogError = ''; upstreamEdit = { id: 0, name: '' }" /></form>
@@ -167,27 +194,27 @@
           </fieldset>
         </UPageCard>
       </fieldset>
-      <BaseDialog :show="!!channelEdit" :title="t(channelEdit?.id ? 'channelOps.edit' : 'channelOps.createChannel')" @close="!busy && (channelEdit = null)">
+      <BaseDialog :show="!!channelEdit" :title="t(channelEdit?.id ? 'channelOps.edit' : 'channelOps.createChannel')" :help="t('channelOps.basicEdit')" help-width-class="w-72" @close="!busy && (channelEdit = null)">
         <form v-if="channelEdit" class="space-y-4" @submit.prevent="saveChannel"><fieldset :disabled="busy" class="space-y-4">
           <UFormField :label="t('channelOps.name')" required><UInput v-model="channelEdit.name" class="w-full" required maxlength="100" /></UFormField>
           <UFormField :label="t('channelOps.descriptionField')"><UTextarea v-model="channelEdit.description" class="w-full" maxlength="2000" :rows="3" /></UFormField>
           <UFormField v-if="channelEdit.id" :label="t('channelOps.channelStatus')"><USelect v-model="channelEdit.status" class="w-full" :items="[{ value: 'active', label: t('channelOps.channelActive') }, { value: 'disabled', label: t('channelOps.channelDisabled') }]" /></UFormField>
-          <p class="text-sm leading-6 text-muted">{{ t('channelOps.basicEdit') }}</p><UAlert v-if="dialogError" role="alert" color="error" variant="subtle" :title="dialogError" />
+          <UAlert v-if="dialogError" role="alert" color="error" variant="subtle" :title="dialogError" />
           <div class="flex justify-end"><UButton type="submit" :loading="busy" :label="t('channelOps.save')" /></div>
         </fieldset></form>
       </BaseDialog>
       <BaseDialog :show="!!upstreamEdit" :title="t('channelOps.upstream')" @close="!busy && (upstreamEdit = null)">
         <form v-if="upstreamEdit" class="space-y-4" @submit.prevent="saveUpstream"><UFormField :label="t('channelOps.name')" required><UInput v-model="upstreamEdit.name" class="w-full" required maxlength="100" :disabled="busy" /></UFormField><UAlert v-if="dialogError" role="alert" color="error" variant="subtle" :title="dialogError" /><div class="flex justify-end"><UButton type="submit" :disabled="busy" :loading="busy" :label="t('channelOps.save')" /></div></form>
       </BaseDialog>
-      <BaseDialog :show="!!assigning" :title="t('channelOps.assign')" @close="!busy && (assigning = null)">
+      <BaseDialog :show="!!assigning" :title="t('channelOps.assign')" :help="`${t('channelOps.targetHint')} ${t('channelOps.reassignNote')}`" help-width-class="w-72" @close="!busy && (assigning = null)">
         <div class="space-y-4">
-          <div class="rounded-lg bg-muted/50 p-3 text-sm font-medium">{{ assigning?.name }} <span class="tabular-nums text-muted">#{{ assigning?.id }}</span></div><p class="text-sm leading-6 text-muted">{{ t('channelOps.targetHint') }}</p>
+          <div class="rounded-lg bg-muted/50 p-3 text-sm font-medium">{{ assigning?.name }} <span class="tabular-nums text-muted">#{{ assigning?.id }}</span></div>
           <form class="flex flex-wrap gap-2" @submit.prevent="upstreamPage = 1; refresh()"><UInput v-model="upstreamSearch" icon="i-kubai-search" class="min-w-0 flex-1" maxlength="100" :placeholder="t('channelOps.searchUpstream')" :aria-label="t('channelOps.searchUpstream')" /><UButton type="submit" color="neutral" variant="outline" :disabled="loading" :label="t('channelOps.apply')" /></form>
           <div v-if="catalog" class="space-y-3">
             <UFormField :label="t('channelOps.upstream')"><div class="max-h-56 space-y-2 overflow-y-auto"><label v-for="target in catalog.upstreams" :key="target.id" class="flex cursor-pointer items-center gap-3 rounded-lg border border-default p-3 text-sm has-[:checked]:bg-muted"><input v-model.number="targetUpstream" type="radio" name="target-upstream" :value="target.id" class="size-4 accent-primary" /><span>{{ target.name }} <span class="text-muted">#{{ target.id }}</span></span></label><p v-if="!catalog.upstreams.length" class="py-4 text-sm text-muted">{{ t('channelOps.noUpstream') }}</p></div></UFormField>
             <div class="flex flex-wrap items-center justify-between gap-2"><span class="text-xs tabular-nums text-muted">{{ t('channelOps.pageSummary', { page: upstreamPage, total: catalog.upstream_total }) }}</span><div class="flex gap-2"><UButton color="neutral" variant="outline" size="sm" :disabled="loading || upstreamPage <= 1" :label="t('channelOps.previous')" @click="upstreamPage--; refresh()" /><UButton color="neutral" variant="outline" size="sm" :disabled="loading || upstreamPage * pageSize >= catalog.upstream_total" :label="t('channelOps.next')" @click="upstreamPage++; refresh()" /></div></div>
           </div>
-          <UFormField :label="t('channelOps.target')"><UInput v-model.number="targetUpstream" class="w-full" type="number" min="1" step="1" :disabled="busy" /></UFormField><p class="text-sm leading-6 text-muted">{{ t('channelOps.reassignNote') }}</p><UAlert v-if="dialogError" role="alert" color="error" variant="subtle" :title="dialogError" />
+          <UFormField :label="t('channelOps.target')"><UInput v-model.number="targetUpstream" class="w-full" type="number" min="1" step="1" :disabled="busy" /></UFormField><UAlert v-if="dialogError" role="alert" color="error" variant="subtle" :title="dialogError" />
           <div class="flex justify-end"><UButton :disabled="busy || loading || !catalog || !targetUpstream" :loading="busy" :label="t('channelOps.save')" @click="assignMember" /></div>
         </div>
       </BaseDialog>
@@ -203,6 +230,7 @@ import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import { channelOpsMessages } from '@/components/admin/operations/channelOpsMessages'
 import { keepSuccessfulSections } from '@/components/admin/operations/channelOperationsState'

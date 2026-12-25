@@ -173,7 +173,7 @@ function mountPanel(props: Record<string, unknown>) {
           props: ['show', 'title', 'width'],
           emits: ['close'],
           template:
-            '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot /><slot name="footer" /><button data-testid="dialog-close-stub" @click="$emit(\'close\')">close</button></div>',
+            '<div v-if="show" data-testid="base-dialog"><h3>{{ title }}</h3><slot name="title-extra" /><slot /><slot name="footer" /><button data-testid="dialog-close-stub" @click="$emit(\'close\')">close</button></div>',
         },
         ConfirmDialog: {
           props: ['show', 'title', 'message', 'danger'],

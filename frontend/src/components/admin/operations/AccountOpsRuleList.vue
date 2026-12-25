@@ -1,9 +1,9 @@
 <template>
   <section class="space-y-4" data-testid="account-ops-rules">
     <div class="flex flex-wrap items-end justify-between gap-3">
-      <div>
+      <div class="flex items-center gap-1.5">
         <h3 class="text-base font-semibold text-highlighted">{{ t('accountOps.accountRules') }}</h3>
-        <p class="mt-1 text-sm text-muted max-sm:text-xs">{{ t('accountOps.rulesOnceSummary') }}</p>
+        <HelpTooltip :content="t('accountOps.rulesOnceSummary')" />
       </div>
       <div class="rule-filters grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-1.5">
         <UInput v-model="search" icon="i-kubai-search" class="col-span-2 w-full sm:w-56" :placeholder="t('accountOps.search')" :aria-label="t('accountOps.search')" />
@@ -246,6 +246,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useScrollFadeMask } from '@/composables/useScrollFadeMask'
 import { accountOpsMessages } from './accountOpsMessages'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { accountOpsRuleLookup } from './accountOpsRuleLookup'
 import type { AccountOpsConfig, AccountOpsGroup, AccountOpsThresholdAccount } from '@/api/admin/accountOps'
 

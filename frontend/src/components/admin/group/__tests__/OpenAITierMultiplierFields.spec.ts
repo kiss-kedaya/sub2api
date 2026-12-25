@@ -1,4 +1,4 @@
-import { defineComponent, h, ref } from 'vue'
+import { defineComponent, h, nextTick, ref } from 'vue'
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -69,8 +69,19 @@ describe('OpenAITierMultiplierFields', () => {
 
     expect(wrapper.text()).toContain('Fast 档位倍率')
     expect(wrapper.text()).toContain('UltraFast 档位倍率')
-    expect(wrapper.text()).toContain('叠在分组倍率上；留空 = 官方默认（通常 2×，GPT-5.5 为 2.5×）；填 1 = 不加价。')
-    expect(wrapper.text()).toContain('叠在分组倍率上；留空 = 官方默认（6×）；填 1 = 不加价。')
+    expect(wrapper.text()).not.toContain('叠在分组倍率上；留空 = 官方默认（通常 2×，GPT-5.5 为 2.5×）；填 1 = 不加价。')
+
+    await wrapper.get('[data-hint-trigger][aria-label="Fast 档位倍率"]').trigger('click')
+    await nextTick()
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent ?? wrapper.text()).toContain(
+      '叠在分组倍率上；留空 = 官方默认（通常 2×，GPT-5.5 为 2.5×）；填 1 = 不加价。',
+    )
+
+    await wrapper.get('[data-hint-trigger][aria-label="UltraFast 档位倍率"]').trigger('click')
+    await nextTick()
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent ?? wrapper.text()).toContain(
+      '叠在分组倍率上；留空 = 官方默认（6×）；填 1 = 不加价。',
+    )
     expect(fastInput(wrapper).attributes('type')).toBe('number')
     expect(fastInput(wrapper).attributes('placeholder')).toBe('默认 2')
     expect(ultrafastInput(wrapper).attributes('placeholder')).toBe('默认 6')

@@ -4,6 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { opsAPI } from '@/api/admin/ops'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import type { OpsAlertRuntimeSettings, EmailNotificationConfig, AlertSeverity, OpsAdvancedSettings, OpsMetricThresholds } from '../types'
@@ -249,8 +251,7 @@ async function saveAllSettings() {
       <!-- 数据采集频率 -->
       <div class="rounded-xl border border-default bg-muted p-4">
         <h4 class="mb-3 text-sm font-semibold text-highlighted">{{ t('admin.ops.settings.dataCollection') }}</h4>
-        <div>
-          <label class="input-label">{{ t('admin.ops.settings.evaluationInterval') }}</label>
+        <HintFormField :label="t('admin.ops.settings.evaluationInterval')" :hint="t('admin.ops.settings.evaluationIntervalHint')">
           <input
             v-model.number="runtimeSettings.evaluation_interval_seconds"
             type="number"
@@ -258,8 +259,7 @@ async function saveAllSettings() {
             max="86400"
             class="input tabular-nums"
           />
-          <p class="mt-1 text-xs text-muted">{{ t('admin.ops.settings.evaluationIntervalHint') }}</p>
-        </div>
+        </HintFormField>
       </div>
 
       <!-- 预警配置 -->
@@ -275,7 +275,10 @@ async function saveAllSettings() {
           </div>
 
           <div v-if="emailConfig.alert.enabled">
-            <label class="input-label">{{ t('admin.ops.settings.alertRecipients') }}</label>
+            <label class="input-label inline-flex items-center">
+              <span>{{ t('admin.ops.settings.alertRecipients') }}</span>
+              <HelpTooltip trigger="auto" :content="t('admin.ops.settings.recipientsHint')" :aria-label="t('admin.ops.settings.alertRecipients')" />
+            </label>
             <div class="flex gap-2">
               <input
                 v-model="alertRecipientInput"
@@ -306,9 +309,6 @@ async function saveAllSettings() {
                 </button>
               </span>
             </div>
-            <p class="mt-2 text-xs text-muted">
-              {{ t('admin.ops.settings.recipientsHint') }}
-            </p>
           </div>
 
           <div v-if="emailConfig.alert.enabled">
@@ -331,7 +331,10 @@ async function saveAllSettings() {
           </div>
 
           <div v-if="emailConfig.report.enabled">
-            <label class="input-label">{{ t('admin.ops.settings.reportRecipients') }}</label>
+            <label class="input-label inline-flex items-center">
+              <span>{{ t('admin.ops.settings.reportRecipients') }}</span>
+              <HelpTooltip trigger="auto" :content="t('admin.ops.settings.recipientsHint')" :aria-label="t('admin.ops.settings.reportRecipients')" />
+            </label>
             <div class="flex gap-2">
               <input
                 v-model="reportRecipientInput"
@@ -362,9 +365,6 @@ async function saveAllSettings() {
                 </button>
               </span>
             </div>
-            <p class="mt-2 text-xs text-muted">
-              {{ t('admin.ops.settings.recipientsHint') }}
-            </p>
           </div>
 
           <div v-if="emailConfig.report.enabled" class="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -388,12 +388,13 @@ async function saveAllSettings() {
 
       <!-- 指标阈值配置 -->
       <div class="rounded-xl border border-default bg-muted p-4">
-        <h4 class="mb-3 text-sm font-semibold text-highlighted">{{ t('admin.ops.settings.metricThresholds') }}</h4>
-        <p class="mb-4 text-xs text-muted">{{ t('admin.ops.settings.metricThresholdsHint') }}</p>
+        <h4 class="mb-3 inline-flex items-center text-sm font-semibold text-highlighted">
+          <span>{{ t('admin.ops.settings.metricThresholds') }}</span>
+          <HelpTooltip trigger="auto" :content="t('admin.ops.settings.metricThresholdsHint')" :aria-label="t('admin.ops.settings.metricThresholds')" />
+        </h4>
 
-        <div class="space-y-4">
-          <div>
-            <label class="input-label">{{ t('admin.ops.settings.slaMinPercent') }}</label>
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <HintFormField :label="t('admin.ops.settings.slaMinPercent')" :hint="t('admin.ops.settings.slaMinPercentHint')">
             <input
               v-model.number="metricThresholds.sla_percent_min"
               type="number"
@@ -402,12 +403,9 @@ async function saveAllSettings() {
               step="0.1"
               class="input tabular-nums"
             />
-            <p class="mt-1 text-xs text-muted">{{ t('admin.ops.settings.slaMinPercentHint') }}</p>
-          </div>
+          </HintFormField>
 
-
-          <div>
-            <label class="input-label">{{ t('admin.ops.settings.ttftP99MaxMs') }}</label>
+          <HintFormField :label="t('admin.ops.settings.ttftP99MaxMs')" :hint="t('admin.ops.settings.ttftP99MaxMsHint')">
             <input
               v-model.number="metricThresholds.ttft_p99_ms_max"
               type="number"
@@ -415,11 +413,9 @@ async function saveAllSettings() {
               step="50"
               class="input tabular-nums"
             />
-            <p class="mt-1 text-xs text-muted">{{ t('admin.ops.settings.ttftP99MaxMsHint') }}</p>
-          </div>
+          </HintFormField>
 
-          <div>
-            <label class="input-label">{{ t('admin.ops.settings.requestErrorRateMaxPercent') }}</label>
+          <HintFormField :label="t('admin.ops.settings.requestErrorRateMaxPercent')" :hint="t('admin.ops.settings.requestErrorRateMaxPercentHint')">
             <input
               v-model.number="metricThresholds.request_error_rate_percent_max"
               type="number"
@@ -428,11 +424,9 @@ async function saveAllSettings() {
               step="0.1"
               class="input tabular-nums"
             />
-            <p class="mt-1 text-xs text-muted">{{ t('admin.ops.settings.requestErrorRateMaxPercentHint') }}</p>
-          </div>
+          </HintFormField>
 
-          <div>
-            <label class="input-label">{{ t('admin.ops.settings.upstreamErrorRateMaxPercent') }}</label>
+          <HintFormField :label="t('admin.ops.settings.upstreamErrorRateMaxPercent')" :hint="t('admin.ops.settings.upstreamErrorRateMaxPercentHint')">
             <input
               v-model.number="metricThresholds.upstream_error_rate_percent_max"
               type="number"
@@ -441,8 +435,7 @@ async function saveAllSettings() {
               step="0.1"
               class="input tabular-nums"
             />
-            <p class="mt-1 text-xs text-muted">{{ t('admin.ops.settings.upstreamErrorRateMaxPercentHint') }}</p>
-          </div>
+          </HintFormField>
         </div>
       </div>
 
@@ -454,23 +447,28 @@ async function saveAllSettings() {
         <div class="space-y-4 px-4 pb-4">
           <!-- 数据保留策略 -->
           <div class="space-y-3">
-            <h5 class="text-xs font-semibold text-default">{{ t('admin.ops.settings.dataRetention') }}</h5>
+            <h5 class="inline-flex items-center text-xs font-semibold text-default">
+              <span>{{ t('admin.ops.settings.dataRetention') }}</span>
+              <HelpTooltip trigger="auto" :content="t('admin.ops.settings.retentionDaysHint')" :aria-label="t('admin.ops.settings.dataRetention')" />
+            </h5>
 
             <div class="flex items-center justify-between">
               <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.enableCleanup') }}</label>
               <Toggle v-model="advancedSettings.data_retention.cleanup_enabled" />
             </div>
 
-            <div v-if="advancedSettings.data_retention.cleanup_enabled">
-              <label class="input-label">{{ t('admin.ops.settings.cleanupSchedule') }}</label>
+            <HintFormField
+              v-if="advancedSettings.data_retention.cleanup_enabled"
+              :label="t('admin.ops.settings.cleanupSchedule')"
+              :hint="t('admin.ops.settings.cleanupScheduleHint')"
+            >
               <input
                 v-model="advancedSettings.data_retention.cleanup_schedule"
                 type="text"
                 class="input"
                 placeholder="0 2 * * *"
               />
-              <p class="mt-1 text-xs text-muted">{{ t('admin.ops.settings.cleanupScheduleHint') }}</p>
-            </div>
+            </HintFormField>
 
             <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
               <div>
@@ -504,26 +502,32 @@ async function saveAllSettings() {
                 />
               </div>
             </div>
-            <p class="text-xs text-muted">{{ t('admin.ops.settings.retentionDaysHint') }}</p>
           </div>
 
           <!-- 预聚合任务 -->
           <div class="space-y-3">
             <h5 class="text-xs font-semibold text-default">{{ t('admin.ops.settings.aggregation') }}</h5>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.enableAggregation') }}</label>
-                <p class="mt-1 text-xs text-muted">{{ t('admin.ops.settings.aggregationHint') }}</p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.enableAggregation') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.aggregationHint')" :aria-label="t('admin.ops.settings.enableAggregation')" />
+              </label>
               <Toggle v-model="advancedSettings.aggregation.aggregation_enabled" />
             </div>
           </div>
 
           <!-- OpenAI 账号配额自动暂停（全局默认阈值） -->
           <div class="space-y-3">
-            <h5 class="text-xs font-semibold text-default">{{ t('admin.ops.settings.openaiQuotaAutoPause') }}</h5>
-            <p class="text-xs text-muted">{{ t('admin.ops.settings.openaiQuotaAutoPauseHint') }}</p>
+            <h5 class="inline-flex items-center text-xs font-semibold text-default">
+              <span>{{ t('admin.ops.settings.openaiQuotaAutoPause') }}</span>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-72"
+                :content="`${t('admin.ops.settings.openaiQuotaAutoPauseHint')} ${t('admin.ops.settings.openaiQuotaAutoPauseThresholdHint')}`"
+                :aria-label="t('admin.ops.settings.openaiQuotaAutoPause')"
+              />
+            </h5>
 
             <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
@@ -551,50 +555,41 @@ async function saveAllSettings() {
                 />
               </div>
             </div>
-            <p class="text-xs text-muted">{{ t('admin.ops.settings.openaiQuotaAutoPauseThresholdHint') }}</p>
           </div>
 
           <!-- Error Filtering -->
           <div class="space-y-3">
             <h5 class="text-xs font-semibold text-default">{{ t('admin.ops.settings.errorFiltering') }}</h5>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.ignoreCountTokensErrors') }}</label>
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.ops.settings.ignoreCountTokensErrorsHint') }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.ignoreCountTokensErrors') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.ignoreCountTokensErrorsHint')" :aria-label="t('admin.ops.settings.ignoreCountTokensErrors')" />
+              </label>
               <Toggle v-model="advancedSettings.ignore_count_tokens_errors" />
             </div>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.ignoreContextCanceled') }}</label>
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.ops.settings.ignoreContextCanceledHint') }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.ignoreContextCanceled') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.ignoreContextCanceledHint')" :aria-label="t('admin.ops.settings.ignoreContextCanceled')" />
+              </label>
               <Toggle v-model="advancedSettings.ignore_context_canceled" />
             </div>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.ignoreNoAvailableAccounts') }}</label>
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.ops.settings.ignoreNoAvailableAccountsHint') }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.ignoreNoAvailableAccounts') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.ignoreNoAvailableAccountsHint')" :aria-label="t('admin.ops.settings.ignoreNoAvailableAccounts')" />
+              </label>
               <Toggle v-model="advancedSettings.ignore_no_available_accounts" />
             </div>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.ignoreInsufficientBalanceErrors') }}</label>
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.ops.settings.ignoreInsufficientBalanceErrorsHint') }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.ignoreInsufficientBalanceErrors') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.ignoreInsufficientBalanceErrorsHint')" :aria-label="t('admin.ops.settings.ignoreInsufficientBalanceErrors')" />
+              </label>
               <Toggle v-model="advancedSettings.ignore_insufficient_balance_errors" />
             </div>
           </div>
@@ -603,13 +598,11 @@ async function saveAllSettings() {
           <div class="space-y-3">
             <h5 class="text-xs font-semibold text-default">{{ t('admin.ops.settings.autoRefresh') }}</h5>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.enableAutoRefresh') }}</label>
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.ops.settings.enableAutoRefreshHint') }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.enableAutoRefresh') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.enableAutoRefreshHint')" :aria-label="t('admin.ops.settings.enableAutoRefresh')" />
+              </label>
               <Toggle v-model="advancedSettings.auto_refresh_enabled" />
             </div>
 
@@ -630,23 +623,19 @@ async function saveAllSettings() {
           <div class="space-y-3">
             <h5 class="text-xs font-semibold text-default">{{ t('admin.ops.settings.dashboardCards') }}</h5>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.displayAlertEvents') }}</label>
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.ops.settings.displayAlertEventsHint') }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.displayAlertEvents') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.displayAlertEventsHint')" :aria-label="t('admin.ops.settings.displayAlertEvents')" />
+              </label>
               <Toggle v-model="advancedSettings.display_alert_events" />
             </div>
 
-            <div class="flex items-center justify-between">
-              <div>
-                <label class="text-sm font-medium text-default">{{ t('admin.ops.settings.displayOpenAITokenStats') }}</label>
-                <p class="mt-1 text-xs text-muted">
-                  {{ t('admin.ops.settings.displayOpenAITokenStatsHint') }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <label class="inline-flex items-center text-sm font-medium text-default">
+                <span>{{ t('admin.ops.settings.displayOpenAITokenStats') }}</span>
+                <HelpTooltip trigger="auto" :content="t('admin.ops.settings.displayOpenAITokenStatsHint')" :aria-label="t('admin.ops.settings.displayOpenAITokenStats')" />
+              </label>
               <Toggle v-model="advancedSettings.display_openai_token_stats" />
             </div>
           </div>

@@ -1,14 +1,10 @@
 <template>
   <section v-if="state?.eligible" class="space-y-4 border-t border-default pt-4" data-testid="ollama-cloud-usage-settings">
-    <div class="flex items-start justify-between gap-4">
-      <div>
-        <h3 class="text-sm font-semibold text-highlighted">
-          {{ t('admin.accounts.ollamaCloud.title') }}
-        </h3>
-        <p class="mt-1 text-xs text-muted">
-          {{ t('admin.accounts.ollamaCloud.sessionSecurityHint') }}
-        </p>
-      </div>
+    <div class="flex items-center justify-between gap-4">
+      <h3 class="inline-flex items-center text-sm font-semibold text-highlighted">
+        <span>{{ t('admin.accounts.ollamaCloud.title') }}</span>
+        <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.accounts.ollamaCloud.sessionSecurityHint')" :aria-label="t('admin.accounts.ollamaCloud.title')" />
+      </h3>
       <span
         class="whitespace-nowrap rounded-sm px-2 py-1 text-xs font-medium"
         :class="state.configured
@@ -53,8 +49,10 @@
         </p>
       </div>
 
-      <div>
-        <label class="input-label" for="ollama-cloud-session">{{ t('admin.accounts.ollamaCloud.sessionLabel') }}</label>
+      <HintFormField
+        :label="t('admin.accounts.ollamaCloud.sessionLabel')"
+        :hint="t('admin.accounts.ollamaCloud.writeOnlyHint')"
+      >
         <UTextarea
           id="ollama-cloud-session"
           v-model="session"
@@ -66,8 +64,7 @@
           data-bwignore="true"
           :placeholder="t('admin.accounts.ollamaCloud.sessionPlaceholder')"
         />
-        <p class="input-hint">{{ t('admin.accounts.ollamaCloud.writeOnlyHint') }}</p>
-      </div>
+      </HintFormField>
 
       <div class="flex flex-wrap items-center gap-2">
         <UButton size="sm" icon="i-kubai-check" :disabled="saving || !session.trim() || !state.encryption_key_configured" data-testid="ollama-cloud-session-save" :label="t('common.save')" @click="saveSession" />
@@ -76,14 +73,10 @@
       </div>
 
       <div v-if="state.configured" class="flex items-center justify-between gap-4 border-t border-muted pt-4">
-        <div>
-          <label class="text-sm font-medium text-highlighted">
-            {{ t('admin.accounts.ollamaCloud.autoRefresh') }}
-          </label>
-          <p class="mt-1 text-xs text-muted">
-            {{ t('admin.accounts.ollamaCloud.autoRefreshHint') }}
-          </p>
-        </div>
+        <label class="inline-flex items-center text-sm font-medium text-highlighted">
+          <span>{{ t('admin.accounts.ollamaCloud.autoRefresh') }}</span>
+          <HelpTooltip trigger="auto" :content="t('admin.accounts.ollamaCloud.autoRefreshHint')" :aria-label="t('admin.accounts.ollamaCloud.autoRefresh')" />
+        </label>
         <Toggle
           :model-value="state.auto_refresh_enabled"
           :disabled="saving"
@@ -114,6 +107,8 @@ import { useAppStore } from '@/stores/app'
 import { extractApiErrorMessage, extractI18nErrorMessage } from '@/utils/apiError'
 import type { Account, OllamaCloudUsageState, OllamaCloudUsageWindow } from '@/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Icon from '@/components/icons/Icon.vue'
 

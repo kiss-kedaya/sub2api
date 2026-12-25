@@ -1,10 +1,19 @@
 <template>
   <div v-if="attributes.length > 0" class="space-y-4">
     <div v-for="attr in attributes" :key="attr.id">
-      <label class="input-label">
-        {{ attr.name }}
-        <span v-if="attr.required" class="text-red-500">*</span>
-      </label>
+      <div class="mb-1.5 flex items-center gap-1.5">
+        <label class="input-label mb-0">
+          {{ attr.name }}
+          <span v-if="attr.required" class="text-red-500">*</span>
+        </label>
+        <HelpTooltip
+          v-if="attr.description"
+          trigger="auto"
+          side="bottom"
+          :content="attr.description"
+          :aria-label="attr.name"
+        />
+      </div>
 
       <!-- Text Input -->
       <input
@@ -69,9 +78,6 @@
           @update:model-value="toggleMultiSelectOption(attr.id, opt.value)"
         />
       </div>
-
-      <!-- Description -->
-      <p v-if="attr.description" class="input-hint">{{ attr.description }}</p>
     </div>
   </div>
 
@@ -86,6 +92,7 @@ import { ref, watch, onMounted } from 'vue'
 import { adminAPI } from '@/api/admin'
 import type { UserAttributeDefinition, UserAttributeValuesMap } from '@/types'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 
 interface Props {

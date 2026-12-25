@@ -62,8 +62,12 @@ const samplePlan = (overrides?: Partial<GroupAutoPriorityResult>): GroupAutoPrio
 
 const stubs = {
   BaseDialog: {
-    props: ['show', 'title'],
-    template: '<div v-if="show"><div class="title">{{ title }}</div><slot /><slot name="footer" /></div>',
+    props: ['show', 'title', 'help'],
+    template: '<div v-if="show"><div class="title">{{ title }}</div><span v-if="help" data-testid="dialog-help" :data-help="help" /><slot /><slot name="footer" /></div>',
+  },
+  HelpTooltip: {
+    props: ['content'],
+    template: '<span class="help-tooltip" :data-content="content" />',
   },
   UAlert: {
     props: ['description'],
@@ -203,7 +207,12 @@ describe('GroupAutoPriorityModal', () => {
     await flushPromises()
     const toggle = wrapper.get('[data-testid="auto-priority-auto-sync-switch"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
-    expect(wrapper.find('[data-testid="auto-priority-auto-sync-shared-note"]').exists()).toBe(true)
+    // Consolidated to a single shared-group warning instead of duplicating inside the toggle card.
+    expect(wrapper.find('[data-testid="auto-priority-shared-warning"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="auto-priority-auto-sync-shared-note"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="dialog-help"]').attributes('data-help')).toBe(
+      'admin.accounts.groupAutoPriority.description',
+    )
 
     await toggle.trigger('click')
     await flushPromises()

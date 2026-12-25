@@ -1,6 +1,7 @@
 import { mount } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
 import ScheduledQualityConfig from '../ScheduledQualityConfig.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import ChanshuiAuditReport from '../ChanshuiAuditReport.vue'
 import { completeChanshuiConfig, completeProbeConfig, defaultChanshuiConfig, defaultProbeConfig, isChanshuiPolicyValid, isProbePolicyValid, maxProbeOutputTokens, normalizeProbeReasoningEffort, parseProbeReport, probeReasoningEfforts } from '@/utils/scheduledTestQuality'
 import ChanshuiStopConditions from '../ChanshuiStopConditions.vue'
@@ -114,7 +115,7 @@ describe('custom text probe configuration', () => {
     expect(wrapper.find('[data-testid="probe-row-0"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="chanshui-service-url"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="probe-max-output-tokens-0"]').attributes('max')).toBe(String(maxProbeOutputTokens))
-    expect(wrapper.text()).toContain('admin.scheduledTests.probeReasoningEffortHint')
+    expect(wrapper.findAllComponents(HintFormField).some(c => c.props('hint') === 'admin.scheduledTests.probeReasoningEffortHint')).toBe(true)
     const effortSelect = wrapper.getComponent('[data-testid="probe-reasoning-effort-0"]')
     expect(effortSelect.props('modelValue')).toBe('')
     expect(effortSelect.props('options')).toEqual([

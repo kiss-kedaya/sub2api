@@ -3,12 +3,7 @@
     <div class="surface-card overflow-hidden">
       <div class="space-y-4 border-b border-default p-4 sm:p-5">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="space-y-1">
-            <p class="text-xs leading-5 text-muted">
-              {{ t('admin.subsites.selfOperated.description') }}
-            </p>
-          </div>
-          <div class="flex flex-wrap gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <UButton
               size="sm"
               :color="activeSubtab === 'groups' ? 'primary' : 'neutral'"
@@ -26,6 +21,12 @@
               :label="t('admin.subsites.selfOperated.subtabs.accounts')"
               data-testid="admin-self-operated-subtab-accounts"
               @click="switchSubtab('accounts')"
+            />
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('admin.subsites.selfOperated.description')"
+              width-class="w-72"
             />
           </div>
         </div>
@@ -270,6 +271,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import PlatformTypeBadge from '@/components/common/PlatformTypeBadge.vue'
 import SearchInput from '@/components/common/SearchInput.vue'

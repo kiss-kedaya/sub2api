@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import Toggle from '@/components/common/Toggle.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import type { AccountOpsAdminDefaults, AccountOpsConfig } from '@/api/admin/accountOps'
 import { accountOpsMessages } from './accountOpsMessages'
 
@@ -21,9 +22,9 @@ const reason = (value?: string) => t(`accountOps.adminReasons.${value || 'unavai
 
 <template>
   <section class="space-y-3" data-testid="account-ops-admin-defaults">
-    <div>
+    <div class="flex items-center gap-1.5">
       <h2 class="text-base font-semibold text-highlighted">{{ t('accountOps.adminDefaults') }}</h2>
-      <p class="mt-1 text-sm text-muted">{{ t('accountOps.adminDefaultsHint') }}</p>
+      <HelpTooltip :content="t('accountOps.adminDefaultsHint')" />
     </div>
     <UPageCard variant="subtle" :ui="{ container: 'p-0 sm:p-0 gap-y-0' }">
       <ul class="divide-y divide-default">

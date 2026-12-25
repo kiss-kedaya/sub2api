@@ -100,7 +100,6 @@
         class="space-y-6"
       >
         <ProfilePasswordForm />
-        <TwoFactorSuggestionBanner v-if="totpEnabled" storage-key="profile" />
         <ProfileTotpCard
           :hide-when-disabled="!totpEnabled"
           @status-change="onTotpStatusChange"
@@ -161,7 +160,6 @@ import ProfileBalanceNotifyCard from '@/components/user/profile/ProfileBalanceNo
 import ProfileInfoCard from '@/components/user/profile/ProfileInfoCard.vue'
 import ProfilePasswordForm from '@/components/user/profile/ProfilePasswordForm.vue'
 import ProfileTotpCard from '@/components/user/profile/ProfileTotpCard.vue'
-import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 import ProfilePasskeyCard from '@/components/user/profile/ProfilePasskeyCard.vue'
 import ProfileKeyVerificationCard from '@/components/user/profile/ProfileKeyVerificationCard.vue'
 import ProfilePersonalApiKeyCard from '@/components/user/profile/ProfilePersonalApiKeyCard.vue'

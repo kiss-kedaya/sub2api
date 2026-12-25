@@ -3,13 +3,16 @@
     v-if="!hiddenWhenDisabled"
     class="overflow-hidden rounded-lg bg-default shadow-xs ring ring-default dark:shadow-none"
   >
-    <div class="border-b border-default px-5 py-4 sm:px-6">
+    <div class="flex items-center gap-1.5 border-b border-default px-5 py-4 sm:px-6">
       <h2 class="text-base font-semibold text-highlighted">
         {{ t('profile.totp.title') }}
       </h2>
-      <p class="mt-1 text-sm text-muted">
-        {{ t('profile.totp.description') }}
-      </p>
+      <HelpTooltip
+        trigger="auto"
+        side="bottom"
+        :content="t('profile.totp.description')"
+        :aria-label="t('profile.totp.title')"
+      />
     </div>
     <div class="p-5 sm:p-6">
       <!-- Loading state -->
@@ -74,9 +77,6 @@
             <p class="font-medium text-default">
               {{ t('profile.totp.notEnabled') }}
             </p>
-            <p class="text-sm text-muted">
-              {{ t('profile.totp.notEnabledHint') }}
-            </p>
           </div>
         </div>
         <UButton
@@ -110,6 +110,7 @@ import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { totpAPI } from '@/api'
 import type { TotpStatus } from '@/types'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import TotpSetupModal from './TotpSetupModal.vue'
 import TotpDisableDialog from './TotpDisableDialog.vue'
 

@@ -2,11 +2,13 @@
   <BaseDialog
     :show="show"
     :title="t('admin.users.reset2fa.title')"
+    :help="t('admin.users.reset2fa.passkeyNotice')"
+    help-width-class="w-72"
     width="normal"
     :close-on-click-outside="false"
     @close="handleClose"
   >
-    <UForm v-if="user" id="reset-2fa-form" :state="form" class="space-y-4" @submit="handleSubmit">
+    <UForm v-if="user" id="reset-2fa-form" :state="form" class="space-y-3 sm:space-y-4" @submit="handleSubmit">
       <!-- 目标用户：重置前必须让管理员再确认一遍对象，避免点错行 -->
       <div class="flex items-center gap-3 rounded-lg border border-default p-3">
         <UAvatar :alt="user.email" :text="user.email.charAt(0).toUpperCase()" size="md" />
@@ -19,49 +21,33 @@
         <UBadge color="error" variant="subtle" size="sm" :label="t('admin.users.reset2fa.dangerBadge')" />
       </div>
 
-      <!-- 高风险警告：重置后 2FA 失效、必须重新绑定、会审计并通知用户 -->
+      <!-- 合并后的高风险警告：仅保留 1 条紧凑提示，避免 390px 手机端把输入框与按钮顶出屏幕 -->
       <UAlert
         color="error"
         variant="subtle"
         icon="i-kubai-shield-alert"
         data-test="reset-2fa-warning"
         :title="t('admin.users.reset2fa.warningTitle')"
-        :description="t('admin.users.reset2fa.warningBody')"
-      />
-
-      <UAlert
-        v-if="isTargetAdmin"
-        color="warning"
-        variant="subtle"
-        icon="i-kubai-user-cog"
-        :description="t('admin.users.reset2fa.adminTargetWarning')"
-      />
-
-      <UAlert
-        color="info"
-        variant="subtle"
-        icon="i-kubai-key-round"
-        :description="t('admin.users.reset2fa.passkeyNotice')"
-      />
-
-      <!-- 高危操作要当场验证：共享 5 分钟窗口里的旧验证不算，确认时会弹出验证码输入框 -->
-      <UAlert
-        color="neutral"
-        variant="subtle"
-        icon="i-kubai-smartphone"
-        data-test="reset-2fa-fresh-notice"
-        :description="t('admin.users.reset2fa.freshVerifyNotice')"
+        :description="isTargetAdmin ? t('admin.users.reset2fa.adminTargetWarning') : undefined"
       />
 
       <UFormField
-        :label="t('admin.users.reset2fa.reasonLabel')"
         required
         :error="reasonError"
-        :help="t('admin.users.reset2fa.reasonHelp')"
       >
+        <template #label>
+          <span class="inline-flex items-center">
+            <span>{{ t('admin.users.reset2fa.reasonLabel') }}</span>
+            <HelpTooltip
+              trigger="auto"
+              :content="t('admin.users.reset2fa.reasonHelp')"
+              :aria-label="t('admin.users.reset2fa.reasonLabel')"
+            />
+          </span>
+        </template>
         <UTextarea
           v-model="form.reason"
-          :rows="4"
+          :rows="3"
           autoresize
           class="w-full"
           :placeholder="t('admin.users.reset2fa.reasonPlaceholder')"
@@ -123,6 +109,7 @@ import { adminAPI } from '@/api/admin'
 import type { AdminUser } from '@/types'
 import type { ResetUser2FAResponse } from '@/api/admin/users'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 

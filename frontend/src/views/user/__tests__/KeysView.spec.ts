@@ -3331,7 +3331,7 @@ describe('user KeysView 创建弹窗（Quiet 流程）与页面过期守卫', ()
     const wrapper = await openCreate()
 
     expect(wrapper.get('[data-test="key-create-steps"]').text()).toContain('Step 1 of 2')
-    expect(dialogDescription(wrapper)).toBe('Name the key and pick a route to create it.')
+    expect(dialogDescription(wrapper)).toBeNull()
 
     expect(advancedHidden(wrapper)).toBe(true)
     const toggle = wrapper.get('[data-test="key-advanced-toggle"]')
@@ -3617,7 +3617,7 @@ describe('user KeysView 创建弹窗（Quiet 流程）与页面过期守卫', ()
     expect(wrapper.find('[data-test="key-create-steps"]').exists()).toBe(false)
     expect(wrapper.find('[data-test="key-create-next"]').exists()).toBe(false)
     expect(wrapper.find('[data-tour="key-form-submit"]').exists()).toBe(true)
-    expect(dialogDescription(wrapper)).toBe('Name the key and pick a route to create it.')
+    expect(dialogDescription(wrapper)).toBeNull()
     wrapper.unmount()
   })
 
@@ -3666,7 +3666,7 @@ describe('user KeysView 创建弹窗（Quiet 流程）与页面过期守卫', ()
       expect(wrapper.find('[data-test="key-create-steps"]').exists()).toBe(false)
       expect(wrapper.find('[data-test="key-create-next"]').exists()).toBe(false)
       expect(wrapper.find('[data-test="key-factor-password-input"]').exists()).toBe(false)
-      expect(dialogDescription(wrapper)).toBe('Name the key and pick a route to create it.')
+      expect(dialogDescription(wrapper)).toBeNull()
 
       await fillAndSubmit(wrapper)
 

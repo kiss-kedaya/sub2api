@@ -67,6 +67,10 @@ describe('BaseDialog', () => {
     const close = document.querySelector<HTMLButtonElement>('.base-dialog-header [data-slot="close"]')!
     // Nuxt UI's localized close label (English when no app locale is provided).
     expect(close.getAttribute('aria-label')).toBe('Close')
+    expect(document.querySelector<HTMLElement>('.base-dialog-header')!.className).toContain('shrink-0')
+    expect(close.className).toContain('justify-center')
+    expect(close.className).toContain('max-sm:top-2.5')
+    expect(close.className).toContain('max-sm:end-2.5')
     close.click()
     expect(wrapper.emitted('close')).toHaveLength(1)
   })
@@ -267,6 +271,88 @@ describe('BaseDialog', () => {
       header.dispatchEvent(makeTouchEvent('touchstart', 10))
       header.dispatchEvent(makeTouchEvent('touchmove', 140))
       header.dispatchEvent(new Event('touchcancel', { bubbles: true }))
+      await flushPromises()
+
+      expect(wrapper.emitted('close')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('renders :help beside title without polluting aria-labelledby, skips [data-hint-trigger] on initial focus, and supports #title-extra', async () => {
+    const wrapper = mount(BaseDialog, {
+      attachTo: document.body,
+      props: {
+        show: true,
+        title: 'Priority rules',
+        help: 'Sorted by effective rate ascending.',
+        helpWidthClass: 'w-72'
+      },
+      slots: {
+        'title-extra': '<span data-test="title-badge">Beta</span>',
+        default: '<p>Loading…</p>',
+        footer: '<button id="primary-action" type="button">Apply</button>'
+      }
+    })
+    await flushPromises()
+
+    const panel = document.body.querySelector<HTMLElement>('.base-dialog-panel')!
+    expect(document.getElementById(panel.getAttribute('aria-labelledby')!)?.textContent).toBe('Priority rules')
+    expect(panel.querySelector('[data-test="title-badge"]')?.textContent).toBe('Beta')
+
+    // Initial focus skips the header HelpTooltip trigger so the bubble never auto-opens on mount.
+    expect(document.activeElement?.id).toBe('primary-action')
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+
+    // Clicking the help trigger opens the bubble inside the dialog portal; Escape closes the bubble first.
+    const hintBtn = panel.querySelector<HTMLButtonElement>('.base-dialog-header [data-hint-trigger]')!
+    expect(hintBtn).not.toBeNull()
+    hintBtn.click()
+    await flushPromises()
+
+    const tooltip = document.body.querySelector<HTMLElement>('[role="tooltip"]')
+    expect(tooltip?.textContent).toContain('Sorted by effective rate ascending.')
+    expect(tooltip?.className).toContain('w-72')
+    expect(tooltip?.closest('[data-base-dialog-portal]')).not.toBeNull()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(document.body.querySelector('[role="tooltip"]')).toBeNull()
+    expect(wrapper.emitted('close')).toBeUndefined()
+
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('ignores mobile sheet swipe gestures originating on header buttons or help triggers', async () => {
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })) as unknown as typeof window.matchMedia
+    try {
+      const wrapper = mount(BaseDialog, {
+        attachTo: document.body,
+        props: { show: true, title: 'Sheet help', help: 'Header hint' }
+      })
+      await flushPromises()
+      const hintBtn = document.body.querySelector<HTMLButtonElement>('.base-dialog-header [data-hint-trigger]')!
+      const header = document.body.querySelector<HTMLElement>('.base-dialog-header')!
+      const makeTouchEvent = (type: string, y: number) =>
+        Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 100, clientY: y }] })
+
+      hintBtn.dispatchEvent(makeTouchEvent('touchstart', 10))
+      header.dispatchEvent(makeTouchEvent('touchmove', 140))
+      header.dispatchEvent(new Event('touchend', { bubbles: true }))
       await flushPromises()
 
       expect(wrapper.emitted('close')).toBeUndefined()

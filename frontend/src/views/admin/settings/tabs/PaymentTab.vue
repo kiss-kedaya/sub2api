@@ -268,7 +268,7 @@
                       />
                     </template>
                     <template #status>
-                      <div class="pb-2.5">
+                      <div v-if="form.payment_auto_refund_enabled" class="pb-2.5">
                         <UAlert
                           color="warning"
                           variant="subtle"

@@ -132,7 +132,13 @@
               <UInput :model-value="String(entry.cache_write_1h_price ?? '')" @input="emitField('cache_write_1h_price', ($event.target as HTMLInputElement).value)"
                 type="number" step="any" min="0" size="sm" class="w-full" :placeholder="t('admin.channels.form.pricePlaceholder')" />
             </UFormField>
-            <UFormField :label="t('admin.channels.form.cacheWrite12hPrice')" :hint="t('admin.channels.form.cacheWrite12hHint')" size="xs" :ui="fieldUi">
+            <UFormField size="xs" :ui="fieldUi">
+              <template #label>
+                <span class="inline-flex items-center gap-1">
+                  <span>{{ t('admin.channels.form.cacheWrite12hPrice') }}</span>
+                  <HelpTooltip :content="t('admin.channels.form.cacheWrite12hHint')" />
+                </span>
+              </template>
               <UInput :model-value="String(entry.cache_write_12h_price ?? '')" @input="emitField('cache_write_12h_price', ($event.target as HTMLInputElement).value)"
                 type="number" step="any" min="0" size="sm" class="w-full" :placeholder="t('admin.channels.form.pricePlaceholder')" />
             </UFormField>
@@ -433,6 +439,7 @@
 import { ref, computed, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Select from '@/components/common/Select.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import IntervalRow from './IntervalRow.vue'
 import ModelTagInput from './ModelTagInput.vue'
 import TimePricingSection from './TimePricingSection.vue'

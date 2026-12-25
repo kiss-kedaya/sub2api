@@ -1,4 +1,4 @@
-import { mount } from "@vue/test-utils";
+import { flushPromises, mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
 
 import ReasoningEffortPolicyFields from "../ReasoningEffortPolicyFields.vue";
@@ -106,7 +106,11 @@ describe("ReasoningEffortPolicyFields", () => {
       },
     });
 
-    expect(wrapper.text()).toContain(
+    await wrapper
+      .get('[data-hint-trigger][aria-label="admin.groups.form.reasoningEffortMappings"]')
+      .trigger("click");
+    await flushPromises();
+    expect(document.body.querySelector('[role="tooltip"]')?.textContent ?? wrapper.text()).toContain(
       "admin.groups.form.reasoningEffortOffToOnHint",
     );
 
@@ -192,7 +196,11 @@ describe("ReasoningEffortPolicyFields", () => {
       },
     });
 
-    await wrapper.get("button").trigger("click");
+    const addBtn = wrapper
+      .findAll("button")
+      .find((b) => b.text().includes("admin.groups.form.addReasoningEffortMapping"));
+    expect(addBtn).toBeDefined();
+    await addBtn!.trigger("click");
 
     const emitted = wrapper.emitted("update:mappings");
     expect(emitted).toHaveLength(1);

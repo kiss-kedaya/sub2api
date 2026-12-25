@@ -19,10 +19,7 @@
       <template #fields>
         <div v-if="config.enabled" class="space-y-3 pt-1">
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label class="mb-1 block text-xs font-medium text-muted">
-                {{ t(`${i18nPrefix}.thresholdLabel`) }}
-              </label>
+            <HintFormField :label="t(`${i18nPrefix}.thresholdLabel`)" :hint="t(`${i18nPrefix}.thresholdHint`)">
               <UInput
                 v-model="thresholdInput"
                 type="number"
@@ -35,15 +32,9 @@
                 class="w-full"
                 :ui="{ base: 'h-10' }"
               />
-              <p class="mt-1 text-[11px] text-muted">
-                {{ t(`${i18nPrefix}.thresholdHint`) }}
-              </p>
-            </div>
+            </HintFormField>
 
-            <div>
-              <label class="mb-1 block text-xs font-medium text-muted">
-                {{ t(`${i18nPrefix}.cooldownLabel`) }}
-              </label>
+            <HintFormField :label="t(`${i18nPrefix}.cooldownLabel`)" :hint="t(`${i18nPrefix}.cooldownHint`)">
               <Select
                 :model-value="String(effectiveCooldownMinutes)"
                 :options="cooldownOptions"
@@ -52,22 +43,15 @@
                 data-testid="upstream-balance-alert-cooldown"
                 @update:model-value="handleCooldownChange"
               />
-              <p class="mt-1 text-[11px] text-muted">
-                {{ t(`${i18nPrefix}.cooldownHint`) }}
-              </p>
-            </div>
+            </HintFormField>
           </div>
 
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-default/60 px-3 py-2">
-              <div class="min-w-0">
-                <p class="text-xs font-medium text-default">
-                  {{ t(`${i18nPrefix}.notifyEmailLabel`) }}
-                </p>
-                <p class="text-[11px] text-muted">
-                  {{ t(`${i18nPrefix}.notifyEmailHint`) }}
-                </p>
-              </div>
+              <p class="inline-flex min-w-0 items-center text-xs font-medium text-default">
+                <span>{{ t(`${i18nPrefix}.notifyEmailLabel`) }}</span>
+                <HelpTooltip trigger="auto" :content="t(`${i18nPrefix}.notifyEmailHint`)" :aria-label="t(`${i18nPrefix}.notifyEmailLabel`)" />
+              </p>
               <Toggle
                 :model-value="notifyEmailEnabled"
                 :disabled="disabled"
@@ -78,14 +62,10 @@
             </div>
 
             <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-default/60 px-3 py-2">
-              <div class="min-w-0">
-                <p class="text-xs font-medium text-default">
-                  {{ t(`${i18nPrefix}.notifyBarkLabel`) }}
-                </p>
-                <p class="text-[11px] text-muted">
-                  {{ t(`${i18nPrefix}.notifyBarkHint`) }}
-                </p>
-              </div>
+              <p class="inline-flex min-w-0 items-center text-xs font-medium text-default">
+                <span>{{ t(`${i18nPrefix}.notifyBarkLabel`) }}</span>
+                <HelpTooltip trigger="auto" :content="t(`${i18nPrefix}.notifyBarkHint`)" :aria-label="t(`${i18nPrefix}.notifyBarkLabel`)" />
+              </p>
               <Toggle
                 :model-value="notifyBarkEnabled"
                 :disabled="disabled"
@@ -106,16 +86,14 @@
 
           <div v-if="notifyEmailEnabled" class="space-y-2 rounded-xl border border-default bg-default/40 p-3">
             <div class="flex items-center justify-between gap-2">
-              <label class="text-xs font-medium text-default">
-                {{ t(`${i18nPrefix}.customEmailsLabel`) }}
+              <label class="inline-flex items-center text-xs font-medium text-default">
+                <span>{{ t(`${i18nPrefix}.customEmailsLabel`) }}</span>
+                <HelpTooltip trigger="auto" :content="t(`${i18nPrefix}.customEmailsHint`)" :aria-label="t(`${i18nPrefix}.customEmailsLabel`)" />
               </label>
               <span class="text-[11px] tabular-nums text-muted">
                 {{ customEmails.length }} / {{ MAX_CUSTOM_EMAILS }}
               </span>
             </div>
-            <p class="text-[11px] text-muted">
-              {{ t(`${i18nPrefix}.customEmailsHint`) }}
-            </p>
 
             <div class="flex items-center gap-2">
               <UInput
@@ -177,15 +155,11 @@
             class="space-y-3 rounded-xl border border-default bg-default/40 p-3"
             data-testid="upstream-balance-alert-auto-pause-section"
           >
-            <div class="flex items-start justify-between gap-3">
-              <div class="min-w-0 space-y-0.5">
-                <p class="text-xs font-medium text-default">
-                  {{ t(`${i18nPrefix}.autoPauseTitle`) }}
-                </p>
-                <p class="text-[11px] leading-relaxed text-muted">
-                  {{ t(`${i18nPrefix}.autoPauseHint`) }}
-                </p>
-              </div>
+            <div class="flex items-center justify-between gap-3">
+              <p class="inline-flex min-w-0 items-center text-xs font-medium text-default">
+                <span>{{ t(`${i18nPrefix}.autoPauseTitle`) }}</span>
+                <HelpTooltip trigger="auto" width-class="w-72" :content="t(`${i18nPrefix}.autoPauseHint`)" :aria-label="t(`${i18nPrefix}.autoPauseTitle`)" />
+              </p>
               <Toggle
                 :model-value="autoPauseEnabled"
                 :disabled="disabled"
@@ -197,10 +171,10 @@
 
             <div v-if="autoPauseEnabled" class="space-y-3 pt-1">
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label class="mb-1 block text-xs font-medium text-muted">
-                    {{ t(`${i18nPrefix}.autoPauseThresholdLabel`) }}
-                  </label>
+                <HintFormField
+                  :label="t(`${i18nPrefix}.autoPauseThresholdLabel`)"
+                  :hint="t(`${i18nPrefix}.autoPauseThresholdHint`)"
+                >
                   <UInput
                     v-model="autoPauseThresholdInput"
                     type="number"
@@ -213,15 +187,12 @@
                     class="w-full"
                     :ui="{ base: 'h-10' }"
                   />
-                  <p class="mt-1 text-[11px] text-muted">
-                    {{ t(`${i18nPrefix}.autoPauseThresholdHint`) }}
-                  </p>
-                </div>
+                </HintFormField>
 
-                <div>
-                  <label class="mb-1 block text-xs font-medium text-muted">
-                    {{ t(`${i18nPrefix}.autoPauseConfirmCountLabel`) }}
-                  </label>
+                <HintFormField
+                  :label="t(`${i18nPrefix}.autoPauseConfirmCountLabel`)"
+                  :hint="t(`${i18nPrefix}.autoPauseConfirmCountHint`)"
+                >
                   <Select
                     :model-value="String(effectiveAutoPauseConfirmCount)"
                     :options="confirmCountOptions"
@@ -230,21 +201,14 @@
                     data-testid="upstream-balance-alert-auto-pause-confirm-count"
                     @update:model-value="handleAutoPauseConfirmCountChange"
                   />
-                  <p class="mt-1 text-[11px] text-muted">
-                    {{ t(`${i18nPrefix}.autoPauseConfirmCountHint`) }}
-                  </p>
-                </div>
+                </HintFormField>
               </div>
 
               <div class="flex items-center justify-between gap-3 rounded-xl border border-default bg-default/60 px-3 py-2">
-                <div class="min-w-0">
-                  <p class="text-xs font-medium text-default">
-                    {{ t(`${i18nPrefix}.autoResumeLabel`) }}
-                  </p>
-                  <p class="text-[11px] text-muted">
-                    {{ t(`${i18nPrefix}.autoResumeHint`) }}
-                  </p>
-                </div>
+                <p class="inline-flex min-w-0 items-center text-xs font-medium text-default">
+                  <span>{{ t(`${i18nPrefix}.autoResumeLabel`) }}</span>
+                  <HelpTooltip trigger="auto" :content="t(`${i18nPrefix}.autoResumeHint`)" :aria-label="t(`${i18nPrefix}.autoResumeLabel`)" />
+                </p>
                 <Toggle
                   :model-value="autoResumeEnabled"
                   :disabled="disabled"
@@ -298,6 +262,8 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import SettingRow from '@/components/common/SettingRow.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import Select from '@/components/common/Select.vue'
 import { formatDateTime } from '@/utils/format'

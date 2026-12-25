@@ -8,17 +8,19 @@
     <div class="space-y-5">
       <!-- Enable toggle -->
       <div class="flex items-center justify-between">
-        <div>
-          <p class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.accounts.balanceAlert.enabled') }}</p>
-          <p class="text-xs text-gray-500 dark:text-gray-400 mt-0.5">{{ t('admin.accounts.balanceAlert.enabledHint') }}</p>
-        </div>
+        <p class="inline-flex items-center text-sm font-medium text-gray-700 dark:text-gray-300">
+          <span>{{ t('admin.accounts.balanceAlert.enabled') }}</span>
+          <HelpTooltip trigger="auto" :content="t('admin.accounts.balanceAlert.enabledHint')" :aria-label="t('admin.accounts.balanceAlert.enabled')" />
+        </p>
         <Toggle v-model="form.enabled" @update:modelValue="handleToggleChange" />
       </div>
 
       <template v-if="form.enabled">
         <!-- Threshold -->
-        <div>
-          <label class="input-label">{{ t('admin.accounts.balanceAlert.threshold') }}</label>
+        <HintFormField
+          :label="t('admin.accounts.balanceAlert.threshold')"
+          :hint="t('admin.accounts.balanceAlert.thresholdHint')"
+        >
           <div class="flex items-center gap-2">
             <span class="text-gray-500">$</span>
             <UInput
@@ -30,8 +32,7 @@
               :placeholder="t('admin.accounts.balanceAlert.thresholdPlaceholder')"
             />
           </div>
-          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.balanceAlert.thresholdHint') }}</p>
-        </div>
+        </HintFormField>
 
         <!-- Recharge URL -->
         <div>
@@ -59,6 +60,8 @@
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Toggle from '@/components/common/Toggle.vue'
 import { adminAPI } from '@/api/admin'
 import { useAppStore } from '@/stores/app'

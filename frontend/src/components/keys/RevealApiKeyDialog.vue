@@ -13,8 +13,16 @@
         ? t('keys.reveal.revealedDescription')
         : pendingOldPasswordSeal
           ? t('keys.reveal.oldPasswordDescription')
+          : undefined
+    "
+    :help="
+      plaintext
+        ? undefined
+        : pendingOldPasswordSeal
+          ? t('keys.reveal.oldPasswordNotice')
           : t('keys.reveal.description')
     "
+    help-width-class="w-72"
     width="normal"
     @close="close"
   >
@@ -67,6 +75,7 @@
               ref="verificationRef"
               :factors="factors"
               mode="reveal"
+              hide-description
               :preferred-factor="preferredFactor"
               :loading="loading"
             />
@@ -96,17 +105,18 @@
           class="space-y-3"
           data-test="api-key-reveal-old-password-panel"
         >
-          <UAlert
-            color="warning"
-            variant="subtle"
-            icon="i-kubai-key-round"
-            :description="t('keys.reveal.oldPasswordNotice')"
-          />
-
           <div class="space-y-1.5">
-            <label for="api-key-reveal-old-password" class="block text-sm font-medium text-default">
-              {{ t('keys.reveal.oldPasswordLabel') }}
-            </label>
+            <div class="flex items-center gap-1">
+              <label for="api-key-reveal-old-password" class="block text-sm font-medium text-default">
+                {{ t('keys.reveal.oldPasswordLabel') }}
+              </label>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                :content="t('keys.reveal.oldPasswordHint')"
+                :aria-label="t('keys.reveal.oldPasswordLabel')"
+              />
+            </div>
             <UInput
               id="api-key-reveal-old-password"
               v-model="oldPasswordInput"
@@ -120,7 +130,6 @@
               :placeholder="t('keys.reveal.oldPasswordPlaceholder')"
               data-test="api-key-reveal-old-password-input"
             />
-            <p class="text-xs text-muted">{{ t('keys.reveal.oldPasswordHint') }}</p>
           </div>
 
           <p
@@ -171,14 +180,6 @@
               >{{ plaintext }}</code>
             </div>
           </div>
-
-          <p
-            class="flex items-start gap-2 rounded-xl bg-muted/50 px-3 py-2 text-xs leading-5 text-muted ring-1 ring-inset ring-default/70"
-            data-test="api-key-reveal-only-this-time"
-          >
-            <UIcon name="i-kubai-shield-check" class="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden="true" />
-            <span>{{ t('keys.reveal.onlyThisTime') }}</span>
-          </p>
 
           <p
             v-if="resealState !== 'idle'"
@@ -309,6 +310,7 @@ import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { ApiKey, ApiKeySecretSeal, ApiKeyVerificationFactors, ApiKeyVerificationMethod } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import KeyFactorVerification from './KeyFactorVerification.vue'
 import { quietPrimaryUi } from './quietUi'
 import { useClipboard } from '@/composables/useClipboard'

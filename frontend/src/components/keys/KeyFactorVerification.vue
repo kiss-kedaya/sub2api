@@ -1,7 +1,5 @@
 <template>
-  <div class="space-y-4" data-test="key-factor-verification">
-    <p v-if="!hideDescription" class="text-sm text-muted">{{ t('keys.factor.description') }}</p>
-
+  <div class="space-y-3" data-test="key-factor-verification">
     <fieldset v-if="availableMethods.length > 0">
       <legend class="mb-2 text-sm font-medium text-default">{{ t('keys.factor.methodLabel') }}</legend>
       <URadioGroup
@@ -15,9 +13,17 @@
 
     <!-- 登录密码：创建时只做身份校验；二次查看时同一输入还负责本地解密。 -->
     <div v-if="method === 'password'" class="space-y-1.5" data-test="factor-password">
-      <label for="key-factor-password" class="block text-sm font-medium text-default">
-        {{ mode === 'reveal' ? t('keys.factor.decryptPasswordLabel') : t('keys.factor.passwordLabel') }}
-      </label>
+      <div class="flex items-center gap-1">
+        <label for="key-factor-password" class="block text-sm font-medium text-default">
+          {{ mode === 'reveal' ? t('keys.factor.decryptPasswordLabel') : t('keys.factor.passwordLabel') }}
+        </label>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="t('keys.factor.passwordHint')"
+          :aria-label="mode === 'reveal' ? t('keys.factor.decryptPasswordLabel') : t('keys.factor.passwordLabel')"
+        />
+      </div>
       <!-- 浏览器密码管理器要「用户名 + 密码」成对出现才会自动填充：这里放一个看不见、只读的用户名字段。
            密码只交给浏览器自己加密保存和填充，页面代码从不把它写进 localStorage / sessionStorage。 -->
       <input
@@ -45,7 +51,6 @@
         :placeholder="t('keys.factor.passwordPlaceholder')"
         data-test="key-factor-password-input"
       />
-      <p class="text-xs text-muted">{{ t('keys.factor.passwordHint') }}</p>
     </div>
 
     <!-- TOTP 动态验证码。 -->
@@ -74,7 +79,6 @@
 
     <!-- Passkey：先完成一次 assertion，换取 5 分钟一次性票据。 -->
     <div v-else-if="method === 'passkey'" class="space-y-2" data-test="factor-passkey">
-      <p class="text-xs text-muted">{{ t('keys.factor.passkeyHint') }}</p>
       <div class="flex flex-wrap items-center gap-2">
         <UButton
           type="button"
@@ -88,6 +92,12 @@
         >
           {{ passkeyToken ? t('keys.factor.passkeyReverify') : t('keys.factor.passkeyVerify') }}
         </UButton>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="t('keys.factor.passkeyHint')"
+          :aria-label="t('keys.factor.passkeyVerify')"
+        />
         <UBadge
           v-if="passkeyToken"
           color="success"
@@ -106,9 +116,17 @@
       class="space-y-1.5"
       data-test="factor-decrypt-password"
     >
-      <label for="key-factor-decrypt-password" class="block text-sm font-medium text-default">
-        {{ t('keys.factor.decryptPasswordLabel') }}
-      </label>
+      <div class="flex items-center gap-1">
+        <label for="key-factor-decrypt-password" class="block text-sm font-medium text-default">
+          {{ t('keys.factor.decryptPasswordLabel') }}
+        </label>
+        <HelpTooltip
+          trigger="auto"
+          side="bottom"
+          :content="t('keys.factor.decryptPasswordHint')"
+          :aria-label="t('keys.factor.decryptPasswordLabel')"
+        />
+      </div>
       <input
         v-if="accountUsername"
         type="text"
@@ -133,7 +151,6 @@
         :placeholder="t('keys.factor.passwordPlaceholder')"
         data-test="key-factor-decrypt-password-input"
       />
-      <p class="text-xs text-muted">{{ t('keys.factor.decryptPasswordHint') }}</p>
     </div>
 
     <p
@@ -151,6 +168,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { getActivePinia } from 'pinia'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAuthStore } from '@/stores/auth'
 import type {
   ApiKeyVerificationFactors,

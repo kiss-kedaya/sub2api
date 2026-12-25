@@ -1,8 +1,13 @@
 <template>
   <UPageCard variant="subtle" :ui="{ container: 'gap-y-3' }" class="signer-shards">
     <div class="min-w-0">
-      <h2 class="text-base font-semibold text-highlighted">{{ t('admin.crypto.signer.title') }}</h2>
-      <p class="mt-1 text-sm text-muted">{{ t('admin.crypto.signer.description') }}</p>
+      <h2 class="inline-flex items-center text-base font-semibold text-highlighted">
+        <span>{{ t('admin.crypto.signer.title') }}</span>
+        <HelpTooltip trigger="auto" width-class="w-72" :aria-label="t('admin.crypto.signer.title')">
+          <span class="block">{{ t('admin.crypto.signer.description') }}</span>
+          <span class="mt-1.5 block text-muted">{{ t('admin.crypto.signer.noStorageNotice') }}</span>
+        </HelpTooltip>
+      </h2>
     </div>
 
     <p v-if="loading && !status" role="status" class="text-sm text-muted">{{ t('admin.crypto.signer.loading') }}</p>
@@ -43,16 +48,7 @@
         {{ secondaryStatusLabel }}
       </p>
 
-      <UAlert
-        v-if="!status.configured"
-        color="warning"
-        variant="subtle"
-        icon="i-kubai-triangle-alert"
-        :title="t('admin.crypto.signer.notConfiguredTitle')"
-        :description="t('admin.crypto.signer.notConfiguredHint')"
-      />
-      <template v-else>
-        <p class="text-sm text-muted">{{ t('admin.crypto.signer.configuredHint') }}</p>
+      <template v-if="status.configured">
         <UAlert
           v-if="windowExpired"
           color="warning"
@@ -73,21 +69,15 @@
           :actions="[{ label: t('admin.crypto.signer.goUnlock'), color: 'warning', variant: 'solid', onClick: () => emit('open-sweep') }]"
           data-testid="signer-locked-notice"
         />
-        <UAlert
-          v-else-if="unlocked"
-          color="success"
-          variant="subtle"
-          icon="i-kubai-timer"
-          :title="t('admin.crypto.signer.unlocked')"
-          :description="t('admin.crypto.signer.unlockedHint')"
-          data-testid="signer-unlocked-notice"
-        />
       </template>
 
       <!-- Empty state: guide the operator through the setup instead of a wall of
            warning badges and disabled controls. -->
       <div v-if="!status.configured" class="rounded-lg border border-default p-3" data-testid="signer-setup-steps">
-        <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.signer.setupStepsTitle') }}</p>
+        <p class="inline-flex items-center text-sm font-medium text-highlighted">
+          <span>{{ t('admin.crypto.signer.setupStepsTitle') }}</span>
+          <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.signer.notConfiguredHint')" :aria-label="t('admin.crypto.signer.notConfiguredTitle')" />
+        </p>
         <ol class="mt-2 grid gap-1.5 text-sm text-muted">
           <li v-for="(step, index) in setupSteps" :key="step" class="flex gap-2">
             <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary-700 dark:text-primary-300">{{ index + 1 }}</span>
@@ -157,15 +147,16 @@
           <dt class="text-muted">{{ t('admin.crypto.signer.createdAt') }}</dt>
           <dd class="tabular-nums text-default">{{ formatTime(status.created_at) }}</dd>
           <template v-if="status.dk_commitment">
-            <dt class="text-muted">{{ t('admin.crypto.signer.commitment') }}</dt>
+            <dt class="inline-flex items-center text-muted">
+              <span>{{ t('admin.crypto.signer.commitment') }}</span>
+              <HelpTooltip trigger="auto" :content="t('admin.crypto.signer.commitmentHint')" :aria-label="t('admin.crypto.signer.commitment')" />
+            </dt>
             <dd class="min-w-0">
               <p class="font-mono text-xs wrap-anywhere text-default" data-testid="signer-commitment">{{ status.dk_commitment }}</p>
-              <p class="mt-1 text-xs text-muted">{{ t('admin.crypto.signer.commitmentHint') }}</p>
             </dd>
           </template>
         </dl>
       </div>
-      <p class="text-xs leading-relaxed text-muted">{{ t('admin.crypto.signer.noStorageNotice') }}</p>
     </template>
 
     <SignerShardSetupWizard
@@ -192,6 +183,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import ShardUnlockDialog from '@/components/crypto/signer/ShardUnlockDialog.vue'
 import SignerShardSetupWizard from '@/components/crypto/signer/SignerShardSetupWizard.vue'
 import {

@@ -2,14 +2,11 @@
   <BaseDialog
     :show="show"
     :title="t('keys.ccsImport.title')"
+    :help="t('keys.ccsImport.description')"
     width="narrow"
     @close="closeModal"
   >
     <div class="space-y-4" data-test="ccs-import-modal">
-      <p class="text-sm text-gray-600 dark:text-gray-400">
-        {{ t('keys.ccsImport.description') }}
-      </p>
-
       <div>
         <label class="input-label" for="ccs-import-platform">{{ t('keys.ccsImport.platform') }}</label>
         <Select
@@ -23,7 +20,16 @@
 
       <div>
         <div class="mb-1.5 flex items-center justify-between gap-2">
-          <label class="input-label mb-0" for="ccs-import-model">{{ t('keys.ccsImport.model') }}</label>
+          <div class="flex items-center gap-1">
+            <label class="input-label mb-0" for="ccs-import-model">{{ t('keys.ccsImport.model') }}</label>
+            <HelpTooltip
+              v-if="!ccsModelsError && !(requiresModelForConfirm && !ccsImportModel.trim())"
+              trigger="auto"
+              side="bottom"
+              :content="ccsModelHintText"
+              :aria-label="t('keys.ccsImport.model')"
+            />
+          </div>
           <button
             v-if="apiKey && !ccsModelsLoading"
             type="button"
@@ -50,6 +56,7 @@
           @update:model-value="onCcsModelChange"
         />
         <p
+          v-if="ccsModelsError || (requiresModelForConfirm && !ccsImportModel.trim()) || (ccsModelsLoaded && ccsAvailableModels.length === 0)"
           class="input-hint mt-1"
           :class="ccsModelsError ? 'text-error' : ''"
           data-test="ccs-import-model-hint"
@@ -138,6 +145,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { getActivePinia } from 'pinia'

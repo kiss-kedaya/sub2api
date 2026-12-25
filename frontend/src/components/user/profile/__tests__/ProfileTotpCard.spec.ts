@@ -33,7 +33,7 @@ describe('Profile TOTP access independently of the global enrollment switch', ()
     const wrapper = render()
     await flushPromises()
     expect(wrapper.text()).toContain('profile.totp.featureDisabled')
-    expect(wrapper.find('button').exists()).toBe(false)
+    expect(wrapper.find('button:not([data-hint-trigger])').exists()).toBe(false)
     expect(wrapper.find('[data-testid="disable-dialog"]').exists()).toBe(false)
   })
 

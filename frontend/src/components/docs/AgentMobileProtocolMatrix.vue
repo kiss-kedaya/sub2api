@@ -160,11 +160,11 @@
       </table>
     </div>
 
-    <!-- High-contrast pitfall callout -->
-    <div class="rounded-2xl border border-warning/30 bg-warning/10 p-4.5 sm:p-5">
-      <div class="flex items-start gap-3">
+    <!-- Compact pitfall callout -->
+    <div class="rounded-xl border border-warning/30 bg-warning/10 px-3.5 py-3">
+      <div class="flex items-start gap-2.5">
         <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-        <div class="min-w-0 space-y-1.5 text-[13.5px] leading-6 text-default">
+        <div class="min-w-0 space-y-1 text-xs leading-5 text-default">
           <p class="font-semibold text-highlighted">{{ t('docs.agentSetup.mobileMatrixPitfallTitle') }}</p>
           <p class="text-toned">{{ t('docs.agentSetup.mobileMatrixPitfallGemini') }}</p>
           <p class="text-toned">{{ t('docs.agentSetup.mobileMatrixPitfallGroup') }}</p>

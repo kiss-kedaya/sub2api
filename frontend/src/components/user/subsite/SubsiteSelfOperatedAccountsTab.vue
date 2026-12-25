@@ -2,13 +2,16 @@
   <div class="surface-card overflow-hidden" data-testid="subsite-self-operated-accounts-tab">
     <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
       <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
+        <div class="flex items-center gap-1.5">
           <h2 class="text-base font-semibold text-highlighted">
             {{ t('subsiteAdmin.selfOperated.accounts.title') }}
           </h2>
-          <p class="mt-1 text-xs leading-5 text-muted">
-            {{ t('subsiteAdmin.selfOperated.accounts.description') }}
-          </p>
+          <HelpTooltip
+            trigger="auto"
+            side="bottom"
+            :content="t('subsiteAdmin.selfOperated.accounts.description')"
+            width-class="w-72"
+          />
         </div>
         <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
           <UButton
@@ -484,6 +487,7 @@ import {
   SUBSITE_DEFAULT_HIDDEN_ACCOUNT_COLUMNS,
 } from '@/components/admin/account/accountCapabilities'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import type { SelectOption } from '@/components/common/Select.vue'
 import { defineAsyncModal, useIdleModalPrewarm } from '@/composables/useAsyncModal'

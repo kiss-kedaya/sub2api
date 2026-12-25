@@ -213,8 +213,6 @@
             />
   
           </div>
-  
-          <UAlert v-if="accountCategory === 'service_account'" color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.vertexAnthropicHint')" class="mt-3" />
         </div>
 
         <!-- Account Type Selection (OpenAI) -->
@@ -426,8 +424,6 @@
               </a>
             </div>
           </div>
-  
-          <UAlert v-if="accountCategory === 'service_account'" color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.vertexGeminiHint')" class="mt-3" />
   
           <!-- OAuth Type Selection (only show when oauth-based is selected) -->
           <div v-if="accountCategory === 'oauth-based'" class="mt-4">
@@ -687,6 +683,7 @@
               <p class="mt-2 wrap-anywhere rounded-sm bg-inverted p-1.5 font-mono text-[11px] leading-relaxed">
                 {{ t('admin.accounts.cnProviders.zhipuTeam.help.example') }}
               </p>
+              <p class="mt-2 text-muted">{{ t('admin.accounts.cnProviders.zhipuTeam.hint') }}</p>
             </HelpTooltip>
           </div>
           <div class="mt-2 grid gap-4 sm:grid-cols-2">
@@ -697,7 +694,6 @@
               <UInput v-model="zhipuProject" type="text" :placeholder="t('admin.accounts.cnProviders.zhipuTeam.projectPlaceholder')" class="w-full" />
             </UFormField>
           </div>
-          <p class="mt-1.5 text-xs text-muted mt-2">{{ t('admin.accounts.cnProviders.zhipuTeam.hint') }}</p>
         </div>
 
         <!-- Upstream config (only for Antigravity upstream type) -->
@@ -737,9 +733,9 @@
               v-if="upstreamBillingAutoProbeEnabled"
               class="grid grid-cols-1 gap-3 border-s border-default ps-3 sm:grid-cols-2"
             >
-              <UFormField
+              <HintFormField
                 :label="t('admin.accounts.upstreamBilling.customRateInterval')"
-                :help="t('admin.accounts.upstreamBilling.customIntervalHint')"
+                :hint="t('admin.accounts.upstreamBilling.customIntervalHint')"
               >
                 <UInput
                   v-model="upstreamBillingProbeIntervalInput"
@@ -750,10 +746,10 @@
                   :placeholder="probeRateIntervalPlaceholder"
                   class="w-full"
                 />
-              </UFormField>
-              <UFormField
+              </HintFormField>
+              <HintFormField
                 :label="t('admin.accounts.upstreamBilling.customBalanceInterval')"
-                :help="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
+                :hint="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
               >
                 <UInput
                   v-model="upstreamBillingProbeBalanceIntervalInput"
@@ -764,7 +760,7 @@
                   :placeholder="probeBalanceIntervalPlaceholder"
                   class="w-full"
                 />
-              </UFormField>
+              </HintFormField>
             </div>
           </div>
         </div>
@@ -772,7 +768,15 @@
         <!-- Vertex Service Account -->
         <div v-if="(form.platform === 'gemini' || form.platform === 'anthropic') && accountCategory === 'service_account'" class="space-y-4">
           <div>
-            <label class="mb-1.5 block text-sm font-medium text-default">{{ t('admin.accounts.vertexSaJsonLabel') }}</label>
+            <label class="mb-1.5 flex items-center text-sm font-medium text-default">
+              <span>{{ t('admin.accounts.vertexSaJsonLabel') }}</span>
+              <HelpTooltip
+                trigger="auto"
+                width-class="w-72"
+                :content="`${form.platform === 'anthropic' ? t('admin.accounts.vertexAnthropicHint') : t('admin.accounts.vertexGeminiHint')} ${t('admin.accounts.vertexSaJsonUploadHint')}`"
+                :aria-label="t('admin.accounts.vertexSaJsonLabel')"
+              />
+            </label>
             <input
               ref="vertexServiceAccountFileInput"
               type="file"
@@ -821,7 +825,6 @@
                 <div class="truncate">{{ t('admin.accounts.vertexClientEmailLabel') }}: <span class="font-mono">{{ vertexClientEmail }}</span></div>
               </div>
             </div>
-            <p class="mt-1.5 text-xs text-muted">{{ t('admin.accounts.vertexSaJsonUploadHint') }}</p>
           </div>
   
           <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -917,7 +920,7 @@
           >
             <div class="flex items-center justify-between gap-4">
               <div>
-                <label class="block text-sm font-medium text-default">{{ t('admin.accounts.upstreamBilling.autoProbe') }}<HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.upstreamBilling.autoProbeHint') }}</span></HelpTooltip><HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.bedrockForceGlobalHint') }}</span></HelpTooltip></label>
+                <label class="block text-sm font-medium text-default">{{ t('admin.accounts.upstreamBilling.autoProbe') }}<HelpTooltip trigger="auto" :aria-label="t('admin.accounts.upstreamBilling.autoProbe')"><span class="block">{{ t('admin.accounts.upstreamBilling.autoProbeHint') }}</span></HelpTooltip></label>
               </div>
               <Toggle
                 :model-value="upstreamBillingAutoProbeEnabled"
@@ -931,9 +934,9 @@
               class="grid grid-cols-1 gap-3 border-s border-default ps-3 sm:grid-cols-2"
               data-testid="create-upstream-billing-probe-intervals"
             >
-              <UFormField
+              <HintFormField
                 :label="t('admin.accounts.upstreamBilling.customRateInterval')"
-                :help="t('admin.accounts.upstreamBilling.customIntervalHint')"
+                :hint="t('admin.accounts.upstreamBilling.customIntervalHint')"
               >
                 <UInput
                   v-model="upstreamBillingProbeIntervalInput"
@@ -945,10 +948,10 @@
                   data-testid="create-upstream-billing-probe-interval-input"
                   class="w-full"
                 />
-              </UFormField>
-              <UFormField
+              </HintFormField>
+              <HintFormField
                 :label="t('admin.accounts.upstreamBilling.customBalanceInterval')"
-                :help="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
+                :hint="t('admin.accounts.upstreamBilling.customBalanceIntervalHint')"
               >
                 <UInput
                   v-model="upstreamBillingProbeBalanceIntervalInput"
@@ -960,7 +963,7 @@
                   data-testid="create-upstream-billing-probe-balance-interval-input"
                   class="w-full"
                 />
-              </UFormField>
+              </HintFormField>
             </div>
           </div>
   
@@ -1339,7 +1342,7 @@
           >
             <SettingRow
               :label="t('admin.accounts.headerOverride.title')"
-              :hint="t('admin.accounts.headerOverride.hint')"
+              :hint="[t('admin.accounts.headerOverride.hint'), t('admin.accounts.headerOverride.info')]"
               :on="headerOverrideEnabled"
             >
               <template #control>
@@ -1348,8 +1351,6 @@
             </SettingRow>
   
             <div v-if="headerOverrideEnabled" class="space-y-3 pb-3 ps-4">
-              <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.headerOverride.info')" />
-  
               <HeaderOverrideEditor
                 :rows="headerOverrideRows"
                 @update:rows="headerOverrideRows = $event"
@@ -1375,7 +1376,7 @@
         >
           <SettingRow
             :label="t('admin.accounts.headerOverride.title')"
-            :hint="t('admin.accounts.headerOverride.hint')"
+            :hint="[t('admin.accounts.headerOverride.hint'), t('admin.accounts.headerOverride.info')]"
             :on="headerOverrideEnabled"
           >
             <template #control>
@@ -1384,8 +1385,6 @@
           </SettingRow>
   
           <div v-if="headerOverrideEnabled" class="space-y-3 pb-3 ps-4">
-            <UAlert color="neutral" variant="subtle" icon="i-kubai-info" :description="t('admin.accounts.headerOverride.info')" />
-  
             <HeaderOverrideEditor
               :rows="headerOverrideRows"
               :allow-variables="false"

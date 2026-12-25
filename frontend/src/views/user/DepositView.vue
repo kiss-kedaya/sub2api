@@ -271,7 +271,7 @@
                   <UButton class="deposit-view__copy justify-center" @click="copyAddress">
                     {{ copied ? t('deposit.copied') : t('deposit.copyAddress') }}
                   </UButton>
-                  <p class="deposit-view__copy-status" role="status" aria-live="polite">{{ copyError ? t('deposit.copyFailed') : t('deposit.exclusiveNotice') }}</p>
+                  <p v-if="copyError" class="deposit-view__copy-status" role="status" aria-live="polite">{{ t('deposit.copyFailed') }}</p>
                 </div>
               </div>
               <div class="deposit-view__notice rounded-lg">
@@ -307,7 +307,6 @@
                   </span>
                   <span class="min-w-0 flex-1">
                     <span class="block text-sm font-semibold text-highlighted">{{ t('deposit.verifyTx.toggleTitle') }}</span>
-                    <span class="mt-0.5 block text-xs leading-relaxed text-muted">{{ t('deposit.verifyTx.toggleHint') }}</span>
                   </span>
                 </span>
                 <UIcon
@@ -470,8 +469,10 @@
             >
               <span class="deposit-view__confirmation-dot" aria-hidden="true"></span>
               <div class="deposit-view__credit-body">
-                <strong>{{ t('deposit.autoCredit') }}</strong>
-                <p>{{ t('deposit.confirmationHint') }}</p>
+                <strong class="inline-flex items-center">
+                  <span>{{ t('deposit.autoCredit') }}</span>
+                  <HelpTooltip trigger="auto" :content="t('deposit.confirmationHint')" :aria-label="t('deposit.autoCredit')" />
+                </strong>
               </div>
             </div>
           </aside>
@@ -620,6 +621,7 @@ import Icon from '@/components/icons/Icon.vue'
 import KeyRotationGateNotice from '@/components/user/KeyRotationGateNotice.vue'
 import KeyRotationRiskAckBanner from '@/components/user/KeyRotationRiskAckBanner.vue'
 import DepositHistoryFilters from '@/components/deposit/DepositHistoryFilters.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select, { type SelectOption } from '@/components/common/Select.vue'
 import TransactionListCard from '@/components/common/TransactionListCard.vue'
 import type { TransactionItem, TransactionStatus, TransactionTone } from '@/components/common/transactionList'

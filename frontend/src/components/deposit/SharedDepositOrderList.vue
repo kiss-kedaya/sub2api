@@ -3,7 +3,6 @@
     <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default pb-3">
       <div>
         <h3 class="text-sm font-semibold text-highlighted">{{ t('deposit.shared.recentOrdersTitle') }}</h3>
-        <p class="mt-0.5 text-xs text-muted">{{ t('deposit.shared.recentOrdersHint') }}</p>
       </div>
       <UButton color="neutral" variant="outline" size="sm" icon="i-kubai-rotate-ccw" data-testid="shared-orders-list-refresh" :loading="loading" :disabled="loading" @click="emit('refresh')">
         {{ t('common.refresh') }}

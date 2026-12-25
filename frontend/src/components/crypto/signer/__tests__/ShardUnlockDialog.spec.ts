@@ -4,6 +4,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 
 import vectors from '@/utils/signer/__tests__/fixtures/goInteropVectors.json'
 import { detectSignerCrypto } from '@/utils/signer/cryptoProvider'
+import BaseDialog from '@/components/common/BaseDialog.vue'
 import ShardUnlockDialog from '../ShardUnlockDialog.vue'
 
 const api = vi.hoisted(() => ({ unlockSignerWithShare: vi.fn() }))
@@ -53,9 +54,9 @@ describe('signer unlock dialog (sweep + verify)', () => {
     vi.clearAllMocks()
   })
 
-  it('shows the locked guidance when the signer is locked', async () => {
+  it('shows the locked guidance in the dialog header help tooltip when the signer is locked', async () => {
     const wrapper = await render({ locked: true })
-    expect(wrapper.text()).toContain('admin.crypto.signer.unlock.lockedNotice')
+    expect(wrapper.getComponent(BaseDialog).props('help')).toBe('admin.crypto.signer.unlock.lockedNotice')
   })
 
   it('keeps submit disabled until a valid share and a 6-digit code are present', async () => {

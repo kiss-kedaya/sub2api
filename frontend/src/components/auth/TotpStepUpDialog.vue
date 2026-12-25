@@ -2,23 +2,15 @@
   <BaseDialog
     :show="controller.visible.value"
     :title="t('stepUp.title')"
+    :description="hintText"
     width="narrow"
     :show-close-button="false"
     :close-on-escape="!busy"
     :close-on-click-outside="!busy"
     @close="handleCancel"
   >
-    <div class="mb-6 text-center">
-      <div class="icon-orb-primary mx-auto flex size-12 items-center justify-center">
-        <UIcon :name="phase === 'passkey' ? 'i-kubai-fingerprint' : 'i-kubai-lock-keyhole'" class="size-6 text-primary" />
-      </div>
-      <p class="mt-3 text-sm text-muted">
-        {{ hintText }}
-      </p>
-    </div>
-
     <!-- TOTP 因子 -->
-    <div v-if="phase === 'totp'" class="mb-6">
+    <div v-if="phase === 'totp'" class="mb-3">
       <div
         v-if="passkeyFallbackNotice"
         class="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -74,7 +66,7 @@
     </div>
 
     <!-- Passkey 因子 -->
-    <div v-else class="mb-6">
+    <div v-else class="mb-3">
       <div class="space-y-3">
         <div
           v-if="!passkeySupported"

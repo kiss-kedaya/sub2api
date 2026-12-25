@@ -71,9 +71,17 @@
         </div>
 
         <div>
-          <label for="new_password" class="input-label">
-            {{ t('profile.newPassword') }}
-          </label>
+          <div class="mb-1.5 flex items-center gap-1">
+            <label for="new_password" class="input-label mb-0">
+              {{ t('profile.newPassword') }}
+            </label>
+            <HelpTooltip
+              trigger="auto"
+              side="bottom"
+              :content="t('profile.passwordHint')"
+              :aria-label="t('profile.newPassword')"
+            />
+          </div>
           <UInput
             id="new_password"
             ref="newPasswordRef"
@@ -111,9 +119,6 @@
           >
             <UIcon name="i-kubai-circle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
             <span>{{ errors.new_password }}</span>
-          </p>
-          <p v-else class="input-hint">
-            {{ t('profile.passwordHint') }}
           </p>
         </div>
 
@@ -174,6 +179,7 @@
 <script setup lang="ts">
 import { nextTick, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { useAppStore } from '@/stores/app'
 import { userAPI } from '@/api'
 import { extractApiErrorMessage } from '@/utils/apiError'

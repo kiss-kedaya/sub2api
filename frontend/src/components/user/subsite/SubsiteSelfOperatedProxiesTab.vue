@@ -1,24 +1,25 @@
 <template>
   <div class="surface-card overflow-hidden" data-testid="subsite-self-operated-proxies-tab">
     <div class="space-y-3.5 border-b border-default p-4 sm:space-y-4 sm:p-5">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <div class="flex flex-wrap items-center gap-2">
-            <h2 class="text-base font-semibold text-highlighted">
-              {{ t('subsiteAdmin.selfOperated.proxies.title') }}
-            </h2>
-            <UBadge
-              :color="quotaCount >= MAX_PROXIES ? 'warning' : 'neutral'"
-              variant="subtle"
-              size="sm"
-              class="tabular-nums"
-              data-testid="self-operated-proxies-quota-badge"
-              :label="t('subsiteAdmin.selfOperated.proxies.quotaBadge', { count: quotaCount, max: MAX_PROXIES })"
-            />
-          </div>
-          <p class="mt-1 text-xs leading-5 text-muted">
-            {{ t('subsiteAdmin.selfOperated.proxies.description') }}
-          </p>
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 class="text-base font-semibold text-highlighted">
+            {{ t('subsiteAdmin.selfOperated.proxies.title') }}
+          </h2>
+          <HelpTooltip
+            trigger="auto"
+            width-class="w-72"
+            :content="t('subsiteAdmin.selfOperated.proxies.description')"
+            :aria-label="t('subsiteAdmin.selfOperated.proxies.title')"
+          />
+          <UBadge
+            :color="quotaCount >= MAX_PROXIES ? 'warning' : 'neutral'"
+            variant="subtle"
+            size="sm"
+            class="tabular-nums"
+            data-testid="self-operated-proxies-quota-badge"
+            :label="t('subsiteAdmin.selfOperated.proxies.quotaBadge', { count: quotaCount, max: MAX_PROXIES })"
+          />
         </div>
         <div class="flex flex-wrap items-center gap-2 sm:shrink-0">
           <UButton
@@ -259,7 +260,13 @@
               data-testid="self-operated-proxy-protocol-select"
             />
           </UFormField>
-          <UFormField :label="t('subsiteAdmin.selfOperated.proxies.hostLabel')" class="sm:col-span-2" required>
+          <HintFormField
+            :label="t('subsiteAdmin.selfOperated.proxies.hostLabel')"
+            :hint="t('subsiteAdmin.selfOperated.proxies.hostSecurityHint')"
+            hint-width-class="w-72"
+            class="sm:col-span-2"
+            required
+          >
             <UInput
               v-model="form.host"
               class="w-full font-mono"
@@ -267,12 +274,8 @@
               :placeholder="t('subsiteAdmin.selfOperated.proxies.hostPlaceholder')"
               data-testid="self-operated-proxy-host-input"
             />
-          </UFormField>
+          </HintFormField>
         </div>
-
-        <p class="text-xs text-muted">
-          {{ t('subsiteAdmin.selfOperated.proxies.hostSecurityHint') }}
-        </p>
 
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <UFormField :label="t('subsiteAdmin.selfOperated.proxies.portLabel')" required>
@@ -448,6 +451,8 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import DataTable from '@/components/common/DataTable.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import SearchInput from '@/components/common/SearchInput.vue'
 import Select from '@/components/common/Select.vue'

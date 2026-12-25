@@ -4,11 +4,14 @@
       <Select :model-value="provider" :options="providerOptions" :aria-label="t('admin.scheduledTests.qualityProvider')" data-testid="quality-provider-select" @update:model-value="updateProvider" />
     </UFormField>
     <template v-if="provider === 'chanshui'">
-      <UFormField :label="t('admin.scheduledTests.auditServiceURL')">
+      <HintFormField
+        :label="t('admin.scheduledTests.auditServiceURL')"
+        :hint="`${t('admin.scheduledTests.auditKeyNotice')} ${t('admin.scheduledTests.auditLimits')}`"
+        hint-width-class="w-72"
+      >
         <UInput type="url" class="w-full" :model-value="config.base_url" placeholder="https://chanshui.dev"
           data-testid="chanshui-service-url" @update:model-value="update('base_url', String($event ?? ''))" />
-      </UFormField>
-      <p class="text-xs text-warning">{{ t('admin.scheduledTests.auditKeyNotice') }}</p>
+      </HintFormField>
       <div class="grid gap-3 sm:grid-cols-2">
         <UFormField :label="t('admin.scheduledTests.auditProtocol')">
           <Select :model-value="config.protocol" :options="protocolOptions" :aria-label="t('admin.scheduledTests.auditProtocol')" @update:model-value="updateProtocol" />
@@ -37,10 +40,13 @@
         </div>
         </template>
       </UCollapsible>
-      <p class="text-xs text-muted">{{ t('admin.scheduledTests.auditLimits') }}</p>
-      <ChanshuiStopConditions :model-value="config.stop_condition" :model="model" @update:model-value="update('stop_condition', $event)" />
+      <div class="flex items-start gap-1">
+        <div class="min-w-0 flex-1">
+          <ChanshuiStopConditions :model-value="config.stop_condition" :model="model" @update:model-value="update('stop_condition', $event)" />
+        </div>
+        <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.scheduledTests.auditPolicyHint')" :aria-label="t('admin.scheduledTests.qualityCheck')" />
+      </div>
       <p v-if="!isChanshuiPolicyValid(config)" class="text-xs text-red-600 dark:text-red-400" role="alert">{{ t('admin.scheduledTests.invalidStopCondition') }}</p>
-      <p class="text-xs text-muted">{{ t('admin.scheduledTests.auditPolicyHint') }}</p>
       <p v-if="config.sections.length === 1 && config.sections[0] === 'thinking' && !model.startsWith('claude-')"
         class="text-xs text-red-600 dark:text-red-400" role="alert">{{ t('admin.scheduledTests.thinkingOnlyClaude') }}</p>
     </template>
@@ -82,7 +88,11 @@
               :model-value="probe.weight == null ? '1' : String(probe.weight)"
               :data-testid="`probe-weight-${index}`" @update:model-value="updateProbeWeight(index, $event)" />
           </UFormField>
-          <UFormField :label="t('admin.scheduledTests.probeReasoningEffort')" class="sm:col-span-2">
+          <HintFormField
+            :label="t('admin.scheduledTests.probeReasoningEffort')"
+            :hint="t('admin.scheduledTests.probeReasoningEffortHint')"
+            class="sm:col-span-2"
+          >
             <Select
               :model-value="probe.reasoning_effort ?? ''"
               :options="reasoningEffortOptions"
@@ -91,8 +101,7 @@
               :data-testid="`probe-reasoning-effort-${index}`"
               @update:model-value="updateProbeReasoningEffort(index, $event)"
             />
-            <p class="mt-1 text-xs text-muted">{{ t('admin.scheduledTests.probeReasoningEffortHint') }}</p>
-          </UFormField>
+          </HintFormField>
         </div>
         <div class="flex flex-wrap items-center gap-4">
           <UCheckbox :model-value="probe.critical !== false" :label="t('admin.scheduledTests.probeCritical')"
@@ -102,15 +111,18 @@
         </div>
       </div>
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="text-xs text-muted">{{ t('admin.scheduledTests.probeLimits') }}</p>
+        <HelpTooltip
+          trigger="auto"
+          width-class="w-72"
+          :content="`${t('admin.scheduledTests.probeLimits')} ${t('admin.scheduledTests.probePolicyHint')} ${t('admin.scheduledTests.probeCostNotice')}`"
+          :aria-label="t('admin.scheduledTests.addProbe')"
+        />
         <UButton color="neutral" variant="outline" size="xs" icon="i-kubai-plus" :disabled="probes.length >= maxProbesPerPlan"
           :label="t('admin.scheduledTests.addProbe')" data-testid="add-probe" @click="addProbe" />
       </div>
       <ChanshuiStopConditions :model-value="config.stop_condition" :model="model" mode="probe" :probe-count="probes.length"
         test-id-prefix="probe" @update:model-value="update('stop_condition', $event)" />
       <p v-if="!isProbePolicyValid(config)" class="text-xs text-red-600 dark:text-red-400" role="alert">{{ t('admin.scheduledTests.invalidProbeConfig') }}</p>
-      <p class="text-xs text-muted">{{ t('admin.scheduledTests.probePolicyHint') }}</p>
-      <p class="text-xs text-muted">{{ t('admin.scheduledTests.probeCostNotice') }}</p>
     </template>
   </div>
 </template>
@@ -118,6 +130,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import type { ChanshuiQualityConfig, ChanshuiStopRule, TextProbe } from '@/types'
 import {

@@ -358,7 +358,7 @@
           </p>
 
           <div v-if="form.newapi_auth_mode === 'token'" class="grid gap-3 sm:grid-cols-2">
-            <UFormField :label="t('upstreamChannels.channels.fieldUserId')" :help="t('upstreamChannels.channels.fieldUserIdHint')">
+            <HintFormField :label="t('upstreamChannels.channels.fieldUserId')" :hint="t('upstreamChannels.channels.fieldUserIdHint')">
               <UInput
                 v-model="form.auth_user_id"
                 type="number"
@@ -367,8 +367,8 @@
                 class="w-full"
                 :placeholder="t('upstreamChannels.channels.fieldUserIdPlaceholder')"
               />
-            </UFormField>
-            <UFormField :label="t('upstreamChannels.channels.fieldAccessToken')" :help="t('upstreamChannels.channels.fieldAccessTokenHint')">
+            </HintFormField>
+            <HintFormField :label="t('upstreamChannels.channels.fieldAccessToken')" :hint="t('upstreamChannels.channels.fieldAccessTokenHint')">
               <div class="relative flex items-center gap-1">
                 <UInput
                   v-model="form.access_token"
@@ -387,7 +387,7 @@
                   @click="showAccessToken = !showAccessToken"
                 />
               </div>
-            </UFormField>
+            </HintFormField>
             <UFormField :label="t('upstreamChannels.channels.fieldUsernameOptional')" class="sm:col-span-2">
               <UInput v-model="form.username" class="w-full" autocomplete="off" />
             </UFormField>
@@ -587,6 +587,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HintFormField from '@/components/common/HintFormField.vue'
 import Select from '@/components/common/Select.vue'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'

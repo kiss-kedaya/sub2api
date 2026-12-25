@@ -1,6 +1,5 @@
 <template>
   <div class="space-y-4 p-4 sm:p-6" data-testid="usage-connections">
-    <p class="rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">{{ t('connections.scope') }}</p>
     <form class="flex flex-wrap items-end gap-3" @submit.prevent="reload()">
       <div class="w-48">
         <label for="connections-state" class="block text-sm">{{ t('connections.state') }}</label>
@@ -15,8 +14,11 @@
       <label class="text-sm">IP<input v-model="clientIp" class="input mt-1" maxlength="64" /></label>
       <button class="btn btn-secondary min-h-11 lg:min-h-0" type="submit">{{ t('common.search') }}</button>
       <button class="btn btn-secondary min-h-11 lg:min-h-0" type="button" @click="resetLocal">{{ t('common.reset') }}</button>
+      <HelpTooltip width-class="w-72">
+        <p>{{ t('connections.scope') }}</p>
+        <p class="mt-1.5">{{ t('connections.identityScope') }}</p>
+      </HelpTooltip>
     </form>
-    <p class="text-xs text-muted">{{ t('connections.identityScope') }}</p>
     <div v-if="error" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950/30 dark:text-red-300">{{ error }} <button class="underline" @click="load">{{ t('requestTiming.retry') }}</button></div>
     <DataTable :columns="columns" :data="rows" :loading="loading" row-key="trace_id">
       <template #cell-started_at="{ row }"><span class="whitespace-nowrap tabular-nums">{{ formatDateTime(row.started_at) }}</span></template>
@@ -34,9 +36,8 @@
       <div class="flex gap-2"><button class="btn btn-secondary min-h-11 lg:min-h-0" :disabled="loading || page <= 1" @click="changePage(-1)">{{ t('connections.previous') }}</button><button class="btn btn-secondary min-h-11 lg:min-h-0" :disabled="loading || !hasMore || page >= 500" @click="changePage(1)">{{ t('connections.next') }}</button></div>
     </div>
     <OpsErrorDetailModal v-model:show="showErrorDetail" :error-id="errorDetailId" error-type="request" />
-    <BaseDialog :show="!!selected" :title="t('connections.details')" width="extra-wide" close-on-click-outside @close="selected = null">
+    <BaseDialog :show="!!selected" :title="t('connections.details')" :help="t('connections.scope')" help-width-class="w-72" width="extra-wide" close-on-click-outside @close="selected = null">
       <div v-if="selected" class="space-y-5">
-        <p class="rounded-lg bg-sky-50 p-3 text-sm text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">{{ t('connections.scope') }}</p>
         <dl class="grid gap-4 text-sm sm:grid-cols-2">
           <div v-for="item in summary(selected)" :key="item.label"><dt class="text-muted">{{ item.label }}</dt><dd class="mt-1 wrap-anywhere font-mono text-xs">{{ item.value }}</dd></div>
         </dl>
@@ -54,6 +55,7 @@ import { useI18n } from 'vue-i18n'
 import { isCancel } from 'axios'
 import DataTable from '@/components/common/DataTable.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Select from '@/components/common/Select.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
 import { formatDateTime } from '@/utils/format'

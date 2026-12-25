@@ -180,7 +180,7 @@ export default {
     createAction: 'Invite Member',
     createDialogTitle: 'Create Team Invitation',
     createdTitle: 'Invitation Ready',
-    createdOnceHint: 'Share this invite link now. For security, the full token cannot be viewed again after closing.',
+    createdOnceHint: 'Copy this invite link now—the full token cannot be viewed again after closing.',
     shareLinkLabel: 'Shareable Invite Link',
     tokenLabel: 'Invite Token',
     typeLabel: 'Invitation Type',

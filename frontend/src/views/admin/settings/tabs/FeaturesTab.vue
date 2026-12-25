@@ -690,16 +690,20 @@
             class="mt-5 border-t border-default pt-4"
           >
             <div class="flex items-center justify-between gap-2">
-              <h4 class="text-sm font-semibold text-highlighted">
-                {{ t('admin.settings.features.affiliate.codes.title') }}
-              </h4>
+              <div class="flex items-center">
+                <h4 class="text-sm font-semibold text-highlighted">
+                  {{ t('admin.settings.features.affiliate.codes.title') }}
+                </h4>
+                <HelpTooltip
+                  trigger="auto"
+                  :content="t('admin.settings.features.affiliate.codes.hint', { max: affiliateModal.codesQuota.max })"
+                  :aria-label="t('admin.settings.features.affiliate.codes.title')"
+                />
+              </div>
               <span>
                 {{ t('admin.settings.features.affiliate.codes.quota', { used: affiliateModal.codesQuota.used, max: affiliateModal.codesQuota.max }) }}
               </span>
             </div>
-            <p class="mt-1 text-xs text-dimmed">
-              {{ t('admin.settings.features.affiliate.codes.hint', { max: affiliateModal.codesQuota.max }) }}
-            </p>
 
             <!-- 默认码只读 -->
             <div class="mt-3 flex items-center gap-2 rounded-md border border-default bg-elevated px-3 py-2">
@@ -784,28 +788,28 @@
         <BaseDialog
           :show="affiliateBatchModal.open"
           :title="t('admin.settings.features.affiliate.batchModal.title', { count: affiliateState.selected.length })"
+          :help="t('admin.settings.features.affiliate.batchModal.hint')"
           width="narrow"
           @close="affiliateBatchModal.open = false"
         >
-          <p class="mb-4 text-sm text-muted">
-            {{ t('admin.settings.features.affiliate.batchModal.hint') }}
-          </p>
-          <div class="relative">
-            <UInput
-              :model-value="(affiliateBatchModal.rate as string)"
-              @update:model-value="affiliateBatchModal.rate = $event"
-              type="number"
-              step="0.01"
-              min="0"
-              max="100"
-              :placeholder="t('admin.settings.features.affiliate.batchModal.placeholder')"
-              class="w-full"
-            />
-            <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-dimmed">%</span>
-          </div>
-          <p class="mt-2 text-xs text-dimmed">
-            {{ t('admin.settings.features.affiliate.batchModal.clearHint') }}
-          </p>
+          <HintFormField
+            :label="t('admin.settings.features.affiliate.modal.rateLabel')"
+            :hint="t('admin.settings.features.affiliate.batchModal.clearHint')"
+          >
+            <div class="relative">
+              <UInput
+                :model-value="(affiliateBatchModal.rate as string)"
+                @update:model-value="affiliateBatchModal.rate = $event"
+                type="number"
+                step="0.01"
+                min="0"
+                max="100"
+                :placeholder="t('admin.settings.features.affiliate.batchModal.placeholder')"
+                class="w-full"
+              />
+              <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-dimmed">%</span>
+            </div>
+          </HintFormField>
           <template #footer>
             <div class="flex justify-end gap-3">
               <UButton @click="affiliateBatchModal.open = false" color="neutral" variant="outline">
@@ -824,6 +828,8 @@
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import BaseDialog from "@/components/common/BaseDialog.vue";
+import HelpTooltip from "@/components/common/HelpTooltip.vue";
+import HintFormField from "@/components/common/HintFormField.vue";
 import SettingGroup from "@/components/common/SettingGroup.vue";
 import SettingPanel from "@/components/common/SettingPanel.vue";
 import SettingRow from "@/components/common/SettingRow.vue";
