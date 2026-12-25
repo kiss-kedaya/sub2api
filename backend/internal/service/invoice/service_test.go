@@ -2860,7 +2860,7 @@ func TestInvoiceAutoApproveGuardrailsAndUpstreamOutcomes(t *testing.T) {
 	addOrder(2, 50)  // mixed with redeem -> manual
 	addOrder(3, 250) // over 200 cap -> manual
 	addOrder(4, 100) // custom item -> manual
-	addOrder(5, 100) // special VAT -> manual
+	addOrder(5, 100) // special VAT with valid tax ID -> auto-approve
 	addOrder(6, 100) // upstream 500 -> UNKNOWN, HTTP 200
 	addOrder(7, 100) // upstream 409 quota -> PENDING_REVIEW, HTTP 200
 	addOrder(8, 195) // include_fee=true gross-up 195/0.96=203.13 > 200 cap -> manual
@@ -2988,7 +2988,7 @@ func TestInvoiceAutoApproveGuardrailsAndUpstreamOutcomes(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, InvoiceStatusPendingReview, reqCustomItem.Status)
 
-	// 5. Major-3 guardrail: special VAT invoice falls back to PENDING_REVIEW.
+	// 5. Special VAT invoice with valid tax ID, default item, and real online CNY orders -> auto-approved.
 	reqSpecial, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{
 		PaymentOrderIDs: []int64{5},
 		BuyerName:       "专票测试企业",
@@ -2998,13 +2998,37 @@ func TestInvoiceAutoApproveGuardrailsAndUpstreamOutcomes(t *testing.T) {
 		TaxRate:         "1%",
 	})
 	require.NoError(t, err)
-	require.Equal(t, InvoiceStatusPendingReview, reqSpecial.Status)
+	require.Equal(t, InvoiceStatusQueued, reqSpecial.Status)
+	require.Nil(t, reqSpecial.ReviewedBy, "auto-approved special VAT invoice must keep reviewed_by=NULL")
+	require.NotNil(t, reqSpecial.ReviewedAt)
+	require.Equal(t, "up_auto_2", reqSpecial.UpstreamInvoiceID)
 
-	// None of the guarded requests (2..5) called upstream.
+	// Guarded requests (2..4) did not call upstream; only normal #1 and special #5 did.
 	mu.Lock()
-	require.Equal(t, 1, createCalls)
+	require.Equal(t, 2, createCalls)
 	upstreamMode = "error_500"
 	mu.Unlock()
+
+	// Defense-in-depth helper guardrails: special VAT without tax ID and unknown categories never auto-approve.
+	guardCfg := &invoiceResolvedConfig{
+		InvoiceConfig: InvoiceConfig{
+			Enabled:            true,
+			AutoApproveEnabled: true,
+			DefaultItem:        "技术服务费",
+		},
+	}
+	baseReq := &InvoiceRequest{
+		Status:   InvoiceStatusPendingReview,
+		Orders:   []InvoiceRequestOrder{{PaymentOrderID: 1}},
+		Category: upstreaminvoice.CategorySpecial,
+	}
+	require.False(t, isInvoiceAutoApproveEligible(guardCfg, baseReq, "技术服务费"), "special VAT without tax ID must not auto-approve")
+	baseReq.BuyerTaxID = "INVALID!"
+	require.False(t, isInvoiceAutoApproveEligible(guardCfg, baseReq, "技术服务费"), "special VAT with invalid tax ID must not auto-approve")
+	baseReq.BuyerTaxID = "91310000MA00000002"
+	require.True(t, isInvoiceAutoApproveEligible(guardCfg, baseReq, "技术服务费"), "special VAT with valid tax ID should auto-approve")
+	baseReq.Category = "paper_special"
+	require.False(t, isInvoiceAutoApproveEligible(guardCfg, baseReq, "技术服务费"), "unknown category must not auto-approve")
 
 	// 6. Upstream 5xx / timeout during auto-approve -> persists UNKNOWN and returns err==nil (HTTP 200).
 	reqUnknown, _, err := svc.SubmitInvoiceRequest(ctx, 7, SubmitInvoiceRequestInput{

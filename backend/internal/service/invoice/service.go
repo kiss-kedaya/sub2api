@@ -336,10 +336,13 @@ func isInvoiceAutoApproveEligible(cfg *invoiceResolvedConfig, req *InvoiceReques
 	if len(req.RedeemItems) > 0 || len(req.Orders) == 0 {
 		return false
 	}
-	// Major-3 guardrail (tax safety): auto-approval is restricted to normal e-invoices using
-	// the configured default item name. Special VAT invoices and custom items fall back to
-	// manual review.
-	if req.Category != upstreaminvoice.CategoryNormal {
+	// Tax & item safety guardrails: allow normal and special VAT e-invoices using the
+	// configured default item name (special VAT requires a valid buyer tax ID); unknown
+	// categories and custom items fall back to manual review.
+	if req.Category != upstreaminvoice.CategoryNormal && req.Category != upstreaminvoice.CategorySpecial {
+		return false
+	}
+	if req.Category == upstreaminvoice.CategorySpecial && strings.TrimSpace(req.BuyerTaxID) == "" {
 		return false
 	}
 	if strings.TrimSpace(itemName) != strings.TrimSpace(cfg.DefaultItem) {
