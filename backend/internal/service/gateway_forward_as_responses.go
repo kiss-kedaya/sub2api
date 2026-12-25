@@ -62,6 +62,9 @@ func (s *GatewayService) ForwardAsResponses(
 	if err := json.Unmarshal(adaptedBody, &responsesReq); err != nil {
 		return nil, fmt.Errorf("parse responses request: %w", err)
 	}
+	if responsesReq.MaxOutputTokens == nil {
+		responsesReq.MaxOutputTokens = fallbackResponsesMaxOutputTokens(adaptedBody)
+	}
 	originalModel := responsesReq.Model
 	clientStream := responsesReq.Stream
 

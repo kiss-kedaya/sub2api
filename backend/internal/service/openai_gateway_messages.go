@@ -767,7 +767,7 @@ func (s *OpenAIGatewayService) readValidatedOpenAICompatBufferedResponse(
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, *OpenAIForwardResult, error, bool) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, bufferedOutputTokens, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminal(resp, c, spec.logLabel, requestID)
+	finalResponse, usage, acc, bufferedOutputTokens, terminalEventType, terminalRawPayload, err := s.readOpenAICompatBufferedTerminalForAccount(resp, c, account, spec.logLabel, requestID)
 	if err != nil {
 		if isBalanceHoldTopUpError(err) {
 			s.reportOpenAIStreamOutputHoldTopUpFailure(c, account, spec.holdOriginLabel, err)
@@ -1476,6 +1476,16 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	logPrefix string,
 	requestID string,
 ) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, int, string, []byte, error) {
+	return s.readOpenAICompatBufferedTerminalForAccount(resp, c, nil, logPrefix, requestID)
+}
+
+func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalForAccount(
+	resp *http.Response,
+	c *gin.Context,
+	account *Account,
+	logPrefix string,
+	requestID string,
+) (*apicompat.ResponsesResponse, OpenAIUsage, *apicompat.BufferedResponseAccumulator, int, string, []byte, error) {
 	acc := apicompat.NewBufferedResponseAccumulator()
 	var outputMeter apicompat.ResponsesOutputMeter
 	var usage OpenAIUsage
@@ -1502,10 +1512,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 		}
 	}()
 
-	streamInterval := time.Duration(0)
-	if s.cfg != nil && s.cfg.Gateway.StreamDataIntervalTimeout > 0 {
-		streamInterval = time.Duration(s.cfg.Gateway.StreamDataIntervalTimeout) * time.Second
-	}
+	streamInterval := resolveOpenAIRawChatStreamIntervalTimeout(s.cfg, account, resp.Body)
 	var timeoutCh <-chan time.Time
 	var timeoutTimer *time.Timer
 	resetTimeout := func() {
@@ -1777,10 +1784,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		}
 	}
 
-	streamInterval := time.Duration(0)
-	if s.cfg != nil {
-		streamInterval = streamengine.ResolveDataIntervalTimeout(s.cfg.Gateway.StreamDataIntervalTimeout, false)
-	}
+	streamInterval := resolveOpenAIRawChatStreamIntervalTimeout(s.cfg, account, resp.Body)
 	watchdog := streamengine.NewIntervalTicker(streamInterval)
 	defer watchdog.Stop()
 	observer := upstreamResponseModelObserverFromContext(c)

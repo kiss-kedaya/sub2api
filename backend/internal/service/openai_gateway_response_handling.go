@@ -408,6 +408,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 	if account != nil && account.Platform == PlatformGrok {
 		streamInterval = resolveGrokStreamIdleTimeout(cfgIntervalSec)
 	}
+	streamInterval = applyDeepSeekStreamIntervalOverride(account, resp.Body, streamInterval)
 	// 仅监控上游数据间隔超时，不被下游写入阻塞影响
 	watchdog := streamengine.NewIntervalTimer(streamInterval)
 	defer watchdog.Stop()
@@ -4030,7 +4031,19 @@ func (r *responsesStreamOutputItems) BuildOutput() ([]byte, bool) {
 	return r.buildOutputWithImages(nil)
 }
 
-func (r *responsesStreamOutputItems) buildOutputWithImages(imageOutputs []json.RawMessage) ([]byte, bool) {
+func (r *responsesStreamOutputItems) hasMessageItem() bool {
+	if r == nil {
+		return false
+	}
+	for _, raw := range r.items {
+		if gjson.GetBytes(raw, "type").String() == "message" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *responsesStreamOutputItems) buildOutputItemsWithImages(imageOutputs []json.RawMessage) ([]json.RawMessage, bool) {
 	if r == nil || r.cappedNonImage {
 		return nil, false
 	}
@@ -4074,6 +4087,14 @@ func (r *responsesStreamOutputItems) buildOutputWithImages(imageOutputs []json.R
 		}
 	}
 	if len(ordered) == 0 {
+		return nil, false
+	}
+	return ordered, true
+}
+
+func (r *responsesStreamOutputItems) buildOutputWithImages(imageOutputs []json.RawMessage) ([]byte, bool) {
+	ordered, ok := r.buildOutputItemsWithImages(imageOutputs)
+	if !ok {
 		return nil, false
 	}
 	encoded, err := json.Marshal(ordered)
@@ -4132,16 +4153,32 @@ func normalizeResponsesStreamingTerminalFrameOutput(frame openAISSEDataFrame, ac
 		return data, false
 	}
 
+	pendingMsg, hasPendingMsg := apicompat.ResponsesOutput{}, false
+	if acc != nil && !doneItems.hasMessageItem() {
+		pendingMsg, hasPendingMsg = acc.BuildMessageOutput()
+		if hasPendingMsg && frame.eventType == "response.incomplete" {
+			pendingMsg.Status = "incomplete"
+		}
+	}
+
 	output := frame.root.Get("response.output")
 	hasAccumulatedOutput := (acc != nil && acc.HasContent()) || len(imageOutputs) > 0 || doneItems.HasItems()
 	terminalCount := 0
+	terminalHasMessage := false
 	if output.Exists() && output.IsArray() {
-		terminalCount = len(output.Array())
+		arr := output.Array()
+		terminalCount = len(arr)
+		for _, item := range arr {
+			if item.Get("type").String() == "message" {
+				terminalHasMessage = true
+				break
+			}
+		}
+		missingTruncatedMessage := frame.eventType == "response.incomplete" && hasPendingMsg && !terminalHasMessage
 		// A terminal output carrying at least as many items as the stream
-		// reported is left untouched. Carrying fewer means the terminal
-		// dropped items the stream already reported as done, and those
-		// reported items are the authoritative record of the turn.
-		if terminalCount > 0 && terminalCount >= doneItems.Count() {
+		// reported is left untouched, unless response.incomplete omitted an
+		// in-progress message whose text/refusal deltas were already streamed.
+		if terminalCount > 0 && terminalCount >= doneItems.Count() && !missingTruncatedMessage {
 			return data, false
 		}
 		if terminalCount == 0 && !hasAccumulatedOutput {
@@ -4154,22 +4191,46 @@ func normalizeResponsesStreamingTerminalFrameOutput(frame openAISSEDataFrame, ac
 	// actually reported win over anything rebuilt from deltas, merging any
 	// skipped >256KiB base64 image items back at their recorded output_index
 	// without duplicating small images already retained in doneItems.items.
+	// When an earlier item (e.g. reasoning) completed via output_item.done and
+	// a subsequent message was truncated before its own output_item.done,
+	// append the delta-accumulated message alongside the completed items rather
+	// than silently dropping all streamed text deltas.
 	// If doneItems dropped a non-image item due to the 2 MiB retention cap,
 	// decline partial reconstruction and fall back to acc + imageOutputs.
-	if reconstructed, ok := doneItems.buildOutputWithImages(imageOutputs); ok {
-		outputJSON = reconstructed
-	} else if reconstructed, ok := buildResponsesOutputJSON(acc, imageOutputs); ok {
-		if terminalCount > 0 && doneItems != nil && doneItems.cappedNonImage {
-			if len(gjson.ParseBytes(reconstructed).Array()) <= terminalCount {
-				return data, false
+	if ordered, ok := doneItems.buildOutputItemsWithImages(imageOutputs); ok {
+		if hasPendingMsg {
+			if msgRaw, err := json.Marshal(pendingMsg); err == nil {
+				ordered = append(ordered, json.RawMessage(msgRaw))
 			}
 		}
-		outputJSON = reconstructed
-	} else {
-		if terminalCount > 0 {
-			return data, false
+		if encoded, err := json.Marshal(ordered); err == nil {
+			outputJSON = encoded
 		}
-		outputJSON = []byte("[]")
+	} else if frame.eventType == "response.incomplete" && terminalCount > 0 && hasPendingMsg && !terminalHasMessage {
+		var existing []json.RawMessage
+		if err := json.Unmarshal([]byte(output.Raw), &existing); err == nil {
+			if msgRaw, err := json.Marshal(pendingMsg); err == nil {
+				existing = append(existing, json.RawMessage(msgRaw))
+				if encoded, err := json.Marshal(existing); err == nil {
+					outputJSON = encoded
+				}
+			}
+		}
+	}
+	if len(outputJSON) == 0 {
+		if reconstructed, ok := buildResponsesOutputJSON(acc, imageOutputs); ok {
+			if terminalCount > 0 && doneItems != nil && doneItems.cappedNonImage {
+				if len(gjson.ParseBytes(reconstructed).Array()) <= terminalCount {
+					return data, false
+				}
+			}
+			outputJSON = reconstructed
+		} else {
+			if terminalCount > 0 {
+				return data, false
+			}
+			outputJSON = []byte("[]")
+		}
 	}
 	updated, err := sjson.SetRawBytes(data, "response.output", outputJSON)
 	if err != nil {
@@ -4392,6 +4453,37 @@ func findRawCompactionItemFromSSE(bodyText string) (json.RawMessage, bool) {
 // Returns (nil, false) if nothing could be reconstructed.
 func reconstructResponseOutputFromSSE(bodyText string) ([]byte, bool) {
 	if outputJSON, ok := collectRawResponsesOutputItemsFromSSE(bodyText); ok {
+		hasMessage := false
+		for _, item := range gjson.ParseBytes(outputJSON).Array() {
+			if item.Get("type").String() == "message" {
+				hasMessage = true
+				break
+			}
+		}
+		if !hasMessage {
+			acc := apicompat.NewBufferedResponseAccumulator()
+			forEachOpenAISSEFrame(bodyText, func(eventType string, data []byte) {
+				if eventType != "response.output_text.delta" && eventType != "response.refusal.delta" {
+					return
+				}
+				data = []byte(openAICompatPayloadWithEventType(string(data), eventType))
+				var event apicompat.ResponsesStreamEvent
+				if err := json.Unmarshal(data, &event); err == nil {
+					acc.ProcessEvent(&event)
+				}
+			})
+			if msg, ok := acc.BuildMessageOutput(); ok {
+				var items []json.RawMessage
+				if err := json.Unmarshal(outputJSON, &items); err == nil {
+					if msgRaw, err := json.Marshal(msg); err == nil {
+						items = append(items, json.RawMessage(msgRaw))
+						if merged, err := json.Marshal(items); err == nil {
+							return merged, true
+						}
+					}
+				}
+			}
+		}
 		return outputJSON, true
 	}
 	acc := apicompat.NewBufferedResponseAccumulator()

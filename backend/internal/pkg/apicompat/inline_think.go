@@ -134,10 +134,40 @@ func splitLeadingThinkBlock(text string) (thinking, answer string, ok bool) {
 	return thinking, answer, true
 }
 
+// splitLeadingThinkBlockTruncated splits a complete leading think block, or an
+// unclosed leading think block when the upstream response was truncated by
+// max_tokens (finish_reason == "length"). Without length truncation, callers
+// must keep splitLeadingThinkBlock so literal unclosed tags in normal text are
+// not swallowed.
+func splitLeadingThinkBlockTruncated(text string) (thinking, answer string, ok bool) {
+	if thinking, answer, ok := splitLeadingThinkBlock(text); ok {
+		return thinking, answer, true
+	}
+	body, ok := stripLeadingThinkOpenTag(text)
+	if !ok {
+		return "", "", false
+	}
+	return strings.TrimLeft(body, inlineThinkSeparators), "", true
+}
+
 // splitChatReasoningAndText moves a leading inline think block into reasoning.
 // An existing reasoning_content value wins; the tags are still removed.
 func splitChatReasoningAndText(reasoning, text string) (string, string) {
-	thinking, answer, ok := splitLeadingThinkBlock(text)
+	return splitChatReasoningAndTextForFinishReason(reasoning, text, "")
+}
+
+// splitChatReasoningAndTextForFinishReason behaves like splitChatReasoningAndText,
+// additionally routing an unclosed leading think block into reasoning when
+// finishReason == "length" so max-token truncation does not leak inline
+// thinking into visible answer text.
+func splitChatReasoningAndTextForFinishReason(reasoning, text, finishReason string) (string, string) {
+	var thinking, answer string
+	var ok bool
+	if finishReason == "length" {
+		thinking, answer, ok = splitLeadingThinkBlockTruncated(text)
+	} else {
+		thinking, answer, ok = splitLeadingThinkBlock(text)
+	}
 	if !ok {
 		return reasoning, text
 	}

@@ -113,9 +113,11 @@ func (s *OpenAIGatewayService) restoreDeepSeekNativeReasoning(c *gin.Context, ac
 		if content.Exists() && content.Type != gjson.Null && !content.IsArray() {
 			return true
 		}
-		// Non-empty client content is authoritative, even if the provider
-		// rejects it. Never erase history to turn an upstream error into 200.
-		if gjsonArrayNonEmpty(content) {
+		// Non-empty client content carrying parts other than summary_text / empty
+		// reasoning_text is authoritative. summary_text-only content (or empty
+		// reasoning_text slots) still attempts Redis restore so real reasoning_text
+		// is recovered instead of falling straight through to a " " placeholder.
+		if hasDeepSeekNonRestorableReasoningContent(content) {
 			return true
 		}
 		id := item.Get("id").String()
@@ -232,6 +234,37 @@ func hasDeepSeekNativeReasoningText(content gjson.Result) bool {
 	return found
 }
 
+// hasDeepSeekNonRestorableReasoningContent reports whether a non-empty content
+// array contains client-authored entries other than summary_text or empty
+// reasoning_text slots.
+func hasDeepSeekNonRestorableReasoningContent(content gjson.Result) bool {
+	if !gjsonArrayNonEmpty(content) {
+		return false
+	}
+	nonRestorable := false
+	content.ForEach(func(_, part gjson.Result) bool {
+		if !part.IsObject() {
+			nonRestorable = true
+			return false
+		}
+		switch strings.TrimSpace(part.Get("type").String()) {
+		case "summary_text":
+			return true
+		case "reasoning_text":
+			text := part.Get("text")
+			if !text.Exists() || text.Type == gjson.Null || (text.Type == gjson.String && text.Str == "") {
+				return true
+			}
+			nonRestorable = true
+			return false
+		default:
+			nonRestorable = true
+			return false
+		}
+	})
+	return nonRestorable
+}
+
 type deepSeekNativeReasoningItem struct {
 	ids       map[string]bool
 	parts     map[int]*strings.Builder
@@ -318,13 +351,18 @@ func (r *deepSeekNativeReasoningRecorder) ObserveFrame(frame openAISSEDataFrame)
 		}
 		_, _ = item.parts[index].WriteString(text)
 	case "response.completed", "response.done", "response.incomplete":
-		r.ObserveResponse(frame.root.Get("response"))
-		if frame.eventType != "response.incomplete" {
-			// Some providers omit output from the successful terminal and omit
-			// content from item.done. The complete delta stream is authoritative.
-			for index := range r.items {
-				r.observeItem(index, gjson.Result{}, true)
-			}
+		respObj := frame.root.Get("response")
+		if frame.eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(respObj) {
+			// Safety moderation clears response.output on content_filter; never
+			// persist moderated reasoning drafts into the replay cache.
+			return
+		}
+		r.ObserveResponse(respObj)
+		// Some providers omit output from the terminal (including max_output_tokens
+		// response.incomplete) and omit content from item.done. The complete delta
+		// stream is authoritative so follow-up continuation turns can replay it.
+		for index := range r.items {
+			r.observeItem(index, gjson.Result{}, true)
 		}
 	}
 }

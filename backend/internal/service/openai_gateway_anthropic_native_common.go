@@ -49,11 +49,18 @@ func (s *OpenAIGatewayService) forwardViaNativeAnthropicCommon(
 	startTime := spec.startTime
 	reqStream := true
 
-	// 与 /v1/messages 直通路径相同的 pre-filter。
-	anthropicBody = StripEmptyTextBlocks(anthropicBody)
-	anthropicBody = FilterWebSearchHistoryBlocks(anthropicBody, upstreamModel)
 	// Claude 5.x 只认 adaptive thinking；转换合成的 enabled+budget_tokens 出站前按模型名修正。
 	anthropicBody = s.settingService.RewriteAnthropicThinkingForModel(ctx, anthropicBody, upstreamModel)
+	// DeepSeek's Anthropic-compatible endpoint requires assistant turns with
+	// tool_use to replay a thinking block (aligned with /v1/messages native path).
+	if rewritten, applied := ensureDeepSeekThinkingReplayPlaceholders(anthropicBody, upstreamModel); applied {
+		anthropicBody = rewritten
+	}
+	// 与 /v1/messages 直通路径相同的 pre-filter（DeepSeek 平台豁免，对齐直通路径）。
+	if account == nil || account.Platform != PlatformDeepseek {
+		anthropicBody = StripEmptyTextBlocks(anthropicBody)
+		anthropicBody = FilterWebSearchHistoryBlocks(anthropicBody, upstreamModel)
+	}
 	if inlinedBody, inlined, inlineErr := inlineKimiMediaURLsForRequest(ctx, c, account, upstreamModel, anthropicBody, kimiMediaEndpointMessages, s.cfg); inlineErr != nil {
 		writeKimiMediaValidationError(c, spec.kimiMediaValidationEndpoint, inlineErr)
 		return nil, inlineErr

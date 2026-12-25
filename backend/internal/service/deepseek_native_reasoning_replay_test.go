@@ -525,3 +525,71 @@ func TestDeepSeekNativeReasoningReplayKeepsAssistantRoleInThinkingMode(t *testin
 		})
 	}
 }
+
+func TestDeepSeekNativeReasoningReplay_IncompleteMaxOutputTokensCachesDeltas(t *testing.T) {
+	cache := &reasoningRecordingCache{}
+	svc := &OpenAIGatewayService{cache: cache}
+	account := deepSeekNativeReplayAccount()
+	c, _ := deepSeekNativeReplayContext(21, "trunc-continue-thread")
+	svc.prepareDeepSeekNativeReasoningReplay(c, account, []byte(`{"model":"deepseek-v4.1-flash","input":"long question"}`))
+	recorder := svc.newDeepSeekNativeReasoningRecorder(c, account)
+	for _, frame := range []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_trunc","summary":[]}}`,
+		`{"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"item_id":"rs_trunc","delta":"deep "}`,
+		`{"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"item_id":"rs_trunc","delta":"chain of thought"}`,
+		`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[]}}`,
+	} {
+		recorder.ObserveFrame(parseOpenAISSEDataFrame([]byte(frame), ""))
+	}
+
+	written := cache.snapshotSets()
+	require.NotEmpty(t, written, "max_output_tokens response.incomplete must persist delta-accumulated reasoning_text for follow-up continuation turns")
+
+	svc.cache = &reasoningRecordingCache{getResp: written}
+	followUp := []byte(`{"model":"deepseek-v4.1-flash","input":[{"role":"user","content":"long question"},{"type":"reasoning","id":"rs_trunc","summary":[]},{"role":"user","content":"继续"}]}`)
+	c2, _ := deepSeekNativeReplayContext(21, "trunc-continue-thread")
+	out := svc.prepareDeepSeekNativeReasoningReplay(c2, account, followUp)
+	require.Equal(t, "deep chain of thought", gjson.GetBytes(out, "input.1.content.0.text").String())
+}
+
+func TestDeepSeekNativeReasoningReplay_IncompleteContentFilterDoesNotCacheDeltas(t *testing.T) {
+	cache := &reasoningRecordingCache{}
+	svc := &OpenAIGatewayService{cache: cache}
+	account := deepSeekNativeReplayAccount()
+	c, _ := deepSeekNativeReplayContext(21, "cf-thread")
+	svc.prepareDeepSeekNativeReasoningReplay(c, account, []byte(`{"model":"deepseek-v4.1-flash","input":"flagged"}`))
+	recorder := svc.newDeepSeekNativeReasoningRecorder(c, account)
+	for _, frame := range []string{
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_cf","summary":[]}}`,
+		`{"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"item_id":"rs_cf","delta":"moderated reasoning"}`,
+		`{"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"output":[]}}`,
+	} {
+		recorder.ObserveFrame(parseOpenAISSEDataFrame([]byte(frame), ""))
+	}
+	require.Empty(t, cache.snapshotSets(), "content_filter response.incomplete must never persist moderated reasoning deltas to Redis")
+}
+
+func TestDeepSeekNativeReasoningReplay_SummaryTextOnlyContentRestoresFromCache(t *testing.T) {
+	cache := &reasoningRecordingCache{}
+	svc := &OpenAIGatewayService{cache: cache}
+	account := deepSeekNativeReplayAccount()
+	c, _ := deepSeekNativeReplayContext(21, "summary-only-thread")
+	svc.prepareDeepSeekNativeReasoningReplay(c, account, []byte(`{"model":"deepseek-v4.1-flash","input":"q"}`))
+	svc.cacheDeepSeekNativeReasoningBody(c, account, []byte(`{"output":[{"type":"reasoning","id":"rs_sum","content":[{"type":"reasoning_text","text":"exact cached reasoning"}]}]}`))
+	svc.cache = &reasoningRecordingCache{getResp: cache.snapshotSets()}
+
+	// Client replays content containing only summary_text (no reasoning_text).
+	// restoreDeepSeekNativeReasoning must restore exact cached reasoning_text
+	// instead of skipping Redis and letting placeholder overwrite it with " ".
+	replay := []byte(`{"model":"deepseek-v4.1-flash","input":[{"role":"user","content":"q"},{"type":"reasoning","id":"rs_sum","content":[{"type":"summary_text","text":"display summary"}]}]}`)
+	c2, _ := deepSeekNativeReplayContext(21, "summary-only-thread")
+	out := svc.prepareDeepSeekNativeReasoningReplay(c2, account, replay)
+	require.Equal(t, "reasoning_text", gjson.GetBytes(out, "input.1.content.0.type").String())
+	require.Equal(t, "exact cached reasoning", gjson.GetBytes(out, "input.1.content.0.text").String())
+
+	// Non-summary custom vendor part stays untouched by restoreDeepSeekNativeReasoning.
+	vendor := []byte(`{"model":"deepseek-v4.1-flash","input":[{"role":"user","content":"q"},{"type":"reasoning","id":"rs_sum","content":[{"type":"vendor_opaque","data":"keep"}]}]}`)
+	c3, _ := deepSeekNativeReplayContext(21, "summary-only-thread")
+	restoredOnly := svc.restoreDeepSeekNativeReasoning(c3, account, vendor)
+	require.Equal(t, string(vendor), string(restoredOnly))
+}

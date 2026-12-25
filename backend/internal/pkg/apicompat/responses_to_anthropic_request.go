@@ -110,7 +110,7 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *Respons
 	}
 	if out.MaxTokens == 0 {
 		// Anthropic requires max_tokens; default per model family so high-output
-		// Kimi/MiniMax models are not truncated at 8192 when callers omit max_output_tokens.
+		// Kimi/MiniMax/DeepSeek-V4 models are not truncated at 8192 when callers omit max_output_tokens.
 		targetModel := ""
 		if opts != nil {
 			targetModel = opts.TargetModel
@@ -310,6 +310,8 @@ func normalizeAnthropicDefaultMaxTokensModel(model string) string {
 	if idx := strings.LastIndexByte(m, '/'); idx >= 0 {
 		m = strings.TrimSpace(m[idx+1:])
 	}
+	// Strip optional trailing "[1m]" context suffix (e.g. "deepseek-flash[1m]").
+	m = strings.TrimSpace(strings.TrimSuffix(m, "[1m]"))
 	return m
 }
 
@@ -380,6 +382,12 @@ func modelSpecificAnthropicMaxTokensNormalized(m string) (int, bool) {
 		strings.HasPrefix(m, "kimi-thinking"),
 		m == "kimi-latest":
 		return defaultAnthropicMaxTokens32K, true
+	// DeepSeek V4 / Flash series (high-output thinking models): unlock 64K default
+	// while keeping legacy DeepSeek V3 / R1 / chat / reasoner on the 8192 fallback
+	// to avoid upstream 400s on lower-cap endpoints.
+	case hasModelVersionToken(m, "deepseek-v4"),
+		hasModelVersionToken(m, "deepseek-flash"):
+		return defaultAnthropicMaxTokens64K, true
 	// Legacy moonshot-v1-* and unknown/older kimi-* models (e.g. kimi-vl-*, kimi-audio-*)
 	// intentionally fall back to 8192.
 	default:
