@@ -1330,7 +1330,8 @@ const formatDuration = (ms: number | null | undefined): string => {
 
 /** Average generated-token throughput after the first token, in output tokens/sec. */
 const MIN_OUTPUT_TOKENS_FOR_RATE = 20
-const MIN_GENERATION_WINDOW_MS_FOR_RATE = 500
+// Keep a 200ms floor to hide buffered-flush spikes (<200ms) without suppressing fast sub-second streaming.
+const MIN_GENERATION_WINDOW_MS_FOR_RATE = 200
 
 const formatOutputRate = (
   outputTokens: number | null | undefined,
@@ -1351,7 +1352,6 @@ const formatOutputRate = (
     || durationsRoundToSameDisplay
   ) return '-'
   const outputRate = tokens * 1000 / generationDuration
-  if (outputRate > tokens) return '-'
   return `${outputRate.toFixed(1)} t/s`
 }
 
