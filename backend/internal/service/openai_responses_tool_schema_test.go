@@ -1,10 +1,15 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -787,4 +792,69 @@ func TestSanitizeOpenAIResponsesToolParameterTypes_PreservesInstanceData(t *test
 	require.True(t, gjson.GetBytes(sanitized, base+".examples.0.required").Exists())
 	require.True(t, gjson.GetBytes(sanitized, base+".const.required").Exists())
 	require.True(t, gjson.GetBytes(sanitized, base+".enum.0.required").Exists())
+}
+
+func TestSanitizeOpenAIResponsesToolSchemas_InputErrorClassificationAndForward400(t *testing.T) {
+	_, _, err := sanitizeOpenAIResponsesToolSchemasForPlatform([]byte("{\"model\":\"deepseek-flash\",\"input\":\"bad\xffbyte\"}"), PlatformDeepseek)
+	require.Error(t, err)
+	require.True(t, isOpenAIResponsesToolSchemaInputError(err))
+	require.Equal(t, "Request body must be valid UTF-8", openAIResponsesToolSchemaClientErrorMessage(err))
+
+	_, _, err = sanitizeOpenAIResponsesToolSchemasForPlatform([]byte(`{"model":"deepseek-flash"} trailing`), PlatformDeepseek)
+	require.Error(t, err)
+	require.True(t, isOpenAIResponsesToolSchemaInputError(err))
+	require.Equal(t, "Failed to parse request body", openAIResponsesToolSchemaClientErrorMessage(err))
+
+	require.False(t, isOpenAIResponsesToolSchemaInputError(errors.New("sanitize OpenAI Responses tool schemas: overlapping patches")))
+
+	gin.SetMode(gin.TestMode)
+	svc := &OpenAIGatewayService{}
+	acct := &Account{ID: 34747, Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	badBody := []byte("{\"model\":\"deepseek-flash\",\"input\":\"bad\xffbyte\"}")
+
+	t.Run("Forward returns HTTP 400 and marks request-scoped on invalid UTF-8", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		res, fwdErr := svc.Forward(context.Background(), c, acct, badBody)
+		require.Nil(t, res)
+		require.Error(t, fwdErr)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.True(t, IsOpsRequestScopedError(c))
+		require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		require.Equal(t, "Request body must be valid UTF-8", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+	})
+
+	t.Run("ForwardAsAnthropic returns Anthropic 400 envelope and marks request-scoped on invalid UTF-8", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		res, fwdErr := svc.ForwardAsAnthropic(context.Background(), c, acct, badBody, "", "")
+		require.Nil(t, res)
+		require.Error(t, fwdErr)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.True(t, IsOpsRequestScopedError(c))
+		require.Equal(t, "error", gjson.GetBytes(rec.Body.Bytes(), "type").String())
+		require.Equal(t, "invalid_request_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		require.Equal(t, "Request body must be valid UTF-8", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+	})
+}
+
+func TestResolveOpsUpstreamRequestIDFromHeaders_PrefersAccountAndCollapsesDualIDs(t *testing.T) {
+	h := http.Header{}
+	h.Add("X-Request-Id", "e6c82ae9-7fcd-4dec-b1e6-983f03a80e24, e248ffcb-6290-4248-b171-f98dd3e7e32a")
+	h.Set("X-Client-Request-Id", "1651fd1f-a61c-4258-b7f6-38bdd3e9475b")
+	h.Set("X-Custom-Trace", "custom-777, extra-888")
+
+	acctCustom := &Account{Extra: map[string]any{AccountExtraUpstreamRequestIDHeader: "X-Custom-Trace"}}
+	require.Equal(t, "custom-777", ResolveOpsUpstreamRequestIDFromHeaders(acctCustom, h))
+
+	acctDefault := &Account{}
+	require.Equal(t, "1651fd1f-a61c-4258-b7f6-38bdd3e9475b", ResolveOpsUpstreamRequestIDFromHeaders(acctDefault, h))
+
+	hDualOnly := http.Header{}
+	hDualOnly.Set("X-Request-Id", "e6c82ae9-7fcd-4dec-b1e6-983f03a80e24, e248ffcb-6290-4248-b171-f98dd3e7e32a")
+	require.Equal(t, "e6c82ae9-7fcd-4dec-b1e6-983f03a80e24", ResolveOpsUpstreamRequestIDFromHeaders(acctDefault, hDualOnly))
 }

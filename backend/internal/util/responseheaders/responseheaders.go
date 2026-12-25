@@ -168,10 +168,18 @@ func WritePreparedHeaders(dst http.Header, filtered http.Header) {
 	for key, values := range filtered {
 		if strings.EqualFold(key, "x-request-id") || strings.EqualFold(key, "request-id") {
 			// Replace default correlation headers cleanly and collapse
-			// duplicate upstream values so clients receive strictly one value.
+			// duplicate upstream values (including comma-joined single-header
+			// duplicates) so clients receive strictly one value.
+			set := false
 			for _, value := range values {
-				if v := strings.TrimSpace(value); v != "" {
-					dst.Set(key, v)
+				for _, part := range strings.Split(value, ",") {
+					if v := strings.TrimSpace(part); v != "" {
+						dst.Set(key, v)
+						set = true
+						break
+					}
+				}
+				if set {
 					break
 				}
 			}

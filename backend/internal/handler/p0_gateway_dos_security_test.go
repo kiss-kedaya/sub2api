@@ -57,6 +57,15 @@ func TestH3H4_ValidateOpenAIJSONModelRejectsDeepNestingAndOverlongModel(t *testi
 	require.False(t, ok)
 	require.Equal(t, http.StatusBadRequest, status)
 	require.Equal(t, service.ErrModelNameTooLong.Error(), msg)
+
+	// Invalid UTF-8 JSON must fail closed at ingress with HTTP 400 (never reach upstream Forward as 502).
+	invalidUTF8 := []byte("{\"model\":\"deepseek-flash\",\"input\":\"bad\xffbyte\"}")
+	for _, useTop := range []bool{false, true} {
+		_, ok, status, msg := callValidate(invalidUTF8, useTop)
+		require.False(t, ok)
+		require.Equal(t, http.StatusBadRequest, status)
+		require.Equal(t, "Request body must be valid UTF-8", msg)
+	}
 }
 
 func TestH4_AsyncImageHandlerGrokRejectsOverlongModel(t *testing.T) {
