@@ -180,7 +180,7 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"user_allowed_groups_old": {}, "user_allowed_groups_new": {}, "user_allowed_groups_changed": {},
 	"user_restrict_public_groups_old": {}, "user_restrict_public_groups_new": {}, "user_restrict_public_groups_changed": {},
 	// 管理员破玻璃重置 2FA / 发送一次性重置密码链接审计摘要：只记标量与脱敏邮箱，绝不含明文令牌或 URL。
-	"email_masked": {},
+	"email_masked":                   {},
 	"admin_2fa_reset_revoked_stepup": {}, "admin_2fa_reset_notified": {},
 	"admin_2fa_reset_passkey_bound": {},
 	// 刷新时的会话指纹重绑（auth.session_binding.rebind）：只记前后两端的粗粒度标签

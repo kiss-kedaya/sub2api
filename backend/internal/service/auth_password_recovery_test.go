@@ -49,7 +49,9 @@ func (c *passwordRecoveryMemEmailCache) GetNotifyVerifyCode(context.Context, str
 func (c *passwordRecoveryMemEmailCache) SetNotifyVerifyCode(context.Context, string, *subemail.VerificationCodeData, time.Duration) error {
 	return nil
 }
-func (c *passwordRecoveryMemEmailCache) DeleteNotifyVerifyCode(context.Context, string) error { return nil }
+func (c *passwordRecoveryMemEmailCache) DeleteNotifyVerifyCode(context.Context, string) error {
+	return nil
+}
 func (c *passwordRecoveryMemEmailCache) GetPasswordResetToken(_ context.Context, email string) (*subemail.PasswordResetTokenData, error) {
 	v, ok := c.resetTokens[strings.ToLower(strings.TrimSpace(email))]
 	if !ok {
@@ -104,9 +106,15 @@ func (r *passwordRecoverySettingRepo) GetMultiple(_ context.Context, keys []stri
 	}
 	return out, nil
 }
-func (r *passwordRecoverySettingRepo) Get(context.Context, string) (*Setting, error) { return nil, ErrSettingNotFound }
-func (r *passwordRecoverySettingRepo) SetMultiple(context.Context, map[string]string) error { return nil }
-func (r *passwordRecoverySettingRepo) GetAll(context.Context) (map[string]string, error) { return r.vals, nil }
+func (r *passwordRecoverySettingRepo) Get(context.Context, string) (*Setting, error) {
+	return nil, ErrSettingNotFound
+}
+func (r *passwordRecoverySettingRepo) SetMultiple(context.Context, map[string]string) error {
+	return nil
+}
+func (r *passwordRecoverySettingRepo) GetAll(context.Context) (map[string]string, error) {
+	return r.vals, nil
+}
 func (r *passwordRecoverySettingRepo) Delete(context.Context, string) error { return nil }
 
 type passwordRecoveryUserRepo struct {
@@ -154,8 +162,8 @@ func (s *passwordRecoveryNotificationSenderStub) SendDetailed(ctx context.Contex
 func (s *passwordRecoveryNotificationSenderStub) ResolveRecipientLocale(context.Context, int64, string) string {
 	return "zh"
 }
-func (s *passwordRecoveryNotificationSenderStub) ShouldFallback(error) bool { return false }
-func (s *passwordRecoveryNotificationSenderStub) IsReceiptError(error) bool { return false }
+func (s *passwordRecoveryNotificationSenderStub) ShouldFallback(error) bool               { return false }
+func (s *passwordRecoveryNotificationSenderStub) IsReceiptError(error) bool               { return false }
 func (s *passwordRecoveryNotificationSenderStub) SettingRepo() subemail.SettingRepository { return nil }
 func (s *passwordRecoveryNotificationSenderStub) SubsiteTenantResolver() subemail.SubsiteTenantResolver {
 	return nil
