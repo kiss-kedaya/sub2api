@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/handler/admin"
 	"github.com/Wei-Shaw/sub2api/internal/handler/dto"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
-	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -947,21 +947,24 @@ func (h *TeamHandler) GetTeamUsage(c *gin.Context) {
 	userTZ := strings.TrimSpace(c.Query("timezone"))
 	var startPtr, endPtr *time.Time
 	if s := strings.TrimSpace(c.Query("start_date")); s != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", s, userTZ)
+		t, err := admin.ParseUsageDateBoundary(s, userTZ, false)
 		if err != nil {
-			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss")
 			return
 		}
 		startPtr = &t
 	}
 	if e := strings.TrimSpace(c.Query("end_date")); e != "" {
-		t, err := timezone.ParseInUserLocation("2006-01-02", e, userTZ)
+		t, err := admin.ParseUsageDateBoundary(e, userTZ, true)
 		if err != nil {
-			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD or YYYY-MM-DDTHH:mm:ss")
 			return
 		}
-		end := t.AddDate(0, 0, 1)
-		endPtr = &end
+		endPtr = &t
+	}
+	if startPtr != nil && endPtr != nil && !startPtr.Before(*endPtr) {
+		response.BadRequest(c, "end_date must be on or after start_date")
+		return
 	}
 
 	page, pageSize := response.ParsePagination(c)

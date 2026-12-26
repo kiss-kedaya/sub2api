@@ -361,6 +361,9 @@ describe('local demo API contracts', () => {
     expect(() => api.handle('POST', '/api/v1/keys', query(), { name: 'demo', quota: -1 })).toThrow('额度')
     expect(() => api.handle('GET', '/api/v1/usage', query('timezone=invalid'))).toThrow('时区')
     expect(() => api.handle('GET', '/api/v1/usage', query('start_date=2026-10-01&end_date=2026-09-01'))).toThrow('开始日期')
+    expect(() => api.handle('GET', '/api/v1/usage', query('start_date=2026-10-01T12:00:00&end_date=2026-10-01T11:59:59'))).toThrow('开始日期')
+    const rolling24h = api.handle('GET', '/api/v1/usage', query('start_date=2026-09-14T12:00:00&end_date=2026-09-15T12:00:00&timezone=UTC')) as PaginatedResponse<UsageLog>
+    expect(Array.isArray(rolling24h.items)).toBe(true)
   })
 
   it('serves read-only mount contracts for key-rotation gate, deposit network status, crypto, risk control, upstream monitor and admin tables without fetch', () => {

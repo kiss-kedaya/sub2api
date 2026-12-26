@@ -211,7 +211,7 @@ func (s *AccountOpsService) SaveConfig(ctx context.Context, c AccountOpsConfig) 
 }
 
 func (s *AccountOpsService) Observe(account *Account, status int, headers http.Header, body []byte) {
-	if s == nil || account == nil || account.ID <= 0 {
+	if s == nil || account == nil || account.ID <= 0 || !isMainSiteAccountOpsAccount(account) {
 		return
 	}
 	c := s.currentConfig()

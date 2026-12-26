@@ -646,7 +646,7 @@ func (s *AccountOpsService) balanceRuleAccount(ctx context.Context, id int64) (*
 	if err != nil && !errors.Is(err, ErrAccountNotFound) {
 		return nil, errors.New("balance account lookup unavailable")
 	}
-	if errors.Is(err, ErrAccountNotFound) || a == nil || a.Type != AccountTypeAPIKey {
+	if errors.Is(err, ErrAccountNotFound) || a == nil || a.Type != AccountTypeAPIKey || !isMainSiteAccountOpsAccount(a) {
 		return nil, accountOpsConfigValidation("balance rules require a live API key account")
 	}
 	return a, nil
@@ -660,7 +660,7 @@ func (s *AccountOpsService) validateQuotaRules(ctx context.Context, rules []Acco
 		if err != nil && !errors.Is(err, ErrAccountNotFound) {
 			return errors.New("quota account lookup unavailable")
 		}
-		if errors.Is(err, ErrAccountNotFound) || a == nil || a.Type != AccountTypeOAuth {
+		if errors.Is(err, ErrAccountNotFound) || a == nil || a.Type != AccountTypeOAuth || !isMainSiteAccountOpsAccount(a) {
 			return accountOpsConfigValidation("quota rules require a live OAuth account")
 		}
 	}
@@ -690,7 +690,7 @@ func opsPickWindow(windows []AccountOpsUsageWindow, selected string) *AccountOps
 
 // Missing or stale samples cancel delivery without asserting that the account recovered.
 func (s *AccountOpsService) assessThreshold(ctx context.Context, a *Account, kind string, c AccountOpsConfig, now time.Time) (*AccountOpsEvent, string) {
-	if a == nil {
+	if a == nil || !isMainSiteAccountOpsAccount(a) {
 		return nil, "suppressed"
 	}
 	group := accountOpsGroupAssignment(a, c)
@@ -781,6 +781,9 @@ func accountOpsGroupCriteria(c AccountOpsConfig, kind string, members []accountO
 	parts := make([]part, 0, len(members))
 	alert, recovery := false, true
 	for _, member := range members {
+		if (member.account != nil && !isMainSiteAccountOpsAccount(member.account)) || errors.Is(member.lookupErr, ErrAccountNotFound) {
+			continue
+		}
 		criteria, enabled, notifyAlert, notifyRecovery := opsCriteria(c, member.id, kind)
 		if !enabled || criteria == "" {
 			continue
@@ -931,7 +934,7 @@ func populateAccountOpsUpstreamDetails(details *AccountOpsDetails, group Account
 	count := 0
 	host := upstreamCanonicalHostFromSite(group.Site)
 	for _, m := range members {
-		if m.id <= 0 || seen[m.id] {
+		if m.id <= 0 || seen[m.id] || !isMainSiteAccountOpsAccount(m.account) {
 			continue
 		}
 		seen[m.id] = true
@@ -1217,7 +1220,7 @@ func (s *AccountOpsService) recheckThreshold(ctx context.Context, e *AccountOpsE
 	if err != nil {
 		return "failed", err
 	}
-	if a == nil {
+	if a == nil || !isMainSiteAccountOpsAccount(a) {
 		return "suppressed", nil
 	}
 	ruleKind := e.Kind

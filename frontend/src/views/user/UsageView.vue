@@ -3,7 +3,11 @@
     <div class="signal-usage space-y-4">
       <UserPageHeader :title="t('usage.title')">
         <template #description>
-          <span class="inline-flex items-center gap-1.5 tabular-nums"><UIcon name="i-kubai-calendar" class="size-4" />{{ startDate }} / {{ endDate }}</span>
+          <span class="inline-flex min-w-0 max-w-full items-center gap-1.5 tabular-nums">
+            <UIcon name="i-kubai-calendar" class="size-4 shrink-0" />
+            <span class="hidden truncate sm:inline">{{ formatHeaderDate(startDate) }} / {{ formatHeaderDate(endDate) }}</span>
+            <span class="truncate sm:hidden">{{ formatHeaderDateCompact(startDate) }} / {{ formatHeaderDateCompact(endDate) }}</span>
+          </span>
         </template>
         <template v-if="selectedTeamId === null && personalBalanceText" #actions>
           <div
@@ -39,6 +43,7 @@
               <span class="shrink-0 text-xs font-medium text-muted">{{ t('admin.dashboard.timeRange') }}</span>
               <DateRangePicker
                 ref="dateRangeRef"
+                include-time
                 trigger-class="h-9 rounded-xl max-sm:min-h-11 max-sm:justify-start max-sm:text-sm max-sm:ring-accented max-sm:[&>span]:flex-1 max-sm:[&>span]:text-left"
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
@@ -703,18 +708,37 @@ const deferWhenStatsBusy = (error: unknown, loader: BusyLoader, reload: () => Pr
   return true
 }
 
-const formatLocalDate = (date: Date): string =>
-  `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+const formatLocalDateTime = (date: Date): string => {
+  const yyyy = date.getFullYear()
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const dd = String(date.getDate()).padStart(2, '0')
+  const hh = String(date.getHours()).padStart(2, '0')
+  const mi = String(date.getMinutes()).padStart(2, '0')
+  const ss = String(date.getSeconds()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd}T${hh}:${mi}:${ss}`
+}
+
+const formatHeaderDate = (value: string): string => {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  return trimmed.includes('T') ? trimmed.replace('T', ' ').slice(0, 16) : trimmed
+}
+
+const formatHeaderDateCompact = (value: string): string => {
+  const full = formatHeaderDate(value)
+  if (!full) return ''
+  return value.includes('T') && full.length >= 16 ? full.slice(5, 16) : full
+}
 
 const getLast24HoursRangeDates = () => {
   const end = new Date()
   const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)
-  return { start: formatLocalDate(start), end: formatLocalDate(end) }
+  return { start: formatLocalDateTime(start), end: formatLocalDateTime(end) }
 }
 
 const getGranularityForRange = (start: string, end: string): 'day' | 'hour' => {
-  const startTime = new Date(`${start}T00:00:00`).getTime()
-  const endTime = new Date(`${end}T00:00:00`).getTime()
+  const startTime = new Date(start.includes('T') ? start : `${start}T00:00:00`).getTime()
+  const endTime = new Date(end.includes('T') ? end : `${end}T00:00:00`).getTime()
   return Math.ceil((endTime - startTime) / (1000 * 60 * 60 * 24)) <= 1 ? 'hour' : 'day'
 }
 

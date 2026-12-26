@@ -253,9 +253,11 @@ export function createTeamsMock(
   function buildUsageSummary(state: TeamState, query: URLSearchParams): TeamUsageSummary {
     const startDate = query.get('start_date') || at(-30 * DAY_MS).slice(0, 10)
     const endDate = query.get('end_date') || at(0).slice(0, 10)
+    const startBound = startDate.includes('T') ? startDate : `${startDate}T00:00:00`
+    const endBound = endDate.includes('T') ? endDate : `${endDate}T23:59:59`
     const rows = state.usage.filter((r) => {
-      const day = r.created_at.slice(0, 10)
-      return day >= startDate && day <= endDate
+      const ts = r.created_at.slice(0, 19)
+      return ts >= startBound && ts <= endBound
     })
     const members: TeamMemberUsageItem[] = state.members.map((m) => ({
       user_id: m.user_id, username: m.username, email: m.email, role: m.role, status: m.status,
@@ -269,11 +271,13 @@ export function createTeamsMock(
     const model = queryLower(query, 'model')
     const start = query.get('start_date') || ''
     const end = query.get('end_date') || ''
+    const startBound = start ? (start.includes('T') ? start : `${start}T00:00:00`) : ''
+    const endBound = end ? (end.includes('T') ? end : `${end}T23:59:59`) : ''
     return state.usage.filter((r) => {
       if (userId && r.user_id !== userId) return false
       if (model && !r.model.toLowerCase().includes(model)) return false
-      const day = r.created_at.slice(0, 10)
-      return (!start || day >= start) && (!end || day <= end)
+      const ts = r.created_at.slice(0, 19)
+      return (!startBound || ts >= startBound) && (!endBound || ts <= endBound)
     })
   }
 

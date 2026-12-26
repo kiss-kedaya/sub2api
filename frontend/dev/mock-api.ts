@@ -1227,11 +1227,13 @@ export function createMockApi(now = new Date()) {
     const timezone = timezoneOf(query)
     const start = query.get('start_date'), end = query.get('end_date')
     for (const date of [start, end]) {
-      if (date && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)))) {
+      if (date && (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2})?$/.test(date) || !Number.isFinite(Date.parse(date)))) {
         throw new PreviewError(400, '无效的日期')
       }
     }
-    if (start && end && start > end) throw new PreviewError(400, '开始日期不能晚于结束日期')
+    const startBound = start ? (start.includes('T') ? start : `${start}T00:00:00`) : null
+    const endBound = end ? (end.includes('T') ? end : `${end}T23:59:59`) : null
+    if (startBound && endBound && startBound > endBound) throw new PreviewError(400, '开始日期不能晚于结束日期')
     const teamIdRaw = query.get('team_id')
     let sourceUsage = data.usage
     if (teamIdRaw !== null && teamIdRaw !== '') {
@@ -1249,9 +1251,9 @@ export function createMockApi(now = new Date()) {
       if (!matchesUsageRequestId(row, query.get('request_id'), false)) return false
       const model = query.get('model')?.toLowerCase()
       if (model && !row.model.toLowerCase().includes(model)) return false
-      if (start || end) {
-        const date = dateLabel(row.created_at, timezone)
-        if ((start && date < start) || (end && date > end)) return false
+      if (startBound || endBound) {
+        const date = dateLabel(row.created_at, timezone, false, true)
+        if ((startBound && date < startBound) || (endBound && date > endBound)) return false
       }
       return true
     })
