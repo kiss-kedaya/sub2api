@@ -804,8 +804,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.RateMultiplier = toolMultiplier
 	} else if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = videoMultiplier
-	} else if isPerImageCharge || result.ImageCount > 0 {
-		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, billingMultiplier, imageMultiplier)
+	} else if isPerImageCharge || (result.ImageCount > 0 && independentImageTokenRateApplies(apiKey, cost)) {
+		usageLog.RateMultiplier = imageMultiplier
 	} else {
 		usageLog.RateMultiplier = billingMultiplier
 	}
