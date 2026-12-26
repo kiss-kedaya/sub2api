@@ -3248,7 +3248,7 @@ func TestApproveSellerCapacityRevertsAndSyncUnknown404Recovers(t *testing.T) {
 		InvoiceNo:        "INV-CAP-111",
 		UserID:           22,
 		Status:           InvoiceStatusPendingReview,
-		InvoiceAmountCNY: 1247.14,
+		InvoiceAmountCNY: 1200,
 		BuyerName:        "Test Co",
 		Category:         upstreaminvoice.CategoryNormal,
 		Seller:           upstreaminvoice.SellerDefault,
@@ -3259,20 +3259,29 @@ func TestApproveSellerCapacityRevertsAndSyncUnknown404Recovers(t *testing.T) {
 	repo.requests[112] = &InvoiceRequest{
 		ID:               112,
 		InvoiceNo:        "INV-UNK-112",
-		UserID:           16830,
+		UserID:           22,
 		Status:           InvoiceStatusUnknown,
-		InvoiceAmountCNY: 517.65,
+		InvoiceAmountCNY: 500,
 		LastError:        "invoice upstream error (http=409 code=seller_capacity): 无足够可用额度",
 		UpdatedAt:        now,
 	}
 	repo.requests[113] = &InvoiceRequest{
 		ID:                113,
 		InvoiceNo:         "INV-UNK-WITH-ID-113",
-		UserID:            8412,
+		UserID:            22,
 		Status:            InvoiceStatusUnknown,
 		UpstreamInvoiceID: "up_existing_113",
-		InvoiceAmountCNY:  3004.40,
+		InvoiceAmountCNY:  3000,
 		UpdatedAt:         now,
+	}
+	repo.requests[114] = &InvoiceRequest{
+		ID:               114,
+		InvoiceNo:        "INV-UNK-RECENT-114",
+		UserID:           22,
+		Status:           InvoiceStatusUnknown,
+		InvoiceAmountCNY: 800,
+		LastError:        "invoice upstream request failed: context deadline exceeded",
+		UpdatedAt:        time.Now(),
 	}
 
 	svc := newTestInvoiceService(repo, settingRepo, nil, nil, encKey)
@@ -3298,4 +3307,13 @@ func TestApproveSellerCapacityRevertsAndSyncUnknown404Recovers(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "INVOICE_SYNC_FAILED")
 	require.Equal(t, InvoiceStatusUnknown, repo.requests[113].Status)
+
+	// 4. A freshly UNKNOWN request stays UNKNOWN: the create call may still be in flight upstream,
+	// so an immediate 404 must not unlock a retry/refund or credential rotation.
+	_, err = svc.SyncAdminInvoice(ctx, 114)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "INVOICE_SYNC_FAILED")
+	require.Equal(t, InvoiceStatusUnknown, repo.requests[114].Status)
+	require.Equal(t, 3, syncCalls)
+	require.Equal(t, 1, getCalls)
 }

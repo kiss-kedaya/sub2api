@@ -734,6 +734,20 @@ func TestInvoiceRepoAllReadAndTransitionLoadersPopulateRedeemItems(t *testing.T)
 		unk, err := repo.MarkSubmittingUnknown(ctx, 202, &now, "timeout")
 		require.NoError(t, err)
 		require.Len(t, unk.RedeemItems, 1)
+
+		mock.ExpectBegin()
+		mock.ExpectQuery(`UPDATE invoice_requests\s+SET status = 'PENDING_REVIEW'`).
+			WithArgs(int64(202), "upstream invoice not found on sync", now).
+			WillReturnRows(newInvoiceRequestMockRows(202, "INV-202", 7, service.InvoiceStatusPendingReview, now))
+		expectItemQueries(mock, 202, 402)
+		mock.ExpectCommit()
+		reverter, ok := repo.(interface {
+			RevertUnknownToPendingReview(context.Context, int64, time.Time, string) (*service.InvoiceRequest, error)
+		})
+		require.True(t, ok)
+		reverted, err := reverter.RevertUnknownToPendingReview(ctx, 202, now, "upstream invoice not found on sync")
+		require.NoError(t, err)
+		require.Len(t, reverted.RedeemItems, 1)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 
