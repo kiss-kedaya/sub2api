@@ -1517,6 +1517,30 @@ describe('SubsiteSelfOperatedAccountsTab', () => {
     wrapper.unmount()
   })
 
+  it('applyExternalFilter forwards upstream_host and has_upstream_balance to the account query', async () => {
+    const wrapper = mountTab()
+    await flushPromises()
+    apiMock.listSelfOperatedAccounts.mockClear()
+
+    await (wrapper.vm as unknown as {
+      applyExternalFilter: (preset: { upstream_host?: string; has_upstream_balance?: boolean }) => Promise<void>
+    }).applyExternalFilter({
+      upstream_host: 'api.vendor-b.example',
+      has_upstream_balance: true,
+    })
+    await flushPromises()
+
+    expect(apiMock.listSelfOperatedAccounts).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        upstream_host: 'api.vendor-b.example',
+        has_upstream_balance: true,
+        page: 1,
+      }),
+      undefined,
+    )
+    wrapper.unmount()
+  })
+
   it('supports batch toggling upstream probe and rate sync in SubsiteAccountBatchEditModal with conflict guards', async () => {
     apiMock.batchSelfOperatedAccounts.mockResolvedValueOnce({
       total: 2,

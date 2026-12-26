@@ -1102,6 +1102,7 @@ const pendingAccountsFilter = ref<{
   status?: string
   search?: string
   has_upstream_balance?: boolean
+  upstream_host?: string
 } | null>(null)
 const channelsPanelRef = ref<InstanceType<typeof ChannelManagementPanel> | null>(null)
 const monitorPanelRef = ref<InstanceType<typeof MonitorDashboardPanel> | null>(null)
@@ -1626,6 +1627,7 @@ async function openAccountsWithFilter(preset: {
   status?: string
   search?: string
   has_upstream_balance?: boolean
+  upstream_host?: string
 }) {
   activeSubtab.value = 'accounts'
   pendingAccountsFilter.value = preset

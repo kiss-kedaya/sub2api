@@ -54,6 +54,17 @@ type SubsiteUpstreamCurrencyBalance struct {
 	Accounts int     `json:"accounts"`
 }
 
+// SubsiteUpstreamHostBalance aggregates cached upstream balances for one canonical
+// upstream host in a single currency so the overview can show each upstream's balance.
+// Amounts in different currencies are never summed together, and shared wallets are
+// deduplicated with the same rule as SubsiteUpstreamCurrencyBalance.
+type SubsiteUpstreamHostBalance struct {
+	UpstreamHost string  `json:"upstream_host"`
+	Currency     string  `json:"currency"`
+	Total        float64 `json:"total"`
+	Accounts     int     `json:"accounts"`
+}
+
 // SubsiteLowBalanceAccountItem highlights a cached low-balance/alerting/paused/probe-failed upstream account.
 // Healthy high-balance accounts are never included.
 type SubsiteLowBalanceAccountItem struct {
@@ -78,6 +89,7 @@ type SubsiteUpstreamBalanceOverview struct {
 	ProbeFailed        int                              `json:"probe_failed"`
 	Stale              int                              `json:"stale"`
 	Currencies         []SubsiteUpstreamCurrencyBalance `json:"currencies"`
+	Upstreams          []SubsiteUpstreamHostBalance     `json:"upstreams,omitempty"`
 	LowBalanceAccounts []SubsiteLowBalanceAccountItem   `json:"low_balance_accounts,omitempty"`
 }
 
@@ -190,8 +202,14 @@ func aggregateSubsiteSelfOperatedOverview(
 	ungroupedAnomalies := make([]anomalyEntry, 0)
 
 	currencyTotals := make(map[string]*SubsiteUpstreamCurrencyBalance, 2)
+	type upstreamCurrencyKey struct {
+		host     string
+		currency string
+	}
+	upstreamTotals := make(map[upstreamCurrencyKey]*SubsiteUpstreamHostBalance, 4)
 	type sharedWalletEntry struct {
 		unit          string
+		upstreamHost  string
 		amount        float64
 		receivedAt    time.Time
 		hasReceivedAt bool
@@ -304,8 +322,20 @@ func aggregateSubsiteSelfOperatedOverview(
 					currencyTotals[unitKey] = bucket
 				}
 				bucket.Accounts++
+				upstreamHostKey := overviewUpstreamHostKey(acc)
+				upstreamKey := upstreamCurrencyKey{host: upstreamHostKey, currency: unitKey}
+				upstreamBucket := upstreamTotals[upstreamKey]
+				if upstreamBucket == nil {
+					upstreamBucket = &SubsiteUpstreamHostBalance{
+						UpstreamHost: upstreamHostKey,
+						Currency:     unitKey,
+					}
+					upstreamTotals[upstreamKey] = upstreamBucket
+				}
+				upstreamBucket.Accounts++
 				if bal.sharedWalletKey == "" {
 					bucket.Total += bal.amount
+					upstreamBucket.Total += bal.amount
 				} else {
 					dedupKey := unitKey + "|" + bal.sharedWalletKey
 					existing, exists := sharedWallets[dedupKey]
@@ -326,6 +356,7 @@ func aggregateSubsiteSelfOperatedOverview(
 					if shouldReplace {
 						sharedWallets[dedupKey] = sharedWalletEntry{
 							unit:          unitKey,
+							upstreamHost:  upstreamHostKey,
 							amount:        bal.amount,
 							receivedAt:    bal.receivedAt,
 							hasReceivedAt: bal.hasReceivedAt,
@@ -430,10 +461,29 @@ func aggregateSubsiteSelfOperatedOverview(
 		if bucket := currencyTotals[entry.unit]; bucket != nil {
 			bucket.Total += entry.amount
 		}
+		if bucket := upstreamTotals[upstreamCurrencyKey{host: entry.upstreamHost, currency: entry.unit}]; bucket != nil {
+			bucket.Total += entry.amount
+		}
 	}
 	for _, bucket := range currencyTotals {
 		bucket.Total = roundSubsiteOverviewMoney(bucket.Total)
 		summary.UpstreamBalance.Currencies = append(summary.UpstreamBalance.Currencies, *bucket)
+	}
+	if len(upstreamTotals) > 0 {
+		summary.UpstreamBalance.Upstreams = make([]SubsiteUpstreamHostBalance, 0, len(upstreamTotals))
+		for _, bucket := range upstreamTotals {
+			bucket.Total = roundSubsiteOverviewMoney(bucket.Total)
+			summary.UpstreamBalance.Upstreams = append(summary.UpstreamBalance.Upstreams, *bucket)
+		}
+		sort.Slice(summary.UpstreamBalance.Upstreams, func(i, j int) bool {
+			if summary.UpstreamBalance.Upstreams[i].Total != summary.UpstreamBalance.Upstreams[j].Total {
+				return summary.UpstreamBalance.Upstreams[i].Total > summary.UpstreamBalance.Upstreams[j].Total
+			}
+			if summary.UpstreamBalance.Upstreams[i].UpstreamHost != summary.UpstreamBalance.Upstreams[j].UpstreamHost {
+				return summary.UpstreamBalance.Upstreams[i].UpstreamHost < summary.UpstreamBalance.Upstreams[j].UpstreamHost
+			}
+			return summary.UpstreamBalance.Upstreams[i].Currency < summary.UpstreamBalance.Upstreams[j].Currency
+		})
 	}
 	sort.Slice(summary.UpstreamBalance.Currencies, func(i, j int) bool {
 		if summary.UpstreamBalance.Currencies[i].Total != summary.UpstreamBalance.Currencies[j].Total {
@@ -792,6 +842,17 @@ func roundSubsiteOverviewMoney(v float64) float64 {
 		return 0
 	}
 	return math.Round(v*10000) / 10000
+}
+
+// overviewUpstreamHostKey returns the canonical upstream host used to group cached
+// balances per upstream. Accounts without a canonical host (for example official
+// APIs reached through the platform default URL) fall back to an empty host key so
+// they stay in a single "default upstream" bucket instead of being dropped.
+func overviewUpstreamHostKey(acc *Account) string {
+	if host := ExtractAccountUpstreamHostDisplay(acc); host != "" {
+		return host
+	}
+	return ""
 }
 
 func truncateSubsiteOverviewReason(s string) string {

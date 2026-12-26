@@ -184,6 +184,13 @@ export interface SubsiteOverviewUpstreamCurrencyTotal {
   accounts: number
 }
 
+export interface SubsiteOverviewUpstreamHostBalance {
+  upstream_host: string
+  currency: string
+  total: number
+  accounts: number
+}
+
 export interface SubsiteOverviewLowBalanceAccount {
   id: number
   name: string
@@ -204,6 +211,7 @@ export interface SubsiteOverviewUpstreamBalanceSummary {
   probe_failed: number
   stale?: number
   currencies: SubsiteOverviewUpstreamCurrencyTotal[]
+  upstreams?: SubsiteOverviewUpstreamHostBalance[]
   low_balance_accounts?: SubsiteOverviewLowBalanceAccount[]
 }
 

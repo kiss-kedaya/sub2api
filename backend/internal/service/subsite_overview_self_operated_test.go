@@ -681,3 +681,205 @@ func TestAggregateSubsiteSelfOperatedOverview_BalanceOnlyProbeFailureAndDisabled
 	require.Equal(t, int64(401), got.UpstreamBalance.LowBalanceAccounts[0].ID)
 	require.Equal(t, "rate_probe_failed", got.UpstreamBalance.LowBalanceAccounts[0].StatusFilter)
 }
+
+func TestAggregateSubsiteSelfOperatedOverview_PerUpstreamBalances(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	subID := int64(42)
+	freshTime := now.Add(30 * time.Minute).Format(time.RFC3339)
+
+	probeBalance := func(amount float64, unit string) map[string]any {
+		return map[string]any{
+			UpstreamBillingProbeExtraKey: map[string]any{
+				"status": "ok",
+				"balance": map[string]any{
+					"status":      "ok",
+					"fresh_until": freshTime,
+					"data": map[string]any{
+						"remaining": amount,
+						"unit":      unit,
+					},
+				},
+			},
+		}
+	}
+
+	accounts := []Account{
+		{
+			ID:           601,
+			Name:         "vendor-a-key-1",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.vendor-a.test",
+			Extra:        probeBalance(10.0, "USD"),
+		},
+		{
+			ID:           602,
+			Name:         "vendor-a-key-2",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.vendor-a.test",
+			Extra:        probeBalance(15.5, "USD"),
+		},
+		{
+			ID:           603,
+			Name:         "vendor-b-cny",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.vendor-b.test",
+			Extra:        probeBalance(200.0, "CNY"),
+		},
+		// Default / official upstream (no custom host) stays in its own bucket.
+		{
+			ID:          604,
+			Name:        "official-default",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			SubsiteID:   &subID,
+			Extra:       probeBalance(7.0, "USD"),
+		},
+		// Failed probe: counted in probe_failed, never contributes a balance.
+		{
+			ID:           605,
+			Name:         "vendor-a-failed",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.vendor-a.test",
+			Extra: map[string]any{
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status":  "failed",
+					"balance": map[string]any{"status": "failed"},
+				},
+			},
+		},
+	}
+
+	got := aggregateSubsiteSelfOperatedOverview(subID, nil, accounts, now)
+	require.NotNil(t, got)
+	require.Len(t, got.UpstreamBalance.Upstreams, 3)
+
+	byKey := make(map[string]SubsiteUpstreamHostBalance, len(got.UpstreamBalance.Upstreams))
+	for _, item := range got.UpstreamBalance.Upstreams {
+		byKey[item.UpstreamHost+"|"+item.Currency] = item
+	}
+
+	vendorA := byKey["api.vendor-a.test|USD"]
+	require.Equal(t, 2, vendorA.Accounts)
+	require.InDelta(t, 25.5, vendorA.Total, 1e-6)
+
+	vendorB := byKey["api.vendor-b.test|CNY"]
+	require.Equal(t, 1, vendorB.Accounts)
+	require.InDelta(t, 200.0, vendorB.Total, 1e-6)
+
+	defaultUSD := byKey["|USD"]
+	require.Equal(t, 1, defaultUSD.Accounts)
+	require.InDelta(t, 7.0, defaultUSD.Total, 1e-6)
+
+	// Per-upstream totals add up to the per-currency totals (no currency mixing).
+	require.Len(t, got.UpstreamBalance.Currencies, 2)
+	require.Equal(t, "CNY", got.UpstreamBalance.Currencies[0].Currency)
+	require.InDelta(t, 200.0, got.UpstreamBalance.Currencies[0].Total, 1e-6)
+	require.Equal(t, "USD", got.UpstreamBalance.Currencies[1].Currency)
+	require.InDelta(t, 32.5, got.UpstreamBalance.Currencies[1].Total, 1e-6)
+
+	rawJSON, err := json.Marshal(got)
+	require.NoError(t, err)
+	var wire map[string]any
+	require.NoError(t, json.Unmarshal(rawJSON, &wire))
+	ub, ok := wire["upstream_balance"].(map[string]any)
+	require.True(t, ok)
+	upstreams, ok := ub["upstreams"].([]any)
+	require.True(t, ok)
+	require.Len(t, upstreams, 3)
+	first, ok := upstreams[0].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, first, "upstream_host")
+	require.Contains(t, first, "currency")
+	require.Contains(t, first, "total")
+	require.Contains(t, first, "accounts")
+}
+
+func TestAggregateSubsiteSelfOperatedOverview_PerUpstreamSharedWalletDedup(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	subID := int64(42)
+	freshTime := now.Add(30 * time.Minute).Format(time.RFC3339)
+
+	accounts := []Account{
+		{
+			ID:           701,
+			Name:         "shared-key-1",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": "u-1",
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"received_at": now.Add(-20 * time.Minute).Format(time.RFC3339),
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":           "unrestricted",
+							"remaining":      100.0,
+							"wallet_balance": 100.0,
+							"unit":           "USD",
+						},
+					},
+				},
+			},
+		},
+		{
+			ID:           702,
+			Name:         "shared-key-2",
+			Platform:     PlatformOpenAI,
+			Type:         AccountTypeAPIKey,
+			Status:       StatusActive,
+			Schedulable:  true,
+			SubsiteID:    &subID,
+			UpstreamHost: "api.shared.test",
+			Extra: map[string]any{
+				"upstream_billing_user_id": "u-1",
+				UpstreamBillingProbeExtraKey: map[string]any{
+					"status": "ok",
+					"balance": map[string]any{
+						"status":      "ok",
+						"received_at": now.Add(-2 * time.Minute).Format(time.RFC3339),
+						"fresh_until": freshTime,
+						"data": map[string]any{
+							"mode":           "unrestricted",
+							"remaining":      88.0,
+							"wallet_balance": 88.0,
+							"unit":           "USD",
+						},
+					},
+				},
+			},
+		},
+	}
+
+	got := aggregateSubsiteSelfOperatedOverview(subID, nil, accounts, now)
+	require.NotNil(t, got)
+	require.Len(t, got.UpstreamBalance.Upstreams, 1)
+	item := got.UpstreamBalance.Upstreams[0]
+	require.Equal(t, "api.shared.test", item.UpstreamHost)
+	require.Equal(t, "USD", item.Currency)
+	require.Equal(t, 2, item.Accounts)
+	require.InDelta(t, 88.0, item.Total, 1e-6, "shared wallet must be counted once per upstream too, keeping the newest observation")
+}
