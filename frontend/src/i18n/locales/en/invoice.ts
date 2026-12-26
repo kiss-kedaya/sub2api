@@ -121,6 +121,7 @@ export default {
     submitRejected: 'Invoice request was rejected and the service fee has been refunded',
     submitCancelled: 'Invoice request was cancelled and the service fee has been refunded',
     syncSuccess: 'Invoice status synced',
+    syncRevertedToPendingReview: 'Confirmed not created upstream; reverted to Pending Review for retry or refund',
     copySuccess: 'Copied to clipboard',
   },
   admin: {
@@ -177,6 +178,9 @@ export default {
     PDF_UNAVAILABLE: 'PDF is not available yet; try downloading the original file',
     INVOICE_UPSTREAM_REJECTED: 'Upstream invoice API rejected this submission; check details before retrying',
     INVOICE_UPSTREAM_UNCERTAIN: 'Upstream response timed out or is uncertain; sync status before retrying',
+    INVOICE_SYNC_FAILED: 'Failed to sync invoice status from upstream; please retry later or check details',
+    INVOICE_CANNOT_CANCEL: 'This invoice cannot be cancelled in its current status',
+    INVOICE_UPSTREAM_CANCEL_FAILED: 'Upstream refused to cancel this invoice; sync status to verify',
     INVOICE_CONFIG_INCOMPLETE: 'Configure upstream API Base URL and API Key before enabling invoicing',
     INVOICE_ACTIVE_UPSTREAM_REQUESTS: 'Cannot change upstream URL or API key while upstream invoice requests are in progress or unresolved',
     INVOICE_KEY_ACCOUNT_MISMATCH: 'The new API key cannot access active upstream invoice records; verify it belongs to the same merchant account',

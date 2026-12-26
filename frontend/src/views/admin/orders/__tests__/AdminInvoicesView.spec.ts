@@ -289,4 +289,46 @@ describe('AdminInvoicesView subsite source attribution & filtering', () => {
     expect(detailDialog.text()).toContain('invoice.admin.rateDetail')
     wrapper.unmount()
   })
+
+  it('surfaces upstream rejection detail on approve and announces recovery when sync reverts UNKNOWN to PENDING_REVIEW', async () => {
+    const unknownInvoice = {
+      ...sampleInvoices[1],
+      id: 7107,
+      invoice_no: 'INV-UNK-7107',
+      status: 'UNKNOWN' as const,
+    }
+    apiMock.list.mockResolvedValue({
+      data: { items: [sampleInvoices[1], unknownInvoice], total: 2, page: 1, page_size: 20 },
+    })
+    apiMock.approve.mockRejectedValueOnce({
+      reason: 'INVOICE_UPSTREAM_REJECTED',
+      message: '支持该票种和税率的同类出票公司均无足够可用额度，请稍后重试',
+    })
+    apiMock.sync.mockResolvedValueOnce({
+      data: { ...unknownInvoice, status: 'PENDING_REVIEW' as const },
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const rows = wrapper.findAll('.invoice-row')
+    const approveBtn = rows[0].findAll('button').find((b) => b.text().includes('invoice.admin.approve'))
+    await approveBtn!.trigger('click')
+    await flushPromises()
+    const approveDialog = wrapper.find('.dialog-stub[data-title="invoice.admin.approveConfirmTitle"]')
+    const confirmBtn = approveDialog.findAll('button').find((b) => b.text().includes('invoice.admin.approveSubmitBtn'))
+    await confirmBtn!.trigger('click')
+    await flushPromises()
+    expect(showErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining('支持该票种和税率的同类出票公司均无足够可用额度，请稍后重试'),
+    )
+
+    const syncBtn = rows[1].find('button[aria-label="invoice.actions.sync"]')
+    expect(syncBtn.exists()).toBe(true)
+    await syncBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.sync).toHaveBeenCalledWith(7107)
+    expect(showSuccessMock).toHaveBeenCalledWith('invoice.messages.syncRevertedToPendingReview')
+    wrapper.unmount()
+  })
 })

@@ -121,6 +121,7 @@ export default {
     submitRejected: '开票申请已被拒绝，服务费已退回',
     submitCancelled: '开票申请已取消，服务费已退回',
     syncSuccess: '发票状态已刷新',
+    syncRevertedToPendingReview: '已核实上游未建单，申请已退回「待审核」，可稍后重试或拒绝退费',
     copySuccess: '已复制到剪贴板',
   },
   admin: {
@@ -177,6 +178,9 @@ export default {
     PDF_UNAVAILABLE: 'PDF 暂不可用，请尝试下载原文件',
     INVOICE_UPSTREAM_REJECTED: '上游开票服务拒绝了本次提交，请查看异常详情后处理',
     INVOICE_UPSTREAM_UNCERTAIN: '上游响应超时或状态未确认，请先点击「刷新状态」核实后再决定是否重试',
+    INVOICE_SYNC_FAILED: '从上游同步发票状态失败，请稍后重试或查看异常详情',
+    INVOICE_CANNOT_CANCEL: '当前状态不支持取消开票',
+    INVOICE_UPSTREAM_CANCEL_FAILED: '上游拒绝取消该发票，请刷新状态核实后再试',
     INVOICE_CONFIG_INCOMPLETE: '开启发票功能前请先配置上游 API 地址与 API Key',
     INVOICE_ACTIVE_UPSTREAM_REQUESTS: '存在处理中或状态未确认的上游开票申请，请先同步完成或取消后再变更上游地址或密钥',
     INVOICE_KEY_ACCOUNT_MISMATCH: '新 API Key 无法访问当前处理中的上游开票记录，请确认该密钥属于同一商户账号',

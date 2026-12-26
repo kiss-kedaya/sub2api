@@ -450,6 +450,13 @@ type InvoiceActiveSampleReader interface {
 	GetActiveUpstreamInvoiceSample(ctx context.Context) (*InvoiceRequest, error)
 }
 
+// InvoiceUnknownReverter is an optional extension of InvoiceRepository that reverts an
+// UNKNOWN request (with no upstream invoice ID) back to PENDING_REVIEW after upstream
+// confirms the order does not exist.
+type InvoiceUnknownReverter interface {
+	RevertUnknownToPendingReview(ctx context.Context, id int64, expectedUpdatedAt time.Time, lastError string) (*InvoiceRequest, error)
+}
+
 // InvoiceSubsiteMetaEnricher is an optional extension of InvoiceRepository that attaches
 // admin-only subsite attribution (subsite_id, subsite_name, subsite_domain) to invoice requests.
 type InvoiceSubsiteMetaEnricher interface {

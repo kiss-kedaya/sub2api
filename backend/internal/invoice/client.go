@@ -183,10 +183,13 @@ func (e *UpstreamError) IsDefiniteRejection() bool {
 		return true
 	case http.StatusConflict:
 		code := strings.ToLower(strings.TrimSpace(e.Code))
-		// Only treat explicit non-duplicate conflicts (e.g. insufficient balance)
-		// as definite rejections; generic/duplicate conflicts stay UNKNOWN so
-		// operators sync before retrying.
-		return strings.Contains(code, "balance") || strings.Contains(code, "insufficient") || strings.Contains(code, "quota")
+		// Only treat explicit non-duplicate conflicts (e.g. insufficient balance,
+		// quota exhaustion, seller capacity exhaustion) as definite rejections;
+		// generic/duplicate conflicts stay UNKNOWN so operators sync before retrying.
+		return strings.Contains(code, "balance") ||
+			strings.Contains(code, "insufficient") ||
+			strings.Contains(code, "quota") ||
+			strings.Contains(code, "capacity")
 	default:
 		return false
 	}

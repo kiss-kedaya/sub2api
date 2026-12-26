@@ -1210,6 +1210,34 @@ func (s *InvoiceService) syncInvoiceWithConfig(ctx context.Context, cfg *invoice
 	}
 	if err != nil {
 		var ue *upstreaminvoice.UpstreamError
+		// Recovery path for an UNKNOWN request with no upstream_invoice_id:
+		// double-verify via GET /invoices/{order_id} that upstream truly has no record (404),
+		// then atomically revert UNKNOWN -> PENDING_REVIEW (CAS on updated_at) so operators
+		// can retry later or reject & refund without getting deadlocked.
+		if req.Status == InvoiceStatusUnknown &&
+			strings.TrimSpace(req.UpstreamInvoiceID) == "" &&
+			errors.As(err, &ue) && ue.StatusCode == http.StatusNotFound {
+			getSnap, getErr := s.client.GetInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo)
+			if getErr == nil && getSnap != nil {
+				persistCtx, cancelPersist := detachInvoicePersistContext(ctx, 15*time.Second)
+				defer cancelPersist()
+				return s.applyUpstreamSnapshot(persistCtx, req.ID, req.InvoiceNo, getSnap, false, "", "", 0, "")
+			}
+			var getUE *upstreaminvoice.UpstreamError
+			if errors.As(getErr, &getUE) && getUE.StatusCode == http.StatusNotFound {
+				if reverter, ok := s.repo.(InvoiceUnknownReverter); ok && reverter != nil {
+					lastErr := strings.TrimSpace(req.LastError)
+					if lastErr == "" {
+						lastErr = "upstream invoice not found on sync; reverted to pending review"
+					}
+					persistCtx, cancelPersist := detachInvoicePersistContext(ctx, 15*time.Second)
+					defer cancelPersist()
+					if recovered, recErr := reverter.RevertUnknownToPendingReview(persistCtx, req.ID, req.UpdatedAt, lastErr); recErr == nil && recovered != nil {
+						return recovered, nil
+					}
+				}
+			}
+		}
 		// Recovery path for a request stuck in SUBMITTING after an abrupt process crash or disconnect:
 		// if upstream confirms 404 and the claim is older than 30s, transition to UNKNOWN only if the row's
 		// updated_at still matches the exact claim observed before Sync (preventing races with newer approvals).
