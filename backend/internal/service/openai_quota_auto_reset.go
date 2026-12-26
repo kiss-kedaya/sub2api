@@ -471,6 +471,17 @@ func (s *OpenAIQuotaAutoResetService) evaluateAccount(ctx context.Context, accou
 		if reason == infraerrors.Reason(ErrIdempotencyInProgress) || reason == infraerrors.Reason(ErrIdempotencyRetryBackoff) {
 			return nil
 		}
+		if reason == "OPENAI_AUTO_RESET_DISABLED" {
+			// Recheck aborted before POST because the operator disabled auto-reset or scheduling;
+			// clear resetting/attempt hashes so re-enabling later is not blocked by a stale failed attempt.
+			canceled := &OpenAIAutoResetCreditState{
+				Status:         OpenAIAutoResetStatusAvailable,
+				AvailableCount: available,
+				CheckedAt:      time.Now().UTC().Format(time.RFC3339),
+			}
+			s.recordAudit(accountID, assessment, available, "canceled", 0, reason)
+			return s.persistState(ctx, accountID, canceled)
+		}
 		s.recordAudit(accountID, assessment, available, "failed", 0, infraerrors.Reason(err))
 		return s.failState(ctx, accountID, resetting, infraerrors.Reason(err), err)
 	}

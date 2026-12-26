@@ -1238,9 +1238,11 @@ func recordGrokMediaUsage(
 		recordMediaSettlementResult(c, err)
 		return err
 	}
-	// This path only submits generated images and claimed video completions.
-	// Seedance bills completion tokens with VideoCount == 0, so the generic
-	// media-count check would silently drop a claimed task on queue overflow.
+	// Async video/image completions are claimed before billing; always enqueue
+	// via the mandatory path so queue overflow never silently drops a bill.
+	if result != nil {
+		result.DetachRequestStrings()
+	}
 	h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, input); err != nil {
 			if videoTaskID != "" {

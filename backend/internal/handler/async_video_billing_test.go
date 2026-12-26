@@ -89,9 +89,10 @@ func TestGrokMediaBillingMandatoryAndDetachedRelease(t *testing.T) {
 				VideoResolution:      "480p",
 				VideoDurationSeconds: 8,
 			}
-			claimed, err := bindings.ClaimGrokVideoBilled(t.Context(), "video:billed:"+taskID, time.Minute)
+			claimed, err := gateway.ClaimGrokVideoBilling(t.Context(), taskID, subject.UserID, key.ID)
 			require.NoError(t, err)
 			require.True(t, claimed)
+			require.Len(t, bindings.billed, 1)
 
 			require.NoError(t, recordGrokMediaUsage(c, h, zap.NewNop(), key, subject, nil, account, bill, bill.Model, nil, taskID))
 			if tc.full {
@@ -103,6 +104,7 @@ func TestGrokMediaBillingMandatoryAndDetachedRelease(t *testing.T) {
 			select {
 			case err := <-bindings.released:
 				require.NoError(t, err)
+				require.Empty(t, bindings.billed, "failed billing must clear the actual claim key")
 			case <-time.After(3 * time.Second):
 				t.Fatal("claim not released after failed billing")
 			}

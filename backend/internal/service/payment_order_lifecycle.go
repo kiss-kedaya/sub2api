@@ -130,7 +130,12 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 func (s *PaymentService) cancelCore(ctx context.Context, o *PaymentOrder, fs, op, ad string) (string, error) {
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
 		switch s.checkPaid(ctx, o) {
-		case checkPaidResultAlreadyPaid, checkPaidResultPaidUnfulfilled:
+		case checkPaidResultAlreadyPaid:
+			return checkPaidResultAlreadyPaid, nil
+		case checkPaidResultPaidUnfulfilled:
+			if fs == OrderStatusExpired {
+				return checkPaidResultPaidUnfulfilled, nil
+			}
 			return checkPaidResultAlreadyPaid, nil
 		case checkPaidResultQueryFailed:
 			if fs == OrderStatusCancelled {
@@ -459,6 +464,9 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 			switch outcome {
 			case checkPaidResultAlreadyPaid:
 				slog.Info("order was paid during expiry", "orderID", o.ID)
+			case checkPaidResultPaidUnfulfilled:
+				skipped++
+				slog.Warn("order was paid upstream but fulfillment failed during expiry, keeping pending and advancing cursor", "orderID", o.ID)
 			case checkPaidResultQueryFailed:
 				skipped++
 				slog.Warn("upstream query failed, keeping order pending for the next expiry run", "orderID", o.ID)

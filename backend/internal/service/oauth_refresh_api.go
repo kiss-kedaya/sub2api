@@ -46,7 +46,6 @@ const (
 	defaultOpenAIRefreshPersistTimeout      = 10 * time.Second
 	// Used when the caller sets no deadline of its own.
 	defaultRefreshAttemptTimeout = 30 * time.Second
-	defaultRefreshPersistTimeout = 10 * time.Second
 	// Repository snapshot propagation uses its own detached timeout after CAS.
 	defaultRefreshRepositorySyncTimeout = 2 * time.Second
 )
@@ -216,12 +215,12 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
 			defer api.releaseRefreshLock(ctx, cacheKey)
-			if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
+			if account.Type == AccountTypeOAuth {
 				// Reserve lease time for the irreversible rotation's detached save,
 				// cache invalidation and lock release, including request-path calls.
 				budget := api.lockTTL - defaultOpenAIRefreshPersistTimeout - defaultRefreshRepositorySyncTimeout - defaultRefreshPostPersistCleanupTimeout - defaultRefreshLockReleaseTimeout - maxTokenRefreshLockSafetyMargin
 				if budget <= 0 {
-					return nil, &providerConfigurationRefreshError{err: errors.New("OpenAI OAuth refresh lock lease is too short for credential persistence")}
+					return nil, &providerConfigurationRefreshError{err: errors.New("OAuth refresh lock lease is too short for credential persistence")}
 				}
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, budget)
@@ -342,8 +341,8 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 
 	// 5. 设置版本号 + 更新 DB
 	if newCredentials != nil {
-		// Saving gets its own time: the provider may have used up the deadline.
-		ctx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), defaultRefreshPersistTimeout)
+		// Saving gets its own detached timeout so a near-expired attempt deadline does not abort persistence.
+		ctx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), defaultOpenAIRefreshPersistTimeout)
 		defer cancelPersist()
 		newCredentials["_token_version"] = time.Now().UnixMilli()
 		if freshAccount.IsGrokOAuth() {

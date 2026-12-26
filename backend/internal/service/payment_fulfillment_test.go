@@ -737,7 +737,10 @@ func TestPaymentAmountDiffExceedsTolerance_IEEE754OneCentBoundaries(t *testing.T
 
 	assert.False(t, paymentAmountExceedsByMoreThanTolerance(20.01, 20.00, "CNY"))
 	assert.True(t, paymentAmountExceedsByMoreThanTolerance(20.02, 20.00, "CNY"))
+	assert.False(t, paymentAmountExceedsByMoreThanTolerance(2.10, 2.09, "CNY"))
 	assert.Equal(t, 20.40, calculateGatewayRefundAmount(20.00, 20.40, 20.01, "CNY"))
+	assert.Equal(t, 20.39, calculateGatewayRefundAmount(20.00, 20.40, 19.99, "CNY"))
+	assert.Zero(t, calculateGatewayRefundAmount(20.00, 20.40, math.NaN(), "CNY"))
 }
 
 func TestRetryFulfillmentRejectsFreshRechargingLease(t *testing.T) {

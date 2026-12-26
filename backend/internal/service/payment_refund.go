@@ -1352,9 +1352,8 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 	}
 	currency := PaymentOrderCurrency(o)
 	priorRefunded := roundOrderAmountForCurrency(rawPrior, currency)
-	tol := paymentAmountToleranceForCurrency(currency)
 	restoredStatus := OrderStatusCompleted
-	if o.Amount > 0 && priorRefunded >= o.Amount-tol {
+	if o.Amount > 0 && !paymentAmountExceedsByMoreThanTolerance(o.Amount, priorRefunded, currency) {
 		restoredStatus = OrderStatusRefunded
 	} else if priorRefunded > 1e-6 {
 		restoredStatus = OrderStatusPartiallyRefunded
