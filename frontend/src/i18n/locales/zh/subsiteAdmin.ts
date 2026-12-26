@@ -682,6 +682,12 @@ export default {
       moveDownAria: '下移 {name}',
       saveSuccess: '分组排序已保存'
     },
+    rateChangeHints: {
+      label: '展示倍率变动提示',
+      hint: '开启后，修改分组倍率 48 小时内会在用户端创建密钥与通道状态旁显示 ↑/↓ 变动幅度；关闭后立即隐藏。',
+      savedOn: '已开启用户端倍率变动提示',
+      savedOff: '已隐藏用户端倍率变动提示'
+    },
     toggleHistory: {
       button: '上架/下架记录',
       modalTitle: '分组上架/下架记录',

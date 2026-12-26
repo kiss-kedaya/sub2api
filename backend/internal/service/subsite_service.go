@@ -66,6 +66,7 @@ type Subsite struct {
 	ModelPlazaDescription      string                   `json:"model_plaza_description"`
 	ShowMainAnnouncements      bool                     `json:"show_main_announcements"`
 	ShowSelfOperatedMonitor    bool                     `json:"show_self_operated_monitor"`
+	ShowRateChangeHints        *bool                    `json:"show_rate_change_hints,omitempty"`
 	UsageRankingPublicEnabled  bool                     `json:"usage_ranking_public_enabled"`
 	AutoApproveDomains         bool                     `json:"auto_approve_domains"`
 	AllowOnlineBalanceClawback bool                     `json:"allow_online_balance_clawback"`
@@ -86,12 +87,22 @@ type Subsite struct {
 	UpdatedAt                  time.Time                `json:"updated_at"`
 }
 
+// ShouldShowRateChangeHints reports whether the subsite displays recent 48h
+// group rate-change badges (↑/↓ delta) on end-user views (defaults to true when unset).
+func (s *Subsite) ShouldShowRateChangeHints() bool {
+	if s == nil || s.ShowRateChangeHints == nil {
+		return true
+	}
+	return *s.ShowRateChangeHints
+}
+
 func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 	if s == nil {
 		return nil
 	}
 	showMain := s.ShowMainAnnouncements
 	showSelfOpMonitor := s.ShowSelfOperatedMonitor
+	showRateChangeHints := s.ShouldShowRateChangeHints()
 	usageRankingPublic := s.UsageRankingPublicEnabled
 	return &SubsiteTenant{
 		ID:                        s.ID,
@@ -107,6 +118,7 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 		ModelPlazaDescription:     s.ModelPlazaDescription,
 		ShowMainAnnouncements:     &showMain,
 		ShowSelfOperatedMonitor:   &showSelfOpMonitor,
+		ShowRateChangeHints:       &showRateChangeHints,
 		UsageRankingPublicEnabled: &usageRankingPublic,
 		RebateMode:                s.RebateMode,
 		InviteRebateEnabled:       s.IsInviteRebateEnabled(),
@@ -580,6 +592,7 @@ type SubsiteBrandUpdateInput struct {
 	ModelPlazaDescription     *string
 	ShowMainAnnouncements     *bool
 	ShowSelfOperatedMonitor   *bool
+	ShowRateChangeHints       *bool
 	UsageRankingPublicEnabled *bool
 }
 
@@ -2612,6 +2625,10 @@ func (s *SubsiteService) UpdateSubsiteBranding(ctx context.Context, subsiteID in
 	if input.ShowSelfOperatedMonitor != nil {
 		v := *input.ShowSelfOperatedMonitor
 		sanitized.ShowSelfOperatedMonitor = &v
+	}
+	if input.ShowRateChangeHints != nil {
+		v := *input.ShowRateChangeHints
+		sanitized.ShowRateChangeHints = &v
 	}
 	if input.UsageRankingPublicEnabled != nil {
 		v := *input.UsageRankingPublicEnabled

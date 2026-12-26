@@ -370,4 +370,58 @@ func TestGetGroupSignals_SubsiteTenantIsolatedRateHistory(t *testing.T) {
 		require.Equal(t, GroupRateUp, got[1].RecentRateChange.Direction)
 		require.InDelta(t, 1.5, got[1].RecentRateChange.PreviousRate, 1e-9)
 	})
+
+	t.Run("hides recent_rate_change and skips history queries when subsite disables show_rate_change_hints", func(t *testing.T) {
+		hide := false
+		subRepo := &subsiteRateSignalRepoStub{
+			advSubsiteRepo: advSubsiteRepo{
+				subsites: map[int64]*Subsite{
+					subA: {ID: subA, OwnerUserID: 1, Status: SubsiteStatusActive, ShowRateChangeHints: &hide},
+				},
+				groupConfigs: map[int64][]SubsiteGroupConfig{
+					subA: {{SubsiteID: subA, GroupID: 1, Enabled: true, RateMultiplier: 1.8}},
+				},
+				userSubsite: map[int64]*int64{userA: &subA},
+			},
+			historyBySubsite: map[int64][]GroupRateChange{
+				subA: {rateSignalRow(90, 1, 0.96, 1.8, time.Hour)},
+			},
+		}
+		groupRepo := &rateSignalGroupRepo{
+			rows: []GroupRateChange{
+				rateSignalRow(91, 101, 1.2, 0.95, time.Hour),
+			},
+		}
+		svc := &APIKeyService{
+			groupRepo:      groupRepo,
+			subsiteService: NewSubsiteService(subRepo, nil, nil, nil, nil, nil),
+		}
+
+		groups := []Group{
+			{ID: 1, RateMultiplier: 1.8, CreatedAt: rateSignalNow.Add(-old)},
+			{ID: 101, SubsiteID: &subA, RateMultiplier: 0.95, CreatedAt: rateSignalNow.Add(-2 * time.Hour)},
+		}
+
+		// Authenticated subsite user
+		gotUser := svc.GetGroupSignals(context.Background(), userA, groups, rateSignalNow)
+		require.Zero(t, subRepo.historyCalls, "must skip subsite rate history query when show_rate_change_hints=false")
+		require.Zero(t, groupRepo.calls, "must skip self-operated rate history query when show_rate_change_hints=false")
+		require.NotContains(t, gotUser, int64(1), "distributed group must not emit recent_rate_change")
+		require.True(t, gotUser[101].IsNew, "new-group badge remains available")
+		require.Nil(t, gotUser[101].RecentRateChange, "self-operated group must not emit recent_rate_change")
+		require.Nil(t, gotUser[101].LaunchRate, "must not emit launch_rate from suppressed rate history")
+
+		// Anonymous active subsite domain viewer
+		tenantCtx := WithSubsiteTenant(context.Background(), &SubsiteTenant{
+			ID:           subA,
+			Status:       SubsiteStatusActive,
+			Domain:       "partner.example.com",
+			DomainStatus: SubsiteDomainStatusActive,
+		})
+		gotAnon := svc.GetGroupSignals(tenantCtx, 0, groups, rateSignalNow)
+		require.Zero(t, subRepo.historyCalls)
+		require.Zero(t, groupRepo.calls)
+		require.NotContains(t, gotAnon, int64(1))
+		require.Nil(t, gotAnon[101].RecentRateChange)
+	})
 }

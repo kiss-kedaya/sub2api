@@ -283,7 +283,8 @@ func (s *APIKeyService) getSubsiteGroupSignals(
 	)
 
 	activeSubsite := subsiteID > 0 && snap != nil && snap.found && snap.subsite != nil && snap.subsite.Status == SubsiteStatusActive
-	if activeSubsite {
+	showRateChangeHints := activeSubsite && snap.subsite.ShouldShowRateChangeHints()
+	if showRateChangeHints {
 		distIDs := make([]int64, 0, len(groups))
 		distIDSet := make(map[int64]struct{}, len(groups))
 		selfOpIDs := make([]int64, 0, len(groups))
@@ -343,7 +344,7 @@ func (s *APIKeyService) getSubsiteGroupSignals(
 			PersonalRate:       true,
 			HistoryUnavailable: true,
 		}
-		if activeSubsite {
+		if showRateChangeHints {
 			hasPersonal := false
 			if userID > 0 {
 				if userRate, ok := snap.userRates[fmt.Sprintf("%d:%d", userID, group.ID)]; ok &&

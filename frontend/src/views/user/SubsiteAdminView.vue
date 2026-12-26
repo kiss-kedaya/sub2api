@@ -2184,17 +2184,38 @@
                 data-testid="pricing-guardrail-tooltip"
               />
             </div>
-            <UButton
-              type="button"
-              size="sm"
-              color="neutral"
-              variant="outline"
-              icon="i-kubai-history"
-              class="shrink-0 justify-center"
-              :label="t('subsiteAdmin.pricing.toggleHistory.button')"
-              data-testid="open-subsite-group-toggle-history-btn"
-              @click="toggleHistoryModalOpen = true"
-            />
+            <div class="flex flex-wrap items-center gap-3">
+              <div
+                class="inline-flex items-center gap-2 rounded-lg border border-default bg-default px-2.5 py-1"
+                data-testid="subsite-pricing-rate-change-hints-toggle"
+              >
+                <span class="text-xs font-medium text-default">{{ t('subsiteAdmin.pricing.rateChangeHints.label') }}</span>
+                <HelpTooltip
+                  trigger="auto"
+                  side="bottom"
+                  :content="t('subsiteAdmin.pricing.rateChangeHints.hint')"
+                  width-class="w-72"
+                />
+                <USwitch
+                  :model-value="showRateChangeHints"
+                  :disabled="isSubsiteReadOnly || savingRateChangeHints"
+                  :aria-label="t('subsiteAdmin.pricing.rateChangeHints.label')"
+                  data-testid="subsite-pricing-rate-change-hints-switch"
+                  @update:model-value="onToggleRateChangeHints"
+                />
+              </div>
+              <UButton
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="outline"
+                icon="i-kubai-history"
+                class="shrink-0 justify-center"
+                :label="t('subsiteAdmin.pricing.toggleHistory.button')"
+                data-testid="open-subsite-group-toggle-history-btn"
+                @click="toggleHistoryModalOpen = true"
+              />
+            </div>
           </div>
 
           <div class="surface-card overflow-hidden">
@@ -6319,6 +6340,9 @@ async function loadBrand() {
     brandForm.footer_text = brand.footer_text || ''
     brandForm.model_plaza_description = brand.model_plaza_description || ''
     brandForm.show_main_announcements = brand.show_main_announcements !== false
+    if (overview.value && typeof brand.show_rate_change_hints === 'boolean') {
+      overview.value.subsite.show_rate_change_hints = brand.show_rate_change_hints
+    }
     brandLogoLoadFailed.value = false
     brandLoaded.value = true
   } catch (error) {
@@ -6404,6 +6428,38 @@ const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
 const groupSortModalOpen = ref(false)
 const toggleHistoryModalOpen = ref(false)
+const showRateChangeHints = computed(() => overview.value?.subsite.show_rate_change_hints !== false)
+const savingRateChangeHints = ref(false)
+
+async function onToggleRateChangeHints(next: boolean) {
+  if (isSubsiteReadOnly.value || savingRateChangeHints.value) return
+  const target = Boolean(next)
+  const prev = showRateChangeHints.value
+  if (overview.value) {
+    overview.value.subsite.show_rate_change_hints = target
+  }
+  savingRateChangeHints.value = true
+  try {
+    const saved = await subsiteAdminAPI.updateBrand({ show_rate_change_hints: target })
+    const effective = saved?.show_rate_change_hints ?? target
+    if (overview.value) {
+      overview.value.subsite.show_rate_change_hints = effective
+    }
+    appStore.showSuccess(
+      effective
+        ? t('subsiteAdmin.pricing.rateChangeHints.savedOn')
+        : t('subsiteAdmin.pricing.rateChangeHints.savedOff'),
+    )
+  } catch (error) {
+    if (overview.value) {
+      overview.value.subsite.show_rate_change_hints = prev
+    }
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    savingRateChangeHints.value = false
+  }
+}
 const savingGroup = ref(false)
 const togglingGroupId = ref<number | null>(null)
 const inlineRenameGroupId = ref<number | null>(null)

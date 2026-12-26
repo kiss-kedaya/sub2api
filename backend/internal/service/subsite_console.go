@@ -3916,12 +3916,14 @@ func (s *SubsiteConsoleService) AdminCreateSubsite(ctx context.Context, adminUse
 
 	now := time.Now().UTC()
 	approver := adminUserID
+	showRateHintsDefault := true
 	sub := &Subsite{
 		OwnerUserID:             owner.ID,
 		Status:                  SubsiteStatusActive,
 		SiteName:                cleanName,
 		ShowMainAnnouncements:   true,
 		ShowSelfOperatedMonitor: true,
+		ShowRateChangeHints:     &showRateHintsDefault,
 		AutoApproveDomains:      autoApproveDomains,
 		RebateMode:              rebateMode,
 		MainSiteAffPolicy:       mainSiteAffPolicy,

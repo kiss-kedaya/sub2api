@@ -164,6 +164,10 @@ func (r *stubSubsiteRepo) UpdateSubsiteBranding(_ context.Context, id int64, inp
 	if input.ShowSelfOperatedMonitor != nil {
 		sub.ShowSelfOperatedMonitor = *input.ShowSelfOperatedMonitor
 	}
+	if input.ShowRateChangeHints != nil {
+		v := *input.ShowRateChangeHints
+		sub.ShowRateChangeHints = &v
+	}
 	if input.UsageRankingPublicEnabled != nil {
 		sub.UsageRankingPublicEnabled = *input.UsageRankingPublicEnabled
 	}
