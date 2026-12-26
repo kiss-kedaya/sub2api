@@ -833,6 +833,7 @@ func TestAggregateSubsiteSelfOperatedOverview_PerUpstreamSharedWalletDedup(t *te
 					"status": "ok",
 					"balance": map[string]any{
 						"status":      "ok",
+						"received_at": now.Add(-20 * time.Minute).Format(time.RFC3339),
 						"fresh_until": freshTime,
 						"data": map[string]any{
 							"mode":           "unrestricted",
@@ -859,11 +860,12 @@ func TestAggregateSubsiteSelfOperatedOverview_PerUpstreamSharedWalletDedup(t *te
 					"status": "ok",
 					"balance": map[string]any{
 						"status":      "ok",
+						"received_at": now.Add(-2 * time.Minute).Format(time.RFC3339),
 						"fresh_until": freshTime,
 						"data": map[string]any{
 							"mode":           "unrestricted",
-							"remaining":      100.0,
-							"wallet_balance": 100.0,
+							"remaining":      88.0,
+							"wallet_balance": 88.0,
 							"unit":           "USD",
 						},
 					},
@@ -879,5 +881,5 @@ func TestAggregateSubsiteSelfOperatedOverview_PerUpstreamSharedWalletDedup(t *te
 	require.Equal(t, "api.shared.test", item.UpstreamHost)
 	require.Equal(t, "USD", item.Currency)
 	require.Equal(t, 2, item.Accounts)
-	require.InDelta(t, 100.0, item.Total, 1e-6, "shared wallet must be counted once per upstream too")
+	require.InDelta(t, 88.0, item.Total, 1e-6, "shared wallet must be counted once per upstream too, keeping the newest observation")
 }
