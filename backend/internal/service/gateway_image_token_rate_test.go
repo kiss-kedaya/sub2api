@@ -68,3 +68,26 @@ func TestCalculateOpenAIRecordUsageTokenCost_ZeroImageModeBillsZero(t *testing.T
 	require.Equal(t, string(BillingModeImage), costOne.BillingMode)
 	require.InDelta(t, 3.0, costOne.TotalCost, 1e-12)
 }
+
+func TestGatewayCalculateTokenCost_ZeroImageModeBillsZero(t *testing.T) {
+	groupID := int64(8950)
+	model := "gemini-3-pro-image-preview"
+	resolver := newOpenAIImageChannelPricingResolverForTest(t, groupID, model, 0.25)
+	group := &Group{
+		ID: groupID, Platform: PlatformGemini, Status: StatusActive, Hydrated: true,
+		RateMultiplier: 1.0, ImageRateIndependent: true, ImageRateMultiplier: 1.0,
+	}
+	apiKey := &APIKey{ID: 2, GroupID: &groupID, Group: group}
+	svc := &GatewayService{billingService: resolver.billingService, resolver: resolver}
+
+	cost, err := svc.calculateTokenCostWithErr(
+		context.Background(),
+		&ForwardResult{Model: model, ImageCount: 0, Usage: ClaudeUsage{InputTokens: 200, OutputTokens: 50}},
+		apiKey, model, 1.0, time.Time{},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, cost)
+	require.Equal(t, string(BillingModeImage), cost.BillingMode)
+	require.Zero(t, cost.TotalCost)
+	require.Zero(t, cost.ActualCost)
+}

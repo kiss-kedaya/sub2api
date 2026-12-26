@@ -72,16 +72,6 @@ func observeGeminiImageOutputs(c *gin.Context, payload []byte) {
 	}
 }
 
-// observeGeminiImageOutputsEnvelope validates a raw SSE/JSON envelope before
-// unwrapping an optional OAuth/v1internal {"response": ...} wrapper.
-func observeGeminiImageOutputsEnvelope(c *gin.Context, payload []byte) {
-	if len(payload) == 0 || !gjson.ValidBytes(payload) {
-		return
-	}
-	inner, _ := unwrapGeminiResponse(payload)
-	observeGeminiImageOutputs(c, inner)
-}
-
 func observedGeminiImageOutputs(c *gin.Context) int {
 	counter := geminiImageOutputCounterFromContext(c)
 	if counter == nil {

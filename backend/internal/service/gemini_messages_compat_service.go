@@ -4807,12 +4807,26 @@ func isValidBase64(data string) bool {
 }
 
 // Compatible upstreams can mix protobuf field names with the JSON names.
-// A canonical counter of zero is authoritative, even if both names are present.
+// A canonical numeric counter of zero is authoritative, even if both names are present.
 func geminiUsageField(obj gjson.Result, name, alias string) gjson.Result {
-	if field := obj.Get(name); field.Type != gjson.Null {
+	if field := obj.Get(name); field.Type == gjson.Number {
 		return field
 	}
-	return obj.Get(alias)
+	if field := obj.Get(alias); field.Type == gjson.Number {
+		return field
+	}
+	return gjson.Result{}
+}
+
+func geminiUsageNonNegInt(field gjson.Result) (int, bool) {
+	if field.Type != gjson.Number {
+		return 0, false
+	}
+	v := int(field.Int())
+	if v < 0 {
+		return 0, false
+	}
+	return v, true
 }
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
@@ -4846,26 +4860,26 @@ func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 	if !usage.IsObject() {
 		return nil
 	}
-	prompt := geminiUsageField(usage, "promptTokenCount", "prompt_token_count")
-	cand := geminiUsageField(usage, "candidatesTokenCount", "candidates_token_count")
-	cached := geminiUsageField(usage, "cachedContentTokenCount", "cached_content_token_count")
-	thoughts := geminiUsageField(usage, "thoughtsTokenCount", "thoughts_token_count")
+	promptVal, hasPrompt := geminiUsageNonNegInt(geminiUsageField(usage, "promptTokenCount", "prompt_token_count"))
+	candVal, hasCand := geminiUsageNonNegInt(geminiUsageField(usage, "candidatesTokenCount", "candidates_token_count"))
+	cachedVal, hasCached := geminiUsageNonNegInt(geminiUsageField(usage, "cachedContentTokenCount", "cached_content_token_count"))
+	thoughtsVal, hasThoughts := geminiUsageNonNegInt(geminiUsageField(usage, "thoughtsTokenCount", "thoughts_token_count"))
 
 	// 从 candidatesTokensDetails / candidates_tokens_details 提取并累加全部 IMAGE 模态 token 数
 	var imageOutputTokens int
 	var hasImageTokens bool
-	candidateDetails := geminiUsageField(usage, "candidatesTokensDetails", "candidates_tokens_details")
+	candidateDetails := usage.Get("candidatesTokensDetails")
+	if !candidateDetails.IsArray() {
+		candidateDetails = usage.Get("candidates_tokens_details")
+	}
 	if candidateDetails.IsArray() {
 		candidateDetails.ForEach(func(_, detail gjson.Result) bool {
 			if !strings.EqualFold(strings.TrimSpace(detail.Get("modality").String()), "IMAGE") {
 				return true
 			}
-			tc := geminiUsageField(detail, "tokenCount", "token_count")
-			if tc.Exists() && tc.Type != gjson.Null {
+			if v, ok := geminiUsageNonNegInt(geminiUsageField(detail, "tokenCount", "token_count")); ok {
 				hasImageTokens = true
-				if v := int(tc.Int()); v > 0 {
-					imageOutputTokens += v
-				}
+				imageOutputTokens += v
 			}
 			return true
 		})
@@ -4873,22 +4887,21 @@ func (c *geminiUsageCounters) observe(data []byte) *ClaudeUsage {
 
 	// A frame without usage counters must not replace usage already seen in the stream.
 	// Explicit zeroes are valid counters.
-	if prompt.Type == gjson.Null && cand.Type == gjson.Null && cached.Type == gjson.Null &&
-		thoughts.Type == gjson.Null && !hasImageTokens {
+	if !hasPrompt && !hasCand && !hasCached && !hasThoughts && !hasImageTokens {
 		return nil
 	}
 
-	if prompt.Type != gjson.Null {
-		c.prompt = int(prompt.Int())
+	if hasPrompt {
+		c.prompt = promptVal
 	}
-	if cand.Type != gjson.Null {
-		c.candidates = int(cand.Int())
+	if hasCand {
+		c.candidates = candVal
 	}
-	if cached.Type != gjson.Null {
-		c.cached = int(cached.Int())
+	if hasCached {
+		c.cached = cachedVal
 	}
-	if thoughts.Type != gjson.Null {
-		c.thoughts = int(thoughts.Int())
+	if hasThoughts {
+		c.thoughts = thoughtsVal
 	}
 	if hasImageTokens {
 		c.images = imageOutputTokens

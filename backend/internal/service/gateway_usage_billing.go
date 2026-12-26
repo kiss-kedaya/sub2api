@@ -1854,6 +1854,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		subsiteFloor = subsiteImageRes.ImageFloorRate
 		subsiteEligible = subsiteImageRes.EligibleForSpread
 	} else if (isPerImageCharge && apiKey.Group != nil && apiKey.Group.ImageRateIndependent) ||
+		(result.ImageCount > 0 && independentImageTokenRateApplies(apiKey, cost)) ||
 		((result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) ||
 		(result.AudioUsage != nil && result.FixedToolBilling && isDeepSeekSpeechLabel(result.Model) && apiKey.Group != nil && apiKey.Group.ToolRateIndependent) {
 		subsiteEligible = false
@@ -1905,6 +1906,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	var extraPricingFlags int16
 	if !nonBillableUpstreamError {
 		extraPricingFlags = ComputeBillingPricingDiagFlags(billingRes, pricingCalcErr, zeroOutputBillingWaived)
+		if result.ImageCount == 0 && cost != nil && cost.BillingMode == string(BillingModeImage) && cost.TotalCost == 0 && cost.ActualCost == 0 {
+			extraPricingFlags |= DiagFlagExplicitFree
+		}
 		if result.ImageCount > 0 && result.Usage.ImageOutputTokens == 0 &&
 			!billingRes.ExplicitFree && multiplier > 0 &&
 			cost != nil && (cost.BillingMode == string(BillingModeToken) || cost.BillingMode == "") &&
@@ -2667,6 +2671,9 @@ func (s *GatewayService) calculateTokenCostWithErr(
 	if s.resolver != nil && apiKey.Group != nil {
 		gid := apiKey.Group.ID
 		resolved = s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &gid, Group: apiKey.Group})
+		if result.ImageCount == 0 && resolved != nil && resolved.Mode == BillingModeImage {
+			return &CostBreakdown{BillingMode: string(BillingModeImage)}, nil
+		}
 	}
 
 	cost, err := s.billingService.CalculateTokenCostForRequest(TokenCostRequest{

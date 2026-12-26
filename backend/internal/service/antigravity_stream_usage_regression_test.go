@@ -82,5 +82,10 @@ func TestAntigravityStreamCumulativeUsage(t *testing.T) {
 		require.Equal(t, &ClaudeUsage{InputTokens: 10, OutputTokens: 10, CacheReadInputTokens: 3, ImageOutputTokens: 3}, u2)
 		u3 := counters.observe([]byte(`{"usageMetadata":{"cachedContentTokenCount":0,"thoughtsTokenCount":0}}`))
 		require.Equal(t, &ClaudeUsage{InputTokens: 13, OutputTokens: 9, CacheReadInputTokens: 0, ImageOutputTokens: 3}, u3)
+		// Non-numeric and negative fields must not overwrite or invert cumulative counts.
+		u4 := counters.observe([]byte(`{"usageMetadata":{"promptTokenCount":"","cachedContentTokenCount":-5,"candidatesTokenCount":-2,"thoughtsTokenCount":"bad"}}`))
+		require.Nil(t, u4)
+		u5 := counters.observe([]byte(`{"usageMetadata":{"candidatesTokenCount":12,"cachedContentTokenCount":-5}}`))
+		require.Equal(t, &ClaudeUsage{InputTokens: 13, OutputTokens: 12, CacheReadInputTokens: 0, ImageOutputTokens: 3}, u5)
 	})
 }

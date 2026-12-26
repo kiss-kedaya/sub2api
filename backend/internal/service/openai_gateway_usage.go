@@ -933,7 +933,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			subsiteEligible = false
 		} else if (isVideoUsage || (result.MiniMaxH3BaseCost != nil && result.VideoCount > 0)) && (cost == nil || cost.BillingMode != string(BillingModeToken)) && apiKey.Group.VideoRateIndependent {
 			subsiteEligible = false
-		} else if isPerImageCharge && apiKey.Group.ImageRateIndependent {
+		} else if (isPerImageCharge && apiKey.Group.ImageRateIndependent) ||
+			(result.ImageCount > 0 && independentImageTokenRateApplies(apiKey, cost)) {
 			subsiteEligible = false
 		} else if (result.WebSearchCalls > 0 || result.OCRPages > 0 || result.SearchCount > 0 || result.FetchCount > 0) && apiKey.Group.ToolRateIndependent {
 			subsiteEligible = false
@@ -988,6 +989,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	var extraPricingFlags int16
 	if !nonBillableUpstreamError {
 		extraPricingFlags = ComputeBillingPricingDiagFlags(billingRes, pricingCalcErr, zeroOutputBillingWaived)
+		if result.ImageCount == 0 && cost != nil && cost.BillingMode == string(BillingModeImage) && cost.TotalCost == 0 && cost.ActualCost == 0 {
+			extraPricingFlags |= DiagFlagExplicitFree
+		}
 	}
 	populateUsageLogDiagnosticMetadata(usageLogDiagMetadataInput{
 		UsageLog:            usageLog,

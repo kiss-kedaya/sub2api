@@ -521,7 +521,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	if errors.Is(readErr, bufio.ErrTooLong) {
 		logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (%s): max_size=%d error=%v", prefix, maxLineSize, readErr)
 		writeAntigravityCompatStreamError(c, session.adapter, session.writer, "response_too_large")
-		return session.result(false), readErr
+		return session.collectResult(false), readErr
 	}
 	writeAntigravityCompatStreamError(c, session.adapter, session.writer, "stream_read_error")
 	if errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, ErrUpstreamContextCanceled) {

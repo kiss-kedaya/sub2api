@@ -1725,7 +1725,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 								WriteUpstreamFinancialError(c, sig.Status, finBytes)
 							}
 							u := finishUsage()
-							if eu := extractGeminiUsage(rawBytes); eu != nil && !u.hasObservedTokens() {
+							if eu := counters.observe(rawBytes); eu != nil && !u.hasObservedTokens() {
 								u = eu
 							}
 							return &antigravityStreamResult{
@@ -1739,7 +1739,7 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 						if sig.Kind == geminiSignalError {
 							errorSignal = sig
 							errorRaw = append(errorRaw[:0], rawBytes...)
-							if eu := extractGeminiUsage(rawBytes); eu != nil {
+							if eu := counters.observe(rawBytes); eu != nil {
 								errorUsage = eu
 							}
 							return nil, nil, false
