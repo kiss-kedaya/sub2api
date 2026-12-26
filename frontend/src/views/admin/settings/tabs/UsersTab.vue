@@ -178,7 +178,7 @@
               <SettingGroup>
                 <SettingRow
                   :label="t('admin.settings.defaults.defaultPlatformQuotas')"
-                  :hint="t('admin.settings.defaults.defaultPlatformQuotasHint')"
+                  :hint="[t('admin.settings.defaults.defaultPlatformQuotasHint'), t('admin.settings.defaults.platformQuotaNotice')]"
                   :on="true"
                   :in-summary="false"
                   persistent-summary
@@ -202,9 +202,6 @@
                         <UInput v-model.number="form.default_platform_quotas[p as keyof DefaultPlatformQuotasMap]!.monthly" type="number" step="0.01" min="0" :placeholder="t('admin.settings.platformQuota.placeholder')" size="sm" class="w-28" />
                       </template>
                     </UTable>
-                    <p class="text-xs text-warning mt-2">
-                      {{ t("admin.settings.defaults.platformQuotaNotice") }}
-                    </p>
                   </template>
                 </SettingRow>
               </SettingGroup>

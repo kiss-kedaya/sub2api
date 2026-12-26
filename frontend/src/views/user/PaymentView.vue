@@ -14,7 +14,19 @@
         />
         <UserPageHeader v-if="paymentPhase === 'select' && !selectedPlan" flush :title="t('nav.buySubscription')">
           <template #actions>
-            <UButton to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">{{ t('payment.orders.title') }}</UButton>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                v-if="showTeamBillingNote"
+                :to="teamBillingTarget"
+                color="neutral"
+                variant="ghost"
+                icon="i-kubai-users-round"
+                data-test="payment-team-billing-hint"
+              >
+                {{ t('teams.adapters.goToTeamBilling') }}
+              </UButton>
+              <UButton to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">{{ t('payment.orders.title') }}</UButton>
+            </div>
           </template>
         </UserPageHeader>
         <RechargeMethodNav
@@ -24,20 +36,6 @@
           :crypto-enabled="cryptoMethodEnabled"
           :redeem-enabled="redeemMethodEnabled"
         />
-        <div
-          v-if="showTeamBillingNote && paymentPhase === 'select' && !selectedPlan"
-          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-elevated/40 px-3.5 py-2 text-xs text-muted"
-          data-test="payment-team-billing-hint"
-        >
-          <span class="inline-flex items-center gap-2">
-            <UIcon name="i-kubai-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
-            {{ t('teams.adapters.fundTeamHint') }}
-          </span>
-          <router-link :to="teamBillingTarget" class="inline-flex items-center gap-1 font-medium text-primary hover:underline">
-            {{ t('teams.adapters.goToTeamBilling') }}
-            <span aria-hidden="true">→</span>
-          </router-link>
-        </div>
         <div
           v-if="showSkeleton"
           class="space-y-4 py-2"

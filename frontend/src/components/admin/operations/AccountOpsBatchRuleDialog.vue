@@ -2,6 +2,8 @@
   <BaseDialog
     :show="show"
     :title="t('accountOps.batchRuleTitle')"
+    :help="t('accountOps.batchReplaceHint')"
+    help-width-class="w-72"
     :width="isMixed ? 'wide' : 'normal'"
     @close="close"
   >
@@ -9,9 +11,6 @@
       <div class="space-y-2">
         <p class="text-sm font-medium text-highlighted">
           {{ isMixed ? t('accountOps.batchMixedRuleScope') : t('accountOps.batchRuleScope', { count: accounts.length }) }}
-        </p>
-        <p class="rounded-lg bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
-          {{ t('accountOps.batchReplaceHint') }}
         </p>
         <p v-if="!validSelection" role="alert" class="text-sm text-error">
           {{ t('accountOps.batchInvalidSelection') }}

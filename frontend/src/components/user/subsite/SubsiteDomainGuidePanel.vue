@@ -45,20 +45,20 @@
         </div>
       </div>
 
-      <!-- Critical Provider-Specific Callout Pill -->
-      <div
+      <!-- Critical Provider-Specific Tip -->
+      <p
         v-if="provider === 'cloudflare' || provider === 'aliyun' || provider === 'dnspod'"
-        class="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/[0.08] px-3 py-2 text-xs text-default dark:bg-warning/[0.12]"
+        class="flex items-start gap-1.5 text-xs leading-relaxed text-toned"
       >
         <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
-        <span class="leading-relaxed font-medium text-highlighted">
+        <span>
           {{
             provider === 'cloudflare'
               ? t('subsiteAdmin.domains.guide.cloudflareProxyTip')
               : t('subsiteAdmin.domains.guide.aliyunPrefixTip')
           }}
         </span>
-      </div>
+      </p>
 
       <!-- 3 Numbered Concrete Click Steps -->
       <ol class="space-y-2">

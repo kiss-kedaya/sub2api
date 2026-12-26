@@ -3679,17 +3679,18 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     await flushPromises();
     await openPaymentTab(wrapper);
 
-    // Toggle defaults to false; warning alert and max amount row stay hidden while off.
+    // Toggle defaults to false; max amount row stays hidden while off, and risk warning is folded into row hint.
     const toggle = wrapper.get('[data-testid="payment-auto-refund-toggle"]');
     expect((toggle.element as HTMLInputElement).checked).toBe(false);
     expect(wrapper.find('[data-testid="payment-auto-refund-warning"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="payment-auto-refund-max-amount-row"]').exists()).toBe(false);
 
-    // Enable auto-refund: risk warning and optional per-order cap appear.
+    // Enable auto-refund: optional per-order cap appears without an inline warning banner.
     await toggle.setValue(true);
     await flushPromises();
 
-    expect(wrapper.find('[data-testid="payment-auto-refund-warning"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="payment-auto-refund-warning"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="payment-auto-refund-row"]').text()).toContain("admin.settings.payment.autoRefundWarningDesc");
     expect(wrapper.find('[data-testid="payment-auto-refund-max-amount-row"]').exists()).toBe(true);
     formOf(wrapper).payment_auto_refund_max_amount = 120.5;
     await flushPromises();

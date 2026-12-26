@@ -656,7 +656,9 @@
                     · {{ t(`admin.accounts.grokMediaEligibility.reasons.${grokMediaEligibilityState.reason}`) }}
                   </span>
                 </div>
-                <UAlert v-if="grokMediaEligibilityMode === 'enabled'" color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.accounts.grokMediaEligibility.forceEnableWarning')" />
+                <p v-if="grokMediaEligibilityMode === 'enabled'" class="text-xs text-warning">
+                  {{ t('admin.accounts.grokMediaEligibility.forceEnableWarning') }}
+                </p>
               </div>
             </div>
 
@@ -1176,7 +1178,7 @@
                   </template>
                   <template v-if="showOpenAIIgnoreDefaultServiceTierDowngradeHint" #status>
                     <p
-                      class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning"
+                      class="text-xs text-muted"
                       data-testid="openai-ignore-default-service-tier-downgrade-hint"
                     >
                       {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeCustomBaseUrlHint') }}

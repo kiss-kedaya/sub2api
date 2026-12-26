@@ -251,7 +251,10 @@
                   <!-- Auto-refund review switch -->
                   <SettingRow
                     :label="t('admin.settings.payment.autoRefundEnabled')"
-                    :hint="t('admin.settings.payment.autoRefundEnabledHint')"
+                    :hint="[
+                      t('admin.settings.payment.autoRefundEnabledHint'),
+                      `${t('admin.settings.payment.autoRefundWarningTitle')}：${t('admin.settings.payment.autoRefundWarningDesc')}`,
+                    ]"
                     :on="Boolean(form.payment_auto_refund_enabled)"
                     :summary="form.payment_auto_refund_enabled
                       ? (Number(form.payment_auto_refund_max_amount) > 0
@@ -266,19 +269,6 @@
                         data-testid="payment-auto-refund-toggle"
                         @update:model-value="form.payment_auto_refund_enabled = $event"
                       />
-                    </template>
-                    <template #status>
-                      <div v-if="form.payment_auto_refund_enabled" class="pb-2.5">
-                        <UAlert
-                          color="warning"
-                          variant="subtle"
-                          icon="i-kubai-triangle-alert"
-                          :title="t('admin.settings.payment.autoRefundWarningTitle')"
-                          :description="t('admin.settings.payment.autoRefundWarningDesc')"
-                          class="rounded-xl"
-                          data-testid="payment-auto-refund-warning"
-                        />
-                      </div>
                     </template>
                   </SettingRow>
                   <SettingRow

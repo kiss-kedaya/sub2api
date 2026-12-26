@@ -153,20 +153,15 @@
               <HelpTooltip
                 trigger="auto"
                 side="bottom"
-                :content="t('admin.subsites.wildcardConfig.description')"
-                width-class="w-72"
-              />
+                width-class="w-80"
+                :aria-label="t('admin.subsites.wildcardConfig.title')"
+              >
+                <span class="block">{{ t('admin.subsites.wildcardConfig.description') }}</span>
+                <span class="mt-1.5 block font-medium text-warning">{{ t('admin.subsites.wildcardConfig.securityWarningTitle') }}</span>
+                <span class="mt-0.5 block text-muted">{{ t('admin.subsites.wildcardConfig.securityWarningDesc') }}</span>
+              </HelpTooltip>
             </div>
           </div>
-
-          <UAlert
-            color="warning"
-            variant="subtle"
-            icon="i-kubai-shield-alert"
-            :title="t('admin.subsites.wildcardConfig.securityWarningTitle')"
-            :description="t('admin.subsites.wildcardConfig.securityWarningDesc')"
-            data-testid="admin-wildcard-security-warning"
-          />
 
           <form
             class="grid grid-cols-1 gap-3 lg:grid-cols-[1fr_14rem_auto] lg:items-end"
@@ -1927,10 +1922,10 @@
       :show="Boolean(closeTarget)"
       width="normal"
       :title="closeTarget ? t('admin.subsites.closeDialog.title', { name: closeTarget.site_name }) : ''"
+      :description="t('admin.subsites.closeDialog.hint')"
       @close="closeTarget = null"
     >
       <form v-if="closeTarget" id="admin-close-subsite-form" class="space-y-4" @submit.prevent="handleCloseSubsite">
-        <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.subsites.closeDialog.hint')" />
         <UFormField :label="t('admin.subsites.closeDialog.migrationLabel')">
           <Select v-model="closeMigrationPolicy" :options="migrationPolicyOptions" :searchable="false" />
         </UFormField>

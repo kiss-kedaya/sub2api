@@ -1,5 +1,11 @@
 <template>
-  <BaseDialog :show="show" :title="t('admin.crypto.sharedOrders.confirmTitle')" @close="emit('close')">
+  <BaseDialog
+    :show="show"
+    :title="t('admin.crypto.sharedOrders.confirmTitle')"
+    :help="t('admin.crypto.sharedOrders.confirmWarning')"
+    help-width-class="w-72"
+    @close="emit('close')"
+  >
     <form v-if="order" id="shared-order-confirm-form" class="space-y-3 text-sm" autocomplete="off" @submit.prevent="submit">
       <div class="rounded-xl border border-default bg-elevated/40 p-3">
         <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs sm:text-sm">
@@ -12,14 +18,6 @@
           </template>
         </dl>
       </div>
-
-      <UAlert
-        color="warning"
-        variant="subtle"
-        icon="i-kubai-triangle-alert"
-        :description="t('admin.crypto.sharedOrders.confirmWarning')"
-        data-testid="shared-confirm-warning"
-      />
 
       <HintFormField
         :label="t('admin.crypto.sharedOrders.txHashLabel')"

@@ -499,6 +499,8 @@
     <BaseDialog
       :show="showGuideModal"
       :title="t('admin.subscriptions.guide.title')"
+      :help="t('admin.subscriptions.guide.tip')"
+      help-width-class="w-72"
       width="wide"
       close-on-click-outside
       @close="showGuideModal = false"
@@ -530,7 +532,6 @@
             </div>
           </dl>
         </section>
-        <UAlert color="info" variant="subtle" icon="i-kubai-info" :description="t('admin.subscriptions.guide.tip')" />
       </div>
       <template #footer>
         <div class="flex justify-end">

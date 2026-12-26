@@ -402,7 +402,7 @@ export default {
       generate: '生成',
       copyAll: '全部复制',
       plaintextOnceOnly:
-        '完整卡密仅显示并可复制一次，关闭后无法找回（仅存哈希），丢失需作废重发。',
+        '完整卡密仅本次显示，关闭后无法找回（仅存哈希），丢失需作废重发。',
       download: '下载',
       codesExported: '兑换码导出成功',
       codeDeleted: '兑换码删除成功',

@@ -352,20 +352,26 @@
 
           <div
             v-else
-            class="flex flex-col gap-2.5 rounded-lg border border-default bg-default/80 p-3 text-xs leading-5 text-muted sm:flex-row sm:items-center sm:justify-between"
+            class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted"
             data-test="personal-api-key-readonly-examples-hint"
           >
-            <div class="flex items-start gap-2">
-              <UIcon name="i-kubai-info" class="mt-0.5 size-3.5 shrink-0 text-primary-500" aria-hidden="true" />
-              <span>{{ t('profile.personalApiKey.readOnlyExamplesNotice') }}</span>
-            </div>
+            <span class="inline-flex items-center gap-1">
+              <span>{{ t('profile.personalApiKey.scopeBadgeReadOnly') }}</span>
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-72"
+                :content="t('profile.personalApiKey.readOnlyExamplesNotice')"
+                :aria-label="t('profile.personalApiKey.scopeBadgeReadOnly')"
+              />
+            </span>
             <UButton
               type="button"
               color="primary"
               variant="soft"
               size="xs"
               icon="i-kubai-shield-plus"
-              class="shrink-0 self-start sm:self-center"
+              class="shrink-0"
               :disabled="submitting || deleting"
               @click="startToggleWritePermission(true)"
             >
@@ -392,7 +398,7 @@
             class="flex items-center gap-3 rounded-xl border px-3.5 py-2.5 transition-colors"
             :class="
               draftAllowWrite
-                ? 'border-amber-500/60 bg-amber-50/70 dark:border-amber-400/50 dark:bg-amber-950/30'
+                ? 'border-primary/40 bg-primary/5'
                 : 'border-default bg-elevated/50 hover:border-primary-500/40 dark:bg-elevated/40'
             "
           >
@@ -412,29 +418,10 @@
               trigger="auto"
               side="bottom"
               width-class="w-72"
-              :content="t('profile.personalApiKey.writeOptionHint')"
+              :content="`${t('profile.personalApiKey.writeOptionHint')} ${t('profile.personalApiKey.writeRiskNotice')}`"
               :aria-label="t('profile.personalApiKey.writeOptionLabel')"
             />
           </div>
-
-          <div
-            v-if="draftAllowWrite"
-            class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
-            data-test="personal-api-key-write-risk-notice"
-          >
-            <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-            <span>{{ t('profile.personalApiKey.writeRiskNotice') }}</span>
-          </div>
-        </div>
-
-        <!-- Risk notice when upgrading an existing key in place -->
-        <div
-          v-else-if="dialogMode === 'enableWrite'"
-          class="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-5 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200"
-          data-test="personal-api-key-write-risk-notice"
-        >
-          <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-          <span>{{ t('profile.personalApiKey.writeRiskNotice') }}</span>
         </div>
 
         <div
@@ -510,18 +497,14 @@
     <BaseDialog
       :show="showRevealDialog"
       :title="t('profile.personalApiKey.revealTitle')"
+      :help="t('profile.personalApiKey.revealWarning')"
+      help-width-class="w-72"
       width="normal"
       :close-on-click-outside="canCloseReveal"
       :close-on-escape="canCloseReveal"
       :close-button-disabled="!canCloseReveal"
       @close="closeRevealDialog"
     >
-      <template #description>
-        <span class="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400" data-test="personal-api-key-reveal-warning">
-          <UIcon name="i-kubai-triangle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
-          {{ t('profile.personalApiKey.revealWarning') }}
-        </span>
-      </template>
 
       <div class="space-y-4" data-test="personal-api-key-reveal-dialog">
         <div class="overflow-hidden rounded-xl border border-default bg-elevated/70 shadow-xs">
@@ -709,6 +692,7 @@ const verificationRef = ref<InstanceType<typeof KeyFactorVerification> | null>(n
 const showRevealDialog = ref(false)
 const revealedSecret = ref('')
 const copiedSecret = ref(false)
+let copiedSecretTimer: ReturnType<typeof setTimeout> | null = null
 const canCloseReveal = ref(false)
 let revealUnlockTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -764,9 +748,11 @@ const verifyDialogTitle = computed(() => {
 const verifyDialogHint = computed(() => {
   switch (dialogMode.value) {
     case 'enableWrite':
-      return requiresFactorVerification.value
-        ? t('profile.personalApiKey.enableWriteHint')
-        : t('profile.personalApiKey.enableWritePlainHint')
+      return `${
+        requiresFactorVerification.value
+          ? t('profile.personalApiKey.enableWriteHint')
+          : t('profile.personalApiKey.enableWritePlainHint')
+      } ${t('profile.personalApiKey.writeRiskNotice')}`
     case 'disableWrite':
       return t('profile.personalApiKey.disableWriteHint')
     case 'regenerate':
@@ -905,6 +891,10 @@ onUnmounted(() => {
     clearTimeout(revealUnlockTimer)
     revealUnlockTimer = null
   }
+  if (copiedSecretTimer) {
+    clearTimeout(copiedSecretTimer)
+    copiedSecretTimer = null
+  }
   revealedSecret.value = ''
 })
 
@@ -995,6 +985,10 @@ function closeRevealDialog() {
   if (revealUnlockTimer) {
     clearTimeout(revealUnlockTimer)
     revealUnlockTimer = null
+  }
+  if (copiedSecretTimer) {
+    clearTimeout(copiedSecretTimer)
+    copiedSecretTimer = null
   }
   showRevealDialog.value = false
   revealedSecret.value = ''
@@ -1138,6 +1132,13 @@ async function copyRevealedSecret() {
   if (ok) {
     copiedSecret.value = true
     canCloseReveal.value = true
+    if (copiedSecretTimer) {
+      clearTimeout(copiedSecretTimer)
+    }
+    copiedSecretTimer = setTimeout(() => {
+      copiedSecret.value = false
+      copiedSecretTimer = null
+    }, 2000)
     appStore.showSuccess(t('profile.personalApiKey.copiedKey'))
   } else {
     appStore.showError(t('profile.personalApiKey.copyFailed'))

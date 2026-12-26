@@ -60,18 +60,32 @@
 
         <template v-else>
           <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/40 px-3.5 py-2.5 text-xs">
-            <span class="font-medium text-highlighted tabular-nums" data-testid="auto-priority-summary">
-              {{
-                plan.changed_count > 0
-                  ? t('admin.accounts.groupAutoPriority.summaryWillChange', {
-                      total: plan.total_accounts,
-                      changed: plan.changed_count,
-                    })
-                  : t('admin.accounts.groupAutoPriority.summaryUpToDate', {
-                      total: plan.total_accounts,
-                    })
-              }}
-            </span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-medium text-highlighted tabular-nums" data-testid="auto-priority-summary">
+                {{
+                  plan.changed_count > 0
+                    ? t('admin.accounts.groupAutoPriority.summaryWillChange', {
+                        total: plan.total_accounts,
+                        changed: plan.changed_count,
+                      })
+                    : t('admin.accounts.groupAutoPriority.summaryUpToDate', {
+                        total: plan.total_accounts,
+                      })
+                }}
+              </span>
+              <span
+                v-if="sharedAccountCount > 0"
+                class="inline-flex items-center"
+                data-testid="auto-priority-shared-warning"
+              >
+                <HelpTooltip
+                  trigger="auto"
+                  width-class="w-72"
+                  :content="t('admin.accounts.groupAutoPriority.sharedGroupWarning', { count: sharedAccountCount })"
+                  :aria-label="t('admin.accounts.groupAutoPriority.sharedGroupWarning', { count: sharedAccountCount })"
+                />
+              </span>
+            </div>
             <UBadge
               :color="plan.changed_count > 0 ? 'primary' : 'success'"
               variant="subtle"
@@ -84,15 +98,6 @@
               }}
             </UBadge>
           </div>
-
-          <p
-            v-if="sharedAccountCount > 0"
-            class="flex items-start gap-1.5 rounded-xl border border-warning/25 bg-warning/10 px-3 py-2 text-xs leading-relaxed text-warning"
-            data-testid="auto-priority-shared-warning"
-          >
-            <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
-            <span>{{ t('admin.accounts.groupAutoPriority.sharedGroupWarning', { count: sharedAccountCount }) }}</span>
-          </p>
 
           <div class="max-h-80 overflow-x-auto overflow-y-auto rounded-xl border border-default">
             <table class="min-w-full divide-y divide-default text-xs">

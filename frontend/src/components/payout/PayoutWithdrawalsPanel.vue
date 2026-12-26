@@ -1038,16 +1038,11 @@
           ? t('payoutWithdrawals.clearModal.usdtTitle')
           : t('payoutWithdrawals.clearModal.alipayTitle')
       "
+      :help="t('payoutWithdrawals.clearModal.warning')"
+      help-width-class="w-72"
       @close="closeClearModal"
     >
       <form :id="`${formIdPrefix}-clear-payout-form`" class="space-y-3" data-testid="payout-clear-modal" @submit.prevent="handleConfirmClearPayout">
-        <UAlert
-          color="warning"
-          variant="subtle"
-          icon="i-kubai-triangle-alert"
-          :title="t('payoutWithdrawals.clearModal.warning')"
-        />
-
         <!-- Inline Security Verification Card -->
         <PayoutVerifyCard
           v-model:code="verifyCode"

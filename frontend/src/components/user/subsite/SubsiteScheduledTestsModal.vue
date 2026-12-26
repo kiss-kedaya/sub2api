@@ -26,29 +26,29 @@
             {{ t('subsiteAdmin.selfOperated.scheduledTests.qualityQuotaBadge', { used: quota.enabled_quality_plans, max: quota.max_enabled_quality_plans }) }}
           </UBadge>
         </div>
-        <UButton
-          v-if="!readOnly"
-          size="sm"
-          icon="i-kubai-plus"
-          :disabled="!accountEligible || quotaAtLimit"
-          :label="t('subsiteAdmin.selfOperated.scheduledTests.addPlan')"
-          data-testid="subsite-scheduled-tests-add-btn"
-          @click="toggleAddForm"
-        />
+        <div v-if="!readOnly" class="flex items-center gap-1.5">
+          <HelpTooltip
+            v-if="!accountEligible || (quotaAtLimit && !showAddForm)"
+            trigger="auto"
+            side="bottom"
+            width-class="w-72"
+            :content="
+              !accountEligible
+                ? t('subsiteAdmin.selfOperated.scheduledTests.accountIneligibleHint')
+                : t('subsiteAdmin.selfOperated.scheduledTests.quotaReachedHint', { max: quota.max_plans })
+            "
+            :aria-label="t('subsiteAdmin.selfOperated.scheduledTests.addPlan')"
+          />
+          <UButton
+            size="sm"
+            icon="i-kubai-plus"
+            :disabled="!accountEligible || quotaAtLimit"
+            :label="t('subsiteAdmin.selfOperated.scheduledTests.addPlan')"
+            data-testid="subsite-scheduled-tests-add-btn"
+            @click="toggleAddForm"
+          />
+        </div>
       </div>
-
-      <p
-        v-if="!accountEligible"
-        class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-300"
-      >
-        {{ t('subsiteAdmin.selfOperated.scheduledTests.accountIneligibleHint') }}
-      </p>
-      <p
-        v-else-if="quotaAtLimit && !showAddForm"
-        class="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/60 dark:bg-amber-900/20 dark:text-amber-300"
-      >
-        {{ t('subsiteAdmin.selfOperated.scheduledTests.quotaReachedHint', { max: quota.max_plans }) }}
-      </p>
 
       <!-- Add Plan Form -->
       <div

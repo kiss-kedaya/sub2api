@@ -1380,10 +1380,10 @@
                   />
                 </HintFormField>
               </div>
-              <div class="space-y-2">
+              <div>
                 <HintFormField
                   :label="t('admin.groups.strictMessagesValidation.label')"
-                  :hint="t('admin.groups.strictMessagesValidation.hint')"
+                  :hint="`${t('admin.groups.strictMessagesValidation.hint')} ${t('admin.groups.strictMessagesValidation.warning')}`"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
@@ -1393,14 +1393,6 @@
                     v-model="formState.strict_messages_validation"
                   />
                 </HintFormField>
-                <UAlert
-                  v-if="formState.strict_messages_validation"
-                  color="warning"
-                  variant="subtle"
-                  icon="i-kubai-triangle-alert"
-                  :data-testid="`${mode}-strict-messages-validation-warning`"
-                  :description="t('admin.groups.strictMessagesValidation.warning')"
-                />
               </div>
               <div>
                 <HintFormField
@@ -1417,10 +1409,10 @@
                   />
                 </HintFormField>
               </div>
-              <div v-if="formState.platform !== 'composite'" class="space-y-2">
+              <div v-if="formState.platform !== 'composite'">
                 <HintFormField
                   :label="t('admin.groups.autoPriorityByRate.label')"
-                  :hint="t('admin.groups.autoPriorityByRate.hint')"
+                  :hint="`${t('admin.groups.autoPriorityByRate.hint')} ${t('admin.groups.autoPriorityByRate.sharedWarning')}`"
                   class="flex items-center justify-between gap-4"
                   :ui="{ container: 'mt-0 shrink-0' }"
                 >
@@ -1430,14 +1422,6 @@
                     v-model="formState.auto_priority_by_rate_enabled"
                   />
                 </HintFormField>
-                <UAlert
-                  v-if="formState.auto_priority_by_rate_enabled"
-                  color="warning"
-                  variant="subtle"
-                  icon="i-kubai-triangle-alert"
-                  :data-testid="`${mode}-auto-priority-by-rate-warning`"
-                  :description="t('admin.groups.autoPriorityByRate.sharedWarning')"
-                />
               </div>
               <!-- Codex Live 开关（OpenAI 与 Composite 平台） -->
               <div v-if="supportsLivePlatform(formState.platform)">

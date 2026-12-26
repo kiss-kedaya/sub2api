@@ -1760,15 +1760,6 @@
                       data-testid="codex-quota-overdraft-business-toggle"
                     />
                   </template>
-                  <template #status>
-                    <p
-                      v-if="form.codex_quota_overdraft_business_injection_enabled"
-                      class="flex items-start gap-1.5 pb-2.5 text-xs text-warning"
-                    >
-                      <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0" />
-                      <span>{{ t("admin.settings.gatewayForwarding.codexOverdraftBusinessInjectionHint") }}</span>
-                    </p>
-                  </template>
                 </SettingRow>
                 </SettingGroup>
               </SettingPanel>
@@ -1784,7 +1775,10 @@
                 <SettingGroup flush>
                   <SettingRow
                     :label="t('admin.settings.gatewayForwarding.pricingGuardMode')"
-                    :hint="t('admin.settings.gatewayForwarding.pricingGuardModeHint')"
+                    :hint="[
+                      t('admin.settings.gatewayForwarding.pricingGuardModeHint'),
+                      t('admin.settings.gatewayForwarding.pricingGuardRejectWarning'),
+                    ]"
                     :on="form.billing_pricing_guard_settings.mode !== 'legacy'"
                     :in-summary="false"
                   >
@@ -1795,16 +1789,6 @@
                           :options="pricingGuardModeOptions"
                           :searchable="false"
                         />
-                      </div>
-                    </template>
-                    <template #status>
-                      <div
-                        v-if="form.billing_pricing_guard_settings.mode === 'reject'"
-                        data-testid="pricing-guard-reject-warning"
-                        class="mb-2 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-default"
-                      >
-                        <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0 text-warning" />
-                        <span>{{ t('admin.settings.gatewayForwarding.pricingGuardRejectWarning') }}</span>
                       </div>
                     </template>
                   </SettingRow>

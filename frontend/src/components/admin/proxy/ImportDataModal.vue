@@ -2,14 +2,13 @@
   <BaseDialog
     :show="show"
     :title="t('admin.proxies.dataImportTitle')"
-    :help="t('admin.proxies.dataImportHint')"
+    :help="`${t('admin.proxies.dataImportHint')} ${t('admin.proxies.dataImportWarning')}`"
+    help-width-class="w-72"
     width="normal"
     close-on-click-outside
     @close="handleClose"
   >
     <UForm id="import-proxy-data-form" :state="{}" class="space-y-4" @submit="handleImport">
-      <p class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">{{ t('admin.proxies.dataImportWarning') }}</p>
-
       <UFormField :label="t('admin.proxies.dataImportFile')" help="JSON (.json)">
         <div class="flex items-center gap-3">
           <UButton color="neutral" variant="outline" icon="i-kubai-file-up" :label="t('common.chooseFile')" @click="openFilePicker" />

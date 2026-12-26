@@ -2,16 +2,13 @@
   <BaseDialog
     :show="show"
     :title="t('admin.accounts.dataImportTitle')"
-    :help="t('admin.accounts.dataImportHint')"
+    :help="`${t('admin.accounts.dataImportHint')} ${t('admin.accounts.dataImportWarning')}`"
+    help-width-class="w-72"
     width="normal"
     close-on-click-outside
     @close="handleClose"
   >
     <form id="import-data-form" class="space-y-4" @submit.prevent="handleImport">
-      <p class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning">
-        {{ t('admin.accounts.dataImportWarning') }}
-      </p>
-
       <div>
         <label class="input-label">{{ t('admin.accounts.dataImportFile') }}</label>
         <div

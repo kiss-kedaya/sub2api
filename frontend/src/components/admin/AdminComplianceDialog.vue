@@ -2,6 +2,7 @@
   <BaseDialog
     :show="visible"
     :title="t('adminCompliance.title')"
+    :description="t('adminCompliance.blockingNotice')"
     :help="`${t('adminCompliance.documentSource')} ${t('adminCompliance.legalNote')}`"
     help-width-class="w-72"
     width="wide"
@@ -12,8 +13,6 @@
     @close="noop"
   >
     <div class="space-y-4">
-      <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :title="t('adminCompliance.blockingNotice')" />
-
       <div class="grid gap-3 md:grid-cols-[minmax(0,1fr)_200px]">
         <section class="max-h-[38dvh] min-h-[160px] overflow-y-auto rounded-lg border border-default p-4 sm:max-h-[46dvh] sm:min-h-[300px] sm:p-5">
           <div class="legal-document-content" v-html="renderedDocument"></div>

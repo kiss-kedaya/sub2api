@@ -261,22 +261,20 @@
         </div>
 
         <!-- 服务商 Webhook 提示 -->
-        <UAlert v-if="providerWebhookUrl" color="info" variant="subtle" icon="i-kubai-info">
-          <template #description>
-            <p class="inline-flex items-center">
-              <span>{{ t(providerWebhookHint) }}</span>
-              <HelpTooltip
-                v-if="form.provider_key === 'stripe'"
-                trigger="auto"
-                :content="t('admin.settings.payment.stripeWebhookApiVersionHint', { version: STRIPE_SDK_API_VERSION })"
-                :aria-label="t(providerWebhookHint)"
-              />
-            </p>
-            <code class="mt-1 block wrap-anywhere rounded bg-info/10 px-2 py-1 font-mono">
-              {{ providerWebhookUrl }}
-            </code>
-          </template>
-        </UAlert>
+        <div v-if="providerWebhookUrl" class="space-y-1.5">
+          <p class="inline-flex items-center text-xs text-muted">
+            <span>{{ t(providerWebhookHint) }}</span>
+            <HelpTooltip
+              v-if="form.provider_key === 'stripe'"
+              trigger="auto"
+              :content="t('admin.settings.payment.stripeWebhookApiVersionHint', { version: STRIPE_SDK_API_VERSION })"
+              :aria-label="t(providerWebhookHint)"
+            />
+          </p>
+          <code class="block select-all wrap-anywhere rounded-md border border-default bg-elevated/60 px-2.5 py-1.5 font-mono text-xs text-highlighted">
+            {{ providerWebhookUrl }}
+          </code>
+        </div>
       </div>
 
       <!-- Per-type limits (collapsible) -->

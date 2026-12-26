@@ -399,7 +399,7 @@ export default {
       generate: 'Generate',
       copyAll: 'Copy All',
       plaintextOnceOnly:
-        'Shown and copyable once only (only the hash is stored); lost codes must be revoked and reissued.',
+        'Shown once only (only the hash is stored); copy before closing — lost codes must be revoked and reissued.',
       copied: 'Copied!',
       download: 'Download',
       codesExported: 'Codes exported successfully',

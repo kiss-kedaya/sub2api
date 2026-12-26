@@ -13,7 +13,7 @@
         <dt class="text-muted">{{ t('admin.crypto.depositConfirmChains') }}</dt>
         <dd data-testid="deposit-confirm-chains" class="text-highlighted">{{ chains.join(', ') }}</dd>
       </dl>
-      <UAlert data-testid="deposit-confirm-warning" color="warning" variant="subtle" :description="t('admin.crypto.depositConfirmWarning')" />
+      <p data-testid="deposit-confirm-warning" class="text-xs leading-5 text-warning">{{ t('admin.crypto.depositConfirmWarning') }}</p>
       <UInput
         v-model="note"
         data-testid="deposit-confirm-note"

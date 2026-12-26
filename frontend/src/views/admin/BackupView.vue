@@ -650,7 +650,14 @@
   </div>
 
   <!-- Cloudflare R2 Setup Guide -->
-  <BaseDialog :show="showR2Guide" :title="t('admin.backup.r2Guide.title')" width="wide" @close="showR2Guide = false">
+  <BaseDialog
+    :show="showR2Guide"
+    :title="t('admin.backup.r2Guide.title')"
+    :help="t('admin.backup.r2Guide.freeTier')"
+    help-width-class="w-72"
+    width="wide"
+    @close="showR2Guide = false"
+  >
     <div class="space-y-5 text-sm">
       <p class="text-muted">{{ t('admin.backup.r2Guide.intro') }}</p>
       <section>
@@ -667,7 +674,8 @@
       <section>
         <p class="mb-2 flex items-center gap-2 font-medium text-highlighted">
           <UBadge color="primary" variant="subtle" size="sm" class="size-5 justify-center rounded-full p-0">2</UBadge>
-          {{ t('admin.backup.r2Guide.step2.title') }}
+          <span>{{ t('admin.backup.r2Guide.step2.title') }}</span>
+          <HelpTooltip trigger="auto" :content="t('admin.backup.r2Guide.step2.warning')" :aria-label="t('admin.backup.r2Guide.step2.title')" />
         </p>
         <ol class="ml-7 list-decimal space-y-1 text-toned">
           <li>{{ t('admin.backup.r2Guide.step2.line1') }}</li>
@@ -675,7 +683,6 @@
           <li>{{ t('admin.backup.r2Guide.step2.line3') }}</li>
           <li>{{ t('admin.backup.r2Guide.step2.line4') }}</li>
         </ol>
-        <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" class="mt-2 ml-7 w-auto" :description="t('admin.backup.r2Guide.step2.warning')" />
       </section>
       <section>
         <p class="mb-2 flex items-center gap-2 font-medium text-highlighted">
@@ -697,7 +704,6 @@
           </template>
         </dl>
       </section>
-      <UAlert color="success" variant="subtle" icon="i-kubai-circle-check" :description="t('admin.backup.r2Guide.freeTier')" />
     </div>
     <template #footer>
       <div class="flex justify-end">
@@ -707,7 +713,14 @@
   </BaseDialog>
 
   <!-- GitHub Private Releases Setup Guide -->
-  <BaseDialog :show="showGitHubGuide" :title="t('admin.backup.githubGuide.title')" width="wide" @close="showGitHubGuide = false">
+  <BaseDialog
+    :show="showGitHubGuide"
+    :title="t('admin.backup.githubGuide.title')"
+    :help="t('admin.backup.githubGuide.limitsNote')"
+    help-width-class="w-72"
+    width="wide"
+    @close="showGitHubGuide = false"
+  >
     <div class="space-y-5 text-sm">
       <p class="text-muted">{{ t('admin.backup.githubGuide.intro') }}</p>
       <section>
@@ -743,7 +756,6 @@
           <li>{{ t('admin.backup.githubGuide.step3.line2') }}</li>
         </ol>
       </section>
-      <UAlert color="info" variant="subtle" icon="i-lucide-github" :description="t('admin.backup.githubGuide.limitsNote')" />
     </div>
     <template #footer>
       <div class="flex justify-end">
@@ -780,34 +792,27 @@
   <BaseDialog
     :show="!!restoreTargetId"
     :title="t('admin.backup.actions.restore')"
+    :description="t('admin.backup.actions.restoreConfirm')"
     width="narrow"
     :close-on-click-outside="!restoringId"
     :close-on-escape="!restoringId"
     @close="closeRestoreDialog"
   >
-    <div class="space-y-4">
-      <UAlert
-        color="warning"
-        variant="subtle"
-        icon="i-kubai-triangle-alert"
-        :description="t('admin.backup.actions.restoreConfirm')"
+    <form id="backup-restore-form" class="space-y-2" @submit.prevent="submitRestoreBackup">
+      <label for="backup-restore-password" class="input-label">
+        {{ t('admin.backup.actions.restorePasswordPrompt') }}
+      </label>
+      <UInput
+        id="backup-restore-password"
+        v-model="restorePassword"
+        type="password"
+        autocomplete="current-password"
+        class="w-full"
+        :placeholder="t('common.password')"
+        data-testid="backup-restore-password-input"
+        autofocus
       />
-      <form id="backup-restore-form" class="space-y-2" @submit.prevent="submitRestoreBackup">
-        <label for="backup-restore-password" class="input-label">
-          {{ t('admin.backup.actions.restorePasswordPrompt') }}
-        </label>
-        <UInput
-          id="backup-restore-password"
-          v-model="restorePassword"
-          type="password"
-          autocomplete="current-password"
-          class="w-full"
-          :placeholder="t('common.password')"
-          data-testid="backup-restore-password-input"
-          autofocus
-        />
-      </form>
-    </div>
+    </form>
     <template #footer>
       <div class="flex justify-end gap-2">
         <UButton color="neutral" variant="outline" :disabled="!!restoringId" data-testid="backup-restore-cancel" @click="closeRestoreDialog">

@@ -786,15 +786,10 @@
           </div>
 
           <div v-else-if="activeSettingsTab === 'response'" class="flex flex-col gap-4">
-            <UAlert
-              v-if="responseModeNotice"
-              data-test="response-mode-notice"
-              :color="responseModeNotice.color"
-              variant="subtle"
-              :icon="responseModeNotice.icon"
-              :title="responseModeNotice.title"
-              :description="responseModeNotice.description"
-            />
+            <div v-if="responseModeNotice" data-test="response-mode-notice" class="flex items-center gap-1.5">
+              <UBadge :color="responseModeNotice.color" variant="subtle" :icon="responseModeNotice.icon" :label="responseModeNotice.title" />
+              <HelpTooltip trigger="auto" width-class="w-72" :content="responseModeNotice.description" :aria-label="responseModeNotice.title" />
+            </div>
             <UPageCard variant="subtle">
               <UFormField :label="t('admin.riskControl.blockStatus')" :class="fieldRowClass" :ui="fieldControlUi">
                 <UInput v-model.number="configForm.block_status" type="number" min="400" max="599" class="w-full" />
@@ -887,7 +882,10 @@
           </div>
 
           <div v-else-if="activeSettingsTab === 'keywords'" class="flex flex-col gap-4">
-            <UAlert :color="keywordNotice.color" variant="subtle" :icon="keywordNotice.icon" :title="keywordNotice.title" :description="keywordNotice.description" />
+            <div class="flex items-center gap-1.5">
+              <UBadge :color="keywordNotice.color" variant="subtle" :icon="keywordNotice.icon" :label="keywordNotice.title" />
+              <HelpTooltip trigger="auto" width-class="w-72" :content="keywordNotice.description" :aria-label="keywordNotice.title" />
+            </div>
             <UPageCard variant="subtle">
               <UFormField :label="t('admin.riskControl.keywordBlockingMode')">
                 <URadioGroup

@@ -1114,7 +1114,7 @@ describe('BillingView', () => {
       await refundBtn!.trigger('click')
       await flushPromises()
 
-      expect(wrapper.find('[data-testid="user-refund-freeze-notice"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="user-refund-freeze-notice"]').exists()).toBe(false)
       expect(wrapper.get('[data-testid="user-refund-available-balance"]').text()).toContain('$40.00')
       expect(wrapper.find('[data-testid="user-refund-insufficient-balance-alert"]').exists()).toBe(true)
 
@@ -1145,7 +1145,7 @@ describe('BillingView', () => {
       await refundBtn!.trigger('click')
       await flushPromises()
 
-      expect(wrapper.find('[data-testid="user-refund-freeze-notice"]').exists()).toBe(true)
+      expect(wrapper.find('[data-testid="user-refund-freeze-notice"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="user-refund-insufficient-balance-alert"]').exists()).toBe(false)
 
       const textarea = wrapper.get('[data-testid="user-refund-request-dialog"] textarea')

@@ -9,7 +9,10 @@
       <p v-if="storageError" role="status" class="text-sm text-warning">{{ t('admin.groupCacheTest.storageError') }}</p>
       <div class="grid items-start gap-6 xl:grid-cols-[340px_minmax(0,1fr)]">
         <section class="cache-panel rounded-xl" aria-labelledby="cache-config-title">
-          <h2 id="cache-config-title" class="cache-heading">{{ t('admin.groupCacheTest.configuration') }}</h2>
+          <div class="flex items-center gap-1.5">
+            <h2 id="cache-config-title" class="cache-heading">{{ t('admin.groupCacheTest.configuration') }}</h2>
+            <HelpTooltip :content="t('admin.groupCacheTest.chargeWarning', { count: settings.rounds })" width-class="w-72" :aria-label="t('admin.groupCacheTest.configuration')" />
+          </div>
           <form class="mt-4 space-y-4" @submit.prevent="start">
             <fieldset :disabled="busy || loading" class="space-y-4">
               <div class="cache-field"><label for="cache-group-select">{{ t('admin.groupCacheTest.group') }}</label><Select id="cache-group-select" :model-value="groupId" :options="groupSelectOptions" :disabled="busy || loading" data-testid="cache-group" @update:model-value="groupId = typeof $event === 'number' ? $event : null" /></div>
@@ -57,7 +60,6 @@
                 </div>
               </details>
             </fieldset>
-            <div class="rounded-lg bg-warning/10 px-3 py-2 text-xs leading-5 text-warning">{{ t('admin.groupCacheTest.chargeWarning', { count: settings.rounds }) }}</div>
             <div class="flex gap-2"><button type="submit" class="btn btn-primary min-h-11 flex-1 sm:min-h-9" :disabled="!canStart" data-testid="cache-start">{{ t('admin.groupCacheTest.start') }}</button><button v-if="busy" type="button" class="btn btn-secondary min-h-11 sm:min-h-9" :disabled="stopping" data-testid="cache-stop" @click="stop">{{ stopping ? t('admin.groupCacheTest.stopping') : t('admin.groupCacheTest.stop') }}</button></div>
           </form>
         </section>

@@ -344,14 +344,14 @@
         </div>
       </div>
 
-      <UAlert
+      <p
         v-if="activeTicket.status === 'closed'"
-        color="neutral"
-        variant="subtle"
-        icon="i-kubai-lock"
-        :title="t('subsiteAdmin.tickets.closedReplyHint')"
+        class="flex items-center gap-1.5 text-xs text-muted"
         data-testid="ticket-closed-reply-hint"
-      />
+      >
+        <UIcon name="i-kubai-lock" class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{{ t('subsiteAdmin.tickets.closedReplyHint') }}</span>
+      </p>
 
       <form
         class="space-y-3 rounded-lg transition-colors"

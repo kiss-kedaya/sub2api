@@ -1,27 +1,33 @@
 <template>
   <section class="flex min-w-0 flex-col gap-4" data-testid="ip-audit-panel">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <p class="max-w-3xl text-sm text-muted">{{ t('ipAudit.scopeHint') }}</p>
+      <div class="flex items-center gap-1">
+        <UCollapsible data-testid="ip-source-inventory">
+          <template #default="{ open }">
+            <UButton :label="t('ipAudit.inventory')" icon="i-kubai-shield-check" color="neutral" variant="ghost" class="px-0 font-medium text-default hover:bg-transparent" trailing-icon="i-kubai-chevron-down" :ui="{ trailingIcon: ['transition-transform duration-200', open ? 'rotate-180' : ''] }" />
+          </template>
+          <template #content>
+            <ul class="mt-2 flex flex-col gap-2 text-sm">
+              <li v-for="item in inventory" :key="item.id" class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span class="font-medium text-default">{{ sourceName(item.id) }}</span>
+                <UBadge color="neutral" variant="subtle" size="sm">{{ label(item.scope) }}</UBadge>
+                <UBadge color="neutral" variant="subtle" size="sm">{{ label(item.storage) }}</UBadge>
+                <UBadge color="neutral" variant="subtle" size="sm">{{ label(item.enumeration) }}</UBadge>
+                <UBadge :color="item.can_release ? 'success' : 'neutral'" variant="outline" size="sm">{{ t(item.can_release ? 'ipAudit.sourceManaged' : 'ipAudit.readOnly') }}</UBadge>
+                <UButton v-if="item.manage_url" :to="item.manage_url" :label="t('ipAudit.sourceManagement')" color="neutral" variant="link" size="sm" class="px-0" />
+              </li>
+            </ul>
+          </template>
+        </UCollapsible>
+        <span class="inline-flex" data-testid="host-disconnected">
+          <HelpTooltip trigger="auto" side="bottom" width-class="w-80" :aria-label="t('ipAudit.inventory')">
+            <span class="block">{{ t('ipAudit.scopeHint') }}</span>
+            <span class="mt-1.5 block text-warning">{{ t('ipAudit.externalHint') }}</span>
+          </HelpTooltip>
+        </span>
+      </div>
       <UButton :label="t('ipAudit.settings')" icon="i-kubai-settings" color="neutral" variant="link" class="px-0" data-testid="ip-open-settings" @click="$emit('configure')" />
     </div>
-    <UAlert color="warning" variant="subtle" icon="i-kubai-cloud-off" :description="t('ipAudit.externalHint')" data-testid="host-disconnected" />
-    <UCollapsible data-testid="ip-source-inventory">
-      <template #default="{ open }">
-        <UButton :label="t('ipAudit.inventory')" icon="i-kubai-shield-check" color="neutral" variant="ghost" class="px-0 font-medium text-default hover:bg-transparent" trailing-icon="i-kubai-chevron-down" :ui="{ trailingIcon: ['transition-transform duration-200', open ? 'rotate-180' : ''] }" />
-      </template>
-      <template #content>
-        <ul class="mt-2 flex flex-col gap-2 text-sm">
-          <li v-for="item in inventory" :key="item.id" class="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span class="font-medium text-default">{{ sourceName(item.id) }}</span>
-            <UBadge color="neutral" variant="subtle" size="sm">{{ label(item.scope) }}</UBadge>
-            <UBadge color="neutral" variant="subtle" size="sm">{{ label(item.storage) }}</UBadge>
-            <UBadge color="neutral" variant="subtle" size="sm">{{ label(item.enumeration) }}</UBadge>
-            <UBadge :color="item.can_release ? 'success' : 'neutral'" variant="outline" size="sm">{{ t(item.can_release ? 'ipAudit.sourceManaged' : 'ipAudit.readOnly') }}</UBadge>
-            <UButton v-if="item.manage_url" :to="item.manage_url" :label="t('ipAudit.sourceManagement')" color="neutral" variant="link" size="sm" class="px-0" />
-          </li>
-        </ul>
-      </template>
-    </UCollapsible>
 
     <form @submit.prevent="apply">
       <fieldset :disabled="releasing" class="flex min-w-0 flex-col gap-2">
@@ -124,6 +130,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TableColumn } from '@nuxt/ui'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { listIPAudit, releaseIPAudit, type AuditEntry, type AuditQuery, type AuditSource, type ReleaseResult } from './api'
 defineEmits<{ configure: [] }>()
 import zh from './locale.zh'

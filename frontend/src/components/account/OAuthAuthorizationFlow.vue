@@ -339,13 +339,13 @@
             <!-- Help Section -->
             <div
               v-if="showHelpDialog && showHelp"
-              class="mb-4 rounded-md bg-warning/10 p-3"
+              class="mb-4 rounded-lg border border-default bg-elevated/50 p-3"
             >
-              <h5 class="mb-2 font-semibold text-warning">
+              <h5 class="mb-2 text-xs font-semibold text-highlighted">
                 {{ t('admin.accounts.oauth.howToGetSessionKey') }}
               </h5>
               <ol
-                class="list-inside list-decimal space-y-1 text-xs text-warning"
+                class="list-inside list-decimal space-y-1 text-xs text-muted"
               >
                 <li>{{ t('admin.accounts.oauth.step1') }}</li>
                 <li>{{ t('admin.accounts.oauth.step2') }}</li>
@@ -355,7 +355,7 @@
                 <li>{{ t('admin.accounts.oauth.step6') }}</li>
               </ol>
               <p
-                class="mt-2 text-xs text-warning"
+                class="mt-2 text-xs text-muted"
                 v-text="t('admin.accounts.oauth.sessionKeyFormat')"
               ></p>
             </div>
@@ -482,13 +482,9 @@
                   <HelpTooltip
                     trigger="auto"
                     width-class="w-72"
-                    :content="showProxyWarning && !showLocalCallbackNotice ? `${oauthOpenUrlDesc} ${t('admin.accounts.oauth.proxyWarning')}` : oauthOpenUrlDesc"
+                    :content="[oauthOpenUrlDesc, showLocalCallbackNotice ? oauthImportantNotice : '', showProxyWarning && !showLocalCallbackNotice ? t('admin.accounts.oauth.proxyWarning') : ''].filter(Boolean).join(' ')"
                     :aria-label="oauthStep2OpenUrl"
                   />
-                </p>
-                <!-- Local callback notice -->
-                <p v-if="showLocalCallbackNotice" class="mt-1.5 rounded-md bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
-                  {{ oauthImportantNotice }}
                 </p>
               </div>
             </div>

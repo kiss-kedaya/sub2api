@@ -87,7 +87,10 @@
 
         <!-- Step: the one-time shares. Both are shown here and never again. -->
         <section v-else-if="step === 'reveal'" class="space-y-3" data-testid="signer-wizard-reveal">
-          <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :title="t('admin.crypto.signer.wizard.revealTitle')" :description="t('admin.crypto.signer.wizard.revealWarning')" />
+          <h3 class="inline-flex items-center font-semibold text-highlighted">
+            <span>{{ t('admin.crypto.signer.wizard.revealTitle') }}</span>
+            <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.signer.wizard.revealWarning')" :aria-label="t('admin.crypto.signer.wizard.revealTitle')" />
+          </h3>
           <ShardRevealCard
             v-if="shareB"
             :share-text="shareB"
@@ -145,7 +148,11 @@
 
         <!-- Step: done; the shares are already wiped. -->
         <section v-else-if="step === 'done'" class="space-y-4" data-testid="signer-wizard-done">
-          <UAlert color="success" variant="subtle" icon="i-kubai-circle-check" :title="t('admin.crypto.signer.wizard.doneTitle')" :description="t('admin.crypto.signer.wizard.doneHint')" />
+          <div class="flex items-center gap-2 text-sm font-medium text-success">
+            <UIcon name="i-kubai-circle-check" class="size-4 shrink-0" />
+            <span>{{ t('admin.crypto.signer.wizard.doneTitle') }}</span>
+            <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.signer.wizard.doneHint')" :aria-label="t('admin.crypto.signer.wizard.doneTitle')" />
+          </div>
           <dl class="grid gap-2 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
             <dt class="text-muted">{{ t('admin.crypto.signer.vaultVersion') }}</dt>
             <dd class="text-default">{{ doneStatus?.vault_version ?? '—' }}</dd>
@@ -172,7 +179,7 @@
   />
 
   <BaseDialog :show="discardOpen" :title="t('admin.crypto.signer.wizard.closeTitle')" @close="discardOpen = false">
-    <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.signer.wizard.closeWarning')" />
+    <p class="text-sm text-default">{{ t('admin.crypto.signer.wizard.closeWarning') }}</p>
     <template #footer>
       <UButton color="neutral" variant="subtle" data-testid="signer-wizard-stay" @click="discardOpen = false">{{ t('admin.crypto.signer.wizard.closeStay') }}</UButton>
       <UButton color="error" data-testid="signer-wizard-discard" @click="discardAndClose">{{ t('admin.crypto.signer.wizard.closeConfirm') }}</UButton>

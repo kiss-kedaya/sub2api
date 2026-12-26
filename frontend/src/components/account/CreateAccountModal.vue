@@ -1541,7 +1541,7 @@
                   </template>
                   <template v-if="showOpenAIIgnoreDefaultServiceTierDowngradeHint" #status>
                     <p
-                      class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning"
+                      class="text-xs text-muted"
                       data-testid="openai-ignore-default-service-tier-downgrade-hint"
                     >
                       {{ t('admin.accounts.openai.ignoreDefaultServiceTierDowngradeCustomBaseUrlHint') }}

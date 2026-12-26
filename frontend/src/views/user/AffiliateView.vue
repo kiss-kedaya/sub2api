@@ -27,15 +27,6 @@
           :description="t('affiliate.disabledNoticeDescription')"
           data-testid="affiliate-disabled-banner"
         />
-        <UAlert
-          v-else-if="Number(detail.effective_rebate_rate_percent ?? 0) <= 0"
-          color="neutral"
-          variant="subtle"
-          icon="i-kubai-info"
-          :title="t('affiliate.zeroRateNoticeTitle')"
-          :description="t('affiliate.zeroRateNoticeDescription')"
-          data-testid="affiliate-zero-rate-banner"
-        />
         <!-- Role 2: Unified Wallet Banner (async-loaded, never in tenant-isolated bundle) -->
         <UnifiedWalletBanner
           v-if="isUnifiedWalletMode"
@@ -48,14 +39,15 @@
           class="space-y-3"
           data-testid="affiliate-legacy-withdrawals-box"
         >
-          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning/30 bg-warning/[0.06] px-4 py-2.5">
-            <p class="text-xs text-muted">
-              {{ t('affiliate.legacyWithdrawals.hint') }}
-            </p>
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-default px-4 py-2.5">
+            <div class="flex items-center gap-1.5 text-xs font-medium text-highlighted">
+              <span>{{ t('affiliate.legacyWithdrawals.toggleShow', { count: legacyPendingCount }) }}</span>
+              <HelpTooltip :content="t('affiliate.legacyWithdrawals.hint')" width-class="w-72" />
+            </div>
             <UButton
               size="xs"
-              color="warning"
-              variant="soft"
+              color="neutral"
+              variant="outline"
               :icon="showLegacyWithdrawals ? 'i-kubai-chevron-up' : 'i-kubai-history'"
               :label="
                 showLegacyWithdrawals
@@ -157,7 +149,14 @@
             <p class="flex items-center gap-1.5 text-sm text-muted">
               <UIcon name="i-kubai-currency-dollar" class="size-4 text-primary" />
               <span>{{ t('affiliate.stats.rebateRate') }}</span>
-              <HelpTooltip :content="t('affiliate.stats.rebateRateHint')" width-class="w-60" />
+              <HelpTooltip
+                :content="
+                  !affiliateDisabled && Number(detail.effective_rebate_rate_percent ?? 0) <= 0
+                    ? `${t('affiliate.stats.rebateRateHint')} ${t('affiliate.zeroRateNoticeDescription')}`
+                    : t('affiliate.stats.rebateRateHint')
+                "
+                width-class="w-72"
+              />
             </p>
             <p class="mt-2 text-2xl font-semibold tabular-nums text-primary">
               {{ formattedRebateRate }}<span class="ml-0.5 text-base font-medium">%</span>
@@ -195,6 +194,12 @@
             <UBadge color="primary" variant="subtle" size="sm" icon="i-kubai-currency-dollar" class="tabular-nums">
               {{ t('affiliate.stats.ratePill', { rate: formattedRebateRate }) }}
             </UBadge>
+            <HelpTooltip
+              v-if="!affiliateDisabled && Number(detail.effective_rebate_rate_percent ?? 0) <= 0"
+              :content="t('affiliate.zeroRateNoticeDescription')"
+              width-class="w-72"
+              :aria-label="t('affiliate.zeroRateNoticeTitle')"
+            />
             <UBadge color="neutral" variant="subtle" size="sm" icon="i-kubai-users" class="tabular-nums">
               {{ t('affiliate.stats.invitedPill', { count: formatCount(detail.aff_count) }) }}
             </UBadge>
@@ -280,14 +285,13 @@
                 {{ t('affiliate.customCodes.stats', { count: detail.aff_code_invite_count ?? 0, amount: formatCurrency(detail.aff_code_rebate_amount ?? 0) }) }}
               </span>
               <UButton
-                color="neutral"
-                variant="outline"
+                :color="copiedCodeKey === 'default' ? 'success' : 'neutral'"
+                :variant="copiedCodeKey === 'default' ? 'soft' : 'outline'"
                 size="sm"
                 square
-                icon="i-kubai-copy"
+                :icon="copiedCodeKey === 'default' ? 'i-kubai-check' : 'i-kubai-copy'"
                 class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
-                :disabled="copyingId === 'default'"
-                :aria-label="t('affiliate.customCodes.copy')"
+                :aria-label="copiedCodeKey === 'default' ? t('common.copied') : t('affiliate.customCodes.copy')"
                 @click="copyAny(detail.aff_code, 'default')"
               />
             </div>
@@ -315,14 +319,13 @@
                 </div>
                 <div class="flex items-center gap-2">
                   <UButton
-                    color="neutral"
-                    variant="outline"
+                    :color="copiedCodeKey === item.code ? 'success' : 'neutral'"
+                    :variant="copiedCodeKey === item.code ? 'soft' : 'outline'"
                     size="sm"
                     square
-                    icon="i-kubai-copy"
+                    :icon="copiedCodeKey === item.code ? 'i-kubai-check' : 'i-kubai-copy'"
                     class="min-h-11 min-w-11 shrink-0 justify-center sm:min-h-0 sm:min-w-0"
-                    :disabled="copyingId === item.code"
-                    :aria-label="t('affiliate.customCodes.copy')"
+                    :aria-label="copiedCodeKey === item.code ? t('common.copied') : t('affiliate.customCodes.copy')"
                     @click="copyAny(item.code, item.code)"
                   />
                   <UButton
@@ -1056,7 +1059,8 @@ const showSkeleton = useDelayedLoading(loading, {
 const newCode = ref('')
 const adding = ref(false)
 const deletingId = ref<number | null>(null)
-const copyingId = ref<string | null>(null)
+const copiedCodeKey = ref<string | null>(null)
+let copiedCodeTimer: ReturnType<typeof setTimeout> | null = null
 const pendingDelete = ref<UserAffiliateCode | null>(null)
 
 const activeTab = ref<AffiliateTab>('records')
@@ -1524,12 +1528,14 @@ async function copyInviteLink(): Promise<void> {
 }
 
 async function copyAny(code: string, key: string): Promise<void> {
-  copyingId.value = key
-  try {
-    await copyToClipboard(code, t('affiliate.customCodes.copied'))
-  } finally {
-    copyingId.value = null
-  }
+  const ok = await copyToClipboard(code, t('affiliate.customCodes.copied'))
+  if (!ok) return
+  copiedCodeKey.value = key
+  if (copiedCodeTimer) clearTimeout(copiedCodeTimer)
+  copiedCodeTimer = setTimeout(() => {
+    if (copiedCodeKey.value === key) copiedCodeKey.value = null
+    copiedCodeTimer = null
+  }, 1800)
 }
 
 async function addCode(): Promise<void> {
@@ -1604,6 +1610,10 @@ onUnmounted(() => {
   if (recordsSearchTimer) {
     clearTimeout(recordsSearchTimer)
     recordsSearchTimer = null
+  }
+  if (copiedCodeTimer) {
+    clearTimeout(copiedCodeTimer)
+    copiedCodeTimer = null
   }
 })
 </script>

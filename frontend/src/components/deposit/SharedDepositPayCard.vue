@@ -187,7 +187,22 @@
         data-testid="shared-pay-amount-hero"
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <span class="text-xs font-semibold uppercase tracking-wide text-primary">{{ t('deposit.shared.exactAmountLabel') }}</span>
+          <div class="flex items-center gap-1">
+            <span class="text-xs font-semibold uppercase tracking-wide text-primary">{{ t('deposit.shared.exactAmountLabel') }}</span>
+            <span data-testid="shared-pay-warnings" class="inline-flex">
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-80"
+                :aria-label="t('deposit.shared.warningTitle')"
+              >
+                <span class="mb-1.5 block font-semibold text-highlighted">{{ t('deposit.shared.warningTitle') }}</span>
+                <ol class="list-outside list-decimal space-y-1 pl-4 text-xs leading-relaxed">
+                  <li v-for="(text, idx) in warningPoints" :key="idx">{{ text }}</li>
+                </ol>
+              </HelpTooltip>
+            </span>
+          </div>
           <UBadge color="warning" variant="subtle" size="xs" icon="i-kubai-circle-alert">{{ t('deposit.shared.exactDecimalBadge') }}</UBadge>
         </div>
         <div class="mt-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -250,24 +265,6 @@
         </div>
       </div>
 
-      <!-- High-Visibility 4-Point Anti-Mistake Warning Box -->
-      <div
-        class="mt-3 rounded-2xl border-2 border-warning/45 bg-warning/[0.08] p-3 sm:mt-4 sm:p-4 dark:border-amber-400/40 dark:bg-amber-500/[0.11]"
-        role="note"
-        data-testid="shared-pay-warnings"
-      >
-        <div class="flex items-center gap-2 text-sm font-bold text-amber-900 dark:text-amber-200">
-          <UIcon name="i-kubai-triangle-alert" class="size-4.5 shrink-0 text-warning dark:text-amber-300" aria-hidden="true" />
-          <span>{{ t('deposit.shared.warningTitle') }}</span>
-        </div>
-        <ol class="mt-2 space-y-1.5 text-xs leading-relaxed text-amber-950/95 dark:text-amber-100/95 sm:mt-2.5 sm:space-y-2 sm:text-[13px]">
-          <li v-for="(text, idx) in warningPoints" :key="idx" class="flex items-start gap-2">
-            <span class="mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded-full bg-amber-600/20 text-[11px] font-bold text-amber-900 dark:bg-amber-300/20 dark:text-amber-200">{{ idx + 1 }}</span>
-            <span :class="{ 'font-medium': idx === 0 }">{{ text }}</span>
-          </li>
-        </ol>
-      </div>
-
       <!-- Detected tx hash during confirming -->
       <div v-if="order.tx_hash" class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-default bg-elevated/40 px-3.5 py-2.5 text-xs">
         <span class="text-muted">{{ t('deposit.txHash') }}</span>
@@ -319,6 +316,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import SharedCountdownPill, { type CountdownUrgency } from '@/components/deposit/SharedCountdownPill.vue'
 import type { SharedDepositOrder } from '@/api/crypto'
 import { explorerTxURL } from '@/utils/cryptoExplorer'

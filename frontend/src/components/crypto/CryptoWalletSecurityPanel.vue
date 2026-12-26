@@ -35,9 +35,14 @@
       </template>
     </UPageCard>
     <CryptoForwarderPanel ref="forwarderPanel" :auto-load="false" :enabled-chains="props.enabledChains" />
-    <BaseDialog :show="confirmOpen" :title="t('admin.crypto.walletSecurityRecoveryTitle')" @close="closeConfirmation">
+    <BaseDialog
+      :show="confirmOpen"
+      :title="t('admin.crypto.walletSecurityRecoveryTitle')"
+      :help="t('admin.crypto.walletSecurityRecoveryWarning')"
+      help-width-class="w-72"
+      @close="closeConfirmation"
+    >
       <form id="wallet-security-recover-form" class="space-y-4 text-sm" @submit.prevent="confirmRecovery">
-        <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.walletSecurityRecoveryWarning')" />
         <UFormField :label="t('admin.crypto.walletSecurityRecoveryConfirmation')">
           <UInput id="wallet-security-confirmation" v-model="confirmation" type="text" autocomplete="off" spellcheck="false" :disabled="recovering" class="w-full" :ui="{ base: 'font-mono' }" />
         </UFormField>

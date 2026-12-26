@@ -1033,7 +1033,8 @@
     <BaseDialog
       :show="!!refundTarget"
       :title="t('payment.orders.requestRefund')"
-      :help="refundPendingNotice ? t('payment.orders.refundPendingHint') : undefined"
+      :help="refundPendingNotice ? t('payment.orders.refundPendingHint') : t('payment.orders.refundFreezeNotice')"
+      help-width-class="w-72"
       @close="closeRefundDialog"
     >
       <div v-if="refundTarget" class="space-y-3" data-testid="user-refund-request-dialog">
@@ -1059,14 +1060,6 @@
           </div>
         </template>
         <template v-else>
-          <UAlert
-            color="warning"
-            variant="subtle"
-            icon="i-kubai-lock"
-            :description="t('payment.orders.refundFreezeNotice')"
-            class="rounded-xl"
-            data-testid="user-refund-freeze-notice"
-          />
           <div class="rounded-xl bg-muted p-3 ring ring-default">
             <div class="flex items-center justify-between gap-2 text-sm">
               <span class="text-muted">{{ t('payment.orders.orderId') }}</span>

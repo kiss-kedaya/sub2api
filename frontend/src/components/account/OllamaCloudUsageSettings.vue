@@ -19,9 +19,10 @@
       <Icon name="refresh" size="sm" class="animate-spin motion-reduce:animate-none" />
     </div>
     <template v-else>
-      <div v-if="!state.encryption_key_configured" class="rounded-sm border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning">
-        {{ t('admin.accounts.ollamaCloud.encryptionKeyRequired') }}
-      </div>
+      <p v-if="!state.encryption_key_configured" class="flex items-center gap-1.5 text-xs text-warning">
+        <UIcon name="i-kubai-triangle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{{ t('admin.accounts.ollamaCloud.encryptionKeyRequired') }}</span>
+      </p>
 
       <div
         v-if="snapshot"

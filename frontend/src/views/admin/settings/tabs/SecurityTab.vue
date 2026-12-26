@@ -11,14 +11,6 @@
             :description="t('admin.settings.adminApiKey.description')"
           >
             <SettingPanel hide-summary>
-              <!-- Security Warning (only when a legacy key actually exists) -->
-              <UAlert
-                v-if="adminApiKeyExists"
-                color="warning"
-                variant="subtle"
-                icon="i-kubai-triangle-alert"
-                :description="t('admin.settings.adminApiKey.securityWarning')"
-              />
               <!-- Loading State -->
               <div v-if="adminApiKeyLoading" class="flex items-center gap-2 text-sm text-muted">
                 <UIcon name="i-kubai-loader-circle" class="size-4 animate-spin text-muted" />
@@ -44,7 +36,7 @@
               <SettingGroup v-else>
                 <SettingRow
                   :label="t('admin.settings.adminApiKey.currentKey')"
-                  :hint="t('admin.settings.adminApiKey.retiredHint')"
+                  :hint="[t('admin.settings.adminApiKey.retiredHint'), t('admin.settings.adminApiKey.securityWarning')]"
                   :summary="adminApiKeyMasked"
                   :on="true"
                   persistent-summary
@@ -1108,13 +1100,7 @@
                             'GitHub OAuth App needs read:user user:email scopes. Use the backend callback URL below.',
                           )"
                     :on="form.github_oauth_enabled">
-                    <template #control>
-                      <Toggle v-model="form.github_oauth_enabled" />
-                    </template>
-                  </SettingRow>
-
-                  <div v-if="form.github_oauth_enabled" class="mt-4 space-y-4">
-                    <div class="rounded-lg bg-elevated px-3 py-2 text-xs text-toned">
+                    <template #hint>
                       <template v-if="isZhLocale">
                         开通引导：GitHub Settings → Developer settings →
                         <a
@@ -1137,8 +1123,13 @@
                         >OAuth Apps</a>
                         → New OAuth App. Use your site origin as Homepage URL and the backend callback URL below as Authorization callback URL.
                       </template>
-                    </div>
+                    </template>
+                    <template #control>
+                      <Toggle v-model="form.github_oauth_enabled" />
+                    </template>
+                  </SettingRow>
 
+                  <div v-if="form.github_oauth_enabled" class="mt-4 space-y-4">
                     <div class="grid">
                       <SettingRow
                   wide-control
@@ -1227,10 +1218,16 @@
                 <div class="">
                   <SettingRow
                     label="Google"
-                    :hint="localText(
-                            'Google OAuth 客户端需要 openid email profile 范围，并在凭据里登记后端回调地址。',
-                            'Google OAuth client needs openid email profile scopes and the backend callback URL registered in credentials.',
-                          )"
+                    :hint="[
+                      localText(
+                        'Google OAuth 客户端需要 openid email profile 范围，并在凭据里登记后端回调地址。',
+                        'Google OAuth client needs openid email profile scopes and the backend callback URL registered in credentials.',
+                      ),
+                      localText(
+                        '开通引导：Google Cloud Console → APIs & Services → OAuth consent screen 完成同意屏幕；Credentials → Create Credentials → OAuth client ID，类型选择 Web application，并把下面地址加入 Authorized redirect URIs。',
+                        'Setup guide: Google Cloud Console → APIs & Services → OAuth consent screen, then Credentials → Create Credentials → OAuth client ID, choose Web application, and add the URL below to Authorized redirect URIs.',
+                      ),
+                    ]"
                     :on="form.google_oauth_enabled">
                     <template #control>
                       <Toggle v-model="form.google_oauth_enabled" />
@@ -1238,15 +1235,6 @@
                   </SettingRow>
 
                   <div v-if="form.google_oauth_enabled" class="mt-4 space-y-4">
-                    <div class="rounded-lg bg-elevated px-3 py-2 text-xs text-toned">
-                      {{
-                        localText(
-                          "开通引导：Google Cloud Console → APIs & Services → OAuth consent screen 完成同意屏幕；Credentials → Create Credentials → OAuth client ID，类型选择 Web application，并把下面地址加入 Authorized redirect URIs。",
-                          "Setup guide: Google Cloud Console → APIs & Services → OAuth consent screen, then Credentials → Create Credentials → OAuth client ID, choose Web application, and add the URL below to Authorized redirect URIs.",
-                        )
-                      }}
-                    </div>
-
                     <div class="grid">
                       <SettingRow
                   wide-control

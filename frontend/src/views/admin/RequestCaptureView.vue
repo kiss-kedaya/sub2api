@@ -2,6 +2,12 @@
   <AppLayout>
     <div class="flex flex-col gap-4">
       <AdminPageHeader :title="t('admin.requestCapture.title')" :description="t('admin.requestCapture.description')">
+        <template #title>
+          <span class="inline-flex items-center">
+            <span>{{ t('admin.requestCapture.title') }}</span>
+            <HelpTooltip trigger="auto" side="bottom" width-class="w-72" :content="t('admin.requestCapture.privacy')" :aria-label="t('admin.requestCapture.title')" />
+          </span>
+        </template>
         <template #actions>
           <UButton icon="i-kubai-rotate-cw" color="neutral" variant="outline" :label="t('admin.requestCapture.refresh')" :disabled="loading || !configLoaded || captureConfig.storage_ready === false" @click="refresh(false)" />
           <UButton icon="i-kubai-plus" :label="t('admin.requestCapture.create')" @click="openCreate" />
@@ -36,10 +42,6 @@
             </UPopover>
           </div>
         </template>
-        <p class="flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-1.5 text-xs leading-5 text-warning">
-          <UIcon name="i-kubai-shield-alert" class="mt-0.5 size-3.5 shrink-0" />
-          <span>{{ t('admin.requestCapture.privacy') }}</span>
-        </p>
         <UTable v-model:column-visibility="columnVisibility" :data="tasks" :columns="taskColumns" :meta="taskMeta" :ui="tableUi">
           <template #target-cell="{ row: { original: task } }">
             <UButton variant="link" class="p-0 text-left font-medium" :data-testid="'select-capture-' + task.id" @click="selectTask(task)">{{ t('admin.requestCapture.' + task.target_type) }} #{{ task.target_id }} {{ task.target_name }}</UButton>
