@@ -184,7 +184,7 @@ describe('admin RedeemView plaintext-once contract', () => {
     wrapper.unmount()
   })
 
-  it('shows the plaintext once, blocks closing for the minimum display window and copies at most once', async () => {
+  it('shows the plaintext once, blocks closing for the minimum display window and allows immediate repeatable copy', async () => {
     const wrapper = mountRedeemView()
     await generateOnce(wrapper)
 
@@ -194,7 +194,7 @@ describe('admin RedeemView plaintext-once contract', () => {
     // read-only textarea of the generation receipt.
     const receiptTextarea = () => dialog!.find('textarea').element as HTMLTextAreaElement
     expect(receiptTextarea().value).toBe(PLAINTEXT)
-    // 1 秒内不允许关闭（连蒙带猜点了关闭就会永久丢卡密）。
+    // 1 秒内不允许关闭（防止误触关闭永久丢卡密），但复制按钮立即可点。
     expect(dialog!.props('closeButtonDisabled')).toBe(true)
 
     const copyButton = () =>
@@ -205,23 +205,23 @@ describe('admin RedeemView plaintext-once contract', () => {
             button.text().includes('admin.redeem.copyAll') || button.text().includes('admin.redeem.copied')
         )
     expect(copyButton()).toBeTruthy()
-    expect(copyButton()!.attributes('disabled')).toBeDefined()
-
-    await waitForUnlock()
-    await flushPromises()
-    expect(resultDialog(wrapper)!.props('closeButtonDisabled')).toBe(false)
     expect(copyButton()!.attributes('disabled')).toBeUndefined()
 
     await copyButton()!.trigger('click')
     await flushPromises()
     expect(copyToClipboard).toHaveBeenCalledTimes(1)
     expect(copyToClipboard).toHaveBeenCalledWith(PLAINTEXT, 'admin.redeem.copied')
+    expect(copyButton()!.attributes('disabled')).toBeUndefined()
 
-    // 复制一次之后按钮锁死：不允许二次复制。
+    // 支持重复复制，不会在首次点击后锁死。
     await copyButton()!.trigger('click')
     await flushPromises()
-    expect(copyToClipboard).toHaveBeenCalledTimes(1)
-    expect(copyButton()!.attributes('disabled')).toBeDefined()
+    expect(copyToClipboard).toHaveBeenCalledTimes(2)
+    expect(copyButton()!.attributes('disabled')).toBeUndefined()
+
+    await waitForUnlock()
+    await flushPromises()
+    expect(resultDialog(wrapper)!.props('closeButtonDisabled')).toBe(false)
 
     // 不再提供「下载」这种第二条明文外带通道。
     expect(wrapper.html()).not.toContain('i-kubai-download')
