@@ -44,6 +44,8 @@ const (
 	defaultRefreshLockReleaseTimeout        = 2 * time.Second
 	defaultRefreshPostPersistCleanupTimeout = 2 * time.Second
 	defaultOpenAIRefreshPersistTimeout      = 10 * time.Second
+	// Used when the caller sets no deadline of its own.
+	defaultRefreshAttemptTimeout = 30 * time.Second
 	// Repository snapshot propagation uses its own detached timeout after CAS.
 	defaultRefreshRepositorySyncTimeout = 2 * time.Second
 )
@@ -213,12 +215,12 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 			return &OAuthRefreshResult{LockHeld: true}, nil
 		} else {
 			defer api.releaseRefreshLock(ctx, cacheKey)
-			if account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth {
+			if account.Type == AccountTypeOAuth {
 				// Reserve lease time for the irreversible rotation's detached save,
 				// cache invalidation and lock release, including request-path calls.
 				budget := api.lockTTL - defaultOpenAIRefreshPersistTimeout - defaultRefreshRepositorySyncTimeout - defaultRefreshPostPersistCleanupTimeout - defaultRefreshLockReleaseTimeout - maxTokenRefreshLockSafetyMargin
 				if budget <= 0 {
-					return nil, &providerConfigurationRefreshError{err: errors.New("OpenAI OAuth refresh lock lease is too short for credential persistence")}
+					return nil, &providerConfigurationRefreshError{err: errors.New("OAuth refresh lock lease is too short for credential persistence")}
 				}
 				var cancel context.CancelFunc
 				ctx, cancel = context.WithTimeout(ctx, budget)
@@ -273,6 +275,14 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 	}
 
 	// 4. 执行平台特定刷新逻辑
+	// The provider invalidates the old refresh token as soon as it accepts the
+	// call. From here on only a deadline may stop the rotation: canceling it with
+	// the request that triggered it would lose the new token and the account.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ctx, cancelRotation := detachOAuthRotationContext(ctx)
+	defer cancelRotation()
 	attemptedAccount := snapshotOAuthRefreshAccount(freshAccount)
 	newCredentials, refreshErr := executor.Refresh(ctx, freshAccount)
 	if refreshErr == nil && hasOpenAIRefreshCredentials(attemptedAccount, newCredentials) {
@@ -331,6 +341,9 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 
 	// 5. 设置版本号 + 更新 DB
 	if newCredentials != nil {
+		// Saving gets its own detached timeout so a near-expired attempt deadline does not abort persistence.
+		ctx, cancelPersist := context.WithTimeout(context.WithoutCancel(ctx), defaultOpenAIRefreshPersistTimeout)
+		defer cancelPersist()
 		newCredentials["_token_version"] = time.Now().UnixMilli()
 		if freshAccount.IsGrokOAuth() {
 			conditionalRepo, ok := api.accountRepo.(GrokOAuthRefreshSuccessRepository)
@@ -409,6 +422,16 @@ func (api *OAuthRefreshAPI) RefreshIfNeeded(
 		NewCredentials: newCredentials,
 		Account:        freshAccount,
 	}, nil
+}
+
+// detachOAuthRotationContext drops the parent's cancellation and keeps its
+// deadline, so that callers still bound the time a rotation may take.
+func detachOAuthRotationContext(parent context.Context) (context.Context, context.CancelFunc) {
+	deadline, ok := parent.Deadline()
+	if !ok {
+		deadline = time.Now().Add(defaultRefreshAttemptTimeout)
+	}
+	return context.WithDeadline(context.WithoutCancel(parent), deadline)
 }
 
 func hasOpenAIRefreshCredentials(account *Account, credentials map[string]any) bool {

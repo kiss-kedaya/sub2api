@@ -136,8 +136,7 @@ func checkOrderOnlineClawbackRefundCap(
 	if err != nil {
 		return fmt.Errorf("check online balance clawback cap: %w", err)
 	}
-	tol := paymentAmountToleranceForCurrency(PaymentOrderCurrency(o))
-	if remaining <= 0 || requestedAmount-remaining > tol {
+	if remaining <= 0 || paymentAmountExceedsByMoreThanTolerance(requestedAmount, remaining, PaymentOrderCurrency(o)) {
 		return infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDS_REMAINING", "refund amount exceeds remaining refundable order amount")
 	}
 	return nil
@@ -155,8 +154,7 @@ func checkRefundPlanOnlineClawbackCapInTx(ctx context.Context, tx *dbent.Tx, p *
 	if err != nil {
 		return fmt.Errorf("check online balance clawback cap for refund execution: %w", err)
 	}
-	tol := paymentAmountToleranceForCurrency(PaymentOrderCurrency(p.Order))
-	if remaining <= 0 || p.RefundAmount-remaining > tol {
+	if remaining <= 0 || paymentAmountExceedsByMoreThanTolerance(p.RefundAmount, remaining, PaymentOrderCurrency(p.Order)) {
 		return infraerrors.Conflict("REFUND_AMOUNT_EXCEEDS_REMAINING", "refund amount exceeds remaining refundable order amount")
 	}
 	return nil

@@ -346,3 +346,45 @@ func TestOpenAIQuotaAutoResetService_TimeoutRetryReusesRequestBody(t *testing.T)
 	require.Len(t, args, 2)
 	require.Equal(t, args[0], args[1], "超时重试必须复用相同 credit_id 与 redeem_request_id")
 }
+
+func TestAutoResetCreditRequiresExplicitBooleanOptIn(t *testing.T) {
+	now := time.Now().UTC()
+	expiresAt := now.Add(time.Hour).Format(time.RFC3339)
+	for _, enabled := range []any{nil, false, "true", "1", 1, float64(1), json.Number("1"), true} {
+		account := &Account{
+			ID: 501, Platform: PlatformOpenAI, Type: AccountTypeOAuth,
+			Status: StatusActive, Schedulable: true,
+			Extra: map[string]any{
+				OpenAIAutoResetCreditEnabledExtraKey:     enabled,
+				OpenAIAutoResetCredit5hThresholdExtraKey: 1.0,
+				OpenAIAutoResetCredit7dThresholdExtraKey: 1.0,
+				"codex_5h_used_percent":                  100.0,
+				"codex_usage_updated_at":                 now.Format(time.RFC3339),
+				"codex_5h_reset_at":                      now.Add(time.Hour).Format(time.RFC3339),
+			},
+		}
+		repo := &autoResetTestAccountRepo{account: account}
+		quota := &autoResetTestQuota{
+			usage: &OpenAIQuotaUsage{
+				FetchedAt: now.Unix(),
+				RateLimit: &OpenAIRateLimit{
+					PrimaryWindow: &OpenAIRateLimitWindow{UsedPercent: 100, LimitWindowSeconds: 5 * 60 * 60, ResetAfterSeconds: 3600, ResetAt: now.Add(time.Hour).Unix()},
+				},
+				RateLimitResetCredits: &OpenAIRateLimitResetCredits{
+					AvailableCount: 1,
+					Credits:        []OpenAIRateLimitResetCreditDetail{{ExpiresAt: expiresAt}},
+				},
+				autoResetCandidates: []openAIAutoResetCreditCandidate{{ID: "credit", ExpiresAt: expiresAt}},
+			},
+		}
+		cfg := DefaultIdempotencyConfig()
+		cfg.ObserveOnly = false
+		svc := NewOpenAIQuotaAutoResetService(repo, quota, autoResetTestRecoverer{}, NewIdempotencyCoordinator(newInMemoryIdempotencyRepo(), cfg), nil, nil, nil)
+		require.NoError(t, svc.evaluateAccount(t.Context(), 501))
+		if enabled == true {
+			require.EqualValues(t, 1, quota.resetCalls.Load())
+		} else {
+			require.Zero(t, quota.resetCalls.Load(), "UI shows auto-reset off for %T(%v)", enabled, enabled)
+		}
+	}
+}

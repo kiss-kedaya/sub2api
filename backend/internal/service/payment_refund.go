@@ -1121,8 +1121,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	if err != nil {
 		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect balance clawback history").WithCause(err)
 	}
-	tol := paymentAmountToleranceForCurrency(currency)
-	if requestedAmount-remainingRefundable > tol {
+	if paymentAmountExceedsByMoreThanTolerance(requestedAmount, remainingRefundable, currency) {
 		return nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDS_REMAINING", "refund request amount exceeds remaining refundable order amount")
 	}
 	if requestedAmount > remainingRefundable {
@@ -1353,9 +1352,8 @@ func (s *PaymentService) RejectRefundRequest(ctx context.Context, oid int64, rea
 	}
 	currency := PaymentOrderCurrency(o)
 	priorRefunded := roundOrderAmountForCurrency(rawPrior, currency)
-	tol := paymentAmountToleranceForCurrency(currency)
 	restoredStatus := OrderStatusCompleted
-	if o.Amount > 0 && priorRefunded >= o.Amount-tol {
+	if o.Amount > 0 && !paymentAmountExceedsByMoreThanTolerance(o.Amount, priorRefunded, currency) {
 		restoredStatus = OrderStatusRefunded
 	} else if priorRefunded > 1e-6 {
 		restoredStatus = OrderStatusPartiallyRefunded

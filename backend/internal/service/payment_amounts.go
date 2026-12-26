@@ -51,11 +51,17 @@ func calculateCreditedBalance(paymentAmount, multiplier float64) float64 {
 }
 
 func calculateGatewayRefundAmount(orderAmount, payAmount, refundAmount float64, currency string) float64 {
-	if orderAmount <= 0 || payAmount <= 0 || refundAmount <= 0 {
+	if math.IsNaN(orderAmount) || math.IsInf(orderAmount, 0) ||
+		math.IsNaN(payAmount) || math.IsInf(payAmount, 0) ||
+		math.IsNaN(refundAmount) || math.IsInf(refundAmount, 0) ||
+		orderAmount <= 0 || payAmount <= 0 || refundAmount <= 0 {
 		return 0
 	}
 	fractionDigits := int32(payment.CurrencyMaxFractionDigits(currency))
-	if math.Abs(refundAmount-orderAmount) <= paymentAmountToleranceForCurrency(currency) {
+	// Only snap to 100% payAmount when refundAmount covers the full order amount
+	// (allowing sub-cent float noise). Never snap a deliberate partial refund
+	// like 19.99 on a 20.00 order to a full gateway refund.
+	if refundAmount >= orderAmount-1e-9 {
 		return decimal.NewFromFloat(payAmount).Round(fractionDigits).InexactFloat64()
 	}
 	return decimal.NewFromFloat(payAmount).
