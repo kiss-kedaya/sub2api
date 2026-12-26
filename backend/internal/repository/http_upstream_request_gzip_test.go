@@ -1416,7 +1416,8 @@ func TestHTTPUpstreamRequestGzipAuto_415FallbackNegativeCacheAndSame415NoFalseNe
 func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative(t *testing.T) {
 	rawPayload := buildLargePromptJSON(300)
 
-	t.Run("ordinary_business_400_marks_supported_without_plaintext_replay", func(t *testing.T) {
+	t.Run("ordinary_business_400_during_probe_verifies_plaintext_then_skips_replay_once_supported", func(t *testing.T) {
+		var mode atomic.Int32 // 0 = business 400, 1 = 200 OK
 		var gzipHits, plainHits atomic.Int32
 		business400 := `{"error":{"type":"invalid_request_error","message":"This model's maximum context length is 128000 tokens."}}`
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1424,6 +1425,11 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 				gzipHits.Add(1)
 			} else {
 				plainHits.Add(1)
+			}
+			if mode.Load() == 1 {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"ok":true}`))
+				return
 			}
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = w.Write([]byte(business400))
@@ -1440,7 +1446,9 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 		}).(*httpUpstreamService)
 		require.True(t, ok)
 
-		// Probe gets ordinary business 400 -> no plaintext replay, lossless body, origin marked supported.
+		// Request 1 (probe): ordinary business 400 replays plaintext once to verify it is not a
+		// silent gzip parse rejection, preserves body losslessly, and leaves cache uncached (neither
+		// falsely Supported nor falsely Unsupported).
 		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
 		req1.Header.Set("Content-Type", "application/json")
 		resp1, err := svc.Do(req1, "", 1, 1)
@@ -1451,14 +1459,39 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 		require.Equal(t, http.StatusBadRequest, resp1.StatusCode)
 		require.Equal(t, business400, string(got1))
 		require.Equal(t, int32(1), gzipHits.Load())
-		require.Equal(t, int32(0), plainHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+		require.Nil(t, svc.getRequestGzipState().cacheSnap.Load())
 
-		// Verify origin is cached as supported.
-		originKey, _, hasOrigin := normalizeUpstreamGzipOrigin(req1.URL)
+		// Request 2 (200 OK): confirms gzip support and caches Supported.
+		mode.Store(1)
+		req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+		req2.Header.Set("Content-Type", "application/json")
+		resp2, err := svc.Do(req2, "", 1, 1)
+		require.NoError(t, err)
+		_ = resp2.Body.Close()
+		require.Equal(t, http.StatusOK, resp2.StatusCode)
+		require.Equal(t, int32(2), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+
+		originKey, _, hasOrigin := normalizeUpstreamGzipOrigin(req2.URL)
 		require.True(t, hasOrigin)
 		snap := svc.getRequestGzipState().cacheSnap.Load()
 		require.NotNil(t, snap)
 		require.Equal(t, upstreamGzipOriginSupported, (*snap)[originKey].status)
+
+		// Request 3 (already Supported): ordinary business 400 does NOT replay plaintext.
+		mode.Store(0)
+		req3, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/messages", bytes.NewReader(rawPayload))
+		req3.Header.Set("Content-Type", "application/json")
+		resp3, err := svc.Do(req3, "", 1, 1)
+		require.NoError(t, err)
+		got3, err := io.ReadAll(resp3.Body)
+		require.NoError(t, err)
+		_ = resp3.Body.Close()
+		require.Equal(t, http.StatusBadRequest, resp3.StatusCode)
+		require.Equal(t, business400, string(got3))
+		require.Equal(t, int32(3), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
 	})
 
 	t.Run("identical_business_400_on_plaintext_does_not_mark_unsupported", func(t *testing.T) {
@@ -1990,6 +2023,106 @@ func TestHTTPUpstreamRequestGzipAuto_400And422ClassificationAndAntiFalseNegative
 			},
 			nil,
 		))
+	})
+
+	t.Run("arbitrary_unknown_vendor_400_on_probe_recovers_on_plaintext_and_caches_unsupported", func(t *testing.T) {
+		var gzipHits, plainHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				// Arbitrary vendor error NOT in any phrase list.
+				_, _ = w.Write([]byte(`{"code":400,"msg":"自定义参数校验失败"}`))
+				return
+			}
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"resp_plain_ok"}`))
+		}))
+		defer srv.Close()
+
+		svc, ok := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipAuto:     true,
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		}).(*httpUpstreamService)
+		require.True(t, ok)
+
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		got1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, http.StatusOK, resp1.StatusCode)
+		require.Equal(t, `{"id":"resp_plain_ok"}`, string(got1))
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+
+		originKey, _, hasOrigin := normalizeUpstreamGzipOrigin(req1.URL)
+		require.True(t, hasOrigin)
+		snap := svc.getRequestGzipState().cacheSnap.Load()
+		require.NotNil(t, snap)
+		require.Equal(t, upstreamGzipOriginUnsupported, (*snap)[originKey].status)
+
+		// Next request skips gzip directly.
+		req2, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader(rawPayload))
+		req2.Header.Set("Content-Type", "application/json")
+		resp2, err := svc.Do(req2, "", 1, 1)
+		require.NoError(t, err)
+		_ = resp2.Body.Close()
+		require.Equal(t, http.StatusOK, resp2.StatusCode)
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(2), plainHits.Load())
+	})
+
+	t.Run("missing_model_400_on_gzip_recovers_and_does_not_false_negative_when_both_fail", func(t *testing.T) {
+		var gzipHits, plainHits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Content-Encoding") == "gzip" {
+				gzipHits.Add(1)
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":{"code":"missing_model","message":"model is required","type":"invalid_request_error"}}`))
+				return
+			}
+			plainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id":"resp_8token_ok"}`))
+		}))
+		defer srv.Close()
+
+		svc, ok := NewHTTPUpstream(&config.Config{
+			Gateway: config.GatewayConfig{
+				ConnectionPoolIsolation:     config.ConnectionPoolIsolationAccount,
+				UpstreamRequestGzipAuto:     true,
+				UpstreamRequestGzipMinBytes: 4096,
+			},
+			Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{AllowPrivateHosts: true}},
+		}).(*httpUpstreamService)
+		require.True(t, ok)
+
+		// Even if origin was previously marked Supported, missing_model still triggers plaintext recovery.
+		req1, _ := http.NewRequestWithContext(context.Background(), http.MethodPost, srv.URL+"/v1/responses", bytes.NewReader(rawPayload))
+		req1.Header.Set("Content-Type", "application/json")
+		originKey, _, hasOrigin := normalizeUpstreamGzipOrigin(req1.URL)
+		require.True(t, hasOrigin)
+		svc.getRequestGzipState().markSupported(originKey)
+
+		resp1, err := svc.Do(req1, "", 1, 1)
+		require.NoError(t, err)
+		got1, err := io.ReadAll(resp1.Body)
+		require.NoError(t, err)
+		_ = resp1.Body.Close()
+		require.Equal(t, http.StatusOK, resp1.StatusCode)
+		require.Equal(t, `{"id":"resp_8token_ok"}`, string(got1))
+		require.Equal(t, int32(1), gzipHits.Load())
+		require.Equal(t, int32(1), plainHits.Load())
+		snap := svc.getRequestGzipState().cacheSnap.Load()
+		require.Equal(t, upstreamGzipOriginUnsupported, (*snap)[originKey].status)
 	})
 
 	t.Run("inconclusive_401_429_502_releases_probe_without_marking_supported", func(t *testing.T) {
