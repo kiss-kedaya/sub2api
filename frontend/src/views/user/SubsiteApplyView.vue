@@ -170,12 +170,22 @@
                       : t('subsiteApply.qualification.balance_fee')
                   }}
                 </UBadge>
-                <span class="text-sm font-semibold tabular-nums text-highlighted">
-                  {{
-                    status.application.fee_amount > 0
-                      ? t('subsiteApply.pending.feePaid', { fee: formatSubsiteUsd(status.application.fee_amount) })
-                      : t('subsiteApply.pending.feeWaived')
-                  }}
+                <span class="inline-flex items-center gap-1 text-sm font-semibold tabular-nums text-highlighted">
+                  <span>
+                    {{
+                      status.application.fee_amount > 0
+                        ? t('subsiteApply.pending.feePaid', { fee: formatSubsiteUsd(status.application.fee_amount) })
+                        : t('subsiteApply.pending.feeWaived')
+                    }}
+                  </span>
+                  <HelpTooltip
+                    v-if="status.application.fee_amount > 0"
+                    trigger="auto"
+                    side="bottom"
+                    width-class="w-72"
+                    :content="t('subsiteApply.pending.refundGuarantee', { fee: formatSubsiteUsd(status.application.fee_amount) })"
+                    :aria-label="t('subsiteApply.pending.qualificationLabel')"
+                  />
                 </span>
               </div>
             </div>
@@ -187,14 +197,6 @@
               {{ status.application.apply_reason }}
             </p>
           </div>
-
-          <UAlert
-            v-if="status.application.fee_amount > 0"
-            color="primary"
-            variant="subtle"
-            icon="i-kubai-shield-check"
-            :title="t('subsiteApply.pending.refundGuarantee', { fee: formatSubsiteUsd(status.application.fee_amount) })"
-          />
         </div>
 
         <!-- Prior Rejected / Closed Notice + Eligible Application Form -->

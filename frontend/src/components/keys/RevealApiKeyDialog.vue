@@ -81,10 +81,12 @@
             />
             <p
               v-if="factorUnavailable"
-              class="rounded-xl border border-warning/30 bg-warning/10 p-3 text-xs leading-5 text-warning"
+              class="flex items-start gap-1.5 text-xs leading-5 text-warning"
+              role="status"
               data-test="api-key-reveal-factor-unavailable"
             >
-              {{ t('keys.reveal.factorUnavailable', { factor: factorLabel(apiKey?.seal_auth_factor || '') }) }}
+              <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              <span>{{ t('keys.reveal.factorUnavailable', { factor: factorLabel(apiKey?.seal_auth_factor || '') }) }}</span>
             </p>
           </template>
 

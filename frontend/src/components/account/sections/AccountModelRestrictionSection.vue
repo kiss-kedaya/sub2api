@@ -10,14 +10,9 @@
       />
     </label>
 
-    <UAlert
-      v-if="disabledByPassthrough"
-      color="warning"
-      variant="subtle"
-      icon="i-kubai-triangle-alert"
-      :description="t('admin.accounts.openai.modelRestrictionDisabledByPassthrough')"
-      class="mb-3"
-    />
+    <p v-if="disabledByPassthrough" class="mb-3 text-xs text-muted">
+      {{ t('admin.accounts.openai.modelRestrictionDisabledByPassthrough') }}
+    </p>
 
     <template v-else>
       <!-- Mode Toggle (hidden for mapping-only platforms like Antigravity) -->

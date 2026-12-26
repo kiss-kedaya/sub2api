@@ -772,19 +772,25 @@
                 <!-- Smart Apex / Root Domain Tip with 1-click subdomain suggestion -->
                 <div
                   v-else-if="inputIsApexDomain && inputSuggestedSubdomain"
-                  class="flex flex-col gap-2 rounded-xl border border-warning/35 bg-warning/[0.07] px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                  class="flex flex-col gap-2 rounded-xl border border-default bg-elevated/40 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
                   data-testid="domain-apex-input-hint"
                 >
-                  <div class="flex items-start gap-2">
-                    <UIcon name="i-kubai-lightbulb" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-                    <span class="leading-relaxed text-default">
-                      {{ t('subsiteAdmin.domains.apexInputNotice', { suggested: inputSuggestedSubdomain }) }}
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-medium text-highlighted">
+                      {{ t('subsiteAdmin.domains.troubleshoot.apexWarningTitle') }}
                     </span>
+                    <HelpTooltip
+                      trigger="auto"
+                      side="bottom"
+                      width-class="w-72"
+                      :content="t('subsiteAdmin.domains.apexInputNotice', { suggested: inputSuggestedSubdomain })"
+                      :aria-label="t('subsiteAdmin.domains.troubleshoot.apexWarningTitle')"
+                    />
                   </div>
                   <UButton
                     type="button"
                     size="xs"
-                    color="warning"
+                    color="primary"
                     variant="soft"
                     class="w-full shrink-0 justify-center sm:w-auto"
                     :label="t('subsiteAdmin.domains.useSuggestedSubdomain', { suggested: inputSuggestedSubdomain })"
@@ -1020,23 +1026,29 @@
               <!-- Proactive Apex Domain Tip on Step 2 (shown before failure; hidden once troubleshoot card already renders it) -->
               <div
                 v-if="isSubsiteApexDomain(activeWizardDomain.domain) && !verifyFailureMessages[activeWizardDomain.id]"
-                class="flex flex-col gap-2 rounded-xl border border-warning/35 bg-warning/[0.07] p-3 text-xs sm:flex-row sm:items-center sm:justify-between dark:bg-warning/[0.12]"
+                class="flex flex-col gap-2 rounded-xl border border-default bg-elevated/40 px-3 py-2 text-xs sm:flex-row sm:items-center sm:justify-between"
                 data-testid="wizard-step2-apex-tip"
               >
-                <div class="flex items-start gap-2">
-                  <UIcon name="i-kubai-lightbulb" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-                  <span class="leading-relaxed text-default">
-                    {{
+                <div class="flex items-center gap-1.5">
+                  <span class="font-medium text-highlighted">
+                    {{ t('subsiteAdmin.domains.troubleshoot.apexWarningTitle') }}
+                  </span>
+                  <HelpTooltip
+                    trigger="auto"
+                    side="bottom"
+                    width-class="w-72"
+                    :content="
                       t('subsiteAdmin.domains.apexInputNotice', {
                         suggested: suggestSubsiteSubdomain(activeWizardDomain.domain, 'api'),
                       })
-                    }}
-                  </span>
+                    "
+                    :aria-label="t('subsiteAdmin.domains.troubleshoot.apexWarningTitle')"
+                  />
                 </div>
                 <UButton
                   v-if="suggestSubsiteSubdomain(activeWizardDomain.domain, 'api')"
                   size="xs"
-                  color="warning"
+                  color="primary"
                   variant="soft"
                   icon="i-kubai-sparkles"
                   class="w-full shrink-0 justify-center sm:w-auto"
@@ -1193,20 +1205,24 @@
 
               <!-- State B: Pending First-Visit Cert Issuance -> Compact 2-Step Activation Guide -->
               <template v-else-if="activeWizardDomain.cert_status !== 'active'">
-                <UAlert
-                  color="primary"
-                  variant="subtle"
-                  icon="i-kubai-globe"
-                  :title="t('subsiteAdmin.domains.httpsPendingDesc')"
+                <div
+                  class="flex items-center gap-2 text-sm font-medium text-highlighted"
                   data-testid="wizard-step3-status-alert"
                 >
-                  <template #description>
-                    <ol class="mt-1 space-y-1 text-xs leading-relaxed">
+                  <UIcon name="i-kubai-globe" class="size-4 shrink-0 text-primary" aria-hidden="true" />
+                  <span>{{ t('subsiteAdmin.domains.httpsPendingDesc') }}</span>
+                  <HelpTooltip
+                    trigger="auto"
+                    side="bottom"
+                    width-class="w-72"
+                    :aria-label="t('subsiteAdmin.domains.httpsPendingDesc')"
+                  >
+                    <ol class="space-y-1 text-xs leading-relaxed">
                       <li>1. {{ t('subsiteAdmin.domains.httpsGuide.step1') }}</li>
                       <li>2. {{ t('subsiteAdmin.domains.httpsGuide.step2') }}</li>
                     </ol>
-                  </template>
-                </UAlert>
+                  </HelpTooltip>
+                </div>
 
                 <div class="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center sm:justify-between">
                   <div class="grid grid-cols-2 gap-2 sm:order-2 sm:flex sm:items-center">
@@ -1245,13 +1261,13 @@
 
               <!-- State C: HTTPS Live -> Celebratory Confirmation + Next Steps -->
               <template v-else>
-                <UAlert
-                  color="success"
-                  variant="subtle"
-                  icon="i-kubai-shield-check"
-                  :title="t('subsiteAdmin.domains.httpsLiveDesc')"
+                <div
+                  class="flex items-center gap-2 text-sm font-medium text-success"
                   data-testid="wizard-step3-status-alert"
-                />
+                >
+                  <UIcon name="i-kubai-shield-check" class="size-4 shrink-0" aria-hidden="true" />
+                  <span>{{ t('subsiteAdmin.domains.httpsLiveDesc') }}</span>
+                </div>
 
                 <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <a
@@ -3772,14 +3788,6 @@
       @close="editingGroup = null"
     >
       <form v-if="editingGroup" id="subsite-group-form" class="space-y-3" @submit.prevent="handleSaveGroup">
-        <UAlert
-          v-if="groupForm.enabled && (!isGroupConfigured(editingGroup) || (parsedGroupRateMultiplier !== null && parsedGroupRateMultiplier <= editingGroup.floor_rate_multiplier + 1e-9))"
-          color="warning"
-          variant="subtle"
-          icon="i-kubai-triangle-alert"
-          :description="t('subsiteAdmin.pricing.unconfiguredModalHint')"
-          data-testid="edit-group-unconfigured-hint"
-        />
         <UFormField
           :label="t('subsiteAdmin.pricing.enabledLabel')"
           class="flex items-center justify-between gap-3 rounded-lg border border-default bg-muted/30 px-3.5 py-2.5"
@@ -3916,6 +3924,13 @@
           </p>
           <p v-else-if="parsedGroupRateMultiplier !== null && parsedGroupRateMultiplier < editingGroup.floor_rate_multiplier - 1e-9" class="mt-1.5 text-xs text-warning">
             {{ t('subsiteAdmin.pricing.belowFloorWarning', { delta: (editingGroup.floor_rate_multiplier - parsedGroupRateMultiplier).toFixed(4) }) }}
+          </p>
+          <p
+            v-else-if="groupForm.enabled && (!isGroupConfigured(editingGroup) || (parsedGroupRateMultiplier !== null && parsedGroupRateMultiplier <= editingGroup.floor_rate_multiplier + 1e-9))"
+            class="mt-1.5 text-xs text-warning"
+            data-testid="edit-group-unconfigured-hint"
+          >
+            {{ t('subsiteAdmin.pricing.unconfiguredModalHint') }}
           </p>
           <p v-else-if="parsedGroupRateMultiplier !== null" class="amount amount-positive mt-1.5 text-xs">
             {{
@@ -4536,7 +4551,7 @@
         </div>
 
         <!-- Section 3: 2FA-Gated High-Sensitivity Controls -->
-        <div class="space-y-3 rounded-lg border border-warning/40 bg-warning/5 p-3.5">
+        <div class="space-y-3 rounded-lg border border-default bg-elevated/30 p-3.5">
           <div class="flex items-center gap-2">
             <UIcon name="i-kubai-shield-alert" class="size-4.5 shrink-0 text-warning" />
             <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.users.highRiskSection') }}</h3>

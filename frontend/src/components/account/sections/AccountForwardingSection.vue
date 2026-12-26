@@ -127,13 +127,13 @@
             >
               <span class="font-medium">{{ t(openAIResponsesStatusKey) }}</span>
             </div>
-            <div
+            <p
               v-else-if="!openAITextGenerationCapabilityEnabled"
-              class="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning"
+              class="text-xs text-muted"
               data-testid="openai-responses-mode-not-applicable"
             >
               {{ t('admin.accounts.openai.responsesModeTextDisabledHint') }}
-            </div>
+            </p>
             <div>
               <label class="mb-2 block text-sm font-medium text-default">
                 {{ t('admin.accounts.openai.endpointCapabilities') }}

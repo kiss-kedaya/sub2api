@@ -3,7 +3,19 @@
     <div class="signal-account-page mx-auto max-w-3xl space-y-4 sm:space-y-6">
       <UserPageHeader flush :title="t('redeem.title')">
         <template v-if="hasRouter" #actions>
-          <UButton to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">{{ t('billing.rechargeChannels.viewBilling') }}</UButton>
+          <div class="flex flex-wrap items-center gap-2">
+            <UButton
+              v-if="showTeamBillingNote"
+              :to="teamBillingTarget"
+              color="neutral"
+              variant="ghost"
+              icon="i-kubai-users-round"
+              data-test="redeem-team-billing-hint"
+            >
+              {{ t('teams.adapters.goToTeamBilling') }}
+            </UButton>
+            <UButton to="/billing" color="neutral" variant="outline" icon="i-kubai-receipt">{{ t('billing.rechargeChannels.viewBilling') }}</UButton>
+          </div>
         </template>
       </UserPageHeader>
 
@@ -30,7 +42,18 @@
           </p>
         </div>
         <div v-if="showSubsiteBonusCard" class="min-w-0 px-3 py-3 sm:px-6 sm:py-4" data-testid="redeem-subsite-bonus-balance">
-          <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.bonusBalance') }}</p>
+          <div class="flex items-center gap-1">
+            <p class="truncate text-xs text-muted sm:text-sm">{{ t('redeem.bonusBalance') }}</p>
+            <span data-testid="redeem-subsite-bonus-banner" class="inline-flex shrink-0">
+              <HelpTooltip
+                trigger="auto"
+                side="bottom"
+                width-class="w-72"
+                :content="t('redeem.bonusIsolationBanner')"
+                :aria-label="t('redeem.bonusBalance')"
+              />
+            </span>
+          </div>
           <p class="mt-0.5 break-words text-base font-semibold tabular-nums text-emerald-600 sm:mt-1 sm:text-2xl dark:text-emerald-400">
             ${{ Number(user?.bonus_balance ?? user?.subsite_bonus_balance ?? 0).toFixed(2) }}
           </p>
@@ -41,27 +64,6 @@
             {{ user?.concurrency || 0 }} <span class="text-[11px] font-normal text-muted sm:text-xs">{{ t('redeem.requests') }}</span>
           </p>
         </div>
-      </div>
-      <UAlert
-        v-if="showSubsiteBonusCard"
-        color="info"
-        variant="subtle"
-        icon="i-kubai-gift"
-        :description="t('redeem.bonusIsolationBanner')"
-        data-testid="redeem-subsite-bonus-banner"
-      />
-      <div
-        v-if="showTeamBillingNote"
-        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default bg-elevated/40 px-3.5 py-2 text-xs text-muted"
-        data-test="redeem-team-billing-hint"
-      >
-        <span class="inline-flex items-center gap-2">
-          <UIcon name="i-kubai-users-round" class="size-4 shrink-0 text-primary" aria-hidden="true" />
-          {{ t('teams.adapters.fundTeamHint') }}
-        </span>
-        <UButton :to="teamBillingTarget" size="xs" color="primary" variant="link" trailing-icon="i-kubai-arrow-right">
-          {{ t('teams.adapters.goToTeamBilling') }}
-        </UButton>
       </div>
 
       <!-- 负余额不是系统乱扣：临时入账被链上回滚 + 已消费才会为负，必须说清楚。

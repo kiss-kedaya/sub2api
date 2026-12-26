@@ -127,14 +127,13 @@ defineExpose({ resetPrefix })
       </UBadge>
     </div>
 
-    <UAlert
+    <p
       v-if="quotaReached"
-      color="info"
-      variant="subtle"
-      icon="i-kubai-info"
-      :title="t('subsiteAdmin.domains.wildcard.quotaReached', { used: usedCount, max: maxPerSubsite })"
+      class="text-xs text-muted"
       data-testid="wildcard-quota-reached-alert"
-    />
+    >
+      {{ t('subsiteAdmin.domains.wildcard.quotaReached', { used: usedCount, max: maxPerSubsite }) }}
+    </p>
 
     <form v-else class="space-y-3" @submit.prevent="handleSubmit">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] sm:items-end">

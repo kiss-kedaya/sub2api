@@ -8,21 +8,19 @@
     @close="emit('close')"
   >
     <div class="space-y-4">
-      <!-- No Group Assigned Warning -->
-      <div v-if="!platform" class="flex items-start gap-3 rounded-lg border border-warning/30 bg-warning/10 p-4">
-        <svg class="mt-0.5 h-5 w-5 shrink-0 text-warning" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5">
-          <path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-        </svg>
+      <!-- No Group Assigned State -->
+      <div v-if="!platform" class="flex items-start gap-3 rounded-xl border border-default bg-elevated/40 p-4">
+        <UIcon name="i-kubai-layers" class="mt-0.5 size-5 shrink-0 text-muted" aria-hidden="true" />
         <div>
           <p class="text-sm font-medium text-highlighted">
             {{ t('keys.useKeyModal.noGroupTitle') }}
           </p>
-          <p class="mt-1 text-sm text-toned">
+          <p class="mt-1 text-xs text-muted">
             {{ t('keys.useKeyModal.noGroupDescription') }}
           </p>
           <UButton
             class="mt-3"
-            color="warning"
+            color="primary"
             variant="soft"
             size="sm"
             :label="t('keys.useKeyModal.assignGroup')"
@@ -121,14 +119,13 @@
               {{ t('keys.useKeyModal.openai.authModeApiKey') }}
             </button>
           </div>
-          <div
+          <p
             v-if="codexAuthMode === 'api-key'"
             data-testid="codex-api-key-restart-notice"
-            class="mt-3 flex items-start gap-2 rounded-r-md border-l-2 border-warning bg-warning/10 px-3 py-2 text-xs leading-5 text-toned"
+            class="mt-2 text-xs leading-5 text-muted"
           >
-            <Icon name="exclamationCircle" size="sm" class="mt-0.5 shrink-0 text-warning" />
-            <p>{{ t('keys.useKeyModal.openai.authModeApiKeyRestartNotice') }}</p>
-          </div>
+            {{ t('keys.useKeyModal.openai.authModeApiKeyRestartNotice') }}
+          </p>
         </div>
 
         <!-- Gemini CLI Model Picker (when key's supported models are known) -->

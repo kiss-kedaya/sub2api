@@ -129,7 +129,10 @@ describe('SharedDepositCheckout', () => {
 
     expect(wrapper.get('[data-testid="shared-pay-exact-amount"]').text()).toContain('50')
     expect(wrapper.get('[data-testid="shared-pay-decimal-tail"]').text().trim()).toBe('02')
-    expect(wrapper.get('[data-testid="shared-pay-warnings"]').findAll('li')).toHaveLength(4)
+    const warningsHelpTrigger = wrapper.get('[data-testid="shared-pay-warnings"] button')
+    await warningsHelpTrigger.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="shared-pay-warnings"]').findAll('ol li')).toHaveLength(4)
 
     await wrapper.get('[data-testid="shared-pay-copy-amount"]').trigger('click')
     expect(mocks.copyToClipboard).toHaveBeenCalledWith('50.02')

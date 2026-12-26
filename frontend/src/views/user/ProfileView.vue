@@ -60,16 +60,16 @@
 
         <ProfilePersonalApiKeyCard v-if="personalApiKeyEnabled" />
 
-        <UAlert
+        <div
           v-if="contactInfo"
-          color="neutral"
-          variant="outline"
-          icon="i-kubai-message-circle"
-          class="shadow-xs dark:shadow-none"
-          :title="t('common.contactSupport')"
-          :description="contactInfo"
-          :ui="{ description: 'font-medium wrap-anywhere' }"
-        />
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-default px-5 py-3.5 text-sm shadow-xs ring ring-default dark:shadow-none"
+        >
+          <span class="inline-flex items-center gap-2 font-medium text-muted">
+            <UIcon name="i-kubai-message-circle" class="size-4 shrink-0" aria-hidden="true" />
+            {{ t('common.contactSupport') }}
+          </span>
+          <span class="font-medium text-highlighted wrap-anywhere">{{ contactInfo }}</span>
+        </div>
       </div>
 
       <!-- Tab: Sign-In Methods & Bindings -->
