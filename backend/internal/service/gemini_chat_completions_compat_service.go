@@ -107,6 +107,8 @@ func (s *GeminiMessagesCompatService) forwardClaudeBodyAsChatCompletions(
 		useUpstreamStream = true
 	}
 
+	SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
+
 	buildReq, requestIDHeader := s.buildGeminiChatCompletionsUpstreamRequestFunc(
 		account,
 		mappedModel,
@@ -617,7 +619,15 @@ func geminiResponseToChatCompletions(
 		return nil, nil, err
 	}
 	responsesResp := apicompat.AnthropicToResponsesResponse(&anthropicResp)
-	return apicompat.ResponsesToChatCompletions(responsesResp, originalModel), usage, nil
+	chatResp := apicompat.ResponsesToChatCompletions(responsesResp, originalModel)
+	if chatResp != nil {
+		chatResp.ID = generateOpenAIChatCmplID()
+	}
+	return chatResp, usage, nil
+}
+
+func generateOpenAIChatCmplID() string {
+	return "chatcmpl-" + randomHex(12)
 }
 
 func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFromGemini(
@@ -735,7 +745,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		}, wrapStreamOutputHoldTopUpFailure(topUpErr)
 	}
 
-	messageID := generateAnthropicMsgID()
+	messageID := generateOpenAIChatCmplID()
 	if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
 		Type: "message_start",
 		Message: &apicompat.AnthropicResponse{
@@ -756,6 +766,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	openBlockIndex := -1
 	openBlockType := ""
 	var seenText geminiTextDelta
+	var seenThought geminiTextDelta
 	openToolIndex := -1
 	openToolName := ""
 	var seenToolJSON geminiTextDelta
@@ -839,6 +850,61 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		}
 
 		for _, part := range extractGeminiParts(geminiResp) {
+			if thoughtText, isThought := geminiPartThoughtText(part); isThought {
+				if isGeminiThoughtPart(part) {
+					if thoughtText != "" {
+						delta := seenThought.next(thoughtText)
+						if delta != "" {
+							if openToolIndex >= 0 {
+								if closeOpenTool() {
+									return disconnectedResult(), nil, true
+								}
+							}
+							meter.addText(delta)
+							if openBlockType != "thinking" {
+								if closeOpenBlock() {
+									return disconnectedResult(), nil, true
+								}
+								idx := nextBlockIndex
+								nextBlockIndex++
+								openBlockIndex = idx
+								openBlockType = "thinking"
+								if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+									Type:  "content_block_start",
+									Index: &idx,
+									ContentBlock: &apicompat.AnthropicContentBlock{
+										Type:     "thinking",
+										Thinking: "",
+									},
+								}) {
+									return disconnectedResult(), nil, true
+								}
+							}
+							if emitAnthropicEvent(&apicompat.AnthropicStreamEvent{
+								Type: "content_block_delta",
+								Delta: &apicompat.AnthropicDelta{
+									Type:     "thinking_delta",
+									Thinking: delta,
+								},
+							}) {
+								return disconnectedResult(), nil, true
+							}
+							if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
+								res, abortErr := balanceAbortResult(topUpErr)
+								return res, abortErr, true
+							}
+						}
+					}
+					continue
+				}
+				meter.addText(thoughtText)
+				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
+					res, abortErr := balanceAbortResult(topUpErr)
+					return res, abortErr, true
+				}
+				continue
+			}
+
 			if text, ok := part["text"].(string); ok && text != "" {
 				if openToolIndex >= 0 {
 					if closeOpenTool() {
@@ -879,15 +945,6 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 					return disconnectedResult(), nil, true
 				}
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
-					res, abortErr := balanceAbortResult(topUpErr)
-					return res, abortErr, true
-				}
-				continue
-			}
-
-			if thoughtText, ok := part["thought"].(string); ok && thoughtText != "" {
-				meter.addText(thoughtText)
-				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
 					res, abortErr := balanceAbortResult(topUpErr)
 					return res, abortErr, true
 				}

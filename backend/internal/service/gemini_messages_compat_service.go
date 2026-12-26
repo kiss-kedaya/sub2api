@@ -2841,6 +2841,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithIntervals(
 	openBlockIndex := -1
 	openBlockType := ""
 	var seenText geminiTextDelta
+	var seenThought geminiTextDelta
 	openToolIndex := -1
 	openToolID := ""
 	openToolName := ""
@@ -2932,6 +2933,82 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithIntervals(
 
 		parts := extractGeminiParts(geminiResp)
 		for _, part := range parts {
+			if thoughtText, isThought := geminiPartThoughtText(part); isThought {
+				if isGeminiThoughtPart(part) {
+					if thoughtText != "" {
+						delta := seenThought.next(thoughtText)
+						if delta != "" {
+							if openToolIndex >= 0 {
+								writeSSE(c.Writer, "content_block_stop", map[string]any{
+									"type":  "content_block_stop",
+									"index": openToolIndex,
+								})
+								openToolIndex = -1
+								openToolName = ""
+								seenToolJSON.reset()
+							}
+							meter.addText(delta)
+							if openBlockType != "thinking" {
+								if openBlockIndex >= 0 {
+									writeSSE(c.Writer, "content_block_stop", map[string]any{
+										"type":  "content_block_stop",
+										"index": openBlockIndex,
+									})
+								}
+								openBlockType = "thinking"
+								openBlockIndex = nextBlockIndex
+								nextBlockIndex++
+								writeSSE(c.Writer, "content_block_start", map[string]any{
+									"type":  "content_block_start",
+									"index": openBlockIndex,
+									"content_block": map[string]any{
+										"type":     "thinking",
+										"thinking": "",
+									},
+								})
+							}
+							if firstTokenMs == nil {
+								ms := int(time.Since(startTime).Milliseconds())
+								firstTokenMs = &ms
+							}
+							writeSSE(c.Writer, "content_block_delta", map[string]any{
+								"type":  "content_block_delta",
+								"index": openBlockIndex,
+								"delta": map[string]any{
+									"type":     "thinking_delta",
+									"thinking": delta,
+								},
+							})
+							flusher.Flush()
+							lastDownstreamWriteAt = time.Now()
+							if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
+								res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
+								return res, abortErr, true
+							}
+						}
+					}
+					if sig, ok := part["thoughtSignature"].(string); ok && sig != "" && openBlockType == "thinking" && openBlockIndex >= 0 {
+						writeSSE(c.Writer, "content_block_delta", map[string]any{
+							"type":  "content_block_delta",
+							"index": openBlockIndex,
+							"delta": map[string]any{
+								"type":      "signature_delta",
+								"signature": sig,
+							},
+						})
+						flusher.Flush()
+						lastDownstreamWriteAt = time.Now()
+					}
+					continue
+				}
+				meter.addText(thoughtText)
+				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
+					res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
+					return res, abortErr, true
+				}
+				continue
+			}
+
 			if text, ok := part["text"].(string); ok && text != "" {
 				// Close an open tool_use block before starting text, mirroring
 				// the functionCall branch (which closes open text blocks) and
@@ -2994,15 +3071,6 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithIntervals(
 				// 失败中止上游流并保留已交付输出估算，避免退回已交付内容费用。
 				// tracker 为 nil 时逐增量零开销。
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(delta)); topUpErr != nil {
-					res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
-					return res, abortErr, true
-				}
-				continue
-			}
-
-			if thoughtText, ok := part["thought"].(string); ok && thoughtText != "" {
-				meter.addText(thoughtText)
-				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(streamCtx, len(thoughtText)); topUpErr != nil {
 					res, abortErr := balanceAbortResult(unwrappedBytes, topUpErr)
 					return res, abortErr, true
 				}
@@ -3434,6 +3502,8 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 	var maxImages int
 	var tailMeta geminiCollectTailMeta
 	var collectedTextParts []string
+	var collectedThoughtParts []string
+	var collectedThoughtSignature string
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
 	sawFinishReason := false
@@ -3499,6 +3569,15 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 							lastWithPartsSeq = stats.dataEvents
 						}
 						for _, part := range parts {
+							if isGeminiThoughtPart(part) {
+								if text, ok := part["text"].(string); ok && text != "" {
+									collectedThoughtParts = append(collectedThoughtParts, text)
+								}
+								if sig, ok := part["thoughtSignature"].(string); ok && sig != "" {
+									collectedThoughtSignature = sig
+								}
+								continue
+							}
 							if text, ok := part["text"].(string); ok && text != "" {
 								collectedTextParts = append(collectedTextParts, text)
 							}
@@ -3516,7 +3595,7 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 			break
 		}
 	}
-	return mergeCollectedTextParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, maxImages > 0 && lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts), usage, stats, nil
+	return mergeCollectedGeminiParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, maxImages > 0 && lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts, collectedThoughtParts, collectedThoughtSignature), usage, stats, nil
 }
 
 type geminiCollectTailMeta struct {
@@ -3618,52 +3697,56 @@ func pickGeminiCollectResultWithTailMeta(last map[string]any, lastWithParts map[
 	return map[string]any{}
 }
 
-// mergeCollectedTextParts merges all collected text chunks into the final response.
-// This fixes the issue where non-streaming responses only returned the last chunk
-// instead of the complete aggregated text.
-func mergeCollectedTextParts(response map[string]any, textParts []string) map[string]any {
-	if len(textParts) == 0 {
+// mergeCollectedGeminiParts merges all collected text and thought chunks into
+// the final response, retaining any collected thoughtSignature on the thought part.
+func mergeCollectedGeminiParts(response map[string]any, textParts []string, thoughtParts []string, thoughtSignature string) map[string]any {
+	if len(textParts) == 0 && len(thoughtParts) == 0 {
 		return response
 	}
 
-	// Join all text parts
 	mergedText := strings.Join(textParts, "")
+	mergedThought := strings.Join(thoughtParts, "")
 
-	// Deep copy response
-	result := make(map[string]any)
+	// Shallow copy response / candidate / content so caller maps are not mutated.
+	result := make(map[string]any, len(response)+1)
 	for k, v := range response {
 		result[k] = v
 	}
 
-	// Get or create candidates
-	candidates, ok := result["candidates"].([]any)
-	if !ok || len(candidates) == 0 {
+	var candidates []any
+	if origCandidates, ok := result["candidates"].([]any); ok && len(origCandidates) > 0 {
+		candidates = make([]any, len(origCandidates))
+		copy(candidates, origCandidates)
+	} else {
 		candidates = []any{map[string]any{}}
 	}
 
-	// Get first candidate
-	candidate, ok := candidates[0].(map[string]any)
-	if !ok {
-		candidate = make(map[string]any)
-		candidates[0] = candidate
+	candidate := make(map[string]any)
+	if origCand, ok := candidates[0].(map[string]any); ok {
+		for k, v := range origCand {
+			candidate[k] = v
+		}
 	}
+	candidates[0] = candidate
 
-	// Get or create content
-	content, ok := candidate["content"].(map[string]any)
-	if !ok {
-		content = map[string]any{"role": "model"}
-		candidate["content"] = content
+	content := make(map[string]any)
+	if origContent, ok := candidate["content"].(map[string]any); ok {
+		for k, v := range origContent {
+			content[k] = v
+		}
+	} else {
+		content["role"] = "model"
 	}
+	candidate["content"] = content
 
-	// Get existing parts
 	existingParts, ok := content["parts"].([]any)
 	if !ok {
 		existingParts = []any{}
 	}
 
-	// Find and update first text part, or create new one
-	newParts := make([]any, 0, len(existingParts)+1)
-	textUpdated := false
+	newParts := make([]any, 0, len(existingParts)+2)
+	textUpdated := len(textParts) == 0
+	thoughtUpdated := len(thoughtParts) == 0
 
 	for _, p := range existingParts {
 		pm, ok := p.(map[string]any)
@@ -3671,9 +3754,25 @@ func mergeCollectedTextParts(response map[string]any, textParts []string) map[st
 			newParts = append(newParts, p)
 			continue
 		}
+		if isGeminiThoughtPart(pm) {
+			if _, hasText := pm["text"]; hasText && !thoughtUpdated {
+				newPart := make(map[string]any, len(pm)+1)
+				for k, v := range pm {
+					newPart[k] = v
+				}
+				newPart["text"] = mergedThought
+				if thoughtSignature != "" {
+					newPart["thoughtSignature"] = thoughtSignature
+				}
+				newParts = append(newParts, newPart)
+				thoughtUpdated = true
+			} else if _, hasText := pm["text"]; !hasText || len(thoughtParts) == 0 {
+				newParts = append(newParts, pm)
+			}
+			continue
+		}
 		if _, hasText := pm["text"]; hasText && !textUpdated {
-			// Replace with merged text
-			newPart := make(map[string]any)
+			newPart := make(map[string]any, len(pm))
 			for k, v := range pm {
 				newPart[k] = v
 			}
@@ -3687,6 +3786,13 @@ func mergeCollectedTextParts(response map[string]any, textParts []string) map[st
 
 	if !textUpdated {
 		newParts = append([]any{map[string]any{"text": mergedText}}, newParts...)
+	}
+	if !thoughtUpdated {
+		thoughtPart := map[string]any{"text": mergedThought, "thought": true}
+		if thoughtSignature != "" {
+			thoughtPart["thoughtSignature"] = thoughtSignature
+		}
+		newParts = append([]any{thoughtPart}, newParts...)
 	}
 
 	content["parts"] = newParts
@@ -4607,6 +4713,19 @@ func convertGeminiToClaudeMessage(geminiResp map[string]any, originalModel strin
 						if !ok {
 							continue
 						}
+						if isGeminiThoughtPart(pm) {
+							if text, ok := pm["text"].(string); ok && text != "" {
+								block := map[string]any{
+									"type":     "thinking",
+									"thinking": text,
+								}
+								if sig, ok := pm["thoughtSignature"].(string); ok && sig != "" {
+									block["signature"] = sig
+								}
+								contentBlocks = append(contentBlocks, block)
+							}
+							continue
+						}
 						if text, ok := pm["text"].(string); ok && text != "" {
 							contentBlocks = append(contentBlocks, map[string]any{
 								"type": "text",
@@ -4979,6 +5098,29 @@ func extractGeminiFinishReason(geminiResp map[string]any) string {
 	return ""
 }
 
+func isGeminiThoughtPart(part map[string]any) bool {
+	if part == nil {
+		return false
+	}
+	thought, ok := part["thought"].(bool)
+	return ok && thought
+}
+
+// geminiPartThoughtText extracts thought text from either Google's native
+// {"text":"...", "thought":true} format or legacy {"thought":"..."} relays.
+// The bool reports whether the part is a thought part (even with empty text)
+// so callers never leak thought parts into regular content text.
+func geminiPartThoughtText(part map[string]any) (string, bool) {
+	if isGeminiThoughtPart(part) {
+		text, _ := part["text"].(string)
+		return text, true
+	}
+	if thoughtText, ok := part["thought"].(string); ok && thoughtText != "" {
+		return thoughtText, true
+	}
+	return "", false
+}
+
 func extractGeminiParts(geminiResp map[string]any) []map[string]any {
 	if candidates, ok := geminiResp["candidates"].([]any); ok && len(candidates) > 0 {
 		if cand, ok := candidates[0].(map[string]any); ok {
@@ -5202,6 +5344,21 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							parts = append(parts, map[string]any{"text": text})
 						}
 					}
+				case "thinking":
+					thinking, _ := bm["thinking"].(string)
+					if strings.TrimSpace(thinking) == "" {
+						continue
+					}
+					part := map[string]any{
+						"text":    thinking,
+						"thought": true,
+					}
+					if sig, ok := bm["signature"].(string); ok {
+						if sig = strings.TrimSpace(sig); sig != "" {
+							part["thoughtSignature"] = sig
+						}
+					}
+					parts = append(parts, part)
 				case "tool_use":
 					id, _ := bm["id"].(string)
 					name, _ := bm["name"].(string)
