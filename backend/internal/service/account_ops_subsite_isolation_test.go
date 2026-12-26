@@ -174,3 +174,61 @@ func TestAccountOpsExcludesSubsiteSelfOperatedAccounts(t *testing.T) {
 	require.Zero(t, details.AffectedAccountCount)
 	require.Empty(t, details.AffectedAccountNames)
 }
+
+func TestAccountOpsReconcileDisablesConfigWhenLastSubsiteRuleRemoved(t *testing.T) {
+	mainAccount := Account{
+		ID:       33665,
+		Name:     "Main-Relay-1",
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Status:   StatusActive,
+		Credentials: map[string]any{
+			"base_url": "https://main-relay.example.invalid/v1",
+			"api_key":  "test-key-must-not-leak",
+		},
+	}
+	svc := NewAccountOpsService(nil, nil, nil)
+
+	// Case A: Enabled config with BalanceLow=false, WeeklyQuota=false and only a subsite rule.
+	cfgOnlySubsite := defaultAccountOpsConfig()
+	cfgOnlySubsite.Enabled = true
+	cfgOnlySubsite.Recipient = "ops@example.invalid"
+	cfgOnlySubsite.BalanceLow = false
+	cfgOnlySubsite.WeeklyQuota = false
+	cfgOnlySubsite.GroupsInitialized = true
+	cfgOnlySubsite.Groups = []AccountOpsGroup{
+		{ID: "manual-subsite-only", Name: "Subsite Group", AccountIDs: []int64{34919}},
+	}
+	cfgOnlySubsite.BalanceThresholds = []AccountOpsBalanceRule{
+		{AccountID: 34919, Enabled: true, Threshold: 100, Unit: "USD", NotifyAlert: opsBool(true), NotifyRecovery: opsBool(true)},
+	}
+
+	changed := svc.reconcileAccountOpsGroups(context.Background(), &cfgOnlySubsite, []Account{mainAccount})
+	require.True(t, changed)
+	require.Empty(t, cfgOnlySubsite.BalanceThresholds)
+	require.False(t, cfgOnlySubsite.Enabled, "reconciliation must disable config when last alert rule is removed")
+	require.NoError(t, ValidateAccountOpsConfig(cfgOnlySubsite))
+
+	// Case B: Enabled config still having a main-site balance rule stays enabled.
+	cfgWithMainRule := defaultAccountOpsConfig()
+	cfgWithMainRule.Enabled = true
+	cfgWithMainRule.Recipient = "ops@example.invalid"
+	cfgWithMainRule.BalanceLow = false
+	cfgWithMainRule.WeeklyQuota = false
+	cfgWithMainRule.GroupsInitialized = true
+	cfgWithMainRule.Groups = []AccountOpsGroup{
+		{ID: "manual-main-group", Name: "Main Group", AccountIDs: []int64{mainAccount.ID}},
+		{ID: "manual-subsite-group", Name: "Subsite Group", AccountIDs: []int64{34919}},
+	}
+	cfgWithMainRule.BalanceThresholds = []AccountOpsBalanceRule{
+		{AccountID: mainAccount.ID, Enabled: true, Threshold: 50, Unit: "USD", NotifyAlert: opsBool(true), NotifyRecovery: opsBool(true)},
+		{AccountID: 34919, Enabled: true, Threshold: 100, Unit: "USD", NotifyAlert: opsBool(true), NotifyRecovery: opsBool(true)},
+	}
+
+	changed = svc.reconcileAccountOpsGroups(context.Background(), &cfgWithMainRule, []Account{mainAccount})
+	require.True(t, changed)
+	require.Len(t, cfgWithMainRule.BalanceThresholds, 1)
+	require.Equal(t, mainAccount.ID, cfgWithMainRule.BalanceThresholds[0].AccountID)
+	require.True(t, cfgWithMainRule.Enabled, "config with remaining main-site rule must stay enabled")
+	require.NoError(t, ValidateAccountOpsConfig(cfgWithMainRule))
+}

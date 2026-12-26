@@ -95,6 +95,9 @@ func (s *AccountOpsService) SaveGroups(ctx context.Context, groups []AccountOpsG
 			}
 			c.UngroupedAccountIDs = ungrouped
 			normalizeAccountOpsGroupRules(c, byID)
+			if c.Enabled && !c.BalanceLow && !c.WeeklyQuota && !c.hasThreshold() && !c.hasQuotaThreshold() {
+				c.Enabled = false
+			}
 		}
 		return nil
 	})
