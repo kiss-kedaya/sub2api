@@ -2163,6 +2163,14 @@ func (s *AuthService) ResetPasswordForUser(ctx context.Context, email, token, ne
 
 	allowRegular := s.IsPasswordResetEnabled(ctx)
 
+	// Non-consuming token precheck BEFORE account lookup so unauthenticated callers
+	// with an arbitrary token cannot distinguish inactive accounts (USER_NOT_ACTIVE)
+	// from nonexistent emails (INVALID_RESET_TOKEN), while valid tokens remain unburned
+	// if downstream validation fails.
+	if err := s.emailService.VerifyPasswordResetTokenWithPolicy(ctx, email, token, allowRegular); err != nil {
+		return 0, err
+	}
+
 	// Load and validate target account & tenant isolation BEFORE consuming the
 	// one-time token so cross-tenant hosts or accounts promoted to admin after
 	// link issuance cannot bypass policy or burn another tenant's token.

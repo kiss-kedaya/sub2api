@@ -102,6 +102,7 @@
         <ProfilePasswordForm
           :email-password-reset-eligible="Boolean(user?.email_password_reset_eligible)"
           :user-email="user?.email ?? ''"
+          @password-set-by-email="onPasswordSetByEmail"
         />
         <ProfileTotpCard
           :hide-when-disabled="!totpEnabled"
@@ -192,6 +193,16 @@ const isSubsiteUserOnMainHost = computed(
 const totpStatusVersion = ref(0)
 function onTotpStatusChange(): void {
   totpStatusVersion.value += 1
+}
+const vmInstance = getCurrentInstance()
+function onPasswordSetByEmail(): void {
+  // Backend revoked all active sessions and uak_ upon setting password;
+  // clear local auth state so navigation to /login does not bounce back.
+  authStore.clearAuth()
+  const router = vmInstance?.proxy?.$router as { replace?: (to: string) => unknown } | undefined
+  if (typeof router?.replace === 'function') {
+    void router.replace('/login')
+  }
 }
 const activeTab = ref<ProfileTab>('profile')
 const tabsScrollRef = ref<HTMLElement | null>(null)

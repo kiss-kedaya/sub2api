@@ -347,6 +347,13 @@ func TestAuthService_OAuthEmailPasswordSetAndAdminResetLink(t *testing.T) {
 	require.ErrorIs(t, err, subemail.ErrPasswordResetDisabled)
 	userRepo.users[11].Role = RoleUser
 
+	// With public reset ON, an arbitrary invalid token for an inactive account must
+	// still return ErrInvalidResetToken (never leaking USER_NOT_ACTIVE without a valid token).
+	settingRepo.vals[SettingKeyEmailVerifyEnabled] = "true"
+	_, err = authSvc.ResetPasswordForUser(ctx, "disabled@gmail.com", "bogus-token", "AdminResetPass!9")
+	require.ErrorIs(t, err, subemail.ErrInvalidResetToken)
+	settingRepo.vals[SettingKeyEmailVerifyEnabled] = "false"
+
 	uid, err := authSvc.ResetPasswordForUser(ctx, "normal@gmail.com", tokData.Token, "AdminResetPass!9")
 	require.NoError(t, err)
 	require.Equal(t, int64(11), uid)

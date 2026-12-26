@@ -184,15 +184,34 @@ func (s *AuthService) SetPasswordByEmailCode(ctx context.Context, userID int64, 
 		return fmt.Errorf("hash password: %w", err)
 	}
 
-	user.PasswordHash = hashedPassword
-	user.TokenVersion++
-	if err := s.userRepo.Update(ctx, user, UserUpdateFields{PasswordHash: true}); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Database error setting OAuth user password for user %d: %v", user.ID, err)
-		return ErrServiceUnavailable
+	// Persist password update atomically with an email/status/role/tenant
+	// precondition AND personal API key (uak_) deletion in a single DB transaction
+	// so concurrent email replacement cannot apply an old-email OTP to a newly bound
+	// email and a DB outage can never commit a password while leaving uak_ valid.
+	if s.entClient != nil {
+		if err := s.commitOAuthPasswordAndRevokePersonalKeyTx(ctx, user.ID, user.Email, hashedPassword); err != nil {
+			return err
+		}
+	} else {
+		// Unit-test path without entClient: re-check verified email snapshot before update.
+		freshUser, reloadErr := s.userRepo.GetByID(ctx, user.ID)
+		if reloadErr != nil {
+			return ErrServiceUnavailable
+		}
+		if !IsOAuthVerifiedEmailUser(freshUser) || !strings.EqualFold(strings.TrimSpace(freshUser.Email), strings.TrimSpace(user.Email)) {
+			return ErrUserSecurityStateChanged
+		}
+		freshUser.PasswordHash = hashedPassword
+		freshUser.TokenVersion++
+		if err := s.userRepo.Update(ctx, freshUser, UserUpdateFields{PasswordHash: true}); err != nil {
+			logger.LegacyPrintf("service.auth", "[Auth] Database error setting OAuth user password for user %d: %v", user.ID, err)
+			return ErrServiceUnavailable
+		}
 	}
 
-	// Revoke uak_ BEFORE Redis token revocation inside a bounded non-cancellable
-	// context so an immediate client disconnect cannot abort security revocations.
+	// Revoke uak_ (cache eviction / non-ent fallback) BEFORE Redis token revocation
+	// inside a bounded non-cancellable context so an immediate client disconnect
+	// cannot abort security revocations.
 	revokeCtx, cancelRevoke := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelRevoke()
 	s.RevokePersonalAPIKeyQuietly(revokeCtx, user.ID, "oauth email password set")
@@ -200,6 +219,58 @@ func (s *AuthService) SetPasswordByEmailCode(ctx context.Context, userID int64, 
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to revoke sessions after OAuth password set for user %d: %v", user.ID, err)
 	}
 	_ = s.ClearLoginLockout(revokeCtx, user.Email)
+	return nil
+}
+
+func (s *AuthService) commitOAuthPasswordAndRevokePersonalKeyTx(
+	ctx context.Context,
+	userID int64,
+	verifiedEmail string,
+	hashedPassword string,
+) error {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return ErrServiceUnavailable
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.Client().ExecContext(
+		ctx,
+		`UPDATE users
+		    SET password_hash = $1, updated_at = $2
+		  WHERE id = $3
+		    AND LOWER(email) = LOWER($4)
+		    AND status = $5
+		    AND deleted_at IS NULL
+		    AND role <> $6
+		    AND subsite_id IS NULL`,
+		hashedPassword, time.Now().UTC(), userID, strings.TrimSpace(verifiedEmail), StatusActive, RoleAdmin,
+	)
+	if err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Conditional password update failed for user %d: %v", userID, err)
+		return ErrServiceUnavailable
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return ErrServiceUnavailable
+	}
+	if affected == 0 {
+		return ErrUserSecurityStateChanged
+	}
+
+	if _, err := tx.Client().ExecContext(
+		ctx,
+		`DELETE FROM user_personal_api_keys WHERE user_id = $1`,
+		userID,
+	); err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Atomic personal API key deletion failed for user %d: %v", userID, err)
+		return ErrServiceUnavailable
+	}
+
+	if err := tx.Commit(); err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Commit OAuth password update failed for user %d: %v", userID, err)
+		return ErrServiceUnavailable
+	}
 	return nil
 }
 

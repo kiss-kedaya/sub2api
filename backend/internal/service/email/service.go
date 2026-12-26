@@ -1399,10 +1399,19 @@ type passwordResetTokenAtomicConsumer interface {
 }
 
 // passwordResetCooldownLocker atomically claims/releases the per-email reset
-// cooldown key via Redis SET NX before SMTP submission to eliminate TOCTOU races.
+// cooldown key via Redis SET NX with an ownership token before SMTP submission
+// so concurrent calls cannot race and a slow failed send never releases a newer
+// send's cooldown.
 type passwordResetCooldownLocker interface {
-	AcquirePasswordResetEmailCooldown(ctx context.Context, email string, ttl time.Duration) (bool, error)
-	ReleasePasswordResetEmailCooldown(ctx context.Context, email string) error
+	AcquirePasswordResetEmailCooldown(ctx context.Context, email, ownerID string, ttl time.Duration) (bool, error)
+	ReleasePasswordResetEmailCooldown(ctx context.Context, email, ownerID string) error
+}
+
+// passwordResetTokenConditionalDeleter atomically deletes a reset token ONLY if
+// the stored token still matches expectedToken, preventing a slow failed send
+// from invalidating a newer successfully delivered reset link.
+type passwordResetTokenConditionalDeleter interface {
+	DeletePasswordResetTokenIfMatch(ctx context.Context, email, expectedToken string) error
 }
 
 func (s *EmailService) sendManagedPasswordResetLink(
@@ -1416,8 +1425,14 @@ func (s *EmailService) sendManagedPasswordResetLink(
 		return ErrServiceUnavailable
 	}
 	var acquiredAtomicCooldown bool
+	var cooldownOwner string
 	if locker, ok := s.cache.(passwordResetCooldownLocker); ok {
-		acquired, lockErr := locker.AcquirePasswordResetEmailCooldown(ctx, email, passwordResetEmailCooldown)
+		ownerBytes := make([]byte, 16)
+		if _, rErr := rand.Read(ownerBytes); rErr != nil {
+			return fmt.Errorf("generate cooldown owner: %w", rErr)
+		}
+		cooldownOwner = hex.EncodeToString(ownerBytes)
+		acquired, lockErr := locker.AcquirePasswordResetEmailCooldown(ctx, email, cooldownOwner, passwordResetEmailCooldown)
 		if lockErr != nil {
 			return fmt.Errorf("acquire password reset cooldown: %w", lockErr)
 		}
@@ -1439,7 +1454,7 @@ func (s *EmailService) sendManagedPasswordResetLink(
 		}
 		if locker, ok := s.cache.(passwordResetCooldownLocker); ok {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
-			_ = locker.ReleasePasswordResetEmailCooldown(cleanupCtx, email)
+			_ = locker.ReleasePasswordResetEmailCooldown(cleanupCtx, email, cooldownOwner)
 			cancel()
 		}
 	}
@@ -1485,7 +1500,11 @@ func (s *EmailService) sendManagedPasswordResetLink(
 	}); sendErr != nil {
 		if !IsAmbiguousSMTPSubmissionError(sendErr) {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
-			_ = s.cache.DeletePasswordResetToken(cleanupCtx, email)
+			if condDel, ok := s.cache.(passwordResetTokenConditionalDeleter); ok {
+				_ = condDel.DeletePasswordResetTokenIfMatch(cleanupCtx, email, token)
+			} else if existing, gErr := s.cache.GetPasswordResetToken(cleanupCtx, email); gErr == nil && existing != nil && subtle.ConstantTimeCompare([]byte(existing.Token), []byte(token)) == 1 {
+				_ = s.cache.DeletePasswordResetToken(cleanupCtx, email)
+			}
 			cancel()
 			releaseCooldownOnDefinitiveFailure()
 		}
@@ -1848,16 +1867,33 @@ func (s *EmailService) SendPasswordResetEmailWithCooldown(ctx context.Context, e
 
 // VerifyPasswordResetToken verifies the password reset token without consuming it
 func (s *EmailService) VerifyPasswordResetToken(ctx context.Context, email, token string) error {
+	return s.VerifyPasswordResetTokenWithPolicy(ctx, email, token, true)
+}
+
+// VerifyPasswordResetTokenWithPolicy performs a non-consuming policy + constant-time
+// token check matching ConsumePasswordResetTokenWithPolicy outcomes so callers
+// can reject invalid/arbitrary tokens BEFORE account lookups (preventing
+// inactive-account existence enumeration) without burning valid tokens.
+func (s *EmailService) VerifyPasswordResetTokenWithPolicy(ctx context.Context, email, token string, allowRegular bool) error {
+	if s == nil || s.cache == nil {
+		return ErrServiceUnavailable
+	}
 	data, err := s.cache.GetPasswordResetToken(ctx, email)
+	if !allowRegular {
+		if err != nil || data == nil || !data.AdminIssued {
+			return ErrPasswordResetDisabled
+		}
+		if subtle.ConstantTimeCompare([]byte(data.Token), []byte(token)) != 1 {
+			return ErrPasswordResetDisabled
+		}
+		return nil
+	}
 	if err != nil || data == nil {
 		return ErrInvalidResetToken
 	}
-
-	// Use constant-time comparison to prevent timing attacks
 	if subtle.ConstantTimeCompare([]byte(data.Token), []byte(token)) != 1 {
 		return ErrInvalidResetToken
 	}
-
 	return nil
 }
 

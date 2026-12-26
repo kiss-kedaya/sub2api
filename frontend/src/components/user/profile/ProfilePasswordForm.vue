@@ -15,32 +15,40 @@
         class="mb-5 grid grid-cols-2 gap-1 rounded-xl border border-default bg-elevated/60 p-1"
         data-testid="password-mode-tabs"
       >
-        <button
+        <UButton
           type="button"
           role="tab"
+          block
+          size="sm"
+          color="neutral"
+          :variant="mode === 'password' ? 'solid' : 'ghost'"
           :aria-selected="mode === 'password'"
-          class="min-h-9 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
+          class="min-h-9 rounded-lg font-medium"
           :class="mode === 'password'
-            ? 'bg-default text-highlighted shadow-xs ring-1 ring-default/70 dark:shadow-none'
+            ? 'bg-default! text-highlighted! shadow-xs ring-1 ring-default/70 dark:shadow-none'
             : 'text-muted hover:text-highlighted'"
           data-testid="password-mode-tab-password"
           @click="() => switchMode('password')"
         >
           {{ t('profile.passwordModePassword') }}
-        </button>
-        <button
+        </UButton>
+        <UButton
           type="button"
           role="tab"
+          block
+          size="sm"
+          color="neutral"
+          :variant="mode === 'email' ? 'solid' : 'ghost'"
           :aria-selected="mode === 'email'"
-          class="min-h-9 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:text-sm"
+          class="min-h-9 rounded-lg font-medium"
           :class="mode === 'email'
-            ? 'bg-default text-highlighted shadow-xs ring-1 ring-default/70 dark:shadow-none'
+            ? 'bg-default! text-highlighted! shadow-xs ring-1 ring-default/70 dark:shadow-none'
             : 'text-muted hover:text-highlighted'"
           data-testid="password-mode-tab-email"
           @click="() => switchMode('email')"
         >
           {{ t('profile.passwordModeEmail') }}
-        </button>
+        </UButton>
       </div>
 
       <form v-if="mode === 'password'" novalidate @submit.prevent="handleChangePassword" class="space-y-4">
@@ -414,6 +422,9 @@ const props = withDefaults(defineProps<{
   emailPasswordResetEligible: false,
   userEmail: '',
 })
+const emit = defineEmits<{
+  passwordSetByEmail: []
+}>()
 
 type InputRefTarget = { inputRef?: HTMLInputElement | null } | HTMLInputElement | null
 
@@ -553,6 +564,7 @@ const handleSetPasswordByEmail = async () => {
     await userAPI.setPasswordByEmail(code, emailForm.value.new_password)
     emailForm.value = { verify_code: '', new_password: '', confirm_password: '' }
     appStore.showSuccess(t('profile.setPasswordByEmailSuccess'))
+    emit('passwordSetByEmail')
   } catch (error: unknown) {
     if (isStepUpCancelled(error)) {
       return

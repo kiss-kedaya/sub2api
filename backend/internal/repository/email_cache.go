@@ -119,14 +119,36 @@ func (c *emailCache) SetPasswordResetEmailCooldown(ctx context.Context, email st
 	return c.rdb.Set(ctx, key, "1", ttl).Err()
 }
 
-func (c *emailCache) AcquirePasswordResetEmailCooldown(ctx context.Context, email string, ttl time.Duration) (bool, error) {
+var releasePasswordResetCooldownScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+var deletePasswordResetTokenIfMatchScript = redis.NewScript(`
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' or data.Token ~= ARGV[1] then
+  return 0
+end
+return redis.call('DEL', KEYS[1])
+`)
+
+func (c *emailCache) AcquirePasswordResetEmailCooldown(ctx context.Context, email, ownerID string, ttl time.Duration) (bool, error) {
 	key := passwordResetSentAtKey(email)
-	return c.rdb.SetNX(ctx, key, "1", ttl).Result()
+	return c.rdb.SetNX(ctx, key, ownerID, ttl).Result()
 }
 
-func (c *emailCache) ReleasePasswordResetEmailCooldown(ctx context.Context, email string) error {
+func (c *emailCache) ReleasePasswordResetEmailCooldown(ctx context.Context, email, ownerID string) error {
 	key := passwordResetSentAtKey(email)
-	return c.rdb.Del(ctx, key).Err()
+	return releasePasswordResetCooldownScript.Run(ctx, c.rdb, []string{key}, ownerID).Err()
+}
+
+func (c *emailCache) DeletePasswordResetTokenIfMatch(ctx context.Context, email, expectedToken string) error {
+	key := passwordResetKey(email)
+	return deletePasswordResetTokenIfMatchScript.Run(ctx, c.rdb, []string{key}, expectedToken).Err()
 }
 
 // consumePasswordResetTokenScript atomically verifies token + AdminIssued policy
