@@ -253,6 +253,7 @@ type SubsiteTenant struct {
 	ModelPlazaDescription     string   `json:"model_plaza_description"`
 	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
 	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
+	ShowRateChangeHints       *bool    `json:"show_rate_change_hints,omitempty"`
 	UsageRankingPublicEnabled *bool    `json:"usage_ranking_public_enabled,omitempty"`
 	RebateMode                string   `json:"rebate_mode"`
 	InviteRebateEnabled       bool     `json:"invite_rebate_enabled"`
@@ -269,6 +270,15 @@ func (t *SubsiteTenant) ShouldShowSelfOperatedMonitor() bool {
 		return true
 	}
 	return *t.ShowSelfOperatedMonitor
+}
+
+// ShouldShowRateChangeHints reports whether this subsite exposes recent 48h
+// group rate-change hints (↑/↓ delta) to end-users (defaults to true when unset).
+func (t *SubsiteTenant) ShouldShowRateChangeHints() bool {
+	if t == nil || t.ShowRateChangeHints == nil {
+		return true
+	}
+	return *t.ShowRateChangeHints
 }
 
 // ShouldEnableUsageRankingPublic reports whether this subsite allows customers

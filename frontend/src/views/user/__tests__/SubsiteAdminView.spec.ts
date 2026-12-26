@@ -4873,4 +4873,50 @@ describe('SubsiteAdminView', () => {
 
     wrapper.unmount()
   })
+
+  it('toggles show_rate_change_hints from pricing tab and rolls back on failure', async () => {
+    apiMock.getOverview.mockResolvedValueOnce({
+      ...sampleOverview,
+      subsite: {
+        ...sampleOverview.subsite,
+        show_rate_change_hints: true,
+      },
+    })
+    apiMock.listGroups.mockResolvedValueOnce({ items: [] })
+    apiMock.updateBrand
+      .mockResolvedValueOnce({
+        site_name: sampleOverview.subsite.site_name,
+        logo_url: '',
+        contact_url: '',
+        footer_text: '',
+        show_rate_change_hints: false,
+      })
+      .mockRejectedValueOnce(new Error('network fail'))
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.pricing')
+
+    const toggleWrap = wrapper.find('[data-testid="subsite-pricing-rate-change-hints-toggle"]')
+    expect(toggleWrap.exists()).toBe(true)
+
+    const switchBtn = wrapper.get('[data-testid="subsite-pricing-rate-change-hints-switch"]')
+    expect(switchBtn.attributes('aria-checked')).toBe('true')
+
+    // Turn off -> calls updateBrand({ show_rate_change_hints: false }) and persists false.
+    await switchBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.updateBrand).toHaveBeenCalledWith({ show_rate_change_hints: false })
+    expect(switchBtn.attributes('aria-checked')).toBe('false')
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.pricing.rateChangeHints.savedOff')
+
+    // Turn back on fails -> rolls back to false and shows error.
+    await switchBtn.trigger('click')
+    await flushPromises()
+    expect(apiMock.updateBrand).toHaveBeenLastCalledWith({ show_rate_change_hints: true })
+    expect(switchBtn.attributes('aria-checked')).toBe('false')
+    expect(showErrorMock).toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
 })

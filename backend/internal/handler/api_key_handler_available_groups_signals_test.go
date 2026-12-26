@@ -326,4 +326,25 @@ func TestGetAvailableGroupsReturnsTenantIsolatedSubsiteRateSignals(t *testing.T)
 	require.Equal(t, "down", selfChange["direction"])
 	require.InDelta(t, 0.3, selfChange["delta"], 1e-9)
 	require.InDelta(t, 1.2, selfChange["previous_rate"], 1e-9)
+
+	// When subsite disables show_rate_change_hints, /groups/available omits recent_rate_change for all groups
+	// and never leaks any show_rate_change_hints metadata key to end-users.
+	hide := false
+	subRepo.subsite.ShowRateChangeHints = &hide
+	subSvc.InvalidateCaches(context.Background())
+
+	recHidden := httptest.NewRecorder()
+	router.ServeHTTP(recHidden, httptest.NewRequest(http.MethodGet, "/groups/available", nil))
+	require.Equal(t, http.StatusOK, recHidden.Code)
+	require.NotContains(t, recHidden.Body.String(), "show_rate_change_hints")
+
+	var hiddenBody struct {
+		Code int              `json:"code"`
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recHidden.Body.Bytes(), &hiddenBody))
+	require.Len(t, hiddenBody.Data, 3)
+	for _, item := range hiddenBody.Data {
+		require.NotContains(t, item, "recent_rate_change")
+	}
 }

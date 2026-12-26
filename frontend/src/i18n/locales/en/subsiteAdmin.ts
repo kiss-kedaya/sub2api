@@ -682,6 +682,12 @@ export default {
       moveDownAria: 'Move {name} down',
       saveSuccess: 'Group sort order saved'
     },
+    rateChangeHints: {
+      label: 'Show Rate Change Hints',
+      hint: 'When enabled, rate edits show an ↑/↓ delta badge next to group rates for 48 hours on API Keys and Channel Status. Turn off to hide immediately.',
+      savedOn: 'Rate change hints enabled for users',
+      savedOff: 'Rate change hints hidden from users'
+    },
     toggleHistory: {
       button: 'Publish/Hide History',
       modalTitle: 'Group Publish/Hide History',
