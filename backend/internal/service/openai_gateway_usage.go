@@ -804,8 +804,8 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		usageLog.RateMultiplier = toolMultiplier
 	} else if isVideoUsage && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
 		usageLog.RateMultiplier = videoMultiplier
-	} else if isPerImageCharge {
-		usageLog.RateMultiplier = imageMultiplier
+	} else if isPerImageCharge || result.ImageCount > 0 {
+		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, billingMultiplier, imageMultiplier)
 	} else {
 		usageLog.RateMultiplier = billingMultiplier
 	}
@@ -1225,6 +1225,9 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCostWithBranch(
 			lastErr = err
 		}
 	}
+	if tokenCost != nil && result != nil && result.ImageCount > 0 {
+		applyIndependentImageTokenRate(apiKey, tokenCost, multiplier, imageMultiplier)
+	}
 	// Search/Fetch surcharge is additive. Never let a zero/default tool cost mask a
 	// real token-pricing failure for requests that attempted token billing.
 	searchCost := s.calculateOpenAIHostedToolSurcharge(ctx, result, apiKey, billingModel, toolMultiplier)
@@ -1514,6 +1517,10 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 	reasoningEffort string,
 	longContextBillingGate *bool,
 ) (*CostBreakdown, error) {
+	imageCount := 0
+	if result != nil {
+		imageCount = result.ImageCount
+	}
 	if result == nil || len(result.TurnUsages) == 0 {
 		return s.calculateOpenAIRecordUsageTokenCost(
 			ctx,
@@ -1522,6 +1529,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			multiplier,
 			pricingAt,
 			tokens,
+			imageCount,
 			serviceTier,
 			reasoningEffort,
 			longContextBillingGate,
@@ -1539,6 +1547,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 			multiplier,
 			pricingAt,
 			turnTokens,
+			imageCount,
 			turnTier,
 			reasoningEffort,
 			longContextBillingGate,
@@ -1555,6 +1564,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCostForResult(
 				multiplier,
 				pricingAt,
 				bestTokens,
+				imageCount,
 				bestTier,
 				reasoningEffort,
 				longContextBillingGate,
@@ -1585,17 +1595,22 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageTokenCost(
 	multiplier float64,
 	pricingAt time.Time,
 	tokens UsageTokens,
+	imageCount int,
 	serviceTier string,
 	reasoningEffort string,
 	longContextBillingGate *bool,
 ) (*CostBreakdown, error) {
 	if s.resolver != nil && apiKey.Group != nil {
 		gid := apiKey.Group.ID
+		resolved := s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &gid, Group: apiKey.Group})
+		if imageCount == 0 && resolved != nil && resolved.Mode == BillingModeImage {
+			return &CostBreakdown{BillingMode: string(BillingModeImage)}, nil
+		}
 		return s.billingService.CalculateCostUnified(CostInput{
 			Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
 			Tokens: tokens, RequestCount: 1, RateMultiplier: multiplier, PricingAt: pricingAt,
 			ServiceTier: serviceTier, ReasoningEffort: reasoningEffort, Resolver: s.resolver,
-			LongContextBillingEnabled: longContextBillingGate,
+			Resolved: resolved, LongContextBillingEnabled: longContextBillingGate,
 		})
 	}
 	breakdown, err := s.billingService.calculateCostWithServiceTierPolicy(

@@ -22,7 +22,8 @@ const geminiImageOutputCounterKey = "gemini_image_output_counter"
 //   - 增量式流且多图分散在不同 chunk：会低估到 1，与改动前的模型名启发式同值，
 //     不构成回退。
 type geminiImageOutputCounter struct {
-	count int
+	count            int
+	responseObserved bool
 }
 
 // beginGeminiImageOutputObservation 在每次 Forward 开头重置计数器。
@@ -53,12 +54,32 @@ func geminiImageOutputCounterFromContext(c *gin.Context) *geminiImageOutputCount
 // 解包后的上游响应体，这里需要的是同一份字节。
 func observeGeminiImageOutputs(c *gin.Context, payload []byte) {
 	counter := geminiImageOutputCounterFromContext(c)
-	if counter == nil {
+	if counter == nil || len(payload) == 0 {
 		return
+	}
+	if !counter.responseObserved {
+		trimmed := bytes.TrimSpace(payload)
+		if len(trimmed) >= 2 && trimmed[0] == '{' && trimmed[len(trimmed)-1] == '}' &&
+			(bytes.Contains(trimmed, []byte(`"candidates"`)) ||
+				bytes.Contains(trimmed, []byte(`"promptFeedback"`)) ||
+				bytes.Contains(trimmed, []byte(`"prompt_feedback"`))) &&
+			gjson.ValidBytes(trimmed) {
+			counter.responseObserved = true
+		}
 	}
 	if count := countGeminiImageOutputs(payload); count > counter.count {
 		counter.count = count
 	}
+}
+
+// observeGeminiImageOutputsEnvelope validates a raw SSE/JSON envelope before
+// unwrapping an optional OAuth/v1internal {"response": ...} wrapper.
+func observeGeminiImageOutputsEnvelope(c *gin.Context, payload []byte) {
+	if len(payload) == 0 || !gjson.ValidBytes(payload) {
+		return
+	}
+	inner, _ := unwrapGeminiResponse(payload)
+	observeGeminiImageOutputs(c, inner)
 }
 
 func observedGeminiImageOutputs(c *gin.Context) int {
@@ -77,12 +98,11 @@ func observedGeminiImageOutputs(c *gin.Context) int {
 // 于是 ImageCount=0，calculateRecordUsageCost 整条按次计费分支不触发，
 // 生图请求全部记 $0。
 //
-// 只有响应里数不出图时（例如聚合函数丢掉了图片 part）才退回既有的模型名
-// 启发式，保证老行为不回退；这里额外也认映射后的上游模型名，与 shouldSkipCodexPlanGatedImageModelCooldown 对
-// requestedModel / modelKey 双取的口径一致。
+// 只有未观测到有效响应时才退回模型名启发式。已经观测到的零图片结果
+// （包括安全拒绝和纯文本响应）不能根据图片模型名制造一张图片的费用。
 func resolveGeminiImageCount(c *gin.Context, originalModel, mappedModel string) int {
-	if observed := observedGeminiImageOutputs(c); observed > 0 {
-		return observed
+	if counter := geminiImageOutputCounterFromContext(c); counter != nil && (counter.responseObserved || counter.count > 0) {
+		return counter.count
 	}
 	if isImageGenerationModel(originalModel) || isImageGenerationModel(mappedModel) {
 		return 1

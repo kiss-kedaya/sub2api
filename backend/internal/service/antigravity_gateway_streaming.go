@@ -674,6 +674,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 	defer pump.stop()
 	defer func() { _ = resp.Body.Close() }()
 
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 
@@ -750,7 +751,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 				sawFinishReason = true
 			}
 			framer.ObserveTerminal(rawBytes, hasFinish)
-			if u := extractGeminiUsage(rawBytes); u != nil {
+			if u := counters.observe(rawBytes); u != nil {
 				usage = u
 			}
 			var observedBytes int
@@ -798,7 +799,9 @@ func (s *AntigravityGatewayService) handleGeminiStreamingResponse(c *gin.Context
 			} else if isErrorFrame && clientprivacy.HasVendorPromoBytes(rawBytes) {
 				clientBytes = clientprivacy.JSONWithStatus(rawBytes, sig.Status)
 			}
-			cw.Write(framer.FrameDataTerminated(clientBytes))
+			if cw.Write(framer.FrameDataTerminated(clientBytes)) {
+				observeGeminiImageOutputs(c, rawBytes)
+			}
 			lastDataAt = time.Now()
 			if observedBytes > 0 {
 				if topUpErr := streamBalanceGuard.ObserveStreamingOutput(guardCtx, observedBytes); topUpErr != nil {
@@ -850,6 +853,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	defer pump.stop()
 	defer func() { _ = resp.Body.Close() }()
 
+	var counters geminiUsageCounters
 	usage := &ClaudeUsage{}
 	var firstTokenMs *int
 	var last map[string]any
@@ -902,7 +906,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			if sig.Kind == geminiSignalError {
 				lastError = parsed
 				lastErrorStatus = sig.Status
-				if u := extractGeminiUsage(rawBytes); u != nil {
+				if u := counters.observe(rawBytes); u != nil {
 					usage = u
 				}
 				return nil, nil, false
@@ -917,7 +921,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 			if geminiChunkHasFinishReason(inner) {
 				sawFinishReason = true
 			}
-			if u := extractGeminiUsage(inner); u != nil {
+			if u := counters.observe(inner); u != nil {
 				usage = u
 			}
 			if observedBytes := meter.observe(inner); observedBytes > 0 {
@@ -992,6 +996,7 @@ func (s *AntigravityGatewayService) handleGeminiStreamToNonStreaming(c *gin.Cont
 	if nonBillableUpstreamError && (ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(respBody)) {
 		respBody = clientprivacy.JSONWithStatus(respBody, lastErrorStatus)
 	}
+	observeGeminiImageOutputs(c, respBody)
 	c.Data(http.StatusOK, "application/json", respBody)
 
 	return &antigravityStreamResult{
@@ -1304,6 +1309,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 	var collectedParts []map[string]any // 收集所有 parts（包括 text、thinking、functionCall、inlineData 等）
 	var meaningfulResponse bool
 	var meter geminiOutputMeter
+	var counters geminiUsageCounters
 	var observedUsage *ClaudeUsage
 	sawFinishReason := false
 	upstreamEventType := ""
@@ -1341,7 +1347,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 					WriteUpstreamFinancialError(c, sig.Status, finBytes)
 					u := observedUsage
 					if u == nil {
-						u = extractGeminiUsage(rawBytes)
+						u = counters.observe(rawBytes)
 					}
 					if u == nil {
 						u = &ClaudeUsage{}
@@ -1356,7 +1362,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 				if sig.Kind == geminiSignalError {
 					errorSignal = sig
 					errorRaw = append(errorRaw[:0], rawBytes...)
-					if u := extractGeminiUsage(rawBytes); u != nil {
+					if u := counters.observe(rawBytes); u != nil {
 						observedUsage = u
 					}
 					return nil, nil, false
@@ -1369,7 +1375,7 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 				sawFinishReason = true
 			}
 			observedBytes := meter.observe(inner)
-			if u := extractGeminiUsage(inner); u != nil {
+			if u := counters.observe(inner); u != nil {
 				observedUsage = u
 			}
 			if observedBytes > 0 {
@@ -1464,6 +1470,9 @@ func (s *AntigravityGatewayService) collectClaudeStreamResponse(c *gin.Context, 
 		CacheReadInputTokens:     agUsage.CacheReadInputTokens,
 		ImageOutputTokens:        agUsage.ImageOutputTokens,
 	}
+	if observedUsage != nil {
+		usage = observedUsage
+	}
 
 	return claudeResp, &antigravityStreamResult{usage: usage, firstTokenMs: firstTokenMs}, nil
 }
@@ -1529,6 +1538,8 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 	defer directOutcome.Finish()
 
 	processor := antigravity.NewStreamingProcessor(originalModel)
+	var counters geminiUsageCounters
+	var cumulativeUsage *ClaudeUsage
 	var firstTokenMs *int
 
 	_, maxLineSize, streamInterval, keepaliveInterval := s.antigravityStreamConfig()
@@ -1564,6 +1575,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 
 	finishUsage := func() *ClaudeUsage {
 		_, agUsage := processor.Finish()
+		if cumulativeUsage != nil {
+			return cumulativeUsage
+		}
 		return convertUsage(agUsage)
 	}
 
@@ -1649,6 +1663,14 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			if nonBillableUpstreamError {
 				return writeClaudeStreamSignalError()
 			}
+			if cumulativeUsage != nil {
+				processor.OverrideUsage(antigravity.ClaudeUsage{
+					InputTokens:          cumulativeUsage.InputTokens,
+					OutputTokens:         cumulativeUsage.OutputTokens,
+					CacheReadInputTokens: cumulativeUsage.CacheReadInputTokens,
+					ImageOutputTokens:    cumulativeUsage.ImageOutputTokens,
+				})
+			}
 			finalEvents, agUsage := processor.Finish()
 			disconnectedBeforeFinal := cw.Disconnected() || geminiClientGone(c)
 			finalWriteOK := true
@@ -1666,6 +1688,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				return nil, antigravityEmptyStreamFailover("[antigravity-Claude-Stream] empty stream response (no valid events parsed), triggering failover")
 			}
 			u := convertUsage(agUsage)
+			if cumulativeUsage != nil {
+				u = cumulativeUsage
+			}
 			return &antigravityStreamResult{
 				usage:            u,
 				firstTokenMs:     firstTokenMs,
@@ -1728,6 +1753,19 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				sawFinishReason = true
 			}
 			observedBytes := meter.observeSSELine(line)
+			if payload, ok := extractOpenAISSEDataLine(line); ok {
+				if observed := counters.observeEnvelope([]byte(payload)); observed != nil {
+					cumulativeUsage = observed
+				}
+			}
+			if cumulativeUsage != nil {
+				processor.OverrideUsage(antigravity.ClaudeUsage{
+					InputTokens:          cumulativeUsage.InputTokens,
+					OutputTokens:         cumulativeUsage.OutputTokens,
+					CacheReadInputTokens: cumulativeUsage.CacheReadInputTokens,
+					ImageOutputTokens:    cumulativeUsage.ImageOutputTokens,
+				})
+			}
 
 			claudeEvents := processor.ProcessLine(trimmed)
 			if len(claudeEvents) > 0 {

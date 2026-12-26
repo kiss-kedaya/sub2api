@@ -2433,6 +2433,9 @@ func (s *GatewayService) calculateRecordUsageCostWithDetails(
 	if result.ImageCount > 0 {
 		if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode == BillingModeToken {
 			cost, err := s.calculateTokenCostWithErr(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+			if err == nil {
+				applyIndependentImageTokenRate(apiKey, cost, multiplier, imageMultiplier)
+			}
 			return cost, 0, err
 		}
 		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier), 0, nil
@@ -2938,8 +2941,8 @@ func (s *GatewayService) buildRecordUsageLog(
 		SubscriptionID:           optionalSubscriptionID(subscription),
 		CreatedAt:                time.Now(),
 	}
-	if result.ImageCount > 0 && (cost == nil || cost.BillingMode != string(BillingModeToken)) {
-		usageLog.RateMultiplier = imageMultiplier
+	if result.ImageCount > 0 {
+		usageLog.RateMultiplier = imageUsageRateMultiplier(apiKey, cost, multiplier, imageMultiplier)
 	}
 	isDeepSeekToolOnlyCharge := result.FixedToolBilling && (result.OCRPages > 0 ||
 		result.AudioUsage != nil ||

@@ -685,6 +685,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 	ccState.Model = originalModel
 	ccState.IncludeUsage = includeUsage
 
+	var counters geminiUsageCounters
 	var usage ClaudeUsage
 	var firstTokenMs *int
 	firstChunk := true
@@ -845,7 +846,7 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 		} else if hasFinish {
 			sawUpstreamTerminal = true
 		}
-		if u := extractGeminiUsage(rawBytes); u != nil {
+		if u := counters.observe(rawBytes); u != nil {
 			usage = *u
 		}
 
