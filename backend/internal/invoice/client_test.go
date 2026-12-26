@@ -217,3 +217,15 @@ func TestSanitizeDownloadFileBlocksActiveContent(t *testing.T) {
 	require.Equal(t, "application/xml", mt)
 	require.Equal(t, "INV001.xml", fn)
 }
+
+func TestUpstreamErrorIsDefiniteRejection(t *testing.T) {
+	require.True(t, (&UpstreamError{StatusCode: http.StatusConflict, Code: "seller_capacity", Message: "no capacity"}).IsDefiniteRejection())
+	require.True(t, (&UpstreamError{StatusCode: http.StatusConflict, Code: "insufficient_balance"}).IsDefiniteRejection())
+	require.True(t, (&UpstreamError{StatusCode: http.StatusConflict, Code: "quota_exceeded"}).IsDefiniteRejection())
+	require.True(t, (&UpstreamError{StatusCode: http.StatusBadRequest, Code: "invalid_param"}).IsDefiniteRejection())
+
+	require.False(t, (&UpstreamError{StatusCode: http.StatusConflict, Code: "duplicate_order"}).IsDefiniteRejection())
+	require.False(t, (&UpstreamError{StatusCode: http.StatusConflict, Code: ""}).IsDefiniteRejection())
+	require.False(t, (&UpstreamError{StatusCode: http.StatusInternalServerError, Code: "internal"}).IsDefiniteRejection())
+	require.False(t, (*UpstreamError)(nil).IsDefiniteRejection())
+}

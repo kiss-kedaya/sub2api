@@ -444,6 +444,23 @@ func (m *memInvoiceRepo) RevertSubmittingToPendingReview(_ context.Context, id i
 	return &cp, nil
 }
 
+func (m *memInvoiceRepo) RevertUnknownToPendingReview(_ context.Context, id int64, expectedUpdatedAt time.Time, lastError string) (*InvoiceRequest, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.requests[id]
+	if r.Status != InvoiceStatusUnknown || strings.TrimSpace(r.UpstreamInvoiceID) != "" || !r.UpdatedAt.Equal(expectedUpdatedAt) {
+		return nil, nil
+	}
+	r.Status = InvoiceStatusPendingReview
+	if r.ReviewedBy == nil {
+		r.ReviewedAt = nil
+	}
+	r.LastError = lastError
+	r.UpdatedAt = time.Now()
+	cp := *r
+	return &cp, nil
+}
+
 func (m *memInvoiceRepo) MarkSubmittingUnknown(_ context.Context, id int64, expectedUpdatedAt *time.Time, lastError string) (*InvoiceRequest, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -3191,4 +3208,94 @@ func TestPreviewInvoiceBlocksUnresolvedRefundAuditOrder(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "ORDER_REFUND_PENDING")
+}
+
+func TestApproveSellerCapacityRevertsAndSyncUnknown404Recovers(t *testing.T) {
+	ctx := context.Background()
+	var syncCalls, getCalls int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/invoices":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":"seller_capacity","message":"支持该票种和税率的同类出票公司均无足够可用额度，请稍后重试"},"request_id":"req_cap"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/sync"):
+			syncCalls++
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"记录不存在"},"request_id":"req_sync404"}`))
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/invoices/"):
+			getCalls++
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"记录不存在"},"request_id":"req_get404"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	encKey := payment.EncryptionKey([]byte("0123456789abcdef0123456789abcdef"))
+	encAPIKey, err := payment.EncryptProviderConfig("test-key", encKey)
+	require.NoError(t, err)
+	settingRepo := newMemInvoiceSettingRepo()
+	settingRepo.vals[SettingKeyInvoiceEnabled] = "true"
+	settingRepo.vals[SettingKeyInvoiceAPIBaseURL] = upstream.URL
+	settingRepo.vals[SettingKeyInvoiceAPIKey] = encAPIKey
+
+	repo := newMemInvoiceRepo()
+	now := time.Now().Add(-2 * time.Minute)
+	repo.requests[111] = &InvoiceRequest{
+		ID:               111,
+		InvoiceNo:        "INV-CAP-111",
+		UserID:           22,
+		Status:           InvoiceStatusPendingReview,
+		InvoiceAmountCNY: 1247.14,
+		BuyerName:        "Test Co",
+		Category:         upstreaminvoice.CategoryNormal,
+		Seller:           upstreaminvoice.SellerDefault,
+		TaxRate:          "EXEMPT",
+		ItemName:         "技术服务费",
+		UpdatedAt:        now,
+	}
+	repo.requests[112] = &InvoiceRequest{
+		ID:               112,
+		InvoiceNo:        "INV-UNK-112",
+		UserID:           16830,
+		Status:           InvoiceStatusUnknown,
+		InvoiceAmountCNY: 517.65,
+		LastError:        "invoice upstream error (http=409 code=seller_capacity): 无足够可用额度",
+		UpdatedAt:        now,
+	}
+	repo.requests[113] = &InvoiceRequest{
+		ID:                113,
+		InvoiceNo:         "INV-UNK-WITH-ID-113",
+		UserID:            8412,
+		Status:            InvoiceStatusUnknown,
+		UpstreamInvoiceID: "up_existing_113",
+		InvoiceAmountCNY:  3004.40,
+		UpdatedAt:         now,
+	}
+
+	svc := newTestInvoiceService(repo, settingRepo, nil, nil, encKey)
+	setInvoiceClientForTest(svc, upstreaminvoice.NewClientForTest())
+
+	// 1. Approve hitting 409 seller_capacity reverts immediately to PENDING_REVIEW with upstream message.
+	_, err = svc.ApproveInvoiceRequest(ctx, 1, 111)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "INVOICE_UPSTREAM_REJECTED")
+	require.Contains(t, err.Error(), "无足够可用额度")
+	require.Equal(t, InvoiceStatusPendingReview, repo.requests[111].Status)
+
+	// 2. Sync on UNKNOWN with empty UpstreamInvoiceID recovers to PENDING_REVIEW after double-404.
+	recovered, err := svc.SyncAdminInvoice(ctx, 112)
+	require.NoError(t, err)
+	require.Equal(t, InvoiceStatusPendingReview, recovered.Status)
+	require.Contains(t, recovered.LastError, "seller_capacity")
+	require.Equal(t, 1, syncCalls)
+	require.Equal(t, 1, getCalls)
+
+	// 3. Sync on UNKNOWN that ALREADY has an UpstreamInvoiceID never reverts on 404.
+	_, err = svc.SyncAdminInvoice(ctx, 113)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "INVOICE_SYNC_FAILED")
+	require.Equal(t, InvoiceStatusUnknown, repo.requests[113].Status)
 }

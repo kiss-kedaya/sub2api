@@ -1413,6 +1413,31 @@ func (r *invoiceRepository) RevertSubmittingToPendingReview(ctx context.Context,
 	return req, nil
 }
 
+func (r *invoiceRepository) RevertUnknownToPendingReview(ctx context.Context, id int64, expectedUpdatedAt time.Time, lastError string) (*service.InvoiceRequest, error) {
+	if r == nil || r.db == nil {
+		return nil, service.ErrServiceUnavailable
+	}
+	req, err := scanInvoiceRequestRow(r.db.QueryRowContext(ctx, `
+		UPDATE invoice_requests
+		SET status = 'PENDING_REVIEW',
+			reviewed_at = CASE WHEN reviewed_by IS NULL THEN NULL ELSE reviewed_at END,
+			last_error = $2,
+			updated_at = NOW()
+		WHERE id = $1
+		  AND status = 'UNKNOWN'
+		  AND COALESCE(upstream_invoice_id, '') = ''
+		  AND updated_at = $3
+		RETURNING `+invoiceRequestSelectColumns, id, strings.TrimSpace(lastError), expectedUpdatedAt))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = populateInvoiceRequestItems(ctx, r.db, []*service.InvoiceRequest{req})
+	return req, nil
+}
+
 func (r *invoiceRepository) MarkSubmittingUnknown(ctx context.Context, id int64, expectedUpdatedAt *time.Time, lastError string) (*service.InvoiceRequest, error) {
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable

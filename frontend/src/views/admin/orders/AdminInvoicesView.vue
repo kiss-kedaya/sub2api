@@ -500,7 +500,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores'
 import { adminInvoicesAPI } from '@/api/admin/invoices'
-import { extractI18nErrorMessage } from '@/utils/apiError'
+import { extractApiErrorCode, extractI18nErrorMessage } from '@/utils/apiError'
 import type { Column } from '@/components/common/types'
 import type { InvoiceRequest, InvoiceUpstreamStatusResponse } from '@/types/invoice'
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -788,6 +788,18 @@ function openCancelDialog(row: InvoiceRequest) {
   reasonInput.value = ''
 }
 
+function formatAdminInvoiceError(err: unknown): string {
+  const code = extractApiErrorCode(err)
+  const rawMsg = typeof (err as { message?: unknown })?.message === 'string'
+    ? (err as { message: string }).message.trim()
+    : ''
+  const localized = extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error'))
+  if (code === 'INVOICE_UPSTREAM_REJECTED' && rawMsg && rawMsg !== localized) {
+    return `${localized}：${rawMsg}`
+  }
+  return localized
+}
+
 async function confirmApprove() {
   if (!approveTarget.value) return
   actionLoading.value = true
@@ -798,7 +810,7 @@ async function confirmApprove() {
     approveTarget.value = null
     refreshAll()
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    appStore.showError(formatAdminInvoiceError(err))
     void fetchList()
   } finally {
     actionLoading.value = false
@@ -841,15 +853,22 @@ async function confirmCancel() {
 
 async function handleSync(id: number) {
   syncingId.value = id
+  const prevStatus =
+    items.value.find((i) => i.id === id)?.status ??
+    (detailTarget.value?.id === id ? detailTarget.value.status : undefined)
   try {
     const res = await adminInvoicesAPI.sync(id)
     invalidateViewCache('admin:invoices')
     const idx = items.value.findIndex((i) => i.id === id)
     if (idx >= 0) items.value[idx] = res.data
     if (detailTarget.value?.id === id) detailTarget.value = res.data
-    appStore.showSuccess(t('invoice.messages.syncSuccess'))
+    if (prevStatus === 'UNKNOWN' && res.data.status === 'PENDING_REVIEW') {
+      appStore.showSuccess(t('invoice.messages.syncRevertedToPendingReview'))
+    } else {
+      appStore.showSuccess(t('invoice.messages.syncSuccess'))
+    }
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'invoice.errors', t('common.error')))
+    appStore.showError(formatAdminInvoiceError(err))
   } finally {
     syncingId.value = null
   }
