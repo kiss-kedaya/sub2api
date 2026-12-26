@@ -93,6 +93,11 @@ const sampleSummary: SubsiteSelfOperatedOverviewSummary = {
       { currency: 'USD', total: 120.5, accounts: 2 },
       { currency: 'CNY', total: 350, accounts: 1 },
     ],
+    upstreams: [
+      { upstream_host: 'api.vendor-a.example', currency: 'USD', total: 120.5, accounts: 2 },
+      { upstream_host: 'api.vendor-b.example', currency: 'CNY', total: 350, accounts: 1 },
+      { upstream_host: '', currency: 'USD', total: 0, accounts: 1 },
+    ],
     low_balance_accounts: [
       {
         id: 509,
@@ -132,6 +137,21 @@ describe('SubsiteOverviewSelfOperatedCard (#1236 & #1237)', () => {
     // Probe failed badge click jumps directly to rate_probe_failed filter
     await wrapper.get('[data-testid="subsite-overview-probe-failed-btn"]').trigger('click')
     expect(wrapper.emitted('inspect-accounts')?.[2]).toEqual([{ status: 'rate_probe_failed' }])
+
+    // Per-upstream balances are rendered per currency and deep-link to that upstream's accounts
+    const upstreamsEl = wrapper.get('[data-testid="subsite-overview-balance-upstreams"]')
+    expect(upstreamsEl.text()).toContain('api.vendor-a.example')
+    expect(upstreamsEl.text()).toContain('$120.50')
+    expect(upstreamsEl.text()).toContain('api.vendor-b.example')
+    expect(upstreamsEl.text()).toContain('¥350.00')
+    await wrapper.get('[data-testid="subsite-overview-upstream-balance-api.vendor-a.example|USD"]').trigger('click')
+    expect(wrapper.emitted('inspect-accounts')?.[3]).toEqual([
+      { upstream_host: 'api.vendor-a.example', has_upstream_balance: true },
+    ])
+    await wrapper.get('[data-testid="subsite-overview-upstream-balance-__default__|USD"]').trigger('click')
+    expect(wrapper.emitted('inspect-accounts')?.[4]).toEqual([
+      { upstream_host: '__default__', has_upstream_balance: true },
+    ])
 
     wrapper.unmount()
   })
@@ -255,6 +275,11 @@ describe('SubsiteOverviewSelfOperatedCard (#1236 & #1237)', () => {
         currencies: [
           { currency: 'CNY', total: 200, accounts: 1 },
           { currency: 'USD', total: 101.5, accounts: 3 },
+        ],
+        upstreams: [
+          { upstream_host: 'api.partner-a.test', currency: 'USD', total: 101.5, accounts: 2 },
+          { upstream_host: 'api.partner-b.test', currency: 'CNY', total: 200, accounts: 1 },
+          { upstream_host: '', currency: 'USD', total: 0, accounts: 1 },
         ],
         low_balance_accounts: [
           {

@@ -1900,6 +1900,7 @@ async function applyExternalFilter(preset: {
   status?: string
   search?: string
   has_upstream_balance?: boolean
+  upstream_host?: string
 }) {
   if (searchTimer) {
     clearTimeout(searchTimer)
@@ -1907,7 +1908,7 @@ async function applyExternalFilter(preset: {
   }
   filters.platform = ''
   filters.type = ''
-  filters.upstream_host = ''
+  filters.upstream_host = typeof preset.upstream_host === 'string' ? preset.upstream_host.trim() : ''
   filters.group = preset.group ?? ''
   filters.status = preset.status ?? ''
   filters.search = preset.search ?? ''
