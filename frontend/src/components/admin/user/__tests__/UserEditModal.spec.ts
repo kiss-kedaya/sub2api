@@ -3,8 +3,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 import UserEditModal from '../UserEditModal.vue'
 
-const { update, updateUserAttributeValues, showSuccess, showError } = vi.hoisted(() => ({
+const { update, sendUserPasswordResetLink, updateUserAttributeValues, showSuccess, showError } = vi.hoisted(() => ({
   update: vi.fn(),
+  sendUserPasswordResetLink: vi.fn(),
   updateUserAttributeValues: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn()
@@ -12,7 +13,7 @@ const { update, updateUserAttributeValues, showSuccess, showError } = vi.hoisted
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
-    users: { update },
+    users: { update, sendUserPasswordResetLink },
     userAttributes: { updateUserAttributeValues }
   }
 }))
@@ -34,10 +35,10 @@ vi.mock('vue-i18n', async (importOriginal) => ({
   })
 }))
 
-const mountModal = (concurrency: number) => mount(UserEditModal, {
+const mountModal = (concurrency: number, overrides: Record<string, unknown> = {}) => mount(UserEditModal, {
   props: {
     show: true,
-    user: { id: 7, email: 'user@example.test', username: 'user', notes: '', role: 'user', concurrency, rpm_limit: 0 } as never
+    user: { id: 7, email: 'user@example.test', username: 'user', notes: '', role: 'user', status: 'active', concurrency, rpm_limit: 0, ...overrides } as never
   },
   global: {
     stubs: {
@@ -56,10 +57,12 @@ const mountModal = (concurrency: number) => mount(UserEditModal, {
 describe('UserEditModal concurrency', () => {
   beforeEach(() => {
     update.mockReset()
+    sendUserPasswordResetLink.mockReset()
     updateUserAttributeValues.mockReset()
     showSuccess.mockReset()
     showError.mockReset()
     update.mockResolvedValue({})
+    sendUserPasswordResetLink.mockResolvedValue({ user_id: 7, email_masked: 'u***r@example.test', expires_in_minutes: 30 })
   })
 
   // Regression coverage for issue #5977: the gateway treats concurrency <= 0 as
@@ -86,5 +89,23 @@ describe('UserEditModal concurrency', () => {
 
     expect(showError).toHaveBeenCalledWith('admin.users.concurrencyNonNegative')
     expect(update).not.toHaveBeenCalled()
+  })
+
+  it('shows send-reset-link button only for active non-admin deliverable emails and invokes API', async () => {
+    const activeUser = mountModal(1)
+    const btn = activeUser.get('[data-testid="edit-user-send-reset-link-btn"]')
+    await btn.trigger('click')
+    await flushPromises()
+    expect(sendUserPasswordResetLink).toHaveBeenCalledWith(7)
+    expect(showSuccess).toHaveBeenCalled()
+
+    const adminUser = mountModal(1, { role: 'admin' })
+    expect(adminUser.find('[data-testid="edit-user-send-reset-link-btn"]').exists()).toBe(false)
+
+    const syntheticUser = mountModal(1, { email: 'linuxdo_12@linuxdo-connect.invalid' })
+    expect(syntheticUser.find('[data-testid="edit-user-send-reset-link-btn"]').exists()).toBe(false)
+
+    const disabledUser = mountModal(1, { status: 'disabled' })
+    expect(disabledUser.find('[data-testid="edit-user-send-reset-link-btn"]').exists()).toBe(false)
   })
 })

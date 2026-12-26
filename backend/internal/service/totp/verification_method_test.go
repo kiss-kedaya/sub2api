@@ -97,6 +97,78 @@ func TestGetVerificationMethodRegularUserFollowsEmailVerifySetting(t *testing.T)
 	require.Equal(t, "totp", method.Method)
 }
 
+type totpOAuthEmailVerifierStub struct {
+	smtpErr error
+}
+
+func (s *totpOAuthEmailVerifierStub) VerifyCode(context.Context, string, string) error { return nil }
+func (s *totpOAuthEmailVerifierStub) HasSMTPConfigCheck() bool                         { return true }
+func (s *totpOAuthEmailVerifierStub) CheckSMTPConfig(context.Context) error            { return s.smtpErr }
+
+type totpOAuthEmailQueueStub struct {
+	sent []string
+}
+
+func (q *totpOAuthEmailQueueStub) EnqueueVerifyCodeWithSubsite(_ int64, email, _ string, _ ...string) error {
+	q.sent = append(q.sent, email)
+	return nil
+}
+
+func TestGetVerificationMethodOAuthVerifiedEmailWhenEmailVerifyOff(t *testing.T) {
+	oauthUser := &UserAccount{
+		ID: 42, Email: "oauth@gmail.com", Role: "user", Active: true, OAuthVerifiedEmail: true,
+	}
+	settings := &totpTestSettingsStub{emailVerifyEnabled: false, totpEnabled: true}
+	queue := &totpOAuthEmailQueueStub{}
+	svc := NewTotpService(
+		&totpVMUserRepoStub{user: oauthUser}, nil, nil, settings,
+		&totpOAuthEmailVerifierStub{}, queue,
+	)
+
+	method, err := svc.GetVerificationMethod(context.Background(), oauthUser.ID)
+	require.NoError(t, err)
+	require.Equal(t, "email", method.Method)
+	require.NoError(t, svc.SendVerifyCode(context.Background(), oauthUser.ID, "zh"))
+	require.Equal(t, []string{"oauth@gmail.com"}, queue.sent)
+
+	// When SMTP/email delivery is not configured, fall back to password and fail fast on send.
+	svcNoSMTP := NewTotpService(
+		&totpVMUserRepoStub{user: oauthUser}, nil, nil, settings,
+		&totpOAuthEmailVerifierStub{smtpErr: ErrEmailNotConfigured}, queue,
+	)
+	method, err = svcNoSMTP.GetVerificationMethod(context.Background(), oauthUser.ID)
+	require.NoError(t, err)
+	require.Equal(t, "password", method.Method)
+	require.ErrorIs(t, svcNoSMTP.SendVerifyCode(context.Background(), oauthUser.ID, "zh"), ErrEmailNotConfigured)
+
+	// Admins must ALWAYS remain password-only even if OAuthVerifiedEmail were true.
+	admin := &UserAccount{
+		ID: 1, Email: "admin@gmail.com", Role: RoleAdmin, Admin: true, Active: true, OAuthVerifiedEmail: true,
+	}
+	svcAdmin := NewTotpService(
+		&totpVMUserRepoStub{user: admin}, nil, nil, settings,
+		&totpOAuthEmailVerifierStub{}, queue,
+	)
+	method, err = svcAdmin.GetVerificationMethod(context.Background(), admin.ID)
+	require.NoError(t, err)
+	require.Equal(t, "password", method.Method)
+	require.Error(t, svcAdmin.SendVerifyCode(context.Background(), admin.ID, "zh"))
+
+	// Subsite users do not bypass subsite email verification policy.
+	subID := int64(221)
+	subUser := &UserAccount{
+		ID: 55, Email: "sub@gmail.com", Role: "user", Active: true, SubsiteID: &subID, OAuthVerifiedEmail: true,
+	}
+	svcSub := NewTotpService(
+		&totpVMUserRepoStub{user: subUser}, nil, nil, settings,
+		&totpOAuthEmailVerifierStub{}, queue,
+	)
+	method, err = svcSub.GetVerificationMethod(context.Background(), subUser.ID)
+	require.NoError(t, err)
+	require.Equal(t, "password", method.Method)
+	require.Error(t, svcSub.SendVerifyCode(context.Background(), subUser.ID, "zh"))
+}
+
 func TestTotpDisableAdminRequiresCurrentCodeAndNotPassword(t *testing.T) {
 	admin := &UserAccount{
 		ID: 1, Email: "admin@example.com", Role: RoleAdmin, Admin: true, TotpEnabled: true,

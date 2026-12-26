@@ -99,7 +99,10 @@
         data-testid="profile-tab-panel-security"
         class="space-y-6"
       >
-        <ProfilePasswordForm />
+        <ProfilePasswordForm
+          :email-password-reset-eligible="Boolean(user?.email_password_reset_eligible)"
+          :user-email="user?.email ?? ''"
+        />
         <ProfileTotpCard
           :hide-when-disabled="!totpEnabled"
           @status-change="onTotpStatusChange"

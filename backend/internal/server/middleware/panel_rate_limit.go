@@ -244,6 +244,17 @@ func (p *PanelRateLimiter) Admin2FAReset() gin.HandlerFunc {
 	}
 }
 
+// AdminPasswordReset 是管理员向用户邮箱发送一次性密码重置链接的固定档按管理员限流
+// （每分钟 3 次 + 每小时 20 次），使用独立桶避免与破玻璃重置 2FA 互相挤占额度。
+func (p *PanelRateLimiter) AdminPasswordReset() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if p.fixedUserAllow(c, "admin_password_reset", admin2FAResetPerMinute, panelRateLimitWindow, nil) &&
+			p.fixedUserAllow(c, "admin_password_reset_hourly", admin2FAResetPerHour, time.Hour, nil) {
+			c.Next()
+		}
+	}
+}
+
 // fixedUserTier 是「固定档按用户限流」的公共实现：不读面板限流设置、始终存在；
 // 没有认证主体时放行；底层 Redis 出错时 fail-open。counts 非 nil 时只给返回 true 的请求计数。
 func (p *PanelRateLimiter) fixedUserTier(bucket string, rpm int, counts func(*gin.Context) bool) gin.HandlerFunc {

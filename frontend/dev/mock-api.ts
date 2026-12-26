@@ -2491,6 +2491,7 @@ export function createMockApi(now = new Date()) {
         if (['/api/v1/auth/me', '/api/v1/user/profile'].includes(path)) {
           return {
             ...data.user,
+            email_password_reset_eligible: data.user.role !== 'admin',
             run_mode: 'standard',
             is_subsite_user: Boolean(data.user.subsite_id && data.user.subsite_id > 0),
           }
@@ -5419,6 +5420,21 @@ export function createMockApi(now = new Date()) {
         return data.user
       }
       if (method === 'PUT' && path === '/api/v1/user/password') return { message: '本地演示密码未写入任何账户' }
+      if (method === 'POST' && path === '/api/v1/user/password/email-code') {
+        return { email_masked: 'd***o@kedaya.demo', expires_in_minutes: 15, cooldown_seconds: 60 }
+      }
+      if (method === 'PUT' && path === '/api/v1/user/password/email') {
+        return { message: '本地演示密码未写入任何账户' }
+      }
+      const adminResetLinkMatch = path.match(/^\/api\/v1\/admin\/users\/(\d+)\/send-password-reset$/)
+      if (method === 'POST' && adminResetLinkMatch) {
+        const targetId = Number(adminResetLinkMatch[1])
+        const target = data.adminUsers.find((u) => u.id === targetId)
+        const email = target?.email || 'user@demo.test'
+        const atIdx = email.indexOf('@')
+        const masked = atIdx > 1 ? `${email[0]}***${email[atIdx - 1]}${email.slice(atIdx)}` : email
+        return { user_id: targetId, email_masked: masked, expires_in_minutes: 30 }
+      }
       if (method === 'PUT' && path === '/api/v1/user/bark') {
         if (typeof body.enabled !== 'boolean') throw new PreviewError(422, '无效的 Bark 推送开关')
         if ('device_key' in body) {

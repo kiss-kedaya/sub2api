@@ -87,6 +87,8 @@ func RegisterUserRoutes(
 				user.GET("/ip-whitelist-assist", h.IPWhitelistAssist.Get)
 			}
 			user.PUT("/password", panelRateLimiter.PasswordChange(), h.User.ChangePassword)
+			user.POST("/password/email-code", panelRateLimiter.PasswordChange(), h.User.SendPasswordEmailCode)
+			user.PUT("/password/email", panelRateLimiter.PasswordChange(), h.User.SetPasswordByEmail)
 			user.PUT("", h.User.UpdateProfile)
 			user.GET("/aff", h.User.GetAffiliate)
 			user.GET("/aff/records", h.User.ListAffiliateRecords)

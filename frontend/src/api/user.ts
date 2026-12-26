@@ -79,6 +79,35 @@ export async function changePassword(
   return data
 }
 
+export interface OAuthPasswordSetCodeResponse {
+  email_masked: string
+  expires_in_minutes: number
+  cooldown_seconds: number
+}
+
+/**
+ * Send a purpose-isolated email verification code to an authenticated OAuth user's
+ * verified inbox so they can set or reset their local password without an old password.
+ */
+export async function sendPasswordEmailCode(): Promise<OAuthPasswordSetCodeResponse> {
+  const { data } = await apiClient.post<OAuthPasswordSetCodeResponse>('/user/password/email-code')
+  return data
+}
+
+/**
+ * Set or reset the authenticated OAuth user's local password using a 6-digit email OTP.
+ */
+export async function setPasswordByEmail(
+  verifyCode: string,
+  newPassword: string
+): Promise<{ message: string }> {
+  const { data } = await apiClient.put<{ message: string }>('/user/password/email', {
+    verify_code: verifyCode,
+    new_password: newPassword,
+  })
+  return data
+}
+
 /**
  * Send verification code for adding a notify email
  * @param email - Email address to verify
@@ -436,6 +465,8 @@ export const userAPI = {
   updateProfile,
   getBalanceNotifyStatus,
   changePassword,
+  sendPasswordEmailCode,
+  setPasswordByEmail,
   sendNotifyEmailCode,
   verifyNotifyEmail,
   removeNotifyEmail,

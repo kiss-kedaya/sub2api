@@ -166,6 +166,12 @@ type ChangePasswordRequest struct {
 	NewPassword string `json:"new_password" binding:"required,min=8"`
 }
 
+// SetPasswordByEmailRequest represents setting/resetting an OAuth user's local password via email OTP.
+type SetPasswordByEmailRequest struct {
+	VerifyCode  string `json:"verify_code" binding:"required,len=6"`
+	NewPassword string `json:"new_password" binding:"required,min=8"`
+}
+
 // UpdateProfileRequest represents the update profile request payload
 type UpdateProfileRequest struct {
 	Username                   *string  `json:"username"`
@@ -191,8 +197,9 @@ type userProfileResponse struct {
 	OIDCBound         bool                                   `json:"oidc_bound"`
 	WeChatBound       bool                                   `json:"wechat_bound"`
 	DingTalkBound     bool                                   `json:"dingtalk_bound"`
-	GitHubBound       bool                                   `json:"github_bound"`
-	GoogleBound       bool                                   `json:"google_bound"`
+	GitHubBound                bool                                   `json:"github_bound"`
+	GoogleBound                bool                                   `json:"google_bound"`
+	EmailPasswordResetEligible bool                                   `json:"email_password_reset_eligible,omitempty"`
 }
 
 type userProfileSourceContext struct {
@@ -274,6 +281,77 @@ func (h *UserHandler) ChangePassword(c *gin.Context) {
 	if h.totpService != nil {
 		if err := h.totpService.RevokeTwoFactorGrantsForUser(revokeCtx, subject.UserID); err != nil {
 			slog.Warn("revoke two-factor grants after password change failed",
+				"user_id", subject.UserID, "error", err)
+		}
+	}
+	clearAllTwoFactorGrantCookies(c)
+
+	response.Success(c, gin.H{"message": "Password changed successfully"})
+}
+
+// SendPasswordEmailCode sends a purpose-isolated email OTP to an authenticated
+// main-site OAuth user with a real provider-verified inbox so they can set a
+// local password without knowing the system-generated random placeholder password.
+// POST /api/v1/user/password/email-code
+func (h *UserHandler) SendPasswordEmailCode(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h.authService == nil {
+		response.InternalError(c, "Auth service not configured")
+		return
+	}
+
+	result, err := h.authService.SendOAuthPasswordSetCode(c.Request.Context(), subject.UserID, c.GetHeader("Accept-Language"))
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	response.Success(c, result)
+}
+
+// SetPasswordByEmail verifies the purpose-isolated email OTP and sets a new
+// local password for an authenticated OAuth user, revoking personal API keys,
+// active JWT/refresh sessions, and two-factor grants.
+// PUT /api/v1/user/password/email
+func (h *UserHandler) SetPasswordByEmail(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if h.authService == nil {
+		response.InternalError(c, "Auth service not configured")
+		return
+	}
+
+	var req SetPasswordByEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+
+	// If the account already has 2FA bound, require a fresh 5-minute step-up grant
+	// before overwriting the password so a stolen session + inbox cannot bypass 2FA.
+	if !h.requirePasswordVerificationTwoFactor(c, subject.UserID) {
+		return
+	}
+
+	if err := h.authService.SetPasswordByEmailCode(c.Request.Context(), subject.UserID, req.VerifyCode, req.NewPassword); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	revokeCtx, cancelRevoke := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
+	defer cancelRevoke()
+	if h.totpService != nil {
+		if err := h.totpService.RevokeTwoFactorGrantsForUser(revokeCtx, subject.UserID); err != nil {
+			slog.Warn("revoke two-factor grants after email password set failed",
 				"user_id", subject.UserID, "error", err)
 		}
 	}
@@ -852,7 +930,11 @@ func (h *UserHandler) buildUserProfileResponse(ctx context.Context, userID int64
 	if err != nil {
 		return userProfileResponse{}, err
 	}
-	return userProfileResponseFromService(user, identities), nil
+	resp := userProfileResponseFromService(user, identities)
+	if h.authService != nil {
+		resp.EmailPasswordResetEligible = h.authService.IsOAuthEmailPasswordResetEligible(ctx, user)
+	}
+	return resp, nil
 }
 
 func userProfileResponseFromService(user *service.User, identities service.UserIdentitySummarySet) userProfileResponse {

@@ -2148,39 +2148,66 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 
 // ResetPasswordForUser 重置密码并返回被重置的用户 ID，供调用方继续清理 2FA 登录凭证等关联会话态。
 func (s *AuthService) ResetPasswordForUser(ctx context.Context, email, token, newPassword string) (int64, error) {
-	// Check if password reset is enabled
-	if !s.IsPasswordResetEnabled(ctx) {
-		return 0, infraerrors.Forbidden("PASSWORD_RESET_DISABLED", "password reset is not enabled")
-	}
-
 	if s.emailService == nil {
 		return 0, ErrServiceUnavailable
 	}
 
-	// Verify and consume the reset token (one-time use)
-	if err := s.emailService.ConsumePasswordResetToken(ctx, email, token); err != nil {
-		return 0, err
+	// Validate password bounds BEFORE consuming the one-time token so an invalid
+	// password (>72 bytes for bcrypt or <8 chars) never burns the user's link.
+	if len([]rune(newPassword)) < 8 {
+		return 0, infraerrors.BadRequest("PASSWORD_TOO_SHORT", "password must be at least 8 characters")
+	}
+	if len(newPassword) > 72 {
+		return 0, infraerrors.BadRequest("PASSWORD_TOO_LONG", "password must not exceed 72 bytes")
 	}
 
-	// Get user
+	allowRegular := s.IsPasswordResetEnabled(ctx)
+
+	// Load and validate target account & tenant isolation BEFORE consuming the
+	// one-time token so cross-tenant hosts or accounts promoted to admin after
+	// link issuance cannot bypass policy or burn another tenant's token.
 	user, err := s.userRepo.GetByEmail(ctx, email)
 	if err != nil {
 		if errors.Is(err, ErrUserNotFound) {
-			return 0, subemail.ErrInvalidResetToken // Token was valid but user was deleted
+			if !allowRegular {
+				return 0, subemail.ErrPasswordResetDisabled
+			}
+			return 0, subemail.ErrInvalidResetToken
 		}
 		logger.LegacyPrintf("service.auth", "[Auth] Database error getting user for password reset: %v", err)
 		return 0, ErrServiceUnavailable
 	}
-
-	// Check if user is active
 	if !user.IsActive() {
+		if !allowRegular {
+			return 0, subemail.ErrPasswordResetDisabled
+		}
 		return 0, ErrUserNotActive
 	}
+	if reqTenant, ok := SubsiteTenantFromContext(ctx); ok && reqTenant != nil && reqTenant.IsActive() {
+		if user.SubsiteID == nil || *user.SubsiteID != reqTenant.ID || user.IsAdmin() {
+			if !allowRegular {
+				return 0, subemail.ErrPasswordResetDisabled
+			}
+			return 0, subemail.ErrInvalidResetToken
+		}
+	}
+	if !allowRegular && user.IsAdmin() {
+		return 0, subemail.ErrPasswordResetDisabled
+	}
 
-	// Hash new password
+	// Hash new password BEFORE consuming the token so bcrypt errors cannot burn it.
 	hashedPassword, err := s.HashPassword(newPassword)
 	if err != nil {
 		return 0, fmt.Errorf("hash password: %w", err)
+	}
+
+	// Atomically verify and consume the reset token (one-time use). When public
+	// self-service password reset is disabled (allowRegular=false), ONLY
+	// admin/subsite-issued one-time tokens (AdminIssued=true) with an exact token
+	// match are accepted; missing, non-admin, and mismatched tokens all return
+	// ErrPasswordResetDisabled to prevent unauthenticated enumeration.
+	if err := s.emailService.ConsumePasswordResetTokenWithPolicy(ctx, email, token, allowRegular); err != nil {
+		return 0, err
 	}
 
 	// Update password and increment TokenVersion
@@ -2194,18 +2221,24 @@ func (s *AuthService) ResetPasswordForUser(ctx context.Context, email, token, ne
 		return 0, ErrServiceUnavailable
 	}
 
-	// Also revoke all refresh tokens for this user
-	if err := s.RevokeAllUserSessions(ctx, user.ID); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to revoke refresh tokens for user %d: %v", user.ID, err)
+	// Bound post-commit revocations to a non-cancellable context so immediate
+	// client disconnect cannot skip uak_ or Redis session revocation.
+	revokeCtx, cancelRevoke := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelRevoke()
+
+	// 忘记密码重置属于账号找回/应急恢复场景：先于 Redis 会话撤销同步吊销个人接口密钥（uak_），
+	// 防止 Redis 故障或遗留 uak_ 继续持有访问权限。
+	s.RevokePersonalAPIKeyQuietly(revokeCtx, user.ID, "password reset")
+
+	// Revoke all refresh tokens & access tokens issued before now.
+	if err := s.RevokeAllUserTokens(revokeCtx, user.ID); err != nil {
+		logger.LegacyPrintf("service.auth", "[Auth] Failed to revoke sessions for user %d: %v", user.ID, err)
 		// Don't return error - password was already changed successfully
 	}
-
-	// 忘记密码重置属于账号找回/应急恢复场景：同步吊销个人接口密钥，防止遗留 uak_ 继续持有访问权限。
-	s.RevokePersonalAPIKeyQuietly(ctx, user.ID, "password reset")
 	// 密码重置成功后解除该邮箱的登录失败锁定，避免找回密码后仍被锁在外面。
-	_ = s.ClearLoginLockout(ctx, email)
+	_ = s.ClearLoginLockout(revokeCtx, email)
 	if user.Email != "" && !strings.EqualFold(user.Email, email) {
-		_ = s.ClearLoginLockout(ctx, user.Email)
+		_ = s.ClearLoginLockout(revokeCtx, user.Email)
 	}
 
 	logger.LegacyPrintf("service.auth", "[Auth] Password reset successful for user: %s", email)

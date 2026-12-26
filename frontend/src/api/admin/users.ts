@@ -501,6 +501,20 @@ export async function resetUser2FA(id: number, reason: string): Promise<ResetUse
   return data
 }
 
+export interface SendUserPasswordResetLinkResponse {
+  user_id: number
+  email_masked: string
+  expires_in_minutes: number
+}
+
+/**
+ * 管理员向目标用户的真实邮箱发送一次性密码重置链接（不暴露明文链接或令牌，需 step-up 2FA）。
+ */
+export async function sendUserPasswordResetLink(id: number): Promise<SendUserPasswordResetLinkResponse> {
+  const { data } = await apiClient.post<SendUserPasswordResetLinkResponse>(`/admin/users/${id}/send-password-reset`)
+  return data
+}
+
 export interface UserLoadResponse {
   user_id: number
   current_concurrency: number
@@ -540,6 +554,7 @@ export const usersAPI = {
   updatePlatformQuotas,
   resetPlatformQuotaWindow,
   resetUser2FA,
+  sendUserPasswordResetLink,
 }
 
 export default usersAPI
