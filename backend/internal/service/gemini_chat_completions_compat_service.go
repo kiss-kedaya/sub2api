@@ -853,13 +853,13 @@ func (s *GeminiMessagesCompatService) handleChatCompletionsStreamingResponseFrom
 			if thoughtText, isThought := geminiPartThoughtText(part); isThought {
 				if isGeminiThoughtPart(part) {
 					if thoughtText != "" {
-						if openToolIndex >= 0 {
-							if closeOpenTool() {
-								return disconnectedResult(), nil, true
-							}
-						}
 						delta := seenThought.next(thoughtText)
 						if delta != "" {
+							if openToolIndex >= 0 {
+								if closeOpenTool() {
+									return disconnectedResult(), nil, true
+								}
+							}
 							meter.addText(delta)
 							if openBlockType != "thinking" {
 								if closeOpenBlock() {

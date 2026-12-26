@@ -2935,18 +2935,18 @@ func (s *GeminiMessagesCompatService) handleStreamingResponseWithIntervals(
 		for _, part := range parts {
 			if thoughtText, isThought := geminiPartThoughtText(part); isThought {
 				if isGeminiThoughtPart(part) {
-					if openToolIndex >= 0 {
-						writeSSE(c.Writer, "content_block_stop", map[string]any{
-							"type":  "content_block_stop",
-							"index": openToolIndex,
-						})
-						openToolIndex = -1
-						openToolName = ""
-						seenToolJSON.reset()
-					}
 					if thoughtText != "" {
 						delta := seenThought.next(thoughtText)
 						if delta != "" {
+							if openToolIndex >= 0 {
+								writeSSE(c.Writer, "content_block_stop", map[string]any{
+									"type":  "content_block_stop",
+									"index": openToolIndex,
+								})
+								openToolIndex = -1
+								openToolName = ""
+								seenToolJSON.reset()
+							}
 							meter.addText(delta)
 							if openBlockType != "thinking" {
 								if openBlockIndex >= 0 {
@@ -3503,6 +3503,7 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 	var tailMeta geminiCollectTailMeta
 	var collectedTextParts []string
 	var collectedThoughtParts []string
+	var collectedThoughtSignature string
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
 	sawFinishReason := false
@@ -3572,6 +3573,9 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 								if text, ok := part["text"].(string); ok && text != "" {
 									collectedThoughtParts = append(collectedThoughtParts, text)
 								}
+								if sig, ok := part["thoughtSignature"].(string); ok && sig != "" {
+									collectedThoughtSignature = sig
+								}
 								continue
 							}
 							if text, ok := part["text"].(string); ok && text != "" {
@@ -3591,7 +3595,7 @@ func collectGeminiSSEObservedWithLimits(ctx context.Context, body io.Reader, isO
 			break
 		}
 	}
-	return mergeCollectedGeminiParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, maxImages > 0 && lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts, collectedThoughtParts), usage, stats, nil
+	return mergeCollectedGeminiParts(pickGeminiCollectResultWithTailMeta(last, lastWithParts, maxImages > 0 && lastSeq != lastWithPartsSeq, tailMeta), collectedTextParts, collectedThoughtParts, collectedThoughtSignature), usage, stats, nil
 }
 
 type geminiCollectTailMeta struct {
@@ -3693,14 +3697,9 @@ func pickGeminiCollectResultWithTailMeta(last map[string]any, lastWithParts map[
 	return map[string]any{}
 }
 
-// mergeCollectedTextParts merges all collected text chunks into the final response.
-// This fixes the issue where non-streaming responses only returned the last chunk
-// instead of the complete aggregated text.
-func mergeCollectedTextParts(response map[string]any, textParts []string) map[string]any {
-	return mergeCollectedGeminiParts(response, textParts, nil)
-}
-
-func mergeCollectedGeminiParts(response map[string]any, textParts []string, thoughtParts []string) map[string]any {
+// mergeCollectedGeminiParts merges all collected text and thought chunks into
+// the final response, retaining any collected thoughtSignature on the thought part.
+func mergeCollectedGeminiParts(response map[string]any, textParts []string, thoughtParts []string, thoughtSignature string) map[string]any {
 	if len(textParts) == 0 && len(thoughtParts) == 0 {
 		return response
 	}
@@ -3757,11 +3756,14 @@ func mergeCollectedGeminiParts(response map[string]any, textParts []string, thou
 		}
 		if isGeminiThoughtPart(pm) {
 			if _, hasText := pm["text"]; hasText && !thoughtUpdated {
-				newPart := make(map[string]any, len(pm))
+				newPart := make(map[string]any, len(pm)+1)
 				for k, v := range pm {
 					newPart[k] = v
 				}
 				newPart["text"] = mergedThought
+				if thoughtSignature != "" {
+					newPart["thoughtSignature"] = thoughtSignature
+				}
 				newParts = append(newParts, newPart)
 				thoughtUpdated = true
 			} else if _, hasText := pm["text"]; !hasText || len(thoughtParts) == 0 {
@@ -3786,7 +3788,11 @@ func mergeCollectedGeminiParts(response map[string]any, textParts []string, thou
 		newParts = append([]any{map[string]any{"text": mergedText}}, newParts...)
 	}
 	if !thoughtUpdated {
-		newParts = append([]any{map[string]any{"text": mergedThought, "thought": true}}, newParts...)
+		thoughtPart := map[string]any{"text": mergedThought, "thought": true}
+		if thoughtSignature != "" {
+			thoughtPart["thoughtSignature"] = thoughtSignature
+		}
+		newParts = append([]any{thoughtPart}, newParts...)
 	}
 
 	content["parts"] = newParts
@@ -5338,6 +5344,21 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 							parts = append(parts, map[string]any{"text": text})
 						}
 					}
+				case "thinking":
+					thinking, _ := bm["thinking"].(string)
+					if strings.TrimSpace(thinking) == "" {
+						continue
+					}
+					part := map[string]any{
+						"text":    thinking,
+						"thought": true,
+					}
+					if sig, ok := bm["signature"].(string); ok {
+						if sig = strings.TrimSpace(sig); sig != "" {
+							part["thoughtSignature"] = sig
+						}
+					}
+					parts = append(parts, part)
 				case "tool_use":
 					id, _ := bm["id"].(string)
 					name, _ := bm["name"].(string)
