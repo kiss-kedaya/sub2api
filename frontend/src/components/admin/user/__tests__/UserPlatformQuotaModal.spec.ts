@@ -48,8 +48,8 @@ vi.mock('vue-i18n', async () => {
 vi.mock('@/components/common/BaseDialog.vue', () => ({
   default: {
     name: 'BaseDialog',
-    props: ['show', 'title', 'width'],
-    template: '<div v-if="show"><slot /><slot name="footer" /></div>',
+    props: ['show', 'title', 'width', 'help'],
+    template: '<div v-if="show" :data-help="help"><slot /><slot name="footer" /></div>',
   },
 }))
 
@@ -234,14 +234,14 @@ describe('UserPlatformQuotaModal', () => {
       await w.setProps({ show: true })
       await flushPromises()
       expect(apiMocks.listByUser).toHaveBeenCalledWith(99, expect.objectContaining({ signal: expect.any(AbortSignal) }))
-      expect(w.html()).toContain('admin.users.platformQuota.subscriptionWarning')
+      expect(w.attributes('data-help')).toContain('admin.users.platformQuota.subscriptionWarning')
     })
 
     it('hides the warning when only expired subscriptions exist', async () => {
       apiMocks.listByUser.mockResolvedValueOnce([{ ...activeSubscription, status: 'expired' }])
       const w = mount(UserPlatformQuotaModal, { props: { show: true, user: makeUser() } })
       await flushPromises()
-      expect(w.html()).not.toContain('admin.users.platformQuota.subscriptionWarning')
+      expect(w.attributes('data-help')).not.toContain('admin.users.platformQuota.subscriptionWarning')
     })
 
     it('aborts secondary loads when closed', async () => {

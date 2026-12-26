@@ -119,12 +119,12 @@ describe('GroupsView auto_priority_by_rate_enabled setting', () => {
     await openCreate(wrapper)
     const toggle = wrapper.get('[data-testid="create-auto-priority-by-rate"]')
     expect(toggle.attributes('aria-checked')).toBe('false')
-    expect(wrapper.find('[data-testid="create-auto-priority-by-rate-warning"]').exists()).toBe(false)
     if (enabled) {
       await toggle.trigger('click')
       await flushPromises()
-      expect(wrapper.find('[data-testid="create-auto-priority-by-rate-warning"]').exists()).toBe(true)
+      expect(toggle.attributes('aria-checked')).toBe('true')
     }
+    expect(wrapper.find('[data-testid="create-auto-priority-by-rate-warning"]').exists()).toBe(false)
     await wrapper.get('#create-group-form').trigger('submit')
     await flushPromises()
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ auto_priority_by_rate_enabled: enabled }))

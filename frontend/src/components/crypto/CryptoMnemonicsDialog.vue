@@ -2,7 +2,7 @@
   <BaseDialog
     :show="show"
     :title="t('admin.crypto.mnemonicsTitle')"
-    :help="hasMnemonics ? t('admin.crypto.mnemonicsResultHint') : undefined"
+    :help="hasMnemonics ? t('admin.crypto.mnemonicsResultHint') : `${t('admin.crypto.mnemonicsSensitive')} ${t('admin.crypto.mnemonicsWarning')}`"
     help-width-class="w-72"
     width="wide"
     @close="close"
@@ -11,7 +11,6 @@
       <Transition name="mnemonic-panel" mode="out-in">
         <div v-if="!hasMnemonics" key="request" class="crypto-mnemonics__intro space-y-3">
           <UAlert v-if="expiredNotice" role="status" class="crypto-mnemonics__expired" color="success" variant="subtle" icon="i-kubai-circle-check" :title="t('admin.crypto.mnemonicsExpired')" />
-          <UAlert color="warning" variant="subtle" icon="i-kubai-lock" :title="t('admin.crypto.mnemonicsSensitive')" :description="t('admin.crypto.mnemonicsWarning')" />
 
           <div class="crypto-mnemonics__risk-map grid gap-2.5 sm:grid-cols-2" role="group" :aria-label="t('admin.crypto.mnemonicsScope')">
             <div class="flex items-center gap-2.5">

@@ -45,7 +45,7 @@ const mixedAccounts: AccountOpsThresholdAccount[] = [
 function create(accounts = keyAccounts) {
   return mount(BatchRuleDialog, {
     props: { show: true, accounts },
-    global: { stubs: { BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' } } }
+    global: { stubs: { BaseDialog: { props: ['help'], template: '<div :data-help="help"><slot /><slot name="footer" /></div>' } } }
   })
 }
 
@@ -64,7 +64,7 @@ describe('batch account rules', () => {
     expect(wrapper.get('[data-testid="batch-rule-notify-recovery"]').attributes('aria-checked')).toBe('true')
     expect(wrapper.text()).toContain('Alpha key')
     expect(wrapper.text()).toContain('Beta key')
-    expect(wrapper.text()).toContain('accountOps.batchReplaceHint')
+    expect(wrapper.attributes('data-help')).toBe('accountOps.batchReplaceHint')
 
     await wrapper.get('[data-testid="batch-rule-threshold"]').setValue('5')
     await wrapper.get('[data-testid="batch-rule-enabled"]').trigger('click')

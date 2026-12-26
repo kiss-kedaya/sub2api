@@ -606,13 +606,13 @@
 
             <!-- USDT Target -->
             <template v-if="activeWithdrawal.payout_method === 'usdt'">
-              <UAlert
-                color="warning"
-                variant="subtle"
-                icon="i-kubai-triangle-alert"
-                :title="t('admin.subsites.withdrawals.modal.usdtChainWarningTitle', { network: networkFullLabel(activeWithdrawal.snapshot_usdt_network) })"
+              <p
+                class="flex items-center gap-1.5 text-xs font-medium text-warning"
                 data-testid="admin-withdrawal-usdt-network-warning"
-              />
+              >
+                <UIcon name="i-kubai-triangle-alert" class="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{{ t('admin.subsites.withdrawals.modal.usdtChainWarningTitle', { network: networkFullLabel(activeWithdrawal.snapshot_usdt_network) }) }}</span>
+              </p>
 
               <!-- Actual USDT Payout Amount Card (Live Website Recharge Exchange Rate) -->
               <div

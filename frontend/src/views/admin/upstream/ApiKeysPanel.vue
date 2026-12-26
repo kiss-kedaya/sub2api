@@ -63,13 +63,9 @@
       </div>
     </div>
 
-    <UAlert
-      v-if="!channelId"
-      color="neutral"
-      variant="subtle"
-      icon="i-kubai-info"
-      :title="t('upstreamChannels.apiKeys.noChannelHint')"
-    />
+    <p v-if="!channelId" class="py-4 text-sm text-muted">
+      {{ t('upstreamChannels.apiKeys.noChannelHint') }}
+    </p>
     <UAlert
       v-if="error"
       role="alert"

@@ -353,7 +353,7 @@
             />
           </UFormField>
 
-          <p v-if="authModeSwitchedOnEdit" class="rounded-lg bg-warning/10 px-2.5 py-1.5 text-xs text-warning">
+          <p v-if="authModeSwitchedOnEdit" class="text-xs text-warning">
             {{ t('upstreamChannels.channels.authModeSwitchNotice') }}
           </p>
 

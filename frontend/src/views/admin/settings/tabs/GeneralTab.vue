@@ -299,7 +299,7 @@
                 <!-- Home Content -->
                 <SettingRow
                   :label="t('admin.settings.site.homeContent')"
-                  :hint="t('admin.settings.site.homeContentHint')"
+                  :hint="[t('admin.settings.site.homeContentHint'), t('admin.settings.site.homeContentIframeWarning')]"
                   :on="true"
                   :in-summary="false"
                   persistent-summary
@@ -311,9 +311,6 @@
                       :placeholder="t('admin.settings.site.homeContentPlaceholder')"
                       class="w-full font-mono"
                     />
-                    <p class="text-xs text-warning mt-2">
-                      {{ t("admin.settings.site.homeContentIframeWarning") }}
-                    </p>
                   </template>
                 </SettingRow>
                 <!-- Compact Home Page -->

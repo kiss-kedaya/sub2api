@@ -83,7 +83,6 @@
       @close="closeAuth"
     >
       <div class="space-y-3">
-        <p class="text-xs text-muted">{{ text('打开授权页登录后，复制浏览器回调地址粘贴到下方（10 分钟内一次性有效）。', 'Sign in on the official page, then paste the callback URL below (10-min, single-use).') }}</p>
         <UButton v-if="auth" :href="auth.auth_url" target="_blank" rel="noopener noreferrer" icon="i-kubai-external-link" :label="text('打开官方授权页', 'Open official authorization')" />
         <UFormField :label="text('完整回调地址', 'Complete callback URL')">
           <UTextarea v-model="callbackURL" :rows="3" autocomplete="off" spellcheck="false" class="w-full" :ui="{ base: 'font-mono text-xs' }" />

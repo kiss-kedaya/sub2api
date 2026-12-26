@@ -5,19 +5,21 @@ import { flushPromises, mount } from '@vue/test-utils'
 import RedeemView from '../RedeemView.vue'
 import { clearViewCache, getViewCache } from '@/utils/viewCache'
 
-const { listRedeemCodes, getAllGroups, showSuccess, showError, showInfo } = vi.hoisted(() => ({
+const { listRedeemCodes, generateRedeemCodes, getAllGroups, showSuccess, showError, showInfo, copyToClipboard } = vi.hoisted(() => ({
   listRedeemCodes: vi.fn(),
+  generateRedeemCodes: vi.fn(),
   getAllGroups: vi.fn(),
   showSuccess: vi.fn(),
   showError: vi.fn(),
   showInfo: vi.fn(),
+  copyToClipboard: vi.fn(),
 }))
 
 vi.mock('@/api/admin', () => ({
   adminAPI: {
     redeem: {
       list: listRedeemCodes,
-      generate: vi.fn(),
+      generate: generateRedeemCodes,
       delete: vi.fn(),
       batchDelete: vi.fn(),
       batchUpdate: vi.fn(),
@@ -34,7 +36,7 @@ vi.mock('@/stores/app', () => ({
 }))
 
 vi.mock('@/composables/useClipboard', () => ({
-  useClipboard: () => ({ copyToClipboard: vi.fn() }),
+  useClipboard: () => ({ copyToClipboard }),
 }))
 
 vi.mock('vue-i18n', async () => {
@@ -89,6 +91,18 @@ function sampleResponse(codePrefix: string) {
   }
 }
 
+const BaseDialogStub = defineComponent({
+  name: 'BaseDialog',
+  props: ['show', 'title', 'help', 'closeButtonDisabled'],
+  emits: ['close'],
+  template: `
+    <div v-if="show" data-test="base-dialog" :data-title="title" :data-help="help">
+      <slot />
+      <slot name="footer" />
+    </div>
+  `,
+})
+
 function mountView() {
   return mount(RedeemView, {
     global: {
@@ -102,7 +116,7 @@ function mountView() {
         DataTable: true,
         Pagination: PaginationStub,
         Select: SelectStub,
-        BaseDialog: true,
+        BaseDialog: BaseDialogStub,
         ConfirmDialog: true,
         TotpStepUpDialog: true,
         GroupBadge: true,
@@ -196,6 +210,60 @@ describe('admin RedeemView filter pagination reset and viewCache capture', () =>
       await flushPromises()
 
       expect(getViewCache('admin:redeem:init')).toBeUndefined()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows result dialog without amber warning banner and keeps Copy All immediately and repeatedly clickable', async () => {
+    vi.useFakeTimers()
+    try {
+      copyToClipboard.mockResolvedValue(true)
+      generateRedeemCodes.mockResolvedValue([
+        {
+          id: 99,
+          code: 'PLAIN-CODE-1',
+          type: 'balance',
+          value: 10,
+          status: 'unused',
+          used_by: null,
+          used_at: null,
+          created_at: '2026-01-01T00:00:00Z',
+          expires_at: null,
+        },
+      ])
+
+      const wrapper = mountView()
+      await flushPromises()
+
+      await wrapper.get('[data-test="generate-open"]').trigger('click')
+      await flushPromises()
+      await wrapper.get('[data-test="generate-form"]').trigger('submit')
+      await flushPromises()
+
+      const dialog = wrapper.get('[data-test="base-dialog"][data-title="admin.redeem.generatedSuccessfully"]')
+      expect(dialog.attributes('data-help')).toBe('admin.redeem.plaintextOnceOnly')
+      expect(dialog.find('.bg-amber-50').exists()).toBe(false)
+      expect(dialog.text()).not.toContain('admin.redeem.plaintextOnceOnly')
+
+      // Immediately at t=0ms: Close is still guarded for 1s, while Copy All is immediately clickable.
+      const copyBtn = dialog.get('[data-test="redeem-result-copy"]')
+      const closeBtn = dialog.get('[data-test="redeem-result-close"]')
+      expect(copyBtn.attributes('disabled')).toBeUndefined()
+      expect(closeBtn.attributes('disabled')).toBeDefined()
+
+      await copyBtn.trigger('click')
+      await flushPromises()
+      expect(copyToClipboard).toHaveBeenCalledTimes(1)
+      expect(copyToClipboard).toHaveBeenLastCalledWith('PLAIN-CODE-1', 'admin.redeem.copied')
+      // Even while copied visual feedback is active, Copy All remains clickable for repeat copy.
+      expect(copyBtn.attributes('disabled')).toBeUndefined()
+
+      await copyBtn.trigger('click')
+      await flushPromises()
+      expect(copyToClipboard).toHaveBeenCalledTimes(2)
+
       wrapper.unmount()
     } finally {
       vi.useRealTimers()

@@ -2,7 +2,8 @@
   <div class="crypto-shared-config space-y-4 min-w-0 max-w-full" data-testid="crypto-shared-address-card">
     <HintFormField
       :label="t('admin.crypto.sharedAddress.enabled')"
-      :hint="t('admin.crypto.sharedAddress.enabledHint')"
+      :hint="`${t('admin.crypto.sharedAddress.enabledHint')} ${t('admin.crypto.sharedAddress.securityWarningTitle')}：${t('admin.crypto.sharedAddress.securityWarningDesc')}`"
+      hint-width-class="w-80"
       class="flex items-center justify-between gap-4"
     >
       <USwitch
@@ -13,15 +14,6 @@
         @update:model-value="(val: boolean) => update(next => { next.enabled = val === true })"
       />
     </HintFormField>
-
-    <UAlert
-      color="warning"
-      variant="subtle"
-      icon="i-kubai-shield-alert"
-      :title="t('admin.crypto.sharedAddress.securityWarningTitle')"
-      :description="t('admin.crypto.sharedAddress.securityWarningDesc')"
-      data-testid="shared-address-security-warning"
-    />
 
     <UAlert
       v-if="missingRpcChains.length > 0"

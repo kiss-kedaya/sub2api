@@ -587,7 +587,10 @@ describe('Crypto page operation wiring (mocked UI contract only)', () => {
     const wrapper = await render()
     await configTab(wrapper)
     await button(wrapper, 'admin.crypto.hotImportAction').trigger('click')
-    expect(wrapper.text()).toContain('admin.crypto.hotImportWarning')
+    const hotImportDialog = wrapper
+      .findAllComponents({ name: 'BaseDialog' })
+      .find((d) => d.props('title') === 'admin.crypto.hotImportAction' && d.props('show'))
+    expect(hotImportDialog?.props('help')).toBe('admin.crypto.hotImportWarning')
     expect(wrapper.get('#crypto-hot-mnemonic').attributes('type')).toBe('password')
     await wrapper.get('#crypto-hot-mnemonic').setValue('hot words only')
     await wrapper.get('#crypto-wallet-form').trigger('submit')

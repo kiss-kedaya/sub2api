@@ -197,7 +197,10 @@
 
         <SettingRow
           :label="t('admin.settings.invoice.autoApproveEnabled')"
-          :hint="t('admin.settings.invoice.autoApproveEnabledHint')"
+          :hint="[
+            t('admin.settings.invoice.autoApproveEnabledHint'),
+            `${t('admin.settings.invoice.autoApproveWarningTitle')}：${t('admin.settings.invoice.autoApproveWarningDesc')}`,
+          ]"
           :on="Boolean(modelValue.invoice_auto_approve_enabled)"
           :summary="modelValue.invoice_auto_approve_enabled
             ? (Number(modelValue.invoice_auto_approve_max_amount_cny) > 0
@@ -212,19 +215,6 @@
               data-testid="invoice-auto-approve-toggle"
               @update:model-value="updateField('invoice_auto_approve_enabled', $event)"
             />
-          </template>
-          <template #status>
-            <div v-if="modelValue.invoice_auto_approve_enabled" class="pb-2.5">
-              <UAlert
-                color="warning"
-                variant="subtle"
-                icon="i-kubai-triangle-alert"
-                :title="t('admin.settings.invoice.autoApproveWarningTitle')"
-                :description="t('admin.settings.invoice.autoApproveWarningDesc')"
-                class="rounded-xl"
-                data-testid="invoice-auto-approve-warning"
-              />
-            </div>
           </template>
         </SettingRow>
 

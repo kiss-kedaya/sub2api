@@ -2,7 +2,7 @@
   <BaseDialog
     :show="show"
     :title="t('admin.usage.cleanup.title')"
-    :help="t('admin.usage.cleanup.subtitle')"
+    :help="`${t('admin.usage.cleanup.subtitle')} ${t('admin.usage.cleanup.warning')}`"
     help-width-class="w-72"
     width="wide"
     @close="handleClose"
@@ -149,15 +149,6 @@
             size="sm"
             data-testid="cleanup-scope-all-badge"
           />
-        </div>
-
-        <!-- Irreversible warning -->
-        <div
-          class="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200"
-          data-testid="cleanup-warning-banner"
-        >
-          <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0" />
-          <span>{{ t('admin.usage.cleanup.warning') }}</span>
         </div>
       </section>
 

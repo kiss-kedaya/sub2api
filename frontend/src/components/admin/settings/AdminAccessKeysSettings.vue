@@ -9,8 +9,11 @@
     </div>
     <p v-if="error" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ error }}</p>
     <p v-if="notice" role="status" class="text-sm text-emerald-600 dark:text-emerald-400">{{ notice }}</p>
-    <div v-if="secret" class="space-y-2 rounded-lg border border-amber-300 bg-amber-50/60 p-4 dark:border-amber-500/40 dark:bg-amber-950/25">
-      <p class="text-sm font-medium text-amber-900 dark:text-amber-200">{{ t('adminAccessKeys.secretWarning') }}</p>
+    <div v-if="secret" class="space-y-2 rounded-lg border border-default bg-elevated/60 p-4">
+      <div class="flex items-center gap-1">
+        <span class="text-sm font-medium text-highlighted">{{ t('adminAccessKeys.createTitle') }}</span>
+        <HelpTooltip trigger="auto" width-class="w-72" :content="t('adminAccessKeys.secretWarning')" :aria-label="t('adminAccessKeys.secretWarning')" />
+      </div>
       <code class="block select-all wrap-anywhere rounded-md border border-default bg-default px-3 py-2 font-mono text-xs text-highlighted">{{ secret }}</code>
       <div class="flex flex-wrap gap-2">
         <button type="button" class="btn btn-secondary btn-sm" @click="copySecret">{{ t('adminAccessKeys.copySecret') }}</button>
@@ -110,7 +113,7 @@
             </UCheckbox>
           </div>
         </div>
-        <div v-if="groupPermissions.length" class="space-y-2 rounded border border-amber-300 p-3 dark:border-amber-500/40">
+        <div v-if="groupPermissions.length" class="space-y-2 rounded border border-default p-3">
           <p class="inline-flex items-center">
             <span>{{ t('adminAccessKeys.groupOperations') }}</span>
             <HelpTooltip
@@ -136,7 +139,7 @@
         <button type="button" class="btn btn-secondary btn-sm" @click="draft.policy.rules.splice(index, 1)">{{ t('adminAccessKeys.removeRule') }}</button>
       </fieldset>
       <button type="button" data-test="add-rule" class="btn btn-secondary btn-sm" @click="draft.policy.rules.push(emptyRule())">{{ t('adminAccessKeys.addRule') }}</button>
-      <fieldset class="space-y-3 rounded-lg border border-amber-300 p-3 dark:border-amber-500/40">
+      <fieldset class="space-y-3 rounded-lg border border-default p-3">
         <legend>{{ t('adminAccessKeys.globalPermissions') }}</legend>
         <fieldset v-for="category in globalCategories" :key="category.name" class="space-y-2 rounded border border-default p-3">
           <legend class="text-sm font-medium">{{ category.name }}</legend>

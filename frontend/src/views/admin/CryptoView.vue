@@ -521,7 +521,10 @@
                     <!-- Empty state: numbered setup steps instead of a wall of
                          disabled export/import controls. -->
                     <div class="rounded-lg border border-default p-3" data-testid="crypto-wallet-setup-steps">
-                      <p class="text-sm font-medium text-highlighted">{{ t('admin.crypto.walletSetupStepsTitle') }}</p>
+                      <p class="inline-flex items-center text-sm font-medium text-highlighted">
+                        <span>{{ t('admin.crypto.walletSetupStepsTitle') }}</span>
+                        <HelpTooltip trigger="auto" width-class="w-72" :content="t('admin.crypto.walletInitWarning')" :aria-label="t('admin.crypto.walletSetupStepsTitle')" />
+                      </p>
                       <ol class="mt-2 grid gap-1.5 text-sm text-muted">
                         <li v-for="(step, index) in walletSetupSteps" :key="step" class="flex gap-2">
                           <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[10px] font-semibold text-primary-700 dark:text-primary-300">{{ index + 1 }}</span>
@@ -529,7 +532,6 @@
                         </li>
                       </ol>
                     </div>
-                    <UAlert color="error" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.walletInitWarning')" />
                     <HintFormField :label="t('admin.crypto.depositMnemonic')" :hint="t('admin.crypto.depositMnemonicImpact')">
                       <UInput id="crypto-deposit-mnemonic" v-model="depositMnemonic" type="password" autocomplete="off" spellcheck="false" class="mt-2 w-full" />
                     </HintFormField>
@@ -1507,9 +1509,14 @@
       @close="depositDialogOpen = false"
       @confirm="submitDepositConfirm"
     />
-    <BaseDialog :show="walletDialog !== null" :title="t('admin.crypto.hotImportAction')" @close="closeWalletDialog">
+    <BaseDialog
+      :show="walletDialog !== null"
+      :title="t('admin.crypto.hotImportAction')"
+      :help="t('admin.crypto.hotImportWarning')"
+      help-width-class="w-72"
+      @close="closeWalletDialog"
+    >
       <form id="crypto-wallet-form" class="space-y-4" autocomplete="off" @submit.prevent="submitWallet">
-        <UAlert color="warning" variant="subtle" icon="i-kubai-triangle-alert" :description="t('admin.crypto.hotImportWarning')" />
         <UFormField :label="t('admin.crypto.hotMnemonic')" required>
           <UInput id="crypto-hot-mnemonic" v-model="hotMnemonic" type="password" autocomplete="off" spellcheck="false" required class="w-full" />
         </UFormField>

@@ -48,13 +48,9 @@
       </template>
     </UpstreamChannelContextBar>
 
-    <UAlert
-      v-if="!channelId"
-      color="neutral"
-      variant="subtle"
-      icon="i-kubai-info"
-      :title="t('upstreamChannels.billing.noChannelHint')"
-    />
+    <p v-if="!channelId" class="py-4 text-sm text-muted">
+      {{ t('upstreamChannels.billing.noChannelHint') }}
+    </p>
     <div
       v-if="isNewAPI"
       data-test="newapi-billing-hint"
