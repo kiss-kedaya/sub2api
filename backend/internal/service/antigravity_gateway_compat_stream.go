@@ -135,7 +135,9 @@ type antigravityCompatStreamSession struct {
 	processor       *antigravity.StreamingProcessor
 	adapter         antigravityCompatStreamAdapter
 	writer          *antigravityClientWriter
+	counters        geminiUsageCounters
 	usage           *ClaudeUsage
+	cumulativeUsage *ClaudeUsage
 	meter           geminiOutputMeter
 	pendingEvents   []apicompat.AnthropicStreamEvent
 	firstTokenMs    *int
@@ -161,6 +163,11 @@ func newAntigravityCompatStreamSession(
 }
 
 func (s *antigravityCompatStreamSession) consume(line string) int {
+	if payload, ok := extractOpenAISSEDataLine(line); ok {
+		if observed := s.counters.observeEnvelope([]byte(payload)); observed != nil {
+			s.cumulativeUsage = observed
+		}
+	}
 	if geminiSSELineHasFinishReason(line) {
 		s.sawFinishReason = true
 	}
@@ -181,6 +188,9 @@ func (s *antigravityCompatStreamSession) finish() *antigravityStreamResult {
 	finalEvents, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
+	if s.cumulativeUsage != nil {
+		*s.usage = *s.cumulativeUsage
+	}
 	s.adapter.Finalize(s.writer)
 	return s.result(s.writer.Disconnected())
 }
@@ -188,6 +198,9 @@ func (s *antigravityCompatStreamSession) finish() *antigravityStreamResult {
 func (s *antigravityCompatStreamSession) collectResult(clientDisconnect bool) *antigravityStreamResult {
 	_, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
+	if s.cumulativeUsage != nil {
+		*s.usage = *s.cumulativeUsage
+	}
 	return s.result(clientDisconnect)
 }
 
@@ -221,6 +234,12 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	}
 	if event.Type == "" {
 		event.Type = eventType
+	}
+	if s.cumulativeUsage != nil && event.Type == "message_delta" && event.Usage != nil {
+		event.Usage.InputTokens = s.cumulativeUsage.InputTokens
+		event.Usage.OutputTokens = s.cumulativeUsage.OutputTokens
+		event.Usage.CacheReadInputTokens = s.cumulativeUsage.CacheReadInputTokens
+		event.Usage.CacheCreationInputTokens = s.cumulativeUsage.CacheCreationInputTokens
 	}
 	if event.Usage != nil {
 		mergeAnthropicUsage(s.usage, *event.Usage)
@@ -502,7 +521,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatReadError(
 	if errors.Is(readErr, bufio.ErrTooLong) {
 		logger.LegacyPrintf("service.antigravity_gateway", "SSE line too long (%s): max_size=%d error=%v", prefix, maxLineSize, readErr)
 		writeAntigravityCompatStreamError(c, session.adapter, session.writer, "response_too_large")
-		return session.result(false), readErr
+		return session.collectResult(false), readErr
 	}
 	writeAntigravityCompatStreamError(c, session.adapter, session.writer, "stream_read_error")
 	if errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, ErrUpstreamContextCanceled) {

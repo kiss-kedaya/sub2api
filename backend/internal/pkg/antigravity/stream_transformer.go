@@ -40,6 +40,7 @@ type StreamingProcessor struct {
 	outputTokens      int
 	cacheReadTokens   int
 	imageOutputTokens int
+	overrideUsage     *ClaudeUsage
 }
 
 // NewStreamingProcessor 创建流式响应处理器
@@ -156,6 +157,10 @@ func (p *StreamingProcessor) Finish() ([]byte, *ClaudeUsage) {
 		OutputTokens:         p.outputTokens,
 		CacheReadInputTokens: p.cacheReadTokens,
 		ImageOutputTokens:    p.imageOutputTokens,
+	}
+	if p.overrideUsage != nil {
+		copyUsage := *p.overrideUsage
+		usage = &copyUsage
 	}
 
 	if !p.messageStartSent {
@@ -526,6 +531,9 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 		CacheReadInputTokens: p.cacheReadTokens,
 		ImageOutputTokens:    p.imageOutputTokens,
 	}
+	if p.overrideUsage != nil {
+		usage = *p.overrideUsage
+	}
 
 	var usageValue any = usage
 	if p.usageMapHook != nil {
@@ -554,6 +562,17 @@ func (p *StreamingProcessor) emitFinish(finishReason string) []byte {
 	}
 
 	return result.Bytes()
+}
+
+// OverrideUsage sets authoritative cumulative usage counters before Finish()
+// serializes the terminal message_delta event.
+func (p *StreamingProcessor) OverrideUsage(u ClaudeUsage) {
+	copyUsage := u
+	p.overrideUsage = &copyUsage
+	p.inputTokens = u.InputTokens
+	p.outputTokens = u.OutputTokens
+	p.cacheReadTokens = u.CacheReadInputTokens
+	p.imageOutputTokens = u.ImageOutputTokens
 }
 
 // formatSSE 格式化 SSE 事件

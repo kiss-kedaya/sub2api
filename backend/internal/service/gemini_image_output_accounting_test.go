@@ -208,19 +208,40 @@ func TestResolveGeminiImageCount(t *testing.T) {
 		require.Equal(t, 1, resolveGeminiImageCount(c, "nana-banana-2", "nana-banana-2"))
 	})
 
-	t.Run("falls back to requested model name", func(t *testing.T) {
+	t.Run("text-only response does not bill requested image model", func(t *testing.T) {
 		c := newGeminiImageTestContext(t)
 		beginGeminiImageOutputObservation(c)
 		observeGeminiImageOutputs(c, textOnly)
 
-		require.Equal(t, 1, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"))
+		require.Equal(t, 0, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"))
 	})
 
-	t.Run("falls back to mapped upstream model name", func(t *testing.T) {
+	t.Run("text-only response does not bill mapped image model", func(t *testing.T) {
 		c := newGeminiImageTestContext(t)
 		beginGeminiImageOutputObservation(c)
 		observeGeminiImageOutputs(c, textOnly)
 
+		require.Equal(t, 0, resolveGeminiImageCount(c, "my-image-alias", "gemini-2.5-flash-image"))
+	})
+
+	t.Run("safety refusal does not fabricate an image charge", func(t *testing.T) {
+		for _, payload := range []string{
+			`{"candidates":[{"finishReason":"SAFETY"}]}`,
+			`{"promptFeedback":{"blockReason":"SAFETY"}}`,
+		} {
+			c := newGeminiImageTestContext(t)
+			beginGeminiImageOutputObservation(c)
+			observeGeminiImageOutputs(c, []byte(payload))
+			require.Zero(t, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"), payload)
+		}
+	})
+
+	t.Run("unobserved response or empty keepalive retains legacy model fallback", func(t *testing.T) {
+		c := newGeminiImageTestContext(t)
+		beginGeminiImageOutputObservation(c)
+		observeGeminiImageOutputs(c, []byte(`{}`))
+
+		require.Equal(t, 1, resolveGeminiImageCount(c, "gemini-3-pro-image-preview", "gemini-3-pro-image-preview"))
 		require.Equal(t, 1, resolveGeminiImageCount(c, "my-image-alias", "gemini-2.5-flash-image"))
 	})
 
