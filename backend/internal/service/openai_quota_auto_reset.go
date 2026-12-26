@@ -911,8 +911,3 @@ func notifyOpenAIAutoReset(accountID int64) {
 		service.Notify(accountID)
 	}
 }
-
-// NotifyOpenAIAutoResetCredit 供额度查询入口发送轻量信号；不执行同步上游请求。
-func NotifyOpenAIAutoResetCredit(accountID int64) {
-	notifyOpenAIAutoReset(accountID)
-}

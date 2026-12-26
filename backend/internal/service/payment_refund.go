@@ -1121,8 +1121,7 @@ func (s *PaymentService) SubmitSubsiteRefundRequest(
 	if err != nil {
 		return nil, infraerrors.InternalServer("REFUND_STATE_LOOKUP_FAILED", "failed to inspect balance clawback history").WithCause(err)
 	}
-	tol := paymentAmountToleranceForCurrency(currency)
-	if requestedAmount-remainingRefundable > tol {
+	if paymentAmountExceedsByMoreThanTolerance(requestedAmount, remainingRefundable, currency) {
 		return nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDS_REMAINING", "refund request amount exceeds remaining refundable order amount")
 	}
 	if requestedAmount > remainingRefundable {

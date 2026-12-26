@@ -177,7 +177,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		amt = remainingRefundable
 	}
 	orderCurrency := PaymentOrderCurrency(o)
-	if amt <= 0 || amt-remainingRefundable > paymentAmountToleranceForCurrency(orderCurrency) {
+	if amt <= 0 || paymentAmountExceedsByMoreThanTolerance(amt, remainingRefundable, orderCurrency) {
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
