@@ -1249,6 +1249,34 @@ var upstreamGzipUnsupportedErrorPhrases = []string{
 	"compression not supported",
 	"decompress",
 	"gunzip",
+	// 某些中转站用 gjson/惰性字段扫描读取请求体且不解压 Content-Encoding: gzip，
+	// 不会报 JSON 语法错误，而是把 gzip 二进制读成空对象并报顶层必填字段缺失
+	// （如 {"error":{"code":"missing_model","message":"model is required"}}）。
+	// 命中后透明明文重放一次：若明文同样缺失字段则 confirmPlaintextFallbackProvesGzipUnsupported
+	// 返回 false 不会误标 origin 不支持；若明文返回 200/其他业务错则确认该节点不支持 gzip。
+	"missing_model",
+	"model is required",
+	"model field is required",
+	"model must be specified",
+	"model cannot be empty",
+	"model must not be empty",
+	"missing required parameter: 'model'",
+	`missing required parameter: "model"`,
+	"missing field: model",
+	`field "model" is required`,
+	"field 'model' is required",
+	"missing model",
+	"empty model",
+	"未提供模型",
+	"缺少模型",
+	"模型不能为空",
+	"messages is required",
+	"input is required",
+	"contents is required",
+	"missing required parameter: 'messages'",
+	`missing required parameter: "messages"`,
+	"missing required parameter: 'input'",
+	`missing required parameter: "input"`,
 }
 
 var upstreamGzipMentionErrorPhrases = []string{
@@ -1365,6 +1393,10 @@ func peekGzipStatusBodyLosslessly(resp *http.Response) ([]byte, bool, bool) {
 }
 
 func inspectGzipFallbackResponse(resp *http.Response) (bool, []byte) {
+	return inspectGzipFallbackResponseForMode(resp, false)
+}
+
+func inspectGzipFallbackResponseForMode(resp *http.Response, isProbe bool) (bool, []byte) {
 	if resp == nil {
 		return false, nil
 	}
@@ -1375,6 +1407,13 @@ func inspectGzipFallbackResponse(resp *http.Response) (bool, []byte) {
 		inspectBody, tooLarge, ok := peekGzipStatusBodyLosslessly(resp)
 		if tooLarge {
 			return false, nil
+		}
+		if isProbe {
+			// During the one-time initial auto-probe for an unknown origin, NEVER assume
+			// a 400/422 proves gzip decompression succeeded: relays using lazy JSON scanners
+			// (e.g. gjson) return arbitrary 400/422 messages ("missing_model", "参数错误", etc.)
+			// when fed raw gzip bytes. Replay plaintext once to verify causality.
+			return true, inspectBody
 		}
 		if ok && looksLikeUnsupportedGzipBadRequest(inspectBody) {
 			return true, inspectBody
@@ -1394,10 +1433,7 @@ func shouldFallbackGzipResponse(resp *http.Response) bool {
 }
 
 func isGzipSupportConfirmedStatus(statusCode int) bool {
-	if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
-		return true
-	}
-	return statusCode == http.StatusBadRequest || statusCode == http.StatusUnprocessableEntity
+	return statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices
 }
 
 func shouldFallbackGzipTransportError(err error, elapsed time.Duration) bool {
@@ -1509,6 +1545,12 @@ func confirmPlaintextFallbackProvesGzipUnsupported(
 		if looksLikeUnsupportedGzipBadRequest(plainBody) {
 			return false
 		}
+		// When the initial gzip 400/422 did not match any gzip/parse/missing-field phrase
+		// and plaintext ALSO returned 400/422, avoid false-negative poisoning when the two
+		// business errors only differ by a per-request ID/timestamp.
+		if !looksLikeUnsupportedGzipBadRequest(gzipErrBody) {
+			return false
+		}
 		return true
 	default:
 		return true
@@ -1574,11 +1616,12 @@ func (s *httpUpstreamService) executeRequestWithOptionalGzip(client *http.Client
 		return plainFinalReq, plainResp, plainRelease, plainErr
 	}
 
-	// 2. HTTP-level gzip rejection (415/501 or signature-matched 400/422):
+	// 2. HTTP-level gzip rejection (415/501, any 400/422 during initial auto-probe, or
+	//    signature-matched 400/422 on already-confirmed origins):
 	//    close response + release pooled gzip buffer, transparently replay plaintext once,
 	//    and only mark unsupported when plaintext proves the error was gzip-specific.
 	if err == nil && resp != nil && req.Context().Err() == nil {
-		if fallback, gzipErrBody := inspectGzipFallbackResponse(resp); fallback {
+		if fallback, gzipErrBody := inspectGzipFallbackResponseForMode(resp, attempt.mode == upstreamGzipAttemptProbe); fallback {
 			gzipStatus := resp.StatusCode
 			if resp.Body != nil {
 				_ = resp.Body.Close()
