@@ -835,6 +835,9 @@ type UpstreamFailoverError struct {
 	// ErrUpstreamContextCanceled) for errors.Is inspection without altering
 	// legacy Error() formatting.
 	Cause error
+	// streamUsageLimitReached 标记流内 usage_limit_reached：账号未消耗同账号重试窗口
+	// 就直接切换，因此换号只受常规切换上限约束，不受 OAuth 429 的账号数上限约束。
+	streamUsageLimitReached bool
 }
 
 func (e *UpstreamFailoverError) Unwrap() error {

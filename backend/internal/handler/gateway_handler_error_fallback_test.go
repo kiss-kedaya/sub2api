@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestGatewayEnsureForwardErrorResponse_WritesFallbackWhenNotWritten(t *testing.T) {
@@ -69,6 +71,69 @@ func TestGatewayEnsureForwardErrorResponse_SkipsCommittedSSEError(t *testing.T) 
 
 	require.False(t, wrote)
 	require.Equal(t, 1, strings.Count(w.Body.String(), "event: error"))
+}
+
+func TestGatewayEnsureForwardErrorResponse_OneErrorEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	const fallback = "event: error\n" + `data: {"type":"error","error":{"type":"upstream_error","message":"Upstream request failed"}}` + "\n\n"
+	const named = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n"
+	unnamed := strings.TrimPrefix(named, "event: error\n")
+	for _, tc := range []struct {
+		name    string
+		written string
+		wrote   bool
+	}{
+		{"ping", "event: ping\ndata: {\"type\": \"ping\"}\n\n", true},
+		{"error event", named, false},
+		{"error event, then a content event", named + "event: content_block_stop\ndata: {\"type\":\"content_block_stop\"}\n\n", false},
+		{"error event with CRLF line ends", strings.ReplaceAll(named, "\n", "\r\n"), false},
+		{"error frame without an event line", unnamed, true},
+		{"error frame without an event line, then an error event", unnamed + named, false},
+		{"two spaces before the event name", strings.Replace(named, "event: error", "event:  error", 1), true},
+		{"space after the event name", strings.Replace(named, "event: error", "event: error ", 1), true},
+		{"longer event name", strings.Replace(named, "event: error", "event: errors", 1), true},
+		{"unfinished error event", strings.TrimSuffix(named, "\n"), true},
+		{"unfinished error event with CRLF line ends", strings.ReplaceAll(strings.TrimSuffix(named, "\n"), "\n", "\r\n"), true},
+	} {
+		for _, size := range []int{len(tc.written), 1} {
+			t.Run(fmt.Sprintf("%s, %d bytes a write", tc.name, size), func(t *testing.T) {
+				router := gin.New()
+				router.Use(OpsErrorLoggerMiddleware(nil))
+				router.POST(EndpointMessages, func(c *gin.Context) {
+					c.Header("Content-Type", "text/event-stream")
+					for chunk := range slices.Chunk([]byte(tc.written), size) {
+						_, _ = c.Writer.Write(chunk)
+					}
+					require.Equal(t, tc.wrote, (&GatewayHandler{}).ensureForwardErrorResponse(c, false))
+				})
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, EndpointMessages, nil))
+
+				want := tc.written
+				if tc.wrote {
+					want += fallback
+				}
+				require.Equal(t, want, rec.Body.String())
+			})
+		}
+	}
+}
+
+func TestGatewayHandleStreamingAwareError_ValidJSONWithControlChars(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, EndpointMessages, nil)
+
+	h := &GatewayHandler{}
+	h.handleStreamingAwareError(c, http.StatusBadRequest, "invalid_request_error", "\x1b[31mask <admin> & retry", true)
+
+	body := rec.Body.String()
+	require.True(t, strings.HasPrefix(body, "event: error\ndata: "), body)
+	payload := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(body, "event: error\n"), "data:"))
+	require.True(t, gjson.Valid(payload), payload)
+	require.NotContains(t, payload, `\u003c`)
+	require.Equal(t, "\x1b[31mask <admin> & retry", gjson.Get(payload, "error.message").String())
 }
 
 // case B 回归：Anthropic-backed /responses，Writer 已被写过时
