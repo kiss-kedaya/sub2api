@@ -448,6 +448,19 @@ export default {
         unavailable: '重置服务暂不可用，请稍后重试',
         failed: '重置失败，请稍后重试'
       },
+      sendPasswordReset: {
+        menuItem: '发送重置密码链接',
+        buttonLabel: '发送一次性重置邮件',
+        title: '发送一次性密码重置链接',
+        description: '系统将向 {email} 发送一封含一次性重置链接的邮件（30 分钟有效），页面不会显示明文密码或重置链接。',
+        confirm: '确认发送',
+        sending: '发送中...',
+        success: '已向 {email} 发送一次性密码重置链接（{minutes} 分钟内有效）',
+        failed: '发送重置密码链接失败，请稍后重试',
+        rateLimited: '发送过于频繁，请稍后再试',
+        cooldown: '该邮箱刚刚发送过重置邮件，请 1 分钟后再试',
+        unsendable: '该账号为占位邮箱或未配置真实邮箱，无法发送重置邮件'
+      },
       bulkLimits: {
         short: '设置限制',
         action: '批量设置限制（{count}）',

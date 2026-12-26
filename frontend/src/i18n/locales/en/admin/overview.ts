@@ -448,6 +448,19 @@ export default {
         unavailable: 'The reset service is temporarily unavailable, please retry later',
         failed: 'Reset failed, please retry later'
       },
+      sendPasswordReset: {
+        menuItem: 'Send Password Reset Link',
+        buttonLabel: 'Email One-Time Reset Link',
+        title: 'Send One-Time Password Reset Link',
+        description: 'A one-time reset link (valid for 30 minutes) will be emailed to {email}. No plaintext password or reset URL is ever shown here.',
+        confirm: 'Send Reset Link',
+        sending: 'Sending...',
+        success: 'One-time password reset link sent to {email} (valid for {minutes} min)',
+        failed: 'Failed to send password reset link. Please try again later.',
+        rateLimited: 'Too many reset emails sent. Please try again later.',
+        cooldown: 'A reset email was recently sent to this address. Please wait 1 minute.',
+        unsendable: 'This account uses a synthetic or undeliverable email address.'
+      },
       bulkLimits: {
         short: 'Set limits',
         action: 'Set limits ({count})',

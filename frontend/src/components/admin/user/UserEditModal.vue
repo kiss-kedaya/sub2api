@@ -25,6 +25,21 @@
           </UInput>
           <UButton color="neutral" variant="outline" icon="i-kubai-rotate-cw" square :aria-label="t('admin.users.generatePassword')" :title="t('admin.users.generatePassword')" @click="generatePassword" />
         </div>
+        <div v-if="canSendPasswordResetLink" class="mt-2 flex items-center justify-between gap-2">
+          <UButton
+            type="button"
+            color="primary"
+            variant="soft"
+            size="xs"
+            icon="i-kubai-mail"
+            :loading="sendingResetLink"
+            :disabled="sendingResetLink || submitting"
+            data-testid="edit-user-send-reset-link-btn"
+            @click="() => handleSendResetLink()"
+          >
+            {{ sendingResetLink ? t('admin.users.sendPasswordReset.sending') : t('admin.users.sendPasswordReset.buttonLabel') }}
+          </UButton>
+        </div>
       </UFormField>
       <UFormField :label="t('admin.users.username')">
         <UInput v-model="form.username" maxlength="50" class="w-full" />
@@ -142,12 +157,21 @@ import UserAttributeForm from '@/components/user/UserAttributeForm.vue'
 import { useStepUp, isStepUpBlocked, isStepUpCancelled, stepUpBlockReason } from '@/composables/useStepUp'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import { isUsernameValid } from '@/utils/usernamePolicy'
+import { isDeliverableAccountEmail } from '@/utils/emailDeliverable'
 
 const props = defineProps<{ show: boolean, user: AdminUser | null }>()
 const emit = defineEmits(['close', 'success'])
 const { t } = useI18n(); const appStore = useAppStore(); const { copyToClipboard } = useClipboard()
 
-const submitting = ref(false); const passwordCopied = ref(false)
+const submitting = ref(false); const passwordCopied = ref(false); const sendingResetLink = ref(false)
+const canSendPasswordResetLink = computed(() =>
+  Boolean(
+    props.user &&
+    props.user.role !== 'admin' &&
+    props.user.status === 'active' &&
+    isDeliverableAccountEmail(props.user.email)
+  )
+)
 const userTeams = ref<UserTeamMembershipItem[]>([])
 const userTeamsLoading = ref(false)
 const userTeamsError = ref(false)
@@ -220,6 +244,46 @@ const copyPassword = async () => {
   }
 }
 const stepUp = useStepUp()
+
+const handleSendResetLink = async () => {
+  if (!props.user || sendingResetLink.value) return
+  const userId = props.user.id
+  const targetEmail = props.user.email
+  sendingResetLink.value = true
+  try {
+    const res = await stepUp.run(() => adminAPI.users.sendUserPasswordResetLink(userId))
+    appStore.showSuccess(
+      t('admin.users.sendPasswordReset.success', {
+        email: res?.email_masked || targetEmail,
+        minutes: res?.expires_in_minutes || 30,
+      })
+    )
+  } catch (e: any) {
+    if (isStepUpCancelled(e)) {
+      return
+    }
+    if (isStepUpBlocked(e)) {
+      appStore.showError(
+        stepUpBlockReason(e) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
+          ? t('stepUp.adminApiKeyForbidden')
+          : t('stepUp.notEnabled')
+      )
+      return
+    }
+    const code = e?.code || e?.response?.data?.code
+    if (code === 'SUBSITE_PASSWORD_RESET_COOLDOWN') {
+      appStore.showError(t('admin.users.sendPasswordReset.cooldown'))
+    } else if (code === 'EMAIL_UNSENDABLE') {
+      appStore.showError(t('admin.users.sendPasswordReset.unsendable'))
+    } else if (e?.status === 429 || e?.response?.status === 429) {
+      appStore.showError(t('admin.users.sendPasswordReset.rateLimited'))
+    } else {
+      appStore.showError(e?.message || t('admin.users.sendPasswordReset.failed'))
+    }
+  } finally {
+    sendingResetLink.value = false
+  }
+}
 
 const handleUpdateUser = async () => {
   if (!props.user) return

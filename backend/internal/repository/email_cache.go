@@ -119,6 +119,77 @@ func (c *emailCache) SetPasswordResetEmailCooldown(ctx context.Context, email st
 	return c.rdb.Set(ctx, key, "1", ttl).Err()
 }
 
+var releasePasswordResetCooldownScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
+
+var deletePasswordResetTokenIfMatchScript = redis.NewScript(`
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 0 end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' or data.Token ~= ARGV[1] then
+  return 0
+end
+return redis.call('DEL', KEYS[1])
+`)
+
+func (c *emailCache) AcquirePasswordResetEmailCooldown(ctx context.Context, email, ownerID string, ttl time.Duration) (bool, error) {
+	key := passwordResetSentAtKey(email)
+	return c.rdb.SetNX(ctx, key, ownerID, ttl).Result()
+}
+
+func (c *emailCache) ReleasePasswordResetEmailCooldown(ctx context.Context, email, ownerID string) error {
+	key := passwordResetSentAtKey(email)
+	return releasePasswordResetCooldownScript.Run(ctx, c.rdb, []string{key}, ownerID).Err()
+}
+
+func (c *emailCache) DeletePasswordResetTokenIfMatch(ctx context.Context, email, expectedToken string) error {
+	key := passwordResetKey(email)
+	return deletePasswordResetTokenIfMatchScript.Run(ctx, c.rdb, []string{key}, expectedToken).Err()
+}
+
+// consumePasswordResetTokenScript atomically verifies token + AdminIssued policy
+// and deletes the token on match so concurrent requests cannot double-consume it.
+// Return values: 1 = consumed, 0 = invalid/missing, -1 = disabled.
+var consumePasswordResetTokenScript = redis.NewScript(`
+local raw = redis.call('GET', KEYS[1])
+local expected = ARGV[1]
+local allowRegular = ARGV[2] == '1'
+if not raw then
+  if not allowRegular then return -1 end
+  return 0
+end
+local ok, data = pcall(cjson.decode, raw)
+if not ok or type(data) ~= 'table' or type(data.Token) ~= 'string' then
+  if not allowRegular then return -1 end
+  return 0
+end
+if not allowRegular and data.admin_issued ~= true then
+  return -1
+end
+if data.Token ~= expected then
+  if not allowRegular then return -1 end
+  return 0
+end
+redis.call('DEL', KEYS[1])
+return 1
+`)
+
+func (c *emailCache) ConsumePasswordResetTokenAtomic(ctx context.Context, email, token string, allowRegular bool) (int, error) {
+	allowFlag := "0"
+	if allowRegular {
+		allowFlag = "1"
+	}
+	res, err := consumePasswordResetTokenScript.Run(ctx, c.rdb, []string{passwordResetKey(email)}, token, allowFlag).Int()
+	if err != nil {
+		return 0, err
+	}
+	return res, nil
+}
+
 // Notify email verification code methods
 
 func (c *emailCache) GetNotifyVerifyCode(ctx context.Context, email string) (*service.VerificationCodeData, error) {

@@ -201,6 +201,7 @@ func toTotpUserAccount(u *User) *subtotp.UserAccount {
 		Admin:               u.IsAdmin(),
 		Deleted:             u.DeletedAt != nil,
 		SubsiteID:           u.SubsiteID,
+		OAuthVerifiedEmail:  IsOAuthVerifiedEmailUser(u),
 		TotpEnabled:         u.TotpEnabled,
 		TotpEnabledAt:       u.TotpEnabledAt,
 		TotpSecretEncrypted: u.TotpSecretEncrypted,

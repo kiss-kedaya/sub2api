@@ -334,12 +334,47 @@ func (s *TotpService) GetStatus(ctx context.Context, userID int64) (*TotpStatus,
 	}, nil
 }
 
+// isOAuthEmailEligibleForTOTP reports whether a main-site non-admin active user
+// holds an OAuth-provider-verified real email and may use email OTP for TOTP setup
+// even while registration email verification is turned off.
+func isOAuthEmailEligibleForTOTP(user *UserAccount) bool {
+	if user == nil || user.IsAdmin() || !user.IsActive() || user.Deleted || !user.OAuthVerifiedEmail {
+		return false
+	}
+	if user.SubsiteID != nil && *user.SubsiteID > 0 {
+		return false
+	}
+	return strings.TrimSpace(user.Email) != ""
+}
+
+func (s *TotpService) canUseOAuthEmailVerification(ctx context.Context, user *UserAccount) bool {
+	if !isOAuthEmailEligibleForTOTP(user) {
+		return false
+	}
+	if s.emailVerifier == nil || s.emailQueue == nil {
+		return false
+	}
+	if s.emailVerifier.HasSMTPConfigCheck() {
+		if err := s.emailVerifier.CheckSMTPConfig(s.withoutSubsiteTenant(ctx)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // usesEmailVerification 判断 TOTP 启用/停用时的身份校验方式。
 // 管理员一律使用密码校验：管理员账号的邮箱常为占位地址收不到验证码，
 // 且管理员凭证失守时攻击者往往同时控制通知邮箱，邮箱验证码不构成有效防线。
-// 普通用户维持原有行为：开启邮箱验证时用邮箱验证码，否则用密码。
+// 普通用户：开启邮箱验证时用邮箱验证码；关闭注册邮箱验证时，主站 OAuth 实名校验邮箱账号
+// 在平台发信可用前提下也可走邮箱验证码（避免第三方登录随机口令账号被 2FA 死锁）。
 func (s *TotpService) usesEmailVerification(ctx context.Context, user *UserAccount) bool {
-	return user.Role != RoleAdmin && s.settings != nil && s.settings.IsEmailVerifyEnabled(ctx)
+	if user == nil || user.IsAdmin() || s.settings == nil {
+		return false
+	}
+	if s.settings.IsEmailVerifyEnabled(ctx) {
+		return true
+	}
+	return s.canUseOAuthEmailVerification(ctx, user)
 }
 
 // verifyIdentity 按 usesEmailVerification 的结果校验邮箱验证码或密码。
@@ -1225,14 +1260,15 @@ func (s *TotpService) SendVerifyCode(ctx context.Context, userID int64, locale .
 	if err != nil {
 		return ErrServiceUnavailable
 	}
-	if !emailVerifyEnabled {
-		return infraerrors.BadRequest("EMAIL_VERIFY_NOT_ENABLED", "email verification is not enabled")
-	}
 
-	// Get user email
+	// Get user email (also needed to check OAuth verified-email eligibility when
+	// registration email_verify_enabled is off on the main site).
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("get user: %w", err)
+	}
+	if !emailVerifyEnabled && !isOAuthEmailEligibleForTOTP(user) {
+		return infraerrors.BadRequest("EMAIL_VERIFY_NOT_ENABLED", "email verification is not enabled")
 	}
 
 	// Resolve subsite context & branding for non-admin subsite users; strip ambient

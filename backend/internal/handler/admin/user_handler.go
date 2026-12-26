@@ -45,6 +45,7 @@ type UserHandler struct {
 	// 不塞构造函数参数：这是低频管理功能，不该让所有 NewUserHandler 调用方
 	// （含大量测试）都跟着改签名。
 	admin2FAReset        *service.Admin2FAResetService
+	authService          *service.AuthService
 	loginLockoutUnlocker service.LoginLockoutUnlocker
 	onUserBalanceChanged func(userID int64)
 }
@@ -76,6 +77,14 @@ func (h *UserHandler) SetAdmin2FAResetService(reset *service.Admin2FAResetServic
 		return
 	}
 	h.admin2FAReset = reset
+}
+
+// SetAuthService 注入 AuthService，供管理员向用户邮箱发送一次性重置密码链接。
+func (h *UserHandler) SetAuthService(authService *service.AuthService) {
+	if h == nil {
+		return
+	}
+	h.authService = authService
 }
 
 // SetLoginLockoutUnlocker wires the per-email login lockout unlocker (called from routes/auth.go).

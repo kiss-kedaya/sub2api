@@ -469,6 +469,8 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers, s
 		// 窗口）。限流挂在 step-up 之后、处理器之前：每个管理员每分钟 3 次、每小时 20 次
 		// （被自重置/新鲜度检查拒绝的请求也计数，那也是一次对这个高危接口的尝试）。
 		users.POST("/:id/reset-2fa", gin.HandlerFunc(stepUpAuth), panelRateLimiter.Admin2FAReset(), h.Admin.User.ResetUser2FA)
+		// 管理员发送一次性密码重置链接（仅邮件投递，不返回明文链接），必须过 step-up 2FA 与按管理员限流。
+		users.POST("/:id/send-password-reset", gin.HandlerFunc(stepUpAuth), panelRateLimiter.AdminPasswordReset(), h.Admin.User.SendPasswordResetLink)
 		// 解除账号登录失败锁定：清除该用户邮箱在 Redis 中的连续登录失败计数。
 		users.POST("/:id/unlock-login", gin.HandlerFunc(stepUpAuth), h.Admin.User.UnlockUserLogin)
 

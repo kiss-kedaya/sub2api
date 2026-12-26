@@ -48,6 +48,7 @@ type UserAccount struct {
 	Admin               bool
 	Deleted             bool
 	SubsiteID           *int64
+	OAuthVerifiedEmail  bool
 	TotpEnabled         bool
 	TotpEnabledAt       *time.Time
 	TotpSecretEncrypted *string

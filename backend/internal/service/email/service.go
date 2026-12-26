@@ -35,6 +35,7 @@ var (
 
 	// Password reset errors
 	ErrInvalidResetToken          = infraerrors.BadRequest("INVALID_RESET_TOKEN", "invalid or expired password reset token")
+	ErrPasswordResetDisabled      = infraerrors.Forbidden("PASSWORD_RESET_DISABLED", "password reset is not enabled")
 	ErrPayoutVerifyPurposeInvalid = infraerrors.BadRequest("PAYOUT_VERIFY_PURPOSE_INVALID", "invalid payout verification purpose")
 	ErrPayoutEmailUnavailable     = ErrSubsitePayoutEmailUnavailable
 )
@@ -79,6 +80,10 @@ type PasswordResetTokenData struct {
 	Token         string
 	CreatedAt     time.Time
 	TriedRelayIDs []string `json:"tried_relay_ids,omitempty"`
+	// AdminIssued marks tokens minted by an authenticated platform admin or
+	// subsite owner so /reset-password can consume them even when public
+	// self-service password reset is disabled (email_verify_enabled=false).
+	AdminIssued bool `json:"admin_issued,omitempty"`
 }
 
 // maxTrackedTriedRelays covers the full supported relay pool (20 additional
@@ -895,6 +900,105 @@ func (s *EmailService) VerifyCode(ctx context.Context, email, code string) error
 	return s.verifyCodeWithCacheKey(ctx, email, email, code)
 }
 
+// PasswordSetVerifyCodeCacheKey returns a purpose-isolated Redis cache key
+// bound to (userID, normalizedEmail) so registration/TOTP/binding codes can
+// never be replayed to set or reset a logged-in user's password.
+func PasswordSetVerifyCodeCacheKey(userID int64, email string) string {
+	return "password_set:" + strconv.FormatInt(userID, 10) + ":" + strings.ToLower(strings.TrimSpace(email))
+}
+
+// SendPasswordSetVerifyCode sends a 6-digit email verification code bound to
+// (userID, email) under the isolated password_set namespace.
+func (s *EmailService) SendPasswordSetVerifyCode(ctx context.Context, userID int64, email, siteName string, locale ...string) error {
+	if s == nil || s.cache == nil {
+		return ErrEmailNotConfigured
+	}
+	cleanEmail := strings.TrimSpace(email)
+	if userID <= 0 || cleanEmail == "" {
+		return ErrInvalidVerifyCode
+	}
+	cacheKey := PasswordSetVerifyCodeCacheKey(userID, cleanEmail)
+
+	existing, err := s.cache.GetVerificationCode(ctx, cacheKey)
+	if err == nil && existing != nil {
+		if time.Since(existing.CreatedAt) < VerifyCodeCooldown {
+			return ErrVerifyCodeTooFrequent
+		}
+	} else {
+		existing = nil
+	}
+
+	code, err := s.GenerateVerifyCode()
+	if err != nil {
+		return fmt.Errorf("generate code: %w", err)
+	}
+
+	var prevTried []string
+	if existing != nil && len(existing.TriedRelayIDs) > 0 {
+		prevTried = append([]string(nil), existing.TriedRelayIDs...)
+	}
+
+	now := time.Now()
+	data := &VerificationCodeData{
+		Code:          code,
+		Attempts:      0,
+		CreatedAt:     now,
+		ExpiresAt:     now.Add(VerifyCodeTTL),
+		TriedRelayIDs: prevTried,
+	}
+	if err := s.cache.SetVerificationCode(ctx, cacheKey, data, VerifyCodeTTL); err != nil {
+		return fmt.Errorf("save verify code: %w", err)
+	}
+
+	fallbackSiteName := strings.TrimSpace(siteName)
+	if fallbackSiteName == "" {
+		fallbackSiteName = resolveMainSiteNameFromRepo(s.withoutSubsiteTenant(ctx), s.settingRepo)
+	}
+	if fallbackSiteName == "" {
+		fallbackSiteName = DefaultSiteName
+	}
+
+	expiresMinutes := int(VerifyCodeTTL / time.Minute)
+	var deliveredRelayID string
+	sendCtx := WithDeliveredRelayRecorder(WithDeprioritizedRelayIDs(WithCloudflareEligibleEmail(s.withoutSubsiteTenant(ctx)), prevTried), &deliveredRelayID)
+	if _, err := SendTemplatedOrFallback(sendCtx, s, s.notificationSender, NotificationSendInput{
+		Event:          NotificationEmailEventAuthVerifyCode,
+		Locale:         FirstEmailLocale(locale),
+		UserID:         userID,
+		RecipientEmail: cleanEmail,
+		RecipientName:  EmailRecipientName(cleanEmail),
+		Variables: map[string]string{
+			"verification_code":  code,
+			"expires_in_minutes": strconv.Itoa(expiresMinutes),
+		},
+	}, TemplatedEmailFallback{
+		LogMsg: "failed to send templated password-set verification email, falling back to legacy template",
+		Build: func() (string, string) {
+			return fmt.Sprintf("[%s] Password Verification Code", SanitizeEmailHeader(fallbackSiteName)),
+				s.buildVerifyCodeEmailBodyWithMinutes(code, fallbackSiteName, expiresMinutes)
+		},
+	}); err != nil {
+		s.rollbackVerificationCodeOnSendFailure(ctx, cacheKey, existing, err)
+		return fmt.Errorf("send email: %w", err)
+	}
+	s.recordVerificationCodeDeliveredRelay(ctx, cacheKey, code, deliveredRelayID)
+	return nil
+}
+
+// VerifyPasswordSetCode verifies and atomically consumes a purpose-isolated
+// password-set verification code bound to (userID, email).
+func (s *EmailService) VerifyPasswordSetCode(ctx context.Context, userID int64, email, code string) error {
+	if s == nil || s.cache == nil {
+		return ErrEmailNotConfigured
+	}
+	cleanEmail := strings.TrimSpace(email)
+	cleanCode := strings.TrimSpace(code)
+	if userID <= 0 || cleanEmail == "" || cleanCode == "" {
+		return ErrInvalidVerifyCode
+	}
+	return s.verifyCodeWithCacheKey(ctx, PasswordSetVerifyCodeCacheKey(userID, cleanEmail), cleanEmail, cleanCode)
+}
+
 // NormalizePayoutVerifyPurpose validates and normalizes a payout verification
 // purpose ("payout_account" or "payout_withdraw"). Empty input defaults to
 // PayoutVerifyPurposeAccount for backward compatibility.
@@ -1272,25 +1376,110 @@ func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
 	email, siteName, resetURLBase string,
 	locale ...string,
 ) error {
+	return s.sendManagedPasswordResetLink(ctx, userID, email, siteName, resetURLBase, true, locale...)
+}
+
+// SendAdminPasswordResetLink mints a one-time admin-issued password reset token,
+// enforces the password reset email cooldown, and delivers the reset link ONLY
+// via email. Because AdminIssued is marked on the token, the recipient can
+// complete /reset-password even while public self-service password reset is off.
+func (s *EmailService) SendAdminPasswordResetLink(
+	ctx context.Context,
+	userID int64,
+	email, siteName, resetURLBase string,
+	locale ...string,
+) error {
+	return s.sendManagedPasswordResetLink(ctx, userID, email, siteName, resetURLBase, true, locale...)
+}
+
+// passwordResetTokenAtomicConsumer atomically verifies and deletes a one-time
+// password reset token in Redis (1=consumed, 0=invalid, -1=disabled).
+type passwordResetTokenAtomicConsumer interface {
+	ConsumePasswordResetTokenAtomic(ctx context.Context, email, token string, allowRegular bool) (int, error)
+}
+
+// passwordResetCooldownLocker atomically claims/releases the per-email reset
+// cooldown key via Redis SET NX with an ownership token before SMTP submission
+// so concurrent calls cannot race and a slow failed send never releases a newer
+// send's cooldown.
+type passwordResetCooldownLocker interface {
+	AcquirePasswordResetEmailCooldown(ctx context.Context, email, ownerID string, ttl time.Duration) (bool, error)
+	ReleasePasswordResetEmailCooldown(ctx context.Context, email, ownerID string) error
+}
+
+// passwordResetTokenConditionalDeleter atomically deletes a reset token ONLY if
+// the stored token still matches expectedToken, preventing a slow failed send
+// from invalidating a newer successfully delivered reset link.
+type passwordResetTokenConditionalDeleter interface {
+	DeletePasswordResetTokenIfMatch(ctx context.Context, email, expectedToken string) error
+}
+
+func (s *EmailService) sendManagedPasswordResetLink(
+	ctx context.Context,
+	userID int64,
+	email, siteName, resetURLBase string,
+	adminIssued bool,
+	locale ...string,
+) error {
 	if s == nil || s.cache == nil {
 		return ErrServiceUnavailable
 	}
-	if s.cache.IsPasswordResetEmailInCooldown(ctx, email) {
-		return ErrSubsitePasswordResetCooldown
+	var acquiredAtomicCooldown bool
+	var cooldownOwner string
+	if locker, ok := s.cache.(passwordResetCooldownLocker); ok {
+		ownerBytes := make([]byte, 16)
+		if _, rErr := rand.Read(ownerBytes); rErr != nil {
+			return fmt.Errorf("generate cooldown owner: %w", rErr)
+		}
+		cooldownOwner = hex.EncodeToString(ownerBytes)
+		acquired, lockErr := locker.AcquirePasswordResetEmailCooldown(ctx, email, cooldownOwner, passwordResetEmailCooldown)
+		if lockErr != nil {
+			return fmt.Errorf("acquire password reset cooldown: %w", lockErr)
+		}
+		if !acquired {
+			return ErrSubsitePasswordResetCooldown
+		}
+		acquiredAtomicCooldown = true
+	} else {
+		if s.cache.IsPasswordResetEmailInCooldown(ctx, email) {
+			return ErrSubsitePasswordResetCooldown
+		}
+		if cdErr := s.cache.SetPasswordResetEmailCooldown(ctx, email, passwordResetEmailCooldown); cdErr != nil {
+			slog.Error("failed to set password reset cooldown", "email", logredact.MaskEmail(email), "error", cdErr)
+		}
 	}
+	releaseCooldownOnDefinitiveFailure := func() {
+		if !acquiredAtomicCooldown {
+			return
+		}
+		if locker, ok := s.cache.(passwordResetCooldownLocker); ok {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+			_ = locker.ReleasePasswordResetEmailCooldown(cleanupCtx, email, cooldownOwner)
+			cancel()
+		}
+	}
+
 	token, err := s.GeneratePasswordResetToken()
 	if err != nil {
+		releaseCooldownOnDefinitiveFailure()
 		return fmt.Errorf("generate token: %w", err)
 	}
 	data := &PasswordResetTokenData{
-		Token:     token,
-		CreatedAt: time.Now(),
+		Token:       token,
+		CreatedAt:   time.Now(),
+		AdminIssued: adminIssued,
 	}
 	if err := s.cache.SetPasswordResetToken(ctx, email, data, passwordResetTokenTTL); err != nil {
+		releaseCooldownOnDefinitiveFailure()
 		return fmt.Errorf("save reset token: %w", err)
 	}
 
 	fullResetURL := fmt.Sprintf("%s?email=%s&token=%s", resetURLBase, url.QueryEscape(email), url.QueryEscape(token))
+
+	fallbackSiteName := strings.TrimSpace(siteName)
+	if fallbackSiteName == "" {
+		fallbackSiteName = DefaultSiteName
+	}
 
 	sendCtx := WithCloudflareEligibleEmail(ctx)
 	if _, sendErr := SendTemplatedOrFallback(sendCtx, s, s.notificationSender, NotificationSendInput{
@@ -1304,16 +1493,22 @@ func (s *EmailService) SendPasswordResetLinkForSubsiteUser(
 			"expires_in_minutes": strconv.Itoa(int(passwordResetTokenTTL / time.Minute)),
 		},
 	}, TemplatedEmailFallback{
-		LogMsg: "subsite password reset templated email failed, falling back to legacy template",
+		LogMsg: "managed password reset templated email failed, falling back to legacy template",
 		Build: func() (string, string) {
-			return fmt.Sprintf("[%s] 密码重置通知", siteName), s.buildPasswordResetEmailBody(fullResetURL, siteName)
+			return fmt.Sprintf("[%s] 密码重置通知", SanitizeEmailHeader(fallbackSiteName)), s.buildPasswordResetEmailBody(fullResetURL, fallbackSiteName)
 		},
 	}); sendErr != nil {
-		_ = s.cache.DeletePasswordResetToken(ctx, email)
+		if !IsAmbiguousSMTPSubmissionError(sendErr) {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), emailCacheCleanupTimeout)
+			if condDel, ok := s.cache.(passwordResetTokenConditionalDeleter); ok {
+				_ = condDel.DeletePasswordResetTokenIfMatch(cleanupCtx, email, token)
+			} else if existing, gErr := s.cache.GetPasswordResetToken(cleanupCtx, email); gErr == nil && existing != nil && subtle.ConstantTimeCompare([]byte(existing.Token), []byte(token)) == 1 {
+				_ = s.cache.DeletePasswordResetToken(cleanupCtx, email)
+			}
+			cancel()
+			releaseCooldownOnDefinitiveFailure()
+		}
 		return fmt.Errorf("send password reset email: %w", sendErr)
-	}
-	if cdErr := s.cache.SetPasswordResetEmailCooldown(ctx, email, passwordResetEmailCooldown); cdErr != nil {
-		slog.Error("failed to set password reset cooldown", "email", logredact.MaskEmail(email), "error", cdErr)
 	}
 	return nil
 }
@@ -1672,24 +1867,84 @@ func (s *EmailService) SendPasswordResetEmailWithCooldown(ctx context.Context, e
 
 // VerifyPasswordResetToken verifies the password reset token without consuming it
 func (s *EmailService) VerifyPasswordResetToken(ctx context.Context, email, token string) error {
+	return s.VerifyPasswordResetTokenWithPolicy(ctx, email, token, true)
+}
+
+// VerifyPasswordResetTokenWithPolicy performs a non-consuming policy + constant-time
+// token check matching ConsumePasswordResetTokenWithPolicy outcomes so callers
+// can reject invalid/arbitrary tokens BEFORE account lookups (preventing
+// inactive-account existence enumeration) without burning valid tokens.
+func (s *EmailService) VerifyPasswordResetTokenWithPolicy(ctx context.Context, email, token string, allowRegular bool) error {
+	if s == nil || s.cache == nil {
+		return ErrServiceUnavailable
+	}
 	data, err := s.cache.GetPasswordResetToken(ctx, email)
+	if !allowRegular {
+		if err != nil || data == nil || !data.AdminIssued {
+			return ErrPasswordResetDisabled
+		}
+		if subtle.ConstantTimeCompare([]byte(data.Token), []byte(token)) != 1 {
+			return ErrPasswordResetDisabled
+		}
+		return nil
+	}
 	if err != nil || data == nil {
 		return ErrInvalidResetToken
 	}
-
-	// Use constant-time comparison to prevent timing attacks
 	if subtle.ConstantTimeCompare([]byte(data.Token), []byte(token)) != 1 {
 		return ErrInvalidResetToken
 	}
-
 	return nil
 }
 
 // ConsumePasswordResetToken verifies and deletes the token (one-time use)
 func (s *EmailService) ConsumePasswordResetToken(ctx context.Context, email, token string) error {
-	// Verify first
-	if err := s.VerifyPasswordResetToken(ctx, email, token); err != nil {
-		return err
+	return s.ConsumePasswordResetTokenWithPolicy(ctx, email, token, true)
+}
+
+// ConsumePasswordResetTokenWithPolicy verifies and consumes a password reset
+// token atomically. When allowRegular is false (public self-service password
+// reset is off), ONLY admin-issued one-time tokens (AdminIssued=true) with an
+// exact token match are accepted; missing, non-admin, and mismatched tokens ALL
+// return ErrPasswordResetDisabled so unauthenticated callers cannot enumerate
+// whether an email has an outstanding admin-issued reset link.
+func (s *EmailService) ConsumePasswordResetTokenWithPolicy(ctx context.Context, email, token string, allowRegular bool) error {
+	if s == nil || s.cache == nil {
+		return ErrServiceUnavailable
+	}
+	if atomicCache, ok := s.cache.(passwordResetTokenAtomicConsumer); ok {
+		status, err := atomicCache.ConsumePasswordResetTokenAtomic(ctx, email, token, allowRegular)
+		if err != nil {
+			return ErrServiceUnavailable
+		}
+		switch status {
+		case 1:
+			return nil
+		case -1:
+			return ErrPasswordResetDisabled
+		default:
+			if !allowRegular {
+				return ErrPasswordResetDisabled
+			}
+			return ErrInvalidResetToken
+		}
+	}
+
+	data, err := s.cache.GetPasswordResetToken(ctx, email)
+	if !allowRegular {
+		if err != nil || data == nil || !data.AdminIssued {
+			return ErrPasswordResetDisabled
+		}
+		if subtle.ConstantTimeCompare([]byte(data.Token), []byte(token)) != 1 {
+			return ErrPasswordResetDisabled
+		}
+	} else {
+		if err != nil || data == nil {
+			return ErrInvalidResetToken
+		}
+		if subtle.ConstantTimeCompare([]byte(data.Token), []byte(token)) != 1 {
+			return ErrInvalidResetToken
+		}
 	}
 
 	// Delete after verification (one-time use)

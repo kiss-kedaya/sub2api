@@ -547,6 +547,15 @@
       @close="closeReset2FAModal"
       @success="handleReset2FASuccess"
     />
+    <ConfirmDialog
+      :show="showSendResetLinkDialog"
+      :title="t('admin.users.sendPasswordReset.title')"
+      :message="t('admin.users.sendPasswordReset.description', { email: sendResetLinkUser?.email || '' })"
+      :confirm-text="sendingResetLink ? t('admin.users.sendPasswordReset.sending') : t('admin.users.sendPasswordReset.confirm')"
+      :loading="sendingResetLink"
+      @confirm="confirmSendPasswordResetLink"
+      @cancel="closeSendResetLinkDialog"
+    />
   </AppLayout>
   <TotpStepUpDialog :controller="stepUp" />
 </template>
@@ -560,6 +569,7 @@ import { useTableSelection } from '@/composables/useTableSelection'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
 import { formatDateTime } from '@/utils/format'
+import { isDeliverableAccountEmail } from '@/utils/emailDeliverable'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
 import PageToolbar from '@/components/layout/PageToolbar.vue'
@@ -1373,6 +1383,13 @@ const rowMenuItems = (user: AdminUser): DropdownMenuItem[][] => {
       { label: t('admin.users.balanceHistory'), icon: 'i-kubai-wallet', onSelect: () => handleBalanceHistory(user) }
     ],
     [
+      ...(user.role !== 'admin' && user.status === 'active' && isDeliverableAccountEmail(user.email)
+        ? [{
+            label: t('admin.users.sendPasswordReset.menuItem'),
+            icon: 'i-kubai-mail',
+            onSelect: () => handleSendPasswordResetLink(user)
+          }]
+        : []),
       // 破玻璃重置 2FA：用户自己关 2FA 要输动态码，忘了就只能在管理端重置。
       // 危险操作单独成组（error 色），对其他管理员目标也开放（后端审计里会标注
       // target_role=admin）。重置自己的 2FA 后端一律拒绝（RESET_2FA_SELF_TARGET）：
@@ -1413,6 +1430,9 @@ const groupReplaceOldGroup = ref<{ id: number; name: string } | null>(null)
 // 破玻璃重置 2FA 弹窗状态：目标用户、原因必填、step-up 二次验证都在弹窗内完成。
 const showReset2FAModal = ref(false)
 const reset2FAUser = ref<AdminUser | null>(null)
+const showSendResetLinkDialog = ref(false)
+const sendResetLinkUser = ref<AdminUser | null>(null)
+const sendingResetLink = ref(false)
 
 // Balance (Deposit/Withdraw) modal state
 const showBalanceModal = ref(false)
@@ -1826,6 +1846,58 @@ const closeReset2FAModal = () => {
 const handleReset2FASuccess = () => {
   invalidateViewCache('admin:users')
   loadUsers()
+}
+
+const handleSendPasswordResetLink = (user: AdminUser) => {
+  sendResetLinkUser.value = user
+  showSendResetLinkDialog.value = true
+}
+
+const closeSendResetLinkDialog = () => {
+  if (sendingResetLink.value) return
+  showSendResetLinkDialog.value = false
+  sendResetLinkUser.value = null
+}
+
+const confirmSendPasswordResetLink = async () => {
+  const target = sendResetLinkUser.value
+  if (!target || sendingResetLink.value) return
+  sendingResetLink.value = true
+  try {
+    const res = await stepUp.run(() => adminAPI.users.sendUserPasswordResetLink(target.id))
+    appStore.showSuccess(
+      t('admin.users.sendPasswordReset.success', {
+        email: res?.email_masked || target.email,
+        minutes: res?.expires_in_minutes || 30,
+      })
+    )
+    showSendResetLinkDialog.value = false
+    sendResetLinkUser.value = null
+  } catch (e: any) {
+    if (isStepUpCancelled(e)) {
+      return
+    }
+    if (isStepUpBlocked(e)) {
+      appStore.showError(
+        stepUpBlockReason(e) === 'STEP_UP_ADMIN_API_KEY_FORBIDDEN'
+          ? t('stepUp.adminApiKeyForbidden')
+          : t('stepUp.notEnabled')
+      )
+      return
+    }
+    const code = e?.code || e?.response?.data?.code
+    if (code === 'SUBSITE_PASSWORD_RESET_COOLDOWN') {
+      appStore.showError(t('admin.users.sendPasswordReset.cooldown'))
+    } else if (code === 'EMAIL_UNSENDABLE') {
+      appStore.showError(t('admin.users.sendPasswordReset.unsendable'))
+    } else if (e?.status === 429 || e?.response?.status === 429) {
+      appStore.showError(t('admin.users.sendPasswordReset.rateLimited'))
+    } else {
+      appStore.showError(e?.message || t('admin.users.sendPasswordReset.failed'))
+    }
+  } finally {
+    sendingResetLink.value = false
+  }
 }
 
 const handleDelete = (user: AdminUser) => {

@@ -179,9 +179,8 @@ var auditExtraAllowedKeys = map[string]struct{}{
 	"user_group_rates_old": {}, "user_group_rates_new": {}, "user_group_rates_changed": {},
 	"user_allowed_groups_old": {}, "user_allowed_groups_new": {}, "user_allowed_groups_changed": {},
 	"user_restrict_public_groups_old": {}, "user_restrict_public_groups_new": {}, "user_restrict_public_groups_changed": {},
-	// 管理员破玻璃重置 2FA：只记「授权撤销是否成功 / 用户是否已收到通知 /
-	// 是否还保留 Passkey」三个结果位；目标用户与原因写进服务层同步落库的
-	// admin.user.reset_2fa 记录，totp_secret 任何形式都不入库。
+	// 管理员破玻璃重置 2FA / 发送一次性重置密码链接审计摘要：只记标量与脱敏邮箱，绝不含明文令牌或 URL。
+	"email_masked":                   {},
 	"admin_2fa_reset_revoked_stepup": {}, "admin_2fa_reset_notified": {},
 	"admin_2fa_reset_passkey_bound": {},
 	// 刷新时的会话指纹重绑（auth.session_binding.rebind）：只记前后两端的粗粒度标签
@@ -306,6 +305,7 @@ var auditActionOverrides = map[string]string{
 	// 谁的 2FA、原因是什么」。完整记录（目标用户、原因、重置前后状态）由
 	// 服务层同步落库，这里的中间件记录提供请求级上下文。
 	"POST /api/v1/admin/users/:id/reset-2fa":                  service.AuditActionAdminUserReset2FA,
+	"POST /api/v1/admin/users/:id/send-password-reset":        "admin.users.send_password_reset",
 	"POST /api/v1/admin/accounts/data":                        "admin.accounts.import",
 	"POST /api/v1/admin/backups":                              "admin.backups.create",
 	"POST /api/v1/admin/backups/:id/restore":                  "admin.backups.restore",
@@ -577,6 +577,7 @@ var auditBodyOmittedRoutes = map[string]struct{}{
 	"PUT /api/v1/user/personal-api-key":  {},
 	// 分站控制台敏感/凭证与工单接口：绝不将密码重置细节、卡密批次或工单正文落入平台审计请求体。
 	"POST /api/v1/subsite-admin/users/:id/reset-password": {},
+	"PUT /api/v1/user/password/email":                     {},
 	"POST /api/v1/subsite-admin/redeem-codes":             {},
 	"POST /api/v1/subsite-admin/bonus-redeem-codes":       {},
 	"POST /api/v1/subsite-admin/redeem-codes/lookup":      {},
