@@ -661,7 +661,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						return
 					}
 					switchCount++
-					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+					if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr, switchCount, &oauth429FailoverState) {
 						retainedUsage.settle(openAISettleUsage(result, submitChatUsage))
 						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
 						return

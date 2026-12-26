@@ -606,6 +606,7 @@ type opsCaptureWriterState struct {
 	sseCapturing    bool
 	terminalError   parsedOpsError
 	terminalFound   bool
+	errorEvent      sseErrorEvent
 	ctx             *gin.Context
 	ops             *service.OpsService
 	hasOps          bool
@@ -657,6 +658,7 @@ func acquireOpsCaptureWriterFromPool(pool opsCaptureWriterStatePool, rw gin.Resp
 	state.sseCapturing = false
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
+	state.errorEvent = sseErrorEvent{}
 	state.ctx = nil
 	state.ops = nil
 	state.hasOps = false
@@ -698,6 +700,7 @@ func releaseOpsCaptureWriter(w *opsCaptureWriter) {
 	state.sseCapturing = false
 	state.terminalError = parsedOpsError{}
 	state.terminalFound = false
+	state.errorEvent = sseErrorEvent{}
 	poolable := shouldPoolOpsCaptureWriterState(state)
 	state.buf.Reset()
 	state.mu.Unlock()
@@ -890,6 +893,9 @@ func (w *opsCaptureWriter) Write(b []byte) (int, error) {
 		return 0, nil
 	}
 	status := rw.Status()
+	if status < 400 && len(b) > 0 {
+		state.errorEvent.follow(b)
+	}
 	if !state.ingressRejected && !state.monitoringDisabledFor2xx(status) {
 		state.captureResponseChunk(b, status)
 	}
@@ -904,6 +910,9 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 		return 0, nil
 	}
 	status := rw.Status()
+	if status < 400 && len(s) > 0 {
+		state.errorEvent.follow(unsafe.Slice(unsafe.StringData(s), len(s)))
+	}
 	if !state.ingressRejected && !state.monitoringDisabledFor2xx(status) {
 		state.captureResponseString(s, status)
 	}
@@ -913,6 +922,65 @@ func (w *opsCaptureWriter) WriteString(s string) (int, error) {
 }
 
 var _ gin.ResponseWriter = (*opsCaptureWriter)(nil)
+
+// writeErrorEvent sends data as an SSE event named error, unless the client already got one.
+// Ops captures data as it was given in both cases, so it records the same failure.
+func writeErrorEvent(writer gin.ResponseWriter, data string) error {
+	w, ok := writer.(*opsCaptureWriter)
+	if !ok {
+		_, err := writer.WriteString("event: error\n" + data)
+		return err
+	}
+	state, rw := w.beginDelegatedCall()
+	if state == nil {
+		return nil
+	}
+	sent := state.errorEvent.sent
+	status := rw.Status()
+	if !state.ingressRejected && !state.monitoringDisabledFor2xx(status) {
+		state.captureResponseString(data, status)
+	}
+	if !sent {
+		state.errorEvent.sent = true
+	}
+	state.mu.Unlock()
+	defer finishDelegatedCall(state)
+	if sent {
+		return nil
+	}
+	_, err := rw.WriteString("event: error\n" + data)
+	return err
+}
+
+// sseErrorEvent reads a stream like the Anthropic SDKs: the event name loses one space after
+// the colon and nothing else, and the event is out only once a blank line ends it.
+type sseErrorEvent struct {
+	line  []byte
+	cr    bool
+	named bool
+	sent  bool
+}
+
+func (e *sseErrorEvent) follow(chunk []byte) {
+	for _, b := range chunk {
+		crlf := e.cr && b == '\n'
+		e.cr = b == '\r'
+		switch {
+		case crlf:
+		case b != '\n' && b != '\r':
+			if len(e.line) <= len("event: error") {
+				e.line = append(e.line, b)
+			}
+		case len(e.line) == 0:
+			e.sent = e.sent || e.named
+		default:
+			if name, ok := bytes.CutPrefix(e.line, []byte("event:")); ok {
+				e.named = string(bytes.TrimPrefix(name, []byte{' '})) == "error"
+			}
+			e.line = e.line[:0]
+		}
+	}
+}
 
 func isOpsTerminalSSEFrame(frame []byte) bool {
 	eventType, payload := parseOpsSSEFrameEnvelope(frame)
