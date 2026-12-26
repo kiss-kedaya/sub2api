@@ -1417,7 +1417,12 @@ func (r *invoiceRepository) RevertUnknownToPendingReview(ctx context.Context, id
 	if r == nil || r.db == nil {
 		return nil, service.ErrServiceUnavailable
 	}
-	req, err := scanInvoiceRequestRow(r.db.QueryRowContext(ctx, `
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	req, err := scanInvoiceRequestRow(tx.QueryRowContext(ctx, `
 		UPDATE invoice_requests
 		SET status = 'PENDING_REVIEW',
 			reviewed_at = CASE WHEN reviewed_by IS NULL THEN NULL ELSE reviewed_at END,
@@ -1434,7 +1439,12 @@ func (r *invoiceRepository) RevertUnknownToPendingReview(ctx context.Context, id
 	if err != nil {
 		return nil, err
 	}
-	_ = populateInvoiceRequestItems(ctx, r.db, []*service.InvoiceRequest{req})
+	if err := populateInvoiceRequestItems(ctx, tx, []*service.InvoiceRequest{req}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	return req, nil
 }
 

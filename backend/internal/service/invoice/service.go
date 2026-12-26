@@ -1214,8 +1214,11 @@ func (s *InvoiceService) syncInvoiceWithConfig(ctx context.Context, cfg *invoice
 		// double-verify via GET /invoices/{order_id} that upstream truly has no record (404),
 		// then atomically revert UNKNOWN -> PENDING_REVIEW (CAS on updated_at) so operators
 		// can retry later or reject & refund without getting deadlocked.
+		// Only revert after a grace window: the original create request may still be in flight
+		// upstream, so an immediate 404 must not unlock a retry or refund that could double-issue.
 		if req.Status == InvoiceStatusUnknown &&
 			strings.TrimSpace(req.UpstreamInvoiceID) == "" &&
+			time.Since(req.UpdatedAt) >= 30*time.Second &&
 			errors.As(err, &ue) && ue.StatusCode == http.StatusNotFound {
 			getSnap, getErr := s.client.GetInvoice(ctx, cfg.APIBaseURL, cfg.APIKey, req.InvoiceNo)
 			if getErr == nil && getSnap != nil {
@@ -1232,7 +1235,15 @@ func (s *InvoiceService) syncInvoiceWithConfig(ctx context.Context, cfg *invoice
 					}
 					persistCtx, cancelPersist := detachInvoicePersistContext(ctx, 15*time.Second)
 					defer cancelPersist()
-					if recovered, recErr := reverter.RevertUnknownToPendingReview(persistCtx, req.ID, req.UpdatedAt, lastErr); recErr == nil && recovered != nil {
+					recovered, recErr := reverter.RevertUnknownToPendingReview(persistCtx, req.ID, req.UpdatedAt, lastErr)
+					if recErr != nil {
+						slog.Error("invoice: revert unknown to pending review failed",
+							"invoice_id", req.ID,
+							"invoice_no", req.InvoiceNo,
+							"error", logredact.RedactText(recErr.Error()),
+						)
+					}
+					if recErr == nil && recovered != nil {
 						return recovered, nil
 					}
 				}

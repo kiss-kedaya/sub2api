@@ -28,8 +28,10 @@ vi.mock('vue-i18n', () => ({
     },
   }),
   useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      params && typeof params === 'object' && 'name' in params ? `${key}:${String(params.name)}` : key,
+    t: (key: string, params?: Record<string, unknown>) => {
+      if (key === 'invoice.errors.INVOICE_UPSTREAM_REJECTED') return 'localized-upstream-rejected'
+      return params && typeof params === 'object' && 'name' in params ? `${key}:${String(params.name)}` : key
+    },
   }),
 }))
 
@@ -319,6 +321,9 @@ describe('AdminInvoicesView subsite source attribution & filtering', () => {
     const confirmBtn = approveDialog.findAll('button').find((b) => b.text().includes('invoice.admin.approveSubmitBtn'))
     await confirmBtn!.trigger('click')
     await flushPromises()
+    expect(showErrorMock).toHaveBeenCalledWith(
+      expect.stringContaining('localized-upstream-rejected'),
+    )
     expect(showErrorMock).toHaveBeenCalledWith(
       expect.stringContaining('支持该票种和税率的同类出票公司均无足够可用额度，请稍后重试'),
     )
