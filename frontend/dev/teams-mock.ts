@@ -7,7 +7,7 @@ import type {
   TeamWalletLedgerEntry, TeamWalletTransferResult, UserTeamMembershipItem,
 } from '../src/types/teams'
 import {
-  DAY_MS, HOUR_MS, MIN_MS, PreviewError, bodyTrim, clone, createClock, filterList,
+  DAY_MS, HOUR_MS, MIN_MS, PreviewError, bodyTrim, clone, createClock, dateLabel, filterList,
   findIndexOr404, findOr404, matchesSearch, paginateClamped, queryLower, queryPositiveInt,
   queryTrim, roundNum,
 } from './mock-kit'
@@ -250,12 +250,21 @@ export function createTeamsMock(
     }
   }
 
+  function timezoneOf(query: URLSearchParams): string {
+    const timezone = query.get('timezone') || 'UTC'
+    try { new Intl.DateTimeFormat('en', { timeZone: timezone }) } catch { throw new PreviewError(400, '无效的时区') }
+    return timezone
+  }
+
   function buildUsageSummary(state: TeamState, query: URLSearchParams): TeamUsageSummary {
+    const timezone = timezoneOf(query)
     const startDate = query.get('start_date') || at(-30 * DAY_MS).slice(0, 10)
     const endDate = query.get('end_date') || at(0).slice(0, 10)
+    const startBound = startDate.includes('T') ? startDate : `${startDate}T00:00:00`
+    const endBound = endDate.includes('T') ? endDate : `${endDate}T23:59:59`
     const rows = state.usage.filter((r) => {
-      const day = r.created_at.slice(0, 10)
-      return day >= startDate && day <= endDate
+      const ts = dateLabel(r.created_at, timezone, false, true)
+      return ts >= startBound && ts <= endBound
     })
     const members: TeamMemberUsageItem[] = state.members.map((m) => ({
       user_id: m.user_id, username: m.username, email: m.email, role: m.role, status: m.status,
@@ -265,15 +274,18 @@ export function createTeamsMock(
   }
 
   function filterTeamUsageRows(state: TeamState, query: URLSearchParams): TeamUsageLog[] {
+    const timezone = timezoneOf(query)
     const userId = queryPositiveInt(query, 'user_id')
     const model = queryLower(query, 'model')
     const start = query.get('start_date') || ''
     const end = query.get('end_date') || ''
+    const startBound = start ? (start.includes('T') ? start : `${start}T00:00:00`) : ''
+    const endBound = end ? (end.includes('T') ? end : `${end}T23:59:59`) : ''
     return state.usage.filter((r) => {
       if (userId && r.user_id !== userId) return false
       if (model && !r.model.toLowerCase().includes(model)) return false
-      const day = r.created_at.slice(0, 10)
-      return (!start || day >= start) && (!end || day <= end)
+      const ts = dateLabel(r.created_at, timezone, false, true)
+      return (!startBound || ts >= startBound) && (!endBound || ts <= endBound)
     })
   }
 

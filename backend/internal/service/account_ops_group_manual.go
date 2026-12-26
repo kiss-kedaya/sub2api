@@ -395,6 +395,9 @@ func (s *AccountOpsService) reconcileAccountOpsGroups(ctx context.Context, c *Ac
 	if normalizeAccountOpsGroupRules(c, byID) {
 		changed = true
 	}
+	if changed && c.Enabled && !c.BalanceLow && !c.WeeklyQuota && !c.hasThreshold() && !c.hasQuotaThreshold() {
+		c.Enabled = false
+	}
 	return changed
 }
 

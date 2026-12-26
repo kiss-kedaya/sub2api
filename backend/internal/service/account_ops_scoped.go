@@ -57,7 +57,7 @@ func (s *AccountOpsService) SaveGroups(ctx context.Context, groups []AccountOpsG
 		c.Groups = normalized
 		c.GroupsInitialized = true
 		if s.accounts != nil {
-			accounts, err := s.accounts.ListAllWithFilters(ctx, "", "", "", "", 0, "")
+			accounts, err := s.listAccountOpsAccounts(ctx)
 			if err != nil {
 				return err
 			}
@@ -66,6 +66,13 @@ func (s *AccountOpsService) SaveGroups(ctx context.Context, groups []AccountOpsG
 				byID[accounts[i].ID] = &accounts[i]
 			}
 			for i := range c.Groups {
+				filtered := make([]int64, 0, len(c.Groups[i].AccountIDs))
+				for _, id := range c.Groups[i].AccountIDs {
+					if _, ok := byID[id]; ok {
+						filtered = append(filtered, id)
+					}
+				}
+				c.Groups[i].AccountIDs = filtered
 				provider, site := accountOpsGroupSite(c.Groups[i], byID)
 				if c.Groups[i].Provider == "" {
 					c.Groups[i].Provider = provider
@@ -88,6 +95,9 @@ func (s *AccountOpsService) SaveGroups(ctx context.Context, groups []AccountOpsG
 			}
 			c.UngroupedAccountIDs = ungrouped
 			normalizeAccountOpsGroupRules(c, byID)
+			if c.Enabled && !c.BalanceLow && !c.WeeklyQuota && !c.hasThreshold() && !c.hasQuotaThreshold() {
+				c.Enabled = false
+			}
 		}
 		return nil
 	})

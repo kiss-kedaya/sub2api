@@ -12,11 +12,37 @@ type accountOpsSnapshotReader interface {
 	ListAccountOpsSnapshots(context.Context, []int64) ([]Account, error)
 }
 
-func (s *AccountOpsService) listAccountOpsAccounts(ctx context.Context) ([]Account, error) {
-	if reader, ok := s.accounts.(accountOpsSnapshotReader); ok {
-		return reader.ListAccountOpsSnapshots(ctx, nil)
+func isMainSiteAccountOpsAccount(a *Account) bool {
+	return a != nil && a.SubsiteID == nil
+}
+
+func filterMainSiteAccountOpsAccounts(accounts []Account) []Account {
+	if len(accounts) == 0 {
+		return accounts
 	}
-	return s.accounts.ListAllWithFilters(ctx, "", "", "", "", 0, "")
+	out := make([]Account, 0, len(accounts))
+	for i := range accounts {
+		if isMainSiteAccountOpsAccount(&accounts[i]) {
+			out = append(out, accounts[i])
+		}
+	}
+	return out
+}
+
+func (s *AccountOpsService) listAccountOpsAccounts(ctx context.Context) ([]Account, error) {
+	var (
+		accounts []Account
+		err      error
+	)
+	if reader, ok := s.accounts.(accountOpsSnapshotReader); ok {
+		accounts, err = reader.ListAccountOpsSnapshots(ctx, nil)
+	} else {
+		accounts, err = s.accounts.ListAllWithFilters(ctx, "", "", "", "", 0, "")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return filterMainSiteAccountOpsAccounts(accounts), nil
 }
 
 func (s *AccountOpsService) loadThresholdAccounts(ctx context.Context, ids []int64) map[int64]accountOpsThresholdMember {
@@ -43,6 +69,9 @@ func (s *AccountOpsService) loadThresholdAccounts(ctx context.Context, ids []int
 		if err == nil {
 			for i := range accounts {
 				account := &accounts[i]
+				if !isMainSiteAccountOpsAccount(account) {
+					continue
+				}
 				members[account.ID] = accountOpsThresholdMember{id: account.ID, account: account}
 			}
 		}
@@ -52,6 +81,10 @@ func (s *AccountOpsService) loadThresholdAccounts(ctx context.Context, ids []int
 		query, cancel := context.WithTimeout(ctx, timeout)
 		account, err := s.accounts.GetByID(query, id)
 		cancel()
+		if err == nil && !isMainSiteAccountOpsAccount(account) {
+			members[id] = accountOpsThresholdMember{id: id, lookupErr: ErrAccountNotFound}
+			continue
+		}
 		members[id] = accountOpsThresholdMember{id: id, account: account, lookupErr: err}
 	}
 	return members

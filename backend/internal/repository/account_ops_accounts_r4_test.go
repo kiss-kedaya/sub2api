@@ -31,10 +31,10 @@ func TestAccountOpsProjectionHydratesProxyForWalletIdentity(t *testing.T) {
 	client := dbent.NewClient(dbent.Driver(dbent.OpenDB(dbent.DialectPostgres, db)))
 	t.Cleanup(func() { _ = client.Close() })
 
-	mock.ExpectQuery(`SELECT .*proxy_id.*subsite_id.*FROM accounts`).WillReturnRows(
+	mock.ExpectQuery(`SELECT .*proxy_id.*subsite_id.*FROM accounts WHERE deleted_at IS NULL AND subsite_id IS NULL`).WillReturnRows(
 		sqlmock.NewRows([]string{"id", "name", "platform", "type", "credentials", "credentials_cipher", "proxy_id", "subsite_id", "extra", "session_window_end", "status", "schedulable"}).
 			AddRow(int64(9102), "synthetic-proxied", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key","base_url":"https://shared.example.invalid/v1"}`), nil, int64(42), nil, []byte(`{}`), nil, service.StatusActive, true).
-			AddRow(int64(9103), "synthetic-cross-tenant", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key"}`), nil, int64(42), int64(77), []byte(`{}`), nil, service.StatusActive, true),
+			AddRow(int64(9103), "synthetic-subsite-leaked", service.PlatformOpenAI, service.AccountTypeAPIKey, []byte(`{"api_key":"synthetic-r4-key"}`), nil, int64(42), int64(77), []byte(`{}`), nil, service.StatusActive, true),
 	)
 	now := time.Now().UTC()
 	mock.ExpectQuery(`SELECT .*FROM proxies WHERE deleted_at IS NULL AND id IN \(\$1\)`).WithArgs(int64(42)).WillReturnRows(
@@ -49,12 +49,12 @@ func TestAccountOpsProjectionHydratesProxyForWalletIdentity(t *testing.T) {
 	repo := newAccountRepositoryWithSQL(client, db, nil)
 	accounts, err := repo.ListAccountOpsSnapshots(context.Background(), []int64{9102, 9103})
 	require.NoError(t, err)
-	require.Len(t, accounts, 2)
+	require.Len(t, accounts, 1, "subsite self-operated accounts must never enter main-site AccountOps snapshots")
+	require.Equal(t, int64(9102), accounts[0].ID)
 	require.NotNil(t, accounts[0].ProxyID)
 	require.Equal(t, int64(42), *accounts[0].ProxyID)
 	require.NotNil(t, accounts[0].Proxy)
 	require.Equal(t, int64(42), accounts[0].Proxy.ID)
 	require.Equal(t, "http://proxy.example.invalid:8080", accounts[0].Proxy.URL())
-	require.Nil(t, accounts[1].Proxy, "cross-tenant proxy must never hydrate onto mismatched subsite account")
 	require.NoError(t, mock.ExpectationsWereMet())
 }

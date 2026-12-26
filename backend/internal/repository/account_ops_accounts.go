@@ -22,6 +22,7 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 	}
 	wb := &sqlCondBuilder{}
 	wb.add("deleted_at IS NULL")
+	wb.add("subsite_id IS NULL")
 	applyAccountOwnerScopeSQL(ctx, wb)
 	if ids != nil {
 		wb.inInt64("id", ids)
@@ -64,6 +65,10 @@ func (r *accountRepository) ListAccountOpsSnapshots(ctx context.Context, ids []i
 			&extraRaw, &sessionWindowEnd, &status, &schedulable,
 		); scanErr != nil {
 			return nil, scanErr
+		}
+		// Defense in depth: main-site AccountOps must never load subsite self-operated accounts.
+		if subsiteID.Valid {
+			continue
 		}
 		creds, credErr := accountCredentialsFromRawBytes(id, credentialsRaw, sqlNullStringPtr(credentialsCipher))
 		if credErr != nil {
