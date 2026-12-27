@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unsafe"
 
@@ -596,6 +597,33 @@ func combineOpenAIWSReplayItems(history, delta []json.RawMessage) []json.RawMess
 	combined := make([]json.RawMessage, 0, len(history)+len(delta))
 	combined = append(combined, history...)
 	return append(combined, delta...)
+}
+
+// openAIWSBridgeNextHistory advances the HTTP-bridge continuation history after
+// a completed turn. A normalized compaction_trigger is a one-turn command, not
+// durable conversation history: consume it only after forwarding (never on the
+// in-flight retry) so both replay paths resume from the compacted window
+// including any trailing configuration updates, without replaying the trigger.
+func openAIWSBridgeNextHistory(platform string, input, failover []json.RawMessage, result *OpenAIForwardResult) ([]json.RawMessage, []json.RawMessage) {
+	if result == nil {
+		return input, failover
+	}
+	output := result.wsAccountFailoverReplayInput
+	if n := len(input); platform == PlatformOpenAI && n > 0 && gjson.GetBytes(input[n-1], "type").Str == openAICompactionTriggerItemType {
+		for i := len(output) - 1; i >= 0; i-- {
+			item := gjson.Parse(openAIWSPayloadStringView(output[i]))
+			if isResponsesCompactionItemType(item.Get("type").Str) && item.Get("encrypted_content").Str != "" {
+				window := slices.Clone(output[i:])
+				return window, window
+			}
+		}
+		// A missing compacted result must not discard the original context.
+		input = input[:n-1]
+		if m := len(failover); m > 0 && gjson.GetBytes(failover[m-1], "type").Str == openAICompactionTriggerItemType {
+			failover = failover[:m-1]
+		}
+	}
+	return combineOpenAIWSReplayItems(input, result.wsReplayInput), combineOpenAIWSReplayItems(failover, output)
 }
 
 // openAIWSPayloadStringView 返回与 payload 共享底层数组的零拷贝 string 视图，

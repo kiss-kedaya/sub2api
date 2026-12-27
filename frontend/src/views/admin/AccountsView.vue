@@ -1305,8 +1305,8 @@ const usageBatchRequestTokenByAccountId = ref<Record<string, number>>({})
 const usageBatchCache = new Map<number, { data: AccountUsageInfo; ts: number }>()
 const USAGE_BATCH_CACHE_TTL = 5 * 60 * 1000
 const pendingUsageBatchIds = new Set<number>()
+const pendingForcedUsageBatchIds = new Set<number>()
 let usageBatchFlushTimer: ReturnType<typeof setTimeout> | null = null
-let queuedUsageBatchForce = false
 let usageBatchRequestToken = 0
 
 const buildDefaultTodayStats = (): WindowStats => ({
@@ -1352,13 +1352,7 @@ const handleAccountUsageLoaded = (accountID: number, usage: AccountUsageInfo) =>
   setUsageBatchState(accountID, usage, null)
 }
 
-const flushQueuedUsageBatch = async () => {
-  usageBatchFlushTimer = null
-  const accountIDs = Array.from(pendingUsageBatchIds)
-  const force = queuedUsageBatchForce
-  pendingUsageBatchIds.clear()
-  queuedUsageBatchForce = false
-
+const flushUsageBatchGroup = async (accountIDs: number[], force: boolean) => {
   if (accountIDs.length === 0) return
 
   const requestTokensByAccount = accountIDs.reduce<Record<string, number>>((acc, accountID) => {
@@ -1415,17 +1409,35 @@ const flushQueuedUsageBatch = async () => {
   }
 }
 
-const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
+const flushQueuedUsageBatch = async () => {
+  usageBatchFlushTimer = null
+  const normalIDs = Array.from(pendingUsageBatchIds)
+  const forcedIDs = Array.from(pendingForcedUsageBatchIds)
+  pendingUsageBatchIds.clear()
+  pendingForcedUsageBatchIds.clear()
+
+  const tasks: Promise<void>[] = []
+  if (normalIDs.length > 0) {
+    tasks.push(flushUsageBatchGroup(normalIDs, false))
+  }
+  if (forcedIDs.length > 0) {
+    tasks.push(flushUsageBatchGroup(forcedIDs, true))
+  }
+  await Promise.all(tasks)
+}
+
+const queueBatchedUsage = (account: Account, options?: { force?: boolean; bypassCache?: boolean }) => {
   if (!isDesktopViewport.value) return
   if (!accountSupportsBatchUsage(account)) return
 
   const force = options?.force === true
+  const bypassCache = force || options?.bypassCache === true
   const cacheKey = account.id
   const key = String(cacheKey)
 
-  if (force) {
+  if (bypassCache) {
     usageBatchCache.delete(cacheKey)
-  } else {
+  } else if (!pendingForcedUsageBatchIds.has(cacheKey)) {
     const cached = usageBatchCache.get(cacheKey)
     if (cached && Date.now() - cached.ts < USAGE_BATCH_CACHE_TTL) {
       setUsageBatchState(cacheKey, cached.data, null)
@@ -1443,8 +1455,12 @@ const queueBatchedUsage = (account: Account, options?: { force?: boolean }) => {
     [key]: ++usageBatchRequestToken
   }
   setUsageBatchLoading(cacheKey, true)
-  pendingUsageBatchIds.add(cacheKey)
-  queuedUsageBatchForce = queuedUsageBatchForce || force
+  if (force) {
+    pendingUsageBatchIds.delete(cacheKey)
+    pendingForcedUsageBatchIds.add(cacheKey)
+  } else if (!pendingForcedUsageBatchIds.has(cacheKey)) {
+    pendingUsageBatchIds.add(cacheKey)
+  }
 
   if (usageBatchFlushTimer !== null) return
   // Scrolling a virtualized table mounts a new window of usage cells every frame; a
@@ -4753,6 +4769,7 @@ onUnmounted(() => {
     usageBatchFlushTimer = null
   }
   pendingUsageBatchIds.clear()
+  pendingForcedUsageBatchIds.clear()
   window.removeEventListener('scroll', handleScroll, true)
   if (accountsVisibilityChangeListener && typeof document !== 'undefined') {
     document.removeEventListener('visibilitychange', accountsVisibilityChangeListener)

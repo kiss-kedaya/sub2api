@@ -118,16 +118,17 @@ func newClientGoneOpenAIForwardResultWithPartialForProtocol(
 	}
 	logger.L().With(fields...).Warn("openai_usage.client_gone_estimated")
 	res := &OpenAIForwardResult{
-		Usage:            usage,
-		Model:            originalModel,
-		BillingModel:     billingModel,
-		UpstreamModel:    upstreamModel,
-		UpstreamEndpoint: GetActualOpenAIUpstreamEndpoint(c),
-		ServiceTier:      resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, requestBody)),
-		ReasoningEffort:  reasoningEffort,
-		Stream:           stream,
-		Duration:         time.Since(startTime),
-		ClientDisconnect: true,
+		Usage:                usage,
+		Model:                originalModel,
+		BillingModel:         billingModel,
+		UpstreamModel:        upstreamModel,
+		UpstreamEndpoint:     GetActualOpenAIUpstreamEndpoint(c),
+		ServiceTier:          resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(c, requestBody)),
+		ReasoningEffort:      reasoningEffort,
+		Stream:               stream,
+		Duration:             time.Since(startTime),
+		ClientDisconnect:     true,
+		ImageCountUnmeasured: true,
 	}
 	if len(respHeaders) > 0 && respHeaders[0] != nil {
 		// Preserve upstream headers so usage_logs.upstream_request_id is

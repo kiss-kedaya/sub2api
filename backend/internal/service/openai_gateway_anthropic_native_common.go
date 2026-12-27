@@ -239,6 +239,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedCommon(
 			Stream:                   false,
 			Duration:                 time.Since(spec.startTime),
 			ClientDisconnect:         clientGone,
+			ImageCountUnmeasured:     true,
 		}
 	}
 
@@ -569,6 +570,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingCommon(
 			FirstTokenMs:             firstTokenMs,
 			ClientDisconnect:         clientDisconnected || watch.Gone(),
 			IncompleteStream:         !sawMessageStop && !nonBillable,
+			ImageCountUnmeasured:     true,
 		}
 	}
 

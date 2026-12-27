@@ -299,14 +299,15 @@ func (s *OpenAIGatewayService) forwardAsRawChatCompletions(
 		re := extractCCReasoningEffortFromBody(body, upstreamModel, billingModel, originalModel)
 		re = ApplyThinkingEnabledFallback(re, body, billingModel)
 		return &OpenAIForwardResult{
-			Usage:            bridgeUsage,
-			Model:            originalModel,
-			BillingModel:     billingModel,
-			UpstreamModel:    upstreamModel,
-			ReasoningEffort:  re,
-			Stream:           clientStream,
-			Duration:         time.Since(startTime),
-			ClientDisconnect: true,
+			Usage:                bridgeUsage,
+			Model:                originalModel,
+			BillingModel:         billingModel,
+			UpstreamModel:        upstreamModel,
+			ReasoningEffort:      re,
+			Stream:               clientStream,
+			Duration:             time.Since(startTime),
+			ClientDisconnect:     true,
+			ImageCountUnmeasured: true,
 		}
 	}
 	EvictStaleBodyTopSlots(c, upstreamBody)
@@ -846,6 +847,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			ClientDisconnect:              !doneDeliveredToClient && (clientDisconnected || watch.Gone()),
 			NonBillableUpstreamError:      nonBillable,
 			PolicyRefusalBilled:           policyRefusal || usage.Refusal,
+			ImageCountUnmeasured:          true,
 		}
 	}
 	// finishIncomplete bills what the stream produced and the input that was sent when
@@ -2192,6 +2194,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 				ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 				Stream:                        false,
 				Duration:                      time.Since(startTime),
+				ImageCountUnmeasured:          true,
 			}
 			if result := compatBufferedGoneResult(c, account, "raw_chat_buffered", base, OpenAIUsage{}, nil, err); result != nil {
 				return result, nil
@@ -2278,6 +2281,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 		ServiceTier:                   resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
+		ImageCountUnmeasured:          true,
 	}
 	if result.NonBillableUpstreamError {
 		message := extractOpenAISSEErrorMessage(respBody)

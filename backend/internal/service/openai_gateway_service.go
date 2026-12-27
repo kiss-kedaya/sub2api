@@ -338,15 +338,16 @@ type OpenAIForwardResult struct {
 	IncompleteStream bool
 	// PolicyRefusalBilled marks an upstream policy/safety refusal whose
 	// zero-output input charge must be preserved (e.g. DeepSeek Safety 400).
-	PolicyRefusalBilled bool
-	ImageCount          int
-	ImageSize           string
-	ImageInputSize      string
-	ImageOutputSize     string
-	ImageOutputSizes    []string
-	ImageSizeSource     string
-	ImageSizeBreakdown  map[string]int
-	MiniMaxH3BaseCost   *float64
+	PolicyRefusalBilled  bool
+	ImageCount           int
+	ImageCountUnmeasured bool
+	ImageSize            string
+	ImageInputSize       string
+	ImageOutputSize      string
+	ImageOutputSizes     []string
+	ImageSizeSource      string
+	ImageSizeBreakdown   map[string]int
+	MiniMaxH3BaseCost    *float64
 	// VideoTokenBilling marks Ark tasks whose actual output tokens, rather than
 	// duration, are the authoritative billable unit.
 	VideoTokenBilling bool

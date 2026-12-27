@@ -328,15 +328,16 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 	if err != nil {
 		if watch.Gone() && !errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 			base := &OpenAIForwardResult{
-				RequestID:        resp.Header.Get("x-request-id"),
-				UpstreamHeaders:  resp.Header,
-				Model:            originalModel,
-				BillingModel:     billingModel,
-				UpstreamModel:    upstreamModel,
-				UpstreamEndpoint: "/v1/messages",
-				Stream:           false,
-				ReasoningEffort:  reasoningEffort,
-				Duration:         time.Since(startTime),
+				RequestID:            resp.Header.Get("x-request-id"),
+				UpstreamHeaders:      resp.Header,
+				Model:                originalModel,
+				BillingModel:         billingModel,
+				UpstreamModel:        upstreamModel,
+				UpstreamEndpoint:     "/v1/messages",
+				Stream:               false,
+				ReasoningEffort:      reasoningEffort,
+				Duration:             time.Since(startTime),
+				ImageCountUnmeasured: true,
 			}
 			if result := compatBufferedGoneResult(c, account, "native_anthropic_buffered", base, OpenAIUsage{}, nil, err); result != nil {
 				return result, nil
@@ -422,6 +423,7 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedResponse(
 		ReasoningEffort:          reasoningEffort,
 		Duration:                 time.Since(startTime),
 		NonBillableUpstreamError: nonBillable,
+		ImageCountUnmeasured:     true,
 	}, nil
 }
 
@@ -1054,20 +1056,21 @@ func (s *OpenAIGatewayService) nativeAnthropicStreamResult(
 		usage = &ClaudeUsage{}
 	}
 	return &OpenAIForwardResult{
-		RequestID:        resp.Header.Get("x-request-id"),
-		ResponseMsgID:    observedUpstreamResponseMessageID(c),
-		UpstreamHeaders:  resp.Header,
-		Usage:            claudeUsageToOpenAIUsage(usage),
-		SearchCount:      anthropicNativeSearchCount(account, usage.WebSearchRequests),
-		Model:            originalModel,
-		BillingModel:     billingModel,
-		UpstreamModel:    upstreamModel,
-		UpstreamEndpoint: "/v1/messages",
-		Stream:           true,
-		ReasoningEffort:  reasoningEffort,
-		Duration:         time.Since(startTime),
-		FirstTokenMs:     firstTokenMs,
-		ClientDisconnect: clientDisconnect,
+		RequestID:            resp.Header.Get("x-request-id"),
+		ResponseMsgID:        observedUpstreamResponseMessageID(c),
+		UpstreamHeaders:      resp.Header,
+		Usage:                claudeUsageToOpenAIUsage(usage),
+		SearchCount:          anthropicNativeSearchCount(account, usage.WebSearchRequests),
+		Model:                originalModel,
+		BillingModel:         billingModel,
+		UpstreamModel:        upstreamModel,
+		UpstreamEndpoint:     "/v1/messages",
+		Stream:               true,
+		ReasoningEffort:      reasoningEffort,
+		Duration:             time.Since(startTime),
+		FirstTokenMs:         firstTokenMs,
+		ClientDisconnect:     clientDisconnect,
+		ImageCountUnmeasured: true,
 	}
 }
 
