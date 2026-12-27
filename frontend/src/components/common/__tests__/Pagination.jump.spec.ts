@@ -90,6 +90,8 @@ describe('pagination page buttons', () => {
 
     const jumpInput = document.body.querySelector<HTMLInputElement>('[data-test="pagination-mobile-jump-input"]')
     expect(jumpInput).not.toBeNull()
+    const closeButton = document.body.querySelector<HTMLButtonElement>('[data-slot="close"]')
+    expect(closeButton?.getAttribute('aria-label')).toBe('common.close')
     jumpInput!.value = '4'
     jumpInput!.dispatchEvent(new Event('input'))
     await wrapper.vm.$nextTick()

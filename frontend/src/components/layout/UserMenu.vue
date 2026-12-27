@@ -41,7 +41,7 @@
 
     <template #theme-mode-trailing="{ item, ui }">
       <UIcon
-        v-if="colorMode.preference.value === item.themeMode"
+        v-if="isActiveThemeItem(item)"
         name="i-kubai-check"
         data-slot="itemTrailingIcon"
         :class="ui.itemTrailingIcon()"
@@ -85,13 +85,22 @@
       v-model:open="mobileDrawerOpen"
       :title="displayName"
       :description="user.email || undefined"
-      :close="{ 'aria-label': t('common.close') }"
       :ui="{
         overlay: 'z-[70]',
         content: 'z-[70] max-h-[90dvh]',
         body: 'space-y-4 overflow-y-auto overscroll-contain px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2'
       }"
     >
+      <template #close="{ ui }">
+        <UButton
+          icon="i-kubai-x"
+          color="neutral"
+          variant="ghost"
+          :aria-label="t('common.close')"
+          data-slot="close"
+          :class="ui.close()"
+        />
+      </template>
       <template #title>
         <span class="flex min-w-0 items-center gap-2">
           <span class="truncate">{{ displayName }}</span>
@@ -323,6 +332,12 @@ const MODE_ICONS: Record<ThemeMode, string> = {
   dark: 'i-kubai-moon'
 }
 
+// Nuxt UI's dynamic-slot typing loses the item shape when the menu is built by
+// computed groups. Read only the standard icon field through the public item type.
+function isActiveThemeItem(item: DropdownMenuItem): boolean {
+  return item.icon === MODE_ICONS[colorMode.preference.value]
+}
+
 const menuContent = computed(() => {
   if (props.variant === 'header') return { side: 'bottom' as const, align: 'end' as const }
   return props.collapsed
@@ -355,7 +370,6 @@ const preferencesGroup = computed<DropdownMenuItem[]>(() => [
       label: t(`admin.settings.siteTheme.modes.${mode}`),
       icon: MODE_ICONS[mode],
       slot: 'theme-mode' as const,
-      themeMode: mode,
       onSelect: (event: Event) => {
         event.preventDefault()
         colorMode.setPreference(mode)
