@@ -43,7 +43,9 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, CrossProtocolConversionError{}
 	}
 
-	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngress(c, body)
+	// Legacy messages need the final upstream model to decide whether to strip visible history reasoning.
+	ingressModel := resolveAnthropicBridgeMappedModel(account, gjson.GetBytes(body, "model").String())
+	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressForUpstream(c, body, ingressModel)
 	if err != nil {
 		return nil, err
 	}

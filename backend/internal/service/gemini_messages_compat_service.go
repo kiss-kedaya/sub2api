@@ -1532,13 +1532,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	}
 	SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
 
-	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
-	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s.
-	body = ensureGeminiFunctionCallThoughtSignatures(body)
-
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
+	}
+	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
+	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s. Skip Claude models, which reject
+	// Gemini's dummy thoughtSignature.
+	if !isClaudeModel(mappedModel) {
+		body = ensureGeminiFunctionCallThoughtSignatures(body)
 	}
 	if action != "countTokens" {
 		body = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, body, incompleteProtocolGemini, mappedModel, originalModel)
@@ -5727,24 +5729,41 @@ func isClaudeWebSearchToolMap(tool map[string]any) bool {
 
 // cleanToolSchema 清理工具的 JSON Schema，移除 Gemini 不支持的字段
 func cleanToolSchema(schema any) any {
+	return cleanToolSchemaNode(schema, true)
+}
+
+func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	if schema == nil {
 		return nil
 	}
 
 	switch v := schema.(type) {
 	case map[string]any:
-		cleaned := make(map[string]any)
+		cleaned := make(map[string]any, len(v))
+		if !schemaNode {
+			// Property-name maps (e.g. `properties`) hold arbitrary user parameter
+			// names such as "prefixItems" or "deprecated" — never strip keys here,
+			// only clean each property's schema value.
+			for key, value := range v {
+				cleaned[key] = cleanToolSchemaNode(value, true)
+			}
+			return cleaned
+		}
 		for key, value := range v {
 			// 跳过不支持的字段
 			if key == "$schema" || key == "$id" || key == "$ref" ||
 				key == "$defs" || key == "definitions" ||
 				key == "additionalProperties" || key == "patternProperties" || key == "minLength" ||
 				key == "maxLength" || key == "minItems" || key == "maxItems" || key == "exclusiveMinimum" ||
-				key == "deprecated" {
+				key == "prefixItems" || key == "deprecated" {
 				continue
 			}
-			// 递归清理嵌套对象
-			cleaned[key] = cleanToolSchema(value)
+			// 递归清理嵌套对象；`properties` 下是参数名映射而非 schema 关键字
+			if key == "properties" {
+				cleaned[key] = cleanToolSchemaNode(value, false)
+				continue
+			}
+			cleaned[key] = cleanToolSchemaNode(value, true)
 		}
 		if enum, ok := cleaned["enum"].([]any); ok {
 			if normalized, ok := normalizeGeminiEnum(enum); ok {
@@ -5775,11 +5794,18 @@ func cleanToolSchema(schema any) any {
 				}
 			}
 		}
+		// Gemini 要求 type=ARRAY 的 schema 必须带对象形式的非空 items。
+		// prefixItems 被清理后，或 items 为数组/空对象/缺失时补齐默认 items，避免上游报 items: missing field。
+		if cleaned["type"] == "ARRAY" {
+			if items, ok := cleaned["items"].(map[string]any); !ok || len(items) == 0 {
+				cleaned["items"] = map[string]any{"type": "STRING"}
+			}
+		}
 		return cleaned
 	case []any:
 		cleaned := make([]any, len(v))
 		for i, item := range v {
-			cleaned[i] = cleanToolSchema(item)
+			cleaned[i] = cleanToolSchemaNode(item, true)
 		}
 		return cleaned
 	default:

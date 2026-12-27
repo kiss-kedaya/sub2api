@@ -996,7 +996,11 @@ const runApplyFilters = (options: { forceFresh?: boolean; prevRankingKey?: strin
   if (activeTab.value === 'errors') {
     loadAdminErrors()
   } else {
+    // A pending response must not repopulate the hidden tab under new filters.
+    errReqSeq++
+    errLoading.value = false
     errRows.value = []
+    errTotal.value = 0
   }
   if (forceFresh && rankingMounted.value && options.prevRankingKey === rankingSnapshotKey()) {
     void rankingRef.value?.reload?.()

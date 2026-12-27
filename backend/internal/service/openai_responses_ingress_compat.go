@@ -14,6 +14,13 @@ import (
 // payloads that a few Responses clients still emit. Native Responses input is
 // always authoritative because this path has no separate full-replay attempt.
 func normalizeOpenAIResponsesLegacyIngress(c *gin.Context, body []byte) ([]byte, bool, error) {
+	return normalizeOpenAIResponsesLegacyIngressForUpstream(c, body, "")
+}
+
+// normalizeOpenAIResponsesLegacyIngressForUpstream also applies the history
+// rules of the mapped upstream model to legacy messages. Callers that do not
+// know the upstream model pass an empty string and keep history as sent.
+func normalizeOpenAIResponsesLegacyIngressForUpstream(c *gin.Context, body []byte, upstreamModel string) ([]byte, bool, error) {
 	if len(body) == 0 {
 		return body, false, nil
 	}
@@ -53,7 +60,7 @@ func normalizeOpenAIResponsesLegacyIngress(c *gin.Context, body []byte) ([]byte,
 	if hasMessages {
 		messages, messagesAreArray := messagesValue.([]any)
 		if messagesAreArray && len(messages) > 0 {
-			legacy, err := convertLegacyResponsesMessages(body)
+			legacy, err := convertLegacyResponsesMessages(body, upstreamModel)
 			if err != nil {
 				return body, false, err
 			}
@@ -115,11 +122,14 @@ type convertedLegacyResponsesMessages struct {
 	hasReasoningEffort bool
 }
 
-func convertLegacyResponsesMessages(body []byte) (convertedLegacyResponsesMessages, error) {
+func convertLegacyResponsesMessages(body []byte, upstreamModel string) (convertedLegacyResponsesMessages, error) {
 	var converted convertedLegacyResponsesMessages
 	var chatRequest apicompat.ChatCompletionsRequest
 	if err := json.Unmarshal(body, &chatRequest); err != nil {
 		return converted, fmt.Errorf("normalize legacy Responses messages: %w", err)
+	}
+	if rejectsVisibleHistoryReasoning(upstreamModel) {
+		dropChatHistoryReasoning(chatRequest.Messages)
 	}
 	responsesRequest, err := apicompat.ChatCompletionsToResponses(&chatRequest)
 	if err != nil {
