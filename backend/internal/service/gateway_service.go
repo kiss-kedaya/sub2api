@@ -621,6 +621,10 @@ type AccountSelectionResult struct {
 	Acquired         bool
 	ReleaseFunc      func()
 	WaitPlan         *AccountWaitPlan // nil means no wait allowed
+	// stickySessionHit 标记本次选号是否直接命中既有粘性会话账号。
+	stickySessionHit bool
+	// preserveStickyBinding 标记本次选号为临时溢出，调用方准入后不得覆写既有粘性绑定。
+	preserveStickyBinding bool
 	// profitGate 携带本次选号真实生效的利润门（无门为 nil）。门安装在调度栈的
 	// 局部 ctx 上，handler 必须经 ContextWithSelectionProfitGate 重放后才能在
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。
@@ -632,6 +636,11 @@ type AccountSelectionResult struct {
 // ProfitGateActive 报告本次选号是否处于利润门之下。
 func (r *AccountSelectionResult) ProfitGateActive() bool {
 	return r != nil && r.profitGate != nil
+}
+
+// PreserveStickyBinding 报告本次选号是否需要保留既有粘性绑定（临时溢出不得覆写）。
+func (r *AccountSelectionResult) PreserveStickyBinding() bool {
+	return r != nil && r.preserveStickyBinding
 }
 
 // ReleaseRouteProbe releases any half-open route-group probe claimed for this
