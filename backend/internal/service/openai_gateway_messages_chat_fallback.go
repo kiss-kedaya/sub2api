@@ -275,6 +275,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 				ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 				Stream:                      false,
 				Duration:                    time.Since(startTime),
+				ImageCountUnmeasured:        true,
 			}
 			if result := compatBufferedGoneResult(c, nil, "messages_chat_buffered", base, OpenAIUsage{}, nil, err); result != nil {
 				return result, nil
@@ -304,6 +305,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 		ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 		Stream:                      false,
 		Duration:                    time.Since(startTime),
+		ImageCountUnmeasured:        true,
 	}, err
 }
 
@@ -412,6 +414,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropicWithAccount(
 			FirstTokenMs:                scan.FirstTokenMs,
 			ClientDisconnect:            gone,
 			IncompleteStream:            upstreamErr == nil && !nonBillable,
+			ImageCountUnmeasured:        true,
 		}
 		if upstreamErr != nil {
 			return result, upstreamErr
@@ -493,5 +496,6 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropicWithAccount(
 		Duration:                    time.Since(startTime),
 		FirstTokenMs:                scan.FirstTokenMs,
 		ClientDisconnect:            clientDisconnected || watch.Gone(),
+		ImageCountUnmeasured:        true,
 	}, nil
 }

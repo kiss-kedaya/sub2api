@@ -377,6 +377,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 				ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 				Stream:                      false,
 				Duration:                    time.Since(startTime),
+				ImageCountUnmeasured:        true,
 			}
 			if result := compatBufferedGoneResult(c, nil, "responses_chat_buffered", base, OpenAIUsage{}, nil, err); result != nil {
 				return result, nil
@@ -431,6 +432,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsResponses(
 		ServiceTier:                 resolvedOpenAIUpstreamServiceTier(c, serviceTier),
 		Stream:                      false,
 		Duration:                    time.Since(startTime),
+		ImageCountUnmeasured:        true,
 	}, err
 }
 
@@ -568,6 +570,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponsesWithAccount(
 			FirstTokenMs:                scan.FirstTokenMs,
 			ClientDisconnect:            gone,
 			IncompleteStream:            upstreamErr == nil && !nonBillable,
+			ImageCountUnmeasured:        true,
 		}
 		if upstreamErr != nil {
 			return result, upstreamErr
@@ -618,6 +621,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponsesWithAccount(
 			Stream:                      true,
 			Duration:                    time.Since(startTime),
 			FirstTokenMs:                scan.FirstTokenMs,
+			ImageCountUnmeasured:        true,
 		}, fmt.Errorf("invalid tool call arguments from upstream: %w", err)
 	}
 
@@ -668,6 +672,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponsesWithAccount(
 		Stream:                      true,
 		Duration:                    time.Since(startTime),
 		FirstTokenMs:                scan.FirstTokenMs,
+		ImageCountUnmeasured:        true,
 	}, nil
 }
 

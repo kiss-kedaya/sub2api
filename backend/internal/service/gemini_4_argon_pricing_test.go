@@ -21,9 +21,12 @@ func TestFallbackPricingForGemini4ArgonAndCarbon(t *testing.T) {
 
 	for _, model := range []string{
 		"gemini-4-argon",
+		"gemini-4-argon-minimal",
 		"gemini-4-argon-high",
 		"gemini-4-argon-low",
 		"gemini-4-argon-medium",
+		"gemini-4-argon-xhigh",
+		"gemini-4-argon-max",
 		"gemini-4-argon-tiered",
 		"google/gemini-4-argon",
 		"models/gemini-4-argon",
@@ -32,9 +35,12 @@ func TestFallbackPricingForGemini4ArgonAndCarbon(t *testing.T) {
 		"vertex_ai/gemini-4-argon-cyber-permissive",
 		"publishers/google/models/gemini-4-argon-cyber-permissive",
 		"gemini-4-carbon",
+		"gemini-4-carbon-minimal",
 		"gemini-4-carbon-high",
 		"gemini-4-carbon-low",
 		"gemini-4-carbon-medium",
+		"gemini-4-carbon-xhigh",
+		"gemini-4-carbon-max",
 		"gemini-4-carbon-tiered",
 		"models/gemini-4-carbon",
 		"projects/p/locations/global/publishers/google/models/gemini-4-carbon",
@@ -69,9 +75,9 @@ func TestFallbackPricingForGemini4ArgonAndCarbon(t *testing.T) {
 		"other/gemini-4-carbon-medium",
 		"other/gemini-4-argon",
 		"gemini-4-argon-image",
-		"gemini-4-argon-xhigh",
+		"gemini-4-argon-turbo",
 		"gemini-4-carbon-cyber",
-		"gemini-4-carbon-xhigh",
+		"gemini-4-carbon-turbo",
 	} {
 		require.Nil(t, svc.getFallbackPricing(unknown), unknown)
 	}

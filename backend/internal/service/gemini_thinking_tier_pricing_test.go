@@ -103,7 +103,7 @@ func TestGemini4ThinkingTierPricingDoesNotGuessUnknownModels(t *testing.T) {
 	fillGlobalPricingFallback(svc, carbonModels)
 	require.Nil(t, carbonModels[0].Pricing)
 
-	for _, name := range []string{"gemini-4-carbon-xhigh", "gemini-4-carbon-image", "gemini-4-hydrogen-sonar", "gemini-4-argon-image", "gemini-4-argon-xhigh", "qwen4-max-high"} {
+	for _, name := range []string{"gemini-4-carbon-turbo", "gemini-4-carbon-image", "gemini-4-hydrogen-turbo", "gemini-4-argon-image", "gemini-4-argon-turbo", "qwen4-max-high"} {
 		require.Nil(t, svc.GetIdentifiedModelPricing(name), name)
 		models := []SupportedModel{{Name: name}}
 		fillGlobalPricingFallback(svc, models)

@@ -575,7 +575,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
-	finalResponse, usage, acc, earlyRes, earlyErr, stopped := s.readValidatedOpenAICompatBufferedResponse(
+	finalResponse, usage, acc, imageCounter, earlyRes, earlyErr, stopped := s.readValidatedOpenAICompatBufferedResponse(
 		resp, c, account, originalModel, billingModel, upstreamModel, startTime,
 		openAICompatBufferedReadSpec{
 			logLabel:              "openai chat_completions buffered",
@@ -654,6 +654,7 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 		PolicyRefusalBilled:           policyRefusal || usage.Refusal,
 		SearchCount:                   countOpenAIBufferedNativeSearchCalls(c, account, finalResponse),
 	}
+	applyOpenAIImageOutputsToResult(result, imageCounter)
 	return result, nil
 }
 
@@ -753,6 +754,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 	if observer == nil {
 		observer = beginUpstreamResponseModelObservation(c)
 	}
+	imageCounter := newOpenAIImageOutputCounter()
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
 
@@ -820,6 +822,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		if searchCount > 0 {
 			out.SearchCount = searchCount
 		}
+		applyOpenAIImageOutputsToResult(out, imageCounter)
 		return out
 	}
 
@@ -851,6 +854,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			event.Type = "error"
 		}
 		observer.ObserveOpenAI(restoredPayload, event.Type)
+		imageCounter.AddSSEData(restoredPayload)
 		refusalDetector.ObservePayload(restoredPayload)
 		s.parseSSEUsageBytesWithType(restoredPayload, event.Type, &usage)
 		streamOutputMeter.ObserveEvent(event.Type, restoredPayload)

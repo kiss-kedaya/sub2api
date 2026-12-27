@@ -309,7 +309,7 @@ func stripKnownGeminiProviderPrefix(model string) (string, bool) {
 	return id, true
 }
 
-// isGemini4ArgonModel 只接受基础型号与上游公布的 high/low/medium/tiered 档位，
+// isGemini4ArgonModel 只接受基础型号与上游公布的 minimal/low/medium/high/xhigh/max/tiered 档位，
 // 不认识的档位或未知命名空间一律不兜底，避免把未公布型号按已知价计费。
 func isGemini4ArgonModel(model string) bool {
 	id, ok := stripKnownGeminiProviderPrefix(model)
@@ -319,7 +319,7 @@ func isGemini4ArgonModel(model string) bool {
 	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-argon"
 }
 
-// isGemini4CarbonModel 只接受基础型号与上游公布的 high/low/medium/tiered 档位，
+// isGemini4CarbonModel 只接受基础型号与上游公布的 minimal/low/medium/high/xhigh/max/tiered 档位，
 // 拒绝未知命名空间与未公布后缀。
 func isGemini4CarbonModel(model string) bool {
 	id, ok := stripKnownGeminiProviderPrefix(model)
@@ -329,13 +329,13 @@ func isGemini4CarbonModel(model string) bool {
 	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-carbon"
 }
 
-// isGemini4HydrogenModel 匹配官方 gemini-4-hydrogen 及已知提供商前缀。
+// isGemini4HydrogenModel 匹配官方 gemini-4-hydrogen 及其思考档位变体与已知提供商前缀。
 func isGemini4HydrogenModel(model string) bool {
 	id, ok := stripKnownGeminiProviderPrefix(model)
 	if !ok {
 		return false
 	}
-	return id == "gemini-4-hydrogen"
+	return normalizeGeminiThinkingTierAlias(id) == "gemini-4-hydrogen"
 }
 
 // isGemini4ArgonCyberModel 匹配 Vertex 价的 Cyber 变体。
@@ -1398,7 +1398,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["gemini-3.8-flash"]
 	}
 	// Cyber 变体按独立条目匹配，须先于基础型号判断。
-	// 只认白名单后缀与已知命名空间：`gemini-4-argon-image` / `-xhigh` / `other/gemini-4-carbon`
+	// 只认白名单思考档位后缀与已知命名空间：`gemini-4-argon-image` / `-turbo` / `other/gemini-4-carbon`
 	// 这类未公布型号或未知命名空间必须继续返回「无定价」。
 	if isGemini4CarbonModel(modelLower) {
 		return s.fallbackPrices["gemini-4-carbon"]
