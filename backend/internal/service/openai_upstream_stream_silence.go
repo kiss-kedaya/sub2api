@@ -309,12 +309,14 @@ func writeOpenAIStreamSilenceError(c *gin.Context, stream bool) {
 	if c == nil || c.Request == nil || c.Request.Context().Err() != nil {
 		return
 	}
-	StopOpenAICompactSSEKeepaliveCommitted(c)
+	committed := isOpenAISSEStreamCommitted(c)
 	MarkResponseCommitted(c)
 	message := "Upstream did not respond in time"
 	anthropic := strings.HasSuffix(c.Request.URL.Path, "/messages")
-	if stream {
-		c.Header("Content-Type", "text/event-stream")
+	if stream || committed {
+		if !c.Writer.Written() {
+			c.Header("Content-Type", "text/event-stream")
+		}
 		switch {
 		case anthropic:
 			_, _ = fmt.Fprint(c.Writer, buildAnthropicStreamErrorSSE("upstream_error", message))

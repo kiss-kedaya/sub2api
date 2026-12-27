@@ -1525,10 +1525,15 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 			meta.BillingModel = firstNonEmpty(meta.BillingModel, billingModel)
 			meta.UpstreamModel = firstNonEmpty(meta.UpstreamModel, upstreamModel)
 			return s.handleDeepSeekSafetyInputBlocked400(c, resp, account, requestBody, body, meta, func(c *gin.Context, clientMsg string) {
+				msg := ClientUpstreamErrorMessageForContext(c, clientMsg)
+				if isOpenAISSEStreamCommitted(c) {
+					writeOpenAICompactSSERequestScopedFailureEvent(c, http.StatusBadRequest, "invalid_request_error", "invalid_request_error", msg)
+					return
+				}
 				c.JSON(http.StatusBadRequest, gin.H{
 					"error": gin.H{
 						"type":    "invalid_request_error",
-						"message": ClientUpstreamErrorMessageForContext(c, clientMsg),
+						"message": msg,
 					},
 				})
 			})

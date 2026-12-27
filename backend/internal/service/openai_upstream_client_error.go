@@ -160,7 +160,7 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 		if sseCode == "" {
 			sseCode = errType
 		}
-		writeOpenAICompactSSERequestScopedFailureEvent(c, status, errType, sseCode, clientMsg)
+		writeOpenAICompactSSEFailureEventWithOptions(c, status, errType, sseCode, clientMsg, IsOpsRequestScopedError(c))
 		return
 	}
 	errorPayload := gin.H{"type": errType, "message": clientMsg}

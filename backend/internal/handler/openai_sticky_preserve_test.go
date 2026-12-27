@@ -193,15 +193,13 @@ func TestAcquireResponsesAccountSlot_PreservesStickyBinding(t *testing.T) {
 		require.Equal(t, openAISlotAcquireBusy, res)
 		require.Nil(t, release)
 
-		slotSessionHash := "sess"
-		if sel.PreserveStickyBinding() {
-			slotSessionHash = ""
-		}
+		slotSessionHash := openAISlotSessionHash("sess", sel)
 		failed := map[int64]struct{}{}
 		veto := 0
 		busySeen := false
 		action := h.openAISlotLoopAction(c, res, sel.Account.ID, &groupID, slotSessionHash, failed, &veto, false, zap.NewNop(), &busySeen)
 		require.Equal(t, openAISlotLoopRotate, action)
 		require.Equal(t, int64(1), cache.bindings["openai:sess"])
+		require.Equal(t, "sess", openAISlotSessionHash("sess", &service.AccountSelectionResult{}))
 	})
 }

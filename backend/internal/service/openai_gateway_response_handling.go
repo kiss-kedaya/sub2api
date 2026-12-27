@@ -2931,7 +2931,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context
 			if openAIStreamSilenceHasSuccessfulTerminal(body) {
 				return s.handleSSEToJSONWithOptions(resp, c, account, body, originalModel, mappedModel, opts)
 			}
-			writeOpenAIStreamSilenceError(c, false)
+			writeOpenAIStreamSilenceError(c, opts.bridgeSSE || isOpenAISSEStreamCommitted(c))
 			usage := s.openAIStreamSilenceUsage(body)
 			return &openaiNonStreamingResult{OpenAIUsage: &usage, usage: &usage, nonBillableUpstreamError: true}, openAIStreamSilenceError(err)
 		}
@@ -3414,22 +3414,31 @@ func (s *OpenAIGatewayService) writeGrokModerationRefusalProtocolError(resp *htt
 		return nil
 	}
 	setOpsUpstreamError(c, http.StatusForbidden, extractOpenAISSEErrorMessage(payload), truncateString(string(payload), 2048))
-	writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 	MarkResponseCommitted(c)
 	clientPayload := payload
 	if ContextShouldRedactUpstreamErrors(c) || clientprivacy.HasVendorPromoBytes(payload) {
 		clientPayload = clientprivacy.JSON(payload)
 	}
 	if isOpenAISSEStreamCommitted(c) {
-		// A compact keepalive may already have committed HTTP 200. The original
-		// provider terminal still communicates the refusal without a second body.
-		eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
-		if eventType != "error" {
-			eventType = "response.failed"
+		// A compact keepalive may already have committed HTTP 200. Compact any
+		// already-framed SSE terminal event to a single data line, and wrap
+		// non-streaming JSON refusals in a standard response.failed frame.
+		eventType := strings.TrimSpace(gjson.GetBytes(clientPayload, "type").String())
+		if eventType == "error" || eventType == "response.failed" {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, clientPayload); err == nil {
+				_, _ = c.Writer.WriteString("event: " + eventType + "\ndata: " + compact.String() + "\n\n")
+				c.Writer.Flush()
+				return refusalErr
+			}
 		}
-		_, _ = c.Writer.WriteString("event: " + eventType + "\ndata: " + string(clientPayload) + "\n\n")
-		c.Writer.Flush()
+		clientMsg := ClientUpstreamErrorMessageForContext(c, sanitizeUpstreamErrorMessage(extractOpenAISSEErrorMessage(clientPayload)))
+		if strings.TrimSpace(clientMsg) == "" {
+			clientMsg = "Content violates usage policy"
+		}
+		writeOpenAICompactSSERequestScopedFailureEvent(c, http.StatusForbidden, "invalid_request_error", "content_policy_violation", clientMsg)
 	} else {
+		writeOpenAIPassthroughResponseHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 		c.Data(http.StatusForbidden, "application/json", clientPayload)
 	}
 	return refusalErr

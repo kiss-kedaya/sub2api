@@ -358,5 +358,59 @@ func TestForwardGrokResponsesRemoteCompactionV2Errors(t *testing.T) {
 		require.Contains(t, rec.Body.String(), ": keepalive\n\n")
 		require.Contains(t, rec.Body.String(), "event: response.failed")
 		require.Contains(t, rec.Body.String(), `"code":"context_length_exceeded"`)
+		require.True(t, IsOpsRequestScopedError(c))
+	})
+
+	t.Run("keepalive beat with upstream 503 preserves non-request-scoped ops attribution", func(t *testing.T) {
+		c, rec := newGrokCompactV2TestContext(compactBody, true)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.WriteString(": keepalive\n\n")
+		c.Writer.Flush()
+
+		writeOpenAIUpstreamClientError(c, http.StatusServiceUnavailable, []byte(`{"error":{"type":"server_error","code":"service_unavailable","message":"overloaded"}}`), "overloaded")
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), "event: response.failed")
+		require.False(t, IsOpsRequestScopedError(c))
+		streamErr, ok := GetOpsStreamError(c)
+		require.True(t, ok)
+		require.False(t, streamErr.RequestScoped)
+	})
+
+	t.Run("keepalive beat with stream silence emits SSE response.failed", func(t *testing.T) {
+		c, rec := newGrokCompactV2TestContext(compactBody, true)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.WriteString(": keepalive\n\n")
+		c.Writer.Flush()
+
+		writeOpenAIStreamSilenceError(c, false)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
+		require.Contains(t, rec.Body.String(), "event: response.failed")
+		require.NotContains(t, rec.Body.String(), `{"error":{"type":"upstream_error"`)
+	})
+
+	t.Run("keepalive beat with non-streaming Grok moderation refusal preserves SSE framing", func(t *testing.T) {
+		c, rec := newGrokCompactV2TestContext(compactBody, true)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.WriteString(": keepalive\n\n")
+		c.Writer.Flush()
+
+		svc := &OpenAIGatewayService{}
+		account := healthyGrokOAuthGatewayTestAccount(78, "grok-tok")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+		}
+		payload := []byte("{\n  \"error\": {\n    \"status_code\": 403,\n    \"code\": \"content_policy_violation\",\n    \"message\": \"I'm sorry, I can't help with that request.\"\n  }\n}")
+		err := svc.writeGrokModerationRefusalProtocolError(resp, c, account, payload)
+		require.Error(t, err)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
+		require.Contains(t, rec.Body.String(), "event: response.failed\ndata: ")
+		require.Contains(t, rec.Body.String(), `"code":"content_policy_violation"`)
+		require.True(t, IsOpsRequestScopedError(c))
 	})
 }

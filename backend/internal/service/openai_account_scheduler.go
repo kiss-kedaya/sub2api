@@ -1595,6 +1595,9 @@ func (s *defaultOpenAIAccountScheduler) shouldPreserveWeightedSticky(
 	if err != nil || stickyAcc == nil {
 		return false
 	}
+	if schedulerSnapshotOnlyFromContext(ctx) && stickyAcc.IsModelSupported(req.RequestedModel) {
+		return false
+	}
 	return s.shouldPreserveSticky(ctx, stickyAcc, req)
 }
 
@@ -2911,7 +2914,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerBySize(
 	}
 	return selectOpenAIAccountByImageSizePasses(ctx, func(passCtx context.Context) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 		selection, decision, err := s.selectAccountWithSchedulerOnce(passCtx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
-		if err == nil && selection != nil && selection.Acquired && openAIImageSizeSpilloverPass(passCtx) {
+		if err == nil && selection != nil && openAIImageSizeSpilloverPass(passCtx) {
 			s.bindOpenAIImageSizeSpilloverAccount(passCtx, groupID, sessionHash, initialStickyAccountID, selection)
 		}
 		return selection, decision, err
@@ -3124,7 +3127,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		if err != nil {
 			return nil, decision, err
 		}
-		return markPreserveStickyBinding(selection, preserveStickyBinding), decision, nil
+		return markPreserveStickyBinding(selection, preserveOpenAIGuardianParentBinding(ctx, sessionHash)), decision, nil
 	}
 
 	if s.checkChannelPricingRestriction(ctx, groupID, requestedModel) {

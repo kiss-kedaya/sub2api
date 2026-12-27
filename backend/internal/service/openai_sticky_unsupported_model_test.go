@@ -474,3 +474,68 @@ func TestOpenAISticky_UnsupportedModelRebindsWhenStickyInvalid(t *testing.T) {
 		})
 	}
 }
+
+func TestLegacyImageSizeSpilloverStickyBindingParity(t *testing.T) {
+	groupID := int64(7)
+	acc1 := stickyTestAccount(1, 1, groupID, stickyModelCreds("gpt-image-1"))
+	acc2 := stickyTestAccount(2, 2, groupID, stickyModelCreds("gpt-image-1"))
+	acc2.Extra = map[string]any{AccountExtraOpenAIImageSizeTiers: []string{ImageBillingSize2K}}
+
+	t.Run("binds spillover account when no prior sticky exists", func(t *testing.T) {
+		cache := &stubGatewayCache{sessionBindings: map[string]int64{}}
+		cfg := &config.Config{RunMode: config.RunModeStandard}
+		cfg.Gateway.Scheduling.LoadBatchEnabled = true
+		svc := &OpenAIGatewayService{
+			accountRepo:        stubOpenAIAccountRepo{accounts: []Account{acc1, acc2}},
+			cache:              cache,
+			cfg:                cfg,
+			concurrencyService: NewConcurrencyService(stubConcurrencyCache{}),
+		}
+		passCtx := context.WithValue(context.Background(), openAIImageSizePassCtxKey{}, &openAIImageSizePass{
+			tier:      ImageBillingSize2K,
+			queuedIDs: map[int64]struct{}{1: {}},
+		})
+		sel, _, err := svc.selectAccountWithSchedulerOnce(
+			passCtx, &groupID, "", "sess-none", "gpt-image-1",
+			map[int64]struct{}{1: {}}, OpenAIUpstreamTransportAny, "", OpenAIImagesCapabilityAPIKey,
+			false, PlatformOpenAI, false, false,
+		)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), sel.Account.ID)
+		require.False(t, sel.PreserveStickyBinding())
+		svc.bindOpenAIImageSizeSpilloverAccount(passCtx, &groupID, "sess-none", 0, sel)
+		require.Equal(t, int64(2), cache.sessionBindings["openai:sess-none"])
+		if sel.ReleaseFunc != nil {
+			sel.ReleaseFunc()
+		}
+	})
+
+	t.Run("preserves existing sticky binding on spillover", func(t *testing.T) {
+		cache := &stubGatewayCache{sessionBindings: map[string]int64{"openai:sess-keep": 1}}
+		cfg := &config.Config{RunMode: config.RunModeStandard}
+		cfg.Gateway.Scheduling.LoadBatchEnabled = true
+		svc := &OpenAIGatewayService{
+			accountRepo:        stubOpenAIAccountRepo{accounts: []Account{acc1, acc2}},
+			cache:              cache,
+			cfg:                cfg,
+			concurrencyService: NewConcurrencyService(stubConcurrencyCache{}),
+		}
+		passCtx := context.WithValue(context.Background(), openAIImageSizePassCtxKey{}, &openAIImageSizePass{
+			tier:      ImageBillingSize2K,
+			queuedIDs: map[int64]struct{}{1: {}},
+		})
+		sel, _, err := svc.selectAccountWithSchedulerOnce(
+			passCtx, &groupID, "", "sess-keep", "gpt-image-1",
+			map[int64]struct{}{1: {}}, OpenAIUpstreamTransportAny, "", OpenAIImagesCapabilityAPIKey,
+			false, PlatformOpenAI, false, false,
+		)
+		require.NoError(t, err)
+		require.Equal(t, int64(2), sel.Account.ID)
+		svc.bindOpenAIImageSizeSpilloverAccount(passCtx, &groupID, "sess-keep", 1, sel)
+		require.True(t, sel.PreserveStickyBinding())
+		require.Equal(t, int64(1), cache.sessionBindings["openai:sess-keep"])
+		if sel.ReleaseFunc != nil {
+			sel.ReleaseFunc()
+		}
+	})
+}

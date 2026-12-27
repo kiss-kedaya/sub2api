@@ -1964,8 +1964,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				h.gatewayService.UpdateCodexUsageSnapshotFromHeaders(c.Request.Context(), account.ID, result.ResponseHeaders)
 			}
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
-			if result.EvictStickySession && !selection.PreserveStickyBinding() {
-				h.gatewayService.ClearStickySession(c.Request.Context(), apiKey.GroupID, sessionHash)
+			if result.EvictStickySession {
+				if !selection.PreserveStickyBinding() {
+					h.gatewayService.ClearStickySession(c.Request.Context(), apiKey.GroupID, sessionHash)
+				}
 			} else if openAIForwardSucceededForScheduling(result) {
 				h.gatewayService.ObserveCodexQuotaOverdraftScheduleSuccess(c.Request.Context(), account, forwardModel)
 				h.gatewayService.ObserveOpenAISIWCCapabilitySuccess(c.Request.Context(), account)
@@ -3808,6 +3810,13 @@ func (h *OpenAIGatewayHandler) handleOpenAIAccountSlotBusyExhausted(c *gin.Conte
 	)
 }
 
+func openAISlotSessionHash(sessionHash string, selection *service.AccountSelectionResult) string {
+	if selection.PreserveStickyBinding() {
+		return ""
+	}
+	return sessionHash
+}
+
 func (h *OpenAIGatewayHandler) openAISlotLoopActionWithFailover(
 	c *gin.Context,
 	slotResult openAISlotAcquireResult,
@@ -5293,7 +5302,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turn > 1 {
 						turnNativeV2 := service.HasCompactionTriggerInInput(turnBody)
 						if turnNativeV2 && account.IsOpenAI() && !account.AllowsOpenAICompact() {
-							h.gatewayService.ClearStickySession(turnPriceCtx, turnKey.GroupID, sessionHash)
+							if !selection.PreserveStickyBinding() {
+								h.gatewayService.ClearStickySession(turnPriceCtx, turnKey.GroupID, sessionHash)
+							}
 							releaseReservedOnErr()
 							reqLog.Info("openai.websocket_turn_compact_unsupported_reconnect",
 								zap.Int("turn", turn),
