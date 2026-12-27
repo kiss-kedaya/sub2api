@@ -86,7 +86,8 @@ func (h *UserMsgQueueHelper) waitForLockWithPing(
 	streamStarted *bool,
 	reqLog *zap.Logger,
 ) (func(), error) {
-	needPing := isStream && h.pingFormat != ""
+	pingFormat := resolveSSEPingFormat(c, h.pingFormat)
+	needPing := isStream && pingFormat != "" && h.pingInterval > 0
 
 	var flusher http.Flusher
 	if needPing {
@@ -117,7 +118,7 @@ func (h *UserMsgQueueHelper) waitForLockWithPing(
 			// Route slot pings through the pre-header manager when one is
 			// active. Calling c.Header/c.Writer directly would suspend that
 			// manager immediately before the next upstream attempt.
-			written, err, handledByKeepalive := service.WriteOpenAIStreamSSEHeartbeat(c, []byte(h.pingFormat))
+			written, err, handledByKeepalive := service.WriteOpenAIStreamSSEHeartbeat(c, []byte(pingFormat))
 			if !handledByKeepalive {
 				if !*streamStarted {
 					c.Header("Content-Type", "text/event-stream")
@@ -126,7 +127,7 @@ func (h *UserMsgQueueHelper) waitForLockWithPing(
 					c.Header("X-Accel-Buffering", "no")
 					*streamStarted = true
 				}
-				written, err = fmt.Fprint(c.Writer, string(h.pingFormat))
+				written, err = fmt.Fprint(c.Writer, string(pingFormat))
 			} else if written > 0 && !*streamStarted {
 				// 被 keepalive 门控吞掉（0 字节）时不能标记 streamStarted，
 				// 否则上游 4xx/5xx 会被错误地降级成流内错误帧。
@@ -208,7 +209,8 @@ func (h *UserMsgQueueHelper) ThrottleWithPing(
 	)
 
 	// 延迟期间发送 SSE ping（复用 waitForLockWithPing 的 ping 逻辑）
-	needPing := isStream && h.pingFormat != ""
+	pingFormat := resolveSSEPingFormat(c, h.pingFormat)
+	needPing := isStream && pingFormat != "" && h.pingInterval > 0
 	var flusher http.Flusher
 	if needPing {
 		flusher, _ = c.Writer.(http.Flusher)
@@ -233,7 +235,7 @@ func (h *UserMsgQueueHelper) ThrottleWithPing(
 			return ctx.Err()
 		case <-pingCh:
 			// SSE ping 逻辑（与 waitForLockWithPing 一致）
-			written, err, handledByKeepalive := service.WriteOpenAIStreamSSEHeartbeat(c, []byte(h.pingFormat))
+			written, err, handledByKeepalive := service.WriteOpenAIStreamSSEHeartbeat(c, []byte(pingFormat))
 			if !handledByKeepalive {
 				if !*streamStarted {
 					c.Header("Content-Type", "text/event-stream")
@@ -242,7 +244,7 @@ func (h *UserMsgQueueHelper) ThrottleWithPing(
 					c.Header("X-Accel-Buffering", "no")
 					*streamStarted = true
 				}
-				written, err = fmt.Fprint(c.Writer, string(h.pingFormat))
+				written, err = fmt.Fprint(c.Writer, string(pingFormat))
 			} else if written > 0 && !*streamStarted {
 				// 被 keepalive 门控吞掉（0 字节）时不能标记 streamStarted，
 				// 否则上游 4xx/5xx 会被错误地降级成流内错误帧。

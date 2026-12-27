@@ -1,10 +1,13 @@
 package service
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/gin-gonic/gin"
 )
 
 const (
@@ -17,6 +20,8 @@ const (
 	// no transport error, so without this classification a truncated generation is
 	// indistinguishable from a successful one.
 	OpenAIUpstreamStreamTruncatedCode = "upstream_stream_truncated"
+
+	openAIStreamFailedAfterOutputKind = "stream_failed_after_output"
 )
 
 // ErrOpenAIUpstreamStreamTruncated marks an upstream SSE stream that ended at
@@ -45,10 +50,10 @@ func newOpenAIUpstreamStreamReadError(err error) error {
 	}
 }
 
-// shouldClassifyOpenAIUpstreamStreamReadError excludes cancellation and
+// shouldClassifyOpenAIUpstreamStreamReadError excludes client cancellation and
 // response-size enforcement from upstream retry.
 func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.Context) bool {
-	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+	if err == nil || errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 		return false
 	}
 	hasLiveContext := false
@@ -61,9 +66,41 @@ func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.
 		}
 		hasLiveContext = true
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return hasLiveContext
 	}
+	return true
+}
+
+// isOpenAIUpstreamStreamReadFailure additionally excludes the local line-size
+// limit and upstream stream-silence limit, which are handled on dedicated paths.
+func isOpenAIUpstreamStreamReadFailure(err error, contexts ...context.Context) bool {
+	return !errors.Is(err, bufio.ErrTooLong) &&
+		!errors.Is(err, errOpenAIUpstreamWaitLimit) &&
+		shouldClassifyOpenAIUpstreamStreamReadError(err, contexts...)
+}
+
+// recordOpenAIStreamReadErrorAfterOutput records an upstream read failure that
+// can no longer fail over. It is diagnostics-only and writes nothing downstream.
+// Returns true when an upstream error event was recorded.
+func (s *OpenAIGatewayService) recordOpenAIStreamReadErrorAfterOutput(
+	c *gin.Context,
+	account *Account,
+	passthrough bool,
+	upstreamRequestID string,
+	err error,
+) bool {
+	var requestContext context.Context
+	if c != nil && c.Request != nil {
+		requestContext = c.Request.Context()
+	}
+	if !isOpenAIUpstreamStreamReadFailure(err, requestContext) {
+		return false
+	}
+	s.recordOpenAIStreamUpstreamError(
+		c, account, passthrough, upstreamRequestID, openAIStreamFailedAfterOutputKind, nil,
+		"OpenAI stream disconnected before completion: "+err.Error(),
+	)
 	return true
 }
 

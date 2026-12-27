@@ -4143,6 +4143,9 @@ streamLoop:
 			}
 			return resultWithUsage(), disconnectErr
 		}
+		if clientGone {
+			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", err)
+		}
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 			msg := "OpenAI stream disconnected before completion"
 			if errText := strings.TrimSpace(err.Error()); errText != "" {
@@ -4154,7 +4157,8 @@ streamLoop:
 			}
 			return resultWithUsage(), failoverErr
 		}
-		s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, false)
+		recorded := s.recordOpenAIStreamReadErrorAfterOutput(c, account, true, upstreamRequestID, err)
+		s.markOpenAIStreamFinalFailure(c, account, true, upstreamRequestID, recorded)
 		s.recordOpenAIProxyStreamDisconnect(account, err, upstreamRequestID)
 		terminateOpenEvent()
 		flushPendingOutput()

@@ -594,6 +594,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return
 					}
+					if c.Writer.Written() {
+						streamStarted = true
+					}
 					shouldRetryNext := failoverErr.ShouldRetryNextAccount()
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
