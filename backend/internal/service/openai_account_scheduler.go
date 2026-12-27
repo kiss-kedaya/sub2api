@@ -117,7 +117,10 @@ type OpenAIAccountScheduleRequest struct {
 }
 
 func (req OpenAIAccountScheduleRequest) requiresCompactCapability() bool {
-	return req.RequireCompact || req.RequireCompactCapability
+	if req.RequireCompact {
+		return true
+	}
+	return req.RequireCompactCapability && NormalizeOpenAICompatiblePlatform(req.Platform) == PlatformOpenAI
 }
 
 type OpenAIAccountScheduleDecision struct {
@@ -478,7 +481,8 @@ func (s *defaultOpenAIAccountScheduler) Select(
 				groupCompatible = s.service.openAIAccountMatchesSchedulingGroup(selection.Account, req.GroupID)
 			}
 			if !groupCompatible ||
-				!compatible || !s.isAccountTransportCompatible(selection.Account, req.RequiredTransport) {
+				!compatible || !s.isAccountTransportCompatible(selection.Account, req.RequiredTransport) ||
+				(req.requiresCompactCapability() && openAICompactSupportTier(selection.Account) == 0) {
 				if selection.ReleaseFunc != nil {
 					selection.ReleaseFunc()
 				}
@@ -3025,7 +3029,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 				RequiredCapability:       requiredCapability,
 				RequiredImageCapability:  requiredImageCapability,
 				RequireCompact:           requireCompact,
-				RequireCompactCapability: requiresOpenAICompactCapability(ctx, requireCompact),
+				RequireCompactCapability: requiresOpenAICompactCapability(ctx, platform, requireCompact),
 				ExcludedIDs:              excludedIDs,
 				RequirePrivacySet:        s.openAIGroupRequiresPrivacySet(ctx, groupID),
 			})
@@ -3095,7 +3099,7 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 		RequiredCapability:       requiredCapability,
 		RequiredImageCapability:  requiredImageCapability,
 		RequireCompact:           requireCompact,
-		RequireCompactCapability: requiresOpenAICompactCapability(ctx, requireCompact),
+		RequireCompactCapability: requiresOpenAICompactCapability(ctx, platform, requireCompact),
 		ExcludedIDs:              excludedIDs,
 		FillScheduling:           len(excludedIDs) > 0,
 		PreferNativeResponses:    openAIPreferNativeResponses(ctx),

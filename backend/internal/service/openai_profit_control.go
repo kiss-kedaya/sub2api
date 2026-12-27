@@ -459,7 +459,7 @@ func (s *OpenAIGatewayService) stickySessionShouldYieldToFailover(ctx context.Co
 	if account == nil || shouldClearStickySession(account, "") {
 		return true
 	}
-	if openAINativeCompactionRequired(ctx) && openAICompactSupportTier(account) == 0 {
+	if accountRequiresOpenAICompactCapability(ctx, account) && openAICompactSupportTier(account) == 0 {
 		return true
 	}
 	return false

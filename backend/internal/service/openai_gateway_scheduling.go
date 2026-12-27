@@ -1265,7 +1265,7 @@ func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID 
 		return nil
 	}
 	account = s.recheckSelectedOpenAIAccountFromDB(stickyCtx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
-	if account == nil || (openAINativeCompactionRequired(ctx) && openAICompactSupportTier(account) == 0) || !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
+	if account == nil || (accountRequiresOpenAICompactCapability(ctx, account) && openAICompactSupportTier(account) == 0) || !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
 		_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 		return nil
 	}
@@ -1306,7 +1306,7 @@ func (s *OpenAIGatewayService) selectBestAccountPtrs(ctx context.Context, groupI
 	eligible := make([]*Account, 0, len(accounts))
 	compactTiers := make(map[int64]int, len(accounts))
 
-	needCompactCap := requiresOpenAICompactCapability(ctx, requireCompact)
+	needCompactCap := requiresOpenAICompactCapability(ctx, platform, requireCompact)
 	for _, acc := range accounts {
 		if acc == nil {
 			continue
@@ -1524,7 +1524,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			} else if isOpenAICompatibleAccountEligibleForRequest(stickyCtx, account, platform, requestedModel, false, requiredCapability) &&
 				s.matchesOpenAILegacySelectionRequirements(stickyCtx, account, requiredCapability) {
 				account = s.recheckSelectedOpenAIAccountFromDB(stickyCtx, account, groupID, platform, requestedModel, requireCompact, requiredCapability)
-				if account == nil || (openAINativeCompactionRequired(ctx) && openAICompactSupportTier(account) == 0) {
+				if account == nil || (accountRequiresOpenAICompactCapability(ctx, account) && openAICompactSupportTier(account) == 0) {
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
 				} else if !s.openAIAccountMatchesSchedulingGroup(account, groupID) {
 					_ = s.deleteStickySessionAccountID(ctx, groupID, sessionHash)
@@ -1737,7 +1737,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			available = prioritizeNativeResponsesLoaded(available)
 		}
 
-		needCompactCap := requiresOpenAICompactCapability(ctx, requireCompact)
+		needCompactCap := requiresOpenAICompactCapability(ctx, platform, requireCompact)
 		selectionOrder := make([]accountWithLoad, 0, len(available))
 		if needCompactCap {
 			appendTier := func(out []accountWithLoad, tier int) []accountWithLoad {
@@ -1788,7 +1788,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		return nil, true, nil
 	}
 
-	needCompactCap := requiresOpenAICompactCapability(ctx, requireCompact)
+	needCompactCap := requiresOpenAICompactCapability(ctx, platform, requireCompact)
 	loadMap, err := s.concurrencyService.GetAccountsLoadBatch(ctx, accountLoads)
 	if err != nil {
 		ordered := append([]*Account(nil), candidates...)

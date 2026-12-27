@@ -1073,7 +1073,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if legacyCompact || nativeV2 {
 		siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityNativeCompaction)
 	}
-	if nativeV2 && requestPlatform == service.PlatformOpenAI {
+	if nativeV2 {
 		siwcCtx = service.WithOpenAINativeCompactionRequired(siwcCtx)
 	}
 	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(siwcCtx))
@@ -4545,9 +4545,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 使用 IsExplicitImageGenerationIntent 排除被动 namespace 声明（#4476）。
 	wsHasVideoReadOrRef := service.HasOpenAIVideoReadOrVideoReferenceRequest(firstMessage)
 	wsHasServerVideoRead := service.HasOpenAIServerVideoReadRequest(firstMessage)
-	wsFirstNativeV2 := requestPlatform == service.PlatformOpenAI && service.HasCompactionTriggerInInput(firstMessage)
 	requiredCapability := service.OpenAIEndpointCapabilityChatCompletions
-	if (service.IsExplicitImageGenerationIntent(nil, "/v1/responses", reqModel, firstMessage) || wsHasVideoReadOrRef || wsFirstNativeV2) && requestPlatform == service.PlatformOpenAI {
+	if (service.IsExplicitImageGenerationIntent(nil, "/v1/responses", reqModel, firstMessage) || wsHasVideoReadOrRef) && requestPlatform == service.PlatformOpenAI {
 		requiredCapability = service.OpenAIEndpointCapabilityResponses
 	}
 	if wsHasServerVideoRead && requestPlatform == service.PlatformOpenAI {
@@ -4559,10 +4558,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 并按最新门复核当前账号（准入与计费同源），峰前建连保活不能让后续 turn
 	// 继续按建连时刻的谷价计费。生图意图只影响能力路由与图片计费，不关门。
 	// 建连时刻只用于选号/准入，不作为任何 turn 的计费定价时刻。
-	ctx = service.WithOpenAIPreferNativeResponses(service.WithOpenAISIWCRequiredCapabilities(ctx, firstMessage))
-	if wsFirstNativeV2 {
-		ctx = service.WithOpenAINativeCompactionRequired(service.WithOpenAISIWCRequiredCapabilityMask(ctx, service.OpenAISIWCCapabilityNativeCompaction))
-	}
+	// 连接级 ctx 不持久化 Turn 1 的压缩标记，避免污染后续普通 turn 的重绑或 failover；
+	// 压缩要求仅在下方单次选号/准入循环及 BeforeTurn 按当轮报文实时派生。
+	ctx = service.WithOpenAIPreferNativeResponses(
+		service.WithoutOpenAISIWCCapabilityMask(
+			service.WithOpenAISIWCRequiredCapabilities(ctx, firstMessage),
+			service.OpenAISIWCCapabilityNativeCompaction,
+		),
+	)
 
 	for {
 		if ctx.Err() != nil {
@@ -4575,12 +4578,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			routedKey        *service.APIKey
 			err              error
 		)
-		attemptNativeV2 := wsFirstNativeV2 || (requestPlatform == service.PlatformOpenAI && service.HasCompactionTriggerInInput(wsAttemptMessage))
+		attemptNativeV2 := service.HasCompactionTriggerInInput(wsAttemptMessage)
 		selectCtx := ctx
 		selectRequiredCapability := requiredCapability
 		if attemptNativeV2 {
 			selectCtx = service.WithOpenAINativeCompactionRequired(service.WithOpenAISIWCRequiredCapabilityMask(selectCtx, service.OpenAISIWCCapabilityNativeCompaction))
-			if selectRequiredCapability == service.OpenAIEndpointCapabilityChatCompletions {
+			if requestPlatform == service.PlatformOpenAI && selectRequiredCapability == service.OpenAIEndpointCapabilityChatCompletions {
 				selectRequiredCapability = service.OpenAIEndpointCapabilityResponses
 			}
 		}
@@ -4671,11 +4674,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			} else if errors.Is(err, service.ErrOpenAIAudioVideoUnsupported) {
 				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Audio or video input is not supported on this route")
-			} else if attemptNativeV2 && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
-				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
-				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available accounts support remote compaction")
 			} else if accountSlotBusySeen {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+			} else if len(failedAccountIDs) == 0 && attemptNativeV2 && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
+				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available accounts support remote compaction")
 			} else {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 			}
@@ -4817,7 +4820,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		setOpsSelectedAccountModel(c, account)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
 		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+			bindCtx := ctx
+			if attemptNativeV2 {
+				bindCtx = service.WithOpenAINativeCompactionRequired(bindCtx)
+			}
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(bindCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
 				reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		} else {
@@ -5270,7 +5277,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
 					}
 					if turn > 1 {
-						turnNativeV2 := requestPlatform == service.PlatformOpenAI && service.HasCompactionTriggerInInput(turnBody)
+						turnNativeV2 := service.HasCompactionTriggerInInput(turnBody)
 						if turnNativeV2 && account.IsOpenAI() && !account.AllowsOpenAICompact() {
 							h.gatewayService.ClearStickySession(turnPriceCtx, turnKey.GroupID, sessionHash)
 							releaseReservedOnErr()
@@ -5281,7 +5288,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 							return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account does not support remote compaction, please reconnect", nil)
 						}
 						turnRequiredCapability := requiredCapability
-						if (turnImageIntent || turnNativeV2) && requestPlatform == service.PlatformOpenAI {
+						if (turnImageIntent || turnNativeV2) && (requestPlatform == service.PlatformOpenAI || account.IsOpenAI()) {
 							turnRequiredCapability = service.OpenAIEndpointCapabilityResponses
 						}
 						rebindCtx := turnPriceCtx

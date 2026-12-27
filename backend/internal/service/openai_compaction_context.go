@@ -85,6 +85,13 @@ func openAINativeCompactionRequired(ctx context.Context) bool {
 	return v
 }
 
-func requiresOpenAICompactCapability(ctx context.Context, requireCompact bool) bool {
-	return requireCompact || openAINativeCompactionRequired(ctx)
+func requiresOpenAICompactCapability(ctx context.Context, platform string, requireCompact bool) bool {
+	if requireCompact {
+		return true
+	}
+	return NormalizeOpenAICompatiblePlatform(platform) == PlatformOpenAI && openAINativeCompactionRequired(ctx)
+}
+
+func accountRequiresOpenAICompactCapability(ctx context.Context, account *Account) bool {
+	return account != nil && account.IsOpenAI() && openAINativeCompactionRequired(ctx)
 }
