@@ -90,6 +90,8 @@ describe('pagination page buttons', () => {
 
     const jumpInput = document.body.querySelector<HTMLInputElement>('[data-test="pagination-mobile-jump-input"]')
     expect(jumpInput).not.toBeNull()
+    const closeButton = document.body.querySelector<HTMLButtonElement>('[data-slot="close"]')
+    expect(closeButton?.getAttribute('aria-label')).toBe('common.close')
     jumpInput!.value = '4'
     jumpInput!.dispatchEvent(new Event('input'))
     await wrapper.vm.$nextTick()
@@ -102,6 +104,15 @@ describe('pagination page buttons', () => {
     document.body.querySelector<HTMLButtonElement>('[data-test="pagination-mobile-size-50"]')!.click()
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('update:pageSize')).toEqual([[50]])
+
+    await wrapper.get('[data-test="pagination-mobile-sheet-trigger"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-slot="content"]')?.getAttribute('data-state')).toBe('open')
+    const dismissButton = document.body.querySelector<HTMLButtonElement>('[data-slot="close"]')
+    expect(dismissButton).not.toBeNull()
+    dismissButton!.click()
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-slot="content"]')?.getAttribute('data-state')).toBe('closed')
 
     wrapper.unmount()
   })

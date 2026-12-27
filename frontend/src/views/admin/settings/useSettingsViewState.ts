@@ -374,6 +374,27 @@ export function useSettingsViewState() {
   const apiKeyAccountCreateDefaultsLoading = ref(true);
   const apiKeyAccountCreateDefaultsSaving = ref(false);
   const apiKeyAccountCreateDefaultsForm = reactive(defaultAPIKeyAccountCreateDefaults());
+  // UInput coerces numeric fields to number, but clearing the native input emits ''.
+  // Expose an optional numeric model while keeping null as the API's explicit empty value.
+  const normalizeNullableFiniteNumber = (value: unknown): number | null => {
+    if (value === null || value === undefined || value === "") return null;
+    const num = typeof value === "number" ? value : Number(value);
+    return Number.isFinite(num) ? num : null;
+  };
+  const apiKeyAutoPauseThresholdInput = computed<number | undefined>({
+    get: () => apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold ?? undefined,
+    set: (value) => {
+      apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold =
+        normalizeNullableFiniteNumber(value);
+    },
+  });
+  const apiKeyRateGuardMaxMultiplierInput = computed<number | undefined>({
+    get: () => apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier ?? undefined,
+    set: (value) => {
+      apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier =
+        normalizeNullableFiniteNumber(value);
+    },
+  });
 
   // Upstream billing probe state
   const upstreamBillingProbeLoading = ref(true);
@@ -3883,16 +3904,12 @@ export function useSettingsViewState() {
         upstream_balance_auto_pause_enabled:
           apiKeyAccountCreateDefaultsForm.upstream_balance_alert_enabled &&
           apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_enabled,
-        upstream_balance_auto_pause_threshold:
-          apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold === null ||
-          (apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold as unknown) === ""
-            ? null
-            : Number(apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold),
-        upstream_rate_guard_max_rate_multiplier:
-          apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier === null ||
-          (apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier as unknown) === ""
-            ? null
-            : Number(apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier),
+        upstream_balance_auto_pause_threshold: normalizeNullableFiniteNumber(
+          apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold,
+        ),
+        upstream_rate_guard_max_rate_multiplier: normalizeNullableFiniteNumber(
+          apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier,
+        ),
       };
       const updated = await adminAPI.accounts.updateAPIKeyAccountCreateDefaults(payload);
       Object.assign(apiKeyAccountCreateDefaultsForm, {
@@ -5557,6 +5574,8 @@ export function useSettingsViewState() {
     apiKeyAccountCreateDefaultsForm,
     apiKeyAccountCreateDefaultsLoading,
     apiKeyAccountCreateDefaultsSaving,
+    apiKeyAutoPauseThresholdInput,
+    apiKeyRateGuardMaxMultiplierInput,
     applyModelWhitelistAutoSyncDefaultsToExisting,
     applyUpstreamBillingProbeDefaultsToExisting,
     markClaudeOAuthSystemPromptBlockCustom,

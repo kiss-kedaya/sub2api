@@ -493,7 +493,7 @@ const instance = getCurrentInstance()
 
 const notifyEnabled = ref(props.enabled)
 const thresholdType = ref<'fixed' | 'percentage'>(props.thresholdType === 'percentage' ? 'percentage' : 'fixed')
-const thresholdInput = ref<string | number>(props.threshold !== null && props.threshold > 0 ? String(props.threshold) : '')
+const thresholdInput = ref<string>(props.threshold !== null && props.threshold > 0 ? String(props.threshold) : '')
 const thresholdDirty = ref(false)
 const thresholdValidationError = ref('')
 const emailEntries = ref<NotifyEmailEntry[]>([...props.extraEmails])

@@ -741,7 +741,7 @@
                     >
                       <template #control>
                         <UInput
-                          v-model.number="apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold"
+                          v-model.number="apiKeyAutoPauseThresholdInput"
                           type="number"
                           min="0"
                           max="10000000"
@@ -814,7 +814,7 @@
                   >
                     <template #control>
                       <UInput
-                        v-model.number="apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier"
+                        v-model.number="apiKeyRateGuardMaxMultiplierInput"
                         type="number"
                         min="0"
                         max="1000"
@@ -2916,6 +2916,8 @@ const {
   apiKeyAccountCreateDefaultsForm,
   apiKeyAccountCreateDefaultsLoading,
   apiKeyAccountCreateDefaultsSaving,
+  apiKeyAutoPauseThresholdInput,
+  apiKeyRateGuardMaxMultiplierInput,
   applyModelWhitelistAutoSyncDefaultsToExisting,
   applyUpstreamBillingProbeDefaultsToExisting,
   markClaudeOAuthSystemPromptBlockCustom,

@@ -47,13 +47,22 @@
         v-model:open="mobileSheetOpen"
         :title="t('pagination.pageOf', { page, total: Math.max(1, totalPages) })"
         :description="`${total} ${t('pagination.results')}`"
-        :close="{ 'aria-label': t('common.close') }"
         :ui="{
           overlay: 'z-[70]',
           content: 'z-[70]',
           body: 'space-y-4 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-2'
         }"
       >
+        <template #close="{ ui }">
+          <UButton
+            icon="i-kubai-x"
+            color="neutral"
+            variant="ghost"
+            :aria-label="t('common.close')"
+            data-slot="close"
+            :class="ui.close()"
+          />
+        </template>
         <template #body>
           <div class="space-y-4" data-test="pagination-mobile-sheet">
             <div v-if="showJump || totalPages > 1" class="space-y-2">
