@@ -581,8 +581,21 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	compactModelFallbackRetried := false
 	invalidEncryptedRecoveryStage := openAIInvalidEncryptedRecoveryNone
 	lineageGroupID := getOpenAIGroupIDFromContext(c)
+	lineageAPIKeyID := getAPIKeyIDFromContext(c)
 	lineageSessionHash := ""
 	lineageEntryBody := body
+	lineageAttemptBody := body
+	resolveLineageSessionHash := func() string {
+		if lineageSessionHash != "" {
+			return lineageSessionHash
+		}
+		if scope, _ := resolveOpenAIWSExecutionScope(c, lineageEntryBody, lineageAPIKeyID); scope != "" {
+			lineageSessionHash = scope
+			return lineageSessionHash
+		}
+		lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+		return lineageSessionHash
+	}
 	responsesLiteParallelToolCallsRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
 	// The upstream request runs detached from the client (billing and failover must
@@ -616,6 +629,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		body = nil
 		canonicalImageIntentBody = nil
 		lineageEntryBody = nil
+		lineageAttemptBody = nil
 		if rejectedFieldRetryState != nil {
 			rejectedFieldRetryState.releasePendingBodies()
 		}
@@ -778,48 +792,55 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			// 带到本透传账号时，上游无法解密并确定性返回 400。采用两阶段恢复：
 			// 1) 上游点名 cmp_/rs_ 时先仅精准剥离并毒化该项，保护同轮健康密文项；
 			// 2) 若重试仍返回 invalid_encrypted_content（多坏项 failover），再做一次全量剥离并毒化全部剩余密文摘要。
-			if invalidEncryptedRecoveryStage != openAIInvalidEncryptedRecoveryFull && isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, probeBody) {
-				var (
-					sanitized      []byte
-					changed        bool
-					sanitizeErr    error
-					invalidDigests []string
-					nextStage      openAIInvalidEncryptedRecoveryStage
-				)
-				if invalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryNone {
-					if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
-						sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyTargeted(body, targetID)
+			if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, probeBody) {
+				invalidDigests, targeted := collectOpenAIEncryptedContentDigestsForErrorRaw(lineageAttemptBody, upstreamMsg)
+				if len(invalidDigests) > 0 {
+					s.markOpenAIWSInvalidEncryptedContentLineageForAccount(
+						lineageGroupID,
+						resolveLineageSessionHash(),
+						lineageAPIKeyID,
+						account.ID,
+						invalidDigests,
+						targeted,
+					)
+				}
+				if invalidEncryptedRecoveryStage != openAIInvalidEncryptedRecoveryFull {
+					var (
+						sanitized   []byte
+						changed     bool
+						sanitizeErr error
+						nextStage   openAIInvalidEncryptedRecoveryStage
+					)
+					if invalidEncryptedRecoveryStage == openAIInvalidEncryptedRecoveryNone {
+						if targetID := extractOpenAIInvalidEncryptedItemID(upstreamMsg); targetID != "" {
+							sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyTargeted(body, targetID)
+							if sanitizeErr == nil && changed {
+								nextStage = openAIInvalidEncryptedRecoveryTargeted
+							}
+						}
+					}
+					if !changed && sanitizeErr == nil {
+						sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyAll(body)
 						if sanitizeErr == nil && changed {
-							invalidDigests = collectOpenAIEncryptedContentDigestsForErrorRaw(lineageEntryBody, upstreamMsg)
-							nextStage = openAIInvalidEncryptedRecoveryTargeted
+							nextStage = openAIInvalidEncryptedRecoveryFull
 						}
 					}
-				}
-				if !changed && sanitizeErr == nil {
-					sanitized, changed, sanitizeErr = sanitizeOpenAIPassthroughInvalidEncryptedRetryBodyAll(body)
 					if sanitizeErr == nil && changed {
-						invalidDigests = collectOpenAIEncryptedContentDigestsRaw(lineageEntryBody)
-						nextStage = openAIInvalidEncryptedRecoveryFull
-					}
-				}
-				if sanitizeErr == nil && changed {
-					if len(invalidDigests) > 0 {
-						if lineageSessionHash == "" {
-							lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
+						invalidEncryptedRecoveryStage = nextStage
+						body = sanitized
+						if nextStage == openAIInvalidEncryptedRecoveryTargeted {
+							lineageAttemptBody = sanitized
 						}
-						s.markOpenAIWSInvalidEncryptedContentLineage(lineageGroupID, lineageSessionHash, invalidDigests)
+						rejectedFieldRetryState.remember(body)
+						if nextStage == openAIInvalidEncryptedRecoveryTargeted {
+							logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request after targeted invalid encrypted item strip (account: %s)", account.Name)
+						} else {
+							logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once after invalid encrypted reasoning with all encrypted items stripped (account: %s)", account.Name)
+						}
+						continue
 					}
-					invalidEncryptedRecoveryStage = nextStage
-					body = sanitized
-					rejectedFieldRetryState.remember(body)
-					if nextStage == openAIInvalidEncryptedRecoveryTargeted {
-						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request after targeted invalid encrypted item strip (account: %s)", account.Name)
-					} else {
-						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying passthrough request once after invalid encrypted reasoning with all encrypted items stripped (account: %s)", account.Name)
-					}
-					continue
+					invalidEncryptedRecoveryStage = openAIInvalidEncryptedRecoveryFull
 				}
-				invalidEncryptedRecoveryStage = openAIInvalidEncryptedRecoveryFull
 			}
 			if retryBody, fallbackModel, retry := s.prepareOpenAICompactFallbackRetry(
 				c, account, requestedModel, body, resp.StatusCode, upstreamMsg, probeBody, compactModelFallbackRetried,
@@ -875,6 +896,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 
 		serviceTier = extractOpenAIServiceTierFromBody(c, body)
 		lineageEntryBody = nil
+		lineageAttemptBody = nil
 
 		compactFallbackArmed := isExplicitOpenAICompactContext(c) && !compactModelFallbackRetried
 		if reqStream {

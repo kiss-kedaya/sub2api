@@ -683,7 +683,8 @@ func TestUpstreamV0230_InvalidEncryptedReasoningAndTargetedItemStrip(t *testing.
 		raw := []byte(`{"model":"gpt-6.3-astra","input":[{"type":"compaction","id":"cmp_bad","encrypted_content":"enc_bad"},{"type":"compaction","id":"cmp_good","encrypted_content":"enc_good"},{"type":"reasoning","id":"rs_keep","summary":[],"encrypted_content":"enc_rs_keep"},{"type":"message","role":"user","content":"hi"}]}`)
 		msg := "The encrypted content for item cmp_bad could not be verified."
 
-		digests := collectOpenAIEncryptedContentDigestsForErrorRaw(raw, msg)
+		digests, targeted := collectOpenAIEncryptedContentDigestsForErrorRaw(raw, msg)
+		require.True(t, targeted)
 		require.Equal(t, []string{openAIEncryptedContentDigest("enc_bad")}, digests)
 
 		var decoded map[string]any
