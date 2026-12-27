@@ -2,7 +2,10 @@ package service
 
 import (
 	"fmt"
+	"io"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -44,4 +47,67 @@ func grokStreamIdleFailoverError(account *Account, idle time.Duration) *Upstream
 		// the normal three-attempt budget before failover.
 		SameAccountRetryDeadline: time.Now().Add(idle),
 	}
+}
+
+// grokIdleTimeoutReadCloser enforces per-read inactivity bounds on buffered Grok
+// compact responses without imposing an overall wall-clock cap on active transfers.
+type grokIdleTimeoutReadCloser struct {
+	body     io.ReadCloser
+	timeout  time.Duration
+	mu       sync.Mutex
+	timer    *time.Timer
+	closed   bool
+	timedOut atomic.Bool
+}
+
+func newGrokIdleTimeoutReadCloser(body io.ReadCloser, timeout time.Duration) *grokIdleTimeoutReadCloser {
+	if body == nil || timeout <= 0 {
+		return nil
+	}
+	r := &grokIdleTimeoutReadCloser{
+		body:    body,
+		timeout: timeout,
+	}
+	r.timer = time.AfterFunc(timeout, func() {
+		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return
+		}
+		r.timedOut.Store(true)
+		r.mu.Unlock()
+		_ = r.body.Close()
+	})
+	return r
+}
+
+func (r *grokIdleTimeoutReadCloser) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	if n > 0 {
+		r.mu.Lock()
+		if !r.closed && r.timer != nil {
+			r.timer.Reset(r.timeout)
+		}
+		r.mu.Unlock()
+	}
+	if err != nil && r.timedOut.Load() {
+		return n, fmt.Errorf("grok buffered body idle timeout after %s: %w", r.timeout.Round(time.Second), err)
+	}
+	return n, err
+}
+
+func (r *grokIdleTimeoutReadCloser) TimedOut() bool {
+	return r != nil && r.timedOut.Load()
+}
+
+func (r *grokIdleTimeoutReadCloser) Close() error {
+	r.mu.Lock()
+	if !r.closed {
+		r.closed = true
+		if r.timer != nil {
+			r.timer.Stop()
+		}
+	}
+	r.mu.Unlock()
+	return r.body.Close()
 }

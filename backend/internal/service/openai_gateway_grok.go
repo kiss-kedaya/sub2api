@@ -357,6 +357,19 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 		}
 	} else {
+		var idleBody *grokIdleTimeoutReadCloser
+		var compactIdleTimeout time.Duration
+		if isCompact {
+			cfgIntervalSec := 0
+			if s.cfg != nil {
+				cfgIntervalSec = s.cfg.Gateway.StreamDataIntervalTimeout
+			}
+			compactIdleTimeout = resolveGrokStreamIdleTimeout(cfgIntervalSec)
+			if wrapped := newGrokIdleTimeoutReadCloser(resp.Body, compactIdleTimeout); wrapped != nil {
+				idleBody = wrapped
+				resp.Body = wrapped
+			}
+		}
 		// The buffered body is closed the moment the client leaves.
 		resp.Body = s.openAIBufferedBodyWithCancel(clientCtx, resp.Body)
 		nonStreamResult, err := s.handleNonStreamingResponseWithOptions(ctx, resp, c, account, originalModel, upstreamModel, openAINonStreamingOptions{
@@ -387,6 +400,22 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 				return newClientGoneOpenAIForwardResultWithPartial(
 					c, account, patchedBody, originalModel, "", upstreamModel, reasoningEffortAtDispatch, clientStream, startTime, partialUsage, partialOutputTokens, partialHasFinalOutput, resp.Header,
 				), clientErr
+			}
+			if idleBody != nil && idleBody.TimedOut() {
+				if isOpenAISSEStreamCommitted(c) {
+					writeOpenAICompactSSEFailureMessage(c, http.StatusGatewayTimeout, "upstream_error", "Upstream did not respond in time")
+					return nil, err
+				}
+				return nil, grokStreamIdleFailoverError(account, compactIdleTimeout)
+			}
+			if nonStreamResult != nil && nonStreamResult.usage != nil &&
+				(nonStreamResult.usage.InputTokens > 0 || nonStreamResult.usage.OutputTokens > 0 ||
+					nonStreamResult.usage.CacheReadInputTokens > 0 || nonStreamResult.usage.CacheCreationInputTokens > 0) {
+				usage = nonStreamResult.usage
+				nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
+				responseID = strings.TrimSpace(nonStreamResult.responseID)
+				incompleteStream = true
+				return buildForwardResult(), err
 			}
 			return nil, err
 		}

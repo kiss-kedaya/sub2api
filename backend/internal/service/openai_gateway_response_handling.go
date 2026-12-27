@@ -2986,10 +2986,20 @@ func (s *OpenAIGatewayService) handleNonStreamingResponseWithOptions(ctx context
 		return nil, refusalErr
 	}
 	if opts.convertGrokCompact && !bodyLooksLikeSSE {
-		body, err = convertGrokResponseToOpenAICompact(body)
-		if err != nil {
-			return nil, fmt.Errorf("convert Grok compact response: %w", err)
+		converted, convertErr := convertGrokResponseToOpenAICompact(body)
+		if convertErr != nil {
+			if parsedUsage, parsed := extractOpenAIUsageFromJSONBytes(InjectResponsesCacheCreation(body, resp.Header)); parsed {
+				usageCopy := parsedUsage
+				applyMSHCacheWriteBucketsToOpenAIUsage(&usageCopy, resp.Header)
+				return &openaiNonStreamingResult{
+					OpenAIUsage: &usageCopy,
+					usage:       &usageCopy,
+					responseID:  extractOpenAIResponseIDFromJSONBytes(body),
+				}, fmt.Errorf("convert Grok compact response: %w", convertErr)
+			}
+			return nil, fmt.Errorf("convert Grok compact response: %w", convertErr)
 		}
+		body = converted
 	}
 
 	nonBillableUpstreamError := openAIBufferedUpstreamError(gjson.ParseBytes(body), "") || resp.StatusCode >= http.StatusBadRequest
@@ -3224,7 +3234,12 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommonWithOptions(resp *http
 		if opts.convertGrokCompact {
 			converted, convertErr := convertGrokResponseToOpenAICompact(finalResponse)
 			if convertErr != nil {
-				return nil, fmt.Errorf("convert Grok compact response: %w", convertErr)
+				applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+				return &openaiNonStreamingResult{
+					OpenAIUsage: usage,
+					usage:       usage,
+					responseID:  extractOpenAIResponseIDFromJSONBytes(finalResponse),
+				}, fmt.Errorf("convert Grok compact response: %w", convertErr)
 			}
 			finalResponse = converted
 		}
@@ -3261,10 +3276,18 @@ func (s *OpenAIGatewayService) handleOpenAISSEToJSONCommonWithOptions(resp *http
 		body = InjectResponsesCacheCreation(restoredBody, resp.Header)
 	} else {
 		if opts.convertGrokCompact {
+			applyMSHCacheWriteBucketsToOpenAIUsage(usage, resp.Header)
+			var rejectErr error
 			if terminalType != "" {
-				return nil, fmt.Errorf("convert Grok compact response: terminal event %s", terminalType)
+				rejectErr = fmt.Errorf("convert Grok compact response: terminal event %s", terminalType)
+			} else {
+				rejectErr = fmt.Errorf("convert Grok compact response: missing terminal response")
 			}
-			return nil, fmt.Errorf("convert Grok compact response: missing terminal response")
+			return &openaiNonStreamingResult{
+				OpenAIUsage: usage,
+				usage:       usage,
+				responseID:  extractOpenAIResponseIDFromJSONBytes(body),
+			}, rejectErr
 		}
 		if shouldRemapModel {
 			bodyText = s.replaceModelInSSEBody(bodyText, mappedModel, originalModel)

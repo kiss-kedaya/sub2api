@@ -278,7 +278,7 @@ func TestForwardGrokResponsesRemoteCompactionV2Errors(t *testing.T) {
 		{
 			name:        "incomplete SSE response",
 			contentType: "text/event-stream",
-			respBody:    "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_inc_sse\",\"status\":\"incomplete\",\"output\":[{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":\"enc-inc\"}]}}\n\n",
+			respBody:    "event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_inc_sse\",\"status\":\"incomplete\",\"output\":[{\"id\":\"rs_1\",\"type\":\"reasoning\",\"encrypted_content\":\"enc-inc\"}],\"usage\":{\"input_tokens\":8,\"output_tokens\":4,\"total_tokens\":12}}}\n\n",
 			wantErr:     "response.incomplete",
 		},
 	} {
@@ -290,8 +290,11 @@ func TestForwardGrokResponsesRemoteCompactionV2Errors(t *testing.T) {
 			})
 			c, rec := newGrokCompactV2TestContext(compactBody, true)
 
-			_, err := svc.forwardGrokResponses(context.Background(), c, account, compactBody, "grok-4.7", true, time.Now())
+			res, err := svc.forwardGrokResponses(context.Background(), c, account, compactBody, "grok-4.7", true, time.Now())
 			require.ErrorContains(t, err, tc.wantErr)
+			require.NotNil(t, res, "observed upstream usage must be preserved for settlement on compact rejection")
+			require.Equal(t, 8, res.Usage.InputTokens)
+			require.Equal(t, 4, res.Usage.OutputTokens)
 			require.Empty(t, rec.Body.String())
 		})
 	}
@@ -412,5 +415,45 @@ func TestForwardGrokResponsesRemoteCompactionV2Errors(t *testing.T) {
 		require.Contains(t, rec.Body.String(), "event: response.failed\ndata: ")
 		require.Contains(t, rec.Body.String(), `"code":"content_policy_violation"`)
 		require.True(t, IsOpsRequestScopedError(c))
+	})
+
+	t.Run("keepalive beat with too-large response emits SSE response.failed", func(t *testing.T) {
+		c, rec := newGrokCompactV2TestContext(compactBody, true)
+		c.Writer.Header().Set("Content-Type", "text/event-stream")
+		c.Writer.WriteHeader(http.StatusOK)
+		_, _ = c.Writer.WriteString(": keepalive\n\n")
+		c.Writer.Flush()
+
+		openAITooLargeError(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Header().Get("Content-Type"), "text/event-stream")
+		require.Contains(t, rec.Body.String(), "event: response.failed")
+		require.Contains(t, rec.Body.String(), "Upstream response too large")
+	})
+
+	t.Run("buffered body idle timeout cancels stalled body but allows active reads", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		idle := newGrokIdleTimeoutReadCloser(pr, 40*time.Millisecond)
+		defer func() { _ = idle.Close() }()
+
+		_, err := io.ReadAll(idle)
+		require.Error(t, err)
+		require.True(t, idle.TimedOut())
+		_ = pw.Close()
+
+		pr2, pw2 := io.Pipe()
+		idle2 := newGrokIdleTimeoutReadCloser(pr2, 60*time.Millisecond)
+		defer func() { _ = idle2.Close() }()
+		go func() {
+			for range 3 {
+				time.Sleep(25 * time.Millisecond)
+				_, _ = pw2.Write([]byte("chunk"))
+			}
+			_ = pw2.Close()
+		}()
+		got, err2 := io.ReadAll(idle2)
+		require.NoError(t, err2)
+		require.False(t, idle2.TimedOut())
+		require.Equal(t, "chunkchunkchunk", string(got))
 	})
 }
