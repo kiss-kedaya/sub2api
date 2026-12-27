@@ -240,7 +240,7 @@ initCodeHash = keccak256(initCode)                         // constant across al
 depositAddr  = keccak256(0xff || hubProxy || salt || initCodeHash)[12:]
 ```
 
-Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the permanent `KedayaDepositHubProxy` address, user deposit addresses (both counterfactual and already-deployed) **never change** across unlimited UUPS logic upgrades (`v2 -> v3 -> ...`) or cold-wallet treasury rotations.
+Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the permanent `KedayaDepositHubProxy` address, user deposit addresses (both counterfactual and already-deployed) **never change** across unlimited same-namespace UUPS logic upgrades (`v2 -> v2.x` keeping `DepositHubV2` + `ReceiverV2`, or `v3 -> v4 -> ...` keeping `DepositHubV3` + `ReceiverV3`) or cold-wallet treasury rotations. **Do NOT** UUPS-upgrade a live v2 proxy in place to `KedayaDepositHubV3` (deploy a fresh v3 proxy via `DeployV3.s.sol` and retain v2 in `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`).
 
 ### v2 Governance & Security Invariants
 
@@ -250,7 +250,7 @@ Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the perma
 4. **Storage isolation**:
    - EIP-1967 implementation slot: `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`
    - ERC-7201 V2 storage root (`kedaya.storage.DepositHubV2`): `0x8724ca3c3f506297f6b5ad45d92eb1506100d960834ba1bce4b27b69cd3e5600`
-5. **V3+ upgrade hook `nonReentrant` rule**: `executeUpgrade(bytes)` holds `nonReentrant` across `delegatecall(initData)`. Future V3 `reinitializer(2)` (and later) migration hooks MUST NOT apply `nonReentrant`, or `executeUpgrade` will revert with `Reentrancy()`.
+5. **Same-namespace UUPS upgrade hook `nonReentrant` rule**: `executeUpgrade(bytes)` holds `nonReentrant` across `delegatecall(initData)`. Future same-namespace `reinitializer(2)` (and later) migration hooks MUST NOT apply `nonReentrant`, or `executeUpgrade` will revert with `Reentrancy()`.
 
 ### Additional v2 View & Governance Selectors
 

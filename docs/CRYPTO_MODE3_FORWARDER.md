@@ -265,23 +265,25 @@ CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=0xYourOldColdTreasury...
 
 `CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES` authorizes **historical outflow verification only** (new sweeps remain strictly bound to the active `CRYPTO_FORWARDER_PIN_TREASURY`). Keep `0xYourOldColdTreasury...` listed across at least the full 2,000-block `recent_replay` window on every enabled chain (recommended: >= 24 hours) before pruning it on a subsequent rollout.
 
-#### 3. UUPS Logic Upgrade (v2 -> v3, Zero User Address Changes)
+#### 3. Same-Namespace UUPS Logic Upgrade (e.g., v3 -> v4, Zero User Address Changes)
+
+> **Security Warning**: **NEVER** upgrade a live v2 `KedayaDepositHubProxy` in place to `KedayaDepositHubV3`! v2 (`kedaya.storage.DepositHubV2`) and v3 (`kedaya.storage.DepositHubV3`) use distinct ERC-7201 storage namespaces and different receiver bytecodes; executing `executeUpgrade(0x)` across incompatible namespaces would leave v3 storage uninitialized (`initializedVersion == 0`), allowing any caller to call `initialize(...)` and take over the hub. To migrate from v2 to v3, always deploy a **fresh v3 proxy** via `DeployV3.s.sol` and retain v1/v2 in `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`. Only use `scheduleUpgrade` / `executeUpgrade` for same-namespace upgrades (e.g. `v2 -> v2.x` or `v3 -> v4`) that preserve the exact ERC-7201 storage slot and `initCodeHash`.
 
 ```bash
-# For upgrades with empty initData (0x), initCallHash is keccak256(""):
+# For same-namespace upgrades with empty initData (0x), initCallHash is keccak256(""):
 EMPTY_CALL_HASH=0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
 
-# Step A (T+0): Deploy and audit new implementation 0xYourV3HubImpl..., then OWNER schedules upgrade
-cast send 0xYourV2HubProxy... "scheduleUpgrade(address,bytes32)" \
-  0xYourV3HubImpl... "$EMPTY_CALL_HASH" \
+# Step A (T+0): Deploy and audit new same-namespace implementation 0xYourV4HubImpl..., then OWNER schedules upgrade
+cast send 0xYourV3HubProxy... "scheduleUpgrade(address,bytes32)" \
+  0xYourV4HubImpl... "$EMPTY_CALL_HASH" \
   --rpc-url https://rpc.example.com --ledger
 
 # [Emergency abort at any time before execution — callable by OWNER or current TREASURY, even while paused]
-cast send 0xYourV2HubProxy... "cancelUpgrade()" \
+cast send 0xYourV3HubProxy... "cancelUpgrade()" \
   --rpc-url https://rpc.example.com --ledger
 
 # Step B (after T + governanceDelay): OWNER executes with exact initData matching initCallHash
-cast send 0xYourV2HubProxy... "executeUpgrade(bytes)" 0x \
+cast send 0xYourV3HubProxy... "executeUpgrade(bytes)" 0x \
   --rpc-url https://rpc.example.com --ledger
 ```
 

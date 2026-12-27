@@ -16,6 +16,7 @@ interface IVmAdvV3 {
     function load(address target, bytes32 slot) external view returns (bytes32);
     function expectRevert(bytes4 revertData) external;
     function expectRevert(bytes calldata revertData) external;
+    function expectEmit(bool checkTopic1, bool checkTopic2, bool checkTopic3, bool checkData, address emitter) external;
 }
 
 // =============================================================================
@@ -145,6 +146,8 @@ contract AdvV3BadContextHub is IKedayaSweepContextV3 {
         return (token, treasury);
     }
 
+    function reportNativeSwept(uint256) external override {}
+
     function deployReceiver(bytes32 salt) external returns (KedayaDepositReceiverV3) {
         return new KedayaDepositReceiverV3{salt: salt}();
     }
@@ -185,6 +188,51 @@ contract AdvV3BaitAndSwitchUUIDImpl is IKedayaUUPS {
 
 contract AdvV3NonUUPS {
     function noop() external pure returns (bool) {
+        return true;
+    }
+}
+
+/// @dev Force-sends native coin via `selfdestruct` to an arbitrary recipient.
+contract AdvV3ForceSender {
+    constructor(address payable target) payable {
+        selfdestruct(target);
+    }
+}
+
+/// @dev Weird ERC-20 that either force-sends native coin to the receiver (`msg.sender`)
+///      or sends unrelated native coin directly to `treasury` (`to`) during `transfer()`.
+contract AdvV3NativeSideEffectERC20 {
+    mapping(address => uint256) public balanceOf;
+    uint256 public forceSendToReceiverWei;
+    uint256 public directSendToTreasuryWei;
+
+    receive() external payable {}
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function configureSideEffects(uint256 toReceiverWei, uint256 toTreasuryWei) external {
+        forceSendToReceiverWei = toReceiverWei;
+        directSendToTreasuryWei = toTreasuryWei;
+    }
+
+    function transfer(address to, uint256 amount) external returns (bool) {
+        require(balanceOf[msg.sender] >= amount, "insufficient");
+        balanceOf[msg.sender] -= amount;
+        balanceOf[to] += amount;
+
+        if (forceSendToReceiverWei > 0) {
+            uint256 amt = forceSendToReceiverWei;
+            forceSendToReceiverWei = 0;
+            new AdvV3ForceSender{value: amt}(payable(msg.sender));
+        }
+        if (directSendToTreasuryWei > 0) {
+            uint256 amt = directSendToTreasuryWei;
+            directSendToTreasuryWei = 0;
+            (bool ok,) = payable(to).call{value: amt}("");
+            require(ok, "direct treasury send failed");
+        }
         return true;
     }
 }
@@ -295,6 +343,91 @@ contract KedayaDepositHubV3AdversarialTest {
         vm.prank(OWNER);
         vm.expectRevert(KedayaDepositHubV3.UnauthorizedSweepContext.selector);
         hub.consumeSweepContext();
+
+        vm.prank(ATTACKER);
+        vm.expectRevert(KedayaDepositHubV3.UnauthorizedSweepContext.selector);
+        hub.reportNativeSwept(1 ether);
+
+        vm.prank(OPERATOR);
+        vm.expectRevert(KedayaDepositHubV3.UnauthorizedSweepContext.selector);
+        hub.reportNativeSwept(1 ether);
+    }
+
+    // 1b. Native value force-sent to receiver during ERC-20 transfer() (starting from 0 native balance)
+    //     must be accurately reported & emitted in both operator sweepERC20 and owner rescueERC20;
+    //     unrelated direct native receipts to treasury during transfer() must NOT be attributed to depositAddress.
+    function test_Exploit_NativeAccountingDuringTokenTransferHooks() public {
+        AdvV3NativeSideEffectERC20 tricky = new AdvV3NativeSideEffectERC20();
+        vm.deal(address(tricky), 5 ether);
+        vm.prank(OWNER);
+        hub.setTokenAllowed(address(tricky), true);
+
+        // (a) Starting from 0 native balance, token force-sends 0.25 ETH to receiver during transfer().
+        //     Receiver forwards it via selfdestruct(treasury) and Hub MUST emit DepositSweptNative(..., 0.25 ether).
+        bytes32 s1 = hub.computeSalt(501);
+        address dep1 = hub.predictDepositAddress(s1);
+        tricky.mint(dep1, 100e6);
+        assertEq(dep1.balance, 0);
+        tricky.configureSideEffects(0.25 ether, 0);
+
+        uint256 tBefore1 = TREASURY_1.balance;
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit KedayaDepositHubV3.DepositSweptERC20(s1, dep1, address(tricky), TREASURY_1, 100e6);
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit KedayaDepositHubV3.DepositSweptNative(s1, dep1, TREASURY_1, 0.25 ether);
+        vm.prank(OPERATOR);
+        assertEq(hub.sweepERC20(s1, address(tricky)), 100e6);
+        assertEq(TREASURY_1.balance - tBefore1, 0.25 ether);
+        assertEq(dep1.balance, 0);
+
+        // (b) Deposit holds 0.10 ETH; token ALSO sends 0.50 ETH directly to treasury during transfer().
+        //     Treasury gains 0.60 ETH, but DepositSweptNative MUST report ONLY 0.10 ETH (receiver's actual forwarded balance).
+        bytes32 s2 = hub.computeSalt(502);
+        address dep2 = hub.predictDepositAddress(s2);
+        tricky.mint(dep2, 200e6);
+        vm.deal(dep2, 0.10 ether);
+        tricky.configureSideEffects(0, 0.50 ether);
+
+        uint256 tBefore2 = TREASURY_1.balance;
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit KedayaDepositHubV3.DepositSweptERC20(s2, dep2, address(tricky), TREASURY_1, 200e6);
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit KedayaDepositHubV3.DepositSweptNative(s2, dep2, TREASURY_1, 0.10 ether);
+        vm.prank(OPERATOR);
+        assertEq(hub.sweepERC20(s2, address(tricky)), 200e6);
+        assertEq(TREASURY_1.balance - tBefore2, 0.60 ether);
+        assertEq(dep2.balance, 0);
+
+        // (c) Same invariant on rescueERC20: starting from 0 native + force-send 0.15 ETH + direct treasury 0.40 ETH
+        //     -> Rescued native event emits exact 0.15 ETH, NOT 0.55 ETH.
+        bytes32 s3 = hub.computeSalt(503);
+        address dep3 = hub.predictDepositAddress(s3);
+        tricky.mint(dep3, 300e6);
+        assertEq(dep3.balance, 0);
+        tricky.configureSideEffects(0.15 ether, 0.40 ether);
+
+        uint256 tBefore3 = TREASURY_1.balance;
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit KedayaDepositHubV3.Rescued(s3, dep3, address(tricky), TREASURY_1, 300e6);
+        vm.expectEmit(true, true, true, true, address(hub));
+        emit KedayaDepositHubV3.Rescued(s3, dep3, address(0), TREASURY_1, 0.15 ether);
+        vm.prank(OWNER);
+        assertEq(hub.rescueERC20(s3, address(tricky)), 300e6);
+        assertEq(TREASURY_1.balance - tBefore3, 0.55 ether);
+        assertEq(dep3.balance, 0);
+
+        // (d) Token attempting to spoof reportNativeSwept mid-transfer MUST revert UnauthorizedSweepContext.
+        AdvV3ReentrantERC20 evil = new AdvV3ReentrantERC20();
+        vm.prank(OWNER);
+        hub.setTokenAllowed(address(evil), true);
+        bytes32 s4 = hub.computeSalt(504);
+        evil.mint(hub.predictDepositAddress(s4), 50e6);
+        evil.arm(address(hub), abi.encodeCall(KedayaDepositHubV3.reportNativeSwept, (999 ether)));
+        vm.prank(OPERATOR);
+        assertEq(hub.sweepERC20(s4, address(evil)), 50e6);
+        assertTrue(evil.attempted());
+        assertFalse(evil.reenterSucceeded());
+        assertEq(bytes4(evil.reenterReturnData()), KedayaDepositHubV3.UnauthorizedSweepContext.selector);
     }
 
     // 2. Malicious ERC-777 token trying to reenter `consumeSweepContext`, `sweepERC20`,
@@ -867,6 +1000,8 @@ contract KedayaDepositHubV3InvariantTest {
         require(vm.load(address(hub), bytes32(uint256(root) + 9)) == bytes32(0), "dangling pendingSweepDeposit");
         require(vm.load(address(hub), bytes32(uint256(root) + 10)) == bytes32(0), "dangling pendingSweepToken");
         require(vm.load(address(hub), bytes32(uint256(root) + 11)) == bytes32(0), "dangling pendingSweepTreasury");
+        require(vm.load(address(hub), bytes32(uint256(root) + 12)) == bytes32(0), "dangling pendingSweepReportDeposit");
+        require(vm.load(address(hub), bytes32(uint256(root) + 13)) == bytes32(0), "dangling pendingSweepNativeReported");
     }
 
     function invariant_v3AttackerAndOperatorNeverProfit() public view {

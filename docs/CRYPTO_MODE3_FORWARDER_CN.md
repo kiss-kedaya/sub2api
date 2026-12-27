@@ -269,23 +269,25 @@ CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=0xYourOldColdTreasury...
 
 `CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES` **仅用于历史出账安全核验放行**，绝不会允许新归集把资金转回旧金库 `A`。请至少保留旧金库 `A` 覆盖所有启用链完整的 2,000 块 `recent_replay` 窗口（建议留存 ≥ 24 小时），再在后续滚动变更中移除。
 
-#### 3. UUPS 合约逻辑升级（v2 → v3，用户充值地址保持不变）
+#### 3. 同命名空间 UUPS 合约逻辑升级（如 v3 → v4，用户充值地址保持不变）
+
+> **安全红线**：**严禁**对现网 v2 `KedayaDepositHubProxy` 原地执行 `scheduleUpgrade` / `executeUpgrade` 升级到 `KedayaDepositHubV3`！v2（`kedaya.storage.DepositHubV2`）与 v3（`kedaya.storage.DepositHubV3`）采用隔离的 ERC-7201 存储命名空间与不同的接收合约字节码，若以空 `initData` 跨命名空间原地升级，会导致 v3 存储槽 `initializedVersion == 0` 暴露给任意人调用 `initialize(...)` 接管合约。从 v2 切到 v3 **必须**使用 `DeployV3.s.sol` 部署全新的 v3 代理，并将 v1/v2 留在 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 中排空；`scheduleUpgrade` / `executeUpgrade` 仅限同一存储命名空间与同一 `initCodeHash` 内的逻辑升级（如 `v2 → v2.x` 或 `v3 → v4`）。
 
 ```bash
 # 无迁移初始化数据时，initData 为空字节，其 keccak256("") 恒为：
 EMPTY_CALL_HASH=0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
 
-# Step A（T+0）：先在各链部署并验证新实现合约 0xYourV3HubImpl...，再由 OWNER 预约升级
-cast send 0xYourV2HubProxy... "scheduleUpgrade(address,bytes32)" \
-  0xYourV3HubImpl... "$EMPTY_CALL_HASH" \
+# Step A（T+0）：先在各链部署并验证同命名空间的新实现合约 0xYourV4HubImpl...，再由 OWNER 预约升级
+cast send 0xYourV3HubProxy... "scheduleUpgrade(address,bytes32)" \
+  0xYourV4HubImpl... "$EMPTY_CALL_HASH" \
   --rpc-url https://rpc.example.com --ledger
 
 # [若发现非预期升级，随时紧急取消 — OWNER 或当前 TREASURY 均可调用，暂停态亦生效]
-cast send 0xYourV2HubProxy... "cancelUpgrade()" \
+cast send 0xYourV3HubProxy... "cancelUpgrade()" \
   --rpc-url https://rpc.example.com --ledger
 
 # Step B（T + governanceDelay 后）：OWNER 提交与 initCallHash 严格匹配的 initData 执行升级
-cast send 0xYourV2HubProxy... "executeUpgrade(bytes)" 0x \
+cast send 0xYourV3HubProxy... "executeUpgrade(bytes)" 0x \
   --rpc-url https://rpc.example.com --ledger
 ```
 

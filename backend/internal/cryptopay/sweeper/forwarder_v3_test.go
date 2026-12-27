@@ -34,6 +34,7 @@ type v3MockRPC struct {
 	nonce            uint64
 	sentTxs          []*types.Transaction
 	receiptByTxHash  map[string]map[string]any
+	blockTxsByNumber map[string][]string
 }
 
 type v3HubMockSpec struct {
@@ -85,7 +86,11 @@ func (m *v3MockRPC) handle(method string, params []json.RawMessage) (any, error)
 		if tag == "finalized" || tag == "safe" {
 			return map[string]any{"number": "0x200", "hash": blockHash, "baseFeePerGas": gp}, nil
 		}
-		return map[string]any{"number": tag, "hash": blockHash, "baseFeePerGas": gp}, nil
+		res := map[string]any{"number": tag, "hash": blockHash, "baseFeePerGas": gp}
+		if txs := m.blockTxsByNumber[strings.ToLower(tag)]; len(txs) > 0 {
+			res["transactions"] = txs
+		}
+		return res, nil
 	case "eth_gasPrice", "eth_maxPriorityFeePerGas":
 		return gp, nil
 	case "eth_getCode":
@@ -327,9 +332,10 @@ func TestForwarderV3_IncidentalNativeSweepRecordedOnERC20Receipt(t *testing.T) {
 			mock.ExpectExec(`UPDATE sweep_records SET`).WillReturnResult(sqlmock.NewResult(0, 1)) // sweep_pending
 
 			if tc.trackNativeOnChain {
-				mock.ExpectQuery(`SELECT GREATEST\(`).
-					WithArgs("bsc", child.Hex(), NativeToken).
-					WillReturnRows(sqlmock.NewRows([]string{"tracked"}).AddRow(tc.trackedNativeStr))
+				mock.ExpectQuery(`SELECT\s+GREATEST\(\s*LEAST\(`).
+					WithArgs("bsc", child.Hex(), NativeToken, int64(0x1f0), ",", sqlmock.AnyArg(), int64(901)).
+					WillReturnRows(sqlmock.NewRows([]string{"tracked", "existing", "total_unswept"}).
+						AddRow(tc.trackedNativeStr, "0", tc.trackedNativeStr))
 				if tc.expectedRaw != "" {
 					if tc.existingPlanned {
 						mock.ExpectExec(`UPDATE sweep_records\s+SET to_address = \$1`).
@@ -511,9 +517,9 @@ func TestForwarderV3_RecoverMinedSweepsRecordsIncidentalNative(t *testing.T) {
 			"gas_tx_hash", "gas_confirmed", "sweep_nonce", "sweep_raw_tx", "sweep_tx_hash",
 		}).AddRow(777, "bsc", child.Hex(), treasury.Hex(), strings.ToLower(token.Hex()), usdtAmt.String(),
 			18, int64(idx), "sweep_pending", "", 1, 1, "3", opSigner.Address().Hex(), "", "", "", "", false, "9", "0xrawtx", txHash))
-	mock.ExpectQuery(`SELECT GREATEST\(`).
-		WithArgs("bsc", child.Hex(), NativeToken).
-		WillReturnRows(sqlmock.NewRows([]string{"tracked"}).AddRow("0.04"))
+	mock.ExpectQuery(`SELECT\s+GREATEST\(\s*LEAST\(`).
+		WithArgs("bsc", child.Hex(), NativeToken, int64(0x1f0), ",", txHash, int64(777)).
+		WillReturnRows(sqlmock.NewRows([]string{"tracked", "existing", "total_unswept"}).AddRow("0.04", "0", "0.04"))
 	mock.ExpectExec(`UPDATE sweep_records\s+SET to_address = \$1`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec(`INSERT INTO sweep_records\s+\(chain, from_address, to_address, token`).
 		WithArgs("bsc", child.Hex(), treasury.Hex(), NativeToken, "0.04", bnbAmt.String(), 18, int64(idx), "3", opSigner.Address().Hex(), "9", "0xrawtx", txHash).
@@ -684,4 +690,240 @@ func TestForwarderV3_ThreeGenerationCoexistence(t *testing.T) {
 
 	require.Len(t, rpcMock.sentTxs, 3)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestForwarderV3_BoundaryExcludesSameBlockLaterTxAndPreservesPlannedPostSweep(t *testing.T) {
+	hubV3 := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	implV3 := common.HexToAddress("0x3030303030303030303030303030303030303030")
+	treasury := common.HexToAddress("0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+	token := common.HexToAddress("0x55d398326f99059ff775485246999027b3197955")
+	initHashV3 := crypto.Keccak256Hash([]byte("kedaya-receiver-v3-boundary"))
+	const idx uint32 = 505
+	salt := forwarder.SaltFromIndex(uint64(idx))
+	child := forwarder.PredictDepositAddress(hubV3, salt, initHashV3)
+
+	usdtAmt := new(big.Int).Mul(big.NewInt(20), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+	bnbEventAmt := big.NewInt(100_000_000_000_000_000)  // 0.10 BNB (0.05 credited + 0.05 ignored dust)
+	bnbBoundedAmt := big.NewInt(50_000_000_000_000_000) // 0.05 BNB strictly at/before sweep tx
+	priorTx := "0x" + strings.Repeat("11", 32)
+	sweepTx := "0x" + strings.Repeat("22", 32)
+	laterSameBlockTx := "0x" + strings.Repeat("33", 32)
+	blockHash := "0x" + strings.Repeat("ab", 32)
+
+	rpcMock := &v3MockRPC{
+		hubs: map[common.Address]v3HubMockSpec{
+			hubV3: {version: 3, treasury: treasury, initHash: initHashV3, impl: implV3},
+		},
+		token: token,
+		blockTxsByNumber: map[string][]string{
+			"0x1f0": {strings.ToUpper(priorTx), sweepTx, laterSameBlockTx},
+		},
+		receiptByTxHash: map[string]map[string]any{
+			strings.ToLower(sweepTx): {
+				"transactionHash": sweepTx,
+				"status":          "0x1",
+				"blockNumber":     "0x1f0",
+				"blockHash":       blockHash,
+				"logs": []map[string]any{
+					{
+						"address": token.Hex(),
+						"topics":  []string{forwarder.TopicERC20Transfer.Hex(), padWordAddr(child), padWordAddr(treasury)},
+						"data":    padWordUint(usdtAmt),
+					},
+					{
+						"address": hubV3.Hex(),
+						"topics":  []string{forwarder.TopicDepositSweptNative.Hex(), salt.Hex(), padWordAddr(child), padWordAddr(treasury)},
+						"data":    padWordUint(bnbEventAmt),
+					},
+				},
+			},
+		},
+	}
+	srv := rpcMock.server(t)
+	pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+
+	exec := NewExecutor(db, map[string]*rpc.Pool{"bsc": pool}, lockedWalletPanicStub{}, Config{
+		Confirmations:    map[string]uint64{"bsc": 3},
+		ForwarderEnabled: true,
+	}, map[string]TokenSpec{
+		tokenSpecKey("bsc", strings.ToLower(token.Hex())): {Contract: strings.ToLower(token.Hex()), Decimals: 18},
+		tokenSpecKey("bsc", NativeToken):                  {Contract: NativeToken, Decimals: 18, Native: true},
+	}, nil, 0)
+	exec.store = db
+
+	erc20Job := &sweepJob{
+		ID: 950, Version: 1, Status: "sweep_pending",
+		PlanEntry: PlanEntry{
+			Chain: "bsc", Address: child.Hex(), DerivationIndex: idx,
+			Token: strings.ToLower(token.Hex()), RawAmount: usdtAmt, Decimals: 18,
+		},
+		Destination: treasury.Hex(), Confirmations: 3,
+		GasPayer:   "0x4444444444444444444444444444444444444444",
+		SweepNonce: "12", SweepRaw: "0xraw", SweepHash: sweepTx,
+	}
+	meta := &ForwarderMeta{Salt: salt, Hub: hubV3, InitCodeHash: initHashV3}
+
+	_, incAmt, boundary, okLogs, _, verifyErr := exec.verifyForwarderReceiptLogsWithIncidental(t.Context(), pool, erc20Job, meta)
+	require.NoError(t, verifyErr)
+	require.True(t, okLogs)
+	require.Equal(t, bnbEventAmt.String(), incAmt.String())
+	require.Equal(t, uint64(0x1f0), boundary.BlockNumber)
+	require.Equal(t, []string{strings.ToLower(priorTx)}, boundary.PriorTxHashes,
+		"only transactions strictly preceding sweepTx in the same block may enter priorTxHashes")
+
+	// Bounded cap returns 0.05 (excluding laterSameBlockTx's 0.05), while totalUnswept is 0.10.
+	// Because totalUnswept > recordAmt, the recorder MUST NOT consume an active planned job
+	// and MUST insert only the bounded 0.05 BNB swept row so laterSameBlockTx remains unswept.
+	mock.ExpectQuery(`SELECT\s+GREATEST\(\s*LEAST\(`).
+		WithArgs("bsc", child.Hex(), NativeToken, int64(0x1f0), ","+strings.ToLower(priorTx)+",", sweepTx, int64(950)).
+		WillReturnRows(sqlmock.NewRows([]string{"tracked", "existing", "total_unswept"}).AddRow("0.05", "0", "0.10"))
+	mock.ExpectExec(`INSERT INTO sweep_records\s+\(chain, from_address, to_address, token`).
+		WithArgs("bsc", child.Hex(), treasury.Hex(), NativeToken, "0.05", bnbBoundedAmt.String(), 18, int64(idx), "3", erc20Job.GasPayer, "12", "0xraw", sweepTx).
+		WillReturnResult(sqlmock.NewResult(951, 1))
+
+	recorded, recErr := exec.recordIncidentalForwarderNativeSweep(t.Context(), erc20Job, incAmt, boundary)
+	require.NoError(t, recErr)
+	require.True(t, recorded)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestForwarderV3_LateScannedNativeReconcilesFromZeroAndPartial(t *testing.T) {
+	hubV3 := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	implV3 := common.HexToAddress("0x3030303030303030303030303030303030303030")
+	treasury := common.HexToAddress("0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+	token := common.HexToAddress("0x55d398326f99059ff775485246999027b3197955")
+	initHashV3 := crypto.Keccak256Hash([]byte("kedaya-receiver-v3-late-scan"))
+	const idx uint32 = 606
+	salt := forwarder.SaltFromIndex(uint64(idx))
+	child := forwarder.PredictDepositAddress(hubV3, salt, initHashV3)
+
+	opSigner, err := forwarder.NewOperatorSignerFromHex(fwdTestOperatorKey, map[int64][]common.Address{56: {hubV3}})
+	require.NoError(t, err)
+	defer opSigner.Close()
+
+	usdtAmt := new(big.Int).Mul(big.NewInt(30), new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil))
+	bnbFull := big.NewInt(50_000_000_000_000_000) // 0.05 BNB
+	sweepTx := "0x" + strings.Repeat("77", 32)
+	blockHash := "0x" + strings.Repeat("ab", 32)
+
+	newTestSetup := func(t *testing.T) (*Executor, sqlmock.Sqlmock, *rpc.Pool) {
+		t.Helper()
+		rpcMock := &v3MockRPC{
+			hubs: map[common.Address]v3HubMockSpec{
+				hubV3: {version: 3, treasury: treasury, initHash: initHashV3, impl: implV3},
+			},
+			operator:       opSigner.Address(),
+			token:          token,
+			operatorNative: new(big.Int).Exp(big.NewInt(10), big.NewInt(18), nil),
+			receiptByTxHash: map[string]map[string]any{
+				strings.ToLower(sweepTx): {
+					"transactionHash": sweepTx,
+					"status":          "0x1",
+					"blockNumber":     "0x1f0",
+					"blockHash":       blockHash,
+					"logs": []map[string]any{
+						{
+							"address": token.Hex(),
+							"topics":  []string{forwarder.TopicERC20Transfer.Hex(), padWordAddr(child), padWordAddr(treasury)},
+							"data":    padWordUint(usdtAmt),
+						},
+						{
+							"address": hubV3.Hex(),
+							"topics":  []string{forwarder.TopicDepositSweptNative.Hex(), salt.Hex(), padWordAddr(child), padWordAddr(treasury)},
+							"data":    padWordUint(bnbFull),
+						},
+					},
+				},
+			},
+		}
+		srv := rpcMock.server(t)
+		pool := rpc.NewPoolWithHTTPClient(srv.URL, srv.Client())
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+
+		exec := NewExecutor(db, map[string]*rpc.Pool{"bsc": pool}, lockedWalletPanicStub{}, Config{
+			Confirmations:    map[string]uint64{"bsc": 3},
+			ForwarderEnabled: true,
+		}, map[string]TokenSpec{
+			tokenSpecKey("bsc", strings.ToLower(token.Hex())): {Contract: strings.ToLower(token.Hex()), Decimals: 18},
+			tokenSpecKey("bsc", NativeToken):                  {Contract: NativeToken, Decimals: 18, Native: true},
+		}, nil, 0)
+		exec.SetForwarder(&ForwarderRuntime{
+			Enabled:      true,
+			Signer:       opSigner,
+			Treasury:     treasury,
+			Hubs:         map[string]common.Address{"bsc": hubV3},
+			InitCodeHash: initHashV3,
+			Lookup: func(_ context.Context, gotIdx uint32, gotAddr string) (string, *ForwarderMeta, error) {
+				if gotIdx == idx && strings.EqualFold(gotAddr, child.Hex()) {
+					return forwarder.AddressKindCreate2Forwarder, &ForwarderMeta{Salt: salt, Hub: hubV3, InitCodeHash: initHashV3}, nil
+				}
+				return forwarder.AddressKindHDEOA, nil, nil
+			},
+		})
+		exec.store = db
+		return exec, mock, pool
+	}
+
+	t.Run("zero scanned at ERC-20 settle -> late planned native job reconciles to swept in place", func(t *testing.T) {
+		exec, mock, pool := newTestSetup(t)
+		mock.ExpectQuery(`SELECT id, chain, from_address.*FROM sweep_records\s+WHERE chain = \$1\s+AND lower\(from_address\) = lower\(\$2\)\s+AND lower\(token\) <> \$3`).
+			WithArgs("bsc", child.Hex(), NativeToken).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "chain", "from_address", "to_address", "token", "raw_amount",
+				"token_decimals", "derivation_index", "status", "error", "job_version", "revision",
+				"confirmations_required", "gas_payer", "gas_amount", "gas_nonce", "gas_raw_tx",
+				"gas_tx_hash", "gas_confirmed", "sweep_nonce", "sweep_raw_tx", "sweep_tx_hash",
+			}).AddRow(960, "bsc", child.Hex(), treasury.Hex(), strings.ToLower(token.Hex()), usdtAmt.String(),
+				18, int64(idx), "swept", "", 1, 2, "3", opSigner.Address().Hex(), "", "", "", "", false, "15", "0xrawerc20", sweepTx))
+		mock.ExpectQuery(`SELECT\s+GREATEST\(\s*LEAST\(`).
+			WithArgs("bsc", child.Hex(), NativeToken, int64(0x1f0), ",", sweepTx, int64(960)).
+			WillReturnRows(sqlmock.NewRows([]string{"tracked", "existing", "total_unswept"}).AddRow("0.05", "0", "0.05"))
+		mock.ExpectExec(`UPDATE sweep_records\s+SET to_address = \$1`).
+			WithArgs(treasury.Hex(), "0.05", bnbFull.String(), 18, "3", opSigner.Address().Hex(), "15", "0xrawerc20", sweepTx, "bsc", child.Hex(), NativeToken).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		plannedNative := &sweepJob{
+			ID: 961, Version: 1, Status: "planned",
+			PlanEntry: PlanEntry{Chain: "bsc", Address: child.Hex(), DerivationIndex: idx, Token: NativeToken, RawAmount: bnbFull, Decimals: 18},
+		}
+		reconciled, recErr := exec.reconcileLateIncidentalNativeSweeps(t.Context(), pool, plannedNative)
+		require.NoError(t, recErr)
+		require.True(t, reconciled)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	t.Run("partial 0.02 scanned earlier -> remaining 0.03 scanned later upgrades existing swept row to 0.05", func(t *testing.T) {
+		exec, mock, pool := newTestSetup(t)
+		mock.ExpectQuery(`SELECT id, chain, from_address.*FROM sweep_records\s+WHERE chain = \$1\s+AND lower\(from_address\) = lower\(\$2\)\s+AND lower\(token\) <> \$3`).
+			WithArgs("bsc", child.Hex(), NativeToken).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "chain", "from_address", "to_address", "token", "raw_amount",
+				"token_decimals", "derivation_index", "status", "error", "job_version", "revision",
+				"confirmations_required", "gas_payer", "gas_amount", "gas_nonce", "gas_raw_tx",
+				"gas_tx_hash", "gas_confirmed", "sweep_nonce", "sweep_raw_tx", "sweep_tx_hash",
+			}).AddRow(970, "bsc", child.Hex(), treasury.Hex(), strings.ToLower(token.Hex()), usdtAmt.String(),
+				18, int64(idx), "swept", "", 1, 2, "3", opSigner.Address().Hex(), "", "", "", "", false, "16", "0xrawerc20", sweepTx))
+		// Bounded tracked total is now 0.05, existing partial swept row for sweepTx has 0.02.
+		mock.ExpectQuery(`SELECT\s+GREATEST\(\s*LEAST\(`).
+			WithArgs("bsc", child.Hex(), NativeToken, int64(0x1f0), ",", sweepTx, int64(970)).
+			WillReturnRows(sqlmock.NewRows([]string{"tracked", "existing", "total_unswept"}).AddRow("0.05", "0.02", "0.05"))
+		mock.ExpectExec(`UPDATE sweep_records\s+SET amount = \$1,\s+raw_amount = \$2,\s+revision = revision \+ 1`).
+			WithArgs("0.05", bnbFull.String(), "bsc", child.Hex(), NativeToken, sweepTx).
+			WillReturnResult(sqlmock.NewResult(0, 1))
+
+		plannedNative := &sweepJob{
+			ID: 971, Version: 1, Status: "planned",
+			PlanEntry: PlanEntry{Chain: "bsc", Address: child.Hex(), DerivationIndex: idx, Token: NativeToken, RawAmount: big.NewInt(30_000_000_000_000_000), Decimals: 18},
+		}
+		reconciled, recErr := exec.reconcileLateIncidentalNativeSweeps(t.Context(), pool, plannedNative)
+		require.NoError(t, recErr)
+		require.True(t, reconciled)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

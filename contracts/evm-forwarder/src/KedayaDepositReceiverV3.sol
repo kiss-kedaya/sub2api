@@ -5,6 +5,7 @@ pragma solidity ^0.8.24;
 ///         strictly to the ephemeral `KedayaDepositReceiverV3` being deployed via CREATE2.
 interface IKedayaSweepContextV3 {
     function consumeSweepContext() external returns (address token, address payable treasury);
+    function reportNativeSwept(uint256 amount) external;
 }
 
 /// @title KedayaDepositReceiverV3
@@ -54,6 +55,15 @@ contract KedayaDepositReceiverV3 {
             if (bal > 0) {
                 _safeTransfer(token, treasury, bal);
             }
+        }
+
+        // Report the exact native balance held immediately prior to selfdestruct(treasury)
+        // back to the deploying Hub via an authenticated one-shot callback so:
+        // - native force-sent to this receiver during ERC-20 transfer() is captured, and
+        // - unrelated direct transfers to treasury during transfer() are never attributed here.
+        uint256 nativeBal = address(this).balance;
+        if (nativeBal > 0) {
+            IKedayaSweepContextV3(msg.sender).reportNativeSwept(nativeBal);
         }
 
         // EIP-6780 same-tx CREATE2 + SELFDESTRUCT:

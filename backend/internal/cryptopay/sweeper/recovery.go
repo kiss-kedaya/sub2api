@@ -135,7 +135,7 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 				continue
 			}
 			if isForwarder {
-				sweptAmt, incidentalNativeAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogsWithIncidental(ctx, pool, job, meta)
+				sweptAmt, incidentalNativeAmt, boundary, okLogs, reason, logErr := e.verifyForwarderReceiptLogsWithIncidental(ctx, pool, job, meta)
 				if logErr != nil {
 					errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, logErr))
 					continue
@@ -146,7 +146,7 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 					continue
 				}
 				if incidentalNativeAmt != nil && incidentalNativeAmt.Sign() > 0 {
-					if incErr := e.recordIncidentalForwarderNativeSweep(ctx, job, incidentalNativeAmt); incErr != nil {
+					if _, incErr := e.recordIncidentalForwarderNativeSweep(ctx, job, incidentalNativeAmt, boundary); incErr != nil {
 						errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, incErr))
 						continue
 					}

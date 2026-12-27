@@ -86,9 +86,11 @@ contract KedayaDepositHubV3 is IKedayaUUPS, IKedayaSweepContextV3 {
         address pendingSweepDeposit;
         address pendingSweepToken;
         address pendingSweepTreasury;
+        address pendingSweepReportDeposit;
+        uint256 pendingSweepNativeReported;
         mapping(address => bool) operators;
         mapping(address => bool) allowedTokens;
-        uint256[37] __gap;
+        uint256[35] __gap;
     }
 
     // -------------------------------------------------------------------------
@@ -308,6 +310,22 @@ contract KedayaDepositHubV3 is IKedayaUUPS, IKedayaSweepContextV3 {
         $.pendingSweepDeposit = address(0);
         $.pendingSweepToken = address(0);
         $.pendingSweepTreasury = address(0);
+    }
+
+    /// @notice Records the exact native coin balance held by the ephemeral receiver immediately
+    ///         before `selfdestruct(treasury)`.
+    /// @dev Strictly one-shot and callable ONLY by the exact `depositAddress` currently being
+    ///      created via CREATE2. Prevents attributing unrelated direct treasury transfers during
+    ///      an ERC-20 `transfer()` hook to `depositAddress`, while accurately capturing any native
+    ///      value force-sent to `depositAddress` during `transfer()`.
+    function reportNativeSwept(uint256 amount) external override {
+        HubStorage storage $ = _getStorage();
+        address expectedDeposit = $.pendingSweepReportDeposit;
+        if (expectedDeposit == address(0) || msg.sender != expectedDeposit) {
+            revert UnauthorizedSweepContext();
+        }
+        $.pendingSweepReportDeposit = address(0);
+        $.pendingSweepNativeReported = amount;
     }
 
     // -------------------------------------------------------------------------
@@ -1026,7 +1044,7 @@ contract KedayaDepositHubV3 is IKedayaUUPS, IKedayaSweepContextV3 {
         uint256 nativeBalBefore = depositAddress.balance;
         uint256 treasuryNativeBefore = treasuryAddr.balance;
 
-        _deployAndBurn(salt, depositAddress, token, treasuryAddr);
+        uint256 nativeSwept = _deployAndBurn(salt, depositAddress, token, treasuryAddr);
 
         uint256 treasuryTokenAfter = _erc20BalanceOf(token, treasuryAddr);
         if (treasuryTokenAfter <= treasuryTokenBefore) revert TokenTransferFailed(token);
@@ -1038,15 +1056,15 @@ contract KedayaDepositHubV3 is IKedayaUUPS, IKedayaSweepContextV3 {
             emit DepositSweptERC20(salt, depositAddress, token, treasuryAddr, swept);
         }
 
-        if (nativeBalBefore > 0) {
+        if (nativeBalBefore > 0 || nativeSwept > 0) {
             uint256 treasuryNativeAfter = treasuryAddr.balance;
             if (
                 depositAddress.balance != 0
-                    || treasuryNativeAfter < treasuryNativeBefore + nativeBalBefore
+                    || nativeSwept < nativeBalBefore
+                    || treasuryNativeAfter < treasuryNativeBefore + nativeSwept
             ) {
                 revert NativeTransferFailed();
             }
-            uint256 nativeSwept = treasuryNativeAfter - treasuryNativeBefore;
             if (isRescue) {
                 emit Rescued(salt, depositAddress, address(0), treasuryAddr, nativeSwept);
             } else {
@@ -1062,17 +1080,18 @@ contract KedayaDepositHubV3 is IKedayaUUPS, IKedayaSweepContextV3 {
         if (nativeBalBefore == 0) return 0;
 
         uint256 treasuryNativeBefore = treasuryAddr.balance;
-        _deployAndBurn(salt, depositAddress, address(0), treasuryAddr);
+        uint256 nativeSwept = _deployAndBurn(salt, depositAddress, address(0), treasuryAddr);
 
         uint256 treasuryNativeAfter = treasuryAddr.balance;
         if (
             depositAddress.balance != 0
-                || treasuryNativeAfter < treasuryNativeBefore + nativeBalBefore
+                || nativeSwept < nativeBalBefore
+                || treasuryNativeAfter < treasuryNativeBefore + nativeSwept
         ) {
             revert NativeTransferFailed();
         }
 
-        swept = treasuryNativeAfter - treasuryNativeBefore;
+        swept = nativeSwept;
         if (isRescue) {
             emit Rescued(salt, depositAddress, address(0), treasuryAddr, swept);
         } else {
@@ -1100,14 +1119,16 @@ contract KedayaDepositHubV3 is IKedayaUUPS, IKedayaSweepContextV3 {
         address depositAddress,
         address token,
         address treasuryAddr
-    ) internal {
+    ) internal returns (uint256 nativeReported) {
         if (depositAddress.code.length != 0) revert UnexpectedReceiverCode(depositAddress);
         if (treasuryAddr == depositAddress) revert InvalidTreasury();
 
         HubStorage storage $ = _getStorage();
         $.pendingSweepDeposit = depositAddress;
+        $.pendingSweepReportDeposit = depositAddress;
         $.pendingSweepToken = token;
         $.pendingSweepTreasury = treasuryAddr;
+        $.pendingSweepNativeReported = 0;
 
         KedayaDepositReceiverV3 deployed = new KedayaDepositReceiverV3{salt: salt}();
         if (address(deployed) != depositAddress) {
@@ -1116,6 +1137,10 @@ contract KedayaDepositHubV3 is IKedayaUUPS, IKedayaSweepContextV3 {
         if ($.pendingSweepDeposit != address(0)) {
             revert SweepContextNotConsumed();
         }
+
+        nativeReported = $.pendingSweepNativeReported;
+        $.pendingSweepReportDeposit = address(0);
+        $.pendingSweepNativeReported = 0;
     }
 
     function _erc20BalanceOf(address token, address account) internal view returns (uint256) {
