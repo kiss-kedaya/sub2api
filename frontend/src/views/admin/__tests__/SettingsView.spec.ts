@@ -2101,6 +2101,17 @@ describe("admin SettingsView payment visible method controls", () => {
       }),
     );
 
+    await autoPauseThreshold.setValue("0");
+    await maxRateMultiplier.setValue("0");
+    await card.get('[data-testid="apikey-account-create-defaults-save"]').trigger("click");
+    await flushPromises();
+    expect(updateAPIKeyAccountCreateDefaults).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        upstream_balance_auto_pause_threshold: 0,
+        upstream_rate_guard_max_rate_multiplier: 0,
+      }),
+    );
+
     await autoPauseThreshold.setValue("");
     await maxRateMultiplier.setValue("");
     await card.get('[data-testid="apikey-account-create-defaults-save"]').trigger("click");

@@ -105,6 +105,15 @@ describe('pagination page buttons', () => {
     await wrapper.vm.$nextTick()
     expect(wrapper.emitted('update:pageSize')).toEqual([[50]])
 
+    await wrapper.get('[data-test="pagination-mobile-sheet-trigger"]').trigger('click')
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-slot="content"]')?.getAttribute('data-state')).toBe('open')
+    const dismissButton = document.body.querySelector<HTMLButtonElement>('[data-slot="close"]')
+    expect(dismissButton).not.toBeNull()
+    dismissButton!.click()
+    await wrapper.vm.$nextTick()
+    expect(document.body.querySelector('[data-slot="content"]')?.getAttribute('data-state')).toBe('closed')
+
     wrapper.unmount()
   })
 })
