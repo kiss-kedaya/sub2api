@@ -213,6 +213,23 @@ func TestOpenAIHandleFailoverExhaustedStreamReadErrorCode(t *testing.T) {
 		require.Equal(t, "Upstream HTTP/2 stream failed", gjson.Get(after, "error.message").String())
 		require.Equal(t, "upstream_error", gjson.Get(after, "error.type").String())
 	})
+
+	t.Run("after keepalive write standard 502 failover also writes SSE error", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Header("Content-Type", "text/event-stream")
+		_, err := c.Writer.Write([]byte(":\n\n"))
+		require.NoError(t, err)
+
+		(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+			StatusCode:   http.StatusBadGateway,
+			ResponseBody: []byte(`{"error":{"message":"upstream down"}}`),
+		}, false)
+
+		body := rec.Body.String()
+		require.Contains(t, body, "event: error\ndata: ", "body: %q", body)
+	})
 }
 
 func TestOpenAIChatStreamReadErrorBeforeOutputSwitchesAccount(t *testing.T) {

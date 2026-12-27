@@ -80,6 +80,7 @@ func TestChatStreamReadErrorBeforeOutputFailsOver(t *testing.T) {
 		{"http2 reset, buffered role chunk", streamReadFailoverCreated, errStreamReadFailoverHTTP2, 0, OpenAIUpstreamHTTP2StreamErrorCode},
 		{"http2 reset, keepalive loop", streamReadFailoverCreated, errStreamReadFailoverHTTP2, 30, OpenAIUpstreamHTTP2StreamErrorCode},
 		{"unexpected EOF", streamReadFailoverCreated, io.ErrUnexpectedEOF, 0, OpenAIUpstreamStreamReadErrorCode},
+		{"upstream deadline exceeded while client live", streamReadFailoverCreated, context.DeadlineExceeded, 0, OpenAIUpstreamStreamReadErrorCode},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, rec := newStreamReadFailoverContext(context.Background(), "/v1/chat/completions")
@@ -181,6 +182,7 @@ func TestMessagesStreamReadErrorBeforeOutputFailsOver(t *testing.T) {
 		{"http2 reset", errStreamReadFailoverHTTP2, 0, OpenAIUpstreamHTTP2StreamErrorCode},
 		{"http2 reset, keepalive loop", errStreamReadFailoverHTTP2, 30, OpenAIUpstreamHTTP2StreamErrorCode},
 		{"unexpected EOF", io.ErrUnexpectedEOF, 0, OpenAIUpstreamStreamReadErrorCode},
+		{"upstream deadline exceeded while client live", context.DeadlineExceeded, 0, OpenAIUpstreamStreamReadErrorCode},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, rec := newStreamReadFailoverContext(context.Background(), "/v1/messages")
@@ -287,6 +289,22 @@ func TestResponsesStreamReadErrorAfterOutputIsRecorded(t *testing.T) {
 			c, _, err = run(canceled)
 			require.Error(t, err)
 			require.Empty(t, streamReadFailoverEvents(c), "client cancellation is not an upstream failure")
+
+			// Pre-output non-cancel read error after client disconnect must not fail over or record upstream errors.
+			c2, _ := newStreamReadFailoverContext(canceled, "/v1/responses")
+			svc2 := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+			resp2 := newStreamReadFailoverResponse(&errTailReader{err: errStreamReadFailoverHTTP2})
+			account2 := &Account{ID: 7, Name: "acc", Platform: PlatformOpenAI}
+			var err2 error
+			if tc.passthrough {
+				_, err2 = svc2.handleStreamingResponsePassthrough(canceled, resp2, c2, account2, time.Now(), "gpt-5.4", "gpt-5.4")
+			} else {
+				_, err2 = svc2.handleStreamingResponse(canceled, resp2, c2, account2, time.Now(), "gpt-5.4", "gpt-5.4")
+			}
+			require.Error(t, err2)
+			var failoverErr *UpstreamFailoverError
+			require.False(t, errors.As(err2, &failoverErr))
+			require.Empty(t, streamReadFailoverEvents(c2))
 		})
 	}
 }

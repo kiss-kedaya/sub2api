@@ -1245,6 +1245,9 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		if gone {
 			return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", err))
 		}
+		if errors.Is(err, errOpenAIUpstreamWaitLimit) || len(pendingBareError) > 0 {
+			return finishIncomplete(err)
+		}
 		errForEnd := normalizeNonClientCancelError(err)
 		classifiedErr := newOpenAIUpstreamStreamReadError(errForEnd)
 		if isOpenAIUpstreamStreamReadFailure(errForEnd, openAIRequestContext(c)) {

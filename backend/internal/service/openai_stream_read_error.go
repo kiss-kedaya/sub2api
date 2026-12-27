@@ -50,10 +50,10 @@ func newOpenAIUpstreamStreamReadError(err error) error {
 	}
 }
 
-// shouldClassifyOpenAIUpstreamStreamReadError excludes cancellation and
+// shouldClassifyOpenAIUpstreamStreamReadError excludes client cancellation and
 // response-size enforcement from upstream retry.
 func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.Context) bool {
-	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
+	if err == nil || errors.Is(err, ErrUpstreamResponseBodyTooLarge) {
 		return false
 	}
 	hasLiveContext := false
@@ -66,16 +66,18 @@ func shouldClassifyOpenAIUpstreamStreamReadError(err error, contexts ...context.
 		}
 		hasLiveContext = true
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return hasLiveContext
 	}
 	return true
 }
 
 // isOpenAIUpstreamStreamReadFailure additionally excludes the local line-size
-// limit, which another account cannot fix.
+// limit and upstream stream-silence limit, which are handled on dedicated paths.
 func isOpenAIUpstreamStreamReadFailure(err error, contexts ...context.Context) bool {
-	return !errors.Is(err, bufio.ErrTooLong) && shouldClassifyOpenAIUpstreamStreamReadError(err, contexts...)
+	return !errors.Is(err, bufio.ErrTooLong) &&
+		!errors.Is(err, errOpenAIUpstreamWaitLimit) &&
+		shouldClassifyOpenAIUpstreamStreamReadError(err, contexts...)
 }
 
 // recordOpenAIStreamReadErrorAfterOutput records an upstream read failure that

@@ -964,6 +964,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			sendErrorEvent("response_too_large")
 			return resultWithUsage(), scanErr, true
 		}
+		if clientGone {
+			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", scanErr), true
+		}
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush {
 			s.observeOpenAIUpstreamStreamReadError(ctx, account, scanErr, clientGone)
 			msg := "OpenAI stream disconnected before completion"
@@ -977,9 +980,6 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			return resultWithUsage(), failoverErr, true
 		}
 		s.observeOpenAIUpstreamStreamReadError(ctx, account, scanErr, clientGone)
-		if clientGone {
-			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", scanErr), true
-		}
 		s.recordOpenAIProxyStreamDisconnect(account, scanErr, upstreamRequestID)
 		recorded := false
 		if !failureDelivered {

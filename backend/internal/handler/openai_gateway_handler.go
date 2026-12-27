@@ -5951,6 +5951,9 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	if failoverErr != nil {
 		defer service.GuardUpstreamFinancialError(c, failoverErr.StatusCode, failoverErr.ResponseBody)()
 	}
+	if c != nil && c.Writer != nil && c.Writer.Written() {
+		streamStarted = true
+	}
 	if failoverErr == nil {
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
@@ -6148,9 +6151,6 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 
 	// Same client error as ensureOpenAIStreamReadErrorResponse.
 	if failoverErr.StreamReadErrorCode != "" {
-		if c != nil && c.Writer != nil && c.Writer.Written() {
-			streamStarted = true
-		}
 		h.handleStreamingAwareErrorWithCode(
 			c, http.StatusBadGateway, "upstream_error", failoverErr.StreamReadErrorCode, failoverErr.ClientMessage, streamStarted, true,
 		)

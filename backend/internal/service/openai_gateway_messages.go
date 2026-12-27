@@ -2160,6 +2160,9 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 		if gone {
 			return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", err))
 		}
+		if errors.Is(err, errOpenAIUpstreamWaitLimit) || len(pendingBareError) > 0 {
+			return finishIncomplete(err)
+		}
 		errForEnd := normalizeNonClientCancelError(err)
 		if !openAIStreamClientOutputStarted(c, clientOutputStarted) && isOpenAIUpstreamStreamReadFailure(errForEnd, openAIRequestContext(c)) {
 			failoverErr := s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, errForEnd, upstreamModel)

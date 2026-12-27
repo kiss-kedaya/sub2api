@@ -521,6 +521,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 			}
 
 			flightKey := fmt.Sprintf("usage:%d", accountID)
+			isLeader := false
 			result, flightErr, _ := s.cache.apiFlight.Do(flightKey, func() (any, error) {
 				// 再次检查缓存（可能在等待 singleflight 期间被其他请求填充）
 				if cached, ok := s.cache.apiCache.Load(accountID); ok {
@@ -534,6 +535,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 						}
 					}
 				}
+				isLeader = true
 				resp, fetchErr := s.fetchOAuthUsageRaw(ctx, account)
 				if fetchErr != nil {
 					// 负缓存：缓存错误响应，防止后续请求重复触发 429
@@ -558,7 +560,7 @@ func (s *AccountUsageService) getUsageForAccount(ctx context.Context, account *A
 				return nil, fmt.Errorf("unexpected usage fetch result type %T", result)
 			}
 			apiResp = fetchResult.response
-			freshResponse = fetchResult.fresh
+			freshResponse = isLeader && fetchResult.fresh
 		}
 
 		// 3. 构建 UsageInfo（每次都重新计算 RemainingSeconds）
