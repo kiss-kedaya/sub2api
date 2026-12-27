@@ -297,5 +297,6 @@ func TestResponsesToChatCompletionsStream_SeparateReasoningItemsNotSwallowed(t *
 			}
 		}
 	}
-	require.Equal(t, []string{"first", "second"}, got)
+	// ReasoningJoiner separates distinct reasoning items with a blank line in Chat Completions.
+	require.Equal(t, []string{"first", "\n\nsecond"}, got)
 }

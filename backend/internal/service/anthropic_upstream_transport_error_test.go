@@ -35,27 +35,41 @@ func newAnthropicTransportErrorTestContext() (*gin.Context, *httptest.ResponseRe
 }
 
 func TestHandleAnthropicUpstreamTransportError_PersistentFailsOverAndUnschedules(t *testing.T) {
-	c, rec := newAnthropicTransportErrorTestContext()
-	repo := &anthropicTransportErrorRepoStub{}
-	svc := &GatewayService{accountRepo: repo}
-	account := newAnthropicAPIKeyAccountForTest()
-	started := time.Now()
+	for _, tc := range []struct {
+		name           string
+		message        string
+		wantReasonPart string
+		cooldown       time.Duration
+	}{
+		{"connection_refused", "dial tcp 203.0.113.7:443: connect: connection refused", "connection refused", 30 * time.Second},
+		{"dns_not_found", "lookup proxy: no such host", "lookup proxy", 30 * time.Second},
+		{"proxy_auth", "proxy authentication required", "proxy authentication required", 10 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newAnthropicTransportErrorTestContext()
+			repo := &anthropicTransportErrorRepoStub{}
+			svc := &GatewayService{accountRepo: repo}
+			account := newAnthropicAPIKeyAccountForTest()
+			before := time.Now()
 
-	err := svc.handleAnthropicUpstreamTransportError(
-		context.Background(), c, account, "https://api.anthropic.com/v1/messages", false,
-		errors.New("dial tcp 203.0.113.7:443: connect: connection refused"),
-	)
+			err := svc.handleAnthropicUpstreamTransportError(
+				context.Background(), c, account, "https://api.anthropic.com/v1/messages", false,
+				errors.New(tc.message),
+			)
+			after := time.Now()
 
-	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
-	require.JSONEq(t, string(anthropicTransportFailoverBody), string(failoverErr.ResponseBody))
-	require.Equal(t, 1, repo.calls)
-	require.Greater(t, repo.until, started.Add(9*time.Minute))
-	require.Less(t, repo.until, started.Add(11*time.Minute))
-	require.Contains(t, repo.reason, "connection refused")
-	require.Equal(t, http.StatusOK, rec.Code)
-	require.Empty(t, rec.Body.String())
+			var failoverErr *UpstreamFailoverError
+			require.ErrorAs(t, err, &failoverErr)
+			require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+			require.JSONEq(t, string(anthropicTransportFailoverBody), string(failoverErr.ResponseBody))
+			require.Equal(t, 1, repo.calls)
+			require.WithinRange(t, repo.until, before.Add(tc.cooldown), after.Add(tc.cooldown))
+			require.Contains(t, repo.reason, "upstream transport error (proxy/network): ")
+			require.Contains(t, repo.reason, tc.wantReasonPart)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Empty(t, rec.Body.String())
+		})
+	}
 }
 
 func TestHandleAnthropicUpstreamTransportError_TransientFailsOverWithoutUnschedule(t *testing.T) {

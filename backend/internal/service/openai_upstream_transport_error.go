@@ -42,6 +42,19 @@ const (
 	upstreamTransportProxyAuth
 )
 
+// cooldown keeps short network outages separate from proxy credentials that
+// require operator intervention. Transient errors only fail over the request.
+func (class upstreamTransportErrorClass) cooldown() time.Duration {
+	switch class {
+	case upstreamTransportReachability:
+		return openAITransportReachabilityCooldown
+	case upstreamTransportProxyAuth:
+		return openAITransportProxyAuthCooldown
+	default:
+		return 0
+	}
+}
+
 // Match specific reachability errors so a proxy timeout keeps its transient classification.
 var upstreamReachabilityErrorMarkers = []string{
 	"connection refused",
@@ -126,23 +139,18 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 	}
 
-	switch classifyUpstreamTransportError(err) {
-	case upstreamTransportReachability:
-		// A pool-mode upstream (e.g. a self-hosted cluster restarting) is expected
-		// to come back on its own, so reachability failures only fail the attempt
-		// over instead of cooling the whole pool account down. Rejected proxy
-		// credentials are a local configuration fault and still cool down below.
-		if !account.IsPoolMode() {
-			if account != nil && account.Platform == PlatformDeepseek && account.Type == AccountTypeAPIKey &&
-				account.ProxyID == nil && account.Proxy == nil &&
-				(errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused")) {
-				s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, deepSeekDirectConnectionRefusedCooldown)
-			} else {
-				s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, openAITransportReachabilityCooldown)
-			}
+	class := classifyUpstreamTransportError(err)
+	// A restarting pool can recover on its own. Rejected proxy credentials
+	// still cool down the whole account.
+	skipPoolCooldown := class == upstreamTransportReachability && account.IsPoolMode()
+	if cooldown := class.cooldown(); cooldown > 0 && !skipPoolCooldown {
+		if class == upstreamTransportReachability &&
+			account != nil && account.Platform == PlatformDeepseek && account.Type == AccountTypeAPIKey &&
+			account.ProxyID == nil && account.Proxy == nil &&
+			(errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused")) {
+			cooldown = deepSeekDirectConnectionRefusedCooldown
 		}
-	case upstreamTransportProxyAuth:
-		s.tempUnscheduleOpenAITransportError(ctx, account, safeErr)
+		s.tempUnscheduleOpenAITransportErrorFor(ctx, account, safeErr, cooldown)
 	}
 
 	return &UpstreamFailoverError{

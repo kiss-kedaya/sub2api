@@ -134,6 +134,216 @@ func TestApplyToolNameRewriteToBody_RenamesToolUseWithDynamicMapping(t *testing.
 	require.Equal(t, "ok", gjson.GetBytes(out, "messages.1.content.0.content").String())
 }
 
+func TestApplyToolNameRewriteToBody_RenamesToolReferenceInToolResult(t *testing.T) {
+	// 6 个可改写工具（type 为空，走动态映射）> dynamicToolMapThreshold=5 才触发
+	// 动态映射；第 7 个是 server tool（web_search_20250305），shouldMimicToolName
+	// 不通过，不计数也不改名。tool_result 数组里的 tool_reference 是对 tools[]
+	// 的工具引用，必须同步改名，否则上游报
+	// Tool reference 'gamma_fetch' not found in available tools (issue #9325)。
+	body := []byte(`{"tools":[
+		{"name":"alpha_search","input_schema":{}},
+		{"name":"beta_lookup","input_schema":{}},
+		{"name":"gamma_fetch","input_schema":{}},
+		{"name":"delta_update","input_schema":{}},
+		{"name":"epsilon_parse","input_schema":{}},
+		{"name":"zeta_render","input_schema":{},"defer_loading":true},
+		{"name":"web_search","type":"web_search_20250305"}
+	],"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_01","name":"gamma_fetch","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_01","content":[
+			{"type":"text","text":"result"},
+			{"type":"tool_reference","tool_name":"gamma_fetch"}
+		]}]}
+	]}`)
+	rw := buildToolNameRewriteFromBody(body)
+	require.NotNil(t, rw)
+	require.Len(t, rw.Forward, 6, "server tool must not participate in dynamic mapping")
+	require.NotContains(t, rw.Forward, "web_search")
+	fakeGamma := rw.Forward["gamma_fetch"]
+	require.NotEmpty(t, fakeGamma)
+	require.NotEqual(t, "gamma_fetch", fakeGamma)
+
+	out := applyToolNameRewriteToBody(body, rw)
+	require.True(t, gjson.ValidBytes(out))
+
+	// tool_reference.tool_name 与 tools[] 中的假名一致
+	require.Equal(t, fakeGamma, gjson.GetBytes(out, "tools.2.name").String())
+	require.Equal(t, fakeGamma, gjson.GetBytes(out, "messages.1.content.0.content.1.tool_name").String())
+	// 真名不得再出现在发生改写的字段里
+	require.NotContains(t, string(out), "gamma_fetch")
+
+	reverseBefore := len(rw.Reverse)
+	require.Contains(t, rw.Reverse, fakeGamma)
+	require.Equal(t, "gamma_fetch", rw.Reverse[fakeGamma])
+
+	restored := restoreToolNamesInBytes(out, rw)
+	require.Equal(t, "gamma_fetch", gjson.GetBytes(restored, "tools.2.name").String())
+	require.Equal(t, "gamma_fetch", gjson.GetBytes(restored, "messages.1.content.0.content.1.tool_name").String())
+	require.Len(t, rw.Reverse, reverseBefore)
+}
+
+func TestApplyToolNameRewriteToBody_IgnoresNonArrayToolResultContent(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string // tool_result.content 的 JSON 片段；空表示字段缺失
+	}{
+		{name: "string", content: `"content":"plain tool output"`},
+		{name: "null", content: `"content":null`},
+		{name: "missing", content: ``},
+		{name: "object", content: `"content":{"type":"tool_reference","tool_name":"sessions_list"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := `{"type":"tool_result","tool_use_id":"tu_01"`
+			if tc.content != "" {
+				result += "," + tc.content
+			}
+			result += `}`
+			body := []byte(`{"tools":[{"name":"sessions_list","input_schema":{},"cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":[` + result + `]}]}`)
+			expected := []byte(`{"tools":[{"name":"cc_sess_list","input_schema":{},"cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":[` + result + `]}]}`)
+			rw := buildToolNameRewriteFromBody(body)
+			require.NotNil(t, rw)
+
+			var out []byte
+			require.NotPanics(t, func() {
+				out = applyToolNameRewriteToBody(body, rw)
+			})
+			require.True(t, gjson.ValidBytes(out))
+			require.JSONEq(t, string(expected), string(out))
+		})
+	}
+}
+
+func TestApplyToolNameRewriteToBody_RenamesToolReferenceWithStaticPrefix(t *testing.T) {
+	body := []byte(`{"tools":[
+		{"name":"sessions_list","input_schema":{}},
+		{"name":"session_get","input_schema":{}},
+		{"name":"bash","input_schema":{}}
+	],"messages":[
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_01","name":"sessions_list","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_01","content":[
+			{"type":"tool_reference","tool_name":"sessions_list"},
+			{"type":"tool_reference","tool_name":"session_get"}
+		]}]}
+	]}`)
+	require.Nil(t, buildDynamicToolMap([]string{"sessions_list", "session_get", "bash"}), "≤5 tools must not trigger dynamic mapping")
+	rw := buildToolNameRewriteFromBody(body)
+	require.NotNil(t, rw)
+	require.Equal(t, "cc_sess_list", rw.Forward["sessions_list"])
+	require.Equal(t, "cc_ses_get", rw.Forward["session_get"])
+
+	out := applyToolNameRewriteToBody(body, rw)
+	require.True(t, gjson.ValidBytes(out))
+
+	require.Equal(t, "cc_sess_list", gjson.GetBytes(out, "tools.0.name").String())
+	require.Equal(t, "cc_ses_get", gjson.GetBytes(out, "tools.1.name").String())
+	require.Equal(t, "bash", gjson.GetBytes(out, "tools.2.name").String())
+	require.Equal(t, "cc_sess_list", gjson.GetBytes(out, "messages.1.content.0.content.0.tool_name").String())
+	require.Equal(t, "cc_ses_get", gjson.GetBytes(out, "messages.1.content.0.content.1.tool_name").String())
+	require.NotContains(t, string(out), "sessions_list")
+	require.NotContains(t, string(out), `"session_get"`)
+}
+
+func TestApplyToolNameRewriteToBody_RenamesMultipleToolReferences(t *testing.T) {
+	body := []byte(`{"tools":[
+		{"name":"alpha_search","input_schema":{}},
+		{"name":"beta_lookup","input_schema":{}},
+		{"name":"gamma_fetch","input_schema":{}},
+		{"name":"delta_update","input_schema":{}},
+		{"name":"epsilon_parse","input_schema":{}},
+		{"name":"zeta_render","input_schema":{}},
+		{"name":"eta_summary","input_schema":{}}
+	],"messages":[
+		{"role":"assistant","content":[
+			{"type":"tool_use","id":"tu_01","name":"gamma_fetch","input":{}},
+			{"type":"tool_use","id":"tu_02","name":"alpha_search","input":{}}
+		]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"tu_01","content":[
+				{"type":"tool_reference","tool_name":"gamma_fetch"},
+				{"type":"text","text":"middle"},
+				{"type":"tool_reference","tool_name":"gamma_fetch"},
+				{"type":"tool_reference","tool_name":"alpha_search"}
+			]},
+			{"type":"tool_result","tool_use_id":"tu_02","content":[
+				{"type":"tool_reference","tool_name":"alpha_search"},
+				{"type":"text","text":"tail"},
+				{"type":"tool_reference","tool_name":"gamma_fetch"}
+			]}
+		]},
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_03","name":"beta_lookup","input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_03","content":[
+			{"type":"tool_reference","tool_name":"beta_lookup"}
+		]}]}
+	]}`)
+	rw := buildToolNameRewriteFromBody(body)
+	require.NotNil(t, rw)
+	fakeGamma := rw.Forward["gamma_fetch"]
+	fakeAlpha := rw.Forward["alpha_search"]
+	fakeBeta := rw.Forward["beta_lookup"]
+	for _, fake := range []string{fakeGamma, fakeAlpha, fakeBeta} {
+		require.NotEmpty(t, fake)
+	}
+
+	out := applyToolNameRewriteToBody(body, rw)
+	require.True(t, gjson.ValidBytes(out))
+	require.NotContains(t, string(out), "gamma_fetch")
+	require.NotContains(t, string(out), "alpha_search")
+	require.NotContains(t, string(out), "beta_lookup")
+
+	expectedMessages := fmt.Sprintf(`[
+		{"role":"assistant","content":[
+			{"type":"tool_use","id":"tu_01","name":%[1]q,"input":{}},
+			{"type":"tool_use","id":"tu_02","name":%[2]q,"input":{}}
+		]},
+		{"role":"user","content":[
+			{"type":"tool_result","tool_use_id":"tu_01","content":[
+				{"type":"tool_reference","tool_name":%[1]q},
+				{"type":"text","text":"middle"},
+				{"type":"tool_reference","tool_name":%[1]q},
+				{"type":"tool_reference","tool_name":%[2]q}
+			]},
+			{"type":"tool_result","tool_use_id":"tu_02","content":[
+				{"type":"tool_reference","tool_name":%[2]q},
+				{"type":"text","text":"tail"},
+				{"type":"tool_reference","tool_name":%[1]q}
+			]}
+		]},
+		{"role":"assistant","content":[{"type":"tool_use","id":"tu_03","name":%[3]q,"input":{}}]},
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_03","content":[
+			{"type":"tool_reference","tool_name":%[3]q}
+		]}]}
+	]`, fakeGamma, fakeAlpha, fakeBeta)
+	require.JSONEq(t, expectedMessages, gjson.GetBytes(out, "messages").Raw)
+	require.Equal(t, 3, strings.Count(string(out), fmt.Sprintf(`"tool_name":%q`, fakeGamma)))
+	require.Equal(t, 2, strings.Count(string(out), fmt.Sprintf(`"tool_name":%q`, fakeAlpha)))
+	require.Equal(t, 1, strings.Count(string(out), fmt.Sprintf(`"tool_name":%q`, fakeBeta)))
+}
+
+func TestApplyToolNameRewriteToBody_ToolReferenceOutsideMappingUnchanged(t *testing.T) {
+	body := []byte(`{"tools":[
+		{"name":"alpha_search","input_schema":{}},
+		{"name":"beta_lookup","input_schema":{}},
+		{"name":"gamma_fetch","input_schema":{}},
+		{"name":"delta_update","input_schema":{}},
+		{"name":"epsilon_parse","input_schema":{}},
+		{"name":"zeta_render","input_schema":{}},
+		{"name":"eta_summary","input_schema":{},"defer_loading":true}
+	],"messages":[
+		{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_01","content":[
+			{"type":"tool_reference","tool_name":"not_in_tools"}
+		]}]}
+	]}`)
+	rw := buildToolNameRewriteFromBody(body)
+	require.NotNil(t, rw)
+	require.NotContains(t, rw.Forward, "not_in_tools")
+
+	out := applyToolNameRewriteToBody(body, rw)
+
+	require.True(t, gjson.ValidBytes(out))
+	require.Equal(t, "not_in_tools", gjson.GetBytes(out, "messages.0.content.0.content.0.tool_name").String())
+}
+
 func TestApplyToolsLastCacheBreakpoint_InjectsDefault(t *testing.T) {
 	body := []byte(`{"tools":[{"name":"a","input_schema":{}},{"name":"b","input_schema":{}}]}`)
 	out := applyToolsLastCacheBreakpoint(body)
