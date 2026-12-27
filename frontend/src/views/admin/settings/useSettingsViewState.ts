@@ -374,6 +374,20 @@ export function useSettingsViewState() {
   const apiKeyAccountCreateDefaultsLoading = ref(true);
   const apiKeyAccountCreateDefaultsSaving = ref(false);
   const apiKeyAccountCreateDefaultsForm = reactive(defaultAPIKeyAccountCreateDefaults());
+  // UInput coerces numeric fields to number, but clearing the native input emits ''.
+  // Expose an optional numeric model while keeping null as the API's explicit empty value.
+  const apiKeyAutoPauseThresholdInput = computed<number | undefined>({
+    get: () => apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold ?? undefined,
+    set: (value) => {
+      apiKeyAccountCreateDefaultsForm.upstream_balance_auto_pause_threshold = typeof value === 'number' ? value : null;
+    },
+  });
+  const apiKeyRateGuardMaxMultiplierInput = computed<number | undefined>({
+    get: () => apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier ?? undefined,
+    set: (value) => {
+      apiKeyAccountCreateDefaultsForm.upstream_rate_guard_max_rate_multiplier = typeof value === 'number' ? value : null;
+    },
+  });
 
   // Upstream billing probe state
   const upstreamBillingProbeLoading = ref(true);
@@ -5557,6 +5571,8 @@ export function useSettingsViewState() {
     apiKeyAccountCreateDefaultsForm,
     apiKeyAccountCreateDefaultsLoading,
     apiKeyAccountCreateDefaultsSaving,
+    apiKeyAutoPauseThresholdInput,
+    apiKeyRateGuardMaxMultiplierInput,
     applyModelWhitelistAutoSyncDefaultsToExisting,
     applyUpstreamBillingProbeDefaultsToExisting,
     markClaudeOAuthSystemPromptBlockCustom,

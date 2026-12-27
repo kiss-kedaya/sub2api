@@ -2073,6 +2073,46 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(applyUpstreamBillingProbeDefaults).toHaveBeenCalledWith({ reset_overrides: true });
   });
 
+  it("edits and clears nullable API-key account creation numeric defaults", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openGatewayTab(wrapper);
+
+    const card = wrapper.get('[data-testid="apikey-account-create-defaults-settings"]');
+    await card.get('[data-testid="apikey-create-default-balance-auto-pause"]').setValue(true);
+    await card.get('[data-testid="apikey-create-default-rate-guard"]').setValue(true);
+    await flushPromises();
+    await card.get('[data-testid="apikey-create-default-rate-guard-mode"]').setValue("custom");
+    await flushPromises();
+
+    const autoPauseThreshold = card.get('[data-testid="apikey-create-default-balance-auto-pause-threshold"]');
+    const maxRateMultiplier = card.get('[data-testid="apikey-create-default-rate-guard-max"]');
+    await autoPauseThreshold.setValue("25.5");
+    await maxRateMultiplier.setValue("1.25");
+    await card.get('[data-testid="apikey-account-create-defaults-save"]').trigger("click");
+    await flushPromises();
+    expect(updateAPIKeyAccountCreateDefaults).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        upstream_balance_auto_pause_enabled: true,
+        upstream_balance_auto_pause_threshold: 25.5,
+        upstream_rate_guard_enabled: true,
+        upstream_rate_guard_mode: "custom",
+        upstream_rate_guard_max_rate_multiplier: 1.25,
+      }),
+    );
+
+    await autoPauseThreshold.setValue("");
+    await maxRateMultiplier.setValue("");
+    await card.get('[data-testid="apikey-account-create-defaults-save"]').trigger("click");
+    await flushPromises();
+    expect(updateAPIKeyAccountCreateDefaults).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        upstream_balance_auto_pause_threshold: null,
+        upstream_rate_guard_max_rate_multiplier: null,
+      }),
+    );
+  });
+
   it("loads and saves configurable Grok cross-client model mapping", async () => {
     getSettings.mockResolvedValueOnce({
       ...baseSettingsResponse,
