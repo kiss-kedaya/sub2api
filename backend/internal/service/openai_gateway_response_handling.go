@@ -836,7 +836,23 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage)
 			}
 			applyAttemptResponseHeaders()
-			if _, err := writePendingString(buildOpenAIResponseFailedSSEForContext(c, responseID, originalModel, bareErrorPayload, failedMessage)); err != nil {
+			// 裸 error 被抑制后由本函数合成 response.failed：合成帧同样代表客户端最终看到
+			// 的错误，命中规则时用自定义文案，但 code/type 仍取上游原值。ops 记录与账号
+			// 状态副作用已在上方用原始 payload 完成。cyber policy 帧与写路径保持一致，
+			// 不套用管理员文案。
+			failedSource := bareErrorPayload
+			synthFallback := failedMessage
+			if account != nil {
+				if hit, _, _ := detectOpenAICyberPolicy(bareErrorPayload); !hit {
+					if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, bareErrorPayload, "error"); ok {
+						synthFallback = message
+						if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(bareErrorPayload, message); changed {
+							failedSource = rewritten
+						}
+					}
+				}
+			}
+			if _, err := writePendingString(buildOpenAIResponseFailedSSEForContext(c, responseID, originalModel, failedSource, synthFallback)); err != nil {
 				handlePendingWriteError(err)
 			} else {
 				stagedSawFailed = true
@@ -1330,6 +1346,10 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
 			}
 			if eventType == "response.failed" || eventType == "error" {
+				// 规则匹配必须用 sanitize 前的 payload：sanitize 会把容量降载码改写为客户端
+				// 可重试码、改写上下文超限 type/code；在改写后匹配会让按错误码配置的规则出现
+				// “流前命中、已提交后不命中”的不一致。
+				ruleMatchPayload := dataBytes
 				if sanitizedData, sanitized := sanitizeOpenAIResponseFailedEventForClientWithRedaction(
 					dataBytes,
 					eventType,
@@ -1339,6 +1359,18 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 					dataBytes = sanitizedData
 					line = prependSSEDataPrefix(sanitizedData)
 					frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
+				}
+				if !cyberHit && account != nil && openAIStreamClientOutputStarted(c, clientOutputStarted) {
+					// 已向客户端输出内容后无法再改 HTTP 状态码；命中错误透传规则时只替换
+					// 终止帧的文案（事件类型/错误码/sequence_number 保持不变），避免把上游
+					// 内部路由与 request_id 直接暴露给客户端。
+					if message, ok := openAIStreamFailedErrorPassthroughMessage(c, account.Platform, ruleMatchPayload, eventType); ok {
+						if rewritten, changed := rewriteOpenAIStreamFailedErrorMessage(dataBytes, message); changed {
+							dataBytes = rewritten
+							line = prependSSEDataPrefix(rewritten)
+							frame = parseTrustedOpenAISSEDataFrame(dataBytes, eventType)
+						}
+					}
 				}
 			}
 			if frame.mayContainUsage() {
