@@ -96,7 +96,8 @@ func TestV0233WaveB2_CleanToolSchemaBackfillsMissingArrayItems(t *testing.T) {
 		"type":  "array",
 		"items": []any{map[string]any{"type": "number"}},
 	}
-	cleaned2 := cleanToolSchema(schema2).(map[string]any)
+	cleaned2, ok := cleanToolSchema(schema2).(map[string]any)
+	require.True(t, ok)
 	items2, ok := cleaned2["items"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "STRING", items2["type"])
@@ -106,7 +107,8 @@ func TestV0233WaveB2_CleanToolSchemaBackfillsMissingArrayItems(t *testing.T) {
 		"type":  "array",
 		"items": map[string]any{},
 	}
-	cleaned3 := cleanToolSchema(schema3).(map[string]any)
+	cleaned3, ok := cleanToolSchema(schema3).(map[string]any)
+	require.True(t, ok)
 	items3, ok := cleaned3["items"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "STRING", items3["type"])
@@ -116,7 +118,8 @@ func TestV0233WaveB2_CleanToolSchemaBackfillsMissingArrayItems(t *testing.T) {
 		"type":  "array",
 		"items": map[string]any{"type": "integer"},
 	}
-	cleaned4 := cleanToolSchema(schema4).(map[string]any)
+	cleaned4, ok := cleanToolSchema(schema4).(map[string]any)
+	require.True(t, ok)
 	items4, ok := cleaned4["items"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "INTEGER", items4["type"])
@@ -129,7 +132,8 @@ func TestV0233WaveB2_CleanToolSchemaBackfillsMissingArrayItems(t *testing.T) {
 		},
 		"required": []any{"prefixItems"},
 	}
-	cleaned5 := cleanToolSchema(schema5).(map[string]any)
+	cleaned5, ok := cleanToolSchema(schema5).(map[string]any)
+	require.True(t, ok)
 	props5, ok := cleaned5["properties"].(map[string]any)
 	require.True(t, ok)
 	propPI, ok := props5["prefixItems"].(map[string]any)
