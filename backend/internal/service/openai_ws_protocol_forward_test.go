@@ -2021,9 +2021,10 @@ func TestOpenAIGatewayService_Forward_WSV2TwoStageMultiItemInvalidEncryptedConte
 	require.False(t, gjson.GetBytes(requests[2], `input.#(id=="rs_ws_2").encrypted_content`).Exists())
 	require.Equal(t, "hello", gjson.GetBytes(requests[2], `input.#(type=="input_text").text`).String())
 
-	// Lineage poisoned BOTH WS_CMP_1 and WS_RS_2 hashes.
+	// Lineage poisoned BOTH WS_CMP_1 and WS_RS_2 hashes for this account only.
 	sessHash := svc.GenerateSessionHash(c, body)
-	digests := svc.openaiWSStateStore.GetSessionInvalidEncryptedContentDigests(0, sessHash)
+	digests := svc.invalidEncryptedContentDigestsForAccount(0, sessHash, 0, account.ID)
 	require.Contains(t, digests, openAIEncryptedContentDigest("WS_CMP_1"))
 	require.Contains(t, digests, openAIEncryptedContentDigest("WS_RS_2"))
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(0, sessHash, 0, 999))
 }

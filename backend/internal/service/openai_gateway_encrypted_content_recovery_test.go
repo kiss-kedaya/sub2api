@@ -345,11 +345,12 @@ func TestOpenAIGatewayService_Forward_TwoStageMultiItemInvalidEncryptedContentRe
 		require.False(t, gjson.GetBytes(upstream.bodies[2], `input.#(id=="rs_bad_2").encrypted_content`).Exists())
 		require.Equal(t, "hello", gjson.GetBytes(upstream.bodies[2], `input.#(type=="message").content.0.text`).String())
 
-		// Session lineage must have poisoned BOTH BAD_CMP_1 and BAD_RS_2 hashes.
+		// Session lineage must have poisoned BOTH BAD_CMP_1 and BAD_RS_2 hashes for this account only.
 		sessHash := svc.GenerateSessionHash(c, []byte(multiBody))
-		digests := svc.openaiWSStateStore.GetSessionInvalidEncryptedContentDigests(0, sessHash)
+		digests := svc.invalidEncryptedContentDigestsForAccount(0, sessHash, 0, 24)
 		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_CMP_1"))
 		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_RS_2"))
+		require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(0, sessHash, 0, 999))
 	})
 
 	t.Run("Passthrough targeted strip then full-strip fallback poisons all remaining hashes", func(t *testing.T) {
@@ -388,9 +389,10 @@ func TestOpenAIGatewayService_Forward_TwoStageMultiItemInvalidEncryptedContentRe
 		require.Equal(t, "hello", gjson.GetBytes(upstream.bodies[2], `input.#(type=="message").content.0.text`).String())
 
 		sessHash := svc.GenerateSessionHash(c, []byte(multiBody))
-		digests := svc.openaiWSStateStore.GetSessionInvalidEncryptedContentDigests(0, sessHash)
+		digests := svc.invalidEncryptedContentDigestsForAccount(0, sessHash, 0, ptAcc.ID)
 		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_CMP_1"))
 		require.Contains(t, digests, openAIEncryptedContentDigest("BAD_RS_2"))
+		require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(0, sessHash, 0, 999))
 	})
 }
 
