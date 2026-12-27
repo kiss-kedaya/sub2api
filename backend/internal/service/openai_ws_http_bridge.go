@@ -1058,6 +1058,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if (eventType == "response.completed" || eventType == "response.done") && !failedTerminal {
 			nonBillableUpstreamError = false
 		}
+		if (eventType == "response.completed" || eventType == "response.done") && !failedTerminal {
+			invalidEncryptedTracker.clearPending()
+		}
 		if officialOpenAIResponses && bareErrorPending && (eventType == "response.completed" || eventType == "response.done") && !failedTerminal {
 			// Some upstreams emit a recoverable bare error before the authoritative
 			// successful terminal. Do not replace that terminal with a synthetic
@@ -1065,12 +1068,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			bareErrorPending = false
 			bareErrorPayload = nil
 			bareErrorMessage = ""
-			invalidEncryptedTracker.clearPending()
 		}
 		suppressClientMessage := officialOpenAIResponses && bareErrorPending && eventType != "response.failed" && !failedTerminal
 		grokModerationRefusal := false
 		if failedTerminal {
-			if eventType != "response.failed" && !invalidEncryptedTracker.markedTargeted {
+			if eventType != "response.failed" && !invalidEncryptedTracker.pendingTargeted {
 				failedCode, failedType, failedMsg := parseOpenAIWSResponseFailedErrorFields(upstreamMessage)
 				if reason, _ := classifyOpenAIWSErrorEventFromRaw(failedCode, failedType, failedMsg); reason == openAIWSFallbackReasonInvalidEncryptedContent {
 					invalidEncryptedTracker.record(failedMsg)
@@ -1105,7 +1107,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 				if reason, _ := classifyOpenAIWSErrorEventFromRaw(errCodeRaw, errTypeRaw, errMessage); reason == openAIWSFallbackReasonInvalidEncryptedContent {
 					invalidEncryptedTracker.record(errMessage)
 				}
-			} else if eventType == "response.failed" && !invalidEncryptedTracker.markedTargeted {
+			} else if eventType == "response.failed" && !invalidEncryptedTracker.pendingTargeted {
 				failedCode, failedType, failedMsg := parseOpenAIWSResponseFailedErrorFields(upstreamMessage)
 				if reason, _ := classifyOpenAIWSErrorEventFromRaw(failedCode, failedType, failedMsg); reason == openAIWSFallbackReasonInvalidEncryptedContent {
 					invalidEncryptedTracker.record(failedMsg)

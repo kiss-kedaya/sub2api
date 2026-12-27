@@ -1248,6 +1248,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				nonBillableUpstreamError = !cyberHit
 			} else if eventType == "response.completed" || eventType == "response.done" {
 				nonBillableUpstreamError = false
+				invalidEncryptedTracker.clearPending()
 			}
 			if eventType == "error" {
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)
@@ -1342,7 +1343,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					lease.MarkBroken()
 					return nil, s.newOpenAIWSRateLimitFailoverError(account, lease.HandshakeHeaders(), upstreamMessage, errMsgRaw)
 				}
-			} else if (eventType == "response.failed" || failedTerminal) && !invalidEncryptedTracker.markedTargeted {
+			} else if (eventType == "response.failed" || failedTerminal) && !invalidEncryptedTracker.pendingTargeted {
 				failedCode, failedType, failedMsg := parseOpenAIWSResponseFailedErrorFields(upstreamMessage)
 				if reason, _ := classifyOpenAIWSErrorEventFromRaw(failedCode, failedType, failedMsg); reason == openAIWSFallbackReasonInvalidEncryptedContent {
 					invalidEncryptedTracker.record(failedMsg)

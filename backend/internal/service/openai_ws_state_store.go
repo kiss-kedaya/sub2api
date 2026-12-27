@@ -653,7 +653,7 @@ func (s *defaultOpenAIWSStateStore) MarkSessionInvalidEncryptedContent(groupID i
 	ensureBindingCapacity(s.sessionInvalidEncrypted, key, openAIWSStateStoreMaxEntriesPerMap)
 	binding, ok := s.sessionInvalidEncrypted[key]
 	if !ok || now.After(binding.expiresAt) || binding.digests == nil {
-		binding = openAIWSInvalidEncryptedBinding{digests: make(map[string]time.Time, len(validDigests))}
+		binding = openAIWSInvalidEncryptedBinding{digests: make(map[string]time.Time, min(len(validDigests), openAIWSInvalidEncryptedDigestsPerSession))}
 		prunedExpired = true
 	}
 	for _, digest := range validDigests {

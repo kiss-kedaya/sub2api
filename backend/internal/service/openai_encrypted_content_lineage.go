@@ -36,14 +36,8 @@ var openAIInvalidEncryptedItemIDPattern = regexp.MustCompile(`(?i)\bfor\s+item(?
 
 func extractOpenAIInvalidEncryptedItemIDs(errMessage string) []string {
 	matches := openAIInvalidEncryptedItemIDPattern.FindAllStringSubmatch(errMessage, -1)
-	if len(matches) == 0 {
-		if id := extractOpenAIInvalidEncryptedItemID(errMessage); id != "" {
-			return []string{id}
-		}
-		return nil
-	}
-	ids := make([]string, 0, len(matches))
-	seen := make(map[string]struct{}, len(matches))
+	ids := make([]string, 0, len(matches)+1)
+	seen := make(map[string]struct{}, len(matches)+1)
 	for _, match := range matches {
 		id := match[1]
 		if _, dup := seen[id]; dup {
@@ -52,18 +46,29 @@ func extractOpenAIInvalidEncryptedItemIDs(errMessage string) []string {
 		seen[id] = struct{}{}
 		ids = append(ids, id)
 	}
+	if id := extractOpenAIInvalidEncryptedItemID(errMessage); id != "" {
+		if _, dup := seen[id]; !dup {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
 	return ids
 }
 
-func openAIWSSessionInvalidEncryptedLineageKey(sessionHash string, accountID int64) string {
+func openAIWSSessionInvalidEncryptedLineageKey(apiKeyID, accountID int64, sessionHash string) string {
 	sessionHash = strings.TrimSpace(sessionHash)
 	if sessionHash == "" {
 		return ""
 	}
-	if accountID > 0 {
-		return fmt.Sprintf("sess:%d:%s", accountID, sessionHash)
+	if apiKeyID < 0 {
+		apiKeyID = 0
 	}
-	return sessionHash
+	if accountID < 0 {
+		accountID = 0
+	}
+	return fmt.Sprintf("sess:%d:%d:%s", apiKeyID, accountID, sessionHash)
 }
 
 func openAIWSAccountInvalidEncryptedLineageKey(apiKeyID, accountID int64) string {
@@ -77,9 +82,13 @@ func parseOpenAIWSResponseFailedErrorFields(raw []byte) (code, errType, message 
 	if len(raw) == 0 {
 		return "", "", ""
 	}
-	errObj := gjson.Get(openAIWSPayloadStringView(raw), "response.error")
+	view := openAIWSPayloadStringView(raw)
+	errObj := gjson.Get(view, "response.error")
 	if !errObj.Exists() || !errObj.IsObject() {
-		return "", "", ""
+		errObj = gjson.Get(view, "error")
+		if !errObj.Exists() || !errObj.IsObject() {
+			return "", "", ""
+		}
 	}
 	return strings.TrimSpace(errObj.Get("code").String()),
 		strings.TrimSpace(errObj.Get("type").String()),
@@ -194,12 +203,16 @@ func collectOpenAIEncryptedContentDigestsForErrorRaw(payload []byte, errMessage 
 	var matchedDigests []string
 	seenAll := make(map[string]struct{})
 	seenMatched := make(map[string]struct{})
-	hasEncryptedContentPart := false
+	hasAmbiguousEncryptedContent := false
 	appendItem := func(item gjson.Result) {
-		if !hasEncryptedContentPart && openAIItemHasEncryptedContentPart(item) {
-			hasEncryptedContentPart = true
+		if !hasAmbiguousEncryptedContent && openAIItemHasEncryptedContentPart(item) {
+			hasAmbiguousEncryptedContent = true
 		}
 		if !openAIEncryptedLineageItemType(item.Get("type").String()) {
+			encrypted := item.Get("encrypted_content")
+			if encrypted.Type == gjson.String && encrypted.String() != "" {
+				hasAmbiguousEncryptedContent = true
+			}
 			return
 		}
 		encrypted := item.Get("encrypted_content")
@@ -235,7 +248,7 @@ func collectOpenAIEncryptedContentDigestsForErrorRaw(payload []byte, errMessage 
 		return nil, false
 	}
 	hasPreviousResponseID := strings.TrimSpace(gjson.Get(raw, "previous_response_id").String()) != ""
-	unambiguousSingle := len(allDigests) == 1 && len(targetItemIDs) == 0 && !hasPreviousResponseID && !hasEncryptedContentPart
+	unambiguousSingle := len(allDigests) == 1 && len(targetItemIDs) == 0 && !hasPreviousResponseID && !hasAmbiguousEncryptedContent
 	return allDigests, unambiguousSingle
 }
 
@@ -490,7 +503,7 @@ func (s *OpenAIGatewayService) markOpenAIWSInvalidEncryptedContentLineageForAcco
 			return
 		}
 	}
-	if sessKey := openAIWSSessionInvalidEncryptedLineageKey(sessionHash, accountID); sessKey != "" {
+	if sessKey := openAIWSSessionInvalidEncryptedLineageKey(apiKeyID, accountID, sessionHash); sessKey != "" {
 		stateStore.MarkSessionInvalidEncryptedContent(groupID, sessKey, digests, ttl)
 	}
 }
@@ -511,7 +524,7 @@ func (s *OpenAIGatewayService) invalidEncryptedContentDigestsForAccount(
 		return nil
 	}
 	var sessionDigests map[string]struct{}
-	if sessKey := openAIWSSessionInvalidEncryptedLineageKey(sessionHash, accountID); sessKey != "" {
+	if sessKey := openAIWSSessionInvalidEncryptedLineageKey(apiKeyID, accountID, sessionHash); sessKey != "" {
 		sessionDigests = stateStore.GetSessionInvalidEncryptedContentDigests(groupID, sessKey)
 	}
 	var accountDigests map[string]struct{}
@@ -542,23 +555,24 @@ func (s *OpenAIGatewayService) openAIWSLineageSessionHashFromContext(c *gin.Cont
 }
 
 // openAIWSInvalidEncryptedTurnTracker 跟踪单轮响应流里的 invalid_encrypted_content 报错。
-// 命中具体条目时直接写入账号级 lineage；泛化报错先暂存，若后续 response.failed 点出具体条目
-// 则只记该条目，否则在 turn 结束时通过 flush 回退写入会话级记录，避免把同请求里的其他正常密文写入会话级记录。
+// 无论是点名具体条目、单密文推断还是泛化报错，均先暂存待终态确认后再在 flush 时落盘：
+// 若同轮后续正常完成（response.completed/response.done 且非失败终态），clearPending
+// 会清空暂存避免误污染；若同轮出现精准条目则升级覆盖此前的泛化暂存。
 type openAIWSInvalidEncryptedTurnTracker struct {
-	svc               *OpenAIGatewayService
-	groupID           int64
-	sessionHash       string
-	apiKeyID          int64
-	accountID         int64
-	turn              int
-	logKey            string
-	payload           []byte
-	pendingUntargeted []string
-	markedTargeted    bool
+	svc             *OpenAIGatewayService
+	groupID         int64
+	sessionHash     string
+	apiKeyID        int64
+	accountID       int64
+	turn            int
+	logKey          string
+	payload         []byte
+	pendingDigests  []string
+	pendingTargeted bool
 }
 
 func (t *openAIWSInvalidEncryptedTurnTracker) record(errMsg string) {
-	if t == nil || t.markedTargeted {
+	if t == nil || t.pendingTargeted {
 		return
 	}
 	digests, targeted := collectOpenAIEncryptedContentDigestsForErrorRaw(t.payload, errMsg)
@@ -566,31 +580,32 @@ func (t *openAIWSInvalidEncryptedTurnTracker) record(errMsg string) {
 		return
 	}
 	if targeted {
-		t.svc.markOpenAIWSInvalidEncryptedContentLineageForAccount(
-			t.groupID, t.sessionHash, t.apiKeyID, t.accountID, digests, true,
-		)
-		t.markedTargeted = true
-		t.pendingUntargeted = nil
-		logOpenAIWSModeInfo("%s account_id=%d turn=%d digests=%d targeted=true", t.logKey, t.accountID, t.turn, len(digests))
-	} else if len(t.pendingUntargeted) == 0 {
-		t.pendingUntargeted = digests
+		t.pendingDigests = digests
+		t.pendingTargeted = true
+	} else if len(t.pendingDigests) == 0 {
+		t.pendingDigests = digests
 	}
 }
 
 func (t *openAIWSInvalidEncryptedTurnTracker) clearPending() {
 	if t != nil {
-		t.pendingUntargeted = nil
+		t.pendingDigests = nil
+		t.pendingTargeted = false
 	}
 }
 
 func (t *openAIWSInvalidEncryptedTurnTracker) flush() {
-	if t == nil || t.markedTargeted || len(t.pendingUntargeted) == 0 {
+	if t == nil || len(t.pendingDigests) == 0 {
 		return
 	}
+	digests := t.pendingDigests
+	targeted := t.pendingTargeted
+	t.pendingDigests = nil
+	t.pendingTargeted = false
 	t.svc.markOpenAIWSInvalidEncryptedContentLineageForAccount(
-		t.groupID, t.sessionHash, t.apiKeyID, t.accountID, t.pendingUntargeted, false,
+		t.groupID, t.sessionHash, t.apiKeyID, t.accountID, digests, targeted,
 	)
-	logOpenAIWSModeInfo("%s account_id=%d turn=%d digests=%d targeted=false", t.logKey, t.accountID, t.turn, len(t.pendingUntargeted))
+	logOpenAIWSModeInfo("%s account_id=%d turn=%d digests=%d targeted=%v", t.logKey, t.accountID, t.turn, len(digests), targeted)
 }
 
 // markOpenAIWSInvalidEncryptedContentLineageFromPayload 在上游以

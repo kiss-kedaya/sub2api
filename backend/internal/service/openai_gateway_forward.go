@@ -1063,6 +1063,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			delete(wsReqBody, "previous_response_id")
 			wsPrevResponseRecoveryTried = true
 			wsRetryBodyDirty = true
+			if updatedBody, marshalErr := marshalOpenAIUpstreamJSON(wsReqBody); marshalErr == nil {
+				lineageAttemptBody = updatedBody
+			}
 			logOpenAIWSModeInfo(
 				"reconnect_prev_response_recovery account_id=%d attempt=%d action=drop_previous_response_id retry=1 previous_response_id=%s previous_response_id_kind=%s",
 				account.ID,
@@ -1119,6 +1122,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 			} else {
 				wsInvalidEncryptedFullRetried = true
+				lineageAttemptBody = nil
 			}
 			previousResponseID := openAIWSPayloadString(wsReqBody, "previous_response_id")
 			hasFunctionCallOutput := HasFunctionCallOutput(wsReqBody)
@@ -1528,6 +1532,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 							lineageAttemptBody = body
 						} else {
 							httpInvalidEncryptedFullRetried = true
+							lineageAttemptBody = nil
 						}
 						rejectedFieldRetryState.remember(body)
 						logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Retrying non-WSv2 request after invalid_encrypted_content (account: %s, targeted: %v)", account.Name, usedTargetedStrip)

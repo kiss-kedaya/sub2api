@@ -437,10 +437,46 @@ func TestOpenAIInvalidEncryptedContentAccountLineageIsolation(t *testing.T) {
 	require.Contains(t, sameThread, badDigest)
 	require.Contains(t, sameThread, ambiguousDigest)
 
-	// 不同账号、不同 API Key、不同分组以及 apiKeyID=0 均隔离。
+	// 不同账号、不同 API Key（含同 scope-a 的不同租户）、不同分组以及 apiKeyID=0 均隔离。
 	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-a", 21, 502))
 	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-b", 21, 502))
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-a", 22, 501))
 	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-b", 22, 501))
 	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(10, "scope-b", 21, 501))
 	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-b", 0, 501))
+	require.Empty(t, svc.invalidEncryptedContentDigestsForAccount(9, "scope-a", 0, 501))
+}
+
+func TestCollectOpenAIEncryptedContentDigests_ReviewEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Preposition after "for item" must not hide a real cmp_* / rs_* item ID later in the message.
+	payload := []byte(`{"input":[
+		{"id":"cmp_123","type":"compaction","encrypted_content":"enc-bad"},
+		{"id":"rs_keep","type":"reasoning","encrypted_content":"enc-keep"}
+	]}`)
+	digests, targeted := collectOpenAIEncryptedContentDigestsForErrorRaw(
+		payload,
+		"The encrypted content for item at index 0 (cmp_123) could not be verified.",
+	)
+	require.True(t, targeted)
+	require.Equal(t, []string{openAIEncryptedContentDigest("enc-bad")}, digests)
+
+	// Non-lineage item carrying top-level encrypted_content blocks unambiguousSingle cross-thread promotion.
+	ambiguousPayload := []byte(`{"input":[
+		{"id":"rs_1","type":"reasoning","encrypted_content":"enc-r1"},
+		{"id":"msg_1","type":"message","encrypted_content":"enc-non-lineage"}
+	]}`)
+	digests, targeted = collectOpenAIEncryptedContentDigestsForErrorRaw(
+		ambiguousPayload,
+		"The encrypted content could not be verified.",
+	)
+	require.False(t, targeted)
+	require.Equal(t, []string{openAIEncryptedContentDigest("enc-r1")}, digests)
+
+	// parseOpenAIWSResponseFailedErrorFields falls back to top-level error object on failed response.done.
+	code, errType, msg := parseOpenAIWSResponseFailedErrorFields([]byte(`{"type":"response.done","error":{"code":"invalid_encrypted_content","type":"invalid_request_error","message":"The encrypted content for item cmp_123 could not be verified."}}`))
+	require.Equal(t, "invalid_encrypted_content", code)
+	require.Equal(t, "invalid_request_error", errType)
+	require.Contains(t, msg, "cmp_123")
 }

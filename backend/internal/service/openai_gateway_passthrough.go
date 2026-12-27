@@ -343,6 +343,10 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 ) (*OpenAIForwardResult, error) {
 	// 记录客户端自己声明的函数工具名，供内置检索按次计费排除同名客户端函数调用。
 	rememberOpenAINativeSearchSkipFunctionTools(c, body)
+	// 在 client_metadata / prompt_cache_key 被账号 namespace 与指纹收敛改写前提取
+	// 稳定的原始会话作用域，保持与 Forward / WS 入口一致且避免收敛指纹导致跨会话串扰。
+	lineageAPIKeyID := getAPIKeyIDFromContext(c)
+	preRewriteExecutionScope, _ := resolveOpenAIWSExecutionScope(c, body, lineageAPIKeyID)
 	requestedModel := reqModel
 	upstreamPassthroughModel := ""
 	if isOpenAIResponsesCompactPath(c) && !account.IsCopilotSDKEnabled() {
@@ -581,8 +585,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	compactModelFallbackRetried := false
 	invalidEncryptedRecoveryStage := openAIInvalidEncryptedRecoveryNone
 	lineageGroupID := getOpenAIGroupIDFromContext(c)
-	lineageAPIKeyID := getAPIKeyIDFromContext(c)
-	lineageSessionHash := ""
+	lineageSessionHash := preRewriteExecutionScope
 	lineageEntryBody := body
 	lineageAttemptBody := body
 	resolveLineageSessionHash := func() string {
@@ -595,6 +598,15 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		}
 		lineageSessionHash = s.GenerateSessionHash(c, lineageEntryBody)
 		return lineageSessionHash
+	}
+	if stateStore := s.getOpenAIWSStateStore(); stateStore != nil && stateStore.HasAnySessionInvalidEncryptedContent() {
+		if invalidDigests := s.invalidEncryptedContentDigestsForAccount(lineageGroupID, resolveLineageSessionHash(), lineageAPIKeyID, account.ID); len(invalidDigests) > 0 {
+			if strippedBody, strippedCount, stripErr := stripOpenAIInvalidEncryptedContentRaw(body, invalidDigests); stripErr == nil && strippedCount > 0 {
+				body = strippedBody
+				lineageAttemptBody = strippedBody
+				logger.LegacyPrintf("service.openai_gateway", "[OpenAI] Pre-stripped %d known invalid encrypted content item(s) on passthrough (account: %s)", strippedCount, account.Name)
+			}
+		}
 	}
 	responsesLiteParallelToolCallsRetryTried := false
 	rejectedFieldRetryState := openAIResponsesRejectedFieldRetryStateForRequest(c, body)
@@ -830,6 +842,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 						body = sanitized
 						if nextStage == openAIInvalidEncryptedRecoveryTargeted {
 							lineageAttemptBody = sanitized
+						} else {
+							lineageAttemptBody = nil
 						}
 						rejectedFieldRetryState.remember(body)
 						if nextStage == openAIInvalidEncryptedRecoveryTargeted {
