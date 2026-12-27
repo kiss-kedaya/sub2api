@@ -1532,13 +1532,15 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 	}
 	SetActualOpenAIUpstreamEndpoint(c, "/v1beta/models")
 
-	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
-	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s.
-	body = ensureGeminiFunctionCallThoughtSignatures(body)
-
 	mappedModel := originalModel
 	if account.Type == AccountTypeAPIKey || account.Type == AccountTypeServiceAccount {
 		mappedModel = account.GetMappedModel(originalModel)
+	}
+	// Some Gemini upstreams validate tool call parts strictly; ensure any `functionCall` part includes a
+	// `thoughtSignature` to avoid frequent INVALID_ARGUMENT 400s. Skip Claude models, which reject
+	// Gemini's dummy thoughtSignature.
+	if !isClaudeModel(mappedModel) {
+		body = ensureGeminiFunctionCallThoughtSignatures(body)
 	}
 	if action != "countTokens" {
 		body = applyOutboundMaxOutputTokensCap(ctx, c, s.settingServiceForOutboundCap(), nil, account, body, incompleteProtocolGemini, mappedModel, originalModel)
@@ -5740,7 +5742,7 @@ func cleanToolSchema(schema any) any {
 				key == "$defs" || key == "definitions" ||
 				key == "additionalProperties" || key == "patternProperties" || key == "minLength" ||
 				key == "maxLength" || key == "minItems" || key == "maxItems" || key == "exclusiveMinimum" ||
-				key == "deprecated" {
+				key == "prefixItems" || key == "deprecated" {
 				continue
 			}
 			// 递归清理嵌套对象
@@ -5773,6 +5775,13 @@ func cleanToolSchema(schema any) any {
 				if existing, exists := cleaned["minimum"]; !exists || schemaNumberLess(existing, minimum) {
 					cleaned["minimum"] = minimum
 				}
+			}
+		}
+		// Gemini 要求 type=ARRAY 的 schema 必须带对象形式的非空 items。
+		// prefixItems 被清理后，或 items 为数组/空对象/缺失时补齐默认 items，避免上游报 items: missing field。
+		if cleaned["type"] == "ARRAY" {
+			if items, ok := cleaned["items"].(map[string]any); !ok || len(items) == 0 {
+				cleaned["items"] = map[string]any{"type": "STRING"}
 			}
 		}
 		return cleaned

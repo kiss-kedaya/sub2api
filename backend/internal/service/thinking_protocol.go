@@ -1,6 +1,13 @@
 package service
 
-import "strings"
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/tidwall/gjson"
+)
 
 // ThinkingProtocol 描述上游对 thinking block 的处理契约。
 // 不同上游对历史 thinking block 的语义要求是相反的：
@@ -125,4 +132,55 @@ func ShouldRectifyThinkingSignatureError(modelID string) bool {
 // 一律返回原 body 不变形——避免在不熟悉的上游上做出可能破坏契约的猜测。
 func ShouldApplyRetryFilters(modelID string) bool {
 	return ResolveThinkingProtocol(modelID) == ThinkingProtocolAnthropicStrict
+}
+
+// rejectsVisibleHistoryReasoning 判断上游是否会因历史推理以可见正文出现而拒答。
+// Claude 会以 reasoning_extraction 拒答，转发 Chat / 旧式 Responses 历史消息前应剥离。
+func rejectsVisibleHistoryReasoning(model string) bool {
+	return ResolveThinkingProtocol(model) == ThinkingProtocolAnthropicStrict || isClaudeModel(model)
+}
+
+// dropChatHistoryReasoning 清除 Chat Completions 历史消息里的推理内容（就地修改）。
+func dropChatHistoryReasoning(messages []apicompat.ChatMessage) {
+	for i := range messages {
+		messages[i].ReasoningContent = ""
+		messages[i].Reasoning = ""
+		if messages[i].Role == "assistant" {
+			messages[i].Content = dropChatReasoningContentParts(messages[i].Content)
+		}
+	}
+}
+
+// dropChatReasoningContentParts 删除 Chat Completions assistant 消息 content 数组里
+// type 为 thinking/reasoning 的部分；字符串形态的 content 原样返回。
+func dropChatReasoningContentParts(content json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(content)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return content
+	}
+	var parts []json.RawMessage
+	if err := json.Unmarshal(trimmed, &parts); err != nil {
+		return content
+	}
+	filtered := make([]json.RawMessage, 0, len(parts))
+	removed := false
+	for _, part := range parts {
+		switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(part, "type").String())) {
+		case "thinking", "reasoning", "redacted_thinking":
+			removed = true
+			continue
+		}
+		filtered = append(filtered, part)
+	}
+	if !removed {
+		return content
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	out, err := json.Marshal(filtered)
+	if err != nil {
+		return content
+	}
+	return out
 }

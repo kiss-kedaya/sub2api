@@ -50,6 +50,12 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	// 2. Model mapping（提前解析，使 CC→Responses→Anthropic 默认 max_tokens 对映射后的 Kimi/MiniMax 模型也生效）
 	mappedModel := resolveAnthropicBridgeMappedModel(account, originalModel)
 
+	// Claude refuses (reasoning_extraction) when earlier turns show reasoning as
+	// visible text, so strip history reasoning before chaining to Anthropic.
+	if rejectsVisibleHistoryReasoning(mappedModel) {
+		dropChatHistoryReasoning(ccReq.Messages)
+	}
+
 	// 3. Convert CC → Responses → Anthropic (chained conversion)
 	anthropicReq, err := apicompat.ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &apicompat.ChatCompletionsToResponsesOptions{
 		TargetModel: mappedModel,
