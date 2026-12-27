@@ -1319,3 +1319,55 @@ func TestColdTreasuryRotationRecentReplayOutflowNoWalletLock(t *testing.T) {
 
 	require.NoError(t, mock.ExpectationsWereMet())
 }
+
+func TestProbeForwarderChainStatusV3AndTwoRetiredHubs(t *testing.T) {
+	hubV3 := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	implV3 := common.HexToAddress("0x3030303030303030303030303030303030303030")
+	treasury := common.HexToAddress("0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+	op := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	initHashV3 := crypto.Keccak256Hash([]byte("kedaya-receiver-v3"))
+
+	c := &stubChainCaller{
+		code:            "0x6080604052",
+		treasury:        treasury,
+		factory:         hubV3,
+		operator:        op,
+		operatorAllowed: true,
+		initHash:        initHashV3,
+		hubVersion:      3,
+		implementation:  implV3,
+		governanceDelay: 172800,
+	}
+
+	st := probeForwarderChainStatus(t.Context(), ChainBSC, hubV3, c, treasury, initHashV3, op, true, true)
+	require.Equal(t, ForwarderChainStateVerified, st.Status)
+	require.True(t, st.Verified)
+	require.Equal(t, 3, st.HubVersion)
+	require.Equal(t, strings.ToLower(implV3.Hex()), st.Implementation)
+	require.NotNil(t, st.GovernanceDelaySeconds)
+	require.Equal(t, uint64(172800), *st.GovernanceDelaySeconds)
+	require.Empty(t, st.TimelockWarning)
+
+	// Verify env pin resolution preserves 2 retired hubs (V1 + V2) alongside active V3 without collision.
+	hubV1 := common.HexToAddress("0x1111111111111111111111111111111111111111")
+	hubV2 := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	initV1 := crypto.Keccak256Hash([]byte("kedaya-receiver-v1"))
+	initV2 := crypto.Keccak256Hash([]byte("kedaya-receiver-v2"))
+	t.Setenv(EnvForwarderPinTreasury, treasury.Hex())
+	t.Setenv(EnvForwarderPinHub, hubV3.Hex())
+	t.Setenv(EnvForwarderPinInitCodeHash, initHashV3.Hex())
+	t.Setenv(EnvForwarderPinRetiredHubs,
+		`[{"treasury":"`+treasury.Hex()+`","init_code_hash":"`+initV1.Hex()+`","hub_addresses":{"bsc":"`+hubV1.Hex()+`"}},`+
+			`{"treasury":"`+treasury.Hex()+`","init_code_hash":"`+initV2.Hex()+`","hub_addresses":{"bsc":"`+hubV2.Hex()+`"}}]`)
+	cfg, err := NormalizeConfig(CryptoConfig{
+		Enabled: true,
+		Chains:  []string{ChainBSC},
+		EVMForwarder: &EVMForwarderConfig{
+			Enabled: true,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, cfg.EVMForwarder.RetiredHubs, 2)
+	require.Equal(t, strings.ToLower(hubV1.Hex()), cfg.EVMForwarder.RetiredHubs[0].HubAddresses[ChainBSC])
+	require.Equal(t, strings.ToLower(hubV2.Hex()), cfg.EVMForwarder.RetiredHubs[1].HubAddresses[ChainBSC])
+}

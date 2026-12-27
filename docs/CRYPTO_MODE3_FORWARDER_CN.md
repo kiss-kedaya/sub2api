@@ -2,13 +2,14 @@
 
 > [English Version](CRYPTO_MODE3_FORWARDER.md) | [合约源码与 ABI 参考](../contracts/evm-forwarder/README.md) | [支付系统总览](PAYMENT_CN.md)
 
-模式 3（`create2_forwarder`）是 Sub2API 面向 EVM 链提供的**可选**链上充值与归集架构（默认关闭）。它用确定性部署的无私钥极简转发合约替代传统每用户 EOA 私钥地址，实现 **7×24 全自动归集**，同时提供 **v1 不可变极简版**（`immutable TREASURY` 字节码永久锁死）与 **v2 UUPS 可升级 + 48 小时时间锁版**（用户充值地址跨逻辑升级与冷钱包轮换**永久不变**）——**即使生产服务器、PostgreSQL 数据库和 Operator 热钱包同时被攻破，攻击者也偷不走一分钱**。
+模式 3（`create2_forwarder`）是 Sub2API 面向 EVM 链提供的**可选**链上充值与归集架构（默认关闭）。它用确定性部署的无私钥极简转发合约替代传统每用户 EOA 私钥地址，实现 **7×24 全自动归集**，提供 **v1 不可变极简版**、**v2 UUPS 可升级 + 48 小时时间锁版**，以及最新的 **v3「阅后即焚」EIP-6780 + UUPS 时间锁版**（每次归集同笔交易 `CREATE2 + SELFDESTRUCT`，用户充值地址归集前后**永久保持 `code=0x, nonce=0` 纯 EOA 外观**，彻底消除币安/OKX/主流钱包「合约地址高风险」弹窗，且跨未来逻辑升级与冷钱包轮换地址永久不变）——**即使生产服务器、PostgreSQL 数据库和 Operator 热钱包同时被攻破，攻击者也偷不走一分钱**。
 
 ---
 
 ## 目录
 
 - [三种链上充值模式一句话对比](#三种链上充值模式一句话对比)
+- [Mode 3 v3（阅后即焚 EIP-6780 + UUPS 时间锁，最新推荐）](#mode-3-v3阅后即焚-eip-6780--uups-时间锁最新推荐)
 - [Mode 3 v2（UUPS 可升级 + 用户地址永久不变）](#mode-3-v2uups-可升级--用户地址永久不变)
   - [v1 不可变版 vs v2 UUPS 时间锁版对比](#v1-不可变版-vs-v2-uups-时间锁版对比)
   - [为什么 `KedayaDepositReceiverV2` 零构造参数能让用户地址永久不变](#为什么-kedayadepositreceiverv2-零构造参数能让用户地址永久不变)
@@ -41,6 +42,52 @@
 
 - **Solana 保持原路径**：模式 3 仅作用于 EVM 链（主力四链 `bsc` / `ethereum` / `polygon` / `plasma`，合约与后端同时兼容可选 L2 `arbitrum` / `base` / `xlayer`）。Solana 继续沿用原有 Vault / 多签路径，不受模式 3 开关影响。
 - **旧 Mode 1 / v1 地址永久留存**：开启模式 3（或从 v1 升级到 v2）不会删除或停用任何历史地址。即便开启 `auto_rotate_legacy` 把老用户切换为新地址，旧 Mode 1 HD EOA 与旧 Mode 3 v1 转发地址都会以 `legacy`（旧址留存）状态永久保留在扫链与归集清单中，用户继续向旧地址转账仍会自动入账、不丢币。
+
+---
+
+## Mode 3 v3（阅后即焚 EIP-6780 + UUPS 时间锁，最新推荐）
+
+v3 在完整继承 v2「无私钥、零 `delegatecall`、UUPS 可升级、48 小时时间锁、`onlyOwnerOrTreasury` 紧急取消、用户充值地址跨升级/换金库永久不变」全部能力的基础上，引入 **EIP-6780 同交易 `CREATE2 + SELFDESTRUCT` 阅后即焚子合约（`KedayaDepositReceiverV3`）+ `KedayaDepositHubV3`（`hubVersion() == 3`）**，彻底解决 v1/v2 首次归集后地址留存合约字节码导致币安 Web3 钱包/OKX 钱包弹出「高风险合约地址」提醒的体验痛点。
+
+| 维度 | v1（不可变） | v2（UUPS 持久化子合约） | v3（阅后即焚 EIP-6780 + UUPS，推荐） |
+| --- | --- | --- | --- |
+| **归集后链上状态** | 永久留存合约代码（1,721 B） | 永久留存合约代码（1,857 B） | **永久 `code=0x, nonce=0`（纯 EOA 外观）** |
+| **钱包/交易所「合约地址风险」弹窗** | 首次归集后触发 | 首次归集后触发 | **归集前后均不触发**（实测通过币安 Web3 钱包检测） |
+| **21,000 gas 交易所原生币提现** | 需 2,300 gas 兼容 | 需 2,300 gas 兼容 | **天然原生支持严格 21,000 gas**（无合约代码） |
+| **ERC-20 + 残留原生币协同归集** | 分两笔交易 | 分两笔交易 | **`sweepERC20` 同笔原子顺带归集原生币**并双发事件，后端零 DDL 幂等入账 |
+| **UUPS 逻辑升级 + 48h 冷钱包轮换** | 不支持 | 支持（地址永久不变） | **支持（地址永久不变 + 4 队列时间锁联防）** |
+| **管理端标识** | `v1 · 不可变` | `v2 UUPS · 可升级` | **`v3 阅后即焚 · UUPS`** |
+
+### v3 核心安全机制
+
+> **严禁原地 UUPS 升级 v2 Proxy**：`KedayaDepositHubV2` 与 `KedayaDepositHubV3` 使用不同的 ERC-7201 存储命名空间与子合约 `initCodeHash`。切勿将现网 v2 Proxy 通过 `scheduleUpgrade` 直接升级到 v3 实现合约；必须使用 `DeployV3.s.sol` 独立部署全新的 v3 Proxy，并将 v1 与 v2 一并保留在 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 中无缝共存。
+
+1. **零构造参数 + 一次性上下文回调（CEI）**：`KedayaDepositReceiverV3` 无构造参数、无存储槽、`initCodeHash` 永久恒定；构造中仅回调部署方 `KedayaDepositHubProxy.consumeSweepContext()` 获取 `(token, treasury)`，Hub 在返回前立刻清空三个瞬态槽并受 `nonReentrant` 保护，杜绝重入与越权调用。
+2. **同笔交易批量重复 Salt 防爆 Gas**：`sweepERC20Batch` / `sweepNativeBatch` 自动识别同笔交易中已部署销毁过的重复 `salt`，直接隔离报错 `SameTxDuplicateSalt` 而不触发 EVM `CREATE2` 冲突耗尽 63/64 Gas，下一笔交易可立即再次归集同一永久地址。
+3. **三代历史地址无缝共存（Mode 1 + 退役 v1 + 退役 v2 + 现役 v3）**：将旧 v1 与 v2 同时写入 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 数组（`[v1, v2]`），主硬钉切向 v3 Proxy 与 v3 `initCodeHash`，配合 `auto_rotate_legacy: true` 即可零停机平滑切换，老地址充值永不丢币。
+
+### v3 确定性多链部署命令（`DeployV3.s.sol`）
+
+```bash
+cd contracts/evm-forwarder
+forge build --sizes && forge test -vvv
+
+# Chain 1（先去掉 --broadcast 干跑模拟，再广播并记录 impl / proxy / receiverInitCodeHash）：
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+INITIAL_GOVERNANCE_DELAY=172800 \
+forge script script/DeployV3.s.sol:DeployKedayaDepositHubV3 \
+  --rpc-url https://rpc.example.com --broadcast --keystore /path/to/disposable-deployer.json
+
+# Chains 2..N（硬钉 EXPECTED_IMPL_ADDRESS 与 EXPECTED_HUB_ADDRESS，漂移即 fail-closed）：
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+INITIAL_GOVERNANCE_DELAY=172800 \
+EXPECTED_IMPL_ADDRESS=0xYourV3HubImpl... \
+EXPECTED_HUB_ADDRESS=0xYourV3HubProxy... \
+forge script script/DeployV3.s.sol:DeployKedayaDepositHubV3 \
+  --rpc-url https://rpc.example.com --broadcast --keystore /path/to/disposable-deployer.json
+```
 
 ---
 
@@ -222,23 +269,25 @@ CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES=0xYourOldColdTreasury...
 
 `CRYPTO_FORWARDER_PIN_RETIRED_TREASURIES` **仅用于历史出账安全核验放行**，绝不会允许新归集把资金转回旧金库 `A`。请至少保留旧金库 `A` 覆盖所有启用链完整的 2,000 块 `recent_replay` 窗口（建议留存 ≥ 24 小时），再在后续滚动变更中移除。
 
-#### 3. UUPS 合约逻辑升级（v2 → v3，用户充值地址保持不变）
+#### 3. 同命名空间 UUPS 合约逻辑升级（如 v3 → v4，用户充值地址保持不变）
+
+> **安全红线**：**严禁**对现网 v2 `KedayaDepositHubProxy` 原地执行 `scheduleUpgrade` / `executeUpgrade` 升级到 `KedayaDepositHubV3`！v2（`kedaya.storage.DepositHubV2`）与 v3（`kedaya.storage.DepositHubV3`）采用隔离的 ERC-7201 存储命名空间与不同的接收合约字节码，若以空 `initData` 跨命名空间原地升级，会导致 v3 存储槽 `initializedVersion == 0` 暴露给任意人调用 `initialize(...)` 接管合约。从 v2 切到 v3 **必须**使用 `DeployV3.s.sol` 部署全新的 v3 代理，并将 v1/v2 留在 `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` 中排空；`scheduleUpgrade` / `executeUpgrade` 仅限同一存储命名空间与同一 `initCodeHash` 内的逻辑升级（如 `v2 → v2.x` 或 `v3 → v4`）。
 
 ```bash
 # 无迁移初始化数据时，initData 为空字节，其 keccak256("") 恒为：
 EMPTY_CALL_HASH=0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470
 
-# Step A（T+0）：先在各链部署并验证新实现合约 0xYourV3HubImpl...，再由 OWNER 预约升级
-cast send 0xYourV2HubProxy... "scheduleUpgrade(address,bytes32)" \
-  0xYourV3HubImpl... "$EMPTY_CALL_HASH" \
+# Step A（T+0）：先在各链部署并验证同命名空间的新实现合约 0xYourV4HubImpl...，再由 OWNER 预约升级
+cast send 0xYourV3HubProxy... "scheduleUpgrade(address,bytes32)" \
+  0xYourV4HubImpl... "$EMPTY_CALL_HASH" \
   --rpc-url https://rpc.example.com --ledger
 
 # [若发现非预期升级，随时紧急取消 — OWNER 或当前 TREASURY 均可调用，暂停态亦生效]
-cast send 0xYourV2HubProxy... "cancelUpgrade()" \
+cast send 0xYourV3HubProxy... "cancelUpgrade()" \
   --rpc-url https://rpc.example.com --ledger
 
 # Step B（T + governanceDelay 后）：OWNER 提交与 initCallHash 严格匹配的 initData 执行升级
-cast send 0xYourV2HubProxy... "executeUpgrade(bytes)" 0x \
+cast send 0xYourV3HubProxy... "executeUpgrade(bytes)" 0x \
   --rpc-url https://rpc.example.com --ledger
 ```
 

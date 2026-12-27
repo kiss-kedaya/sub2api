@@ -950,6 +950,26 @@ func (e *Executor) resumeForwarder(ctx context.Context, pool *rpc.Pool, job *swe
 	if err := e.verifyForwarderHubOnce(ctx, pool, job.Chain, meta); err != nil {
 		return e.jobError(ctx, job, atStep(StepValidate, err))
 	}
+	// If a Mode 3 v3 ERC-20 sweep already co-swept native funds before the native
+	// scanner caught up (zero or partial scan at ERC-20 settle time), live native
+	// balance will be below the newly planned native amount. Reconcile confirmed
+	// ERC-20 sweep receipts for this address BEFORE failing on live balance so
+	// late-scanned deposits settle cleanly without counting ignored dust or
+	// masking newer post-sweep deposits.
+	if e.isNativeSweep(job.Chain, job.Token) {
+		if live, balErr := pool.Balance(ctx, job.Address); balErr == nil && job.RawAmount != nil && live.Cmp(job.RawAmount) < 0 {
+			reconciled, recErr := e.reconcileLateIncidentalNativeSweeps(ctx, pool, job)
+			if recErr != nil {
+				return e.jobError(ctx, job, atStep(StepBalanceRead, recErr))
+			}
+			if reconciled {
+				if reloaded, loadErr := e.loadJob(ctx, job.ID); loadErr == nil && reloaded.Status == "swept" {
+					*job = *reloaded
+					return job.outcome(), nil
+				}
+			}
+		}
+	}
 	if err := e.checkCurrentSweepBalance(ctx, pool, job); err != nil {
 		return e.jobError(ctx, job, atStep(StepBalanceRead, err))
 	}
@@ -1497,7 +1517,7 @@ func (e *Executor) settleForwarder(
 	// MANDATORY RECEIPT LOG VERIFICATION BEFORE MARKING SWEPT:
 	// KedayaDepositHub returns 0 without reverting when child balance is 0, so
 	// status=0x1 alone is NOT sufficient proof that funds reached treasury.
-	sweptAmt, okLogs, logReason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, j, meta)
+	sweptAmt, incidentalNativeAmt, boundary, okLogs, logReason, logErr := e.verifyForwarderReceiptLogsWithIncidental(ctx, pool, j, meta)
 	if logErr != nil {
 		err = atStep(StepReceipt, logErr)
 		j.Error = rpc.SafeError(err)
@@ -1510,6 +1530,17 @@ func (e *Executor) settleForwarder(
 			return pendingError(j, saveErr)
 		}
 		return j.outcome(), nil
+	}
+
+	// Mode 3 v3 (EIP-6780 ephemeral receiver) executes selfdestruct(treasury)
+	// inside sweepERC20, atomically sweeping any residual native coin balance
+	// alongside the ERC-20 transfer. Record the verified incidental native sweep
+	// idempotently BEFORE marking the ERC-20 row swept so crashes never leave
+	// phantom unswept native balance.
+	if incidentalNativeAmt != nil && incidentalNativeAmt.Sign() > 0 {
+		if _, incErr := e.recordIncidentalForwarderNativeSweep(ctx, j, incidentalNativeAmt, boundary); incErr != nil {
+			return pendingError(j, incErr)
+		}
 	}
 
 	applyForwarderSweptAmount(j, sweptAmt)
@@ -1692,21 +1723,32 @@ func applyForwarderSweptAmount(j *sweepJob, sweptAmt *big.Int) {
 	}
 }
 
-// verifyForwarderReceiptLogs reads the canonical receipt with full logs and
-// verifies either ERC-20 Transfer(child -> treasury, >= RawAmount) or
-// DepositSweptNative(salt, child, treasury, >= RawAmount) emitted by hub.
-func (e *Executor) verifyForwarderReceiptLogs(
+// forwarderSweepBoundary records the canonical on-chain execution boundary
+// of a Mode 3 forwarder sweep transaction so incidental native accounting
+// strictly caps against deposits received at or before this transaction
+// (excluding later blocks and later transactions in the same block).
+type forwarderSweepBoundary struct {
+	BlockNumber   uint64
+	PriorTxHashes []string
+}
+
+// verifyForwarderReceiptLogsWithIncidental verifies the primary sweep transfer
+// on the canonical receipt and, for Mode 3 v3 ERC-20 sweeps that atomically
+// selfdestruct(treasury), also extracts any verified incidental native sweep
+// emitted via DepositSweptNative(salt, child, treasury, amount) on the same tx
+// together with its canonical block/transaction execution boundary.
+func (e *Executor) verifyForwarderReceiptLogsWithIncidental(
 	ctx context.Context,
 	pool *rpc.Pool,
 	job *sweepJob,
 	meta *ForwarderMeta,
-) (*big.Int, bool, string, error) {
+) (*big.Int, *big.Int, forwarderSweepBoundary, bool, string, error) {
 	result, err := pool.Call(ctx, "eth_getTransactionReceipt", []any{job.SweepHash})
 	if err != nil {
-		return nil, false, "", err
+		return nil, nil, forwarderSweepBoundary{}, false, "", err
 	}
 	if len(result) == 0 || string(result) == "null" {
-		return nil, false, "", fmt.Errorf("confirmed forwarder sweep receipt disappeared")
+		return nil, nil, forwarderSweepBoundary{}, false, "", fmt.Errorf("confirmed forwarder sweep receipt disappeared")
 	}
 	var receipt struct {
 		Hash        string                 `json:"transactionHash"`
@@ -1716,25 +1758,428 @@ func (e *Executor) verifyForwarderReceiptLogs(
 		Logs        []forwarder.ReceiptLog `json:"logs"`
 	}
 	if err := json.Unmarshal(result, &receipt); err != nil {
-		return nil, false, "", err
+		return nil, nil, forwarderSweepBoundary{}, false, "", err
 	}
 	if !strings.EqualFold(receipt.Hash, job.SweepHash) || len(receipt.BlockHash) != 66 || receipt.Status != "0x1" {
-		return nil, false, "confirmed forwarder sweep receipt failed status/hash check", nil
+		return nil, nil, forwarderSweepBoundary{}, false, "confirmed forwarder sweep receipt failed status/hash check", nil
+	}
+	blockNum, blockErr := strconv.ParseUint(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(receipt.BlockNumber)), "0x"), 16, 64)
+	if blockErr != nil || blockNum == 0 {
+		return nil, nil, forwarderSweepBoundary{}, false, "confirmed forwarder sweep receipt has invalid block number", nil
 	}
 	canonical, err := pool.Call(ctx, "eth_getBlockByNumber", []any{receipt.BlockNumber, false})
 	if err != nil {
-		return nil, false, "", err
+		return nil, nil, forwarderSweepBoundary{}, false, "", err
 	}
 	var header struct {
-		Hash string `json:"hash"`
+		Hash         string   `json:"hash"`
+		Transactions []string `json:"transactions"`
 	}
 	if err := json.Unmarshal(canonical, &header); err != nil {
-		return nil, false, "", err
+		return nil, nil, forwarderSweepBoundary{}, false, "", err
 	}
 	if !strings.EqualFold(header.Hash, receipt.BlockHash) {
-		return nil, false, "", errNotCanonical
+		return nil, nil, forwarderSweepBoundary{}, false, "", errNotCanonical
 	}
-	return e.verifyForwarderParsedLogs(e.isNativeSweep(job.Chain, job.Token), receipt.Logs, job, meta)
+	boundary := forwarderSweepBoundary{BlockNumber: blockNum}
+	if len(header.Transactions) > 0 {
+		prior := make([]string, 0, len(header.Transactions))
+		foundSelf := false
+		for _, txHash := range header.Transactions {
+			if strings.EqualFold(txHash, receipt.Hash) {
+				foundSelf = true
+				break
+			}
+			if trimmed := strings.ToLower(strings.TrimSpace(txHash)); trimmed != "" {
+				prior = append(prior, trimmed)
+			}
+		}
+		if foundSelf {
+			boundary.PriorTxHashes = prior
+		}
+	}
+	isNative := e.isNativeSweep(job.Chain, job.Token)
+	amt, ok, reason, verifyErr := e.verifyForwarderParsedLogs(isNative, receipt.Logs, job, meta)
+	if !ok || verifyErr != nil {
+		return amt, nil, boundary, ok, reason, verifyErr
+	}
+	var incidentalNative *big.Int
+	if !isNative {
+		child := common.HexToAddress(job.Address)
+		treasury := common.HexToAddress(job.Destination)
+		if nativeAmt, hasNative := forwarder.VerifyNativeSweepLogs(receipt.Logs, meta.Hub, child, treasury, meta.Salt, big.NewInt(1)); hasNative && nativeAmt != nil && nativeAmt.Sign() > 0 {
+			incidentalNative = nativeAmt
+		}
+	}
+	return amt, incidentalNative, boundary, true, "", nil
+}
+
+// recordIncidentalForwarderNativeSweep idempotently persists (or upgrades when
+// late-scanned deposits catch up) a verified native sweep carried inside a
+// Mode 3 v3 ERC-20 sweep transaction (`selfdestruct(treasury)`).
+//
+// Accounting invariants (zero DDL):
+//  1. Deposits after the sweep transaction's canonical boundary (higher block or
+//     same block after `sweep_tx_hash`) are strictly excluded from the cap so a
+//     delayed settlement never masks newer deposits still sitting on-chain.
+//  2. Uncredited dust / ignored native transfers are excluded because the cap
+//     only sums tracked `deposit_transactions` (`status IN ('credited','pending')`).
+//  3. When a native deposit at or before `boundary` is scanned AFTER the ERC-20
+//     row settles (starting from 0 or a partial balance), re-invoking this method
+//     via `reconcileLateIncidentalNativeSweeps` or `Reconcile` inserts or upgrades
+//     the sibling native `swept` row up to `min(nativeAmt, cap)`.
+func (e *Executor) recordIncidentalForwarderNativeSweep(
+	ctx context.Context,
+	erc20Job *sweepJob,
+	nativeAmt *big.Int,
+	boundary forwarderSweepBoundary,
+) (bool, error) {
+	if e == nil || e.queries() == nil || erc20Job == nil || nativeAmt == nil || nativeAmt.Sign() <= 0 {
+		return false, nil
+	}
+	if e.isNativeSweep(erc20Job.Chain, erc20Job.Token) {
+		return false, nil
+	}
+	if !e.isNativeSweep(erc20Job.Chain, NativeToken) {
+		slog.Info("[cryptopay] mode3 v3 incidental native swept to treasury (native token not tracked on chain)",
+			"chain", erc20Job.Chain, "address", erc20Job.Address,
+			"sweep_tx_hash", erc20Job.SweepHash, "raw_amount", nativeAmt.String())
+		return false, nil
+	}
+	if erc20Job.SweepRaw == "" || erc20Job.SweepHash == "" || erc20Job.SweepNonce == "" {
+		return false, nil
+	}
+	decimals := 18
+	if spec, ok := e.tokens[tokenSpecKey(erc20Job.Chain, NativeToken)]; ok && spec.Decimals > 0 && spec.Decimals <= 18 {
+		decimals = spec.Decimals
+	}
+	priorCSV := ","
+	if len(boundary.PriorTxHashes) > 0 {
+		priorCSV = "," + strings.Join(boundary.PriorTxHashes, ",") + ","
+	}
+	var trackedStr, existingStr, totalUnsweptStr string
+	if err := e.queries().QueryRowContext(ctx, `SELECT
+		GREATEST(
+			LEAST(
+				COALESCE((SELECT SUM(d.amount) FROM deposit_transactions d
+				           WHERE d.chain = $1
+				             AND lower(d.to_address) = lower($2)
+				             AND lower(d.token) = $3
+				             AND d.status IN ('credited', 'pending')
+				             AND ($4 <= 0
+				                  OR d.block_number < $4
+				                  OR (d.block_number = $4
+				                      AND $5 <> ','
+				                      AND strpos($5, ',' || lower(d.tx_hash) || ',') > 0))), 0)
+				- COALESCE((SELECT SUM(s.amount) FROM sweep_records s
+				             WHERE s.chain = $1
+				               AND lower(s.from_address) = lower($2)
+				               AND lower(s.token) = $3
+				               AND s.status = 'swept'
+				               AND s.amount > 0
+				               AND lower(s.sweep_tx_hash) <> lower($6)
+				               AND ($7 <= 0
+				                    OR COALESCE((SELECT MIN(e.id) FROM sweep_records e
+				                                  WHERE e.chain = s.chain
+				                                    AND lower(e.from_address) = lower(s.from_address)
+				                                    AND e.sweep_tx_hash <> ''
+				                                    AND lower(e.sweep_tx_hash) = lower(s.sweep_tx_hash)), s.id) < $7)), 0),
+				COALESCE((SELECT SUM(d.amount) FROM deposit_transactions d
+				           WHERE d.chain = $1
+				             AND lower(d.to_address) = lower($2)
+				             AND lower(d.token) = $3
+				             AND d.status IN ('credited', 'pending')), 0)
+				- COALESCE((SELECT SUM(s.amount) FROM sweep_records s
+				             WHERE s.chain = $1
+				               AND lower(s.from_address) = lower($2)
+				               AND lower(s.token) = $3
+				               AND s.status = 'swept'
+				               AND s.amount > 0
+				               AND lower(s.sweep_tx_hash) <> lower($6)), 0)
+			),
+			0
+		)::text,
+		COALESCE((SELECT SUM(s.amount) FROM sweep_records s
+		           WHERE s.chain = $1
+		             AND lower(s.from_address) = lower($2)
+		             AND lower(s.token) = $3
+		             AND s.status = 'swept'
+		             AND s.amount > 0
+		             AND lower(s.sweep_tx_hash) = lower($6)), 0)::text,
+		GREATEST(
+			COALESCE((SELECT SUM(d.amount) FROM deposit_transactions d
+			           WHERE d.chain = $1
+			             AND lower(d.to_address) = lower($2)
+			             AND lower(d.token) = $3
+			             AND d.status IN ('credited', 'pending')), 0)
+			- COALESCE((SELECT SUM(s.amount) FROM sweep_records s
+			             WHERE s.chain = $1
+			               AND lower(s.from_address) = lower($2)
+			               AND lower(s.token) = $3
+			               AND s.status = 'swept'
+			               AND s.amount > 0
+			               AND lower(s.sweep_tx_hash) <> lower($6)), 0),
+			0
+		)::text`,
+		erc20Job.Chain, erc20Job.Address, NativeToken,
+		int64(boundary.BlockNumber), priorCSV, erc20Job.SweepHash, erc20Job.ID,
+	).Scan(&trackedStr, &existingStr, &totalUnsweptStr); err != nil {
+		return false, &persistenceError{err}
+	}
+	trackedRaw, parseErr := parseDecimalUnitsToRaw(trackedStr, decimals)
+	if parseErr != nil {
+		return false, &persistenceError{parseErr}
+	}
+	existingRaw, parseErr := parseDecimalUnitsToRaw(existingStr, decimals)
+	if parseErr != nil {
+		return false, &persistenceError{parseErr}
+	}
+	totalUnsweptRaw, parseErr := parseDecimalUnitsToRaw(totalUnsweptStr, decimals)
+	if parseErr != nil {
+		return false, &persistenceError{parseErr}
+	}
+	recordAmt := nativeAmt
+	if trackedRaw.Cmp(recordAmt) < 0 {
+		recordAmt = trackedRaw
+	}
+	if recordAmt.Sign() <= 0 || recordAmt.Cmp(existingRaw) <= 0 {
+		if existingRaw.Sign() == 0 {
+			e.markIncidentalNativeSettled(erc20Job.Chain, erc20Job.Address)
+			slog.Info("[cryptopay] mode3 v3 incidental native swept to treasury (no tracked credited/pending native balance at sweep boundary)",
+				"chain", erc20Job.Chain, "address", erc20Job.Address,
+				"sweep_tx_hash", erc20Job.SweepHash, "block_number", boundary.BlockNumber,
+				"onchain_raw_amount", nativeAmt.String())
+		}
+		return false, nil
+	}
+	confirmations := erc20Job.Confirmations
+	if confirmations == 0 {
+		confirmations = e.config.Confirmations[erc20Job.Chain]
+	}
+	if confirmations == 0 {
+		confirmations = 1
+	}
+	amtStr := amountString(recordAmt, decimals)
+	rawStr := recordAmt.String()
+	confStr := strconv.FormatUint(confirmations, 10)
+
+	// If a partial native swept row already exists for this exact sweep_tx_hash
+	// (e.g., native scanner caught up with additional deposits at/before boundary),
+	// upgrade its recorded amount in place rather than inserting a duplicate row.
+	if existingRaw.Sign() > 0 {
+		res, err := e.queries().ExecContext(ctx, `UPDATE sweep_records
+			   SET amount = $1,
+			       raw_amount = $2,
+			       revision = revision + 1,
+			       updated_at = NOW()
+			 WHERE chain = $3
+			   AND lower(from_address) = lower($4)
+			   AND lower(token) = $5
+			   AND status = 'swept'
+			   AND lower(sweep_tx_hash) = lower($6)
+			   AND amount < $1::numeric`,
+			amtStr, rawStr, erc20Job.Chain, erc20Job.Address, NativeToken, erc20Job.SweepHash)
+		if err != nil {
+			return false, &persistenceError{err}
+		}
+		n, raErr := res.RowsAffected()
+		if raErr == nil && n > 0 {
+			e.markIncidentalNativeSettled(erc20Job.Chain, erc20Job.Address)
+			slog.Info("[cryptopay] upgraded partial mode3 v3 incidental native sweep after late deposit scan",
+				"chain", erc20Job.Chain, "address", erc20Job.Address,
+				"sweep_tx_hash", erc20Job.SweepHash, "previous_raw", existingRaw.String(), "amount", amtStr)
+			return true, nil
+		}
+		return false, nil
+	}
+
+	// Settle an existing unsigned planned native row in place ONLY when this
+	// incidental sweep accounts for the entire unswept native balance. If a newer
+	// post-sweep deposit remains unswept on-chain, preserve the planned row so it
+	// can sweep the remaining post-sweep balance and insert a dedicated swept row
+	// for this historical tx hash instead.
+	if totalUnsweptRaw.Cmp(recordAmt) <= 0 {
+		res, err := e.queries().ExecContext(ctx, `UPDATE sweep_records
+			   SET to_address = $1,
+			       amount = $2,
+			       raw_amount = $3,
+			       token_decimals = $4,
+			       status = 'swept',
+			       error = '',
+			       confirmations_required = $5,
+			       gas_payer = $6,
+			       sweep_nonce = $7,
+			       sweep_raw_tx = $8,
+			       sweep_tx_hash = $9,
+			       revision = revision + 1,
+			       updated_at = NOW()
+			 WHERE chain = $10
+			   AND lower(from_address) = lower($11)
+			   AND lower(token) = $12
+			   AND job_version = 1
+			   AND status = 'planned'
+			   AND gas_raw_tx = ''
+			   AND sweep_raw_tx = ''
+			   AND NOT EXISTS (
+			       SELECT 1 FROM sweep_records s2
+			        WHERE s2.chain = $10
+			          AND lower(s2.from_address) = lower($11)
+			          AND lower(s2.token) = $12
+			          AND s2.status = 'swept'
+			          AND lower(s2.sweep_tx_hash) = lower($9)
+			   )`,
+			erc20Job.Destination, amtStr, rawStr, decimals, confStr,
+			erc20Job.GasPayer, erc20Job.SweepNonce, erc20Job.SweepRaw, erc20Job.SweepHash,
+			erc20Job.Chain, erc20Job.Address, NativeToken)
+		if err != nil {
+			return false, &persistenceError{err}
+		}
+		if n, raErr := res.RowsAffected(); raErr == nil && n > 0 {
+			e.markIncidentalNativeSettled(erc20Job.Chain, erc20Job.Address)
+			slog.Info("[cryptopay] settled planned native sweep via mode3 v3 incidental selfdestruct",
+				"chain", erc20Job.Chain, "address", erc20Job.Address,
+				"sweep_tx_hash", erc20Job.SweepHash, "amount", amtStr)
+			return true, nil
+		}
+	}
+
+	// Otherwise insert an idempotent status='swept' native record keyed by sweep_tx_hash.
+	res, err := e.queries().ExecContext(ctx, `INSERT INTO sweep_records
+		(chain, from_address, to_address, token, amount, raw_amount, token_decimals,
+		 derivation_index, status, error, job_version, confirmations_required,
+		 gas_payer, sweep_nonce, sweep_raw_tx, sweep_tx_hash)
+		SELECT $1, $2, $3, $4, $5, $6, $7, $8, 'swept', '', 1, $9, $10, $11, $12, $13
+		 WHERE NOT EXISTS (
+		     SELECT 1 FROM sweep_records s2
+		      WHERE s2.chain = $1
+		        AND lower(s2.from_address) = lower($2)
+		        AND lower(s2.token) = $4
+		        AND s2.status = 'swept'
+		        AND lower(s2.sweep_tx_hash) = lower($13)
+		 )`,
+		erc20Job.Chain, erc20Job.Address, erc20Job.Destination, NativeToken,
+		amtStr, rawStr, decimals, int64(erc20Job.DerivationIndex),
+		confStr, erc20Job.GasPayer, erc20Job.SweepNonce, erc20Job.SweepRaw, erc20Job.SweepHash)
+	if err != nil {
+		return false, &persistenceError{err}
+	}
+	e.markIncidentalNativeSettled(erc20Job.Chain, erc20Job.Address)
+	slog.Info("[cryptopay] recorded mode3 v3 incidental native sweep",
+		"chain", erc20Job.Chain, "address", erc20Job.Address,
+		"sweep_tx_hash", erc20Job.SweepHash, "amount", amtStr)
+	n, raErr := res.RowsAffected()
+	return raErr == nil && n > 0, nil
+}
+
+// reconcileLateIncidentalNativeSweeps inspects confirmed Mode 3 non-native swept
+// records on the same (chain, address) when a planned native sweep sees live
+// on-chain balance below its planned amount. If an earlier Mode 3 v3 ERC-20
+// sweep co-swept native funds before the native deposit scanner inserted those
+// rows (zero or partial scan at settle time), this durably reconciles them from
+// the canonical on-chain receipt without counting ignored dust or post-sweep deposits.
+func (e *Executor) reconcileLateIncidentalNativeSweeps(
+	ctx context.Context,
+	pool *rpc.Pool,
+	nativeJob *sweepJob,
+) (bool, error) {
+	if e == nil || e.queries() == nil || nativeJob == nil || !e.isNativeSweep(nativeJob.Chain, nativeJob.Token) || isSolanaChain(nativeJob.Chain) {
+		return false, nil
+	}
+	rows, err := e.queries().QueryContext(ctx, `SELECT `+jobColumns+`
+		  FROM sweep_records
+		 WHERE chain = $1
+		   AND lower(from_address) = lower($2)
+		   AND lower(token) <> $3
+		   AND job_version = 1
+		   AND status = 'swept'
+		   AND sweep_tx_hash <> ''
+		   AND gas_raw_tx = ''
+		 ORDER BY id ASC
+		 LIMIT 20`,
+		nativeJob.Chain, nativeJob.Address, NativeToken)
+	if err != nil {
+		return false, &persistenceError{err}
+	}
+	var candidates []*sweepJob
+	for rows.Next() {
+		j := &sweepJob{}
+		var raw string
+		if scanErr := rows.Scan(&j.ID, &j.Chain, &j.Address, &j.Destination, &j.Token, &raw,
+			&j.Decimals, &j.DerivationIndex, &j.Status, &j.Error, &j.Version, &j.Revision,
+			&j.Confirmations, &j.GasPayer, &j.GasAmount, &j.GasNonce, &j.GasRaw,
+			&j.GasHash, &j.GasConfirmed, &j.SweepNonce, &j.SweepRaw, &j.SweepHash); scanErr != nil {
+			_ = rows.Close()
+			return false, &persistenceError{scanErr}
+		}
+		if amt, ok := new(big.Int).SetString(raw, 10); ok && amt.Sign() > 0 {
+			j.RawAmount = amt
+			candidates = append(candidates, j)
+		}
+	}
+	if rowErr := rows.Err(); rowErr != nil {
+		_ = rows.Close()
+		return false, &persistenceError{rowErr}
+	}
+	_ = rows.Close()
+
+	reconciled := false
+	for _, erc20Row := range candidates {
+		meta, isForwarder, metaErr := e.resolveForwarderMetaForVerify(ctx, erc20Row.Chain, erc20Row.DerivationIndex, erc20Row.Address, true, erc20Row.AddressKind)
+		if metaErr != nil {
+			return reconciled, metaErr
+		}
+		if !isForwarder {
+			continue
+		}
+		_, incidentalNativeAmt, boundary, okLogs, _, logErr := e.verifyForwarderReceiptLogsWithIncidental(ctx, pool, erc20Row, meta)
+		if logErr != nil {
+			return reconciled, logErr
+		}
+		if !okLogs || incidentalNativeAmt == nil || incidentalNativeAmt.Sign() <= 0 {
+			continue
+		}
+		didRecord, incErr := e.recordIncidentalForwarderNativeSweep(ctx, erc20Row, incidentalNativeAmt, boundary)
+		if incErr != nil {
+			return reconciled, incErr
+		}
+		if didRecord {
+			reconciled = true
+		}
+	}
+	return reconciled, nil
+}
+
+// parseDecimalUnitsToRaw parses a non-negative base-10 decimal string (from PG NUMERIC)
+// into exact base units without float64 precision loss, truncating beyond decimals.
+func parseDecimalUnitsToRaw(s string, decimals int) (*big.Int, error) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || trimmed == "0" {
+		return new(big.Int), nil
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return new(big.Int), nil
+	}
+	parts := strings.SplitN(trimmed, ".", 2)
+	whole := parts[0]
+	frac := ""
+	if len(parts) == 2 {
+		frac = parts[1]
+	}
+	if len(frac) > decimals {
+		frac = frac[:decimals]
+	}
+	if len(frac) < decimals {
+		frac += strings.Repeat("0", decimals-len(frac))
+	}
+	combined := strings.TrimLeft(whole+frac, "0")
+	if combined == "" {
+		return new(big.Int), nil
+	}
+	val, ok := new(big.Int).SetString(combined, 10)
+	if !ok || val.Sign() < 0 {
+		return nil, fmt.Errorf("invalid tracked native balance %q", s)
+	}
+	return val, nil
 }
 
 // signedForwarderMaxFee computes the worst-case native fee wei (feeCap * gasLimit + L1 reserve)
@@ -1807,13 +2252,14 @@ func (e *Executor) hydrateForwarderInFlightLocked(ctx context.Context, chain str
 		if !hasExistingDaily {
 			cutoff := e.forwarder.now().Add(-forwarderDailyWindow)
 			dailyRows, dailyErr := q.QueryContext(ctx,
-				`SELECT updated_at
+				`SELECT MAX(updated_at)
 				   FROM sweep_records
 				  WHERE chain = $1
 				    AND job_version = 1
 				    AND sweep_raw_tx <> ''
 				    AND lower(gas_payer) = lower($2)
-				    AND updated_at >= $3`,
+				    AND updated_at >= $3
+				  GROUP BY CASE WHEN sweep_tx_hash <> '' THEN lower(sweep_tx_hash) ELSE id::text END`,
 				chain, opAddr.Hex(), cutoff)
 			if dailyErr == nil {
 				var hydratedTimes []time.Time

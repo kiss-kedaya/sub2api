@@ -240,7 +240,7 @@ initCodeHash = keccak256(initCode)                         // constant across al
 depositAddr  = keccak256(0xff || hubProxy || salt || initCodeHash)[12:]
 ```
 
-Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the permanent `KedayaDepositHubProxy` address, user deposit addresses (both counterfactual and already-deployed) **never change** across unlimited UUPS logic upgrades (`v2 -> v3 -> ...`) or cold-wallet treasury rotations.
+Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the permanent `KedayaDepositHubProxy` address, user deposit addresses (both counterfactual and already-deployed) **never change** across unlimited same-namespace UUPS logic upgrades (`v2 -> v2.x` keeping `DepositHubV2` + `ReceiverV2`, or `v3 -> v4 -> ...` keeping `DepositHubV3` + `ReceiverV3`) or cold-wallet treasury rotations. **Do NOT** UUPS-upgrade a live v2 proxy in place to `KedayaDepositHubV3` (deploy a fresh v3 proxy via `DeployV3.s.sol` and retain v2 in `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`).
 
 ### v2 Governance & Security Invariants
 
@@ -250,7 +250,7 @@ Because `initCodeHash` does not depend on `treasury` and `hubProxy` is the perma
 4. **Storage isolation**:
    - EIP-1967 implementation slot: `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`
    - ERC-7201 V2 storage root (`kedaya.storage.DepositHubV2`): `0x8724ca3c3f506297f6b5ad45d92eb1506100d960834ba1bce4b27b69cd3e5600`
-5. **V3+ upgrade hook `nonReentrant` rule**: `executeUpgrade(bytes)` holds `nonReentrant` across `delegatecall(initData)`. Future V3 `reinitializer(2)` (and later) migration hooks MUST NOT apply `nonReentrant`, or `executeUpgrade` will revert with `Reentrancy()`.
+5. **Same-namespace UUPS upgrade hook `nonReentrant` rule**: `executeUpgrade(bytes)` holds `nonReentrant` across `delegatecall(initData)`. Future same-namespace `reinitializer(2)` (and later) migration hooks MUST NOT apply `nonReentrant`, or `executeUpgrade` will revert with `Reentrancy()`.
 
 ### Additional v2 View & Governance Selectors
 
@@ -302,3 +302,55 @@ EXPECTED_HUB_ADDRESS=<CHAIN1_PROXY_ADDRESS> \
 forge script script/DeployV2.s.sol:DeployKedayaDepositHubV2 \
   --rpc-url <RPC_URL> --broadcast --keystore <DISPOSABLE_DEPLOYER_KEYSTORE>
 ```
+
+---
+
+## Mode 3 v3: Ephemeral "Burn-After-Reading" Edition (EIP-6780, Permanently Clean EOA Addresses)
+
+> **v1 (`src/KedayaDepositHub.sol`) and v2 (`src/KedayaDepositHubV2.sol`, `src/KedayaDepositReceiverV2.sol`, `src/KedayaDepositHubProxy.sol`, `script/DeployV2.s.sol`) are frozen and live — NEVER modify them.**
+> **CRITICAL DEPLOYMENT RULE**: **NEVER** in-place UUPS-upgrade a live v2 `KedayaDepositHubProxy` to `KedayaDepositHubV3` (v2 and v3 use distinct ERC-7201 storage namespaces and receiver `initCodeHash` values). Always deploy a fresh v3 Proxy via `DeployV3.s.sol` and retain retired v1 + v2 Hubs in `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`.
+> Mode 3 v3 lives in dedicated files alongside v1/v2 (reusing the audited minimal `KedayaDepositHubProxy`):
+> - `src/KedayaDepositReceiverV3.sol` — zero-constructor-arg, zero-storage, zero-`delegatecall` ephemeral receiver (63 B runtime, 1,072 B initcode). In a single constructor transaction it consumes a one-shot sweep instruction from `KedayaDepositHubProxy`, transfers 100% of the target ERC-20 (standard or void-return USDT) to active `treasury()`, and terminates with `selfdestruct(treasury)`.
+> - `src/KedayaDepositHubV3.sol` — hardened UUPS implementation (`hubVersion() == 3`) using ERC-7201 namespaced storage (`kedaya.storage.DepositHubV3`, `uint256[37] __gap`), full v1/v2 sweep/view/event/salt ABI parity, same-tx batch duplicate-salt gas guard (`SameTxDuplicateSalt`), and all 4 timelocked governance queues (`onlyOwnerOrTreasury` instant veto).
+> - `script/DeployV3.s.sol` — deterministic CREATE2 multi-chain deployment + fail-closed post-deploy verifier (`DeployKedayaDepositHubV3` + `HubV3DeployVerifier`).
+
+### Why v3 Eliminates Wallet "Contract Address" Warnings Permanently
+
+Under Cancun EIP-6780 (live on Ethereum, BSC, Polygon, Plasma, Arbitrum, Base, XLayer), executing `SELFDESTRUCT` in the **exact same transaction** as `CREATE2` deletes the account's runtime bytecode (`eth_getCode == 0x`) and resets `nonce = 0` at end of transaction:
+
+1. **Permanently clean EOA appearance (`code = 0x, nonce = 0`)**: Before AND after every sweep, every user deposit address has zero bytecode and zero nonce — mainstream mobile/Web3 wallets (Binance Web3 Wallet, OKX Wallet, MetaMask, Trust Wallet) and CEX withdrawal pipelines never flag it as a "high-risk contract address".
+2. **Unlimited reuse of the exact same permanent address**: Because `nonce` returns to `0` at end of transaction, future deposits (including strict 21,000-gas native transfers from exchanges) succeed reliably and are swept again via the exact same `CREATE2(hubProxy, salt, initCodeHash)` call in subsequent transactions.
+3. **Atomic ERC-20 + incidental native co-sweep**: `selfdestruct(treasury)` forcibly delivers any residual native coin balance straight to `treasury` (even for non-payable smart-contract or Gnosis Safe treasuries), and `KedayaDepositHubV3` emits BOTH `DepositSweptERC20` and `DepositSweptNative` (or `Rescued`) on the same receipt. The Go sweeper records verified incidental native sweeps idempotently in `sweep_records` (zero DDL) and deduplicates shared `sweep_tx_hash` in rolling 24h daily-cap hydration.
+4. **Zero-arg permanent `initCodeHash`**: `keccak256(type(KedayaDepositReceiverV3).creationCode)` never depends on `treasury`, token, chain, or future UUPS Hub upgrades (`v3 -> v4 -> ...`).
+
+### v3 Storage Isolation & Additional Selector
+
+- EIP-1967 implementation slot: `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc`
+- ERC-7201 V3 storage root (`kedaya.storage.DepositHubV3`): `0x69edf181a52c5cf95f30cc3b048f05424f359e04730db72547131a00f8db1200`
+- One-shot receiver context callback: `consumeSweepContext()` (strictly restricted to `msg.sender == pendingSweepDeposit`, clears all 3 transient context slots before returning in CEI order).
+- `hubVersion()` returns `3`; all v1/v2 sweep, rescue, view, and governance selectors and events remain 100% compatible.
+
+### Deploying Mode 3 v3 Deterministically & Coexisting With v1 + v2
+
+```bash
+cd contracts/evm-forwarder
+forge build --sizes && forge test -vvv
+
+# Chain 1 (dry-run without --broadcast first):
+TREASURY_ADDRESS=0xYourColdTreasuryAddress \
+INITIAL_OWNER=0xYourColdOwnerAddress \
+INITIAL_GOVERNANCE_DELAY=172800 \
+forge script script/DeployV3.s.sol:DeployKedayaDepositHubV3 \
+  --rpc-url <RPC_URL> --broadcast --keystore <DISPOSABLE_DEPLOYER_KEYSTORE>
+
+# Chains 2..N (pin both impl and proxy addresses to Chain 1):
+TREASURY_ADDRESS=0xYourColdTreasuryAddress \
+INITIAL_OWNER=0xYourColdOwnerAddress \
+INITIAL_GOVERNANCE_DELAY=172800 \
+EXPECTED_IMPL_ADDRESS=<CHAIN1_IMPL_ADDRESS> \
+EXPECTED_HUB_ADDRESS=<CHAIN1_PROXY_ADDRESS> \
+forge script script/DeployV3.s.sol:DeployKedayaDepositHubV3 \
+  --rpc-url <RPC_URL> --broadcast --keystore <DISPOSABLE_DEPLOYER_KEYSTORE>
+```
+
+Keep both retired v1 and retired v2 Hubs in `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` (JSON array `[v1Spec, v2Spec]`) while pinning `CRYPTO_FORWARDER_PIN_HUB` and `CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` to v3 — Mode 1 HD EOA, retired v1, retired v2, and active v3 addresses all auto-credit and auto-sweep concurrently with zero downtime.

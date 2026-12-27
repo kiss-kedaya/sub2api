@@ -135,7 +135,7 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 				continue
 			}
 			if isForwarder {
-				sweptAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+				sweptAmt, incidentalNativeAmt, boundary, okLogs, reason, logErr := e.verifyForwarderReceiptLogsWithIncidental(ctx, pool, job, meta)
 				if logErr != nil {
 					errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, logErr))
 					continue
@@ -144,6 +144,12 @@ func (e *Executor) recoverMinedSweeps(ctx context.Context) (int, error) {
 					slog.Warn("[cryptopay] mined sweep recovery refused: forwarder receipt missing verified transfer to treasury",
 						"job_id", job.ID, "chain", job.Chain, "reason", reason)
 					continue
+				}
+				if incidentalNativeAmt != nil && incidentalNativeAmt.Sign() > 0 {
+					if _, incErr := e.recordIncidentalForwarderNativeSweep(ctx, job, incidentalNativeAmt, boundary); incErr != nil {
+						errs = append(errs, fmt.Errorf("mined sweep recovery %d: %w", job.ID, incErr))
+						continue
+					}
 				}
 				applyForwarderSweptAmount(job, sweptAmt)
 			}
