@@ -5729,13 +5729,26 @@ func isClaudeWebSearchToolMap(tool map[string]any) bool {
 
 // cleanToolSchema 清理工具的 JSON Schema，移除 Gemini 不支持的字段
 func cleanToolSchema(schema any) any {
+	return cleanToolSchemaNode(schema, true)
+}
+
+func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	if schema == nil {
 		return nil
 	}
 
 	switch v := schema.(type) {
 	case map[string]any:
-		cleaned := make(map[string]any)
+		cleaned := make(map[string]any, len(v))
+		if !schemaNode {
+			// Property-name maps (e.g. `properties`) hold arbitrary user parameter
+			// names such as "prefixItems" or "deprecated" — never strip keys here,
+			// only clean each property's schema value.
+			for key, value := range v {
+				cleaned[key] = cleanToolSchemaNode(value, true)
+			}
+			return cleaned
+		}
 		for key, value := range v {
 			// 跳过不支持的字段
 			if key == "$schema" || key == "$id" || key == "$ref" ||
@@ -5745,8 +5758,12 @@ func cleanToolSchema(schema any) any {
 				key == "prefixItems" || key == "deprecated" {
 				continue
 			}
-			// 递归清理嵌套对象
-			cleaned[key] = cleanToolSchema(value)
+			// 递归清理嵌套对象；`properties` 下是参数名映射而非 schema 关键字
+			if key == "properties" {
+				cleaned[key] = cleanToolSchemaNode(value, false)
+				continue
+			}
+			cleaned[key] = cleanToolSchemaNode(value, true)
 		}
 		if enum, ok := cleaned["enum"].([]any); ok {
 			if normalized, ok := normalizeGeminiEnum(enum); ok {
@@ -5788,7 +5805,7 @@ func cleanToolSchema(schema any) any {
 	case []any:
 		cleaned := make([]any, len(v))
 		for i, item := range v {
-			cleaned[i] = cleanToolSchema(item)
+			cleaned[i] = cleanToolSchemaNode(item, true)
 		}
 		return cleaned
 	default:

@@ -120,6 +120,22 @@ func TestV0233WaveB2_CleanToolSchemaBackfillsMissingArrayItems(t *testing.T) {
 	items4, ok := cleaned4["items"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "INTEGER", items4["type"])
+
+	// Tool argument literally named "prefixItems" inside properties map must be preserved
+	schema5 := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"prefixItems": map[string]any{"type": "string", "minLength": 1},
+		},
+		"required": []any{"prefixItems"},
+	}
+	cleaned5 := cleanToolSchema(schema5).(map[string]any)
+	props5, ok := cleaned5["properties"].(map[string]any)
+	require.True(t, ok)
+	propPI, ok := props5["prefixItems"].(map[string]any)
+	require.True(t, ok, "property named prefixItems must be preserved")
+	require.Equal(t, "STRING", propPI["type"])
+	require.NotContains(t, propPI, "minLength")
 }
 
 func TestV0233WaveB2_GeminiNativeAllowsDummyThoughtSignatureSkipsClaude(t *testing.T) {

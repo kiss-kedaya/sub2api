@@ -973,8 +973,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 		accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
 
 		attemptBody := body
+		attemptPayloadHash := ""
 		if sessionRequiresCleanForGemini && service.GeminiNativeAllowsDummyThoughtSignature(account, modelName) {
 			attemptBody = service.CleanGeminiNativeThoughtSignatures(body)
+			if len(attemptBody) > 0 {
+				attemptPayloadHash = service.HashUsageRequestPayload(attemptBody)
+			}
 		}
 
 		// 5) forward (根据平台分流)
@@ -1012,9 +1016,12 @@ func (h *GatewayHandler) GeminiV1BetaModels(c *gin.Context) {
 			if result.Usage.OutputTokens > 0 {
 				zerooutputdiag.DiscardBuffers(c.Request.Context())
 			}
-			payloadHash := precomputedRequestPayloadHash
-			if len(attemptBody) > 0 && (payloadHash == "" || (len(body) > 0 && &attemptBody[0] != &body[0])) {
-				payloadHash = service.HashUsageRequestPayload(attemptBody)
+			payloadHash := attemptPayloadHash
+			if payloadHash == "" {
+				payloadHash = precomputedRequestPayloadHash
+			}
+			if payloadHash == "" && len(body) > 0 {
+				payloadHash = service.HashUsageRequestPayload(body)
 			}
 			usageInput := &service.RecordUsageInput{
 				Result: result, APIKey: apiKey, User: apiKey.User, Account: account,
