@@ -1073,6 +1073,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	if legacyCompact || nativeV2 {
 		siwcCtx = service.WithOpenAISIWCRequiredCapabilityMask(siwcCtx, service.OpenAISIWCCapabilityNativeCompaction)
 	}
+	if nativeV2 {
+		siwcCtx = service.WithOpenAINativeCompactionRequired(siwcCtx)
+	}
 	c.Request = c.Request.WithContext(service.WithOpenAIPreferNativeResponses(siwcCtx))
 
 	// Dynamic fallback activator for execution:"client" bidirectional bridge:
@@ -1363,6 +1366,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
+					return
+				}
+				if nativeV2 && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support remote compaction", streamStarted)
 					return
 				}
 				if errors.Is(err, service.ErrOpenAIVideoReadUnsupported) {
@@ -4550,7 +4558,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	// 并按最新门复核当前账号（准入与计费同源），峰前建连保活不能让后续 turn
 	// 继续按建连时刻的谷价计费。生图意图只影响能力路由与图片计费，不关门。
 	// 建连时刻只用于选号/准入，不作为任何 turn 的计费定价时刻。
-	ctx = service.WithOpenAIPreferNativeResponses(service.WithOpenAISIWCRequiredCapabilities(ctx, firstMessage))
+	// 连接级 ctx 不持久化 Turn 1 的压缩标记，避免污染后续普通 turn 的重绑或 failover；
+	// 压缩要求仅在下方单次选号/准入循环及 BeforeTurn 按当轮报文实时派生。
+	ctx = service.WithOpenAIPreferNativeResponses(
+		service.WithoutOpenAISIWCCapabilityMask(
+			service.WithOpenAISIWCRequiredCapabilities(ctx, firstMessage),
+			service.OpenAISIWCCapabilityNativeCompaction,
+		),
+	)
 
 	for {
 		if ctx.Err() != nil {
@@ -4563,26 +4578,35 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			routedKey        *service.APIKey
 			err              error
 		)
+		attemptNativeV2 := service.HasCompactionTriggerInInput(wsAttemptMessage)
+		selectCtx := ctx
+		selectRequiredCapability := requiredCapability
+		if attemptNativeV2 {
+			selectCtx = service.WithOpenAINativeCompactionRequired(service.WithOpenAISIWCRequiredCapabilityMask(selectCtx, service.OpenAISIWCCapabilityNativeCompaction))
+			if requestPlatform == service.PlatformOpenAI && selectRequiredCapability == service.OpenAIEndpointCapabilityChatCompletions {
+				selectRequiredCapability = service.OpenAIEndpointCapabilityResponses
+			}
+		}
 		if wsPinnedFile != nil {
 			selection, scheduleDecision, routedKey, err = h.gatewayService.SelectPinnedOpenAIFileAccount(
-				ctx,
+				selectCtx,
 				apiKey,
 				wsPinnedFile,
 				reqModel,
 				requiredTransport,
-				requiredCapability,
+				selectRequiredCapability,
 				false,
 			)
 		} else {
 			selection, scheduleDecision, routedKey, err = h.gatewayService.SelectAccountWithSchedulerForCapabilityAlongKeyRoutes(
-				ctx,
+				selectCtx,
 				apiKey,
 				previousResponseID,
 				sessionHash,
 				reqModel,
 				failedAccountIDs,
 				requiredTransport,
-				requiredCapability,
+				selectRequiredCapability,
 				false,
 				previousResponseCanMove,
 				!imageIntent,
@@ -4652,6 +4676,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "Audio or video input is not supported on this route")
 			} else if accountSlotBusySeen {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "account is busy, please retry later")
+			} else if len(failedAccountIDs) == 0 && attemptNativeV2 && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
+				markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available accounts support remote compaction")
 			} else {
 				closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 			}
@@ -4793,7 +4820,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		setOpsSelectedAccountModel(c, account)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
 		if selection.ProfitGateActive() {
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+			bindCtx := ctx
+			if attemptNativeV2 {
+				bindCtx = service.WithOpenAINativeCompactionRequired(bindCtx)
+			}
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(bindCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
 				reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
 		} else {
@@ -5246,12 +5277,26 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account is no longer eligible for this connection, please reconnect", nil)
 					}
 					if turn > 1 {
+						turnNativeV2 := service.HasCompactionTriggerInInput(turnBody)
+						if turnNativeV2 && account.IsOpenAI() && !account.AllowsOpenAICompact() {
+							h.gatewayService.ClearStickySession(turnPriceCtx, turnKey.GroupID, sessionHash)
+							releaseReservedOnErr()
+							reqLog.Info("openai.websocket_turn_compact_unsupported_reconnect",
+								zap.Int("turn", turn),
+								zap.Int64("account_id", account.ID),
+							)
+							return service.NewOpenAIWSClientCloseError(coderws.StatusTryAgainLater, "account does not support remote compaction, please reconnect", nil)
+						}
 						turnRequiredCapability := requiredCapability
-						if turnImageIntent && requestPlatform == service.PlatformOpenAI {
+						if (turnImageIntent || turnNativeV2) && (requestPlatform == service.PlatformOpenAI || account.IsOpenAI()) {
 							turnRequiredCapability = service.OpenAIEndpointCapabilityResponses
 						}
+						rebindCtx := turnPriceCtx
+						if turnNativeV2 {
+							rebindCtx = service.WithOpenAINativeCompactionRequired(rebindCtx)
+						}
 						if movedAccountID, shouldReconnect := h.gatewayService.CheckOpenAIWSHTTPBridgeStickyRebind(
-							turnPriceCtx,
+							rebindCtx,
 							turnKey.GroupID,
 							requestPlatform,
 							sessionHash,

@@ -49,7 +49,8 @@ func (s *defaultOpenAIAccountScheduler) rankAutomationCandidates(req OpenAIAccou
 		accounts = append(accounts, item.account)
 		byID[item.account.ID] = item
 	}
-	ordered := s.service.rankAutomationPool(req.GroupID, req.RequestedModel, accounts, req.RequireCompact, req.PreferNativeResponses, false)
+	needCompactCap := req.requiresCompactCapability()
+	ordered := s.service.rankAutomationPool(req.GroupID, req.RequestedModel, accounts, needCompactCap, req.PreferNativeResponses, false)
 	if req.GroupID != nil {
 		loads := map[int64]*AccountLoadInfo{}
 		for _, item := range items {
@@ -57,7 +58,7 @@ func (s *defaultOpenAIAccountScheduler) rankAutomationCandidates(req OpenAIAccou
 				loads[item.account.ID] = item.loadInfo
 			}
 		}
-		ordered = s.service.opsAutomation.PreferQualifiedOAuth(*req.GroupID, req.RequestedModel, ordered, loads, func(a *Account) string { return oauthFallbackStratum(a, req.RequireCompact, req.PreferNativeResponses) })
+		ordered = s.service.opsAutomation.PreferQualifiedOAuth(*req.GroupID, req.RequestedModel, ordered, loads, func(a *Account) string { return oauthFallbackStratum(a, needCompactCap, req.PreferNativeResponses) })
 	}
 	out := make([]openAIAccountCandidateScore, 0, len(items))
 	for _, a := range ordered {

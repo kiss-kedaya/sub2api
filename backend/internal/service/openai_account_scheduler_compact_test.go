@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/stretchr/testify/require"
@@ -499,4 +500,517 @@ func TestOpenAICompactSupportTier(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newNativeCompactionSchedulerModes(t *testing.T, accounts []Account, cache GatewayCache) []struct {
+	name string
+	svc  *OpenAIGatewayService
+} {
+	t.Helper()
+	makeSvc := func(loadBatch, advanced bool) *OpenAIGatewayService {
+		cfg := &config.Config{}
+		cfg.Gateway.Scheduling.LoadBatchEnabled = loadBatch
+		svc := &OpenAIGatewayService{
+			accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+			cache:              cache,
+			cfg:                cfg,
+			concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+		}
+		if advanced {
+			svc.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService("true")
+		}
+		return svc
+	}
+	return []struct {
+		name string
+		svc  *OpenAIGatewayService
+	}{
+		{name: "legacy_no_load_batch", svc: makeSvc(false, false)},
+		{name: "legacy_load_batch", svc: makeSvc(true, false)},
+		{name: "advanced_scheduler", svc: makeSvc(true, true)},
+	}
+}
+
+func TestOpenAIGatewayService_SelectAccountWithScheduler_NativeCompactionV2ExcludesUnsupportedAndPrefersSupported(t *testing.T) {
+	groupID := int64(109)
+	accounts := []Account{
+		{
+			ID:          35078,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    0,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_supported":   false,
+				"openai_responses_supported": true,
+			},
+		},
+		{
+			ID:          34763,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    0,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_responses_supported": true,
+			},
+		},
+		{
+			ID:          35073,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_supported":   true,
+				"openai_responses_supported": true,
+			},
+		},
+	}
+
+	for _, mode := range newNativeCompactionSchedulerModes(t, accounts, &schedulerTestGatewayCache{}) {
+		t.Run(mode.name, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+
+			// Normal /v1/responses turn still allows priority-0 compact-unsupported account.
+			normalSel, _, err := mode.svc.SelectAccountWithSchedulerForCapability(
+				context.Background(),
+				&groupID,
+				"",
+				"",
+				"gpt-6.3-astra",
+				map[int64]struct{}{34763: {}, 35073: {}},
+				OpenAIUpstreamTransportAny,
+				OpenAIEndpointCapabilityResponses,
+				false,
+				false,
+				false,
+			)
+			require.NoError(t, err)
+			require.NotNil(t, normalSel)
+			require.Equal(t, int64(35078), normalSel.Account.ID)
+
+			// Native remote compaction v2 must skip compact_supported=false (prio 0)
+			// and prefer confirmed compact_supported=true (tier 2) over unknown (tier 1).
+			compactCtx := WithOpenAINativeCompactionRequired(context.Background())
+			compactSel, _, err := mode.svc.SelectAccountWithSchedulerForCapability(
+				compactCtx,
+				&groupID,
+				"",
+				"",
+				"gpt-6.3-astra",
+				nil,
+				OpenAIUpstreamTransportAny,
+				OpenAIEndpointCapabilityResponses,
+				false,
+				false,
+				false,
+			)
+			require.NoError(t, err)
+			require.NotNil(t, compactSel)
+			require.Equal(t, int64(35073), compactSel.Account.ID)
+		})
+	}
+}
+
+func TestOpenAIGatewayService_SelectAccountWithScheduler_NativeCompactionV2EvictsStickyUnsupportedAccount(t *testing.T) {
+	groupID := int64(109)
+	const sessionHash = "codex-session-sticky-35078"
+	const stickyKey = "openai:" + sessionHash
+
+	accounts := []Account{
+		{
+			ID:          35078,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    0,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_supported":   false,
+				"openai_responses_supported": true,
+			},
+		},
+		{
+			ID:          35073,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_supported":   true,
+				"openai_responses_supported": true,
+			},
+		},
+	}
+
+	for _, mode := range []struct {
+		name      string
+		loadBatch bool
+		advanced  bool
+	}{
+		{name: "legacy_no_load_batch", loadBatch: false, advanced: false},
+		{name: "legacy_load_batch", loadBatch: true, advanced: false},
+		{name: "advanced_scheduler", loadBatch: true, advanced: true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			cache := &schedulerTestGatewayCache{
+				sessionBindings: map[string]int64{stickyKey: 35078},
+			}
+			cfg := &config.Config{}
+			cfg.Gateway.Scheduling.LoadBatchEnabled = mode.loadBatch
+			svc := &OpenAIGatewayService{
+				accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+				cache:              cache,
+				cfg:                cfg,
+				concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+			}
+			if mode.advanced {
+				svc.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService("true")
+			}
+
+			compactCtx := WithOpenAINativeCompactionRequired(context.Background())
+			sel, dec, err := svc.SelectAccountWithSchedulerForCapability(
+				compactCtx,
+				&groupID,
+				"",
+				sessionHash,
+				"gpt-6.3-astra",
+				nil,
+				OpenAIUpstreamTransportAny,
+				OpenAIEndpointCapabilityResponses,
+				false,
+				false,
+				false,
+			)
+			require.NoError(t, err)
+			require.NotNil(t, sel)
+			require.Equal(t, int64(35073), sel.Account.ID, "native compaction v2 must evict sticky compact-unsupported account")
+			require.False(t, dec.StickySessionHit)
+			require.Equal(t, int64(35073), cache.sessionBindings[stickyKey], "sticky binding should move to compact-capable account")
+
+			// Profit-control sticky preservation must yield for tier-0 compact-unsupported
+			// owners while keeping tier-2 supported owners pinned.
+			require.True(t, svc.stickySessionShouldYieldToFailover(compactCtx, 35078))
+			require.False(t, svc.stickySessionShouldYieldToFailover(compactCtx, 35073))
+		})
+	}
+}
+
+func TestOpenAIGatewayService_SelectAccountWithScheduler_NativeCompactionV2AllUnsupportedReturnsCompactError(t *testing.T) {
+	groupID := int64(109)
+	accounts := []Account{
+		{
+			ID:          72001,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 10,
+			Priority:    0,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_supported":   false,
+				"openai_responses_supported": true,
+			},
+		},
+		{
+			ID:          72002,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 10,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_mode":        OpenAICompactModeForceOff,
+				"openai_responses_supported": true,
+			},
+		},
+	}
+
+	for _, mode := range newNativeCompactionSchedulerModes(t, accounts, &schedulerTestGatewayCache{}) {
+		t.Run(mode.name, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			sel, _, err := mode.svc.SelectAccountWithSchedulerForCapability(
+				WithOpenAINativeCompactionRequired(context.Background()),
+				&groupID,
+				"",
+				"",
+				"gpt-6.3-astra",
+				nil,
+				OpenAIUpstreamTransportAny,
+				OpenAIEndpointCapabilityResponses,
+				false,
+				false,
+				false,
+			)
+			require.ErrorIs(t, err, ErrNoAvailableCompactAccounts)
+			require.Nil(t, sel)
+		})
+	}
+}
+
+func TestOpenAIGatewayService_CheckOpenAIWSHTTPBridgeStickyRebind_NativeCompactionSkipsUnsupported(t *testing.T) {
+	groupID := int64(109)
+	const sessionHash = "ws-bridge-compact-rebind"
+	const stickyKey = "openai:" + sessionHash
+	current := &Account{
+		ID:          35073,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		GroupIDs:    []int64{groupID},
+		Extra: map[string]any{
+			"openai_compact_supported":   true,
+			"openai_responses_supported": true,
+		},
+	}
+	targetUnsupported := Account{
+		ID:          35078,
+		Platform:    PlatformOpenAI,
+		Type:        AccountTypeAPIKey,
+		Status:      StatusActive,
+		Schedulable: true,
+		GroupIDs:    []int64{groupID},
+		Extra: map[string]any{
+			"openai_compact_supported":   false,
+			"openai_responses_supported": true,
+		},
+	}
+	cfg := &config.Config{}
+	cfg.Gateway.OpenAIWS.ModeRouterV2Enabled = true
+	cfg.Gateway.OpenAIWS.IngressModeDefault = OpenAIWSIngressModeHTTPBridge
+	svc := &OpenAIGatewayService{
+		accountRepo: schedulerTestOpenAIAccountRepo{accounts: []Account{*current, targetUnsupported}},
+		cache:       &schedulerTestGatewayCache{sessionBindings: map[string]int64{stickyKey: targetUnsupported.ID}},
+		cfg:         cfg,
+	}
+
+	// Normal turn can rebind to targetUnsupported; native compaction turn must refuse.
+	movedNormal, okNormal := svc.CheckOpenAIWSHTTPBridgeStickyRebind(
+		context.Background(),
+		&groupID,
+		PlatformOpenAI,
+		sessionHash,
+		current,
+		"gpt-6.3-astra",
+		nil,
+		OpenAIUpstreamTransportResponsesWebsocketV2Ingress,
+		OpenAIEndpointCapabilityResponses,
+	)
+	require.True(t, okNormal)
+	require.Equal(t, targetUnsupported.ID, movedNormal)
+
+	movedCompact, okCompact := svc.CheckOpenAIWSHTTPBridgeStickyRebind(
+		WithOpenAINativeCompactionRequired(context.Background()),
+		&groupID,
+		PlatformOpenAI,
+		sessionHash,
+		current,
+		"gpt-6.3-astra",
+		nil,
+		OpenAIUpstreamTransportResponsesWebsocketV2Ingress,
+		OpenAIEndpointCapabilityResponses,
+	)
+	require.False(t, okCompact)
+	require.Zero(t, movedCompact)
+}
+
+func TestOpenAIGatewayService_SelectAccountWithScheduler_NativeCompactionV2BypassesUnsupportedPreviousResponseID(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+
+	ctx := context.Background()
+	groupID := int64(109)
+	accounts := []Account{
+		{
+			ID:          35078,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    0,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_supported":   false,
+				"openai_responses_supported": true,
+			},
+		},
+		{
+			ID:          35073,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    1,
+			GroupIDs:    []int64{groupID},
+			Extra: map[string]any{
+				"openai_compact_supported":   true,
+				"openai_responses_supported": true,
+			},
+		},
+	}
+
+	for _, advanced := range []bool{false, true} {
+		t.Run(map[bool]string{false: "legacy_scheduler", true: "advanced_scheduler"}[advanced], func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			cfg := &config.Config{}
+			cfg.Gateway.Scheduling.LoadBatchEnabled = true
+			svc := &OpenAIGatewayService{
+				accountRepo:        schedulerTestOpenAIAccountRepo{accounts: accounts},
+				cache:              &schedulerTestGatewayCache{},
+				cfg:                cfg,
+				concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+			}
+			if advanced {
+				svc.rateLimitService = newOpenAIAdvancedSchedulerRateLimitService("true")
+			}
+			store := svc.getOpenAIWSStateStore()
+			require.NoError(t, store.BindResponseAccount(ctx, groupID, "resp_native_v2_prev", 35078, time.Hour))
+
+			sel, dec, err := svc.SelectAccountWithSchedulerForCapability(
+				WithOpenAINativeCompactionRequired(ctx),
+				&groupID,
+				"resp_native_v2_prev",
+				"",
+				"gpt-6.3-astra",
+				nil,
+				OpenAIUpstreamTransportAny,
+				OpenAIEndpointCapabilityResponses,
+				false,
+				false,
+				false,
+			)
+			require.NoError(t, err)
+			require.NotNil(t, sel)
+			require.Equal(t, int64(35073), sel.Account.ID)
+			require.False(t, dec.StickyPreviousHit)
+
+			// Preserve previous_response_id mapping for non-compaction turns.
+			boundID, err := store.GetResponseAccount(ctx, groupID, "resp_native_v2_prev")
+			require.NoError(t, err)
+			require.Equal(t, int64(35078), boundID)
+		})
+	}
+}
+
+func TestOpenAIGatewayService_NativeCompactionV2DoesNotFilterNonOpenAIPlatform(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+
+	groupID := int64(99)
+	accounts := []Account{
+		{
+			ID:          35071,
+			Platform:    PlatformDeepseek,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    0,
+			GroupIDs:    []int64{groupID},
+		},
+	}
+
+	compactCtx := WithOpenAINativeCompactionRequired(context.Background())
+	for _, mode := range newNativeCompactionSchedulerModes(t, accounts, &schedulerTestGatewayCache{}) {
+		t.Run(mode.name, func(t *testing.T) {
+			resetOpenAIAdvancedSchedulerSettingCacheForTest()
+			sel, _, err := mode.svc.SelectAccountWithSchedulerForCapability(
+				compactCtx,
+				&groupID,
+				"",
+				"sess-ds-1",
+				"deepseek-chat",
+				nil,
+				OpenAIUpstreamTransportAny,
+				OpenAIEndpointCapabilityChatCompletions,
+				false,
+				false,
+				false,
+				PlatformDeepseek,
+			)
+			require.NoError(t, err)
+			require.NotNil(t, sel)
+			require.Equal(t, int64(35071), sel.Account.ID, "non-OpenAI platform must not be blocked by OpenAI compact capability tier")
+
+			require.False(t, mode.svc.stickySessionShouldYieldToFailover(compactCtx, 35071))
+		})
+	}
+
+	// Direct scheduler Select with RequireCompactCapability=true must also ignore
+	// tier=0 previous_response_id even when context flag is absent.
+	openaiGroup := int64(109)
+	openaiAccounts := []Account{
+		{
+			ID:          35078,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    0,
+			GroupIDs:    []int64{openaiGroup},
+			Extra: map[string]any{
+				"openai_compact_supported":   false,
+				"openai_responses_supported": true,
+			},
+		},
+		{
+			ID:          35073,
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeAPIKey,
+			Status:      StatusActive,
+			Schedulable: true,
+			Concurrency: 100,
+			Priority:    1,
+			GroupIDs:    []int64{openaiGroup},
+			Extra: map[string]any{
+				"openai_compact_supported":   true,
+				"openai_responses_supported": true,
+			},
+		},
+	}
+	cfg := &config.Config{}
+	cfg.Gateway.Scheduling.LoadBatchEnabled = true
+	svc := &OpenAIGatewayService{
+		accountRepo:        schedulerTestOpenAIAccountRepo{accounts: openaiAccounts},
+		cache:              &schedulerTestGatewayCache{},
+		cfg:                cfg,
+		concurrencyService: NewConcurrencyService(schedulerTestConcurrencyCache{}),
+	}
+	store := svc.getOpenAIWSStateStore()
+	require.NoError(t, store.BindResponseAccount(context.Background(), openaiGroup, "resp_direct_select", 35078, time.Hour))
+	sched := &defaultOpenAIAccountScheduler{service: svc, stats: newOpenAIAccountRuntimeStats()}
+	sel, dec, err := sched.Select(context.Background(), OpenAIAccountScheduleRequest{
+		GroupID:                  &openaiGroup,
+		Platform:                 PlatformOpenAI,
+		PreviousResponseID:       "resp_direct_select",
+		RequestedModel:           "gpt-6.3-astra",
+		RequiredTransport:        OpenAIUpstreamTransportAny,
+		RequiredCapability:       OpenAIEndpointCapabilityResponses,
+		RequireCompactCapability: true,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, sel)
+	require.Equal(t, int64(35073), sel.Account.ID)
+	require.False(t, dec.StickyPreviousHit)
 }

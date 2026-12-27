@@ -721,8 +721,10 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	if s.isOpenAIAccountRequestRuntimeBlocked(ctx, account, requestedModel, requireCompact) {
 		return 0, nil, "", nil
 	}
-	if requireCompact && openAICompactSupportTier(account) == 0 {
-		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+	if (requireCompact || accountRequiresOpenAICompactCapability(ctx, account)) && openAICompactSupportTier(account) == 0 {
+		if requireCompact {
+			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
+		}
 		return 0, nil, "", nil
 	}
 	return accountID, account, responseID, store

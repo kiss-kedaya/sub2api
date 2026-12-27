@@ -2294,7 +2294,7 @@ func (s *OpenAIGatewayService) SelectPinnedOpenAIFileAccount(
 		}
 	}
 	rechecked := s.recheckSelectedOpenAIAccountFromDB(pinnedCtx, account, groupIDPtr, PlatformOpenAI, effectiveModel, requireCompact, requiredCapability)
-	if rechecked == nil {
+	if rechecked == nil || (accountRequiresOpenAICompactCapability(ctx, rechecked) && openAICompactSupportTier(rechecked) == 0) {
 		return nil, decision, routedKey, &OpenAIFileRoutingError{
 			Status:  http.StatusServiceUnavailable,
 			Code:    "service_unavailable",
