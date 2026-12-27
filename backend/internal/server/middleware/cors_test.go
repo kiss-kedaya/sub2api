@@ -213,7 +213,7 @@ func TestCORS_PreflightAllowsAnthropicSigSelfHeader(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodOptions, "/v1/messages", nil)
 			c.Request.Header.Set("Origin", "https://allowed.example.com")
 			c.Request.Header.Set("Access-Control-Request-Method", http.MethodPost)
-			c.Request.Header.Set("Access-Control-Request-Headers", "X-Anthropic-sig-self")
+			c.Request.Header.Set("Access-Control-Request-Headers", "X-Anthropic-sig-self, X-End-User-Id")
 
 			CORS(cfg)(c)
 
@@ -223,6 +223,7 @@ func TestCORS_PreflightAllowsAnthropicSigSelfHeader(t *testing.T) {
 				allowed[strings.ToLower(strings.TrimSpace(h))] = true
 			}
 			assert.True(t, allowed["x-anthropic-sig-self"], "Access-Control-Allow-Headers must include X-Anthropic-sig-self")
+			assert.True(t, allowed["x-end-user-id"], "Access-Control-Allow-Headers must include X-End-User-Id")
 		})
 	}
 }
