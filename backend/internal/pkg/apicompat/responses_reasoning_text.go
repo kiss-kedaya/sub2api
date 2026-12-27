@@ -44,17 +44,6 @@ func responsesReasoningContentText(parts []ResponsesContentPart) string {
 	return strings.Join(out, "\n")
 }
 
-func responsesReasoningSummaryText(summary []ResponsesSummary) string {
-	var joiner ReasoningJoiner
-	var text strings.Builder
-	for part, item := range summary {
-		if item.Type == "summary_text" {
-			_, _ = text.WriteString(joiner.Join(0, part, item.Text))
-		}
-	}
-	return text.String()
-}
-
 // responsesReasoningTextWithJoiner prefers genuine reasoning_text content and
 // falls back to summary only when the provider did not supply content.
 // Raw reasoning_text parts share part index 0 within an item while summary_text

@@ -670,7 +670,7 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		}
 
 		if canPassthroughRawAnthropicError(c, account, resp.StatusCode, respBody) &&
-			!(resp.StatusCode == http.StatusBadRequest && (isCountTokensAccountLevel400(account, respBody) || s.shouldRetryUpstreamError(account, resp.StatusCode))) {
+			(resp.StatusCode != http.StatusBadRequest || (!isCountTokensAccountLevel400(account, respBody) && !s.shouldRetryUpstreamError(account, resp.StatusCode))) {
 			copySafeRetryAfterHeader(c, resp.Header)
 			s.WriteAnthropicPassthroughErrorHeaders(c, c.Writer.Header(), resp.Header)
 			contentType := ResolvePassthroughJSONContentType(resp.Header)
