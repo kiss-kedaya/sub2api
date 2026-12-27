@@ -10,10 +10,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// gatewayTransportErrorTempUnschedDuration is how long an account is temporarily
-// unscheduled after a durable transport failure on the Anthropic, Bedrock, or Gemini path.
-const gatewayTransportErrorTempUnschedDuration = 10 * time.Minute
-
 // gatewayTransportFailoverBody is the Anthropic-format error body attached to
 // the failover error for a transport-level failure. Kept identical to the
 // legacy inline 502 body so the client-visible payload is unchanged if
@@ -59,8 +55,8 @@ func (s *GatewayService) handleUpstreamTransportError(ctx context.Context, c *gi
 	// Transport attempt left local validation; count Ollama Cloud activity.
 	scheduleOllamaCloudUsageActivity(s.deferredService, account)
 
-	if classifyUpstreamTransportError(err) != upstreamTransportTransient {
-		s.tempUnscheduleTransportError(ctx, account, safeErr)
+	if cooldown := classifyUpstreamTransportError(err).cooldown(); cooldown > 0 {
+		s.tempUnscheduleTransportErrorFor(ctx, account, safeErr, cooldown)
 	}
 
 	return &UpstreamFailoverError{
@@ -81,13 +77,20 @@ func (s *GatewayService) handleUpstreamTransportError(ctx context.Context, c *gi
 //   - "gateway.account_temp_unschedule_transport_failed" — DB write attempted
 //     but returned an error (the account remains schedulable).
 func (s *GatewayService) tempUnscheduleTransportError(ctx context.Context, account *Account, safeErr string) {
+	s.tempUnscheduleTransportErrorFor(ctx, account, safeErr, upstreamTransportProxyAuth.cooldown())
+}
+
+func (s *GatewayService) tempUnscheduleTransportErrorFor(ctx context.Context, account *Account, safeErr string, cooldown time.Duration) {
 	if s == nil || account == nil || s.accountRepo == nil {
 		return
 	}
 	if !account.ShouldAutoTempUnscheduleOnTransportError() {
 		return
 	}
-	until := time.Now().Add(gatewayTransportErrorTempUnschedDuration)
+	if cooldown <= 0 {
+		cooldown = upstreamTransportProxyAuth.cooldown()
+	}
+	until := time.Now().Add(cooldown)
 	reason := "upstream transport error (proxy/network): " + safeErr
 
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), openAIAccountStateUpdateTimeout)

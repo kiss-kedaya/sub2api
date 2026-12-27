@@ -26,13 +26,15 @@ func ResponsesToAnthropicWithOptions(resp *ResponsesResponse, model string, requ
 		Model: model,
 	}
 
+	isContentFilter := resp != nil && resp.Status == "incomplete" && resp.IncompleteDetails != nil && resp.IncompleteDetails.Reason == "content_filter"
 	var blocks []AnthropicContentBlock
 	var refusalText strings.Builder
+	var refused bool
 
 	for _, item := range resp.Output {
 		switch item.Type {
 		case "reasoning":
-			thinkingText := responsesReasoningText(item.Content, item.Summary)
+			thinkingText := responsesReasoningTextWithJoiner(&ReasoningJoiner{}, 0, item.Content, item.Summary)
 			if requireReasoningContent {
 				thinkingText = responsesReasoningContentText(item.Content)
 			}
@@ -48,14 +50,29 @@ func ResponsesToAnthropicWithOptions(resp *ResponsesResponse, model string, requ
 			}
 		case "message":
 			for _, part := range item.Content {
-				switch {
-				case part.Type == "output_text" && part.Text != "":
-					blocks = append(blocks, AnthropicContentBlock{
-						Type: "text",
-						Text: part.Text,
-					})
-				case part.Type == "refusal" && part.Refusal != "":
-					_, _ = refusalText.WriteString(part.Refusal)
+				switch part.Type {
+				case "output_text":
+					if part.Text != "" {
+						blocks = append(blocks, AnthropicContentBlock{
+							Type: "text",
+							Text: part.Text,
+						})
+					}
+				case "refusal":
+					refused = true
+					if part.Refusal != "" {
+						_, _ = refusalText.WriteString(part.Refusal)
+						// OpenAI Responses refusals carry status="completed" and a refusal
+						// message part; Messages clients expect visible explanation text in
+						// addition to stop_reason="refusal" and stop_details. DeepSeek
+						// content_filter refusals keep StopDetails-only with an empty text block.
+						if !isContentFilter {
+							blocks = append(blocks, AnthropicContentBlock{
+								Type: "text",
+								Text: part.Refusal,
+							})
+						}
+					}
 				}
 			}
 		case "function_call":
@@ -102,7 +119,7 @@ func ResponsesToAnthropicWithOptions(resp *ResponsesResponse, model string, requ
 		}
 	}
 
-	stopReason := responsesStatusToAnthropicStopReason(resp.Status, resp.IncompleteDetails, blocks)
+	stopReason := responsesStatusToAnthropicStopReason(resp, containsAnthropicToolUseBlock(blocks), refused)
 	if stopReason == "refusal" {
 		if !containsAnthropicTextBlock(blocks) {
 			blocks = append(blocks, AnthropicContentBlock{Type: "text", Text: ""})
@@ -152,26 +169,22 @@ func anthropicUsageFromResponsesUsage(usage *ResponsesUsage) AnthropicUsage {
 	return out
 }
 
-func responsesStatusToAnthropicStopReason(status string, details *ResponsesIncompleteDetails, blocks []AnthropicContentBlock) string {
-	switch status {
-	case "incomplete":
-		if details != nil {
-			switch details.Reason {
-			case "max_output_tokens":
-				return "max_tokens"
-			case "content_filter":
-				return "refusal"
-			}
+func responsesStatusToAnthropicStopReason(resp *ResponsesResponse, hasToolCall, refused bool) string {
+	if resp != nil && resp.Status == "incomplete" && resp.IncompleteDetails != nil {
+		switch resp.IncompleteDetails.Reason {
+		case "max_output_tokens":
+			return "max_tokens"
+		case "content_filter":
+			return "refusal"
 		}
-		return "end_turn"
-	case "completed":
-		if containsAnthropicToolUseBlock(blocks) {
-			return "tool_use"
-		}
-		return "end_turn"
-	default:
-		return "end_turn"
 	}
+	if refused {
+		return "refusal"
+	}
+	if resp != nil && resp.Status == "completed" && hasToolCall {
+		return "tool_use"
+	}
+	return "end_turn"
 }
 
 func containsAnthropicTextBlock(blocks []AnthropicContentBlock) bool {
@@ -287,6 +300,13 @@ func (t *jsonChunkTracker) maybeComplete() bool {
 // Streaming: ResponsesStreamEvent → []AnthropicStreamEvent (stateful converter)
 // ---------------------------------------------------------------------------
 
+// responsesTextPart identifies one output_text or refusal part of a streamed response.
+type responsesTextPart struct {
+	OutputIndex  int
+	ContentIndex int
+	Refusal      bool
+}
+
 // ResponsesEventToAnthropicState tracks state for converting a sequence of
 // Responses SSE events directly into Anthropic SSE events.
 type ResponsesEventToAnthropicState struct {
@@ -302,6 +322,7 @@ type ResponsesEventToAnthropicState struct {
 	CurrentToolHadDelta bool
 	currentToolArgsBuf  strings.Builder
 	currentToolArgsTrk  jsonChunkTracker
+	thinkingJoiners     map[int]ReasoningJoiner // by content block index
 	// PendingThinkingSignature is filled from reasoning.encrypted_content and
 	// emitted as signature_delta before the thinking block is closed.
 	PendingThinkingSignature string
@@ -319,6 +340,9 @@ type ResponsesEventToAnthropicState struct {
 	CacheCreationInputTokens int
 	OutputSafetyTokens       int
 	RefusalText              strings.Builder
+	refusalByPart            map[responsesTextPart]*strings.Builder
+	refusalDelivered         bool
+	Refused                  bool
 
 	ResponseID string
 	Model      string
@@ -329,6 +353,8 @@ type ResponsesEventToAnthropicState struct {
 func NewResponsesEventToAnthropicState() *ResponsesEventToAnthropicState {
 	return &ResponsesEventToAnthropicState{
 		OutputIndexToBlockIdx: make(map[int]int),
+		thinkingJoiners:       make(map[int]ReasoningJoiner),
+		refusalByPart:         make(map[responsesTextPart]*strings.Builder),
 		Created:               time.Now().Unix(),
 	}
 }
@@ -347,18 +373,14 @@ func ResponsesEventToAnthropicEvents(
 	case "response.output_text.delta":
 		return resToAnthHandleTextDelta(evt, state)
 	case "response.refusal.delta":
-		if evt.Delta != "" {
-			_, _ = state.RefusalText.WriteString(evt.Delta)
-		}
+		resToAnthRecordRefusalDelta(state, evt.OutputIndex, evt.ContentIndex, evt.Delta)
 		return nil
 	case "response.refusal.done":
-		if state.RefusalText.Len() == 0 && evt.Refusal != "" {
-			_, _ = state.RefusalText.WriteString(evt.Refusal)
-		}
+		resToAnthRecoverRefusal(state, evt.OutputIndex, evt.ContentIndex, evt.Refusal)
 		return nil
 	case "response.content_part.done":
-		if state.RefusalText.Len() == 0 && evt.Part != nil && evt.Part.Type == "refusal" && evt.Part.Refusal != "" {
-			_, _ = state.RefusalText.WriteString(evt.Part.Refusal)
+		if evt.Part != nil && evt.Part.Type == "refusal" {
+			resToAnthRecoverRefusal(state, evt.OutputIndex, evt.ContentIndex, evt.Part.Refusal)
 		}
 		return nil
 	case "response.output_text.done":
@@ -398,7 +420,34 @@ func FinalizeResponsesAnthropicStream(state *ResponsesEventToAnthropicState) []A
 	events = append(events, closeCurrentBlock(state)...)
 
 	stopReason := "end_turn"
-	if state.HasToolCall {
+	var stopDetails *AnthropicStopDetails
+	if state.Refused {
+		stopReason = "refusal"
+		refusalStr := state.RefusalText.String()
+		stopDetails = newAnthropicRefusalStopDetails(refusalStr)
+		if refusalStr != "" {
+			events = append(events, resToAnthHandleTextDelta(&ResponsesStreamEvent{Delta: refusalStr}, state)...)
+			events = append(events, closeCurrentBlock(state)...)
+		} else if !state.SawText {
+			idx := state.ContentBlockIndex
+			state.ContentBlockIndex++
+			state.SawText = true
+			events = append(events,
+				AnthropicStreamEvent{
+					Type:  "content_block_start",
+					Index: &idx,
+					ContentBlock: &AnthropicContentBlock{
+						Type: "text",
+						Text: "",
+					},
+				},
+				AnthropicStreamEvent{
+					Type:  "content_block_stop",
+					Index: &idx,
+				},
+			)
+		}
+	} else if state.HasToolCall {
 		stopReason = "tool_use"
 	}
 
@@ -406,7 +455,8 @@ func FinalizeResponsesAnthropicStream(state *ResponsesEventToAnthropicState) []A
 		AnthropicStreamEvent{
 			Type: "message_delta",
 			Delta: &AnthropicDelta{
-				StopReason: stopReason,
+				StopReason:  stopReason,
+				StopDetails: stopDetails,
 			},
 			Usage: &AnthropicUsage{
 				InputTokens:              state.InputTokens,
@@ -530,6 +580,60 @@ func resToAnthHandleOutputItemAdded(evt *ResponsesStreamEvent, state *ResponsesE
 	}
 
 	return nil
+}
+
+func resToAnthRecordRefusalDelta(state *ResponsesEventToAnthropicState, outputIndex, contentIndex int, delta string) {
+	if state.MessageStopSent {
+		return
+	}
+	state.Refused = true
+	if delta == "" {
+		return
+	}
+	part := responsesTextPart{OutputIndex: outputIndex, ContentIndex: contentIndex, Refusal: true}
+	if state.refusalByPart == nil {
+		state.refusalByPart = make(map[responsesTextPart]*strings.Builder)
+	}
+	b := state.refusalByPart[part]
+	if b == nil {
+		b = &strings.Builder{}
+		state.refusalByPart[part] = b
+	}
+	_, _ = b.WriteString(delta)
+	_, _ = state.RefusalText.WriteString(delta)
+	state.refusalDelivered = true
+}
+
+func resToAnthRecoverRefusal(state *ResponsesEventToAnthropicState, outputIndex, contentIndex int, text string) {
+	if state.MessageStopSent {
+		return
+	}
+	state.Refused = true
+	if text == "" {
+		return
+	}
+	part := responsesTextPart{OutputIndex: outputIndex, ContentIndex: contentIndex, Refusal: true}
+	if b, known := state.refusalByPart[part]; known {
+		prev := b.String()
+		if strings.HasPrefix(text, prev) && len(text) > len(prev) {
+			suffix := text[len(prev):]
+			_, _ = b.WriteString(suffix)
+			_, _ = state.RefusalText.WriteString(suffix)
+			state.refusalDelivered = true
+		}
+		return
+	}
+	if state.refusalDelivered {
+		return
+	}
+	if state.refusalByPart == nil {
+		state.refusalByPart = make(map[responsesTextPart]*strings.Builder)
+	}
+	b := &strings.Builder{}
+	_, _ = b.WriteString(text)
+	state.refusalByPart[part] = b
+	_, _ = state.RefusalText.WriteString(text)
+	state.refusalDelivered = true
 }
 
 func resToAnthHandleTextDelta(evt *ResponsesStreamEvent, state *ResponsesEventToAnthropicState) []AnthropicStreamEvent {
@@ -689,12 +793,23 @@ func resToAnthHandleReasoningDelta(evt *ResponsesStreamEvent, state *ResponsesEv
 	state.markReasoningPart(evt)
 	state.CurrentThinkingHadDelta = true
 
+	if state.thinkingJoiners == nil {
+		state.thinkingJoiners = make(map[int]ReasoningJoiner)
+	}
+	part := evt.SummaryIndex
+	if evt.Type == "response.reasoning_text.delta" {
+		part = 0
+	}
+	joiner := state.thinkingJoiners[blockIdx]
+	thinking := joiner.Join(evt.OutputIndex, part, evt.Delta)
+	state.thinkingJoiners[blockIdx] = joiner
+
 	return []AnthropicStreamEvent{{
 		Type:  "content_block_delta",
 		Index: &blockIdx,
 		Delta: &AnthropicDelta{
 			Type:     "thinking_delta",
-			Thinking: evt.Delta,
+			Thinking: thinking,
 		},
 	}}
 }
@@ -712,12 +827,24 @@ func resToAnthHandleReasoningDone(evt *ResponsesStreamEvent, state *ResponsesEve
 	}
 	state.markReasoningPart(evt)
 	state.CurrentThinkingHadDelta = true
+
+	if state.thinkingJoiners == nil {
+		state.thinkingJoiners = make(map[int]ReasoningJoiner)
+	}
+	part := evt.SummaryIndex
+	if evt.Type == "response.reasoning_text.done" {
+		part = 0
+	}
+	joiner := state.thinkingJoiners[blockIdx]
+	thinking := joiner.Join(evt.OutputIndex, part, evt.Text)
+	state.thinkingJoiners[blockIdx] = joiner
+
 	return []AnthropicStreamEvent{{
 		Type:  "content_block_delta",
 		Index: &blockIdx,
 		Delta: &AnthropicDelta{
 			Type:     "thinking_delta",
-			Thinking: evt.Text,
+			Thinking: thinking,
 		},
 	}}
 }
@@ -777,10 +904,10 @@ func resToAnthHandleOutputItemDone(evt *ResponsesStreamEvent, state *ResponsesEv
 		return events
 	}
 
-	if evt.Item.Type == "message" && state.RefusalText.Len() == 0 {
-		for _, part := range evt.Item.Content {
-			if part.Type == "refusal" && part.Refusal != "" {
-				_, _ = state.RefusalText.WriteString(part.Refusal)
+	if evt.Item.Type == "message" {
+		for contentIndex, part := range evt.Item.Content {
+			if part.Type == "refusal" {
+				resToAnthRecoverRefusal(state, evt.OutputIndex, contentIndex, part.Refusal)
 			}
 		}
 	}
@@ -916,7 +1043,33 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 	}
 	events = append(events, closeCurrentBlock(state)...)
 
-	stopReason := "end_turn"
+	if evt.Response != nil {
+		var terminalRefusal strings.Builder
+		hasTerminalRefusal := false
+		for _, item := range evt.Response.Output {
+			if item.Type != "message" {
+				continue
+			}
+			for _, part := range item.Content {
+				if part.Type == "refusal" {
+					hasTerminalRefusal = true
+					if part.Refusal != "" {
+						_, _ = terminalRefusal.WriteString(part.Refusal)
+					}
+				}
+			}
+		}
+		if hasTerminalRefusal {
+			state.Refused = true
+			if !state.refusalDelivered && terminalRefusal.Len() > 0 {
+				_, _ = state.RefusalText.WriteString(terminalRefusal.String())
+				state.refusalDelivered = true
+			}
+		}
+	}
+
+	isContentFilter := evt.Response != nil && evt.Response.Status == "incomplete" && evt.Response.IncompleteDetails != nil && evt.Response.IncompleteDetails.Reason == "content_filter"
+	stopReason := responsesStatusToAnthropicStopReason(evt.Response, state.HasToolCall, state.Refused)
 	var stopDetails *AnthropicStopDetails
 	if evt.Usage != nil {
 		usage := anthropicUsageFromResponsesUsage(evt.Usage)
@@ -928,59 +1081,44 @@ func resToAnthHandleCompleted(evt *ResponsesStreamEvent, state *ResponsesEventTo
 			state.OutputSafetyTokens = usage.OutputTokensDetails.SafetyTokens
 		}
 	}
-	if evt.Response != nil {
-		if evt.Response.Usage != nil {
-			usage := anthropicUsageFromResponsesUsage(evt.Response.Usage)
-			state.InputTokens = usage.InputTokens
-			state.OutputTokens = usage.OutputTokens
-			state.CacheReadInputTokens = usage.CacheReadInputTokens
-			state.CacheCreationInputTokens = usage.CacheCreationInputTokens
-			if usage.OutputTokensDetails != nil && usage.OutputTokensDetails.SafetyTokens > 0 {
-				state.OutputSafetyTokens = usage.OutputTokensDetails.SafetyTokens
-			}
-		}
-		switch evt.Response.Status {
-		case "incomplete":
-			if evt.Response.IncompleteDetails != nil {
-				switch evt.Response.IncompleteDetails.Reason {
-				case "max_output_tokens":
-					stopReason = "max_tokens"
-				case "content_filter":
-					stopReason = "refusal"
-					if state.RefusalText.Len() == 0 {
-						if refusal := responsesTerminalRefusal(evt); refusal != "" {
-							_, _ = state.RefusalText.WriteString(refusal)
-						}
-					}
-					stopDetails = newAnthropicRefusalStopDetails(state.RefusalText.String())
-				}
-			}
-		case "completed":
-			if state.HasToolCall {
-				stopReason = "tool_use"
-			}
+	if evt.Response != nil && evt.Response.Usage != nil {
+		usage := anthropicUsageFromResponsesUsage(evt.Response.Usage)
+		state.InputTokens = usage.InputTokens
+		state.OutputTokens = usage.OutputTokens
+		state.CacheReadInputTokens = usage.CacheReadInputTokens
+		state.CacheCreationInputTokens = usage.CacheCreationInputTokens
+		if usage.OutputTokensDetails != nil && usage.OutputTokensDetails.SafetyTokens > 0 {
+			state.OutputSafetyTokens = usage.OutputTokensDetails.SafetyTokens
 		}
 	}
 
-	if stopReason == "refusal" && !state.SawText {
-		events = append(events, resToAnthHandleCreated(evt, state)...)
-		idx := state.ContentBlockIndex
-		state.ContentBlockIndex++
-		state.SawText = true
-		events = append(events,
-			AnthropicStreamEvent{
-				Type:  "content_block_start",
-				Index: &idx,
-				ContentBlock: &AnthropicContentBlock{
-					Type: "text",
-					Text: "",
+	if stopReason == "refusal" {
+		refusalStr := state.RefusalText.String()
+		stopDetails = newAnthropicRefusalStopDetails(refusalStr)
+		if !isContentFilter && refusalStr != "" {
+			events = append(events, resToAnthHandleCreated(evt, state)...)
+			events = append(events, resToAnthHandleTextDelta(&ResponsesStreamEvent{Delta: refusalStr}, state)...)
+			events = append(events, closeCurrentBlock(state)...)
+		} else if !state.SawText {
+			events = append(events, resToAnthHandleCreated(evt, state)...)
+			idx := state.ContentBlockIndex
+			state.ContentBlockIndex++
+			state.SawText = true
+			events = append(events,
+				AnthropicStreamEvent{
+					Type:  "content_block_start",
+					Index: &idx,
+					ContentBlock: &AnthropicContentBlock{
+						Type: "text",
+						Text: "",
+					},
 				},
-			},
-			AnthropicStreamEvent{
-				Type:  "content_block_stop",
-				Index: &idx,
-			},
-		)
+				AnthropicStreamEvent{
+					Type:  "content_block_stop",
+					Index: &idx,
+				},
+			)
+		}
 	}
 
 	deltaUsage := &AnthropicUsage{

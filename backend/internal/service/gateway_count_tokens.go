@@ -387,13 +387,6 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 	// 构建上游请求（为整次非流式 count_tokens 交互绑定总超时，覆盖响应体读取）
 	exchangeCtx, cancelExchange := withCountTokensExchangeTimeout(ctx, s.cfg)
 	defer cancelExchange()
-	upstreamReq, wireBody, err := s.buildCountTokensRequest(exchangeCtx, c, account, body, token, tokenType, reqModel, shouldMimicClaudeCode)
-	if err != nil {
-		s.countTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
-		return err
-	}
-	// 先记录首发 wire body；如果后面进入 400 retry，retry 会基于未签名的逻辑 body 重新构建。
-	acceptedWireBody := wireBody
 
 	// 获取代理URL（自定义 base URL 模式下，proxy 通过 buildCustomRelayURL 作为查询参数传递）
 	proxyURL := ""
@@ -402,14 +395,40 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			proxyURL = account.Proxy.URL()
 		}
 	}
+	tlsProfile := s.tlsFPProfileService.ResolveTLSProfile(account)
 
-	// 发送请求
-	upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
-	resp, err := s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
-	if err != nil {
-		setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(err.Error()), "")
-		s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Request failed")
-		return fmt.Errorf("upstream request failed: %w", err)
+	// 构建并发送上游请求（并发 token 轮换导致 401 时重试一次）
+	var acceptedWireBody []byte
+	var resp *http.Response
+	for retriedRotatedToken := false; ; {
+		upstreamReq, wireBody, err := s.buildCountTokensRequest(exchangeCtx, c, account, body, token, tokenType, reqModel, shouldMimicClaudeCode)
+		if err != nil {
+			s.countTokensError(c, http.StatusInternalServerError, "api_error", "Failed to build request")
+			return err
+		}
+		// 先记录首发 wire body；如果后面进入 400 retry，retry 会基于未签名的逻辑 body 重新构建。
+		acceptedWireBody = wireBody
+
+		upstreamReq = applySelfOperatedAccountOutboundGuard(upstreamReq, account)
+		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
+		if err != nil {
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			setOpsUpstreamError(c, 0, sanitizeUpstreamErrorMessage(err.Error()), "")
+			s.countTokensError(c, http.StatusBadGateway, "upstream_error", "Request failed")
+			return fmt.Errorf("upstream request failed: %w", err)
+		}
+
+		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken {
+			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
+				_ = resp.Body.Close()
+				token = rotatedToken
+				retriedRotatedToken = true
+				continue
+			}
+		}
+		break
 	}
 
 	// 读取响应体
@@ -433,7 +452,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		retryReq, retryWireBody, buildErr := s.buildCountTokensRequest(exchangeCtx, c, account, filteredBody, token, tokenType, reqModel, shouldMimicClaudeCode)
 		if buildErr == nil {
 			retryReq = applySelfOperatedAccountOutboundGuard(retryReq, account)
-			retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+			retryResp, retryErr := s.httpUpstream.DoWithTLS(retryReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
 			if retryErr == nil {
 				if retryResp.StatusCode < 400 {
 					// count_tokens 签名重试成功后记录最终 wire body，错误响应仍保留原 body 便于后续处理。
@@ -448,6 +467,8 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 					}
 					return err
 				}
+			} else if retryResp != nil && retryResp.Body != nil {
+				_ = retryResp.Body.Close()
 			}
 		}
 	}
@@ -506,7 +527,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 			)
 		}
 
-		// 返回简化的错误响应
+		// 返回错误响应（对请求级 400 保留经隐私清洗的上游 JSON 详情）
 		errMsg := "Upstream request failed"
 		switch resp.StatusCode {
 		case 429:
@@ -514,7 +535,7 @@ func (s *GatewayService) ForwardCountTokens(ctx context.Context, c *gin.Context,
 		case 529:
 			errMsg = "Service overloaded"
 		}
-		s.countTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		s.countTokensUpstreamError(c, account, resp.StatusCode, respBody, errMsg)
 		if upstreamMsg == "" {
 			return fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
@@ -638,7 +659,18 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 			Detail:             upstreamDetail,
 		})
 
-		if canPassthroughRawAnthropicError(c, account, resp.StatusCode, respBody) {
+		if resp.StatusCode == http.StatusBadRequest {
+			if ruleStatus, errType, ruleMsg, matched := applyErrorPassthroughRule(c, account.Platform, resp.StatusCode, respBody, resp.StatusCode, "upstream_error", "Upstream request failed"); matched {
+				s.countTokensError(c, ruleStatus, errType, ruleMsg)
+				if upstreamMsg == "" {
+					return fmt.Errorf("upstream error: %d", resp.StatusCode)
+				}
+				return fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
+			}
+		}
+
+		if canPassthroughRawAnthropicError(c, account, resp.StatusCode, respBody) &&
+			(resp.StatusCode != http.StatusBadRequest || (!isCountTokensAccountLevel400(account, respBody) && !s.shouldRetryUpstreamError(account, resp.StatusCode))) {
 			copySafeRetryAfterHeader(c, resp.Header)
 			s.WriteAnthropicPassthroughErrorHeaders(c, c.Writer.Header(), resp.Header)
 			contentType := ResolvePassthroughJSONContentType(resp.Header)
@@ -656,7 +688,7 @@ func (s *GatewayService) forwardCountTokensAnthropicAPIKeyPassthrough(ctx contex
 		case 529:
 			errMsg = "Service overloaded"
 		}
-		s.countTokensError(c, resp.StatusCode, "upstream_error", errMsg)
+		s.countTokensUpstreamError(c, account, resp.StatusCode, respBody, errMsg)
 		if upstreamMsg == "" {
 			return fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
@@ -936,6 +968,44 @@ func sanitizeCountTokensRequestBody(body []byte) []byte {
 		}
 	}
 	return out
+}
+
+// isCountTokensAccountLevel400 identifies account/financial/capacity 400 errors
+// whose raw upstream payload must never be forwarded to clients, without mutating
+// account health state on unbilled count_tokens probes.
+func isCountTokensAccountLevel400(account *Account, body []byte) bool {
+	if IsUpstreamFinancialError(http.StatusBadRequest, body) || IsUpstreamRequestBodyBudgetExhausted(body) {
+		return true
+	}
+	msg := strings.ToLower(strings.TrimSpace(sanitizeUpstreamErrorMessage(extractUpstreamErrorMessage(body))))
+	if msg == "" {
+		return false
+	}
+	if strings.Contains(msg, "organization has been disabled") ||
+		strings.Contains(msg, "identity verification is required") {
+		return true
+	}
+	if account != nil && account.Platform == PlatformAnthropic && strings.Contains(msg, "credit balance") {
+		return true
+	}
+	return false
+}
+
+func (s *GatewayService) countTokensUpstreamError(c *gin.Context, account *Account, status int, body []byte, errMsg string) {
+	if status == http.StatusBadRequest {
+		if ruleStatus, errType, ruleMsg, matched := applyErrorPassthroughRule(c, account.Platform, status, body, status, "upstream_error", errMsg); matched {
+			s.countTokensError(c, ruleStatus, errType, ruleMsg)
+			return
+		}
+		if !isCountTokensAccountLevel400(account, body) &&
+			!s.shouldRetryUpstreamError(account, status) &&
+			isPassthroughJSONErrorBody(body) &&
+			gjson.GetBytes(body, "error.message").String() != "" {
+			c.Data(status, "application/json", sanitizeClientUpstreamErrorBodyForContext(c, status, body))
+			return
+		}
+	}
+	s.countTokensError(c, status, "upstream_error", errMsg)
 }
 
 // countTokensError 返回 count_tokens 错误响应

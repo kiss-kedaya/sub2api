@@ -11,11 +11,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// anthropicTransportErrorTempUnschedDuration is the cooldown applied to an
-// Anthropic account when the transport failure identifies a durable endpoint
-// or proxy fault. Keep this in line with the OpenAI transport path.
-const anthropicTransportErrorTempUnschedDuration = 10 * time.Minute
-
 // anthropicTransportFailoverBody is retained for the final, failover-exhausted
 // response. The request handler owns writing the response; the gateway only
 // carries this body in the typed failover error.
@@ -82,8 +77,8 @@ func (s *GatewayService) handleAnthropicUpstreamTransportError(
 		// accounting from the previous inline implementation.
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 
-		if classifyUpstreamTransportError(err) != upstreamTransportTransient {
-			s.tempUnscheduleAnthropicTransportError(ctx, account, safeErr)
+		if cooldown := classifyUpstreamTransportError(err).cooldown(); cooldown > 0 {
+			s.tempUnscheduleAnthropicTransportErrorFor(ctx, account, safeErr, cooldown)
 		}
 	}
 
@@ -98,14 +93,21 @@ func (s *GatewayService) handleAnthropicUpstreamTransportError(
 // persistence write uses a detached, bounded context so a canceled client
 // request cannot leave account health state half-updated.
 func (s *GatewayService) tempUnscheduleAnthropicTransportError(ctx context.Context, account *Account, safeErr string) {
+	s.tempUnscheduleAnthropicTransportErrorFor(ctx, account, safeErr, upstreamTransportProxyAuth.cooldown())
+}
+
+func (s *GatewayService) tempUnscheduleAnthropicTransportErrorFor(ctx context.Context, account *Account, safeErr string, cooldown time.Duration) {
 	if s == nil || account == nil {
 		return
 	}
 	if !account.ShouldAutoTempUnscheduleOnTransportError() {
 		return
 	}
+	if cooldown <= 0 {
+		cooldown = upstreamTransportProxyAuth.cooldown()
+	}
 
-	until := time.Now().Add(anthropicTransportErrorTempUnschedDuration)
+	until := time.Now().Add(cooldown)
 	reason := "upstream transport error (proxy/network): " + safeErr
 
 	// Runtime block is best effort and intentionally independent of the DB
