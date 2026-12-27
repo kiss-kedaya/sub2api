@@ -588,7 +588,7 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_NativeCompactionV2Exclu
 				"",
 				"",
 				"gpt-6.3-astra",
-				nil,
+				map[int64]struct{}{34763: {}, 35073: {}},
 				OpenAIUpstreamTransportAny,
 				OpenAIEndpointCapabilityResponses,
 				false,
@@ -597,7 +597,7 @@ func TestOpenAIGatewayService_SelectAccountWithScheduler_NativeCompactionV2Exclu
 			)
 			require.NoError(t, err)
 			require.NotNil(t, normalSel)
-			require.Contains(t, []int64{35078, 34763}, normalSel.Account.ID)
+			require.Equal(t, int64(35078), normalSel.Account.ID)
 
 			// Native remote compaction v2 must skip compact_supported=false (prio 0)
 			// and prefer confirmed compact_supported=true (tier 2) over unknown (tier 1).
