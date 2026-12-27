@@ -202,6 +202,9 @@ func (s *OpenAIGatewayService) CheckOpenAIWSHTTPBridgeStickyRebind(
 	if !isOpenAICompatibleAccountEligibleForRequest(withoutOpenAISIWCCapabilityMask(ctx, OpenAISIWCCapabilityNativeCompaction), target, platform, requestedModel, false, requiredCapability) {
 		return 0, false
 	}
+	if openAINativeCompactionRequired(ctx) && openAICompactSupportTier(target) == 0 {
+		return 0, false
+	}
 	if s.isOpenAIAccountRequestRuntimeBlocked(ctx, target, requestedModel, false) {
 		return 0, false
 	}
