@@ -66,10 +66,13 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 		return nil, err
 	}
 	setGrokResponsesClientToolMapping(c, clientToolMapping)
-	// OpenAI /responses/compact is not a native xAI endpoint. Convert it into a
-	// normal Grok Responses turn that asks for a structured summary, then map the
-	// reply back to an OpenAI compaction item on the way out.
-	if isOpenAIResponsesCompactPath(c) {
+	isCompact := isGrokCompactRequest(c, body)
+	clientStream := reqStream
+	upstreamStream := reqStream && !isCompact
+	// OpenAI /responses/compact and Codex remote compaction v2 are not native xAI
+	// endpoints. Convert them into a normal Grok Responses turn that asks for a
+	// structured summary, then map the reply back to an OpenAI compaction item.
+	if isCompact {
 		patchedBody, err = buildGrokCompactRequestBody(patchedBody)
 		if err != nil {
 			return nil, err
@@ -77,7 +80,10 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	}
 	// Derive the identity from the request xAI will actually see. This makes
 	// Codex Responses Lite additional_tools part of the stable tool prefix.
-	cacheIdentity := resolveGrokCacheIdentityFromSources(c, body, patchedBody, "", upstreamModel)
+	cacheIdentity := ""
+	if !isCompact {
+		cacheIdentity = resolveGrokCacheIdentityFromSources(c, body, patchedBody, "", upstreamModel)
+	}
 	mixedCacheIntentBody := append([]byte(nil), patchedBody...)
 	patchedBody, err = applyGrokResponsesCacheIdentity(patchedBody, body, cacheIdentity, account.IsGrokOAuth())
 	if err != nil {
@@ -86,12 +92,14 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	body = nil
 	// Free OAuth + client function tools: reuse Messages mixed-tools cache route
 	// (append web_search/x_search so xAI does not force non-cacheable build-free).
-	patchedBody, err = applyGrokFreeRequestToolCacheRoute(c, patchedBody, mixedCacheIntentBody, account, cacheIdentity)
-	if err != nil {
-		return nil, fmt.Errorf("apply grok Free function-tool cache route: %w", err)
+	if !isCompact {
+		patchedBody, err = applyGrokFreeRequestToolCacheRoute(c, patchedBody, mixedCacheIntentBody, account, cacheIdentity)
+		if err != nil {
+			return nil, fmt.Errorf("apply grok Free function-tool cache route: %w", err)
+		}
 	}
 	mixedCacheIntentBody = nil
-	patchedBody, err = applyGrokResponsesUpstreamStream(patchedBody, isOpenAIResponsesCompactPath(c))
+	patchedBody, err = applyGrokResponsesUpstreamStream(patchedBody, isCompact)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +126,12 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
 	defer releaseUpstreamCtx()
+
+	stopCompactKeepalive := func() {}
+	if isCompact && clientStream && !openAICompactClientWantsStream(c) && s.cfg != nil && s.cfg.Gateway.StreamKeepaliveInterval > 0 {
+		stopCompactKeepalive = startOpenAISSEKeepalive(c, time.Duration(s.cfg.Gateway.StreamKeepaliveInterval)*time.Second, true)
+	}
+	defer stopCompactKeepalive()
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
@@ -149,7 +163,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 					return nil, clientErr
 				}
 				return newClientGoneOpenAIForwardResult(
-					c, account, patchedBody, originalModel, "", upstreamModel, reasoningEffortAtDispatch, reqStream, startTime,
+					c, account, patchedBody, originalModel, "", upstreamModel, reasoningEffortAtDispatch, clientStream, startTime,
 				), clientErr
 			}
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
@@ -284,7 +298,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			Model:                    originalModel,
 			UpstreamModel:            upstreamModel,
 			ReasoningEffort:          reasoningEffort,
-			Stream:                   reqStream,
+			Stream:                   clientStream,
 			OpenAIWSMode:             false,
 			ResponseHeaders:          resp.Header.Clone(),
 			Duration:                 time.Since(startTime),
@@ -310,7 +324,7 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 	if hasGrokResponsesClientToolMapping(clientToolMapping) {
 		resp.Body = newGrokResponsesClientToolStreamBody(resp.Body, clientToolMapping, maxLineSize)
 	}
-	if reqStream {
+	if upstreamStream {
 		inGrokStream = true
 		streamResult, err := s.handleStreamingResponse(ctx, resp, c, account, startTime, originalModel, upstreamModel)
 		inGrokStream = false
@@ -343,9 +357,25 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 			fillDeliveredOpenAIOutputAndZeroInputUsageForContext(ctx, usage, 0, patchedBody, estimatedInputTokens, hasEstimatedInputTokens, outputCap, incompleteProtocolOpenAIResponses, upstreamModel, originalModel)
 		}
 	} else {
+		var idleBody *grokIdleTimeoutReadCloser
+		var compactIdleTimeout time.Duration
+		if isCompact {
+			cfgIntervalSec := 0
+			if s.cfg != nil {
+				cfgIntervalSec = s.cfg.Gateway.StreamDataIntervalTimeout
+			}
+			compactIdleTimeout = resolveGrokStreamIdleTimeout(cfgIntervalSec)
+			if wrapped := newGrokIdleTimeoutReadCloser(resp.Body, compactIdleTimeout); wrapped != nil {
+				idleBody = wrapped
+				resp.Body = wrapped
+			}
+		}
 		// The buffered body is closed the moment the client leaves.
 		resp.Body = s.openAIBufferedBodyWithCancel(clientCtx, resp.Body)
-		nonStreamResult, err := s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, upstreamModel)
+		nonStreamResult, err := s.handleNonStreamingResponseWithOptions(ctx, resp, c, account, originalModel, upstreamModel, openAINonStreamingOptions{
+			convertGrokCompact: isCompact,
+			bridgeSSE:          isCompact && clientStream,
+		})
 		if err != nil {
 			if nonStreamResult != nil && (nonStreamResult.balanceAborted || isBalanceHoldTopUpError(err)) {
 				incompleteStream = true
@@ -368,8 +398,24 @@ func (s *OpenAIGatewayService) forwardGrokResponses(
 					partialHasFinalOutput = nonStreamResult.hasFinalOutput
 				}
 				return newClientGoneOpenAIForwardResultWithPartial(
-					c, account, patchedBody, originalModel, "", upstreamModel, reasoningEffortAtDispatch, reqStream, startTime, partialUsage, partialOutputTokens, partialHasFinalOutput, resp.Header,
+					c, account, patchedBody, originalModel, "", upstreamModel, reasoningEffortAtDispatch, clientStream, startTime, partialUsage, partialOutputTokens, partialHasFinalOutput, resp.Header,
 				), clientErr
+			}
+			if idleBody != nil && idleBody.TimedOut() {
+				if isOpenAISSEStreamCommitted(c) {
+					writeOpenAICompactSSEFailureMessage(c, http.StatusGatewayTimeout, "upstream_error", "Upstream did not respond in time")
+					return nil, err
+				}
+				return nil, grokStreamIdleFailoverError(account, compactIdleTimeout)
+			}
+			if nonStreamResult != nil && nonStreamResult.usage != nil &&
+				(nonStreamResult.usage.InputTokens > 0 || nonStreamResult.usage.OutputTokens > 0 ||
+					nonStreamResult.usage.CacheReadInputTokens > 0 || nonStreamResult.usage.CacheCreationInputTokens > 0) {
+				usage = nonStreamResult.usage
+				nonBillableUpstreamError = nonStreamResult.nonBillableUpstreamError
+				responseID = strings.TrimSpace(nonStreamResult.responseID)
+				incompleteStream = true
+				return buildForwardResult(), err
 			}
 			return nil, err
 		}

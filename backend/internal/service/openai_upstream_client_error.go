@@ -130,11 +130,16 @@ func openAIDeterministicClientErrorType(status int) string {
 // prompt that does not fit the model's context window, so clients can tell it
 // apart from other rejected requests (for example to compact and resend).
 func writeOpenAIContextLengthExceededError(c *gin.Context, statusCode int, message string) {
+	clientMsg := ClientUpstreamErrorMessageForContext(c, message)
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSERequestScopedFailureEvent(c, statusCode, "invalid_request_error", "context_length_exceeded", clientMsg)
+		return
+	}
 	c.JSON(statusCode, gin.H{
 		"error": gin.H{
 			"type":    "invalid_request_error",
 			"code":    "context_length_exceeded",
-			"message": ClientUpstreamErrorMessageForContext(c, message),
+			"message": clientMsg,
 		},
 	})
 }
@@ -149,7 +154,16 @@ func writeOpenAIUpstreamClientError(c *gin.Context, statusCode int, body []byte,
 	if errType == "api_error" && status == http.StatusBadRequest {
 		errType = openAIUpstreamClientErrorFallbackType
 	}
-	errorPayload := gin.H{"type": errType, "message": ClientUpstreamErrorMessageForContext(c, message)}
+	clientMsg := ClientUpstreamErrorMessageForContext(c, message)
+	if isOpenAISSEStreamCommitted(c) {
+		sseCode := errCode
+		if sseCode == "" {
+			sseCode = errType
+		}
+		writeOpenAICompactSSEFailureEventWithOptions(c, status, errType, sseCode, clientMsg, IsOpsRequestScopedError(c))
+		return
+	}
+	errorPayload := gin.H{"type": errType, "message": clientMsg}
 	if errCode != "" {
 		errorPayload["code"] = errCode
 	}

@@ -1547,7 +1547,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		setOpsSelectedAccountModel(c, account)
 
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog, lastFailoverErr, nil)
-		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
+		slotSessionHash := sessionHash
+		if selection.PreserveStickyBinding() {
+			slotSessionHash = ""
+		}
+		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, slotSessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -1961,7 +1965,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, result), openAIForwardSucceededForScheduling(result), result.FirstTokenMs)
 			if result.EvictStickySession {
-				h.gatewayService.ClearStickySession(c.Request.Context(), apiKey.GroupID, sessionHash)
+				if !selection.PreserveStickyBinding() {
+					h.gatewayService.ClearStickySession(c.Request.Context(), apiKey.GroupID, sessionHash)
+				}
 			} else if openAIForwardSucceededForScheduling(result) {
 				h.gatewayService.ObserveCodexQuotaOverdraftScheduleSuccess(c.Request.Context(), account, forwardModel)
 				h.gatewayService.ObserveOpenAISIWCCapabilitySuccess(c.Request.Context(), account)
@@ -2507,7 +2513,11 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			h.handleAnthropicFailoverExhausted(c, fe, streamStarted)
 		}
 		accountReleaseFunc, slotResult := h.acquireResponsesAccountSlotWithFailover(c, apiKey.GroupID, sessionHash, selection, reqStream, &streamStarted, reqLog, lastFailoverErr, onAnthropicFailover)
-		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, sessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, onAnthropicFailover) {
+		slotSessionHash := sessionHash
+		if selection.PreserveStickyBinding() {
+			slotSessionHash = ""
+		}
+		switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, slotSessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, onAnthropicFailover) {
 		case openAISlotLoopStop:
 			return
 		case openAISlotLoopRotate:
@@ -3800,6 +3810,13 @@ func (h *OpenAIGatewayHandler) handleOpenAIAccountSlotBusyExhausted(c *gin.Conte
 	)
 }
 
+func openAISlotSessionHash(sessionHash string, selection *service.AccountSelectionResult) string {
+	if selection.PreserveStickyBinding() {
+		return ""
+	}
+	return sessionHash
+}
+
 func (h *OpenAIGatewayHandler) openAISlotLoopActionWithFailover(
 	c *gin.Context,
 	slotResult openAISlotAcquireResult,
@@ -3956,7 +3973,7 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 		selection.Account = latest
 		// 调度器已抢槽路径无门时由选号内部完成 eager 绑定；门下选号内部
 		// 推迟绑定，这里在终检通过后补准入后绑定。
-		if selection.ProfitGateActive() {
+		if selection.ProfitGateActive() && !selection.PreserveStickyBinding() {
 			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
 				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 			}
@@ -4006,8 +4023,10 @@ func (h *OpenAIGatewayHandler) acquireOpenAIAccountSlotWithFailover(
 		}
 		account = latest
 		selection.Account = latest
-		if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
-			reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		if !selection.PreserveStickyBinding() {
+			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(ctx, groupID, sessionHash, account.ID); err != nil {
+				reqLog.Warn("openai.bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+			}
 		}
 		return wrapReleaseOnDone(ctx, fastReleaseFunc), openAISlotAcquireOK
 	}
@@ -4752,7 +4771,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					return false
 				}
 				failedAccountIDs[account.ID] = struct{}{}
-				h.gatewayService.ClearStickySession(ctx, apiKey.GroupID, sessionHash)
+				if !selection.PreserveStickyBinding() {
+					h.gatewayService.ClearStickySession(ctx, apiKey.GroupID, sessionHash)
+				}
 				reqLog.Info("openai.websocket_account_slot_busy_rotating", zap.Int64("account_id", account.ID))
 				return true
 			}
@@ -4819,21 +4840,23 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccountModel(c, account)
 		currentAccountRelease = wrapReleaseOnDone(ctx, accountReleaseFunc)
-		if selection.ProfitGateActive() {
-			bindCtx := ctx
-			if attemptNativeV2 {
-				bindCtx = service.WithOpenAINativeCompactionRequired(bindCtx)
-			}
-			if err := h.gatewayService.BindStickySessionAfterProfitAdmission(bindCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
-				reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
-			}
-		} else {
-			replaceable := make([]int64, 0, len(failedAccountIDs))
-			for id := range failedAccountIDs {
-				replaceable = append(replaceable, id)
-			}
-			if err := h.gatewayService.BindStickySessionUnlessRebound(ctx, apiKey.GroupID, sessionHash, account.ID, replaceable); err != nil {
-				reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+		if !selection.PreserveStickyBinding() {
+			if selection.ProfitGateActive() {
+				bindCtx := ctx
+				if attemptNativeV2 {
+					bindCtx = service.WithOpenAINativeCompactionRequired(bindCtx)
+				}
+				if err := h.gatewayService.BindStickySessionAfterProfitAdmission(bindCtx, apiKey.GroupID, sessionHash, account.ID); err != nil {
+					reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				}
+			} else {
+				replaceable := make([]int64, 0, len(failedAccountIDs))
+				for id := range failedAccountIDs {
+					replaceable = append(replaceable, id)
+				}
+				if err := h.gatewayService.BindStickySessionUnlessRebound(ctx, apiKey.GroupID, sessionHash, account.ID, replaceable); err != nil {
+					reqLog.Warn("openai.websocket_bind_sticky_session_after_profit_admission_failed", zap.Int64("account_id", account.ID), zap.Error(err))
+				}
 			}
 		}
 
@@ -5279,7 +5302,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					if turn > 1 {
 						turnNativeV2 := service.HasCompactionTriggerInInput(turnBody)
 						if turnNativeV2 && account.IsOpenAI() && !account.AllowsOpenAICompact() {
-							h.gatewayService.ClearStickySession(turnPriceCtx, turnKey.GroupID, sessionHash)
+							if !selection.PreserveStickyBinding() {
+								h.gatewayService.ClearStickySession(turnPriceCtx, turnKey.GroupID, sessionHash)
+							}
 							releaseReservedOnErr()
 							reqLog.Info("openai.websocket_turn_compact_unsupported_reconnect",
 								zap.Int("turn", turn),

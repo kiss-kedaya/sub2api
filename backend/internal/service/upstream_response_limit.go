@@ -76,7 +76,12 @@ func anthropicTooLargeError(c *gin.Context) {
 }
 
 // openAITooLargeError 以 OpenAI / Gemini 格式写入超限错误。
+// 若 pre-header SSE 心跳已提交 HTTP 200，则改发 response.failed 终止帧，避免向 SSE 流追加裸 JSON。
 func openAITooLargeError(c *gin.Context) {
+	if isOpenAISSEStreamCommitted(c) {
+		writeOpenAICompactSSEFailureMessage(c, http.StatusBadGateway, "upstream_error", "Upstream response too large")
+		return
+	}
 	c.JSON(http.StatusBadGateway, gin.H{
 		"error": gin.H{
 			"type":    "upstream_error",

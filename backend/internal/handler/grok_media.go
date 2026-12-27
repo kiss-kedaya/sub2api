@@ -659,7 +659,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 			}
 			accountReleaseFunc = wrapReleaseOnDone(requestCtx, waitRelease)
 		} else {
-			switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, admissionSessionHash, failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
+			switch h.openAISlotLoopActionWithFailover(c, slotResult, account.ID, apiKey.GroupID, openAISlotSessionHash(admissionSessionHash, selection), failedAccountIDs, &profitVetoCount, streamStarted, reqLog, &accountSlotBusySeen, lastFailoverErr, nil) {
 			case openAISlotLoopStop:
 				return
 			case openAISlotLoopRotate:

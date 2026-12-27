@@ -222,13 +222,17 @@ func (s *OpenAIGatewayService) bindOpenAIImageSizeSpilloverAccount(ctx context.C
 	if strings.TrimSpace(sessionHash) == "" || selection == nil || selection.Account == nil || selection.Account.ID <= 0 {
 		return
 	}
-	if selection.ProfitGateActive() || preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+	if selection.PreserveStickyBinding() || preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
 		return
 	}
 	if initialAccountID > 0 {
 		if current, err := s.getStickySessionAccountID(ctx, groupID, sessionHash); err == nil && current == initialAccountID {
+			markPreserveStickyBinding(selection, true)
 			return
 		}
+	}
+	if !selection.Acquired || selection.ProfitGateActive() {
+		return
 	}
 	_ = s.BindStickySession(ctx, groupID, sessionHash, selection.Account.ID)
 }
