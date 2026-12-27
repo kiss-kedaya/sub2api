@@ -3871,11 +3871,21 @@ func (r *accountRepository) SetRateLimitedIfLater(ctx context.Context, id int64,
 // by a successful request. Matching both timestamps prevents a stale success
 // from erasing a later clear/re-arm generation with an equal or shorter reset.
 func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	return r.clearOAuthRateLimitIfObserved(ctx, id, service.PlatformGrok, observedLimitedAt, observedResetAt, "observed rate-limit clear")
+}
+
+// ClearAnthropicOAuthRateLimitIfObserved clears exactly the Anthropic OAuth
+// account-level rate-limit generation observed by a successful usage refresh.
+func (r *accountRepository) ClearAnthropicOAuthRateLimitIfObserved(ctx context.Context, id int64, observedLimitedAt, observedResetAt time.Time) (bool, error) {
+	return r.clearOAuthRateLimitIfObserved(ctx, id, service.PlatformAnthropic, observedLimitedAt, observedResetAt, "Anthropic rate-limit clear")
+}
+
+func (r *accountRepository) clearOAuthRateLimitIfObserved(ctx context.Context, id int64, platform string, observedLimitedAt, observedResetAt time.Time, logLabel string) (bool, error) {
 	res, err := clientFromContext(ctx, r.client).ExecContext(
 		ctx,
 		`UPDATE accounts SET rate_limited_at = NULL, rate_limit_reset_at = NULL, updated_at = $1
 		 WHERE id = $2 AND platform = $3 AND type = $4 AND rate_limited_at = $5 AND rate_limit_reset_at = $6 AND deleted_at IS NULL`,
-		time.Now(), id, service.PlatformGrok, service.AccountTypeOAuth, observedLimitedAt, observedResetAt,
+		time.Now(), id, platform, service.AccountTypeOAuth, observedLimitedAt, observedResetAt,
 	)
 	if err != nil {
 		return false, err
@@ -3889,7 +3899,7 @@ func (r *accountRepository) ClearRateLimitIfObserved(ctx context.Context, id int
 		return false, nil
 	}
 	if err := enqueueSchedulerOutbox(ctx, r.sql, service.SchedulerOutboxEventAccountChanged, &id, nil, nil); err != nil {
-		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue observed rate-limit clear failed: account=%d err=%v", id, err)
+		logger.LegacyPrintf("repository.account", "[SchedulerOutbox] enqueue %s failed: account=%d err=%v", logLabel, id, err)
 	}
 	r.syncSchedulerAccountSnapshot(ctx, id)
 	return true, nil

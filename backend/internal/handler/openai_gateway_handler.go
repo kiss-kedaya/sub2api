@@ -6146,6 +6146,17 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 	upstreamMsg := service.ExtractUpstreamErrorMessage(responseBody)
 	service.SetOpsUpstreamError(c, statusCode, upstreamMsg, "")
 
+	// Same client error as ensureOpenAIStreamReadErrorResponse.
+	if failoverErr.StreamReadErrorCode != "" {
+		if c != nil && c.Writer != nil && c.Writer.Written() {
+			streamStarted = true
+		}
+		h.handleStreamingAwareErrorWithCode(
+			c, http.StatusBadGateway, "upstream_error", failoverErr.StreamReadErrorCode, failoverErr.ClientMessage, streamStarted, true,
+		)
+		return
+	}
+
 	// 使用默认的错误映射
 	status, errType, errMsg := wrapUpstreamClientError(c, statusCode, responseBody)
 	status, errType, errMsg = exhaustedFailoverResponse(status, errType, errMsg)

@@ -55,6 +55,8 @@ func TestChatCompletionsBufferedResponsesReadErrorReturnsFailover(t *testing.T) 
 			var failoverErr *UpstreamFailoverError
 			require.ErrorAs(t, err, &failoverErr)
 			require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+			require.Equal(t, readError.expectedCode, failoverErr.StreamReadErrorCode)
+			require.NotEmpty(t, failoverErr.ClientMessage)
 			require.Equal(t, "upstream-rid", failoverErr.ResponseHeaders.Get("x-request-id"))
 			require.Equal(t, readError.expectedCode, gjson.GetBytes(failoverErr.ResponseBody, "error.code").String())
 			require.Empty(t, rec.Body.String())
@@ -122,7 +124,7 @@ func TestChatCompletionsBufferedResponsesOversizedLineDoesNotFailover(t *testing
 	require.NotErrorAs(t, err, &failoverErr)
 }
 
-func TestAnthropicBufferedResponsesReadErrorKeepsExistingBehavior(t *testing.T) {
+func TestAnthropicBufferedResponsesReadErrorReturnsFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	rec := httptest.NewRecorder()
@@ -130,7 +132,7 @@ func TestAnthropicBufferedResponsesReadErrorKeepsExistingBehavior(t *testing.T) 
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
-		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"upstream-rid"}},
 		Body:       &openAICompatBufferedReadErrorCloser{err: io.ErrUnexpectedEOF},
 	}
 
@@ -144,8 +146,39 @@ func TestAnthropicBufferedResponsesReadErrorKeepsExistingBehavior(t *testing.T) 
 		time.Now(),
 	)
 
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-	require.Equal(t, io.ErrUnexpectedEOF, err, "Messages 路径必须保持原始读取错误，不引入 Chat failover 包装")
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, OpenAIUpstreamStreamReadErrorCode, failoverErr.StreamReadErrorCode)
+	require.NotEmpty(t, failoverErr.ClientMessage)
+	require.Equal(t, "upstream-rid", failoverErr.ResponseHeaders.Get("x-request-id"))
+	require.Empty(t, rec.Body.String())
+	require.False(t, c.Writer.Written())
+}
+
+func TestAnthropicBufferedResponsesOversizedLineDoesNotFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       &openAICompatBufferedReadErrorCloser{err: bufio.ErrTooLong},
+	}
+
+	result, err := (&OpenAIGatewayService{}).handleAnthropicBufferedStreamingResponse(
+		resp,
+		c,
+		&Account{ID: 40, Name: "openai-oauth", Platform: PlatformOpenAI},
+		"gpt-5.6-sol",
+		"gpt-5.6-sol",
+		"gpt-5.6-sol",
+		time.Now(),
+	)
+
+	require.ErrorIs(t, err, bufio.ErrTooLong)
 	require.Nil(t, result)
 	var failoverErr *UpstreamFailoverError
 	require.NotErrorAs(t, err, &failoverErr)

@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -667,23 +666,40 @@ func (s *OpenAIGatewayService) newOpenAICompatBufferedReadFailoverError(
 	err error,
 ) error {
 	var readErr *openAICompatBufferedReadError
-	if !errors.As(err, &readErr) || readErr == nil || errors.Is(readErr.cause, bufio.ErrTooLong) {
+	if !errors.As(err, &readErr) || readErr == nil {
 		return err
 	}
 	var requestContext context.Context
 	if c != nil && c.Request != nil {
 		requestContext = c.Request.Context()
 	}
-	if !shouldClassifyOpenAIUpstreamStreamReadError(readErr.cause, requestContext) {
+	if !isOpenAIUpstreamStreamReadFailure(readErr.cause, requestContext) {
 		return err
 	}
+	var responseHeaders http.Header
+	if resp != nil {
+		responseHeaders = resp.Header
+	}
+	return s.newOpenAIStreamReadFailoverError(c, account, responseHeaders, requestID, readErr.cause, canonicalModel)
+}
 
-	classifiedErr := newOpenAIUpstreamStreamReadError(readErr.cause)
-	code, message, ok := OpenAIUpstreamStreamReadErrorDetails(classifiedErr)
-	if !ok {
-		return err
+// newOpenAIStreamReadFailoverError converts a pre-output upstream read failure
+// into a failover error that keeps the stable client code for exhaustion.
+func (s *OpenAIGatewayService) newOpenAIStreamReadFailoverError(
+	c *gin.Context,
+	account *Account,
+	responseHeaders http.Header,
+	requestID string,
+	cause error,
+	upstreamModel string,
+) *UpstreamFailoverError {
+	cause = normalizeNonClientCancelError(cause)
+	code, message := classifyOpenAIUpstreamStreamReadError(cause)
+	var requestContext context.Context
+	if c != nil && c.Request != nil {
+		requestContext = c.Request.Context()
 	}
-	s.observeOpenAIUpstreamStreamReadError(requestContext, account, classifiedErr, false)
+	s.observeOpenAIUpstreamStreamReadError(requestContext, account, cause, false)
 	payload, _ := json.Marshal(gin.H{
 		"error": gin.H{
 			"type":    "upstream_error",
@@ -691,13 +707,11 @@ func (s *OpenAIGatewayService) newOpenAICompatBufferedReadFailoverError(
 			"message": message,
 		},
 	})
-	var responseHeaders http.Header
-	if resp != nil {
-		responseHeaders = resp.Header
-	}
-	failoverErr := s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, canonicalModel, responseHeaders)
+	failoverErr := s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, responseHeaders)
 	// 保留稳定错误码，确保重试耗尽后客户端和错误透传规则仍能识别传输故障。
 	failoverErr.ResponseBody = payload
+	failoverErr.StreamReadErrorCode = code
+	failoverErr.ClientMessage = message
 	return failoverErr
 }
 
@@ -1222,6 +1236,35 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			)
 		}
 	}
+	finishReadErr := func(err error) (*OpenAIForwardResult, error) {
+		handleScanErr(err)
+		// Only treat confirmed client disconnect / ended client context as client-gone;
+		// an upstream Canceled or DeadlineExceeded while the client is still attached
+		// must stay eligible for pre-output failover.
+		gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
+		if gone {
+			return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", err))
+		}
+		errForEnd := normalizeNonClientCancelError(err)
+		classifiedErr := newOpenAIUpstreamStreamReadError(errForEnd)
+		if isOpenAIUpstreamStreamReadFailure(errForEnd, openAIRequestContext(c)) {
+			// Keepalive comments are not output: the request can still fail over
+			// to another account. Unlike native /v1/responses, a connection reset
+			// gets no same-account replay first.
+			if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
+				failoverErr := s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, errForEnd, upstreamModel)
+				if !errors.Is(errForEnd, ErrUpstreamContextCanceled) {
+					failoverErr = markOpenAIStreamEndedWithoutTerminal(failoverErr)
+				}
+				return finishIncomplete(failoverErr)
+			}
+			s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, classifiedErr, false)
+			s.recordOpenAIStreamReadErrorAfterOutput(c, account, false, requestID, errForEnd)
+			return finishIncomplete(classifiedErr)
+		}
+		s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, classifiedErr, false)
+		return finishIncomplete(classifiedErr)
+	}
 	missingTerminalErr := func() (*OpenAIForwardResult, error) {
 		if len(pendingBareError) > 0 {
 			return finalizeStream()
@@ -1270,23 +1313,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			handleScanErr(err)
-			// Only treat confirmed client disconnect / ended client context as client-gone;
-			// an upstream Canceled or DeadlineExceeded while the client is still attached
-			// must stay eligible for pre-output failover.
-			gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
-			errForEnd := err
-			if !gone {
-				errForEnd = normalizeNonClientCancelError(err)
-			}
-			classifiedErr := newOpenAIUpstreamStreamReadError(errForEnd)
-			s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, classifiedErr, gone)
-			return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
-				"OpenAI chat_completions stream disconnected before completion",
-				!gone && !clientOutputStarted,
-				classifiedErr,
-				finishIncomplete,
-			)
+			return finishReadErr(err)
 		}
 		if frame, ok := parser.Finish(); ok {
 			if strings.TrimSpace(frame.Data) == "[DONE]" {
@@ -1337,20 +1364,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				if errors.Is(ev.Err, errOpenAISSEPanic) {
 					return finishIncomplete(errOpenAISSEPanic)
 				}
-				handleScanErr(ev.Err)
-				gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
-				errForEnd := ev.Err
-				if !gone {
-					errForEnd = normalizeNonClientCancelError(ev.Err)
-				}
-				classifiedErr := newOpenAIUpstreamStreamReadError(errForEnd)
-				s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, classifiedErr, gone)
-				return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
-					"OpenAI chat_completions stream disconnected before completion",
-					!gone && !clientOutputStarted,
-					classifiedErr,
-					finishIncomplete,
-				)
+				return finishReadErr(ev.Err)
 			}
 			lastDataAt = time.Now()
 			line := string(ev.Line)

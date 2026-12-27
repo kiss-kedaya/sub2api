@@ -663,11 +663,11 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			eventInProgress = false
 		}
 	}
-	emitErrorEvent := func(reason, message string, named bool) {
+	emitErrorEvent := func(reason, message string, named, upstreamErrRecorded bool) {
 		if errorEventSent || clientDisconnected || failureDelivered {
 			return
 		}
-		s.markOpenAIStreamFinalFailure(c, account, false, upstreamRequestID, false)
+		s.markOpenAIStreamFinalFailure(c, account, false, upstreamRequestID, upstreamErrRecorded)
 		errorEventSent = true
 		terminateOpenEvent()
 		if clientDisconnected {
@@ -705,7 +705,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		lastDownstreamWriteAt = time.Now()
 	}
 	sendErrorEvent := func(reason string) {
-		emitErrorEvent(reason, reason, false)
+		emitErrorEvent(reason, reason, false, false)
 	}
 
 	needModelReplace := originalModel != mappedModel
@@ -977,8 +977,15 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			return resultWithUsage(), failoverErr, true
 		}
 		s.observeOpenAIUpstreamStreamReadError(ctx, account, scanErr, clientGone)
+		if clientGone {
+			return resultWithUsage(), fmt.Errorf("stream usage incomplete after disconnect: %w", scanErr), true
+		}
 		s.recordOpenAIProxyStreamDisconnect(account, scanErr, upstreamRequestID)
-		sendErrorEvent("stream_read_error")
+		recorded := false
+		if !failureDelivered {
+			recorded = s.recordOpenAIStreamReadErrorAfterOutput(c, account, false, upstreamRequestID, scanErr)
+		}
+		emitErrorEvent("stream_read_error", "stream_read_error", false, recorded)
 		return resultWithUsage(), fmt.Errorf("stream read error: %w", scanErr), true
 	}
 	processSSELine := func(line []byte, queueDrained bool) {
@@ -1657,7 +1664,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			invalidDelta = true
 			stopFirstOutputTimer()
 			firstOutputScanGuard.Store(false)
-			emitErrorEvent("invalid_upstream_delta", "Invalid upstream Responses delta", true)
+			emitErrorEvent("invalid_upstream_delta", "Invalid upstream Responses delta", true, false)
 			return
 		}
 		for i := 0; i < event.lineCount(); i++ {
@@ -1694,7 +1701,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				if invalidDelta {
 					streamEarlyErr = errInvalidResponsesDelta
 				} else {
-					emitErrorEvent("response_too_large", "SSE event exceeded maximum size", true)
+					emitErrorEvent("response_too_large", "SSE event exceeded maximum size", true, false)
 					streamEarlyErr = bufio.ErrTooLong
 				}
 				_ = resp.Body.Close()

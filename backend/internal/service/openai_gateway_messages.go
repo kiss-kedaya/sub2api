@@ -922,11 +922,7 @@ func (s *OpenAIGatewayService) handleAnthropicBufferedStreamingResponse(
 			failedFallbackErrType: "api_error",
 			writeError:            writeAnthropicError,
 			onReadError: func(err error) error {
-				var readErr *openAICompatBufferedReadError
-				if errors.As(err, &readErr) && readErr != nil {
-					return readErr.cause
-				}
-				return err
+				return s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, upstreamModel, err)
 			},
 		},
 	)
@@ -2155,6 +2151,26 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			)
 		}
 	}
+	finishReadErr := func(err error) (*OpenAIForwardResult, error) {
+		handleScanErr(err)
+		// Only treat confirmed client disconnect / ended client context as client-gone;
+		// an upstream Canceled or DeadlineExceeded while the client is still attached
+		// must stay eligible for pre-output failover.
+		gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
+		if gone {
+			return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", err))
+		}
+		errForEnd := normalizeNonClientCancelError(err)
+		if !openAIStreamClientOutputStarted(c, clientOutputStarted) && isOpenAIUpstreamStreamReadFailure(errForEnd, openAIRequestContext(c)) {
+			failoverErr := s.newOpenAIStreamReadFailoverError(c, account, resp.Header, requestID, errForEnd, upstreamModel)
+			if !errors.Is(errForEnd, ErrUpstreamContextCanceled) {
+				failoverErr = markOpenAIStreamEndedWithoutTerminal(failoverErr)
+			}
+			return finishIncomplete(failoverErr)
+		}
+		s.observeOpenAIUpstreamStreamReadError(openAIRequestContext(c), account, errForEnd, false)
+		return finishIncomplete(fmt.Errorf("stream usage incomplete: %w", errForEnd))
+	}
 	missingTerminalErr := func() (*OpenAIForwardResult, error) {
 		if len(pendingBareError) > 0 {
 			return finalizeStream()
@@ -2209,21 +2225,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			handleScanErr(err)
-			// Only treat confirmed client disconnect / ended client context as client-gone;
-			// an upstream Canceled or DeadlineExceeded while the client is still attached
-			// must stay eligible for pre-output failover.
-			gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
-			errForEnd := err
-			if !gone {
-				errForEnd = normalizeNonClientCancelError(err)
-			}
-			return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
-				"OpenAI messages stream disconnected before completion",
-				!gone && !clientOutputStarted,
-				fmt.Errorf("stream usage incomplete: %w", errForEnd),
-				finishIncomplete,
-			)
+			return finishReadErr(err)
 		}
 		if frame, ok := parser.Finish(); ok {
 			if strings.TrimSpace(frame.Data) == "[DONE]" {
@@ -2276,18 +2278,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				if errors.Is(ev.Err, errOpenAISSEPanic) {
 					return finishIncomplete(errOpenAISSEPanic)
 				}
-				handleScanErr(ev.Err)
-				gone := isGinClientStreamDisconnect(c, clientDisconnected, watch.Gone())
-				errForEnd := ev.Err
-				if !gone {
-					errForEnd = normalizeNonClientCancelError(ev.Err)
-				}
-				return s.openAICompatStreamEnd(c, account, requestID, upstreamModel,
-					"OpenAI messages stream disconnected before completion",
-					!gone && !clientOutputStarted,
-					fmt.Errorf("stream usage incomplete: %w", errForEnd),
-					finishIncomplete,
-				)
+				return finishReadErr(ev.Err)
 			}
 			lastDataAt = time.Now()
 			line := string(ev.Line)
