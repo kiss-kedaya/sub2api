@@ -151,13 +151,18 @@ func (e *Executor) Reconcile(ctx context.Context, jobID int64) (*ReconcileResult
 			if meta, isForwarder, metaErr := run.resolveForwarderMetaForVerify(ctx, job.Chain, job.DerivationIndex, job.Address, true, job.AddressKind); metaErr != nil {
 				return nil, metaErr
 			} else if isForwarder {
-				sweptAmt, okLogs, reason, logErr := run.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+				sweptAmt, incidentalNativeAmt, okLogs, reason, logErr := run.verifyForwarderReceiptLogsWithIncidental(ctx, pool, job, meta)
 				if logErr != nil {
 					return nil, logErr
 				}
 				if !okLogs {
 					return run.finishReconcile(ctx, job, out, "manual_review", reason,
 						ReconcileObserved, "confirmed forwarder sweep missing verified transfer to treasury; manual review required")
+				}
+				if incidentalNativeAmt != nil && incidentalNativeAmt.Sign() > 0 {
+					if incErr := run.recordIncidentalForwarderNativeSweep(ctx, job, incidentalNativeAmt); incErr != nil {
+						return nil, incErr
+					}
 				}
 				applyForwarderSweptAmount(job, sweptAmt)
 			}
@@ -265,7 +270,7 @@ func (e *Executor) observeReleased(ctx context.Context, pool *rpc.Pool, job *swe
 					return nil, metaErr
 				}
 				if isForwarder {
-					sweptAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogs(ctx, pool, job, meta)
+					sweptAmt, incidentalNativeAmt, okLogs, reason, logErr := e.verifyForwarderReceiptLogsWithIncidental(ctx, pool, job, meta)
 					if logErr != nil {
 						return nil, logErr
 					}
@@ -274,6 +279,11 @@ func (e *Executor) observeReleased(ctx context.Context, pool *rpc.Pool, job *swe
 						out.Status = job.Status
 						out.Message = reason
 						return out, nil
+					}
+					if incidentalNativeAmt != nil && incidentalNativeAmt.Sign() > 0 {
+						if incErr := e.recordIncidentalForwarderNativeSweep(ctx, job, incidentalNativeAmt); incErr != nil {
+							return nil, incErr
+						}
 					}
 					applyForwarderSweptAmount(job, sweptAmt)
 				}

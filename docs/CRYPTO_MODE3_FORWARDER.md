@@ -2,13 +2,14 @@
 
 > [中文实战手册](CRYPTO_MODE3_FORWARDER_CN.md) | [Contract Spec & ABI Reference](../contracts/evm-forwarder/README.md) | [Payment Guide](PAYMENT.md)
 
-Mode 3 (`create2_forwarder`) is Sub2API's **optional** EVM on-chain deposit and auto-sweep architecture (default OFF). It replaces per-user HD EOA private-key addresses with deterministic, keyless, zero-storage minimalist forwarder contracts — enabling **24/7 automated sweeping** in both a **v1 immutable** edition (`immutable TREASURY` hardcoded in bytecode) and a **v2 UUPS upgradeable + 48h timelock** edition (keeping user deposit addresses **permanent forever** across future Hub upgrades and cold-treasury rotations) so that **even a full server, database, and operator key compromise cannot steal funds**.
+Mode 3 (`create2_forwarder`) is Sub2API's **optional** EVM on-chain deposit and auto-sweep architecture (default OFF). It replaces per-user HD EOA private-key addresses with deterministic, keyless, zero-storage minimalist forwarder contracts — enabling **24/7 automated sweeping** across **v1 immutable**, **v2 UUPS upgradeable + 48h timelock**, and the latest **v3 Ephemeral "Burn-After-Reading" EIP-6780 + UUPS timelock** edition (same-tx `CREATE2 + SELFDESTRUCT` keeping every deposit address permanently at `code = 0x, nonce = 0` before and after every sweep so mobile/Web3 wallets never show contract-address warnings while keeping addresses permanent forever) so that **even a full server, database, and operator key compromise cannot steal funds**.
 
 ---
 
 ## Table of Contents
 
 - [One-Line Comparison of the Three Modes](#one-line-comparison-of-the-three-modes)
+- [Mode 3 v3 (Ephemeral EIP-6780 + UUPS Timelock — Recommended)](#mode-3-v3-ephemeral-eip-6780--uups-timelock--recommended)
 - [Mode 3 v2 (UUPS Upgradeable + Permanent Addresses)](#mode-3-v2-uups-upgradeable--permanent-addresses)
   - [v1 Immutable vs v2 UUPS + Timelock Comparison](#v1-immutable-vs-v2-uups--timelock-comparison)
   - [Why Zero Constructor Args on `KedayaDepositReceiverV2` Keep User Addresses Permanent Forever](#why-zero-constructor-args-on-kedayadepositreceiverv2-keep-user-addresses-permanent-forever)
@@ -41,6 +42,48 @@ Mode 3 (`create2_forwarder`) is Sub2API's **optional** EVM on-chain deposit and 
 
 - **Solana remains unchanged**: Mode 3 applies only to EVM chains (primary 4 chains: `bsc`, `ethereum`, `polygon`, `plasma`; contracts and backend also support optional L2s `arbitrum`, `base`, `xlayer`). Solana stays on its existing Vault / multisig path.
 - **Legacy Mode 1 & v1 addresses stay creditable forever**: Turning on Mode 3 (or upgrading from v1 to v2) never deletes or disables historical addresses. Even when `auto_rotate_legacy` rotates existing users to new addresses, their prior Mode 1 HD EOA and Mode 3 v1 forwarder addresses stay permanently watched in `legacy` status so transfers to old addresses continue to auto-credit and auto-sweep with zero lost funds.
+
+---
+
+## Mode 3 v3 (Ephemeral EIP-6780 + UUPS Timelock — Recommended)
+
+Mode 3 v3 retains every v2 guarantee (keyless receivers, zero `delegatecall`, UUPS upgrades, 48h timelock, `onlyOwnerOrTreasury` instant veto, permanent user deposit addresses across upgrades and treasury rotations) and replaces persistent child receivers with **`KedayaDepositReceiverV3`** (EIP-6780 same-tx `CREATE2 + SELFDESTRUCT`) managed by **`KedayaDepositHubV3`** (`hubVersion() == 3`).
+
+| Dimension | v1 (Immutable) | v2 (UUPS Persistent Receiver) | v3 (Ephemeral EIP-6780 + UUPS — Recommended) |
+| --- | --- | --- | --- |
+| **Post-sweep on-chain state** | Permanent bytecode (1,721 B) | Permanent bytecode (1,857 B) | **Always `code = 0x, nonce = 0` (clean EOA appearance)** |
+| **Wallet / CEX "contract address" warning** | Triggered after 1st sweep | Triggered after 1st sweep | **Never triggered** (verified on mainnet with Binance Web3 Wallet) |
+| **Strict 21,000-gas native transfers** | Requires 2,300-gas receive | Requires 2,300-gas receive | **Natively supported (zero contract code)** |
+| **ERC-20 + residual native co-sweep** | Two separate transactions | Two separate transactions | **Single atomic `sweepERC20` tx** emits both events; Go sweeper records idempotently (zero DDL) |
+| **UUPS upgrades + 48h treasury rotation** | Not supported | Supported (permanent addresses) | **Supported (permanent addresses + 4-queue timelock defense)** |
+| **Admin UI badge** | `v1 · Immutable` | `v2 UUPS · Upgradeable` | **`v3 Ephemeral · UUPS`** |
+
+### Deploying Mode 3 v3 (`DeployV3.s.sol`) & Three-Generation Coexistence
+
+> **CRITICAL — Do NOT in-place UUPS-upgrade a live v2 Proxy to v3**: `KedayaDepositHubV2` and `KedayaDepositHubV3` use distinct ERC-7201 storage namespaces and receiver `initCodeHash` values. Never call `scheduleUpgrade` on a live v2 Proxy targeting `KedayaDepositHubV3`; always deploy a fresh v3 Proxy via `DeployV3.s.sol` and retain v1 + v2 in `CRYPTO_FORWARDER_PIN_RETIRED_HUBS`.
+
+```bash
+cd contracts/evm-forwarder
+forge build --sizes && forge test -vvv
+
+# Chain 1 (dry-run without --broadcast first):
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+INITIAL_GOVERNANCE_DELAY=172800 \
+forge script script/DeployV3.s.sol:DeployKedayaDepositHubV3 \
+  --rpc-url https://rpc.example.com --broadcast --keystore /path/to/disposable-deployer.json
+
+# Chains 2..N (fail-closed address pins):
+TREASURY_ADDRESS=0xYourColdTreasury... \
+INITIAL_OWNER=0xYourColdOwner... \
+INITIAL_GOVERNANCE_DELAY=172800 \
+EXPECTED_IMPL_ADDRESS=0xYourV3HubImpl... \
+EXPECTED_HUB_ADDRESS=0xYourV3HubProxy... \
+forge script script/DeployV3.s.sol:DeployKedayaDepositHubV3 \
+  --rpc-url https://rpc.example.com --broadcast --keystore /path/to/disposable-deployer.json
+```
+
+Place both retired v1 and retired v2 Hub specs in `CRYPTO_FORWARDER_PIN_RETIRED_HUBS` (`[v1Spec, v2Spec]`), pin `CRYPTO_FORWARDER_PIN_HUB` and `CRYPTO_FORWARDER_PIN_INIT_CODE_HASH` to v3, and keep `auto_rotate_legacy: true`. Mode 1 HD EOA, retired v1, retired v2, and active v3 addresses all auto-credit and auto-sweep concurrently with zero downtime and zero lost deposits.
 
 ---
 

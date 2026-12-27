@@ -362,11 +362,31 @@ func parseQuantity(quantity string) (uint64, error) {
 	return strconv.ParseUint(trimmed, 16, 64)
 }
 
+func isTxWideRollbackReason(reason string) bool {
+	return reason == "sweep transaction reverted on chain" || reason == "sweep block is no longer canonical"
+}
+
 func (e *Executor) markSweptRolledBack(ctx context.Context, jobID int64, reason string) (bool, error) {
-	result, err := e.queries().ExecContext(ctx, `UPDATE sweep_records
+	query := `UPDATE sweep_records
 		SET status = 'failed', error = $2, revision = revision + 1, updated_at = NOW()
-		WHERE id = $1 AND status = 'swept' AND job_version = 1`,
-		jobID, sweptRollbackPrefix+reason)
+		WHERE id = $1 AND status = 'swept' AND job_version = 1`
+	if isTxWideRollbackReason(reason) {
+		// A reverted or reorged sweep transaction invalidates BOTH the primary
+		// row and any Mode 3 v3 incidental native sibling sharing the exact same
+		// (chain, from_address, sweep_tx_hash).
+		query = `UPDATE sweep_records
+		SET status = 'failed', error = $2, revision = revision + 1, updated_at = NOW()
+		WHERE status = 'swept' AND job_version = 1
+		  AND (id = $1 OR (sweep_tx_hash <> '' AND EXISTS (
+		        SELECT 1 FROM sweep_records src
+		         WHERE src.id = $1 AND src.status = 'swept' AND src.job_version = 1
+		           AND src.sweep_tx_hash <> ''
+		           AND sweep_records.chain = src.chain
+		           AND lower(sweep_records.from_address) = lower(src.from_address)
+		           AND lower(sweep_records.sweep_tx_hash) = lower(src.sweep_tx_hash)
+		      )))`
+	}
+	result, err := e.queries().ExecContext(ctx, query, jobID, sweptRollbackPrefix+reason)
 	if err != nil {
 		return false, err
 	}
@@ -374,5 +394,5 @@ func (e *Executor) markSweptRolledBack(ctx context.Context, jobID int64, reason 
 	if err != nil {
 		return false, err
 	}
-	return affected == 1, nil
+	return affected >= 1, nil
 }

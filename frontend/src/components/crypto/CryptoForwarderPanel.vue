@@ -1650,12 +1650,19 @@ const timelockAlertEntries = computed<TimelockAlertEntry[]>(() => {
 })
 
 function chainVersionMeta(item: EVMForwarderChainStatus): {
-  color: 'primary' | 'neutral'
+  color: 'success' | 'primary' | 'neutral'
   icon: string
   label: string
 } | null {
   const version = effectiveHubVersion(item)
   if (version === null) return null
+  if (version >= 3) {
+    return {
+      color: 'success',
+      icon: 'i-kubai-zap',
+      label: t('admin.crypto.forwarder.hubVersionV3', { version })
+    }
+  }
   if (version >= 2) {
     return {
       color: 'primary',

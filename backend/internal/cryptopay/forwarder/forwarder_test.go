@@ -917,3 +917,34 @@ func TestOperatorSignerSupportsActiveAndRetiredHubsPerChain(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrHubNotAllowed)
 }
+
+func TestInspectHubOnChainV3Ephemeral(t *testing.T) {
+	hub := common.HexToAddress("0x3333333333333333333333333333333333333333")
+	impl := common.HexToAddress("0x3030303030303030303030303030303030303030")
+	treasury := common.HexToAddress("0xCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
+	op := common.HexToAddress("0x2222222222222222222222222222222222222222")
+	initHash := crypto.Keccak256Hash([]byte("kedaya-receiver-v3-ephemeral"))
+
+	stub := &fakeHubCaller{
+		code:                  "0x6080604052",
+		treasury:              treasury,
+		factory:               hub,
+		operator:              op,
+		operatorAllowed:       true,
+		enforceTokenAllowlist: true,
+		initCodeHash:          initHash,
+		hubVersionSet:         true,
+		hubVersion:            big.NewInt(3),
+		implementation:        impl,
+		governanceDelay:       172800,
+	}
+
+	info, err := VerifyHubOnChain(context.Background(), stub, hub, treasury, op, initHash)
+	require.NoError(t, err)
+	require.Equal(t, 3, info.HubVersion)
+	require.Equal(t, impl, info.Implementation)
+	require.Equal(t, uint64(172800), info.GovernanceDelaySeconds)
+	require.Equal(t, initHash, info.InitCodeHash)
+	require.True(t, info.PredictionMatches)
+	require.True(t, info.OperatorAuthorized)
+}

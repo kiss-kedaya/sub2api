@@ -940,6 +940,7 @@ export default {
       onChainInitCodeHashMismatch: 'On-chain initCodeHash: {hash}',
       hubVersionV1: 'v1 · Immutable',
       hubVersionV2: 'v{version} UUPS · Upgradeable',
+      hubVersionV3: 'v{version} Ephemeral · UUPS',
       implementationLabel: 'Implementation',
       governanceDelayLabel: 'Timelock',
       governanceDelayZero: '0s (No Timelock)',

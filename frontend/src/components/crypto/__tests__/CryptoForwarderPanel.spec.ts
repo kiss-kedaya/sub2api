@@ -1247,4 +1247,33 @@ describe('CryptoForwarderPanel', () => {
       vi.useRealTimers()
     }
   })
+
+  it('renders Mode 3 v3 ephemeral UUPS badge alongside implementation and timelock metadata', async () => {
+    const V3_IMPL = '0x3030303030303030303030303030303030303030'
+    currentStatus = {
+      ...buildActiveStatus(),
+      chains: [
+        {
+          chain: 'bsc',
+          hub_address: HUB_BSC,
+          status: 'verified',
+          verified: true,
+          paused: false,
+          operator_authorized: true,
+          hub_version: 3,
+          implementation: V3_IMPL,
+          governance_delay_seconds: 172800
+        }
+      ]
+    }
+
+    const wrapper = renderPanel()
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="forwarder-chain-version-bsc"]').text()).toContain(
+      'admin.crypto.forwarder.hubVersionV3:{"version":3}'
+    )
+    expect(wrapper.get('[data-testid="forwarder-chain-impl-bsc"]').attributes('title')).toBe(V3_IMPL)
+    expect(wrapper.get('[data-testid="forwarder-chain-delay-bsc"]').text()).toContain('48h')
+  })
 })

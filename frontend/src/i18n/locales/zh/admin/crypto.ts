@@ -939,6 +939,7 @@ export default {
       onChainInitCodeHashMismatch: '链上 InitCodeHash：{hash}',
       hubVersionV1: 'v1 · 不可变',
       hubVersionV2: 'v{version} UUPS · 可升级',
+      hubVersionV3: 'v{version} 阅后即焚 · UUPS',
       implementationLabel: '实现合约',
       governanceDelayLabel: '治理时间锁',
       governanceDelayZero: '0s（无时间锁）',
