@@ -539,6 +539,7 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 
 	if c != nil && c.Request != nil {
 		copyAnthropicSigSelfHeader(req.Header, c.Request.Header)
+		copyEndUserIDHeader(req.Header, c.Request.Header)
 	}
 
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）

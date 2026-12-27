@@ -217,9 +217,10 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		}
 	}
 
-	// 仅当客户端显式传入非空合法 X-Anthropic-sig-self 时透传（OAuth mimic 亦适用，
-	// 该头非指纹头且绝不默认注入，确保 curl / SDK / Claude Code 行为一致）。
+	// 仅当客户端显式传入非空合法 X-Anthropic-sig-self / X-End-User-Id 时透传（OAuth mimic 亦适用，
+	// 非指纹头且绝不默认注入，确保 curl / SDK / Claude Code 及多层分销级联行为一致）。
 	copyAnthropicSigSelfHeader(req.Header, clientHeaders)
+	copyEndUserIDHeader(req.Header, clientHeaders)
 
 	// 账号级请求头覆写（仅 anthropic/openai api_key 账号启用时生效；OAuth 路径 no-op）。
 	// 放在所有 header 逻辑之后，确保配置值对同名头拥有最终决定权。

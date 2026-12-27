@@ -11,6 +11,10 @@ import (
 const (
 	anthropicSigSelfHeaderLower = "x-anthropic-sig-self"
 	anthropicSigSelfHeaderWire  = "X-Anthropic-sig-self"
+
+	endUserIDHeaderLower     = "x-end-user-id"
+	endUserIDHeaderWire      = "X-End-User-Id"
+	maxEndUserIDHeaderValues = 32
 )
 
 // headerWireCasing 定义每个白名单 header 在真实 Claude CLI 抓包中的准确大小写。
@@ -53,6 +57,7 @@ var headerWireCasing = map[string]string{
 
 	// Anthropic 自定义透传头（客户端显式携带时按文档大小写透传）
 	anthropicSigSelfHeaderLower: anthropicSigSelfHeaderWire,
+	endUserIDHeaderLower:        endUserIDHeaderWire,
 }
 
 // headerWireOrder 定义真实 Claude CLI 发送 header 的顺序（基于抓包）。
@@ -155,10 +160,10 @@ func getHeaderRaw(h http.Header, key string) string {
 	return h.Get(key)
 }
 
-// sanitizeAnthropicSigSelfHeaderValue validates a client-supplied X-Anthropic-sig-self
-// header value. Any CR/LF, ASCII control character, non-printable byte, or overlong
+// sanitizePassthroughHeaderValue validates a client-supplied passthrough header
+// value. Any CR/LF, ASCII control character, non-printable byte, or overlong
 // value is flagged unsafe so header injection payloads are dropped outright.
-func sanitizeAnthropicSigSelfHeaderValue(raw string) (value string, valid bool, unsafe bool) {
+func sanitizePassthroughHeaderValue(raw string) (value string, valid bool, unsafe bool) {
 	for i := 0; i < len(raw); i++ {
 		b := raw[i]
 		if b < 0x20 || b >= 0x7f {
@@ -173,6 +178,12 @@ func sanitizeAnthropicSigSelfHeaderValue(raw string) (value string, valid bool, 
 		return "", false, true
 	}
 	return trimmed, true, false
+}
+
+// sanitizeAnthropicSigSelfHeaderValue validates a client-supplied X-Anthropic-sig-self
+// header value.
+func sanitizeAnthropicSigSelfHeaderValue(raw string) (value string, valid bool, unsafe bool) {
+	return sanitizePassthroughHeaderValue(raw)
 }
 
 // extractAnthropicSigSelfHeaderValue reads X-Anthropic-sig-self from src using
@@ -229,6 +240,76 @@ func copyAnthropicSigSelfHeader(dst, src http.Header) {
 		}
 	}
 	setHeaderRaw(dst, anthropicSigSelfHeaderWire, val)
+}
+
+// extractEndUserIDHeaderValues reads X-End-User-Id from src using
+// case-insensitive key matching, preserving multi-line Header.Add order and
+// comma-joined cascade entries. Returns (nil, false) when absent, empty,
+// over-limit, or containing any unsafe value (fail-closed).
+func extractEndUserIDHeaderValues(src http.Header) ([]string, bool) {
+	if len(src) == 0 {
+		return nil, false
+	}
+	var keys []string
+	for k := range src {
+		if strings.EqualFold(strings.TrimSpace(k), endUserIDHeaderLower) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, false
+	}
+	if len(keys) > 1 {
+		sort.Strings(keys)
+	}
+	var values []string
+	totalLen := 0
+	for _, k := range keys {
+		for _, raw := range src[k] {
+			val, ok, unsafe := sanitizePassthroughHeaderValue(raw)
+			if unsafe {
+				return nil, false
+			}
+			if !ok {
+				continue
+			}
+			if len(values) > 0 {
+				totalLen += 2 // account for ", " when folded across hops
+			}
+			totalLen += len(val)
+			if len(values)+1 > maxEndUserIDHeaderValues || totalLen > maxHeaderOverrideValueLength {
+				return nil, false
+			}
+			values = append(values, val)
+		}
+	}
+	if len(values) == 0 {
+		return nil, false
+	}
+	return values, true
+}
+
+// copyEndUserIDHeader forwards client-supplied X-End-User-Id header(s)
+// (matched case-insensitively) to dst using canonical wire casing
+// ("X-End-User-Id"), preserving both single-value / comma-joined cascades and
+// multi-line Header.Add cascades. Empty/unsafe values are dropped and no
+// default value is ever injected.
+func copyEndUserIDHeader(dst, src http.Header) {
+	if dst == nil {
+		return
+	}
+	vals, ok := extractEndUserIDHeaderValues(src)
+	if !ok {
+		return
+	}
+	for existing := range dst {
+		if strings.EqualFold(strings.TrimSpace(existing), endUserIDHeaderLower) {
+			delete(dst, existing)
+		}
+	}
+	for _, val := range vals {
+		addHeaderRaw(dst, endUserIDHeaderWire, val)
+	}
 }
 
 // sortHeadersByWireOrder 按照真实 Claude CLI 的 header 顺序返回排序后的 key 列表。
