@@ -588,8 +588,8 @@ func TestSubsiteConsoleService_TransferOwnerToSubUserTriggersOptionARebateWithLo
 
 type optionACumulativeReversalRepoStub struct {
 	*advSubsiteRepo
-	cumReversed       decimal.Decimal
-	hasPersistedRef   map[string]bool
+	cumReversed     decimal.Decimal
+	hasPersistedRef map[string]bool
 }
 
 func (r *optionACumulativeReversalRepoStub) ReverseCommissionForUserOrderByCumulativeRatioAtomic(
