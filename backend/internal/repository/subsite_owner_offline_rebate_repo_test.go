@@ -5,6 +5,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
+	_ "modernc.org/sqlite"
 )
 
 func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_AntiArbitrageLocks(t *testing.T) {
@@ -924,7 +926,7 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		currentRefID string,
 		netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, otherCommTransfers, legacyAlreadyRebated string,
 	) {
-		mock.ExpectQuery(`(?s)WITH earned AS .*other_comm_transfers AS .*legacy_unmatched_rebates AS .*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, other_comm_transfers, legacy_unmatched_rebates`).
+		mock.ExpectQuery(`(?s)WITH earned AS .*other_comm_transfers AS .*scl\.funding_scope = 'commission'.*scl\.funding_scope <> 'balance'.*bal_sofr\.source_ref_id = scl\.source_ref_id.*legacy_unmatched_rebates AS .*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, other_comm_transfers, legacy_unmatched_rebates`).
 			WithArgs(subsiteID, ownerID, currentRefID).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"net_earned", "platform_cost", "transfer_and_neg_adj", "net_invite_excess",
@@ -940,8 +942,8 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		subsiteID int64,
 		netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, unrebatedCommTransfers string,
 	) {
-		mock.ExpectQuery(`(?s)WITH earned AS .*unrebated_comm_transfers AS .*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, unrebated_comm_transfers`).
-			WithArgs(subsiteID).
+		mock.ExpectQuery(`(?s)WITH earned AS .*prior_comm_drop_reversals AS .*unrebated_comm_transfers AS .*sofr\.principal_amount - sofr\.reversed_principal.*scl\.funding_scope = 'commission'.*scl\.funding_scope <> 'balance'.*bal_sofr\.source_ref_id = scl\.source_ref_id.*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, unrebated_comm_transfers`).
+			WithArgs(subsiteID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"net_earned", "platform_cost", "transfer_and_neg_adj", "net_invite_excess",
 				"withdrawals", "comm_redeems", "unrebated_comm_transfers",
@@ -1660,5 +1662,267 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		require.NoError(t, err)
 		require.Zero(t, detail.TotalReversed)
 		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
+func adaptCommissionSQLForSQLite(pgSQL string) string {
+	s := pgSQL
+	s = strings.ReplaceAll(s, "GREATEST(", "MAX(")
+	s = strings.ReplaceAll(s, "LEAST(", "MIN(")
+	s = strings.ReplaceAll(s, "(pal.detail::jsonb->>'reversed_principal') ~ '^[0-9]+(\\.[0-9]+)?$'", "json_extract(pal.detail, '$.reversed_principal') IS NOT NULL")
+	s = strings.ReplaceAll(s, "(pal.detail::jsonb->>'reversed_principal')::numeric", "CAST(json_extract(pal.detail, '$.reversed_principal') AS REAL)")
+	s = strings.ReplaceAll(s, "(pal.detail::jsonb->>'subsite_id') = $1::text", "CAST(json_extract(pal.detail, '$.subsite_id') AS TEXT) = CAST($1 AS TEXT)")
+	s = strings.ReplaceAll(s, "$1::text", "CAST($1 AS TEXT)")
+	s = strings.ReplaceAll(s, "::text", "")
+	s = strings.ReplaceAll(s, "::numeric", "")
+	return s
+}
+
+func TestSubsiteOwnerCommissionSQL_ProvenanceAndClawbackPathIndependence(t *testing.T) {
+	ctx := context.Background()
+
+	openFixtureDB := func(t *testing.T) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", ":memory:")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		_, err = db.ExecContext(ctx, `
+CREATE TABLE groups (id INTEGER PRIMARY KEY, subsite_id INTEGER);
+CREATE TABLE subsite_commission_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subsite_id INTEGER NOT NULL,
+    group_id INTEGER,
+    source_type TEXT NOT NULL,
+    source_ref_id TEXT NOT NULL,
+    funding_scope TEXT NOT NULL DEFAULT 'personal',
+    platform_cost REAL NOT NULL DEFAULT 0,
+    spread_amount REAL NOT NULL DEFAULT 0,
+    reversed_amount REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL
+);
+CREATE TABLE subsite_withdrawal_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subsite_id INTEGER NOT NULL,
+    amount REAL NOT NULL,
+    status TEXT NOT NULL
+);
+CREATE TABLE redeem_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subsite_id INTEGER NOT NULL,
+    type TEXT NOT NULL,
+    value REAL NOT NULL,
+    source_ref TEXT NOT NULL
+);
+CREATE TABLE subsite_owner_funding_rebates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subsite_id INTEGER NOT NULL,
+    owner_user_id INTEGER NOT NULL,
+    target_user_id INTEGER NOT NULL,
+    source_type TEXT NOT NULL,
+    source_ref_id TEXT NOT NULL,
+    principal_amount REAL NOT NULL,
+    reversed_principal REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE payment_audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+INSERT INTO groups (id, subsite_id) VALUES (1, NULL);
+`)
+		require.NoError(t, err)
+		return db
+	}
+
+	evalHeadroom := func(t *testing.T, db *sql.DB, subsiteID, ownerID int64, currentRef string) decimal.Decimal {
+		t.Helper()
+		var a, b, c, d, e, f, g, h string
+		err := db.QueryRowContext(ctx, adaptCommissionSQLForSQLite(subsiteOwnerCommissionHeadroomSQL), subsiteID, ownerID, currentRef).
+			Scan(&a, &b, &c, &d, &e, &f, &g, &h)
+		require.NoError(t, err)
+		base := decimal.Min(parseAffiliateDecimal(a), parseAffiliateDecimal(b)).Truncate(8)
+		rem := base.Sub(parseAffiliateDecimal(c)).Sub(parseAffiliateDecimal(d)).Sub(parseAffiliateDecimal(e)).
+			Sub(parseAffiliateDecimal(f)).Sub(parseAffiliateDecimal(g)).Sub(parseAffiliateDecimal(h)).Truncate(8)
+		if rem.IsNegative() {
+			return decimal.Zero
+		}
+		return rem
+	}
+
+	evalBacking := func(t *testing.T, db *sql.DB, subsiteID int64) decimal.Decimal {
+		t.Helper()
+		var a, b, c, d, e, f, g string
+		err := db.QueryRowContext(ctx, adaptCommissionSQLForSQLite(subsiteOwnerCommissionBackingSQL),
+			subsiteID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed).
+			Scan(&a, &b, &c, &d, &e, &f, &g)
+		require.NoError(t, err)
+		base := decimal.Min(parseAffiliateDecimal(a), parseAffiliateDecimal(b)).Truncate(8)
+		rem := base.Sub(parseAffiliateDecimal(c)).Sub(parseAffiliateDecimal(d)).Sub(parseAffiliateDecimal(e)).
+			Sub(parseAffiliateDecimal(f)).Sub(parseAffiliateDecimal(g)).Truncate(8)
+		if rem.IsNegative() {
+			return decimal.Zero
+		}
+		return rem
+	}
+
+	t.Run("Balance-funded transfers (new funding_scope=balance and legacy balance-rebated) are excluded while legacy unrebated transfers stay conservatively fenced", func(t *testing.T) {
+		db := openFixtureDB(t)
+		// $100 eligible thawed commission.
+		_, err := db.ExecContext(ctx, `
+INSERT INTO subsite_commission_ledger (subsite_id, group_id, source_type, source_ref_id, funding_scope, platform_cost, spread_amount, reversed_amount, status)
+VALUES (7, 1, 'usage', 'u:1', 'personal', 200, 100, 0, 'thawed');
+-- $100 new balance-funded transfer (funding_scope='balance', NO rebate row) -> MUST NOT eat commission headroom or backing.
+INSERT INTO subsite_commission_ledger (subsite_id, source_type, source_ref_id, funding_scope, spread_amount, status)
+VALUES (7, 'sub_user_transfer', 'subsite-xfer:7:101:bal-new', 'balance', -100, 'settled');
+-- $40 legacy balance-funded transfer (funding_scope='personal' + matching non-comm sofr row) -> MUST NOT eat commission headroom or backing.
+INSERT INTO subsite_commission_ledger (subsite_id, source_type, source_ref_id, funding_scope, spread_amount, status)
+VALUES (7, 'sub_user_transfer', 'subsite-xfer:7:101:bal-legacy', 'personal', -40, 'settled');
+INSERT INTO subsite_owner_funding_rebates (subsite_id, owner_user_id, target_user_id, source_type, source_ref_id, principal_amount, reversed_principal)
+VALUES (7, 10, 101, 'sub_user_transfer', 'subsite-xfer:7:101:bal-legacy', 40, 0);
+-- $35 commission-funded transfer with $35 active comm:% rebate.
+INSERT INTO subsite_commission_ledger (subsite_id, source_type, source_ref_id, funding_scope, spread_amount, status)
+VALUES (7, 'sub_user_transfer', 'subsite-xfer-comm:7:101:c35', 'commission', -35, 'settled');
+INSERT INTO subsite_owner_funding_rebates (subsite_id, owner_user_id, target_user_id, source_type, source_ref_id, principal_amount, reversed_principal)
+VALUES (7, 10, 101, 'sub_user_transfer', 'comm:subsite-xfer-comm:7:101:c35', 35, 0);
+`)
+		require.NoError(t, err)
+
+		// Headroom for next transfer: 100 - 35 = 65 (both $100 new balance and $40 legacy balance excluded!).
+		require.Equal(t, "65.00000000", evalHeadroom(t, db, 7, 10, "subsite-xfer-comm:7:101:next").StringFixed(8))
+
+		// After a $1 commission refund leaves $99 eligible, backing MUST remain $99 (NOT $0!) -> $35 active rebate untouched.
+		_, err = db.ExecContext(ctx, `UPDATE subsite_commission_ledger SET reversed_amount = 1 WHERE source_ref_id = 'u:1'`)
+		require.NoError(t, err)
+		require.Equal(t, "99.00000000", evalBacking(t, db, 7).StringFixed(8))
+
+		// A legacy pre-provenance unrebated transfer (funding_scope='personal', no balance sofr) stays conservatively counted -> headroom drops by $20 (64 -> 44) and backing drops by $20 (99 -> 79).
+		_, err = db.ExecContext(ctx, `
+INSERT INTO subsite_commission_ledger (subsite_id, source_type, source_ref_id, funding_scope, spread_amount, status)
+VALUES (7, 'sub_user_transfer', 'subsite-xfer:7:101:legacy-unknown', 'personal', -20, 'settled')`)
+		require.NoError(t, err)
+		require.Equal(t, "44.00000000", evalHeadroom(t, db, 7, 10, "subsite-xfer-comm:7:101:next").StringFixed(8))
+		require.Equal(t, "79.00000000", evalBacking(t, db, 7).StringFixed(8))
+	})
+
+	t.Run("Clawed-back transfer T1 counts in full as unrebated outflow on refund (CodeRabbit 60/T1=100/T2=100(50) -> backing 0, reverse all 50)", func(t *testing.T) {
+		db := openFixtureDB(t)
+		_, err := db.ExecContext(ctx, `
+-- Earned commission reduced from 200 to 60 by refund.
+INSERT INTO subsite_commission_ledger (subsite_id, group_id, source_type, source_ref_id, funding_scope, platform_cost, spread_amount, reversed_amount, status)
+VALUES (7, 1, 'usage', 'u:1', 'personal', 400, 200, 140, 'thawed');
+-- T1 = 100 fully clawed back (principal=100, reversed_principal=100, NOT in payment_audit_logs as commission-drop).
+INSERT INTO subsite_commission_ledger (subsite_id, source_type, source_ref_id, funding_scope, spread_amount, status)
+VALUES (7, 'sub_user_transfer', 'subsite-xfer-comm:7:101:t1', 'commission', -100, 'settled');
+INSERT INTO subsite_owner_funding_rebates (subsite_id, owner_user_id, target_user_id, source_type, source_ref_id, principal_amount, reversed_principal)
+VALUES (7, 10, 101, 'sub_user_transfer', 'comm:subsite-xfer-comm:7:101:t1', 100, 100);
+-- T2 = 100 with active rebate principal 50 (50 unrebated).
+INSERT INTO subsite_commission_ledger (subsite_id, source_type, source_ref_id, funding_scope, spread_amount, status)
+VALUES (7, 'sub_user_transfer', 'subsite-xfer-comm:7:102:t2', 'commission', -100, 'settled');
+INSERT INTO subsite_owner_funding_rebates (subsite_id, owner_user_id, target_user_id, source_type, source_ref_id, principal_amount, reversed_principal)
+VALUES (7, 10, 102, 'sub_user_transfer', 'comm:subsite-xfer-comm:7:102:t2', 50, 0);
+`)
+		require.NoError(t, err)
+		// Unrebated = 100 (clawed-back T1) + 50 (unrebated T2) = 150; backing = max(60 - 150, 0) = 0 -> excess = 50 - 0 = 50!
+		backing := evalBacking(t, db, 7)
+		require.Equal(t, "0.00000000", backing.StringFixed(8))
+		require.Equal(t, "50.00000000", decimal.NewFromInt(50).Sub(backing).StringFixed(8))
+	})
+
+	t.Run("Multi-step partial commission-drop reconciliations match single equivalent refund and stay idempotent on replay", func(t *testing.T) {
+		simulateReconcile := func(t *testing.T, db *sql.DB, refTag string) decimal.Decimal {
+			t.Helper()
+			var activeRaw float64
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(SUM(MAX(principal_amount - reversed_principal, 0)), 0) FROM subsite_owner_funding_rebates WHERE subsite_id = 7 AND source_ref_id LIKE 'comm:%'`).Scan(&activeRaw))
+			active := decimal.NewFromFloat(activeRaw).Truncate(8)
+			backing := evalBacking(t, db, 7)
+			excess := active.Sub(backing).Truncate(8)
+			if !excess.IsPositive() {
+				return decimal.Zero
+			}
+			// LIFO unwind matching ReverseSubsiteOwnerOfflineRebatesForCommissionDrop.
+			rows, err := db.QueryContext(ctx, `SELECT id, principal_amount, reversed_principal FROM subsite_owner_funding_rebates WHERE subsite_id = 7 AND source_ref_id LIKE 'comm:%' AND reversed_principal < principal_amount ORDER BY id DESC`)
+			require.NoError(t, err)
+			type rRow struct {
+				id       int64
+				prin, rv float64
+			}
+			var list []rRow
+			for rows.Next() {
+				var it rRow
+				require.NoError(t, rows.Scan(&it.id, &it.prin, &it.rv))
+				list = append(list, it)
+			}
+			require.NoError(t, rows.Close())
+			rem := excess
+			for _, it := range list {
+				if !rem.IsPositive() {
+					break
+				}
+				avail := decimal.NewFromFloat(it.prin - it.rv).Truncate(8)
+				take := decimal.Min(rem, avail)
+				nextRev := decimal.NewFromFloat(it.rv).Add(take).Truncate(8)
+				_, err = db.ExecContext(ctx, `UPDATE subsite_owner_funding_rebates SET reversed_principal = ? WHERE id = ?`, nextRev.InexactFloat64(), it.id)
+				require.NoError(t, err)
+				rem = rem.Sub(take)
+			}
+			_, err = db.ExecContext(ctx, `INSERT INTO payment_audit_logs (order_id, action, detail) VALUES (?, ?, ?)`,
+				fmt.Sprintf("subsite_comm_drop_revoke:7:%s", refTag),
+				service.SubsiteCommissionDropOwnerRebateAuditActionReversed,
+				fmt.Sprintf(`{"subsite_id":7,"reversed_principal":"%s"}`, excess.StringFixed(8)),
+			)
+			require.NoError(t, err)
+			return excess
+		}
+
+		seedScenario := func(t *testing.T) *sql.DB {
+			db := openFixtureDB(t)
+			_, err := db.ExecContext(ctx, `
+INSERT INTO subsite_commission_ledger (subsite_id, group_id, source_type, source_ref_id, funding_scope, platform_cost, spread_amount, reversed_amount, status)
+VALUES (7, 1, 'usage', 'u:1', 'personal', 400, 200, 0, 'thawed');
+-- T1 = 100 (p=100), T2 = 100 (p=50, u=50)
+INSERT INTO subsite_commission_ledger (subsite_id, source_type, source_ref_id, funding_scope, spread_amount, status)
+VALUES (7, 'sub_user_transfer', 'subsite-xfer-comm:7:101:t1', 'commission', -100, 'settled'),
+       (7, 'sub_user_transfer', 'subsite-xfer-comm:7:102:t2', 'commission', -100, 'settled');
+INSERT INTO subsite_owner_funding_rebates (subsite_id, owner_user_id, target_user_id, source_type, source_ref_id, principal_amount, reversed_principal)
+VALUES (7, 10, 101, 'sub_user_transfer', 'comm:subsite-xfer-comm:7:101:t1', 100, 0),
+       (7, 10, 102, 'sub_user_transfer', 'comm:subsite-xfer-comm:7:102:t2', 50, 0);
+`)
+			require.NoError(t, err)
+			return db
+		}
+
+		// Path A: Two partial refunds (200 -> 140 -> 110) + redundant replay at 110.
+		dbMulti := seedScenario(t)
+		_, err := dbMulti.ExecContext(ctx, `UPDATE subsite_commission_ledger SET reversed_amount = 60 WHERE source_ref_id = 'u:1'`)
+		require.NoError(t, err)
+		rev1 := simulateReconcile(t, dbMulti, "rf1")
+		require.Equal(t, "60.00000000", rev1.StringFixed(8))
+
+		_, err = dbMulti.ExecContext(ctx, `UPDATE subsite_commission_ledger SET reversed_amount = 90 WHERE source_ref_id = 'u:1'`)
+		require.NoError(t, err)
+		rev2 := simulateReconcile(t, dbMulti, "rf2")
+		require.Equal(t, "30.00000000", rev2.StringFixed(8))
+
+		// Re-running reconciliation at unchanged E=110 with a new ref MUST reverse 0 (idempotent!).
+		revReplay := simulateReconcile(t, dbMulti, "rf-noop")
+		require.Equal(t, "0.00000000", revReplay.StringFixed(8))
+
+		// Path B: Single equivalent refund (200 -> 110).
+		dbSingle := seedScenario(t)
+		_, err = dbSingle.ExecContext(ctx, `UPDATE subsite_commission_ledger SET reversed_amount = 90 WHERE source_ref_id = 'u:1'`)
+		require.NoError(t, err)
+		revSingle := simulateReconcile(t, dbSingle, "rf-single")
+		require.Equal(t, "90.00000000", revSingle.StringFixed(8))
+		require.Equal(t, revSingle.StringFixed(8), rev1.Add(rev2).StringFixed(8))
+
+		// Both paths end with exact active principal: T1=60, T2=0!
+		for name, db := range map[string]*sql.DB{"multi": dbMulti, "single": dbSingle} {
+			var t1Active, t2Active float64
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT principal_amount - reversed_principal FROM subsite_owner_funding_rebates WHERE source_ref_id = 'comm:subsite-xfer-comm:7:101:t1'`).Scan(&t1Active), name)
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT principal_amount - reversed_principal FROM subsite_owner_funding_rebates WHERE source_ref_id = 'comm:subsite-xfer-comm:7:102:t2'`).Scan(&t2Active), name)
+			require.InDelta(t, 60.0, t1Active, 1e-9, name)
+			require.InDelta(t, 0.0, t2Active, 1e-9, name)
+		}
 	})
 }

@@ -590,6 +590,7 @@ type optionACumulativeReversalRepoStub struct {
 	*advSubsiteRepo
 	cumReversed     decimal.Decimal
 	hasPersistedRef map[string]bool
+	hasPersistedErr error
 }
 
 func (r *optionACumulativeReversalRepoStub) ReverseCommissionForUserOrderByCumulativeRatioAtomic(
@@ -608,6 +609,9 @@ func (r *optionACumulativeReversalRepoStub) ReverseCommissionForUserOrderByCumul
 }
 
 func (r *optionACumulativeReversalRepoStub) HasRefundCommissionReversal(_ context.Context, _ int64, refID string) (bool, error) {
+	if r.hasPersistedErr != nil {
+		return false, r.hasPersistedErr
+	}
 	return r.hasPersistedRef != nil && r.hasPersistedRef[refID], nil
 }
 
@@ -693,6 +697,14 @@ func TestSubsiteService_ReverseCommissionForRefundOrderReconcilesCommissionDropO
 	require.Zero(t, revReplay)
 	require.Len(t, affRepo.commDropCalls, 4)
 	require.Equal(t, "refund:9004", affRepo.commDropCalls[3].refID)
+
+	// 4b. Lookup error from HasRefundCommissionReversal MUST propagate on replay (never return success when reconciliation state is unknown).
+	cumRepo.hasPersistedErr = errors.New("lookup db timeout")
+	_, err = cumSubSvc.ReverseCommissionForRefundOrderCumulative(ctx, buyerID, &subID, 9004, 0.5, 0.5, 50, now.Add(-time.Hour), "refund:9004", "lookup error cumulative")
+	require.ErrorContains(t, err, "lookup db timeout")
+	_, err = cumSubSvc.ReverseCommissionForRefundOrder(ctx, 9999, &subID, 9004, 1.0, 50, now.Add(-time.Hour), "refund:9004", "lookup error fixed")
+	require.ErrorContains(t, err, "lookup db timeout")
+	cumRepo.hasPersistedErr = nil
 
 	// 5. Audit key stays deterministically <= 64 chars (payment_audit_logs.order_id VARCHAR(64)) for ordinary refund refs.
 	longRef := "refund:order:889:inst:rf-889-1:delta:50.0000"

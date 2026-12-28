@@ -9,6 +9,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -3254,13 +3255,19 @@ VALUES ($1, 'refund_reversal', $2, $3, NULL, $4, $5, $6, $7, $8, '0.00000000', '
 			}
 		}
 
-		// Step 10: Persist idempotency audit row for subsite_comm_drop_revoke:<subsiteID>:<refID>.
+		// Step 10: Persist idempotency & accounting audit row for subsite_comm_drop_revoke:<subsiteID>:<refID>.
+		// Always record reversed_principal when a reversal occurred so subsequent partial
+		// commission-drop reconciliations stay path-independent even if refID was empty.
 		totalFrozenReport := frozenTake.Add(subsiteFrozenDeducted).Truncate(8)
 		totalQuotaReport := availTake.Add(subsiteAvailDeducted).Truncate(8)
 		if totalQuotaReport.IsNegative() {
 			totalQuotaReport = decimal.Zero
 		}
-		if revokeRefID != "" {
+		auditOrderID := revokeRefID
+		if auditOrderID == "" && totalPrincipalReversed.IsPositive() {
+			auditOrderID = fmt.Sprintf("subsite_comm_drop_revoke:%d:anon:%d", subsiteID, time.Now().UTC().UnixNano())
+		}
+		if auditOrderID != "" {
 			revAuditJSON, _ := json.Marshal(map[string]any{
 				"subsite_id":         subsiteID,
 				"owner_user_id":      ownerUserID,
@@ -3278,7 +3285,7 @@ INSERT INTO payment_audit_logs (order_id, action, detail, operator, created_at)
 VALUES ($1, $2, $3, 'system', NOW())
 ON CONFLICT (order_id, action) DO NOTHING
 RETURNING id`,
-				revokeRefID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed, string(revAuditJSON),
+				auditOrderID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed, string(revAuditJSON),
 			)
 			if insErr != nil {
 				return fmt.Errorf("insert owner offline commission-drop idempotency audit: %w", insErr)
@@ -3291,7 +3298,7 @@ RETURNING id`,
 			if closeErr := insRows.Close(); closeErr != nil {
 				return fmt.Errorf("close owner offline commission-drop idempotency rows: %w", closeErr)
 			}
-			if !inserted {
+			if revokeRefID != "" && !inserted {
 				return errAdminBalanceRebateDuplicate
 			}
 		}

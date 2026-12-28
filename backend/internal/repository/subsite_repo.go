@@ -3934,15 +3934,20 @@ func (r *subsiteRepository) TransferFromOwnerToSubUserAtomic(ctx context.Context
 		return err
 	}
 
+	fundingScope := service.SubsiteCommissionFundingScopeBalance
+	if funding == "commission" {
+		fundingScope = service.SubsiteCommissionFundingScopeCommission
+	}
+
 	var ledgerID int64
 	err = tx.QueryRowContext(ctx,
 		`INSERT INTO subsite_commission_ledger (
-			subsite_id, source_type, source_ref_id, user_id, spread_amount, status, note
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			subsite_id, source_type, source_ref_id, user_id, funding_scope, spread_amount, status, note
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (source_type, source_ref_id) DO NOTHING
 		RETURNING id`,
 		input.SubsiteID, service.SubsiteLedgerSourceSubUserTransfer, input.RefID, input.TargetUserID,
-		amount.Neg().StringFixed(8), service.SubsiteLedgerStatusSettled, input.Note,
+		fundingScope, amount.Neg().StringFixed(8), service.SubsiteLedgerStatusSettled, input.Note,
 	).Scan(&ledgerID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

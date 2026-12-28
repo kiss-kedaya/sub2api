@@ -1154,28 +1154,48 @@ func querySingleAffiliateDecimalText(ctx context.Context, q affiliateQueryExecer
 // headroom never mix.
 const subsiteOwnerOfflineRebateCommissionRefPrefix = "comm:"
 
+// subsiteCommissionTransferProvenanceSQL restricts settled negative
+// sub_user_transfer rows in subsite_commission_ledger (alias: scl) to
+// commission-funded outflows using verified funding provenance:
+//   - Rows explicitly tagged funding_scope = 'commission' or carrying the
+//     'subsite-xfer-comm:%' reference prefix are verified commission outflows.
+//   - Rows explicitly tagged funding_scope = 'balance' (all new balance-funded
+//     transfers) or matched to a balance-funded subsite_owner_funding_rebates
+//     row (source_ref_id = scl.source_ref_id without 'comm:') are verified
+//     balance outflows and excluded.
+//   - Legacy pre-provenance rows (default funding_scope = 'personal' with no
+//     balance-rebate provenance) are conservatively counted as commission
+//     outflows to preserve the historical anti-loop / zombie-headroom fence.
+const subsiteCommissionTransferProvenanceSQL = `
+      AND (
+          scl.funding_scope = 'commission'
+          OR scl.source_ref_id LIKE 'subsite-xfer-comm:%'
+          OR (
+              scl.funding_scope <> 'balance'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM subsite_owner_funding_rebates bal_sofr
+                  WHERE bal_sofr.subsite_id = scl.subsite_id
+                    AND bal_sofr.source_type = 'sub_user_transfer'
+                    AND bal_sofr.source_ref_id = scl.source_ref_id
+              )
+          )
+      )`
+
 // querySubsiteOwnerCommissionHeadroomTx computes the anti-loop, anti-wash-trade
 // eligible principal headroom for a commission-funded sub_user_transfer rebate
 // from a single atomic PostgreSQL MVCC snapshot (safe under READ COMMITTED).
 //
 // In addition to non-self-op thawed commission capped by platform_cost and
 // subtracting all non-transfer commission outflows, it subtracts:
-//   - ALL OTHER settled commission sub_user_transfer debits in
-//     subsite_commission_ledger (both legacy 'subsite-xfer:%' and new
-//     'subsite-xfer-comm:%', excluding currentSourceRefID), because
-//     subsite_commission_ledger records ONLY commission-funded transfers (never
-//     balance-funded transfers). This ensures pre-deployment commission transfers
-//     and clawed-back/non-rebated transfers permanently consume headroom.
+//   - ALL OTHER settled commission-provenance sub_user_transfer debits in
+//     subsite_commission_ledger (excluding verified balance-funded transfers and
+//     currentSourceRefID), so clawed-back, unrebated, and historical commission
+//     transfers permanently consume headroom without penalizing balance transfers.
 //   - Any legacy comm:% subsite_owner_funding_rebates principal scoped to
 //     (owner_user_id, subsite_id) whose source_ref_id has no matching ledger row
 //     already counted above.
-func querySubsiteOwnerCommissionHeadroomTx(
-	ctx context.Context,
-	tx affiliateQueryExecer,
-	subsiteID, ownerUserID int64,
-	currentSourceRefID string,
-) (decimal.Decimal, error) {
-	rows, err := tx.QueryContext(ctx, `
+const subsiteOwnerCommissionHeadroomSQL = `
 WITH earned AS (
     SELECT
         COALESCE(SUM(GREATEST(scl.spread_amount - scl.reversed_amount, 0)), 0) AS net_earned,
@@ -1227,13 +1247,13 @@ comm_redeems AS (
       AND source_ref LIKE 'subsite:' || $1::text || ':fund:commission:%'
 ),
 other_comm_transfers AS (
-    SELECT COALESCE(SUM(ABS(spread_amount)), 0) AS amt
-    FROM subsite_commission_ledger
-    WHERE subsite_id = $1
-      AND source_type = 'sub_user_transfer'
-      AND status = 'settled'
-      AND spread_amount < 0
-      AND ($3 = '' OR source_ref_id <> $3)
+    SELECT COALESCE(SUM(ABS(scl.spread_amount)), 0) AS amt
+    FROM subsite_commission_ledger scl
+    WHERE scl.subsite_id = $1
+      AND scl.source_type = 'sub_user_transfer'
+      AND scl.status = 'settled'
+      AND scl.spread_amount < 0
+      AND ($3 = '' OR scl.source_ref_id <> $3)` + subsiteCommissionTransferProvenanceSQL + `
 ),
 legacy_unmatched_rebates AS (
     SELECT COALESCE(SUM(GREATEST(sofr.principal_amount - sofr.reversed_principal, 0)), 0) AS amt
@@ -1249,7 +1269,7 @@ legacy_unmatched_rebates AS (
             AND scl.source_type = 'sub_user_transfer'
             AND scl.status = 'settled'
             AND scl.spread_amount < 0
-            AND 'comm:' || scl.source_ref_id = sofr.source_ref_id
+            AND 'comm:' || scl.source_ref_id = sofr.source_ref_id` + subsiteCommissionTransferProvenanceSQL + `
       )
 )
 SELECT earned.net_earned::text,
@@ -1260,7 +1280,15 @@ SELECT earned.net_earned::text,
        comm_redeems.amt::text,
        other_comm_transfers.amt::text,
        legacy_unmatched_rebates.amt::text
-FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, other_comm_transfers, legacy_unmatched_rebates`,
+FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, other_comm_transfers, legacy_unmatched_rebates`
+
+func querySubsiteOwnerCommissionHeadroomTx(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	subsiteID, ownerUserID int64,
+	currentSourceRefID string,
+) (decimal.Decimal, error) {
+	rows, err := tx.QueryContext(ctx, subsiteOwnerCommissionHeadroomSQL,
 		subsiteID, ownerUserID, currentSourceRefID)
 	if err != nil {
 		return decimal.Zero, fmt.Errorf("query subsite commission headroom snapshot: %w", err)
@@ -1317,17 +1345,17 @@ FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems,
 // subsite_owner_funding_rebates during commission-drop reconciliation from a
 // single atomic PostgreSQL MVCC snapshot (safe under READ COMMITTED).
 //
-// Only the unrebated portion of ALL settled commission sub_user_transfer debits
-// (both legacy 'subsite-xfer:%' and new 'subsite-xfer-comm:%') is subtracted
-// (GREATEST(ABS(scl.spread_amount) - COALESCE(sofr.principal_amount, 0), 0)) so
-// active comm:% sofr rows are never double-subtracted and multi-partial refund
-// reconciliations stay path-independent.
-func querySubsiteOwnerCommissionBackingForActiveRebatesTx(
-	ctx context.Context,
-	tx affiliateQueryExecer,
-	subsiteID int64,
-) (decimal.Decimal, error) {
-	rows, err := tx.QueryContext(ctx, `
+// For commission-provenance sub_user_transfer debits (excluding verified
+// balance-funded transfers), it subtracts the non-active portion
+// (ABS(scl.spread_amount) - active_sofr_principal) net of prior commission-drop
+// reversals persisted in payment_audit_logs (capped at matched reversed_principal).
+// Thus:
+//   - Clawed-back commission transfers (whose active rebate principal is zero
+//     and which were NOT reversed by a commission-drop reconciliation) count in
+//     full as unrebated outflows, consistent with headroom.
+//   - Multi-step partial commission-drop reconciliations stay strictly
+//     path-independent and idempotent (matching an equivalent single refund).
+const subsiteOwnerCommissionBackingSQL = `
 WITH earned AS (
     SELECT
         COALESCE(SUM(GREATEST(scl.spread_amount - scl.reversed_amount, 0)), 0) AS net_earned,
@@ -1378,8 +1406,42 @@ comm_redeems AS (
       AND type = 'balance'
       AND source_ref LIKE 'subsite:' || $1::text || ':fund:commission:%'
 ),
+prior_comm_drop_reversals AS (
+    SELECT COALESCE(SUM(
+        CASE
+            WHEN pal.detail LIKE '{%}' THEN
+                CASE
+                    WHEN (pal.detail::jsonb->>'reversed_principal') ~ '^[0-9]+(\.[0-9]+)?$'
+                    THEN (pal.detail::jsonb->>'reversed_principal')::numeric
+                    ELSE 0
+                END
+            ELSE 0
+        END
+    ), 0) AS amt
+    FROM payment_audit_logs pal
+    WHERE pal.action = $2
+      AND (
+          pal.order_id LIKE 'subsite_comm_drop_revoke:' || $1::text || ':%'
+          OR (
+              pal.order_id LIKE 'comm_drop:%'
+              AND pal.detail LIKE '{%}'
+              AND (pal.detail::jsonb->>'subsite_id') = $1::text
+          )
+      )
+),
 unrebated_comm_transfers AS (
-    SELECT COALESCE(SUM(GREATEST(ABS(scl.spread_amount) - COALESCE(sofr.principal_amount, 0), 0)), 0) AS amt
+    SELECT GREATEST(
+        COALESCE(SUM(GREATEST(
+            ABS(scl.spread_amount)
+            - COALESCE(GREATEST(sofr.principal_amount - sofr.reversed_principal, 0), 0),
+            0
+        )), 0)
+        - LEAST(
+            (SELECT amt FROM prior_comm_drop_reversals),
+            COALESCE(SUM(COALESCE(sofr.reversed_principal, 0)), 0)
+        ),
+        0
+    ) AS amt
     FROM subsite_commission_ledger scl
     LEFT JOIN subsite_owner_funding_rebates sofr
       ON sofr.subsite_id = scl.subsite_id
@@ -1388,7 +1450,7 @@ unrebated_comm_transfers AS (
     WHERE scl.subsite_id = $1
       AND scl.source_type = 'sub_user_transfer'
       AND scl.status = 'settled'
-      AND scl.spread_amount < 0
+      AND scl.spread_amount < 0` + subsiteCommissionTransferProvenanceSQL + `
 )
 SELECT earned.net_earned::text,
        earned.platform_cost::text,
@@ -1397,8 +1459,15 @@ SELECT earned.net_earned::text,
        withdrawals.amt::text,
        comm_redeems.amt::text,
        unrebated_comm_transfers.amt::text
-FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, unrebated_comm_transfers`,
-		subsiteID)
+FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, unrebated_comm_transfers`
+
+func querySubsiteOwnerCommissionBackingForActiveRebatesTx(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	subsiteID int64,
+) (decimal.Decimal, error) {
+	rows, err := tx.QueryContext(ctx, subsiteOwnerCommissionBackingSQL,
+		subsiteID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed)
 	if err != nil {
 		return decimal.Zero, fmt.Errorf("query subsite commission active backing snapshot: %w", err)
 	}

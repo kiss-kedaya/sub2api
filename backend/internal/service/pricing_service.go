@@ -1505,6 +1505,12 @@ func (e *LiteLLMRawEntry) hasPrice() bool {
 		e.OutputCostPerImage != nil || e.OutputCostPerImageToken != nil || e.InputCostPerImageToken != nil
 }
 
+func isLongContextOverrideField(field string) bool {
+	return strings.HasPrefix(field, "long_context_") ||
+		aboveTierPricePattern.MatchString(field) ||
+		cacheTierPricePattern.MatchString(field)
+}
+
 func mergeTokenPriceOverridesFromPatch(base tokenPriceOverrides, patch json.RawMessage) tokenPriceOverrides {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(patch, &fields) != nil {
@@ -1534,7 +1540,7 @@ func mergeTokenPriceOverridesFromPatch(base tokenPriceOverrides, patch json.RawM
 		}
 		for k := range fields {
 			explicitFields[k] = true
-			if strings.HasPrefix(k, "long_context_") || strings.Contains(k, "_above_") {
+			if isLongContextOverrideField(k) {
 				explicitFields["__long_context__"] = true
 			}
 		}
@@ -1670,32 +1676,80 @@ func (s *PricingService) buildPricingDataWithLayers(body []byte) (map[string]*Li
 // propagateAliasEnrichment copies fallback/decision-layer advanced field
 // enrichments (cache_read, 1h cache write, long-context thresholds, priority
 // rates, context limits, etc.) from each enriched canonical target to its
-// resolved alias_of dependents while preserving any explicit alias overrides.
+// resolved alias_of dependents in topological dependency order (with cycle
+// protection), flattens cross-layer alias chains to their terminal policy
+// identity, and preserves inherited override provenance separately from the
+// terminal policy name.
 func propagateAliasEnrichment(data map[string]*LiteLLMModelPricing) {
 	if len(data) == 0 {
 		return
 	}
 	lowerIndex := make(map[string]string, len(data))
+	keys := make([]string, 0, len(data))
 	for k := range data {
+		keys = append(keys, k)
 		lower := strings.ToLower(k)
 		prev, ok := lowerIndex[lower]
 		if !ok || (k == lower && prev != lower) || (prev != lower && k < prev) {
 			lowerIndex[lower] = k
 		}
 	}
-	for _, pricing := range data {
+	sort.Strings(keys)
+
+	resolveTargetKey := func(targetName string) (string, *LiteLLMModelPricing) {
+		if targetName == "" {
+			return "", nil
+		}
+		if t := data[targetName]; t != nil {
+			return targetName, t
+		}
+		if k, ok := lowerIndex[strings.ToLower(targetName)]; ok {
+			return k, data[k]
+		}
+		return "", nil
+	}
+
+	const (
+		visitUnseen   = 0
+		visitActive   = 1
+		visitFinished = 2
+	)
+	state := make(map[string]uint8, len(data))
+	cyclic := make(map[string]bool)
+
+	var resolve func(name string) bool
+	resolve = func(name string) bool {
+		switch state[name] {
+		case visitFinished:
+			return cyclic[name]
+		case visitActive:
+			cyclic[name] = true
+			return true
+		}
+		state[name] = visitActive
+		pricing := data[name]
 		if pricing == nil || pricing.aliasTarget == "" {
-			continue
+			state[name] = visitFinished
+			return false
 		}
-		target := data[pricing.aliasTarget]
+		targetKey, target := resolveTargetKey(pricing.aliasTarget)
 		if target == nil {
-			if k, ok := lowerIndex[strings.ToLower(pricing.aliasTarget)]; ok {
-				target = data[k]
-			}
+			state[name] = visitFinished
+			return false
 		}
-		if target == nil || target == pricing {
-			continue
+		if target == pricing || strings.EqualFold(targetKey, name) {
+			pricing.aliasTarget = ""
+			cyclic[name] = true
+			state[name] = visitFinished
+			return true
 		}
+		if resolve(targetKey) {
+			pricing.aliasTarget = ""
+			cyclic[name] = true
+			state[name] = visitFinished
+			return true
+		}
+
 		fb := *target
 		if ef := pricing.priceOverrides.explicitFields; len(ef) > 0 {
 			if ef["input_cost_per_token_priority"] {
@@ -1764,6 +1818,48 @@ func propagateAliasEnrichment(data map[string]*LiteLLMModelPricing) {
 			}
 		}
 		mergeMissingAdvancedPricingFields(pricing, &fb)
+
+		// Preserve inherited override provenance from intermediate targets before
+		// flattening aliasTarget to the terminal catalog identity.
+		ownEF := pricing.priceOverrides.explicitFields
+		if !ownEF["input_cost_per_token"] && target.priceOverrides.input && pricing.InputCostPerToken == target.InputCostPerToken {
+			pricing.priceOverrides.input = true
+		}
+		if !ownEF["output_cost_per_token"] && target.priceOverrides.output && pricing.OutputCostPerToken == target.OutputCostPerToken {
+			pricing.priceOverrides.output = true
+		}
+		if !ownEF["cache_read_input_token_cost"] && target.priceOverrides.cacheRead && pricing.CacheReadInputTokenCost == target.CacheReadInputTokenCost {
+			pricing.priceOverrides.cacheRead = true
+		}
+		if len(target.priceOverrides.explicitFields) > 0 {
+			mergedEF := cloneExplicitOverrideFields(ownEF)
+			if mergedEF == nil {
+				mergedEF = make(map[string]bool, len(target.priceOverrides.explicitFields))
+			}
+			for k, v := range target.priceOverrides.explicitFields {
+				if v {
+					mergedEF[k] = true
+				}
+			}
+			pricing.priceOverrides.explicitFields = mergedEF
+		}
+
+		// Resolve terminal policy identity across merged primary/fallback layers.
+		terminal := targetKey
+		if target.aliasTarget != "" {
+			terminal = target.aliasTarget
+		}
+		if strings.EqualFold(terminal, name) {
+			pricing.aliasTarget = ""
+		} else {
+			pricing.aliasTarget = terminal
+		}
+		state[name] = visitFinished
+		return false
+	}
+
+	for _, name := range keys {
+		resolve(name)
 	}
 }
 

@@ -2129,7 +2129,16 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 			totalReversed = totalReversed.Add(teamReversed)
 		}
 	}
-	if totalReversed.IsPositive() || s.hasPersistedRefundCommissionReversal(ctx, *subsiteID, refID) {
+	shouldReconcile := totalReversed.IsPositive()
+	if !shouldReconcile {
+		found, checkErr := s.hasPersistedRefundCommissionReversal(ctx, *subsiteID, refID)
+		if checkErr != nil {
+			val, _ := totalReversed.Float64()
+			return val, checkErr
+		}
+		shouldReconcile = found
+	}
+	if shouldReconcile {
 		if reconcileErr := s.reconcileOwnerCommissionDropOfflineRebate(ctx, *subsiteID, refID); reconcileErr != nil {
 			val, _ := totalReversed.Float64()
 			return val, reconcileErr
@@ -2143,21 +2152,21 @@ type subsiteRefundReversalCheckRepository interface {
 	HasRefundCommissionReversal(ctx context.Context, subsiteID int64, refID string) (bool, error)
 }
 
-func (s *SubsiteService) hasPersistedRefundCommissionReversal(ctx context.Context, subsiteID int64, refID string) bool {
+func (s *SubsiteService) hasPersistedRefundCommissionReversal(ctx context.Context, subsiteID int64, refID string) (bool, error) {
 	if s == nil || s.repo == nil || subsiteID <= 0 || strings.TrimSpace(refID) == "" {
-		return false
+		return false, nil
 	}
 	checkRepo, ok := s.repo.(subsiteRefundReversalCheckRepository)
 	if !ok {
-		return false
+		return false, nil
 	}
 	found, err := checkRepo.HasRefundCommissionReversal(ctx, subsiteID, refID)
 	if err != nil {
 		slog.Warn("check persisted refund commission reversal failed",
 			"subsite_id", subsiteID, "ref_id", refID, "error", err)
-		return false
+		return false, err
 	}
-	return found
+	return found, nil
 }
 
 type subsiteCumulativeReversalRepository interface {
@@ -2254,7 +2263,16 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 				totalReversed = totalReversed.Add(teamReversed)
 			}
 		}
-		if totalReversed.IsPositive() || s.hasPersistedRefundCommissionReversal(ctx, *subsiteID, refID) {
+		shouldReconcile := totalReversed.IsPositive()
+		if !shouldReconcile {
+			found, checkErr := s.hasPersistedRefundCommissionReversal(ctx, *subsiteID, refID)
+			if checkErr != nil {
+				val, _ := totalReversed.Float64()
+				return val, checkErr
+			}
+			shouldReconcile = found
+		}
+		if shouldReconcile {
 			if reconcileErr := s.reconcileOwnerCommissionDropOfflineRebate(ctx, *subsiteID, refID); reconcileErr != nil {
 				val, _ := totalReversed.Float64()
 				return val, reconcileErr

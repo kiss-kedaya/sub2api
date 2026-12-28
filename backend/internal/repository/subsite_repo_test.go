@@ -510,7 +510,7 @@ func TestSubsiteRepo_P2_3_TransferFromOwnerToSubUserLocksUsersInAscendingIDOrder
 		WithArgs(int64(100), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
-		WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:1", int64(100), "-10.00000000", service.SubsiteLedgerStatusSettled, "topup").
+		WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:1", int64(100), service.SubsiteCommissionFundingScopeBalance, "-10.00000000", service.SubsiteLedgerStatusSettled, "topup").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(701)))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 		WithArgs(int64(900)).
@@ -538,6 +538,46 @@ func TestSubsiteRepo_P2_3_TransferFromOwnerToSubUserLocksUsersInAscendingIDOrder
 		DailyTransferLimit: decimal.NewFromInt(1000),
 		Note:               "topup",
 		RefID:              "xfer:1",
+	})
+	require.NoError(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSubsiteRepo_TransferFromOwnerToSubUserAtomic_CommissionPersistsFundingScope(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer func() { _ = db.Close() }()
+	repo := NewSubsiteRepository(db)
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO subsite_wallets (subsite_id) VALUES ($1) ON CONFLICT (subsite_id) DO NOTHING`)).
+		WithArgs(int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT subsite_id FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`)).
+		WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(7)))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(SUM(ABS(spread_amount)), 0)::text`)).
+		WithArgs(int64(7), sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"sum"}).AddRow("0.00000000"))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
+		WithArgs(int64(100), int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
+		WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "subsite-xfer-comm:7:100:c1", int64(100), service.SubsiteCommissionFundingScopeCommission, "-25.00000000", service.SubsiteLedgerStatusSettled, "comm topup").
+		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(709)))
+	mock.ExpectQuery(regexp.QuoteMeta(`SELECT available_commission::text, total_withdrawn::text, debt_balance::text`)).
+		WithArgs(int64(7)).WillReturnRows(sqlmock.NewRows([]string{"avail", "withdrawn", "debt"}).AddRow("100.00000000", "0.00000000", "0.00000000"))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE subsite_wallets SET available_commission = $1, total_withdrawn = $2, updated_at = NOW() WHERE subsite_id = $3`)).
+		WithArgs("75.00000000", "25.00000000", int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE users SET balance = balance + $1, updated_at = NOW() WHERE id = $2 AND subsite_id = $3 AND deleted_at IS NULL`)).
+		WithArgs("25.00000000", int64(100), int64(7)).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	err = repo.TransferFromOwnerToSubUserAtomic(context.Background(), service.SubsiteOwnerTransferInput{
+		SubsiteID:          7,
+		OwnerUserID:        900,
+		TargetUserID:       100,
+		Amount:             decimal.NewFromInt(25),
+		FundingSource:      "commission",
+		DailyTransferLimit: decimal.NewFromInt(1000),
+		Note:               "comm topup",
+		RefID:              "subsite-xfer-comm:7:100:c1",
 	})
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())
@@ -2205,7 +2245,7 @@ func TestSubsiteRepo_BalanceDebitSubtractsUnsettledPersonalSettlements(t *testin
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(100), int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
-			WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:unsettled", int64(100), "-10.00000000", service.SubsiteLedgerStatusSettled, "topup").
+			WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:unsettled", int64(100), service.SubsiteCommissionFundingScopeBalance, "-10.00000000", service.SubsiteLedgerStatusSettled, "topup").
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(702)))
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(900)).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "balance_disabled"}).AddRow("100.00000000", "0.00000000", false))

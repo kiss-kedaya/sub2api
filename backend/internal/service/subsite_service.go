@@ -646,8 +646,10 @@ func (s *Subsite) IsInviteRebateEnabled() bool {
 }
 
 const (
-	SubsiteCommissionFundingScopePersonal = "personal"
-	SubsiteCommissionFundingScopeTeam     = "team"
+	SubsiteCommissionFundingScopePersonal   = "personal"
+	SubsiteCommissionFundingScopeTeam       = "team"
+	SubsiteCommissionFundingScopeBalance    = "balance"
+	SubsiteCommissionFundingScopeCommission = "commission"
 )
 
 type SubsiteCommissionCreditInput struct {

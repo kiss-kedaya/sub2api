@@ -208,3 +208,142 @@ func TestPricingCatalogAlias_FallbackEnrichmentPropagatesAndRespectsOverrides(t 
 	require.Zero(t, data["middle-opus"].CacheCreationInputTokenCostAbove1hr)
 	require.Zero(t, data["outer-opus"].CacheCreationInputTokenCostAbove1hr)
 }
+
+func TestPricingCatalogAlias_1hrCacheOverrideDoesNotDisableLongContextLadder(t *testing.T) {
+	dir := t.TempDir()
+	fallbackPath := filepath.Join(dir, "fallback.json")
+	overridePath := filepath.Join(dir, "override.json")
+	require.NoError(t, os.WriteFile(fallbackPath, []byte(`{
+		"claude-sonnet-4-5":{
+			"input_cost_per_token":0.000003,
+			"output_cost_per_token":0.000015,
+			"cache_creation_input_token_cost":0.00000375,
+			"cache_creation_input_token_cost_above_1hr":0.000006,
+			"long_context_input_token_threshold":200000,
+			"long_context_input_cost_multiplier":2,
+			"long_context_output_cost_multiplier":1.5
+		}
+	}`), 0o600))
+	require.NoError(t, os.WriteFile(overridePath, []byte(`{
+		"alias-zero-1h":{"cache_creation_input_token_cost_above_1hr":0},
+		"alias-null-1h":{"cache_creation_input_token_cost_above_1hr":null}
+	}`), 0o600))
+
+	cfg := &config.Config{}
+	cfg.Pricing.FallbackFile = fallbackPath
+	cfg.Pricing.OverrideFile = overridePath
+	svc := NewPricingService(cfg, nil)
+	data, _, err := svc.buildPricingData([]byte(`{
+		"claude-sonnet-4-5":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,"cache_creation_input_token_cost":0.00000375},
+		"alias-zero-1h":{"alias_of":"claude-sonnet-4-5"},
+		"alias-null-1h":{"alias_of":"claude-sonnet-4-5"}
+	}`))
+	require.NoError(t, err)
+
+	for _, name := range []string{"alias-zero-1h", "alias-null-1h"} {
+		require.Contains(t, data, name)
+		require.Zero(t, data[name].CacheCreationInputTokenCostAbove1hr, "%s must preserve explicit 1h override", name)
+		require.Equal(t, 200000, data[name].LongContextInputTokenThreshold, "%s must still inherit target long_context threshold", name)
+		require.Equal(t, 2.0, data[name].LongContextInputCostMultiplier, "%s must still inherit target long_context input multiplier", name)
+		require.Equal(t, 1.5, data[name].LongContextOutputCostMultiplier, "%s must still inherit target long_context output multiplier", name)
+	}
+}
+
+func TestPricingCatalogAlias_CrossLayerTerminalPolicyAndDeterministicEnrichment(t *testing.T) {
+	dir := t.TempDir()
+	fallbackPath := filepath.Join(dir, "fallback.json")
+	overridePath := filepath.Join(dir, "override.json")
+	require.NoError(t, os.WriteFile(fallbackPath, []byte(`{
+		"deepseek-v4-flash":{
+			"input_cost_per_token":0.00000028,
+			"output_cost_per_token":0.00000042,
+			"cache_read_input_token_cost":0.000000028
+		},
+		"middle-ds":{
+			"input_cost_per_token":0.00000028,
+			"output_cost_per_token":0.00000042
+		},
+		"outer-ds":{"alias_of":"middle-ds"},
+		"root-cache":{
+			"input_cost_per_token":0.000002,
+			"output_cost_per_token":0.000008,
+			"cache_read_input_token_cost":0.0000003
+		},
+		"middle-cache":{
+			"input_cost_per_token":0.000002,
+			"output_cost_per_token":0.000008
+		},
+		"outer-cache":{"alias_of":"middle-cache"},
+		"claude-sonnet-4-5":{
+			"input_cost_per_token":0.000003,
+			"output_cost_per_token":0.000015,
+			"cache_creation_input_token_cost":0.00000375
+		},
+		"middle-claude":{
+			"input_cost_per_token":0.000003,
+			"output_cost_per_token":0.000015,
+			"cache_creation_input_token_cost":0.00000375
+		},
+		"outer-claude":{"alias_of":"middle-claude"},
+		"cross-b":{"alias_of":"cross-a","input_cost_per_token":0.000001}
+	}`), 0o600))
+	require.NoError(t, os.WriteFile(overridePath, []byte(`{
+		"middle-claude":{"cache_creation_input_token_cost_above_1hr":null}
+	}`), 0o600))
+
+	primaryBody := []byte(`{
+		"deepseek-v4-flash":{"input_cost_per_token":0.00000028,"output_cost_per_token":0.00000042},
+		"middle-ds":{"alias_of":"deepseek-v4-flash"},
+		"root-cache":{"input_cost_per_token":0.000002,"output_cost_per_token":0.000008},
+		"middle-cache":{"alias_of":"root-cache"},
+		"claude-sonnet-4-5":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,"cache_creation_input_token_cost":0.00000375},
+		"middle-claude":{"alias_of":"claude-sonnet-4-5"},
+		"cross-a":{"alias_of":"cross-b","input_cost_per_token":0.000001}
+	}`)
+
+	cfg := &config.Config{}
+	cfg.Pricing.FallbackFile = fallbackPath
+	cfg.Pricing.OverrideFile = overridePath
+
+	// Repeat 40 builds to ensure topological enrichment is 100% map-order independent.
+	for i := 0; i < 40; i++ {
+		svc := NewPricingService(cfg, nil)
+		data, _, err := svc.buildPricingData(primaryBody)
+		require.NoError(t, err)
+
+		// 1. Cross-layer alias outer-ds -> middle-ds (fallback) + middle-ds -> deepseek-v4-flash (primary)
+		// resolves terminal DeepSeek identity & inherits fallback cache_read.
+		require.Equal(t, "deepseek-v4-flash", data["outer-ds"].aliasTarget)
+		require.InDelta(t, 2.8e-8, data["outer-ds"].CacheReadInputTokenCost, 1e-18)
+
+		// 2. Multi-hop outer-cache -> middle-cache -> root-cache deterministically inherits 3e-7 cache_read.
+		require.Equal(t, "root-cache", data["outer-cache"].aliasTarget)
+		require.InDelta(t, 3e-7, data["middle-cache"].CacheReadInputTokenCost, 1e-18)
+		require.InDelta(t, 3e-7, data["outer-cache"].CacheReadInputTokenCost, 1e-18)
+
+		// 3. Cross-layer outer-claude flattens to claude-sonnet-4-5 while preserving middle-claude's explicit null 1h override.
+		require.Equal(t, "claude-sonnet-4-5", data["outer-claude"].aliasTarget)
+		require.Zero(t, data["middle-claude"].CacheCreationInputTokenCostAbove1hr)
+		require.Zero(t, data["outer-claude"].CacheCreationInputTokenCostAbove1hr)
+
+		// 4. Verify DeepSeek peak billing actually uses terminal identity on outer-ds.
+		if i == 0 {
+			svc.pricingData = data
+			billing := NewBillingService(cfg, svc)
+			resolver := NewModelPricingResolver(nil, billing)
+			peakTime := time.Date(2026, 8, 24, 2, 0, 0, 0, time.UTC)
+			offPeakTime := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)
+			calc := func(model string, at time.Time) float64 {
+				res, calcErr := billing.CalculateCostUnified(CostInput{
+					Ctx: context.Background(), Model: model,
+					Tokens:         UsageTokens{InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 1000},
+					RateMultiplier: 1, Resolver: resolver, PricingAt: at,
+				})
+				require.NoError(t, calcErr)
+				return res.TotalCost
+			}
+			require.InDelta(t, calc("deepseek-v4-flash", peakTime), calc("outer-ds", peakTime), 1e-12)
+			require.InDelta(t, calc("deepseek-v4-flash", offPeakTime)*2, calc("outer-ds", peakTime), 1e-12)
+		}
+	}
+}
