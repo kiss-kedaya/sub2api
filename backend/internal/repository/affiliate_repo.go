@@ -1415,7 +1415,7 @@ func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
 	if (sourceType != service.SubsiteOwnerRebateSourceRedeemCode && sourceType != service.SubsiteOwnerRebateSourceSubUserTransfer) || sourceRefID == "" {
 		return service.SubsiteOwnerOfflineRebateResult{}, nil
 	}
-	if fundingSource != "balance" && !(fundingSource == "commission" && sourceType == service.SubsiteOwnerRebateSourceSubUserTransfer) {
+	if fundingSource != "balance" && (fundingSource != "commission" || sourceType != service.SubsiteOwnerRebateSourceSubUserTransfer) {
 		return service.SubsiteOwnerOfflineRebateResult{}, nil
 	}
 	if strings.HasPrefix(strings.ToLower(sourceRefID), subsiteOwnerOfflineRebateCommissionRefPrefix) {

@@ -1493,10 +1493,6 @@ func (e *LiteLLMRawEntry) hasPrice() bool {
 		e.OutputCostPerImage != nil || e.OutputCostPerImageToken != nil || e.InputCostPerImageToken != nil
 }
 
-func tokenPriceOverridesFromPatch(patch json.RawMessage) tokenPriceOverrides {
-	return mergeTokenPriceOverridesFromPatch(tokenPriceOverrides{}, patch)
-}
-
 func mergeTokenPriceOverridesFromPatch(base tokenPriceOverrides, patch json.RawMessage) tokenPriceOverrides {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(patch, &fields) != nil {

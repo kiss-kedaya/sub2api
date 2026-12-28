@@ -1275,7 +1275,7 @@ func (s *AffiliateService) AccrueSubsiteOwnerOfflineRebate(ctx context.Context, 
 	if sourceType != SubsiteOwnerRebateSourceRedeemCode && sourceType != SubsiteOwnerRebateSourceSubUserTransfer {
 		return SubsiteOwnerOfflineRebateResult{}, nil
 	}
-	if fundingSource != "balance" && !(fundingSource == "commission" && sourceType == SubsiteOwnerRebateSourceSubUserTransfer) {
+	if fundingSource != "balance" && (fundingSource != "commission" || sourceType != SubsiteOwnerRebateSourceSubUserTransfer) {
 		return SubsiteOwnerOfflineRebateResult{}, nil
 	}
 	sourceRefID := strings.TrimSpace(input.SourceRefID)
