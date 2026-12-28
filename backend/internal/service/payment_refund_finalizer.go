@@ -738,12 +738,12 @@ func (s *PaymentService) subsiteCommissionReversalStep(p *RefundPlan) LedgerPost
 			reversed, err := s.subsiteService.ReverseCommissionForRefundOrderCumulative(
 				subsiteCtx, p.Order.UserID, p.Order.SubsiteID, p.OrderID, mergedRatio, remainingRatio, p.RefundAmount, p.Order.CreatedAt, refID, note,
 			)
-			if err != nil {
-				return err
-			}
 			if reversed > 0 {
 				s.writeRepeatableAuditLog(subsiteCtx, p.OrderID, "SUBSITE_COMMISSION_REVERSED", "system", refID, map[string]any{"amount": reversed, "ratio": mergedRatio})
 				s.ledger().InvalidateUserAuthCache(subsiteCtx, p.Order.UserID)
+			}
+			if err != nil {
+				return err
 			}
 			return nil
 		},

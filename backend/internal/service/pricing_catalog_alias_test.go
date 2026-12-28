@@ -143,3 +143,68 @@ func TestPricingCatalogAlias_CycleWithLocalOverrideDoesNotSelfLoopOrCopySibling(
 	require.Equal(t, 2e-6, data["self-loop"].InputCostPerToken)
 	require.Empty(t, data["self-loop"].aliasTarget)
 }
+
+func TestPricingCatalogAlias_NullTargetWithOverrideDoesNotPanic(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pricing.OverrideFile = filepath.Join(t.TempDir(), "override.json")
+	require.NoError(t, os.WriteFile(cfg.Pricing.OverrideFile, []byte(`{
+		"alias":{"input_cost_per_token":0.000002,"output_cost_per_token":0.000008}
+	}`), 0o600))
+	svc := NewPricingService(cfg, nil)
+	data, _, err := svc.buildPricingData([]byte(`{
+		"target":null,
+		"alias":{"alias_of":"target"}
+	}`))
+	require.NoError(t, err)
+	require.Contains(t, data, "alias")
+	require.Equal(t, 2e-6, data["alias"].InputCostPerToken)
+	require.Equal(t, 8e-6, data["alias"].OutputCostPerToken)
+	require.Empty(t, data["alias"].aliasTarget)
+}
+
+func TestPricingCatalogAlias_FallbackEnrichmentPropagatesAndRespectsOverrides(t *testing.T) {
+	dir := t.TempDir()
+	fallbackPath := filepath.Join(dir, "fallback.json")
+	overridePath := filepath.Join(dir, "override.json")
+	require.NoError(t, os.WriteFile(fallbackPath, []byte(`{
+		"gpt-6.3-astra":{
+			"input_cost_per_token":0.000004,
+			"output_cost_per_token":0.000016,
+			"cache_read_input_token_cost":0.0000004,
+			"long_context_input_token_threshold":272000,
+			"long_context_input_cost_multiplier":2,
+			"long_context_output_cost_multiplier":1.5
+		}
+	}`), 0o600))
+	require.NoError(t, os.WriteFile(overridePath, []byte(`{
+		"custom-astra-no-ladder":{"long_context_input_token_threshold":0},
+		"middle-opus":{"cache_creation_input_token_cost_above_1hr":null}
+	}`), 0o600))
+
+	cfg := &config.Config{}
+	cfg.Pricing.FallbackFile = fallbackPath
+	cfg.Pricing.OverrideFile = overridePath
+	svc := NewPricingService(cfg, nil)
+	data, _, err := svc.buildPricingData([]byte(`{
+		"gpt-6.3-astra":{"input_cost_per_token":0.000004,"output_cost_per_token":0.000016},
+		"custom-astra":{"alias_of":"gpt-6.3-astra"},
+		"custom-astra-no-ladder":{"alias_of":"gpt-6.3-astra"},
+		"claude-opus-4-6":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_creation_input_token_cost":0.00000625},
+		"middle-opus":{"alias_of":"claude-opus-4-6"},
+		"outer-opus":{"alias_of":"middle-opus"}
+	}`))
+	require.NoError(t, err)
+
+	// Sparse target enriched by fallback propagates cache_read + long_context threshold to alias.
+	require.InDelta(t, 4e-7, data["custom-astra"].CacheReadInputTokenCost, 1e-15)
+	require.Equal(t, 272000, data["custom-astra"].LongContextInputTokenThreshold)
+	require.Equal(t, 2.0, data["custom-astra"].LongContextInputCostMultiplier)
+
+	// Explicit alias override disabling long_context is preserved while still inheriting cache_read.
+	require.InDelta(t, 4e-7, data["custom-astra-no-ladder"].CacheReadInputTokenCost, 1e-15)
+	require.Zero(t, data["custom-astra-no-ladder"].LongContextInputTokenThreshold)
+
+	// Multi-hop alias chain outer -> middle -> claude-opus-4-6 preserves middle's explicit null 1h override.
+	require.Zero(t, data["middle-opus"].CacheCreationInputTokenCostAbove1hr)
+	require.Zero(t, data["outer-opus"].CacheCreationInputTokenCostAbove1hr)
+}

@@ -768,7 +768,8 @@ func (s *PricingService) deriveMissingAnthropic1hCacheWritePrices(data map[strin
 			pricing.CacheCreationInputTokenCost <= 0 {
 			continue
 		}
-		if explicitOverrides[strings.ToLower(modelName)] ||
+		if pricing.priceOverrides.explicitFields["cache_creation_input_token_cost_above_1hr"] ||
+			explicitOverrides[strings.ToLower(modelName)] ||
 			(pricing.aliasTarget != "" && explicitOverrides[strings.ToLower(pricing.aliasTarget)]) {
 			continue
 		}

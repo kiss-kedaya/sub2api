@@ -3030,6 +3030,32 @@ func (r *subsiteRepository) ReverseCommissionForUserOrderAtomic(
 	return totalReversed, nil
 }
 
+// HasRefundCommissionReversal reports whether a commission reversal ledger row
+// for refID (personal or team-injected) has already been persisted so refund
+// replays can retry post-reversal owner rebate reconciliation even when the
+// idempotent reversal step itself returns 0.
+func (r *subsiteRepository) HasRefundCommissionReversal(ctx context.Context, subsiteID int64, refID string) (bool, error) {
+	trimmed := strings.TrimSpace(refID)
+	if subsiteID <= 0 || trimmed == "" {
+		return false, nil
+	}
+	var exists bool
+	err := r.db.QueryRowContext(ctx,
+		`SELECT EXISTS (
+			SELECT 1
+			FROM subsite_commission_ledger
+			WHERE subsite_id = $1
+			  AND source_type = $2
+			  AND source_ref_id IN ($3, $4)
+		)`,
+		subsiteID, service.SubsiteLedgerSourceRefundReversal, trimmed, trimmed+":team",
+	).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
 // ReverseCommissionForUserOrderByCumulativeRatioAtomic computes the reversal target
 // under the same FOR UPDATE ledger lock that debits the rows, using the order's
 // cumulative refunded ratio plus previously reversed spread for this order so

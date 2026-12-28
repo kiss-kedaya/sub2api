@@ -588,13 +588,27 @@ func TestSubsiteConsoleService_TransferOwnerToSubUserTriggersOptionARebateWithLo
 
 type optionACumulativeReversalRepoStub struct {
 	*advSubsiteRepo
-	cumReversed decimal.Decimal
+	cumReversed       decimal.Decimal
+	hasPersistedRef   map[string]bool
 }
 
 func (r *optionACumulativeReversalRepoStub) ReverseCommissionForUserOrderByCumulativeRatioAtomic(
-	_ context.Context, _, _, _ int64, _, _ decimal.Decimal, _ time.Time, _, _ string,
+	_ context.Context, _, _, _ int64, _, _ decimal.Decimal, _ time.Time, refID, _ string,
 ) (decimal.Decimal, error) {
+	if r.hasPersistedRef != nil && r.hasPersistedRef[refID] {
+		return decimal.Zero, nil
+	}
+	if r.cumReversed.IsPositive() {
+		if r.hasPersistedRef == nil {
+			r.hasPersistedRef = make(map[string]bool)
+		}
+		r.hasPersistedRef[refID] = true
+	}
 	return r.cumReversed, nil
+}
+
+func (r *optionACumulativeReversalRepoStub) HasRefundCommissionReversal(_ context.Context, _ int64, refID string) (bool, error) {
+	return r.hasPersistedRef != nil && r.hasPersistedRef[refID], nil
 }
 
 func TestSubsiteService_ReverseCommissionForRefundOrderReconcilesCommissionDropOfflineRebate(t *testing.T) {
@@ -663,6 +677,30 @@ func TestSubsiteService_ReverseCommissionForRefundOrderReconcilesCommissionDropO
 	require.Equal(t, subID, affRepo.commDropCalls[1].subsiteID)
 	require.Equal(t, ownerID, affRepo.commDropCalls[1].ownerUserID)
 	require.Equal(t, "refund:9003", affRepo.commDropCalls[1].refID)
+
+	// 4. Transient reconciliation failure surfaces error (preserving refund commit via LedgerPostCommitStep)
+	// and replaying the same refund retries reconciliation even when commission repo returns 0!
+	affRepo.commDropErr = errors.New("temporary db timeout")
+	revFail, err := cumSubSvc.ReverseCommissionForRefundOrderCumulative(ctx, buyerID, &subID, 9004, 0.5, 0.5, 50, now.Add(-time.Hour), "refund:9004", "transient failure")
+	require.ErrorContains(t, err, "temporary db timeout")
+	require.InDelta(t, 40.0, revFail, 1e-9)
+	require.Len(t, affRepo.commDropCalls, 3)
+
+	// Replay after DB recovers: commission repo returns 0 (already reversed), HasRefundCommissionReversal=true -> retries reconciliation!
+	affRepo.commDropErr = nil
+	revReplay, err := cumSubSvc.ReverseCommissionForRefundOrderCumulative(ctx, buyerID, &subID, 9004, 0.5, 0.5, 50, now.Add(-time.Hour), "refund:9004", "replay after recovery")
+	require.NoError(t, err)
+	require.Zero(t, revReplay)
+	require.Len(t, affRepo.commDropCalls, 4)
+	require.Equal(t, "refund:9004", affRepo.commDropCalls[3].refID)
+
+	// 5. Audit key stays deterministically <= 64 chars (payment_audit_logs.order_id VARCHAR(64)) for ordinary refund refs.
+	longRef := "refund:order:889:inst:rf-889-1:delta:50.0000"
+	key1 := FormatSubsiteCommissionDropOwnerRebateRevokeRef(subID, longRef)
+	key2 := FormatSubsiteCommissionDropOwnerRebateRevokeRef(subID, longRef)
+	require.Equal(t, key1, key2)
+	require.LessOrEqual(t, len(key1), 64)
+	require.NotEqual(t, key1, FormatSubsiteCommissionDropOwnerRebateRevokeRef(subID, "refund:order:889:inst:rf-889-2:delta:50.0000"))
 }
 
 func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t *testing.T) {

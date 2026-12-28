@@ -278,6 +278,16 @@ var (
 // Keeping provenance with the parsed card avoids rereading the file on billing hot paths.
 type tokenPriceOverrides struct {
 	input, output, cacheRead bool
+	explicitFields           map[string]bool
+}
+
+func cloneExplicitOverrideFields(src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]bool, len(src))
+	maps.Copy(dst, src)
+	return dst
 }
 
 // LiteLLMModelPricing LiteLLM价格数据结构
@@ -1473,11 +1483,13 @@ func (s *PricingService) resolvePricingEntries(rawData map[string]json.RawMessag
 			name := path[i]
 			if !isCycle {
 				if base, ok := rawData[target]; ok && target != "sample_spec" {
-					rawData[name] = base
-					flags[name] = flags[target]
-					targets[name] = target
-					if canonical := targets[target]; canonical != "" {
-						targets[name] = canonical
+					if trimmedBase := bytes.TrimSpace(base); len(trimmedBase) > 0 && !bytes.Equal(trimmedBase, []byte("null")) {
+						rawData[name] = base
+						flags[name] = flags[target]
+						targets[name] = target
+						if canonical := targets[target]; canonical != "" {
+							targets[name] = canonical
+						}
 					}
 				}
 			}
@@ -1515,10 +1527,23 @@ func mergeTokenPriceOverridesFromPatch(base tokenPriceOverrides, patch json.RawM
 		}
 		return cur
 	}
+	explicitFields := cloneExplicitOverrideFields(base.explicitFields)
+	if len(fields) > 0 {
+		if explicitFields == nil {
+			explicitFields = make(map[string]bool, len(fields))
+		}
+		for k := range fields {
+			explicitFields[k] = true
+			if strings.HasPrefix(k, "long_context_") || strings.Contains(k, "_above_") {
+				explicitFields["__long_context__"] = true
+			}
+		}
+	}
 	return tokenPriceOverrides{
-		input:     applyField(base.input, "input_cost_per_token"),
-		output:    applyField(base.output, "output_cost_per_token"),
-		cacheRead: applyField(base.cacheRead, "cache_read_input_token_cost"),
+		input:          applyField(base.input, "input_cost_per_token"),
+		output:         applyField(base.output, "output_cost_per_token"),
+		cacheRead:      applyField(base.cacheRead, "cache_read_input_token_cost"),
+		explicitFields: explicitFields,
 	}
 }
 
@@ -1555,8 +1580,8 @@ func mergePricingOverrideEntry(base, patch json.RawMessage) (json.RawMessage, bo
 	}
 	merged := make(map[string]any, len(patchFields))
 	if len(base) > 0 {
-		// base 非对象时忽略，仅以 patch 为准。
-		if err := json.Unmarshal(base, &merged); err != nil {
+		// base 非对象或为 JSON null 时忽略，仅以 patch 为准。
+		if err := json.Unmarshal(base, &merged); err != nil || merged == nil {
 			merged = make(map[string]any, len(patchFields))
 		}
 	}
@@ -1637,8 +1662,109 @@ func (s *PricingService) buildPricingDataWithLayers(body []byte) (map[string]*Li
 	data = s.mergeFallbackPricingData(data)
 	data, orDigest := s.mergeOpenRouterDecisionPricingData(data)
 	data = s.mergeOverrideOnlyModels(data)
+	propagateAliasEnrichment(data)
 	s.deriveMissingAnthropic1hCacheWritePrices(data)
 	return data, fingerprint, orDigest, nil
+}
+
+// propagateAliasEnrichment copies fallback/decision-layer advanced field
+// enrichments (cache_read, 1h cache write, long-context thresholds, priority
+// rates, context limits, etc.) from each enriched canonical target to its
+// resolved alias_of dependents while preserving any explicit alias overrides.
+func propagateAliasEnrichment(data map[string]*LiteLLMModelPricing) {
+	if len(data) == 0 {
+		return
+	}
+	lowerIndex := make(map[string]string, len(data))
+	for k := range data {
+		lower := strings.ToLower(k)
+		prev, ok := lowerIndex[lower]
+		if !ok || (k == lower && prev != lower) || (prev != lower && k < prev) {
+			lowerIndex[lower] = k
+		}
+	}
+	for _, pricing := range data {
+		if pricing == nil || pricing.aliasTarget == "" {
+			continue
+		}
+		target := data[pricing.aliasTarget]
+		if target == nil {
+			if k, ok := lowerIndex[strings.ToLower(pricing.aliasTarget)]; ok {
+				target = data[k]
+			}
+		}
+		if target == nil || target == pricing {
+			continue
+		}
+		fb := *target
+		if ef := pricing.priceOverrides.explicitFields; len(ef) > 0 {
+			if ef["input_cost_per_token_priority"] {
+				fb.InputCostPerTokenPriority = 0
+			}
+			if ef["output_cost_per_token_priority"] {
+				fb.OutputCostPerTokenPriority = 0
+			}
+			if ef["cache_creation_input_token_cost_priority"] {
+				fb.CacheCreationInputTokenCostPriority = 0
+			}
+			if ef["cache_read_input_token_cost_priority"] {
+				fb.CacheReadInputTokenCostPriority = 0
+			}
+			if ef["supports_service_tier"] {
+				fb.SupportsServiceTier = false
+			}
+			if ef["cache_creation_input_token_cost"] {
+				fb.CacheCreationInputTokenCost = 0
+				fb.CacheCreationInputTokenCostExplicit = false
+			}
+			if ef["cache_creation_input_token_cost_above_1hr"] {
+				fb.CacheCreationInputTokenCostAbove1hr = 0
+			}
+			if ef["cache_storage_cost_per_token_per_hour"] {
+				fb.CacheStorageCostPerTokenPerHour = 0
+			}
+			if ef["cache_read_input_token_cost"] {
+				fb.CacheReadInputTokenCost = 0
+				fb.CacheReadInputTokenCostExplicit = false
+			}
+			if ef["supports_prompt_caching"] {
+				fb.SupportsPromptCaching = false
+			}
+			if ef["__long_context__"] {
+				fb.LongContextInputTokenThreshold = 0
+				fb.LongContextInputCostMultiplier = 0
+				fb.LongContextOutputCostMultiplier = 0
+			}
+			if ef["output_cost_per_image"] {
+				fb.OutputCostPerImage = 0
+			}
+			if ef["output_cost_per_image_token"] {
+				fb.OutputCostPerImageToken = 0
+			}
+			if ef["input_cost_per_image_token"] {
+				fb.InputCostPerImageToken = 0
+			}
+			if ef["cache_read_input_image_token_cost"] {
+				fb.CacheReadInputImageTokenCost = 0
+			}
+			if ef["mode"] {
+				fb.Mode = ""
+			}
+			if ef["max_tokens"] {
+				fb.MaxTokens = 0
+			}
+			if ef["max_input_tokens"] {
+				fb.MaxInputTokens = 0
+			}
+			if ef["max_output_tokens"] {
+				fb.MaxOutputTokens = 0
+			}
+			if ef["litellm_provider"] {
+				fb.LiteLLMProvider = ""
+			}
+		}
+		mergeMissingAdvancedPricingFields(pricing, &fb)
+	}
 }
 
 // loadPricingData 从本地文件加载价格数据

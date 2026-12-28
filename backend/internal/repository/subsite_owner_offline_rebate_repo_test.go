@@ -918,57 +918,37 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 			WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(1))
 	}
 
-	expectCommissionBackingBaseQueries := func(
-		mock sqlmock.Sqlmock,
-		subsiteID int64,
-		netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes string,
-	) decimal.Decimal {
-		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger scl\s+INNER JOIN groups g ON g\.id = scl\.group_id AND g\.subsite_id IS NULL\s+WHERE scl\.subsite_id = \$1\s+AND scl\.source_type IN \('usage', 'media', 'batch_image', 'video', 'ws', 'tool'\)\s+AND scl\.funding_scope IN \('personal', 'team'\)\s+AND scl\.status = 'thawed'\s+AND scl\.spread_amount > 0`).
-			WithArgs(subsiteID).
-			WillReturnRows(sqlmock.NewRows([]string{"net_earned", "platform_cost"}).AddRow(netEarned, platformCost))
-		eligibleBase := decimal.Min(parseAffiliateDecimal(netEarned), parseAffiliateDecimal(platformCost)).Truncate(8)
-		if !eligibleBase.IsPositive() {
-			return decimal.Zero
-		}
-		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger\s+WHERE subsite_id = \$1.*source_type = 'transfer_to_balance'.*source_type = 'admin_adjust'`).
-			WithArgs(subsiteID).
-			WillReturnRows(sqlmock.NewRows([]string{"outflows"}).AddRow(transferAndNegAdj))
-		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger\s+WHERE subsite_id = \$1\s+AND source_type IN \('invite_rebate_excess', 'invite_rebate_reversal'\)`).
-			WithArgs(subsiteID).
-			WillReturnRows(sqlmock.NewRows([]string{"invite_excess"}).AddRow(netInviteExcess))
-		mock.ExpectQuery(`(?s)FROM subsite_withdrawal_requests\s+WHERE subsite_id = \$1\s+AND status IN \('pending', 'approved', 'paid'\)`).
-			WithArgs(subsiteID).
-			WillReturnRows(sqlmock.NewRows([]string{"withdrawals"}).AddRow(withdrawals))
-		mock.ExpectQuery(`(?s)FROM redeem_codes\s+WHERE subsite_id = \$1\s+AND type = 'balance'\s+AND source_ref LIKE 'subsite:' \|\| \$1::text \|\| ':fund:commission:%'`).
-			WithArgs(subsiteID).
-			WillReturnRows(sqlmock.NewRows([]string{"comm_redeems"}).AddRow(commRedeemCodes))
-		rem := eligibleBase.
-			Sub(parseAffiliateDecimal(transferAndNegAdj)).
-			Sub(parseAffiliateDecimal(netInviteExcess)).
-			Sub(parseAffiliateDecimal(withdrawals)).
-			Sub(parseAffiliateDecimal(commRedeemCodes)).
-			Truncate(8)
-		if rem.IsNegative() {
-			return decimal.Zero
-		}
-		return rem
-	}
-
 	expectCommissionHeadroomQueries := func(
 		mock sqlmock.Sqlmock,
 		subsiteID, ownerID int64,
 		currentRefID string,
 		netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, otherCommTransfers, legacyAlreadyRebated string,
 	) {
-		rem := expectCommissionBackingBaseQueries(mock, subsiteID, netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes)
-		if rem.IsPositive() {
-			mock.ExpectQuery(`(?s)FROM subsite_commission_ledger\s+WHERE subsite_id = \$1\s+AND source_type = 'sub_user_transfer'\s+AND status = 'settled'\s+AND spread_amount < 0\s+AND source_ref_id LIKE 'subsite-xfer-comm:%'\s+AND \(\$2 = '' OR source_ref_id <> \$2\)`).
-				WithArgs(subsiteID, currentRefID).
-				WillReturnRows(sqlmock.NewRows([]string{"other_comm_transfers"}).AddRow(otherCommTransfers))
-			mock.ExpectQuery(`(?s)FROM subsite_owner_funding_rebates\s+WHERE owner_user_id = \$1\s+AND subsite_id = \$2\s+AND source_type = 'sub_user_transfer'\s+AND source_ref_id LIKE 'comm:%'\s+AND source_ref_id NOT LIKE 'comm:subsite-xfer-comm:%'`).
-				WithArgs(ownerID, subsiteID).
-				WillReturnRows(sqlmock.NewRows([]string{"already_rebated"}).AddRow(legacyAlreadyRebated))
-		}
+		mock.ExpectQuery(`(?s)WITH earned AS .*other_comm_transfers AS .*legacy_unmatched_rebates AS .*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, other_comm_transfers, legacy_unmatched_rebates`).
+			WithArgs(subsiteID, ownerID, currentRefID).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"net_earned", "platform_cost", "transfer_and_neg_adj", "net_invite_excess",
+				"withdrawals", "comm_redeems", "other_comm_transfers", "legacy_unmatched_rebates",
+			}).AddRow(
+				netEarned, platformCost, transferAndNegAdj, netInviteExcess,
+				withdrawals, commRedeemCodes, otherCommTransfers, legacyAlreadyRebated,
+			))
+	}
+
+	expectCommissionActiveBackingQuery := func(
+		mock sqlmock.Sqlmock,
+		subsiteID int64,
+		netEarned, platformCost, transferAndNegAdj, netInviteExcess, withdrawals, commRedeemCodes, unrebatedCommTransfers string,
+	) {
+		mock.ExpectQuery(`(?s)WITH earned AS .*unrebated_comm_transfers AS .*FROM earned, transfer_and_neg_adj, net_invite_excess, withdrawals, comm_redeems, unrebated_comm_transfers`).
+			WithArgs(subsiteID).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"net_earned", "platform_cost", "transfer_and_neg_adj", "net_invite_excess",
+				"withdrawals", "comm_redeems", "unrebated_comm_transfers",
+			}).AddRow(
+				netEarned, platformCost, transferAndNegAdj, netInviteExcess,
+				withdrawals, commRedeemCodes, unrebatedCommTransfers,
+			))
 	}
 
 	expectTargetHeadroom := func(mock sqlmock.Sqlmock, subsiteID, ownerID, targetID int64, transfer, redeem, clawback, targetRebated string) {
@@ -1587,11 +1567,8 @@ func TestAffiliateRepo_AccrueSubsiteOwnerOfflineRebate_CommissionAntiLoopGates(t
 		mock.ExpectQuery(`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = \$1 FOR UPDATE`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"aff_quota", "aff_frozen_quota", "aff_history_quota"}).AddRow(0.0, 0.0, 3.0))
-		// Order refund dropped non-selfop earned commission from $100 to $60, plus $20 unrebated subsite-xfer-comm transfer -> backing = $40 -> excess = $60 ($1.80 rebate)!
-		expectCommissionBackingBaseQueries(mock, 7, "60.00000000", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000")
-		mock.ExpectQuery(`(?s)FROM subsite_commission_ledger scl\s+LEFT JOIN subsite_owner_funding_rebates sofr.*sofr\.source_ref_id = 'comm:' \|\| scl\.source_ref_id.*scl\.source_ref_id LIKE 'subsite-xfer-comm:%'`).
-			WithArgs(int64(7)).
-			WillReturnRows(sqlmock.NewRows([]string{"unrebated"}).AddRow("20.00000000"))
+		// Order refund dropped non-selfop earned commission from $100 to $60, plus $20 unrebated commission transfer -> backing = $40 -> excess = $60 ($1.80 rebate)!
+		expectCommissionActiveBackingQuery(mock, 7, "60.00000000", "100.00000000", "0.00000000", "0.00000000", "0.00000000", "0.00000000", "20.00000000")
 		mock.ExpectQuery(`(?s)WITH matured_rows AS`).
 			WithArgs(int64(10)).
 			WillReturnRows(sqlmock.NewRows([]string{"net_matured"}).AddRow(0.0))

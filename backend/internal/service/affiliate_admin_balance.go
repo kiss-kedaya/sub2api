@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -59,12 +60,24 @@ func FormatAdminBalanceOwnerRebateRevokeRef(adjustmentID int64) string {
 // FormatSubsiteCommissionDropOwnerRebateRevokeRef returns the canonical
 // idempotency key for a subsite owner commission-funded offline-rebate clawback
 // triggered when an order refund reverses underlying subsite commission.
+// The returned key is deterministically bounded to <= 64 bytes so it always fits
+// payment_audit_logs.order_id (VARCHAR(64)).
 func FormatSubsiteCommissionDropOwnerRebateRevokeRef(subsiteID int64, refID string) string {
 	trimmed := strings.TrimSpace(refID)
 	if subsiteID <= 0 || trimmed == "" {
 		return ""
 	}
-	return fmt.Sprintf("subsite_comm_drop_revoke:%d:%s", subsiteID, trimmed)
+	raw := fmt.Sprintf("subsite_comm_drop_revoke:%d:%s", subsiteID, trimmed)
+	if len(raw) <= 64 {
+		return raw
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	hashed := fmt.Sprintf("subsite_comm_drop_revoke:%d:h:%x", subsiteID, sum[:12])
+	if len(hashed) <= 64 {
+		return hashed
+	}
+	full := sha256.Sum256([]byte(raw))
+	return fmt.Sprintf("comm_drop:%x", full[:16])
 }
 
 // AffiliateOwnerBalanceRefund records a balance refund credited back to a
