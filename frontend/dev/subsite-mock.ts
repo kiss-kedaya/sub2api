@@ -718,8 +718,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
   ])
 
   const selfOperatedGroups: SubsiteSelfOperatedGroup[] = [
-    { id: 8101, name: '自营 Claude 赠金专线', description: '分站自营低延迟专线，仅扣减分站赠金余额', platform: 'anthropic', rate_multiplier: 1.0, is_exclusive: false, status: 'active', self_operated_funding_mode: 'bonus_only', account_count: 1, active_account_count: 1, current_concurrency: 3, max_concurrency: 10, subsite_id: 101, is_self_operated: true, created_at: at(-9 * DAY), updated_at: at(-2 * HOUR_MS) },
-    { id: 8102, name: '自营 GPT 余额高速线', description: '分站自营 OpenAI 上游，扣减标准余额（4% 平台技术服务费）', platform: 'openai', rate_multiplier: 1.2, is_exclusive: true, status: 'active', self_operated_funding_mode: 'balance_only', account_count: 1, active_account_count: 1, current_concurrency: 1, max_concurrency: 5, subsite_id: 101, is_self_operated: true, created_at: at(-6 * DAY), updated_at: at(-HOUR_MS) },
+    { id: 8101, name: '自营 Claude 赠金专线', description: '分站自营低延迟专线，仅扣减分站赠金余额', platform: 'anthropic', rate_multiplier: 1.0, is_exclusive: false, status: 'active', self_operated_funding_mode: 'bonus_only', search_price_per_1k: null, account_count: 1, active_account_count: 1, current_concurrency: 3, max_concurrency: 10, subsite_id: 101, is_self_operated: true, created_at: at(-9 * DAY), updated_at: at(-2 * HOUR_MS) },
+    { id: 8102, name: '自营 GPT 余额高速线', description: '分站自营 OpenAI 上游，扣减标准余额（4% 平台技术服务费）', platform: 'openai', rate_multiplier: 1.2, is_exclusive: true, status: 'active', self_operated_funding_mode: 'balance_only', search_price_per_1k: null, account_count: 1, active_account_count: 1, current_concurrency: 1, max_concurrency: 5, subsite_id: 101, is_self_operated: true, created_at: at(-6 * DAY), updated_at: at(-HOUR_MS) },
   ]
 
   const makeProbeData = (rate: number, observedAt: string) => ({
@@ -4951,6 +4951,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             image_price_1k: numOrNull('image_price_1k'), image_price_2k: numOrNull('image_price_2k'), image_price_4k: numOrNull('image_price_4k'),
             video_price_480p: numOrNull('video_price_480p'), video_price_720p: numOrNull('video_price_720p'), video_price_1080p: numOrNull('video_price_1080p'),
             video_model_prices: body.video_model_prices && typeof body.video_model_prices === 'object' ? (clone(body.video_model_prices) as Record<string, Record<string, number>>) : null,
+            search_price_per_1k: numOrNull('search_price_per_1k'),
             account_count: 0, active_account_count: 0, subsite_id: s.id, is_self_operated: true,
             created_at: createdAt, updated_at: createdAt,
           }
@@ -5059,7 +5060,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           if (typeof body.sort_order === 'number' && Number.isInteger(body.sort_order) && body.sort_order >= 0) grp.sort_order = body.sort_order
           if (typeof body.is_exclusive === 'boolean') grp.is_exclusive = body.is_exclusive
           if (body.self_operated_funding_mode === 'bonus_only' || body.self_operated_funding_mode === 'balance_only') grp.self_operated_funding_mode = body.self_operated_funding_mode
-          for (const k of ['daily_limit_usd', 'weekly_limit_usd', 'monthly_limit_usd', 'image_price_1k', 'image_price_2k', 'image_price_4k', 'video_price_480p', 'video_price_720p', 'video_price_1080p'] as const) {
+          for (const k of ['daily_limit_usd', 'weekly_limit_usd', 'monthly_limit_usd', 'image_price_1k', 'image_price_2k', 'image_price_4k', 'video_price_480p', 'video_price_720p', 'video_price_1080p', 'search_price_per_1k'] as const) {
             if (body[k] !== undefined) grp[k] = body[k] as number | null
           }
           if (typeof body.allow_image_generation === 'boolean') grp.allow_image_generation = body.allow_image_generation

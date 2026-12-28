@@ -1502,4 +1502,159 @@ describe('SubsiteSelfOperatedPanel', () => {
       wrapper.unmount()
     }
   })
+
+  it('creates, edits, preserves explicit 0, clears to null, and validates search_price_per_1k on self-operated groups', async () => {
+    apiMock.listSelfOperatedGroups.mockResolvedValue({
+      items: [
+        {
+          id: 8501,
+          name: 'Search Free Group',
+          platform: 'openai',
+          rate_multiplier: 1.2,
+          is_exclusive: false,
+          status: 'active',
+          self_operated_funding_mode: 'bonus_only',
+          search_price_per_1k: 0,
+          account_count: 1,
+          active_account_count: 1,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 8502,
+          name: 'Search Paid Group',
+          platform: 'gemini',
+          rate_multiplier: 1.5,
+          is_exclusive: false,
+          status: 'active',
+          self_operated_funding_mode: 'balance_only',
+          search_price_per_1k: 12.5,
+          account_count: 1,
+          active_account_count: 1,
+          created_at: '2026-10-01T00:00:00Z',
+          updated_at: '2026-10-01T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.createSelfOperatedGroup.mockResolvedValue({
+      id: 8503,
+      name: 'Created Search Group',
+      platform: 'anthropic',
+      rate_multiplier: 1,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      search_price_per_1k: 0,
+      account_count: 0,
+      active_account_count: 0,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-01T00:00:00Z',
+    })
+    apiMock.updateSelfOperatedGroup.mockResolvedValue({
+      id: 8501,
+      name: 'Search Free Group',
+      platform: 'openai',
+      rate_multiplier: 1.2,
+      is_exclusive: false,
+      status: 'active',
+      self_operated_funding_mode: 'bonus_only',
+      search_price_per_1k: null,
+      account_count: 1,
+      active_account_count: 1,
+      created_at: '2026-10-01T00:00:00Z',
+      updated_at: '2026-10-02T00:00:00Z',
+    })
+
+    const wrapper = mountPanel()
+    await (wrapper.vm as { ensureLoaded: () => Promise<void> }).ensureLoaded()
+    await flushPromises()
+
+    // 1. Create with empty "" submits search_price_per_1k: null.
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('Default Search')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        name: 'Default Search',
+        search_price_per_1k: null,
+      }),
+    )
+
+    // 2. Create with explicit "0" submits numeric 0 (free, NOT null).
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('Zero Search')
+    await wrapper.get('[data-testid="self-operated-group-search-price-input"]').setValue('0')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        name: 'Zero Search',
+        search_price_per_1k: 0,
+      }),
+    )
+
+    // 3. Create with positive "8.5" submits numeric 8.5, and negative "-1" shows inline error and blocks submit.
+    await wrapper.get('[data-testid="open-create-self-operated-group-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="self-operated-group-name-input"]').setValue('Positive Search')
+    const searchInput = wrapper.get('[data-testid="self-operated-group-search-price-input"]')
+    await searchInput.setValue('-1')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="self-operated-group-search-price-error"]').exists()).toBe(true)
+    const createCallsBefore = apiMock.createSelfOperatedGroup.mock.calls.length
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenCalledTimes(createCallsBefore)
+
+    await searchInput.setValue('8.5')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="self-operated-group-search-price-error"]').exists()).toBe(false)
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.createSelfOperatedGroup).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        name: 'Positive Search',
+        search_price_per_1k: 8.5,
+      }),
+    )
+
+    // 4. Edit group with search_price_per_1k=0 hydrates "0", clearing to "" submits null.
+    await wrapper.get('[data-testid="edit-self-operated-group-8501"]').trigger('click')
+    await flushPromises()
+    const editInput = wrapper.get('[data-testid="self-operated-group-search-price-input"]')
+    expect((editInput.element as HTMLInputElement).value).toBe('0')
+    await editInput.setValue('')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSelfOperatedGroup).toHaveBeenLastCalledWith(
+      8501,
+      expect.objectContaining({
+        search_price_per_1k: null,
+      }),
+    )
+
+    // 5. Edit Gemini group with search_price_per_1k=12.5 hydrates "12.5" and allows switching to "0".
+    await wrapper.get('[data-testid="edit-self-operated-group-8502"]').trigger('click')
+    await flushPromises()
+    const geminiInput = wrapper.get('[data-testid="self-operated-group-search-price-input"]')
+    expect((geminiInput.element as HTMLInputElement).value).toBe('12.5')
+    await geminiInput.setValue('0')
+    await wrapper.get('#self-operated-group-form').trigger('submit')
+    await flushPromises()
+    expect(apiMock.updateSelfOperatedGroup).toHaveBeenLastCalledWith(
+      8502,
+      expect.objectContaining({
+        search_price_per_1k: 0,
+      }),
+    )
+
+    wrapper.unmount()
+  })
 })

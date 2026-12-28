@@ -680,6 +680,42 @@
           </UFormField>
         </div>
 
+        <HintFormField
+          :label="
+            groupForm.platform === 'gemini'
+              ? t('subsiteAdmin.selfOperated.groups.geminiSearchPricePer1kLabel')
+              : t('subsiteAdmin.selfOperated.groups.searchPricePer1kLabel')
+          "
+          :hint="
+            groupForm.platform === 'gemini'
+              ? t('subsiteAdmin.selfOperated.groups.geminiSearchPricePer1kHint')
+              : t('subsiteAdmin.selfOperated.groups.searchPricePer1kHint')
+          "
+          hint-width-class="w-72"
+        >
+          <UInput
+            v-model="groupForm.search_price_per_1k"
+            type="number"
+            min="0"
+            max="999999"
+            step="any"
+            class="w-full"
+            :placeholder="
+              groupForm.platform === 'gemini'
+                ? t('subsiteAdmin.selfOperated.groups.geminiSearchPricePer1kPlaceholder')
+                : t('subsiteAdmin.selfOperated.groups.searchPricePer1kPlaceholder')
+            "
+            data-testid="self-operated-group-search-price-input"
+          />
+          <p
+            v-if="searchPriceError"
+            class="mt-1.5 text-xs text-error"
+            data-testid="self-operated-group-search-price-error"
+          >
+            {{ searchPriceError }}
+          </p>
+        </HintFormField>
+
         <div class="flex items-center gap-1.5 rounded-xl border border-default bg-muted/20 px-3.5 py-2.5">
           <UCheckbox
             v-model="groupForm.long_context_pricing_enabled"
@@ -818,7 +854,7 @@
             form="self-operated-group-form"
             color="primary"
             :loading="savingGroup"
-            :disabled="savingGroup || Boolean(groupRateError)"
+            :disabled="savingGroup || Boolean(groupRateError) || Boolean(searchPriceError)"
             :label="t('common.save')"
             data-testid="self-operated-group-save-btn"
           />
@@ -1314,6 +1350,7 @@ const groupForm = reactive({
   daily_limit_usd: '',
   weekly_limit_usd: '',
   monthly_limit_usd: '',
+  search_price_per_1k: '',
   long_context_pricing_enabled: false,
   auto_priority_by_rate_enabled: false,
   cross_protocol_conversion_enabled: false,
@@ -1335,6 +1372,16 @@ const groupRateError = computed<string>(() => {
   }
   return ''
 })
+
+const parsedSearchPricePer1k = computed(() =>
+  parseOptionalMediaPrice(groupForm.search_price_per_1k),
+)
+
+const searchPriceError = computed<string>(() =>
+  parsedSearchPricePer1k.value.valid
+    ? ''
+    : t('subsiteAdmin.selfOperated.groups.invalidSearchPrice'),
+)
 
 watch(
   () => groupForm.platform,
@@ -1723,6 +1770,7 @@ function openCreateGroupDialog() {
   groupForm.daily_limit_usd = ''
   groupForm.weekly_limit_usd = ''
   groupForm.monthly_limit_usd = ''
+  groupForm.search_price_per_1k = ''
   groupForm.long_context_pricing_enabled = false
   groupForm.auto_priority_by_rate_enabled = false
   groupForm.cross_protocol_conversion_enabled = false
@@ -1746,6 +1794,12 @@ function openEditGroupDialog(group: SubsiteSelfOperatedGroup) {
   groupForm.daily_limit_usd = group.daily_limit_usd != null ? String(group.daily_limit_usd) : ''
   groupForm.weekly_limit_usd = group.weekly_limit_usd != null ? String(group.weekly_limit_usd) : ''
   groupForm.monthly_limit_usd = group.monthly_limit_usd != null ? String(group.monthly_limit_usd) : ''
+  groupForm.search_price_per_1k =
+    group.search_price_per_1k != null &&
+    Number.isFinite(Number(group.search_price_per_1k)) &&
+    Number(group.search_price_per_1k) >= 0
+      ? String(group.search_price_per_1k)
+      : ''
   groupForm.long_context_pricing_enabled = Boolean(group.long_context_pricing_enabled)
   groupForm.auto_priority_by_rate_enabled = Boolean(group.auto_priority_by_rate_enabled)
   groupForm.cross_protocol_conversion_enabled = Boolean(group.cross_protocol_conversion_enabled)
@@ -1783,6 +1837,11 @@ async function handleSaveGroup() {
   const vid720 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_720p)
   const vid1080 = parseOptionalMediaPrice(groupForm.media_pricing.video_price_1080p)
   const vidModels = serializeGroupVideoModelPrices(groupForm.media_pricing.video_model_prices)
+  const searchPricePer1k = parsedSearchPricePer1k.value
+  if (!searchPricePer1k.valid) {
+    appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidSearchPrice'))
+    return
+  }
   if (!img1k.valid || !img2k.valid || !img4k.valid || !vid480.valid || !vid720.valid || !vid1080.valid || !vidModels.valid) {
     appStore.showError(t('subsiteAdmin.selfOperated.groups.invalidInput'))
     return
@@ -1800,6 +1859,7 @@ async function handleSaveGroup() {
     video_price_720p: vid720.value,
     video_price_1080p: vid1080.value,
     video_model_prices: vidModels.value,
+    search_price_per_1k: searchPricePer1k.value,
   }
 
   const rawSortStr = String(groupForm.sort_order_input ?? '').trim()

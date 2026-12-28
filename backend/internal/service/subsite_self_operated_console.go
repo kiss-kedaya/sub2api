@@ -105,6 +105,7 @@ type SubsiteSelfOperatedGroupCreateInput struct {
 	VideoPrice720P                 *float64
 	VideoPrice1080P                *float64
 	VideoModelPrices               map[string]map[string]float64
+	SearchPricePer1k               *float64
 	SupportedModelScopes           []string
 	LongContextPricingEnabled      *bool
 	AutoPriorityByRateEnabled      bool
@@ -143,6 +144,8 @@ type SubsiteSelfOperatedGroupUpdateInput struct {
 	VideoPrice1080P                *float64
 	VideoPrice1080PSet             bool
 	VideoModelPrices               map[string]map[string]float64
+	SearchPricePer1k               *float64
+	SearchPricePer1kSet            bool
 	SupportedModelScopes           *[]string
 	LongContextPricingEnabled      *bool
 	AutoPriorityByRateEnabled      *bool
@@ -2488,6 +2491,10 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		return nil, err
 	}
 	videoModelPrices := NormalizeVideoModelPrices(input.VideoModelPrices)
+	searchPricePer1k, err := validateAndNormalizeSubsiteSearchPrice(input.SearchPricePer1k)
+	if err != nil {
+		return nil, err
+	}
 
 	uniqueAccounts := make([]int64, 0, len(input.AccountIDs))
 	if len(input.AccountIDs) > 0 {
@@ -2552,6 +2559,7 @@ func (s *SubsiteConsoleService) CreateOwnerSelfOperatedGroup(
 		VideoPrice720P:                 videoPrice720P,
 		VideoPrice1080P:                videoPrice1080P,
 		VideoModelPrices:               videoModelPrices,
+		SearchPricePer1k:               searchPricePer1k,
 		SupportedModelScopes:           input.SupportedModelScopes,
 		LongContextPricingEnabled:      longContextPricingEnabled,
 		AutoPriorityByRateEnabled:      input.AutoPriorityByRateEnabled,
@@ -2724,6 +2732,13 @@ func (s *SubsiteConsoleService) UpdateOwnerSelfOperatedGroup(
 		}
 		group.VideoModelPrices = NormalizeVideoModelPrices(input.VideoModelPrices)
 	}
+	if input.SearchPricePer1kSet || input.SearchPricePer1k != nil {
+		val, vErr := validateAndNormalizeSubsiteSearchPrice(input.SearchPricePer1k)
+		if vErr != nil {
+			return nil, vErr
+		}
+		group.SearchPricePer1k = val
+	}
 	if input.SupportedModelScopes != nil {
 		group.SupportedModelScopes = *input.SupportedModelScopes
 	}
@@ -2786,6 +2801,24 @@ func validateAndNormalizeSubsiteMediaPrice(field string, price *float64) (*float
 		return nil, nil
 	}
 	cp := v
+	return &cp, nil
+}
+
+func validateAndNormalizeSubsiteSearchPrice(price *float64) (*float64, error) {
+	if err := validateToolPricingInputs(price, nil, nil); err != nil {
+		return nil, err
+	}
+	if price != nil && *price > 999999 {
+		return nil, infraerrors.BadRequest("INVALID_SEARCH_PRICE", "search_price_per_1k must be a finite number <= 999999")
+	}
+	normalized := normalizePrice(price)
+	if normalized == nil {
+		return nil, nil
+	}
+	cp := *normalized
+	if cp == 0 {
+		cp = 0
+	}
 	return &cp, nil
 }
 

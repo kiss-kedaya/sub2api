@@ -566,6 +566,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice720P                 *float64                      `json:"video_price_720p"`
 		VideoPrice1080P                *float64                      `json:"video_price_1080p"`
 		VideoModelPrices               map[string]map[string]float64 `json:"video_model_prices"`
+		SearchPricePer1k               *float64                      `json:"search_price_per_1k"`
 		SupportedModelScopes           []string                      `json:"supported_model_scopes"`
 		LongContextPricingEnabled      *bool                         `json:"long_context_pricing_enabled"`
 		AutoPriorityByRateEnabled      bool                          `json:"auto_priority_by_rate_enabled"`
@@ -604,6 +605,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice720P:                 req.VideoPrice720P,
 		VideoPrice1080P:                req.VideoPrice1080P,
 		VideoModelPrices:               req.VideoModelPrices,
+		SearchPricePer1k:               req.SearchPricePer1k,
 		SupportedModelScopes:           req.SupportedModelScopes,
 		LongContextPricingEnabled:      req.LongContextPricingEnabled,
 		AutoPriorityByRateEnabled:      req.AutoPriorityByRateEnabled,
@@ -621,6 +623,7 @@ func (h *SubsiteAdminHandler) CreateSelfOperatedGroup(c *gin.Context) {
 		"name":                              grp.Name,
 		"platform":                          grp.Platform,
 		"funding_mode":                      grp.SelfOperatedFundingMode,
+		"search_price_per_1k":               grp.SearchPricePer1k,
 		"cross_protocol_conversion_enabled": grp.CrossProtocolConversionEnabled,
 		"allow_messages_dispatch":           grp.AllowMessagesDispatch,
 	}, ip.GetClientIP(c))
@@ -660,6 +663,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice720P                 optionalNullableFloat64       `json:"video_price_720p"`
 		VideoPrice1080P                optionalNullableFloat64       `json:"video_price_1080p"`
 		VideoModelPrices               map[string]map[string]float64 `json:"video_model_prices"`
+		SearchPricePer1k               optionalNullableFloat64       `json:"search_price_per_1k"`
 		SupportedModelScopes           *[]string                     `json:"supported_model_scopes"`
 		LongContextPricingEnabled      *bool                         `json:"long_context_pricing_enabled"`
 		AutoPriorityByRateEnabled      *bool                         `json:"auto_priority_by_rate_enabled"`
@@ -719,6 +723,8 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		VideoPrice1080P:                req.VideoPrice1080P.Value,
 		VideoPrice1080PSet:             req.VideoPrice1080P.Set,
 		VideoModelPrices:               req.VideoModelPrices,
+		SearchPricePer1k:               req.SearchPricePer1k.Value,
+		SearchPricePer1kSet:            req.SearchPricePer1k.Set,
 		SupportedModelScopes:           req.SupportedModelScopes,
 		LongContextPricingEnabled:      req.LongContextPricingEnabled,
 		AutoPriorityByRateEnabled:      req.AutoPriorityByRateEnabled,
@@ -740,6 +746,7 @@ func (h *SubsiteAdminHandler) UpdateSelfOperatedGroup(c *gin.Context) {
 		"name":                              grp.Name,
 		"status":                            grp.Status,
 		"funding_mode":                      grp.SelfOperatedFundingMode,
+		"search_price_per_1k":               grp.SearchPricePer1k,
 		"cross_protocol_conversion_enabled": grp.CrossProtocolConversionEnabled,
 		"allow_messages_dispatch":           grp.AllowMessagesDispatch,
 	}, ip.GetClientIP(c))
