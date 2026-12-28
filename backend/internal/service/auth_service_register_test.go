@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
@@ -1167,6 +1168,9 @@ func (s *mutableSettingRepoStub) Delete(_ context.Context, key string) error {
 }
 
 func TestAuthService_Register_DefaultConcurrencyZeroUnlimitedAndUpdates(t *testing.T) {
+	origXAI := xai.RuntimeModelMappingOptions()
+	t.Cleanup(func() { xai.SetRuntimeModelMappingOptions(origXAI) })
+
 	ctx := context.Background()
 	settingRepo := &mutableSettingRepoStub{
 		values: map[string]string{

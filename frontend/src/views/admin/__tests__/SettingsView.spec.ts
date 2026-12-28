@@ -3924,13 +3924,13 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
 
     const wrapper = mountView();
     await flushPromises();
+    await openUsersTab(wrapper);
 
-    // Verify input accepts 0 as minimum.
+    // Verify input accepts 0 as minimum on the mounted Users tab.
     const input = wrapper.find('[data-testid="settings-default-concurrency"]');
-    if (input.exists()) {
-      expect(input.attributes("min")).toBe("0");
-      expect(input.attributes("placeholder")).toBe("0");
-    }
+    expect(input.exists()).toBe(true);
+    expect(input.attributes("min")).toBe("0");
+    expect(input.attributes("placeholder")).toBe("0");
 
     // Negative values are rejected client-side without issuing PUT.
     formOf(wrapper).default_concurrency = -1;

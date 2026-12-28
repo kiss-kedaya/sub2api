@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -979,6 +980,9 @@ func TestSettingService_UpdateSettings_SiteLogoRejectsSVGAndAcceptsValidPNG(t *t
 }
 
 func TestSettingService_DefaultConcurrency_ZeroAndFallback(t *testing.T) {
+	origXAI := xai.RuntimeModelMappingOptions()
+	t.Cleanup(func() { xai.SetRuntimeModelMappingOptions(origXAI) })
+
 	ctx := context.Background()
 	cfg := &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}}
 
