@@ -1009,6 +1009,15 @@
             </div>
             <pre class="max-h-[420px] overflow-auto whitespace-pre-wrap wrap-break-word rounded-md bg-muted p-4 text-sm leading-6 text-default ring ring-inset ring-default">{{ inputDetailText }}</pre>
           </div>
+
+          <div
+            v-if="inputDetailSecondaryError"
+            data-test="input-detail-upstream-error"
+            class="flex flex-col gap-2"
+          >
+            <p class="text-sm font-medium text-highlighted">{{ t('admin.riskControl.inputDetailUpstreamError') }}</p>
+            <pre class="max-h-[280px] overflow-auto whitespace-pre-wrap wrap-break-word rounded-md bg-muted p-4 text-xs leading-6 text-default ring ring-inset ring-default">{{ inputDetailSecondaryError }}</pre>
+          </div>
         </div>
 
         <template #footer>
@@ -1581,9 +1590,15 @@ const riskThresholdRows = computed<RiskThresholdRow[]>(() => (
   }))
 ))
 
-const inputDetailText = computed(() => {
+const inputDetailText = computed<string>(() => {
   if (!inputDetailRow.value) return '-'
   return inputDetailRow.value.input_excerpt || inputDetailRow.value.error || '-'
+})
+
+const inputDetailSecondaryError = computed<string>(() => {
+  if (!inputDetailRow.value) return ''
+  if (!inputDetailRow.value.input_excerpt || !inputDetailRow.value.error) return ''
+  return inputDetailRow.value.error
 })
 
 const queueUsagePercent = computed(() => `${Math.min(100, Math.max(0, status.value?.queue_usage_percent ?? 0)).toFixed(1)}%`)
@@ -2290,7 +2305,12 @@ function fallbackAuditSource(row: ContentModerationLog): string {
   if (row.action === 'hash_block') {
     return t('admin.riskControl.localHashSource')
   }
-  if (row.action === 'cyber_policy') {
+  if (
+    row.action === 'cyber_policy' ||
+    row.action === 'claude_safeguard' ||
+    row.action === 'image_safety' ||
+    row.action === 'openai_safety'
+  ) {
     return '-'
   }
   return t('admin.riskControl.legacyAuditSource')
@@ -2298,6 +2318,9 @@ function fallbackAuditSource(row: ContentModerationLog): string {
 
 function resultLabel(row: ContentModerationLog): string {
   if (row.action === 'cyber_policy') return t('admin.riskControl.action.cyberPolicy')
+  if (row.action === 'claude_safeguard') return t('admin.riskControl.action.claudeSafeguard')
+  if (row.action === 'image_safety') return t('admin.riskControl.action.imageSafety')
+  if (row.action === 'openai_safety') return t('admin.riskControl.action.openaiSafety')
   if (row.action === 'keyword_block') return t('admin.riskControl.action.keywordBlock')
   if (row.action === 'hash_block') return t('admin.riskControl.action.hashBlock')
   if (row.action === 'block') return t('admin.riskControl.action.block')
@@ -2308,7 +2331,15 @@ function resultLabel(row: ContentModerationLog): string {
 }
 
 function resultBadgeColor(row: ContentModerationLog): BadgeColor {
-  if (row.action === 'block' || row.action === 'keyword_block' || row.action === 'hash_block' || row.action === 'cyber_policy') return 'error'
+  if (row.action === 'block' || row.action === 'keyword_block' || row.action === 'hash_block') return 'error'
+  // image_safety stores the upstream image rejection in `error`; it is always log-only evidence and never counts toward auto-ban.
+  if (row.action === 'image_safety') return 'warning'
+  if (row.action === 'cyber_policy' || row.action === 'claude_safeguard' || row.action === 'openai_safety') {
+    if (row.mode === 'risk_control_log_only' || row.mode === 'cyber_log_only') {
+      return 'warning'
+    }
+    return 'error'
+  }
   if (row.action === 'error' || row.error) return 'neutral'
   if (row.flagged) return 'warning'
   return 'success'

@@ -1173,6 +1173,146 @@ func TestNormalizeDeepSeekResponsesRequestBodyLiftsNativeDeepSeekToolOutputMedia
 	})
 }
 
+// Regression for #1474: native DeepSeek /v1/responses deterministically
+// suffix-renames 2nd+ repeated call_ids (and paired outputs) while preserving
+// unique requests byte-for-byte, keeping KV-cache prefixes untouched, avoiding
+// collisions with pre-existing _dupN IDs, and leaving Kimi/OpenAI untouched.
+func TestNormalizeDeepSeekResponsesRequestBodyRenamesDuplicateCallIDsNative(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no_duplicates_returns_original_slice_byte_identical", func(t *testing.T) {
+		raw := `{"model":"deepseek-v4.1-flash-1214","store":true,"input":[` +
+			`{"type":"function_call","id":"call_1","call_id":"call_1","name":"shell","arguments":"{\"cmd\":\"pwd\"}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"/tmp"},` +
+			`{"type":"function_call","id":"fc_2","call_id":"call_2","name":"read","arguments":"{\"p\":\"a\"}"},` +
+			`{"type":"function_call_output","call_id":"call_2","output":"ok"}]}`
+		for _, protocol := range []string{APIProtocolResponses, APIProtocolAdaptive} {
+			account := &Account{
+				Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+				Credentials: map[string]any{"api_protocol": protocol},
+			}
+			body := []byte(raw)
+			got := normalizeDeepSeekResponsesRequestBody(account, body)
+			require.Equal(t, raw, string(got))
+			require.True(t, len(got) == len(body) && &got[0] == &body[0], "unique native body must take zero-rewrite fast path")
+		}
+	})
+
+	t.Run("2x_and_3x_duplicates_renamed_deterministically_with_prefix_preserved", func(t *testing.T) {
+		prefix := `{"model":"deepseek-v4-pro","instructions":"Keep exact prefix","tools":[{"type":"function","name":"shell","parameters":{"z":1,"a":2}}],"store":true,"input":[` +
+			`{"type":"message","role":"user","content":[{"type":"input_text","text":"turn 1"}]},` +
+			`{"type":"function_call","id":"fc_1","call_id":"call_dup","name":"shell","arguments":"{\"n\":1}"},` +
+			`{"type":"function_call_output","call_id":"call_dup","output":"out1"},`
+		raw := prefix +
+			`{"type":"function_call","id":"fc_2","call_id":"call_dup","name":"shell","arguments":"{\"n\":2}"},` +
+			`{"type":"function_call_output","call_id":"call_dup","output":"out2"},` +
+			`{"type":"function_call","id":"call_dup","call_id":"call_dup","name":"shell","arguments":"{\"n\":3}"},` +
+			`{"type":"function_call_output","call_id":"call_dup","output":"out3"}],"opaque":9007199254740993}`
+
+		for _, protocol := range []string{APIProtocolResponses, APIProtocolAdaptive} {
+			t.Run(protocol, func(t *testing.T) {
+				account := &Account{
+					Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+					Credentials: map[string]any{"api_protocol": protocol},
+				}
+				body := []byte(raw)
+				orig := append([]byte(nil), body...)
+				got := normalizeDeepSeekResponsesRequestBody(account, body)
+				require.Equal(t, orig, body, "must not mutate caller buffer")
+				require.Truef(t, strings.HasPrefix(string(got), prefix), "KV-cache prefix mutated:\ngot=%s", string(got))
+				require.Equal(t, "9007199254740993", gjson.GetBytes(got, "opaque").Raw)
+				require.True(t, gjson.GetBytes(got, "store").Bool())
+
+				items := gjson.GetBytes(got, "input").Array()
+				require.Len(t, items, 7)
+				require.Equal(t, "call_dup", items[1].Get("call_id").String())
+				require.Equal(t, "call_dup", items[2].Get("call_id").String())
+				require.Equal(t, "call_dup_dup2", items[3].Get("call_id").String())
+				require.Equal(t, "fc_2", items[3].Get("id").String())
+				require.Equal(t, "call_dup_dup2", items[4].Get("call_id").String())
+				require.Equal(t, "call_dup_dup3", items[5].Get("call_id").String())
+				require.Equal(t, "call_dup_dup3", items[5].Get("id").String())
+				require.Equal(t, "call_dup_dup3", items[6].Get("call_id").String())
+
+				// Second pass is strictly idempotent and returns exact original slice.
+				second := normalizeDeepSeekResponsesRequestBody(account, got)
+				require.Equal(t, string(got), string(second))
+				require.True(t, len(second) == len(got) && &second[0] == &got[0])
+			})
+		}
+	})
+
+	t.Run("collision_avoidance_when_dup2_already_exists", func(t *testing.T) {
+		raw := `{"model":"deepseek-v4.1-flash-1214","input":[` +
+			`{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"o1"},` +
+			`{"type":"function_call","call_id":"call_1_dup2","name":"f","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"call_1_dup2","output":"o2"},` +
+			`{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"o3"}]}`
+		account := &Account{
+			Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{"api_protocol": APIProtocolAdaptive},
+		}
+		got := normalizeDeepSeekResponsesRequestBody(account, []byte(raw))
+		items := gjson.GetBytes(got, "input").Array()
+		require.Len(t, items, 6)
+		require.Equal(t, "call_1", items[0].Get("call_id").String())
+		require.Equal(t, "call_1", items[1].Get("call_id").String())
+		require.Equal(t, "call_1_dup2", items[2].Get("call_id").String())
+		require.Equal(t, "call_1_dup2", items[3].Get("call_id").String())
+		require.Equal(t, "call_1_dup3", items[4].Get("call_id").String())
+		require.Equal(t, "call_1_dup3", items[5].Get("call_id").String())
+	})
+
+	t.Run("orphan_leading_output_preserves_subsequent_valid_pair", func(t *testing.T) {
+		raw := `{"model":"deepseek-v4.1-flash-1214","input":[` +
+			`{"type":"function_call_output","call_id":"call_o","output":"orphan"},` +
+			`{"type":"function_call","call_id":"call_o","name":"shell","arguments":"{\"cmd\":\"pwd\"}"},` +
+			`{"type":"function_call_output","call_id":"call_o","output":"/workspace"}]}`
+		account := &Account{
+			Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{"api_protocol": APIProtocolAdaptive},
+		}
+		got := normalizeDeepSeekResponsesRequestBody(account, []byte(raw))
+		items := gjson.GetBytes(got, "input").Array()
+		require.Len(t, items, 3)
+		require.Equal(t, "call_o", items[0].Get("call_id").String())
+		require.Equal(t, "call_o_dup2", items[1].Get("call_id").String())
+		require.Equal(t, "call_o_dup2", items[2].Get("call_id").String())
+	})
+
+	t.Run("kimi_and_openai_non_deepseek_remain_untouched", func(t *testing.T) {
+		dupBody := []byte(`{"model":"gpt-5.4","input":[` +
+			`{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"o1"},` +
+			`{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"o2"}]}`)
+		openaiAcct := &Account{Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		gotOpenAI := normalizeDeepSeekResponsesRequestBody(openaiAcct, dupBody)
+		require.Equal(t, string(dupBody), string(gotOpenAI))
+		require.True(t, len(gotOpenAI) == len(dupBody) && &gotOpenAI[0] == &dupBody[0])
+
+		kimiBody := []byte(`{"model":"kimi-k2.5","input":[` +
+			`{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"o1"},` +
+			`{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},` +
+			`{"type":"function_call_output","call_id":"call_1","output":"o2"}]}`)
+		kimiAcct := &Account{
+			Platform: PlatformKimi, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{"api_protocol": APIProtocolResponses},
+		}
+		gotKimi := normalizeDeepSeekResponsesRequestBody(kimiAcct, kimiBody)
+		items := gjson.GetBytes(gotKimi, "input").Array()
+		require.Len(t, items, 4)
+		// Kimi only sets store=false; its repeated call_ids must NOT be renamed or dropped.
+		require.Equal(t, "call_1", items[0].Get("call_id").String())
+		require.Equal(t, "call_1", items[1].Get("call_id").String())
+		require.Equal(t, "call_1", items[2].Get("call_id").String())
+		require.Equal(t, "call_1", items[3].Get("call_id").String())
+	})
+}
+
 func TestNormalizeDeepSeekResponsesRequestBodyKeepsOtherProtocolBehavior(t *testing.T) {
 	t.Parallel()
 
@@ -1213,9 +1353,16 @@ func TestNormalizeDeepSeekResponsesRequestBodyPreservesNativeDeepSeekDuplicateCa
 				Credentials: map[string]any{"api_protocol": protocol},
 			}
 			normalized := normalizeDeepSeekResponsesRequestBody(account, body)
-			require.Equal(t, string(body), string(normalized), "duplicate calls and their outputs belong to native upstream validation")
+			// Issue #1474: preserve all 4 history items without dropping either
+			// call/output pair, while deterministically suffix-renaming only the
+			// 2nd duplicate call and its paired output.
+			require.True(t, gjson.GetBytes(normalized, "store").Bool())
 			require.Len(t, gjson.GetBytes(normalized, "input").Array(), 4)
+			require.Equal(t, "call_00_Q5acE0gqo6rWTzjZrAce4855", gjson.GetBytes(normalized, "input.0.call_id").String())
+			require.Equal(t, "call_00_Q5acE0gqo6rWTzjZrAce4855_dup2", gjson.GetBytes(normalized, "input.1.call_id").String())
+			require.Equal(t, "call_00_Q5acE0gqo6rWTzjZrAce4855", gjson.GetBytes(normalized, "input.2.call_id").String())
 			require.Equal(t, "ok", gjson.GetBytes(normalized, "input.2.output").String())
+			require.Equal(t, "call_00_Q5acE0gqo6rWTzjZrAce4855_dup2", gjson.GetBytes(normalized, "input.3.call_id").String())
 			require.Equal(t, "fail", gjson.GetBytes(normalized, "input.3.output").String())
 		})
 	}

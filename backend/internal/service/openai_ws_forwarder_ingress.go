@@ -1245,10 +1245,18 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			failedTerminal := openAIWSMessageIsFailedTerminal(eventType, upstreamMessage)
 			if eventType == "error" || eventType == "response.failed" || failedTerminal {
 				cyberHit := markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+				if !cyberHit {
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+				}
 				nonBillableUpstreamError = !cyberHit
-			} else if eventType == "response.completed" || eventType == "response.done" {
-				nonBillableUpstreamError = false
-				invalidEncryptedTracker.clearPending()
+			} else {
+				if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, upstreamMessage) {
+					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+				}
+				if eventType == "response.completed" || eventType == "response.done" {
+					nonBillableUpstreamError = false
+					invalidEncryptedTracker.clearPending()
+				}
 			}
 			if eventType == "error" {
 				s.handleOpenAIWSErrorEventTransientFailure(ctx, account, mappedModel, lease.HandshakeHeaders(), upstreamMessage)

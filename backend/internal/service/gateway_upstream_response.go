@@ -557,9 +557,11 @@ func (s *GatewayService) handleErrorResponse(ctx context.Context, resp *http.Res
 		Detail:             upstreamDetail,
 	})
 
-	// 处理上游错误，标记账号状态
+	safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, body, nil)
+
+	// 处理上游错误，标记账号状态（请求级 Safeguard 拦截不冷却/禁用账号，避免自定义规则误伤）
 	shouldDisable := false
-	if s.rateLimitService != nil {
+	if !safeguardHit && s.rateLimitService != nil {
 		if len(requestedModel) > 0 {
 			shouldDisable = s.rateLimitService.HandleUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, requestedModel[0])
 		} else {
@@ -723,7 +725,10 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
-	s.handleRetryExhaustedSideEffects(ctx, resp, account)
+	safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
+	if !safeguardHit {
+		s.handleRetryExhaustedSideEffects(ctx, resp, account)
+	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -1134,7 +1139,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			}
 		}
 
-		if eventName == "error" {
+		if eventName == "error" || (eventName == "" && strings.HasPrefix(strings.TrimSpace(dataLine), "{") && strings.EqualFold(strings.TrimSpace(gjson.Get(dataLine, "type").String()), "error")) {
 			return nil, dataLine != "", false, nil, &sseStreamErrorEventError{RawData: strings.Clone(dataLine)}
 		}
 
@@ -1235,6 +1240,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					if eventType == "message_delta" && lifecycle.Usage != nil && lifecycle.Usage.OutputTokens.isNumber && lifecycle.Usage.OutputTokens.val > 0 {
 						progress.outputReported = true
 					}
+					MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), dataBytes, nil)
 					if eventName == "" {
 						eventName = eventType
 					}
@@ -1261,6 +1267,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return nil, true, false, nil, &sseStreamErrorEventError{RawData: strings.Clone(dataLine)}
 		}
 		observer.ObserveAnthropic(dataBytes)
+		MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), dataBytes, nil)
 		lastObservedOutputBytes = progress.observeData(dataLine)
 		if eventName == "" {
 			eventName = eventType
@@ -1471,6 +1478,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				if err != nil {
 					if unflushedOutput && !clientDisconnected {
 						flusher.Flush()
+					}
+					var sseErr *sseStreamErrorEventError
+					if errors.As(err, &sseErr) && usage != nil && usage.hasObservedTokensForAccount(account) {
+						usageCopy := *usage
+						sseErr.ObservedUsage = &usageCopy
 					}
 					if clientDisconnected {
 						return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: true, nonBillableUpstreamError: true}, nil
@@ -1725,7 +1737,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 	case "message_delta":
 		patch := &sseUsagePatch{}
 		if delta, ok := event["delta"].(map[string]any); ok {
-			if reason, _ := delta["stop_reason"].(string); reason == claudeStopReasonRefusal {
+			if reason, _ := delta["stop_reason"].(string); isClaudeRefusalStopReason(reason) {
 				patch.refusal = true
 			}
 		}
@@ -2067,6 +2079,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	usage := response.Usage.ClaudeUsage
 	// 违规拒答：只看顶层结构化 stop_reason，不看正文。
 	usage.noteStopReason(response.StopReason)
+	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, &usage)
 
 	// 解析嵌套的 cache_creation 对象中的 5m/1h 明细
 	if cc := response.Usage.CacheCreation; cc != nil && (cc.Ephemeral5mInputTokens != nil || cc.Ephemeral1hInputTokens != nil) {
@@ -3056,7 +3069,7 @@ func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
 
 	case "message_delta":
 		patch := &sseUsagePatch{}
-		if ev.Delta != nil && ev.Delta.StopReason == claudeStopReasonRefusal {
+		if ev.Delta != nil && isClaudeRefusalStopReason(ev.Delta.StopReason) {
 			patch.refusal = true
 		}
 		u := ev.Usage

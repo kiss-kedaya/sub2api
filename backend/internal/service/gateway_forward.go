@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 
 	"github.com/gin-gonic/gin"
 )
@@ -808,7 +809,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
 		if s.shouldRetryUpstreamErrorForResponse(account, resp) {
-			if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+			if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 				logger.LegacyPrintf("service.gateway", "[Forward] Upstream error (retry exhausted, failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 					account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
 
@@ -845,7 +846,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			return s.handleRetryExhaustedError(ctx, resp, c, account)
 		}
 
-		if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+		if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 			kind := "failover"
 			if resp.StatusCode == http.StatusBadRequest {
 				kind = "failover_on_400"
@@ -938,6 +939,50 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			if errors.As(err, &sseErr) {
 				// 上游 HTTP 200 + SSE 流体内出现 event:error 帧。
 				body := []byte(sseErr.RawData)
+				var partialUsage *ClaudeUsage
+				if streamResult != nil && streamResult.usage != nil {
+					partialUsage = streamResult.usage
+				} else if sseErr.ObservedUsage != nil {
+					partialUsage = sseErr.ObservedUsage
+				}
+				if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, body, partialUsage) {
+					mark := GetOpsCyberPolicy(c)
+					msg := ""
+					if mark != nil {
+						msg = mark.Message
+					}
+					if msg == "" {
+						msg = "Request blocked by upstream safeguards"
+					}
+					clientMsg := ClientUpstreamErrorMessageForContext(c, msg)
+					setOpsUpstreamError(c, http.StatusBadRequest, msg, truncateString(sseErr.RawData, 2048))
+					MarkResponseCommitted(c)
+					if c.Writer.Written() || c.Writer.Size() != writerSizeBeforeStream {
+						_, _ = c.Writer.Write(streamengine.FormatAnthropicErrorSSE("invalid_request_error", clientMsg))
+						c.Writer.Flush()
+					} else {
+						hdr := c.Writer.Header()
+						hdr.Del("Content-Type")
+						hdr.Del("Cache-Control")
+						hdr.Del("Connection")
+						hdr.Del("X-Accel-Buffering")
+						c.JSON(http.StatusBadRequest, gin.H{
+							"type": "error",
+							"error": gin.H{
+								"type":    "invalid_request_error",
+								"message": clientMsg,
+							},
+						})
+					}
+					effectiveStreamResult := streamResult
+					if effectiveStreamResult == nil && partialUsage != nil {
+						effectiveStreamResult = &streamingResult{usage: partialUsage}
+					}
+					if partial := partialStreamUsageResultForAccount(c, resp, account, effectiveStreamResult, originalModel, mappedModel, startTime, err); partial != nil {
+						return partial, fmt.Errorf("claude safeguard: %s", msg)
+					}
+					return nil, fmt.Errorf("claude safeguard: %s", msg)
+				}
 				// 流内错误的语义由 payload 决定，与是否已经出字无关。
 				semanticStatus, errorType, _ := anthropicStreamErrorSemantics(sseErr.RawData)
 				if c.Writer.Size() == writerSizeBeforeStream && errorType == "overloaded_error" {
@@ -997,6 +1042,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			return nil, err
 		}
 		usage = streamResult.usage
+		if usage != nil {
+			UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+		}
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
 		incompleteStream = streamResult.incompleteStream

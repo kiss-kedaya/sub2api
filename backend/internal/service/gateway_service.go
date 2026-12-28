@@ -682,9 +682,9 @@ type ClaudeUsage struct {
 // claudeStopReasonRefusal 是 Anthropic 违规拒答的结构化 stop_reason。
 const claudeStopReasonRefusal = "refusal"
 
-// noteStopReason 记录上游给出的 stop_reason；只有 refusal 会置位 Refusal，其它值（含空）一律不动。
+// noteStopReason 记录上游给出的 stop_reason；refusal（含 Bedrock guardrail_intervened / content_filtered）会置位 Refusal，其它值（含空）一律不动。
 func (u *ClaudeUsage) noteStopReason(reason string) {
-	if u != nil && reason == claudeStopReasonRefusal {
+	if u != nil && isClaudeRefusalStopReason(reason) {
 		u.Refusal = true
 	}
 }
@@ -905,7 +905,8 @@ func (e *UpstreamFailoverError) ShouldReportAccountScheduleFailure() bool {
 // Error() 保持原字符串以兼容现有日志/检索；调用方应通过 errors.As
 // 提取 RawData 并构造 UpstreamFailoverError.ResponseBody。
 type sseStreamErrorEventError struct {
-	RawData string
+	RawData       string
+	ObservedUsage *ClaudeUsage
 }
 
 func (e *sseStreamErrorEventError) Error() string { return "have error in stream" }

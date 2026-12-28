@@ -365,7 +365,7 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 	}
 
 	if s.shouldRetryUpstreamErrorForResponse(account, resp) {
-		if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+		if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 			logger.LegacyPrintf("service.gateway", "[Bedrock] Upstream error (retry exhausted, failover): Account=%d(%s) Status=%d Body=%s",
 				account.ID, account.Name, resp.StatusCode, truncateString(string(respBody), 1000))
 
@@ -390,7 +390,7 @@ func (s *GatewayService) handleBedrockUpstreamErrors(
 		return s.handleRetryExhaustedError(ctx, resp, c, account)
 	}
 
-	if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+	if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 		s.handleFailoverSideEffects(ctx, resp, account, modelKey)
 		appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 			ProxyID:            opsUpstreamProxyID(account),
@@ -493,6 +493,7 @@ func (s *GatewayService) handleBedrockNonStreamingResponse(
 	observer.ObserveAnthropic(body)
 
 	usage := parseClaudeUsageFromResponseBody(body)
+	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, usage)
 	nonBillable := anthropicNonStreamingUpstreamError(body)
 
 	c.Header("Content-Type", "application/json")

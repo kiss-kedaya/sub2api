@@ -1185,6 +1185,7 @@ func (s *AntigravityGatewayService) writeMappedClaudeError(c *gin.Context, accou
 
 	defer GuardUpstreamFinancialError(c, upstreamStatus, body)()
 	MarkResponseCommitted(c)
+	MarkClaudeSafeguardError(c, claudeAccountPlatform(account), upstreamStatus, body, nil)
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 	logBody, maxBytes := s.getLogConfig()
@@ -1517,6 +1518,16 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 	if obs := upstreamResponseModelObserverFromContext(c); obs != nil {
 		obs.ObserveMessageID(firstValidTrimmedGJSONString(claudeResp, "id"))
 	}
+	if isClaudeModelName(originalModel) {
+		if streamRes != nil && streamRes.usage == nil {
+			streamRes.usage = &ClaudeUsage{}
+		}
+		var usage *ClaudeUsage
+		if streamRes != nil {
+			usage = streamRes.usage
+		}
+		MarkClaudeRefusalPayload(c, PlatformAntigravity, claudeResp, usage)
+	}
 	c.Data(http.StatusOK, "application/json", claudeResp)
 	return streamRes, nil
 }
@@ -1672,9 +1683,17 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 				})
 			}
 			finalEvents, agUsage := processor.Finish()
+			convertedFinalUsage := convertUsage(agUsage)
 			disconnectedBeforeFinal := cw.Disconnected() || geminiClientGone(c)
 			finalWriteOK := true
 			if len(finalEvents) > 0 {
+				if isClaudeModelName(originalModel) {
+					for _, line := range strings.Split(string(finalEvents), "\n") {
+						if data, ok := extractAnthropicSSEDataLine(line); ok {
+							MarkClaudeRefusalPayload(c, PlatformAntigravity, []byte(strings.TrimSpace(data)), convertedFinalUsage)
+						}
+					}
+				}
 				if !disconnectedBeforeFinal {
 					directOutcome.Enable()
 					directOutcome.MarkOutputCommitted()
@@ -1690,6 +1709,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			u := convertUsage(agUsage)
 			if cumulativeUsage != nil {
 				u = cumulativeUsage
+			}
+			if convertedFinalUsage != nil && convertedFinalUsage.Refusal {
+				u.Refusal = true
 			}
 			return &antigravityStreamResult{
 				usage:            u,

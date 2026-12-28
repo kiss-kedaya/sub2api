@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 	"unsafe"
@@ -851,17 +853,395 @@ func liftDeepSeekResponsesToolOutputMedia(body []byte) []byte {
 	return rebuilt
 }
 
+func jsonArrayMayContainTrackedCall(raw []byte, depth int) bool {
+	if depth > jsonProbeMaxDepth || len(raw) == 0 || raw[0] != '[' {
+		return true
+	}
+	mayHave := false
+	ok := jsonForEachElement(jsonView(raw), func(elem string) bool {
+		if elem[0] == '[' {
+			if jsonArrayMayContainTrackedCall([]byte(elem), depth+1) {
+				mayHave = true
+				return false
+			}
+			return true
+		}
+		if elem[0] != '{' {
+			return true
+		}
+		var typ, callID, id, content string
+		var seenType, seenCall, seenID, seenContent, bad bool
+		objOK := jsonForEachMember(elem, func(key, val string) bool {
+			var plain bool
+			switch key {
+			case "type":
+				bad = bad || seenType
+				seenType = true
+				typ, plain = jsonPlainString(val)
+				bad = bad || !plain
+			case "call_id":
+				bad = bad || seenCall
+				seenCall = true
+				callID, plain = jsonPlainString(val)
+				bad = bad || !plain
+			case "id":
+				bad = bad || seenID
+				seenID = true
+				id, plain = jsonPlainString(val)
+				bad = bad || !plain
+			case "content":
+				bad = bad || seenContent
+				seenContent = true
+				content = val
+			}
+			return !bad
+		})
+		if !objOK || bad {
+			mayHave = true
+			return false
+		}
+		kind := strings.TrimSpace(typ)
+		if kind != "" && kind != "message" && kind != "reasoning" {
+			if strings.TrimSpace(callID) != "" || strings.HasPrefix(strings.TrimSpace(id), "call_") {
+				mayHave = true
+				return false
+			}
+		}
+		if seenContent && content[0] == '[' {
+			if jsonArrayMayContainTrackedCall([]byte(content), depth+1) {
+				mayHave = true
+				return false
+			}
+		}
+		return true
+	})
+	return mayHave || !ok
+}
+
+func tryRenameDeepSeekNativeDuplicateCallIDsSpan(body []byte) ([]byte, bool) {
+	if !validJSON(body) || !utf8.Valid(body) {
+		return nil, false
+	}
+	objStart := skipJSONWhitespace(body, 0)
+	objEnd := len(body)
+	for objEnd > objStart && isJSONSpace(body[objEnd-1]) {
+		objEnd--
+	}
+	if objStart >= objEnd || body[objStart] != '{' || body[objEnd-1] != '}' {
+		return nil, false
+	}
+	var inStart, inEnd int
+	var hasIn, dupIn bool
+	rootOK := jsonForEachMemberSpan(body, objStart, objEnd, func(key string, valStart, valEnd, _, _ int) bool {
+		if key == "input" {
+			if hasIn {
+				dupIn = true
+				return false
+			}
+			hasIn = true
+			inStart, inEnd = valStart, valEnd
+		}
+		return true
+	})
+	if !rootOK || dupIn {
+		return nil, false
+	}
+	if !hasIn || body[inStart] != '[' {
+		return body, true
+	}
+
+	type trackedSpanItem struct {
+		callID      string
+		slot        string
+		itemID      string
+		hasCallSpan bool
+		callStart   int
+		callEnd     int
+		hasIDSpan   bool
+		idStart     int
+		idEnd       int
+	}
+	var hits []trackedSpanItem
+	failed := false
+	walkOK := jsonForEachElementSpan(body, inStart, inEnd, func(eStart, eEnd int) bool {
+		if body[eStart] == '[' {
+			failed = true
+			return false
+		}
+		if body[eStart] != '{' {
+			return true
+		}
+		var tStart, tEnd, cStart, cEnd, iStart, iEnd int
+		var hasType, hasCall, hasID, hasContent, dup bool
+		itemOK := jsonForEachMemberSpan(body, eStart, eEnd, func(key string, valStart, valEnd, _, _ int) bool {
+			switch key {
+			case "type":
+				if hasType {
+					dup = true
+					return false
+				}
+				hasType = true
+				tStart, tEnd = valStart, valEnd
+			case "call_id":
+				if hasCall {
+					dup = true
+					return false
+				}
+				hasCall = true
+				cStart, cEnd = valStart, valEnd
+			case "id":
+				if hasID {
+					dup = true
+					return false
+				}
+				hasID = true
+				iStart, iEnd = valStart, valEnd
+			case "content":
+				if hasContent {
+					dup = true
+					return false
+				}
+				hasContent = true
+				if valStart < valEnd && body[valStart] == '[' && jsonArrayMayContainTrackedCall(body[valStart:valEnd], 0) {
+					// Nested content array may contain tracked calls; fall back to full decoder.
+					dup = true
+					return false
+				}
+			}
+			return true
+		})
+		if !itemOK || dup {
+			failed = true
+			return false
+		}
+		itemType := ""
+		if hasType && body[tStart] == '"' {
+			decoded, ok := decodeJSONStringSpan(body, tStart, tEnd)
+			if !ok {
+				failed = true
+				return false
+			}
+			itemType = strings.TrimSpace(decoded)
+		}
+		if itemType == "" || itemType == "message" || itemType == "reasoning" {
+			return true
+		}
+		callID := ""
+		hasCallSpan := false
+		if hasCall && body[cStart] == '"' {
+			decoded, ok := decodeJSONStringSpan(body, cStart, cEnd)
+			if !ok {
+				failed = true
+				return false
+			}
+			if trimmed := strings.TrimSpace(decoded); trimmed != "" {
+				callID = trimmed
+				hasCallSpan = true
+			}
+		}
+		itemID := ""
+		hasIDSpan := false
+		if hasID && body[iStart] == '"' {
+			decoded, ok := decodeJSONStringSpan(body, iStart, iEnd)
+			if !ok {
+				failed = true
+				return false
+			}
+			if trimmed := strings.TrimSpace(decoded); trimmed != "" {
+				itemID = trimmed
+				hasIDSpan = true
+			}
+		}
+		if callID == "" && strings.HasPrefix(itemID, "call_") {
+			callID = itemID
+		}
+		if callID == "" {
+			return true
+		}
+		slot := "call"
+		if strings.Contains(itemType, "output") {
+			slot = "output"
+		}
+		hits = append(hits, trackedSpanItem{
+			callID:      callID,
+			slot:        slot,
+			itemID:      itemID,
+			hasCallSpan: hasCallSpan,
+			callStart:   cStart,
+			callEnd:     cEnd,
+			hasIDSpan:   hasIDSpan,
+			idStart:     iStart,
+			idEnd:       iEnd,
+		})
+		return true
+	})
+	if !walkOK || failed {
+		return nil, false
+	}
+	if len(hits) <= 1 {
+		return body, true
+	}
+
+	type spanGroup struct {
+		items     []int
+		callCount int
+		outCount  int
+	}
+	groups := make(map[string]*spanGroup, len(hits))
+	order := make([]string, 0, len(hits))
+	hasDup := false
+	for idx, hit := range hits {
+		g := groups[hit.callID]
+		if g == nil {
+			g = &spanGroup{}
+			groups[hit.callID] = g
+			order = append(order, hit.callID)
+		}
+		g.items = append(g.items, idx)
+		if hit.slot == "output" {
+			g.outCount++
+			if g.outCount > 1 {
+				hasDup = true
+			}
+		} else {
+			g.callCount++
+			if g.callCount > 1 {
+				hasDup = true
+			}
+		}
+	}
+	if !hasDup {
+		return body, true
+	}
+
+	usedIDs := make(map[string]struct{}, len(hits)*2)
+	for _, hit := range hits {
+		usedIDs[hit.callID] = struct{}{}
+		if hit.itemID != "" {
+			usedIDs[hit.itemID] = struct{}{}
+		}
+	}
+
+	edits := make([]jsonEdit, 0, 8)
+	appendRenameEdits := func(hitIdx int, origID, newID string) bool {
+		encoded, err := marshalOpenAIUpstreamJSON(newID)
+		if err != nil {
+			return false
+		}
+		rep := string(encoded)
+		hit := hits[hitIdx]
+		if hit.hasCallSpan {
+			edits = append(edits, jsonEdit{start: hit.callStart, end: hit.callEnd, replacement: rep})
+		}
+		if hit.hasIDSpan && hit.itemID == origID {
+			edits = append(edits, jsonEdit{start: hit.idStart, end: hit.idEnd, replacement: rep})
+		}
+		return true
+	}
+
+	for _, origID := range order {
+		g := groups[origID]
+		if g.callCount <= 1 && g.outCount <= 1 {
+			continue
+		}
+		firstUsed := false
+		suffix := 2
+		allocID := func() string {
+			if !firstUsed {
+				firstUsed = true
+				return origID
+			}
+			for {
+				candidate := origID + "_dup" + strconv.Itoa(suffix)
+				suffix++
+				if _, exists := usedIDs[candidate]; !exists {
+					usedIDs[candidate] = struct{}{}
+					return candidate
+				}
+			}
+		}
+		pendingCalls := make([]string, 0, g.callCount)
+		for _, hitIdx := range g.items {
+			var assigned string
+			if hits[hitIdx].slot == "output" {
+				if len(pendingCalls) > 0 {
+					assigned = pendingCalls[0]
+					pendingCalls = pendingCalls[1:]
+				} else {
+					assigned = allocID()
+				}
+			} else {
+				assigned = allocID()
+				pendingCalls = append(pendingCalls, assigned)
+			}
+			if assigned != origID && !appendRenameEdits(hitIdx, origID, assigned) {
+				return nil, false
+			}
+		}
+	}
+	if len(edits) == 0 {
+		return body, true
+	}
+	sort.Slice(edits, func(i, j int) bool { return edits[i].start < edits[j].start })
+	out, err := applyJSONEdits(body, edits)
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
+// renameDeepSeekNativeDuplicateCallIDs deterministically renames 2nd+ repeated
+// call_ids (and their paired outputs) on the native DeepSeek /v1/responses path
+// while keeping bodies without duplicates 100% byte-identical (zero allocations)
+// and preserving all prefix bytes before the first duplicate item intact.
+func renameDeepSeekNativeDuplicateCallIDs(body []byte) []byte {
+	if len(body) == 0 || !responsesBodyMayHaveDuplicateCallIDs(body) {
+		return body
+	}
+	if out, handled := tryRenameDeepSeekNativeDuplicateCallIDsSpan(body); handled {
+		return out
+	}
+	var requestBody map[string]any
+	if err := decodeOpenAIJSONUseNumber(body, &requestBody); err != nil {
+		return body
+	}
+	input, exists := requestBody["input"]
+	if !exists {
+		return body
+	}
+	renamed, changed := apicompat.RenameDuplicateResponsesCallIDs(input)
+	if !changed {
+		return body
+	}
+	requestBody["input"] = renamed
+	if inputRaw, err := marshalOpenAIUpstreamJSON(renamed); err == nil {
+		if spliced, ok := spliceTopLevelJSONInputMessages(body, inputRaw, nil); ok {
+			return spliced
+		}
+	}
+	rebuilt, err := marshalOpenAIUpstreamJSON(requestBody)
+	if err != nil {
+		return body
+	}
+	return rebuilt
+}
+
 func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte {
 	if account != nil && account.Platform == PlatformDeepseek {
 		body = stripUnsupportedDeepSeekResponseFormat(body)
 	}
-	// Native DeepSeek accepts stateful fields, reasoning.summary, and opaque
-	// call IDs itself, so preserve those intact. Only lift image parts out of
-	// tool outputs (zero-alloc no-op when absent): NewAPI-based DeepSeek
-	// /v1/responses relays serialize function_call_output.output arrays as plain
-	// text, inflating base64 data URIs into hundreds of thousands of tokens
-	// while leaving the model blind to the image.
+	// Native DeepSeek accepts stateful fields, reasoning.summary, and unique
+	// opaque call IDs itself, so preserve those byte-for-byte intact. Only:
+	// 1. Deterministically suffix-rename 2nd+ duplicate call_ids (and paired
+	//    outputs) so migrated /v1/chat/completions sessions don't fail with
+	//    400 "Duplicate value for 'tool_call_id'" (zero-alloc no-op when unique).
+	// 2. Lift image parts out of tool outputs (zero-alloc no-op when absent):
+	//    NewAPI-based DeepSeek /v1/responses relays serialize
+	//    function_call_output.output arrays as plain text, inflating base64
+	//    data URIs into hundreds of thousands of tokens while leaving the model
+	//    blind to the image.
 	if account != nil && account.Platform == PlatformDeepseek && account.UsesNativeCNResponses() {
+		body = renameDeepSeekNativeDuplicateCallIDs(body)
 		return liftDeepSeekResponsesToolOutputMedia(body)
 	}
 	native := account != nil && account.UsesNativeCNResponses()

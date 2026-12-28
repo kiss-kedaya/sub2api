@@ -749,9 +749,17 @@ readLoop:
 		failedTerminal := openAIWSMessageIsFailedTerminal(eventType, message)
 		if eventType == "error" || eventType == "response.failed" || failedTerminal {
 			cyberHit := markOpenAICyberPolicyEvent(c, message, http.StatusOK, usage)
+			if !cyberHit {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
 			nonBillableUpstreamError = !cyberHit
-		} else if eventType == "response.completed" || eventType == "response.done" {
-			nonBillableUpstreamError = false
+		} else {
+			if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, message) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
+			if eventType == "response.completed" || eventType == "response.done" {
+				nonBillableUpstreamError = false
+			}
 		}
 
 		if eventType == "error" {

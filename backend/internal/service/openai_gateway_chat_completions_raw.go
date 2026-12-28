@@ -981,6 +981,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 				if fastFrame.hasPolicyRefusal {
 					policyRefusal = true
 				}
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
 				observedBytes = tally.AddPayload(payload)
 				var lazyRoot gjson.Result
 				parsedRoot := false
@@ -1013,6 +1014,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 					}
 				}
 			} else if !isDoneLine {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
 				root := gjson.Parse(payload)
 				terminal.ObserveRoot(root, trimmedPayload)
 				if terminal.Terminated() && !refusalDetector.IsSilentRefusal() {
@@ -2210,6 +2212,7 @@ func (s *OpenAIGatewayService) bufferRawChatCompletions(
 		observer = beginUpstreamResponseModelObservation(c)
 	}
 	observer.ObserveOpenAI(respBody, strings.TrimSpace(gjson.GetBytes(respBody, "type").String()))
+	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, requestID)
 	if account != nil && account.IsGrok() {
 		trimmedBody := bytes.TrimSpace(respBody)
 		if len(trimmedBody) > 0 && trimmedBody[0] != '{' && trimmedBody[0] != '[' {

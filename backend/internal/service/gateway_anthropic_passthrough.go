@@ -259,7 +259,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
 		if s.shouldRetryUpstreamErrorForResponse(account, resp) {
-			if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+			if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 				logger.LegacyPrintf("service.gateway", "[Anthropic Passthrough] Upstream error (retry exhausted, failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 					account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
 
@@ -298,7 +298,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			return s.handleRetryExhaustedError(ctx, resp, c, account)
 		}
 
-		if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+		if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 			logger.LegacyPrintf("service.gateway", "[Anthropic Passthrough] Upstream error (failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 				account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
 
@@ -654,6 +654,7 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 			return errorEventTooLarge()
 		}
 		directOutcome.MarkFailed()
+		MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, []byte(payload), usage)
 		status, errorType, message := anthropicStreamErrorSemantics(payload)
 		setOpsUpstreamError(c, status, message, "")
 		MarkOpsStreamFailure(c, errorType, "", message, status)
@@ -958,6 +959,9 @@ func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(
 						directOutcome.MarkExpectsTerminal()
 					}
 					parseSSEUsagePassthrough(data, usage)
+					if MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), trimmedBytes, usage) {
+						UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+					}
 					// Only mark input usage observed once positive InputTokens is seen:
 					// parseSSEUsagePassthrough guards positive InputTokens from being
 					// overwritten to 0 by a placeholder message_delta (unless positive
@@ -1610,6 +1614,7 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 
 	nonBillable := anthropicNonStreamingUpstreamError(body) || resp.StatusCode >= http.StatusBadRequest
 	usage := parseClaudeUsageFromResponseBody(body)
+	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, usage)
 	if !nonBillable && usage != nil && usage.OutputTokens == 0 && usage.ImageOutputTokens == 0 {
 		if deliveredOut := estimateAnthropicNonStreamOutputTokens(body); deliveredOut > 0 {
 			modelMax := resolveModelMaxOutputTokens(s.billingService, account, requestedModel...)

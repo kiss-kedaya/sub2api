@@ -492,6 +492,12 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			deferredCyberChat.capture(c, func(hasSettledUsage bool) {
 				h.recordCyberPolicyIfMarkedWithPrecomputed(c, attemptAPIKey, attemptAccount, attemptSub, reqModel, shouldRecordStandaloneCyberUsage(attemptErr, hasSettledUsage), attemptBlockBody, precomputedCyberPlan, hasPrecomputedCyber, body, precomputedCyberLastUserTurn, attemptChannelFields, attemptPayloadHash)
 			})
+		} else if service.GetOpsOpenAISafety(c) != nil {
+			if isUpstreamFailoverError(err) {
+				service.ClearOpsOpenAISafety(c)
+			} else {
+				h.recordOpenAISafetyIfMarked(c, apiKey, account, reqModel, body, precomputedCyberLastUserTurn)
+			}
 		}
 
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()

@@ -68,11 +68,19 @@ func legacyNormalizeDeepSeekResponsesRequestBody(account *Account, body []byte) 
 		if !exists {
 			return body
 		}
-		lifted, did := apicompat.LiftResponsesToolOutputMedia(input)
-		if !did {
+		changed := false
+		if renamed, did := apicompat.RenameDuplicateResponsesCallIDs(input); did {
+			input = renamed
+			changed = true
+		}
+		if lifted, did := apicompat.LiftResponsesToolOutputMedia(input); did {
+			input = lifted
+			changed = true
+		}
+		if !changed {
 			return body
 		}
-		requestBody["input"] = lifted
+		requestBody["input"] = input
 		rebuilt, err := marshalOpenAIUpstreamJSON(requestBody)
 		if err != nil {
 			return body
@@ -964,7 +972,7 @@ func TestNormalizeDeepSeekResponsesToolOutputMediaMatchesLegacy(t *testing.T) {
 				if name == "deepseek-native" {
 					if !bytes.Equal(want, body) {
 						nativeRewritten++
-					} else if !responsesBodyMayHaveToolOutputMedia(body) {
+					} else if !responsesBodyMayHaveToolOutputMedia(body) && !responsesBodyMayHaveDuplicateCallIDs(body) {
 						nativeSkipped++
 					}
 				}
@@ -1203,6 +1211,7 @@ func TestProbesSkipRealisticBodies(t *testing.T) {
 		}
 		return best
 	}
+	require.Zero(t, minAllocs(func() { _ = responsesBodyMayHaveDuplicateCallIDs(body) }))
 	require.Zero(t, minAllocs(func() { _ = responsesBodyMayHaveToolOutputMedia(body) }))
 	require.Zero(t, minAllocs(func() { _ = normalizeDeepSeekResponsesRequestBody(nativeDS, body) }))
 }

@@ -132,6 +132,8 @@ type antigravityCompatScanEvent struct {
 }
 
 type antigravityCompatStreamSession struct {
+	c               *gin.Context
+	model           string
 	processor       *antigravity.StreamingProcessor
 	adapter         antigravityCompatStreamAdapter
 	writer          *antigravityClientWriter
@@ -154,6 +156,7 @@ func newAntigravityCompatStreamSession(
 	writer *antigravityClientWriter,
 ) *antigravityCompatStreamSession {
 	return &antigravityCompatStreamSession{
+		model:     model,
 		processor: antigravity.NewStreamingProcessor(model),
 		adapter:   adapter,
 		writer:    writer,
@@ -189,7 +192,14 @@ func (s *antigravityCompatStreamSession) finish() *antigravityStreamResult {
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
 	if s.cumulativeUsage != nil {
+		wasRefusal := s.usage.Refusal
 		*s.usage = *s.cumulativeUsage
+		if wasRefusal {
+			s.usage.Refusal = true
+		}
+	}
+	if s.c != nil && s.usage != nil {
+		UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
 	}
 	s.adapter.Finalize(s.writer)
 	return s.result(s.writer.Disconnected())
@@ -199,7 +209,11 @@ func (s *antigravityCompatStreamSession) collectResult(clientDisconnect bool) *a
 	_, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
 	if s.cumulativeUsage != nil {
+		wasRefusal := s.usage.Refusal
 		*s.usage = *s.cumulativeUsage
+		if wasRefusal {
+			s.usage.Refusal = true
+		}
 	}
 	return s.result(clientDisconnect)
 }
@@ -249,6 +263,11 @@ func (s *antigravityCompatStreamSession) consumeClaudeData(eventType, payload st
 	}
 	if event.Message != nil {
 		mergeAnthropicUsage(s.usage, event.Message.Usage)
+	}
+	if s.c != nil && isClaudeModelName(s.model) {
+		if MarkClaudeRefusalPayload(s.c, PlatformAntigravity, []byte(payload), s.usage) {
+			UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
+		}
 	}
 	s.emitOrBuffer(event)
 }
@@ -331,6 +350,7 @@ func (s *AntigravityGatewayService) handleAntigravityCompatStream(
 		c.Status(http.StatusOK)
 	}
 	session := newAntigravityCompatStreamSession(originalModel, startTime, adapter, writer)
+	session.c = c
 	guardCtx, streamBalanceGuard := balancePreauthorizationGuardForRequest(context.Background(), c)
 	defer func() { _ = resp.Body.Close() }()
 	var clientDoneCh <-chan struct{}

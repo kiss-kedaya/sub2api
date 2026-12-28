@@ -214,7 +214,8 @@ func IsExplicitImageGenerationIntent(c *gin.Context, endpoint string, requestedM
 		func(key string) bool {
 			return strings.EqualFold(key, "model") ||
 				strings.EqualFold(key, "tools") ||
-				strings.EqualFold(key, "tool_choice")
+				strings.EqualFold(key, "tool_choice") ||
+				strings.EqualFold(key, "response")
 		},
 		func(key string, value gjson.Result) bool {
 			switch strings.ToLower(key) {
@@ -229,6 +230,15 @@ func IsExplicitImageGenerationIntent(c *gin.Context, endpoint string, requestedM
 			case "tool_choice":
 				if openAIJSONToolChoiceSelectsExplicitImageGeneration(value) {
 					imageIntent = true
+				}
+			case "response":
+				// Unwrap WebSocket response.create envelopes carrying nested response.model/tools/tool_choice.
+				if value.IsObject() {
+					if isOpenAIImageGenerationModel(strings.TrimSpace(value.Get("model").String())) ||
+						openAIJSONToolsContainNativeImageGeneration(value.Get("tools")) ||
+						openAIJSONToolChoiceSelectsExplicitImageGeneration(value.Get("tool_choice")) {
+						imageIntent = true
+					}
 				}
 			}
 			return !imageIntent

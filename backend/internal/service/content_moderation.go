@@ -31,19 +31,23 @@ import (
 )
 
 const (
-	ContentModerationModeOff      = "off"
-	ContentModerationModeObserve  = "observe"
-	ContentModerationModePreBlock = "pre_block"
+	ContentModerationModeOff                = "off"
+	ContentModerationModeObserve            = "observe"
+	ContentModerationModePreBlock           = "pre_block"
+	ContentModerationModeCyberLogOnly       = "cyber_log_only"
+	ContentModerationModeRiskControlLogOnly = "risk_control_log_only"
 
 	contentModerationAPIKeysModeAppend  = "append"
 	contentModerationAPIKeysModeReplace = "replace"
 
-	ContentModerationActionAllow        = "allow"
-	ContentModerationActionBlock        = "block"
-	ContentModerationActionHashBlock    = "hash_block"
-	ContentModerationActionKeywordBlock = "keyword_block"
-	ContentModerationActionError        = "error"
-	ContentModerationActionCyberPolicy  = "cyber_policy" // cyber_policy 硬阻断的风控日志 action（封号计数排除按此值过滤）
+	ContentModerationActionAllow           = "allow"
+	ContentModerationActionBlock           = "block"
+	ContentModerationActionHashBlock       = "hash_block"
+	ContentModerationActionKeywordBlock    = "keyword_block"
+	ContentModerationActionError           = "error"
+	ContentModerationActionCyberPolicy     = "cyber_policy"     // cyber_policy 硬阻断的风控日志 action（与其余上游拒绝统一参与封号计数及排除策略）
+	ContentModerationActionClaudeSafeguard = "claude_safeguard" // Claude Safeguard / refusal 风控日志 action（与 cyber_policy 同口径处置）
+	ContentModerationActionOpenAISafety    = "openai_safety"    // 普通 OpenAI 模型非 cyber 上游安全拒绝/模型拒答风控日志 action（同口径计入封号策略）
 
 	contentModerationKeywordCategory = "keyword"
 
@@ -68,6 +72,7 @@ const (
 	maxContentModerationTimeoutMS     = 30000
 	maxModerationInputRunes           = 12000
 	maxModerationExcerptRunes         = 240
+	maxFlaggedModerationExcerptRunes  = 4000
 	// The audit log stores the client's last user turn so an operator can read
 	// exactly what triggered a block. That is a display field, not a moderation
 	// input, so it gets a separate and much larger ceiling than
@@ -189,13 +194,14 @@ type ContentModerationConfig struct {
 	BlockedKeywords      []string                                    `json:"blocked_keywords"`
 	KeywordBlockingMode  string                                      `json:"keyword_blocking_mode"`
 	ModelFilter          ContentModerationModelFilter                `json:"model_filter"`
-	// CyberPolicyExcludeFromBanCount 为 true 时，cyber_policy 命中不参与自动封号计数：
-	// 当次不判定封号，且历史 cyber 行在 CountFlaggedByUserSince 中被排除。
+	// CyberPolicyExcludeFromBanCount 为 true 时，上游安全/护栏拒绝（cyber_policy、claude_safeguard、
+	// openai_safety）不参与自动封号计数：当次不判定封号，且历史上游拒绝行在
+	// CountFlaggedByUserSince 中被排除（生图 image_safety 始终仅留证不计入封号）。
 	//
 	// 默认 true（2026-11-24 事故后改）：本站核心用户群大量做安全研究 / 渗透 / 逆向 / CTF，
 	// 上游模型分类器对这种正常业务输入是系统性误判（事故里 22 个付费用户半小时内被自动
 	// 封禁，命中分类全是 cyber_policy、highest_score=1.0、matched_keyword 为空）。
-	// 因此 cyber_policy 默认只做记录与提醒、不参与封号计数。旧配置 JSON 里没有这个字段时
+	// 因此上游安全拒绝默认只做记录与提醒、不参与封号计数。旧配置 JSON 里没有这个字段时
 	// 也必须落到 true，见 parseContentModerationConfig 的显式缺省处理。
 	CyberPolicyExcludeFromBanCount bool `json:"cyber_policy_exclude_from_ban_count"`
 }
@@ -2526,7 +2532,9 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 	// 双保险之一：内容审核主开关关闭、全局模式为仅观察/关闭、或本条日志为仅观察时，
 	// 一律不允许累计违规次数或自动封禁（含 2026-11-24 主开关关闭误封事故与仅观察模式防误封）。
 	// 注意必须放在统计违规次数之前：不封人就不该写 ViolationCount 影响后续判断。
-	if !cfg.Enabled || cfg.Mode == ContentModerationModeObserve || cfg.Mode == ContentModerationModeOff || log.Mode == ContentModerationModeObserve || log.Mode == ContentModerationModeOff {
+	if !cfg.Enabled || cfg.Mode == ContentModerationModeObserve || cfg.Mode == ContentModerationModeOff ||
+		log.Mode == ContentModerationModeObserve || log.Mode == ContentModerationModeOff ||
+		log.Mode == ContentModerationModeCyberLogOnly || log.Mode == ContentModerationModeRiskControlLogOnly {
 		return false
 	}
 	count := 1
@@ -2538,7 +2546,11 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 	}
 	log.ViolationCount = count
 	autoBanJustApplied := false
-	if cfg.AutoBanEnabled && cfg.BanThreshold > 0 && count >= cfg.BanThreshold && s.userRepo != nil {
+	autoBanEnabled := cfg.AutoBanEnabled
+	if autoBanEnabled && s.securityPenalties != nil && s.securityPenalties.OwnsLegacyEnforcement(ctx, *log.UserID, log.GroupID) {
+		autoBanEnabled = false
+	}
+	if autoBanEnabled && cfg.BanThreshold > 0 && count >= cfg.BanThreshold && s.userRepo != nil {
 		user, err := s.userRepo.GetByID(ctx, *log.UserID)
 		if err != nil {
 			slog.Warn("content_moderation.ban_get_user_failed", "user_id", *log.UserID, "error", err)
@@ -3978,8 +3990,9 @@ func maskSecretTail(secret string) string {
 	return strings.Repeat("*", 8) + secret[len(secret)-4:]
 }
 
-// CyberPolicyRecordInput 是一次 cyber_policy 硬阻断的风控记录入参。
+// CyberPolicyRecordInput 是一次 cyber_policy / claude_safeguard 硬阻断或安全拒答的风控记录入参。
 type CyberPolicyRecordInput struct {
+	LogOnly    bool // Trusted platform user: retain evidence without penalties or notifications.
 	RequestID  string
 	UserID     int64
 	UserEmail  string
@@ -3988,7 +4001,11 @@ type CyberPolicyRecordInput struct {
 	GroupID    *int64
 	GroupName  string
 	Endpoint   string
+	Provider   string
+	Action     string
+	Category   string
 	Model      string
+	Prompt     string
 	// RequestBody 是本次请求的原始入站请求体。风控中心详情要展示
 	// 「用户最后一轮输入」，而不是上游错误文本；因此必须在这里带上原始
 	// payload，由服务层按 endpoint 解析出最后一轮用户消息。
@@ -4073,6 +4090,18 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	if in.APIKeyID > 0 {
 		apiKeyID = &in.APIKeyID
 	}
+	provider := strings.TrimSpace(in.Provider)
+	if provider == "" {
+		provider = "openai"
+	}
+	action := strings.TrimSpace(in.Action)
+	if action == "" {
+		action = ContentModerationActionCyberPolicy
+	}
+	category := trimRunes(strings.TrimSpace(in.Category), maxModerationCategoryRunes)
+	if category == "" {
+		category = action
+	}
 	errBody := strings.TrimSpace(in.UpstreamMessage)
 	if b := strings.TrimSpace(in.UpstreamBody); b != "" {
 		// 原始 body 不在此预脱敏；写入 log.Error 前由 redactContentModerationSecrets 统一脱敏。
@@ -4083,7 +4112,10 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 	}
 	// 详情页要展示的是「用户最后一轮输入」，不能拿上游错误顶替。
 	// 只有请求体解析不出内容时，才回退到上游错误文本（由前端按 error 展示）。
-	lastUserTurn := in.PrecomputedLastUserTurn
+	lastUserTurn := strings.TrimSpace(in.Prompt)
+	if lastUserTurn == "" {
+		lastUserTurn = in.PrecomputedLastUserTurn
+	}
 	if lastUserTurn == "" {
 		lastUserTurn = extractCyberPolicyLastUserTurn(in.Endpoint, in.RequestBody)
 	}
@@ -4096,21 +4128,25 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		GroupID:         cloneInt64Ptr(in.GroupID),
 		GroupName:       in.GroupName,
 		Endpoint:        in.Endpoint,
-		Provider:        "openai",
+		Provider:        provider,
 		Model:           in.Model,
 		Mode:            "post_upstream",
-		Action:          ContentModerationActionCyberPolicy,
+		Action:          action,
 		Flagged:         true,
-		HighestCategory: "cyber_policy",
+		HighestCategory: category,
 		HighestScore:    1.0,
 		InputExcerpt:    trimRunes(redactContentModerationSecrets(lastUserTurn), maxModerationLogExcerptRunes),
-		Error:           trimRunes(redactContentModerationSecrets(errBody), maxModerationExcerptRunes*4),
+		Error:           trimRunes(redactContentModerationSecrets(errBody), maxFlaggedModerationExcerptRunes),
 		CreatedAt:       time.Now(),
 	}
-	// 开关开时 cyber_policy 不参与封号计数：当次不判定（此处跳过），
+	// 开关开时上游拒绝不参与封号计数：当次不判定（此处跳过），
 	// 历史行由 CountFlaggedByUserSince 的 excludeCyberPolicy 排除。
+	logOnly := in.LogOnly
 	autoBanned := false
-	if !cfg.CyberPolicyExcludeFromBanCount {
+	if logOnly {
+		log.Mode = ContentModerationModeCyberLogOnly
+	}
+	if !logOnly && !cfg.CyberPolicyExcludeFromBanCount {
 		autoBanned = s.applyFlaggedAccountSideEffects(ctx, cfg, log)
 	}
 	log.EmailSent = false
@@ -4120,13 +4156,27 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		slog.Warn("content_moderation.cyber_create_log_failed", "user_id", in.UserID, "error", err)
 	}
 	emailSent := false
-	if s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
+	moderationNotificationsActive := cfg.Enabled && cfg.Mode != ContentModerationModeObserve && cfg.Mode != ContentModerationModeOff
+	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
 		if autoBanned {
-			sent, err := s.sendAccountDisabledEmail(ctx, cfg, log)
-			if err != nil {
-				slog.Warn("content_moderation.cyber_ban_email_failed", "user_id", in.UserID, "error", err)
-			} else {
-				emailSent = sent
+			if moderationNotificationsActive {
+				sent, err := s.sendAccountDisabledEmail(ctx, cfg, log)
+				if err != nil {
+					slog.Warn("content_moderation.cyber_ban_email_failed", "user_id", in.UserID, "error", err)
+				} else {
+					emailSent = sent
+				}
+			}
+		} else if action == ContentModerationActionClaudeSafeguard {
+			// Gate Claude Safeguard emails (especially HTTP 200 refusals) behind active
+			// moderation mode + EmailOnHit so observe/off/email_on_hit=false never spam users.
+			if moderationNotificationsActive && cfg.EmailOnHit {
+				sent, err := s.sendViolationEmail(ctx, cfg, log)
+				if err != nil {
+					slog.Warn("content_moderation.safeguard_email_failed", "user_id", in.UserID, "error", err)
+				} else {
+					emailSent = sent
+				}
 			}
 		} else {
 			sent, err := s.sendCyberPolicyEmail(ctx, cfg, log)

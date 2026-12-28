@@ -736,7 +736,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			}
 			return nil, fmt.Errorf("%s %s", grokContentPolicyRejectionPrefix, extractUpstreamErrorMessage(respBody))
 		}
-		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		cyberHit := markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
 		errMsg := extractUpstreamErrorMessage(respBody)
 		invalidEncrypted := isOpenAIInvalidEncryptedContentError(resp.StatusCode, errMsg, respBody)
 		if !invalidEncrypted && resp.StatusCode == http.StatusBadRequest {
@@ -784,7 +784,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		} else if shouldFailover && (turn == 1 || resp.StatusCode == http.StatusTooManyRequests) {
 			return nil, s.handleFailoverErrorResponsePassthrough(ctx, resp, c, account, body, respBody)
 		}
-		if account.Platform != PlatformGrok && (shouldFailover || shouldCooldownOpenAITransientUpstreamError(resp.StatusCode, respBody)) {
+		openAISafetyHit := false
+		if !cyberHit {
+			openAISafetyHit = MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
+		}
+		if account.Platform != PlatformGrok && !cyberHit && !openAISafetyHit && (shouldFailover || shouldCooldownOpenAITransientUpstreamError(resp.StatusCode, respBody)) {
 			s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, respBody, actualModel)
 		}
 		clientStatus := resp.StatusCode
@@ -1039,6 +1043,11 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		failedTerminal := openAIWSMessageIsFailedTerminal(eventType, upstreamMessage)
 		if eventType == "error" || eventType == "response.failed" || failedTerminal {
 			cyberHit = markOpenAICyberPolicyEvent(c, upstreamMessage, http.StatusOK, &usage)
+			if !cyberHit {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
+			}
+		} else if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, upstreamMessage) {
+			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, upstreamMessage, "")
 		}
 		imageCounter.AddSSEData(upstreamMessage)
 
