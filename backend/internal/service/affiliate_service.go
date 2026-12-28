@@ -877,8 +877,8 @@ const (
 )
 
 // SubsiteOwnerOfflineRebateInput carries inputs for Option A: subsite owner
-// invite rebate accrued on balance-funded offline balance redeem codes and
-// direct sub-user balance transfers in hybrid mode.
+// invite rebate accrued on offline customer funding in hybrid mode
+// (balance-funded redeem codes and balance/commission-funded sub-user transfers).
 type SubsiteOwnerOfflineRebateInput struct {
 	SubsiteID     int64
 	OwnerUserID   int64
@@ -905,6 +905,7 @@ type AffiliateSubsiteOwnerOfflineRebateRepoInput struct {
 	SubsiteID     int64
 	OwnerUserID   int64
 	TargetUserID  int64
+	FundingSource string
 	SourceType    string
 	SourceRefID   string
 	Principal     decimal.Decimal
@@ -1247,18 +1248,21 @@ func (s *AffiliateService) AccrueInviteRebateForOrderDetailed(ctx context.Contex
 }
 
 // AccrueSubsiteOwnerOfflineRebate is the single shared core entry point for
-// Option A subsite owner offline funding invite rebates (both balance redeem
-// code redemptions and direct sub-user balance transfers).
+// Option A subsite owner offline funding invite rebates (balance redeem code
+// redemptions and direct balance/commission-funded sub-user transfers).
 //
 // Fail-closed: any ineligible condition returns (zero, nil) and never fails the
 // caller's already-committed redeem or transfer. Enforces:
 //   - Platform affiliate enabled & positive baseline rate (pure platform-funded, owner_excess = 0)
 //   - Active subsite in hybrid mode (never spread_only, pending, suspended, or closed)
-//   - Lock #1: funding_source == "balance" (never commission), target != owner,
-//     target belongs to subsite, target's direct inviter == owner, within
-//     affiliate_rebate_duration_days, and owner has NO upstream inviter
-//   - Lock #2 (atomic in repo under owner user_affiliates FOR UPDATE):
-//     owner external cash net cap & per-invitee cap & (source_type, source_ref_id) idempotency.
+//   - Lock #1: funding_source == "balance" (redeem_code or sub_user_transfer) OR
+//     funding_source == "commission" strictly for sub_user_transfer (with wallet.DebtBalance == 0),
+//     target != owner, target belongs to subsite, target's direct inviter == owner,
+//     within affiliate_rebate_duration_days, and owner has NO upstream inviter
+//   - Lock #2 (atomic in repo under owner advisory + user_affiliates FOR UPDATE):
+//     strict origin-segregated headroom (ownerExtCash for balance; anti-loop &
+//     anti-wash-trade non-selfop platform-billed commission cap for commission),
+//     live target retention headroom, per-invitee cap, and (source_type, source_ref_id) idempotency.
 func (s *AffiliateService) AccrueSubsiteOwnerOfflineRebate(ctx context.Context, input SubsiteOwnerOfflineRebateInput) (SubsiteOwnerOfflineRebateResult, error) {
 	if s == nil || s.repo == nil || s.subsiteService == nil || s.subsiteService.Repository() == nil {
 		return SubsiteOwnerOfflineRebateResult{}, nil
@@ -1266,15 +1270,21 @@ func (s *AffiliateService) AccrueSubsiteOwnerOfflineRebate(ctx context.Context, 
 	if input.SubsiteID <= 0 || input.TargetUserID <= 0 {
 		return SubsiteOwnerOfflineRebateResult{}, nil
 	}
-	if strings.TrimSpace(strings.ToLower(input.FundingSource)) != "balance" {
-		return SubsiteOwnerOfflineRebateResult{}, nil
-	}
+	fundingSource := strings.TrimSpace(strings.ToLower(input.FundingSource))
 	sourceType := strings.TrimSpace(strings.ToLower(input.SourceType))
 	if sourceType != SubsiteOwnerRebateSourceRedeemCode && sourceType != SubsiteOwnerRebateSourceSubUserTransfer {
 		return SubsiteOwnerOfflineRebateResult{}, nil
 	}
+	if fundingSource != "balance" && (fundingSource != "commission" || sourceType != SubsiteOwnerRebateSourceSubUserTransfer) {
+		return SubsiteOwnerOfflineRebateResult{}, nil
+	}
 	sourceRefID := strings.TrimSpace(input.SourceRefID)
-	if sourceRefID == "" || len(sourceRefID) > 128 {
+	maxSourceRefLen := 128
+	if fundingSource == "commission" {
+		// Repository prefixes commission-funded refs with "comm:" for zero-DDL origin segregation.
+		maxSourceRefLen = 123
+	}
+	if sourceRefID == "" || len(sourceRefID) > maxSourceRefLen || strings.HasPrefix(strings.ToLower(sourceRefID), "comm:") {
 		return SubsiteOwnerOfflineRebateResult{}, nil
 	}
 	principal := input.Principal.Truncate(8)
@@ -1305,6 +1315,18 @@ func (s *AffiliateService) AccrueSubsiteOwnerOfflineRebate(ctx context.Context, 
 	}
 	if input.TargetUserID == ownerUserID {
 		return SubsiteOwnerOfflineRebateResult{}, nil
+	}
+	if fundingSource == "commission" {
+		wallet, wErr := s.subsiteService.Repository().GetWalletBySubsiteID(ctx, sub.ID)
+		if wErr != nil {
+			if errors.Is(wErr, ErrSubsiteNotFound) {
+				return SubsiteOwnerOfflineRebateResult{}, nil
+			}
+			return SubsiteOwnerOfflineRebateResult{}, wErr
+		}
+		if wallet == nil || wallet.DebtBalance > 0 {
+			return SubsiteOwnerOfflineRebateResult{}, nil
+		}
 	}
 
 	targetSubID, subErr := s.subsiteService.GetUserSubsiteIDCached(ctx, input.TargetUserID)
@@ -1353,6 +1375,7 @@ func (s *AffiliateService) AccrueSubsiteOwnerOfflineRebate(ctx context.Context, 
 		SubsiteID:     sub.ID,
 		OwnerUserID:   ownerUserID,
 		TargetUserID:  input.TargetUserID,
+		FundingSource: fundingSource,
 		SourceType:    sourceType,
 		SourceRefID:   sourceRefID,
 		Principal:     principal,

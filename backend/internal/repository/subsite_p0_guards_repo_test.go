@@ -188,7 +188,7 @@ func TestP02_SubsiteRepo_AsyncBillingAndProvisionalDepositGuards(t *testing.T) {
 			mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
 				WithArgs(int64(100), int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
 			mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
-				WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:guard", int64(100), "-10.00000000", service.SubsiteLedgerStatusSettled, "topup").
+				WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:guard", int64(100), service.SubsiteCommissionFundingScopeBalance, "-10.00000000", service.SubsiteLedgerStatusSettled, "topup").
 				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(705)))
 			mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 				WithArgs(int64(900)).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "balance_disabled"}).AddRow("100.00000000", "0.00000000", false))
@@ -308,7 +308,7 @@ func TestP02_SubsiteRepo_AsyncBillingAndProvisionalDepositGuards(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM users WHERE id = $1 AND subsite_id = $2 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(100), int64(7)).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(100)))
 		mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subsite_commission_ledger`)).
-			WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:frozen-net", int64(100), "-45.00000000", service.SubsiteLedgerStatusSettled, "net").
+			WithArgs(int64(7), service.SubsiteLedgerSourceSubUserTransfer, "xfer:frozen-net", int64(100), service.SubsiteCommissionFundingScopeBalance, "-45.00000000", service.SubsiteLedgerStatusSettled, "net").
 			WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(706)))
 		mock.ExpectQuery(regexp.QuoteMeta(`SELECT balance::text, frozen_balance::text, balance_disabled FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`)).
 			WithArgs(int64(900)).WillReturnRows(sqlmock.NewRows([]string{"balance", "frozen_balance", "balance_disabled"}).AddRow("50.00000000", "45.00000000", false))

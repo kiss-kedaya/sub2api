@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -15,15 +17,16 @@ const (
 	// Payment audit log action constants used for zero-DDL idempotent tracking
 	// of admin-balance affiliate accruals and clawbacks (both Path 1 invitee
 	// rebates and Path 2 subsite owner offline cash-cap reconciliations).
-	AdminBalanceRebateAuditActionApplied             = "ADMIN_BALANCE_REBATE_APPLIED"
-	AdminBalanceRebateAuditActionSkipped             = "ADMIN_BALANCE_REBATE_SKIPPED"
-	AdminBalanceRebateAuditActionFailed              = "ADMIN_BALANCE_REBATE_FAILED"
-	AdminBalanceRebateAuditActionLedger              = "ADMIN_BALANCE_REBATE_LEDGER"
-	AdminBalanceRebateAuditActionReversed            = "ADMIN_BALANCE_REBATE_REVERSED"
-	AdminBalanceRebateAuditActionReversalFailed      = "ADMIN_BALANCE_REBATE_REVERSAL_FAILED"
-	AdminBalanceRebateAuditActionReversalLedger      = "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER"
-	AdminBalanceOwnerRebateAuditActionReversed       = "ADMIN_BALANCE_OWNER_REBATE_REVERSED"
-	AdminBalanceOwnerRebateAuditActionReversalFailed = "ADMIN_BALANCE_OWNER_REBATE_REVERSAL_FAILED"
+	AdminBalanceRebateAuditActionApplied                = "ADMIN_BALANCE_REBATE_APPLIED"
+	AdminBalanceRebateAuditActionSkipped                = "ADMIN_BALANCE_REBATE_SKIPPED"
+	AdminBalanceRebateAuditActionFailed                 = "ADMIN_BALANCE_REBATE_FAILED"
+	AdminBalanceRebateAuditActionLedger                 = "ADMIN_BALANCE_REBATE_LEDGER"
+	AdminBalanceRebateAuditActionReversed               = "ADMIN_BALANCE_REBATE_REVERSED"
+	AdminBalanceRebateAuditActionReversalFailed         = "ADMIN_BALANCE_REBATE_REVERSAL_FAILED"
+	AdminBalanceRebateAuditActionReversalLedger         = "ADMIN_BALANCE_REBATE_REVERSAL_LEDGER"
+	AdminBalanceOwnerRebateAuditActionReversed          = "ADMIN_BALANCE_OWNER_REBATE_REVERSED"
+	AdminBalanceOwnerRebateAuditActionReversalFailed    = "ADMIN_BALANCE_OWNER_REBATE_REVERSAL_FAILED"
+	SubsiteCommissionDropOwnerRebateAuditActionReversed = "SUBSITE_COMMISSION_DROP_OWNER_REBATE_REVERSED"
 )
 
 // FormatAdminBalanceRebateSourceRef returns the canonical idempotency key for
@@ -52,6 +55,29 @@ func FormatAdminBalanceOwnerRebateRevokeRef(adjustmentID int64) string {
 		return ""
 	}
 	return fmt.Sprintf("admin_balance_owner_revoke:%d", adjustmentID)
+}
+
+// FormatSubsiteCommissionDropOwnerRebateRevokeRef returns the canonical
+// idempotency key for a subsite owner commission-funded offline-rebate clawback
+// triggered when an order refund reverses underlying subsite commission.
+// The returned key is deterministically bounded to <= 64 bytes so it always fits
+// payment_audit_logs.order_id (VARCHAR(64)).
+func FormatSubsiteCommissionDropOwnerRebateRevokeRef(subsiteID int64, refID string) string {
+	trimmed := strings.TrimSpace(refID)
+	if subsiteID <= 0 || trimmed == "" {
+		return ""
+	}
+	raw := fmt.Sprintf("subsite_comm_drop_revoke:%d:%s", subsiteID, trimmed)
+	if len(raw) <= 64 {
+		return raw
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	hashed := fmt.Sprintf("subsite_comm_drop_revoke:%d:h:%x", subsiteID, sum[:12])
+	if len(hashed) <= 64 {
+		return hashed
+	}
+	full := sha256.Sum256([]byte(raw))
+	return fmt.Sprintf("comm_drop:%x", full[:16])
 }
 
 // AffiliateOwnerBalanceRefund records a balance refund credited back to a
@@ -101,6 +127,10 @@ type affiliateAdminBalanceReverser interface {
 
 type affiliateSubsiteOwnerCashDropReverser interface {
 	ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop(ctx context.Context, ownerUserID int64, adjustmentID int64) (SubsiteOwnerOfflineRebateReversalDetail, error)
+}
+
+type affiliateSubsiteOwnerCommissionDropReverser interface {
+	ReverseSubsiteOwnerOfflineRebatesForCommissionDrop(ctx context.Context, subsiteID, ownerUserID int64, refID string) (SubsiteOwnerOfflineRebateReversalDetail, error)
 }
 
 type plannedAffiliateInviteRebate struct {
@@ -429,6 +459,48 @@ func (s *AffiliateService) ReconcileSubsiteOwnerOfflineRebateForAdminBalance(
 			newLiveBalanceAdjustmentEventID("affiliate-admin-owner-offline-reversal"),
 			-detail.BalanceDeducted,
 		)
+		cacheCtx, cacheCancel := detachPaymentMoneyContext(moneyCtx, liveBalanceAdjustmentTimeout)
+		s.invalidateAffiliateCaches(cacheCtx, detail.OwnerUserID)
+		cacheCancel()
+	}
+	return detail, nil
+}
+
+// ReconcileSubsiteOwnerOfflineRebateForCommissionDrop re-checks a subsite
+// owner's non-self-operated commission backing after an order refund reverses
+// underlying subsite commission, reclaiming any active commission-funded
+// (comm:%) offline rebates whose principal now exceeds remaining backing.
+// Always executes in a detached money context regardless of current affiliate
+// feature flags.
+func (s *AffiliateService) ReconcileSubsiteOwnerOfflineRebateForCommissionDrop(
+	ctx context.Context,
+	subsiteID, ownerUserID int64,
+	refID string,
+) (SubsiteOwnerOfflineRebateReversalDetail, error) {
+	if s == nil || s.repo == nil || subsiteID <= 0 || ownerUserID <= 0 {
+		return SubsiteOwnerOfflineRebateReversalDetail{}, nil
+	}
+	reverser, ok := s.repo.(affiliateSubsiteOwnerCommissionDropReverser)
+	if !ok {
+		return SubsiteOwnerOfflineRebateReversalDetail{}, nil
+	}
+
+	moneyCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+
+	detail, err := reverser.ReverseSubsiteOwnerOfflineRebatesForCommissionDrop(moneyCtx, subsiteID, ownerUserID, refID)
+	if err != nil {
+		return SubsiteOwnerOfflineRebateReversalDetail{}, err
+	}
+	if detail.OwnerUserID > 0 && (detail.BalanceDeducted > 0 || detail.TotalReversed > 0) {
+		if detail.BalanceDeducted > 0 {
+			syncCommittedLiveBalanceAdjustment(
+				s.billingCacheService,
+				detail.OwnerUserID,
+				newLiveBalanceAdjustmentEventID("affiliate-subsite-comm-drop-reversal"),
+				-detail.BalanceDeducted,
+			)
+		}
 		cacheCtx, cacheCancel := detachPaymentMoneyContext(moneyCtx, liveBalanceAdjustmentTimeout)
 		s.invalidateAffiliateCaches(cacheCtx, detail.OwnerUserID)
 		cacheCancel()

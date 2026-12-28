@@ -9,6 +9,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -2096,11 +2097,14 @@ func (r *affiliateRepository) ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop(
 			}
 		}
 
-		// Step 2: Fast exit for users with no active unreversed subsite owner offline rebates.
+		// Step 2: Fast exit for users with no active unreversed balance-funded subsite owner offline rebates.
+		// Commission-funded offline rebates (source_ref_id LIKE 'comm:%') are backed by earned non-selfop
+		// platform commission rather than owner external cash, so balance cash drops must never touch them.
 		alreadyRebatedPrincipal, err := querySingleAffiliateDecimalText(txCtx, txClient, `
 SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
 FROM subsite_owner_funding_rebates
-WHERE owner_user_id = $1`, ownerUserID)
+WHERE owner_user_id = $1
+  AND source_ref_id NOT LIKE 'comm:%'`, ownerUserID)
 		if err != nil {
 			return fmt.Errorf("query owner active offline rebated principal: %w", err)
 		}
@@ -2159,7 +2163,7 @@ WHERE owner_user_id = $1`, ownerUserID)
 			ownerFrozenQuota = roundAffiliateQuota(math.Max(ownerFrozenQuota-thawed, 0))
 		}
 
-		// Step 6 (L3): Lock all active unreversed subsite_owner_funding_rebates rows for this owner (LIFO).
+		// Step 6 (L3): Lock all active unreversed balance-funded subsite_owner_funding_rebates rows for this owner (LIFO).
 		rows, err := txClient.QueryContext(txCtx, `
 SELECT sofr.id,
        sofr.subsite_id,
@@ -2175,6 +2179,7 @@ SELECT sofr.id,
 FROM subsite_owner_funding_rebates sofr
 LEFT JOIN user_affiliate_ledger ual ON ual.id = sofr.affiliate_ledger_id
 WHERE sofr.owner_user_id = $1
+  AND sofr.source_ref_id NOT LIKE 'comm:%'
   AND sofr.reversed_principal < sofr.principal_amount
 ORDER BY sofr.id DESC
 FOR UPDATE OF sofr`, ownerUserID)
@@ -2653,6 +2658,647 @@ RETURNING id`,
 				return fmt.Errorf("close owner offline cash-drop idempotency rows: %w", closeErr)
 			}
 			if !inserted {
+				return errAdminBalanceRebateDuplicate
+			}
+		}
+
+		detail.OwnerUserID = ownerUserID
+		detail.ExcessPrincipal, _ = excessPrincipal.Float64()
+		detail.ReversedPrincipal, _ = totalPrincipalReversed.Float64()
+		detail.TotalReversed, _ = totalReversed.Float64()
+		detail.QuotaDeducted, _ = totalQuotaReport.Float64()
+		detail.FrozenDeducted, _ = totalFrozenReport.Float64()
+		detail.BalanceDeducted, _ = balanceTake.Float64()
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errAdminBalanceRebateDuplicate) {
+			return service.SubsiteOwnerOfflineRebateReversalDetail{}, nil
+		}
+		return service.SubsiteOwnerOfflineRebateReversalDetail{}, err
+	}
+	return detail, nil
+}
+
+// ReverseSubsiteOwnerOfflineRebatesForCommissionDrop enforces the commission-side
+// anti-arbitrage closing invariant when an order refund reverses underlying
+// subsite spread commission: under canonical DAG lock order
+// (L0 advisory(owner) -> L1 subsites(SHARE) -> L2 user_affiliates(owner) ->
+// L3 sofr(comm:%, subsite_id) + frozen affiliate scl -> L4 subsite_wallets -> L6 users),
+// it recomputes remaining non-self-operated commission backing for active comm:%
+// rebates. If activeCommPrincipal > backing, it unwinds excessPrincipal LIFO
+// across active comm:% rows through the 3-tier subsite wallet waterfall
+// (own frozen scl -> available_commission -> debt_balance), writes reversal
+// ledger rows, and enforces idempotency via 'subsite_comm_drop_revoke:<subsiteID>:<refID>'.
+func (r *affiliateRepository) ReverseSubsiteOwnerOfflineRebatesForCommissionDrop(
+	ctx context.Context,
+	subsiteID, ownerUserID int64,
+	refID string,
+) (service.SubsiteOwnerOfflineRebateReversalDetail, error) {
+	if subsiteID <= 0 || ownerUserID <= 0 {
+		return service.SubsiteOwnerOfflineRebateReversalDetail{}, nil
+	}
+	revokeRefID := service.FormatSubsiteCommissionDropOwnerRebateRevokeRef(subsiteID, refID)
+
+	var detail service.SubsiteOwnerOfflineRebateReversalDetail
+	err := r.withTx(ctx, func(txCtx context.Context, txClient *dbent.Client) error {
+		// Step 0 (L0): Acquire per-owner advisory lock FIRST (canonical lock order shared with
+		// AccrueSubsiteOwnerOfflineRebate, ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop, and Channel B clawbacks).
+		if _, err := txClient.ExecContext(txCtx, subsiteOwnerOfflineRebateAdvisoryLockSQL, ownerUserID); err != nil {
+			return fmt.Errorf("lock subsite owner offline commission-drop scope: %w", err)
+		}
+
+		// Step 1: Idempotency check under owner lock.
+		if revokeRefID != "" {
+			dupRows, dupErr := txClient.QueryContext(txCtx,
+				`SELECT 1 FROM payment_audit_logs WHERE order_id = $1 AND action = $2 LIMIT 1`,
+				revokeRefID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed,
+			)
+			if dupErr != nil {
+				return fmt.Errorf("check owner offline commission-drop idempotency: %w", dupErr)
+			}
+			alreadyDone := dupRows.Next()
+			if rErr := dupRows.Err(); rErr != nil {
+				_ = dupRows.Close()
+				return fmt.Errorf("check owner offline commission-drop idempotency: %w", rErr)
+			}
+			if closeErr := dupRows.Close(); closeErr != nil {
+				return fmt.Errorf("close owner offline commission-drop idempotency rows: %w", closeErr)
+			}
+			if alreadyDone {
+				return nil
+			}
+		}
+
+		// Step 2: Fast exit for subsites with zero active unreversed comm:% offline rebates.
+		alreadyRebatedCommPrincipal, err := querySingleAffiliateDecimalText(txCtx, txClient, `
+SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
+FROM subsite_owner_funding_rebates
+WHERE owner_user_id = $1
+  AND subsite_id = $2
+  AND source_type = 'sub_user_transfer'
+  AND source_ref_id LIKE 'comm:%'`, ownerUserID, subsiteID)
+		if err != nil {
+			return fmt.Errorf("query owner active commission offline rebated principal: %w", err)
+		}
+		if !alreadyRebatedCommPrincipal.IsPositive() {
+			return nil
+		}
+
+		// Step 2b (L1): Resolve owner's active/suspended subsite BEFORE L2 user_affiliates.
+		ownerActiveSubsiteID, _, _, err := resolveOwnerActiveSubsiteTx(txCtx, txClient, ownerUserID)
+		if err != nil {
+			return err
+		}
+
+		// Step 3 (L2): Lock owner user_affiliates row.
+		lockRows, err := txClient.QueryContext(txCtx,
+			`SELECT aff_quota::double precision, aff_frozen_quota::double precision, aff_history_quota::double precision FROM user_affiliates WHERE user_id = $1 FOR UPDATE`,
+			ownerUserID,
+		)
+		if err != nil {
+			return fmt.Errorf("lock subsite owner affiliate quota for commission drop: %w", err)
+		}
+		var ownerAvailQuota, ownerFrozenQuota, ownerHistoryQuota float64
+		hasAffiliate := lockRows.Next()
+		if hasAffiliate {
+			if scanErr := lockRows.Scan(&ownerAvailQuota, &ownerFrozenQuota, &ownerHistoryQuota); scanErr != nil {
+				_ = lockRows.Close()
+				return fmt.Errorf("scan subsite owner affiliate quota for commission drop: %w", scanErr)
+			}
+		}
+		if rErr := lockRows.Err(); rErr != nil {
+			_ = lockRows.Close()
+			return fmt.Errorf("lock subsite owner affiliate quota for commission drop: %w", rErr)
+		}
+		if closeErr := lockRows.Close(); closeErr != nil {
+			return fmt.Errorf("close subsite owner affiliate quota rows for commission drop: %w", closeErr)
+		}
+		if !hasAffiliate {
+			return nil
+		}
+
+		// Step 4: Recompute remaining commission backing for active comm:% rebates.
+		remainingBacking, err := querySubsiteOwnerCommissionBackingForActiveRebatesTx(txCtx, txClient, subsiteID)
+		if err != nil {
+			return err
+		}
+		excessPrincipal := alreadyRebatedCommPrincipal.Sub(remainingBacking).Truncate(8)
+		if !excessPrincipal.IsPositive() {
+			return nil
+		}
+
+		// Step 5: Settle already-matured affiliate-wallet frozen accruals before reversing.
+		if thawed, tErr := thawFrozenQuotaTxLocked(txCtx, txClient, ownerUserID, ownerFrozenQuota); tErr != nil {
+			return fmt.Errorf("thaw matured quota before commission-drop reversal: %w", tErr)
+		} else if thawed > 0 {
+			ownerAvailQuota = roundAffiliateQuota(ownerAvailQuota + thawed)
+			ownerFrozenQuota = roundAffiliateQuota(math.Max(ownerFrozenQuota-thawed, 0))
+		}
+
+		// Step 6 (L3): Lock all active unreversed comm:% subsite_owner_funding_rebates rows (LIFO).
+		rows, err := txClient.QueryContext(txCtx, `
+SELECT sofr.id,
+       sofr.subsite_id,
+       sofr.target_user_id,
+       sofr.principal_amount::text,
+       sofr.rebate_amount::text,
+       sofr.reversed_principal::text,
+       sofr.reversed_rebate::text,
+       COALESCE(sofr.affiliate_ledger_id, 0),
+       COALESCE(ual.frozen_until IS NOT NULL AND ual.frozen_until > NOW(), FALSE),
+       COALESCE(ual.wallet_target, 'subsite'),
+       COALESCE(ual.wallet_subsite_id, sofr.subsite_id)
+FROM subsite_owner_funding_rebates sofr
+LEFT JOIN user_affiliate_ledger ual ON ual.id = sofr.affiliate_ledger_id
+WHERE sofr.owner_user_id = $1
+  AND sofr.subsite_id = $2
+  AND sofr.source_type = 'sub_user_transfer'
+  AND sofr.source_ref_id LIKE 'comm:%'
+  AND sofr.reversed_principal < sofr.principal_amount
+ORDER BY sofr.id DESC
+FOR UPDATE OF sofr`, ownerUserID, subsiteID)
+		if err != nil {
+			return fmt.Errorf("lock owner active commission offline rebates: %w", err)
+		}
+		var active []activeOwnerOfflineRebateRow
+		for rows.Next() {
+			var (
+				r                                      activeOwnerOfflineRebateRow
+				prinStr, rebStr, revPrinStr, revRebStr string
+			)
+			if scanErr := rows.Scan(
+				&r.id, &r.subsiteID, &r.targetUserID,
+				&prinStr, &rebStr, &revPrinStr, &revRebStr,
+				&r.affiliateLedgerID, &r.isStillFrozen,
+				&r.walletTarget, &r.walletSubsiteID,
+			); scanErr != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan owner active commission offline rebate: %w", scanErr)
+			}
+			r.principalAmount = parseAffiliateDecimal(prinStr)
+			r.rebateAmount = parseAffiliateDecimal(rebStr)
+			r.reversedPrincipal = parseAffiliateDecimal(revPrinStr)
+			r.reversedRebate = parseAffiliateDecimal(revRebStr)
+			active = append(active, r)
+		}
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate owner active commission offline rebates: %w", rErr)
+		}
+		if closeErr := rows.Close(); closeErr != nil {
+			return fmt.Errorf("close owner active commission offline rebate rows: %w", closeErr)
+		}
+		if len(active) == 0 {
+			return nil
+		}
+
+		// Step 7: Unwind excessPrincipal in LIFO order at each row's exact original rate.
+		remainingPrincipal := excessPrincipal
+		totalPrincipalReversed := decimal.Zero
+		totalRebateToClawback := decimal.Zero
+		affRebateToClawback := decimal.Zero
+		affOwnFrozenToClawback := decimal.Zero
+		subsiteRebatesBySubsite := make(map[int64]decimal.Decimal)
+		subsiteAccrueIDsBySubsite := make(map[int64][]int64)
+		subsiteAccrueCapsBySubsite := make(map[int64]map[int64]decimal.Decimal)
+		groupRebates := make(map[ownerOfflineReversalGroupKey]decimal.Decimal)
+		var groupOrder []ownerOfflineReversalGroupKey
+
+		for _, row := range active {
+			if !remainingPrincipal.IsPositive() {
+				break
+			}
+			rowRemPrin := row.principalAmount.Sub(row.reversedPrincipal).Truncate(8)
+			rowRemReb := row.rebateAmount.Sub(row.reversedRebate).Truncate(8)
+			if !rowRemPrin.IsPositive() || !rowRemReb.IsPositive() {
+				continue
+			}
+
+			takePrin := decimal.Min(remainingPrincipal, rowRemPrin).Truncate(8)
+			var takeReb decimal.Decimal
+			if takePrin.GreaterThanOrEqual(rowRemPrin) {
+				takeReb = rowRemReb
+			} else {
+				newCumPrin := row.reversedPrincipal.Add(takePrin).Truncate(8)
+				targetCumReb := row.rebateAmount.Mul(newCumPrin).Div(row.principalAmount).Truncate(8)
+				if targetCumReb.GreaterThan(row.rebateAmount) {
+					targetCumReb = row.rebateAmount
+				}
+				takeReb = targetCumReb.Sub(row.reversedRebate).Truncate(8)
+				if takeReb.IsNegative() {
+					takeReb = decimal.Zero
+				}
+				if takeReb.GreaterThan(rowRemReb) {
+					takeReb = rowRemReb
+				}
+			}
+
+			newRevPrin := row.reversedPrincipal.Add(takePrin).Truncate(8)
+			newRevReb := row.reversedRebate.Add(takeReb).Truncate(8)
+			if _, uErr := txClient.ExecContext(txCtx, `
+UPDATE subsite_owner_funding_rebates
+SET reversed_principal = $1,
+    reversed_rebate = $2,
+    updated_at = NOW()
+WHERE id = $3`,
+				newRevPrin.StringFixed(8),
+				newRevReb.StringFixed(8),
+				row.id,
+			); uErr != nil {
+				return fmt.Errorf("update subsite owner funding rebate commission-drop reversal: %w", uErr)
+			}
+
+			if row.affiliateLedgerID > 0 && newRevReb.GreaterThanOrEqual(row.rebateAmount) {
+				if _, cErr := txClient.ExecContext(txCtx, `
+UPDATE user_affiliate_ledger
+SET frozen_until = NULL, updated_at = NOW()
+WHERE id = $1 AND user_id = $2 AND action = 'accrue' AND frozen_until IS NOT NULL`,
+					row.affiliateLedgerID, ownerUserID,
+				); cErr != nil {
+					return fmt.Errorf("clear reversed owner commission-drop frozen accrual: %w", cErr)
+				}
+			}
+
+			wTarget := service.AffiliateWalletTargetAffiliate
+			var wSubsiteID int64
+			if row.walletTarget == service.AffiliateWalletTargetSubsite && row.walletSubsiteID.Valid && row.walletSubsiteID.Int64 > 0 {
+				wTarget = service.AffiliateWalletTargetSubsite
+				wSubsiteID = row.walletSubsiteID.Int64
+				subsiteRebatesBySubsite[wSubsiteID] = subsiteRebatesBySubsite[wSubsiteID].Add(takeReb).Truncate(8)
+				if row.affiliateLedgerID > 0 {
+					subsiteAccrueIDsBySubsite[wSubsiteID] = append(subsiteAccrueIDsBySubsite[wSubsiteID], row.affiliateLedgerID)
+					if subsiteAccrueCapsBySubsite[wSubsiteID] == nil {
+						subsiteAccrueCapsBySubsite[wSubsiteID] = make(map[int64]decimal.Decimal)
+					}
+					subsiteAccrueCapsBySubsite[wSubsiteID][row.affiliateLedgerID] = subsiteAccrueCapsBySubsite[wSubsiteID][row.affiliateLedgerID].Add(takeReb).Truncate(8)
+				}
+			} else {
+				affRebateToClawback = affRebateToClawback.Add(takeReb).Truncate(8)
+				if row.isStillFrozen {
+					affOwnFrozenToClawback = affOwnFrozenToClawback.Add(takeReb).Truncate(8)
+				}
+			}
+			totalPrincipalReversed = totalPrincipalReversed.Add(takePrin).Truncate(8)
+			totalRebateToClawback = totalRebateToClawback.Add(takeReb).Truncate(8)
+			remainingPrincipal = remainingPrincipal.Sub(takePrin).Truncate(8)
+
+			if takeReb.IsPositive() {
+				gKey := ownerOfflineReversalGroupKey{
+					subsiteID:       row.subsiteID,
+					targetUserID:    row.targetUserID,
+					walletTarget:    wTarget,
+					walletSubsiteID: wSubsiteID,
+				}
+				if _, ok := groupRebates[gKey]; !ok {
+					groupOrder = append(groupOrder, gKey)
+				}
+				groupRebates[gKey] = groupRebates[gKey].Add(takeReb).Truncate(8)
+			}
+		}
+
+		if !totalRebateToClawback.IsPositive() {
+			return nil
+		}
+
+		// Step 7b (L3): Pre-lock matching affiliate subsite_commission_ledger rows BEFORE L4 subsite_wallets.
+		directSubsiteIDs := make([]int64, 0, len(subsiteRebatesBySubsite))
+		for sid := range subsiteRebatesBySubsite {
+			directSubsiteIDs = append(directSubsiteIDs, sid)
+		}
+		sort.Slice(directSubsiteIDs, func(i, j int) bool { return directSubsiteIDs[i] < directSubsiteIDs[j] })
+		prelockedSCLBySubsite := make(map[int64][]lockedSubsiteAffiliateSCLRow, len(directSubsiteIDs))
+		for _, sid := range directSubsiteIDs {
+			sclRows, lErr := lockSubsiteAffiliateCommissionLedgerRowsTx(txCtx, txClient, sid, subsiteAccrueIDsBySubsite[sid])
+			if lErr != nil {
+				return lErr
+			}
+			prelockedSCLBySubsite[sid] = sclRows
+		}
+
+		// Step 8: Deduct any affiliate-wallet rows first; route overflow to subsite_wallets if active/suspended.
+		ownerFrozenDec := decimal.NewFromFloat(ownerFrozenQuota).Truncate(8)
+		if ownerFrozenDec.IsNegative() {
+			ownerFrozenDec = decimal.Zero
+		}
+		ownerAvailDec := decimal.NewFromFloat(ownerAvailQuota).Truncate(8)
+		if ownerAvailDec.IsNegative() {
+			ownerAvailDec = decimal.Zero
+		}
+		ownerHistoryDec := decimal.NewFromFloat(ownerHistoryQuota).Truncate(8)
+		if ownerHistoryDec.IsNegative() {
+			ownerHistoryDec = decimal.Zero
+		}
+
+		rem := affRebateToClawback
+		ownFrozenTake := decimal.Min(rem, decimal.Min(affOwnFrozenToClawback, ownerFrozenDec)).Truncate(8)
+		rem = rem.Sub(ownFrozenTake).Truncate(8)
+
+		availTake := decimal.Min(rem, ownerAvailDec).Truncate(8)
+		rem = rem.Sub(availTake).Truncate(8)
+
+		remFrozen := ownerFrozenDec.Sub(ownFrozenTake).Truncate(8)
+		if remFrozen.IsNegative() {
+			remFrozen = decimal.Zero
+		}
+		otherFrozenTake := decimal.Min(rem, remFrozen).Truncate(8)
+		frozenTake := ownFrozenTake.Add(otherFrozenTake).Truncate(8)
+		rem = rem.Sub(otherFrozenTake).Truncate(8)
+
+		affOverflowToSubsite := decimal.Zero
+		if rem.IsPositive() && ownerActiveSubsiteID > 0 {
+			affOverflowToSubsite = rem
+			subsiteRebatesBySubsite[ownerActiveSubsiteID] = subsiteRebatesBySubsite[ownerActiveSubsiteID].Add(rem).Truncate(8)
+			rem = decimal.Zero
+		}
+
+		// Step 8b (L4): Execute 3-tier subsite_wallets reversals in ascending subsite_id order BEFORE L6 users.
+		allSubsiteIDs := make([]int64, 0, len(subsiteRebatesBySubsite))
+		for sid, amt := range subsiteRebatesBySubsite {
+			if sid > 0 && amt.IsPositive() {
+				allSubsiteIDs = append(allSubsiteIDs, sid)
+			}
+		}
+		sort.Slice(allSubsiteIDs, func(i, j int) bool { return allSubsiteIDs[i] < allSubsiteIDs[j] })
+
+		subsiteTotalReversed := decimal.Zero
+		subsiteFrozenDeducted := decimal.Zero
+		subsiteAvailDeducted := decimal.Zero
+		for _, sid := range allSubsiteIDs {
+			subRes, sErr := reverseAffiliateRebateFromSubsiteWalletTx(txCtx, txClient, affiliateSubsiteReversalInput{
+				SubsiteID:            sid,
+				Amount:               subsiteRebatesBySubsite[sid],
+				AccrueLedgerIDs:      subsiteAccrueIDsBySubsite[sid],
+				AccrueCapsByLedgerID: subsiteAccrueCapsBySubsite[sid],
+				PrelockedSCLRows:     prelockedSCLBySubsite[sid],
+				SCLRowsPreloaded:     true,
+			})
+			if sErr != nil {
+				return sErr
+			}
+			subsiteTotalReversed = subsiteTotalReversed.Add(subRes.TotalReversed).Truncate(8)
+			subsiteFrozenDeducted = subsiteFrozenDeducted.Add(subRes.FrozenDeducted).Truncate(8)
+			subsiteAvailDeducted = subsiteAvailDeducted.Add(subRes.AvailDeducted).Truncate(8)
+		}
+
+		// Step 8c (L6): Deduct users.balance only if legacy affiliate overflowed on a closed subsite.
+		balanceTake := decimal.Zero
+		var balanceAfter sql.NullFloat64
+		if rem.IsPositive() {
+			uRows, uErr := txClient.QueryContext(txCtx, `
+UPDATE users
+SET balance = balance - $1, updated_at = NOW()
+WHERE id = $2 AND deleted_at IS NULL
+RETURNING balance::double precision`,
+				rem.StringFixed(8), ownerUserID,
+			)
+			if uErr != nil {
+				return fmt.Errorf("deduct owner balance for offline rebate commission-drop reversal: %w", uErr)
+			}
+			if uRows.Next() {
+				var nextBal float64
+				if scanErr := uRows.Scan(&nextBal); scanErr != nil {
+					_ = uRows.Close()
+					return fmt.Errorf("scan owner balance after offline rebate commission-drop reversal: %w", scanErr)
+				}
+				balanceAfter = sql.NullFloat64{Float64: nextBal, Valid: true}
+				balanceTake = rem
+			} else {
+				rErr := uRows.Err()
+				_ = uRows.Close()
+				if rErr != nil {
+					return fmt.Errorf("deduct owner balance for offline rebate commission-drop reversal: %w", rErr)
+				}
+				return fmt.Errorf("deduct owner balance for offline rebate commission-drop reversal: owner %d not found", ownerUserID)
+			}
+			if rErr := uRows.Err(); rErr != nil {
+				_ = uRows.Close()
+				return fmt.Errorf("deduct owner balance for offline rebate commission-drop reversal: %w", rErr)
+			}
+			if closeErr := uRows.Close(); closeErr != nil {
+				return fmt.Errorf("close owner balance rows after offline rebate commission-drop reversal: %w", closeErr)
+			}
+		} else {
+			balRows, bErr := txClient.QueryContext(txCtx,
+				`SELECT balance::double precision FROM users WHERE id = $1 LIMIT 1`,
+				ownerUserID,
+			)
+			if bErr != nil {
+				return fmt.Errorf("query owner balance snapshot for commission-drop reversal: %w", bErr)
+			}
+			if balRows.Next() {
+				var curBal float64
+				if scanErr := balRows.Scan(&curBal); scanErr != nil {
+					_ = balRows.Close()
+					return fmt.Errorf("scan owner balance snapshot for commission-drop reversal: %w", scanErr)
+				}
+				balanceAfter = sql.NullFloat64{Float64: curBal, Valid: true}
+			}
+			if rErr := balRows.Err(); rErr != nil {
+				_ = balRows.Close()
+				return fmt.Errorf("query owner balance snapshot for commission-drop reversal: %w", rErr)
+			}
+			if closeErr := balRows.Close(); closeErr != nil {
+				return fmt.Errorf("close owner balance snapshot rows for commission-drop reversal: %w", closeErr)
+			}
+		}
+
+		totalReversed := frozenTake.Add(availTake).Add(balanceTake).Add(subsiteTotalReversed).Truncate(8)
+		if !totalReversed.IsPositive() {
+			return nil
+		}
+
+		nextAvail := ownerAvailDec.Sub(availTake).Truncate(8)
+		if nextAvail.IsNegative() {
+			nextAvail = decimal.Zero
+		}
+		nextFrozen := ownerFrozenDec.Sub(frozenTake).Truncate(8)
+		if nextFrozen.IsNegative() {
+			nextFrozen = decimal.Zero
+		}
+		nextHistory := ownerHistoryDec.Sub(totalReversed).Truncate(8)
+		if nextHistory.IsNegative() {
+			nextHistory = decimal.Zero
+		}
+
+		if _, err := txClient.ExecContext(txCtx, `
+UPDATE user_affiliates
+SET aff_quota = $2,
+    aff_frozen_quota = $3,
+    aff_history_quota = GREATEST(aff_history_quota - $4, 0),
+    updated_at = NOW()
+WHERE user_id = $1`,
+			ownerUserID,
+			nextAvail.StringFixed(8),
+			nextFrozen.StringFixed(8),
+			totalReversed.StringFixed(8),
+		); err != nil {
+			return fmt.Errorf("deduct owner affiliate quota on commission-drop reversal: %w", err)
+		}
+
+		// Step 9: Insert user_affiliate_ledger refund_reversal row(s) + subsite_commission_ledger rows.
+		var balanceAfterArg any
+		if balanceAfter.Valid {
+			balanceAfterArg = balanceAfter.Float64
+		}
+		remOverflow := affOverflowToSubsite
+		for _, gKey := range groupOrder {
+			gAmt := groupRebates[gKey]
+			if !gAmt.IsPositive() {
+				continue
+			}
+			type ledgerEmit struct {
+				amt             decimal.Decimal
+				walletTarget    string
+				walletSubsiteID int64
+			}
+			var emits []ledgerEmit
+			if gKey.walletTarget != service.AffiliateWalletTargetSubsite && remOverflow.IsPositive() && ownerActiveSubsiteID > 0 {
+				ov := decimal.Min(remOverflow, gAmt).Truncate(8)
+				affPart := gAmt.Sub(ov).Truncate(8)
+				remOverflow = remOverflow.Sub(ov).Truncate(8)
+				if affPart.IsPositive() {
+					emits = append(emits, ledgerEmit{amt: affPart, walletTarget: service.AffiliateWalletTargetAffiliate})
+				}
+				if ov.IsPositive() {
+					emits = append(emits, ledgerEmit{amt: ov, walletTarget: service.AffiliateWalletTargetSubsite, walletSubsiteID: ownerActiveSubsiteID})
+				}
+			} else {
+				emits = append(emits, ledgerEmit{amt: gAmt, walletTarget: gKey.walletTarget, walletSubsiteID: gKey.walletSubsiteID})
+			}
+
+			for _, em := range emits {
+				if em.walletTarget == service.AffiliateWalletTargetSubsite && em.walletSubsiteID > 0 {
+					var revLedgerID int64
+					rRows, rErr := txClient.QueryContext(txCtx, `
+INSERT INTO user_affiliate_ledger (
+    user_id,
+    action,
+    amount,
+    source_user_id,
+    source_order_id,
+    balance_after,
+    aff_quota_after,
+    aff_frozen_quota_after,
+    aff_history_quota_after,
+    subsite_id,
+    owner_commission_deducted,
+    owner_balance_deducted,
+    wallet_target,
+    wallet_subsite_id,
+    created_at,
+    updated_at
+)
+VALUES ($1, 'refund_reversal', $2, $3, NULL, $4, $5, $6, $7, $8, '0.00000000', '0.00000000', 'subsite', $9, NOW(), NOW())
+RETURNING id`,
+						ownerUserID,
+						em.amt.Neg().StringFixed(8),
+						gKey.targetUserID,
+						balanceAfterArg,
+						nextAvail.StringFixed(8),
+						nextFrozen.StringFixed(8),
+						nextHistory.StringFixed(8),
+						gKey.subsiteID,
+						em.walletSubsiteID,
+					)
+					if rErr != nil {
+						return fmt.Errorf("insert owner offline commission-drop affiliate reversal ledger (subsite wallet): %w", rErr)
+					}
+					if rRows.Next() {
+						_ = rRows.Scan(&revLedgerID)
+					}
+					if closeErr := rRows.Close(); closeErr != nil {
+						return fmt.Errorf("close owner offline commission-drop affiliate reversal ledger rows: %w", closeErr)
+					}
+					if err := insertSubsiteAffiliateReversalLedgerTx(
+						txCtx, txClient,
+						em.walletSubsiteID,
+						fmt.Sprintf("aff:rev:%d", revLedgerID),
+						gKey.targetUserID,
+						nil,
+						em.amt,
+						fmt.Sprintf("owner commission-drop offline invite rebate reversal (%s)", strings.TrimSpace(refID)),
+					); err != nil {
+						return err
+					}
+				} else {
+					if _, err := txClient.ExecContext(txCtx, `
+INSERT INTO user_affiliate_ledger (
+    user_id,
+    action,
+    amount,
+    source_user_id,
+    source_order_id,
+    balance_after,
+    aff_quota_after,
+    aff_frozen_quota_after,
+    aff_history_quota_after,
+    subsite_id,
+    owner_commission_deducted,
+    owner_balance_deducted,
+    created_at,
+    updated_at
+)
+VALUES ($1, 'refund_reversal', $2, $3, NULL, $4, $5, $6, $7, $8, '0.00000000', '0.00000000', NOW(), NOW())`,
+						ownerUserID,
+						em.amt.Neg().StringFixed(8),
+						gKey.targetUserID,
+						balanceAfterArg,
+						nextAvail.StringFixed(8),
+						nextFrozen.StringFixed(8),
+						nextHistory.StringFixed(8),
+						gKey.subsiteID,
+					); err != nil {
+						return fmt.Errorf("insert owner offline commission-drop affiliate reversal ledger: %w", err)
+					}
+				}
+			}
+		}
+
+		// Step 10: Persist idempotency & accounting audit row for subsite_comm_drop_revoke:<subsiteID>:<refID>.
+		// Always record reversed_principal when a reversal occurred so subsequent partial
+		// commission-drop reconciliations stay path-independent even if refID was empty.
+		totalFrozenReport := frozenTake.Add(subsiteFrozenDeducted).Truncate(8)
+		totalQuotaReport := availTake.Add(subsiteAvailDeducted).Truncate(8)
+		if totalQuotaReport.IsNegative() {
+			totalQuotaReport = decimal.Zero
+		}
+		auditOrderID := revokeRefID
+		if auditOrderID == "" && totalPrincipalReversed.IsPositive() {
+			auditOrderID = fmt.Sprintf("subsite_comm_drop_revoke:%d:anon:%d", subsiteID, time.Now().UTC().UnixNano())
+		}
+		if auditOrderID != "" {
+			revAuditJSON, _ := json.Marshal(map[string]any{
+				"subsite_id":         subsiteID,
+				"owner_user_id":      ownerUserID,
+				"ref_id":             strings.TrimSpace(refID),
+				"remaining_backing":  remainingBacking.StringFixed(8),
+				"excess_principal":   excessPrincipal.StringFixed(8),
+				"reversed_principal": totalPrincipalReversed.StringFixed(8),
+				"total_reversed":     totalReversed.StringFixed(8),
+				"frozen_deducted":    totalFrozenReport.StringFixed(8),
+				"quota_deducted":     totalQuotaReport.StringFixed(8),
+				"balance_deducted":   balanceTake.StringFixed(8),
+			})
+			insRows, insErr := txClient.QueryContext(txCtx, `
+INSERT INTO payment_audit_logs (order_id, action, detail, operator, created_at)
+VALUES ($1, $2, $3, 'system', NOW())
+ON CONFLICT (order_id, action) DO NOTHING
+RETURNING id`,
+				auditOrderID, service.SubsiteCommissionDropOwnerRebateAuditActionReversed, string(revAuditJSON),
+			)
+			if insErr != nil {
+				return fmt.Errorf("insert owner offline commission-drop idempotency audit: %w", insErr)
+			}
+			inserted := insRows.Next()
+			if rErr := insRows.Err(); rErr != nil {
+				_ = insRows.Close()
+				return fmt.Errorf("insert owner offline commission-drop idempotency audit: %w", rErr)
+			}
+			if closeErr := insRows.Close(); closeErr != nil {
+				return fmt.Errorf("close owner offline commission-drop idempotency rows: %w", closeErr)
+			}
+			if revokeRefID != "" && !inserted {
 				return errAdminBalanceRebateDuplicate
 			}
 		}

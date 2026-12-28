@@ -76,23 +76,59 @@ func TestIsDeepSeekModel(t *testing.T) {
 	}
 }
 
-// TestGetModelPricing_DeepseekFlashAliasKeeps303Rates 锁定价格回退后的别名语义：
-// deepseek-flash 保留为可用模型名，但仍沿用 303 的 Flash 三档价格。
-func TestGetModelPricing_DeepseekFlashAliasKeeps303Rates(t *testing.T) {
+// TestGetModelPricing_DeepseekFlashAliasMatchesOfficialRates 锁定 DeepSeek Flash USD
+// 官方低谷三档价格（$0.15 / $0.60 / $0.003 per MTok，Issue #1423），确保 deepseek-flash、
+// deepseek-v4-flash、deepseek-v4-flash-0731 与 deepseek-v4-flash-vision-exp 口径一致。
+func TestGetModelPricing_DeepseekFlashAliasMatchesOfficialRates(t *testing.T) {
 	bs := NewBillingService(&config.Config{}, &PricingService{})
 
-	alias, err := bs.GetModelPricing("deepseek-flash")
-	require.NoError(t, err)
-	legacy, err := bs.GetModelPricing("deepseek-v4-flash")
-	require.NoError(t, err)
-
-	for name, pricing := range map[string]*ModelPricing{
-		"deepseek-flash":    alias,
-		"deepseek-v4-flash": legacy,
+	for _, name := range []string{
+		"deepseek-flash",
+		"deepseek-v4-flash",
+		"deepseek-v4-flash-0731",
+		"deepseek-v4-flash-vision-exp",
 	} {
-		require.InDelta(t, 2.2e-7, pricing.InputPricePerToken, 1e-15, name)
-		require.InDelta(t, 6.6e-7, pricing.OutputPricePerToken, 1e-15, name)
-		require.InDelta(t, 7e-9, pricing.CacheReadPricePerToken, 1e-15, name)
+		pricing, err := bs.GetModelPricing(name)
+		require.NoError(t, err, name)
+		require.InDelta(t, 1.5e-7, pricing.InputPricePerToken, 1e-15, name)
+		require.InDelta(t, 6e-7, pricing.OutputPricePerToken, 1e-15, name)
+		require.InDelta(t, 3e-9, pricing.CacheReadPricePerToken, 1e-15, name)
+	}
+}
+
+// TestCalculateCostUnified_DeepseekFlashIssue1423ExactBillRegression verifies exact
+// off-peak ($0.15 / $0.60 / $0.003) and 2x peak ($0.30 / $1.20 / $0.006) USD billing
+// using the exact token counts reported in Issue #1423.
+func TestCalculateCostUnified_DeepseekFlashIssue1423ExactBillRegression(t *testing.T) {
+	bs := newTestBillingService()
+	resolver := NewModelPricingResolver(nil, bs)
+	tokens := UsageTokens{InputTokens: 193, OutputTokens: 384, CacheReadTokens: 201216}
+
+	// Off-peak: 193*0.15e-6 + 384*0.60e-6 + 201216*0.003e-6 = 0.000862998
+	wantOffPeak := 193*1.5e-7 + 384*6e-7 + 201216*3e-9
+	// Peak (2x): 193*0.30e-6 + 384*1.20e-6 + 201216*0.006e-6 = 0.001725996
+	wantPeak := wantOffPeak * 2
+
+	for _, model := range []string{"deepseek-flash", "deepseek-v4.1-flash-1214", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp"} {
+		t.Run(model, func(t *testing.T) {
+			offPeak, err := bs.CalculateCostUnified(CostInput{
+				Ctx: context.Background(), Model: model, Tokens: tokens,
+				RateMultiplier: 1.0, Resolver: resolver,
+				PricingAt: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC),
+			})
+			require.NoError(t, err)
+			require.InDelta(t, wantOffPeak, offPeak.TotalCost, 1e-12)
+			require.InDelta(t, 0.000862998, offPeak.TotalCost, 1e-12)
+
+			peak, err := bs.CalculateCostUnified(CostInput{
+				Ctx: context.Background(), Model: model, Tokens: tokens,
+				RateMultiplier: 1.0, Resolver: resolver,
+				PricingAt: time.Date(2026, 12, 24, 2, 0, 0, 0, time.UTC),
+			})
+			require.NoError(t, err)
+			require.InDelta(t, wantPeak, peak.TotalCost, 1e-12)
+			require.InDelta(t, 0.001725996, peak.TotalCost, 1e-12)
+		})
 	}
 }
 
@@ -105,8 +141,8 @@ func TestCalculateCostUnified_DeepseekDefaultCardPeakMultiplier(t *testing.T) {
 	resolver := NewModelPricingResolver(nil, bs)
 
 	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 1000}
-	// 低谷成本：1000*2.2e-7 + 500*6.6e-7 + 1000*7e-9 = 5.57e-4
-	offPeakTotal := 1000*2.2e-7 + 500*6.6e-7 + 1000*7e-9
+	// 低谷成本：1000*1.5e-7 + 500*6e-7 + 1000*3e-9 = 4.53e-4
+	offPeakTotal := 1000*1.5e-7 + 500*6e-7 + 1000*3e-9
 
 	offPeak, err := bs.CalculateCostUnified(CostInput{
 		Ctx: context.Background(), Model: "deepseek-v4-flash", Tokens: tokens,
@@ -154,7 +190,7 @@ func TestCalculateCostUnified_DeepseekVersionedNamePeakMultiplier(t *testing.T) 
 	resolver := NewModelPricingResolver(nil, bs)
 
 	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 1000}
-	offPeakTotal := 1000*2.2e-7 + 500*6.6e-7 + 1000*7e-9
+	offPeakTotal := 1000*1.5e-7 + 500*6e-7 + 1000*3e-9
 
 	offPeak, err := bs.CalculateCostUnified(CostInput{
 		Ctx: context.Background(), Model: "deepseek-v4-flash-0731", Tokens: tokens,
@@ -190,8 +226,8 @@ func TestCalculateCostUnified_DeepseekGroupPricingNotScaledByPeak(t *testing.T) 
 	require.Equal(t, PricingSourceGroup, resolved.Source)
 
 	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 1000}
-	// 分组自定义价：1000*1e-6 + 500*2e-6 + 1000*7e-9（缓存读沿用官方 flash 价）
-	groupTotal := 1000*1e-6 + 500*2e-6 + 1000*7e-9
+	// 分组自定义价：1000*1e-6 + 500*2e-6 + 1000*3e-9（缓存读沿用官方 flash 价）
+	groupTotal := 1000*1e-6 + 500*2e-6 + 1000*3e-9
 
 	for _, pricingAt := range []time.Time{
 		time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), // 低谷
@@ -270,12 +306,12 @@ func TestGetModelPricing_DeepseekForcesOfficialRatesOverJSON(t *testing.T) {
 		model                    string
 		input, output, cacheRead float64
 	}{
-		{"deepseek-v4-flash", 2.2e-7, 6.6e-7, 7e-9},
-		{"deepseek-v4-flash-vision-exp", 2.2e-7, 6.6e-7, 7e-9},
+		{"deepseek-v4-flash", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4-flash-vision-exp", 1.5e-7, 6e-7, 3e-9},
 		{"deepseek-v4-pro", 6.6e-7, 1.98e-6, 2.2e-8},
 		// 已停服的 chat/reasoner：即使 JSON 有旧条目也按 flash 价兜底。
-		{"deepseek-chat", 2.2e-7, 6.6e-7, 7e-9},
-		{"deepseek-reasoner", 2.2e-7, 6.6e-7, 7e-9},
+		{"deepseek-chat", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-reasoner", 1.5e-7, 6e-7, 3e-9},
 	}
 	for _, tt := range tests {
 		t.Run(tt.model, func(t *testing.T) {
@@ -294,7 +330,7 @@ func TestGetModelPricing_DeepseekForcesOfficialRatesOverJSON(t *testing.T) {
 		input, output, cacheRead float64
 	}{
 		{"deepseek-v4-pro-0813", 6.6e-7, 1.98e-6, 2.2e-8},
-		{"deepseek-v4-flash-0731", 2.2e-7, 6.6e-7, 7e-9},
+		{"deepseek-v4-flash-0731", 1.5e-7, 6e-7, 3e-9},
 	}
 	for _, tt := range versioned {
 		t.Run(tt.model, func(t *testing.T) {
@@ -309,7 +345,7 @@ func TestGetModelPricing_DeepseekForcesOfficialRatesOverJSON(t *testing.T) {
 
 func TestGetModelPricing_UnknownDeepseekMapsToFlash(t *testing.T) {
 	// JSON 含 $0 占位条目（如旧 deepseek-v3-2-251201）：未知 deepseek-* 不再
-	// fail-closed，统一按 flash 价兜底（2.2e-7/6.6e-7/7e-9），不得按 $0 计费。
+	// fail-closed，统一按 flash 价兜底（1.5e-7/6e-7/3e-9），不得按 $0 计费。
 	pricingSvc := &PricingService{pricingData: map[string]*LiteLLMModelPricing{
 		"deepseek-v3-2-251201": {InputCostPerToken: 0, OutputCostPerToken: 0},
 	}}
@@ -319,9 +355,9 @@ func TestGetModelPricing_UnknownDeepseekMapsToFlash(t *testing.T) {
 		t.Run(m, func(t *testing.T) {
 			pricing, err := bs.GetModelPricing(m)
 			require.NoError(t, err)
-			require.InDelta(t, 2.2e-7, pricing.InputPricePerToken, 1e-15)
-			require.InDelta(t, 6.6e-7, pricing.OutputPricePerToken, 1e-15)
-			require.InDelta(t, 7e-9, pricing.CacheReadPricePerToken, 1e-15)
+			require.InDelta(t, 1.5e-7, pricing.InputPricePerToken, 1e-15)
+			require.InDelta(t, 6e-7, pricing.OutputPricePerToken, 1e-15)
+			require.InDelta(t, 3e-9, pricing.CacheReadPricePerToken, 1e-15)
 		})
 	}
 }
@@ -349,8 +385,15 @@ func TestDeepseekPricingFileMatchesOfficialRates(t *testing.T) {
 		model                    string
 		input, output, cacheRead float64
 	}{
-		{"deepseek-v4-flash", 2.2e-7, 6.6e-7, 7e-9},
-		{"deepseek-v4-flash-vision-exp", 2e-6, 8e-6, 4e-8},
+		{"deepseek-v4-flash", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4-flash-0731", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4-flash-vision-exp", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-flash", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-0910", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-expires-on-0910", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-1017", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-1214", 1.5e-7, 6e-7, 3e-9},
 		{"deepseek-v4-pro", 6.6e-7, 1.98e-6, 2.2e-8},
 	}
 	for _, tt := range tests {
@@ -360,6 +403,7 @@ func TestDeepseekPricingFileMatchesOfficialRates(t *testing.T) {
 			require.InDelta(t, tt.input, entry.InputCostPerToken, 1e-15)
 			require.InDelta(t, tt.output, entry.OutputCostPerToken, 1e-15)
 			require.InDelta(t, tt.cacheRead, entry.CacheReadInputTokenCost, 1e-15)
+			require.Zero(t, entry.CacheCreationInputTokenCost, "model %s must not carry stale cache_creation_input_token_cost", tt.model)
 		})
 	}
 

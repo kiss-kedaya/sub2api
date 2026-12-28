@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	_ "modernc.org/sqlite"
 	"testing"
@@ -411,6 +412,40 @@ func TestRevokeProvisionalDepositCreditSubsiteCommissionCaptureAndMainSiteIsolat
 		var revAudits int
 		require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM payment_audit_logs WHERE action = 'SUBSITE_COMMISSION_REVERSED'`).Scan(&revAudits))
 		require.Equal(t, 1, revAudits)
+	})
+
+	t.Run("records SUBSITE_COMMISSION_REVERSED and SUBSITE_COMMISSION_REVERSAL_FAILED when reconciliation fails after reversal commits", func(t *testing.T) {
+		env := newProvisionalRevokeEnv(t, 20, 10)
+		_, err := env.db.Exec(`UPDATE payment_orders SET subsite_id = $1 WHERE id = $2`, subID, env.orderID)
+		require.NoError(t, err)
+
+		subRepo := &mainHostCompatSubsiteRepo{
+			wlSubsiteRepoStub: &wlSubsiteRepoStub{
+				m3StubSubsiteRepo: &m3StubSubsiteRepo{
+					subsites: map[int64]*Subsite{
+						subID: {ID: subID, OwnerUserID: 900, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid},
+					},
+					userSubsite:  map[int64]*int64{},
+					earnedSpread: decimal.NewFromInt(10),
+				},
+			},
+		}
+		affRepo := &optionAAffiliateRepoStub{
+			paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+			commDropErr:                         errors.New("reconcile transient error"),
+		}
+		affSvc := NewAffiliateService(affRepo, nil, nil, nil)
+		env.service.SetSubsiteService(NewSubsiteService(subRepo, &config.Config{}, nil, nil, nil, affSvc))
+
+		res, err := env.revoke()
+		require.NoError(t, err)
+		require.True(t, res.Revoked)
+
+		var revAudits, failAudits int
+		require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM payment_audit_logs WHERE action = 'SUBSITE_COMMISSION_REVERSED'`).Scan(&revAudits))
+		require.NoError(t, env.db.QueryRow(`SELECT COUNT(*) FROM payment_audit_logs WHERE action = 'SUBSITE_COMMISSION_REVERSAL_FAILED'`).Scan(&failAudits))
+		require.Equal(t, 1, revAudits, "committed commission reversal MUST be audited even when reconciliation returns an error")
+		require.Equal(t, 1, failAudits, "reconciliation error MUST also be audited separately")
 	})
 
 	t.Run("main-site order (order.SubsiteID == NULL) never claws back migrated user's subsite", func(t *testing.T) {

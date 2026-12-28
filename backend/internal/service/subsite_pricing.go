@@ -2129,8 +2129,44 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 			totalReversed = totalReversed.Add(teamReversed)
 		}
 	}
+	shouldReconcile := totalReversed.IsPositive()
+	if !shouldReconcile {
+		found, checkErr := s.hasPersistedRefundCommissionReversal(ctx, *subsiteID, refID)
+		if checkErr != nil {
+			val, _ := totalReversed.Float64()
+			return val, checkErr
+		}
+		shouldReconcile = found
+	}
+	if shouldReconcile {
+		if reconcileErr := s.reconcileOwnerCommissionDropOfflineRebate(ctx, *subsiteID, refID); reconcileErr != nil {
+			val, _ := totalReversed.Float64()
+			return val, reconcileErr
+		}
+	}
 	val, _ := totalReversed.Float64()
 	return val, nil
+}
+
+type subsiteRefundReversalCheckRepository interface {
+	HasRefundCommissionReversal(ctx context.Context, subsiteID int64, refID string) (bool, error)
+}
+
+func (s *SubsiteService) hasPersistedRefundCommissionReversal(ctx context.Context, subsiteID int64, refID string) (bool, error) {
+	if s == nil || s.repo == nil || subsiteID <= 0 || strings.TrimSpace(refID) == "" {
+		return false, nil
+	}
+	checkRepo, ok := s.repo.(subsiteRefundReversalCheckRepository)
+	if !ok {
+		return false, nil
+	}
+	found, err := checkRepo.HasRefundCommissionReversal(ctx, subsiteID, refID)
+	if err != nil {
+		slog.Warn("check persisted refund commission reversal failed",
+			"subsite_id", subsiteID, "ref_id", refID, "error", err)
+		return false, err
+	}
+	return found, nil
 }
 
 type subsiteCumulativeReversalRepository interface {
@@ -2227,10 +2263,63 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 				totalReversed = totalReversed.Add(teamReversed)
 			}
 		}
+		shouldReconcile := totalReversed.IsPositive()
+		if !shouldReconcile {
+			found, checkErr := s.hasPersistedRefundCommissionReversal(ctx, *subsiteID, refID)
+			if checkErr != nil {
+				val, _ := totalReversed.Float64()
+				return val, checkErr
+			}
+			shouldReconcile = found
+		}
+		if shouldReconcile {
+			if reconcileErr := s.reconcileOwnerCommissionDropOfflineRebate(ctx, *subsiteID, refID); reconcileErr != nil {
+				val, _ := totalReversed.Float64()
+				return val, reconcileErr
+			}
+		}
 		val, _ := totalReversed.Float64()
 		return val, nil
 	}
 	return s.ReverseCommissionForRefundOrder(ctx, userID, orderSubsiteID, orderID, remainingRatio, refundAmount, orderCreatedAt, refID, note)
+}
+
+func (s *SubsiteService) reconcileOwnerCommissionDropOfflineRebate(ctx context.Context, subsiteID int64, refID string) error {
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return nil
+	}
+	affSvc := s.AffiliateService()
+	if affSvc == nil {
+		return nil
+	}
+	moneyCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+
+	sub, err := s.repo.GetSubsiteByID(moneyCtx, subsiteID)
+	if err != nil {
+		if errors.Is(err, ErrSubsiteNotFound) {
+			return nil
+		}
+		slog.Warn("load subsite owner for commission-drop offline rebate reconciliation failed",
+			"subsite_id", subsiteID, "ref_id", refID, "error", err)
+		return err
+	}
+	if sub == nil || sub.OwnerUserID <= 0 {
+		return nil
+	}
+	detail, err := affSvc.ReconcileSubsiteOwnerOfflineRebateForCommissionDrop(moneyCtx, subsiteID, sub.OwnerUserID, refID)
+	if err != nil {
+		slog.Warn("reconcile subsite owner commission-drop offline rebate failed",
+			"subsite_id", subsiteID, "owner_user_id", sub.OwnerUserID, "ref_id", refID, "error", err)
+		return err
+	}
+	if detail.TotalReversed > 0 {
+		slog.Info("reconciled subsite owner commission-drop offline rebate",
+			"subsite_id", subsiteID, "owner_user_id", sub.OwnerUserID, "ref_id", refID,
+			"excess_principal", detail.ExcessPrincipal, "reversed_principal", detail.ReversedPrincipal,
+			"total_reversed", detail.TotalReversed)
+	}
+	return nil
 }
 
 // GetSubsiteForUserProfile returns the cached subsite metadata (active, suspended, or closed)

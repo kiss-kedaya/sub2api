@@ -2963,7 +2963,11 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 		defer releaseFence()
 	}
 
-	refID := fmt.Sprintf("subsite-xfer:%d:%d:%s", subsite.ID, targetUserID, subsiteRandomHex(8))
+	refPrefix := "subsite-xfer"
+	if fundingSource == "commission" {
+		refPrefix = "subsite-xfer-comm"
+	}
+	refID := fmt.Sprintf("%s:%d:%d:%s", refPrefix, subsite.ID, targetUserID, subsiteRandomHex(8))
 	limitDec := decimal.NewFromFloat(subsite.DailyTransferLimit).Truncate(8)
 	if err := repo.TransferFromOwnerToSubUserAtomic(ctx, SubsiteOwnerTransferInput{
 		SubsiteID:          subsite.ID,
@@ -2984,8 +2988,8 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 	if fundingSource == "balance" {
 		syncCommittedLiveBalanceAdjustment(s.billingCache, subsite.OwnerUserID, refID+":debit", -amtFloat)
 		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
-		s.tryAccrueSubsiteOwnerOfflineRebateForTransfer(ctx, subsite, targetUserID, amtDec, fundingSource, refID)
 	}
+	s.tryAccrueSubsiteOwnerOfflineRebateForTransfer(ctx, subsite, targetUserID, amtDec, fundingSource, refID)
 
 	res := &SubsiteBalanceTransferResult{
 		TransferID: time.Now().UTC().UnixNano() / int64(time.Millisecond),

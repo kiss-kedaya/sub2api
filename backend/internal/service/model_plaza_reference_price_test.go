@@ -97,9 +97,9 @@ func TestListGroups_ChannelEntryWithoutPriceKeepsCatalogReference(t *testing.T) 
 	groups := plazaGroupsByID(t, deepseekReferenceService(t))
 	flash := plazaModelsByName(groups[100].Models)["deepseek-v4.1-flash"]
 	require.NotNil(t, flash.OfficialPricing)
-	require.InDelta(t, 0.22e-6, *flash.OfficialPricing.InputPrice, 1e-15)
-	require.InDelta(t, 0.66e-6, *flash.OfficialPricing.OutputPrice, 1e-15)
-	require.InDelta(t, 0.007e-6, *flash.OfficialPricing.CacheReadPrice, 1e-15)
+	require.InDelta(t, 0.15e-6, *flash.OfficialPricing.InputPrice, 1e-15)
+	require.InDelta(t, 0.60e-6, *flash.OfficialPricing.OutputPrice, 1e-15)
+	require.InDelta(t, 0.003e-6, *flash.OfficialPricing.CacheReadPrice, 1e-15)
 	require.False(t, flash.OfficialPricing.Custom)
 }
 

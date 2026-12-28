@@ -461,6 +461,13 @@ func (s *PaymentService) reverseSubsiteCommissionForProvisionalRevoke(
 	reversed, err := s.subsiteService.ReverseCommissionForRefundOrder(
 		revCtx, userID, orderSubsiteID, orderID, 1.0, amount, orderCreatedAt, refID, "crypto provisional deposit revoked",
 	)
+	if reversed > 0 {
+		s.writeAuditLog(revCtx, orderID, "SUBSITE_COMMISSION_REVERSED", "system", map[string]any{
+			"source": "crypto_provisional_revoke",
+			"amount": reversed,
+			"ratio":  1.0,
+		})
+	}
 	if err != nil {
 		slog.Warn("[cryptopay] provisional revocation: subsite commission reversal failed",
 			"order_id", orderID, "chain", chain, "tx", txHash, "log_index", logIndex, "error", err)
@@ -470,12 +477,5 @@ func (s *PaymentService) reverseSubsiteCommissionForProvisionalRevoke(
 			"ratio":  1.0,
 		})
 		return
-	}
-	if reversed > 0 {
-		s.writeAuditLog(revCtx, orderID, "SUBSITE_COMMISSION_REVERSED", "system", map[string]any{
-			"source": "crypto_provisional_revoke",
-			"amount": reversed,
-			"ratio":  1.0,
-		})
 	}
 }
