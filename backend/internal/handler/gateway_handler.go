@@ -529,6 +529,18 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	c.Request = c.Request.WithContext(hookCtx)
 	defer releaseHook.Clear(c)
 
+	if h.rejectGatewayCyberSessionBlocked(c, apiKey, body, cyberBlockFormatAnthropic) {
+		return
+	}
+
+	var precomputedAuditPrompt string
+	if h.contentModerationService != nil && len(body) > 0 && h.contentModerationService.ShouldExtractCyberPolicyLastUserTurn(c.Request.Context(), apiKey.GroupID, reqModel) {
+		precomputedAuditPrompt = service.ExtractPostModerationAuditText(
+			service.InferContentModerationProtocol(GetInboundEndpoint(c), body),
+			body,
+		)
+	}
+
 	if platform == service.PlatformGemini {
 		fs := NewFillFailoverStateForBodySize(h.maxAccountSwitchesGemini, hasBoundSession, requestBodyLen)
 		fs.SetBoundAccountID(sessionBoundAccountID)
@@ -791,6 +803,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if result != nil && result.FirstTokenMs != nil {
 				service.SetOpsLatencyMs(c, service.OpsTimeToFirstTokenMsKey, int64(*result.FirstTokenMs))
 			}
+			if service.GetOpsCyberPolicy(c) != nil {
+				h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, body, precomputedAuditPrompt, service.QuotaPlatform(c.Request.Context(), apiKey), pricingAt, clientRequestedUsageFields(c, channelMapping, reqModel, ""))
+			} else if service.GetOpsOpenAISafety(c) != nil {
+				if isUpstreamFailoverError(err) {
+					service.ClearOpsOpenAISafety(c)
+				} else {
+					h.recordGatewayOpenAISafetyIfMarked(c, apiKey, account, reqModel, body, precomputedAuditPrompt)
+				}
+			}
 			submitGeminiUsage := func(partial *service.ForwardResult) {
 				if partial == nil {
 					return
@@ -816,6 +837,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 				sessionID := service.ExtractClientSessionID(c)
+				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, partial.UpstreamModel).Detached()
 				// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 				partial.DetachRequestStrings()
@@ -838,6 +860,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						SessionID:          sessionID,
 						RequestPayloadHash: requestPayloadHash,
 						ForceCacheBilling:  forceCacheBilling,
+						CyberBlocked:       cyberBlocked,
 						APIKeyService:      h.apiKeyService,
 						ChannelUsageFields: channelUsageFields,
 					}); recordErr != nil {
@@ -1334,6 +1357,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if accountReleaseFunc != nil {
 				accountReleaseFunc()
 			}
+			if service.GetOpsCyberPolicy(c) != nil {
+				h.recordGatewayCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil && result == nil, attemptBody, precomputedAuditPrompt, service.QuotaPlatform(c.Request.Context(), currentAPIKey), pricingAt, clientRequestedUsageFields(c, channelMapping, reqModel, ""))
+			} else if service.GetOpsOpenAISafety(c) != nil {
+				if isUpstreamFailoverError(err) {
+					service.ClearOpsOpenAISafety(c)
+				} else {
+					h.recordGatewayOpenAISafetyIfMarked(c, currentAPIKey, account, reqModel, attemptBody, precomputedAuditPrompt)
+				}
+			}
 			forwardDurationMs := time.Since(forwardStart).Milliseconds()
 			upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 			responseLatencyMs := forwardDurationMs
@@ -1384,6 +1416,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				sessionID := service.ExtractClientSessionID(c)
+				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				// worker 在请求结束后才跑：闭包里不能再带着 gin.Context（它连着整份请求体）。
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel).Detached()
 				// result 里的模型名等字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
@@ -1407,6 +1440,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 						SessionID:          sessionID,
 						RequestPayloadHash: requestPayloadHash,
 						ForceCacheBilling:  forceCacheBilling,
+						CyberBlocked:       cyberBlocked,
 						APIKeyService:      h.apiKeyService,
 						ChannelUsageFields: channelUsageFields,
 					}); err != nil {

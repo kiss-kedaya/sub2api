@@ -76,7 +76,7 @@ func MapUserErrorCategory(phase, errType string) string {
 			return "quota"
 		case "invalid_request_error":
 			return "invalid_request"
-		case "cyber_policy":
+		case "cyber_policy", ContentModerationActionClaudeSafeguard:
 			return "cyber"
 		}
 	}
@@ -105,7 +105,7 @@ func CategoryToFilter(category string) (phases []string, errorTypes []string) {
 	case "model_not_found":
 		return nil, []string{"model_not_found"}
 	case "cyber":
-		return []string{"request"}, []string{"cyber_policy"}
+		return []string{"request"}, []string{"cyber_policy", ContentModerationActionClaudeSafeguard}
 	default:
 		return nil, nil
 	}

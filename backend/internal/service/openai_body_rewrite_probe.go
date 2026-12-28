@@ -87,6 +87,170 @@ func responsesBodyMayRewrite(body []byte, scope responsesRewriteScope) bool {
 	return false
 }
 
+// responsesBodyMayHaveDuplicateCallIDs reports whether
+// apicompat.RenameDuplicateResponsesCallIDs could rewrite body. A false answer
+// proves no tracked call_id repeats in either the call or output slot across
+// input[], leaving body byte-for-byte unchanged with zero heap allocations on
+// typical requests.
+func responsesBodyMayHaveDuplicateCallIDs(body []byte) bool {
+	if len(body) == 0 {
+		return false
+	}
+	var input string
+	var hasInput, dup bool
+	if !jsonForEachMember(jsonView(body), func(key, val string) bool {
+		if key == "input" {
+			dup, hasInput, input = dup || hasInput, true, val
+		}
+		return !dup
+	}) || dup {
+		return true
+	}
+	if !hasInput || input[0] != '[' {
+		return false
+	}
+	var st duplicateCallIDProbe
+	return st.items(input, 0)
+}
+
+type seenCallIDEntry struct {
+	id    string
+	slots uint8
+}
+
+// duplicateCallIDProbe tracks seen (call_id, slot) pairs using a stack-allocated
+// open-addressing table so realistic requests with <=384 unique call IDs incur
+// zero heap allocations, spilling to a map only for very large sessions.
+type duplicateCallIDProbe struct {
+	table [512]seenCallIDEntry
+	used  int
+	spill map[string]uint8
+}
+
+func (p *duplicateCallIDProbe) mark(id string, slot uint8) (duplicate bool) {
+	if p.spill != nil {
+		if p.spill[id]&slot != 0 {
+			return true
+		}
+		p.spill[id] |= slot
+		return false
+	}
+	const mask = len(p.table) - 1
+	h := fnv1aString(id)
+	idx := int(h) & mask
+	for {
+		e := &p.table[idx]
+		if e.slots == 0 {
+			if p.used >= 384 {
+				p.spill = make(map[string]uint8, p.used*2)
+				for i := range p.table {
+					if p.table[i].slots != 0 {
+						p.spill[p.table[i].id] = p.table[i].slots
+					}
+				}
+				p.spill[id] = slot
+				return false
+			}
+			e.id = id
+			e.slots = slot
+			p.used++
+			return false
+		}
+		if e.id == id {
+			if e.slots&slot != 0 {
+				return true
+			}
+			e.slots |= slot
+			return false
+		}
+		idx = (idx + 1) & mask
+	}
+}
+
+func fnv1aString(s string) uint64 {
+	var h uint64 = 14695981039346656037
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= 1099511628211
+	}
+	return h
+}
+
+func (p *duplicateCallIDProbe) items(arr string, depth int) (mayChange bool) {
+	if depth > jsonProbeMaxDepth {
+		return true
+	}
+	ok := jsonForEachElement(arr, func(elem string) bool {
+		switch elem[0] {
+		case '[':
+			if p.items(elem, depth+1) {
+				mayChange = true
+			}
+		case '{':
+			if p.item(elem, depth) {
+				mayChange = true
+			}
+		}
+		return !mayChange
+	})
+	return mayChange || !ok
+}
+
+func (p *duplicateCallIDProbe) item(obj string, depth int) bool {
+	var typ, callID, id, content string
+	var seenType, seenCall, seenID, seenContent, bad bool
+	ok := jsonForEachMember(obj, func(key, val string) bool {
+		var plain bool
+		switch key {
+		case "type":
+			bad = bad || seenType
+			seenType = true
+			typ, plain = jsonPlainString(val)
+			bad = bad || !plain
+		case "call_id":
+			bad = bad || seenCall
+			seenCall = true
+			callID, plain = jsonPlainString(val)
+			bad = bad || !plain
+		case "id":
+			bad = bad || seenID
+			seenID = true
+			id, plain = jsonPlainString(val)
+			bad = bad || !plain
+		case "content":
+			bad = bad || seenContent
+			seenContent = true
+			content = val
+		}
+		return !bad
+	})
+	if !ok || bad {
+		return true
+	}
+	kind := strings.TrimSpace(typ)
+	if kind != "" && kind != "message" && kind != "reasoning" {
+		tracked := strings.TrimSpace(callID)
+		if tracked == "" {
+			if itemID := strings.TrimSpace(id); strings.HasPrefix(itemID, "call_") {
+				tracked = itemID
+			}
+		}
+		if tracked != "" {
+			slot := uint8(1)
+			if strings.Contains(kind, "output") {
+				slot = 2
+			}
+			if p.mark(tracked, slot) {
+				return true
+			}
+		}
+	}
+	if seenContent && content[0] == '[' {
+		return p.items(content, depth+1)
+	}
+	return false
+}
+
 // responsesBodyMayHaveToolOutputMedia reports whether
 // apicompat.LiftResponsesToolOutputMedia could rewrite body. A false answer
 // proves the full decode+lift pass would leave body byte-for-byte unchanged,

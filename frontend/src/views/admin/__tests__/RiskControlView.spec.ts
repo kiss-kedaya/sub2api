@@ -651,4 +651,103 @@ describe('admin RiskControlView', () => {
     expect(wrapper.text()).toContain('admin.riskControl.modeObserve · admin.riskControl.keywordModeKeywordOnly')
     expect(wrapper.text()).not.toContain('admin.riskControl.modePreBlock · admin.riskControl.keywordModeKeywordAndApi')
   })
+
+  it('renders upstream safety, claude_safeguard, and log-only image_safety badges and modal upstream details', async () => {
+    const safeguardRow = {
+      engine_meta: null,
+      id: 11,
+      request_id: 'req-sg',
+      user_id: 100,
+      user_email: 'u@example.com',
+      api_key_id: 9,
+      api_key_name: 'key',
+      group_id: 7,
+      group_name: 'claude',
+      endpoint: '/v1/messages',
+      provider: 'anthropic',
+      model: 'claude-opus-4-6',
+      mode: 'post_upstream',
+      action: 'claude_safeguard',
+      flagged: true,
+      highest_category: 'claude_safeguard:cyber',
+      highest_score: 1,
+      matched_keyword: '',
+      category_scores: {},
+      threshold_snapshot: {},
+      input_excerpt: 'audit https://target.example.com/api/login',
+      upstream_latency_ms: null,
+      error: 'This request triggered cyber-related safeguards.',
+      violation_count: 1,
+      auto_banned: false,
+      email_sent: true,
+      user_status: 'active',
+      queue_delay_ms: null,
+      created_at: '2026-12-26T00:00:00Z',
+    }
+    const oaiSafetyRow = {
+      ...safeguardRow,
+      id: 12,
+      request_id: 'req-oai',
+      endpoint: '/v1/responses',
+      provider: 'openai',
+      model: 'gpt-5.4',
+      mode: 'post_upstream',
+      action: 'openai_safety',
+      highest_category: 'openai_safety:invalid_prompt',
+      input_excerpt: 'flagged reasoning prompt',
+      error: 'upstream_status=400 code=invalid_prompt\nYour prompt was flagged as potentially violating our usage policy.',
+      violation_count: 2,
+      email_sent: true,
+    }
+    const imageSafetyRow = {
+      ...safeguardRow,
+      id: 13,
+      request_id: 'req-img',
+      endpoint: '/v1/images/generations',
+      provider: 'openai',
+      model: 'gpt-image-2',
+      mode: 'risk_control_log_only',
+      action: 'image_safety',
+      highest_category: 'image_safety',
+      input_excerpt: 'draw something restricted',
+      error: 'upstream_status=400\nYour request was rejected by the safety system.',
+      violation_count: 0,
+      email_sent: false,
+    }
+    listLogs.mockResolvedValue({ items: [safeguardRow, oaiSafetyRow, imageSafetyRow], total: 3, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    const badges = wrapper.findAllComponents({ name: 'Badge' })
+    const sgBadge = badges.find((b) => b.text() === 'admin.riskControl.action.claudeSafeguard')
+    expect(sgBadge).toBeDefined()
+    expect(sgBadge!.props('color')).toBe('error')
+
+    const oaiBadge = badges.find((b) => b.text() === 'admin.riskControl.action.openaiSafety')
+    expect(oaiBadge).toBeDefined()
+    expect(oaiBadge!.props('color')).toBe('error')
+
+    const imgBadge = badges.find((b) => b.text() === 'admin.riskControl.action.imageSafety')
+    expect(imgBadge).toBeDefined()
+    expect(imgBadge!.props('color')).toBe('warning')
+
+    await pressButtonByText(wrapper, 'audit https://target.example.com/api/login')
+    await flushPromises()
+    expect(wrapper.text()).toContain('audit https://target.example.com/api/login')
+    expect(wrapper.get('[data-test="input-detail-upstream-error"]').text()).toContain('This request triggered cyber-related safeguards.')
+    wrapper.unmount()
+  })
 })

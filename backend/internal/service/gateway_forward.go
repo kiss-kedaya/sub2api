@@ -808,7 +808,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
 		if s.shouldRetryUpstreamErrorForResponse(account, resp) {
-			if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+			if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 				logger.LegacyPrintf("service.gateway", "[Forward] Upstream error (retry exhausted, failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 					account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
 
@@ -845,7 +845,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			return s.handleRetryExhaustedError(ctx, resp, c, account)
 		}
 
-		if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+		if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 			kind := "failover"
 			if resp.StatusCode == http.StatusBadRequest {
 				kind = "failover_on_400"
@@ -938,6 +938,33 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			if errors.As(err, &sseErr) {
 				// 上游 HTTP 200 + SSE 流体内出现 event:error 帧。
 				body := []byte(sseErr.RawData)
+				var partialUsage *ClaudeUsage
+				if streamResult != nil {
+					partialUsage = streamResult.usage
+				}
+				if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, body, partialUsage) {
+					mark := GetOpsCyberPolicy(c)
+					msg := ""
+					if mark != nil {
+						msg = mark.Message
+					}
+					if msg == "" {
+						msg = "Request blocked by upstream safeguards"
+					}
+					setOpsUpstreamError(c, http.StatusBadRequest, msg, truncateString(sseErr.RawData, 2048))
+					MarkResponseCommitted(c)
+					c.JSON(http.StatusBadRequest, gin.H{
+						"type": "error",
+						"error": gin.H{
+							"type":    "invalid_request_error",
+							"message": ClientUpstreamErrorMessageForContext(c, msg),
+						},
+					})
+					if partial := partialStreamUsageResultForAccount(c, resp, account, streamResult, originalModel, mappedModel, startTime, err); partial != nil {
+						return partial, fmt.Errorf("claude safeguard: %s", msg)
+					}
+					return nil, fmt.Errorf("claude safeguard: %s", msg)
+				}
 				// 流内错误的语义由 payload 决定，与是否已经出字无关。
 				semanticStatus, errorType, _ := anthropicStreamErrorSemantics(sseErr.RawData)
 				if c.Writer.Size() == writerSizeBeforeStream && errorType == "overloaded_error" {
@@ -997,6 +1024,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			return nil, err
 		}
 		usage = streamResult.usage
+		if usage != nil {
+			UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+		}
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
 		incompleteStream = streamResult.incompleteStream

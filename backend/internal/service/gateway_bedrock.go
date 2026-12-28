@@ -493,6 +493,7 @@ func (s *GatewayService) handleBedrockNonStreamingResponse(
 	observer.ObserveAnthropic(body)
 
 	usage := parseClaudeUsageFromResponseBody(body)
+	MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), body, usage)
 	nonBillable := anthropicNonStreamingUpstreamError(body)
 
 	c.Header("Content-Type", "application/json")

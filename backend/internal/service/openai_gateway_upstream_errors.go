@@ -570,6 +570,12 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(account *Acc
 	if hit, _, _ := detectOpenAICyberPolicy(upstreamBody); hit {
 		return false
 	}
+	if isClaudeSafeguardForAccount(account, statusCode, upstreamBody) {
+		return false
+	}
+	if isOpenAIUpstreamSafetyRefusal(statusCode, upstreamBody) {
+		return false
+	}
 	if isOpenAIContextWindowError(upstreamMsg, upstreamBody) {
 		return false
 	}
@@ -1497,6 +1503,15 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 	if account != nil && IsGrokModerationRefusalResponse(account.Platform, resp.StatusCode, body) {
 		clientMsg := grokContentPolicyClientMessage(body)
+		MarkOpsOpenAISafety(c, OpenAISafetyMark{
+			UpstreamStatus:    resp.StatusCode,
+			ErrorType:         "invalid_request_error",
+			Code:              "content_policy_violation",
+			Category:          ContentModerationActionOpenAISafety + ":content_policy",
+			Message:           clientMsg,
+			Body:              truncateString(string(body), 4096),
+			UpstreamRequestID: resp.Header.Get("x-request-id"),
+		})
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
 		MarkResponseCommitted(c)
 		if isOpenAISSEStreamCommitted(c) {
@@ -1538,6 +1553,17 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 				})
 			})
 		}
+	}
+
+	var markModels []string
+	markModels = append(markModels, requestedModel...)
+	if bodyModel, _, _ := extractOpenAIRequestMetaFromBody(requestBody); strings.TrimSpace(bodyModel) != "" {
+		markModels = append(markModels, strings.TrimSpace(bodyModel))
+	}
+	safeguardHit := MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, body, nil, markModels...)
+	openAISafetyHit := false
+	if !safeguardHit {
+		openAISafetyHit = MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 	}
 
 	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
@@ -1658,7 +1684,7 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 	}
 	clientFailure := (isOpenAIDeterministicClientFailure(resp.StatusCode, upstreamMsg, body) || invalidEncrypted) && !isOpenAIStrongSessionRequiredError(body)
 	shouldDisable := false
-	if !clientFailure {
+	if !clientFailure && !safeguardHit && !openAISafetyHit {
 		shouldDisable = s.handleOpenAIAccountUpstreamError(ctx, account, resp.StatusCode, resp.Header, body, reqModel)
 	}
 	kind := "http_error"
@@ -1732,6 +1758,18 @@ func (s *OpenAIGatewayService) handleErrorResponse(
 		if invalidEncrypted {
 			return nil, fmt.Errorf("%w: upstream error: %d message=%s", ErrOpenAIInvalidEncryptedContent, resp.StatusCode, upstreamMsg)
 		}
+		if upstreamMsg == "" {
+			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
+		}
+		return nil, fmt.Errorf("upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
+	}
+
+	if safeguardHit {
+		clientStatus := http.StatusBadRequest
+		if resp.StatusCode == http.StatusForbidden {
+			clientStatus = http.StatusForbidden
+		}
+		writeOpenAIUpstreamClientError(c, clientStatus, body, clientUpstreamMsg)
 		if upstreamMsg == "" {
 			return nil, fmt.Errorf("upstream error: %d", resp.StatusCode)
 		}
@@ -1815,6 +1853,15 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	}
 	if account != nil && IsGrokModerationRefusalResponse(account.Platform, resp.StatusCode, body) {
 		clientMsg := grokContentPolicyClientMessage(body)
+		MarkOpsOpenAISafety(c, OpenAISafetyMark{
+			UpstreamStatus:    resp.StatusCode,
+			ErrorType:         "invalid_request_error",
+			Code:              "content_policy_violation",
+			Category:          ContentModerationActionOpenAISafety + ":content_policy",
+			Message:           clientMsg,
+			Body:              truncateString(string(body), 4096),
+			UpstreamRequestID: resp.Header.Get("x-request-id"),
+		})
 		setOpsUpstreamError(c, resp.StatusCode, clientMsg, truncateString(string(body), 2048))
 		MarkResponseCommitted(c)
 		contentType := strings.TrimSpace(resp.Header.Get("Content-Type"))
@@ -1838,6 +1885,12 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 				writeError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
 			})
 		}
+	}
+
+	safeguardHit := MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, body, nil, requestedModel...)
+	openAISafetyHit := false
+	if !safeguardHit {
+		openAISafetyHit = MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, body, resp.Header.Get("x-request-id"))
 	}
 
 	rawUpstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
@@ -1903,9 +1956,16 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	if len(requestedModel) > 0 {
 		modelForCooldown = requestedModel[0]
 	}
-	shouldDisable := s.handleOpenAIAccountUpstreamError(
-		c.Request.Context(), account, resp.StatusCode, resp.Header, body, modelForCooldown,
-	)
+	shouldDisable := false
+	if !safeguardHit && !openAISafetyHit {
+		reqCtx := context.Background()
+		if c != nil && c.Request != nil {
+			reqCtx = c.Request.Context()
+		}
+		shouldDisable = s.handleOpenAIAccountUpstreamError(
+			reqCtx, account, resp.StatusCode, resp.Header, body, modelForCooldown,
+		)
+	}
 	kind := "http_error"
 	if shouldDisable {
 		kind = "failover"
@@ -1939,25 +1999,33 @@ func (s *OpenAIGatewayService) handleCompatErrorResponse(
 	MarkResponseCommitted(c)
 
 	// Map status code to error type and write response
+	clientStatus := resp.StatusCode
 	errType := "api_error"
-	switch {
-	case resp.StatusCode == 400:
+	if safeguardHit && isBedrockContentFilterError(resp.StatusCode, body) {
+		clientStatus = http.StatusBadRequest
 		errType = "invalid_request_error"
-		if !IsUpstreamFinancialError(resp.StatusCode, body) {
-			MarkOpsRequestScopedError(c, errType)
+	} else {
+		switch {
+		case clientStatus == 400:
+			errType = "invalid_request_error"
+			if !IsUpstreamFinancialError(resp.StatusCode, body) {
+				MarkOpsRequestScopedError(c, errType)
+			}
+		case clientStatus == http.StatusForbidden && safeguardHit:
+			errType = "invalid_request_error"
+		case clientStatus == 404:
+			errType = "not_found_error"
+		case clientStatus == 429:
+			errType = "rate_limit_error"
+		case clientStatus >= 500:
+			errType = "api_error"
 		}
-	case resp.StatusCode == 404:
-		errType = "not_found_error"
-	case resp.StatusCode == 429:
-		errType = "rate_limit_error"
-	case resp.StatusCode >= 500:
-		errType = "api_error"
 	}
 
 	clientUpstreamMsg := upstreamMsg
 	if !ContextShouldRedactUpstreamErrors(c) {
 		clientUpstreamMsg = sanitizeClientUpstreamErrorMessageForContext(c, rawUpstreamMsg)
 	}
-	writeError(c, resp.StatusCode, errType, clientUpstreamMsg)
+	writeError(c, clientStatus, errType, clientUpstreamMsg)
 	return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 }

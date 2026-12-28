@@ -600,6 +600,20 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 		spec.writeErr(c, http.StatusForbidden, "invalid_request_error", service.GrokModerationRefusalMessage())
 		return
 	}
+	cyberFormat := cyberBlockFormatChat
+	if spec.parseProtocol == "responses" {
+		cyberFormat = cyberBlockFormatResponses
+	}
+	if h.rejectGatewayCyberSessionBlocked(c, apiKey, body, cyberFormat) {
+		return
+	}
+	var precomputedAuditPrompt string
+	if h.contentModerationService != nil && len(body) > 0 && h.contentModerationService.ShouldExtractCyberPolicyLastUserTurn(c.Request.Context(), apiKey.GroupID, reqModel) {
+		precomputedAuditPrompt = service.ExtractPostModerationAuditText(
+			service.InferContentModerationProtocol(GetInboundEndpoint(c), body),
+			body,
+		)
+	}
 
 	// Account selection + failover loop
 	maxSwitches := h.maxAccountSwitches
@@ -809,6 +823,15 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
 		}
+		if service.GetOpsCyberPolicy(c) != nil {
+			h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, body, precomputedAuditPrompt, service.QuotaPlatform(c.Request.Context(), apiKey), pricingAt, clientRequestedUsageFields(c, channelMapping, reqModel, ""))
+		} else if service.GetOpsOpenAISafety(c) != nil {
+			if isUpstreamFailoverError(err) {
+				service.ClearOpsOpenAISafety(c)
+			} else {
+				h.recordGatewayOpenAISafetyIfMarked(c, apiKey, account, reqModel, body, precomputedAuditPrompt)
+			}
+		}
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs
@@ -834,6 +857,7 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 			upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
+			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, partial.UpstreamModel).Detached()
 			// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 			partial.DetachRequestStrings()
@@ -854,6 +878,7 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 					UserAgent:          userAgent,
 					IPAddress:          clientIP,
 					RequestPayloadHash: requestPayloadHash,
+					CyberBlocked:       cyberBlocked,
 					APIKeyService:      h.apiKeyService,
 					SessionID:          sessionID,
 					ChannelUsageFields: channelUsageFields,

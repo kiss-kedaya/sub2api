@@ -115,8 +115,13 @@ func (s *OpenAIGatewayService) forwardViaNativeAnthropicCommon(
 		if clientErr := openAIClientErr(clientCtx); clientErr != nil {
 			return nil, clientErr
 		}
-		if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel); foErr != nil {
-			return nil, foErr
+		safeguardHit := MarkClaudeSafeguardErrorForAccount(c, account, resp.StatusCode, respBody, nil, originalModel, billingModel, upstreamModel)
+		openAISafetyHit := false
+		if !safeguardHit {
+			if foErr := s.failoverOpenAIUpstreamHTTPError(ctx, c, account, resp, respBody, upstreamMsg, upstreamModel, billingModel); foErr != nil {
+				return nil, foErr
+			}
+			openAISafetyHit = MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 		}
 		if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
 			defer GuardUpstreamFinancialError(c, resp.StatusCode, respBody)()
@@ -135,7 +140,16 @@ func (s *OpenAIGatewayService) forwardViaNativeAnthropicCommon(
 				spec.writeError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
 			})
 		}
-		spec.writeError(c, mapUpstreamStatusCode(resp.StatusCode), "server_error", upstreamMsg)
+		statusCode := mapUpstreamStatusCode(resp.StatusCode)
+		if safeguardHit && isBedrockContentFilterError(resp.StatusCode, respBody) {
+			statusCode = http.StatusBadRequest
+		}
+		errType := "server_error"
+		if (statusCode == http.StatusBadRequest || (safeguardHit && statusCode == http.StatusForbidden)) &&
+			(safeguardHit || openAISafetyHit || GetOpsCyberPolicy(c) != nil || GetOpsOpenAISafety(c) != nil) {
+			errType = "invalid_request_error"
+		}
+		spec.writeError(c, statusCode, errType, upstreamMsg)
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
@@ -304,6 +318,19 @@ func (s *OpenAIGatewayService) handleNativeAnthropicBufferedCommon(
 		}
 		observedBytes := tally.AddData(payload)
 		outcome.observe(&event, eventType, payloadBytes)
+		if event.Type == "error" || eventType == "error" {
+			if !MarkClaudeSafeguardErrorForAccount(c, spec.account, http.StatusOK, payloadBytes, &usage, spec.originalModel, spec.billingModel, spec.upstreamModel) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payloadBytes, requestID)
+			}
+		} else {
+			platform := ""
+			if spec.account != nil {
+				platform = spec.account.Platform
+			}
+			if MarkNativeAnthropicRefusalOrSafety(c, platform, payloadBytes, &usage, spec.originalModel, spec.billingModel, spec.upstreamModel) {
+				UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+			}
+		}
 		if event.Type == "message_stop" {
 			sawMessageStop = true
 		}
@@ -686,6 +713,19 @@ func (s *OpenAIGatewayService) handleNativeAnthropicStreamingCommon(
 		}
 
 		observedBytes := tally.AddData(payload)
+		if event.Type == "error" || eventType == "error" {
+			if !MarkClaudeSafeguardErrorForAccount(c, spec.account, http.StatusOK, payloadBytes, &usage, spec.originalModel, spec.billingModel, spec.upstreamModel) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payloadBytes, requestID)
+			}
+		} else {
+			platform := ""
+			if spec.account != nil {
+				platform = spec.account.Platform
+			}
+			if MarkNativeAnthropicRefusalOrSafety(c, platform, payloadBytes, &usage, spec.originalModel, spec.billingModel, spec.upstreamModel) {
+				UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
+			}
+		}
 		if spec.onRawEvent != nil {
 			spec.onRawEvent(&event, payloadBytes)
 		}

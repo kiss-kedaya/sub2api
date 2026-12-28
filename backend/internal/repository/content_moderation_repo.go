@@ -199,7 +199,7 @@ func (r *contentModerationRepository) CountFlaggedByUserSince(ctx context.Contex
 	if userID <= 0 {
 		return 0, nil
 	}
-	// SQL 中的 'cyber_policy' 字面量须与 service.ContentModerationActionCyberPolicy 保持一致。
+	// SQL 中的上游拒绝 action 字面量须与 service.ContentModerationAction* 保持一致。
 	// 'observe', 'cyber_log_only', 'risk_control_log_only' are log-only modes:
 	// these events remain audit evidence but never accumulate into auto-ban counts.
 	var count int
@@ -214,10 +214,11 @@ FROM content_moderation_logs
 WHERE user_id = $1
   AND flagged = TRUE
   AND action <> 'hash_block'
+  AND action <> 'image_safety'
   AND mode <> 'observe'
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
-  AND ($3::bool IS FALSE OR action <> 'cyber_policy')
+  AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard', 'openai_safety'))
   AND created_at >= $2
   AND created_at > COALESCE((SELECT at FROM last_auto_ban), '-infinity'::timestamptz)
 `, userID, since, excludeCyberPolicy).Scan(&count)
@@ -284,7 +285,9 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 	case "pass", "allow":
 		where = append(where, "l.flagged = FALSE AND l.error = ''")
 	case "error":
-		where = append(where, "l.error <> ''")
+		// Post-upstream safety/cyber/safeguard hits keep the upstream rejection in
+		// error; they are flagged hits, not moderation engine failures.
+		where = append(where, "l.error <> '' AND l.action NOT IN ('image_safety', 'openai_safety', 'cyber_policy', 'claude_safeguard')")
 	}
 	if filter.GroupID != nil {
 		add("l.group_id = $%d", *filter.GroupID)

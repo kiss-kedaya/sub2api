@@ -113,6 +113,15 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	if len(extraBillingModels) > 0 && strings.TrimSpace(extraBillingModels[0]) != "" {
 		billingModel = strings.TrimSpace(extraBillingModels[0])
 	}
+	if hit, _, _ := detectOpenAICyberPolicy(respBody); hit {
+		return nil
+	}
+	if isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, billingModel, upstreamModel) {
+		return nil
+	}
+	if isOpenAIUpstreamSafetyRefusal(resp.StatusCode, respBody) {
+		return nil
+	}
 	if isDeepSeekSafetyInputBlocked400(account, billingModel, upstreamModel, resp.StatusCode, respBody) {
 		return nil
 	}
@@ -409,6 +418,7 @@ func (s *OpenAIGatewayService) scanCCStreamWithAccount(
 		if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 			observer.ObserveOpenAI([]byte(payload), "")
 		}
+		MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
 
 		root := gjson.Parse(payload)
 		chunkHasFinish := false
@@ -649,6 +659,7 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	if observer := upstreamResponseModelObserverFromContext(c); observer != nil {
 		observer.ObserveOpenAI(respBody, "")
 	}
+	MarkOpenAIUpstreamSafetyEvent(c, resp.StatusCode, respBody, resp.Header.Get("x-request-id"))
 
 	usage := OpenAIUsage{}
 	if parsed, ok := extractOpenAIChatUsageFromJSONBytes(InjectChatCompletionCacheCreation(respBody, resp.Header)); ok {

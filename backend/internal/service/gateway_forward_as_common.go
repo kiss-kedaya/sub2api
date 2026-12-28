@@ -167,7 +167,9 @@ func (s *GatewayService) forwardAnthropicBridgeRequest(
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 
-		if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+		safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
+
+		if !safeguardHit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 			appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 				ProxyID:            opsUpstreamProxyID(account),
 				ProxyName:          opsUpstreamProxyName(account),
@@ -300,8 +302,11 @@ func (s *GatewayService) handleAnthropicBridgeBufferedResponse(
 			}
 			continue
 		}
-		if event.Type == "error" {
+		if event.Type == "error" || eventType == "error" {
 			sawError = true
+			MarkClaudeSafeguardError(c, claudeAccountPlatform(spec.estimate.account), http.StatusOK, []byte(payload), &usage)
+		} else {
+			MarkClaudeRefusalPayload(c, claudeAccountPlatform(spec.estimate.account), []byte(payload), &usage)
 		}
 		progress.observeEvent(&event)
 		if event.Type == "message_stop" {
@@ -671,6 +676,13 @@ func (s *GatewayService) handleAnthropicBridgeStreamingResponse(
 			continue
 		}
 
+		if event.Type == "error" || eventType == "error" {
+			sawError = true
+			MarkClaudeSafeguardError(c, claudeAccountPlatform(spec.estimate.account), http.StatusOK, []byte(payload), &usage)
+		} else {
+			MarkClaudeRefusalPayload(c, claudeAccountPlatform(spec.estimate.account), []byte(payload), &usage)
+		}
+
 		if processEvent(&event) {
 			if balanceAbortErr != nil {
 				if !sawStop {
@@ -707,6 +719,7 @@ func (s *GatewayService) handleAnthropicBridgeStreamingResponse(
 	}
 
 	spec.finalize(c, directOutcome, isDisconnected, markClientGone)
+	UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 
 	if sawStop && !sawError && !clientDisconnected {
 		s.rateLimitService.observeModelTransientSuccess(context.Background(), c, spec.estimate.account, spec.mappedModel)

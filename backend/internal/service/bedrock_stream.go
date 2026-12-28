@@ -201,6 +201,7 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				if !clientDisconnected {
 					flusher.Flush()
 				}
+				UpdateOpsCyberPolicyUsage(c, usage.InputTokens+usage.CacheCreationInputTokens+usage.CacheReadInputTokens, usage.OutputTokens)
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected || clientWatch.isGone()}, nil
 			}
 			if ev.err != nil {
@@ -235,6 +236,23 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 					}
 					setOpsUpstreamError(c, status, rawMsg, "")
 					MarkOpsStreamFailure(c, errType, streamEx.exceptionType, rawMsg, status)
+					lowerStreamEx := strings.ToLower(rawMsg + " " + string(streamEx.payload))
+					if strings.Contains(lowerStreamEx, bedrockContentFilterMarker) ||
+						strings.Contains(lowerStreamEx, "guardrail intervened") ||
+						strings.Contains(lowerStreamEx, "blocked by guardrail") {
+						errText := sanitizeUpstreamErrorMessage(rawMsg)
+						MarkOpsCyberPolicy(c, CyberPolicyMark{
+							Code:           ContentModerationActionClaudeSafeguard,
+							Action:         ContentModerationActionClaudeSafeguard,
+							Category:       ContentModerationActionClaudeSafeguard + ":content_filter",
+							Provider:       claudeAccountPlatform(account),
+							Message:        errText,
+							Body:           truncateString(errText, 4096),
+							UpstreamStatus: http.StatusBadRequest,
+							UpstreamInTok:  usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens,
+							UpstreamOutTok: usage.OutputTokens,
+						})
+					}
 					clientErrType, clientErrMsg := sanitizeClientUpstreamErrorTypeAndMessageForContext(c, status, errType, rawMsg)
 					responseWritten := false
 					if !clientDisconnected {
@@ -276,6 +294,23 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 				// 而非客户端断开，剥离 context.Canceled 链并交由下方 bedrock stream read error 处理
 				// （clientDisconnect=false）。
 				readErr := normalizeNonClientCancelError(ev.err)
+				lowerStreamErr := strings.ToLower(readErr.Error())
+				if strings.Contains(lowerStreamErr, bedrockContentFilterMarker) ||
+					strings.Contains(lowerStreamErr, "guardrail intervened") ||
+					strings.Contains(lowerStreamErr, "blocked by guardrail") {
+					errText := sanitizeUpstreamErrorMessage(readErr.Error())
+					MarkOpsCyberPolicy(c, CyberPolicyMark{
+						Code:           ContentModerationActionClaudeSafeguard,
+						Action:         ContentModerationActionClaudeSafeguard,
+						Category:       ContentModerationActionClaudeSafeguard + ":content_filter",
+						Provider:       claudeAccountPlatform(account),
+						Message:        errText,
+						Body:           truncateString(errText, 4096),
+						UpstreamStatus: http.StatusBadRequest,
+						UpstreamInTok:  usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens,
+						UpstreamOutTok: usage.OutputTokens,
+					})
+				}
 				return &streamingResult{usage: usage, firstTokenMs: firstTokenMs}, fmt.Errorf("bedrock stream read error: %w", readErr)
 			}
 
@@ -306,6 +341,11 @@ func (s *GatewayService) handleBedrockStreamingResponse(
 
 			// 确定 SSE event type
 			eventType := gjson.GetBytes(sseData, "type").String()
+			if strings.EqualFold(strings.TrimSpace(eventType), "error") {
+				MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, sseData, usage)
+			} else {
+				MarkClaudeRefusalPayload(c, claudeAccountPlatform(account), sseData, usage)
+			}
 			if eventType == "message_stop" {
 				sawTerminal = true
 			}

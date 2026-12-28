@@ -1,6 +1,9 @@
 package apicompat
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // DedupeResponsesCallIDs drops repeated tool-call ids as one surviving pair.
 //
@@ -22,6 +25,187 @@ func DedupeResponsesCallIDs(input any) (any, bool) {
 // output_item.added and on argument deltas.
 func DedupeResponsesCallIDsKeepItemIDs(input any) (any, bool) {
 	return dedupeResponsesCallIDs(input, false)
+}
+
+// RenameDuplicateResponsesCallIDs deterministically renames repeated tool-call
+// IDs (2nd, 3rd, ... occurrences) and their paired outputs by appending a
+// collision-free suffix (_dup2, _dup3, ...), preserving the 1st occurrence and
+// every item intact without dropping history.
+//
+// When no duplicate call_id exists, it returns (input, false) untouched so
+// callers keep byte-identical payloads and prompt KV cache prefixes.
+func RenameDuplicateResponsesCallIDs(input any) (any, bool) {
+	items, ok := input.([]any)
+	if !ok || len(items) == 0 {
+		return input, false
+	}
+	var hits []trackedCall
+	var seq int
+	collectTrackedCalls(items, true, &hits, &seq)
+	if len(hits) <= 1 {
+		return input, false
+	}
+	renames := planCallRenames(hits)
+	if len(renames) == 0 {
+		return input, false
+	}
+	var walkSeq int
+	out, changed := applyTrackedCallRenames(items, renames, &walkSeq)
+	if !changed {
+		return input, false
+	}
+	return out, true
+}
+
+type callRenameTarget struct {
+	origID string
+	newID  string
+}
+
+type callIDOccurrenceGroup struct {
+	calls   []trackedCall
+	outputs []trackedCall
+}
+
+func planCallRenames(hits []trackedCall) map[int]callRenameTarget {
+	groups := make(map[string]*callIDOccurrenceGroup, len(hits))
+	order := make([]string, 0, len(hits))
+	hasDup := false
+	for _, hit := range hits {
+		g := groups[hit.callID]
+		if g == nil {
+			g = &callIDOccurrenceGroup{}
+			groups[hit.callID] = g
+			order = append(order, hit.callID)
+		}
+		if hit.slot == "output" {
+			g.outputs = append(g.outputs, hit)
+			if len(g.outputs) > 1 {
+				hasDup = true
+			}
+		} else {
+			g.calls = append(g.calls, hit)
+			if len(g.calls) > 1 {
+				hasDup = true
+			}
+		}
+	}
+	if !hasDup {
+		return nil
+	}
+
+	usedIDs := make(map[string]struct{}, len(hits)*2)
+	for _, hit := range hits {
+		usedIDs[hit.callID] = struct{}{}
+		if itemID := strings.TrimSpace(stringValue(hit.item["id"])); itemID != "" {
+			usedIDs[itemID] = struct{}{}
+		}
+	}
+
+	renames := make(map[int]callRenameTarget)
+	for _, origID := range order {
+		g := groups[origID]
+		maxOcc := len(g.calls)
+		if len(g.outputs) > maxOcc {
+			maxOcc = len(g.outputs)
+		}
+		if maxOcc <= 1 {
+			continue
+		}
+		suffix := 2
+		for occ := 1; occ < maxOcc; occ++ {
+			var candidate string
+			for {
+				candidate = origID + "_dup" + strconv.Itoa(suffix)
+				suffix++
+				if _, exists := usedIDs[candidate]; !exists {
+					usedIDs[candidate] = struct{}{}
+					break
+				}
+			}
+			target := callRenameTarget{origID: origID, newID: candidate}
+			if occ < len(g.calls) {
+				renames[g.calls[occ].seq] = target
+			}
+			if occ < len(g.outputs) {
+				renames[g.outputs[occ].seq] = target
+			}
+		}
+	}
+	return renames
+}
+
+func applyTrackedCallRenames(items []any, renames map[int]callRenameTarget, seq *int) ([]any, bool) {
+	changed := false
+	var out []any
+	ensureOut := func(idx int) {
+		if out != nil {
+			return
+		}
+		out = make([]any, len(items))
+		copy(out, items[:idx])
+	}
+	for i, raw := range items {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			if child, ok := raw.([]any); ok {
+				next, did := applyTrackedCallRenames(child, renames, seq)
+				if did {
+					ensureOut(i)
+					out[i] = next
+					changed = true
+					continue
+				}
+			}
+			if out != nil {
+				out[i] = raw
+			}
+			continue
+		}
+
+		itemSeq := 0
+		if _, _, tracked := responsesCallIDSlot(item); tracked {
+			*seq++
+			itemSeq = *seq
+		}
+		plan, renameItem := renames[itemSeq]
+
+		var nextContent []any
+		contentChanged := false
+		if content, ok := item["content"].([]any); ok {
+			nextContent, contentChanged = applyTrackedCallRenames(content, renames, seq)
+		}
+
+		if !renameItem && !contentChanged {
+			if out != nil {
+				out[i] = raw
+			}
+			continue
+		}
+
+		cloned := make(map[string]any, len(item))
+		for k, v := range item {
+			cloned[k] = v
+		}
+		if renameItem {
+			if strings.TrimSpace(stringValue(cloned["call_id"])) != "" {
+				cloned["call_id"] = plan.newID
+			}
+			if strings.TrimSpace(stringValue(cloned["id"])) == plan.origID {
+				cloned["id"] = plan.newID
+			}
+		}
+		if contentChanged {
+			cloned["content"] = nextContent
+		}
+		ensureOut(i)
+		out[i] = cloned
+		changed = true
+	}
+	if !changed {
+		return items, false
+	}
+	return out, true
 }
 
 func dedupeResponsesCallIDs(input any, rewriteIDs bool) (any, bool) {
