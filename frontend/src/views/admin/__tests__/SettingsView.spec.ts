@@ -3910,4 +3910,43 @@ describe("admin SettingsView Anthropic thinking rewrite toggle", () => {
     expect(wrapper.find('[data-testid="settings-unsaved-bar"]').exists()).toBe(false);
     wrapper.unmount();
   });
+
+  it("allows saving default_concurrency=0 as unlimited and rejects negative values", async () => {
+    const initialSettings = {
+      ...baseSettingsResponse,
+      default_concurrency: 5,
+    };
+    getSettings.mockResolvedValueOnce(initialSettings);
+    updateSettings.mockImplementationOnce(async (payload) => ({
+      ...initialSettings,
+      ...payload,
+    }));
+
+    const wrapper = mountView();
+    await flushPromises();
+
+    // Verify input accepts 0 as minimum.
+    const input = wrapper.find('[data-testid="settings-default-concurrency"]');
+    if (input.exists()) {
+      expect(input.attributes("min")).toBe("0");
+      expect(input.attributes("placeholder")).toBe("0");
+    }
+
+    // Negative values are rejected client-side without issuing PUT.
+    formOf(wrapper).default_concurrency = -1;
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    // Explicit 0 is accepted, sent as { default_concurrency: 0 }, and preserved in form state.
+    formOf(wrapper).default_concurrency = 0;
+    await flushPromises();
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    expect(updateSettings).toHaveBeenCalledTimes(1);
+    expect(settingsPayload()).toEqual({ default_concurrency: 0 });
+    expect(formOf(wrapper).default_concurrency).toBe(0);
+    wrapper.unmount();
+  });
 });

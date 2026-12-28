@@ -1271,7 +1271,7 @@ func (s *AuthService) resolveSignupGrantPlan(ctx context.Context, signupSource s
 	plan := signupGrantPlan{}
 	if s != nil && s.cfg != nil {
 		plan.Balance = s.cfg.Default.UserBalance
-		plan.Concurrency = s.cfg.Default.UserConcurrency
+		plan.Concurrency = NormalizeUserConcurrency(s.cfg.Default.UserConcurrency)
 	}
 	if s == nil || s.settingService == nil {
 		return plan

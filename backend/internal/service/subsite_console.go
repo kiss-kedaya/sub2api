@@ -2346,7 +2346,7 @@ func (s *SubsiteConsoleService) CreateOwnerUser(ctx context.Context, subsite *Su
 	concurrency := 5
 	rpmLimit := 0
 	if s.settingService != nil {
-		if c := s.settingService.GetDefaultConcurrency(ctx); c > 0 {
+		if c := s.settingService.GetDefaultConcurrency(ctx); c >= 0 {
 			concurrency = c
 		}
 		if r := s.settingService.GetDefaultUserRPMLimit(ctx); r > 0 {

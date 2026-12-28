@@ -303,3 +303,32 @@ func TestSubsiteConsoleService_CreateOwnerUser_RejectsBlacklistDuplicatesRaceAnd
 
 	require.Empty(t, userRepo.created)
 }
+
+func TestSubsiteConsoleService_CreateOwnerUser_HonorsZeroDefaultConcurrency(t *testing.T) {
+	ctx := context.Background()
+	subRepo := &createOwnerUserTestSubsiteRepo{}
+	userRepo := newCreateOwnerUserTestUserRepo()
+	cfg := &config.Config{
+		Default: config.DefaultConfig{
+			UserBalance:     100,
+			UserConcurrency: 6,
+		},
+	}
+	settingSvc := NewSettingService(&createOwnerUserTestSettingRepo{
+		values: map[string]string{
+			SettingKeyDefaultConcurrency: "0",
+		},
+	}, cfg)
+
+	subSvc := NewSubsiteService(subRepo, cfg, settingSvc, nil, nil, nil)
+	consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, nil, nil, nil, nil, nil, nil, nil, settingSvc)
+	subsite := &Subsite{ID: 42, OwnerUserID: 901, Status: SubsiteStatusActive}
+
+	_, err := consoleSvc.CreateOwnerUser(ctx, subsite, CreateSubsiteUserInput{
+		Email:    "unlimited-subsite@example.com",
+		Password: "VerySecretPassword!9",
+	})
+	require.NoError(t, err)
+	require.Len(t, userRepo.created, 1)
+	require.Equal(t, 0, userRepo.created[0].Concurrency)
+}
