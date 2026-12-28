@@ -120,7 +120,7 @@ export function normalizeSubsiteGroupToGroup(
     video_price_1080p: raw.video_price_1080p ?? null,
     video_model_prices: raw.video_model_prices ?? undefined,
     web_search_price_per_call: null,
-    search_price_per_1k: null,
+    search_price_per_1k: raw.search_price_per_1k ?? null,
     grok_moderation_refusal_price: null,
     audio_realtime_price_per_min: null,
     audio_tts_price_per_million_chars: null,

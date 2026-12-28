@@ -1249,7 +1249,15 @@ describe('local custom usage fixtures', () => {
       platform: 'anthropic',
       rate_multiplier: 1,
       self_operated_funding_mode: 'bonus_only',
-    }) as { id: number }
+      search_price_per_1k: 7.5,
+    }) as { id: number; search_price_per_1k?: number | null }
+    expect(createdGrp.search_price_per_1k).toBe(7.5)
+    expect(api.handle('PUT', `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}`, query(), {
+      search_price_per_1k: 0,
+    })).toMatchObject({ search_price_per_1k: 0 })
+    expect(api.handle('PUT', `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}`, query(), {
+      search_price_per_1k: null,
+    })).toMatchObject({ search_price_per_1k: null })
     expect(api.handle('PUT', `/api/v1/subsite-admin/self-operated/groups/${createdGrp.id}/accounts`, query(), {
       account_ids: [createdAcc.id],
     })).toMatchObject({ group_id: createdGrp.id, account_ids: [createdAcc.id] })

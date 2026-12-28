@@ -1990,6 +1990,7 @@ export interface SubsiteSelfOperatedGroup {
   video_price_720p?: number | null
   video_price_1080p?: number | null
   video_model_prices?: Record<string, Record<string, number>> | null
+  search_price_per_1k?: number | null
   supported_model_scopes?: string[] | null
   subsite_id?: number | null
   is_self_operated?: boolean
@@ -2036,6 +2037,7 @@ export interface CreateSubsiteSelfOperatedGroupRequest {
   video_price_720p?: number | null
   video_price_1080p?: number | null
   video_model_prices?: Record<string, Record<string, number>> | null
+  search_price_per_1k?: number | null
   supported_model_scopes?: string[] | null
   sort_order?: number
   account_ids?: number[]
@@ -2068,6 +2070,7 @@ export interface UpdateSubsiteSelfOperatedGroupRequest {
   video_price_720p?: number | null
   video_price_1080p?: number | null
   video_model_prices?: Record<string, Record<string, number>> | null
+  search_price_per_1k?: number | null
   supported_model_scopes?: string[] | null
   sort_order?: number
 }
