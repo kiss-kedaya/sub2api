@@ -386,7 +386,14 @@ func TestDeepseekPricingFileMatchesOfficialRates(t *testing.T) {
 		input, output, cacheRead float64
 	}{
 		{"deepseek-v4-flash", 1.5e-7, 6e-7, 3e-9},
-		{"deepseek-v4-flash-vision-exp", 2e-6, 8e-6, 4e-8},
+		{"deepseek-v4-flash-0731", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4-flash-vision-exp", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-flash", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-0910", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-expires-on-0910", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-1017", 1.5e-7, 6e-7, 3e-9},
+		{"deepseek-v4.1-flash-1214", 1.5e-7, 6e-7, 3e-9},
 		{"deepseek-v4-pro", 6.6e-7, 1.98e-6, 2.2e-8},
 	}
 	for _, tt := range tests {
@@ -396,6 +403,7 @@ func TestDeepseekPricingFileMatchesOfficialRates(t *testing.T) {
 			require.InDelta(t, tt.input, entry.InputCostPerToken, 1e-15)
 			require.InDelta(t, tt.output, entry.OutputCostPerToken, 1e-15)
 			require.InDelta(t, tt.cacheRead, entry.CacheReadInputTokenCost, 1e-15)
+			require.Zero(t, entry.CacheCreationInputTokenCost, "model %s must not carry stale cache_creation_input_token_cost", tt.model)
 		})
 	}
 

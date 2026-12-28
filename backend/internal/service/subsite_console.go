@@ -2963,7 +2963,11 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 		defer releaseFence()
 	}
 
-	refID := fmt.Sprintf("subsite-xfer:%d:%d:%s", subsite.ID, targetUserID, subsiteRandomHex(8))
+	refPrefix := "subsite-xfer"
+	if fundingSource == "commission" {
+		refPrefix = "subsite-xfer-comm"
+	}
+	refID := fmt.Sprintf("%s:%d:%d:%s", refPrefix, subsite.ID, targetUserID, subsiteRandomHex(8))
 	limitDec := decimal.NewFromFloat(subsite.DailyTransferLimit).Truncate(8)
 	if err := repo.TransferFromOwnerToSubUserAtomic(ctx, SubsiteOwnerTransferInput{
 		SubsiteID:          subsite.ID,

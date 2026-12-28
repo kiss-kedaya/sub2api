@@ -92,3 +92,54 @@ func TestPricingCatalogAliasDeepSeekPolicy(t *testing.T) {
 		require.Equal(t, cost("deepseek-v4-pro"), cost("deepseek-pro-latest"))
 	}
 }
+
+func TestPricingCatalogAlias_Anthropic1hDerivationAndExplicitOverride(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pricing.OverrideFile = filepath.Join(t.TempDir(), "override.json")
+	require.NoError(t, os.WriteFile(cfg.Pricing.OverrideFile, []byte(`{
+		"claude-sonnet-4-5":{"cache_creation_input_token_cost_above_1hr":null}
+	}`), 0o600))
+	svc := NewPricingService(cfg, nil)
+	data, _, err := svc.buildPricingData([]byte(`{
+		"claude-sonnet-4-5":{"input_cost_per_token":0.000003,"output_cost_per_token":0.000015,"cache_creation_input_token_cost":0.00000375},
+		"sonnet-no-1h-alias":{"alias_of":"claude-sonnet-4-5"},
+		"claude-opus-4-6":{"input_cost_per_token":0.000005,"output_cost_per_token":0.000025,"cache_creation_input_token_cost":0.00000625},
+		"custom-opus-alias":{"alias_of":"claude-opus-4-6"}
+	}`))
+	require.NoError(t, err)
+
+	// Target explicitly nulled 1h cache write in override -> alias MUST respect target's override (no 2x resurrection).
+	require.Contains(t, data, "sonnet-no-1h-alias")
+	require.Zero(t, data["sonnet-no-1h-alias"].CacheCreationInputTokenCostAbove1hr)
+
+	// Alias whose own name lacks "claude" and has empty litellm_provider inherits Anthropic family via aliasTarget -> derives 2x 1h rate.
+	require.Contains(t, data, "custom-opus-alias")
+	require.InDelta(t, 1e-5, data["custom-opus-alias"].CacheCreationInputTokenCostAbove1hr, 1e-15)
+}
+
+func TestPricingCatalogAlias_CycleWithLocalOverrideDoesNotSelfLoopOrCopySibling(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Pricing.OverrideFile = filepath.Join(t.TempDir(), "override.json")
+	require.NoError(t, os.WriteFile(cfg.Pricing.OverrideFile, []byte(`{
+		"cycle-a":{"input_cost_per_token":0.000004,"output_cost_per_token":0.000012},
+		"self-loop":{"input_cost_per_token":0.000002}
+	}`), 0o600))
+	svc := NewPricingService(cfg, nil)
+	data, _, err := svc.buildPricingData([]byte(`{
+		"cycle-a":{"alias_of":"cycle-b"},
+		"cycle-b":{"alias_of":"cycle-a"},
+		"self-loop":{"alias_of":"self-loop"}
+	}`))
+	require.NoError(t, err)
+
+	// Local override on cycle-a applies only to cycle-a without setting self-loop aliasTarget or copying into cycle-b.
+	require.Contains(t, data, "cycle-a")
+	require.Equal(t, 4e-6, data["cycle-a"].InputCostPerToken)
+	require.Empty(t, data["cycle-a"].aliasTarget)
+	require.NotContains(t, data, "cycle-b")
+
+	// Self-loop override applies locally without recording targets["self-loop"]="self-loop".
+	require.Contains(t, data, "self-loop")
+	require.Equal(t, 2e-6, data["self-loop"].InputCostPerToken)
+	require.Empty(t, data["self-loop"].aliasTarget)
+}

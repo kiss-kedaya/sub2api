@@ -768,11 +768,13 @@ func (s *PricingService) deriveMissingAnthropic1hCacheWritePrices(data map[strin
 			pricing.CacheCreationInputTokenCost <= 0 {
 			continue
 		}
-		if explicitOverrides[strings.ToLower(modelName)] {
+		if explicitOverrides[strings.ToLower(modelName)] ||
+			(pricing.aliasTarget != "" && explicitOverrides[strings.ToLower(pricing.aliasTarget)]) {
 			continue
 		}
 		if !strings.EqualFold(pricing.LiteLLMProvider, "anthropic") &&
-			inferDirectModelOwnerFamily(modelName) != "anthropic" {
+			inferDirectModelOwnerFamily(modelName) != "anthropic" &&
+			(pricing.aliasTarget == "" || inferDirectModelOwnerFamily(pricing.aliasTarget) != "anthropic") {
 			continue
 		}
 		derived1h := pricing.InputCostPerToken * 2.0

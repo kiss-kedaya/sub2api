@@ -907,26 +907,24 @@
     "supports_tool_choice": true
   },
   "deepseek-v4-flash-0731": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06
+    "output_cost_per_token": 6e-07
   },
   "deepseek-v4-flash-vision-exp": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06,
+    "output_cost_per_token": 6e-07,
     "source": "https://api-docs.deepseek.com/quick_start/pricing",
     "supported_endpoints": [
       "/v1/chat/completions"
@@ -964,15 +962,14 @@
     "supports_tool_choice": true
   },
   "deepseek-flash": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06
+    "output_cost_per_token": 6e-07
   },
   "deepseek-v4-pro-0813": {
     "cache_creation_input_token_cost": 4e-08,
@@ -986,59 +983,54 @@
     "output_cost_per_token": 8e-06
   },
   "deepseek-v4.1-flash": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06
+    "output_cost_per_token": 6e-07
   },
   "deepseek-v4.1-flash-0910": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06
+    "output_cost_per_token": 6e-07
   },
   "deepseek-v4.1-flash-expires-on-0910": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06
+    "output_cost_per_token": 6e-07
   },
   "deepseek-v4.1-flash-1017": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06
+    "output_cost_per_token": 6e-07
   },
   "deepseek-v4.1-flash-1214": {
-    "cache_creation_input_token_cost": 4e-08,
-    "cache_read_input_token_cost": 4e-08,
-    "input_cost_per_token": 2e-06,
+    "cache_read_input_token_cost": 3e-09,
+    "input_cost_per_token": 1.5e-07,
     "litellm_provider": "deepseek",
     "max_input_tokens": 1048576,
     "max_output_tokens": 393216,
     "max_tokens": 393216,
     "mode": "chat",
-    "output_cost_per_token": 8e-06
+    "output_cost_per_token": 6e-07
   },
   "gemini-2.0-flash": {
     "cache_read_input_token_cost": 2.5e-08,

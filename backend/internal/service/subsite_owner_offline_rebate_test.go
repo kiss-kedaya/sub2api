@@ -20,6 +20,25 @@ type optionAAffiliateRepoStub struct {
 	offlineCalls  []AffiliateSubsiteOwnerOfflineRebateRepoInput
 	offlineResult SubsiteOwnerOfflineRebateResult
 	offlineErr    error
+	commDropCalls []struct {
+		subsiteID   int64
+		ownerUserID int64
+		refID       string
+	}
+	commDropResult SubsiteOwnerOfflineRebateReversalDetail
+	commDropErr    error
+}
+
+func (r *optionAAffiliateRepoStub) ReverseSubsiteOwnerOfflineRebatesForCommissionDrop(_ context.Context, subsiteID, ownerUserID int64, refID string) (SubsiteOwnerOfflineRebateReversalDetail, error) {
+	r.commDropCalls = append(r.commDropCalls, struct {
+		subsiteID   int64
+		ownerUserID int64
+		refID       string
+	}{subsiteID: subsiteID, ownerUserID: ownerUserID, refID: refID})
+	if r.commDropErr != nil {
+		return SubsiteOwnerOfflineRebateReversalDetail{}, r.commDropErr
+	}
+	return r.commDropResult, nil
 }
 
 func (r *optionAAffiliateRepoStub) EnsureUserAffiliate(_ context.Context, userID int64) (*AffiliateSummary, error) {
@@ -556,7 +575,7 @@ func TestSubsiteConsoleService_TransferOwnerToSubUserTriggersOptionARebateWithLo
 	require.Equal(t, "200.00000000", affRepo.offlineCalls[0].Principal.StringFixed(8))
 	require.Contains(t, affRepo.offlineCalls[0].SourceRefID, "subsite-xfer:7:101:")
 
-	// 2. Commission-funded transfer ALSO invokes Option A rebate with FundingSource="commission" (repo enforces anti-loop gates).
+	// 2. Commission-funded transfer ALSO invokes Option A rebate with FundingSource="commission" and distinct subsite-xfer-comm: ref prefix.
 	res, err = consoleSvc.TransferOwnerToSubUser(ctx, sub, targetID, 200.0, "commission", "commission topup")
 	require.NoError(t, err)
 	require.NotNil(t, res)
@@ -564,7 +583,86 @@ func TestSubsiteConsoleService_TransferOwnerToSubUserTriggersOptionARebateWithLo
 	require.Equal(t, "commission", affRepo.offlineCalls[1].FundingSource)
 	require.Equal(t, SubsiteOwnerRebateSourceSubUserTransfer, affRepo.offlineCalls[1].SourceType)
 	require.Equal(t, "200.00000000", affRepo.offlineCalls[1].Principal.StringFixed(8))
-	require.Contains(t, affRepo.offlineCalls[1].SourceRefID, "subsite-xfer:7:101:")
+	require.Contains(t, affRepo.offlineCalls[1].SourceRefID, "subsite-xfer-comm:7:101:")
+}
+
+type optionACumulativeReversalRepoStub struct {
+	*advSubsiteRepo
+	cumReversed decimal.Decimal
+}
+
+func (r *optionACumulativeReversalRepoStub) ReverseCommissionForUserOrderByCumulativeRatioAtomic(
+	_ context.Context, _, _, _ int64, _, _ decimal.Decimal, _ time.Time, _, _ string,
+) (decimal.Decimal, error) {
+	return r.cumReversed, nil
+}
+
+func TestSubsiteService_ReverseCommissionForRefundOrderReconcilesCommissionDropOfflineRebate(t *testing.T) {
+	ctx := context.Background()
+	subID := int64(7)
+	ownerID := int64(10)
+	buyerID := int64(202)
+	now := time.Now().UTC()
+
+	liveCache := &liveBalanceAdjustmentCacheStub{}
+	invalidator := &authCacheInvalidatorStub{}
+	affRepo := &optionAAffiliateRepoStub{
+		paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+		commDropResult: SubsiteOwnerOfflineRebateReversalDetail{
+			OwnerUserID:       ownerID,
+			ExcessPrincipal:   60,
+			ReversedPrincipal: 60,
+			TotalReversed:     1.8,
+			FrozenDeducted:    1.8,
+		},
+	}
+	affSvc := NewAffiliateService(affRepo, nil, invalidator, &BillingCacheService{cache: liveCache})
+
+	subRepo := &advSubsiteRepo{
+		subsites: map[int64]*Subsite{
+			subID: {ID: subID, OwnerUserID: ownerID, Status: SubsiteStatusActive, RebateMode: SubsiteRebateModeHybrid},
+		},
+		wallets: map[int64]*SubsiteWallet{
+			subID: {SubsiteID: subID, FrozenCommission: 100},
+		},
+		earnedByUser: map[int64]decimal.Decimal{
+			buyerID: decimal.NewFromInt(100),
+		},
+		ledger: []advLedgerRow{
+			{subsite: subID, userID: buyerID, status: SubsiteLedgerStatusFrozen, spread: decimal.NewFromInt(100), createdAt: now.Add(-10 * time.Minute)},
+		},
+	}
+	subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, affSvc)
+
+	// 1. Positive commission reversal on ReverseCommissionForRefundOrder triggers commission-drop offline rebate reconciliation.
+	rev, err := subSvc.ReverseCommissionForRefundOrder(ctx, buyerID, &subID, 9001, 0.6, 60, now.Add(-time.Hour), "refund:9001", "partial refund")
+	require.NoError(t, err)
+	require.InDelta(t, 60.0, rev, 1e-9)
+	require.Len(t, affRepo.commDropCalls, 1)
+	require.Equal(t, subID, affRepo.commDropCalls[0].subsiteID)
+	require.Equal(t, ownerID, affRepo.commDropCalls[0].ownerUserID)
+	require.Equal(t, "refund:9001", affRepo.commDropCalls[0].refID)
+	require.Contains(t, invalidator.userIDs, ownerID)
+
+	// 2. Zero commission reversal (unspent user) does NOT trigger unnecessary reconciliation.
+	revZero, err := subSvc.ReverseCommissionForRefundOrder(ctx, 9999, &subID, 9002, 1.0, 50, now.Add(-time.Hour), "refund:9002", "unspent refund")
+	require.NoError(t, err)
+	require.Zero(t, revZero)
+	require.Len(t, affRepo.commDropCalls, 1)
+
+	// 3. Positive commission reversal on ReverseCommissionForRefundOrderCumulative ALSO triggers commission-drop reconciliation.
+	cumRepo := &optionACumulativeReversalRepoStub{
+		advSubsiteRepo: subRepo,
+		cumReversed:    decimal.NewFromInt(40),
+	}
+	cumSubSvc := NewSubsiteService(cumRepo, nil, nil, nil, nil, affSvc)
+	revCum, err := cumSubSvc.ReverseCommissionForRefundOrderCumulative(ctx, buyerID, &subID, 9003, 0.4, 0.4, 40, now.Add(-time.Hour), "refund:9003", "cumulative refund")
+	require.NoError(t, err)
+	require.InDelta(t, 40.0, revCum, 1e-9)
+	require.Len(t, affRepo.commDropCalls, 2)
+	require.Equal(t, subID, affRepo.commDropCalls[1].subsiteID)
+	require.Equal(t, ownerID, affRepo.commDropCalls[1].ownerUserID)
+	require.Equal(t, "refund:9003", affRepo.commDropCalls[1].refID)
 }
 
 func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t *testing.T) {

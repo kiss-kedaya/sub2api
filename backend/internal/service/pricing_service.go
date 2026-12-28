@@ -1439,24 +1439,46 @@ func (s *PricingService) resolvePricingEntries(rawData map[string]json.RawMessag
 		}
 	}
 	// Removing each edge before following it bounds work even for cycles.
-	// An unresolved reference has no price and is skipped by the normal filter.
-	for start := range pending {
+	// Iterate pending keys in sorted order for deterministic resolution and
+	// detect cycles explicitly so cyclic/self aliases never copy rawData or
+	// record self-loop aliasTarget entries.
+	pendingNames := make([]string, 0, len(pending))
+	for name := range pending {
+		pendingNames = append(pendingNames, name)
+	}
+	sort.Strings(pendingNames)
+	for _, start := range pendingNames {
+		if pending[start] == "" {
+			continue
+		}
 		var path []string
+		inPath := make(map[string]bool)
 		target := start
+		isCycle := false
 		for pending[target] != "" {
+			if inPath[target] {
+				isCycle = true
+				break
+			}
+			inPath[target] = true
 			path = append(path, target)
 			next := pending[target]
 			delete(pending, target)
 			target = next
 		}
+		if !isCycle && inPath[target] {
+			isCycle = true
+		}
 		for i := len(path) - 1; i >= 0; i-- {
 			name := path[i]
-			if base, ok := rawData[target]; ok && target != "sample_spec" {
-				rawData[name] = base
-				flags[name] = flags[target]
-				targets[name] = target
-				if canonical := targets[target]; canonical != "" {
-					targets[name] = canonical
+			if !isCycle {
+				if base, ok := rawData[target]; ok && target != "sample_spec" {
+					rawData[name] = base
+					flags[name] = flags[target]
+					targets[name] = target
+					if canonical := targets[target]; canonical != "" {
+						targets[name] = canonical
+					}
 				}
 			}
 			apply(name)

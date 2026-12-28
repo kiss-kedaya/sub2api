@@ -1154,29 +1154,20 @@ func querySingleAffiliateDecimalText(ctx context.Context, q affiliateQueryExecer
 // headroom never mix.
 const subsiteOwnerOfflineRebateCommissionRefPrefix = "comm:"
 
-// querySubsiteOwnerCommissionHeadroomTx computes the anti-loop, anti-wash-trade
-// eligible principal headroom for commission-funded sub_user_transfer rebates.
+// querySubsiteOwnerCommissionBackingBaseTx computes the non-self-operated
+// platform-billed commission backing remaining after all non-sub_user_transfer
+// commission outflows:
 //
-// Invariants enforced atomically under owner advisory + subsite_wallets FOR UPDATE:
-//  1. Realized non-rebate earned commission ONLY: thawed consumption rows
-//     ('usage','media','batch_image','video','ws','tool') in personal/team scope,
-//     strictly excluding affiliate/invite_rebate/bonus/admin_adjust credits.
-//  2. Non-self-operated (platform-billed) groups ONLY: INNER JOIN groups g ON
-//     g.id = scl.group_id AND g.subsite_id IS NULL (fail-closed if group_id IS NULL).
-//  3. Commission reversals subtracted directly via GREATEST(spread_amount - reversed_amount, 0),
-//     scaling platform_cost proportionally by the unreversed share so refunded usage
-//     never inflates the wash-trade cap.
-//  4. Anti-High-Markup Wash-Trading Cap:
-//     eligible_base = LEAST(net_non_rebate_earned_commission, cumulative_platform_cost_on_non_selfop_groups).
-//     Even at 1000x markup, every $1 of eligible rebate principal requires $1 of real
-//     platform-billed cost, making self-wash strictly net-negative.
-//  5. Subtract outflows & already-rebated commission principal (net of reversals):
-//     headroom = MAX(0, eligible_base - transfer_to_balance_and_neg_admin_adjust
-//     - non_rejected_withdrawals - already_rebated_commission_principal).
-func querySubsiteOwnerCommissionHeadroomTx(
+//	eligible_base = LEAST(net_non_rebate_earned_commission, cumulative_unreversed_platform_cost_on_non_selfop_groups)
+//	base_remaining = MAX(0, eligible_base - transfer_to_balance_and_neg_admin_adjust
+//	                        - net_invite_rebate_excess - non_rejected_withdrawals - net_comm_redeem_codes)
+//
+// Shared by querySubsiteOwnerCommissionHeadroomTx (accrual) and
+// querySubsiteOwnerCommissionBackingForActiveRebatesTx (commission-drop reconciliation).
+func querySubsiteOwnerCommissionBackingBaseTx(
 	ctx context.Context,
 	tx affiliateQueryExecer,
-	subsiteID, ownerUserID int64,
+	subsiteID int64,
 ) (decimal.Decimal, error) {
 	rows, err := tx.QueryContext(ctx, `
 SELECT
@@ -1238,6 +1229,19 @@ WHERE subsite_id = $1
 		return decimal.Zero, fmt.Errorf("query subsite commission transfer_to_balance outflows: %w", err)
 	}
 
+	netInviteRebateExcess, err := querySingleAffiliateDecimalText(ctx, tx, `
+SELECT GREATEST(
+    COALESCE(SUM(CASE WHEN source_type = 'invite_rebate_excess' AND status = 'settled' AND spread_amount < 0 THEN ABS(spread_amount) ELSE 0 END), 0)
+    - COALESCE(SUM(CASE WHEN source_type = 'invite_rebate_reversal' AND status = 'settled' AND spread_amount > 0 THEN spread_amount ELSE 0 END), 0),
+    0
+)::text
+FROM subsite_commission_ledger
+WHERE subsite_id = $1
+  AND source_type IN ('invite_rebate_excess', 'invite_rebate_reversal')`, subsiteID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query subsite net invite_rebate_excess outflows: %w", err)
+	}
+
 	nonRejectedWithdrawals, err := querySingleAffiliateDecimalText(ctx, tx, `
 SELECT COALESCE(SUM(amount), 0)::text
 FROM subsite_withdrawal_requests
@@ -1247,25 +1251,130 @@ WHERE subsite_id = $1
 		return decimal.Zero, fmt.Errorf("query subsite non-rejected commission withdrawals: %w", err)
 	}
 
-	alreadyRebatedCommPrincipal, err := querySingleAffiliateDecimalText(ctx, tx, `
+	commRedeemCodes, err := querySingleAffiliateDecimalText(ctx, tx, `
+SELECT COALESCE(SUM(value), 0)::text
+FROM redeem_codes
+WHERE subsite_id = $1
+  AND type = 'balance'
+  AND source_ref LIKE 'subsite:' || $1::text || ':fund:commission:%'`, subsiteID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query subsite commission-funded redeem codes: %w", err)
+	}
+
+	baseRemaining := eligibleBase.
+		Sub(transferAndNegAdj).
+		Sub(netInviteRebateExcess).
+		Sub(nonRejectedWithdrawals).
+		Sub(commRedeemCodes).
+		Truncate(8)
+	if baseRemaining.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return baseRemaining, nil
+}
+
+// querySubsiteOwnerCommissionHeadroomTx computes the anti-loop, anti-wash-trade
+// eligible principal headroom for a commission-funded sub_user_transfer rebate.
+//
+// In addition to querySubsiteOwnerCommissionBackingBaseTx, it subtracts:
+//   - ALL OTHER settled commission sub_user_transfer debits (source_ref_id LIKE
+//     'subsite-xfer-comm:%' AND <> currentSourceRefID), so clawed-back or
+//     non-rebated commission transfers permanently consume commission headroom
+//     and never leave zombie headroom to launder self-op / affiliate_rebate funds.
+//   - Any legacy comm:% subsite_owner_funding_rebates principal scoped to
+//     (owner_user_id, subsite_id), excluding comm:subsite-xfer-comm:% so
+//     current-format transfers are never double-subtracted.
+func querySubsiteOwnerCommissionHeadroomTx(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	subsiteID, ownerUserID int64,
+	currentSourceRefID string,
+) (decimal.Decimal, error) {
+	baseRemaining, err := querySubsiteOwnerCommissionBackingBaseTx(ctx, tx, subsiteID)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if !baseRemaining.IsPositive() {
+		return decimal.Zero, nil
+	}
+
+	otherCommTransfers, err := querySingleAffiliateDecimalText(ctx, tx, `
+SELECT COALESCE(SUM(ABS(spread_amount)), 0)::text
+FROM subsite_commission_ledger
+WHERE subsite_id = $1
+  AND source_type = 'sub_user_transfer'
+  AND status = 'settled'
+  AND spread_amount < 0
+  AND source_ref_id LIKE 'subsite-xfer-comm:%'
+  AND ($2 = '' OR source_ref_id <> $2)`, subsiteID, currentSourceRefID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query subsite prior commission sub_user_transfer outflows: %w", err)
+	}
+
+	legacyAlreadyRebatedCommPrincipal, err := querySingleAffiliateDecimalText(ctx, tx, `
 SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
 FROM subsite_owner_funding_rebates
 WHERE owner_user_id = $1
+  AND subsite_id = $2
   AND source_type = 'sub_user_transfer'
-  AND source_ref_id LIKE 'comm:%'`, ownerUserID)
+  AND source_ref_id LIKE 'comm:%'
+  AND source_ref_id NOT LIKE 'comm:subsite-xfer-comm:%'`, ownerUserID, subsiteID)
 	if err != nil {
-		return decimal.Zero, fmt.Errorf("query owner already-rebated commission principal: %w", err)
+		return decimal.Zero, fmt.Errorf("query owner already-rebated legacy commission principal: %w", err)
 	}
 
-	headroom := eligibleBase.
-		Sub(transferAndNegAdj).
-		Sub(nonRejectedWithdrawals).
-		Sub(alreadyRebatedCommPrincipal).
+	headroom := baseRemaining.
+		Sub(otherCommTransfers).
+		Sub(legacyAlreadyRebatedCommPrincipal).
 		Truncate(8)
 	if headroom.IsNegative() {
 		return decimal.Zero, nil
 	}
 	return headroom, nil
+}
+
+// querySubsiteOwnerCommissionBackingForActiveRebatesTx computes the remaining
+// commission backing available to support currently active comm:% rows in
+// subsite_owner_funding_rebates during commission-drop reconciliation.
+//
+// Only the unrebated portion of subsite-xfer-comm:% transfers
+// (GREATEST(ABS(scl.spread_amount) - COALESCE(sofr.principal_amount, 0), 0)) is
+// subtracted from baseRemaining so active comm:% sofr rows are never
+// double-subtracted and multi-partial refund reconciliations stay path-independent.
+func querySubsiteOwnerCommissionBackingForActiveRebatesTx(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	subsiteID int64,
+) (decimal.Decimal, error) {
+	baseRemaining, err := querySubsiteOwnerCommissionBackingBaseTx(ctx, tx, subsiteID)
+	if err != nil {
+		return decimal.Zero, err
+	}
+	if !baseRemaining.IsPositive() {
+		return decimal.Zero, nil
+	}
+
+	unrebatedCommTransfers, err := querySingleAffiliateDecimalText(ctx, tx, `
+SELECT COALESCE(SUM(GREATEST(ABS(scl.spread_amount) - COALESCE(sofr.principal_amount, 0), 0)), 0)::text
+FROM subsite_commission_ledger scl
+LEFT JOIN subsite_owner_funding_rebates sofr
+  ON sofr.subsite_id = scl.subsite_id
+ AND sofr.source_type = 'sub_user_transfer'
+ AND sofr.source_ref_id = 'comm:' || scl.source_ref_id
+WHERE scl.subsite_id = $1
+  AND scl.source_type = 'sub_user_transfer'
+  AND scl.status = 'settled'
+  AND scl.spread_amount < 0
+  AND scl.source_ref_id LIKE 'subsite-xfer-comm:%'`, subsiteID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query subsite unrebated commission transfer outflows: %w", err)
+	}
+
+	backing := baseRemaining.Sub(unrebatedCommTransfers).Truncate(8)
+	if backing.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return backing, nil
 }
 
 // AccrueSubsiteOwnerOfflineRebate atomically accrues a platform-funded baseline
@@ -1449,7 +1558,7 @@ LIMIT 1`, input.SubsiteID, input.OwnerUserID, input.TargetUserID)
 			}
 			walletAlreadyLocked = true
 
-			headroom, err = querySubsiteOwnerCommissionHeadroomTx(txCtx, txClient, input.SubsiteID, input.OwnerUserID)
+			headroom, err = querySubsiteOwnerCommissionHeadroomTx(txCtx, txClient, input.SubsiteID, input.OwnerUserID, sourceRefID)
 			if err != nil {
 				return err
 			}

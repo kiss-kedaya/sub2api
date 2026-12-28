@@ -2129,6 +2129,9 @@ func (s *SubsiteService) ReverseCommissionForRefundOrder(
 			totalReversed = totalReversed.Add(teamReversed)
 		}
 	}
+	if totalReversed.IsPositive() {
+		s.reconcileOwnerCommissionDropOfflineRebate(ctx, *subsiteID, refID)
+	}
 	val, _ := totalReversed.Float64()
 	return val, nil
 }
@@ -2227,10 +2230,46 @@ func (s *SubsiteService) ReverseCommissionForRefundOrderCumulative(
 				totalReversed = totalReversed.Add(teamReversed)
 			}
 		}
+		if totalReversed.IsPositive() {
+			s.reconcileOwnerCommissionDropOfflineRebate(ctx, *subsiteID, refID)
+		}
 		val, _ := totalReversed.Float64()
 		return val, nil
 	}
 	return s.ReverseCommissionForRefundOrder(ctx, userID, orderSubsiteID, orderID, remainingRatio, refundAmount, orderCreatedAt, refID, note)
+}
+
+func (s *SubsiteService) reconcileOwnerCommissionDropOfflineRebate(ctx context.Context, subsiteID int64, refID string) {
+	if s == nil || s.repo == nil || subsiteID <= 0 {
+		return
+	}
+	affSvc := s.AffiliateService()
+	if affSvc == nil {
+		return
+	}
+	moneyCtx, cancel := detachPaymentMoneyContext(ctx, paymentMoneyContextTimeout)
+	defer cancel()
+
+	sub, err := s.repo.GetSubsiteByID(moneyCtx, subsiteID)
+	if err != nil || sub == nil || sub.OwnerUserID <= 0 {
+		if err != nil && !errors.Is(err, ErrSubsiteNotFound) {
+			slog.Warn("load subsite owner for commission-drop offline rebate reconciliation failed",
+				"subsite_id", subsiteID, "ref_id", refID, "error", err)
+		}
+		return
+	}
+	detail, err := affSvc.ReconcileSubsiteOwnerOfflineRebateForCommissionDrop(moneyCtx, subsiteID, sub.OwnerUserID, refID)
+	if err != nil {
+		slog.Warn("reconcile subsite owner commission-drop offline rebate failed",
+			"subsite_id", subsiteID, "owner_user_id", sub.OwnerUserID, "ref_id", refID, "error", err)
+		return
+	}
+	if detail.TotalReversed > 0 {
+		slog.Info("reconciled subsite owner commission-drop offline rebate",
+			"subsite_id", subsiteID, "owner_user_id", sub.OwnerUserID, "ref_id", refID,
+			"excess_principal", detail.ExcessPrincipal, "reversed_principal", detail.ReversedPrincipal,
+			"total_reversed", detail.TotalReversed)
+	}
 }
 
 // GetSubsiteForUserProfile returns the cached subsite metadata (active, suspended, or closed)
