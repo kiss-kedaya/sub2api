@@ -1970,11 +1970,6 @@ func markOpenAIWSV2PassthroughSafety(c *gin.Context, payload []byte) (cyberHit b
 	return false, MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
 }
 
-func markOpenAIWSV2PassthroughCyberPolicy(c *gin.Context, payload []byte) bool {
-	cyberHit, _ := markOpenAIWSV2PassthroughSafety(c, payload)
-	return cyberHit
-}
-
 func (s *OpenAIGatewayService) mapOpenAIWSPassthroughDialError(
 	ctx context.Context,
 	err error,

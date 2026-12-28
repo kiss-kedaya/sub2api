@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -693,6 +694,10 @@ func TestGatewayForward_C1MidStreamClaudeSafeguardWritesSSEAndPreservesObservedU
 }
 
 func TestRecordOpenAISafetyEvent_C2EmailGatingAndNoDuplicateBanEmails(t *testing.T) {
+	prevAllowPrivate := email.SMTPAllowPrivateTargetsFlag.Load()
+	email.SetSMTPAllowPrivateTargetsForTest(true)
+	t.Cleanup(func() { email.SetSMTPAllowPrivateTargetsForTest(prevAllowPrivate) })
+
 	t.Run("observe_and_disabled_never_send_emails", func(t *testing.T) {
 		for _, modeCfg := range []string{
 			`{"enabled":false,"mode":"pre_block","all_groups":true,"email_on_hit":true,"auto_ban_enabled":true,"ban_threshold":1,"cyber_policy_exclude_from_ban_count":false}`,

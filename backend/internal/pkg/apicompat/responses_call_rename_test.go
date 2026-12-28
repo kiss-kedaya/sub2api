@@ -32,25 +32,36 @@ func TestRenameDuplicateResponsesCallIDs_TwoAndThreeOccurrencesWithOutputs(t *te
 
 	outRaw, changed := RenameDuplicateResponsesCallIDs(input)
 	require.True(t, changed)
-	out := outRaw.([]any)
+	out, ok := outRaw.([]any)
+	require.True(t, ok)
 	require.Len(t, out, 6, "must preserve all items without dropping history")
 
+	itemMap := func(idx int) map[string]any {
+		m, ok := out[idx].(map[string]any)
+		require.True(t, ok)
+		return m
+	}
+
 	// 1st occurrence stays untouched.
-	require.Equal(t, "call_a", out[0].(map[string]any)["call_id"])
-	require.Equal(t, "fc_1", out[0].(map[string]any)["id"])
-	require.Equal(t, "call_a", out[1].(map[string]any)["call_id"])
+	require.Equal(t, "call_a", itemMap(0)["call_id"])
+	require.Equal(t, "fc_1", itemMap(0)["id"])
+	require.Equal(t, "call_a", itemMap(1)["call_id"])
 	// 2nd occurrence gets _dup2, keeping distinct item id intact.
-	require.Equal(t, "call_a_dup2", out[2].(map[string]any)["call_id"])
-	require.Equal(t, "fc_2", out[2].(map[string]any)["id"])
-	require.Equal(t, "call_a_dup2", out[3].(map[string]any)["call_id"])
+	require.Equal(t, "call_a_dup2", itemMap(2)["call_id"])
+	require.Equal(t, "fc_2", itemMap(2)["id"])
+	require.Equal(t, "call_a_dup2", itemMap(3)["call_id"])
 	// 3rd occurrence gets _dup3, updating colliding id == call_id as well.
-	require.Equal(t, "call_a_dup3", out[4].(map[string]any)["call_id"])
-	require.Equal(t, "call_a_dup3", out[4].(map[string]any)["id"])
-	require.Equal(t, "call_a_dup3", out[5].(map[string]any)["call_id"])
+	require.Equal(t, "call_a_dup3", itemMap(4)["call_id"])
+	require.Equal(t, "call_a_dup3", itemMap(4)["id"])
+	require.Equal(t, "call_a_dup3", itemMap(5)["call_id"])
 
 	// Caller's input slice/maps must not be mutated.
-	require.Equal(t, "call_a", input[2].(map[string]any)["call_id"])
-	require.Equal(t, "call_a", input[4].(map[string]any)["id"])
+	in2, ok := input[2].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "call_a", in2["call_id"])
+	in4, ok := input[4].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "call_a", in4["id"])
 
 	// Strictly idempotent on second pass.
 	again, changedAgain := RenameDuplicateResponsesCallIDs(out)
@@ -72,17 +83,23 @@ func TestRenameDuplicateResponsesCallIDs_CollisionAvoidanceWithExistingDup2(t *t
 
 	outRaw, changed := RenameDuplicateResponsesCallIDs(input)
 	require.True(t, changed)
-	out := outRaw.([]any)
+	out, ok := outRaw.([]any)
+	require.True(t, ok)
 	require.Len(t, out, 8)
-	require.Equal(t, "call_x", out[0].(map[string]any)["call_id"])
-	require.Equal(t, "call_x", out[1].(map[string]any)["call_id"])
-	require.Equal(t, "call_x_dup2", out[2].(map[string]any)["call_id"])
-	require.Equal(t, "call_x_dup2", out[3].(map[string]any)["call_id"])
+	itemMap := func(idx int) map[string]any {
+		m, ok := out[idx].(map[string]any)
+		require.True(t, ok)
+		return m
+	}
+	require.Equal(t, "call_x", itemMap(0)["call_id"])
+	require.Equal(t, "call_x", itemMap(1)["call_id"])
+	require.Equal(t, "call_x_dup2", itemMap(2)["call_id"])
+	require.Equal(t, "call_x_dup2", itemMap(3)["call_id"])
 	// Skips pre-existing call_x_dup2 -> assigns _dup3 and _dup4.
-	require.Equal(t, "call_x_dup3", out[4].(map[string]any)["call_id"])
-	require.Equal(t, "call_x_dup3", out[5].(map[string]any)["call_id"])
-	require.Equal(t, "call_x_dup4", out[6].(map[string]any)["call_id"])
-	require.Equal(t, "call_x_dup4", out[7].(map[string]any)["call_id"])
+	require.Equal(t, "call_x_dup3", itemMap(4)["call_id"])
+	require.Equal(t, "call_x_dup3", itemMap(5)["call_id"])
+	require.Equal(t, "call_x_dup4", itemMap(6)["call_id"])
+	require.Equal(t, "call_x_dup4", itemMap(7)["call_id"])
 }
 
 func TestRenameDuplicateResponsesCallIDs_OutOfOrderAndUnmatchedOutputs(t *testing.T) {
@@ -95,14 +112,20 @@ func TestRenameDuplicateResponsesCallIDs_OutOfOrderAndUnmatchedOutputs(t *testin
 
 	outRaw, changed := RenameDuplicateResponsesCallIDs(input)
 	require.True(t, changed)
-	out := outRaw.([]any)
+	out, ok := outRaw.([]any)
+	require.True(t, ok)
 	require.Len(t, out, 4)
+	itemMap := func(idx int) map[string]any {
+		m, ok := out[idx].(map[string]any)
+		require.True(t, ok)
+		return m
+	}
 	// Leading orphaned output keeps call_o (prefix untouched); subsequent valid
 	// (call, output) pair stays paired on call_o_dup2; trailing orphan gets call_o_dup3.
-	require.Equal(t, "call_o", out[0].(map[string]any)["call_id"])
-	require.Equal(t, "call_o_dup2", out[1].(map[string]any)["call_id"])
-	require.Equal(t, "call_o_dup2", out[2].(map[string]any)["call_id"])
-	require.Equal(t, "call_o_dup3", out[3].(map[string]any)["call_id"])
+	require.Equal(t, "call_o", itemMap(0)["call_id"])
+	require.Equal(t, "call_o_dup2", itemMap(1)["call_id"])
+	require.Equal(t, "call_o_dup2", itemMap(2)["call_id"])
+	require.Equal(t, "call_o_dup3", itemMap(3)["call_id"])
 
 	_, changedAgain := RenameDuplicateResponsesCallIDs(out)
 	require.False(t, changedAgain)
@@ -117,9 +140,15 @@ func TestRenameDuplicateResponsesCallIDs_OrphanLeadingOutputPreservesSubsequentP
 
 	outRaw, changed := RenameDuplicateResponsesCallIDs(input)
 	require.True(t, changed)
-	out := outRaw.([]any)
+	out, ok := outRaw.([]any)
+	require.True(t, ok)
 	require.Len(t, out, 3)
-	require.Equal(t, "call_p", out[0].(map[string]any)["call_id"])
-	require.Equal(t, "call_p_dup2", out[1].(map[string]any)["call_id"])
-	require.Equal(t, "call_p_dup2", out[2].(map[string]any)["call_id"])
+	itemMap := func(idx int) map[string]any {
+		m, ok := out[idx].(map[string]any)
+		require.True(t, ok)
+		return m
+	}
+	require.Equal(t, "call_p", itemMap(0)["call_id"])
+	require.Equal(t, "call_p_dup2", itemMap(1)["call_id"])
+	require.Equal(t, "call_p_dup2", itemMap(2)["call_id"])
 }
