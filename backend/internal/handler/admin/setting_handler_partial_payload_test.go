@@ -3,10 +3,13 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
 
 	"github.com/Wei-Shaw/sub2api/internal/service/captcha"
 	"github.com/stretchr/testify/require"
@@ -537,4 +540,78 @@ func TestUpdateSettingsAffiliateWithdrawalOmittedDoesNotClobberAndExplicitWrites
 		nil, nil, UpdateSettingsRequest{},
 	)
 	require.Contains(t, changed, "affiliate_withdrawal_auto_approve")
+}
+
+func TestUpdateSettingsDefaultConcurrencyZeroPartialAndValidation(t *testing.T) {
+	// newStepUpSwitchTestHandler uses config default UserConcurrency = 5.
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+
+	readDefaultConcurrency := func(t *testing.T) int {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/settings", nil)
+		h.GetSettings(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var body struct {
+			Data struct {
+				DefaultConcurrency int `json:"default_concurrency"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+		return body.Data.DefaultConcurrency
+	}
+
+	// 1. Unset DB key falls back to config default 5; unrelated partial PUT keeps key unset.
+	require.Equal(t, 5, readDefaultConcurrency(t))
+	rec := doUpdateSettings(t, h, map[string]any{"site_name": "Site A"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyDefaultConcurrency)
+	require.NotContains(t, repo.values, service.SettingKeyDefaultConcurrency)
+	require.Equal(t, 5, readDefaultConcurrency(t))
+
+	// 2. Explicit {"default_concurrency": 0} persists "0" and reads back 0 (not clamped to 1 or fallback 5).
+	rec = doUpdateSettings(t, h, map[string]any{"default_concurrency": 0}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "0", repo.lastUpdates[service.SettingKeyDefaultConcurrency])
+	require.Equal(t, "0", repo.values[service.SettingKeyDefaultConcurrency])
+	require.Contains(t, rec.Body.String(), `"default_concurrency":0`)
+	require.Equal(t, 0, readDefaultConcurrency(t))
+
+	// 3. Unrelated partial PUT while stored as "0" preserves "0" without rewriting the key.
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Site B"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyDefaultConcurrency)
+	require.Equal(t, "0", repo.values[service.SettingKeyDefaultConcurrency])
+	require.Equal(t, 0, readDefaultConcurrency(t))
+
+	// 4. Explicit positive value updates to 3 and subsequent partial PUT preserves 3.
+	rec = doUpdateSettings(t, h, map[string]any{"default_concurrency": 3}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, "3", repo.values[service.SettingKeyDefaultConcurrency])
+	require.Equal(t, 3, readDefaultConcurrency(t))
+
+	rec = doUpdateSettings(t, h, map[string]any{"site_name": "Site C"}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NotContains(t, repo.lastUpdates, service.SettingKeyDefaultConcurrency)
+	require.Equal(t, "3", repo.values[service.SettingKeyDefaultConcurrency])
+
+	// 5. Negative and explicit null are rejected with 400 and leave stored value untouched.
+	for _, bad := range []map[string]any{
+		{"default_concurrency": -1},
+		{"default_concurrency": -100},
+		{"default_concurrency": nil},
+	} {
+		rec = doUpdateSettings(t, h, bad, nil)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "payload=%v body=%s", bad, rec.Body.String())
+		require.Equal(t, "3", repo.values[service.SettingKeyDefaultConcurrency])
+	}
+
+	// 6. Audit diff tracks changes involving 0.
+	changed := diffSettings(
+		&service.SystemSettings{DefaultConcurrency: 5},
+		&service.SystemSettings{DefaultConcurrency: 0},
+		nil, nil, UpdateSettingsRequest{},
+	)
+	require.Contains(t, changed, "default_concurrency")
 }

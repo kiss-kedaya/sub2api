@@ -11,6 +11,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	subemail "github.com/Wei-Shaw/sub2api/internal/service/email"
 	"github.com/stretchr/testify/require"
 )
@@ -1108,4 +1109,127 @@ func TestAuthService_LoginOrRegisterOAuthWithTokenPairAndPromoCodeWithCreated_Tr
 		require.False(t, created)
 		require.Equal(t, winner.ID, user.ID)
 	})
+}
+
+type mutableSettingRepoStub struct {
+	values map[string]string
+}
+
+func (s *mutableSettingRepoStub) Get(context.Context, string) (*Setting, error) {
+	panic("unexpected Get call")
+}
+
+func (s *mutableSettingRepoStub) GetValue(_ context.Context, key string) (string, error) {
+	if v, ok := s.values[key]; ok {
+		return v, nil
+	}
+	return "", ErrSettingNotFound
+}
+
+func (s *mutableSettingRepoStub) Set(_ context.Context, key, value string) error {
+	if s.values == nil {
+		s.values = map[string]string{}
+	}
+	s.values[key] = value
+	return nil
+}
+
+func (s *mutableSettingRepoStub) GetMultiple(_ context.Context, keys []string) (map[string]string, error) {
+	out := make(map[string]string, len(keys))
+	for _, k := range keys {
+		if v, ok := s.values[k]; ok {
+			out[k] = v
+		}
+	}
+	return out, nil
+}
+
+func (s *mutableSettingRepoStub) SetMultiple(_ context.Context, settings map[string]string) error {
+	if s.values == nil {
+		s.values = map[string]string{}
+	}
+	for k, v := range settings {
+		s.values[k] = v
+	}
+	return nil
+}
+
+func (s *mutableSettingRepoStub) GetAll(_ context.Context) (map[string]string, error) {
+	out := make(map[string]string, len(s.values))
+	for k, v := range s.values {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (s *mutableSettingRepoStub) Delete(_ context.Context, key string) error {
+	delete(s.values, key)
+	return nil
+}
+
+func TestAuthService_Register_DefaultConcurrencyZeroUnlimitedAndUpdates(t *testing.T) {
+	origXAI := xai.RuntimeModelMappingOptions()
+	t.Cleanup(func() { xai.SetRuntimeModelMappingOptions(origXAI) })
+
+	ctx := context.Background()
+	settingRepo := &mutableSettingRepoStub{
+		values: map[string]string{
+			SettingKeyRegistrationEnabled: "true",
+			SettingKeyEmailVerifyEnabled:  "false",
+		},
+	}
+	cfg := &config.Config{
+		JWT: config.JWTConfig{
+			Secret:     "test-secret",
+			ExpireHour: 1,
+		},
+		Default: config.DefaultConfig{
+			UserBalance:     0,
+			UserConcurrency: 5,
+		},
+	}
+	settingSvc := NewSettingService(settingRepo, cfg)
+	userRepo := &userRepoStub{nextID: 100}
+	authSvc := NewAuthService(nil, userRepo, nil, &refreshTokenCacheStub{}, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+
+	// 1. Unset default_concurrency falls back to config default 5.
+	_, uDefault, err := authSvc.Register(ctx, "default@example.com", "Password123!")
+	require.NoError(t, err)
+	require.Equal(t, 5, uDefault.Concurrency)
+
+	// 2. Saving default_concurrency=0 via SettingService yields new users with Concurrency=0 (unlimited).
+	current, err := settingSvc.GetAllSettings(ctx)
+	require.NoError(t, err)
+	current.DefaultConcurrency = 0
+	require.NoError(t, settingSvc.UpdateSettings(ctx, current))
+
+	_, uZero, err := authSvc.Register(ctx, "unlimited@example.com", "Password123!")
+	require.NoError(t, err)
+	require.Equal(t, 0, uZero.Concurrency)
+
+	_, uOAuthZero, err := authSvc.LoginOrRegisterOAuthWithTokenPair(ctx, "oauth-zero@example.com", "oauth_zero", "", "", "github")
+	require.NoError(t, err)
+	require.Equal(t, 0, uOAuthZero.Concurrency)
+
+	// 3. Updating default_concurrency to 3 yields new users with Concurrency=3, while existing users remain unchanged.
+	current, err = settingSvc.GetAllSettings(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, current.DefaultConcurrency)
+	current.DefaultConcurrency = 3
+	require.NoError(t, settingSvc.UpdateSettings(ctx, current))
+
+	_, uThree, err := authSvc.Register(ctx, "three@example.com", "Password123!")
+	require.NoError(t, err)
+	require.Equal(t, 3, uThree.Concurrency)
+
+	// Previously created users keep their original concurrency limits.
+	require.Equal(t, 5, uDefault.Concurrency)
+	require.Equal(t, 0, uZero.Concurrency)
+	require.Equal(t, 0, uOAuthZero.Concurrency)
+
+	// 4. Negative stored value is never interpreted as unlimited; falls back to config default 5.
+	settingRepo.values[SettingKeyDefaultConcurrency] = "-1"
+	_, uNegFallback, err := authSvc.Register(ctx, "neg@example.com", "Password123!")
+	require.NoError(t, err)
+	require.Equal(t, 5, uNegFallback.Concurrency)
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/xai"
 	"github.com/stretchr/testify/require"
 )
 
@@ -976,4 +977,66 @@ func TestSettingService_UpdateSettings_SiteLogoRejectsSVGAndAcceptsValidPNG(t *t
 	})
 	require.NoError(t, err)
 	require.Equal(t, "data:image/jpeg;base64,"+jpegB64, repo.updates[SettingKeySiteLogo])
+}
+
+func TestSettingService_DefaultConcurrency_ZeroAndFallback(t *testing.T) {
+	origXAI := xai.RuntimeModelMappingOptions()
+	t.Cleanup(func() { xai.SetRuntimeModelMappingOptions(origXAI) })
+
+	ctx := context.Background()
+	cfg := &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}}
+
+	cases := []struct {
+		name   string
+		values map[string]string
+		want   int
+	}{
+		{name: "unset falls back to config default", values: map[string]string{}, want: 5},
+		{name: "empty string falls back to config default", values: map[string]string{SettingKeyDefaultConcurrency: ""}, want: 5},
+		{name: "whitespace falls back to config default", values: map[string]string{SettingKeyDefaultConcurrency: "   "}, want: 5},
+		{name: "explicit zero means unlimited", values: map[string]string{SettingKeyDefaultConcurrency: "0"}, want: 0},
+		{name: "trimmed explicit zero means unlimited", values: map[string]string{SettingKeyDefaultConcurrency: " 0 "}, want: 0},
+		{name: "negative falls back to config default", values: map[string]string{SettingKeyDefaultConcurrency: "-1"}, want: 5},
+		{name: "invalid string falls back to config default", values: map[string]string{SettingKeyDefaultConcurrency: "abc"}, want: 5},
+		{name: "explicit positive value preserved", values: map[string]string{SettingKeyDefaultConcurrency: "3"}, want: 3},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			getValSvc := NewSettingService(&settingRepoStub{values: tc.values}, cfg)
+			require.Equal(t, tc.want, getValSvc.GetDefaultConcurrency(ctx))
+
+			getAllSvc := NewSettingService(&settingGetAllRepoStub{values: tc.values}, cfg)
+			all, err := getAllSvc.GetAllSettings(ctx)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, all.DefaultConcurrency)
+		})
+	}
+
+	t.Run("negative config default never yields negative or unlimited", func(t *testing.T) {
+		negCfg := &config.Config{Default: config.DefaultConfig{UserConcurrency: -2}}
+		unsetSvc := NewSettingService(&settingRepoStub{values: map[string]string{}}, negCfg)
+		require.Equal(t, 1, unsetSvc.GetDefaultConcurrency(ctx))
+
+		getAllSvc := NewSettingService(&settingGetAllRepoStub{values: map[string]string{}}, negCfg)
+		all, err := getAllSvc.GetAllSettings(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, all.DefaultConcurrency)
+
+		zeroSvc := NewSettingService(&settingRepoStub{values: map[string]string{SettingKeyDefaultConcurrency: "0"}}, negCfg)
+		require.Equal(t, 0, zeroSvc.GetDefaultConcurrency(ctx))
+	})
+
+	t.Run("UpdateSettings persists zero and rejects negative", func(t *testing.T) {
+		repo := &settingUpdateRepoStub{}
+		svc := NewSettingService(repo, cfg)
+
+		require.NoError(t, svc.UpdateSettings(ctx, &SystemSettings{DefaultConcurrency: 0}))
+		require.Equal(t, "0", repo.updates[SettingKeyDefaultConcurrency])
+
+		negRepo := &settingUpdateRepoStub{}
+		negSvc := NewSettingService(negRepo, cfg)
+		require.Error(t, negSvc.UpdateSettings(ctx, &SystemSettings{DefaultConcurrency: -1}))
+		require.Nil(t, negRepo.updates)
+	})
 }

@@ -144,11 +144,10 @@ func (s *SettingService) parseSettingsWithRelays(settings map[string]string, smt
 		result.SMTPPort = 587
 	}
 
-	if concurrency, err := strconv.Atoi(settings[SettingKeyDefaultConcurrency]); err == nil {
-		result.DefaultConcurrency = concurrency
-	} else {
-		result.DefaultConcurrency = s.cfg.Default.UserConcurrency
-	}
+	result.DefaultConcurrency = parseDefaultConcurrencySetting(
+		settings[SettingKeyDefaultConcurrency],
+		s.defaultConfigUserConcurrency(),
+	)
 
 	if rpm, err := strconv.Atoi(settings[SettingKeyDefaultUserRPMLimit]); err == nil && rpm >= 0 {
 		result.DefaultUserRPMLimit = rpm
@@ -1131,6 +1130,24 @@ func mergeProviderDefaultGrantSettings(globalDefaults ProviderDefaultGrantSettin
 	}
 
 	return result
+}
+
+func (s *SettingService) defaultConfigUserConcurrency() int {
+	if s == nil || s.cfg == nil {
+		return 0
+	}
+	return NormalizeUserConcurrency(s.cfg.Default.UserConcurrency)
+}
+
+func parseDefaultConcurrencySetting(raw string, fallback int) int {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	if v, err := strconv.Atoi(trimmed); err == nil && v >= 0 {
+		return v
+	}
+	return fallback
 }
 
 func parseTablePreferences(defaultPageSizeRaw, optionsRaw string) (int, []int) {

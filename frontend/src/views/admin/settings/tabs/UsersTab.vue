@@ -31,7 +31,15 @@
                     :on="true"
                     :in-summary="false">
                     <template #control>
-                      <UInput v-model.number="form.default_concurrency" type="number" min="1" placeholder="1" class="w-full" />
+                      <UInput
+                        v-model.number="form.default_concurrency"
+                        type="number"
+                        min="0"
+                        step="1"
+                        placeholder="0"
+                        data-testid="settings-default-concurrency"
+                        class="w-full"
+                      />
                     </template>
                   </SettingRow>
                   <SettingRow

@@ -3572,6 +3572,23 @@ export function useSettingsViewState() {
         return;
       }
       form.payment_auto_refund_max_amount = normalizedAutoRefundMaxAmount;
+      const rawDefaultConcurrency: unknown = form.default_concurrency;
+      const defaultConcurrencyEmpty =
+        rawDefaultConcurrency === null ||
+        rawDefaultConcurrency === undefined ||
+        (typeof rawDefaultConcurrency === "string" && rawDefaultConcurrency.trim() === "");
+      const parsedDefaultConcurrency = defaultConcurrencyEmpty
+        ? Number.NaN
+        : Number(rawDefaultConcurrency);
+      if (
+        !Number.isFinite(parsedDefaultConcurrency) ||
+        !Number.isInteger(parsedDefaultConcurrency) ||
+        parsedDefaultConcurrency < 0
+      ) {
+        appStore.showError(t("admin.settings.defaults.defaultConcurrencyInvalidError"));
+        return;
+      }
+      form.default_concurrency = parsedDefaultConcurrency;
       const payload = buildSettingsPayload();
       const baselineSignatures = loadedFieldSignatures.value;
 

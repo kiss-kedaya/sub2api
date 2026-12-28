@@ -798,16 +798,17 @@ func (s *SettingService) GetSiteName(ctx context.Context) string {
 	return value
 }
 
-// GetDefaultConcurrency 获取默认并发量
+// GetDefaultConcurrency 获取默认并发量（0 = 不限）。未设置或非法/负数时回退配置默认值。
 func (s *SettingService) GetDefaultConcurrency(ctx context.Context) int {
+	fallback := s.defaultConfigUserConcurrency()
+	if s == nil || s.settingRepo == nil {
+		return fallback
+	}
 	value, err := s.settingRepo.GetValue(ctx, SettingKeyDefaultConcurrency)
 	if err != nil {
-		return s.cfg.Default.UserConcurrency
+		return fallback
 	}
-	if v, err := strconv.Atoi(value); err == nil && v > 0 {
-		return v
-	}
-	return s.cfg.Default.UserConcurrency
+	return parseDefaultConcurrencySetting(value, fallback)
 }
 
 // GetDefaultBalance 获取默认余额

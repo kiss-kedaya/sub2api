@@ -188,7 +188,7 @@ type UpdateSettingsRequest struct {
 	TicketDailyLimit            *int                  `json:"ticket_daily_limit"`
 
 	// 默认配置
-	DefaultConcurrency                        int                               `json:"default_concurrency"`
+	DefaultConcurrency                        *int                              `json:"default_concurrency"`
 	DefaultBalance                            float64                           `json:"default_balance"`
 	AffiliateRebateRate                       *float64                          `json:"affiliate_rebate_rate"`
 	AffiliateRebateFreezeHours                *int                              `json:"affiliate_rebate_freeze_hours"`
@@ -890,8 +890,19 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// 验证参数
-	if req.DefaultConcurrency < 1 {
-		req.DefaultConcurrency = 1
+	defaultConcurrency := previousSettings.DefaultConcurrency
+	if _, sent := sentFields[service.SettingKeyDefaultConcurrency]; !sent {
+		omitted[service.SettingKeyDefaultConcurrency] = struct{}{}
+	} else {
+		if req.DefaultConcurrency == nil {
+			response.BadRequest(c, "default_concurrency must be an integer >= 0")
+			return
+		}
+		if *req.DefaultConcurrency < 0 {
+			response.BadRequest(c, "default_concurrency must be greater than or equal to 0")
+			return
+		}
+		defaultConcurrency = *req.DefaultConcurrency
 	}
 	if req.DefaultBalance < 0 {
 		req.DefaultBalance = 0
@@ -2166,7 +2177,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		TicketAdminEmail:                       req.TicketAdminEmail,
 		TicketMinBalance:                       ticketMinBalance,
 		TicketDailyLimit:                       ticketDailyLimit,
-		DefaultConcurrency:                     req.DefaultConcurrency,
+		DefaultConcurrency:                     defaultConcurrency,
 		DefaultBalance:                         req.DefaultBalance,
 		AffiliateRebateRate:                    affiliateRebateRate,
 		AffiliateRebateFreezeHours:             affiliateRebateFreezeHours,
