@@ -543,6 +543,7 @@ func MarkClaudeRefusalPayload(c *gin.Context, platform string, payload []byte, u
 		UpstreamStatus: http.StatusOK,
 	}
 	if usage != nil {
+		usage.Refusal = true
 		mark.UpstreamInTok = usage.InputTokens + usage.CacheCreationInputTokens + usage.CacheReadInputTokens
 		mark.UpstreamOutTok = usage.OutputTokens
 	}

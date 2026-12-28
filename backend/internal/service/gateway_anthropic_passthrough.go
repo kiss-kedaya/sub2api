@@ -259,7 +259,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
 		if s.shouldRetryUpstreamErrorForResponse(account, resp) {
-			if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+			if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 				logger.LegacyPrintf("service.gateway", "[Anthropic Passthrough] Upstream error (retry exhausted, failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 					account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
 
@@ -298,7 +298,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			return s.handleRetryExhaustedError(ctx, resp, c, account)
 		}
 
-		if s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
+		if hit, _, _ := DetectClaudeSafeguardError(resp.StatusCode, respBody); !hit && s.shouldFailoverUpstreamResponse(resp.StatusCode, resp.Header, respBody) {
 			logger.LegacyPrintf("service.gateway", "[Anthropic Passthrough] Upstream error (failover): Account=%d(%s) Status=%d RequestID=%s Body=%s",
 				account.ID, account.Name, resp.StatusCode, resp.Header.Get("x-request-id"), truncateString(string(respBody), 1000))
 

@@ -63,8 +63,9 @@ type callRenameTarget struct {
 }
 
 type callIDOccurrenceGroup struct {
-	calls   []trackedCall
-	outputs []trackedCall
+	items     []trackedCall
+	callCount int
+	outCount  int
 }
 
 func planCallRenames(hits []trackedCall) map[int]callRenameTarget {
@@ -78,14 +79,15 @@ func planCallRenames(hits []trackedCall) map[int]callRenameTarget {
 			groups[hit.callID] = g
 			order = append(order, hit.callID)
 		}
+		g.items = append(g.items, hit)
 		if hit.slot == "output" {
-			g.outputs = append(g.outputs, hit)
-			if len(g.outputs) > 1 {
+			g.outCount++
+			if g.outCount > 1 {
 				hasDup = true
 			}
 		} else {
-			g.calls = append(g.calls, hit)
-			if len(g.calls) > 1 {
+			g.callCount++
+			if g.callCount > 1 {
 				hasDup = true
 			}
 		}
@@ -105,30 +107,43 @@ func planCallRenames(hits []trackedCall) map[int]callRenameTarget {
 	renames := make(map[int]callRenameTarget)
 	for _, origID := range order {
 		g := groups[origID]
-		maxOcc := len(g.calls)
-		if len(g.outputs) > maxOcc {
-			maxOcc = len(g.outputs)
-		}
-		if maxOcc <= 1 {
+		if g.callCount <= 1 && g.outCount <= 1 {
 			continue
 		}
+		firstUsed := false
 		suffix := 2
-		for occ := 1; occ < maxOcc; occ++ {
-			var candidate string
+		allocID := func() string {
+			if !firstUsed {
+				firstUsed = true
+				return origID
+			}
 			for {
-				candidate = origID + "_dup" + strconv.Itoa(suffix)
+				candidate := origID + "_dup" + strconv.Itoa(suffix)
 				suffix++
 				if _, exists := usedIDs[candidate]; !exists {
 					usedIDs[candidate] = struct{}{}
-					break
+					return candidate
 				}
 			}
-			target := callRenameTarget{origID: origID, newID: candidate}
-			if occ < len(g.calls) {
-				renames[g.calls[occ].seq] = target
+		}
+		// Pair outputs to pending calls in appearance-order FIFO so an orphaned
+		// leading output cannot steal a subsequent valid call's pairing.
+		pendingCalls := make([]string, 0, g.callCount)
+		for _, hit := range g.items {
+			var assigned string
+			if hit.slot == "output" {
+				if len(pendingCalls) > 0 {
+					assigned = pendingCalls[0]
+					pendingCalls = pendingCalls[1:]
+				} else {
+					assigned = allocID()
+				}
+			} else {
+				assigned = allocID()
+				pendingCalls = append(pendingCalls, assigned)
 			}
-			if occ < len(g.outputs) {
-				renames[g.outputs[occ].seq] = target
+			if assigned != origID {
+				renames[hit.seq] = callRenameTarget{origID: origID, newID: assigned}
 			}
 		}
 	}

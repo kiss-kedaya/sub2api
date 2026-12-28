@@ -1083,8 +1083,9 @@ func tryRenameDeepSeekNativeDuplicateCallIDsSpan(body []byte) ([]byte, bool) {
 	}
 
 	type spanGroup struct {
-		calls   []int
-		outputs []int
+		items     []int
+		callCount int
+		outCount  int
 	}
 	groups := make(map[string]*spanGroup, len(hits))
 	order := make([]string, 0, len(hits))
@@ -1096,14 +1097,15 @@ func tryRenameDeepSeekNativeDuplicateCallIDsSpan(body []byte) ([]byte, bool) {
 			groups[hit.callID] = g
 			order = append(order, hit.callID)
 		}
+		g.items = append(g.items, idx)
 		if hit.slot == "output" {
-			g.outputs = append(g.outputs, idx)
-			if len(g.outputs) > 1 {
+			g.outCount++
+			if g.outCount > 1 {
 				hasDup = true
 			}
 		} else {
-			g.calls = append(g.calls, idx)
-			if len(g.calls) > 1 {
+			g.callCount++
+			if g.callCount > 1 {
 				hasDup = true
 			}
 		}
@@ -1139,28 +1141,40 @@ func tryRenameDeepSeekNativeDuplicateCallIDsSpan(body []byte) ([]byte, bool) {
 
 	for _, origID := range order {
 		g := groups[origID]
-		maxOcc := len(g.calls)
-		if len(g.outputs) > maxOcc {
-			maxOcc = len(g.outputs)
-		}
-		if maxOcc <= 1 {
+		if g.callCount <= 1 && g.outCount <= 1 {
 			continue
 		}
+		firstUsed := false
 		suffix := 2
-		for occ := 1; occ < maxOcc; occ++ {
-			var candidate string
+		allocID := func() string {
+			if !firstUsed {
+				firstUsed = true
+				return origID
+			}
 			for {
-				candidate = origID + "_dup" + strconv.Itoa(suffix)
+				candidate := origID + "_dup" + strconv.Itoa(suffix)
 				suffix++
 				if _, exists := usedIDs[candidate]; !exists {
 					usedIDs[candidate] = struct{}{}
-					break
+					return candidate
 				}
 			}
-			if occ < len(g.calls) && !appendRenameEdits(g.calls[occ], origID, candidate) {
-				return nil, false
+		}
+		pendingCalls := make([]string, 0, g.callCount)
+		for _, hitIdx := range g.items {
+			var assigned string
+			if hits[hitIdx].slot == "output" {
+				if len(pendingCalls) > 0 {
+					assigned = pendingCalls[0]
+					pendingCalls = pendingCalls[1:]
+				} else {
+					assigned = allocID()
+				}
+			} else {
+				assigned = allocID()
+				pendingCalls = append(pendingCalls, assigned)
 			}
-			if occ < len(g.outputs) && !appendRenameEdits(g.outputs[occ], origID, candidate) {
+			if assigned != origID && !appendRenameEdits(hitIdx, origID, assigned) {
 				return nil, false
 			}
 		}

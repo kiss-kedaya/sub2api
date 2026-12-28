@@ -3728,11 +3728,11 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 				logOpenAICapacityFailoverSuppressed(ctx, account, "passthrough_sse", upstreamRequestID, eventType)
 				capacityFailoverSuppressedLogged = true
 			}
+			if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, dataBytes) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
+			}
 			cyberHit := false
 			if eventType == "response.failed" || eventType == "error" {
-				if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, dataBytes) {
-					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
-				}
 				// A failed / error frame is a terminal frame, also on the paths below that
 				// return early: the upstream has answered, so nothing is estimated after it.
 				sawTerminalEvent = true
@@ -3848,9 +3848,6 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithIntervals(
 				sawTerminalEvent = true
 				if trimmedData != "[DONE]" {
 					terminalEventType = strings.Clone(eventType)
-				}
-				if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, dataBytes) {
-					MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, dataBytes, upstreamRequestID)
 				}
 				if eventType == "response.incomplete" && isResponsesContentFilterIncompleteJSON(frame.root.Get("response")) && usage != nil {
 					usage.Refusal = true

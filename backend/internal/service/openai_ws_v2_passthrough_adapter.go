@@ -1678,9 +1678,12 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
 				}
+				openAISafetyHit := false
 				switch eventType {
 				case "error", "response.failed":
-					if markOpenAIWSV2PassthroughCyberPolicy(c, payload) {
+					var cyberHit bool
+					cyberHit, openAISafetyHit = markOpenAIWSV2PassthroughSafety(c, payload)
+					if cyberHit {
 						return nil
 					}
 				case "response.incomplete":
@@ -1693,7 +1696,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				errCodeRaw, errTypeRaw, errMsgRaw := parseOpenAIWSErrorEventFields(payload)
 				isPreOutputRateLimit := eventType == "error" && !wroteDownstream && isOpenAIWSRateLimitError(errCodeRaw, errTypeRaw, errMsgRaw)
 				requestScopedCapacity := isOpenAIUpstreamCapacityShedEvent(payload)
-				if (eventType == "error" || eventType == "response.failed") && !failureAccountSideEffectsApplied && !isPreOutputRateLimit && !requestScopedCapacity {
+				if (eventType == "error" || eventType == "response.failed") && !openAISafetyHit && !failureAccountSideEffectsApplied && !isPreOutputRateLimit && !requestScopedCapacity {
 					failureAccountSideEffectsApplied = s.handleOpenAIWSFailureAccountSideEffects(ctx, account, loadCapturedSessionModel(), handshakeHeaders, payload)
 				}
 				if !wroteDownstream && requestScopedCapacity {
@@ -1958,14 +1961,18 @@ func buildOpenAIWSPassthroughFailureEvent(responseID, model string) []byte {
 	return payload
 }
 
-func markOpenAIWSV2PassthroughCyberPolicy(c *gin.Context, payload []byte) bool {
+func markOpenAIWSV2PassthroughSafety(c *gin.Context, payload []byte) (cyberHit bool, safetyHit bool) {
 	usage := OpenAIUsage{}
 	parseOpenAIWSResponseUsageFromCompletedEvent(payload, &usage)
 	if markOpenAICyberPolicyEvent(c, payload, http.StatusOK, &usage) {
-		return true
+		return true, false
 	}
-	MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
-	return false
+	return false, MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, payload, "")
+}
+
+func markOpenAIWSV2PassthroughCyberPolicy(c *gin.Context, payload []byte) bool {
+	cyberHit, _ := markOpenAIWSV2PassthroughSafety(c, payload)
+	return cyberHit
 }
 
 func (s *OpenAIGatewayService) mapOpenAIWSPassthroughDialError(

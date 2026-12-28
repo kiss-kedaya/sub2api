@@ -382,3 +382,76 @@ func TestWriteCyberSessionBlockedResponse_EmitsSSEWhenStreamAlreadyCommitted(t *
 		require.Contains(t, rec.Body.String(), "session_blocked_by_cyber_policy")
 	})
 }
+
+func TestShouldBlockCyberSessionForMark_M3SkipsNonCyberRefusals(t *testing.T) {
+	require.False(t, shouldBlockCyberSessionForMark(nil))
+	require.False(t, shouldBlockCyberSessionForMark(&service.CyberPolicyMark{
+		Code:     "refusal",
+		Action:   service.ContentModerationActionClaudeSafeguard,
+		Category: "refusal",
+	}), "generic HTTP 200 model refusal must not block the session")
+	require.False(t, shouldBlockCyberSessionForMark(&service.CyberPolicyMark{
+		Code:     "refusal",
+		Action:   service.ContentModerationActionClaudeSafeguard,
+		Category: "refusal:frontier_llm",
+	}), "non-cyber refusal must not block the session")
+	require.True(t, shouldBlockCyberSessionForMark(&service.CyberPolicyMark{
+		Code:     "refusal",
+		Action:   service.ContentModerationActionClaudeSafeguard,
+		Category: "refusal:cyber",
+	}), "explicit cyber refusal keeps session block")
+	require.True(t, shouldBlockCyberSessionForMark(&service.CyberPolicyMark{
+		Code:     "cyber_policy",
+		Action:   service.ContentModerationActionCyberPolicy,
+		Category: "cyber_policy",
+	}), "hard cyber_policy block keeps session block")
+	require.True(t, shouldBlockCyberSessionForMark(&service.CyberPolicyMark{
+		Code:     service.ContentModerationActionClaudeSafeguard,
+		Action:   service.ContentModerationActionClaudeSafeguard,
+		Category: "claude_safeguard:content_filter",
+	}), "hard safeguard error block keeps session block")
+}
+
+func TestOpenAIGatewayHandler_M7WSResponseCreateNestedImageGenerationToolStaysLogOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	modRepo := &captureModerationRepo{}
+	cmSvc := service.NewContentModerationService(
+		&staticHandlerSettingRepo{values: map[string]string{
+			service.SettingKeyRiskControlEnabled:      "true",
+			service.SettingKeyContentModerationConfig: `{"enabled":true,"mode":"pre_block","all_groups":true,"cyber_policy_exclude_from_ban_count":false}`,
+		}},
+		modRepo, nil, nil, nil, nil, nil, nil,
+	)
+	t.Cleanup(cmSvc.Stop)
+
+	h := &OpenAIGatewayHandler{contentModerationService: cmSvc}
+	apiKey := &service.APIKey{
+		ID:     32,
+		UserID: 106,
+		Name:   "ws-img-key",
+		User:   &service.User{ID: 106, Email: "ws-img@example.com"},
+	}
+	account := &service.Account{ID: 9, Platform: service.PlatformOpenAI}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	wsBody := []byte(`{"type":"response.create","response":{"model":"gpt-5.4","tools":[{"type":"image_generation"}],"input":"draw restricted ws scene"}}`)
+
+	require.True(t, service.MarkOpenAIUpstreamSafetyEvent(
+		c,
+		http.StatusBadRequest,
+		[]byte(`{"error":{"type":"invalid_request_error","code":"moderation_blocked","message":"Your request was rejected by the safety system."}}`),
+		"req_ws_img_400",
+	))
+	h.recordOpenAISafetyIfMarked(c, apiKey, account, "gpt-5.4", wsBody)
+
+	require.Eventually(t, func() bool {
+		return len(modRepo.snapshot()) == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	log := modRepo.snapshot()[0]
+	require.Equal(t, service.ContentModerationActionImageSafety, log.Action)
+	require.Equal(t, service.ContentModerationModeRiskControlLogOnly, log.Mode)
+	require.Zero(t, log.ViolationCount)
+	require.False(t, log.AutoBanned)
+}

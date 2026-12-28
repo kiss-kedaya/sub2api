@@ -1265,6 +1265,23 @@ func TestNormalizeDeepSeekResponsesRequestBodyRenamesDuplicateCallIDsNative(t *t
 		require.Equal(t, "call_1_dup3", items[5].Get("call_id").String())
 	})
 
+	t.Run("orphan_leading_output_preserves_subsequent_valid_pair", func(t *testing.T) {
+		raw := `{"model":"deepseek-v4.1-flash-1214","input":[` +
+			`{"type":"function_call_output","call_id":"call_o","output":"orphan"},` +
+			`{"type":"function_call","call_id":"call_o","name":"shell","arguments":"{\"cmd\":\"pwd\"}"},` +
+			`{"type":"function_call_output","call_id":"call_o","output":"/workspace"}]}`
+		account := &Account{
+			Platform: PlatformDeepseek, Type: AccountTypeAPIKey,
+			Credentials: map[string]any{"api_protocol": APIProtocolAdaptive},
+		}
+		got := normalizeDeepSeekResponsesRequestBody(account, []byte(raw))
+		items := gjson.GetBytes(got, "input").Array()
+		require.Len(t, items, 3)
+		require.Equal(t, "call_o", items[0].Get("call_id").String())
+		require.Equal(t, "call_o_dup2", items[1].Get("call_id").String())
+		require.Equal(t, "call_o_dup2", items[2].Get("call_id").String())
+	})
+
 	t.Run("kimi_and_openai_non_deepseek_remain_untouched", func(t *testing.T) {
 		dupBody := []byte(`{"model":"gpt-5.4","input":[` +
 			`{"type":"function_call","call_id":"call_1","name":"f","arguments":"{}"},` +

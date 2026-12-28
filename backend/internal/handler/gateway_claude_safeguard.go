@@ -16,6 +16,21 @@ func isUpstreamFailoverError(err error) bool {
 	return errors.As(err, &failoverErr)
 }
 
+// shouldBlockCyberSessionForMark reports whether a cyber/safeguard mark should
+// write to the local cyber session-block table. Hard upstream blocks (e.g.
+// cyber_policy, Claude HTTP 400/403/SSE-error safeguard blocks) and explicit
+// cyber-category refusals (refusal:cyber) block the session; ordinary non-cyber
+// HTTP 200 model refusals (stop_reason="refusal") must not lock out the session.
+func shouldBlockCyberSessionForMark(mark *service.CyberPolicyMark) bool {
+	if mark == nil {
+		return false
+	}
+	if !strings.EqualFold(strings.TrimSpace(mark.Code), "refusal") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(mark.EffectiveCategory()), "cyber")
+}
+
 func (h *GatewayHandler) gatewayContentModerationService() *service.ContentModerationService {
 	if h == nil {
 		return nil
@@ -139,7 +154,7 @@ func (h *GatewayHandler) recordGatewayCyberPolicyIfMarked(
 	upstreamModel := strings.TrimSpace(c.GetString(service.OpsUpstreamModelKey))
 	requestPayloadHash := service.HashUsageRequestPayload(requestBody)
 
-	if apiKey != nil {
+	if apiKey != nil && shouldBlockCyberSessionForMark(mark) {
 		plan := buildCyberSessionBlockWritePlan(apiKey.ID, c, requestBody)
 		if len(plan.keys) > 0 {
 			blockCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)

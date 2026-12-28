@@ -686,6 +686,9 @@ func (s *AntigravityGatewayService) handleChatCompletionsNonStreamingFromAntigra
 		return result, nil
 	}
 	if isClaudeModelName(originalModel) {
+		if result != nil && result.usage == nil {
+			result.usage = &ClaudeUsage{}
+		}
 		var usage *ClaudeUsage
 		if result != nil {
 			usage = result.usage
@@ -721,6 +724,9 @@ func (s *AntigravityGatewayService) handleResponsesNonStreamingFromAntigravity(
 		return result, nil
 	}
 	if isClaudeModelName(originalModel) {
+		if result != nil && result.usage == nil {
+			result.usage = &ClaudeUsage{}
+		}
 		var usage *ClaudeUsage
 		if result != nil {
 			usage = result.usage

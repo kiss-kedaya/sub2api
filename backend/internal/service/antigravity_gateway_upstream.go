@@ -295,6 +295,7 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 			CacheReadInputTokens:     usage.CacheReadInputTokens,
 			CacheCreationInputTokens: usage.CacheCreationInputTokens,
 			CacheReadEstimated:       usage.CacheReadEstimated,
+			Refusal:                  usage.Refusal,
 		},
 	}, responseErr
 }

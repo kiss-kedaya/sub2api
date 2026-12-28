@@ -682,9 +682,9 @@ type ClaudeUsage struct {
 // claudeStopReasonRefusal 是 Anthropic 违规拒答的结构化 stop_reason。
 const claudeStopReasonRefusal = "refusal"
 
-// noteStopReason 记录上游给出的 stop_reason；只有 refusal 会置位 Refusal，其它值（含空）一律不动。
+// noteStopReason 记录上游给出的 stop_reason；refusal（含 Bedrock guardrail_intervened / content_filtered）会置位 Refusal，其它值（含空）一律不动。
 func (u *ClaudeUsage) noteStopReason(reason string) {
-	if u != nil && reason == claudeStopReasonRefusal {
+	if u != nil && isClaudeRefusalStopReason(reason) {
 		u.Refusal = true
 	}
 }

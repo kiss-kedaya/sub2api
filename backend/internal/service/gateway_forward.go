@@ -15,6 +15,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/streamengine"
 
 	"github.com/gin-gonic/gin"
 )
@@ -939,8 +940,10 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 				// 上游 HTTP 200 + SSE 流体内出现 event:error 帧。
 				body := []byte(sseErr.RawData)
 				var partialUsage *ClaudeUsage
-				if streamResult != nil {
+				if streamResult != nil && streamResult.usage != nil {
 					partialUsage = streamResult.usage
+				} else if sseErr.ObservedUsage != nil {
+					partialUsage = sseErr.ObservedUsage
 				}
 				if MarkClaudeSafeguardError(c, claudeAccountPlatform(account), http.StatusOK, body, partialUsage) {
 					mark := GetOpsCyberPolicy(c)
@@ -951,16 +954,31 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 					if msg == "" {
 						msg = "Request blocked by upstream safeguards"
 					}
+					clientMsg := ClientUpstreamErrorMessageForContext(c, msg)
 					setOpsUpstreamError(c, http.StatusBadRequest, msg, truncateString(sseErr.RawData, 2048))
 					MarkResponseCommitted(c)
-					c.JSON(http.StatusBadRequest, gin.H{
-						"type": "error",
-						"error": gin.H{
-							"type":    "invalid_request_error",
-							"message": ClientUpstreamErrorMessageForContext(c, msg),
-						},
-					})
-					if partial := partialStreamUsageResultForAccount(c, resp, account, streamResult, originalModel, mappedModel, startTime, err); partial != nil {
+					if c.Writer.Written() || c.Writer.Size() != writerSizeBeforeStream {
+						_, _ = c.Writer.Write(streamengine.FormatAnthropicErrorSSE("invalid_request_error", clientMsg))
+						c.Writer.Flush()
+					} else {
+						hdr := c.Writer.Header()
+						hdr.Del("Content-Type")
+						hdr.Del("Cache-Control")
+						hdr.Del("Connection")
+						hdr.Del("X-Accel-Buffering")
+						c.JSON(http.StatusBadRequest, gin.H{
+							"type": "error",
+							"error": gin.H{
+								"type":    "invalid_request_error",
+								"message": clientMsg,
+							},
+						})
+					}
+					effectiveStreamResult := streamResult
+					if effectiveStreamResult == nil && partialUsage != nil {
+						effectiveStreamResult = &streamingResult{usage: partialUsage}
+					}
+					if partial := partialStreamUsageResultForAccount(c, resp, account, effectiveStreamResult, originalModel, mappedModel, startTime, err); partial != nil {
 						return partial, fmt.Errorf("claude safeguard: %s", msg)
 					}
 					return nil, fmt.Errorf("claude safeguard: %s", msg)

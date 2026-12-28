@@ -762,17 +762,22 @@ func (s *ContentModerationService) RecordOpenAISafetyEvent(ctx context.Context, 
 		slog.Warn("content_moderation.openai_safety_create_log_failed", "user_id", in.UserID, "endpoint", in.Endpoint, "error", err)
 	}
 	emailSent := false
-	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
-		if cfg.EmailOnHit {
-			if sent, err := s.sendViolationEmail(ctx, cfg, log); err != nil {
-				slog.Warn("content_moderation.openai_safety_email_failed", "user_id", in.UserID, "error", err)
-			} else if sent {
-				emailSent = true
-			}
-		}
+	canNotify := !logOnly &&
+		cfg.Enabled &&
+		cfg.Mode != ContentModerationModeObserve &&
+		cfg.Mode != ContentModerationModeOff &&
+		s.emailService != nil &&
+		strings.TrimSpace(log.UserEmail) != ""
+	if canNotify {
 		if autoBanned {
 			if sent, err := s.sendAccountDisabledEmail(ctx, cfg, log); err != nil {
 				slog.Warn("content_moderation.openai_safety_ban_email_failed", "user_id", in.UserID, "error", err)
+			} else if sent {
+				emailSent = true
+			}
+		} else if cfg.EmailOnHit {
+			if sent, err := s.sendViolationEmail(ctx, cfg, log); err != nil {
+				slog.Warn("content_moderation.openai_safety_email_failed", "user_id", in.UserID, "error", err)
 			} else if sent {
 				emailSent = true
 			}

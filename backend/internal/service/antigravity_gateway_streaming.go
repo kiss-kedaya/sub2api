@@ -1519,7 +1519,14 @@ func (s *AntigravityGatewayService) handleClaudeStreamToNonStreaming(c *gin.Cont
 		obs.ObserveMessageID(firstValidTrimmedGJSONString(claudeResp, "id"))
 	}
 	if isClaudeModelName(originalModel) {
-		MarkClaudeRefusalPayload(c, PlatformAntigravity, claudeResp, streamRes.usage)
+		if streamRes != nil && streamRes.usage == nil {
+			streamRes.usage = &ClaudeUsage{}
+		}
+		var usage *ClaudeUsage
+		if streamRes != nil {
+			usage = streamRes.usage
+		}
+		MarkClaudeRefusalPayload(c, PlatformAntigravity, claudeResp, usage)
 	}
 	c.Data(http.StatusOK, "application/json", claudeResp)
 	return streamRes, nil
@@ -1702,6 +1709,9 @@ func (s *AntigravityGatewayService) handleClaudeStreamingResponse(c *gin.Context
 			u := convertUsage(agUsage)
 			if cumulativeUsage != nil {
 				u = cumulativeUsage
+			}
+			if convertedFinalUsage != nil && convertedFinalUsage.Refusal {
+				u.Refusal = true
 			}
 			return &antigravityStreamResult{
 				usage:            u,

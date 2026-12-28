@@ -2546,7 +2546,11 @@ func (s *ContentModerationService) applyFlaggedAccountSideEffects(ctx context.Co
 	}
 	log.ViolationCount = count
 	autoBanJustApplied := false
-	if cfg.AutoBanEnabled && cfg.BanThreshold > 0 && count >= cfg.BanThreshold && s.userRepo != nil {
+	autoBanEnabled := cfg.AutoBanEnabled
+	if autoBanEnabled && s.securityPenalties != nil && s.securityPenalties.OwnsLegacyEnforcement(ctx, *log.UserID, log.GroupID) {
+		autoBanEnabled = false
+	}
+	if autoBanEnabled && cfg.BanThreshold > 0 && count >= cfg.BanThreshold && s.userRepo != nil {
 		user, err := s.userRepo.GetByID(ctx, *log.UserID)
 		if err != nil {
 			slog.Warn("content_moderation.ban_get_user_failed", "user_id", *log.UserID, "error", err)
@@ -4152,13 +4156,27 @@ func (s *ContentModerationService) RecordCyberPolicyEvent(ctx context.Context, i
 		slog.Warn("content_moderation.cyber_create_log_failed", "user_id", in.UserID, "error", err)
 	}
 	emailSent := false
+	moderationNotificationsActive := cfg.Enabled && cfg.Mode != ContentModerationModeObserve && cfg.Mode != ContentModerationModeOff
 	if !logOnly && s.emailService != nil && strings.TrimSpace(log.UserEmail) != "" {
 		if autoBanned {
-			sent, err := s.sendAccountDisabledEmail(ctx, cfg, log)
-			if err != nil {
-				slog.Warn("content_moderation.cyber_ban_email_failed", "user_id", in.UserID, "error", err)
-			} else {
-				emailSent = sent
+			if moderationNotificationsActive {
+				sent, err := s.sendAccountDisabledEmail(ctx, cfg, log)
+				if err != nil {
+					slog.Warn("content_moderation.cyber_ban_email_failed", "user_id", in.UserID, "error", err)
+				} else {
+					emailSent = sent
+				}
+			}
+		} else if action == ContentModerationActionClaudeSafeguard {
+			// Gate Claude Safeguard emails (especially HTTP 200 refusals) behind active
+			// moderation mode + EmailOnHit so observe/off/email_on_hit=false never spam users.
+			if moderationNotificationsActive && cfg.EmailOnHit {
+				sent, err := s.sendViolationEmail(ctx, cfg, log)
+				if err != nil {
+					slog.Warn("content_moderation.safeguard_email_failed", "user_id", in.UserID, "error", err)
+				} else {
+					emailSent = sent
+				}
 			}
 		} else {
 			sent, err := s.sendCyberPolicyEmail(ctx, cfg, log)

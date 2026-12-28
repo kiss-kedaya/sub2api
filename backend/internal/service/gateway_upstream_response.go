@@ -725,7 +725,10 @@ func (s *GatewayService) handleRetryExhaustedError(ctx context.Context, resp *ht
 	_ = resp.Body.Close()
 	resp.Body = io.NopCloser(bytes.NewReader(respBody))
 
-	s.handleRetryExhaustedSideEffects(ctx, resp, account)
+	safeguardHit := MarkClaudeSafeguardError(c, claudeAccountPlatform(account), resp.StatusCode, respBody, nil)
+	if !safeguardHit {
+		s.handleRetryExhaustedSideEffects(ctx, resp, account)
+	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 	upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
@@ -1476,6 +1479,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					if unflushedOutput && !clientDisconnected {
 						flusher.Flush()
 					}
+					var sseErr *sseStreamErrorEventError
+					if errors.As(err, &sseErr) && usage != nil && usage.hasObservedTokensForAccount(account) {
+						usageCopy := *usage
+						sseErr.ObservedUsage = &usageCopy
+					}
 					if clientDisconnected {
 						return &streamingResult{usage: usage, firstTokenMs: ttft.MillisecondsPtr(), clientDisconnect: true, nonBillableUpstreamError: true}, nil
 					}
@@ -1729,7 +1737,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 	case "message_delta":
 		patch := &sseUsagePatch{}
 		if delta, ok := event["delta"].(map[string]any); ok {
-			if reason, _ := delta["stop_reason"].(string); reason == claudeStopReasonRefusal {
+			if reason, _ := delta["stop_reason"].(string); isClaudeRefusalStopReason(reason) {
 				patch.refusal = true
 			}
 		}
@@ -3061,7 +3069,7 @@ func (ev *anthropicSSELifecycleEvent) extractUsagePatch() *sseUsagePatch {
 
 	case "message_delta":
 		patch := &sseUsagePatch{}
-		if ev.Delta != nil && ev.Delta.StopReason == claudeStopReasonRefusal {
+		if ev.Delta != nil && isClaudeRefusalStopReason(ev.Delta.StopReason) {
 			patch.refusal = true
 		}
 		u := ev.Usage

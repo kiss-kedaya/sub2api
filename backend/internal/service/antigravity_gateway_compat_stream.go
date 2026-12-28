@@ -192,7 +192,11 @@ func (s *antigravityCompatStreamSession) finish() *antigravityStreamResult {
 	mergeAntigravityCompatUsage(s.usage, usage)
 	s.consumeClaudeEvents(finalEvents)
 	if s.cumulativeUsage != nil {
+		wasRefusal := s.usage.Refusal
 		*s.usage = *s.cumulativeUsage
+		if wasRefusal {
+			s.usage.Refusal = true
+		}
 	}
 	if s.c != nil && s.usage != nil {
 		UpdateOpsCyberPolicyUsage(s.c, s.usage.InputTokens+s.usage.CacheCreationInputTokens+s.usage.CacheReadInputTokens, s.usage.OutputTokens)
@@ -205,7 +209,11 @@ func (s *antigravityCompatStreamSession) collectResult(clientDisconnect bool) *a
 	_, usage := s.processor.Finish()
 	mergeAntigravityCompatUsage(s.usage, usage)
 	if s.cumulativeUsage != nil {
+		wasRefusal := s.usage.Refusal
 		*s.usage = *s.cumulativeUsage
+		if wasRefusal {
+			s.usage.Refusal = true
+		}
 	}
 	return s.result(clientDisconnect)
 }

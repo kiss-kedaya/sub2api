@@ -7238,7 +7238,7 @@ func (h *OpenAIGatewayHandler) recordCyberPolicyIfMarkedWithPrecomputed(c *gin.C
 		ClientIP:        clientIPStr,
 		CreatedAt:       time.Now(),
 	}
-	if gwSvc != nil && apiKey != nil {
+	if gwSvc != nil && apiKey != nil && shouldBlockCyberSessionForMark(mark) {
 		var plan cyberSessionBlockWritePlan
 		if hasPrecomputedPlan {
 			plan = precomputedPlan

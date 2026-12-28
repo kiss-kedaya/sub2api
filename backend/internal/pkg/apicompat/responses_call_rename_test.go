@@ -97,11 +97,29 @@ func TestRenameDuplicateResponsesCallIDs_OutOfOrderAndUnmatchedOutputs(t *testin
 	require.True(t, changed)
 	out := outRaw.([]any)
 	require.Len(t, out, 4)
+	// Leading orphaned output keeps call_o (prefix untouched); subsequent valid
+	// (call, output) pair stays paired on call_o_dup2; trailing orphan gets call_o_dup3.
 	require.Equal(t, "call_o", out[0].(map[string]any)["call_id"])
-	require.Equal(t, "call_o", out[1].(map[string]any)["call_id"])
+	require.Equal(t, "call_o_dup2", out[1].(map[string]any)["call_id"])
 	require.Equal(t, "call_o_dup2", out[2].(map[string]any)["call_id"])
 	require.Equal(t, "call_o_dup3", out[3].(map[string]any)["call_id"])
 
 	_, changedAgain := RenameDuplicateResponsesCallIDs(out)
 	require.False(t, changedAgain)
+}
+
+func TestRenameDuplicateResponsesCallIDs_OrphanLeadingOutputPreservesSubsequentPair(t *testing.T) {
+	input := []any{
+		map[string]any{"type": "function_call_output", "call_id": "call_p", "output": "orphan"},
+		map[string]any{"type": "function_call", "call_id": "call_p", "name": "shell", "arguments": `{"cmd":"pwd"}`},
+		map[string]any{"type": "function_call_output", "call_id": "call_p", "output": "/workspace"},
+	}
+
+	outRaw, changed := RenameDuplicateResponsesCallIDs(input)
+	require.True(t, changed)
+	out := outRaw.([]any)
+	require.Len(t, out, 3)
+	require.Equal(t, "call_p", out[0].(map[string]any)["call_id"])
+	require.Equal(t, "call_p_dup2", out[1].(map[string]any)["call_id"])
+	require.Equal(t, "call_p_dup2", out[2].(map[string]any)["call_id"])
 }

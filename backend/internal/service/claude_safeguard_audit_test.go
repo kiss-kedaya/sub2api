@@ -5,8 +5,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/gin-gonic/gin"
@@ -559,4 +561,389 @@ func TestAntigravityForwardUpstream_MarksClaudeSafeguardOn400AndSSEError(t *test
 		require.Equal(t, "claude_safeguard:content_filter", mark.EffectiveCategory())
 		require.Equal(t, 25, mark.UpstreamInTok)
 	})
+
+	t.Run("http_200_refusal_propagates_usage_refusal_for_request_type_6", func(t *testing.T) {
+		nonStreamRefusal := `{"id":"msg_ref","type":"message","role":"assistant","stop_reason":"refusal","content":[{"type":"text","text":"Cannot assist."}],"usage":{"input_tokens":80,"output_tokens":6}}`
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(nonStreamRefusal)),
+		}
+		svc := &AntigravityGatewayService{
+			httpUpstream:   &httpUpstreamStub{resp: resp},
+			settingService: &SettingService{cfg: &config.Config{}},
+		}
+		account := &Account{
+			ID:       93,
+			Name:     "ag-apikey-refusal",
+			Platform: PlatformAntigravity,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"base_url": "https://upstream.example",
+				"api_key":  "test-key",
+			},
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		res, err := svc.ForwardUpstream(context.Background(), c, account, []byte(`{"model":"claude-opus-4-6","messages":[{"role":"user","content":"hi"}]}`))
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		require.True(t, res.Usage.Refusal, "Antigravity HTTP 200 refusal must propagate Usage.Refusal=true to preserve request_type=6")
+		require.Equal(t, 80, res.Usage.InputTokens)
+		require.Equal(t, 6, res.Usage.OutputTokens)
+	})
+}
+
+func TestGatewayForward_C1MidStreamClaudeSafeguardWritesSSEAndPreservesObservedUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("committed_sse_emits_sse_error_event_and_retains_observed_usage", func(t *testing.T) {
+		sseStream := strings.Join([]string{
+			`event: message_start`,
+			`data: {"type":"message_start","message":{"id":"msg_c1","type":"message","role":"assistant","model":"claude-opus-4-6","usage":{"input_tokens":42,"output_tokens":0}}}`,
+			``,
+			`event: error`,
+			`data: {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}`,
+			``,
+			``,
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sseStream)),
+		}
+		svc := &GatewayService{
+			httpUpstream: &httpUpstreamStub{resp: resp},
+			cfg:          &config.Config{},
+		}
+		account := &Account{
+			ID:       101,
+			Name:     "claude-api",
+			Platform: PlatformAnthropic,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key",
+				"base_url": "https://api.anthropic.com",
+			},
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		body := []byte(`{"model":"claude-opus-4-6","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		parsed := &ParsedRequest{Model: "claude-opus-4-6", Stream: true, Body: NewRequestBodyRef(body)}
+
+		partial, err := svc.Forward(context.Background(), c, account, parsed)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "claude safeguard")
+		require.Equal(t, http.StatusOK, rec.Code, "committed SSE stream must stay HTTP 200")
+		require.Contains(t, rec.Body.String(), "event: error\ndata: ")
+		require.NotContains(t, rec.Body.String(), "\n{\"type\":\"error\"", "must not write bare JSON into committed SSE stream")
+
+		mark := GetOpsCyberPolicy(c)
+		require.NotNil(t, mark)
+		require.Equal(t, 42, mark.UpstreamInTok)
+		require.NotNil(t, partial)
+		require.Equal(t, 42, partial.Usage.InputTokens)
+	})
+
+	t.Run("uncommitted_sse_clears_sse_headers_and_returns_json_400", func(t *testing.T) {
+		sseStream := strings.Join([]string{
+			`event: error`,
+			`data: {"type":"error","error":{"type":"invalid_request_error","message":"Output blocked by content filtering policy"}}`,
+			``,
+			``,
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sseStream)),
+		}
+		svc := &GatewayService{
+			httpUpstream: &httpUpstreamStub{resp: resp},
+			cfg:          &config.Config{},
+		}
+		account := &Account{
+			ID:       102,
+			Name:     "claude-api",
+			Platform: PlatformAnthropic,
+			Type:     AccountTypeAPIKey,
+			Credentials: map[string]any{
+				"api_key":  "test-key",
+				"base_url": "https://api.anthropic.com",
+			},
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+
+		body := []byte(`{"model":"claude-opus-4-6","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+		parsed := &ParsedRequest{Model: "claude-opus-4-6", Stream: true, Body: NewRequestBodyRef(body)}
+
+		partial, err := svc.Forward(context.Background(), c, account, parsed)
+		require.Error(t, err)
+		require.Nil(t, partial)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Contains(t, rec.Header().Get("Content-Type"), "application/json")
+		require.Empty(t, rec.Header().Get("X-Accel-Buffering"))
+		require.Contains(t, rec.Body.String(), `"invalid_request_error"`)
+	})
+}
+
+func TestRecordOpenAISafetyEvent_C2EmailGatingAndNoDuplicateBanEmails(t *testing.T) {
+	t.Run("observe_and_disabled_never_send_emails", func(t *testing.T) {
+		for _, modeCfg := range []string{
+			`{"enabled":false,"mode":"pre_block","all_groups":true,"email_on_hit":true,"auto_ban_enabled":true,"ban_threshold":1,"cyber_policy_exclude_from_ban_count":false}`,
+			`{"enabled":true,"mode":"observe","all_groups":true,"email_on_hit":true,"auto_ban_enabled":true,"ban_threshold":1,"cyber_policy_exclude_from_ban_count":false}`,
+			`{"enabled":true,"mode":"off","all_groups":true,"email_on_hit":true,"auto_ban_enabled":true,"ban_threshold":1,"cyber_policy_exclude_from_ban_count":false}`,
+		} {
+			dials, port := startModerationSMTPDialCounter(t)
+			settingRepo := &contentModerationTestSettingRepo{values: map[string]string{
+				SettingKeyRiskControlEnabled:      "true",
+				SettingKeyContentModerationConfig: modeCfg,
+				SettingKeySMTPHost:                "127.0.0.1",
+				SettingKeySMTPPort:                strconv.Itoa(port),
+				SettingKeySMTPUsername:            "u",
+				SettingKeySMTPPassword:            "test-password",
+				SettingKeySMTPFrom:                "noreply@example.com",
+			}}
+			emailSvc := NewEmailService(settingRepo, nil)
+			repo := &contentModerationTestRepo{}
+			svc := NewContentModerationService(settingRepo, repo, nil, nil, nil, nil, nil, emailSvc)
+			t.Cleanup(svc.Stop)
+
+			svc.RecordOpenAISafetyEvent(context.Background(), OpenAISafetyRecordInput{
+				RequestID:       "req-c2-suppressed",
+				UserID:          601,
+				UserEmail:       "u601@example.com",
+				Endpoint:        "/v1/responses",
+				Model:           "gpt-5.4",
+				Category:        "openai_safety:refusal",
+				UpstreamStatus:  http.StatusOK,
+				UpstreamCode:    "refusal",
+				UpstreamMessage: "Cannot assist.",
+			})
+			require.Zero(t, dials.Load(), "must not send email when disabled/observe/off: %s", modeCfg)
+		}
+	})
+
+	t.Run("auto_ban_sends_single_email_even_with_email_on_hit_enabled", func(t *testing.T) {
+		dials, port := startModerationSMTPDialCounter(t)
+		settingRepo := &contentModerationTestSettingRepo{values: map[string]string{
+			SettingKeyRiskControlEnabled:      "true",
+			SettingKeyContentModerationConfig: `{"enabled":true,"mode":"pre_block","all_groups":true,"email_on_hit":true,"auto_ban_enabled":true,"ban_threshold":1,"violation_window_hours":24,"cyber_policy_exclude_from_ban_count":false}`,
+			SettingKeySMTPHost:                "127.0.0.1",
+			SettingKeySMTPPort:                strconv.Itoa(port),
+			SettingKeySMTPUsername:            "u",
+			SettingKeySMTPPassword:            "test-password",
+			SettingKeySMTPFrom:                "noreply@example.com",
+		}}
+		emailSvc := NewEmailService(settingRepo, nil)
+		repo := &contentModerationTestRepo{}
+		userRepo := &contentModerationTestUserRepo{user: &User{ID: 602, Role: RoleUser, Status: StatusActive}}
+		svc := NewContentModerationService(settingRepo, repo, nil, nil, userRepo, nil, nil, emailSvc)
+		svc.SetAdminBanNotifier(func(context.Context, *ContentModerationConfig, adminBanNotification) error { return nil })
+		t.Cleanup(svc.Stop)
+
+		svc.RecordOpenAISafetyEvent(context.Background(), OpenAISafetyRecordInput{
+			RequestID:       "req-c2-ban-once",
+			UserID:          602,
+			UserEmail:       "u602@example.com",
+			Endpoint:        "/v1/responses",
+			Model:           "gpt-5.4",
+			Category:        "openai_safety:invalid_prompt",
+			UpstreamStatus:  http.StatusBadRequest,
+			UpstreamCode:    "invalid_prompt",
+			UpstreamMessage: "Flagged.",
+		})
+		require.Equal(t, StatusDisabled, userRepo.user.Status)
+		require.Equal(t, int64(1), dials.Load(), "auto-ban must send only the ban email, not both violation + ban emails")
+	})
+}
+
+func TestRecordCyberPolicyEvent_M3ClaudeSafeguardEmailRespectsModeAndEmailOnHit(t *testing.T) {
+	dials, port := startModerationSMTPDialCounter(t)
+	settingRepo := &contentModerationTestSettingRepo{values: map[string]string{
+		SettingKeyRiskControlEnabled:      "true",
+		SettingKeyContentModerationConfig: `{"enabled":true,"mode":"pre_block","all_groups":true,"email_on_hit":false,"auto_ban_enabled":false}`,
+		SettingKeySMTPHost:                "127.0.0.1",
+		SettingKeySMTPPort:                strconv.Itoa(port),
+		SettingKeySMTPUsername:            "u",
+		SettingKeySMTPPassword:            "test-password",
+		SettingKeySMTPFrom:                "noreply@example.com",
+	}}
+	emailSvc := NewEmailService(settingRepo, nil)
+	repo := &contentModerationTestRepo{}
+	svc := NewContentModerationService(settingRepo, repo, nil, nil, nil, nil, nil, emailSvc)
+	t.Cleanup(svc.Stop)
+
+	svc.RecordCyberPolicyEvent(context.Background(), CyberPolicyRecordInput{
+		RequestID:       "req-m3-refusal",
+		UserID:          603,
+		UserEmail:       "u603@example.com",
+		Endpoint:        "/v1/messages",
+		Provider:        PlatformAnthropic,
+		Action:          ContentModerationActionClaudeSafeguard,
+		Category:        "refusal",
+		Model:           "claude-opus-4-6",
+		UpstreamMessage: "Cannot help with that.",
+		UpstreamStatus:  http.StatusOK,
+	})
+	require.Zero(t, dials.Load(), "claude_safeguard refusal must not send email when email_on_hit=false")
+}
+
+func TestUpstreamSafetyAutoBan_M4RespectsSecurityPenaltiesOwnsLegacyEnforcement(t *testing.T) {
+	repo := &contentModerationTestRepo{}
+	userRepo := &contentModerationTestUserRepo{user: &User{ID: 604, Role: RoleUser, Status: StatusActive}}
+	penaltyCfg := penaltyTestConfig()
+	penaltyCfg.Enabled = true
+	penalties, _ := countingPenaltyTestService(t, penaltyCfg)
+	require.True(t, penalties.OwnsLegacyEnforcement(context.Background(), 604, nil))
+
+	svc := NewContentModerationService(
+		&contentModerationTestSettingRepo{values: map[string]string{
+			SettingKeyRiskControlEnabled:      "true",
+			SettingKeyContentModerationConfig: `{"enabled":true,"mode":"pre_block","all_groups":true,"auto_ban_enabled":true,"ban_threshold":1,"violation_window_hours":24,"cyber_policy_exclude_from_ban_count":false}`,
+		}},
+		repo, nil, nil, userRepo, nil, nil, nil,
+	)
+	svc.SetSecurityPenalties(penalties)
+	t.Cleanup(svc.Stop)
+
+	svc.RecordOpenAISafetyEvent(context.Background(), OpenAISafetyRecordInput{
+		RequestID:      "req-m4-oai",
+		UserID:         604,
+		UserEmail:      "u604@example.com",
+		Endpoint:       "/v1/responses",
+		Model:          "gpt-5.4",
+		Category:       "openai_safety:invalid_prompt",
+		UpstreamStatus: http.StatusBadRequest,
+	})
+	svc.RecordCyberPolicyEvent(context.Background(), CyberPolicyRecordInput{
+		RequestID:      "req-m4-cyber",
+		UserID:         604,
+		UserEmail:      "u604@example.com",
+		Endpoint:       "/v1/messages",
+		Provider:       PlatformAnthropic,
+		Action:         ContentModerationActionClaudeSafeguard,
+		Category:       "claude_safeguard:cyber",
+		Model:          "claude-opus-4-6",
+		UpstreamStatus: http.StatusBadRequest,
+	})
+
+	require.Equal(t, StatusActive, userRepo.user.Status, "legacy auto-ban must be suppressed when SecurityPenalties owns legacy enforcement")
+	for _, log := range repo.snapshotLogs() {
+		require.False(t, log.AutoBanned)
+	}
+}
+
+func TestClaudeUsageNoteStopReason_M5BedrockGuardrailAndAntigravityRefusal(t *testing.T) {
+	u1 := &ClaudeUsage{}
+	u1.noteStopReason("guardrail_intervened")
+	require.True(t, u1.Refusal)
+
+	u2 := &ClaudeUsage{}
+	u2.noteStopReason("content_filtered")
+	require.True(t, u2.Refusal)
+
+	u3 := &ClaudeUsage{}
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	require.True(t, MarkClaudeRefusalPayload(c, PlatformAnthropic, []byte(`{"stop_reason":"guardrail_intervened"}`), u3))
+	require.True(t, u3.Refusal)
+}
+
+func TestPassthroughAndRetryExhausted_M6RefusalStreamAndSafeguardNoFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("passthrough_sse_marks_response_refusal_done", func(t *testing.T) {
+		sse := strings.Join([]string{
+			`event: response.refusal.done`,
+			`data: {"type":"response.refusal.done","item_id":"msg_1","output_index":0,"content_index":0,"refusal":"I cannot assist with that."}`,
+			``,
+			`event: response.completed`,
+			`data: {"type":"response.completed","response":{"id":"resp_ref_1","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}`,
+			``,
+		}, "\n")
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "X-Request-Id": []string{"req_pt_ref"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		svc := &OpenAIGatewayService{cfg: &config.Config{}}
+		account := &Account{ID: 55, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+		_, err := svc.handleStreamingResponsePassthrough(context.Background(), resp, c, account, time.Now(), "gpt-5.4", "gpt-5.4")
+		require.NoError(t, err)
+		mark := GetOpsOpenAISafety(c)
+		require.NotNil(t, mark, "response.refusal.done in passthrough SSE must mark OpenAISafety")
+		require.Equal(t, "openai_safety:refusal", mark.Category)
+	})
+
+	t.Run("handle_retry_exhausted_marks_claude_safeguard", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		resp := &http.Response{
+			StatusCode: http.StatusForbidden,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"type":"error","error":{"type":"invalid_request_error","message":"This request triggered cyber-related safeguards."}}`)),
+		}
+		svc := &GatewayService{cfg: &config.Config{}}
+		account := &Account{ID: 56, Platform: PlatformAnthropic, Type: AccountTypeOAuth}
+		_, err := svc.handleRetryExhaustedError(context.Background(), resp, c, account)
+		require.Error(t, err)
+		mark := GetOpsCyberPolicy(c)
+		require.NotNil(t, mark)
+		require.Equal(t, "claude_safeguard:cyber", mark.EffectiveCategory())
+	})
+
+	t.Run("bedrock_safeguard_400_does_not_failover", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+		cfg := &config.Config{}
+		cfg.Gateway.FailoverOn400 = true
+		svc := &GatewayService{cfg: cfg}
+		account := &Account{ID: 57, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}
+		resp := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"message":"The model returned the following errors: Guardrail intervened."}`)),
+		}
+		_, err := svc.handleBedrockUpstreamErrors(context.Background(), resp, c, account, "claude-opus-4-6")
+		require.Error(t, err)
+		var failoverErr *UpstreamFailoverError
+		require.NotErrorAs(t, err, &failoverErr, "Bedrock Claude Safeguard 400 must never trigger failover")
+		require.NotNil(t, GetOpsCyberPolicy(c))
+	})
+}
+
+func TestIsExplicitImageGenerationIntent_M7UnwrapsWSResponseCreateTools(t *testing.T) {
+	wsImageGen := []byte(`{"type":"response.create","response":{"model":"gpt-5.4","tools":[{"type":"image_generation"}],"input":"draw"}}`)
+	require.True(t, IsExplicitImageGenerationIntent(nil, "/v1/responses", "gpt-5.4", wsImageGen))
+
+	wsPassiveNamespace := []byte(`{"type":"response.create","response":{"model":"gpt-5.4","tools":[{"type":"namespace","name":"image_gen"}],"input":"write code"}}`)
+	require.False(t, IsExplicitImageGenerationIntent(nil, "/v1/responses", "gpt-5.4", wsPassiveNamespace))
+}
+
+func TestMarkOpenAIWSV2PassthroughSafety_M8DistinguishesCyberAndSafety(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	c1, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cyberHit, safetyHit := markOpenAIWSV2PassthroughSafety(c1, []byte(`{"type":"response.failed","response":{"error":{"code":"invalid_prompt","message":"Invalid prompt: violating our usage policy."}}}`))
+	require.False(t, cyberHit)
+	require.True(t, safetyHit)
+	require.NotNil(t, GetOpsOpenAISafety(c1))
+
+	c2, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cyberHit, safetyHit = markOpenAIWSV2PassthroughSafety(c2, []byte(`{"type":"response.failed","response":{"error":{"code":"cyber_policy","message":"Blocked."}}}`))
+	require.True(t, cyberHit)
+	require.False(t, safetyHit)
+	require.NotNil(t, GetOpsCyberPolicy(c2))
 }
