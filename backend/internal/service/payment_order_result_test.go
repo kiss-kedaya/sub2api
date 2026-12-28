@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -574,4 +575,83 @@ func newWeChatPaymentOAuthTestService(values map[string]string) *PaymentService 
 			encryptionKey: []byte("0123456789abcdef0123456789abcdef"),
 		},
 	}
+}
+
+func TestClassifyCreatePaymentErrorSanitizesUpstreamGatewayErrors(t *testing.T) {
+	if got := classifyCreatePaymentError(CreateOrderRequest{PaymentType: payment.TypeAlipay}, payment.TypeEasyPay, nil); got != nil {
+		t.Fatalf("expected nil for nil err, got %v", got)
+	}
+
+	rawErrors := []struct {
+		name        string
+		providerKey string
+		paymentType string
+		err         error
+		forbidden   []string
+	}{
+		{
+			name:        "easypay tls url leak",
+			providerKey: payment.TypeEasyPay,
+			paymentType: payment.TypeAlipay,
+			err:         errors.New(`easypay create payment: Post "https://y1yun.net/mapi.php": tls: failed to verify certificate: x509: certificate has expired`),
+			forbidden:   []string{"y1yun.net", "mapi.php", "https://", "x509", "tls:"},
+		},
+		{
+			name:        "epusdt internal ip timeout leak",
+			providerKey: payment.TypeEpusdt,
+			paymentType: payment.TypeEpusdt,
+			err:         errors.New(`epusdt create payment: Post "http://10.254.0.10:8000/api/v1/order/create-transaction": dial tcp 10.254.0.10:8000: i/o timeout`),
+			forbidden:   []string{"10.254.0.10", "http://", "create-transaction", "dial tcp"},
+		},
+		{
+			name:        "wxpay generic upstream failure",
+			providerKey: payment.TypeWxpay,
+			paymentType: payment.TypeWxpay,
+			err:         errors.New(`wxpay native prepay: Post "https://api.mch.weixin.qq.com/v3/pay/transactions/native": EOF`),
+			forbidden:   []string{"api.mch.weixin.qq.com", "https://", "EOF"},
+		},
+	}
+
+	for _, tc := range rawErrors {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyCreatePaymentError(CreateOrderRequest{PaymentType: tc.paymentType}, tc.providerKey, tc.err)
+			var appErr *infraerrors.ApplicationError
+			if !errors.As(got, &appErr) {
+				t.Fatalf("expected ApplicationError, got %T (%v)", got, got)
+			}
+			if appErr.Code != 503 {
+				t.Fatalf("status code = %d, want 503", appErr.Code)
+			}
+			if appErr.Reason != "PAYMENT_GATEWAY_ERROR" {
+				t.Fatalf("reason = %q, want PAYMENT_GATEWAY_ERROR", appErr.Reason)
+			}
+			if appErr.Message != "payment gateway temporarily unavailable" {
+				t.Fatalf("message = %q, want %q", appErr.Message, "payment gateway temporarily unavailable")
+			}
+			full := got.Error()
+			for _, bad := range tc.forbidden {
+				if strings.Contains(full, bad) {
+					t.Fatalf("client-facing error %q must not leak %q", full, bad)
+				}
+			}
+		})
+	}
+
+	t.Run("preserves structured wechat h5 not authorized error", func(t *testing.T) {
+		got := classifyCreatePaymentError(
+			CreateOrderRequest{PaymentType: payment.TypeWxpay},
+			payment.TypeWxpay,
+			errors.New("wxpay h5 prepay: wxpay h5 payments are not authorized for this merchant"),
+		)
+		var appErr *infraerrors.ApplicationError
+		if !errors.As(got, &appErr) {
+			t.Fatalf("expected ApplicationError, got %T (%v)", got, got)
+		}
+		if appErr.Code != 503 || appErr.Reason != "WECHAT_H5_NOT_AUTHORIZED" {
+			t.Fatalf("unexpected error: code=%d reason=%q", appErr.Code, appErr.Reason)
+		}
+		if appErr.Metadata["action"] != "open_in_wechat_or_scan_qr" {
+			t.Fatalf("metadata action = %q, want open_in_wechat_or_scan_qr", appErr.Metadata["action"])
+		}
+	})
 }

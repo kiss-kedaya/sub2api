@@ -1148,15 +1148,139 @@ func querySingleAffiliateDecimalText(ctx context.Context, q affiliateQueryExecer
 	return parseAffiliateDecimal(raw), nil
 }
 
+// subsiteOwnerOfflineRebateCommissionRefPrefix isolates commission-funded
+// sub_user_transfer rebate rows inside subsite_owner_funding_rebates with zero DDL
+// so balance external-cash headroom/cash-drop clawbacks and commission earned-spread
+// headroom never mix.
+const subsiteOwnerOfflineRebateCommissionRefPrefix = "comm:"
+
+// querySubsiteOwnerCommissionHeadroomTx computes the anti-loop, anti-wash-trade
+// eligible principal headroom for commission-funded sub_user_transfer rebates.
+//
+// Invariants enforced atomically under owner advisory + subsite_wallets FOR UPDATE:
+//  1. Realized non-rebate earned commission ONLY: thawed consumption rows
+//     ('usage','media','batch_image','video','ws','tool') in personal/team scope,
+//     strictly excluding affiliate/invite_rebate/bonus/admin_adjust credits.
+//  2. Non-self-operated (platform-billed) groups ONLY: INNER JOIN groups g ON
+//     g.id = scl.group_id AND g.subsite_id IS NULL (fail-closed if group_id IS NULL).
+//  3. Commission reversals subtracted directly via GREATEST(spread_amount - reversed_amount, 0),
+//     scaling platform_cost proportionally by the unreversed share so refunded usage
+//     never inflates the wash-trade cap.
+//  4. Anti-High-Markup Wash-Trading Cap:
+//     eligible_base = LEAST(net_non_rebate_earned_commission, cumulative_platform_cost_on_non_selfop_groups).
+//     Even at 1000x markup, every $1 of eligible rebate principal requires $1 of real
+//     platform-billed cost, making self-wash strictly net-negative.
+//  5. Subtract outflows & already-rebated commission principal (net of reversals):
+//     headroom = MAX(0, eligible_base - transfer_to_balance_and_neg_admin_adjust
+//     - non_rejected_withdrawals - already_rebated_commission_principal).
+func querySubsiteOwnerCommissionHeadroomTx(
+	ctx context.Context,
+	tx affiliateQueryExecer,
+	subsiteID, ownerUserID int64,
+) (decimal.Decimal, error) {
+	rows, err := tx.QueryContext(ctx, `
+SELECT
+    COALESCE(SUM(GREATEST(scl.spread_amount - scl.reversed_amount, 0)), 0)::text,
+    COALESCE(SUM(
+        CASE
+            WHEN scl.spread_amount > 0 THEN
+                GREATEST(scl.platform_cost, 0) * (GREATEST(scl.spread_amount - scl.reversed_amount, 0) / scl.spread_amount)
+            ELSE 0
+        END
+    ), 0)::text
+FROM subsite_commission_ledger scl
+INNER JOIN groups g ON g.id = scl.group_id AND g.subsite_id IS NULL
+WHERE scl.subsite_id = $1
+  AND scl.source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool')
+  AND scl.funding_scope IN ('personal', 'team')
+  AND scl.status = 'thawed'
+  AND scl.spread_amount > 0`, subsiteID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query subsite non-selfop earned commission and platform cost: %w", err)
+	}
+	var netEarnedRaw, platformCostRaw string
+	if rows.Next() {
+		if scanErr := rows.Scan(&netEarnedRaw, &platformCostRaw); scanErr != nil {
+			_ = rows.Close()
+			return decimal.Zero, fmt.Errorf("scan subsite non-selfop earned commission and platform cost: %w", scanErr)
+		}
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return decimal.Zero, fmt.Errorf("query subsite non-selfop earned commission and platform cost: %w", rErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return decimal.Zero, fmt.Errorf("close subsite non-selfop earned commission rows: %w", closeErr)
+	}
+
+	netEarned := parseAffiliateDecimal(netEarnedRaw)
+	if netEarned.IsNegative() {
+		netEarned = decimal.Zero
+	}
+	platformCost := parseAffiliateDecimal(platformCostRaw)
+	if platformCost.IsNegative() {
+		platformCost = decimal.Zero
+	}
+	eligibleBase := decimal.Min(netEarned, platformCost).Truncate(8)
+	if !eligibleBase.IsPositive() {
+		return decimal.Zero, nil
+	}
+
+	transferAndNegAdj, err := querySingleAffiliateDecimalText(ctx, tx, `
+SELECT COALESCE(SUM(ABS(spread_amount)), 0)::text
+FROM subsite_commission_ledger
+WHERE subsite_id = $1
+  AND (
+      (source_type = 'transfer_to_balance' AND status = 'settled' AND spread_amount < 0)
+      OR (source_type = 'admin_adjust' AND spread_amount < 0)
+  )`, subsiteID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query subsite commission transfer_to_balance outflows: %w", err)
+	}
+
+	nonRejectedWithdrawals, err := querySingleAffiliateDecimalText(ctx, tx, `
+SELECT COALESCE(SUM(amount), 0)::text
+FROM subsite_withdrawal_requests
+WHERE subsite_id = $1
+  AND status IN ('pending', 'approved', 'paid')`, subsiteID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query subsite non-rejected commission withdrawals: %w", err)
+	}
+
+	alreadyRebatedCommPrincipal, err := querySingleAffiliateDecimalText(ctx, tx, `
+SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
+FROM subsite_owner_funding_rebates
+WHERE owner_user_id = $1
+  AND source_type = 'sub_user_transfer'
+  AND source_ref_id LIKE 'comm:%'`, ownerUserID)
+	if err != nil {
+		return decimal.Zero, fmt.Errorf("query owner already-rebated commission principal: %w", err)
+	}
+
+	headroom := eligibleBase.
+		Sub(transferAndNegAdj).
+		Sub(nonRejectedWithdrawals).
+		Sub(alreadyRebatedCommPrincipal).
+		Truncate(8)
+	if headroom.IsNegative() {
+		return decimal.Zero, nil
+	}
+	return headroom, nil
+}
+
 // AccrueSubsiteOwnerOfflineRebate atomically accrues a platform-funded baseline
-// invite rebate for a subsite owner's balance-funded offline customer funding
-// (balance redeem code or direct sub-user transfer) under the owner's
-// user_affiliates row lock, enforcing:
+// invite rebate for a subsite owner's offline customer funding (balance redeem
+// codes and direct balance/commission-funded sub-user transfers) under owner
+// advisory + user_affiliates row locks, enforcing:
 //   - Lock #1c: owner has no upstream inviter (no 3%+3% double-rebate)
 //   - Idempotency: unique (source_type, source_ref_id)
-//   - Lock #2: owner cumulative external cash net cap (completed/partially-refunded
-//     balance payment_orders excluding provisional/revoked crypto deposits +
-//     non-shadow main-site balance redeem_codes, minus net already-rebated principal)
+//   - Lock #2 (strict origin segregation):
+//   - balance: owner cumulative external cash net cap minus balance-funded rebated principal
+//   - commission (sub_user_transfer only): wallet debt_balance == 0 under L4 lock +
+//     LEAST(net_non_rebate_earned_commission, cumulative_platform_cost_on_non_selfop_groups)
+//     minus transfer_to_balance/neg_admin_adjust, non-rejected withdrawals, and
+//     commission-funded rebated principal
+//   - Step 3b: target live retained owner_net_funded headroom
 //   - Per-invitee lifetime rebate cap (with proportional principal scaling)
 func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
 	ctx context.Context,
@@ -1173,9 +1297,26 @@ func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(
 	if !rateDec.IsPositive() || rateDec.GreaterThan(decimal.NewFromInt(100)) {
 		return service.SubsiteOwnerOfflineRebateResult{}, nil
 	}
+	fundingSource := strings.TrimSpace(strings.ToLower(input.FundingSource))
+	if fundingSource == "" {
+		fundingSource = "balance"
+	}
 	sourceType := strings.TrimSpace(strings.ToLower(input.SourceType))
 	sourceRefID := strings.TrimSpace(input.SourceRefID)
 	if (sourceType != service.SubsiteOwnerRebateSourceRedeemCode && sourceType != service.SubsiteOwnerRebateSourceSubUserTransfer) || sourceRefID == "" {
+		return service.SubsiteOwnerOfflineRebateResult{}, nil
+	}
+	if fundingSource != "balance" && !(fundingSource == "commission" && sourceType == service.SubsiteOwnerRebateSourceSubUserTransfer) {
+		return service.SubsiteOwnerOfflineRebateResult{}, nil
+	}
+	if strings.HasPrefix(strings.ToLower(sourceRefID), subsiteOwnerOfflineRebateCommissionRefPrefix) {
+		return service.SubsiteOwnerOfflineRebateResult{}, nil
+	}
+	storedSourceRefID := sourceRefID
+	if fundingSource == "commission" {
+		storedSourceRefID = subsiteOwnerOfflineRebateCommissionRefPrefix + sourceRefID
+	}
+	if len(storedSourceRefID) > 128 {
 		return service.SubsiteOwnerOfflineRebateResult{}, nil
 	}
 
@@ -1255,7 +1396,7 @@ LIMIT 1`, input.SubsiteID, input.OwnerUserID, input.TargetUserID)
 		// Step 2: Idempotency check under owner lock.
 		dupRows, dupErr := txClient.QueryContext(txCtx,
 			`SELECT 1 FROM subsite_owner_funding_rebates WHERE source_type = $1 AND source_ref_id = $2 LIMIT 1`,
-			sourceType, sourceRefID,
+			sourceType, storedSourceRefID,
 		)
 		if dupErr != nil {
 			return fmt.Errorf("check offline rebate idempotency: %w", dupErr)
@@ -1272,30 +1413,73 @@ LIMIT 1`, input.SubsiteID, input.OwnerUserID, input.TargetUserID)
 			return nil
 		}
 
-		// Step 3 (Lock #2): Compute owner's cumulative external cash net inflow:
-		//  (a) Completed / partially-refunded balance payment_orders (covers fiat +
-		//      confirmed dedicated/shared crypto deposits; excludes subscription
-		//      orders, pending/refunded orders, and any non-credited/provisional/revoked crypto deposits).
-		//  (b) Main-site used balance redeem_codes (positive) + net admin_balance
-		//      adjustments (+add / -subtract / -set-down), strictly excluding subsite codes,
-		//      payment/crypto/invoice/subsite/billing-refund shadow rows so external cash
-		//      is never double-counted.
-		//  Strictly excludes subsite commission transfer_to_balance, affiliate quota
-		//  transfers, and offline clawback refunds.
-		ownerExtCash, err := querySubsiteOwnerExternalCashNetTx(txCtx, txClient, input.OwnerUserID)
-		if err != nil {
-			return err
-		}
+		// Step 3 (Lock #2 — Strict Origin Segregation):
+		var (
+			headroom            decimal.Decimal
+			walletAlreadyLocked bool
+		)
+		if fundingSource == "commission" {
+			// Acquire L4 subsite_wallets FOR UPDATE (canonical DAG: L0 -> L1 -> L2 -> L4)
+			// to serialize against concurrent withdrawals, transfer_to_balance, and commission
+			// reversals while atomically verifying wallet.debt_balance == 0.
+			wRows, wErr := txClient.QueryContext(txCtx,
+				`SELECT debt_balance::text FROM subsite_wallets WHERE subsite_id = $1 FOR UPDATE`,
+				input.SubsiteID,
+			)
+			if wErr != nil {
+				return fmt.Errorf("lock subsite wallet for commission offline rebate: %w", wErr)
+			}
+			var debtRaw string
+			hasWallet := wRows.Next()
+			if hasWallet {
+				if scanErr := wRows.Scan(&debtRaw); scanErr != nil {
+					_ = wRows.Close()
+					return fmt.Errorf("scan subsite wallet debt balance: %w", scanErr)
+				}
+			}
+			if rErr := wRows.Err(); rErr != nil {
+				_ = wRows.Close()
+				return fmt.Errorf("lock subsite wallet for commission offline rebate: %w", rErr)
+			}
+			if closeErr := wRows.Close(); closeErr != nil {
+				return fmt.Errorf("close subsite wallet debt rows: %w", closeErr)
+			}
+			if !hasWallet || parseAffiliateDecimal(debtRaw).IsPositive() {
+				return nil
+			}
+			walletAlreadyLocked = true
 
-		alreadyRebatedPrincipal, err := querySingleAffiliateDecimalText(txCtx, txClient, `
+			headroom, err = querySubsiteOwnerCommissionHeadroomTx(txCtx, txClient, input.SubsiteID, input.OwnerUserID)
+			if err != nil {
+				return err
+			}
+		} else {
+			// Balance-funded Lock #2: Owner's cumulative external cash net inflow:
+			//  (a) Completed / partially-refunded balance payment_orders (covers fiat +
+			//      confirmed dedicated/shared crypto deposits; excludes subscription
+			//      orders, pending/refunded orders, and any non-credited/provisional/revoked crypto deposits).
+			//  (b) Main-site used balance redeem_codes (positive) + net admin_balance
+			//      adjustments (+add / -subtract / -set-down), strictly excluding subsite codes,
+			//      payment/crypto/invoice/subsite/billing-refund shadow rows so external cash
+			//      is never double-counted.
+			//  Strictly excludes subsite commission transfer_to_balance, affiliate quota
+			//  transfers, offline clawback refunds, and commission-funded rebate rows.
+			ownerExtCash, extErr := querySubsiteOwnerExternalCashNetTx(txCtx, txClient, input.OwnerUserID)
+			if extErr != nil {
+				return extErr
+			}
+
+			alreadyRebatedPrincipal, rebErr := querySingleAffiliateDecimalText(txCtx, txClient, `
 SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
 FROM subsite_owner_funding_rebates
-WHERE owner_user_id = $1`, input.OwnerUserID)
-		if err != nil {
-			return fmt.Errorf("query owner already-rebated offline principal: %w", err)
-		}
+WHERE owner_user_id = $1
+  AND source_ref_id NOT LIKE 'comm:%'`, input.OwnerUserID)
+			if rebErr != nil {
+				return fmt.Errorf("query owner already-rebated offline principal: %w", rebErr)
+			}
 
-		headroom := ownerExtCash.Sub(alreadyRebatedPrincipal).Truncate(8)
+			headroom = ownerExtCash.Sub(alreadyRebatedPrincipal).Truncate(8)
+		}
 		if !headroom.IsPositive() {
 			return nil
 		}
@@ -1441,7 +1625,7 @@ INSERT INTO subsite_owner_funding_rebates (
 ON CONFLICT (source_type, source_ref_id) DO NOTHING
 RETURNING id`,
 			input.SubsiteID, input.OwnerUserID, input.TargetUserID,
-			sourceType, sourceRefID,
+			sourceType, storedSourceRefID,
 			effectivePrincipal.StringFixed(8), rateDec.StringFixed(4), rebateDec.StringFixed(8),
 			ledgerIDArg, frozenArg,
 		)
@@ -1463,15 +1647,16 @@ RETURNING id`,
 		// Step 8 (L4): Credit unified subsite_wallets + isolated funding_scope='affiliate' ledger.
 		note := fmt.Sprintf("subsite offline funding invite rebate (%s) for user #%d", sourceType, input.TargetUserID)
 		if _, err := creditAffiliateRebateToWalletTx(txCtx, txClient, affiliateSubsiteCreditInput{
-			SubsiteID:         input.SubsiteID,
-			InviterID:         input.OwnerUserID,
-			InviteeUserID:     input.TargetUserID,
-			AffiliateLedgerID: affLedgerID,
-			SourceType:        service.SubsiteLedgerSourceSubsiteInviteRebate,
-			Amount:            rebateDec,
-			FreezeHours:       input.FreezeHours,
-			FrozenUntil:       frozenUntil,
-			Note:              note,
+			SubsiteID:           input.SubsiteID,
+			InviterID:           input.OwnerUserID,
+			InviteeUserID:       input.TargetUserID,
+			AffiliateLedgerID:   affLedgerID,
+			SourceType:          service.SubsiteLedgerSourceSubsiteInviteRebate,
+			Amount:              rebateDec,
+			FreezeHours:         input.FreezeHours,
+			FrozenUntil:         frozenUntil,
+			Note:                note,
+			WalletAlreadyLocked: walletAlreadyLocked,
 		}); err != nil {
 			return err
 		}

@@ -153,6 +153,7 @@ func TestAffiliateService_AccrueSubsiteOwnerOfflineRebate_EligibilityAndLock1(t 
 		subRepo := &advSubsiteRepo{
 			subsites:    map[int64]*Subsite{sub.ID: sub},
 			userSubsite: map[int64]*int64{},
+			wallets:     map[int64]*SubsiteWallet{sub.ID: {SubsiteID: sub.ID, AvailableCommission: 500, DebtBalance: 0}},
 		}
 		if targetSubID != nil {
 			subRepo.userSubsite[targetID] = targetSubID
@@ -227,7 +228,8 @@ func TestAffiliateService_AccrueSubsiteOwnerOfflineRebate_EligibilityAndLock1(t 
 		require.InDelta(t, 50.0, affRepo.offlineCalls[0].PerInviteeCap, 1e-9)
 	})
 
-	t.Run("Lock #1: commission funding is blocked", func(t *testing.T) {
+	t.Run("Lock #1: commission funding allowed for sub_user_transfer when debt==0, blocked for redeem_code and debt>0", func(t *testing.T) {
+		// 1) Commission-funded sub_user_transfer with debt == 0 passes Lock #1 and forwards FundingSource="commission" to repo.
 		affSvc, affRepo := newFixture(baseSub(), baseSettings(), baseSummaries(), &subID)
 		res, err := affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
 			SubsiteID:     subID,
@@ -239,8 +241,64 @@ func TestAffiliateService_AccrueSubsiteOwnerOfflineRebate_EligibilityAndLock1(t 
 			Principal:     decimal.NewFromInt(100),
 		})
 		require.NoError(t, err)
+		require.True(t, res.Applied)
+		require.InDelta(t, 3.0, res.RebateAmount, 1e-9)
+		require.Len(t, affRepo.offlineCalls, 1)
+		require.Equal(t, "commission", affRepo.offlineCalls[0].FundingSource)
+		require.Equal(t, SubsiteOwnerRebateSourceSubUserTransfer, affRepo.offlineCalls[0].SourceType)
+
+		// 2) Commission-funded redeem_code stays strictly blocked.
+		res, err = affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID:     subID,
+			OwnerUserID:   ownerID,
+			TargetUserID:  targetID,
+			FundingSource: "commission",
+			SourceType:    SubsiteOwnerRebateSourceRedeemCode,
+			SourceRefID:   "5099",
+			Principal:     decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
 		require.False(t, res.Applied)
-		require.Empty(t, affRepo.offlineCalls)
+		require.Len(t, affRepo.offlineCalls, 1)
+
+		// 3) Spoofed "comm:" prefix or unknown funding_source stays strictly blocked.
+		for _, bad := range []SubsiteOwnerOfflineRebateInput{
+			{SubsiteID: subID, OwnerUserID: ownerID, TargetUserID: targetID, FundingSource: "balance", SourceType: SubsiteOwnerRebateSourceSubUserTransfer, SourceRefID: "comm:spoof", Principal: decimal.NewFromInt(100)},
+			{SubsiteID: subID, OwnerUserID: ownerID, TargetUserID: targetID, FundingSource: "commission", SourceType: SubsiteOwnerRebateSourceSubUserTransfer, SourceRefID: "comm:double", Principal: decimal.NewFromInt(100)},
+			{SubsiteID: subID, OwnerUserID: ownerID, TargetUserID: targetID, FundingSource: "bonus", SourceType: SubsiteOwnerRebateSourceSubUserTransfer, SourceRefID: "subsite-xfer:7:101:bonus", Principal: decimal.NewFromInt(100)},
+		} {
+			res, err = affSvc.AccrueSubsiteOwnerOfflineRebate(ctx, bad)
+			require.NoError(t, err)
+			require.False(t, res.Applied)
+		}
+		require.Len(t, affRepo.offlineCalls, 1)
+
+		// 4) Commission-funded sub_user_transfer blocked when wallet.DebtBalance > 0.
+		subRepoDebt := &advSubsiteRepo{
+			subsites:    map[int64]*Subsite{subID: baseSub()},
+			userSubsite: map[int64]*int64{targetID: &subID},
+			wallets:     map[int64]*SubsiteWallet{subID: {SubsiteID: subID, AvailableCommission: 100, DebtBalance: 5}},
+		}
+		settingSvcDebt := NewSettingService(&paymentFulfillmentSettingRepoStub{values: baseSettings()}, nil)
+		affRepoDebt := &optionAAffiliateRepoStub{
+			paymentFulfillmentAffiliateRepoStub: &paymentFulfillmentAffiliateRepoStub{},
+			summaries:                           baseSummaries(),
+		}
+		affSvcDebt := NewAffiliateService(affRepoDebt, settingSvcDebt, nil, nil)
+		subSvcDebt := NewSubsiteService(subRepoDebt, nil, settingSvcDebt, nil, nil, affSvcDebt)
+		affSvcDebt.SetSubsiteService(subSvcDebt)
+		res, err = affSvcDebt.AccrueSubsiteOwnerOfflineRebate(ctx, SubsiteOwnerOfflineRebateInput{
+			SubsiteID:     subID,
+			OwnerUserID:   ownerID,
+			TargetUserID:  targetID,
+			FundingSource: "commission",
+			SourceType:    SubsiteOwnerRebateSourceSubUserTransfer,
+			SourceRefID:   "subsite-xfer:7:101:debt",
+			Principal:     decimal.NewFromInt(100),
+		})
+		require.NoError(t, err)
+		require.False(t, res.Applied)
+		require.Empty(t, affRepoDebt.offlineCalls)
 	})
 
 	t.Run("Lock #1: owner with upstream inviter is blocked (no 3%+3% double-rebate)", func(t *testing.T) {
@@ -493,15 +551,20 @@ func TestSubsiteConsoleService_TransferOwnerToSubUserTriggersOptionARebateWithLo
 	require.NoError(t, err)
 	require.NotNil(t, res)
 	require.Len(t, affRepo.offlineCalls, 1)
+	require.Equal(t, "balance", affRepo.offlineCalls[0].FundingSource)
 	require.Equal(t, SubsiteOwnerRebateSourceSubUserTransfer, affRepo.offlineCalls[0].SourceType)
 	require.Equal(t, "200.00000000", affRepo.offlineCalls[0].Principal.StringFixed(8))
 	require.Contains(t, affRepo.offlineCalls[0].SourceRefID, "subsite-xfer:7:101:")
 
-	// 2. Commission-funded transfer NEVER triggers Option A rebate.
+	// 2. Commission-funded transfer ALSO invokes Option A rebate with FundingSource="commission" (repo enforces anti-loop gates).
 	res, err = consoleSvc.TransferOwnerToSubUser(ctx, sub, targetID, 200.0, "commission", "commission topup")
 	require.NoError(t, err)
 	require.NotNil(t, res)
-	require.Len(t, affRepo.offlineCalls, 1)
+	require.Len(t, affRepo.offlineCalls, 2)
+	require.Equal(t, "commission", affRepo.offlineCalls[1].FundingSource)
+	require.Equal(t, SubsiteOwnerRebateSourceSubUserTransfer, affRepo.offlineCalls[1].SourceType)
+	require.Equal(t, "200.00000000", affRepo.offlineCalls[1].Principal.StringFixed(8))
+	require.Contains(t, affRepo.offlineCalls[1].SourceRefID, "subsite-xfer:7:101:")
 }
 
 func TestSubsiteConsoleService_ClawbackSyncsOwnerRebateBalanceDeductionCaches(t *testing.T) {

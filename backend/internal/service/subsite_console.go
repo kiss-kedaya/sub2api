@@ -2984,8 +2984,8 @@ func (s *SubsiteConsoleService) TransferOwnerToSubUser(
 	if fundingSource == "balance" {
 		syncCommittedLiveBalanceAdjustment(s.billingCache, subsite.OwnerUserID, refID+":debit", -amtFloat)
 		s.invalidateAuthCache(ctx, subsite.OwnerUserID)
-		s.tryAccrueSubsiteOwnerOfflineRebateForTransfer(ctx, subsite, targetUserID, amtDec, fundingSource, refID)
 	}
+	s.tryAccrueSubsiteOwnerOfflineRebateForTransfer(ctx, subsite, targetUserID, amtDec, fundingSource, refID)
 
 	res := &SubsiteBalanceTransferResult{
 		TransferID: time.Now().UTC().UnixNano() / int64(time.Millisecond),

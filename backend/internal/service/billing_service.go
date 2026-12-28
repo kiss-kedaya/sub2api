@@ -106,6 +106,7 @@ type BillingCache interface {
 
 // ModelPricing 模型价格配置（per-token价格，与LiteLLM格式一致）
 type ModelPricing struct {
+	aliasTarget string // Catalog pricing identity only. Never used for routing.
 	// UltrafastMultiplier is model-owned and independent of operator Fast pricing.
 	UltrafastMultiplier float64
 	// UltrafastMultiplierOverride 是渠道显式配置的 Ultra Fast 倍率；非 nil 时优先于
@@ -401,14 +402,14 @@ func resolvedChannelTimeMultiplier(resolved *ResolvedPricing, at time.Time) floa
 // sources can price the requested model.
 var ErrModelPricingUnavailable = errors.New("pricing not found")
 
-// ---- DeepSeek 官方低谷价（$/token，2026-08-23 起生效）----
-// Source: https://api-docs.deepseek.com/quick_start/pricing
+// ---- DeepSeek 官方低谷价（$/token，2026-12-24 核对）----
+// Source: https://api-docs.deepseek.com/quick_start/pricing/
 // 高峰价 = 2× 低谷价；高峰时段 01:00–04:00 与 06:00–10:00 UTC（仅工作日），
 // 北京时间周六/周日全天低谷。时段判定见 deepseekPeakMultiplierAt。
 const (
-	deepseekFlashOffPeakInputPrice  = 2.2e-7  // $0.22 per MTok (cache miss)
-	deepseekFlashOffPeakOutputPrice = 6.6e-7  // $0.66 per MTok
-	deepseekFlashOffPeakCacheRead   = 7e-9    // $0.007 per MTok (cache hit)
+	deepseekFlashOffPeakInputPrice  = 1.5e-7  // $0.15 per MTok (cache miss)
+	deepseekFlashOffPeakOutputPrice = 6e-7    // $0.60 per MTok
+	deepseekFlashOffPeakCacheRead   = 3e-9    // $0.003 per MTok (cache hit)
 	deepseekProOffPeakInputPrice    = 6.6e-7  // $0.66 per MTok (cache miss)
 	deepseekProOffPeakOutputPrice   = 1.98e-6 // $1.98 per MTok
 	deepseekProOffPeakCacheRead     = 2.2e-8  // $0.022 per MTok (cache hit)
@@ -704,6 +705,23 @@ func (s *BillingService) initFallbackPricing() {
 		CacheReadPricePerToken: 0.2e-6,
 		SupportsCacheBreakdown: false,
 	}, 1.8)
+	// Global standard and priority rates from https://aistudio.google.com/docs/pricing
+	// and https://cloud.google.com/model-garden/pricing (Flash-Lite).
+	s.fallbackPrices["gemini-helium"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     1.5e-6,
+		OutputPricePerToken:    7.5e-6,
+		CacheReadPricePerToken: 0.075e-6,
+	}, 1.8)
+	s.fallbackPrices["gemini-4-neon"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     3e-6,
+		OutputPricePerToken:    15e-6,
+		CacheReadPricePerToken: 0.15e-6,
+	}, 1.8)
+	s.fallbackPrices["gemini-3.5-flash-lite"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     0.3e-6,
+		OutputPricePerToken:    2.5e-6,
+		CacheReadPricePerToken: 0.03e-6,
+	}, 1.8)
 	// Gemini 4 Hydrogen (Google AI pricing: $1.50 input / $7.50 output /
 	// $0.075 cached input per MTok; Priority is 1.8x). One rate covers every
 	// prompt length; only implicit caching is supported.
@@ -926,9 +944,10 @@ func (s *BillingService) initFallbackPricing() {
 	// ============================================================
 
 	// ---- DeepSeek 系列 ----
-	// Source: https://api-docs.deepseek.com/quick_start/pricing
-	// 官方口径（2026-08-23 起生效）：现行模型为 deepseek-v4-flash /
-	// deepseek-v4-pro / deepseek-v4-flash-vision-exp；deepseek-chat /
+	// Source: https://api-docs.deepseek.com/quick_start/pricing/
+	// 官方口径（2026-12-24 核对）：现行 Flash 为 deepseek-flash（DeepSeek-V4.1-Flash-1214）
+	// / deepseek-v4-flash / deepseek-v4-flash-vision-exp（$0.15 / $0.60 / $0.003 per MTok），
+	// Pro 为 deepseek-v4-pro（$0.66 / $1.98 / $0.022 per MTok）；deepseek-chat /
 	// deepseek-reasoner 已停止服务，其余 deepseek-*（含未知型号）统一按
 	// flash 价兜底（见 getFallbackPricing），避免计费中断。
 	// 以下均为官方低谷价；高峰价 = 2× 低谷价（高峰时段 01:00–04:00
@@ -940,9 +959,9 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown: false,
 	}
 	s.fallbackPrices["deepseek-v4-flash"] = &ModelPricing{
-		InputPricePerToken:     deepseekFlashOffPeakInputPrice,  // $0.22 per MTok (cache miss, off-peak)
-		OutputPricePerToken:    deepseekFlashOffPeakOutputPrice, // $0.66 per MTok
-		CacheReadPricePerToken: deepseekFlashOffPeakCacheRead,   // $0.007 per MTok (cache hit)
+		InputPricePerToken:     deepseekFlashOffPeakInputPrice,  // $0.15 per MTok (cache miss, off-peak)
+		OutputPricePerToken:    deepseekFlashOffPeakOutputPrice, // $0.60 per MTok
+		CacheReadPricePerToken: deepseekFlashOffPeakCacheRead,   // $0.003 per MTok (cache hit)
 		SupportsCacheBreakdown: false,
 	}
 	s.fallbackPrices["deepseek-v4-flash-vision-exp"] = &ModelPricing{
@@ -1412,6 +1431,16 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	if isGemini4HydrogenModel(modelLower) {
 		return s.fallbackPrices["gemini-4-hydrogen"]
 	}
+	if id, ok := stripKnownGeminiProviderPrefix(modelLower); ok {
+		geminiModel := normalizeGeminiThinkingTierAlias(id)
+		if base := geminiRoutePriceModel(geminiModel); base != "" {
+			geminiModel = base
+		}
+		switch geminiModel {
+		case "gemini-4-neon", "gemini-helium", "gemini-3.5-flash-lite":
+			return s.fallbackPrices[geminiModel]
+		}
+	}
 
 	// DeepSeek 系列：官方模型 V4 Pro/Flash（含 vision-exp）按各自价卡；
 	// 其余 deepseek-*（含已停服的 deepseek-chat / deepseek-reasoner 与未知型号）
@@ -1710,16 +1739,21 @@ func hasPositiveExactModelPricing(p *ModelPricing) bool {
 }
 
 func (s *BillingService) modelPricingFromLiteLLM(model string, litellmPricing *LiteLLMModelPricing) *ModelPricing {
+	policyModel := model
+	if litellmPricing.aliasTarget != "" {
+		policyModel = litellmPricing.aliasTarget
+	}
 	price5m := litellmPricing.CacheCreationInputTokenCost
 	price1h := litellmPricing.CacheCreationInputTokenCostAbove1hr
 	enableBreakdown := price1h > 0 && price1h > price5m
-	return s.applyModelSpecificPricingPolicy(model, &ModelPricing{
+	return s.applyModelSpecificPricingPolicy(policyModel, &ModelPricing{
+		aliasTarget:                        litellmPricing.aliasTarget,
 		priceOverrides:                     litellmPricing.priceOverrides,
 		InputPricePerToken:                 litellmPricing.InputCostPerToken,
 		InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
 		OutputPricePerToken:                litellmPricing.OutputCostPerToken,
 		OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
-		CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "" || openai.GPT63ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
+		CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(policyModel) || openai.IsGPT61SolModelSpelling(policyModel) || openai.IsGPT61TerraModelSpelling(policyModel) || openai.GPT62ModelID(policyModel) != "" || openai.GPT63ModelID(policyModel) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
 		CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
 		CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
 		CacheReadPricePerToken:             litellmPricing.CacheReadInputTokenCost,
@@ -1797,35 +1831,8 @@ func (s *BillingService) GetModelPricing(model string) (*ModelPricing, error) {
 			litellmPricing = nil
 		}
 		if litellmPricing != nil {
-			// 启用 5m/1h 分类计费的条件：
-			// 1. 存在 1h 价格
-			// 2. 1h 价格 > 5m 价格（防止 LiteLLM 数据错误导致少收费）
-			price5m := litellmPricing.CacheCreationInputTokenCost
-			price1h := litellmPricing.CacheCreationInputTokenCostAbove1hr
-			enableBreakdown := price1h > 0 && price1h > price5m
-			return s.applyModelSpecificPricingPolicy(model, &ModelPricing{
-				priceOverrides:                     litellmPricing.priceOverrides,
-				InputPricePerToken:                 litellmPricing.InputCostPerToken,
-				InputPricePerTokenPriority:         litellmPricing.InputCostPerTokenPriority,
-				OutputPricePerToken:                litellmPricing.OutputCostPerToken,
-				OutputPricePerTokenPriority:        litellmPricing.OutputCostPerTokenPriority,
-				CacheCreationPriceExplicit:         (openai.IsGPT6SolOrLunaModelSpelling(model) || openai.IsGPT61SolModelSpelling(model) || openai.IsGPT61TerraModelSpelling(model) || openai.GPT62ModelID(model) != "" || openai.GPT63ModelID(model) != "") && litellmPricing.CacheCreationInputTokenCostExplicit,
-				CacheCreationPricePerToken:         litellmPricing.CacheCreationInputTokenCost,
-				CacheCreationPricePerTokenPriority: litellmPricing.CacheCreationInputTokenCostPriority,
-				CacheReadPricePerToken:             litellmPricing.CacheReadInputTokenCost,
-				CacheReadPricePerTokenPriority:     litellmPricing.CacheReadInputTokenCostPriority,
-				CacheCreation5mPrice:               price5m,
-				CacheCreation1hPrice:               price1h,
-				SupportsCacheBreakdown:             enableBreakdown,
-				LongContextInputThreshold:          litellmPricing.LongContextInputTokenThreshold,
-				// xAI 的长上下文阈值语义为"达到即进高档"（LiteLLM 同口径），其余提供商为严格大于。
-				LongContextThresholdInclusive: strings.EqualFold(litellmPricing.LiteLLMProvider, "xai"),
-				LongContextInputMultiplier:    litellmPricing.LongContextInputCostMultiplier,
-				LongContextOutputMultiplier:   litellmPricing.LongContextOutputCostMultiplier,
-				ImageInputPricePerToken:       litellmPricing.InputCostPerImageToken,
-				ImageCacheReadPricePerToken:   litellmPricing.CacheReadInputImageTokenCost,
-				ImageOutputPricePerToken:      litellmPricing.OutputCostPerImageToken,
-			}), nil
+			// 启用 5m/1h 分类计费的条件见 modelPricingFromLiteLLM，并继承 alias_of 目标模型的计费策略。
+			return s.modelPricingFromLiteLLM(model, litellmPricing), nil
 		}
 	}
 
@@ -2080,14 +2087,18 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	// 默认价卡（Source=LiteLLM）应用 DeepSeek 官方价强制覆盖（幂等，GetModelPricing
 	// 内部已强制过）；分组/渠道自定义定价保留运营者配置，不强制覆盖官方价。
 	// 同时用请求时刻重算 Ultra Fast 等时间敏感倍率（幂等）。
-	pricing = s.applyModelSpecificPricingPolicyEx(input.Model, pricing, resolved.Source == PricingSourceLiteLLM, input.PricingAt)
+	policyModel := input.Model
+	if resolved.Source == PricingSourceLiteLLM && pricing.aliasTarget != "" {
+		policyModel = pricing.aliasTarget
+	}
+	pricing = s.applyModelSpecificPricingPolicyEx(policyModel, pricing, resolved.Source == PricingSourceLiteLLM, input.PricingAt)
 
 	// DeepSeek 模型默认价卡按官方峰谷口径调整：高峰时段（01:00–04:00 与
 	// 06:00–10:00 UTC，仅工作日；北京时间周末全天低谷）按 2× 低谷价计费。
 	// 仅作用于默认价卡（Source=LiteLLM，无分组/渠道自定义定价）——分组/渠道
 	// 自定义定价及 override_file 显式覆盖的字段不叠加。PricingAt 为零值时回退当前时刻。
 	// 先克隆再乘，避免污染共享价卡。
-	if resolved.Source == PricingSourceLiteLLM && isDeepSeekModel(input.Model) {
+	if resolved.Source == PricingSourceLiteLLM && isDeepSeekModel(policyModel) {
 		pricingAt := input.PricingAt
 		if pricingAt.IsZero() {
 			pricingAt = timezone.Now()

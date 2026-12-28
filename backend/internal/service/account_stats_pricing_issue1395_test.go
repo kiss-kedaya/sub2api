@@ -92,7 +92,7 @@ func TestIssue1395_ChannelPricingVsAccountStatsSwitch_OpenAIResponsesDeepSeek(t 
 				wantCatalogBase := 776*deepseekFlashOffPeakInputPrice + 15*deepseekFlashOffPeakOutputPrice + 140032*deepseekFlashOffPeakCacheRead
 				require.NotNil(t, log.AccountStatsCost)
 				require.InDelta(t, wantCatalogBase, *log.AccountStatsCost, 1e-12)
-				require.InDelta(t, 0.00174127, ownerCost, 1e-8)
+				require.InDelta(t, wantCatalogBase*accountRate, ownerCost, 1e-8)
 			}
 		})
 	}

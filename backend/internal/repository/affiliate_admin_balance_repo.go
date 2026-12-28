@@ -2096,11 +2096,14 @@ func (r *affiliateRepository) ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop(
 			}
 		}
 
-		// Step 2: Fast exit for users with no active unreversed subsite owner offline rebates.
+		// Step 2: Fast exit for users with no active unreversed balance-funded subsite owner offline rebates.
+		// Commission-funded offline rebates (source_ref_id LIKE 'comm:%') are backed by earned non-selfop
+		// platform commission rather than owner external cash, so balance cash drops must never touch them.
 		alreadyRebatedPrincipal, err := querySingleAffiliateDecimalText(txCtx, txClient, `
 SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
 FROM subsite_owner_funding_rebates
-WHERE owner_user_id = $1`, ownerUserID)
+WHERE owner_user_id = $1
+  AND source_ref_id NOT LIKE 'comm:%'`, ownerUserID)
 		if err != nil {
 			return fmt.Errorf("query owner active offline rebated principal: %w", err)
 		}
@@ -2159,7 +2162,7 @@ WHERE owner_user_id = $1`, ownerUserID)
 			ownerFrozenQuota = roundAffiliateQuota(math.Max(ownerFrozenQuota-thawed, 0))
 		}
 
-		// Step 6 (L3): Lock all active unreversed subsite_owner_funding_rebates rows for this owner (LIFO).
+		// Step 6 (L3): Lock all active unreversed balance-funded subsite_owner_funding_rebates rows for this owner (LIFO).
 		rows, err := txClient.QueryContext(txCtx, `
 SELECT sofr.id,
        sofr.subsite_id,
@@ -2175,6 +2178,7 @@ SELECT sofr.id,
 FROM subsite_owner_funding_rebates sofr
 LEFT JOIN user_affiliate_ledger ual ON ual.id = sofr.affiliate_ledger_id
 WHERE sofr.owner_user_id = $1
+  AND sofr.source_ref_id NOT LIKE 'comm:%'
   AND sofr.reversed_principal < sofr.principal_amount
 ORDER BY sofr.id DESC
 FOR UPDATE OF sofr`, ownerUserID)
