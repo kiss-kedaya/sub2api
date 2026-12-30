@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -386,4 +387,43 @@ func TestReleaseChangelog_AuditHardeningRegressions(t *testing.T) {
 		require.Len(t, res.Releases, 2)
 		require.Equal(t, "自定义 A", res.Releases[0].Items[0].TitleZH)
 	})
+}
+
+func TestParseGitHubReleaseToChangelogEntry_StripsOrphanLeadingAndTrailingColons(t *testing.T) {
+	rel := &GitHubRelease{
+		TagName:     "v2.5.60",
+		Name:        "v2.5.60：协议与体验优化",
+		PublishedAt: "2026-12-30T18:00:00Z",
+		Body: strings.Join([]string{
+			"变更摘要（零 DDL）：",
+			"",
+			"- #9736：GPT-6.3 Persistent 推理档位提取、延迟策略校验与前端展示",
+			"- PR #8809: Anthropic 签名思考块往返透传",
+			"- 上游 #9389 / #9700：OpenAI Responses 可选切号与首字超时上限配置",
+			"- [PR #9702]：自定义受限管理密钥新增 claude.resets.read 最小权限项",
+			"- 默认并发配置支持不限：",
+			"- 仅标题项（#1495）：",
+			"- #9999：",
+		}, "\n"),
+	}
+
+	entry, ok := ParseGitHubReleaseToChangelogEntry(rel)
+	require.True(t, ok)
+	require.Equal(t, "2.5.60", entry.Version)
+	require.Equal(t, "协议与体验优化", entry.Title)
+	require.Equal(t, "变更摘要（零 DDL）", entry.SummaryZH)
+	require.Len(t, entry.Items, 6, "empty item after stripping '#9999：' must be omitted")
+
+	wantTitles := []string{
+		"GPT-6.3 Persistent 推理档位提取、延迟策略校验与前端展示",
+		"Anthropic 签名思考块往返透传",
+		"OpenAI Responses 可选切号与首字超时上限配置",
+		"自定义受限管理密钥新增 claude.resets.read 最小权限项",
+		"默认并发配置支持不限",
+		"仅标题项",
+	}
+	for i, want := range wantTitles {
+		require.Equal(t, want, entry.Items[i].TitleZH, "item[%d] must have no leading or trailing colon", i)
+		require.Empty(t, entry.Items[i].DetailZH)
+	}
 }
