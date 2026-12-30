@@ -374,7 +374,7 @@
                   :open-delay="120"
                   :close-delay="100"
                   :content="formatTeamQuotaTooltip(t('teams.members.columns.quota'), row.quota_used ?? 0, row.quota_limit ?? 0)"
-                  class="!ml-0 block"
+                  class="!ml-0"
                 >
                   <template #trigger>
                     <div
@@ -714,7 +714,7 @@
                   :open-delay="120"
                   :close-delay="100"
                   :content="formatTeamQuotaTooltip(t('keys.quota'), row.quota_used ?? 0, row.quota ?? 0)"
-                  class="!ml-0 block"
+                  class="!ml-0"
                 >
                   <template #trigger>
                     <div

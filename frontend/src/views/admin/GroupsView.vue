@@ -320,7 +320,7 @@
               :open-delay="120"
               :close-delay="100"
               :content="groupAccountCountTooltip(row)"
-              class="!ml-0 block"
+              class="!ml-0"
             >
               <template #trigger>
                 <div class="flex flex-col items-start gap-1 text-xs tabular-nums">

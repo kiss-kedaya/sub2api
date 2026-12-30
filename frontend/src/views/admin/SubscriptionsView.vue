@@ -160,7 +160,7 @@
           <template #cell-usage="{ row }">
             <div
               v-if="row.group?.daily_limit_usd || row.group?.weekly_limit_usd || row.group?.monthly_limit_usd"
-              class="space-y-1"
+              class="flex flex-col items-start gap-1"
             >
               <!-- Daily Usage: crisp single inline row [label] [thin bar] used / limit $ [reset] + HelpTooltip -->
               <HelpTooltip
@@ -171,11 +171,11 @@
                 :open-delay="120"
                 :close-delay="100"
                 :content="subscriptionWindowTooltip(t('admin.subscriptions.daily'), row.daily_usage_usd, row.group.daily_limit_usd, row.daily_window_start ? formatDailyUsageWindow(row) : undefined)"
-                class="!ml-0 block"
+                class="!ml-0"
               >
                 <template #trigger>
                   <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="subscription-quota-daily">
-                    <span class="w-8 shrink-0 text-muted">{{ t('admin.subscriptions.daily') }}</span>
+                    <span class="w-12 shrink-0 text-muted">{{ t('admin.subscriptions.daily') }}</span>
                     <div class="h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-accented xl:w-14">
                       <div
                         :class="[
@@ -205,11 +205,11 @@
                 :open-delay="120"
                 :close-delay="100"
                 :content="subscriptionWindowTooltip(t('admin.subscriptions.weekly'), row.weekly_usage_usd, row.group.weekly_limit_usd, row.weekly_window_start ? formatResetTime(row.weekly_window_start, 'weekly') : undefined)"
-                class="!ml-0 block"
+                class="!ml-0"
               >
                 <template #trigger>
                   <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="subscription-quota-weekly">
-                    <span class="w-8 shrink-0 text-muted">{{ t('admin.subscriptions.weekly') }}</span>
+                    <span class="w-12 shrink-0 text-muted">{{ t('admin.subscriptions.weekly') }}</span>
                     <div class="h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-accented xl:w-14">
                       <div
                         :class="[
@@ -239,11 +239,11 @@
                 :open-delay="120"
                 :close-delay="100"
                 :content="subscriptionWindowTooltip(t('admin.subscriptions.monthly'), row.monthly_usage_usd, row.group.monthly_limit_usd, row.monthly_window_start ? formatResetTime(row.monthly_window_start, 'monthly') : undefined)"
-                class="!ml-0 block"
+                class="!ml-0"
               >
                 <template #trigger>
                   <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="subscription-quota-monthly">
-                    <span class="w-8 shrink-0 text-muted">{{ t('admin.subscriptions.monthly') }}</span>
+                    <span class="w-12 shrink-0 text-muted">{{ t('admin.subscriptions.monthly') }}</span>
                     <div class="h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-accented xl:w-14">
                       <div
                         :class="[

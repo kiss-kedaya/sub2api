@@ -3233,7 +3233,7 @@
             </div>
 
             <!-- Desktop Table -->
-            <div class="hidden md:block">
+            <div class="subsite-users-table hidden md:block">
               <DataTable
                 :columns="userColumns"
                 :data="users"
@@ -3248,7 +3248,7 @@
                 @update:selected-keys="(keys) => userSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-user="{ row }">
-                  <div class="min-w-0 max-w-[12.5rem] xl:max-w-[14.5rem] 2xl:max-w-[17rem]">
+                  <div class="min-w-0 max-w-[9.5rem] xl:max-w-[10.5rem] 2xl:max-w-[17rem]">
                     <div class="flex min-w-0 items-center gap-1 font-medium text-highlighted">
                       <button
                         type="button"
@@ -3294,7 +3294,7 @@
 
                 <template #cell-note="{ row }">
                   <span
-                    class="line-clamp-2 block max-w-[7.5rem] whitespace-normal break-words text-xs xl:max-w-[9.5rem] 2xl:max-w-[11.5rem]"
+                    class="line-clamp-2 block max-w-[5rem] whitespace-normal break-words text-xs xl:max-w-[5.5rem] 2xl:max-w-[11.5rem]"
                     :class="row.note?.trim() ? 'text-toned' : 'text-dimmed'"
                     :title="row.note?.trim() || undefined"
                     :data-testid="`subsite-user-note-${row.id}`"
@@ -3335,7 +3335,7 @@
                     >
                       {{ formatSubsiteUsd(row.balance) }}
                     </button>
-                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px] leading-tight tabular-nums text-muted">
+                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-col items-end gap-0.5 text-[11px] leading-tight tabular-nums text-muted 2xl:flex-row 2xl:flex-wrap 2xl:items-center 2xl:justify-end 2xl:gap-x-1.5">
                       <span v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0" class="whitespace-nowrap text-primary">
                         {{ t('subsiteAdmin.users.mobileCardRefundable') }} {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
                       </span>
@@ -3357,7 +3357,7 @@
                 </template>
 
                 <template #cell-groups="{ row }">
-                  <div class="max-w-[7.5rem] whitespace-normal text-xs leading-snug">
+                  <div class="max-w-[5.25rem] whitespace-normal text-xs leading-snug 2xl:max-w-[7.5rem]">
                     <div
                       v-if="Array.isArray(row.allowed_groups) && row.allowed_groups.length === 0"
                       class="font-medium text-warning"
@@ -9292,6 +9292,21 @@ onUnmounted(() => {
     .subsite-admin-page :deep([data-data-table] tr > :last-child) {
       padding-inline-end: 0.6875rem !important;
     }
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] thead > tr > th),
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.3125rem !important;
+    }
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.5rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.5rem !important;
+    }
+    .subsite-admin-page .subsite-users-table :deep(.admin-row-action) {
+      width: 26px;
+      height: 26px;
+    }
   }
   @media (min-width: 1536px) {
     .subsite-admin-page :deep([data-data-table] thead > tr > th) {
@@ -9307,6 +9322,21 @@ onUnmounted(() => {
     }
     .subsite-admin-page :deep([data-data-table] tr > :last-child) {
       padding-inline-end: 0.875rem !important;
+    }
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] thead > tr > th),
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.625rem !important;
+    }
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.875rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .subsite-admin-page .subsite-users-table :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.875rem !important;
+    }
+    .subsite-admin-page .subsite-users-table :deep(.admin-row-action) {
+      width: 30px;
+      height: 30px;
     }
   }
 }

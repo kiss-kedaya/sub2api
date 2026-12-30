@@ -165,7 +165,7 @@
           </template>
 
           <template #cell-spend="{ row }">
-            <div class="space-y-1 font-mono text-xs tabular-nums">
+            <div class="flex flex-col items-start gap-1 font-mono text-xs tabular-nums">
               <HelpTooltip
                 v-if="(row.daily_limit_usd ?? 0) > 0"
                 trigger="hover"
@@ -174,10 +174,11 @@
                 :open-delay="120"
                 :close-delay="100"
                 :content="formatQuotaTooltip(t('admin.teams.fields.dailyLimitUsd'), row.daily_usage_usd, row.daily_limit_usd ?? 0)"
-                class="!ml-0 block"
+                class="!ml-0"
               >
                 <template #trigger>
-                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4">
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="admin-team-spend-daily">
+                    <span class="w-3.5 shrink-0 font-sans text-[10px] font-medium text-dimmed">D</span>
                     <div class="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-accented">
                       <div
                         :class="[
@@ -205,10 +206,11 @@
                 :open-delay="120"
                 :close-delay="100"
                 :content="formatQuotaTooltip(t('admin.teams.fields.monthlyLimitUsd'), row.monthly_usage_usd, row.monthly_limit_usd ?? 0)"
-                class="!ml-0 block"
+                class="!ml-0"
               >
                 <template #trigger>
-                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4">
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="admin-team-spend-monthly">
+                    <span class="w-3.5 shrink-0 font-sans text-[10px] font-medium text-dimmed">M</span>
                     <div class="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-accented">
                       <div
                         :class="[
@@ -468,7 +470,7 @@
                 :open-delay="120"
                 :close-delay="100"
                 :content="formatQuotaTooltip(t('admin.teams.detail.columns.quota'), row.quota_used ?? 0, row.quota_limit ?? 0)"
-                class="!ml-0 block"
+                class="!ml-0"
               >
                 <template #trigger>
                   <div class="inline-flex w-full max-w-[11rem] items-center gap-1.5 text-[11px] leading-4" data-testid="admin-team-member-quota-inline">

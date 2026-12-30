@@ -34,7 +34,7 @@
       </span>
       <span
         v-if="visibleHints.length > 0"
-        class="mt-0.5 flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px] leading-tight tabular-nums"
+        class="mt-0.5 flex flex-col items-end gap-0.5 text-[11px] leading-tight tabular-nums 2xl:flex-row 2xl:flex-wrap 2xl:items-center 2xl:justify-end 2xl:gap-x-1.5"
         :data-testid="`user-funding-hints-${user.id}`"
       >
         <span
