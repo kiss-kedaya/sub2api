@@ -119,6 +119,7 @@ func TestResponsesRequestFiltered(t *testing.T) {
 		{"cyber policy", []int64{1}, 400},
 		{"committed", []int64{1}, 200},
 		{"alternate failure", []int64{1, 4}, 502},
+		{"alternate 405 no chat fallback", []int64{1, 4}, 405},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			accounts := []service.Account{}
@@ -150,6 +151,9 @@ func TestResponsesRequestFiltered(t *testing.T) {
 				second = reply(400, filtered)
 			case "alternate failure":
 				second = reply(502, `{"error":{"message":"failure"}}`)
+			case "alternate 405 no chat fallback":
+				second = reply(405, `405 Method Not Allowed`)
+				second.Header.Set("Content-Type", "text/plain")
 			case "no alternate":
 				accounts = accounts[:3]
 			case "passthrough account":

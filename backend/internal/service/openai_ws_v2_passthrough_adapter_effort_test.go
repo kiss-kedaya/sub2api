@@ -3,8 +3,12 @@
 package service
 
 import (
+	"context"
 	"testing"
+	"time"
 
+	coderws "github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -72,4 +76,53 @@ func TestWSPassthroughUsageMeta_GPT63PersistentAndDowngradedAlias(t *testing.T) 
 	plainFollowUp := []byte(`{"type":"response.create","model":"public","input":"hi"}`)
 	meta.captureRequestedReasoningEffort(plainFollowUp, "gpt-5.4-max", "public")
 	require.Nil(t, meta.requestedReasoningEffort.Load())
+}
+
+func TestPassthroughLifecycle_GPT63PersistentAliasAndFollowUpDenied(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	controlCtx, cancelControl := context.WithCancelCause(context.Background())
+	defer cancelControl(context.Canceled)
+
+	account := passthroughLifecycleAccount()
+	account.Credentials["model_mapping"] = map[string]any{"public": "gpt-6.3-astra"}
+	account.Extra["openai_passthrough"] = true
+
+	upstream := newStagedPassthroughConn()
+	server, serverErr := startPassthroughLifecycleServerWithHooks(
+		t,
+		controlCtx,
+		newPassthroughLifecycleService(passthroughLifecycleConfig(), upstream),
+		account,
+		func(c *gin.Context) *OpenAIWSIngressHooks {
+			return &OpenAIWSIngressHooks{
+				MaxReasoningEffort:          "high",
+				MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDeny,
+				MapRequestModel: func(_ int, originalModel string) (string, error) {
+					if originalModel == "public" {
+						return "gpt-6.3-astra", nil
+					}
+					return originalModel, nil
+				},
+			}
+		},
+	)
+	defer server.Close()
+
+	clientConn := dialPassthroughLifecycleClientWithPayload(t, server,
+		`{"type":"response.create","model":"public","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}},"stream":false}`)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	select {
+	case err := <-serverErr:
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+	case <-time.After(3 * time.Second):
+		t.Fatal("passthrough alias denial did not exit")
+	}
+	select {
+	case payload := <-upstream.writes:
+		t.Fatalf("persistent request must not reach upstream: %s", string(payload))
+	default:
+	}
 }
