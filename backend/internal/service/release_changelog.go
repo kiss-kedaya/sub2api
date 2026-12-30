@@ -87,7 +87,9 @@ var (
 	changelogBracketPRRe    = regexp.MustCompile(`\s*[\[【][^\]】]*#\d+[^\]】]*[\]】]\s*`)
 	changelogPRSuffixRe     = regexp.MustCompile(`\s*[（(][^()（）]*#\d+[^()（）]*[)）]`)
 	changelogMigrationRe    = regexp.MustCompile(`\s*[（(]\s*迁移\s*[0-9/、，,\s]+[)）]|\s*[，,]\s*迁移\s*[0-9/、]+`)
+	changelogLeadingIssueRe = regexp.MustCompile(`(?i)^\s*(?:(?:上游|upstream)\s*)?(?:(?:PR|Issue)\s*)?#\d+\b(?:\s*[/、,，&]\s*(?:(?:PR|Issue)\s*)?#\d+\b)*\s*[:：—–\-·|｜]?\s*`)
 	changelogIssueTagRe     = regexp.MustCompile(`(?:^|\s)#\d+\b`)
+	changelogEmptyParensRe  = regexp.MustCompile(`(?:^|\s)[（(]\s*[)）]`)
 	changelogMentionRe      = regexp.MustCompile(`(?:^|\s)@[A-Za-z0-9][A-Za-z0-9_.-]{1,38}\b`)
 	changelogCommitSHARe    = regexp.MustCompile(`\b[0-9a-fA-F]{7,40}\b`)
 	changelogHTMLTagRe      = regexp.MustCompile(`<[^>]+>`)
@@ -98,7 +100,7 @@ var (
 	changelogBoldRe         = regexp.MustCompile(`\*\*([^*]+)\*\*|__([^_]+)__`)
 	changelogInlineCodeRe   = regexp.MustCompile("`([^`]+)`")
 	changelogTitleBrandRe   = regexp.MustCompile(`(?i)^\s*(?:sub2api|kedaya)\s*`)
-	changelogTitleVerRe     = regexp.MustCompile(`(?i)^\s*v?\d+\.\d+\.\d+(?:-[0-9a-zA-Z.-]+)?\s*(?:[-—–:·|]\s*)?`)
+	changelogTitleVerRe     = regexp.MustCompile(`(?i)^\s*v?\d+\.\d+\.\d+(?:-[0-9a-zA-Z.-]+)?\s*(?:[-—–:：·|｜]\s*)?`)
 	changelogSubsiteVerRe   = regexp.MustCompile(`(?i)\bv?\d+\.\d+\.\d+(?:-[0-9a-zA-Z]+(?:\.[0-9a-zA-Z]+)*)?\b`)
 
 	// Redundant GitHub Release / GoReleaser boilerplate stripped before rendering in-app changelogs.
@@ -311,6 +313,22 @@ func stripSubsiteSemver(s string) string {
 	return b.String()
 }
 
+func isChangelogEdgeTrimRune(r rune) bool {
+	if unicode.IsSpace(r) {
+		return true
+	}
+	switch r {
+	case '·', '•', '-', '—', '–', ':', ';', '：', '；', '，', '、', '｜':
+		return true
+	default:
+		return false
+	}
+}
+
+func trimChangelogEdgePunctuation(s string) string {
+	return strings.TrimFunc(s, isChangelogEdgeTrimRune)
+}
+
 func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
 	s := stripControlCharsAndTrim(cleanInlineMarkdown(stripChangelogBoilerplate(raw)))
 	if s == "" {
@@ -322,6 +340,7 @@ func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
 	s = changelogBracketPRRe.ReplaceAllString(s, " ")
 	s = changelogPRSuffixRe.ReplaceAllString(s, "")
 	s = changelogMigrationRe.ReplaceAllString(s, "")
+	s = changelogLeadingIssueRe.ReplaceAllString(s, "")
 	s = changelogIssueTagRe.ReplaceAllString(s, " ")
 	s = changelogMentionRe.ReplaceAllString(s, " ")
 	s = changelogCommitSHARe.ReplaceAllStringFunc(s, func(tok string) string {
@@ -350,8 +369,9 @@ func sanitizeChangelogText(raw string, maxRunes int, forSubsite bool) string {
 	if forSubsite {
 		s = stripSubsiteSemver(s)
 	}
+	s = changelogEmptyParensRe.ReplaceAllString(s, "")
 	s = changelogMultiSpaceRe.ReplaceAllString(s, " ")
-	s = strings.TrimSpace(strings.Trim(s, "·-—:;"))
+	s = trimChangelogEdgePunctuation(s)
 	if s == "" {
 		return ""
 	}
@@ -372,7 +392,7 @@ func sanitizeChangelogTitle(rawTitle, version string, forSubsite bool) string {
 	// Strip redundant platform brand + version prefix such as "Sub2API 2.5.10" or "v2.5.10 - Title".
 	s = changelogTitleBrandRe.ReplaceAllString(s, "")
 	s = changelogTitleVerRe.ReplaceAllString(s, "")
-	s = strings.TrimSpace(strings.Trim(s, "·-—:|"))
+	s = trimChangelogEdgePunctuation(strings.Trim(trimChangelogEdgePunctuation(s), "|"))
 	if s == "" {
 		return ""
 	}
@@ -535,14 +555,18 @@ func inferChangelogItemCategory(text string) string {
 }
 
 func splitChangelogBullet(text string) (title, detail string) {
+	text = trimChangelogEdgePunctuation(text)
+	if text == "" {
+		return "", ""
+	}
 	// Split "标题：详细说明" or "Title: detail" when the leading headline is concise (2..40 runes).
 	for _, sep := range []string{"：", ": "} {
 		idx := strings.Index(text, sep)
 		if idx <= 0 {
 			continue
 		}
-		head := strings.TrimSpace(text[:idx])
-		tail := strings.TrimSpace(text[idx+len(sep):])
+		head := trimChangelogEdgePunctuation(text[:idx])
+		tail := trimChangelogEdgePunctuation(text[idx+len(sep):])
 		headRunes := utf8.RuneCountInString(head)
 		if headRunes >= 2 && headRunes <= 40 && tail != "" {
 			return head, tail
