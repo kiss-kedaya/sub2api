@@ -171,7 +171,9 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 	if maxAccountSwitches <= 0 {
 		maxAccountSwitches = 3
 	}
+	maxUnsupportedProbes := max(maxAccountSwitches, 16)
 	switchCount := 0
+	unsupportedProbeCount := 0
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
@@ -184,6 +186,10 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 	originalGroupID := int64(0)
 	if apiKey.GroupID != nil {
 		originalGroupID = *apiKey.GroupID
+	}
+	if canStageVideo && strings.EqualFold(spooled.Purpose, "user_data") && h.gatewayService.ShouldStageOpenAIVideoDirectly() {
+		h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
+		return
 	}
 	canFallbackToVideoStaging := func(selErr error) bool {
 		return canStageVideo &&
@@ -253,7 +259,8 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 		if uploadErr != nil {
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(uploadErr, &failoverErr) {
-				if service.IsOpenAIFilesEndpointUnsupportedError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+				isUnsupportedEndpoint := service.IsOpenAIFilesEndpointUnsupportedError(failoverErr.StatusCode, failoverErr.ResponseBody)
+				if isUnsupportedEndpoint {
 					confirmedUnsupportedIDs[account.ID] = struct{}{}
 				} else {
 					sawTransientUpstreamError = true
@@ -264,7 +271,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 				if failoverClientGone(c) {
 					return
 				}
-				if failoverErr.ShouldRetryNextAccount() && failoverErr.RetryableOnSameAccount {
+				if !isUnsupportedEndpoint && failoverErr.ShouldRetryNextAccount() && failoverErr.RetryableOnSameAccount {
 					retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
 					if !service.PreferAlternativeUpstream(c.Request.Context()) &&
 						sameAccountRetryAllowed(failoverErr, sameAccountRetryCount[account.ID], retryLimit) &&
@@ -279,6 +286,21 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 						}
 						continue
 					}
+				}
+				if isUnsupportedEndpoint {
+					h.gatewayService.RecordOpenAIAccountSwitch()
+					failedAccountIDs[account.ID] = struct{}{}
+					recordLastFailoverErrForContext(c, &lastFailoverErr, failoverErr)
+					if unsupportedProbeCount >= maxUnsupportedProbes {
+						if canFallbackToVideoStaging(nil) {
+							h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
+							return
+						}
+						h.handleFailoverExhausted(c, lastFailoverErr, false)
+						return
+					}
+					unsupportedProbeCount++
+					continue
 				}
 				if reason := budget.spend(time.Now()); reason != "" {
 					logFailoverBudgetExhausted(reqLog, reason, account.ID, failoverErr.StatusCode, &budget)

@@ -82,6 +82,39 @@ func TestReferenceAndRewriteReferenceFileID(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestReference_ClientExecutionIsNotHostedBridge(t *testing.T) {
+	clientBody := []byte(`{
+		"model": "gpt-6.3-astra",
+		"stream": true,
+		"previous_response_id": "resp_prev",
+		"tools": [{"type": "video_read", "execution": "client"}],
+		"input": [{
+			"type": "message",
+			"role": "user",
+			"content": [
+				{"type": "input_text", "text": "What happens in the clip?"},
+				{"type": "input_video_reference", "execution": "client", "video_id": "clip_1"}
+			]
+		}]
+	}`)
+	id, matched, err := Reference(clientBody)
+	require.NoError(t, err)
+	require.False(t, matched)
+	require.Empty(t, id)
+
+	// Mixed server/client modes and missing execution must remain fail-closed.
+	mixedCases := []string{
+		`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"server"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip_1"}]}]}`,
+		`{"model":"gpt-6.3-astra","tools":[{"type":"video_read","execution":"client"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"server","file_id":"file-stg-1"}]}]}`,
+		`{"model":"gpt-6.3-astra","tools":[{"type":"video_read"}],"input":[{"role":"user","content":[{"type":"input_video_reference","execution":"client","video_id":"clip_1"}]}]}`,
+	}
+	for _, raw := range mixedCases {
+		_, matched, err := Reference([]byte(raw))
+		require.True(t, matched, raw)
+		require.Error(t, err, raw)
+	}
+}
+
 func TestWorkingPool_ConcurrencyAndMemoryBudget(t *testing.T) {
 	pool := NewWorkingPool(1024, 2)
 

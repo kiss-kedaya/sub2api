@@ -893,6 +893,26 @@ func (s *OpenAIGatewayService) VideoStagingAvailable() bool {
 	return s.VideoBridgeEnabled() && s.videoStageStore != nil
 }
 
+// ShouldStageOpenAIVideoDirectly reports whether POST /v1/files MP4 user_data
+// uploads should bypass upstream /v1/files relay probing and stage directly in
+// the cross-node staging store (matching official upstream sub2api's stage-first
+// upload lifecycle while keeping L3 opted-in API-key relay and L4 OAuth MCP on
+// POST /v1/responses).
+func (s *OpenAIGatewayService) ShouldStageOpenAIVideoDirectly() bool {
+	if !s.VideoStagingAvailable() {
+		return false
+	}
+	if s.cfg != nil && s.cfg.Gateway.VideoBridgeStageFirst {
+		return true
+	}
+	switch s.VideoBridgeMode() {
+	case "local", "local_ffmpeg", "agentic_ffmpeg":
+		return true
+	default:
+		return false
+	}
+}
+
 // VideoStageMaxFileBytes returns the maximum allowed staged MP4 size (default 32 MiB).
 func (s *OpenAIGatewayService) VideoStageMaxFileBytes() int64 {
 	if s != nil && s.cfg != nil && s.cfg.Gateway.VideoStageMaxFileBytes > 0 {
@@ -2420,6 +2440,7 @@ func isOpenAIFilesEndpointUnsupportedError(statusCode int, body []byte) bool {
 		msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
 		for _, phrase := range []string{
 			"files api is not supported",
+			"files api is not enabled",
 			"files endpoint is not supported",
 			"unsupported endpoint",
 			"unknown endpoint",
@@ -2429,6 +2450,10 @@ func isOpenAIFilesEndpointUnsupportedError(statusCode int, body []byte) bool {
 			"not supported on this channel",
 			"does not support /v1/files",
 			"does not support files api",
+			"model name not specified",
+			"model name cannot be empty",
+			"route not found",
+			"no route matched",
 		} {
 			if strings.Contains(msg, phrase) {
 				return true

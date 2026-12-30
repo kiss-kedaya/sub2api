@@ -1295,6 +1295,94 @@ func TestOpenAIFilesUploadNeverSilentlyDegradesOnTransient429502503AndFallsBackO
 		require.True(t, strings.HasPrefix(gjson.GetBytes(rec.Body.Bytes(), "id").String(), service.OpenAIFileStagedIDPrefix))
 		require.Empty(t, upstream.snapshot(), "must stage immediately with 0 upstream calls when all configured API-keys are freshly marked Files-unsupported")
 	})
+
+	// 7. Five-account non-Files relay pool (4x 404 + 1x New-API 400 "Model name not specified")
+	// with production default maxAccountSwitches=3 must probe all 5 accounts and fall back cleanly to gateway_staged.
+	t.Run("five_relay_pool_with_default_switch_cap_and_newapi_400_falls_back_to_staging", func(t *testing.T) {
+		accounts := []service.Account{
+			makeOpenAIFilesTestAccount(41, service.AccountTypeAPIKey, groupID, 1, "https://relay1.example"),
+			makeOpenAIFilesTestAccount(42, service.AccountTypeAPIKey, groupID, 2, "https://relay2.example"),
+			makeOpenAIFilesTestAccount(43, service.AccountTypeAPIKey, groupID, 3, "https://newapi.example"),
+			makeOpenAIFilesTestAccount(44, service.AccountTypeAPIKey, groupID, 4, "https://relay4.example"),
+			makeOpenAIFilesTestAccount(45, service.AccountTypeAPIKey, groupID, 5, "https://relay5.example"),
+		}
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				if call.AccountID == 43 {
+					return &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header:     http.Header{"Content-Type": []string{"application/json"}},
+						Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"Model name not specified, model name cannot be empty","type":"api_error"}}`))),
+					}, nil
+				}
+				return &http.Response{
+					StatusCode: http.StatusNotFound,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"error":{"message":"Files API is not enabled","type":"not_found_error"}}`))),
+				}, nil
+			},
+		}
+		stageStore := &handlerTestVideoStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, accounts, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+		})
+		h.maxAccountSwitches = 3 // production default (smaller than 5-account pool)
+		h.gatewayService.SetVideoStageStore(stageStore)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		c, rec := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.True(t, strings.HasPrefix(gjson.GetBytes(rec.Body.Bytes(), "id").String(), service.OpenAIFileStagedIDPrefix))
+		require.Len(t, upstream.snapshot(), 5, "all 5 non-Files relays should be probed without prematurely leaking 404/400")
+	})
+
+	// 8. Stage-first mode (gateway.video_bridge_stage_first=true) stages MP4 user_data directly
+	// with 0 upstream calls (matching official upstream sub2api) while non-video uploads still route upstream.
+	t.Run("stage_first_stages_mp4_directly_with_zero_upstream_calls", func(t *testing.T) {
+		accounts := []service.Account{
+			makeOpenAIFilesTestAccount(51, service.AccountTypeAPIKey, groupID, 1, "https://relay1.example"),
+			makeOpenAIFilesTestAccount(52, service.AccountTypeAPIKey, groupID, 2, "https://relay2.example"),
+		}
+		upstream := &filesTestUpstream{
+			handler: func(call filesTestUpstreamCall) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(bytes.NewReader([]byte(`{"id":"file-upstream-doc-1","object":"file","bytes":12,"created_at":1700000000,"filename":"batch.jsonl","purpose":"batch","status":"processed"}`))),
+				}, nil
+			},
+		}
+		stageStore := &handlerTestVideoStageStore{}
+		h, _, _ := newOpenAIFilesTestHandler(t, accounts, upstream, nil, func(cfg *config.Config) {
+			cfg.Gateway.VideoBridgeEnabled = true
+			cfg.Gateway.VideoBridgeStageFirst = true
+		})
+		h.gatewayService.SetVideoStageStore(stageStore)
+
+		userKey := makeFilesTestAPIKey(1, 101, groupID, service.PlatformOpenAI, 10.0, nil, nil)
+		cMP4, recMP4 := newFilesGinContext(http.MethodPost, "/v1/files", rawMP4, ctMP4, userKey, nil)
+		h.FilesUpload(cMP4)
+		require.Equal(t, http.StatusOK, recMP4.Code, recMP4.Body.String())
+		require.True(t, strings.HasPrefix(gjson.GetBytes(recMP4.Body.Bytes(), "id").String(), service.OpenAIFileStagedIDPrefix))
+		require.Empty(t, upstream.snapshot(), "stage_first MP4 upload must not call upstream /v1/files")
+
+		// Non-video file (batch JSONL) must still forward to upstream /v1/files.
+		var docBuf bytes.Buffer
+		docW := multipart.NewWriter(&docBuf)
+		require.NoError(t, docW.WriteField("purpose", "batch"))
+		docPart, err := docW.CreateFormFile("file", "batch.jsonl")
+		require.NoError(t, err)
+		_, err = docPart.Write([]byte(`{"custom_id":"1"}`))
+		require.NoError(t, err)
+		require.NoError(t, docW.Close())
+
+		cDoc, recDoc := newFilesGinContext(http.MethodPost, "/v1/files", docBuf.Bytes(), docW.FormDataContentType(), userKey, nil)
+		h.FilesUpload(cDoc)
+		require.Equal(t, http.StatusOK, recDoc.Code, recDoc.Body.String())
+		require.Equal(t, "file-upstream-doc-1", gjson.GetBytes(recDoc.Body.Bytes(), "id").String())
+		require.Len(t, upstream.snapshot(), 1)
+	})
 }
 
 func TestOpenAIFilesVideoStagingSecurityAndQuotaErrorCodes(t *testing.T) {

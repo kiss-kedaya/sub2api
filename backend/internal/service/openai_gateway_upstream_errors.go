@@ -771,7 +771,11 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	trimmedMsg := strings.TrimRight(msg, ".! ")
 	if trimmedMsg == "this route does not support video_read" ||
 		trimmedMsg == "this route does not support 'video_read'" ||
-		trimmedMsg == `this route does not support "video_read"` {
+		trimmedMsg == `this route does not support "video_read"` ||
+		trimmedMsg == "video_read is not supported" ||
+		trimmedMsg == "video_read is not supported on this route" ||
+		strings.Contains(trimmedMsg, "expected one server video_read tool") ||
+		strings.Contains(trimmedMsg, "video_read requires an openai oauth") {
 		return true
 	}
 	const prefix = "unsupported tool type:"
