@@ -1278,4 +1278,101 @@ describe('TeamWorkspaceView (Deposit & Invite Flows)', () => {
     expect(tabsClasses).not.toContain('max-md:[&::-webkit-scrollbar]:hidden')
     wrapper.unmount()
   })
+
+  it('renders inline quota progress bars for limited members/keys and omits noisy unlimited labels', async () => {
+    mockGetTeamMembers.mockResolvedValue([
+      {
+        id: 1,
+        team_id: 1,
+        user_id: 10,
+        username: 'owner',
+        email: 'owner@example.com',
+        role: 'owner',
+        status: 'active',
+        quota_limit: 0,
+        quota_used: 0,
+        joined_at: '2026-11-28T00:00:00Z',
+        created_at: '2026-11-28T00:00:00Z',
+        updated_at: '2026-11-28T00:00:00Z',
+      },
+      {
+        id: 2,
+        team_id: 1,
+        user_id: 11,
+        username: 'capped_dev',
+        email: 'dev@example.com',
+        role: 'member',
+        status: 'active',
+        quota_limit: 50,
+        quota_used: 12.5,
+        joined_at: '2026-11-29T00:00:00Z',
+        created_at: '2026-11-29T00:00:00Z',
+        updated_at: '2026-11-29T00:00:00Z',
+      },
+    ])
+    mockGetTeamAPIKeys.mockResolvedValue({
+      items: [
+        {
+          id: 501,
+          user_id: 10,
+          team_id: 1,
+          key_prefix: 'sub2_team_',
+          key_masked: 'sub2_team_****0501',
+          name: 'Capped Prod Key',
+          group_id: 1,
+          status: 'active',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          last_used_at: null,
+          last_used_ip: null,
+          quota: 100,
+          quota_used: 40,
+          expires_at: null,
+          created_at: '2026-11-30T00:00:00Z',
+          updated_at: '2026-11-30T00:00:00Z',
+        },
+        {
+          id: 502,
+          user_id: 10,
+          team_id: 1,
+          key_prefix: 'sub2_team_',
+          key_masked: 'sub2_team_****0502',
+          name: 'Unlimited Key',
+          group_id: 1,
+          status: 'active',
+          ip_whitelist: [],
+          ip_blacklist: [],
+          last_used_at: null,
+          last_used_ip: null,
+          quota: 0,
+          quota_used: 0,
+          expires_at: null,
+          created_at: '2026-11-30T00:00:00Z',
+          updated_at: '2026-11-30T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = mountWorkspace()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="tab-members"]').trigger('click')
+    await flushPromises()
+    const membersPanel = wrapper.get('[data-testid="team-panel-members"]')
+    expect(membersPanel.find('[data-testid="team-member-quota-inline"]').exists()).toBe(true)
+    expect(membersPanel.get('[data-testid="team-member-quota-inline"]').text()).toContain('12.50 / 50.00 $')
+    expect(membersPanel.text()).not.toContain('teams.common.unlimited')
+
+    await wrapper.find('[data-testid="tab-keys"]').trigger('click')
+    await flushPromises()
+    const keysPanel = wrapper.get('[data-testid="team-panel-keys"]')
+    expect(keysPanel.find('[data-testid="team-key-quota-inline"]').exists()).toBe(true)
+    expect(keysPanel.get('[data-testid="team-key-quota-inline"]').text()).toContain('40.00 / 100.00 $')
+    expect(keysPanel.text()).not.toContain('teams.common.unlimited')
+    wrapper.unmount()
+  })
 })

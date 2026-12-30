@@ -235,33 +235,37 @@
           @update:selected-keys="handleSelectedKeysUpdate"
         >
           <template #cell-email="{ value }">
-            <div class="flex max-w-[232px] items-center gap-2.5">
+            <div class="flex max-w-[11rem] items-center gap-2 xl:max-w-[13rem] 2xl:max-w-[16rem]">
               <UAvatar :alt="value" :text="(value || '').charAt(0).toUpperCase()" size="sm" class="shrink-0" />
               <span class="min-w-0 truncate font-medium text-highlighted" :title="value">{{ value }}</span>
             </div>
           </template>
 
+          <template #cell-id="{ value }">
+            <span class="whitespace-nowrap font-mono text-xs tabular-nums text-muted">{{ value }}</span>
+          </template>
+
           <template #cell-username="{ value, row }">
             <button
               type="button"
-              class="inline-flex max-w-[160px] cursor-pointer items-center truncate rounded px-1 py-0.5 text-left text-default transition-colors hover:bg-primary/8 hover:text-primary hover:underline max-md:min-h-9"
+              class="inline-flex max-w-[7rem] cursor-pointer items-center truncate rounded px-1 py-0.5 text-left text-default transition-colors hover:bg-primary/8 hover:text-primary hover:underline max-md:min-h-9 xl:max-w-[9rem] 2xl:max-w-[11rem]"
               :title="t('admin.users.viewUsageTip')"
               :data-testid="`user-usage-link-${row.id}`"
               @click="handleNavigateToUserUsage(row)"
             >
-              <span class="truncate">{{ value || '-' }}</span>
+              <span class="truncate">{{ value || '—' }}</span>
             </button>
           </template>
 
           <template #cell-notes="{ value }">
             <span
               v-if="value"
-              :title="value.length > 30 ? value : undefined"
-              class="block max-w-xs truncate text-muted"
+              :title="value"
+              class="block max-w-[10rem] truncate text-xs text-muted 2xl:max-w-[14rem]"
             >
-              {{ value.length > 30 ? value.substring(0, 25) + '...' : value }}
+              {{ value }}
             </span>
-            <span v-else class="text-dimmed">-</span>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
 
           <!-- Dynamic attribute columns -->
@@ -270,7 +274,7 @@
             :key="def.id"
             #[`cell-attr_${def.id}`]="{ row }"
           >
-            <span class="block max-w-xs truncate text-default" :title="getAttributeValue(row.id, def.id)">
+            <span class="block max-w-[10rem] truncate text-xs text-default 2xl:max-w-[14rem]" :title="getAttributeValue(row.id, def.id)">
               {{ getAttributeValue(row.id, def.id) }}
             </span>
           </template>
@@ -304,28 +308,36 @@
                   <span class="text-muted">{{ t('admin.users.exclusiveLabel') }}</span>
                 </UButton>
               </UDropdownMenu>
-              <UTooltip v-if="getUserGroups(row).publicGroups.length > 0" :content="{ side: 'bottom', align: 'start' }">
-                <span class="inline-flex cursor-default items-center gap-1 px-0.5 text-xs">
-                  <UIcon name="i-kubai-globe" class="size-3.5 text-dimmed" />
-                  <span class="font-medium tabular-nums text-default">{{ getUserGroups(row).publicGroups.length }}</span>
-                  <span class="text-muted">{{ t('admin.users.publicLabel') }}</span>
-                </span>
-                <template #content>
-                  <div class="flex flex-col gap-0.5 whitespace-nowrap">
-                    <span v-for="g in getUserGroups(row).publicGroups" :key="g.id">{{ g.name }}</span>
-                  </div>
+              <HelpTooltip
+                v-if="getUserGroups(row).publicGroups.length > 0"
+                trigger="hover"
+                side="bottom"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                class="!ml-0"
+              >
+                <template #trigger>
+                  <span class="inline-flex cursor-default items-center gap-1 whitespace-nowrap px-0.5 text-xs">
+                    <UIcon name="i-kubai-globe" class="size-3.5 text-dimmed" />
+                    <span class="font-medium tabular-nums text-default">{{ getUserGroups(row).publicGroups.length }}</span>
+                    <span class="text-muted">{{ t('admin.users.publicLabel') }}</span>
+                  </span>
                 </template>
-              </UTooltip>
+                <div class="flex flex-col gap-0.5 whitespace-nowrap">
+                  <span v-for="g in getUserGroups(row).publicGroups" :key="g.id">{{ g.name }}</span>
+                </div>
+              </HelpTooltip>
               <span
                 v-if="getUserGroups(row).exclusive.length === 0 && getUserGroups(row).publicGroups.length === 0"
                 class="text-xs text-dimmed"
-              >-</span>
+              >—</span>
             </div>
-            <span v-else class="text-xs text-dimmed">-</span>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
 
           <template #cell-subscriptions="{ row }">
-            <div v-if="row.subscriptions && row.subscriptions.length > 0" class="flex max-w-[260px] flex-wrap gap-1.5">
+            <div v-if="row.subscriptions && row.subscriptions.length > 0" class="flex max-w-[240px] flex-wrap gap-1">
               <GroupBadge
                 v-for="sub in row.subscriptions"
                 :key="sub.id"
@@ -337,7 +349,7 @@
                 :title="sub.expires_at ? formatDateTime(sub.expires_at) : ''"
               />
             </div>
-            <span v-else class="text-xs text-dimmed">{{ t('admin.users.noSubscription') }}</span>
+            <span v-else class="text-xs text-dimmed" :title="t('admin.users.noSubscription')">—</span>
           </template>
 
           <template #cell-balance="{ value, row }">
@@ -346,7 +358,7 @@
                 color="neutral"
                 variant="link"
                 size="sm"
-                class="-mx-2 font-medium tabular-nums text-highlighted hover:text-primary max-md:min-h-9"
+                class="-mx-1.5 font-medium tabular-nums text-highlighted hover:text-primary max-md:min-h-9"
                 :label="`$${value.toFixed(2)}`"
                 :title="t('admin.users.viewOrdersTip')"
                 :data-testid="`user-orders-link-${row.id}`"
@@ -356,7 +368,7 @@
                 color="success"
                 variant="soft"
                 size="xs"
-                class="rounded-md px-2.5 py-1 max-md:min-h-8"
+                class="rounded-md px-2 py-0.5 max-md:min-h-8"
                 :label="t('admin.users.deposit')"
                 :title="t('admin.users.deposit')"
                 @click.stop="handleDeposit(row)"
@@ -460,13 +472,58 @@
           </template>
 
           <template #cell-created_at="{ value }">
-            <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ formatDateTime(value) }}</span>
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :title="formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs text-default">
+                {{ splitFormattedDateTime(formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px] text-dimmed"
+              >
+                {{ splitFormattedDateTime(formatDateTime(value)).time }}
+              </span>
+            </div>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
           <template #cell-last_used_at="{ value }">
-            <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ value ? formatDateTime(value) : '-' }}</span>
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :title="formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs text-default">
+                {{ splitFormattedDateTime(formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px] text-dimmed"
+              >
+                {{ splitFormattedDateTime(formatDateTime(value)).time }}
+              </span>
+            </div>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
           <template #cell-last_active_at="{ value }">
-            <span class="whitespace-nowrap text-xs tabular-nums text-muted">{{ value ? formatDateTime(value) : '-' }}</span>
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :title="formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs text-default">
+                {{ splitFormattedDateTime(formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px] text-dimmed"
+              >
+                {{ splitFormattedDateTime(formatDateTime(value)).time }}
+              </span>
+            </div>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
 
           <template #cell-actions="{ row }">
@@ -568,7 +625,7 @@ import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useTableSelection } from '@/composables/useTableSelection'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
-import { formatDateTime } from '@/utils/format'
+import { formatDateTime, splitFormattedDateTime } from '@/utils/format'
 import { isDeliverableAccountEmail } from '@/utils/emailDeliverable'
 import type { DropdownMenuItem } from '@nuxt/ui'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
@@ -585,6 +642,7 @@ import type { SelectOption } from '@/components/common/Select.vue'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
@@ -2070,3 +2128,43 @@ onUnmounted(() => {
   abortController?.abort()
 })
 </script>
+
+<style scoped>
+/* Compact, zero-overflow desktop table density for /admin/users so 1440px & 1920px fit with zero scrollbar. */
+@layer components {
+  @media (min-width: 768px) {
+    .admin-users-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.4375rem !important;
+      font-size: 0.75rem !important;
+    }
+    .admin-users-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.4375rem !important;
+      padding-block: 0.625rem !important;
+    }
+    .admin-users-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.6875rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .admin-users-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.6875rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .admin-users-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.625rem !important;
+      font-size: 0.8125rem !important;
+    }
+    .admin-users-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.625rem !important;
+      padding-block: 0.75rem !important;
+    }
+    .admin-users-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.875rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .admin-users-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.875rem !important;
+    }
+  }
+}
+</style>

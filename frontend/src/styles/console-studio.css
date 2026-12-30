@@ -84,6 +84,10 @@
   max-width: none;
 }
 
+.console-signal .signal-main:has(> .subsite-admin-page, > .team-workspace) {
+  max-width: none;
+}
+
 .console-signal .signal-main:has(.accounts-workspace) {
   width: 100%;
   max-width: none;

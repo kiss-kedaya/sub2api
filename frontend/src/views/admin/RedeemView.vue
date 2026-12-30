@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <TablePageLayout class="admin-redeem-workbench">
       <template #filters>
         <AdminPageHeader
           class="mb-4"
@@ -102,23 +102,27 @@
 
           <template #cell-code="{ value }">
             <!-- 卡密已哈希化：列表只能拿到掩码（前 4 位 + ****），没有可复制的明文。 -->
-            <code class="font-mono text-sm text-muted">{{ value }}</code>
+            <code
+              class="inline-block max-w-[10rem] truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring-1 ring-inset ring-default"
+              :title="value"
+            >{{ value }}</code>
           </template>
 
           <template #cell-type="{ value }">
             <UBadge
               :color="value === 'balance' ? 'success' : value === 'subscription' ? 'warning' : 'primary'"
               variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               :label="t('admin.redeem.types.' + value)"
             />
           </template>
 
           <template #cell-value="{ value, row }">
-            <span class="font-medium tabular-nums text-highlighted">
+            <span class="inline-flex max-w-[14rem] items-center gap-1 whitespace-nowrap text-xs font-medium tabular-nums text-highlighted">
               <template v-if="row.type === 'balance'">${{ value.toFixed(2) }}</template>
               <template v-else-if="row.type === 'subscription'">
-                {{ row.validity_days || 30 }} {{ t('admin.redeem.days') }}
-                <span v-if="row.group" class="ml-1 text-xs font-normal text-muted">({{ row.group.name }})</span>
+                <span>{{ row.validity_days || 30 }} {{ t('admin.redeem.days') }}</span>
+                <span v-if="row.group" class="max-w-[9rem] truncate font-normal text-muted" :title="row.group.name">({{ row.group.name }})</span>
               </template>
               <template v-else>{{ value }}</template>
             </span>
@@ -128,28 +132,69 @@
             <UBadge
               :color="value === 'unused' ? 'success' : value === 'used' ? 'neutral' : 'error'"
               variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               :label="t('admin.redeem.status.' + value)"
             />
           </template>
 
           <template #cell-used_by="{ value, row }">
-            <span class="text-muted">{{ row.user?.email || (value ? t('admin.redeem.userPrefix', { id: value }) : '-') }}</span>
+            <span
+              v-if="row.user?.email || value"
+              class="block max-w-[12rem] truncate text-xs text-default xl:max-w-[15rem]"
+              :title="row.user?.email || t('admin.redeem.userPrefix', { id: value })"
+            >{{ row.user?.email || t('admin.redeem.userPrefix', { id: value }) }}</span>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
 
           <template #cell-used_at="{ value }">
-            <span class="tabular-nums text-muted">{{ value ? formatDateTime(value) : '-' }}</span>
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :title="formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs text-default">
+                {{ splitFormattedDateTime(formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px] text-dimmed"
+              >
+                {{ splitFormattedDateTime(formatDateTime(value)).time }}
+              </span>
+            </div>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
 
           <template #cell-expires_at="{ value, row }">
-            <span class="tabular-nums" :class="row.status === 'expired' ? 'text-error' : 'text-muted'">
-              {{ value ? formatDateTime(value) : t('admin.redeem.neverExpires') }}
-            </span>
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :class="row.status === 'expired' ? 'text-error' : ''"
+              :title="formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs" :class="row.status === 'expired' ? 'font-medium text-error' : 'text-default'">
+                {{ splitFormattedDateTime(formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px]"
+                :class="row.status === 'expired' ? 'opacity-80' : 'text-dimmed'"
+              >
+                {{ splitFormattedDateTime(formatDateTime(value)).time }}
+              </span>
+            </div>
+            <span
+              v-else
+              class="text-xs text-dimmed"
+              :title="t('admin.redeem.neverExpires')"
+              :aria-label="t('admin.redeem.neverExpires')"
+            >—</span>
           </template>
 
           <template #cell-actions="{ row }">
             <div class="flex items-center justify-end">
               <AdminRowAction v-if="row.status === 'unused'" :label="t('common.delete')" icon="trash" tone="danger" @click="handleDelete(row)" />
-              <span v-else class="text-dimmed">-</span>
+              <span v-else class="text-xs text-dimmed">—</span>
             </div>
           </template>
         </DataTable>
@@ -430,7 +475,8 @@ import { fetchPaginatedItems } from '@/utils/paginatedItems'
 import {
   formatDateTime,
   getBrowserTimeZone,
-  parseDateTimeLocalInput
+  parseDateTimeLocalInput,
+  splitFormattedDateTime
 } from '@/utils/format'
 import type {
   RedeemCode,
@@ -1208,3 +1254,43 @@ onUnmounted(() => {
   abortController?.abort()
 })
 </script>
+
+<style scoped>
+/* Compact, zero-overflow desktop table density for /admin/redeem at 1440px & 1920px. */
+@layer components {
+  @media (min-width: 768px) {
+    .admin-redeem-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.5rem !important;
+      font-size: 0.75rem !important;
+    }
+    .admin-redeem-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.5rem !important;
+      padding-block: 0.625rem !important;
+    }
+    .admin-redeem-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.75rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .admin-redeem-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.75rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .admin-redeem-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.75rem !important;
+      font-size: 0.8125rem !important;
+    }
+    .admin-redeem-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.75rem !important;
+      padding-block: 0.75rem !important;
+    }
+    .admin-redeem-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 1rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .admin-redeem-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 1rem !important;
+    }
+  }
+}
+</style>

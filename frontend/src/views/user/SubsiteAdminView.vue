@@ -3248,12 +3248,12 @@
                 @update:selected-keys="(keys) => userSelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-user="{ row }">
-                  <div class="min-w-0 whitespace-normal break-words">
-                    <div class="flex flex-wrap items-center gap-1 font-medium text-highlighted wrap-anywhere">
+                  <div class="min-w-0 max-w-[12.5rem] xl:max-w-[14.5rem] 2xl:max-w-[17rem]">
+                    <div class="flex min-w-0 items-center gap-1 font-medium text-highlighted">
                       <button
                         type="button"
-                        class="cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline"
-                        :title="t('subsiteAdmin.users.viewUsageTip')"
+                        class="min-w-0 cursor-pointer truncate rounded text-left transition-colors hover:text-primary hover:underline"
+                        :title="`${row.email} · ${t('subsiteAdmin.users.viewUsageTip')}`"
                         :data-testid="`subsite-user-email-usage-link-${row.id}`"
                         @click="handleUserJumpToUsage(row)"
                       >
@@ -3269,10 +3269,10 @@
                         <Icon name="copy" size="xs" />
                       </button>
                     </div>
-                    <div class="mt-0.5 flex flex-wrap items-center gap-1 text-xs text-muted wrap-anywhere">
+                    <div class="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-muted">
                       <button
                         type="button"
-                        class="cursor-pointer rounded text-left transition-colors hover:text-primary hover:underline"
+                        class="min-w-0 cursor-pointer truncate rounded text-left transition-colors hover:text-primary hover:underline"
                         :title="t('subsiteAdmin.users.viewUsageTip')"
                         :data-testid="`subsite-user-usage-link-${row.id}`"
                         @click="handleUserJumpToUsage(row)"
@@ -3281,7 +3281,7 @@
                       </button>
                       <button
                         type="button"
-                        class="rounded bg-elevated px-1.5 py-0.5 text-[11px] tabular-nums text-muted hover:text-primary"
+                        class="shrink-0 rounded bg-elevated px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted hover:text-primary"
                         :title="t('subsiteAdmin.copy.id')"
                         :data-testid="`copy-user-id-${row.id}`"
                         @click.stop="copyValue(String(row.id))"
@@ -3294,7 +3294,8 @@
 
                 <template #cell-note="{ row }">
                   <span
-                    class="block max-w-[180px] whitespace-normal break-words text-xs text-toned"
+                    class="line-clamp-2 block max-w-[7.5rem] whitespace-normal break-words text-xs xl:max-w-[9.5rem] 2xl:max-w-[11.5rem]"
+                    :class="row.note?.trim() ? 'text-toned' : 'text-dimmed'"
                     :title="row.note?.trim() || undefined"
                     :data-testid="`subsite-user-note-${row.id}`"
                   >
@@ -3303,8 +3304,8 @@
                 </template>
 
                 <template #cell-status="{ row }">
-                  <div class="flex flex-wrap items-center gap-1">
-                    <UBadge :color="row.status === 'active' ? 'success' : 'error'" variant="subtle" size="sm">
+                  <div class="flex flex-col items-start gap-1">
+                    <UBadge :color="row.status === 'active' ? 'success' : 'error'" variant="subtle" size="sm" class="whitespace-nowrap">
                       {{ row.status === 'active' ? t('subsiteAdmin.users.statusActive') : t('subsiteAdmin.users.statusDisabled') }}
                     </UBadge>
                     <UBadge
@@ -3312,6 +3313,7 @@
                       color="warning"
                       variant="subtle"
                       size="xs"
+                      class="whitespace-nowrap"
                       :data-testid="`user-balance-disabled-badge-${row.id}`"
                     >
                       {{ t('subsiteAdmin.users.balanceDisabledBadge') }}
@@ -3333,11 +3335,11 @@
                     >
                       {{ formatSubsiteUsd(row.balance) }}
                     </button>
-                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center justify-end gap-1.5 text-[11px] tabular-nums text-muted">
-                      <span v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0" class="text-primary">
+                    <div v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0 || (row.bonus_balance ?? 0) > 0" class="flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px] leading-tight tabular-nums text-muted">
+                      <span v-if="(row.max_refundable_clawback ?? row.owner_net_funded ?? 0) > 0" class="whitespace-nowrap text-primary">
                         {{ t('subsiteAdmin.users.mobileCardRefundable') }} {{ formatSubsiteUsd(row.max_refundable_clawback ?? row.owner_net_funded ?? 0, 2) }}
                       </span>
-                      <span v-if="(row.bonus_balance ?? 0) > 0" class="text-warning">
+                      <span v-if="(row.bonus_balance ?? 0) > 0" class="whitespace-nowrap text-warning">
                         {{ t('subsiteAdmin.users.mobileCardBonus') }} {{ formatSubsiteUsd(row.bonus_balance ?? 0, 2) }}
                       </span>
                     </div>
@@ -3349,13 +3351,13 @@
                 </template>
 
                 <template #cell-total_spent="{ row }">
-                  <span class="amount amount-negative">
+                  <span class="amount amount-negative whitespace-nowrap">
                     {{ formatSubsiteUsd(row.total_spent) }}
                   </span>
                 </template>
 
                 <template #cell-groups="{ row }">
-                  <div class="whitespace-normal text-xs text-muted">
+                  <div class="max-w-[7.5rem] whitespace-normal text-xs leading-snug">
                     <div
                       v-if="Array.isArray(row.allowed_groups) && row.allowed_groups.length === 0"
                       class="font-medium text-warning"
@@ -3363,14 +3365,17 @@
                     >
                       {{ t('subsiteAdmin.users.noGroupsAllowedLabel') }}
                     </div>
-                    <div v-else>
+                    <div
+                      v-else
+                      :class="Array.isArray(row.allowed_groups) ? 'text-default' : 'text-dimmed'"
+                    >
                       {{
                         Array.isArray(row.allowed_groups)
                           ? t('subsiteAdmin.users.restrictedGroupsCount', { count: row.allowed_groups.length })
                           : t('subsiteAdmin.users.allGroupsLabel')
                       }}
                     </div>
-                    <div v-if="row.group_rates && Object.keys(row.group_rates).length > 0" class="text-primary">
+                    <div v-if="row.group_rates && Object.keys(row.group_rates).length > 0" class="mt-0.5 text-[11px] text-primary">
                       {{ t('subsiteAdmin.users.customRatesCount', { count: Object.keys(row.group_rates).length }) }}
                     </div>
                   </div>
@@ -3388,11 +3393,26 @@
                 </template>
 
                 <template #cell-created_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
+                  <div
+                    v-if="row.created_at"
+                    class="flex flex-col leading-tight tabular-nums"
+                    :title="formatSubsiteDateTime(row.created_at)"
+                  >
+                    <span class="whitespace-nowrap text-xs text-default">
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).date }}
+                    </span>
+                    <span
+                      v-if="splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).time"
+                      class="whitespace-nowrap text-[11px] text-dimmed"
+                    >
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).time }}
+                    </span>
+                  </div>
+                  <span v-else class="text-xs text-dimmed">—</span>
                 </template>
 
                 <template #cell-actions="{ row }">
-                  <div class="flex items-center justify-end gap-0.5">
+                  <div class="flex flex-nowrap items-center justify-end gap-0.5">
                     <AdminRowAction
                       :label="t('subsiteAdmin.users.clawbackButton')"
                       tone="danger"
@@ -3575,7 +3595,22 @@
                 row-key="id"
               >
                 <template #cell-created_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
+                  <div
+                    v-if="row.created_at"
+                    class="flex flex-col leading-tight tabular-nums"
+                    :title="formatSubsiteDateTime(row.created_at)"
+                  >
+                    <span class="whitespace-nowrap text-xs text-default">
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).date }}
+                    </span>
+                    <span
+                      v-if="splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).time"
+                      class="whitespace-nowrap text-[11px] text-dimmed"
+                    >
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).time }}
+                    </span>
+                  </div>
+                  <span v-else class="text-xs text-dimmed">—</span>
                 </template>
 
                 <template #cell-source_type="{ row }">
@@ -3583,6 +3618,7 @@
                     :color="subsiteCommissionSourceTypeColor(row.source_type)"
                     variant="subtle"
                     size="xs"
+                    class="whitespace-nowrap"
                     :data-testid="`subsite-ledger-source-badge-${row.id}`"
                   >
                     {{ ledgerSourceTypeLabel(row.source_type) }}
@@ -3590,8 +3626,8 @@
                 </template>
 
                 <template #cell-source_ref_id="{ row }">
-                  <div class="flex max-w-xs items-center gap-1 whitespace-normal break-words">
-                    <span class="font-mono text-xs text-default wrap-anywhere">{{ row.source_ref_id }}</span>
+                  <div class="flex max-w-[10rem] items-center gap-1 2xl:max-w-[14rem]">
+                    <span class="min-w-0 truncate font-mono text-xs text-default" :title="row.source_ref_id">{{ row.source_ref_id }}</span>
                     <button
                       v-if="row.source_ref_id"
                       type="button"
@@ -3606,8 +3642,8 @@
                 </template>
 
                 <template #cell-user="{ row }">
-                  <div class="flex items-center gap-1 whitespace-normal break-words text-xs text-default wrap-anywhere">
-                    <span>{{ row.user_email || `#${row.user_id}` }}</span>
+                  <div class="flex max-w-[11rem] items-center gap-1 text-xs text-default 2xl:max-w-[14rem]">
+                    <span class="min-w-0 truncate" :title="row.user_email || `#${row.user_id}`">{{ row.user_email || `#${row.user_id}` }}</span>
                     <button
                       v-if="row.user_email"
                       type="button"
@@ -3622,27 +3658,42 @@
                 </template>
 
                 <template #cell-billed_amount="{ row }">
-                  <span class="amount amount-negative text-xs">{{ formatSubsiteUsd(row.billed_amount, 4) }}</span>
+                  <span class="amount amount-negative whitespace-nowrap text-xs">{{ formatSubsiteUsd(row.billed_amount, 4) }}</span>
                 </template>
 
                 <template #cell-platform_cost="{ row }">
-                  <span class="tabular-nums text-xs text-muted">{{ formatSubsiteUsd(row.platform_cost, 4) }}</span>
+                  <span class="whitespace-nowrap tabular-nums text-xs text-muted">{{ formatSubsiteUsd(row.platform_cost, 4) }}</span>
                 </template>
 
                 <template #cell-spread_amount="{ row }">
-                  <span :class="['amount text-xs', subsiteLedgerAmountTone(row.status, row.spread_amount)]">
+                  <span :class="['amount whitespace-nowrap text-xs', subsiteLedgerAmountTone(row.status, row.spread_amount)]">
                     {{ formatSubsiteUsd(row.spread_amount, 4) }}
                   </span>
                 </template>
 
                 <template #cell-status="{ row }">
-                  <UBadge :color="subsiteCommissionStatusColor(row.status)" variant="subtle" size="xs">
+                  <UBadge :color="subsiteCommissionStatusColor(row.status)" variant="subtle" size="xs" class="whitespace-nowrap">
                     {{ t(`subsiteAdmin.finance.ledgerStatus.${row.status}`) }}
                   </UBadge>
                 </template>
 
                 <template #cell-thaw_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.thaw_at) }}</span>
+                  <div
+                    v-if="row.thaw_at"
+                    class="flex flex-col leading-tight tabular-nums"
+                    :title="formatSubsiteDateTime(row.thaw_at)"
+                  >
+                    <span class="whitespace-nowrap text-xs text-default">
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.thaw_at)).date }}
+                    </span>
+                    <span
+                      v-if="splitFormattedDateTime(formatSubsiteDateTime(row.thaw_at)).time"
+                      class="whitespace-nowrap text-[11px] text-dimmed"
+                    >
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.thaw_at)).time }}
+                    </span>
+                  </div>
+                  <span v-else class="text-xs text-dimmed">—</span>
                 </template>
 
                 <template #empty>
@@ -3679,7 +3730,22 @@
                 row-key="id"
               >
                 <template #cell-created_at="{ row }">
-                  <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
+                  <div
+                    v-if="row.created_at"
+                    class="flex flex-col leading-tight tabular-nums"
+                    :title="formatSubsiteDateTime(row.created_at)"
+                  >
+                    <span class="whitespace-nowrap text-xs text-default">
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).date }}
+                    </span>
+                    <span
+                      v-if="splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).time"
+                      class="whitespace-nowrap text-[11px] text-dimmed"
+                    >
+                      {{ splitFormattedDateTime(formatSubsiteDateTime(row.created_at)).time }}
+                    </span>
+                  </div>
+                  <span v-else class="text-xs text-dimmed">—</span>
                 </template>
 
                 <template #cell-action="{ row }">
@@ -4727,9 +4793,9 @@
                 @update:selected-keys="(keys) => userApiKeySelection.setSelectedIds(keys.map(Number))"
               >
                 <template #cell-name="{ row }">
-                  <div class="min-w-0 whitespace-normal break-words">
-                    <div class="flex items-center gap-1 font-medium text-highlighted wrap-anywhere">
-                      <span>{{ row.name }}</span>
+                  <div class="min-w-0 max-w-[14rem] space-y-1">
+                    <div class="flex min-w-0 items-center gap-1 font-medium text-highlighted">
+                      <span class="min-w-0 truncate" :title="row.name">{{ row.name }}</span>
                       <button
                         type="button"
                         class="inline-flex shrink-0 items-center rounded p-0.5 text-muted hover:text-primary"
@@ -4740,8 +4806,11 @@
                         <Icon name="copy" size="xs" />
                       </button>
                     </div>
-                    <div class="flex items-center gap-1">
-                      <code class="font-mono text-xs text-muted wrap-anywhere">{{ row.key_masked || row.key_prefix }}</code>
+                    <div class="flex min-w-0 items-center gap-1">
+                      <code
+                        class="min-w-0 max-w-[10.5rem] truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring-1 ring-inset ring-default"
+                        :title="row.key_masked || row.key_prefix"
+                      >{{ row.key_masked || row.key_prefix }}</code>
                       <button
                         v-if="row.key_masked || row.key_prefix"
                         type="button"
@@ -4757,9 +4826,9 @@
                 </template>
 
                 <template #cell-status="{ row }">
-                  <div class="space-y-1">
+                  <div class="min-w-0 space-y-1">
                     <div class="flex flex-wrap items-center gap-1">
-                      <UBadge :color="apiKeyStatusColor(row.status)" variant="subtle" size="xs">
+                      <UBadge :color="apiKeyStatusColor(row.status)" variant="subtle" size="xs" class="whitespace-nowrap">
                         {{ apiKeyStatusLabel(row.status) }}
                       </UBadge>
                       <UBadge
@@ -4768,6 +4837,7 @@
                         variant="subtle"
                         size="xs"
                         icon="i-kubai-lock"
+                        class="whitespace-nowrap"
                         :title="restoreBlockedReasonTooltip(row)"
                         :data-testid="`user-key-locked-badge-${row.id}`"
                       >
@@ -4776,11 +4846,12 @@
                     </div>
                     <p
                       v-if="row.status === 'disabled' && row.disable_reason?.trim()"
-                      class="max-w-[220px] whitespace-normal break-words text-[11px] leading-snug text-muted"
+                      class="inline-flex max-w-[15rem] items-start gap-1 rounded-md bg-rose-50/90 px-2 py-0.5 text-[11px] leading-snug text-rose-800 ring-1 ring-inset ring-rose-200 whitespace-normal break-words dark:bg-rose-500/10 dark:text-rose-200 dark:ring-rose-500/30"
                       :title="row.disable_reason.trim()"
                       :data-testid="`user-key-disable-reason-${row.id}`"
                     >
-                      {{ row.disable_reason.trim() }}
+                      <UIcon name="i-kubai-ban" class="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+                      <span class="min-w-0 whitespace-normal break-words">{{ row.disable_reason.trim() }}</span>
                     </p>
                   </div>
                 </template>
@@ -5159,6 +5230,7 @@ import { extractApiErrorCode } from '@/utils/apiError'
 import { isStepUpCancelled } from '@/utils/stepUpErrors'
 import { notifySubsiteBatchResult } from '@/utils/subsiteBatchFeedback'
 import { sanitizeMarkdownHtml } from '@/utils/sanitize'
+import { splitFormattedDateTime } from '@/utils/format'
 import {
   subsiteAdminAPI,
   type BatchSubsiteGroupItem,
@@ -9201,5 +9273,41 @@ onUnmounted(() => {
 
 .subsite-plaza-desc-preview :deep(blockquote) {
   @apply my-2 border-l-4 border-default pl-3 text-muted;
+}
+
+/* Compact, zero-overflow desktop table density for subsite admin tables (Users, Pricing, Ledger, Audit). */
+@layer components {
+  @media (min-width: 768px) {
+    .subsite-admin-page :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.4375rem !important;
+      font-size: 0.75rem !important;
+    }
+    .subsite-admin-page :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.4375rem !important;
+      padding-block: 0.625rem !important;
+    }
+    .subsite-admin-page :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.6875rem !important;
+    }
+    .subsite-admin-page :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.6875rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .subsite-admin-page :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.625rem !important;
+      font-size: 0.8125rem !important;
+    }
+    .subsite-admin-page :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.625rem !important;
+      padding-block: 0.75rem !important;
+    }
+    .subsite-admin-page :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.875rem !important;
+    }
+    .subsite-admin-page :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.875rem !important;
+    }
+  }
 }
 </style>

@@ -378,6 +378,8 @@ describe('TeamsView (Admin)', () => {
 
     expect(mockAdminGetById).toHaveBeenCalledWith(12)
     expect(wrapper.text()).toContain('dev_member')
+    expect(wrapper.get('[data-testid="admin-team-member-quota-inline"]').text()).toContain('10.00 / 50.00 $')
+    expect(wrapper.get('.dialog-stub').text()).not.toContain('admin.teams.unlimited')
 
     await wrapper.find('[data-tab="usage"]').trigger('click')
     await flushPromises()
