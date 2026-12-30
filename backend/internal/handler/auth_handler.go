@@ -1155,7 +1155,12 @@ type CurrentUserTenantProfile struct {
 	UsageUserRankingEnabled bool   `json:"usage_user_ranking_enabled"`
 	TenantActive            bool   `json:"tenant_active"`
 	ModelPlazaDescription   string `json:"model_plaza_description,omitempty"`
-	ProfileRevision         string `json:"profile_revision,omitempty"`
+	// Display & onboarding preferences projected from the subsite under the same
+	// neutral keys as active subsite hosts, so a subsite-attributed user on the
+	// main host gets the same API key platform order / smart-routing default.
+	APIKeyPlatformOrder        []string `json:"api_key_platform_order,omitempty"`
+	DefaultSmartRoutingEnabled bool     `json:"default_smart_routing_enabled"`
+	ProfileRevision            string   `json:"profile_revision,omitempty"`
 }
 
 // currentUserResponse is the /auth/me payload. It is a named type so the short
@@ -1198,6 +1203,8 @@ func computeCurrentUserTenantProfileRevision(subsiteID int64, status string, p *
 		p.UsageUserRankingEnabled,
 		p.TenantActive,
 		p.ModelPlazaDescription,
+		service.NormalizeSubsiteAPIKeyPlatformOrderForRead(p.APIKeyPlatformOrder),
+		p.DefaultSmartRoutingEnabled,
 	})
 	if err != nil {
 		return ""
@@ -1240,6 +1247,10 @@ func (h *AuthHandler) buildCurrentUserTenantProfile(ctx context.Context, subsite
 		UsageUserRankingEnabled: tenantActive && sub.UsageRankingPublicEnabled,
 		TenantActive:            tenantActive,
 		ModelPlazaDescription:   strings.TrimSpace(sub.ModelPlazaDescription),
+	}
+	if prefs := sub.DisplayPreferences(); len(prefs.APIKeyPlatformOrder) > 0 || prefs.DefaultSmartRoutingEnabled {
+		profile.APIKeyPlatformOrder = prefs.APIKeyPlatformOrder
+		profile.DefaultSmartRoutingEnabled = prefs.DefaultSmartRoutingEnabled
 	}
 	profile.ProfileRevision = computeCurrentUserTenantProfileRevision(sub.ID, sub.Status, profile)
 	return profile

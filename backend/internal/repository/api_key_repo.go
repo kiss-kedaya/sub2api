@@ -796,6 +796,63 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 
 var _ service.APIKeyOwnerRestorer = (*apiKeyRepository)(nil)
 
+var _ service.APIKeyOwnerDisabler = (*apiKeyRepository)(nil)
+
+func (r *apiKeyRepository) DisableSubsiteOwnerAPIKeyAtomic(
+	ctx context.Context,
+	keyID, userID, subsiteID int64,
+	reason string,
+	disabledAt time.Time,
+) (bool, error) {
+	if keyID <= 0 || userID <= 0 || subsiteID <= 0 {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	if disabledAt.IsZero() {
+		disabledAt = now
+	}
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE api_keys
+		    SET status = $1,
+		        disabled_by_scope = $2,
+		        disabled_by_subsite_id = $3,
+		        disable_reason = $4,
+		        disabled_at = $5,
+		        updated_at = $6
+		  WHERE id = $7
+		    AND user_id = $8
+		    AND team_id IS NULL
+		    AND deleted_at IS NULL
+		    AND (
+		        status = $9
+		        OR (
+		            status = $10
+		            AND disabled_by_scope = $2
+		            AND disabled_by_subsite_id = $3
+		        )
+		    )`,
+		service.StatusAPIKeyDisabled,
+		service.APIKeyDisabledByScopeSubsiteOwner,
+		subsiteID,
+		reason,
+		disabledAt,
+		now,
+		keyID,
+		userID,
+		service.StatusAPIKeyActive,
+		service.StatusAPIKeyDisabled,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
 func (r *apiKeyRepository) RestoreSubsiteOwnerDisabledKeyAtomic(
 	ctx context.Context,
 	keyID, userID, subsiteID int64,

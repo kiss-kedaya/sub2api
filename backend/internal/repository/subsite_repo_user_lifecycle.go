@@ -18,6 +18,14 @@ var _ service.SubsiteUserLifecycleRepository = (*subsiteRepository)(nil)
 
 const subsiteUserDeleteAdvisoryLockSQL = `SELECT pg_advisory_xact_lock(hashtextextended('subsite_user_delete:' || $1::text || ':' || $2::text, 0))`
 
+// subsiteUserSoftDeleteCryptoDepositJoinSQL is the canonical family-aware
+// deposit-address/ledger join: deposit_addresses.chain stores the chain family
+// ("evm" | solana), deposit_transactions.chain stores the concrete chain, and
+// EVM addresses must compare case-insensitively. Keep in sync with
+// subsite_repo_clawback.go and payment_refund_hold.go.
+const subsiteUserSoftDeleteCryptoDepositJoinSQL = `((da.chain IN ('evm', dt.chain) AND dt.chain <> 'solana' AND lower(da.address) = lower(dt.to_address))
+        OR (da.chain = 'solana' AND dt.chain = 'solana' AND da.address = dt.to_address))`
+
 // subsiteUserSoftDeleteBlockersBatchSQL evaluates all remaining DB-backed
 // zero-footprint invariants in ONE batched query for candidate user IDs
 // (those whose already-fetched balance, total_recharged, bonus_balance, usage,
@@ -76,7 +84,8 @@ SELECT DISTINCT po.user_id, 'has_payment_orders' AS reason
 UNION ALL
 SELECT DISTINCT da.user_id, 'has_crypto_deposits' AS reason
   FROM deposit_addresses da
-  JOIN deposit_transactions dt ON dt.chain = da.chain AND dt.to_address = da.address
+  JOIN deposit_transactions dt
+    ON ` + subsiteUserSoftDeleteCryptoDepositJoinSQL + `
  WHERE da.user_id = ANY($2)
 UNION ALL
 SELECT DISTINCT rc.used_by, 'has_redeem_codes' AS reason
@@ -139,7 +148,7 @@ SELECT
     EXISTS (SELECT 1 FROM subsite_bonus_wallets WHERE user_id = $2 AND (balance <> 0 OR total_redeemed <> 0 OR total_consumed <> 0) LIMIT 1) AS has_bonus_wallet,
     EXISTS (SELECT 1 FROM subsite_bonus_ledger WHERE subsite_id = $1 AND user_id = $2 LIMIT 1) AS has_bonus_ledger,
     EXISTS (SELECT 1 FROM payment_orders WHERE user_id = $2 LIMIT 1) AS has_payment_orders,
-    EXISTS (SELECT 1 FROM deposit_addresses da JOIN deposit_transactions dt ON dt.chain = da.chain AND dt.to_address = da.address WHERE da.user_id = $2 LIMIT 1) AS has_crypto_deposits,
+    EXISTS (SELECT 1 FROM deposit_addresses da JOIN deposit_transactions dt ON ` + subsiteUserSoftDeleteCryptoDepositJoinSQL + ` WHERE da.user_id = $2 LIMIT 1) AS has_crypto_deposits,
     EXISTS (SELECT 1 FROM redeem_codes WHERE used_by = $2 LIMIT 1) AS has_redeem_codes,
     EXISTS (SELECT 1 FROM usage_logs WHERE user_id = $2 LIMIT 1) AS has_usage_logs,
     EXISTS (SELECT 1 FROM user_subscriptions WHERE user_id = $2 LIMIT 1) AS has_subscriptions,

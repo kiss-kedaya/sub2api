@@ -196,6 +196,20 @@ type APIKeyOwnerRestorer interface {
 	) (bool, error)
 }
 
+// APIKeyOwnerDisabler is an optional APIKeyRepository extension that executes
+// a single atomic conditional UPDATE applying a subsite-owner disable. The row
+// predicate (status active, or already disabled by this same subsite owner)
+// closes the read-then-write TOCTOU window against a concurrent super-admin or
+// platform risk-control lock, mirroring APIKeyOwnerRestorer.
+type APIKeyOwnerDisabler interface {
+	DisableSubsiteOwnerAPIKeyAtomic(
+		ctx context.Context,
+		keyID, userID, subsiteID int64,
+		reason string,
+		disabledAt time.Time,
+	) (bool, error)
+}
+
 func isAPIKeyRiskDisabled(k *APIKey) bool {
 	if k == nil {
 		return false
@@ -290,14 +304,26 @@ func (s *SubsiteConsoleService) DisableOwnerUserAPIKeyWithReason(
 	now := time.Now().UTC()
 	subID := subsite.ID
 
-	key.Status = StatusAPIKeyDisabled
-	key.DisabledByScope = APIKeyDisabledByScopeSubsiteOwner
-	key.DisabledBySubsiteID = &subID
-	key.DisableReason = cleanReason
-	key.DisabledAt = &now
+	if atomicDisabler, ok := s.apiKeyRepo.(APIKeyOwnerDisabler); ok && atomicDisabler != nil {
+		disabled, err := atomicDisabler.DisableSubsiteOwnerAPIKeyAtomic(
+			ctx, key.ID, targetUserID, subID, cleanReason, now,
+		)
+		if err != nil {
+			return "", err
+		}
+		if !disabled {
+			return "", ErrSubsiteAPIKeyLockedByPlatform
+		}
+	} else {
+		key.Status = StatusAPIKeyDisabled
+		key.DisabledByScope = APIKeyDisabledByScopeSubsiteOwner
+		key.DisabledBySubsiteID = &subID
+		key.DisableReason = cleanReason
+		key.DisabledAt = &now
 
-	if err := s.apiKeyRepo.Update(ctx, key, APIKeyUpdateFields{Status: true, DisableMetadata: true}); err != nil {
-		return "", err
+		if err := s.apiKeyRepo.Update(ctx, key, APIKeyUpdateFields{Status: true, DisableMetadata: true}); err != nil {
+			return "", err
+		}
 	}
 	if s.authCache != nil {
 		if key.KeyHash != "" {

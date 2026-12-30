@@ -293,3 +293,83 @@ func (c *recordingAuthCacheStub) InvalidateAuthCacheByUserID(_ context.Context, 
 }
 
 func (c *recordingAuthCacheStub) InvalidateAuthCacheByGroupID(_ context.Context, _ int64) {}
+
+func TestSubsiteConsole_DisableOwnerUserAPIKey_AtomicDisabler(t *testing.T) {
+	ctx := context.Background()
+	resetAPIKeyRiskMarkers()
+	t.Cleanup(resetAPIKeyRiskMarkers)
+
+	subID := int64(37)
+	sub := &Subsite{ID: subID, OwnerUserID: 10, Status: SubsiteStatusActive}
+	targetUserID := int64(201)
+
+	newConsole := func(keyRepo APIKeyRepository) (*SubsiteConsoleService, *recordingAuthCacheStub) {
+		cacheStub := &recordingAuthCacheStub{}
+		subRepo := &p0SecSubsiteRepoStub{
+			subsites:    map[int64]*Subsite{subID: sub},
+			userSummary: &SubsiteUserSummary{ID: targetUserID, SubsiteID: subID, Status: StatusActive},
+		}
+		userRepo := &p0SecUserRepoStub{
+			users: map[int64]*User{
+				targetUserID: {ID: targetUserID, Role: RoleUser, SubsiteID: &subID},
+			},
+		}
+		subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+		return NewSubsiteConsoleService(subSvc, userRepo, keyRepo, nil, nil, nil, nil, nil, cacheStub, nil), cacheStub
+	}
+
+	t.Run("conditional UPDATE mismatch rejects a concurrent platform lock without cache invalidation", func(t *testing.T) {
+		baseRepo := newRiskKeyRepo(&APIKey{
+			ID: 701, UserID: targetUserID, KeyHash: "hash-701", Status: StatusAPIKeyActive,
+		})
+		disableRepo := &atomicDisableKeyRepoStub{riskKeyRepoStub: baseRepo, disableResult: false}
+		consoleSvc, cacheStub := newConsole(disableRepo)
+
+		_, err := consoleSvc.DisableOwnerUserAPIKeyWithReason(ctx, sub, targetUserID, 701, "异常调用")
+		require.ErrorIs(t, err, ErrSubsiteAPIKeyLockedByPlatform)
+		require.Equal(t, 1, disableRepo.disableCalls)
+		require.Empty(t, cacheStub.byHashCalls)
+		require.Equal(t, StatusAPIKeyActive, baseRepo.keys[701].Status)
+	})
+
+	t.Run("conditional UPDATE match persists scope metadata and invalidates caches", func(t *testing.T) {
+		baseRepo := newRiskKeyRepo(&APIKey{
+			ID: 702, UserID: targetUserID, KeyHash: "hash-702", Status: StatusAPIKeyActive,
+		})
+		disableRepo := &atomicDisableKeyRepoStub{riskKeyRepoStub: baseRepo, disableResult: true}
+		consoleSvc, cacheStub := newConsole(disableRepo)
+
+		reason, err := consoleSvc.DisableOwnerUserAPIKeyWithReason(ctx, sub, targetUserID, 702, " <b>异常调用</b> ")
+		require.NoError(t, err)
+		require.Equal(t, "异常调用", reason)
+		require.Equal(t, 1, disableRepo.disableCalls)
+		require.Equal(t, reason, disableRepo.lastReason)
+		require.False(t, disableRepo.lastDisabledAt.IsZero())
+		require.Equal(t, 1, cacheStub.byHashCalls["hash-702"])
+		require.Equal(t, 1, cacheStub.byUserCalls[targetUserID])
+	})
+}
+
+type atomicDisableKeyRepoStub struct {
+	*riskKeyRepoStub
+	disableCalls   int
+	disableResult  bool
+	disableErr     error
+	lastReason     string
+	lastDisabledAt time.Time
+}
+
+func (r *atomicDisableKeyRepoStub) DisableSubsiteOwnerAPIKeyAtomic(
+	_ context.Context,
+	_, _, _ int64,
+	reason string,
+	disabledAt time.Time,
+) (bool, error) {
+	r.disableCalls++
+	r.lastReason = reason
+	r.lastDisabledAt = disabledAt
+	if r.disableErr != nil {
+		return false, r.disableErr
+	}
+	return r.disableResult, nil
+}
