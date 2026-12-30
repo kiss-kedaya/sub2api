@@ -130,7 +130,6 @@ const parsed = computed(() => parseBrandWordmark(props.name))
 
 .dark .sidebar-brand-title {
   color: #f4f4f7;
-  text-shadow: 0 1px 14px color-mix(in oklab, var(--ui-primary) 16%, transparent);
 }
 
 .sidebar-brand-title--xl {

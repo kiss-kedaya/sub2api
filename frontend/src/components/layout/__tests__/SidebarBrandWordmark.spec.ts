@@ -150,6 +150,7 @@ describe('SidebarBrandWordmark component', () => {
     expect(tokensCssSource).toContain("'Songti SC'")
     expect(wordmarkSource).toContain('var(--font-brand-display)')
     expect(wordmarkSource).not.toContain('transition-all')
+    expect(wordmarkSource).not.toContain('text-shadow')
     expect(wordmarkSource).not.toMatch(/kedaya/i)
   })
 })

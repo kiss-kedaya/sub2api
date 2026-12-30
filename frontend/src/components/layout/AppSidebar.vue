@@ -1760,6 +1760,12 @@ html.dark .console-sidebar-drawer .sidebar-cta-secondary--active {
   transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
+/* Harmonize collapsed 4rem icon-rail active/hover pills with the rounded-xl squircle tiles above. */
+.console-sidebar[data-collapsed='true'] [data-slot='link'] {
+  border-radius: 0.625rem;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 .console-sidebar [data-slot='link']:active,
 .console-sidebar [data-slot='childLink']:active,
 .console-sidebar-drawer [data-slot='link']:active,
