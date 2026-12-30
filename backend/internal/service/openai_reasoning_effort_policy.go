@@ -1311,10 +1311,6 @@ func ApplyProbeReasoningEffortPolicy(
 	}
 }
 
-func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHooks) ([]byte, error) {
-	return applyOpenAIWSReasoningEffortPolicyForModels(payload, hooks, "", "")
-}
-
 // applyOpenAIWSReasoningEffortPolicyForModels keeps scalar rule matching bound
 // to the client model while detecting GPT-6.3 persistent mode from the resolved
 // upstream model.
