@@ -39,8 +39,9 @@ func TestApplySubsiteSelfOperatedProfitTrend(t *testing.T) {
 			"2026-12-30": 3.75,
 		}
 
-		got := applySubsiteSelfOperatedProfitTrend(7, summary, trend, costByDate, startLocalDay, endLocalDay)
+		got := applySubsiteSelfOperatedProfitTrend(7, summary, trend, costByDate, true, startLocalDay, endLocalDay)
 		require.Len(t, got, 4)
+		require.True(t, summary.SelfOperatedUpstreamCostAvailable)
 
 		require.Equal(t, "2026-12-10", got[0].BucketDate.UTC().Format("2006-01-02"))
 		require.InDelta(t, 12.25, got[0].SelfOperatedUpstreamCost, 1e-9)
@@ -87,8 +88,9 @@ func TestApplySubsiteSelfOperatedProfitTrend(t *testing.T) {
 			"2026-12-28": -3.0,
 		}
 
-		got := applySubsiteSelfOperatedProfitTrend(9, summary, trend, costByDate, startLocalDay, endLocalDay)
+		got := applySubsiteSelfOperatedProfitTrend(9, summary, trend, costByDate, true, startLocalDay, endLocalDay)
 		require.Len(t, got, 1)
+		require.True(t, summary.SelfOperatedUpstreamCostAvailable)
 		require.Zero(t, got[0].SelfOperatedUpstreamCost)
 		require.InDelta(t, 5.5, got[0].EstimatedNetProfit, 1e-9)
 		require.Zero(t, summary.TodaySelfOperatedUpstreamCost)
@@ -117,23 +119,55 @@ func (r *stubSelfOpCostTrendRepo) QuerySelfOperatedUpstreamCostDailyByTimezone(
 	return r.costByDate, nil
 }
 
-func TestSubsiteConsole_EnrichOwnerOverviewProfitTrend_GracefulOnError(t *testing.T) {
+func TestSubsiteConsole_EnrichOwnerOverviewProfitTrend_DegradedAvailabilityOnError(t *testing.T) {
 	svc := &SubsiteConsoleService{}
 	loc := time.UTC
 	endLocalDay := time.Date(2026, 12, 30, 0, 0, 0, 0, loc)
 	startLocalDay := endLocalDay.AddDate(0, 0, -29)
-	summary := &SubsiteDashboardSummary{SubsiteID: 7, TodaySpread: 12.0}
-	trend := []SubsiteUsageDaily{
-		{SubsiteID: 7, BucketDate: endLocalDay, SpreadAmount: 12.0},
-	}
 
-	got := svc.enrichOwnerOverviewProfitTrend(
-		context.Background(),
-		&stubSelfOpCostTrendRepo{err: context.DeadlineExceeded},
-		7, summary, trend, startLocalDay, endLocalDay, "UTC", loc,
-	)
-	require.Len(t, got, 1)
-	require.Zero(t, got[0].SelfOperatedUpstreamCost)
-	require.InDelta(t, 12.0, got[0].EstimatedNetProfit, 1e-9)
-	require.InDelta(t, 12.0, summary.TodayEstimatedNetProfit, 1e-9)
+	t.Run("query error sets SelfOperatedUpstreamCostAvailable=false and clears estimated_net_profit instead of fabricating spread", func(t *testing.T) {
+		summary := &SubsiteDashboardSummary{
+			SubsiteID:        7,
+			TodaySpread:      12.0,
+			Last7DaysSpread:  35.0,
+			Last30DaysSpread: 88.0,
+		}
+		trend := []SubsiteUsageDaily{
+			{SubsiteID: 7, BucketDate: endLocalDay, SpreadAmount: 12.0},
+		}
+
+		got := svc.enrichOwnerOverviewProfitTrend(
+			context.Background(),
+			&stubSelfOpCostTrendRepo{err: context.DeadlineExceeded},
+			7, summary, trend, startLocalDay, endLocalDay, "UTC", loc,
+		)
+		require.Len(t, got, 1)
+		require.False(t, summary.SelfOperatedUpstreamCostAvailable)
+		require.Zero(t, got[0].SelfOperatedUpstreamCost)
+		require.Zero(t, got[0].EstimatedNetProfit)
+		require.Zero(t, summary.TodaySelfOperatedUpstreamCost)
+		require.Zero(t, summary.TodayEstimatedNetProfit)
+		require.Zero(t, summary.Last7DaysSelfOperatedUpstreamCost)
+		require.Zero(t, summary.Last7DaysEstimatedNetProfit)
+		require.Zero(t, summary.Last30DaysSelfOperatedUpstreamCost)
+		require.Zero(t, summary.Last30DaysEstimatedNetProfit)
+	})
+
+	t.Run("empty cost map on healthy query marks SelfOperatedUpstreamCostAvailable=true", func(t *testing.T) {
+		summary := &SubsiteDashboardSummary{SubsiteID: 7, TodaySpread: 12.0}
+		trend := []SubsiteUsageDaily{
+			{SubsiteID: 7, BucketDate: endLocalDay, SpreadAmount: 12.0},
+		}
+
+		got := svc.enrichOwnerOverviewProfitTrend(
+			context.Background(),
+			&stubSelfOpCostTrendRepo{costByDate: map[string]float64{}},
+			7, summary, trend, startLocalDay, endLocalDay, "UTC", loc,
+		)
+		require.Len(t, got, 1)
+		require.True(t, summary.SelfOperatedUpstreamCostAvailable)
+		require.Zero(t, got[0].SelfOperatedUpstreamCost)
+		require.InDelta(t, 12.0, got[0].EstimatedNetProfit, 1e-9)
+		require.InDelta(t, 12.0, summary.TodayEstimatedNetProfit, 1e-9)
+	})
 }

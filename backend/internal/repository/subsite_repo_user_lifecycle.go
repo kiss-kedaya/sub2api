@@ -49,6 +49,18 @@ SELECT d.user_id, 'has_debt' AS reason
   FROM user_debt d
  WHERE d.user_id = ANY($2) AND d.amount > 0
 UNION ALL
+SELECT cand.uid, 'has_pending_settlement' AS reason
+  FROM unnest($2::bigint[]) AS cand(uid)
+ WHERE EXISTS (
+       SELECT 1
+         FROM billing_balance_settlements bbs
+        WHERE bbs.user_id = cand.uid
+          AND bbs.user_id > 0
+          AND bbs.team_id IS NULL
+          AND bbs.status IN (0, 1, 2, 3)
+        LIMIT 1
+ )
+UNION ALL
 SELECT bw.user_id, 'has_bonus_wallet' AS reason
   FROM subsite_bonus_wallets bw
  WHERE bw.user_id = ANY($2)
@@ -95,6 +107,10 @@ SELECT DISTINCT soc.user_id, 'has_clawback_records' AS reason
   FROM subsite_offline_clawbacks soc
  WHERE soc.subsite_id = $1 AND soc.user_id = ANY($2)
 UNION ALL
+SELECT DISTINCT soc.owner_user_id, 'has_clawback_records' AS reason
+  FROM subsite_offline_clawbacks soc
+ WHERE soc.owner_user_id = ANY($2)
+UNION ALL
 SELECT DISTINCT ual.user_id, 'has_affiliate_records' AS reason
   FROM user_affiliate_ledger ual
  WHERE ual.user_id = ANY($2)
@@ -119,7 +135,7 @@ const subsiteUserSoftDeleteSingleCheckSQL = `
 SELECT
     EXISTS (SELECT 1 FROM subsites WHERE owner_user_id = $2 LIMIT 1) AS owns_subsite,
     EXISTS (SELECT 1 FROM user_debt WHERE user_id = $2 AND amount > 0 LIMIT 1) AS has_debt,
-    EXISTS (SELECT 1 FROM billing_balance_settlements WHERE user_id = $2 AND team_id IS NULL AND status IN (0, 1, 2, 3) LIMIT 1) AS has_pending_settlement,
+    EXISTS (SELECT 1 FROM billing_balance_settlements WHERE user_id = $2 AND user_id > 0 AND team_id IS NULL AND status IN (0, 1, 2, 3) LIMIT 1) AS has_pending_settlement,
     EXISTS (SELECT 1 FROM subsite_bonus_wallets WHERE user_id = $2 AND (balance <> 0 OR total_redeemed <> 0 OR total_consumed <> 0) LIMIT 1) AS has_bonus_wallet,
     EXISTS (SELECT 1 FROM subsite_bonus_ledger WHERE subsite_id = $1 AND user_id = $2 LIMIT 1) AS has_bonus_ledger,
     EXISTS (SELECT 1 FROM payment_orders WHERE user_id = $2 LIMIT 1) AS has_payment_orders,

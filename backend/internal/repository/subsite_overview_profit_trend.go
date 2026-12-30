@@ -68,10 +68,14 @@ func (r *subsiteRepository) QuerySelfOperatedUpstreamCostDailyByTimezone(
 		Isolation: sql.LevelRepeatableRead,
 		ReadOnly:  true,
 	})
-	var q sqlQueryer = r.db
+	var (
+		q        sqlQueryer = r.db
+		activeTx *sql.Tx
+	)
 	if txErr == nil {
 		defer func() { _ = tx.Rollback() }()
 		q = tx
+		activeTx = tx
 	}
 
 	costDecByDate := make(map[string]decimal.Decimal)
@@ -84,8 +88,10 @@ func (r *subsiteRepository) QuerySelfOperatedUpstreamCostDailyByTimezone(
 
 	// Step 3: Attempt pre-aggregated rollup coverage (usage_account_daily + usage_account_hourly).
 	// Gracefully degrades to the account-indexed raw usage_logs query when rollup tables are absent.
+	// Tolerated rollup probes run inside SAVEPOINTs when using a transaction so a missing relation
+	// or column (42P01/42703/42501) never leaves PostgreSQL in an aborted 25P02 transaction state.
 	coveredRanges, fallbackRawOnly, covErr := r.querySelfOperatedRollupCostRanges(
-		ctx, q, accountIDs, startDay, endDay, rangeStartUTC, rangeEndUTC, resolvedTZ, resolvedLoc, addCost,
+		ctx, q, activeTx, accountIDs, startDay, endDay, rangeStartUTC, rangeEndUTC, resolvedTZ, resolvedLoc, addCost,
 	)
 	if covErr != nil {
 		return nil, covErr
@@ -93,6 +99,8 @@ func (r *subsiteRepository) QuerySelfOperatedUpstreamCostDailyByTimezone(
 
 	var rawRanges []timeRange
 	if fallbackRawOnly {
+		// Discard any partial rollup totals accumulated before falling back to full raw query.
+		clear(costDecByDate)
 		rawRanges = []timeRange{{start: rangeStartUTC, end: rangeEndUTC}}
 	} else {
 		rawRanges = subtractCoveredTimeRanges(rangeStartUTC, rangeEndUTC, coveredRanges)
@@ -141,9 +149,38 @@ func (r *subsiteRepository) listSubsiteSelfOperatedAccountIDs(ctx context.Contex
 	return ids, rows.Err()
 }
 
+func runRollupProbeInSavepoint(
+	ctx context.Context,
+	tx *sql.Tx,
+	savepointName string,
+	fn func() error,
+) error {
+	if tx == nil {
+		return fn()
+	}
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT "+savepointName); err != nil {
+		return err
+	}
+	err := fn()
+	if err != nil {
+		if isMissingRelationOrColumnError(err) || isInsufficientPrivilegeError(err) {
+			if _, rbErr := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+savepointName); rbErr != nil {
+				return rbErr
+			}
+			_, _ = tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepointName)
+		}
+		return err
+	}
+	if _, relErr := tx.ExecContext(ctx, "RELEASE SAVEPOINT "+savepointName); relErr != nil {
+		return relErr
+	}
+	return nil
+}
+
 func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 	ctx context.Context,
 	q sqlQueryer,
+	tx *sql.Tx,
 	accountIDs []int64,
 	startDay, endDay time.Time,
 	rangeStartUTC, rangeEndUTC time.Time,
@@ -152,7 +189,9 @@ func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 	addCost func(string, float64),
 ) ([]timeRange, bool, error) {
 	// 1. Discover clean, closed hourly rollup buckets covered by usage_account_hourly.
-	covRows, err := q.QueryContext(ctx, `
+	coveredHours := make([]time.Time, 0)
+	err := runRollupProbeInSavepoint(ctx, tx, "sp_selfop_cov", func() error {
+		covRows, qErr := q.QueryContext(ctx, `
 		SELECT c.bucket_start
 		  FROM usage_dashboard_hourly_dimension_coverage c
 		 WHERE c.bucket_start >= $1
@@ -166,27 +205,28 @@ func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 		   )
 		 ORDER BY c.bucket_start ASC
 	`, rangeStartUTC, rangeEndUTC)
+		if qErr != nil {
+			return qErr
+		}
+		for covRows.Next() {
+			var bucket time.Time
+			if scanErr := covRows.Scan(&bucket); scanErr != nil {
+				_ = covRows.Close()
+				return scanErr
+			}
+			coveredHours = append(coveredHours, bucket.UTC())
+		}
+		if rowsErr := covRows.Err(); rowsErr != nil {
+			_ = covRows.Close()
+			return rowsErr
+		}
+		return covRows.Close()
+	})
 	if err != nil {
 		if isMissingRelationOrColumnError(err) || isInsufficientPrivilegeError(err) {
 			return nil, true, nil
 		}
 		return nil, false, err
-	}
-	coveredHours := make([]time.Time, 0)
-	for covRows.Next() {
-		var bucket time.Time
-		if scanErr := covRows.Scan(&bucket); scanErr != nil {
-			_ = covRows.Close()
-			return nil, false, scanErr
-		}
-		coveredHours = append(coveredHours, bucket.UTC())
-	}
-	if rowsErr := covRows.Err(); rowsErr != nil {
-		_ = covRows.Close()
-		return nil, false, rowsErr
-	}
-	if closeErr := covRows.Close(); closeErr != nil {
-		return nil, false, closeErr
 	}
 
 	covered := make([]timeRange, 0, 4)
@@ -199,7 +239,9 @@ func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 		firstHourlyUTC := coveredHours[0]
 		if firstHourlyUTC.After(rangeStartUTC) {
 			var minDaily sql.NullTime
-			minErr := scanSingleRow(ctx, q, `SELECT MIN(bucket_date) FROM usage_account_daily`, nil, &minDaily)
+			minErr := runRollupProbeInSavepoint(ctx, tx, "sp_selfop_min_daily", func() error {
+				return scanSingleRow(ctx, q, `SELECT MIN(bucket_date) FROM usage_account_daily`, nil, &minDaily)
+			})
 			if minErr != nil && minErr != sql.ErrNoRows {
 				if !isMissingRelationOrColumnError(minErr) && !isInsufficientPrivilegeError(minErr) {
 					return nil, false, minErr
@@ -218,7 +260,8 @@ func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 					dailyEndExclusiveDay = endDay
 				}
 				if dailyEndExclusiveDay.After(dailyStartDay) {
-					dailyRows, dErr := q.QueryContext(ctx, `
+					dErr := runRollupProbeInSavepoint(ctx, tx, "sp_selfop_daily", func() error {
+						dailyRows, qErr := q.QueryContext(ctx, `
 						SELECT bucket_date::text, COALESCE(SUM(account_cost), 0)::double precision
 						  FROM usage_account_daily
 						 WHERE account_id = ANY($1)
@@ -226,27 +269,29 @@ func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 						   AND bucket_date < $3::date
 						 GROUP BY bucket_date
 					`, pq.Array(accountIDs), dailyStartDay.Format("2006-01-02"), dailyEndExclusiveDay.Format("2006-01-02"))
-					if dErr != nil {
-						if !isMissingRelationOrColumnError(dErr) && !isInsufficientPrivilegeError(dErr) {
-							return nil, false, dErr
+						if qErr != nil {
+							return qErr
 						}
-					} else {
 						for dailyRows.Next() {
 							var dateKey string
 							var cost float64
 							if scanErr := dailyRows.Scan(&dateKey, &cost); scanErr != nil {
 								_ = dailyRows.Close()
-								return nil, false, scanErr
+								return scanErr
 							}
 							addCost(dateKey, cost)
 						}
 						if rErr := dailyRows.Err(); rErr != nil {
 							_ = dailyRows.Close()
-							return nil, false, rErr
+							return rErr
 						}
-						if closeErr := dailyRows.Close(); closeErr != nil {
-							return nil, false, closeErr
+						return dailyRows.Close()
+					})
+					if dErr != nil {
+						if !isMissingRelationOrColumnError(dErr) && !isInsufficientPrivilegeError(dErr) {
+							return nil, false, dErr
 						}
+					} else {
 						dailyStartUTC := dailyStartDay.UTC()
 						dailyEndUTC = dailyEndExclusiveDay.UTC()
 						covered = append(covered, timeRange{start: dailyStartUTC, end: dailyEndUTC})
@@ -259,7 +304,8 @@ func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 	// 3. Query usage_account_hourly across contiguous covered hour spans (never overlapping dailyEndUTC).
 	hourlyRanges := buildContiguousHourRanges(coveredHours, dailyEndUTC, rangeEndUTC)
 	for _, hr := range hourlyRanges {
-		hRows, hErr := q.QueryContext(ctx, `
+		hErr := runRollupProbeInSavepoint(ctx, tx, "sp_selfop_hourly", func() error {
+			hRows, qErr := q.QueryContext(ctx, `
 			SELECT ((bucket_start AT TIME ZONE $4)::date)::text,
 			       COALESCE(SUM(account_cost), 0)::double precision
 			  FROM usage_account_hourly
@@ -268,27 +314,29 @@ func (r *subsiteRepository) querySelfOperatedRollupCostRanges(
 			   AND bucket_start < $3
 			 GROUP BY 1
 		`, pq.Array(accountIDs), hr.start, hr.end, resolvedTZ)
+			if qErr != nil {
+				return qErr
+			}
+			for hRows.Next() {
+				var dateKey string
+				var cost float64
+				if scanErr := hRows.Scan(&dateKey, &cost); scanErr != nil {
+					_ = hRows.Close()
+					return scanErr
+				}
+				addCost(dateKey, cost)
+			}
+			if rErr := hRows.Err(); rErr != nil {
+				_ = hRows.Close()
+				return rErr
+			}
+			return hRows.Close()
+		})
 		if hErr != nil {
 			if isMissingRelationOrColumnError(hErr) || isInsufficientPrivilegeError(hErr) {
 				return nil, true, nil
 			}
 			return nil, false, hErr
-		}
-		for hRows.Next() {
-			var dateKey string
-			var cost float64
-			if scanErr := hRows.Scan(&dateKey, &cost); scanErr != nil {
-				_ = hRows.Close()
-				return nil, false, scanErr
-			}
-			addCost(dateKey, cost)
-		}
-		if rErr := hRows.Err(); rErr != nil {
-			_ = hRows.Close()
-			return nil, false, rErr
-		}
-		if closeErr := hRows.Close(); closeErr != nil {
-			return nil, false, closeErr
 		}
 		covered = append(covered, hr)
 	}

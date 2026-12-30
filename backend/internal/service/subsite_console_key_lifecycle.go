@@ -29,11 +29,14 @@ var (
 		"API_KEY_RESTORE_FORBIDDEN",
 		"This API key cannot be restored",
 	)
+	ErrSubsiteAPIKeyInactiveByUser = infraerrors.Conflict(
+		"API_KEY_INACTIVE_BY_USER",
+		"This API key is already paused by the user",
+	)
 
 	apiKeyDisableReasonHTMLTagRe = regexp.MustCompile(`<[^>]*>`)
 	apiKeyDisableReasonURLRe     = regexp.MustCompile(`(?i)(https?://|wss?://|ftp://|www\.|[a-z0-9-]+\.(ai|dev|com|net|org|io|cn|cc|xyz|top|app|me|co|cloud)\b)`)
 	apiKeyDisableReasonIPv4Re    = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
-	apiKeyDisableReasonIPv6Re    = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}\b`)
 
 	// Zero-trace white-label blocklist: any disable reason mentioning internal,
 	// reseller, subsite, upstream, or brand terminology is suppressed on end-user
@@ -75,19 +78,19 @@ func SanitizeAPIKeyDisableReason(raw string) string {
 	for _, r := range s {
 		if r == '\r' || r == '\n' || r == '\t' || unicode.IsControl(r) {
 			if !lastSpace {
-				b.WriteByte(' ')
+				_ = b.WriteByte(' ')
 				lastSpace = true
 			}
 			continue
 		}
 		if unicode.IsSpace(r) {
 			if !lastSpace {
-				b.WriteByte(' ')
+				_ = b.WriteByte(' ')
 				lastSpace = true
 			}
 			continue
 		}
-		b.WriteRune(r)
+		_, _ = b.WriteRune(r)
 		lastSpace = false
 	}
 	cleaned := strings.TrimSpace(b.String())
@@ -125,15 +128,72 @@ func SanitizeEndUserAPIKeyDisableReason(raw string) string {
 }
 
 func containsIPv6Literal(s string) bool {
-	for _, candidate := range apiKeyDisableReasonIPv6Re.FindAllString(s, -1) {
-		if strings.Count(candidate, ":") < 2 {
-			continue
-		}
-		if net.ParseIP(strings.Trim(candidate, "[]")) != nil {
+	if strings.Count(s, ":") < 2 {
+		return false
+	}
+	tokens := strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\r', '\n', ',', ';', '=', '(', ')', '{', '}', '<', '>', '"', '\'', '/',
+			'：', '，', '；', '（', '）':
 			return true
+		default:
+			return unicode.IsSpace(r)
+		}
+	})
+	for _, rawTok := range tokens {
+		tok := strings.Trim(rawTok, ".,;!?()<>\"'")
+		if isIPv6Token(tok) {
+			return true
+		}
+		// Handle label-prefixed tokens such as "ip:2001:db8::1", "addr:::1", or "host:[::1]:443".
+		if idx := strings.IndexByte(tok, ':'); idx > 0 && idx+1 < len(tok) {
+			if isIPv6Token(tok[idx+1:]) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+func isIPv6Token(tok string) bool {
+	if strings.Count(tok, ":") < 2 {
+		return false
+	}
+	if strings.HasPrefix(tok, "[") {
+		if host, _, err := net.SplitHostPort(tok); err == nil {
+			tok = host
+		} else if end := strings.IndexByte(tok, ']'); end > 1 {
+			tok = tok[1:end]
+		}
+	}
+	if zoneIdx := strings.IndexByte(tok, '%'); zoneIdx > 0 {
+		tok = tok[:zoneIdx]
+	}
+	if isValidIPv6Address(tok) {
+		return true
+	}
+	// Tolerate a single trailing colon delimiter (e.g. "IP ::1: blocked") without
+	// breaking compressed trailing "::" addresses such as "2001:db8::".
+	if strings.HasSuffix(tok, ":") && !strings.HasSuffix(tok, "::") {
+		return isValidIPv6Address(strings.TrimSuffix(tok, ":"))
+	}
+	return false
+}
+
+func isValidIPv6Address(candidate string) bool {
+	return strings.Count(candidate, ":") >= 2 && net.ParseIP(candidate) != nil
+}
+
+// APIKeyOwnerRestorer is an optional APIKeyRepository extension that executes
+// a single atomic conditional UPDATE to restore a subsite-owner-disabled API key,
+// closing the read-then-write TOCTOU window against concurrent super-admin or
+// platform risk-control locks.
+type APIKeyOwnerRestorer interface {
+	RestoreSubsiteOwnerDisabledKeyAtomic(
+		ctx context.Context,
+		keyID, userID, subsiteID int64,
+		nextStatus string,
+	) (bool, error)
 }
 
 func isAPIKeyRiskDisabled(k *APIKey) bool {
@@ -211,15 +271,19 @@ func (s *SubsiteConsoleService) DisableOwnerUserAPIKeyWithReason(
 
 	// Security guard: NEVER allow a subsite owner to overwrite a super-admin,
 	// legacy, other-subsite, or platform-risk lock (which would let them later
-	// call /restore on a platform-locked key).
+	// call /restore on a platform-locked key), nor a user-self-paused inactive key
+	// (which would let them subsequently force-reactivate it via /restore).
+	if isAPIKeyRiskDisabled(key) {
+		return "", ErrSubsiteAPIKeyLockedByPlatform
+	}
 	if key.Status == StatusAPIKeyDisabled {
 		if key.DisabledByScope != APIKeyDisabledByScopeSubsiteOwner ||
 			key.DisabledBySubsiteID == nil || *key.DisabledBySubsiteID != subsite.ID {
 			return "", ErrSubsiteAPIKeyLockedByPlatform
 		}
 	}
-	if isAPIKeyRiskDisabled(key) {
-		return "", ErrSubsiteAPIKeyLockedByPlatform
+	if key.Status == StatusAPIKeyInactive {
+		return "", ErrSubsiteAPIKeyInactiveByUser
 	}
 
 	cleanReason := SanitizeAPIKeyDisableReason(rawReason)
@@ -285,14 +349,26 @@ func (s *SubsiteConsoleService) RestoreOwnerUserAPIKey(
 		nextStatus = StatusAPIKeyQuotaExhausted
 	}
 
-	key.Status = nextStatus
-	key.DisabledByScope = APIKeyDisabledByScopeNone
-	key.DisabledBySubsiteID = nil
-	key.DisableReason = ""
-	key.DisabledAt = nil
+	if atomicRestorer, ok := s.apiKeyRepo.(APIKeyOwnerRestorer); ok && atomicRestorer != nil {
+		restored, err := atomicRestorer.RestoreSubsiteOwnerDisabledKeyAtomic(
+			ctx, key.ID, targetUserID, subsite.ID, nextStatus,
+		)
+		if err != nil {
+			return "", err
+		}
+		if !restored {
+			return "", ErrSubsiteAPIKeyRestoreForbidden
+		}
+	} else {
+		key.Status = nextStatus
+		key.DisabledByScope = APIKeyDisabledByScopeNone
+		key.DisabledBySubsiteID = nil
+		key.DisableReason = ""
+		key.DisabledAt = nil
 
-	if err := s.apiKeyRepo.Update(ctx, key, APIKeyUpdateFields{Status: true, DisableMetadata: true}); err != nil {
-		return "", err
+		if err := s.apiKeyRepo.Update(ctx, key, APIKeyUpdateFields{Status: true, DisableMetadata: true}); err != nil {
+			return "", err
+		}
 	}
 	if s.authCache != nil {
 		if key.KeyHash != "" {

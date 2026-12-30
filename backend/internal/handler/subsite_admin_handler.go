@@ -138,28 +138,29 @@ type subsiteWalletDTO struct {
 }
 
 type subsiteOverviewStatsDTO struct {
-	TotalUsers                    int64   `json:"total_users"`
-	ActiveUsers                   int64   `json:"active_users"`
-	TodayNewUsers                 int64   `json:"today_new_users"`
-	TodayRequests                 int64   `json:"today_requests"`
-	TodayTokens                   int64   `json:"today_tokens"`
-	TodayBilled                   float64 `json:"today_billed"`
-	TodaySpread                   float64 `json:"today_spread"`
-	TodaySelfOperatedUpstreamCost float64 `json:"today_self_operated_upstream_cost"`
-	TodayEstimatedNetProfit       float64 `json:"today_estimated_net_profit"`
-	TodayRecharge                 float64 `json:"today_recharge"`
-	D7Requests                    int64   `json:"d7_requests"`
-	D7Billed                      float64 `json:"d7_billed"`
-	D7Spread                      float64 `json:"d7_spread"`
-	D7SelfOperatedUpstreamCost    float64 `json:"d7_self_operated_upstream_cost"`
-	D7EstimatedNetProfit          float64 `json:"d7_estimated_net_profit"`
-	D7Recharge                    float64 `json:"d7_recharge"`
-	D30Requests                   int64   `json:"d30_requests"`
-	D30Billed                     float64 `json:"d30_billed"`
-	D30Spread                     float64 `json:"d30_spread"`
-	D30SelfOperatedUpstreamCost   float64 `json:"d30_self_operated_upstream_cost"`
-	D30EstimatedNetProfit         float64 `json:"d30_estimated_net_profit"`
-	D30Recharge                   float64 `json:"d30_recharge"`
+	TotalUsers                        int64   `json:"total_users"`
+	ActiveUsers                       int64   `json:"active_users"`
+	TodayNewUsers                     int64   `json:"today_new_users"`
+	TodayRequests                     int64   `json:"today_requests"`
+	TodayTokens                       int64   `json:"today_tokens"`
+	TodayBilled                       float64 `json:"today_billed"`
+	TodaySpread                       float64 `json:"today_spread"`
+	TodaySelfOperatedUpstreamCost     float64 `json:"today_self_operated_upstream_cost"`
+	TodayEstimatedNetProfit           float64 `json:"today_estimated_net_profit"`
+	TodayRecharge                     float64 `json:"today_recharge"`
+	D7Requests                        int64   `json:"d7_requests"`
+	D7Billed                          float64 `json:"d7_billed"`
+	D7Spread                          float64 `json:"d7_spread"`
+	D7SelfOperatedUpstreamCost        float64 `json:"d7_self_operated_upstream_cost"`
+	D7EstimatedNetProfit              float64 `json:"d7_estimated_net_profit"`
+	D7Recharge                        float64 `json:"d7_recharge"`
+	D30Requests                       int64   `json:"d30_requests"`
+	D30Billed                         float64 `json:"d30_billed"`
+	D30Spread                         float64 `json:"d30_spread"`
+	D30SelfOperatedUpstreamCost       float64 `json:"d30_self_operated_upstream_cost"`
+	D30EstimatedNetProfit             float64 `json:"d30_estimated_net_profit"`
+	SelfOperatedUpstreamCostAvailable bool    `json:"self_operated_upstream_cost_available"`
+	D30Recharge                       float64 `json:"d30_recharge"`
 }
 
 type subsiteDailyTrendPointDTO struct {
@@ -799,28 +800,29 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 			OwnerBalance:        res.OwnerBalance,
 		},
 		Stats: subsiteOverviewStatsDTO{
-			TotalUsers:                    res.Summary.TotalUsers,
-			ActiveUsers:                   res.Summary.ActiveUsers,
-			TodayNewUsers:                 res.Summary.TodayNewUsers,
-			TodayRequests:                 res.Summary.TodayRequests,
-			TodayTokens:                   res.Summary.TodayTokens,
-			TodayBilled:                   res.Summary.TodayBilled,
-			TodaySpread:                   res.Summary.TodaySpread,
-			TodaySelfOperatedUpstreamCost: res.Summary.TodaySelfOperatedUpstreamCost,
-			TodayEstimatedNetProfit:       res.Summary.TodayEstimatedNetProfit,
-			TodayRecharge:                 res.Summary.TodayRecharge,
-			D7Requests:                    res.Summary.Last7DaysRequests,
-			D7Billed:                      res.Summary.Last7DaysBilled,
-			D7Spread:                      res.Summary.Last7DaysSpread,
-			D7SelfOperatedUpstreamCost:    res.Summary.Last7DaysSelfOperatedUpstreamCost,
-			D7EstimatedNetProfit:          res.Summary.Last7DaysEstimatedNetProfit,
-			D7Recharge:                    res.Summary.Last7DaysRecharge,
-			D30Requests:                   res.Summary.Last30DaysRequests,
-			D30Billed:                     res.Summary.Last30DaysBilled,
-			D30Spread:                     res.Summary.Last30DaysSpread,
-			D30SelfOperatedUpstreamCost:   res.Summary.Last30DaysSelfOperatedUpstreamCost,
-			D30EstimatedNetProfit:         res.Summary.Last30DaysEstimatedNetProfit,
-			D30Recharge:                   res.Summary.Last30DaysRecharge,
+			TotalUsers:                        res.Summary.TotalUsers,
+			ActiveUsers:                       res.Summary.ActiveUsers,
+			TodayNewUsers:                     res.Summary.TodayNewUsers,
+			TodayRequests:                     res.Summary.TodayRequests,
+			TodayTokens:                       res.Summary.TodayTokens,
+			TodayBilled:                       res.Summary.TodayBilled,
+			TodaySpread:                       res.Summary.TodaySpread,
+			TodaySelfOperatedUpstreamCost:     res.Summary.TodaySelfOperatedUpstreamCost,
+			TodayEstimatedNetProfit:           res.Summary.TodayEstimatedNetProfit,
+			TodayRecharge:                     res.Summary.TodayRecharge,
+			D7Requests:                        res.Summary.Last7DaysRequests,
+			D7Billed:                          res.Summary.Last7DaysBilled,
+			D7Spread:                          res.Summary.Last7DaysSpread,
+			D7SelfOperatedUpstreamCost:        res.Summary.Last7DaysSelfOperatedUpstreamCost,
+			D7EstimatedNetProfit:              res.Summary.Last7DaysEstimatedNetProfit,
+			D7Recharge:                        res.Summary.Last7DaysRecharge,
+			D30Requests:                       res.Summary.Last30DaysRequests,
+			D30Billed:                         res.Summary.Last30DaysBilled,
+			D30Spread:                         res.Summary.Last30DaysSpread,
+			D30SelfOperatedUpstreamCost:       res.Summary.Last30DaysSelfOperatedUpstreamCost,
+			D30EstimatedNetProfit:             res.Summary.Last30DaysEstimatedNetProfit,
+			SelfOperatedUpstreamCostAvailable: res.Summary.SelfOperatedUpstreamCostAvailable,
+			D30Recharge:                       res.Summary.Last30DaysRecharge,
 		},
 		DailyTrend:          trend,
 		PrimaryDomain:       res.PrimaryDomain,

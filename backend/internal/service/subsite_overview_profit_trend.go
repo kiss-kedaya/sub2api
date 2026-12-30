@@ -48,15 +48,37 @@ func roundSubsiteProfit8(v float64) float64 {
 
 // applySubsiteSelfOperatedProfitTrend merges per-local-day self-operated
 // upstream account costs into summary KPIs and daily trend points.
-// estimated_net_profit = spread_amount - self_operated_upstream_cost (may be
-// negative when upstream cost exceeds wallet-credited spread; never clamped).
+// When available is true, estimated_net_profit = spread_amount - self_operated_upstream_cost
+// (may be negative when upstream cost exceeds wallet-credited spread; never clamped).
+// When available is false (upstream cost query failed), self_operated_upstream_cost and
+// estimated_net_profit are cleared to 0 so the API never fabricates estimated_net_profit == spread_amount.
 func applySubsiteSelfOperatedProfitTrend(
 	subsiteID int64,
 	summary *SubsiteDashboardSummary,
 	trend []SubsiteUsageDaily,
 	costByDate map[string]float64,
+	available bool,
 	startLocalDay, endLocalDay time.Time,
 ) []SubsiteUsageDaily {
+	if !available {
+		out := make([]SubsiteUsageDaily, len(trend))
+		copy(out, trend)
+		for i := range out {
+			out[i].SelfOperatedUpstreamCost = 0
+			out[i].EstimatedNetProfit = 0
+		}
+		if summary != nil {
+			summary.SelfOperatedUpstreamCostAvailable = false
+			summary.TodaySelfOperatedUpstreamCost = 0
+			summary.TodayEstimatedNetProfit = 0
+			summary.Last7DaysSelfOperatedUpstreamCost = 0
+			summary.Last7DaysEstimatedNetProfit = 0
+			summary.Last30DaysSelfOperatedUpstreamCost = 0
+			summary.Last30DaysEstimatedNetProfit = 0
+		}
+		return out
+	}
+
 	todayKey := endLocalDay.Format("2006-01-02")
 	d7StartKey := endLocalDay.AddDate(0, 0, -6).Format("2006-01-02")
 	d30StartKey := startLocalDay.Format("2006-01-02")
@@ -120,6 +142,7 @@ func applySubsiteSelfOperatedProfitTrend(
 		d7CostF, _ := d7Cost.Round(8).Float64()
 		d30CostF, _ := d30Cost.Round(8).Float64()
 
+		summary.SelfOperatedUpstreamCostAvailable = true
 		summary.TodaySelfOperatedUpstreamCost = sanitizeNonNegativeUpstreamCost(todayCostF)
 		summary.TodayEstimatedNetProfit = roundSubsiteProfit8(summary.TodaySpread - summary.TodaySelfOperatedUpstreamCost)
 		summary.Last7DaysSelfOperatedUpstreamCost = sanitizeNonNegativeUpstreamCost(d7CostF)
@@ -141,12 +164,14 @@ func (s *SubsiteConsoleService) enrichOwnerOverviewProfitTrend(
 	loc *time.Location,
 ) []SubsiteUsageDaily {
 	var costByDate map[string]float64
+	available := true
 	if costRepo, ok := repo.(SubsiteSelfOperatedCostTrendRepository); ok && costRepo != nil {
 		fetched, err := costRepo.QuerySelfOperatedUpstreamCostDailyByTimezone(
 			ctx, subsiteID, startLocalDay, endLocalDay, tzName, loc,
 		)
 		if err != nil {
-			slog.Warn("subsite console: query self-operated upstream cost trend failed",
+			available = false
+			slog.Error("subsite console: query self-operated upstream cost trend failed",
 				"subsite_id", subsiteID,
 				"timezone", tzName,
 				"error", err,
@@ -155,5 +180,5 @@ func (s *SubsiteConsoleService) enrichOwnerOverviewProfitTrend(
 			costByDate = fetched
 		}
 	}
-	return applySubsiteSelfOperatedProfitTrend(subsiteID, summary, trend, costByDate, startLocalDay, endLocalDay)
+	return applySubsiteSelfOperatedProfitTrend(subsiteID, summary, trend, costByDate, available, startLocalDay, endLocalDay)
 }

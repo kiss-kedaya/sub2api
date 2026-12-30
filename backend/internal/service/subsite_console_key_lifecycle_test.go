@@ -26,6 +26,8 @@ func TestSanitizeAPIKeyDisableReason_AndWhiteLabelEndUserFilter(t *testing.T) {
 			"异常高频调用，已临时停用",
 			"Key paused due to unusual request volume",
 			"请勿共享密钥，如有疑问请联系客服",
+			"已于 12:30:00 临时停用，请稍后联系客服",
+			"Paused at 2026-12-30 09:45:12 due to policy check",
 		} {
 			require.Equal(t, okReason, SanitizeEndUserAPIKeyDisableReason(okReason))
 		}
@@ -44,6 +46,15 @@ func TestSanitizeAPIKeyDisableReason_AndWhiteLabelEndUserFilter(t *testing.T) {
 			"Contact https://example.com/help",
 			"Blocked IP 203.0.113.42",
 			"Blocked IPv6 2001:db8::1",
+			"Blocked compressed loopback ::1",
+			"Blocked bracketed [::1]",
+			"Blocked hostport [::1]:8080",
+			"Blocked trailing double-colon 2001:db8::",
+			"Blocked IPv4-mapped ::ffff:192.0.2.1",
+			"Blocked link-local fe80::1%eth0",
+			"Blocked CIDR 2001:db8::/32",
+			"来源：::1 异常访问",
+			"ip:2001:db8::1 anomaly",
 			"super_admin forced lock",
 			"account_id=42 anomaly",
 		}
@@ -139,7 +150,7 @@ func TestSubsiteConsole_DisableAndRestoreUserAPIKey_SecurityGuards(t *testing.T)
 	})
 
 	t.Run("fail-closed: super_admin, platform_risk, legacy empty-scope, and other-subsite keys cannot be overwritten or restored", func(t *testing.T) {
-		consoleSvc, _, _ := setupConsole(
+		consoleSvc, keyRepo, _ := setupConsole(
 			&APIKey{ID: 601, UserID: targetUserID, Status: StatusAPIKeyDisabled, DisabledByScope: APIKeyDisabledByScopeSuperAdmin},
 			&APIKey{ID: 602, UserID: targetUserID, Status: StatusAPIKeyDisabled, DisabledByScope: APIKeyDisabledByScopePlatformRisk},
 			&APIKey{ID: 603, UserID: targetUserID, Status: StatusAPIKeyDisabled, DisabledByScope: APIKeyDisabledByScopeNone},
@@ -148,7 +159,7 @@ func TestSubsiteConsole_DisableAndRestoreUserAPIKey_SecurityGuards(t *testing.T)
 		)
 		// Also attach runtime risk marker on a key that has subsite_owner scope to verify double defense.
 		markAPIKeyRiskDisabled(606, APIKeyRiskInfo{Reason: KeyRiskReasonAutoIPSharing, IP: "203.0.113.5"})
-		consoleSvc.apiKeyRepo.(*riskKeyRepoStub).keys[606] = &APIKey{
+		keyRepo.keys[606] = &APIKey{
 			ID: 606, UserID: targetUserID, Status: StatusAPIKeyDisabled,
 			DisabledByScope: APIKeyDisabledByScopeSubsiteOwner, DisabledBySubsiteID: &subID,
 		}
@@ -160,11 +171,86 @@ func TestSubsiteConsole_DisableAndRestoreUserAPIKey_SecurityGuards(t *testing.T)
 			_, err = consoleSvc.RestoreOwnerUserAPIKey(ctx, sub, targetUserID, kid)
 			require.ErrorIs(t, err, ErrSubsiteAPIKeyRestoreForbidden, "key %d must reject restore", kid)
 
-			canRestore, blocked := CanSubsiteOwnerRestoreAPIKey(subID, consoleSvc.apiKeyRepo.(*riskKeyRepoStub).keys[kid])
+			canRestore, blocked := CanSubsiteOwnerRestoreAPIKey(subID, keyRepo.keys[kid])
 			require.False(t, canRestore, "key %d must have can_restore=false", kid)
 			require.Equal(t, APIKeyRestoreBlockedReasonPlatformLocked, blocked, "key %d must report platform_locked", kid)
 		}
 	})
+
+	t.Run("user-self-paused inactive key cannot be overwritten into subsite_owner disabled state", func(t *testing.T) {
+		consoleSvc, keyRepo, cacheStub := setupConsole(
+			&APIKey{ID: 607, UserID: targetUserID, KeyHash: "hash-607", Status: StatusAPIKeyInactive, DisabledByScope: APIKeyDisabledByScopeNone},
+		)
+
+		_, err := consoleSvc.DisableOwnerUserAPIKeyWithReason(ctx, sub, targetUserID, 607, "owner attempt")
+		require.ErrorIs(t, err, ErrSubsiteAPIKeyInactiveByUser)
+		require.Equal(t, StatusAPIKeyInactive, keyRepo.keys[607].Status)
+		require.Equal(t, APIKeyDisabledByScopeNone, keyRepo.keys[607].DisabledByScope)
+		require.Nil(t, keyRepo.keys[607].DisabledBySubsiteID)
+		require.Empty(t, cacheStub.byHashCalls)
+
+		_, err = consoleSvc.RestoreOwnerUserAPIKey(ctx, sub, targetUserID, 607)
+		require.ErrorIs(t, err, ErrSubsiteAPIKeyRestoreForbidden)
+	})
+
+	t.Run("atomic restorer closes TOCTOU race when key is concurrently locked before restore UPDATE", func(t *testing.T) {
+		baseRepo := newRiskKeyRepo(&APIKey{
+			ID: 608, UserID: targetUserID, KeyHash: "hash-608", Status: StatusAPIKeyDisabled,
+			DisabledByScope: APIKeyDisabledByScopeSubsiteOwner, DisabledBySubsiteID: &subID,
+		})
+		atomicRepo := &atomicRestoreKeyRepoStub{
+			riskKeyRepoStub: baseRepo,
+			restoreResult:   false, // simulate concurrent super_admin/risk lock flipping scope before UPDATE
+		}
+		cacheStub := &recordingAuthCacheStub{}
+		subRepo := &p0SecSubsiteRepoStub{
+			subsites:    map[int64]*Subsite{subID: sub},
+			userSummary: &SubsiteUserSummary{ID: targetUserID, SubsiteID: subID, Status: StatusActive},
+		}
+		userRepo := &p0SecUserRepoStub{
+			users: map[int64]*User{
+				targetUserID: {ID: targetUserID, Role: RoleUser, SubsiteID: &subID},
+			},
+		}
+		subSvc := NewSubsiteService(subRepo, nil, nil, nil, nil, nil)
+		consoleSvc := NewSubsiteConsoleService(subSvc, userRepo, atomicRepo, nil, nil, nil, nil, nil, cacheStub, nil)
+
+		_, err := consoleSvc.RestoreOwnerUserAPIKey(ctx, sub, targetUserID, 608)
+		require.ErrorIs(t, err, ErrSubsiteAPIKeyRestoreForbidden)
+		require.Equal(t, 1, atomicRepo.restoreCalls)
+		require.Equal(t, StatusAPIKeyActive, atomicRepo.lastNextStatus)
+		require.Empty(t, cacheStub.byHashCalls)
+
+		// When atomic conditional UPDATE affects 1 row, restore succeeds and invalidates caches.
+		atomicRepo.restoreResult = true
+		nextStatus, err := consoleSvc.RestoreOwnerUserAPIKey(ctx, sub, targetUserID, 608)
+		require.NoError(t, err)
+		require.Equal(t, StatusAPIKeyActive, nextStatus)
+		require.Equal(t, 2, atomicRepo.restoreCalls)
+		require.Equal(t, 1, cacheStub.byHashCalls["hash-608"])
+		require.Equal(t, 1, cacheStub.byUserCalls[targetUserID])
+	})
+}
+
+type atomicRestoreKeyRepoStub struct {
+	*riskKeyRepoStub
+	restoreCalls   int
+	restoreResult  bool
+	restoreErr     error
+	lastNextStatus string
+}
+
+func (r *atomicRestoreKeyRepoStub) RestoreSubsiteOwnerDisabledKeyAtomic(
+	_ context.Context,
+	_, _, _ int64,
+	nextStatus string,
+) (bool, error) {
+	r.restoreCalls++
+	r.lastNextStatus = nextStatus
+	if r.restoreErr != nil {
+		return false, r.restoreErr
+	}
+	return r.restoreResult, nil
 }
 
 type recordingAuthCacheStub struct {

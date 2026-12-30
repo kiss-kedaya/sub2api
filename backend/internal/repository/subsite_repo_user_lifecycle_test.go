@@ -180,4 +180,30 @@ func TestSubsiteRepo_EnrichSubsiteUsersSoftDeleteEligibility_BatchAndFailClosed(
 		require.Equal(t, []string{service.SoftDeleteBlockCheckUnavailable}, users[0].SoftDeleteBlockReasons)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
+
+	t.Run("batch SQL mirrors single-delete billing_balance_settlements and clawback owner checks", func(t *testing.T) {
+		require.Contains(t, subsiteUserSoftDeleteBlockersBatchSQL, "FROM billing_balance_settlements bbs")
+		require.Contains(t, subsiteUserSoftDeleteBlockersBatchSQL, "bbs.user_id > 0")
+		require.Contains(t, subsiteUserSoftDeleteBlockersBatchSQL, "bbs.team_id IS NULL")
+		require.Contains(t, subsiteUserSoftDeleteBlockersBatchSQL, "bbs.status IN (0, 1, 2, 3)")
+		require.Contains(t, subsiteUserSoftDeleteBlockersBatchSQL, "soc.owner_user_id = ANY($2)")
+
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer func() { _ = db.Close() }()
+		repo := repoMustType[*subsiteRepository](t, NewSubsiteRepository(db))
+
+		users := []service.SubsiteUserSummary{{ID: 42, Balance: 0.0}}
+		mock.ExpectQuery(`(?s)FROM billing_balance_settlements bbs`).
+			WithArgs(int64(7), pq.Array([]int64{42})).
+			WillReturnRows(sqlmock.NewRows([]string{"user_id", "reason"}).
+				AddRow(int64(42), service.SoftDeleteBlockHasPendingSettlement))
+
+		// Even when unsettledByID[42] is 0 (e.g. expired status 0/1 or pg-direct-hold status 2),
+		// the batch query catches the billing_balance_settlements row and matches TX DELETE.
+		repo.enrichSubsiteUsersSoftDeleteEligibility(ctx, 7, users, map[int64]float64{}, map[int64]decimal.Decimal{})
+		require.False(t, users[0].CanSoftDelete)
+		require.Equal(t, []string{service.SoftDeleteBlockHasPendingSettlement}, users[0].SoftDeleteBlockReasons)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }

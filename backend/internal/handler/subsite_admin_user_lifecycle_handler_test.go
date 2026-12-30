@@ -19,6 +19,7 @@ import (
 type userLifecycleSubsiteRepoStub struct {
 	*fakeConsoleSubsiteRepo
 	costByDate     map[string]float64
+	costErr        error
 	deleteRes      *service.SubsiteUserSoftDeleteResult
 	deleteErr      error
 	deletedUserIDs []int64
@@ -31,6 +32,9 @@ func (r *userLifecycleSubsiteRepoStub) QuerySelfOperatedUpstreamCostDailyByTimez
 	_ string,
 	_ *time.Location,
 ) (map[string]float64, error) {
+	if r.costErr != nil {
+		return nil, r.costErr
+	}
 	return r.costByDate, nil
 }
 
@@ -134,6 +138,7 @@ func TestSubsiteAdminHandler_OverviewProfitTrendAndUserLifecycleDTOs(t *testing.
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(recOv.Body.Bytes(), &ovEnv))
+	require.True(t, ovEnv.Data.Stats.SelfOperatedUpstreamCostAvailable)
 	require.InDelta(t, 14.5, ovEnv.Data.Stats.TodaySelfOperatedUpstreamCost, 1e-9)
 	require.InDelta(t, -4.5, ovEnv.Data.Stats.TodayEstimatedNetProfit, 1e-9)
 	require.InDelta(t, 14.5, ovEnv.Data.Stats.D7SelfOperatedUpstreamCost, 1e-9)
@@ -143,6 +148,29 @@ func TestSubsiteAdminHandler_OverviewProfitTrendAndUserLifecycleDTOs(t *testing.
 	require.Len(t, ovEnv.Data.DailyTrend, 1)
 	require.InDelta(t, 14.5, ovEnv.Data.DailyTrend[0].SelfOperatedUpstreamCost, 1e-9)
 	require.InDelta(t, -4.5, ovEnv.Data.DailyTrend[0].EstimatedNetProfit, 1e-9)
+
+	// 1b. When self-operated cost query fails, overview returns self_operated_upstream_cost_available=false
+	// and zeroes estimated_net_profit instead of fabricating spread_amount.
+	repo.costErr = context.DeadlineExceeded
+	recOvDegraded := httptest.NewRecorder()
+	r.ServeHTTP(recOvDegraded, httptest.NewRequest(http.MethodGet, "/api/v1/subsite-admin/overview", nil))
+	repo.costErr = nil
+	require.Equal(t, http.StatusOK, recOvDegraded.Code)
+	require.Contains(t, recOvDegraded.Body.String(), `"self_operated_upstream_cost_available":false`)
+	var ovDegEnv struct {
+		Data struct {
+			Stats      subsiteOverviewStatsDTO     `json:"stats"`
+			DailyTrend []subsiteDailyTrendPointDTO `json:"daily_trend"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recOvDegraded.Body.Bytes(), &ovDegEnv))
+	require.False(t, ovDegEnv.Data.Stats.SelfOperatedUpstreamCostAvailable)
+	require.Zero(t, ovDegEnv.Data.Stats.TodaySelfOperatedUpstreamCost)
+	require.Zero(t, ovDegEnv.Data.Stats.TodayEstimatedNetProfit)
+	require.Zero(t, ovDegEnv.Data.Stats.D7EstimatedNetProfit)
+	require.Zero(t, ovDegEnv.Data.Stats.D30EstimatedNetProfit)
+	require.Len(t, ovDegEnv.Data.DailyTrend, 1)
+	require.Zero(t, ovDegEnv.Data.DailyTrend[0].EstimatedNetProfit)
 
 	// 2. GetUser exposes last_login_at, can_soft_delete, and soft_delete_block_reasons
 	recU1 := httptest.NewRecorder()

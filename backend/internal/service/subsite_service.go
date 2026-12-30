@@ -385,6 +385,7 @@ type SubsiteDashboardSummary struct {
 	Last30DaysSpread                   float64 `json:"last_30d_spread"`
 	Last30DaysSelfOperatedUpstreamCost float64 `json:"last_30d_self_operated_upstream_cost"`
 	Last30DaysEstimatedNetProfit       float64 `json:"last_30d_estimated_net_profit"`
+	SelfOperatedUpstreamCostAvailable  bool    `json:"self_operated_upstream_cost_available"`
 	Last30DaysRecharge                 float64 `json:"last_30d_recharge"`
 	FrozenCommission                   float64 `json:"frozen_commission"`
 	AvailableCommission                float64 `json:"available_commission"`
