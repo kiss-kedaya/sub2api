@@ -117,6 +117,42 @@
             <span>{{ t('home.agentSetup.navLabel') }}</span>
           </router-link>
         </div>
+        <!-- Mobile entry points for links moved out of the compact header below sm -->
+        <div
+          v-if="docUrl || showModelPlazaEntry"
+          class="mt-5 flex flex-wrap items-center justify-center gap-2 sm:hidden"
+          data-testid="compact-home-mobile-links"
+        >
+          <router-link
+            v-if="docUrl && !docsLink.external"
+            :to="docsLink.to"
+            data-testid="compact-home-mobile-docs"
+            class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-default bg-default px-4 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <Icon name="book" size="sm" />
+            <span>{{ t('home.viewDocs') }}</span>
+          </router-link>
+          <a
+            v-else-if="docUrl"
+            :href="docUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="compact-home-mobile-docs"
+            class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-default bg-default px-4 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <Icon name="book" size="sm" />
+            <span>{{ t('home.viewDocs') }}</span>
+          </a>
+          <router-link
+            v-if="showModelPlazaEntry"
+            to="/model-plaza"
+            data-testid="compact-home-mobile-model-plaza"
+            class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full border border-default bg-default px-4 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          >
+            <Icon name="grid" size="sm" />
+            <span>{{ t('nav.modelPlaza') }}</span>
+          </router-link>
+        </div>
       </div>
     </main>
 

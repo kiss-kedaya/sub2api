@@ -316,7 +316,7 @@ const chartOptions = computed(() => {
           autoSkipPadding: 14,
           padding: 6,
           font: { size: 11 },
-          callback: createCompactTimeTickCallback(labels),
+          callback: createCompactTimeTickCallback(labels, { preserveDates: true }),
         },
         grid: { display: false },
       },

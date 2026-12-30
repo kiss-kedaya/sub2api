@@ -433,13 +433,22 @@ export function formatTrendAxisLabel(raw: string, previousShownRaw?: string): st
 /**
  * Chart.js X-axis `ticks.callback` factory that renders compact horizontal timestamps using the
  * previously emitted visible tick for day-boundary detection (works cleanly with `autoSkip: true`).
+ *
+ * Chart.js formats labels before `autoSkip` runs, so the callback only sees the previous data
+ * point, not the previous visible tick. Pass `preserveDates` to keep `MM-DD` on every tick when
+ * a skipped midnight would otherwise drop day context.
  */
-export function createCompactTimeTickCallback(labels: readonly string[]) {
+export function createCompactTimeTickCallback(
+  labels: readonly string[],
+  options: { preserveDates?: boolean } = {}
+) {
   return function (this: { getLabelForValue?: (value: number) => string }, value: string | number, index: number, ticks: Array<{ value: number }>) {
     const idx = typeof value === 'number' ? value : Number(value)
     const raw = Number.isInteger(idx) && idx >= 0 && idx < labels.length
       ? labels[idx]
       : (this?.getLabelForValue ? this.getLabelForValue(idx) : String(value))
+
+    if (options.preserveDates) return formatTrendAxisLabel(raw)
 
     let prevRaw: string | undefined
     if (index > 0 && Array.isArray(ticks) && ticks[index - 1] !== undefined) {

@@ -115,4 +115,27 @@ describe('StepUpSkipNotice', () => {
     await flushPromises()
     expect(wrapper.get('[data-testid="step-up-skip-notice-toggle"]').attributes('aria-expanded')).toBe('true')
   })
+
+  it('keeps keyboard focus on the replacement toggle when collapsing and expanding', async () => {
+    const wrapper = mountNotice()
+    document.body.appendChild(wrapper.element)
+    recordStepUpSkip(120)
+    await flushPromises()
+
+    const collapseBtn = wrapper.get('[data-testid="step-up-skip-notice-toggle"]')
+    ;(collapseBtn.element as HTMLElement).focus()
+    expect(document.activeElement).toBe(collapseBtn.element)
+
+    await collapseBtn.trigger('click')
+    await flushPromises()
+    const expandBtn = wrapper.get('[data-testid="step-up-skip-notice-toggle"]')
+    expect(expandBtn.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(expandBtn.element)
+
+    await expandBtn.trigger('click')
+    await flushPromises()
+    const collapseAgain = wrapper.get('[data-testid="step-up-skip-notice-toggle"]')
+    expect(collapseAgain.attributes('aria-expanded')).toBe('true')
+    expect(document.activeElement).toBe(collapseAgain.element)
+  })
 })

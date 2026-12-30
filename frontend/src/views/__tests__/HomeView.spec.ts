@@ -235,6 +235,30 @@ describe('HomeView custom and compact modes', () => {
     )
     expect(compact.find('[data-brand-variant="header"]').exists()).toBe(true)
     expect(compact.find('[data-brand-variant="hero"]').exists()).toBe(true)
+    // Mobile keeps an entry point for the links hidden from the compact header.
+    expect(compact.get('[data-testid="compact-home-mobile-links"]').classes()).toEqual(
+      expect.arrayContaining(['sm:hidden']),
+    )
+    expect(compact.get('[data-testid="compact-home-mobile-docs"]').attributes('href')).toBe(INTERNAL_DOCS_URL)
+  })
+
+  it('keeps mobile docs and model plaza entries in compact mode only when enabled', async () => {
+    const withLinks = await mountHome({
+      compact_home_enabled: true,
+      doc_url: 'https://docs.example.com',
+      model_plaza_enabled: true,
+      model_plaza_require_auth: false,
+    })
+    expect(withLinks.get('[data-testid="compact-home-mobile-docs"]').attributes('href')).toBe('https://docs.example.com/')
+    expect(withLinks.get('[data-testid="compact-home-mobile-model-plaza"]').attributes('href')).toBe('/model-plaza')
+
+    const withoutLinks = await mountHome({
+      compact_home_enabled: true,
+      model_plaza_enabled: false,
+      model_plaza_require_auth: false,
+    })
+    expect(withoutLinks.find('[data-testid="compact-home-mobile-docs"]').exists()).toBe(true)
+    expect(withoutLinks.find('[data-testid="compact-home-mobile-model-plaza"]').exists()).toBe(false)
   })
 
   it.each([undefined, false])('selects the default home when compact mode is %s', async (enabled) => {
