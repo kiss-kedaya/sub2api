@@ -728,7 +728,7 @@
                  掩码等宽、单行截断，列宽/行高因此与其它行保持一致。 -->
             <div class="flex max-w-[12.5rem] items-center gap-1" data-test="key-cell-content">
               <code
-                class="key-mask min-w-0 truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring ring-inset ring-default"
+                class="key-mask min-w-0 max-w-[8.25rem] truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring ring-inset ring-default 2xl:max-w-[10.5rem]"
                 :title="keyCellHint(row)"
                 data-test="key-value"
               >{{ keyDisplayValue(row) }}</code>
@@ -749,7 +749,7 @@
           </template>
 
           <template #cell-name="{ value, row }">
-            <div class="flex min-w-0 max-w-[clamp(6.5rem,9vw,12rem)] flex-col gap-1">
+            <div class="flex min-w-0 max-w-[clamp(6rem,8.5vw,12rem)] flex-col gap-1">
               <div class="flex min-w-0 items-center gap-1.5">
                 <span class="truncate font-medium text-highlighted" :title="value">{{ value }}</span>
                 <span
@@ -771,7 +771,7 @@
                   <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" aria-hidden="true" />
                   {{ t('keys.rotationBadge') }}
                 </span>
-                <span v-if="rotationReasonText(row)" class="text-[11px] text-amber-700 dark:text-amber-300" data-test="key-needs-rotation-reason">
+                <span v-if="rotationReasonText(row)" class="min-w-0 whitespace-normal break-words text-[11px] leading-snug text-amber-700 dark:text-amber-300" data-test="key-needs-rotation-reason">
                   {{ rotationReasonText(row) }}
                 </span>
                 <button
@@ -803,10 +803,13 @@
               </div>
               <!-- Gateway risk control disabled this key: state the reason and offer the
                    one-click rotation that restores it. -->
-              <div v-if="row.risk_disabled" class="flex flex-wrap items-center gap-1.5">
-                <span class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                  <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" />
-                  {{ t('keys.riskWarning') }}
+              <div v-if="row.risk_disabled" class="flex min-w-0 flex-wrap items-start gap-1.5">
+                <span
+                  class="flex min-w-0 items-start gap-1 text-[11px] leading-snug font-medium text-amber-600 dark:text-amber-400"
+                  data-test="key-risk-warning"
+                >
+                  <UIcon name="i-kubai-shield-alert" class="mt-0.5 size-3.5 shrink-0" />
+                  <span class="min-w-0 whitespace-normal break-words">{{ t('keys.riskWarning') }}</span>
                 </span>
                 <button
                   v-if="!isTeamScope"
@@ -843,7 +846,7 @@
           <template #cell-group="{ row }">
             <!-- The cell is the click target; the real <button> inside is the keyboard stop. The rate hints sit
                  beside the rate and are separate controls, so they cannot live inside that button. -->
-            <div v-if="isTeamScope" data-group-cell class="flex w-fit max-w-[10.5rem] items-center gap-1.5 xl:max-w-[13.5rem] 2xl:max-w-[17rem]">
+            <div v-if="isTeamScope" data-group-cell class="flex w-fit max-w-[9.5rem] items-center gap-1 xl:max-w-[11rem] 2xl:max-w-[16rem]">
               <GroupBadge
                 v-if="getKeyRowMeta(row).primaryGroup"
                 class="max-w-full"
@@ -879,7 +882,7 @@
               v-else
               :ref="(el) => setGroupButtonRef(row.id, el)"
               data-group-cell
-              class="group/dropdown relative -mx-1.5 -my-1 flex w-fit max-w-[10.5rem] cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 transition-colors duration-200 xl:max-w-[13.5rem] 2xl:max-w-[17rem] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
+              class="group/dropdown relative -mx-1.5 -my-1 flex w-fit max-w-[9.5rem] cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 transition-colors duration-200 xl:max-w-[11rem] 2xl:max-w-[16rem] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
               @click="onGroupCellClick($event, row)"
             >
               <button
@@ -958,50 +961,65 @@
 
           <template #cell-usage="{ row }">
             <div class="flex flex-col gap-1 text-xs">
-              <!-- Spend line itself is the clickable trigger for Usage Details (zero extra button row). -->
+              <!-- Spend display itself is the clickable trigger for Usage Details (zero extra button row).
+                   Stacks cleanly in 2 tight lines below 2xl so 1440px fits with zero horizontal scroll,
+                   and unfolds to a single airy row on 1920px+ wide monitors. -->
               <button
                 v-if="!isTeamScope"
                 type="button"
-                class="group/usage -mx-1.5 inline-flex w-fit max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/8"
+                class="group/usage -mx-1.5 inline-flex w-fit max-w-full flex-col items-start gap-0.5 rounded-md px-1.5 py-0.5 text-left leading-[16px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary 2xl:flex-row 2xl:items-center 2xl:gap-1 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/8"
                 :title="usageDetailTooltip(row)"
                 :aria-label="`${t('keys.usageDialog.open')}: ${t('keys.today')} $${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)} / ${t('keys.total')} $${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}`"
                 data-test="key-usage-details"
                 @click="openUsageDialog(row)"
               >
-                <span class="whitespace-nowrap text-muted">{{ t('keys.today') }}</span>
-                <span
-                  class="whitespace-nowrap font-medium tabular-nums text-highlighted transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline-offset-2"
-                  data-test="key-usage-today"
-                >
-                  {{ `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}` }}
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.today') }}</span>
+                  <span
+                    class="font-medium tabular-nums text-highlighted transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline-offset-2"
+                    data-test="key-usage-today"
+                  >
+                    {{ `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
+                  <UIcon
+                    name="i-kubai-chart-bar"
+                    class="size-3 shrink-0 text-dimmed opacity-65 transition-[color,opacity] 2xl:hidden [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:opacity-100"
+                    aria-hidden="true"
+                  />
                 </span>
-                <span class="text-dimmed">/</span>
-                <span class="whitespace-nowrap text-muted">{{ t('keys.total') }}</span>
-                <span
-                  class="whitespace-nowrap font-medium tabular-nums text-highlighted transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline-offset-2"
-                  data-test="key-usage-total"
-                >
-                  {{ `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
+                <span class="hidden text-dimmed 2xl:inline">/</span>
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.total') }}</span>
+                  <span
+                    class="font-medium tabular-nums text-highlighted transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline-offset-2"
+                    data-test="key-usage-total"
+                  >
+                    {{ `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
                 </span>
                 <UIcon
                   name="i-kubai-chart-bar"
-                  class="ml-0.5 size-3 shrink-0 text-dimmed opacity-65 transition-[color,opacity] [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:opacity-100"
+                  class="ml-0.5 hidden size-3 shrink-0 text-dimmed opacity-65 transition-[color,opacity] 2xl:inline-block [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:opacity-100"
                   aria-hidden="true"
                 />
               </button>
-              <div v-else class="inline-flex items-center gap-1 whitespace-nowrap">
-                <span class="text-muted">{{ t('keys.today') }}</span>
-                <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-today">
-                  {{ usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}` }}
+              <div v-else class="flex flex-col gap-0.5 leading-[16px] 2xl:flex-row 2xl:items-center 2xl:gap-1">
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.today') }}</span>
+                  <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-today">
+                    {{ usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
                 </span>
-                <span class="text-dimmed">/</span>
-                <span class="text-muted">{{ t('keys.total') }}</span>
-                <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-total">
-                  {{ usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
+                <span class="hidden text-dimmed 2xl:inline">/</span>
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.total') }}</span>
+                  <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-total">
+                    {{ usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
                 </span>
               </div>
 
-              <!-- Compact single-line quota bar + trailing amount; full label on hover tooltip. -->
+              <!-- Compact single-line quota bar + trailing amount; full label on HelpTooltip popover only (no native title double-tooltip). -->
               <HelpTooltip
                 v-if="row.quota > 0"
                 trigger="hover"
@@ -1014,11 +1032,11 @@
               >
                 <template #trigger>
                   <div
-                    class="inline-flex w-full max-w-[13rem] items-center gap-2 text-[11px] leading-4"
-                    :title="quotaTooltipText(row)"
+                    class="inline-flex w-full max-w-[9.5rem] items-center gap-1.5 text-[11px] leading-4 2xl:max-w-[13rem] 2xl:gap-2"
+                    :aria-label="quotaTooltipText(row)"
                     data-test="key-quota-inline"
                   >
-                    <div class="h-1.5 min-w-12 flex-1 overflow-hidden rounded-full bg-accented">
+                    <div class="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-accented 2xl:min-w-12">
                       <div
                         :class="[
                           'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
@@ -4397,18 +4415,47 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-/* Compact, zero-overflow desktop table density for /keys so 1440px & 1920px fit with zero horizontal scrollbar. */
-@media (min-width: 768px) {
-  .signal-keys :deep([data-data-table] > table > * > tr > :is(th, td):not(:first-child)) {
-    padding-inline: 0.5rem !important;
+/* Compact, zero-overflow desktop table density for /keys so 1440px & 1920px fit with zero horizontal scrollbar.
+   Placed in @layer components so !important beats Tailwind v4 @layer utilities (DataTable's px-3! / py-4!). */
+@layer components {
+  @media (min-width: 768px) {
+    .signal-keys :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.5rem !important;
+      font-size: 0.75rem !important;
+    }
+    .signal-keys :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.5rem !important;
+      padding-block: 0.6875rem !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.75rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.75rem !important;
+    }
   }
-  .signal-keys :deep([data-data-table] > table > tbody > tr > td) {
-    padding-block: 0.625rem !important;
+  @media (min-width: 1536px) {
+    .signal-keys :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.75rem !important;
+      font-size: 0.875rem !important;
+    }
+    .signal-keys :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.75rem !important;
+      padding-block: 0.875rem !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 1rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 1rem !important;
+    }
   }
 }
 
 /* Row actions: quiet ghost buttons, icon over a short label. */
-.key-row-action { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 4px 5px; border-radius: 6px; color: var(--ui-text-muted); font-size: 11px; line-height: 14px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.key-row-action { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 4px; border-radius: 6px; color: var(--ui-text-muted); font-size: 11px; line-height: 14px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .key-row-action:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 1px; }
 .key-risk-rotate { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--ui-warning) 45%, transparent); color: color-mix(in srgb, var(--ui-warning) 90%, var(--ui-text)); font-size: 11px; line-height: 16px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 @media (pointer: coarse), (max-width: 767px) {

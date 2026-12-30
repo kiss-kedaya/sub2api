@@ -2791,11 +2791,30 @@ describe('user KeysView batch rotation, overview and ephemeral bar', () => {
     expect(usageTrigger.get('[data-test="key-usage-total"]').text()).toBe('$15.8170')
     expect(usageCell.findAll('button[data-test="key-usage-details"]')).toHaveLength(1)
 
-    // Inline quota bar sits on one row with trailing `13.54 / 20.00 $` and tooltip detail
+    // Inline quota bar sits on one row with trailing `13.54 / 20.00 $` and aria-label / HelpTooltip detail (no native title double-tooltip)
     const quotaRow = usageCell.get('[data-test="key-quota-inline"]')
     expect(quotaRow.text()).toContain('13.54 / 20.00 $')
-    expect(quotaRow.attributes('title')).toContain('$13.54 / $20.00')
-    expect(quotaRow.attributes('title')).toContain('67.7%')
+    expect(quotaRow.attributes('title')).toBeUndefined()
+    expect(quotaRow.attributes('aria-label')).toContain('$13.54 / $20.00')
+    expect(quotaRow.attributes('aria-label')).toContain('67.7%')
+    wrapper.unmount()
+  })
+
+  it('wraps risk_disabled warning text cleanly inside the name cell instead of overflowing onto adjacent columns', async () => {
+    listKeys.mockResolvedValue({
+      items: [{ ...createApiKey(), risk_disabled: true }],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    const wrapper = await mountView()
+    await flushPromises()
+    const riskWarning = wrapper.get('[data-test="key-risk-warning"]')
+    expect(riskWarning.classes()).toContain('items-start')
+    const textSpan = riskWarning.find('span.whitespace-normal')
+    expect(textSpan.exists()).toBe(true)
+    expect(textSpan.classes()).toContain('break-words')
     wrapper.unmount()
   })
 
