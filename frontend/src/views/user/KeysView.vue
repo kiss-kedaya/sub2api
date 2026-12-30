@@ -399,6 +399,20 @@
                   <span>{{ t('keys.riskRotateAction') }}</span>
                 </button>
               </div>
+              <div
+                v-if="row.status === 'disabled' && (row.disable_reason?.trim() || !row.risk_disabled)"
+                class="flex items-start gap-1.5 rounded-lg bg-rose-50/90 px-2.5 py-1.5 text-[11px] leading-snug text-rose-800 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/10 dark:text-rose-200 dark:ring-rose-500/30"
+                data-test="key-disabled-reason"
+              >
+                <UIcon name="i-kubai-ban" class="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span class="min-w-0 whitespace-normal break-words">
+                  {{
+                    row.disable_reason?.trim()
+                      ? t('keys.disabledReasonWithText', { reason: row.disable_reason.trim() })
+                      : t('keys.disabledByAdminHint')
+                  }}
+                </span>
+              </div>
 
               <!-- Masked API key inset strip -->
               <div
@@ -804,6 +818,20 @@
                   />
                   <span>{{ t('keys.riskRotateAction') }}</span>
                 </button>
+              </div>
+              <div
+                v-if="row.status === 'disabled' && (row.disable_reason?.trim() || !row.risk_disabled)"
+                class="flex items-start gap-1.5 rounded-lg bg-rose-50/90 px-2 py-1 text-[11px] leading-snug text-rose-800 ring-1 ring-inset ring-rose-200 dark:bg-rose-500/10 dark:text-rose-200 dark:ring-rose-500/30"
+                data-test="key-disabled-reason"
+              >
+                <UIcon name="i-kubai-ban" class="mt-0.5 size-3 shrink-0" aria-hidden="true" />
+                <span class="min-w-0 whitespace-normal break-words">
+                  {{
+                    row.disable_reason?.trim()
+                      ? t('keys.disabledReasonWithText', { reason: row.disable_reason.trim() })
+                      : t('keys.disabledByAdminHint')
+                  }}
+                </span>
               </div>
             </div>
           </template>
@@ -1482,6 +1510,7 @@ import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 	import KeyBatchRotateDialogs from '@/components/keys/KeyBatchRotateDialogs.vue'
 	import KeyGroupSelectorDropdown from '@/components/keys/KeyGroupSelectorDropdown.vue'
 	import type { GroupOption, KeyFormData, KeyProvider } from '@/components/keys/types'
+	import { keyProviderForGroup, orderKeyProviders } from '@/utils/apiKeyProviders'
 	import TwoFactorSuggestionBanner from '@/components/user/TwoFactorSuggestionBanner.vue'
 	import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 	import EmptyState from '@/components/common/EmptyState.vue'
@@ -1987,6 +2016,7 @@ const openCreateModal = () => {
   verificationPayload.value = null
   createAuthFactor.value = ''
   createEditModalRef.value?.resetVerification()
+  applyDefaultSmartRoutingForCreate()
   showCreateModal.value = true
   void apiKeySecretDialog.preload()
   void loadVerificationFactors()
@@ -2369,38 +2399,74 @@ const showDeepSeekToolInjection = computed(() =>
   selectedGroupIds.value.some((id) => groupOptionById(id)?.platform === 'deepseek'),
 )
 
-const keyProviders = computed<Array<{ value: KeyProvider; label: string; icons: GroupPlatform[] }>>(() => [
-  { value: 'anthropic', label: 'Anthropic', icons: ['anthropic'] },
-  { value: 'openai', label: 'OpenAI', icons: ['openai'] },
-  { value: 'cn', label: t('keys.providerCN'), icons: ['deepseek', 'kimi'] },
-  { value: 'other', label: t('keys.providerOther'), icons: ['gemini', 'grok'] },
-])
+const effectivePlatformOrder = computed<string[]>(() => {
+  const effective = appStore.effectiveApiKeyPlatformOrder
+  if (Array.isArray(effective) && effective.length > 0) return effective
+  const pub = appStore.publicSettings?.api_key_platform_order
+  return Array.isArray(pub) ? pub : []
+})
 
-const keyProviderForPlatform = (platform: GroupPlatform): KeyProvider => {
-  switch (platform) {
-    case 'anthropic':
-    case 'openai':
-      return platform
-    case 'kimi':
-    case 'zhipu':
-    case 'deepseek':
-    case 'minimax':
-      return 'cn'
-    default:
-      return 'other'
+const effectiveDefaultSmartRouting = computed<boolean>(() => {
+  if (typeof appStore.effectiveDefaultSmartRoutingEnabled === 'boolean') {
+    return appStore.effectiveDefaultSmartRoutingEnabled
   }
-}
+  return appStore.publicSettings?.default_smart_routing_enabled === true
+})
+
+const keyProviders = computed<Array<{ value: KeyProvider; label: string; icons: GroupPlatform[] }>>(() =>
+  orderKeyProviders(
+    [
+      { value: 'anthropic', label: 'Anthropic', icons: ['anthropic'] },
+      { value: 'openai', label: 'OpenAI', icons: ['openai'] },
+      { value: 'cn', label: t('keys.providerCN'), icons: ['deepseek', 'kimi'] },
+      { value: 'other', label: t('keys.providerOther'), icons: ['gemini', 'grok'] },
+    ],
+    effectivePlatformOrder.value,
+  ),
+)
 
 const selectedKeyProvider = ref<KeyProvider | null>(null)
-const availableKeyProviders = computed(() => new Set(groups.value.map((group) => keyProviderForPlatform(group.platform))))
+const availableKeyProviders = computed(() => new Set(groups.value.map((group) => keyProviderForGroup(group))))
 const activeKeyProvider = computed(() => {
   if (selectedKeyProvider.value) return selectedKeyProvider.value
   const group = groupOptions.value.find((option) => option.value === formData.value.group_id)
-  const platform = group?.platform ?? selectedKey.value?.group?.platform
-  if (platform) return keyProviderForPlatform(platform)
-  return keyProviders.value.find((provider) => availableKeyProviders.value.has(provider.value))?.value ?? 'anthropic'
+  if (group?.platform) return keyProviderForGroup({ platform: group.platform, name: group.label })
+  if (selectedKey.value?.group?.platform) {
+    return keyProviderForGroup({ platform: selectedKey.value.group.platform, name: selectedKey.value.group.name })
+  }
+  return keyProviders.value.find((provider) => availableKeyProviders.value.has(provider.value))?.value ?? keyProviders.value[0]?.value ?? 'anthropic'
 })
-const providerGroupOptions = computed(() => groupOptions.value.filter((option) => keyProviderForPlatform(option.platform) === activeKeyProvider.value))
+const providerGroupOptions = computed(() =>
+  groupOptions.value.filter(
+    (option) => keyProviderForGroup({ platform: option.platform, name: option.label }) === activeKeyProvider.value,
+  ),
+)
+
+const applyDefaultSmartRoutingForCreate = () => {
+  selectedKeyProvider.value = null
+  if (!effectiveDefaultSmartRouting.value) {
+    formData.value.smart_routing = false
+    return
+  }
+  const seenPlatforms = new Set<string>()
+  const representativeIds: number[] = []
+  for (const provider of keyProviders.value) {
+    for (const group of groups.value) {
+      if (keyProviderForGroup(group) !== provider.value) continue
+      if (!seenPlatforms.has(group.platform)) {
+        seenPlatforms.add(group.platform)
+        representativeIds.push(group.id)
+      }
+    }
+  }
+  if (representativeIds.length > 1) {
+    formData.value.smart_routing = true
+    formData.value.group_ids = representativeIds
+    formData.value.group_id = representativeIds[0]
+  } else {
+    formData.value.smart_routing = false
+  }
+}
 
 const selectKeyProvider = (provider: KeyProvider) => {
   selectedKeyProvider.value = provider

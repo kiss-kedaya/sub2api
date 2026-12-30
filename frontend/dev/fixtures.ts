@@ -163,13 +163,16 @@ export function makeKey(id: number, group: Group | undefined, timestamp: string)
   // One demo key is auto-disabled by the gateway risk control so the console
   // preview can show the "compromised key" hint and the rotate action.
   const riskDisabled = id === 7
+  const adminDisabled = id === 14
   // 后端只回脱敏视图；只有创建/轮换的响应会临时拼出一次明文（见 mock-api）。
   const demoCode = String(id).padStart(6, '0')
   return {
     id, user_id: DEMO_USER_ID, key_prefix: 'sk-demo-',
     key_masked: `sk-demo-****${demoCode.slice(-4)}`,
     name: `演示密钥 ${String(id).padStart(2, '0')}`, group_id: group?.id ?? null,
-    group_ids: group ? [group.id] : [], group, status: id % 7 === 0 ? 'inactive' : 'active',
+    group_ids: group ? [group.id] : [], group,
+    status: adminDisabled ? 'disabled' : id % 7 === 0 ? 'inactive' : 'active',
+    ...(adminDisabled ? { disable_reason: '密钥因异常高频调用已暂停使用，请联系管理员核查' } : {}),
     ip_whitelist: [], ip_blacklist: [], last_used_at: null, last_used_ip: null,
     quota: 100, quota_used: 0, expires_at: null, created_at: timestamp, updated_at: timestamp,
     current_concurrency: 0, rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0,

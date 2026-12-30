@@ -16,11 +16,13 @@ import { hasUnsafeControlOrBackslash, isForbiddenSvgUrl, sanitizeUrl } from '@/u
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
 import {
   resolveEffectiveAffiliateEnabled,
+  resolveEffectiveApiKeyPlatformOrder,
   resolveEffectiveAvailableChannelsEnabled,
   resolveEffectiveContactInfo,
   resolveEffectiveContactText,
   resolveEffectiveContactUrl,
   resolveEffectiveCustomMenuItems,
+  resolveEffectiveDefaultSmartRoutingEnabled,
   resolveEffectiveDocUrl,
   resolveEffectiveFooterText,
   resolveEffectiveInvoiceEnabled,
@@ -174,6 +176,12 @@ export const useAppStore = defineStore('app', () => {
     resolveEffectiveModelPlazaDescription(effectiveBrandContext.value),
   )
   const effectiveContactInfo = computed(() => resolveEffectiveContactInfo(effectiveBrandContext.value))
+  const effectiveApiKeyPlatformOrder = computed(() =>
+    resolveEffectiveApiKeyPlatformOrder(effectiveBrandContext.value),
+  )
+  const effectiveDefaultSmartRoutingEnabled = computed(() =>
+    resolveEffectiveDefaultSmartRoutingEnabled(effectiveBrandContext.value),
+  )
 
   const loadingCount = ref<number>(0)
 
@@ -815,6 +823,8 @@ export const useAppStore = defineStore('app', () => {
     effectiveTenantActive,
     effectiveModelPlazaDescription,
     effectiveContactInfo,
+    effectiveApiKeyPlatformOrder,
+    effectiveDefaultSmartRoutingEnabled,
 
     // Actions
     toggleSidebar,

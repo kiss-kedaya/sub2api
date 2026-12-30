@@ -10,6 +10,7 @@ import type {
   SubsiteBatchResult,
   SubsiteBonusRedeemCode,
   SubsiteCommissionLedgerItem,
+  SubsiteDisplayPreferences,
   SubsiteDomain,
   SubsiteDownstreamUser,
   SubsiteDownstreamUserApiKey,
@@ -139,6 +140,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
     dns_verified_at: null, cert_checked_at: null, is_primary: false, ...overrides,
   })
   const showRateChangeHintsBySubsite = new Map<number, boolean>()
+  const displayPreferencesBySubsite = new Map<number, SubsiteDisplayPreferences>()
+  const ALLOWED_PLATFORM_ORDER_KEYS = new Set(['anthropic', 'openai', 'cn', 'other'])
+  const getSubsiteDisplayPrefs = (subsiteId: number): SubsiteDisplayPreferences => {
+    const existing = displayPreferencesBySubsite.get(subsiteId)
+    if (existing) return clone(existing)
+    return {
+      api_key_platform_order: [],
+      channel_status_group_order: [],
+      default_smart_routing_enabled: false,
+    }
+  }
   const subsites: AdminSubsiteItem[] = [
     {
       id: 101, owner_user_id: ownerUser.id, owner_email: ownerUser.email, owner_username: ownerUser.username,
@@ -543,9 +555,10 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
   ]
 
   const downstreamUsers: SubsiteDownstreamUser[] = [
-    { id: 910001, email: 'sub-user-1@example.test', username: '分站下级一', status: 'active', balance_disabled: false, balance: 106.0, total_spent: 120.4, total_recharged: 146.4, total_requests: 842, allowed_groups: null, group_rates: { [subsiteGroups[0]?.group_id ?? 1]: 1.2 }, api_keys_count: 1, last_active_at: at(-30 * MIN_MS), created_at: at(-14 * DAY) },
-    { id: 910002, email: 'sub-user-2@example.test', username: '分站下级二', status: 'active', balance_disabled: false, balance: 18.2, total_spent: 45.8, total_recharged: 54.0, total_requests: 310, allowed_groups: [subsiteGroups[0]?.group_id ?? 1], group_rates: {}, api_keys_count: 1, last_active_at: at(-2 * HOUR_MS), created_at: at(-6 * DAY) },
-    { id: 910003, email: 'sub-card-user@example.test', username: '卡密用户三', status: 'active', balance_disabled: true, balance: 1.0, total_spent: 0, total_recharged: 1.0, total_requests: 0, allowed_groups: null, group_rates: {}, api_keys_count: 1, last_active_at: at(-HOUR_MS), created_at: at(-2 * DAY) },
+    { id: 910001, email: 'sub-user-1@example.test', username: '分站下级一', status: 'active', balance_disabled: false, balance: 106.0, total_spent: 120.4, total_recharged: 146.4, total_requests: 842, allowed_groups: null, group_rates: { [subsiteGroups[0]?.group_id ?? 1]: 1.2 }, api_keys_count: 3, last_login_at: at(-25 * MIN_MS), last_active_at: at(-30 * MIN_MS), created_at: at(-14 * DAY) },
+    { id: 910002, email: 'sub-user-2@example.test', username: '分站下级二', status: 'active', balance_disabled: false, balance: 18.2, total_spent: 45.8, total_recharged: 54.0, total_requests: 310, allowed_groups: [subsiteGroups[0]?.group_id ?? 1], group_rates: {}, api_keys_count: 1, last_login_at: at(-3 * HOUR_MS), last_active_at: at(-2 * HOUR_MS), created_at: at(-6 * DAY) },
+    { id: 910003, email: 'sub-card-user@example.test', username: '卡密用户三', status: 'active', balance_disabled: true, balance: 1.0, total_spent: 0, total_recharged: 1.0, total_requests: 0, allowed_groups: null, group_rates: {}, api_keys_count: 1, last_login_at: at(-2 * DAY), last_active_at: at(-HOUR_MS), created_at: at(-2 * DAY) },
+    { id: 910004, email: 'zombie-test@example.test', username: '测试空号', status: 'active', balance_disabled: false, balance: 0, total_spent: 0, total_recharged: 0, total_requests: 0, allowed_groups: null, group_rates: {}, api_keys_count: 0, last_login_at: null, last_active_at: null, created_at: at(-1 * DAY) },
   ]
 
   const subsiteAffiliateRecords: SubsiteAffiliateRecord[] = [
@@ -678,6 +691,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
   const userOwnerNetFunded = new Map<number, number>([[910001, 100.0], [910002, 10.0], [910003, 1.0]])
   const userUnsettledBalance = new Map<number, number>([[910001, 0], [910002, 2.0], [910003, 0]])
 
+  function computeSoftDeleteBlockReasons(u: SubsiteDownstreamUser): string[] {
+    const reasons: string[] = []
+    const bonusBalance = roundNum(userBonusBalances.get(u.id) ?? 0)
+    const unsettled = roundNum(userUnsettledBalance.get(u.id) ?? 0)
+    if (Math.abs(u.balance) > 1e-8) reasons.push('non_zero_balance')
+    if (unsettled > 1e-8) reasons.push('has_frozen_balance')
+    if (bonusBalance > 1e-8) reasons.push('has_bonus_balance')
+    if ((u.total_recharged ?? 0) > 1e-8) reasons.push('has_recharge')
+    if ((u.total_spent ?? 0) > 1e-8 || (u.total_requests ?? 0) > 0) reasons.push('has_usage_logs')
+    return reasons
+  }
+
   function enrichDownstreamUser(u: SubsiteDownstreamUser): SubsiteDownstreamUser {
     const bonusBalance = roundNum(userBonusBalances.get(u.id) ?? 0)
     const unsettled = roundNum(userUnsettledBalance.get(u.id) ?? 0)
@@ -688,6 +713,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
     const ownerNetFunded = roundNum(userOwnerNetFunded.get(u.id) ?? 0)
     const userRecharged = Math.max(0, roundNum(u.total_recharged - ownerRedeemIn))
     const totalFunded = roundNum(userRecharged + ownerTransferIn + ownerRedeemIn)
+    const blockReasons = computeSoftDeleteBlockReasons(u)
     return {
       ...clone(u),
       balance_disabled: Boolean(u.balance_disabled),
@@ -695,6 +721,8 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
       owner_net_funded: ownerNetFunded,
       max_refundable_clawback: roundNum(Math.min(available, ownerNetFunded)),
       max_balance_clawback: available,
+      can_soft_delete: blockReasons.length === 0,
+      ...(blockReasons.length > 0 ? { soft_delete_block_reasons: blockReasons } : {}),
       funding_breakdown: {
         owner_transfer_in: ownerTransferIn, owner_redeem_in: ownerRedeemIn,
         owner_clawback_out: ownerClawbackOut, owner_net_funded: ownerNetFunded,
@@ -706,8 +734,15 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
   const defaultGrpId = subsiteGroups[0]?.group_id ?? 1
   const defaultGrpName = subsiteGroups[0]?.display_name ?? 'Claude'
   const userApiKeys = new Map<number, SubsiteDownstreamUserApiKey[]>([
-    [910001, [{ id: 401, name: '生产应用密钥', key_prefix: 'demo-key-', key_masked: 'demo-key-****1001', status: 'active', group_id: defaultGrpId, group_name: defaultGrpName, quota: 100, quota_used: 34.2, last_used_at: at(-15 * MIN_MS), created_at: at(-10 * DAY) }]],
-    [910002, [{ id: 402, name: '开发测试密钥', key_prefix: 'demo-key-', key_masked: 'demo-key-****2002', status: 'active', group_id: defaultGrpId, group_name: defaultGrpName, quota: 50, quota_used: 12.6, last_used_at: at(-HOUR_MS), created_at: at(-5 * DAY) }]],
+    [
+      910001,
+      [
+        { id: 401, name: '生产应用密钥', key_prefix: 'demo-key-', key_masked: 'demo-key-****1001', status: 'active', can_restore: false, group_id: defaultGrpId, group_name: defaultGrpName, quota: 100, quota_used: 34.2, last_used_at: at(-15 * MIN_MS), created_at: at(-10 * DAY) },
+        { id: 411, name: '临时停用测试密钥', key_prefix: 'demo-key-', key_masked: 'demo-key-****1011', status: 'disabled', disable_reason: '疑似泄露，已临时停用核查', disabled_at: at(-3 * HOUR_MS), can_restore: true, group_id: defaultGrpId, group_name: defaultGrpName, quota: 20, quota_used: 4.5, last_used_at: at(-5 * HOUR_MS), created_at: at(-8 * DAY) },
+        { id: 412, name: '风控锁定密钥', key_prefix: 'demo-key-', key_masked: 'demo-key-****1012', status: 'disabled', disable_reason: '触发异常流量保护', disabled_at: at(-1 * DAY), can_restore: false, restore_blocked_reason: 'platform_locked', group_id: defaultGrpId, group_name: defaultGrpName, quota: 50, quota_used: 18.0, last_used_at: at(-1 * DAY), created_at: at(-12 * DAY) },
+      ],
+    ],
+    [910002, [{ id: 402, name: '开发测试密钥', key_prefix: 'demo-key-', key_masked: 'demo-key-****2002', status: 'active', can_restore: false, group_id: defaultGrpId, group_name: defaultGrpName, quota: 50, quota_used: 12.6, last_used_at: at(-HOUR_MS), created_at: at(-5 * DAY) }]],
   ])
 
   let affiliateEnabled = true
@@ -1362,12 +1397,18 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
       const date = new Date(now.getTime() - (6 - i) * DAY).toISOString().slice(0, 10)
       const billed = Number((18 + i * 3.4).toFixed(2))
       const spread = Number((billed * 0.2).toFixed(4))
+      // Include one day where self-operated upstream cost exceeds wallet credited spread
+      // so the negative diverging bar state is visually testable in local preview.
+      const selfOpCost = i === 2 ? Number((spread + 1.45).toFixed(4)) : Number((spread * 0.35).toFixed(4))
+      const estimatedNet = Number((spread - selfOpCost).toFixed(4))
       return {
         date,
         requests: 120 + i * 24,
         tokens: (120 + i * 24) * 1450,
         billed_amount: billed,
         spread_amount: spread,
+        self_operated_upstream_cost: selfOpCost,
+        estimated_net_profit: estimatedNet,
         recharge_amount: i % 2 === 0 ? 50 : 0,
       }
     })
@@ -1409,14 +1450,20 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         today_tokens: 382800,
         today_billed: 38.4,
         today_spread: 7.68,
+        today_self_operated_upstream_cost: 2.688,
+        today_estimated_net_profit: 4.992,
         today_recharge: 50,
         d7_requests: 1344,
         d7_billed: 197.4,
         d7_spread: 39.48,
+        d7_self_operated_upstream_cost: 16.912,
+        d7_estimated_net_profit: 22.568,
         d7_recharge: 200,
         d30_requests: 5120,
         d30_billed: 782.5,
         d30_spread: 156.5,
+        d30_self_operated_upstream_cost: 54.775,
+        d30_estimated_net_profit: 101.725,
         d30_recharge: 920,
       },
       daily_trend: dailyTrend,
@@ -2768,6 +2815,64 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
           }
         }
       }
+      if (path === '/api/v1/subsite-admin/display-preferences') {
+        if (method === 'GET') {
+          return getSubsiteDisplayPrefs(s.id)
+        }
+        if (method === 'PUT') {
+          const current = getSubsiteDisplayPrefs(s.id)
+          if (body.api_key_platform_order !== undefined) {
+            if (!Array.isArray(body.api_key_platform_order)) {
+              throw new PreviewError(400, 'api_key_platform_order 必须为数组', 'INVALID_API_KEY_PLATFORM_ORDER')
+            }
+            const nextOrder: string[] = []
+            const seen = new Set<string>()
+            for (const raw of body.api_key_platform_order) {
+              const key = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+              if (!ALLOWED_PLATFORM_ORDER_KEYS.has(key)) {
+                throw new PreviewError(400, `不支持的厂商标签: ${String(raw)}`, 'INVALID_API_KEY_PLATFORM_ORDER')
+              }
+              if (!seen.has(key)) {
+                seen.add(key)
+                nextOrder.push(key)
+              }
+            }
+            current.api_key_platform_order = nextOrder
+          }
+          if (body.channel_status_group_order !== undefined) {
+            if (!Array.isArray(body.channel_status_group_order) || body.channel_status_group_order.length > 200) {
+              throw new PreviewError(400, 'channel_status_group_order 无效', 'INVALID_CHANNEL_STATUS_GROUP_ORDER')
+            }
+            const allowedIds = new Set<number>([
+              ...subsiteGroups.map((g) => g.group_id),
+              ...selfOperatedGroups.map((g) => g.id),
+            ])
+            const nextGroupOrder: number[] = []
+            const seenIds = new Set<number>()
+            for (const raw of body.channel_status_group_order) {
+              const gid = Number(raw)
+              if (!Number.isInteger(gid) || gid <= 0 || !allowedIds.has(gid)) {
+                throw new PreviewError(400, `无权排序分组 #${String(raw)}`, 'INVALID_CHANNEL_STATUS_GROUP_ORDER')
+              }
+              if (!seenIds.has(gid)) {
+                seenIds.add(gid)
+                nextGroupOrder.push(gid)
+              }
+            }
+            current.channel_status_group_order = nextGroupOrder
+          }
+          if (typeof body.default_smart_routing_enabled === 'boolean') {
+            current.default_smart_routing_enabled = body.default_smart_routing_enabled
+          }
+          displayPreferencesBySubsite.set(s.id, current)
+          recordAudit(s.id, 'subsite.display_preferences.update', 'subsite', String(s.id), {
+            api_key_platform_order: current.api_key_platform_order,
+            channel_status_group_order_count: current.channel_status_group_order.length,
+            default_smart_routing_enabled: current.default_smart_routing_enabled,
+          })
+          return clone(current)
+        }
+      }
       if (path === '/api/v1/subsite-admin/domains') {
         if (method === 'GET') {
           const target = effectiveCnameTarget()
@@ -3248,6 +3353,17 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
             case 'usage':
               cmp = a.total_spent - b.total_spent
               break
+            case 'last_login_at': {
+              const tsA = a.last_login_at ? new Date(a.last_login_at).getTime() : Number.NaN
+              const tsB = b.last_login_at ? new Date(b.last_login_at).getTime() : Number.NaN
+              const validA = Number.isFinite(tsA)
+              const validB = Number.isFinite(tsB)
+              if (validA && !validB) return -1
+              if (!validA && validB) return 1
+              if (!validA && !validB) return b.id - a.id
+              cmp = tsA - tsB
+              break
+            }
             case 'created_at':
               cmp = new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
               break
@@ -3265,6 +3381,20 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         const u = downstreamUsers.find((item) => item.id === Number(userDetail[1]))
         if (!u) throw new PreviewError(404, '下级用户不存在')
         return enrichDownstreamUser(u)
+      }
+      if (method === 'DELETE' && userDetail) {
+        const targetId = Number(userDetail[1])
+        const idx = downstreamUsers.findIndex((item) => item.id === targetId)
+        if (idx < 0) throw new PreviewError(404, '下级用户不存在', 'SUBSITE_USER_NOT_MEMBER')
+        const target = downstreamUsers[idx]
+        const reasons = computeSoftDeleteBlockReasons(target)
+        if (reasons.length > 0) {
+          throw new PreviewError(409, '该用户不满足测试号删除条件', 'SUBSITE_USER_NOT_DELETABLE')
+        }
+        downstreamUsers.splice(idx, 1)
+        userApiKeys.delete(targetId)
+        recordAudit(s.id, 'subsite.user.soft_delete', 'user', String(targetId), { email: target.email })
+        return { id: targetId, deleted: true }
       }
       const userClawbackPreviewMatch = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/clawback-preview$/)
       if (method === 'GET' && userClawbackPreviewMatch) {
@@ -3446,9 +3576,33 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         const list = userApiKeys.get(Number(disableKeyPath[1])) || []
         const key = list.find((k) => k.id === Number(disableKeyPath[2]))
         if (!key) throw new PreviewError(404, 'API Key 不存在')
+        if (key.status === 'disabled' && !key.can_restore) {
+          throw new PreviewError(403, '该密钥由平台风控或超级管理员锁定，无权覆盖', 'API_KEY_LOCKED_BY_PLATFORM')
+        }
+        const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : ''
         key.status = 'disabled'
-        recordAudit(s.id, 'subsite.user.disable_api_key', 'api_key', String(key.id))
+        key.disable_reason = reason
+        key.disabled_at = new Date().toISOString()
+        key.can_restore = true
+        key.restore_blocked_reason = ''
+        recordAudit(s.id, 'subsite.user.disable_api_key', 'api_key', String(key.id), reason ? { reason } : undefined)
         return { message: 'disabled' }
+      }
+      const restoreKeyPath = path.match(/^\/api\/v1\/subsite-admin\/users\/(\d+)\/api-keys\/(\d+)\/restore$/)
+      if (method === 'POST' && restoreKeyPath) {
+        const list = userApiKeys.get(Number(restoreKeyPath[1])) || []
+        const key = list.find((k) => k.id === Number(restoreKeyPath[2]))
+        if (!key) throw new PreviewError(404, 'API Key 不存在')
+        if (key.status !== 'disabled' || !key.can_restore) {
+          throw new PreviewError(403, '无权恢复该密钥', 'API_KEY_RESTORE_FORBIDDEN')
+        }
+        key.status = 'active'
+        key.disable_reason = ''
+        key.disabled_at = null
+        key.can_restore = false
+        key.restore_blocked_reason = ''
+        recordAudit(s.id, 'subsite.user.api_key.restore', 'api_key', String(key.id))
+        return { id: key.id, status: key.status }
       }
       if (method === 'GET' && path === '/api/v1/subsite-admin/orders') {
         const statusFilter = (query.get('status') || '').trim().toUpperCase()
@@ -6168,6 +6322,7 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
     handle,
     exportUsageCsv,
     getSelfApplyEnabled: () => selfApplyEnabled,
+    getDisplayPreferences: () => getSubsiteDisplayPrefs(ownerSubsite().id),
     getAffiliateEnabled: () => affiliateEnabled,
     getAffiliateWithdrawalEnabled: () => affiliateWithdrawalEnabled,
     getAffiliateWithdrawalAutoApprove: () => affiliateWithdrawalAutoApprove,

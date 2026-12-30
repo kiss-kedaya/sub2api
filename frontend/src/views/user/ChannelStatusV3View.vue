@@ -259,11 +259,27 @@ provide(CHANNEL_MONITOR_COUNTDOWN_KEY, ref<number | null>(null))
 let controller: AbortController | null = null
 let refreshTimer: number | null = null
 
+function resolveRowDisplayOrder(row: { display_order?: number }): number {
+  return typeof row.display_order === 'number' && Number.isFinite(row.display_order)
+    ? row.display_order
+    : Number.MAX_SAFE_INTEGER
+}
+
+function compareMonitorRows(
+  a: { display_order?: number; group_id?: number },
+  b: { display_order?: number; group_id?: number },
+): number {
+  const orderA = resolveRowDisplayOrder(a)
+  const orderB = resolveRowDisplayOrder(b)
+  if (orderA !== orderB) return orderA - orderB
+  return (a.group_id ?? 0) - (b.group_id ?? 0)
+}
+
 // platform_group is intentionally used here: the backend scopes it to the
 // monitor group_ids selected by the operator, so unrelated groups never appear.
 const rows = computed(() => [...(matrix.value?.items ?? [])]
   .filter(row => row.group_id != null && row.group_id > 0)
-  .sort((a, b) => (a.group_id ?? 0) - (b.group_id ?? 0)))
+  .sort(compareMonitorRows))
 const showLoadingGrid = useDelayedLoading(loading, {
   delayMs: 180,
   hasData: () => rows.value.length > 0 || hasLoadedOnce.value,
@@ -276,10 +292,25 @@ const platformSections = computed(() => {
     current.push(row)
     grouped.set(platform, current)
   }
-  return [...grouped.entries()].map(([platform, sectionRows]) => ({
-    platform,
-    rows: sectionRows.sort((a, b) => (a.group_id ?? 0) - (b.group_id ?? 0)),
-  }))
+  return [...grouped.entries()]
+    .map(([platform, sectionRows], originalIndex) => {
+      const sortedRows = [...sectionRows].sort(compareMonitorRows)
+      const minDisplayOrder = Math.min(...sortedRows.map(resolveRowDisplayOrder))
+      return {
+        platform,
+        rows: sortedRows,
+        minDisplayOrder,
+        originalIndex,
+      }
+    })
+    .sort((a, b) => {
+      if (a.minDisplayOrder !== b.minDisplayOrder) return a.minDisplayOrder - b.minDisplayOrder
+      return a.originalIndex - b.originalIndex
+    })
+    .map(({ platform, rows: sectionRows }) => ({
+      platform,
+      rows: sectionRows,
+    }))
 })
 const layoutBlocks = computed(() => buildChannelStatusLayout(platformSections.value))
 const timelineLength = computed(() => ({ '90m': 18, '24h': 24, '7d': 14, '30d': 30 })[filter.value.range])

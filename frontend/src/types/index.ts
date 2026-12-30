@@ -133,6 +133,8 @@ export interface CurrentUserTenantProfile {
   tenant_active: boolean
   model_plaza_description?: string
   profile_revision?: string
+  api_key_platform_order?: string[]
+  default_smart_routing_enabled?: boolean
 }
 
 export interface User {
@@ -509,6 +511,8 @@ export interface PublicSettings {
   bark_notify_enabled?: boolean
   feishu_notify_enabled?: boolean
   wecom_notify_enabled?: boolean
+  api_key_platform_order?: string[]
+  default_smart_routing_enabled?: boolean
 }
 
 export interface AuthResponse {
@@ -1035,6 +1039,7 @@ export interface ApiKey {
   route_group_count?: number
   is_smart_routing?: boolean
   status: 'active' | 'inactive' | 'disabled' | 'quota_exhausted' | 'expired'
+  disable_reason?: string
   ip_whitelist: string[]
   ip_blacklist: string[]
   last_used_at: string | null

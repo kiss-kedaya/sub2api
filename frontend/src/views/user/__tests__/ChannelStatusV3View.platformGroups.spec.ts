@@ -311,4 +311,29 @@ describe('ChannelStatusV3View platform grouping', () => {
     await flushPromises()
     expect(getViewCache<number[]>('user:monitor:watchSubs')).toEqual([2])
   })
+
+  it('orders cards and platform sections by backend display_order when provided', async () => {
+    getMatrix.mockResolvedValue({
+      coverage: coverage(),
+      group_by: 'platform_group',
+      items: [
+        { ...row('anthropic', 1, 'Claude A'), display_order: 2 },
+        { ...row('anthropic', 2, 'Claude B'), display_order: 3 },
+        { ...row('openai', 10, 'GPT B'), display_order: 1 },
+        { ...row('openai', 11, 'GPT A'), display_order: 0 },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const sections = wrapper.findAll('[data-testid^="channel-status-platform-"]')
+    expect(sections.map((el) => el.attributes('data-testid'))).toEqual([
+      'channel-status-platform-openai',
+      'channel-status-platform-anthropic',
+    ])
+    const openaiCards = sections[0].findAll('[data-testid^="card-"]')
+    expect(openaiCards.map((c) => c.text())).toEqual(['GPT A', 'GPT B'])
+    const anthropicCards = sections[1].findAll('[data-testid^="card-"]')
+    expect(anthropicCards.map((c) => c.text())).toEqual(['Claude A', 'Claude B'])
+  })
 })

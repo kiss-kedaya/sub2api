@@ -334,7 +334,7 @@ describe('end-user subsite white-label i18n & bundle isolation guard', () => {
       for (const specifier of extractStaticImports(current)) {
         const resolved = resolveStaticImport(srcDir, current, specifier)
         if (!resolved) continue
-        const normalized = resolved.replace(/\\/g, '/')
+        const normalized = relative(srcDir, resolved).replace(/\\/g, '/')
         if (/subsite/i.test(normalized)) {
           violations.push(`${relative(srcDir, current).replace(/\\/g, '/')} -> ${specifier}`)
         }
