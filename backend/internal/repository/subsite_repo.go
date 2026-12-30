@@ -537,10 +537,14 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 	var showRateChangeHints bool
 	var inviteRebateRate sql.NullFloat64
 	var groupAutoSyncRuleRaw []byte
+	var apiKeyPlatformOrderRaw []byte
+	var channelStatusGroupOrderRaw []byte
 	err := scanner.Scan(
 		&s.ID, &s.OwnerUserID, &s.OwnerEmail, &s.OwnerUsername, &s.Status,
 		&s.SiteName, &s.SiteSubtitle, &s.LogoURL, &s.ContactURL, &s.FooterText,
-		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &showRateChangeHints, &s.UsageRankingPublicEnabled, &s.AutoApproveDomains, &s.AllowOnlineBalanceClawback,
+		&s.ModelPlazaDescription, &s.ShowMainAnnouncements, &s.ShowSelfOperatedMonitor, &showRateChangeHints, &s.UsageRankingPublicEnabled,
+		&apiKeyPlatformOrderRaw, &channelStatusGroupOrderRaw, &s.DefaultSmartRoutingEnabled,
+		&s.AutoApproveDomains, &s.AllowOnlineBalanceClawback,
 		&s.RebateMode, &s.MainSiteAffPolicy, &inviteRebateEnabled, &inviteRebateRate, &s.MaxMarkupRatio, &s.CommissionFreezeDays, &s.DailyTransferLimit,
 		&groupAutoSyncRuleRaw,
 		&s.AdminNote, &approvedAt, &approvedBy, &suspendedAt, &closedAt,
@@ -557,6 +561,7 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 		_ = json.Unmarshal(groupAutoSyncRuleRaw, &parsedRule)
 	}
 	s.GroupAutoSyncRule = service.NormalizeSubsiteGroupAutoSyncRule(parsedRule)
+	s.APIKeyPlatformOrder, s.ChannelStatusGroupOrder = unmarshalSubsiteDisplayPreferenceSlices(apiKeyPlatformOrderRaw, channelStatusGroupOrderRaw)
 	s.MainSiteAffPolicy = s.EffectiveMainSiteAffPolicy()
 	s.ShowRateChangeHints = &showRateChangeHints
 	s.InviteRebateEnabled = &inviteRebateEnabled
@@ -586,7 +591,9 @@ func scanSubsiteRow(scanner interface{ Scan(...any) error }) (*service.Subsite, 
 const subsiteSelectCols = `
 	SELECT s.id, s.owner_user_id, COALESCE(u.email, ''), COALESCE(u.username, ''), s.status,
 	       s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
+	       s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled,
+	       COALESCE(s.api_key_platform_order, '[]'::jsonb), COALESCE(s.channel_status_group_order, '[]'::jsonb), s.default_smart_routing_enabled,
+	       s.auto_approve_domains, s.allow_online_balance_clawback,
 	       s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 	       s.max_markup_ratio::double precision, s.commission_freeze_days,
 	       s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
@@ -682,7 +689,9 @@ func (r *subsiteRepository) UpdateSubsiteGroupAutoSyncRule(ctx context.Context, 
 		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled,
+		            COALESCE(s.api_key_platform_order, '[]'::jsonb), COALESCE(s.channel_status_group_order, '[]'::jsonb), s.default_smart_routing_enabled,
+		            s.auto_approve_domains, s.allow_online_balance_clawback,
 		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),
@@ -1405,12 +1414,15 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 	var showSelfOpMonitor bool
 	var showRateChangeHints bool
 	var usageRankingPublic bool
+	var apiKeyPlatformOrderRaw []byte
+	var channelStatusGroupOrderRaw []byte
 	var inviteRate sql.NullFloat64
 	err := r.db.QueryRowContext(ctx,
 		`SELECT s.id, s.owner_user_id, s.status, d.domain, d.status,
 		        COALESCE(d.domain_type, 'custom'), COALESCE(d.wildcard_base_domain, ''),
 		        s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
 		        s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled,
+		        COALESCE(s.api_key_platform_order, '[]'::jsonb), COALESCE(s.channel_status_group_order, '[]'::jsonb), s.default_smart_routing_enabled,
 		        s.rebate_mode, s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		        s.max_markup_ratio::double precision, s.commission_freeze_days,
 		        s.daily_transfer_limit::double precision
@@ -1423,6 +1435,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 		&t.DomainType, &t.WildcardBaseDomain,
 		&t.SiteName, &t.SiteSubtitle, &t.LogoURL, &t.ContactURL, &t.FooterText,
 		&t.ModelPlazaDescription, &showMain, &showSelfOpMonitor, &showRateChangeHints, &usageRankingPublic,
+		&apiKeyPlatformOrderRaw, &channelStatusGroupOrderRaw, &t.DefaultSmartRoutingEnabled,
 		&t.RebateMode, &t.InviteRebateEnabled, &inviteRate,
 		&t.MaxMarkupRatio, &t.CommissionFreezeDays, &t.DailyTransferLimit,
 	)
@@ -1445,6 +1458,7 @@ func (r *subsiteRepository) GetTenantByDomain(ctx context.Context, normalizedDom
 	t.ShowSelfOperatedMonitor = &showSelfOpMonitor
 	t.ShowRateChangeHints = &showRateChangeHints
 	t.UsageRankingPublicEnabled = &usageRankingPublic
+	t.APIKeyPlatformOrder, t.ChannelStatusGroupOrder = unmarshalSubsiteDisplayPreferenceSlices(apiKeyPlatformOrderRaw, channelStatusGroupOrderRaw)
 	if inviteRate.Valid {
 		v := inviteRate.Float64
 		t.InviteRebateRatePercent = &v
@@ -7754,7 +7768,9 @@ func (r *subsiteRepository) CloseSubsiteAtomic(ctx context.Context, subsiteID, a
 		            COALESCE((SELECT u.username FROM users u WHERE u.id = s.owner_user_id), ''),
 		            s.status,
 		            s.site_name, s.site_subtitle, s.logo_url, s.contact_url, s.footer_text,
-		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled, s.auto_approve_domains, s.allow_online_balance_clawback,
+		            s.model_plaza_description, s.show_main_announcements, s.show_self_operated_monitor, s.show_rate_change_hints, s.usage_ranking_public_enabled,
+		            COALESCE(s.api_key_platform_order, '[]'::jsonb), COALESCE(s.channel_status_group_order, '[]'::jsonb), s.default_smart_routing_enabled,
+		            s.auto_approve_domains, s.allow_online_balance_clawback,
 		            s.rebate_mode, COALESCE(s.main_site_aff_policy, 'keep_main_site'), s.invite_rebate_enabled, s.invite_rebate_rate_percent::double precision,
 		            s.max_markup_ratio::double precision, s.commission_freeze_days,
 		            s.daily_transfer_limit::double precision, COALESCE(s.group_auto_sync_rule, '{}'::jsonb),

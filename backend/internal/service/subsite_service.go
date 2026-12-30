@@ -68,6 +68,9 @@ type Subsite struct {
 	ShowSelfOperatedMonitor    bool                     `json:"show_self_operated_monitor"`
 	ShowRateChangeHints        *bool                    `json:"show_rate_change_hints,omitempty"`
 	UsageRankingPublicEnabled  bool                     `json:"usage_ranking_public_enabled"`
+	APIKeyPlatformOrder        []string                 `json:"api_key_platform_order,omitempty"`
+	ChannelStatusGroupOrder    []int64                  `json:"channel_status_group_order,omitempty"`
+	DefaultSmartRoutingEnabled bool                     `json:"default_smart_routing_enabled"`
 	AutoApproveDomains         bool                     `json:"auto_approve_domains"`
 	AllowOnlineBalanceClawback bool                     `json:"allow_online_balance_clawback"`
 	RebateMode                 string                   `json:"rebate_mode"`
@@ -105,27 +108,30 @@ func (s *Subsite) ToTenant(domain, domainStatus string) *SubsiteTenant {
 	showRateChangeHints := s.ShouldShowRateChangeHints()
 	usageRankingPublic := s.UsageRankingPublicEnabled
 	return &SubsiteTenant{
-		ID:                        s.ID,
-		OwnerUserID:               s.OwnerUserID,
-		Status:                    s.Status,
-		Domain:                    domain,
-		DomainStatus:              domainStatus,
-		SiteName:                  s.SiteName,
-		SiteSubtitle:              s.SiteSubtitle,
-		LogoURL:                   s.LogoURL,
-		ContactURL:                s.ContactURL,
-		FooterText:                s.FooterText,
-		ModelPlazaDescription:     s.ModelPlazaDescription,
-		ShowMainAnnouncements:     &showMain,
-		ShowSelfOperatedMonitor:   &showSelfOpMonitor,
-		ShowRateChangeHints:       &showRateChangeHints,
-		UsageRankingPublicEnabled: &usageRankingPublic,
-		RebateMode:                s.RebateMode,
-		InviteRebateEnabled:       s.IsInviteRebateEnabled(),
-		InviteRebateRatePercent:   s.InviteRebateRatePercent,
-		MaxMarkupRatio:            s.MaxMarkupRatio,
-		CommissionFreezeDays:      s.CommissionFreezeDays,
-		DailyTransferLimit:        s.DailyTransferLimit,
+		ID:                         s.ID,
+		OwnerUserID:                s.OwnerUserID,
+		Status:                     s.Status,
+		Domain:                     domain,
+		DomainStatus:               domainStatus,
+		SiteName:                   s.SiteName,
+		SiteSubtitle:               s.SiteSubtitle,
+		LogoURL:                    s.LogoURL,
+		ContactURL:                 s.ContactURL,
+		FooterText:                 s.FooterText,
+		ModelPlazaDescription:      s.ModelPlazaDescription,
+		ShowMainAnnouncements:      &showMain,
+		ShowSelfOperatedMonitor:    &showSelfOpMonitor,
+		ShowRateChangeHints:        &showRateChangeHints,
+		UsageRankingPublicEnabled:  &usageRankingPublic,
+		APIKeyPlatformOrder:        NormalizeSubsiteAPIKeyPlatformOrderForRead(s.APIKeyPlatformOrder),
+		ChannelStatusGroupOrder:    NormalizeSubsiteChannelStatusGroupOrderForRead(s.ChannelStatusGroupOrder),
+		DefaultSmartRoutingEnabled: s.DefaultSmartRoutingEnabled,
+		RebateMode:                 s.RebateMode,
+		InviteRebateEnabled:        s.IsInviteRebateEnabled(),
+		InviteRebateRatePercent:    s.InviteRebateRatePercent,
+		MaxMarkupRatio:             s.MaxMarkupRatio,
+		CommissionFreezeDays:       s.CommissionFreezeDays,
+		DailyTransferLimit:         s.DailyTransferLimit,
 	}
 }
 

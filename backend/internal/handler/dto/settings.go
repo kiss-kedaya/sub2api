@@ -583,13 +583,15 @@ type PublicSettings struct {
 
 	UsageUserRankingEnabled bool `json:"usage_user_ranking_enabled"`
 
-	TeamsEnabled                    bool `json:"teams_enabled"`
-	AIToolsEnabled                  bool `json:"ai_tools_enabled"`
-	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
-	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
-	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
-	FeishuNotifyEnabled             bool `json:"feishu_notify_enabled"`
-	WeComNotifyEnabled              bool `json:"wecom_notify_enabled"`
+	TeamsEnabled                    bool     `json:"teams_enabled"`
+	AIToolsEnabled                  bool     `json:"ai_tools_enabled"`
+	PersonalAPIKeyEnabled           bool     `json:"personal_api_key_enabled"`
+	APIKeyCreateVerificationEnabled bool     `json:"api_key_create_verification_enabled"`
+	APIKeyPlatformOrder             []string `json:"api_key_platform_order,omitempty"`
+	DefaultSmartRoutingEnabled      bool     `json:"default_smart_routing_enabled"`
+	BarkNotifyEnabled               bool     `json:"bark_notify_enabled"`
+	FeishuNotifyEnabled             bool     `json:"feishu_notify_enabled"`
+	WeComNotifyEnabled              bool     `json:"wecom_notify_enabled"`
 
 	// Site theme (read-only here; the primary admin edits it via /admin/settings/theme).
 	ThemePrimary     string  `json:"theme_primary"`

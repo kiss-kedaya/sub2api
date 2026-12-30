@@ -649,6 +649,9 @@ func (s *SettingService) GetPublicSettingsWithMeta(ctx context.Context) (*Public
 		pub.LoginAgreementUpdatedAt = ""
 		// Project subsite's own masked usage ranking toggle instead of main-site's.
 		pub.UsageUserRankingEnabled = tenant.ShouldEnableUsageRankingPublic()
+		// Project subsite's display & onboarding preferences under zero-trace neutral keys.
+		pub.APIKeyPlatformOrder = NormalizeSubsiteAPIKeyPlatformOrderForRead(tenant.APIKeyPlatformOrder)
+		pub.DefaultSmartRoutingEnabled = tenant.DefaultSmartRoutingEnabled
 		pub.LoginAgreementRevision = ""
 		// B-6: Clear main-site branding/link fallbacks on subsite domains; subsite invite rebate
 		// requires both the platform affiliate switch and the subsite's invite_rebate_enabled toggle.
@@ -1072,22 +1075,24 @@ type PublicSettingsInjectionPayload struct {
 	ChannelMonitorHideThroughput bool `json:"channel_monitor_hide_throughput"`
 	// ChannelMonitorHideUserRanking hides the user ranking tab and /users payload
 	// from non-admin channel-monitor v2 viewers; default false (visible).
-	ChannelMonitorHideUserRanking   bool `json:"channel_monitor_hide_user_ranking"`
-	AvailableChannelsEnabled        bool `json:"available_channels_enabled"`
-	ModelPlazaEnabled               bool `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth           bool `json:"model_plaza_require_auth"`
-	AffiliateEnabled                bool `json:"affiliate_enabled"`
-	AffiliateWithdrawalEnabled      bool `json:"affiliate_withdrawal_enabled"`
-	RiskControlEnabled              bool `json:"risk_control_enabled"`
-	AllowUserViewErrorRequests      bool `json:"allow_user_view_error_requests"`
-	UsageUserRankingEnabled         bool `json:"usage_user_ranking_enabled"`
-	TeamsEnabled                    bool `json:"teams_enabled"`
-	AIToolsEnabled                  bool `json:"ai_tools_enabled"`
-	PersonalAPIKeyEnabled           bool `json:"personal_api_key_enabled"`
-	APIKeyCreateVerificationEnabled bool `json:"api_key_create_verification_enabled"`
-	BarkNotifyEnabled               bool `json:"bark_notify_enabled"`
-	FeishuNotifyEnabled             bool `json:"feishu_notify_enabled"`
-	WeComNotifyEnabled              bool `json:"wecom_notify_enabled"`
+	ChannelMonitorHideUserRanking   bool     `json:"channel_monitor_hide_user_ranking"`
+	AvailableChannelsEnabled        bool     `json:"available_channels_enabled"`
+	ModelPlazaEnabled               bool     `json:"model_plaza_enabled"`
+	ModelPlazaRequireAuth           bool     `json:"model_plaza_require_auth"`
+	AffiliateEnabled                bool     `json:"affiliate_enabled"`
+	AffiliateWithdrawalEnabled      bool     `json:"affiliate_withdrawal_enabled"`
+	RiskControlEnabled              bool     `json:"risk_control_enabled"`
+	AllowUserViewErrorRequests      bool     `json:"allow_user_view_error_requests"`
+	UsageUserRankingEnabled         bool     `json:"usage_user_ranking_enabled"`
+	TeamsEnabled                    bool     `json:"teams_enabled"`
+	AIToolsEnabled                  bool     `json:"ai_tools_enabled"`
+	PersonalAPIKeyEnabled           bool     `json:"personal_api_key_enabled"`
+	APIKeyCreateVerificationEnabled bool     `json:"api_key_create_verification_enabled"`
+	APIKeyPlatformOrder             []string `json:"api_key_platform_order,omitempty"`
+	DefaultSmartRoutingEnabled      bool     `json:"default_smart_routing_enabled"`
+	BarkNotifyEnabled               bool     `json:"bark_notify_enabled"`
+	FeishuNotifyEnabled             bool     `json:"feishu_notify_enabled"`
+	WeComNotifyEnabled              bool     `json:"wecom_notify_enabled"`
 
 	// Site theme: allowlisted names only; the frontend maps them to built-in palettes.
 	ThemePrimary     string  `json:"theme_primary"`
@@ -1212,6 +1217,8 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		AIToolsEnabled:                  settings.AIToolsEnabled,
 		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
+		APIKeyPlatformOrder:             NormalizeSubsiteAPIKeyPlatformOrderForRead(settings.APIKeyPlatformOrder),
+		DefaultSmartRoutingEnabled:      settings.DefaultSmartRoutingEnabled,
 		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
 		FeishuNotifyEnabled:             settings.FeishuNotifyEnabled,
 		WeComNotifyEnabled:              settings.WeComNotifyEnabled,

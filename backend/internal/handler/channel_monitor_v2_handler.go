@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -50,6 +51,19 @@ func (h *ChannelMonitorV2Handler) shouldShowSelfOperatedMonitor(ctx context.Cont
 		return h.subsiteService.ShouldShowSelfOperatedMonitorForSubsite(ctx, subsiteID)
 	}
 	return true
+}
+
+func (h *ChannelMonitorV2Handler) resolveChannelStatusGroupOrder(ctx context.Context, subsiteID int64) []int64 {
+	if subsiteID <= 0 {
+		return nil
+	}
+	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.ID == subsiteID {
+		return service.NormalizeSubsiteChannelStatusGroupOrderForRead(tenant.ChannelStatusGroupOrder)
+	}
+	if h.subsiteService != nil {
+		return h.subsiteService.GetChannelStatusGroupOrderForSubsite(ctx, subsiteID)
+	}
+	return nil
 }
 
 // channelMonitorV2IsAdmin is true when the request already passed admin auth
@@ -169,7 +183,7 @@ func (h *ChannelMonitorV2Handler) matrix(c *gin.Context, admin bool) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	displayNames, ok := h.scopeFilterWithDisplayNames(c, &filter, admin)
+	viewerScope, ok := h.scopeFilterWithViewerScope(c, &filter, admin)
 	if !ok {
 		return
 	}
@@ -178,8 +192,12 @@ func (h *ChannelMonitorV2Handler) matrix(c *gin.Context, admin bool) {
 		response.ErrorFrom(c, err)
 		return
 	}
-	if !admin {
-		overlayChannelMonitorV2MatrixNames(result, displayNames)
+	if !admin && result != nil {
+		var customOrder []int64
+		if filter.SubsiteID != nil && *filter.SubsiteID > 0 {
+			customOrder = h.resolveChannelStatusGroupOrder(c.Request.Context(), *filter.SubsiteID)
+		}
+		overlayChannelMonitorV2MatrixForViewer(result, viewerScope.displayNames, customOrder, viewerScope.availableGroupOrder)
 	}
 	response.Success(c, result)
 }
@@ -327,27 +345,41 @@ func (h *ChannelMonitorV2Handler) scopeFilter(c *gin.Context, filter *service.Ch
 	return ok
 }
 
+type channelMonitorV2ViewerScope struct {
+	displayNames        map[int64]string
+	availableGroupOrder []int64
+}
+
 func (h *ChannelMonitorV2Handler) scopeFilterWithDisplayNames(c *gin.Context, filter *service.ChannelMonitorV2Filter, admin bool) (map[int64]string, bool) {
+	scope, ok := h.scopeFilterWithViewerScope(c, filter, admin)
+	if !ok {
+		return nil, false
+	}
+	return scope.displayNames, true
+}
+
+func (h *ChannelMonitorV2Handler) scopeFilterWithViewerScope(c *gin.Context, filter *service.ChannelMonitorV2Filter, admin bool) (channelMonitorV2ViewerScope, bool) {
 	if admin {
-		return nil, true
+		return channelMonitorV2ViewerScope{}, true
 	}
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok || subject.UserID <= 0 {
 		response.Unauthorized(c, "user not found in context")
-		return nil, false
+		return channelMonitorV2ViewerScope{}, false
 	}
 	if h.apiKeyService == nil {
 		response.Error(c, http.StatusInternalServerError, "channel monitor group authorization unavailable")
-		return nil, false
+		return channelMonitorV2ViewerScope{}, false
 	}
 	groups, err := h.apiKeyService.GetAvailableGroups(c.Request.Context(), subject.UserID)
 	if err != nil {
 		response.ErrorFrom(c, err)
-		return nil, false
+		return channelMonitorV2ViewerScope{}, false
 	}
 	filter.RestrictGroups = true
 	filter.AllowedGroupIDs = make([]int64, 0, len(groups))
 	displayNames := make(map[int64]string, len(groups))
+	availableGroupOrder := make([]int64, 0, len(groups))
 	ctx := c.Request.Context()
 	if tenant, ok := service.SubsiteTenantFromContext(ctx); ok && tenant != nil && tenant.IsActive() {
 		tid := tenant.ID
@@ -380,6 +412,7 @@ func (h *ChannelMonitorV2Handler) scopeFilterWithDisplayNames(c *gin.Context, fi
 				filter.SubsiteID = &idCopy
 			}
 			filter.ExtraAllowedGroupIDs = append(filter.ExtraAllowedGroupIDs, g.ID)
+			availableGroupOrder = append(availableGroupOrder, g.ID)
 			platform := strings.ToLower(strings.TrimSpace(g.Platform))
 			if platform != "" && platform != service.PlatformComposite {
 				if _, exists := extraPlatformSet[platform]; !exists {
@@ -393,11 +426,15 @@ func (h *ChannelMonitorV2Handler) scopeFilterWithDisplayNames(c *gin.Context, fi
 			continue
 		}
 		filter.AllowedGroupIDs = append(filter.AllowedGroupIDs, g.ID)
+		availableGroupOrder = append(availableGroupOrder, g.ID)
 		if name := strings.TrimSpace(g.Name); name != "" {
 			displayNames[g.ID] = name
 		}
 	}
-	return displayNames, true
+	return channelMonitorV2ViewerScope{
+		displayNames:        displayNames,
+		availableGroupOrder: availableGroupOrder,
+	}, true
 }
 
 func overlayChannelMonitorV2DimensionNames(result *service.ChannelMonitorV2Dimensions, displayNames map[int64]string) {
@@ -411,17 +448,101 @@ func overlayChannelMonitorV2DimensionNames(result *service.ChannelMonitorV2Dimen
 	}
 }
 
+func buildChannelStatusDisplayOrderRank(customOrder, availableGroupOrder []int64) map[int64]int {
+	if len(availableGroupOrder) == 0 {
+		return nil
+	}
+	allowedSet := make(map[int64]struct{}, len(availableGroupOrder))
+	for _, gid := range availableGroupOrder {
+		if gid > 0 {
+			allowedSet[gid] = struct{}{}
+		}
+	}
+	ranks := make(map[int64]int, len(allowedSet))
+	nextRank := 0
+	for _, gid := range customOrder {
+		if _, ok := allowedSet[gid]; !ok {
+			continue
+		}
+		if _, ranked := ranks[gid]; ranked {
+			continue
+		}
+		ranks[gid] = nextRank
+		nextRank++
+	}
+	for _, gid := range availableGroupOrder {
+		if gid <= 0 {
+			continue
+		}
+		if _, ranked := ranks[gid]; ranked {
+			continue
+		}
+		ranks[gid] = nextRank
+		nextRank++
+	}
+	return ranks
+}
+
+// overlayChannelMonitorV2MatrixForViewer clones result.Items before applying
+// tenant-scoped display names, neutral display_order ranks, and stable ordering
+// so cached matrix slices are never mutated in place across tenants.
+func overlayChannelMonitorV2MatrixForViewer(
+	result *service.ChannelMonitorV2Matrix,
+	displayNames map[int64]string,
+	customOrder []int64,
+	availableGroupOrder []int64,
+) {
+	if result == nil || len(result.Items) == 0 {
+		return
+	}
+	ranks := buildChannelStatusDisplayOrderRank(customOrder, availableGroupOrder)
+	cloned := make([]service.ChannelMonitorV2MatrixRow, len(result.Items))
+	copy(cloned, result.Items)
+	hasAnyOrder := false
+	for i := range cloned {
+		if cloned[i].GroupID != nil {
+			gid := *cloned[i].GroupID
+			if name, ok := displayNames[gid]; ok && name != "" {
+				cloned[i].GroupName = name
+			}
+			if rank, ok := ranks[gid]; ok {
+				r := rank
+				cloned[i].DisplayOrder = &r
+				hasAnyOrder = true
+			}
+		}
+	}
+	if hasAnyOrder {
+		sort.SliceStable(cloned, func(i, j int) bool {
+			ai := cloned[i].DisplayOrder
+			aj := cloned[j].DisplayOrder
+			switch {
+			case ai != nil && aj != nil:
+				return *ai < *aj
+			case ai != nil:
+				return true
+			default:
+				return false
+			}
+		})
+	}
+	result.Items = cloned
+}
+
 func overlayChannelMonitorV2MatrixNames(result *service.ChannelMonitorV2Matrix, displayNames map[int64]string) {
 	if result == nil || len(displayNames) == 0 {
 		return
 	}
-	for i := range result.Items {
-		if result.Items[i].GroupID != nil {
-			if name, ok := displayNames[*result.Items[i].GroupID]; ok && name != "" {
-				result.Items[i].GroupName = name
+	cloned := make([]service.ChannelMonitorV2MatrixRow, len(result.Items))
+	copy(cloned, result.Items)
+	for i := range cloned {
+		if cloned[i].GroupID != nil {
+			if name, ok := displayNames[*cloned[i].GroupID]; ok && name != "" {
+				cloned[i].GroupName = name
 			}
 		}
 	}
+	result.Items = cloned
 }
 
 func (h *ChannelMonitorV2Handler) parseFilter(c *gin.Context) (service.ChannelMonitorV2Filter, bool) {

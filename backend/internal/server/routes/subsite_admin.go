@@ -81,6 +81,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.GET("/overview", h.SubsiteAdmin.GetOverview)
 	group.GET("/brand", h.SubsiteAdmin.GetBrand)
 	group.PUT("/brand", h.SubsiteAdmin.UpdateBrand)
+	group.GET("/display-preferences", h.SubsiteAdmin.GetDisplayPreferences)
+	group.PUT("/display-preferences", h.SubsiteAdmin.UpdateDisplayPreferences)
 
 	// Custom & Wildcard Domains
 	group.GET("/domains", h.SubsiteAdmin.ListDomains)
