@@ -825,9 +825,9 @@ func (r *apiKeyRepository) DisableSubsiteOwnerAPIKeyAtomic(
 		    AND team_id IS NULL
 		    AND deleted_at IS NULL
 		    AND (
-		        status = $9
+		        status IN ($9, $10, $11)
 		        OR (
-		            status = $10
+		            status = $12
 		            AND disabled_by_scope = $2
 		            AND disabled_by_subsite_id = $3
 		        )
@@ -841,6 +841,8 @@ func (r *apiKeyRepository) DisableSubsiteOwnerAPIKeyAtomic(
 		keyID,
 		userID,
 		service.StatusAPIKeyActive,
+		service.StatusAPIKeyExpired,
+		service.StatusAPIKeyQuotaExhausted,
 		service.StatusAPIKeyDisabled,
 	)
 	if err != nil {

@@ -149,6 +149,26 @@ func TestAPIKeyRepository_DisableSubsiteOwnerAPIKeyAtomic(t *testing.T) {
 		require.NotNil(t, got.DisabledAt)
 	})
 
+	t.Run("expired and quota-exhausted keys are eligible for owner disable", func(t *testing.T) {
+		expired := createKey("expired", "tok-owner-disable-008", service.StatusAPIKeyExpired, service.APIKeyDisabledByScopeNone, nil)
+		disabled, err := keyRepo.DisableSubsiteOwnerAPIKeyAtomic(ctx, expired.ID, user.ID, subID, "过期后停用", now)
+		require.NoError(t, err)
+		require.True(t, disabled)
+		got, err := keyRepo.GetByID(ctx, expired.ID)
+		require.NoError(t, err)
+		require.Equal(t, service.StatusAPIKeyDisabled, got.Status)
+		require.Equal(t, service.APIKeyDisabledByScopeSubsiteOwner, got.DisabledByScope)
+
+		quota := createKey("quota", "tok-owner-disable-009", service.StatusAPIKeyQuotaExhausted, service.APIKeyDisabledByScopeNone, nil)
+		disabled, err = keyRepo.DisableSubsiteOwnerAPIKeyAtomic(ctx, quota.ID, user.ID, subID, "额度用尽后停用", now)
+		require.NoError(t, err)
+		require.True(t, disabled)
+		got, err = keyRepo.GetByID(ctx, quota.ID)
+		require.NoError(t, err)
+		require.Equal(t, service.StatusAPIKeyDisabled, got.Status)
+		require.Equal(t, service.APIKeyDisabledByScopeSubsiteOwner, got.DisabledByScope)
+	})
+
 	t.Run("re-Disable by the same subsite owner updates reason only", func(t *testing.T) {
 		k := createKey("own-disabled", "tok-owner-disable-002", service.StatusAPIKeyDisabled, service.APIKeyDisabledByScopeSubsiteOwner, &subID)
 

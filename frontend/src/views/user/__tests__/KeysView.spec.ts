@@ -261,10 +261,17 @@ vi.mock('@/features/channel-monitor-v2/groupStatusDot', () => ({
   loadGroupStatusClasses: vi.fn().mockResolvedValue({}),
 }))
 
+const appStoreOverrides = vi.hoisted(() => ({
+  effectiveDefaultSmartRoutingEnabled: undefined as boolean | undefined,
+}))
+
 vi.mock('@/stores/app', () => ({
   useAppStore: () => ({
     showError,
     showSuccess,
+    get effectiveDefaultSmartRoutingEnabled() {
+      return appStoreOverrides.effectiveDefaultSmartRoutingEnabled
+    },
   }),
 }))
 
@@ -496,6 +503,7 @@ beforeEach(() => {
   createKey.mockReset()
   showError.mockReset()
   showSuccess.mockReset()
+  appStoreOverrides.effectiveDefaultSmartRoutingEnabled = undefined
 })
 
 // Default stubs keep every existing assertion's surface unchanged. Rich-row tests
@@ -3307,6 +3315,7 @@ describe('user KeysView 创建弹窗（Quiet 流程）与页面过期守卫', ()
     authUser.value = { id: 1, email: 'user@example.com' }
     getVerificationFactors.mockResolvedValue(passwordFactors)
     getAvailableGroups.mockResolvedValue([{ id: 3, name: 'DeepSeek', platform: 'deepseek' }])
+    getUserGroupRates.mockResolvedValue({})
   })
 
   afterEach(() => {
@@ -3972,6 +3981,48 @@ describe('user KeysView 创建弹窗（Quiet 流程）与页面过期守卫', ()
         expect(wrapper.find('#key-form').exists()).toBe(true)
         expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(false)
 
+        resolveGroups([
+          { id: 1, name: 'Claude', platform: 'anthropic', subscription_type: 'standard', rate_multiplier: 1 },
+          { id: 2, name: 'GPT', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1 },
+        ])
+        await flushPromises()
+        await nextTick()
+
+        expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('uses the tenant-aware smart-routing default over the main-site public setting', async () => {
+      let resolveGroups!: (val: unknown[]) => void
+      getAvailableGroups.mockImplementationOnce(() => new Promise((resolve) => { resolveGroups = resolve }))
+      appStoreOverrides.effectiveDefaultSmartRoutingEnabled = true
+      getPublicSettings.mockResolvedValueOnce({ default_smart_routing_enabled: false })
+
+      const { wrapper } = await mountWithRouter('/keys?create=1')
+      try {
+        resolveGroups([
+          { id: 1, name: 'Claude', platform: 'anthropic', subscription_type: 'standard', rate_multiplier: 1 },
+          { id: 2, name: 'GPT', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1 },
+        ])
+        await flushPromises()
+        await nextTick()
+
+        expect(wrapper.find('[data-test="smart-routing-editor"]').exists()).toBe(true)
+      } finally {
+        wrapper.unmount()
+      }
+    })
+
+    it('keeps the main-site smart-routing default when no tenant overlay applies', async () => {
+      let resolveGroups!: (val: unknown[]) => void
+      getAvailableGroups.mockImplementationOnce(() => new Promise((resolve) => { resolveGroups = resolve }))
+      appStoreOverrides.effectiveDefaultSmartRoutingEnabled = undefined
+      getPublicSettings.mockResolvedValueOnce({ default_smart_routing_enabled: true })
+
+      const { wrapper } = await mountWithRouter('/keys?create=1')
+      try {
         resolveGroups([
           { id: 1, name: 'Claude', platform: 'anthropic', subscription_type: 'standard', rate_multiplier: 1 },
           { id: 2, name: 'GPT', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1 },
