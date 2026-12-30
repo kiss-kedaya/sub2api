@@ -1382,6 +1382,25 @@ func TestOpenAIFilesUploadNeverSilentlyDegradesOnTransient429502503AndFallsBackO
 		require.Equal(t, http.StatusOK, recDoc.Code, recDoc.Body.String())
 		require.Equal(t, "file-upstream-doc-1", gjson.GetBytes(recDoc.Body.Bytes(), "id").String())
 		require.Len(t, upstream.snapshot(), 1)
+
+		// Non-MP4 video (WebM) must NOT be intercepted by MP4-only direct staging; it stays on the upstream route.
+		var webmBuf bytes.Buffer
+		webmW := multipart.NewWriter(&webmBuf)
+		require.NoError(t, webmW.WriteField("purpose", "user_data"))
+		webmHdr := make(textproto.MIMEHeader)
+		webmHdr.Set("Content-Disposition", `form-data; name="file"; filename="clip.webm"`)
+		webmHdr.Set("Content-Type", "video/webm")
+		webmPart, err := webmW.CreatePart(webmHdr)
+		require.NoError(t, err)
+		_, err = webmPart.Write([]byte{0x1A, 0x45, 0xDF, 0xA3, 0x01, 0x02, 0x03, 0x04})
+		require.NoError(t, err)
+		require.NoError(t, webmW.Close())
+
+		cWebm, recWebm := newFilesGinContext(http.MethodPost, "/v1/files", webmBuf.Bytes(), webmW.FormDataContentType(), userKey, nil)
+		h.FilesUpload(cWebm)
+		require.Equal(t, http.StatusOK, recWebm.Code, recWebm.Body.String())
+		require.Equal(t, "file-upstream-doc-1", gjson.GetBytes(recWebm.Body.Bytes(), "id").String())
+		require.Len(t, upstream.snapshot(), 2)
 	})
 }
 

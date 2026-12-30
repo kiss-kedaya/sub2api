@@ -187,7 +187,7 @@ func (h *OpenAIGatewayHandler) FilesUpload(c *gin.Context) {
 	if apiKey.GroupID != nil {
 		originalGroupID = *apiKey.GroupID
 	}
-	if canStageVideo && strings.EqualFold(spooled.Purpose, "user_data") && h.gatewayService.ShouldStageOpenAIVideoDirectly() {
+	if canStageVideo && spooled.IsStageableMP4() && h.gatewayService.ShouldStageOpenAIVideoDirectly() {
 		h.stageOpenAIVideoUploadResponse(c, apiKey, tenant, originalGroupID, spooled, reqLog)
 		return
 	}

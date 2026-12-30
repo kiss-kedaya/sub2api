@@ -1086,6 +1086,13 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// when native video_read(client) is rejected across the group before any
 	// semantic bytes reach the client, rewrite into standard function tools and
 	// replay once across the pool without leaking internal __sub2_ names.
+	isClientVideoFallbackErr := func(fe *service.UpstreamFailoverError) bool {
+		if fe == nil {
+			return false
+		}
+		return service.IsOpenAIUnsupportedVideoReadToolError(fe.StatusCode, fe.ResponseBody) ||
+			(hasClientVideoReq && service.IsOpenAIClientVideoReadServerOnlyError(fe.StatusCode, fe.ResponseBody))
+	}
 	activateClientVideoBridgeFallback := func() (activated bool, wroteErr bool) {
 		// Check semantic output (ignoring pure SSE keepalive comment heartbeats)
 		// so streaming cold-start fallback works even after pre-header keepalives.
@@ -1429,7 +1436,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				return
 			}
 			if lastFailoverErr != nil {
-				if service.IsOpenAIUnsupportedVideoReadToolError(lastFailoverErr.StatusCode, lastFailoverErr.ResponseBody) {
+				if isClientVideoFallbackErr(lastFailoverErr) {
 					if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
 						continue
 					} else if wroteErr {
@@ -1802,7 +1809,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					shouldRetryNext := failoverErr.ShouldRetryNextAccount()
 					if shouldRetryNext {
 						if reason := budget.spend(time.Now()); reason != "" {
-							if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+							if isClientVideoFallbackErr(failoverErr) {
 								if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
 									continue
 								} else if wroteErr {
@@ -1873,7 +1880,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 					if !shouldRetryNext {
-						if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+						if isClientVideoFallbackErr(failoverErr) {
 							if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
 								continue
 							} else if wroteErr {
@@ -1907,7 +1914,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						}
 					}
 					if !fillSchedulingSwitchAllowed(switchCount, maxAccountSwitches) {
-						if service.IsOpenAIUnsupportedVideoReadToolError(failoverErr.StatusCode, failoverErr.ResponseBody) {
+						if isClientVideoFallbackErr(failoverErr) {
 							if activated, wroteErr := activateClientVideoBridgeFallback(); activated {
 								continue
 							} else if wroteErr {

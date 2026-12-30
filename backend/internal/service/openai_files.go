@@ -437,6 +437,25 @@ type SpooledOpenAIFileUpload struct {
 	closed        bool
 }
 
+// IsStageableMP4 reports whether a spooled upload is an MP4-compatible
+// user_data video eligible for local MP4 validation and gateway staging.
+// Non-MP4 video formats (e.g. WebM, MKV, AVI) return false so they stay on the
+// upstream /v1/files route even when stage-first or local mode is enabled.
+func (u *SpooledOpenAIFileUpload) IsStageableMP4() bool {
+	if u == nil || !u.IsVideo || !strings.EqualFold(strings.TrimSpace(u.Purpose), "user_data") {
+		return false
+	}
+	ct := strings.ToLower(strings.TrimSpace(u.FileContentType))
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
+	if ct != "" && ct != "application/octet-stream" {
+		return ct == "video/mp4" || ct == "video/x-m4v"
+	}
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(u.Filename)))
+	return ext == ".mp4" || ext == ".m4v"
+}
+
 type multipartFilePartReadCloser struct {
 	part   *multipart.Part
 	parent io.ReadCloser
@@ -902,15 +921,13 @@ func (s *OpenAIGatewayService) ShouldStageOpenAIVideoDirectly() bool {
 	if !s.VideoStagingAvailable() {
 		return false
 	}
-	if s.cfg != nil && s.cfg.Gateway.VideoBridgeStageFirst {
-		return true
-	}
 	switch s.VideoBridgeMode() {
+	case "disabled", "off":
+		return false
 	case "local", "local_ffmpeg", "agentic_ffmpeg":
 		return true
-	default:
-		return false
 	}
+	return s.cfg != nil && s.cfg.Gateway.VideoBridgeStageFirst
 }
 
 // VideoStageMaxFileBytes returns the maximum allowed staged MP4 size (default 32 MiB).
