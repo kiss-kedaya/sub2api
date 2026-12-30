@@ -72,11 +72,47 @@ describe('StepUpSkipNotice', () => {
 
     const notice = wrapper.get('[data-testid="step-up-skip-notice"]')
     expect(notice.classes()).toContain('bottom-[calc(1rem+env(safe-area-inset-bottom,0px))]')
+    expect(notice.classes()).toContain('z-[60]')
 
     const sfc = readFileSync('src/components/auth/StepUpSkipNotice.vue', 'utf8')
     expect(sfc).toContain('enter-active-class="transition-[transform,opacity] duration-200 ease-out"')
     expect(sfc).toContain('leave-active-class="transition-[transform,opacity] duration-150 ease-out"')
     expect(sfc).not.toContain('ease-in')
+    expect(sfc).not.toContain('transition-all')
+    expect(sfc).toContain('backdrop-blur-md')
     expect(sfc).toContain('motion-reduce:translate-y-0')
+  })
+
+  it('collapses to a compact icon pill on 1-click toggle and re-expands cleanly, resetting after expiry', async () => {
+    const wrapper = mountNotice()
+    recordStepUpSkip(120)
+    await flushPromises()
+
+    const collapseBtn = wrapper.get('[data-testid="step-up-skip-notice-toggle"]')
+    expect(collapseBtn.attributes('aria-expanded')).toBe('true')
+
+    await collapseBtn.trigger('click')
+    await flushPromises()
+
+    const expandBtn = wrapper.get('[data-testid="step-up-skip-notice-toggle"]')
+    expect(expandBtn.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('[data-testid="step-up-skip-notice-text"]').text()).toContain('2:00')
+
+    await expandBtn.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="step-up-skip-notice-toggle"]').attributes('aria-expanded')).toBe('true')
+
+    // Collapse again, let grace window expire, and verify a new grace window starts expanded.
+    await wrapper.get('[data-testid="step-up-skip-notice-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="step-up-skip-notice-toggle"]').attributes('aria-expanded')).toBe('false')
+
+    vi.advanceTimersByTime(121_000)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="step-up-skip-notice"]').exists()).toBe(false)
+
+    recordStepUpSkip(90)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="step-up-skip-notice-toggle"]').attributes('aria-expanded')).toBe('true')
   })
 })

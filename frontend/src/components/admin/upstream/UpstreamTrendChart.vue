@@ -36,11 +36,16 @@ import {
   Tooltip,
   type ChartData,
   type ChartOptions,
-  type ScriptableContext,
   type TooltipItem,
 } from 'chart.js'
 import { Chart } from 'vue-chartjs'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import {
+  chartTooltipStyle,
+  createCompactTimeTickCallback,
+  makeAreaGradient,
+  solidPointLegendLabels,
+  useChartTheme,
+} from '@/components/charts/chartTheme'
 import { formatUpstreamMoney } from '@/composables/useUpstreamChannelsWorkspace'
 import type { UpstreamMonitorPoint, UpstreamTrendPoint } from '@/api/admin/upstreamMonitor'
 
@@ -87,9 +92,26 @@ const emptyHeightClass = computed(() =>
   props.mode === 'history' ? 'min-h-40' : 'min-h-52'
 )
 
-const chartKey = computed(() =>
-  `${props.mode}-${props.unit}-${props.mode === 'history' ? props.historyPoints.length : props.trendPoints.length}-${theme.value.primary}-${theme.value.text}`
-)
+// Keep key stable across light/dark switches so themeSwitchNoReplay repaints smoothly without remount flicker.
+const chartKey = computed(() => `${props.mode}-${props.unit}`)
+
+function formatHistoryTimestamp(sampledAt: string): string {
+  const d = new Date(sampledAt)
+  if (!Number.isFinite(d.getTime())) return sampledAt
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const min = String(d.getMinutes()).padStart(2, '0')
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`
+}
+
+const rawLabels = computed<string[]>(() => {
+  if (props.mode === 'history') {
+    return props.historyPoints.map((p) => formatHistoryTimestamp(p.sampled_at))
+  }
+  return props.trendPoints.map((p) => p.day)
+})
 
 function compactMoney(value: number, unit: string): string {
   const abs = Math.abs(value)
@@ -98,26 +120,6 @@ function compactMoney(value: number, unit: string): string {
   if (abs >= 10_000) return `${symbol}${(value / 1_000).toFixed(1)}k`
   if (abs >= 1_000) return `${symbol}${(value / 1_000).toFixed(2)}k`
   return `${symbol}${value.toFixed(abs >= 100 ? 0 : abs >= 10 ? 1 : 2)}`
-}
-
-function makeGradient(hex: string) {
-  const cache = new WeakMap<object, CanvasGradient>()
-  return (context: ScriptableContext<'line'>) => {
-    const chart = context.chart
-    const area = chart?.chartArea
-    const ctx = chart?.ctx
-    if (!area || !ctx) return `${hex}1a`
-    const key = area as unknown as object
-    let gradient = cache.get(key)
-    if (!gradient) {
-      gradient = ctx.createLinearGradient(0, area.top, 0, area.bottom)
-      gradient.addColorStop(0, `${hex}38`)
-      gradient.addColorStop(0.75, `${hex}12`)
-      gradient.addColorStop(1, `${hex}00`)
-      cache.set(key, gradient)
-    }
-    return gradient
-  }
 }
 
 const chartData = computed<ChartData<'bar' | 'line'>>(() => {
@@ -129,30 +131,26 @@ const chartData = computed<ChartData<'bar' | 'line'>>(() => {
     const points = props.historyPoints
     const singlePoint = points.length <= 2
     return {
-      labels: points.map(p => {
-        const d = new Date(p.sampled_at)
-        if (!Number.isFinite(d.getTime())) return p.sampled_at
-        const mm = String(d.getMonth() + 1).padStart(2, '0')
-        const dd = String(d.getDate()).padStart(2, '0')
-        const hh = String(d.getHours()).padStart(2, '0')
-        const min = String(d.getMinutes()).padStart(2, '0')
-        return `${mm}-${dd} ${hh}:${min}`
-      }),
+      labels: rawLabels.value,
       datasets: [
         {
           type: 'line',
           label: props.isZh ? '余额' : 'Balance',
           data: points.map(p => p.balance),
           borderColor: balanceColor,
-          backgroundColor: makeGradient(balanceColor) as unknown as string,
+          backgroundColor: makeAreaGradient(balanceColor, 0.16, 0.04) as unknown as string,
           borderWidth: 2,
           fill: true,
-          tension: 0.28,
-          pointRadius: singlePoint ? 4 : 0,
-          pointHoverRadius: 5,
+          tension: 0.35,
+          cubicInterpolationMode: 'monotone' as const,
+          pointRadius: singlePoint ? 3.5 : 0,
+          pointHoverRadius: 4.5,
+          pointHitRadius: 12,
           pointBackgroundColor: balanceColor,
+          pointHoverBackgroundColor: balanceColor,
           pointBorderColor: c.surface,
-          pointBorderWidth: 2,
+          pointHoverBorderColor: c.surface,
+          pointHoverBorderWidth: 2,
         },
       ],
     }
@@ -161,20 +159,22 @@ const chartData = computed<ChartData<'bar' | 'line'>>(() => {
   const points = props.trendPoints
   const singlePoint = points.length <= 2
   return {
-    labels: points.map(p => p.day.slice(5)),
+    labels: rawLabels.value,
     datasets: [
       {
         type: 'bar',
         label: props.isZh ? '当日估算消费' : 'Est. spend',
         yAxisID: 'y1',
         data: points.map(p => p.spend),
-        backgroundColor: `${spendColor}66`,
-        hoverBackgroundColor: `${spendColor}99`,
-        borderColor: `${spendColor}aa`,
+        backgroundColor: `${spendColor}7a`,
+        hoverBackgroundColor: `${spendColor}cc`,
+        borderColor: spendColor,
         borderWidth: 0,
-        borderRadius: 4,
+        borderRadius: { topLeft: 4, topRight: 4, bottomLeft: 0, bottomRight: 0 },
         borderSkipped: 'bottom',
-        maxBarThickness: 22,
+        maxBarThickness: 18,
+        categoryPercentage: 0.72,
+        barPercentage: 0.78,
         order: 2,
       },
       {
@@ -183,16 +183,20 @@ const chartData = computed<ChartData<'bar' | 'line'>>(() => {
         yAxisID: 'y',
         data: points.map(p => p.balance_close ?? null),
         borderColor: balanceColor,
-        backgroundColor: makeGradient(balanceColor) as unknown as string,
-        borderWidth: 2.25,
+        backgroundColor: makeAreaGradient(balanceColor, 0.16, 0.04) as unknown as string,
+        borderWidth: 2,
         fill: true,
         spanGaps: true,
-        tension: 0.3,
-        pointRadius: singlePoint ? 4 : 0,
-        pointHoverRadius: 5,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
+        pointRadius: singlePoint ? 3.5 : 0,
+        pointHoverRadius: 4.5,
+        pointHitRadius: 12,
         pointBackgroundColor: balanceColor,
+        pointHoverBackgroundColor: balanceColor,
         pointBorderColor: c.surface,
-        pointBorderWidth: 2,
+        pointHoverBorderColor: c.surface,
+        pointHoverBorderWidth: 2,
         order: 1,
       },
     ],
@@ -203,11 +207,12 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
   const c = theme.value
   const unit = props.unit || 'USD'
   const isHistory = props.mode === 'history'
+  const labels = rawLabels.value
 
   return {
     responsive: true,
     maintainAspectRatio: false,
-    animation: { duration: 220 },
+    animation: false as const,
     interaction: {
       mode: 'index',
       intersect: false,
@@ -215,17 +220,9 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
     plugins: {
       legend: {
         display: !isHistory,
-        position: 'bottom',
-        align: 'start',
-        labels: {
-          color: c.text,
-          boxWidth: 10,
-          boxHeight: 10,
-          usePointStyle: true,
-          pointStyle: 'circle',
-          padding: 14,
-          font: { size: 12 },
-        },
+        position: 'top',
+        align: 'end',
+        labels: solidPointLegendLabels(c),
       },
       tooltip: {
         ...chartTooltipStyle(c),
@@ -261,8 +258,13 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
         ticks: {
           color: c.text,
           maxRotation: 0,
+          minRotation: 0,
+          autoSkip: true,
           autoSkipPadding: 14,
+          maxTicksLimit: 8,
+          padding: 6,
           font: { size: 11 },
+          callback: createCompactTimeTickCallback(labels),
         },
       },
       y: {
@@ -270,13 +272,14 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
         position: 'left',
         beginAtZero: false,
         grace: '12%',
-        border: { display: false, dash: [4, 4] },
+        border: { display: false },
         grid: {
           color: c.grid,
-          tickLength: 0,
+          drawTicks: false,
         },
         ticks: {
           color: c.text,
+          padding: 8,
           font: { size: 11 },
           maxTicksLimit: 5,
           callback(value: string | number) {
@@ -292,9 +295,10 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
               position: 'right' as const,
               beginAtZero: true,
               border: { display: false },
-              grid: { display: false },
+              grid: { drawOnChartArea: false },
               ticks: {
                 color: c.text,
+                padding: 8,
                 font: { size: 11 },
                 maxTicksLimit: 4,
                 callback(value: string | number) {

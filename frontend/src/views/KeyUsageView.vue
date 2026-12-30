@@ -5,12 +5,12 @@
       <nav class="mx-auto flex max-w-6xl items-center justify-between">
         <router-link
           to="/home"
-          class="flex items-center gap-3 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
-          <div class="h-10 w-10 overflow-hidden rounded-xl shadow-md">
+          <span class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-default bg-elevated">
             <img :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
-          </div>
-          <span class="text-lg font-semibold tracking-tight text-highlighted">{{ siteName }}</span>
+          </span>
+          <SidebarBrandWordmark :name="siteName" variant="header" />
         </router-link>
         <div class="flex items-center gap-3">
           <LocaleSwitcher />
@@ -460,6 +460,7 @@ import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore } from '@/stores'
 import { toggleColorMode, useSiteColorMode } from '@/composables/useSiteTheme'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
+import SidebarBrandWordmark from '@/components/layout/SidebarBrandWordmark.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { buildGatewayUrl } from '@/api/client'

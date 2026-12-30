@@ -4,9 +4,9 @@
     <header class="docs-header sticky top-0 z-40 border-b border-default bg-default/90 backdrop-blur-md backdrop-saturate-150">
       <div class="flex h-14 items-center justify-between gap-3 px-4 sm:gap-4 sm:px-6 lg:px-7">
         <div class="flex min-w-0 items-center gap-4">
-          <router-link to="/home" class="flex min-w-0 items-center gap-2.5 font-semibold tracking-tight text-highlighted">
-            <img :src="siteLogo || '/logo.svg'" alt="" class="h-7 w-7 shrink-0 object-contain" />
-            <span class="truncate">{{ siteName }}</span>
+          <router-link to="/home" class="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-primary">
+            <img :src="siteLogo || '/logo.svg'" alt="" class="h-7 w-7 shrink-0 rounded-lg object-contain" />
+            <SidebarBrandWordmark :name="siteName" variant="header" />
           </router-link>
 
           <!-- VitePress / Rspress style Cmd+K search trigger -->
@@ -450,6 +450,7 @@ import { useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
 import AgentSetupPillButton from '@/components/common/AgentSetupPillButton.vue'
 import LocaleSwitcher from '@/components/common/LocaleSwitcher.vue'
+import SidebarBrandWordmark from '@/components/layout/SidebarBrandWordmark.vue'
 import AgentSetupGuide, { type AgentTocItem } from '@/components/docs/AgentSetupGuide.vue'
 import { applyRouteSeoMeta, expandSeoDescription } from '@/router/seo'
 import DocsBreadcrumbs from '@/components/docs/DocsBreadcrumbs.vue'

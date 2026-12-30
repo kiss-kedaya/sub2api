@@ -20,22 +20,22 @@
     data-testid="compact-home"
     class="flex min-h-svh flex-col bg-(--app-page-bg) text-default"
   >
-    <header class="border-b border-default px-4 py-4 sm:px-6">
-      <nav class="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 sm:gap-4">
-        <div class="flex min-w-0 flex-1 items-center gap-3">
+    <header class="border-b border-default px-4 py-3.5 sm:px-6 sm:py-4">
+      <nav class="mx-auto flex max-w-5xl items-center justify-between gap-2.5 sm:gap-4">
+        <div class="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
           <img
             :src="siteLogo || '/logo.svg'"
             alt="Logo"
-            class="h-9 w-9 shrink-0 rounded-lg object-contain"
+            class="h-8 w-8 shrink-0 rounded-lg object-contain"
           />
-          <span class="min-w-0 truncate text-base font-semibold text-highlighted">{{ siteName }}</span>
+          <SidebarBrandWordmark :name="siteName" variant="header" />
         </div>
-        <div class="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-2">
+        <div class="flex shrink-0 items-center justify-end gap-1 sm:gap-2">
           <LocaleSwitcher />
           <router-link
             v-if="docUrl && !docsLink.external"
             :to="docsLink.to"
-            class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:min-w-10"
+            class="hidden min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('home.viewDocs')"
             :aria-label="t('home.viewDocs')"
           >
@@ -46,7 +46,7 @@
             :href="docUrl"
             target="_blank"
             rel="noopener noreferrer"
-            class="flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:min-w-10"
+            class="hidden min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('home.viewDocs')"
             :aria-label="t('home.viewDocs')"
           >
@@ -55,20 +55,20 @@
           <router-link
             to="/docs?page=agent-setup"
             data-testid="compact-home-agent-setup"
-            class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+            class="hidden min-h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('home.agentSetup.navLabel')"
           >
             <Icon name="terminal" size="md" />
-            <span class="hidden sm:inline">{{ t('home.agentSetup.navLabel') }}</span>
+            <span class="hidden md:inline">{{ t('home.agentSetup.navLabel') }}</span>
           </router-link>
           <router-link
             v-if="showModelPlazaEntry"
             to="/model-plaza"
-            class="flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+            class="hidden min-h-10 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-muted transition-colors hover:bg-elevated hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:flex"
             :title="t('nav.modelPlaza')"
           >
             <Icon name="grid" size="md" />
-            <span class="hidden sm:inline">{{ t('nav.modelPlaza') }}</span>
+            <span class="hidden md:inline">{{ t('nav.modelPlaza') }}</span>
           </router-link>
           <button
             type="button"
@@ -82,7 +82,7 @@
           </button>
           <router-link
             :to="isAuthenticated ? dashboardPath : '/login'"
-            class="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg bg-inverted px-4 py-2 text-sm font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10"
+            class="inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg bg-inverted px-3.5 py-2 text-sm font-medium text-inverted transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary sm:min-h-10 sm:px-4"
           >
             {{ isAuthenticated ? t('home.dashboard') : t('home.login') }}
           </router-link>
@@ -95,9 +95,11 @@
         <img
           :src="siteLogo || '/logo.svg'"
           alt="Logo"
-          class="mx-auto mb-6 h-20 w-20 rounded-2xl object-contain"
+          class="mx-auto mb-5 h-16 w-16 rounded-2xl object-contain sm:h-20 sm:w-20"
         />
-        <h1 class="wrap-anywhere text-4xl font-semibold tracking-[-0.03em] text-highlighted md:text-5xl">{{ siteName }}</h1>
+        <h1 class="mx-auto max-w-full text-highlighted">
+          <SidebarBrandWordmark :name="siteName" variant="hero" />
+        </h1>
         <p class="mt-5 whitespace-pre-wrap wrap-anywhere text-[17px] leading-relaxed text-muted">{{ siteSubtitle }}</p>
         <div class="mt-9 flex flex-wrap items-center justify-center gap-3.5">
           <router-link
@@ -163,14 +165,14 @@
       <nav class="mx-auto flex max-w-6xl items-center justify-between gap-3">
         <router-link
           to="/home"
-          class="flex min-w-0 items-center gap-2.5 rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+          class="flex min-w-0 items-center gap-2.5 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         >
           <span
-            class="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-default bg-elevated"
+            class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-default bg-elevated"
           >
             <img :src="siteLogo || '/logo.svg'" alt="" class="h-full w-full object-contain" />
           </span>
-          <span class="min-w-0 truncate text-sm font-semibold tracking-[-0.015em] text-highlighted">{{ siteName }}</span>
+          <SidebarBrandWordmark :name="siteName" variant="header" />
         </router-link>
 
         <div class="flex shrink-0 items-center gap-1 sm:gap-2">
@@ -790,6 +792,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import AgentBrandIcon from '@/components/docs/AgentBrandIcon.vue'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
+import SidebarBrandWordmark from '@/components/layout/SidebarBrandWordmark.vue'
 import { hasUnsafeControlOrBackslash, sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
 import { sanitizeHtml } from '@/utils/sanitize'
 import { INTERNAL_DOCS_URL, resolveDocsUrl } from '@/utils/docsUrl'

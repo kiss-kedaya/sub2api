@@ -1,14 +1,12 @@
 <template>
   <header class="plaza-public-nav">
     <div class="plaza-public-nav-inner">
-      <RouterLink to="/home" class="plaza-public-brand flex min-w-0 items-center gap-3 transition-opacity">
+      <RouterLink to="/home" class="plaza-public-brand flex min-w-0 items-center gap-2.5 transition-opacity">
         <template v-if="settings">
           <span class="plaza-public-logo rounded-lg">
             <img :src="siteLogo || '/logo.svg'" alt="Logo" class="h-full w-full object-contain" />
           </span>
-          <span class="truncate text-base font-semibold">
-            {{ siteName }}
-          </span>
+          <SidebarBrandWordmark :name="siteName" variant="header" />
         </template>
         <template v-else>
           <span class="h-9 w-9 shrink-0 animate-pulse motion-reduce:animate-none rounded-lg bg-elevated" aria-hidden="true"></span>
@@ -47,6 +45,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { sanitizeUrl } from '@/utils/url'
 import { resolveSiteDisplayName } from '@/utils/siteBrand'
+import SidebarBrandWordmark from '@/components/layout/SidebarBrandWordmark.vue'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
 

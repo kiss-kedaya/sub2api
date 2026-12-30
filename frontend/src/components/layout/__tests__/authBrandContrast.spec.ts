@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 // 解析成各自主题的可读前景色），不靠禁止选中来掩盖。
 const dir = dirname(fileURLToPath(import.meta.url))
 const layoutSource = readFileSync(resolve(dir, '../AuthLayout.vue'), 'utf8')
+const wordmarkSource = readFileSync(resolve(dir, '../SidebarBrandWordmark.vue'), 'utf8')
 const quietStyles = readFileSync(resolve(dir, '../../../styles/auth-quiet.css'), 'utf8')
 
 function rule(css: string, selector: string): string {
@@ -18,8 +19,12 @@ function rule(css: string, selector: string): string {
 }
 
 describe('AuthLayout brand text contrast', () => {
-  it('paints the site name with the highlighted text token in both themes', () => {
-    expect(layoutSource).toContain('<h1 class="text-2xl font-semibold text-highlighted">')
+  it('paints the site name with the unified hero wordmark on theme highlighted tokens in both themes', () => {
+    expect(layoutSource).toContain('<h1 class="max-w-full text-highlighted">')
+    expect(layoutSource).toContain('<SidebarBrandWordmark :name="siteName" variant="hero" />')
+    expect(wordmarkSource).toContain('color: var(--ui-text-highlighted);')
+    expect(wordmarkSource).not.toContain('text-transparent')
+    expect(wordmarkSource).not.toContain('text-shadow')
     // 旧的写死浅色 / 渐变透明实现必须消失，否则暗色下仍会发暗
     expect(layoutSource).not.toContain('#171717')
     expect(layoutSource).not.toContain('text-transparent')

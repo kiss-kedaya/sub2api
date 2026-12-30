@@ -70,14 +70,14 @@
 
     <!-- Period Summary KPI Strip -->
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-      <div class="min-w-0 rounded-xl border border-default bg-muted/40 p-3">
+      <div class="min-w-0 rounded-xl border border-default/80 bg-muted/35 p-3.5 dark:bg-elevated/35">
         <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.overview.metrics.requests') }}</p>
         <p class="mt-1 whitespace-normal break-words text-lg font-semibold tabular-nums text-highlighted">
           {{ activeMetrics.requests.toLocaleString() }}
         </p>
       </div>
 
-      <div class="min-w-0 rounded-xl border border-default bg-muted/40 p-3">
+      <div class="min-w-0 rounded-xl border border-default/80 bg-muted/35 p-3.5 dark:bg-elevated/35">
         <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.overview.metrics.billed') }}</p>
         <p class="amount amount-negative mt-1 whitespace-normal break-words text-lg">
           {{ formatSubsiteUsd(activeMetrics.billed) }}
@@ -85,7 +85,7 @@
       </div>
 
       <div
-        class="min-w-0 rounded-xl border border-default bg-muted/40 p-3"
+        class="min-w-0 rounded-xl border border-default/80 bg-muted/35 p-3.5 dark:bg-elevated/35"
         data-testid="profit-trend-kpi-card"
       >
         <p class="truncate text-xs text-muted">
@@ -134,7 +134,7 @@
         </p>
       </div>
 
-      <div class="min-w-0 rounded-xl border border-default bg-muted/40 p-3">
+      <div class="min-w-0 rounded-xl border border-default/80 bg-muted/35 p-3.5 dark:bg-elevated/35">
         <p class="truncate text-xs text-muted">{{ t('subsiteAdmin.overview.metrics.recharge') }}</p>
         <p class="mt-1 whitespace-normal break-words text-lg font-semibold tabular-nums text-primary">
           {{ formatSubsiteUsd(activeMetrics.recharge) }}
@@ -167,122 +167,178 @@
       />
     </div>
 
-    <!-- Interactive 7-Day Trend Bars (Negative-Safe) -->
+    <!-- Interactive 7-Day Trend Bars (Negative-Safe, ChartTheme Calibrated) -->
     <div v-else-if="recentTrendPoints.length > 0" class="space-y-3">
-      <!-- Non-negative standard baseline layout -->
-      <div
-        v-if="!hasNegativeValue"
-        class="grid h-36 w-full min-w-0 grid-cols-7 items-end gap-1 sm:gap-2.5"
-        data-testid="profit-trend-bars"
-      >
-        <button
-          v-for="point in recentTrendPoints"
-          :key="point.date"
-          type="button"
-          class="group flex h-full min-w-0 cursor-pointer flex-col items-center justify-end gap-1.5 rounded-xl px-0.5 py-1 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-          :class="
-            selectedDate === point.date
-              ? 'bg-primary/8 ring-1 ring-inset ring-primary/30'
-              : 'hover:bg-elevated/70'
-          "
-          :aria-pressed="selectedDate === point.date"
-          :title="pointTooltip(point)"
-          :data-testid="`profit-bar-${point.date}`"
-          @mouseenter="hoveredDate = point.date"
-          @mouseleave="hoveredDate = null"
-          @focus="hoveredDate = point.date"
-          @blur="hoveredDate = null"
-          @click="togglePinnedDate(point.date)"
-        >
-          <span
-            class="amount h-4 max-w-full truncate text-[9px] leading-4 sm:text-[11px]"
-            :class="pointMetricValue(point) < 0 ? 'amount-reversal' : 'amount-positive'"
-          >
-            {{ formatSubsiteUsd(pointMetricValue(point)) }}
-          </span>
-          <div class="flex w-full flex-1 items-end justify-center">
-            <div
-              class="w-full max-w-10 rounded-t-lg transition-[height,background-color]"
-              :class="
-                viewMode === 'net'
-                  ? 'bg-emerald-500/80 group-hover:bg-emerald-500 dark:bg-emerald-400/85'
-                  : 'bg-primary/80 group-hover:bg-primary dark:bg-primary'
-              "
-              :style="{ height: `${positiveBarHeight(pointMetricValue(point))}%` }"
+      <div class="rounded-xl border border-default/75 bg-muted/20 px-2.5 pb-2.5 pt-3 dark:bg-elevated/20 sm:px-4">
+        <!-- Solid-dot series micro-legend harmonized with chartTheme.ts -->
+        <div class="mb-2.5 flex flex-wrap items-center justify-end gap-3 text-[11px] font-medium text-muted">
+          <span class="inline-flex items-center gap-1.5">
+            <span
+              class="size-2 shrink-0 rounded-full"
+              :style="{ backgroundColor: positiveBarColor }"
+              aria-hidden="true"
             />
-          </div>
-          <span class="h-4 max-w-full truncate text-[10px] leading-4 tabular-nums text-muted sm:text-[11px]">
-            {{ point.date.slice(5) }}
+            <span>
+              {{
+                viewMode === 'net'
+                  ? t('subsiteAdmin.overview.profitMode.netShort')
+                  : t('subsiteAdmin.overview.profitMode.walletShort')
+              }}
+            </span>
           </span>
-        </button>
-      </div>
+          <span v-if="hasNegativeValue" class="inline-flex items-center gap-1.5">
+            <span
+              class="size-2 shrink-0 rounded-full"
+              :style="{ backgroundColor: negativeBarColor }"
+              aria-hidden="true"
+            />
+            <span>&lt; $0</span>
+          </span>
+        </div>
 
-      <!-- Diverging positive/negative layout when net profit dips below $0 -->
-      <div
-        v-else
-        class="relative grid h-44 w-full min-w-0 grid-cols-7 gap-1 sm:gap-2.5"
-        data-testid="profit-trend-bars-diverging"
-      >
+        <!-- Non-negative standard baseline layout -->
         <div
-          class="pointer-events-none absolute inset-x-0 top-1/2 z-0 border-t border-dashed border-accented"
-          aria-hidden="true"
-        />
-        <button
-          v-for="point in recentTrendPoints"
-          :key="point.date"
-          type="button"
-          class="group relative z-10 flex h-full min-w-0 cursor-pointer flex-col items-center justify-between rounded-xl px-0.5 py-1 transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-          :class="
-            selectedDate === point.date
-              ? 'bg-primary/8 ring-1 ring-inset ring-primary/30'
-              : 'hover:bg-elevated/70'
-          "
-          :aria-pressed="selectedDate === point.date"
-          :title="pointTooltip(point)"
-          :data-testid="`profit-bar-${point.date}`"
-          @mouseenter="hoveredDate = point.date"
-          @mouseleave="hoveredDate = null"
-          @focus="hoveredDate = point.date"
-          @blur="hoveredDate = null"
-          @click="togglePinnedDate(point.date)"
+          v-if="!hasNegativeValue"
+          class="relative grid h-40 w-full min-w-0 grid-cols-7 items-end gap-1 sm:gap-2.5"
+          data-testid="profit-trend-bars"
         >
-          <span
-            class="amount h-4 max-w-full truncate text-[9px] leading-4 sm:text-[11px]"
-            :class="pointMetricValue(point) < 0 ? 'amount-reversal' : 'amount-positive'"
+          <!-- Subtle horizontal reference gridlines (no vertical grid clutter) -->
+          <div
+            class="pointer-events-none absolute inset-x-0 bottom-6 top-5 z-0 flex flex-col justify-between"
+            aria-hidden="true"
           >
-            {{ formatSubsiteUsd(pointMetricValue(point)) }}
-          </span>
-          <div class="flex w-full flex-1 flex-col">
-            <div class="flex flex-1 items-end justify-center pb-px">
-              <div
-                v-if="pointMetricValue(point) >= 0"
-                class="w-full max-w-10 rounded-t-md bg-emerald-500/80 transition-[height,background-color] group-hover:bg-emerald-500 dark:bg-emerald-400/85"
-                :style="{ height: `${divergingBarHeight(pointMetricValue(point))}%` }"
-              />
-            </div>
-            <div class="flex flex-1 items-start justify-center pt-px">
-              <div
-                v-if="pointMetricValue(point) < 0"
-                class="w-full max-w-10 rounded-b-md bg-rose-500/80 transition-[height,background-color] group-hover:bg-rose-500 dark:bg-rose-400/85"
-                :style="{ height: `${divergingBarHeight(pointMetricValue(point))}%` }"
-                :data-testid="`profit-bar-negative-${point.date}`"
-              />
-            </div>
+            <div class="border-t border-default/65" :style="{ borderColor: chartTheme.grid }" />
+            <div class="border-t border-default/65" :style="{ borderColor: chartTheme.grid }" />
+            <div class="border-t border-default/90" :style="{ borderColor: chartTheme.tooltipBorder }" />
           </div>
-          <span class="h-4 max-w-full truncate text-[10px] leading-4 tabular-nums text-muted sm:text-[11px]">
-            {{ point.date.slice(5) }}
-          </span>
-        </button>
+
+          <button
+            v-for="point in recentTrendPoints"
+            :key="point.date"
+            type="button"
+            class="profit-bar-col group relative z-10 flex h-full min-w-0 cursor-pointer flex-col items-center justify-end gap-1.5 rounded-xl px-0.5 py-1 transition-[background-color,opacity] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+            :class="[
+              selectedDate === point.date
+                ? 'bg-primary/[0.06] ring-1 ring-inset ring-primary/25 dark:bg-primary/[0.1]'
+                : '',
+              hoveredDate && hoveredDate !== point.date ? 'opacity-55' : 'opacity-100',
+            ]"
+            :aria-pressed="selectedDate === point.date"
+            :aria-label="pointTooltip(point)"
+            :data-testid="`profit-bar-${point.date}`"
+            @mouseenter="hoveredDate = point.date"
+            @mouseleave="hoveredDate = null"
+            @focus="hoveredDate = point.date"
+            @blur="hoveredDate = null"
+            @click="togglePinnedDate(point.date)"
+          >
+            <span
+              class="amount h-4 max-w-full truncate text-[9.5px] leading-4 sm:text-[11px]"
+              :class="pointMetricValue(point) < 0 ? 'amount-reversal' : 'amount-positive'"
+            >
+              {{ formatSubsiteUsd(pointMetricValue(point)) }}
+            </span>
+            <div class="flex w-full flex-1 items-end justify-center">
+              <div
+                class="w-full max-w-9 rounded-t-[6px] transition-[height,opacity] duration-150"
+                :style="{
+                  height: `${positiveBarHeight(pointMetricValue(point))}%`,
+                  backgroundColor: positiveBarColor,
+                  opacity: selectedDate === point.date ? 1 : 0.86,
+                }"
+              />
+            </div>
+            <span class="h-4 max-w-full truncate text-[10px] leading-4 tabular-nums text-muted sm:text-[11px]">
+              {{ point.date.slice(5) }}
+            </span>
+          </button>
+        </div>
+
+        <!-- Diverging positive/negative layout when net profit dips below $0 -->
+        <div
+          v-else
+          class="relative grid h-48 w-full min-w-0 grid-cols-7 gap-1 sm:gap-2.5"
+          data-testid="profit-trend-bars-diverging"
+        >
+          <div
+            class="pointer-events-none absolute inset-x-0 bottom-6 top-5 z-0 flex flex-col justify-between"
+            aria-hidden="true"
+          >
+            <div class="border-t border-default/65" :style="{ borderColor: chartTheme.grid }" />
+            <div class="border-t border-dashed" :style="{ borderColor: chartTheme.tooltipBorder }" />
+            <div class="border-t border-default/65" :style="{ borderColor: chartTheme.grid }" />
+          </div>
+
+          <button
+            v-for="point in recentTrendPoints"
+            :key="point.date"
+            type="button"
+            class="profit-bar-col group relative z-10 flex h-full min-w-0 cursor-pointer flex-col items-center justify-between rounded-xl px-0.5 py-1 transition-[background-color,opacity] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+            :class="[
+              selectedDate === point.date
+                ? 'bg-primary/[0.06] ring-1 ring-inset ring-primary/25 dark:bg-primary/[0.1]'
+                : '',
+              hoveredDate && hoveredDate !== point.date ? 'opacity-55' : 'opacity-100',
+            ]"
+            :aria-pressed="selectedDate === point.date"
+            :aria-label="pointTooltip(point)"
+            :data-testid="`profit-bar-${point.date}`"
+            @mouseenter="hoveredDate = point.date"
+            @mouseleave="hoveredDate = null"
+            @focus="hoveredDate = point.date"
+            @blur="hoveredDate = null"
+            @click="togglePinnedDate(point.date)"
+          >
+            <span
+              class="amount h-4 max-w-full truncate text-[9.5px] leading-4 sm:text-[11px]"
+              :class="pointMetricValue(point) < 0 ? 'amount-reversal' : 'amount-positive'"
+            >
+              {{ formatSubsiteUsd(pointMetricValue(point)) }}
+            </span>
+            <div class="flex w-full flex-1 flex-col">
+              <div class="flex flex-1 items-end justify-center pb-px">
+                <div
+                  v-if="pointMetricValue(point) >= 0"
+                  class="w-full max-w-9 rounded-t-[6px] transition-[height,opacity] duration-150"
+                  :style="{
+                    height: `${divergingBarHeight(pointMetricValue(point))}%`,
+                    backgroundColor: positiveBarColor,
+                    opacity: selectedDate === point.date ? 1 : 0.86,
+                  }"
+                />
+              </div>
+              <div class="flex flex-1 items-start justify-center pt-px">
+                <div
+                  v-if="pointMetricValue(point) < 0"
+                  class="w-full max-w-9 rounded-b-[6px] transition-[height,opacity] duration-150"
+                  :style="{
+                    height: `${divergingBarHeight(pointMetricValue(point))}%`,
+                    backgroundColor: negativeBarColor,
+                    opacity: selectedDate === point.date ? 1 : 0.86,
+                  }"
+                  :data-testid="`profit-bar-negative-${point.date}`"
+                />
+              </div>
+            </div>
+            <span class="h-4 max-w-full truncate text-[10px] leading-4 tabular-nums text-muted sm:text-[11px]">
+              {{ point.date.slice(5) }}
+            </span>
+          </button>
+        </div>
       </div>
 
       <!-- Interactive Breakdown Strip (hover/tap any bar; zero clipping on 390px) -->
       <div
         v-if="inspectedPoint"
-        class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-default bg-elevated/45 px-3 py-2 text-xs"
+        class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-default/80 bg-elevated/45 px-3.5 py-2.5 text-xs"
         data-testid="profit-trend-breakdown"
       >
-        <div class="flex items-center gap-1.5 font-medium tabular-nums text-highlighted">
-          <UIcon name="i-kubai-calendar" class="size-3.5 shrink-0 text-muted" aria-hidden="true" />
+        <div class="flex items-center gap-2 font-medium tabular-nums text-highlighted">
+          <span
+            class="size-2 shrink-0 rounded-full"
+            :style="{ backgroundColor: pointMetricValue(inspectedPoint) < 0 ? negativeBarColor : positiveBarColor }"
+            aria-hidden="true"
+          />
           <span data-testid="profit-breakdown-date">{{ inspectedPoint.date }}</span>
           <span class="text-dimmed">·</span>
           <span class="text-muted">
@@ -340,6 +396,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import EmptyState from '@/components/common/EmptyState.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
+import { useChartTheme } from '@/components/charts/chartTheme'
 import type { SubsiteDailyTrendPoint, SubsiteOverviewStats } from '@/api/subsiteAdmin'
 import { formatSubsiteUsd } from '@/utils/subsiteFormat'
 
@@ -357,10 +414,16 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const chartTheme = useChartTheme()
 
 const viewMode = ref<ProfitTrendViewMode>('wallet')
 const hoveredDate = ref<string | null>(null)
 const pinnedDate = ref<string | null>(null)
+
+const positiveBarColor = computed(() =>
+  viewMode.value === 'net' ? chartTheme.value.output : chartTheme.value.primary,
+)
+const negativeBarColor = computed(() => chartTheme.value.danger)
 
 const periodOptions = computed<Array<{ value: ProfitTrendPeriod; label: string }>>(() => [
   { value: 'today', label: t('subsiteAdmin.overview.periods.today') },
@@ -495,3 +558,11 @@ function pointTooltip(point: SubsiteDailyTrendPoint): string {
   return `${point.date} | ${t('subsiteAdmin.overview.profitMode.walletShort')}: ${formatSubsiteUsd(point.spread_amount, 4)} | ${t('subsiteAdmin.overview.profitMode.selfOpCostShort')}: ${costText} | ${t('subsiteAdmin.overview.profitMode.netShort')}: ${netText}`
 }
 </script>
+
+<style scoped>
+@media (hover: hover) and (pointer: fine) {
+  .profit-bar-col:hover {
+    background-color: color-mix(in oklab, var(--ui-bg-elevated) 72%, transparent);
+  }
+}
+</style>

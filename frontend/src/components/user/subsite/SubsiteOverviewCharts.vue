@@ -1,8 +1,8 @@
 <template>
-  <section class="space-y-3" data-testid="subsite-overview-charts">
+  <section class="space-y-3.5" data-testid="subsite-overview-charts">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 items-center gap-2">
-        <h2 class="truncate text-base font-semibold text-highlighted">
+        <h2 class="truncate text-base font-semibold tracking-[-0.015em] text-highlighted">
           {{ t('subsiteAdmin.overview.chartsTitle') }}
         </h2>
         <UBadge
@@ -15,22 +15,27 @@
           {{ granularity === 'hour' ? t('subsiteAdmin.overview.chartsGranularityHour') : t('subsiteAdmin.overview.chartsGranularityDay') }}
         </UBadge>
       </div>
-      <span class="text-xs tabular-nums text-muted" data-testid="subsite-overview-charts-range">
+      <span
+        class="inline-flex items-center gap-1.5 rounded-full border border-default/80 bg-muted/45 px-2.5 py-0.5 text-xs tabular-nums text-muted"
+        data-testid="subsite-overview-charts-range"
+      >
         {{ rangeLabel }}
       </span>
     </div>
 
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <div class="min-w-0">
+    <div class="grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
+      <div class="flex min-w-0 flex-col">
         <TokenUsageTrend
+          class="h-full"
           :trend-data="trendData"
           :loading="loading"
           :error="trendError"
         />
       </div>
-      <div class="min-w-0">
+      <div class="flex min-w-0 flex-col">
         <ModelDistributionChart
           v-model:metric="modelMetric"
+          class="h-full"
           :model-stats="modelStats"
           :loading="loading"
           :model-stats-error="modelStatsError"

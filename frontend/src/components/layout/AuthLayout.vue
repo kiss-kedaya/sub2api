@@ -33,8 +33,8 @@
                tokens instead of a hardcoded colour. The old scoped title style
                painted the site name transparent and it could vanish on the dark
                auth background. -->
-          <h1 class="text-2xl font-semibold text-highlighted">
-            {{ siteName }}
+          <h1 class="max-w-full text-highlighted">
+            <SidebarBrandWordmark :name="siteName" variant="hero" />
           </h1>
           <p class="mt-1 text-sm text-muted">
             {{ siteSubtitle }}
@@ -85,6 +85,7 @@ import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore, useAuthStore } from '@/stores'
 import LegalFooterLinks from '@/components/legal/LegalFooterLinks.vue'
+import SidebarBrandWordmark from '@/components/layout/SidebarBrandWordmark.vue'
 import '@/styles/console-elevation.css'
 import '@/styles/auth-quiet.css'
 import { sanitizeHttpsUrl, sanitizeSupportContactText, sanitizeUrl } from '@/utils/url'
