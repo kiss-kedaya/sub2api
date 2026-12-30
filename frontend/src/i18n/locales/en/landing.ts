@@ -28,6 +28,9 @@ export default {
       title: 'Supported AI models',
       claude: 'Claude',
       gemini: 'Gemini',
+      deepseek: 'DeepSeek',
+      jev: 'Jev',
+      grok: 'Grok',
       antigravity: 'Antigravity',
       more: 'More'
     },

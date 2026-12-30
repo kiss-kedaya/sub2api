@@ -170,6 +170,8 @@ import AppSidebar from '@/components/layout/AppSidebar.vue'
 
 const componentPath = resolve(dirname(fileURLToPath(import.meta.url)), '../AppSidebar.vue')
 const componentSource = readFileSync(componentPath, 'utf8')
+const wordmarkPath = resolve(dirname(fileURLToPath(import.meta.url)), '../SidebarBrandWordmark.vue')
+const wordmarkSource = readFileSync(wordmarkPath, 'utf8')
 const stylePath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../style.css')
 const styleSource = readFileSync(stylePath, 'utf8')
 
@@ -238,16 +240,16 @@ describe('AppSidebar operations center group', () => {
 })
 
 describe('AppSidebar header styles', () => {
-  it('does not clip the version badge dropdown', () => {
-    // The header is UDashboardSidebar's own (no overflow); the old `@utility sidebar-header`
-    // is gone from style.css, so nothing there can clip the badge either.
+  it('renders SidebarBrandWordmark cleanly without VersionBadge or clipping on .sidebar-brand', () => {
     const sidebarHeaderBlockMatch = styleSource.match(/@utility sidebar-header\s*\{[\s\S]*?\n\}/)
-    const sidebarBrandBlockMatch = componentSource.match(/\.sidebar-brand\s*\{[\s\S]*?\n\}/)
+    const sidebarBrandBlockMatch = wordmarkSource.match(/\.sidebar-brand\s*\{[\s\S]*?\n\}/)
 
     expect(sidebarHeaderBlockMatch).toBeNull()
     expect(sidebarBrandBlockMatch).not.toBeNull()
     expect(sidebarBrandBlockMatch?.[0]).not.toContain('overflow: hidden;')
-    expect(componentSource).toContain('<VersionBadge')
+    expect(componentSource).toContain('<SidebarBrandWordmark')
+    expect(componentSource).not.toContain('<VersionBadge')
+    expect(componentSource).not.toContain('VersionBadge.vue')
   })
 })
 
@@ -529,15 +531,15 @@ describe('AppSidebar secondary subsite application entry', () => {
     w5.unmount()
   })
 
-  it('hides VersionBadge, external main-site docUrl, and /subsite-admin on subsites', async () => {
-    // Main site keeps VersionBadge
+  it('never renders VersionBadge in the sidebar header and isolates external main-site docUrl and /subsite-admin on subsites', async () => {
+    // Main site omits VersionBadge from the top-left sidebar header
     sidebarAppState.subsiteId = 0
     const { wrapper: mainWrapper } = mountSidebar()
     await flushPromises()
-    expect(mainWrapper.find('[data-testid="sidebar-version-badge"]').exists()).toBe(true)
+    expect(mainWrapper.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
     mainWrapper.unmount()
 
-    // Subsite hides VersionBadge, blocks /subsite-admin even if ownsSubsite is stale, and forces internal docs
+    // Subsite also omits VersionBadge, blocks /subsite-admin even if ownsSubsite is stale, and forces internal docs
     sidebarAppState.subsiteId = 101
     sidebarAppState.docUrl = 'https://docs.main-platform.test'
     sidebarAppState.siteName = 'Sub2API'
@@ -551,7 +553,7 @@ describe('AppSidebar secondary subsite application entry', () => {
     expect(subWrapper.get('.sidebar-brand-title').text()).not.toBe('Sub2API')
     subWrapper.unmount()
 
-    // Cold boot before publicSettingsLoaded must hide VersionBadge and skip subsite probes
+    // Cold boot before publicSettingsLoaded must omit VersionBadge and skip subsite probes
     sidebarAppState.subsiteId = 0
     sidebarAppState.publicSettingsLoaded = false
     sidebarOwnerState.refreshSubsiteOwnerAccess.mockClear()
@@ -1188,7 +1190,7 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     const expandedHome = expanded.get('.sidebar-brand-link')
     expect(expandedHome.attributes('href')).toBe('/dashboard')
     expect(expanded.get('.sidebar-brand-title').text()).toBe('Acme Console')
-    expect(expanded.find('[data-testid="sidebar-version-badge"]').exists()).toBe(true)
+    expect(expanded.find('[data-testid="sidebar-version-badge"]').exists()).toBe(false)
     expanded.unmount()
 
     sidebarAppState.sidebarCollapsed = true
@@ -1201,6 +1203,7 @@ describe('AppSidebar in-place collapsible admin navigation', () => {
     expect(collapsedHome.classes()).toContain('sidebar-brand-link')
     expect(collapsedHome.attributes('href')).toBe('/dashboard')
     expect(collapsedHome.attributes('aria-label')).toBe('Acme Console')
+    expect(collapsedHome.get('.sidebar-brand-monogram').text()).toBe('A')
     collapsed.unmount()
 
     // Admin collapsed rail also omits logo and points to /admin/dashboard

@@ -8,31 +8,20 @@
     collapsible
     class="console-sidebar bg-(--app-sidebar-bg)"
     :ui="{
-      body: 'min-h-0 overflow-visible',
+      header: 'sidebar-header-slot',
+      body: 'sidebar-body-slot min-h-0 overflow-visible',
       footer: 'sidebar-footer lg:border-t lg:border-default',
       content: 'console-sidebar-drawer w-[80vw] max-w-[18.5rem] sm:w-80 sm:max-w-80'
     }"
   >
-    <!-- Header: site name and version (no top-left console logo). -->
+    <!-- Header: large artistic display wordmark (expanded) or sculptural initial monogram (collapsed). -->
     <template #header="{ collapsed }">
-      <div class="sidebar-brand" :class="{ 'sidebar-brand--collapsed': collapsed }">
-        <div v-if="!collapsed" class="sidebar-brand-meta">
-          <router-link :to="homePath" class="sidebar-brand-link sidebar-brand-title-link" :title="siteName" @click="closeMobile">
-            <span class="sidebar-brand-title">{{ siteName }}</span>
-          </router-link>
-          <VersionBadge v-if="showVersionBadge" class="sidebar-version" :version="siteVersion" />
-        </div>
-        <router-link
-          v-else
-          :to="homePath"
-          class="sidebar-brand-link sidebar-brand-home-link"
-          :title="siteName"
-          :aria-label="siteName"
-          @click="closeMobile"
-        >
-          <UIcon name="i-kubai-home" class="size-5" aria-hidden="true" />
-        </router-link>
-      </div>
+      <SidebarBrandWordmark
+        :name="siteName"
+        :to="homePath"
+        :collapsed="collapsed"
+        @navigate="closeMobile"
+      />
     </template>
 
     <template #default="{ collapsed }">
@@ -41,30 +30,30 @@
         <UDashboardSearchButton
           :collapsed="false"
           tooltip
-          class="console-search-trigger h-9 w-full rounded-xl bg-default text-muted ring-default hover:bg-default hover:ring-accented focus-visible:ring-primary"
+          class="console-search-trigger h-9 w-full rounded-xl px-3 text-[13px] text-muted ring-default focus-visible:ring-primary"
         />
       </div>
       <UDashboardSearchButton
         v-else
         collapsed
         tooltip
-        class="console-search-trigger shrink-0 bg-transparent ring-default"
+        class="console-search-trigger console-search-trigger--collapsed size-9 shrink-0 justify-center rounded-xl ring-default"
       />
 
       <!-- Fixed compact balance + today-used card (with live sync breathing ring) & 1-click Recharge + Usage CTAs.
            Keep the vertical slot height consistent when collapsed so main navigation icons never jump on the Y axis. -->
       <div
         v-if="showSidebarBalanceCard"
-        class="sidebar-balance-slot shrink-0 border-b border-default/60 pb-2"
+        class="sidebar-balance-slot shrink-0 border-b border-default/65 pb-3"
       >
         <div
           v-if="!collapsed"
           data-testid="sidebar-balance-card"
-          class="sidebar-balance-wrap shrink-0 space-y-1.5"
+          class="sidebar-balance-wrap shrink-0 space-y-2"
         >
           <div
-            class="sidebar-balance-card relative rounded-xl border bg-default transition-colors"
-            :class="isActive('/billing') || isActive('/orders') ? 'border-accented' : 'border-default'"
+            class="sidebar-balance-card relative rounded-xl border transition-colors"
+            :class="isActive('/billing') || isActive('/orders') ? 'sidebar-balance-card--active border-accented' : 'border-default'"
             :data-sync="balanceSync"
             :aria-busy="balanceSync === 'loading'"
             :style="{ '--balance-flash': `${FLASH_CYCLE_MS}ms` }"
@@ -72,30 +61,37 @@
             <router-link
               to="/billing"
               data-testid="sidebar-balance-link"
-              class="block overflow-hidden rounded-[inherit] px-3 py-2.5 transition-colors hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="sidebar-balance-link block overflow-hidden rounded-[inherit] px-3 py-2.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               @click="closeMobile"
             >
-              <div class="flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
-                <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.balanceLabel') }}</span>
+              <div class="flex min-w-0 items-baseline justify-between gap-2">
+                <span class="flex min-w-0 items-center gap-1.5 text-[12px] font-medium leading-5 text-muted">
+                  <span
+                    class="sidebar-balance-dot size-1.5 shrink-0 rounded-full"
+                    :class="sidebarBalance <= 0 ? 'bg-warning' : balanceSync === 'loading' ? 'bg-primary' : 'bg-success'"
+                    aria-hidden="true"
+                  ></span>
+                  <span class="min-w-0 truncate">{{ t('connectHub.sidebar.balanceLabel') }}</span>
+                </span>
                 <span
-                  class="shrink-0 font-mono font-semibold tabular-nums"
+                  class="shrink-0 font-mono text-[15px] font-semibold leading-5 tracking-tight tabular-nums"
                   :class="sidebarBalance <= 0 ? 'text-warning' : 'text-highlighted'"
                   data-testid="sidebar-balance-value"
                 >
                   {{ sidebarFormattedBalance }}
                 </span>
               </div>
-              <div class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12.5px] leading-5">
+              <div class="mt-2 flex min-w-0 items-center justify-between gap-2 border-t border-default/60 pt-2 text-[12px] leading-4">
                 <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.todayUsedLabel') }}</span>
-                <span class="shrink-0 font-mono font-semibold tabular-nums text-highlighted" data-testid="sidebar-today-used-value">
+                <span class="shrink-0 font-mono text-[12.5px] font-medium tabular-nums text-toned" data-testid="sidebar-today-used-value">
                   {{ sidebarFormattedTodayUsed }}
                 </span>
               </div>
-              <div v-if="sidebarFrozenBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12px] leading-5">
+              <div v-if="sidebarFrozenBalance > 0" class="mt-1.5 flex min-w-0 items-center justify-between gap-2 text-[12px] leading-4">
                 <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.frozenLabel') }}</span>
                 <span class="shrink-0 font-mono font-medium tabular-nums text-warning">{{ formatSidebarMoney(sidebarFrozenBalance) }}</span>
               </div>
-              <div v-else-if="sidebarBonusBalance > 0" class="mt-1 flex min-w-0 items-center justify-between gap-2 text-[12px] leading-5">
+              <div v-else-if="sidebarBonusBalance > 0" class="mt-1.5 flex min-w-0 items-center justify-between gap-2 text-[12px] leading-4">
                 <span class="min-w-0 truncate text-muted">{{ t('connectHub.sidebar.bonusLabel') }}</span>
                 <span class="shrink-0 font-mono font-medium tabular-nums text-success">{{ formatSidebarMoney(sidebarBonusBalance) }}</span>
               </div>
@@ -103,16 +99,16 @@
           </div>
 
           <!-- Direct 1-click quick actions under balance: Primary Recharge CTA + Usage. -->
-          <div class="grid gap-1.5" :class="sidebarRechargePath ? 'grid-cols-2' : 'grid-cols-1'">
+          <div class="grid gap-2" :class="sidebarRechargePath ? 'grid-cols-2' : 'grid-cols-1'">
             <router-link
               v-if="sidebarRechargePath"
               :to="sidebarRechargePath"
               data-testid="sidebar-quick-recharge"
               :data-active="String(isRechargeRouteActive)"
-              class="flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-xl px-2.5 text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="sidebar-cta-primary flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-xl px-2.5 text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               :class="isRechargeRouteActive
                 ? 'bg-primary text-inverted ring-2 ring-primary/35 ring-offset-1 ring-offset-(--app-sidebar-bg)'
-                : 'bg-primary text-inverted hover:bg-primary/90'"
+                : 'bg-primary text-inverted'"
               @click="closeMobile"
             >
               <UIcon name="i-kubai-currency-dollar" class="size-4 shrink-0" aria-hidden="true" />
@@ -123,10 +119,10 @@
               to="/usage"
               data-testid="sidebar-quick-usage"
               :data-active="String(isActive('/usage'))"
-              class="flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+              class="sidebar-cta-secondary flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               :class="isActive('/usage')
-                ? 'border-accented bg-white font-semibold text-highlighted shadow-xs dark:bg-elevated dark:shadow-none'
-                : 'border-default bg-default/70 text-toned hover:border-accented hover:bg-elevated/80 hover:text-highlighted'"
+                ? 'sidebar-cta-secondary--active border-accented font-semibold text-highlighted'
+                : 'border-default text-toned'"
               @click="closeMobile"
             >
               <UIcon name="i-kubai-chart-line" class="size-4 shrink-0" aria-hidden="true" />
@@ -139,13 +135,13 @@
         <div
           v-else
           data-testid="sidebar-balance-mini"
-          class="flex h-[112px] flex-col items-center justify-center gap-2"
+          class="flex h-[120px] flex-col items-center justify-center gap-2"
         >
           <router-link
             to="/billing"
             :title="`${t('connectHub.sidebar.balanceLabel')} ${sidebarFormattedBalance}`"
             :aria-label="`${t('connectHub.sidebar.balanceLabel')} ${sidebarFormattedBalance}`"
-            class="flex size-9 items-center justify-center rounded-xl border border-default bg-default text-toned transition-colors hover:border-accented hover:text-highlighted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="sidebar-mini-wallet flex size-9 items-center justify-center rounded-xl border border-default text-toned transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             @click="closeMobile"
           >
             <UIcon name="i-kubai-wallet" class="size-4" aria-hidden="true" />
@@ -155,7 +151,7 @@
             :to="sidebarRechargePath"
             :title="t('connectHub.sidebar.recharge')"
             :aria-label="t('connectHub.sidebar.recharge')"
-            class="flex size-9 items-center justify-center rounded-xl bg-primary text-inverted transition-colors hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+            class="sidebar-cta-primary flex size-9 items-center justify-center rounded-xl bg-primary text-inverted transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
             @click="closeMobile"
           >
             <UIcon name="i-kubai-currency-dollar" class="size-4" aria-hidden="true" />
@@ -297,7 +293,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import type { NavigationMenuItem } from '@nuxt/ui'
@@ -317,10 +313,9 @@ import { resetTodaySpendCache, useTodaySpendSummary } from '@/composables/useTod
 import { FLASH_CYCLE_MS, useBalanceSyncIndicator } from '@/composables/useBalanceSyncIndicator'
 import { useReleaseChangelog } from '@/composables/useReleaseChangelog'
 import { SIDEBAR_TOUR_ANCHORS, SIDEBAR_TOUR_SELECTORS } from '@/components/Guide/anchors'
+import SidebarBrandWordmark from './SidebarBrandWordmark.vue'
 import UserMenu from './UserMenu.vue'
 import { applyFeatureFlags, isOperationsPageActive, useOperationsNavigation } from '@/components/admin/operations/opsNavigation'
-
-const VersionBadge = defineAsyncComponent(() => import('@/components/common/VersionBadge.vue'))
 
 interface NavItem {
   path: string
@@ -404,9 +399,7 @@ const siteName = computed(() => {
     },
   )
 })
-const siteVersion = computed(() => appStore.siteVersion)
 const settingsLoaded = computed(() => appStore.publicSettingsLoaded)
-const showVersionBadge = computed(() => settingsLoaded.value && !isTenantIsolated.value)
 const canProbeSubsiteAccess = computed(
   () =>
     settingsLoaded.value &&
@@ -1325,110 +1318,211 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
-/* Brand lockup in the sidebar header: stacked site title + quiet version metadata
-   (no top-left logo box), keeping overflow visible so the VersionBadge popover never clips. */
-.sidebar-brand {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  align-items: center;
+/* Top-rail header & vertical rhythm across desktop expanded, collapsed 4rem rail, and mobile drawer. */
+.console-sidebar .sidebar-header-slot,
+.console-sidebar-drawer .sidebar-header-slot {
+  padding-inline: 1rem;
 }
 
-.sidebar-brand--collapsed {
+.console-sidebar[data-collapsed='true'] .sidebar-header-slot {
   justify-content: center;
+  padding-inline: 0.75rem;
 }
 
-.sidebar-brand-meta {
-  display: flex;
-  min-width: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
+.console-sidebar .sidebar-body-slot,
+.console-sidebar-drawer .sidebar-body-slot {
+  gap: 0.75rem;
+  padding-top: 0.25rem;
 }
 
-.sidebar-brand-link {
-  display: inline-flex;
-  min-width: 0;
-  max-width: 100%;
+.console-sidebar[data-collapsed='true'] .sidebar-body-slot {
   align-items: center;
-  border-radius: calc(var(--ui-radius) * 1.5);
-  color: var(--ui-text-highlighted);
-  transition: transform 140ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), background-color 150ms ease, color 150ms ease;
+  padding-inline: 0.75rem;
 }
 
-.sidebar-brand-link:active {
-  transform: scale(0.96);
-}
-
-.sidebar-brand-link:focus-visible {
-  outline: 2px solid var(--ui-border-inverted);
-  outline-offset: 2px;
-}
-
-.sidebar-brand-title-link {
-  border-radius: 4px;
-}
-
-.sidebar-brand-title-link:focus-visible {
-  outline-offset: 1px;
-}
-
-.sidebar-brand-home-link {
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  flex: 0 0 32px;
+/* Search button: elevated tactile pill matching the balance card & active rail pills. */
+html:not(.dark) .console-sidebar .console-search-trigger,
+html:not(.dark) .console-sidebar-drawer .console-search-trigger {
+  background-color: #ffffff;
   color: var(--ui-text-muted);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 78%, var(--ui-border)),
+    0 1px 2px rgb(15 23 42 / 0.04);
+}
+
+html.dark .console-sidebar .console-search-trigger,
+html.dark .console-sidebar-drawer .console-search-trigger {
+  background-color: #141416;
+  color: var(--ui-text-muted);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.04),
+    inset 0 0 0 1px #27272b;
+}
+
+.console-sidebar .console-search-trigger--collapsed {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+
+html:not(.dark) .console-sidebar .console-search-trigger kbd,
+html:not(.dark) .console-sidebar-drawer .console-search-trigger kbd {
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding-inline: 0.3125rem;
+  background-color: var(--ui-bg-elevated);
+  color: var(--ui-text-toned);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 80%, transparent);
+}
+
+html.dark .console-sidebar .console-search-trigger kbd,
+html.dark .console-sidebar-drawer .console-search-trigger kbd {
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding-inline: 0.3125rem;
+  background-color: #1e1e21;
+  color: #a1a1aa;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .sidebar-brand-title-link:hover {
+  html:not(.dark) .console-sidebar .console-search-trigger:hover,
+  html:not(.dark) .console-sidebar-drawer .console-search-trigger:hover {
+    background-color: #ffffff;
     color: var(--ui-text);
+    box-shadow:
+      inset 0 0 0 1px var(--ui-border-accented),
+      0 1px 3px rgb(15 23 42 / 0.07);
   }
 
-  .sidebar-brand-home-link:hover {
-    background: color-mix(in oklab, var(--ui-bg-elevated) 70%, transparent);
+  html.dark .console-sidebar .console-search-trigger:hover,
+  html.dark .console-sidebar-drawer .console-search-trigger:hover {
+    background-color: #19191d;
+    color: var(--ui-text);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.06),
+      inset 0 0 0 1px #36363c;
+  }
+}
+
+/* Balance card & quick CTAs: architectural depth & crisp hierarchy in both themes. */
+.sidebar-balance-wrap {
+  padding-top: 0;
+}
+
+html:not(.dark) .console-sidebar .sidebar-balance-card,
+html:not(.dark) .console-sidebar-drawer .sidebar-balance-card {
+  background-color: #ffffff;
+  border-color: color-mix(in oklab, var(--ui-border-accented) 78%, var(--ui-border));
+  box-shadow:
+    0 1px 2px rgb(15 23 42 / 0.045),
+    0 4px 10px -6px rgb(15 23 42 / 0.06);
+}
+
+html.dark .console-sidebar .sidebar-balance-card,
+html.dark .console-sidebar-drawer .sidebar-balance-card {
+  background-color: #141416;
+  border-color: #27272b;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.05),
+    0 2px 8px -4px rgb(0 0 0 / 0.52);
+}
+
+html:not(.dark) .console-sidebar .sidebar-balance-card--active,
+html:not(.dark) .console-sidebar-drawer .sidebar-balance-card--active {
+  border-color: color-mix(in oklab, var(--ui-primary) 42%, var(--ui-border-accented));
+}
+
+html.dark .console-sidebar .sidebar-balance-card--active,
+html.dark .console-sidebar-drawer .sidebar-balance-card--active {
+  border-color: color-mix(in oklab, var(--ui-primary) 48%, #343438);
+}
+
+html:not(.dark) .console-sidebar .sidebar-cta-primary,
+html:not(.dark) .console-sidebar-drawer .sidebar-cta-primary {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.18),
+    0 1px 2px color-mix(in oklab, var(--ui-primary) 28%, transparent);
+}
+
+html.dark .console-sidebar .sidebar-cta-primary,
+html.dark .console-sidebar-drawer .sidebar-cta-primary {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.24),
+    0 1px 3px rgb(0 0 0 / 0.45);
+}
+
+html:not(.dark) .console-sidebar .sidebar-cta-secondary,
+html:not(.dark) .console-sidebar-drawer .sidebar-cta-secondary,
+html:not(.dark) .console-sidebar .sidebar-mini-wallet {
+  background-color: #ffffff;
+  border-color: color-mix(in oklab, var(--ui-border-accented) 78%, var(--ui-border));
+  box-shadow: 0 1px 2px rgb(15 23 42 / 0.04);
+}
+
+html.dark .console-sidebar .sidebar-cta-secondary,
+html.dark .console-sidebar-drawer .sidebar-cta-secondary,
+html.dark .console-sidebar .sidebar-mini-wallet {
+  background-color: #18181b;
+  border-color: #2c2c31;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.045);
+}
+
+html:not(.dark) .console-sidebar .sidebar-cta-secondary--active,
+html:not(.dark) .console-sidebar-drawer .sidebar-cta-secondary--active {
+  border-color: color-mix(in oklab, var(--ui-primary) 42%, var(--ui-border-accented));
+  box-shadow:
+    0 1px 3px rgb(15 23 42 / 0.08),
+    0 0 0 1px color-mix(in oklab, var(--ui-border-accented) 85%, transparent);
+}
+
+html.dark .console-sidebar .sidebar-cta-secondary--active,
+html.dark .console-sidebar-drawer .sidebar-cta-secondary--active {
+  background-color: var(--ui-bg-elevated);
+  border-color: #3a3a40;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.065);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html:not(.dark) .console-sidebar .sidebar-balance-link:hover,
+  html:not(.dark) .console-sidebar-drawer .sidebar-balance-link:hover {
+    background-color: color-mix(in oklab, var(--ui-bg-elevated) 55%, #ffffff);
+  }
+
+  html.dark .console-sidebar .sidebar-balance-link:hover,
+  html.dark .console-sidebar-drawer .sidebar-balance-link:hover {
+    background-color: #19191d;
+  }
+
+  .console-sidebar .sidebar-cta-primary:hover,
+  .console-sidebar-drawer .sidebar-cta-primary:hover {
+    filter: brightness(1.06);
+  }
+
+  html:not(.dark) .console-sidebar .sidebar-cta-secondary:hover,
+  html:not(.dark) .console-sidebar-drawer .sidebar-cta-secondary:hover,
+  html:not(.dark) .console-sidebar .sidebar-mini-wallet:hover {
+    background-color: color-mix(in oklab, var(--ui-bg-elevated) 72%, #ffffff);
+    border-color: var(--ui-border-accented);
+    color: var(--ui-text-highlighted);
+  }
+
+  html.dark .console-sidebar .sidebar-cta-secondary:hover,
+  html.dark .console-sidebar-drawer .sidebar-cta-secondary:hover,
+  html.dark .console-sidebar .sidebar-mini-wallet:hover {
+    background-color: #212126;
+    border-color: #3a3a40;
     color: var(--ui-text-highlighted);
   }
 }
 
-.sidebar-brand-title {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 14px;
-  line-height: 18px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-}
-
-/* VersionBadge: quiet metadata line tucked under the site name (amber update state stays). */
-.sidebar-version {
-  max-width: 100%;
-  min-width: 0;
-}
-
-.sidebar-version > button {
-  gap: 4px;
-  max-width: 100%;
-  padding: 0 5px;
-  border-radius: var(--ui-radius);
-  font-size: 11px;
-  line-height: 16px;
-}
-
-html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
-  background: var(--ui-bg-elevated);
-  color: var(--ui-text-muted);
-}
-
 /* The link list scrolls by itself; the search button and the bottom group stay put. */
-.sidebar-balance-wrap {
-  padding-top: 2px;
-}
 
 .sidebar-nav {
   display: flex;
@@ -1663,6 +1757,12 @@ html:not(.dark) .sidebar-version > button:not([class*='bg-amber']) {
   border-radius: 0.625rem;
   font-size: 0.875rem;
   font-weight: 500;
+  transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+/* Harmonize collapsed 4rem icon-rail active/hover pills with the rounded-xl squircle tiles above. */
+.console-sidebar[data-collapsed='true'] [data-slot='link'] {
+  border-radius: 0.625rem;
   transition: background-color 140ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms cubic-bezier(0.23, 1, 0.32, 1), box-shadow 140ms cubic-bezier(0.23, 1, 0.32, 1), transform 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 

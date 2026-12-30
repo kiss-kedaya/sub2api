@@ -1059,6 +1059,9 @@ const providers = computed<Array<{ key: string; platform: GroupPlatform | null; 
   { key: 'claude', platform: 'anthropic', name: t('home.providers.claude') },
   { key: 'gpt', platform: 'openai', name: 'GPT' },
   { key: 'gemini', platform: 'gemini', name: t('home.providers.gemini') },
+  { key: 'deepseek', platform: 'deepseek', name: t('home.providers.deepseek') },
+  { key: 'jev', platform: 'typesafe', name: t('home.providers.jev') },
+  { key: 'grok', platform: 'grok', name: t('home.providers.grok') },
   { key: 'antigravity', platform: 'antigravity', name: t('home.providers.antigravity') },
   { key: 'more', platform: null, name: t('home.providers.more') },
 ])
@@ -1124,10 +1127,20 @@ function resolvePlatformLabel(platform: string): string {
       return 'OpenAI'
     case 'gemini':
       return 'Gemini'
-    case 'antigravity':
-      return 'Antigravity'
+    case 'deepseek':
+      return 'DeepSeek'
+    case 'typesafe':
+      return 'Jev'
     case 'grok':
       return 'xAI'
+    case 'antigravity':
+      return 'Antigravity'
+    case 'kimi':
+      return 'Kimi'
+    case 'zhipu':
+      return 'Zhipu AI'
+    case 'minimax':
+      return 'MiniMax'
     default:
       return platform
   }
