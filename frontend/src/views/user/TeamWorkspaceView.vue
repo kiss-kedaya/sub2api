@@ -343,59 +343,105 @@
               row-key="user_id"
             >
               <template #cell-member="{ row }">
-                <div class="flex min-w-0 items-center gap-2.5">
-                  <UAvatar :alt="row.username || row.email || String(row.user_id)" size="sm" />
+                <div class="flex min-w-0 max-w-[14rem] items-center gap-2.5 xl:max-w-[16rem]">
+                  <UAvatar :alt="row.username || row.email || String(row.user_id)" size="sm" class="shrink-0" />
                   <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="truncate font-medium text-highlighted">
+                    <div class="flex items-center gap-1.5">
+                      <span class="truncate font-medium text-highlighted" :title="row.username || `#${row.user_id}`">
                         {{ row.username || `#${row.user_id}` }}
                       </span>
-                      <UBadge v-if="row.user_id === currentUserId" color="primary" variant="soft" size="xs">
+                      <UBadge v-if="row.user_id === currentUserId" color="primary" variant="soft" size="xs" class="shrink-0">
                         {{ t('teams.members.youBadge') }}
                       </UBadge>
                     </div>
-                    <p v-if="row.email" class="truncate text-xs text-muted">{{ row.email }}</p>
+                    <p v-if="row.email" class="truncate text-xs text-muted" :title="row.email">{{ row.email }}</p>
                   </div>
                 </div>
               </template>
 
               <template #cell-role="{ row }">
-                <UBadge :color="teamRoleColor(row.role)" variant="subtle" size="sm">
+                <UBadge :color="teamRoleColor(row.role)" variant="subtle" size="sm" class="whitespace-nowrap">
                   {{ t(`teams.roles.${row.role}`) }}
                 </UBadge>
               </template>
 
               <template #cell-quota="{ row }">
-                <div v-if="row.quota_limit !== undefined || row.quota_used !== undefined" class="min-w-32 space-y-1">
-                  <div class="flex items-center justify-between gap-2 text-xs tabular-nums">
-                    <span class="font-medium text-highlighted">{{ formatTeamUsd(row.quota_used ?? 0, 2) }}</span>
-                    <span class="text-muted">
-                      {{ (row.quota_limit ?? 0) > 0 ? formatTeamUsd(row.quota_limit, 2) : t('teams.common.unlimited') }}
-                    </span>
-                  </div>
-                  <div v-if="(row.quota_limit ?? 0) > 0" class="h-1.5 w-full overflow-hidden rounded-full bg-elevated">
+                <HelpTooltip
+                  v-if="(row.quota_limit ?? 0) > 0"
+                  trigger="hover"
+                  side="top"
+                  width-class="w-max max-w-64"
+                  :open-delay="120"
+                  :close-delay="100"
+                  :content="formatTeamQuotaTooltip(t('teams.members.columns.quota'), row.quota_used ?? 0, row.quota_limit ?? 0)"
+                  class="!ml-0"
+                >
+                  <template #trigger>
                     <div
-                      class="h-full rounded-full transition-[width,background-color]"
-                      :class="quotaPercent(row.quota_used ?? 0, row.quota_limit ?? 0) >= 90 ? 'bg-warning' : 'bg-primary'"
-                      :style="{ width: `${Math.min(100, quotaPercent(row.quota_used ?? 0, row.quota_limit ?? 0))}%` }"
-                    ></div>
-                  </div>
-                </div>
+                      class="inline-flex w-full max-w-[11rem] items-center gap-1.5 text-[11px] leading-4 2xl:max-w-[13rem] 2xl:gap-2"
+                      :aria-label="formatTeamQuotaTooltip(t('teams.members.columns.quota'), row.quota_used ?? 0, row.quota_limit ?? 0)"
+                      data-testid="team-member-quota-inline"
+                    >
+                      <div class="h-1.5 min-w-10 flex-1 overflow-hidden rounded-full bg-accented">
+                        <div
+                          :class="[
+                            'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                            (row.quota_used ?? 0) >= (row.quota_limit ?? 0) ? 'bg-error' :
+                            (row.quota_used ?? 0) >= (row.quota_limit ?? 0) * 0.8 ? 'bg-warning' :
+                            'bg-primary'
+                          ]"
+                          :style="{ transform: `scaleX(${quotaRatio(row.quota_used ?? 0, row.quota_limit ?? 0)})` }"
+                        />
+                      </div>
+                      <span
+                        :class="[
+                          'shrink-0 whitespace-nowrap font-mono font-medium tabular-nums',
+                          (row.quota_used ?? 0) >= (row.quota_limit ?? 0) ? 'text-error' :
+                          (row.quota_used ?? 0) >= (row.quota_limit ?? 0) * 0.8 ? 'text-warning' :
+                          'text-muted'
+                        ]"
+                      >
+                        {{ Number(row.quota_used ?? 0).toFixed(2) }} / {{ Number(row.quota_limit ?? 0).toFixed(2) }} $
+                      </span>
+                    </div>
+                  </template>
+                </HelpTooltip>
+                <span
+                  v-else-if="(row.quota_used ?? 0) > 0"
+                  class="whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted"
+                >
+                  {{ formatTeamUsd(row.quota_used, 2) }}
+                </span>
                 <span v-else class="text-xs text-dimmed">—</span>
               </template>
 
               <template #cell-status="{ row }">
-                <UBadge :color="teamMemberStatusColor(row.status)" variant="subtle" size="sm">
+                <UBadge :color="teamMemberStatusColor(row.status)" variant="subtle" size="sm" class="whitespace-nowrap">
                   {{ t(`teams.memberStatus.${row.status}`) }}
                 </UBadge>
               </template>
 
               <template #cell-joined_at="{ row }">
-                <span class="text-xs tabular-nums text-muted">{{ formatTeamDateTime(row.joined_at) }}</span>
+                <div
+                  v-if="row.joined_at"
+                  class="flex flex-col leading-tight tabular-nums"
+                  :title="formatTeamDateTime(row.joined_at)"
+                >
+                  <span class="whitespace-nowrap text-xs text-default">
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.joined_at)).date }}
+                  </span>
+                  <span
+                    v-if="splitFormattedDateTime(formatTeamDateTime(row.joined_at)).time"
+                    class="whitespace-nowrap text-[11px] text-dimmed"
+                  >
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.joined_at)).time }}
+                  </span>
+                </div>
+                <span v-else class="text-xs text-dimmed">—</span>
               </template>
 
               <template #cell-actions="{ row }">
-                <div v-if="canManageMember(row)" class="flex flex-wrap items-center justify-end gap-1">
+                <div v-if="canManageMember(row)" class="flex flex-nowrap items-center justify-end gap-0.5">
                   <UButton
                     color="neutral"
                     variant="ghost"
@@ -467,29 +513,47 @@
               </template>
 
               <template #cell-target="{ row }">
-                <span class="font-mono text-xs text-highlighted wrap-anywhere">
+                <span
+                  class="block max-w-[14rem] truncate font-mono text-xs text-highlighted"
+                  :title="row.invitee_email || `${row.token_prefix}...`"
+                >
                   {{ row.invitee_email || `${row.token_prefix}...` }}
                 </span>
               </template>
 
               <template #cell-role="{ row }">
-                <UBadge :color="teamRoleColor(row.role)" variant="subtle" size="xs">
+                <UBadge :color="teamRoleColor(row.role)" variant="subtle" size="xs" class="whitespace-nowrap">
                   {{ t(`teams.roles.${row.role}`) }}
                 </UBadge>
               </template>
 
               <template #cell-uses="{ row }">
-                <span class="text-xs tabular-nums text-default">{{ row.used_count }} / {{ row.max_uses }}</span>
+                <span class="whitespace-nowrap text-xs tabular-nums text-default">{{ row.used_count }} / {{ row.max_uses }}</span>
               </template>
 
               <template #cell-status="{ row }">
-                <UBadge :color="teamInviteStatusColor(row.status)" variant="subtle" size="xs">
+                <UBadge :color="teamInviteStatusColor(row.status)" variant="subtle" size="xs" class="whitespace-nowrap">
                   {{ t(`teams.inviteStatus.${row.status}`) }}
                 </UBadge>
               </template>
 
               <template #cell-expires_at="{ row }">
-                <span class="text-xs tabular-nums text-muted">{{ formatTeamDateTime(row.expires_at) }}</span>
+                <div
+                  v-if="row.expires_at"
+                  class="flex flex-col leading-tight tabular-nums"
+                  :title="formatTeamDateTime(row.expires_at)"
+                >
+                  <span class="whitespace-nowrap text-xs text-default">
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.expires_at)).date }}
+                  </span>
+                  <span
+                    v-if="splitFormattedDateTime(formatTeamDateTime(row.expires_at)).time"
+                    class="whitespace-nowrap text-[11px] text-dimmed"
+                  >
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.expires_at)).time }}
+                  </span>
+                </div>
+                <span v-else class="text-xs text-dimmed">—</span>
               </template>
 
               <template #cell-actions="{ row }">
@@ -578,24 +642,30 @@
               row-key="id"
             >
               <template #cell-name="{ row }">
-                <div class="space-y-1">
-                  <div class="flex items-center gap-1.5">
-                    <span class="font-medium text-highlighted wrap-anywhere">{{ row.name }}</span>
-                    <UIcon
+                <div class="flex min-w-0 max-w-[clamp(7rem,10vw,13rem)] flex-col gap-1">
+                  <div class="flex min-w-0 items-center gap-1.5">
+                    <span class="truncate font-medium text-highlighted" :title="row.name">{{ row.name }}</span>
+                    <span
                       v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
-                      name="i-kubai-shield"
-                      class="size-3.5 shrink-0 text-primary"
-                    />
+                      class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary ring-1 ring-inset ring-primary/20"
+                      :title="t('keys.ipRestrictionEnabled')"
+                    >
+                      <UIcon name="i-kubai-shield" class="size-3" aria-hidden="true" />
+                      <span>IP</span>
+                    </span>
                   </div>
-                  <UBadge v-if="row.risk_disabled" color="error" variant="subtle" size="xs">
+                  <UBadge v-if="row.risk_disabled" color="error" variant="subtle" size="xs" class="w-fit whitespace-normal break-words">
                     {{ t('teams.keys.riskDisabled') }}
                   </UBadge>
                 </div>
               </template>
 
               <template #cell-key="{ row }">
-                <div class="flex max-w-[13rem] items-center gap-1.5">
-                  <code class="min-w-0 truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring ring-inset ring-default">
+                <div class="flex max-w-[12rem] items-center gap-1">
+                  <code
+                    class="min-w-0 max-w-[8.5rem] truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring ring-inset ring-default 2xl:max-w-[10.5rem]"
+                    :title="row.key_masked"
+                  >
                     {{ row.key_masked }}
                   </code>
                   <UButton
@@ -603,7 +673,9 @@
                     color="neutral"
                     variant="ghost"
                     size="xs"
+                    square
                     icon="i-kubai-copy"
+                    class="size-7 shrink-0 justify-center"
                     :title="t('common.copy')"
                     :aria-label="t('common.copy')"
                     @click.stop="copyTeamKeyPlaintext(sessionPlaintexts[row.id])"
@@ -612,39 +684,85 @@
               </template>
 
               <template #cell-group="{ row }">
-                <GroupBadge
-                  v-if="row.group"
-                  :name="row.group.name"
-                  :platform="row.group.platform"
-                  :subscription-type="row.group.subscription_type"
-                  :rate-multiplier="row.group.rate_multiplier"
-                />
+                <div v-if="row.group" class="max-w-[10.5rem] 2xl:max-w-[14rem]">
+                  <GroupBadge
+                    class="max-w-full"
+                    :name="row.group.name"
+                    :platform="row.group.platform"
+                    :subscription-type="row.group.subscription_type"
+                    :rate-multiplier="row.group.rate_multiplier"
+                  />
+                </div>
                 <span v-else class="text-xs text-dimmed">—</span>
               </template>
 
               <template #cell-creator="{ row }">
-                <span class="text-xs text-default wrap-anywhere">
+                <span
+                  class="block max-w-[9rem] truncate text-xs text-default"
+                  :title="row.user?.username || row.user?.email || `#${row.user_id}`"
+                >
                   {{ row.user?.username || row.user?.email || `#${row.user_id}` }}
                 </span>
               </template>
 
               <template #cell-quota="{ row }">
-                <div class="text-xs tabular-nums">
-                  <span class="font-medium text-highlighted">{{ formatTeamUsd(row.quota_used, 2) }}</span>
-                  <span class="text-muted">
-                    / {{ row.quota > 0 ? formatTeamUsd(row.quota, 2) : t('teams.common.unlimited') }}
-                  </span>
-                </div>
+                <HelpTooltip
+                  v-if="(row.quota ?? 0) > 0"
+                  trigger="hover"
+                  side="top"
+                  width-class="w-max max-w-64"
+                  :open-delay="120"
+                  :close-delay="100"
+                  :content="formatTeamQuotaTooltip(t('keys.quota'), row.quota_used ?? 0, row.quota ?? 0)"
+                  class="!ml-0"
+                >
+                  <template #trigger>
+                    <div
+                      class="inline-flex w-full max-w-[11rem] items-center gap-1.5 text-[11px] leading-4 2xl:max-w-[13rem] 2xl:gap-2"
+                      :aria-label="formatTeamQuotaTooltip(t('keys.quota'), row.quota_used ?? 0, row.quota ?? 0)"
+                      data-testid="team-key-quota-inline"
+                    >
+                      <div class="h-1.5 min-w-10 flex-1 overflow-hidden rounded-full bg-accented">
+                        <div
+                          :class="[
+                            'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                            (row.quota_used ?? 0) >= row.quota ? 'bg-error' :
+                            (row.quota_used ?? 0) >= row.quota * 0.8 ? 'bg-warning' :
+                            'bg-primary'
+                          ]"
+                          :style="{ transform: `scaleX(${quotaRatio(row.quota_used ?? 0, row.quota)})` }"
+                        />
+                      </div>
+                      <span
+                        :class="[
+                          'shrink-0 whitespace-nowrap font-mono font-medium tabular-nums',
+                          (row.quota_used ?? 0) >= row.quota ? 'text-error' :
+                          (row.quota_used ?? 0) >= row.quota * 0.8 ? 'text-warning' :
+                          'text-muted'
+                        ]"
+                      >
+                        {{ Number(row.quota_used ?? 0).toFixed(2) }} / {{ Number(row.quota).toFixed(2) }} $
+                      </span>
+                    </div>
+                  </template>
+                </HelpTooltip>
+                <span
+                  v-else-if="(row.quota_used ?? 0) > 0"
+                  class="whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted"
+                >
+                  {{ formatTeamUsd(row.quota_used, 2) }}
+                </span>
+                <span v-else class="text-xs text-dimmed">—</span>
               </template>
 
               <template #cell-status="{ row }">
-                <UBadge :color="teamKeyStatusColor(row.status)" variant="subtle" size="sm">
-                  {{ row.status }}
+                <UBadge :color="teamKeyStatusColor(row.status)" variant="subtle" size="sm" class="whitespace-nowrap">
+                  {{ formatTeamKeyStatus(row.status) }}
                 </UBadge>
               </template>
 
               <template #cell-actions="{ row }">
-                <div class="flex flex-wrap items-center justify-end gap-1">
+                <div class="flex flex-nowrap items-center justify-end gap-0.5">
                   <UButton
                     color="neutral"
                     variant="ghost"
@@ -846,18 +964,33 @@
               row-key="id"
             >
               <template #cell-created_at="{ row }">
-                <span class="text-xs tabular-nums text-muted">{{ formatTeamDateTime(row.created_at) }}</span>
+                <div
+                  v-if="row.created_at"
+                  class="flex flex-col leading-tight tabular-nums"
+                  :title="formatTeamDateTime(row.created_at)"
+                >
+                  <span class="whitespace-nowrap text-xs text-default">
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).date }}
+                  </span>
+                  <span
+                    v-if="splitFormattedDateTime(formatTeamDateTime(row.created_at)).time"
+                    class="whitespace-nowrap text-[11px] text-dimmed"
+                  >
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).time }}
+                  </span>
+                </div>
+                <span v-else class="text-xs text-dimmed">—</span>
               </template>
               <template #cell-user="{ row }">
-                <span class="text-xs text-default wrap-anywhere">
+                <span class="block max-w-[9rem] truncate text-xs text-default" :title="row.user?.username || row.user?.email || `#${row.user_id}`">
                   {{ row.user?.username || row.user?.email || `#${row.user_id}` }}
                 </span>
               </template>
               <template #cell-model="{ row }">
-                <span class="font-mono text-xs text-highlighted wrap-anywhere">{{ row.model }}</span>
+                <span class="block max-w-[14rem] truncate font-mono text-xs text-highlighted" :title="row.model">{{ row.model }}</span>
               </template>
               <template #cell-api_key="{ row }">
-                <span class="text-xs text-muted">{{ row.api_key?.name || `#${row.api_key_id}` }}</span>
+                <span class="block max-w-[10rem] truncate text-xs text-muted" :title="row.api_key?.name || `#${row.api_key_id}`">{{ row.api_key?.name || `#${row.api_key_id}` }}</span>
               </template>
               <template #cell-tokens="{ row }">
                 <span class="text-xs tabular-nums text-default">
@@ -953,22 +1086,37 @@
               row-key="id"
             >
               <template #cell-created_at="{ row }">
-                <span class="text-xs tabular-nums text-muted">{{ formatTeamDateTime(row.created_at) }}</span>
+                <div
+                  v-if="row.created_at"
+                  class="flex flex-col leading-tight tabular-nums"
+                  :title="formatTeamDateTime(row.created_at)"
+                >
+                  <span class="whitespace-nowrap text-xs text-default">
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).date }}
+                  </span>
+                  <span
+                    v-if="splitFormattedDateTime(formatTeamDateTime(row.created_at)).time"
+                    class="whitespace-nowrap text-[11px] text-dimmed"
+                  >
+                    {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).time }}
+                  </span>
+                </div>
+                <span v-else class="text-xs text-dimmed">—</span>
               </template>
               <template #cell-action="{ row }">
-                <UBadge :color="teamLedgerActionColor(row.action)" variant="subtle" size="xs">
+                <UBadge :color="teamLedgerActionColor(row.action)" variant="subtle" size="xs" class="whitespace-nowrap">
                   {{ t(`teams.ledgerActions.${row.action}`) }}
                 </UBadge>
               </template>
               <template #cell-actor="{ row }">
-                <span class="text-xs text-default wrap-anywhere">
+                <span class="block max-w-[10rem] truncate text-xs text-default" :title="row.actor_username || row.actor_email || `#${row.actor_user_id}`">
                   {{ row.actor_username || row.actor_email || `#${row.actor_user_id}` }}
                 </span>
               </template>
               <template #cell-amount="{ row }">
                 <span
                   :class="[
-                    'text-xs font-semibold tabular-nums',
+                    'whitespace-nowrap font-mono text-xs font-semibold tabular-nums',
                     row.amount >= 0 ? 'text-success' : 'text-error',
                   ]"
                 >
@@ -976,10 +1124,10 @@
                 </span>
               </template>
               <template #cell-team_balance_after="{ row }">
-                <span class="text-xs tabular-nums text-highlighted">{{ formatTeamUsd(row.team_balance_after, 4) }}</span>
+                <span class="whitespace-nowrap font-mono text-xs tabular-nums text-highlighted">{{ formatTeamUsd(row.team_balance_after, 4) }}</span>
               </template>
               <template #cell-note="{ row }">
-                <span class="text-xs text-muted wrap-anywhere">{{ row.note || row.ref_id || '—' }}</span>
+                <span class="block max-w-[16rem] truncate text-xs text-muted" :title="row.note || row.ref_id || undefined">{{ row.note || row.ref_id || '—' }}</span>
               </template>
               <template #empty>
                 <EmptyState icon="i-kubai-receipt" :title="t('teams.billing.emptyLedger')" />
@@ -1910,6 +2058,7 @@ import {
   teamRoleColor,
   teamStatusColor,
 } from '@/utils/teamFormat'
+import { splitFormattedDateTime } from '@/utils/format'
 
 type WorkspaceTab = 'overview' | 'members' | 'keys' | 'usage' | 'billing' | 'settings'
 type FactorRef = InstanceType<typeof KeyFactorVerification> | null
@@ -2073,9 +2222,23 @@ function canManageMember(row: TeamMember): boolean {
   return true
 }
 
-function quotaPercent(used: number, limit: number): number {
+const KNOWN_TEAM_KEY_STATUSES = new Set(['active', 'inactive', 'disabled', 'quota_exhausted', 'expired'])
+
+function formatTeamKeyStatus(status: string): string {
+  return KNOWN_TEAM_KEY_STATUSES.has(status) ? t(`keys.status.${status}`) : status
+}
+
+function quotaRatio(used: number, limit: number): number {
   if (!limit || limit <= 0) return 0
-  return Math.round((used / limit) * 100)
+  return Math.min(Math.max(used / limit, 0), 1)
+}
+
+function formatTeamQuotaTooltip(label: string, used: number, limit: number): string {
+  const safeUsed = Number(used || 0)
+  const safeLimit = Number(limit || 0)
+  const pct = safeLimit > 0 ? Math.min(999, (safeUsed / safeLimit) * 100).toFixed(1) : '0.0'
+  const remaining = Math.max(0, safeLimit - safeUsed)
+  return `${label}: $${safeUsed.toFixed(2)} / $${safeLimit.toFixed(2)} (${pct}%, $${remaining.toFixed(2)})`
 }
 
 async function loadMembers(): Promise<void> {
@@ -3560,3 +3723,41 @@ onUnmounted(() => {
   withdrawDialogSession += 1
 })
 </script>
+
+<style scoped>
+/* Compact, zero-overflow desktop table density matching KeysView so 1440px & 1920px fit cleanly. */
+@layer components {
+  @media (min-width: 768px) {
+    .team-workspace :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.5rem !important;
+      font-size: 0.75rem !important;
+    }
+    .team-workspace :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.5rem !important;
+      padding-block: 0.6875rem !important;
+    }
+    .team-workspace :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.75rem !important;
+    }
+    .team-workspace :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.75rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .team-workspace :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.75rem !important;
+      font-size: 0.8125rem !important;
+    }
+    .team-workspace :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.75rem !important;
+      padding-block: 0.8125rem !important;
+    }
+    .team-workspace :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 1rem !important;
+    }
+    .team-workspace :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 1rem !important;
+    }
+  }
+}
+</style>

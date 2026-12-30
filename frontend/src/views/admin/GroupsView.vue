@@ -176,7 +176,7 @@
         >
           <template #cell-name="{ value, row }">
             <div class="flex min-w-0 items-center gap-1.5">
-              <span class="block max-w-[220px] truncate font-medium text-highlighted" :title="value">{{
+              <span class="block max-w-[10.5rem] truncate font-medium text-highlighted xl:max-w-[13rem] 2xl:max-w-[16rem]" :title="value">{{
                 value
               }}</span>
               <UBadge
@@ -231,7 +231,22 @@
                   "
                   class="flex flex-wrap items-center gap-x-1 gap-y-0.5 tabular-nums"
                 >
-                  <span v-if="row.daily_limit_usd != null" class="whitespace-nowrap">
+                  <span v-if="row.daily_limit_usd != null" class="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span
+                      v-if="row.daily_limit_usd > 0 && usageMap?.get(row.id)?.today_cost != null"
+                      class="h-1.5 w-8 shrink-0 overflow-hidden rounded-full bg-accented"
+                      aria-hidden="true"
+                    >
+                      <span
+                        :class="[
+                          'block h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          (usageMap?.get(row.id)?.today_cost ?? 0) >= row.daily_limit_usd ? 'bg-error' :
+                          (usageMap?.get(row.id)?.today_cost ?? 0) >= row.daily_limit_usd * 0.8 ? 'bg-warning' :
+                          'bg-primary'
+                        ]"
+                        :style="{ transform: `scaleX(${Math.min(Math.max((usageMap?.get(row.id)?.today_cost ?? 0) / row.daily_limit_usd, 0), 1)})` }"
+                      />
+                    </span>
                     <span
                       :class="getQuotaUsageClass(usageMap?.get(row.id)?.today_cost, row.daily_limit_usd)"
                     >{{ formatGroupUsageCost(row.id, "today_cost") }}</span>
@@ -265,9 +280,7 @@
                     }}</span
                   >
                 </div>
-                <span v-else class="text-dimmed">{{
-                  t("admin.groups.subscription.noLimit")
-                }}</span>
+                <span v-else class="text-dimmed" :title="t('admin.groups.subscription.noLimit')">—</span>
                 <div class="whitespace-nowrap text-dimmed">
                   {{ t("admin.groups.usageTotal") }}
                   <span class="ml-1 font-mono font-medium tabular-nums text-default">{{
@@ -300,33 +313,49 @@
           </template>
 
           <template #cell-account_count="{ row }">
-            <div class="space-y-0.5 text-xs tabular-nums text-muted">
-              <div class="whitespace-nowrap">
-                {{ t("admin.groups.accountsAvailable") }}
-                <span class="font-mono font-medium text-success">{{ row.active_account_count || 0 }}</span>
-                <span class="text-dimmed">{{ t("admin.groups.accountsUnit") }}</span>
-              </div>
-              <div v-if="row.rate_limited_account_count" class="whitespace-nowrap">
-                {{ t("admin.groups.accountsRateLimited") }}
-                <span class="font-mono font-medium text-warning">{{ row.rate_limited_account_count }}</span>
-                <span class="text-dimmed">{{ t("admin.groups.accountsUnit") }}</span>
-              </div>
-              <div class="whitespace-nowrap">
-                {{ t("admin.groups.accountsTotal") }}
-                <span class="font-mono font-medium text-highlighted">{{ row.account_count || 0 }}</span>
-                <span class="text-dimmed">{{ t("admin.groups.accountsUnit") }}</span>
-              </div>
-              <button
-                v-if="row.platform !== 'composite' && (row.account_count || 0) > 0"
-                type="button"
-                class="mt-0.5 inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-primary transition-colors hover:underline"
-                :data-testid="`group-view-cache-rate-${row.id}`"
-                @click.stop="handleViewGroupCacheRate(row)"
-              >
-                <UIcon name="i-kubai-gauge" class="size-3 shrink-0" aria-hidden="true" />
-                <span>{{ t("admin.groups.viewUpstreamCacheRate") }}</span>
-              </button>
-            </div>
+            <HelpTooltip
+              trigger="hover"
+              side="top"
+              width-class="w-max max-w-64"
+              :open-delay="120"
+              :close-delay="100"
+              :content="groupAccountCountTooltip(row)"
+              class="!ml-0"
+            >
+              <template #trigger>
+                <div class="flex flex-col items-start gap-1 text-xs tabular-nums">
+                  <button
+                    v-if="row.platform !== 'composite' && (row.account_count || 0) > 0"
+                    type="button"
+                    class="group/acct -mx-1.5 inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/8"
+                    :aria-label="groupAccountCountTooltip(row)"
+                    :data-testid="`group-view-cache-rate-${row.id}`"
+                    @click.stop="handleViewGroupCacheRate(row)"
+                  >
+                    <span class="font-mono font-semibold text-success transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/acct:text-primary">{{ row.active_account_count || 0 }}</span>
+                    <span class="text-dimmed">/</span>
+                    <span class="font-mono font-medium text-highlighted transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/acct:text-primary">{{ row.account_count || 0 }}</span>
+                    <UIcon
+                      name="i-kubai-gauge"
+                      class="size-3 shrink-0 text-dimmed opacity-70 transition-[color,opacity] [@media(hover:hover)_and_(pointer:fine)]:group-hover/acct:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/acct:opacity-100"
+                      aria-hidden="true"
+                    />
+                  </button>
+                  <div v-else class="inline-flex items-center gap-1 whitespace-nowrap">
+                    <span class="font-mono font-semibold text-success">{{ row.active_account_count || 0 }}</span>
+                    <span class="text-dimmed">/</span>
+                    <span class="font-mono font-medium text-highlighted">{{ row.account_count || 0 }}</span>
+                  </div>
+                  <span
+                    v-if="row.rate_limited_account_count"
+                    class="inline-flex items-center gap-1 whitespace-nowrap rounded bg-amber-500/10 px-1.5 py-px text-[11px] font-medium text-warning ring-1 ring-inset ring-amber-500/20"
+                  >
+                    {{ t("admin.groups.accountsRateLimited") }}
+                    <span class="font-mono">{{ row.rate_limited_account_count }}</span>
+                  </span>
+                </div>
+              </template>
+            </HelpTooltip>
           </template>
 
           <template #cell-capacity="{ row }">
@@ -936,6 +965,7 @@ import AppLayout from "@/components/layout/AppLayout.vue";
 import TablePageLayout from "@/components/layout/TablePageLayout.vue";
 import PageToolbar from "@/components/layout/PageToolbar.vue";
 import DataTable from "@/components/common/DataTable.vue";
+import HelpTooltip from "@/components/common/HelpTooltip.vue";
 import Pagination from "@/components/common/Pagination.vue";
 import BaseDialog from "@/components/common/BaseDialog.vue";
 import HintFormField from "@/components/common/HintFormField.vue";
@@ -1163,6 +1193,20 @@ const handleViewGroupCacheRate = (group: Pick<AdminGroup, "id">) => {
     path: "/admin/accounts",
     query: { group: String(group.id) },
   });
+};
+
+const groupAccountCountTooltip = (row: AdminGroup): string => {
+  const parts = [
+    `${t("admin.groups.accountsAvailable")} ${row.active_account_count || 0}`,
+    ...(row.rate_limited_account_count
+      ? [`${t("admin.groups.accountsRateLimited")} ${row.rate_limited_account_count}`]
+      : []),
+    `${t("admin.groups.accountsTotal")} ${row.account_count || 0}`,
+  ];
+  if (row.platform !== "composite" && (row.account_count || 0) > 0) {
+    parts.push(t("admin.groups.viewUpstreamCacheRate"));
+  }
+  return parts.join(" · ");
 };
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(["name", "actions"]);
@@ -3808,6 +3852,44 @@ onUnmounted(() => {
 
   .groups-page-header {
     margin-bottom: 12px;
+  }
+}
+
+/* Compact, zero-overflow desktop table density for /admin/groups at 1440px & 1920px. */
+@layer components {
+  @media (min-width: 768px) {
+    .groups-workspace :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.5rem !important;
+      font-size: 0.75rem !important;
+    }
+    .groups-workspace :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.5rem !important;
+      padding-block: 0.625rem !important;
+    }
+    .groups-workspace :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.75rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .groups-workspace :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.75rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .groups-workspace :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.6875rem !important;
+      font-size: 0.8125rem !important;
+    }
+    .groups-workspace :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.6875rem !important;
+      padding-block: 0.75rem !important;
+    }
+    .groups-workspace :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.875rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .groups-workspace :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.875rem !important;
+    }
   }
 }
 </style>

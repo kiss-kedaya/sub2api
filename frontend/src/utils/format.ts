@@ -201,6 +201,30 @@ export function formatDateTimeToMinute(
 }
 
 /**
+ * Split a formatted date-time string (e.g. "2026/12/30 14:25:00" or "12/30/2026, 14:25:00")
+ * into compact 2-line `{ date, time }` parts so wide data tables stay free of horizontal overflow.
+ */
+export function splitFormattedDateTime(formatted: string | null | undefined): { date: string; time: string } {
+  const trimmed = (formatted || '').trim()
+  if (!trimmed || trimmed === '-' || trimmed === '—') {
+    return { date: trimmed || '—', time: '' }
+  }
+  const commaIdx = trimmed.indexOf(', ')
+  if (commaIdx !== -1) {
+    return {
+      date: trimmed.slice(0, commaIdx),
+      time: trimmed.slice(commaIdx + 2).trim(),
+    }
+  }
+  const spaceIdx = trimmed.indexOf(' ')
+  if (spaceIdx === -1) return { date: trimmed, time: '' }
+  return {
+    date: trimmed.slice(0, spaceIdx),
+    time: trimmed.slice(spaceIdx + 1).trim(),
+  }
+}
+
+/**
  * 格式化为 date 控件值（YYYY-MM-DD，使用本地时间）
  */
 export function formatDateLocalInput(date: Date): string {

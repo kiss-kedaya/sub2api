@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <TablePageLayout class="admin-teams-workbench">
       <template #actions>
         <AdminPageHeader
           :title="t('admin.teams.title')"
@@ -86,19 +86,18 @@
           :sticky-actions-column="false"
         >
           <template #cell-team="{ row }">
-            <div class="min-w-0 space-y-1">
-              <div class="flex flex-wrap items-center gap-1.5">
-                <span class="font-semibold text-[var(--console-ink)] wrap-anywhere">
+            <div class="min-w-0 max-w-[12.5rem] space-y-0.5 xl:max-w-[15rem] 2xl:max-w-[18rem]">
+              <div class="flex min-w-0 items-center gap-1.5">
+                <span class="truncate font-semibold text-highlighted" :title="row.name">
                   {{ row.name }}
                 </span>
-                <UBadge color="neutral" variant="soft" size="xs">
-                  #{{ row.id }}
-                </UBadge>
+                <span class="shrink-0 font-mono text-[11px] tabular-nums text-dimmed">#{{ row.id }}</span>
                 <UBadge
                   v-if="row.subsite_id"
                   color="info"
                   variant="soft"
                   size="xs"
+                  class="shrink-0 whitespace-nowrap"
                 >
                   {{ t('admin.teams.badges.subsite', { id: row.subsite_id }) }}
                 </UBadge>
@@ -107,13 +106,15 @@
                   color="error"
                   variant="soft"
                   size="xs"
+                  class="shrink-0 whitespace-nowrap"
                 >
                   {{ t('admin.teams.badges.deleted') }}
                 </UBadge>
               </div>
               <p
                 v-if="row.description"
-                class="line-clamp-1 text-xs text-[var(--console-muted)] wrap-anywhere"
+                class="line-clamp-1 text-xs text-muted"
+                :title="row.description"
               >
                 {{ row.description }}
               </p>
@@ -121,13 +122,14 @@
           </template>
 
           <template #cell-owner="{ row }">
-            <div class="space-y-0.5 text-xs">
-              <div class="font-medium text-[var(--console-ink)] wrap-anywhere">
+            <div class="min-w-0 max-w-[10rem] space-y-0.5 text-xs xl:max-w-[12.5rem]">
+              <div class="truncate font-medium text-highlighted" :title="row.owner_username || `#${row.owner_user_id}`">
                 {{ row.owner_username || `#${row.owner_user_id}` }}
               </div>
               <div
                 v-if="row.owner_email"
-                class="text-[var(--console-muted)] wrap-anywhere"
+                class="truncate text-muted"
+                :title="row.owner_email"
               >
                 {{ row.owner_email }}
               </div>
@@ -135,25 +137,27 @@
           </template>
 
           <template #cell-members="{ row }">
-            <span class="font-mono text-xs text-[var(--console-ink)]">
-              {{ row.member_count }} / {{ row.max_members }}
+            <span class="whitespace-nowrap font-mono text-xs tabular-nums">
+              <span class="font-medium text-highlighted">{{ row.member_count }}</span>
+              <span class="text-dimmed"> / {{ row.max_members }}</span>
             </span>
           </template>
 
           <template #cell-keys="{ row }">
-            <span class="font-mono text-xs text-[var(--console-ink)]">
-              {{ row.api_key_count }} / {{ row.max_api_keys }}
+            <span class="whitespace-nowrap font-mono text-xs tabular-nums">
+              <span class="font-medium text-highlighted">{{ row.api_key_count }}</span>
+              <span class="text-dimmed"> / {{ row.max_api_keys }}</span>
             </span>
           </template>
 
           <template #cell-balance="{ row }">
-            <div class="space-y-0.5">
-              <div class="font-mono text-sm font-semibold text-[var(--console-ink)]">
+            <div class="space-y-0.5 whitespace-nowrap">
+              <div class="font-mono text-xs font-semibold tabular-nums text-highlighted">
                 {{ formatTeamUsd(row.balance) }}
               </div>
               <div
                 v-if="row.frozen_balance > 0"
-                class="font-mono text-[11px] text-amber-600 dark:text-amber-400"
+                class="font-mono text-[11px] tabular-nums text-warning"
               >
                 {{ t('admin.teams.frozenShort', { amount: formatTeamUsd(row.frozen_balance) }) }}
               </div>
@@ -161,11 +165,68 @@
           </template>
 
           <template #cell-spend="{ row }">
-            <div class="space-y-0.5 font-mono text-xs text-[var(--console-muted)]">
-              <div>
+            <div class="flex flex-col items-start gap-1 font-mono text-xs tabular-nums">
+              <HelpTooltip
+                v-if="(row.daily_limit_usd ?? 0) > 0"
+                trigger="hover"
+                side="top"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                :content="formatQuotaTooltip(t('admin.teams.fields.dailyLimitUsd'), row.daily_usage_usd, row.daily_limit_usd ?? 0)"
+                class="!ml-0"
+              >
+                <template #trigger>
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="admin-team-spend-daily">
+                    <span class="w-3.5 shrink-0 font-sans text-[10px] font-medium text-dimmed">D</span>
+                    <div class="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-accented">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          quotaBarClass(row.daily_usage_usd, row.daily_limit_usd ?? 0)
+                        ]"
+                        :style="{ transform: `scaleX(${quotaRatio(row.daily_usage_usd, row.daily_limit_usd ?? 0)})` }"
+                      />
+                    </div>
+                    <span :class="quotaTextClass(row.daily_usage_usd, row.daily_limit_usd ?? 0)">
+                      {{ Number(row.daily_usage_usd || 0).toFixed(2) }} / {{ Number(row.daily_limit_usd).toFixed(2) }} $
+                    </span>
+                  </div>
+                </template>
+              </HelpTooltip>
+              <div v-else class="whitespace-nowrap text-[11px]" :class="row.daily_usage_usd > 0 ? 'text-default' : 'text-dimmed'">
                 {{ t('admin.teams.dailyShort', { amount: formatTeamUsd(row.daily_usage_usd) }) }}
               </div>
-              <div>
+
+              <HelpTooltip
+                v-if="(row.monthly_limit_usd ?? 0) > 0"
+                trigger="hover"
+                side="top"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                :content="formatQuotaTooltip(t('admin.teams.fields.monthlyLimitUsd'), row.monthly_usage_usd, row.monthly_limit_usd ?? 0)"
+                class="!ml-0"
+              >
+                <template #trigger>
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="admin-team-spend-monthly">
+                    <span class="w-3.5 shrink-0 font-sans text-[10px] font-medium text-dimmed">M</span>
+                    <div class="h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-accented">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          quotaBarClass(row.monthly_usage_usd, row.monthly_limit_usd ?? 0)
+                        ]"
+                        :style="{ transform: `scaleX(${quotaRatio(row.monthly_usage_usd, row.monthly_limit_usd ?? 0)})` }"
+                      />
+                    </div>
+                    <span :class="quotaTextClass(row.monthly_usage_usd, row.monthly_limit_usd ?? 0)">
+                      {{ Number(row.monthly_usage_usd || 0).toFixed(2) }} / {{ Number(row.monthly_limit_usd).toFixed(2) }} $
+                    </span>
+                  </div>
+                </template>
+              </HelpTooltip>
+              <div v-else class="whitespace-nowrap text-[11px]" :class="row.monthly_usage_usd > 0 ? 'text-muted' : 'text-dimmed'">
                 {{ t('admin.teams.monthlyShort', { amount: formatTeamUsd(row.monthly_usage_usd) }) }}
               </div>
             </div>
@@ -174,66 +235,77 @@
           <template #cell-status="{ row }">
             <UBadge
               :color="teamStatusColor(row.status)"
-              variant="soft"
-              size="sm"
+              variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
             >
               {{ t(`admin.teams.status.${row.status}`) }}
             </UBadge>
           </template>
 
           <template #cell-created_at="{ row }">
-            <span class="text-xs text-[var(--console-muted)]">
-              {{ formatTeamDateTime(row.created_at) }}
-            </span>
+            <div
+              v-if="row.created_at"
+              class="flex flex-col leading-tight tabular-nums"
+              :title="formatTeamDateTime(row.created_at)"
+            >
+              <span class="whitespace-nowrap text-xs text-default">
+                {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(formatTeamDateTime(row.created_at)).time"
+                class="whitespace-nowrap text-[11px] text-dimmed"
+              >
+                {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).time }}
+              </span>
+            </div>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex flex-wrap items-center justify-end gap-1.5">
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="ghost"
-                icon="i-kubai-eye"
-                :aria-label="t('admin.teams.actions.viewDetail')"
+            <div class="flex flex-nowrap items-center justify-end gap-0.5">
+              <AdminRowAction
+                :label="t('admin.teams.actions.detail')"
+                tone="neutral"
                 @click="openDetailDialog(row)"
               >
-                {{ t('admin.teams.actions.detail') }}
-              </UButton>
-              <UButton
+                <template #icon>
+                  <UIcon name="i-kubai-eye" class="size-4" aria-hidden="true" />
+                </template>
+              </AdminRowAction>
+              <AdminRowAction
                 v-if="!row.deleted_at"
-                size="xs"
-                color="primary"
-                variant="soft"
-                icon="i-kubai-wallet"
+                :label="t('admin.teams.actions.adjustBalance')"
+                tone="primary"
                 @click="openBalanceDialog(row)"
               >
-                {{ t('admin.teams.actions.adjustBalance') }}
-              </UButton>
-              <UButton
+                <template #icon>
+                  <UIcon name="i-kubai-wallet" class="size-4" aria-hidden="true" />
+                </template>
+              </AdminRowAction>
+              <AdminRowAction
                 v-if="!row.deleted_at"
-                size="xs"
-                :color="row.status === 'active' ? 'warning' : 'success'"
-                variant="soft"
-                :icon="row.status === 'active' ? 'i-kubai-circle-pause' : 'i-kubai-play-circle'"
-                @click="openStatusDialog(row)"
-              >
-                {{
+                :label="
                   row.status === 'active'
                     ? t('admin.teams.actions.disable')
                     : t('admin.teams.actions.enable')
-                }}
-              </UButton>
-              <UButton
+                "
+                :tone="row.status === 'active' ? 'warning' : 'success'"
+                @click="openStatusDialog(row)"
+              >
+                <template #icon>
+                  <UIcon :name="row.status === 'active' ? 'i-kubai-circle-pause' : 'i-kubai-play-circle'" class="size-4" aria-hidden="true" />
+                </template>
+              </AdminRowAction>
+              <AdminRowAction
                 v-if="!row.deleted_at"
-                size="xs"
-                color="error"
-                variant="ghost"
-                icon="i-kubai-trash"
-                :aria-label="t('admin.teams.actions.dissolve')"
+                :label="t('admin.teams.actions.dissolve')"
+                tone="danger"
                 @click="openDissolveDialog(row)"
               >
-                {{ t('admin.teams.actions.dissolve') }}
-              </UButton>
+                <template #icon>
+                  <UIcon name="i-kubai-trash" class="size-4" aria-hidden="true" />
+                </template>
+              </AdminRowAction>
             </div>
           </template>
 
@@ -390,16 +462,59 @@
             </template>
 
             <template #cell-quota="{ row }">
-              <span class="font-mono text-xs text-[var(--console-ink)]">
-                {{ formatTeamUsd(row.quota_used) }} /
-                {{ row.quota_limit && row.quota_limit > 0 ? formatTeamUsd(row.quota_limit) : t('admin.teams.unlimited') }}
+              <HelpTooltip
+                v-if="(row.quota_limit ?? 0) > 0"
+                trigger="hover"
+                side="top"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                :content="formatQuotaTooltip(t('admin.teams.detail.columns.quota'), row.quota_used ?? 0, row.quota_limit ?? 0)"
+                class="!ml-0"
+              >
+                <template #trigger>
+                  <div class="inline-flex w-full max-w-[11rem] items-center gap-1.5 text-[11px] leading-4" data-testid="admin-team-member-quota-inline">
+                    <div class="h-1.5 min-w-10 flex-1 overflow-hidden rounded-full bg-accented">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          quotaBarClass(row.quota_used ?? 0, row.quota_limit ?? 0)
+                        ]"
+                        :style="{ transform: `scaleX(${quotaRatio(row.quota_used ?? 0, row.quota_limit ?? 0)})` }"
+                      />
+                    </div>
+                    <span :class="['shrink-0 whitespace-nowrap font-mono font-medium tabular-nums', quotaTextClass(row.quota_used ?? 0, row.quota_limit ?? 0)]">
+                      {{ Number(row.quota_used ?? 0).toFixed(2) }} / {{ Number(row.quota_limit ?? 0).toFixed(2) }} $
+                    </span>
+                  </div>
+                </template>
+              </HelpTooltip>
+              <span
+                v-else-if="(row.quota_used ?? 0) > 0"
+                class="whitespace-nowrap font-mono text-xs font-medium tabular-nums text-highlighted"
+              >
+                {{ formatTeamUsd(row.quota_used) }}
               </span>
+              <span v-else class="text-xs text-dimmed">—</span>
             </template>
 
             <template #cell-joined_at="{ row }">
-              <span class="text-xs text-[var(--console-muted)]">
-                {{ formatTeamDateTime(row.joined_at) }}
-              </span>
+              <div
+                v-if="row.joined_at"
+                class="flex flex-col leading-tight tabular-nums"
+                :title="formatTeamDateTime(row.joined_at)"
+              >
+                <span class="whitespace-nowrap text-xs text-default">
+                  {{ splitFormattedDateTime(formatTeamDateTime(row.joined_at)).date }}
+                </span>
+                <span
+                  v-if="splitFormattedDateTime(formatTeamDateTime(row.joined_at)).time"
+                  class="whitespace-nowrap text-[11px] text-dimmed"
+                >
+                  {{ splitFormattedDateTime(formatTeamDateTime(row.joined_at)).time }}
+                </span>
+              </div>
+              <span v-else class="text-xs text-dimmed">—</span>
             </template>
 
             <template #cell-actions="{ row }">
@@ -489,9 +604,22 @@
             :sticky-actions-column="false"
           >
             <template #cell-created_at="{ row }">
-              <span class="text-xs text-[var(--console-muted)]">
-                {{ formatTeamDateTime(row.created_at) }}
-              </span>
+              <div
+                v-if="row.created_at"
+                class="flex flex-col leading-tight tabular-nums"
+                :title="formatTeamDateTime(row.created_at)"
+              >
+                <span class="whitespace-nowrap text-xs text-default">
+                  {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).date }}
+                </span>
+                <span
+                  v-if="splitFormattedDateTime(formatTeamDateTime(row.created_at)).time"
+                  class="whitespace-nowrap text-[11px] text-dimmed"
+                >
+                  {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).time }}
+                </span>
+              </div>
+              <span v-else class="text-xs text-dimmed">—</span>
             </template>
 
             <template #cell-user="{ row }">
@@ -545,9 +673,22 @@
             :sticky-actions-column="false"
           >
             <template #cell-created_at="{ row }">
-              <span class="text-xs text-[var(--console-muted)]">
-                {{ formatTeamDateTime(row.created_at) }}
-              </span>
+              <div
+                v-if="row.created_at"
+                class="flex flex-col leading-tight tabular-nums"
+                :title="formatTeamDateTime(row.created_at)"
+              >
+                <span class="whitespace-nowrap text-xs text-default">
+                  {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).date }}
+                </span>
+                <span
+                  v-if="splitFormattedDateTime(formatTeamDateTime(row.created_at)).time"
+                  class="whitespace-nowrap text-[11px] text-dimmed"
+                >
+                  {{ splitFormattedDateTime(formatTeamDateTime(row.created_at)).time }}
+                </span>
+              </div>
+              <span v-else class="text-xs text-dimmed">—</span>
             </template>
 
             <template #cell-action="{ row }">
@@ -837,7 +978,9 @@ import { useI18n } from 'vue-i18n'
 import { adminTeamsAPI } from '@/api/admin/teams'
 import TotpStepUpDialog from '@/components/auth/TotpStepUpDialog.vue'
 import AdminPageHeader from '@/components/admin/page/AdminPageHeader.vue'
+import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import HintFormField from '@/components/common/HintFormField.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ConsoleTabs from '@/components/common/ConsoleTabs.vue'
@@ -872,6 +1015,7 @@ import {
   teamRoleColor,
   teamStatusColor,
 } from '@/utils/teamFormat'
+import { splitFormattedDateTime } from '@/utils/format'
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -914,8 +1058,37 @@ const teamColumns = computed<Column[]>(() => [
   { key: 'spend', label: t('admin.teams.columns.spend') },
   { key: 'status', label: t('admin.teams.columns.status') },
   { key: 'created_at', label: t('admin.teams.columns.createdAt') },
-  { key: 'actions', label: t('admin.teams.columns.actions') },
+  { key: 'actions', label: t('admin.teams.columns.actions'), class: 'text-right' },
 ])
+
+function quotaRatio(used: number | null | undefined, limit: number | null | undefined): number {
+  if (!limit || limit <= 0) return 0
+  return Math.min(Math.max((used ?? 0) / limit, 0), 1)
+}
+
+function quotaBarClass(used: number | null | undefined, limit: number | null | undefined): string {
+  if (!limit || limit <= 0) return 'bg-primary'
+  const ratio = (used ?? 0) / limit
+  if (ratio >= 1) return 'bg-error'
+  if (ratio >= 0.8) return 'bg-warning'
+  return 'bg-primary'
+}
+
+function quotaTextClass(used: number | null | undefined, limit: number | null | undefined): string {
+  if (!limit || limit <= 0) return 'text-muted'
+  const ratio = (used ?? 0) / limit
+  if (ratio >= 1) return 'text-error'
+  if (ratio >= 0.8) return 'text-warning'
+  return 'text-muted'
+}
+
+function formatQuotaTooltip(label: string, used: number | null | undefined, limit: number | null | undefined): string {
+  const safeUsed = Number(used ?? 0)
+  const safeLimit = Number(limit ?? 0)
+  const pct = safeLimit > 0 ? Math.min(999, (safeUsed / safeLimit) * 100).toFixed(1) : '0.0'
+  const remaining = Math.max(0, safeLimit - safeUsed)
+  return `${label}: $${safeUsed.toFixed(2)} / $${safeLimit.toFixed(2)} (${pct}%, $${remaining.toFixed(2)})`
+}
 
 const memberColumns = computed<Column[]>(() => [
   { key: 'member', label: t('admin.teams.detail.columns.member') },
@@ -1463,3 +1636,41 @@ onMounted(() => {
   void loadTeams()
 })
 </script>
+
+<style scoped>
+/* Compact, zero-overflow desktop table density for /admin/teams at 1440px & 1920px. */
+@layer components {
+  @media (min-width: 768px) {
+    .admin-teams-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.5rem !important;
+      font-size: 0.75rem !important;
+    }
+    .admin-teams-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.5rem !important;
+      padding-block: 0.625rem !important;
+    }
+    .admin-teams-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.75rem !important;
+    }
+    .admin-teams-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.75rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .admin-teams-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.75rem !important;
+      font-size: 0.8125rem !important;
+    }
+    .admin-teams-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.75rem !important;
+      padding-block: 0.75rem !important;
+    }
+    .admin-teams-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 1rem !important;
+    }
+    .admin-teams-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 1rem !important;
+    }
+  }
+}
+</style>

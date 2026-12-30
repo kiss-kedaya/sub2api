@@ -1,6 +1,6 @@
 <template>
   <AppLayout>
-    <TablePageLayout>
+    <TablePageLayout class="admin-subscriptions-workbench">
       <template #filters>
         <AdminPageHeader
           class="mb-4"
@@ -120,16 +120,20 @@
           @sort="handleSort"
         >
           <template #cell-user="{ row }">
-            <div class="flex items-center gap-2.5">
+            <div class="flex max-w-[13rem] items-center gap-2 xl:max-w-[15rem] 2xl:max-w-[18rem]">
               <UAvatar
                 size="sm"
+                class="shrink-0"
                 :text="userColumnMode === 'email'
                   ? (row.user?.email?.charAt(0).toUpperCase() || '?')
                   : (row.user?.username?.charAt(0).toUpperCase() || '?')"
               />
               <RouterLink
                 :to="{ path: '/admin/usage', query: { user_id: row.user_id } }"
-                class="rounded-sm font-medium text-highlighted hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                class="min-w-0 truncate rounded-sm font-medium text-highlighted hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                :title="userColumnMode === 'email'
+                  ? (row.user?.email || t('admin.redeem.userPrefix', { id: row.user_id }))
+                  : (row.user?.username || t('admin.redeem.userPrefix', { id: row.user_id }))"
               >
                 {{ userColumnMode === 'email'
                   ? (row.user?.email || t('admin.redeem.userPrefix', { id: row.user_id }))
@@ -140,122 +144,165 @@
           </template>
 
           <template #cell-group="{ row }">
-            <GroupBadge
-              v-if="row.group"
-              :name="row.group.name"
-              :platform="row.group.platform"
-              :subscription-type="row.group.subscription_type"
-              :rate-multiplier="row.group.rate_multiplier"
-              :show-rate="false"
-            />
-            <span v-else class="text-sm text-dimmed">-</span>
+            <div v-if="row.group" class="max-w-[11rem] 2xl:max-w-[14rem]">
+              <GroupBadge
+                class="max-w-full"
+                :name="row.group.name"
+                :platform="row.group.platform"
+                :subscription-type="row.group.subscription_type"
+                :rate-multiplier="row.group.rate_multiplier"
+                :show-rate="false"
+              />
+            </div>
+            <span v-else class="text-xs text-dimmed">—</span>
           </template>
 
           <template #cell-usage="{ row }">
-            <div class="min-w-[280px] space-y-2">
-              <!-- Daily Usage -->
-              <div v-if="row.group?.daily_limit_usd" class="space-y-0.5">
-                <div class="flex items-center gap-2">
-                  <span class="w-10 shrink-0 text-xs text-muted">{{ t('admin.subscriptions.daily') }}</span>
-                  <UProgress
-                    size="sm"
-                    class="flex-1"
-                    :model-value="getProgressPercent(row.daily_usage_usd, row.group?.daily_limit_usd)"
-                    :color="getProgressColor(row.daily_usage_usd, row.group?.daily_limit_usd)"
-                  />
-                  <span class="whitespace-nowrap text-xs tabular-nums text-default">
-                    ${{ row.daily_usage_usd?.toFixed(2) || '0.00' }}
-                    <span class="text-dimmed">/</span>
-                    ${{ row.group?.daily_limit_usd?.toFixed(2) }}
-                  </span>
-                </div>
-                <div v-if="row.daily_window_start" class="flex items-center gap-1 pl-12 text-[11px] text-muted">
-                  <UIcon name="i-kubai-clock" class="size-3" />
-                  <span>{{ formatDailyUsageWindow(row) }}</span>
-                </div>
-              </div>
+            <div
+              v-if="row.group?.daily_limit_usd || row.group?.weekly_limit_usd || row.group?.monthly_limit_usd"
+              class="flex flex-col items-start gap-1"
+            >
+              <!-- Daily Usage: crisp single inline row [label] [thin bar] used / limit $ [reset] + HelpTooltip -->
+              <HelpTooltip
+                v-if="row.group?.daily_limit_usd"
+                trigger="hover"
+                side="top"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                :content="subscriptionWindowTooltip(t('admin.subscriptions.daily'), row.daily_usage_usd, row.group.daily_limit_usd, row.daily_window_start ? formatDailyUsageWindow(row) : undefined)"
+                class="!ml-0"
+              >
+                <template #trigger>
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="subscription-quota-daily">
+                    <span class="w-12 shrink-0 text-muted">{{ t('admin.subscriptions.daily') }}</span>
+                    <div class="h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-accented xl:w-14">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          quotaBarClass(row.daily_usage_usd, row.group.daily_limit_usd)
+                        ]"
+                        :style="{ transform: `scaleX(${quotaRatio(row.daily_usage_usd, row.group.daily_limit_usd)})` }"
+                      />
+                    </div>
+                    <span :class="['shrink-0 font-mono font-medium tabular-nums', quotaTextClass(row.daily_usage_usd, row.group.daily_limit_usd)]">
+                      {{ (row.daily_usage_usd ?? 0).toFixed(2) }} / {{ row.group.daily_limit_usd.toFixed(2) }} $
+                    </span>
+                    <span v-if="row.daily_window_start" class="inline-flex shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-dimmed">
+                      <UIcon name="i-kubai-clock" class="size-2.5 shrink-0" aria-hidden="true" />
+                      <span>{{ formatDailyUsageWindow(row) }}</span>
+                    </span>
+                  </div>
+                </template>
+              </HelpTooltip>
 
               <!-- Weekly Usage -->
-              <div v-if="row.group?.weekly_limit_usd" class="space-y-0.5">
-                <div class="flex items-center gap-2">
-                  <span class="w-10 shrink-0 text-xs text-muted">{{ t('admin.subscriptions.weekly') }}</span>
-                  <UProgress
-                    size="sm"
-                    class="flex-1"
-                    :model-value="getProgressPercent(row.weekly_usage_usd, row.group?.weekly_limit_usd)"
-                    :color="getProgressColor(row.weekly_usage_usd, row.group?.weekly_limit_usd)"
-                  />
-                  <span class="whitespace-nowrap text-xs tabular-nums text-default">
-                    ${{ row.weekly_usage_usd?.toFixed(2) || '0.00' }}
-                    <span class="text-dimmed">/</span>
-                    ${{ row.group?.weekly_limit_usd?.toFixed(2) }}
-                  </span>
-                </div>
-                <div v-if="row.weekly_window_start" class="flex items-center gap-1 pl-12 text-[11px] text-muted">
-                  <UIcon name="i-kubai-clock" class="size-3" />
-                  <span>{{ formatResetTime(row.weekly_window_start, 'weekly') }}</span>
-                </div>
-              </div>
+              <HelpTooltip
+                v-if="row.group?.weekly_limit_usd"
+                trigger="hover"
+                side="top"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                :content="subscriptionWindowTooltip(t('admin.subscriptions.weekly'), row.weekly_usage_usd, row.group.weekly_limit_usd, row.weekly_window_start ? formatResetTime(row.weekly_window_start, 'weekly') : undefined)"
+                class="!ml-0"
+              >
+                <template #trigger>
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="subscription-quota-weekly">
+                    <span class="w-12 shrink-0 text-muted">{{ t('admin.subscriptions.weekly') }}</span>
+                    <div class="h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-accented xl:w-14">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          quotaBarClass(row.weekly_usage_usd, row.group.weekly_limit_usd)
+                        ]"
+                        :style="{ transform: `scaleX(${quotaRatio(row.weekly_usage_usd, row.group.weekly_limit_usd)})` }"
+                      />
+                    </div>
+                    <span :class="['shrink-0 font-mono font-medium tabular-nums', quotaTextClass(row.weekly_usage_usd, row.group.weekly_limit_usd)]">
+                      {{ (row.weekly_usage_usd ?? 0).toFixed(2) }} / {{ row.group.weekly_limit_usd.toFixed(2) }} $
+                    </span>
+                    <span v-if="row.weekly_window_start" class="inline-flex shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-dimmed">
+                      <UIcon name="i-kubai-clock" class="size-2.5 shrink-0" aria-hidden="true" />
+                      <span>{{ formatResetTime(row.weekly_window_start, 'weekly') }}</span>
+                    </span>
+                  </div>
+                </template>
+              </HelpTooltip>
 
               <!-- Monthly Usage -->
-              <div v-if="row.group?.monthly_limit_usd" class="space-y-0.5">
-                <div class="flex items-center gap-2">
-                  <span class="w-10 shrink-0 text-xs text-muted">{{ t('admin.subscriptions.monthly') }}</span>
-                  <UProgress
-                    size="sm"
-                    class="flex-1"
-                    :model-value="getProgressPercent(row.monthly_usage_usd, row.group?.monthly_limit_usd)"
-                    :color="getProgressColor(row.monthly_usage_usd, row.group?.monthly_limit_usd)"
-                  />
-                  <span class="whitespace-nowrap text-xs tabular-nums text-default">
-                    ${{ row.monthly_usage_usd?.toFixed(2) || '0.00' }}
-                    <span class="text-dimmed">/</span>
-                    ${{ row.group?.monthly_limit_usd?.toFixed(2) }}
-                  </span>
-                </div>
-                <div v-if="row.monthly_window_start" class="flex items-center gap-1 pl-12 text-[11px] text-muted">
-                  <UIcon name="i-kubai-clock" class="size-3" />
-                  <span>{{ formatResetTime(row.monthly_window_start, 'monthly') }}</span>
-                </div>
-              </div>
-
-              <!-- No Limits - Unlimited badge -->
-              <UBadge
-                v-if="
-                  !row.group?.daily_limit_usd &&
-                  !row.group?.weekly_limit_usd &&
-                  !row.group?.monthly_limit_usd
-                "
-                color="success"
-                variant="subtle"
-                icon="i-kubai-infinity"
-                :label="t('admin.subscriptions.unlimited')"
-              />
+              <HelpTooltip
+                v-if="row.group?.monthly_limit_usd"
+                trigger="hover"
+                side="top"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                :content="subscriptionWindowTooltip(t('admin.subscriptions.monthly'), row.monthly_usage_usd, row.group.monthly_limit_usd, row.monthly_window_start ? formatResetTime(row.monthly_window_start, 'monthly') : undefined)"
+                class="!ml-0"
+              >
+                <template #trigger>
+                  <div class="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] leading-4" data-testid="subscription-quota-monthly">
+                    <span class="w-12 shrink-0 text-muted">{{ t('admin.subscriptions.monthly') }}</span>
+                    <div class="h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-accented xl:w-14">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          quotaBarClass(row.monthly_usage_usd, row.group.monthly_limit_usd)
+                        ]"
+                        :style="{ transform: `scaleX(${quotaRatio(row.monthly_usage_usd, row.group.monthly_limit_usd)})` }"
+                      />
+                    </div>
+                    <span :class="['shrink-0 font-mono font-medium tabular-nums', quotaTextClass(row.monthly_usage_usd, row.group.monthly_limit_usd)]">
+                      {{ (row.monthly_usage_usd ?? 0).toFixed(2) }} / {{ row.group.monthly_limit_usd.toFixed(2) }} $
+                    </span>
+                    <span v-if="row.monthly_window_start" class="inline-flex shrink-0 items-center gap-0.5 text-[10px] tabular-nums text-dimmed">
+                      <UIcon name="i-kubai-clock" class="size-2.5 shrink-0" aria-hidden="true" />
+                      <span>{{ formatResetTime(row.monthly_window_start, 'monthly') }}</span>
+                    </span>
+                  </div>
+                </template>
+              </HelpTooltip>
             </div>
+            <span
+              v-else
+              class="text-xs text-dimmed"
+              :title="t('admin.subscriptions.unlimited')"
+              :aria-label="t('admin.subscriptions.unlimited')"
+            >—</span>
           </template>
 
           <template #cell-expires_at="{ value }">
-            <div v-if="value">
-              <span class="text-sm tabular-nums" :class="isExpiringSoon(value) ? 'text-warning' : 'text-default'">
-                {{ formatDateTimeToMinute(value) }}
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :title="formatDateTimeToMinute(value)"
+            >
+              <span class="whitespace-nowrap text-xs font-medium" :class="isExpiringSoon(value) ? 'text-warning' : 'text-default'">
+                {{ splitFormattedDateTime(formatDateTimeToMinute(value)).date }}
               </span>
-              <template
-                v-for="remainingExpiry in [formatRemainingExpiry(value)]"
-                :key="remainingExpiry ?? 'expired'"
-              >
-                <div v-if="remainingExpiry" class="text-xs text-muted">
-                  {{ remainingExpiry }}
-                </div>
-              </template>
+              <span class="whitespace-nowrap text-[11px] text-dimmed">
+                {{ splitFormattedDateTime(formatDateTimeToMinute(value)).time }}
+                <template
+                  v-for="remainingExpiry in [formatRemainingExpiry(value)]"
+                  :key="remainingExpiry ?? 'expired'"
+                >
+                  <span v-if="remainingExpiry" class="ml-1 text-muted">· {{ remainingExpiry }}</span>
+                </template>
+              </span>
             </div>
-            <span v-else class="text-sm text-muted">{{
-              t('admin.subscriptions.noExpiration')
-            }}</span>
+            <span
+              v-else
+              class="text-xs text-dimmed"
+              :title="t('admin.subscriptions.noExpiration')"
+              :aria-label="t('admin.subscriptions.noExpiration')"
+            >—</span>
           </template>
 
           <template #cell-status="{ value }">
             <UBadge
               variant="subtle"
+              class="h-[22px] whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium leading-4"
               :color="value === 'active' ? 'success' : value === 'expired' ? 'warning' : 'error'"
               :label="t(`admin.subscriptions.status.${value}`)"
             />
@@ -554,7 +601,7 @@ import { adminAPI } from '@/api/admin'
 import type { AdminUser, UserSubscription, Group, GroupPlatform, SubscriptionType } from '@/types'
 import type { SimpleUser } from '@/api/admin/usage'
 import type { Column } from '@/components/common/types'
-import { formatDateTimeToMinute } from '@/utils/format'
+import { formatDateTimeToMinute, splitFormattedDateTime } from '@/utils/format'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { useDelayedLoading } from '@/composables/useDelayedLoading'
 import { getViewCache, getViewCacheGeneration, invalidateViewCache, isViewCacheGenerationCurrent, setViewCache } from '@/utils/viewCache'
@@ -562,6 +609,7 @@ import { isStepUpBlocked, isStepUpCancelled, stepUpBlockReason, useStepUp } from
 import AppLayout from '@/components/layout/AppLayout.vue'
 import TablePageLayout from '@/components/layout/TablePageLayout.vue'
 import DataTable from '@/components/common/DataTable.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import Pagination from '@/components/common/Pagination.vue'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import HintFormField from '@/components/common/HintFormField.vue'
@@ -1406,22 +1454,38 @@ const isExpiringSoon = (expiresAt: string): boolean => {
   return days !== null && days <= 7
 }
 
-const getProgressPercent = (used: number | null | undefined, limit: number | null | undefined): number => {
-  if (!limit || limit === 0) return 0
-  const usedValue = used ?? 0
-  return Math.min((usedValue / limit) * 100, 100)
+const quotaRatio = (used: number | null | undefined, limit: number | null | undefined): number => {
+  if (!limit || limit <= 0) return 0
+  return Math.min(Math.max((used ?? 0) / limit, 0), 1)
 }
 
-const getProgressColor = (
+const quotaBarClass = (used: number | null | undefined, limit: number | null | undefined): string => {
+  if (!limit || limit <= 0) return 'bg-primary'
+  const ratio = (used ?? 0) / limit
+  if (ratio >= 0.9) return 'bg-error'
+  if (ratio >= 0.7) return 'bg-warning'
+  return 'bg-primary'
+}
+
+const quotaTextClass = (used: number | null | undefined, limit: number | null | undefined): string => {
+  if (!limit || limit <= 0) return 'text-muted'
+  const ratio = (used ?? 0) / limit
+  if (ratio >= 0.9) return 'text-error'
+  if (ratio >= 0.7) return 'text-warning'
+  return 'text-highlighted'
+}
+
+const subscriptionWindowTooltip = (
+  label: string,
   used: number | null | undefined,
-  limit: number | null | undefined
-): 'neutral' | 'error' | 'warning' | 'success' => {
-  if (!limit || limit === 0) return 'neutral'
-  const usedValue = used ?? 0
-  const percentage = (usedValue / limit) * 100
-  if (percentage >= 90) return 'error'
-  if (percentage >= 70) return 'warning'
-  return 'success'
+  limit: number | null | undefined,
+  resetText?: string
+): string => {
+  const safeUsed = Number(used ?? 0)
+  const safeLimit = Number(limit ?? 0)
+  const pct = safeLimit > 0 ? Math.min(999, (safeUsed / safeLimit) * 100).toFixed(1) : '0.0'
+  const base = `${label}: $${safeUsed.toFixed(2)} / $${safeLimit.toFixed(2)} (${pct}%)`
+  return resetText ? `${base} · ${resetText}` : base
 }
 
 const formatResetDuration = (parts: RemainingDurationParts): string => {
@@ -1534,3 +1598,41 @@ onUnmounted(() => {
   }
 })
 </script>
+
+<style scoped>
+/* Compact, zero-overflow desktop table density for /admin/subscriptions at 1440px & 1920px. */
+@layer components {
+  @media (min-width: 768px) {
+    .admin-subscriptions-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.5rem !important;
+      font-size: 0.75rem !important;
+    }
+    .admin-subscriptions-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.5rem !important;
+      padding-block: 0.625rem !important;
+    }
+    .admin-subscriptions-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.75rem !important;
+    }
+    .admin-subscriptions-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.75rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .admin-subscriptions-workbench :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.75rem !important;
+      font-size: 0.8125rem !important;
+    }
+    .admin-subscriptions-workbench :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.75rem !important;
+      padding-block: 0.75rem !important;
+    }
+    .admin-subscriptions-workbench :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 1rem !important;
+    }
+    .admin-subscriptions-workbench :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 1rem !important;
+    }
+  }
+}
+</style>
