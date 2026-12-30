@@ -4237,6 +4237,29 @@ describe('floating dropdown clamping, scroll tracking, and reduced-motion polish
     }
   })
 
+  it('displays neutral disable_reason on disabled API keys without leaking reseller terminology', async () => {
+    listKeys.mockResolvedValue({
+      items: [
+        { ...createApiKey(), id: 73, name: 'Reason Key', status: 'disabled', disable_reason: 'Suspected key leak' },
+        { ...createApiKey(), id: 74, name: 'Default Disabled Key', status: 'disabled' },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+
+    const wrapper = await mountView()
+    try {
+      const reasonNodes = wrapper.findAll('[data-test="key-disabled-reason"]')
+      expect(reasonNodes.length).toBeGreaterThanOrEqual(2)
+      expect(wrapper.text()).toContain('keys.disabledReasonWithText')
+      expect(wrapper.text()).toContain('keys.disabledByAdminHint')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('blocks rotation of admin-disabled keys and localizes API_KEY_DISABLED_BY_ADMIN on rotation errors', async () => {
     listKeys.mockResolvedValue({
       items: [

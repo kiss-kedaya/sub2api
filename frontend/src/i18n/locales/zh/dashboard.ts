@@ -688,6 +688,7 @@ export default {
       expired: '已过期'
     },
     disabledByAdminHint: '该密钥已被管理员禁用，无法自行重新启用',
+    disabledReasonWithText: '停用原因：{reason}',
     errors: {
       API_KEY_DISABLED_BY_ADMIN: '该 API 密钥已被管理员禁用，无法自行重新启用，请联系管理员。'
     }

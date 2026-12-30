@@ -194,3 +194,24 @@ export function resolveEffectiveContactInfo(ctx: EffectiveBrandContext): string 
   }
   return (ctx.publicSettings?.contact_info || ctx.fallbackContactInfo || '').trim()
 }
+
+export function resolveEffectiveApiKeyPlatformOrder(ctx: EffectiveBrandContext): string[] {
+  if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
+    const profileOrder = ctx.user?.tenant_profile?.api_key_platform_order
+    if (Array.isArray(profileOrder) && profileOrder.length > 0) {
+      return profileOrder
+    }
+  }
+  return Array.isArray(ctx.publicSettings?.api_key_platform_order)
+    ? ctx.publicSettings.api_key_platform_order
+    : []
+}
+
+export function resolveEffectiveDefaultSmartRoutingEnabled(ctx: EffectiveBrandContext): boolean {
+  if (isTenantProfileOverlayActive(ctx.isHostIsolated, ctx.user)) {
+    if (typeof ctx.user?.tenant_profile?.default_smart_routing_enabled === 'boolean') {
+      return ctx.user.tenant_profile.default_smart_routing_enabled
+    }
+  }
+  return ctx.publicSettings?.default_smart_routing_enabled === true
+}

@@ -171,6 +171,7 @@ export interface MonitorMatrixRow {
   platform: string
   group_id?: number
   group_name?: string
+  display_order?: number
   model?: string
   metrics: MonitorMetric
   health: MonitorHealth

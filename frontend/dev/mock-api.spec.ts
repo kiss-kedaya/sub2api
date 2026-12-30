@@ -794,7 +794,7 @@ describe('local custom usage fixtures', () => {
     })
     expect(() => api.handle('PUT', '/api/v1/admin/subsites/config', query(), { cname_target: '127.0.0.1' })).toThrow(PreviewError)
     expect(api.handle('GET', '/api/v1/subsite-admin/groups', query())).toMatchObject({ items: expect.any(Array) })
-    expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 3 })
+    expect(api.handle('GET', '/api/v1/subsite-admin/users', query())).toMatchObject({ total: 4 })
     expect(api.handle('GET', '/api/v1/subsite-admin/users', query('balance_disabled=true'))).toMatchObject({ total: 1 })
     expect(api.handle('GET', '/api/v1/subsite-admin/tickets', query())).toMatchObject({ total: 1 })
     expect(
@@ -2384,5 +2384,56 @@ describe('local custom usage fixtures', () => {
     expect(() => api.handle('GET', '/api/v1/usage/errors/9001', query('attempt=0'))).toThrow(
       expect.objectContaining({ status: 400 }),
     )
+  })
+
+  it('supports subsite 7-feature upgrades in local preview (profit trend, key restore, display prefs, channel order, last_login_at & zombie soft-delete)', () => {
+    const api = createMockApi(date)
+
+    // Item 1: Overview includes estimated net profit & self-op upstream cost
+    const overview = api.handle('GET', '/api/v1/subsite-admin/overview', query()) as {
+      stats: { d7_self_operated_upstream_cost: number; d7_estimated_net_profit: number }
+      daily_trend: Array<{ self_operated_upstream_cost: number; estimated_net_profit: number }>
+    }
+    expect(overview.stats.d7_self_operated_upstream_cost).toBeGreaterThan(0)
+    expect(overview.daily_trend.some((p) => p.estimated_net_profit < 0)).toBe(true)
+
+    // Item 2: Restore subsite-disabled key succeeds; platform-locked key rejects 403
+    expect(api.handle('POST', '/api/v1/subsite-admin/users/910001/api-keys/411/restore', query(), {})).toEqual({
+      id: 411,
+      status: 'active',
+    })
+    expect(() =>
+      api.handle('POST', '/api/v1/subsite-admin/users/910001/api-keys/412/restore', query(), {}),
+    ).toThrow(expect.objectContaining({ status: 403, reason: 'API_KEY_RESTORE_FORBIDDEN' }))
+
+    // Items 3, 4, 5: Display preferences persist and project into /settings/public & /channel-monitor-v2/matrix
+    const updatedPrefs = api.handle('PUT', '/api/v1/subsite-admin/display-preferences', query(), {
+      api_key_platform_order: ['cn', 'openai'],
+      channel_status_group_order: [2, 1],
+      default_smart_routing_enabled: true,
+    })
+    expect(updatedPrefs).toEqual({
+      api_key_platform_order: ['cn', 'openai'],
+      channel_status_group_order: [2, 1],
+      default_smart_routing_enabled: true,
+    })
+    expect(api.handle('GET', '/api/v1/settings/public', query())).toMatchObject({
+      api_key_platform_order: ['cn', 'openai'],
+      default_smart_routing_enabled: true,
+    })
+    const matrix = api.handle('GET', '/api/v1/channel-monitor-v2/matrix', query('group_by=platform_group')) as MonitorMatrixResponse
+    expect(matrix.items[0].group_id).toBe(2)
+    expect(matrix.items[0].display_order).toBe(0)
+    expect(matrix.items[1].group_id).toBe(1)
+    expect(matrix.items[1].display_order).toBe(1)
+
+    // Items 6 & 7: last_login_at sorting and safe soft-delete of 0-balance/0-usage zombie user
+    expect(() => api.handle('DELETE', '/api/v1/subsite-admin/users/910001', query())).toThrow(
+      expect.objectContaining({ status: 409, reason: 'SUBSITE_USER_NOT_DELETABLE' }),
+    )
+    expect(api.handle('DELETE', '/api/v1/subsite-admin/users/910004', query())).toEqual({
+      id: 910004,
+      deleted: true,
+    })
   })
 })

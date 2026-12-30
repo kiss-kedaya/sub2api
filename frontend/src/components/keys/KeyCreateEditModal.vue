@@ -373,7 +373,13 @@
             <div v-if="showEditModal" class="pt-4 first:pt-0">
               <HintFormField
                 :label="t('keys.statusLabel')"
-                :hint="selectedKey?.status === 'disabled' ? t('keys.disabledByAdminHint') : undefined"
+                :hint="
+                  selectedKey?.status === 'disabled'
+                    ? (selectedKey.disable_reason?.trim()
+                      ? t('keys.disabledReasonWithText', { reason: selectedKey.disable_reason.trim() })
+                      : t('keys.disabledByAdminHint'))
+                    : undefined
+                "
                 keep-hint-visible
                 size="lg"
               >
