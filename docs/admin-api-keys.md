@@ -63,6 +63,7 @@
 受限响应按用途收窄：
 
 - 账户读取返回基本管理信息和模型映射，不返回 OAuth token、API 密钥、任意 `extra` 或完整凭证。`accounts.credentials` 是写入权限，不提供读取凭证的能力。
+- `claude.resets.read` 为账户资源级只读权限，仅开放 `GET /api/v1/admin/accounts/:id/claude/reset-credits`，用于查询授权范围内 Claude OAuth 账户的剩余重置次数、到期时间和可清除窗口（不消耗次数）；兑换接口 `POST .../redeem` 不对受限密钥开放。
 - 代理候选包含 ID、名称、协议、主机、端口、状态与到期时间，不包含代理认证用户名或密码。
 - 用户资料采用字段白名单；联系方式需要 `users.read`，余额字段需要 `users.balance.read`，分组配置字段需要 `groups.read`。用户响应不嵌入订阅和用量关联数据，这些能力由各自接口及权限控制。
 - 订阅响应不嵌入用户、分配管理员或完整分组；仅有订阅或平台额度写权限时，成功响应只确认资源 ID，不附带独立读取权限的数据。

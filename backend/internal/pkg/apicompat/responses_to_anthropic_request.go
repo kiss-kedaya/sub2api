@@ -30,6 +30,7 @@ import (
 // (such as defaultAnthropicMaxTokens) recognize aliased Kimi/MiniMax models.
 type ResponsesToAnthropicOptions struct {
 	PreserveReasoningText      bool
+	PreserveSignedThinking     bool
 	PassthroughReasoning       bool
 	PassthroughUnmappedFields  bool
 	PreserveSafetyCheck        bool
@@ -86,7 +87,13 @@ func ResponsesToAnthropicRequestWithPassthrough(
 // provider-specific replay gates. The default path keeps legacy behavior.
 func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts *ResponsesToAnthropicOptions) (*AnthropicRequest, error) {
 	preserveReasoningText := opts != nil && opts.PreserveReasoningText
-	system, messages, err := convertResponsesInputToAnthropicWithThinking(req.Instructions, req.Input, preserveReasoningText)
+	targetModel := ""
+	if opts != nil {
+		targetModel = opts.TargetModel
+	}
+	thinkingModel := resolveAnthropicThinkingModel(targetModel, req.Model)
+	preserveSignedThinking := (opts != nil && opts.PreserveSignedThinking) || isClaude55SignedThinkingModel(thinkingModel)
+	system, messages, err := convertResponsesInputToAnthropicWithThinking(req.Instructions, req.Input, preserveReasoningText, preserveSignedThinking)
 	if err != nil {
 		return nil, err
 	}
@@ -514,10 +521,10 @@ func anthropicEffortRank(effort string) int {
 // a Responses API instructions + input array. Returns the system as raw JSON
 // (for Anthropic's polymorphic system field) and a list of Anthropic messages.
 func convertResponsesInputToAnthropic(instructions string, inputRaw json.RawMessage) (json.RawMessage, []AnthropicMessage, error) {
-	return convertResponsesInputToAnthropicWithThinking(instructions, inputRaw, false)
+	return convertResponsesInputToAnthropicWithThinking(instructions, inputRaw, false, false)
 }
 
-func convertResponsesInputToAnthropicWithThinking(instructions string, inputRaw json.RawMessage, preserveReasoningText bool) (json.RawMessage, []AnthropicMessage, error) {
+func convertResponsesInputToAnthropicWithThinking(instructions string, inputRaw json.RawMessage, preserveReasoningText bool, preserveSignedThinking bool) (json.RawMessage, []AnthropicMessage, error) {
 	var systemParts []AnthropicContentBlock
 	preserveSystemBlocks := false
 	if strings.TrimSpace(instructions) != "" {
@@ -642,6 +649,23 @@ func convertResponsesInputToAnthropicWithThinking(instructions string, inputRaw 
 			})
 
 		case item.Type == "reasoning":
+			// Only decode marked Anthropic bridge envelopes, not arbitrary
+			// OpenAI ciphertext. The upstream remains responsible for signature validation.
+			if preserveSignedThinking && strings.HasPrefix(item.EncryptedContent, anthropicThinkingEnvelopePrefix) {
+				block, err := decodeAnthropicThinking(item.EncryptedContent)
+				if err != nil {
+					return nil, nil, err
+				}
+				content, err := json.Marshal([]AnthropicContentBlock{block})
+				if err != nil {
+					return nil, nil, err
+				}
+				messages = append(messages, AnthropicMessage{
+					Role:    "assistant",
+					Content: content,
+				})
+				continue
+			}
 			if preserveReasoningText {
 				// Only the caller that resolved a DeepSeek target may replay
 				// reasoning_text as an unsigned thinking block. Keep the legacy drop

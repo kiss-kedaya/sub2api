@@ -39,3 +39,13 @@ func TestOpenAIRequestAllowsFailoverReplayStopsCanceledClient(t *testing.T) {
 	cancel()
 	require.False(t, openAIRequestAllowsFailoverReplay(c))
 }
+
+func TestOpenAIFirstOutputFailoverStopsAfterOneAccountSwitch(t *testing.T) {
+	failoverErr := &service.UpstreamFailoverError{SafeToFailoverAfterWrite: true}
+	count := 0
+
+	require.False(t, openAIFirstOutputFailoverExhausted(nil, failoverErr, &count))
+	require.Equal(t, 1, count)
+	require.True(t, openAIFirstOutputFailoverExhausted(nil, failoverErr, &count))
+	require.Equal(t, 1, count)
+}

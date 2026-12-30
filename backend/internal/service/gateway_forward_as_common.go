@@ -47,6 +47,7 @@ type anthropicBridgeForwardSpec struct {
 	anthropicBody               []byte
 	kimiMediaValidationEndpoint kimiMediaEndpoint
 	mergeInboundQuery           bool
+	retrySignatureStrip         bool
 	writeNonFailoverError       func(c *gin.Context, statusCode int, respBody []byte, upstreamMsg string)
 	releaseCallerBuffers        func()
 	handleStreaming             func(resp *http.Response, estimate anthropicEstimateSource) (*ForwardResult, error)
@@ -110,7 +111,7 @@ func (s *GatewayService) forwardAnthropicBridgeRequest(
 		wireBody    []byte
 		resp        *http.Response
 	)
-	for retriedRotatedToken := false; ; {
+	for retriedRotatedToken, retriedSignature := false, false; ; {
 		upstreamReq, wireBody, err = s.buildUpstreamRequest(upstream.attempt(), c, account, anthropicBody, token, tokenType, mappedModel, reqStream, shouldMimicClaudeCode)
 		if err != nil {
 			return nil, fmt.Errorf("build upstream request: %w", err)
@@ -153,6 +154,25 @@ func (s *GatewayService) forwardAnthropicBridgeRequest(
 				token = rotatedToken
 				retriedRotatedToken = true
 				continue
+			}
+		}
+		if spec.retrySignatureStrip && resp.StatusCode == http.StatusBadRequest && !retriedSignature {
+			// A replayed signature the upstream rejects: retry once without thinking blocks.
+			// This does not read the rectifier switches (Enabled, ThinkingSignatureEnabled,
+			// APIKeySignatureEnabled): main never sent these blocks on this path, so an API key
+			// account on default settings would otherwise get a 400 that main did not produce.
+			if deletions := thinkingBlockDeletions(anthropicBody); len(deletions) > 0 {
+				respBody, _ := s.readUpstreamErrorBody(resp)
+				_ = resp.Body.Close()
+				resp.Body = io.NopCloser(bytes.NewReader(respBody))
+				// settingService only supplies the custom API key keywords and may be nil.
+				if s.isThinkingBlockSignatureError(respBody) || (s.settingService != nil && s.isSignatureErrorPattern(ctx, account, respBody)) {
+					if retryBody, ok := applyThinkingBlockDeletions(anthropicBody, deletions); ok {
+						anthropicBody = retryBody
+						retriedSignature = true
+						continue
+					}
+				}
 			}
 		}
 		break
@@ -347,6 +367,8 @@ func (s *GatewayService) handleAnthropicBridgeBufferedResponse(
 					finalResp.Content[idx].Text += event.Delta.Text
 				case "thinking_delta":
 					finalResp.Content[idx].Thinking += event.Delta.Thinking
+				case "signature_delta":
+					finalResp.Content[idx].Signature += event.Delta.Signature
 				case "input_json_delta":
 					finalResp.Content[idx].Input = appendRawJSON(finalResp.Content[idx].Input, event.Delta.PartialJSON)
 				}

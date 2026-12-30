@@ -1840,7 +1840,7 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 			}
 			if account != nil && account.Platform == PlatformOpenAI &&
 				!openAIStreamClientOutputStarted(c, clientOutputStarted) && !eventShouldFlush &&
-				claimOpenAIPreOutputTimeoutFailover(c) {
+				s.claimOpenAIPreOutputTimeoutFailover(c) {
 				failoverErr := s.newOpenAIStreamFailoverErrorWithModel(
 					c, account, false, upstreamRequestID, nil,
 					"OpenAI upstream stream idle timeout before model output", mappedModel, resp.Header,

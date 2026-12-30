@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/httpclient"
@@ -191,6 +192,13 @@ func (s *ClaudeResetCreditService) fetchBlock(ctx context.Context, token, proxy 
 }
 
 func (s *ClaudeResetCreditService) Query(ctx context.Context, id int64) (*ClaudeResetCredits, error) {
+	// 受限密钥在读取令牌和访问上游之前，再按账户范围校验一次。
+	if principal := adminaccess.FromContext(ctx); principal != nil {
+		a, err := s.accounts.GetByID(ctx, id)
+		if err != nil || a == nil || a.IsShadow() || !principal.Policy.AllowsAccount("claude.resets.read", scopedAccountResource(a)) {
+			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
+		}
+	}
 	return s.query(ctx, id)
 }
 

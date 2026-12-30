@@ -115,14 +115,17 @@ func anthropicCompatibleReasoningEffortPolicy(maxEffort string, mappings []servi
 }
 
 func bindRequestedReasoningEffort(c *gin.Context, body []byte, model string) {
-	if c == nil || c.Request == nil {
+	if c == nil || c.Request == nil || service.IsRequestedReasoningEffortInspected(c.Request.Context()) {
 		return
 	}
-	effort := service.CanonicalRequestedReasoningEffort(c, body, model)
-	if effort == nil {
-		return
+	ctx := service.MarkRequestedReasoningEffortInspected(c.Request.Context())
+	effort, pendingPersistent := service.InspectRequestedReasoningEffort(c, body, model)
+	if effort != nil {
+		ctx = service.WithRequestedReasoningEffort(ctx, *effort)
 	}
-	ctx := service.WithRequestedReasoningEffort(c.Request.Context(), *effort)
+	if pendingPersistent {
+		ctx = service.WithPendingPersistentReasoningEffort(ctx)
+	}
 	c.Request = c.Request.WithContext(ctx)
 	c.Set(service.UsageInflightRequestContextKey, ctx)
 }
@@ -134,7 +137,12 @@ func stampOpenAIRequestedReasoningEffort(result *service.OpenAIForwardResult, c 
 	if c == nil || c.Request == nil {
 		return
 	}
-	result.RequestedReasoningEffort = service.RequestedReasoningEffortFromContext(c.Request.Context())
+	result.RequestedReasoningEffort = service.RequestedReasoningEffortFromContextForModels(
+		c.Request.Context(),
+		result.UpstreamModel,
+		result.BillingModel,
+		result.Model,
+	)
 }
 
 func stampForwardRequestedReasoningEffort(result *service.ForwardResult, requested *string) {
@@ -149,6 +157,9 @@ func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {
 		return body, false, nil
+	}
+	if c != nil && c.Request != nil && service.IsPendingPersistentReasoningEffort(c.Request.Context()) && (maxEffort != "" || len(mappings) > 0) {
+		c.Request = c.Request.WithContext(service.WithOpenAIReasoningEffortPolicy(c.Request.Context(), maxEffort, mappings, overLimit))
 	}
 	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
 }

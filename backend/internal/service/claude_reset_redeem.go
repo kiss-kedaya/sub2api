@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/adminaccess"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/google/uuid"
 )
@@ -84,6 +85,9 @@ func (s *ClaudeResetCreditService) ConfigureRedemption(idem *IdempotencyCoordina
 // fresh query shows it redeemable. key identifies one operator confirmation: the
 // same key replays the stored outcome and never sends a second claim.
 func (s *ClaudeResetCreditService) Redeem(ctx context.Context, id int64, key string) (*ClaudeResetOutcome, error) {
+	if adminaccess.FromContext(ctx) != nil {
+		return nil, infraerrors.Forbidden("SCOPED_ACCOUNT_FORBIDDEN", "兑换不对受限密钥开放")
+	}
 	if strings.TrimSpace(key) == "" {
 		return nil, ErrIdempotencyKeyRequired
 	}

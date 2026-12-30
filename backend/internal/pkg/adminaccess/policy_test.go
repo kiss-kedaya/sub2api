@@ -142,3 +142,17 @@ func TestScopedAdminGroupModelsAreExplicitAndScoped(t *testing.T) {
 	require.False(t, RouteAllowed(p, "DELETE", "/api/v1/admin/groups/:id"))
 	require.Error(t, ValidatePolicy(Policy{GlobalPermissions: []string{"groups.models.write"}}))
 }
+
+// 兑换会消耗次数，任何受限权限都不得进入；查询权限也不能由相邻权限附带。
+func TestClaudeResetPermissionIsReadOnlyAndExplicit(t *testing.T) {
+	const query, redeem = "/api/v1/admin/accounts/:id/claude/reset-credits", "/api/v1/admin/accounts/:id/claude/reset-credits/redeem"
+	for _, permission := range PermissionCatalog() {
+		p := Policy{GlobalPermissions: []string{permission.ID}, Rules: []Rule{{Permissions: []string{permission.ID}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}}}}
+		if RouteAllowed(p, "POST", redeem) {
+			t.Errorf("%s 不得兑换 Claude 重置次数", permission.ID)
+		}
+		if got := RouteAllowed(p, "GET", query); got != (permission.ID == "claude.resets.read") {
+			t.Errorf("%s 查询 Claude 重置次数 = %v", permission.ID, got)
+		}
+	}
+}
