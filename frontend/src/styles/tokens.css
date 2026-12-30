@@ -67,6 +67,21 @@
 
   /* ---- 6. Kubai Icons surface sync (prevents white wash in line-duo / solid-tint) ---- */
   --kl-bg: var(--ui-bg);
+
+  /* ---- 7. Bespoke editorial display stack for brand wordmarks (self-hosted Latin + sculpted CJK serif) ---- */
+  --font-brand-display:
+    'Fraunces',
+    'STZhongsong',
+    'Songti SC',
+    'Noto Serif SC',
+    'Source Han Serif SC',
+    'Noto Serif CJK SC',
+    'STSong',
+    'Kaiti SC',
+    'STKaiti',
+    'KaiTi',
+    Georgia,
+    serif;
 }
 
 .dark {

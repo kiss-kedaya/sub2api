@@ -913,7 +913,8 @@ html[data-theme-switching]::view-transition-new(root) {
     .base-dialog-panel,
     .header-balance-detail,
     .v3-timeline-tooltip,
-    .legal-nav-link
+    .legal-nav-link,
+    .sidebar-brand-home-link
   ) {
     corner-shape: var(--corner-curve, superellipse(1.25));
   }

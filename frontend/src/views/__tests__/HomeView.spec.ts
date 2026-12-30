@@ -732,6 +732,30 @@ describe('HomeView craft invariants', () => {
     expect(wrapper.find('[data-testid="home-agent-setup-magpie"]').exists()).toBe(true)
   })
 
+  it('renders DeepSeek, Jev, and Grok in the supported AI providers list with bespoke PlatformIcon marks', async () => {
+    const wrapper = await mountHome()
+    const items = wrapper.findAll('[data-testid="home-provider-list"] > li')
+    const labels = items.map((item) => item.text().trim())
+
+    expect(labels).toEqual([
+      'home.providers.claude',
+      'GPT',
+      'home.providers.gemini',
+      'home.providers.deepseek',
+      'home.providers.jev',
+      'home.providers.grok',
+      'home.providers.antigravity',
+      'home.providers.more',
+    ])
+
+    expect(wrapper.find('[data-testid="home-provider-list"] .platform-icon--deepseek').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="home-provider-list"] .platform-icon--typesafe').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="home-provider-list"] .platform-icon--grok').exists()).toBe(true)
+    // Jev (`typesafe`) renders its dedicated geometric SVG mark rather than the generic fallback globe.
+    const jevIcon = wrapper.get('[data-testid="home-provider-list"] .platform-icon--typesafe')
+    expect(jevIcon.find('circle').exists()).toBe(true)
+  })
+
   it('uses dvh/svh viewports, semantic tokens in compact mode, and GPU-only agent card transitions', () => {
     expect(homeViewSource).toContain('min-h-dvh')
     expect(homeViewSource).toContain('h-dvh')

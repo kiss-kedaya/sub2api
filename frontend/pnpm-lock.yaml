@@ -23,6 +23,9 @@ importers:
       '@fontsource-variable/inter':
         specifier: ^5.3.0
         version: 5.3.0
+      '@fontsource/fraunces':
+        specifier: ^6.0.3
+        version: 6.0.3
       '@fontsource/public-sans':
         specifier: ^5.3.0
         version: 5.3.0
@@ -747,6 +750,9 @@ packages:
 
   '@fontsource-variable/inter@5.3.0':
     resolution: {integrity: sha512-OupL48va4JNofb97w6NYeF9S7W/kHNKM0Er8Dem5nqi4jeOLrVJDoE8tZEpnMJmtkvNbB1EIPPwHcdkF6b1oUA==}
+
+  '@fontsource/fraunces@6.0.3':
+    resolution: {integrity: sha512-Re+M970mxcC72LDI9Ptv+v42wF0q77mSiZIetBMco/j4JOOovz30Z/0iVaXohaPB/Wt5l7+dUkT7gpVbhDZP7A==}
 
   '@fontsource/public-sans@5.3.0':
     resolution: {integrity: sha512-kjODI0S3zdv0mBYCIQ8TbBayaiqszpc2UbhJiO3bjIqVVXzcWfHSt2o3WBCLOY3juaGaQoy4MoWCcgmfI5hCuA==}
@@ -4577,6 +4583,8 @@ snapshots:
       vue: 3.5.44(typescript@5.6.3)
 
   '@fontsource-variable/inter@5.3.0': {}
+
+  '@fontsource/fraunces@6.0.3': {}
 
   '@fontsource/public-sans@5.3.0': {}
 

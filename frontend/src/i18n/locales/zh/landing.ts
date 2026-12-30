@@ -28,6 +28,9 @@ export default {
       title: '已支持的 AI 模型',
       claude: 'Claude',
       gemini: 'Gemini',
+      deepseek: 'DeepSeek',
+      jev: 'Jev',
+      grok: 'Grok',
       antigravity: 'Antigravity',
       more: '更多'
     },
