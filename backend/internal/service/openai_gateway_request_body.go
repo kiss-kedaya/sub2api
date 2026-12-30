@@ -4203,76 +4203,25 @@ func scanRequestedReasoningEffortFields(c *gin.Context, body []byte) requestedRe
 	}
 	_, scan.inputEffort = latestResponsesInputEffort(c, body, nil)
 	top := RequestBodyTop(c, body)
-	if top.idx != nil {
+	hasEscape := top.idx == nil && bytes.IndexByte(body, '\\') >= 0
+	if top.idx != nil || hasEscape || bytes.Contains(body, []byte(`"model"`)) {
 		scan.bodyModel = strings.Clone(strings.TrimSpace(top.Get("model").String()))
+	}
+	if top.idx != nil || hasEscape || bytes.Contains(body, []byte(`"reasoning"`)) {
 		scan.hasExperimentalPersistent = hasResponsesExperimentalPersistentTop(top, body)
 		if effort := strings.TrimSpace(top.Get("reasoning.effort").String()); effort != "" {
 			scan.topOpenAIEffort = strings.Clone(effort)
-		} else if effort := strings.TrimSpace(top.Get("reasoning_effort").String()); effort != "" {
+		}
+	}
+	if scan.topOpenAIEffort == "" && (top.idx != nil || hasEscape || bytes.Contains(body, []byte(`"reasoning_effort"`))) {
+		if effort := strings.TrimSpace(top.Get("reasoning_effort").String()); effort != "" {
 			scan.topOpenAIEffort = strings.Clone(effort)
 		}
+	}
+	if top.idx != nil || hasEscape || bytes.Contains(body, []byte(`"output_config"`)) {
 		if effort := strings.TrimSpace(top.Get("output_config.effort").String()); effort != "" {
 			scan.outputConfigEffort = strings.Clone(effort)
 		}
-		return scan
-	}
-	needTopScan := bytes.Contains(body, []byte("reasoning")) ||
-		bytes.Contains(body, []byte("output_config")) ||
-		bytes.Contains(body, []byte("model")) ||
-		JSONMayEscapePlainASCII(body)
-	if !needTopScan {
-		return scan
-	}
-	root := parseRawJSONView(body)
-	if !root.IsObject() {
-		return scan
-	}
-	var (
-		reasoningEffort    string
-		reasoningEffortTop string
-		seenModel          bool
-		seenReasoning      bool
-		seenReasoningTop   bool
-		seenOutputConfig   bool
-	)
-	root.ForEach(func(key, value gjson.Result) bool {
-		switch key.Str {
-		case "model":
-			if !seenModel {
-				seenModel = true
-				scan.bodyModel = strings.Clone(strings.TrimSpace(value.String()))
-			}
-		case "reasoning":
-			if !scan.hasExperimentalPersistent {
-				if p := value.Get("experimental.persistent"); p.IsObject() || p.Type == gjson.True {
-					scan.hasExperimentalPersistent = true
-				}
-			}
-			if !seenReasoning {
-				if effort := value.Get("effort"); effort.Exists() {
-					seenReasoning = true
-					reasoningEffort = strings.TrimSpace(effort.String())
-				}
-			}
-		case "reasoning_effort":
-			if !seenReasoningTop {
-				seenReasoningTop = true
-				reasoningEffortTop = strings.TrimSpace(value.String())
-			}
-		case "output_config":
-			if !seenOutputConfig {
-				if effort := value.Get("effort"); effort.Exists() {
-					seenOutputConfig = true
-					scan.outputConfigEffort = strings.Clone(strings.TrimSpace(effort.String()))
-				}
-			}
-		}
-		return true
-	})
-	if reasoningEffort != "" {
-		scan.topOpenAIEffort = strings.Clone(reasoningEffort)
-	} else if reasoningEffortTop != "" {
-		scan.topOpenAIEffort = strings.Clone(reasoningEffortTop)
 	}
 	return scan
 }
