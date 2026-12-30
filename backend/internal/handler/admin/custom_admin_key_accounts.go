@@ -113,6 +113,16 @@ func (h *AccountHandler) ScopedAdminKeyAccounts(c *gin.Context) {
 		response.Success(c, scopedAdminAccountDTO(a, principal.Policy))
 		return
 	}
+	if path == base+"/:id/claude/reset-credits" && c.Request.Method == "GET" {
+		// 只开放查询；兑换接口不登记，也不在此分派。
+		a, err := h.adminService.GetAccount(ctx, id)
+		if err != nil || a == nil || a.IsShadow() || !principal.Policy.AllowsAccount("claude.resets.read", adminaccess.Account{ID: id, GroupIDs: accountGroupIDs(a), Type: accountType(a), Platform: accountPlatform(a)}) {
+			response.Error(c, 404, "账户不存在")
+			return
+		}
+		h.ClaudeResetCredits(c)
+		return
+	}
 	if path == base+"/bulk-update" && c.Request.Method == "POST" {
 		h.scopedAdminBulkUpdate(c, api)
 		return

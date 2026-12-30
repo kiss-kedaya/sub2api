@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -58,7 +60,8 @@ func (s *GatewayService) ForwardAsChatCompletions(
 
 	// 3. Convert CC → Responses → Anthropic (chained conversion)
 	anthropicReq, err := apicompat.ChatCompletionsToAnthropicRequestWithOptions(&ccReq, &apicompat.ChatCompletionsToResponsesOptions{
-		TargetModel: mappedModel,
+		ReplayAnthropicThinking: chatReplaysAnthropicThinking(mappedModel),
+		TargetModel:             mappedModel,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("convert chat completions to anthropic: %w", err)
@@ -106,6 +109,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		anthropicSystem:             anthropicReq.System,
 		anthropicBody:               anthropicBody,
 		kimiMediaValidationEndpoint: kimiMediaEndpointChatCompletions,
+		retrySignatureStrip:         true,
 		writeNonFailoverError: func(c *gin.Context, statusCode int, _ []byte, upstreamMsg string) {
 			writeGatewayCCError(c, mapUpstreamStatusCode(statusCode), "server_error", upstreamMsg)
 		},
@@ -137,11 +141,87 @@ func extractCCReasoningEffortFromBody(body []byte, modelCandidates ...string) *s
 	if model == "" {
 		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	}
-	normalized := normalizeOpenAIReasoningEffortForModel(raw, model)
+	normalized := normalizeOpenAIUsageReasoningEffort(raw, model)
 	if normalized == "" {
 		return nil
 	}
 	return &normalized
+}
+
+// chatReplaysAnthropicThinking reports whether Chat carries signed thinking blocks for the
+// upstream model: one that signs them, under a name /v1/messages also treats as Claude.
+// A prefixed spelling such as anthropic/claude-opus-5-5 passes the first test only.
+func chatReplaysAnthropicThinking(mappedModel string) bool {
+	return claude.RequiresAdaptiveThinking(mappedModel) && ShouldPreFilterThinkingBlocks(mappedModel)
+}
+
+type thinkingBlockSpan struct {
+	start int
+	end   int
+}
+
+// thinkingBlockDeletions returns the edits that delete the thinking and redacted_thinking
+// blocks of an Anthropic request, and any message left empty, each with one adjacent comma.
+// It only reads body. Applying the edits leaves every other byte as first sent.
+func thinkingBlockDeletions(body []byte) []thinkingBlockSpan {
+	view := openAIWSPayloadStringView(body)
+	var edits []thinkingBlockSpan
+	deleteItems := func(items []gjson.Result, drop func(gjson.Result) bool) {
+		kept := false
+		for i, item := range items {
+			if !drop(item) {
+				kept = true
+				continue
+			}
+			start, end := item.Index, item.Index+len(item.Raw)
+			if kept {
+				start = items[i-1].Index + len(items[i-1].Raw)
+			} else if i+1 < len(items) {
+				end = items[i+1].Index
+			}
+			edits = append(edits, thinkingBlockSpan{start: start, end: end})
+		}
+	}
+	isThinking := func(block gjson.Result) bool {
+		t := block.Get("type").String()
+		return t == "thinking" || t == "redacted_thinking"
+	}
+	deleteItems(gjson.Get(view, "messages").Array(), func(msg gjson.Result) bool {
+		content := msg.Get("content")
+		if !content.IsArray() {
+			return false
+		}
+		blocks := content.Array()
+		if len(blocks) > 0 && !slices.ContainsFunc(blocks, func(b gjson.Result) bool { return !isThinking(b) }) {
+			return true
+		}
+		deleteItems(blocks, isThinking)
+		return false
+	})
+	return edits
+}
+
+func applyThinkingBlockDeletions(body []byte, deletions []thinkingBlockSpan) ([]byte, bool) {
+	if len(deletions) == 0 {
+		return nil, false
+	}
+	removed := 0
+	pos := 0
+	for _, d := range deletions {
+		if d.start < pos || d.end < d.start || d.end > len(body) {
+			return nil, false
+		}
+		removed += d.end - d.start
+		pos = d.end
+	}
+	out := make([]byte, 0, len(body)-removed)
+	pos = 0
+	for _, d := range deletions {
+		out = append(out, body[pos:d.start]...)
+		pos = d.end
+	}
+	out = append(out, body[pos:]...)
+	return out, true
 }
 
 // handleCCBufferedFromAnthropic reads Anthropic SSE events, assembles the full
@@ -164,8 +244,13 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		estimate:        estimate,
 		writeError:      writeGatewayCCError,
 		convertResponse: func(finalResp *apicompat.AnthropicResponse) any {
+			if chatReplaysAnthropicThinking(mappedModel) {
+				finalResp.Model = mappedModel
+			}
 			responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
-			return apicompat.ResponsesToChatCompletions(responsesResp, originalModel)
+			return apicompat.ResponsesToChatCompletionsWithConfig(responsesResp, originalModel, apicompat.ResponsesToChatCompletionsOptions{
+				AnthropicReasoningDetails: chatReplaysAnthropicThinking(mappedModel),
+			})
 		},
 	})
 }
@@ -184,9 +269,11 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 ) (*ForwardResult, error) {
 	anthState := apicompat.NewAnthropicEventToResponsesState()
 	anthState.Model = originalModel
+	anthState.PreserveThinkingSignatures = chatReplaysAnthropicThinking(mappedModel)
 	ccState := apicompat.NewResponsesEventToChatState()
 	ccState.Model = originalModel
 	ccState.IncludeUsage = includeUsage
+	ccState.AnthropicReasoningDetails = chatReplaysAnthropicThinking(mappedModel)
 
 	writeChunk := func(c *gin.Context, directOutcome *directStreamOutcome, isDisconnected func() bool, markClientGone func(string), chunk apicompat.ChatCompletionsChunk) bool {
 		if isDisconnected() {

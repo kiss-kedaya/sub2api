@@ -189,6 +189,25 @@ func TestExtractResponsesReasoningEffortFromBody(t *testing.T) {
 	require.Equal(t, "xhigh", *legacyMax)
 
 	require.Nil(t, ExtractResponsesReasoningEffortFromBody([]byte(`{"model":"claude-sonnet-4.5"}`)))
+
+	// Bridged Anthropic Responses paths ignore OpenAI configuration_update items;
+	// forwarded effort must reflect converted output_config.effort / top-level effort.
+	cfgUpdateBody := []byte(`{"model":"claude-opus-5-5","reasoning":{"effort":"low"},"input":[{"role":"user","content":"hi"},{"type":"configuration_update","reasoning":{"effort":"max"}}]}`)
+	converted := &apicompat.AnthropicRequest{
+		OutputConfig: &apicompat.AnthropicOutputConfig{Effort: "low"},
+	}
+	forwarded := extractAnthropicForwardedReasoningEffort(converted, cfgUpdateBody, "claude-opus-5-5")
+	require.NotNil(t, forwarded)
+	require.Equal(t, "low", *forwarded)
+
+	fromBody := ExtractResponsesReasoningEffortFromBody(cfgUpdateBody, "claude-opus-5-5")
+	require.NotNil(t, fromBody)
+	require.Equal(t, "low", *fromBody)
+
+	disabledConverted := &apicompat.AnthropicRequest{
+		Thinking: &apicompat.AnthropicThinking{Type: "disabled"},
+	}
+	require.Nil(t, extractAnthropicForwardedReasoningEffort(disabledConverted, cfgUpdateBody, "claude-opus-5-5"))
 }
 
 func TestHandleResponsesBufferedStreamingResponse_PreservesMessageStartCacheUsage(t *testing.T) {

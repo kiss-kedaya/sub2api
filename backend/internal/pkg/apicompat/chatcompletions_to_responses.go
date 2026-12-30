@@ -3,6 +3,7 @@ package apicompat
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
@@ -20,6 +21,7 @@ type chatMessageContent struct {
 type ChatCompletionsToResponsesOptions struct {
 	PreserveReasoningContent bool
 	PreserveSafetyCheck      bool
+	ReplayAnthropicThinking  bool
 	TargetModel              string
 }
 
@@ -54,9 +56,10 @@ func ChatCompletionsToAnthropicRequestWithOptions(req *ChatCompletionsRequest, o
 		targetModel = opts.TargetModel
 	}
 	out, err := ResponsesToAnthropicRequestWithOptions(responses, &ResponsesToAnthropicOptions{
-		PreserveReasoningText: opts != nil && opts.PreserveReasoningContent,
-		PreserveSafetyCheck:   opts != nil && opts.PreserveSafetyCheck,
-		TargetModel:           targetModel,
+		PreserveReasoningText:  opts != nil && opts.PreserveReasoningContent,
+		PreserveSignedThinking: opts != nil && opts.ReplayAnthropicThinking,
+		PreserveSafetyCheck:    opts != nil && opts.PreserveSafetyCheck,
+		TargetModel:            targetModel,
 	})
 	if err != nil {
 		return nil, err
@@ -142,7 +145,8 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, anthropic bool, opt
 		return nil, err
 	}
 	preserveReasoningContent := opts != nil && opts.PreserveReasoningContent
-	input, err := convertChatMessagesToResponsesInputWithCache(req.Messages, anthropic, preserveReasoningContent)
+	replayAnthropicThinking := opts != nil && opts.ReplayAnthropicThinking
+	input, err := convertChatMessagesToResponsesInputWithCache(req.Messages, anthropic, preserveReasoningContent, replayAnthropicThinking)
 	if err != nil {
 		return nil, err
 	}
@@ -240,10 +244,10 @@ func chatCompletionsToResponses(req *ChatCompletionsRequest, anthropic bool, opt
 // convertChatMessagesToResponsesInput converts the Chat Completions messages
 // array into a Responses API input items array.
 func convertChatMessagesToResponsesInput(msgs []ChatMessage) ([]ResponsesInputItem, error) {
-	return convertChatMessagesToResponsesInputWithCache(msgs, false, false)
+	return convertChatMessagesToResponsesInputWithCache(msgs, false, false, false)
 }
 
-func convertChatMessagesToResponsesInputWithCache(msgs []ChatMessage, anthropic bool, preserveReasoningContent bool) ([]ResponsesInputItem, error) {
+func convertChatMessagesToResponsesInputWithCache(msgs []ChatMessage, anthropic bool, preserveReasoningContent bool, replayAnthropicThinking bool) ([]ResponsesInputItem, error) {
 	var out []ResponsesInputItem
 	legacyIDs := legacyFunctionCallIDs{msgs: msgs}
 	for _, m := range msgs {
@@ -257,7 +261,7 @@ func convertChatMessagesToResponsesInputWithCache(msgs []ChatMessage, anthropic 
 		case m.Role == "function" && m.ToolCallID == "":
 			m.ToolCallID = legacyIDs.claim(m.Name)
 		}
-		items, err := chatMessageToResponsesItems(m, anthropic, preserveReasoningContent)
+		items, err := chatMessageToResponsesItems(m, anthropic, preserveReasoningContent, replayAnthropicThinking)
 		if err != nil {
 			return nil, err
 		}
@@ -317,14 +321,14 @@ func (ids *legacyFunctionCallIDs) claim(name string) string {
 
 // chatMessageToResponsesItems converts a single ChatMessage into one or more
 // ResponsesInputItem values.
-func chatMessageToResponsesItems(m ChatMessage, anthropic bool, preserveReasoningContent bool) ([]ResponsesInputItem, error) {
+func chatMessageToResponsesItems(m ChatMessage, anthropic bool, preserveReasoningContent bool, replayAnthropicThinking bool) ([]ResponsesInputItem, error) {
 	switch m.Role {
 	case "system", "developer":
 		return chatSystemToResponses(m, anthropic)
 	case "user":
 		return chatUserToResponses(m, anthropic)
 	case "assistant":
-		return chatAssistantToResponses(m, anthropic, preserveReasoningContent)
+		return chatAssistantToResponses(m, anthropic, preserveReasoningContent, replayAnthropicThinking)
 	case "tool":
 		return chatToolToResponses(m, anthropic)
 	case "function":
@@ -365,8 +369,11 @@ func chatUserToResponses(m ChatMessage, anthropic bool) ([]ResponsesInputItem, e
 // text content and tool_calls, the text is emitted as an assistant message
 // first, then each tool_call becomes a function_call item. If the content is
 // empty/nil and there are tool_calls, only function_call items are emitted.
-func chatAssistantToResponses(m ChatMessage, anthropic bool, preserveReasoningContent bool) ([]ResponsesInputItem, error) {
+func chatAssistantToResponses(m ChatMessage, anthropic bool, preserveReasoningContent bool, replayAnthropicThinking bool) ([]ResponsesInputItem, error) {
 	var items []ResponsesInputItem
+	if replayAnthropicThinking {
+		items = anthropicReasoningDetailsToResponsesItems(m.ReasoningDetails)
+	}
 	text := ""
 	thinking := strings.TrimSpace(m.ReasoningContent)
 
@@ -433,6 +440,38 @@ func chatAssistantToResponses(m ChatMessage, anthropic bool, preserveReasoningCo
 	}
 
 	return items, nil
+}
+
+// anthropicReasoningDetailsToResponsesItems turns the anthropic-claude-v1
+// reasoning.encrypted entries this bridge wrote back into the reasoning items
+// that ResponsesToAnthropicRequest decodes into thinking blocks. The field is
+// decoded entry by entry: a value or entry that does not decode is ignored.
+func anthropicReasoningDetailsToResponsesItems(raw json.RawMessage) []ResponsesInputItem {
+	var entries []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	var kept []ChatReasoningDetail
+	for _, entry := range entries {
+		var d ChatReasoningDetail
+		if json.Unmarshal(entry, &d) != nil || d.Format != anthropicReasoningDetailFormat || d.Type != "reasoning.encrypted" {
+			continue
+		}
+		if !strings.HasPrefix(d.Data, anthropicThinkingEnvelopePrefix) {
+			continue
+		}
+		if _, err := decodeAnthropicThinking(d.Data); err != nil {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	sort.SliceStable(kept, func(i, j int) bool { return kept[i].Index < kept[j].Index })
+
+	var items []ResponsesInputItem
+	for _, d := range kept {
+		items = append(items, ResponsesInputItem{Type: "reasoning", EncryptedContent: d.Data})
+	}
+	return items
 }
 
 // parseAssistantContent splits assistant content into visible text and thinking.

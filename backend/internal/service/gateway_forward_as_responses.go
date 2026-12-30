@@ -91,7 +91,7 @@ func (s *GatewayService) ForwardAsResponses(
 	// Force upstream streaming (Anthropic works best with streaming)
 	anthropicReq.Stream = true
 
-	reasoningEffort := ExtractResponsesReasoningEffortFromBody(body, mappedModel, originalModel)
+	reasoningEffort := extractAnthropicForwardedReasoningEffort(anthropicReq, body, mappedModel, originalModel)
 	// 国产模型默认 effort 补充：需要 mappedModel 判定，推迟到 mapping 完成之后。
 	reasoningEffort = ApplyThinkingEnabledFallback(reasoningEffort, body, mappedModel)
 	anthropicReq.Model = mappedModel
@@ -195,18 +195,50 @@ func liftResponsesAdditionalTools(requestBody map[string]any) (bool, error) {
 	return true, nil
 }
 
-// ExtractResponsesReasoningEffortFromBody reads Responses API reasoning.effort
-// and normalizes it for usage logging.
-func ExtractResponsesReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
-	raw := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
-	if raw == "" {
-		return nil
-	}
+// extractAnthropicForwardedReasoningEffort derives the actually forwarded
+// reasoning effort from the converted Anthropic request (output_config.effort)
+// before falling back to top-level Responses effort fields, ignoring Responses
+// input[].configuration_update items that the Anthropic converter does not carry.
+func extractAnthropicForwardedReasoningEffort(anthropicReq *apicompat.AnthropicRequest, body []byte, modelCandidates ...string) *string {
 	model := firstNonEmpty(modelCandidates...)
 	if model == "" {
 		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
 	}
-	normalized := normalizeOpenAIReasoningEffortForModel(raw, model)
+	if anthropicReq != nil {
+		if anthropicReq.OutputConfig != nil {
+			if raw := strings.TrimSpace(anthropicReq.OutputConfig.Effort); raw != "" {
+				if normalized := normalizeOpenAIUsageReasoningEffort(raw, model); normalized != "" {
+					return &normalized
+				}
+			}
+		}
+		if anthropicReq.Thinking != nil && strings.EqualFold(strings.TrimSpace(anthropicReq.Thinking.Type), "disabled") {
+			return nil
+		}
+	}
+	return ExtractResponsesReasoningEffortFromBody(body, modelCandidates...)
+}
+
+// ExtractResponsesReasoningEffortFromBody reads top-level Responses API reasoning
+// effort fields and normalizes them for usage logging on bridged Anthropic/compat
+// paths (which do not forward OpenAI input[].configuration_update items).
+func ExtractResponsesReasoningEffortFromBody(body []byte, modelCandidates ...string) *string {
+	model := firstNonEmpty(modelCandidates...)
+	if model == "" {
+		model = strings.TrimSpace(gjson.GetBytes(body, "model").String())
+	}
+	if hasGPT63ModelCandidate(model) && hasResponsesExperimentalPersistent(body) {
+		value := ReasoningEffortPersistent
+		return &value
+	}
+	raw := strings.TrimSpace(gjson.GetBytes(body, "reasoning.effort").String())
+	if raw == "" {
+		raw = strings.TrimSpace(gjson.GetBytes(body, "reasoning_effort").String())
+	}
+	if raw == "" {
+		return nil
+	}
+	normalized := normalizeOpenAIUsageReasoningEffort(raw, model)
 	if normalized == "" {
 		return nil
 	}

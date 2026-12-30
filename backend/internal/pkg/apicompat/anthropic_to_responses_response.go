@@ -2,12 +2,56 @@ package apicompat
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 )
+
+const anthropicThinkingEnvelopePrefix = "anthropic-thinking-v1:"
+
+func isClaude55SignedThinkingModel(model string) bool {
+	return claude.RequiresAdaptiveThinking(model)
+}
+
+func encodeAnthropicThinking(block AnthropicContentBlock) string {
+	payload, err := json.Marshal(struct {
+		Type      string `json:"type"`
+		Thinking  string `json:"thinking"`
+		Signature string `json:"signature,omitempty"`
+		Data      string `json:"data,omitempty"`
+	}{
+		Type:      block.Type,
+		Thinking:  block.Thinking,
+		Signature: block.Signature,
+		Data:      block.Data,
+	})
+	if err != nil {
+		return ""
+	}
+	return anthropicThinkingEnvelopePrefix + base64.RawStdEncoding.EncodeToString(payload)
+}
+
+// decodeAnthropicThinking reverses encodeAnthropicThinking. The caller checks
+// the envelope prefix; signature validity stays with the upstream.
+func decodeAnthropicThinking(encrypted string) (AnthropicContentBlock, error) {
+	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(encrypted, anthropicThinkingEnvelopePrefix))
+	if err != nil {
+		return AnthropicContentBlock{}, fmt.Errorf("invalid Anthropic thinking envelope: %w", err)
+	}
+	var block AnthropicContentBlock
+	if err := json.Unmarshal(raw, &block); err != nil {
+		return AnthropicContentBlock{}, fmt.Errorf("invalid Anthropic thinking block: %w", err)
+	}
+	if (block.Type != "thinking" || block.Signature == "") && (block.Type != "redacted_thinking" || block.Data == "") {
+		return AnthropicContentBlock{}, fmt.Errorf("invalid Anthropic signed thinking block")
+	}
+	return block, nil
+}
 
 // ---------------------------------------------------------------------------
 // Non-streaming: AnthropicResponse → ResponsesResponse
@@ -35,22 +79,49 @@ func AnthropicToResponsesResponse(resp *AnthropicResponse) *ResponsesResponse {
 	var msgParts []ResponsesContentPart
 	stopReason := AnthropicStopReasonString(resp.StopReason)
 	isRefusal := stopReason == "refusal"
+	preserveThinking := isClaude55SignedThinkingModel(resp.Model)
 
 	for _, block := range resp.Content {
 		switch block.Type {
 		case "thinking":
-			if !isRefusal && block.Thinking != "" {
+			if isRefusal {
+				continue
+			}
+			var encrypted string
+			if preserveThinking && block.Signature != "" {
+				encrypted = encodeAnthropicThinking(AnthropicContentBlock{
+					Type:      "thinking",
+					Thinking:  block.Thinking,
+					Signature: block.Signature,
+				})
+			}
+			if block.Thinking != "" || encrypted != "" {
+				item := ResponsesOutput{
+					Type:             "reasoning",
+					ID:               generateItemID(),
+					EncryptedContent: encrypted,
+				}
+				if block.Thinking != "" {
+					item.Content = []ResponsesContentPart{{
+						Type: "reasoning_text",
+						Text: block.Thinking,
+					}}
+					item.Summary = []ResponsesSummary{{
+						Type: "summary_text",
+						Text: block.Thinking,
+					}}
+				}
+				outputs = append(outputs, item)
+			}
+		case "redacted_thinking":
+			if !isRefusal && preserveThinking && block.Data != "" {
 				outputs = append(outputs, ResponsesOutput{
 					Type: "reasoning",
 					ID:   generateItemID(),
-					Content: []ResponsesContentPart{{
-						Type: "reasoning_text",
-						Text: block.Thinking,
-					}},
-					Summary: []ResponsesSummary{{
-						Type: "summary_text",
-						Text: block.Thinking,
-					}},
+					EncryptedContent: encodeAnthropicThinking(AnthropicContentBlock{
+						Type: "redacted_thinking",
+						Data: block.Data,
+					}),
 				})
 			}
 		case "text":
@@ -216,12 +287,19 @@ type AnthropicEventToResponsesState struct {
 	PendingToolInput string
 
 	// Content of the currently open item, folded into Outputs when it closes.
-	CurrentContent       []ResponsesContentPart // message
-	CurrentArgs          string                 // function_call
-	CurrentSummary       string                 // reasoning
-	textAccumBuffer      *strings.Builder
-	currentArgsBuffer    *strings.Builder
-	currentSummaryBuffer *strings.Builder
+	CurrentContent         []ResponsesContentPart // message
+	CurrentArgs            string                 // function_call
+	CurrentSummary         string                 // reasoning
+	CurrentSignature       string                 // reasoning signature
+	CurrentRedactedData    string                 // redacted_thinking data
+	textAccumBuffer        *strings.Builder
+	currentArgsBuffer      *strings.Builder
+	currentSummaryBuffer   *strings.Builder
+	currentSignatureBuffer *strings.Builder
+
+	// PreserveThinkingSignatures encodes signed thinking and redacted_thinking
+	// blocks into reasoning items' EncryptedContent when set.
+	PreserveThinkingSignatures bool
 
 	// Outputs accumulates every closed output item so that response.completed
 	// can carry the full output list. The OpenAI SDK's get_final_response()
@@ -345,6 +423,35 @@ func anthToResHandleContentBlockStart(evt *AnthropicStreamEvent, state *Anthropi
 		state.CurrentItemID = generateItemID()
 		state.CurrentItemType = "reasoning"
 		state.ContentIndex = 0
+		state.CurrentSummary = evt.ContentBlock.Thinking
+		state.currentSummaryBuffer = nil
+		state.CurrentSignature = evt.ContentBlock.Signature
+		state.currentSignatureBuffer = nil
+		state.CurrentRedactedData = ""
+
+		events = append(events, makeResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
+			OutputIndex: state.OutputIndex,
+			Item: &ResponsesOutput{
+				Type: "reasoning",
+				ID:   state.CurrentItemID,
+			},
+		}))
+
+	case "redacted_thinking":
+		if !state.PreserveThinkingSignatures || evt.ContentBlock.Data == "" {
+			state.SkippingBlock = true
+			return nil
+		}
+		events = append(events, closeCurrentResponsesItem(state)...)
+
+		state.CurrentItemID = generateItemID()
+		state.CurrentItemType = "reasoning"
+		state.ContentIndex = 0
+		state.CurrentSummary = ""
+		state.currentSummaryBuffer = nil
+		state.CurrentSignature = ""
+		state.currentSignatureBuffer = nil
+		state.CurrentRedactedData = evt.ContentBlock.Data
 
 		events = append(events, makeResponsesEvent(state, "response.output_item.added", &ResponsesStreamEvent{
 			OutputIndex: state.OutputIndex,
@@ -496,7 +603,9 @@ func anthToResHandleContentBlockDelta(evt *AnthropicStreamEvent, state *Anthropi
 		})}
 
 	case "signature_delta":
-		// Anthropic signature deltas have no Responses equivalent; skip
+		if state.PreserveThinkingSignatures && state.CurrentItemType == "reasoning" && evt.Delta.Signature != "" {
+			state.CurrentSignature = appendStreamString(&state.currentSignatureBuffer, state.CurrentSignature, evt.Delta.Signature)
+		}
 		return nil
 	}
 
@@ -510,13 +619,14 @@ func anthToResHandleContentBlockStop(evt *AnthropicStreamEvent, state *Anthropic
 	}
 	switch state.CurrentItemType {
 	case "reasoning":
-		// Emit reasoning summary done + output item done
-		events := []ResponsesStreamEvent{
-			makeResponsesEvent(state, "response.reasoning_summary_text.done", &ResponsesStreamEvent{
+		// Emit reasoning summary done (for non-redacted thinking) + output item done
+		var events []ResponsesStreamEvent
+		if state.CurrentRedactedData == "" {
+			events = append(events, makeResponsesEvent(state, "response.reasoning_summary_text.done", &ResponsesStreamEvent{
 				OutputIndex:  state.OutputIndex,
 				SummaryIndex: 0,
 				ItemID:       state.CurrentItemID,
-			}),
+			}))
 		}
 		events = append(events, closeCurrentResponsesItem(state)...)
 		return events
@@ -774,6 +884,20 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 			item.Content = []ResponsesContentPart{{Type: "reasoning_text", Text: state.CurrentSummary}}
 			item.Summary = []ResponsesSummary{{Type: "summary_text", Text: state.CurrentSummary}}
 		}
+		if state.PreserveThinkingSignatures {
+			if state.CurrentRedactedData != "" {
+				item.EncryptedContent = encodeAnthropicThinking(AnthropicContentBlock{
+					Type: "redacted_thinking",
+					Data: state.CurrentRedactedData,
+				})
+			} else if state.CurrentSignature != "" {
+				item.EncryptedContent = encodeAnthropicThinking(AnthropicContentBlock{
+					Type:      "thinking",
+					Thinking:  state.CurrentSummary,
+					Signature: state.CurrentSignature,
+				})
+			}
+		}
 	}
 	state.Outputs = append(state.Outputs, item)
 
@@ -788,6 +912,9 @@ func closeCurrentResponsesItem(state *AnthropicEventToResponsesState) []Response
 	state.PendingToolInput = ""
 	state.CurrentSummary = ""
 	state.currentSummaryBuffer = nil
+	state.CurrentSignature = ""
+	state.currentSignatureBuffer = nil
+	state.CurrentRedactedData = ""
 	state.TextAccum = ""
 	state.textAccumBuffer = nil
 	state.OutputIndex++

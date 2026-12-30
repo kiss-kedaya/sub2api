@@ -858,6 +858,10 @@ func (h *GatewayHandler) handleGatewayOpenAIBridge(c *gin.Context, spec gatewayO
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
+			stampForwardRequestedReasoningEffort(
+				partial,
+				service.RequestedReasoningEffortFromContextForModels(c.Request.Context(), partial.UpstreamModel, partial.Model),
+			)
 			channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, partial.UpstreamModel).Detached()
 			// 结果里的字符串可能是请求体的子串：复制后，排队的计费任务不再钉住请求体。
 			partial.DetachRequestStrings()

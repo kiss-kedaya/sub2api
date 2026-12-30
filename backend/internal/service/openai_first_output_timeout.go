@@ -439,7 +439,7 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	}
 	seconds := s.cfg.Gateway.OpenAIFirstOutputTimeoutSeconds
 	switch strings.ToLower(strings.TrimSpace(reasoningEffort)) {
-	case "high", "xhigh", "max", "ultra", "persistent":
+	case "high", "xhigh", "max", "ultra", ReasoningEffortPersistent:
 		if override := s.cfg.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds; override > 0 {
 			seconds = override
 		}
@@ -447,15 +447,30 @@ func (s *OpenAIGatewayService) openAIFirstOutputTimeout(reasoningEffort string) 
 	return time.Duration(seconds) * time.Second
 }
 
-const openAIPreOutputTimeoutFailoverTurnKey = "openai_pre_output_timeout_failover_turn"
+const (
+	openAIPreOutputTimeoutFailoverTurnKey      = "openai_pre_output_timeout_failover_turn"
+	defaultOpenAIFirstOutputTimeoutMaxSwitches = 1
+)
 
-// claimOpenAIPreOutputTimeoutFailover enforces the request/turn budget of at
-// most one account switch for OpenAI pre-output timeouts (both first-output
-// deadline and pre-output stream idle timeout), preventing 3+ silent accounts
-// from chaining full timeout waits back-to-back.
-func claimOpenAIPreOutputTimeoutFailover(c *gin.Context) bool {
+type openAIPreOutputTimeoutFailoverBudget struct {
+	turn  int
+	count int
+}
+
+// claimOpenAIPreOutputTimeoutFailover enforces the request/turn switch budget
+// for OpenAI pre-output timeouts (both first-output deadline and pre-output
+// stream idle timeout), defaulting to 1 switch and configurable via
+// gateway.openai_first_output_timeout_max_switches.
+func (s *OpenAIGatewayService) claimOpenAIPreOutputTimeoutFailover(c *gin.Context) bool {
 	if c == nil {
 		return true
+	}
+	maxSwitches := defaultOpenAIFirstOutputTimeoutMaxSwitches
+	if s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches > 0 {
+		maxSwitches = s.cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches
+	}
+	if maxSwitches < 1 {
+		maxSwitches = defaultOpenAIFirstOutputTimeoutMaxSwitches
 	}
 	currentTurn := 0
 	if raw, ok := c.Get(OpsStreamTurnKey); ok {
@@ -463,12 +478,17 @@ func claimOpenAIPreOutputTimeoutFailover(c *gin.Context) bool {
 			currentTurn = turn
 		}
 	}
+	state := openAIPreOutputTimeoutFailoverBudget{turn: currentTurn}
 	if raw, ok := c.Get(openAIPreOutputTimeoutFailoverTurnKey); ok {
-		if claimedTurn, ok := raw.(int); ok && claimedTurn == currentTurn {
-			return false
+		if prev, ok := raw.(openAIPreOutputTimeoutFailoverBudget); ok && prev.turn == currentTurn {
+			state = prev
 		}
 	}
-	c.Set(openAIPreOutputTimeoutFailoverTurnKey, currentTurn)
+	if state.count >= maxSwitches {
+		return false
+	}
+	state.count++
+	c.Set(openAIPreOutputTimeoutFailoverTurnKey, state)
 	return true
 }
 
@@ -513,7 +533,7 @@ func (s *OpenAIGatewayService) newOpenAIFirstOutputTimeoutError(
 		ResponseHeaders:          responseHeaders.Clone(),
 		SafeToFailoverAfterWrite: true,
 	}
-	if !claimOpenAIPreOutputTimeoutFailover(c) {
+	if !s.claimOpenAIPreOutputTimeoutFailover(c) {
 		failoverErr.NextAccountAction = NextAccountStop
 	}
 	return failoverErr

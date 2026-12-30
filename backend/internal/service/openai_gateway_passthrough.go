@@ -348,6 +348,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	lineageAPIKeyID := getAPIKeyIDFromContext(c)
 	preRewriteExecutionScope, _ := resolveOpenAIWSExecutionScope(c, body, lineageAPIKeyID)
 	requestedModel := reqModel
+	compactModelRewritten := false
 	upstreamPassthroughModel := ""
 	if isOpenAIResponsesCompactPath(c) && !account.IsCopilotSDKEnabled() {
 		compactMappedModel := s.resolveOpenAICompactFallbackModel(account, reqModel)
@@ -358,6 +359,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			}
 			body = nextBody
 			attemptImageIntentInvalidated = true
+			compactModelRewritten = true
 		}
 	}
 
@@ -482,6 +484,9 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 	policyModel := strings.TrimSpace(RequestBodyTop(c, body).Get("model").String())
 	if policyModel == "" {
 		policyModel = reqModel
+	}
+	if compactModelRewritten {
+		reasoningEffort = ApplyThinkingEnabledFallback(extractOpenAIReasoningEffortFromBody(c, body, policyModel, reqModel), body, policyModel)
 	}
 	updatedBody, policyErr := s.applyOpenAIFastPolicyToBody(ctx, account, policyModel, body)
 	if policyErr != nil {
@@ -4197,7 +4202,7 @@ streamLoop:
 			}
 			if account != nil && account.Platform == PlatformOpenAI &&
 				!openAIStreamClientOutputStarted(c, clientOutputStarted) &&
-				claimOpenAIPreOutputTimeoutFailover(c) {
+				s.claimOpenAIPreOutputTimeoutFailover(c) {
 				directOutcome.Disable()
 				failoverErr := s.newOpenAIStreamFailoverErrorWithModel(
 					c, account, true, upstreamRequestID, nil,
