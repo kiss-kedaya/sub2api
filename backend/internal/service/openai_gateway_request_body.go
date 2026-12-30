@@ -4014,19 +4014,6 @@ func isOpenAICodexModel(model string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "codex")
 }
 
-// extractOpenAIReasoningEffortFromBody 按优先级传入模型候选（如 upstreamModel,
-// billingModel, originalModel）：显式 effort 的模型归一化（max 保留判定）用第一个
-// 非空候选；body 未携带 effort 时的模型后缀推导依次尝试每个候选——OAuth 的
-// normalizeCodexModel 会剥掉 upstreamModel 的 effort 后缀，只有原始模型名还留着。
-func isGPT63ModelCandidate(modelCandidates []string, top BodyTop) bool {
-	for _, candidate := range modelCandidates {
-		if openai.GPT63ModelID(candidate) != "" {
-			return true
-		}
-	}
-	return openai.GPT63ModelID(top.Get("model").String()) != ""
-}
-
 func extractOpenAIReasoningEffortFromView(view openAIRequestView, modelCandidates ...string) *string {
 	model := firstNonEmpty(modelCandidates...)
 	if model == "" {

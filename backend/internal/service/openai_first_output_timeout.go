@@ -462,20 +462,12 @@ type openAIPreOutputTimeoutFailoverBudget struct {
 // stream idle timeout), defaulting to 1 switch and configurable via
 // gateway.openai_first_output_timeout_max_switches.
 func (s *OpenAIGatewayService) claimOpenAIPreOutputTimeoutFailover(c *gin.Context) bool {
+	if c == nil {
+		return true
+	}
 	maxSwitches := defaultOpenAIFirstOutputTimeoutMaxSwitches
 	if s != nil && s.cfg != nil && s.cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches > 0 {
 		maxSwitches = s.cfg.Gateway.OpenAIFirstOutputTimeoutMaxSwitches
-	}
-	return claimOpenAIPreOutputTimeoutFailoverWithLimit(c, maxSwitches)
-}
-
-func claimOpenAIPreOutputTimeoutFailover(c *gin.Context) bool {
-	return claimOpenAIPreOutputTimeoutFailoverWithLimit(c, defaultOpenAIFirstOutputTimeoutMaxSwitches)
-}
-
-func claimOpenAIPreOutputTimeoutFailoverWithLimit(c *gin.Context, maxSwitches int) bool {
-	if c == nil {
-		return true
 	}
 	if maxSwitches < 1 {
 		maxSwitches = defaultOpenAIFirstOutputTimeoutMaxSwitches
