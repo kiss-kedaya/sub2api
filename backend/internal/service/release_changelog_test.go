@@ -426,4 +426,23 @@ func TestParseGitHubReleaseToChangelogEntry_StripsOrphanLeadingAndTrailingColons
 		require.Equal(t, want, entry.Items[i].TitleZH, "item[%d] must have no leading or trailing colon", i)
 		require.Empty(t, entry.Items[i].DetailZH)
 	}
+
+	// Regression checks: preserve hex color tokens (#123abc), identifier calls (client.Close()),
+	// and literal inline-code delimiters (`,`) while still removing standalone empty parens.
+	edgeRel := &GitHubRelease{
+		TagName:     "v2.5.61",
+		PublishedAt: "2026-12-30T19:00:00Z",
+		Body: strings.Join([]string{
+			"- #123abc theme color is supported",
+			"- Fix `client.Close()` resource leak ()",
+			"- CSV separator: `,`",
+		}, "\n"),
+	}
+	edgeEntry, edgeOK := ParseGitHubReleaseToChangelogEntry(edgeRel)
+	require.True(t, edgeOK)
+	require.Len(t, edgeEntry.Items, 3)
+	require.Equal(t, "#123abc theme color is supported", edgeEntry.Items[0].TitleEN)
+	require.Equal(t, "Fix client.Close() resource leak", edgeEntry.Items[1].TitleEN)
+	require.Equal(t, "CSV separator", edgeEntry.Items[2].TitleEN)
+	require.Equal(t, ",", edgeEntry.Items[2].DetailEN)
 }

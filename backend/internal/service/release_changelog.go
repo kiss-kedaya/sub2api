@@ -87,9 +87,9 @@ var (
 	changelogBracketPRRe    = regexp.MustCompile(`\s*[\[【][^\]】]*#\d+[^\]】]*[\]】]\s*`)
 	changelogPRSuffixRe     = regexp.MustCompile(`\s*[（(][^()（）]*#\d+[^()（）]*[)）]`)
 	changelogMigrationRe    = regexp.MustCompile(`\s*[（(]\s*迁移\s*[0-9/、，,\s]+[)）]|\s*[，,]\s*迁移\s*[0-9/、]+`)
-	changelogLeadingIssueRe = regexp.MustCompile(`(?i)^\s*(?:(?:上游|upstream)\s*)?(?:(?:PR|Issue)\s*)?#\d+(?:\s*[/、,，&]\s*(?:(?:PR|Issue)\s*)?#\d+)*\s*[:：—–\-·|｜]?\s*`)
+	changelogLeadingIssueRe = regexp.MustCompile(`(?i)^\s*(?:(?:上游|upstream)\s*)?(?:(?:PR|Issue)\s*)?#\d+\b(?:\s*[/、,，&]\s*(?:(?:PR|Issue)\s*)?#\d+\b)*\s*[:：—–\-·|｜]?\s*`)
 	changelogIssueTagRe     = regexp.MustCompile(`(?:^|\s)#\d+\b`)
-	changelogEmptyParensRe  = regexp.MustCompile(`\s*[（(]\s*[)）]`)
+	changelogEmptyParensRe  = regexp.MustCompile(`(?:^|\s)[（(]\s*[)）]`)
 	changelogMentionRe      = regexp.MustCompile(`(?:^|\s)@[A-Za-z0-9][A-Za-z0-9_.-]{1,38}\b`)
 	changelogCommitSHARe    = regexp.MustCompile(`\b[0-9a-fA-F]{7,40}\b`)
 	changelogHTMLTagRe      = regexp.MustCompile(`<[^>]+>`)
@@ -318,7 +318,7 @@ func isChangelogEdgeTrimRune(r rune) bool {
 		return true
 	}
 	switch r {
-	case '·', '•', '-', '—', '–', ':', ';', '：', '；', ',', '，', '、', '|', '｜':
+	case '·', '•', '-', '—', '–', ':', ';', '：', '；', '，', '、', '｜':
 		return true
 	default:
 		return false
@@ -392,7 +392,7 @@ func sanitizeChangelogTitle(rawTitle, version string, forSubsite bool) string {
 	// Strip redundant platform brand + version prefix such as "Sub2API 2.5.10" or "v2.5.10 - Title".
 	s = changelogTitleBrandRe.ReplaceAllString(s, "")
 	s = changelogTitleVerRe.ReplaceAllString(s, "")
-	s = trimChangelogEdgePunctuation(s)
+	s = trimChangelogEdgePunctuation(strings.Trim(trimChangelogEdgePunctuation(s), "|"))
 	if s == "" {
 		return ""
 	}
