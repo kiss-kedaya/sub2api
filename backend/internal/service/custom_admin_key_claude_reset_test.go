@@ -14,6 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type countingResetAccountStub struct {
+	AccountRepository
+	acct  *Account
+	reads int
+}
+
+func (s *countingResetAccountStub) GetByID(context.Context, int64) (*Account, error) {
+	s.reads++
+	return s.acct, nil
+}
+
 func TestScopedAdminClaudeResetRechecksScopeBeforeUpstream(t *testing.T) {
 	parentID := int64(99)
 	for _, tc := range []struct {
@@ -33,8 +44,9 @@ func TestScopedAdminClaudeResetRechecksScopeBeforeUpstream(t *testing.T) {
 			if tc.shadow {
 				acct.ParentAccountID = &parentID
 			}
+			repo := &countingResetAccountStub{acct: acct}
 			s := &ClaudeResetCreditService{
-				accounts: resetAccountStub{acct},
+				accounts: repo,
 				tokens:   resetTokenStub{}, now: time.Now,
 				do: func(*http.Request, string) (*http.Response, error) {
 					calls++
@@ -43,6 +55,7 @@ func TestScopedAdminClaudeResetRechecksScopeBeforeUpstream(t *testing.T) {
 			}
 			ctx := adminaccess.WithPrincipal(context.Background(), &adminaccess.Principal{Policy: adminaccess.Policy{Rules: []adminaccess.Rule{{Permissions: []string{tc.permission}, GroupIDs: []int64{1}, AccountTypes: []string{"oauth"}, Platforms: []string{"anthropic"}}}}})
 			r, err := s.Query(ctx, 1)
+			require.Equal(t, 1, repo.reads, "scoped Query must load and authorize the account exactly once")
 			if tc.allowed {
 				require.NoError(t, err)
 				require.NotNil(t, r)

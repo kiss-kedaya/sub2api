@@ -6127,7 +6127,11 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 	if failoverErr.Reason == service.OpenAIRequestFilteredReason {
-		if !service.IsResponseCommitted(c) && !c.Writer.Written() {
+		hasSemanticOutput := c != nil && c.Writer != nil &&
+			c.Writer.Written() &&
+			service.OpenAICompactKeepaliveAdjustedWrittenSize(c) >= 0 &&
+			!gatewayStreamHasOnlyHeartbeats(c)
+		if !service.IsResponseCommitted(c) && !hasSemanticOutput {
 			service.MarkResponseCommitted(c)
 			h.handleStreamingAwareErrorWithCode(c, http.StatusBadRequest, "invalid_request_error",
 				"request_filtered", "Request filtered by the upstream gateway", streamStarted, false)

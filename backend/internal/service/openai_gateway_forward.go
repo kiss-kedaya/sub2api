@@ -18,6 +18,29 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func applyPendingPersistentReasoningEffortPolicyForResponses(ctx context.Context, c *gin.Context, body []byte, model string) ([]byte, error) {
+	if !IsPendingPersistentReasoningEffort(ctx) {
+		return body, nil
+	}
+	cappedBody, changed, policyErr := ApplyOpenAIReasoningEffortPolicyForModelFromContext(ctx, body, model)
+	if policyErr != nil {
+		if IsReasoningEffortPolicyDenied(policyErr) {
+			MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+			if StopOpenAICompactSSEKeepaliveCommitted(c) || (c != nil && c.Writer != nil && c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
+				MarkResponseCommitted(c)
+				writeOpenAICompactSSEFailureMessage(c, http.StatusForbidden, "permission_error", policyErr.Error())
+			} else {
+				writeOpenAIResponsesFallbackError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+			}
+		}
+		return nil, policyErr
+	}
+	if changed {
+		return cappedBody, nil
+	}
+	return body, nil
+}
+
 // Forward forwards request to OpenAI API
 func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*OpenAIForwardResult, error) {
 	beginUpstreamResponseModelObservation(c)
@@ -34,23 +57,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				model = fallback
 			}
 		}
-		if IsPendingPersistentReasoningEffort(ctx) && openai.GPT63ModelID(model) != "" {
-			cappedBody, changed, policyErr := ApplyOpenAIReasoningEffortPolicyForModelFromContext(ctx, body, model)
-			if policyErr != nil {
-				if IsReasoningEffortPolicyDenied(policyErr) {
-					MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
-					if StopOpenAICompactSSEKeepaliveCommitted(c) || (c.Writer != nil && c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream")) {
-						MarkResponseCommitted(c)
-						writeOpenAICompactSSEFailureMessage(c, http.StatusForbidden, "permission_error", policyErr.Error())
-					} else {
-						writeOpenAIResponsesFallbackError(c, http.StatusForbidden, "permission_error", policyErr.Error())
-					}
-				}
-				return nil, policyErr
-			}
-			if changed {
-				body = cappedBody
-			}
+		var policyErr error
+		body, policyErr = applyPendingPersistentReasoningEffortPolicyForResponses(ctx, c, body, model)
+		if policyErr != nil {
+			return nil, policyErr
 		}
 		normalized, err := normalizeGPT63ResponsesRequest(body, model)
 		if err != nil {
@@ -67,6 +77,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			if audioNormalized, audioChanged, audioErr := normalizeOpenAIResponsesInputAudioParts(body); audioErr == nil && audioChanged {
 				body = audioNormalized
 			}
+		}
+	} else if IsPendingPersistentReasoningEffort(ctx) {
+		requested := gjson.GetBytes(body, "model").String()
+		model := resolveOpenAIAccountUpstreamModelForRequest(account, requested, false)
+		var policyErr error
+		body, policyErr = applyPendingPersistentReasoningEffortPolicyForResponses(ctx, c, body, model)
+		if policyErr != nil {
+			return nil, policyErr
 		}
 	}
 	filteredBody, filterErr := filterOpenAIResponsesNoneReasoningEffortForAccount(c, account, body)

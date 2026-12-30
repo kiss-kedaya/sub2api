@@ -81,6 +81,23 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 		return nil, errors.New("codex_cli_only restriction: only codex official clients are allowed")
 	}
 
+	if IsPendingPersistentReasoningEffort(ctx) {
+		originalModel := RequestBodyTop(c, body).Get("model").String()
+		billingModel := resolveOpenAIForwardModel(account, originalModel, defaultMappedModel)
+		upstreamModel := normalizeOpenAIModelForUpstream(account, billingModel)
+		cappedBody, changed, policyErr := ApplyOpenAIReasoningEffortPolicyForModelFromContext(ctx, body, upstreamModel)
+		if policyErr != nil {
+			if IsReasoningEffortPolicyDenied(policyErr) {
+				MarkOpsClientBusinessLimited(c, OpsClientBusinessLimitedReasonLocalPolicyDenied)
+				writeChatCompletionsError(c, http.StatusForbidden, "permission_error", policyErr.Error())
+			}
+			return nil, policyErr
+		}
+		if changed {
+			body = cappedBody
+		}
+	}
+
 	if account.Platform == PlatformGrok {
 		if account.IsGrokOAuth() {
 			if eligible, reason := grokChatResponsesBridgeEligibility(body); eligible {

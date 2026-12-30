@@ -218,3 +218,168 @@ func captureResponsesEffortUsage(t *testing.T, model, body, ceiling string, mode
 	require.Len(t, bodies, 1)
 	return bodies[0], <-usageRepo.created
 }
+
+func TestOpenAIChatCompletionsResponsesShapeAliasGPT63PersistentDeny(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{
+			name: "experimental persistent denied on aliased gpt-6.3-astra",
+			body: `{"model":"public","input":[{"role":"user","content":"hello"}],"reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`,
+		},
+		{
+			name: "disabled persistent denied on aliased gpt-6.3-astra",
+			body: `{"model":"public","input":[{"role":"user","content":"hello"}],"reasoning":{"effort":"disabled"}}`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := newAstraProCapturedUpstream(&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"resp_unused","model":"gpt-6.3-astra","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`)),
+			})
+			account := service.Account{
+				ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+				Status: service.StatusActive, Schedulable: true,
+				Credentials: map[string]any{
+					"api_key":       "test-key",
+					"model_mapping": map[string]any{"public": "gpt-6.3-astra"},
+				},
+			}
+			usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
+			cfg := &config.Config{RunMode: config.RunModeSimple}
+			userRepo := &filteredUserRepo{}
+			billing := service.NewBillingCacheService(nil, userRepo, nil, nil, nil, nil, cfg, nil)
+			t.Cleanup(billing.Stop)
+			gateway := service.NewOpenAIGatewayService(
+				&grokCredentialHandlerRepo{accounts: []service.Account{account}},
+				usageRepo, nil, userRepo, nil, nil, nil, cfg, nil, nil,
+				service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
+			)
+			h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
+				service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+			c, rec := newAstraProFailoverContext(t, tc.body)
+			c.Request.URL.Path = "/v1/chat/completions"
+			key, ok := c.MustGet(string(middleware.ContextKeyAPIKey)).(*service.APIKey)
+			require.True(t, ok)
+			key.User.Status = service.StatusActive
+			key.User.Balance = 100
+			key.Group.Status = service.StatusActive
+			key.Group.Hydrated = true
+			key.Group.MaxReasoningEffort = "high"
+			key.Group.MaxReasoningEffortOverLimit = service.ReasoningEffortOverLimitDeny
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, key.Group))
+
+			h.ChatCompletions(c)
+
+			require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+			require.Equal(t, "permission_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+			_, ids, _ := upstream.snapshot()
+			require.Empty(t, ids)
+		})
+	}
+}
+
+func TestOpenAIResponsesAliasPersistentMappingNotPrematurelyDenied(t *testing.T) {
+	body := `{"model":"public","input":"hello","reasoning":{"effort":"high","experimental":{"persistent":{"deadline":"24h"}}}}`
+	mappings := []service.ReasoningEffortMapping{{From: "persistent", To: "low"}}
+
+	t.Run("public mapped to gpt-6.3-astra maps persistent to low and succeeds under deny ceiling", func(t *testing.T) {
+		upstream := newAstraProCapturedUpstream(&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_ok","model":"gpt-6.3-astra","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1}}`)),
+		})
+		account := service.Account{
+			ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"model_mapping": map[string]any{"public": "gpt-6.3-astra"},
+			},
+		}
+		usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
+		cfg := &config.Config{RunMode: config.RunModeSimple}
+		userRepo := &filteredUserRepo{}
+		billing := service.NewBillingCacheService(nil, userRepo, nil, nil, nil, nil, cfg, nil)
+		t.Cleanup(billing.Stop)
+		gateway := service.NewOpenAIGatewayService(
+			&grokCredentialHandlerRepo{accounts: []service.Account{account}},
+			usageRepo, nil, userRepo, nil, nil, nil, cfg, nil, nil,
+			service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
+		)
+		h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
+			service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+		c, rec := newAstraProFailoverContext(t, body)
+		key, ok := c.MustGet(string(middleware.ContextKeyAPIKey)).(*service.APIKey)
+		require.True(t, ok)
+		key.User.Status = service.StatusActive
+		key.User.Balance = 100
+		key.Group.Status = service.StatusActive
+		key.Group.Hydrated = true
+		key.Group.MaxReasoningEffort = "low"
+		key.Group.MaxReasoningEffortOverLimit = service.ReasoningEffortOverLimitDeny
+		key.Group.ReasoningEffortMappings = mappings
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, key.Group))
+
+		h.Responses(c)
+
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		_, _, bodies := upstream.snapshot()
+		require.Len(t, bodies, 1)
+		require.Equal(t, "low", gjson.GetBytes(bodies[0], "reasoning.effort").String())
+		require.False(t, gjson.GetBytes(bodies[0], "reasoning.experimental.persistent").Exists())
+		usage := <-usageRepo.created
+		require.NotNil(t, usage.RequestedReasoningEffort)
+		require.Equal(t, "persistent", *usage.RequestedReasoningEffort)
+		require.NotNil(t, usage.ReasoningEffort)
+		require.Equal(t, "low", *usage.ReasoningEffort)
+	})
+
+	t.Run("public mapped to non-gpt-6.3 still enforces deny ceiling on scalar high effort", func(t *testing.T) {
+		upstream := newAstraProCapturedUpstream(&http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"id":"resp_unused","model":"gpt-6.2-astra","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":1}}`)),
+		})
+		account := service.Account{
+			ID: 1, Platform: service.PlatformOpenAI, Type: service.AccountTypeAPIKey,
+			Status: service.StatusActive, Schedulable: true,
+			Credentials: map[string]any{
+				"api_key":       "test-key",
+				"model_mapping": map[string]any{"public": "gpt-6.2-astra"},
+			},
+		}
+		usageRepo := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 1)}
+		cfg := &config.Config{RunMode: config.RunModeSimple}
+		userRepo := &filteredUserRepo{}
+		billing := service.NewBillingCacheService(nil, userRepo, nil, nil, nil, nil, cfg, nil)
+		t.Cleanup(billing.Stop)
+		gateway := service.NewOpenAIGatewayService(
+			&grokCredentialHandlerRepo{accounts: []service.Account{account}},
+			usageRepo, nil, userRepo, nil, nil, nil, cfg, nil, nil,
+			service.NewBillingService(cfg, nil), nil, billing, upstream, &service.DeferredService{}, nil, nil, nil, nil, nil, nil, nil,
+		)
+		h := NewOpenAIGatewayHandler(gateway, service.NewConcurrencyService(nil), billing,
+			service.NewAPIKeyService(nil, nil, nil, nil, nil, nil, cfg), nil, nil, nil, nil, cfg)
+		c, rec := newAstraProFailoverContext(t, body)
+		key, ok := c.MustGet(string(middleware.ContextKeyAPIKey)).(*service.APIKey)
+		require.True(t, ok)
+		key.User.Status = service.StatusActive
+		key.User.Balance = 100
+		key.Group.Status = service.StatusActive
+		key.Group.Hydrated = true
+		key.Group.MaxReasoningEffort = "low"
+		key.Group.MaxReasoningEffortOverLimit = service.ReasoningEffortOverLimitDeny
+		key.Group.ReasoningEffortMappings = mappings
+		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.Group, key.Group))
+
+		h.Responses(c)
+
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+		require.Equal(t, "permission_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+		_, ids, _ := upstream.snapshot()
+		require.Empty(t, ids)
+	})
+}

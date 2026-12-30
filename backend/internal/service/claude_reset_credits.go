@@ -110,6 +110,10 @@ func (s *ClaudeResetCreditService) account(ctx context.Context, id int64) (*Acco
 	if err != nil {
 		return nil, "", "", err
 	}
+	return s.prepareAccount(ctx, a)
+}
+
+func (s *ClaudeResetCreditService) prepareAccount(ctx context.Context, a *Account) (*Account, string, string, error) {
 	if a == nil || a.Platform != PlatformAnthropic || a.Type != AccountTypeOAuth {
 		return nil, "", "", infraerrors.BadRequest("CLAUDE_RESET_OAUTH_REQUIRED", "Claude OAuth account required")
 	}
@@ -147,7 +151,15 @@ func (s *ClaudeResetCreditService) headers(ctx context.Context, req *http.Reques
 }
 
 func (s *ClaudeResetCreditService) query(ctx context.Context, id int64) (*ClaudeResetCredits, error) {
-	_, token, proxy, err := s.account(ctx, id)
+	a, err := s.accounts.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.queryAccount(ctx, a)
+}
+
+func (s *ClaudeResetCreditService) queryAccount(ctx context.Context, a *Account) (*ClaudeResetCredits, error) {
+	_, token, proxy, err := s.prepareAccount(ctx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -192,12 +204,13 @@ func (s *ClaudeResetCreditService) fetchBlock(ctx context.Context, token, proxy 
 }
 
 func (s *ClaudeResetCreditService) Query(ctx context.Context, id int64) (*ClaudeResetCredits, error) {
-	// 受限密钥在读取令牌和访问上游之前，再按账户范围校验一次。
+	// 受限密钥在读取令牌和访问上游之前，按同一份已加载账户校验范围，避免二次查询的 TOCTOU。
 	if principal := adminaccess.FromContext(ctx); principal != nil {
 		a, err := s.accounts.GetByID(ctx, id)
 		if err != nil || a == nil || a.IsShadow() || !principal.Policy.AllowsAccount("claude.resets.read", scopedAccountResource(a)) {
 			return nil, infraerrors.NotFound("SCOPED_ACCOUNT_NOT_FOUND", "账户不存在")
 		}
+		return s.queryAccount(ctx, a)
 	}
 	return s.query(ctx, id)
 }

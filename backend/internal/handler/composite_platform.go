@@ -159,7 +159,11 @@ func applyOpenAIReasoningEffortPolicyForRequest(c *gin.Context, apiKey *service.
 		return body, false, nil
 	}
 	if c != nil && c.Request != nil && service.IsPendingPersistentReasoningEffort(c.Request.Context()) && (maxEffort != "" || len(mappings) > 0) {
+		// Defer policy evaluation until account model mapping resolves whether the
+		// aliased model targets GPT-6.3 so we neither bypass GPT-6.3 persistent rules
+		// nor prematurely reject a paired scalar effort before mapping.
 		c.Request = c.Request.WithContext(service.WithOpenAIReasoningEffortPolicy(c.Request.Context(), maxEffort, mappings, overLimit))
+		return body, false, nil
 	}
 	return service.ApplyOpenAIReasoningEffortPolicy(body, maxEffort, mappings, overLimit)
 }

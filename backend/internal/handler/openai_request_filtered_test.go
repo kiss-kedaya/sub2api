@@ -658,3 +658,25 @@ func TestResponsesRequestFilteredSelectionBound(t *testing.T) {
 	require.Equal(t, 400, rec.Code)
 	require.LessOrEqual(t, repo.selectorCalls(), 2+maxProfitVetoAttempts)
 }
+
+func TestResponsesRequestFilteredEmitsTerminalErrorAfterHeartbeat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, rec := newRequestFilteredContext(t, `{"model":"gpt-5.1","input":"hello","stream":true}`)
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Status(http.StatusOK)
+	heartbeat := ": keep-alive\n\n"
+	written, err := c.Writer.WriteString(heartbeat)
+	require.NoError(t, err)
+	recordGatewayStreamHeartbeat(c, written)
+
+	h := &OpenAIGatewayHandler{}
+	h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode: http.StatusBadRequest,
+		Reason:     service.OpenAIRequestFilteredReason,
+	}, true)
+
+	body := rec.Body.String()
+	require.Contains(t, body, "event: response.failed")
+	require.Contains(t, body, `"code":"request_filtered"`)
+	require.True(t, service.IsResponseCommitted(c))
+}
