@@ -1925,8 +1925,9 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 		return
 	}
 	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
-	if !isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) &&
-		!(reqMask&OpenAISIWCCapabilityVideoReadClient != 0 && IsOpenAIClientVideoReadServerOnlyError(statusCode, responseBody)) {
+	clientServerOnly := reqMask&OpenAISIWCCapabilityVideoReadClient != 0 &&
+		IsOpenAIClientVideoReadServerOnlyError(statusCode, responseBody)
+	if !isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) && !clientServerOnly {
 		return
 	}
 	detected := inferOpenAISIWCUnsupportedCapabilities(reqMask, responseBody)
