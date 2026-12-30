@@ -2413,11 +2413,13 @@ const effectivePlatformOrder = computed<string[]>(() => {
 })
 
 const effectiveDefaultSmartRouting = computed<boolean>(() => {
-  if (typeof publicSettings.value?.default_smart_routing_enabled === 'boolean') {
-    return publicSettings.value.default_smart_routing_enabled
-  }
+  // Tenant-aware value first so a subsite-attributed user on the main host
+  // receives the subsite default (overlay) instead of the main-site setting.
   if (typeof appStore.effectiveDefaultSmartRoutingEnabled === 'boolean') {
     return appStore.effectiveDefaultSmartRoutingEnabled
+  }
+  if (typeof publicSettings.value?.default_smart_routing_enabled === 'boolean') {
+    return publicSettings.value.default_smart_routing_enabled
   }
   return appStore.publicSettings?.default_smart_routing_enabled === true
 })

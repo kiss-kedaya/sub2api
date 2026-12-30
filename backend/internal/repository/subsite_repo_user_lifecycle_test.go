@@ -207,3 +207,53 @@ func TestSubsiteRepo_EnrichSubsiteUsersSoftDeleteEligibility_BatchAndFailClosed(
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 }
+
+func TestSubsiteUserSoftDeleteCryptoDepositJoinMatchesFamilyAndAddressCase(t *testing.T) {
+	ctx := context.Background()
+	const (
+		evmChecksum = "0xAbCdEf0123456789aBcDeF0123456789AbCdEf01"
+		evmLower    = "0xabcdef0123456789abcdef0123456789abcdef01"
+		solExact    = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+	)
+	require.Contains(t, subsiteUserSoftDeleteBlockersBatchSQL, subsiteUserSoftDeleteCryptoDepositJoinSQL,
+		"batch blockers must use the family-aware join predicate")
+	require.Contains(t, subsiteUserSoftDeleteSingleCheckSQL, subsiteUserSoftDeleteCryptoDepositJoinSQL,
+		"single-check must use the family-aware join predicate")
+
+	cases := []struct {
+		name         string
+		addressChain string
+		address      string
+		depositChain string
+		toAddress    string
+		want         bool
+	}{
+		{"EVM checksummed deposit_addresses matches lowercase ledger", "evm", evmChecksum, "bsc", evmLower, true},
+		{"EVM legacy per-chain row matches concrete chain", "bsc", evmChecksum, "bsc", evmLower, true},
+		{"EVM different address does not match", "evm", evmChecksum, "bsc", evmLower[:len(evmLower)-2] + "02", false},
+		{"Solana exact case matches", "solana", solExact, "solana", solExact, true},
+		{"Solana wrong case does not match", "solana", solExact, "solana", "7xkxtg2cw87d97txjsdpbd5jbkhetqa83tzrujosgasu", false},
+		{"Solana ledger must not match EVM address row", "evm", solExact, "solana", solExact, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := sql.Open("sqlite", ":memory:")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			_, err = db.Exec(`
+				CREATE TABLE deposit_addresses (user_id INTEGER, chain TEXT, address TEXT);
+				CREATE TABLE deposit_transactions (chain TEXT, to_address TEXT);
+			`)
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO deposit_addresses (user_id, chain, address) VALUES (101, ?, ?)`, tc.addressChain, tc.address)
+			require.NoError(t, err)
+			_, err = db.Exec(`INSERT INTO deposit_transactions (chain, to_address) VALUES (?, ?)`, tc.depositChain, tc.toAddress)
+			require.NoError(t, err)
+			var got bool
+			err = db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM deposit_addresses da JOIN deposit_transactions dt ON `+
+				subsiteUserSoftDeleteCryptoDepositJoinSQL+` WHERE da.user_id = 101 LIMIT 1)`).Scan(&got)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

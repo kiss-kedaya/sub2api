@@ -61,18 +61,20 @@ func TestAuthMe_TenantProfileContractHeadersAndInvalidation(t *testing.T) {
 		stubHandlerSubsiteRepo: stubHandlerSubsiteRepo{
 			subsites: map[int64]*service.Subsite{
 				subID: {
-					ID:                        subID,
-					OwnerUserID:               8299,
-					Status:                    service.SubsiteStatusActive,
-					SiteName:                  "Zhenghui Cloud",
-					SiteSubtitle:              "Fast AI Relay",
-					LogoURL:                   "https://cdn.partner.test/logo.png",
-					ContactURL:                "https://t.me/partner_support",
-					FooterText:                "© 2026 Zhenghui",
-					ModelPlazaDescription:     "Subsite plaza notes",
-					RebateMode:                service.SubsiteRebateModeHybrid,
-					InviteRebateEnabled:       &invEnabled,
-					UsageRankingPublicEnabled: true,
+					ID:                         subID,
+					OwnerUserID:                8299,
+					Status:                     service.SubsiteStatusActive,
+					SiteName:                   "Zhenghui Cloud",
+					SiteSubtitle:               "Fast AI Relay",
+					LogoURL:                    "https://cdn.partner.test/logo.png",
+					ContactURL:                 "https://t.me/partner_support",
+					FooterText:                 "© 2026 Zhenghui",
+					ModelPlazaDescription:      "Subsite plaza notes",
+					RebateMode:                 service.SubsiteRebateModeHybrid,
+					InviteRebateEnabled:        &invEnabled,
+					UsageRankingPublicEnabled:  true,
+					APIKeyPlatformOrder:        []string{"openai", "anthropic", "cn", "other"},
+					DefaultSmartRoutingEnabled: true,
 				},
 			},
 		},
@@ -140,6 +142,8 @@ func TestAuthMe_TenantProfileContractHeadersAndInvalidation(t *testing.T) {
 	require.Equal(t, true, tp["usage_user_ranking_enabled"])
 	require.Equal(t, true, tp["tenant_active"])
 	require.Equal(t, "Subsite plaza notes", tp["model_plaza_description"])
+	require.Equal(t, []any{"openai", "anthropic", "cn", "other"}, tp["api_key_platform_order"])
+	require.Equal(t, true, tp["default_smart_routing_enabled"])
 	rev1, ok := tp["profile_revision"].(string)
 	require.True(t, ok && len(rev1) == 16)
 
@@ -202,6 +206,22 @@ func TestAuthMe_TenantProfileContractHeadersAndInvalidation(t *testing.T) {
 	})
 	require.NotEmpty(t, revA)
 	require.NotEqual(t, revA, revB)
+
+	// 5. Display preferences participate in profile_revision so main-host overlay refreshes.
+	revPrefsA := computeCurrentUserTenantProfileRevision(subID, service.SubsiteStatusActive, &CurrentUserTenantProfile{
+		APIKeyPlatformOrder:        []string{"openai", "anthropic"},
+		DefaultSmartRoutingEnabled: true,
+	})
+	revPrefsB := computeCurrentUserTenantProfileRevision(subID, service.SubsiteStatusActive, &CurrentUserTenantProfile{
+		APIKeyPlatformOrder:        []string{"anthropic", "openai"},
+		DefaultSmartRoutingEnabled: true,
+	})
+	revPrefsC := computeCurrentUserTenantProfileRevision(subID, service.SubsiteStatusActive, &CurrentUserTenantProfile{
+		APIKeyPlatformOrder:        []string{"openai", "anthropic"},
+		DefaultSmartRoutingEnabled: false,
+	})
+	require.NotEqual(t, revPrefsA, revPrefsB)
+	require.NotEqual(t, revPrefsA, revPrefsC)
 }
 
 func TestMainHostCompat_PageSubsiteAppWeChatRedeemAndChannelMonitorV2(t *testing.T) {
