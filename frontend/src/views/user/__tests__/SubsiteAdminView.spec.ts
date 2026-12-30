@@ -5004,9 +5004,26 @@ describe('SubsiteAdminView', () => {
     await flushPromises()
     await clickTab(wrapper, 'subsiteAdmin.tabs.users')
 
-    // Item 6: last_login_at shows relative time for logged-in user and neverLoggedIn for null
+    // Item 6: last_login_at shows relative time for logged-in user and neverLoggedIn for null,
+    // and is selectable in both the 390px mobile sort bar and desktop DataTable sort
     expect(wrapper.get('[data-testid="subsite-user-last-login-910001"]').text()).toContain('subsiteAdmin.users.relativeTime')
     expect(wrapper.get('[data-testid="subsite-user-last-login-910004"]').text()).toContain('subsiteAdmin.users.neverLoggedIn')
+    const mobileSortSelect = wrapper.findComponent('[data-testid="mobile-users-sort-select"]')
+    expect(mobileSortSelect.exists()).toBe(true)
+    expect(
+      (mobileSortSelect.props('options') as Array<{ value: string }>).some((opt) => opt.value === 'last_login_at'),
+    ).toBe(true)
+    mobileSortSelect.vm.$emit('update:modelValue', 'last_login_at')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort_by: 'last_login_at', page: 1 }),
+    )
+    const usersTable = wrapper.get('[data-testid="subsite-panel-users"]').findComponent(DataTable)
+    usersTable.vm.$emit('sort', 'last_login_at', 'asc')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort_by: 'last_login_at', sort_order: 'asc', page: 1 }),
+    )
 
     // Item 7: ineligible user delete button is disabled; eligible user opens checklist dialog and deletes
     expect(wrapper.get('[data-testid="soft-delete-user-910001"]').attributes('disabled')).toBeDefined()

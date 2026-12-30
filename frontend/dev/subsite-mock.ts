@@ -696,9 +696,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
     const bonusBalance = roundNum(userBonusBalances.get(u.id) ?? 0)
     const unsettled = roundNum(userUnsettledBalance.get(u.id) ?? 0)
     if (Math.abs(u.balance) > 1e-8) reasons.push('non_zero_balance')
-    if (unsettled > 1e-8) reasons.push('has_frozen_balance')
-    if (bonusBalance > 1e-8) reasons.push('has_bonus_balance')
-    if ((u.total_recharged ?? 0) > 1e-8) reasons.push('has_recharge')
+    if (unsettled > 1e-8) reasons.push('non_zero_frozen_balance')
+    if (bonusBalance > 1e-8) reasons.push('has_bonus_wallet')
+    if ((u.total_recharged ?? 0) > 1e-8) reasons.push('has_recharged')
     if ((u.total_spent ?? 0) > 1e-8 || (u.total_requests ?? 0) > 0) reasons.push('has_usage_logs')
     return reasons
   }
@@ -3389,7 +3389,9 @@ export function createSubsiteMock(now: Date, ownerUser: User, groups: Group[], a
         const target = downstreamUsers[idx]
         const reasons = computeSoftDeleteBlockReasons(target)
         if (reasons.length > 0) {
-          throw new PreviewError(409, '该用户不满足测试号删除条件', 'SUBSITE_USER_NOT_DELETABLE')
+          throw new PreviewError(409, '该用户不满足测试号删除条件', 'SUBSITE_USER_NOT_DELETABLE', {
+            reasons: reasons.join(','),
+          })
         }
         downstreamUsers.splice(idx, 1)
         userApiKeys.delete(targetId)

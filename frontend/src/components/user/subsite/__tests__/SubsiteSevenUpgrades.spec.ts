@@ -250,7 +250,7 @@ describe('Subsite 7-feature modular components', () => {
     expect(wrapper.emitted('saved')).toHaveLength(1)
   })
 
-  it('Item 7: SubsiteDeleteUserDialog verifies checklist, blocks ineligible user, and deletes eligible zombie user', async () => {
+  it('Item 7: SubsiteDeleteUserDialog verifies exact be-core blocker codes, parses comma-joined metadata.reasons, and deletes eligible zombie user', async () => {
     apiMock.softDeleteUser.mockResolvedValue({ id: 910004, deleted: true })
 
     const ineligibleWrapper = mount(SubsiteDeleteUserDialog, {
@@ -261,19 +261,40 @@ describe('Subsite 7-feature modular components', () => {
           email: 'paid@example.test',
           username: 'Paid',
           status: 'active',
-          balance: 10,
-          total_spent: 5,
-          total_recharged: 15,
+          balance: 0,
+          bonus_balance: 0,
+          total_spent: 0,
+          total_recharged: 0,
+          total_requests: 0,
           allowed_groups: null,
           can_soft_delete: false,
-          soft_delete_block_reasons: ['non_zero_balance', 'has_usage_logs'],
+          soft_delete_block_reasons: [
+            'non_zero_frozen_balance',
+            'has_bonus_wallet',
+            'has_recharged',
+            'has_commission_records',
+          ],
           created_at: '2026-12-01T00:00:00Z',
         },
       },
       global: { stubs: commonStubs },
     })
     expect(ineligibleWrapper.get('[data-testid="confirm-soft-delete-user-btn"]').attributes('disabled')).toBeDefined()
+    expect(ineligibleWrapper.get('[data-testid="soft-delete-check-balance"]').html()).toContain('text-error')
+    expect(ineligibleWrapper.get('[data-testid="soft-delete-check-bonus"]').html()).toContain('text-error')
+    expect(ineligibleWrapper.get('[data-testid="soft-delete-check-recharge"]').html()).toContain('text-error')
+    expect(ineligibleWrapper.get('[data-testid="soft-delete-check-usage"]').html()).toContain('text-error')
     ineligibleWrapper.unmount()
+
+    // Comma-joined metadata.reasons from 409 conflict parses cleanly into localized reasons
+    apiMock.softDeleteUser.mockRejectedValueOnce({
+      response: {
+        data: {
+          code: 'SUBSITE_USER_NOT_DELETABLE',
+          metadata: { reasons: 'non_zero_frozen_balance, has_commission_records' },
+        },
+      },
+    })
 
     const eligibleWrapper = mount(SubsiteDeleteUserDialog, {
       props: {
@@ -299,7 +320,16 @@ describe('Subsite 7-feature modular components', () => {
     expect(eligibleWrapper.get('[data-testid="confirm-soft-delete-user-btn"]').attributes('disabled')).toBeUndefined()
     await eligibleWrapper.get('[data-testid="confirm-soft-delete-user-btn"]').trigger('click')
     await flushPromises()
+    expect(eligibleWrapper.get('[data-testid="soft-delete-error-alert"]').text()).toContain(
+      'subsiteAdmin.users.softDelete.reasons.non_zero_frozen_balance',
+    )
+    expect(eligibleWrapper.get('[data-testid="soft-delete-error-alert"]').text()).toContain(
+      'subsiteAdmin.users.softDelete.reasons.has_commission_records',
+    )
 
+    // Retry succeeds cleanly
+    await eligibleWrapper.get('[data-testid="confirm-soft-delete-user-btn"]').trigger('click')
+    await flushPromises()
     expect(apiMock.softDeleteUser).toHaveBeenCalledWith(910004)
     expect(eligibleWrapper.emitted('deleted')).toEqual([[910004]])
   })

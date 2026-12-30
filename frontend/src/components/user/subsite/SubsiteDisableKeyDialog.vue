@@ -88,7 +88,7 @@ const reason = ref('')
 const reasonCharCount = computed(() => Array.from(reason.value.trim()).length)
 
 watch(
-  () => [props.show, props.apiKey?.id ?? null],
+  [() => props.show, () => props.apiKey?.id ?? null],
   ([open]) => {
     if (open) {
       reason.value = ''

@@ -129,7 +129,7 @@ const submitting = ref(false)
 const errorMessage = ref('')
 
 watch(
-  () => [props.show, props.user?.id ?? null],
+  [() => props.show, () => props.user?.id ?? null],
   ([open]) => {
     if (open) {
       errorMessage.value = ''
@@ -141,22 +141,41 @@ const checklistItems = computed(() => {
   const u = props.user
   if (!u) return []
   const reasons = new Set(u.soft_delete_block_reasons ?? [])
-  const zeroBalance = Number(u.balance ?? 0) === 0 && !reasons.has('non_zero_balance') && !reasons.has('has_frozen_balance')
-  const zeroBonus = Number(u.bonus_balance ?? 0) === 0 && !reasons.has('has_bonus_balance') && !reasons.has('has_bonus_ledger')
+  const unavailable = reasons.has('eligibility_check_unavailable')
+  const zeroBalance =
+    !unavailable &&
+    Number(u.balance ?? 0) === 0 &&
+    !reasons.has('non_zero_balance') &&
+    !reasons.has('non_zero_frozen_balance') &&
+    !reasons.has('has_debt') &&
+    !reasons.has('has_pending_settlement')
+  const zeroBonus =
+    !unavailable &&
+    Number(u.bonus_balance ?? 0) === 0 &&
+    !reasons.has('has_bonus_wallet') &&
+    !reasons.has('has_bonus_ledger')
   const zeroRecharge =
+    !unavailable &&
     Number(u.total_recharged ?? 0) === 0 &&
-    !reasons.has('has_recharge') &&
+    !reasons.has('has_recharged') &&
     !reasons.has('has_payment_orders') &&
+    !reasons.has('has_crypto_deposits') &&
     !reasons.has('has_redeem_codes')
   const zeroUsage =
+    !unavailable &&
     Number(u.total_spent ?? 0) === 0 &&
     Number(u.total_requests ?? 0) === 0 &&
     !reasons.has('has_usage_logs') &&
     !reasons.has('has_subscriptions') &&
     !reasons.has('has_teams') &&
-    !reasons.has('has_commissions') &&
+    !reasons.has('has_commission_records') &&
+    !reasons.has('has_clawback_records') &&
+    !reasons.has('has_affiliate_records') &&
     !reasons.has('has_withdrawals') &&
-    !reasons.has('has_invoices')
+    !reasons.has('has_invoices') &&
+    !reasons.has('owns_subsite') &&
+    !reasons.has('subsite_owner') &&
+    !reasons.has('non_user_role')
   return [
     { key: 'balance', ok: zeroBalance, label: t('subsiteAdmin.users.softDelete.checkBalance') },
     { key: 'bonus', ok: zeroBonus, label: t('subsiteAdmin.users.softDelete.checkBonus') },
@@ -168,6 +187,21 @@ const checklistItems = computed(() => {
 const allChecksPassed = computed(
   () => Boolean(props.user?.can_soft_delete) && checklistItems.value.every((item) => item.ok),
 )
+
+function parseBlockReasons(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter(Boolean)
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean)
+  }
+  return []
+}
 
 function handleClose() {
   if (submitting.value) return
@@ -189,20 +223,23 @@ async function handleConfirm() {
     const errObj = error as {
       response?: {
         data?: {
-          details?: { reasons?: string[] }
-          metadata?: { reasons?: string[] }
+          details?: { reasons?: string[] | string }
+          metadata?: { reasons?: string[] | string }
           code?: string
         }
       }
-      details?: { reasons?: string[] }
-      metadata?: { reasons?: string[] }
+      details?: { reasons?: string[] | string }
+      metadata?: { reasons?: string[] | string }
     }
-    const reasons =
-      errObj?.response?.data?.details?.reasons ??
-      errObj?.response?.data?.metadata?.reasons ??
-      errObj?.details?.reasons ??
-      errObj?.metadata?.reasons
-    if (Array.isArray(reasons) && reasons.length > 0) {
+    const reasons = [
+      errObj?.response?.data?.details?.reasons,
+      errObj?.response?.data?.metadata?.reasons,
+      errObj?.details?.reasons,
+      errObj?.metadata?.reasons,
+    ]
+      .map(parseBlockReasons)
+      .find((list) => list.length > 0)
+    if (reasons && reasons.length > 0) {
       errorMessage.value = formatSubsiteSoftDeleteBlockReasons(reasons, t, te)
     } else {
       errorMessage.value = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
