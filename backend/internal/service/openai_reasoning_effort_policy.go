@@ -859,8 +859,7 @@ func ApplyOpenAIReasoningEffortPolicyForModelFromContext(ctx context.Context, bo
 	if gjson.Get(view, "input").Exists() && !gjson.Get(view, "messages").Exists() {
 		protocol = reasoningEffortProtocolOpenAIResponses
 	}
-	requestModel := strings.TrimSpace(gjson.Get(view, "model").String())
-	return applyReasoningEffortPolicyWithProtocolAndModels(body, policy.maxEffort, policy.mappings, policy.overLimit, protocol, requestModel, effectiveModel)
+	return applyReasoningEffortPolicyWithProtocolAndModel(body, policy.maxEffort, policy.mappings, policy.overLimit, protocol, effectiveModel)
 }
 
 // ApplyAnthropicReasoningEffortPolicyFromContext applies a policy previously

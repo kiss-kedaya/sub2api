@@ -260,3 +260,55 @@ func TestPassthroughLifecycle_GPT63PersistentFollowUpOmittingModelDenied(t *test
 	default:
 	}
 }
+
+func TestPassthroughLifecycle_FirstFramePolicyBeforeLegacyConversionValidation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	controlCtx, cancelControl := context.WithCancelCause(context.Background())
+	defer cancelControl(context.Canceled)
+
+	account := passthroughLifecycleAccount()
+	account.Type = AccountTypeOAuth
+	account.Credentials = map[string]any{"access_token": "test-token"}
+	account.Extra["openai_passthrough"] = true
+	account.Extra["openai_oauth_responses_websockets_v2_mode"] = OpenAIWSIngressModePassthrough
+
+	upstream := newStagedPassthroughConn()
+	upstream.Send(`{"type":"response.completed","response":{"id":"resp_legacy_pt","model":"gpt-6.1-sol","usage":{"input_tokens":1,"output_tokens":1}}}`)
+	cfg := passthroughLifecycleConfig()
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	server, serverErr := startPassthroughLifecycleServerWithHooks(
+		t,
+		controlCtx,
+		newPassthroughLifecycleService(cfg, upstream),
+		account,
+		func(c *gin.Context) *OpenAIWSIngressHooks {
+			return &OpenAIWSIngressHooks{
+				ReasoningEffortMappings: []ReasoningEffortMapping{{From: "minimal", To: "low"}},
+			}
+		},
+	)
+	defer server.Close()
+
+	clientConn := dialPassthroughLifecycleClientWithPayload(t, server,
+		`{"type":"response.create","model":"gpt-6.1-sol","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"minimal","stream":false}`)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	var forwarded []byte
+	select {
+	case forwarded = <-upstream.writes:
+	case err := <-serverErr:
+		t.Fatalf("passthrough failed before upstream write: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("passthrough request was not forwarded upstream")
+	}
+	require.Equal(t, "low", gjson.GetBytes(forwarded, "reasoning.effort").String())
+	event, err := readPassthroughLifecycleFrame(t, clientConn, 3*time.Second)
+	require.NoError(t, err)
+	require.Equal(t, "response.completed", gjson.GetBytes(event, "type").String())
+	require.NoError(t, clientConn.Close(coderws.StatusNormalClosure, "done"))
+	select {
+	case <-serverErr:
+	case <-time.After(3 * time.Second):
+		t.Fatal("passthrough legacy conversion policy test did not exit")
+	}
+}

@@ -949,6 +949,13 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	if capturedSessionModel != "" && capturedSessionModel != strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String()) {
 		firstClientMessage = s.ReplaceModelInBody(firstClientMessage, capturedSessionModel)
 	}
+	// Apply the reasoning effort policy after MapRequestModel resolves the
+	// effective upstream model so aliases cannot bypass GPT-6.3 persistent rules.
+	if next, policyErr := applyOpenAIWSReasoningEffortPolicyForModels(firstClientMessage, hooks, initialRequestModel, strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String())); policyErr != nil {
+		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
+	} else {
+		firstClientMessage = next
+	}
 	firstMessageResponsesLite := isOpenAIResponsesLiteWebSocketPayload(nil, firstClientMessage)
 	if normalized, compatibilityChanged, normalizeErr := normalizeOpenAIResponsesWebSocketCompatibilityBody(firstClientMessage, account, firstMessageResponsesLite); normalizeErr != nil {
 		return fmt.Errorf("normalize first websocket response.create: %w", normalizeErr)
@@ -981,13 +988,6 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 	if accountScoped {
 		firstClientMessage = accountScopedFirst
-	}
-	// Apply the reasoning effort policy after MapRequestModel resolves the
-	// effective upstream model so aliases cannot bypass GPT-6.3 persistent rules.
-	if next, policyErr := applyOpenAIWSReasoningEffortPolicyForModels(firstClientMessage, hooks, initialRequestModel, strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String())); policyErr != nil {
-		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
-	} else {
-		firstClientMessage = next
 	}
 	// Client→upstream filtering and relay callbacks run in separate goroutines.
 	// Keep the session model synchronized when a client sends session.update,
