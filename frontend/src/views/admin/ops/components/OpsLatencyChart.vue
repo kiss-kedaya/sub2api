@@ -59,11 +59,13 @@ const options = computed(() => {
     },
     scales: {
       x: {
+        border: { display: false },
         grid: { display: false },
-        ticks: { color: c.text, font: { size: 10 } }
+        ticks: { color: c.text, maxRotation: 0, minRotation: 0, font: { size: 10 } }
       },
       y: {
         beginAtZero: true,
+        border: { display: false },
         grid: { color: c.grid, borderDash: [4, 4] },
         ticks: { color: c.text, font: { size: 10 } }
       }

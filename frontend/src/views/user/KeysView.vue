@@ -570,19 +570,13 @@
                       {{ isTeamScope && usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
                     </div>
                   </div>
-                  <div v-if="row.quota > 0" class="col-span-2">
-                    <div class="flex items-center justify-between text-[11px]">
-                      <span class="text-dimmed">{{ t('keys.quota') }}</span>
-                      <span :class="[
-                        'font-mono font-medium tabular-nums',
-                        row.quota_used >= row.quota ? 'text-error' :
-                        row.quota_used >= row.quota * 0.8 ? 'text-warning' :
-                        'text-highlighted'
-                      ]">
-                        ${{ row.quota_used?.toFixed(2) || '0.00' }} / ${{ row.quota?.toFixed(2) }}
-                      </span>
-                    </div>
-                    <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-accented">
+                  <div
+                    v-if="row.quota > 0"
+                    class="col-span-2 flex items-center gap-2 text-[11px]"
+                    :title="quotaTooltipText(row)"
+                    data-test="key-quota-inline-mobile"
+                  >
+                    <div class="h-1.5 min-w-12 flex-1 overflow-hidden rounded-full bg-accented">
                       <div
                         :class="[
                           'h-full w-full origin-left rounded-full',
@@ -590,9 +584,17 @@
                           row.quota_used >= row.quota * 0.8 ? 'bg-warning' :
                           'bg-primary'
                         ]"
-                        :style="{ transform: `scaleX(${Math.min(Math.max(row.quota_used / row.quota, 0), 1)})` }"
+                        :style="{ transform: `scaleX(${Math.min(Math.max((row.quota_used || 0) / row.quota, 0), 1)})` }"
                       />
                     </div>
+                    <span :class="[
+                      'shrink-0 whitespace-nowrap font-mono font-medium tabular-nums',
+                      row.quota_used >= row.quota ? 'text-error' :
+                      row.quota_used >= row.quota * 0.8 ? 'text-warning' :
+                      'text-muted'
+                    ]">
+                      {{ (row.quota_used ?? 0).toFixed(2) }} / {{ row.quota.toFixed(2) }} $
+                    </span>
                   </div>
                 </template>
 
@@ -724,9 +726,9 @@
                  撑宽列、撑高行。本标签页创建/轮换过的完整明文仍可通过右侧复制按钮
                  或右下角「再复制一次」浮条取用（见 copyRowKey / EphemeralKeyBanner）。
                  掩码等宽、单行截断，列宽/行高因此与其它行保持一致。 -->
-            <div class="flex max-w-[12.5rem] items-center gap-1.5" data-test="key-cell-content">
+            <div class="flex max-w-[12.5rem] items-center gap-1" data-test="key-cell-content">
               <code
-                class="key-mask min-w-0 truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring ring-inset ring-default"
+                class="key-mask min-w-0 max-w-[8.25rem] truncate rounded-md bg-elevated px-1.5 py-0.5 font-mono text-xs text-default ring ring-inset ring-default 2xl:max-w-[10.5rem]"
                 :title="keyCellHint(row)"
                 data-test="key-value"
               >{{ keyDisplayValue(row) }}</code>
@@ -739,7 +741,7 @@
                 :icon="copiedKeyId === row.id ? 'i-kubai-check' : 'i-kubai-copy'"
                 :aria-label="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
                 :title="copiedKeyId === row.id ? t('common.copied') : t('keys.copyKey')"
-                class="size-8 shrink-0 justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+                class="size-7 shrink-0 justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                 data-test="key-copy"
                 @click.stop="copyRowKey(row)"
               />
@@ -747,16 +749,18 @@
           </template>
 
           <template #cell-name="{ value, row }">
-            <div class="flex min-w-0 max-w-[clamp(8.5rem,10vw,13.75rem)] flex-col gap-1">
+            <div class="flex min-w-0 max-w-[clamp(6rem,8.5vw,12rem)] flex-col gap-1">
               <div class="flex min-w-0 items-center gap-1.5">
                 <span class="truncate font-medium text-highlighted" :title="value">{{ value }}</span>
-                <Icon
+                <span
                   v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
-                  name="shield"
-                  size="sm"
-                  class="text-primary"
-                  :title="t('keys.ipRestrictionEnabled')"
-                />
+                  class="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-primary ring-1 ring-inset ring-primary/20"
+                  :title="getKeyRowMeta(row).overviewIP.text"
+                  data-test="key-ip-restricted-badge"
+                >
+                  <Icon name="shield" size="xs" class="size-3" />
+                  <span>IP</span>
+                </span>
               </div>
               <!-- 待整改：充值/兑换门禁与列表共用同一判定，角标在整改成功后立即消失。 -->
               <div v-if="row.needs_rotation" class="flex flex-wrap items-center gap-1.5">
@@ -767,7 +771,7 @@
                   <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" aria-hidden="true" />
                   {{ t('keys.rotationBadge') }}
                 </span>
-                <span v-if="rotationReasonText(row)" class="text-[11px] text-amber-700 dark:text-amber-300" data-test="key-needs-rotation-reason">
+                <span v-if="rotationReasonText(row)" class="min-w-0 whitespace-normal break-words text-[11px] leading-snug text-amber-700 dark:text-amber-300" data-test="key-needs-rotation-reason">
                   {{ rotationReasonText(row) }}
                 </span>
                 <button
@@ -799,10 +803,13 @@
               </div>
               <!-- Gateway risk control disabled this key: state the reason and offer the
                    one-click rotation that restores it. -->
-              <div v-if="row.risk_disabled" class="flex flex-wrap items-center gap-1.5">
-                <span class="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                  <UIcon name="i-kubai-shield-alert" class="size-3.5 shrink-0" />
-                  {{ t('keys.riskWarning') }}
+              <div v-if="row.risk_disabled" class="flex min-w-0 flex-wrap items-start gap-1.5">
+                <span
+                  class="flex min-w-0 items-start gap-1 text-[11px] leading-snug font-medium text-amber-600 dark:text-amber-400"
+                  data-test="key-risk-warning"
+                >
+                  <UIcon name="i-kubai-shield-alert" class="mt-0.5 size-3.5 shrink-0" />
+                  <span class="min-w-0 whitespace-normal break-words">{{ t('keys.riskWarning') }}</span>
                 </span>
                 <button
                   v-if="!isTeamScope"
@@ -839,9 +846,10 @@
           <template #cell-group="{ row }">
             <!-- The cell is the click target; the real <button> inside is the keyboard stop. The rate hints sit
                  beside the rate and are separate controls, so they cannot live inside that button. -->
-            <div v-if="isTeamScope" data-group-cell class="flex w-fit max-w-full items-center gap-2">
+            <div v-if="isTeamScope" data-group-cell class="flex w-fit max-w-[9.5rem] items-center gap-1 xl:max-w-[11rem] 2xl:max-w-[16rem]">
               <GroupBadge
                 v-if="getKeyRowMeta(row).primaryGroup"
+                class="max-w-full"
                 :name="getKeyRowMeta(row).primaryGroup!.name"
                 :platform="getKeyRowMeta(row).primaryGroup!.platform"
                 :subscription-type="getKeyRowMeta(row).primaryGroup!.subscription_type"
@@ -855,7 +863,7 @@
                 :data-group-id="getKeyRowMeta(row).primaryGroupId"
               />
               <UBadge v-else-if="getKeyRowMeta(row).primaryGroupId != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="getKeyRowMeta(row).primaryGroupId">#{{ getKeyRowMeta(row).primaryGroupId }}</UBadge>
-              <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
+              <span v-else class="text-xs text-dimmed">{{ t('keys.noGroup') }}</span>
               <UBadge
                 v-if="getKeyRowMeta(row).isBonusOnly"
                 color="success"
@@ -874,16 +882,17 @@
               v-else
               :ref="(el) => setGroupButtonRef(row.id, el)"
               data-group-cell
-              class="group/dropdown relative -mx-2 -my-1 flex w-fit max-w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1 transition-colors duration-200 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
+              class="group/dropdown relative -mx-1.5 -my-1 flex w-fit max-w-[9.5rem] cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 transition-colors duration-200 xl:max-w-[11rem] 2xl:max-w-[16rem] [@media(hover:hover)_and_(pointer:fine)]:hover:bg-elevated"
               @click="onGroupCellClick($event, row)"
             >
               <button
                 type="button"
-                class="flex items-center gap-2 text-left"
+                class="flex min-w-0 items-center gap-1.5 text-left"
                 :title="getKeyRowMeta(row).isSmartRouting ? t('keys.smartRoutingChangeInEditor') : t('keys.clickToChangeGroup')"
               >
                 <GroupBadge
                   v-if="getKeyRowMeta(row).primaryGroup"
+                  class="max-w-full"
                   :name="getKeyRowMeta(row).primaryGroup!.name"
                   :platform="getKeyRowMeta(row).primaryGroup!.platform"
                   :subscription-type="getKeyRowMeta(row).primaryGroup!.subscription_type"
@@ -897,7 +906,7 @@
                   :data-group-id="getKeyRowMeta(row).primaryGroupId"
                 />
                 <UBadge v-else-if="getKeyRowMeta(row).primaryGroupId != null" color="neutral" variant="subtle" size="sm" data-test="key-bound-group" :data-group-id="getKeyRowMeta(row).primaryGroupId">#{{ getKeyRowMeta(row).primaryGroupId }}</UBadge>
-                <span v-else class="text-sm text-dimmed">{{ t('keys.noGroup') }}</span>
+                <span v-else class="text-xs text-dimmed">{{ t('keys.noGroup') }}</span>
               </button>
               <GroupRateSignals
                 :signals="getKeyRowMeta(row).primaryGroupSignals"
@@ -917,7 +926,7 @@
                 {{ t('keys.smartRoutingMore', { count: getKeyRowMeta(row).smartRoutingExtraCount }) }}
               </UBadge>
               <svg
-                class="h-3.5 w-3.5 text-dimmed opacity-60 transition-opacity [@media(hover:hover)_and_(pointer:fine)]:group-hover/dropdown:opacity-100"
+                class="h-3.5 w-3.5 shrink-0 text-dimmed opacity-60 transition-opacity [@media(hover:hover)_and_(pointer:fine)]:group-hover/dropdown:opacity-100"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -951,62 +960,106 @@
           </template>
 
           <template #cell-usage="{ row }">
-            <div class="text-sm">
-              <div class="flex items-center gap-1.5">
-                <span class="text-muted">{{ t('keys.today') }}:</span>
-                <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-today">
-                  {{
-                    isTeamScope && usageStats[row.id] === undefined
-                      ? '—'
-                      : `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}`
-                  }}
-                </span>
-              </div>
-              <div class="mt-0.5 flex items-center gap-1.5">
-                <span class="text-muted">{{ t('keys.total') }}:</span>
-                <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-total">
-                  {{
-                    isTeamScope && usageStats[row.id] === undefined
-                      ? '—'
-                      : `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}`
-                  }}
-                </span>
-              </div>
-              <!-- Quota progress (if quota is set) -->
-              <div v-if="row.quota > 0" class="mt-1.5">
-                <div class="flex items-center gap-1.5 whitespace-nowrap">
-                  <span class="text-muted">{{ t('keys.quota') }}:</span>
-                  <span :class="[
-                    'font-medium tabular-nums',
-                    row.quota_used >= row.quota ? 'text-error' :
-                    row.quota_used >= row.quota * 0.8 ? 'text-warning' :
-                    'text-highlighted'
-                  ]">
-                    ${{ row.quota_used?.toFixed(2) || '0.00' }} / ${{ row.quota?.toFixed(2) }}
-                  </span>
-                </div>
-                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-accented">
-                  <div
-                    :class="[
-                      'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
-                      row.quota_used >= row.quota ? 'bg-error' :
-                      row.quota_used >= row.quota * 0.8 ? 'bg-warning' :
-                      'bg-primary'
-                    ]"
-                    :style="{ transform: `scaleX(${Math.min(Math.max(row.quota_used / row.quota, 0), 1)})` }"
-                  />
-                </div>
-              </div>
+            <div class="flex flex-col gap-1 text-xs">
+              <!-- Spend display itself is the clickable trigger for Usage Details (zero extra button row).
+                   Stacks cleanly in 2 tight lines below 2xl so 1440px fits with zero horizontal scroll,
+                   and unfolds to a single airy row on 1920px+ wide monitors. -->
               <button
                 v-if="!isTeamScope"
                 type="button"
-                class="mt-1.5 inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-medium text-primary transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/10"
+                class="group/usage -mx-1.5 inline-flex w-fit max-w-full flex-col items-start gap-0.5 rounded-md px-1.5 py-0.5 text-left leading-[16px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary 2xl:flex-row 2xl:items-center 2xl:gap-1 [@media(hover:hover)_and_(pointer:fine)]:hover:bg-primary/8"
+                :title="usageDetailTooltip(row)"
+                :aria-label="`${t('keys.usageDialog.open')}: ${t('keys.today')} $${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)} / ${t('keys.total')} $${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}`"
                 data-test="key-usage-details"
                 @click="openUsageDialog(row)"
               >
-                <UIcon name="i-kubai-chart-bar" class="size-3.5" />
-                {{ t('keys.usageDialog.open') }}
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.today') }}</span>
+                  <span
+                    class="font-medium tabular-nums text-highlighted transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline-offset-2"
+                    data-test="key-usage-today"
+                  >
+                    {{ `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
+                  <UIcon
+                    name="i-kubai-chart-bar"
+                    class="size-3 shrink-0 text-dimmed opacity-65 transition-[color,opacity] 2xl:hidden [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:opacity-100"
+                    aria-hidden="true"
+                  />
+                </span>
+                <span class="hidden text-dimmed 2xl:inline">/</span>
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.total') }}</span>
+                  <span
+                    class="font-medium tabular-nums text-highlighted transition-colors [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:underline-offset-2"
+                    data-test="key-usage-total"
+                  >
+                    {{ `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
+                </span>
+                <UIcon
+                  name="i-kubai-chart-bar"
+                  class="ml-0.5 hidden size-3 shrink-0 text-dimmed opacity-65 transition-[color,opacity] 2xl:inline-block [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:text-primary [@media(hover:hover)_and_(pointer:fine)]:group-hover/usage:opacity-100"
+                  aria-hidden="true"
+                />
               </button>
+              <div v-else class="flex flex-col gap-0.5 leading-[16px] 2xl:flex-row 2xl:items-center 2xl:gap-1">
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.today') }}</span>
+                  <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-today">
+                    {{ usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.today_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
+                </span>
+                <span class="hidden text-dimmed 2xl:inline">/</span>
+                <span class="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span class="text-muted">{{ t('keys.total') }}</span>
+                  <span class="font-medium tabular-nums text-highlighted" data-test="key-usage-total">
+                    {{ usageStats[row.id] === undefined ? '—' : `$${(usageStats[row.id]?.total_actual_cost ?? 0).toFixed(4)}` }}
+                  </span>
+                </span>
+              </div>
+
+              <!-- Compact single-line quota bar + trailing amount; full label on HelpTooltip popover only (no native title double-tooltip). -->
+              <HelpTooltip
+                v-if="row.quota > 0"
+                trigger="hover"
+                side="top"
+                width-class="w-max max-w-64"
+                :open-delay="120"
+                :close-delay="100"
+                :content="quotaTooltipText(row)"
+                class="!ml-0 block"
+              >
+                <template #trigger>
+                  <div
+                    class="inline-flex w-full max-w-[9.5rem] items-center gap-1.5 text-[11px] leading-4 2xl:max-w-[13rem] 2xl:gap-2"
+                    :aria-label="quotaTooltipText(row)"
+                    data-test="key-quota-inline"
+                  >
+                    <div class="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-accented 2xl:min-w-12">
+                      <div
+                        :class="[
+                          'h-full w-full origin-left rounded-full transition-[transform,background-color] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)] motion-reduce:transition-none',
+                          row.quota_used >= row.quota ? 'bg-error' :
+                          row.quota_used >= row.quota * 0.8 ? 'bg-warning' :
+                          'bg-primary'
+                        ]"
+                        :style="{ transform: `scaleX(${Math.min(Math.max((row.quota_used || 0) / row.quota, 0), 1)})` }"
+                      />
+                    </div>
+                    <span
+                      :class="[
+                        'shrink-0 whitespace-nowrap font-medium tabular-nums',
+                        row.quota_used >= row.quota ? 'text-error' :
+                        row.quota_used >= row.quota * 0.8 ? 'text-warning' :
+                        'text-muted'
+                      ]"
+                    >
+                      {{ (row.quota_used ?? 0).toFixed(2) }} / {{ row.quota.toFixed(2) }} $
+                    </span>
+                  </div>
+                </template>
+              </HelpTooltip>
             </div>
           </template>
 
@@ -1080,13 +1133,23 @@
           </template>
 
           <template #cell-expires_at="{ row, value }">
-            <span v-if="value" :class="[
-              'whitespace-nowrap text-sm tabular-nums',
-              (row ? getKeyRowMeta(row).isExpired : Date.parse(value) < now.getTime()) ? 'text-error' : 'text-muted'
-            ]">
-              {{ row ? getKeyRowMeta(row).expiresAtFormatted : formatDateTime(value) }}
-            </span>
-            <span v-else class="whitespace-nowrap text-sm text-dimmed">{{ t('keys.noExpiration') }}</span>
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :class="(row ? getKeyRowMeta(row).isExpired : Date.parse(value) < now.getTime()) ? 'text-error' : 'text-muted'"
+              :title="row ? getKeyRowMeta(row).expiresAtFormatted : formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs font-medium">
+                {{ splitFormattedDateTime(row ? getKeyRowMeta(row).expiresAtFormatted : formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(row ? getKeyRowMeta(row).expiresAtFormatted : formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px] opacity-75"
+              >
+                {{ splitFormattedDateTime(row ? getKeyRowMeta(row).expiresAtFormatted : formatDateTime(value)).time }}
+              </span>
+            </div>
+            <span v-else class="whitespace-nowrap text-xs text-dimmed">{{ t('keys.noExpiration') }}</span>
           </template>
 
           <template #cell-status="{ value }">
@@ -1102,21 +1165,46 @@
           </template>
 
           <template #cell-last_used_at="{ row, value }">
-            <span v-if="value" class="whitespace-nowrap text-sm tabular-nums text-muted">
-              {{ row ? getKeyRowMeta(row).lastUsedAtFormatted : formatDateTime(value) }}
-            </span>
-            <span v-else class="text-sm text-dimmed">-</span>
+            <div
+              v-if="value"
+              class="flex flex-col leading-tight tabular-nums"
+              :title="row ? getKeyRowMeta(row).lastUsedAtFormatted : formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs text-default">
+                {{ splitFormattedDateTime(row ? getKeyRowMeta(row).lastUsedAtFormatted : formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(row ? getKeyRowMeta(row).lastUsedAtFormatted : formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px] text-dimmed"
+              >
+                {{ splitFormattedDateTime(row ? getKeyRowMeta(row).lastUsedAtFormatted : formatDateTime(value)).time }}
+              </span>
+            </div>
+            <span v-else class="text-xs text-dimmed">-</span>
           </template>
 
           <template #cell-last_used_ip="{ value }">
-            <span v-if="value" class="font-mono text-sm tabular-nums text-muted md:whitespace-nowrap">
+            <span v-if="value" class="font-mono text-xs tabular-nums text-muted md:whitespace-nowrap">
               {{ value }}
             </span>
-            <span v-else class="text-sm text-dimmed">-</span>
+            <span v-else class="text-xs text-dimmed">-</span>
           </template>
 
           <template #cell-created_at="{ row, value }">
-            <span class="whitespace-nowrap text-sm tabular-nums text-muted">{{ row ? getKeyRowMeta(row).createdAtFormatted : formatDateTime(value) }}</span>
+            <div
+              class="flex flex-col leading-tight tabular-nums"
+              :title="row ? getKeyRowMeta(row).createdAtFormatted : formatDateTime(value)"
+            >
+              <span class="whitespace-nowrap text-xs text-default">
+                {{ splitFormattedDateTime(row ? getKeyRowMeta(row).createdAtFormatted : formatDateTime(value)).date }}
+              </span>
+              <span
+                v-if="splitFormattedDateTime(row ? getKeyRowMeta(row).createdAtFormatted : formatDateTime(value)).time"
+                class="whitespace-nowrap text-[11px] text-dimmed"
+              >
+                {{ splitFormattedDateTime(row ? getKeyRowMeta(row).createdAtFormatted : formatDateTime(value)).time }}
+              </span>
+            </div>
           </template>
 
           <template #cell-actions="{ row }">
@@ -1558,6 +1646,7 @@ const idleKeysModalsPrewarm = useIdleModalPrewarm([
   ccsImportModal,
 ])
 	import GroupBadge from '@/components/common/GroupBadge.vue'
+	import HelpTooltip from '@/components/common/HelpTooltip.vue'
 	import { loadGroupStatusClasses } from '@/features/channel-monitor-v2/groupStatusDot'
 	import GroupRateSignals from '@/components/common/GroupRateSignals.vue'
 	import { needsKeyVerification } from '@/utils/apiKeyVerification'
@@ -1643,13 +1732,14 @@ const allColumns = computed<Column[]>(() => [
 const ALWAYS_VISIBLE_COLUMNS = new Set(['name', 'actions'])
 // Keep common actions in reach on wide screens without covering tablet columns.
 const pinKeyActions = useMediaQuery('(min-width: 1280px)')
-const DEFAULT_HIDDEN_COLUMNS = ['id', 'rate_limit', 'last_used_at', 'last_used_ip']
+const DEFAULT_HIDDEN_COLUMNS = ['id', 'overview', 'rate_limit', 'last_used_at', 'last_used_ip']
 const HIDDEN_COLUMNS_KEY = 'api-key-hidden-columns'
 const COLUMN_SETTINGS_VERSION_KEY = 'api-key-column-settings-version'
-const COLUMN_SETTINGS_VERSION = 3
+const COLUMN_SETTINGS_VERSION = 4
 const VERSION_NEW_HIDDEN_COLUMNS: Record<number, string[]> = {
   2: ['last_used_ip'],
-  3: ['id']
+  3: ['id'],
+  4: ['overview']
 }
 
 const toggleableColumns = computed(() =>
@@ -4109,6 +4199,33 @@ const closeCcsImportModal = () => {
   pendingCcsRow.value = null
 }
 
+function splitFormattedDateTime(formatted: string): { date: string; time: string } {
+  const trimmed = (formatted || '').trim()
+  if (!trimmed) return { date: '-', time: '' }
+  const spaceIdx = trimmed.indexOf(' ')
+  if (spaceIdx === -1) return { date: trimmed, time: '' }
+  return {
+    date: trimmed.slice(0, spaceIdx),
+    time: trimmed.slice(spaceIdx + 1).trim(),
+  }
+}
+
+function usageDetailTooltip(row: ApiKey): string {
+  const ov = getKeyRowMeta(row).overview
+  const base = t('keys.usageDialog.open')
+  if (ov.requests_24h > 0 || ov.cost_24h > 0) {
+    return `${base} · ${t('keys.overview.calls24h')}: ${ov.requests_24h.toLocaleString()} / $${ov.cost_24h.toFixed(4)}`
+  }
+  return base
+}
+
+function quotaTooltipText(row: ApiKey): string {
+  const used = Number(row.quota_used ?? 0)
+  const limit = Number(row.quota ?? 0)
+  const pct = limit > 0 ? Math.min(999, (used / limit) * 100).toFixed(1) : '0.0'
+  return `${t('keys.quota')}: $${used.toFixed(2)} / $${limit.toFixed(2)} (${pct}%)`
+}
+
 function formatResetTime(resetAt: string | null): string {
   if (!resetAt) return ''
   const diff = new Date(resetAt).getTime() - now.value.getTime()
@@ -4298,8 +4415,47 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+/* Compact, zero-overflow desktop table density for /keys so 1440px & 1920px fit with zero horizontal scrollbar.
+   Placed in @layer components so !important beats Tailwind v4 @layer utilities (DataTable's px-3! / py-4!). */
+@layer components {
+  @media (min-width: 768px) {
+    .signal-keys :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.5rem !important;
+      font-size: 0.75rem !important;
+    }
+    .signal-keys :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.5rem !important;
+      padding-block: 0.6875rem !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 0.75rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 0.75rem !important;
+    }
+  }
+  @media (min-width: 1536px) {
+    .signal-keys :deep([data-data-table] thead > tr > th) {
+      padding-inline: 0.75rem !important;
+      font-size: 0.875rem !important;
+    }
+    .signal-keys :deep([data-data-table] tbody > tr > td) {
+      padding-inline: 0.75rem !important;
+      padding-block: 0.875rem !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :first-child) {
+      padding-inline-start: 1rem !important;
+      padding-inline-end: 0 !important;
+    }
+    .signal-keys :deep([data-data-table] tr > :last-child) {
+      padding-inline-end: 1rem !important;
+    }
+  }
+}
+
 /* Row actions: quiet ghost buttons, icon over a short label. */
-.key-row-action { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 5px 6px; border-radius: 6px; color: var(--ui-text-muted); font-size: 11px; line-height: 14px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
+.key-row-action { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; padding: 4px; border-radius: 6px; color: var(--ui-text-muted); font-size: 11px; line-height: 14px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 .key-row-action:focus-visible { outline: 2px solid var(--ui-primary); outline-offset: 1px; }
 .key-risk-rotate { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--ui-warning) 45%, transparent); color: color-mix(in srgb, var(--ui-warning) 90%, var(--ui-text)); font-size: 11px; line-height: 16px; white-space: nowrap; transition: background-color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)), color 150ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)); }
 @media (pointer: coarse), (max-width: 767px) {

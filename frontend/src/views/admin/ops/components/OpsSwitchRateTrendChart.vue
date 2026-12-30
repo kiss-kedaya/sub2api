@@ -18,7 +18,7 @@ import type { ChartState } from '../types'
 import { formatHistoryLabel, sumNumbers } from '../utils/opsFormatters'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import { chartTooltipStyle, solidPointLegendLabels, useChartTheme } from '@/components/charts/chartTheme'
 
 ChartJS.register(Title, Tooltip, Legend, LineElement, LinearScale, PointElement, CategoryScale, Filler)
 
@@ -38,7 +38,7 @@ const totalRequests = computed(() => sumNumbers(props.points.map((p) => p.reques
 
 const chartData = computed(() => {
   if (!props.points.length || totalRequests.value <= 0) return null
-  const switchColor = theme.value.categorical[6]
+  const switchColor = theme.value.cacheRead
   return {
     labels: props.points.map((p) => formatHistoryLabel(p.bucket_start, props.timeRange)),
     datasets: [
@@ -51,10 +51,13 @@ const chartData = computed(() => {
           return switches / requests
         }),
         borderColor: switchColor,
-        backgroundColor: `${switchColor}20`,
+        backgroundColor: `${switchColor}1c`,
+        borderWidth: 2,
         fill: true,
         tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         pointRadius: 0,
+        pointHoverRadius: 4,
         pointHitRadius: 10
       }
     ]
@@ -79,7 +82,7 @@ const options = computed(() => {
       legend: {
         position: 'top' as const,
         align: 'end' as const,
-        labels: { color: c.text, usePointStyle: true, boxWidth: 6, font: { size: 10 } }
+        labels: solidPointLegendLabels(c)
       },
       tooltip: {
         ...chartTooltipStyle(c),
@@ -95,10 +98,13 @@ const options = computed(() => {
     scales: {
       x: {
         type: 'category' as const,
+        border: { display: false },
         grid: { display: false },
         ticks: {
           color: c.text,
           font: { size: 10 },
+          maxRotation: 0,
+          minRotation: 0,
           maxTicksLimit: 8,
           autoSkip: true,
           autoSkipPadding: 10

@@ -9,7 +9,7 @@ import type { ChartState } from '../types'
 import { formatHistoryLabel, sumNumbers } from '../utils/opsFormatters'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import { chartTooltipStyle, solidPointLegendLabels, useChartTheme } from '@/components/charts/chartTheme'
 import { formatNumber } from '@/utils/format'
 
 ChartJS.register(Title, Tooltip, Legend, LineElement, LinearScale, PointElement, CategoryScale, Filler)
@@ -58,20 +58,26 @@ const chartData = computed(() => {
         label: 'QPS',
         data: props.points.map((p) => p.qps ?? 0),
         borderColor: c.primary,
-        backgroundColor: `${c.primary}20`,
+        backgroundColor: `${c.primary}1c`,
+        borderWidth: 2,
         fill: true,
-        tension: 0.4,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         pointRadius: 0,
+        pointHoverRadius: 4,
         pointHitRadius: 10
       },
       {
         label: t('admin.ops.tpsK'),
         data: props.points.map((p) => (p.tps ?? 0) / 1000),
         borderColor: c.output,
-        backgroundColor: `${c.output}20`,
+        backgroundColor: `${c.output}1a`,
+        borderWidth: 2,
         fill: true,
-        tension: 0.4,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         pointRadius: 0,
+        pointHoverRadius: 4,
         pointHitRadius: 10,
         yAxisID: 'y1'
       }
@@ -97,7 +103,7 @@ const options = computed(() => {
       legend: {
         position: 'top' as const,
         align: 'end' as const,
-        labels: { color: c.text, usePointStyle: true, boxWidth: 6, font: { size: 10 } }
+        labels: solidPointLegendLabels(c)
       },
       tooltip: {
         ...chartTooltipStyle(c),
@@ -120,10 +126,13 @@ const options = computed(() => {
     scales: {
       x: {
         type: 'category' as const,
+        border: { display: false },
         grid: { display: false },
         ticks: {
           color: c.text,
           font: { size: 10 },
+          maxRotation: 0,
+          minRotation: 0,
           maxTicksLimit: 8,
           autoSkip: true,
           autoSkipPadding: 10

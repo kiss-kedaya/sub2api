@@ -440,13 +440,47 @@
           <template #subtitle>
             <span class="tabular-nums">{{ formattedSelectedRange }}</span>
           </template>
-          <div class="h-64 px-2 pb-2 pt-4 sm:px-4">
-            <div v-if="showUserTrendLoading" class="h-full w-full animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default" role="status" :aria-label="t('common.loading')"></div>
-            <p v-else-if="userTrendError" role="alert" class="flex h-full items-center justify-center text-sm text-muted">
+          <div class="px-3 pb-4 pt-3 sm:px-5">
+            <div v-if="showUserTrendLoading" class="h-64 w-full animate-pulse motion-reduce:animate-none rounded-lg bg-elevated/60 ring ring-default sm:h-72" role="status" :aria-label="t('common.loading')"></div>
+            <p v-else-if="userTrendError" role="alert" class="flex h-64 items-center justify-center text-sm text-muted sm:h-72">
               {{ t('admin.dashboard.failedToLoad') }}
             </p>
-            <Line v-else-if="userTrendChartData" :data="userTrendChartData" :options="lineOptions" />
-            <div v-else class="flex h-full items-center justify-center text-sm text-muted">
+            <template v-else-if="userTrendChartData">
+              <div
+                class="mb-3 flex flex-wrap items-center gap-1.5"
+                data-testid="admin-user-trend-legend"
+                @mouseleave="hoveredUserTrendId = null"
+              >
+                <button
+                  v-for="series in userTrendSeriesMeta"
+                  :key="series.userId"
+                  type="button"
+                  :aria-pressed="!hiddenUserTrendIds.has(series.userId)"
+                  :title="`${series.name}: ${formatTokens(series.totalTokens)}`"
+                  class="inline-flex max-w-[10.5rem] items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                  :class="hiddenUserTrendIds.has(series.userId)
+                    ? 'border-transparent bg-elevated/40 text-dimmed line-through opacity-55'
+                    : hoveredUserTrendId === series.userId
+                      ? 'border-accented bg-elevated text-highlighted'
+                      : 'border-default/80 bg-default text-toned [@media(hover:hover)_and_(pointer:fine)]:hover:border-accented [@media(hover:hover)_and_(pointer:fine)]:hover:text-highlighted'"
+                  @mouseenter="hoveredUserTrendId = series.userId"
+                  @focus="hoveredUserTrendId = series.userId"
+                  @blur="hoveredUserTrendId = null"
+                  @click="toggleUserTrendSeries(series.userId)"
+                >
+                  <span
+                    class="size-2 shrink-0 rounded-full"
+                    aria-hidden="true"
+                    :style="{ backgroundColor: series.color }"
+                  />
+                  <span class="truncate">{{ series.name }}</span>
+                </button>
+              </div>
+              <div class="h-64 sm:h-72">
+                <Line :data="userTrendChartData" :options="lineOptions" />
+              </div>
+            </template>
+            <div v-else class="flex h-64 items-center justify-center text-sm text-muted sm:h-72">
               {{ t('admin.dashboard.noDataAvailable') }}
             </div>
           </div>
@@ -480,7 +514,7 @@ import DashboardChartCard from '@/components/dashboard/DashboardChartCard.vue'
 import DashboardQuickLinks from '@/components/dashboard/DashboardQuickLinks.vue'
 import { statCorners, statGridClass, type DashboardQuickLink } from '@/components/dashboard/dashboardUi'
 import { useBatchImageAccess } from '@/composables/useBatchImageAccess'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import { chartTooltipStyle, createCompactTimeTickCallback, useChartTheme } from '@/components/charts/chartTheme'
 import { useAuthStore } from '@/stores/auth'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useTicketNotificationStore } from '@/stores/ticketNotifications'
@@ -853,123 +887,180 @@ const rangeSummary = computed(() => {
 
 // Chart palette & tooltip follow the active site theme (light / dark + Appearance)
 const chartTheme = useChartTheme()
+const hoveredUserTrendId = ref<number | null>(null)
+const hiddenUserTrendIds = ref<Set<number>>(new Set())
 
-// Line chart options (for user trend chart)
-const lineOptions = computed(() => ({
-  animation: false as const,
-  transitions: {
-    active: {
-      animation: {
-        duration: 0
-      }
-    }
-  },
-  responsive: true,
-  maintainAspectRatio: false,
-  interaction: {
-    intersect: false,
-    mode: 'index' as const
-  },
-  plugins: {
-    legend: {
-      position: 'top' as const,
-      labels: {
-        color: chartTheme.value.text,
-        usePointStyle: true,
-        pointStyle: 'circle',
-        boxWidth: 8,
-        boxHeight: 8,
-        padding: 15,
-        font: {
-          size: 11
-        }
-      }
-    },
-    tooltip: {
-      ...chartTooltipStyle(chartTheme.value),
-      itemSort: (a: any, b: any) => {
-        const aValue = typeof a?.raw === 'number' ? a.raw : Number(a?.parsed?.y ?? 0)
-        const bValue = typeof b?.raw === 'number' ? b.raw : Number(b?.parsed?.y ?? 0)
-        return bValue - aValue
-      },
-      callbacks: {
-        label: (context: any) => {
-          return `${context.dataset.label}: ${formatTokens(context.raw)}`
-        }
-      }
-    }
-  },
-  scales: {
-    x: {
-      border: { display: false },
-      grid: {
-        color: chartTheme.value.grid
-      },
-      ticks: {
-        color: chartTheme.value.text,
-        font: {
-          size: 10
-        }
-      }
-    },
-    y: {
-      border: { display: false },
-      grid: {
-        color: chartTheme.value.grid
-      },
-      ticks: {
-        color: chartTheme.value.text,
-        font: {
-          size: 10
-        },
-        callback: (value: string | number) => formatTokens(Number(value))
-      }
-    }
-  }
-}))
+const toggleUserTrendSeries = (userId: number) => {
+  const next = new Set(hiddenUserTrendIds.value)
+  if (next.has(userId)) next.delete(userId)
+  else next.add(userId)
+  hiddenUserTrendIds.value = next
+}
 
-// User trend chart data
-const userTrendChartData = computed(() => {
+const getUserTrendDisplayName = (point: UserUsageTrendPoint): string => {
+  const username = point.username?.trim()
+  if (username) return username
+  const email = point.email?.trim()
+  if (email) return email
+  return t('admin.redeem.userPrefix', { id: point.user_id })
+}
+
+const userTrendPrepared = computed(() => {
   if (!userTrend.value?.length) return null
 
-  const getDisplayName = (point: UserUsageTrendPoint): string => {
-    const username = point.username?.trim()
-    if (username) {
-      return username
-    }
-
-    const email = point.email?.trim()
-    if (email) {
-      return email
-    }
-
-    return t('admin.redeem.userPrefix', { id: point.user_id })
-  }
-
   // Group by user_id to avoid merging different users with the same display name
-  const userGroups = new Map<number, { name: string; data: Map<string, number> }>()
+  const userGroups = new Map<number, { userId: number; name: string; totalTokens: number; data: Map<string, number> }>()
   const allDates = new Set<string>()
 
   userTrend.value.forEach((point) => {
     allDates.add(point.date)
     const key = point.user_id
-    if (!userGroups.has(key)) {
-      userGroups.set(key, { name: getDisplayName(point), data: new Map() })
+    const tokens = toFiniteNumber(point.tokens)
+    let entry = userGroups.get(key)
+    if (!entry) {
+      entry = { userId: key, name: getUserTrendDisplayName(point), totalTokens: 0, data: new Map() }
+      userGroups.set(key, entry)
     }
-    userGroups.get(key)!.data.set(point.date, point.tokens)
+    entry.totalTokens += tokens
+    entry.data.set(point.date, (entry.data.get(point.date) || 0) + tokens)
   })
 
   const sortedDates = Array.from(allDates).sort()
-  const colors = chartTheme.value.categorical
+  const sortedGroups = Array.from(userGroups.values()).sort((a, b) => b.totalTokens - a.totalTokens)
+  return { sortedDates, sortedGroups }
+})
 
-  const datasets = Array.from(userGroups.values()).map((group, idx) => ({
-    label: group.name,
-    data: sortedDates.map((date) => group.data.get(date) || 0),
-    borderColor: colors[idx % colors.length],
-    backgroundColor: `${colors[idx % colors.length]}20`,
-    fill: false,
-    tension: 0.3
+const userTrendSeriesMeta = computed(() => {
+  const prepared = userTrendPrepared.value
+  if (!prepared) return []
+  const colors = chartTheme.value.categorical
+  return prepared.sortedGroups.map((group, idx) => ({
+    userId: group.userId,
+    name: group.name,
+    totalTokens: group.totalTokens,
+    color: colors[idx % colors.length]
   }))
+})
+
+// Line chart options (for user trend chart)
+const lineOptions = computed(() => {
+  const labels = userTrendPrepared.value?.sortedDates ?? []
+  return {
+    animation: false as const,
+    transitions: {
+      active: {
+        animation: {
+          duration: 0
+        }
+      }
+    },
+    responsive: true,
+    maintainAspectRatio: false,
+    interaction: {
+      intersect: false,
+      mode: 'index' as const
+    },
+    plugins: {
+      legend: {
+        display: false
+      },
+      tooltip: {
+        ...chartTooltipStyle(chartTheme.value),
+        itemSort: (a: any, b: any) => {
+          const aValue = typeof a?.raw === 'number' ? a.raw : Number(a?.parsed?.y ?? 0)
+          const bValue = typeof b?.raw === 'number' ? b.raw : Number(b?.parsed?.y ?? 0)
+          return bValue - aValue
+        },
+        callbacks: {
+          title: (items: any) => {
+            const idx = items[0]?.dataIndex
+            return idx !== undefined && labels[idx] ? labels[idx] : ''
+          },
+          label: (context: any) => {
+            return `${context.dataset.label}: ${formatTokens(context.raw)}`
+          }
+        }
+      }
+    },
+    scales: {
+      x: {
+        border: { display: false },
+        grid: {
+          display: false
+        },
+        ticks: {
+          color: chartTheme.value.text,
+          maxRotation: 0,
+          minRotation: 0,
+          autoSkip: true,
+          autoSkipPadding: 16,
+          maxTicksLimit: 8,
+          padding: 6,
+          font: {
+            size: 11
+          },
+          callback: createCompactTimeTickCallback(labels)
+        }
+      },
+      y: {
+        beginAtZero: true,
+        border: { display: false },
+        grid: {
+          color: chartTheme.value.grid,
+          drawTicks: false
+        },
+        ticks: {
+          color: chartTheme.value.text,
+          maxTicksLimit: 5,
+          padding: 8,
+          font: {
+            size: 11
+          },
+          callback: (value: string | number) => formatTokens(Number(value))
+        }
+      }
+    }
+  }
+})
+
+// User trend chart data
+const userTrendChartData = computed(() => {
+  const prepared = userTrendPrepared.value
+  if (!prepared) return null
+
+  const { sortedDates, sortedGroups } = prepared
+  const colors = chartTheme.value.categorical
+  const surface = chartTheme.value.surface
+  const hoveredId = hoveredUserTrendId.value
+  const hiddenIds = hiddenUserTrendIds.value
+  const hasFocus = hoveredId !== null && !hiddenIds.has(hoveredId)
+  const singlePoint = sortedDates.length <= 1
+
+  const datasets = sortedGroups.map((group, idx) => {
+    const baseColor = colors[idx % colors.length]
+    const isFocused = hasFocus && hoveredId === group.userId
+    const isDimmed = hasFocus && hoveredId !== group.userId
+    const strokeColor = isDimmed ? `${baseColor}38` : baseColor
+
+    return {
+      label: group.name,
+      data: sortedDates.map((date) => group.data.get(date) || 0),
+      hidden: hiddenIds.has(group.userId),
+      borderColor: strokeColor,
+      backgroundColor: baseColor,
+      borderWidth: isFocused ? 2.6 : isDimmed ? 1.25 : 1.85,
+      pointRadius: singlePoint ? 3.5 : 0,
+      pointHoverRadius: 4.5,
+      pointHitRadius: 12,
+      pointHoverBackgroundColor: baseColor,
+      pointHoverBorderColor: surface,
+      pointHoverBorderWidth: 2,
+      fill: false,
+      tension: 0.35,
+      cubicInterpolationMode: 'monotone' as const,
+      order: isFocused ? 0 : idx + 1
+    }
+  })
 
   return {
     labels: sortedDates,

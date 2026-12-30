@@ -240,4 +240,28 @@ describe('TokenUsageTrend', () => {
 
     wrapper.unmount()
   })
+
+  it('uses clean pointRadius: 0 curves and horizontal compact X-axis labels on multi-point hourly series', () => {
+    const hourlyTrend = [
+      { date: '2026-12-30 00:00', requests: 10, input_tokens: 100, output_tokens: 50, cache_creation_tokens: 10, cache_read_tokens: 20, total_tokens: 180, cost: 0.1, actual_cost: 0.08 },
+      { date: '2026-12-30 01:00', requests: 12, input_tokens: 120, output_tokens: 60, cache_creation_tokens: 15, cache_read_tokens: 30, total_tokens: 225, cost: 0.12, actual_cost: 0.1 },
+      { date: '2026-12-30 02:00', requests: 8, input_tokens: 90, output_tokens: 40, cache_creation_tokens: 5, cache_read_tokens: 15, total_tokens: 150, cost: 0.08, actual_cost: 0.06 },
+    ]
+    const wrapper = mount(TokenUsageTrend, { props: { trendData: hourlyTrend, mode: 'breakdown' } })
+    const chart = wrapper.getComponent(Line)
+    const datasets = chart.props('data').datasets
+    for (const ds of datasets) {
+      expect(ds.pointRadius).toBe(0)
+      expect(ds.pointHoverRadius).toBeGreaterThanOrEqual(4)
+    }
+    const xScale = chart.props('options').scales.x
+    expect(xScale.grid.display).toBe(false)
+    expect(xScale.ticks.maxRotation).toBe(0)
+    expect(xScale.ticks.autoSkip).toBe(true)
+    const tickCb = xScale.ticks.callback
+    const ticks = [{ value: 0 }, { value: 1 }, { value: 2 }]
+    expect(tickCb(0, 0, ticks)).toBe('12-30 00:00')
+    expect(tickCb(1, 1, ticks)).toBe('01:00')
+    wrapper.unmount()
+  })
 })

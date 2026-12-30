@@ -3,38 +3,39 @@ import { Chart as ChartJS, type Plugin } from 'chart.js'
 import { isThemeSwitching } from '@/theme/switching'
 
 /**
- * Chart colours taken from the Nuxt UI tokens (`--ui-*`) and resolved to hex, so chart.js can
- * paint them and `${hex}20`-style alpha suffixes keep working. They follow dark mode (the `dark`
- * class on <html>) and the admin's Appearance settings (the `#site-theme-vars` style element).
- * Without a rendering engine (jsdom in specs) every token falls back to the previous fixed colour.
+ * Chart colours & shared primitives.
+ * - Chrome tokens (`primary`, `text`, `grid`, `surface`, `tooltip*`) resolve live from Nuxt UI
+ *   `--ui-*` CSS variables via zero-GPU-readback sRGB probes so dark mode and Appearance changes
+ *   propagate automatically.
+ * - Categorical & semantic data-viz series use a curated, Stripe/Vercel/Linear-grade Light + Dark
+ *   calibrated hex palette with balanced chroma and high perceptual separation (zero muddy mixes).
  */
 
-type Token = { css: string; light: string; dark: string }
+type Token = { css: string | null; light: string; dark: string }
 
 const token = (css: string, light: string, dark = light): Token => ({ css, light, dark })
-/** `weight`% of `color`, the rest `other` — tints / shades that stay inside the theme. */
-const mix = (color: string, other: string, weight: number) =>
-  `color-mix(in oklab, var(${color}) ${weight}%, var(${other}))`
+const palette = (light: string, dark: string): Token => ({ css: null, light, dark })
 
 const SITE_THEME_STYLE_ID = 'site-theme-vars'
 
-// Slots 0-11 fall back to the palette the charts used before, so stored expectations stay valid.
+// Curated 15-color categorical palette (Light 500-grade on soft studio off-white; Dark 400-grade on matte obsidian).
+// Ordered to alternate cool/fresh/warm hues so adjacent donut slices and multi-line series stay crisp and distinct.
 const CATEGORICAL: Token[] = [
-  token('var(--ui-info)', '#2f63cf', '#6eb4e2'),
-  token('var(--ui-success)', '#247650', '#65c19a'),
-  token('var(--ui-warning)', '#995a19', '#ddb565'),
-  token('var(--ui-error)', '#bc3b3b', '#df8b8b'),
-  token('var(--ui-primary)', '#2f63cf', '#61a3f5'),
-  token(mix('--ui-info', '--ui-bg', 55), '#4e89cf'),
-  token(mix('--ui-success', '--ui-bg', 55), '#499d7a'),
-  token(mix('--ui-warning', '--ui-bg', 55), '#c78c44'),
-  token(mix('--ui-error', '--ui-bg', 55), '#7d82cf'),
-  token(mix('--ui-primary', '--ui-bg', 55), '#7ea448'),
-  token(mix('--ui-info', '--ui-text-highlighted', 62), '#3797ad'),
-  token(mix('--ui-success', '--ui-text-highlighted', 62), '#916ac7'),
-  token(mix('--ui-warning', '--ui-text-highlighted', 62), '#4e89cf'),
-  token(mix('--ui-error', '--ui-text-highlighted', 62), '#4a9e67'),
-  token(mix('--ui-primary', '--ui-text-highlighted', 62), '#bfa13b')
+  palette('#3b82f6', '#60a5fa'), // 0  Studio Blue
+  palette('#10b981', '#34d399'), // 1  Emerald
+  palette('#6366f1', '#818cf8'), // 2  Indigo
+  palette('#f59e0b', '#fbbf24'), // 3  Warm Amber
+  palette('#06b6d4', '#22d3ee'), // 4  Sky Cyan
+  palette('#f43f5e', '#fb7185'), // 5  Soft Rose
+  palette('#8b5cf6', '#a78bfa'), // 6  Vivid Violet
+  palette('#f97316', '#fb923c'), // 7  Warm Tangerine
+  palette('#14b8a6', '#2dd4bf'), // 8  Lagoon Teal
+  palette('#ec4899', '#f472b6'), // 9  Berry Pink
+  palette('#0ea5e9', '#38bdf8'), // 10 Azure Sky
+  palette('#22c55e', '#4ade80'), // 11 Fresh Mint
+  palette('#a855f7', '#c084fc'), // 12 Orchid Purple
+  palette('#eab308', '#facc15'), // 13 Sunlit Gold
+  palette('#64748b', '#94a3b8')  // 14 Cool Slate
 ]
 
 const TOKENS = {
@@ -46,14 +47,15 @@ const TOKENS = {
   tooltipTitle: token('var(--ui-text-highlighted)', '#262b35', '#e6e6e9'),
   tooltipBody: token('var(--ui-text-muted)', '#636d80', '#9e9ea4'),
   tooltipBorder: token('var(--ui-border)', '#e3e6ee', '#242427'),
-  /** The "others" slice of a ranking. */
-  other: token('var(--ui-text-dimmed)', '#737d8f', '#8e8e93'),
+  /** The "others" slice of a ranking / aggregated long-tail slice and secondary dashed series. */
+  other: palette('#94a3b8', '#71717a'),
   primary: token('var(--ui-primary)', '#2f63cf', '#61a3f5'),
-  input: token('var(--ui-info)', '#2f63cf', '#6eb4e2'),
-  output: token('var(--ui-success)', '#247650', '#65c19a'),
-  cacheCreation: token('var(--ui-warning)', '#995a19', '#ddb565'),
-  cacheRead: token(mix('--ui-info', '--ui-bg', 55), '#4e89cf', '#6eb4e2'),
-  cacheHitRate: token('var(--ui-primary)', '#2f63cf', '#61a3f5')
+  input: palette('#3b82f6', '#60a5fa'),
+  output: palette('#10b981', '#34d399'),
+  cacheCreation: palette('#f59e0b', '#fbbf24'),
+  cacheRead: palette('#06b6d4', '#22d3ee'),
+  cacheHitRate: palette('#8b5cf6', '#a78bfa'),
+  danger: palette('#f43f5e', '#fb7185')
 } as const
 
 export type ChartTheme = { [K in keyof typeof TOKENS]: string } & { categorical: string[] }
@@ -67,10 +69,11 @@ const toHex = (r: number, g: number, b: number, a = 1) => {
 }
 
 const UNIQUE_CSS = Array.from(
-  new Set<string>([
-    ...Object.values(TOKENS).map((t) => t.css),
-    ...CATEGORICAL.map((t) => t.css)
-  ])
+  new Set<string>(
+    [...Object.values(TOKENS), ...CATEGORICAL]
+      .map((t) => t.css)
+      .filter((css): css is string => css !== null)
+  )
 )
 
 let probeHost: HTMLSpanElement | null = null
@@ -188,6 +191,7 @@ function resolveTheme(): ChartTheme {
 
   const read = (t: Token) => {
     const fallback = dark ? t.dark : t.light
+    if (t.css === null) return fallback
     const computedColor = computedByCss.get(t.css)
     return computedColor ? normalizeColor(computedColor, fallback) : fallback
   }
@@ -305,12 +309,200 @@ export const underlineTabsUi = {
   trigger: 'px-0.5 py-1.5 text-xs font-medium text-muted data-[state=active]:text-highlighted data-[state=active]:font-semibold'
 }
 
-/** Doughnut slices separated by a hairline in the page colour. */
+/** Doughnut slices separated by a clean surface hairline with subtle rounded ends. */
 export function doughnutDataset(theme: ChartTheme, data: number[], backgroundColor: string[]) {
-  return { data, backgroundColor, borderColor: theme.surface, borderWidth: 2, hoverOffset: 4 }
+  return {
+    data,
+    backgroundColor,
+    borderColor: theme.surface,
+    borderWidth: 2,
+    hoverBorderWidth: 2,
+    borderRadius: 4,
+    hoverOffset: 5
+  }
 }
 
-/** Tooltip chrome like Nuxt UI popovers: page background, hairline border, muted body text. */
+export interface AggregatedDoughnutResult {
+  labels: string[]
+  data: number[]
+  backgroundColor: string[]
+  /** Number of leading items from the sorted input that kept their own categorical slice. */
+  directCount: number
+  /** Color for each row index in the original sorted list (folded tail rows map to `theme.other`). */
+  rowColorForIndex: (index: number) => string
+}
+
+/**
+ * Aggregate long-tail slices into a single neutral "Other" slice so doughnut rings never dissolve
+ * into jagged 1px slivers, while keeping the accompanying table's full breakdown intact.
+ *
+ * Rules:
+ * - Only positive values enter the ring (zero-value slices leave stray border hairlines in Chart.js).
+ * - Up to `maxSlices` (default 7) primary slices keep distinct categorical hues.
+ * - When more than `maxSlices + 1` positive slices exist (or multiple trailing slices are each < 1.2%),
+ *   the tail merges cleanly into one neutral `otherLabel` slice painted in `theme.other`.
+ */
+export function aggregateDoughnutSlices<T>(
+  items: readonly T[],
+  getLabel: (item: T) => string,
+  getValue: (item: T) => number,
+  theme: ChartTheme,
+  otherLabel: string,
+  maxSlices = 7
+): AggregatedDoughnutResult {
+  const positive = items
+    .map((item, sourceIndex) => {
+      const raw = getValue(item)
+      const value = Number.isFinite(raw) ? raw : 0
+      return { item, sourceIndex, label: getLabel(item), value }
+    })
+    .filter((entry) => entry.value > 0)
+
+  const total = positive.reduce((sum, entry) => sum + entry.value, 0)
+  if (positive.length === 0 || total <= 0) {
+    return {
+      labels: [],
+      data: [],
+      backgroundColor: [],
+      directCount: 0,
+      rowColorForIndex: () => theme.other
+    }
+  }
+
+  let cutIndex = positive.length
+  if (positive.length > maxSlices + 1) {
+    cutIndex = maxSlices
+  }
+  // Fold consecutive microscopic tail slices (< 1.2% share) when at least 2 tail items exist.
+  const minSliceShare = 0.012
+  while (cutIndex > 1 && positive.length - (cutIndex - 1) >= 2 && positive[cutIndex - 1].value / total < minSliceShare) {
+    cutIndex -= 1
+  }
+
+  const head = positive.slice(0, cutIndex)
+  const tail = positive.slice(cutIndex)
+  const labels = head.map((entry) => entry.label)
+  const data = head.map((entry) => entry.value)
+  const backgroundColor = head.map((_, idx) => theme.categorical[idx % theme.categorical.length])
+
+  const colorBySourceIndex = new Map<number, string>()
+  head.forEach((entry, idx) => {
+    colorBySourceIndex.set(entry.sourceIndex, backgroundColor[idx])
+  })
+
+  if (tail.length > 0) {
+    const tailSum = tail.reduce((sum, entry) => sum + entry.value, 0)
+    labels.push(otherLabel)
+    data.push(tailSum)
+    backgroundColor.push(theme.other)
+  }
+
+  return {
+    labels,
+    data,
+    backgroundColor,
+    directCount: head.length,
+    rowColorForIndex: (index: number) => colorBySourceIndex.get(index) ?? theme.other
+  }
+}
+
+/**
+ * Format an ISO / SQL timestamp string into a compact, horizontal-friendly axis label:
+ * - Hourly timestamps (`YYYY-MM-DD HH:MM` or `YYYY-MM-DDTHH:MM`):
+ *   shows `MM-DD HH:MM` on the first shown tick or day change, and crisp `HH:MM` within the same day.
+ * - Daily timestamps (`YYYY-MM-DD`): shows `MM-DD`.
+ */
+export function formatTrendAxisLabel(raw: string, previousShownRaw?: string): string {
+  const trimmed = (raw || '').trim()
+  if (!trimmed) return ''
+
+  const match = /^(\d{4})-(\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(trimmed)
+  if (!match) return trimmed
+  const [, , monthDay, hourMin] = match
+  if (!hourMin) return monthDay
+
+  if (previousShownRaw) {
+    const prevMatch = /^(\d{4})-(\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/.exec(previousShownRaw.trim())
+    if (prevMatch && prevMatch[2] === monthDay) {
+      return hourMin
+    }
+  }
+  return `${monthDay} ${hourMin}`
+}
+
+/**
+ * Chart.js X-axis `ticks.callback` factory that renders compact horizontal timestamps using the
+ * previously emitted visible tick for day-boundary detection (works cleanly with `autoSkip: true`).
+ */
+export function createCompactTimeTickCallback(labels: readonly string[]) {
+  return function (this: { getLabelForValue?: (value: number) => string }, value: string | number, index: number, ticks: Array<{ value: number }>) {
+    const idx = typeof value === 'number' ? value : Number(value)
+    const raw = Number.isInteger(idx) && idx >= 0 && idx < labels.length
+      ? labels[idx]
+      : (this?.getLabelForValue ? this.getLabelForValue(idx) : String(value))
+
+    let prevRaw: string | undefined
+    if (index > 0 && Array.isArray(ticks) && ticks[index - 1] !== undefined) {
+      const prevIdx = ticks[index - 1].value
+      if (Number.isInteger(prevIdx) && prevIdx >= 0 && prevIdx < labels.length) {
+        prevRaw = labels[prevIdx]
+      }
+    }
+    return formatTrendAxisLabel(raw, prevRaw)
+  }
+}
+
+/** Vertical area-fill gradient cached per chartArea so dark/light switches never reuse stale fills. */
+export function makeAreaGradient(color: string, peakAlpha = 0.18, midAlpha = 0.06) {
+  const gradientCache = new WeakMap<object, CanvasGradient>()
+  const toAlphaHex = (a: number) => Math.round(Math.min(1, Math.max(0, a)) * 255).toString(16).padStart(2, '0')
+  const peak = toAlphaHex(peakAlpha)
+  const mid = toAlphaHex(midAlpha)
+  return (context: { chart: { chartArea?: { top: number; bottom: number; left: number; right: number }; canvas: HTMLCanvasElement } }) => {
+    const { chartArea, canvas } = context.chart
+    if (!chartArea || !canvas) return `${color}0c`
+    const key = chartArea as unknown as object
+    let gradient = gradientCache.get(key)
+    if (!gradient) {
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return `${color}0c`
+      gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom)
+      gradient.addColorStop(0, `${color}${peak}`)
+      gradient.addColorStop(0.7, `${color}${mid}`)
+      gradient.addColorStop(1, `${color}00`)
+      gradientCache.set(key, gradient)
+    }
+    return gradient
+  }
+}
+
+/** Crisp solid-dot legend label generator so filled-area line datasets never draw hollow legend rings. */
+export function solidPointLegendLabels(theme: ChartTheme) {
+  return {
+    color: theme.text,
+    usePointStyle: true,
+    pointStyle: 'circle' as const,
+    boxWidth: 6,
+    boxHeight: 6,
+    padding: 12,
+    font: { size: 11 },
+    generateLabels: (chart: any) => {
+      const base = ChartJS.defaults.plugins.legend.labels.generateLabels(chart)
+      return base.map((item: any) => {
+        const ds = chart.data?.datasets?.[item.datasetIndex ?? -1]
+        const dotColor = typeof ds?.borderColor === 'string' ? ds.borderColor : item.strokeStyle
+        return {
+          ...item,
+          fillStyle: dotColor,
+          strokeStyle: dotColor,
+          lineWidth: 0
+        }
+      })
+    }
+  }
+}
+
+/** Tooltip chrome like Nuxt UI popovers: page background, hairline border, crisp circular swatches. */
 export function chartTooltipStyle(theme: ChartTheme) {
   return {
     backgroundColor: theme.tooltipBg,
@@ -319,9 +511,18 @@ export function chartTooltipStyle(theme: ChartTheme) {
     footerColor: theme.tooltipBody,
     borderColor: theme.tooltipBorder,
     borderWidth: 1,
-    padding: 10,
-    cornerRadius: 6,
-    boxPadding: 4,
-    usePointStyle: true
+    padding: 12,
+    cornerRadius: 8,
+    boxWidth: 8,
+    boxHeight: 8,
+    boxPadding: 5,
+    titleMarginBottom: 6,
+    bodySpacing: 4,
+    footerMarginTop: 6,
+    usePointStyle: true,
+    pointStyle: 'circle' as const,
+    titleFont: { size: 12, weight: 600 as const },
+    bodyFont: { size: 12 },
+    footerFont: { size: 11 }
   }
 }

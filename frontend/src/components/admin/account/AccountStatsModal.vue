@@ -522,7 +522,12 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import ModelDistributionChart from '@/components/charts/ModelDistributionChart.vue'
 import EndpointDistributionChart from '@/components/charts/EndpointDistributionChart.vue'
 import Icon from '@/components/icons/Icon.vue'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import {
+  chartTooltipStyle,
+  makeAreaGradient,
+  solidPointLegendLabels,
+  useChartTheme
+} from '@/components/charts/chartTheme'
 import { adminAPI } from '@/api/admin'
 import type { Account, AccountUsageStatsResponse } from '@/types'
 
@@ -564,6 +569,8 @@ const chartTheme = useChartTheme()
 const trendChartData = computed(() => {
   if (!stats.value?.history?.length) return null
   const theme = chartTheme.value
+  const pointRadius = stats.value.history.length <= 2 ? 3.5 : 0
+  const reqColor = theme.cacheCreation
 
   return {
     labels: stats.value.history.map((h) => h.label),
@@ -572,28 +579,52 @@ const trendChartData = computed(() => {
         label: t('usage.accountBilled') + ' (USD)',
         data: stats.value.history.map((h) => h.actual_cost),
         borderColor: theme.primary,
-        backgroundColor: `${theme.primary}1a`,
+        backgroundColor: makeAreaGradient(theme.primary, 0.16, 0.04),
+        borderWidth: 2,
+        pointRadius,
+        pointHoverRadius: 4.5,
+        pointHitRadius: 12,
+        pointBackgroundColor: theme.primary,
+        pointHoverBorderColor: theme.surface,
+        pointHoverBorderWidth: 2,
         fill: true,
-        tension: 0.3,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         yAxisID: 'y'
       },
       {
         label: t('usage.userBilled') + ' (USD)',
         data: stats.value.history.map((h) => h.user_cost),
         borderColor: theme.output,
-        backgroundColor: `${theme.output}14`,
+        backgroundColor: theme.output,
+        borderWidth: 2,
+        pointRadius,
+        pointHoverRadius: 4.5,
+        pointHitRadius: 12,
+        pointBackgroundColor: theme.output,
+        pointHoverBorderColor: theme.surface,
+        pointHoverBorderWidth: 2,
         fill: false,
-        tension: 0.3,
-        borderDash: [5, 5],
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
+        borderDash: [5, 4],
         yAxisID: 'y'
       },
       {
         label: t('admin.accounts.stats.requests'),
         data: stats.value.history.map((h) => h.requests),
-        borderColor: '#f97316',
-        backgroundColor: 'rgba(249, 115, 22, 0.1)',
+        borderColor: reqColor,
+        backgroundColor: reqColor,
+        borderWidth: 2,
+        pointRadius,
+        pointHoverRadius: 4.5,
+        pointHitRadius: 12,
+        pointBackgroundColor: reqColor,
+        pointHoverBorderColor: theme.surface,
+        pointHoverBorderWidth: 2,
         fill: false,
-        tension: 0.3,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         yAxisID: 'y1'
       }
     ]
@@ -603,6 +634,7 @@ const trendChartData = computed(() => {
 // Line chart options with dual Y-axis
 const lineChartOptions = computed(() => {
   const theme = chartTheme.value
+  const reqColor = theme.cacheCreation
   return {
     responsive: true,
     maintainAspectRatio: false,
@@ -614,15 +646,8 @@ const lineChartOptions = computed(() => {
     plugins: {
       legend: {
         position: 'top' as const,
-        labels: {
-          color: theme.text,
-          usePointStyle: true,
-          pointStyle: 'circle',
-          padding: 15,
-          font: {
-            size: 11
-          }
-        }
+        align: 'end' as const,
+        labels: solidPointLegendLabels(theme)
       },
       tooltip: {
         ...chartTooltipStyle(theme),
@@ -640,29 +665,37 @@ const lineChartOptions = computed(() => {
     },
     scales: {
       x: {
+        border: { display: false },
         grid: {
-          color: theme.grid
+          display: false
         },
         ticks: {
           color: theme.text,
           font: {
-            size: 10
+            size: 11
           },
-          maxRotation: 45,
-          minRotation: 0
+          maxRotation: 0,
+          minRotation: 0,
+          autoSkip: true,
+          autoSkipPadding: 14,
+          maxTicksLimit: 8
         }
       },
       y: {
         type: 'linear' as const,
         display: true,
         position: 'left' as const,
+        beginAtZero: true,
+        border: { display: false },
         grid: {
-          color: theme.grid
+          color: theme.grid,
+          drawTicks: false
         },
         ticks: {
           color: theme.primary,
+          maxTicksLimit: 5,
           font: {
-            size: 10
+            size: 11
           },
           callback: (value: string | number) => '$' + formatCost(Number(value))
         },
@@ -679,20 +712,23 @@ const lineChartOptions = computed(() => {
         type: 'linear' as const,
         display: true,
         position: 'right' as const,
+        beginAtZero: true,
+        border: { display: false },
         grid: {
           drawOnChartArea: false
         },
         ticks: {
-          color: '#f97316',
+          color: reqColor,
+          maxTicksLimit: 5,
           font: {
-            size: 10
+            size: 11
           },
           callback: (value: string | number) => formatNumber(Number(value))
         },
         title: {
           display: true,
           text: t('admin.accounts.stats.requests'),
-          color: '#f97316',
+          color: reqColor,
           font: {
             size: 11
           }

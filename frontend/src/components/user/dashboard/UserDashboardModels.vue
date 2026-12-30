@@ -13,7 +13,20 @@
       <div v-if="loading" class="signal-model-state"><LoadingSpinner size="sm" /></div>
       <p v-else-if="error" class="signal-model-state">{{ t('dashboard.chartsFailed') }}</p>
       <div v-else-if="modelData" class="flex flex-col items-center gap-6 sm:flex-row sm:items-start">
-        <div class="size-40 shrink-0"><Doughnut :data="modelData" :options="options" /></div>
+        <div class="relative size-44 shrink-0">
+          <Doughnut :data="modelData" :options="options" />
+          <div
+            class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center"
+            data-testid="user-models-donut-center"
+          >
+            <span class="max-w-full truncate text-base font-semibold tracking-tight text-highlighted tabular-nums">
+              {{ formatTokensK(totalTokens) }}
+            </span>
+            <span class="mt-0.5 max-w-full truncate text-[10px] font-medium text-muted">
+              {{ t('dashboard.tokens') }}
+            </span>
+          </div>
+        </div>
         <UTable
           class="signal-model-legend max-h-72 w-full min-w-0 flex-1"
           :data="rows"
@@ -46,7 +59,7 @@ import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import DashboardChartCard from '@/components/dashboard/DashboardChartCard.vue'
 import { compactTableUi } from '@/components/dashboard/dashboardUi'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import { aggregateDoughnutSlices, chartTooltipStyle, doughnutDataset, useChartTheme } from '@/components/charts/chartTheme'
 import type { ModelStat } from '@/types'
 import { formatTokensK } from '@/utils/format'
 
@@ -54,12 +67,20 @@ ChartJS.register(ArcElement, Tooltip)
 const props = defineProps<{ models: ModelStat[]; startDate: string; endDate: string; loading: boolean; error?: boolean }>()
 const { t } = useI18n()
 const theme = useChartTheme()
-const colors = computed(() => theme.value.categorical)
 const rankedModels = computed(() => props.models.filter(model => Number.isFinite(model.total_tokens) && model.total_tokens > 0).slice().sort((a, b) => b.total_tokens - a.total_tokens))
 const totalTokens = computed(() => rankedModels.value.reduce((sum, model) => sum + model.total_tokens, 0))
-const modelData = computed(() => totalTokens.value > 0 ? {
-  labels: rankedModels.value.map(model => model.model),
-  datasets: [{ data: rankedModels.value.map(model => model.total_tokens), backgroundColor: rankedModels.value.map((_, index) => colors.value[index % colors.value.length]), borderWidth: 0 }],
+const aggregatedModels = computed(() => totalTokens.value > 0
+  ? aggregateDoughnutSlices(
+      rankedModels.value,
+      model => model.model,
+      model => model.total_tokens,
+      theme.value,
+      t('admin.dashboard.spendingRankingOther')
+    )
+  : null)
+const modelData = computed(() => aggregatedModels.value && aggregatedModels.value.labels.length > 0 ? {
+  labels: aggregatedModels.value.labels,
+  datasets: [doughnutDataset(theme.value, aggregatedModels.value.data, aggregatedModels.value.backgroundColor)],
 } : null)
 
 interface ModelRow { model: string; total_tokens: number; share: string; color: string }
@@ -67,7 +88,7 @@ const rows = computed<ModelRow[]>(() => rankedModels.value.map((model, index) =>
   model: model.model,
   total_tokens: model.total_tokens,
   share: `${(model.total_tokens / totalTokens.value * 100).toFixed(1)}%`,
-  color: colors.value[index % colors.value.length],
+  color: aggregatedModels.value?.rowColorForIndex(index) ?? theme.value.other,
 })))
 const columns = computed<TableColumn<ModelRow>[]>(() => [
   { accessorKey: 'model', header: t('dashboard.model') },
@@ -78,14 +99,18 @@ const columns = computed<TableColumn<ModelRow>[]>(() => [
 const options = computed<ChartOptions<'doughnut'>>(() => ({
   responsive: true,
   maintainAspectRatio: false,
-  cutout: '72%',
+  cutout: '70%',
   animation: { duration: 0 },
   plugins: {
     legend: { display: false },
     tooltip: {
       ...chartTooltipStyle(theme.value),
       callbacks: {
-        label: context => `${context.label}: ${formatTokensK(context.parsed)} tokens`,
+        label: context => {
+          const total = context.dataset.data.reduce((a: number, b: number) => a + b, 0)
+          const pct = total > 0 ? ((context.parsed / total) * 100).toFixed(1) : '0.0'
+          return `${context.label}: ${formatTokensK(context.parsed)} tokens (${pct}%)`
+        },
       },
     },
   },

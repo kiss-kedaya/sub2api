@@ -14,7 +14,11 @@
       {{ t(error ? 'admin.dashboard.failedToLoad' : 'admin.dashboard.noDataAvailable') }}
     </div>
   </div>
-  <UCard v-else :ui="{ header: 'px-4 py-3 sm:px-5', body: 'p-4 sm:p-5' }">
+  <UCard
+    v-else
+    class="rounded-2xl shadow-xs dark:shadow-none"
+    :ui="{ root: 'rounded-2xl', header: 'px-5 py-3.5 sm:px-6', body: 'p-5 sm:p-6' }"
+  >
     <template #header>
       <h3 :class="['text-xs font-medium text-muted', { uppercase: isEnglishLocale }]">
         {{ t('admin.dashboard.tokenUsageTrend') }}
@@ -53,7 +57,13 @@ import {
 import { Line } from 'vue-chartjs'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import { calculateCacheHitRate } from '@/utils/formatters'
-import { chartTooltipStyle, useChartTheme } from './chartTheme'
+import {
+  chartTooltipStyle,
+  createCompactTimeTickCallback,
+  makeAreaGradient,
+  solidPointLegendLabels,
+  useChartTheme
+} from './chartTheme'
 import type { TrendDataPoint } from '@/types'
 
 ChartJS.register(
@@ -95,86 +105,115 @@ const chartColors = computed(() => ({
 }))
 
 const totalColor = computed(() => props.color || chartColors.value.text)
-
-// 纵向渐变：峰顶约 18% 透明度，往下淡出到 2%，谷底透明。宽 1px 足够采样。
-// 每种颜色单独缓存：明暗切换只换颜色、不换 chartArea 时也不会沿用旧颜色的渐变。
-function makeAreaGradient(color: string) {
-  const gradientCache = new WeakMap<object, CanvasGradient>()
-  return (context: { chart: { chartArea?: { top: number; bottom: number; left: number; right: number }; canvas: HTMLCanvasElement } }) => {
-    const { chartArea, canvas } = context.chart
-    if (!chartArea || !canvas) return `${color}0c`
-    const key = chartArea as unknown as object
-    let gradient = gradientCache.get(key)
-    if (!gradient) {
-      gradient = canvas.getContext('2d')!.createLinearGradient(0, chartArea.top, 0, chartArea.bottom)
-      gradient.addColorStop(0, `${color}2e`)
-      gradient.addColorStop(0.72, `${color}14`)
-      gradient.addColorStop(1, `${color}00`)
-      gradientCache.set(key, gradient)
-    }
-    return gradient
-  }
-}
+const trendLabels = computed(() => props.trendData.map((d) => d.date))
 
 const chartData = computed(() => {
   void locale?.value
   if (!props.trendData?.length) return null
+  const singlePoint = props.trendData.length <= 2
+  const pointRadius = singlePoint ? 3.5 : 0
+  const surface = theme.value.surface
 
   return {
-    labels: props.trendData.map((d) => d.date),
+    labels: trendLabels.value,
     datasets: props.mode === 'total' ? [{
       label: t('dashboard.totalUsage'),
       data: props.trendData.map(d => d.total_tokens),
       borderColor: totalColor.value,
       // 纵向渐变填充：峰顶浓、谷底透明，比平铺低透明度更有深度
-      backgroundColor: makeAreaGradient(totalColor.value),
+      backgroundColor: makeAreaGradient(totalColor.value, 0.18, 0.06),
       borderWidth: 2,
-      pointRadius: 2,
-      pointHoverRadius: 4,
+      pointRadius,
+      pointHoverRadius: 4.5,
+      pointHitRadius: 12,
       pointBackgroundColor: totalColor.value,
+      pointHoverBackgroundColor: totalColor.value,
+      pointHoverBorderColor: surface,
+      pointHoverBorderWidth: 2,
       fill: true,
-      tension: 0.25,
+      tension: 0.35,
+      cubicInterpolationMode: 'monotone' as const,
     }] : [
       {
         label: t('usage.legendInput'),
         data: props.trendData.map((d) => d.input_tokens),
         borderColor: chartColors.value.input,
-        backgroundColor: `${chartColors.value.input}20`,
+        backgroundColor: makeAreaGradient(chartColors.value.input, 0.14, 0.03),
+        borderWidth: 2,
+        pointRadius,
+        pointHoverRadius: 4,
+        pointHitRadius: 12,
+        pointBackgroundColor: chartColors.value.input,
+        pointHoverBorderColor: surface,
+        pointHoverBorderWidth: 2,
         fill: true,
-        tension: 0.3
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const
       },
       {
         label: t('usage.legendOutput'),
         data: props.trendData.map((d) => d.output_tokens),
         borderColor: chartColors.value.output,
-        backgroundColor: `${chartColors.value.output}20`,
+        backgroundColor: makeAreaGradient(chartColors.value.output, 0.12, 0.02),
+        borderWidth: 2,
+        pointRadius,
+        pointHoverRadius: 4,
+        pointHitRadius: 12,
+        pointBackgroundColor: chartColors.value.output,
+        pointHoverBorderColor: surface,
+        pointHoverBorderWidth: 2,
         fill: true,
-        tension: 0.3
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const
       },
       {
         label: t('usage.legendCacheCreation'),
         data: props.trendData.map((d) => d.cache_creation_tokens),
         borderColor: chartColors.value.cacheCreation,
-        backgroundColor: `${chartColors.value.cacheCreation}20`,
-        fill: true,
-        tension: 0.3
+        backgroundColor: chartColors.value.cacheCreation,
+        borderWidth: 2,
+        pointRadius,
+        pointHoverRadius: 4,
+        pointHitRadius: 12,
+        pointBackgroundColor: chartColors.value.cacheCreation,
+        pointHoverBorderColor: surface,
+        pointHoverBorderWidth: 2,
+        fill: false,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const
       },
       {
         label: t('usage.legendCacheRead'),
         data: props.trendData.map((d) => d.cache_read_tokens),
         borderColor: chartColors.value.cacheRead,
-        backgroundColor: `${chartColors.value.cacheRead}20`,
-        fill: true,
-        tension: 0.3
+        backgroundColor: chartColors.value.cacheRead,
+        borderWidth: 2,
+        pointRadius,
+        pointHoverRadius: 4,
+        pointHitRadius: 12,
+        pointBackgroundColor: chartColors.value.cacheRead,
+        pointHoverBorderColor: surface,
+        pointHoverBorderWidth: 2,
+        fill: false,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const
       },
       {
         label: t('usage.legendCacheHitRate'),
         data: props.trendData.map((d) => calculateCacheHitRate(d) ?? 0),
         borderColor: chartColors.value.cacheHitRate,
-        backgroundColor: `${chartColors.value.cacheHitRate}20`,
-        borderDash: [5, 5],
+        backgroundColor: chartColors.value.cacheHitRate,
+        borderWidth: 1.75,
+        borderDash: [5, 4],
+        pointRadius,
+        pointHoverRadius: 4,
+        pointHitRadius: 12,
+        pointBackgroundColor: chartColors.value.cacheHitRate,
+        pointHoverBorderColor: surface,
+        pointHoverBorderWidth: 2,
         fill: false,
-        tension: 0.3,
+        tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         yAxisID: 'yPercent'
       }
     ]
@@ -185,6 +224,7 @@ const lineOptions = computed(() => {
   void locale?.value
   const actualCostLabel = t('usage.actualCost')
   const standardCostLabel = t('usage.standardCost')
+  const labels = trendLabels.value
   return {
     animation: props.animationDuration === undefined ? (false as const) : { duration: props.animationDuration },
     responsive: true,
@@ -197,21 +237,16 @@ const lineOptions = computed(() => {
       legend: {
         display: props.mode !== 'total',
         position: 'top' as const,
-        labels: {
-          color: chartColors.value.text,
-          usePointStyle: true,
-          pointStyle: 'circle',
-          boxWidth: 8,
-          boxHeight: 8,
-          padding: 15,
-          font: {
-            size: 11
-          }
-        }
+        align: 'end' as const,
+        labels: solidPointLegendLabels(theme.value)
       },
       tooltip: {
         ...chartTooltipStyle(theme.value),
         callbacks: {
+          title: (tooltipItems: any) => {
+            const idx = tooltipItems[0]?.dataIndex
+            return idx !== undefined && labels[idx] ? labels[idx] : ''
+          },
           label: (context: any) => {
             if (context.dataset.yAxisID === 'yPercent') {
               return `${context.dataset.label}: ${context.raw.toFixed(1)}%`
@@ -233,25 +268,35 @@ const lineOptions = computed(() => {
       x: {
         border: { display: false },
         grid: {
-          display: props.mode !== 'total',
-          color: chartColors.value.grid
+          display: false
         },
         ticks: {
           color: chartColors.value.text,
+          maxRotation: 0,
+          minRotation: 0,
+          autoSkip: true,
+          autoSkipPadding: 14,
+          maxTicksLimit: 8,
+          padding: 6,
           font: {
-            size: 10
-          }
+            size: 11
+          },
+          callback: createCompactTimeTickCallback(labels)
         }
       },
       y: {
+        beginAtZero: true,
         border: { display: false },
         grid: {
-          color: chartColors.value.grid
+          color: chartColors.value.grid,
+          drawTicks: false
         },
         ticks: {
           color: chartColors.value.text,
+          maxTicksLimit: 5,
+          padding: 8,
           font: {
-            size: 10
+            size: 11
           },
           callback: (value: string | number) => formatTokens(Number(value))
         }
@@ -261,13 +306,16 @@ const lineOptions = computed(() => {
         position: 'right' as const,
         min: 0,
         max: 100,
+        border: { display: false },
         grid: {
           drawOnChartArea: false
         },
         ticks: {
           color: chartColors.value.cacheHitRate,
+          maxTicksLimit: 5,
+          padding: 8,
           font: {
-            size: 10
+            size: 11
           },
           callback: (value: string | number) => `${value}%`
         }

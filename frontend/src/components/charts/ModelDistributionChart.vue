@@ -51,6 +51,8 @@
       :layout="layout"
       :chart-data="chartData"
       :chart-options="doughnutOptions"
+      :center-value="modelCenterValue"
+      :center-label="modelCenterLabel"
       :rows="displayModelStats"
       :columns="modelColumns"
       :get-row-id="(model) => `model-${model.model}`"
@@ -59,48 +61,56 @@
       @select="(model) => toggleBreakdown('model', model.model)"
     >
       <template #model-cell="{ row }">
-        <HelpTooltip
-          v-if="!enableBreakdown"
-          trigger="auto"
-          :content="row.original.model"
-          width-class="w-max max-w-[calc(100vw-2rem)]"
-          class="!ml-0 min-w-0"
-        >
-          <template #trigger>
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 truncate rounded-sm font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-              :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px]'"
-              :title="row.original.model"
-            >
-              <span class="truncate">{{ row.original.model }}</span>
-            </button>
-          </template>
-        </HelpTooltip>
-        <HelpTooltip
-          v-else
-          trigger="hover"
-          :content="row.original.model"
-          width-class="w-max max-w-[calc(100vw-2rem)]"
-          class="!ml-0 min-w-0"
-        >
-          <template #trigger>
-            <button
-              type="button"
-              class="inline-flex items-center gap-1 truncate rounded-sm font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-              :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px]'"
-              :title="row.original.model"
-              :aria-expanded="expandedKey === `model-${row.original.model}`"
-              @click.stop="toggleBreakdown('model', row.original.model)"
-            >
-              <UIcon
-                :name="expandedKey === `model-${row.original.model}` ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
-                class="size-3 shrink-0"
-              />
-              <span class="truncate">{{ row.original.model }}</span>
-            </button>
-          </template>
-        </HelpTooltip>
+        <span class="inline-flex min-w-0 items-center gap-1.5">
+          <span
+            v-if="layout !== 'table'"
+            class="size-2 shrink-0 rounded-full"
+            aria-hidden="true"
+            :style="{ backgroundColor: modelRowColor(row.index) }"
+          />
+          <HelpTooltip
+            v-if="!enableBreakdown"
+            trigger="auto"
+            :content="row.original.model"
+            width-class="w-max max-w-[calc(100vw-2rem)]"
+            class="!ml-0 min-w-0"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 truncate rounded-sm font-medium text-highlighted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px]'"
+                :title="row.original.model"
+              >
+                <span class="truncate">{{ row.original.model }}</span>
+              </button>
+            </template>
+          </HelpTooltip>
+          <HelpTooltip
+            v-else
+            trigger="hover"
+            :content="row.original.model"
+            width-class="w-max max-w-[calc(100vw-2rem)]"
+            class="!ml-0 min-w-0"
+          >
+            <template #trigger>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 truncate rounded-sm font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                :class="layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[88px] @md:max-w-[150px] @lg:max-w-[180px]'"
+                :title="row.original.model"
+                :aria-expanded="expandedKey === `model-${row.original.model}`"
+                @click.stop="toggleBreakdown('model', row.original.model)"
+              >
+                <UIcon
+                  :name="expandedKey === `model-${row.original.model}` ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
+                  class="size-3 shrink-0"
+                />
+                <span class="truncate">{{ row.original.model }}</span>
+              </button>
+            </template>
+          </HelpTooltip>
+        </span>
       </template>
       <template #expanded>
         <p
@@ -130,6 +140,8 @@
       v-else-if="rankingDisplayItems.length > 0 && rankingChartData"
       :chart-data="rankingChartData"
       :chart-options="rankingDoughnutOptions"
+      :center-value="rankingCenterValue"
+      :center-label="t('admin.dashboard.spendingRankingSpend')"
       :rows="rankingDisplayItems"
       :columns="rankingColumns"
       :get-row-id="rankingRowId"
@@ -138,6 +150,11 @@
     >
       <template #user-cell="{ row }">
         <span class="flex min-w-0 items-center gap-2">
+          <span
+            class="size-2 shrink-0 rounded-full"
+            aria-hidden="true"
+            :style="{ backgroundColor: rankingRowColor(row.original, row.index) }"
+          />
           <span class="shrink-0 text-[11px] font-semibold text-dimmed tabular-nums">
             {{ row.original.isOther ? 'Σ' : `#${row.index + 1}` }}
           </span>
@@ -162,7 +179,14 @@ import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
-import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, underlineTabsUi, useChartTheme } from './chartTheme'
+import {
+  aggregateDoughnutSlices,
+  chartTooltipStyle,
+  doughnutDataset,
+  segmentedTabsUi,
+  underlineTabsUi,
+  useChartTheme
+} from './chartTheme'
 import type { ModelStat, UserSpendingRankingItem, UserBreakdownItem } from '@/types'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
@@ -315,9 +339,42 @@ const displayModelStats = computed(() => {
   return [...sourceStats].sort((a, b) => toFiniteNumber(b[metricKey]) - toFiniteNumber(a[metricKey]))
 })
 
+const aggregatedModels = computed(() => {
+  if (!displayModelStats.value.length) return null
+  return aggregateDoughnutSlices(
+    displayModelStats.value,
+    (m) => m.model,
+    (m) => toFiniteNumber(props.metric === 'actual_cost' ? m.actual_cost : m.total_tokens),
+    theme.value,
+    t('admin.dashboard.spendingRankingOther')
+  )
+})
+
+const modelRowColor = (index: number) =>
+  aggregatedModels.value?.rowColorForIndex(index) ?? theme.value.other
+
+const modelCenterValue = computed(() => {
+  if (!displayModelStats.value.length) return ''
+  const total = displayModelStats.value.reduce(
+    (sum, m) => sum + toFiniteNumber(props.metric === 'actual_cost' ? m.actual_cost : m.total_tokens),
+    0
+  )
+  return props.metric === 'actual_cost' ? `$${formatCost(total)}` : formatTokens(total)
+})
+
+const modelCenterLabel = computed(() =>
+  props.metric === 'actual_cost' ? t('admin.dashboard.actual') : t('admin.dashboard.tokens')
+)
+
 const chartData = computed(() => {
   if (!displayModelStats.value.length) return null
-
+  const agg = aggregatedModels.value
+  if (agg && agg.labels.length > 0) {
+    return {
+      labels: agg.labels,
+      datasets: [doughnutDataset(theme.value, agg.data, agg.backgroundColor)]
+    }
+  }
   return {
     labels: displayModelStats.value.map((m) => m.model),
     datasets: [
@@ -330,16 +387,27 @@ const chartData = computed(() => {
   }
 })
 
+const MAX_RANKING_DIRECT_SLICES = 7
+
 const rankingChartData = computed(() => {
   if (!props.rankingItems?.length) return null
 
-  const labels = props.rankingItems.map((item, index) => `#${index + 1} ${getRankingUserLabel(item)}`)
-  const data = props.rankingItems.map((item) => toFiniteNumber(item.actual_cost))
-  const backgroundColor = props.rankingItems.map((_, index) => paletteColor(index))
+  const shouldFoldRankingTail = props.rankingItems.length > MAX_RANKING_DIRECT_SLICES + 1
+  const directItems = shouldFoldRankingTail
+    ? props.rankingItems.slice(0, MAX_RANKING_DIRECT_SLICES)
+    : props.rankingItems
+  const foldedTailCost = shouldFoldRankingTail
+    ? props.rankingItems.slice(MAX_RANKING_DIRECT_SLICES).reduce((sum, item) => sum + toFiniteNumber(item.actual_cost), 0)
+    : 0
 
-  if (otherRankingItem.value) {
+  const labels = directItems.map((item, index) => `#${index + 1} ${getRankingUserLabel(item)}`)
+  const data = directItems.map((item) => toFiniteNumber(item.actual_cost))
+  const backgroundColor = directItems.map((_, index) => paletteColor(index))
+
+  const combinedOtherCost = (otherRankingItem.value?.actual_cost ?? 0) + foldedTailCost
+  if (otherRankingItem.value || foldedTailCost > 0) {
     labels.push(t('admin.dashboard.spendingRankingOther'))
-    data.push(otherRankingItem.value.actual_cost)
+    data.push(combinedOtherCost)
     // "Others" always gets the dimmed neutral, never a palette colour.
     backgroundColor.push(theme.value.other)
   }
@@ -348,6 +416,19 @@ const rankingChartData = computed(() => {
     labels,
     datasets: [doughnutDataset(theme.value, data, backgroundColor)]
   }
+})
+
+const rankingRowColor = (item: RankingDisplayItem, index: number) => {
+  if (item.isOther) return theme.value.other
+  const shouldFoldRankingTail = props.rankingItems.length > MAX_RANKING_DIRECT_SLICES + 1
+  if (shouldFoldRankingTail && index >= MAX_RANKING_DIRECT_SLICES) return theme.value.other
+  return paletteColor(index)
+}
+
+const rankingCenterValue = computed(() => {
+  if (!rankingDisplayItems.value.length) return ''
+  const total = rankingDisplayItems.value.reduce((sum, item) => sum + toFiniteNumber(item.actual_cost), 0)
+  return `$${formatCost(total)}`
 })
 
 const otherRankingItem = computed<RankingDisplayItem | null>(() => {
@@ -385,7 +466,7 @@ const doughnutOptions = computed(() => ({
   animation: props.animationDuration === undefined ? false : { duration: props.animationDuration },
   responsive: true,
   maintainAspectRatio: false,
-  cutout: '62%',
+  cutout: '70%',
   plugins: {
     legend: {
       display: false
@@ -411,7 +492,7 @@ const rankingDoughnutOptions = computed(() => ({
   animation: props.animationDuration === undefined ? false : { duration: props.animationDuration },
   responsive: true,
   maintainAspectRatio: false,
-  cutout: '62%',
+  cutout: '70%',
   plugins: {
     legend: {
       display: false

@@ -1,5 +1,8 @@
 <template>
-  <UCard :ui="{ header: 'flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5', body: 'p-4 sm:p-5' }">
+  <UCard
+    class="rounded-2xl shadow-xs dark:shadow-none"
+    :ui="{ root: 'rounded-2xl', header: 'flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-6', body: 'p-5 sm:p-6' }"
+  >
     <template #header>
       <h3 :class="layout === 'table' ? 'text-sm font-semibold text-highlighted' : 'text-xs font-medium uppercase text-muted'">
         {{ title || t('usage.endpointDistribution') }}
@@ -37,6 +40,8 @@
       :layout="layout"
       :chart-data="chartData"
       :chart-options="doughnutOptions"
+      :center-value="centerValue"
+      :center-label="centerLabel"
       :rows="displayEndpointStats"
       :columns="columns"
       :get-row-id="(item) => item.endpoint"
@@ -46,13 +51,19 @@
     >
       <template #endpoint-cell="{ row }">
         <span
-          class="inline-flex items-center gap-1 truncate font-medium"
+          class="inline-flex items-center gap-1.5 truncate font-medium"
           :class="[
             layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[180px]',
             enableBreakdown ? 'text-primary' : 'text-highlighted'
           ]"
           :title="row.original.endpoint"
         >
+          <span
+            v-if="layout !== 'table'"
+            class="size-2 shrink-0 rounded-full"
+            aria-hidden="true"
+            :style="{ backgroundColor: endpointRowColor(row.index) }"
+          />
           <UIcon
             v-if="enableBreakdown"
             :name="expandedKey === row.original.endpoint ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
@@ -79,7 +90,14 @@ import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
-import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, underlineTabsUi, useChartTheme } from './chartTheme'
+import {
+  aggregateDoughnutSlices,
+  chartTooltipStyle,
+  doughnutDataset,
+  segmentedTabsUi,
+  underlineTabsUi,
+  useChartTheme
+} from './chartTheme'
 import type { EndpointStat, UserBreakdownItem } from '@/types'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
@@ -199,9 +217,42 @@ const displayEndpointStats = computed(() => {
   return [...sourceStats].sort((a, b) => b[metricKey] - a[metricKey])
 })
 
+const aggregatedEndpoints = computed(() => {
+  if (!displayEndpointStats.value?.length) return null
+  return aggregateDoughnutSlices(
+    displayEndpointStats.value,
+    (item) => item.endpoint,
+    (item) => (props.metric === 'actual_cost' ? item.actual_cost : item.total_tokens),
+    theme.value,
+    t('admin.dashboard.spendingRankingOther')
+  )
+})
+
+const endpointRowColor = (index: number) =>
+  aggregatedEndpoints.value?.rowColorForIndex(index) ?? theme.value.other
+
+const centerValue = computed(() => {
+  if (!displayEndpointStats.value?.length) return ''
+  const total = displayEndpointStats.value.reduce(
+    (sum, item) => sum + (props.metric === 'actual_cost' ? item.actual_cost : item.total_tokens),
+    0
+  )
+  return props.metric === 'actual_cost' ? `$${formatCost(total)}` : formatTokens(total)
+})
+
+const centerLabel = computed(() =>
+  props.metric === 'actual_cost' ? t('admin.dashboard.actual') : t('admin.dashboard.tokens')
+)
+
 const chartData = computed(() => {
   if (!displayEndpointStats.value?.length) return null
-
+  const agg = aggregatedEndpoints.value
+  if (agg && agg.labels.length > 0) {
+    return {
+      labels: agg.labels,
+      datasets: [doughnutDataset(theme.value, agg.data, agg.backgroundColor)]
+    }
+  }
   return {
     labels: displayEndpointStats.value.map((item) => item.endpoint),
     datasets: [
@@ -220,7 +271,7 @@ const doughnutOptions = computed(() => ({
   animation: props.animationDuration === undefined ? false : { duration: props.animationDuration },
   responsive: true,
   maintainAspectRatio: false,
-  cutout: '62%',
+  cutout: '70%',
   plugins: {
     legend: {
       display: false
