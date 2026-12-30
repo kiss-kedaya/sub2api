@@ -264,7 +264,7 @@ const chartOptions = computed<ChartOptions<'bar' | 'line'>>(() => {
           maxTicksLimit: 8,
           padding: 6,
           font: { size: 11 },
-          callback: createCompactTimeTickCallback(labels),
+          callback: createCompactTimeTickCallback(labels, { preserveDates: true }),
         },
       },
       y: {

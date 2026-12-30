@@ -74,9 +74,9 @@ describe('UpstreamTrendChart', () => {
         mode: 'history',
         unit: 'USD',
         historyPoints: [
-          { balance: 100, unit: 'USD', sampled_at: '2026-12-29T08:00:00Z' },
-          { balance: 96, unit: 'USD', sampled_at: '2026-12-29T09:00:00Z' },
-          { balance: 92, unit: 'USD', sampled_at: '2026-12-29T10:00:00Z' },
+          { balance: 100, unit: 'USD', sampled_at: '2026-12-29T08:00:00' },
+          { balance: 96, unit: 'USD', sampled_at: '2026-12-29T09:00:00' },
+          { balance: 92, unit: 'USD', sampled_at: '2026-12-29T10:00:00' },
         ],
       },
       global: { stubs: { UIcon: true } },
@@ -89,8 +89,11 @@ describe('UpstreamTrendChart', () => {
     expect(options.scales.x.ticks.maxRotation).toBe(0)
     const tick0 = options.scales.x.ticks.callback(0, 0, [{ value: 0 }, { value: 1 }])
     const tick1 = options.scales.x.ticks.callback(1, 1, [{ value: 0 }, { value: 1 }])
+    // Dates stay on every visible history tick so autoSkip cannot drop day context.
     expect(tick0).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
-    expect(tick1).toMatch(/^\d{2}:\d{2}$/)
+    expect(tick1).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
+    expect(tick0).toBe('12-29 08:00')
+    expect(tick1).toBe('12-29 09:00')
     wrapper.unmount()
 
     const empty = mount(UpstreamTrendChart, {

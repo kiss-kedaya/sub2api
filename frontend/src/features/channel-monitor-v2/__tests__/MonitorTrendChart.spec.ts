@@ -56,16 +56,16 @@ describe('MonitorTrendChart', () => {
     const wrapper = mount(MonitorTrendChart, {
       props: {
         coverage: {
-          requested_start: '2026-12-29T08:00:00Z',
-          requested_end: '2026-12-29T11:00:00Z',
-          data_through: '2026-12-29T11:00:00Z',
+          requested_start: '2026-12-29T08:00:00',
+          requested_end: '2026-12-29T11:00:00',
+          data_through: '2026-12-29T11:00:00',
           bucket_seconds: 3600,
           coverage_complete: true,
         },
         trend: [
-          point('2026-12-29T08:00:00Z', 0.02, 0.72, 240),
-          point('2026-12-29T09:00:00Z', 0.01, 0.78, 210),
-          point('2026-12-29T10:00:00Z', 0.03, 0.75, 260),
+          point('2026-12-29T08:00:00', 0.02, 0.72, 240),
+          point('2026-12-29T09:00:00', 0.01, 0.78, 210),
+          point('2026-12-29T10:00:00', 0.03, 0.75, 260),
         ],
       },
       global: {
@@ -93,8 +93,11 @@ describe('MonitorTrendChart', () => {
     expect(options.scales.x.ticks.minRotation).toBe(0)
     const tick0 = options.scales.x.ticks.callback(0, 0, [{ value: 0 }, { value: 1 }])
     const tick1 = options.scales.x.ticks.callback(1, 1, [{ value: 0 }, { value: 1 }])
+    // Dates stay on every visible tick so autoSkip cannot drop day context.
     expect(tick0).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
-    expect(tick1).toMatch(/^\d{2}:\d{2}$/)
+    expect(tick1).toMatch(/^\d{2}-\d{2} \d{2}:\d{2}$/)
+    expect(tick0).toBe('12-29 08:00')
+    expect(tick1).toBe('12-29 09:00')
     wrapper.unmount()
   })
 })

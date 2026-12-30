@@ -17,13 +17,14 @@
       <!-- Collapsed micro icon pill: stays out of the way of chart axes & table pagination -->
       <button
         v-if="collapsed"
+        ref="collapsedToggle"
         type="button"
         data-testid="step-up-skip-notice-toggle"
         class="step-up-skip-pill pointer-events-auto relative z-10 inline-flex size-8 items-center justify-center rounded-full border border-default/80 bg-default/82 text-toned shadow-[0_4px_14px_-4px_rgb(15_23_42/0.14),0_1px_2px_rgb(15_23_42/0.06)] backdrop-blur-md backdrop-saturate-150 transition-[background-color,border-color,color,transform] duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary motion-reduce:active:scale-100 dark:border-white/12 dark:bg-elevated/84 dark:text-default dark:shadow-[0_6px_18px_-4px_rgb(0_0_0/0.48),inset_0_1px_0_rgb(255_255_255/0.06)]"
         :title="noticeText"
         :aria-label="`${t('common.expand')} · ${noticeText}`"
         :aria-expanded="false"
-        @click="collapsed = false"
+        @click="setCollapsed(false)"
       >
         <UIcon name="i-kubai-shield-check" class="size-3.5 shrink-0" aria-hidden="true" />
         <span
@@ -51,13 +52,14 @@
           {{ noticeText }}
         </span>
         <button
+          ref="expandedToggle"
           type="button"
           data-testid="step-up-skip-notice-toggle"
           class="step-up-skip-collapse-btn inline-flex size-5 shrink-0 items-center justify-center rounded-full text-dimmed transition-[background-color,color,transform] duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary motion-reduce:active:scale-100"
           :title="t('common.collapse')"
           :aria-label="t('common.collapse')"
           :aria-expanded="true"
-          @click="collapsed = true"
+          @click="setCollapsed(true)"
         >
           <UIcon name="i-kubai-chevron-right" class="size-3.5" aria-hidden="true" />
         </button>
@@ -67,7 +69,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useStepUpSkip } from '@/composables/useStepUpSkip'
 
@@ -75,6 +77,17 @@ const { t } = useI18n()
 const { visible, remainingSeconds, formattedRemaining } = useStepUpSkip()
 
 const collapsed = ref(false)
+const collapsedToggle = ref<HTMLButtonElement | null>(null)
+const expandedToggle = ref<HTMLButtonElement | null>(null)
+
+async function setCollapsed(next: boolean) {
+  const active = typeof document !== 'undefined' ? document.activeElement : null
+  const fromToggle = active === (next ? expandedToggle.value : collapsedToggle.value)
+  collapsed.value = next
+  await nextTick()
+  // Both states mount distinct buttons; keep keyboard focus on the replacement toggle.
+  if (fromToggle) (next ? collapsedToggle.value : expandedToggle.value)?.focus()
+}
 
 const noticeText = computed(() => t('stepUp.skipNotice', { time: formattedRemaining.value }))
 const isExpiringSoon = computed(() => remainingSeconds.value > 0 && remainingSeconds.value <= 60)

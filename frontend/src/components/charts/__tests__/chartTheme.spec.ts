@@ -272,5 +272,10 @@ describe('curated categorical palette & shared data-viz helpers', () => {
     expect(cb.call({}, 0, 0, ticks)).toBe('12-30 00:00')
     expect(cb.call({}, 1, 1, ticks)).toBe('02:00')
     expect(cb.call({}, 2, 2, ticks)).toBe('12-31 00:00')
+
+    const keepDates = createCompactTimeTickCallback(labels, { preserveDates: true })
+    expect(keepDates.call({}, 0, 0, ticks)).toBe('12-30 00:00')
+    expect(keepDates.call({}, 1, 1, ticks)).toBe('12-30 02:00')
+    expect(keepDates.call({}, 2, 2, ticks)).toBe('12-31 00:00')
   })
 })
