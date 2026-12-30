@@ -955,6 +955,19 @@ func applyReasoningEffortPolicyWithProtocol(body []byte, maxEffort string, mappi
 }
 
 func applyReasoningEffortPolicyWithProtocolAndModel(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string, protocol reasoningEffortProtocol, modelOverride string) ([]byte, bool, error) {
+	requestModel := strings.TrimSpace(gjson.Get(jsonView(body), "model").String())
+	targetModel := requestModel
+	if override := strings.TrimSpace(modelOverride); override != "" {
+		requestModel = override
+		targetModel = override
+	}
+	return applyReasoningEffortPolicyWithProtocolAndModels(body, maxEffort, mappings, overLimit, protocol, requestModel, targetModel)
+}
+
+// applyReasoningEffortPolicyWithProtocolAndModels separates the client-facing
+// model (used for model-scoped mapping/rule matching) from the resolved upstream
+// model (used only for GPT-6.3 persistent-mode detection).
+func applyReasoningEffortPolicyWithProtocolAndModels(body []byte, maxEffort string, mappings []ReasoningEffortMapping, overLimit string, protocol reasoningEffortProtocol, requestModel, targetModel string) ([]byte, bool, error) {
 	maxRank, hasMax := reasoningEffortRank(maxEffort)
 	if len(body) == 0 || (!hasMax && len(mappings) == 0) {
 		return body, false, nil
@@ -965,14 +978,18 @@ func applyReasoningEffortPolicyWithProtocolAndModel(body []byte, maxEffort strin
 	deny := hasMax && NormalizeMaxReasoningEffortOverLimit(overLimit) == ReasoningEffortOverLimitDeny
 	canonicalMax := NormalizeMaxReasoningEffort(maxEffort)
 
-	requestModel := strings.TrimSpace(gjson.Get(jsonView(body), "model").String())
-	if strings.TrimSpace(modelOverride) != "" {
-		requestModel = strings.TrimSpace(modelOverride)
+	requestModel = strings.TrimSpace(requestModel)
+	if requestModel == "" {
+		requestModel = strings.TrimSpace(gjson.Get(jsonView(body), "model").String())
+	}
+	targetModel = strings.TrimSpace(targetModel)
+	if targetModel == "" {
+		targetModel = requestModel
 	}
 	result := body
 	changed := false
 
-	isGPT63 := openai.GPT63ModelID(requestModel) != ""
+	isGPT63 := openai.GPT63ModelID(targetModel) != ""
 
 	// Direct Responses Persistent Mode uses reasoning.experimental.persistent
 	// with reasoning.effort omitted (or paired with a scalar effort). Only
@@ -990,7 +1007,7 @@ func applyReasoningEffortPolicyWithProtocolAndModel(body []byte, maxEffort strin
 					result = updated
 					changed = true
 				}
-				return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
+				return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, targetModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
 			}
 			if currentRank, recognized := reasoningEffortRank(effective); recognized {
 				effective = NormalizeMaxReasoningEffort(effective)
@@ -1016,7 +1033,7 @@ func applyReasoningEffortPolicyWithProtocolAndModel(body []byte, maxEffort strin
 					}
 				}
 			}
-			return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
+			return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, targetModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
 		}
 	}
 
@@ -1089,7 +1106,7 @@ func applyReasoningEffortPolicyWithProtocolAndModel(body []byte, maxEffort strin
 		changed = true
 	}
 
-	if updated, updatedChanged, err := applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings); err != nil {
+	if updated, updatedChanged, err := applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, targetModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings); err != nil {
 		return body, false, err
 	} else if updatedChanged {
 		result = updated
@@ -1293,11 +1310,22 @@ func ApplyProbeReasoningEffortPolicy(
 	}
 }
 
-func applyOpenAIWSReasoningEffortPolicy(payload []byte, hooks *OpenAIWSIngressHooks) ([]byte, error) {
+// applyOpenAIWSReasoningEffortPolicyForModels keeps scalar rule matching bound
+// to the client model while detecting GPT-6.3 persistent mode from the resolved
+// upstream model.
+func applyOpenAIWSReasoningEffortPolicyForModels(payload []byte, hooks *OpenAIWSIngressHooks, clientModel, upstreamModel string) ([]byte, error) {
 	if hooks == nil || (hooks.MaxReasoningEffort == "" && len(hooks.ReasoningEffortMappings) == 0) {
 		return payload, nil
 	}
-	capped, changed, err := ApplyOpenAIReasoningEffortPolicy(payload, hooks.MaxReasoningEffort, hooks.ReasoningEffortMappings, hooks.MaxReasoningEffortOverLimit)
+	protocol := reasoningEffortProtocolOpenAIChat
+	view := jsonView(payload)
+	if gjson.Get(view, "input").Exists() && !gjson.Get(view, "messages").Exists() {
+		protocol = reasoningEffortProtocolOpenAIResponses
+	}
+	capped, changed, err := applyReasoningEffortPolicyWithProtocolAndModels(
+		payload, hooks.MaxReasoningEffort, hooks.ReasoningEffortMappings, hooks.MaxReasoningEffortOverLimit,
+		protocol, clientModel, upstreamModel,
+	)
 	if err != nil {
 		return payload, err
 	}
@@ -1312,6 +1340,7 @@ func applyConfigUpdateReasoningEffortPolicy(
 	result []byte,
 	changed bool,
 	requestModel string,
+	targetModel string,
 	isGPT63 bool,
 	hasMax bool,
 	maxRank int,
@@ -1324,7 +1353,7 @@ func applyConfigUpdateReasoningEffortPolicy(
 	if !bodyMayContainConfigurationUpdate(result) {
 		return result, changed, nil
 	}
-	matcher := policyResponsesEffortMatcher(requestModel, mappings)
+	matcher := policyResponsesEffortMatcher(requestModel, targetModel, mappings)
 	prevIdx := -1
 	for {
 		// Codex CLI durably appends configuration_update items to input[] across
@@ -1379,8 +1408,12 @@ func applyConfigUpdateReasoningEffortPolicy(
 	}
 }
 
-func policyResponsesEffortMatcher(requestModel string, mappings []ReasoningEffortMapping) func(string) bool {
-	recognized := recognizedResponsesEffort(requestModel)
+func policyResponsesEffortMatcher(requestModel, targetModel string, mappings []ReasoningEffortMapping) func(string) bool {
+	effortModel := strings.TrimSpace(targetModel)
+	if effortModel == "" {
+		effortModel = requestModel
+	}
+	recognized := recognizedResponsesEffort(effortModel)
 	_, hasWildcard := selectReasoningEffortMapping(mappings, ReasoningEffortSourceUnknown, requestModel)
 	return func(effort string) bool {
 		if recognized(effort) {

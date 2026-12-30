@@ -1130,3 +1130,46 @@ func TestApplyProbeReasoningEffortPolicy(t *testing.T) {
 		require.Equal(t, string(chatBody), string(got2))
 	})
 }
+
+func TestReasoningEffortPolicy_EffectiveModelAndConfigUpdateAliasParity(t *testing.T) {
+	t.Parallel()
+
+	t.Run("HTTP helper matches rules scoped to effective upstream model when body carries alias", func(t *testing.T) {
+		ctx := WithOpenAIReasoningEffortPolicy(context.Background(), "", []ReasoningEffortMapping{
+			{From: ReasoningEffortPersistent, To: ReasoningEffortMappingDeny, MatchType: domain.ReasoningEffortMatchExact, Model: "gpt-6.3-astra"},
+		}, "")
+		body := []byte(`{"model":"public","input":"hi","reasoning":{"experimental":{"persistent":{"deadline":"24h"}}}}`)
+		_, _, err := ApplyOpenAIReasoningEffortPolicyForModelFromContext(ctx, body, "gpt-6.3-astra")
+		var denied *ReasoningEffortMappingDeniedError
+		require.ErrorAs(t, err, &denied)
+		require.Equal(t, ReasoningEffortPersistent, denied.Requested)
+	})
+
+	t.Run("HTTP helper rejects GPT-6.3 configuration_update disabled when body carries alias", func(t *testing.T) {
+		ctx := WithOpenAIReasoningEffortPolicy(context.Background(), "high", nil, ReasoningEffortOverLimitDeny)
+		body := []byte(`{"model":"public","input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`)
+		_, _, err := ApplyOpenAIReasoningEffortPolicyForModelFromContext(ctx, body, "gpt-6.3-astra")
+		var overLimit *ReasoningEffortOverLimitError
+		require.ErrorAs(t, err, &overLimit)
+		require.Equal(t, ReasoningEffortPersistent, overLimit.Requested)
+	})
+
+	t.Run("WS helper recognizes GPT-6.3 configuration_update disabled via upstream model while matching client alias rules", func(t *testing.T) {
+		body := []byte(`{"type":"response.create","model":"gpt-6.3-astra","input":[{"type":"configuration_update","reasoning":{"effort":"disabled"}}]}`)
+		_, err := applyOpenAIWSReasoningEffortPolicyForModels(body, &OpenAIWSIngressHooks{
+			MaxReasoningEffort:          "high",
+			MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDeny,
+		}, "public", "gpt-6.3-astra")
+		var overLimit *ReasoningEffortOverLimitError
+		require.ErrorAs(t, err, &overLimit)
+		require.Equal(t, ReasoningEffortPersistent, overLimit.Requested)
+
+		got, err := applyOpenAIWSReasoningEffortPolicyForModels(body, &OpenAIWSIngressHooks{
+			ReasoningEffortMappings: []ReasoningEffortMapping{
+				{From: ReasoningEffortPersistent, To: "medium", MatchType: domain.ReasoningEffortMatchExact, Model: "public"},
+			},
+		}, "public", "gpt-6.3-astra")
+		require.NoError(t, err)
+		require.Equal(t, "medium", gjson.GetBytes(got, "input.0.reasoning.effort").String())
+	})
+}

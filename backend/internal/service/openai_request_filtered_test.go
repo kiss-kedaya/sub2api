@@ -3,7 +3,12 @@
 package service
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -95,4 +100,33 @@ func TestOpenAIRequestFilteredChannelAdmission(t *testing.T) {
 		}
 		require.Equal(t, target == "gpt-4o", svc.CanForwardOpenAIRequestFilteredRetry(t.Context(), group, a, a, "gpt-4.1", ""), target)
 	}
+}
+
+func TestForwardResponses_FilteredAlternateDoesNotFallBackToChat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"gpt-5.4","input":"hello","stream":false}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusMethodNotAllowed,
+		Header:     http.Header{"Content-Type": []string{"text/plain"}},
+		Body:       io.NopCloser(strings.NewReader("405 Method Not Allowed")),
+	}}
+	cfg := rawChatCompletionsTestConfig()
+	cfg.Gateway.OpenAIRequestFilteredHosts = []string{"b.example"}
+	svc := &OpenAIGatewayService{cfg: cfg, httpUpstream: upstream}
+	account := rawChatCompletionsTestAccount()
+	account.Credentials["pool_mode"] = true
+	account.Credentials["base_url"] = "https://b.example"
+
+	ctx := WithOpenAIRequestFilteredFailover(context.Background(), true)
+	result, err := svc.Forward(ctx, c, account, body)
+	require.Nil(t, result)
+	require.Error(t, err)
+	require.Len(t, upstream.requests, 1, "filtered alternate must not issue a second HTTP request")
+	require.Equal(t, "https://b.example/v1/responses", upstream.requests[0].URL.String())
 }
