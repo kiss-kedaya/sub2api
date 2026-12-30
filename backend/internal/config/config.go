@@ -1425,6 +1425,11 @@ type GatewayConfig struct {
 	VideoStageRateLimitPerWindow int `mapstructure:"video_stage_rate_limit_per_window"`
 	// VideoBridgeMode selects bridge execution mode ("auto" default; reserved for PR-3).
 	VideoBridgeMode string `mapstructure:"video_bridge_mode"`
+	// VideoBridgeStageFirst stages valid MP4 user_data uploads directly into the
+	// cross-node video staging store on POST /v1/files without probing upstream
+	// /v1/files relays first (matching official upstream sub2api behavior; L3
+	// opted-in API-key relay and L4 OAuth MCP still execute on /v1/responses).
+	VideoBridgeStageFirst bool `mapstructure:"video_bridge_stage_first"`
 	// VideoBridgeFFmpegPath / VideoBridgeFFprobePath / VideoBridgeBwrapPath / VideoBridgeTempDir / VideoBridgeMaxConcurrency
 	// configure the sandboxed local FFmpeg executor (reserved for PR-3).
 	VideoBridgeFFmpegPath     string `mapstructure:"video_bridge_ffmpeg_path"`
@@ -3425,6 +3430,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.video_stage_ttl_seconds", 900)
 	viper.SetDefault("gateway.video_stage_rate_limit_per_window", 10)
 	viper.SetDefault("gateway.video_bridge_mode", "auto")
+	viper.SetDefault("gateway.video_bridge_stage_first", false)
 	viper.SetDefault("gateway.video_bridge_ffmpeg_path", "/usr/bin/ffmpeg")
 	viper.SetDefault("gateway.video_bridge_ffprobe_path", "/usr/bin/ffprobe")
 	viper.SetDefault("gateway.video_bridge_bwrap_path", "/usr/bin/bwrap")

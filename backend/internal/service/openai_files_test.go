@@ -935,3 +935,118 @@ func TestCanFallbackOpenAIVideoUploadToStagingFreshnessAndFailClosed(t *testing.
 	cache.mu.Unlock()
 	require.False(t, svc.CanFallbackOpenAIVideoUploadToStaging(ctx, apiKey, nil), "cold-loaded Files record without local filesRecordedAt must fail closed")
 }
+
+func TestIsOpenAIFilesEndpointUnsupportedError_NewAPIAndSub2APIRejections(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+		want   bool
+	}{
+		{
+			name:   "newapi_model_name_not_specified",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"Model name not specified, model name cannot be empty (request id: 20261230071649)","type":"api_error"}}`,
+			want:   true,
+		},
+		{
+			name:   "sub2api_files_not_enabled_400",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"Files API is not enabled","type":"invalid_request_error"}}`,
+			want:   true,
+		},
+		{
+			name:   "sub2api_files_not_enabled_404",
+			status: http.StatusNotFound,
+			body:   `{"error":{"message":"Files API is not enabled","type":"not_found_error"}}`,
+			want:   true,
+		},
+		{
+			name:   "client_bad_purpose_not_endpoint_unsupported",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"message":"invalid purpose: bogus","type":"invalid_request_error"}}`,
+			want:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, IsOpenAIFilesEndpointUnsupportedError(tc.status, []byte(tc.body)))
+		})
+	}
+}
+
+func TestShouldStageOpenAIVideoDirectly(t *testing.T) {
+	stageStore := &mockServiceVideoStageStore{}
+
+	svcDefault := &OpenAIGatewayService{
+		cfg:             &config.Config{Gateway: config.GatewayConfig{VideoBridgeEnabled: true, VideoBridgeMode: "auto"}},
+		videoStageStore: stageStore,
+	}
+	require.False(t, svcDefault.ShouldStageOpenAIVideoDirectly())
+
+	svcStageFirst := &OpenAIGatewayService{
+		cfg:             &config.Config{Gateway: config.GatewayConfig{VideoBridgeEnabled: true, VideoBridgeMode: "auto", VideoBridgeStageFirst: true}},
+		videoStageStore: stageStore,
+	}
+	require.True(t, svcStageFirst.ShouldStageOpenAIVideoDirectly())
+
+	for _, mode := range []string{"local", "local_ffmpeg", "agentic_ffmpeg"} {
+		svcLocal := &OpenAIGatewayService{
+			cfg:             &config.Config{Gateway: config.GatewayConfig{VideoBridgeEnabled: true, VideoBridgeMode: mode}},
+			videoStageStore: stageStore,
+		}
+		require.True(t, svcLocal.ShouldStageOpenAIVideoDirectly(), "mode=%s should stage MP4 directly", mode)
+	}
+
+	for _, mode := range []string{"disabled", "off"} {
+		svcDisabled := &OpenAIGatewayService{
+			cfg:             &config.Config{Gateway: config.GatewayConfig{VideoBridgeEnabled: true, VideoBridgeMode: mode, VideoBridgeStageFirst: true}},
+			videoStageStore: stageStore,
+		}
+		require.False(t, svcDisabled.ShouldStageOpenAIVideoDirectly(), "mode=%s must disable direct staging even when stage_first=true", mode)
+	}
+
+	svcNoStore := &OpenAIGatewayService{
+		cfg: &config.Config{Gateway: config.GatewayConfig{VideoBridgeEnabled: true, VideoBridgeStageFirst: true}},
+	}
+	require.False(t, svcNoStore.ShouldStageOpenAIVideoDirectly())
+
+	// Verify MP4-only eligibility helper keeps non-MP4 video formats on upstream route.
+	require.True(t, (&SpooledOpenAIFileUpload{IsVideo: true, Purpose: "user_data", Filename: "clip.mp4", FileContentType: "video/mp4"}).IsStageableMP4())
+	require.True(t, (&SpooledOpenAIFileUpload{IsVideo: true, Purpose: "user_data", Filename: "clip.mp4", FileContentType: "application/octet-stream"}).IsStageableMP4())
+	require.False(t, (&SpooledOpenAIFileUpload{IsVideo: true, Purpose: "user_data", Filename: "clip.webm", FileContentType: "video/webm"}).IsStageableMP4())
+	require.False(t, (&SpooledOpenAIFileUpload{IsVideo: true, Purpose: "user_data", Filename: "clip.mkv", FileContentType: "video/x-matroska"}).IsStageableMP4())
+	require.False(t, (&SpooledOpenAIFileUpload{IsVideo: true, Purpose: "user_data", Filename: "clip.webm", FileContentType: "application/octet-stream"}).IsStageableMP4())
+}
+
+func TestIsOpenAIUnsupportedVideoReadToolError_ClientServerOnlyIsolation(t *testing.T) {
+	serverOnlyBody := []byte(`{"error":{"type":"invalid_request_error","message":"expected one server video_read tool and one uploaded video in a non-streaming user message with text"}}`)
+	// Must NOT be treated as a generic server-mode video_read capability failure.
+	require.False(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, serverOnlyBody))
+	require.True(t, IsOpenAIClientVideoReadServerOnlyError(http.StatusBadRequest, serverOnlyBody))
+
+	// Capability recording must ignore serverOnlyBody on server-mode requests,
+	// and mark ONLY VideoReadClient on execution:"client" requests.
+	svc := &OpenAIGatewayService{}
+	acc := &Account{ID: 901, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+	serverCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityVideoRead)
+	svc.RecordOpenAISIWCUnsupportedCapability(serverCtx, acc, http.StatusBadRequest, serverOnlyBody)
+	mask, hit := svc.getOpenAISIWCCapabilityCache().get(acc.ID, time.Now())
+	require.False(t, hit)
+	require.Zero(t, mask)
+
+	clientCtx := WithOpenAISIWCRequiredCapabilityMask(context.Background(), OpenAISIWCCapabilityVideoReadClient)
+	svc.RecordOpenAISIWCUnsupportedCapability(clientCtx, acc, http.StatusBadRequest, serverOnlyBody)
+	mask, hit = svc.getOpenAISIWCCapabilityCache().get(acc.ID, time.Now())
+	require.True(t, hit)
+	require.Equal(t, OpenAISIWCCapabilityVideoReadClient, mask)
+
+	oauthOnly := []byte(`{"error":{"type":"invalid_request_error","message":"video_read requires an OpenAI OAuth or video_read-enabled API key model"}}`)
+	require.True(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, oauthOnly))
+
+	unrelated := []byte(`{"error":{"type":"invalid_request_error","message":"Invalid value: 'input_video'."}}`)
+	require.False(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, unrelated))
+
+	compactionErr := []byte(`{"error":{"type":"invalid_request_error","message":"video_read is not supported on compaction requests"}}`)
+	require.False(t, IsOpenAIUnsupportedVideoReadToolError(http.StatusBadRequest, compactionErr))
+}

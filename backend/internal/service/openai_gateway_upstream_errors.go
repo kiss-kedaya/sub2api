@@ -771,7 +771,10 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	trimmedMsg := strings.TrimRight(msg, ".! ")
 	if trimmedMsg == "this route does not support video_read" ||
 		trimmedMsg == "this route does not support 'video_read'" ||
-		trimmedMsg == `this route does not support "video_read"` {
+		trimmedMsg == `this route does not support "video_read"` ||
+		trimmedMsg == "video_read is not supported" ||
+		trimmedMsg == "video_read is not supported on this route" ||
+		strings.Contains(trimmedMsg, "video_read requires an openai oauth") {
 		return true
 	}
 	const prefix = "unsupported tool type:"
@@ -792,6 +795,25 @@ func isOpenAIUnsupportedVideoReadToolError(statusCode int, body []byte) bool {
 	default:
 		return false
 	}
+}
+
+// IsOpenAIClientVideoReadServerOnlyError reports whether an OpenAI upstream
+// HTTP 400 JSON error rejected a client-execution video_read request because
+// the upstream only supports the hosted server-side video_read subset (for
+// example, an older sub2api relay prior to upstream PR #9761). Callers MUST
+// gate this strictly on requests carrying OpenAISIWCCapabilityVideoReadClient
+// so invalid server-mode requests (such as stream:true or tool_choice) preserve
+// their validation error without changing account capability state.
+func IsOpenAIClientVideoReadServerOnlyError(statusCode int, body []byte) bool {
+	if statusCode != http.StatusBadRequest || len(body) == 0 || !gjson.ValidBytes(body) {
+		return false
+	}
+	errType := strings.ToLower(strings.TrimSpace(openAISIWCErrorType(body)))
+	if errType != "" && errType != "invalid_request_error" && errType != "bad_request" {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(ExtractOpenAISIWCUpstreamErrorMessage(body)))
+	return strings.Contains(msg, "expected one server video_read tool")
 }
 
 // IsOpenAIUnsupportedAudioInputError reports whether an OpenAI upstream

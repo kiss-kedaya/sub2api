@@ -437,6 +437,25 @@ type SpooledOpenAIFileUpload struct {
 	closed        bool
 }
 
+// IsStageableMP4 reports whether a spooled upload is an MP4-compatible
+// user_data video eligible for local MP4 validation and gateway staging.
+// Non-MP4 video formats (e.g. WebM, MKV, AVI) return false so they stay on the
+// upstream /v1/files route even when stage-first or local mode is enabled.
+func (u *SpooledOpenAIFileUpload) IsStageableMP4() bool {
+	if u == nil || !u.IsVideo || !strings.EqualFold(strings.TrimSpace(u.Purpose), "user_data") {
+		return false
+	}
+	ct := strings.ToLower(strings.TrimSpace(u.FileContentType))
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
+	if ct != "" && ct != "application/octet-stream" {
+		return ct == "video/mp4" || ct == "video/x-m4v"
+	}
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(u.Filename)))
+	return ext == ".mp4" || ext == ".m4v"
+}
+
 type multipartFilePartReadCloser struct {
 	part   *multipart.Part
 	parent io.ReadCloser
@@ -891,6 +910,24 @@ func (s *OpenAIGatewayService) VideoBridgeEnabled() bool {
 // explicitly enabled and backed by a dedicated staging Redis store.
 func (s *OpenAIGatewayService) VideoStagingAvailable() bool {
 	return s.VideoBridgeEnabled() && s.videoStageStore != nil
+}
+
+// ShouldStageOpenAIVideoDirectly reports whether POST /v1/files MP4 user_data
+// uploads should bypass upstream /v1/files relay probing and stage directly in
+// the cross-node staging store (matching official upstream sub2api's stage-first
+// upload lifecycle while keeping L3 opted-in API-key relay and L4 OAuth MCP on
+// POST /v1/responses).
+func (s *OpenAIGatewayService) ShouldStageOpenAIVideoDirectly() bool {
+	if !s.VideoStagingAvailable() {
+		return false
+	}
+	switch s.VideoBridgeMode() {
+	case "disabled", "off":
+		return false
+	case "local", "local_ffmpeg", "agentic_ffmpeg":
+		return true
+	}
+	return s.cfg != nil && s.cfg.Gateway.VideoBridgeStageFirst
 }
 
 // VideoStageMaxFileBytes returns the maximum allowed staged MP4 size (default 32 MiB).
@@ -2420,6 +2457,7 @@ func isOpenAIFilesEndpointUnsupportedError(statusCode int, body []byte) bool {
 		msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(body)))
 		for _, phrase := range []string{
 			"files api is not supported",
+			"files api is not enabled",
 			"files endpoint is not supported",
 			"unsupported endpoint",
 			"unknown endpoint",
@@ -2429,6 +2467,10 @@ func isOpenAIFilesEndpointUnsupportedError(statusCode int, body []byte) bool {
 			"not supported on this channel",
 			"does not support /v1/files",
 			"does not support files api",
+			"model name not specified",
+			"model name cannot be empty",
+			"route not found",
+			"no route matched",
 		} {
 			if strings.Contains(msg, phrase) {
 				return true

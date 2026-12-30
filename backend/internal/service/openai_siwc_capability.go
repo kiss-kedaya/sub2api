@@ -1060,6 +1060,14 @@ func inferOpenAISIWCUnsupportedCapabilities(reqMask OpenAISIWCCapabilityMask, re
 		return inferredOpenAIVideoReadCapabilityBits(reqMask)
 	}
 
+	// An upstream relay that rejects client-execution video_read because it only
+	// accepts hosted server-mode requests marks VideoReadClient ONLY when the
+	// request actually carried execution:"client" (never server-mode requests).
+	if reqMask&OpenAISIWCCapabilityVideoReadClient != 0 &&
+		IsOpenAIClientVideoReadServerOnlyError(http.StatusBadRequest, responseBody) {
+		return OpenAISIWCCapabilityVideoReadClient
+	}
+
 	// Pure audio input rejection (without an explicit SIWC/Codex error code)
 	// marks AudioVideo only so future audio/video requests skip this account
 	// without tainting image/file Multimodal, VideoRead, HostedTools, or text.
@@ -1916,10 +1924,12 @@ func (s *OpenAIGatewayService) RecordOpenAISIWCUnsupportedCapability(ctx context
 	if !s.isOpenAICapabilityAutoDetectEnabled(ctx) {
 		return
 	}
-	if !isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) {
+	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
+	clientServerOnly := reqMask&OpenAISIWCCapabilityVideoReadClient != 0 &&
+		IsOpenAIClientVideoReadServerOnlyError(statusCode, responseBody)
+	if !isOpenAICapabilityMismatchUpstreamError(statusCode, responseBody) && !clientServerOnly {
 		return
 	}
-	reqMask := openAISIWCRequiredCapabilitiesFromContext(ctx)
 	detected := inferOpenAISIWCUnsupportedCapabilities(reqMask, responseBody)
 	if account.GetOpenAIMultimodalMode() == OpenAIMultimodalModeForceOn {
 		detected &^= OpenAISIWCCapabilityMultimodal
