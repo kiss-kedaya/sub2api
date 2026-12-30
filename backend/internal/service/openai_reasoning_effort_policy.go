@@ -1007,7 +1007,7 @@ func applyReasoningEffortPolicyWithProtocolAndModels(body []byte, maxEffort stri
 					result = updated
 					changed = true
 				}
-				return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
+				return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, targetModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
 			}
 			if currentRank, recognized := reasoningEffortRank(effective); recognized {
 				effective = NormalizeMaxReasoningEffort(effective)
@@ -1033,7 +1033,7 @@ func applyReasoningEffortPolicyWithProtocolAndModels(body []byte, maxEffort stri
 					}
 				}
 			}
-			return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
+			return applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, targetModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings)
 		}
 	}
 
@@ -1106,7 +1106,7 @@ func applyReasoningEffortPolicyWithProtocolAndModels(body []byte, maxEffort stri
 		changed = true
 	}
 
-	if updated, updatedChanged, err := applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings); err != nil {
+	if updated, updatedChanged, err := applyConfigUpdateReasoningEffortPolicy(body, result, changed, requestModel, targetModel, isGPT63, hasMax, maxRank, canonicalMax, deny, mappings); err != nil {
 		return body, false, err
 	} else if updatedChanged {
 		result = updated
@@ -1340,6 +1340,7 @@ func applyConfigUpdateReasoningEffortPolicy(
 	result []byte,
 	changed bool,
 	requestModel string,
+	targetModel string,
 	isGPT63 bool,
 	hasMax bool,
 	maxRank int,
@@ -1352,7 +1353,7 @@ func applyConfigUpdateReasoningEffortPolicy(
 	if !bodyMayContainConfigurationUpdate(result) {
 		return result, changed, nil
 	}
-	matcher := policyResponsesEffortMatcher(requestModel, mappings)
+	matcher := policyResponsesEffortMatcher(requestModel, targetModel, mappings)
 	prevIdx := -1
 	for {
 		// Codex CLI durably appends configuration_update items to input[] across
@@ -1407,8 +1408,12 @@ func applyConfigUpdateReasoningEffortPolicy(
 	}
 }
 
-func policyResponsesEffortMatcher(requestModel string, mappings []ReasoningEffortMapping) func(string) bool {
-	recognized := recognizedResponsesEffort(requestModel)
+func policyResponsesEffortMatcher(requestModel, targetModel string, mappings []ReasoningEffortMapping) func(string) bool {
+	effortModel := strings.TrimSpace(targetModel)
+	if effortModel == "" {
+		effortModel = requestModel
+	}
+	recognized := recognizedResponsesEffort(effortModel)
 	_, hasWildcard := selectReasoningEffortMapping(mappings, ReasoningEffortSourceUnknown, requestModel)
 	return func(effort string) bool {
 		if recognized(effort) {
