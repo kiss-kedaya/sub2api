@@ -279,13 +279,14 @@ type ChannelMonitorV2ModelRow struct {
 }
 
 type ChannelMonitorV2MatrixRow struct {
-	Platform  string                       `json:"platform"`
-	GroupID   *int64                       `json:"group_id,omitempty"`
-	GroupName string                       `json:"group_name,omitempty"`
-	Model     string                       `json:"model,omitempty"`
-	Metrics   ChannelMonitorV2Metric       `json:"metrics"`
-	Health    ChannelMonitorV2Health       `json:"health"`
-	Buckets   []ChannelMonitorV2TrendPoint `json:"buckets"`
+	Platform     string                       `json:"platform"`
+	GroupID      *int64                       `json:"group_id,omitempty"`
+	GroupName    string                       `json:"group_name,omitempty"`
+	DisplayOrder *int                         `json:"display_order,omitempty"`
+	Model        string                       `json:"model,omitempty"`
+	Metrics      ChannelMonitorV2Metric       `json:"metrics"`
+	Health       ChannelMonitorV2Health       `json:"health"`
+	Buckets      []ChannelMonitorV2TrendPoint `json:"buckets"`
 	// QualityBuckets is the group's degradation (降智) history, aligned to the
 	// same range/bucket as Buckets. Present only for groups with degradation
 	// detection enabled and only on group-scoped views.
@@ -2116,6 +2117,14 @@ func cloneChannelMonitorV2ModelList(in *ChannelMonitorV2List[ChannelMonitorV2Mod
 	return out
 }
 
+func cloneChannelMonitorV2IntPtr(in *int) *int {
+	if in == nil {
+		return nil
+	}
+	v := *in
+	return &v
+}
+
 func cloneChannelMonitorV2Matrix(in *ChannelMonitorV2Matrix) *ChannelMonitorV2Matrix {
 	if in == nil {
 		return nil
@@ -2137,6 +2146,7 @@ func cloneChannelMonitorV2Matrix(in *ChannelMonitorV2Matrix) *ChannelMonitorV2Ma
 				Platform:       row.Platform,
 				GroupID:        cloneInt64Ptr(row.GroupID),
 				GroupName:      row.GroupName,
+				DisplayOrder:   cloneChannelMonitorV2IntPtr(row.DisplayOrder),
 				Model:          row.Model,
 				Metrics:        cloneChannelMonitorV2Metric(row.Metrics),
 				Health:         cloneChannelMonitorV2Health(row.Health),

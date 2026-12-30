@@ -749,7 +749,8 @@ const apiKeySQLColumns = `
 	rate_limit_5h, rate_limit_1d, rate_limit_7d,
 	usage_5h, usage_1d, usage_7d,
 	window_5h_start, window_1d_start, window_7d_start,
-	concurrency_limit, anthropic_cache_ttl_mode, deepseek_tool_injection_enabled`
+	concurrency_limit, anthropic_cache_ttl_mode, deepseek_tool_injection_enabled,
+	disabled_by_scope, disabled_by_subsite_id, disable_reason, disabled_at`
 
 func validateAPIKeyInput(k *service.APIKey) error {
 	if k == nil {
@@ -776,7 +777,8 @@ const apiKeySQLColumnsAliased = `
 	ak.rate_limit_5h, ak.rate_limit_1d, ak.rate_limit_7d,
 	ak.usage_5h, ak.usage_1d, ak.usage_7d,
 	ak.window_5h_start, ak.window_1d_start, ak.window_7d_start,
-	ak.concurrency_limit, ak.anthropic_cache_ttl_mode, ak.deepseek_tool_injection_enabled`
+	ak.concurrency_limit, ak.anthropic_cache_ttl_mode, ak.deepseek_tool_injection_enabled,
+	ak.disabled_by_scope, ak.disabled_by_subsite_id, ak.disable_reason, ak.disabled_at`
 
 type apiKeyRowScanner struct {
 	k                   service.APIKey
@@ -794,6 +796,10 @@ type apiKeyRowScanner struct {
 	window1dStart       sql.NullTime
 	window7dStart       sql.NullTime
 	deepseekToolEnabled bool
+	disabledByScope     sql.NullString
+	disabledBySubsiteID sql.NullInt64
+	disableReason       sql.NullString
+	disabledAt          sql.NullTime
 }
 
 func (s *apiKeyRowScanner) dests() []any {
@@ -807,6 +813,7 @@ func (s *apiKeyRowScanner) dests() []any {
 		&s.k.Usage5h, &s.k.Usage1d, &s.k.Usage7d,
 		&s.window5hStart, &s.window1dStart, &s.window7dStart,
 		&s.k.ConcurrencyLimit, &s.k.AnthropicCacheTTLMode, &s.deepseekToolEnabled,
+		&s.disabledByScope, &s.disabledBySubsiteID, &s.disableReason, &s.disabledAt,
 	}
 }
 
@@ -836,6 +843,10 @@ func (s *apiKeyRowScanner) build() (*service.APIKey, error) {
 	k.AnthropicCacheTTLMode = service.NormalizeAnthropicCacheTTLMode(k.AnthropicCacheTTLMode)
 	deepseekVal := s.deepseekToolEnabled
 	k.DeepSeekToolInjectionEnabled = &deepseekVal
+	k.DisabledByScope = strings.TrimSpace(s.disabledByScope.String)
+	k.DisabledBySubsiteID = sqlNullInt64Ptr(s.disabledBySubsiteID)
+	k.DisableReason = s.disableReason.String
+	k.DisabledAt = sqlNullTimePtr(s.disabledAt)
 	return k, nil
 }
 

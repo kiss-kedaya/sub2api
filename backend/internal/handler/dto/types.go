@@ -132,6 +132,9 @@ type APIKey struct {
 	RiskDisabled bool       `json:"risk_disabled"`
 	RiskHitIP    *string    `json:"risk_hit_ip,omitempty"`
 	RiskHitAt    *time.Time `json:"risk_hit_at,omitempty"`
+	// DisableReason 仅在 status == "disabled" 时返回经白标净化的中性停用原因；
+	// 绝不暴露 disabled_by_scope / disabled_by_subsite_id 等内部归属字段。
+	DisableReason string `json:"disable_reason,omitempty"`
 
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`

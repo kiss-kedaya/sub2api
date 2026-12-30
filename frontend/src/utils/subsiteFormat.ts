@@ -264,6 +264,53 @@ export function formatSubsiteDateTime(value: string | null | undefined): string 
   return parsed.toLocaleString()
 }
 
+export function formatSubsiteRelativeTime(
+  value: string | null | undefined,
+  t: SubsiteTranslateFn,
+  nowMs = Date.now(),
+): string {
+  if (!value) return t('subsiteAdmin.users.neverLoggedIn')
+  const parsed = new Date(value)
+  const ts = parsed.getTime()
+  if (Number.isNaN(ts)) return t('subsiteAdmin.users.neverLoggedIn')
+
+  const diffSec = Math.floor((nowMs - ts) / 1000)
+  if (diffSec < 60) return t('subsiteAdmin.users.relativeTime.justNow')
+  const diffMin = Math.floor(diffSec / 60)
+  if (diffMin < 60) return t('subsiteAdmin.users.relativeTime.minutesAgo', { count: diffMin })
+  const diffHour = Math.floor(diffMin / 60)
+  if (diffHour < 24) return t('subsiteAdmin.users.relativeTime.hoursAgo', { count: diffHour })
+  const diffDay = Math.floor(diffHour / 24)
+  if (diffDay < 30) return t('subsiteAdmin.users.relativeTime.daysAgo', { count: diffDay })
+  return parsed.toLocaleDateString()
+}
+
+export function formatSubsiteSoftDeleteBlockReasons(
+  reasons: readonly string[] | null | undefined,
+  t: SubsiteTranslateFn,
+  te?: (key: string) => boolean,
+): string {
+  if (!Array.isArray(reasons) || reasons.length === 0) {
+    return t('subsiteAdmin.users.softDelete.ineligibleFallback')
+  }
+  const labels = reasons
+    .map((raw) => {
+      const code = (raw || '').trim()
+      if (!code) return ''
+      const i18nKey = `subsiteAdmin.users.softDelete.reasons.${code}`
+      if (te) {
+        return te(i18nKey) ? t(i18nKey) : code
+      }
+      const translated = t(i18nKey)
+      return translated === i18nKey ? code : translated
+    })
+    .filter(Boolean)
+  if (labels.length === 0) {
+    return t('subsiteAdmin.users.softDelete.ineligibleFallback')
+  }
+  return t('subsiteAdmin.users.softDelete.blockedTooltip', { reasons: labels.join('、') })
+}
+
 export function subsiteApplicationStatusColor(status: string): UiBadgeColor {
   switch (status) {
     case 'approved':

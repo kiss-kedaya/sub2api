@@ -20,6 +20,15 @@ const (
 	StatusAPIKeyInactive = "inactive"
 )
 
+// APIKeyDisabledByScope* records which authority disabled an API key.
+// Legacy rows with empty scope ("") fail closed for subsite-owner restore.
+const (
+	APIKeyDisabledByScopeNone         = ""
+	APIKeyDisabledByScopeSubsiteOwner = "subsite_owner"
+	APIKeyDisabledByScopeSuperAdmin   = "super_admin"
+	APIKeyDisabledByScopePlatformRisk = "platform_risk"
+)
+
 // Rate limit window durations
 const (
 	RateLimitWindow5h = 5 * time.Hour
@@ -101,6 +110,14 @@ type APIKey struct {
 	// nil preserves the enabled behavior of keys and auth snapshots created
 	// before the per-key tool-injection setting existed.
 	DeepSeekToolInjectionEnabled *bool
+
+	// Disable metadata (migration 520): persists who disabled the key and why
+	// so subsite owners can only restore keys they themselves disabled and
+	// end-users can see a white-label-sanitized disable reason.
+	DisabledByScope     string
+	DisabledBySubsiteID *int64
+	DisableReason       string
+	DisabledAt          *time.Time
 
 	// NeedsRotation / RotationReasons 是读时计算字段，不落库。它们来自与充值/
 	// 兑换门禁同一份判定（AssessKeyRotation），供 /keys 列表标出待整改的 Key。

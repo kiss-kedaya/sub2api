@@ -1504,21 +1504,34 @@ export function createMockApi(now = new Date()) {
     if (!['platform', 'platform_group', 'platform_model', 'platform_group_model'].includes(groupBy)) {
       throw new PreviewError(400, '无效的监控分组方式')
     }
-    return data.monitorMatrixRows.flatMap((row, index) => {
+    const customGroupOrder = subsiteMock.getDisplayPreferences().channel_status_group_order
+    const rankMap = new Map<number, number>()
+    customGroupOrder.forEach((gid, idx) => {
+      if (!rankMap.has(gid)) rankMap.set(gid, idx)
+    })
+    const rows = data.monitorMatrixRows.flatMap((row, index) => {
       const model = data.monitorModels[index]?.model
       if (platforms.length && !platforms.includes(row.platform)) return []
       if (groupIds.length && (!row.group_id || !groupIds.includes(row.group_id))) return []
       if (models.length && (!model || !models.includes(model))) return []
+      const customRank = row.group_id != null && rankMap.has(row.group_id)
+        ? rankMap.get(row.group_id)!
+        : customGroupOrder.length + index
       return [{
         ...row,
         group_id: groupBy.includes('group') ? row.group_id : undefined,
         group_name: groupBy.includes('group') ? row.group_name : undefined,
+        display_order: groupBy.includes('group') && customGroupOrder.length > 0 ? customRank : undefined,
         model: groupBy.includes('model') ? model : undefined,
         // Keep both card shapes on screen: the first group shows the layout
         // without degradation detection enabled.
         quality_enabled: groupBy.includes('group') ? Boolean(row.group_id) && index > 0 : false,
       }]
     })
+    if (groupBy.includes('group') && customGroupOrder.length > 0) {
+      rows.sort((a, b) => (a.display_order ?? Number.MAX_SAFE_INTEGER) - (b.display_order ?? Number.MAX_SAFE_INTEGER))
+    }
+    return rows
   }
   function publicOrder(order: PaymentOrder) {
     return {
@@ -2432,12 +2445,17 @@ export function createMockApi(now = new Date()) {
           if (query.get('changelog') === '1') {
             return copy({ version: settings.version, ...DEMO_RELEASE_CHANGELOG })
           }
+          const displayPrefs = subsiteMock.getDisplayPreferences()
           return {
             ...settings,
             usage_user_ranking_enabled: true,
             affiliate_enabled: settings.affiliate_enabled && subsiteMock.getAffiliateEnabled(),
             affiliate_withdrawal_enabled: subsiteMock.getAffiliateWithdrawalEnabled(),
             subsite_self_apply_enabled: subsiteMock.getSelfApplyEnabled(),
+            ...(displayPrefs.api_key_platform_order.length > 0
+              ? { api_key_platform_order: displayPrefs.api_key_platform_order }
+              : {}),
+            default_smart_routing_enabled: displayPrefs.default_smart_routing_enabled,
           }
         }
         if (path === '/api/v1/settings/release-changelog') {

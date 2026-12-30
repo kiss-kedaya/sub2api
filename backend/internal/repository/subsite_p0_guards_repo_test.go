@@ -452,6 +452,7 @@ func TestP1V05_SubsiteRepo_WildcardBaseDomainRevocationFailClosed(t *testing.T) 
 		"domain_type", "wildcard_base_domain",
 		"site_name", "site_subtitle", "logo_url", "contact_url", "footer_text",
 		"model_plaza_description", "show_main_announcements", "show_self_operated_monitor", "show_rate_change_hints", "usage_ranking_public_enabled",
+		"api_key_platform_order", "channel_status_group_order", "default_smart_routing_enabled",
 		"rebate_mode", "invite_rebate_enabled", "invite_rebate_rate_percent",
 		"max_markup_ratio", "commission_freeze_days", "daily_transfer_limit",
 	}
@@ -470,6 +471,7 @@ func TestP1V05_SubsiteRepo_WildcardBaseDomainRevocationFailClosed(t *testing.T) 
 				service.SubsiteDomainTypeWildcard, "sites.pool.net",
 				"Nova", "", "", "", "",
 				"", false, false, true, false,
+				[]byte(`[]`), []byte(`[]`), false,
 				"spread_only", false, nil,
 				2.0, 7, 1000.0,
 			))
@@ -491,6 +493,7 @@ func TestP1V05_SubsiteRepo_WildcardBaseDomainRevocationFailClosed(t *testing.T) 
 				service.SubsiteDomainTypeWildcard, "sites.pool.net",
 				"Nova", "", "", "", "",
 				"", false, false, true, false,
+				[]byte(`[]`), []byte(`[]`), false,
 				"spread_only", false, nil,
 				2.0, 7, 1000.0,
 			))
@@ -510,6 +513,7 @@ func TestP1V05_SubsiteRepo_WildcardBaseDomainRevocationFailClosed(t *testing.T) 
 				service.SubsiteDomainTypeWildcard, "sites.pool.net",
 				"Nova", "", "", "", "",
 				"", false, false, true, false,
+				[]byte(`[]`), []byte(`[]`), false,
 				"spread_only", false, nil,
 				2.0, 7, 1000.0,
 			))

@@ -311,4 +311,52 @@ describe('ChannelStatusV3View platform grouping', () => {
     await flushPromises()
     expect(getViewCache<number[]>('user:monitor:watchSubs')).toEqual([2])
   })
+
+  it('orders cards and platform sections by backend display_order when provided', async () => {
+    getMatrix.mockResolvedValue({
+      coverage: coverage(),
+      group_by: 'platform_group',
+      items: [
+        { ...row('anthropic', 1, 'Claude A'), display_order: 2 },
+        { ...row('anthropic', 2, 'Claude B'), display_order: 3 },
+        { ...row('openai', 10, 'GPT B'), display_order: 1 },
+        { ...row('openai', 11, 'GPT A'), display_order: 0 },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    const sections = wrapper.findAll('[data-testid^="channel-status-platform-"]')
+    expect(sections.map((el) => el.attributes('data-testid'))).toEqual([
+      'channel-status-platform-openai',
+      'channel-status-platform-anthropic',
+    ])
+    const openaiCards = sections[0].findAll('[data-testid^="card-"]')
+    expect(openaiCards.map((c) => c.text())).toEqual(['GPT A', 'GPT B'])
+    const anthropicCards = sections[1].findAll('[data-testid^="card-"]')
+    expect(anthropicCards.map((c) => c.text())).toEqual(['Claude A', 'Claude B'])
+  })
+
+  it('preserves singleton-first and interleaved custom display_order ranks through final layout', async () => {
+    getMatrix.mockResolvedValue({
+      coverage: coverage(),
+      group_by: 'platform_group',
+      items: [
+        { ...row('openai', 30, 'GPT Tail'), display_order: 3 },
+        { ...row('anthropic', 20, 'Claude A'), display_order: 1 },
+        { ...row('gemini', 10, 'Gemini Top'), display_order: 0 },
+        { ...row('anthropic', 21, 'Claude B'), display_order: 2 },
+      ],
+    })
+    const wrapper = mountView()
+    await flushPromises()
+
+    // Final DOM card order strictly follows display_order 0 -> 1 -> 2 -> 3
+    const allCards = wrapper.findAll('[data-testid^="card-"]')
+    expect(allCards.map((c) => c.text())).toEqual(['Gemini Top', 'Claude A', 'Claude B', 'GPT Tail'])
+
+    // Singleton gemini (rank 0) stays rendered before multi-group anthropic cluster (ranks 1, 2)
+    const blocks = wrapper.findAll('[data-testid="channel-status-board"] > section')
+    expect(blocks.map((b) => b.attributes('data-layout'))).toEqual(['compact', 'cluster', 'compact'])
+  })
 })

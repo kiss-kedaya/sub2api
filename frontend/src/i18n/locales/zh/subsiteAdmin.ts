@@ -78,7 +78,23 @@ export default {
       requests: '请求数',
       billed: '消费额',
       spread: '差额利润',
+      estimatedNetProfit: '预估净利',
       recharge: '充值额'
+    },
+    profitMode: {
+      groupAria: '切换分润统计视角',
+      wallet: '钱包实际入账',
+      net: '预估净利（扣自营本金）',
+      hint: '「钱包实际入账」为分润账本实际入账金额（分销差额 + 自营消费结算）；「预估净利」在此基础上扣除自营上游参考本金，便于核对自营真实净收益。',
+      deltaWalletSubline: '自营本金 -{cost} · 预估净利 {net}',
+      deltaNetSubline: '钱包入账 {wallet} − 自营本金 {cost}',
+      walletShort: '钱包入账',
+      selfOpCostShort: '自营本金',
+      netShort: '预估净利',
+      breakdownRequests: '{count} 次请求',
+      costUnavailableBadge: '自营本金暂不可用',
+      costUnavailableHint: '自营上游本金统计暂时不可用，当前无法计算扣除本金后的预估净利，请稍后刷新或切回「钱包实际入账」查看。',
+      switchToWallet: '查看钱包实际入账'
     },
     trendTitle: '分润趋势',
     trendEmpty: '暂无趋势数据',
@@ -493,6 +509,53 @@ export default {
     announcementDeleteConfirm: '确定删除公告「{title}」？',
     announcementsEmpty: '暂无公告'
   },
+  displayPreferences: {
+    title: '站点展示与体验偏好',
+    description: '统一配置分站用户的密钥创建标签排序、新手默认路由与渠道状态展示顺序，保存后即时生效。',
+    saveButton: '保存展示偏好',
+    saveSuccess: '站点展示与体验偏好已保存',
+    platformOrder: {
+      title: '创建 API 密钥弹窗厂商标签顺序',
+      hint: '拖动或使用上下按钮调整用户在「创建 API 密钥」弹窗中看到的厂商标签顺序，同时影响默认首屏展示的分组。',
+      resetDefault: '恢复默认顺序',
+      previewLabel: '用户端展示预览：',
+      desc: {
+        anthropic: 'Claude 系列分组',
+        openai: 'GPT / Codex 系列分组',
+        cn: 'DeepSeek / Kimi / 智谱 / MiniMax / Qwen 等国产模型分组',
+        other: 'Gemini / Grok 及其他平台分组'
+      }
+    },
+    smartRouting: {
+      label: '新手引导 / 快捷创建默认开启智能路由',
+      hint: '默认关闭（推荐）：新手引导与快捷创建默认仅绑定单一分组，扣费倍率清晰可控；开启后在多平台可用时默认勾选跨平台智能路由。',
+      shortDesc: '关闭时默认单分组创建，避免新用户误开跨组多路由导致倍率预期不清。',
+      stateOn: '默认开启',
+      stateOff: '默认关闭'
+    },
+    channelStatusOrder: {
+      label: '渠道状态页分组排序',
+      hint: '自定义分站用户在「渠道状态」页看到的分组展示顺序，也可随时重置为跟随分组定价排序。',
+      shortDesc: '拖动调整分组先后，排在前面的分组与对应厂商分区会优先展示在页面顶部。',
+      configureBtn: '配置排序',
+      resetBtn: '重置默认'
+    }
+  },
+  channelStatusSort: {
+    button: '渠道状态排序',
+    modalTitle: '自定义渠道状态页分组排序',
+    modalHint: '拖动或使用置顶/上下按钮调整「渠道状态」页的分组摆放顺序，保存后仅对本分站生效。',
+    customOrderBadge: '已自定义 {count} 个分组顺序',
+    followGroupDefaultBadge: '跟随分组默认排序',
+    resetToGroupDefault: '重置跟随分组排序',
+    pinTop: '置顶',
+    pinTopAria: '将 {name} 置顶',
+    emptyTitle: '暂无可排序分组',
+    emptyDescription: '请先公开分销分组或创建自营分组后再配置渠道状态排序。',
+    maxOrderCapHint: '自定义排序最多保存前 {max} 个分组（当前共 {total} 个），超出部分将自动沿用默认顺序排列。',
+    saveSuccess: '渠道状态页分组排序已保存',
+    resetSuccess: '已重置为跟随分组默认排序'
+  },
   pricing: {
     guardrailTitle: '分组加价与分润',
     guardrailDescription: '主站新增的可分销分组默认自动隐藏，不会按底价对外暴露；您配置好分站标价并手动开启后才会向分站用户展示。定价不低于平台底价（不设上限），差额计入分润（冻结 {freezeDays} 天）。',
@@ -807,6 +870,7 @@ export default {
       spent: '累计消费',
       recharged: '累计充值',
       groups: '分组与专属价',
+      lastLoginAt: '上次登录',
       joinedAt: '注册时间',
       actions: '操作'
     },
@@ -833,6 +897,7 @@ export default {
     },
     sort: {
       createdAt: '注册时间',
+      lastLoginAt: '上次登录',
       id: '用户 ID',
       email: '用户邮箱',
       status: '账号状态',
@@ -913,7 +978,62 @@ export default {
     },
     disableKeyButton: '停用密钥',
     disableKeyConfirm: '确定停用 {masked}？',
+    disableKeyReasonLabel: '停用原因（选填，将中性展示给用户）',
+    disableKeyReasonHint: '最多 200 字；请填写面向用户可读的中性说明（如：密钥疑似泄露，请更换新密钥）。',
+    disableKeyReasonPlaceholder: '例如：检测到异常调用，请核查后联系客服恢复或创建新密钥',
     disableKeySuccess: '密钥已停用',
+    restoreKeyButton: '恢复启用',
+    restoreKeyConfirmTitle: '确认恢复启用密钥',
+    restoreKeyConfirm: '确定恢复启用 {masked}？恢复后该密钥将立即重新生效（已过期或额度耗尽的密钥将恢复至对应状态）。',
+    restoreKeySuccess: '密钥已恢复启用',
+    restoreKeyPlatformLockedBadge: '平台锁定',
+    restoreKeyPlatformLockedHint: '该密钥由平台风控或超级管理员锁定，分站无权恢复',
+    restoreKeyBlockedHint: '该密钥当前不可由分站恢复',
+    neverLoggedIn: '从未登录',
+    relativeTime: {
+      justNow: '刚刚',
+      minutesAgo: '{count} 分钟前',
+      hoursAgo: '{count} 小时前',
+      daysAgo: '{count} 天前'
+    },
+    softDelete: {
+      button: '删除测试号',
+      dialogTitle: '安全删除测试号 / 僵尸号',
+      checklistTitle: '软删除前置安全核验',
+      checkBalance: '主余额为 $0.00，且无在途/冻结余额',
+      checkBonus: '赠金余额为 $0.00，且无历史赠金流水',
+      checkRecharge: '历史累计充值为 $0.00（无充值订单与核销兑换码）',
+      checkUsage: '无消费与请求记录（无用量、订阅、团队、佣金或发票记录）',
+      irreversibleHint: '执行软删除后将自动吊销该账号全部 API 密钥并清除登录状态，此操作需通过 2FA 二次验证且不可在前端撤销。',
+      confirmButton: '确认删除测试号',
+      success: '已安全删除测试号 {email}',
+      ineligibleFallback: '仅支持删除 0 余额、无充值、无消费的测试号',
+      blockedTooltip: '不可删除：{reasons}',
+      reasons: {
+        non_zero_balance: '主余额不为 0',
+        non_zero_frozen_balance: '存在冻结/在途余额',
+        has_debt: '存在待抵扣欠款',
+        has_pending_settlement: '存在待结算在途占用',
+        has_bonus_wallet: '存在赠金余额',
+        has_bonus_ledger: '存在赠金流水',
+        has_recharged: '存在累计充值记录',
+        has_payment_orders: '存在充值订单记录',
+        has_crypto_deposits: '存在加密充值记录',
+        has_redeem_codes: '存在兑换码核销记录',
+        has_usage_logs: '存在消费或请求记录',
+        has_subscriptions: '存在订阅记录',
+        has_teams: '关联团队或团队成员',
+        has_commission_records: '存在分润账本记录',
+        has_clawback_records: '存在划扣记录',
+        has_affiliate_records: '存在返利记录',
+        has_withdrawals: '存在提现记录',
+        has_invoices: '存在发票记录',
+        owns_subsite: '该账号为分站站长',
+        subsite_owner: '不可删除分站站长自身',
+        non_user_role: '非普通用户账号',
+        eligibility_check_unavailable: '暂无法完成账务资格核验，请稍后重试'
+      }
+    },
     clawbackButton: '划扣余额',
     clawbackTitle: '划扣下级用户余额',
     clawbackUserLabel: '目标用户',
@@ -1590,7 +1710,12 @@ export default {
       subsite_withdrawal_cancel: '撤销佣金提现申请',
       admin_subsite_withdrawal_approve: '审核通过提现申请',
       admin_subsite_withdrawal_mark_paid: '确认提现已打款',
-      admin_subsite_withdrawal_reject: '驳回提现申请并退回'
+      admin_subsite_withdrawal_reject: '驳回提现申请并退回',
+      subsite_display_preferences_update: '更新站点展示与体验偏好',
+      subsite_user_api_key_restore: '恢复用户 API Key',
+      subsite_user_restore_api_key: '恢复用户 API Key',
+      subsite_user_soft_delete: '删除测试号/僵尸号',
+      subsite_user_delete: '删除测试号/僵尸号'
     },
     auditTargets: {
       subsite: '分站',
@@ -1774,6 +1899,11 @@ export default {
   },
   errors: {
     INVALID_REQUEST: '请求参数无效，请检查输入后重试',
+    API_KEY_LOCKED_BY_PLATFORM: '该密钥由平台风控或超级管理员锁定，分站无权修改或覆盖',
+    API_KEY_RESTORE_FORBIDDEN: '无权恢复该密钥（仅支持恢复由本分站主动停用的密钥）',
+    INVALID_API_KEY_PLATFORM_ORDER: '厂商标签排序参数无效，请检查后重试',
+    INVALID_CHANNEL_STATUS_GROUP_ORDER: '渠道状态分组排序包含无效或无权访问的分组',
+    SUBSITE_USER_NOT_DELETABLE: '该用户不满足测试号删除条件（存在余额、充值、消费或关联账务记录）',
     EMPTY_BATCH: '批量提交内容不能为空',
     BATCH_TOO_LARGE: '单次批量修改的条目数超出上限，请分批提交',
     DUPLICATE_GROUP_ID: '批量请求中包含重复分组，请刷新后重试',
@@ -1974,7 +2104,11 @@ export default {
     WITHDRAWAL_IDEMPOTENCY_CONFLICT: '幂等标识冲突，请重新打开弹窗提交提现申请',
     SUBSITE_WITHDRAWAL_NOT_FOUND: '未找到对应的提现申请记录',
     SUBSITE_WITHDRAWAL_NOT_PENDING: '该提现申请当前不处于待审核状态',
-    SUBSITE_PAYOUT_NOT_CONFIGURED: '请先配置对应的收款方式后再发起提现'
+    SUBSITE_PAYOUT_NOT_CONFIGURED: '请先配置对应的收款方式后再发起提现',
+    SUBSITE_API_KEY_PLATFORM_LOCKED: '该 API Key 由平台管理员锁定，分站无权恢复启用',
+    API_KEY_PLATFORM_LOCKED: '该 API Key 由平台管理员锁定，分站无权恢复启用',
+    SUBSITE_API_KEY_ALREADY_ACTIVE: '该 API Key 当前已处于启用状态',
+    API_KEY_NOT_DISABLED: '该 API Key 当前未处于停用状态'
   },
   affiliate: {
     title: '分站邀请返利配置',

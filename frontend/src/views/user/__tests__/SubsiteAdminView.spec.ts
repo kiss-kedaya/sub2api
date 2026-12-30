@@ -20,6 +20,8 @@ const {
     getOverview: vi.fn(),
     getBrand: vi.fn(),
     updateBrand: vi.fn(),
+    getDisplayPreferences: vi.fn(),
+    updateDisplayPreferences: vi.fn(),
     listDomains: vi.fn(),
     addDomain: vi.fn(),
     verifyDomainDNS: vi.fn(),
@@ -49,6 +51,8 @@ const {
     resetUserPassword: vi.fn(),
     listUserApiKeys: vi.fn(),
     disableUserApiKey: vi.fn(),
+    restoreUserApiKey: vi.fn(),
+    softDeleteUser: vi.fn(),
     listOrders: vi.fn(),
     getOrder: vi.fn(),
     requestOrderRefund: vi.fn(),
@@ -338,6 +342,18 @@ describe('SubsiteAdminView', () => {
       footer_text: 'Partner Footer',
       show_main_announcements: true,
     })
+    apiMock.getDisplayPreferences.mockResolvedValue({
+      api_key_platform_order: [],
+      channel_status_group_order: [],
+      default_smart_routing_enabled: false,
+    })
+    apiMock.updateDisplayPreferences.mockResolvedValue({
+      api_key_platform_order: [],
+      channel_status_group_order: [],
+      default_smart_routing_enabled: false,
+    })
+    apiMock.restoreUserApiKey.mockResolvedValue({ id: 401, status: 'active' })
+    apiMock.softDeleteUser.mockResolvedValue({ id: 910004, deleted: true })
     apiMock.listAnnouncements.mockResolvedValue({ items: [], total: 0, page: 1, page_size: 50, pages: 1 })
     apiMock.listGroups.mockResolvedValue({
       items: [
@@ -4916,6 +4932,160 @@ describe('SubsiteAdminView', () => {
     expect(apiMock.updateBrand).toHaveBeenLastCalledWith({ show_rate_change_hints: true })
     expect(switchBtn.attributes('aria-checked')).toBe('false')
     expect(showErrorMock).toHaveBeenCalled()
+
+    wrapper.unmount()
+  })
+
+  it('supports Items 2, 6, 7: restores subsite-disabled keys, locks platform-disabled keys, shows last_login_at, and soft-deletes eligible test users', async () => {
+    apiMock.listUsers.mockResolvedValue({
+      items: [
+        {
+          id: 910001,
+          email: 'active-paid@example.test',
+          username: 'PaidUser',
+          status: 'active',
+          balance: 25,
+          total_spent: 10,
+          total_recharged: 35,
+          allowed_groups: null,
+          last_login_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          can_soft_delete: false,
+          soft_delete_block_reasons: ['non_zero_balance', 'has_usage_logs'],
+          created_at: '2026-10-01T00:00:00Z',
+        },
+        {
+          id: 910004,
+          email: 'zombie-test@example.test',
+          username: 'ZombieUser',
+          status: 'active',
+          balance: 0,
+          bonus_balance: 0,
+          total_spent: 0,
+          total_recharged: 0,
+          total_requests: 0,
+          allowed_groups: null,
+          last_login_at: null,
+          can_soft_delete: true,
+          created_at: '2026-10-05T00:00:00Z',
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    apiMock.listUserApiKeys.mockResolvedValue([
+      {
+        id: 411,
+        name: 'Restorable Key',
+        key_prefix: 'demo-key-',
+        key_masked: 'demo-key-****1011',
+        status: 'disabled',
+        disable_reason: 'Suspected leak',
+        can_restore: true,
+        created_at: '2026-10-02T00:00:00Z',
+      },
+      {
+        id: 412,
+        name: 'Platform Locked Key',
+        key_prefix: 'demo-key-',
+        key_masked: 'demo-key-****1012',
+        status: 'disabled',
+        disable_reason: 'Risk control lock',
+        can_restore: false,
+        restore_blocked_reason: 'platform_locked',
+        created_at: '2026-10-03T00:00:00Z',
+      },
+    ])
+    apiMock.restoreUserApiKey.mockResolvedValue({ id: 411, status: 'active' })
+    apiMock.softDeleteUser.mockResolvedValue({ id: 910004, deleted: true })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await clickTab(wrapper, 'subsiteAdmin.tabs.users')
+
+    // Item 6: last_login_at shows relative time for logged-in user and neverLoggedIn for null,
+    // and is selectable in both the 390px mobile sort bar and desktop DataTable sort
+    expect(wrapper.get('[data-testid="subsite-user-last-login-910001"]').text()).toContain('subsiteAdmin.users.relativeTime')
+    expect(wrapper.get('[data-testid="subsite-user-last-login-910004"]').text()).toContain('subsiteAdmin.users.neverLoggedIn')
+    const mobileSortSelect = wrapper.findComponent('[data-testid="mobile-users-sort-select"]')
+    expect(mobileSortSelect.exists()).toBe(true)
+    expect(
+      (mobileSortSelect.props('options') as Array<{ value: string }>).some((opt) => opt.value === 'last_login_at'),
+    ).toBe(true)
+    mobileSortSelect.vm.$emit('update:modelValue', 'last_login_at')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort_by: 'last_login_at', page: 1 }),
+    )
+    const usersTable = wrapper.get('[data-testid="subsite-panel-users"]').findComponent(DataTable)
+    usersTable.vm.$emit('sort', 'last_login_at', 'asc')
+    await flushPromises()
+    expect(apiMock.listUsers).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sort_by: 'last_login_at', sort_order: 'asc', page: 1 }),
+    )
+
+    // Item 7: ineligible user delete button is disabled; eligible user opens checklist dialog and deletes
+    expect(wrapper.get('[data-testid="soft-delete-user-910001"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="soft-delete-user-910004"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('[data-testid="soft-delete-user-910004"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-soft-delete-user-btn"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.softDeleteUser).toHaveBeenCalledWith(910004)
+
+    // Item 2: Manage user keys shows disable_reason, locks platform-locked restore, restores subsite-disabled key
+    await wrapper.get('[data-testid="manage-user-910001"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-testid="user-key-disable-reason-411"]').text()).toContain('Suspected leak')
+    expect(wrapper.get('[data-testid="user-key-locked-badge-412"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="restore-user-key-412"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="restore-user-key-411"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.get('[data-testid="restore-user-key-411"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.restoreUserApiKey).toHaveBeenCalledWith(910001, 411)
+    expect(showSuccessMock).toHaveBeenCalledWith('subsiteAdmin.users.restoreKeySuccess')
+
+    // CodeRabbit #19: Batch disable updates can_restore=true consistently and avoids stale platform_locked badge
+    apiMock.listUserApiKeys.mockResolvedValueOnce([
+      {
+        id: 411,
+        name: 'Restorable Key',
+        key_prefix: 'demo-key-',
+        key_masked: 'demo-key-****1011',
+        status: 'disabled',
+        disable_reason: '',
+        can_restore: true,
+        created_at: '2026-10-02T00:00:00Z',
+      },
+      {
+        id: 412,
+        name: 'Platform Locked Key',
+        key_prefix: 'demo-key-',
+        key_masked: 'demo-key-****1012',
+        status: 'disabled',
+        disable_reason: 'Risk control lock',
+        can_restore: false,
+        restore_blocked_reason: 'platform_locked',
+        created_at: '2026-10-03T00:00:00Z',
+      },
+    ])
+    const userKeysTable = wrapper
+      .findAllComponents(DataTable)
+      .find((table) => table.find('[data-testid="copy-user-key-name-411"]').exists())
+    expect(userKeysTable).toBeDefined()
+    userKeysTable!.vm.$emit('update:selectedKeys', [411])
+    await flushPromises()
+    await wrapper.get('[data-testid="user-keys-batch-disable"]').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-testid="confirm-yes"]').trigger('click')
+    await flushPromises()
+    expect(apiMock.disableUserApiKey).toHaveBeenCalledWith(910001, 411)
+    expect(wrapper.find('[data-testid="user-key-locked-badge-411"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="restore-user-key-411"]').attributes('disabled')).toBeUndefined()
 
     wrapper.unmount()
   })

@@ -78,7 +78,23 @@ export default {
       requests: 'Requests',
       billed: 'Billed',
       spread: 'Spread',
+      estimatedNetProfit: 'Est. Net Profit',
       recharge: 'Recharges'
+    },
+    profitMode: {
+      groupAria: 'Switch profit trend perspective',
+      wallet: 'Wallet Credited',
+      net: 'Est. Net (excl. Self-Op Cost)',
+      hint: '"Wallet Credited" shows actual commission credited to your wallet (distribution spread + self-operated settlements). "Est. Net" subtracts estimated self-operated upstream cost so you can track true net margin.',
+      deltaWalletSubline: 'Self-op cost -{cost} · Est. net {net}',
+      deltaNetSubline: 'Credited {wallet} − Self-op cost {cost}',
+      walletShort: 'Wallet Credited',
+      selfOpCostShort: 'Self-Op Cost',
+      netShort: 'Est. Net',
+      breakdownRequests: '{count} reqs',
+      costUnavailableBadge: 'Self-op cost unavailable',
+      costUnavailableHint: 'Self-operated upstream cost metrics are temporarily unavailable, so net profit cannot be calculated right now. Refresh later or switch to Wallet Credited.',
+      switchToWallet: 'View Wallet Credited'
     },
     trendTitle: 'Daily Trend',
     trendEmpty: 'No trend data yet',
@@ -493,6 +509,53 @@ export default {
     announcementDeleteConfirm: 'Delete "{title}"?',
     announcementsEmpty: 'No notices yet'
   },
+  displayPreferences: {
+    title: 'Display & UX Preferences',
+    description: 'Configure API key provider tab order, onboarding default smart routing, and channel status group order for your users.',
+    saveButton: 'Save Preferences',
+    saveSuccess: 'Display preferences saved',
+    platformOrder: {
+      title: 'Create API Key Provider Tab Order',
+      hint: 'Drag or use arrows to reorder provider tabs shown in the Create API Key modal. Also determines the default tab selected first.',
+      resetDefault: 'Reset Default',
+      previewLabel: 'End-user preview:',
+      desc: {
+        anthropic: 'Claude groups',
+        openai: 'GPT / Codex groups',
+        cn: 'DeepSeek / Kimi / Zhipu / MiniMax / Qwen groups',
+        other: 'Gemini / Grok and other groups'
+      }
+    },
+    smartRouting: {
+      label: 'Enable Smart Routing by default in onboarding & quick-create',
+      hint: 'Off by default (recommended): new users start with a single clear group and predictable multiplier. When enabled, multi-platform setups pre-enable Smart Routing.',
+      shortDesc: 'Keeping this off defaults quick-create keys to a single group for clearer rates.',
+      stateOn: 'Default ON',
+      stateOff: 'Default OFF'
+    },
+    channelStatusOrder: {
+      label: 'Channel Status Group Order',
+      hint: 'Customize how groups are ordered on your end-user Channel Status page, or reset to follow group pricing order.',
+      shortDesc: 'Groups placed earlier (and their platform sections) appear closer to the top.',
+      configureBtn: 'Configure Order',
+      resetBtn: 'Reset Default'
+    }
+  },
+  channelStatusSort: {
+    button: 'Status Page Order',
+    modalTitle: 'Channel Status Group Order',
+    modalHint: 'Drag or use pin/arrow buttons to arrange groups on your Channel Status page.',
+    customOrderBadge: 'Custom order ({count} groups)',
+    followGroupDefaultBadge: 'Following group sort order',
+    resetToGroupDefault: 'Reset to group order',
+    pinTop: 'Pin to top',
+    pinTopAria: 'Pin {name} to top',
+    emptyTitle: 'No groups available to sort',
+    emptyDescription: 'Enable a distributed group or create a self-operated group first.',
+    maxOrderCapHint: 'Custom ordering saves up to the first {max} groups ({total} total). Remaining groups follow default order.',
+    saveSuccess: 'Channel Status group order saved',
+    resetSuccess: 'Reset to follow default group order'
+  },
   pricing: {
     guardrailTitle: 'Group Pricing & Spread',
     guardrailDescription: 'Newly added platform groups are hidden by default so wholesale floor rates are never exposed until you configure pricing and enable them. Pricing starts at the platform floor with no upper cap ({freezeDays}-day freeze).',
@@ -807,6 +870,7 @@ export default {
       spent: 'Spent',
       recharged: 'Recharged',
       groups: 'Groups & Rates',
+      lastLoginAt: 'Last Login',
       joinedAt: 'Joined',
       actions: 'Actions'
     },
@@ -833,6 +897,7 @@ export default {
     },
     sort: {
       createdAt: 'Joined',
+      lastLoginAt: 'Last Login',
       id: 'User ID',
       email: 'Email',
       status: 'Status',
@@ -913,7 +978,62 @@ export default {
     },
     disableKeyButton: 'Disable Key',
     disableKeyConfirm: 'Disable {masked}?',
+    disableKeyReasonLabel: 'Disable Reason (optional, shown neutrally to user)',
+    disableKeyReasonHint: 'Up to 200 characters. Use neutral user-facing wording (e.g. suspected leak, please rotate key).',
+    disableKeyReasonPlaceholder: 'e.g. Unusual traffic detected — contact support to restore or create a new key',
     disableKeySuccess: 'API key disabled',
+    restoreKeyButton: 'Restore Key',
+    restoreKeyConfirmTitle: 'Restore API Key',
+    restoreKeyConfirm: 'Restore {masked}? The key will resume working immediately (or return to expired/quota_exhausted if applicable).',
+    restoreKeySuccess: 'API key restored',
+    restoreKeyPlatformLockedBadge: 'Platform Locked',
+    restoreKeyPlatformLockedHint: 'Locked by platform risk control or super admin; cannot be restored by subsite',
+    restoreKeyBlockedHint: 'This key cannot be restored here',
+    neverLoggedIn: 'Never logged in',
+    relativeTime: {
+      justNow: 'Just now',
+      minutesAgo: '{count}m ago',
+      hoursAgo: '{count}h ago',
+      daysAgo: '{count}d ago'
+    },
+    softDelete: {
+      button: 'Delete Test Account',
+      dialogTitle: 'Safely Delete Test / Inactive Account',
+      checklistTitle: 'Pre-Delete Safety Verification',
+      checkBalance: 'Main balance is $0.00 with no frozen/pending holds',
+      checkBonus: 'Bonus wallet is $0.00 with no bonus ledger history',
+      checkRecharge: 'Total recharged is $0.00 (no payment orders or redeemed codes)',
+      checkUsage: 'Zero usage & request history (no logs, subscriptions, teams, commissions, or invoices)',
+      irreversibleHint: 'Soft-deleting automatically revokes all API keys and signs the account out. Requires 2FA step-up verification and cannot be undone from the console.',
+      confirmButton: 'Confirm Delete',
+      success: 'Deleted test account {email}',
+      ineligibleFallback: 'Only 0-balance, 0-recharge, 0-usage test accounts can be deleted',
+      blockedTooltip: 'Cannot delete: {reasons}',
+      reasons: {
+        non_zero_balance: 'non-zero balance',
+        non_zero_frozen_balance: 'frozen balance present',
+        has_debt: 'outstanding debt present',
+        has_pending_settlement: 'pending settlement holds',
+        has_bonus_wallet: 'bonus balance present',
+        has_bonus_ledger: 'bonus ledger history',
+        has_recharged: 'recharge history',
+        has_payment_orders: 'payment order history',
+        has_crypto_deposits: 'crypto deposit history',
+        has_redeem_codes: 'redeemed codes history',
+        has_usage_logs: 'usage log history',
+        has_subscriptions: 'subscription history',
+        has_teams: 'team membership or ownership',
+        has_commission_records: 'commission ledger history',
+        has_clawback_records: 'clawback history',
+        has_affiliate_records: 'affiliate ledger history',
+        has_withdrawals: 'withdrawal history',
+        has_invoices: 'invoice history',
+        owns_subsite: 'owns a subsite',
+        subsite_owner: 'cannot delete subsite owner',
+        non_user_role: 'not a regular user',
+        eligibility_check_unavailable: 'eligibility check temporarily unavailable'
+      }
+    },
     clawbackButton: 'Deduct Balance',
     clawbackTitle: 'Deduct Customer Balance',
     clawbackUserLabel: 'Customer',
@@ -1590,7 +1710,12 @@ export default {
       subsite_withdrawal_cancel: 'Cancel Commission Withdrawal',
       admin_subsite_withdrawal_approve: 'Approve Withdrawal Request',
       admin_subsite_withdrawal_mark_paid: 'Mark Withdrawal Paid',
-      admin_subsite_withdrawal_reject: 'Reject Withdrawal Request'
+      admin_subsite_withdrawal_reject: 'Reject Withdrawal Request',
+      subsite_display_preferences_update: 'Update Site Display Preferences',
+      subsite_user_api_key_restore: 'Restore User API Key',
+      subsite_user_restore_api_key: 'Restore User API Key',
+      subsite_user_soft_delete: 'Delete Empty Test Account',
+      subsite_user_delete: 'Delete Empty Test Account'
     },
     auditTargets: {
       subsite: 'Subsite',
@@ -1774,6 +1899,11 @@ export default {
   },
   errors: {
     INVALID_REQUEST: 'Invalid request parameters. Check your inputs and retry.',
+    API_KEY_LOCKED_BY_PLATFORM: 'This key is locked by platform risk control or a super admin and cannot be modified.',
+    API_KEY_RESTORE_FORBIDDEN: 'Unable to restore this key (only keys disabled by this subsite can be restored).',
+    INVALID_API_KEY_PLATFORM_ORDER: 'Invalid provider tab order. Please check and try again.',
+    INVALID_CHANNEL_STATUS_GROUP_ORDER: 'Channel Status group order contains an invalid or unauthorized group.',
+    SUBSITE_USER_NOT_DELETABLE: 'Account is not eligible for deletion (has balance, recharge, usage, or billing records).',
     EMPTY_BATCH: 'Batch update payload cannot be empty.',
     BATCH_TOO_LARGE: 'Too many items in a single batch update. Please split into smaller batches.',
     DUPLICATE_GROUP_ID: 'Duplicate group ID detected in batch update. Refresh and try again.',
@@ -1974,7 +2104,11 @@ export default {
     WITHDRAWAL_IDEMPOTENCY_CONFLICT: 'Idempotency key conflict. Reopen the dialog and submit again.',
     SUBSITE_WITHDRAWAL_NOT_FOUND: 'Withdrawal request not found.',
     SUBSITE_WITHDRAWAL_NOT_PENDING: 'This withdrawal request is no longer pending review.',
-    SUBSITE_PAYOUT_NOT_CONFIGURED: 'Configure this payout method before requesting a withdrawal.'
+    SUBSITE_PAYOUT_NOT_CONFIGURED: 'Configure this payout method before requesting a withdrawal.',
+    SUBSITE_API_KEY_PLATFORM_LOCKED: 'This API key is locked by the platform administrator and cannot be restored here.',
+    API_KEY_PLATFORM_LOCKED: 'This API key is locked by the platform administrator and cannot be restored here.',
+    SUBSITE_API_KEY_ALREADY_ACTIVE: 'This API key is already active.',
+    API_KEY_NOT_DISABLED: 'This API key is not currently disabled.'
   },
   affiliate: {
     title: 'Subsite Invite Rebate Settings',

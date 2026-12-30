@@ -122,15 +122,22 @@ export interface SubsiteOverviewStats {
   today_tokens: number
   today_billed: number
   today_spread: number
+  today_self_operated_upstream_cost?: number
+  today_estimated_net_profit?: number
   today_recharge: number
   d7_requests: number
   d7_billed: number
   d7_spread: number
+  d7_self_operated_upstream_cost?: number
+  d7_estimated_net_profit?: number
   d7_recharge: number
   d30_requests: number
   d30_billed: number
   d30_spread: number
+  d30_self_operated_upstream_cost?: number
+  d30_estimated_net_profit?: number
   d30_recharge: number
+  self_operated_upstream_cost_available?: boolean
 }
 
 export interface SubsiteDailyTrendPoint {
@@ -139,6 +146,8 @@ export interface SubsiteDailyTrendPoint {
   tokens: number
   billed_amount: number
   spread_amount: number
+  self_operated_upstream_cost?: number
+  estimated_net_profit?: number
   recharge_amount: number
 }
 
@@ -254,6 +263,14 @@ export interface SubsiteBrandConfig {
   show_rate_change_hints?: boolean
   usage_ranking_public_enabled?: boolean
 }
+
+export interface SubsiteDisplayPreferences {
+  api_key_platform_order: string[]
+  channel_status_group_order: number[]
+  default_smart_routing_enabled: boolean
+}
+
+export type UpdateSubsiteDisplayPreferencesRequest = Partial<SubsiteDisplayPreferences>
 
 export interface SubsiteDomain {
   id: number
@@ -482,7 +499,10 @@ export interface SubsiteDownstreamUser {
   group_rates?: Record<number, number>
   api_keys_count?: number
   note?: string
+  last_login_at?: string | null
   last_active_at?: string | null
+  can_soft_delete?: boolean
+  soft_delete_block_reasons?: string[]
   created_at: string
 }
 
@@ -497,12 +517,26 @@ export interface SubsiteDownstreamUserApiKey {
   key_prefix: string
   key_masked: string
   status: 'active' | 'inactive' | 'disabled' | 'expired' | 'quota_exhausted' | string
+  disable_reason?: string
+  disabled_at?: string | null
+  can_restore?: boolean
+  restore_blocked_reason?: string
   group_id?: number | null
   group_name?: string | null
   quota?: number
   quota_used?: number
   last_used_at?: string | null
   created_at: string
+}
+
+export interface RestoreSubsiteUserApiKeyResponse {
+  id: number
+  status: string
+}
+
+export interface SoftDeleteSubsiteUserResponse {
+  id: number
+  deleted: boolean
 }
 
 export interface ResetSubsiteUserPasswordRequest {
@@ -861,6 +895,21 @@ export async function updateBrand(payload: Partial<SubsiteBrandConfig>): Promise
   return data
 }
 
+export async function getDisplayPreferences(): Promise<SubsiteDisplayPreferences> {
+  const { data } = await apiClient.get<SubsiteDisplayPreferences>('/subsite-admin/display-preferences')
+  return data
+}
+
+export async function updateDisplayPreferences(
+  payload: UpdateSubsiteDisplayPreferencesRequest,
+): Promise<SubsiteDisplayPreferences> {
+  const { data } = await apiClient.put<SubsiteDisplayPreferences>(
+    '/subsite-admin/display-preferences',
+    payload,
+  )
+  return data
+}
+
 export interface SubsiteDomainListResponse {
   items: SubsiteDomain[]
   cname_target?: string
@@ -1079,6 +1128,7 @@ export type SubsiteUserSortBy =
   | 'total_recharged'
   | 'total_funded'
   | 'total_spent'
+  | 'last_login_at'
   | 'created_at'
 
 export interface SubsiteUserListQuery extends SubsiteListQuery {
@@ -1206,6 +1256,24 @@ export async function disableUserApiKey(
   const { data } = await apiClient.post<{ message: string }>(
     `/subsite-admin/users/${id}/api-keys/${keyId}/disable`,
     reason?.trim() ? { reason: reason.trim() } : {},
+  )
+  return data
+}
+
+export async function restoreUserApiKey(
+  id: number,
+  keyId: number,
+): Promise<RestoreSubsiteUserApiKeyResponse> {
+  const { data } = await apiClient.post<RestoreSubsiteUserApiKeyResponse>(
+    `/subsite-admin/users/${id}/api-keys/${keyId}/restore`,
+    {},
+  )
+  return data
+}
+
+export async function softDeleteUser(id: number): Promise<SoftDeleteSubsiteUserResponse> {
+  const { data } = await apiClient.delete<SoftDeleteSubsiteUserResponse>(
+    `/subsite-admin/users/${id}`,
   )
   return data
 }
@@ -3443,6 +3511,8 @@ export const subsiteAdminAPI = {
   getOverview,
   getBrand,
   updateBrand,
+  getDisplayPreferences,
+  updateDisplayPreferences,
   listDomains,
   addDomain,
   claimWildcardDomain,
@@ -3479,6 +3549,8 @@ export const subsiteAdminAPI = {
   resetUserPassword,
   listUserApiKeys,
   disableUserApiKey,
+  restoreUserApiKey,
+  softDeleteUser,
   getUserClawbackPreview,
   clawbackUserBonus,
   clawbackUserBalance,

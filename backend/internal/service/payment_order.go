@@ -233,7 +233,7 @@ func (s *PaymentService) createOrderInSingleTx(ctx context.Context, req CreateOr
 	if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
 		return nil, 0, "", err
 	}
-	liveSubsiteID, err := loadLiveUserSubsiteIDForOrderTx(ctx, s.entClient, tx, req.UserID, user)
+	liveSubsiteID, err := loadLiveActiveUserSubsiteIDForOrderCreateTx(ctx, s.entClient, tx, req.UserID, user)
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -382,28 +382,73 @@ func paymentOrderCreateLockKey(userID int64) string {
 	return paymentOrderCreateLockNamespace + strconv.FormatInt(userID, 10)
 }
 
+// loadLiveActiveUserSubsiteIDForOrderCreateTx locks the target user row FOR SHARE
+// (on Postgres) without filtering deleted_at IS NULL in the WHERE clause so a
+// concurrent SoftDeleteSubsiteUserAtomic (which holds FOR UPDATE and sets deleted_at)
+// strictly linearizes with order creation: if the soft-delete commits first, this
+// query wakes up, observes deleted_at != NULL, and rejects with ErrUserNotFound
+// instead of falling back to stale user data and inserting an orphaned payment_orders row.
+func loadLiveActiveUserSubsiteIDForOrderCreateTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User) (*int64, error) {
+	if client == nil || tx == nil || userID <= 0 {
+		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
+	}
+	query := "SELECT subsite_id, deleted_at FROM users WHERE id = $1"
+	if client.Dialect() == dbent.DialectPostgres {
+		query += " FOR SHARE"
+	}
+	rows, err := tx.Client().QueryContext(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("load live active user for order: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read live active user for order: %w", err)
+		}
+		return nil, ErrUserNotFound
+	}
+	var (
+		subsiteID stdsql.NullInt64
+		deletedAt stdsql.NullTime
+	)
+	if err := rows.Scan(&subsiteID, &deletedAt); err != nil {
+		return nil, fmt.Errorf("scan live active user for order: %w", err)
+	}
+	if deletedAt.Valid {
+		return nil, ErrUserNotFound
+	}
+	if subsiteID.Valid && subsiteID.Int64 > 0 {
+		id := subsiteID.Int64
+		return &id, nil
+	}
+	return nil, nil
+}
+
 // loadLiveUserSubsiteIDForOrderTx re-reads users.subsite_id inside the order-creation
 // or late-recovery transaction under FOR SHARE (on Postgres) so concurrent subsite user
 // migration or rollback (which locks users FOR UPDATE in ascending ID order) strictly
 // linearizes against order attribution with zero deadlock cycle.
 func loadLiveUserSubsiteIDForOrderTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User) (*int64, error) {
-	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR SHARE")
+	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR SHARE", false)
 }
 
 // loadLiveUserSubsiteIDForRedeemTx re-reads users.subsite_id inside a redeem transaction
 // under FOR NO KEY UPDATE (on Postgres) because the same transaction subsequently updates
 // users.balance; acquiring FOR NO KEY UPDATE upfront avoids a FOR SHARE -> FOR NO KEY UPDATE
 // lock-upgrade deadlock when two concurrent subsite balance redeems target the same user,
-// while still strictly serializing against migration/rollback's FOR UPDATE.
+// while still strictly serializing against migration/rollback/soft-delete's FOR UPDATE.
 func loadLiveUserSubsiteIDForRedeemTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User) (*int64, error) {
-	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR NO KEY UPDATE")
+	return loadLiveUserSubsiteIDWithLockTx(ctx, client, tx, userID, fallbackUser, "FOR NO KEY UPDATE", true)
 }
 
-func loadLiveUserSubsiteIDWithLockTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User, pgLockClause string) (*int64, error) {
+func loadLiveUserSubsiteIDWithLockTx(ctx context.Context, client *dbent.Client, tx *dbent.Tx, userID int64, fallbackUser *User, pgLockClause string, rejectSoftDeleted bool) (*int64, error) {
 	if client == nil || tx == nil || userID <= 0 {
 		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
 	}
 	query := "SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL"
+	if rejectSoftDeleted {
+		query = "SELECT subsite_id, deleted_at FROM users WHERE id = $1"
+	}
 	if client.Dialect() == dbent.DialectPostgres && pgLockClause != "" {
 		query += " " + pgLockClause
 	}
@@ -419,7 +464,15 @@ func loadLiveUserSubsiteIDWithLockTx(ctx context.Context, client *dbent.Client, 
 		return resolvePaymentOrderSubsiteID(ctx, fallbackUser), nil
 	}
 	var subsiteID stdsql.NullInt64
-	if err := rows.Scan(&subsiteID); err != nil {
+	if rejectSoftDeleted {
+		var deletedAt stdsql.NullTime
+		if err := rows.Scan(&subsiteID, &deletedAt); err != nil {
+			return nil, fmt.Errorf("scan live user subsite_id for order: %w", err)
+		}
+		if deletedAt.Valid {
+			return nil, ErrUserNotFound
+		}
+	} else if err := rows.Scan(&subsiteID); err != nil {
 		return nil, fmt.Errorf("scan live user subsite_id for order: %w", err)
 	}
 	if subsiteID.Valid && subsiteID.Int64 > 0 {

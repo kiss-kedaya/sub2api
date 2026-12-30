@@ -504,6 +504,10 @@ type PublicSettings struct {
 	// 用户端企业微信机器人通知开关（默认开启）
 	WeComNotifyEnabled bool `json:"wecom_notify_enabled"`
 
+	// 创建 API Key 弹窗厂商/平台标签顺序与默认智能路由开关（中性白标投影）
+	APIKeyPlatformOrder        []string `json:"api_key_platform_order,omitempty"`
+	DefaultSmartRoutingEnabled bool     `json:"default_smart_routing_enabled"`
+
 	// 站点主题（只读公开；写入见 UpdateSiteTheme）
 	SiteTheme SiteThemeSettings
 

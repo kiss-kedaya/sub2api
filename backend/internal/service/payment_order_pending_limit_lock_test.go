@@ -135,9 +135,9 @@ func TestCreateOrderInTx_LocksUserForShareAndReadsLiveSubsiteID(t *testing.T) {
 	mock.ExpectBegin()
 	expectPaymentOrderCreateUserLock(mock, 7)
 	expectPendingOrderCount(mock, 7, 0)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT subsite_id FROM users WHERE id = $1 AND deleted_at IS NULL FOR SHARE")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT subsite_id, deleted_at FROM users WHERE id = $1 FOR SHARE")).
 		WithArgs(int64(7)).
-		WillReturnRows(sqlmock.NewRows([]string{"subsite_id"}).AddRow(int64(99)))
+		WillReturnRows(sqlmock.NewRows([]string{"subsite_id", "deleted_at"}).AddRow(int64(99), nil))
 	mock.ExpectRollback()
 
 	_, err := svc.createOrderInTx(

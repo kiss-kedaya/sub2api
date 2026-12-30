@@ -163,7 +163,11 @@ CREATE TABLE IF NOT EXISTS api_keys (
 	window_7d_start TIMESTAMP NULL,
 	concurrency_limit INTEGER NOT NULL DEFAULT 0,
 	anthropic_cache_ttl_mode TEXT NOT NULL DEFAULT 'inherit',
-	deepseek_tool_injection_enabled BOOLEAN NOT NULL DEFAULT TRUE
+	deepseek_tool_injection_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+	disabled_by_scope TEXT NOT NULL DEFAULT '',
+	disabled_by_subsite_id INTEGER NULL,
+	disable_reason TEXT NOT NULL DEFAULT '',
+	disabled_at TIMESTAMP NULL
 );
 CREATE INDEX IF NOT EXISTS apikey_user_id ON api_keys (user_id);
 CREATE INDEX IF NOT EXISTS apikey_group_id ON api_keys (group_id);

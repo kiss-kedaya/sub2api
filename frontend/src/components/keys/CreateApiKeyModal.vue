@@ -450,6 +450,12 @@ import { useEphemeralKeyStore } from '@/stores/ephemeralKeys'
 import { needsKeyVerification } from '@/utils/apiKeyVerification'
 import { accountLacksLoginPassword } from '@/utils/accountPassword'
 import { platformBadgeLightClass } from '@/utils/platformColors'
+import {
+  keyProviderForGroup,
+  orderKeyProviders,
+  pickDefaultGroupForOrderedProviders,
+  type KeyProvider,
+} from '@/utils/apiKeyProviders'
 import { cancelCollapseMotion, collapseHeight, expandHeight } from '@/utils/collapseMotion'
 import type {
   ApiKey,
@@ -507,8 +513,6 @@ type GroupOption = {
   showRateChange: boolean
 }
 
-type KeyProvider = 'anthropic' | 'openai' | 'cn' | 'other'
-
 const groups = ref<Group[]>([])
 const groupsLoaded = ref(false)
 const userGroupRates = ref<Record<number, number>>({})
@@ -564,27 +568,31 @@ const customKeyError = computed(() => {
   return ''
 })
 
-const keyProviders = computed<Array<{ value: KeyProvider; label: string; icons: GroupPlatform[] }>>(() => [
-  { value: 'anthropic', label: 'Anthropic', icons: ['anthropic'] },
-  { value: 'openai', label: 'OpenAI', icons: ['openai'] },
-  { value: 'cn', label: t('keys.providerCN'), icons: ['deepseek', 'kimi'] },
-  { value: 'other', label: t('keys.providerOther'), icons: ['gemini', 'grok'] },
-])
+const effectivePlatformOrder = computed<string[]>(() => {
+  const effective = appStore.effectiveApiKeyPlatformOrder
+  if (Array.isArray(effective) && effective.length > 0) return effective
+  const pub = appStore.publicSettings?.api_key_platform_order
+  return Array.isArray(pub) ? pub : []
+})
 
-const keyProviderForPlatform = (platform: GroupPlatform): KeyProvider => {
-  switch (platform) {
-    case 'anthropic':
-    case 'openai':
-      return platform
-    case 'kimi':
-    case 'zhipu':
-    case 'deepseek':
-    case 'minimax':
-      return 'cn'
-    default:
-      return 'other'
+const effectiveDefaultSmartRouting = computed<boolean>(() => {
+  if (typeof appStore.effectiveDefaultSmartRoutingEnabled === 'boolean') {
+    return appStore.effectiveDefaultSmartRoutingEnabled
   }
-}
+  return appStore.publicSettings?.default_smart_routing_enabled === true
+})
+
+const keyProviders = computed<Array<{ value: KeyProvider; label: string; icons: GroupPlatform[] }>>(() =>
+  orderKeyProviders(
+    [
+      { value: 'anthropic', label: 'Anthropic', icons: ['anthropic'] },
+      { value: 'openai', label: 'OpenAI', icons: ['openai'] },
+      { value: 'cn', label: t('keys.providerCN'), icons: ['deepseek', 'kimi'] },
+      { value: 'other', label: t('keys.providerOther'), icons: ['gemini', 'grok'] },
+    ],
+    effectivePlatformOrder.value,
+  ),
+)
 
 const groupOptions = computed<GroupOption[]>(() =>
   groups.value.map((group) => ({
@@ -605,15 +613,17 @@ const groupOptions = computed<GroupOption[]>(() =>
 )
 
 const groupOptionById = (id: number) => groupOptions.value.find((opt) => opt.value === id)
-const availableKeyProviders = computed(() => new Set(groups.value.map((group) => keyProviderForPlatform(group.platform))))
+const availableKeyProviders = computed(() => new Set(groups.value.map((group) => keyProviderForGroup(group))))
 const activeKeyProvider = computed(() => {
   if (selectedKeyProvider.value) return selectedKeyProvider.value
   const group = groupOptions.value.find((option) => option.value === formData.value.group_id)
-  if (group?.platform) return keyProviderForPlatform(group.platform)
-  return keyProviders.value.find((provider) => availableKeyProviders.value.has(provider.value))?.value ?? 'anthropic'
+  if (group?.platform) return keyProviderForGroup({ platform: group.platform, name: group.label })
+  return keyProviders.value.find((provider) => availableKeyProviders.value.has(provider.value))?.value ?? keyProviders.value[0]?.value ?? 'anthropic'
 })
 const providerGroupOptions = computed(() =>
-  groupOptions.value.filter((option) => keyProviderForPlatform(option.platform) === activeKeyProvider.value),
+  groupOptions.value.filter(
+    (option) => keyProviderForGroup({ platform: option.platform, name: option.label }) === activeKeyProvider.value,
+  ),
 )
 
 const selectKeyProvider = (provider: KeyProvider) => {
@@ -722,27 +732,35 @@ const applyBeginnerDefaults = () => {
     formData.value.smart_routing = false
     formData.value.group_id = match.id
     formData.value.group_ids = [match.id]
-    selectedKeyProvider.value = keyProviderForPlatform(match.platform)
+    selectedKeyProvider.value = keyProviderForGroup(match)
     return
   }
 
-  const seenPlatforms = new Set<string>()
-  const representativeIds: number[] = []
-  for (const g of groups.value) {
-    if (!seenPlatforms.has(g.platform)) {
-      seenPlatforms.add(g.platform)
-      representativeIds.push(g.id)
+  if (effectiveDefaultSmartRouting.value) {
+    const seenPlatforms = new Set<string>()
+    const representativeIds: number[] = []
+    for (const provider of keyProviders.value) {
+      for (const g of groups.value) {
+        if (keyProviderForGroup(g) !== provider.value) continue
+        if (!seenPlatforms.has(g.platform)) {
+          seenPlatforms.add(g.platform)
+          representativeIds.push(g.id)
+        }
+      }
+    }
+    if (representativeIds.length > 1) {
+      formData.value.smart_routing = true
+      formData.value.group_ids = representativeIds
+      formData.value.group_id = representativeIds[0]
+      return
     }
   }
-  if (representativeIds.length > 1) {
-    formData.value.smart_routing = true
-    formData.value.group_ids = representativeIds
-    formData.value.group_id = representativeIds[0]
-  } else {
-    formData.value.smart_routing = false
-    formData.value.group_id = groups.value[0].id
-    formData.value.group_ids = [groups.value[0].id]
-  }
+
+  const picked = pickDefaultGroupForOrderedProviders(groups.value, keyProviders.value) ?? groups.value[0]
+  formData.value.smart_routing = false
+  formData.value.group_id = picked.id
+  formData.value.group_ids = [picked.id]
+  selectedKeyProvider.value = keyProviderForGroup(picked)
 }
 
 const loadModalData = async () => {

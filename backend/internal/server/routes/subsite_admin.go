@@ -81,6 +81,8 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.GET("/overview", h.SubsiteAdmin.GetOverview)
 	group.GET("/brand", h.SubsiteAdmin.GetBrand)
 	group.PUT("/brand", h.SubsiteAdmin.UpdateBrand)
+	group.GET("/display-preferences", h.SubsiteAdmin.GetDisplayPreferences)
+	group.PUT("/display-preferences", h.SubsiteAdmin.UpdateDisplayPreferences)
 
 	// Custom & Wildcard Domains
 	group.GET("/domains", h.SubsiteAdmin.ListDomains)
@@ -115,6 +117,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.POST("/users", stepUp, heavy, h.SubsiteAdmin.CreateUser)
 	group.POST("/users/batch", stepUp, h.SubsiteAdmin.BatchUsers)
 	group.GET("/users/:id", h.SubsiteAdmin.GetUser)
+	group.DELETE("/users/:id", stepUp, heavy, h.SubsiteAdmin.SoftDeleteUser)
 	group.GET("/users/:id/clawback-preview", h.SubsiteAdmin.GetUserClawbackPreview)
 	group.POST("/users/:id/bonus-clawback", stepUp, h.SubsiteAdmin.ClawbackUserBonus)
 	group.POST("/users/:id/balance-clawback", stepUp, h.SubsiteAdmin.ClawbackUserBalance)
@@ -130,6 +133,7 @@ func RegisterSubsiteAdminRoutesWithSettings(
 	group.POST("/users/:id/reset-password", stepUp, h.SubsiteAdmin.ResetUserPassword)
 	group.GET("/users/:id/api-keys", h.SubsiteAdmin.ListUserAPIKeys)
 	group.POST("/users/:id/api-keys/:key_id/disable", stepUp, h.SubsiteAdmin.DisableUserAPIKey)
+	group.POST("/users/:id/api-keys/:key_id/restore", stepUp, h.SubsiteAdmin.RestoreUserAPIKey)
 
 	// Subsite Custom Invite Rebate Config & Per-User Rates (R1)
 	group.GET("/affiliate-config", h.SubsiteAdmin.GetAffiliateConfig)

@@ -395,83 +395,13 @@
           </UAlert>
 
           <div class="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-3">
-            <!-- Period Stats + Trend Bars -->
-            <div class="surface-card flex min-w-0 flex-col gap-4 p-4 sm:p-5 lg:col-span-2">
-              <div class="flex flex-wrap items-center justify-between gap-3">
-                <h2 class="text-base font-semibold text-highlighted">{{ t('subsiteAdmin.overview.trendTitle') }}</h2>
-                <div class="inline-flex rounded-lg bg-elevated p-1 ring-1 ring-inset ring-default">
-                  <UButton
-                    v-for="period in periodOptions"
-                    :key="period.value"
-                    size="xs"
-                    :color="selectedPeriod === period.value ? 'primary' : 'neutral'"
-                    :variant="selectedPeriod === period.value ? 'solid' : 'ghost'"
-                    :label="period.label"
-                    :data-testid="`period-${period.value}`"
-                    @click="selectedPeriod = period.value"
-                  />
-                </div>
-              </div>
-
-              <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                <div class="rounded-lg border border-default bg-muted/40 p-3">
-                  <p class="text-xs text-muted">{{ t('subsiteAdmin.overview.metrics.requests') }}</p>
-                  <p class="mt-1 text-lg font-semibold tabular-nums text-highlighted">
-                    {{ activePeriodMetrics.requests.toLocaleString() }}
-                  </p>
-                </div>
-                <div class="rounded-lg border border-default bg-muted/40 p-3">
-                  <p class="text-xs text-muted">{{ t('subsiteAdmin.overview.metrics.billed') }}</p>
-                  <p class="amount amount-negative mt-1 text-lg">
-                    {{ formatSubsiteUsd(activePeriodMetrics.billed) }}
-                  </p>
-                </div>
-                <div class="rounded-lg border border-default bg-muted/40 p-3">
-                  <p class="text-xs text-muted">{{ t('subsiteAdmin.overview.metrics.spread') }}</p>
-                  <p class="amount amount-positive mt-1 text-lg">
-                    {{ formatSubsiteUsd(activePeriodMetrics.spread, 4) }}
-                  </p>
-                </div>
-                <div class="rounded-lg border border-default bg-muted/40 p-3">
-                  <p class="text-xs text-muted">{{ t('subsiteAdmin.overview.metrics.recharge') }}</p>
-                  <p class="mt-1 text-lg font-semibold tabular-nums text-primary">
-                    {{ formatSubsiteUsd(activePeriodMetrics.recharge) }}
-                  </p>
-                </div>
-              </div>
-
-              <div v-if="overview.daily_trend?.length" class="pb-1 pt-1">
-                <div class="grid h-36 w-full min-w-0 grid-cols-7 items-end gap-1 sm:gap-3">
-                  <div
-                    v-for="point in recentTrendPoints"
-                    :key="point.date"
-                    class="flex h-full min-w-0 flex-col items-center justify-end gap-1.5"
-                  >
-                    <span
-                      class="amount amount-positive max-w-full truncate text-[9px] sm:text-[11px]"
-                      :title="formatSubsiteUsd(point.spread_amount, 4)"
-                    >
-                      {{ formatSubsiteUsd(point.spread_amount) }}
-                    </span>
-                    <div class="flex w-full flex-1 items-end justify-center">
-                      <div
-                        class="w-full max-w-10 rounded-t-lg bg-primary/80 transition-[height,background-color] dark:bg-primary"
-                        :style="{ height: `${trendBarHeight(point.spread_amount)}%` }"
-                        :title="`${point.date}: ${formatSubsiteUsd(point.spread_amount, 4)} / ${formatSubsiteUsd(point.billed_amount)}`"
-                      />
-                    </div>
-                    <span class="max-w-full truncate text-[10px] tabular-nums text-muted sm:text-[11px]">
-                      {{ point.date.slice(5) }}
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <EmptyState
-                v-else
-                icon="i-kubai-chart-bar-increasing"
-                :title="t('subsiteAdmin.overview.trendEmpty')"
-              />
-            </div>
+            <!-- Period Stats + Profit Trend Bars (Wallet Credited vs Est. Net Profit) -->
+            <SubsiteProfitTrendCard
+              v-model:period="selectedPeriod"
+              class="lg:col-span-2"
+              :stats="overview.stats"
+              :daily-trend="overview.daily_trend"
+            />
 
             <!-- Quick Health Summary -->
             <div class="surface-card flex min-w-0 flex-col gap-3 p-4 sm:p-5">
@@ -2161,6 +2091,13 @@
             </form>
           </div>
 
+          <SubsiteDisplayPreferencesCard
+            v-if="mountedTabs.brand"
+            ref="displayPreferencesCardRef"
+            :read-only="isSubsiteReadOnly"
+            @open-channel-status-sort="openChannelStatusSortModal"
+          />
+
           <SubsiteAnnouncementsPanel
             v-if="mountedTabs.brand"
             ref="announcementsPanelRef"
@@ -2362,6 +2299,19 @@
                   :label="t('subsiteAdmin.pricing.sortOrder.button')"
                   data-testid="open-subsite-group-sort-btn"
                   @click="openGroupSortModal"
+                />
+
+                <UButton
+                  type="button"
+                  size="sm"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-kubai-list-ordered"
+                  class="w-full justify-center sm:w-auto"
+                  :disabled="isSubsiteReadOnly"
+                  :label="t('subsiteAdmin.channelStatusSort.button')"
+                  data-testid="open-subsite-channel-status-sort-btn"
+                  @click="openChannelStatusSortModal"
                 />
 
                 <UButton
@@ -3206,6 +3156,22 @@
                   </div>
                 </div>
 
+                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-0.5 text-[11px] text-muted">
+                  <span
+                    class="inline-flex items-center gap-1"
+                    :title="row.last_login_at ? formatSubsiteDateTime(row.last_login_at) : undefined"
+                    :data-testid="`mobile-subsite-user-last-login-${row.id}`"
+                  >
+                    <span>{{ t('subsiteAdmin.users.columns.lastLoginAt') }}:</span>
+                    <span :class="row.last_login_at ? 'font-medium text-default' : 'text-dimmed'">
+                      {{ formatSubsiteRelativeTime(row.last_login_at, t) }}
+                    </span>
+                  </span>
+                  <span class="tabular-nums text-dimmed">
+                    {{ t('subsiteAdmin.users.columns.joinedAt') }}: {{ formatSubsiteDateTime(row.created_at) }}
+                  </span>
+                </div>
+
                 <div class="grid grid-cols-2 gap-2 pt-0.5">
                   <UButton
                     size="sm"
@@ -3249,6 +3215,18 @@
                     :label="t('subsiteAdmin.users.mobileManageAction')"
                     :data-testid="`mobile-manage-user-${row.id}`"
                     @click="openManageUserModal(row)"
+                  />
+                  <UButton
+                    size="sm"
+                    color="error"
+                    variant="ghost"
+                    icon="i-kubai-trash"
+                    class="col-span-2 min-h-9 justify-center border border-default/80"
+                    :disabled="isSubsiteReadOnly || !row.can_soft_delete"
+                    :title="softDeleteUserTooltip(row)"
+                    :label="t('subsiteAdmin.users.softDelete.button')"
+                    :data-testid="`mobile-soft-delete-user-${row.id}`"
+                    @click="openSoftDeleteUserDialog(row)"
                   />
                 </div>
               </div>
@@ -3398,6 +3376,17 @@
                   </div>
                 </template>
 
+                <template #cell-last_login_at="{ row }">
+                  <span
+                    class="whitespace-nowrap text-xs tabular-nums"
+                    :class="row.last_login_at ? 'text-default' : 'text-dimmed'"
+                    :title="row.last_login_at ? formatSubsiteDateTime(row.last_login_at) : undefined"
+                    :data-testid="`subsite-user-last-login-${row.id}`"
+                  >
+                    {{ formatSubsiteRelativeTime(row.last_login_at, t) }}
+                  </span>
+                </template>
+
                 <template #cell-created_at="{ row }">
                   <span class="text-xs tabular-nums text-muted">{{ formatSubsiteDateTime(row.created_at) }}</span>
                 </template>
@@ -3435,6 +3424,17 @@
                     >
                       <template #icon>
                         <UIcon :name="row.status === 'active' ? 'i-kubai-ban' : 'i-kubai-circle-check'" class="size-4" aria-hidden="true" />
+                      </template>
+                    </AdminRowAction>
+                    <AdminRowAction
+                      :label="softDeleteUserTooltip(row)"
+                      tone="danger"
+                      :disabled="isSubsiteReadOnly || !row.can_soft_delete"
+                      :data-testid="`soft-delete-user-${row.id}`"
+                      @click="openSoftDeleteUserDialog(row)"
+                    >
+                      <template #icon>
+                        <UIcon name="i-kubai-trash" class="size-4" aria-hidden="true" />
                       </template>
                     </AdminRowAction>
                     <AdminRowAction
@@ -4353,7 +4353,19 @@
         <!-- Section 1: Status & Allowed Groups -->
         <div class="space-y-3 rounded-lg border border-default p-3.5">
           <div class="flex flex-wrap items-center justify-between gap-3">
-            <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.users.accountStatusSection') }}</h3>
+            <div class="flex flex-wrap items-center gap-2">
+              <h3 class="text-sm font-semibold text-highlighted">{{ t('subsiteAdmin.users.accountStatusSection') }}</h3>
+              <span
+                class="inline-flex items-center gap-1 rounded-md bg-elevated px-2 py-0.5 text-[11px] text-muted"
+                :title="managingUser.last_login_at ? formatSubsiteDateTime(managingUser.last_login_at) : undefined"
+                data-testid="manage-user-last-login"
+              >
+                <span>{{ t('subsiteAdmin.users.columns.lastLoginAt') }}:</span>
+                <span :class="managingUser.last_login_at ? 'font-medium text-highlighted' : 'text-dimmed'">
+                  {{ formatSubsiteRelativeTime(managingUser.last_login_at, t) }}
+                </span>
+              </span>
+            </div>
             <UButton
               size="sm"
               :color="managingUser.status === 'active' ? 'error' : 'success'"
@@ -4745,9 +4757,32 @@
                 </template>
 
                 <template #cell-status="{ row }">
-                  <UBadge :color="apiKeyStatusColor(row.status)" variant="subtle" size="xs">
-                    {{ apiKeyStatusLabel(row.status) }}
-                  </UBadge>
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-1">
+                      <UBadge :color="apiKeyStatusColor(row.status)" variant="subtle" size="xs">
+                        {{ apiKeyStatusLabel(row.status) }}
+                      </UBadge>
+                      <UBadge
+                        v-if="row.status === 'disabled' && !row.can_restore"
+                        color="warning"
+                        variant="subtle"
+                        size="xs"
+                        icon="i-kubai-lock"
+                        :title="restoreBlockedReasonTooltip(row)"
+                        :data-testid="`user-key-locked-badge-${row.id}`"
+                      >
+                        {{ t('subsiteAdmin.users.restoreKeyPlatformLockedBadge') }}
+                      </UBadge>
+                    </div>
+                    <p
+                      v-if="row.status === 'disabled' && row.disable_reason?.trim()"
+                      class="max-w-[220px] whitespace-normal break-words text-[11px] leading-snug text-muted"
+                      :title="row.disable_reason.trim()"
+                      :data-testid="`user-key-disable-reason-${row.id}`"
+                    >
+                      {{ row.disable_reason.trim() }}
+                    </p>
+                  </div>
                 </template>
 
                 <template #cell-actions="{ row }">
@@ -4757,9 +4792,26 @@
                       :label="t('subsiteAdmin.users.disableKeyButton')"
                       icon="ban"
                       tone="danger"
+                      :disabled="isSubsiteReadOnly"
                       :data-testid="`disable-user-key-${row.id}`"
                       @click="pendingDisableKey = row"
                     />
+                    <AdminRowAction
+                      v-else-if="row.status === 'disabled'"
+                      :label="row.can_restore ? t('subsiteAdmin.users.restoreKeyButton') : restoreBlockedReasonTooltip(row)"
+                      tone="success"
+                      :disabled="isSubsiteReadOnly || !row.can_restore"
+                      :data-testid="`restore-user-key-${row.id}`"
+                      @click="requestRestoreUserApiKey(row)"
+                    >
+                      <template #icon>
+                        <UIcon
+                          :name="row.can_restore ? 'i-kubai-rotate-ccw' : 'i-kubai-lock'"
+                          class="size-4"
+                          aria-hidden="true"
+                        />
+                      </template>
+                    </AdminRowAction>
                   </div>
                 </template>
 
@@ -4797,13 +4849,20 @@
       @cancel="confirmDisableUserOpen = false"
     />
 
-    <ConfirmDialog
+    <SubsiteDisableKeyDialog
       :show="Boolean(pendingDisableKey)"
-      :title="t('subsiteAdmin.users.disableKeyButton')"
-      :message="pendingDisableKey ? t('subsiteAdmin.users.disableKeyConfirm', { masked: pendingDisableKey.key_masked || pendingDisableKey.key_prefix }) : ''"
-      :danger="true"
+      :api-key="pendingDisableKey"
+      :submitting="disablingUserKey"
       @confirm="confirmDisableUserApiKey"
       @cancel="pendingDisableKey = null"
+    />
+
+    <ConfirmDialog
+      :show="Boolean(pendingRestoreKey)"
+      :title="t('subsiteAdmin.users.restoreKeyConfirmTitle')"
+      :message="pendingRestoreKey ? t('subsiteAdmin.users.restoreKeyConfirm', { masked: pendingRestoreKey.key_masked || pendingRestoreKey.key_prefix }) : ''"
+      @confirm="confirmRestoreUserApiKey"
+      @cancel="pendingRestoreKey = null"
     />
 
     <ConfirmDialog
@@ -4955,6 +5014,20 @@
       @close="closeCreateUserModal"
       @created="handleCreateUserCompleted"
     />
+
+    <SubsiteDeleteUserDialog
+      :show="Boolean(pendingSoftDeleteUser)"
+      :user="pendingSoftDeleteUser"
+      @close="pendingSoftDeleteUser = null"
+      @deleted="handleSoftDeleteUserCompleted"
+    />
+
+    <SubsiteChannelStatusSortModal
+      :show="channelStatusSortModalOpen"
+      :read-only="isSubsiteReadOnly"
+      @close="channelStatusSortModalOpen = false"
+      @saved="handleChannelStatusSortSaved"
+    />
   </AppLayout>
 </template>
 
@@ -4970,8 +5043,13 @@ import UserPageHeader from '@/components/user/UserPageHeader.vue'
 import AdminRowAction from '@/components/admin/page/AdminRowAction.vue'
 import SubsiteAutoSyncRuleBar from '@/components/user/subsite/SubsiteAutoSyncRuleBar.vue'
 import SubsiteBatchBar from '@/components/user/subsite/SubsiteBatchBar.vue'
+import SubsiteChannelStatusSortModal from '@/components/user/subsite/SubsiteChannelStatusSortModal.vue'
+import SubsiteDeleteUserDialog from '@/components/user/subsite/SubsiteDeleteUserDialog.vue'
+import SubsiteDisableKeyDialog from '@/components/user/subsite/SubsiteDisableKeyDialog.vue'
+import SubsiteDisplayPreferencesCard from '@/components/user/subsite/SubsiteDisplayPreferencesCard.vue'
 import SubsiteGroupSortModal from '@/components/user/subsite/SubsiteGroupSortModal.vue'
 import SubsiteGroupToggleHistoryModal from '@/components/user/subsite/SubsiteGroupToggleHistoryModal.vue'
+import SubsiteProfitTrendCard from '@/components/user/subsite/SubsiteProfitTrendCard.vue'
 import SubsiteOverviewSelfOperatedCard, {
   type SubsiteSelfOperatedAccountJumpPreset,
 } from '@/components/user/subsite/SubsiteOverviewSelfOperatedCard.vue'
@@ -5089,6 +5167,7 @@ import {
   type SubsiteAuditLogItem,
   type SubsiteBrandConfig,
   type SubsiteCommissionLedgerItem,
+  type SubsiteDisplayPreferences,
   type SubsiteDomain,
   type SubsiteDomainCNAMECheckResult,
   type SubsiteDownstreamUser,
@@ -5111,6 +5190,8 @@ import {
   formatSubsiteDnsHost,
   formatSubsiteDomainCertError,
   formatSubsiteRate,
+  formatSubsiteRelativeTime,
+  formatSubsiteSoftDeleteBlockReasons,
   formatSubsiteUsd,
   isForbiddenSvgUrl,
   isSubsiteApexDomain,
@@ -5286,12 +5367,6 @@ const tabItems = computed(() => [
   { label: t('subsiteAdmin.tabs.security'), value: 'security', icon: 'i-kubai-shield-check' },
 ])
 
-const periodOptions = computed(() => [
-  { value: 'today' as const, label: t('subsiteAdmin.overview.periods.today') },
-  { value: 'd7' as const, label: t('subsiteAdmin.overview.periods.d7') },
-  { value: 'd30' as const, label: t('subsiteAdmin.overview.periods.d30') },
-])
-
 const financeSubtabs = computed(() => [
   { value: 'codesAndTransfer' as const, label: t('subsiteAdmin.finance.subtabs.codesAndTransfer') },
   { value: 'withdrawals' as const, label: t('subsiteAdmin.finance.subtabs.withdrawals') },
@@ -5328,6 +5403,7 @@ const userColumns = computed<Column[]>(() => [
   { key: 'funding_breakdown', label: t('subsiteAdmin.users.columns.funded'), class: 'text-right', sortable: true },
   { key: 'total_spent', label: t('subsiteAdmin.users.columns.spent'), class: 'text-right', sortable: true },
   { key: 'groups', label: t('subsiteAdmin.users.columns.groups') },
+  { key: 'last_login_at', label: t('subsiteAdmin.users.columns.lastLoginAt'), sortable: true },
   { key: 'created_at', label: t('subsiteAdmin.users.columns.joinedAt'), sortable: true },
   { key: 'actions', label: t('subsiteAdmin.users.columns.actions'), class: 'text-right' },
 ])
@@ -5357,28 +5433,6 @@ const auditColumns = computed<Column[]>(() => [
   { key: 'ip', label: t('subsiteAdmin.finance.auditColumns.ip') },
   { key: 'detail', label: t('subsiteAdmin.finance.auditColumns.detail') },
 ])
-
-const activePeriodMetrics = computed(() => {
-  const s = overview.value?.stats
-  if (!s) return { requests: 0, billed: 0, spread: 0, recharge: 0 }
-  if (selectedPeriod.value === 'today') {
-    return { requests: s.today_requests, billed: s.today_billed, spread: s.today_spread, recharge: s.today_recharge }
-  }
-  if (selectedPeriod.value === 'd30') {
-    return { requests: s.d30_requests, billed: s.d30_billed, spread: s.d30_spread, recharge: s.d30_recharge }
-  }
-  return { requests: s.d7_requests, billed: s.d7_billed, spread: s.d7_spread, recharge: s.d7_recharge }
-})
-
-const recentTrendPoints = computed(() => (overview.value?.daily_trend ?? []).slice(-7))
-const maxTrendSpread = computed(() => {
-  const values = recentTrendPoints.value.map((p) => Number(p.spread_amount || 0))
-  return Math.max(...values, 0.0001)
-})
-function trendBarHeight(spread: number): number {
-  const ratio = (Number(spread || 0) / maxTrendSpread.value) * 100
-  return Math.max(8, Math.min(100, Math.round(ratio)))
-}
 
 // ==================== Commission Transfer ====================
 const transferCommissionOpen = ref(false)
@@ -6427,6 +6481,8 @@ const groupsLoading = ref(false)
 const groupsLoaded = ref(false)
 const editingGroup = ref<SubsiteGroupConfig | null>(null)
 const groupSortModalOpen = ref(false)
+const channelStatusSortModalOpen = ref(false)
+const displayPreferencesCardRef = ref<InstanceType<typeof SubsiteDisplayPreferencesCard> | null>(null)
 const toggleHistoryModalOpen = ref(false)
 const showRateChangeHints = computed(() => overview.value?.subsite.show_rate_change_hints !== false)
 const savingRateChangeHints = ref(false)
@@ -7456,6 +7512,15 @@ function openGroupSortModal() {
   groupSortModalOpen.value = true
 }
 
+function openChannelStatusSortModal() {
+  if (isSubsiteReadOnly.value) return
+  channelStatusSortModalOpen.value = true
+}
+
+function handleChannelStatusSortSaved(prefs: SubsiteDisplayPreferences) {
+  displayPreferencesCardRef.value?.syncChannelStatusOrder?.(prefs.channel_status_group_order ?? [])
+}
+
 async function handleGroupSortSaved() {
   await loadGroups()
   selfOperatedPanelRef.value?.refresh?.()
@@ -7569,11 +7634,13 @@ const SUBSITE_USER_SORT_KEYS = new Set<SubsiteUserSortBy>([
   'total_recharged',
   'total_funded',
   'total_spent',
+  'last_login_at',
   'created_at',
 ])
 
 const userSortOptions = computed(() => [
   { value: 'created_at', label: t('subsiteAdmin.users.sort.createdAt') },
+  { value: 'last_login_at', label: t('subsiteAdmin.users.sort.lastLoginAt') },
   { value: 'id', label: t('subsiteAdmin.users.sort.id') },
   { value: 'balance', label: t('subsiteAdmin.users.sort.balance') },
   { value: 'total_funded', label: t('subsiteAdmin.users.sort.totalFunded') },
@@ -7699,6 +7766,9 @@ const savingUserAffiliateRate = ref(false)
 const resettingPassword = ref(false)
 const resetPasswordReceipt = ref<ResetSubsiteUserPasswordResponse | null>(null)
 const pendingDisableKey = ref<SubsiteDownstreamUserApiKey | null>(null)
+const disablingUserKey = ref(false)
+const pendingRestoreKey = ref<SubsiteDownstreamUserApiKey | null>(null)
+const pendingSoftDeleteUser = ref<SubsiteDownstreamUser | null>(null)
 const resetPasswordForm = reactive({
   reason: '',
 })
@@ -8323,15 +8393,81 @@ async function handleResetUserPassword() {
   }
 }
 
-async function confirmDisableUserApiKey() {
+function restoreBlockedReasonTooltip(key: SubsiteDownstreamUserApiKey): string {
+  if (key.restore_blocked_reason === 'platform_locked') {
+    return t('subsiteAdmin.users.restoreKeyPlatformLockedHint')
+  }
+  return t('subsiteAdmin.users.restoreKeyBlockedHint')
+}
+
+function requestRestoreUserApiKey(key: SubsiteDownstreamUserApiKey) {
+  if (isSubsiteReadOnly.value || !key.can_restore) return
+  pendingRestoreKey.value = key
+}
+
+function softDeleteUserTooltip(user: SubsiteDownstreamUser): string {
+  if (user.can_soft_delete) {
+    return t('subsiteAdmin.users.softDelete.button')
+  }
+  return formatSubsiteSoftDeleteBlockReasons(user.soft_delete_block_reasons, t, te)
+}
+
+function openSoftDeleteUserDialog(user: SubsiteDownstreamUser) {
+  if (isSubsiteReadOnly.value || !user.can_soft_delete) return
+  pendingSoftDeleteUser.value = user
+}
+
+async function handleSoftDeleteUserCompleted(deletedUserId: number) {
+  userSelection.removeMany([deletedUserId])
+  if (managingUser.value?.id === deletedUserId) {
+    closeManageUserModal()
+  }
+  if (users.value.length <= 1 && usersQuery.page > 1) {
+    usersQuery.page -= 1
+  }
+  await Promise.all([loadUsers(), loadOverview()])
+}
+
+async function confirmDisableUserApiKey(reason = '') {
   const key = pendingDisableKey.value
   const user = managingUser.value
-  pendingDisableKey.value = null
+  if (!key || !user || disablingUserKey.value) return
+  const trimmedReason = typeof reason === 'string' ? reason.trim() : ''
+  disablingUserKey.value = true
+  try {
+    if (trimmedReason) {
+      await subsiteAdminAPI.disableUserApiKey(user.id, key.id, trimmedReason)
+    } else {
+      await subsiteAdminAPI.disableUserApiKey(user.id, key.id)
+    }
+    key.status = 'disabled'
+    key.disable_reason = trimmedReason
+    key.disabled_at = new Date().toISOString()
+    key.can_restore = true
+    key.restore_blocked_reason = ''
+    pendingDisableKey.value = null
+    appStore.showSuccess(t('subsiteAdmin.users.disableKeySuccess'))
+  } catch (error) {
+    if (isStepUpCancelled(error)) return
+    appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
+  } finally {
+    disablingUserKey.value = false
+  }
+}
+
+async function confirmRestoreUserApiKey() {
+  const key = pendingRestoreKey.value
+  const user = managingUser.value
+  pendingRestoreKey.value = null
   if (!key || !user) return
   try {
-    await subsiteAdminAPI.disableUserApiKey(user.id, key.id)
-    key.status = 'disabled'
-    appStore.showSuccess(t('subsiteAdmin.users.disableKeySuccess'))
+    const res = await subsiteAdminAPI.restoreUserApiKey(user.id, key.id)
+    key.status = res?.status || 'active'
+    key.disable_reason = ''
+    key.disabled_at = null
+    key.can_restore = false
+    key.restore_blocked_reason = ''
+    appStore.showSuccess(t('subsiteAdmin.users.restoreKeySuccess'))
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))
@@ -8625,12 +8761,19 @@ async function confirmBatchDisableUserApiKeys() {
     )
     const successIds: number[] = []
     const failedIds: number[] = []
+    const disabledAtIso = new Date().toISOString()
     settled.forEach((outcome, idx) => {
       const keyId = targetIds[idx]
       if (outcome.status === 'fulfilled') {
         successIds.push(keyId)
         const keyRow = managingUserKeys.value.find((k) => k.id === keyId)
-        if (keyRow) keyRow.status = 'disabled'
+        if (keyRow) {
+          keyRow.status = 'disabled'
+          keyRow.disable_reason = ''
+          keyRow.disabled_at = disabledAtIso
+          keyRow.can_restore = true
+          keyRow.restore_blocked_reason = ''
+        }
       } else {
         failedIds.push(keyId)
       }
@@ -8654,6 +8797,16 @@ async function confirmBatchDisableUserApiKeys() {
       t,
     )
     userApiKeySelection.removeMany(successIds)
+    if (successIds.length > 0 && managingUser.value?.id === user.id && typeof subsiteAdminAPI.listUserApiKeys === 'function') {
+      try {
+        const refreshedKeys = await subsiteAdminAPI.listUserApiKeys(user.id)
+        if (managingUser.value?.id === user.id && Array.isArray(refreshedKeys)) {
+          managingUserKeys.value = refreshedKeys
+        }
+      } catch {
+        // Local rows already reflect owner-disabled restorable state.
+      }
+    }
   } catch (error) {
     if (isStepUpCancelled(error)) return
     appStore.showError(extractSubsiteErrorMessage(error, t('common.unknownError'), t))

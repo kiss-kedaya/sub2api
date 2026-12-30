@@ -684,6 +684,7 @@ export default {
       expired: 'Expired',
     },
     disabledByAdminHint: 'Disabled by an administrator and cannot be re-enabled here',
+    disabledReasonWithText: 'Disabled reason: {reason}',
     errors: {
       API_KEY_DISABLED_BY_ADMIN: 'This API key was disabled by an administrator and cannot be re-enabled.',
     },

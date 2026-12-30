@@ -715,6 +715,14 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 	if fields.DeepSeekToolInjectionEnabled {
 		pairs = append(pairs, sqlColVal{"deepseek_tool_injection_enabled", key.IsDeepSeekToolInjectionEnabled()})
 	}
+	if fields.DisableMetadata {
+		pairs = append(pairs,
+			sqlColVal{"disabled_by_scope", strings.TrimSpace(key.DisabledByScope)},
+			sqlColVal{"disabled_by_subsite_id", sqlNullInt64Arg(key.DisabledBySubsiteID)},
+			sqlColVal{"disable_reason", key.DisableReason},
+			sqlColVal{"disabled_at", sqlNullTimeArg(key.DisabledAt)},
+		)
+	}
 	if fields.AutoBlockDatacenterIPs {
 		pairs = append(pairs, sqlColVal{"auto_block_datacenter_ips", key.AutoBlockDatacenterIPs})
 	}
@@ -784,6 +792,52 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 		key.KeyRotatedAt = &now
 	}
 	return nil
+}
+
+var _ service.APIKeyOwnerRestorer = (*apiKeyRepository)(nil)
+
+func (r *apiKeyRepository) RestoreSubsiteOwnerDisabledKeyAtomic(
+	ctx context.Context,
+	keyID, userID, subsiteID int64,
+	nextStatus string,
+) (bool, error) {
+	if keyID <= 0 || userID <= 0 || subsiteID <= 0 || strings.TrimSpace(nextStatus) == "" {
+		return false, nil
+	}
+	now := time.Now().UTC()
+	res, err := clientFromContext(ctx, r.client).ExecContext(
+		ctx,
+		`UPDATE api_keys
+		    SET status = $1,
+		        disabled_by_scope = $2,
+		        disabled_by_subsite_id = NULL,
+		        disable_reason = '',
+		        disabled_at = NULL,
+		        updated_at = $3
+		  WHERE id = $4
+		    AND user_id = $5
+		    AND team_id IS NULL
+		    AND status = $6
+		    AND disabled_by_scope = $7
+		    AND disabled_by_subsite_id = $8
+		    AND deleted_at IS NULL`,
+		nextStatus,
+		service.APIKeyDisabledByScopeNone,
+		now,
+		keyID,
+		userID,
+		service.StatusAPIKeyDisabled,
+		service.APIKeyDisabledByScopeSubsiteOwner,
+		subsiteID,
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
 }
 
 func (r *apiKeyRepository) Delete(ctx context.Context, id int64) error {

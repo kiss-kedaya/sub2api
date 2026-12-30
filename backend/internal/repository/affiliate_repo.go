@@ -1182,12 +1182,13 @@ const subsiteCommissionTransferProvenanceSQL = `
           )
       )`
 
-// querySubsiteOwnerCommissionHeadroomTx computes the anti-loop, anti-wash-trade
-// eligible principal headroom for a commission-funded sub_user_transfer rebate
-// from a single atomic PostgreSQL MVCC snapshot (safe under READ COMMITTED).
+// querySubsiteOwnerCommissionHeadroomTx computes the anti-loop eligible
+// principal headroom for a commission-funded sub_user_transfer rebate from a
+// single atomic PostgreSQL MVCC snapshot (safe under READ COMMITTED).
 //
-// In addition to non-self-op thawed commission capped by platform_cost and
-// subtracting all non-transfer commission outflows, it subtracts:
+// Starting from all thawed consumption commission (both distributed and
+// self-operated groups, excluding affiliate-rebate credits), it subtracts all
+// non-transfer commission outflows plus:
 //   - ALL OTHER settled commission-provenance sub_user_transfer debits in
 //     subsite_commission_ledger (excluding verified balance-funded transfers and
 //     currentSourceRefID), so clawed-back, unrebated, and historical commission
@@ -1198,16 +1199,8 @@ const subsiteCommissionTransferProvenanceSQL = `
 const subsiteOwnerCommissionHeadroomSQL = `
 WITH earned AS (
     SELECT
-        COALESCE(SUM(GREATEST(scl.spread_amount - scl.reversed_amount, 0)), 0) AS net_earned,
-        COALESCE(SUM(
-            CASE
-                WHEN scl.spread_amount > 0 THEN
-                    GREATEST(scl.platform_cost, 0) * (GREATEST(scl.spread_amount - scl.reversed_amount, 0) / scl.spread_amount)
-                ELSE 0
-            END
-        ), 0) AS platform_cost
+        COALESCE(SUM(GREATEST(scl.spread_amount - scl.reversed_amount, 0)), 0) AS net_earned
     FROM subsite_commission_ledger scl
-    INNER JOIN groups g ON g.id = scl.group_id AND g.subsite_id IS NULL
     WHERE scl.subsite_id = $1
       AND scl.source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool')
       AND scl.funding_scope IN ('personal', 'team')
@@ -1273,7 +1266,6 @@ legacy_unmatched_rebates AS (
       )
 )
 SELECT earned.net_earned::text,
-       earned.platform_cost::text,
        transfer_and_neg_adj.amt::text,
        net_invite_excess.amt::text,
        withdrawals.amt::text,
@@ -1294,12 +1286,12 @@ func querySubsiteOwnerCommissionHeadroomTx(
 		return decimal.Zero, fmt.Errorf("query subsite commission headroom snapshot: %w", err)
 	}
 	var (
-		netEarnedRaw, platformCostRaw, transferAndNegAdjRaw, netInviteExcessRaw string
+		netEarnedRaw, transferAndNegAdjRaw, netInviteExcessRaw                  string
 		withdrawalsRaw, commRedeemsRaw, otherCommTransfersRaw, legacyRebatesRaw string
 	)
 	if rows.Next() {
 		if scanErr := rows.Scan(
-			&netEarnedRaw, &platformCostRaw, &transferAndNegAdjRaw, &netInviteExcessRaw,
+			&netEarnedRaw, &transferAndNegAdjRaw, &netInviteExcessRaw,
 			&withdrawalsRaw, &commRedeemsRaw, &otherCommTransfersRaw, &legacyRebatesRaw,
 		); scanErr != nil {
 			_ = rows.Close()
@@ -1318,11 +1310,7 @@ func querySubsiteOwnerCommissionHeadroomTx(
 	if netEarned.IsNegative() {
 		netEarned = decimal.Zero
 	}
-	platformCost := parseAffiliateDecimal(platformCostRaw)
-	if platformCost.IsNegative() {
-		platformCost = decimal.Zero
-	}
-	eligibleBase := decimal.Min(netEarned, platformCost).Truncate(8)
+	eligibleBase := netEarned.Truncate(8)
 	if !eligibleBase.IsPositive() {
 		return decimal.Zero, nil
 	}
@@ -1358,16 +1346,8 @@ func querySubsiteOwnerCommissionHeadroomTx(
 const subsiteOwnerCommissionBackingSQL = `
 WITH earned AS (
     SELECT
-        COALESCE(SUM(GREATEST(scl.spread_amount - scl.reversed_amount, 0)), 0) AS net_earned,
-        COALESCE(SUM(
-            CASE
-                WHEN scl.spread_amount > 0 THEN
-                    GREATEST(scl.platform_cost, 0) * (GREATEST(scl.spread_amount - scl.reversed_amount, 0) / scl.spread_amount)
-                ELSE 0
-            END
-        ), 0) AS platform_cost
+        COALESCE(SUM(GREATEST(scl.spread_amount - scl.reversed_amount, 0)), 0) AS net_earned
     FROM subsite_commission_ledger scl
-    INNER JOIN groups g ON g.id = scl.group_id AND g.subsite_id IS NULL
     WHERE scl.subsite_id = $1
       AND scl.source_type IN ('usage', 'media', 'batch_image', 'video', 'ws', 'tool')
       AND scl.funding_scope IN ('personal', 'team')
@@ -1453,7 +1433,6 @@ unrebated_comm_transfers AS (
       AND scl.spread_amount < 0` + subsiteCommissionTransferProvenanceSQL + `
 )
 SELECT earned.net_earned::text,
-       earned.platform_cost::text,
        transfer_and_neg_adj.amt::text,
        net_invite_excess.amt::text,
        withdrawals.amt::text,
@@ -1472,12 +1451,12 @@ func querySubsiteOwnerCommissionBackingForActiveRebatesTx(
 		return decimal.Zero, fmt.Errorf("query subsite commission active backing snapshot: %w", err)
 	}
 	var (
-		netEarnedRaw, platformCostRaw, transferAndNegAdjRaw, netInviteExcessRaw string
-		withdrawalsRaw, commRedeemsRaw, unrebatedCommTransfersRaw               string
+		netEarnedRaw, transferAndNegAdjRaw, netInviteExcessRaw    string
+		withdrawalsRaw, commRedeemsRaw, unrebatedCommTransfersRaw string
 	)
 	if rows.Next() {
 		if scanErr := rows.Scan(
-			&netEarnedRaw, &platformCostRaw, &transferAndNegAdjRaw, &netInviteExcessRaw,
+			&netEarnedRaw, &transferAndNegAdjRaw, &netInviteExcessRaw,
 			&withdrawalsRaw, &commRedeemsRaw, &unrebatedCommTransfersRaw,
 		); scanErr != nil {
 			_ = rows.Close()
@@ -1496,11 +1475,7 @@ func querySubsiteOwnerCommissionBackingForActiveRebatesTx(
 	if netEarned.IsNegative() {
 		netEarned = decimal.Zero
 	}
-	platformCost := parseAffiliateDecimal(platformCostRaw)
-	if platformCost.IsNegative() {
-		platformCost = decimal.Zero
-	}
-	eligibleBase := decimal.Min(netEarned, platformCost).Truncate(8)
+	eligibleBase := netEarned.Truncate(8)
 	if !eligibleBase.IsPositive() {
 		return decimal.Zero, nil
 	}
@@ -1526,9 +1501,10 @@ func querySubsiteOwnerCommissionBackingForActiveRebatesTx(
 //   - Lock #2 (strict origin segregation):
 //   - balance: owner cumulative external cash net cap minus balance-funded rebated principal
 //   - commission (sub_user_transfer only): wallet debt_balance == 0 under L4 lock +
-//     LEAST(net_non_rebate_earned_commission, cumulative_platform_cost_on_non_selfop_groups)
-//     minus transfer_to_balance/neg_admin_adjust, non-rejected withdrawals, and
-//     commission-funded rebated principal
+//     net thawed consumption commission (distributed + self-operated, excluding
+//     affiliate-rebate credits) minus transfer_to_balance/neg_admin_adjust,
+//     net invite_rebate_excess, non-rejected withdrawals, commission redeem codes,
+//     and other/legacy commission transfers
 //   - Step 3b: target live retained owner_net_funded headroom
 //   - Per-invitee lifetime rebate cap (with proportional principal scaling)
 func (r *affiliateRepository) AccrueSubsiteOwnerOfflineRebate(

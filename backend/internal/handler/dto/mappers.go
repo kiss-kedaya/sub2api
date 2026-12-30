@@ -198,6 +198,9 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 			out.RiskHitAt = &hitAt
 		}
 	}
+	if k.Status == service.StatusAPIKeyDisabled {
+		out.DisableReason = service.SanitizeEndUserAPIKeyDisableReason(k.DisableReason)
+	}
 	return out
 }
 

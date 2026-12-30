@@ -68,4 +68,32 @@ describe('buildChannelStatusLayout', () => {
     expect(blocks).toHaveLength(1)
     expect(blocks[0]?.kind).toBe('compact')
   })
+
+  it('preserves singleton-first and interleaved section order when preserveSectionOrder is enabled', () => {
+    const blocks = buildChannelStatusLayout(
+      [
+        { platform: 'gemini', rows: [{ id: 1 }] },
+        { platform: 'deepseek', rows: [{ id: 2 }] },
+        { platform: 'anthropic', rows: [{ id: 3 }, { id: 4 }] },
+        { platform: 'openai', rows: [{ id: 5 }] },
+        { platform: 'anthropic', rows: [{ id: 6 }, { id: 7 }] },
+      ],
+      { preserveSectionOrder: true },
+    )
+    expect(blocks).toEqual([
+      {
+        kind: 'compact',
+        items: [
+          { platform: 'gemini', row: { id: 1 } },
+          { platform: 'deepseek', row: { id: 2 } },
+        ],
+      },
+      { kind: 'cluster', platform: 'anthropic', rows: [{ id: 3 }, { id: 4 }] },
+      {
+        kind: 'compact',
+        items: [{ platform: 'openai', row: { id: 5 } }],
+      },
+      { kind: 'cluster', platform: 'anthropic', rows: [{ id: 6 }, { id: 7 }] },
+    ])
+  })
 })

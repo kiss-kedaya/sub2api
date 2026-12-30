@@ -120,6 +120,8 @@ type APIKeyUpdateFields struct {
 	// AnthropicCacheTTLMode 覆盖 anthropic_cache_ttl_mode 一列。
 	AnthropicCacheTTLMode        bool
 	DeepSeekToolInjectionEnabled bool
+	// DisableMetadata 覆盖 disabled_by_scope / disabled_by_subsite_id / disable_reason / disabled_at 四列。
+	DisableMetadata bool
 }
 
 // IsEmpty 报告该次 Update 是否不写任何列。
@@ -1907,6 +1909,13 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	// 上面的自动复活分支可能改了 status，这里统一登记。
 	if apiKey.Status != originalStatus {
 		fields.Status = true
+	}
+	if shouldClearRiskDisabled && (apiKey.DisabledByScope != APIKeyDisabledByScopeNone || apiKey.DisabledBySubsiteID != nil || apiKey.DisableReason != "" || apiKey.DisabledAt != nil) {
+		apiKey.DisabledByScope = APIKeyDisabledByScopeNone
+		apiKey.DisabledBySubsiteID = nil
+		apiKey.DisableReason = ""
+		apiKey.DisabledAt = nil
+		fields.DisableMetadata = true
 	}
 
 	if replaceRoutes {

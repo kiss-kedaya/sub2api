@@ -256,22 +256,24 @@ func writeDynamicJSONWithETagAndGzip(c *gin.Context, data any) {
 }
 
 type publicSettingsCacheKey struct {
-	tenantKey          string
-	tenantDomain       string
-	tenantSiteName     string
-	tenantSiteSubtitle string
-	tenantLogoURL      string
-	tenantContactURL   string
-	tenantFooterText   string
-	tenantInviteRebate bool
-	tenantUsageRanking bool
-	repoVersion        uint64
-	injectionVersion   uint64
-	subsiteSecToken    string
-	handlerVersion     string
-	codexClientVersion string
-	tzName             string
-	tzOffsetSec        int
+	tenantKey                 string
+	tenantDomain              string
+	tenantSiteName            string
+	tenantSiteSubtitle        string
+	tenantLogoURL             string
+	tenantContactURL          string
+	tenantFooterText          string
+	tenantInviteRebate        bool
+	tenantUsageRanking        bool
+	tenantAPIKeyPlatformOrder string
+	tenantDefaultSmartRouting bool
+	repoVersion               uint64
+	injectionVersion          uint64
+	subsiteSecToken           string
+	handlerVersion            string
+	codexClientVersion        string
+	tzName                    string
+	tzOffsetSec               int
 }
 
 type cachedPublicSettingsSnapshot struct {
@@ -354,6 +356,8 @@ func buildPublicSettingsCacheKey(
 		key.tenantFooterText = tenant.FooterText
 		key.tenantInviteRebate = tenant.InviteRebateEnabled
 		key.tenantUsageRanking = tenant.ShouldEnableUsageRankingPublic()
+		key.tenantAPIKeyPlatformOrder = strings.Join(service.NormalizeSubsiteAPIKeyPlatformOrderForRead(tenant.APIKeyPlatformOrder), ",")
+		key.tenantDefaultSmartRouting = tenant.DefaultSmartRoutingEnabled
 	}
 	return key
 }
@@ -390,6 +394,8 @@ func (k publicSettingsCacheKey) flightKey() string {
 		k.tenantFooterText,
 		strconv.FormatBool(k.tenantInviteRebate),
 		strconv.FormatBool(k.tenantUsageRanking),
+		k.tenantAPIKeyPlatformOrder,
+		strconv.FormatBool(k.tenantDefaultSmartRouting),
 	)
 }
 
@@ -634,6 +640,8 @@ func (h *SettingHandler) buildPublicSettingsSnapshot(ctx context.Context) (*prec
 		AIToolsEnabled:                  settings.AIToolsEnabled,
 		PersonalAPIKeyEnabled:           settings.PersonalAPIKeyEnabled,
 		APIKeyCreateVerificationEnabled: settings.APIKeyCreateVerificationEnabled,
+		APIKeyPlatformOrder:             service.NormalizeSubsiteAPIKeyPlatformOrderForRead(settings.APIKeyPlatformOrder),
+		DefaultSmartRoutingEnabled:      settings.DefaultSmartRoutingEnabled,
 		BarkNotifyEnabled:               settings.BarkNotifyEnabled,
 		FeishuNotifyEnabled:             settings.FeishuNotifyEnabled,
 		WeComNotifyEnabled:              settings.WeComNotifyEnabled,

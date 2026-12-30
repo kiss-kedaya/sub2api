@@ -238,29 +238,32 @@ func EnsureSubsiteAllowsUser(ctx context.Context, user *User) error {
 
 // SubsiteTenant represents the immutable resolved tenant context attached to a request.
 type SubsiteTenant struct {
-	ID                        int64    `json:"id"`
-	OwnerUserID               int64    `json:"owner_user_id"`
-	Status                    string   `json:"status"`
-	Domain                    string   `json:"domain"`
-	DomainStatus              string   `json:"domain_status"`
-	DomainType                string   `json:"-"`
-	WildcardBaseDomain        string   `json:"-"`
-	SiteName                  string   `json:"site_name"`
-	SiteSubtitle              string   `json:"site_subtitle"`
-	LogoURL                   string   `json:"logo_url"`
-	ContactURL                string   `json:"contact_url"`
-	FooterText                string   `json:"footer_text"`
-	ModelPlazaDescription     string   `json:"model_plaza_description"`
-	ShowMainAnnouncements     *bool    `json:"show_main_announcements,omitempty"`
-	ShowSelfOperatedMonitor   *bool    `json:"show_self_operated_monitor,omitempty"`
-	ShowRateChangeHints       *bool    `json:"show_rate_change_hints,omitempty"`
-	UsageRankingPublicEnabled *bool    `json:"usage_ranking_public_enabled,omitempty"`
-	RebateMode                string   `json:"rebate_mode"`
-	InviteRebateEnabled       bool     `json:"invite_rebate_enabled"`
-	InviteRebateRatePercent   *float64 `json:"invite_rebate_rate_percent,omitempty"`
-	MaxMarkupRatio            float64  `json:"max_markup_ratio"`
-	CommissionFreezeDays      int      `json:"commission_freeze_days"`
-	DailyTransferLimit        float64  `json:"daily_transfer_limit"`
+	ID                         int64    `json:"id"`
+	OwnerUserID                int64    `json:"owner_user_id"`
+	Status                     string   `json:"status"`
+	Domain                     string   `json:"domain"`
+	DomainStatus               string   `json:"domain_status"`
+	DomainType                 string   `json:"-"`
+	WildcardBaseDomain         string   `json:"-"`
+	SiteName                   string   `json:"site_name"`
+	SiteSubtitle               string   `json:"site_subtitle"`
+	LogoURL                    string   `json:"logo_url"`
+	ContactURL                 string   `json:"contact_url"`
+	FooterText                 string   `json:"footer_text"`
+	ModelPlazaDescription      string   `json:"model_plaza_description"`
+	ShowMainAnnouncements      *bool    `json:"show_main_announcements,omitempty"`
+	ShowSelfOperatedMonitor    *bool    `json:"show_self_operated_monitor,omitempty"`
+	ShowRateChangeHints        *bool    `json:"show_rate_change_hints,omitempty"`
+	UsageRankingPublicEnabled  *bool    `json:"usage_ranking_public_enabled,omitempty"`
+	APIKeyPlatformOrder        []string `json:"api_key_platform_order,omitempty"`
+	ChannelStatusGroupOrder    []int64  `json:"channel_status_group_order,omitempty"`
+	DefaultSmartRoutingEnabled bool     `json:"default_smart_routing_enabled"`
+	RebateMode                 string   `json:"rebate_mode"`
+	InviteRebateEnabled        bool     `json:"invite_rebate_enabled"`
+	InviteRebateRatePercent    *float64 `json:"invite_rebate_rate_percent,omitempty"`
+	MaxMarkupRatio             float64  `json:"max_markup_ratio"`
+	CommissionFreezeDays       int      `json:"commission_freeze_days"`
+	DailyTransferLimit         float64  `json:"daily_transfer_limit"`
 }
 
 // ShouldShowSelfOperatedMonitor reports whether this subsite's self-operated
@@ -349,6 +352,8 @@ func WithSubsiteTenant(ctx context.Context, tenant *SubsiteTenant) context.Conte
 		return ctx
 	}
 	copyTenant := *tenant
+	copyTenant.APIKeyPlatformOrder = cloneStringSlice(tenant.APIKeyPlatformOrder)
+	copyTenant.ChannelStatusGroupOrder = cloneSubsiteInt64Slice(tenant.ChannelStatusGroupOrder)
 	return context.WithValue(ctx, subsiteTenantContextKey{}, &copyTenant)
 }
 
@@ -371,6 +376,8 @@ func SubsiteTenantFromContext(ctx context.Context) (*SubsiteTenant, bool) {
 		return nil, false
 	}
 	copyTenant := *tenant
+	copyTenant.APIKeyPlatformOrder = cloneStringSlice(tenant.APIKeyPlatformOrder)
+	copyTenant.ChannelStatusGroupOrder = cloneSubsiteInt64Slice(tenant.ChannelStatusGroupOrder)
 	return &copyTenant, true
 }
 
