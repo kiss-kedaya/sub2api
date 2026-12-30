@@ -30,6 +30,7 @@
             size="xs"
             :color="viewMode === 'wallet' ? 'primary' : 'neutral'"
             :variant="viewMode === 'wallet' ? 'solid' : 'ghost'"
+            :aria-pressed="viewMode === 'wallet'"
             :label="t('subsiteAdmin.overview.profitMode.wallet')"
             data-testid="profit-mode-wallet"
             @click="viewMode = 'wallet'"
@@ -39,6 +40,7 @@
             size="xs"
             :color="viewMode === 'net' ? 'primary' : 'neutral'"
             :variant="viewMode === 'net' ? 'solid' : 'ghost'"
+            :aria-pressed="viewMode === 'net'"
             :label="t('subsiteAdmin.overview.profitMode.net')"
             data-testid="profit-mode-net"
             @click="viewMode = 'net'"
@@ -57,6 +59,7 @@
             size="xs"
             :color="period === item.value ? 'primary' : 'neutral'"
             :variant="period === item.value ? 'solid' : 'ghost'"
+            :aria-pressed="period === item.value"
             :label="item.label"
             :data-testid="`period-${item.value}`"
             @click="emit('update:period', item.value)"
@@ -94,13 +97,26 @@
         </p>
         <p
           class="amount mt-1 whitespace-normal break-words text-lg"
-          :class="activeProfitValue < 0 ? 'amount-reversal' : 'amount-positive'"
+          :class="
+            isNetUnavailableView
+              ? 'text-muted'
+              : activeProfitValue < 0
+                ? 'amount-reversal'
+                : 'amount-positive'
+          "
           data-testid="profit-trend-kpi-value"
         >
-          {{ formatSubsiteUsd(activeProfitValue, 4) }}
+          {{ isNetUnavailableView ? '—' : formatSubsiteUsd(activeProfitValue, 4) }}
         </p>
         <p
-          v-if="activeMetrics.selfOperatedUpstreamCost > 0"
+          v-if="isSelfOpCostUnavailable"
+          class="mt-1 whitespace-normal break-words text-[11px] leading-tight text-warning"
+          data-testid="profit-trend-kpi-unavailable"
+        >
+          {{ t('subsiteAdmin.overview.profitMode.costUnavailableBadge') }}
+        </p>
+        <p
+          v-else-if="activeMetrics.selfOperatedUpstreamCost > 0"
           class="mt-1 whitespace-normal break-words text-[11px] leading-tight tabular-nums text-muted"
           data-testid="profit-trend-kpi-delta"
         >
@@ -126,8 +142,33 @@
       </div>
     </div>
 
+    <!-- Calm inline unavailable state when self-op cost metrics could not be loaded -->
+    <div
+      v-if="isNetUnavailableView"
+      class="flex flex-col items-start justify-between gap-3 rounded-xl border border-warning/30 bg-warning/5 px-4 py-3.5 sm:flex-row sm:items-center"
+      role="status"
+      data-testid="profit-trend-cost-unavailable"
+    >
+      <div class="flex min-w-0 items-start gap-2.5">
+        <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
+        <p class="text-xs leading-relaxed text-default">
+          {{ t('subsiteAdmin.overview.profitMode.costUnavailableHint') }}
+        </p>
+      </div>
+      <UButton
+        type="button"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        class="shrink-0"
+        :label="t('subsiteAdmin.overview.profitMode.switchToWallet')"
+        data-testid="profit-unavailable-switch-wallet"
+        @click="viewMode = 'wallet'"
+      />
+    </div>
+
     <!-- Interactive 7-Day Trend Bars (Negative-Safe) -->
-    <div v-if="recentTrendPoints.length > 0" class="space-y-3">
+    <div v-else-if="recentTrendPoints.length > 0" class="space-y-3">
       <!-- Non-negative standard baseline layout -->
       <div
         v-if="!hasNegativeValue"
@@ -260,20 +301,20 @@
             <span>{{ t('subsiteAdmin.overview.profitMode.selfOpCostShort') }}</span>
             <strong
               class="font-semibold"
-              :class="pointSelfOpCost(inspectedPoint) > 0 ? 'text-warning' : 'text-dimmed'"
+              :class="isSelfOpCostUnavailable ? 'text-warning' : pointSelfOpCost(inspectedPoint) > 0 ? 'text-warning' : 'text-dimmed'"
               data-testid="profit-breakdown-cost"
             >
-              {{ formatSubsiteUsd(pointSelfOpCost(inspectedPoint), 4) }}
+              {{ isSelfOpCostUnavailable ? '—' : formatSubsiteUsd(pointSelfOpCost(inspectedPoint), 4) }}
             </strong>
           </span>
           <span class="inline-flex items-center gap-1 text-muted">
             <span>{{ t('subsiteAdmin.overview.profitMode.netShort') }}</span>
             <strong
               class="font-semibold"
-              :class="pointEstimatedNet(inspectedPoint) < 0 ? 'text-error' : 'text-success'"
+              :class="isSelfOpCostUnavailable ? 'text-muted' : pointEstimatedNet(inspectedPoint) < 0 ? 'text-error' : 'text-success'"
               data-testid="profit-breakdown-net"
             >
-              {{ formatSubsiteUsd(pointEstimatedNet(inspectedPoint), 4) }}
+              {{ isSelfOpCostUnavailable ? '—' : formatSubsiteUsd(pointEstimatedNet(inspectedPoint), 4) }}
             </strong>
           </span>
           <span class="inline-flex items-center gap-1 text-muted">
@@ -393,6 +434,14 @@ const activeMetrics = computed(() => {
   }
 })
 
+const isSelfOpCostUnavailable = computed(
+  () => props.stats.self_operated_upstream_cost_available === false,
+)
+
+const isNetUnavailableView = computed(
+  () => viewMode.value === 'net' && isSelfOpCostUnavailable.value,
+)
+
 const activeProfitValue = computed(() =>
   viewMode.value === 'net' ? activeMetrics.value.estimatedNetProfit : activeMetrics.value.spread,
 )
@@ -439,6 +488,10 @@ function togglePinnedDate(date: string) {
 }
 
 function pointTooltip(point: SubsiteDailyTrendPoint): string {
-  return `${point.date} | ${t('subsiteAdmin.overview.profitMode.walletShort')}: ${formatSubsiteUsd(point.spread_amount, 4)} | ${t('subsiteAdmin.overview.profitMode.selfOpCostShort')}: ${formatSubsiteUsd(pointSelfOpCost(point), 4)} | ${t('subsiteAdmin.overview.profitMode.netShort')}: ${formatSubsiteUsd(pointEstimatedNet(point), 4)}`
+  const costText = isSelfOpCostUnavailable.value
+    ? t('subsiteAdmin.overview.profitMode.costUnavailableBadge')
+    : formatSubsiteUsd(pointSelfOpCost(point), 4)
+  const netText = isSelfOpCostUnavailable.value ? '—' : formatSubsiteUsd(pointEstimatedNet(point), 4)
+  return `${point.date} | ${t('subsiteAdmin.overview.profitMode.walletShort')}: ${formatSubsiteUsd(point.spread_amount, 4)} | ${t('subsiteAdmin.overview.profitMode.selfOpCostShort')}: ${costText} | ${t('subsiteAdmin.overview.profitMode.netShort')}: ${netText}`
 }
 </script>

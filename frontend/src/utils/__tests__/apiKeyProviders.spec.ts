@@ -17,15 +17,19 @@ describe('apiKeyProviders', () => {
     expect(keyProviderForPlatform('minimax')).toBe('cn')
     expect(keyProviderForPlatform('qwen')).toBe('cn')
 
-    // Screenshot cases: 「国模全家桶低缓存」 & 「Qwen 官key」
+    // Screenshot cases: 「国模全家桶低缓存」, 「Qwen 官key」, and versioned Qwen suffixes
     expect(keyProviderForGroup({ platform: 'composite', name: '国模全家桶低缓存' })).toBe('cn')
     expect(keyProviderForGroup({ platform: 'openai', name: 'Qwen 官key' })).toBe('cn')
+    expect(keyProviderForGroup({ platform: 'openai', name: 'Qwen3 官key' })).toBe('cn')
+    expect(keyProviderForGroup({ platform: 'openai', name: 'Qwen2.5-Max 专线' })).toBe('cn')
+    expect(keyProviderForGroup({ platform: 'composite', name: 'Qwen-2.5 极速组' })).toBe('cn')
     expect(keyProviderForGroup({ platform: 'openai', name: '通义千问专线' })).toBe('cn')
     expect(keyProviderForGroup({ platform: 'composite', name: 'DeepSeek + GLM 低价组' })).toBe('cn')
 
     // Keep Western or mixed Western+CN groups under their primary tab
     expect(keyProviderForGroup({ platform: 'openai', name: 'GPT-5 Codex' })).toBe('openai')
     expect(keyProviderForGroup({ platform: 'openai', name: 'OpenAI + Qwen Hybrid' })).toBe('openai')
+    expect(keyProviderForGroup({ platform: 'openai', name: 'GPT + Qwen3 Mix' })).toBe('openai')
     expect(keyProviderForGroup({ platform: 'composite', name: 'Combined' })).toBe('other')
     expect(keyProviderForGroup({ platform: 'composite', name: 'Claude + DeepSeek Mix' })).toBe('other')
     expect(keyProviderForGroup({ platform: 'anthropic', name: 'Claude Pro' })).toBe('anthropic')

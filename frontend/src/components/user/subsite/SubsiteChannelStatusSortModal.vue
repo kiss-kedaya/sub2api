@@ -222,6 +222,23 @@
         <p v-if="activePlatform" class="text-[11px] text-muted">
           {{ t('subsiteAdmin.pricing.sortOrder.platformFilteredHint') }}
         </p>
+
+        <div
+          v-if="exceedsMaxOrderCap"
+          class="flex items-start gap-2 rounded-xl border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-warning"
+          role="status"
+          data-testid="channel-status-sort-cap-notice"
+        >
+          <UIcon name="i-kubai-triangle-alert" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>
+            {{
+              t('subsiteAdmin.channelStatusSort.maxOrderCapHint', {
+                max: MAX_CHANNEL_STATUS_GROUP_ORDER,
+                total: orderedItems.length,
+              })
+            }}
+          </span>
+        </div>
       </div>
     </div>
 
@@ -244,7 +261,7 @@
             type="button"
             color="primary"
             :loading="saving"
-            :disabled="loading || saving || resetting || readOnly || orderedItems.length === 0"
+            :disabled="loading || Boolean(loadError) || saving || resetting || readOnly || orderedItems.length === 0"
             :label="saving ? t('common.saving') : t('common.save')"
             data-testid="channel-status-sort-save-btn"
             @click="handleSave"
@@ -316,7 +333,10 @@ function platformLabel(platform: string): string {
   return te(key) ? t(key) : platform || '-'
 }
 
+const MAX_CHANNEL_STATUS_GROUP_ORDER = 200
+
 const hasCustomOrder = computed(() => savedOrderIds.value.length > 0)
+const exceedsMaxOrderCap = computed(() => orderedItems.value.length > MAX_CHANNEL_STATUS_GROUP_ORDER)
 
 const isDirty = computed(() => {
   const current = orderedItems.value.map((item) => item.group_id)
@@ -435,18 +455,8 @@ async function loadSortableGroups() {
         (page, pageSize) => subsiteAdminAPI.listSelfOperatedGroups({ page, page_size: pageSize }),
         100,
         500,
-      ).catch(() => [] as SubsiteSelfOperatedGroup[]),
-      typeof subsiteAdminAPI.getDisplayPreferences === 'function'
-        ? subsiteAdminAPI.getDisplayPreferences().catch(() => ({
-            api_key_platform_order: [],
-            channel_status_group_order: [],
-            default_smart_routing_enabled: false,
-          }))
-        : Promise.resolve({
-            api_key_platform_order: [],
-            channel_status_group_order: [],
-            default_smart_routing_enabled: false,
-          }),
+      ),
+      subsiteAdminAPI.getDisplayPreferences(),
     ])
     if (seq !== loadSeq) return
     const order = Array.isArray(prefs?.channel_status_group_order) ? prefs.channel_status_group_order : []
@@ -456,6 +466,9 @@ async function loadSortableGroups() {
     activePlatform.value = ''
   } catch (error) {
     if (seq !== loadSeq) return
+    orderedItems.value = []
+    savedOrderIds.value = []
+    initialLoadedIds.value = []
     loadError.value = extractSubsiteErrorMessage(error, t('common.unknownError'), t)
   } finally {
     if (seq === loadSeq) {
@@ -470,10 +483,14 @@ function handleClose() {
 }
 
 async function handleSave() {
-  if (saving.value || resetting.value || props.readOnly || orderedItems.value.length === 0) return
+  if (saving.value || resetting.value || loading.value || loadError.value || props.readOnly || orderedItems.value.length === 0) {
+    return
+  }
   saving.value = true
   try {
-    const groupOrder = orderedItems.value.map((item) => item.group_id)
+    const groupOrder = orderedItems.value
+      .slice(0, MAX_CHANNEL_STATUS_GROUP_ORDER)
+      .map((item) => item.group_id)
     const updated = await subsiteAdminAPI.updateDisplayPreferences({
       channel_status_group_order: groupOrder,
     })

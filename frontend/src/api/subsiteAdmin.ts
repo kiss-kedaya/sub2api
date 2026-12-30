@@ -137,6 +137,7 @@ export interface SubsiteOverviewStats {
   d30_self_operated_upstream_cost?: number
   d30_estimated_net_profit?: number
   d30_recharge: number
+  self_operated_upstream_cost_available?: boolean
 }
 
 export interface SubsiteDailyTrendPoint {
