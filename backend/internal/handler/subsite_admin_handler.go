@@ -138,31 +138,39 @@ type subsiteWalletDTO struct {
 }
 
 type subsiteOverviewStatsDTO struct {
-	TotalUsers    int64   `json:"total_users"`
-	ActiveUsers   int64   `json:"active_users"`
-	TodayNewUsers int64   `json:"today_new_users"`
-	TodayRequests int64   `json:"today_requests"`
-	TodayTokens   int64   `json:"today_tokens"`
-	TodayBilled   float64 `json:"today_billed"`
-	TodaySpread   float64 `json:"today_spread"`
-	TodayRecharge float64 `json:"today_recharge"`
-	D7Requests    int64   `json:"d7_requests"`
-	D7Billed      float64 `json:"d7_billed"`
-	D7Spread      float64 `json:"d7_spread"`
-	D7Recharge    float64 `json:"d7_recharge"`
-	D30Requests   int64   `json:"d30_requests"`
-	D30Billed     float64 `json:"d30_billed"`
-	D30Spread     float64 `json:"d30_spread"`
-	D30Recharge   float64 `json:"d30_recharge"`
+	TotalUsers                    int64   `json:"total_users"`
+	ActiveUsers                   int64   `json:"active_users"`
+	TodayNewUsers                 int64   `json:"today_new_users"`
+	TodayRequests                 int64   `json:"today_requests"`
+	TodayTokens                   int64   `json:"today_tokens"`
+	TodayBilled                   float64 `json:"today_billed"`
+	TodaySpread                   float64 `json:"today_spread"`
+	TodaySelfOperatedUpstreamCost float64 `json:"today_self_operated_upstream_cost"`
+	TodayEstimatedNetProfit       float64 `json:"today_estimated_net_profit"`
+	TodayRecharge                 float64 `json:"today_recharge"`
+	D7Requests                    int64   `json:"d7_requests"`
+	D7Billed                      float64 `json:"d7_billed"`
+	D7Spread                      float64 `json:"d7_spread"`
+	D7SelfOperatedUpstreamCost    float64 `json:"d7_self_operated_upstream_cost"`
+	D7EstimatedNetProfit          float64 `json:"d7_estimated_net_profit"`
+	D7Recharge                    float64 `json:"d7_recharge"`
+	D30Requests                   int64   `json:"d30_requests"`
+	D30Billed                     float64 `json:"d30_billed"`
+	D30Spread                     float64 `json:"d30_spread"`
+	D30SelfOperatedUpstreamCost   float64 `json:"d30_self_operated_upstream_cost"`
+	D30EstimatedNetProfit         float64 `json:"d30_estimated_net_profit"`
+	D30Recharge                   float64 `json:"d30_recharge"`
 }
 
 type subsiteDailyTrendPointDTO struct {
-	Date           string  `json:"date"`
-	Requests       int64   `json:"requests"`
-	Tokens         int64   `json:"tokens"`
-	BilledAmount   float64 `json:"billed_amount"`
-	SpreadAmount   float64 `json:"spread_amount"`
-	RechargeAmount float64 `json:"recharge_amount"`
+	Date                     string  `json:"date"`
+	Requests                 int64   `json:"requests"`
+	Tokens                   int64   `json:"tokens"`
+	BilledAmount             float64 `json:"billed_amount"`
+	SpreadAmount             float64 `json:"spread_amount"`
+	SelfOperatedUpstreamCost float64 `json:"self_operated_upstream_cost"`
+	EstimatedNetProfit       float64 `json:"estimated_net_profit"`
+	RechargeAmount           float64 `json:"recharge_amount"`
 }
 
 type subsiteOverviewDTO struct {
@@ -291,41 +299,48 @@ type subsiteUserFundingBreakdownDTO struct {
 }
 
 type subsiteUserDTO struct {
-	ID                    int64                          `json:"id"`
-	Email                 string                         `json:"email"`
-	Username              string                         `json:"username"`
-	Status                string                         `json:"status"`
-	BalanceDisabled       bool                           `json:"balance_disabled"`
-	Balance               float64                        `json:"balance"`
-	BonusBalance          float64                        `json:"bonus_balance"`
-	OwnerNetFunded        float64                        `json:"owner_net_funded"`
-	MaxRefundableClawback float64                        `json:"max_refundable_clawback"`
-	MaxBalanceClawback    float64                        `json:"max_balance_clawback"`
-	TotalSpent            float64                        `json:"total_spent"`
-	TotalRecharged        float64                        `json:"total_recharged"`
-	RefundedAmount        float64                        `json:"refunded_amount,omitempty"`
-	FundingBreakdown      subsiteUserFundingBreakdownDTO `json:"funding_breakdown"`
-	TotalRequests         int64                          `json:"total_requests"`
-	AllowedGroups         []int64                        `json:"allowed_groups"`
-	GroupRates            map[int64]float64              `json:"group_rates,omitempty"`
-	APIKeysCount          int64                          `json:"api_keys_count"`
-	Note                  string                         `json:"note"`
-	LastActiveAt          *time.Time                     `json:"last_active_at,omitempty"`
-	CreatedAt             time.Time                      `json:"created_at"`
+	ID                     int64                          `json:"id"`
+	Email                  string                         `json:"email"`
+	Username               string                         `json:"username"`
+	Status                 string                         `json:"status"`
+	BalanceDisabled        bool                           `json:"balance_disabled"`
+	Balance                float64                        `json:"balance"`
+	BonusBalance           float64                        `json:"bonus_balance"`
+	OwnerNetFunded         float64                        `json:"owner_net_funded"`
+	MaxRefundableClawback  float64                        `json:"max_refundable_clawback"`
+	MaxBalanceClawback     float64                        `json:"max_balance_clawback"`
+	TotalSpent             float64                        `json:"total_spent"`
+	TotalRecharged         float64                        `json:"total_recharged"`
+	RefundedAmount         float64                        `json:"refunded_amount,omitempty"`
+	FundingBreakdown       subsiteUserFundingBreakdownDTO `json:"funding_breakdown"`
+	TotalRequests          int64                          `json:"total_requests"`
+	AllowedGroups          []int64                        `json:"allowed_groups"`
+	GroupRates             map[int64]float64              `json:"group_rates,omitempty"`
+	APIKeysCount           int64                          `json:"api_keys_count"`
+	Note                   string                         `json:"note"`
+	LastLoginAt            *time.Time                     `json:"last_login_at,omitempty"`
+	LastActiveAt           *time.Time                     `json:"last_active_at,omitempty"`
+	CanSoftDelete          bool                           `json:"can_soft_delete"`
+	SoftDeleteBlockReasons []string                       `json:"soft_delete_block_reasons,omitempty"`
+	CreatedAt              time.Time                      `json:"created_at"`
 }
 
 type subsiteUserAPIKeyDTO struct {
-	ID         int64      `json:"id"`
-	Name       string     `json:"name"`
-	KeyPrefix  string     `json:"key_prefix"`
-	KeyMasked  string     `json:"key_masked"`
-	Status     string     `json:"status"`
-	GroupID    *int64     `json:"group_id,omitempty"`
-	GroupName  *string    `json:"group_name,omitempty"`
-	Quota      float64    `json:"quota"`
-	QuotaUsed  float64    `json:"quota_used"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID                   int64      `json:"id"`
+	Name                 string     `json:"name"`
+	KeyPrefix            string     `json:"key_prefix"`
+	KeyMasked            string     `json:"key_masked"`
+	Status               string     `json:"status"`
+	DisableReason        string     `json:"disable_reason,omitempty"`
+	DisabledAt           *time.Time `json:"disabled_at,omitempty"`
+	CanRestore           bool       `json:"can_restore"`
+	RestoreBlockedReason string     `json:"restore_blocked_reason,omitempty"`
+	GroupID              *int64     `json:"group_id,omitempty"`
+	GroupName            *string    `json:"group_name,omitempty"`
+	Quota                float64    `json:"quota"`
+	QuotaUsed            float64    `json:"quota_used"`
+	LastUsedAt           *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
 }
 
 type subsiteOrderDTO struct {
@@ -610,13 +625,16 @@ func toSubsiteUserDTO(u service.SubsiteUserSummary) subsiteUserDTO {
 			RefundedAmount:   u.FundingBreakdown.RefundedAmount,
 			TotalFunded:      u.FundingBreakdown.TotalFunded,
 		},
-		TotalRequests: u.TotalRequests,
-		AllowedGroups: allowed,
-		GroupRates:    u.GroupRates,
-		APIKeysCount:  u.APIKeysCount,
-		Note:          u.Note,
-		LastActiveAt:  u.LastActiveAt,
-		CreatedAt:     u.CreatedAt,
+		TotalRequests:          u.TotalRequests,
+		AllowedGroups:          allowed,
+		GroupRates:             u.GroupRates,
+		APIKeysCount:           u.APIKeysCount,
+		Note:                   u.Note,
+		LastLoginAt:            u.LastLoginAt,
+		LastActiveAt:           u.LastActiveAt,
+		CanSoftDelete:          u.CanSoftDelete,
+		SoftDeleteBlockReasons: u.SoftDeleteBlockReasons,
+		CreatedAt:              u.CreatedAt,
 	}
 }
 
@@ -757,12 +775,14 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 	trend := make([]subsiteDailyTrendPointDTO, 0, len(res.DailyTrend))
 	for _, pt := range res.DailyTrend {
 		trend = append(trend, subsiteDailyTrendPointDTO{
-			Date:           pt.BucketDate.UTC().Format("2006-01-02"),
-			Requests:       pt.Requests,
-			Tokens:         pt.Tokens,
-			BilledAmount:   pt.BilledAmount,
-			SpreadAmount:   pt.SpreadAmount,
-			RechargeAmount: pt.RechargeAmount,
+			Date:                     pt.BucketDate.UTC().Format("2006-01-02"),
+			Requests:                 pt.Requests,
+			Tokens:                   pt.Tokens,
+			BilledAmount:             pt.BilledAmount,
+			SpreadAmount:             pt.SpreadAmount,
+			SelfOperatedUpstreamCost: pt.SelfOperatedUpstreamCost,
+			EstimatedNetProfit:       pt.EstimatedNetProfit,
+			RechargeAmount:           pt.RechargeAmount,
 		})
 	}
 	response.Success(c, subsiteOverviewDTO{
@@ -779,22 +799,28 @@ func (h *SubsiteAdminHandler) GetOverview(c *gin.Context) {
 			OwnerBalance:        res.OwnerBalance,
 		},
 		Stats: subsiteOverviewStatsDTO{
-			TotalUsers:    res.Summary.TotalUsers,
-			ActiveUsers:   res.Summary.ActiveUsers,
-			TodayNewUsers: res.Summary.TodayNewUsers,
-			TodayRequests: res.Summary.TodayRequests,
-			TodayTokens:   res.Summary.TodayTokens,
-			TodayBilled:   res.Summary.TodayBilled,
-			TodaySpread:   res.Summary.TodaySpread,
-			TodayRecharge: res.Summary.TodayRecharge,
-			D7Requests:    res.Summary.Last7DaysRequests,
-			D7Billed:      res.Summary.Last7DaysBilled,
-			D7Spread:      res.Summary.Last7DaysSpread,
-			D7Recharge:    res.Summary.Last7DaysRecharge,
-			D30Requests:   res.Summary.Last30DaysRequests,
-			D30Billed:     res.Summary.Last30DaysBilled,
-			D30Spread:     res.Summary.Last30DaysSpread,
-			D30Recharge:   res.Summary.Last30DaysRecharge,
+			TotalUsers:                    res.Summary.TotalUsers,
+			ActiveUsers:                   res.Summary.ActiveUsers,
+			TodayNewUsers:                 res.Summary.TodayNewUsers,
+			TodayRequests:                 res.Summary.TodayRequests,
+			TodayTokens:                   res.Summary.TodayTokens,
+			TodayBilled:                   res.Summary.TodayBilled,
+			TodaySpread:                   res.Summary.TodaySpread,
+			TodaySelfOperatedUpstreamCost: res.Summary.TodaySelfOperatedUpstreamCost,
+			TodayEstimatedNetProfit:       res.Summary.TodayEstimatedNetProfit,
+			TodayRecharge:                 res.Summary.TodayRecharge,
+			D7Requests:                    res.Summary.Last7DaysRequests,
+			D7Billed:                      res.Summary.Last7DaysBilled,
+			D7Spread:                      res.Summary.Last7DaysSpread,
+			D7SelfOperatedUpstreamCost:    res.Summary.Last7DaysSelfOperatedUpstreamCost,
+			D7EstimatedNetProfit:          res.Summary.Last7DaysEstimatedNetProfit,
+			D7Recharge:                    res.Summary.Last7DaysRecharge,
+			D30Requests:                   res.Summary.Last30DaysRequests,
+			D30Billed:                     res.Summary.Last30DaysBilled,
+			D30Spread:                     res.Summary.Last30DaysSpread,
+			D30SelfOperatedUpstreamCost:   res.Summary.Last30DaysSelfOperatedUpstreamCost,
+			D30EstimatedNetProfit:         res.Summary.Last30DaysEstimatedNetProfit,
+			D30Recharge:                   res.Summary.Last30DaysRecharge,
 		},
 		DailyTrend:          trend,
 		PrimaryDomain:       res.PrimaryDomain,
@@ -2050,18 +2076,29 @@ func (h *SubsiteAdminHandler) ListUserAPIKeys(c *gin.Context) {
 			gn := k.Group.Name
 			groupName = &gn
 		}
+		canRestore, restoreBlockedReason := service.CanSubsiteOwnerRestoreAPIKey(subsite.ID, &k)
+		var disableReason string
+		var disabledAt *time.Time
+		if status == service.StatusAPIKeyDisabled {
+			disableReason = k.DisableReason
+			disabledAt = k.DisabledAt
+		}
 		items = append(items, subsiteUserAPIKeyDTO{
-			ID:         k.ID,
-			Name:       k.Name,
-			KeyPrefix:  prefix,
-			KeyMasked:  masked,
-			Status:     status,
-			GroupID:    k.GroupID,
-			GroupName:  groupName,
-			Quota:      k.Quota,
-			QuotaUsed:  k.QuotaUsed,
-			LastUsedAt: k.LastUsedAt,
-			CreatedAt:  k.CreatedAt,
+			ID:                   k.ID,
+			Name:                 k.Name,
+			KeyPrefix:            prefix,
+			KeyMasked:            masked,
+			Status:               status,
+			DisableReason:        disableReason,
+			DisabledAt:           disabledAt,
+			CanRestore:           canRestore,
+			RestoreBlockedReason: restoreBlockedReason,
+			GroupID:              k.GroupID,
+			GroupName:            groupName,
+			Quota:                k.Quota,
+			QuotaUsed:            k.QuotaUsed,
+			LastUsedAt:           k.LastUsedAt,
+			CreatedAt:            k.CreatedAt,
 		})
 	}
 	response.Success(c, gin.H{"items": items})
@@ -2085,13 +2122,14 @@ func (h *SubsiteAdminHandler) DisableUserAPIKey(c *gin.Context) {
 		Reason string `json:"reason"`
 	}
 	_ = c.ShouldBindJSON(&req)
-	if err := h.consoleSvc.DisableOwnerUserAPIKey(c.Request.Context(), subsite, userID, keyID); err != nil {
+	cleanReason, err := h.consoleSvc.DisableOwnerUserAPIKeyWithReason(c.Request.Context(), subsite, userID, keyID, req.Reason)
+	if err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
 	h.consoleSvc.RecordAuditLog(c.Request.Context(), subsite.ID, actorID, "subsite.user.api_key.disable", "api_key", strconv.FormatInt(keyID, 10), map[string]any{
 		"user_id": userID,
-		"reason":  req.Reason,
+		"reason":  cleanReason,
 	}, ip.GetClientIP(c))
 	response.Success(c, gin.H{"message": "API key disabled"})
 }

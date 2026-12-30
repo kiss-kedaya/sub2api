@@ -2098,8 +2098,8 @@ func (r *affiliateRepository) ReverseSubsiteOwnerOfflineRebatesForOwnerCashDrop(
 		}
 
 		// Step 2: Fast exit for users with no active unreversed balance-funded subsite owner offline rebates.
-		// Commission-funded offline rebates (source_ref_id LIKE 'comm:%') are backed by earned non-selfop
-		// platform commission rather than owner external cash, so balance cash drops must never touch them.
+		// Commission-funded offline rebates (source_ref_id LIKE 'comm:%') are backed by earned thawed
+		// consumption commission rather than owner external cash, so balance cash drops must never touch them.
 		alreadyRebatedPrincipal, err := querySingleAffiliateDecimalText(txCtx, txClient, `
 SELECT COALESCE(SUM(GREATEST(principal_amount - reversed_principal, 0)), 0)::text
 FROM subsite_owner_funding_rebates
@@ -2685,7 +2685,7 @@ RETURNING id`,
 // subsite spread commission: under canonical DAG lock order
 // (L0 advisory(owner) -> L1 subsites(SHARE) -> L2 user_affiliates(owner) ->
 // L3 sofr(comm:%, subsite_id) + frozen affiliate scl -> L4 subsite_wallets -> L6 users),
-// it recomputes remaining non-self-operated commission backing for active comm:%
+// it recomputes remaining thawed consumption commission backing for active comm:%
 // rebates. If activeCommPrincipal > backing, it unwinds excessPrincipal LIFO
 // across active comm:% rows through the 3-tier subsite wallet waterfall
 // (own frozen scl -> available_commission -> debt_balance), writes reversal

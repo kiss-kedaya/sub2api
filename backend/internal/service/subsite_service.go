@@ -328,16 +328,18 @@ type SubsiteUsageHourly struct {
 }
 
 type SubsiteUsageDaily struct {
-	SubsiteID      int64     `json:"subsite_id"`
-	BucketDate     time.Time `json:"bucket_date"`
-	Requests       int64     `json:"requests"`
-	Tokens         int64     `json:"tokens"`
-	BilledAmount   float64   `json:"billed_amount"`
-	PlatformCost   float64   `json:"platform_cost"`
-	SpreadAmount   float64   `json:"spread_amount"`
-	RechargeAmount float64   `json:"recharge_amount"`
-	NewUsers       int64     `json:"new_users"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	SubsiteID                int64     `json:"subsite_id"`
+	BucketDate               time.Time `json:"bucket_date"`
+	Requests                 int64     `json:"requests"`
+	Tokens                   int64     `json:"tokens"`
+	BilledAmount             float64   `json:"billed_amount"`
+	PlatformCost             float64   `json:"platform_cost"`
+	SpreadAmount             float64   `json:"spread_amount"`
+	SelfOperatedUpstreamCost float64   `json:"self_operated_upstream_cost"`
+	EstimatedNetProfit       float64   `json:"estimated_net_profit"`
+	RechargeAmount           float64   `json:"recharge_amount"`
+	NewUsers                 int64     `json:"new_users"`
+	UpdatedAt                time.Time `json:"updated_at"`
 }
 
 type SubsiteAuditLog struct {
@@ -355,31 +357,37 @@ type SubsiteAuditLog struct {
 }
 
 type SubsiteDashboardSummary struct {
-	SubsiteID           int64   `json:"subsite_id"`
-	TotalUsers          int64   `json:"total_users"`
-	ActiveUsers         int64   `json:"active_users"`
-	TodayNewUsers       int64   `json:"today_new_users"`
-	TodayRequests       int64   `json:"today_requests"`
-	TodayTokens         int64   `json:"today_tokens"`
-	TodayBilled         float64 `json:"today_billed"`
-	TodaySpread         float64 `json:"today_spread"`
-	TodayRecharge       float64 `json:"today_recharge"`
-	Last7DaysRequests   int64   `json:"last_7d_requests"`
-	Last7DaysBilled     float64 `json:"last_7d_billed"`
-	Last7DaysSpread     float64 `json:"last_7d_spread"`
-	Last7DaysRecharge   float64 `json:"last_7d_recharge"`
-	Last30DaysRequests  int64   `json:"last_30d_requests"`
-	Last30DaysBilled    float64 `json:"last_30d_billed"`
-	Last30DaysSpread    float64 `json:"last_30d_spread"`
-	Last30DaysRecharge  float64 `json:"last_30d_recharge"`
-	FrozenCommission    float64 `json:"frozen_commission"`
-	AvailableCommission float64 `json:"available_commission"`
-	PendingWithdrawal   float64 `json:"pending_withdrawal"`
-	TotalEarned         float64 `json:"total_earned"`
-	TotalWithdrawn      float64 `json:"total_withdrawn"`
-	PaidWithdrawn       float64 `json:"paid_withdrawn"`
-	ClawbackDeducted    float64 `json:"clawback_deducted"`
-	DebtBalance         float64 `json:"debt_balance"`
+	SubsiteID                          int64   `json:"subsite_id"`
+	TotalUsers                         int64   `json:"total_users"`
+	ActiveUsers                        int64   `json:"active_users"`
+	TodayNewUsers                      int64   `json:"today_new_users"`
+	TodayRequests                      int64   `json:"today_requests"`
+	TodayTokens                        int64   `json:"today_tokens"`
+	TodayBilled                        float64 `json:"today_billed"`
+	TodaySpread                        float64 `json:"today_spread"`
+	TodaySelfOperatedUpstreamCost      float64 `json:"today_self_operated_upstream_cost"`
+	TodayEstimatedNetProfit            float64 `json:"today_estimated_net_profit"`
+	TodayRecharge                      float64 `json:"today_recharge"`
+	Last7DaysRequests                  int64   `json:"last_7d_requests"`
+	Last7DaysBilled                    float64 `json:"last_7d_billed"`
+	Last7DaysSpread                    float64 `json:"last_7d_spread"`
+	Last7DaysSelfOperatedUpstreamCost  float64 `json:"last_7d_self_operated_upstream_cost"`
+	Last7DaysEstimatedNetProfit        float64 `json:"last_7d_estimated_net_profit"`
+	Last7DaysRecharge                  float64 `json:"last_7d_recharge"`
+	Last30DaysRequests                 int64   `json:"last_30d_requests"`
+	Last30DaysBilled                   float64 `json:"last_30d_billed"`
+	Last30DaysSpread                   float64 `json:"last_30d_spread"`
+	Last30DaysSelfOperatedUpstreamCost float64 `json:"last_30d_self_operated_upstream_cost"`
+	Last30DaysEstimatedNetProfit       float64 `json:"last_30d_estimated_net_profit"`
+	Last30DaysRecharge                 float64 `json:"last_30d_recharge"`
+	FrozenCommission                   float64 `json:"frozen_commission"`
+	AvailableCommission                float64 `json:"available_commission"`
+	PendingWithdrawal                  float64 `json:"pending_withdrawal"`
+	TotalEarned                        float64 `json:"total_earned"`
+	TotalWithdrawn                     float64 `json:"total_withdrawn"`
+	PaidWithdrawn                      float64 `json:"paid_withdrawn"`
+	ClawbackDeducted                   float64 `json:"clawback_deducted"`
+	DebtBalance                        float64 `json:"debt_balance"`
 }
 
 // SubsiteUserFundingBreakdown splits a subsite downstream user's funding inflows,
@@ -403,30 +411,32 @@ type SubsiteUserFundingBreakdown struct {
 }
 
 type SubsiteUserSummary struct {
-	ID                    int64                       `json:"id"`
-	Email                 string                      `json:"email"`
-	Username              string                      `json:"username"`
-	Status                string                      `json:"status"`
-	BalanceDisabled       bool                        `json:"balance_disabled"`
-	Balance               float64                     `json:"balance"`
-	BonusBalance          float64                     `json:"bonus_balance"`
-	OwnerNetFunded        float64                     `json:"owner_net_funded"`
-	MaxRefundableClawback float64                     `json:"max_refundable_clawback"`
-	MaxBalanceClawback    float64                     `json:"max_balance_clawback"`
-	TotalSpent            float64                     `json:"total_spent"`
-	TotalRecharged        float64                     `json:"total_recharged"`
-	RefundedAmount        float64                     `json:"refunded_amount,omitempty"`
-	FundingBreakdown      SubsiteUserFundingBreakdown `json:"funding_breakdown"`
-	TotalRequests         int64                       `json:"total_requests"`
-	RestrictPublicGroups  bool                        `json:"restrict_public_groups"`
-	AllowedGroups         []int64                     `json:"allowed_groups"`
-	GroupRates            map[int64]float64           `json:"group_rates,omitempty"`
-	APIKeysCount          int64                       `json:"api_keys_count"`
-	Note                  string                      `json:"note"`
-	SubsiteID             int64                       `json:"subsite_id"`
-	LastLoginAt           *time.Time                  `json:"last_login_at,omitempty"`
-	LastActiveAt          *time.Time                  `json:"last_active_at,omitempty"`
-	CreatedAt             time.Time                   `json:"created_at"`
+	ID                     int64                       `json:"id"`
+	Email                  string                      `json:"email"`
+	Username               string                      `json:"username"`
+	Status                 string                      `json:"status"`
+	BalanceDisabled        bool                        `json:"balance_disabled"`
+	Balance                float64                     `json:"balance"`
+	BonusBalance           float64                     `json:"bonus_balance"`
+	OwnerNetFunded         float64                     `json:"owner_net_funded"`
+	MaxRefundableClawback  float64                     `json:"max_refundable_clawback"`
+	MaxBalanceClawback     float64                     `json:"max_balance_clawback"`
+	TotalSpent             float64                     `json:"total_spent"`
+	TotalRecharged         float64                     `json:"total_recharged"`
+	RefundedAmount         float64                     `json:"refunded_amount,omitempty"`
+	FundingBreakdown       SubsiteUserFundingBreakdown `json:"funding_breakdown"`
+	TotalRequests          int64                       `json:"total_requests"`
+	RestrictPublicGroups   bool                        `json:"restrict_public_groups"`
+	AllowedGroups          []int64                     `json:"allowed_groups"`
+	GroupRates             map[int64]float64           `json:"group_rates,omitempty"`
+	APIKeysCount           int64                       `json:"api_keys_count"`
+	Note                   string                      `json:"note"`
+	SubsiteID              int64                       `json:"subsite_id"`
+	LastLoginAt            *time.Time                  `json:"last_login_at,omitempty"`
+	LastActiveAt           *time.Time                  `json:"last_active_at,omitempty"`
+	CanSoftDelete          bool                        `json:"can_soft_delete"`
+	SoftDeleteBlockReasons []string                    `json:"soft_delete_block_reasons,omitempty"`
+	CreatedAt              time.Time                   `json:"created_at"`
 }
 
 type SubsiteDistributableGroup struct {

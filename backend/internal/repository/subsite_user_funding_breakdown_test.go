@@ -287,6 +287,11 @@ func TestListSubsiteUsers_FundingBreakdownBatchSQL(t *testing.T) {
 		WithArgs(int64(101), int64(102), int64(103), int64(104), int64(105), int64(106)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "user_id", "status", "amount", "refund_amount"}))
 
+	// User 105 is the only zero-footprint candidate on this page -> single batched eligibility query.
+	mock.ExpectQuery(`(?s)SELECT u\.id, 'non_user_role' AS reason`).
+		WithArgs(subsiteID, pq.Array([]int64{105})).
+		WillReturnRows(sqlmock.NewRows([]string{"user_id", "reason"}))
+
 	items, page, err := repo.ListSubsiteUsers(ctx, subsiteID, service.SubsiteUserFilter{
 		PaginationParams: pagination.PaginationParams{Page: 1, PageSize: 20},
 	})
@@ -731,6 +736,18 @@ func TestListSubsiteUsers_SortWhitelistAndSQL(t *testing.T) {
 			sortBy:      "created_at",
 			sortOrder:   "desc",
 			wantOrderBy: "ORDER BY u.created_at DESC, u.id DESC",
+		},
+		{
+			name:        "last_login_at DESC NULLS LAST",
+			sortBy:      "last_login_at",
+			sortOrder:   "desc",
+			wantOrderBy: "ORDER BY u.last_login_at DESC NULLS LAST, u.id DESC",
+		},
+		{
+			name:        "last_login_at ASC NULLS LAST",
+			sortBy:      "last_login_at",
+			sortOrder:   "asc",
+			wantOrderBy: "ORDER BY u.last_login_at ASC NULLS LAST, u.id ASC",
 		},
 		{
 			name:        "status ASC",

@@ -715,6 +715,14 @@ func (r *apiKeyRepository) updateFields(ctx context.Context, client *dbent.Clien
 	if fields.DeepSeekToolInjectionEnabled {
 		pairs = append(pairs, sqlColVal{"deepseek_tool_injection_enabled", key.IsDeepSeekToolInjectionEnabled()})
 	}
+	if fields.DisableMetadata {
+		pairs = append(pairs,
+			sqlColVal{"disabled_by_scope", strings.TrimSpace(key.DisabledByScope)},
+			sqlColVal{"disabled_by_subsite_id", sqlNullInt64Arg(key.DisabledBySubsiteID)},
+			sqlColVal{"disable_reason", key.DisableReason},
+			sqlColVal{"disabled_at", sqlNullTimeArg(key.DisabledAt)},
+		)
+	}
 	if fields.AutoBlockDatacenterIPs {
 		pairs = append(pairs, sqlColVal{"auto_block_datacenter_ips", key.AutoBlockDatacenterIPs})
 	}

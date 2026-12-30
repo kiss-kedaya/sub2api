@@ -452,6 +452,7 @@ func (s *SubsiteConsoleService) GetOwnerOverview(ctx context.Context, subsite *S
 			return nil, err
 		}
 	}
+	trend = s.enrichOwnerOverviewProfitTrend(ctx, repo, subsite.ID, summary, trend, startLocalDay, endLocalDay, tzName, loc)
 
 	domains, err := repo.ListDomainsBySubsiteID(ctx, subsite.ID)
 	if err != nil {
@@ -2737,36 +2738,8 @@ func (s *SubsiteConsoleService) ListOwnerUserAPIKeys(ctx context.Context, subsit
 }
 
 func (s *SubsiteConsoleService) DisableOwnerUserAPIKey(ctx context.Context, subsite *Subsite, targetUserID, keyID int64) error {
-	repo := s.repo()
-	if repo == nil || s.apiKeyRepo == nil || subsite == nil {
-		return ErrServiceUnavailable
-	}
-	if err := s.ensureNonAdminSubsiteTarget(ctx, subsite, targetUserID); err != nil {
-		return err
-	}
-	if _, err := repo.GetSubsiteUserByID(ctx, subsite.ID, targetUserID); err != nil {
-		return err
-	}
-	key, err := s.apiKeyRepo.GetByID(ctx, keyID)
-	if err != nil {
-		return err
-	}
-	if key == nil || key.UserID != targetUserID {
-		return ErrAPIKeyNotFound
-	}
-	key.Status = StatusAPIKeyDisabled
-	if err := s.apiKeyRepo.Update(ctx, key, APIKeyUpdateFields{Status: true}); err != nil {
-		return err
-	}
-	if s.authCache != nil {
-		if key.KeyHash != "" {
-			s.authCache.InvalidateAuthCacheByHash(ctx, key.KeyHash)
-		} else {
-			s.authCache.InvalidateAuthCacheForAPIKey(ctx, key)
-		}
-		s.authCache.InvalidateAuthCacheByUserID(ctx, targetUserID)
-	}
-	return nil
+	_, err := s.DisableOwnerUserAPIKeyWithReason(ctx, subsite, targetUserID, keyID, "")
+	return err
 }
 
 // --- Wallet, Commission Transfer, Sub-User Balance Transfer & Redeem Codes ---

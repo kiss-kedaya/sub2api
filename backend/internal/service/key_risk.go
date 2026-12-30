@@ -270,7 +270,12 @@ func (s *APIKeyService) DisableKeysForRisk(ctx context.Context, keyIDs []int64, 
 			continue
 		}
 		key.Status = StatusAPIKeyInactive
-		if err := s.apiKeyRepo.Update(ctx, key, APIKeyUpdateFields{Status: true}); err != nil {
+		key.DisabledByScope = APIKeyDisabledByScopePlatformRisk
+		key.DisabledBySubsiteID = nil
+		key.DisableReason = ""
+		hitAt := info.HitAt.UTC()
+		key.DisabledAt = &hitAt
+		if err := s.apiKeyRepo.Update(ctx, key, APIKeyUpdateFields{Status: true, DisableMetadata: true}); err != nil {
 			if firstErr == nil {
 				firstErr = fmt.Errorf("disable api key %d: %w", id, err)
 			}
