@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -5016,7 +5017,7 @@ func TestOpenAIWSReasoningEffortPolicyResolvesAliasAndFollowUpModel(t *testing.T
 	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
 	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
 
-	runSession := func(t *testing.T, frames []string) ([]map[string]any, error) {
+	runSessionWithPolicy := func(t *testing.T, frames []string, mappedModel string, hooks *OpenAIWSIngressHooks) ([]map[string]any, error) {
 		t.Helper()
 		captureConn := &openAIWSCaptureConn{
 			events: [][]byte{
@@ -5046,13 +5047,9 @@ func TestOpenAIWSReasoningEffortPolicyResolvesAliasAndFollowUpModel(t *testing.T
 			Concurrency: 1,
 			Credentials: map[string]any{
 				"api_key":       "sk-test",
-				"model_mapping": map[string]any{"public": "gpt-6.3-astra"},
+				"model_mapping": map[string]any{"public": mappedModel},
 			},
 			Extra: map[string]any{"responses_websockets_v2_enabled": true},
-		}
-		hooks := &OpenAIWSIngressHooks{
-			MaxReasoningEffort:          "high",
-			MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDeny,
 		}
 		serverErrCh := make(chan error, 1)
 		wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -5111,6 +5108,12 @@ func TestOpenAIWSReasoningEffortPolicyResolvesAliasAndFollowUpModel(t *testing.T
 			return nil, nil
 		}
 	}
+	runSession := func(t *testing.T, frames []string) ([]map[string]any, error) {
+		return runSessionWithPolicy(t, frames, "gpt-6.3-astra", &OpenAIWSIngressHooks{
+			MaxReasoningEffort:          "high",
+			MaxReasoningEffortOverLimit: ReasoningEffortOverLimitDeny,
+		})
+	}
 
 	t.Run("alias mapped to GPT-6.3 rejects persistent on first turn", func(t *testing.T) {
 		writes, err := runSession(t, []string{
@@ -5131,5 +5134,18 @@ func TestOpenAIWSReasoningEffortPolicyResolvesAliasAndFollowUpModel(t *testing.T
 		require.ErrorAs(t, err, &closeErr)
 		require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
 		require.Len(t, writes, 1, "only the allowed first turn may reach upstream")
+	})
+
+	t.Run("alias-scoped scalar rule matches client model after mapping", func(t *testing.T) {
+		writes, err := runSessionWithPolicy(t, []string{
+			`{"type":"response.create","model":"public","input":"hi"}`,
+			`{"type":"response.create","model":"public","reasoning":{"effort":"high"},"input":"next"}`,
+		}, "gpt-5.5", &OpenAIWSIngressHooks{
+			ReasoningEffortMappings: []ReasoningEffortMapping{{From: "high", To: ReasoningEffortMappingDeny, MatchType: domain.ReasoningEffortMatchExact, Model: "public"}},
+		})
+		var closeErr *OpenAIWSClientCloseError
+		require.ErrorAs(t, err, &closeErr)
+		require.Equal(t, coderws.StatusPolicyViolation, closeErr.StatusCode())
+		require.Len(t, writes, 1, "alias-scoped scalar rule must reject before upstream write")
 	})
 }

@@ -984,7 +984,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 	// Apply the reasoning effort policy after MapRequestModel resolves the
 	// effective upstream model so aliases cannot bypass GPT-6.3 persistent rules.
-	if next, policyErr := applyOpenAIWSReasoningEffortPolicy(firstClientMessage, hooks); policyErr != nil {
+	if next, policyErr := applyOpenAIWSReasoningEffortPolicyForModels(firstClientMessage, hooks, initialRequestModel, strings.TrimSpace(gjson.GetBytes(firstClientMessage, "model").String())); policyErr != nil {
 		return NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 	} else {
 		firstClientMessage = next
@@ -1407,7 +1407,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				// Resolve the turn model before enforcing reasoning policy so
 				// follow-up frames omitting model cannot bypass GPT-6.3
 				// persistent-mode caps or deny rules.
-				if next, policyErr := applyOpenAIWSReasoningEffortPolicy(payload, hooks); policyErr != nil {
+				if next, policyErr := applyOpenAIWSReasoningEffortPolicyForModels(payload, hooks, requestModelForThisFrame, model); policyErr != nil {
 					return payload, nil, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 				} else {
 					payload = next

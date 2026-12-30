@@ -440,7 +440,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		// Resolve the effective upstream model before applying reasoning policy:
 		// aliases and follow-up frames that omit model must not bypass GPT-6.3
 		// persistent-mode caps or deny rules.
-		if next, policyErr := applyOpenAIWSReasoningEffortPolicy(normalized, hooks); policyErr != nil {
+		if next, policyErr := applyOpenAIWSReasoningEffortPolicyForModels(normalized, hooks, originalModel, upstreamModel); policyErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, policyErr.Error(), policyErr)
 		} else {
 			normalized = next
