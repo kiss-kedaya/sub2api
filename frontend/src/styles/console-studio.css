@@ -76,7 +76,7 @@
   max-width: 1680px;
 }
 
-.console-signal .signal-main:has(> .signal-usage, > .admin-usage-workbench, > .accounts-workspace) {
+.console-signal .signal-main:has(> .signal-usage, > .admin-usage-workbench, > .accounts-workspace, .table-page-layout:not(.mobile-mode)) {
   max-width: none;
 }
 

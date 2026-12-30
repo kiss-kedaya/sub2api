@@ -185,8 +185,8 @@ describe('ModelDistributionChart', () => {
       'Others',
     ])
     expect(chartData.datasets[0].data).toEqual([12, 8, 0, 10])
-    expect(chartData.datasets[0].backgroundColor[0]).toBe('#2f63cf')
-    expect(chartData.datasets[0].backgroundColor[3]).toBe('#737d8f')
+    expect(chartData.datasets[0].backgroundColor[0]).toBe('#3b82f6')
+    expect(chartData.datasets[0].backgroundColor[3]).toBe('#94a3b8')
     expect(chartData.datasets[0].backgroundColor[3]).not.toBe(chartData.datasets[0].backgroundColor[0])
 
     const rows = wrapper.findAll('tbody tr')
@@ -278,6 +278,38 @@ describe('ModelDistributionChart', () => {
     expect(indicator.classes()).toContain('-bottom-px')
     expect(indicator.classes()).toContain('h-0.5')
     expect(indicator.classes()).not.toContain('inset-y-1')
+    wrapper.unmount()
+  })
+
+  it('aggregates long-tail models into a single Others slice in the doughnut while keeping all rows in the table', () => {
+    const manyModels = Array.from({ length: 12 }, (_, idx) => ({
+      model: `model-${idx + 1}`,
+      requests: 12 - idx,
+      input_tokens: 100,
+      output_tokens: 50,
+      cache_creation_tokens: 0,
+      cache_read_tokens: 0,
+      total_tokens: (12 - idx) * 1000,
+      cost: (12 - idx) * 0.5,
+      actual_cost: (12 - idx) * 0.4,
+    }))
+    const wrapper = mount(ModelDistributionChart, {
+      props: { modelStats: manyModels },
+      global: { stubs: { LoadingSpinner: true } },
+    })
+
+    const chartData = JSON.parse(wrapper.find('.chart-data').text())
+    // Top 7 individual models + 1 neutral Others slice = 8 clean slices total
+    expect(chartData.labels).toHaveLength(8)
+    expect(chartData.labels[0]).toBe('model-1')
+    expect(chartData.labels[6]).toBe('model-7')
+    expect(chartData.labels[7]).toBe('Others')
+    expect(chartData.datasets[0].data[7]).toBe(5000 + 4000 + 3000 + 2000 + 1000)
+    expect(chartData.datasets[0].backgroundColor[7]).toBe('#94a3b8')
+
+    // The full scrollable breakdown table still lists all 12 models
+    expect(wrapper.findAll('tbody tr')).toHaveLength(12)
+    expect(wrapper.get('[data-testid="distribution-donut-center"]').text()).toContain('78.00K')
     wrapper.unmount()
   })
 })

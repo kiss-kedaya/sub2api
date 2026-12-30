@@ -3,7 +3,14 @@ import { defineComponent, h, nextTick } from 'vue'
 import { mount } from '@vue/test-utils'
 import { Chart as ChartJS } from 'chart.js'
 import { THEME_SWITCHING_ATTR } from '@/theme/switching'
-import { clearChartThemeCache, themeSwitchNoReplay, useChartTheme } from '../chartTheme'
+import {
+  aggregateDoughnutSlices,
+  clearChartThemeCache,
+  createCompactTimeTickCallback,
+  formatTrendAxisLabel,
+  themeSwitchNoReplay,
+  useChartTheme
+} from '../chartTheme'
 
 type FakeChart = { config: { options: Record<string, unknown> }; options: Record<string, unknown> }
 
@@ -191,5 +198,79 @@ describe('useChartTheme singleton & sRGB probe', () => {
 
     wrapper.unmount()
     uaSpy.mockRestore()
+  })
+})
+
+describe('curated categorical palette & shared data-viz helpers', () => {
+  afterEach(() => {
+    document.documentElement.classList.remove('dark')
+    clearChartThemeCache()
+  })
+
+  it('provides distinct Light and Dark curated categorical palettes free of muddy brown/black tones', async () => {
+    let resolved: ReturnType<typeof useChartTheme> | undefined
+    const Comp = defineComponent({
+      setup() {
+        resolved = useChartTheme()
+        return () => h('div')
+      },
+    })
+    document.documentElement.classList.remove('dark')
+    const wrapper = mount(Comp)
+    await nextTick()
+    const lightCat = resolved!.value.categorical
+    expect(lightCat.length).toBeGreaterThanOrEqual(12)
+    expect(new Set(lightCat).size).toBe(lightCat.length)
+    for (const muddy of ['#995a19', '#bc3b3b', '#18181b', '#c78c44', '#7ea448', '#bfa13b']) {
+      expect(lightCat).not.toContain(muddy)
+    }
+
+    document.documentElement.classList.add('dark')
+    await Promise.resolve()
+    await nextTick()
+    const darkCat = resolved!.value.categorical
+    expect(darkCat.length).toBe(lightCat.length)
+    expect(new Set(darkCat).size).toBe(darkCat.length)
+    expect(darkCat[0]).not.toBe(lightCat[0])
+    wrapper.unmount()
+  })
+
+  it('aggregates long-tail doughnut slices into a single Other slice while mapping tail table rows to theme.other', async () => {
+    let resolved: ReturnType<typeof useChartTheme> | undefined
+    const Comp = defineComponent({
+      setup() {
+        resolved = useChartTheme()
+        return () => h('div')
+      },
+    })
+    const wrapper = mount(Comp)
+    await nextTick()
+    const theme = resolved!.value
+
+    const items = Array.from({ length: 10 }, (_, idx) => ({
+      name: `item-${idx + 1}`,
+      value: (10 - idx) * 100,
+    }))
+    const agg = aggregateDoughnutSlices(items, (i) => i.name, (i) => i.value, theme, 'Others')
+    expect(agg.labels).toEqual(['item-1', 'item-2', 'item-3', 'item-4', 'item-5', 'item-6', 'item-7', 'Others'])
+    expect(agg.data).toEqual([1000, 900, 800, 700, 600, 500, 400, 300 + 200 + 100])
+    expect(agg.backgroundColor[7]).toBe(theme.other)
+    expect(agg.rowColorForIndex(0)).toBe(theme.categorical[0])
+    expect(agg.rowColorForIndex(8)).toBe(theme.other)
+    wrapper.unmount()
+  })
+
+  it('formats hourly and daily timestamps into compact horizontal axis labels', () => {
+    expect(formatTrendAxisLabel('2026-12-30 00:00')).toBe('12-30 00:00')
+    expect(formatTrendAxisLabel('2026-12-30 04:00', '2026-12-30 00:00')).toBe('04:00')
+    expect(formatTrendAxisLabel('2026-12-31 00:00', '2026-12-30 20:00')).toBe('12-31 00:00')
+    expect(formatTrendAxisLabel('2026-12-30')).toBe('12-30')
+
+    const labels = ['2026-12-30 00:00', '2026-12-30 02:00', '2026-12-31 00:00']
+    const cb = createCompactTimeTickCallback(labels)
+    const ticks = [{ value: 0 }, { value: 1 }, { value: 2 }]
+    expect(cb.call({}, 0, 0, ticks)).toBe('12-30 00:00')
+    expect(cb.call({}, 1, 1, ticks)).toBe('02:00')
+    expect(cb.call({}, 2, 2, ticks)).toBe('12-31 00:00')
   })
 })

@@ -402,6 +402,7 @@ const DataTableStub = {
         <div data-test="current-concurrency">
           <slot name="cell-current_concurrency" :value="row.current_concurrency" :row="row" />
         </div>
+        <div data-test="key-usage-cell"><slot name="cell-usage" :row="row" /></div>
         <div data-test="key-overview-cell"><slot name="cell-overview" :row="row" /></div>
         <div
           v-if="columns.some((col) => col.key === 'last_used_ip')"
@@ -1126,7 +1127,7 @@ describe('user KeysView column settings', () => {
     wrapper.unmount()
   })
 
-  it('uses the default API key columns with low-frequency columns hidden', async () => {
+  it('uses the default API key columns with low-frequency and duplicate columns hidden', async () => {
     const wrapper = await mountView()
 
     expect(visibleColumnKeys(wrapper)).toEqual([
@@ -1135,12 +1136,12 @@ describe('user KeysView column settings', () => {
       'group',
       'current_concurrency',
       'usage',
-      'overview',
       'expires_at',
       'status',
       'created_at',
       'actions',
     ])
+    expect(visibleColumnKeys(wrapper)).not.toContain('overview')
     expect(visibleColumnKeys(wrapper)).not.toContain('rate_limit')
     expect(visibleColumnKeys(wrapper)).not.toContain('last_used_at')
     expect(visibleColumnKeys(wrapper)).not.toContain('last_used_ip')
@@ -1156,9 +1157,9 @@ describe('user KeysView column settings', () => {
 
     expect(visibleColumnKeys(wrapper)).toContain('rate_limit')
     expect(localStorage.getItem('api-key-hidden-columns')).toBe(
-      JSON.stringify(['id', 'last_used_at', 'last_used_ip'])
+      JSON.stringify(['id', 'overview', 'last_used_at', 'last_used_ip'])
     )
-    expect(localStorage.getItem('api-key-column-settings-version')).toBe('3')
+    expect(localStorage.getItem('api-key-column-settings-version')).toBe('4')
   })
 
   it('restores the default column set and dismisses the controls with Escape', async () => {
@@ -1173,7 +1174,7 @@ describe('user KeysView column settings', () => {
     expect(rate().attributes('aria-pressed')).toBe('true')
     await wrapper.get('[data-test="keys-reset-columns"]').trigger('click')
     expect(visibleColumnKeys(wrapper)).toEqual(defaults)
-    expect(JSON.parse(localStorage.getItem('api-key-hidden-columns')!)).toEqual(['id', 'rate_limit', 'last_used_at', 'last_used_ip'])
+    expect(JSON.parse(localStorage.getItem('api-key-hidden-columns')!)).toEqual(['id', 'overview', 'rate_limit', 'last_used_at', 'last_used_ip'])
     await rate().trigger('keydown', { key: 'Escape' })
     expect(wrapper.get('button[title="Column Settings"]').attributes('aria-expanded')).toBe('false')
     wrapper.unmount()
@@ -1253,7 +1254,6 @@ describe('user KeysView column settings', () => {
       'key',
       'current_concurrency',
       'usage',
-      'overview',
       'rate_limit',
       'expires_at',
       'status',
@@ -1261,9 +1261,9 @@ describe('user KeysView column settings', () => {
       'actions',
     ])
     expect(localStorage.getItem('api-key-hidden-columns')).toBe(
-      JSON.stringify(['group', 'created_at', 'last_used_ip', 'id'])
+      JSON.stringify(['group', 'created_at', 'last_used_ip', 'id', 'overview'])
     )
-    expect(localStorage.getItem('api-key-column-settings-version')).toBe('3')
+    expect(localStorage.getItem('api-key-column-settings-version')).toBe('4')
   })
 
   it('does not include always-visible columns in the toggleable menu', async () => {
@@ -2748,6 +2748,54 @@ describe('user KeysView batch rotation, overview and ephemeral bar', () => {
     expect(cell.get('[data-test="key-overview-cost"]').text()).toBe('$0.1234')
     expect(cell.get('[data-test="key-overview-ip"]').text()).toContain('IP allowlist · 2')
     expect(cell.get('[data-test="key-overview-expiry"]').text()).toContain('Expires')
+    // Compact IP badge appears in the Name cell only when IP rules are configured
+    expect(wrapper.find('[data-test="key-ip-restricted-badge"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('merges clickable usage spend trigger with compact inline quota progress bar and stays silent on unrestricted IP', async () => {
+    listKeys.mockResolvedValue({
+      items: [
+        {
+          ...createApiKey(),
+          quota: 20,
+          quota_used: 13.54,
+          ip_whitelist: [],
+          ip_blacklist: [],
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      pages: 1,
+    })
+    getDashboardApiKeysUsage.mockResolvedValue({
+      stats: {
+        '1': {
+          today_actual_cost: 0.0418,
+          total_actual_cost: 15.817,
+        },
+      },
+    })
+
+    const wrapper = await mountView()
+    await flushPromises()
+
+    // Unrestricted keys render zero IP badge noise
+    expect(wrapper.find('[data-test="key-ip-restricted-badge"]').exists()).toBe(false)
+
+    // Spend display itself is the clickable trigger (no separate Usage details button row)
+    const usageCell = wrapper.get('[data-test="key-usage-cell"]')
+    const usageTrigger = usageCell.get('button[data-test="key-usage-details"]')
+    expect(usageTrigger.get('[data-test="key-usage-today"]').text()).toBe('$0.0418')
+    expect(usageTrigger.get('[data-test="key-usage-total"]').text()).toBe('$15.8170')
+    expect(usageCell.findAll('button[data-test="key-usage-details"]')).toHaveLength(1)
+
+    // Inline quota bar sits on one row with trailing `13.54 / 20.00 $` and tooltip detail
+    const quotaRow = usageCell.get('[data-test="key-quota-inline"]')
+    expect(quotaRow.text()).toContain('13.54 / 20.00 $')
+    expect(quotaRow.attributes('title')).toContain('$13.54 / $20.00')
+    expect(quotaRow.attributes('title')).toContain('67.7%')
     wrapper.unmount()
   })
 

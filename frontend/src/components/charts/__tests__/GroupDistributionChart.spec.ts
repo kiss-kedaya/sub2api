@@ -130,4 +130,25 @@ describe('GroupDistributionChart', () => {
     expect(wrapper.findAll('thead th')).toHaveLength(5)
     expect(wrapper.findAll('tbody tr')[0].findAll('td')).toHaveLength(5)
   })
+
+  it('aggregates long-tail groups into a single Other slice while preserving all table rows', () => {
+    const manyGroups = Array.from({ length: 10 }, (_, idx) => ({
+      group_id: idx + 1,
+      group_name: `group-${idx + 1}`,
+      requests: 10 - idx,
+      total_tokens: (10 - idx) * 1000,
+      cost: (10 - idx) * 0.5,
+      actual_cost: (10 - idx) * 0.4,
+    }))
+    const wrapper = mount(GroupDistributionChart, {
+      props: { groupStats: manyGroups },
+      global: { stubs: { LoadingSpinner: true } },
+    })
+
+    const chartData = JSON.parse(wrapper.find('.chart-data').text())
+    expect(chartData.labels).toHaveLength(8)
+    expect(chartData.datasets[0].data[7]).toBe(3000 + 2000 + 1000)
+    expect(wrapper.findAll('tbody tr')).toHaveLength(10)
+    wrapper.unmount()
+  })
 })

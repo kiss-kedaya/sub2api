@@ -9,9 +9,21 @@
   >
     <div
       v-if="!isTableLayout"
-      class="size-40 shrink-0 @md:size-32 @xl:size-40 @3xl:size-48"
+      class="relative size-40 shrink-0 @md:size-36 @xl:size-44 @3xl:size-48"
     >
       <Doughnut :data="chartData" :options="chartOptions" />
+      <div
+        v-if="centerValue"
+        class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-5 text-center"
+        data-testid="distribution-donut-center"
+      >
+        <span class="max-w-full truncate text-sm font-semibold tracking-tight text-highlighted tabular-nums @xl:text-base">
+          {{ centerValue }}
+        </span>
+        <span v-if="centerLabel" class="mt-0.5 max-w-full truncate text-[10px] font-medium text-muted">
+          {{ centerLabel }}
+        </span>
+      </div>
     </div>
     <div class="max-h-56 w-full min-w-0 flex-1 overflow-auto [-webkit-overflow-scrolling:touch]">
       <UTable
@@ -47,6 +59,10 @@ const props = withDefaults(defineProps<{
   getRowId: (row: T, index: number) => string
   /** Layout mode: doughnut + compact table (default) or airy full-width table only. */
   layout?: 'doughnut' | 'table'
+  /** Optional KPI metric displayed inside the doughnut cutout. */
+  centerValue?: string
+  /** Optional caption shown beneath centerValue inside the doughnut cutout. */
+  centerLabel?: string
   /** Id of the row whose breakdown is open (rendered through the `expanded` slot). */
   expandedId?: string | null
   /** Rows the user can click; others stay static. */

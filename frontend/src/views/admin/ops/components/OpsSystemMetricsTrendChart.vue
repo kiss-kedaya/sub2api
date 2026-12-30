@@ -9,7 +9,7 @@ import type { ChartState } from '../types'
 import { formatHistoryLabel, formatMemorySizeMB } from '../utils/opsFormatters'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import { chartTooltipStyle, solidPointLegendLabels, useChartTheme } from '@/components/charts/chartTheme'
 
 ChartJS.register(Title, Tooltip, Legend, LineElement, LinearScale, PointElement, CategoryScale, Filler)
 
@@ -84,10 +84,13 @@ const chartData = computed(() => {
           data: props.points.map((p) => (p.goroutine_count == null ? null : p.goroutine_count)),
           borderColor: c.primary,
           backgroundColor: `${c.primary}1a`,
+          borderWidth: 2,
           fill: true,
           tension: 0.35,
+          cubicInterpolationMode: 'monotone' as const,
           spanGaps: false,
           pointRadius: 0,
+          pointHoverRadius: 4,
           pointHitRadius: 10,
           yAxisID: 'y'
         },
@@ -96,23 +99,29 @@ const chartData = computed(() => {
           data: props.points.map((p) => (p.db_conn_active == null ? null : p.db_conn_active)),
           borderColor: c.output,
           backgroundColor: 'transparent',
+          borderWidth: 2,
           fill: false,
           tension: 0.35,
+          cubicInterpolationMode: 'monotone' as const,
           spanGaps: false,
           pointRadius: 0,
+          pointHoverRadius: 4,
           pointHitRadius: 10,
           yAxisID: 'y1'
         },
         {
           label: t('admin.ops.systemMetrics.dbWaiting'),
           data: props.points.map((p) => (p.db_conn_waiting == null ? null : p.db_conn_waiting)),
-          borderColor: c.categorical[3] || '#bc3b3b',
+          borderColor: c.danger,
           backgroundColor: 'transparent',
+          borderWidth: 2,
           borderDash: [4, 3],
           fill: false,
           tension: 0.35,
+          cubicInterpolationMode: 'monotone' as const,
           spanGaps: false,
           pointRadius: 0,
+          pointHoverRadius: 4,
           pointHitRadius: 10,
           yAxisID: 'y1'
         },
@@ -121,22 +130,28 @@ const chartData = computed(() => {
           data: props.points.map((p) => (p.redis_conn_total == null ? null : p.redis_conn_total)),
           borderColor: c.cacheCreation,
           backgroundColor: 'transparent',
+          borderWidth: 2,
           fill: false,
           tension: 0.35,
+          cubicInterpolationMode: 'monotone' as const,
           spanGaps: false,
           pointRadius: 0,
+          pointHoverRadius: 4,
           pointHitRadius: 10,
           yAxisID: 'y1'
         },
         {
           label: t('admin.ops.systemMetrics.queueDepth'),
           data: props.points.map((p) => (p.concurrency_queue_depth == null ? null : p.concurrency_queue_depth)),
-          borderColor: c.categorical[11] || '#916ac7',
+          borderColor: c.cacheHitRate,
           backgroundColor: 'transparent',
+          borderWidth: 2,
           fill: false,
           tension: 0.35,
+          cubicInterpolationMode: 'monotone' as const,
           spanGaps: false,
           pointRadius: 0,
+          pointHoverRadius: 4,
           pointHitRadius: 10,
           yAxisID: 'y1'
         }
@@ -193,7 +208,7 @@ const thresholdLinesPlugin: Plugin<'line'> = {
     const c = theme.value
     const lines = [
       { value: cpuWarnThreshold, color: `${c.cacheCreation}99` },
-      { value: criticalThreshold, color: `${c.categorical[3] || '#bc3b3b'}99` }
+      { value: criticalThreshold, color: `${c.danger}99` }
     ]
 
     ctx.save()
@@ -229,7 +244,7 @@ const options = computed(() => {
       legend: {
         position: 'top' as const,
         align: 'end' as const,
-        labels: { color: c.text, usePointStyle: true, boxWidth: 6, font: { size: 10 } }
+        labels: solidPointLegendLabels(c)
       },
       tooltip: {
         ...chartTooltipStyle(c),

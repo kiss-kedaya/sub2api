@@ -121,13 +121,9 @@ type ScalarChartThemeKey = Exclude<keyof ChartTheme, 'categorical'>
 
 const CHART_THEME_VAR_MAP: Readonly<Record<string, ScalarChartThemeKey>> = {
   '--ui-primary': 'primary',
-  '--ui-info': 'input',
-  '--ui-success': 'output',
-  '--ui-warning': 'cacheCreation',
   '--ui-bg': 'surface',
   '--ui-text-muted': 'text',
   '--ui-text-highlighted': 'tooltipTitle',
-  '--ui-text-dimmed': 'other',
   '--ui-border': 'tooltipBorder',
   '--ui-border-muted': 'grid',
 }

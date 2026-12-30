@@ -245,15 +245,26 @@ const chartOptions = computed<ChartOptions<'bar'>>(() => {
     maintainAspectRatio: false,
     animation: false,
     plugins: {
-      legend: { position: 'bottom', labels: { color: theme.text } },
+      legend: {
+        position: 'bottom',
+        labels: {
+          color: theme.text,
+          usePointStyle: true,
+          pointStyle: 'circle',
+          boxWidth: 6,
+          boxHeight: 6,
+          padding: 12,
+          font: { size: 11 }
+        }
+      },
       tooltip: {
         ...chartTooltipStyle(theme),
         callbacks: { label: context => `${context.dataset.label}: ${bytes(Number(context.raw))}` }
       }
     },
     scales: {
-      x: { stacked: true, grid: { display: false }, ticks: { color: theme.text, maxRotation: 0, maxTicksLimit: 6 } },
-      y: { stacked: true, beginAtZero: true, grid: { color: theme.grid }, ticks: { color: theme.text, callback: value => bytes(Number(value)) } }
+      x: { stacked: true, border: { display: false }, grid: { display: false }, ticks: { color: theme.text, maxRotation: 0, minRotation: 0, maxTicksLimit: 6 } },
+      y: { stacked: true, beginAtZero: true, border: { display: false }, grid: { color: theme.grid, drawTicks: false }, ticks: { color: theme.text, callback: value => bytes(Number(value)) } }
     }
   }
 })

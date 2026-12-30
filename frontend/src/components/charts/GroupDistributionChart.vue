@@ -28,6 +28,8 @@
       :layout="layout"
       :chart-data="chartData"
       :chart-options="doughnutOptions"
+      :center-value="centerValue"
+      :center-label="centerLabel"
       :rows="displayGroupStats"
       :columns="columns"
       :get-row-id="(group) => `group-${group.group_id}`"
@@ -37,13 +39,19 @@
     >
       <template #group-cell="{ row }">
         <span
-          class="inline-flex items-center gap-1 truncate font-medium"
+          class="inline-flex items-center gap-1.5 truncate font-medium"
           :class="[
             layout === 'table' ? 'max-w-[200px] @md:max-w-[280px] @lg:max-w-[340px]' : 'max-w-[150px] @lg:max-w-[180px]',
             row.original.deleted ? 'text-dimmed line-through' : enableBreakdown && row.original.group_id > 0 ? 'text-primary' : 'text-highlighted'
           ]"
           :title="row.original.group_name || String(row.original.group_id)"
         >
+          <span
+            v-if="layout !== 'table'"
+            class="size-2 shrink-0 rounded-full"
+            aria-hidden="true"
+            :style="{ backgroundColor: groupRowColor(row.index) }"
+          />
           <UIcon
             v-if="enableBreakdown && row.original.group_id > 0"
             :name="expandedKey === `group-${row.original.group_id}` ? 'i-kubai-chevron-down' : 'i-kubai-chevron-right'"
@@ -78,7 +86,14 @@ import type { TableColumn } from '@nuxt/ui'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import UserBreakdownSubTable from './UserBreakdownSubTable.vue'
 import DistributionPanel from './DistributionPanel.vue'
-import { chartTooltipStyle, doughnutDataset, segmentedTabsUi, underlineTabsUi, useChartTheme } from './chartTheme'
+import {
+  aggregateDoughnutSlices,
+  chartTooltipStyle,
+  doughnutDataset,
+  segmentedTabsUi,
+  underlineTabsUi,
+  useChartTheme
+} from './chartTheme'
 import type { GroupStat, UserBreakdownItem } from '@/types'
 
 ChartJS.register(ArcElement, Tooltip, Legend)
@@ -173,9 +188,42 @@ const displayGroupStats = computed(() => {
   return [...props.groupStats].sort((a, b) => toFiniteNumber(b[metricKey]) - toFiniteNumber(a[metricKey]))
 })
 
+const aggregatedGroups = computed(() => {
+  if (!displayGroupStats.value.length) return null
+  return aggregateDoughnutSlices(
+    displayGroupStats.value,
+    (g) => g.group_name || String(g.group_id),
+    (g) => toFiniteNumber(props.metric === 'actual_cost' ? g.actual_cost : g.total_tokens),
+    theme.value,
+    t('admin.dashboard.spendingRankingOther')
+  )
+})
+
+const groupRowColor = (index: number) =>
+  aggregatedGroups.value?.rowColorForIndex(index) ?? theme.value.other
+
+const centerValue = computed(() => {
+  if (!displayGroupStats.value.length) return ''
+  const total = displayGroupStats.value.reduce(
+    (sum, g) => sum + toFiniteNumber(props.metric === 'actual_cost' ? g.actual_cost : g.total_tokens),
+    0
+  )
+  return props.metric === 'actual_cost' ? `$${formatCost(total)}` : formatTokens(total)
+})
+
+const centerLabel = computed(() =>
+  props.metric === 'actual_cost' ? t('admin.dashboard.actual') : t('admin.dashboard.tokens')
+)
+
 const chartData = computed(() => {
   if (!props.groupStats?.length) return null
-
+  const agg = aggregatedGroups.value
+  if (agg && agg.labels.length > 0) {
+    return {
+      labels: agg.labels,
+      datasets: [doughnutDataset(theme.value, agg.data, agg.backgroundColor)]
+    }
+  }
   return {
     labels: displayGroupStats.value.map((g) => g.group_name || String(g.group_id)),
     datasets: [
@@ -192,7 +240,7 @@ const doughnutOptions = computed(() => ({
   animation: props.animationDuration === undefined ? false : { duration: props.animationDuration },
   responsive: true,
   maintainAspectRatio: false,
-  cutout: '62%',
+  cutout: '70%',
   plugins: {
     legend: {
       display: false

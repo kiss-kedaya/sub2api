@@ -189,10 +189,10 @@ const isDarkTheme = computed(() => {
   return typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
 })
 
-const barColor = computed(() => (isDarkTheme.value ? theme.value.primary : theme.value.tooltipTitle))
-const barHoverColor = computed(() => (isDarkTheme.value ? '#93c5fd' : theme.value.primary))
-const tokenSparkColor = computed(() => (isDarkTheme.value ? '#f472b6' : '#e11d48'))
-const requestSparkColor = computed(() => (isDarkTheme.value ? '#94a3b8' : '#64748b'))
+const barColor = computed(() => theme.value.primary)
+const barHoverColor = computed(() => (isDarkTheme.value ? '#93c5fd' : '#1d4ed8'))
+const tokenSparkColor = computed(() => theme.value.input)
+const requestSparkColor = computed(() => theme.value.output)
 
 const formatDateLabel = (value: string): string => {
   const trimmed = value.trim()

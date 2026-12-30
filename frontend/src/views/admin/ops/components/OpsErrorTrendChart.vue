@@ -18,7 +18,7 @@ import type { ChartState } from '../types'
 import { formatHistoryLabel, sumNumbers } from '../utils/opsFormatters'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
-import { chartTooltipStyle, useChartTheme } from '@/components/charts/chartTheme'
+import { chartTooltipStyle, solidPointLegendLabels, useChartTheme } from '@/components/charts/chartTheme'
 
 ChartJS.register(Title, Tooltip, Legend, LineElement, LinearScale, PointElement, CategoryScale, Filler)
 
@@ -55,7 +55,7 @@ const hasUpstreamErrors = computed(() => totalUpstreamErrors.value > 0)
 const chartData = computed(() => {
   if (!props.points.length || totalDisplayed.value <= 0) return null
   const c = theme.value
-  const slaColor = c.categorical[3]
+  const slaColor = c.danger
   const upstreamColor = c.cacheCreation
   return {
     labels: props.points.map((p) => formatHistoryLabel(p.bucket_start, props.timeRange)),
@@ -64,20 +64,26 @@ const chartData = computed(() => {
         label: t('admin.ops.errorsSla'),
         data: props.points.map((p) => p.error_count_sla ?? 0),
         borderColor: slaColor,
-        backgroundColor: `${slaColor}20`,
+        backgroundColor: `${slaColor}1e`,
+        borderWidth: 2,
         fill: true,
         tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         pointRadius: 0,
+        pointHoverRadius: 4,
         pointHitRadius: 10
       },
       {
         label: t('admin.ops.upstreamExcl429529'),
         data: props.points.map((p) => p.upstream_error_count_excl_429_529 ?? 0),
         borderColor: upstreamColor,
-        backgroundColor: `${upstreamColor}20`,
+        backgroundColor: `${upstreamColor}1a`,
+        borderWidth: 2,
         fill: true,
         tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         pointRadius: 0,
+        pointHoverRadius: 4,
         pointHitRadius: 10
       },
       {
@@ -85,10 +91,13 @@ const chartData = computed(() => {
         data: props.points.map((p) => p.business_limited_count ?? 0),
         borderColor: c.other,
         backgroundColor: 'transparent',
+        borderWidth: 1.75,
         borderDash: [6, 6],
         fill: false,
         tension: 0.35,
+        cubicInterpolationMode: 'monotone' as const,
         pointRadius: 0,
+        pointHoverRadius: 4,
         pointHitRadius: 10
       }
     ]
@@ -113,7 +122,7 @@ const options = computed(() => {
       legend: {
         position: 'top' as const,
         align: 'end' as const,
-        labels: { color: c.text, usePointStyle: true, boxWidth: 6, font: { size: 10 } }
+        labels: solidPointLegendLabels(c)
       },
       tooltip: {
         ...chartTooltipStyle(c),
@@ -123,10 +132,13 @@ const options = computed(() => {
     scales: {
       x: {
         type: 'category' as const,
+        border: { display: false },
         grid: { display: false },
         ticks: {
           color: c.text,
           font: { size: 10 },
+          maxRotation: 0,
+          minRotation: 0,
           maxTicksLimit: 8,
           autoSkip: true,
           autoSkipPadding: 10

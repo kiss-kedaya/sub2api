@@ -65,7 +65,7 @@ const categories = computed<ErrorCategory[]>(() => {
   const out: ErrorCategory[] = []
   if (upstream > 0) out.push({ label: t('admin.ops.upstream'), count: upstream, color: c.cacheCreation })
   if (client > 0) out.push({ label: t('admin.ops.client'), count: client, color: c.input })
-  if (system > 0) out.push({ label: t('admin.ops.system'), count: system, color: c.categorical[3] })
+  if (system > 0) out.push({ label: t('admin.ops.system'), count: system, color: c.danger })
   if (other > 0) out.push({ label: t('admin.ops.other'), count: other, color: c.other })
   return out
 })
